@@ -141,14 +141,25 @@ func (b *breaker) state(now time.Time) string {
 // client calls the service. Every call carries the bearer token, has its
 // own short deadline and goes through the breaker.
 type client struct {
-	base    string
-	token   string
-	hc      *http.Client
-	timeout time.Duration
-	br      breaker
-	info    atomic.Pointer[ModelInfo]
-	lastErr atomic.Pointer[string]
-	now     func() time.Time
+	base     string
+	token    string
+	hc       *http.Client
+	timeout  time.Duration
+	br       breaker
+	info     atomic.Pointer[ModelInfo]
+	lastErr  atomic.Pointer[string]
+	now      func() time.Time
+	failures atomic.Int64
+	timeouts atomic.Int64
+}
+
+// stats returns actual client-call failures and timeouts, including decode
+// rejections, so dropped observations are never silent.
+func (c *client) stats() (failures, timeouts int64) {
+	if c == nil {
+		return 0, 0
+	}
+	return c.failures.Load(), c.timeouts.Load()
 }
 
 // newClient builds a client for http://host:port, https://host:port or
@@ -271,6 +282,7 @@ func (c *client) remember(info ModelInfo) ModelInfo {
 func (c *client) reject() error {
 	code := "decode"
 	c.lastErr.Store(&code)
+	c.failures.Add(1)
 	c.br.fail(c.now())
 	return errors.New("jepa: unexpected answer")
 }
@@ -291,6 +303,12 @@ func (c *client) call(ctx context.Context, method, path string, in, out any) err
 		return errUnavailable
 	}
 	err := c.do(ctx, method, path, in, out)
+	if err != nil {
+		c.failures.Add(1)
+		if isTimeoutError(err) {
+			c.timeouts.Add(1)
+		}
+	}
 	switch {
 	case err == nil:
 		c.br.succeed()
@@ -340,6 +358,17 @@ func (c *client) do(ctx context.Context, method, path string, in, out any) error
 		return errTooLarge
 	}
 	return json.Unmarshal(raw, out)
+}
+
+func isTimeoutError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
 }
 
 type statusError int

@@ -165,6 +165,17 @@ type Engine struct {
 	coordStarted sync.Map // taskID -> bool, whether the deadline coordinator has started (deduplicated across Run/reload)
 	budgets      sync.Map // taskID -> *agent.BudgetLedger, run budget meter (nil = no budget configured; see engine_budget.go)
 
+	// Profile pricing snapshot for live cost-budget metering (see engine_budget.go).
+	priceCacheMu     sync.Mutex
+	priceCacheGen    uint64
+	priceCacheAt     time.Time
+	priceCacheByName map[string]*db.LLMProfile
+	priceListFn      func() ([]*db.LLMProfile, error) // nil = e.m.pg.ListProfiles; overridden in tests
+	pendingCostMu    sync.Mutex
+	pendingCost      map[string][]pendingCostUsage
+	pendingCostCount atomic.Int64
+	unpricedWarned   sync.Map // "<taskID>\x00<profileName>" -> struct{}, warns once per task+profile
+
 	// resolve returns a task's dedicated planner/worker (wired by the server as the
 	// authoritative task-router). nil,nil means this task is deliberately unavailable
 	// (for example an exhausted failover chain) — there is no global-pair fallback.
@@ -441,6 +452,8 @@ func (e *Engine) StopTask(taskID string) {
 	e.inflight.Delete(taskID)
 	e.coordStarted.Delete(taskID)
 	e.budgets.Delete(taskID)
+	e.clearPendingCost(taskID)
+	e.clearUnpricedWarnings(taskID)
 	e.timeoutMu.Delete(taskID)
 	e.deleteMu.Lock()
 	e.deleting.Delete(taskID)
@@ -835,6 +848,10 @@ func (h steerHooks) PreToolUse(ctx context.Context, name string, input []byte) (
 	}
 	if h.warn != nil {
 		if msg, ok := h.warn(); ok {
+			if strings.HasPrefix(msg, "[Target health]") {
+				return true, msg +
+					"\n(This is an automatic target-health warning for this intent; the tool call was not executed — verify the target is reachable before continuing.)", nil
+			}
 			return true, "[Stagnation detector] " + msg +
 				"\n(This is an automatic warning for this intent; the tool call was not executed — vary the probe or record the negative result before continuing.)", nil
 		}
@@ -1232,7 +1249,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		// goalless (human direct-inject) branch: when the task has no open goals the
 		// planner does not run — running it would re-judge met→cancelExec and kill intents
 		// the user injected directly via the main agent. Whether to end is decided by the
-		// frontier instead: open/running intents remain → stay running and wait silently; intents all drained → land in done. The whole branch is pure Go, triggers no LLM calls, and writes no planning-round marker.
+		// frontier instead: open/running/paused intents remain → stay running and wait silently; intents all drained → land in done. The whole branch is pure Go, triggers no LLM calls, and writes no planning-round marker.
 		open, err := t.Store.HasOpenGoal()
 		if err == nil && !open {
 			// Coverage mode: an uncovered frontier cell keeps the task open the way an
@@ -1246,7 +1263,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		if err == nil && !open {
 			t.drainTriggers() // discard accumulated done/finding triggers to avoid unbounded growth in long goalless sessions
 			if active, err := t.Store.HasActiveIntent(); err == nil && !active {
-				// Frontier drained and no running intents → settle. Use the Guarded variant for
+				// Frontier drained and no running or paused intents → settle. Use the Guarded variant for
 				// the CAS, to avoid stepping on concurrent pause/delete/timeout-settlement state transitions.
 				if won, err := e.m.SetTaskStatusGuarded(t.ID, "done", ""); err != nil {
 					log.Printf("[goalless] task %s failed to settle into done: %v", t.ID, err)
@@ -1306,13 +1323,14 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		// what fired this round (worker done / finding; may be several — debounce
 		// coalesces a burst; empty for time/heartbeat wakes).
 		triggers := t.drainTriggers()
+		triggers = e.filterStaleTransientHints(triggers)
 		if src == "recovery" {
 			if state, err := t.Store.PlanningProgress(ectx); err == nil && state.State == "stalled" {
 				triggers = append(triggers, agent.TriggerEvent{Kind: "planning_recovery", Detail: state.Reason})
 			}
 		}
 		taskIDInt, _ := strconv.ParseInt(t.ID, 10, 64)
-		pctx := e.withTaskSandbox(budgetRoundCtx(e.plannerGateContext(ectx, t, intercept.DefaultTargetWaitBound), ledger, false), t.ID)
+		pctx := e.withTaskSandbox(e.budgetRoundCtx(e.plannerGateContext(ectx, t, intercept.DefaultTargetWaitBound), t.ID, ledger, false), t.ID)
 		resets := t.planResets.Load()
 		e.BeginLLMCall(t.ID)
 		met, reason, err := planner.Plan(pctx, taskIDInt, e.m.assets, t.Store, t.Goal, triggers, t.TargetGuard.Hooks(), emit)
@@ -1330,6 +1348,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		switch {
 		case err != nil && ectx.Err() == nil:
 			log.Printf("[planner] task %s planning error: %v", t.ID, err)
+			t.RequeueTransientHints(triggers)
 		case met:
 			log.Printf("[planner] task %s judged all goals met: %q", t.ID, reason)
 			// All goals met → persist the task state as done (the frontend DTO shows this terminal state first).
@@ -1681,7 +1700,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	}
 	// Run budget (off by default): meter this run's calls; its effective budget is
 	// min(intent budget, task remaining above the wrap-up reserve).
-	workCtx, meter := budgetIntent(workCtx, ledger)
+	workCtx, meter := e.budgetIntent(workCtx, t.ID, ledger)
 	if intent.Origin == "seed" {
 		var seedOnce sync.Once
 		workCtx = agent.WithSeedWriteNotify(workCtx, func() {
@@ -1821,12 +1840,15 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 			return true
 		}
 		workCancel(agent.AbortOperatorHandoff)
-		e.emitSweepLoopOperatorHandoff(t, name, intent.ID)
+		// Settle before emitting, as for the failure loop below: a run that lost
+		// its claim did not pause the intent and must not ask for a reply to it.
 		if perr := t.Store.SettleIntentClaim(intent.ID, token, "paused"); perr != nil {
 			log.Printf("[worker %s] task %s intent #%d failed to pause after sweep loop: %v", name, t.ID, intent.ID, perr)
+			return true
 		}
+		e.emitSweepLoopOperatorHandoff(t, name, intent.ID)
 		e.touch(t.ID)
-		t.Notify()
+		t.Notify() // let the planner switch approach while the operator is asked
 		return true
 	}
 	if errors.Is(err, agent.ErrPollLoopDetected) || errors.Is(workCause, agent.ErrPollLoopDetected) {
@@ -1847,10 +1869,12 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 			return true
 		}
 		workCancel(agent.AbortOperatorHandoff)
-		e.emitPollLoopOperatorHandoff(t, name, intent.ID)
+		// Settle before emitting, as for the failure loop below.
 		if perr := t.Store.SettleIntentClaim(intent.ID, token, "paused"); perr != nil {
 			log.Printf("[worker %s] task %s intent #%d failed to pause after poll loop: %v", name, t.ID, intent.ID, perr)
+			return true
 		}
+		e.emitPollLoopOperatorHandoff(t, name, intent.ID)
 		e.touch(t.ID)
 		return true
 	}
@@ -1883,9 +1907,8 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		// Settle before emitting: when the fenced claim write fails (e.g. the
 		// claim was lost to another worker) the intent is not paused by this
 		// run, and the handoff below would be a phantom activity. No
-		// t.Notify() here, like the operator-pause path: on a goalless task a
-		// notify lets plannerLoop see no active intent (paused is excluded)
-		// and mark the task done, stranding the operator request.
+		// t.Notify() here, like the operator-pause path: the operator's reply
+		// moves this intent on, not a planning round.
 		if perr := t.Store.SettleIntentClaim(intent.ID, token, "paused"); perr != nil {
 			log.Printf("[worker %s] task %s intent #%d failed to pause after failure loop: %v", name, t.ID, intent.ID, perr)
 			return true
@@ -2044,7 +2067,7 @@ func taskExecutionPaused(cause error) bool {
 	}
 	switch abort.Code {
 	case "paused_by_user", "paused_by_orchestrator", "paused_on_reload", "paused_race_guard",
-		"queued_for_admission", "llm_unavailable_queued", "sandbox_unavailable", "task_deleted":
+		"queued_for_admission", "llm_unavailable_queued", "sandbox_unavailable", "target_unhealthy", "task_deleted":
 		return true
 	default:
 		return false
