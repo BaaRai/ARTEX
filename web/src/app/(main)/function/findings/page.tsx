@@ -275,7 +275,6 @@ export default function FindingsPage() {
   const statsQuery = useQuery({
     queryKey: queryKeys.findingStats(company),
     queryFn: () => api.findingStats(company),
-    placeholderData: keepPreviousData,
     refetchInterval: 5000,
     ...POLL,
   });
