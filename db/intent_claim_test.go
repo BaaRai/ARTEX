@@ -500,6 +500,50 @@ WHERE id=$3 AND exploration_id=$4 AND kind='intent' AND state='open' AND ` + int
 	}
 }
 
+// A queued rerun fences the stale settle too. A retarget stops the swept intent
+// and the rerun endpoint reopens it; neither write is a claim, so without the
+// reopen's claim_generation bump the first run's settle — which never saw a
+// newer claim — would still match the reopened row and mark it done before the
+// requested rerun can claim it. ReopenIntent advances the generation, fencing
+// the late settle and keeping the intent on the frontier for the rerun.
+func TestSettleIntentUnclaimedFencesReopenWithoutClaim(t *testing.T) {
+	d, a, _ := openClaimInstances(t)
+	id := addClaimIntent(t, a)
+	_, generation := claimIntentToken(t, a, id, "work#1")
+
+	// The head run loses its claim and the intent is swept back to open.
+	ageClaimHeartbeat(t, d, id, IntentClaimTTL+time.Second)
+	mustResetRunning(t, a, 1)
+
+	// A retarget stops the swept intent (SetNodeState: no claim, no bump).
+	if err := a.SetNodeState(id, "stopped"); err != nil {
+		t.Fatal(err)
+	}
+	// The operator's rerun reopens it; ReopenIntent bumps the generation.
+	reopened, err := a.ReopenIntent(id)
+	if err != nil || !reopened {
+		t.Fatalf("reopen: reopened=%v err=%v", reopened, err)
+	}
+
+	// The first run's settle is fenced by the reopen's generation bump: the
+	// intent stays open for the requested rerun instead of closing on the
+	// stale result.
+	settled, err := a.SettleIntentUnclaimed(id, "work#1", "done", generation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settled {
+		t.Fatal("settled a reopened intent the stale run had claimed before the rerun")
+	}
+	if row := readClaimRow(t, d, id); row.state != "open" {
+		t.Fatalf("rejected settle changed the intent: %+v", row)
+	}
+	// The rerun's new claim advances the generation and proceeds normally.
+	if _, currentGeneration := claimIntentToken(t, a, id, "work#2"); currentGeneration <= generation {
+		t.Fatalf("rerun claim generation=%d, want past %d", currentGeneration, generation)
+	}
+}
+
 // A live claim (not yet swept) and a never-claimed intent (no owner) are both
 // out of scope for the swept-state CAS.
 func TestSettleIntentUnclaimedRejectsLiveAndNeverClaimed(t *testing.T) {

@@ -1843,6 +1843,14 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 				log.Printf("[worker %s] task %s intent #%d claim lost and the run's result activity was not stored; leaving the intent on the frontier to be rerun", name, t.ID, intent.ID)
 				return true
 			}
+			// A task pause that landed after the claim-loss cancel keeps the pause
+			// rule — the normal completion path below rolls the intent back to open
+			// on pause too — so do not settle: the swept intent stays open for
+			// resume instead of closing done/exhausted under a paused task.
+			if e.IsPaused(t.ID) {
+				log.Printf("[worker %s] task %s intent #%d claim lost while the task is paused; leaving the intent open for resume", name, t.ID, intent.ID)
+				return true
+			}
 			settled, serr := t.Store.SettleIntentUnclaimed(intent.ID, name, state, claimGen)
 			if serr != nil {
 				log.Printf("[worker %s] task %s intent #%d claim lost: failed to settle the unclaimed intent as %s: %v", name, t.ID, intent.ID, state, serr)

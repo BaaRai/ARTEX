@@ -244,3 +244,65 @@ func TestClaimLostDetachedChatRunKeepsResult(t *testing.T) {
 		t.Fatalf("intent state=%q after the detached chat run lost its claim, want done", state)
 	}
 }
+
+// pausingClaimLostProvider behaves like claimLostProvider but pauses the task
+// when the claim-loss cancellation lands, before it completes: the run's
+// settlement then sees a paused task.
+type pausingClaimLostProvider struct {
+	e      *Engine
+	taskID string
+}
+
+func (p pausingClaimLostProvider) Stream(ctx context.Context, _ llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	return func(yield func(llm.StreamEvent, error) bool) {
+		select {
+		case <-ctx.Done():
+			p.e.Pause(p.taskID, agent.AbortPausedByUser)
+		case <-time.After(30 * time.Second):
+			panic("pausingClaimLostProvider: the run context was never cancelled")
+		}
+		if !yield(llm.StreamEvent{Type: llm.SETextDelta, Text: "probe finished"}, nil) {
+			return
+		}
+		yield(llm.StreamEvent{Type: llm.SEMessageDelta, StopReason: "end_turn"}, nil)
+	}
+}
+
+func (p pausingClaimLostProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	return accumulateStreamForTest(ctx, p.Stream, req)
+}
+
+// A task pause that lands after the claim-loss cancel keeps the pause rule: the
+// completed run does not settle the swept intent, which stays open for resume.
+// SettleIntentUnclaimed checks only the intent row, so without this the run
+// would close done/exhausted under a paused task; the normal completion path
+// rolls the intent back to open on pause too, and this keeps the two consistent
+// (and matches the pre-PR behavior of the claim-loss path).
+func TestClaimLostCompletedRunYieldsToTaskPause(t *testing.T) {
+	f := newTargetScopeFixture(t)
+	task := f.newTask(t)
+	intentID, err := task.Store.AddIntent(map[string]any{"summary": "probe the estate"}, 1, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, generation := sweepClaimedIntent(t, f, task, intentID, false)
+
+	intent, err := task.Store.GetNode(intentID)
+	if err != nil || intent == nil {
+		t.Fatalf("intent=%v err=%v", intent, err)
+	}
+	worker := agent.NewWorker(pausingClaimLostProvider{f.e, task.ID}, "test-model", f.m.dir, nil, 0, 20)
+	if !f.e.beginTaskOperation(task.ID) {
+		t.Fatal("beginTaskOperation failed")
+	}
+	f.e.runIntent(context.Background(), task, "work#1", worker, intent, "superseded-"+token, generation, time.Now().Add(-70*time.Second), "", "")
+	f.e.decInflight(task.ID)
+
+	got, err := task.Store.GetNode(intentID)
+	if err != nil || got == nil {
+		t.Fatalf("intent=%v err=%v", got, err)
+	}
+	if got.State != "open" {
+		t.Fatalf("intent state=%q after the completed run lost its claim during a pause, want it left open for resume", got.State)
+	}
+}
