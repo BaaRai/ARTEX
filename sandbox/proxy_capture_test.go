@@ -414,17 +414,20 @@ func TestEgressProxyCaptureUpstreamDownFailsClosed(t *testing.T) {
 	if n := hits.Load(); n != 0 {
 		t.Fatalf("target reached %d time(s) without the recorder", n)
 	}
-	var errs int
+	var captureErrs, targetErrs int
 	for _, e := range auditEntries(t, logFile) {
 		if e.Decision == "allow" {
 			t.Fatalf("allow logged with the recorder down: %+v", e)
 		}
 		if e.Decision == "error" {
-			errs++
+			targetErrs++
+		}
+		if e.Decision == EgressDecisionCaptureError {
+			captureErrs++
 		}
 	}
-	if errs != 2 {
-		t.Fatalf("%d error entries, want 2", errs)
+	if targetErrs != 0 || captureErrs != 2 {
+		t.Fatalf("target errors=%d capture errors=%d, want 0 and 2", targetErrs, captureErrs)
 	}
 }
 

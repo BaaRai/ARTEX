@@ -683,6 +683,10 @@ const (
 	// EgressDecisionCancelled records a client-side cancellation/timeout of a
 	// request or tunnel, not an upstream target failure. Target health ignores it.
 	EgressDecisionCancelled = "cancelled"
+	// EgressDecisionCaptureError records a failure of the recording-proxy capture
+	// hop (dial or CONNECT handshake), not of the target behind it. The failure
+	// stays visible in the audit log; target health ignores it.
+	EgressDecisionCaptureError = "capture_error"
 )
 
 func (p *EgressPolicy) resolve(ctx context.Context, host string) ([]netip.Addr, error) {

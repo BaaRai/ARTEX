@@ -117,6 +117,54 @@ func TestReadNewEgressLogReadsNewFileFromZero(t *testing.T) {
 
 // A single line longer than the scan window must not stall the cursor: the
 // reader skips the oversized chunk and still delivers following valid records.
+// The suffix of an oversized line after the skipped scan window must be
+// discarded through its newline, not parsed as a standalone record.
+func TestReadNewEgressLogDiscardsOversizedLineSuffix(t *testing.T) {
+	dir := t.TempDir()
+	taskDir := filepath.Join(dir, "egress-audit", "7")
+	if err := os.MkdirAll(taskDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(taskDir, "egress.jsonl")
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cur := &egressAuditCursor{}
+	if _, err := readNewEgressLog(dir, "7", cur); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(strings.Repeat("x", 1<<20) + "{}\n"); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	for i := 0; i < 3; i++ {
+		got, err := readNewEgressLog(dir, "7", cur)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 0 {
+			t.Fatalf("oversized line suffix parsed as record: %+v", got)
+		}
+	}
+	good, _ := json.Marshal(sandbox.EgressLogEntry{TaskID: "7", TS: "2026-12-19T14:56:32Z", Host: "10.0.0.5", Port: 43300, Protocol: "capture-https-connect", Decision: "error"})
+	f, err = os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write(append(good, '\n')); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	got, err := readNewEgressLog(dir, "7", cur)
+	if err != nil || len(got) != 1 || got[0].Host != "10.0.0.5" {
+		t.Fatalf("record after oversized line = %+v, err=%v", got, err)
+	}
+}
+
 func TestReadNewEgressLogSkipsOversizedLine(t *testing.T) {
 	dir := t.TempDir()
 	taskDir := filepath.Join(dir, "egress-audit", "7")

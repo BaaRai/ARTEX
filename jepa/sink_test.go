@@ -346,6 +346,57 @@ func TestArchiveRotatesFullLegacyShardWithoutDeletingIt(t *testing.T) {
 	}
 }
 
+// A restart on a day with suffix shards resumes the highest existing shard
+// instead of appending new rows to the base file after newer shard rows.
+func TestSinkRestartResumesHighestShard(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	clock := newClock()
+	day := clock.Now().UTC().Format("20060102")
+	line, err := json.Marshal(Transition{V: WireVersion, Task: 1, Exchange: "100-0001"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	line = append(line, '\n')
+	base := filepath.Join(dir, "transitions-"+day+".jsonl")
+	shard := filepath.Join(dir, "transitions-"+day+"-1.jsonl")
+	if err := os.WriteFile(base, line, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(shard, line, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := &sink{
+		root: root, ch: make(chan Transition, 2), now: clock.Now,
+		maxFile: int64(10 * len(line)), flushEvery: time.Hour,
+	}
+	s.wg.Add(1)
+	go s.run()
+	s.offer(Transition{V: WireVersion, Task: 1, Exchange: "100-0002"})
+	s.close()
+	if s.written.Load() != 1 || s.dropped.Load() != 0 {
+		t.Fatalf("written=%d dropped=%d", s.written.Load(), s.dropped.Load())
+	}
+	rawBase, err := os.ReadFile(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Count(rawBase, []byte("\n")) != 1 {
+		t.Fatalf("base archive got %d lines after restart, want 1", bytes.Count(rawBase, []byte("\n")))
+	}
+	rawShard, err := os.ReadFile(shard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Count(rawShard, []byte("\n")) != 2 {
+		t.Fatalf("highest shard got %d lines after restart, want 2", bytes.Count(rawShard, []byte("\n")))
+	}
+}
+
 // Reopening an archive after an interrupted flush truncates an incomplete
 // trailing record before the next append.
 func TestOpenArchiveTruncatesIncompleteTail(t *testing.T) {

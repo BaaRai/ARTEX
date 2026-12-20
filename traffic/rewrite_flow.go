@@ -708,7 +708,7 @@ func (s *sink) HTTPConnectError(f *mproxy.Flow, err error) {
 		return
 	}
 	taskID := s.t.peekFlowTaskID(f)
-	if taskID != "" && reportableConnectError(err) {
+	if taskID != "" && reportableConnectError(f, err) {
 		s.t.observeFlowTransportFailure(f, taskID, http.StatusBadGateway, "proxy")
 	}
 	s.t.forgetFlowTask(f)
@@ -770,22 +770,36 @@ func requestFailureStatus(err error) int {
 }
 
 // reportableConnectError keeps client-side CONNECT response write failures out
-// of target health while preserving actual upstream dial failures.
-func reportableConnectError(err error) bool {
+// of target health while preserving upstream dial and CONNECT write failures.
+// A net.OpError with Op "write" is client-side only when its destination is the
+// client connection's remote address; a failure writing CONNECT to the egress
+// proxy carries the proxy's address and remains reportable.
+func reportableConnectError(f *mproxy.Flow, err error) bool {
 	if !reportableTransportError(err) {
 		return false
 	}
-	if errors.Is(err, io.ErrShortWrite) || errors.Is(err, io.ErrClosedPipe) || errors.Is(err, net.ErrClosed) {
+	return !clientConnectWriteFailure(f, err)
+}
+
+func clientConnectWriteFailure(f *mproxy.Flow, err error) bool {
+	if err == nil {
 		return false
+	}
+	if errors.Is(err, io.ErrShortWrite) || errors.Is(err, io.ErrClosedPipe) {
+		return true
+	}
+	if strings.Contains(strings.ToLower(err.Error()), "hijack") {
+		return true
 	}
 	var op *net.OpError
-	if errors.As(err, &op) && op.Op == "write" {
+	if !errors.As(err, &op) || op.Op != "write" {
 		return false
 	}
-	if err != nil && strings.Contains(strings.ToLower(err.Error()), "hijack") {
+	if f == nil || f.ConnContext == nil || f.ConnContext.ClientConn == nil || f.ConnContext.ClientConn.Conn == nil {
 		return false
 	}
-	return true
+	remote := f.ConnContext.ClientConn.Conn.RemoteAddr()
+	return remote != nil && op.Addr != nil && remote.String() == op.Addr.String()
 }
 
 // observeFlowTransportFailure reports one proxy transport failure attributed to

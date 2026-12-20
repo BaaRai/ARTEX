@@ -320,6 +320,69 @@ func TestTargetHealthTransportWindowPrunesOldFailures(t *testing.T) {
 	}
 }
 
+func TestTargetHealthTransportTrimsTrailingDNSDots(t *testing.T) {
+	tr := NewTargetHealthTracker()
+	now := time.Unix(6_500, 0)
+	tr.now = func() time.Time { return now }
+	tr.Observe(TargetHealthSample{TaskID: "7", Host: "app.example.test:443", StatusCode: 200, Scheme: "https", At: now})
+	for i := 0; i < 4; i++ {
+		now = now.Add(time.Second)
+		if _, warn := tr.ObserveTransport(transportSample("7", "APP.EXAMPLE.TEST.:0443", "proxy", fmt.Sprintf("d%d", i), now)); warn {
+			t.Fatalf("warned early at %d", i+1)
+		}
+	}
+	now = now.Add(time.Second)
+	ev, warn := tr.ObserveTransport(transportSample("7", "app.example.test.:443", "proxy", "d4", now))
+	if !warn || ev.Host != "app.example.test:443" || ev.Scheme != "https" {
+		t.Fatalf("trailing-dot lookup = warn=%v ev=%+v", warn, ev)
+	}
+}
+
+func TestTargetHealthTransportEscalationAnchorsWindowAtNewestEvent(t *testing.T) {
+	tr := NewTargetHealthTracker()
+	base := time.Unix(8_000, 0)
+	tr.now = func() time.Time { return base }
+	const host = "app.example.test:443"
+	tr.Observe(TargetHealthSample{TaskID: "7", Host: host, StatusCode: 200, Scheme: "https", At: base})
+	for i := 0; i < 5; i++ {
+		at := base.Add(time.Duration(i) * time.Second)
+		if _, warn := tr.ObserveTransport(transportSample("7", host, "proxy", fmt.Sprintf("w%d", i), at)); i == 4 && !warn {
+			t.Fatal("missing warning at 5 failures")
+		}
+	}
+	// One live failure at T+40 is already in the future relative to a late audit
+	// record. Nine late failures at T+21..T+29 span 19s together with T+40, so
+	// they must not escalate: only the failures within 15s of T+40 count.
+	if _, warn := tr.ObserveTransport(transportSample("7", host, "proxy", "live", base.Add(40*time.Second))); warn {
+		t.Fatal("single live failure escalated")
+	}
+	for i := 0; i < 9; i++ {
+		at := base.Add(time.Duration(21+i) * time.Second)
+		if ev, warn := tr.ObserveTransport(transportSample("7", host, "audit:capture-https-connect", fmt.Sprintf("late-%d", i), at)); warn || ev.Unreachable {
+			t.Fatalf("late failures spanning >15s escalated: ev=%+v", ev)
+		}
+	}
+}
+
+func TestTargetHealthTransportDelayedOldFailureCannotCompleteNewBurst(t *testing.T) {
+	tr := NewTargetHealthTracker()
+	base := time.Unix(8_500, 0)
+	tr.now = func() time.Time { return base }
+	const host = "app.example.test:443"
+	tr.Observe(TargetHealthSample{TaskID: "7", Host: host, StatusCode: 200, Scheme: "https", At: base})
+	for i := 0; i < 4; i++ {
+		at := base.Add(time.Duration(40+i) * time.Second)
+		if _, warn := tr.ObserveTransport(transportSample("7", host, "proxy", fmt.Sprintf("live-%d", i), at)); warn {
+			t.Fatalf("warned early at %d", i+1)
+		}
+	}
+	// A delayed audit failure older than the 30s window of the live burst must
+	// be pruned against the newest event, not appended as the fifth failure.
+	if ev, warn := tr.ObserveTransport(transportSample("7", host, "audit:capture-https-connect", "old", base.Add(5*time.Second))); warn || ev.Unreachable {
+		t.Fatalf("delayed old failure completed the burst: ev=%+v", ev)
+	}
+}
+
 func TestTargetHealthTransportRecoverAndOtherHealthy(t *testing.T) {
 	tr := NewTargetHealthTracker()
 	base := time.Unix(7_000, 0)

@@ -58,6 +58,13 @@ func newStagnationLink(m *Manager, tracker *traffic.StagnationTracker) *stagnati
 		wake: make(chan struct{}, 1), sem: make(chan struct{}, 4), done: make(chan struct{}),
 		auditCursors: map[string]*egressAuditCursor{}, auditStop: make(chan struct{}),
 	}
+	if m != nil {
+		for _, t := range m.List() {
+			if t != nil && t.ID != "" {
+				l.auditCursors[t.ID] = &egressAuditCursor{}
+			}
+		}
+	}
 	go l.run()
 	l.auditWG.Add(1)
 	go l.auditLoop()
@@ -168,6 +175,32 @@ func (m *Manager) startStagnation() {
 	m.traffic.AddTransportObserver(l.observedTransport)
 }
 
+// markStartupTask records a task loaded from persistence at server startup so
+// its existing egress audit history is skipped; tasks created after startup are
+// read from offset zero by scanEgressAudit.
+func (l *stagnationLink) markStartupTask(id string) {
+	if l == nil || id == "" {
+		return
+	}
+	l.auditMu.Lock()
+	defer l.auditMu.Unlock()
+	if _, ok := l.auditCursors[id]; !ok {
+		l.auditCursors[id] = &egressAuditCursor{}
+	}
+}
+
+func observedURLScheme(o traffic.Observed) string {
+	raw := strings.TrimSpace(o.URL)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(u.Scheme))
+}
+
 // targetHealthHost returns canonical host:port for a health sample. The URL
 // supplies the default port when the host has none, so normal exchanges and
 // transport failures meet under the same (task, host:port) key.
@@ -224,7 +257,7 @@ func (l *stagnationLink) observed(o traffic.Observed) {
 	if l.health != nil {
 		hev, warn := l.health.Observe(traffic.TargetHealthSample{
 			TaskID: o.TaskID, Host: targetHealthHost(o), Method: o.Method, Template: o.Template,
-			StatusCode: o.Status, ExchangeID: o.ID, At: o.At,
+			StatusCode: o.Status, ExchangeID: o.ID, Scheme: observedURLScheme(o), At: o.At,
 		})
 		if warn {
 			l.queueHealthLocked(hev)
@@ -252,7 +285,8 @@ func (l *stagnationLink) observedTransport(o traffic.Observed) {
 	}
 	hev, warn := l.health.ObserveTransport(traffic.TargetHealthSample{
 		TaskID: o.TaskID, Host: targetHealthHost(o), Method: o.Method, Template: o.Template,
-		StatusCode: o.Status, ExchangeID: o.ID, Transport: true, Source: o.Source, At: o.At,
+		StatusCode: o.Status, ExchangeID: o.ID, Transport: true, Source: o.Source,
+		Scheme: observedURLScheme(o), At: o.At,
 	})
 	if warn {
 		l.queueHealthLocked(hev)
@@ -268,15 +302,16 @@ func (l *stagnationLink) scanEgressAudit() {
 	if l == nil || l.m == nil || l.m.dir == "" || l.health == nil {
 		return
 	}
+	tasks := l.m.List()
 	l.auditMu.Lock()
 	defer l.auditMu.Unlock()
-	for _, t := range l.m.List() {
+	for _, t := range tasks {
 		if t == nil || t.ID == "" || isTerminalStatus(t.lifecycleSnapshot().Status) {
 			continue
 		}
 		cur := l.auditCursors[t.ID]
 		if cur == nil {
-			cur = &egressAuditCursor{}
+			cur = &egressAuditCursor{pendingNew: true}
 			l.auditCursors[t.ID] = cur
 		}
 		entries, err := readNewEgressLog(l.m.dir, t.ID, cur)
@@ -296,7 +331,7 @@ func (l *stagnationLink) observeEgressEntry(taskID string, e sandbox.EgressLogEn
 	if l == nil || l.health == nil || e.Decision != sandbox.EgressDecisionError {
 		return
 	}
-	host := strings.ToLower(strings.TrimSpace(e.Host))
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(e.Host)), ".")
 	if host == "" || e.Port <= 0 || e.Port > 65535 {
 		return
 	}
@@ -442,6 +477,7 @@ func (s *Server) pauseTaskForTargetHealth(ev traffic.TargetHealthEvent) {
 	if !ok || t == nil {
 		return
 	}
+	planResets := t.planResets.Load()
 	probeCtx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	pause := s.shouldPauseForTargetHealth(probeCtx, ev)
 	cancel()
@@ -452,7 +488,6 @@ func (s *Server) pauseTaskForTargetHealth(ev traffic.TargetHealthEvent) {
 	if isTerminalStatus(lifecycle.Status) || lifecycle.Paused {
 		return
 	}
-	planResets := t.planResets.Load()
 	_, err := s.applyTaskControlWithCauseCheck(t, "pause", agent.AbortTargetUnhealthy, func() error {
 		if s.m.stagnation == nil || s.m.stagnation.health == nil || !s.m.stagnation.health.EventCurrent(ev) {
 			return errTargetHealthOutageStale

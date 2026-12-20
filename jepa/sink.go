@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -180,6 +182,38 @@ func (s *sink) run() {
 		}
 		return fmt.Sprintf("transitions-%s-%d.jsonl", d, idx)
 	}
+	highestExistingShard := func(d string) (int, bool) {
+		dir, err := s.root.Open(".")
+		if err != nil {
+			return 0, false
+		}
+		defer dir.Close()
+		entries, err := dir.ReadDir(-1)
+		if err != nil {
+			return 0, false
+		}
+		base := "transitions-" + d + ".jsonl"
+		prefix := "transitions-" + d + "-"
+		best := 0
+		for _, e := range entries {
+			name := e.Name()
+			if name == base {
+				continue
+			}
+			if !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, ".jsonl") {
+				continue
+			}
+			num := strings.TrimSuffix(strings.TrimPrefix(name, prefix), ".jsonl")
+			idx, err := strconv.Atoi(num)
+			if err != nil || idx <= 0 || idx >= maxArchiveShards || strconv.Itoa(idx) != num {
+				continue
+			}
+			if idx > best {
+				best = idx
+			}
+		}
+		return best, true
+	}
 	// ensureOpen selects the active shard for day d and makes sure need bytes
 	// still fit. When the current shard would overflow limit it is flushed and
 	// closed, and the next suffix shard (transitions-YYYYMMDD-<n>.jsonl) is
@@ -203,7 +237,12 @@ func (s *sink) run() {
 				}
 			}
 			shardDay = d
-			shard = 0
+			hi, ok := highestExistingShard(d)
+			if !ok {
+				s.dropped.Add(1)
+				return false
+			}
+			shard = hi
 		}
 		if f != nil && day == d {
 			if size+need <= limit {

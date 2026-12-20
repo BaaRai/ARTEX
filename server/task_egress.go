@@ -180,6 +180,9 @@ type egressAuditCursor struct {
 	info        os.FileInfo
 	initialized bool
 	pendingNew  bool
+	// discard skips the rest of an oversized line whose prefix was already
+	// consumed, until its terminating newline, so a later suffix is never parsed.
+	discard bool
 }
 
 // readNewEgressLog reads complete JSONL records appended to
@@ -206,6 +209,7 @@ func readNewEgressLog(dataDir, taskID string, cur *egressAuditCursor) ([]sandbox
 			cur.pendingNew = true
 			cur.offset = 0
 			cur.info = nil
+			cur.discard = false
 		}
 		return nil, err
 	}
@@ -232,6 +236,7 @@ func readNewEgressLog(dataDir, taskID string, cur *egressAuditCursor) ([]sandbox
 			// this reader existed.
 			cur.offset = fi.Size()
 		}
+		cur.discard = false
 		cur.info = fi
 		cur.initialized = true
 		cur.pendingNew = false
@@ -250,6 +255,16 @@ func readNewEgressLog(dataDir, taskID string, cur *egressAuditCursor) ([]sandbox
 	raw, err := io.ReadAll(io.LimitReader(f, maxScan))
 	if err != nil {
 		return nil, err
+	}
+	if cur.discard {
+		i := bytes.IndexByte(raw, '\n')
+		if i < 0 {
+			cur.offset += int64(len(raw))
+			return nil, nil
+		}
+		cur.offset += int64(i + 1)
+		cur.discard = false
+		raw = raw[i+1:]
 	}
 	var entries []sandbox.EgressLogEntry
 	consumed := 0
@@ -271,8 +286,10 @@ func readNewEgressLog(dataDir, taskID string, cur *egressAuditCursor) ([]sandbox
 	}
 	if consumed == 0 && len(raw) == maxScan {
 		// A single line longer than the scan window must not stall the cursor
-		// forever: skip the oversized chunk and continue at the next poll.
+		// forever: skip the oversized chunk and discard the rest of that line on
+		// the next poll instead of parsing its suffix as a new record.
 		cur.offset += int64(len(raw))
+		cur.discard = true
 		return entries, nil
 	}
 	cur.offset += int64(consumed)

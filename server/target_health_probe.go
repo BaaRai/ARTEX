@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"strconv"
@@ -11,6 +13,8 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/traffic"
 )
 
@@ -22,22 +26,58 @@ const (
 
 type targetLivenessDial func(ctx context.Context, host string, port int) (net.Conn, error)
 
+var errTargetProbeBlocked = errors.New("target health probe blocked by target gate or block rule")
+
 // probeTargetLiveness runs the pre-pause active liveness check: two TCP/HEAD
 // attempts spaced two seconds apart, each with a three-second deadline, through
-// the task's pinned sandbox egress dialer. It returns true as soon as one
-// attempt receives an HTTP status below 500.
-func (s *Server) probeTargetLiveness(ctx context.Context, taskID, hostPort string) bool {
+// the task's pinned sandbox egress dialer and configured upstream proxy. It
+// returns true as soon as one attempt receives an HTTP status below 500 on the
+// endpoint's observed scheme.
+func (s *Server) probeTargetLiveness(ctx context.Context, ev traffic.TargetHealthEvent) bool {
 	if s != nil && s.targetHealthProbe != nil {
-		return s.targetHealthProbe(ctx, taskID, hostPort)
+		return s.targetHealthProbe(ctx, ev.TaskID, ev.Host, ev.Scheme)
 	}
-	return s.probeTargetLivenessDefault(ctx, taskID, hostPort)
+	return s.probeTargetLivenessDefault(ctx, ev)
 }
 
-func (s *Server) probeTargetLivenessDefault(ctx context.Context, taskID, hostPort string) bool {
+func probeTargetScheme(scheme string, port int) string {
+	switch strings.ToLower(strings.TrimSpace(scheme)) {
+	case "http":
+		return "http"
+	case "https":
+		return "https"
+	}
+	switch port {
+	case 443:
+		return "https"
+	case 80:
+		return "http"
+	}
+	return ""
+}
+
+func probeTargetURL(scheme, host string, port int) string {
+	if scheme == "" {
+		scheme = probeTargetScheme("", port)
+		if scheme == "" {
+			scheme = "http"
+		}
+	}
+	return scheme + "://" + net.JoinHostPort(host, strconv.Itoa(port)) + "/"
+}
+
+func (s *Server) probeTargetLivenessDefault(ctx context.Context, ev traffic.TargetHealthEvent) bool {
 	if s == nil || s.m == nil || s.m.pg == nil {
 		return false
 	}
-	_, portStr, err := net.SplitHostPort(hostPort)
+	taskID := strings.TrimSpace(ev.TaskID)
+	if taskID == "" {
+		return false
+	}
+	if _, err := strconv.ParseInt(taskID, 10, 64); err != nil {
+		return false
+	}
+	host, portStr, err := net.SplitHostPort(ev.Host)
 	if err != nil {
 		return false
 	}
@@ -45,20 +85,140 @@ func (s *Server) probeTargetLivenessDefault(ctx context.Context, taskID, hostPor
 	if err != nil || port <= 0 || port > 65535 {
 		return false
 	}
-	info, err := taskSandboxRunInfoChecked(s.m.pg, s.m.dir, taskID)
-	if err != nil {
-		return false
-	}
-	pctx := agent.WithSandboxRunInfo(context.Background(), info)
+	// taskSandboxRunInfo attaches the RefreshScope/ResolveDeny callbacks, so
+	// SandboxEgressPolicy reloads the current approved scope and block rules on
+	// every Check instead of reusing a startup snapshot.
+	info := taskSandboxRunInfo(s.m.pg, s.m.dir, taskID)
+	pctx := agent.WithSandboxRunInfo(ctx, info)
 	pol := agent.SandboxEgressPolicy(pctx)
 	if pol == nil {
 		return false
 	}
-	dial := func(dctx context.Context, host string, port int) (net.Conn, error) {
-		conn, _, err := pol.DialPinned(dctx, host, port, "target_health")
+	var baseDial func(context.Context, string, string) (net.Conn, error)
+	if proxy := strings.TrimSpace(s.m.GlobalProxy()); proxy != "" {
+		open, err := traffic.ProxyDialer(proxyURLString(proxy))
+		if err != nil {
+			return false
+		}
+		baseDial = open
+	} else {
+		d := &net.Dialer{Timeout: targetHealthProbeTimeout, KeepAlive: 30 * time.Second}
+		baseDial = d.DialContext
+	}
+	// The Dialer receives the pinned IP address the policy just approved. Check
+	// gate-only URL/fuzzy-IP block rules on that exact address immediately before
+	// opening the connection.
+	pol.Dialer = func(dctx context.Context, network, addr string) (net.Conn, error) {
+		pinnedHost, pinnedPortStr, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		pinnedPort, err := strconv.Atoi(pinnedPortStr)
+		if err != nil || pinnedPort <= 0 || pinnedPort > 65535 {
+			return nil, errTargetProbeBlocked
+		}
+		blocked, err := s.probeTargetBlocked(dctx, taskID, host, port, pinnedHost, pinnedPort, probeTargetScheme(ev.Scheme, port))
+		if err != nil {
+			return nil, err
+		}
+		if blocked {
+			return nil, errTargetProbeBlocked
+		}
+		return baseDial(dctx, network, addr)
+	}
+	scheme := probeTargetScheme(ev.Scheme, port)
+	dial := func(dctx context.Context, h string, p int) (net.Conn, error) {
+		if !s.probeTargetGateAllowed(dctx, taskID, h, p, scheme) {
+			return nil, errTargetProbeBlocked
+		}
+		conn, _, err := pol.DialPinned(dctx, h, p, "target_health")
 		return conn, err
 	}
-	return probeTargetLivenessWithDial(ctx, hostPort, dial, waitProbeSpacing)
+	return probeTargetLivenessWithDial(ctx, ev.Host, scheme, dial, waitProbeSpacing)
+}
+
+// probeTargetGateAllowed applies the task's Target Gate (when enabled) to the
+// probe URL without creating an approval request or logging a new request: the
+// target must already be covered by its rules, exemptions, grants or pin.
+func (s *Server) probeTargetGateAllowed(ctx context.Context, taskID, host string, port int, scheme string) bool {
+	if s == nil || s.m == nil || s.m.pg == nil {
+		return false
+	}
+	tid, err := strconv.ParseInt(taskID, 10, 64)
+	if err != nil || tid <= 0 {
+		return false
+	}
+	t, ok := s.m.Task(taskID)
+	if !ok || t == nil {
+		return false
+	}
+	if !t.targetGate.Load() {
+		return true
+	}
+	if s.m.interceptor == nil {
+		return false
+	}
+	scope := t.targetScope(0)
+	rawURL := probeTargetURL(scheme, host, port)
+	input, err := json.Marshal(map[string]string{"url": rawURL})
+	if err != nil {
+		return false
+	}
+	reqs, res := s.m.interceptor.CheckTargets(intercept.WithTargetScope(ctx, scope), scope, "WebFetch", input)
+	return res.Code == "" && len(reqs) == 0
+}
+
+// probeTargetBlocked checks global and task block rules against the probe URL,
+// hostname and pinned address. URL and fuzzy-IP rules are gate-only in the
+// sandbox egress policy, so this closes that gap for the panel-originated HEAD.
+func (s *Server) probeTargetBlocked(ctx context.Context, taskID, host string, port int, pinnedHost string, pinnedPort int, scheme string) (bool, error) {
+	if s == nil || s.m == nil || s.m.pg == nil {
+		return true, errors.New("no database")
+	}
+	tid, err := strconv.ParseInt(taskID, 10, 64)
+	if err != nil || tid <= 0 {
+		return true, errors.New("invalid task id")
+	}
+	rules, err := s.m.pg.ListAssetInterceptRules()
+	if err != nil {
+		return true, err
+	}
+	block, _, err := s.m.pg.Assets().TaskInterceptRulesSplit(tid)
+	if err != nil {
+		return true, err
+	}
+	rules = append(rules, block...)
+	if pinnedPort <= 0 || pinnedPort > 65535 {
+		return true, errors.New("invalid pinned port")
+	}
+	return probeTargetRuleBlocked(rules, host, port, pinnedHost, scheme), nil
+}
+
+func probeTargetRuleBlocked(rules []db.AssetInterceptRule, host string, port int, pinnedHost, scheme string) bool {
+	domains := []string{}
+	ips := []string{}
+	if h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), "."); h != "" {
+		if net.ParseIP(h) != nil {
+			ips = append(ips, h)
+		} else {
+			domains = append(domains, h)
+		}
+	}
+	if p := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(pinnedHost)), "."); p != "" {
+		if net.ParseIP(p) != nil {
+			ips = append(ips, p)
+		} else {
+			domains = append(domains, p)
+		}
+	}
+	urls := []string{}
+	if scheme == "" {
+		urls = []string{probeTargetURL("http", host, port), probeTargetURL("https", host, port)}
+	} else {
+		urls = []string{probeTargetURL(scheme, host, port)}
+	}
+	_, _, hit := db.MatchAssetInterceptRules(rules, domains, ips, urls)
+	return hit
 }
 
 func waitProbeSpacing(ctx context.Context, d time.Duration) bool {
@@ -72,7 +232,7 @@ func waitProbeSpacing(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-func probeTargetLivenessWithDial(ctx context.Context, hostPort string, dial targetLivenessDial, wait func(context.Context, time.Duration) bool) bool {
+func probeTargetLivenessWithDial(ctx context.Context, hostPort, scheme string, dial targetLivenessDial, wait func(context.Context, time.Duration) bool) bool {
 	host, portStr, err := net.SplitHostPort(hostPort)
 	if err != nil {
 		return false
@@ -81,6 +241,7 @@ func probeTargetLivenessWithDial(ctx context.Context, hostPort string, dial targ
 	if err != nil || port <= 0 || port > 65535 {
 		return false
 	}
+	scheme = probeTargetScheme(scheme, port)
 	for attempt := 0; attempt < targetHealthProbeAttempts; attempt++ {
 		if attempt > 0 && !wait(ctx, targetHealthProbeSpacing) {
 			return false
@@ -89,11 +250,19 @@ func probeTargetLivenessWithDial(ctx context.Context, hostPort string, dial targ
 			return false
 		}
 		actx, cancel := context.WithTimeout(ctx, targetHealthProbeTimeout)
-		status := probeHTTPHead(actx, host, port, dial, false)
-		if status == 0 {
-			// A TLS target rejects the plaintext HEAD; retry the same attempt
-			// over TLS before declaring the host unreachable.
+		var status int
+		switch scheme {
+		case "https":
 			status = probeHTTPHead(actx, host, port, dial, true)
+		case "http":
+			status = probeHTTPHead(actx, host, port, dial, false)
+		default:
+			// Unknown scheme: try TLS first so a TLS listener's plaintext 400
+			// protocol rejection is never mistaken for an application answer.
+			status = probeHTTPHead(actx, host, port, dial, true)
+			if status == 0 && actx.Err() == nil {
+				status = probeHTTPHead(actx, host, port, dial, false)
+			}
 		}
 		cancel()
 		if status > 0 && status < 500 {
@@ -142,8 +311,9 @@ func probeHTTPHead(ctx context.Context, host string, port int, dial targetLivene
 }
 
 // shouldPauseForTargetHealth applies the pre-pause active liveness check,
-// clears the transport outage when the target answers, and refuses to pause an
-// entire task while another target host:port remains healthy and active.
+// clears the transport outage when the target answers, re-arms escalation when
+// a healthy sibling defers the pause, and refuses to pause an entire task while
+// another target host:port remains healthy and active.
 func (s *Server) shouldPauseForTargetHealth(ctx context.Context, ev traffic.TargetHealthEvent) bool {
 	if s == nil || s.m == nil || s.m.stagnation == nil || s.m.stagnation.health == nil {
 		return false
@@ -152,11 +322,12 @@ func (s *Server) shouldPauseForTargetHealth(ctx context.Context, ev traffic.Targ
 	if !health.EventCurrent(ev) {
 		return false
 	}
-	if s.probeTargetLiveness(ctx, ev.TaskID, ev.Host) {
+	if s.probeTargetLiveness(ctx, ev) {
 		health.RecoverTransport(ev.TaskID, ev.Host, ev.Outage)
 		return false
 	}
 	if health.OtherHealthyTarget(ev.TaskID, ev.Host) {
+		health.ResetEscalation(ev.TaskID, ev.Host, ev.Outage)
 		return false
 	}
 	return true

@@ -52,6 +52,7 @@ type TargetHealthSample struct {
 	ExchangeID string
 	Transport  bool
 	Source     string
+	Scheme     string
 	At         time.Time
 }
 
@@ -71,6 +72,7 @@ type TargetHealthEvent struct {
 	LastExchangeID string
 	Transport      bool
 	Unreachable    bool
+	Scheme         string
 }
 
 type targetHealthKey struct {
@@ -96,6 +98,7 @@ type targetHealthState struct {
 
 	// Host-level transport failure tracking, keyed by (task, host:port).
 	lastHealthyAt      time.Time
+	scheme             string
 	transportRecent    []transportFailureMark
 	transportSeen      map[string]time.Time
 	transportWarned    bool
@@ -149,10 +152,20 @@ func normalizeTargetHost(host string) string {
 	host = strings.ToLower(strings.TrimSpace(host))
 	if h, p, err := net.SplitHostPort(host); err == nil {
 		if norm, ok := normalizePortNumber(p); ok {
-			return net.JoinHostPort(h, norm)
+			return net.JoinHostPort(strings.TrimSuffix(h, "."), norm)
 		}
 	}
-	return host
+	return strings.TrimSuffix(host, ".")
+}
+
+func normalizeTargetScheme(scheme string) string {
+	switch strings.ToLower(strings.TrimSpace(scheme)) {
+	case "http":
+		return "http"
+	case "https":
+		return "https"
+	}
+	return ""
 }
 
 func (t *TargetHealthTracker) stateLocked(key targetHealthKey) *targetHealthState {
@@ -208,6 +221,9 @@ func (t *TargetHealthTracker) Observe(s TargetHealthSample) (TargetHealthEvent, 
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	st := t.stateLocked(key)
+	if scheme := normalizeTargetScheme(s.Scheme); scheme != "" {
+		st.scheme = scheme
+	}
 	st.lastStatus = s.StatusCode
 	st.lastExchangeID = s.ExchangeID
 
@@ -268,6 +284,7 @@ func canonicalTransportHost(host string) (string, bool) {
 		return "", false
 	}
 	h, p, err := net.SplitHostPort(host)
+	h = strings.TrimSuffix(strings.TrimSpace(h), ".")
 	if err != nil || h == "" || p == "" {
 		return "", false
 	}
@@ -286,19 +303,38 @@ func absDuration(d time.Duration) time.Duration {
 }
 
 func pruneTransportMarks(marks []transportFailureMark, now time.Time, window time.Duration) []transportFailureMark {
+	if len(marks) == 0 {
+		return marks
+	}
+	anchor := now
+	for _, m := range marks {
+		if m.at.After(anchor) {
+			anchor = m.at
+		}
+	}
+	cutoff := anchor.Add(-window)
 	out := marks[:0]
 	for _, m := range marks {
-		if now.Sub(m.at) <= window {
+		if !m.at.Before(cutoff) {
 			out = append(out, m)
 		}
 	}
 	return out
 }
 
-func pruneTimes(times []time.Time, now time.Time, window time.Duration) []time.Time {
+// pruneEscalationTimes keeps a sorted event-time window anchored at the newest
+// failure. Late audit records can arrive with a timestamp older than failures
+// already recorded; anchoring at the newest event prevents ten failures that
+// span more than the window from being counted together.
+func pruneEscalationTimes(times []time.Time, window time.Duration) []time.Time {
+	if len(times) == 0 {
+		return times
+	}
+	sort.Slice(times, func(i, j int) bool { return times[i].Before(times[j]) })
+	cutoff := times[len(times)-1].Add(-window)
 	out := times[:0]
 	for _, at := range times {
-		if now.Sub(at) <= window {
+		if !at.Before(cutoff) {
 			out = append(out, at)
 		}
 	}
@@ -368,6 +404,9 @@ func (t *TargetHealthTracker) ObserveTransport(s TargetHealthSample) (TargetHeal
 	if !st.lastHealthyAt.IsZero() && now.Before(st.lastHealthyAt) {
 		return TargetHealthEvent{}, false
 	}
+	if scheme := normalizeTargetScheme(s.Scheme); scheme != "" {
+		st.scheme = scheme
+	}
 	st.lastStatus = s.StatusCode
 	st.lastExchangeID = s.ExchangeID
 
@@ -407,6 +446,7 @@ func (t *TargetHealthTracker) ObserveTransport(s TargetHealthSample) (TargetHeal
 	}
 
 	st.transportRecent = append(st.transportRecent, transportFailureMark{at: now, source: source, id: s.ExchangeID})
+	st.transportRecent = pruneTransportMarks(st.transportRecent, now, TargetHealthTransportWindow)
 	if !st.transportWarned {
 		if len(st.transportRecent) < TargetHealthTransportMinFailures {
 			return TargetHealthEvent{}, false
@@ -419,7 +459,7 @@ func (t *TargetHealthTracker) ObserveTransport(s TargetHealthSample) (TargetHeal
 		return TargetHealthEvent{
 			TaskID: taskID, Host: host, Outage: st.transportOutage,
 			Consecutive: len(st.transportRecent), LastStatusCode: st.lastStatus,
-			LastExchangeID: st.lastExchangeID, Transport: true,
+			LastExchangeID: st.lastExchangeID, Transport: true, Scheme: st.scheme,
 		}, true
 	}
 	// Hardening against one concurrent burst: escalation cannot happen before
@@ -429,7 +469,7 @@ func (t *TargetHealthTracker) ObserveTransport(s TargetHealthSample) (TargetHeal
 		return TargetHealthEvent{}, false
 	}
 	st.escalationRecent = append(st.escalationRecent, now)
-	st.escalationRecent = pruneTimes(st.escalationRecent, now, TargetHealthTransportEscalateWindow)
+	st.escalationRecent = pruneEscalationTimes(st.escalationRecent, TargetHealthTransportEscalateWindow)
 	if len(st.escalationRecent) < TargetHealthTransportEscalateFailures {
 		return TargetHealthEvent{}, false
 	}
@@ -437,7 +477,7 @@ func (t *TargetHealthTracker) ObserveTransport(s TargetHealthSample) (TargetHeal
 	return TargetHealthEvent{
 		TaskID: taskID, Host: host, Outage: st.transportOutage,
 		Consecutive: len(st.escalationRecent), LastStatusCode: st.lastStatus,
-		LastExchangeID: st.lastExchangeID, Transport: true, Unreachable: true,
+		LastExchangeID: st.lastExchangeID, Transport: true, Unreachable: true, Scheme: st.scheme,
 	}, true
 }
 
