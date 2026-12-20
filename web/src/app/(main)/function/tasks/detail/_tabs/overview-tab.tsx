@@ -1567,7 +1567,7 @@ function TaskJepaCard({ taskId }: { taskId: string }) {
           {status.mode !== "off" && !status.trained ? (
             <p className="text-muted-foreground text-xs">{t("An untrained model is never acted on.")}</p>
           ) : null}
-          {status.last_error && status.service !== "closed" ? (
+          {status.last_error ? (
             <p className="text-xs text-amber-600 dark:text-amber-400">
               {t("Last service error: {error}", { error: status.last_error })}
             </p>
