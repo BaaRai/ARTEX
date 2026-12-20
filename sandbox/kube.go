@@ -1444,7 +1444,11 @@ esac; done; echo ` + kubeProbeBlocked
 				}
 				return fmt.Errorf("network probe %s failed (see runner log)", p.what) // details stay out of the panel
 			}
-			if isDeny && err == nil && out == "artex-probe:open" {
+			if isDeny && out == "artex-probe:open" {
+				// Recorded regardless of the exec transport: a lost
+				// status frame hands back the buffered stdout WITH an
+				// error (exit -1), and the printed marker is still the
+				// observation that the denied target was reached.
 				openObserved = true
 			}
 			select {

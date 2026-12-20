@@ -340,6 +340,35 @@ func TestKubeOpenEgressEvidenceSurvivesProbeFailure(t *testing.T) {
 	}
 }
 
+func TestKubeOpenEgressMarkerSurvivesLostExecStatus(t *testing.T) {
+	f, srv := newFakeKubeAPI(t)
+	b := newTestKubeBackend(t, f, srv)
+	ctx := context.Background()
+	if _, err := b.Exec(ctx, "t1", execReq("true")); err != nil {
+		t.Fatal(err)
+	}
+	rot := execReq("true")
+	rot.EgressUpstream = "http://203.0.113.10:3128"
+	var denyCalls int
+	f.denyFn = func(string, []string) (string, string, int) {
+		denyCalls++
+		if denyCalls == 1 {
+			// The exec stream printed the marker and then lost its
+			// status frame: the client hands back the buffered stdout
+			// WITH an error (exit -1), and dropping that stdout drops
+			// the evidence.
+			return "artex-probe:open\n", "exec stream ended without a status", -1
+		}
+		return "", "probe shell failed", 1
+	}
+	if _, err := b.Exec(ctx, "t1", rot); err == nil {
+		t.Fatal("rotation that observed open egress must fail even when the exec status was lost")
+	}
+	if got := f.count("pods"); got != 0 || b.WorkerCount() != 0 {
+		t.Fatalf("marker seen through a lost exec status must latch: pods=%d tasks=%d, want full teardown", got, b.WorkerCount())
+	}
+}
+
 // Same latch at the wrapper exit: open egress observed on the wrapped deny
 // probe, then the wrapper itself refuses to start. The image defect is the
 // reported cause, but the earlier breach is decisive — the task must not be
