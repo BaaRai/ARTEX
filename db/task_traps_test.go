@@ -239,3 +239,41 @@ CREATE TRIGGER %s BEFORE UPDATE ON tasks FOR EACH ROW WHEN (NEW.id=%d AND NEW.st
 		t.Fatalf("partial trap persisted: traps=%d status=%s", traps, status)
 	}
 }
+
+func TestTaskTrapSHA256IdentityIsCaseInsensitive(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+	task, err := d.CreateTaskWithOptions("trap-sha-case", "goal", TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer deleteTrapTestTask(t, d, task.ID)
+
+	lower := strings.Repeat("ab", 32)
+	upper := strings.ToUpper(lower)
+	id1, stopped, err := d.RecordTaskTrapAndStop(task.ID, upper, "", "poisoned", "worker-1", nil)
+	if err != nil || !stopped {
+		t.Fatalf("record upper-case SHA-256: id=%d stopped=%v err=%v", id1, stopped, err)
+	}
+	got, err := d.TaskTrapByHash(task.ID, lower)
+	if err != nil || got == nil || got.ID != id1 || got.ArtifactHash != lower {
+		t.Fatalf("case-insensitive lookup: %+v, %v", got, err)
+	}
+	id2, stoppedAgain, err := d.RecordTaskTrapAndStop(task.ID, "sha256:"+lower, "", "repeat", "worker-2", nil)
+	if err != nil || id2 != id1 || stoppedAgain {
+		t.Fatalf("repeat report with prefix: id=%d stopped=%v err=%v, want id=%d", id2, stoppedAgain, err, id1)
+	}
+	var traps, digests int
+	if err := d.QueryRow(`SELECT count(*) FROM task_traps WHERE task_id=$1`, task.ID).Scan(&traps); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.QueryRow(`SELECT count(*) FROM task_artifact_traps WHERE task_id=$1 AND sha256=$2`, task.ID, lower).Scan(&digests); err != nil {
+		t.Fatal(err)
+	}
+	if traps != 1 || digests != 1 {
+		t.Fatalf("rows: traps=%d digests=%d, want 1 and 1", traps, digests)
+	}
+}

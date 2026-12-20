@@ -165,6 +165,26 @@ func TestArtifactHashesDoesNotTruncateSHAOrPaths(t *testing.T) {
 	}
 }
 
+func TestGenericShellWordsPropagatePathBudgetError(t *testing.T) {
+	words := make([]string, maxTrapFiles+2)
+	for index := range words {
+		words[index] = fmt.Sprintf("candidate-%d", index)
+	}
+	command := "case x in " + strings.Join(words, "|") + ") echo ok;; esac"
+	collector := newArtifactHashCollector(localArtifactResolver(t.TempDir()))
+	_, err := analyzeShellCommand(command, []string{"."}, collector.resolver, collector)
+	if err == nil || !strings.Contains(err.Error(), "more than") {
+		t.Fatalf("oversized candidate set in case clause error = %v", err)
+	}
+}
+
+func TestDecodeShellSendStreamMatchesExecutorHexPrefixes(t *testing.T) {
+	got := decodeShellSendStream(decodeArtifactToolInput([]byte(`{"hex":["0x61","0X62","0x0X63"]}`)))
+	if got != "abc" {
+		t.Fatalf("hex stream = %q, want %q", got, "abc")
+	}
+}
+
 func TestTrappedHashSeesInputSplitAcrossShellSend(t *testing.T) {
 	d := targetTestDB(t)
 	task, err := d.CreateTask("shell-send-trap", "goal", nil, 0, 0)

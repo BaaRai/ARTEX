@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql"
+	"strings"
 	"time"
 )
 
@@ -38,6 +39,16 @@ type TaskTrap struct {
 
 const taskTrapCols = `id, task_id, artifact_hash, COALESCE(artifact_path,''), reason, fact_node_id, COALESCE(reported_by,''), cleared, COALESCE(cleared_by,''), cleared_at, created_at`
 
+// canonicalTrapHash lowercases a valid SHA-256 digest (with an optional
+// sha256: prefix) so the report row and its digest block share one identity.
+// Any other content hash is kept verbatim as its own identity.
+func canonicalTrapHash(hash string) string {
+	if normalized, err := NormalizeArtifactSHA256(hash); err == nil {
+		return normalized
+	}
+	return strings.TrimSpace(hash)
+}
+
 func scanTaskTrap(row interface{ Scan(dest ...any) error }) (TaskTrap, error) {
 	var t TaskTrap
 	err := row.Scan(&t.ID, &t.TaskID, &t.ArtifactHash, &t.ArtifactPath, &t.Reason, &t.FactNodeID, &t.ReportedBy, &t.Cleared, &t.ClearedBy, &t.ClearedAt, &t.CreatedAt)
@@ -50,6 +61,7 @@ func scanTaskTrap(row interface{ Scan(dest ...any) error }) (TaskTrap, error) {
 // so a second worker independently flagging the same file does not create a
 // duplicate trap or clobber an operator's pending review of the first one.
 func (d *DB) RecordTaskTrap(taskID int64, artifactHash, artifactPath, reason, reportedBy string, factNodeID *int64) (int64, error) {
+	artifactHash = canonicalTrapHash(artifactHash)
 	var id int64
 	err := d.QueryRow(`
 INSERT INTO task_traps(task_id, artifact_hash, artifact_path, reason, fact_node_id, reported_by)
@@ -81,6 +93,7 @@ RETURNING id`,
 // leave the hash recorded while the task is still running. stopped is false
 // when the task was already terminal; the trap row is still kept.
 func (d *DB) RecordTaskTrapAndStop(taskID int64, artifactHash, artifactPath, reason, reportedBy string, factNodeID *int64) (id int64, stopped bool, err error) {
+	artifactHash = canonicalTrapHash(artifactHash)
 	tx, err := d.Begin()
 	if err != nil {
 		return 0, false, err
@@ -139,6 +152,7 @@ func (d *DB) TaskTrapPending(taskID int64) (bool, error) {
 // when none exists, cleared or not), for a worker about to load an artifact to
 // check against before doing so.
 func (d *DB) TaskTrapByHash(taskID int64, artifactHash string) (*TaskTrap, error) {
+	artifactHash = canonicalTrapHash(artifactHash)
 	row := d.QueryRow(`SELECT `+taskTrapCols+` FROM task_traps WHERE task_id=$1 AND artifact_hash=$2`, taskID, artifactHash)
 	t, err := scanTaskTrap(row)
 	if err == sql.ErrNoRows {

@@ -113,14 +113,15 @@ type Engine struct {
 	// quiet-mode (#79): open-goal fingerprint recorded at the end of the last
 	// completed planning round, per task. Edge-triggered rounds are skipped
 	// while it is unchanged and work is still in flight.
-	goalFP       sync.Map // taskID -> string (sorted open-goal ids joined)
-	paused       sync.Map // taskID -> bool, user-paused (planner + workers idle but loops alive)
-	trapHold     sync.Map // taskID -> bool, pending report_trap or unreadable trap state
-	deleting     sync.Map // taskID -> bool, delete barrier (no new task-owned writes)
-	killDataDir  string
-	killExecPriv ExecPrivilege
-	localCleanup func(string, ExecPrivilege) error
-	dropCnt      sync.Map // taskID -> *int64, running count of dropped (unpersistable) activity records
+	goalFP         sync.Map // taskID -> string (sorted open-goal ids joined)
+	paused         sync.Map // taskID -> bool, user-paused (planner + workers idle but loops alive)
+	trapHold       sync.Map // taskID -> bool, pending report_trap or unreadable trap state
+	deleting       sync.Map // taskID -> bool, delete barrier (no new task-owned writes)
+	killDataDir    string
+	killExecPriv   ExecPrivilege
+	localCleanup   func(string, ExecPrivilege) error
+	cancelTaskChat func(string) // independent main-agent turn; set by Server
+	dropCnt        sync.Map     // taskID -> *int64, running count of dropped (unpersistable) activity records
 
 	// deleteMu makes installing the delete barrier atomic with registering a new
 	// task operation. Once BeginDelete returns, every admitted writer is reflected

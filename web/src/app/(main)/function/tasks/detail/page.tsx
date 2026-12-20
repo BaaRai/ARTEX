@@ -303,7 +303,7 @@ function TaskDetailInner() {
     Promise.all([api.task(id), api.stats(id).catch(() => null), api.taskTraps(id).catch(() => null)])
       .then(([task, s, traps]) => {
         if (taskLoadInFlight.current !== id) return;
-        setPendingTraps((traps?.traps ?? []).filter((trap) => !trap.cleared));
+        if (traps) setPendingTraps(traps.traps.filter((trap) => !trap.cleared));
         const base = { ...task };
         const at = s?.active_task;
         if (at) {
@@ -373,8 +373,16 @@ function TaskDetailInner() {
   async function clearTrap(trap: TaskTrap) {
     setClearingTrap(trap.id);
     try {
-      await api.clearTaskTrap(id, trap.id, true);
-      toast.success(t("Trap cleared; task resumed"));
+      const res = await api.clearTaskTrap(id, trap.id, true);
+      if (res.pending_traps && res.pending_traps > 0) {
+        toast.success(t("Trap cleared; {count} trap(s) still pending", { count: res.pending_traps }));
+      } else if (res.queued) {
+        toast.success(t("Trap cleared; task queued"));
+      } else if (res.status === "running") {
+        toast.success(t("Trap cleared; task resumed"));
+      } else {
+        toast.success(t("Trap cleared"));
+      }
       load();
     } catch (e) {
       toast.error(t("Operation failed: {error}", { error: (e as Error).message }));

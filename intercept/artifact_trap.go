@@ -555,9 +555,9 @@ func decodeShellSendStream(in artifactToolInput) string {
 	}
 	for _, raw := range in.Hex {
 		s := strings.TrimSpace(raw)
-		if strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "0X") {
-			s = s[2:]
-		}
+		// Match the executor's parseHexBytesArg: it strips one 0x and then one
+		// 0X prefix, so 0x0XNN is sent as byte NN and must be checked as NN.
+		s = strings.TrimPrefix(strings.TrimPrefix(s, "0x"), "0X")
 		if len(s) == 0 || len(s) > 2 {
 			continue
 		}
@@ -713,26 +713,35 @@ func walkShellCommand(command shsyntax.Command, states []string, resolver artifa
 		}
 		return normalizeShellCWDs(append(append(append([]string(nil), states...), cond...), body...)), nil
 	case *shsyntax.ForClause:
-		collectGenericShellWords(node, states, resolver, collector)
+		if err := collectGenericShellWords(node, states, resolver, collector); err != nil {
+			return states, err
+		}
 		body, err := walkShellStmts(node.Do, states, resolver, collector)
 		if err != nil {
 			return states, err
 		}
 		return normalizeShellCWDs(append(append([]string(nil), states...), body...)), nil
 	default:
-		collectGenericShellWords(command, states, resolver, collector)
+		if err := collectGenericShellWords(command, states, resolver, collector); err != nil {
+			return states, err
+		}
 		return states, nil
 	}
 }
 
-func collectGenericShellWords(node shsyntax.Node, states []string, resolver artifactPathResolver, collector *artifactHashCollector) {
+func collectGenericShellWords(node shsyntax.Node, states []string, resolver artifactPathResolver, collector *artifactHashCollector) error {
+	var firstErr error
 	shsyntax.Walk(node, func(current shsyntax.Node) bool {
+		if firstErr != nil {
+			return false
+		}
 		if word, ok := current.(*shsyntax.Word); ok {
-			_ = collectShellWord(word, states, resolver, collector)
+			firstErr = collectShellWord(word, states, resolver, collector)
 			return false
 		}
 		return true
 	})
+	return firstErr
 }
 
 func collectShellWord(word *shsyntax.Word, states []string, resolver artifactPathResolver, collector *artifactHashCollector) error {

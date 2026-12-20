@@ -90,6 +90,9 @@ func (e *Engine) trapTask(t *Task, r agent.TrapReport, reportedBy string, selfAd
 	// execContextFor after this point sees the barrier and cannot start work.
 	e.paused.Store(t.ID, true)
 	e.cancelExec(t.ID, agent.AbortTrapped)
+	if e.cancelTaskChat != nil {
+		e.cancelTaskChat(t.ID)
+	}
 	var cleanupErr error
 	if e.sandboxMode == sandbox.ModeRequired {
 		cleanupErr = e.killSandboxTask(t.ID)
@@ -144,6 +147,9 @@ func (e *Engine) withArtifactTrapPause(ctx context.Context, t *Task) context.Con
 	}
 	return agent.WithTrapPause(ctx, func() {
 		e.Pause(t.ID, agent.AbortArtifactTrap)
+		if e.cancelTaskChat != nil {
+			e.cancelTaskChat(t.ID)
+		}
 		t.updateLifecycle(func(state *taskLifecycleState) {
 			state.Paused = true
 			state.Queued = false

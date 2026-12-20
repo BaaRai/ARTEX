@@ -3019,6 +3019,9 @@
   "Checking this writes the exact host and the addresses already shown. Those rows stay until you withdraw them. The proxy may later connect to a new address for that name. The grant is not limited to the pin's port, and an address looked up after you click is not included.": "Marcar esto graba el host exacto y las direcciones ya mostradas. Esas filas permanecen hasta que las retires. El proxy puede conectarse después a una dirección nueva de ese nombre. El permiso no se limita al puerto del pin, y una dirección consultada después del clic no se incluye.",
   "Exact host": "Host exacto",
   "Trap cleared; task resumed": "Trampa eliminada; tarea reanudada",
+  "Trap cleared; {count} trap(s) still pending": "Trampa eliminada; {count} trampa(s) sigue(n) pendiente(s)",
+  "Trap cleared; task queued": "Trampa eliminada; tarea en cola",
+  "Trap cleared": "Trampa eliminada",
   "Artifact trap pending operator review": "Trampa de artefacto pendiente de revisión del operador",
   "Clear trap and resume task": "Eliminar trampa y reanudar tarea"
 }
