@@ -492,10 +492,8 @@ func (e *Engine) Status(ctx context.Context) Status {
 		s.Service = e.cl.br.state(now)
 		s.Failures = e.cl.br.failures.Load()
 		s.ClientFailures, s.ClientTimeouts = e.cl.stats()
-		if s.Service != "closed" {
-			if code := e.cl.lastErr.Load(); code != nil {
-				s.LastError = *code
-			}
+		if code := e.cl.lastErr.Load(); code != nil {
+			s.LastError = *code
 		}
 		if info := e.cl.info.Load(); info != nil {
 			s.Model, s.Trained = info.Model, info.Trained

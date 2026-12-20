@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -103,6 +104,7 @@ type healthResponse struct {
 const breakerFailureThreshold int64 = 3
 
 type breaker struct {
+	mu          sync.Mutex // serializes allow/succeed/fail/probeAborted/state transitions
 	pause       time.Duration
 	openedAt    atomic.Int64 // unix nanoseconds of the failure that opened it, 0 when closed
 	probing     atomic.Bool  // a probe is in flight
@@ -111,6 +113,8 @@ type breaker struct {
 }
 
 func (b *breaker) allow(now time.Time) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	opened := b.openedAt.Load()
 	if opened == 0 {
 		return true
@@ -122,12 +126,16 @@ func (b *breaker) allow(now time.Time) bool {
 }
 
 func (b *breaker) succeed() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	b.consecutive.Store(0)
 	b.openedAt.Store(0)
 	b.probing.Store(false)
 }
 
 func (b *breaker) fail(now time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	b.failures.Add(1)
 	if b.consecutive.Add(1) < breakerFailureThreshold {
 		return
@@ -136,7 +144,15 @@ func (b *breaker) fail(now time.Time) {
 	b.probing.Store(false)
 }
 
+func (b *breaker) probeAborted() {
+	b.mu.Lock()
+	b.probing.Store(false)
+	b.mu.Unlock()
+}
+
 func (b *breaker) state(now time.Time) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	switch opened := b.openedAt.Load(); {
 	case opened == 0:
 		return "closed"
@@ -234,6 +250,11 @@ func (c *client) close() {
 	c.hc.CloseIdleConnections()
 }
 
+func (c *client) markSuccess() {
+	c.br.succeed()
+	c.lastErr.Store(nil)
+}
+
 func (c *client) scoreBatch(ctx context.Context, items []scoreItem) ([]Score, ModelInfo, error) {
 	var out scoreResponse
 	if err := c.call(ctx, http.MethodPost, "/v1/score_batch", scoreRequest{V: WireVersion, Items: items}, &out); err != nil {
@@ -247,7 +268,7 @@ func (c *client) scoreBatch(ctx context.Context, items []scoreItem) ([]Score, Mo
 			return nil, ModelInfo{}, c.reject()
 		}
 	}
-	c.br.succeed()
+	c.markSuccess()
 	return out.Scores, c.remember(out.ModelInfo), nil
 }
 
@@ -264,7 +285,7 @@ func (c *client) observe(ctx context.Context, items []observeItem) ([]Outcome, M
 			return nil, ModelInfo{}, c.reject()
 		}
 	}
-	c.br.succeed()
+	c.markSuccess()
 	return out.Results, c.remember(out.ModelInfo), nil
 }
 
@@ -276,7 +297,7 @@ func (c *client) health(ctx context.Context) error {
 	if out.V != WireVersion {
 		return c.reject()
 	}
-	c.br.succeed()
+	c.markSuccess()
 	c.remember(out.ModelInfo)
 	return nil
 }
@@ -325,7 +346,7 @@ func (c *client) call(ctx context.Context, method, path string, in, out any) err
 		// The caller records success once it validates the answer shape.
 	case ctx.Err() != nil:
 		// The caller gave up: that says nothing about the service.
-		c.br.probing.Store(false)
+		c.br.probeAborted()
 	default:
 		code := errorCode(err)
 		c.lastErr.Store(&code)
