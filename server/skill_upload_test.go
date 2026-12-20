@@ -253,13 +253,14 @@ func TestUploadSkillPermissions(t *testing.T) {
 	data := buildZip(t,
 		zipFile{name: "demo/SKILL.md", body: "---\nname: demo\ndescription: test\n---\nbody\n", method: zip.Deflate},
 		zipFile{name: "demo/scripts/hello.py", body: "print('hi')\n", method: zip.Deflate},
+		zipFile{name: "demo/references/nested/guide.md", body: "notes\n", method: zip.Deflate},
 	)
 	rr, _ := uploadZip(t, dir, "demo.zip", data)
 	if rr.Code != 201 {
 		t.Fatalf("status = %d, body = %s", rr.Code, rr.Body)
 	}
 
-	for _, rel := range []string{"demo", "demo/scripts"} {
+	for _, rel := range []string{"demo", "demo/scripts", "demo/references", "demo/references/nested"} {
 		fi, err := os.Stat(filepath.Join(dir, rel))
 		if err != nil {
 			t.Fatalf("stat %s: %v", rel, err)
@@ -268,7 +269,7 @@ func TestUploadSkillPermissions(t *testing.T) {
 			t.Errorf("%s mode = %04o, want 0755", rel, got)
 		}
 	}
-	for _, rel := range []string{"demo/SKILL.md", "demo/scripts/hello.py"} {
+	for _, rel := range []string{"demo/SKILL.md", "demo/scripts/hello.py", "demo/references/nested/guide.md"} {
 		fi, err := os.Stat(filepath.Join(dir, rel))
 		if err != nil {
 			t.Fatalf("stat %s: %v", rel, err)

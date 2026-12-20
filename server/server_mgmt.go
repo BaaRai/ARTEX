@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"mime"
 	"net"
@@ -1725,7 +1726,18 @@ func (s *Server) fsUploadSkill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := os.Chmod(tmp, 0o755); err != nil {
+	if err := filepath.WalkDir(tmp, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			return os.Chmod(p, 0o755)
+		}
+		if d.Type().IsRegular() {
+			return os.Chmod(p, 0o644)
+		}
+		return nil
+	}); err != nil {
 		writeErr(w, 500, "installation failed: "+err.Error())
 		return
 	}
