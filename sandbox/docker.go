@@ -974,7 +974,16 @@ func (b *DockerBackend) workerSkillsBind(ctx context.Context) string {
 			refused := b.skillsRefusedHostRoots(ctx)
 			if m.Type == "bind" {
 				// A volume's Source sits under the engine's data root by design.
-				refused = append(refused, staticRefusedHostRoots...)
+				// /root is narrowed to its hidden entries: installs cloned at
+				// /root/ARTEX keep ./skills there.
+				if skillsBindInRootHome(m.Source) {
+					return skip("it is /root, an ancestor of it, or under a hidden entry in /root")
+				}
+				for _, r := range staticRefusedHostRoots {
+					if r != "/root" {
+						refused = append(refused, r)
+					}
+				}
 			}
 			if rr, ok := pathOverlaps(m.Source, refused); ok {
 				return skip("it overlaps the protected area " + rr)
@@ -983,6 +992,20 @@ func (b *DockerBackend) workerSkillsBind(ctx context.Context) string {
 		return src + ":" + WorkerSkillsDir + ":ro"
 	}
 	return ""
+}
+
+// skillsBindInRootHome reports whether src is /root, an ancestor of it, or at or
+// under a hidden entry directly in /root (such as /root/.ssh). It is lexical,
+// like skillsRefusedHostRoots.
+func skillsBindInRootHome(src string) bool {
+	if bindWithin(src, "/root") {
+		return true
+	}
+	rel, err := filepath.Rel("/root", filepath.Clean(src))
+	if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+		return false
+	}
+	return strings.HasPrefix(rel, ".")
 }
 
 // skillsRefusedHostRoots are the host dirs a shared skill dir may not overlap:

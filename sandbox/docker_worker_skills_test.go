@@ -23,12 +23,19 @@ func workerBinds(t *testing.T, mounts []mountPair) []string {
 // workerBindsForInspect is workerBinds with the runner's whole inspect body.
 func workerBindsForInspect(t *testing.T, inspect map[string]any) []string {
 	t.Helper()
+	return workerBindsIn(t, "/opt/artex", inspect)
+}
+
+// workerBindsIn is workerBindsForInspect for an install whose data/ and keys/
+// sit under the host dir install.
+func workerBindsIn(t *testing.T, install string, inspect map[string]any) []string {
+	t.Helper()
 	cfg := DockerConfig{
 		WorkspaceRoot:     t.TempDir(),
-		HostWorkspaceRoot: "/opt/artex/data/tasks",
+		HostWorkspaceRoot: install + "/data/tasks",
 		AuditRoot:         t.TempDir(),
-		HostAuditRoot:     "/opt/artex/data/egress-audit",
-		HostKeysRoot:      "/opt/artex/keys",
+		HostAuditRoot:     install + "/data/egress-audit",
+		HostKeysRoot:      install + "/keys",
 	}
 
 	var mu sync.Mutex
@@ -178,13 +185,39 @@ func TestWorkerSkipsRunnerSkillsInArtexDirs(t *testing.T) {
 }
 
 func TestWorkerSkipsRunnerSkillsBindInSystemDirs(t *testing.T) {
-	for _, src := range []string{"/etc", "/etc/artex/skills", "/root/skills", "/run/skills", "/var/run/skills", "/proc/1/root", "/sys/kernel", "/dev/shm/skills", "/var/lib/docker/volumes/artex_data/_data", "/var"} {
+	for _, src := range []string{"/etc", "/etc/artex/skills", "/root/.ssh/skills", "/run/skills", "/var/run/skills", "/proc/1/root", "/sys/kernel", "/dev/shm/skills", "/var/lib/docker/volumes/artex_data/_data", "/var"} {
 		t.Run(src, func(t *testing.T) {
 			got := skillsBinds(workerBinds(t, []mountPair{
 				{Type: "bind", Source: src, Destination: "/app/skills"},
 			}))
 			if len(got) != 0 {
 				t.Fatalf("worker skills binds = %q, want none for a bind in a system dir", got)
+			}
+		})
+	}
+}
+
+// Installs cloned at /root/ARTEX are common, so a skills bind under /root is
+// allowed unless it is /root, an ancestor of it, or under a hidden entry there.
+func TestWorkerMountsRunnerSkillsBindUnderRoot(t *testing.T) {
+	got := skillsBinds(workerBindsIn(t, "/root/ARTEX", map[string]any{"Mounts": []mountPair{
+		{Type: "bind", Source: "/root/ARTEX/skills", Destination: "/app/skills"},
+	}}))
+	if want := []string{"/root/ARTEX/skills:/app/skills:ro"}; !slices.Equal(got, want) {
+		t.Fatalf("worker skills binds = %q, want %q", got, want)
+	}
+}
+
+func TestWorkerSkipsRunnerSkillsBindInRootHome(t *testing.T) {
+	// /root/ARTEX is neither hidden nor an ancestor of /root: only the ARTEX-dir
+	// check refuses it, because it holds data/ and keys/.
+	for _, src := range []string{"/root", "/", "/root/.ssh", "/root/.docker/x", "/root/.config/skills", "/root/ARTEX"} {
+		t.Run(src, func(t *testing.T) {
+			got := skillsBinds(workerBindsIn(t, "/root/ARTEX", map[string]any{"Mounts": []mountPair{
+				{Type: "bind", Source: src, Destination: "/app/skills"},
+			}}))
+			if len(got) != 0 {
+				t.Fatalf("worker skills binds = %q, want none", got)
 			}
 		})
 	}
