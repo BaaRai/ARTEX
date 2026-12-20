@@ -568,8 +568,9 @@ func (t *TargetHealthTracker) OutageCurrent(taskID, host string, outage uint64) 
 		return true
 	}
 	taskID = strings.TrimSpace(taskID)
-	host, ok := canonicalTransportHost(host)
-	if !ok {
+	if canon, ok := canonicalTransportHost(host); ok {
+		host = canon
+	} else {
 		host = normalizeTargetHost(host)
 	}
 	t.mu.Lock()

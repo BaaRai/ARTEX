@@ -422,6 +422,29 @@ func TestTargetHealthTransportWarningTimeUsesNewestFailure(t *testing.T) {
 	}
 }
 
+func TestTargetHealthOutageCurrentKeepsBareApplicationHost(t *testing.T) {
+	tr := NewTargetHealthTracker()
+	base := time.Unix(9_500, 0)
+	tr.now = func() time.Time { return base }
+	const host = "app.example.test"
+	tr.Observe(TargetHealthSample{TaskID: "7", Host: host, StatusCode: 200, At: base})
+	var ev TargetHealthEvent
+	for i := 0; i < 15; i++ {
+		template := "/a"
+		if i%2 == 1 {
+			template = "/b"
+		}
+		var warn bool
+		ev, warn = tr.Observe(TargetHealthSample{TaskID: "7", Host: host, Method: "GET", Template: template, StatusCode: 502, At: base.Add(time.Duration(i+1) * time.Second)})
+		if i == 14 && !warn {
+			t.Fatal("missing gateway warning on bare host")
+		}
+	}
+	if !tr.EventCurrent(ev) {
+		t.Fatal("active gateway warning on bare host was not current")
+	}
+}
+
 func TestTargetHealthTransportRecoverAndOtherHealthy(t *testing.T) {
 	tr := NewTargetHealthTracker()
 	base := time.Unix(7_000, 0)

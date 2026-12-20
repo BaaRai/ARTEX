@@ -257,7 +257,8 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 
 	var tr *http.Transport
 	var addr netip.Addr
-	if p.Capture != nil && strings.EqualFold(r.URL.Scheme, "http") {
+	viaCapture := p.Capture != nil && strings.EqualFold(r.URL.Scheme, "http")
+	if viaCapture {
 		// The policy decides first; an allowed request goes to the recording
 		// proxy, which sends it back through the direct leg.
 		if addr, err = p.Policy.Check(r.Context(), host, port, p.proto("http")); err != nil {
@@ -289,7 +290,7 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(r.Context().Err(), context.Canceled) || errors.Is(err, context.Canceled):
 			decision = EgressDecisionCancelled
-		case p.Capture != nil:
+		case viaCapture:
 			decision = EgressDecisionCaptureError
 		}
 		p.Policy.logDecision(host, port, addr.String(), p.proto("http"), decision, 0)
