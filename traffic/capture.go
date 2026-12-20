@@ -424,6 +424,17 @@ func (t *Traffic) takeFlowTaskID(f *mproxy.Flow) string {
 	return t.taskIDForConn(flowClientConn(f))
 }
 
+// peekFlowTaskID returns the task id captured for a flow without consuming it,
+// so a transport-error hook can attribute the failure before forgetFlowTask.
+func (t *Traffic) peekFlowTaskID(f *mproxy.Flow) string {
+	if f != nil {
+		if v, ok := t.flowTasks.Load(keyOf(f)); ok {
+			return v.(string)
+		}
+	}
+	return t.taskIDForConn(flowClientConn(f))
+}
+
 // forgetFlowTask drops any task id captured for a flow that ends without being
 // recorded (transport error, streamed large response, incomplete flow).
 func (t *Traffic) forgetFlowTask(f *mproxy.Flow) {
