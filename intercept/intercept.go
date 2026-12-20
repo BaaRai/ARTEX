@@ -1273,6 +1273,11 @@ func textMatchSpan(r compiledRule, subject string) (string, int, bool) {
 		}
 		end = start + len(r.Pattern)
 	}
+	if end == start {
+		// An empty match (a regex such as x*) names no text: record no
+		// subject, span or offset rather than a subject with an empty span.
+		return "", -1, false
+	}
 	span, _ := bounded(subject[start:end], matchSpanLimit)
 	return span, start, true
 }
