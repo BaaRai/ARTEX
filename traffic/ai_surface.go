@@ -89,6 +89,15 @@ var aiMCPMethods = map[string]bool{
 // deterministically classifies LLM chat/completion APIs, MCP servers, RAG
 // ingestion/retrieval routes, and agentic tool-call interfaces. Read-only.
 func (t *Traffic) AISurface(ctx context.Context, host string, limit int) (AISurfaceReport, error) {
+	return t.aiSurface(ctx, host, limit, nil)
+}
+
+// AISurfaceForTasks is AISurface restricted to exchanges captured by taskIDs.
+func (t *Traffic) AISurfaceForTasks(ctx context.Context, host string, limit int, taskIDs []int64) (AISurfaceReport, error) {
+	return t.aiSurface(ctx, host, limit, taskIDs)
+}
+
+func (t *Traffic) aiSurface(ctx context.Context, host string, limit int, taskIDs []int64) (AISurfaceReport, error) {
 	if strings.TrimSpace(host) == "" {
 		return AISurfaceReport{}, errors.New("host is required: pass a bare host, host:port, or URL")
 	}
@@ -108,6 +117,10 @@ func (t *Traffic) AISurface(ctx context.Context, host string, limit int) (AISurf
 
 	includeSub := net.ParseIP(hostName) == nil && port == ""
 	whereSQL, whereArgs := buildSignalWhere(hostName, port, includeSub)
+	if cond, taskArgs := taskFilterSQL("e.task_id", taskIDs); cond != "" {
+		whereSQL += cond
+		whereArgs = append(whereArgs, taskArgs...)
+	}
 	displayHost := hostName
 	if port != "" {
 		displayHost = net.JoinHostPort(hostName, port)
@@ -552,7 +565,7 @@ func buildAITestVectors(cats map[string]bool) []string {
 	return vectors
 }
 
-func (t *Traffic) aiSurfaceTool() actool.CoreTool {
+func (t *Traffic) aiSurfaceTool(scope TaskScope) actool.CoreTool {
 	return actool.Build(actool.Spec{
 		Name: "traffic_ai_surface",
 		Description: "Passively detect AI, LLM, RAG, agentic tool-use, and MCP (Model Context Protocol) endpoints in recorded HTTP traffic " +
@@ -580,7 +593,11 @@ func (t *Traffic) aiSurfaceTool() actool.CoreTool {
 			if err := json.Unmarshal(in, &args); err != nil {
 				return actool.Errorf("decode arguments: " + err.Error()), nil
 			}
-			rep, err := t.AISurface(ctx, args.Host, args.Limit)
+			taskIDs, err := t.scopeTaskIDs(scope, ctx)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			rep, err := t.AISurfaceForTasks(ctx, args.Host, args.Limit, taskIDs)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}

@@ -231,6 +231,15 @@ type pcConsumed struct {
 // with identifiers consumed in requests (C-APIs) across observed actors on host.
 // Read-only: sends no network requests and emits no credentials or secrets.
 func (t *Traffic) ObjectFlow(ctx context.Context, host string, limit int) (ObjectFlowReport, error) {
+	return t.objectFlow(ctx, host, limit, nil)
+}
+
+// ObjectFlowForTasks is ObjectFlow restricted to exchanges captured by taskIDs.
+func (t *Traffic) ObjectFlowForTasks(ctx context.Context, host string, limit int, taskIDs []int64) (ObjectFlowReport, error) {
+	return t.objectFlow(ctx, host, limit, taskIDs)
+}
+
+func (t *Traffic) objectFlow(ctx context.Context, host string, limit int, taskIDs []int64) (ObjectFlowReport, error) {
 	if strings.TrimSpace(host) == "" {
 		return ObjectFlowReport{}, errors.New("host is required: pass a bare host, host:port, or URL")
 	}
@@ -252,6 +261,10 @@ func (t *Traffic) ObjectFlow(ctx context.Context, host string, limit int) (Objec
 	// host and authority-anchored port when a port is given (matching Signals).
 	includeSub := net.ParseIP(hostName) == nil && port == ""
 	whereSQL, whereArgs := buildSignalWhere(hostName, port, includeSub)
+	if cond, taskArgs := taskFilterSQL("e.task_id", taskIDs); cond != "" {
+		whereSQL += cond
+		whereArgs = append(whereArgs, taskArgs...)
+	}
 	displayHost := hostName
 	if port != "" {
 		displayHost = net.JoinHostPort(hostName, port)
@@ -663,7 +676,7 @@ func sortedStrings(m map[string]bool) []string {
 	return out
 }
 
-func (t *Traffic) objectFlowTool() actool.CoreTool {
+func (t *Traffic) objectFlowTool(scope TaskScope) actool.CoreTool {
 	return actool.Build(actool.Spec{
 		Name: "traffic_object_flow",
 		Description: "Analyze recorded HTTP traffic for Producer -> Consumer (P-API -> C-API) object identifier flows " +
@@ -694,7 +707,11 @@ func (t *Traffic) objectFlowTool() actool.CoreTool {
 			if err := json.Unmarshal(in, &args); err != nil {
 				return actool.Errorf("decode arguments: " + err.Error()), nil
 			}
-			report, err := t.ObjectFlow(ctx, args.Host, args.Limit)
+			taskIDs, err := t.scopeTaskIDs(scope, ctx)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			report, err := t.ObjectFlowForTasks(ctx, args.Host, args.Limit, taskIDs)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}

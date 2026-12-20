@@ -2316,9 +2316,16 @@ func (t *ToolSet) recordOneFactWithAudit(it factItem, defaultIntent int64) (int6
 		return 0, factNegationAudit{}, err
 	}
 	for key, value := range map[string]string{"outcome": it.Outcome, "checkpoint": it.Checkpoint, "revisit_condition": it.RevisitCondition, "test_dimension": it.TestDimension} {
-		if strings.TrimSpace(value) != "" {
-			payload[key] = value
+		if strings.TrimSpace(value) == "" {
+			continue
 		}
+		if key == "checkpoint" {
+			// A budget checkpoint is stored in a fact other agents can read. It
+			// often quotes the unfinished command line, so apply deterministic
+			// checkpoint redaction before persisting it.
+			value = redactCheckpointText(value)
+		}
+		payload[key] = value
 	}
 	if scope != nil {
 		payload["observation_scope"] = scope
