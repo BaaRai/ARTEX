@@ -199,6 +199,7 @@ func TestTrappedHashSeesInputSplitAcrossShellSend(t *testing.T) {
 		t.Fatalf("hex stream = %q, want %q", got, "ab")
 	}
 	second := []byte(`{"session_id":"s1","hex":["0x74","0x2e","0x70","0x6b","0x6c"],"submit":true}`)
+	ic.RecordAllowedToolCall(ctx, "shell_send", second)
 	hit, err = ic.TrappedHash(ctx, "shell_send", second)
 	if err != nil || hit != want {
 		t.Fatalf("assembled path hit = %q, want %q, err=%v", hit, want, err)
