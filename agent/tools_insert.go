@@ -459,13 +459,17 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 				// boundary (the filter basis for list/query); the coverage switch only
 				// decides whether to use it as the denominator for metrics, not whether
 				// to accumulate the scope itself.
+				// The row's reason names this asset and, for a worker, its intent. This
+				// registration alone writes the row, so without a reason nothing on it
+				// says where it came from (#1583).
 				{
 					svcIP := item.ServiceIP
 					if svcIP == "" {
 						svcIP = item.IP
 					}
-					_ = t.as.AddAutoScope(taskID, typ, notSandboxProxy(taskID, item.Domain),
-						notSandboxProxy(taskID, item.URL), notSandboxProxy(taskID, svcIP))
+					_ = t.as.AddAutoScopeWithReason(taskID, typ, notSandboxProxy(taskID, item.Domain),
+						notSandboxProxy(taskID, item.URL), notSandboxProxy(taskID, svcIP),
+						insertAssetsScopeReason(typ, id, t.ownerNode))
 					if taskID > 0 && !t.coverageDisabled {
 						frontierAssetIDs = append(frontierAssetIDs, id)
 					}
