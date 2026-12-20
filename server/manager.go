@@ -646,6 +646,9 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	// Asset auto-completion engine (§5): HTTP probes routed through the recording
 	// proxy (via m.ProxyAddr, which honors the traffic-capture toggle).
 	m.trafficOn = boolSettingOrFailClosed(pg, settingTrafficCapture, defaultTrafficCapture)
+	if m.traffic != nil {
+		m.traffic.BashLoopGuard().SetCaptureEnabled(m.trafficOn)
+	}
 	// LLM recording switch (off by default). The recorder reads this flag on every call.
 	m.llmRecOn = pg.GetBool(settingLLMRecord, false)
 	// Load persisted web-search config (default: off, ddgs).
@@ -708,6 +711,9 @@ func (m *Manager) SetTrafficEnabled(on bool) (browserSync string, err error) {
 	}
 	m.mu.Lock()
 	m.trafficOn = on
+	if m.traffic != nil {
+		m.traffic.BashLoopGuard().SetCaptureEnabled(on)
+	}
 	m.mu.Unlock()
 	// Inject (on) or strip (off) the recording proxy + CA on the browser MCP so
 	// Playwright routes through the MITM. Must run after the flag flip above, since
