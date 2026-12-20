@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -36,8 +37,13 @@ const (
 type boundBody struct {
 	claimOnly string // callback/telemetry acknowledgement cannot corroborate execution
 	text      string // whitespace-normalized text (only when !nonText)
-	truncated bool   // body was longer than verificationReadCap
-	nonText   bool   // binary or non-UTF-8 content: never claimed as a match
+	// output and restrictOutput describe a callback acknowledgement that also
+	// carries actual output: only the output fields may corroborate a quote,
+	// while the acknowledgement fields keep the receipt note.
+	output         string
+	restrictOutput bool
+	truncated      bool // body was longer than verificationReadCap
+	nonText        bool // binary or non-UTF-8 content: never claimed as a match
 }
 
 // normalizeEvidenceText trims and collapses every run of whitespace to one space.
@@ -192,7 +198,8 @@ func (s *Server) assessFindingVerification(ctx context.Context, findingID int64,
 			// Fail closed: an unreadable body is never an "unverified" verdict.
 			return db.VerificationNotAssessed, "evidence body unreadable: " + err.Error()
 		}
-		bb.claimOnly = callbackClaim(b.Snapshot, bb)
+		cl := classifyBoundBody(b.Snapshot, bb)
+		bb.claimOnly, bb.output, bb.restrictOutput = cl.note, cl.output, cl.restrictOutput
 		bodies = append(bodies, bb)
 	}
 	return assessBoundQuotes(checked, bodies)
@@ -227,18 +234,27 @@ func assessBoundQuotes(quotes []string, bodies []boundBody) (status, note string
 	return db.VerificationVerified, ""
 }
 
-// callbackClaim recognizes acknowledgements on an explicit callback endpoint
-// and telemetry beacons wherever they are posted. Status codes and generic
-// fields such as user or hostname alone are not a signal: normal resource
-// creation and data disclosure can have both.
-// A receipt status is a receipt even when the body is truncated or non-text.
-func callbackClaim(snap db.TrafficEvidenceSnapshot, body boundBody) string {
+// boundClaim is how one bound response may corroborate a quote.
+type boundClaim struct {
+	note           string // reason the body (or its acknowledgement part) cannot corroborate
+	output         string // normalized output fields when restrictOutput is set
+	restrictOutput bool   // mixed acknowledgement: only output fields may corroborate
+}
+
+// classifyBoundBody recognizes acknowledgements on an explicit callback
+// endpoint and telemetry beacons wherever they are posted. Status codes and
+// generic fields such as user or hostname alone are not a signal: normal
+// resource creation and data disclosure can have both. A mixed callback
+// response may verify from its output fields only; its acknowledgement text
+// never corroborates a quote. A receipt status is a receipt even when the body
+// is truncated or non-text.
+func classifyBoundBody(snap db.TrafficEvidenceSnapshot, body boundBody) boundClaim {
 	status := responseStatus(db.FindingTrafficBinding{Snapshot: snap})
 	if db.CallbackReceipt(snap.URL, status) {
-		return "a callback acknowledgement is receipt, not execution"
+		return boundClaim{note: "a callback acknowledgement is receipt, not execution"}
 	}
 	if body.nonText {
-		return ""
+		return boundClaim{}
 	}
 	// A truncated body can still hold a complete JSON object when padding
 	// after it is what reached the read cap. Unmarshal decides whether the
@@ -246,53 +262,101 @@ func callbackClaim(snap db.TrafficEvidenceSnapshot, body boundBody) string {
 	// truncated-evidence verdict in assessBoundQuotes.
 	var obj map[string]json.RawMessage
 	if json.Unmarshal([]byte(body.text), &obj) != nil || len(obj) == 0 {
-		return ""
+		return boundClaim{}
 	}
 	if beaconObject(obj) {
-		return "a callback telemetry beacon identifies the operator, not target execution"
+		return boundClaim{note: "a callback telemetry beacon identifies the operator, not target execution"}
 	}
-	if !db.CallbackPath(snap.URL) || !ackOnlyObject(obj) {
+	if !db.CallbackPath(snap.URL) || !acknowledgementObject(obj) {
+		return boundClaim{}
+	}
+	note := "a callback acknowledgement is receipt, not execution"
+	if ackOnlyObject(obj) {
+		return boundClaim{note: note}
+	}
+	return boundClaim{note: note, output: outputFieldsText(obj), restrictOutput: true}
+}
+
+// callbackClaim reports a reason the whole response is claim-only, empty when
+// the body may corroborate a quote. A mixed acknowledgement/output response is
+// not claim-only: classifyBoundBody restricts it to its output fields.
+func callbackClaim(snap db.TrafficEvidenceSnapshot, body boundBody) string {
+	cl := classifyBoundBody(snap, body)
+	if cl.restrictOutput {
 		return ""
 	}
+	return cl.note
+}
+
+// acknowledgementObject reports whether a callback JSON object carries an
+// acknowledgement signal. Generic metadata such as message or status "ok"
+// alone is not one.
+func acknowledgementObject(obj map[string]json.RawMessage) bool {
 	for _, key := range []string{"received", "accepted", "acknowledged"} {
 		if string(obj[key]) == "true" {
-			return "a callback acknowledgement is receipt, not execution"
+			return true
 		}
 	}
 	var ack string
 	if json.Unmarshal(obj["status"], &ack) == nil {
 		switch strings.ToLower(ack) {
 		case "received", "accepted", "acknowledged":
-			return "a callback acknowledgement is receipt, not execution"
+			return true
 		}
 	}
-	return ""
+	return false
+}
+
+// ackField reports whether a callback response field is acknowledgement or
+// metadata rather than output.
+func ackField(key string) bool {
+	switch strings.ToLower(key) {
+	case "received", "accepted", "acknowledged", "status", "ok", "success",
+		"message", "msg", "id", "code", "timestamp", "time":
+		return true
+	}
+	return false
 }
 
 // ackOnlyObject reports whether every field of a callback response is an
-// acknowledgement or its metadata. A body that also carries result, data or
-// another output field is not a bare receipt: the quote may verify from that
-// output.
+// acknowledgement or its metadata.
 func ackOnlyObject(obj map[string]json.RawMessage) bool {
 	for key := range obj {
-		switch strings.ToLower(key) {
-		case "received", "accepted", "acknowledged", "status", "ok", "success",
-			"message", "msg", "id", "code", "timestamp", "time":
-		default:
+		if !ackField(key) {
 			return false
 		}
 	}
 	return true
 }
 
+// outputFieldsText returns the whitespace-normalized raw values of the fields
+// that are not acknowledgement metadata, in key order, so only actual output
+// can corroborate a quote in a mixed callback response.
+func outputFieldsText(obj map[string]json.RawMessage) string {
+	keys := make([]string, 0, len(obj))
+	for key := range obj {
+		if !ackField(key) {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, key := range keys {
+		parts = append(parts, string(obj[key]))
+	}
+	return normalizeEvidenceText(strings.Join(parts, " "))
+}
+
 func responseStatus(b db.FindingTrafficBinding) int {
 	return db.ResponseStatus(b.Snapshot.Status, b.Snapshot.RespHead)
 }
 
-// A beacon requires host, identity and workspace telemetry together. A lone
-// user/env/hostname property is ordinary application data, not a beacon.
+// A beacon requires host, identity and workspace telemetry together plus an
+// explicit telemetry signal (environment, parent or command data). Generic
+// system information such as {"hostname","user","cwd"} is ordinary
+// application data, not a beacon.
 func beaconObject(obj map[string]json.RawMessage) bool {
-	host, identity, location := false, false, false
+	host, identity, location, signal := false, false, false, false
 	for key := range obj {
 		switch strings.ToLower(key) {
 		case "host", "hostname":
@@ -302,16 +366,26 @@ func beaconObject(obj map[string]json.RawMessage) bool {
 		case "cwd", "pwd", "workdir":
 			location = true
 		case "env", "env_names", "environment", "parents", "parent", "ppid", "cmd":
+			signal = true
 		default:
 			return false
 		}
 	}
-	return host && identity && location
+	return host && identity && location && signal
 }
 
 func quoteInBodies(nq string, bodies []boundBody) bool {
 	for _, bb := range bodies {
-		if !bb.nonText && bb.claimOnly == "" && strings.Contains(bb.text, nq) {
+		if bb.nonText {
+			continue
+		}
+		text := bb.text
+		if bb.restrictOutput {
+			text = bb.output
+		} else if bb.claimOnly != "" {
+			continue
+		}
+		if strings.Contains(text, nq) {
 			return true
 		}
 	}

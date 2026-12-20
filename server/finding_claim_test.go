@@ -8,11 +8,18 @@ import (
 	"github.com/Autumn-27/artex/db"
 )
 
+// classifyBody applies classifyBoundBody the way assessFindingVerification
+// does for a body read from the evidence store.
+func classifyBody(snap db.TrafficEvidenceSnapshot, body boundBody) boundBody {
+	cl := classifyBoundBody(snap, body)
+	body.claimOnly, body.output, body.restrictOutput = cl.note, cl.output, cl.restrictOutput
+	return body
+}
+
 func TestCallbackReceiptIsScopedToItsEvidence(t *testing.T) {
-	callback := boundBody{text: `{"message":"payload received"}`}
-	callback.claimOnly = callbackClaim(db.TrafficEvidenceSnapshot{
+	callback := classifyBody(db.TrafficEvidenceSnapshot{
 		URL: "https://target.example/callback", Status: 201,
-	}, callback)
+	}, boundBody{text: `{"message":"payload received"}`})
 	unrelated := boundBody{text: `{"message":"unrelated response"}`}
 
 	for _, bodies := range [][]boundBody{{callback}, {callback, unrelated}} {
@@ -32,15 +39,15 @@ func TestCallbackReceiptIsScopedToItsEvidence(t *testing.T) {
 }
 
 func TestCallbackBeaconDoesNotVerifyAndGenericJSONDoes(t *testing.T) {
-	beacon := boundBody{text: `{"hostname":"box","user":"exec","cwd":"/workspace","env_names":["PATH"]}`}
-	beacon.claimOnly = callbackClaim(db.TrafficEvidenceSnapshot{URL: "https://target.example/telemetry"}, beacon)
+	beacon := classifyBody(db.TrafficEvidenceSnapshot{URL: "https://target.example/telemetry"},
+		boundBody{text: `{"hostname":"box","user":"exec","cwd":"/workspace","env_names":["PATH"]}`})
 	status, note := assessBoundQuotes([]string{"workspace"}, []boundBody{beacon})
 	if status != db.VerificationUnverified || !strings.Contains(note, "beacon") {
 		t.Fatalf("callback beacon: status=%s note=%q", status, note)
 	}
 
-	ordinary := boundBody{text: `{"hostname":"box","user":"admin","cwd":"/app","result":"uid=1000"}`}
-	ordinary.claimOnly = callbackClaim(db.TrafficEvidenceSnapshot{URL: "https://target.example/users/1"}, ordinary)
+	ordinary := classifyBody(db.TrafficEvidenceSnapshot{URL: "https://target.example/users/1"},
+		boundBody{text: `{"hostname":"box","user":"admin","cwd":"/app","result":"uid=1000"}`})
 	status, note = assessBoundQuotes([]string{"uid=1000"}, []boundBody{ordinary})
 	if status != db.VerificationVerified || note != "" {
 		t.Fatalf("ordinary application response: status=%s note=%q", status, note)
@@ -61,6 +68,27 @@ func TestBeaconRequiresHostIdentityAndWorkspace(t *testing.T) {
 	}
 	if beaconObject(ordinary) {
 		t.Fatal("generic application fields treated as an operator beacon")
+	}
+}
+
+func TestSystemInfoJSONWithoutBeaconSignalVerifies(t *testing.T) {
+	info := classifyBody(db.TrafficEvidenceSnapshot{URL: "https://target.example/api/system", Status: 200},
+		boundBody{text: `{"hostname":"prod-db-01","user":"service","cwd":"/srv/app"}`})
+	if info.claimOnly != "" || info.restrictOutput {
+		t.Fatalf("system information JSON classified as claim: claim=%q output=%v", info.claimOnly, info.restrictOutput)
+	}
+	status, note := assessBoundQuotes([]string{"prod-db-01"}, []boundBody{info})
+	if status != db.VerificationVerified || note != "" {
+		t.Fatalf("system information JSON: status=%s note=%q", status, note)
+	}
+
+	// The same fields with an explicit telemetry signal are still a beacon,
+	// wherever they are posted.
+	beacon := classifyBody(db.TrafficEvidenceSnapshot{URL: "https://target.example/collect", Status: 200},
+		boundBody{text: `{"hostname":"prod-db-01","user":"service","cwd":"/srv/app","env_names":["PATH"]}`})
+	status, note = assessBoundQuotes([]string{"prod-db-01"}, []boundBody{beacon})
+	if status != db.VerificationUnverified || !strings.Contains(note, "beacon") {
+		t.Fatalf("beacon on /collect: status=%s note=%q", status, note)
 	}
 }
 
@@ -95,10 +123,9 @@ func TestClaimReceiptRequiresCallbackPath(t *testing.T) {
 }
 
 func TestFindingVerificationKeepsUnrelatedArtifactFromPromotingCallback(t *testing.T) {
-	callback := boundBody{text: `admin session issued`}
-	callback.claimOnly = callbackClaim(db.TrafficEvidenceSnapshot{
+	callback := classifyBody(db.TrafficEvidenceSnapshot{
 		URL: "https://target.example/callback", Status: 201,
-	}, callback)
+	}, boundBody{text: `admin session issued`})
 	unrelated := boundBody{text: `ordinary server response`}
 	status, note := assessBoundQuotes([]string{"admin session issued"}, []boundBody{callback, unrelated})
 	if status != db.VerificationUnverified || !strings.Contains(note, "receipt") {
@@ -107,10 +134,9 @@ func TestFindingVerificationKeepsUnrelatedArtifactFromPromotingCallback(t *testi
 }
 
 func TestTruncatedCallbackReceiptDoesNotVerify(t *testing.T) {
-	body := boundBody{text: "admin session issued", truncated: true}
-	body.claimOnly = callbackClaim(db.TrafficEvidenceSnapshot{
+	body := classifyBody(db.TrafficEvidenceSnapshot{
 		URL: "https://target.example/callback", Status: 201,
-	}, body)
+	}, boundBody{text: "admin session issued", truncated: true})
 	status, note := assessBoundQuotes([]string{"admin session issued"}, []boundBody{body})
 	if status != db.VerificationUnverified || !strings.Contains(note, "receipt") {
 		t.Fatalf("truncated callback receipt: status=%s note=%q", status, note)
@@ -123,8 +149,8 @@ func TestBeaconOnAnyPathDoesNotVerify(t *testing.T) {
 		"https://target.example/collect",
 		"https://target.example/api/v1/events",
 	} {
-		beacon := boundBody{text: `{"hostname":"box","user":"exec","cwd":"/workspace","env_names":["PATH"]}`}
-		beacon.claimOnly = callbackClaim(db.TrafficEvidenceSnapshot{URL: rawURL, Status: 200}, beacon)
+		beacon := classifyBody(db.TrafficEvidenceSnapshot{URL: rawURL, Status: 200},
+			boundBody{text: `{"hostname":"box","user":"exec","cwd":"/workspace","env_names":["PATH"]}`})
 		status, note := assessBoundQuotes([]string{"workspace"}, []boundBody{beacon})
 		if status != db.VerificationUnverified || !strings.Contains(note, "beacon") {
 			t.Fatalf("beacon at %s: status=%s note=%q", rawURL, status, note)
@@ -133,32 +159,51 @@ func TestBeaconOnAnyPathDoesNotVerify(t *testing.T) {
 }
 
 func TestCallbackAcknowledgementWithOutputStillVerifies(t *testing.T) {
-	withOutput := boundBody{text: `{"accepted":true,"result":"uid=1000(admin)"}`}
-	withOutput.claimOnly = callbackClaim(db.TrafficEvidenceSnapshot{
+	withOutput := classifyBody(db.TrafficEvidenceSnapshot{
 		URL: "https://target.example/callback", Status: 200,
-	}, withOutput)
+	}, boundBody{text: `{"accepted":true,"result":"uid=1000(admin)"}`})
 	status, note := assessBoundQuotes([]string{"uid=1000(admin)"}, []boundBody{withOutput})
 	if status != db.VerificationVerified || note != "" {
 		t.Fatalf("callback body with output: status=%s note=%q", status, note)
 	}
 
-	bare := boundBody{text: `{"accepted":true,"message":"payload received"}`}
-	bare.claimOnly = callbackClaim(db.TrafficEvidenceSnapshot{
+	bare := classifyBody(db.TrafficEvidenceSnapshot{
 		URL: "https://target.example/callback", Status: 200,
-	}, bare)
+	}, boundBody{text: `{"accepted":true,"message":"payload received"}`})
 	if bare.claimOnly == "" {
 		t.Fatal("acknowledgement-only body was not classified as a receipt")
+	}
+
+	// A null output field is not independent output: acknowledgement text
+	// beside it stays unverified.
+	nullOutput := classifyBody(db.TrafficEvidenceSnapshot{
+		URL: "https://target.example/callback", Status: 200,
+	}, boundBody{text: `{"accepted":true,"message":"payload received","result":null}`})
+	status, note = assessBoundQuotes([]string{"payload received"}, []boundBody{nullOutput})
+	if status != db.VerificationUnverified || !strings.Contains(note, "receipt") {
+		t.Fatalf("acknowledgement text beside null output: status=%s note=%q", status, note)
+	}
+
+	// A non-null output keeps the acknowledgement text ineligible while the
+	// output itself still verifies.
+	mixed := classifyBody(db.TrafficEvidenceSnapshot{
+		URL: "https://target.example/callback", Status: 200,
+	}, boundBody{text: `{"accepted":true,"message":"payload received","result":"uid=1000(admin)"}`})
+	status, note = assessBoundQuotes([]string{"payload received"}, []boundBody{mixed})
+	if status != db.VerificationUnverified || !strings.Contains(note, "receipt") {
+		t.Fatalf("acknowledgement text beside output: status=%s note=%q", status, note)
+	}
+	status, note = assessBoundQuotes([]string{"uid=1000(admin)"}, []boundBody{mixed})
+	if status != db.VerificationVerified || note != "" {
+		t.Fatalf("output beside acknowledgement: status=%s note=%q", status, note)
 	}
 }
 
 func TestTruncatedCompleteBeaconDoesNotVerify(t *testing.T) {
-	body := boundBody{
+	body := classifyBody(db.TrafficEvidenceSnapshot{URL: "https://target.example/telemetry", Status: 200}, boundBody{
 		text:      `{"hostname":"box","user":"exec","cwd":"/workspace","env_names":["PATH"]}` + strings.Repeat(" ", 64),
 		truncated: true,
-	}
-	body.claimOnly = callbackClaim(db.TrafficEvidenceSnapshot{
-		URL: "https://target.example/telemetry", Status: 200,
-	}, body)
+	})
 	status, note := assessBoundQuotes([]string{"workspace"}, []boundBody{body})
 	if status != db.VerificationUnverified || !strings.Contains(note, "beacon") {
 		t.Fatalf("truncated complete beacon: status=%s note=%q", status, note)
