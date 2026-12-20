@@ -1195,28 +1195,30 @@ func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scope
 		// Leave nothing half-built behind, even when ctx was cancelled.
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 		defer cancel()
+		// A failed attempt may keep the worker only if the failure was
+		// transport-class: an observed isolation breach (errIsolationProbe)
+		// is proof the kept worker itself has open egress, so it tears down.
 		if keepWorker && !errors.Is(err, errIsolationProbe) {
 			// This attempt intended to keep the worker: a failed replacement
-			// must not gain authority to tear it down. An observed isolation
-			// breach is the exception: the probes proved this worker has open
-			// egress, so keeping it would keep the breach. Otherwise the
-			// worker's Service selects proxy pods only, so with the
-			// replacement removed it has no endpoint: the kept worker's
-			// egress stays refused and the next exec retries the rotation.
-			replaced := false
-			if !keepProxy && kt.proxyPod != "" {
-				if _, derr := b.deletePodAndWait(cctx, kt.proxyPod, kt.proxyUID); derr != nil {
-					log.Printf("[runner] task %s: replacement proxy %s not removable after failed setup: %v", taskID, kt.proxyPod, derr)
+			// must not gain authority to tear it down. The worker's Service
+			// selects proxy pods only, so with every replacement removed it
+			// has no endpoint: the kept worker's egress stays refused and
+			// the next exec retries the rotation. Removal is by task label,
+			// not by the tracked pod name: a create that the API server
+			// committed before losing its response leaves a proxy pod under
+			// a name this process never learned, and only the label finds
+			// it. Keeping is allowed only after the sweep confirms no proxy
+			// pod survives.
+			clear := keepProxy
+			if !keepProxy {
+				if derr := b.removeUnverifiedProxyPods(cctx, kt); derr != nil {
+					log.Printf("[runner] task %s: unverified proxy pods not removable after failed setup: %v", taskID, derr)
 				} else {
-					replaced = kt.proxyPod != ""
-				}
-			} else {
-				replaced = true
-			}
-			if replaced {
-				if !keepProxy {
+					clear = true
 					kt.proxyPod, kt.proxyUID = "", ""
 				}
+			}
+			if clear {
 				b.setTask(taskID, kt)
 				return nil, fmt.Errorf("worker setup failed: %w", err)
 			}
@@ -1253,6 +1255,39 @@ func kubeKeepDecisions(storedProxyHash, storedWorkerHash, storedWorkerLandlock, 
 	keepProxy = storedProxyHash == wantProxyHash && proxyOK
 	keepWorker = storedWorkerHash == wantWorkerHash && workerOK && storedWorkerLandlock == wantLandlock
 	return keepProxy, keepWorker
+}
+
+// removeUnverifiedProxyPods deletes every pod labelled for the task except
+// the kept worker, then confirms none remain. After a failed replacement any
+// proxy pod under the task label is unverified by construction — the tracked
+// one and any whose create response was lost before this process learned its
+// name alike — so removal is label-scoped and a failure to confirm emptiness
+// is itself the fail-closed answer: the caller tears the task down.
+func (b *KubernetesBackend) removeUnverifiedProxyPods(ctx context.Context, kt *kubeTask) error {
+	var pods struct {
+		Items []kubePod `json:"items"`
+	}
+	if err := b.do(ctx, http.MethodGet, b.nsPath("pods")+taskSelector(kt.hash), nil, &pods); err != nil {
+		return err
+	}
+	for _, p := range pods.Items {
+		if p.Metadata.Name == kt.workerPod {
+			continue
+		}
+		if _, err := b.deletePodAndWait(ctx, p.Metadata.Name, p.Metadata.UID); err != nil {
+			return err
+		}
+	}
+	pods.Items = nil
+	if err := b.do(ctx, http.MethodGet, b.nsPath("pods")+taskSelector(kt.hash), nil, &pods); err != nil {
+		return err
+	}
+	for _, p := range pods.Items {
+		if p.Metadata.Name != kt.workerPod {
+			return fmt.Errorf("proxy pod %s still present", p.Metadata.Name)
+		}
+	}
+	return nil
 }
 
 func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh, workerSH string, keepProxy, keepWorker bool, scopeDomains, scopeCIDRs []string, denyRules []DenyRule) error {

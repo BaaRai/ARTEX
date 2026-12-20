@@ -248,6 +248,43 @@ func TestKubeRotationOpenEgressTearsDownTask(t *testing.T) {
 	}
 }
 
+// A proxy create that the API server committed before losing its response
+// leaves a replacement pod under a name this process never recorded, so the
+// tracked-name cleanup cannot find it. Before a worker may be kept, every
+// proxy pod under the task label must be proven gone: the orphan is swept by
+// label and the worker survives with a refused egress (no Service endpoint).
+func TestKubeAmbiguousProxyCreateSweptByLabel(t *testing.T) {
+	f, srv := newFakeKubeAPI(t)
+	b := newTestKubeBackend(t, f, srv)
+	ctx := context.Background()
+	if _, err := b.Exec(ctx, "t1", execReq("true")); err != nil {
+		t.Fatal(err)
+	}
+	rot := execReq("true")
+	rot.EgressUpstream = "http://203.0.113.10:3128"
+	f.commitCreateFail = func(kind, name string) bool { return kind == "pods" && strings.HasPrefix(name, "artex-p-") }
+	if _, err := b.Exec(ctx, "t1", rot); err == nil {
+		t.Fatal("the exec must fail when the create response is lost")
+	}
+	f.commitCreateFail = nil
+	var names []string
+	for n := range f.objs["pods"] {
+		names = append(names, n)
+	}
+	if len(names) != 1 || !strings.HasPrefix(names[0], "artex-w-") {
+		t.Fatalf("after the ambiguous create: pods=%v, want the kept worker alone with the committed orphan swept", names)
+	}
+	if len(f.objs["services"]) != 1 || len(f.objs["networkpolicies"]) != 2 {
+		t.Fatalf("after the ambiguous create: services=%d policies=%d, want the kept Service and both policies", len(f.objs["services"]), len(f.objs["networkpolicies"]))
+	}
+	if _, err := b.Exec(ctx, "t1", rot); err != nil {
+		t.Fatalf("the retry after the ambiguous create: %v", err)
+	}
+	if len(f.objs["pods"]) != 2 {
+		t.Fatalf("after the retry: pods=%d, want the kept worker plus a fresh proxy", len(f.objs["pods"]))
+	}
+}
+
 // A task adopted by a restarted runner re-probes on first use. When that
 // re-verification observes open egress the adopted pair is proven unisolated,
 // and keeping it (rejecting only the exec) leaves live work behind a check

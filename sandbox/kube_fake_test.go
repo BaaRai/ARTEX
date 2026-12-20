@@ -41,6 +41,10 @@ type fakeKubeAPI struct {
 	// true: a transport failure on object creation, as the API server can
 	// produce under load.
 	failCreate func(kind, name string) bool
+	// commitCreateFail stores the object and THEN answers 503: a create the
+	// API server committed before its response was lost, so the caller
+	// holds an error and no identity for an object that exists.
+	commitCreateFail func(kind, name string) bool
 
 	rv           int            // resourceVersion / uid counter
 	podLinger    int            // GETs a deleted pod stays visible (terminating)
@@ -146,6 +150,10 @@ func (f *fakeKubeAPI) serve(w http.ResponseWriter, r *http.Request) {
 		meta["uid"], meta["resourceVersion"] = fmt.Sprintf("uid-%d", f.rv), strconv.Itoa(f.rv)
 		store[n] = o
 		f.ops = append(f.ops, "create "+kind+"/"+n)
+		if f.commitCreateFail != nil && f.commitCreateFail(kind, n) {
+			http.Error(w, `{"reason":"ServiceUnavailable"}`, http.StatusServiceUnavailable)
+			return
+		}
 		writeJSON(w, o)
 	case r.Method == http.MethodPut:
 		var o map[string]any
