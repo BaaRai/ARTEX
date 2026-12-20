@@ -949,6 +949,9 @@ func (b *DockerBackend) workerSkillsBind(ctx context.Context) string {
 		default:
 			return skip("only a host bind or a whole named volume can be passed on")
 		}
+		if strings.ContainsRune(src, ':') || hasControlChar(src) {
+			return skip("the source contains ':' or a control character and cannot be expressed as a bind spec")
+		}
 		if m.Source != "" {
 			if rr, ok := pathOverlaps(m.Source, b.skillsRefusedHostRoots(ctx)); ok {
 				return skip("it overlaps the protected area " + rr)

@@ -158,6 +158,15 @@ func TestWorkerSkipsRunnerSkillsInArtexDirs(t *testing.T) {
 	}
 }
 
+func TestWorkerSkipsRunnerSkillsSourceWithColon(t *testing.T) {
+	got := skillsBinds(workerBinds(t, []mountPair{
+		{Type: "bind", Source: "/opt/ar:tex/skills", Destination: "/app/skills"},
+	}))
+	if len(got) != 0 {
+		t.Fatalf("worker skills binds = %q, want none for a source containing ':'", got)
+	}
+}
+
 // The runner must mount the same skill dir as the panel, read-only, or the
 // worker sees different skills than the Skill tool lists.
 func TestComposeRunnerSharesPanelSkills(t *testing.T) {
