@@ -1,6 +1,14 @@
 package server
 
-import "testing"
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+	"strings"
+	"testing"
+)
 
 // The line as the default slog handler writes it through the standard logger.
 func TestParseLogSlogWarnLineKeepsTagAndLevel(t *testing.T) {
@@ -39,5 +47,66 @@ func TestParseLogWithoutLevelWordKeepsRules(t *testing.T) {
 	}
 	if got.Text != "[pg] connection refused" {
 		t.Fatalf("text = %q, want the line with its tag", got.Text)
+	}
+}
+
+// actorLogGoal has "failed" in it, a word the keyword guess reads as an error.
+const actorLogGoal = "verify the failed login path at http://127.0.0.1:9/login and record whether the lockout notice is shown"
+
+// sinkLineWith returns the one sink line whose text starts with prefix.
+func sinkLineWith(t *testing.T, sink *logSinkT, prefix string) LogLine {
+	t.Helper()
+	lines, _ := sink.recent(0, 0)
+	var found []LogLine
+	for _, l := range lines {
+		if strings.HasPrefix(l.Text, prefix) {
+			found = append(found, l)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("want one sink line starting %q, got %d:\n%s", prefix, len(found), sinkText(sink))
+	}
+	return found[0]
+}
+
+// (d) The created-task line of POST /api/tasks goes through slog, so its level
+// word sets the sink level: a goal that mentions "failed" stays info.
+func TestLogsinkParseCreatedTaskKeepsInfoLevel(t *testing.T) {
+	s, _, request := trafficEvidenceServer(t)
+	sink, _ := captureLogSink(t)
+	const desc = "actor log level test"
+	t.Cleanup(func() {
+		_, _ = s.m.PG().Exec(`DELETE FROM tasks WHERE description = $1`, desc)
+		_, _ = s.m.PG().Exec(`DELETE FROM explorations WHERE description = $1`, desc)
+		_, _ = s.m.PG().Exec(`DELETE FROM assets WHERE type = 'ip' AND ip = '127.0.0.1'`)
+	})
+	resp := request("POST", "/api/tasks", fmt.Sprintf(`{"description":%q,"goal":%q}`, desc, actorLogGoal))
+	if resp.Code != http.StatusCreated {
+		t.Fatalf("create status %d body=%s", resp.Code, resp.Body.String())
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &created); err != nil || created.ID == "" {
+		t.Fatalf("create response: %v %s", err, resp.Body.String())
+	}
+	got := sinkLineWith(t, sink, "created task ")
+	artex := artexUser(t, s)
+	want := fmt.Sprintf(`created task task_id=%s description="actor log level test" goal=%q actor=user actor_user_id=%d actor_username=ARTEX actor_session="" actor_method=legacy_token actor_ip=192.0.2.1`,
+		created.ID, actorLogGoal, artex.ID)
+	if got.Level != "info" || got.Tag != "task" || got.Text != want {
+		t.Fatalf("created-task line = %+v, want level info, tag task, text:\n%s", got, want)
+	}
+}
+
+// Positive twin: the same goal in the old log.Printf form is still guessed an
+// error, so the level fix lives in the call site and not in parseLog.
+func TestLogsinkParseOldCreatedTaskLineGuessesError(t *testing.T) {
+	var buf bytes.Buffer
+	log.New(&buf, "", log.LstdFlags).Printf("[task] created task #%s description=%q goal=%q", "42", "actor log level test", actorLogGoal)
+	got := parseLog(strings.TrimSuffix(buf.String(), "\n"))
+	want := fmt.Sprintf(`[task] created task #42 description="actor log level test" goal=%q`, actorLogGoal)
+	if got.Level != "error" || got.Tag != "task" || got.Text != want {
+		t.Fatalf("old-style line = %+v, want level error, tag task, text %q", got, want)
 	}
 }

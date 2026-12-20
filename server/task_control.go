@@ -91,12 +91,14 @@ func (s *Server) resumeAdmissionMode(t *Task) string {
 
 // applyTaskControl is shared by the single and batch endpoints. Task resume is
 // deliberately limited to paused tasks; reruns and finding follow-ups use
-// admitTask directly when they need to revive a terminal task.
-func (s *Server) applyTaskControl(t *Task, action string) (taskControlResult, error) {
-	return s.applyTaskControlWithCause(t, action, agent.AbortPausedByUser)
+// admitTask directly when they need to revive a terminal task. actor is the
+// slog attributes of who asked (sourcedActor, systemActor); they go on the
+// "task state changed" line so server_logs records who changed the task.
+func (s *Server) applyTaskControl(t *Task, action string, actor []any) (taskControlResult, error) {
+	return s.applyTaskControlWithCause(t, action, actor, agent.AbortPausedByUser)
 }
 
-func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause error) (taskControlResult, error) {
+func (s *Server) applyTaskControlWithCause(t *Task, action string, actor []any, pauseCause error) (taskControlResult, error) {
 	if t == nil {
 		return taskControlResult{}, fmt.Errorf("task not found")
 	}
@@ -170,7 +172,7 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 		// A paused task takes the full resume, which clears the planner
 		// recovery state as well. Otherwise only planning is resumed.
 		if t.lifecycleSnapshot().Paused {
-			return s.applyTaskControlWithCause(t, "resume", pauseCause)
+			return s.applyTaskControlWithCause(t, "resume", actor, pauseCause)
 		}
 		s.concMu.Lock()
 		defer s.concMu.Unlock()
@@ -203,7 +205,15 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 	default:
 		return out, fmt.Errorf("action must be pause|resume|resume_planning")
 	}
-	slog.Info("[task] task state changed", "task_id", t.ID, "action", map[string]string{"pause": "paused", "resume": "resumed", "resume_planning": "planning resumed"}[action])
+	attrs := []any{"task_id", t.ID, "action", map[string]string{"pause": "paused", "resume": "resumed", "resume_planning": "planning resumed"}[action]}
+	if action == "pause" && pauseCause != nil {
+		attrs = append(attrs, "cause", pauseCause.Error())
+		var abort *agent.AbortCause
+		if errors.As(pauseCause, &abort) {
+			attrs = append(attrs, "cause_code", abort.Code)
+		}
+	}
+	slog.Info("[task] task state changed", append(attrs, actor...)...)
 	return out, nil
 }
 
@@ -340,7 +350,7 @@ func (s *Server) controlTasksBatch(w http.ResponseWriter, r *http.Request) {
 			items = append(items, item)
 			continue
 		}
-		result, err := s.applyTaskControl(t, req.Action)
+		result, err := s.applyTaskControl(t, req.Action, sourcedActor("user_batch", r, s.trustedProxies))
 		if err != nil {
 			item.Error = err.Error()
 		} else {

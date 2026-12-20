@@ -18,7 +18,7 @@ func TestTaskPauseReportsLocalCleanupFailure(t *testing.T) {
 	survived := errors.New("fixture: local cleanup incomplete")
 	s.engine.localCleanup = func(string, ExecPrivilege) error { return survived }
 	execCtx := s.engine.execContextFor(t.Context(), task.ID)
-	result, err := s.applyTaskControl(task, "pause")
+	result, err := s.applyTaskControl(task, "pause", nil)
 	if !errors.Is(err, survived) {
 		t.Errorf("pause error = %v, want the local cleanup failure", err)
 	}
@@ -30,7 +30,7 @@ func TestTaskPauseReportsLocalCleanupFailure(t *testing.T) {
 		t.Fatal("failed cleanup must leave the persisted and live pause barriers in place")
 	}
 	s.engine.localCleanup = func(string, ExecPrivilege) error { return nil }
-	if result, err := s.applyTaskControl(task, "pause"); err != nil || !result.Paused {
+	if result, err := s.applyTaskControl(task, "pause", nil); err != nil || !result.Paused {
 		t.Fatalf("retry after successful cleanup: result=%+v err=%v", result, err)
 	}
 }
@@ -51,7 +51,7 @@ func TestQueuedPauseCleanupAndWriteFailure(t *testing.T) {
 	setPaused(true)
 	survived := errors.New("fixture: local cleanup incomplete")
 	s.engine.localCleanup = func(string, ExecPrivilege) error { return survived }
-	if _, err := s.applyTaskControl(task, "pause"); !errors.Is(err, survived) {
+	if _, err := s.applyTaskControl(task, "pause", nil); !errors.Is(err, survived) {
 		t.Fatalf("double failure: %v", err)
 	}
 	setPaused(false)
@@ -60,12 +60,12 @@ func TestQueuedPauseCleanupAndWriteFailure(t *testing.T) {
 		t.Fatal("queue admitted the task after the pause write and process cleanup both failed")
 	}
 	for _, action := range []string{"resume", "resume_planning"} {
-		if _, err := s.applyTaskControl(task, action); !errors.Is(err, errLocalPauseIncomplete) {
+		if _, err := s.applyTaskControl(task, action, nil); !errors.Is(err, errLocalPauseIncomplete) {
 			t.Fatalf("%s while pause is incomplete: %v", action, err)
 		}
 	}
 	s.engine.localCleanup = func(string, ExecPrivilege) error { return nil }
-	if result, err := s.applyTaskControl(task, "pause"); err != nil || !result.Paused || task.lifecycleSnapshot().Queued {
+	if result, err := s.applyTaskControl(task, "pause", nil); err != nil || !result.Paused || task.lifecycleSnapshot().Queued {
 		t.Fatalf("retry did not persist the pause and remove the task from the queue: %+v %v", result, err)
 	}
 }
@@ -279,11 +279,11 @@ func TestResumedTaskSettlesAtCreditedDeadline(t *testing.T) {
 		t.Fatalf("cached deadline = %d, want %d", got, orig.Unix())
 	}
 
-	if _, err := s.applyTaskControl(task, "pause"); err != nil {
+	if _, err := s.applyTaskControl(task, "pause", nil); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(3 * time.Second) // the original deadline passes while paused
-	if _, err := s.applyTaskControl(task, "resume"); err != nil {
+	if _, err := s.applyTaskControl(task, "resume", nil); err != nil {
 		t.Fatal(err)
 	}
 

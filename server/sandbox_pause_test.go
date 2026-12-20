@@ -125,7 +125,7 @@ func TestSandboxFailurePersistsPauseAndCanResume(t *testing.T) {
 	if !errors.Is(context.Cause(ctx), agent.AbortSandboxUnavailable) || !taskExecutionPaused(context.Cause(ctx)) {
 		t.Fatalf("wrong cause: %v", context.Cause(ctx))
 	}
-	if _, err := s.applyTaskControl(task, "resume"); err != nil {
+	if _, err := s.applyTaskControl(task, "resume", nil); err != nil {
 		t.Fatal(err)
 	}
 	if task.lifecycleSnapshot().Paused || s.engine.IsPaused(task.ID) {
@@ -279,7 +279,7 @@ func TestSandboxLegacyPauseCanResumeButQueueCannot(t *testing.T) {
 				}
 			}
 			s.engine.Pause(task.ID, agent.AbortSandboxUnavailable)
-			_, err := s.applyTaskControl(task, "resume")
+			_, err := s.applyTaskControl(task, "resume", nil)
 			if queued {
 				if err == nil || !s.engine.IsPaused(task.ID) || !task.lifecycleSnapshot().Queued {
 					t.Fatal("resume bypassed queue barrier")
@@ -298,7 +298,7 @@ func TestSandboxFailureHonorsExistingControlBarriers(t *testing.T) {
 			ctx := s.engine.execContextFor(context.Background(), task.ID)
 			switch state {
 			case "paused":
-				if _, err := s.applyTaskControl(task, "pause"); err != nil {
+				if _, err := s.applyTaskControl(task, "pause", nil); err != nil {
 					t.Fatal(err)
 				}
 			case "terminal":

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -156,6 +157,7 @@ func (s *Server) interceptCreateRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.m.interceptor.Invalidate()
+	s.logInterceptRule(r, "created", rule.ID, &rule, rule.Enabled)
 	writeJSON(w, 200, rule)
 }
 
@@ -184,6 +186,7 @@ func (s *Server) interceptUpdateRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.m.interceptor.Invalidate()
+	s.logInterceptRule(r, "updated", rule.ID, &rule, rule.Enabled)
 	writeJSON(w, 200, rule)
 }
 
@@ -197,11 +200,15 @@ func (s *Server) interceptDeleteRule(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "bad rule id")
 		return
 	}
+	// Read the rule first: the log names what was deleted.
+	before := interceptRuleByID(pg, id)
 	if err := pg.DeleteInterceptRule(id); err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
 	s.m.interceptor.Invalidate()
+	enabled := before != nil && before.Enabled
+	s.logInterceptRule(r, "deleted", id, before, enabled)
 	writeJSON(w, 200, map[string]any{"deleted": id})
 }
 
@@ -227,7 +234,40 @@ func (s *Server) interceptToggleRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.m.interceptor.Invalidate()
+	s.logInterceptRule(r, "toggled", id, interceptRuleByID(pg, id), req.Enabled)
 	writeJSON(w, 200, map[string]any{"ok": true, "enabled": req.Enabled})
+}
+
+// interceptRuleByID returns the rule with id, or nil when it is missing or the
+// rules cannot be read. The rule table is small and has no single-row read.
+func interceptRuleByID(pg *db.DB, id int64) *db.InterceptRule {
+	rules, err := pg.ListInterceptRules()
+	if err != nil {
+		return nil
+	}
+	for i := range rules {
+		if rules[i].ID == id {
+			return &rules[i]
+		}
+	}
+	return nil
+}
+
+// logInterceptRule writes the server_logs record of a rule change and who made
+// it. The pattern is logged as its digest only: it can name a target, a path
+// or a secret the rule guards. rule is nil when it could not be read; the line
+// then carries the id, the enabled state and the actor.
+func (s *Server) logInterceptRule(r *http.Request, event string, id int64, rule *db.InterceptRule, enabled bool) {
+	attrs := []any{"rule_id", id}
+	if rule != nil {
+		attrs = append(attrs, "name", rule.Name, "action", rule.Action)
+	}
+	attrs = append(attrs, "enabled", enabled)
+	if rule != nil {
+		attrs = append(attrs, "pattern_sha256", patternDigest(rule.Pattern))
+	}
+	attrs = append(attrs, actorAttrs(r, s.trustedProxies)...)
+	slog.Info("[intercept] rule "+event, attrs...)
 }
 
 // --- pending (ask) ---

@@ -70,7 +70,7 @@ func TestChaosConcurrentPauseResume(t *testing.T) {
 	m.taskStateMu.Lock()
 	paused := make(chan error, 1)
 	go func() {
-		_, err := s.applyTaskControl(task, "pause")
+		_, err := s.applyTaskControl(task, "pause", nil)
 		paused <- err
 	}()
 	select {
@@ -83,7 +83,7 @@ func TestChaosConcurrentPauseResume(t *testing.T) {
 	resumed := make(chan error, 1)
 	go func() {
 		close(resuming)
-		_, err := s.applyTaskControl(task, "resume")
+		_, err := s.applyTaskControl(task, "resume", nil)
 		resumed <- err
 	}()
 	<-resuming
