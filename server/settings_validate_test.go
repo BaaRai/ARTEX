@@ -76,3 +76,28 @@ func TestPutSettingsRejectsBeforeWrite(t *testing.T) {
 		})
 	}
 }
+
+func TestPutSettingsStoreFailureIs500(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		key  string
+		body string
+	}{
+		{"workers", settingWorkers, `{"workers":4}`},
+		{"concurrency limit", settingConcurrencyLimit, `{"task_concurrency_enabled":true,"task_concurrency_limit":2}`},
+		{"concurrency switch", settingConcurrencyOn, `{"task_concurrency_enabled":false}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, raw := settingsTestServer(t)
+			if _, err := raw.Exec(`CREATE TRIGGER fail_write BEFORE INSERT ON settings
+WHEN NEW.key = '` + tc.key + `' BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`); err != nil {
+				t.Fatal(err)
+			}
+			rec := httptest.NewRecorder()
+			s.putSettings(rec, httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(tc.body)))
+			if rec.Code != http.StatusInternalServerError {
+				t.Fatalf("status = %d, want 500: %s", rec.Code, rec.Body)
+			}
+		})
+	}
+}
