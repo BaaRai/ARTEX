@@ -487,17 +487,16 @@ SELECT count(*) FROM reclaimed`, s.expID, IntentClaimTTL.Seconds()).Scan(&n)
 // The worker resumes from its prior LLM transcript instead of restarting from scratch.
 // done/open/running are left untouched. Returns whether a row changed. Used by "rerun".
 //
-// The reopen bumps claim_generation: a completed run whose claim was swept keeps
-// its owner and generation on the row, and SettleIntentUnclaimed fences only on
-// a NEWER claim. An operator rerun that stops (retarget) and reopens the intent
-// involves no claim, so without this bump the stale run's settle would still
-// match the reopened row and mark it done before the requested rerun can claim
-// it. Advancing the generation here — the reopen's own identity change — fences
-// that late settle; the owner is untouched, so the task brief's holder field and
-// transcript resume are unaffected.
+// The trg_expnodes_claim_generation trigger bumps claim_generation on this reopen
+// (an operator rerun returns the intent to the frontier without a claim): a
+// completed run whose claim was swept keeps its owner and generation on the row,
+// and SettleIntentUnclaimed fences only on a newer claim or a rerun, so the bump
+// fences the stale run's late settle instead of letting it close the reopened row
+// before the requested rerun claims it. The owner is untouched, so the task
+// brief's holder field and transcript resume are unaffected.
 func (s *ExplorationStore) ReopenIntent(id int64) (bool, error) {
 	res, err := s.db.Exec(`UPDATE exploration_nodes
-SET state='open', completed_at=NULL, blocked_reason=NULL, claim_generation=claim_generation+1
+SET state='open', completed_at=NULL, blocked_reason=NULL
 WHERE id=$1 AND exploration_id=$2 AND kind='intent'
   AND state IN ('blocked','exhausted','stopped')`, id, s.expID)
 	if err != nil {
@@ -510,11 +509,12 @@ WHERE id=$1 AND exploration_id=$2 AND kind='intent'
 // ReopenBlockedIntents flips EVERY 'blocked' intent in this exploration back to 'open'
 // (batch rerun after e.g. an LLM/network outage that blocked many at once). Returns the
 // number reopened. Workers resume from their transcripts; kept graph writes remain.
-// Bumps claim_generation on each reopened intent for the same reason as ReopenIntent:
-// a stale completed run's swept-state settle is fenced by the reopen rather than
-// closing the reopened work before a successor claims it.
+// The trg_expnodes_claim_generation trigger bumps claim_generation on each reopened
+// intent for the same reason as ReopenIntent: a stale completed run's swept-state
+// settle is fenced by the reopen rather than closing the reopened work before a
+// successor claims it.
 func (s *ExplorationStore) ReopenBlockedIntents() (int64, error) {
-	res, err := s.db.Exec(`UPDATE exploration_nodes SET state='open', completed_at=NULL, blocked_reason=NULL, claim_generation=claim_generation+1
+	res, err := s.db.Exec(`UPDATE exploration_nodes SET state='open', completed_at=NULL, blocked_reason=NULL
 WHERE exploration_id=$1 AND kind='intent' AND state='blocked'`, s.expID)
 	if err != nil {
 		return 0, err

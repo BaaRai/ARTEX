@@ -1843,12 +1843,18 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 				log.Printf("[worker %s] task %s intent #%d claim lost and the run's result activity was not stored; leaving the intent on the frontier to be rerun", name, t.ID, intent.ID)
 				return true
 			}
-			// A task pause that landed after the claim-loss cancel keeps the pause
-			// rule — the normal completion path below rolls the intent back to open
-			// on pause too — so do not settle: the swept intent stays open for
-			// resume instead of closing done/exhausted under a paused task.
-			if e.IsPaused(t.ID) {
-				log.Printf("[worker %s] task %s intent #%d claim lost while the task is paused; leaving the intent open for resume", name, t.ID, intent.ID)
+			// A pause that landed after the claim-loss cancel keeps the pause
+			// rule — the normal completion path below rolls the intent back to
+			// open on pause too — so do not settle: the swept intent stays open
+			// for resume instead of closing done/exhausted. Check this
+			// execution's retained pause cause (context.Cause(ectx)) as well as
+			// the current IsPaused flag: Resume clears the flag, but the
+			// cancellation that stopped this run still carries the pause
+			// decision. (A pause landing after this check is a narrow window the
+			// normal path shares too; it keeps a valid result, so a shared lock
+			// or a task-paused predicate in the settle is not worth the coupling.)
+			if e.IsPaused(t.ID) || taskExecutionPaused(context.Cause(ectx)) {
+				log.Printf("[worker %s] task %s intent #%d claim lost while the run was paused; leaving the intent open for resume", name, t.ID, intent.ID)
 				return true
 			}
 			settled, serr := t.Store.SettleIntentUnclaimed(intent.ID, name, state, claimGen)

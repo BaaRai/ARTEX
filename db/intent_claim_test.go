@@ -544,6 +544,60 @@ func TestSettleIntentUnclaimedFencesReopenWithoutClaim(t *testing.T) {
 	}
 }
 
+// A legacy panel's rerun is fenced too. The base ReopenIntent statement only
+// restores the state and never mentions claim_generation, and a reopen is not a
+// claim (the token stays NULL, so the trigger's claim branch does not fire), so
+// the trigger's reopen branch — not the statement — must advance the generation.
+// Otherwise the original run's stale settle would still match the reopened row.
+func TestSettleIntentUnclaimedFencesLegacyReopen(t *testing.T) {
+	d, a, _ := openClaimInstances(t)
+	id := addClaimIntent(t, a)
+	_, generation := claimIntentToken(t, a, id, "work#1")
+
+	// The head run loses its claim and a retarget stops the swept intent.
+	ageClaimHeartbeat(t, d, id, IntentClaimTTL+time.Second)
+	mustResetRunning(t, a, 1)
+	if err := a.SetNodeState(id, "stopped"); err != nil {
+		t.Fatal(err)
+	}
+
+	// A legacy panel reopens it with the base statement, which never bumps the
+	// generation.
+	legacyReopen := `UPDATE exploration_nodes
+SET state='open', completed_at=NULL, blocked_reason=NULL
+WHERE id=$1 AND exploration_id=$2 AND kind='intent'
+  AND state IN ('blocked','exhausted','stopped')`
+	res, err := d.Exec(legacyReopen, id, a.expID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		t.Fatalf("legacy reopen affected %d rows, want 1", n)
+	}
+
+	// The trigger advanced the generation the legacy statement did not announce.
+	var currentGeneration int64
+	if err := d.QueryRow(`SELECT claim_generation FROM exploration_nodes WHERE id=$1`, id).Scan(&currentGeneration); err != nil {
+		t.Fatal(err)
+	}
+	if currentGeneration != generation+1 {
+		t.Fatalf("legacy reopen left claim_generation=%d, want %d", currentGeneration, generation+1)
+	}
+
+	// The original run's stale settle is fenced; the intent stays open for the
+	// requested rerun instead of closing on the stale result.
+	settled, err := a.SettleIntentUnclaimed(id, "work#1", "done", generation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settled {
+		t.Fatal("settled a reopened intent the stale run had claimed before the rerun")
+	}
+	if row := readClaimRow(t, d, id); row.state != "open" {
+		t.Fatalf("rejected settle changed the intent: %+v", row)
+	}
+}
+
 // A live claim (not yet swept) and a never-claimed intent (no owner) are both
 // out of scope for the swept-state CAS.
 func TestSettleIntentUnclaimedRejectsLiveAndNeverClaimed(t *testing.T) {

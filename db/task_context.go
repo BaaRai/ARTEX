@@ -507,13 +507,14 @@ WHERE id=$2 AND exploration_id=$3 AND kind='intent'`, reason, id, s.expID)
 }
 
 // ReopenIntentsByBlockedReason returns every 'blocked' intent carrying reason back
-// to 'open' (resuming the task after e.g. an LLM quota is restored). It bumps
-// claim_generation on each, for the same reason as ReopenIntent: a stale completed
-// run's swept-state settle is fenced by the reopen instead of closing the reopened
-// work before a successor claims it.
+// to 'open' (resuming the task after e.g. an LLM quota is restored). The
+// trg_expnodes_claim_generation trigger bumps claim_generation on each, for the
+// same reason as ReopenIntent: a stale completed run's swept-state settle is
+// fenced by the reopen instead of closing the reopened work before a successor
+// claims it.
 func (s *ExplorationStore) ReopenIntentsByBlockedReason(reason string) (int64, error) {
 	res, err := s.db.Exec(`UPDATE exploration_nodes
-SET state='open', blocked_reason=NULL, completed_at=NULL, claim_generation=claim_generation+1
+SET state='open', blocked_reason=NULL, completed_at=NULL
 WHERE exploration_id=$1 AND kind='intent' AND state='blocked' AND blocked_reason=$2`, s.expID, reason)
 	if err != nil {
 		return 0, err
