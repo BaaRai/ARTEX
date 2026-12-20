@@ -437,6 +437,69 @@ func TestSettleIntentUnclaimedFencesSameOwnerNewerClaim(t *testing.T) {
 	}
 }
 
+// The generation fence must also hold against a claim writer that predates
+// claim_generation: during a rolling upgrade or rollback an old panel still
+// runs the base binary, whose claim statement writes a fresh token and owner
+// but does not mention the column. The bump lives in the DB trigger
+// (trg_expnodes_claim_generation), so even that legacy claim advances the row
+// past the settling run's generation — the stale settle is fenced instead of
+// closing the intent and taking the successor's recovery opportunity away.
+func TestSettleIntentUnclaimedFencesLegacyClaimWriter(t *testing.T) {
+	d, a, _ := openClaimInstances(t)
+	id := addClaimIntent(t, a)
+	_, generation := claimIntentToken(t, a, id, "work#1")
+
+	// The head run loses its claim and the intent is swept back to open.
+	ageClaimHeartbeat(t, d, id, IntentClaimTTL+time.Second)
+	mustResetRunning(t, a, 1)
+
+	// An old panel re-claims under the same owner label with the base claim
+	// statement, which never touches claim_generation.
+	legacyClaim := `UPDATE exploration_nodes SET state='running', owner=$1, unclaim_token=$2, last_heartbeat_at=now()
+WHERE id=$3 AND exploration_id=$4 AND kind='intent' AND state='open' AND ` + intentReadySQL
+	res, err := d.Exec(legacyClaim, "work#1", "legacy-token", id, a.expID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		t.Fatalf("legacy claim affected %d rows, want 1", n)
+	}
+
+	// The trigger recorded the claim the legacy statement did not announce.
+	var currentGeneration int64
+	if err := d.QueryRow(`SELECT claim_generation FROM exploration_nodes WHERE id=$1`, id).Scan(&currentGeneration); err != nil {
+		t.Fatal(err)
+	}
+	if currentGeneration != generation+1 {
+		t.Fatalf("legacy claim left claim_generation=%d, want %d", currentGeneration, generation+1)
+	}
+
+	// The successor is itself swept before the first run attempts settlement.
+	ageClaimHeartbeat(t, d, id, IntentClaimTTL+time.Second)
+	mustResetRunning(t, a, 1)
+
+	// The first run's stale settle matches nothing: the row moved past its
+	// generation, so the intent stays open for its next claimer to resume.
+	settled, err := a.SettleIntentUnclaimed(id, "work#1", "done", generation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settled {
+		t.Fatal("settled a swept intent a legacy claim writer had taken over")
+	}
+	if row := readClaimRow(t, d, id); row.state != "open" {
+		t.Fatalf("rejected settle changed the intent: %+v", row)
+	}
+	// The successor's own settle, with the generation the trigger recorded, works.
+	settled, err = a.SettleIntentUnclaimed(id, "work#1", "done", currentGeneration)
+	if err != nil || !settled {
+		t.Fatalf("settle with the current generation: settled=%v err=%v", settled, err)
+	}
+	if row := readClaimRow(t, d, id); row.state != "done" {
+		t.Fatalf("current-generation settle: %+v, want done", row)
+	}
+}
+
 // A live claim (not yet swept) and a never-claimed intent (no owner) are both
 // out of scope for the swept-state CAS.
 func TestSettleIntentUnclaimedRejectsLiveAndNeverClaimed(t *testing.T) {

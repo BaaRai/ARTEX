@@ -1649,7 +1649,7 @@ func (e *Engine) intentFrontierTargets(intent *db.Node) ([]int64, []string) {
 // must already hold one task-operation admission for the whole sequence so a delete
 // cannot observe quiescence between the LLM return and the final DB writes.
 // token is the unclaim token of the caller's claim, claimGen the claim_generation
-// that claim statement bumped (the claim's identity: SettleIntentUnclaimed fences
+// that claim bumped (the claim's identity: SettleIntentUnclaimed fences
 // on it), and claimedAt the time just before that claim statement was sent: a
 // heartbeat renews the claim while the worker is busy (its lease counted from
 // claimedAt), and every intent state write below is fenced on them, so a worker

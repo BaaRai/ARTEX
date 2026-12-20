@@ -1389,17 +1389,20 @@ func (s *ExplorationStore) ClaimIntent(id int64, owner string) (bool, error) {
 
 // ClaimIntentToken is ClaimIntent returning the claim's unclaim token ("" when
 // the intent was not claimable) and its claim generation. Every claim gets a
-// fresh random token, starts its lease (last_heartbeat_at) and bumps the row's
-// claim_generation in the same statement; the claimer must present the token to
-// HeartbeatIntentClaim and to the SettleIntentClaim* writes, and the generation
-// to SettleIntentUnclaimed.
+// fresh random token and starts its lease (last_heartbeat_at); the row's
+// claim_generation is bumped by the trg_expnodes_claim_generation trigger (see
+// db/schema.sql) when the new token appears, and RETURNING reports it — the
+// bump does not live in this statement so claim writers of older binaries,
+// which do not mention the column, advance the generation too. The claimer must
+// present the token to HeartbeatIntentClaim and to the SettleIntentClaim*
+// writes, and the generation to SettleIntentUnclaimed.
 func (s *ExplorationStore) ClaimIntentToken(id int64, owner string) (string, int64, error) {
 	token, err := newUnclaimToken()
 	if err != nil {
 		return "", 0, err
 	}
 	var generation int64
-	err = s.db.QueryRow(`UPDATE exploration_nodes SET state='running', owner=$1, unclaim_token=$4, last_heartbeat_at=now(), claim_generation=claim_generation+1
+	err = s.db.QueryRow(`UPDATE exploration_nodes SET state='running', owner=$1, unclaim_token=$4, last_heartbeat_at=now()
 WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state='open' AND `+intentReadySQL+`
 RETURNING claim_generation`, owner, id, s.expID, token).Scan(&generation)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1415,7 +1418,8 @@ RETURNING claim_generation`, owner, id, s.expID, token).Scan(&generation)
 // (the human-message path, which never goes through 'open'). It applies the same
 // column updates as CompareAndSetIntentState(id, "paused", "running"), persists
 // owner=<the claimer's label> like ClaimIntentToken does, and starts a claim
-// with a fresh token and a bumped claim generation. The owner write is what
+// with a fresh token whose generation the trg_expnodes_claim_generation trigger
+// bumps (see db/schema.sql). The owner write is what
 // lets SettleIntentUnclaimed match this claim after a sweep: the detached run
 // settles under its own name (the human-message path runs as "chat", not under
 // a reusable work#N slot), so the row must carry that label or the CAS would
@@ -1428,7 +1432,7 @@ func (s *ExplorationStore) ClaimPausedIntentToken(id int64, owner string) (strin
 	}
 	var generation int64
 	err = s.db.QueryRow(`UPDATE exploration_nodes
-SET state='running', owner=$4, blocked_reason=NULL, content_version=content_version+1, completed_at=NULL, unclaim_token=$3, last_heartbeat_at=now(), claim_generation=claim_generation+1
+SET state='running', owner=$4, blocked_reason=NULL, content_version=content_version+1, completed_at=NULL, unclaim_token=$3, last_heartbeat_at=now()
 WHERE id=$1 AND exploration_id=$2 AND kind='intent' AND state='paused'
 RETURNING claim_generation`, id, s.expID, token, owner).Scan(&generation)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1509,13 +1513,15 @@ func (s *ExplorationStore) settleIntentClaimResult(id int64, token string, res s
 // The sweep leaves owner and claim_generation on the row and clears the token,
 // so the CAS matches state='open' AND unclaim_token IS NULL AND
 // owner=<the last claimer> AND claim_generation=<the generation of the settling
-// run's own claim>. The generation is the claim's identity: every claim bumps
-// it, so a newer claim fences the settle even when it carries the same owner
-// label (two engines on one database claim the same work#N slot name) — the row
-// has moved past the generation the settling run holds. A claim in any other
-// state (running with a fresh token, or a release back to open through another
-// path) matches nothing: the method reports settled=false and writes nothing, so
-// the caller's result stays void and the new claimer reports it instead.
+// run's own claim>. The generation is the claim's identity: every claim bumps it
+// (the trg_expnodes_claim_generation trigger does this for any writer of a fresh
+// token, including a pre-generation binary during a rolling upgrade), so a newer
+// claim fences the settle even when it carries the same owner label (two engines
+// on one database claim the same work#N slot name) — the row has moved past the
+// generation the settling run holds. A claim in any other state (running with a
+// fresh token, or a release back to open through another path) matches nothing:
+// the method reports settled=false and writes nothing, so the caller's result
+// stays void and the new claimer reports it instead.
 func (s *ExplorationStore) SettleIntentUnclaimed(id int64, owner, state string, generation int64) (bool, error) {
 	terminal := state == "done" || state == "blocked" || state == "exhausted" || state == "stopped"
 	res, err := s.db.Exec(`UPDATE exploration_nodes
