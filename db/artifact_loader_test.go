@@ -1,9 +1,12 @@
 package db
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"regexp"
 	"testing"
+	"time"
 )
 
 func TestArtifactLoaderPatterns(t *testing.T) {
@@ -187,15 +190,23 @@ func TestSeedDefaultInterceptRulesInstallV8RewritesInstallPattern(t *testing.T) 
 	d := openTargetDB(t)
 	const name = "[built-in] Install from a target path or index"
 	const key = "intercept_default_rules_install_v8"
-	var savedPattern string
-	var savedEnabled bool
-	if err := d.QueryRow(`SELECT pattern, enabled FROM intercept_rules WHERE name=$1`, name).Scan(&savedPattern, &savedEnabled); err != nil {
+	saved := snapshotInterceptRule(t, d, name)
+	var savedSetting string
+	savedSettingOK := true
+	if err := d.QueryRow(`SELECT value FROM settings WHERE key=$1`, key).Scan(&savedSetting); errors.Is(err, sql.ErrNoRows) {
+		savedSettingOK = false
+	} else if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_, _ = d.Exec(`UPDATE intercept_rules SET pattern=$1, enabled=$2 WHERE name=$3`, savedPattern, savedEnabled, name)
-		_, _ = d.Exec(`DELETE FROM settings WHERE key=$1`, key)
-		_ = d.seedDefaultInterceptRulesInstallV8()
+		restoreInterceptRule(t, d, saved)
+		if savedSettingOK {
+			if _, err := d.Exec(`INSERT INTO settings(key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`, key, savedSetting); err != nil {
+				t.Errorf("restore setting %q: %v", key, err)
+			}
+		} else if _, err := d.Exec(`DELETE FROM settings WHERE key=$1`, key); err != nil {
+			t.Errorf("restore setting %q: %v", key, err)
+		}
 	})
 	set := func(pattern string, enabled bool) {
 		t.Helper()
@@ -260,10 +271,71 @@ func TestSeedDefaultInterceptRulesInstallV8RewritesInstallPattern(t *testing.T) 
 	if n != 0 {
 		t.Fatalf("install v8 recreated a deleted rule: %d rows", n)
 	}
-	if _, err := d.Exec(`
-INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
-VALUES ($1, $2, 70, 'tool_input', 'regex', $3, 'ask', 'restored', true, 1800, 'deny')`,
-		name, savedEnabled, savedPattern); err != nil {
+	restoreInterceptRule(t, d, saved)
+}
+
+// interceptRuleRow is every column of one intercept_rules row plus the
+// intercept_pending rows that referenced it, so a test that deletes the
+// built-in rule restores the shared database exactly.
+type interceptRuleRow struct {
+	id             int64
+	name           string
+	enabled        bool
+	priority       int
+	matchTarget    string
+	matchType      string
+	pattern        string
+	action         string
+	message        string
+	timeoutEnabled bool
+	timeoutSeconds int
+	timeoutAction  string
+	createdAt      time.Time
+	updatedAt      time.Time
+	pending        []int64
+}
+
+func snapshotInterceptRule(t *testing.T, d *DB, name string) interceptRuleRow {
+	t.Helper()
+	var r interceptRuleRow
+	if err := d.QueryRow(`SELECT id, name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action, created_at, updated_at FROM intercept_rules WHERE name=$1`, name).Scan(
+		&r.id, &r.name, &r.enabled, &r.priority, &r.matchTarget, &r.matchType, &r.pattern, &r.action, &r.message,
+		&r.timeoutEnabled, &r.timeoutSeconds, &r.timeoutAction, &r.createdAt, &r.updatedAt); err != nil {
 		t.Fatal(err)
+	}
+	rows, err := d.Query(`SELECT id FROM intercept_pending WHERE rule_id=$1 ORDER BY id`, r.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		r.pending = append(r.pending, id)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func restoreInterceptRule(t *testing.T, d *DB, r interceptRuleRow) {
+	t.Helper()
+	if _, err := d.Exec(`DELETE FROM intercept_rules WHERE name=$1`, r.name); err != nil {
+		t.Errorf("restore rule %q: %v", r.name, err)
+		return
+	}
+	if _, err := d.Exec(`INSERT INTO intercept_rules (id, name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+		r.id, r.name, r.enabled, r.priority, r.matchTarget, r.matchType, r.pattern, r.action, r.message,
+		r.timeoutEnabled, r.timeoutSeconds, r.timeoutAction, r.createdAt, r.updatedAt); err != nil {
+		t.Errorf("restore rule %q: %v", r.name, err)
+		return
+	}
+	for _, id := range r.pending {
+		if _, err := d.Exec(`UPDATE intercept_pending SET rule_id=$1 WHERE id=$2`, r.id, id); err != nil {
+			t.Errorf("restore intercept_pending %d: %v", id, err)
+		}
 	}
 }
