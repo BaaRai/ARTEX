@@ -702,6 +702,31 @@ func TestLogStreamEndsWhenRoleRemoved(t *testing.T) {
 	}
 }
 
+// A wake-up of the log stream that the replay already covered also checks
+// the role: a user who loses admin is cut off then, with no line to send.
+func TestLogStreamEmptyWakeEndsWhenRoleRemoved(t *testing.T) {
+	sink := &logSinkT{cap: 100}
+	sink.add(LogLine{Text: "role-test history line"})
+	store := newMemSessions()
+	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}
+	tok := streamUser(t, s, store, "olive", "admin", "viewer")
+	h := s.requireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { s.streamLogsFrom(w, r, sink) }))
+	p := openStream(t, h, requestWithToken("GET", "/api/logs/stream", tok))
+	p.waitSent(t, "role-test history line")
+
+	store.setRoles("olive", "viewer")
+	expireRoles(s)
+	sink.mu.Lock()
+	for ch := range sink.subs {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+	sink.mu.Unlock()
+	p.waitEnded(t, "the admin role was removed and an empty wake-up came")
+}
+
 // The activity stream needs view on every event: a user left with approver
 // only is cut off at the next event. Needs PostgreSQL (ARTEX_PG_DSN).
 func TestActivityStreamEndsWhenRoleRemoved(t *testing.T) {
