@@ -471,6 +471,40 @@ func TestUpstreamRefusedConnectAudit(t *testing.T) {
 	}
 }
 
+// An upstream dial killed by the client's own cancellation must audit as
+// cancelled, not error: the target-health consumers treat error rows as
+// target failures, and a worker that hung up says nothing about the
+// target. Mirrors the direct-dial branch.
+func TestUpstreamDialCancelledAuditsCancelled(t *testing.T) {
+	lg, path := newTempLogger(t)
+	p := newPolicyWithUpstream(t, "http://proxy.invalid:3128", lg)
+	p.Dialer = func(context.Context, string, string) (net.Conn, error) {
+		return nil, &net.OpError{Op: "dial", Net: "tcp",
+			Addr: &net.TCPAddr{IP: net.ParseIP("10.0.0.5"), Port: 3128},
+			Err:  context.Canceled}
+	}
+	_, _, err := p.DialPinned(context.Background(), "api.example", 443, "https")
+	if err == nil {
+		t.Fatal("want dial error")
+	}
+	if !errors.Is(err, ErrEgressUpstream) {
+		t.Fatalf("error %v must unwrap to ErrEgressUpstream", err)
+	}
+	lines := readAuditLines(t, *path)
+	var cancelled, errored int
+	for _, m := range lines {
+		switch m["decision"] {
+		case EgressDecisionCancelled:
+			cancelled++
+		case EgressDecisionError:
+			errored++
+		}
+	}
+	if cancelled != 1 || errored != 0 {
+		t.Fatalf("audit decisions = %v, want exactly one %s and no error rows", lines, EgressDecisionCancelled)
+	}
+}
+
 // TestUpstreamRefusedSocks5Reply covers the SOCKS5 upstream refusal: a REP
 // other than 0x00 must classify as ErrEgressUpstream with an
 // upstream_refused audit line naming the reply code.
