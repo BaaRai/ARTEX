@@ -449,6 +449,27 @@ func timeoutOr(ms, def int) time.Duration {
 	return time.Duration(ms) * time.Millisecond
 }
 
+// effectiveToolTimeout composes a custom tool's own timeout with its registry
+// resource limit (spec P0.3): the registry's limit may TIGHTEN the per-call
+// timeout but never loosen the tool's own bound, so the shorter of the two
+// always wins. This connects ToolRegistryMeta.EffectiveLimits to the command,
+// script and HTTP execution paths. Best effort: a missing registry row or a DB
+// error leaves the tool's own timeout unchanged.
+func (s *Server) effectiveToolTimeout(key string, specMs, defMs int) time.Duration {
+	d := timeoutOr(specMs, defMs)
+	if s == nil || s.m == nil || s.m.pg == nil {
+		return d
+	}
+	meta, err := s.m.pg.GetToolRegistryMeta(key)
+	if err != nil {
+		return d
+	}
+	if lim := time.Duration(meta.EffectiveLimits().TimeoutSeconds) * time.Second; lim > 0 && lim < d {
+		return lim
+	}
+	return d
+}
+
 // ---------- common tool construction ----------
 
 // customTools builds CoreTools for every user-defined (system=false) tool row.
@@ -557,7 +578,10 @@ func (s *Server) runCommandTool(ctx context.Context, key string, execRaw json.Ra
 	bashIn, _ := json.Marshal(map[string]any{"command": cmd})
 	if spec.TimeoutMs > 0 {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, timeoutOr(spec.TimeoutMs, 120000))
+		// Compose the registry limit onto the tool's explicit timeout (tighter
+		// wins). When no tool timeout is set, the shared Bash safety floor governs,
+		// so we do not impose the registry default here and risk weakening it.
+		ctx, cancel = context.WithTimeout(ctx, s.effectiveToolTimeout(key, spec.TimeoutMs, 120000))
 		defer cancel()
 	}
 	var res actool.Result
@@ -641,7 +665,11 @@ func (s *Server) runScriptTool(ctx context.Context, key string, execRaw json.Raw
 			}
 		}
 	} else {
-		body, err = execPython(ctx, interp, key, spec.Code, params, workDir, sessionEnv, timeoutOr(spec.TimeoutMs, 120000), s.execPriv)
+		// Local script exec always carries a timeout bound (120s default), so the
+		// registry limit can only tighten it. The sandbox path above enforces its
+		// own resource envelope (memory/CPU/timeout); wiring EffectiveLimits'
+		// memory_mb/cpu_millis into the sandbox is a separate, larger change.
+		body, err = execPython(ctx, interp, key, spec.Code, params, workDir, sessionEnv, s.effectiveToolTimeout(key, spec.TimeoutMs, 120000), s.execPriv)
 	}
 	if err != nil {
 		return actool.Errorf(err.Error()), nil
@@ -794,7 +822,8 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	if spec.Body != "" {
 		bodyReader = strings.NewReader(renderTemplate(spec.Body, params, identity))
 	}
-	runCtx, cancel := context.WithTimeout(ctx, timeoutOr(spec.TimeoutMs, 30000))
+	toolTimeout := s.effectiveToolTimeout(key, spec.TimeoutMs, 30000)
+	runCtx, cancel := context.WithTimeout(ctx, toolTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(runCtx, method, rawURL, bodyReader)
 	if err != nil {
@@ -803,7 +832,7 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	for k, v := range spec.Headers {
 		req.Header.Set(k, renderTemplate(v, params, identity))
 	}
-	client := &http.Client{Timeout: timeoutOr(spec.TimeoutMs, 30000)}
+	client := &http.Client{Timeout: toolTimeout}
 	// Every redirect hop goes through the target gate, as the rendered URL did.
 	client.CheckRedirect = intercept.RedirectCheck(key)
 	if intercept.ApplyAssessmentUserAgent(req) {
@@ -860,11 +889,19 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 		}
 	}
 	client.Transport = egress.Current().Transport(key, base)
+	// Tag any CheckRedirect refusal as a local policy decision so it does not feed
+	// target-health backpressure: our own controls stopping a redirect is not the
+	// target being unhealthy. Genuine dial/transport failures are not wrapped.
+	client.CheckRedirect = markRedirectPolicyRefusal(client.CheckRedirect)
 	resp, err := client.Do(req)
 	if err != nil {
+		if !isLocalPolicyRefusal(err) {
+			s.engine.ReportTargetOutcome(ctx, 0, true) // only real reach-failures count (P0.2)
+		}
 		return actool.Errorf("request failed: " + err.Error()), nil
 	}
 	defer resp.Body.Close()
+	s.engine.ReportTargetOutcome(ctx, resp.StatusCode, false) // target-health backpressure (P0.2)
 	intercept.RecordStatefulReadOnly(ctx, key, nil, rawURL, method)
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	out := map[string]any{"status": resp.StatusCode, "body": string(respBody)}

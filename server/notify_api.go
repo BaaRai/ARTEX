@@ -10,6 +10,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/notify"
+	"github.com/Autumn-27/artex/redact"
 )
 
 // This file is the HTTP API for the notification delivery feature. All routes are
@@ -453,7 +454,7 @@ func (s *Server) notifyTestChannel(w http.ResponseWriter, r *http.Request) {
 	// The test message is a single entry, so the delivered count is not needed
 	// here (for a single message the channel length limit falls back to
 	// truncation; no segmentation is involved).
-	if _, err := channel.Send(r.Context(), cfg, msg); err != nil {
+	if _, err := channel.Send(r.Context(), cfg, msg.Sanitized(redact.String)); err != nil {
 		// Return the channel's raw error to the user as-is — it is their only clue
 		// when debugging the configuration.
 		writeErr(w, 502, err.Error())

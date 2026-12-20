@@ -64,6 +64,39 @@ func (i Item) Title() string {
 }
 
 // Message is the complete content of one channel send.
+// Sanitized returns a copy of the message with the redactor applied to each
+// item's agent-supplied free-text fields (Name, VulnClass, Severity, Summary,
+// Assets), so discovered secrets are stripped from finding content before it is
+// transmitted to a third-party channel (spec P0.4). VulnClass and Severity are
+// included because they are agent-supplied text that reaches channels — VulnClass
+// via Title()'s fallback and both via the default webhook payload — so a secret
+// placed there must not survive delivery; benign class names and severity labels
+// contain no secret patterns and pass through unchanged. A nil redactor returns
+// the message unchanged. The notify package stays dependency-free: the caller
+// supplies the redactor.
+func (m Message) Sanitized(redactor func(string) string) Message {
+	if redactor == nil {
+		return m
+	}
+	items := make([]Item, len(m.Items))
+	for i, it := range m.Items {
+		it.Name = redactor(it.Name)
+		it.VulnClass = redactor(it.VulnClass)
+		it.Severity = redactor(it.Severity)
+		it.Summary = redactor(it.Summary)
+		if len(it.Assets) > 0 {
+			as := make([]string, len(it.Assets))
+			for j, a := range it.Assets {
+				as[j] = redactor(a)
+			}
+			it.Assets = as
+		}
+		items[i] = it
+	}
+	m.Items = items
+	return m
+}
+
 type Message struct {
 	// Length is 1 for a single push; a whole batch for a digest push.
 	// An empty slice is illegal; callers must guarantee at least one item.

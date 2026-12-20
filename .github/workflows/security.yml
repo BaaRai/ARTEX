@@ -1,0 +1,84 @@
+name: self-security
+
+# ARTEX self-security review (spec P3): scan ARTEX's own code and dependencies
+# for vulnerabilities and leaked secrets. Runs in CI and on demand. All scanners
+# run offline with external credential verification DISABLED by default — no
+# discovered secret is ever sent to a third party for validation, and no source
+# is uploaded. Findings are reported in the job log / summary; the workflow does
+# not publish anything.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 7 * * 1' # weekly, Monday 07:00 UTC
+
+permissions:
+  contents: read
+
+jobs:
+  govulncheck:
+    name: Go vulnerability scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: govulncheck
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          "$(go env GOPATH)/bin/govulncheck" ./...
+
+  gitleaks:
+    name: Secret scan (no external verification)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: gitleaks
+        env:
+          GITLEAKS_VERSION: "8.21.2"
+        run: |
+          curl -sSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
+            -o /tmp/gitleaks.tgz
+          mkdir -p /tmp/gitleaks && tar -xzf /tmp/gitleaks.tgz -C /tmp/gitleaks
+          # gitleaks performs no external credential verification; it only
+          # pattern-matches locally. --redact keeps the matched secret bytes out
+          # of the log; --verbose still prints each finding's file/line/rule/
+          # fingerprint so a failing job is actionable. --config points at the
+          # repo allowlist that exempts the synthetic secrets in test fixtures.
+          /tmp/gitleaks/gitleaks detect --source . --config .gitleaks.toml \
+            --no-banner --redact --verbose --exit-code 1
+
+  semgrep:
+    name: Static analysis (offline rules, metrics off)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: semgrep
+        run: |
+          python3 -m pip install --quiet semgrep
+          # p/golang + p/security-audit registry rulepacks; code is never
+          # uploaded and telemetry is disabled.
+          semgrep scan --config p/golang --config p/security-audit \
+            --metrics=off --error --quiet .
+
+  trivy-fs:
+    name: Dependency/filesystem scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: trivy fs
+        env:
+          TRIVY_VERSION: "0.58.1"
+        run: |
+          curl -sSL "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" \
+            -o /tmp/trivy.tgz
+          mkdir -p /tmp/trivy && tar -xzf /tmp/trivy.tgz -C /tmp/trivy
+          # Offline vuln DB download only; no source or secret leaves the runner.
+          /tmp/trivy/trivy fs --scanners vuln,misconfig --severity HIGH,CRITICAL \
+            --exit-code 1 --no-progress .

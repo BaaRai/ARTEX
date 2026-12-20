@@ -13,6 +13,7 @@ import (
 
 type toolUsageRecorder interface {
 	InsertToolUsage(*db.ToolUsage) error
+	RecordToolExecution(key string, success bool, errMsg string) error
 }
 
 // meteredTool records one row immediately before a catalog tool is invoked. It
@@ -52,5 +53,21 @@ func (m *meteredTool) Call(ctx context.Context, input json.RawMessage, tc *actoo
 	}); err != nil {
 		log.Printf("[toolusage] insert %s: %v", m.toolKey, err)
 	}
-	return m.CoreTool.Call(ctx, input, tc)
+	res, err := m.CoreTool.Call(ctx, input, tc)
+	// Registry execution telemetry (spec P0.3): record the outcome of each
+	// completed call so exec_count / error_count / last_success_at / last_error
+	// reflect real usage. A tool-level failure (res.IsError) counts as an error
+	// even when the Go error is nil. Telemetry failures are logged and never
+	// replace or affect the tool result.
+	success := err == nil && !res.IsError
+	errMsg := ""
+	if err != nil {
+		errMsg = err.Error()
+	} else if res.IsError {
+		errMsg = res.Flatten()
+	}
+	if rerr := m.recorder.RecordToolExecution(m.toolKey, success, errMsg); rerr != nil {
+		log.Printf("[toolregistry] record exec %s: %v", m.toolKey, rerr)
+	}
+	return res, err
 }

@@ -1,0 +1,23 @@
+# gitleaks configuration for ARTEX self-security scanning.
+#
+# Detection stays ON for all real source and history. We only exempt the
+# INTENTIONAL synthetic secrets that live in Go test files (e.g. the redaction
+# fixtures in redact/redact_test.go, android/surface_test.go,
+# chatbridge/outbound_test.go and server/llm_key_proxy_test.go). Those fake
+# tokens exist to prove the redactor works and would otherwise fail the
+# full-history scan.
+#
+# The allowlist is intentionally narrow: it exempts test files by path only, so
+# a real secret committed anywhere outside *_test.go is still detected.
+
+[extend]
+# Keep all of gitleaks' built-in rules.
+useDefault = true
+
+[allowlist]
+description = "Synthetic secrets in Go test fixtures are expected and must not fail the scan."
+# Match the path relative to the repo root, across all directories. Covers every
+# Go test file, which is where the synthetic secret fixtures live.
+paths = [
+  '''.*_test\.go$''',
+]

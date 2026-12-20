@@ -202,6 +202,17 @@ func (g *Guard) gateScope(ctx context.Context) (intercept.TargetScope, bool) {
 // decided is set when the call that passes was decided by a rule, the judge or
 // a person (an allow, an answered ask, an approved target request).
 func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, decided *bool) hook.Result {
+	// Assessment-authorization gate (spec P0.1): a task's declared permission
+	// envelope (testing window + permitted/prohibited activity classes) applies
+	// to every tool call, ahead of the user rules and the target gate. It only
+	// ever denies; a task with no authorization record is unaffected.
+	if g.interceptor != nil {
+		if dec, ok := g.interceptor.AuthorizationGate(ctx, ev.ToolName, ev.Input); ok {
+			ctx = intercept.WithCall(ctx, ev.ToolName, ev.Input)
+			g.interceptor.Log(ctx, intercept.ConvIDFromContext(ctx), dec, ev.ToolName, ev.Input, "denied")
+			return g.block(ev.ToolName, systemBlockMessage(dec.Message), cmd)
+		}
+	}
 	if g.targetOnly && g.interceptor != nil {
 		// The planner and the main agent run Bash too (#124, F11): the built-in
 		// deny rules apply to them, before the target gate. User rules and the
@@ -295,6 +306,7 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, d
 		}
 		ask = &dec
 	}
+	waited := false
 	if len(unpinned) > 0 {
 		res, merged := g.requestTargets(ctx, scope, ev, unpinned, ask)
 		if res.Code != "" {
@@ -304,11 +316,23 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, d
 			// The approval of the target request answered the ask as well.
 			ask = nil
 		}
+		waited = true
 	}
 	if ask != nil {
 		convID := intercept.ConvIDFromContext(ctx)
 		if !g.interceptor.HandleAsk(ctx, convID, dec, d.tool, d.input) {
 			return g.block(ev.ToolName, systemBlockMessage("manual approval not granted (user rejected or approval timed out)"), cmd)
+		}
+		waited = true
+	}
+	// An approval wait can be long enough to carry the call past the end of the
+	// assessment's permitted testing window (spec P0.1). Re-run the authorization
+	// gate after the wait, before returning a pass, so a call approved just after
+	// the window closed is blocked and logged rather than executed.
+	if waited && g.interceptor != nil {
+		if postDec, ok := g.interceptor.AuthorizationGate(ctx, ev.ToolName, ev.Input); ok {
+			g.interceptor.Log(ctx, intercept.ConvIDFromContext(ctx), postDec, ev.ToolName, ev.Input, "denied")
+			return g.block(ev.ToolName, systemBlockMessage(postDec.Message), cmd)
 		}
 	}
 	return hook.Result{}

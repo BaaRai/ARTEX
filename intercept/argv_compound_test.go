@@ -180,8 +180,9 @@ func TestArgvDenyAndAskCompoundAndWrapped(t *testing.T) {
 		{"parallel :::+ separator", "parallel :::+ nmap"},
 		{"chroot without command", "chroot /"},
 		{"busybox list mode", "busybox --list"},
-		{"unparsable single quote", "nmap 'unterminated"},
-		{"unparsable subst", "nmap $("},
+		// Non-empty unparsable commands are no longer "no match": they fail
+		// closed to an ask (see TestUnparseableBashFailsClosed). An empty command
+		// still runs nothing, so it stays a clean no-match.
 		{"empty command", ""},
 	}
 
@@ -284,21 +285,33 @@ func TestArgvAllowRemainsStrict(t *testing.T) {
 }
 
 func TestArgvCompoundMalformedInputDoesNotPanic(t *testing.T) {
-	inputs := [][]byte{
+	// No command to run, or a command that parses but matches no rule: a clean
+	// no-match (and never a panic). `eval "((("` is a valid eval call.
+	noMatch := [][]byte{
 		nil,
 		[]byte(``),
 		[]byte(`not json`),
 		[]byte(`{}`),
+		bashInput(`eval "((("`),
+	}
+	// A non-empty command that fails to parse: failed closed to an ask (CWE-636,
+	// bash can run its complete earlier lines before the later syntax error),
+	// and still never a panic.
+	unparseable := [][]byte{
 		bashInput(`whois 'unterminated`),
 		bashInput(`whois $(`),
 		bashInput(`if then fi; (( (`),
 		bashInput(`bash -c "unterminated`),
-		bashInput(`eval "((("`),
 	}
 	for _, action := range []string{"deny", "ask", "allow"} {
-		for _, in := range inputs {
+		for _, in := range noMatch {
 			if dec, ok := matchSingleArgvRule(action, `["whois"]`, "Bash", in); ok {
-				t.Errorf("%s matched malformed input %q: %+v", action, string(in), dec)
+				t.Errorf("%s matched input %q: %+v", action, string(in), dec)
+			}
+		}
+		for _, in := range unparseable {
+			if dec, ok := matchSingleArgvRule(action, `["whois"]`, "Bash", in); !ok || dec.Action != "ask" {
+				t.Errorf("%s on unparseable input %q: got (%s, %v), want ask", action, string(in), dec.Action, ok)
 			}
 		}
 	}

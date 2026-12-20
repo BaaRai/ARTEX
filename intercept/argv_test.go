@@ -129,15 +129,25 @@ func TestArgvRejectsWrappers(t *testing.T) {
 		"env FOO=1 nmap", "/usr/bin/env nmap", "exec nmap x", "eval nmap x", `"command" rm x`)
 }
 
-// A command that does not parse is no match, never an error: Match reports
-// no rule and the normal flow (judge, approval) continues.
+// A command that does not parse never errors and is never auto-allowed. An
+// empty, absent or non-JSON command runs nothing, so it is a clean no-match. A
+// non-empty command that fails to parse is failed closed to an ask instead,
+// since bash can run its complete earlier lines before a later syntax error
+// (CWE-636); see TestUnparseableBashFailsClosed.
 func TestArgvParseFailureIsNoMatch(t *testing.T) {
 	ic := New(nil)
 	ic.SetRulesForTest([]db.InterceptRule{{ID: 1, Name: "argv allow whois", Enabled: true, MatchTarget: "tool_input",
 		MatchType: "argv", Pattern: `["whois"]`, Action: "allow"}})
-	for _, input := range []string{`{"command":"whois 'unterminated"}`, `{"command":"whois $("}`, `{"command":""}`, `{}`, `not json`} {
+	for _, input := range []string{`{"command":""}`, `{}`, `not json`} {
 		if dec, ok := ic.Match("Bash", []byte(input)); ok {
 			t.Errorf("%s matched: %+v", input, dec)
+		}
+	}
+	// Non-empty but unparseable: never auto-allowed by the whois allow rule;
+	// failed closed to an ask.
+	for _, input := range []string{`{"command":"whois 'unterminated"}`, `{"command":"whois $("}`} {
+		if dec, ok := ic.Match("Bash", []byte(input)); !ok || dec.Action != "ask" {
+			t.Errorf("%s: got (%s, %v), want ask", input, dec.Action, ok)
 		}
 	}
 }
