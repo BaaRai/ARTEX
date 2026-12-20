@@ -225,7 +225,7 @@ else
   fail=1
 fi
 
-# 20-21. Without python3 the script falls back to grep, which only reads the
+# 20-22. Without python3 the script falls back to grep, which only reads the
 # separate fields. A PATH holding every command but python stands in for that.
 mkdir -p "$tmp/nopy"
 IFS=: read -ra path_dirs <<< "$tmp/bin:$PATH"
@@ -254,6 +254,20 @@ else
     echo "PASS: database.dsn without python3 is refused"
   else
     echo "FAIL: database.dsn without python3 is refused (status $status)"
+    sed 's/^/  log: /' "$tmp/log"
+    [ -f "$tmp/psql.log" ] && sed 's/^/  psql: /' "$tmp/psql.log"
+    fail=1
+  fi
+
+  mkdir -p "$tmp/dsn-blank-top"
+  printf '{"dsn": "", "database": {"dsn": "postgres://u@dsn.internal/dsndb", "host": "file.internal", "user": "fileuser", "dbname": "filedb"}}\n' \
+    > "$tmp/dsn-blank-top/config.json"
+  status=0
+  run_reset "$tmp/dsn-blank-top" PATH="$tmp/nopy" -- -m local || status=$?
+  if [ "$status" -ne 0 ] && [ ! -f "$tmp/psql.log" ] && grep -q 'python3' "$tmp/log"; then
+    echo "PASS: database.dsn after a blank dsn without python3 is refused"
+  else
+    echo "FAIL: database.dsn after a blank dsn without python3 is refused (status $status)"
     sed 's/^/  log: /' "$tmp/log"
     [ -f "$tmp/psql.log" ] && sed 's/^/  psql: /' "$tmp/psql.log"
     fail=1
