@@ -49,7 +49,7 @@ func (i *Interceptor) matchBuiltinHumanApproval(toolName string, input []byte) (
 			continue
 		}
 		if r.Action == "deny" {
-			return persistenceDecision(r), true
+			return matchedRuleDecision(r, &ms), true
 		}
 		if ask == nil && r.Action == "ask" && strings.HasPrefix(r.Name, builtinRulePrefix) {
 			ask = &rules[idx]
@@ -60,7 +60,7 @@ func (i *Interceptor) matchBuiltinHumanApproval(toolName string, input []byte) (
 	}
 	// A persistent change outlives the task that asks for it, so its approval
 	// stays with an operator in a Turbo task too.
-	d := persistenceDecision(*ask)
+	d := matchedRuleDecision(*ask, &ms)
 	d.HumanOnly = true
 	return d, true
 }

@@ -642,6 +642,14 @@ type Decision struct {
 	// the built-in approval of a persistent change. Only an operator decides
 	// it, in a Turbo task too.
 	HumanOnly bool
+	// MatchSubject, MatchSpan and MatchOffset say where a deny or ask rule
+	// matched (ruleMatchDetail): the subject the rule met ("raw", "decoded",
+	// "tool_name" or "argv"), the matched text only (at most matchSpanLimit
+	// bytes) and its byte offset in that subject (-1 for argv, which has no
+	// offset). They are empty when no deny or ask rule matched.
+	MatchSubject string
+	MatchSpan    string
+	MatchOffset  int
 }
 
 // --- LLM fallback judge ---
@@ -997,7 +1005,7 @@ func (i *Interceptor) Match(toolName string, input []byte) (Decision, bool) {
 			possibleDeny = true
 		}
 		if m == argvMatched && (possible == nil || r.Action == "deny") {
-			d := persistenceDecision(r)
+			d := matchedRuleDecision(r, &ms)
 			if r.Action == "ask" {
 				// Turbo never answers for a deny rule: an ask that outranks a
 				// deny rule which matches, or may match, stays with an operator.
@@ -1093,7 +1101,7 @@ func (i *Interceptor) MatchBuiltin(toolName string, input []byte) (Decision, boo
 		if r.Action != "deny" || !strings.HasPrefix(r.Name, builtinRulePrefix) || !ruleMatchesState(r, &ms) {
 			continue
 		}
-		d := persistenceDecision(r)
+		d := matchedRuleDecision(r, &ms)
 		d.TimeoutEnabled, d.TimeoutSeconds, d.TimeoutAction = false, 0, ""
 		return d, true
 	}
@@ -1193,6 +1201,85 @@ func textRuleMatchesFast(r compiledRule, subject, lower string, lowerOK bool) bo
 		return r.re.MatchString(subject)
 	}
 	return strings.Contains(subject, r.Pattern)
+}
+
+// matchSpanLimit caps the matched text kept in a Decision and the audit.
+const matchSpanLimit = 64
+
+// matchedRuleDecision is persistenceDecision for a rule that matched the call,
+// with the match detail of a deny or ask rule. An allow rule carries none.
+func matchedRuleDecision(r compiledRule, ms *matchState) Decision {
+	d := persistenceDecision(r)
+	d.MatchOffset = -1
+	if r.Action == "deny" || r.Action == "ask" {
+		d.MatchSubject, d.MatchSpan, d.MatchOffset = ruleMatchDetail(r, ms)
+	}
+	return d
+}
+
+// ruleMatchDetail says where rule r, which ruleMatchesState already found to
+// match, met the call: the subject ("raw" input, "decoded" Bash input,
+// "tool_name", or "argv" for an argv rule), the text the rule matched, and its
+// byte offset in the subject. The span is the match itself, never the input
+// around it, cut to matchSpanLimit bytes. An argv rule's span is the program
+// words of the rule, which the command runs; its offset is -1. It runs only
+// after a deny or ask rule has matched, so Match's per-rule path is unchanged.
+// A bad rule, which matches everything, has no detail.
+func ruleMatchDetail(r compiledRule, ms *matchState) (subject string, span string, offset int) {
+	if r.bad {
+		return "", "", -1
+	}
+	if r.MatchType == "argv" {
+		span, _ = bounded(strings.Join(r.argv, " "), matchSpanLimit)
+		return "argv", span, -1
+	}
+	switch r.MatchTarget {
+	case "tool_name":
+		s, _, _ := ms.toolSubject()
+		if span, offset, ok := textMatchSpan(r, s); ok {
+			return "tool_name", span, offset
+		}
+	case "tool_input":
+		s, _, _ := ms.rawSubject()
+		if span, offset, ok := textMatchSpan(r, s); ok {
+			return "raw", span, offset
+		}
+		if decoded, _, _, ok := ms.decodedInput(); ok {
+			if span, offset, ok := textMatchSpan(r, decoded); ok {
+				return "decoded", span, offset
+			}
+		}
+	}
+	return "", "", -1
+}
+
+// textMatchSpan returns the first match of a regex or string rule in subject
+// and its byte offset, the span cut to matchSpanLimit bytes.
+func textMatchSpan(r compiledRule, subject string) (string, int, bool) {
+	var start, end int
+	if r.MatchType == "regex" {
+		if r.re == nil {
+			return "", -1, false
+		}
+		loc := r.re.FindStringIndex(subject)
+		if loc == nil {
+			return "", -1, false
+		}
+		start, end = loc[0], loc[1]
+	} else {
+		start = strings.Index(subject, r.Pattern)
+		if start < 0 {
+			return "", -1, false
+		}
+		end = start + len(r.Pattern)
+	}
+	if end == start {
+		// An empty match (a regex such as x*) names no text: record no
+		// subject, span or offset rather than a subject with an empty span.
+		return "", -1, false
+	}
+	span, _ := bounded(subject[start:end], matchSpanLimit)
+	return span, start, true
 }
 
 func defaultMessage(action, name string) string {
