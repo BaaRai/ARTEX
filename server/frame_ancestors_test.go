@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -57,6 +58,49 @@ func TestParseFrameAncestors(t *testing.T) {
 				t.Fatalf("ParseFrameAncestors(%q) = %q, want %q", tt.raw, got, tt.want)
 			}
 		})
+	}
+}
+
+// A hostname of only ignorable characters (U+00AD) is non-empty before the
+// IDNA conversion and empty after it, so the conversion result is what has to
+// be checked.
+func TestParseFrameAncestorsRejectsHostEmptyAfterIDNA(t *testing.T) {
+	_, err := ParseFrameAncestors("https://\u00ad")
+	if err == nil {
+		t.Fatal("ParseFrameAncestors: want an error for a hostname that is empty after IDNA conversion")
+	}
+	if !strings.Contains(err.Error(), "IDNA") {
+		t.Errorf("error %q does not report the IDNA conversion as the reason", err.Error())
+	}
+}
+
+// A rejected entry is reported by index and reason only. The value can carry
+// a sensitive query string or fragment, so it must never reach the log.
+func TestParseFrameAncestorsErrorDoesNotEchoRawValue(t *testing.T) {
+	const secret = "https://console.example.com/app?token=s3cr3t"
+	_, err := ParseFrameAncestors(secret)
+	if err == nil {
+		t.Fatal("ParseFrameAncestors: want an error for an origin with a path")
+	}
+	msg := err.Error()
+	for _, leak := range []string{secret, "s3cr3t", "console.example.com"} {
+		if strings.Contains(msg, leak) {
+			t.Errorf("error %q leaks %q", msg, leak)
+		}
+	}
+	if !strings.Contains(msg, "entry 1") {
+		t.Errorf("error %q does not name the offending entry", msg)
+	}
+}
+
+// The second entry is the invalid one, so the index has to point at it.
+func TestParseFrameAncestorsErrorNamesOffendingEntryIndex(t *testing.T) {
+	_, err := ParseFrameAncestors("https://console.example.com, https://console.example.com/appsec")
+	if err == nil {
+		t.Fatal("ParseFrameAncestors: want an error for an origin with a path")
+	}
+	if !strings.Contains(err.Error(), "entry 2") {
+		t.Errorf("error %q does not name entry 2", err.Error())
 	}
 }
 
