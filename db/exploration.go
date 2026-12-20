@@ -934,6 +934,24 @@ WHERE exploration_id=$1 AND kind=$2 ORDER BY id DESC LIMIT $3`, s.expID, kind, l
 	return scanNodes(rows)
 }
 
+// ListByKindActive lists nodes of a kind that are still active (newest first):
+// the state filter runs before the limit so retired rows cannot crowd out older
+// active ones. An empty state counts as active, matching the readers that treat
+// only an explicit non-active state as retired.
+func (s *ExplorationStore) ListByKindActive(kind string, limit int) ([]*Node, error) {
+	if limit <= 0 {
+		limit = 500
+	}
+	rows, err := s.db.Query(`SELECT `+nodeCols+` FROM exploration_nodes
+WHERE exploration_id=$1 AND kind=$2 AND COALESCE(state,'') IN ('','active')
+ORDER BY id DESC LIMIT $3`, s.expID, kind, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanNodes(rows)
+}
+
 // ListByKindPage returns one newest-first page of nodes of a kind for reverse
 // pagination: up to `limit` nodes with id < `before` (before<=0 = the newest page).
 // hasMore reports whether still-older nodes exist, so a client (e.g. the worker

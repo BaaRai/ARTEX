@@ -100,6 +100,7 @@ func findDuplicateIntent(summary string, assets, parents []int64, existing []*db
 	newHost := extractIntentHost(nil, summary)
 	newMethods := intentExplicitMethods(summary)
 	newPaths := intentExplicitPaths(summary)
+	newParams := intentExplicitQueryParams(summary)
 	newActors := intentExplicitActors(summary)
 	for _, n := range existing {
 		if !isInFlightIntentState(n.State) {
@@ -116,6 +117,11 @@ func findDuplicateIntent(summary string, assets, parents []int64, existing []*db
 			continue
 		}
 		if explicitPathsConflict(newPaths, intentExplicitPaths(other)) {
+			continue
+		}
+		// Different query-parameter targets on the same path are different work:
+		// "?name=alice" tests a different input than "?email=alice".
+		if explicitSetsConflict(newParams, intentExplicitQueryParams(other)) {
 			continue
 		}
 		// An authorization check as one actor is different work from the same
@@ -170,24 +176,44 @@ func intentExplicitMethods(s string) map[string]struct{} {
 	return out
 }
 
-// intentExplicitPaths returns the normalized explicit URL paths named in s,
-// excluding the root path (which does not distinguish routes).
+// intentExplicitPaths returns the normalized explicit URL paths named in s.
+// The root path is kept as an explicit route: a URL without a path targets
+// "/", which is different work from "/admin".
 func intentExplicitPaths(s string) map[string]struct{} {
 	out := map[string]struct{}{}
 	add := func(p string) {
-		p = strings.ToLower(strings.TrimRight(strings.TrimSpace(p), "/"))
+		p = strings.ToLower(strings.TrimSpace(p))
 		if p == "" {
 			return
+		}
+		p = strings.TrimRight(p, "/")
+		if p == "" {
+			p = "/"
 		}
 		if !strings.HasPrefix(p, "/") {
 			p = "/" + p
 		}
 		out[p] = struct{}{}
 	}
-	for _, m := range urlPathExtractRe.FindAllStringSubmatch(s, -1) {
-		p := m[2]
-		if p == "" && len(m) > 3 {
-			p = m[3]
+	for _, m := range urlPathExtractRe.FindAllStringSubmatchIndex(s, -1) {
+		host, path, bare := "", "", ""
+		if m[2] >= 0 {
+			host = s[m[2]:m[3]]
+		}
+		if m[4] >= 0 {
+			path = s[m[4]:m[5]]
+		}
+		if len(m) > 6 && m[6] >= 0 {
+			bare = s[m[6]:m[7]]
+		}
+		p := path
+		if p == "" {
+			p = bare
+		}
+		// A URL with no path targets the root route, but a match that stops
+		// before ":port" is incomplete: the port regex below adds its path.
+		if p == "" && host != "" && (m[1] >= len(s) || s[m[1]] != ':') {
+			p = "/"
 		}
 		add(p)
 	}
@@ -195,7 +221,11 @@ func intentExplicitPaths(s string) map[string]struct{} {
 	// URL (https://app.test:8443/admin) yields no path there. Match those
 	// directly so distinct routes on a non-default port stay distinct.
 	for _, m := range intentPortURLRe.FindAllStringSubmatch(s, -1) {
-		add(m[1])
+		p := m[1]
+		if p == "" {
+			p = "/"
+		}
+		add(p)
 	}
 	return out
 }
@@ -203,6 +233,20 @@ func intentExplicitPaths(s string) map[string]struct{} {
 // intentPortURLRe matches http(s) URLs carrying an explicit port and captures
 // their path.
 var intentPortURLRe = regexp.MustCompile(`(?i)https?://[^\s/"'<>?:#]+:\d+(/[^\s"'<>?#]*)?`)
+
+// intentQueryParamRe matches an explicit query parameter name in a URL.
+var intentQueryParamRe = regexp.MustCompile(`[?&]([A-Za-z0-9_][A-Za-z0-9_.\[\]-]*)=`)
+
+// intentExplicitQueryParams returns the lower-cased query parameter names a
+// summary names. Distinct parameter targets are different work even when the
+// path and wording agree ("?name=alice" vs "?email=alice").
+func intentExplicitQueryParams(s string) map[string]struct{} {
+	out := map[string]struct{}{}
+	for _, m := range intentQueryParamRe.FindAllStringSubmatch(s, -1) {
+		out[strings.ToLower(m[1])] = struct{}{}
+	}
+	return out
+}
 
 // intentActorLabeledRe matches an explicitly labeled acting identity
 // (actor: alice, user=bob, identity: carol).

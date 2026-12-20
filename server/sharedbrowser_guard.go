@@ -66,51 +66,62 @@ func isPlaywrightMCPInvocation(command string, args []string) bool {
 	// but runs sh. Both the package and the executed command must be
 	// Playwright, or the panel-stdio exception would cover a shell.
 	pkg := ""
+	explicitPkg := false // came from -p/--package: npx needs a command operand
 	for i := 0; i < len(args); i++ {
 		a := strings.TrimSpace(args[i])
-		if pkg != "" {
+		if pkg == "" {
 			switch {
-			case a == "":
-			case npxCommandFlags[a] || strings.HasPrefix(a, "--package=") || strings.HasPrefix(a, "--call="):
-				// An npx option after the package operand changes the
-				// executed command, so the package no longer proves it.
-				return false
-			case a == "--":
-				// Everything after -- is what npx runs.
-				for _, rest := range args[i+1:] {
-					c := strings.ToLower(strings.TrimSuffix(filepath.Base(strings.TrimSpace(rest)), ".exe"))
-					if c == "" || strings.HasPrefix(c, "-") {
-						continue
-					}
-					return isPlaywrightPackageSpec(pkg) && playwrightMCPBinaries[c]
+			case a == "-p" || a == "--package":
+				if i+1 >= len(args) {
+					return false
 				}
-				return false
+				pkg = args[i+1]
+				explicitPkg = true
+				i++
+			case strings.HasPrefix(a, "--package="):
+				pkg = strings.TrimPrefix(a, "--package=")
+				explicitPkg = true
 			case strings.HasPrefix(a, "-"):
-				// A flag of the MCP itself: npx passes the rest through. The
-				// package still has to be Playwright's: a flag after an
-				// unrelated package proves nothing about what runs.
-				return isPlaywrightPackageSpec(pkg)
-			default:
-				return isPlaywrightPackageSpec(pkg) && playwrightMCPBinaries[strings.ToLower(a)]
+				if !npxBooleanFlags[a] {
+					return false
+				}
+			case a != "":
+				pkg = a
 			}
 			continue
 		}
 		switch {
-		case a == "-p" || a == "--package":
-			if i+1 >= len(args) {
-				return false
+		case a == "":
+		case a == "--":
+			// Everything after -- is what npx runs.
+			for _, rest := range args[i+1:] {
+				c := strings.ToLower(strings.TrimSuffix(filepath.Base(strings.TrimSpace(rest)), ".exe"))
+				if c == "" || strings.HasPrefix(c, "-") {
+					continue
+				}
+				return isPlaywrightPackageSpec(pkg) && playwrightMCPBinaries[c]
 			}
-			pkg = args[i+1]
-			i++
-		case strings.HasPrefix(a, "--package="):
-			pkg = strings.TrimPrefix(a, "--package=")
+			return false
+		case npxBooleanFlags[a]:
+			// An npx switch, not the command: keep looking for the operand.
+		case npxCommandFlags[a] || strings.HasPrefix(a, "--package=") || strings.HasPrefix(a, "--call="):
+			// An npx option after the package operand changes the
+			// executed command, so the package no longer proves it.
+			return false
 		case strings.HasPrefix(a, "-"):
-			if !npxBooleanFlags[a] {
+			// A flag passed to the MCP binary: the command is the
+			// package's own binary, so the package must be Playwright's.
+			if !isPlaywrightPackageSpec(pkg) {
 				return false
 			}
-		case a != "":
-			pkg = a
+		default:
+			// The first command operand is what npx actually runs.
+			return isPlaywrightPackageSpec(pkg) && playwrightMCPBinaries[strings.ToLower(a)]
 		}
+	}
+	if explicitPkg {
+		// `npx -p pkg` without a command runs nothing we can identify.
+		return false
 	}
 	return isPlaywrightPackageSpec(pkg)
 }

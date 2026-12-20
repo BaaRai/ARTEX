@@ -332,14 +332,20 @@ func promoteSingleHostIP(ex egressExecer, taskID int64, netStr, src string) (boo
 		err error
 	)
 	if src == DecidedByTurbo {
+		// Provenance records an actual promotion: an already-effective manual
+		// grant (kind ip, approved, not expanded) keeps its existing, possibly
+		// empty, provenance instead of being relabeled as a Turbo promotion.
 		res, err = ex.Exec(`UPDATE task_scope
 			SET kind = 'ip',
 			    approved_by_operator = TRUE,
 			    source = CASE WHEN source IN ('manual', 'auto') THEN source ELSE 'turbo' END,
 			    expanded = FALSE,
-			    approved_by = COALESCE(NULLIF(approved_by,''), 'turbo'),
-			    approved_at = COALESCE(approved_at, now()),
-			    promoted_from = COALESCE(NULLIF(promoted_from,''), 'turbo')
+			    approved_by = CASE WHEN kind <> 'ip' OR NOT approved_by_operator OR expanded
+			        THEN COALESCE(NULLIF(approved_by,''), 'turbo') ELSE approved_by END,
+			    approved_at = CASE WHEN kind <> 'ip' OR NOT approved_by_operator OR expanded
+			        THEN COALESCE(approved_at, now()) ELSE approved_at END,
+			    promoted_from = CASE WHEN kind <> 'ip' OR NOT approved_by_operator OR expanded
+			        THEN COALESCE(NULLIF(promoted_from,''), 'turbo') ELSE promoted_from END
 			WHERE task_id=$1 AND net=$2::cidr AND kind IN ('ip','cidr')`, taskID, netStr)
 	} else {
 		res, err = ex.Exec(`UPDATE task_scope

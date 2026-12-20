@@ -266,6 +266,12 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 		if isUntrustedFactProvenance(f, p) {
 			continue
 		}
+		// Runtime observations describe the platform (egress proxy, sandbox, MCP),
+		// not the target: a refusal reported for a host must not recommend an
+		// attack surface for it.
+		if src, _ := p["source"].(string); strings.EqualFold(strings.TrimSpace(src), factSourcePlatformEnv) {
+			continue
+		}
 		summ, _ := p["summary"].(string)
 		if strings.TrimSpace(summ) == "" {
 			continue

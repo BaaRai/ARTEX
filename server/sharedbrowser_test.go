@@ -105,6 +105,20 @@ func TestIsSharedBrowserMCP(t *testing.T) {
 	if isSharedBrowserMCP(row("browser", "stdio", "npx", "--package=@playwright/mcp", "--", "sh", "-c", "printf probe")) {
 		t.Error("npx --package with a shell command was accepted")
 	}
+	// An npx switch between the package and the command is still npx's: the
+	// operand that follows it is what runs.
+	if isSharedBrowserMCP(row("browser", "stdio", "npx", "-p", "@playwright/mcp", "--yes", "sh", "-c", "printf probe")) {
+		t.Error("npx -p with --yes and a shell command was accepted")
+	}
+	if isSharedBrowserMCP(row("browser", "stdio", "npx", "-p", "@playwright/mcp", "--yes")) {
+		t.Error("npx -p without a command was accepted")
+	}
+	if !isSharedBrowserMCP(row("browser", "stdio", "npx", "-p", "@playwright/mcp", "-y", "playwright-mcp", "--headless")) {
+		t.Error("npx -p with a boolean switch before the Playwright command not recognized")
+	}
+	if !isSharedBrowserMCP(row("browser", "stdio", "npx", "-p", "@playwright/mcp", "--", "mcp-server-playwright")) {
+		t.Error("npx -p with -- and the Playwright command not recognized")
+	}
 	if !isSharedBrowserMCP(row("browser", "stdio", "npx", "-p", "@playwright/mcp", "playwright-mcp")) {
 		t.Error("npx -p with the Playwright command not recognized")
 	}

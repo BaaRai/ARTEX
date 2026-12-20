@@ -26,7 +26,10 @@ func DomainKey(fqdn string) string {
 		return d
 	}
 	if ascii, err := idna.Lookup.ToASCII(d); err == nil && ascii != "" {
-		return strings.ToLower(ascii)
+		// IDNA maps ideographic full stops (U+3002, U+FF0E, U+FF61) to a
+		// trailing dot; drop it so the stored key matches DeleteByHost and
+		// re-ingestion instead of creating a second asset.
+		return strings.ToLower(strings.TrimSuffix(ascii, "."))
 	}
 	return d
 }

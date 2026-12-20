@@ -563,7 +563,7 @@ func (t *ToolSet) overviewTaskFields(ctx context.Context) map[string]any {
 	// hints: strategic hints attached to the graph by the human/main agent via
 	// add_hint; folded in so the planner reads them every round when generating
 	// intents (otherwise they'd be write-only).
-	hints, _ := t.ts.ListByKind(db.KindHint, 50)
+	hints, _ := t.ts.ListByKindActive(db.KindHint, 50)
 	hsum := make([]map[string]any, 0, len(hints))
 	for _, h := range hints {
 		if h.State != "" && h.State != "active" {

@@ -456,6 +456,11 @@ func (s *Server) restoreTaskRuntimes() {
 			// the snapshot above must not be revived automatically by restore.
 			if _, err := s.admitTaskWhen(t, "resume", false, true); err != nil {
 				log.Printf("[engine] task %s failed to re-admit after restore: %v", t.ID, err)
+				// Do not leave it running with no loops while still holding a
+				// concurrency slot: park it in the queue so the scheduler retries.
+				if qerr := m.EnqueueTask(t.ID, "resume"); qerr != nil {
+					log.Printf("[engine] task %s failed to queue after restore admission failure: %v", t.ID, qerr)
+				}
 			}
 		}
 	}

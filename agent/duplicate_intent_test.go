@@ -132,6 +132,22 @@ func TestFindDuplicateIntentNearWording(t *testing.T) {
 	if dup := findDuplicateIntent("Inspect https://app.test:8443/admin for authorization weaknesses", []int64{7}, nil, portExisting, nil); dup == nil || dup.ID != 204 {
 		t.Fatalf("same port route should stay a duplicate, got %+v", dup)
 	}
+	// The root route is an explicit route, distinct from a deeper one.
+	rootExisting := []*db.Node{testIntentNode(205, "open", "Inspect https://app.test/ for authorization weaknesses", []int64{7})}
+	if dup := findDuplicateIntent("Inspect https://app.test/admin for authorization weaknesses", []int64{7}, nil, rootExisting, nil); dup != nil {
+		t.Fatalf("root route and /admin refused as duplicate of #%d", dup.ID)
+	}
+	if dup := findDuplicateIntent("Inspect https://app.test/ for authorization weaknesses", []int64{7}, nil, rootExisting, nil); dup == nil || dup.ID != 205 {
+		t.Fatalf("same root route should stay a duplicate, got %+v", dup)
+	}
+	// Different query-parameter targets on one path are distinct work.
+	paramExisting := []*db.Node{testIntentNode(206, "open", "Inspect https://app.test/search?name=alice for injection weaknesses", []int64{7})}
+	if dup := findDuplicateIntent("Inspect https://app.test/search?email=alice for injection weaknesses", []int64{7}, nil, paramExisting, nil); dup != nil {
+		t.Fatalf("different query parameter refused as duplicate of #%d", dup.ID)
+	}
+	if dup := findDuplicateIntent("Inspect https://app.test/search?name=alice for injection weaknesses", []int64{7}, nil, paramExisting, nil); dup == nil || dup.ID != 206 {
+		t.Fatalf("same query parameter should stay a duplicate, got %+v", dup)
+	}
 }
 
 // TestAddIntentBatchDeduplicatesWithinBatch checks that one batch shares one
