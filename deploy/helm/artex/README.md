@@ -164,34 +164,41 @@ ship.
 ## Back up and restore
 
 `scripts/backup.sh` and the restore steps in `docs/OPS.md` use Docker Compose. On Kubernetes, with
-the bundled PostgreSQL, dump the database from its pod and copy the keys from the panel:
+the bundled PostgreSQL, dump the database from its pod and copy the keys from the panel. Run these
+blocks in Bash (`set -o pipefail` is not in every `sh`):
 
-```sh
+```bash
 (
   set -eo pipefail
   umask 077
+  backup=artex-backup-$(date -u +%Y%m%dT%H%M%SZ)
+  mkdir "$backup"
   kubectl -n artex exec artex-postgres-0 -c postgres -- \
-    sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' | gzip >artex-db.sql.gz ||
-    { rm -f artex-db.sql.gz; exit 1; }
-  kubectl -n artex exec deploy/artex-panel -c artex -- tar -C /app/keys -cf - . >artex-keys.tar ||
-    { rm -f artex-keys.tar; exit 1; }
+    sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' | gzip >"$backup/artex-db.sql.gz" ||
+    { rm -rf "$backup"; exit 1; }
+  kubectl -n artex exec deploy/artex-panel -c artex -- tar -C /app/keys -cf - . >"$backup/artex-keys.tar" ||
+    { rm -rf "$backup"; exit 1; }
+  echo "backup complete: $backup"
 )
 ```
 
-The commands run in a subshell that stops at the first error, removes a partial file, and creates
-both files readable by their owner only. Without the keys, session tokens cannot be verified and
-stored secrets cannot be decrypted: keep `artex-keys.tar` under the same access controls as the
-dump. With an external database, dump it with your own tools.
+Each backup goes to a new directory that only its owner can open, so earlier backups are never
+overwritten. At the first error the block stops and removes the new directory. Without the keys,
+session tokens cannot be verified and stored secrets cannot be decrypted: keep the directory under
+the same access controls as the dump. With an external database, dump it with your own tools.
 
 To roll back an upgrade that applied a migration, go back to the previous chart and images first
 (`helm rollback artex -n artex`, unless `--rollback-on-failure` or `--atomic` already did). The
-previous panel refuses the database until the dump is restored. Stop the panel, wait until its pod
-is gone, restore the dump into an empty database in one transaction, and start the panel again. At
-the first error the commands stop and leave the panel stopped:
+previous panel refuses the database until the dump is restored. Then set `backup` to the directory
+the backup printed and run the block below. It checks the dump, stops the panel, waits until its pod
+is gone, restores the dump into an empty database in one transaction, and starts the panel again.
+At the first error it stops and leaves the panel stopped; it can be run again.
 
-```sh
+```bash
 (
   set -eo pipefail
+  backup=artex-backup-YYYYMMDDTHHMMSSZ   # the directory the backup printed
+  gzip -t "$backup/artex-db.sql.gz"
   kubectl -n artex scale deployment/artex-panel --replicas=0
   while :; do
     pods=$(kubectl -n artex get pods -o name \
@@ -200,8 +207,8 @@ the first error the commands stop and leave the panel stopped:
     sleep 2
   done
   kubectl -n artex exec artex-postgres-0 -c postgres -- \
-    sh -c 'dropdb -U "$POSTGRES_USER" "$POSTGRES_DB" && createdb -U "$POSTGRES_USER" "$POSTGRES_DB"'
-  gunzip -c artex-db.sql.gz | kubectl -n artex exec -i artex-postgres-0 -c postgres -- \
+    sh -c 'dropdb --if-exists -U "$POSTGRES_USER" "$POSTGRES_DB" && createdb -U "$POSTGRES_USER" "$POSTGRES_DB"'
+  gunzip -c "$backup/artex-db.sql.gz" | kubectl -n artex exec -i artex-postgres-0 -c postgres -- \
     sh -c 'psql -1 -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
   kubectl -n artex scale deployment/artex-panel --replicas=1
 )
