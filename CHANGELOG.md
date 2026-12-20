@@ -41,6 +41,8 @@ All notable changes to this project are documented in this file. The format is b
 
 - **Traffic filters and host delete match `%` and `_` literally.** The traffic page's host, path and search filters, the `traffic_search` `contains` filter and `DELETE /api/traffic?host=` built their SQL `LIKE` pattern straight from the input, so `_` matched any character and `%` matched any run. Filtering on `user_profile` also listed `/user-profile`, searching for `%2e%2e` also matched `/a2eb2e`, and deleting the host `dev_api` also deleted the traffic of `dev-api.internal` and `devxapi.internal`. The patterns are now escaped, so each filter is a plain substring match as documented.
 
+- **Telegram, Slack and email messages cut at the length limit keep their ellipsis.** `TruncateHTML` cut the text with `TruncateRunes`, which adds the ellipsis, and then backed off a split tag or `&entity;` by slicing that string, which threw the ellipsis away with the fragment. A message whose cut landed inside `&amp;` or `<a href=...>` simply stopped mid-sentence with nothing showing it was shortened. The back-off now runs on the text before the ellipsis is added, so every truncated message ends with one and still fits the limit.
+
 ## [0.7.2] - 2026-12-14
 
 ### Security
