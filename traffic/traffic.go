@@ -301,9 +301,10 @@ type Traffic struct {
 	// verifyFingerprintTLS is nil in production, where x509.Certificate.Verify
 	// uses system roots. Tests may replace only the verifier, not route behavior.
 	verifyFingerprintTLS func(*x509.Certificate, x509.VerifyOptions) error
-	// flowTasks keeps the task id captured at request time, so a response
-	// recorded after the client connection closed still carries it.
-	flowTasks        sync.Map // flowKey -> string
+	// flowTasks keeps the task and optional Bash call attribution captured at
+	// request time, so a response recorded after the client connection closed
+	// still carries it.
+	flowTasks        sync.Map // flowKey -> flowAttribution
 	flowStarts       sync.Map // flowKey -> time.Time
 	fingerprintFlows sync.Map // flowKey -> *upstreamRoute
 	// captureToken authenticates the capture marker of a sandbox egress
@@ -348,6 +349,9 @@ type Traffic struct {
 	// via StartTransparentTCP (P4.1b).
 	transparentMu sync.Mutex
 	transparent   *transparentServer
+	// bashLoop tracks active Bash calls and preempts stagnant proxy loops.
+	bashLoopOnce sync.Once
+	bashLoop     atomic.Pointer[BashLoopGuard]
 }
 
 // Open initializes the traffic tree, blob store and SQLite index under dir.
@@ -1004,7 +1008,8 @@ func proxyCausedErr(err error) bool {
 // full-text index. Nothing is written to a per-request directory — only bodies
 // above maxInlineBody spill to the content-addressed blob store.
 func (t *Traffic) record(f *mproxy.Flow) {
-	t.recordViews(flowRequestView(f.Request), flowResponseView(f.Response), nil, t.takeFlowTaskID(f), t.takeFlowDurationMs(f))
+	attr := t.takeFlowAttribution(f)
+	t.recordViewsWithCall(flowRequestView(f.Request), flowResponseView(f.Response), nil, attr.taskID, attr.bashCallToken, t.takeFlowDurationMs(f))
 }
 
 // flowClientConn is the client connection of a flow, nil when unknown.
@@ -1059,9 +1064,20 @@ const unavailableMarker = "[original request unavailable]\n"
 // the background indexer (fts_queue.go). A failure rolls everything back, so
 // there is never a rewritten exchange without its trace.
 func (t *Traffic) recordViews(rq requestView, rs responseView, lines []rewrite.TraceLine, taskID string, durationMs int64) {
+	t.recordViewsWithCall(rq, rs, lines, taskID, "", durationMs)
+}
+
+func (t *Traffic) recordViewsWithCall(rq requestView, rs responseView, lines []rewrite.TraceLine, taskID, callToken string, durationMs int64) {
 	job, id := t.writeViews(rq, rs, lines, taskID, durationMs)
 	if job != nil {
 		t.ftsq.add(*job)
+	}
+	if g := t.bashLoopGuardIfSet(); g != nil && id != "" && taskID != "" && callToken != "" {
+		if rewritten, _ := appliedRules(lines); rewritten {
+			g.ResetEndpoint(taskID, callToken, rq.method, rq.url)
+		} else {
+			g.observeRecorded(id, taskID, callToken, rq, rs, durationMs)
+		}
 	}
 	t.observe(id, taskID, rq, rs, lines)
 }
