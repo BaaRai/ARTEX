@@ -23,7 +23,13 @@ func workerBinds(t *testing.T, mounts []mountPair) []string {
 // workerBindsForInspect is workerBinds with the runner's whole inspect body.
 func workerBindsForInspect(t *testing.T, inspect map[string]any) []string {
 	t.Helper()
-	cfg := DockerConfig{WorkspaceRoot: t.TempDir(), AuditRoot: t.TempDir()}
+	cfg := DockerConfig{
+		WorkspaceRoot:     t.TempDir(),
+		HostWorkspaceRoot: "/opt/artex/data/tasks",
+		AuditRoot:         t.TempDir(),
+		HostAuditRoot:     "/opt/artex/data/egress-audit",
+		HostKeysRoot:      "/opt/artex/keys",
+	}
 
 	var mu sync.Mutex
 	var got []string
@@ -128,6 +134,27 @@ func TestWorkerSkipsRunnerSkillsVolumeSubpath(t *testing.T) {
 	}))
 	if len(got) != 0 {
 		t.Fatalf("worker skills binds = %q, want none for a volume subpath", got)
+	}
+}
+
+func TestWorkerSkipsRunnerSkillsInArtexDirs(t *testing.T) {
+	for _, src := range []string{
+		"/opt/artex",               // the install dir holds data/ and keys/
+		"/opt/artex/data",          // holds every task's workspace
+		"/opt/artex/data/tasks",    // the workspace root itself
+		"/opt/artex/data/tasks/t2", // another task's workspace
+		"/opt/artex/data/egress-audit",
+		"/opt/artex/keys",
+		"/",
+	} {
+		t.Run(src, func(t *testing.T) {
+			got := skillsBinds(workerBinds(t, []mountPair{
+				{Type: "bind", Source: src, Destination: "/app/skills"},
+			}))
+			if len(got) != 0 {
+				t.Fatalf("worker skills binds = %q, want none for a source overlapping ARTEX's dirs", got)
+			}
+		})
 	}
 }
 

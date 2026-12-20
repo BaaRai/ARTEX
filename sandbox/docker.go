@@ -925,8 +925,8 @@ func (b *DockerBackend) hostPathForDest(ctx context.Context, dest string) string
 // workerSkillsBind returns the read-only worker bind of the skill dir the runner
 // shares with the panel at WorkerSkillsDir (a host bind, or a named volume on
 // Docker Desktop), or "" when the runner has no such mount and the worker keeps
-// the skills baked into its image. A mount that cannot be passed on exactly is
-// skipped with a log line.
+// the skills baked into its image. A mount that cannot be passed on exactly, or
+// that overlaps ARTEX's task, audit, data or key dirs, is skipped with a log line.
 func (b *DockerBackend) workerSkillsBind(ctx context.Context) string {
 	for _, m := range b.selfMounts(ctx) {
 		if filepath.Clean(m.Destination) != WorkerSkillsDir {
@@ -949,9 +949,36 @@ func (b *DockerBackend) workerSkillsBind(ctx context.Context) string {
 		default:
 			return skip("only a host bind or a whole named volume can be passed on")
 		}
+		if m.Source != "" {
+			if rr, ok := pathOverlaps(m.Source, b.skillsRefusedHostRoots(ctx)); ok {
+				return skip("it overlaps the protected area " + rr)
+			}
+		}
 		return src + ":" + WorkerSkillsDir + ":ro"
 	}
 	return ""
+}
+
+// skillsRefusedHostRoots are the host dirs a shared skill dir may not overlap:
+// the task workspace, audit and key roots and the data dir above the first two.
+// Unlike the extra-bind policy, the install dir above the keys is not refused,
+// since it holds the panel's ./skills.
+func (b *DockerBackend) skillsRefusedHostRoots(ctx context.Context) []string {
+	ws, audit := b.resolveHostWorkspaceRoot(ctx), b.resolveHostAuditRoot(ctx)
+	var roots []string
+	for _, d := range []string{ws, filepath.Dir(ws), audit, filepath.Dir(audit), b.resolveHostKeysRoot(ctx)} {
+		if d == "" {
+			continue
+		}
+		if d = filepath.Clean(d); d == "/" || slices.Contains(roots, d) {
+			continue
+		}
+		roots = append(roots, d)
+		if real, err := filepath.EvalSymlinks(d); err == nil && real != d {
+			roots = append(roots, real)
+		}
+	}
+	return roots
 }
 
 func (b *DockerBackend) resolveHostWorkspaceRoot(ctx context.Context) string {
