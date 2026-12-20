@@ -680,6 +680,13 @@ var ErrEgressUpstream = errors.New("upstream connection failed")
 const (
 	EgressDecisionResolveFailed = "resolve_failed"
 	EgressDecisionError         = "error"
+	// EgressDecisionCancelled records a client-side cancellation/timeout of a
+	// request or tunnel, not an upstream target failure. Target health ignores it.
+	EgressDecisionCancelled = "cancelled"
+	// EgressDecisionCaptureError records a failure of the recording-proxy capture
+	// hop (dial or CONNECT handshake), not of the target behind it. The failure
+	// stays visible in the audit log; target health ignores it.
+	EgressDecisionCaptureError = "capture_error"
 )
 
 func (p *EgressPolicy) resolve(ctx context.Context, host string) ([]netip.Addr, error) {
@@ -870,7 +877,11 @@ func (p *EgressPolicy) dialPinnedAddr(ctx context.Context, host string, port int
 	}
 	conn, err := dialFn(ctx, "tcp", target)
 	if err != nil {
-		p.logDecision(host, port, addr.String(), protocol, EgressDecisionError, 0)
+		decision := EgressDecisionError
+		if errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) {
+			decision = EgressDecisionCancelled
+		}
+		p.logDecision(host, port, addr.String(), protocol, decision, 0)
 		return nil, fmt.Errorf("egress: %w to %s: %w", ErrEgressUpstream, target, err)
 	}
 	return conn, nil
