@@ -49,7 +49,7 @@ func (i *Interceptor) matchBuiltinHumanApproval(toolName string, input []byte) (
 			continue
 		}
 		if r.Action == "deny" {
-			return persistenceDecision(r), true
+			return matchedRuleDecision(r, &ms), true
 		}
 		if ask == nil && r.Action == "ask" && strings.HasPrefix(r.Name, builtinRulePrefix) {
 			ask = &rules[idx]

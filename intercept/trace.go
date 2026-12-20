@@ -163,6 +163,13 @@ func auditFor(ctx context.Context, dec Decision, input []byte, status string) *d
 	a.RuleName, a.ConfigDigest, a.ProfileID = dec.RuleName, dec.ConfigDigest, dec.ProfileID
 	a.JudgeAnswers = dec.JudgeAnswers
 	a.HumanOnly = dec.HumanOnly
+	if dec.MatchSubject != "" {
+		a.MatchSubject, a.MatchSpan = dec.MatchSubject, dec.MatchSpan
+		if dec.MatchOffset >= 0 {
+			off := dec.MatchOffset
+			a.MatchOffset = &off
+		}
+	}
 	a.ExecutionStatus = "not_started"
 	if status == "allowed" {
 		a.EffectiveAction, a.ExecutionStatus = "allow", "awaiting_result"

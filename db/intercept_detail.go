@@ -58,6 +58,13 @@ type InterceptAudit struct {
 	// HumanOnly marks a request Turbo never accepts: only an operator decides
 	// it. It is set when the row is written and never changes.
 	HumanOnly bool `json:"human_only,omitempty"`
+	// MatchSubject, MatchSpan and MatchOffset say where the deny or ask rule
+	// matched: the subject it met (raw, decoded, tool_name or argv), the
+	// matched text only (at most 64 bytes) and its byte offset in that subject.
+	// MatchOffset is a pointer so an offset of 0 is kept; argv has none.
+	MatchSubject string `json:"match_subject,omitempty"`
+	MatchSpan    string `json:"match_span,omitempty"`
+	MatchOffset  *int   `json:"match_offset,omitempty"`
 }
 
 // JudgeAnswer is the judge's closed answer to one code-owned question: Answer is
