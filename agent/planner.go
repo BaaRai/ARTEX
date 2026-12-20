@@ -818,7 +818,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// enters wrap-up in place (on the live ctx), so a stuck single round no longer
 	// bypasses wrap-up — no external hard-ctx backstop needed. ctx carries only
 	// pause / kill / shutdown.
-	input += p.roundContract(taskID, before)
+	input += p.roundContract(taskID, before, tc.Final || budgetRound.WrapUp)
 	var toolErrors []string
 	_, terminal, err := captureRun(ctx, opts, input,
 		func(r db.Activity) {
