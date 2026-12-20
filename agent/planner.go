@@ -62,6 +62,10 @@ type Planner struct {
 	signalMu       sync.Mutex
 	seenSignals    map[int64]map[string]int
 
+	// capacity reports the task worker count (nil = off); planOnce turns it into
+	// the per-round intent cap shown in the Worker capacity line.
+	capacity func(taskID int64) (workers int)
+
 	// todos keeps ONE plan-scratchpad per task (keyed by exploration id) so the
 	// planner's multi-step plan survives across wake-ups — each Plan() is a fresh
 	// session, but the shared store lets it record a serial exploit chain once and
@@ -571,7 +575,7 @@ Task goal: {{.Goal}}
 
    **Serial exploit chains: dispatch step by step, don't split into parallel.** Strongly dependent serial chains (①→②→③, each later step depending on the previous step's actual output): don't dispatch all at once in parallel (the downstream can't get prerequisites that don't exist yet and would only repeat/spin); record the whole chain as todos with TodoWrite (one item per step), dispatch only the step "whose prerequisites are met" this round (usually the first), and after it yields facts, dispatch the next step at the next wake (the prompt will carry the todo list), marking satisfied steps completed. Don't split "the same thing" into two ("confirm the trigger point" and "trigger the trigger point" are the same step); only [parallel, mutually independent] dimensions (e.g. enumerating several unrelated endpoints) use multiple parallel intents.
 
-5. **Submit**: use [one] add_intent batch call for the filtered new directions (the intents array, at most 4 highest-value ones; don't call it once per item):
+5. **Submit**: use [one] add_intent batch call for the filtered new directions (the intents array, at most the number given in the Worker capacity line (4 if absent); don't call it once per item):
    - **summary**: one natural-language sentence describing the direction (full target address + what to do + why), no fixed categories; add_intent refuses a direction that duplicates an open/running/paused intent on the same target, so extend the running intent instead of re-dispatching it.
    - **asset_ids**: the target asset ids this direction tests/attacks (pass whenever possible; 0/1/many, from list_assets) — whenever the direction revolves around concrete assets (site/interface/parameter/host) be sure to pass them; used for coverage dedup and linking into the asset lineage; pass all for multi-asset directions; leave empty only for pure global recon with no concrete target assets.
    - **parent_ids**: which upstream nodes this direction is synthesized from (optional, 0/1/many) — when multiple facts combine into one intent pass them all; when derived from an upstream intent/finding pass its id; leave empty for a top-level brand-new direction.
@@ -814,7 +818,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// enters wrap-up in place (on the live ctx), so a stuck single round no longer
 	// bypasses wrap-up — no external hard-ctx backstop needed. ctx carries only
 	// pause / kill / shutdown.
-	input += "\n\n" + planningRoundContract
+	input += p.roundContract(taskID, before)
 	var toolErrors []string
 	_, terminal, err := captureRun(ctx, opts, input,
 		func(r db.Activity) {

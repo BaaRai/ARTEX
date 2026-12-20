@@ -866,8 +866,9 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	pl.SetMaxTokens(plannerRuntime.maxTokens)
 	pl.SetNoaEnabled(s.m.NoaCompactionEnabled) // experimental: noa context compaction (platform-level switch, read every run)
 	pl.SetKillWork(s.engine.KillWork)
-	pl.SetEgressDenials(s.taskEgressDenials)          // hosts the sandbox proxy refused, and which are approved since
-	pl.SetPassiveSignals(s.taskPassiveTrafficSignals) // zero-token passive leads from recorded traffic on declared scope hosts
+	pl.SetEgressDenials(s.taskEgressDenials)                                     // hosts the sandbox proxy refused, and which are approved since
+	pl.SetPassiveSignals(s.taskPassiveTrafficSignals)                            // zero-token passive leads from recorded traffic on declared scope hosts
+	pl.SetWorkerCapacity(func(id int64) int { return s.engine.taskWorkers(id) }) // per-round intent cap sized to the task's idle worker slots
 	pl.SetSteerWork(s.engine.SteerWork)
 	pl.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
 	pl.SetWebSearch(s.webSearchFor("planner"))

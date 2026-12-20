@@ -107,9 +107,12 @@ type Engine struct {
 
 	bc *Broadcaster // live activity pub/sub (SSE)
 
-	started  sync.Map // taskID -> bool, so Run is idempotent per task
-	lastAct  sync.Map // taskID -> int64 unix, last planner/worker activity (heartbeat)
-	llmCalls sync.Map // taskID -> *int64, actual planner/worker/main-agent LLM calls
+	started sync.Map // taskID -> bool, so Run is idempotent per task
+	lastAct sync.Map // taskID -> int64 unix, last planner/worker activity (heartbeat)
+	// workerCount is the work#N loop count each started task runs with (read once
+	// at Run): taskID -> int. The planner sizes its per-round intent batch to it.
+	workerCount sync.Map
+	llmCalls    sync.Map // taskID -> *int64, actual planner/worker/main-agent LLM calls
 	// quiet-mode (#79): open-goal fingerprint recorded at the end of the last
 	// completed planning round, per task. Edge-triggered rounds are skipped
 	// while it is unchanged and work is still in flight.
@@ -428,6 +431,7 @@ func (e *Engine) StopTask(taskID string) {
 	e.runtimeMu.Unlock()
 
 	e.started.Delete(taskID)
+	e.workerCount.Delete(taskID)
 	e.lastAct.Delete(taskID)
 	e.llmCalls.Delete(taskID)
 	e.paused.Delete(taskID)
@@ -564,6 +568,15 @@ func (e *Engine) ActiveLLMCalls(taskID string) int64 {
 }
 
 func (e *Engine) touch(taskID string) { e.lastAct.Store(taskID, time.Now().Unix()) }
+
+// taskWorkers returns the work#N loop count the task was started with. A task
+// not started yet falls back to the configured setting (Manager.Workers).
+func (e *Engine) taskWorkers(taskID int64) int {
+	if v, ok := e.workerCount.Load(strconv.FormatInt(taskID, 10)); ok {
+		return v.(int)
+	}
+	return e.m.Workers()
+}
 
 func NewEngine(m *Manager) *Engine {
 	enableLocalKillSubreaper()
@@ -1012,6 +1025,7 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 			}
 		}
 	}
+	e.workerCount.Store(t.ID, workers)
 	e.touch(t.ID)
 	runTaskRoutine(rt, func(loopCtx context.Context) { e.plannerLoop(loopCtx, t) })
 	runTaskRoutine(rt, func(loopCtx context.Context) { e.claimSweepLoop(loopCtx, t) })
