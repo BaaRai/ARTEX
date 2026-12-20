@@ -227,24 +227,32 @@ func assessBoundQuotes(quotes []string, bodies []boundBody) (status, note string
 	return db.VerificationVerified, ""
 }
 
-// callbackClaim recognizes acknowledgements on an explicit callback endpoint.
-// Status codes and generic fields such as user or hostname alone are not a
-// signal: normal resource creation and data disclosure can have both.
+// callbackClaim recognizes acknowledgements on an explicit callback endpoint
+// and telemetry beacons wherever they are posted. Status codes and generic
+// fields such as user or hostname alone are not a signal: normal resource
+// creation and data disclosure can have both.
 // A receipt status is a receipt even when the body is truncated or non-text.
 func callbackClaim(snap db.TrafficEvidenceSnapshot, body boundBody) string {
 	status := responseStatus(db.FindingTrafficBinding{Snapshot: snap})
 	if db.CallbackReceipt(snap.URL, status) {
 		return "a callback acknowledgement is receipt, not execution"
 	}
-	if !db.CallbackPath(snap.URL) || body.nonText || body.truncated {
+	if body.nonText {
 		return ""
 	}
+	// A truncated body can still hold a complete JSON object when padding
+	// after it is what reached the read cap. Unmarshal decides whether the
+	// retained text is complete; an incomplete one falls through to the
+	// truncated-evidence verdict in assessBoundQuotes.
 	var obj map[string]json.RawMessage
 	if json.Unmarshal([]byte(body.text), &obj) != nil || len(obj) == 0 {
 		return ""
 	}
 	if beaconObject(obj) {
 		return "a callback telemetry beacon identifies the operator, not target execution"
+	}
+	if !db.CallbackPath(snap.URL) || !ackOnlyObject(obj) {
+		return ""
 	}
 	for _, key := range []string{"received", "accepted", "acknowledged"} {
 		if string(obj[key]) == "true" {
@@ -259,6 +267,22 @@ func callbackClaim(snap db.TrafficEvidenceSnapshot, body boundBody) string {
 		}
 	}
 	return ""
+}
+
+// ackOnlyObject reports whether every field of a callback response is an
+// acknowledgement or its metadata. A body that also carries result, data or
+// another output field is not a bare receipt: the quote may verify from that
+// output.
+func ackOnlyObject(obj map[string]json.RawMessage) bool {
+	for key := range obj {
+		switch strings.ToLower(key) {
+		case "received", "accepted", "acknowledged", "status", "ok", "success",
+			"message", "msg", "id", "code", "timestamp", "time":
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func responseStatus(b db.FindingTrafficBinding) int {

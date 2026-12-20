@@ -116,3 +116,51 @@ func TestTruncatedCallbackReceiptDoesNotVerify(t *testing.T) {
 		t.Fatalf("truncated callback receipt: status=%s note=%q", status, note)
 	}
 }
+
+func TestBeaconOnAnyPathDoesNotVerify(t *testing.T) {
+	for _, rawURL := range []string{
+		"https://target.example/telemetry",
+		"https://target.example/collect",
+		"https://target.example/api/v1/events",
+	} {
+		beacon := boundBody{text: `{"hostname":"box","user":"exec","cwd":"/workspace","env_names":["PATH"]}`}
+		beacon.claimOnly = callbackClaim(db.TrafficEvidenceSnapshot{URL: rawURL, Status: 200}, beacon)
+		status, note := assessBoundQuotes([]string{"workspace"}, []boundBody{beacon})
+		if status != db.VerificationUnverified || !strings.Contains(note, "beacon") {
+			t.Fatalf("beacon at %s: status=%s note=%q", rawURL, status, note)
+		}
+	}
+}
+
+func TestCallbackAcknowledgementWithOutputStillVerifies(t *testing.T) {
+	withOutput := boundBody{text: `{"accepted":true,"result":"uid=1000(admin)"}`}
+	withOutput.claimOnly = callbackClaim(db.TrafficEvidenceSnapshot{
+		URL: "https://target.example/callback", Status: 200,
+	}, withOutput)
+	status, note := assessBoundQuotes([]string{"uid=1000(admin)"}, []boundBody{withOutput})
+	if status != db.VerificationVerified || note != "" {
+		t.Fatalf("callback body with output: status=%s note=%q", status, note)
+	}
+
+	bare := boundBody{text: `{"accepted":true,"message":"payload received"}`}
+	bare.claimOnly = callbackClaim(db.TrafficEvidenceSnapshot{
+		URL: "https://target.example/callback", Status: 200,
+	}, bare)
+	if bare.claimOnly == "" {
+		t.Fatal("acknowledgement-only body was not classified as a receipt")
+	}
+}
+
+func TestTruncatedCompleteBeaconDoesNotVerify(t *testing.T) {
+	body := boundBody{
+		text:      `{"hostname":"box","user":"exec","cwd":"/workspace","env_names":["PATH"]}` + strings.Repeat(" ", 64),
+		truncated: true,
+	}
+	body.claimOnly = callbackClaim(db.TrafficEvidenceSnapshot{
+		URL: "https://target.example/telemetry", Status: 200,
+	}, body)
+	status, note := assessBoundQuotes([]string{"workspace"}, []boundBody{body})
+	if status != db.VerificationUnverified || !strings.Contains(note, "beacon") {
+		t.Fatalf("truncated complete beacon: status=%s note=%q", status, note)
+	}
+}
