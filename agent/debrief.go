@@ -94,8 +94,6 @@ var (
 	debriefQuotedAuthSingleRe = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])'(?:authorization|proxy-authorization|(?:set-)?cookie|x-(?:api-key|auth-token|access-token|session-token|csrf-token|secret|token))\s*[:=]\s*(?:[^'\n\\]|\\.)*'(?:"(?:[^"\n\\]|\\.)*"|'(?:[^'\n\\]|\\.)*'|\\[\s\S]|[^\s"'\\|;&<>])*`)
 	debriefQuotedAuthDoubleRe = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])"(?:authorization|proxy-authorization|(?:set-)?cookie|x-(?:api-key|auth-token|access-token|session-token|csrf-token|secret|token))\s*[:=]\s*(?:[^"\n\\]|\\.)*"(?:"(?:[^"\n\\]|\\.)*"|'(?:[^'\n\\]|\\.)*'|\\[\s\S]|[^\s"'\\|;&<>])*`)
 	debriefDigestAuthRe       = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])["']?(?:authorization|proxy-authorization|x-(?:api-key|auth-token|access-token|session-token|csrf-token|secret|token))["']?\s*[:=]\s*digest\s+(?:[a-z0-9_-]+\s*=\s*(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|[^\s,;|]+)\s*(?:,\s*)?)+`)
-	debriefAuthJSONRe         = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])["'](?:authorization|proxy-authorization|x-(?:api-key|auth-token|access-token|session-token|csrf-token|secret|token))["']\s*[:=]\s*(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|[^,}\n]+)`)
-	debriefCookieJSONRe       = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])["'](?:set-)?cookie["']\s*[:=]\s*(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|[^,}\n]+)`)
 	debriefAuthSchemeRe       = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])["']?(?:authorization|proxy-authorization|x-(?:api-key|auth-token|access-token|session-token|csrf-token|secret|token))["']?\s*[:=]\s*(?:bearer|basic|digest)\s+` + debriefSchemeValue)
 	debriefAuthRe             = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])["']?(?:authorization|proxy-authorization|x-(?:api-key|auth-token|access-token|session-token|csrf-token|secret|token))["']?\s*[:=]\s*` + debriefHeaderValue)
 	debriefCookieRe           = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])["']?(?:set-)?cookie["']?\s*[:=]\s*` + debriefHeaderValue)
@@ -146,13 +144,108 @@ func cleanDebriefText(s string, max int) string {
 	return strings.TrimSpace(s)
 }
 
+var debriefJSONHeaderKeyRe = regexp.MustCompile(`(?i)([{,])(\s*)["'](?:authorization|proxy-authorization|x-(?:api-key|auth-token|access-token|session-token|csrf-token|secret|token)|(?:set-)?cookie)["']\s*:\s*`)
+
+// redactJSONHeaderFields masks header values that appear as fields of a JSON
+// object, including array and object values, while keeping the fields after
+// them intact.
+func redactJSONHeaderFields(s string) string {
+	var b strings.Builder
+	last := 0
+	for _, m := range debriefJSONHeaderKeyRe.FindAllStringSubmatchIndex(s, -1) {
+		if m[0] < last {
+			continue
+		}
+		keyStart, valueStart := m[5], m[1]
+		valueEnd := debriefJSONValueEnd(s, valueStart)
+		if valueEnd <= valueStart {
+			continue
+		}
+		b.WriteString(s[last:keyStart])
+		b.WriteString("[redacted]")
+		last = valueEnd
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+func debriefJSONValueEnd(s string, i int) int {
+	if i >= len(s) {
+		return i
+	}
+	switch s[i] {
+	case '"', '\'':
+		quote := s[i]
+		for j := i + 1; j < len(s); j++ {
+			if s[j] == '\\' {
+				j++
+				continue
+			}
+			if s[j] == quote {
+				return j + 1
+			}
+		}
+		return len(s)
+	case '[', '{':
+		var stack []byte
+		var quote byte
+		escaped := false
+		for j := i; j < len(s); j++ {
+			c := s[j]
+			if quote != 0 {
+				if escaped {
+					escaped = false
+					continue
+				}
+				if c == '\\' {
+					escaped = true
+					continue
+				}
+				if c == quote {
+					quote = 0
+				}
+				continue
+			}
+			switch c {
+			case '"', '\'':
+				quote = c
+			case '[':
+				stack = append(stack, ']')
+			case '{':
+				stack = append(stack, '}')
+			case ']', '}':
+				if len(stack) > 0 && c == stack[len(stack)-1] {
+					stack = stack[:len(stack)-1]
+					if len(stack) == 0 {
+						return j + 1
+					}
+				}
+			}
+		}
+		return len(s)
+	default:
+		j := i
+		for j < len(s) && s[j] != ',' && s[j] != '}' && s[j] != ']' && s[j] != '\n' {
+			j++
+		}
+		for j > i && (s[j-1] == ' ' || s[j-1] == '\t' || s[j-1] == '\r') {
+			j--
+		}
+		return j
+	}
+}
+
 func redactDebriefText(s string) string {
 	if strings.Contains(s, "PRIVATE KEY") && debriefPrivKeyRe.MatchString(s) {
 		return "[redacted]"
 	}
+	s = redactJSONHeaderFields(s)
 	s = debriefQuotedAuthSingleRe.ReplaceAllString(s, "${1}'[redacted]'")
 	s = debriefQuotedAuthDoubleRe.ReplaceAllString(s, `${1}"[redacted]"`)
-	for _, re := range []*regexp.Regexp{debriefAuthJSONRe, debriefCookieJSONRe, debriefDigestAuthRe, debriefAuthSchemeRe, debriefAuthRe, debriefCookieRe, debriefKVRe} {
+	for _, re := range []*regexp.Regexp{debriefDigestAuthRe, debriefAuthSchemeRe, debriefAuthRe, debriefCookieRe, debriefKVRe} {
 		s = re.ReplaceAllString(s, "${1}[redacted]")
 	}
 	for _, re := range []*regexp.Regexp{

@@ -10,7 +10,7 @@ import (
 // made of unquoted and complete single- or double-quoted segments. Quoted
 // segments may contain spaces, so a password like admin:'two words' is
 // consumed whole instead of leaving the tail behind.
-const checkpointShellArg = `(?:"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|'[^']*'|\\[\s\S]|[^\s"'\\|;&<>])+`
+const checkpointShellArg = `(?:"(?:[^"\\\n]|\\[\s\S])*"|'(?:[^'\\\n]|\\[\s\S])*'|'[^'\n]*'|\\[\s\S]|[^\s"'\\|;&<>])+`
 
 var (
 	checkpointSessionRe = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])["']?session["']?\s*=\s*(?:` + checkpointShellArg + `)`)
