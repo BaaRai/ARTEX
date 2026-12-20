@@ -25,6 +25,14 @@ func truncateRunes(s string, n int) string {
 	return string(r[:n]) + "…"
 }
 
+// maxNegativeControlRunes bounds the control appended to the retest evidence.
+const maxNegativeControlRunes = 4000
+
+// ErrRetestNegativeControlRequired rejects a conclusive verdict that has no
+// control check behind it. The message is returned to the retest agent, so it
+// says how to proceed.
+var ErrRetestNegativeControlRequired = errors.New("negative_control is required for a reproduced or fixed verdict: run the equivalent benign/baseline check and record the request or command with its observed output; if no control could be run, record the verdict as inconclusive and state why")
+
 var ErrRetestNotRunning = errors.New("this retest has ended or has not started; please start a new retest from the finding details")
 
 // FindingRetest is an immutable historical test once its conversation turn ends.
@@ -196,13 +204,25 @@ func (d *DB) StartFindingRetest(ctx context.Context, id int64) (bool, error) {
 
 // RecordFindingRetestResult never accepts a finding ID: ownership comes from the
 // runtime conversation. Identical retries are safe; a second verdict is refused.
-func (d *DB) RecordFindingRetestResult(ctx context.Context, conversationID int64, verdict, summary, evidence string) error {
+// A reproduced or fixed verdict needs a negative control, which is stored as a
+// section of the evidence. Only its presence is checked, not its content.
+func (d *DB) RecordFindingRetestResult(ctx context.Context, conversationID int64, verdict, summary, evidence, negativeControl string) error {
 	if verdict != "reproduced" && verdict != "fixed" && verdict != "inconclusive" {
 		return errors.New("verdict must be reproduced / fixed / inconclusive")
 	}
 	summary, evidence = strings.TrimSpace(summary), strings.TrimSpace(evidence)
 	if summary == "" || evidence == "" {
 		return errors.New("summary and evidence must not be empty; when the result cannot be confirmed, describe the actual checks and the blocking reason")
+	}
+	negativeControl = strings.TrimSpace(negativeControl)
+	if negativeControl == "" && verdict != "inconclusive" {
+		return ErrRetestNegativeControlRequired
+	}
+	if len([]rune(negativeControl)) > maxNegativeControlRunes {
+		return fmt.Errorf("negative_control exceeds maximum length of %d characters", maxNegativeControlRunes)
+	}
+	if negativeControl != "" {
+		evidence += "\n\n### Equivalent negative control\n" + negativeControl
 	}
 	if len(summary) > 16000 || len(evidence) > 128000 {
 		return errors.New("retest conclusion is too long (summary ≤ 16KB, evidence ≤ 128KB)")

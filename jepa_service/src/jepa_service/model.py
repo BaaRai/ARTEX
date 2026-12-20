@@ -13,7 +13,8 @@ from .features import ACT_DIM, OBS_DIM, parse_json
 LATENT_DIM = 256
 ACT_EMB_DIM = 64
 HEADS = 4
-CHECKPOINT_VERSION = 2
+CHECKPOINT_VERSION = 3
+CHECKPOINT_LEGACY_VERSION = 2
 CALIB_KEYS = ("shift_p50", "uncertainty_p50", "surprise_p95")
 # A checkpoint is a safetensors file: the weights as raw tensors, and one
 # metadata entry holding the JSON description of the model. Nothing in it is
@@ -74,13 +75,28 @@ class ActionEncoder(nn.Module):
 class EnsemblePredictor(nn.Module):
     """HEADS independently initialised heads predicting the next latent."""
 
-    def __init__(self):
+    def __init__(self, gated_residual=False):
         super().__init__()
+        self.gated_residual = bool(gated_residual)
         self.heads = nn.ModuleList(_mlp(LATENT_DIM + ACT_EMB_DIM, 512, LATENT_DIM) for _ in range(HEADS))
 
+    def forward_with_raw(self, z, za, p_noop=None):
+        # Raw residuals shape (HEADS, batch, LATENT_DIM). Each head predicts the
+        # change of the latent; with gated_residual the residual is scaled by
+        # (1 - p_noop) while the raw head residuals remain available for
+        # epistemic uncertainty.
+        raw = torch.stack([head(za) for head in self.heads])
+        if self.gated_residual:
+            if p_noop is None:
+                p_noop = torch.zeros(z.shape[0], device=z.device, dtype=z.dtype)
+            preds = z.unsqueeze(0) + (1.0 - p_noop).view(1, -1, 1) * raw
+        else:
+            preds = z.unsqueeze(0) + raw
+        return preds, raw
+
     def forward(self, z, za):
-        # Each head predicts the change of the latent. Shape (HEADS, batch, LATENT_DIM).
-        return torch.stack([z + head(za) for head in self.heads])
+        preds, _ = self.forward_with_raw(z, za)
+        return preds
 
 
 class RiskHeads(nn.Module):
@@ -95,18 +111,29 @@ class RiskHeads(nn.Module):
 
 
 class WorldModel(nn.Module):
-    def __init__(self):
+    def __init__(self, gated_residual=False):
         super().__init__()
+        self.gated_residual = bool(gated_residual)
         self.online = StateEncoder()
         self.target = TargetEncoder(self.online)
         self.action = ActionEncoder()
-        self.predictor = EnsemblePredictor()
+        self.predictor = EnsemblePredictor(gated_residual=self.gated_residual)
         self.risk = RiskHeads()
+
+    def _predict(self, z, act_x):
+        za = torch.cat([z, self.action(act_x)], dim=-1)
+        logits = self.risk(za)
+        p_noop = None
+        if self.gated_residual:
+            # Risk logits are [blocked, noop] (see train.fit's label stack).
+            p_noop = torch.sigmoid(logits[:, 1]).detach()
+        preds, raw = self.predictor.forward_with_raw(z, za, p_noop)
+        return preds, raw, logits
 
     def step(self, z, act_x):
         """Predictions of every head and the risk logits from a latent and action features."""
-        za = torch.cat([z, self.action(act_x)], dim=-1)
-        return self.predictor(z, za), self.risk(za)
+        preds, _, logits = self._predict(z, act_x)
+        return preds, logits
 
     def forward(self, obs_x, act_x):
         z = self.online(obs_x)
@@ -122,12 +149,15 @@ class WorldModel(nn.Module):
     @torch.no_grad()
     def raw_scores(self, obs_x, act_x, next_x=None):
         """Uncalibrated numbers of a batch, each a tensor of shape (batch,)."""
-        _, preds, logits = self(obs_x, act_x)
+        z = self.online(obs_x)
+        preds, raw, logits = self._predict(z, act_x)
         mean = preds.mean(0)
         scale = math.sqrt(LATENT_DIM)
         out = {
             "shift": (mean - self.target(obs_x)).norm(dim=-1) / scale,
-            "uncertainty": preds.std(0, correction=0).mean(-1),
+            # Ensemble disagreement is measured on the unreduced head residuals,
+            # so a high p_noop cannot collapse epistemic uncertainty to zero.
+            "uncertainty": raw.std(0, correction=0).mean(-1),
             "p_block": torch.sigmoid(logits[:, 0]),
             "p_noop": torch.sigmoid(logits[:, 1]),
         }
@@ -137,11 +167,17 @@ class WorldModel(nn.Module):
 
 
 def _describe(meta):
-    """Model id and calibration constants from the metadata of a checkpoint."""
+    """Model id, calibration constants and versioned architecture flags from metadata."""
     try:
         info = parse_json(meta[CHECKPOINT_META])
+        if type(info) is not dict:
+            raise ValueError
+        version = info["v"]
+        gated_residual = info.get("gated_residual", False)
         if (
-            type(info["v"]) is not int or info["v"] != CHECKPOINT_VERSION
+            type(version) is not int or version not in (CHECKPOINT_LEGACY_VERSION, CHECKPOINT_VERSION)
+            or type(gated_residual) is not bool
+            or (version == CHECKPOINT_LEGACY_VERSION and gated_residual)
             or type(info["obs_dim"]) is not int or info["obs_dim"] != OBS_DIM
             or type(info["act_dim"]) is not int or info["act_dim"] != ACT_DIM
             or type(info["model_id"]) is not str or not MODEL_ID.fullmatch(info["model_id"])
@@ -152,7 +188,7 @@ def _describe(meta):
             raise ValueError
     except (KeyError, TypeError, ValueError):
         raise ValueError("checkpoint does not match this version of the model") from None
-    return info["model_id"], {k: float(v) for k, v in calib.items()}
+    return info["model_id"], {k: float(v) for k, v in calib.items()}, gated_residual
 
 
 def pick_device(name):
@@ -173,9 +209,9 @@ def load_checkpoint(path, device="cpu"):
     if os.path.getsize(path) > MAX_CHECKPOINT_BYTES:
         raise ValueError("checkpoint is too large")
     with safe_open(path, framework="pt", device=device) as f:
-        model_id, calib = _describe(f.metadata())
+        model_id, calib, gated_residual = _describe(f.metadata())
         state = {k: f.get_tensor(k) for k in f.keys()}
-    net = WorldModel().to(device)
+    net = WorldModel(gated_residual=gated_residual).to(device)
     net.load_state_dict(state)
     net.eval()
     return net, calib, model_id
