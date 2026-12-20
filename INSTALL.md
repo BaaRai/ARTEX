@@ -178,7 +178,13 @@ docker compose -f docker-compose.yml -f docker-compose.selinux.yml up -d
 ```
 
 Do not add `:z` to `./data` or `./keys`: a shared label lets other containers on the host read the
-encryption keys. Keep secrets out of `./skills` for the same reason.
+encryption keys. Keep secrets out of `./skills` for the same reason. The shared label also lets
+processes in other containers write `./skills` where its file permissions allow.
+
+A skill created in the panel (a new skill, or a new file in one) may get the panel container's
+private label, so sandbox workers cannot read it until the panel or the runner starts again, which
+reapplies the shared label (for example `docker compose -f docker-compose.yml -f
+docker-compose.selinux.yml restart artex-runner`). Skills added on the host are not affected.
 
 ### `docker buildx version` fails
 
