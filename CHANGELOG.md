@@ -35,6 +35,8 @@ All notable changes to this project are documented in this file. The format is b
 
 - **Traffic filters and host delete match `%` and `_` literally.** The traffic page's host, path and search filters, the `traffic_search` `contains` filter and `DELETE /api/traffic?host=` built their SQL `LIKE` pattern straight from the input, so `_` matched any character and `%` matched any run. Filtering on `user_profile` also listed `/user-profile`, searching for `%2e%2e` also matched `/a2eb2e`, and deleting the host `dev_api` also deleted the traffic of `dev-api.internal` and `devxapi.internal`. The patterns are now escaped, so each filter is a plain substring match as documented.
 
+- **A target fingerprint of an origin that closes the connection without answering returns that failure, not a 502.** When the recording proxy's upstream connection closed, go-mitmproxy half-closed the plain-HTTP client connection, which canceled the request in flight. When that cancel won the race against the read error, the request failed as canceled, and the recorder dropped a canceled request as a client cancellation, so the fingerprint caller got the proxy's own 502 as if the origin had sent it. The recorder now notes an upstream close that happens while the fingerprint request is still live and reports it as an origin failure. This also fixes the intermittent `TestFingerprintTransportReturnsRecorderOriginFailure` failure in CI.
+
 ## [0.7.2] - 2026-12-14
 
 ### Security
