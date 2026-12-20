@@ -17,6 +17,12 @@ import (
 // has the given mounts and returns the worker container's binds.
 func workerBinds(t *testing.T, mounts []mountPair) []string {
 	t.Helper()
+	return workerBindsForInspect(t, map[string]any{"Mounts": mounts})
+}
+
+// workerBindsForInspect is workerBinds with the runner's whole inspect body.
+func workerBindsForInspect(t *testing.T, inspect map[string]any) []string {
+	t.Helper()
 	cfg := DockerConfig{WorkspaceRoot: t.TempDir(), AuditRoot: t.TempDir()}
 
 	var mu sync.Mutex
@@ -24,7 +30,7 @@ func workerBinds(t *testing.T, mounts []mountPair) []string {
 	b := newFakeDockerBackendWithConfig(t, cfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/containers/") && strings.HasSuffix(r.URL.Path, "/json"):
-			_ = json.NewEncoder(w).Encode(map[string]any{"Mounts": mounts})
+			_ = json.NewEncoder(w).Encode(inspect)
 		case r.Method == http.MethodGet && r.URL.Path == "/networks":
 			_ = json.NewEncoder(w).Encode([]map[string]any{{
 				"Name":   DefaultEgressNet,
@@ -105,6 +111,23 @@ func TestWorkerKeepsImageSkillsWithoutRunnerMount(t *testing.T) {
 		{Type: "bind", Source: "/opt/artex/data/tasks", Destination: "/app/data/tasks"},
 	})); len(got) != 0 {
 		t.Fatalf("worker skills binds = %q, want none (image copy)", got)
+	}
+}
+
+// Inspect's Mounts list does not show a volume subpath, so passing the volume
+// name on would hand the worker the whole volume.
+func TestWorkerSkipsRunnerSkillsVolumeSubpath(t *testing.T) {
+	got := skillsBinds(workerBindsForInspect(t, map[string]any{
+		"Mounts": []mountPair{
+			{Type: "volume", Name: "artex_data", Source: "/var/lib/docker/volumes/artex_data/_data", Destination: "/app/skills"},
+		},
+		"HostConfig": map[string]any{"Mounts": []map[string]any{{
+			"Type": "volume", "Source": "artex_data", "Target": "/app/skills", "ReadOnly": true,
+			"VolumeOptions": map[string]any{"Subpath": "skills"},
+		}}},
+	}))
+	if len(got) != 0 {
+		t.Fatalf("worker skills binds = %q, want none for a volume subpath", got)
 	}
 }
 

@@ -860,6 +860,9 @@ type mountPair struct {
 	Destination string `json:"Destination"`
 	Type        string `json:"Type"`
 	Name        string `json:"Name"` // volume name, for Type == "volume"
+	// Subpath is the volume subpath mounted, from HostConfig.Mounts: the Mounts
+	// list itself names only the volume.
+	Subpath string `json:"Subpath"`
 }
 
 // selfMounts inspects the runner's own container (by hostname) via the Docker API
@@ -879,10 +882,28 @@ func (b *DockerBackend) selfMounts(ctx context.Context) []mountPair {
 		return nil
 	}
 	var info struct {
-		Mounts []mountPair `json:"Mounts"`
+		Mounts     []mountPair `json:"Mounts"`
+		HostConfig struct {
+			Mounts []struct {
+				Target        string `json:"Target"`
+				VolumeOptions *struct {
+					Subpath string `json:"Subpath"`
+				} `json:"VolumeOptions"`
+			} `json:"Mounts"`
+		} `json:"HostConfig"`
 	}
 	if json.NewDecoder(resp.Body).Decode(&info) != nil {
 		return nil
+	}
+	for _, hm := range info.HostConfig.Mounts {
+		if hm.VolumeOptions == nil || hm.VolumeOptions.Subpath == "" {
+			continue
+		}
+		for i := range info.Mounts {
+			if filepath.Clean(info.Mounts[i].Destination) == filepath.Clean(hm.Target) {
+				info.Mounts[i].Subpath = hm.VolumeOptions.Subpath
+			}
+		}
 	}
 	return info.Mounts
 }
@@ -904,18 +925,31 @@ func (b *DockerBackend) hostPathForDest(ctx context.Context, dest string) string
 // workerSkillsBind returns the read-only worker bind of the skill dir the runner
 // shares with the panel at WorkerSkillsDir (a host bind, or a named volume on
 // Docker Desktop), or "" when the runner has no such mount and the worker keeps
-// the skills baked into its image.
+// the skills baked into its image. A mount that cannot be passed on exactly is
+// skipped with a log line.
 func (b *DockerBackend) workerSkillsBind(ctx context.Context) string {
 	for _, m := range b.selfMounts(ctx) {
 		if filepath.Clean(m.Destination) != WorkerSkillsDir {
 			continue
 		}
-		switch {
-		case m.Type == "bind" && m.Source != "":
-			return m.Source + ":" + WorkerSkillsDir + ":ro"
-		case m.Type == "volume" && m.Name != "":
-			return m.Name + ":" + WorkerSkillsDir + ":ro"
+		skip := func(why string) string {
+			log.Printf("[runner] not mounting the runner's %s into workers (%s %q): %s; workers keep the image's skills", WorkerSkillsDir, m.Type, m.Source, why)
+			return ""
 		}
+		var src string
+		switch {
+		case m.Subpath != "":
+			// A worker bind can name only the whole volume, and a daemon that
+			// ignored a subpath option would mount all of it.
+			return skip("it is a volume subpath, which a worker bind would widen to the whole volume")
+		case m.Type == "bind" && m.Source != "":
+			src = m.Source
+		case m.Type == "volume" && m.Name != "":
+			src = m.Name
+		default:
+			return skip("only a host bind or a whole named volume can be passed on")
+		}
+		return src + ":" + WorkerSkillsDir + ":ro"
 	}
 	return ""
 }
