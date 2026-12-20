@@ -10,7 +10,7 @@ import (
 // made of unquoted and complete single- or double-quoted segments. Quoted
 // segments may contain spaces, so a password like admin:'two words' is
 // consumed whole instead of leaving the tail behind.
-const checkpointShellArg = `(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\\.|[^\s"'\\])+`
+const checkpointShellArg = `(?:"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|\\[\s\S]|[^\s"'\\|;&<>])+`
 
 var (
 	checkpointSessionRe = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])["']?session["']?\s*=\s*(?:` + checkpointShellArg + `)`)
@@ -98,20 +98,58 @@ func checkpointCommandBefore(s string, pos int) string {
 	var words []string
 	var cur strings.Builder
 	inSingle, inDouble, escaped := false, false, false
+	commandSeen, lineIsProse := false, false
+	noteWord := func(word string) {
+		w := strings.Trim(word, "`")
+		if w == "" {
+			return
+		}
+		if strings.HasSuffix(w, ":") && !strings.Contains(w, "://") {
+			if strings.EqualFold(w, "Command:") {
+				commandSeen = true
+				lineIsProse = false
+			} else if !commandSeen {
+				lineIsProse = true
+			}
+			return
+		}
+		if shellAssignment(w) || lineIsProse || commandSeen {
+			return
+		}
+		if checkpointCommandName(w) {
+			commandSeen = true
+			return
+		}
+		lineIsProse = true
+	}
 	flush := func() {
 		if cur.Len() > 0 {
-			words = append(words, cur.String())
+			word := cur.String()
+			words = append(words, word)
+			noteWord(word)
 			cur.Reset()
 		}
 	}
 	for i := 0; i < len(prefix); i++ {
 		c := prefix[i]
 		if c == '\n' {
+			if escaped {
+				// Backslash-newline is a shell line continuation.
+				escaped = false
+				continue
+			}
+			if (inSingle || inDouble) && commandSeen && !lineIsProse {
+				// A newline inside a quoted argument of a command belongs to
+				// the argument; keep the executable across the line break.
+				cur.WriteByte(c)
+				continue
+			}
 			// A newline separates checkpoint progress prose from the command
 			// line; an unmatched quote in prose must not hide the next command.
 			flush()
 			words = nil
 			inSingle, inDouble, escaped = false, false, false
+			commandSeen, lineIsProse = false, false
 			continue
 		}
 		if escaped {
@@ -192,6 +230,15 @@ func checkpointCommandBefore(s string, pos int) string {
 		return base
 	}
 	return ""
+}
+
+func checkpointCommandName(word string) bool {
+	switch filepath.Base(strings.Trim(word, "`")) {
+	case "curl", "wget", "http", "https", "xh", "xhs",
+		"sudo", "env", "command", "time", "nice", "nohup", "exec":
+		return true
+	}
+	return false
 }
 
 func skipWrapperOptions(words []string, start int, valueOpts map[string]bool) int {
