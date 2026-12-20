@@ -454,8 +454,7 @@ export function pendingScopeApprovals(
     // An own-task entry stays even when an inherited-only broader domain
     // would cover it: approving the inherited entry grants nothing here.
     return !reps.some(
-      (other) =>
-        other !== p && domainCovered(p.value, [other.value]) && (p.inherited || !other.inherited),
+      (other) => other !== p && domainCovered(p.value, [other.value]) && (p.inherited || !other.inherited),
     );
   });
 }

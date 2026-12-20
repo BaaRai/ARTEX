@@ -119,12 +119,13 @@ func TestConstraintBlockReachesPlannerAndWorker(t *testing.T) {
 						}
 						for _, r := range rules {
 							if role == "planner" {
-								// I4: the planner carries the constraints ONCE, by the
-								// round's goal anchor in the user message - never
-								// duplicated into the system prompt - and not at all
-								// when the task's injection switch is off.
-								if strings.Contains(system, r.Text) {
-									t.Fatalf("planner duplicated constraint %q in the system prompt", r.Text)
+								// The planner carries the constraints by the round's
+								// goal anchor in the user message AND a non-compacted
+								// copy in the system prompt (compaction rewrites user
+								// messages, never the system prompt), and neither when
+								// the task's injection switch is off.
+								if strings.Contains(system, r.Text) != inject {
+									t.Fatalf("planner constraint injection=%v in system prompt, rule=%q", inject, r.Text)
 								}
 								if inject != (anchor != "") {
 									t.Fatalf("planner constraint injection=%v, rule=%q in anchor=%v", inject, r.Text, anchor != "")

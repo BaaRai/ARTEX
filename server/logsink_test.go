@@ -329,14 +329,20 @@ func TestLogSinkGapAndDropCounters(t *testing.T) {
 		t.Fatal("no gap expected inside the ring")
 	}
 
-	// A slow subscriber loses lines; the loss is counted.
-	_, unsub := s.subscribe()
+	// A slow subscriber is not a loss: its one-slot buffer holds a coalesced
+	// wake-up and the stream catches up from the ring.
+	wake, unsub := s.subscribe()
 	for i := 0; i < 300; i++ {
 		s.add(LogLine{})
 	}
+	select {
+	case <-wake:
+	default:
+		t.Fatal("subscriber was not woken")
+	}
 	unsub()
-	if _, subs := s.drops(); subs == 0 {
-		t.Fatal("subscriber drops were not counted")
+	if _, subs := s.drops(); subs != 0 {
+		t.Fatalf("subscriber wake-ups were counted as drops: %d", subs)
 	}
 	// A full persistence queue loses lines; the loss is counted.
 	s.mu.Lock()
