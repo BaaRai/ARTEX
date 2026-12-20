@@ -81,6 +81,10 @@ func TestDetectScanFormat(t *testing.T) {
 		{"name,https://a.example/x", "x.csv", "generic-csv"},
 		{"open tcp 80 1.2.3.4", "x.txt", "masscan"},
 		{`{"template-id":"x"}`, "n.jsonl", "nuclei-jsonl"},
+		// httpx declares port as a string; HTTP fields must win over it.
+		{`{"url":"https://app.example.com","status_code":200,"port":"443"}`, "x.jsonl", "httpx-jsonl"},
+		// A host-and-port-only record stays naabu.
+		{`{"host":"1.2.3.4","port":80}`, "x.jsonl", "naabu"},
 		{"1.2.3.4:80", "x.txt", "naabu"},
 		{"https://a.example/x", "x.txt", "katana"},
 		{"a.example.com", "x.txt", "generic-lines"},

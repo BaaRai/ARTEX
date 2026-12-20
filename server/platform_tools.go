@@ -561,13 +561,23 @@ func (s *Server) toolUpdateMCP() actool.CoreTool {
 				}
 				break
 			}
-			if _, err := s.m.pg.SaveMCP(a.toDB()); err != nil {
+			if stored == nil {
+				return actool.Errorf(fmt.Sprintf("mcp does not exist: id=%d", a.ID)), nil
+			}
+			// Write only against the revision just read: preserved fields came
+			// from it, and writing them over a concurrent operator edit would
+			// silently undo that edit (an old CA or timeout).
+			applied, err := s.m.pg.SaveMCPAt(a.toDB(), stored.UpdatedAt)
+			if err != nil {
 				return actool.Errorf(err.Error()), nil
+			}
+			if !applied {
+				return actool.Errorf(fmt.Sprintf("mcp %d changed while it was being updated (another editor saved it); read it again and retry", a.ID)), nil
 			}
 			// Cached state belongs to the previous configuration: reset it
 			// only when the connection config actually changed, so an
 			// enablement-only update keeps the discovered tools.
-			if stored == nil || !sameMCPConnectionConfig(stored, a.toDB()) {
+			if !sameMCPConnectionConfig(stored, a.toDB()) {
 				if err := s.m.pg.ResetMCPState(a.ID); err != nil {
 					return actool.Errorf("mcp updated, but its cached state could not be reset: " + err.Error()), nil
 				}

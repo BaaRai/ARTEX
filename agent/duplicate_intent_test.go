@@ -153,6 +153,15 @@ func TestFindDuplicateIntentNearWording(t *testing.T) {
 		[]*db.Node{testIntentNode(207, "open", "Inspect https://app.test/search?page=1&name=alice for injection weaknesses", []int64{7})}, nil); dup != nil {
 		t.Fatalf("partially shared query parameters refused as duplicate of #%d", dup.ID)
 	}
+	// Partially overlapping route sets are different work; identical sets stay
+	// eligible for deduplication.
+	routeExisting := []*db.Node{testIntentNode(209, "open", "Inspect https://app.test/login and https://app.test/users for authorization weaknesses", []int64{7})}
+	if dup := findDuplicateIntent("Inspect https://app.test/login and https://app.test/admin for authorization weaknesses", []int64{7}, nil, routeExisting, nil); dup != nil {
+		t.Fatalf("partially overlapping routes refused as duplicate of #%d", dup.ID)
+	}
+	if dup := findDuplicateIntent("Inspect https://app.test/users and https://app.test/login for authorization weaknesses", []int64{7}, nil, routeExisting, nil); dup == nil || dup.ID != 209 {
+		t.Fatalf("identical route sets should stay a duplicate, got %+v", dup)
+	}
 	// Different services on one host are distinct work even when the wording is
 	// a near match.
 	svcExisting := []*db.Node{testIntentNode(208, "open", "Inspect https://app.test:8443/admin for authorization weaknesses", []int64{7})}

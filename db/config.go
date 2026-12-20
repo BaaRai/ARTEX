@@ -1160,32 +1160,41 @@ func ValidateMCPServerName(name string) error {
 	return nil
 }
 
-func (d *DB) SaveMCP(m *MCPServer) (int64, error) {
+// prepareMCP normalizes and seals the fields every MCP save writes.
+func prepareMCP(m *MCPServer) (args, env string, timeout int, err error) {
 	if err := ValidateMCPServerName(m.Name); err != nil {
-		return 0, err
+		return "", "", 0, err
 	}
 	// A CA the operator pasted is validated here, so a malformed PEM fails at
 	// save time instead of as an opaque TLS error at connect time.
 	m.CACert = strings.TrimSpace(m.CACert)
 	if m.CACert != "" {
 		if pool := x509.NewCertPool(); !pool.AppendCertsFromPEM([]byte(m.CACert)) {
-			return 0, fmt.Errorf("ca_cert contains no valid PEM certificate")
+			return "", "", 0, fmt.Errorf("ca_cert contains no valid PEM certificate")
 		}
 	}
-	args, env := string(m.Args), string(m.Env)
+	args, env = string(m.Args), string(m.Env)
 	if args == "" {
 		args = "[]"
 	}
 	if env == "" {
 		env = "{}"
 	}
-	env, err := sealSecret(colMCPEnv, env)
+	env, err = sealSecret(colMCPEnv, env)
 	if err != nil {
-		return 0, err
+		return "", "", 0, err
 	}
-	timeout := m.TimeoutSeconds
+	timeout = m.TimeoutSeconds
 	if timeout <= 0 {
 		timeout = 120
+	}
+	return args, env, timeout, nil
+}
+
+func (d *DB) SaveMCP(m *MCPServer) (int64, error) {
+	args, env, timeout, err := prepareMCP(m)
+	if err != nil {
+		return 0, err
 	}
 	if m.ID == 0 {
 		var id int64
@@ -1196,6 +1205,30 @@ func (d *DB) SaveMCP(m *MCPServer) (int64, error) {
 	_, err = d.Exec(`UPDATE mcp_servers SET name=$1,transport=$2,command=NULLIF($3,''),args=$4,env=$5,url=NULLIF($6,''),enabled=$7,insecure=$8,timeout_seconds=$9,ca_cert=NULLIF($10,''),eager_schema=$11 WHERE id=$12`,
 		m.Name, m.Transport, m.Command, args, env, m.URL, m.Enabled, m.Insecure, timeout, m.CACert, m.EagerSchema, m.ID)
 	return m.ID, err
+}
+
+// SaveMCPAt updates an existing row only if its configuration revision still
+// equals revision, the value the caller read. A caller that preserves omitted
+// fields from that read must not write them back over a newer edit: reports
+// false instead (the row was changed or deleted since).
+func (d *DB) SaveMCPAt(m *MCPServer, revision time.Time) (bool, error) {
+	if m.ID == 0 {
+		return false, fmt.Errorf("mcp id is required")
+	}
+	args, env, timeout, err := prepareMCP(m)
+	if err != nil {
+		return false, err
+	}
+	res, err := d.Exec(`UPDATE mcp_servers SET name=$1,transport=$2,command=NULLIF($3,''),args=$4,env=$5,url=NULLIF($6,''),enabled=$7,insecure=$8,timeout_seconds=$9,ca_cert=NULLIF($10,''),eager_schema=$11 WHERE id=$12 AND updated_at=$13`,
+		m.Name, m.Transport, m.Command, args, env, m.URL, m.Enabled, m.Insecure, timeout, m.CACert, m.EagerSchema, m.ID, revision)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
 }
 
 // ResetMCPState clears a server's last connect outcome and cached tools when

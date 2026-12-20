@@ -60,14 +60,25 @@ func TestStagnationIntentMatch(t *testing.T) {
 	}
 	// The repeat grouping keeps those dimensions apart too: /v1/status and
 	// /v2/status are not three repeats of one direction.
-	if directionGroupKey("Inspect /v1/status for authz gaps", "") == directionGroupKey("Inspect /v2/status for authz gaps", "") {
+	if directionGroupKey("Inspect /v1/status for authz gaps") == directionGroupKey("Inspect /v2/status for authz gaps") {
 		t.Fatal("distinct routes share one direction group")
 	}
-	if directionGroupKey("Probe https://app.test:8443/admin as user1", "") == directionGroupKey("Probe https://app.test:8443/admin as user2", "") {
+	if directionGroupKey("Probe https://app.test:8443/admin as user1") == directionGroupKey("Probe https://app.test:8443/admin as user2") {
 		t.Fatal("distinct actors share one direction group")
 	}
-	if directionGroupKey("Inspect https://app.test/a", "app.test") == directionGroupKey("Inspect https://app.test/a", "other.test") {
-		t.Fatal("distinct hosts share one direction group")
+	// Query parameter names are digit-collapsed by the fingerprint: field1 and
+	// field2 are different injection targets, in grouping and in matching.
+	if directionGroupKey("Inspect https://app.test/search?field1=x for injection") == directionGroupKey("Inspect https://app.test/search?field2=x for injection") {
+		t.Fatal("distinct query parameters share one direction group")
+	}
+	params := []map[string]any{
+		{"direction": "Inspect https://app.test/search?field1=x for injection", "repeats": 3, "since": int64(4), "action": "pivot"},
+	}
+	if e, _ := stagnationIntentMatch(params, "Inspect https://app.test/search?field2=x for injection", ""); e != nil {
+		t.Fatalf("same wording on another query parameter must not match: %v", e)
+	}
+	if e, dim := stagnationIntentMatch(params, "Inspect https://app.test/search?field1=x for injection", ""); e == nil || dim != "direction" {
+		t.Fatalf("same query parameter must match, got entry=%v dim=%q", e, dim)
 	}
 }
 

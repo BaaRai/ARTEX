@@ -69,18 +69,21 @@ func PlannerStagnationEntries(ctx context.Context, ts *db.ExplorationStore, task
 }
 
 // directionGroupKey is the fingerprint plus the explicit dimensions the
-// stagnation matcher distinguishes: host, routes, endpoints and actors. Digit
-// collapsing alone would group /v1/status, /v2/status and /v3/status as one
-// repeated direction, and a repeat of the earliest route would then refuse
-// that same route although only one run tested it.
-func directionGroupKey(summary, host string) string {
+// stagnation matcher distinguishes: routes, endpoints, query parameters and
+// actors. Digit collapsing alone would group /v1/status, /v2/status and
+// /v3/status as one repeated direction, and a repeat of the earliest route
+// would then refuse that same route although only one run tested it. The host
+// stays out of the key on purpose: one direction repeated across hosts is one
+// repeated approach, and the entry carries the earliest intent's host (see
+// TestDetectInfoGainStagnationUpdatesHostForEarlierIntent) so a gain on another
+// host cannot disarm it; the matcher separately refuses only the same host.
+func directionGroupKey(summary string) string {
 	var b strings.Builder
 	b.WriteString(normalizeDirection(summary))
-	b.WriteByte(0)
-	b.WriteString(strings.ToLower(strings.TrimSpace(host)))
 	for _, set := range []map[string]struct{}{
 		intentExplicitPaths(summary),
 		intentExplicitEndpoints(summary),
+		intentExplicitQueryParams(summary),
 		intentExplicitActors(summary),
 	} {
 		keys := make([]string, 0, len(set))
@@ -117,6 +120,11 @@ func stagnationIntentMatch(entries []map[string]any, summary, host string) (map[
 				// Digits are collapsed by the fingerprint: the same wording
 				// on another port or as another actor is different work.
 				if explicitSetsConflict(intentExplicitEndpoints(dir), intentExplicitEndpoints(summary)) {
+					continue
+				}
+				// Parameter names are digit-collapsed too: field1 and field2
+				// are different injection targets, not a repeat.
+				if explicitSetsConflict(intentExplicitQueryParams(dir), intentExplicitQueryParams(summary)) {
 					continue
 				}
 				if explicitSetsConflict(intentExplicitActors(dir), intentExplicitActors(summary)) {

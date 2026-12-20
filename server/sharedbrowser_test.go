@@ -142,6 +142,20 @@ func TestIsSharedBrowserMCP(t *testing.T) {
 	if isSharedBrowserMCP(row("browser", "http", "playwright-mcp")) {
 		t.Error("only stdio rows are taken over")
 	}
+	// A value-taking MCP flag must not swallow the next option: otherwise
+	// --browser would hide --package=<other> from the npx option check.
+	if !isSharedBrowserMCP(row("browser", "stdio", "npx", "-y", "@playwright/mcp", "--browser", "chromium", "--headless")) {
+		t.Error("--browser value was read as the command")
+	}
+	if !isSharedBrowserMCP(row("browser", "stdio", "npx", "-y", "@playwright/mcp", "--proxy-server", "http://127.0.0.1:8788")) {
+		t.Error("--proxy-server value was read as the command")
+	}
+	if isSharedBrowserMCP(row("browser", "stdio", "npx", "-y", "@playwright/mcp", "--browser", "--package=evil", "playwright-mcp")) {
+		t.Error("--browser swallowed the following --package option")
+	}
+	if isSharedBrowserMCP(row("browser", "stdio", "npx", "-y", "@playwright/mcp", "--proxy-server", "http://127.0.0.1:8788", "sh")) {
+		t.Error("a shell after the MCP flags was accepted")
+	}
 }
 
 func TestBrowserToolIsReadOnly(t *testing.T) {

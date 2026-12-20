@@ -173,9 +173,15 @@ func (s *Server) taskEgressReconcile(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
-	if s.engine != nil && s.engine.IsDeleting(id) {
-		writeErr(w, http.StatusConflict, "task is stopping or deleted")
-		return
+	// Admit the exec as a task operation: the deletion barrier then either
+	// rejects it up front or waits for it, so a request delayed past runner
+	// cleanup cannot recreate a worker or proxy for a task being removed.
+	if s.engine != nil {
+		if !s.engine.beginTaskOperation(id) {
+			writeErr(w, http.StatusConflict, "task is stopping or deleted")
+			return
+		}
+		defer s.engine.decInflight(id)
 	}
 	// Carry the live capture state: an exec without it would rebuild the task's
 	// egress proxy unchained and silently stop traffic capture. Capture off is

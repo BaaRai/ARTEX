@@ -1,6 +1,8 @@
 package server
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log"
@@ -188,11 +190,17 @@ func mergePendingIntoRun(pending []db.IntentMessage, requestID, message string) 
 	}
 	joined := strings.Join(parts, "\n\n")
 	if len(ids) > 1 {
-		markers := make([]string, 0, len(ids)-1)
-		for _, id := range ids[:len(ids)-1] {
+		markers := make([]string, 0, len(ids))
+		for _, id := range ids {
 			markers = append(markers, "<!-- ARTEX_WORKER_CHAT:"+id+" -->")
 		}
 		joined = strings.Join(markers, "\n") + "\n\n" + joined
+		// Identify the batch by its whole member set, not by its last id: a
+		// retried (already recorded) last id would otherwise make the Worker
+		// suppress the fresh instructions merged before it. The same batch
+		// retried keeps the same marker, so re-injection stays deduplicated.
+		sum := sha256.Sum256([]byte(strings.Join(ids, "\x00")))
+		requestID = "batch-" + hex.EncodeToString(sum[:8])
 	}
 	return requestID, joined
 }

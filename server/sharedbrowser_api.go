@@ -65,7 +65,11 @@ func (s *Server) browserStart(w http.ResponseWriter, r *http.Request) {
 	if s.m != nil && s.m.pg != nil {
 		if servers, err := s.m.pg.ListMCP(); err == nil {
 			for _, m := range servers {
-				if isSharedBrowserMCP(m) {
+				// The proxy args and CA env are synced only onto the seeded
+				// browser row (syncBrowserMCPProxy). Another Playwright MCP row
+				// must not supply the network configuration of the operator's
+				// shared browser, even when it is listed first.
+				if m.Name == browserMCPName && isSharedBrowserMCP(m) {
 					proxy, caCertPath = browserMCPProxy(jsonStrSlice(m.Args), jsonStrMap(m.Env))
 					break
 				}

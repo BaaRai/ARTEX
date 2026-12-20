@@ -194,6 +194,7 @@ type Engine struct {
 }
 
 type taskRuntime struct {
+	taskID string // owning task, so StopTask can join a runtime StopTaskLoops retired
 	ctx    context.Context
 	cancel context.CancelCauseFunc
 	wg     sync.WaitGroup
@@ -372,7 +373,7 @@ func (e *Engine) registerTaskRoutines(parent context.Context, taskID string, cou
 	rt := e.runtimes[taskID]
 	if rt == nil {
 		ctx, cancel := context.WithCancelCause(parent)
-		rt = &taskRuntime{ctx: ctx, cancel: cancel}
+		rt = &taskRuntime{taskID: taskID, ctx: ctx, cancel: cancel}
 		e.runtimes[taskID] = rt
 	}
 	rt.wg.Add(count)
@@ -463,9 +464,21 @@ func (e *Engine) StopTask(taskID string) {
 	if rt != nil {
 		rt.cancel(agent.AbortTaskDeleted)
 	}
+	// A runtime StopTaskLoops already forgot can still run: join it too before
+	// clearing the task's maps, or its planner could recreate lastAct/dropCnt
+	// entries after deletion finished. The reaper removes it once it exits.
+	var retired []*taskRuntime
+	for _, cand := range e.retired {
+		if cand != nil && cand.taskID == taskID {
+			retired = append(retired, cand)
+		}
+	}
 	e.runtimeMu.Unlock()
 	if rt != nil {
 		rt.wg.Wait()
+	}
+	for _, cand := range retired {
+		cand.wg.Wait()
 	}
 
 	e.execMu.Lock()

@@ -123,7 +123,10 @@ func isPlaywrightMCPInvocation(command string, args []string) bool {
 				return false
 			}
 			if playwrightMCPValueFlags[a] {
-				if i+1 >= len(args) {
+				// Only a value token may be consumed: a following option
+				// (--package=evil) is npx's, and skipping it would hide it
+				// from the npx option check above.
+				if i+1 >= len(args) || strings.HasPrefix(strings.TrimSpace(args[i+1]), "-") {
 					return false
 				}
 				i++ // the value belongs to the MCP flag, not to npx

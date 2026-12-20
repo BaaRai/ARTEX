@@ -754,10 +754,12 @@ func detectScanFormat(head []byte, path string) string {
 			return "ffuf-json"
 		case strings.Contains(strings.ReplaceAll(first, " ", ""), `"type":"V"`):
 			return "dalfox"
-		case strings.Contains(first, `"port"`):
-			return "naabu"
+		// HTTP fields win over the generic port: httpx declares port as a
+		// string, so a naabu-first check would discard its records as invalid.
 		case strings.Contains(first, `"url"`) || strings.Contains(first, `"status_code"`):
 			return "httpx-jsonl"
+		case strings.Contains(first, `"port"`):
+			return "naabu"
 		default:
 			return "nuclei-jsonl"
 		}

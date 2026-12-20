@@ -112,11 +112,14 @@ func findDuplicateIntent(summary string, assets, parents []int64, existing []*db
 		}
 		// Explicit differences in HTTP method or route are different work even
 		// when wording and digit-collapsed fingerprints agree ("GET /login" vs
-		// "POST /login", "/v1/status" vs "/v2/status").
+		// "POST /login", "/v1/status" vs "/v2/status"). Routes compare the
+		// complete sets: a shared /login does not make {/login,/users} and
+		// {/login,/admin} the same work. The stagnation matcher keeps the
+		// intersection test, which only asks whether they can be the same work.
 		if explicitMethodsConflict(newMethods, intentExplicitMethods(other)) {
 			continue
 		}
-		if explicitPathsConflict(newPaths, intentExplicitPaths(other)) {
+		if explicitSetsDiffer(newPaths, intentExplicitPaths(other)) {
 			continue
 		}
 		// Different query-parameter targets on the same path are different work:

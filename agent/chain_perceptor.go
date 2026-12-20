@@ -790,7 +790,7 @@ func detectInfoGainStagnationWithOptions(done, facts, findings []*db.Node, ctx s
 		}
 		h := extractIntentHost(p, summ)
 		doneChrono = append(doneChrono, doneEntry{id: n.ID, summary: summ, host: h})
-		fp := directionGroupKey(summ, h)
+		fp := directionGroupKey(summ)
 		if fp == "" {
 			continue
 		}

@@ -39,6 +39,21 @@ func cachedToolRows() []*db.Tool {
 	return lastToolRows.rows
 }
 
+// refreshToolRowsCache re-reads the tools table after a successful write, so a
+// later read failure cannot serve the pre-write binding (a tool the operator
+// just disabled or unbound). A failed refresh keeps the previous snapshot.
+func refreshToolRowsCache(pg *db.DB) {
+	if pg == nil {
+		return
+	}
+	rows, err := pg.ListTools()
+	if err != nil {
+		log.Printf("[tools] failed to refresh the last known bindings after a write: %v", err)
+		return
+	}
+	rememberToolRows(rows)
+}
+
 // mcpUntrustedNote is appended to every MCP tool description: a one-line
 // prompt-injection defense carried by the tool itself, so it reaches the model
 // wherever the description does (cached prompt for global tools, the deferred
