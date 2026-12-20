@@ -309,6 +309,70 @@ func TestKubeAdoptedOpenEgressTearsDownTask(t *testing.T) {
 	}
 }
 
+// An observation of open egress is evidence, not a sample: once a deny probe
+// has reported a DENIED target reachable, that holds until a blocked probe
+// disproves it on the success path. Later probe failures — a probe that stops
+// answering, a wrapper that stops starting — must not launder the proven
+// breach back into a keepable transport failure: the worker's direct path to
+// the denied target was never observed closed.
+func TestKubeOpenEgressEvidenceSurvivesProbeFailure(t *testing.T) {
+	f, srv := newFakeKubeAPI(t)
+	b := newTestKubeBackend(t, f, srv)
+	ctx := context.Background()
+	if _, err := b.Exec(ctx, "t1", execReq("true")); err != nil {
+		t.Fatal(err)
+	}
+	rot := execReq("true")
+	rot.EgressUpstream = "http://203.0.113.10:3128"
+	var denyCalls int
+	f.denyFn = func(string, []string) (string, string, int) {
+		denyCalls++
+		if denyCalls == 1 {
+			return "artex-probe:open\n", "", 0
+		}
+		return "", "probe shell failed", 1
+	}
+	if _, err := b.Exec(ctx, "t1", rot); err == nil {
+		t.Fatal("rotation that observed open egress must fail even when later probes fail")
+	}
+	if got := f.count("pods"); got != 0 || b.WorkerCount() != 0 {
+		t.Fatalf("observed open egress outlives later probe failures: pods=%d tasks=%d, want full teardown", got, b.WorkerCount())
+	}
+}
+
+// Same latch at the wrapper exit: open egress observed on the wrapped deny
+// probe, then the wrapper itself refuses to start. The image defect is the
+// reported cause, but the earlier breach is decisive — the task must not be
+// kept.
+func TestKubeOpenEgressEvidenceSurvivesWrapperFailure(t *testing.T) {
+	f, srv := newFakeKubeAPI(t)
+	b := newTestKubeBackend(t, f, srv)
+	ctx := context.Background()
+	if _, err := b.Exec(ctx, "t1", execReq("true")); err != nil {
+		t.Fatal(err)
+	}
+	rot := execReq("true")
+	rot.EgressUpstream = "http://203.0.113.10:3128"
+	var denyCalls int
+	f.denyFn = func(string, []string) (string, string, int) {
+		denyCalls++
+		if denyCalls == 1 {
+			return "artex-probe:open\n", "", 0
+		}
+		return "", "artex-exec-wrap: no such file", 127
+	}
+	_, err := b.Exec(ctx, "t1", rot)
+	if err == nil {
+		t.Fatal("rotation that observed open egress must fail even when the wrapper later refuses to start")
+	}
+	if !strings.Contains(err.Error(), "artex-exec-wrap") {
+		t.Fatalf("error %q must keep reporting the wrapper failure as its cause", err)
+	}
+	if got := f.count("pods"); got != 0 || b.WorkerCount() != 0 {
+		t.Fatalf("observed open egress outlives the wrapper failure: pods=%d tasks=%d, want full teardown", got, b.WorkerCount())
+	}
+}
+
 // An IPv6 scope covering ::ffff:0:0/96 must not carry it as an except: the API
 // server rejects the policy and every exec of the task fails.
 func TestKubeIPv6ScopeHasNoMappedExcept(t *testing.T) {

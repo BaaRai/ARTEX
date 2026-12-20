@@ -1407,7 +1407,12 @@ esac; done; echo ` + kubeProbeBlocked
 	} {
 		isDeny := strings.Contains(p.what, "deny")
 		isWorkerProbe := len(p.argv) > 0 && p.argv[0] == "/usr/local/bin/artex-exec-wrap"
-		openObserved := false
+		// openObserved latches: an observation of open egress to a
+		// denied target is evidence, and only the success path — a
+		// blocked probe — ends the window. A later probe failure does
+		// not un-observe a proven breach, so every failure exit below
+		// must treat a latched observation as one.
+		var openObserved bool
 		for {
 			pctx, pcancel := context.WithTimeout(ctx, 10*time.Second)
 			out, serr, _, code, err := b.containerExec(pctx, p.pod, p.container, p.argv, 4096)
@@ -1422,22 +1427,34 @@ esac; done; echo ` + kubeProbeBlocked
 			if isWorkerProbe && code != 0 {
 				if ferr := wrapperStartFailure(code, serr); ferr != nil {
 					log.Printf("[runner] task %s probe %s: exit %d: %v", kt.taskID, p.what, code, ferr)
+					if openObserved {
+						// The image defect is the reported cause, but the
+						// earlier observation is decisive: this task must
+						// not be kept regardless of how the probe died.
+						return fmt.Errorf("%w (open egress to a denied target was observed on this path earlier): %w", ferr, errIsolationProbe)
+					}
 					return ferr
 				}
 			}
 			last := fmt.Sprintf("task %s probe %s: exit %d err %v out %.64q stderr %.256q", kt.taskID, p.what, code, err, out, serr)
 			if isDeny && err == nil && out != "artex-probe:open" {
 				log.Printf("[runner] %s", last)
+				if openObserved {
+					return fmt.Errorf("network probe %s observed open egress to a denied target and never proved it closed: %w", p.what, errIsolationProbe)
+				}
 				return fmt.Errorf("network probe %s failed (see runner log)", p.what) // details stay out of the panel
 			}
-			openObserved = isDeny && err == nil && out == "artex-probe:open"
+			if isDeny && err == nil && out == "artex-probe:open" {
+				openObserved = true
+			}
 			select {
 			case <-ctx.Done():
 				log.Printf("[runner] %s", last)
 				if openObserved {
-					// The last full-window observation was a DENIED target
-					// reachable: not "policy may not have converged" but
-					// proven open egress, an isolation breach.
+					// Open egress to a denied target was observed and
+					// never disproved: not "policy may not have
+					// converged" but proven open egress, an isolation
+					// breach.
 					return fmt.Errorf("network probe %s observed open egress to a denied target after %s: %w", p.what, b.cfg.PodReadyTimeout, errIsolationProbe)
 				}
 				return fmt.Errorf("network path %s not in effect after %s (network policy not applied?)", p.what, b.cfg.PodReadyTimeout)
