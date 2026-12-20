@@ -931,12 +931,14 @@ func (p *EgressPolicy) dialPinnedAddr(ctx context.Context, host string, port int
 			}
 			// Transport failure: the worker keeps the actionable reason but
 			// never the upstream address (SANDBOX.md) — every textual form
-			// of it is masked at this boundary, while the proxy-only audit
-			// detail carries the bounded, scrubbed, unmasked reason. A dial
-			// killed by the client's own cancellation audits as cancelled,
-			// not error: the target-health consumers read error rows as
-			// target failures, and a worker that hung up says nothing about
-			// the target (mirrors the direct-dial branch below).
+			// of it is masked at this boundary, including the resolved
+			// socket address a hostname upstream's dial error carries,
+			// while the proxy-only audit detail carries the bounded,
+			// scrubbed, unmasked reason. A dial killed by the client's own
+			// cancellation audits as cancelled, not error: the target-health
+			// consumers read error rows as target failures, and a worker
+			// that hung up says nothing about the target (mirrors the
+			// direct-dial branch below).
 			decision := EgressDecisionError
 			if errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) {
 				decision = EgressDecisionCancelled
@@ -944,7 +946,7 @@ func (p *EgressPolicy) dialPinnedAddr(ctx context.Context, host string, port int
 			p.logDecisionDetail(host, port, addr.String(), protocol, decision, 0,
 				briefUpstream(err.Error(), "", upstreamSecrets(p.Upstream)...))
 			return nil, fmt.Errorf("egress: %w to %s via upstream: %s", ErrEgressUpstream, target,
-				maskUpstreamForms(err.Error(), p.Upstream))
+				maskUpstreamForms(scrubUpstreamAddr(err, err.Error()), p.Upstream))
 		}
 		return conn, nil
 	}

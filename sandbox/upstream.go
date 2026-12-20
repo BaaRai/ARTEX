@@ -150,6 +150,29 @@ func maskUpstreamForms(s string, u *url.URL) string {
 	return s
 }
 
+// scrubUpstreamAddr removes the resolved socket address a dial error
+// carries: for a hostname upstream, Go dials the RESOLVED address and
+// embeds it in the error text, and maskUpstreamForms can only mask the
+// textual forms of the configured URL the operator typed. The worker sees
+// the transport reason with the upstream's socket address masked like
+// every other form of it.
+func scrubUpstreamAddr(err error, s string) string {
+	var oe *net.OpError
+	if !errors.As(err, &oe) {
+		return s
+	}
+	for _, a := range []net.Addr{oe.Addr, oe.Source} {
+		if a == nil {
+			continue
+		}
+		s = strings.ReplaceAll(s, a.String(), "[upstream]")
+		if tcp, ok := a.(*net.TCPAddr); ok {
+			s = strings.ReplaceAll(s, tcp.IP.String(), "[upstream]")
+		}
+	}
+	return s
+}
+
 func defaultUpstreamPort(scheme string) int {
 	switch scheme {
 	case "https":

@@ -505,6 +505,33 @@ func TestUpstreamDialCancelledAuditsCancelled(t *testing.T) {
 	}
 }
 
+// A dial error to a hostname upstream carries the RESOLVED address, which
+// maskUpstreamForms cannot know as a textual form of the configured URL.
+// The worker must never see it: the shape (502) and the target it asked
+// for, never the upstream's socket address.
+func TestUpstreamDialErrorMasksResolvedAddress(t *testing.T) {
+	lg, _ := newTempLogger(t)
+	p := newPolicyWithUpstream(t, "http://proxy.invalid:3128", lg)
+	p.Dialer = func(context.Context, string, string) (net.Conn, error) {
+		return nil, &net.OpError{Op: "dial", Net: "tcp",
+			Addr: &net.TCPAddr{IP: net.ParseIP("10.0.0.5"), Port: 3128},
+			Err:  errors.New("connect: connection refused")}
+	}
+	_, _, err := p.DialPinned(context.Background(), "api.example", 443, "https")
+	if err == nil {
+		t.Fatal("want dial error")
+	}
+	if !errors.Is(err, ErrEgressUpstream) {
+		t.Fatalf("error %v must unwrap to ErrEgressUpstream", err)
+	}
+	if strings.Contains(err.Error(), "10.0.0.5") {
+		t.Fatalf("worker-visible error leaks the resolved upstream address: %q", err.Error())
+	}
+	if !strings.Contains(err.Error(), "connection refused") {
+		t.Fatalf("worker-visible error must keep the transport reason: %q", err.Error())
+	}
+}
+
 // TestUpstreamRefusedSocks5Reply covers the SOCKS5 upstream refusal: a REP
 // other than 0x00 must classify as ErrEgressUpstream with an
 // upstream_refused audit line naming the reply code.
