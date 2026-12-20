@@ -554,14 +554,15 @@ export function SessionsTab({
     }
   }
 
-  // The task this view currently owns; null once it unmounts. A main-session creation
-  // that resolves after the user navigated to another task must not apply to the new
-  // view, since updateQuery writes whichever URL is now current.
-  const ownerTaskRef = React.useRef<string | null>(taskId);
+  // A fresh identity for each mounted view, cleared on unmount. SessionsTab stays
+  // mounted across task changes, so comparing taskId alone would also pass for a request
+  // started on task A that completes after an A→B→A round trip; this token would not.
+  const viewTokenRef = React.useRef<object | null>(null);
   React.useEffect(() => {
-    ownerTaskRef.current = taskId;
+    const token = { taskId };
+    viewTokenRef.current = token;
     return () => {
-      ownerTaskRef.current = null;
+      if (viewTokenRef.current === token) viewTokenRef.current = null;
     };
   }, [taskId]);
 
@@ -571,11 +572,12 @@ export function SessionsTab({
   async function createMainSession() {
     if (creatingMain) return;
     dispatch({ type: "request/started", key: "createMain" });
+    const token = viewTokenRef.current;
     try {
       const r = await api.newMainSession(taskId);
-      // Navigated to another task (or unmounted) while the request was in flight: drop
-      // the result so it cannot seed a segment or rewrite the URL of the new view.
-      if (ownerTaskRef.current !== taskId) return;
+      // The view was replaced (task change or unmount) while the request was in flight:
+      // drop the result so it cannot seed a segment or rewrite the URL of the new view.
+      if (viewTokenRef.current !== token) return;
       // Also seeds an empty, loaded state so the new (empty) session renders immediately.
       dispatch({
         type: "mainSessionCreated",
