@@ -145,7 +145,16 @@ export default function SystemSettingsPage() {
 
   const trafficSave = useMutation({
     mutationFn: (v: boolean) => api.setSettings({ traffic_capture: v }),
-    onSuccess: apply,
+    onSuccess: (s) => {
+      apply(s);
+      if (s.browser_sync === "failed") {
+        toast.warning(
+          t(
+            "Traffic capture saved, but the browser MCP could not be updated and does not follow it. See the server log.",
+          ),
+        );
+      }
+    },
     onError: (_, v) => dispatch({ type: "switchChanged", key: "trafficCapture", value: !v }), // revert on failure
   });
   const toggleTraffic = (v: boolean) => {

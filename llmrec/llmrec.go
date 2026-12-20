@@ -67,12 +67,20 @@ func workerFrom(ctx context.Context) string {
 }
 
 type usageSinkContextKey struct{}
+type profileUsageSinkContextKey struct{}
 
 // WithUsageSink attaches a callback that receives the usage of every metered
 // call made under ctx — the same value, at the same point, as the llm_usage row.
 // The task runtime uses it to meter run budgets.
 func WithUsageSink(ctx context.Context, sink func(llm.Usage)) context.Context {
 	return context.WithValue(ctx, usageSinkContextKey{}, sink)
+}
+
+// WithProfileUsageSink attaches a callback that receives the LLM profile name
+// and usage of every metered call made under ctx, at the same point as the
+// llm_usage row.
+func WithProfileUsageSink(ctx context.Context, sink func(profileName string, usage llm.Usage)) context.Context {
+	return context.WithValue(ctx, profileUsageSinkContextKey{}, sink)
 }
 
 type stopSinkContextKey struct{}
@@ -353,6 +361,9 @@ func (r *Recorder) recordUsage(ctx context.Context, taskID string, expID int64, 
 	}
 	if sink, _ := ctx.Value(usageSinkContextKey{}).(func(llm.Usage)); sink != nil {
 		sink(usage)
+	}
+	if sink, _ := ctx.Value(profileUsageSinkContextKey{}).(func(string, llm.Usage)); sink != nil {
+		sink(r.prof, usage)
 	}
 	if r.pg == nil {
 		return

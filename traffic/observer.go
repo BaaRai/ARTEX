@@ -2,7 +2,12 @@ package traffic
 
 import (
 	"bytes"
+	"net"
 	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/traffic/rewrite"
@@ -28,6 +33,12 @@ type Observed struct {
 	RespHeader        http.Header
 	RespBody          []byte
 	RespBodyTruncated bool
+	// Transport is true for a failure reported on the transport path (wire tool,
+	// recording proxy CONNECT/request error, or egress audit), never an HTTP
+	// response from the target. Source names that path and At is its event time.
+	Transport bool
+	Source    string
+	At        time.Time
 }
 
 // SetObserver installs fn, called once for each exchange recorded for a
@@ -57,6 +68,89 @@ func (t *Traffic) AddObserver(fn func(Observed)) {
 	t.observerMu.Lock()
 	t.extraObservers = append(t.extraObservers, fn)
 	t.observerMu.Unlock()
+}
+
+// AddTransportObserver adds an observer for task-attributed transport failures
+// that produced no HTTP response (for example a wire tool dial/read error). It
+// runs on the capture path and must return at once and never block.
+func (t *Traffic) AddTransportObserver(fn func(Observed)) {
+	if fn == nil {
+		return
+	}
+	t.observerMu.Lock()
+	t.transportObservers = append(t.transportObservers, fn)
+	t.observerMu.Unlock()
+}
+
+// ObserveTransportError notifies transport observers of a request that failed
+// without any response bytes. Nothing is stored, so the failure never counts
+// as recorded traffic or coverage evidence.
+func (t *Traffic) ObserveTransportError(taskID, method, rawURL string) {
+	t.ObserveTransportFailure(taskID, method, rawURL, 0, "wire", "", time.Now())
+}
+
+// ObserveTransportFailure notifies transport observers of a task-attributed
+// transport failure with its status (0 for a dial/read error, 502 for the
+// recording proxy's synthetic response), source and event id. Nothing is
+// stored: the failure never counts as recorded traffic or coverage evidence.
+func (t *Traffic) ObserveTransportFailure(taskID, method, rawURL string, status int, source, eventID string, at time.Time) {
+	if t == nil {
+		return
+	}
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return
+	}
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Host == "" {
+		return
+	}
+	host := canonicalURLHostPort(u)
+	if host == "" {
+		return
+	}
+	method = strings.TrimSpace(method)
+	if method == "" {
+		method = "GET"
+	}
+	o := Observed{
+		ID: eventID, TaskID: taskID, Method: method, URL: u.String(), Host: host,
+		Template: db.TemplatePath(u.EscapedPath()), Status: status,
+		Transport: true, Source: strings.TrimSpace(source), At: at,
+	}
+	t.observerMu.Lock()
+	observers := append([]func(Observed){}, t.transportObservers...)
+	t.observerMu.Unlock()
+	for _, fn := range observers {
+		fn(o)
+	}
+}
+
+// canonicalURLHostPort returns the lower-case host:port of an absolute URL,
+// using the scheme's default port when the URL names none. Transport health is
+// always keyed by host:port, never by a bare hostname.
+func canonicalURLHostPort(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(u.Hostname())), ".")
+	port := strings.TrimSpace(u.Port())
+	if port == "" {
+		switch strings.ToLower(u.Scheme) {
+		case "http":
+			port = "80"
+		case "https":
+			port = "443"
+		}
+	}
+	if host == "" || port == "" {
+		return ""
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil || n <= 0 || n > 65535 {
+		return ""
+	}
+	return net.JoinHostPort(host, strconv.Itoa(n))
 }
 
 func (t *Traffic) observe(id, taskID string, rq requestView, rs responseView, lines []rewrite.TraceLine) {

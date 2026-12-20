@@ -311,3 +311,61 @@ func TestRaceLastByteCancellationClosesStalledConnections(t *testing.T) {
 		}
 	}
 }
+
+func TestChunkedProgressAtResumesIncompleteTrailer(t *testing.T) {
+	firstChunk := "4\r\ntest\r\n"
+	partial := []byte(firstChunk + "0\r\nX-Trailer: v")
+	complete, next := chunkedProgressAt(partial, 0)
+	if complete {
+		t.Fatal("partial trailer reported complete")
+	}
+	if next != len(firstChunk) {
+		t.Fatalf("next = %d, want chunkStart %d", next, len(firstChunk))
+	}
+	full := append(append([]byte(nil), partial...), []byte("al\r\n\r\n")...)
+	complete, _ = chunkedProgressAt(full, next)
+	if !complete {
+		t.Fatalf("complete trailer did not finish when resumed from %d", next)
+	}
+}
+
+func TestDoRawHTTPCompletesSplitChunkedTrailerOnKeepAlive(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		buf := make([]byte, 1024)
+		_, _ = conn.Read(buf)
+		_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\ntest\r\n0\r\nX-Tr")
+		time.Sleep(40 * time.Millisecond)
+		_, _ = io.WriteString(conn, "ail: ok\r\n\r\n")
+		time.Sleep(2 * time.Second)
+	}()
+	start := time.Now()
+	res, err := DoRawHTTP(context.Background(), RawHTTPRequest{
+		Method:    "GET",
+		URL:       "http://" + ln.Addr().String() + "/trailers",
+		TimeoutMS: 1500,
+	}, (&net.Dialer{}).DialContext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Truncated {
+		t.Fatalf("split chunked trailer marked truncated: %+v", res)
+	}
+	wantBody := "4\r\ntest\r\n0\r\nX-Trail: ok\r\n\r\n"
+	if string(res.Body) != wantBody {
+		t.Fatalf("body = %q, want %q", res.Body, wantBody)
+	}
+	if time.Since(start) > 1*time.Second {
+		t.Fatalf("split chunked trailer waited for timeout: %s", time.Since(start))
+	}
+}

@@ -2502,6 +2502,7 @@
   "Traffic": "Tráfego",
   "traffic capture": "captura de tráfego",
   "Traffic capture": "Captura de tráfego",
+  "Traffic capture saved, but the browser MCP could not be updated and does not follow it. See the server log.": "Captura de tráfego salva, mas o MCP do navegador não pôde ser atualizado e não segue esta configuração. Verifique o log do servidor.",
   "Traffic capture is disabled": "A captura de tráfego está desativada",
   "Traffic evidence {count}": "Evidência de tráfego {count}",
   "Traffic evidence #{id}": "Evidência de tráfego #{id}",
