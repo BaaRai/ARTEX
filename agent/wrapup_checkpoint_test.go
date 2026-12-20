@@ -82,17 +82,23 @@ func TestCheckpointRedactionPreservesOrdinaryCommandsAndAttachedCredentials(t *t
 	for _, tc := range []struct {
 		in     string
 		secret string
+		want   string
 	}{
-		{"curl -uadmin:SECRETATTACHED https://target/api", "SECRETATTACHED"},
-		{"curl -u admin:'two words' https://target/api", "two words"},
-		{"curl -u admin:two\\ words https://target/api", "two"},
-		{"curl --user=admin:two\\ words https://target/api", "two"},
-		{"LANG='en US' curl -u admin:SECRETENV https://target/api", "SECRETENV"},
-		{"curl 'https://target/api?a=1&b=2' -u admin:SECRETAMP", "SECRETAMP"},
-		{"curl --user=admin:SECRETLONG https://target/api", "SECRETLONG"},
-		{"http -a admin:SECRETAUTH https://target/api", "SECRETAUTH"},
-		{"Command: curl -H 'Authorization: Bearer SECRETHEAD' https://target/api -o target.html; Next step: inspect target.html", "SECRETHEAD"},
-		{"Authorization: CustomScheme SECRETCUSTOM", "SECRETCUSTOM"},
+		{"curl -uadmin:SECRETATTACHED https://target/api", "SECRETATTACHED", ""},
+		{"curl -u admin:'two words' https://target/api", "two words", "curl -u [redacted] https://target/api"},
+		{"curl -u admin:two\\ words https://target/api", "words", "curl -u [redacted] https://target/api"},
+		{"curl --user=admin:two\\ words https://target/api", "words", "curl --user=[redacted] https://target/api"},
+		{"LANG='en US' curl -u admin:SECRETENV https://target/api", "SECRETENV", ""},
+		{"curl 'https://target/api?a=1&b=2' -u admin:SECRETAMP", "SECRETAMP", ""},
+		{"curl --user=admin:SECRETLONG https://target/api", "SECRETLONG", ""},
+		{"http -a admin:SECRETAUTH https://target/api", "SECRETAUTH", ""},
+		{"Command: curl -H 'Authorization: Bearer SECRETHEAD' https://target/api -o target.html; Next step: inspect target.html", "SECRETHEAD", ""},
+		{"Command: curl -H \"Authorization: Bearer \"'abc'def https://target/api -o target.html; Next step: inspect target.html", "abc", ""},
+		{"Progress: couldn't finish\nCommand: curl -u admin:SECRETPROSE https://target/api", "SECRETPROSE", ""},
+		{"Command: `curl -u admin:SECRETBACKTICK https://target/api`", "SECRETBACKTICK", ""},
+		{"sudo -n curl -u admin:SECRETSUDO https://target/api", "SECRETSUDO", ""},
+		{"sudo -u root curl -u admin:SECRETSUDOU https://target/api", "SECRETSUDOU", ""},
+		{"Authorization: CustomScheme SECRETCUSTOM", "SECRETCUSTOM", ""},
 	} {
 		got := redactCheckpointText(tc.in)
 		if strings.Contains(got, tc.secret) {
@@ -101,12 +107,21 @@ func TestCheckpointRedactionPreservesOrdinaryCommandsAndAttachedCredentials(t *t
 		if !strings.Contains(got, "[redacted]") {
 			t.Errorf("no redaction marker in %q", got)
 		}
-		if strings.HasPrefix(tc.in, "Command:") && (!strings.Contains(got, "https://target/api") || !strings.Contains(got, "Next step: inspect target.html")) {
+		if tc.want != "" && got != tc.want {
+			t.Errorf("redaction of %q = %q, want %q", tc.in, got, tc.want)
+		}
+		if strings.HasPrefix(tc.in, "Command:") && (!strings.Contains(got, "https://target/api") || (strings.Contains(tc.in, "Next step:") && !strings.Contains(got, "Next step: inspect target.html"))) {
 			t.Errorf("quoted header redaction dropped the command tail: %q", got)
 		}
 		if strings.Contains(tc.in, "https://target/api") && !strings.Contains(got, "https://target/api") {
 			t.Errorf("redaction dropped the command tail: %q", got)
 		}
+	}
+	if got := redactCheckpointText("Authorization: Bearer abc123xyz; next step: run tests"); !strings.Contains(got, "; next step: run tests") || strings.Contains(got, "abc123xyz") {
+		t.Errorf("scheme-specific bearer redaction lost the tail: %q", got)
+	}
+	if got := redactCheckpointText("Cookie: a=1; b=CookieSecret"); strings.Contains(got, "CookieSecret") {
+		t.Errorf("cookie pair survived: %q", got)
 	}
 	// Session credential assignments stay masked while descriptive session
 	// prose and path segments stay distinct.

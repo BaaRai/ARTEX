@@ -106,6 +106,14 @@ func checkpointCommandBefore(s string, pos int) string {
 	}
 	for i := 0; i < len(prefix); i++ {
 		c := prefix[i]
+		if c == '\n' {
+			// A newline separates checkpoint progress prose from the command
+			// line; an unmatched quote in prose must not hide the next command.
+			flush()
+			words = nil
+			inSingle, inDouble, escaped = false, false, false
+			continue
+		}
 		if escaped {
 			cur.WriteByte(c)
 			escaped = false
@@ -137,7 +145,7 @@ func checkpointCommandBefore(s string, pos int) string {
 			inSingle = true
 		case '"':
 			inDouble = true
-		case ';', '|', '&', '\n':
+		case ';', '|', '&':
 			flush()
 			words = nil
 		case ' ', '\t', '\r':
@@ -147,7 +155,8 @@ func checkpointCommandBefore(s string, pos int) string {
 		}
 	}
 	flush()
-	for _, word := range words {
+	for i := 0; i < len(words); i++ {
+		word := strings.Trim(words[i], "`")
 		if word == "" {
 			continue
 		}
@@ -159,12 +168,57 @@ func checkpointCommandBefore(s string, pos int) string {
 		}
 		base := filepath.Base(word)
 		switch base {
-		case "sudo", "env", "command", "time", "nice", "nohup", "exec":
+		case "sudo":
+			i = skipWrapperOptions(words, i+1, map[string]bool{"-u": true, "-g": true, "-p": true, "-C": true, "-D": true, "-h": true, "-r": true, "-t": true, "-T": true, "-U": true, "-G": true}) - 1
+			continue
+		case "env":
+			i = skipWrapperOptions(words, i+1, map[string]bool{"-u": true, "-C": true, "-S": true}) - 1
+			continue
+		case "command":
+			i = skipWrapperOptions(words, i+1, nil) - 1
+			continue
+		case "time":
+			i = skipWrapperOptions(words, i+1, map[string]bool{"-f": true, "-o": true}) - 1
+			continue
+		case "nice":
+			i = skipWrapperOptions(words, i+1, map[string]bool{"-n": true}) - 1
+			continue
+		case "nohup":
+			continue
+		case "exec":
+			i = skipWrapperOptions(words, i+1, map[string]bool{"-a": true}) - 1
 			continue
 		}
 		return base
 	}
 	return ""
+}
+
+func skipWrapperOptions(words []string, start int, valueOpts map[string]bool) int {
+	for i := start; i < len(words); {
+		word := strings.Trim(words[i], "`")
+		if word == "" {
+			i++
+			continue
+		}
+		if word == "--" {
+			return i + 1
+		}
+		if strings.HasPrefix(word, "-") && word != "-" {
+			if strings.Contains(word, "=") || !valueOpts[word] {
+				i++
+				continue
+			}
+			i += 2
+			continue
+		}
+		if shellAssignment(word) {
+			i++
+			continue
+		}
+		return i
+	}
+	return len(words)
 }
 
 func shellAssignment(word string) bool {
