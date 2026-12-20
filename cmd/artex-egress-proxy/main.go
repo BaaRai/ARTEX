@@ -105,7 +105,13 @@ func main() {
 	httpAddr := fmt.Sprintf(":%d", httpPort)
 	socksAddr := fmt.Sprintf(":%d", socksPort)
 	log.Printf("[egress-proxy] task=%s http=%s socks5=%s domains=%d cidrs=%d never=%d deny=%d adb=%d adb_serial=%t", taskID, httpAddr, socksAddr, len(domains), len(cidrs), len(policy.Never), len(deny), len(policy.ADBEndpoints), policy.ADBSerial != "")
+	// The audit file gets counts and a fingerprint of the scope, never the
+	// allowlist names themselves.
+	logger.LogLifecycle(sandbox.EgressEventProxyStart, sandbox.EgressStartFields(domains, cidrs, len(policy.Never), deny))
 	if err := proxy.ListenAndServe(ctx, httpAddr, socksAddr); err != nil {
 		log.Fatalf("[egress-proxy] failed: %v", err)
+	}
+	if ctx.Err() != nil {
+		logger.LogLifecycle(sandbox.EgressEventProxyStop, nil)
 	}
 }

@@ -2,6 +2,9 @@ package sandbox
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,9 +14,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Autumn-27/artex/internal/managementnet"
@@ -66,6 +71,155 @@ type EgressLogEntry struct {
 	Protocol   string `json:"protocol"`
 	Decision   string `json:"decision"`
 	Bytes      int64  `json:"bytes"`
+	// The fields below are additive (CONTRACT.md §5): a reader of the older
+	// records sees them empty, and an older reader ignores them.
+	//
+	// Reason is the fixed class of a deny or error decision (EgressReason*);
+	// empty for allow.
+	Reason string `json:"reason,omitempty"`
+	// Proxy is the writing proxy process's instance id, so records from two
+	// proxy lifetimes in one file can be told apart.
+	Proxy string `json:"proxy,omitempty"`
+	// Seq numbers the records one proxy instance wrote, from 1, in file order.
+	Seq uint64 `json:"seq,omitempty"`
+	// Event is set on proxy lifecycle records only (EgressEventProxyStart,
+	// EgressEventProxyStop); connection records leave it empty.
+	Event string `json:"event,omitempty"`
+}
+
+// Egress audit reasons: the fixed classes a deny or error record carries.
+const (
+	EgressReasonInvalidPort       = "invalid_port"
+	EgressReasonNeverCIDR         = "never_cidr"
+	EgressReasonNotInScopeCIDR    = "not_in_scope_cidr"
+	EgressReasonNotInScopeDomain  = "not_in_scope_domain"
+	EgressReasonDenyRule          = "deny_rule"
+	EgressReasonManagementNetwork = "management_network"
+	EgressReasonPrivateAddress    = "private_address"
+	EgressReasonADB               = "adb"
+	EgressReasonResolveFailed     = "resolve_failed"
+	EgressReasonUpstreamError     = "upstream_error"
+	EgressReasonOther             = "other"
+)
+
+// Egress lifecycle events.
+const (
+	EgressEventProxyStart = "proxy_start"
+	EgressEventProxyStop  = "proxy_stop"
+)
+
+// Sentinels behind the deny reasons. A denial error wraps one of them without
+// changing its message (classifiedError), and egressReason maps it back.
+var (
+	errDenyInvalidPort      = errors.New(EgressReasonInvalidPort)
+	errDenyNeverCIDR        = errors.New(EgressReasonNeverCIDR)
+	errDenyNotInScopeCIDR   = errors.New(EgressReasonNotInScopeCIDR)
+	errDenyNotInScopeDomain = errors.New(EgressReasonNotInScopeDomain)
+	errDenyRule             = errors.New(EgressReasonDenyRule)
+	errDenyPrivateAddress   = errors.New(EgressReasonPrivateAddress)
+	errDenyADB              = errors.New(EgressReasonADB)
+)
+
+// classifiedError keeps a denial's existing message and adds a reason sentinel
+// for errors.Is.
+type classifiedError struct {
+	class error
+	msg   string
+}
+
+func (e *classifiedError) Error() string { return e.msg }
+func (e *classifiedError) Unwrap() error { return e.class }
+
+func denyErrorf(class error, format string, args ...any) error {
+	return &classifiedError{class: class, msg: fmt.Sprintf(format, args...)}
+}
+
+// egressReason maps a Check/DialPinned error to its fixed audit class; an
+// error without a known sentinel is "other".
+func egressReason(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, errDenyInvalidPort):
+		return EgressReasonInvalidPort
+	case errors.Is(err, errDenyNeverCIDR):
+		return EgressReasonNeverCIDR
+	case errors.Is(err, errDenyNotInScopeCIDR):
+		return EgressReasonNotInScopeCIDR
+	case errors.Is(err, errDenyNotInScopeDomain):
+		return EgressReasonNotInScopeDomain
+	case errors.Is(err, errDenyRule):
+		return EgressReasonDenyRule
+	case errors.Is(err, errManagementNetwork):
+		return EgressReasonManagementNetwork
+	case errors.Is(err, errDenyPrivateAddress):
+		return EgressReasonPrivateAddress
+	case errors.Is(err, errDenyADB):
+		return EgressReasonADB
+	case errors.Is(err, ErrEgressDNS):
+		return EgressReasonResolveFailed
+	case errors.Is(err, ErrEgressUpstream):
+		return EgressReasonUpstreamError
+	}
+	return EgressReasonOther
+}
+
+// EgressLifecycleFields are the counts a proxy_start record carries. They hold
+// no allowlist names: the scope is summarised by PolicySHA256 only.
+type EgressLifecycleFields struct {
+	Domains      int    `json:"domains"`
+	CIDRs        int    `json:"cidrs"`
+	Never        int    `json:"never"`
+	Deny         int    `json:"deny"`
+	PolicySHA256 string `json:"policy_sha256"`
+}
+
+// EgressLifecycleRecord is one lifecycle JSONL line. It shares task_id, ts,
+// proxy, seq and event with EgressLogEntry, so a reader decoding every line as
+// an EgressLogEntry can tell it apart by Event.
+type EgressLifecycleRecord struct {
+	TaskID string `json:"task_id"`
+	TS     string `json:"ts"`
+	Event  string `json:"event"`
+	Proxy  string `json:"proxy"`
+	Seq    uint64 `json:"seq"`
+	*EgressLifecycleFields
+}
+
+// EgressPolicySHA256 fingerprints a proxy's scope without naming it: the hex
+// sha256 of the JSON object {"domains":[...],"cidrs":[...],"deny":[...]} with
+// each list sorted and each deny rule written as "kind:pattern".
+func EgressPolicySHA256(domains, cidrs []string, deny []DenyRule) string {
+	rules := make([]string, 0, len(deny))
+	for _, r := range deny {
+		rules = append(rules, r.Kind+":"+r.Pattern)
+	}
+	doc := struct {
+		Domains []string `json:"domains"`
+		CIDRs   []string `json:"cidrs"`
+		Deny    []string `json:"deny"`
+	}{sortedCopy(domains), sortedCopy(cidrs), sortedCopy(rules)}
+	raw, _ := json.Marshal(doc)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+// EgressStartFields builds the proxy_start record's fields from the proxy's
+// scope: counts and EgressPolicySHA256, no names.
+func EgressStartFields(domains, cidrs []string, never int, deny []DenyRule) *EgressLifecycleFields {
+	return &EgressLifecycleFields{
+		Domains:      len(domains),
+		CIDRs:        len(cidrs),
+		Never:        never,
+		Deny:         len(deny),
+		PolicySHA256: EgressPolicySHA256(domains, cidrs, deny),
+	}
+}
+
+func sortedCopy(in []string) []string {
+	out := append([]string{}, in...)
+	sort.Strings(out)
+	return out
 }
 
 // EgressLogger writes JSONL connection records to stdout and optionally a per-task file.
@@ -74,6 +228,17 @@ type EgressLogger struct {
 	stdout io.Writer
 	file   *os.File
 	taskID string
+	// id is this logger's (one proxy process's) instance id; seq numbers the
+	// records it wrote.
+	id  string
+	seq atomic.Uint64
+}
+
+// newEgressInstanceID returns 8 bytes from crypto/rand as hex.
+func newEgressInstanceID() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:]) // crypto/rand.Read does not fail (Go 1.24+)
+	return hex.EncodeToString(b[:])
 }
 
 // NewEgressLogger creates a logger writing to stdout (or w) and optionally logPath.
@@ -81,7 +246,7 @@ func NewEgressLogger(taskID, logPath string, stdout io.Writer) *EgressLogger {
 	if stdout == nil {
 		stdout = os.Stdout
 	}
-	l := &EgressLogger{taskID: taskID, stdout: stdout}
+	l := &EgressLogger{taskID: taskID, stdout: stdout, id: newEgressInstanceID()}
 	if strings.TrimSpace(logPath) != "" {
 		_ = os.MkdirAll(filepath.Dir(logPath), 0o755)
 		if f, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
@@ -104,7 +269,16 @@ func (l *EgressLogger) Close() {
 	}
 }
 
+// ID returns the logger's instance id, written as "proxy" on every record.
+func (l *EgressLogger) ID() string {
+	if l == nil {
+		return ""
+	}
+	return l.id
+}
+
 // Log emits one JSONL line to both stdout and the per-task egress.jsonl file.
+// It sets Proxy to the logger's instance id and Seq to the next number.
 func (l *EgressLogger) Log(e EgressLogEntry) {
 	if l == nil {
 		return
@@ -115,13 +289,42 @@ func (l *EgressLogger) Log(e EgressLogEntry) {
 	if e.TS == "" {
 		e.TS = time.Now().UTC().Format(time.RFC3339Nano)
 	}
+	e.Proxy = l.id
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	e.Seq = l.seq.Add(1)
 	raw, err := json.Marshal(e)
 	if err != nil {
 		return
 	}
-	raw = append(raw, '\n')
+	l.writeLocked(append(raw, '\n'))
+}
+
+// LogLifecycle writes one lifecycle record (event proxy_start or proxy_stop)
+// with the same proxy id and seq sequence as the connection records. fields
+// may be nil (proxy_stop).
+func (l *EgressLogger) LogLifecycle(event string, fields *EgressLifecycleFields) {
+	if l == nil || event == "" {
+		return
+	}
+	rec := EgressLifecycleRecord{
+		TaskID:                l.taskID,
+		TS:                    time.Now().UTC().Format(time.RFC3339Nano),
+		Event:                 event,
+		Proxy:                 l.id,
+		EgressLifecycleFields: fields,
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	rec.Seq = l.seq.Add(1)
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		return
+	}
+	l.writeLocked(append(raw, '\n'))
+}
+
+func (l *EgressLogger) writeLocked(raw []byte) {
 	if l.stdout != nil {
 		_, _ = l.stdout.Write(raw)
 	}
@@ -726,20 +929,20 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 			return addr, errManagementNetwork
 		}
 		if r, hit := p.deniedAddr(addr); hit {
-			return addr, fmt.Errorf("egress denied: IP %s is %s", addr, denyReason(r))
+			return addr, denyErrorf(errDenyRule, "egress denied: IP %s is %s", addr, denyReason(r))
 		}
 		if !p.ipInScopeCIDR(addr) {
-			return addr, fmt.Errorf("egress denied: IP %s is not in task scope CIDRs%s", addr, egressScopeHint)
+			return addr, denyErrorf(p.literalScopeClass(addr), "egress denied: IP %s is not in task scope CIDRs%s", addr, egressScopeHint)
 		}
 		return addr, nil
 	}
 
 	// Domain target: a block rule wins over any allowlist entry.
 	if r, hit := p.deniedDomain(h); hit {
-		return netip.Addr{}, fmt.Errorf("egress denied: domain %q is %s", h, denyReason(r))
+		return netip.Addr{}, denyErrorf(errDenyRule, "egress denied: domain %q is %s", h, denyReason(r))
 	}
 	if !p.domainAllowed(h) {
-		return netip.Addr{}, fmt.Errorf("egress denied: domain %q is not in task scope%s", h, egressScopeHint)
+		return netip.Addr{}, denyErrorf(errDenyNotInScopeDomain, "egress denied: domain %q is not in task scope%s", h, egressScopeHint)
 	}
 
 	addrs, err := p.resolve(ctx, h)
@@ -753,7 +956,7 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 	// same order the target gate applies to a resolved target.
 	for _, addr := range addrs {
 		if r, hit := p.deniedAddr(addr.Unmap()); hit {
-			return addr.Unmap(), fmt.Errorf("egress denied: %q resolves to %s, %s", h, addr.Unmap(), denyReason(r))
+			return addr.Unmap(), denyErrorf(errDenyRule, "egress denied: %q resolves to %s, %s", h, addr.Unmap(), denyReason(r))
 		}
 	}
 
@@ -784,15 +987,37 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 	if managementBlocked {
 		return netip.Addr{}, errManagementNetwork
 	}
-	return addrs[0].Unmap(), fmt.Errorf("egress denied: %q resolved only to disallowed/private/non-public address %s", h, addrs[0].Unmap())
+	return addrs[0].Unmap(), denyErrorf(errDenyPrivateAddress, "egress denied: %q resolved only to disallowed/private/non-public address %s", h, addrs[0].Unmap())
+}
+
+// literalScopeClass names why a literal IP outside ipInScopeCIDR is refused:
+// a never-list entry (directly or through the IPv4 address a NAT64 address
+// carries) is never_cidr, an embedded default-denied IPv4 is private_address,
+// and anything else is simply not in a scope CIDR.
+func (p *EgressPolicy) literalScopeClass(addr netip.Addr) error {
+	addr = addr.Unmap()
+	if p.inNever(addr) {
+		return errDenyNeverCIDR
+	}
+	if nat64WKP.Contains(addr) {
+		b := addr.As16()
+		v4 := netip.AddrFrom4([4]byte(b[12:]))
+		if p.inNever(v4) {
+			return errDenyNeverCIDR
+		}
+		if isDefaultDeniedAddr(v4) {
+			return errDenyPrivateAddress
+		}
+	}
+	return errDenyNotInScopeCIDR
 }
 
 // Check enforces the policy on host:port without dialling: it logs a denial or
 // resolve failure as DialPinned does and returns the address DialPinned would dial.
 func (p *EgressPolicy) Check(ctx context.Context, host string, port int, protocol string) (netip.Addr, error) {
 	if port <= 0 || port > 65535 {
-		p.logDecision(host, port, "", protocol, "deny", 0)
-		return netip.Addr{}, fmt.Errorf("egress denied: invalid port %d", port)
+		p.logDecision(host, port, "", protocol, "deny", EgressReasonInvalidPort, 0)
+		return netip.Addr{}, denyErrorf(errDenyInvalidPort, "egress denied: invalid port %d", port)
 	}
 	addr, err := p.checkTarget(ctx, host, port, protocol)
 	if err != nil {
@@ -804,7 +1029,7 @@ func (p *EgressPolicy) Check(ctx context.Context, host string, port int, protoco
 		if errors.Is(err, ErrEgressDNS) {
 			decision = EgressDecisionResolveFailed
 		}
-		p.logDecision(host, port, ipStr, protocol, decision, 0)
+		p.logDecision(host, port, ipStr, protocol, decision, egressReason(err), 0)
 		return addr, err
 	}
 	return addr, nil
@@ -831,11 +1056,11 @@ func (p *EgressPolicy) checkTarget(ctx context.Context, host string, port int, p
 				return addr, errManagementNetwork
 			}
 			if r, hit := p.deniedAddr(addr); hit {
-				return addr, fmt.Errorf("egress denied: IP %s is %s", addr, denyReason(r))
+				return addr, denyErrorf(errDenyRule, "egress denied: IP %s is %s", addr, denyReason(r))
 			}
 			if p.IsADBEndpoint(addr, port) {
 				if !ValidADBSerial(p.ADBSerial) {
-					return addr, errors.New("egress denied: ARTEX_ADB_SERIAL is not configured for this task")
+					return addr, denyErrorf(errDenyADB, "egress denied: ARTEX_ADB_SERIAL is not configured for this task")
 				}
 				return addr, nil
 			}
@@ -843,7 +1068,7 @@ func (p *EgressPolicy) checkTarget(ctx context.Context, host string, port int, p
 	}
 	addr, err := p.ResolveAndCheck(ctx, host)
 	if err == nil && strings.HasSuffix(protocol, "socks5") && p.IsADBEndpoint(addr, port) && !ValidADBSerial(p.ADBSerial) {
-		return addr, errors.New("egress denied: ARTEX_ADB_SERIAL is not configured for this task")
+		return addr, denyErrorf(errDenyADB, "egress denied: ARTEX_ADB_SERIAL is not configured for this task")
 	}
 	return addr, err
 }
@@ -870,13 +1095,15 @@ func (p *EgressPolicy) dialPinnedAddr(ctx context.Context, host string, port int
 	}
 	conn, err := dialFn(ctx, "tcp", target)
 	if err != nil {
-		p.logDecision(host, port, addr.String(), protocol, EgressDecisionError, 0)
+		p.logDecision(host, port, addr.String(), protocol, EgressDecisionError, EgressReasonUpstreamError, 0)
 		return nil, fmt.Errorf("egress: %w to %s: %w", ErrEgressUpstream, target, err)
 	}
 	return conn, nil
 }
 
-func (p *EgressPolicy) logDecision(host string, port int, ip, protocol, decision string, n int64) {
+// logDecision writes one connection record; reason is the fixed class
+// (EgressReason*) of a deny or error decision and empty for an allow.
+func (p *EgressPolicy) logDecision(host string, port int, ip, protocol, decision, reason string, n int64) {
 	if p.Logger != nil {
 		p.Logger.Log(EgressLogEntry{
 			TaskID:     p.TaskID,
@@ -886,6 +1113,7 @@ func (p *EgressPolicy) logDecision(host string, port int, ip, protocol, decision
 			Protocol:   protocol,
 			Decision:   decision,
 			Bytes:      n,
+			Reason:     reason,
 		})
 	}
 }

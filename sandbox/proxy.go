@@ -168,7 +168,7 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	pol, err := p.Policy.current(r.Context())
 	if err != nil {
-		p.Policy.logDecision(host, port, "", p.proto("https-connect"), "deny", 0)
+		p.Policy.logDecision(host, port, "", p.proto("https-connect"), "deny", egressReason(err), 0)
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
@@ -178,7 +178,7 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if pol.IsADBEndpoint(addr, port) {
-		pol.logDecision(host, port, addr.String(), p.proto("https-connect"), "deny_adb", 0)
+		pol.logDecision(host, port, addr.String(), p.proto("https-connect"), "deny_adb", EgressReasonADB, 0)
 		http.Error(w, "egress denied: ADB endpoints are only reachable over filtered SOCKS5", http.StatusForbidden)
 		return
 	}
@@ -187,7 +187,7 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		// The policy decides first, exactly as for a direct tunnel; only an
 		// allowed target is handed to the recording proxy.
 		if up, err = p.Capture.connect(r.Context(), net.JoinHostPort(host, strconv.Itoa(port))); err != nil {
-			pol.logDecision(host, port, addr.String(), p.proto("https-connect"), EgressDecisionError, 0)
+			pol.logDecision(host, port, addr.String(), p.proto("https-connect"), EgressDecisionError, EgressReasonUpstreamError, 0)
 			http.Error(w, "traffic capture upstream unavailable: "+err.Error(), http.StatusBadGateway)
 			return
 		}
@@ -210,7 +210,7 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 
 	_, _ = io.WriteString(clientConn, "HTTP/1.1 200 Connection Established\r\n\r\n")
 	n := relayBidirectional(clientConn, buf, up)
-	pol.logDecision(host, port, addr.String(), p.proto("https-connect"), "allow", n)
+	pol.logDecision(host, port, addr.String(), p.proto("https-connect"), "allow", "", n)
 }
 
 func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
@@ -262,7 +262,7 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	resp, err := tr.RoundTrip(outReq)
 	if err != nil {
-		p.Policy.logDecision(host, port, addr.String(), p.proto("http"), EgressDecisionError, 0)
+		p.Policy.logDecision(host, port, addr.String(), p.proto("http"), EgressDecisionError, EgressReasonUpstreamError, 0)
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
@@ -274,7 +274,7 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(resp.StatusCode)
 	n, _ := io.Copy(w, resp.Body)
-	p.Policy.logDecision(host, port, addr.String(), p.proto("http"), "allow", n)
+	p.Policy.logDecision(host, port, addr.String(), p.proto("http"), "allow", "", n)
 }
 
 // ServeSOCKS5 accepts RFC 1928 SOCKS5 TCP CONNECT connections on ln using the same Policy.
@@ -362,7 +362,7 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 
 	pol, err := p.Policy.current(ctx)
 	if err != nil {
-		p.Policy.logDecision(host, port, "", p.proto("socks5"), "deny", 0)
+		p.Policy.logDecision(host, port, "", p.proto("socks5"), "deny", egressReason(err), 0)
 		_, _ = c.Write([]byte{0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		return
 	}
@@ -381,18 +381,18 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 			return
 		}
 		n, refused := relayADBFiltered(c, br, up, pol.ADBSerial)
-		decision := "allow_adb"
+		decision, reason := "allow_adb", ""
 		if refused {
-			decision = "deny_adb"
+			decision, reason = "deny_adb", EgressReasonADB
 		}
-		pol.logDecision(host, port, addr.String(), p.proto("socks5"), decision, n)
+		pol.logDecision(host, port, addr.String(), p.proto("socks5"), decision, reason, n)
 		return
 	}
 
 	_ = c.SetDeadline(time.Time{})
 	_, _ = c.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 	n := relayBidirectional(c, br, up)
-	pol.logDecision(host, port, addr.String(), p.proto("socks5"), "allow", n)
+	pol.logDecision(host, port, addr.String(), p.proto("socks5"), "allow", "", n)
 }
 
 func relayBidirectional(client net.Conn, clientBuf io.Reader, upstream net.Conn) int64 {

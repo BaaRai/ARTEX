@@ -38,6 +38,11 @@ type taskEgressResponse struct {
 	AuditMTime       string                   `json:"audit_mtime"`
 	Entries          []sandbox.EgressLogEntry `json:"entries"`
 	EntriesTruncated bool                     `json:"entries_truncated"`
+	// ProxyStarts counts the proxy_start lifecycle records in the read window
+	// and LastProxyStart is the newest of them (null when none). Lifecycle
+	// records are never part of Entries.
+	ProxyStarts    int                            `json:"proxy_starts"`
+	LastProxyStart *sandbox.EgressLifecycleRecord `json:"last_proxy_start"`
 }
 
 // GET /api/tasks/{id}/egress exposes why a task's sandbox traffic was blocked:
@@ -75,7 +80,9 @@ func (s *Server) taskEgress(w http.ResponseWriter, r *http.Request) {
 		resp.CIDRs = info.ScopeCIDRs
 	}
 	resp.AllowRuleCount = countTaskAllowRules(pg, tid)
-	resp.AuditWritten, resp.AuditSize, resp.AuditMTime, resp.Entries, resp.EntriesTruncated = tailEgressLog(s.m.dir, strconv.FormatInt(tid, 10))
+	tail := readEgressTail(s.m.dir, strconv.FormatInt(tid, 10), egressMaxEntries)
+	resp.AuditWritten, resp.AuditSize, resp.AuditMTime, resp.Entries, resp.EntriesTruncated = tail.written, tail.size, tail.mtime, tail.entries, tail.truncated
+	resp.ProxyStarts, resp.LastProxyStart = tail.proxyStarts, tail.lastProxyStart
 	writeJSON(w, 200, resp)
 }
 
@@ -94,17 +101,36 @@ func countTaskAllowRules(pg *db.DB, tid int64) int {
 	return n
 }
 
-// tailEgressLog reads the newest-last records of <dataDir>/egress-audit/<id>/egress.jsonl,
-// the proxy-written audit log (sandbox.DefaultAuditRoot is that same directory
-// under the server's data dir). Any error leaves the log reported as unwritten
-// so the caller can say the audit trail is missing.
-func tailEgressLog(dataDir, taskID string) (written bool, size int64, mtime string, entries []sandbox.EgressLogEntry, truncated bool) {
-	return tailEgressLogN(dataDir, taskID, egressMaxEntries)
+// egressTail is what readEgressTail found in a task's audit log.
+type egressTail struct {
+	written   bool
+	size      int64
+	mtime     string
+	entries   []sandbox.EgressLogEntry
+	truncated bool
+	// proxyStarts and lastProxyStart describe the proxy_start lifecycle
+	// records in the read window; lifecycle records are not entries.
+	proxyStarts    int
+	lastProxyStart *sandbox.EgressLifecycleRecord
 }
 
-// tailEgressLogN is tailEgressLog keeping at most maxEntries records.
+// tailEgressLogN reads the newest-last connection records of
+// <dataDir>/egress-audit/<id>/egress.jsonl, keeping at most maxEntries.
+// Lifecycle records are left out (readEgressTail).
 func tailEgressLogN(dataDir, taskID string, maxEntries int) (written bool, size int64, mtime string, entries []sandbox.EgressLogEntry, truncated bool) {
-	entries = []sandbox.EgressLogEntry{}
+	t := readEgressTail(dataDir, taskID, maxEntries)
+	return t.written, t.size, t.mtime, t.entries, t.truncated
+}
+
+// readEgressTail reads the newest-last records of <dataDir>/egress-audit/<id>/egress.jsonl,
+// the proxy-written audit log (sandbox.DefaultAuditRoot is that same directory
+// under the server's data dir), keeping at most maxEntries connection records.
+// A record with an event (proxy_start, proxy_stop) is a lifecycle record: it is
+// counted, not listed, so the connection list and its counts are unchanged.
+// Any error leaves the log reported as unwritten so the caller can say the
+// audit trail is missing.
+func readEgressTail(dataDir, taskID string, maxEntries int) (t egressTail) {
+	t.entries = []sandbox.EgressLogEntry{}
 	root, err := os.OpenRoot(dataDir)
 	if err != nil {
 		return
@@ -128,13 +154,13 @@ func tailEgressLogN(dataDir, taskID string, maxEntries int) (written bool, size 
 	if err != nil || !fi.Mode().IsRegular() {
 		return
 	}
-	written = true
-	size = fi.Size()
-	mtime = fi.ModTime().UTC().Format(time.RFC3339)
+	t.written = true
+	t.size = fi.Size()
+	t.mtime = fi.ModTime().UTC().Format(time.RFC3339)
 	off := int64(0)
-	if size > egressTailBytes {
-		off = size - egressTailBytes
-		truncated = true
+	if t.size > egressTailBytes {
+		off = t.size - egressTailBytes
+		t.truncated = true
 	}
 	if _, err := f.Seek(off, io.SeekStart); err != nil {
 		return
@@ -159,11 +185,21 @@ func tailEgressLogN(dataDir, taskID string, maxEntries int) (written bool, size 
 		if json.Unmarshal(line, &e) != nil {
 			continue
 		}
-		entries = append(entries, e)
+		if e.Event != "" {
+			if e.Event == sandbox.EgressEventProxyStart {
+				var rec sandbox.EgressLifecycleRecord
+				if json.Unmarshal(line, &rec) == nil {
+					t.proxyStarts++
+					t.lastProxyStart = &rec
+				}
+			}
+			continue
+		}
+		t.entries = append(t.entries, e)
 	}
-	if len(entries) > maxEntries {
-		entries = entries[len(entries)-maxEntries:]
-		truncated = true
+	if len(t.entries) > maxEntries {
+		t.entries = t.entries[len(t.entries)-maxEntries:]
+		t.truncated = true
 	}
 	return
 }
