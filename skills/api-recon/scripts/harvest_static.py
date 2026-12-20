@@ -16,7 +16,7 @@ Static SPA bundle harvester. Framework-agnostic; tuned for webpack + Vite.
 
 Stdlib only. TLS verification is disabled (recon against self-signed/internal hosts).
 """
-import sys, os, re, ssl, json, urllib.request, urllib.parse
+import sys, os, re, ssl, json, hashlib, urllib.request, urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 
 CTX = ssl.create_default_context(); CTX.check_hostname = False; CTX.verify_mode = ssl.CERT_NONE
@@ -43,16 +43,24 @@ WINDOWS_RESERVED = {"CON", "PRN", "AUX", "NUL",
 def local_js_name(url):
     """Local filename for a downloaded .js chunk, or None if it is not a .js file.
 
-    The name comes from the target's HTML/JS, so it is untrusted: a reserved
+    All chunks share one folder, so the name keeps the URL path
+    (/shop/main.js -> shop_main-<hash>.js) and ends with a short hash of the full
+    URL: the same filename on another path, host or query gets its own file.
+
+    The name comes from the target's HTML/JS, so it is untrusted: path separators
+    and other unsafe characters become "_", long paths are cut, and a reserved
     Windows device name gets a "_" prefix so it lands in a normal file.
     """
-    fn = os.path.basename(urllib.parse.urlparse(url).path)
-    if not fn.endswith(".js"):
+    path = urllib.parse.urlparse(url).path
+    if not path.endswith(".js"):
         return None
-    stem = fn.split(".", 1)[0].rstrip(" ")
+    name = path.strip("/").removesuffix(".js")
+    name = re.sub(r"[^A-Za-z0-9._ -]", "_", name)[-150:]
+    stem = name.split(".", 1)[0].rstrip(" ")
     if stem.upper() in WINDOWS_RESERVED:
-        fn = "_" + fn
-    return fn
+        name = "_" + name
+    url_hash = hashlib.sha256(url.encode("utf-8", "replace")).hexdigest()[:12]
+    return f"{name}-{url_hash}.js"
 
 def origin_of(u):
     p = urllib.parse.urlparse(u)
