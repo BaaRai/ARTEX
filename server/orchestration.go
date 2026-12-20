@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -390,6 +391,7 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
+			slog.Info("[task] created task", append([]any{"task_id", t.ID, "description", a.Description, "goal", a.Goal}, systemActor("orchestrator")...)...)
 			if a.ParentRef != "" {
 				t.ParentRef = a.ParentRef
 				if id, e := strconv.ParseInt(t.ID, 10, 64); e == nil {
@@ -416,7 +418,7 @@ func (s *Server) toolPauseTask() actool.CoreTool {
 			if !ok {
 				return actool.Errorf("task not found: " + a.TaskID), nil
 			}
-			if _, err := s.applyTaskControlWithCause(t, "pause", agent.AbortPausedByOrchestrator); err != nil {
+			if _, err := s.applyTaskControlWithCause(t, "pause", systemActor("orchestrator"), agent.AbortPausedByOrchestrator); err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
 			return actool.Text("task paused: " + a.TaskID), nil

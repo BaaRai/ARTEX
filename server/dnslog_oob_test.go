@@ -1032,7 +1032,7 @@ func TestDNSLogOOBPauseAndDeleteAfterAdmissionBlockAllWritesPG(t *testing.T) {
 			// Transition task state AFTER admission while the SQL write is blocked.
 			switch mode {
 			case "pause":
-				if _, err := s.applyTaskControl(task, "pause"); err != nil {
+				if _, err := s.applyTaskControl(task, "pause", nil); err != nil {
 					_ = lockTx.Rollback()
 					lockReleased = true
 					t.Fatalf("applyTaskControl(pause) failed: %v", err)

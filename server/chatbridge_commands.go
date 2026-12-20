@@ -166,7 +166,7 @@ func (s *Server) bridgeControl(ctx context.Context, req chatbridge.Request, acti
 	if t == nil {
 		return reply
 	}
-	result, err := s.applyTaskControl(t, action)
+	result, err := s.applyTaskControl(t, action, []any{"actor", "chatbridge", "source", "chatbridge", "bridge_user", req.UserID, "chat", req.ChatID})
 	if err != nil {
 		// applyTaskControl's errors are the operator-facing reasons the web UI
 		// shows too ("task is already paused").

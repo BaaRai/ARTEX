@@ -327,19 +327,19 @@ func TestQueuedTaskCanPauseAndResumeAtFIFOTail(t *testing.T) {
 	}
 	s.engine.Pause(task.ID, agent.AbortPausedByUser)
 
-	first, err := s.applyTaskControl(task, "resume")
+	first, err := s.applyTaskControl(task, "resume", nil)
 	if err != nil || !first.Queued || task.QueuedAt == 0 {
 		t.Fatalf("first resume: result=%+v task=%+v err=%v", first, task, err)
 	}
 	firstQueuedAt := task.QueuedAt
-	if _, err := s.applyTaskControl(task, "pause"); err != nil {
+	if _, err := s.applyTaskControl(task, "pause", nil); err != nil {
 		t.Fatal(err)
 	}
 	if !task.Paused || task.Queued || task.QueuedAt != 0 {
 		t.Fatalf("pause did not leave queue: %+v", task)
 	}
 	time.Sleep(2 * time.Millisecond)
-	second, err := s.applyTaskControl(task, "resume")
+	second, err := s.applyTaskControl(task, "resume", nil)
 	if err != nil || !second.Queued {
 		t.Fatalf("second resume: result=%+v task=%+v err=%v", second, task, err)
 	}

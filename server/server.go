@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
@@ -1487,7 +1488,7 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "action must be pause|resume|resume_planning")
 		return
 	}
-	result, err := s.applyTaskControl(t, req.Action)
+	result, err := s.applyTaskControl(t, req.Action, sourcedActor("user_http", r, s.trustedProxies))
 	if err != nil {
 		writeErr(w, 409, err.Error())
 		return
@@ -2116,7 +2117,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	log.Printf("[task] created task #%s description=%q goal=%q", t.ID, req.Description, req.Goal)
+	slog.Info("[task] created task", append([]any{"task_id", t.ID, "description", req.Description, "goal", req.Goal}, actorAttrs(r, s.trustedProxies)...)...)
 	// Task credentials (#3): rows land after the task row commits; a bad entry
 	// fails the whole request so the UI never shows a half-configured task.
 	if len(req.Credentials) > 0 {
