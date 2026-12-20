@@ -4601,6 +4601,15 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, err.Error())
 			return
 		}
+		// Running tasks read the setting once at start; grow them now so a raise
+		// takes effect without a restart. Lowering it never stops a live loop.
+		if s.engine != nil {
+			for _, t := range s.m.List() {
+				if s.engine.Started(t.ID) {
+					s.engine.growWorkers(t)
+				}
+			}
+		}
 	}
 	if req.ConcurrencyEnabled != nil || req.ConcurrencyLimit != nil {
 		// Partial PUT: fields not supplied fall back to current values, so changing one doesn't reset the other.
