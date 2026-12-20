@@ -114,8 +114,10 @@ func TestCheckpointRedactionPreservesOrdinaryCommandsAndAttachedCredentials(t *t
 		{"sudo --user root curl -u user:SECRETLONGSUDO https://target/api", "SECRETLONGSUDO", ""},
 		{"env --chdir /tmp curl -u a:SECRETENVCH https://target/api", "SECRETENVCH", ""},
 		{"curl\\\n -u admin:SECRETBUF https://target/api", "SECRETBUF", ""},
-		{`curl -H Authorization:"SECRETASSIGN"SECRETTAIL https://target/api`, "SECRETTAIL", ""},
-		{`curl -H Cookie:"SECRETASSIGN"SECRETTAIL https://target/api`, "SECRETTAIL", ""},
+		{`curl -H Authorization:"SECRETASSIGN"SECRETTAIL https://target/api`, "SECRETTAIL", "curl -H [redacted] https://target/api"},
+		{`curl -H Cookie:"SECRETASSIGN"SECRETTAIL https://target/api`, "SECRETTAIL", "curl -H [redacted] https://target/api"},
+		{`X-Api-Key: Bearer abc%2FSECRETTAIL`, "SECRETTAIL", "[redacted]"},
+		{`Cookie: sid=abc'SECRETTAIL`, "SECRETTAIL", "[redacted]"},
 	} {
 		got := redactCheckpointText(tc.in)
 		if strings.Contains(got, tc.secret) {
