@@ -34,16 +34,12 @@ type SandboxExecutor struct {
 	Mode          string
 	Runner        SandboxRunner
 	OnUnavailable func(taskID string, err error)
-	// CaptureCACert returns the recording proxy's CA certificate path while
-	// traffic capture is on, "" while it is off (Manager.ProxyCACert). Capture
-	// state is explicitly off only when CaptureToken also returns ""; if just
-	// one callback returns "", the state is unavailable.
-	CaptureCACert func() string
-	// CaptureToken returns the recording proxy's capture token
-	// (Manager.ProxyCaptureToken), or "" while capture is off. Each sandbox
-	// request with capture on carries it to the task's egress proxy, the only
-	// client the recording proxy opens the capture chain for.
-	CaptureToken func() string
+	// CaptureState returns one coherent snapshot of the recording proxy's CA
+	// certificate path and capture token, or two empty strings while capture is
+	// off. Each sandbox request with capture on carries the token to the task's
+	// egress proxy, the only client the recording proxy opens the capture chain
+	// for.
+	CaptureState func() (caPath, token string)
 }
 
 var activeSandboxExecutor atomic.Pointer[SandboxExecutor]
@@ -189,7 +185,10 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		return sandbox.ExecResponse{}, err
 	}
 	meta := bashSandboxExecMetaFrom(ctx)
-	capCfg := SandboxCapture(ex)
+	capCfg, err := SandboxCaptureState(ex)
+	if err != nil {
+		return sandbox.ExecResponse{}, err
+	}
 	if capCfg != nil && meta.callToken != "" {
 		capCfg.CallToken = meta.callToken
 	}
@@ -216,31 +215,29 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 	return resp, err
 }
 
-// SandboxCaptureState returns capture on when both the CA path and token are
-// present and the CA is readable, explicit capture off when both are empty,
-// and unavailable when exactly one is empty or the CA cannot be used.
-func SandboxCaptureState(ex *SandboxExecutor) (*sandbox.ExecCapture, bool) {
-	if ex == nil || ex.CaptureCACert == nil || ex.CaptureToken == nil {
-		return nil, false
+// SandboxCaptureState returns validated capture state from one panel snapshot:
+// non-nil is capture on, nil is explicit capture off, and an error means no
+// request may be sent to the runner.
+func SandboxCaptureState(ex *SandboxExecutor) (*sandbox.ExecCapture, error) {
+	if ex == nil || ex.CaptureState == nil {
+		return nil, nil
 	}
-	path, token := ex.CaptureCACert(), ex.CaptureToken()
+	path, token := ex.CaptureState()
 	if path == "" && token == "" {
-		return nil, true
+		return nil, nil
 	}
 	if path == "" || token == "" {
-		return nil, false
+		return nil, errors.New("invalid traffic capture state: CA path and token must both be set or both be empty")
 	}
 	pem, err := os.ReadFile(path)
-	if err != nil || len(pem) == 0 || len(pem) > sandbox.MaxCaptureCAPEMBytes {
-		return nil, false
+	if err != nil {
+		return nil, fmt.Errorf("read traffic capture CA: %w", err)
 	}
-	return &sandbox.ExecCapture{CACertPEM: string(pem), Token: token}, true
-}
-
-// SandboxCapture is the capture state of an exec request.
-func SandboxCapture(ex *SandboxExecutor) *sandbox.ExecCapture {
-	capture, _ := SandboxCaptureState(ex)
-	return capture
+	capture := &sandbox.ExecCapture{CACertPEM: string(pem), Token: token}
+	if err := sandbox.ValidateCapture(capture); err != nil {
+		return nil, fmt.Errorf("invalid traffic capture state: %w", err)
+	}
+	return capture, nil
 }
 
 // sandboxBashTool wraps the SDK Bash tool so all Bash invocations route through

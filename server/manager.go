@@ -1091,14 +1091,15 @@ func (m *Manager) ProxyCACert() string {
 	return m.traffic.CACertPath()
 }
 
-// ProxyCaptureToken is the recording proxy's capture token while traffic
-// capture is on, "" while it is off: the secret a sandbox egress proxy
-// presents to open the capture chain (traffic.CaptureMarkerUser).
-func (m *Manager) ProxyCaptureToken() string {
-	if m.traffic == nil || !m.TrafficEnabled() {
-		return ""
+// ProxyCaptureState returns one coherent snapshot of the recording proxy's CA
+// path and capture token. Both are empty while traffic capture is off.
+func (m *Manager) ProxyCaptureState() (caPath, token string) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.traffic == nil || !m.trafficOn {
+		return "", ""
 	}
-	return m.traffic.CaptureToken()
+	return m.traffic.CACertPath(), m.traffic.CaptureToken()
 }
 
 // globalProxyReader is the slice of *db.DB needed to load global_proxy at
