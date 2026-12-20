@@ -117,7 +117,9 @@ func TestCheckpointRedactionPreservesOrdinaryCommandsAndAttachedCredentials(t *t
 		{`curl -H Authorization:"SECRETASSIGN"SECRETTAIL https://target/api`, "SECRETTAIL", "curl -H [redacted] https://target/api"},
 		{`curl -H Cookie:"SECRETASSIGN"SECRETTAIL https://target/api`, "SECRETTAIL", "curl -H [redacted] https://target/api"},
 		{`X-Api-Key: Bearer abc%2FSECRETTAIL`, "SECRETTAIL", "[redacted]"},
+		{`X-Api-Key: Bearer abc&SECRETTAIL`, "SECRETTAIL", "[redacted]"},
 		{`Cookie: sid=abc'SECRETTAIL`, "SECRETTAIL", "[redacted]"},
+		{`Cookie: sid="abc|SECRETTAIL" | next step: continue`, "SECRETTAIL", "[redacted]| next step: continue"},
 	} {
 		got := redactCheckpointText(tc.in)
 		if strings.Contains(got, tc.secret) {
@@ -154,6 +156,9 @@ func TestCheckpointRedactionPreservesOrdinaryCommandsAndAttachedCredentials(t *t
 		if strings.Contains(got, "SECRETQUOTEDHEADER") || !strings.Contains(got, "; next step: run tests") {
 			t.Errorf("%s quoted header redaction lost secret or tail: %q", header, got)
 		}
+	}
+	if got := redactCheckpointText(`{"Authorization":"SECRETJSON","next":"keep me"}`); strings.Contains(got, "SECRETJSON") || got != `{[redacted],"next":"keep me"}` {
+		t.Errorf("JSON header redaction = %q", got)
 	}
 	if got := redactCheckpointText("Cookie: a=1; b=CookieSecret"); strings.Contains(got, "CookieSecret") {
 		t.Errorf("cookie pair survived: %q", got)
