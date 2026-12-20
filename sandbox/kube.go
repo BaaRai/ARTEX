@@ -229,6 +229,14 @@ const (
 	kubeProbeBlocked    = "artex-probe:blocked"
 )
 
+// errIsolationProbe marks a failed setup that OBSERVED a denied path open for
+// the full policy-application window. Unlike a transport failure, this is
+// proof that the pods' isolation does not hold, so it excludes the attempt
+// from the keep-worker branch: a kept worker behind a refused Service is
+// fail-closed only while its own isolation holds, and this probe proved it
+// does not.
+var errIsolationProbe = errors.New("isolation probe observed open egress")
+
 // NewKubernetesBackend builds a backend from cfg, filling defaults from the
 // in-cluster environment.
 //
@@ -1187,12 +1195,14 @@ func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scope
 		// Leave nothing half-built behind, even when ctx was cancelled.
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 		defer cancel()
-		if keepWorker {
+		if keepWorker && !errors.Is(err, errIsolationProbe) {
 			// This attempt intended to keep the worker: a failed replacement
-			// must not gain authority to tear it down. The worker's Service
-			// selects proxy pods only, so with the replacement removed it has
-			// no endpoint: the kept worker's egress stays refused and the
-			// next exec retries the rotation.
+			// must not gain authority to tear it down. An observed isolation
+			// breach is the exception: the probes proved this worker has open
+			// egress, so keeping it would keep the breach. Otherwise the
+			// worker's Service selects proxy pods only, so with the
+			// replacement removed it has no endpoint: the kept worker's
+			// egress stays refused and the next exec retries the rotation.
 			replaced := false
 			if !keepProxy && kt.proxyPod != "" {
 				if _, derr := b.deletePodAndWait(cctx, kt.proxyPod, kt.proxyUID); derr != nil {
@@ -1362,6 +1372,7 @@ esac; done; echo ` + kubeProbeBlocked
 	} {
 		isDeny := strings.Contains(p.what, "deny")
 		isWorkerProbe := len(p.argv) > 0 && p.argv[0] == "/usr/local/bin/artex-exec-wrap"
+		openObserved := false
 		for {
 			pctx, pcancel := context.WithTimeout(ctx, 10*time.Second)
 			out, serr, _, code, err := b.containerExec(pctx, p.pod, p.container, p.argv, 4096)
@@ -1384,9 +1395,16 @@ esac; done; echo ` + kubeProbeBlocked
 				log.Printf("[runner] %s", last)
 				return fmt.Errorf("network probe %s failed (see runner log)", p.what) // details stay out of the panel
 			}
+			openObserved = isDeny && err == nil && out == "artex-probe:open"
 			select {
 			case <-ctx.Done():
 				log.Printf("[runner] %s", last)
+				if openObserved {
+					// The last full-window observation was a DENIED target
+					// reachable: not "policy may not have converged" but
+					// proven open egress, an isolation breach.
+					return fmt.Errorf("network probe %s observed open egress to a denied target after %s: %w", p.what, b.cfg.PodReadyTimeout, errIsolationProbe)
+				}
 				return fmt.Errorf("network path %s not in effect after %s (network policy not applied?)", p.what, b.cfg.PodReadyTimeout)
 			case <-time.After(500 * time.Millisecond):
 			}

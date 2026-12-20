@@ -226,6 +226,52 @@ func TestKubeFailedRotationKeepsWorker(t *testing.T) {
 	}
 }
 
+// A failed rotation is only a transport failure. When the re-verification
+// probes observe a denied path OPEN for the full policy window, the worker's
+// own isolation is proven broken, and the keep-worker branch must not
+// preserve it: the whole task goes down.
+func TestKubeRotationOpenEgressTearsDownTask(t *testing.T) {
+	f, srv := newFakeKubeAPI(t)
+	b := newTestKubeBackend(t, f, srv)
+	ctx := context.Background()
+	if _, err := b.Exec(ctx, "t1", execReq("true")); err != nil {
+		t.Fatal(err)
+	}
+	rot := execReq("true")
+	rot.EgressUpstream = "http://203.0.113.10:3128"
+	f.denyFn = func(string, []string) (string, string, int) { return "artex-probe:open\n", "", 0 }
+	if _, err := b.Exec(ctx, "t1", rot); err == nil {
+		t.Fatal("rotation whose probes observe open egress must fail")
+	}
+	if got := f.count("pods"); got != 0 || b.WorkerCount() != 0 {
+		t.Fatalf("after observed open egress: pods=%d tasks=%d, want full teardown", got, b.WorkerCount())
+	}
+}
+
+// A task adopted by a restarted runner re-probes on first use. When that
+// re-verification observes open egress the adopted pair is proven unisolated,
+// and keeping it (rejecting only the exec) leaves live work behind a check
+// that just failed: the task must go down.
+func TestKubeAdoptedOpenEgressTearsDownTask(t *testing.T) {
+	f, srv := newFakeKubeAPI(t)
+	b := newTestKubeBackend(t, f, srv)
+	ctx := context.Background()
+	if _, err := b.Exec(ctx, "t1", execReq("true")); err != nil {
+		t.Fatal(err)
+	}
+	b2 := newTestKubeBackend(t, f, srv)
+	if n, err := b2.Recover(ctx); err != nil || n != 1 {
+		t.Fatalf("recover: n=%d err=%v", n, err)
+	}
+	f.denyFn = func(string, []string) (string, string, int) { return "artex-probe:open\n", "", 0 }
+	if _, err := b2.Exec(ctx, "t1", execReq("true")); err == nil {
+		t.Fatal("exec on an adopted task with observed open egress must fail")
+	}
+	if got := f.count("pods"); got != 0 || b2.WorkerCount() != 0 {
+		t.Fatalf("after adopted re-verification observed open: pods=%d tasks=%d, want full teardown", got, b2.WorkerCount())
+	}
+}
+
 // An IPv6 scope covering ::ffff:0:0/96 must not carry it as an except: the API
 // server rejects the policy and every exec of the task fails.
 func TestKubeIPv6ScopeHasNoMappedExcept(t *testing.T) {
