@@ -1224,6 +1224,10 @@ export function SessionsTab({
   const isSystem = active.role === "system";
   const activeKey = keyForSession(active);
   const activeState = store[activeKey];
+  // True when the active session's cache is missing or unloaded, including after a task
+  // change clears the store. Drives the lazy-load effect so a session kept selected
+  // across a task change reloads even though activeKey is unchanged.
+  const activeNeedsLoad = !activeState || (!activeState.loaded && !activeState.loading);
   // A main turn is serialized per task (chat lock), so "busy" is task-wide: while any
   // main segment is mid-turn the active composer is disabled. Clear it the moment the
   // active session's terminal record (kind='result', or an error) lands, so the input
@@ -1242,19 +1246,20 @@ export function SessionsTab({
   );
 
   // Keep the SSE dispatcher's notion of the active session current, and lazily load
-  // + clear unread whenever the active session changes. currentSeg is a dependency so
-  // that after boot resolves a later current segment and drops its initial main:0
-  // reservation, an explicitly selected s-main-0 still loads its history.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: cache updates must not reactivate the current session.
+  // + clear unread whenever the active session changes. currentSeg is a dependency so an
+  // explicitly selected s-main-0 loads once boot resolves a later current segment and
+  // drops its initial main:0 reservation. activeNeedsLoad is a dependency so a session
+  // kept selected across a task change (store cleared to {}) reloads: activeKey does not
+  // change, but its cache entry flips back to needing a load.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: cache updates other than the active session's load state must not reactivate it.
   React.useEffect(() => {
     activeKeyRef.current = activeKey;
-    const st = store[activeKey];
-    if (!st || (!st.loaded && !st.loading)) {
+    if (activeNeedsLoad) {
       loadSession(activeKey);
-    } else if (st.unread) {
+    } else if (store[activeKey]?.unread) {
       dispatch({ type: "sessionRead", key: activeKey });
     }
-  }, [activeKey, currentSeg]);
+  }, [activeKey, currentSeg, activeNeedsLoad]);
 
   const focusKey = approvalFocus.state?.source?.session;
   const loadFocusPage = React.useCallback(
