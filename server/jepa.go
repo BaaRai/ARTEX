@@ -187,7 +187,11 @@ func jepaHost(u *url.URL) string {
 	if name == "" || port == "" {
 		return ""
 	}
-	return net.JoinHostPort(name, port)
+	n, err := strconv.Atoi(port)
+	if err != nil || n <= 0 || n > 65535 {
+		return ""
+	}
+	return net.JoinHostPort(name, strconv.Itoa(n))
 }
 
 func jepaHeaders(h http.Header) []jepa.Header {
@@ -370,14 +374,17 @@ func (m *Manager) withJepaAdvisor(ctx context.Context, taskID string) context.Co
 
 // advise asks the model about a call the guard is about to let through. Only
 // WebFetch is read: it is the one built-in tool whose input is the request
-// itself, a GET of one URL. A shell command is not a request the model can
-// score, and its traffic is only read once it was recorded.
+// itself, a GET of one URL. RawHTTP and RaceHTTP are never held before they
+// run: their value is a framing or concurrency differential the Action vector
+// cannot judge, so their exchanges are scored after the fact by Observe only.
+// A shell command is not a request the model can score, and its traffic is only
+// read once it was recorded.
 //
 // The asset comes from what resolve remembered, never from the database: the
-// path of a tool call makes one bounded call to the service and nothing
-// else. A host without a remembered in-scope asset gets no advice.
+// path of a tool call makes one bounded call to the service and nothing else.
+// A host without a remembered in-scope asset gets no advice.
 func (l *jepaLink) advise(ctx context.Context, task int64, tool string, input []byte) (message string, hold bool) {
-	if tool != "WebFetch" {
+	if l == nil || l.engine == nil || tool != "WebFetch" {
 		return "", false
 	}
 	var in struct {
@@ -387,7 +394,7 @@ func (l *jepaLink) advise(ctx context.Context, task int64, tool string, input []
 		return "", false
 	}
 	u, err := url.Parse(in.URL)
-	if err != nil {
+	if err != nil || u.Host == "" {
 		return "", false
 	}
 	host := jepaHost(u)
