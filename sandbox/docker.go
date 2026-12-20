@@ -988,7 +988,9 @@ func (b *DockerBackend) workerSkillsBind(ctx context.Context) string {
 // skillsRefusedHostRoots are the host dirs a shared skill dir may not overlap:
 // the task workspace, audit and key roots and the data dir above the first two.
 // Unlike the extra-bind policy, the install dir above the keys is not refused,
-// since it holds the panel's ./skills.
+// since it holds the panel's ./skills. The check is lexical and best effort
+// against a misconfigured mount: the runner cannot see host paths, so a symlinked
+// source or a volume whose local driver binds a host dir is not resolved.
 func (b *DockerBackend) skillsRefusedHostRoots(ctx context.Context) []string {
 	ws, audit := b.resolveHostWorkspaceRoot(ctx), b.resolveHostAuditRoot(ctx)
 	var roots []string
@@ -1000,9 +1002,6 @@ func (b *DockerBackend) skillsRefusedHostRoots(ctx context.Context) []string {
 			continue
 		}
 		roots = append(roots, d)
-		if real, err := filepath.EvalSymlinks(d); err == nil && real != d {
-			roots = append(roots, real)
-		}
 	}
 	return roots
 }
