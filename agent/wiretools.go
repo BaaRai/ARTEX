@@ -168,9 +168,11 @@ type raceHTTPInput struct {
 	BetweenRounds *rawHTTPInput  `json:"between_rounds"`
 }
 
-func desyncPartSchema(requireURL bool) map[string]any {
-	s := map[string]any{"type": "object", "properties": rawHTTPInputProperties()}
-	if requireURL {
+func desyncPartSchema(isCarrier bool) map[string]any {
+	props := rawHTTPInputProperties()
+	s := map[string]any{"type": "object", "properties": props}
+	if isCarrier {
+		delete(props, "raw_wire")
 		s["required"] = []any{"url"}
 	}
 	return s
@@ -668,11 +670,22 @@ func runRawHTTPDesync(ctx context.Context, input json.RawMessage, dp *desyncProb
 	stopHeartbeat := intercept.StartStatefulHeartbeat(ctx)
 	defer stopHeartbeat()
 	check := func() error { return intercept.CheckStatefulTool(ctx, "RawHTTP", input, "", "") }
-	probe.Carrier.SendCheck, probe.Smuggled.SendCheck, probe.Follower.SendCheck = check, check, check
+	probe.SendCheck = check
 	res, err := wire.DesyncProbe(ctx, probe, wirePolicyDial(ctx, "RawHTTP"))
 	if err != nil && len(res.Variants) == 0 && len(res.Baseline.ResponseHead) == 0 {
-		if !wire.IsLocalError(err) {
+		if res.Baseline.TransportError {
 			notifyWireTransportError(ctx, carrier)
+		}
+		if res.Baseline.MaybeSent {
+			out := map[string]any{
+				"error":      err.Error(),
+				"maybe_sent": true,
+			}
+			if res.Baseline.RequestBytesSent > 0 {
+				out["request_bytes_sent"] = res.Baseline.RequestBytesSent
+			}
+			b, _ := json.Marshal(out)
+			return actool.Errorf(string(b)), nil
 		}
 		return actool.Errorf(err.Error()), nil
 	}
@@ -708,6 +721,7 @@ func runRawHTTPDesync(ctx context.Context, input json.RawMessage, dp *desyncProb
 		baselineSummary["error"] = res.Baseline.Error
 	}
 	incomplete := err != nil || res.Baseline.Truncated || res.Baseline.Error != ""
+	notifiedTransport := false
 	var variants []map[string]any
 	for _, vr := range res.Variants {
 		entry := map[string]any{
@@ -725,6 +739,10 @@ func runRawHTTPDesync(ctx context.Context, input json.RawMessage, dp *desyncProb
 		}
 		if vr.TransportError {
 			incomplete = true
+			if !notifiedTransport {
+				notifiedTransport = true
+				notifyWireTransportError(ctx, carrier)
+			}
 		}
 		if vr.CarrierResponse != nil {
 			raw := append(append([]byte(nil), vr.CarrierResponse.RequestHead...), vr.CarrierResponse.RequestBody...)
@@ -745,6 +763,9 @@ func runRawHTTPDesync(ctx context.Context, input json.RawMessage, dp *desyncProb
 			}
 		}
 		if vr.CarrierResponse != nil && (vr.CarrierResponse.Truncated || vr.CarrierResponse.Error != "") {
+			incomplete = true
+		}
+		if vr.SmuggledResponse != nil && (vr.SmuggledResponse.Truncated || vr.SmuggledResponse.Error != "") {
 			incomplete = true
 		}
 		if vr.FollowerResponse != nil && (vr.FollowerResponse.Truncated || vr.FollowerResponse.Error != "") {
@@ -969,9 +990,9 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 				RecordingError string `json:"recording_error,omitempty"`
 			}
 			attempts := make([]attemptSummary, 0, len(res.Attempts))
-			incomplete := err != nil
+			incomplete := err != nil || len(recordingErrors) > 0
 			for i, a := range res.Attempts {
-				if a.Error != "" || a.Truncated {
+				if a.Error != "" || a.Truncated || perAttemptRecording[i] != "" {
 					incomplete = true
 				}
 				attempts = append(attempts, attemptSummary{

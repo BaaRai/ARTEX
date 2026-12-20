@@ -823,15 +823,27 @@ func framingForResponse(method string, status int, headers []Header) responseFra
 // Bytes read past the current response boundary stay buffered for the next
 // call, so pipelined responses on a shared socket are parsed in order.
 type rawResponseReader struct {
-	conn    net.Conn
-	buf     []byte
-	tmp     []byte
-	eof     bool
-	readErr error
+	conn        net.Conn
+	buf         []byte
+	tmp         []byte
+	maxBuffered int
+	eof         bool
+	readErr     error
 }
 
 func newRawResponseReader(conn net.Conn) *rawResponseReader {
-	return &rawResponseReader{conn: conn, tmp: make([]byte, 32*1024)}
+	return newRawResponseReaderWithLimit(conn, maxRawBodyBytes)
+}
+
+func newRawResponseReaderWithLimit(conn net.Conn, maxBodyBytes int) *rawResponseReader {
+	if maxBodyBytes <= 0 || maxBodyBytes > maxRawBodyBytes {
+		maxBodyBytes = maxRawBodyBytes
+	}
+	return &rawResponseReader{
+		conn:        conn,
+		tmp:         make([]byte, 32*1024),
+		maxBuffered: maxRawHeadBytes + maxBodyBytes,
+	}
 }
 
 func (r *rawResponseReader) consume(n int) {
@@ -941,7 +953,7 @@ func (r *rawResponseReader) next(method string) (RawHTTPResult, error) {
 				return res, nil
 			}
 		}
-		if len(r.buf) >= maxRawBuffered {
+		if len(r.buf) >= r.maxBuffered {
 			if hasHead {
 				if fr := framingForResponse(method, status, headers); fr.err == nil && fr.kind == framingEOF && !r.eof {
 					// A close-delimited body can end exactly at the cap; probe
@@ -966,7 +978,7 @@ func (r *rawResponseReader) next(method string) (RawHTTPResult, error) {
 			}
 			return RawHTTPResult{}, WrapLocalError(fmt.Errorf("response head or body exceeds buffer limits"))
 		}
-		space := maxRawBuffered - len(r.buf)
+		space := r.maxBuffered - len(r.buf)
 		readBuf := r.tmp
 		if space < len(readBuf) {
 			readBuf = r.tmp[:space]
@@ -989,6 +1001,10 @@ func (r *rawResponseReader) next(method string) (RawHTTPResult, error) {
 
 func readRawResponse(conn net.Conn, method string) (RawHTTPResult, error) {
 	return newRawResponseReader(conn).next(method)
+}
+
+func readRawResponseWithLimit(conn net.Conn, method string, maxBodyBytes int) (RawHTTPResult, error) {
+	return newRawResponseReaderWithLimit(conn, maxBodyBytes).next(method)
 }
 
 func readErrOr(parseErr, readErr error) error {

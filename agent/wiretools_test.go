@@ -239,8 +239,8 @@ func TestRaceHTTPToolPreservesCommittedAttemptsOnPartialRecorderFailure(t *testi
 		},
 	})
 	res, err := tool.Call(ctx, in, &actool.ToolContext{})
-	if err != nil || res.IsError {
-		t.Fatalf("RaceHTTP call failed: err=%v res=%s", err, res.Flatten())
+	if err != nil || !res.IsError {
+		t.Fatalf("RaceHTTP partial recorder failure should be an error result: err=%v isError=%v res=%s", err, res.IsError, res.Flatten())
 	}
 	var out struct {
 		Count           int      `json:"count"`

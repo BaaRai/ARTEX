@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/artex/traffic"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -225,5 +227,112 @@ func TestRaceHTTPToolRoundsOutputsBuckets(t *testing.T) {
 		if ex.TaskID != "88" {
 			t.Fatalf("exchange task = %q, want 88", ex.TaskID)
 		}
+	}
+}
+
+type failingAttemptRecorder struct {
+	mu     sync.Mutex
+	calls  int
+	failAt int
+}
+
+func (f *failingAttemptRecorder) RecordWireExchange(traffic.WireExchange) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	if f.calls == f.failAt {
+		return "", errors.New("disk full")
+	}
+	return "1700000000-0001", nil
+}
+
+func TestRaceHTTPToolMarksErrorWhenAttemptRecordingFails(t *testing.T) {
+	addr, got, closeFn := desyncTestServer(t, 2, func(_ int) string {
+		return "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+	})
+	defer closeFn()
+	rec := &failingAttemptRecorder{failAt: 2}
+	ctx := wireTestContext("88", []string{"127.0.0.1/32"}, rec)
+	input, _ := json.Marshal(map[string]any{
+		"requests": []map[string]any{
+			{"method": "GET", "url": "http://" + addr + "/a"},
+			{"method": "GET", "url": "http://" + addr + "/b"},
+		},
+	})
+	res, err := NewToolSet(nil, "worker").raceHTTPTool().Call(ctx, input, &actool.ToolContext{})
+	if err != nil {
+		t.Fatalf("unexpected Go error: %v", err)
+	}
+	for i := 0; i < 2; i++ {
+		<-got
+	}
+	if !res.IsError {
+		t.Fatalf("attempt recording failure must mark result IsError=true: %s", res.Flatten())
+	}
+	var out struct {
+		RecordingErrors []string `json:"recording_errors"`
+		Attempts        []struct {
+			RecordingError string `json:"recording_error"`
+		} `json:"attempts"`
+	}
+	if err := json.Unmarshal([]byte(res.Flatten()), &out); err != nil {
+		t.Fatalf("output JSON: %v %q", err, res.Flatten())
+	}
+	if len(out.RecordingErrors) != 1 || !strings.Contains(out.RecordingErrors[0], "disk full") {
+		t.Fatalf("recording_errors = %v", out.RecordingErrors)
+	}
+	if len(out.Attempts) != 2 || !strings.Contains(out.Attempts[1].RecordingError, "disk full") {
+		t.Fatalf("attempts = %+v", out.Attempts)
+	}
+}
+
+func TestDesyncProbeSchemaOmitsCarrierRawWire(t *testing.T) {
+	schema := desyncProbeSchema()
+	props := schema["properties"].(map[string]any)
+	carrierProps := props["carrier"].(map[string]any)["properties"].(map[string]any)
+	if _, ok := carrierProps["raw_wire"]; ok {
+		t.Fatal("carrier schema must omit raw_wire")
+	}
+	for _, part := range []string{"smuggled", "follower"} {
+		partProps := props[part].(map[string]any)["properties"].(map[string]any)
+		if _, ok := partProps["raw_wire"]; !ok {
+			t.Fatalf("%s schema missing raw_wire", part)
+		}
+	}
+}
+
+func TestRawHTTPDesyncProbeNotifiesTransportErrorOnceOnVariantFailures(t *testing.T) {
+	addr, got, closeFn := desyncTestServer(t, 3, func(n int) string {
+		if n == 0 {
+			return "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbase"
+		}
+		return ""
+	})
+	defer closeFn()
+	rec := &fakeTransportRecorder{}
+	ctx := wireTestContext("77", []string{"127.0.0.1/32"}, rec)
+	input, _ := json.Marshal(map[string]any{
+		"desync_probe": map[string]any{
+			"carrier":  map[string]any{"method": "POST", "url": "http://" + addr + "/car", "body": "x"},
+			"smuggled": map[string]any{"method": "GET", "url": "/admin"},
+			"follower": map[string]any{"method": "GET", "url": "/witness"},
+			"variants": []string{"cl_te", "te_cl"},
+		},
+	})
+	res, err := NewToolSet(nil, "worker").rawHTTPTool().Call(ctx, input, &actool.ToolContext{})
+	if err != nil {
+		t.Fatalf("unexpected Go error: %v", err)
+	}
+	for i := 0; i < 3; i++ {
+		<-got
+	}
+	if !res.IsError {
+		t.Fatalf("variant transport failure should mark result incomplete: %s", res.Flatten())
+	}
+	rec.mu.Lock()
+	transport := append([]string(nil), rec.transport...)
+	rec.mu.Unlock()
+	if len(transport) != 1 {
+		t.Fatalf("transport error notifications = %d (%v), want 1", len(transport), transport)
 	}
 }

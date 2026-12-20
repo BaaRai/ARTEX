@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"sort"
@@ -130,30 +131,32 @@ func wireBodyForShape(r RawHTTPResult) []byte {
 	}
 	out := make([]byte, 0, len(body))
 	for len(body) > 0 && len(out) < maxShapeBodyBytes {
-		idx := bytes.Index(body, []byte("\r\n"))
-		if idx < 0 {
+		nl := bytes.IndexByte(body, '\n')
+		if nl < 0 {
 			break
 		}
-		line := strings.TrimSpace(string(body[:idx]))
-		if semi := strings.IndexByte(line, ';'); semi >= 0 {
-			line = strings.TrimSpace(line[:semi])
+		lineBytes := body[:nl]
+		if len(lineBytes) > 0 && lineBytes[len(lineBytes)-1] == '\r' {
+			lineBytes = lineBytes[:len(lineBytes)-1]
 		}
-		n, err := strconv.ParseUint(line, 16, 63)
-		if err != nil {
+		n, err := parseChunkSize(string(lineBytes))
+		if err != nil || n < 0 {
 			break
 		}
-		body = body[idx+2:]
+		body = body[nl+1:]
 		if n == 0 {
 			break
 		}
-		if uint64(len(body)) < n {
+		if int64(len(body)) < n {
 			out = append(out, body...)
 			break
 		}
 		out = append(out, body[:n]...)
 		body = body[n:]
-		if len(body) >= 2 && body[0] == '\r' && body[1] == '\n' {
+		if bytes.HasPrefix(body, []byte("\r\n")) {
 			body = body[2:]
+		} else if bytes.HasPrefix(body, []byte("\n")) {
+			body = body[1:]
 		} else {
 			break
 		}
@@ -172,7 +175,10 @@ func setCookieNames(headers []Header) []string {
 			continue
 		}
 		first := strings.TrimSpace(strings.SplitN(h.Value, ";", 2)[0])
-		name, _, _ := strings.Cut(first, "=")
+		name, _, ok := strings.Cut(first, "=")
+		if !ok {
+			continue
+		}
 		name = strings.TrimSpace(name)
 		if name == "" || seen[name] {
 			continue
@@ -203,10 +209,11 @@ var DefaultDesyncVariants = []string{
 // only connected/validated target; Host headers on all three requests may name
 // an internal virtual host because they do not change the pinned socket.
 type DesyncProbeRequest struct {
-	Carrier  RawHTTPRequest `json:"carrier"`
-	Smuggled RawHTTPRequest `json:"smuggled"`
-	Follower RawHTTPRequest `json:"follower"`
-	Variants []string       `json:"variants,omitempty"`
+	Carrier   RawHTTPRequest `json:"carrier"`
+	Smuggled  RawHTTPRequest `json:"smuggled"`
+	Follower  RawHTTPRequest `json:"follower"`
+	Variants  []string       `json:"variants,omitempty"`
+	SendCheck func() error   `json:"-"`
 }
 
 // DesyncCompiled is the exact wire bytes compiled for one variant.
@@ -335,7 +342,6 @@ func cloneCarrierForVariant(carrier RawHTTPRequest, base *url.URL, headers []Hea
 	out := carrier
 	out.Headers = headers
 	out.Body = body
-	out.RawWire = nil
 	out.AllowAmbiguousFraming = true
 	out.AllowArbitraryHost = true
 	out.URL = base.String()
@@ -343,9 +349,6 @@ func cloneCarrierForVariant(carrier RawHTTPRequest, base *url.URL, headers []Hea
 	if err != nil {
 		return RawHTTPRequest{}, nil, nil, targetInfo{}, err
 	}
-	wireBytes := make([]byte, 0, len(head)+len(bodyOut))
-	wireBytes = append(wireBytes, head...)
-	wireBytes = append(wireBytes, bodyOut...)
 	return out, head, bodyOut, ti, nil
 }
 
@@ -376,6 +379,12 @@ func withFramingHeaders(headers []Header, cl []string, te Header) []Header {
 // CompileDesyncProbe validates and compiles the requested variants without
 // dialing. Variants default to DefaultDesyncVariants.
 func CompileDesyncProbe(req DesyncProbeRequest) ([]DesyncCompiled, error) {
+	if len(req.Variants) > len(DefaultDesyncVariants) {
+		return nil, fmt.Errorf("desync_probe variants count %d exceeds maximum %d", len(req.Variants), len(DefaultDesyncVariants))
+	}
+	if len(req.Carrier.RawWire) > 0 {
+		return nil, errors.New("desync_probe carrier must not set raw_wire")
+	}
 	carrierTI, carrierURL, err := parseRequestURL(req.Carrier.URL)
 	if err != nil {
 		return nil, fmt.Errorf("desync_probe carrier: %w", err)
@@ -403,6 +412,11 @@ func CompileDesyncProbe(req DesyncProbeRequest) ([]DesyncCompiled, error) {
 		return nil, fmt.Errorf("desync_probe follower: %w", err)
 	}
 	followerWire := append(append([]byte(nil), followerHead...), followerBody...)
+	smuggledMethod := requestMethodForWire(smuggled, smuggledHead)
+	followerMethod := requestMethodForWire(follower, followerHead)
+	if strings.EqualFold(smuggledMethod, "HEAD") != strings.EqualFold(followerMethod, "HEAD") {
+		return nil, errors.New("desync_probe smuggled and follower must both be HEAD or both be non-HEAD")
+	}
 	variants := req.Variants
 	if len(variants) == 0 {
 		variants = append([]string(nil), DefaultDesyncVariants...)
@@ -507,7 +521,7 @@ func readDesyncResponses(conn net.Conn, methods []string, deadline time.Time) ([
 		if i < len(methods) {
 			method = methods[i]
 		}
-		if i == 0 {
+		if i < 2 {
 			_ = conn.SetReadDeadline(deadline)
 		} else {
 			idle := time.Now().Add(desyncResponseIdle)
@@ -518,10 +532,21 @@ func readDesyncResponses(conn net.Conn, methods []string, deadline time.Time) ([
 		}
 		res, err := rr.next(method)
 		if err != nil {
+			if len(res.ResponseHead) > 0 && res.StatusCode > 0 {
+				res.Error = err.Error()
+				res.Truncated = true
+				out = append(out, res)
+			}
 			if i == 0 {
 				return out, err
 			}
-			break
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if i == 2 && isTimeout(err) && len(res.ResponseHead) == 0 {
+				break
+			}
+			return out, err
 		}
 		out = append(out, res)
 		if res.Truncated {
@@ -567,7 +592,9 @@ func DesyncProbe(ctx context.Context, req DesyncProbeRequest, dial DialContext) 
 	}
 	// Baseline: follower alone on a clean connection. Keep a partial baseline
 	// result on read error so the caller can still record the exchange.
-	baseline, err := DoRawHTTP(ctx, follower, dial)
+	baselineReq := follower
+	baselineReq.SendCheck = combinedSendChecks(req.SendCheck, []RawHTTPRequest{follower})
+	baseline, err := DoRawHTTP(ctx, baselineReq, dial)
 	if err != nil {
 		return DesyncProbeResult{Baseline: baseline}, err
 	}
@@ -575,18 +602,12 @@ func DesyncProbe(ctx context.Context, req DesyncProbeRequest, dial DialContext) 
 	out := DesyncProbeResult{Baseline: baseline}
 	smuggled, _ := normalizeDesyncPart(req.Smuggled, carrierURL, "smuggled")
 	carrierNorm, _ := normalizeDesyncPart(req.Carrier, carrierURL, "carrier")
-	checkAll := combinedSendChecks(nil, []RawHTTPRequest{carrierNorm, smuggled, follower})
+	checkAll := combinedSendChecks(req.SendCheck, []RawHTTPRequest{carrierNorm, smuggled, follower})
 	carrierMethod := requestMethodForWire(carrierNorm, compiled[0].CarrierHead)
-	smuggledMethod := requestMethodForWire(smuggled, compiled[0].SmuggledWire)
 	followerMethod := requestMethodForWire(follower, compiled[0].FollowerWire)
 	_ = carrierTI
 	for _, c := range compiled {
 		vr := DesyncVariantResult{Variant: c.Variant}
-		if err := runSendCheck(checkAll); err != nil {
-			vr.Error = err.Error()
-			out.Variants = append(out.Variants, vr)
-			continue
-		}
 		start := time.Now()
 		deadline := requestDeadline(ctx, carrierNorm, start)
 		conn, derr := dialRawWithDeadline(ctx, carrierNorm, carrierTI, dial, deadline, "http/1.1")
@@ -596,6 +617,7 @@ func DesyncProbe(ctx context.Context, req DesyncProbeRequest, dial DialContext) 
 			out.Variants = append(out.Variants, vr)
 			continue
 		}
+		sendCheckFailed := false
 		func() {
 			graceful := true
 			stopCancel := interruptConnOnCancel(ctx, conn)
@@ -608,15 +630,26 @@ func DesyncProbe(ctx context.Context, req DesyncProbeRequest, dial DialContext) 
 				}
 			}()
 			_ = conn.SetWriteDeadline(deadline)
+			if err := runSendCheck(checkAll); err != nil {
+				graceful = false
+				sendCheckFailed = true
+				vr.Error = err.Error()
+				return
+			}
 			if _, werr := writeAllCount(conn, c.FullWire); werr != nil {
 				graceful = false
 				vr.Error = fmt.Sprintf("desync write: %v", werr)
 				vr.TransportError = true
 				return
 			}
-			responses, rerr := readDesyncResponses(conn, []string{carrierMethod, smuggledMethod, followerMethod}, deadline)
+			responses, rerr := readDesyncResponses(conn, []string{carrierMethod, followerMethod, followerMethod}, deadline)
 			if rerr != nil {
 				graceful = false
+				vr.Error = rerr.Error()
+				lastHadHead := len(responses) > 0 && responses[len(responses)-1].Error != ""
+				if !lastHadHead {
+					vr.TransportError = !IsLocalError(rerr)
+				}
 			}
 			for i := range responses {
 				if responses[i].Truncated {
@@ -630,10 +663,6 @@ func DesyncProbe(ctx context.Context, req DesyncProbeRequest, dial DialContext) 
 			vr.ResponseCount = len(responses)
 			switch len(responses) {
 			case 0:
-				if rerr != nil {
-					vr.Error = rerr.Error()
-					vr.TransportError = !IsLocalError(rerr)
-				}
 				graceful = false
 			case 1:
 				carrierRes := responses[0]
@@ -657,10 +686,11 @@ func DesyncProbe(ctx context.Context, req DesyncProbeRequest, dial DialContext) 
 				setDesyncRequestBytes(&followerRes, c.FollowerWire)
 				vr.FollowerResponse = &followerRes
 			}
-			if rerr != nil && len(responses) == 0 {
-				graceful = false
-			}
 		}()
+		if sendCheckFailed {
+			out.Variants = append(out.Variants, vr)
+			break
+		}
 		if vr.FollowerResponse == nil {
 			vr.StatusChanged, vr.HeadersChanged, vr.SkeletonChanged = true, true, true
 			vr.Deviation = fmt.Sprintf("missing follower response (got %d response(s))", vr.ResponseCount)
