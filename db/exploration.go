@@ -1489,6 +1489,25 @@ func (s *ExplorationStore) settleIntentClaimResult(id int64, token string, res s
 	return fmt.Errorf("%w: result write for intent %d rejected", ErrIntentClaimLost, id)
 }
 
+// SettleIntentUnclaimed settles an intent whose expired claim ResetRunningIntents
+// swept back to 'open', but only while no other worker has taken it over since.
+// The sweep leaves owner on the row and clears the token, so the CAS matches
+// state='open' AND unclaim_token IS NULL AND owner=<the last claimer>. A newer
+// claim (state='running' with a fresh token, or another owner) matches nothing:
+// the method reports settled=false and writes nothing, so the caller's result
+// stays void and the new claimer reports it instead.
+func (s *ExplorationStore) SettleIntentUnclaimed(id int64, owner, state string) (bool, error) {
+	terminal := state == "done" || state == "blocked" || state == "exhausted" || state == "stopped"
+	res, err := s.db.Exec(`UPDATE exploration_nodes
+SET state=$1, blocked_reason=NULL, content_version=content_version+1, completed_at = CASE WHEN $4 THEN now() ELSE NULL END, unclaim_token=NULL
+WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state='open' AND unclaim_token IS NULL AND owner=$5`, state, id, s.expID, terminal, owner)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
+}
+
 // Stats returns node counts grouped by kind (for dashboard).
 func (s *ExplorationStore) Stats() (map[string]int, error) {
 	rows, err := s.db.Query(`SELECT kind, count(*) FROM exploration_nodes WHERE exploration_id=$1 GROUP BY kind`, s.expID)

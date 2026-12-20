@@ -1,0 +1,122 @@
+package server
+
+import (
+	"context"
+	"iter"
+	"testing"
+	"time"
+
+	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/norma/llm"
+)
+
+// claimLostProvider holds its first model call until the run context is
+// cancelled — the claim-loss cancellation lands while the run is mid-flight —
+// and then finishes with a plain-text completion. That is the shape of a run
+// which had completed when its claim was lost (#1195): the terminal reason is
+// ReasonCompleted and Execute returns no error.
+type claimLostProvider struct{}
+
+func (claimLostProvider) Stream(ctx context.Context, _ llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	return func(yield func(llm.StreamEvent, error) bool) {
+		select {
+		case <-ctx.Done():
+		case <-time.After(30 * time.Second):
+			panic("claimLostProvider: the run context was never cancelled")
+		}
+		if !yield(llm.StreamEvent{Type: llm.SETextDelta, Text: "probe finished"}, nil) {
+			return
+		}
+		yield(llm.StreamEvent{Type: llm.SEMessageDelta, StopReason: "end_turn"}, nil)
+	}
+}
+
+func (claimLostProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	return accumulateStreamForTest(ctx, claimLostProvider{}.Stream, req)
+}
+
+// sweepClaimedIntent claims a fresh intent for "work#1", expires its claim on
+// the database clock and sweeps it back to open with ResetRunningIntents. With
+// reClaim, "work#2" takes the swept intent over before the run settles. It
+// returns the original claim token; the run under test carries a superseded
+// one, as a stale worker's does after a takeover.
+func sweepClaimedIntent(t *testing.T, f *targetScopeFixture, task *Task, intentID int64, reClaim bool) string {
+	t.Helper()
+	token, err := task.Store.ClaimIntentToken(intentID, "work#1")
+	if err != nil || token == "" {
+		t.Fatalf("claim: token=%q err=%v", token, err)
+	}
+	if _, err := f.m.pg.Exec(`UPDATE exploration_nodes SET last_heartbeat_at = now() - $2 * INTERVAL '1 second' WHERE id=$1`,
+		intentID, (db.IntentClaimTTL + time.Second).Seconds()); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := task.Store.ResetRunningIntents(); err != nil || n != 1 {
+		t.Fatalf("sweep: reclaimed=%d err=%v", n, err)
+	}
+	if reClaim {
+		if other, err := task.Store.ClaimIntentToken(intentID, "work#2"); err != nil || other == "" {
+			t.Fatalf("re-claim: token=%q err=%v", other, err)
+		}
+	}
+	return token
+}
+
+// runClaimLostIntent runs one intent to a completed stop whose claim was lost:
+// the run carries a superseded token and a claimedAt old enough that the lease
+// timer (IntentClaimTTL - interval) cancels the run ~5s in, while the provider
+// still holds the model call. It returns the intent's state afterwards.
+func runClaimLostIntent(t *testing.T, f *targetScopeFixture, task *Task, intentID int64, token string) string {
+	t.Helper()
+	intent, err := task.Store.GetNode(intentID)
+	if err != nil || intent == nil {
+		t.Fatalf("intent=%v err=%v", intent, err)
+	}
+	worker := agent.NewWorker(claimLostProvider{}, "test-model", f.m.dir, nil, 0, 20)
+	if !f.e.beginTaskOperation(task.ID) {
+		t.Fatal("beginTaskOperation failed")
+	}
+	f.e.runIntent(context.Background(), task, "work#1", worker, intent, "superseded-"+token, time.Now().Add(-70*time.Second), "", "")
+	f.e.decInflight(task.ID)
+
+	got, err := task.Store.GetNode(intentID)
+	if err != nil || got == nil {
+		t.Fatalf("intent=%v err=%v", got, err)
+	}
+	return got.State
+}
+
+// A completed run whose claim was swept back to 'open' without a newer claim
+// keeps its result: the engine settles the intent against the swept state
+// instead of discarding it, so the planner is woken with the finished intent
+// and the intent is not executed again from scratch (#1195).
+func TestClaimLostCompletedRunKeepsResult(t *testing.T) {
+	f := newTargetScopeFixture(t)
+	task := f.newTask(t)
+	intentID, err := task.Store.AddIntent(map[string]any{"summary": "probe the estate"}, 1, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := sweepClaimedIntent(t, f, task, intentID, false)
+
+	if state := runClaimLostIntent(t, f, task, intentID, token); state != "done" {
+		t.Fatalf("intent state=%q after the completed run lost its claim, want done", state)
+	}
+}
+
+// The same completed run, but a newer claim already took the swept intent
+// over: the CAS against the swept state matches nothing, so the result stays
+// void and the new claimer's running claim is left untouched (#1195).
+func TestClaimLostCompletedRunYieldsToNewClaim(t *testing.T) {
+	f := newTargetScopeFixture(t)
+	task := f.newTask(t)
+	intentID, err := task.Store.AddIntent(map[string]any{"summary": "probe the estate"}, 1, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := sweepClaimedIntent(t, f, task, intentID, true)
+
+	if state := runClaimLostIntent(t, f, task, intentID, token); state != "running" {
+		t.Fatalf("intent state=%q after the completed run lost its claim to work#2, want the new claim's running", state)
+	}
+}

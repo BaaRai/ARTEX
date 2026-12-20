@@ -318,6 +318,107 @@ func TestSettleIntentClaimBlockedAndStateConflict(t *testing.T) {
 	}
 }
 
+// A completed run whose claim was swept back to 'open' can still settle its
+// own result: SettleIntentUnclaimed is the CAS against the swept state — the
+// sweep keeps the owner on the row and clears the token — and it must match
+// only while no newer claim exists.
+func TestSettleIntentUnclaimedSettlesSweptClaim(t *testing.T) {
+	d, a, _ := openClaimInstances(t)
+	id := addClaimIntent(t, a)
+	claimIntentToken(t, a, id, "work#1")
+
+	ageClaimHeartbeat(t, d, id, IntentClaimTTL+time.Second)
+	mustResetRunning(t, a, 1)
+
+	settled, err := a.SettleIntentUnclaimed(id, "work#1", "done")
+	if err != nil || !settled {
+		t.Fatalf("settle the swept claim: settled=%v err=%v", settled, err)
+	}
+	var completedAt sql.NullTime
+	if err := d.QueryRow(`SELECT completed_at FROM exploration_nodes WHERE id=$1`, id).Scan(&completedAt); err != nil {
+		t.Fatal(err)
+	}
+	if !completedAt.Valid {
+		t.Fatal("settled done intent has no completed_at")
+	}
+	if row := readClaimRow(t, d, id); row.state != "done" || row.token.Valid {
+		t.Fatalf("settled intent: %+v, want done with no token", row)
+	}
+}
+
+// A newer claim on the swept intent fences the previous claimer's settle: the
+// CAS matches nothing, so the result stays void and the new claimer reports
+// it instead.
+func TestSettleIntentUnclaimedRejectsTakenOverClaim(t *testing.T) {
+	d, a, b := openClaimInstances(t)
+	id := addClaimIntent(t, a)
+	claimIntentToken(t, a, id, "work#1")
+
+	ageClaimHeartbeat(t, d, id, IntentClaimTTL+time.Second)
+	mustResetRunning(t, b, 1)
+	current := claimIntentToken(t, b, id, "work#2")
+
+	settled, err := a.SettleIntentUnclaimed(id, "work#1", "done")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settled {
+		t.Fatal("settled an intent a newer claim holds")
+	}
+	if row := readClaimRow(t, d, id); row.state != "running" || row.token.String != current {
+		t.Fatalf("rejected settle changed the intent: %+v", row)
+	}
+	// The new claimer's own fenced settle still works.
+	if err := b.SettleIntentClaim(id, current, "done"); err != nil {
+		t.Fatalf("new claimer result write: %v", err)
+	}
+}
+
+// The owner fence: a run that is not the intent's last claimer (another worker
+// slot or engine instance) cannot settle the swept intent.
+func TestSettleIntentUnclaimedRejectsOtherOwner(t *testing.T) {
+	d, a, _ := openClaimInstances(t)
+	id := addClaimIntent(t, a)
+	claimIntentToken(t, a, id, "work#1")
+
+	ageClaimHeartbeat(t, d, id, IntentClaimTTL+time.Second)
+	mustResetRunning(t, a, 1)
+
+	settled, err := a.SettleIntentUnclaimed(id, "work#2", "done")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settled {
+		t.Fatal("settled a swept intent owned by another worker")
+	}
+	if row := readClaimRow(t, d, id); row.state != "open" {
+		t.Fatalf("rejected settle changed the intent: %+v", row)
+	}
+}
+
+// A live claim (not yet swept) and a never-claimed intent (no owner) are both
+// out of scope for the swept-state CAS.
+func TestSettleIntentUnclaimedRejectsLiveAndNeverClaimed(t *testing.T) {
+	d, a, _ := openClaimInstances(t)
+
+	live := addClaimIntent(t, a)
+	claimIntentToken(t, a, live, "work#1")
+	if settled, err := a.SettleIntentUnclaimed(live, "work#1", "done"); err != nil || settled {
+		t.Fatalf("settle a live claim: settled=%v err=%v", settled, err)
+	}
+	if row := readClaimRow(t, d, live); row.state != "running" {
+		t.Fatalf("live claim changed: %+v", row)
+	}
+
+	never := addClaimIntent(t, a)
+	if settled, err := a.SettleIntentUnclaimed(never, "work#1", "done"); err != nil || settled {
+		t.Fatalf("settle a never-claimed intent: settled=%v err=%v", settled, err)
+	}
+	if row := readClaimRow(t, d, never); row.state != "open" {
+		t.Fatalf("never-claimed intent changed: %+v", row)
+	}
+}
+
 func TestClaimPausedIntentTokenStartsLease(t *testing.T) {
 	d, a, b := openClaimInstances(t)
 	id := addClaimIntent(t, a)

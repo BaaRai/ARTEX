@@ -1815,10 +1815,34 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		e.touch(t.ID)
 		return true
 	}
-	// The heartbeat was rejected: the claim expired and another worker took the
-	// intent over. This run's result is void and the intent state is not ours to
-	// write (the fence would reject every write below).
+	// The heartbeat was rejected: the claim expired and another worker may have
+	// taken the intent over. A run interrupted mid-flight has no result to keep:
+	// the swept intent is back on the frontier and its next claimer resumes it
+	// from the transcript. A run that had already completed is not necessarily
+	// void, though: if the expired claim was merely swept back to 'open' without
+	// a newer claim, settle the result against the swept state (the CAS matches
+	// nothing once another worker holds the intent). Only that real takeover
+	// discards the result.
 	if errors.Is(workCause, agent.AbortWorkClaimLost) {
+		if err == nil {
+			state := "done"
+			if reason == harness.ReasonMaxTurns || reason == harness.ReasonTimeout {
+				state = "exhausted"
+			}
+			settled, serr := t.Store.SettleIntentUnclaimed(intent.ID, name, state)
+			if serr != nil {
+				log.Printf("[worker %s] task %s intent #%d claim lost: failed to settle the unclaimed intent as %s: %v", name, t.ID, intent.ID, state, serr)
+			} else if settled {
+				log.Printf("[worker %s] task %s intent #%d finished: %s (wrote back %s) after its claim was lost; no newer claim, kept the result", name, t.ID, intent.ID, state, wrote)
+				e.touch(t.ID)
+				resultID := lastResultActivityID.Load()
+				if resultID == 0 {
+					resultID = -1 // this run stored no result; do not fall back to another run
+				}
+				t.NotifyDoneWithResult(intent.ID, resultID) // wake the planner with the kept result
+				return true
+			}
+		}
 		log.Printf("[worker %s] task %s intent #%d claim lost to another worker, result discarded", name, t.ID, intent.ID)
 		return true
 	}
