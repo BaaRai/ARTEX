@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"slices"
 	"sort"
@@ -105,17 +106,21 @@ func (t *Traffic) AISurface(ctx context.Context, host string, limit int) (AISurf
 		limit = aiSurfaceMaxLimit
 	}
 
+	includeSub := net.ParseIP(hostName) == nil && port == ""
+	whereSQL, whereArgs := buildSignalWhere(hostName, port, includeSub)
+	displayHost := hostName
+	if port != "" {
+		displayHost = net.JoinHostPort(hostName, port)
+	}
+
 	q := `SELECT e.id, e.method, COALESCE(e.url_template, ''), e.url, e.status, COALESCE(e.content_type, ''),
 COALESCE(b.req_head, ''), substr(b.req_body, 1, ?), COALESCE(b.resp_head, ''), substr(b.resp_body, 1, ?)
 FROM exchanges e
 LEFT JOIN exchange_bodies b ON b.id = e.id
-WHERE (lower(e.host) = ? OR lower(e.host) LIKE ?)`
-	args := []any{aiSurfaceBodyCap, aiSurfaceBodyCap, hostName, "%." + hostName}
-	if port != "" {
-		q += ` AND e.url LIKE ?`
-		args = append(args, "%:"+port+"%")
-	}
-	q += ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
+WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
+	args := make([]any, 0, 2+len(whereArgs)+1)
+	args = append(args, aiSurfaceBodyCap, aiSurfaceBodyCap)
+	args = append(args, whereArgs...)
 	args = append(args, aiSurfaceScanLimit+1)
 
 	rows, err := t.db.QueryContext(ctx, q, args...)
@@ -422,7 +427,7 @@ WHERE (lower(e.host) = ? OR lower(e.host) LIKE ?)`
 	}
 
 	return AISurfaceReport{
-		Host:           hostName,
+		Host:           displayHost,
 		Scanned:        scanned,
 		ScanTruncated:  scanTruncated,
 		EndpointCount:  totalEndpoints,

@@ -177,9 +177,32 @@ func decodePayloadScope(payload json.RawMessage) (outcome string, scope *FactObs
 	return strings.TrimSpace(p.Outcome), norm
 }
 
+func decodePayloadNegationAudit(payload json.RawMessage) (negationScope, riskClass string, openCells int) {
+	var p struct {
+		NegationScope     string `json:"negation_scope"`
+		NegationRiskClass string `json:"negation_risk_class"`
+		OpenCellsForClass int    `json:"open_cells_for_class"`
+	}
+	if json.Unmarshal(payload, &p) != nil {
+		return "", "", 0
+	}
+	if strings.TrimSpace(p.NegationScope) != negationScopeLocalOnly {
+		return "", "", 0
+	}
+	rc := strings.ToLower(strings.TrimSpace(p.NegationRiskClass))
+	if !isSafeNegationRiskClass(rc) {
+		rc = ""
+	}
+	if p.OpenCellsForClass < 0 {
+		p.OpenCellsForClass = 0
+	}
+	return negationScopeLocalOnly, rc, p.OpenCellsForClass
+}
+
 // attachCompactFactScope enriches a compact fact map (used by recent_facts,
-// list_facts, and task_brief) with outcome, sanitized observation_scope, and a
-// visible scope_warning whenever a negative fact omits actor or method.
+// list_facts, and task_brief) with outcome, sanitized observation_scope, a
+// visible scope_warning whenever a negative fact omits actor or method, and
+// local-only negation audit metadata when present.
 func attachCompactFactScope(m map[string]any, n *db.Node) {
 	if n == nil {
 		return
@@ -194,6 +217,15 @@ func attachCompactFactScope(m map[string]any, n *db.Node) {
 	}
 	if warn := factScopeWarning(validOutcome, scope); warn != "" {
 		m["scope_warning"] = warn
+	}
+	if negScope, negClass, openCells := decodePayloadNegationAudit(n.Payload); negScope != "" {
+		m["negation_scope"] = negScope
+		if negClass != "" {
+			m["negation_risk_class"] = negClass
+		}
+		if openCells > 0 {
+			m["open_cells_for_class"] = openCells
+		}
 	}
 }
 

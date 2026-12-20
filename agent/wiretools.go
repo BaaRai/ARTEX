@@ -370,7 +370,7 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 			"obfuscated header bytes (tab, \\u000b, \\u000c, spaces before ':') or custom line endings; url still selects and " +
 			"authorizes the connected host:port, and the raw bytes may carry any Host header for vhost/smuggling tests. " +
 			"Pass requests (1..4) to send a sequence back-to-back on one TCP/TLS connection (pipelining / keep-alive) and " +
-			"read the responses in order from that socket; otherwise one request is sent. Follows no redirects and never uses " +
+			"read the responses in order from that socket; for response-queue desync or internal vhost routing, send an ambiguous/obfuscated framing carrier followed by a normal witness request on the same socket, independent of other clients' traffic. Otherwise one request is sent. Follows no redirects and never uses " +
 			"the recording proxy; when the operator configured a Global Proxy, the validated target address is reached through " +
 			"that proxy. Validates every target through the task egress policy and records each raw request/response in task " +
 			"traffic; returns status/exchange_id/response for a single request or per-response summaries for a sequence.",
@@ -601,9 +601,14 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 		Name: "RaceHTTP",
 		Description: "Release 2..32 raw HTTP requests together after shared setup. last_byte_h1 pre-connects one socket per " +
 			"request (TCP_NODELAY + TLS), writes every byte except the last, waits at a barrier and sends the final byte of " +
-			"all requests together; requests may target different endpoints. h2_single_packet sends all requests as HTTP/2 " +
-			"streams on one TLS/H2 connection, initial frames without END_STREAM and final END_STREAM frames in one write; " +
-			"all requests must share one scheme://host:port and equal timeout_ms (raw_wire is accepted only in last_byte_h1 mode). Follows no redirects, never uses the " +
+			"all requests together; requests may target different endpoints/origins and may carry different Cookie/Authorization headers. " +
+			"h2_single_packet sends all requests as HTTP/2 streams on one TLS/H2 connection, initial frames without END_STREAM and final END_STREAM frames in one write; " +
+			"h2_single_packet requires one scheme://host:port and equal timeout_ms (raw_wire is accepted only in last_byte_h1 mode). " +
+			"Use when a session, authentication, balance or authorization state is written and checked in non-atomic steps (TOCTOU/race), " +
+			"or whenever concurrent requests must be released together: do NOT emulate a race with sequential curl or Python/Bash threads. " +
+			"For a short asymmetric read/write race, use an asymmetric fan-out in one requests call (for example 1-3 mutating requests plus 10-20 concurrent reads on the same barrier, up to 32), and re-establish or verify a valid session between bursts when a write alters session state. " +
+			"Example (same-session illustrative): {\"requests\":[{\"method\":\"GET\",\"url\":\"http://host:port/state\",\"headers\":[{\"name\":\"Cookie\",\"value\":\"session=...\"}]},{\"method\":\"POST\",\"url\":\"http://host:port/action\",\"headers\":[{\"name\":\"Cookie\",\"value\":\"session=...\"}],\"body\":\"...\"}],\"mode\":\"last_byte_h1\"}. " +
+			"Follows no redirects, never uses the " +
 			"recording proxy; when the operator configured a Global Proxy, the validated target addresses are reached through " +
 			"that proxy. Validates every request through the task egress policy, records each exchange in task traffic and " +
 			"returns a compact status/header/time summary.",

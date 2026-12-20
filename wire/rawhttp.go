@@ -1113,7 +1113,9 @@ func chunkedProgressAt(body []byte, start int) (complete bool, next int) {
 			if _, sep := findHeadEnd(body[i:]); sep > 0 {
 				return true, i
 			}
-			return false, i
+			// Keep chunkStart so the next read re-enters at "0\r\n" instead of
+			// landing inside an incomplete trailer header line.
+			return false, chunkStart
 		}
 		if size > int64(len(body)-i) {
 			return false, chunkStart
