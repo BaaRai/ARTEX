@@ -255,10 +255,10 @@ func TestDockerCaptureReplacesWorkerWithoutMount(t *testing.T) {
 
 func TestCaptureExecEnv(t *testing.T) {
 	in := map[string]string{"SSL_CERT_FILE": "/app/data/traffic/_ca/mitmproxy-ca-cert.pem", "NODE_EXTRA_CA_CERTS": "/app/x.pem", "FOO": "bar"}
-	if got := captureExecEnv(in, false, false, false); !mapsEqual(got, in) {
+	if got := captureExecEnv(in, false, false, false, "artex-egress-t1", ""); !mapsEqual(got, in) {
 		t.Fatalf("capture off changed the env: %v", got)
 	}
-	got := captureExecEnv(in, true, true, true)
+	got := captureExecEnv(in, true, true, true, "artex-egress-t1", "")
 	for _, k := range captureEnvNames {
 		if got[k] != WorkerCaptureDir+"/ca.pem" {
 			t.Fatalf("%s = %q, want the worker capture CA", k, got[k])
@@ -267,11 +267,25 @@ func TestCaptureExecEnv(t *testing.T) {
 	if got["FOO"] != "bar" || in["SSL_CERT_FILE"] != "/app/data/traffic/_ca/mitmproxy-ca-cert.pem" {
 		t.Fatalf("env = %v, input = %v", got, in)
 	}
-	got = captureExecEnv(in, true, false, false)
+	if _, ok := got["HTTP_PROXY"]; ok {
+		t.Fatalf("empty call token unexpectedly injected HTTP_PROXY: %v", got)
+	}
+	const callTok = "0123456789abcdef0123456789abcdef"
+	gotTok := captureExecEnv(in, true, true, true, "artex-egress-t1", callTok)
+	wantProxy := "http://artex-call:" + callTok + "@artex-egress-t1:3128"
+	for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
+		if gotTok[k] != wantProxy {
+			t.Fatalf("%s = %q, want %q", k, gotTok[k], wantProxy)
+		}
+	}
+	got = captureExecEnv(in, true, false, false, "artex-egress-t1", callTok)
 	for _, k := range captureEnvNames {
 		if _, ok := got[k]; ok {
 			t.Fatalf("unchained capture kept %s=%q", k, got[k])
 		}
+	}
+	if _, ok := got["HTTP_PROXY"]; ok {
+		t.Fatalf("unchained capture injected HTTP_PROXY: %v", got)
 	}
 }
 
