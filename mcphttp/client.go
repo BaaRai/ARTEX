@@ -1133,6 +1133,21 @@ func decodeRPC(r io.Reader) (*rpcResponse, error) {
 	return &out, nil
 }
 
+// registerPending admits and registers one legacy call atomically with the
+// stream reader's admission close and pending sweep: holding pendingMu across
+// the check and the registration means a call either registers in time to be
+// failed by the sweep, or is refused as reconnecting.
+func (c *Client) registerPending(ctx context.Context, id int) (chan *rpcResponse, error) {
+	c.pendingMu.Lock()
+	defer c.pendingMu.Unlock()
+	if !c.streamAccepting.Load() && !isLegacyInitCall(ctx) {
+		return nil, errors.New("mcp sse stream reconnecting")
+	}
+	ch := make(chan *rpcResponse, 1)
+	c.pending[id] = ch
+	return ch, nil
+}
+
 // legacyRoundTrip posts to the endpoint announced by GET /sse. The HTTP POST
 // only acknowledges receipt; the JSON-RPC response arrives on the SSE stream.
 // Calls run concurrently: the pending map is keyed by request id and the stream
@@ -1158,10 +1173,13 @@ func (c *Client) legacyRoundTrip(ctx context.Context, body rpcRequest, expectRes
 	}
 	var responseCh chan *rpcResponse
 	if expectResp {
-		responseCh = make(chan *rpcResponse, 1)
-		c.pendingMu.Lock()
-		c.pending[body.ID] = responseCh
-		c.pendingMu.Unlock()
+		// Register under the lock the stream reader takes to close admission
+		// and fail pending calls: a call cannot pass the admission check and
+		// then register after the sweep, where nothing would ever fail it.
+		var rerr error
+		if responseCh, rerr = c.registerPending(ctx, body.ID); rerr != nil {
+			return nil, rerr
+		}
 		defer func() {
 			c.pendingMu.Lock()
 			delete(c.pending, body.ID)

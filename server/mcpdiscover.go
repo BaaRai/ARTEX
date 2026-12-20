@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -125,7 +126,15 @@ func (s *Server) discoverAndCacheMCP(ctx context.Context, m *db.MCPServer) error
 	}
 	tools := make([]db.MCPTool, 0, len(ts))
 	for _, t := range ts {
-		tools = append(tools, db.MCPTool{Name: t.Name(), Description: t.Description()})
+		entry := db.MCPTool{Name: t.Name(), Description: t.Description()}
+		// Keep the input schema the server returned: the detail UI shows it
+		// without waiting for an agent run.
+		if schema := t.InputSchema(); len(schema) > 0 {
+			if raw, merr := json.Marshal(schema); merr == nil {
+				entry.Schema = raw
+			}
+		}
+		tools = append(tools, entry)
 	}
 	// Health and tool cache publish in one revision-fenced transaction: an
 	// edit that landed while discovery ran (which also resets the cache)

@@ -167,6 +167,12 @@ func readHostLines(r io.Reader, s *scanIngest, label string) error {
 		if strings.HasPrefix(line, "#") {
 			return
 		}
+		// Check admission once per record: addURL and addHost also count a
+		// cap rejection, so probing again below would count one dropped
+		// host twice.
+		if s.full() {
+			return
+		}
 		if u, _ := s.addURL(line); u != "" {
 			urls++
 			s.Events++
@@ -176,10 +182,9 @@ func readHostLines(r io.Reader, s *scanIngest, label string) error {
 		if h := s.addHost(strings.TrimSuffix(line, ".")); h != "" {
 			s.Events++
 			items = append(items, h)
-		} else if !s.full() {
+		} else {
 			// Neither a URL nor a host: count it so an all-invalid file is
-			// distinguishable from an empty one. The item cap is not a
-			// parse failure and keeps its own accounting.
+			// distinguishable from an empty one.
 			s.skip("invalid_host")
 		}
 	})
@@ -250,7 +255,8 @@ func readNmapNormal(r io.Reader, s *scanIngest) error {
 			if svc == "https" || strings.Contains(line, "ssl/http") {
 				scheme = "https"
 			}
-			_, _ = s.addURL(fmt.Sprintf("%s://%s:%d", scheme, host, port))
+			// JoinHostPort brackets an IPv6 host: http://[2001:db8::1]:80.
+			_, _ = s.addURL(fmt.Sprintf("%s://%s", scheme, net.JoinHostPort(host, strconv.Itoa(port))))
 		}
 	})
 	flush()
@@ -443,6 +449,47 @@ func readDalfox(r io.Reader, s *scanIngest) error {
 
 // ---- sqlmap ----
 
+// trimSQLMapPrefix removes sqlmap's optional log prefix ("[12:00:00]
+// [INFO] testing URL ...") so dispatch sees the message itself. Only a
+// timestamp or an upper-case level token is stripped; content brackets stay.
+func trimSQLMapPrefix(line string) string {
+	rest := strings.TrimSpace(line)
+	for strings.HasPrefix(rest, "[") {
+		end := strings.IndexByte(rest, ']')
+		if end < 0 {
+			break
+		}
+		if !isSQLMapLogMeta(rest[1:end]) {
+			break
+		}
+		rest = strings.TrimSpace(rest[end+1:])
+	}
+	return rest
+}
+
+func isSQLMapLogMeta(s string) bool {
+	if len(s) == 8 && s[2] == ':' && s[5] == ':' {
+		for i := 0; i < len(s); i++ {
+			if i == 2 || i == 5 {
+				continue
+			}
+			if s[i] < '0' || s[i] > '9' {
+				return false
+			}
+		}
+		return true
+	}
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 'A' || s[i] > 'Z' {
+			return false
+		}
+	}
+	return true
+}
+
 func readSQLMap(r io.Reader, s *scanIngest) error {
 	target, param, typ, payload := "", "", "", ""
 	flush := func() {
@@ -468,7 +515,7 @@ func readSQLMap(r io.Reader, s *scanIngest) error {
 		param, typ, payload = "", "", ""
 	}
 	err := scanLines(r, s, func(line string) {
-		clean := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "[INFO]"))
+		clean := trimSQLMapPrefix(line)
 		switch {
 		case strings.HasPrefix(clean, "testing URL '"):
 			if u := strings.Trim(strings.TrimPrefix(clean, "testing URL '"), "'"); scanHostOf(u) != "" {
@@ -649,13 +696,17 @@ func detectScanFormat(head []byte, path string) string {
 		return "nmap-grepable"
 	case strings.HasPrefix(first, "open tcp") || strings.HasPrefix(first, "open udp"):
 		return "masscan"
+	case strings.Contains(first, "[VULN]") || strings.Contains(first, "[POC]"):
+		return "dalfox"
 	case strings.HasPrefix(first, "["):
 		return "masscan" // JSON array form; per-object lines are parsed
 	case strings.HasPrefix(first, "{"):
 		switch {
 		case strings.Contains(first, `"template-id"`):
 			return "nuclei-jsonl"
-		case strings.Contains(first, `"results"`) && strings.Contains(first, `"input"`):
+		case strings.Contains(text, `"results"`) && strings.Contains(text, `"input"`):
+			// ffuf wraps its records in a document whose first line is only
+			// "{", so inspect the whole bounded head, not just line one.
 			return "ffuf-json"
 		case strings.Contains(strings.ReplaceAll(first, " ", ""), `"type":"V"`):
 			return "dalfox"
@@ -671,6 +722,11 @@ func detectScanFormat(head []byte, path string) string {
 	case strings.Contains(first, "testing URL '") || strings.Contains(first, "sqlmap"):
 		return "sqlmap"
 	case strings.Contains(first, "://"):
+		// A .csv row can embed a URL; the extension still decides the format.
+		// Standalone URL lines stay a katana-style URL list.
+		if strings.EqualFold(filepath.Ext(path), ".csv") {
+			return "generic-csv"
+		}
 		return "katana"
 	}
 	if _, _, ok := cutHostPort(first); ok {

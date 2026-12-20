@@ -70,6 +70,18 @@ func TestEgressGrantedRefusesNeverAllowedAddresses(t *testing.T) {
 	}
 }
 
+// A grant spelled as an IPv4-mapped prefix covers the native address it
+// encodes, the same way the runtime policy unmaps it.
+func TestEgressGrantedNormalizesMappedPrefix(t *testing.T) {
+	grants := []db.ScopeEgress{{Kind: "cidr", Value: "::ffff:192.0.2.0/120"}}
+	if !egressGranted("192.0.2.42", grants) {
+		t.Fatal("mapped prefix did not cover the native address")
+	}
+	if egressGranted("192.0.3.42", grants) {
+		t.Fatal("mapped prefix covered an address outside its range")
+	}
+}
+
 // The task's enabled allow rules are part of the scope its proxy is given
 // (taskSandboxRunInfoChecked), so a host an allow rule opens is approved now
 // like a host an approved scope row opens. A disabled rule, a block rule and a

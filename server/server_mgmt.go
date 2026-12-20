@@ -19,6 +19,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -987,23 +988,40 @@ type mcpServerView struct {
 }
 
 // mcpAuthHint derives the auth scheme and header name from the stored headers
-// without exposing any value.
+// without exposing any value. A custom credential header ("X-Auth-Token") is
+// reported as API-key auth so the editor can round-trip the header name; the
+// value itself is never returned.
 func mcpAuthHint(raw json.RawMessage) (scheme, header string) {
 	var env map[string]any
 	if json.Unmarshal(raw, &env) != nil {
 		return "", ""
 	}
-	for k, v := range env {
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys) // map order is random: the reported header must be stable
+	for _, k := range keys {
 		if !strings.EqualFold(k, "authorization") {
 			continue
 		}
-		if val, _ := v.(string); strings.HasPrefix(strings.ToLower(val), "bearer ") {
+		if val, _ := env[k].(string); strings.HasPrefix(strings.ToLower(val), "bearer ") {
 			return "bearer", k
 		}
 	}
-	for k := range env {
+	for _, k := range keys {
 		lower := strings.ToLower(k)
 		if strings.Contains(lower, "api") && strings.Contains(lower, "key") {
+			return "apikey", k
+		}
+	}
+	for _, k := range keys {
+		if strings.EqualFold(k, "authorization") {
+			continue
+		}
+		lower := strings.ToLower(k)
+		if strings.Contains(lower, "token") || strings.Contains(lower, "auth") ||
+			strings.Contains(lower, "secret") || strings.Contains(lower, "key") {
 			return "apikey", k
 		}
 	}
@@ -1255,7 +1273,14 @@ func (s *Server) pgTestMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	tools := make([]db.MCPTool, 0, len(ts))
 	for _, t := range ts {
-		tools = append(tools, db.MCPTool{Name: t.Name(), Description: t.Description()})
+		entry := db.MCPTool{Name: t.Name(), Description: t.Description()}
+		// Keep the input schema so a refresh can fetch a changed one.
+		if schema := t.InputSchema(); len(schema) > 0 {
+			if raw, merr := json.Marshal(schema); merr == nil {
+				entry.Schema = raw
+			}
+		}
+		tools = append(tools, entry)
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "latency_ms": time.Since(start).Milliseconds(), "tools": tools})
 }

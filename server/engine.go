@@ -135,6 +135,10 @@ type Engine struct {
 	runtimeMu sync.Mutex
 	draining  bool
 	runtimes  map[string]*taskRuntime
+	// retired holds cancelled runtimes whose goroutines may still be running
+	// after StopTaskLoops forgot them: Wait must include them so shutdown does
+	// not return while a cancelled planner still writes activity.
+	retired []*taskRuntime
 
 	// per-task execution context: each planner.Plan / worker.Execute runs under it,
 	// so pausing can CANCEL an in-flight run (not just skip the next one). Recreated
@@ -377,6 +381,13 @@ func (e *Engine) Wait(ctx context.Context) error {
 		}
 		groups = append(groups, &rt.wg)
 	}
+	// A runtime StopTaskLoops already forgot is still tracked here until its
+	// goroutines exit: the cancelled planner may still write activity.
+	for _, rt := range e.retired {
+		if rt != nil {
+			groups = append(groups, &rt.wg)
+		}
+	}
 	e.runtimeMu.Unlock()
 	for _, wg := range groups {
 		if err := waitGroup(ctx, wg); err != nil {
@@ -473,9 +484,29 @@ func (e *Engine) StopTaskLoops(taskID string) {
 	if rt != nil {
 		rt.cancel(agent.AbortTaskFinished)
 		delete(e.runtimes, taskID)
+		// The cancelled planner can still emit activity or flush its outbox
+		// after this returns. Keep the runtime visible to Wait until its
+		// goroutines exit; the reaper drops it then. Never block here: a
+		// planner may stop its own runtime.
+		e.retired = append(e.retired, rt)
+		go e.reapRetiredRuntime(rt)
 	}
 	e.runtimeMu.Unlock()
 	e.started.Delete(taskID)
+}
+
+// reapRetiredRuntime drops a retired runtime from shutdown tracking once its
+// goroutines have exited.
+func (e *Engine) reapRetiredRuntime(rt *taskRuntime) {
+	rt.wg.Wait()
+	e.runtimeMu.Lock()
+	for i, cand := range e.retired {
+		if cand == rt {
+			e.retired = append(e.retired[:i], e.retired[i+1:]...)
+			break
+		}
+	}
+	e.runtimeMu.Unlock()
 }
 
 // cancelExec cancels a task's current per-task exec context (any in-flight

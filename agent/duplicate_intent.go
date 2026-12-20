@@ -234,6 +234,19 @@ func intentExplicitPaths(s string) map[string]struct{} {
 // their path.
 var intentPortURLRe = regexp.MustCompile(`(?i)https?://[^\s/"'<>?:#]+:\d+(/[^\s"'<>?#]*)?`)
 
+// intentEndpointRe captures the authority and port of a URL with an explicit
+// port, so two directions on different services of one host stay distinct.
+var intentEndpointRe = regexp.MustCompile(`(?i)https?://(\[[0-9a-f:.]+\]|[^\s/"'<>?:#]+):(\d{1,5})`)
+
+// intentExplicitEndpoints returns the lower-cased host:port endpoints s names.
+func intentExplicitEndpoints(s string) map[string]struct{} {
+	out := map[string]struct{}{}
+	for _, m := range intentEndpointRe.FindAllStringSubmatch(s, -1) {
+		out[strings.ToLower(m[1])+":"+m[2]] = struct{}{}
+	}
+	return out
+}
+
 // intentQueryParamRe matches an explicit query parameter name in a URL.
 var intentQueryParamRe = regexp.MustCompile(`[?&]([A-Za-z0-9_][A-Za-z0-9_.\[\]-]*)=`)
 

@@ -19,6 +19,8 @@ func TestMCPAuthHint(t *testing.T) {
 		{`{"authorization":"bearer abc"}`, "bearer", "authorization"},
 		{`{"X-API-Key":"k"}`, "apikey", "X-API-Key"},
 		{`{"api_key":"k"}`, "apikey", "api_key"},
+		{`{"X-Auth-Token":"t"}`, "apikey", "X-Auth-Token"},
+		{`{"X-Secret":"s"}`, "apikey", "X-Secret"},
 		{`{"Authorization":"Basic abc"}`, "", ""},
 		{`{"Other":"v"}`, "", ""},
 		{`not json`, "", ""},

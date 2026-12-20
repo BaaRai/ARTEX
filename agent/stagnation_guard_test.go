@@ -45,6 +45,19 @@ func TestStagnationIntentMatch(t *testing.T) {
 	if e, _ := stagnationIntentMatch(entries, "Different direction entirely", ""); e != nil {
 		t.Fatalf("different direction must not match: %v", e)
 	}
+	// Digit collapsing must not merge another service port or another actor.
+	portActor := []map[string]any{
+		{"direction": "Probe https://app.test:8443/admin as user1", "repeats": 3, "since": int64(4), "action": "pivot"},
+	}
+	if e, _ := stagnationIntentMatch(portActor, "Probe https://app.test:9443/admin as user1", ""); e != nil {
+		t.Fatalf("same wording on another port must not match: %v", e)
+	}
+	if e, _ := stagnationIntentMatch(portActor, "Probe https://app.test:8443/admin as user2", ""); e != nil {
+		t.Fatalf("same wording as another actor must not match: %v", e)
+	}
+	if e, dim := stagnationIntentMatch(portActor, "Probe https://app.test:8443/admin as user1", ""); e == nil || dim != "direction" {
+		t.Fatalf("same endpoint and actor must match, got entry=%v dim=%q", e, dim)
+	}
 }
 
 func TestAddIntentRefusesStagnationFlaggedDirection(t *testing.T) {

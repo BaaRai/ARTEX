@@ -956,9 +956,26 @@ ALTER TABLE mcp_servers ADD COLUMN IF NOT EXISTS last_connect_err TEXT;
 ALTER TABLE mcp_servers ADD COLUMN IF NOT EXISTS last_connect_ms INTEGER;
 ALTER TABLE mcp_servers ADD COLUMN IF NOT EXISTS ca_cert TEXT;
 ALTER TABLE mcp_servers ADD COLUMN IF NOT EXISTS eager_schema BOOLEAN NOT NULL DEFAULT FALSE;
+-- updated_at is the configuration revision the discovery and probe fences
+-- compare, so a health-only update (last_connect_*) must not advance it: a
+-- discovery that succeeded during a health probe would otherwise be discarded
+-- as stale. Any configuration change still bumps it.
+CREATE OR REPLACE FUNCTION set_mcp_config_updated_at() RETURNS trigger AS $$
+BEGIN
+    IF (NEW.name, NEW.transport, NEW.command, NEW.args, NEW.env, NEW.url,
+        NEW.enabled, NEW.insecure, NEW.timeout_seconds, NEW.ca_cert, NEW.eager_schema)
+       IS DISTINCT FROM
+       (OLD.name, OLD.transport, OLD.command, OLD.args, OLD.env, OLD.url,
+        OLD.enabled, OLD.insecure, OLD.timeout_seconds, OLD.ca_cert, OLD.eager_schema) THEN
+        NEW.updated_at = now();
+    ELSE
+        NEW.updated_at = OLD.updated_at;
+    END IF;
+    RETURN NEW;
+END $$ LANGUAGE plpgsql;
 DROP TRIGGER IF EXISTS trg_mcp_upd ON mcp_servers;
 CREATE TRIGGER trg_mcp_upd BEFORE UPDATE ON mcp_servers
-    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+    FOR EACH ROW EXECUTE FUNCTION set_mcp_config_updated_at();
 
 -- Default data-source placeholder: the ScopeSentry asset sync MCP (address and auth left empty, disabled).
 -- Lets the "Asset Sync" page detect whether a data source is configured; the user fills in url and X-API-Key on the page before enabling it.

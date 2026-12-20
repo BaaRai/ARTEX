@@ -87,6 +87,14 @@ func stagnationIntentMatch(entries []map[string]any, summary, host string) (map[
 				if explicitPathsConflict(intentExplicitPaths(dir), intentExplicitPaths(summary)) {
 					continue
 				}
+				// Digits are collapsed by the fingerprint: the same wording
+				// on another port or as another actor is different work.
+				if explicitSetsConflict(intentExplicitEndpoints(dir), intentExplicitEndpoints(summary)) {
+					continue
+				}
+				if explicitSetsConflict(intentExplicitActors(dir), intentExplicitActors(summary)) {
+					continue
+				}
 				return e, "direction"
 			}
 			continue

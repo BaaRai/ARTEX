@@ -202,6 +202,12 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 		return nil, ctx.Err()
 	}
 	if runErr != nil {
+		// set_goals may have committed goals before a later provider call
+		// failed: keep them instead of reporting a contract miss (the raw
+		// fallback would insert a second, duplicate goal).
+		if out, rerr := readNewGoals(ts, beforeIDs); rerr == nil && len(out) > 0 {
+			return out, nil
+		}
 		return nil, fmt.Errorf("goal decomposition failed: %w", runErr)
 	}
 	out, err := readNewGoals(ts, beforeIDs)

@@ -25,6 +25,19 @@ var neverCIDRs = func() []string {
 // 64:ff9b::a.b.c.d to the IPv4 address a.b.c.d.
 var nat64WKP = netip.MustParsePrefix("64:ff9b::/96")
 
+// NAT64IPv4 returns the IPv4 address a NAT64 address carries
+// (64:ff9b::a.b.c.d -> a.b.c.d) and whether addr is in the NAT64 prefix.
+// Runtime deny matching decodes the same way, so callers diagnosing a refusal
+// can check IPv4 block rules against the embedded address.
+func NAT64IPv4(addr netip.Addr) (netip.Addr, bool) {
+	addr = addr.Unmap().WithZone("")
+	if !nat64WKP.Contains(addr) {
+		return netip.Addr{}, false
+	}
+	b := addr.As16()
+	return netip.AddrFrom4([4]byte(b[12:])), true
+}
+
 // nat64Prefix returns the NAT64 form of the IPv4 prefix p: its address in the
 // low 32 bits of 64:ff9b::/96, and a prefix length 96 bits longer.
 func nat64Prefix(p netip.Prefix) netip.Prefix {

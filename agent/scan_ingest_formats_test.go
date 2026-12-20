@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -40,6 +41,7 @@ func TestScanIngestNewFormats(t *testing.T) {
 		{"katana", "https://app.example.com/a\nhttps://app.example.com/b\n", 1, 0, true},
 		{"dalfox", `{"type":"V","url":"https://app.example.com/s?q=1","param":"q","payload":"<script>","evidence":"x"}` + "\n", 1, 0, true},
 		{"sqlmap", "testing URL 'http://app.example.com/item?id=1'\nParameter: id (GET)\nType: boolean-based blind\nPayload: 1 AND 1=1\n", 1, 0, true},
+		{"sqlmap", "[12:00:00] [INFO] testing URL 'http://app.example.com/item?id=1'\n[12:00:01] [INFO] Parameter: id (GET)\n[12:00:02] [INFO] Type: boolean-based blind\n[12:00:02] [INFO] Payload: 1 AND 1=1\n", 1, 0, true},
 		{"burp-xml", burpFixture, 1, 0, true},
 		{"generic-lines", "198.51.100.12\n198.51.100.13:22\nhttps://svc.example.com/x\n", 3, 1, true},
 		{"generic-csv", "name,value\nfirst,198.51.100.14:80\nsecond,https://svc.example.com/x\n", 2, 1, true},
@@ -70,6 +72,10 @@ func TestDetectScanFormat(t *testing.T) {
 		{"Status: Up\nHost: 1.2.3.4 (x)\tPorts: 80/open/tcp//http//", "x.gnmap", "nmap-grepable"},
 		{"#masscan\nopen tcp 80 1.2.3.4 1700000000", "x.txt", "masscan"},
 		{`{"type":"V","url":"https://a.example/x"}`, "x.jsonl", "dalfox"},
+		{`[VULN] https://a.example/x`, "x.txt", "dalfox"},
+		{`[{"ip":"1.2.3.4","ports":[{"port":80}]}]`, "x.json", "masscan"},
+		{"{\n  \"results\":[{\"input\":{},\"url\":\"https://a.example/x\",\"status\":200}]\n}", "x.json", "ffuf-json"},
+		{"name,https://a.example/x", "x.csv", "generic-csv"},
 		{"open tcp 80 1.2.3.4", "x.txt", "masscan"},
 		{`{"template-id":"x"}`, "n.jsonl", "nuclei-jsonl"},
 		{"1.2.3.4:80", "x.txt", "naabu"},
@@ -158,4 +164,41 @@ func TestScanIngestPreservesPortsAndEvidence(t *testing.T) {
 	if strings.Contains(joined, "reported boolean-based blind") {
 		t.Fatalf("raw scanner type leaked into the summary: %q", joined)
 	}
+}
+
+// One record over the item cap is counted once, even though the host-list
+// reader tries both the URL and the host parser for it.
+func TestReadHostLinesCountsCapOnce(t *testing.T) {
+	var b strings.Builder
+	for i := 0; i < scanMaxItems; i++ {
+		fmt.Fprintf(&b, "h%d.example.com\n", i)
+	}
+	b.WriteString("overflow.example.com\n")
+	s := newScanIngest()
+	if err := readHostLines(strings.NewReader(b.String()), s, "subfinder"); err != nil {
+		t.Fatal(err)
+	}
+	if s.OverCap != 1 {
+		t.Fatalf("over cap = %d, want 1", s.OverCap)
+	}
+	if !s.Truncated {
+		t.Fatal("cap hit but not marked truncated")
+	}
+	if _, ok := s.hosts["overflow.example.com"]; ok {
+		t.Fatal("host beyond the cap was admitted")
+	}
+}
+
+// An IPv6 service URL keeps a bracketed authority: http://[2001:db8::1]:80.
+func TestNmapIPv6ServiceURL(t *testing.T) {
+	s := parseScan(t, "nmap-normal", "Nmap scan report for 2001:db8::1\n80/tcp open  http\n")
+	for _, a := range s.Assets {
+		if a.Type == "service" && strings.Contains(a.URL, "2001:db8::1") {
+			if !strings.Contains(a.URL, "[2001:db8::1]:80") {
+				t.Fatalf("service URL authority not bracketed: %q", a.URL)
+			}
+			return
+		}
+	}
+	t.Fatalf("no service URL recorded: %+v", s.Assets)
 }

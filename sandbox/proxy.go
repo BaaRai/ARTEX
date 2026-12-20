@@ -312,8 +312,12 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer resp.Body.Close()
 	for k, vals := range resp.Header {
-		if strings.EqualFold(k, EgressRefusalHeader) {
-			continue // proxy-generated only: a target must not spoof it
+		if strings.EqualFold(k, EgressRefusalHeader) && !viaCapture {
+			// Proxy-generated only: a target must not spoof it on direct
+			// traffic. Through capture the response came back via the direct
+			// leg, whose relay already stripped target-supplied values, so a
+			// marker there is the trusted refusal classification: preserve it.
+			continue
 		}
 		for _, v := range vals {
 			w.Header().Add(k, v)

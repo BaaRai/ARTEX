@@ -138,6 +138,11 @@ func egressGranted(host string, grants []db.ScopeEgress) bool {
 					continue
 				}
 			}
+			// A mapped prefix (::ffff:192.0.2.0/120) covers the native address
+			// it encodes; the runtime policy unmaps it the same way.
+			if p.Addr().Is4In6() && p.Bits() >= 96 {
+				p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+			}
 			if p.Contains(ip.Unmap()) {
 				return true
 			}

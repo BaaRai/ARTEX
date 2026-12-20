@@ -2979,17 +2979,19 @@ func spillFileContains(root, path, needle string, budget *int64) bool {
 		return false
 	}
 	defer anchored.Close()
-	// Reject special files before opening: opening a FIFO with no writer
-	// would block past the budget (and past any caller cancellation). Stat
-	// within the root does not open the file.
-	if info, serr := anchored.Stat(rel); serr != nil || !info.Mode().IsRegular() {
-		return false
-	}
-	f, err := anchored.Open(rel)
+	// Open without blocking on a FIFO: a worker can swap a regular file for
+	// one between a stat and the open, and opening a FIFO with no writer
+	// would block past the budget (and past any caller cancellation). The
+	// opened handle must then be a regular file, which rejects the swapped
+	// entry without ever having blocked.
+	f, err := openSpillFile(anchored, rel)
 	if err != nil {
 		return false
 	}
 	defer f.Close()
+	if info, serr := f.Stat(); serr != nil || !info.Mode().IsRegular() {
+		return false
+	}
 	max := *budget
 	if max > spillSearchMaxFileBytes {
 		max = spillSearchMaxFileBytes

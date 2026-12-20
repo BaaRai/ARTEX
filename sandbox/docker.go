@@ -2030,7 +2030,12 @@ func (b *DockerBackend) TaskState(taskID string) (TaskStateResponse, bool) {
 	if tc == nil {
 		return TaskStateResponse{}, false
 	}
-	tc.cleanupMu.Lock()
+	// Docker setup or cleanup can hold cleanupMu for a long time, and the
+	// runner handler has no request context to cancel: report an unknown
+	// state instead of blocking it behind the lifecycle lock.
+	if !tc.cleanupMu.TryLock() {
+		return TaskStateResponse{TaskID: taskID}, true
+	}
 	proxyID, workerID := tc.proxyID, tc.workerID
 	policy, appliedAt := tc.scopePolicy, tc.scopeAppliedAt
 	tc.cleanupMu.Unlock()

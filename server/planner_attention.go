@@ -25,6 +25,10 @@ func (e *Engine) notePlanningHeld(ctx context.Context, t *Task) {
 		e.attention.Delete(t.ID)
 		return
 	}
+	// A held wake bypasses the planner outbox flush: replay queued activity
+	// (e.g. an announcement whose append failed) even when the announcement
+	// itself is deduplicated below.
+	e.flushActivityOutbox(t)
 	if prev, ok := e.attention.Load(t.ID); ok && prev == p.Fingerprint {
 		return
 	}

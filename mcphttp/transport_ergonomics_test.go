@@ -30,6 +30,48 @@ func TestNormalizeHeadersRejectsCRLFValue(t *testing.T) {
 	}
 }
 
+// A legacy call that loses the race to the stream sweep must be refused at
+// registration, not left waiting on a response the old stream can no longer
+// deliver.
+func TestRegisterPendingRefusesAfterSweep(t *testing.T) {
+	c := &Client{pending: map[int]chan *rpcResponse{}}
+	c.streamAccepting.Store(true)
+
+	// Hold the lock as the reader does while it closes admission and swaps
+	// the pending map.
+	c.pendingMu.Lock()
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.registerPending(context.Background(), 7)
+		done <- err
+	}()
+	// The goroutine can only register once the lock is released; the sweep
+	// wins first.
+	c.streamAccepting.Store(false)
+	c.pending = map[int]chan *rpcResponse{}
+	c.pendingMu.Unlock()
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("registered after the sweep")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("registerPending blocked")
+	}
+	if len(c.pending) != 0 {
+		t.Fatalf("pending = %v after a refused registration", c.pending)
+	}
+
+	c.streamAccepting.Store(true)
+	if _, err := c.registerPending(context.Background(), 8); err != nil {
+		t.Fatalf("admitted registration failed: %v", err)
+	}
+	if _, ok := c.pending[8]; !ok {
+		t.Fatal("admitted call not registered")
+	}
+}
+
 // A legacy SSE POST honors the configured per-request timeout while the stream
 // itself is long-lived.
 func TestLegacyPOSTHonorsRequestTimeout(t *testing.T) {

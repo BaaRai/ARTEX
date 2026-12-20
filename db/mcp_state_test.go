@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 // An edited MCP server must not keep the old connection outcome or tool list:
@@ -49,6 +50,53 @@ func TestResetMCPState(t *testing.T) {
 	}
 	if n != 0 {
 		t.Fatalf("tool cache not cleared: %d rows", n)
+	}
+}
+
+// A health-only update must not advance the configuration revision the
+// discovery fence compares; a configuration edit still does.
+func TestMCPHealthUpdateKeepsConfigRevision(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { d.Close() })
+
+	d.Exec(`DELETE FROM mcp_servers WHERE name='t-rev'`)
+	id, err := d.SaveMCP(&MCPServer{Name: "t-rev", Transport: "http", URL: "http://127.0.0.1:1/mcp", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Exec(`DELETE FROM mcp_servers WHERE id=$1`, id) })
+	var rev time.Time
+	if err := d.QueryRow(`SELECT updated_at FROM mcp_servers WHERE id=$1`, id).Scan(&rev); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.UpdateMCPHealth(id, true, ""); err != nil {
+		t.Fatal(err)
+	}
+	var after time.Time
+	if err := d.QueryRow(`SELECT updated_at FROM mcp_servers WHERE id=$1`, id).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if !after.Equal(rev) {
+		t.Fatalf("health update advanced the config revision: %v -> %v", rev, after)
+	}
+	// The discovery publication fence still accepts the pre-health revision.
+	applied, err := d.PublishMCPDiscovery(id, rev, []MCPTool{{Name: "t"}})
+	if err != nil || !applied {
+		t.Fatalf("PublishMCPDiscovery after a health update: applied=%v err=%v", applied, err)
+	}
+	// A configuration edit advances it and invalidates the old revision.
+	if _, err := d.SaveMCP(&MCPServer{ID: id, Name: "t-rev", Transport: "http", URL: "http://127.0.0.1:2/mcp", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	applied, err = d.PublishMCPDiscovery(id, rev, []MCPTool{{Name: "t2"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if applied {
+		t.Fatal("a configuration edit did not invalidate the old revision")
 	}
 }
 

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -37,6 +38,47 @@ func TestStopTaskLoopsCancelsAndAllowsRestart(t *testing.T) {
 		t.Fatalf("restart after a terminal stop did not get a fresh runtime: %+v", restarted)
 	}
 	restarted.wg.Done()
+	// Release the retired runtime too, so its shutdown reaper exits.
+	rt.wg.Done()
+}
+
+// A runtime StopTaskLoops cancelled stays visible to shutdown tracking until
+// its goroutines exit, without blocking the stop itself.
+func TestStopTaskLoopsTracksRetiredRuntimeUntilGoroutinesExit(t *testing.T) {
+	e := NewEngine(nil)
+	rt := e.registerTaskRoutines(context.Background(), "t1", 1)
+	e.StopTaskLoops("t1")
+
+	e.runtimeMu.Lock()
+	tracked := 0
+	for _, cand := range e.retired {
+		if cand == rt {
+			tracked++
+		}
+	}
+	e.runtimeMu.Unlock()
+	if tracked != 1 {
+		t.Fatalf("cancelled runtime is not tracked for shutdown: %v", e.retired)
+	}
+	// A revive registers a fresh runtime beside the retired one.
+	restarted := e.registerTaskRoutines(context.Background(), "t1", 1)
+	if restarted == nil || restarted == rt {
+		t.Fatalf("revive did not register a fresh runtime: %+v", restarted)
+	}
+	// Once both goroutine sets exit, the retired entry is reaped.
+	restarted.wg.Done()
+	rt.wg.Done()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		e.runtimeMu.Lock()
+		left := len(e.retired)
+		e.runtimeMu.Unlock()
+		if left == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("retired runtime was not reaped: %d left", left)
+		}
+	}
 }
 
 // Restored tasks must be re-admitted through the concurrency scheduler: with a

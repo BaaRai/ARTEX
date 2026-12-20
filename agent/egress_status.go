@@ -110,8 +110,14 @@ func (t *ToolSet) egressStatusReport(ctx context.Context, in json.RawMessage) (a
 			return jsonResult(result)
 		}
 		domains, ips := []string{}, []string{}
-		if _, aerr := netip.ParseAddr(host); aerr == nil {
+		if addr, aerr := netip.ParseAddr(host); aerr == nil {
 			ips = []string{host}
+			// A NAT64 address reaches the IPv4 address it carries, and the
+			// runtime deny matching decodes it: an exact_ip or CIDR block
+			// written for that IPv4 address applies here too.
+			if v4, ok := sandbox.NAT64IPv4(addr); ok {
+				ips = append(ips, v4.String())
+			}
 		} else {
 			domains = []string{host}
 		}
