@@ -113,7 +113,9 @@ type Engine struct {
 
 	// workerCount is the number of work#N loops started for a task. Run and
 	// growWorkers raise it to the workers setting; it never shrinks, because a
-	// live workerLoop may hold a claim that cancelling it would disturb.
+	// live workerLoop may hold a claim that cancelling it would disturb. It is
+	// written only while holding workerMu. The planner sizes its per-round
+	// intent batch to it (taskWorkers), so a live resize reaches the next round.
 	workerCount sync.Map // taskID -> int
 	workerMu    sync.Mutex
 
@@ -590,8 +592,9 @@ func (e *Engine) growWorkers(t *Task) int {
 	return target
 }
 
-// taskWorkers reports how many work#N loops have been started for a task.
-func (e *Engine) taskWorkers(taskID string) int {
+// startedWorkers reports how many work#N loops have been started for a task
+// (0 for a task that has not started).
+func (e *Engine) startedWorkers(taskID string) int {
 	if v, ok := e.workerCount.Load(taskID); ok {
 		return v.(int)
 	}
@@ -638,6 +641,16 @@ func (e *Engine) ActiveLLMCalls(taskID string) int64 {
 }
 
 func (e *Engine) touch(taskID string) { e.lastAct.Store(taskID, time.Now().Unix()) }
+
+// taskWorkers is the planner's worker capacity for a task: the work#N loops
+// started for it (startedWorkers, which follows a live growWorkers), or the
+// configured setting (Manager.Workers) for a task that has not started.
+func (e *Engine) taskWorkers(taskID int64) int {
+	if n := e.startedWorkers(strconv.FormatInt(taskID, 10)); n > 0 {
+		return n
+	}
+	return e.m.Workers()
+}
 
 func NewEngine(m *Manager) *Engine {
 	enableLocalKillSubreaper()

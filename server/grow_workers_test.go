@@ -129,8 +129,8 @@ func startOneWorker(t *testing.T, m *Manager, task *Task, e *Engine, stub *block
 	e.Run(t.Context(), task)
 	waitClaimers(t, m, task, stub, []string{"work#1"})
 	e.Run(t.Context(), task)
-	if got := e.taskWorkers(task.ID); got != 1 {
-		t.Fatalf("taskWorkers=%d after a repeat Run with workers=1, want 1", got)
+	if got := e.startedWorkers(task.ID); got != 1 {
+		t.Fatalf("startedWorkers=%d after a repeat Run with workers=1, want 1", got)
 	}
 	holdClaimers(t, m, task, stub, []string{"work#1"}, 2*time.Second)
 }
@@ -138,8 +138,8 @@ func startOneWorker(t *testing.T, m *Manager, task *Task, e *Engine, stub *block
 func TestGrowWorkersRepeatRunUnchangedSettingKeepsOneWorker(t *testing.T) {
 	m, task, e, stub := growWorkersFixture(t)
 	startOneWorker(t, m, task, e, stub)
-	if got := e.taskWorkers(task.ID); got != 1 {
-		t.Fatalf("taskWorkers=%d, want 1", got)
+	if got := e.startedWorkers(task.ID); got != 1 {
+		t.Fatalf("startedWorkers=%d, want 1", got)
 	}
 	if got := stub.cancelled.Load(); got != 0 {
 		t.Fatalf("stub cancellations=%d, want 0", got)
@@ -153,8 +153,8 @@ func TestGrowWorkersRepeatRunRaisedSettingStartsNewLoops(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.Run(t.Context(), task)
-	if got := e.taskWorkers(task.ID); got != 3 {
-		t.Errorf("taskWorkers=%d after raising workers to 3, want 3", got) // keep going: the claimer set is reported too
+	if got := e.startedWorkers(task.ID); got != 3 {
+		t.Errorf("startedWorkers=%d after raising workers to 3, want 3", got) // keep going: the claimer set is reported too
 	}
 	waitClaimers(t, m, task, stub, []string{"work#1", "work#2", "work#3"})
 	if got := stub.cancelled.Load(); got != 0 {
@@ -174,8 +174,8 @@ func TestGrowWorkersLoweredSettingNeverShrinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.Run(t.Context(), task)
-	if got := e.taskWorkers(task.ID); got != 3 {
-		t.Fatalf("taskWorkers=%d after lowering workers to 1, want 3", got)
+	if got := e.startedWorkers(task.ID); got != 3 {
+		t.Fatalf("startedWorkers=%d after lowering workers to 1, want 3", got)
 	}
 	holdClaimers(t, m, task, stub, []string{"work#1", "work#2", "work#3"}, time.Second)
 	if got := stub.cancelled.Load(); got != 0 {
@@ -195,8 +195,8 @@ func TestGrowWorkersSettingsPutGrowsStartedTask(t *testing.T) {
 	if got := m.Workers(); got != 2 {
 		t.Fatalf("workers setting=%d, want 2", got)
 	}
-	if got := e.taskWorkers(task.ID); got != 2 {
-		t.Fatalf("taskWorkers=%d after PUT workers=2, want 2", got)
+	if got := e.startedWorkers(task.ID); got != 2 {
+		t.Fatalf("startedWorkers=%d after PUT workers=2, want 2", got)
 	}
 	waitClaimers(t, m, task, stub, []string{"work#1", "work#2"})
 }
@@ -209,8 +209,8 @@ func TestGrowWorkersWhilePausedClaimsNothingUntilResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.Run(t.Context(), task)
-	if got := e.taskWorkers(task.ID); got != 2 {
-		t.Fatalf("taskWorkers=%d after raising workers to 2 while paused, want 2", got)
+	if got := e.startedWorkers(task.ID); got != 2 {
+		t.Fatalf("startedWorkers=%d after raising workers to 2 while paused, want 2", got)
 	}
 	holdClaimers(t, m, task, stub, []string{}, 2*time.Second)
 	e.Resume(task)
@@ -254,8 +254,8 @@ func TestGrowWorkersSkipsTaskBeingDeleted(t *testing.T) {
 	if got := e.growWorkers(task); got != 0 {
 		t.Fatalf("growWorkers=%d while the task is being deleted, want 0", got)
 	}
-	if got := e.taskWorkers(task.ID); got != 1 {
-		t.Fatalf("taskWorkers=%d while the task is being deleted, want 1", got)
+	if got := e.startedWorkers(task.ID); got != 1 {
+		t.Fatalf("startedWorkers=%d while the task is being deleted, want 1", got)
 	}
 }
 
@@ -273,8 +273,8 @@ func TestGrowWorkersGrowsAfterDeleteIsAborted(t *testing.T) {
 	if got := e.growWorkers(task); got != 3 {
 		t.Fatalf("growWorkers=%d after the delete was aborted, want 3", got)
 	}
-	if got := e.taskWorkers(task.ID); got != 3 {
-		t.Fatalf("taskWorkers=%d after the delete was aborted, want 3", got)
+	if got := e.startedWorkers(task.ID); got != 3 {
+		t.Fatalf("startedWorkers=%d after the delete was aborted, want 3", got)
 	}
 }
 
@@ -293,8 +293,8 @@ func TestGrowWorkersNeverCreatesARuntime(t *testing.T) {
 	if rt := taskRuntimeOf(e, task.ID); rt != nil {
 		t.Fatalf("runtime=%p after growWorkers on a task with no runtime, want nil", rt)
 	}
-	if got := e.taskWorkers(task.ID); got != 1 {
-		t.Fatalf("taskWorkers=%d for a task with no runtime, want 1", got)
+	if got := e.startedWorkers(task.ID); got != 1 {
+		t.Fatalf("startedWorkers=%d for a task with no runtime, want 1", got)
 	}
 }
 
@@ -319,8 +319,8 @@ func TestGrowWorkersAddsToTheExistingRuntime(t *testing.T) {
 	if got := taskRuntimeOf(e, task.ID); got != want {
 		t.Fatalf("runtime=%p after growWorkers, want the existing %p", got, want)
 	}
-	if got := e.taskWorkers(task.ID); got != 3 {
-		t.Fatalf("taskWorkers=%d for a task with a runtime, want 3", got)
+	if got := e.startedWorkers(task.ID); got != 3 {
+		t.Fatalf("startedWorkers=%d for a task with a runtime, want 3", got)
 	}
 }
 
@@ -336,8 +336,8 @@ func TestGrowWorkersSkipsTerminalTask(t *testing.T) {
 	if got := e.growWorkers(task); got != 1 {
 		t.Fatalf("growWorkers=%d for a done task, want 1", got)
 	}
-	if got := e.taskWorkers(task.ID); got != 1 {
-		t.Fatalf("taskWorkers=%d for a done task, want 1", got)
+	if got := e.startedWorkers(task.ID); got != 1 {
+		t.Fatalf("startedWorkers=%d for a done task, want 1", got)
 	}
 	// Positive twin on the same task: back to running, the raise applies.
 	if err := m.SetTaskStatus(task.ID, "running"); err != nil {
@@ -346,8 +346,8 @@ func TestGrowWorkersSkipsTerminalTask(t *testing.T) {
 	if got := e.growWorkers(task); got != 3 {
 		t.Fatalf("growWorkers=%d after the task returned to running, want 3", got)
 	}
-	if got := e.taskWorkers(task.ID); got != 3 {
-		t.Fatalf("taskWorkers=%d after the task returned to running, want 3", got)
+	if got := e.startedWorkers(task.ID); got != 3 {
+		t.Fatalf("startedWorkers=%d after the task returned to running, want 3", got)
 	}
 }
 
@@ -391,8 +391,8 @@ func TestPutSettingsWorkersUpperBound(t *testing.T) {
 	if got := m.Workers(); got != 1 {
 		t.Fatalf("workers setting=%d after a rejected PUT, want 1", got)
 	}
-	if got := e.taskWorkers(task.ID); got != 1 {
-		t.Fatalf("taskWorkers=%d after a rejected PUT, want 1", got)
+	if got := e.startedWorkers(task.ID); got != 1 {
+		t.Fatalf("startedWorkers=%d after a rejected PUT, want 1", got)
 	}
 	// Positive twin: the bound itself is accepted and grows the started task.
 	rec = httptest.NewRecorder()
@@ -403,8 +403,8 @@ func TestPutSettingsWorkersUpperBound(t *testing.T) {
 	if got := m.Workers(); got != 64 {
 		t.Fatalf("workers setting=%d after PUT workers=64, want 64", got)
 	}
-	if got := e.taskWorkers(task.ID); got != 64 {
-		t.Fatalf("taskWorkers=%d after PUT workers=64, want 64", got)
+	if got := e.startedWorkers(task.ID); got != 64 {
+		t.Fatalf("startedWorkers=%d after PUT workers=64, want 64", got)
 	}
 }
 
@@ -421,8 +421,8 @@ func TestWorkersClampsALegacyValueAboveTheUpperBound(t *testing.T) {
 	if got := e.growWorkers(task); got != 64 {
 		t.Fatalf("growWorkers=%d for a stored workers=2000, want 64", got)
 	}
-	if got := e.taskWorkers(task.ID); got != 64 {
-		t.Fatalf("taskWorkers=%d for a stored workers=2000, want 64", got)
+	if got := e.startedWorkers(task.ID); got != 64 {
+		t.Fatalf("startedWorkers=%d for a stored workers=2000, want 64", got)
 	}
 }
 

@@ -636,6 +636,7 @@ func (s *Server) seedOrchestrationTools() {
 	s.reseedMainAgentPrompt()         // mainagent prompt updated to orchestration-only (no shell/file/HTTP tools) → old DBs append a new default version (one-time)
 	s.reseedAutoPrompt()              // auto prompt hardened with explicit spawn_task(seed_first_intent=true) dispatch rules (one-time)
 	s.reseedPlannerPrompt()           // planner prompt: rewrites the "zero intents" justification rules + adds quantitative acceptance checks (one-time)
+	s.reseedPlannerPromptCapacity()   // planner prompt: adopt the worker-capacity Submit line, but only on an unmodified default (one-time; keeps operator edits)
 	s.reseedWorkerPrompt()            // worker prompt: evidence quotes output lines only, the command goes in detail (one-time)
 	s.seedReporterAgent()             // seeds the "report writer" agent + tool bindings + finding trigger (one-time)
 	s.upgradeReporterTriggerMessage() // backfill migration for old DBs: makes the reporter send evidence_version back (one-time)
@@ -916,6 +917,52 @@ func (s *Server) reseedPlannerPrompt() {
 		return
 	}
 	log.Printf("[prompts] planner prompt: appended a new default version (slimmed rework + restraint demoted to dedup + depth-first + bounded negative re-checks, one-time)")
+}
+
+// plannerCapacityNeedsReseed reports whether the one-time worker-capacity reseed
+// should overwrite the live planner prompt. It fires only for a row still holding
+// the pre-capacity built-in default (cur == prevDefault): a row already on the new
+// default and any operator-edited row (cur is neither) are left untouched, so the
+// migration never clobbers an operator's edits.
+func plannerCapacityNeedsReseed(cur, prevDefault, newDefault string) bool {
+	return cur != newDefault && cur == prevDefault
+}
+
+// reseedPlannerPromptCapacity is the one-time migration for the worker-capacity
+// template line. reseedPlannerPrompt is guarded by planner_prompt_compact_realistic_v2,
+// already "done" in upgraded DBs, so the new Submit-bullet text never reaches them;
+// and unlike that function (which appends the new default whenever the row differs)
+// this one must NOT clobber operator edits. So it carries its own flag and refreshes
+// the row only when it is still the unmodified pre-capacity default
+// (agent.PlannerPromptPreWorkerCapacity). An operator-edited row is kept; the
+// operator can adopt the new line by hand. Fresh DBs are already on the new default
+// (seedPrompts) and need nothing. Runs after reseedPlannerPrompt.
+func (s *Server) reseedPlannerPromptCapacity() {
+	const flag = "planner_prompt_worker_capacity_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	defer func() { _ = s.m.pg.SetSetting(flag, "true") }() // attempt only once regardless of outcome
+	a, err := s.m.pg.GetAgentByKey("planner")
+	if err != nil || a == nil {
+		return // fresh DB without agent rows yet: seedPrompts seeds the latest default directly
+	}
+	newDefault := agent.BuiltinPromptSeeds()["planner"]
+	if newDefault == "" {
+		return
+	}
+	cur, err := s.m.pg.CurrentPrompt(a.ID)
+	if err != nil {
+		return
+	}
+	if !plannerCapacityNeedsReseed(cur, agent.PlannerPromptPreWorkerCapacity(), newDefault) {
+		return // already on the new default, or operator-edited: leave it
+	}
+	if _, err := s.m.pg.ResetPromptToDefault(a.ID, newDefault); err != nil {
+		log.Printf("[prompts] failed to refresh planner prompt to the worker-capacity default: %v", err)
+		return
+	}
+	log.Printf("[prompts] planner prompt: refreshed the unmodified default to the worker-capacity template (one-time; operator edits kept)")
 }
 
 // reseedWorkerPrompt refreshes the worker prompt to [the current code default] — the record_fact section of the default body dropped the whole "for negative conclusions,
