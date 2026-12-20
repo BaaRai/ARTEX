@@ -225,4 +225,39 @@ func TestStagnationEventCurrentBecomesStaleAfterOracleChange(t *testing.T) {
 	if tr.EventCurrent(ev) {
 		t.Fatal("queued tier event stayed current after oracle changed")
 	}
+	// Climbing back to the same tier on a new streak must not revive the old event.
+	var evAfterOracle StagnationEvent
+	for i := 0; i < 3; i++ {
+		evAfterOracle = sample(200, `{"count":2}`, "1700000000-0003")
+	}
+	if !evAfterOracle.Warn || !tr.EventCurrent(evAfterOracle) {
+		t.Fatalf("new streak tier event = %+v current=%v", evAfterOracle, tr.EventCurrent(evAfterOracle))
+	}
+	if tr.EventCurrent(ev) {
+		t.Fatal("pre-oracle tier event revived once a new streak reached the same tier")
+	}
+}
+
+func TestStagnationEventCurrentBecomesStaleAcrossSignatureChange(t *testing.T) {
+	tr := NewStagnationTracker(3)
+	sample := func(skeleton, id string) StagnationEvent {
+		return tr.Observe(stagnationSample(404, skeleton, "", id))
+	}
+	var evA StagnationEvent
+	for i := 0; i < 3; i++ {
+		evA = sample("sk-a", "1700000000-0001")
+	}
+	if !evA.Warn || !tr.EventCurrent(evA) {
+		t.Fatalf("signature A tier event = %+v current=%v", evA, tr.EventCurrent(evA))
+	}
+	var evB StagnationEvent
+	for i := 0; i < 3; i++ {
+		evB = sample("sk-b", "1700000000-0002")
+	}
+	if !evB.Warn || !tr.EventCurrent(evB) {
+		t.Fatalf("signature B tier event = %+v current=%v", evB, tr.EventCurrent(evB))
+	}
+	if tr.EventCurrent(evA) {
+		t.Fatal("signature A tier event stayed current after signature B reached the same tier")
+	}
 }
