@@ -61,6 +61,7 @@ func ageClaimHeartbeat(t *testing.T, d *DB, id int64, age time.Duration) {
 
 type claimRow struct {
 	state         string
+	owner         sql.NullString
 	token         sql.NullString
 	blockedReason sql.NullString
 	heartbeatAge  sql.NullFloat64 // seconds since last_heartbeat_at; NULL when never set
@@ -69,8 +70,8 @@ type claimRow struct {
 func readClaimRow(t *testing.T, d *DB, id int64) claimRow {
 	t.Helper()
 	var row claimRow
-	if err := d.QueryRow(`SELECT state, unclaim_token, blocked_reason, EXTRACT(EPOCH FROM now() - last_heartbeat_at)::float8
-FROM exploration_nodes WHERE id=$1`, id).Scan(&row.state, &row.token, &row.blockedReason, &row.heartbeatAge); err != nil {
+	if err := d.QueryRow(`SELECT state, owner, unclaim_token, blocked_reason, EXTRACT(EPOCH FROM now() - last_heartbeat_at)::float8
+FROM exploration_nodes WHERE id=$1`, id).Scan(&row.state, &row.owner, &row.token, &row.blockedReason, &row.heartbeatAge); err != nil {
 		t.Fatal(err)
 	}
 	return row
@@ -468,19 +469,66 @@ func TestClaimPausedIntentTokenStartsLease(t *testing.T) {
 	}
 	ageClaimHeartbeat(t, d, id, IntentClaimTTL+time.Second) // the paused intent's old heartbeat is stale
 
-	token, _, err := a.ClaimPausedIntentToken(id)
+	token, _, err := a.ClaimPausedIntentToken(id, "chat")
 	if err != nil || token == "" || token == first {
 		t.Fatalf("claim paused: token=%q first=%q err=%v", token, first, err)
 	}
-	if again, _, err := b.ClaimPausedIntentToken(id); err != nil || again != "" {
+	if again, _, err := b.ClaimPausedIntentToken(id, "chat"); err != nil || again != "" {
 		t.Fatalf("second paused claim: token=%q err=%v, want none", again, err)
 	}
 	mustResetRunning(t, b, 0)
-	if row := readClaimRow(t, d, id); row.state != "running" || row.token.String != token {
+	row := readClaimRow(t, d, id)
+	if row.state != "running" || row.token.String != token {
 		t.Fatalf("paused claim: %+v", row)
+	}
+	if !row.owner.Valid || row.owner.String != "chat" {
+		t.Fatalf("paused claim owner: %+v, want chat", row.owner)
 	}
 	if err := a.SettleIntentClaim(id, first, "done"); !errors.Is(err, ErrIntentClaimLost) {
 		t.Fatalf("previous run's token err=%v, want ErrIntentClaimLost", err)
+	}
+}
+
+// The paused claim persists the claimer's owner label, so a completed detached
+// run whose claim was swept can settle against the swept state: the CAS matches
+// owner+generation, and the human-message run settles under "chat", not under
+// the reusable work#N slot that claimed the intent before the pause. Before the
+// owner write the swept row kept the old pool owner, the chat run's settle
+// matched nothing, and the run's result was discarded even with no successor.
+func TestClaimPausedIntentTokenPersistsOwnerForSweptSettle(t *testing.T) {
+	d, a, b := openClaimInstances(t)
+	id := addClaimIntent(t, a)
+	first, _ := claimIntentToken(t, a, id, "work#1")
+	if err := a.SettleIntentClaim(id, first, "paused"); err != nil {
+		t.Fatal(err)
+	}
+
+	chatToken, generation, err := a.ClaimPausedIntentToken(id, "chat")
+	if err != nil || chatToken == "" || chatToken == first {
+		t.Fatalf("paused claim: token=%q err=%v", chatToken, err)
+	}
+	if row := readClaimRow(t, d, id); !row.owner.Valid || row.owner.String != "chat" {
+		t.Fatalf("paused claim owner: %+v, want chat", row.owner)
+	}
+
+	// The chat claim expires and is swept back to open, retaining owner and
+	// generation. A second instance may not take it over: no successor.
+	ageClaimHeartbeat(t, d, id, IntentClaimTTL+time.Second)
+	mustResetRunning(t, b, 1)
+	if row := readClaimRow(t, d, id); row.state != "open" || row.owner.String != "chat" {
+		t.Fatalf("swept chat claim: %+v, want open with owner chat", row)
+	}
+
+	// The old pool owner no longer identifies the swept claim.
+	if settled, err := a.SettleIntentUnclaimed(id, "work#1", "done", generation); err != nil || settled {
+		t.Fatalf("settle under the pre-pause pool owner: settled=%v err=%v, want none", settled, err)
+	}
+	// The chat run's own owner+generation does.
+	if settled, err := a.SettleIntentUnclaimed(id, "chat", "done", generation); err != nil || !settled {
+		t.Fatalf("settle under the paused claim's owner: settled=%v err=%v, want settled", settled, err)
+	}
+	if row := readClaimRow(t, d, id); row.state != "done" {
+		t.Fatalf("swept-settle: %+v, want done", row)
 	}
 }
 

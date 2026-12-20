@@ -1413,19 +1413,24 @@ RETURNING claim_generation`, owner, id, s.expID, token).Scan(&generation)
 
 // ClaimPausedIntentToken is the paused->running counterpart of ClaimIntentToken
 // (the human-message path, which never goes through 'open'). It applies the same
-// column updates as CompareAndSetIntentState(id, "paused", "running") and starts
-// a claim with a fresh token and a bumped claim generation. Returns "" when the
-// intent is no longer paused.
-func (s *ExplorationStore) ClaimPausedIntentToken(id int64) (string, int64, error) {
+// column updates as CompareAndSetIntentState(id, "paused", "running"), persists
+// owner=<the claimer's label> like ClaimIntentToken does, and starts a claim
+// with a fresh token and a bumped claim generation. The owner write is what
+// lets SettleIntentUnclaimed match this claim after a sweep: the detached run
+// settles under its own name (the human-message path runs as "chat", not under
+// a reusable work#N slot), so the row must carry that label or the CAS would
+// only match the intent's previous pool claimer. Returns "" when the intent is
+// no longer paused.
+func (s *ExplorationStore) ClaimPausedIntentToken(id int64, owner string) (string, int64, error) {
 	token, err := newUnclaimToken()
 	if err != nil {
 		return "", 0, err
 	}
 	var generation int64
 	err = s.db.QueryRow(`UPDATE exploration_nodes
-SET state='running', blocked_reason=NULL, content_version=content_version+1, completed_at=NULL, unclaim_token=$3, last_heartbeat_at=now(), claim_generation=claim_generation+1
+SET state='running', owner=$4, blocked_reason=NULL, content_version=content_version+1, completed_at=NULL, unclaim_token=$3, last_heartbeat_at=now(), claim_generation=claim_generation+1
 WHERE id=$1 AND exploration_id=$2 AND kind='intent' AND state='paused'
-RETURNING claim_generation`, id, s.expID, token).Scan(&generation)
+RETURNING claim_generation`, id, s.expID, token, owner).Scan(&generation)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", 0, nil
 	}

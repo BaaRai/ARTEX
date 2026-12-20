@@ -2072,7 +2072,12 @@ func (e *Engine) runDetachedIntent(ctx context.Context, t *Task, intentID int64,
 		return fmt.Errorf("intent not found")
 	}
 	claimedAt := time.Now()
-	token, claimGen, err := t.Store.ClaimPausedIntentToken(intentID)
+	// The detached run is the claimer: persist "chat" as the row's owner (the
+	// paused intent otherwise keeps the pool slot that last claimed it), so a
+	// completed run whose claim was swept can still settle against the swept
+	// state — SettleIntentUnclaimed matches owner+generation, and the run
+	// settles under its own name.
+	token, claimGen, err := t.Store.ClaimPausedIntentToken(intentID, "chat")
 	if err != nil {
 		return err
 	}

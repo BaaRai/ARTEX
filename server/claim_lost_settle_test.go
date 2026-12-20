@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"iter"
 	"testing"
 	"time"
@@ -75,6 +76,15 @@ func ageClaimHeartbeat(t *testing.T, f *targetScopeFixture, task *Task, intentID
 // still holds the model call. It returns the intent's state afterwards.
 func runClaimLostIntent(t *testing.T, f *targetScopeFixture, task *Task, intentID int64, token string, generation int64) string {
 	t.Helper()
+	return runClaimLostIntentNamed(t, f, task, intentID, "work#1", token, generation, "", "")
+}
+
+// runClaimLostIntentNamed is runClaimLostIntent with the run's worker name and
+// chat input: the detached human-message path runs as "chat" through
+// ExecuteWithMessage, and the settle CAS matches on the worker name, so the
+// test must drive the same name the real caller settles under.
+func runClaimLostIntentNamed(t *testing.T, f *targetScopeFixture, task *Task, intentID int64, name, token string, generation int64, requestID, message string) string {
+	t.Helper()
 	intent, err := task.Store.GetNode(intentID)
 	if err != nil || intent == nil {
 		t.Fatalf("intent=%v err=%v", intent, err)
@@ -83,7 +93,7 @@ func runClaimLostIntent(t *testing.T, f *targetScopeFixture, task *Task, intentI
 	if !f.e.beginTaskOperation(task.ID) {
 		t.Fatal("beginTaskOperation failed")
 	}
-	f.e.runIntent(context.Background(), task, "work#1", worker, intent, "superseded-"+token, generation, time.Now().Add(-70*time.Second), "", "")
+	f.e.runIntent(context.Background(), task, name, worker, intent, "superseded-"+token, generation, time.Now().Add(-70*time.Second), requestID, message)
 	f.e.decInflight(task.ID)
 
 	got, err := task.Store.GetNode(intentID)
@@ -160,11 +170,16 @@ func TestClaimLostCompletedRunYieldsToSameOwnerReclaim(t *testing.T) {
 
 // A completed run whose claim was swept keeps its result only while the result
 // itself is stored: if the result activity could not be stored (here: every
-// insert into activity fails a CHECK constraint, so the run's result activity
-// id never lands), settling done would take the intent off the frontier with
-// no stored output — and a done intent is not reopened by an ordinary rerun.
-// The run discards instead: the swept intent stays open for its next claimer
-// to resume from the transcript and republish the result.
+// result insert into THIS exploration's activity fails a CHECK constraint, so
+// the run's result activity id never lands), settling done would take the
+// intent off the frontier with no stored output — and a done intent is not
+// reopened by an ordinary rerun. The run discards instead: the swept intent
+// stays open for its next claimer to resume from the transcript and republish
+// the result.
+// The constraint is scoped to the fixture's exploration: the server tests share
+// one package database, and an unrelated kind='result' row left behind by an
+// earlier test would otherwise make PostgreSQL reject the constraint while it
+// validates existing rows, before the claim-loss case ever runs.
 func TestClaimLostCompletedRunWithoutStoredResultStaysRecoverable(t *testing.T) {
 	f := newTargetScopeFixture(t)
 	task := f.newTask(t)
@@ -174,7 +189,9 @@ func TestClaimLostCompletedRunWithoutStoredResultStaysRecoverable(t *testing.T) 
 	}
 	token, generation := sweepClaimedIntent(t, f, task, intentID, false)
 
-	if _, err := f.m.pg.Exec(`ALTER TABLE activity ADD CONSTRAINT test_drop_results CHECK (kind <> 'result')`); err != nil {
+	// The id is interpolated, not a $1 parameter: pgx's extended protocol
+	// rejects parameters in this ALTER TABLE's CHECK expression.
+	if _, err := f.m.pg.Exec(fmt.Sprintf(`ALTER TABLE activity ADD CONSTRAINT test_drop_results CHECK (exploration_id <> %d OR kind <> 'result')`, task.Store.ID())); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -185,5 +202,45 @@ func TestClaimLostCompletedRunWithoutStoredResultStaysRecoverable(t *testing.T) 
 
 	if state := runClaimLostIntent(t, f, task, intentID, token, generation); state != "open" {
 		t.Fatalf("intent state=%q after the completed run lost its claim with no stored result, want it left open for a rerun", state)
+	}
+}
+
+// The human-message path resumes a paused intent as a detached "chat" run, and
+// the paused claim persists "chat" as the row's owner (ClaimPausedIntentToken).
+// When that run's claim is swept back to open without a successor, a completed
+// chat run can still settle its result against the swept state: the CAS matches
+// the persisted owner + the run's own claim generation. Before the owner write
+// the swept row kept the pre-pause pool owner, so the chat run's settle matched
+// nothing and its result was discarded even though no successor had taken over.
+func TestClaimLostDetachedChatRunKeepsResult(t *testing.T) {
+	f := newTargetScopeFixture(t)
+	task := f.newTask(t)
+	intentID, err := task.Store.AddIntent(map[string]any{"summary": "probe the estate"}, 1, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A pool worker claimed the intent and paused it: the row's owner is the
+	// reusable work#1 slot label.
+	poolToken, _, err := task.Store.ClaimIntentToken(intentID, "work#1")
+	if err != nil || poolToken == "" {
+		t.Fatalf("pool claim: token=%q err=%v", poolToken, err)
+	}
+	if err := task.Store.SettleIntentClaim(intentID, poolToken, "paused"); err != nil {
+		t.Fatal(err)
+	}
+	// The human-message path resumes it as a detached chat claim.
+	chatToken, chatGeneration, err := task.Store.ClaimPausedIntentToken(intentID, "chat")
+	if err != nil || chatToken == "" {
+		t.Fatalf("chat claim: token=%q err=%v", chatToken, err)
+	}
+	// The chat claim expires and is swept back to open; no successor takes over.
+	ageClaimHeartbeat(t, f, task, intentID)
+	if n, err := task.Store.ResetRunningIntents(); err != nil || n != 1 {
+		t.Fatalf("sweep: reclaimed=%d err=%v", n, err)
+	}
+	// The completed chat run keeps its result: its settle matches the owner and
+	// generation of its own (swept) claim, not the pre-pause pool slot.
+	if state := runClaimLostIntentNamed(t, f, task, intentID, "chat", chatToken, chatGeneration, "req-chat-1", "keep probing"); state != "done" {
+		t.Fatalf("intent state=%q after the detached chat run lost its claim, want done", state)
 	}
 }
