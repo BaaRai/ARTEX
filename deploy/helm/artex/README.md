@@ -172,7 +172,7 @@ blocks in Bash (`set -o pipefail` is not in every `sh`):
   set -eo pipefail
   umask 077
   backup=artex-backup-$(date -u +%Y%m%dT%H%M%SZ)
-  mkdir "$backup"
+  mkdir -m 700 "$backup"
   kubectl -n artex exec artex-postgres-0 -c postgres -- \
     sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' | gzip >"$backup/artex-db.sql.gz" ||
     { rm -rf "$backup"; exit 1; }
@@ -183,16 +183,51 @@ blocks in Bash (`set -o pipefail` is not in every `sh`):
 ```
 
 Each backup goes to a new directory that only its owner can open, so earlier backups are never
-overwritten. At the first error the block stops and removes the new directory. Without the keys,
-session tokens cannot be verified and stored secrets cannot be decrypted: keep the directory under
-the same access controls as the dump. With an external database, dump it with your own tools.
+overwritten. `mkdir -m 700` sets the mode itself, so a default ACL on the parent directory cannot
+open the backup to others. At the first error the block stops and removes the new directory.
+Without the keys, session tokens cannot be verified and stored secrets cannot be decrypted: keep the
+directory under the same access controls as the dump. A dump opens only with the keys it was taken
+with, so do not rotate the keys (`docs/OPS.md`, section 4) while the block runs. When
+`existingSecret` sets `ARTEX_SECRET_KEY`, the panel uses it instead of `/app/keys/secret.key`: keep
+a copy of that value with each backup. With an external database, dump it with your own tools.
 
 To roll back an upgrade that applied a migration, go back to the previous chart and images first
 (`helm rollback artex -n artex`, unless `--rollback-on-failure` or `--atomic` already did). The
 previous panel refuses the database until the dump is restored. Then set `backup` to the directory
-the backup printed and run the block below. It checks the dump, stops the panel, waits until its pod
-is gone, restores the dump into an empty database in one transaction, and starts the panel again.
-At the first error it stops and leaves the panel stopped; it can be run again.
+the backup printed and run the last block below. It checks the dump, stops the panel, waits until
+its pod is gone, restores the dump into an empty database in one transaction, and starts the panel
+again. At the first error it stops and leaves the panel stopped; it can be run again.
+
+If the keys were rotated after the backup, run the next block first, with the same `backup`: at
+startup the panel refuses a key that cannot open every stored secret. The block checks the archive,
+stops the panel, and unpacks `artex-keys.tar` into the keys volume (claim `artex-keys`) from a
+one-off pod with the panel's image and pull secrets. When `existingSecret` sets `ARTEX_SECRET_KEY`, also put the value saved with
+the backup back into that Secret. Only then run the last block, which starts the panel.
+
+```bash
+(
+  set -eo pipefail
+  backup=artex-backup-YYYYMMDDTHHMMSSZ   # the directory the backup printed
+  tar -tf "$backup/artex-keys.tar" >/dev/null
+  image=$(kubectl -n artex get deployment artex-panel \
+    -o jsonpath='{.spec.template.spec.containers[?(@.name=="artex")].image}')
+  pull=$(kubectl -n artex get deployment artex-panel -o jsonpath='{.spec.template.spec.imagePullSecrets}')
+  kubectl -n artex scale deployment/artex-panel --replicas=0
+  while :; do
+    pods=$(kubectl -n artex get pods -o name \
+      -l app.kubernetes.io/instance=artex,app.kubernetes.io/component=panel)
+    [ -z "$pods" ] && break
+    sleep 2
+  done
+  kubectl -n artex run artex-keys-restore --rm -i --quiet --restart=Never --image="$image" \
+    --overrides='{"spec":{"imagePullSecrets":'"${pull:-[]}"',"containers":[{"name":"artex-keys-restore","image":"'"$image"'",
+      "stdin":true,"stdinOnce":true,"command":["tar","-C","/app/keys","-xf","-"],
+      "securityContext":{"runAsUser":0},
+      "volumeMounts":[{"name":"keys","mountPath":"/app/keys"}]}],
+      "volumes":[{"name":"keys","persistentVolumeClaim":{"claimName":"artex-keys"}}]}}' \
+    <"$backup/artex-keys.tar"
+)
+```
 
 ```bash
 (
