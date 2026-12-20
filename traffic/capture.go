@@ -372,6 +372,24 @@ func (t *Traffic) rememberFingerprintFlow(f *mproxy.Flow) {
 	}
 	if v, ok := t.routes.Load(c.Id); ok && v.(*upstreamRoute).bypassRewrites {
 		t.fingerprintFlows.Store(keyOf(f), v)
+		t.originClosed.Delete(c.Id)
+		if raw := f.Request.Raw(); raw != nil {
+			t.fingerprintReqs.Store(c.Id, raw.Context())
+		}
+	}
+}
+
+// upstreamClosed notes that the upstream connection of a fingerprint client
+// connection closed while its request was still live. go-mitmproxy then
+// half-closes a plain-HTTP client connection, which cancels that request, so
+// the request fails as canceled although the origin ended it.
+func (t *Traffic) upstreamClosed(c *mproxy.ConnContext) {
+	if c == nil || c.ClientConn == nil {
+		return
+	}
+	v, ok := t.fingerprintReqs.Load(c.ClientConn.Id)
+	if ok && v.(context.Context).Err() == nil {
+		t.originClosed.Store(c.ClientConn.Id, struct{}{})
 	}
 }
 
@@ -487,6 +505,8 @@ func (t *Traffic) connClosed(c *mproxy.ClientConn) {
 		return
 	}
 	t.routes.Delete(c.Id)
+	t.fingerprintReqs.Delete(c.Id)
+	t.originClosed.Delete(c.Id)
 	if c.Conn != nil {
 		// Only this connection's entry: the address may already belong to a
 		// newer one.

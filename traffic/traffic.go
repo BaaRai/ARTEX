@@ -306,6 +306,11 @@ type Traffic struct {
 	flowTasks        sync.Map // flowKey -> string
 	flowStarts       sync.Map // flowKey -> time.Time
 	fingerprintFlows sync.Map // flowKey -> *upstreamRoute
+	// fingerprintReqs keeps the context of the request a fingerprint client
+	// connection has in flight, and originClosed the client connections whose
+	// upstream connection closed while that request was still live.
+	fingerprintReqs sync.Map // ClientConn.Id -> context.Context
+	originClosed    sync.Map // ClientConn.Id -> struct{}
 	// captureToken authenticates the capture marker of a sandbox egress
 	// proxy (CaptureToken).
 	captureToken string
