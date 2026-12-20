@@ -76,10 +76,10 @@ write_config() {
 JSON
 }
 
-# 1. ARTEX_PG_DSN is used as is.
+# 1. ARTEX_PG_DSN is used as is, except that its password goes to PGPASSWORD.
 mkdir -p "$tmp/dsn"
 run_reset "$tmp/dsn" ARTEX_PG_DSN='postgres://u:p@dsn.internal:5432/artex' -- -m local || true
-expect "ARTEX_PG_DSN" 'args=postgres://u:p@dsn.internal:5432/artex -v ON_ERROR_STOP=1 -q'
+expect "ARTEX_PG_DSN" 'args=postgres://u@dsn.internal:5432/artex -v ON_ERROR_STOP=1 -q' 'PGPASSWORD=p'
 
 # 2. config.json in the working directory supplies the fields.
 mkdir -p "$tmp/file"
@@ -273,5 +273,57 @@ else
     fail=1
   fi
 fi
+
+
+# 23-26. A DSN password never reaches the psql arguments or the script's own
+# output: psql gets it through PGPASSWORD.
+# no_secret <name> <secret>: the secret is in neither the psql arguments nor the log.
+no_secret() {
+  if grep -F -- "$2" "$tmp/log" >/dev/null || grep '^args=' "$tmp/psql.log" | grep -F -- "$2" >/dev/null; then
+    echo "FAIL: $1: the password leaked"
+    sed 's/^/  log: /' "$tmp/log"
+    sed 's/^/  psql: /' "$tmp/psql.log"
+    fail=1
+  else
+    echo "PASS: $1: the password is not shown"
+  fi
+}
+mkdir -p "$tmp/dsn-secret"
+run_reset "$tmp/dsn-secret" ARTEX_PG_DSN='postgresql://u:s3cret%40dsn@dsn.internal/artex?sslmode=require' -- -m local || true
+expect "ARTEX_PG_DSN password in PGPASSWORD" \
+  'args=postgresql://u@dsn.internal/artex?sslmode=require -v ON_ERROR_STOP=1 -q' 'PGPASSWORD=s3cret@dsn'
+no_secret "ARTEX_PG_DSN" 's3cret'
+
+printf '{"database": {"dsn": "postgres://fileuser:file-s3cret@dsn.internal/filedb?password=query-s3cret&sslmode=disable"}}\n' \
+  > "$tmp/dsn-secret/config.json"
+run_reset "$tmp/dsn-secret" -- -m local || true
+expect "database.dsn password in PGPASSWORD" \
+  'args=postgres://fileuser@dsn.internal/filedb?sslmode=disable -v ON_ERROR_STOP=1 -q' 'PGPASSWORD=query-s3cret'
+no_secret "database.dsn" 's3cret'
+
+run_reset "$tmp/dsn-secret" ARTEX_PG_DSN="host=dsn.internal user=u password='it\\'s s3cret' dbname=artex" -- -m local || true
+expect "keyword DSN password in PGPASSWORD" \
+  'args=host=dsn.internal user=u dbname=artex -v ON_ERROR_STOP=1 -q' "PGPASSWORD=it's s3cret"
+no_secret "keyword DSN" 's3cret'
+
+# 27. In docker mode the database name reaches psql in the container through
+# PGDATABASE, so a name holding "=" is a plain name there too.
+cat > "$tmp/bin/docker" <<'STUB'
+#!/usr/bin/env bash
+[ "${1:-}" = compose ] && exit 1
+cat > /dev/null
+{
+  printf 'args=%s\n' "$*"
+  printf 'PGDATABASE=%s\n' "${PGDATABASE:-}"
+  printf 'PGPASSWORD=%s\n' "${PGPASSWORD:-}"
+} > "$PSQL_LOG"
+STUB
+chmod +x "$tmp/bin/docker"
+mkdir -p "$tmp/docker-mode"
+run_reset "$tmp/docker-mode" -- -m docker --exec docker -c pg -U dockuser -W dockpass -d 'dbname=other host=elsewhere' || true
+rm -f "$tmp/bin/docker"
+expect "docker mode database name is not a connection string" \
+  'args=exec -i -e ARTEX_RESET_NEWPASS -e PGPASSWORD -e PGDATABASE pg psql -U dockuser -v ON_ERROR_STOP=1 -q' \
+  'PGDATABASE=dbname=other host=elsewhere' 'PGPASSWORD=dockpass'
 
 exit "$fail"
