@@ -478,7 +478,10 @@ ORDER BY id FOR UPDATE`, taskID)
 		if _, err := tx.Exec(`UPDATE task_scope
 			SET approved_by_operator = TRUE,
 			    source = CASE WHEN source IN ('manual', 'auto') THEN source ELSE 'turbo' END,
-			    expanded = FALSE
+			    expanded = FALSE,
+			    approved_by = COALESCE(NULLIF(approved_by,''), 'turbo'),
+			    approved_at = COALESCE(approved_at, now()),
+			    promoted_from = COALESCE(NULLIF(promoted_from,''), 'turbo')
 			WHERE id=$1`, r.id); err != nil {
 			return err
 		}

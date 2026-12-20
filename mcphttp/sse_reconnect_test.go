@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -66,6 +67,12 @@ func newSSETestServer(t *testing.T) (url string, posted chan string, closeFirst 
 			mu.Unlock()
 			stream <- fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":{"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"t","version":"0"}}}`, req.ID)
 		}
+		if req.Method == "tools/call" {
+			mu.Lock()
+			stream := streams[len(streams)-1]
+			mu.Unlock()
+			stream <- fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":{"content":[{"type":"text","text":"ok"}]}}`, req.ID)
+		}
 	}))
 	return srv.URL + "/sse", posted, func() { once.Do(func() { close(first) }) }
 }
@@ -97,7 +104,10 @@ func TestLegacyCallsRunConcurrently(t *testing.T) {
 		switch req.Method {
 		case "one":
 			once1.Do(func() { close(firstStarted) })
-			<-secondStarted // only reachable when call 2 is not blocked behind a global lock
+			select { // only reachable when call 2 is not blocked behind a global lock
+			case <-secondStarted:
+			case <-r.Context().Done():
+			}
 		case "two":
 			once2.Do(func() { close(secondStarted) })
 		}
@@ -120,7 +130,11 @@ func TestLegacyCallsRunConcurrently(t *testing.T) {
 		done <- err
 	}()
 	go func() {
-		<-firstStarted
+		select {
+		case <-firstStarted:
+		case <-ctx.Done():
+			return
+		}
 		_, err := c.legacyRoundTrip(ctx, rpcRequest{ID: 2, Method: "two"}, false)
 		done <- err
 	}()
@@ -163,15 +177,38 @@ func TestLegacyStreamReconnects(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	if _, err := c.legacyRoundTrip(ctx, rpcRequest{ID: 99, Method: "after-reconnect"}, false); err != nil {
-		t.Fatalf("call after reconnect: %v", err)
-	}
-	select {
-	case path := <-posted:
-		if path != "/message-2" {
-			t.Fatalf("call after reconnect posted to %q, want the new endpoint /message-2", path)
+	// The replacement session must initialize on the new endpoint before
+	// ordinary calls are admitted.
+	waitPath := func(want string) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			select {
+			case p := <-posted:
+				if p == want {
+					return
+				}
+			case <-time.After(200 * time.Millisecond):
+			}
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("no POST after reconnect")
+		t.Fatalf("no POST to %s within deadline", want)
+	}
+	waitPath("/message-2") // initialize
+	waitPath("/message-2") // notifications/initialized
+	// A real tool call then works on the replacement session. The admission
+	// gate opens as initialize returns, so retry briefly until it does.
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		raw, err := c.call(ctx, "tools/call", map[string]any{"name": "x", "arguments": map[string]any{}})
+		if err == nil {
+			if !strings.Contains(string(raw), "ok") {
+				t.Fatalf("tools/call after reconnect result = %s, want ok content", raw)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("tools/call after reconnect: %v", err)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }

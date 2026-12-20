@@ -488,6 +488,13 @@ func (s *mcpServer) serve(ctx context.Context, in io.Reader, out io.Writer) erro
 			Error:   &rpcError{Code: -32700, Message: "parse error"},
 		})
 	}
+	writeInvalidRequest := func() error {
+		return enc.Encode(rpcResponse{
+			JSONRPC: "2.0",
+			ID:      json.RawMessage("null"),
+			Error:   &rpcError{Code: -32600, Message: "invalid request"},
+		})
+	}
 	for scanner.Scan() {
 		line := bytes.TrimSpace(scanner.Bytes())
 		if len(line) == 0 {
@@ -497,20 +504,26 @@ func (s *mcpServer) serve(ctx context.Context, in io.Reader, out io.Writer) erro
 		// Notifications produce no response and are dropped from the batch reply.
 		if line[0] == '[' {
 			var batch []json.RawMessage
-			if err := json.Unmarshal(line, &batch); err != nil || len(batch) == 0 {
+			if err := json.Unmarshal(line, &batch); err != nil {
 				if writeErr := writeParseError(); writeErr != nil {
+					return writeErr
+				}
+				continue
+			}
+			if len(batch) == 0 {
+				if writeErr := writeInvalidRequest(); writeErr != nil {
 					return writeErr
 				}
 				continue
 			}
 			responses := make([]rpcResponse, 0, len(batch))
 			for _, raw := range batch {
-				var req rpcRequest
-				if err := json.Unmarshal(raw, &req); err != nil {
+				req, ok := validateRequestObject(raw)
+				if !ok {
 					responses = append(responses, rpcResponse{
 						JSONRPC: "2.0",
 						ID:      json.RawMessage("null"),
-						Error:   &rpcError{Code: -32700, Message: "parse error"},
+						Error:   &rpcError{Code: -32600, Message: "invalid request"},
 					})
 					continue
 				}
@@ -526,10 +539,16 @@ func (s *mcpServer) serve(ctx context.Context, in io.Reader, out io.Writer) erro
 			}
 			continue
 		}
-		var req rpcRequest
-		if err := json.Unmarshal(line, &req); err != nil {
-			if writeErr := writeParseError(); writeErr != nil {
-				return writeErr
+		req, ok := validateRequestObject(line)
+		if !ok {
+			var werr error
+			if json.Valid(line) {
+				werr = writeInvalidRequest()
+			} else {
+				werr = writeParseError()
+			}
+			if werr != nil {
+				return werr
 			}
 			continue
 		}
@@ -540,6 +559,28 @@ func (s *mcpServer) serve(ctx context.Context, in io.Reader, out io.Writer) erro
 		}
 	}
 	return scanner.Err()
+}
+
+// validateRequestObject reports whether raw is a JSON-RPC request object
+// (jsonrpc "2.0" with a method). Anything else — null, a scalar, an object
+// without a method — is an Invalid Request (-32600), not a parse error.
+func validateRequestObject(raw []byte) (rpcRequest, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return rpcRequest{}, false
+	}
+	var probe struct {
+		JSONRPC string `json:"jsonrpc"`
+		Method  string `json:"method"`
+	}
+	if err := json.Unmarshal(trimmed, &probe); err != nil || probe.JSONRPC != "2.0" || probe.Method == "" {
+		return rpcRequest{}, false
+	}
+	var req rpcRequest
+	if err := json.Unmarshal(trimmed, &req); err != nil {
+		return rpcRequest{}, false
+	}
+	return req, true
 }
 
 func main() {

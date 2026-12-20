@@ -260,11 +260,12 @@ func (s *logSinkT) add(l LogLine) {
 	}
 	// One pending wake-up covers all lines added before the next snapshot.
 	// Keep sends under mu so they cannot race with unsubscribe closing a channel.
+	// A full buffer only coalesces wake-ups: the lines stay in the ring and the
+	// stream catches up from it, so nothing is counted as dropped here.
 	for sub := range s.subs {
 		select {
 		case sub <- struct{}{}:
 		default:
-			s.dropSubs++
 		}
 	}
 	// Enqueue under the same lock so concurrent writers preserve sequence

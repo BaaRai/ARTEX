@@ -100,6 +100,7 @@ func findDuplicateIntent(summary string, assets, parents []int64, existing []*db
 	newHost := extractIntentHost(nil, summary)
 	newMethods := intentExplicitMethods(summary)
 	newPaths := intentExplicitPaths(summary)
+	newActors := intentExplicitActors(summary)
 	for _, n := range existing {
 		if !isInFlightIntentState(n.State) {
 			continue
@@ -115,6 +116,12 @@ func findDuplicateIntent(summary string, assets, parents []int64, existing []*db
 			continue
 		}
 		if explicitPathsConflict(newPaths, intentExplicitPaths(other)) {
+			continue
+		}
+		// An authorization check as one actor is different work from the same
+		// check as another ("as alice" vs "as bob"): untested identities are
+		// an open dimension, so token similarity alone must not merge them.
+		if explicitSetsConflict(newActors, intentExplicitActors(other)) {
 			continue
 		}
 		exact := normalizeDirection(other) == fp
@@ -167,19 +174,60 @@ func intentExplicitMethods(s string) map[string]struct{} {
 // excluding the root path (which does not distinguish routes).
 func intentExplicitPaths(s string) map[string]struct{} {
 	out := map[string]struct{}{}
-	for _, m := range urlPathExtractRe.FindAllStringSubmatch(s, -1) {
-		p := m[2]
-		if p == "" && len(m) > 3 {
-			p = m[3]
-		}
+	add := func(p string) {
 		p = strings.ToLower(strings.TrimRight(strings.TrimSpace(p), "/"))
 		if p == "" {
-			continue
+			return
 		}
 		if !strings.HasPrefix(p, "/") {
 			p = "/" + p
 		}
 		out[p] = struct{}{}
+	}
+	for _, m := range urlPathExtractRe.FindAllStringSubmatch(s, -1) {
+		p := m[2]
+		if p == "" && len(m) > 3 {
+			p = m[3]
+		}
+		add(p)
+	}
+	// urlPathExtractRe does not consume an explicit port, so a port-bearing
+	// URL (https://app.test:8443/admin) yields no path there. Match those
+	// directly so distinct routes on a non-default port stay distinct.
+	for _, m := range intentPortURLRe.FindAllStringSubmatch(s, -1) {
+		add(m[1])
+	}
+	return out
+}
+
+// intentPortURLRe matches http(s) URLs carrying an explicit port and captures
+// their path.
+var intentPortURLRe = regexp.MustCompile(`(?i)https?://[^\s/"'<>?:#]+:\d+(/[^\s"'<>?#]*)?`)
+
+// intentActorLabeledRe matches an explicitly labeled acting identity
+// (actor: alice, user=bob, identity: carol).
+var intentActorLabeledRe = regexp.MustCompile(`(?i)\b(?:actor|user|identity)\s*[:=]\s*([a-z0-9][a-z0-9._-]*)`)
+
+// intentActorTrailingRe matches a trailing "as <actor>" at the end of a
+// direction summary.
+var intentActorTrailingRe = regexp.MustCompile(`(?i)\bas\s+([a-z0-9][a-z0-9._-]*)\s*\.?\s*$`)
+
+// intentExplicitActors returns the acting identities a summary names.
+func intentExplicitActors(s string) map[string]struct{} {
+	out := map[string]struct{}{}
+	add := func(a string) {
+		a = strings.ToLower(strings.TrimSpace(a))
+		switch a {
+		case "", "a", "an", "the", "soon", "possible", "well":
+			return
+		}
+		out[a] = struct{}{}
+	}
+	for _, m := range intentActorLabeledRe.FindAllStringSubmatch(s, -1) {
+		add(m[1])
+	}
+	if m := intentActorTrailingRe.FindStringSubmatch(s); m != nil {
+		add(m[1])
 	}
 	return out
 }

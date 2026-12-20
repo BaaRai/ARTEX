@@ -543,10 +543,12 @@ func (s *Server) toolUpdateMCP() actool.CoreTool {
 				// (timeout 120, no CA, deferred schemas) over the stored ones.
 				return actool.Errorf("cannot read the stored MCP configuration, so the update was not saved: " + err.Error()), nil
 			}
+			var stored *db.MCPServer
 			for _, m := range servers {
 				if m.ID != a.ID {
 					continue
 				}
+				stored = m
 				if a.TimeoutSeconds <= 0 {
 					a.TimeoutSeconds = m.TimeoutSeconds
 				}
@@ -562,9 +564,13 @@ func (s *Server) toolUpdateMCP() actool.CoreTool {
 			if _, err := s.m.pg.SaveMCP(a.toDB()); err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
-			// The old connection and tool list belong to the old configuration.
-			if err := s.m.pg.ResetMCPState(a.ID); err != nil {
-				return actool.Errorf("mcp updated, but its cached state could not be reset: " + err.Error()), nil
+			// Cached state belongs to the previous configuration: reset it
+			// only when the connection config actually changed, so an
+			// enablement-only update keeps the discovered tools.
+			if stored == nil || !sameMCPConnectionConfig(stored, a.toDB()) {
+				if err := s.m.pg.ResetMCPState(a.ID); err != nil {
+					return actool.Errorf("mcp updated, but its cached state could not be reset: " + err.Error()), nil
+				}
 			}
 			return actool.Text(fmt.Sprintf("mcp updated: id=%d", a.ID)), nil
 		})

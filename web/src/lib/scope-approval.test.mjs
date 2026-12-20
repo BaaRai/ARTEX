@@ -343,6 +343,36 @@ test("one representative stays when two spellings cover each other", () => {
   );
 });
 
+test("an inherited broader domain does not hide an own-task pending row", () => {
+  const pending = pendingScopeApprovals(
+    [
+      row({ id: 1, task_id: 3, kind: "root_domain", domain: "example.com" }),
+      row({ id: 2, task_id: 7, kind: "subdomain", domain: "api.example.com" }),
+    ],
+    "7",
+  );
+  assert.deepEqual(
+    pending.map((p) => ({ value: p.value, inherited: p.inherited, ids: p.ids })),
+    [
+      { value: "example.com", inherited: true, ids: [] },
+      { value: "api.example.com", inherited: false, ids: [2] },
+    ],
+  );
+  // Equivalent grant spellings: the own-task row is the representative even
+  // when the inherited row is the broader root spelling.
+  const swapped = pendingScopeApprovals(
+    [
+      row({ id: 3, task_id: 7, kind: "subdomain", domain: "*.example.com" }),
+      row({ id: 4, task_id: 3, kind: "root_domain", domain: "example.com" }),
+    ],
+    "7",
+  );
+  assert.deepEqual(
+    swapped.map((p) => ({ value: p.value, inherited: p.inherited })),
+    [{ value: "*.example.com", inherited: false }],
+  );
+});
+
 test("host bits are masked consistently with scopeGrantCover", () => {
   const pending = pendingScopeApprovals(
     [

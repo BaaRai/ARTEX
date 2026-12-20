@@ -13,6 +13,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/Autumn-27/artex/db"
 )
 
 // Additional scanner formats beyond nmap XML / nuclei / httpx / ffuf. Each
@@ -75,8 +78,11 @@ func (s *scanIngest) addURL(raw string) (string, string) {
 	return u, host
 }
 
-// addPort records host:port as a host asset and counts the port.
-func (s *scanIngest) addPort(raw string, port int, proto string) bool {
+// addPort records host:port as a host asset and counts the port. The port
+// itself is preserved structurally: an IP host carries it in OpenPorts, and a
+// domain host with a known service also gets a service asset. service may be
+// empty when the scanner named only the transport protocol.
+func (s *scanIngest) addPort(raw string, port int, proto, service string) bool {
 	h := scanHost(raw)
 	if h == "" || port <= 0 || port > 65535 || s.full() {
 		return false
@@ -84,9 +90,12 @@ func (s *scanIngest) addPort(raw string, port int, proto string) bool {
 	s.Ports++
 	s.hosts[h] = true
 	if net.ParseIP(h) != nil {
-		s.Assets = append(s.Assets, assetInputItem{Type: "ip", IP: h})
+		s.Assets = append(s.Assets, assetInputItem{Type: "ip", IP: h, OpenPorts: []db.PortService{{Port: port, Service: service}}})
 	} else {
 		s.Assets = append(s.Assets, assetInputItem{Type: "subdomain", Domain: h})
+		if service != "" && service != "http" && service != "https" && service != "http-proxy" {
+			s.Assets = append(s.Assets, assetInputItem{Type: "service", Domain: h, Port: port, ServiceName: service})
+		}
 	}
 	_ = proto
 	return true
@@ -122,6 +131,20 @@ func capList(items []string, n int) []string {
 	return items
 }
 
+// boundedRaw truncates free-form scanner text to max bytes at a UTF-8
+// boundary. The value stays inside the fact detail map, which is encoded
+// downstream; it is never interpolated into a summary raw.
+func boundedRaw(v string, max int) string {
+	v = strings.TrimSpace(v)
+	if len(v) > max {
+		v = v[:max]
+		for len(v) > 0 && !utf8.ValidString(v) {
+			v = v[:len(v)-1]
+		}
+	}
+	return v
+}
+
 // scanHostToken is scanHost with a stricter shape for free-form lists: a
 // hostname needs a dot (or is an IP), so ordinary words are not turned into
 // assets.
@@ -153,6 +176,11 @@ func readHostLines(r io.Reader, s *scanIngest, label string) error {
 		if h := s.addHost(strings.TrimSuffix(line, ".")); h != "" {
 			s.Events++
 			items = append(items, h)
+		} else if !s.full() {
+			// Neither a URL nor a host: count it so an all-invalid file is
+			// distinguishable from an empty one. The item cap is not a
+			// parse failure and keeps its own accounting.
+			s.skip("invalid_host")
 		}
 	})
 	if len(items) > 0 {
@@ -211,7 +239,7 @@ func readNmapNormal(r io.Reader, s *scanIngest) error {
 		if len(fields) > 2 {
 			svc = bbotToken(fields[2])
 		}
-		if !s.addPort(host, port, pp[1]) {
+		if !s.addPort(host, port, pp[1], svc) {
 			// The item cap is reached: do not keep growing the per-host port
 			// list past it (the documented 50000-item bound counts these).
 			return
@@ -265,7 +293,13 @@ func readNmapGrepable(r io.Reader, s *scanIngest) error {
 			if perr != nil {
 				continue
 			}
-			if s.addPort(host, port, f[2]) {
+			svc := ""
+			if len(f) > 4 {
+				svc = f[4] // -oG fields: port/state/proto/rpc/service/...
+			} else if len(f) > 3 {
+				svc = f[3]
+			}
+			if s.addPort(host, port, f[2], svc) {
 				ports++
 			}
 		}
@@ -290,7 +324,7 @@ func readMasscan(r io.Reader, s *scanIngest) error {
 				return
 			}
 			port, perr := strconv.Atoi(f[2])
-			if perr == nil && s.addPort(f[3], port, f[1]) {
+			if perr == nil && s.addPort(f[3], port, f[1], "") {
 				ports++
 			}
 			return
@@ -309,7 +343,7 @@ func readMasscan(r io.Reader, s *scanIngest) error {
 			return
 		}
 		for _, p := range rec.Ports {
-			if p.Status == "open" && s.addPort(rec.IP, p.Port, p.Proto) {
+			if p.Status == "open" && s.addPort(rec.IP, p.Port, p.Proto, "") {
 				ports++
 			}
 		}
@@ -339,7 +373,7 @@ func readNaabu(r io.Reader, s *scanIngest) error {
 			if h == "" {
 				h = rec.IP
 			}
-			if s.addPort(h, rec.Port, "tcp") {
+			if s.addPort(h, rec.Port, "tcp", "") {
 				ports++
 			}
 			return
@@ -349,7 +383,7 @@ func readNaabu(r io.Reader, s *scanIngest) error {
 			s.skip("invalid_host_port")
 			return
 		}
-		if s.addPort(h, p, "tcp") {
+		if s.addPort(h, p, "tcp", "") {
 			ports++
 		}
 	})
@@ -421,8 +455,14 @@ func readSQLMap(r io.Reader, s *scanIngest) error {
 			param, typ, payload = "", "", ""
 			return
 		}
-		s.fact("sqlmap: parameter "+param+" on "+stripUserinfo(target)+" reported "+typ+"; unverified scanner result",
-			map[string]any{"target": stripUserinfo(target), "parameter": param, "type": typ, "payload": payload})
+		// The summary carries only a validated token or a fixed label; the
+		// raw type/payload stay in the detail map, bounded.
+		summaryType := bbotToken(typ)
+		if summaryType == "" {
+			summaryType = "reported injection"
+		}
+		s.fact("sqlmap: parameter "+param+" on "+stripUserinfo(target)+" reported "+summaryType+"; unverified scanner result",
+			map[string]any{"target": stripUserinfo(target), "parameter": param, "type": boundedRaw(typ, 256), "payload": boundedRaw(payload, 512)})
 		_, _ = s.addURL(target)
 		s.Events++
 		param, typ, payload = "", "", ""
@@ -441,9 +481,9 @@ func readSQLMap(r io.Reader, s *scanIngest) error {
 				param = bbotToken(f[0])
 			}
 		case strings.HasPrefix(clean, "Type: "):
-			typ = bbotToken(strings.TrimPrefix(clean, "Type: "))
+			typ = boundedRaw(strings.TrimPrefix(clean, "Type: "), 256)
 		case strings.HasPrefix(clean, "Payload: "):
-			payload = bbotToken(strings.TrimPrefix(clean, "Payload: "))
+			payload = boundedRaw(strings.TrimPrefix(clean, "Payload: "), 512)
 		}
 	})
 	flush()
@@ -510,7 +550,7 @@ func readGenericLines(r io.Reader, s *scanIngest) error {
 			s.Events++
 			return
 		}
-		if h, p, ok := cutHostPort(line); ok && s.addPort(h, p, "tcp") {
+		if h, p, ok := cutHostPort(line); ok && s.addPort(h, p, "tcp", "") {
 			hosts++
 			s.Events++
 			return
@@ -555,7 +595,7 @@ func readGenericCSV(r io.Reader, s *scanIngest) error {
 				continue
 			}
 			if h, p, ok := cutHostPort(field); ok {
-				if s.addPort(h, p, "tcp") {
+				if s.addPort(h, p, "tcp", "") {
 					hosts++
 					s.Events++
 				}
@@ -581,9 +621,22 @@ func readGenericCSV(r io.Reader, s *scanIngest) error {
 // generic-csv, so "auto" always yields a working reader.
 func detectScanFormat(head []byte, path string) string {
 	text := strings.TrimSpace(string(head))
-	first := text
-	if i := strings.IndexByte(first, '\n'); i >= 0 {
-		first = first[:i]
+	// Inspect beyond leading metadata: grepable nmap starts with a Status
+	// line and masscan with a # comment, neither of which names the format.
+	first := ""
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "Status:") {
+			continue
+		}
+		first = line
+		break
+	}
+	if first == "" {
+		first = text
+		if i := strings.IndexByte(first, '\n'); i >= 0 {
+			first = first[:i]
+		}
 	}
 	switch {
 	case strings.Contains(text, "<nmaprun"), strings.HasPrefix(text, "<?xml") && strings.Contains(text, "<nmaprun"):
@@ -604,6 +657,8 @@ func detectScanFormat(head []byte, path string) string {
 			return "nuclei-jsonl"
 		case strings.Contains(first, `"results"`) && strings.Contains(first, `"input"`):
 			return "ffuf-json"
+		case strings.Contains(strings.ReplaceAll(first, " ", ""), `"type":"V"`):
+			return "dalfox"
 		case strings.Contains(first, `"port"`):
 			return "naabu"
 		case strings.Contains(first, `"url"`) || strings.Contains(first, `"status_code"`):

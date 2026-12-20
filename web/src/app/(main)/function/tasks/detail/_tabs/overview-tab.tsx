@@ -42,7 +42,7 @@ import {
 import { formatBytes, formatShortDateTime, formatTokens } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
 import { queryKeys } from "@/lib/query/keys";
-import { scopeAddTarget } from "@/lib/scope-approval";
+import { scopeAddTarget, scopeApprovalTarget } from "@/lib/scope-approval";
 import { taskAssetTypeLabel } from "@/lib/task-assets";
 import {
   egressEntryKey,
@@ -147,6 +147,12 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   const { text: conText, kind: conKind } = state.constraints.form;
   const { id: editingConId, text: editConText, kind: editConKind } = state.constraints.editor;
 
+  // Switching tasks keeps this tab mounted: a scope read or approval that
+  // started for the previous task must not dispatch its rows onto the task
+  // now shown.
+  const taskIdRef = React.useRef(taskId);
+  taskIdRef.current = taskId;
+
   const loadTokens = React.useCallback(async () => {
     try {
       const resp = await api.tokensByModel(taskId);
@@ -159,6 +165,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   const loadScope = React.useCallback(async () => {
     try {
       const resp = await api.taskScope(taskId);
+      if (taskIdRef.current !== taskId) return;
       dispatch({ type: "scopeLoaded", rows: resp.scope });
     } catch {
       // Ignore: without an asset store the endpoint 503s and the scope card stays empty
@@ -321,18 +328,22 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     dispatch({ type: "request/started", key: "scope" });
     try {
       const result = await api.approveTaskScopeBulk(taskId, [row.id]);
+      if (taskIdRef.current !== taskId) return;
       if (result.approved === 0) {
         throw new Error(result.failed[0]?.error ?? t("Scope is no longer pending"));
       }
       await loadScope();
     } catch (e) {
+      if (taskIdRef.current !== taskId) return;
       dispatch({
         type: "request/failed",
         key: "scope",
         error: e instanceof Error ? e.message : t("Failed to approve"),
       });
     } finally {
-      dispatch({ type: "request/finished", key: "scope" });
+      if (taskIdRef.current === taskId) {
+        dispatch({ type: "request/finished", key: "scope" });
+      }
     }
   };
 
@@ -1162,7 +1173,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                     <Badge variant="secondary" className="shrink-0">
                       {t("Approved")}
                     </Badge>
-                  ) : row.task_id.toString() === taskId ? (
+                  ) : row.task_id.toString() === taskId && scopeApprovalTarget(row) ? (
                     <Button
                       size="sm"
                       variant="outline"

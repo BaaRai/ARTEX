@@ -154,7 +154,7 @@ complete prompt across an upgrade, mark those as already applied too:
 
 ```sql
 INSERT INTO settings(key, value) VALUES
-  ('worker_prompt_compact_v7', 'true'),          -- no default-version reseed
+  ('worker_prompt_compact_v8', 'true'),          -- no default-version reseed
   ('worker_prompt_blocked_outcome_v1', 'true'),  -- no blocked-work guidance append
   ('worker_prompt_egress_rule_v1', 'skip')
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;

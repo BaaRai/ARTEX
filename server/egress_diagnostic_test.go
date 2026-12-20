@@ -30,9 +30,14 @@ func TestBashEgressRefusalDiagnostic(t *testing.T) {
 			wantMarker: "possible_egress_refusal",
 		},
 		{
-			name:       "wget proxy code",
+			name:       "wget proxy code stays conditional",
 			result:     actool.Errorf("Received HTTP code 403 from proxy after CONNECT"),
-			wantMarker: "egress_refused",
+			wantMarker: "possible_egress_refusal",
+		},
+		{
+			name:       "target body quoting after-CONNECT text stays conditional",
+			result:     actool.Errorf("HTTP/1.1 500 Internal Server Error\nbody: Received HTTP code 403 from proxy after CONNECT"),
+			wantMarker: "possible_egress_refusal",
 		},
 		{
 			name:       "proxy body without a proxy marker stays conditional",

@@ -1,6 +1,9 @@
 package db
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // ToolUsage is one catalog tool invocation. It stores attribution dimensions only:
 // tool arguments and results are deliberately excluded from the ledger.
@@ -41,21 +44,27 @@ type ToolLatencyStat struct {
 
 // ToolLatencyStats returns p50/p95/max latency plus call/error counts per tool
 // key, optionally scoped to one task (exploration id) and a tool-name keyword.
-// Percentiles come from the recorded durations; rows written before latency was
-// recorded are excluded rather than counted as zero.
+// Call and error counts include every recorded invocation, including rows
+// written before latency was recorded; the latency percentiles are computed
+// from the durations that were recorded (null durations are skipped by the
+// aggregates, not counted as zero).
 func (d *DB) ToolLatencyStats(expID *int64, q string) ([]ToolLatencyStat, error) {
-	where := `WHERE duration_ms IS NOT NULL`
+	var conds []string
 	args := []any{}
 	argN := 1
 	if expID != nil {
-		where += fmt.Sprintf(` AND exploration_id = $%d`, argN)
+		conds = append(conds, fmt.Sprintf(`exploration_id = $%d`, argN))
 		args = append(args, *expID)
 		argN++
 	}
 	if q != "" {
-		where += fmt.Sprintf(` AND tool_key ILIKE $%d`, argN)
+		conds = append(conds, fmt.Sprintf(`tool_key ILIKE $%d`, argN))
 		args = append(args, "%"+q+"%")
 		argN++
+	}
+	where := ""
+	if len(conds) > 0 {
+		where = "WHERE " + strings.Join(conds, " AND ")
 	}
 	rows, err := d.Query(`SELECT tool_key, COUNT(*), COUNT(*) FILTER (WHERE is_error),
        COALESCE(percentile_cont(0.5) WITHIN GROUP (ORDER BY duration_ms), 0)::int,

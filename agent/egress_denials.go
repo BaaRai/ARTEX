@@ -38,6 +38,14 @@ func (t *ToolSet) SetEgressDenials(fn func(taskID int64) []EgressDeniedHost) {
 	}
 }
 
+// SetEgressDenials wires the same source into the main agent, so its
+// egress_status tool can report recent refusals for the current task.
+func (m *MainAgent) SetEgressDenials(fn func(taskID int64) []EgressDeniedHost) {
+	if m != nil {
+		m.egressDenials = fn
+	}
+}
+
 // egressDenialsBlock renders the refusals for a worker, with the planner's
 // framing and ordering.
 func (t *ToolSet) egressDenialsBlock(taskID int64, env dataEnvelope) string {

@@ -896,7 +896,13 @@ type MCPServer struct {
 }
 
 func (d *DB) ListMCP() ([]*MCPServer, error) {
-	rows, err := d.Query(`SELECT id,name,transport,COALESCE(command,''),args,env,COALESCE(url,''),enabled,insecure,COALESCE(timeout_seconds,120),last_connect_at,last_connect_ok,last_connect_err,last_connect_ms,COALESCE(ca_cert,''),eager_schema,updated_at FROM mcp_servers ORDER BY id`)
+	return d.ListMCPContext(context.Background())
+}
+
+// ListMCPContext is ListMCP bounded by ctx, so a disconnected caller does not
+// leave the queries running.
+func (d *DB) ListMCPContext(ctx context.Context) ([]*MCPServer, error) {
+	rows, err := d.QueryContext(ctx, `SELECT id,name,transport,COALESCE(command,''),args,env,COALESCE(url,''),enabled,insecure,COALESCE(timeout_seconds,120),last_connect_at,last_connect_ok,last_connect_err,last_connect_ms,COALESCE(ca_cert,''),eager_schema,updated_at FROM mcp_servers ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -931,7 +937,7 @@ func (d *DB) ListMCP() ([]*MCPServer, error) {
 	for _, m := range out {
 		byID[m.ID] = m
 	}
-	trows, terr := d.Query(`SELECT server_id, tool_name FROM mcp_tools_cache ORDER BY server_id, tool_name`)
+	trows, terr := d.QueryContext(ctx, `SELECT server_id, tool_name FROM mcp_tools_cache ORDER BY server_id, tool_name`)
 	if terr != nil {
 		return out, nil
 	}
@@ -986,6 +992,43 @@ func (d *DB) SaveMCPTools(serverID int64, tools []MCPTool) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := replaceMCPToolCache(tx, serverID, tools); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// PublishMCPDiscovery records a successful discovery (health ok + tool cache)
+// only if the server row still carries the configuration revision the
+// discovery connected with. The revision check and both writes are one
+// transaction, so an operator edit landing mid-discovery cannot resurrect the
+// old endpoint's tools or health under the new configuration. Reports false
+// when the revision no longer matches (edited or deleted since).
+func (d *DB) PublishMCPDiscovery(id int64, updatedAt time.Time, tools []MCPTool) (bool, error) {
+	tx, err := d.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`UPDATE mcp_servers
+		SET last_connect_at = now(), last_connect_ok = true, last_connect_err = NULL, last_connect_ms = NULL
+		WHERE id = $1 AND updated_at = $2`, id, updatedAt)
+	if err != nil {
+		return false, err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return false, nil
+	}
+	if err := replaceMCPToolCache(tx, id, tools); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func replaceMCPToolCache(tx *sql.Tx, serverID int64, tools []MCPTool) error {
 	keep := make(map[string]bool, len(tools))
 	for _, t := range tools {
 		keep[t.Name] = true
@@ -1022,7 +1065,7 @@ ON CONFLICT (server_id, tool_name) DO UPDATE SET description=EXCLUDED.descriptio
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 // UpdateMCPHealth records the outcome of one connect attempt. The attempt
@@ -1056,6 +1099,20 @@ func (d *DB) UpdateMCPHealthTimedAt(id int64, updatedAt time.Time, ok bool, errM
 		SET last_connect_at = now(), last_connect_ok = $3, last_connect_err = NULLIF($4, ''), last_connect_ms = $5
 		WHERE id = $1 AND updated_at = $2`,
 		id, updatedAt, ok, errMsg, latency.Milliseconds())
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// UpdateMCPHealthAt is UpdateMCPHealth fenced on the configuration revision,
+// clearing any earlier latency like UpdateMCPHealth does.
+func (d *DB) UpdateMCPHealthAt(id int64, updatedAt time.Time, ok bool, errMsg string) (bool, error) {
+	res, err := d.Exec(`UPDATE mcp_servers
+		SET last_connect_at = now(), last_connect_ok = $3, last_connect_err = NULLIF($4, ''), last_connect_ms = NULL
+		WHERE id = $1 AND updated_at = $2`,
+		id, updatedAt, ok, errMsg)
 	if err != nil {
 		return false, err
 	}

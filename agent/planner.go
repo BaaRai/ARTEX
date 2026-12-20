@@ -805,9 +805,11 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	sysBody := plannerSystemWithMode(goal, p.workDir, taskDir, compactView)
 	constraints := ""
 	if p.wantConstraints() {
-		// Carried once, by the round's goal anchor at the end of the user
-		// message, instead of also being injected into the system prompt.
 		constraints = constraintBlock(ts)
+		// Keep a non-compacted copy in the system prompt: built-in compaction
+		// rewrites user messages (and can summarise the constraint text away),
+		// but never the system prompt.
+		sysBody += constraints
 	}
 	system, boundary := deferredSystem(sysBody, def)
 	if lessons := frameLessonsBlock(p.lessonsBlock); lessons != "" {

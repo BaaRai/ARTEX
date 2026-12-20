@@ -723,11 +723,36 @@ func isRetryableStreamError(err error) bool {
 // the task chain's ACTIVE profile, else global. It deliberately does not take the
 // minimum across the whole chain - a small fallback member must not force
 // premature compaction on a large-window active profile.
+//
+// Worker rotation is the exception: each intent pins its own profile, so the
+// active profile's window can be far larger than the pinned provider's. With
+// rotation on, the worker window is the minimum across the ready profiles, so
+// a pinned small-window provider never receives a large profile's threshold.
 func (r *taskLLMRuntime) CompactionWindow() int {
-	if cfg, ok := r.activeCfg(); ok {
-		return cfg.CompactionWindow()
+	cfg, ok := r.activeCfg()
+	window := (agent.Config{}).CompactionWindow()
+	if ok {
+		window = cfg.CompactionWindow()
 	}
-	return (agent.Config{}).CompactionWindow()
+	if !ok || r.agentKey != "worker" {
+		return window
+	}
+	taskNum, err := parseTaskID(r.taskID)
+	if err != nil || r.s == nil || r.s.m == nil || r.s.m.pg == nil {
+		return window
+	}
+	pt, err := r.s.m.pg.GetTask(taskNum)
+	if err != nil || pt == nil || !pt.LLMRotate || len(pt.ReadyLLMProfileIDs) == 0 {
+		return window
+	}
+	for _, id := range pt.ReadyLLMProfileIDs {
+		if _, pcfg, pok := r.s.providerForProfile(id); pok {
+			if w := pcfg.CompactionWindow(); w < window {
+				window = w
+			}
+		}
+	}
+	return window
 }
 
 // agentBindingProvider resolves the profile a role is explicitly bound to
@@ -897,6 +922,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	main.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
 	main.SetWebSearch(s.webSearchFor("mainagent"))
 	main.SetSteerWork(s.engine.SteerWork) // steer_work: real-time course correction on running work by a human
+	main.SetEgressDenials(s.taskEgressDenials) // egress_status reports recent refusals for the current task
 	bundle := &taskAgentBundle{
 		runtime: goalRuntime, plannerRuntime: plannerRuntime, workerRuntime: workerRuntime,
 		mainRuntime: mainRuntime, pl: pl, wk: wk, main: main,

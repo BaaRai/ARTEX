@@ -331,7 +331,10 @@ func (s *ExplorationStore) ActivityTraceSearchAllWithSources(excludeNodeID int64
 	if limit <= 0 {
 		limit = 100
 	}
-	out, err := s.ActivityTraceSearchExcluding(excludeNodeID, q, limit, spillRoots...)
+	// One spill byte budget covers the whole aggregate request: the local
+	// search and every source search draw from the same remaining bytes.
+	budget := int64(spillSearchByteBudget)
+	out, err := s.activityTraceSearchExcluding(excludeNodeID, q, limit, spillRoots, &budget)
 	if err != nil {
 		return nil, err
 	}
@@ -340,7 +343,7 @@ func (s *ExplorationStore) ActivityTraceSearchAllWithSources(excludeNodeID int64
 		return nil, err
 	}
 	for _, source := range sources {
-		acts, err := source.Store.ActivityTraceSearchTerminalIntents(q, limit, spillRoots...)
+		acts, err := source.Store.activityTraceSearchTerminalIntents(q, limit, spillRoots, &budget)
 		if err != nil {
 			return nil, err
 		}

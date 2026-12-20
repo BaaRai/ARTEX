@@ -83,7 +83,7 @@ func TestRestoreTaskRuntimesRespectsConcurrencyCap(t *testing.T) {
 			queued++
 		}
 	}
-	if started > 2 || queued < 1 || started+queued != len(tasks) {
-		t.Fatalf("restore bypassed the concurrency cap: started=%d queued=%d", started, queued)
+	if started != 2 || queued != 1 {
+		t.Fatalf("restore admission: started=%d queued=%d, want exactly 2 started and 1 queued", started, queued)
 	}
 }

@@ -124,14 +124,48 @@ func containsStr(slice []string, want string) bool {
 	return false
 }
 
+// hostMatchesText reports whether text names one of hosts as a host identity:
+// the occurrence must not be glued to label characters on either side, so
+// "api.alpha.test" does not match inside "notapi.alpha.test" or
+// "api.alpha.test.evil". A subdomain occurrence ("x.api.alpha.test") and a
+// trailing dot still count.
 func hostMatchesText(hosts []string, text string) bool {
 	if len(hosts) == 0 || text == "" {
 		return false
 	}
 	lower := strings.ToLower(text)
-	for _, h := range hosts {
-		if h != "" && strings.Contains(lower, h) {
-			return true
+	labelChar := func(b byte) bool {
+		return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-'
+	}
+	for _, rawHost := range hosts {
+		h := strings.Trim(strings.ToLower(strings.TrimSpace(rawHost)), "[]")
+		if h == "" {
+			continue
+		}
+		if targetAddr, err := netip.ParseAddr(h); err == nil && targetAddr.Is6() {
+			if ipv6AddrMatchesText(targetAddr, lower) {
+				return true
+			}
+			continue
+		}
+		for idx := 0; idx < len(lower); {
+			pos := strings.Index(lower[idx:], h)
+			if pos < 0 {
+				break
+			}
+			start := idx + pos
+			end := start + len(h)
+			leftOK := start == 0 || !labelChar(lower[start-1])
+			rightOK := end == len(lower) || (!labelChar(lower[end]) && lower[end] != '.')
+			if end < len(lower) && lower[end] == '.' {
+				// A trailing dot is fine; a dot into more labels means a
+				// longer domain that merely starts with this host.
+				rightOK = end+1 >= len(lower) || !isHostTokenChar(lower[end+1])
+			}
+			if leftOK && rightOK {
+				return true
+			}
+			idx = start + 1
 		}
 	}
 	return false

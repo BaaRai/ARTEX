@@ -304,6 +304,24 @@ export default function MCPPage() {
     // The structured auth fields are applied on top of the raw header text.
     let headers = parseEnv(form.env);
     if (form.transport !== "stdio") {
+      // The previously managed header belongs to the old auth mode/name: when
+      // the operator changes it (or selects None), drop it first so the masked
+      // stored credential is not restored on save. Unrelated headers stay.
+      const previous =
+        editing?.auth_scheme === "bearer"
+          ? "Authorization"
+          : editing?.auth_scheme === "apikey"
+            ? (editing.auth_header ?? "")
+            : "";
+      const nextHeader =
+        form.authMode === "bearer" ? "Authorization" : form.authMode === "apikey" ? form.authHeader.trim() : "";
+      if (previous && previous.toLowerCase() !== nextHeader.toLowerCase()) {
+        const kept: Record<string, string> = {};
+        for (const [k, v] of Object.entries(headers)) {
+          if (k.toLowerCase() !== previous.toLowerCase()) kept[k] = v;
+        }
+        headers = kept;
+      }
       if (form.authMode === "bearer" && form.authValue.trim()) {
         headers = setHeader(headers, "Authorization", `Bearer ${form.authValue.trim()}`);
       } else if (form.authMode === "apikey" && form.authValue.trim() && form.authHeader.trim()) {
@@ -331,6 +349,7 @@ export default function MCPPage() {
             args: parseArgsText(form.args),
             env: parseEnv(form.env),
             insecure: false,
+            eager_schema: form.eagerSchema,
           };
     save.mutate({
       ...(editing ? { id: editing.id } : {}),
@@ -520,14 +539,6 @@ export default function MCPPage() {
               onChange={(e) => setF({ caCert: e.target.value })}
             />
             {caError && <span className="text-xs text-red-500">{caError}</span>}
-            <div className="flex items-center gap-2 text-sm">
-              <Checkbox
-                aria-label={t("Eager tool schemas (include them in the prompt from the start)")}
-                checked={form.eagerSchema}
-                onCheckedChange={(v) => setF({ eagerSchema: v === true })}
-              />
-              {t("Eager tool schemas (include them in the prompt from the start)")}
-            </div>
             <Label>{t("Authentication")}</Label>
             <div className="flex flex-wrap gap-2">
               {(["none", "bearer", "apikey"] as const).map((mode) => (

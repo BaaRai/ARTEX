@@ -510,10 +510,18 @@ WHERE id=$2 AND exploration_id=$3 AND kind='intent'`, reason, id, s.expID)
 	return err
 }
 
+// ReopenIntentsByBlockedReason returns blocked intents with the given reason
+// to the frontier. The terminal-task predicate is part of the statement: a
+// check-then-reopen in the caller still races a concurrent terminal commit,
+// and reopening onto a terminal task would strand the intents as open work
+// nobody executes. A missing task row (store-only use) does not block reopen.
 func (s *ExplorationStore) ReopenIntentsByBlockedReason(reason string) (int64, error) {
 	res, err := s.db.Exec(`UPDATE exploration_nodes
 SET state='open', blocked_reason=NULL, completed_at=NULL
-WHERE exploration_id=$1 AND kind='intent' AND state='blocked' AND blocked_reason=$2`, s.expID, reason)
+WHERE exploration_id=$1 AND kind='intent' AND state='blocked' AND blocked_reason=$2
+  AND NOT EXISTS (SELECT 1 FROM tasks t
+                  WHERE t.exploration_id=exploration_nodes.exploration_id
+                    AND t.status IN ('done','failed','timeout'))`, s.expID, reason)
 	if err != nil {
 		return 0, err
 	}

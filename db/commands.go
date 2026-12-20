@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"time"
@@ -171,8 +172,13 @@ type LLMCallMetrics struct {
 // (llm_records, gated by llm_record) is enabled, so the metrics endpoint never
 // reports zero while calls happen.
 func (d *DB) LLMCallMetrics() (LLMCallMetrics, error) {
+	return d.LLMCallMetricsContext(context.Background())
+}
+
+// LLMCallMetricsContext is LLMCallMetrics bounded by ctx.
+func (d *DB) LLMCallMetricsContext(ctx context.Context) (LLMCallMetrics, error) {
 	var m LLMCallMetrics
-	err := d.QueryRow(`SELECT count(*),
+	err := d.QueryRowContext(ctx, `SELECT count(*),
        count(*) FILTER (WHERE COALESCE(status,'') NOT IN ('', 'ok')),
        COALESCE(percentile_cont(0.5) WITHIN GROUP (ORDER BY latency_ms), 0)::int,
        COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms), 0)::int

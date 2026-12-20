@@ -1113,13 +1113,26 @@ func (s *Server) pgSaveMCP(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	// Capture the stored connection configuration before saving, so an
+	// enablement-only or otherwise unchanged save can keep its cached tools.
+	var storedBefore *db.MCPServer
+	if !isNew {
+		if all, lerr := pg.ListMCP(); lerr == nil {
+			for _, om := range all {
+				if om.ID == m.ID {
+					storedBefore = om
+					break
+				}
+			}
+		}
+	}
 	id, err := pg.SaveMCP(&m)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	if !isNew {
-		// The configuration may have changed: drop the old outcome and tool list
+	if !isNew && (storedBefore == nil || !sameMCPConnectionConfig(storedBefore, &m)) {
+		// The configuration changed: drop the old outcome and tool list
 		// so the card cannot show a stale "ok" or tools from the previous setup.
 		if rerr := pg.ResetMCPState(id); rerr != nil {
 			slog.Error("[mcp] reset cached state after update failed", "mcp", m.Name, "err", rerr)
@@ -1186,6 +1199,10 @@ func (s *Server) pgRefreshMCP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
 	if err := s.discoverAndCacheMCP(ctx, target); err != nil {
+		if errors.Is(err, errMCPDiscoverySuperseded) {
+			writeErr(w, http.StatusConflict, "configuration changed during discovery; refresh again")
+			return
+		}
 		writeErr(w, 502, "tool discovery failed: "+err.Error())
 		return
 	}

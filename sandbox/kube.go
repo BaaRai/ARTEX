@@ -1421,13 +1421,23 @@ func (b *KubernetesBackend) TaskState(taskID string) (TaskStateResponse, bool) {
 	if kt == nil {
 		return TaskStateResponse{}, false
 	}
-	return TaskStateResponse{
-		TaskID:         taskID,
-		ScopePolicy:    kt.scopePolicy,
-		ScopeAppliedAt: kt.scopeAppliedAt,
-		ProxyRunning:   kt.proxyPod != "",
-		WorkerRunning:  kt.workerPod != "",
-	}, true
+	// Confirm liveness read-only (bounded): a tracked pod name whose pod
+	// exited, was replaced, or cannot be inspected does not report running,
+	// and its policy metadata is not presented as applied.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	proxyRunning, _ := b.podAlive(ctx, kt.proxyPod, kt.proxyUID)
+	workerRunning, _ := b.podAlive(ctx, kt.workerPod, kt.workerUID)
+	state := TaskStateResponse{
+		TaskID:        taskID,
+		ProxyRunning:  proxyRunning,
+		WorkerRunning: workerRunning,
+	}
+	if proxyRunning {
+		state.ScopePolicy = kt.scopePolicy
+		state.ScopeAppliedAt = kt.scopeAppliedAt
+	}
+	return state, true
 }
 
 func (b *KubernetesBackend) Kill(ctx context.Context, taskID string) error {

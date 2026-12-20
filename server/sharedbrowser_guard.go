@@ -82,14 +82,16 @@ func isPlaywrightMCPInvocation(command string, args []string) bool {
 					if c == "" || strings.HasPrefix(c, "-") {
 						continue
 					}
-					return playwrightMCPBinaries[c]
+					return isPlaywrightPackageSpec(pkg) && playwrightMCPBinaries[c]
 				}
 				return false
 			case strings.HasPrefix(a, "-"):
-				// A flag of the MCP itself: npx passes the rest through.
-				return true
+				// A flag of the MCP itself: npx passes the rest through. The
+				// package still has to be Playwright's: a flag after an
+				// unrelated package proves nothing about what runs.
+				return isPlaywrightPackageSpec(pkg)
 			default:
-				return playwrightMCPBinaries[strings.ToLower(a)]
+				return isPlaywrightPackageSpec(pkg) && playwrightMCPBinaries[strings.ToLower(a)]
 			}
 			continue
 		}

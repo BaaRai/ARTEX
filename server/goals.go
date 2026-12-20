@@ -242,6 +242,17 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 	if wasTerminal && status == "running" {
 		// done/failed -> running: the previous run's settle state must not gate the new one.
 		s.engine.resetSettledRun(t.ID)
+		// An egress approval committed while the task was terminal could not
+		// reopen its blocked intents then (nobody would run them). Now that
+		// this revive has committed the running state, hand them back to the
+		// frontier so the promised wakeup is not lost.
+		if t.Store != nil {
+			if n, reopenErr := t.Store.ReopenIntentsByBlockedReason(db.IntentBlockedEgressScope); reopenErr != nil {
+				log.Printf("[scope] task %s: reopen egress-blocked intents on revive failed: %v", t.ID, reopenErr)
+			} else if n > 0 {
+				log.Printf("[scope] task %s: reopened %d egress-blocked intent(s) on revive", t.ID, n)
+			}
+		}
 	}
 	if shouldQueue {
 		if !wasQueued {

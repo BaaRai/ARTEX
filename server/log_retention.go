@@ -24,19 +24,32 @@ const (
 // serverLogRetentionDays reads the stored window. Missing, unparseable or
 // out-of-range values disable retention rather than guess. ctx bounds the
 // setting read so a saturated pool cannot pin the caller past its deadline.
+// A failed read also yields 0 here (fail closed for scheduled sweeps); callers
+// that must tell a read failure from a disabled window use
+// serverLogRetentionDaysErr.
 func serverLogRetentionDays(ctx context.Context, pg *db.DB) int {
+	days, _ := serverLogRetentionDaysErr(ctx, pg)
+	return days
+}
+
+// serverLogRetentionDaysErr is serverLogRetentionDays reporting a failed
+// setting read instead of folding it into 0.
+func serverLogRetentionDaysErr(ctx context.Context, pg *db.DB) (int, error) {
 	if pg == nil {
-		return 0
+		return 0, nil
 	}
 	v, ok, err := pg.GetSettingContext(ctx, settingServerLogRetentionDays)
-	if err != nil || !ok {
-		return 0
+	if err != nil {
+		return 0, err
+	}
+	if !ok {
+		return 0, nil
 	}
 	n, err := strconv.Atoi(strings.TrimSpace(v))
 	if err != nil || n < 0 || n > maxServerLogRetentionDays {
-		return 0
+		return 0, nil
 	}
-	return n
+	return n, nil
 }
 
 // sweepServerLogs applies the stored window once; a no-op when retention is
@@ -90,7 +103,11 @@ func (s *Server) pruneServerLogRetention(w http.ResponseWriter, r *http.Request)
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	days := serverLogRetentionDays(ctx, s.m.pg)
+	days, derr := serverLogRetentionDaysErr(ctx, s.m.pg)
+	if derr != nil {
+		writeErr(w, 500, "could not read the retention setting: "+derr.Error())
+		return
+	}
 	if days <= 0 {
 		writeErr(w, 400, "server log retention is disabled (set server_logs_retention_days)")
 		return

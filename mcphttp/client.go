@@ -93,6 +93,9 @@ type Client struct {
 	pendingMu      sync.Mutex
 	pending        map[int]chan *rpcResponse
 	streamErr      chan error
+	// streamAccepting gates ordinary legacy calls while a replacement stream
+	// has not finished its initialize handshake yet.
+	streamAccepting atomic.Bool
 	protocol       string
 	// instructions is the optional guidance returned by initialize; exposed
 	// through Instructions.
@@ -371,6 +374,7 @@ func NewSSEWithOptions(ctx context.Context, server, sseURL string, headers map[s
 		protocol:       legacySSEProtocolVersion,
 		replySem:       make(chan struct{}, mcpMaxConcurrentReplies),
 	}
+	c.streamAccepting.Store(true)
 	go c.readLegacySSE(reader)
 	if err := c.initialize(ctx); err != nil {
 		_ = c.Close()
@@ -435,17 +439,90 @@ func readSSEEndpoint(r *bufio.Reader, base *url.URL) (string, error) {
 	}
 }
 
+// legacyInitCtxKey marks a context carrying an internal (re)initialize call,
+// which bypasses the reconnect admission gate.
+type legacyInitCtxKey struct{}
+
+func legacyInitCtx(ctx context.Context) context.Context {
+	return context.WithValue(ctx, legacyInitCtxKey{}, true)
+}
+
+func isLegacyInitCall(ctx context.Context) bool {
+	v, _ := ctx.Value(legacyInitCtxKey{}).(bool)
+	return v
+}
+
+// failPendingLegacy fails every outstanding call of the disconnected stream
+// generation with a transport error. The calls are not replayed: they may
+// have side effects, and a reconnected stream is a new session that cannot
+// answer for the old one.
+func (c *Client) failPendingLegacy(err error) {
+	if err == nil {
+		err = errors.New("mcp sse stream closed")
+	}
+	c.pendingMu.Lock()
+	pending := c.pending
+	c.pending = make(map[int]chan *rpcResponse)
+	c.pendingMu.Unlock()
+	resp := &rpcResponse{JSONRPC: "2.0", Error: &rpcError{Code: -32000, Message: "mcp sse stream disconnected: " + err.Error()}}
+	for _, ch := range pending {
+		select {
+		case ch <- resp:
+		default:
+		}
+	}
+}
+
 func (c *Client) readLegacySSE(r *bufio.Reader) {
 	defer close(c.streamDone)
 	attempt := 0
+	reconnected := false
 	for {
-		_ = c.readLegacyStream(r)
+		var done chan error
+		if r != nil {
+			done = make(chan error, 1)
+			reader := r
+			go func() { done <- c.readLegacyStream(reader) }()
+			if reconnected {
+				// A replacement stream is a replacement session on strict
+				// servers: complete initialize before admitting ordinary
+				// calls. The reader goroutine above stays live to dispatch
+				// the initialize response.
+				if err := c.initialize(legacyInitCtx(c.streamCtx)); err != nil {
+					c.mu.Lock()
+					body := c.streamBody
+					c.mu.Unlock()
+					if body != nil {
+						_ = body.Close()
+					}
+					_ = <-done
+					c.failPendingLegacy(err)
+					c.streamAccepting.Store(false)
+					r = nil
+					reconnected = false
+					attempt++
+				} else {
+					c.streamAccepting.Store(true)
+					reconnected = false
+				}
+			}
+		}
+		if r != nil {
+			err := <-done
+			if c.streamCtx.Err() != nil {
+				return
+			}
+			// The stream ended: outstanding calls of this generation fail
+			// now instead of waiting for a caller deadline that may never
+			// come, and new calls wait for the replacement session.
+			c.streamAccepting.Store(false)
+			c.failPendingLegacy(err)
+		}
 		if c.streamCtx.Err() != nil {
 			return
 		}
-		// The server closed the stream: reconnect with capped backoff instead
-		// of leaving every later call on a dead transport. Pending calls fail
-		// through their own context if the endpoint never comes back.
+		// Reconnect with capped backoff instead of leaving every later call
+		// on a dead transport.
 		select {
 		case <-c.streamCtx.Done():
 			return
@@ -454,10 +531,12 @@ func (c *Client) readLegacySSE(r *bufio.Reader) {
 		next, err := c.reconnectLegacySSE()
 		if err != nil {
 			attempt++
+			r = nil
 			continue
 		}
 		attempt = 0
 		r = next
+		reconnected = true
 	}
 }
 
@@ -829,7 +908,11 @@ func (c *Client) Close() error {
 	if sid == "" {
 		return nil
 	}
-	req, err := http.NewRequest(http.MethodDelete, c.url, nil)
+	// Session cleanup gets its own short deadline: a hung DELETE must not
+	// outlive the caller's intent to close (probe timeouts, assembly cleanup).
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.url, nil)
 	if err != nil {
 		return nil
 	}
@@ -1060,6 +1143,9 @@ func (c *Client) legacyRoundTrip(ctx context.Context, body rpcRequest, expectRes
 			return nil, errors.New("mcp sse stream closed")
 		}
 	default:
+	}
+	if !c.streamAccepting.Load() && !isLegacyInitCall(ctx) {
+		return nil, errors.New("mcp sse stream reconnecting")
 	}
 
 	data, err := json.Marshal(body)

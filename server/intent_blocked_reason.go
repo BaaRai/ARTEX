@@ -2,6 +2,7 @@ package server
 
 import (
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
@@ -47,6 +48,9 @@ func blockedReasonFromError(err error) string {
 	line := strings.TrimSpace(strings.SplitN(err.Error(), "\n", 2)[0])
 	if len(line) > 160 {
 		line = line[:160]
+		for len(line) > 0 && !utf8.ValidString(line) {
+			line = line[:len(line)-1]
+		}
 	}
 	if line == "" {
 		return ""

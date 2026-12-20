@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"time"
@@ -12,6 +13,10 @@ import (
 	"github.com/Autumn-27/norma/mcp"
 	actool "github.com/Autumn-27/norma/tool"
 )
+
+// errMCPDiscoverySuperseded reports a discovery whose result was discarded
+// because the stored configuration changed while it ran.
+var errMCPDiscoverySuperseded = errors.New("mcp configuration changed during discovery; result discarded")
 
 // mcpClient is the shared surface of a connected MCP server (stdio, Streamable HTTP,
 // or legacy SSE),
@@ -100,6 +105,13 @@ func (s *Server) discoverAndCacheMCP(ctx context.Context, m *db.MCPServer) error
 	if sandboxBlocksStdioMCP(m) {
 		return fmt.Errorf("stdio MCP servers are not started on the panel while ARTEX_SANDBOX=required; configure an administrator MCP runtime profile on the runner; discovery takes place in a task")
 	}
+	// Connect with the persisted configuration (its timeout and revision), not
+	// the possibly-unsaved object a caller built from a partial save payload:
+	// an omitted timeout is stored as the default, and the revision fence
+	// below needs the stored updated_at.
+	if stored, ok := s.reloadMCPServer(m); ok {
+		m = stored
+	}
 	cl, err := connectMCP(ctx, m, s.execPriv)
 	if err != nil {
 		s.recordMCPDiscoveryHealth(m, false, err.Error())
@@ -111,23 +123,53 @@ func (s *Server) discoverAndCacheMCP(ctx context.Context, m *db.MCPServer) error
 		s.recordMCPDiscoveryHealth(m, false, err.Error())
 		return err
 	}
-	// A detached discovery can outlive an operator edit, which clears the
-	// cache. Its result belongs to the endpoint it connected with, so write
-	// nothing when the stored configuration has moved on.
-	if !s.mcpStillConfigured(m) {
-		log.Printf("[mcp] %s changed while discovery ran; discarding its result", m.Name)
-		return nil
-	}
-	_ = s.m.pg.UpdateMCPHealth(m.ID, true, "")
 	tools := make([]db.MCPTool, 0, len(ts))
 	for _, t := range ts {
 		tools = append(tools, db.MCPTool{Name: t.Name(), Description: t.Description()})
 	}
-	if err := s.m.pg.SaveMCPTools(m.ID, tools); err != nil {
-		return err
+	// Health and tool cache publish in one revision-fenced transaction: an
+	// edit that landed while discovery ran (which also resets the cache)
+	// makes the fence miss, and nothing stale is written under the new
+	// configuration. An unsaved caller object (no revision) falls back to
+	// the configuration comparison before the unfenced writes.
+	if m.UpdatedAt.IsZero() {
+		if !s.mcpStillConfigured(m) {
+			log.Printf("[mcp] %s changed while discovery ran; discarding its result", m.Name)
+			return errMCPDiscoverySuperseded
+		}
+		_ = s.m.pg.UpdateMCPHealth(m.ID, true, "")
+		if err := s.m.pg.SaveMCPTools(m.ID, tools); err != nil {
+			return err
+		}
+	} else {
+		applied, perr := s.m.pg.PublishMCPDiscovery(m.ID, m.UpdatedAt, tools)
+		if perr != nil {
+			return perr
+		}
+		if !applied {
+			log.Printf("[mcp] %s changed while discovery ran; discarding its result", m.Name)
+			return errMCPDiscoverySuperseded
+		}
 	}
 	log.Printf("[mcp] %s discovered %d tools and cached them", m.Name, len(tools))
 	return nil
+}
+
+// reloadMCPServer returns the stored row for m's id, when one exists.
+func (s *Server) reloadMCPServer(m *db.MCPServer) (*db.MCPServer, bool) {
+	if s == nil || s.m == nil || s.m.pg == nil || m == nil || m.ID == 0 {
+		return nil, false
+	}
+	servers, err := s.m.pg.ListMCP()
+	if err != nil {
+		return nil, false
+	}
+	for _, stored := range servers {
+		if stored.ID == m.ID {
+			return stored, true
+		}
+	}
+	return nil, false
 }
 
 // mcpStillConfigured reports whether the stored row still has the configuration
@@ -150,15 +192,41 @@ func (s *Server) mcpStillConfigured(m *db.MCPServer) bool {
 
 // sameMCPConfig compares every field that decides what a discovery connects to.
 func sameMCPConfig(a, b *db.MCPServer) bool {
-	return a.Name == b.Name && a.Transport == b.Transport && a.Command == b.Command &&
+	return a.Name == b.Name && sameMCPConnectionConfig(a, b)
+}
+
+// sameMCPConnectionConfig compares the connection-affecting fields (everything
+// but the display name). An unset timeout reads as the persisted default, so a
+// save payload that omitted it still compares equal to the stored row.
+func sameMCPConnectionConfig(a, b *db.MCPServer) bool {
+	return a.Transport == b.Transport && a.Command == b.Command &&
 		a.URL == b.URL && canonicalMCPArgs(a.Args) == canonicalMCPArgs(b.Args) &&
 		canonicalMCPArgs(a.Env) == canonicalMCPArgs(b.Env) &&
-		a.CACert == b.CACert && a.Insecure == b.Insecure && a.TimeoutSeconds == b.TimeoutSeconds
+		a.CACert == b.CACert && a.Insecure == b.Insecure &&
+		mcpTimeoutOrDefault(a.TimeoutSeconds) == mcpTimeoutOrDefault(b.TimeoutSeconds)
+}
+
+func mcpTimeoutOrDefault(v int) int {
+	if v <= 0 {
+		return 120
+	}
+	return v
 }
 
 // recordMCPDiscoveryHealth writes a discovery outcome only for the
 // configuration that produced it.
 func (s *Server) recordMCPDiscoveryHealth(m *db.MCPServer, ok bool, msg string) {
+	if !m.UpdatedAt.IsZero() {
+		// The fenced write is authoritative; a miss means the configuration
+		// moved on while discovery ran.
+		applied, err := s.m.pg.UpdateMCPHealthAt(m.ID, m.UpdatedAt, ok, msg)
+		if err != nil {
+			log.Printf("[mcp] %s: could not record discovery health: %v", m.Name, err)
+		} else if !applied {
+			log.Printf("[mcp] %s changed while discovery ran; its outcome is not recorded", m.Name)
+		}
+		return
+	}
 	if !s.mcpStillConfigured(m) {
 		log.Printf("[mcp] %s changed while discovery ran; its outcome is not recorded", m.Name)
 		return

@@ -1471,21 +1471,46 @@ WHERE id=$1 AND exploration_id=$2 AND kind='intent' AND state='running' AND uncl
 // gets ErrIntentClaimLost and nothing is written. ErrIntentStateConflict means
 // the claim is still the caller's but the intent left 'running' concurrently.
 func (s *ExplorationStore) SettleIntentClaim(id int64, token, state string) error {
+	return s.settleIntentClaimCounts(id, token, state, "", nil)
+}
+
+// settleIntentClaimCounts is SettleIntentClaim optionally merging write counts
+// into the payload in the same token-fenced update, so a stale count write can
+// never land on a newer run's settlement.
+func (s *ExplorationStore) settleIntentClaimCounts(id int64, token, state, blockedReason string, counts map[string]any) error {
 	terminal := state == "done" || state == "blocked" || state == "exhausted" || state == "stopped"
+	var countsJSON any
+	if counts != nil {
+		raw, err := json.Marshal(map[string]any{"write_counts": counts})
+		if err != nil {
+			return err
+		}
+		countsJSON = string(raw)
+	}
 	res, err := s.db.Exec(`UPDATE exploration_nodes
-SET state=$1, blocked_reason=NULL, content_version=content_version+1, completed_at = CASE WHEN $5 THEN now() ELSE NULL END, unclaim_token=NULL
-WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state='running' AND unclaim_token=$4`, state, id, s.expID, token, terminal)
+SET state=$1, blocked_reason=NULLIF($6,''), content_version=content_version+1, completed_at = CASE WHEN $5 THEN now() ELSE NULL END, unclaim_token=NULL,
+    payload = CASE WHEN $7::jsonb IS NULL THEN payload ELSE payload || $7::jsonb END
+WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state='running' AND unclaim_token=$4`, state, id, s.expID, token, terminal, blockedReason, countsJSON)
 	return s.settleIntentClaimResult(id, token, res, err)
+}
+
+// SettleIntentClaimWithCounts is SettleIntentClaim persisting the run's write
+// counts in the same fenced update.
+func (s *ExplorationStore) SettleIntentClaimWithCounts(id int64, token, state string, counts map[string]any) error {
+	return s.settleIntentClaimCounts(id, token, state, "", counts)
 }
 
 // SettleIntentClaimBlocked is the fenced counterpart of SetIntentBlockedReason:
 // it settles the running intent as blocked with reason under the same token
 // check as SettleIntentClaim.
 func (s *ExplorationStore) SettleIntentClaimBlocked(id int64, token, reason string) error {
-	res, err := s.db.Exec(`UPDATE exploration_nodes
-SET state='blocked', blocked_reason=NULLIF($1,''), completed_at=now(), unclaim_token=NULL
-WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state='running' AND unclaim_token=$4`, reason, id, s.expID, token)
-	return s.settleIntentClaimResult(id, token, res, err)
+	return s.settleIntentClaimCounts(id, token, "blocked", reason, nil)
+}
+
+// SettleIntentClaimBlockedWithCounts is SettleIntentClaimBlocked persisting
+// the run's write counts in the same fenced update.
+func (s *ExplorationStore) SettleIntentClaimBlockedWithCounts(id int64, token, reason string, counts map[string]any) error {
+	return s.settleIntentClaimCounts(id, token, "blocked", reason, counts)
 }
 
 // IntentMessage is one operator message queued for an intent. It is stored in
@@ -2936,6 +2961,12 @@ func spillFileContains(root, path, needle string, budget *int64) bool {
 		return false
 	}
 	defer anchored.Close()
+	// Reject special files before opening: opening a FIFO with no writer
+	// would block past the budget (and past any caller cancellation). Stat
+	// within the root does not open the file.
+	if info, serr := anchored.Stat(rel); serr != nil || !info.Mode().IsRegular() {
+		return false
+	}
 	f, err := anchored.Open(rel)
 	if err != nil {
 		return false
@@ -2955,8 +2986,18 @@ func spillFileContains(root, path, needle string, budget *int64) bool {
 // spilled full output contains q. Order is preserved and at most limit rows
 // are returned.
 func scanTraceSearch(rows *sql.Rows, q string, limit int, spillRoots []string) ([]Activity, error) {
+	return scanTraceSearchBudget(rows, q, limit, spillRoots, nil)
+}
+
+// scanTraceSearchBudget is scanTraceSearch sharing a caller-owned remaining
+// byte budget across several searches, so one aggregate request stays within
+// spillSearchByteBudget in total. A nil budget gets a fresh one.
+func scanTraceSearchBudget(rows *sql.Rows, q string, limit int, spillRoots []string, budget *int64) ([]Activity, error) {
 	out := []Activity{}
-	budget := int64(spillSearchByteBudget)
+	if budget == nil {
+		b0 := int64(spillSearchByteBudget)
+		budget = &b0
+	}
 	lowerQ := strings.ToLower(q)
 	for rows.Next() {
 		var a Activity
@@ -2969,7 +3010,7 @@ func scanTraceSearch(rows *sql.Rows, q string, limit int, spillRoots []string) (
 			out = append(out, a)
 		case len(spillRoots) > 0:
 			if path := spillPointerPath(detail); path != "" {
-				if root := spillRootFor(path, spillRoots); root != "" && spillFileContains(root, path, lowerQ, &budget) {
+				if root := spillRootFor(path, spillRoots); root != "" && spillFileContains(root, path, lowerQ, budget) {
 					out = append(out, a)
 				}
 			}
@@ -3024,6 +3065,10 @@ func (s *ExplorationStore) ActivityTraceForTerminalIntent(nodeID int64, limit in
 // nil searches across ALL works (node_id IS NOT NULL — planner/main steps have no
 // node_id, so this cleanly means "worker traces"). thinking/usage rows dropped.
 func (s *ExplorationStore) ActivityTraceSearch(nodeID *int64, q string, limit int, spillRoots ...string) ([]Activity, error) {
+	return s.activityTraceSearch(nodeID, q, limit, spillRoots, nil)
+}
+
+func (s *ExplorationStore) activityTraceSearch(nodeID *int64, q string, limit int, spillRoots []string, budget *int64) ([]Activity, error) {
 	if limit <= 0 {
 		limit = 100
 	}
@@ -3046,7 +3091,7 @@ AND (summary ILIKE $2 OR detail ILIKE $2`+spillCond+`)`+orderBy+` LIMIT $3`, s.e
 		return nil, err
 	}
 	defer rows.Close()
-	return scanTraceSearch(rows, q, limit, spillRoots)
+	return scanTraceSearchBudget(rows, q, limit, spillRoots, budget)
 }
 
 // ActivityTraceSearchForTerminalIntent is the scoped inherited search variant;
@@ -3074,6 +3119,10 @@ func (s *ExplorationStore) ActivityTraceSearchForTerminalIntent(nodeID int64, q 
 // ActivityTraceSearchTerminalIntents searches inherited worker history without
 // exposing planner/main rows or work that is still open/running in the source.
 func (s *ExplorationStore) ActivityTraceSearchTerminalIntents(q string, limit int, spillRoots ...string) ([]Activity, error) {
+	return s.activityTraceSearchTerminalIntents(q, limit, spillRoots, nil)
+}
+
+func (s *ExplorationStore) activityTraceSearchTerminalIntents(q string, limit int, spillRoots []string, budget *int64) ([]Activity, error) {
 	if limit <= 0 {
 		limit = 100
 	}
@@ -3090,7 +3139,7 @@ func (s *ExplorationStore) ActivityTraceSearchTerminalIntents(q string, limit in
 		return nil, err
 	}
 	defer rows.Close()
-	return scanTraceSearch(rows, q, limit, spillRoots)
+	return scanTraceSearchBudget(rows, q, limit, spillRoots, budget)
 }
 
 // AssetRef is a compact exploration node (intent/fact/finding) that references an
@@ -3181,8 +3230,12 @@ WHERE ea.asset_id = ANY($1::bigint[]) AND en.exploration_id = $2 AND en.kind IN 
 // search_all_worker_traces doesn't return its own in-progress trace (which is
 // already in its context). excludeNodeID<=0 → no exclusion (searches all nodes).
 func (s *ExplorationStore) ActivityTraceSearchExcluding(excludeNodeID int64, q string, limit int, spillRoots ...string) ([]Activity, error) {
+	return s.activityTraceSearchExcluding(excludeNodeID, q, limit, spillRoots, nil)
+}
+
+func (s *ExplorationStore) activityTraceSearchExcluding(excludeNodeID int64, q string, limit int, spillRoots []string, budget *int64) ([]Activity, error) {
 	if excludeNodeID <= 0 {
-		return s.ActivityTraceSearch(nil, q, limit, spillRoots...)
+		return s.activityTraceSearch(nil, q, limit, spillRoots, budget)
 	}
 	if limit <= 0 {
 		limit = 100
@@ -3197,7 +3250,7 @@ AND (summary ILIKE $3 OR detail ILIKE $3`+spillCond+`)`+orderBy+` LIMIT $4`, s.e
 		return nil, err
 	}
 	defer rows.Close()
-	return scanTraceSearch(rows, q, limit, spillRoots)
+	return scanTraceSearchBudget(rows, q, limit, spillRoots, budget)
 }
 
 // ActivityByIDs loads full detail for specific step ids (the trace drill-down),

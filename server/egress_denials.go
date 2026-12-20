@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/netip"
 	"sort"
 	"strconv"
@@ -34,6 +35,7 @@ func (s *Server) taskEgressDenials(taskID int64) []agent.EgressDeniedHost {
 	// approved now when that scope covers it, whichever of the two opened it.
 	// A read error marks nothing approved.
 	var grants []db.ScopeEgress
+	var blockedByCurrentRules func(host string) bool
 	if info, err := taskSandboxRunInfoChecked(s.m.pg, s.m.dir, id); err == nil {
 		for _, d := range info.ScopeDomains {
 			grants = append(grants, db.ScopeEgress{Kind: "domain", Value: d})
@@ -41,8 +43,33 @@ func (s *Server) taskEgressDenials(taskID int64) []agent.EgressDeniedHost {
 		for _, c := range info.ScopeCIDRs {
 			grants = append(grants, db.ScopeEgress{Kind: "cidr", Value: c})
 		}
+		// Approval feedback must reflect the block policy as it stands now, not
+		// the reason recorded when the refusal happened: a block the operator
+		// has since disabled must stop holding the host unapproved, and a
+		// newly enabled block must hold it back. When the current rules cannot
+		// be read, egressDenials keeps its historical-reason fallback.
+		if info.NetworkAccessRules != nil {
+			if rules, rerr := info.NetworkAccessRules(context.Background()); rerr == nil {
+				blockedByCurrentRules = func(host string) bool {
+					var domains, ips []string
+					if _, perr := netip.ParseAddr(strings.Trim(host, "[]")); perr == nil {
+						ips = []string{host}
+					} else {
+						domains = []string{host}
+					}
+					_, _, hit := db.MatchAssetInterceptRules(rules, domains, ips, nil)
+					return hit
+				}
+			}
+		}
 	}
-	return egressDenials(entries, grants)
+	out := egressDenials(entries, grants)
+	if blockedByCurrentRules != nil {
+		for i := range out {
+			out[i].Approved = egressGranted(out[i].Host, grants) && !blockedByCurrentRules(out[i].Host)
+		}
+	}
+	return out
 }
 
 // egressDenials reduces the audit entries (oldest first) to the hosts whose

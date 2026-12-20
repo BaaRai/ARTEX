@@ -259,9 +259,15 @@ function TaskDetailInner() {
   // controlled tab first, then scroll once that tab has rendered.
   const scopeScrollPending = React.useRef(false);
   const openScopeForm = React.useCallback(() => {
+    if (tab === "overview") {
+      // Already on Overview: setTab is a no-op and the effect below would not
+      // re-run, so scroll right away.
+      document.getElementById("test-scope-add")?.scrollIntoView({ block: "center" });
+      return;
+    }
     scopeScrollPending.current = true;
     setTab("overview");
-  }, [setTab]);
+  }, [setTab, tab]);
   React.useEffect(() => {
     if (!scopeScrollPending.current || tab !== "overview") return;
     scopeScrollPending.current = false;

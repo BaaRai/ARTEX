@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -13,7 +14,7 @@ import (
 func (s *Server) getMetrics(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(s.metricsText()))
+	_, _ = w.Write([]byte(s.metricsTextContext(r.Context())))
 }
 
 // promLabel escapes a Prometheus label value.
@@ -23,7 +24,11 @@ func promLabel(v string) string {
 
 // metricsText renders the metrics. Every source is best-effort: a read failure
 // omits that family rather than reporting a false zero.
-func (s *Server) metricsText() string {
+func (s *Server) metricsText() string { return s.metricsTextContext(context.Background()) }
+
+// metricsTextContext is metricsText with the caller's context bounding the
+// database reads, so a disconnected scraper does not leave aggregates running.
+func (s *Server) metricsTextContext(ctx context.Context) string {
 	var b strings.Builder
 	family := func(name, typ, help string) {
 		fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %s %s\n", name, help, name, typ)
@@ -52,7 +57,7 @@ func (s *Server) metricsText() string {
 	}
 
 	if s.m != nil && s.m.pg != nil {
-		if servers, err := s.m.pg.ListMCP(); err == nil {
+		if servers, err := s.m.pg.ListMCPContext(ctx); err == nil {
 			family("artex_mcp_server_state", "gauge", "MCP server health (1 = last connect ok, 0 = down or never connected).")
 			for _, m := range servers {
 				if !m.Enabled {
@@ -71,7 +76,7 @@ func (s *Server) metricsText() string {
 				}
 			}
 		}
-		if lm, err := s.m.pg.LLMCallMetrics(); err == nil {
+		if lm, err := s.m.pg.LLMCallMetricsContext(ctx); err == nil {
 			family("artex_llm_calls_total", "counter", "Recorded LLM calls.")
 			sample("artex_llm_calls_total", "", lm.Calls)
 			family("artex_llm_errors_total", "counter", "Recorded LLM calls that ended in an error.")

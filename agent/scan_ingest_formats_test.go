@@ -4,6 +4,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 )
 
@@ -66,6 +67,9 @@ func TestDetectScanFormat(t *testing.T) {
 		{`<?xml version="1.0"?><issues><issue>`, "burp.xml", "burp-xml"},
 		{"Nmap scan report for x", "x.txt", "nmap-normal"},
 		{"Host: 1.2.3.4 (x)\tPorts: 80/open/tcp//http//", "x.gnmap", "nmap-grepable"},
+		{"Status: Up\nHost: 1.2.3.4 (x)\tPorts: 80/open/tcp//http//", "x.gnmap", "nmap-grepable"},
+		{"#masscan\nopen tcp 80 1.2.3.4 1700000000", "x.txt", "masscan"},
+		{`{"type":"V","url":"https://a.example/x"}`, "x.jsonl", "dalfox"},
 		{"open tcp 80 1.2.3.4", "x.txt", "masscan"},
 		{`{"template-id":"x"}`, "n.jsonl", "nuclei-jsonl"},
 		{"1.2.3.4:80", "x.txt", "naabu"},
@@ -98,5 +102,60 @@ func TestScanIngestSkipReasons(t *testing.T) {
 	s := parseScan(t, "nuclei-jsonl", "not json\n{\"template-id\":\"\"}\n")
 	if s.Skipped != 2 || s.SkipReasons["unparsed_record"] != 2 {
 		t.Fatalf("skipped=%d reasons=%+v", s.Skipped, s.SkipReasons)
+	}
+}
+
+// A discovered port survives as structured asset data (not only a count), a
+// rejected host-list line is counted, and sqlmap evidence stays in the fact
+// detail instead of being validated away.
+func TestScanIngestPreservesPortsAndEvidence(t *testing.T) {
+	s := parseScan(t, "naabu", "198.51.100.11:8080\n")
+	found := false
+	for _, a := range s.Assets {
+		if a.Type == "ip" && a.IP == "198.51.100.11" {
+			for _, p := range a.OpenPorts {
+				if p.Port == 8080 {
+					found = true
+				}
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("no IP asset carries port 8080: %+v", s.Assets)
+	}
+
+	s = parseScan(t, "nmap-grepable", "Host: 198.51.100.9 (g.example.com)\tPorts: 22/open/tcp//ssh//OpenSSH/\n")
+	found = false
+	for _, a := range s.Assets {
+		if a.Type == "service" && a.Domain == "198.51.100.9" {
+			t.Fatalf("IP host must not become a domain service: %+v", a)
+		}
+		if a.Type == "ip" {
+			for _, p := range a.OpenPorts {
+				if p.Port == 22 && p.Service == "ssh" {
+					found = true
+				}
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("grepable port 22/ssh not preserved on the IP asset: %+v", s.Assets)
+	}
+
+	s = parseScan(t, "subfinder", "not a host\n")
+	if s.Skipped != 1 || s.SkipReasons["invalid_host"] != 1 {
+		t.Fatalf("invalid host line not counted: skipped=%d reasons=%+v", s.Skipped, s.SkipReasons)
+	}
+
+	s = parseScan(t, "sqlmap", "testing URL 'http://app.example.com/item?id=1'\nParameter: id (GET)\nType: boolean-based blind\nPayload: 1 AND 1=1\n")
+	joined := ""
+	for _, f := range s.Facts {
+		joined += f.Summary + " " + f.Detail + "\n"
+	}
+	if !strings.Contains(joined, "boolean-based blind") || !strings.Contains(joined, "1 AND 1=1") {
+		t.Fatalf("sqlmap evidence lost: %q", joined)
+	}
+	if strings.Contains(joined, "reported boolean-based blind") {
+		t.Fatalf("raw scanner type leaked into the summary: %q", joined)
 	}
 }

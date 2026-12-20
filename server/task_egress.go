@@ -173,6 +173,10 @@ func (s *Server) taskEgressReconcile(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
+	if s.engine != nil && s.engine.IsDeleting(id) {
+		writeErr(w, http.StatusConflict, "task is stopping or deleted")
+		return
+	}
 	// Carry the live capture state: an exec without it would rebuild the task's
 	// egress proxy unchained and silently stop traffic capture. Capture off is
 	// nil, which is exactly what the runner should keep.
@@ -196,7 +200,13 @@ func (s *Server) taskEgressReconcile(w http.ResponseWriter, r *http.Request) {
 	if len(resp.DroppedScope) > 0 {
 		log.Printf("[task %s] egress reconcile: runner dropped invalid scope entries: %v", id, resp.DroppedScope)
 	}
-	writeJSON(w, 200, map[string]any{"ok": true})
+	// The response distinguishes full application from a narrower allowlist:
+	// dropped entries ran, but the applied policy is not the approved one.
+	writeJSON(w, 200, map[string]any{
+		"ok":                  true,
+		"policy_fully_applied": len(resp.DroppedScope) == 0,
+		"dropped_scope":        resp.DroppedScope,
+	})
 }
 
 // tailEgressLog reads the newest-last records of <dataDir>/egress-audit/<id>/egress.jsonl,

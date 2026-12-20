@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/net/idna"
 	"golang.org/x/net/publicsuffix"
 )
 
@@ -13,8 +14,21 @@ import (
 // StableID hash (PG uses a BIGSERIAL primary key + UNIQUE(type, nkey) for dedup).
 // A child asset's nkey embeds its parent asset's int64 id, encoding the hierarchy into the key.
 
+// DomainKey is the one canonical form for domain natural keys: lower-cased,
+// trailing dot dropped, and IDNA A-label encoded. Scope rows already stored
+// the A-label form, so every asset producer must key the same way or a
+// Unicode asset and its ASCII scope row never join. (Rows stored before this
+// canonicalization still hold Unicode keys; reconciling them needs a data
+// migration and is tracked separately.) IP literals pass through lower-cased.
 func DomainKey(fqdn string) string {
-	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(fqdn)), ".")
+	d := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(fqdn)), ".")
+	if d == "" || net.ParseIP(d) != nil {
+		return d
+	}
+	if ascii, err := idna.Lookup.ToASCII(d); err == nil && ascii != "" {
+		return strings.ToLower(ascii)
+	}
+	return d
 }
 
 // RootDomain returns the registrable domain (eTLD+1) for a host and whether the

@@ -118,6 +118,13 @@ func TestIsSharedBrowserMCP(t *testing.T) {
 	if isSharedBrowserMCP(row("browser", "stdio", "npx", "@playwright/mcp", "--package=evil", "sh")) {
 		t.Error("npx --package after the package was accepted")
 	}
+	// A flag or command after an unrelated package does not make it Playwright.
+	if isSharedBrowserMCP(row("browser", "stdio", "npx", "-y", "unrelated-mcp", "--headless")) {
+		t.Error("unrelated npx package with an MCP flag was accepted")
+	}
+	if isSharedBrowserMCP(row("browser", "stdio", "npx", "-y", "unrelated-mcp", "playwright-mcp")) {
+		t.Error("unrelated npx package running playwright-mcp was accepted")
+	}
 	if isSharedBrowserMCP(row("browser", "http", "playwright-mcp")) {
 		t.Error("only stdio rows are taken over")
 	}

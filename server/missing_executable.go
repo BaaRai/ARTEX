@@ -96,7 +96,9 @@ func egressRefusalNote(output string) (string, bool) {
 		// code is kept but the proxy is not established as its author.
 		code = m[1]
 	} else if m := proxyAfterConnect.FindStringSubmatch(output); len(m) == 2 {
-		code, fromProxy = m[1], true
+		// wget's wording is quoted text too: a target body can carry it, so
+		// the same conditional attribution applies as for curl above.
+		code = m[1]
 	}
 	detail := ""
 	if m := egressDeniedText.FindStringSubmatch(output); len(m) == 2 {

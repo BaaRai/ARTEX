@@ -54,10 +54,18 @@ func (s *ExplorationStore) EnqueueActivity(a Activity, cause string) error {
 // continues with the next row. After activityOutboxMaxAttempts the row is
 // dropped and logged. A payload that cannot be decoded is discarded.
 func (s *ExplorationStore) FlushActivityOutbox() (int, error) {
+	rows, err := s.FlushActivityOutboxRows()
+	return len(rows), err
+}
+
+// FlushActivityOutboxRows is FlushActivityOutbox returning the stored rows
+// (with their new ids) in replay order, so the caller can publish them to
+// live subscribers that would otherwise never see the recovered activities.
+func (s *ExplorationStore) FlushActivityOutboxRows() ([]Activity, error) {
 	if s == nil || s.db == nil {
-		return 0, fmt.Errorf("activity outbox: no store")
+		return nil, fmt.Errorf("activity outbox: no store")
 	}
-	stored := 0
+	var stored []Activity
 	after := int64(0) // each row gets one attempt per flush, in id order
 	for {
 		// Claim the oldest queued row under FOR UPDATE SKIP LOCKED: a
@@ -96,7 +104,8 @@ FOR UPDATE SKIP LOCKED`, s.expID, after).Scan(&id, &payload, &attempts)
 			}
 			continue
 		}
-		if _, err := s.appendActivity(tx, a); err != nil {
+		newID, err := s.appendActivity(tx, a)
+		if err != nil {
 			// The failed statement may have aborted the transaction: roll back
 			// before recording the attempt outside of it.
 			_ = tx.Rollback()
@@ -120,6 +129,7 @@ FOR UPDATE SKIP LOCKED`, s.expID, after).Scan(&id, &payload, &attempts)
 		if err := tx.Commit(); err != nil {
 			return stored, err
 		}
-		stored++
+		a.ID = newID
+		stored = append(stored, a)
 	}
 }

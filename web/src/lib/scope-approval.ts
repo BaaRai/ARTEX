@@ -439,13 +439,23 @@ export function pendingScopeApprovals(
     if (p.kind !== "root_domain" && p.kind !== "subdomain") continue;
     const grant = grantOf(p.value);
     const current = representatives.get(grant);
-    if (!current || (current.kind === "subdomain" && p.kind === "root_domain")) representatives.set(grant, p);
+    if (
+      !current ||
+      (current.inherited && !p.inherited) ||
+      (current.inherited === p.inherited && current.kind === "subdomain" && p.kind === "root_domain")
+    )
+      representatives.set(grant, p);
   }
   const kept = new Set(representatives.values());
-  const pendingDomains = [...representatives.values()].map((p) => p.value);
+  const reps = [...representatives.values()];
   return pending.filter((p) => {
     if (p.kind !== "root_domain" && p.kind !== "subdomain") return true;
     if (!kept.has(p)) return false;
-    return !pendingDomains.some((other) => other !== p.value && domainCovered(p.value, [other]));
+    // An own-task entry stays even when an inherited-only broader domain
+    // would cover it: approving the inherited entry grants nothing here.
+    return !reps.some(
+      (other) =>
+        other !== p && domainCovered(p.value, [other.value]) && (p.inherited || !other.inherited),
+    );
   });
 }

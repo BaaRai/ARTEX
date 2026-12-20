@@ -160,23 +160,38 @@ func (s *Server) sendWorkerMessage(w http.ResponseWriter, r *http.Request) {
 // mergePendingIntoRun folds the taken operator-message queue into a run's next
 // input, in queue order: each entry contributes its server-resolved agent text
 // (or the raw text when it has none), and the latest request id identifies the
-// run. The caller's message stays only when the queue is empty.
+// run. The caller's message stays only when the queue is empty. When several
+// messages were queued, every earlier request id also gets its transcript
+// marker in the input (the worker writes the marker for the latest id itself),
+// so a later retry of any one of them is recognised as already delivered.
 func mergePendingIntoRun(pending []db.IntentMessage, requestID, message string) (string, string) {
 	var parts []string
+	var ids []string
+	seen := map[string]bool{}
 	for _, m := range pending {
 		if s := strings.TrimSpace(m.AgentMessage); s != "" {
 			parts = append(parts, s)
 		} else if s := strings.TrimSpace(m.Message); s != "" {
 			parts = append(parts, s)
 		}
-		if m.RequestID != "" {
-			requestID = m.RequestID
+		if id := strings.TrimSpace(m.RequestID); id != "" && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+			requestID = id
 		}
 	}
 	if len(parts) == 0 {
 		return requestID, message
 	}
-	return requestID, strings.Join(parts, "\n\n")
+	joined := strings.Join(parts, "\n\n")
+	if len(ids) > 1 {
+		markers := make([]string, 0, len(ids)-1)
+		for _, id := range ids[:len(ids)-1] {
+			markers = append(markers, "<!-- ARTEX_WORKER_CHAT:"+id+" -->")
+		}
+		joined = strings.Join(markers, "\n") + "\n\n" + joined
+	}
+	return requestID, joined
 }
 
 // mergeQueuedIntentMessages folds every queued operator message into the run's

@@ -2704,8 +2704,10 @@ func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	// An approved scope entry may unblock intents that settled on an egress
 	// refusal: reopen them so the planner can retry under the new grant.
+	wakeupFailed := false
 	if !isTerminalStatus(t.lifecycleSnapshot().Status) && s.taskRuntimeAvailable(t, "planner", "worker") {
 		if n, reopenErr := t.Store.ReopenIntentsByBlockedReason(db.IntentBlockedEgressScope); reopenErr != nil {
+			wakeupFailed = true
 			log.Printf("[scope] task %s: reopen egress-blocked intents failed: %v", t.ID, reopenErr)
 		} else if n > 0 {
 			log.Printf("[scope] task %s: reopened %d egress-blocked intent(s) after scope approval", t.ID, n)
@@ -2715,6 +2717,17 @@ func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
 	// The edit is committed, so a failed refresh only leaves the filter stale.
 	if err := s.m.refreshTaskCompanies(t); err != nil {
 		log.Printf("[tasks] refresh companies of task %s: %v", t.ID, err)
+	}
+	if wakeupFailed {
+		// The grant is saved; say so honestly instead of reporting a clean
+		// approval whose promised wakeup did not happen.
+		var out map[string]any
+		if raw, merr := json.Marshal(ts); merr == nil && json.Unmarshal(raw, &out) == nil {
+			out["wakeup_failed"] = true
+			out["warning"] = "grant saved, but blocked intents could not be reopened; they may need a rerun"
+			writeJSON(w, 200, out)
+			return
+		}
 	}
 	writeJSON(w, 200, ts)
 }
@@ -2783,15 +2796,22 @@ func (s *Server) taskScopeApproveBulk(w http.ResponseWriter, r *http.Request) {
 		}
 		approved = append(approved, sid)
 	}
+	wakeupFailed := false
 	if len(approved) > 0 && !isTerminalStatus(t.lifecycleSnapshot().Status) && s.taskRuntimeAvailable(t, "planner", "worker") {
 		if n, reopenErr := t.Store.ReopenIntentsByBlockedReason(db.IntentBlockedEgressScope); reopenErr != nil {
+			wakeupFailed = true
 			log.Printf("[scope] task %s: reopen egress-blocked intents failed: %v", t.ID, reopenErr)
 		} else if n > 0 {
 			log.Printf("[scope] task %s: reopened %d egress-blocked intent(s) after bulk scope approval", t.ID, n)
 			t.Notify()
 		}
 	}
-	writeJSON(w, 200, map[string]any{"approved": len(approved), "ids": approved, "failed": failed})
+	resp := map[string]any{"approved": len(approved), "ids": approved, "failed": failed}
+	if wakeupFailed {
+		resp["wakeup_failed"] = true
+		resp["warning"] = "grants saved, but blocked intents could not be reopened; they may need a rerun"
+	}
+	writeJSON(w, 200, resp)
 }
 
 func (s *Server) taskScopeDelete(w http.ResponseWriter, r *http.Request) {
@@ -3977,13 +3997,7 @@ func (s *Server) getLogsHistory(w http.ResponseWriter, r *http.Request) {
 	// Level and tag are filtered in SQL. The task id is a correlation id parsed
 	// from the text (server_logs stores no task column), so it is applied below.
 	qf := db.LogQueryFilter{Level: filter.level, Tag: filter.tag}
-	var rows []*db.DBLog
-	if before <= 0 {
-		rows, err = s.m.pg.RecentLogsFilteredContext(ctx, limit+1, qf)
-	} else {
-		rows, err = s.m.pg.ListLogsBeforeFilteredContext(ctx, before, limit+1, qf)
-	}
-	if err != nil {
+	writeHistoryErr := func(err error) {
 		switch {
 		case r.Context().Err() == context.Canceled:
 			return // The client has gone away.
@@ -3994,6 +4008,72 @@ func (s *Server) getLogsHistory(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprintln(os.Stderr, "[logsink] history read: failed")
 			writeErr(w, http.StatusInternalServerError, "log history unavailable")
 		}
+	}
+	if filter.task != "" {
+		// The task predicate runs in memory after the SQL level/tag filter, so
+		// a single limited query could return a page whose rows all belong to
+		// other tasks: empty items with has_more=true and no row id to page
+		// from. Scan batches newest-first until the page is full (one extra
+		// match proves has_more) or the table is exhausted.
+		const scanBatch = 500
+		var matched []LogLine
+		hasMore := false
+		cursor := before
+		for {
+			var batch []*db.DBLog
+			if cursor <= 0 {
+				batch, err = s.m.pg.RecentLogsFilteredContext(ctx, scanBatch, qf)
+			} else {
+				batch, err = s.m.pg.ListLogsBeforeFilteredContext(ctx, cursor, scanBatch, qf)
+			}
+			if err != nil {
+				writeHistoryErr(err)
+				return
+			}
+			if len(batch) == 0 {
+				break
+			}
+			for i := len(batch) - 1; i >= 0 && !hasMore; i-- {
+				item := logLineFromDB(batch[i])
+				if item.TaskID == "" {
+					item.TaskID, _, _ = correlationIDs(batch[i].Text)
+				}
+				if filter.matches(item) {
+					matched = append(matched, item)
+					if len(matched) > limit {
+						hasMore = true
+					}
+				}
+			}
+			if hasMore || len(batch) < scanBatch {
+				break
+			}
+			cursor = batch[0].ID // oldest row of this batch (rows are oldest first)
+			if cursor <= 0 {
+				break
+			}
+		}
+		if len(matched) > limit {
+			matched = matched[:limit]
+		}
+		// matched is newest-first; the page format is oldest first.
+		for i, j := 0, len(matched)-1; i < j; i, j = i+1, j-1 {
+			matched[i], matched[j] = matched[j], matched[i]
+		}
+		if matched == nil {
+			matched = []LogLine{}
+		}
+		writeJSON(w, 200, map[string]any{"items": matched, "has_more": hasMore})
+		return
+	}
+	var rows []*db.DBLog
+	if before <= 0 {
+		rows, err = s.m.pg.RecentLogsFilteredContext(ctx, limit+1, qf)
+	} else {
+		rows, err = s.m.pg.ListLogsBeforeFilteredContext(ctx, before, limit+1, qf)
+	}
+	if err != nil {
+		writeHistoryErr(err)
 		return
 	}
 	hasMore := len(rows) > limit
@@ -5607,6 +5687,21 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := t.Store.PopulateFindingTrafficIDs(findings); err == nil && s.m.pg != nil {
 		for _, n := range findings {
+			// Bound evidence follows the same exclusion as the findings
+			// section: a finding triaged false-positive/duplicate/ignored
+			// (effective status, with the Quality row overriding the node
+			// snapshot) is not listed anywhere in the deliverable.
+			var payload struct {
+				Status string `json:"status"`
+			}
+			_ = json.Unmarshal(n.Payload, &payload)
+			status := payload.Status
+			if row, ok := quality[n.ID]; ok && strings.TrimSpace(row.Status) != "" {
+				status = row.Status
+			}
+			if db.FindingStatusInvalidatesGoal(status) {
+				continue
+			}
 			if n.TrafficCount == 0 {
 				continue
 			}

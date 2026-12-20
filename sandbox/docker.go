@@ -2020,6 +2020,9 @@ func (b *DockerBackend) Kill(ctx context.Context, taskID string) error {
 
 // TaskState reports the egress policy the task's containers are running, for
 // the panel's applied-vs-approved view. It never creates or changes anything.
+// Running state is confirmed by a bounded read-only inspect: a tracked id
+// whose container exited (or cannot be inspected) does not report running,
+// and its stale policy metadata is not presented as applied.
 func (b *DockerBackend) TaskState(taskID string) (TaskStateResponse, bool) {
 	b.mu.Lock()
 	tc := b.tasks[taskID]
@@ -2028,19 +2031,48 @@ func (b *DockerBackend) TaskState(taskID string) (TaskStateResponse, bool) {
 		return TaskStateResponse{}, false
 	}
 	tc.cleanupMu.Lock()
-	defer tc.cleanupMu.Unlock()
+	proxyID, workerID := tc.proxyID, tc.workerID
+	policy, appliedAt := tc.scopePolicy, tc.scopeAppliedAt
+	tc.cleanupMu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	proxyRunning := b.containerRunning(ctx, proxyID)
 	state := TaskStateResponse{
 		TaskID:        taskID,
-		ProxyRunning:  tc.proxyID != "",
-		WorkerRunning: tc.workerID != "",
+		ProxyRunning:  proxyRunning,
+		WorkerRunning: b.containerRunning(ctx, workerID),
 	}
-	// Applied policy is unknown while no proxy runs: stale metadata from a
-	// removed proxy must never read as "in sync".
-	if tc.proxyID != "" {
-		state.ScopePolicy = tc.scopePolicy
-		state.ScopeAppliedAt = tc.scopeAppliedAt
+	if proxyRunning {
+		state.ScopePolicy = policy
+		state.ScopeAppliedAt = appliedAt
 	}
 	return state, true
+}
+
+// containerRunning reports whether the named container exists and is running,
+// by read-only inspect. Any failure reads as not running.
+func (b *DockerBackend) containerRunning(ctx context.Context, id string) bool {
+	if id == "" {
+		return false
+	}
+	resp, err := b.dockerDo(ctx, http.MethodGet, "/containers/"+url.PathEscape(id)+"/json", nil)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+	var v struct {
+		State struct {
+			Running bool `json:"Running"`
+		} `json:"State"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&v); err != nil {
+		return false
+	}
+	return v.State.Running
 }
 
 // killCaptured runs the kill sequence for the worker recorded in tc. It must be

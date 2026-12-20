@@ -70,10 +70,11 @@ export function ScopeApprovalBanner({ taskId, onAddScope }: { taskId: string; on
 
   const approve = async (targets: ScopeApproval[]) => {
     const ids = [...new Set(targets.flatMap((target) => target.ids))];
-    if (ids.length === 0) {
-      toast.info(t("These entries are inherited from a source task; approve them in that task."));
-      return;
-    }
+    // Inherited-only targets carry no row id in this task: approving them
+    // here means promoting the validated target into this task's own scope
+    // (the server re-validates the single add), because a grant in the
+    // source task opens no egress here.
+    const inheritedOnly = targets.filter((target) => target.ids.length === 0);
     setBusy(true);
     try {
       // The server re-reads every row and re-derives its target, so a stale
@@ -86,8 +87,18 @@ export function ScopeApprovalBanner({ taskId, onAddScope }: { taskId: string; on
         approved += result.approved;
         failed.push(...result.failed.map((entry) => entry.error));
       }
+      for (const target of inheritedOnly) {
+        try {
+          await api.addTaskScope(taskId, target.kind, target.value, "Approved inherited scope");
+          approved++;
+        } catch (e) {
+          failed.push(e instanceof Error ? e.message : t("Failed to approve scope."));
+        }
+      }
       if (approved > 0) {
         toast.success(t("Scope approved. Worker egress opens on the task's next command."));
+      } else if (ids.length === 0 && inheritedOnly.length === 0) {
+        toast.info(t("These entries are inherited from a source task; approve them in that task."));
       } else {
         toast.info(t("Scope was already approved or is no longer pending."));
       }

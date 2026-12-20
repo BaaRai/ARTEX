@@ -116,6 +116,22 @@ func TestFindDuplicateIntentNearWording(t *testing.T) {
 	if dup := findDuplicateIntent("Enumerate subdomains for example.com", []int64{9}, nil, existing, nil); dup != nil {
 		t.Fatalf("near duplicate with a different asset refused as duplicate of #%d", dup.ID)
 	}
+	// The same authorization check as a different actor is different work.
+	actorExisting := []*db.Node{testIntentNode(203, "open", "Check authorization on https://app.test/api/users as alice", []int64{7})}
+	if dup := findDuplicateIntent("Check authorization on https://app.test/api/users as bob", []int64{7}, nil, actorExisting, nil); dup != nil {
+		t.Fatalf("different actor refused as duplicate of #%d", dup.ID)
+	}
+	if dup := findDuplicateIntent("Check authorization on https://app.test/api/users as alice", []int64{7}, nil, actorExisting, nil); dup == nil || dup.ID != 203 {
+		t.Fatalf("same actor should stay a duplicate, got %+v", dup)
+	}
+	// Routes on a non-default port are distinct work.
+	portExisting := []*db.Node{testIntentNode(204, "open", "Inspect https://app.test:8443/admin for authorization weaknesses", []int64{7})}
+	if dup := findDuplicateIntent("Inspect https://app.test:8443/users for authorization weaknesses", []int64{7}, nil, portExisting, nil); dup != nil {
+		t.Fatalf("different port route refused as duplicate of #%d", dup.ID)
+	}
+	if dup := findDuplicateIntent("Inspect https://app.test:8443/admin for authorization weaknesses", []int64{7}, nil, portExisting, nil); dup == nil || dup.ID != 204 {
+		t.Fatalf("same port route should stay a duplicate, got %+v", dup)
+	}
 }
 
 // TestAddIntentBatchDeduplicatesWithinBatch checks that one batch shares one

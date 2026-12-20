@@ -19,6 +19,45 @@ import (
 // NetworkAccessRuleReader loads current block rules for a declaration, without DNS.
 type NetworkAccessRuleReader func(context.Context) ([]db.AssetInterceptRule, error)
 
+// allowRuleCovers reports whether an enabled grantable allow rule covers host
+// under the runtime export semantics: an exact_domain rule also covers its
+// subdomains once exported into the sandbox scope, so provenance must use
+// suffix matching for domain rules. IP hosts keep exact/CIDR matching.
+func allowRuleCovers(rules []db.AssetInterceptRule, host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if ip, err := netip.ParseAddr(h); err == nil {
+		for _, rule := range rules {
+			if !rule.Enabled {
+				continue
+			}
+			switch rule.Kind {
+			case "exact_ip":
+				if v, verr := netip.ParseAddr(strings.TrimSpace(rule.Pattern)); verr == nil && v.Unmap() == ip.Unmap() {
+					return true
+				}
+			case "cidr":
+				if p, perr := netip.ParsePrefix(strings.TrimSpace(rule.Pattern)); perr == nil && p.Contains(ip.Unmap()) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for _, rule := range rules {
+		if !rule.Enabled {
+			continue
+		}
+		if rule.Kind != "exact_domain" && rule.Kind != "domain_suffix" {
+			continue
+		}
+		v := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(rule.Pattern), "."))
+		if v != "" && (h == v || strings.HasSuffix(h, "."+v)) {
+			return true
+		}
+	}
+	return false
+}
+
 type networkScopeStore interface {
 	AddAgentScope(int64, string, string, string, string) (db.TaskScope, error)
 }
@@ -132,17 +171,7 @@ func declareNetworkAccess(ctx context.Context, taskID int64, store networkScopeS
 			// successful HostInScope below cannot be attributed to task scope.
 			allowRuleKnown = false
 		} else {
-			effective := make([]db.AssetInterceptRule, 0, len(allowRules))
-			for _, rule := range allowRules {
-				if !rule.Enabled {
-					continue
-				}
-				switch rule.Kind {
-				case "exact_domain", "domain_suffix", "exact_ip", "cidr":
-					effective = append(effective, rule)
-				}
-			}
-			_, _, allowRuleHit = db.MatchAssetInterceptRules(effective, domains, ips, nil)
+			allowRuleHit = allowRuleCovers(allowRules, target.Host)
 		}
 	}
 	inScope := policy.HostInScope(target.Host)

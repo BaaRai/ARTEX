@@ -968,13 +968,20 @@ func (e *Engine) flushActivityOutbox(t *Task) {
 	if t == nil || t.Store == nil {
 		return
 	}
-	n, err := t.Store.FlushActivityOutbox()
+	rows, err := t.Store.FlushActivityOutboxRows()
 	if err != nil {
 		log.Printf("[activity] task %s outbox flush: %v", t.ID, err)
 		return
 	}
-	if n > 0 {
-		log.Printf("[activity] task %s stored %d queued activities", t.ID, n)
+	if len(rows) > 0 {
+		log.Printf("[activity] task %s stored %d queued activities", t.ID, len(rows))
+		// Publish the recovered rows so connected clients see them now, not
+		// only after a reconnect (by when a later cursor could skip them).
+		if e.bc != nil {
+			for _, a := range rows {
+				e.bc.Publish(t.ID, a)
+			}
+		}
 	}
 }
 
@@ -1754,9 +1761,11 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	// recovered from an expired lease). Taken only now that the run is guaranteed
 	// to reach ExecuteWithMessage: taking them before the pause gate above would
 	// drop accepted input when the run rolls back.
+	var takenPending []db.IntentMessage
 	if pending, perr := t.Store.TakeIntentMessages(intent.ID); perr != nil {
 		log.Printf("[messages] task %s intent #%d: could not take queued operator messages: %v", t.ID, intent.ID, perr)
 	} else if len(pending) > 0 {
+		takenPending = pending
 		requestID, message = mergePendingIntoRun(pending, requestID, message)
 	}
 	hasChatMessage := message != ""
@@ -1859,6 +1868,20 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		}
 		addWrote(attemptWrites)
 		e.EndLLMCall(t.ID)
+	}
+	if hasChatMessage && err != nil && reason == "" && wrote.Total() == 0 {
+		// The worker returned before recording the operator input (e.g.
+		// transcript restoration failed): put the taken queue back so a
+		// repaired rerun still delivers it instead of losing accepted input.
+		restore := takenPending
+		if len(restore) == 0 && requestID != "" && message != "" {
+			restore = []db.IntentMessage{{RequestID: requestID, AgentMessage: message}}
+		}
+		for _, m := range restore {
+			if qerr := t.Store.QueueIntentMessage(intent.ID, m); qerr != nil {
+				log.Printf("[messages] task %s intent #%d: could not restore queued operator message %s: %v", t.ID, intent.ID, m.RequestID, qerr)
+			}
+		}
 	}
 	stopHeartbeat() // no longer busy: the state writes below follow within the just-renewed claim
 	if meter != nil {
@@ -2074,30 +2097,25 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		log.Printf("[worker %s] intent %d finished without persisting anything (exhausted): the direction is not covered", name, intent.ID)
 	}
 	var stateErr error
+	// Write counts ride the fenced settlement update itself: a separate merge
+	// after the settle could land on a newer run's settlement if this intent
+	// was reopened and re-settled in between.
+	writeCounts := map[string]any{
+		"facts": wrote.Facts, "assets": wrote.Assets, "findings": wrote.Findings, "total": wrote.Total(),
+	}
 	if state == "blocked" {
+		reason := blockedReasonFromError(err)
 		if isTaskLLMChainExhausted(err) {
-			stateErr = t.Store.SettleIntentClaimBlocked(intent.ID, token, db.IntentBlockedLLMQuota)
-		} else {
-			stateErr = t.Store.SettleIntentClaimBlocked(intent.ID, token, blockedReasonFromError(err))
+			reason = db.IntentBlockedLLMQuota
 		}
+		stateErr = t.Store.SettleIntentClaimBlockedWithCounts(intent.ID, token, reason, writeCounts)
 	} else {
-		stateErr = t.Store.SettleIntentClaim(intent.ID, token, state)
+		stateErr = t.Store.SettleIntentClaimWithCounts(intent.ID, token, state, writeCounts)
 	}
 	if stateErr != nil {
 		log.Printf("[worker %s] task %s intent #%d failed to persist terminal state %s: %v", name, t.ID, intent.ID, state, stateErr)
 		if errors.Is(stateErr, db.ErrIntentClaimLost) {
 			return true // taken over: the intent is not finished, its new claimer reports the result
-		}
-	} else {
-		// Persist what the run wrote back onto the intent so the planner's
-		// recent_done_intents shows why a direction ended (done vs exhausted with
-		// zero writes) instead of only the terminal state.
-		if werr := t.Store.MergeIntentPayload(intent.ID, map[string]any{
-			"write_counts": map[string]any{
-				"facts": wrote.Facts, "assets": wrote.Assets, "findings": wrote.Findings, "total": wrote.Total(),
-			},
-		}); werr != nil {
-			log.Printf("[worker %s] task %s intent #%d failed to persist write counts: %v", name, t.ID, intent.ID, werr)
 		}
 	}
 	log.Printf("[worker %s] task %s intent #%d finished: %s (wrote back %s)", name, t.ID, intent.ID, state, wrote)

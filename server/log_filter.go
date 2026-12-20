@@ -17,8 +17,9 @@ type logFilter struct {
 }
 
 // logTagRE bounds a tag to a plausible sink tag. It is matched, never
-// interpolated into a query.
-var logTagRE = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
+// interpolated into a query. Sink tags can carry '/' (activity/history) and
+// spaces ([task 7]), so both are allowed within the same length bound.
+var logTagRE = regexp.MustCompile(`^[A-Za-z0-9_./ -]{1,64}$`)
 
 // logTaskRE is a task id in the form the correlation parser extracts.
 var logTaskRE = regexp.MustCompile(`^[0-9]{1,18}$`)
@@ -38,7 +39,7 @@ func parseLogFilters(q url.Values) (logFilter, error) {
 		return f, fmt.Errorf("level must be one of info, warn, error")
 	}
 	if f.tag != "" && !logTagRE.MatchString(f.tag) {
-		return f, fmt.Errorf("tag must be 1-64 characters of letters, digits, '.', '_' or '-'")
+		return f, fmt.Errorf("tag must be 1-64 characters of letters, digits, '.', '_', '-', '/' or space")
 	}
 	if f.task != "" && !logTaskRE.MatchString(f.task) {
 		return f, fmt.Errorf("task must be a numeric task id")
