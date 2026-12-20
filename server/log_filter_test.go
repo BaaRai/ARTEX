@@ -28,6 +28,7 @@ func TestParseLogFilters(t *testing.T) {
 		{raw: "tag=" + strings.Repeat("a", 65), wantErr: true},
 		{raw: "tag=has%20space", want: logFilter{tag: "has space"}},
 		{raw: "tag=activity/history", want: logFilter{tag: "activity/history"}},
+		{raw: "tag=work%20work%231%20%C2%B7%20%2312", want: logFilter{tag: "work work#1 · #12"}},
 		{raw: "tag=has%3Chtml", wantErr: true},
 		{raw: "tag=planner-1.ok", want: logFilter{tag: "planner-1.ok"}},
 		{raw: "task=abc", wantErr: true},

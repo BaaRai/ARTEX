@@ -869,12 +869,14 @@ func (t *Traffic) stopping() bool {
 func (t *Traffic) DB() *sql.DB { return t.db }
 
 // ExchangeCount returns the number of recorded exchanges (metrics endpoint).
-func (t *Traffic) ExchangeCount() (int64, error) {
+// The caller's context bounds the count so a disconnected scraper does not
+// leave the aggregate running.
+func (t *Traffic) ExchangeCount(ctx context.Context) (int64, error) {
 	if t == nil || t.db == nil {
 		return 0, nil
 	}
 	var n int64
-	err := t.db.QueryRow(`SELECT count(*) FROM exchanges`).Scan(&n)
+	err := t.db.QueryRowContext(ctx, `SELECT count(*) FROM exchanges`).Scan(&n)
 	return n, err
 }
 

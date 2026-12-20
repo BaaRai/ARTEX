@@ -1093,6 +1093,10 @@ func (c *Client) replyToServer(id any, legacy bool) {
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json")
 		if !legacy {
+			// Streamable HTTP requires every client POST, including a JSON-RPC
+			// reply, to accept both media types; a strict server answers 406
+			// otherwise. The legacy SSE branch keeps its single type.
+			req.Header.Set("Accept", "application/json, text/event-stream")
 			// The Streamable HTTP server associates the reply with its session: a
 			// ping answer without these headers may be rejected as unknown.
 			c.mu.Lock()

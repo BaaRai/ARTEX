@@ -407,7 +407,7 @@ func (s *logSinkT) subscribe() (<-chan struct{}, func()) {
 // io.Writer for the standard logger, so there is no context to read them from;
 // parsing the stable forms call sites print is the honest source.
 var (
-	reLogTaskID    = regexp.MustCompile(`(?i)\btasks?/([0-9]{1,18})\b|\btask(?:_id)?[ =#:]+([0-9]{1,18})\b`)
+	reLogTaskID    = regexp.MustCompile(`(?i)\btasks?/([0-9]{1,18})\b|\btask(?:_id)?[\] =#:]+([0-9]{1,18})\b`)
 	reLogSessionID = regexp.MustCompile(`(?i)\bsession(?:_id)?[=: ]+([A-Za-z0-9._:-]{1,64})`)
 	reLogTraceID   = regexp.MustCompile(`(?i)\btrace(?:_id)?[=: ]+([0-9a-f]{16,32})\b`)
 )

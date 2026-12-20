@@ -49,7 +49,7 @@ func (s *Server) metricsTextContext(ctx context.Context) string {
 	sample("artex_traffic_capture_enabled", "", capture)
 	if s.m != nil {
 		if tr := s.m.Traffic(); tr != nil {
-			if n, err := tr.ExchangeCount(); err == nil {
+			if n, err := tr.ExchangeCount(ctx); err == nil {
 				family("artex_traffic_exchanges", "gauge", "Recorded traffic exchanges.")
 				sample("artex_traffic_exchanges", "", n)
 			}

@@ -33,7 +33,9 @@ func TestNormalizeHeadersRejectsCRLFValue(t *testing.T) {
 // A legacy SSE POST honors the configured per-request timeout while the stream
 // itself is long-lived.
 func TestLegacyPOSTHonorsRequestTimeout(t *testing.T) {
+	posted := make(chan struct{}, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		posted <- struct{}{}
 		time.Sleep(300 * time.Millisecond)
 	}))
 	defer srv.Close()
@@ -44,9 +46,17 @@ func TestLegacyPOSTHonorsRequestTimeout(t *testing.T) {
 		headers:        map[string]string{},
 		requestTimeout: 50 * time.Millisecond,
 	}
+	// The replacement-session admission gate is closed by default; open it so
+	// the POST is actually attempted and the timeout path is exercised.
+	c.streamAccepting.Store(true)
 	start := time.Now()
 	if err := c.notify(context.Background(), "notifications/initialized", nil); err == nil {
 		t.Fatal("expected the POST to time out")
+	}
+	select {
+	case <-posted:
+	default:
+		t.Fatal("the POST never reached the handler")
 	}
 	if elapsed := time.Since(start); elapsed > 250*time.Millisecond {
 		t.Fatalf("request timeout not applied: POST took %v", elapsed)
