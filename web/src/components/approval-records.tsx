@@ -369,7 +369,7 @@ function DecisionActions({ row, busy, decide }: { row: InterceptApprovalRow; bus
     <div className="flex flex-wrap gap-2">
       <Button size="sm" disabled={busy} onClick={() => void decide(row.id, "allowed")}>
         <CheckIcon data-icon="inline-start" />
-        {t("Allow")}
+        {t("Allow this request")}
       </Button>
       <Button size="sm" variant="destructive" disabled={busy} onClick={() => void decide(row.id, "denied")}>
         <XIcon data-icon="inline-start" />
@@ -502,9 +502,14 @@ export function ApprovalDetail({
             <StatusBadge status={current.status} />
             <MatchCell row={current} showReason={false} />
           </div>
-          <p className="whitespace-pre-wrap break-words text-sm leading-7 [overflow-wrap:anywhere]">
-            {current.reason?.replace(/^\[model\]\s*/, "") || t("No approval reason recorded")}
-          </p>
+          <div>
+            {current.status === "pending" ? (
+              <h4 className="font-medium text-muted-foreground text-xs">{t("Why approval is required")}</h4>
+            ) : null}
+            <p className="whitespace-pre-wrap break-words text-sm leading-7 [overflow-wrap:anywhere]">
+              {current.reason?.replace(/^\[model\]\s*/, "") || t("No approval reason recorded")}
+            </p>
+          </div>
           {audit?.decision_reason ? <p className="text-sm">{audit.decision_reason}</p> : null}
           {audit?.effective_action ? (
             <p className="text-sm">{t("Final action: {action}", { action: actionLabels[audit.effective_action] })}</p>

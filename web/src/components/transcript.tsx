@@ -312,7 +312,7 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
               onClick={() => decide("allowed")}
             >
               <CheckIcon className="h-3 w-3" />
-              {t("Allow")}
+              {t("Allow this request")}
             </Button>
             <Button
               size="sm"
