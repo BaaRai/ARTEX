@@ -37,164 +37,289 @@ case "$KEEP" in (*[!0-9]*|''|0*) echo "--keep must be a positive integer" >&2; e
 
 # Load POSTGRES_USER and POSTGRES_DB from a Docker Compose .env file without
 # executing it as shell. Single-quoted values stay literal; unquoted and
-# double-quoted values support $$, simple escapes (\\ and \" in double quotes),
-# and $VAR / ${VAR} / ${VAR:-default} references against the environment and
-# earlier .env entries. Existing environment variables always win.
+# double-quoted values support $$, simple escapes (\\, \", and \$ in double
+# quotes), and $VAR / ${VAR} / ${VAR:-default} / ${VAR-default} references
+# against the inherited environment and earlier .env entries. Existing
+# environment variables always win, matching Docker Compose interpolation.
 dotenv_keys=()
 dotenv_vals=()
 
-dotenv_lookup() {
-  local name="$1" i
-  case "$name" in
-    ''|[!A-Za-z_]*|*[!A-Za-z0-9_]*) return 1 ;;
-  esac
-  if [ -n "${!name+x}" ]; then
-    printf '%s' "${!name}"
+# Read exported process environment via printenv so parser-local variables
+# (name, raw, expr, default, etc.) can never shadow a referenced variable.
+dotenv_env_get() {
+  local _deg_out
+  if _deg_out="$(printenv "$1" 2>/dev/null && printf '.')"; then
+    _deg_out="${_deg_out%.}"
+    _deg_out="${_deg_out%$'\n'}"
+    printf '%s' "$_deg_out"
     return 0
   fi
-  for ((i = ${#dotenv_keys[@]} - 1; i >= 0; i--)); do
-    if [ "${dotenv_keys[i]}" = "$name" ]; then
-      printf '%s' "${dotenv_vals[i]}"
+  return 1
+}
+
+dotenv_lookup() {
+  local _dl_name="$1"
+  local _dl_i
+  case "$_dl_name" in
+    ''|[!A-Za-z_]*|*[!A-Za-z0-9_]*) return 1 ;;
+  esac
+  if dotenv_env_get "$_dl_name"; then
+    return 0
+  fi
+  for ((_dl_i = ${#dotenv_keys[@]} - 1; _dl_i >= 0; _dl_i--)); do
+    if [ "${dotenv_keys[_dl_i]}" = "$_dl_name" ]; then
+      printf '%s' "${dotenv_vals[_dl_i]}"
       return 0
     fi
   done
   return 1
 }
 
+# Find the index of the '}' matching the '{' immediately before _dfb_start.
+dotenv_find_close_brace() {
+  local _dfb_s="$1"
+  local _dfb_start="$2"
+  local _dfb_len _dfb_i _dfb_depth=1 _dfb_ch _dfb_next
+  _dfb_len=${#_dfb_s}
+  _dfb_i="$_dfb_start"
+  while ((_dfb_i < _dfb_len)); do
+    _dfb_ch="${_dfb_s:_dfb_i:1}"
+    if [ "$_dfb_ch" = '$' ] && ((_dfb_i + 1 < _dfb_len)); then
+      _dfb_next="${_dfb_s:_dfb_i+1:1}"
+      if [ "$_dfb_next" = '$' ]; then
+        _dfb_i=$((_dfb_i + 2))
+        continue
+      fi
+      if [ "$_dfb_next" = '{' ]; then
+        _dfb_depth=$((_dfb_depth + 1))
+        _dfb_i=$((_dfb_i + 2))
+        continue
+      fi
+    fi
+    if [ "$_dfb_ch" = '}' ]; then
+      _dfb_depth=$((_dfb_depth - 1))
+      if [ "$_dfb_depth" -eq 0 ]; then
+        printf '%s' "$_dfb_i"
+        return 0
+      fi
+    fi
+    _dfb_i=$((_dfb_i + 1))
+  done
+  return 1
+}
+
 dotenv_expand_value() {
-  local raw="$1" dquoted="$2"
-  local out="" i=0 len=${#raw} ch next ref expr default val
-  while ((i < len)); do
-    ch="${raw:i:1}"
-    if [ "$dquoted" -eq 1 ] && [ "$ch" = '\' ] && ((i + 1 < len)); then
-      next="${raw:i+1:1}"
-      case "$next" in
+  local _dev_raw="$1"
+  local _dev_dq="$2"
+  local _dev_depth="${3:-0}"
+  local _dev_out="" _dev_i=0 _dev_len _dev_ch _dev_next _dev_end
+  local _dev_expr _dev_ref _dev_op _dev_def _dev_val _dev_found
+  if [ "$_dev_depth" -gt 16 ]; then
+    echo "dotenv interpolation exceeded maximum nesting depth" >&2
+    return 1
+  fi
+  _dev_len=${#_dev_raw}
+  while ((_dev_i < _dev_len)); do
+    _dev_ch="${_dev_raw:_dev_i:1}"
+    if [ "$_dev_dq" -eq 1 ] && [ "$_dev_ch" = '\' ] && ((_dev_i + 1 < _dev_len)); then
+      _dev_next="${_dev_raw:_dev_i+1:1}"
+      case "$_dev_next" in
         '\'|'"'|'$')
-          out+="$next"
-          i=$((i + 2))
+          _dev_out+="$_dev_next"
+          _dev_i=$((_dev_i + 2))
           continue
           ;;
       esac
     fi
-    if [ "$ch" = '$' ] && ((i + 1 < len)); then
-      next="${raw:i+1:1}"
-      if [ "$next" = '$' ]; then
-        out+='$'
-        i=$((i + 2))
+    if [ "$_dev_ch" = '$' ] && ((_dev_i + 1 < _dev_len)); then
+      _dev_next="${_dev_raw:_dev_i+1:1}"
+      if [ "$_dev_next" = '$' ]; then
+        _dev_out+='$'
+        _dev_i=$((_dev_i + 2))
         continue
       fi
-      if [ "$next" = '{' ]; then
-        expr="${raw:i+2}"
-        case "$expr" in
-          *'}'*)
-            expr="${expr%%'}'*}"
-            i=$((i + 3 + ${#expr}))
-            case "$expr" in
-              *':-'*)
-                ref="${expr%%':-'*}"
-                default="${expr#*':-'}"
-                if val="$(dotenv_lookup "$ref")" && [ -n "$val" ]; then
-                  out+="$val"
-                else
-                  out+="$default"
-                fi
-                ;;
-              *)
-                if val="$(dotenv_lookup "$expr")"; then
-                  out+="$val"
-                fi
-                ;;
-            esac
-            continue
-            ;;
-        esac
-      elif [[ "$next" =~ [A-Za-z_] ]]; then
-        expr="${raw:i+1}"
-        if [[ "$expr" =~ ^([A-Za-z_][A-Za-z0-9_]*) ]]; then
-          ref="${BASH_REMATCH[1]}"
-          i=$((i + 1 + ${#ref}))
-          if val="$(dotenv_lookup "$ref")"; then
-            out+="$val"
+      if [ "$_dev_next" = '{' ]; then
+        if _dev_end="$(dotenv_find_close_brace "$_dev_raw" "$((_dev_i + 2))")"; then
+          _dev_expr="${_dev_raw:_dev_i+2:$((_dev_end - _dev_i - 2))}"
+          _dev_i=$((_dev_end + 1))
+          if [[ "$_dev_expr" =~ ^([A-Za-z_][A-Za-z0-9_]*)(:-|-) ]]; then
+            _dev_ref="${BASH_REMATCH[1]}"
+            _dev_op="${BASH_REMATCH[2]}"
+            _dev_def="${_dev_expr:${#BASH_REMATCH[0]}}"
+            _dev_found=0
+            if _dev_val="$(dotenv_lookup "$_dev_ref")"; then
+              _dev_found=1
+            fi
+            if [ "$_dev_op" = ":-" ]; then
+              if [ "$_dev_found" -eq 1 ] && [ -n "$_dev_val" ]; then
+                _dev_out+="$_dev_val"
+              else
+                _dev_val="$(dotenv_expand_value "$_dev_def" "$_dev_dq" "$((_dev_depth + 1))")" || return 1
+                _dev_out+="$_dev_val"
+              fi
+            else
+              if [ "$_dev_found" -eq 1 ]; then
+                _dev_out+="$_dev_val"
+              else
+                _dev_val="$(dotenv_expand_value "$_dev_def" "$_dev_dq" "$((_dev_depth + 1))")" || return 1
+                _dev_out+="$_dev_val"
+              fi
+            fi
+          else
+            if _dev_val="$(dotenv_lookup "$_dev_expr")"; then
+              _dev_out+="$_dev_val"
+            fi
+          fi
+          continue
+        fi
+      elif [[ "$_dev_next" =~ [A-Za-z_] ]]; then
+        _dev_expr="${_dev_raw:_dev_i+1}"
+        if [[ "$_dev_expr" =~ ^([A-Za-z_][A-Za-z0-9_]*) ]]; then
+          _dev_ref="${BASH_REMATCH[1]}"
+          _dev_i=$((_dev_i + 1 + ${#_dev_ref}))
+          if _dev_val="$(dotenv_lookup "$_dev_ref")"; then
+            _dev_out+="$_dev_val"
           fi
           continue
         fi
       fi
     fi
-    out+="$ch"
-    i=$((i + 1))
+    _dev_out+="$_dev_ch"
+    _dev_i=$((_dev_i + 1))
   done
-  printf '%s' "$out"
+  printf '%s' "$_dev_out"
 }
 
 dotenv_parse_rhs() {
-  local raw="$1"
-  local i=0 len=${#raw} ch next buf=""
-  raw="${raw#"${raw%%[![:space:]]*}"}"
-  len=${#raw}
-  case "$raw" in
+  local _dpr_raw="$1"
+  local _dpr_i=0 _dpr_len _dpr_ch _dpr_next _dpr_buf=""
+  _dpr_raw="${_dpr_raw#"${_dpr_raw%%[![:space:]]*}"}"
+  _dpr_len=${#_dpr_raw}
+  case "$_dpr_raw" in
     \"*)
-      i=1
-      while ((i < len)); do
-        ch="${raw:i:1}"
-        if [ "$ch" = '\' ] && ((i + 1 < len)); then
-          next="${raw:i+1:1}"
-          buf+="$ch$next"
-          i=$((i + 2))
+      _dpr_i=1
+      while ((_dpr_i < _dpr_len)); do
+        _dpr_ch="${_dpr_raw:_dpr_i:1}"
+        if [ "$_dpr_ch" = '\' ] && ((_dpr_i + 1 < _dpr_len)); then
+          _dpr_next="${_dpr_raw:_dpr_i+1:1}"
+          _dpr_buf+="$_dpr_ch$_dpr_next"
+          _dpr_i=$((_dpr_i + 2))
           continue
         fi
-        if [ "$ch" = '"' ]; then
-          dotenv_expand_value "$buf" 1
-          return 0
+        if [ "$_dpr_ch" = '"' ]; then
+          dotenv_expand_value "$_dpr_buf" 1 0
+          return $?
         fi
-        buf+="$ch"
-        i=$((i + 1))
+        _dpr_buf+="$_dpr_ch"
+        _dpr_i=$((_dpr_i + 1))
       done
-      dotenv_expand_value "$buf" 1
+      return 2
       ;;
     \'*)
-      raw="${raw#\'}"
-      buf="${raw%%\'*}"
-      printf '%s' "$buf"
+      _dpr_raw="${_dpr_raw#\'}"
+      case "$_dpr_raw" in
+        *\'*)
+          _dpr_buf="${_dpr_raw%%\'*}"
+          printf '%s' "$_dpr_buf"
+          return 0
+          ;;
+        *) return 2 ;;
+      esac
+      ;;
+    '#'*)
+      printf '%s' ""
       ;;
     *)
-      buf="${raw%%[[:space:]]#*}"
-      buf="${buf%"${buf##*[![:space:]]}"}"
-      dotenv_expand_value "$buf" 0
+      _dpr_buf="${_dpr_raw%%[[:space:]]#*}"
+      _dpr_buf="${_dpr_buf%"${_dpr_buf##*[![:space:]]}"}"
+      dotenv_expand_value "$_dpr_buf" 0 0
       ;;
   esac
 }
 
+# Report 0 when a quoted RHS string contains its closing quote, else 1.
+dotenv_quote_closed() {
+  local _dqc_raw="$1"
+  local _dqc_quote="$2"
+  local _dqc_i=1 _dqc_len _dqc_ch
+  _dqc_len=${#_dqc_raw}
+  if [ "$_dqc_quote" = "'" ]; then
+    case "${_dqc_raw#\'}" in
+      *\'*) return 0 ;;
+      *) return 1 ;;
+    esac
+  fi
+  while ((_dqc_i < _dqc_len)); do
+    _dqc_ch="${_dqc_raw:_dqc_i:1}"
+    if [ "$_dqc_ch" = '\' ] && ((_dqc_i + 1 < _dqc_len)); then
+      _dqc_i=$((_dqc_i + 2))
+      continue
+    fi
+    if [ "$_dqc_ch" = '"' ]; then
+      return 0
+    fi
+    _dqc_i=$((_dqc_i + 1))
+  done
+  return 1
+}
+
 load_dotenv_pg_vars() {
-  local line key raw parsed
+  local _ld_line _ld_key _ld_raw _ld_trimmed _ld_quote _ld_next _ld_parsed _ld_rc
   [ -f .env ] || return 0
-  while IFS= read -r line || [ -n "$line" ]; do
-    line="${line%$'\r'}"
-    line="${line#"${line%%[![:space:]]*}"}"
-    case "$line" in
+  while IFS= read -r _ld_line || [ -n "$_ld_line" ]; do
+    _ld_line="${_ld_line%$'\r'}"
+    _ld_line="${_ld_line#"${_ld_line%%[![:space:]]*}"}"
+    case "$_ld_line" in
       ''|'#'*) continue ;;
     esac
-    if [[ "$line" =~ ^export[[:space:]]+(.*) ]]; then
-      line="${BASH_REMATCH[1]}"
-      line="${line#"${line%%[![:space:]]*}"}"
+    if [[ "$_ld_line" =~ ^export[[:space:]]+(.*) ]]; then
+      _ld_line="${BASH_REMATCH[1]}"
+      _ld_line="${_ld_line#"${_ld_line%%[![:space:]]*}"}"
     fi
-    case "$line" in
+    case "$_ld_line" in
       *=*)
-        key="${line%%=*}"
-        raw="${line#*=}"
+        _ld_key="${_ld_line%%=*}"
+        _ld_raw="${_ld_line#*=}"
         ;;
       *) continue ;;
     esac
-    key="${key%"${key##*[![:space:]]}"}"
-    case "$key" in
+    _ld_key="${_ld_key%"${_ld_key##*[![:space:]]}"}"
+    case "$_ld_key" in
       ''|[!A-Za-z_]*|*[!A-Za-z0-9_]*) continue ;;
     esac
-    case "$key" in
-      POSTGRES_USER|POSTGRES_DB)
-        parsed="$(dotenv_parse_rhs "$raw")"
-        dotenv_keys+=("$key")
-        dotenv_vals+=("$parsed")
-        ;;
+    _ld_trimmed="${_ld_raw#"${_ld_raw%%[![:space:]]*}"}"
+    _ld_quote=""
+    case "$_ld_trimmed" in
+      \"*) _ld_quote='"' ;;
+      \'*) _ld_quote="'" ;;
     esac
+    if [ -n "$_ld_quote" ]; then
+      _ld_raw="$_ld_trimmed"
+      while ! dotenv_quote_closed "$_ld_raw" "$_ld_quote"; do
+        if ! IFS= read -r _ld_next && [ -z "${_ld_next:-}" ]; then
+          if [ "$_ld_key" = "POSTGRES_USER" ] || [ "$_ld_key" = "POSTGRES_DB" ]; then
+            echo "unterminated quoted value for $_ld_key in .env" >&2
+            return 1
+          fi
+          break
+        fi
+        _ld_next="${_ld_next%$'\r'}"
+        _ld_raw+=$'\n'"$_ld_next"
+      done
+    fi
+    _ld_rc=0
+    _ld_parsed="$(dotenv_parse_rhs "$_ld_raw")" || _ld_rc=$?
+    if [ "$_ld_rc" -ne 0 ]; then
+      if [ "$_ld_key" = "POSTGRES_USER" ] || [ "$_ld_key" = "POSTGRES_DB" ]; then
+        echo "failed to parse $_ld_key in .env" >&2
+        return 1
+      fi
+      continue
+    fi
+    # Retain all parsed entries purely as data so earlier keys referenced by
+    # POSTGRES_USER / POSTGRES_DB (for example BASE_USER) resolve cleanly.
+    dotenv_keys+=("$_ld_key")
+    dotenv_vals+=("$_ld_parsed")
   done < .env
 }
 

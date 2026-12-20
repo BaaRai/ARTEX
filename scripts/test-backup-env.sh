@@ -107,4 +107,72 @@ if [ "$got5" != "$want5" ]; then
   exit 1
 fi
 
+# 6. Exported vars matching parser local names (name, raw, expr, default) must not be shadowed.
+cat > "$TMP_ROOT/.env" <<'ENV'
+POSTGRES_USER=${name}
+POSTGRES_DB=${raw}
+ENV
+env -u POSTGRES_USER -u POSTGRES_DB \
+  name="shadowuser" raw="shadowdb" \
+  PATH="$TMP_ROOT/bin:$PATH" \
+  DOCKER_ARGS_LOG="$TMP_ROOT/args6" \
+  bash "$TMP_ROOT/scripts/backup.sh" --output-dir "$TMP_ROOT/out6"
+got6=$(cat "$TMP_ROOT/args6")
+want6='compose exec -T postgres pg_dump -U shadowuser shadowdb'
+if [ "$got6" != "$want6" ]; then
+  echo "FAIL: env shadowing mismatch: got [$got6], want [$want6]" >&2
+  exit 1
+fi
+
+# 7. Earlier non-PG .env entries, recursive default expansion, ${VAR-default}, and multiline quoted noise.
+cat > "$TMP_ROOT/.env" <<'ENV'
+BASE_USER=customuser
+EMPTY_VAL=
+MULTI_NOTE='line 1
+POSTGRES_DB=wrongdb
+line 3'
+POSTGRES_USER=${BASE_USER}
+POSTGRES_DB=${ABSENT:-$POSTGRES_USER}
+ENV
+env -u POSTGRES_USER -u POSTGRES_DB -u ABSENT -u EMPTY_VAL \
+  PATH="$TMP_ROOT/bin:$PATH" \
+  DOCKER_ARGS_LOG="$TMP_ROOT/args7" \
+  bash "$TMP_ROOT/scripts/backup.sh" --output-dir "$TMP_ROOT/out7"
+got7=$(cat "$TMP_ROOT/args7")
+want7='compose exec -T postgres pg_dump -U customuser customuser'
+if [ "$got7" != "$want7" ]; then
+  echo "FAIL: ref/default/multiline mismatch: got [$got7], want [$want7]" >&2
+  exit 1
+fi
+
+# 8. Unset-only default (${VAR-default}) respects empty value, while nested ${A-${B:-fallback}} expands.
+cat > "$TMP_ROOT/.env" <<'ENV'
+EMPTY_VAR=
+POSTGRES_USER=${EMPTY_VAR-fallbackuser}
+POSTGRES_DB=${UNSET_VAR-${EMPTY_VAR:-nesteddb}}
+ENV
+env -u POSTGRES_USER -u POSTGRES_DB -u UNSET_VAR -u EMPTY_VAR \
+  PATH="$TMP_ROOT/bin:$PATH" \
+  DOCKER_ARGS_LOG="$TMP_ROOT/args8" \
+  bash "$TMP_ROOT/scripts/backup.sh" --output-dir "$TMP_ROOT/out8"
+got8=$(cat "$TMP_ROOT/args8")
+want8='compose exec -T postgres pg_dump -U artex nesteddb'
+if [ "$got8" != "$want8" ]; then
+  echo "FAIL: unset-only/nested default mismatch: got [$got8], want [$want8]" >&2
+  exit 1
+fi
+
+# 9. Unterminated quoted POSTGRES_DB fails loudly instead of falling back to artex.
+cat > "$TMP_ROOT/.env" <<'ENV'
+POSTGRES_USER=custom
+POSTGRES_DB="unterminated
+ENV
+if env -u POSTGRES_USER -u POSTGRES_DB \
+  PATH="$TMP_ROOT/bin:$PATH" \
+  DOCKER_ARGS_LOG="$TMP_ROOT/args9" \
+  bash "$TMP_ROOT/scripts/backup.sh" --output-dir "$TMP_ROOT/out9" >/dev/null 2>&1; then
+  echo "FAIL: unterminated POSTGRES_DB should have failed" >&2
+  exit 1
+fi
+
 echo "PASS: backup.sh parses .env safely without executing it"
