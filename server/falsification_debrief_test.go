@@ -62,8 +62,8 @@ func TestReseedPromptDefaultRefreshesChangedPromptsOnce(t *testing.T) {
 		flag string
 		v    string
 	}{
-		{"planner", plannerPromptReseedFlag, "_v5"},
-		{"worker", workerPromptReseedFlag, "_v8"},
+		{"planner", plannerPromptReseedFlag, "_v6"},
+		{"worker", workerPromptReseedFlag, "_v9"},
 	} {
 		if !strings.HasSuffix(tc.flag, tc.v) {
 			t.Fatalf("%s flag %q was not bumped to %s", tc.key, tc.flag, tc.v)

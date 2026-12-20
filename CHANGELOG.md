@@ -49,6 +49,8 @@ All notable changes to this project are documented in this file. The format is b
 
 - **The risk score of a pending `shell_send` call reads its `paste` and `hex` input.** `ScoreRisk` only looked at `text`, so a call that pasted `rm -rf /srv/app` or typed `sudo id` as hex bytes showed up for approval as low risk with no reason. It now scores `text`, `paste` and the decoded `hex` bytes together, the same fields the target gate reads for that tool.
 
+- **Passive causal MITM signals.** The traffic observer now feeds a bounded, deterministic in-memory analyzer per task: `DIRTY_STATE_MUTATION` detects a rejected/failed request that changed a later read for the same irreversibly hashed session (citing `before_exchange_id`, `mutator_exchange_id`, `after_exchange_id`); `TIMING_ANOMALY` flags clear `duration_ms` outliers after an 8-sample warm-up using sliding median and MAD even when the 200 OK skeleton is unchanged; and `ProxyStack`/`CandidateVhosts` records distinct `Server`/`Via`/`X-Powered-By` banners, 400/403/502 error-page signatures and reflected `Host`/internal authorities per `(task_id, asset)` with strict size and cardinality bounds. Raw cookies and credentials are never stored in analyzer memory or logs, task/session state is isolated, and topology reaches the planner only inside the `dataEnvelope` frame.
+
 ## [0.7.2] - 2026-12-14
 
 ### Security

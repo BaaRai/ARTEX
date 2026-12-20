@@ -897,8 +897,8 @@ type promptReseedStore interface {
 }
 
 const (
-	plannerPromptReseedFlag = "planner_prompt_compact_realistic_v5"
-	workerPromptReseedFlag  = "worker_prompt_compact_v8"
+	plannerPromptReseedFlag = "planner_prompt_compact_realistic_v6"
+	workerPromptReseedFlag  = "worker_prompt_compact_v9"
 )
 
 // reseedPromptDefault appends the current code default as a new prompt version
