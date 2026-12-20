@@ -658,7 +658,15 @@ func (b *KubernetesBackend) proxyPodObj(name string, kt *kubeTask, scopeDomains,
 // workerBaseEnv is the environment every worker command runs with, matching the
 // DockerBackend worker container.
 func workerBaseEnv(proxyIP string) [][2]string {
-	proxyURL := "http://" + net.JoinHostPort(proxyIP, strconv.Itoa(DefaultProxyPort))
+	return workerBaseEnvWithCallToken(proxyIP, "")
+}
+
+func workerBaseEnvWithCallToken(proxyIP, callToken string) [][2]string {
+	proxyHostPort := net.JoinHostPort(proxyIP, strconv.Itoa(DefaultProxyPort))
+	proxyURL := "http://" + proxyHostPort
+	if isValidHexToken(callToken) {
+		proxyURL = fmt.Sprintf("http://%s:%s@%s", CallTokenUser, callToken, proxyHostPort)
+	}
 	socksURL := "socks5h://" + net.JoinHostPort(proxyIP, strconv.Itoa(DefaultSocksPort))
 	return [][2]string{
 		{"PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"},
@@ -1344,11 +1352,18 @@ func kubeExecArgv(req ExecRequest, proxyIP, landlockMode string) []string {
 		workdir = "/workspace"
 	}
 	out := append([]string{"/usr/bin/env", "-i", "-C", workdir}, envList...)
-	for _, kv := range workerBaseEnv(proxyIP) {
+	callToken := ""
+	if req.Capture != nil {
+		callToken = req.Capture.CallToken
+	}
+	for _, kv := range workerBaseEnvWithCallToken(proxyIP, callToken) {
 		out = append(out, kv[0]+"="+kv[1])
 	}
 	out = append(out, "/usr/local/bin/artex-exec-wrap", landlockExecFlag(landlockMode))
 	out = append(out, pathGrantArgs(req.PathGrants)...)
+	if req.ExecID != "" {
+		out = append(out, "--exec-id="+req.ExecID)
+	}
 	out = append(out, strconv.Itoa(req.TimeoutMS), "--")
 	return append(out, req.Argv...)
 }
@@ -1402,6 +1417,31 @@ func (b *KubernetesBackend) Exec(ctx context.Context, taskID string, req ExecReq
 		DurationMS: time.Since(start).Milliseconds(),
 		ProxyHosts: []string{kt.proxyIP},
 	}, b.LandlockMode()), nil
+}
+
+// CancelExec stops only the single command matching execID inside the task's
+// existing worker pod without calling --kill-uid or deleting the pod.
+func (b *KubernetesBackend) CancelExec(ctx context.Context, taskID, execID string) error {
+	if err := kubeTaskID(taskID); err != nil {
+		return err
+	}
+	if err := ValidateExecID(execID); err != nil {
+		return err
+	}
+	kt := b.getTask(taskID)
+	if kt == nil || kt.workerPod == "" {
+		return fmt.Errorf("%w: task %s", ErrNotFound, taskID)
+	}
+	kctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	_, stderr, _, code, err := b.podExec(kctx, kt.workerPod, []string{"/usr/local/bin/artex-exec-wrap", "--kill-exec", execID}, 4096)
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		return fmt.Errorf("kill-exec exited %d: %s", code, strings.TrimSpace(stderr))
+	}
+	return nil
 }
 
 // Kill terminates every worker-uid process in the task's worker pod (PID 1 excluded)

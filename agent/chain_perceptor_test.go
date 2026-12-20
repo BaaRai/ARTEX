@@ -926,6 +926,32 @@ func TestDetectInfoGainStagnationIgnoresUntrustedProvenance(t *testing.T) {
 	}
 }
 
+func TestDetectInfoGainStagnationUpdatesHostForEarlierIntent(t *testing.T) {
+	// Pass done intents newest-first where the newest intent names other.test
+	// while the oldest intent (ID 1) targets app.test under the same summary.
+	doneNewestFirst := []*db.Node{
+		makeTestNode(t, 3, db.KindIntent, "done", map[string]any{"summary": "Fuzz login SQLi", "host": "other.test"}),
+		makeTestNode(t, 2, db.KindIntent, "done", map[string]any{"summary": "Fuzz login SQLi", "host": "app.test"}),
+		makeTestNode(t, 1, db.KindIntent, "done", map[string]any{"summary": "Fuzz login SQLi", "host": "app.test"}),
+	}
+	appFact := []*db.Node{
+		makeTestNode(t, 2, db.KindFact, "confirmed", map[string]any{
+			"summary": "Observed boolean split on https://app.test/login", "outcome": "verified", "confidence": "observed",
+		}),
+	}
+	if got := detectInfoGainStagnation(doneNewestFirst, appFact, nil); len(got) != 0 {
+		t.Fatalf("verified fact on earliest intent host app.test did not disarm stagnation: %+v", got)
+	}
+	otherFact := []*db.Node{
+		makeTestNode(t, 2, db.KindFact, "confirmed", map[string]any{
+			"summary": "Observed boolean split on https://other.test/login", "outcome": "verified", "confidence": "observed",
+		}),
+	}
+	if got := detectInfoGainStagnation(doneNewestFirst, otherFact, nil); len(got) != 1 || got[0]["action"] != "pivot" {
+		t.Fatalf("verified fact on newer intent host other.test disarmed app.test stagnation: %+v", got)
+	}
+}
+
 func TestClassifyFindingVulnClassRejectsNegatedAndUnconfirmedRCE(t *testing.T) {
 	negatedSummaries := []string{
 		"No evidence of remote code execution.",
