@@ -211,6 +211,9 @@ func mergeQueuedIntentMessages(pending []db.IntentMessage, requestID, message, a
 // cannot start leaves the queue untouched, so the message is retried later
 // rather than lost.
 func (s *Server) replayQueuedIntentMessages(t *Task) {
+	if s == nil || s.engine == nil || t == nil || t.Store == nil {
+		return
+	}
 	// Query the intents that actually have queued messages: paging the newest
 	// paused intents would miss an older one whose queue is still pending.
 	ids, err := t.Store.IntentsWithPendingMessages()
