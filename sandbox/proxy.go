@@ -56,12 +56,28 @@ type CaptureChain struct {
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
+// errCaptureHop marks failures of the recording-proxy capture hop itself. The
+// outer egress proxy logs them as EgressDecisionCaptureError so a recorder
+// outage is never attributed to the target endpoint's transport health.
+var errCaptureHop = errors.New("recording proxy capture hop failed")
+
+func captureHopWrap(err error) error {
+	return fmt.Errorf("%w: %w", errCaptureHop, err)
+}
+
 func (c *CaptureChain) dial(ctx context.Context, _, _ string) (net.Conn, error) {
+	var conn net.Conn
+	var err error
 	if c.Dial != nil {
-		return c.Dial(ctx, "tcp", c.Upstream)
+		conn, err = c.Dial(ctx, "tcp", c.Upstream)
+	} else {
+		d := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
+		conn, err = d.DialContext(ctx, "tcp", c.Upstream)
 	}
-	d := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
-	return d.DialContext(ctx, "tcp", c.Upstream)
+	if err != nil {
+		return nil, captureHopWrap(err)
+	}
+	return conn, nil
 }
 
 // markerPassword is the password of the capture marker:
@@ -91,18 +107,18 @@ func (c *CaptureChain) connect(ctx context.Context, target string) (net.Conn, er
 	auth := base64.StdEncoding.EncodeToString([]byte(CaptureMarkerUser + ":" + c.markerPassword()))
 	if _, err := fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: Basic %s\r\n\r\n", target, target, auth); err != nil {
 		conn.Close()
-		return nil, err
+		return nil, captureHopWrap(err)
 	}
 	br := bufio.NewReader(conn)
 	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect})
 	if err != nil {
 		conn.Close()
-		return nil, err
+		return nil, captureHopWrap(err)
 	}
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		conn.Close()
-		return nil, fmt.Errorf("recording proxy answered CONNECT with %s", resp.Status)
+		return nil, fmt.Errorf("%w: recording proxy answered CONNECT with %s", errCaptureHop, resp.Status)
 	}
 	_ = conn.SetDeadline(time.Time{})
 	return &bufferedConn{Conn: conn, r: br}, nil
@@ -187,7 +203,14 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		// The policy decides first, exactly as for a direct tunnel; only an
 		// allowed target is handed to the recording proxy.
 		if up, err = p.Capture.connect(r.Context(), net.JoinHostPort(host, strconv.Itoa(port))); err != nil {
-			pol.logDecision(host, port, addr.String(), p.proto("https-connect"), EgressDecisionError, 0)
+			decision := EgressDecisionError
+			switch {
+			case errors.Is(r.Context().Err(), context.Canceled) || errors.Is(err, context.Canceled):
+				decision = EgressDecisionCancelled
+			case errors.Is(err, errCaptureHop):
+				decision = EgressDecisionCaptureError
+			}
+			pol.logDecision(host, port, addr.String(), p.proto("https-connect"), decision, 0)
 			http.Error(w, "traffic capture upstream unavailable: "+err.Error(), http.StatusBadGateway)
 			return
 		}
@@ -234,7 +257,8 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 
 	var tr *http.Transport
 	var addr netip.Addr
-	if p.Capture != nil && strings.EqualFold(r.URL.Scheme, "http") {
+	viaCapture := p.Capture != nil && strings.EqualFold(r.URL.Scheme, "http")
+	if viaCapture {
 		// The policy decides first; an allowed request goes to the recording
 		// proxy, which sends it back through the direct leg.
 		if addr, err = p.Policy.Check(r.Context(), host, port, p.proto("http")); err != nil {
@@ -262,7 +286,14 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	resp, err := tr.RoundTrip(outReq)
 	if err != nil {
-		p.Policy.logDecision(host, port, addr.String(), p.proto("http"), EgressDecisionError, 0)
+		decision := EgressDecisionError
+		switch {
+		case errors.Is(r.Context().Err(), context.Canceled) || errors.Is(err, context.Canceled):
+			decision = EgressDecisionCancelled
+		case viaCapture:
+			decision = EgressDecisionCaptureError
+		}
+		p.Policy.logDecision(host, port, addr.String(), p.proto("http"), decision, 0)
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
