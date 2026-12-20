@@ -133,6 +133,9 @@ func TestCheckpointRedactionPreservesOrdinaryCommandsAndAttachedCredentials(t *t
 		{"curl --password \"first\nSECRETTAIL\" https://target/api", "SECRETTAIL", "curl --password [redacted] https://target/api"},
 		{"session='first\nSECRETTAIL' https://target/api", "SECRETTAIL", "[redacted] https://target/api"},
 		{"curl -u admin:'first\nSECRETTAIL' https://target/api", "SECRETTAIL", "curl -u [redacted] https://target/api"},
+		{"curl \\\n  https://target/api -u admin:SECRETTAIL", "SECRETTAIL", ""},
+		{"curl --password 'first\nNext: SECRETTAIL' https://target/api", "SECRETTAIL", "curl --password [redacted] https://target/api"},
+		{"{\"Cookie\": sid=\"abc\nSECRETTAIL\"}", "SECRETTAIL", `{[redacted]}`},
 	} {
 		got := redactCheckpointText(tc.in)
 		if strings.Contains(got, tc.secret) {
@@ -178,6 +181,9 @@ func TestCheckpointRedactionPreservesOrdinaryCommandsAndAttachedCredentials(t *t
 	}
 	if got := redactCheckpointText(`"Authorization": Bearer abc; next step: run tests`); got != "[redacted]; next step: run tests" {
 		t.Errorf("quoted-name scheme redaction = %q", got)
+	}
+	if got := redactCheckpointText("{\"Authorization\": Digest username=\"admin\nNext step: inspect response"); !strings.Contains(got, "Next step: inspect response") || strings.Contains(got, "\"admin") {
+		t.Errorf("unterminated digest quote lost continuation: %q", got)
 	}
 	if got := redactCheckpointText("Cookie: a=1; b=CookieSecret"); strings.Contains(got, "CookieSecret") {
 		t.Errorf("cookie pair survived: %q", got)

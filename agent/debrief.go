@@ -256,7 +256,7 @@ func debriefQuotedEnd(s string, i int) int {
 			return j + 1
 		}
 	}
-	return len(s)
+	return i + 1
 }
 
 func debriefParamFollows(s string, i int) bool {

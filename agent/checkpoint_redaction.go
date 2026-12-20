@@ -12,29 +12,93 @@ import (
 // consumed whole instead of leaving the tail behind.
 const checkpointShellArg = `(?:"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|'[^']*'|\\[\s\S]|[^\s"'\\|;&<>])+`
 
-var checkpointLabelLineRe = regexp.MustCompile(`^[ \t]*[*_#>` + "`" + `]*[A-Za-z][A-Za-z0-9 _-]{0,30}:`)
+var checkpointLabelLineRe = regexp.MustCompile(`(?i)^[ \t]*[*_#>` + "`" + `]*[a-z][a-z0-9 _-]{0,30}:(?:\s|$)`)
 
 // splitCheckpointSegments keeps a labeled checkpoint line from pairing an
-// unmatched quote in prose with a quote in a later command, while leaving
-// continued command lines and multiline quoted arguments in one segment.
+// unmatched quote in prose with a quote in a later command, while keeping
+// continued command lines and multiline quoted command arguments together.
 func splitCheckpointSegments(s string) []string {
 	lines := strings.SplitAfter(s, "\n")
 	parts := make([]string, 0, len(lines))
 	var cur strings.Builder
+	var quote byte
+	escaped, continuation, lineIsCommand := false, false, false
 	for _, line := range lines {
 		if line == "" {
 			continue
 		}
-		if cur.Len() > 0 && checkpointLabelLineRe.MatchString(line) {
+		if cur.Len() > 0 && !continuation && !(quote != 0 && lineIsCommand) && checkpointLabelLineRe.MatchString(line) {
 			parts = append(parts, cur.String())
 			cur.Reset()
+			quote, escaped, lineIsCommand = 0, false, false
+		}
+		if !continuation && !(quote != 0 && lineIsCommand) {
+			lineIsCommand = checkpointLineIsCommand(line)
 		}
 		cur.WriteString(line)
+		body := strings.TrimSuffix(line, "\n")
+		for i := 0; i < len(body); i++ {
+			c := body[i]
+			if escaped {
+				escaped = false
+				continue
+			}
+			if quote != 0 {
+				if c == '\\' {
+					escaped = true
+					continue
+				}
+				if c == quote {
+					quote = 0
+				}
+				continue
+			}
+			switch c {
+			case '\\':
+				escaped = true
+			case '"', '\'':
+				quote = c
+			}
+		}
+		if escaped {
+			escaped = false
+			if lineIsCommand {
+				continuation = true
+				continue
+			}
+		}
+		if quote != 0 && lineIsCommand {
+			continuation = true
+			continue
+		}
+		quote, escaped, continuation, lineIsCommand = 0, false, false, false
 	}
 	if cur.Len() > 0 {
 		parts = append(parts, cur.String())
 	}
 	return parts
+}
+
+func checkpointLineIsCommand(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	if checkpointLabelLineRe.MatchString(line) {
+		lower := strings.ToLower(strings.TrimLeft(trimmed, "*_#>` \t"))
+		return strings.HasPrefix(lower, "command:")
+	}
+	for _, field := range strings.Fields(trimmed) {
+		word := strings.Trim(field, "`*_>")
+		if word == "" {
+			continue
+		}
+		if strings.HasSuffix(word, ":") && !strings.Contains(word, "://") {
+			return strings.EqualFold(word, "Command:")
+		}
+		if shellAssignment(word) {
+			continue
+		}
+		return checkpointCommandName(word)
+	}
+	return false
 }
 
 var (
