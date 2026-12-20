@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/norma/llm"
 )
 
@@ -45,7 +46,7 @@ func TestDreamerReturnsReviewWithoutToolsOrMutatingSources(t *testing.T) {
 	calls := 0
 	d := Dreamer{Enabled: true, Provider: dreamerProvider{complete: func(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 		calls++
-		if len(req.Tools) != 0 || req.MaxTokens != 4096 || req.Thinking != "disabled" || len(req.Messages) != 1 {
+		if len(req.Tools) != 0 || req.MaxTokens != 4096 || req.Thinking != "" || len(req.Messages) != 1 {
 			t.Fatalf("unexpected tools, budget or message count: %+v", req)
 		}
 		deadline, ok := ctx.Deadline()
@@ -74,6 +75,51 @@ func TestDreamerReturnsReviewWithoutToolsOrMutatingSources(t *testing.T) {
 	}
 	if !reflect.DeepEqual(snapshot.Sources, before) {
 		t.Fatal("Reflect modified its input records")
+	}
+}
+
+func TestDreamerRequestOptionsAndBetweenToolsRetry(t *testing.T) {
+	var requests []llm.CompletionRequest
+	provider := dreamerProvider{complete: func(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		requests = append(requests, req)
+		switch len(requests) {
+		case 1:
+			if req.Thinking != "disabled" || req.MaxTokens != 8192 {
+				t.Fatalf("first request options = thinking %q, max_tokens %d", req.Thinking, req.MaxTokens)
+			}
+			return llm.Message{}, "", llm.Usage{InputTokens: 31, OutputTokens: 7},
+				errors.New(`anthropic: status 400: To turn thinking off on this model, send "thinking": {"type": "between_tools"} instead of {"type": "disabled"}.`)
+		case 2:
+			if req.Thinking != "between_tools" || req.MaxTokens != 8192 {
+				t.Fatalf("retry request options = thinking %q, max_tokens %d", req.Thinking, req.MaxTokens)
+			}
+			return dreamerMessage(dreamerValidResponse), "end_turn", llm.Usage{InputTokens: 33, OutputTokens: 5}, nil
+		default:
+			t.Fatal("Dreamer made more than one compatibility retry")
+			return llm.Message{}, "", llm.Usage{}, nil
+		}
+	}}
+	d := Dreamer{Enabled: true, Provider: provider, Thinking: "disabled", MaxTokens: 8192}
+	got, usage, err := d.Reflect(context.Background(), dreamerSnapshot())
+	if err != nil || got == nil || len(got.Proposals) != 3 {
+		t.Fatalf("Reflect after compatibility retry: result=%+v error=%v", got, err)
+	}
+	if len(requests) != 2 || usage.InputTokens != 64 || usage.OutputTokens != 12 {
+		t.Fatalf("compatibility attempts=%d usage=%+v", len(requests), usage)
+	}
+}
+
+func TestDreamerDoesNotRetryMarkedThinkingCompatibilityError(t *testing.T) {
+	calls := 0
+	base := errors.New(`anthropic: status 400: To turn thinking off on this model, send "thinking": {"type": "between_tools"} instead of {"type": "disabled"}.`)
+	provider := dreamerProvider{complete: func(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		calls++
+		return llm.Message{}, "", llm.Usage{InputTokens: 19, OutputTokens: 4}, llmpolicy.MarkThinkingCompatibilityRetried(base)
+	}}
+	d := Dreamer{Enabled: true, Provider: provider, Thinking: "disabled"}
+	got, usage, err := d.Reflect(context.Background(), dreamerSnapshot())
+	if err == nil || got != nil || calls != 1 || usage.InputTokens != 19 || usage.OutputTokens != 4 {
+		t.Fatalf("result=%+v usage=%+v calls=%d error=%v", got, usage, calls, err)
 	}
 }
 

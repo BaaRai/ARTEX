@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/norma/llm"
 )
 
@@ -20,6 +21,22 @@ import (
 type Dreamer struct {
 	Enabled  bool
 	Provider llm.Provider
+	// Thinking optionally overrides the profile's thinking mode for this call.
+	// Empty inherits the profile. Callers must select "disabled" only for
+	// providers and models that document that request field.
+	Thinking string
+	// MaxTokens raises the default 4096-token completion budget. Smaller values
+	// do not lower it.
+	MaxTokens int
+}
+
+const dreamerDefaultMaxTokens = 4096
+
+func (d Dreamer) maxTokens() int {
+	if d.MaxTokens > dreamerDefaultMaxTokens {
+		return d.MaxTokens
+	}
+	return dreamerDefaultMaxTokens
 }
 
 // DreamerSource contains an exact excerpt, not a new model-generated summary.
@@ -95,12 +112,13 @@ Only relation items may include relation/from_fact_id/to_fact_id. Return candida
 directly; do not ask for approval to extract observations or identify connections.
 Candidates are not verified conclusions. Do not repeat the same proposal. Do not use markdown fences.`
 
-// Reflect performs at most one non-thinking completion, requesting 4096 output
-// tokens with a two-minute context deadline. Thinking must not consume the
-// bounded JSON response budget: providers such as DeepSeek enable it by default
-// for their chat models, and a reasoning-only or truncated reply is unusable
-// here. Disabled/inactive/empty inputs make no provider call. Usage is returned
-// even on failure so a future caller can account for rejected completions.
+// Reflect performs one completion with a two-minute context deadline and at
+// least 4096 output tokens. The caller may select a thinking mode and a larger
+// budget through the fields above; otherwise the request inherits the profile.
+// One Anthropic "between_tools" compatibility retry is allowed when disabling
+// thinking is rejected, as in Compactor.compress. Disabled/inactive/empty
+// inputs make no provider call. Usage from both compatibility attempts is
+// returned even on failure so the caller can account for rejected completions.
 // Source validation checks identity and literal quotations, not semantic truth.
 func (d Dreamer) Reflect(ctx context.Context, snapshot DreamerSnapshot) (*DreamerReview, llm.Usage, error) {
 	var usage llm.Usage
@@ -127,12 +145,19 @@ func (d Dreamer) Reflect(ctx context.Context, snapshot DreamerSnapshot) (*Dreame
 	env := newDataEnvelope()
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	msg, stop, usage, err := d.Provider.Complete(ctx, llm.CompletionRequest{
+	req := llm.CompletionRequest{
 		System:    []string{dreamerSystem},
 		Messages:  []llm.Message{llm.UserText(env.intro() + "\n" + env.wrap("dreamer_sources", string(raw)))},
-		MaxTokens: 4096,
-		Thinking:  "disabled",
-	})
+		MaxTokens: d.maxTokens(),
+		Thinking:  d.Thinking,
+	}
+	msg, stop, usage, err := d.Provider.Complete(ctx, req)
+	if err != nil && ctx.Err() == nil && llmpolicy.IsThinkingBetweenToolsError(err) && !llmpolicy.IsThinkingCompatibilityRetried(err) {
+		req.Thinking = "between_tools"
+		var retryUsage llm.Usage
+		msg, stop, retryUsage, err = d.Provider.Complete(ctx, req)
+		usage.Add(retryUsage)
+	}
 	// Some providers can return a successful response after cancellation.
 	if ctx.Err() != nil {
 		return nil, usage, ctx.Err()
