@@ -184,6 +184,22 @@ OBSERVED_DELTAS:
 			t.Fatalf("unquoted secret survived redaction for %q: %s", text, got)
 		}
 	}
+	for _, tc := range []struct {
+		text, secret, keep string
+	}{
+		{`Authorization: Digest username="admin", nonce="n0nc3val", response="SECRETRESP"`, "SECRETRESP", ""},
+		{`curl -H 'Authorization: Bearer examplevalue'|jq .`, "examplevalue", "|jq ."},
+		{`curl -H "Authorization: Bearer "abc\ SECRETTAIL https://target/api`, "SECRETTAIL", "https://target/api"},
+		{`Authorization: Digest username="admin", nonce="n0nc3val", response="SECRETDIGEST"; next step: run tests`, "SECRETDIGEST", "; next step: run tests"},
+	} {
+		got := redactDebriefText(tc.text)
+		if strings.Contains(got, tc.secret) || !strings.Contains(got, "[redacted]") {
+			t.Fatalf("secret %q survived redaction for %q: %s", tc.secret, tc.text, got)
+		}
+		if tc.keep != "" && !strings.Contains(got, tc.keep) {
+			t.Fatalf("redaction lost %q for %q: %s", tc.keep, tc.text, got)
+		}
+	}
 }
 
 func TestRenderTriggersUsesOneCombinedWorkerResultLookup(t *testing.T) {
