@@ -275,3 +275,40 @@ func TestFindingFingerprintBracketedIPv6URLs(t *testing.T) {
 		t.Fatalf("percent-encoded IPv6 zone-ID URL must preserve host and port: got %q", got)
 	}
 }
+
+func TestFindingFingerprintIPv6HostKeepsBrackets(t *testing.T) {
+	for _, tc := range []struct {
+		corpus string
+		want   string
+	}{
+		{"https://[2001:db8::1]/x", "host:[2001:db8::1]"},
+		{"https://[2001:db8::1]:443/x", "host:[2001:db8::1]"},
+		{"https://[2001:db8::1]:0443/x", "host:[2001:db8::1]"},
+		{"http://[2001:db8::1]:80/x", "host:[2001:db8::1]"},
+		{"https://[2001:db8::1]:8443/x", "host:[2001:db8::1]:8443"},
+		{"http://[2001:db8::1]:443/x", "host:[2001:db8::1]:443"},
+		{"https://[::ffff:192.0.2.1]:443/login", "host:[::ffff:192.0.2.1]"},
+	} {
+		if got := canonicalFindingAssetKey(nil, tc.corpus); got != tc.want {
+			t.Errorf("canonicalFindingAssetKey(%q) = %q, want %q", tc.corpus, got, tc.want)
+		}
+	}
+}
+
+func TestFindingFingerprintIPv6IgnoresDefaultPort(t *testing.T) {
+	base := db.RecordFindingInput{VulnClass: "SQLi", Summary: "GET https://[2001:db8::1]/x?q=1 is injectable"}
+	want := FindingFingerprint(base)
+	if want == "" {
+		t.Fatal("base finding must yield a fingerprint")
+	}
+	explicit := base
+	explicit.Summary = "GET https://[2001:db8::1]:443/x?q=1 is injectable"
+	if got := FindingFingerprint(explicit); got != want {
+		t.Errorf("FindingFingerprint(%q) = %q, want %q", explicit.Summary, got, want)
+	}
+	other := base
+	other.Summary = "GET https://[2001:db8::1]:8443/x?q=1 is injectable"
+	if got := FindingFingerprint(other); got == "" || got == want {
+		t.Errorf("FindingFingerprint(%q) = %q, want a different non-empty fingerprint than %q", other.Summary, got, want)
+	}
+}
