@@ -170,14 +170,15 @@ Windows or 9p mount.
 ### SELinux denies access to `./data`, `./keys` or `./skills`
 
 On Fedora, RHEL, Rocky or Alma with SELinux enforcing, a bind mount needs a label. Layer the opt-in
-overlay, which applies private `:Z` labels so only the ARTEX container can read the keys:
+overlay, which applies private `:Z` labels to `./data` and `./keys` so only the ARTEX container can
+read the keys, and a shared `:z` label to `./skills`, which the sandbox workers read too:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.selinux.yml up -d
 ```
 
-Do not add `:z` to the base file: a shared label lets other containers on the host read the
-encryption keys.
+Do not add `:z` to `./data` or `./keys`: a shared label lets other containers on the host read the
+encryption keys. Keep secrets out of `./skills` for the same reason.
 
 ### `docker buildx version` fails
 

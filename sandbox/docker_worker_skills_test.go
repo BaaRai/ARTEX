@@ -257,16 +257,23 @@ func TestComposeRunnerSharesPanelSkills(t *testing.T) {
 		}
 		return "", "", false
 	}
-	for _, file := range []string{"docker-compose.yml", "docker-compose.desktop.yml"} {
+	// Under SELinux the worker's bind carries no label option, so the skills
+	// dir needs a shared label (z) that any container can read, never the
+	// panel-private one (Z).
+	for file, want := range map[string]struct{ panelOpts, runnerOpts string }{
+		"docker-compose.yml":         {"", "ro"},
+		"docker-compose.desktop.yml": {"", "ro"},
+		"docker-compose.selinux.yml": {"z", "ro,z"},
+	} {
 		t.Run(file, func(t *testing.T) {
 			services := load(file)
-			panelSrc, _, ok := skillsMount(services["artex"])
-			if !ok {
-				t.Fatalf("artex does not mount %s", WorkerSkillsDir)
+			panelSrc, panelOpts, ok := skillsMount(services["artex"])
+			if !ok || panelOpts != want.panelOpts {
+				t.Fatalf("artex mounts %s with opts %q (found %v), want %q", WorkerSkillsDir, panelOpts, ok, want.panelOpts)
 			}
 			runnerSrc, runnerOpts, ok := skillsMount(services["artex-runner"])
-			if !ok || runnerSrc != panelSrc || runnerOpts != "ro" {
-				t.Fatalf("artex-runner mounts %q (opts %q) at %s, want the artex source %q read-only", runnerSrc, runnerOpts, WorkerSkillsDir, panelSrc)
+			if !ok || runnerSrc != panelSrc || runnerOpts != want.runnerOpts {
+				t.Fatalf("artex-runner mounts %q (opts %q) at %s, want the artex source %q with opts %q", runnerSrc, runnerOpts, WorkerSkillsDir, panelSrc, want.runnerOpts)
 			}
 		})
 	}
