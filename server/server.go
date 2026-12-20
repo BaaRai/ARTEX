@@ -4666,7 +4666,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			limit = *req.ConcurrencyLimit
 		}
 		if err := s.m.SetConcurrency(on, limit); err != nil {
-			writeErr(w, 400, err.Error())
+			writeErr(w, 500, err.Error())
 			return
 		}
 		// Reconcile immediately: turning off releases all queued tasks, raising the cap backfills starts — no need to wait for the next tick.
