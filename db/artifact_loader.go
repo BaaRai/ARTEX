@@ -1,6 +1,9 @@
 package db
 
-import "fmt"
+import (
+	"database/sql"
+	"fmt"
+)
 
 // artifactLoaderCommand matches the text of a tool_input "command" value, with
 // JSON escapes still in place. A newline inside the value is the two characters
@@ -54,13 +57,23 @@ var artifactPythonStartupPattern = artifactLoaderPattern(
 // The command is seen with JSON escapes still in place, so one backslash in
 // the command is two in the pattern.
 func packageInstallPattern(tilde string) string {
-	return packageInstallPatternPaths(tilde, `\./|\.\.\\`)
+	return packageInstallPatternWithGap(tilde, `\./|\.\.\\`, `.{0,240}?`)
 }
 
 func packageInstallPatternPaths(tilde, paths string) string {
+	return packageInstallPatternWithGap(tilde, paths, pipInvocationGap)
+}
+
+// pipInvocationGap stays within the arguments of one pip command. JSON has
+// already escaped quotes, backslashes and some shell metacharacters, so only
+// safe escapes are accepted here; a newline or an encoded separator ends the
+// scan instead of letting a later command satisfy the install rule.
+const pipInvocationGap = `(?:[^\\;&|()\x60\r\n]|\\(?:["\\/bf]|t)){0,240}?`
+
+func packageInstallPatternWithGap(tilde, paths, gap string) string {
 	return artifactLoaderPattern(
 		`(?:` +
-			`(?:\\[nrt]|\b)pip3?\s+install\b.{0,240}?(?:` + paths + `|git\+|` + tilde + `|(?-i:(?:--index-url|--extra-index-url|--find-links|(?:^|[\s\\])-i(?:[\s=]|https?://))))|` +
+			`(?:\\[nrt]|\b)pip3?\s+install\b` + gap + `(?:` + paths + `|git\+|` + tilde + `|(?-i:(?:--index-url|--extra-index-url|--find-links|(?:^|[\s\\])-i(?:[\s=]|https?://))))|` +
 			`(?:\\[nrt]|\b)npm\s+ci\b|(?:\\[nrt]|\b)npm\s+install\b.{0,120}?(?-i:--registry\b)` +
 			`)`,
 	)
@@ -79,8 +92,8 @@ const pipPathTilde = `~(?:[A-Za-z0-9_.-]*/|[\s"'\\]|$)`
 // Quotes are included so pip install '.' and pip install '..' match.
 const localInstallPaths = `[\s"'\\]\.\.(?:/|\\\\|[\s"'\\#]|\[|$)|[\s"'\\]\.(?:/|\\\\|[\s"'\\#]|\[|$)|file:|[A-Za-z]:\\\\` +
 	`|/(?:\.\.|\.)(?:/|\\\\|[\s"'\\#]|\[|$)|\\\\(?:\.\.|\.)(?:/|\\\\|[\s"'\\#]|\[|$)` +
-	`|[A-Za-z0-9_~-](?:\.\.|\.)(?:/|\\\\)` +
-	`|(?:--editable=|-e)[\s"']*(?:"\.|'\.'|\.|\.\.)`
+	`|[^\s/](?:\.\.|\.)(?:/|\\\\)` +
+	`|(?:^|[\s"'\\])(?:--editable=|-e)[\s"']*(?:"\.|'\.'|\.|\.\.)`
 
 // Flags whose next word is a destination or a file, not the package. The
 // absolute path is matched by walking tokens so --prefix /opt and > /dev/null
@@ -93,7 +106,7 @@ func absoluteInstallWalk() string {
 	skip := pipValueFlag + `[\s"']+[^\s"'\\]+`
 	// Boolean flags and package names. Value flags are not here, so a walk
 	// cannot treat --prefix as a flag and then take /opt as the package.
-	safe := `(?:-(?:[adefghijklmnopqsu-zA-Z0-9]|[A-Za-z][A-Za-z0-9]+)|--(?:no-deps|user|upgrade|pre|dry-run|no-cache-dir|force-reinstall|ignore-installed|editable|verbose|quiet|no-input|disable-pip-version-check|isolated|prefer-binary|no-warn-script-location|use-pep517|no-use-pep517|compile|no-compile|break-system-packages)|[A-Za-z0-9_~.][A-Za-z0-9_~.=-]*)`
+	safe := `(?:-(?:[adefghijklmnopqsu-zA-Z0-9]|[A-Za-z][A-Za-z0-9]+)|--(?:no-deps|user|upgrade|pre|dry-run|no-cache-dir|force-reinstall|ignore-installed|editable|verbose|quiet|no-input|disable-pip-version-check|isolated|prefer-binary|no-warn-script-location|use-pep517|no-use-pep517|compile|no-compile|break-system-packages)|--[A-Za-z][A-Za-z0-9-]*=[^\s"'\\]*|[A-Za-z0-9_~.][A-Za-z0-9_~.=-]*)`
 	abs := `/(?:[A-Za-z0-9._~-]+)(?:/[A-Za-z0-9._~-]+|[\s"'\\#]|$)`
 	return `(?:[\s"']+(?:` + skip + `|` + safe + `)){0,12}[\s"']+` + abs
 }
@@ -101,7 +114,7 @@ func absoluteInstallWalk() string {
 func packageInstallPatternAt(paths string) string {
 	return artifactLoaderPattern(
 		`(?:` +
-			`(?:\\[nrt]|\b)pip3?\s+install\b(?:.{0,240}?(?:` + paths + `|git\+|` + pipPathTilde + `|(?-i:(?:--index-url|--extra-index-url|--find-links|(?:^|[\s\\])-i(?:[\s=]|https?://))))|` + absoluteInstallWalk() + `)|` +
+			`(?:\\[nrt]|\b)pip3?\s+install\b(?:` + pipInvocationGap + `(?:` + paths + `|git\+|` + pipPathTilde + `|(?-i:(?:--index-url|--extra-index-url|--find-links|(?:^|[\s\\])-i(?:[\s=]|https?://))))|` + absoluteInstallWalk() + `)|` +
 			`(?:\\[nrt]|\b)npm\s+ci\b|(?:\\[nrt]|\b)npm\s+install\b.{0,120}?(?-i:--registry\b)` +
 			`)`,
 	)
@@ -165,15 +178,31 @@ WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
 // is not recreated. Main owns intercept_default_rules_v8 for another rule, so
 // this migration uses its own setting key while remaining the single install
 // rewrite for this branch.
+type interceptRuleSeeder interface {
+	QueryRow(query string, args ...any) *sql.Row
+	Exec(query string, args ...any) (sql.Result, error)
+}
+
 func (d *DB) seedDefaultInterceptRulesInstallV8() error {
+	return seedDefaultInterceptRulesInstallV8With(d)
+}
+
+func seedDefaultInterceptRulesInstallV8With(q interceptRuleSeeder) error {
 	const key = "intercept_default_rules_install_v8"
-	if v, _, _ := d.GetSetting(key); v == "done" {
+	var done bool
+	if err := q.QueryRow(`SELECT EXISTS (SELECT 1 FROM settings WHERE key=$1 AND value='done')`, key).Scan(&done); err != nil {
+		return fmt.Errorf("check install intercept rules v8: %w", err)
+	}
+	if done {
 		return nil
 	}
 	const name = "[built-in] Install from a target path or index"
-	if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2 AND pattern=$3`,
+	if _, err := q.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2 AND pattern=$3`,
 		artifactPackageInstallPattern, name, oldArtifactPackageInstallPattern); err != nil {
 		return fmt.Errorf("rule %q: %w", name, err)
 	}
-	return d.SetSetting(key, "done")
+	if _, err := q.Exec(`INSERT INTO settings (key, value) VALUES ($1, 'done') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = CURRENT_TIMESTAMP`, key); err != nil {
+		return fmt.Errorf("mark install intercept rules v8: %w", err)
+	}
+	return nil
 }

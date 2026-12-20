@@ -1,12 +1,10 @@
 package db
 
 import (
-	"database/sql"
+	"context"
 	"encoding/json"
-	"errors"
 	"regexp"
 	"testing"
-	"time"
 )
 
 func TestArtifactLoaderPatterns(t *testing.T) {
@@ -61,6 +59,8 @@ func TestArtifactLoaderPatterns(t *testing.T) {
 		{"install", "pip install subdir/./pkg"},
 		{"install", "pip install sdk./pkg"},
 		{"install", `pip install sdk.\pkg`},
+		{"install", "pip install --requirement=./reqs.txt"},
+		{"install", "pip install --no-binary=:all: /abs/pkg"},
 		{"install", `pip install subdir\..\sdk`},
 		{"install", "pip install /tmp/sdk"},
 		{"install", "pip install /sdk"},
@@ -99,10 +99,16 @@ func TestArtifactLoaderPatterns(t *testing.T) {
 		{"install", "pip install 'Lib~=2.31'"},
 		{"install", "pip install foo.bar"},
 		{"install", "pip install pkg==1.2.3"},
+		{"install", "pip install acme-e.foo"},
 		{"install", "pip install --prefix=/opt requests"},
 		{"install", "pip install --prefix /opt requests"},
 		{"install", "pip install requests > /dev/null"},
 		{"install", `pip install requests && echo "done."`},
+		{"install", "pip install requests && echo ."},
+		{"install", "pip install requests && echo ./sdk"},
+		{"install", "pip install requests; echo ."},
+		{"install", "pip install requests | tee ./log"},
+		{"install", "pip install requests\n./sdk"},
 		{"install", "pip install -I requests"},
 		{"install", "npm install lodash"},
 		{"helper", "kubectl exec pod -- id"},
@@ -188,35 +194,22 @@ func TestPackageInstallTildeIsNotCompatibleRelease(t *testing.T) {
 // does not recreate a deleted row.
 func TestSeedDefaultInterceptRulesInstallV8RewritesInstallPattern(t *testing.T) {
 	d := openTargetDB(t)
-	const name = "[built-in] Install from a target path or index"
-	const key = "intercept_default_rules_install_v8"
-	saved := snapshotInterceptRule(t, d, name)
-	var savedSetting string
-	savedSettingOK := true
-	if err := d.QueryRow(`SELECT value FROM settings WHERE key=$1`, key).Scan(&savedSetting); errors.Is(err, sql.ErrNoRows) {
-		savedSettingOK = false
-	} else if err != nil {
+	tx, err := d.BeginTx(context.Background(), nil)
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		restoreInterceptRule(t, d, saved)
-		if savedSettingOK {
-			if _, err := d.Exec(`INSERT INTO settings(key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`, key, savedSetting); err != nil {
-				t.Errorf("restore setting %q: %v", key, err)
-			}
-		} else if _, err := d.Exec(`DELETE FROM settings WHERE key=$1`, key); err != nil {
-			t.Errorf("restore setting %q: %v", key, err)
-		}
-	})
+	defer func() { _ = tx.Rollback() }()
+	const name = "[built-in] Install from a target path or index"
+	const key = "intercept_default_rules_install_v8"
 	set := func(pattern string, enabled bool) {
 		t.Helper()
-		if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1, enabled=$2 WHERE name=$3`, pattern, enabled, name); err != nil {
+		if _, err := tx.Exec(`UPDATE intercept_rules SET pattern=$1, enabled=$2 WHERE name=$3`, pattern, enabled, name); err != nil {
 			t.Fatal(err)
 		}
 	}
 	clearFlag := func() {
 		t.Helper()
-		if _, err := d.Exec(`DELETE FROM settings WHERE key=$1`, key); err != nil {
+		if _, err := tx.Exec(`DELETE FROM settings WHERE key=$1`, key); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -224,15 +217,18 @@ func TestSeedDefaultInterceptRulesInstallV8RewritesInstallPattern(t *testing.T) 
 		t.Helper()
 		var pattern string
 		var enabled bool
-		if err := d.QueryRow(`SELECT pattern, enabled FROM intercept_rules WHERE name=$1`, name).Scan(&pattern, &enabled); err != nil {
+		if err := tx.QueryRow(`SELECT pattern, enabled FROM intercept_rules WHERE name=$1`, name).Scan(&pattern, &enabled); err != nil {
 			t.Fatal(err)
 		}
 		return pattern, enabled
 	}
+	seed := func() error {
+		return seedDefaultInterceptRulesInstallV8With(tx)
+	}
 
 	set(oldArtifactPackageInstallPattern, true)
 	clearFlag()
-	if err := d.seedDefaultInterceptRulesInstallV8(); err != nil {
+	if err := seed(); err != nil {
 		t.Fatal(err)
 	}
 	if pattern, enabled := read(); pattern != artifactPackageInstallPattern || !enabled {
@@ -240,7 +236,7 @@ func TestSeedDefaultInterceptRulesInstallV8RewritesInstallPattern(t *testing.T) 
 	}
 
 	set(oldArtifactPackageInstallPattern, true)
-	if err := d.seedDefaultInterceptRulesInstallV8(); err != nil {
+	if err := seed(); err != nil {
 		t.Fatal(err)
 	}
 	if pattern, _ := read(); pattern != oldArtifactPackageInstallPattern {
@@ -250,92 +246,25 @@ func TestSeedDefaultInterceptRulesInstallV8RewritesInstallPattern(t *testing.T) 
 	const edited = `(?i)operator-edit`
 	set(edited, false)
 	clearFlag()
-	if err := d.seedDefaultInterceptRulesInstallV8(); err != nil {
+	if err := seed(); err != nil {
 		t.Fatal(err)
 	}
 	if pattern, enabled := read(); pattern != edited || enabled {
 		t.Fatalf("an edited disabled row changed: enabled=%v pattern=%q", enabled, pattern)
 	}
 
-	if _, err := d.Exec(`DELETE FROM intercept_rules WHERE name=$1`, name); err != nil {
+	if _, err := tx.Exec(`DELETE FROM intercept_rules WHERE name=$1`, name); err != nil {
 		t.Fatal(err)
 	}
 	clearFlag()
-	if err := d.seedDefaultInterceptRulesInstallV8(); err != nil {
+	if err := seed(); err != nil {
 		t.Fatal(err)
 	}
 	var n int
-	if err := d.QueryRow(`SELECT count(*) FROM intercept_rules WHERE name=$1`, name).Scan(&n); err != nil {
+	if err := tx.QueryRow(`SELECT count(*) FROM intercept_rules WHERE name=$1`, name).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	if n != 0 {
 		t.Fatalf("install v8 recreated a deleted rule: %d rows", n)
-	}
-	restoreInterceptRule(t, d, saved)
-}
-
-// interceptRuleRow is every column of one intercept_rules row plus the
-// intercept_pending rows that referenced it, so a test that deletes the
-// built-in rule restores the shared database exactly.
-type interceptRuleRow struct {
-	id             int64
-	name           string
-	enabled        bool
-	priority       int
-	matchTarget    string
-	matchType      string
-	pattern        string
-	action         string
-	message        string
-	timeoutEnabled bool
-	timeoutSeconds int
-	timeoutAction  string
-	createdAt      time.Time
-	updatedAt      time.Time
-	pending        []int64
-}
-
-func snapshotInterceptRule(t *testing.T, d *DB, name string) interceptRuleRow {
-	t.Helper()
-	var r interceptRuleRow
-	if err := d.QueryRow(`SELECT id, name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action, created_at, updated_at FROM intercept_rules WHERE name=$1`, name).Scan(
-		&r.id, &r.name, &r.enabled, &r.priority, &r.matchTarget, &r.matchType, &r.pattern, &r.action, &r.message,
-		&r.timeoutEnabled, &r.timeoutSeconds, &r.timeoutAction, &r.createdAt, &r.updatedAt); err != nil {
-		t.Fatal(err)
-	}
-	rows, err := d.Query(`SELECT id FROM intercept_pending WHERE rule_id=$1 ORDER BY id`, r.id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			t.Fatal(err)
-		}
-		r.pending = append(r.pending, id)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	return r
-}
-
-func restoreInterceptRule(t *testing.T, d *DB, r interceptRuleRow) {
-	t.Helper()
-	if _, err := d.Exec(`DELETE FROM intercept_rules WHERE name=$1`, r.name); err != nil {
-		t.Errorf("restore rule %q: %v", r.name, err)
-		return
-	}
-	if _, err := d.Exec(`INSERT INTO intercept_rules (id, name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
-		r.id, r.name, r.enabled, r.priority, r.matchTarget, r.matchType, r.pattern, r.action, r.message,
-		r.timeoutEnabled, r.timeoutSeconds, r.timeoutAction, r.createdAt, r.updatedAt); err != nil {
-		t.Errorf("restore rule %q: %v", r.name, err)
-		return
-	}
-	for _, id := range r.pending {
-		if _, err := d.Exec(`UPDATE intercept_pending SET rule_id=$1 WHERE id=$2`, r.id, id); err != nil {
-			t.Errorf("restore intercept_pending %d: %v", id, err)
-		}
 	}
 }
