@@ -34,10 +34,11 @@ type Debrief struct {
 
 // DebriefClaim is one falsified hypothesis.
 type DebriefClaim struct {
-	Claim       string   `json:"claim"`
-	Evidence    string   `json:"evidence,omitempty"`
-	ExchangeIDs []string `json:"exchange_ids,omitempty"`
-	invalid     bool
+	Claim        string   `json:"claim"`
+	Evidence     string   `json:"evidence,omitempty"`
+	ExchangeIDs  []string `json:"exchange_ids,omitempty"`
+	ScopeWarning string   `json:"scope_warning,omitempty"`
+	invalid      bool
 }
 
 // DebriefDelta is one observed state change on an endpoint or parameter.
@@ -320,7 +321,15 @@ func parseDebriefLine(d *Debrief, section, raw string) {
 		if len(d.FalsifiedClaims) >= debriefMaxItems {
 			return
 		}
-		d.FalsifiedClaims = append(d.FalsifiedClaims, DebriefClaim{Claim: text, Evidence: evidence, ExchangeIDs: ids, invalid: invalid})
+		claim := DebriefClaim{Claim: text, Evidence: evidence, ExchangeIDs: ids, invalid: invalid}
+		audit := AuditNegationClaim(claim.Claim)
+		if !audit.Overbroad && claim.Evidence != "" {
+			audit = AuditNegationClaim(claim.Evidence)
+		}
+		if audit.Overbroad {
+			claim.ScopeWarning = audit.ScopeNote
+		}
+		d.FalsifiedClaims = append(d.FalsifiedClaims, claim)
 	case "observed_deltas":
 		if len(d.ObservedDeltas) >= debriefMaxItems {
 			return
@@ -540,6 +549,10 @@ func formatDebriefSummary(d *Debrief) string {
 				b.WriteString(c.Evidence)
 			}
 			writeIDs(c.ExchangeIDs)
+			if c.ScopeWarning != "" {
+				b.WriteString(" ")
+				b.WriteString(debriefLocalOnlyTag)
+			}
 		}
 	}
 	b.WriteString("\nOBSERVED_DELTAS:")

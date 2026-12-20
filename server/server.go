@@ -105,6 +105,10 @@ type Server struct {
 	modelDialContext    func(ctx context.Context, network, addr string) (net.Conn, error)
 	modelRootCAs        *x509.CertPool
 
+	// targetHealthProbe is the active TCP/HEAD liveness probe run before an
+	// unreachable escalation pauses a task; nil uses the task egress dialer.
+	targetHealthProbe func(context.Context, string, string, string) bool
+
 	loginLimit     *loginLimiter  // per-IP attempt limit on POST /api/auth/login
 	pwdLimit       *loginLimiter  // attempt limit on POST /api/auth/change-password (IP + session token)
 	trustedProxies []netip.Prefix // ARTEX_TRUSTED_PROXIES; see clientIP
@@ -234,6 +238,11 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		provByProfile:  map[int64]*provEntry{},
 		taskAgents:     map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
 		loginLimit: newLoginLimiter(time.Now), pwdLimit: newLoginLimiter(time.Now)}
+	if m != nil && m.stagnation != nil {
+		m.stagnation.setUnreachableHandler(func(ev traffic.TargetHealthEvent) {
+			s.pauseTaskForTargetHealth(ev)
+		})
+	}
 	s.llmHealth, s.llmHealthSync = newLLMHealthRegistry(ctx, m.pg)
 	for _, o := range opts {
 		o(s)
@@ -405,6 +414,9 @@ func (s *Server) restoreTaskRuntimes() {
 	// reload tasks persisted on disk so the task list survives a restart, and
 	// restore persisted paused state (so a task paused before restart stays paused).
 	for _, t := range m.LoadExisting() {
+		if m.stagnation != nil {
+			m.stagnation.markStartupTask(t.ID)
+		}
 		lifecycle := t.lifecycleSnapshot()
 		// clear stale 'running' intents from a prior crash/restart (no live worker
 		// owns them) so they re-claim instead of spinning forever in the UI.
@@ -889,6 +901,9 @@ func (s *Server) invalidateProfileAgents() {
 	s.provByProfile = map[int64]*provEntry{}
 	s.provCacheMu.Unlock()
 	s.invalidateTaskAgents()
+	if s.engine != nil {
+		s.engine.invalidateProfilePricing()
+	}
 }
 
 func (s *Server) chatAgentRef() *agent.ChatAgent {
@@ -2697,6 +2712,10 @@ func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
 			t.Notify()
 		}
 	}
+	// The edit is committed, so a failed refresh only leaves the filter stale.
+	if err := s.m.refreshTaskCompanies(t); err != nil {
+		log.Printf("[tasks] refresh companies of task %s: %v", t.ID, err)
+	}
 	writeJSON(w, 200, ts)
 }
 
@@ -2800,6 +2819,9 @@ func (s *Server) taskScopeDelete(w http.ResponseWriter, r *http.Request) {
 	if !deleted {
 		writeErr(w, 404, "scope row not found")
 		return
+	}
+	if err := s.m.refreshTaskCompanies(t); err != nil {
+		log.Printf("[tasks] refresh companies of task %s: %v", t.ID, err)
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
@@ -3994,6 +4016,10 @@ func (s *Server) getLogsHistory(w http.ResponseWriter, r *http.Request) {
 // streamLogs is the live SSE tail of the backend log: replays history after
 // ?since=<seq>, then pushes each new line.
 func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
+	s.streamLogsFrom(w, r, logSink)
+}
+
+func (s *Server) streamLogsFrom(w http.ResponseWriter, r *http.Request, sink *logSinkT) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeErr(w, 500, "streaming unsupported")
@@ -4008,7 +4034,7 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 	// A cursor from an earlier server process can exceed this sink's sequence
 	// (ids restart low): normalize it before selecting the replay, or the
 	// retained startup lines would be skipped as already seen.
-	since = logSink.normalizeCursor(since)
+	since = sink.normalizeCursor(since)
 	filter, ferr := parseLogFilters(r.URL.Query())
 	if ferr != nil {
 		writeErr(w, 400, ferr.Error())
@@ -4019,60 +4045,96 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 
-	ch, unsub := logSink.subscribe()
+	// Subscribe before replay so a write during the snapshot or a slow flush
+	// always leaves a wake-up. The cursor filters any overlap with the replay.
+	ch, unsub := sink.subscribe()
 	defer unsub()
-	send := func(l LogLine) {
+	ctx := r.Context()
+	send := func(l LogLine) bool {
 		b, _ := json.Marshal(l)
 		// id: lets EventSource resume with Last-Event-ID after a reconnect
 		// instead of replaying the whole ring from zero. It carries the process
 		// generation so a cursor from an earlier run is not reused.
-		fmt.Fprintf(w, "id: %s\ndata: %s\n\n", logEventID(l.Seq), b)
+		if _, err := fmt.Fprintf(w, "id: %s\ndata: %s\n\n", logEventID(l.Seq), b); err != nil {
+			return false
+		}
 		flusher.Flush()
+		return true
 	}
-	var lines []LogLine
-	var cursor int64
-	if filter.empty() {
-		lines, cursor = logSink.recent(since, 1000)
-	} else {
-		// A filtered replay sends every match in the bounded ring (no limit),
-		// so the cursor reaches the ring's end and a reconnect cannot miss a
-		// match between the last sent line and the last filtered one.
-		lines, cursor = logSink.recentFiltered(since, 0, filter)
+	sendRecent := func(tail, batch int) bool {
+		for {
+			lines, cursor := sink.readWindow(since, tail, batch)
+			if len(lines) == 0 {
+				// A wake-up already covered by replay still checks for logout.
+				return s.sessionOK(tok)
+			}
+			for _, l := range lines {
+				if ctx.Err() != nil || !s.sessionOK(tok) {
+					return false
+				}
+				if !send(l) {
+					return false
+				}
+				since = l.Seq
+			}
+			if since >= cursor {
+				return true
+			}
+		}
 	}
-	if gap, ok := logSink.gap(since); ok {
-		lines = append([]LogLine{gap}, lines...)
+	// sendFiltered is sendRecent for a filtered stream: every match is sent and
+	// the cursor advances over examined non-matches too, so a reconnect cannot
+	// miss a match behind a filtered-out line.
+	sendFiltered := func(batch int) bool {
+		for {
+			lines, cursor := sink.recentFiltered(since, batch, filter)
+			for _, l := range lines {
+				if ctx.Err() != nil || !s.sessionOK(tok) {
+					return false
+				}
+				if !send(l) {
+					return false
+				}
+			}
+			since = cursor
+			if len(lines) == 0 {
+				return s.sessionOK(tok)
+			}
+		}
 	}
-	for _, l := range lines {
-		if !s.sessionOK(tok) {
+	if gap, ok := sink.gap(since); ok {
+		if !send(gap) {
 			return
 		}
-		send(l)
 	}
-	// Adopt the sink cursor: the replay may have advanced it past the
-	// requested since, and the live loop must start after the last replayed
-	// line. A cursor from an earlier process was already normalized above.
-	since = cursor
+	if filter.empty() {
+		if !sendRecent(1000, 0) {
+			return
+		}
+	} else if !sendFiltered(0) {
+		return
+	}
 	flusher.Flush()
 
-	ctx := r.Context()
 	ping := time.NewTicker(20 * time.Second)
 	defer ping.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case l, ok := <-ch:
-			if !ok || !s.sessionOK(tok) {
+		case _, ok := <-ch:
+			// Bound the live snapshot held across a slow flush to the
+			// former per-subscriber queue size, even for a full ring.
+			if !ok {
 				return
 			}
-			if l.Seq <= since {
-				continue
+			if filter.empty() {
+				if !sendRecent(0, 256) {
+					return
+				}
+			} else if !sendFiltered(256) {
+				return
 			}
-			since = l.Seq
-			if !filter.matches(l) {
-				continue // filtered out, but the cursor still advanced
-			}
-			send(l)
 		case <-ping.C:
 			if !s.sessionOK(tok) {
 				return
@@ -4885,8 +4947,11 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// The browser MCP step of a capture toggle. The flag is saved even when it
+	// failed, so it is reported in the answer instead of failing the request.
+	var browserSync string
 	if req.TrafficCapture != nil {
-		if err := s.m.SetTrafficEnabled(*req.TrafficCapture); err != nil {
+		if browserSync, err = s.m.SetTrafficEnabled(*req.TrafficCapture); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
@@ -4949,7 +5014,11 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, 200, s.settingsPayloadContext(r.Context()))
+	out := s.settingsPayloadContext(r.Context())
+	if browserSync != "" {
+		out["browser_sync"] = browserSync
+	}
+	writeJSON(w, 200, out)
 }
 
 // testWebSearch probes the form settings. Saved credentials are only used

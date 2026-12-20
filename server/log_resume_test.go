@@ -32,7 +32,7 @@ func TestLogResumeCursor(t *testing.T) {
 // A cursor from an earlier process can exceed this sink's sequence; it must
 // reset so the retained startup lines are replayed instead of skipped.
 func TestLogSinkNormalizeCursor(t *testing.T) {
-	s := &logSinkT{cap: 4, subs: map[chan LogLine]struct{}{}, seq: 150}
+	s := &logSinkT{cap: 4, subs: map[chan struct{}]struct{}{}, seq: 150}
 	if got := s.normalizeCursor(5000); got != 0 {
 		t.Fatalf("stale cursor normalized to %d, want 0", got)
 	}

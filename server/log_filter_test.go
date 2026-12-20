@@ -72,7 +72,7 @@ func TestLogFilterMatches(t *testing.T) {
 
 // filterFixtureSink is a small ring holding one line per level/tag/task.
 func filterFixtureSink() *logSinkT {
-	s := &logSinkT{cap: 16, subs: map[chan LogLine]struct{}{}, out: io.Discard}
+	s := &logSinkT{cap: 16, subs: map[chan struct{}]struct{}{}, out: io.Discard}
 	for i, l := range []LogLine{
 		{Level: "info", Tag: "pg", TaskID: "1", Text: "info pg t1"},
 		{Level: "error", Tag: "planner", TaskID: "2", Text: "error planner t2"},

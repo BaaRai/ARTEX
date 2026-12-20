@@ -86,6 +86,7 @@ func TestJepaHost(t *testing.T) {
 		"https://app.example.test":           "app.example.test:443",
 		"HTTPS://app.example.test./login":    "app.example.test:443",
 		"https://app.example.test:8443/a?b=": "app.example.test:8443",
+		"https://app.example.test:00443/a":   "app.example.test:443",
 		"http://[2001:db8::1]/":              "[2001:db8::1]:80",
 		"ftp://app.example.test/":            "",
 		"/relative/path":                     "",

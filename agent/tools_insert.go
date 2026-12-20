@@ -794,6 +794,9 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// Android APK static surface JSON: app asset, scoped hosts, intel facts
 		// and declared-app frontier candidates.
 		t.ingestAndroidSurface(),
+		// Grey-box web source surface JSON/dir: scoped target_host check, framed
+		// source_surface fact, and canonical coverage frontier candidates.
+		t.ingestSourceSurface(),
 		// Task credentials (#3): reuse user-declared test accounts, record
 		// self-registered ones so they are not forgotten.
 		t.saveTaskCredential(), t.listTaskCredentials(),

@@ -14,6 +14,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import secrets
 import stat
 import sys
@@ -24,6 +25,7 @@ import numpy as np
 from .features import ACT_DIM, OBS_DIM, encode_act, encode_obs, parse_json, validate_act, validate_obs
 
 ARCHIVE_PATTERN = "transitions-*.jsonl"
+ARCHIVE_NAME = re.compile(r"transitions-(\d{8})(?:-(\d+))?\.jsonl")
 VAL_BUCKETS = 10  # one cell in ten is held out for validation
 MIN_TRAIN = 32
 MIN_VAL = 8
@@ -65,13 +67,21 @@ def _parse_line(line):
     return t
 
 
+def archive_sort_key(name):
+    """Sort archive files by date and numeric shard index; base is shard 0."""
+    m = ARCHIVE_NAME.fullmatch(name)
+    if m:
+        return (0, m.group(1), int(m.group(2) or "0"))
+    return (1, name, 0)
+
+
 def read_archive(data_dir):
     """Transitions of the regular transitions-*.jsonl files directly in data_dir.
 
     Returns (transitions in file order, files read, lines skipped).
     """
     with os.scandir(data_dir) as it:
-        entries = sorted(it, key=lambda e: e.name)
+        entries = sorted(it, key=lambda e: archive_sort_key(e.name))
     records, files, skipped = [], 0, 0
     for entry in entries:
         if not fnmatch.fnmatchcase(entry.name, ARCHIVE_PATTERN) or not entry.is_file(follow_symlinks=False):

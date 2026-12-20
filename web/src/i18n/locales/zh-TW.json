@@ -2502,6 +2502,7 @@
   "Traffic": "流量",
   "traffic capture": "流量捕獲",
   "Traffic capture": "流量捕獲",
+  "Traffic capture saved, but the browser MCP could not be updated and does not follow it. See the server log.": "流量捕獲設定已儲存，但無法更新瀏覽器 MCP，它不會跟隨此設定。請查看伺服器日誌。",
   "Traffic capture is disabled": "流量捕獲已停用",
   "Traffic evidence {count}": "流量證據 {count}",
   "Traffic evidence #{id}": "流量證據 #{id}",

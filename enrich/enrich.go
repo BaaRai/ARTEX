@@ -586,7 +586,9 @@ func extractTitle(body []byte) string {
 	if m == nil {
 		return ""
 	}
-	return strings.TrimSpace(html.UnescapeString(string(m[1])))
+	title := strings.ReplaceAll(string(m[1]), "\x00", "")
+	title = strings.ToValidUTF8(title, "\uFFFD")
+	return strings.TrimSpace(html.UnescapeString(title))
 }
 
 func hostOf(rawURL string) string {

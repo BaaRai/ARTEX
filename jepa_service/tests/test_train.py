@@ -47,6 +47,24 @@ def test_read_archive_skips_bad_lines_and_other_files(tmp_path, make_transitions
     assert skipped == 5
 
 
+def test_read_archive_preserves_date_and_numeric_shard_order(tmp_path, make_transitions):
+    data = tmp_path / "jepa"
+    base = make_transitions(cells=1, steps=4)
+    names = [
+        "transitions-20260101-10.jsonl",
+        "transitions-20260101-2.jsonl",
+        "transitions-20260101-1.jsonl",
+        "transitions-20260101.jsonl",
+        "transitions-20260102.jsonl",
+    ]
+    for i, name in enumerate(names):
+        rec = dict(base[0], exchange_id=f"x{i}")
+        write_archive(data, [rec], name=name)
+    records, files, skipped = train.read_archive(str(data))
+    assert files == 5 and skipped == 0
+    assert [r["exchange_id"] for r in records] == ["x3", "x2", "x1", "x0", "x4"]
+
+
 def test_per_host_cap(make_transitions):
     records = make_transitions(hosts=("big.test",), cells=20, steps=10) + make_transitions(hosts=("small.test",), cells=2)
     capped = train.cap_per_host(records, 50, np.random.default_rng(7))
