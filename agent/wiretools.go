@@ -123,10 +123,11 @@ func WireUpstreamProxyFrom(ctx context.Context) string {
 }
 
 type desyncProbeInput struct {
-	Carrier  *rawHTTPInput `json:"carrier"`
-	Smuggled *rawHTTPInput `json:"smuggled"`
-	Follower *rawHTTPInput `json:"follower"`
-	Variants []string      `json:"variants"`
+	Carrier      *rawHTTPInput `json:"carrier"`
+	Smuggled     *rawHTTPInput `json:"smuggled"`
+	Follower     *rawHTTPInput `json:"follower"`
+	SmuggledHost string        `json:"smuggled_host"`
+	Variants     []string      `json:"variants"`
 }
 
 type rawHTTPInput struct {
@@ -217,6 +218,10 @@ func desyncProbeSchema() map[string]any {
 			"carrier":  desyncPartSchema(true),
 			"smuggled": desyncPartSchema(false),
 			"follower": desyncPartSchema(false),
+			"smuggled_host": map[string]any{
+				"type":        "string",
+				"description": "optional Host header forced on the smuggled request (for a candidate_vhosts/internal vhost); the socket remains pinned to carrier.url",
+			},
 			"variants": map[string]any{
 				"type": "array", "maxItems": len(wire.DefaultDesyncVariants),
 				"description": "bounded subset of compiled desync variants; default all six",
@@ -411,7 +416,7 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 			"authorizes the connected host:port, and the raw bytes may carry any Host header for vhost/smuggling tests. " +
 			"Pass requests (1..4) to send a sequence back-to-back on one TCP/TLS connection (pipelining / keep-alive) and " +
 			"read the responses in order from that socket; for response-queue desync or internal vhost routing, send an ambiguous/obfuscated framing carrier followed by a normal witness request on the same socket, independent of other clients' traffic. " +
-			"Alternatively pass desync_probe {carrier, smuggled, follower, variants} to compile bounded HTTP/1.1 framing variants (cl_te, te_cl, te_obf_vtab, te_obf_tab, te_obf_space_colon, dual_cl) in Go, establish follower baseline on a clean connection, send carrier+smuggled then follower on one keep-alive socket pinned to carrier's URL, and report status/headers/skeleton deviations. Arbitrary Host headers (including non-DNS internal vhosts) are accepted on all three requests without changing the pinned socket; every response is recorded in task traffic. Otherwise one request is sent. Follows no redirects and never uses " +
+			"Alternatively pass desync_probe {carrier, smuggled, follower, smuggled_host, variants} to compile bounded HTTP/1.1 framing variants (cl_te, te_cl, te_obf_vtab, te_obf_tab, te_obf_space_colon, dual_cl) in Go, establish follower baseline on a clean connection, send carrier+smuggled then follower on one keep-alive socket pinned to carrier's URL, and report status/headers/skeleton deviations. Arbitrary Host headers (including non-DNS internal vhosts) are accepted on all three requests without changing the pinned socket; set smuggled_host when a candidate_vhosts internal host is present to force the smuggled Host header, and prefer a carrier route not held by a concurrent login mutation lease; every response is recorded in task traffic. Otherwise one request is sent. Follows no redirects and never uses " +
 			"the recording proxy; when the operator configured a Global Proxy, the validated target address is reached through " +
 			"that proxy. Validates every target through the task egress policy and records each raw request/response in task " +
 			"traffic; returns status/exchange_id/response for a single request or per-response summaries for a sequence.",
@@ -660,7 +665,7 @@ func runRawHTTPDesync(ctx context.Context, input json.RawMessage, dp *desyncProb
 	if WireRecorderFrom(ctx) == nil {
 		return actool.Errorf("RawHTTP requires task traffic recording"), nil
 	}
-	probe := wire.DesyncProbeRequest{Carrier: carrier, Smuggled: smuggled, Follower: follower, Variants: dp.Variants}
+	probe := wire.DesyncProbeRequest{Carrier: carrier, Smuggled: smuggled, Follower: follower, SmuggledHost: dp.SmuggledHost, Variants: dp.Variants}
 	if _, err := wire.CompileDesyncProbe(probe); err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
