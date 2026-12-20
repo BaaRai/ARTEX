@@ -135,3 +135,82 @@ func assertRecoveredAdded(t *testing.T, schema json.RawMessage, domainDesc strin
 		t.Fatalf("required changed: %#v", decoded["required"])
 	}
 }
+
+func TestWriteCredentialToolContractCompareAndSwap(t *testing.T) {
+	dsn, _, err := db.DSN()
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	pg, err := db.Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pg.Close() })
+
+	const key = "save_task_credential"
+	oldSchema := json.RawMessage(`{"type":"object","properties":{"domain":{"type":"string"},"username":{"type":"string"}}}`)
+	if err := pg.SeedTool(key, oldSaveTaskCredentialDescription, oldSchema, json.RawMessage(`[]`)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = pg.Exec(`DELETE FROM tools WHERE key=$1`, key) })
+	if _, err := pg.Exec(`UPDATE tools SET description=$2, schema=$3::jsonb, system=true, kind='builtin', enabled=true WHERE key=$1`,
+		key, oldSaveTaskCredentialDescription, string(oldSchema)); err != nil {
+		t.Fatal(err)
+	}
+
+	read, err := pg.GetTool(key)
+	if err != nil || read == nil {
+		t.Fatalf("read seeded tool: %v %v", read, err)
+	}
+	// An operator edit commits after the refresh read the row.
+	const operatorDesc = "operator edited description"
+	if _, err := pg.Exec(`UPDATE tools SET description=$2 WHERE key=$1`, key, operatorDesc); err != nil {
+		t.Fatal(err)
+	}
+	newSchema := json.RawMessage(`{"type":"object","properties":{"domain":{"type":"string"},"username":{"type":"string"},"recovered":{"type":"boolean"}}}`)
+	applied, err := writeCredentialToolContract(pg, key, "seed description", newSchema, read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if applied {
+		t.Fatal("stale snapshot overwrote the operator edit")
+	}
+	row, err := pg.GetTool(key)
+	if err != nil || row == nil {
+		t.Fatalf("read after stale write: %v %v", row, err)
+	}
+	if row.Description != operatorDesc {
+		t.Fatalf("operator description lost: %q", row.Description)
+	}
+	var schema map[string]any
+	if err := json.Unmarshal(row.Schema, &schema); err != nil {
+		t.Fatal(err)
+	}
+	props, _ := schema["properties"].(map[string]any)
+	if _, ok := props["recovered"]; ok {
+		t.Fatalf("stale schema overwrote the row: %s", row.Schema)
+	}
+
+	// A snapshot read after the edit applies the contract refresh.
+	applied, err = writeCredentialToolContract(pg, key, "seed description", newSchema, row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !applied {
+		t.Fatal("fresh snapshot was not written")
+	}
+	final, err := pg.GetTool(key)
+	if err != nil || final == nil {
+		t.Fatalf("read after fresh write: %v %v", final, err)
+	}
+	if final.Description != "seed description" {
+		t.Fatalf("fresh description not stored: %q", final.Description)
+	}
+	if err := json.Unmarshal(final.Schema, &schema); err != nil {
+		t.Fatal(err)
+	}
+	props, _ = schema["properties"].(map[string]any)
+	if _, ok := props["recovered"]; !ok {
+		t.Fatalf("fresh schema not stored: %s", final.Schema)
+	}
+}

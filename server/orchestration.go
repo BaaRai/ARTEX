@@ -1268,12 +1268,34 @@ func (s *Server) refreshOneCredentialTool(key, oldDesc string, seed agent.ToolSe
 	if desc == row.Description && desc != seed.Desc {
 		log.Printf("[tools] %s description does not match the previous default; recovered was added and that text was left", key)
 	}
-	if _, err := s.m.pg.Exec(
-		`UPDATE tools SET description=$2, schema=$3 WHERE key=$1 AND system AND kind='builtin'`,
-		key, desc, []byte(schema),
-	); err != nil {
+	applied, err := writeCredentialToolContract(s.m.pg, key, desc, schema, row)
+	if err != nil {
 		log.Printf("[tools] write %s credential contract: %v", key, err)
+		return
 	}
+	if !applied {
+		log.Printf("[tools] %s changed while refreshing the credential contract; keeping the newer row", key)
+	}
+}
+
+// writeCredentialToolContract stores the refreshed contract only when the row
+// still holds the description and schema that were read. A zero-row result
+// means an operator edit won the race; the next start retries from the new
+// row instead of overwriting it with the earlier snapshot.
+func writeCredentialToolContract(pg *db.DB, key, desc string, schema json.RawMessage, read *db.Tool) (bool, error) {
+	res, err := pg.Exec(
+		`UPDATE tools SET description=$2, schema=$3::jsonb
+WHERE key=$1 AND system AND kind='builtin' AND description=$4 AND schema=$5::jsonb`,
+		key, desc, string(schema), read.Description, string(read.Schema),
+	)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
 }
 
 // upgradeCredentialToolContract returns the description and schema to store.
