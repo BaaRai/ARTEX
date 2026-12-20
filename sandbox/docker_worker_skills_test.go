@@ -1,0 +1,106 @@
+package sandbox
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// workerBinds starts one task against a fake Docker API whose runner container
+// has the given mounts and returns the worker container's binds.
+func workerBinds(t *testing.T, mounts []mountPair) []string {
+	t.Helper()
+	cfg := DockerConfig{WorkspaceRoot: t.TempDir(), AuditRoot: t.TempDir()}
+
+	var mu sync.Mutex
+	var got []string
+	b := newFakeDockerBackendWithConfig(t, cfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/containers/") && strings.HasSuffix(r.URL.Path, "/json"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"Mounts": mounts})
+		case r.Method == http.MethodGet && r.URL.Path == "/networks":
+			_ = json.NewEncoder(w).Encode([]map[string]any{{
+				"Name":   DefaultEgressNet,
+				"Driver": "bridge",
+				"IPAM":   map[string]any{"Config": []map[string]string{{"Subnet": "172.30.0.0/16", "Gateway": "172.30.0.1"}}},
+			}})
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/networks/"):
+			w.WriteHeader(http.StatusNotFound)
+		case r.Method == http.MethodPost && r.URL.Path == "/networks/create":
+			_, _ = w.Write([]byte("{}"))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/connect"):
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/containers/"):
+			w.WriteHeader(http.StatusNotFound)
+		case r.Method == http.MethodPost && r.URL.Path == "/containers/create":
+			if strings.HasPrefix(r.URL.Query().Get("name"), "artex-worker-") {
+				var spec struct {
+					HostConfig struct {
+						Binds []string
+					}
+				}
+				_ = json.NewDecoder(r.Body).Decode(&spec)
+				mu.Lock()
+				got = spec.HostConfig.Binds
+				mu.Unlock()
+				_ = json.NewEncoder(w).Encode(map[string]string{"Id": "worker-1"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "proxy-1"})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/start"):
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+
+	if _, err := b.ensureTask(context.Background(), "t1", nil, nil, nil); err != nil {
+		t.Fatalf("ensureTask: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	return got
+}
+
+func skillsBinds(binds []string) []string {
+	var out []string
+	for _, b := range binds {
+		if strings.Contains(b, ":"+WorkerSkillsDir) {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+// Skills added or edited on the host after the worker image was built must
+// reach the worker, so the runner shares the panel's skill dir read-only.
+func TestWorkerMountsRunnerSkillsBindReadOnly(t *testing.T) {
+	got := skillsBinds(workerBinds(t, []mountPair{
+		{Type: "bind", Source: "/opt/artex/data/tasks", Destination: "/app/data/tasks"},
+		{Type: "bind", Source: "/opt/artex/skills", Destination: "/app/skills"},
+	}))
+	if want := []string{"/opt/artex/skills:/app/skills:ro"}; !slices.Equal(got, want) {
+		t.Fatalf("worker skills binds = %q, want %q", got, want)
+	}
+}
+
+func TestWorkerMountsRunnerSkillsVolumeReadOnly(t *testing.T) {
+	got := skillsBinds(workerBinds(t, []mountPair{
+		{Type: "volume", Name: "artex_skills", Source: "/var/lib/docker/volumes/artex_skills/_data", Destination: "/app/skills"},
+	}))
+	if want := []string{"artex_skills:/app/skills:ro"}; !slices.Equal(got, want) {
+		t.Fatalf("worker skills binds = %q, want %q", got, want)
+	}
+}
+
+func TestWorkerKeepsImageSkillsWithoutRunnerMount(t *testing.T) {
+	if got := skillsBinds(workerBinds(t, []mountPair{
+		{Type: "bind", Source: "/opt/artex/data/tasks", Destination: "/app/data/tasks"},
+	})); len(got) != 0 {
+		t.Fatalf("worker skills binds = %q, want none (image copy)", got)
+	}
+}

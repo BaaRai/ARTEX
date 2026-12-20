@@ -114,6 +114,10 @@ const (
 	WorkerUID = 10001
 	WorkerGID = 10001
 
+	// WorkerSkillsDir is the panel image's default skill dir, the path the
+	// Skill tool names to the agent.
+	WorkerSkillsDir = "/app/skills"
+
 	// WorkerPycachePrefix is prebuilt by Dockerfile.worker on the read-only rootfs.
 	WorkerPycachePrefix = "/usr/local/lib/artex-pycache"
 

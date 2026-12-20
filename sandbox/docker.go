@@ -859,6 +859,7 @@ type mountPair struct {
 	Source      string `json:"Source"`
 	Destination string `json:"Destination"`
 	Type        string `json:"Type"`
+	Name        string `json:"Name"` // volume name, for Type == "volume"
 }
 
 // selfMounts inspects the runner's own container (by hostname) via the Docker API
@@ -895,6 +896,25 @@ func (b *DockerBackend) hostPathForDest(ctx context.Context, dest string) string
 	for _, m := range b.selfMounts(ctx) {
 		if m.Type == "bind" && filepath.Clean(m.Destination) == clean && m.Source != "" {
 			return m.Source
+		}
+	}
+	return ""
+}
+
+// workerSkillsBind returns the read-only worker bind of the skill dir the runner
+// shares with the panel at WorkerSkillsDir (a host bind, or a named volume on
+// Docker Desktop), or "" when the runner has no such mount and the worker keeps
+// the skills baked into its image.
+func (b *DockerBackend) workerSkillsBind(ctx context.Context) string {
+	for _, m := range b.selfMounts(ctx) {
+		if filepath.Clean(m.Destination) != WorkerSkillsDir {
+			continue
+		}
+		switch {
+		case m.Type == "bind" && m.Source != "":
+			return m.Source + ":" + WorkerSkillsDir + ":ro"
+		case m.Type == "volume" && m.Name != "":
+			return m.Name + ":" + WorkerSkillsDir + ":ro"
 		}
 	}
 	return ""
@@ -1644,6 +1664,10 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			},
 		}
 		b.applyTaskExtraHosts(workerSpec["HostConfig"].(map[string]any))
+		if skills := b.workerSkillsBind(ctx); skills != "" {
+			hc := workerSpec["HostConfig"].(map[string]any)
+			hc["Binds"] = append(hc["Binds"].([]string), skills)
+		}
 		withCapture := b.cfg.CaptureUpstream != ""
 		if withCapture {
 			// The capture CA directory exists, empty while capture is off, so
