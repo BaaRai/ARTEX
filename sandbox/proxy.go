@@ -289,7 +289,7 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(r.Context().Err(), context.Canceled) || errors.Is(err, context.Canceled):
 			decision = EgressDecisionCancelled
-		case p.Capture != nil && errors.Is(err, errCaptureHop):
+		case p.Capture != nil:
 			decision = EgressDecisionCaptureError
 		}
 		p.Policy.logDecision(host, port, addr.String(), p.proto("http"), decision, 0)

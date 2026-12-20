@@ -68,6 +68,57 @@ func TestReadNewEgressLogIsIncrementalAndKeepsPartialTail(t *testing.T) {
 	}
 }
 
+func TestMarkStartupTaskCapturesHistoricalCutoff(t *testing.T) {
+	dir := t.TempDir()
+	taskDir := filepath.Join(dir, "egress-audit", "7")
+	if err := os.MkdirAll(taskDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(taskDir, "egress.jsonl")
+	oldEntry := sandbox.EgressLogEntry{TaskID: "7", TS: "2026-12-19T14:00:00Z", Host: "old.example", Port: 80, Protocol: "http", Decision: "error"}
+	raw, _ := json.Marshal(oldEntry)
+	oldLine := append(raw, '\n')
+	if err := os.WriteFile(path, oldLine, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	l := &stagnationLink{m: &Manager{dir: dir}, auditCursors: map[string]*egressAuditCursor{}}
+	l.markStartupTask("7")
+	cur := l.auditCursors["7"]
+	if cur == nil || !cur.initialized || cur.offset != int64(len(oldLine)) || cur.info == nil {
+		t.Fatalf("startup cursor = %+v, want cutoff at existing size %d", cur, len(oldLine))
+	}
+	newEntry := sandbox.EgressLogEntry{TaskID: "7", TS: "2026-12-19T14:00:01Z", Host: "new.example", Port: 80, Protocol: "http", Decision: "error"}
+	newRaw, _ := json.Marshal(newEntry)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write(append(newRaw, '\n')); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	got, err := readNewEgressLog(dir, "7", cur)
+	if err != nil || len(got) != 1 || got[0].Host != "new.example" {
+		t.Fatalf("post-startup read = %+v, err=%v; want only the new entry", got, err)
+	}
+	// A log absent at startup is read from zero once created.
+	l.markStartupTask("8")
+	if cur8 := l.auditCursors["8"]; cur8 == nil || !cur8.pendingNew {
+		t.Fatalf("missing startup log cursor = %+v, want pendingNew", cur8)
+	}
+	taskDir8 := filepath.Join(dir, "egress-audit", "8")
+	if err := os.MkdirAll(taskDir8, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(taskDir8, "egress.jsonl"), oldLine, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got8, err := readNewEgressLog(dir, "8", l.auditCursors["8"])
+	if err != nil || len(got8) != 1 {
+		t.Fatalf("new startup log read = %+v, err=%v; want one entry", got8, err)
+	}
+}
+
 func TestReadNewEgressLogRefusesSymlink(t *testing.T) {
 	dir := t.TempDir()
 	taskDir := filepath.Join(dir, "egress-audit", "7")

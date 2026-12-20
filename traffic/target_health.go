@@ -452,7 +452,13 @@ func (t *TargetHealthTracker) ObserveTransport(s TargetHealthSample) (TargetHeal
 			return TargetHealthEvent{}, false
 		}
 		st.transportWarned = true
-		st.transportWarnedAt = now
+		warnedAt := now
+		for _, m := range st.transportRecent {
+			if m.at.After(warnedAt) {
+				warnedAt = m.at
+			}
+		}
+		st.transportWarnedAt = warnedAt
 		st.escalationRecent = nil
 		t.nextOutage++
 		st.transportOutage = t.nextOutage

@@ -722,16 +722,18 @@ func reportableTransportError(err error) bool {
 
 // clientRequestBodyFailure reports whether err came from reading the client's
 // own request body before any upstream connection was involved. Such a client
-// I/O failure must not count against the target.
-func clientRequestBodyFailure(err error) bool {
+// I/O failure must not count against the target. A read net.OpError is only
+// client-side when its remote address is the client connection; an upstream
+// reset before response headers carries the upstream address and is reported.
+func clientRequestBodyFailure(f *mproxy.Flow, err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.ErrShortWrite) || errors.Is(err, io.ErrClosedPipe) {
-		return true
-	}
 	var op *net.OpError
 	if errors.As(err, &op) && op.Op == "read" {
+		return opAddrIsClient(f, op)
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.ErrShortWrite) || errors.Is(err, io.ErrClosedPipe) {
 		return true
 	}
 	return strings.HasPrefix(err.Error(), "http:")
@@ -749,7 +751,7 @@ func requestErrorStatus(f *mproxy.Flow, err error) (int, bool) {
 	if f != nil && f.Response != nil {
 		return requestFailureStatus(err), true
 	}
-	if clientRequestBodyFailure(err) {
+	if clientRequestBodyFailure(f, err) {
 		return 0, false
 	}
 	if f != nil && f.ConnContext != nil && f.ConnContext.ServerConn != nil {
@@ -795,11 +797,15 @@ func clientConnectWriteFailure(f *mproxy.Flow, err error) bool {
 	if !errors.As(err, &op) || op.Op != "write" {
 		return false
 	}
-	if f == nil || f.ConnContext == nil || f.ConnContext.ClientConn == nil || f.ConnContext.ClientConn.Conn == nil {
+	return opAddrIsClient(f, op)
+}
+
+func opAddrIsClient(f *mproxy.Flow, op *net.OpError) bool {
+	if f == nil || op == nil || op.Addr == nil || f.ConnContext == nil || f.ConnContext.ClientConn == nil || f.ConnContext.ClientConn.Conn == nil {
 		return false
 	}
 	remote := f.ConnContext.ClientConn.Conn.RemoteAddr()
-	return remote != nil && op.Addr != nil && remote.String() == op.Addr.String()
+	return remote != nil && remote.String() == op.Addr.String()
 }
 
 // observeFlowTransportFailure reports one proxy transport failure attributed to

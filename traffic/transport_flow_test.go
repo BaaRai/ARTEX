@@ -136,6 +136,35 @@ func TestProxyTransportErrorsFilterClientIOAndReport407(t *testing.T) {
 		t.Fatal("upstream CONNECT write failure was dropped")
 	}
 
+	// An upstream read reset before response headers is an upstream failure, not a
+	// client request-body read failure.
+	upstreamReadFlow := newFlow(http.MethodGet)
+	s.Requestheaders(upstreamReadFlow)
+	s.RequestError(upstreamReadFlow, &net.OpError{Op: "read", Net: "tcp", Addr: probeTransportTestNetAddr("203.0.113.10:443"), Err: errors.New("connection reset")})
+	select {
+	case o := <-got:
+		if o.TaskID != "42" || o.Status != http.StatusBadGateway || !o.Transport {
+			t.Fatalf("upstream read failure observation = %+v", o)
+		}
+	default:
+		t.Fatal("upstream read failure was dropped")
+	}
+
+	// A client request-body read error on a reused connection (ServerConn set)
+	// still carries the client address and remains excluded.
+	reusedFlow := &mproxy.Flow{
+		Id:          uuid.New(),
+		ConnContext: &mproxy.ConnContext{ClientConn: cc, ServerConn: &mproxy.ServerConn{}},
+		Request:     &mproxy.Request{Method: http.MethodPost, URL: u, Header: http.Header{}},
+	}
+	s.Requestheaders(reusedFlow)
+	s.RequestError(reusedFlow, &net.OpError{Op: "read", Net: "tcp", Addr: clientAddr, Err: errors.New("client reset")})
+	select {
+	case o := <-got:
+		t.Fatalf("reused-connection client body read failure reported: %+v", o)
+	default:
+	}
+
 	// Egress proxy authentication failure is reported with status 407.
 	authFlow := newFlow(http.MethodGet)
 	s.Requestheaders(authFlow)

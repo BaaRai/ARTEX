@@ -260,6 +260,36 @@ func TestTargetHealthEgressAuditReadsNewTasksFromZero(t *testing.T) {
 	}
 }
 
+func TestProbeTargetLivenessRejectsOversizedStatusLine(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				buf := make([]byte, 1024)
+				_, _ = c.Read(buf)
+				_, _ = c.Write([]byte(strings.Repeat("HTTP/1.1 200 ", 2048)))
+			}(conn)
+		}
+	}()
+	dial := func(ctx context.Context, host string, port int) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+	}
+	wait := func(context.Context, time.Duration) bool { return true }
+	if probeTargetLivenessWithDial(context.Background(), ln.Addr().String(), "http", dial, wait) {
+		t.Fatal("oversized status line was accepted as an HTTP answer")
+	}
+}
+
 func TestProbeTargetLivenessWithDial(t *testing.T) {
 	portOf := func(s *httptest.Server) string {
 		_, p, err := net.SplitHostPort(s.Listener.Addr().String())

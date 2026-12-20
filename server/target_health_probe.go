@@ -22,6 +22,7 @@ const (
 	targetHealthProbeAttempts = 2
 	targetHealthProbeSpacing  = 2 * time.Second
 	targetHealthProbeTimeout  = 3 * time.Second
+	maxProbeStatusLineBytes   = 8 << 10
 )
 
 type targetLivenessDial func(ctx context.Context, host string, port int) (net.Conn, error)
@@ -77,7 +78,12 @@ func (s *Server) probeTargetLivenessDefault(ctx context.Context, ev traffic.Targ
 	if _, err := strconv.ParseInt(taskID, 10, 64); err != nil {
 		return false
 	}
-	host, portStr, err := net.SplitHostPort(ev.Host)
+	task, ok := s.m.Task(taskID)
+	if !ok || task == nil {
+		return false
+	}
+	scope := task.targetScope(0)
+	_, portStr, err := net.SplitHostPort(ev.Host)
 	if err != nil {
 		return false
 	}
@@ -94,45 +100,42 @@ func (s *Server) probeTargetLivenessDefault(ctx context.Context, ev traffic.Targ
 	if pol == nil {
 		return false
 	}
-	var baseDial func(context.Context, string, string) (net.Conn, error)
+	var routeDial func(context.Context, string, string) (net.Conn, error)
 	if proxy := strings.TrimSpace(s.m.GlobalProxy()); proxy != "" {
 		open, err := traffic.ProxyDialer(proxyURLString(proxy))
 		if err != nil {
 			return false
 		}
-		baseDial = open
+		routeDial = open
 	} else {
 		d := &net.Dialer{Timeout: targetHealthProbeTimeout, KeepAlive: 30 * time.Second}
-		baseDial = d.DialContext
+		routeDial = d.DialContext
 	}
-	// The Dialer receives the pinned IP address the policy just approved. Check
-	// gate-only URL/fuzzy-IP block rules on that exact address immediately before
-	// opening the connection.
-	pol.Dialer = func(dctx context.Context, network, addr string) (net.Conn, error) {
-		pinnedHost, pinnedPortStr, err := net.SplitHostPort(addr)
+	// PinnedDialerVia applies the task's Target Gate (and block rules) to the
+	// dialed address and opens only addresses that decision compared. The
+	// sandbox policy check runs first and records the pinned IP as the sandbox
+	// identity, so a name that rebinds between the two lookups is rejected by
+	// the gate instead of dialed.
+	gateDial := intercept.PinnedDialerVia("target_health", true, routeDial)
+	scheme := probeTargetScheme(ev.Scheme, port)
+	dial := func(dctx context.Context, h string, p int) (net.Conn, error) {
+		if !s.probeTargetGateAllowed(dctx, taskID, h, p, scheme) {
+			return nil, errTargetProbeBlocked
+		}
+		pinned, err := pol.Check(dctx, h, p, "target_health")
 		if err != nil {
 			return nil, err
 		}
-		pinnedPort, err := strconv.Atoi(pinnedPortStr)
-		if err != nil || pinnedPort <= 0 || pinnedPort > 65535 {
-			return nil, errTargetProbeBlocked
-		}
-		blocked, err := s.probeTargetBlocked(dctx, taskID, host, port, pinnedHost, pinnedPort, probeTargetScheme(ev.Scheme, port))
+		blocked, err := s.probeTargetBlocked(dctx, taskID, h, p, pinned.String(), p, scheme)
 		if err != nil {
 			return nil, err
 		}
 		if blocked {
 			return nil, errTargetProbeBlocked
 		}
-		return baseDial(dctx, network, addr)
-	}
-	scheme := probeTargetScheme(ev.Scheme, port)
-	dial := func(dctx context.Context, h string, p int) (net.Conn, error) {
-		if !s.probeTargetGateAllowed(dctx, taskID, h, p, scheme) {
-			return nil, errTargetProbeBlocked
-		}
-		conn, _, err := pol.DialPinned(dctx, h, p, "target_health")
-		return conn, err
+		dctx = intercept.WithSandboxIdentity(dctx, h, pinned)
+		dctx = intercept.WithTargetScope(dctx, scope)
+		return gateDial(dctx, "tcp", net.JoinHostPort(pinned.String(), strconv.Itoa(p)))
 	}
 	return probeTargetLivenessWithDial(ctx, ev.Host, scheme, dial, waitProbeSpacing)
 }
@@ -295,7 +298,7 @@ func probeHTTPHead(ctx context.Context, host string, port int, dial targetLivene
 	if _, err := io.WriteString(c, "HEAD / HTTP/1.0\r\nHost: "+hostHeader+"\r\nConnection: close\r\n\r\n"); err != nil {
 		return 0
 	}
-	line, err := bufio.NewReader(c).ReadString('\n')
+	line, err := bufio.NewReader(io.LimitReader(c, maxProbeStatusLineBytes)).ReadString('\n')
 	if err != nil {
 		return 0
 	}

@@ -61,7 +61,7 @@ func newStagnationLink(m *Manager, tracker *traffic.StagnationTracker) *stagnati
 	if m != nil {
 		for _, t := range m.List() {
 			if t != nil && t.ID != "" {
-				l.auditCursors[t.ID] = &egressAuditCursor{}
+				l.markStartupTask(t.ID)
 			}
 		}
 	}
@@ -184,9 +184,14 @@ func (l *stagnationLink) markStartupTask(id string) {
 	}
 	l.auditMu.Lock()
 	defer l.auditMu.Unlock()
-	if _, ok := l.auditCursors[id]; !ok {
-		l.auditCursors[id] = &egressAuditCursor{}
+	if _, ok := l.auditCursors[id]; ok {
+		return
 	}
+	dataDir := ""
+	if l.m != nil {
+		dataDir = l.m.dir
+	}
+	l.auditCursors[id] = newStartupEgressCursor(dataDir, id)
 }
 
 func observedURLScheme(o traffic.Observed) string {
@@ -493,6 +498,10 @@ func (s *Server) pauseTaskForTargetHealth(ev traffic.TargetHealthEvent) {
 			return errTargetHealthOutageStale
 		}
 		if t.planResets.Load() != planResets {
+			return errTargetHealthOutageStale
+		}
+		if s.m.stagnation.health.OtherHealthyTarget(ev.TaskID, ev.Host) {
+			s.m.stagnation.health.ResetEscalation(ev.TaskID, ev.Host, ev.Outage)
 			return errTargetHealthOutageStale
 		}
 		return nil

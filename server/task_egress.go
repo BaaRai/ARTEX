@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
@@ -183,6 +184,46 @@ type egressAuditCursor struct {
 	// discard skips the rest of an oversized line whose prefix was already
 	// consumed, until its terminating newline, so a later suffix is never parsed.
 	discard bool
+}
+
+// newStartupEgressCursor captures the current end of an existing audit log
+// before a restored/startup task runs, so its first scan skips only history
+// that existed at startup and still reads every new record. A log absent at
+// startup stays pendingNew and is read from offset zero when created.
+func newStartupEgressCursor(dataDir, taskID string) *egressAuditCursor {
+	cur := &egressAuditCursor{}
+	if strings.TrimSpace(dataDir) == "" || strings.TrimSpace(taskID) == "" {
+		return cur
+	}
+	root, err := os.OpenRoot(dataDir)
+	if err != nil {
+		return cur
+	}
+	defer root.Close()
+	rel := filepath.Join("egress-audit", taskID, "egress.jsonl")
+	lfi, err := root.Lstat(rel)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			cur.pendingNew = true
+		}
+		return cur
+	}
+	if !lfi.Mode().IsRegular() {
+		return cur
+	}
+	f, err := root.Open(rel)
+	if err != nil {
+		return cur
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
+		return cur
+	}
+	cur.info = fi
+	cur.offset = fi.Size()
+	cur.initialized = true
+	return cur
 }
 
 // readNewEgressLog reads complete JSONL records appended to

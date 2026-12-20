@@ -383,6 +383,45 @@ func TestTargetHealthTransportDelayedOldFailureCannotCompleteNewBurst(t *testing
 	}
 }
 
+func TestTargetHealthTransportWarningTimeUsesNewestFailure(t *testing.T) {
+	tr := NewTargetHealthTracker()
+	base := time.Unix(9_000, 0)
+	tr.now = func() time.Time { return base }
+	const host = "app.example.test:443"
+	tr.Observe(TargetHealthSample{TaskID: "7", Host: host, StatusCode: 200, Scheme: "https", At: base})
+	for i := 0; i < 4; i++ {
+		at := base.Add(time.Duration(40+i) * time.Second)
+		if _, warn := tr.ObserveTransport(transportSample("7", host, "proxy", fmt.Sprintf("live-%d", i), at)); warn {
+			t.Fatalf("warned early at %d", i+1)
+		}
+	}
+	// The delayed record at T+20 completes the warning, but the newest
+	// warning-forming failure is at T+43, so the 15s escalation delay anchors there.
+	if _, warn := tr.ObserveTransport(transportSample("7", host, "audit:capture-https-connect", "late", base.Add(20*time.Second))); !warn {
+		t.Fatal("delayed record did not complete the warning")
+	}
+	for i := 0; i < 10; i++ {
+		at := base.Add(44 * time.Second)
+		if ev, warn := tr.ObserveTransport(transportSample("7", host, "proxy", fmt.Sprintf("burst-%d", i), at)); warn || ev.Unreachable {
+			t.Fatalf("escalated %ds after newest warning failure: ev=%+v", 1, ev)
+		}
+	}
+	var escalate TargetHealthEvent
+	for i := 0; i < 10; i++ {
+		at := base.Add(58*time.Second + time.Duration(i)*100*time.Millisecond)
+		ev, warn := tr.ObserveTransport(transportSample("7", host, "proxy", fmt.Sprintf("after-%d", i), at))
+		if i == 9 {
+			if !warn || !ev.Unreachable {
+				t.Fatalf("no escalation 15s after newest warning failure: warn=%v ev=%+v", warn, ev)
+			}
+			escalate = ev
+		}
+	}
+	if escalate.Outage == 0 {
+		t.Fatal("missing escalation event")
+	}
+}
+
 func TestTargetHealthTransportRecoverAndOtherHealthy(t *testing.T) {
 	tr := NewTargetHealthTracker()
 	base := time.Unix(7_000, 0)

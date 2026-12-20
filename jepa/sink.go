@@ -236,13 +236,13 @@ func (s *sink) run() {
 					day = ""
 				}
 			}
-			shardDay = d
 			hi, ok := highestExistingShard(d)
 			if !ok {
 				s.dropped.Add(1)
 				return false
 			}
 			shard = hi
+			shardDay = d
 		}
 		if f != nil && day == d {
 			if size+need <= limit {
