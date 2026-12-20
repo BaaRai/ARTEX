@@ -76,6 +76,8 @@ ADJACENT_PIVOTS:
 Write [] after a section name, or - none, when that section is empty (for example an immediate resolution or a mission with no HTTP traffic).`
 }
 
+const debriefHeaderValue = `(?:(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\\[\s\S]|[^\s"'\\|;&<>])*|(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|[^|\n'"])+)`
+
 var (
 	debriefHeaderRe           = regexp.MustCompile(`(?i)^(FALSIFIED_CLAIMS|OBSERVED_DELTAS|ADJACENT_PIVOTS)(?:\s*:\s*(.*))?$`)
 	debriefMarkerRe           = regexp.MustCompile(`(?i)^DEBRIEF\s*:?\s*$`)
@@ -90,8 +92,8 @@ var (
 	debriefQuotedAuthDoubleRe = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])"(?:authorization|proxy-authorization|(?:set-)?cookie|x-(?:api-key|auth-token|access-token|session-token|csrf-token|secret|token))\s*[:=]\s*(?:[^"\n\\]|\\.)*"(?:"(?:[^"\n\\]|\\.)*"|'(?:[^'\n\\]|\\.)*'|\\[\s\S]|[^\s"'\\|;&<>])*`)
 	debriefDigestAuthRe       = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])["']?(?:authorization|proxy-authorization|x-(?:api-key|auth-token|access-token|session-token|csrf-token|secret|token))["']?\s*[:=]\s*digest\s+(?:[a-z0-9_-]+\s*=\s*(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|[^\s,;|]+)\s*(?:,\s*)?)+`)
 	debriefAuthSchemeRe       = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])["']?(?:authorization|proxy-authorization|x-(?:api-key|auth-token|access-token|session-token|csrf-token|secret|token))["']?\s*[:=]\s*(?:bearer|basic|digest)\s+[A-Za-z0-9._~+/=-]+`)
-	debriefAuthRe             = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])["']?(?:authorization|proxy-authorization|x-(?:api-key|auth-token|access-token|session-token|csrf-token|secret|token))["']?\s*[:=]\s*(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|[^|\n'"])+)`)
-	debriefCookieRe           = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])["']?(?:set-)?cookie["']?\s*[:=]\s*(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|[^|\n'"])+)`)
+	debriefAuthRe             = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])["']?(?:authorization|proxy-authorization|x-(?:api-key|auth-token|access-token|session-token|csrf-token|secret|token))["']?\s*[:=]\s*` + debriefHeaderValue)
+	debriefCookieRe           = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])["']?(?:set-)?cookie["']?\s*[:=]\s*` + debriefHeaderValue)
 	debriefKVRe               = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])["']?[a-z0-9_.-]*(?:password|passwd|passphrase|pwd|secret|token|api[_-]?key|credential|session[_-]?id|sessid|jwt|bearer|auth|cookie)["']?\s*[:=]\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s|]+)`)
 	debriefBearerRe           = regexp.MustCompile(`(?i)\b(?:bearer|basic|digest)\s+[A-Za-z0-9._~+/=-]{8,}`)
 	debriefUserinfoRe         = regexp.MustCompile(`[^\s/?#@:]+:[^\s/?#@]+@`)
