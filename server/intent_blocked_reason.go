@@ -17,15 +17,15 @@ func pauseRollsBackIntent(paused bool, err error) bool { return paused && err !=
 // intentTerminalState decides how a finished worker run is recorded. A run that
 // persisted nothing (no fact, finding or asset) is not "covered": it is
 // exhausted, so the planner inspects the trace instead of skipping the
-// direction forever. max_turns and timeouts are never completion, and an error
-// is blocked whatever it wrote.
-func intentTerminalState(err error, reason harness.TerminalReason, wrote agent.WriteCounts) string {
+// direction forever, unless it delivered a chat message. max_turns and
+// timeouts are never completion, and an error is blocked whatever it wrote.
+func intentTerminalState(err error, reason harness.TerminalReason, wrote agent.WriteCounts, hasChatMessage bool) string {
 	switch {
 	case err != nil:
 		return "blocked"
 	case reason == harness.ReasonMaxTurns || reason == harness.ReasonTimeout:
 		return "exhausted"
-	case wrote.Total() == 0:
+	case wrote.Total() == 0 && !hasChatMessage:
 		return "exhausted"
 	}
 	return "done"

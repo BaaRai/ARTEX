@@ -13,21 +13,23 @@ import (
 // blocked whatever it wrote.
 func TestIntentTerminalState(t *testing.T) {
 	tests := []struct {
-		name   string
-		err    error
-		reason harness.TerminalReason
-		wrote  agent.WriteCounts
-		want   string
+		name    string
+		err     error
+		reason  harness.TerminalReason
+		wrote   agent.WriteCounts
+		chatted bool
+		want    string
 	}{
-		{"completed with writes", nil, harness.ReasonCompleted, agent.WriteCounts{Facts: 1}, "done"},
-		{"completed with an asset", nil, harness.ReasonCompleted, agent.WriteCounts{Assets: 3}, "done"},
-		{"completed with zero writes is not covered", nil, harness.ReasonCompleted, agent.WriteCounts{}, "exhausted"},
-		{"max turns", nil, harness.ReasonMaxTurns, agent.WriteCounts{Facts: 2}, "exhausted"},
-		{"timeout", nil, harness.ReasonTimeout, agent.WriteCounts{Facts: 2}, "exhausted"},
+		{"completed with writes", nil, harness.ReasonCompleted, agent.WriteCounts{Facts: 1}, false, "done"},
+		{"completed with an asset", nil, harness.ReasonCompleted, agent.WriteCounts{Assets: 3}, false, "done"},
+		{"completed with zero writes is not covered", nil, harness.ReasonCompleted, agent.WriteCounts{}, false, "exhausted"},
+		{"a chat message covers a write-free run", nil, harness.ReasonCompleted, agent.WriteCounts{}, true, "done"},
+		{"max turns", nil, harness.ReasonMaxTurns, agent.WriteCounts{Facts: 2}, false, "exhausted"},
+		{"timeout", nil, harness.ReasonTimeout, agent.WriteCounts{Facts: 2}, false, "exhausted"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := intentTerminalState(tt.err, tt.reason, tt.wrote); got != tt.want {
+			if got := intentTerminalState(tt.err, tt.reason, tt.wrote, tt.chatted); got != tt.want {
 				t.Fatalf("intentTerminalState() = %q, want %q", got, tt.want)
 			}
 		})

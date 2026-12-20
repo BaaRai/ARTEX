@@ -2144,8 +2144,8 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		log.Printf("[worker %s] intent %d: %v", name, intent.ID, err)
 	}
 	// Terminal routing: hitting the turn cap is not completion. max_turns → exhausted
-	// (so the planner knows this direction was tried but not truly finished and needs a different angle, instead of skipping it forever as covered); error → blocked; a run that persisted nothing (no fact, finding or asset) → exhausted too: it tested nothing the planner can rely on; normal → done.
-	state := intentTerminalState(err, reason, wrote)
+	// (so the planner knows this direction was tried but not truly finished and needs a different angle, instead of skipping it forever as covered); error → blocked; a run that persisted nothing (no fact, finding or asset, and no chat message) → exhausted too: it tested nothing the planner can rely on; normal → done.
+	state := intentTerminalState(err, reason, wrote, hasChatMessage)
 	switch {
 	case err != nil:
 	case reason == harness.ReasonMaxTurns:
