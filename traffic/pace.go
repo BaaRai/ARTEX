@@ -46,6 +46,16 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 		return
 	}
 	if s.t != nil {
+		if g := s.t.bashLoopGuardIfSet(); g != nil {
+			if taskID := s.t.taskIDForConn(f.ConnContext.ClientConn); taskID != "" {
+				if resp := g.PreemptResponse(taskID, f.Request.Method, f.Request.URL); resp != nil {
+					f.Response = resp
+					return
+				}
+			}
+		}
+	}
+	if s.t != nil {
 		if route, ok := s.t.routes.Load(id); ok {
 			if err := route.(*upstreamRoute).tlsVerificationError(); err != nil {
 				// The recorder authenticated fingerprint TLS after its upstream

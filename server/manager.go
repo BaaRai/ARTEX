@@ -309,8 +309,9 @@ type Manager struct {
 	mu          sync.RWMutex
 	tasks       map[string]*Task
 	active      string
-	trafficOn   bool // traffic capture switch (defaultTrafficCapture; settings.traffic_capture)
-	llmRecOn    bool // LLM recording switch (off by default; settings.llm_record)
+	trafficOn   bool        // traffic capture switch (defaultTrafficCapture; settings.traffic_capture)
+	trafficGate atomic.Bool // lock-free mirror of trafficOn for the recording hot path
+	llmRecOn    bool        // LLM recording switch (off by default; settings.llm_record)
 	// Web search switch and source (off by default; settings.web_search_*). brave-free needs braveKey; tavily needs tavilyKey;
 	// keenable works keyless or with keenableKey.
 	// webSearchProxy is a separate egress proxy (http/https/socks5), unrelated to the MITM proxy that records traffic.
@@ -646,6 +647,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	// Asset auto-completion engine (§5): HTTP probes routed through the recording
 	// proxy (via m.ProxyAddr, which honors the traffic-capture toggle).
 	m.trafficOn = boolSettingOrFailClosed(pg, settingTrafficCapture, defaultTrafficCapture)
+	m.trafficGate.Store(m.trafficOn)
 	// LLM recording switch (off by default). The recorder reads this flag on every call.
 	m.llmRecOn = pg.GetBool(settingLLMRecord, false)
 	// Load persisted web-search config (default: off, ddgs).
@@ -708,7 +710,11 @@ func (m *Manager) SetTrafficEnabled(on bool) (browserSync string, err error) {
 	}
 	m.mu.Lock()
 	m.trafficOn = on
+	m.trafficGate.Store(on)
 	m.mu.Unlock()
+	if !on && m.traffic != nil {
+		m.traffic.BashLoopGuard().ResetCalls()
+	}
 	// Inject (on) or strip (off) the recording proxy + CA on the browser MCP so
 	// Playwright routes through the MITM. Must run after the flag flip above, since
 	// ProxyAddr/ProxyCACert honor it. putSettings rebuilds agents next (applyLLM),

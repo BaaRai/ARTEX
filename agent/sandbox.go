@@ -234,6 +234,23 @@ type sandboxBashTool struct {
 }
 
 func (t *sandboxBashTool) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+	hooks, _ := bashLoopHooksFrom(ctx)
+	if hooks.Begin != nil {
+		if taskID := bashLoopTaskID(ctx); taskID != "" {
+			subCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			session := hooks.Begin(taskID, func() { cancel() })
+			res, err := t.callBash(subCtx, input, tc)
+			if session.Finish != nil {
+				res = appendBashLoopDigest(res, session.Finish())
+			}
+			return res, err
+		}
+	}
+	return t.callBash(ctx, input, tc)
+}
+
+func (t *sandboxBashTool) callBash(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
 	if !SandboxRequired() {
 		return t.CoreTool.Call(ctx, input, tc)
 	}

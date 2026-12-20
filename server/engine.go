@@ -225,7 +225,28 @@ func (e *Engine) killSandboxTask(taskID string) {
 	}
 }
 
+func (e *Engine) withBashLoopHooks(ctx context.Context) context.Context {
+	if e == nil || e.m == nil || e.m.traffic == nil {
+		return ctx
+	}
+	guard := e.m.traffic.BashLoopGuard()
+	if guard == nil {
+		return ctx
+	}
+	guard.SetEnabled(e.m.trafficGate.Load)
+	return agent.WithBashLoopHooks(ctx, agent.BashLoopHooks{
+		Begin: func(taskID string, cancel func()) agent.BashLoopSession {
+			call := guard.BeginBashCall(taskID, cancel)
+			if call == nil {
+				return agent.BashLoopSession{}
+			}
+			return agent.BashLoopSession{Finish: call.Finish}
+		},
+	})
+}
+
 func (e *Engine) withTaskSandbox(ctx context.Context, taskID string) context.Context {
+	ctx = e.withBashLoopHooks(ctx)
 	if e.sandboxMode != sandbox.ModeRequired {
 		return ctx
 	}
