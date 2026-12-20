@@ -34,7 +34,7 @@ type MainAgent struct {
 	nonStreamingFn  func() bool                            // resolver: use non-streaming (Complete) path? (nil = streaming)
 	noaEnabledFn    func() bool                            // resolver: use experimental noa compaction? (nil = off)
 	maxTokensFn     func() int                             // resolver: per-reply output cap (nil/0 = send no cap)
-	egressDenials   func(taskID int64) []EgressDeniedHost // recent sandbox refusals for egress_status (nil = none)
+	egressDenials   func(taskID int64) []EgressDeniedHost  // recent sandbox refusals for egress_status (nil = none)
 }
 
 // SetNoaEnabled wires a resolver deciding whether runs use the experimental noa

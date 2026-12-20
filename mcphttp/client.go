@@ -96,7 +96,7 @@ type Client struct {
 	// streamAccepting gates ordinary legacy calls while a replacement stream
 	// has not finished its initialize handshake yet.
 	streamAccepting atomic.Bool
-	protocol       string
+	protocol        string
 	// instructions is the optional guidance returned by initialize; exposed
 	// through Instructions.
 	instructions string

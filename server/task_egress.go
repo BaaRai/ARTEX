@@ -203,7 +203,7 @@ func (s *Server) taskEgressReconcile(w http.ResponseWriter, r *http.Request) {
 	// The response distinguishes full application from a narrower allowlist:
 	// dropped entries ran, but the applied policy is not the approved one.
 	writeJSON(w, 200, map[string]any{
-		"ok":                  true,
+		"ok":                   true,
 		"policy_fully_applied": len(resp.DroppedScope) == 0,
 		"dropped_scope":        resp.DroppedScope,
 	})
