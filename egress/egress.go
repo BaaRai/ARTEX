@@ -174,8 +174,8 @@ type hostState struct {
 	tokens    float64
 	last      time.Time
 	notBefore time.Time // end of a 429/503 backoff
-	// noise counter of the current minute, and the peak per minute so far
-	sent, dupes, inflight, peakInflight, peakRPM int
+	// noise counter of the current minute, the peak per minute, and the cumulative total
+	sent, total, dupes, inflight, peakInflight, peakRPM int
 }
 
 type flight struct {
@@ -257,6 +257,7 @@ func (g *Governor) acquire(ctx context.Context, key string) (release func(), err
 	}
 	g.mu.Lock()
 	h.sent++
+	h.total++
 	h.inflight++
 	h.peakInflight = max(h.peakInflight, h.inflight)
 	g.mu.Unlock()
@@ -335,6 +336,7 @@ func (g *Governor) report() []string {
 type HostNoise struct {
 	Host              string `json:"host"`
 	RPM               int    `json:"rpm"`
+	Total             int    `json:"total"`
 	PeakRPM           int    `json:"peak_rpm"`
 	PeakInflight      int    `json:"peak_inflight"`
 	Inflight          int    `json:"inflight"`
@@ -348,10 +350,10 @@ func (g *Governor) Snapshot() []HostNoise {
 	defer g.mu.Unlock()
 	out := []HostNoise{}
 	for key, h := range g.hosts {
-		if h.sent == 0 && h.dupes == 0 && h.inflight == 0 && h.peakRPM == 0 {
+		if h.sent == 0 && h.total == 0 && h.dupes == 0 && h.inflight == 0 && h.peakRPM == 0 {
 			continue
 		}
-		out = append(out, HostNoise{Host: key, RPM: h.sent, PeakRPM: max(h.peakRPM, h.sent),
+		out = append(out, HostNoise{Host: key, RPM: h.sent, Total: h.total, PeakRPM: max(h.peakRPM, h.sent),
 			PeakInflight: h.peakInflight, Inflight: h.inflight, DuplicatesAvoided: h.dupes})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Host < out[j].Host })

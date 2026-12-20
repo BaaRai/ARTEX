@@ -128,7 +128,7 @@ func markedCount(s *sink) int {
 func hostRPM(host string) int {
 	for _, h := range egress.Current().Snapshot() {
 		if h.Host == host {
-			return h.RPM
+			return h.Total
 		}
 	}
 	return 0

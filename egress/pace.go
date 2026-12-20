@@ -62,6 +62,7 @@ func (g *Governor) Wait(ctx context.Context, hostKey string) error {
 	err := sleep(ctx, g.reserve(h)+g.jitter())
 	g.mu.Lock()
 	h.sent++
+	h.total++
 	g.mu.Unlock()
 	return err
 }
