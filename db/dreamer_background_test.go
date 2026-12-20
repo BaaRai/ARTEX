@@ -294,6 +294,35 @@ func TestDreamerLeaseBudgetAndPublication(t *testing.T) {
 	}
 }
 
+// A normally-running task keeps its persisted status "created" for its whole
+// active life: only reviving a terminal task stores "running". The pass gate
+// must claim it without forcing the stored status to "running".
+func TestDreamerClaimCreatedRunningTask(t *testing.T) {
+	d, task := dreamerTestTask(t)
+	ctx := context.Background()
+	if err := d.SetDreamerEnabled(ctx, task.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exploration(task.ExplorationID).AppendActivity(Activity{Kind: "tool_result", Summary: "3 records omitted"}); err != nil {
+		t.Fatal(err)
+	}
+	var status string
+	var paused, queued bool
+	if err := d.QueryRow(`SELECT status,paused,queued FROM tasks WHERE id=$1`, task.ID).Scan(&status, &paused, &queued); err != nil {
+		t.Fatal(err)
+	}
+	if status != "created" || paused || queued {
+		t.Fatalf("fixture is not a normally-running task: status=%q paused=%v queued=%v", status, paused, queued)
+	}
+	claim, err := d.ClaimDreamerPass(ctx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claim == nil {
+		t.Fatal("created task was not eligible for a background pass")
+	}
+}
+
 func TestDreamerRecordAttribution(t *testing.T) {
 	payload := json.RawMessage(`{"proposals":[{"text":"First note"},{"text":"Second note"}]}`)
 	first := DreamerWriteback{Kind: KindFact, Payload: map[string]any{"summary": "First note"}}

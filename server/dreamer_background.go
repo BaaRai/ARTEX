@@ -79,7 +79,7 @@ func (s *Server) startDreamer() {
 
 func (s *Server) dreamerTaskActive(t *Task) bool {
 	l := t.lifecycleSnapshot()
-	return l.Status == "running" && !l.Paused && !l.Queued && s.engine.Started(t.ID) && !s.engine.IsPaused(t.ID) && !s.engine.IsDeleting(t.ID) && !s.engine.isSettling(t.ID)
+	return !isTerminalStatus(l.Status) && !l.Paused && !l.Queued && s.engine.Started(t.ID) && !s.engine.IsPaused(t.ID) && !s.engine.IsDeleting(t.ID) && !s.engine.isSettling(t.ID)
 }
 
 func (s *Server) taskDreamerSettings(w http.ResponseWriter, r *http.Request) {
