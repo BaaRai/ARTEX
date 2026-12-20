@@ -104,11 +104,30 @@ func TestWorkerMountsRunnerSkillsBindReadOnly(t *testing.T) {
 }
 
 func TestWorkerMountsRunnerSkillsVolumeReadOnly(t *testing.T) {
-	got := skillsBinds(workerBinds(t, []mountPair{
+	volume := []mountPair{
 		{Type: "volume", Name: "artex_skills", Source: "/var/lib/docker/volumes/artex_skills/_data", Destination: "/app/skills"},
+	}
+	for name, hostConfig := range map[string]map[string]any{
+		"HostConfig.Mounts": {"Mounts": []map[string]any{{"Type": "volume", "Source": "artex_skills", "Target": "/app/skills", "ReadOnly": true}}},
+		"HostConfig.Binds":  {"Binds": []string{"artex_skills:/app/skills:ro"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := skillsBinds(workerBindsForInspect(t, map[string]any{"Mounts": volume, "HostConfig": hostConfig}))
+			if want := []string{"artex_skills:/app/skills:ro"}; !slices.Equal(got, want) {
+				t.Fatalf("worker skills binds = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// An engine that reports neither a bind nor a mount spec for the volume gives
+// no proof the whole volume is mounted, so the worker keeps the image's skills.
+func TestWorkerSkipsRunnerSkillsVolumeWithoutMountSpec(t *testing.T) {
+	got := skillsBinds(workerBinds(t, []mountPair{
+		{Type: "volume", Name: "artex_data", Source: "/var/lib/docker/volumes/artex_data/_data", Destination: "/app/skills"},
 	}))
-	if want := []string{"artex_skills:/app/skills:ro"}; !slices.Equal(got, want) {
-		t.Fatalf("worker skills binds = %q, want %q", got, want)
+	if len(got) != 0 {
+		t.Fatalf("worker skills binds = %q, want none without HostConfig.Mounts or HostConfig.Binds", got)
 	}
 }
 

@@ -863,6 +863,9 @@ type mountPair struct {
 	// Subpath is the volume subpath mounted, from HostConfig.Mounts: the Mounts
 	// list itself names only the volume.
 	Subpath string `json:"Subpath"`
+	// wholeSpec is set when HostConfig.Binds, or HostConfig.Mounts without a
+	// subpath, names this destination, so the mount is known to be the whole source.
+	wholeSpec bool
 }
 
 // selfMounts inspects the runner's own container (by hostname) via the Docker API
@@ -884,6 +887,7 @@ func (b *DockerBackend) selfMounts(ctx context.Context) []mountPair {
 	var info struct {
 		Mounts     []mountPair `json:"Mounts"`
 		HostConfig struct {
+			Binds  []string `json:"Binds"`
 			Mounts []struct {
 				Target        string `json:"Target"`
 				VolumeOptions *struct {
@@ -895,13 +899,22 @@ func (b *DockerBackend) selfMounts(ctx context.Context) []mountPair {
 	if json.NewDecoder(resp.Body).Decode(&info) != nil {
 		return nil
 	}
-	for _, hm := range info.HostConfig.Mounts {
-		if hm.VolumeOptions == nil || hm.VolumeOptions.Subpath == "" {
-			continue
+	for i := range info.Mounts {
+		m := &info.Mounts[i]
+		dest := filepath.Clean(m.Destination)
+		for _, hb := range info.HostConfig.Binds {
+			if parts := strings.Split(hb, ":"); len(parts) >= 2 && filepath.Clean(parts[1]) == dest {
+				m.wholeSpec = true
+			}
 		}
-		for i := range info.Mounts {
-			if filepath.Clean(info.Mounts[i].Destination) == filepath.Clean(hm.Target) {
-				info.Mounts[i].Subpath = hm.VolumeOptions.Subpath
+		for _, hm := range info.HostConfig.Mounts {
+			if filepath.Clean(hm.Target) != dest {
+				continue
+			}
+			if hm.VolumeOptions != nil && hm.VolumeOptions.Subpath != "" {
+				m.Subpath = hm.VolumeOptions.Subpath
+			} else {
+				m.wholeSpec = true
 			}
 		}
 	}
@@ -944,8 +957,12 @@ func (b *DockerBackend) workerSkillsBind(ctx context.Context) string {
 			return skip("it is a volume subpath, which a worker bind would widen to the whole volume")
 		case m.Type == "bind" && m.Source != "":
 			src = m.Source
-		case m.Type == "volume" && m.Name != "":
+		case m.Type == "volume" && m.Name != "" && m.wholeSpec:
 			src = m.Name
+		case m.Type == "volume":
+			// An engine that reports subpaths elsewhere, or not at all, gives no
+			// proof that the whole volume is what the runner sees.
+			return skip("its inspect shows no HostConfig.Binds entry or subpath-free HostConfig.Mounts entry for it, so it may not be the whole volume")
 		default:
 			return skip("only a host bind or a whole named volume can be passed on")
 		}
