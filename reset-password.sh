@@ -133,6 +133,48 @@ apply_config_fields() {
   done
 }
 
+percent_decode() {
+  local s="${1//\\/\\\\}"
+  printf '%b' "${s//%/\\x}"
+}
+
+# split_dsn sets DSN_NOPASS to the DSN without its password and DSN_PASS to the
+# password, so the password reaches psql through PGPASSWORD and not its argv.
+split_dsn() {
+  local dsn="$1" re q="'"
+  DSN_NOPASS="$dsn"; DSN_PASS=""
+  if [[ "$dsn" =~ ^(postgres(ql)?://)(.*)$ ]]; then
+    local scheme="${BASH_REMATCH[1]}" rest="${BASH_REMATCH[3]}" authority tail userinfo
+    authority="${rest%%[/?#]*}"; tail="${rest:${#authority}}"
+    if [[ "$authority" == *@* ]]; then
+      userinfo="${authority%@*}"; authority="${authority##*@}"
+      if [[ "$userinfo" == *:* ]]; then
+        DSN_PASS="$(percent_decode "${userinfo#*:}")"
+        userinfo="${userinfo%%:*}"
+      fi
+      authority="$userinfo@$authority"
+    fi
+    re='^(.*[?&])password=([^&#]*)&?(.*)$'
+    if [[ "$tail" =~ $re ]]; then
+      DSN_PASS="$(percent_decode "${BASH_REMATCH[2]}")"
+      tail="${BASH_REMATCH[1]}${BASH_REMATCH[3]}"
+      tail="${tail%[?&]}"
+    fi
+    DSN_NOPASS="$scheme$authority$tail"
+    return 0
+  fi
+  re="^(.*[[:space:]])password[[:space:]]*=[[:space:]]*(${q}(([^${q}\\\\]|\\\\.)*)${q}|([^[:space:]]*))(.*)\$"
+  if [[ " $dsn" =~ $re ]]; then
+    if [[ "${BASH_REMATCH[2]:0:1}" == "$q" ]]; then
+      DSN_PASS="$(printf '%s' "${BASH_REMATCH[3]}" | sed -E 's/\\(.)/\1/g')"
+    else
+      DSN_PASS="${BASH_REMATCH[5]}"
+    fi
+    DSN_NOPASS="${BASH_REMATCH[1]}${BASH_REMATCH[6]}"
+    DSN_NOPASS="$(printf '%s' "$DSN_NOPASS" | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//')"
+  fi
+}
+
 # The server assembles its DSN from these parts and ignores the config file when
 # any of them is set (config.PostgresDSN), so the script does the same.
 has_pg_env_parts() {
@@ -238,8 +280,12 @@ if [[ "$MODE" == "local" ]]; then
 
   declare -a PSQL_ARGS=()
   if [[ -n "$DSN" ]]; then
-    PSQL_ARGS=("$DSN")
-    target="$DSN"
+    # The password goes to psql through PGPASSWORD, so it shows up neither in
+    # the process list nor in the target line below.
+    split_dsn "$DSN"
+    PSQL_ARGS=("$DSN_NOPASS")
+    [[ -n "$DSN_PASS" ]] && export PGPASSWORD="$DSN_PASS"
+    target="$DSN_NOPASS"
   else
     # Like pgx on the server, fall back to libpq's own variables, but only once
     # some source gave a connection: the server refuses to start without one.
