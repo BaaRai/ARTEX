@@ -77,7 +77,7 @@ Write [] after a section name, or - none, when that section is empty (for exampl
 }
 
 const (
-	debriefHeaderValue = `(?:(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\\[\s\S]|,[^\s"'\\|;&<>,}]|}[^\s"'\\|;&<>,}]|[^\s"'\\|;&<>,}])*|(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\\[\s\S]|[^|\n])+)`
+	debriefHeaderValue = `(?:(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\\[\s\S]|[^\s"'\\|;&<>])*|(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\\[\s\S]|[^|\n])+)`
 	debriefSchemeValue = `(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\\[\s\S]|&[^\s&|;'"><]|[^\s;|&"'<>])+`
 )
 
@@ -94,6 +94,8 @@ var (
 	debriefQuotedAuthSingleRe = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])'(?:authorization|proxy-authorization|(?:set-)?cookie|x-(?:api-key|auth-token|access-token|session-token|csrf-token|secret|token))\s*[:=]\s*(?:[^'\n\\]|\\.)*'(?:"(?:[^"\n\\]|\\.)*"|'(?:[^'\n\\]|\\.)*'|\\[\s\S]|[^\s"'\\|;&<>])*`)
 	debriefQuotedAuthDoubleRe = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])"(?:authorization|proxy-authorization|(?:set-)?cookie|x-(?:api-key|auth-token|access-token|session-token|csrf-token|secret|token))\s*[:=]\s*(?:[^"\n\\]|\\.)*"(?:"(?:[^"\n\\]|\\.)*"|'(?:[^'\n\\]|\\.)*'|\\[\s\S]|[^\s"'\\|;&<>])*`)
 	debriefDigestAuthRe       = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])["']?(?:authorization|proxy-authorization|x-(?:api-key|auth-token|access-token|session-token|csrf-token|secret|token))["']?\s*[:=]\s*digest\s+(?:[a-z0-9_-]+\s*=\s*(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|[^\s,;|]+)\s*(?:,\s*)?)+`)
+	debriefAuthJSONRe         = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])["'](?:authorization|proxy-authorization|x-(?:api-key|auth-token|access-token|session-token|csrf-token|secret|token))["']\s*[:=]\s*(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|[^,}\n]+)`)
+	debriefCookieJSONRe       = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])["'](?:set-)?cookie["']\s*[:=]\s*(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|[^,}\n]+)`)
 	debriefAuthSchemeRe       = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])["']?(?:authorization|proxy-authorization|x-(?:api-key|auth-token|access-token|session-token|csrf-token|secret|token))["']?\s*[:=]\s*(?:bearer|basic|digest)\s+` + debriefSchemeValue)
 	debriefAuthRe             = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])["']?(?:authorization|proxy-authorization|x-(?:api-key|auth-token|access-token|session-token|csrf-token|secret|token))["']?\s*[:=]\s*` + debriefHeaderValue)
 	debriefCookieRe           = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])["']?(?:set-)?cookie["']?\s*[:=]\s*` + debriefHeaderValue)
@@ -150,7 +152,7 @@ func redactDebriefText(s string) string {
 	}
 	s = debriefQuotedAuthSingleRe.ReplaceAllString(s, "${1}'[redacted]'")
 	s = debriefQuotedAuthDoubleRe.ReplaceAllString(s, `${1}"[redacted]"`)
-	for _, re := range []*regexp.Regexp{debriefDigestAuthRe, debriefAuthSchemeRe, debriefAuthRe, debriefCookieRe, debriefKVRe} {
+	for _, re := range []*regexp.Regexp{debriefAuthJSONRe, debriefCookieJSONRe, debriefDigestAuthRe, debriefAuthSchemeRe, debriefAuthRe, debriefCookieRe, debriefKVRe} {
 		s = re.ReplaceAllString(s, "${1}[redacted]")
 	}
 	for _, re := range []*regexp.Regexp{
