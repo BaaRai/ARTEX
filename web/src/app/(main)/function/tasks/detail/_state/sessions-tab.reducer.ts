@@ -326,10 +326,17 @@ export function sessionsTabReducer(state: SessionsTabState, action: SessionsTabA
       // selection the user or a ?session= deep link made explicit (including an older
       // main segment), which resolves after boot.
       const keepSelection = next.nav.explicitSelection || !next.nav.selectedSessionId.startsWith("s-main-");
+      // Main segments are append-only, so union the discovered list with any segment
+      // already present. A discovery snapshot taken before a segment was created would
+      // otherwise drop it and strand an explicit selection on an unresolvable id.
+      const bySeq = new Map<number, MainSegment>();
+      for (const seg of next.main.segs) bySeq.set(seg.seq, seg);
+      for (const seg of action.segs) bySeq.set(seg.seq, seg);
+      const segs = [...bySeq.values()].sort((a, b) => b.seq - a.seq);
       return {
         ...next,
         nav: { ...next.nav, selectedSessionId: keepSelection ? next.nav.selectedSessionId : action.id },
-        main: { ...next.main, segs: action.segs, currentSeg: action.current },
+        main: { ...next.main, segs, currentSeg: Math.max(action.current, next.main.currentSeg) },
       };
     }
     case "mainChanged":
