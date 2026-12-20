@@ -37,7 +37,7 @@ func TestEnsureTaskStateCaptureEmitsExtraHosts(t *testing.T) {
 	tc := &taskContainers{taskID: "extra-hosts"}
 	backend.tasks[tc.taskID] = tc
 
-	if _, err := backend.ensureTaskStateCapture(context.Background(), tc, nil, nil, nil, nil, nil); err != nil {
+	if _, err := backend.ensureTaskStateCapture(context.Background(), tc, nil, nil, nil, "", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -108,7 +108,7 @@ func TestDockerRecoveryReconcilesWorkerExtraHosts(t *testing.T) {
 				t.Fatalf("Recover = %d, %v, want one task", n, err)
 			}
 			task := backend.tasks["recovery-test"]
-			if _, err := backend.ensureTaskStateCapture(context.Background(), task, nil, nil, nil, nil, nil); err != nil {
+			if _, err := backend.ensureTaskStateCapture(context.Background(), task, nil, nil, nil, "", nil, nil); err != nil {
 				t.Fatal(err)
 			}
 
@@ -158,7 +158,7 @@ func TestDockerRecoveryExtraHostsInspectFailureKeepsWorker(t *testing.T) {
 		t.Fatal(err)
 	}
 	task := backend.tasks["recovery-test"]
-	if _, err := backend.ensureTaskStateCapture(context.Background(), task, nil, nil, nil, nil, nil); err == nil {
+	if _, err := backend.ensureTaskStateCapture(context.Background(), task, nil, nil, nil, "", nil, nil); err == nil {
 		t.Fatal("ensureTaskStateCapture reused a worker whose ExtraHosts could not be inspected")
 	}
 	if task.workerID != "old-worker" || !task.workerRecovered {
@@ -179,7 +179,7 @@ func TestEnsureTaskStateCaptureReconcilesExtraHostChanges(t *testing.T) {
 	backend.tasks[task.taskID] = task
 	ensure := func() {
 		t.Helper()
-		if _, err := backend.ensureTaskStateCapture(context.Background(), task, nil, nil, nil, nil, nil); err != nil {
+		if _, err := backend.ensureTaskStateCapture(context.Background(), task, nil, nil, nil, "", nil, nil); err != nil {
 			t.Fatal(err)
 		}
 	}

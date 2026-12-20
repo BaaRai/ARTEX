@@ -57,6 +57,11 @@ func mustParsePrefixes(raw []string) []netip.Prefix {
 }
 
 // EgressLogEntry is one JSON line logged per connection per CONTRACT.md §5.
+// Upstream records the task's configured transport ("direct" or the
+// credential-free upstream host:port). It is stamped on every decision
+// line, including denials and resolve failures that never dialed: the
+// decision is policy, and the field identifies which transport would have
+// carried allowed bytes, not proof that bytes traveled it.
 type EgressLogEntry struct {
 	TaskID     string `json:"task_id"`
 	TS         string `json:"ts"`
@@ -66,6 +71,11 @@ type EgressLogEntry struct {
 	Protocol   string `json:"protocol"`
 	Decision   string `json:"decision"`
 	Bytes      int64  `json:"bytes"`
+	Upstream   string `json:"upstream,omitempty"`
+	// Detail carries a bounded, credential-free explanation for
+	// upstream_refused rows (the upstream's status line / reply code plus a
+	// short body snippet). Empty for every other decision.
+	Detail string `json:"detail,omitempty"`
 }
 
 // EgressLogger writes JSONL connection records to stdout and optionally a per-task file.
@@ -144,6 +154,10 @@ type EgressPolicy struct {
 	Resolver func(ctx context.Context, host string) ([]netip.Addr, error)
 	Dialer   func(ctx context.Context, network, addr string) (net.Conn, error)
 	Logger   *EgressLogger
+	// Upstream, when set, is the corporate proxy that CARRIES allowed
+	// traffic. It never decides: ResolveAndCheck still runs first, and the
+	// policy-scope question is never delegated to the upstream.
+	Upstream *url.URL
 	// Never lists prefixes denied even when a scope CIDR covers them (the
 	// Kubernetes backend passes cluster and metadata ranges here).
 	Never []netip.Prefix
@@ -573,6 +587,13 @@ func (p *EgressPolicy) current(ctx context.Context) (*EgressPolicy, error) {
 	if p.Logger != nil {
 		current.Logger = p.Logger
 	}
+	// Same invariant as Resolver/Dialer/Logger: transport constraints the
+	// caller owns survive a policy reload. A consumer that set both Reload
+	// and Upstream would otherwise silently lose the corporate transport
+	// after the first reload and dial allowed flows direct.
+	if current.Upstream == nil {
+		current.Upstream = p.Upstream
+	}
 	return &current, nil
 }
 
@@ -680,6 +701,11 @@ var ErrEgressUpstream = errors.New("upstream connection failed")
 const (
 	EgressDecisionResolveFailed = "resolve_failed"
 	EgressDecisionError         = "error"
+	// EgressDecisionUpstreamRefused marks an ALLOWED target whose dial
+	// through the operator's upstream proxy the upstream itself refused
+	// (CONNECT status line, SOCKS5 REP): the worker sees 502 / SOCKS 0x05,
+	// and the audit keeps the refusal distinguishable from an ARTEX deny.
+	EgressDecisionUpstreamRefused = "upstream_refused"
 	// EgressDecisionCancelled records a client-side cancellation/timeout of a
 	// request or tunnel, not an upstream target failure. Target health ignores it.
 	EgressDecisionCancelled = "cancelled"
@@ -869,6 +895,61 @@ func (p *EgressPolicy) DialPinned(ctx context.Context, host string, port int, pr
 }
 
 func (p *EgressPolicy) dialPinnedAddr(ctx context.Context, host string, port int, addr netip.Addr, protocol string) (net.Conn, error) {
+	// p.Upstream set means an ALLOWED flow is handed to the operator's
+	// corporate proxy instead of a direct dial. The decision is always local:
+	// Check ran first, deny never dials anything, and an upstream failure is
+	// audited as an error without ever widening scope. Hand the upstream the
+	// RESOLVED literal, not the name: our pin is the decision, and
+	// re-resolving the name upstream would let the transport drift to a
+	// different address than the one we allow-listed (the exact divergence
+	// pinned dialing exists to remove). CONNECT authority and SOCKS5 ATYP
+	// therefore carry addr; inner TLS/HTTP semantics (SNI, Host) are
+	// end-to-end and unaffected.
+	// ADB endpoints skip the upstream: they are an operator configuration for
+	// LOCAL devices (explicitly allow-listed, protocol-restricted to the ADB
+	// legs), and a corporate proxy can neither route nor meaningfully audit
+	// private device addresses, so the carved-out flow stays a direct dial.
+	if p.Upstream != nil && !p.IsADBEndpoint(addr, port) {
+		conn, err := dialUpstream(ctx, p, addr.String(), port)
+		if err != nil {
+			// An upstream refusal is the UPSTREAM's decision, not ARTEX's:
+			// audit it as upstream_refused with a bounded, credential-free
+			// detail, and hand the handler an ErrEgressUpstream-wrapped
+			// error so the worker sees 502 / SOCKS 0x05, never the deny
+			// shape that would teach it the target is out of scope.
+			target := net.JoinHostPort(addr.String(), strconv.Itoa(port))
+			var refused *UpstreamRefused
+			if errors.As(err, &refused) {
+				// The audit row keeps the bounded, credential-scrubbed
+				// detail (briefUpstream) for the operator. The
+				// worker-visible error is a fixed message: the refusal
+				// page can name the proxy itself (CWE-209), and the
+				// worker needs the shape (502 / SOCKS 0x05) and the
+				// target it asked for, never the peer's text.
+				p.logDecisionDetail(host, port, addr.String(), protocol, EgressDecisionUpstreamRefused, 0, refused.Summary)
+				return nil, fmt.Errorf("egress: %w to %s via upstream: the upstream refused the connection", ErrEgressUpstream, target)
+			}
+			// Transport failure: the worker keeps the actionable reason but
+			// never the upstream address (SANDBOX.md) — every textual form
+			// of it is masked at this boundary, including the resolved
+			// socket address a hostname upstream's dial error carries,
+			// while the proxy-only audit detail carries the bounded,
+			// scrubbed, unmasked reason. A dial killed by the client's own
+			// cancellation audits as cancelled, not error: the target-health
+			// consumers read error rows as target failures, and a worker
+			// that hung up says nothing about the target (mirrors the
+			// direct-dial branch below).
+			decision := EgressDecisionError
+			if errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) {
+				decision = EgressDecisionCancelled
+			}
+			p.logDecisionDetail(host, port, addr.String(), protocol, decision, 0,
+				briefUpstream(err.Error(), "", upstreamSecrets(p.Upstream)...))
+			return nil, fmt.Errorf("egress: %w to %s via upstream: %s", ErrEgressUpstream, target,
+				maskUpstreamForms(scrubUpstreamAddr(err, err.Error()), p.Upstream))
+		}
+		return conn, nil
+	}
 	target := net.JoinHostPort(addr.String(), strconv.Itoa(port))
 	dialFn := p.Dialer
 	if dialFn == nil {
@@ -888,17 +969,35 @@ func (p *EgressPolicy) dialPinnedAddr(ctx context.Context, host string, port int
 }
 
 func (p *EgressPolicy) logDecision(host string, port int, ip, protocol, decision string, n int64) {
-	if p.Logger != nil {
-		p.Logger.Log(EgressLogEntry{
-			TaskID:     p.TaskID,
-			Host:       host,
-			Port:       port,
-			ResolvedIP: ip,
-			Protocol:   protocol,
-			Decision:   decision,
-			Bytes:      n,
-		})
+	p.logDecisionDetail(host, port, ip, protocol, decision, n, "")
+}
+
+// logDecisionDetail is logDecision with a bounded free-form detail (never
+// credentials: callers must scrub any configured upstream password).
+func (p *EgressPolicy) logDecisionDetail(host string, port int, ip, protocol, decision string, n int64, detail string) {
+	if p.Logger == nil {
+		return
 	}
+	upstream := UpstreamLabel(p.Upstream)
+	if upstream != "direct" && ip != "" {
+		// The ADB carve-out dials direct: the entry records where the
+		// bytes actually went, not where the task's policy would have
+		// sent them.
+		if addr, err := netip.ParseAddr(ip); err == nil && p.IsADBEndpoint(addr, port) {
+			upstream = "direct"
+		}
+	}
+	p.Logger.Log(EgressLogEntry{
+		TaskID:     p.TaskID,
+		Host:       host,
+		Port:       port,
+		ResolvedIP: ip,
+		Protocol:   protocol,
+		Decision:   decision,
+		Bytes:      n,
+		Upstream:   upstream,
+		Detail:     detail,
+	})
 }
 
 // CheckURL validates a navigation/fetch URL against the task scope allowlist.

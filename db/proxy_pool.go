@@ -142,7 +142,18 @@ func NormalizeProxyAddress(raw string) (string, error) {
 	}
 	port = strconv.Itoa(n) // "080" and "80" are the same port
 	out := url.URL{Scheme: scheme, User: u.User, Host: net.JoinHostPort(host, port)}
-	return out.String(), nil
+	s := out.String()
+	// Kubernetes expands $(VAR) and ${VAR} inside env values and the runner
+	// writes this address into the egress proxy's environment verbatim. Go's
+	// URL serialization percent-escapes both markers (and both spellings of
+	// a credential decode to the same password), so the check runs on the
+	// serialized form: a literal spelling is safe once serialized, and this
+	// stays as the last-line defense should the escaping ever change. The
+	// Kubernetes boundary re-checks the final env value independently.
+	if strings.Contains(s, "$(") || strings.Contains(s, "${") {
+		return "", fmt.Errorf("%w: the serialized address still contains $( or ${ because Kubernetes expands those in env values; use a different secret", ErrProxyPoolInvalid)
+	}
+	return s, nil
 }
 
 func normalizeProxyPoolLabel(label string) (string, error) {

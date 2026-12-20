@@ -42,11 +42,11 @@ func (s *Server) retestSandboxContext(ctx context.Context, r *db.FindingRetest) 
 		if err != nil {
 			return ctx, cleanup, fmt.Errorf("load retest egress scope: %w", err)
 		}
-		pg, dir := s.m.pg, s.m.dir
-		info.ResolveScope = func() ([]string, []string) {
-			fresh := taskSandboxRunInfo(pg, dir, srcTaskID)
-			return fresh.ScopeDomains, fresh.ScopeCIDRs
-		}
+		// The same per-exec refresh hooks as every other attach site (scope,
+		// block rules, declarations, transport): a global_proxy change
+		// applies at the retest's next exec, and a settings or scope read
+		// failure fails the exec closed instead of degrading.
+		info = wireRunInfoRefresh(info, s.m.pg, s.m.dir, srcTaskID)
 	}
 	info.TaskID = "retest-" + strconv.FormatInt(*r.ConversationID, 10)
 	info.TaskDir = filepath.Join(s.m.dir, "tasks", info.TaskID)

@@ -33,7 +33,7 @@ func TestDockerMCPBuildsTheProxyWithTheRequestDenyRules(t *testing.T) {
 	if got := f.denyEnvs(); !slices.Equal(got, []string{env(first), env(second)}) {
 		t.Fatalf("proxy block rules after a rule was added = %q, want a second proxy with %q", got, env(second))
 	}
-	if got, want := b.tasks["t1"].scopeHash, scopeFingerprint([]string{"example.com"}, nil, second); got != want {
+	if got, want := b.tasks["t1"].scopeHash, scopeFingerprint([]string{"example.com"}, nil, second, ""); got != want {
 		t.Fatalf("task policy fingerprint = %q, want %q", got, want)
 	}
 }

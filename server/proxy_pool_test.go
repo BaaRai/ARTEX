@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 func decodeProxyPoolDTO(t *testing.T, body []byte) proxyPoolDTO {
@@ -121,5 +123,46 @@ func TestProxyPoolActivateAPI(t *testing.T) {
 	}
 	if s.m.GlobalProxy() != "http://manual.example:8080" {
 		t.Fatal("a refused activation changed the global proxy")
+	}
+}
+
+// The global_proxy byte cap guards the pool paths as well as the manual
+// Settings write: an over-cap pool address must never become the global
+// proxy, or every sandboxed exec fails on the exec wire while the UI
+// still shows a configured proxy.
+func TestProxyPoolSizeCap(t *testing.T) {
+	s, _, request := trafficEvidenceServer(t)
+	pg := s.m.PG()
+	clean := func() { pg.Exec(`DELETE FROM proxy_pool WHERE label LIKE 't-ppcap-%'`) }
+	clean()
+	t.Cleanup(func() {
+		_ = s.m.SetGlobalProxy("")
+		clean()
+	})
+	oversized := "http://t-ppcap-" + strings.Repeat("a", sandbox.MaxUpstreamURLBytes) + ".example:3128"
+	resp := request("POST", "/api/proxy-pool", `{"label":"t-ppcap-big","address":"`+oversized+`","enabled":true}`)
+	if resp.Code != 200 {
+		t.Fatalf("create of an over-cap entry (stored, never active): HTTP %d", resp.Code)
+	}
+	e := decodeProxyPoolDTO(t, resp.Body.Bytes())
+	if resp = request("POST", "/api/proxy-pool/"+strconv.FormatInt(e.ID, 10)+"/activate", ""); resp.Code == 200 {
+		t.Fatal("an over-cap stored address became the global proxy")
+	}
+	if got := s.m.GlobalProxy(); got != "" {
+		t.Fatalf("global proxy after the refused activation = %q, want unset", got)
+	}
+	if resp = request("POST", "/api/proxy-pool", `{"label":"t-ppcap-small","address":"http://t-ppcap-s.example:3128","enabled":true}`); resp.Code != 200 {
+		t.Fatalf("create of a small entry: HTTP %d", resp.Code)
+	}
+	smallID := decodeProxyPoolDTO(t, resp.Body.Bytes()).ID
+	if resp = request("PATCH", "/api/proxy-pool/"+strconv.FormatInt(smallID, 10), `{"address":"`+oversized+`"}`); resp.Code == 200 {
+		t.Fatal("a PATCH to an over-cap address was accepted")
+	}
+	stored, err := pg.GetProxyPoolEntry(smallID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Address != "http://t-ppcap-s.example:3128" {
+		t.Fatalf("the refused PATCH changed the stored address: %q", stored.Address)
 	}
 }

@@ -83,6 +83,9 @@ const (
 	MaxTimeoutMS     = 3600000
 	MaxOutputBytes   = 1 << 20 // 1 MiB per stream
 	MaxEnvValueBytes = 8192
+	// MaxUpstreamURLBytes bounds the operator's global_proxy URL accepted on
+	// the exec wire: generous for any real proxy URL, hostile to floods.
+	MaxUpstreamURLBytes = 8192
 	// MaxDenyRules bounds the block rules a panel run may hand the runner; the
 	// list is serialized into the proxy environment.
 	MaxDenyRules        = 4096
@@ -201,6 +204,11 @@ type ExecRequest struct {
 	// worker trusts the recording CA; otherwise it only drops the panel's CA
 	// variables, whose paths do not exist in the worker.
 	Capture *ExecCapture `json:"capture,omitempty"`
+	// EgressUpstream is the operator's global proxy (Settings), applied by
+	// the per-task egress proxy as dial transport for ALLOWED flows only.
+	// Empty = direct. The worker never sees it; credentials stay in the
+	// egress container env.
+	EgressUpstream string `json:"egress_upstream,omitempty"`
 
 	// droppedScope holds the scope entries ValidateExecRequest dropped as
 	// invalid, for the runner's log.

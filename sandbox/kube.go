@@ -38,10 +38,17 @@ const (
 	// so a runner started with a different mode replaces the pod (and the
 	// interactive sessions it holds) instead of reusing a weaker one.
 	AnnotationLandlock = "artex.landlock"
-	kubeSATokenPath    = "/var/run/secrets/kubernetes.io/serviceaccount/token"
-	kubeSACAPath       = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
-	kubeSANSPath       = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
-	kubeDefaultTimeout = 2 * time.Minute
+	// AnnotationWorkerPolicy records the policy-only fingerprint (scope and
+	// deny rules, no upstream) a worker pod was created with. The worker's
+	// spec carries no transport, so an upstream-only change replaces the
+	// proxy pod (whose AnnotationScope is the full fingerprint) while the
+	// worker keeps its running commands. A pod predating the annotation
+	// (empty value) is replaced once, like the landlock annotation.
+	AnnotationWorkerPolicy = "artex.worker_policy_hash"
+	kubeSATokenPath        = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+	kubeSACAPath           = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+	kubeSANSPath           = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
+	kubeDefaultTimeout     = 2 * time.Minute
 )
 
 // KubeConfig configures the KubernetesBackend for artex-runner.
@@ -112,14 +119,22 @@ type kubeTask struct {
 	taskID    string
 	hash      string
 	scopeHash string
+	// upstream is the operator's global proxy for this task's egress pod
+	// (transient: recreated pods get it from the exec that triggered them;
+	// scopeHash in the pod annotation is the credential-free digest).
+	upstream  string
 	workerPod string // pod names are unique per generation (kubePodName)
 	workerUID string
 	// workerLandlock is the policy mode the worker pod was created with, from
 	// its annotation (empty for a pod created before the annotation existed).
 	workerLandlock string
-	proxyPod       string
-	proxyUID       string
-	proxyIP        string // ClusterIP of the per-task proxy Service
+	// workerPolicyHash is the policy-only fingerprint (scope, deny rules)
+	// the worker pod was created with, from its annotation (empty for a pod
+	// created before the annotation existed; those are replaced once).
+	workerPolicyHash string
+	proxyPod         string
+	proxyUID         string
+	proxyIP          string // ClusterIP of the per-task proxy Service
 	// verified is set once this process has applied the task's policies and
 	// probed its network; adopted tasks (Recover) are re-checked on first use.
 	verified bool
@@ -156,12 +171,71 @@ var DefaultProxyDeniedCIDRs = []string{
 	"224.0.0.0/4", "240.0.0.0/4",
 }
 
+// validateKubeUpstream rejects an upstream proxy whose literal IP the
+// task's egress NetworkPolicy can never reach: the policy opens cluster
+// DNS, public space minus the default-denied and operator-added prefixes,
+// and the task scope blocks, so an upstream inside those denied ranges is
+// unreachable by construction and would only surface later as upstream
+// failures inside an otherwise healthy task. Failing at task creation with
+// the reason is the fail-closed choice; opening a narrow /32 exception for
+// it would require widening the Helm chart's admission policy, a product
+// decision beyond this check. A hostname is accepted: its reachability is
+// decided when the proxy dials it, and the audit names the failure there.
+// The error never carries upstream credentials.
+func validateKubeUpstream(raw string, denied []string, never []netip.Prefix) error {
+	if raw == "" {
+		return nil
+	}
+	u, err := ParseUpstreamProxy(raw)
+	if err != nil {
+		return fmt.Errorf("egress upstream: %w", err)
+	}
+	// Kubernetes expands $(VAR) and ${VAR} inside env values and the runner
+	// writes the address into the proxy pod's environment verbatim. The
+	// write path refuses these shapes; a value stored before the rule would
+	// be silently rewritten in the pod, so refuse it here at task creation.
+	if strings.Contains(raw, "$(") || strings.Contains(raw, "${") {
+		return fmt.Errorf("egress upstream %s: the address cannot contain $( or ${ because Kubernetes expands those in env values; rotate the secret", UpstreamLabel(u))
+	}
+	addr, err := netip.ParseAddr(u.Hostname())
+	if err != nil {
+		return nil // name: decided at dial time
+	}
+	addr = addr.Unmap()
+	if addr.Is6() {
+		// The per-task NetworkPolicy's egress is built from IPv4 ipBlocks
+		// and ProxyDeniedCIDRs accepts IPv4 only, so no IPv6 route exists
+		// for the proxy pod: refuse at creation rather than let the task
+		// discover an unexplained dial failure later.
+		return fmt.Errorf("egress upstream %s: the per-task egress NetworkPolicy routes IPv4 only, so a literal IPv6 upstream is unreachable; use an IPv4 address or a hostname", UpstreamLabel(u))
+	}
+	for _, d := range append(append([]string{}, DefaultProxyDeniedCIDRs...), denied...) {
+		if p, err := netip.ParsePrefix(d); err == nil && p.Contains(addr) {
+			return fmt.Errorf("egress upstream %s: the per-task egress NetworkPolicy never opens a path to %s (denied range %s); host global_proxy outside the denied ranges, or open a cluster-level exception for it", UpstreamLabel(u), addr, p)
+		}
+	}
+	for _, p := range never {
+		if p.Contains(addr) {
+			return fmt.Errorf("egress upstream %s: the per-task egress NetworkPolicy never opens a path to %s (cluster range %s); host global_proxy outside the cluster ranges, or open a cluster-level exception for it", UpstreamLabel(u), addr, p)
+		}
+	}
+	return nil
+}
+
 // kubeProbePublicAddr is dialled from the worker to prove it has no direct egress.
 // A deny probe passes only when it prints kubeProbeBlocked.
 const (
 	kubeProbePublicAddr = "1.1.1.1/443"
 	kubeProbeBlocked    = "artex-probe:blocked"
 )
+
+// errIsolationProbe marks a failed setup that OBSERVED a denied path open for
+// the full policy-application window. Unlike a transport failure, this is
+// proof that the pods' isolation does not hold, so it excludes the attempt
+// from the keep-worker branch: a kept worker behind a refused Service is
+// fail-closed only while its own isolation holds, and this probe proved it
+// does not.
+var errIsolationProbe = errors.New("isolation probe observed open egress")
 
 // NewKubernetesBackend builds a backend from cfg, filling defaults from the
 // in-cluster environment.
@@ -507,6 +581,7 @@ func (b *KubernetesBackend) Recover(ctx context.Context) (int, error) {
 		case ComponentWorker:
 			kt.workerPod, kt.workerUID = p.Metadata.Name, p.Metadata.UID
 			kt.workerLandlock = p.Metadata.Annotations[AnnotationLandlock]
+			kt.workerPolicyHash = p.Metadata.Annotations[AnnotationWorkerPolicy]
 		case ComponentProxy:
 			kt.proxyPod, kt.proxyUID = p.Metadata.Name, p.Metadata.UID
 			kt.scopeHash = p.Metadata.Annotations[AnnotationScope]
@@ -625,6 +700,10 @@ func (b *KubernetesBackend) proxyPodObj(name string, kt *kubeTask, scopeDomains,
 			map[string]any{"name": "ARTEX_SOCKS_PORT", "value": strconv.Itoa(DefaultSocksPort)},
 			map[string]any{"name": "ARTEX_EGRESS_LOG_PATH", "value": "/audit/egress.jsonl"},
 			map[string]any{"name": "ARTEX_NEVER_CIDRS", "value": b.neverList()},
+			// Operator global proxy: transport only, never a decision; the
+			// worker pod never receives it (credentials stay in this pod).
+			map[string]any{"name": "ARTEX_EGRESS_UPSTREAM", "value": kt.upstream},
+
 			map[string]any{"name": "ARTEX_DENY_RULES", "value": denyJSON},
 		},
 		"ports": []any{
@@ -715,7 +794,7 @@ func (b *KubernetesBackend) workerPodObj(name string, kt *kubeTask) map[string]a
 	return map[string]any{
 		"apiVersion": "v1",
 		"kind":       "Pod",
-		"metadata":   b.meta(name, kt, ComponentWorker, map[string]string{AnnotationLandlock: b.LandlockMode()}),
+		"metadata":   b.meta(name, kt, ComponentWorker, map[string]string{AnnotationLandlock: b.LandlockMode(), AnnotationWorkerPolicy: kt.workerPolicyHash}),
 		"spec":       spec,
 	}
 }
@@ -1067,7 +1146,7 @@ func (b *KubernetesBackend) cleanupTask(ctx context.Context, hash string) (found
 	return found, nil
 }
 
-func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule) (*kubeTask, error) {
+func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, upstream string) (*kubeTask, error) {
 	unlock, deleted := b.lockTask(taskID)
 	defer unlock()
 	if deleted {
@@ -1079,7 +1158,19 @@ func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scope
 		cp := *cur
 		kt = &cp
 	}
-	sh := sha256Hex(scopeFingerprint(scopeDomains, scopeCIDRs, denyRules))
+	kt.upstream = strings.TrimSpace(upstream)
+	if err := validateKubeUpstream(kt.upstream, b.cfg.ProxyDeniedCIDRs, b.never); err != nil {
+		return nil, err
+	}
+	sh := sha256Hex(scopeFingerprint(scopeDomains, scopeCIDRs, denyRules, kt.upstream))
+	// The worker's contract is the policy, not the transport: its spec
+	// carries no upstream, so the worker hash is the policy-only
+	// fingerprint. An upstream rotation replaces the proxy pod (whose env
+	// carries the transport) while the worker keeps its running commands
+	// and background processes; a scope or deny change still replaces
+	// both, so the probes run in a worker no command has touched (a
+	// hostile process in a used worker could fake them).
+	workerSH := sha256Hex(scopeFingerprint(scopeDomains, scopeCIDRs, denyRules, ""))
 	proxyOK, err := b.podAlive(ctx, kt.proxyPod, kt.proxyUID)
 	workerOK := false
 	if err == nil {
@@ -1088,25 +1179,54 @@ func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scope
 	if err != nil {
 		return nil, err // the pods may be fine: fail this exec only
 	}
-	if kt.verified && kt.scopeHash == sh && kt.proxyIP != "" && proxyOK && workerOK && kt.workerLandlock == b.LandlockMode() {
+	keepProxy, keepWorker := kubeKeepDecisions(kt.scopeHash, kt.workerPolicyHash, kt.workerLandlock, sh, workerSH, b.LandlockMode(), proxyOK, workerOK)
+	if kt.verified && keepProxy && keepWorker && kt.proxyIP != "" {
 		return kt, nil
 	}
 	kt.verified = false
-	// A scope change replaces both pods, so the probes run in a worker no command
-	// has touched (a hostile process in a used worker could fake them).
-	keep := kt.scopeHash == sh
-	keepWorker := keep && workerOK && kt.workerLandlock == b.LandlockMode()
-	if keep && !keepWorker && workerOK {
+	if kt.scopeHash == sh && !keepWorker && workerOK {
 		// The policy mode is part of the worker pod's contract: a pod created
 		// under another mode may hold background processes and interactive tmux
 		// sessions the current mode would not allow. Replace it; /workspace is
 		// the volume and survives.
 		log.Printf("[runner] task %s: replacing worker pod %s created with landlock=%q for configured %q", taskID, kt.workerPod, kt.workerLandlock, b.LandlockMode())
 	}
-	if err := b.setupTask(ctx, kt, sh, keep && proxyOK, keepWorker, scopeDomains, scopeCIDRs, denyRules); err != nil {
+	if err := b.setupTask(ctx, kt, sh, workerSH, keepProxy, keepWorker, scopeDomains, scopeCIDRs, denyRules); err != nil {
 		// Leave nothing half-built behind, even when ctx was cancelled.
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 		defer cancel()
+		// A failed attempt may keep the worker only if the failure was
+		// transport-class: an observed isolation breach (errIsolationProbe)
+		// is proof the kept worker itself has open egress, so it tears down.
+		if keepWorker && !errors.Is(err, errIsolationProbe) {
+			// This attempt intended to keep the worker: a failed replacement
+			// must not gain authority to tear it down. The worker's Service
+			// selects proxy pods only, so with every replacement removed it
+			// has no endpoint: the kept worker's egress stays refused and
+			// the next exec retries the rotation. Removal is by task label,
+			// not by the tracked pod name: a create that the API server
+			// committed before losing its response leaves a proxy pod under
+			// a name this process never learned, and only the label finds
+			// it. Keeping is allowed only after the sweep confirms no proxy
+			// pod survives.
+			clear := keepProxy
+			if !keepProxy {
+				if derr := b.removeUnverifiedProxyPods(cctx, kt); derr != nil {
+					log.Printf("[runner] task %s: unverified proxy pods not removable after failed setup: %v", taskID, derr)
+				} else {
+					clear = true
+					kt.proxyPod, kt.proxyUID = "", ""
+				}
+			}
+			if clear {
+				b.setTask(taskID, kt)
+				return nil, fmt.Errorf("worker setup failed: %w", err)
+			}
+			// An unverifiable replacement pod still lives behind the Service:
+			// it must not keep carrying traffic unproven, so the task goes
+			// down with it. The worker dying here is the fail-closed residual,
+			// not the normal rotation outcome.
+		}
 		if _, cerr := b.cleanupTask(cctx, kt.hash); cerr != nil {
 			log.Printf("[runner] cleanup after failed setup of task %s: %v", taskID, cerr)
 			// Report both, but do not let a policy refusal hide the outage: the
@@ -1124,7 +1244,53 @@ func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scope
 	return kt, nil
 }
 
-func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh string, keepProxy, keepWorker bool, scopeDomains, scopeCIDRs []string, denyRules []DenyRule) error {
+// kubeKeepDecisions decides which pods an ensure pass must replace. The
+// proxy follows the full fingerprint (scope, deny rules, upstream): its env
+// carries the transport. The worker follows the policy-only fingerprint
+// (scope, deny rules): its spec carries none, so an upstream rotation
+// replaces the proxy while the worker keeps its running commands. Pod
+// liveness gates both; the landlock mode gates the worker; a worker pod
+// predating the policy annotation (empty stored hash) is replaced once.
+func kubeKeepDecisions(storedProxyHash, storedWorkerHash, storedWorkerLandlock, wantProxyHash, wantWorkerHash, wantLandlock string, proxyOK, workerOK bool) (keepProxy, keepWorker bool) {
+	keepProxy = storedProxyHash == wantProxyHash && proxyOK
+	keepWorker = storedWorkerHash == wantWorkerHash && workerOK && storedWorkerLandlock == wantLandlock
+	return keepProxy, keepWorker
+}
+
+// removeUnverifiedProxyPods deletes every pod labelled for the task except
+// the kept worker, then confirms none remain. After a failed replacement any
+// proxy pod under the task label is unverified by construction — the tracked
+// one and any whose create response was lost before this process learned its
+// name alike — so removal is label-scoped and a failure to confirm emptiness
+// is itself the fail-closed answer: the caller tears the task down.
+func (b *KubernetesBackend) removeUnverifiedProxyPods(ctx context.Context, kt *kubeTask) error {
+	var pods struct {
+		Items []kubePod `json:"items"`
+	}
+	if err := b.do(ctx, http.MethodGet, b.nsPath("pods")+taskSelector(kt.hash), nil, &pods); err != nil {
+		return err
+	}
+	for _, p := range pods.Items {
+		if p.Metadata.Name == kt.workerPod {
+			continue
+		}
+		if _, err := b.deletePodAndWait(ctx, p.Metadata.Name, p.Metadata.UID); err != nil {
+			return err
+		}
+	}
+	pods.Items = nil
+	if err := b.do(ctx, http.MethodGet, b.nsPath("pods")+taskSelector(kt.hash), nil, &pods); err != nil {
+		return err
+	}
+	for _, p := range pods.Items {
+		if p.Metadata.Name != kt.workerPod {
+			return fmt.Errorf("proxy pod %s still present", p.Metadata.Name)
+		}
+	}
+	return nil
+}
+
+func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh, workerSH string, keepProxy, keepWorker bool, scopeDomains, scopeCIDRs []string, denyRules []DenyRule) error {
 	b.prepareDirs(kt.taskID)
 	name := func(prefix string) string { return prefix + kt.hash }
 
@@ -1190,6 +1356,7 @@ func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh stri
 		kt.proxyPod, kt.proxyUID = n, created.Metadata.UID
 	}
 	if !keepWorker {
+		kt.workerPolicyHash = workerSH
 		n := kubePodName("artex-w-", kt.hash, kt.workerPod)
 		if err := b.create(ctx, "pods", b.workerPodObj(n, kt), &created); err != nil {
 			return fmt.Errorf("create worker pod: %w", err)
@@ -1240,6 +1407,12 @@ esac; done; echo ` + kubeProbeBlocked
 	} {
 		isDeny := strings.Contains(p.what, "deny")
 		isWorkerProbe := len(p.argv) > 0 && p.argv[0] == "/usr/local/bin/artex-exec-wrap"
+		// openObserved latches: an observation of open egress to a
+		// denied target is evidence, and only the success path — a
+		// blocked probe — ends the window. A later probe failure does
+		// not un-observe a proven breach, so every failure exit below
+		// must treat a latched observation as one.
+		var openObserved bool
 		for {
 			pctx, pcancel := context.WithTimeout(ctx, 10*time.Second)
 			out, serr, _, code, err := b.containerExec(pctx, p.pod, p.container, p.argv, 4096)
@@ -1254,17 +1427,36 @@ esac; done; echo ` + kubeProbeBlocked
 			if isWorkerProbe && code != 0 {
 				if ferr := wrapperStartFailure(code, serr); ferr != nil {
 					log.Printf("[runner] task %s probe %s: exit %d: %v", kt.taskID, p.what, code, ferr)
+					if openObserved {
+						// The image defect is the reported cause, but the
+						// earlier observation is decisive: this task must
+						// not be kept regardless of how the probe died.
+						return fmt.Errorf("%w (open egress to a denied target was observed on this path earlier): %w", ferr, errIsolationProbe)
+					}
 					return ferr
 				}
 			}
 			last := fmt.Sprintf("task %s probe %s: exit %d err %v out %.64q stderr %.256q", kt.taskID, p.what, code, err, out, serr)
 			if isDeny && err == nil && out != "artex-probe:open" {
 				log.Printf("[runner] %s", last)
+				if openObserved {
+					return fmt.Errorf("network probe %s observed open egress to a denied target and never proved it closed: %w", p.what, errIsolationProbe)
+				}
 				return fmt.Errorf("network probe %s failed (see runner log)", p.what) // details stay out of the panel
+			}
+			if isDeny && err == nil && out == "artex-probe:open" {
+				openObserved = true
 			}
 			select {
 			case <-ctx.Done():
 				log.Printf("[runner] %s", last)
+				if openObserved {
+					// Open egress to a denied target was observed and
+					// never disproved: not "policy may not have
+					// converged" but proven open egress, an isolation
+					// breach.
+					return fmt.Errorf("network probe %s observed open egress to a denied target after %s: %w", p.what, b.cfg.PodReadyTimeout, errIsolationProbe)
+				}
 				return fmt.Errorf("network path %s not in effect after %s (network policy not applied?)", p.what, b.cfg.PodReadyTimeout)
 			case <-time.After(500 * time.Millisecond):
 			}
@@ -1363,7 +1555,7 @@ func (b *KubernetesBackend) Exec(ctx context.Context, taskID string, req ExecReq
 	}
 	req.ScopeCIDRs = b.scopeForCluster(req.ScopeCIDRs)
 	start := time.Now()
-	kt, err := b.ensureTask(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules)
+	kt, err := b.ensureTask(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, req.EgressUpstream)
 	if err != nil {
 		if errors.Is(err, ErrWorkerPolicy) {
 			// The wrapper refused to start the command because the node cannot

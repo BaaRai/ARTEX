@@ -776,8 +776,8 @@ func TestKubeIsolationProbesMustFailToConnect(t *testing.T) {
 		out    string // what the probe prints
 		what   string
 	}{
-		{true, "artex-probe:open", "path worker egress deny not in effect"},
-		{false, "artex-probe:open", "path proxy deny of the API server not in effect"},
+		{true, "artex-probe:open", "probe worker egress deny observed open egress"},
+		{false, "artex-probe:open", "probe proxy deny of the API server observed open egress"},
 		// Only timed out, refused or unroutable connections count as blocked: a
 		// probe that could not run (no timeout binary, failed fork) fails setup.
 		{true, "artex-probe:error 127", "probe worker egress deny failed"},

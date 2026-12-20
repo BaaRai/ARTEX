@@ -3,6 +3,7 @@ package server
 import (
 	"fmt"
 	"io"
+	"log"
 	"regexp"
 	"sort"
 	"strconv"
@@ -36,8 +37,10 @@ var egressGuardDomainRE = regexp.MustCompile(`^[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?(
 // and expanded rows are not.
 //
 // With no taskIDs, every task that is not in a terminal state is exported.
-// Any read or parse error fails the whole export: a partial list must not
-// replace the one the overlay already has.
+// Any scope read or parse error fails the whole export: a partial list must
+// not replace the one the overlay already has. A transport-only failure (the
+// global_proxy read) does not: the grants are complete, and the exec path
+// fails closed on the unknown transport on its own.
 func ExportEgressGuardScope(pg *db.DB, taskIDs []int64) (EgressGuardScope, error) {
 	var out EgressGuardScope
 	if pg == nil {
@@ -83,8 +86,15 @@ func ExportEgressGuardScope(pg *db.DB, taskIDs []int64) (EgressGuardScope, error
 		seenTask[id] = true
 		out.TaskIDs = append(out.TaskIDs, id)
 		info, err := taskSandboxRunInfoChecked(pg, "", strconv.FormatInt(id, 10))
-		if err != nil {
+		if scopeUnreliable(err) {
 			return EgressGuardScope{}, fmt.Errorf("task %d: read scope: %w", id, err)
+		}
+		if err != nil {
+			// Transport-only failure (the operator global_proxy read): the
+			// grants beside it are complete, and the exec path fails closed
+			// on the unknown transport by itself. Aborting the export here
+			// would leave the overlay with stale grants instead.
+			log.Printf("[egress-guard] task %d: global_proxy read failed, exporting the complete scope anyway: %v", id, err)
 		}
 		pol, err := sandbox.NewEgressPolicy(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, nil)
 		if err != nil {

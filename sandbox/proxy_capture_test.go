@@ -490,3 +490,61 @@ func TestCaptureMarkerPasswordTaskID(t *testing.T) {
 		t.Fatalf("invalid task id: marker password = %q, want 3129:tok", got)
 	}
 }
+
+// TestCaptureChainFlowsThroughUpstream: with capture on, the last hop is
+// the egress proxy's direct leg, which shares the policy. Chained worker
+// traffic must therefore reach the internet through the operator's
+// upstream proxy, not straight from the egress container (rebase note on
+// review: the capture chain leg goes through global_proxy too).
+func TestCaptureChainFlowsThroughUpstream(t *testing.T) {
+	ln, addr := mustListener(t)
+	var sawConnect atomic.Bool
+	seen := make(chan string, 1)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		br := bufio.NewReader(c)
+		req, err := httpReadRequest(br)
+		if err != nil {
+			return
+		}
+		if req.method != http.MethodConnect {
+			return
+		}
+		sawConnect.Store(true)
+		seen <- req.authority
+		c.Write([]byte("HTTP/1.1 200 Connection established\r\n\r\n"))
+		originReq, err := http.ReadRequest(br)
+		if err != nil {
+			return
+		}
+		// Origin-form target and original Host: the tunnel belongs to the
+		// upstream, HTTP semantics belong to the target origin.
+		if originReq.URL.String() != "/x" || originReq.Host != "api.example" {
+			c.Write([]byte("HTTP/1.1 400 unexpected proxied request\r\n\r\n"))
+			return
+		}
+		c.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"))
+	}()
+	lg, _ := newTempLogger(t)
+	p := newPolicyWithUpstream(t, "http://"+addr, lg)
+	client, _, _ := captureChain(t, p)
+	resp, err := client.Get("http://api.example/x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if string(body) != "ok" {
+		t.Fatalf("body = %q, want the upstream-served origin reply", body)
+	}
+	if !sawConnect.Load() {
+		t.Fatal("chained traffic dialed direct instead of through the upstream")
+	}
+	if got := <-seen; got != "93.184.216.34:80" {
+		t.Fatalf("upstream CONNECT authority = %q, want the pinned literal :80", got)
+	}
+}

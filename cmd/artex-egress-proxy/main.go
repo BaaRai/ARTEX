@@ -35,6 +35,15 @@ func main() {
 		logPath = fmt.Sprintf("/app/data/tasks/%s/egress.jsonl", taskID)
 	}
 
+	// Optional corporate/global proxy (Settings -> global_proxy), applied as
+	// dial transport for policy-allowed flows only. An invalid value is a
+	// fatal config error: fail closed loudly rather than silently ignoring
+	// the operator's egress configuration.
+	upstream, err := sandbox.ParseUpstreamProxy(os.Getenv("ARTEX_EGRESS_UPSTREAM"))
+	if err != nil {
+		log.Fatalf("[egress-proxy] invalid ARTEX_EGRESS_UPSTREAM: %v", err)
+	}
+
 	logger := sandbox.NewEgressLogger(taskID, logPath, os.Stdout)
 	defer logger.Close()
 
@@ -51,6 +60,7 @@ func main() {
 		}
 		policy.Never = append(policy.Never, pfx.Masked())
 	}
+	policy.Upstream = upstream
 	if adbEndpoints, dropped := sandbox.ParseADBAllowEndpoints(os.Getenv(sandbox.EnvADBAllowEndpoints)); len(adbEndpoints) > 0 || len(dropped) > 0 {
 		if len(dropped) > 0 {
 			log.Printf("[egress-proxy] ignoring invalid %s entries: %s", sandbox.EnvADBAllowEndpoints, strings.Join(dropped, ","))
@@ -104,7 +114,11 @@ func main() {
 
 	httpAddr := fmt.Sprintf(":%d", httpPort)
 	socksAddr := fmt.Sprintf(":%d", socksPort)
-	log.Printf("[egress-proxy] task=%s http=%s socks5=%s domains=%d cidrs=%d never=%d deny=%d adb=%d adb_serial=%t", taskID, httpAddr, socksAddr, len(domains), len(cidrs), len(policy.Never), len(deny), len(policy.ADBEndpoints), policy.ADBSerial != "")
+	upstreamLabel := "direct"
+	if upstream != nil {
+		upstreamLabel = sandbox.UpstreamLabel(upstream)
+	}
+	log.Printf("[egress-proxy] task=%s http=%s socks5=%s domains=%d cidrs=%d never=%d deny=%d adb=%d adb_serial=%t upstream=%s", taskID, httpAddr, socksAddr, len(domains), len(cidrs), len(policy.Never), len(deny), len(policy.ADBEndpoints), policy.ADBSerial != "", upstreamLabel)
 	if err := proxy.ListenAndServe(ctx, httpAddr, socksAddr); err != nil {
 		log.Fatalf("[egress-proxy] failed: %v", err)
 	}

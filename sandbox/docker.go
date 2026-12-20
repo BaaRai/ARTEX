@@ -1245,7 +1245,9 @@ func captureExecEnv(env map[string]string, capture, chained, mounted bool) map[s
 // are length-prefixed: joining with "," and "|" let two different policies
 // (["a,b"] and ["a","b"], or a pattern containing the separator) hash the same,
 // so a changed scope could keep the old proxy and the change would not apply.
-func scopeFingerprint(domains, cidrs []string, deny []DenyRule) string {
+// The upstream transport is part of the dial behavior too; it enters as a
+// credential-free digest only.
+func scopeFingerprint(domains, cidrs []string, deny []DenyRule, upstream string) string {
 	d := append([]string(nil), domains...)
 	c := append([]string(nil), cidrs...)
 	sort.Strings(d)
@@ -1281,16 +1283,24 @@ func scopeFingerprint(domains, cidrs []string, deny []DenyRule) string {
 			b.WriteString(field)
 		}
 	}
+	// The upstream transport changes the proxy's dial behavior too, so a
+	// global-proxy change recreates the task's proxy on the next exec exactly
+	// like a scope change does. The URL may carry credentials, so only its
+	// digest is kept: the fingerprint is compared (and may be logged), never
+	// the password.
+	sum := sha256.Sum256([]byte(strings.TrimSpace(upstream)))
+	b.WriteString("|up:")
+	b.WriteString(hex.EncodeToString(sum[:]))
 	return b.String()
 }
 
-func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule) (*taskContainers, error) {
-	return b.ensureTaskCapture(ctx, taskID, scopeDomains, scopeCIDRs, denyRules, nil)
+func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, egressUpstream string) (*taskContainers, error) {
+	return b.ensureTaskCapture(ctx, taskID, scopeDomains, scopeCIDRs, denyRules, egressUpstream, nil)
 }
 
 // ensureTaskCapture is ensureTask that also sets the task's capture state;
 // nil keeps the state of the last request that set it.
-func (b *DockerBackend) ensureTaskCapture(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, capture *captureRequest) (*taskContainers, error) {
+func (b *DockerBackend) ensureTaskCapture(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, egressUpstream string, capture *captureRequest) (*taskContainers, error) {
 	b.mu.Lock()
 	tc := b.tasks[taskID]
 	if tc == nil {
@@ -1298,12 +1308,12 @@ func (b *DockerBackend) ensureTaskCapture(ctx context.Context, taskID string, sc
 		b.tasks[taskID] = tc
 	}
 	b.mu.Unlock()
-	return b.ensureTaskStateCapture(ctx, tc, scopeDomains, scopeCIDRs, denyRules, nil, capture)
+	return b.ensureTaskStateCapture(ctx, tc, scopeDomains, scopeCIDRs, denyRules, egressUpstream, nil, capture)
 }
 
 // MCP callers pin a lifecycle epoch so a pause/delete cannot revive task resources.
-func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, epoch *uint64) (*taskContainers, error) {
-	return b.ensureTaskStateCapture(ctx, tc, scopeDomains, scopeCIDRs, denyRules, epoch, nil)
+func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, egressUpstream string, epoch *uint64) (*taskContainers, error) {
+	return b.ensureTaskStateCapture(ctx, tc, scopeDomains, scopeCIDRs, denyRules, egressUpstream, epoch, nil)
 }
 
 func canonicalExtraHost(mapping string) string {
@@ -1355,7 +1365,7 @@ func workerKVMSpec(gid int) (devices []map[string]string, groups []string) {
 	return devices, groups
 }
 
-func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, epoch *uint64, capture *captureRequest) (*taskContainers, error) {
+func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, egressUpstream string, epoch *uint64, capture *captureRequest) (*taskContainers, error) {
 	tc.cleanupMu.Lock()
 	defer tc.cleanupMu.Unlock()
 	// Delete may have completed while this request waited for the lifecycle lock.
@@ -1378,7 +1388,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 	// Capture off keeps the fingerprint of before, so the proxy of a task
 	// that never turns capture on is not recreated. A new capture token (the
 	// panel restarted) recreates a chained proxy, which holds the old one.
-	sh := scopeFingerprint(scopeDomains, scopeCIDRs, denyRules)
+	sh := scopeFingerprint(scopeDomains, scopeCIDRs, denyRules, egressUpstream)
 	extraHostsHash := extraHostsFingerprint(b.cfg.TaskExtraHosts)
 	if tc.capture {
 		sh += "|capture=" + b.cfg.CaptureUpstream + "|" + b.cfg.CaptureNet + "|" + tc.captureToken
@@ -1420,7 +1430,11 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			}
 		}
 		if !proxyOK && tc.proxyID != "" {
-			b.removeContainer(ctx, tc.proxyID)
+			// A removal failure must not clear the tracking: the container
+			// could still be alive and untracked.
+			if err := b.removeContainer(ctx, tc.proxyID); err != nil {
+				return nil, err
+			}
 			tc.proxyID, tc.proxyAddr = "", ""
 			tc.proxyExtraHosts = ""
 		}
@@ -1460,7 +1474,12 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 	// Recreate the proxy if it is missing or its scope/mappings changed.
 	if tc.proxyID == "" || tc.scopeHash != sh || tc.proxyExtraHosts != extraHostsHash {
 		// The old proxy goes first: it must not outlive a failed replacement.
-		b.removeContainer(ctx, proxyName)
+		// A removal failure must not clear the tracking either: the old
+		// container could still be alive and untracked (two proxies, one
+		// known), so fail the operation instead.
+		if err := b.removeContainer(ctx, proxyName); err != nil {
+			return nil, err
+		}
 		tc.proxyID, tc.proxyAddr = "", ""
 		tc.proxyExtraHosts = ""
 		if tc.capture {
@@ -1499,6 +1518,12 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 				EnvCaptureUpstream+"="+b.cfg.CaptureUpstream,
 				EnvCaptureToken+"="+tc.captureToken,
 				fmt.Sprintf("ARTEX_CAPTURE_DIRECT_PORT=%d", DefaultCaptureDirectPort))
+		}
+		if strings.TrimSpace(egressUpstream) != "" {
+			// Raw URL (credentials included) travels ONLY in the egress
+			// container env; the worker gets the credential-free proxy URL
+			// and every log line uses the credential-stripped label.
+			proxyEnv = append(proxyEnv, "ARTEX_EGRESS_UPSTREAM="+strings.TrimSpace(egressUpstream))
 		}
 		proxySpec := map[string]any{
 			"Image": b.cfg.ProxyImage,
@@ -1748,7 +1773,7 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 	if capture {
 		state.token = req.Capture.Token
 	}
-	tc, err := b.ensureTaskCapture(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, state)
+	tc, err := b.ensureTaskCapture(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, req.EgressUpstream, state)
 	if err != nil {
 		return ExecResponse{}, err
 	}

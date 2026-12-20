@@ -62,7 +62,7 @@ func workerMemoryLimit(t *testing.T, cfg DockerConfig) int64 {
 		}
 	}))
 
-	if _, err := b.ensureTask(context.Background(), "t1", nil, nil, nil); err != nil {
+	if _, err := b.ensureTask(context.Background(), "t1", nil, nil, nil, ""); err != nil {
 		t.Fatalf("ensureTask: %v", err)
 	}
 	mu.Lock()
