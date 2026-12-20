@@ -373,8 +373,8 @@ func (t *Traffic) rememberFingerprintFlow(f *mproxy.Flow) {
 	if v, ok := t.routes.Load(c.Id); ok && v.(*upstreamRoute).bypassRewrites {
 		t.fingerprintFlows.Store(keyOf(f), v)
 		t.originClosed.Delete(c.Id)
-		if raw := f.Request.Raw(); raw != nil {
-			t.fingerprintReqs.Store(c.Id, raw.Context())
+		if f.Request != nil && f.Request.Raw() != nil {
+			t.fingerprintReqs.Store(c.Id, f.Request.Raw().Context())
 		}
 	}
 }
