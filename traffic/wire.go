@@ -105,11 +105,14 @@ func (t *Traffic) RecordWireExchange(w WireExchange) (string, error) {
 		return "", fmt.Errorf("beginning transaction: %w", err)
 	}
 	commit := false
+	unlocked := false
 	defer func() {
 		if !commit {
 			_ = tx.Rollback()
 		}
-		t.wmu.Unlock()
+		if !unlocked {
+			t.wmu.Unlock()
+		}
 	}()
 	if _, err := tx.Exec(`DELETE FROM exchange_rewrites WHERE exchange_id=?`, id); err != nil {
 		return "", fmt.Errorf("clearing rewrite trace: %w", err)
@@ -153,12 +156,15 @@ VALUES(?,?,?,?,?,?,?)`,
 		return "", fmt.Errorf("committing: %w", err)
 	}
 	commit = true
+	causalGen := t.causalGen.Load()
+	unlocked = true
+	t.wmu.Unlock()
 	if job != nil {
 		t.ftsq.add(*job)
 	}
 	if storedTaskID != "" {
 		if rq, rs, ok := wireObserverViews(u, method, reqHead, reqView, respHead, status, respView); ok {
-			t.observe(id, storedTaskID, rq, rs, nil)
+			t.observeWithGen(id, storedTaskID, rq, rs, nil, w.DurationMS, causalGen)
 		}
 	}
 	return id, nil

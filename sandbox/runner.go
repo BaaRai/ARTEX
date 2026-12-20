@@ -21,6 +21,7 @@ type Backend interface {
 	Recover(ctx context.Context) (int, error)
 	WorkerCount() int
 	Exec(ctx context.Context, taskID string, req ExecRequest) (ExecResponse, error)
+	CancelExec(ctx context.Context, taskID, execID string) error
 	Kill(ctx context.Context, taskID string) error
 	Delete(ctx context.Context, taskID string) error
 }
@@ -56,6 +57,7 @@ func NewRunnerServer(token, version string, backend Backend) (*RunnerServer, err
 	rs.mux.HandleFunc("GET /v1/health", rs.withAuth(rs.handleHealth))
 	rs.mux.HandleFunc("GET /v1/tasks/{id}/state", rs.withAuth(rs.handleTaskState))
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/exec", rs.withAuth(rs.handleExec))
+	rs.mux.HandleFunc("POST /v1/tasks/{id}/exec/{exec_id}/cancel", rs.withAuth(rs.handleCancelExec))
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/kill", rs.withAuth(rs.handleKill))
 	rs.mux.HandleFunc("DELETE /v1/tasks/{id}", rs.withAuth(rs.handleDelete))
 	return rs, nil
@@ -184,6 +186,24 @@ func (rs *RunnerServer) handleExec(w http.ResponseWriter, r *http.Request) {
 	// configured one.
 	res.DroppedScope = req.droppedScope
 	writeRunnerJSON(w, http.StatusOK, res)
+}
+
+func (rs *RunnerServer) handleCancelExec(w http.ResponseWriter, r *http.Request) {
+	taskID := r.PathValue("id")
+	if err := ValidateTaskID(taskID); err != nil {
+		writeRunnerErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	execID := r.PathValue("exec_id")
+	if err := ValidateExecID(execID); err != nil {
+		writeRunnerErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := rs.backend.CancelExec(r.Context(), taskID, execID); err != nil {
+		rs.writeBackendErr(w, err)
+		return
+	}
+	writeRunnerJSON(w, http.StatusOK, CancelExecResponse{Canceled: true})
 }
 
 func (rs *RunnerServer) handleKill(w http.ResponseWriter, r *http.Request) {

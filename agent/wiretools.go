@@ -122,16 +122,24 @@ func WireUpstreamProxyFrom(ctx context.Context) string {
 	return strings.TrimSpace(p)
 }
 
+type desyncProbeInput struct {
+	Carrier  *rawHTTPInput `json:"carrier"`
+	Smuggled *rawHTTPInput `json:"smuggled"`
+	Follower *rawHTTPInput `json:"follower"`
+	Variants []string      `json:"variants"`
+}
+
 type rawHTTPInput struct {
-	Method                string         `json:"method"`
-	URL                   string         `json:"url"`
-	Headers               []wire.Header  `json:"headers"`
-	Body                  string         `json:"body"`
-	TLSServerName         string         `json:"tls_server_name"`
-	TimeoutMS             int            `json:"timeout_ms"`
-	RawWire               string         `json:"raw_wire"`
-	AllowAmbiguousFraming *bool          `json:"allow_ambiguous_framing"`
-	Requests              []rawHTTPInput `json:"requests"`
+	Method                string            `json:"method"`
+	URL                   string            `json:"url"`
+	Headers               []wire.Header     `json:"headers"`
+	Body                  string            `json:"body"`
+	TLSServerName         string            `json:"tls_server_name"`
+	TimeoutMS             int               `json:"timeout_ms"`
+	RawWire               string            `json:"raw_wire"`
+	AllowAmbiguousFraming *bool             `json:"allow_ambiguous_framing"`
+	Requests              []rawHTTPInput    `json:"requests"`
+	DesyncProbe           *desyncProbeInput `json:"desync_probe"`
 }
 
 func (in rawHTTPInput) toRequest() wire.RawHTTPRequest {
@@ -152,10 +160,22 @@ const rawWireSchemaDescription = "exact raw HTTP/1.1 request bytes sent verbatim
 const allowAmbiguousFramingDescription = "default true: do not reject or rewrite ambiguous structured framing (Content-Length + Transfer-Encoding, duplicate Content-Length, Content-Length different from body length) and preserve whitespace/control obfuscation bytes around header names; set false for strict token validation."
 
 type raceHTTPInput struct {
-	Requests []rawHTTPInput `json:"requests"`
-	Single   *rawHTTPInput  `json:"single"`
-	Count    int            `json:"count"`
-	Mode     string         `json:"mode"`
+	Requests      []rawHTTPInput `json:"requests"`
+	Single        *rawHTTPInput  `json:"single"`
+	Count         int            `json:"count"`
+	Mode          string         `json:"mode"`
+	Rounds        int            `json:"rounds"`
+	BetweenRounds *rawHTTPInput  `json:"between_rounds"`
+}
+
+func desyncPartSchema(isCarrier bool) map[string]any {
+	props := rawHTTPInputProperties()
+	s := map[string]any{"type": "object", "properties": props}
+	if isCarrier {
+		delete(props, "raw_wire")
+		s["required"] = []any{"url"}
+	}
+	return s
 }
 
 func rawHTTPInputProperties() map[string]any {
@@ -187,6 +207,26 @@ func rawHTTPInputSchema() map[string]any {
 		"type":       "object",
 		"properties": rawHTTPInputProperties(),
 		"required":   []any{"url"},
+	}
+}
+
+func desyncProbeSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"carrier":  desyncPartSchema(true),
+			"smuggled": desyncPartSchema(false),
+			"follower": desyncPartSchema(false),
+			"variants": map[string]any{
+				"type": "array", "maxItems": len(wire.DefaultDesyncVariants),
+				"description": "bounded subset of compiled desync variants; default all six",
+				"items": map[string]any{"type": "string", "enum": []any{
+					wire.DesyncCLTE, wire.DesyncTECL, wire.DesyncTEObfVTab,
+					wire.DesyncTEObfTab, wire.DesyncTEObfSpaceCol, wire.DesyncDualCL,
+				}},
+			},
+		},
+		"required": []any{"carrier", "smuggled", "follower"},
 	}
 }
 
@@ -370,7 +410,8 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 			"obfuscated header bytes (tab, \\u000b, \\u000c, spaces before ':') or custom line endings; url still selects and " +
 			"authorizes the connected host:port, and the raw bytes may carry any Host header for vhost/smuggling tests. " +
 			"Pass requests (1..4) to send a sequence back-to-back on one TCP/TLS connection (pipelining / keep-alive) and " +
-			"read the responses in order from that socket; for response-queue desync or internal vhost routing, send an ambiguous/obfuscated framing carrier followed by a normal witness request on the same socket, independent of other clients' traffic. Otherwise one request is sent. Follows no redirects and never uses " +
+			"read the responses in order from that socket; for response-queue desync or internal vhost routing, send an ambiguous/obfuscated framing carrier followed by a normal witness request on the same socket, independent of other clients' traffic. " +
+			"Alternatively pass desync_probe {carrier, smuggled, follower, variants} to compile bounded HTTP/1.1 framing variants (cl_te, te_cl, te_obf_vtab, te_obf_tab, te_obf_space_colon, dual_cl) in Go, establish follower baseline on a clean connection, send carrier+smuggled then follower on one keep-alive socket pinned to carrier's URL, and report status/headers/skeleton deviations. Arbitrary Host headers (including non-DNS internal vhosts) are accepted on all three requests without changing the pinned socket; every response is recorded in task traffic. Otherwise one request is sent. Follows no redirects and never uses " +
 			"the recording proxy; when the operator configured a Global Proxy, the validated target address is reached through " +
 			"that proxy. Validates every target through the task egress policy and records each raw request/response in task " +
 			"traffic; returns status/exchange_id/response for a single request or per-response summaries for a sequence.",
@@ -381,6 +422,7 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 				"description": "1..4 raw requests sent back-to-back on one TCP/TLS connection (all must share scheme://host:port); responses are read in order from that socket. Alternative to the top-level single-request fields.",
 				"items":       rawHTTPInputSchema(),
 			}
+			props["desync_probe"] = desyncProbeSchema()
 			return map[string]any{"type": "object", "properties": props}
 		}(),
 		ReadOnly: func(json.RawMessage) bool { return false },
@@ -391,6 +433,13 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 			var in rawHTTPInput
 			if err := json.Unmarshal(input, &in); err != nil {
 				return actool.Errorf("invalid RawHTTP input: " + err.Error()), nil
+			}
+			if in.DesyncProbe != nil {
+				if len(in.Requests) > 0 || strings.TrimSpace(in.URL) != "" || in.Method != "" || len(in.Headers) > 0 ||
+					in.Body != "" || in.RawWire != "" || in.TimeoutMS != 0 || in.TLSServerName != "" || in.AllowAmbiguousFraming != nil {
+					return actool.Errorf("RawHTTP: pass either desync_probe or the top-level single/sequence fields, not both"), nil
+				}
+				return runRawHTTPDesync(ctx, input, in.DesyncProbe)
 			}
 			if len(in.Requests) > 0 {
 				if strings.TrimSpace(in.URL) != "" || in.Method != "" || len(in.Headers) > 0 || in.Body != "" || in.RawWire != "" ||
@@ -595,6 +644,157 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 	})
 }
 
+func runRawHTTPDesync(ctx context.Context, input json.RawMessage, dp *desyncProbeInput) (actool.Result, error) {
+	if dp == nil || dp.Carrier == nil || dp.Smuggled == nil || dp.Follower == nil {
+		return actool.Errorf("RawHTTP desync_probe requires carrier, smuggled and follower"), nil
+	}
+	carrier := dp.Carrier.toRequest()
+	smuggled := dp.Smuggled.toRequest()
+	follower := dp.Follower.toRequest()
+	if strings.TrimSpace(carrier.URL) == "" {
+		return actool.Errorf("RawHTTP desync_probe carrier url is required"), nil
+	}
+	if err := validateWireRequests(ctx, "RawHTTP", []wire.RawHTTPRequest{carrier}); err != nil {
+		return actool.Errorf(err.Error()), nil
+	}
+	if WireRecorderFrom(ctx) == nil {
+		return actool.Errorf("RawHTTP requires task traffic recording"), nil
+	}
+	probe := wire.DesyncProbeRequest{Carrier: carrier, Smuggled: smuggled, Follower: follower, Variants: dp.Variants}
+	if _, err := wire.CompileDesyncProbe(probe); err != nil {
+		return actool.Errorf(err.Error()), nil
+	}
+	if err := intercept.CheckStatefulTool(ctx, "RawHTTP", input, "", ""); err != nil {
+		return actool.Errorf(err.Error()), nil
+	}
+	stopHeartbeat := intercept.StartStatefulHeartbeat(ctx)
+	defer stopHeartbeat()
+	check := func() error { return intercept.CheckStatefulTool(ctx, "RawHTTP", input, "", "") }
+	probe.SendCheck = check
+	res, err := wire.DesyncProbe(ctx, probe, wirePolicyDial(ctx, "RawHTTP"))
+	if err != nil && len(res.Variants) == 0 && len(res.Baseline.ResponseHead) == 0 {
+		if res.Baseline.TransportError {
+			notifyWireTransportError(ctx, carrier)
+		}
+		if res.Baseline.MaybeSent {
+			out := map[string]any{
+				"error":      err.Error(),
+				"maybe_sent": true,
+			}
+			if res.Baseline.RequestBytesSent > 0 {
+				out["request_bytes_sent"] = res.Baseline.RequestBytesSent
+			}
+			b, _ := json.Marshal(out)
+			return actool.Errorf(string(b)), nil
+		}
+		return actool.Errorf(err.Error()), nil
+	}
+	exchangeIDs := []string{}
+	var recordingErrors []string
+	recordRaw := func(label string, raw []byte, r wire.RawHTTPResult, fallbackErr string) string {
+		if len(r.ResponseHead) == 0 || r.StatusCode == 0 {
+			return ""
+		}
+		rawReq := wire.RawHTTPRequest{URL: carrier.URL, RawWire: raw}
+		failure := r.Error
+		if failure == "" {
+			failure = fallbackErr
+		}
+		id, rerr := recordWireExchange(ctx, rawReq, r, failure)
+		if rerr != nil {
+			recordingErrors = append(recordingErrors, fmt.Sprintf("%s: %v", label, rerr))
+			return ""
+		}
+		exchangeIDs = append(exchangeIDs, id)
+		return id
+	}
+	baselineRaw := append(append([]byte(nil), res.Baseline.RequestHead...), res.Baseline.RequestBody...)
+	baselineID := recordRaw("baseline", baselineRaw, res.Baseline, errString(err))
+	baselineSummary := map[string]any{
+		"status": res.Baseline.StatusCode, "status_line": res.Baseline.StatusLine, "headers": res.Baseline.Headers,
+		"body": string(res.Baseline.Body), "duration_ms": res.Baseline.DurationMS, "truncated": res.Baseline.Truncated,
+	}
+	if baselineID != "" {
+		baselineSummary["exchange_id"] = baselineID
+	}
+	if res.Baseline.Error != "" {
+		baselineSummary["error"] = res.Baseline.Error
+	}
+	incomplete := err != nil || res.Baseline.Truncated || res.Baseline.Error != ""
+	notifiedTransport := false
+	var variants []map[string]any
+	for _, vr := range res.Variants {
+		entry := map[string]any{
+			"variant": vr.Variant, "baseline_match": vr.BaselineMatch, "status_changed": vr.StatusChanged,
+			"headers_changed": vr.HeadersChanged, "skeleton_changed": vr.SkeletonChanged,
+			"response_count": vr.ResponseCount, "follower_status": vr.FollowerStatus,
+			"follower_skeleton": vr.FollowerSkeleton, "follower_header_fp": vr.FollowerHeaderFP,
+		}
+		if vr.Deviation != "" {
+			entry["deviation"] = vr.Deviation
+		}
+		if vr.Error != "" {
+			entry["error"] = vr.Error
+			incomplete = true
+		}
+		if vr.TransportError {
+			incomplete = true
+			if !notifiedTransport {
+				notifiedTransport = true
+				notifyWireTransportError(ctx, carrier)
+			}
+		}
+		if vr.CarrierResponse != nil {
+			raw := append(append([]byte(nil), vr.CarrierResponse.RequestHead...), vr.CarrierResponse.RequestBody...)
+			if id := recordRaw(vr.Variant+"/carrier", raw, *vr.CarrierResponse, vr.Error); id != "" {
+				entry["carrier_exchange_id"] = id
+			}
+		}
+		if vr.SmuggledResponse != nil {
+			raw := append(append([]byte(nil), vr.SmuggledResponse.RequestHead...), vr.SmuggledResponse.RequestBody...)
+			if id := recordRaw(vr.Variant+"/smuggled", raw, *vr.SmuggledResponse, vr.Error); id != "" {
+				entry["smuggled_exchange_id"] = id
+			}
+		}
+		if vr.FollowerResponse != nil {
+			raw := append(append([]byte(nil), vr.FollowerResponse.RequestHead...), vr.FollowerResponse.RequestBody...)
+			if id := recordRaw(vr.Variant+"/follower", raw, *vr.FollowerResponse, vr.Error); id != "" {
+				entry["follower_exchange_id"] = id
+			}
+		}
+		if vr.CarrierResponse != nil && (vr.CarrierResponse.Truncated || vr.CarrierResponse.Error != "") {
+			incomplete = true
+		}
+		if vr.SmuggledResponse != nil && (vr.SmuggledResponse.Truncated || vr.SmuggledResponse.Error != "") {
+			incomplete = true
+		}
+		if vr.FollowerResponse != nil && (vr.FollowerResponse.Truncated || vr.FollowerResponse.Error != "") {
+			incomplete = true
+		}
+		variants = append(variants, entry)
+	}
+	out := map[string]any{"baseline": baselineSummary, "variants": variants, "exchange_ids": exchangeIDs}
+	if err != nil {
+		out["error"] = err.Error()
+	}
+	if len(recordingErrors) > 0 {
+		out["recording_errors"] = recordingErrors
+		incomplete = true
+	}
+	b, _ := json.Marshal(out)
+	if incomplete {
+		return actool.Errorf(string(b)), nil
+	}
+	return actool.Text(string(b)), nil
+}
+
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
 func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 	raw := rawHTTPInputSchema()
 	return actool.Build(actool.Spec{
@@ -604,6 +804,8 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 			"all requests together; requests may target different endpoints/origins and may carry different Cookie/Authorization headers. " +
 			"h2_single_packet sends all requests as HTTP/2 streams on one TLS/H2 connection, initial frames without END_STREAM and final END_STREAM frames in one write; " +
 			"h2_single_packet requires one scheme://host:port and equal timeout_ms (raw_wire is accepted only in last_byte_h1 mode). " +
+			"Use rounds (1..25, default 1) to repeat the barrier and optional between_rounds (one sequential request on a clean connection between barriers) to reset or switch session state; total wire requests per call are capped at 256. " +
+			"The result groups responses by (status, skeleton, header_fp, set_cookie_names) with count, temporal dispersion and exemplar exchange_ids, putting minority/atypical buckets first. " +
 			"Use when a session, authentication, balance or authorization state is written and checked in non-atomic steps (TOCTOU/race), " +
 			"or whenever concurrent requests must be released together: do NOT emulate a race with sequential curl or Python/Bash threads. " +
 			"For a short asymmetric read/write race, use an asymmetric fan-out in one requests call (for example 1-3 mutating requests plus 10-20 concurrent reads on the same barrier, up to 32), and re-establish or verify a valid session between bursts when a write alters session state. " +
@@ -631,6 +833,16 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 					"type": "string", "enum": []any{wire.ModeLastByteH1, wire.ModeH2SinglePacket},
 					"description": "synchronization mode (default last_byte_h1)",
 				},
+				"rounds": map[string]any{
+					"type": "integer", "minimum": 1, "maximum": wire.MaxRaceRounds,
+					"description": "number of barriers (1..25, default 1); total requests including between_rounds are capped at 256",
+				},
+				"between_rounds": map[string]any{
+					"type":        "object",
+					"description": "optional sequential request on a clean connection between consecutive barriers (requires rounds >= 2) to reset or switch session state",
+					"properties":  raw["properties"],
+					"required":    raw["required"],
+				},
 			},
 		},
 		ReadOnly: func(json.RawMessage) bool { return false },
@@ -642,7 +854,17 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 			if err := json.Unmarshal(input, &in); err != nil {
 				return actool.Errorf("invalid RaceHTTP input: " + err.Error()), nil
 			}
-			rr := wire.RaceHTTPRequest{Count: in.Count, Mode: in.Mode}
+			rounds := in.Rounds
+			if rounds == 0 {
+				rounds = 1
+			}
+			if rounds < 1 || rounds > wire.MaxRaceRounds {
+				return actool.Errorf(fmt.Sprintf("RaceHTTP rounds must be 1..%d, got %d", wire.MaxRaceRounds, rounds)), nil
+			}
+			if in.BetweenRounds != nil && rounds < 2 {
+				return actool.Errorf("RaceHTTP between_rounds requires rounds >= 2"), nil
+			}
+			rr := wire.RaceHTTPRequest{Count: in.Count, Mode: in.Mode, Rounds: rounds}
 			for _, r := range in.Requests {
 				rr.Requests = append(rr.Requests, r.toRequest())
 			}
@@ -650,12 +872,30 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 				s := in.Single.toRequest()
 				rr.Single = &s
 			}
+			var betweenReq *wire.RawHTTPRequest
+			if in.BetweenRounds != nil {
+				b := in.BetweenRounds.toRequest()
+				betweenReq = &b
+				rr.BetweenRounds = betweenReq
+			}
 			reqs, err := wire.ExpandRaceRequests(rr)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
+			totalRequests := rounds * len(reqs)
+			if betweenReq != nil {
+				totalRequests += rounds - 1
+			}
+			if totalRequests > wire.MaxRaceTotalRequests {
+				return actool.Errorf(fmt.Sprintf("RaceHTTP total requests (%d rounds x %d + between) exceed %d", rounds, len(reqs), wire.MaxRaceTotalRequests)), nil
+			}
 			if err := validateWireRequests(ctx, "RaceHTTP", reqs); err != nil {
 				return actool.Errorf(err.Error()), nil
+			}
+			if betweenReq != nil {
+				if err := validateWireRequests(ctx, "RaceHTTP", []wire.RawHTTPRequest{*betweenReq}); err != nil {
+					return actool.Errorf("RaceHTTP between_rounds: " + err.Error()), nil
+				}
 			}
 			if WireRecorderFrom(ctx) == nil {
 				return actool.Errorf("RaceHTTP requires task traffic recording"), nil
@@ -665,6 +905,9 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 					if len(reqs[i].RawWire) > 0 {
 						return actool.Errorf(fmt.Sprintf("RaceHTTP request %d: raw_wire is not supported in h2_single_packet mode; use last_byte_h1", i)), nil
 					}
+				}
+				if betweenReq != nil && len(betweenReq.RawWire) > 0 {
+					return actool.Errorf("RaceHTTP between_rounds: raw_wire is not supported in h2_single_packet mode; use last_byte_h1"), nil
 				}
 			}
 			// Lease acquisition happens only after batch-shape, target and
@@ -694,17 +937,18 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 			}
 			for i := range res.Attempts {
 				a := &res.Attempts[i]
+				req := reqs[i%len(reqs)]
 				if len(a.ResponseHead) == 0 && a.TransportError {
-					key := wireRequestMethod(reqs[i]) + " " + reqs[i].URL
+					key := wireRequestMethod(req) + " " + req.URL
 					if !notifiedTransport[key] {
 						notifiedTransport[key] = true
-						notifyWireTransportError(ctx, reqs[i])
+						notifyWireTransportError(ctx, req)
 					}
 				}
 				if len(a.ResponseHead) == 0 || a.StatusCode == 0 {
 					continue
 				}
-				id, rerr := recordWireExchange(ctx, reqs[i], *a, a.Error)
+				id, rerr := recordWireExchange(ctx, req, *a, a.Error)
 				if rerr != nil {
 					perAttemptRecording[i] = rerr.Error()
 					recordingErrors = append(recordingErrors, fmt.Sprintf("attempt %d: %v", i, rerr))
@@ -713,6 +957,29 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 				a.ExchangeID = id
 				res.ExchangeIDs = append(res.ExchangeIDs, id)
 			}
+			betweenRecording := make([]string, len(res.BetweenAttempts))
+			for i := range res.BetweenAttempts {
+				b := &res.BetweenAttempts[i]
+				if len(b.ResponseHead) == 0 && b.TransportError && betweenReq != nil {
+					key := wireRequestMethod(*betweenReq) + " " + betweenReq.URL
+					if !notifiedTransport[key] {
+						notifiedTransport[key] = true
+						notifyWireTransportError(ctx, *betweenReq)
+					}
+				}
+				if len(b.ResponseHead) == 0 || b.StatusCode == 0 || betweenReq == nil {
+					continue
+				}
+				id, rerr := recordWireExchange(ctx, *betweenReq, *b, b.Error)
+				if rerr != nil {
+					betweenRecording[i] = rerr.Error()
+					recordingErrors = append(recordingErrors, fmt.Sprintf("between round %d: %v", i+1, rerr))
+					continue
+				}
+				b.ExchangeID = id
+				res.ExchangeIDs = append(res.ExchangeIDs, id)
+			}
+			res.Buckets = wire.BuildRaceBuckets(res.Attempts)
 			type attemptSummary struct {
 				Index          int    `json:"index"`
 				Status         int    `json:"status"`
@@ -723,9 +990,9 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 				RecordingError string `json:"recording_error,omitempty"`
 			}
 			attempts := make([]attemptSummary, 0, len(res.Attempts))
-			incomplete := err != nil
+			incomplete := err != nil || len(recordingErrors) > 0
 			for i, a := range res.Attempts {
-				if a.Error != "" || a.Truncated {
+				if a.Error != "" || a.Truncated || perAttemptRecording[i] != "" {
 					incomplete = true
 				}
 				attempts = append(attempts, attemptSummary{
@@ -733,14 +1000,36 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 					Truncated: a.Truncated, Error: a.Error, RecordingError: perAttemptRecording[i],
 				})
 			}
+			betweenAttempts := make([]map[string]any, 0, len(res.BetweenAttempts))
+			for i, b := range res.BetweenAttempts {
+				entry := map[string]any{
+					"round": i + 1, "status": b.StatusCode, "exchange_id": b.ExchangeID,
+					"duration_ms": b.DurationMS, "truncated": b.Truncated,
+				}
+				if b.Error != "" {
+					entry["error"] = b.Error
+				}
+				if betweenRecording[i] != "" {
+					entry["recording_error"] = betweenRecording[i]
+				}
+				if b.Error != "" || b.Truncated || betweenRecording[i] != "" {
+					incomplete = true
+				}
+				betweenAttempts = append(betweenAttempts, entry)
+			}
 			out := map[string]any{
 				"mode":                res.Mode,
+				"rounds":              res.Rounds,
 				"count":               res.Count,
 				"status_distribution": res.StatusDistribution,
 				"header_signatures":   res.HeaderSignatures,
+				"buckets":             res.Buckets,
 				"time_window_ms":      res.TimeWindowMS,
 				"exchange_ids":        res.ExchangeIDs,
 				"attempts":            attempts,
+			}
+			if len(betweenAttempts) > 0 {
+				out["between_attempts"] = betweenAttempts
 			}
 			if err != nil {
 				out["error"] = err.Error()
