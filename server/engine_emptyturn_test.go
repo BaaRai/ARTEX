@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/norma/llm"
 )
@@ -204,4 +205,45 @@ func TestSteerHooksStopNudgesEmptyTurn(t *testing.T) {
 			t.Fatalf("should not inject without a counter: %v", blocking)
 		}
 	})
+}
+
+func TestRunIntentEmptyCompletionIsExhausted(t *testing.T) {
+	g := newGateServer(t)
+	task := g.newTask(t, db.TaskCreateOptions{})
+
+	intentID, err := task.Store.AddIntent(
+		map[string]any{"summary": "test empty worker completion"},
+		1, nil, "planner",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	intent, token, claimedAt := g.s.engine.claimNext(task, "work#1")
+	if intent == nil {
+		t.Fatal("no intent claimed")
+	}
+
+	worker := agent.NewWorker(
+		stopReasonProvider{stop: "end_turn"},
+		"test-model", g.m.dir, nil, 0, 8,
+	)
+
+	g.s.engine.runIntent(
+		context.Background(), task, "work#1",
+		worker, intent, token, claimedAt, "", "",
+	)
+
+	var state string
+	err = g.m.pg.QueryRow(
+		`SELECT state FROM exploration_nodes WHERE id = $1`,
+		intentID,
+	).Scan(&state)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if state != "exhausted" {
+		t.Fatalf("empty completion state = %q, want exhausted", state)
+	}
 }
