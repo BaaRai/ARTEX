@@ -345,7 +345,9 @@ export function sessionsTabReducer(state: SessionsTabState, action: SessionsTabA
       const { segment } = action;
       return {
         ...state,
-        nav: { ...state.nav, selectedSessionId: action.id, listOpen: false },
+        // Creating a session is an explicit choice, so a later stale boot snapshot
+        // (mainSegmentsResolved) must not revert the selection to its current segment.
+        nav: { ...state.nav, selectedSessionId: action.id, listOpen: false, explicitSelection: true },
         main: {
           ...state.main,
           segs: [segment, ...state.main.segs.filter((m) => m.seq !== segment.seq)],

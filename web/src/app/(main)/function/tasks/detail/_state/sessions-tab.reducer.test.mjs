@@ -176,6 +176,7 @@ test("mainSegmentsResolved merges rather than drops a concurrently created segme
     [1, 0],
   );
   assert.equal(s.main.currentSeg, 1);
+  assert.equal(s.nav.selectedSessionId, "s-main-1");
 });
 
 test("creating a main session prepends it, seeds the cache and clears the input", () => {
