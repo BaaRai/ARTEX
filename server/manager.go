@@ -1619,6 +1619,9 @@ func (m *Manager) LoadExisting() []*Task {
 		t := m.taskFromPG(pt)
 		m.tasks[id] = t
 		loaded = append(loaded, t)
+		if m.stagnation != nil {
+			m.stagnation.markStartupTask(id)
+		}
 	}
 	if m.active == "" {
 		var newest *Task
