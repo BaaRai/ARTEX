@@ -4388,7 +4388,7 @@ func (s *Server) settingsPayload() map[string]any {
 		"proxy_check_url":          maskedSecret(proxyCheckURL), // echo URL for the pool health check, masked when set (a path or query can hold a token), "" = reachability only
 		"proxy_check_url_set":      proxyCheckURL != "",
 		"python_interpreter":       strings.TrimSpace(pyStored), // user/auto-set value (empty = use runtime detection)
-		"workers":                  s.m.Workers(),               // number of concurrent worker agents (default 3); applies to tasks started afterwards
+		"workers":                  s.m.Workers(),               // number of concurrent worker agents (default 3, max 64); raising it grows every started task's pool immediately; lowering it never shrinks a live pool
 		"task_concurrency_enabled": concOn,                      // task concurrency cap switch (default off)
 		"task_concurrency_limit":   concLimit,                   // max simultaneously running tasks (default 5 when enabled)
 		// LLM failover pool. Default off; when on, agents on the global active profile automatically
@@ -4470,7 +4470,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		GlobalProxy      *string `json:"global_proxy"`       // global egress proxy (http/https/socks5); null = keep, "" = clear (direct)
 		ProxyCheckURL    *string `json:"proxy_check_url"`    // echo URL for the pool health check (http/https); null or masked = keep, "" = clear
 		PythonInterp     *string `json:"python_interpreter"` // python interpreter path for the custom script tool
-		Workers          *int    `json:"workers"`            // number of concurrent worker agents (>0); applies to tasks started afterwards
+		Workers          *int    `json:"workers"`            // number of concurrent worker agents (1..64, >64 is a 400); raising it grows every started task's pool immediately; lowering it never shrinks a live pool
 		// task concurrency cap: max simultaneously "running" tasks. Off = unlimited; on, new tasks beyond the cap queue and start automatically as slots free up.
 		ConcurrencyEnabled *bool `json:"task_concurrency_enabled"`
 		ConcurrencyLimit   *int  `json:"task_concurrency_limit"`
@@ -4601,6 +4601,15 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		if err := s.m.SetWorkers(*req.Workers); err != nil {
 			writeErr(w, 400, err.Error())
 			return
+		}
+		// Raising the setting grows every started task's pool now (terminal tasks
+		// excepted); lowering it never shrinks a live pool.
+		if s.engine != nil {
+			for _, t := range s.m.List() {
+				if s.engine.Started(t.ID) {
+					s.engine.growWorkers(t)
+				}
+			}
 		}
 	}
 	if req.ConcurrencyEnabled != nil || req.ConcurrencyLimit != nil {

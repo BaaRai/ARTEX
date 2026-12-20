@@ -431,8 +431,11 @@ func (m *Manager) SetConcurrency(enabled bool, limit int) error {
 	return m.pg.SetSetting(settingConcurrencyOn, strconv.FormatBool(enabled))
 }
 
-// Workers returns the configured concurrent work-agent count (default 3). Read
-// per-task at engine.Run, so a change applies to tasks started afterwards.
+// Workers returns the configured concurrent work-agent count (default 3). Run
+// reads it at task start; raising it grows every started task's pool at once
+// (Engine.growWorkers), and lowering it never shrinks a live pool. A stored
+// value above maxWorkers (written before SetWorkers had a bound) reads as
+// maxWorkers, so a legacy workers=2000 cannot grow pools past the bound.
 func (m *Manager) Workers() int {
 	v, ok, err := m.pg.GetSetting(settingWorkers)
 	if err != nil || !ok {
@@ -442,13 +445,21 @@ func (m *Manager) Workers() int {
 	if err != nil || n <= 0 {
 		return defaultWorkers
 	}
-	return n
+	return min(n, maxWorkers)
 }
 
-// SetWorkers persists the concurrent work-agent count. Values <=0 are rejected.
+// maxWorkers bounds the workers setting. A raise starts loops in every started
+// task, so a mistyped value must not spawn thousands of goroutines per task.
+const maxWorkers = 64
+
+// SetWorkers persists the concurrent work-agent count. Values outside
+// 1..maxWorkers are rejected.
 func (m *Manager) SetWorkers(n int) error {
 	if n <= 0 {
 		return fmt.Errorf("workers must be >0")
+	}
+	if n > maxWorkers {
+		return fmt.Errorf("workers must be <=%d", maxWorkers)
 	}
 	return m.pg.SetSetting(settingWorkers, strconv.Itoa(n))
 }

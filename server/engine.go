@@ -110,6 +110,13 @@ type Engine struct {
 	started  sync.Map // taskID -> bool, so Run is idempotent per task
 	lastAct  sync.Map // taskID -> int64 unix, last planner/worker activity (heartbeat)
 	llmCalls sync.Map // taskID -> *int64, actual planner/worker/main-agent LLM calls
+
+	// workerCount is the number of work#N loops started for a task. Run and
+	// growWorkers raise it to the workers setting; it never shrinks, because a
+	// live workerLoop may hold a claim that cancelling it would disturb.
+	workerCount sync.Map // taskID -> int
+	workerMu    sync.Mutex
+
 	// quiet-mode (#79): open-goal fingerprint recorded at the end of the last
 	// completed planning round, per task. Edge-triggered rounds are skipped
 	// while it is unchanged and work is still in flight.
@@ -331,6 +338,25 @@ func (e *Engine) registerTaskRoutines(parent context.Context, taskID string, cou
 	return rt
 }
 
+// addTaskRoutines reserves count more goroutines in a task runtime that Run
+// already created. It never creates a runtime: a grown loop must share the
+// task's run context so StopTask and Pause reach it. It returns nil when the
+// task has no runtime or the engine is draining. Callers hold deleteMu for
+// reading, as for registerTaskRoutines.
+func (e *Engine) addTaskRoutines(taskID string, count int) *taskRuntime {
+	e.runtimeMu.Lock()
+	defer e.runtimeMu.Unlock()
+	if e.draining {
+		return nil
+	}
+	rt := e.runtimes[taskID]
+	if rt == nil {
+		return nil
+	}
+	rt.wg.Add(count)
+	return rt
+}
+
 func runTaskRoutine(rt *taskRuntime, fn func(context.Context)) {
 	go func() {
 		defer rt.wg.Done()
@@ -428,6 +454,7 @@ func (e *Engine) StopTask(taskID string) {
 	e.runtimeMu.Unlock()
 
 	e.started.Delete(taskID)
+	e.workerCount.Delete(taskID)
 	e.lastAct.Delete(taskID)
 	e.llmCalls.Delete(taskID)
 	e.paused.Delete(taskID)
@@ -522,6 +549,53 @@ func (e *Engine) execContextFor(parent context.Context, taskID string) context.C
 func (e *Engine) IsPaused(taskID string) bool {
 	v, ok := e.paused.Load(taskID)
 	return ok && v.(bool)
+}
+
+// growWorkers raises a started task's work#N loop count to the current workers
+// setting and returns the count now running. It never shrinks: a live
+// workerLoop may hold a claim, and cancelling it would disturb that claim. New
+// loops pass through the same pause, settle, budget and terminal-status gates
+// in workerLoop as the loops started by Run. A terminal task is not grown: its
+// loops only idle, so new ones would be goroutines with no work. A task with no
+// runtime (Run never registered one, or StopTask removed it) is not grown.
+func (e *Engine) growWorkers(t *Task) int {
+	if t == nil {
+		return 0
+	}
+	e.deleteMu.RLock()
+	defer e.deleteMu.RUnlock()
+	if e.IsDeleting(t.ID) || !e.Started(t.ID) {
+		return 0
+	}
+	e.workerMu.Lock()
+	defer e.workerMu.Unlock()
+	v, ok := e.workerCount.Load(t.ID)
+	if !ok {
+		return 0 // Run has not registered this task's loops (or failed to)
+	}
+	cur := v.(int)
+	target := e.m.Workers()
+	if target <= cur || isTerminalStatus(t.lifecycleSnapshot().Status) {
+		return cur
+	}
+	rt := e.addTaskRoutines(t.ID, target-cur)
+	if rt == nil {
+		return cur // no runtime for this task, or the engine is draining
+	}
+	for i := cur; i < target; i++ {
+		name := fmt.Sprintf("work#%d", i+1)
+		runTaskRoutine(rt, func(loopCtx context.Context) { e.workerLoop(loopCtx, t, name) })
+	}
+	e.workerCount.Store(t.ID, target)
+	return target
+}
+
+// taskWorkers reports how many work#N loops have been started for a task.
+func (e *Engine) taskWorkers(taskID string) int {
+	if v, ok := e.workerCount.Load(taskID); ok {
+		return v.(int)
+	}
+	return 0
 }
 
 // Started reports whether the engine loops are running for a task.
@@ -981,7 +1055,6 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 			Summary: "sandbox=off: task running without container sandbox (ARTEX_SANDBOX=off)",
 		})
 	}
-	workers := e.m.Workers()
 	e.deleteMu.RLock()
 	if e.IsDeleting(t.ID) {
 		e.deleteMu.RUnlock()
@@ -989,10 +1062,19 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 	}
 	if _, loaded := e.started.LoadOrStore(t.ID, true); loaded {
 		e.deleteMu.RUnlock()
-		t.Notify() // already running — just nudge a planning round
+		e.growWorkers(t) // the workers setting may have been raised since the task started
+		t.Notify()       // already running — just nudge a planning round
 		return
 	}
+	// The setting is read under workerMu so a concurrent growWorkers (settings
+	// PUT) either sees this start's count or runs after it and raises it.
+	e.workerMu.Lock()
+	workers := e.m.Workers()
 	rt := e.registerTaskRoutines(ctx, t.ID, 2+workers)
+	if rt != nil {
+		e.workerCount.Store(t.ID, workers)
+	}
+	e.workerMu.Unlock()
 	e.deleteMu.RUnlock()
 	if rt == nil {
 		e.started.Delete(t.ID)
