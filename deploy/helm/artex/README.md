@@ -199,19 +199,26 @@ its pod is gone, restores the dump into an empty database in one transaction, an
 again. At the first error it stops and leaves the panel stopped; it can be run again.
 
 If the keys were rotated after the backup, run the next block first, with the same `backup`: at
-startup the panel refuses a key that cannot open every stored secret. The block checks the archive,
-stops the panel, and unpacks `artex-keys.tar` into the keys volume (claim `artex-keys`) from a
-one-off pod with the panel's image and pull secrets. When `existingSecret` sets `ARTEX_SECRET_KEY`, also put the value saved with
-the backup back into that Secret. Only then run the last block, which starts the panel.
+startup the panel refuses a key that cannot open every stored secret. The block checks that the
+archive holds `secret.key`, reads the panel's image, keys claim, pull secrets and placement from its
+Deployment, stops the panel, and unpacks only `secret.key` into that claim from a one-off pod. It
+keeps the current `jwt.key`: the backup's `jwt.key` would accept again the sessions the rotation
+revoked. When `existingSecret` sets `ARTEX_SECRET_KEY`, skip the block and put the value saved with
+the backup back into that Secret instead. Only then run the last block, which starts the panel.
 
 ```bash
 (
   set -eo pipefail
   backup=artex-backup-YYYYMMDDTHHMMSSZ   # the directory the backup printed
-  tar -tf "$backup/artex-keys.tar" >/dev/null
-  image=$(kubectl -n artex get deployment artex-panel \
-    -o jsonpath='{.spec.template.spec.containers[?(@.name=="artex")].image}')
-  pull=$(kubectl -n artex get deployment artex-panel -o jsonpath='{.spec.template.spec.imagePullSecrets}')
+  tar -xOf "$backup/artex-keys.tar" ./secret.key >/dev/null
+  get() { kubectl -n artex get deployment artex-panel -o jsonpath="{.spec.template.spec.$1}"; }
+  image=$(get 'containers[?(@.name=="artex")].image')
+  claim=$(get 'volumes[?(@.name=="keys")].persistentVolumeClaim.claimName')
+  pull=$(get imagePullSecrets)
+  nodes=$(get nodeSelector)
+  affinity=$(get affinity)
+  tolerations=$(get tolerations)
+  : "${image:?no panel image}" "${claim:?no keys claim}"
   kubectl -n artex scale deployment/artex-panel --replicas=0
   while :; do
     pods=$(kubectl -n artex get pods -o name \
@@ -220,11 +227,12 @@ the backup back into that Secret. Only then run the last block, which starts the
     sleep 2
   done
   kubectl -n artex run artex-keys-restore --rm -i --quiet --restart=Never --image="$image" \
-    --overrides='{"spec":{"imagePullSecrets":'"${pull:-[]}"',"containers":[{"name":"artex-keys-restore","image":"'"$image"'",
-      "stdin":true,"stdinOnce":true,"command":["tar","-C","/app/keys","-xf","-"],
-      "securityContext":{"runAsUser":0},
+    --overrides='{"spec":{"imagePullSecrets":'"${pull:-null}"',"nodeSelector":'"${nodes:-null}"',
+      "affinity":'"${affinity:-null}"',"tolerations":'"${tolerations:-null}"',
+      "containers":[{"name":"artex-keys-restore","image":"'"$image"'","stdin":true,"stdinOnce":true,
+      "command":["tar","-C","/app/keys","-xf","-","./secret.key"],"securityContext":{"runAsUser":0},
       "volumeMounts":[{"name":"keys","mountPath":"/app/keys"}]}],
-      "volumes":[{"name":"keys","persistentVolumeClaim":{"claimName":"artex-keys"}}]}}' \
+      "volumes":[{"name":"keys","persistentVolumeClaim":{"claimName":"'"$claim"'"}}]}}' \
     <"$backup/artex-keys.tar"
 )
 ```
