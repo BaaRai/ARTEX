@@ -183,12 +183,28 @@ type EgressLifecycleRecord struct {
 	Event  string `json:"event"`
 	Proxy  string `json:"proxy"`
 	Seq    uint64 `json:"seq"`
+	// Reason says why a proxy_stop was written (EgressStopReason*); empty on
+	// proxy_start.
+	Reason string `json:"reason,omitempty"`
 	*EgressLifecycleFields
 }
+
+// Reasons a proxy_stop record carries.
+const (
+	// EgressStopReasonShutdown: the proxy was asked to stop (SIGINT/SIGTERM).
+	EgressStopReasonShutdown = "shutdown"
+	// EgressStopReasonListenerError: a listener failed and the proxy exits
+	// with an error.
+	EgressStopReasonListenerError = "listener_error"
+)
 
 // EgressPolicySHA256 fingerprints a proxy's scope without naming it: the hex
 // sha256 of the JSON object {"domains":[...],"cidrs":[...],"deny":[...]} with
 // each list sorted and each deny rule written as "kind:pattern".
+//
+// It is for change detection only (did the scope differ between two proxy
+// starts), not confidentiality: it is unsalted, so anyone who can guess the
+// scope lists can confirm the guess against it.
 func EgressPolicySHA256(domains, cidrs []string, deny []DenyRule) string {
 	rules := make([]string, 0, len(deny))
 	for _, r := range deny {
@@ -286,12 +302,14 @@ func (l *EgressLogger) Log(e EgressLogEntry) {
 	if e.TaskID == "" {
 		e.TaskID = l.taskID
 	}
-	if e.TS == "" {
-		e.TS = time.Now().UTC().Format(time.RFC3339Nano)
-	}
 	e.Proxy = l.id
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	// ts and seq are both taken under the lock, so file order, seq order and
+	// ts order agree.
+	if e.TS == "" {
+		e.TS = time.Now().UTC().Format(time.RFC3339Nano)
+	}
 	e.Seq = l.seq.Add(1)
 	raw, err := json.Marshal(e)
 	if err != nil {
@@ -301,21 +319,23 @@ func (l *EgressLogger) Log(e EgressLogEntry) {
 }
 
 // LogLifecycle writes one lifecycle record (event proxy_start or proxy_stop)
-// with the same proxy id and seq sequence as the connection records. fields
+// with the same proxy id and seq sequence as the connection records. reason is
+// the proxy_stop cause (EgressStopReason*) and empty for proxy_start; fields
 // may be nil (proxy_stop).
-func (l *EgressLogger) LogLifecycle(event string, fields *EgressLifecycleFields) {
+func (l *EgressLogger) LogLifecycle(event, reason string, fields *EgressLifecycleFields) {
 	if l == nil || event == "" {
 		return
 	}
 	rec := EgressLifecycleRecord{
 		TaskID:                l.taskID,
-		TS:                    time.Now().UTC().Format(time.RFC3339Nano),
 		Event:                 event,
 		Proxy:                 l.id,
+		Reason:                reason,
 		EgressLifecycleFields: fields,
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	rec.TS = time.Now().UTC().Format(time.RFC3339Nano)
 	rec.Seq = l.seq.Add(1)
 	raw, err := json.Marshal(rec)
 	if err != nil {

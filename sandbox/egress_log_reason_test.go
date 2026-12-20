@@ -301,9 +301,9 @@ const policySHA256AExample = "2a913e9556e39687bc2c5d140f54908764d234533ab69ab74b
 func TestEgressLifecycleRecords(t *testing.T) {
 	logFile := filepath.Join(t.TempDir(), "egress.jsonl")
 	logger := NewEgressLogger("t-life", logFile, io.Discard)
-	logger.LogLifecycle(EgressEventProxyStart, EgressStartFields([]string{"a.example"}, nil, 3, nil))
+	logger.LogLifecycle(EgressEventProxyStart, "", EgressStartFields([]string{"a.example"}, nil, 3, nil))
 	logger.Log(EgressLogEntry{Host: "x.example", Port: 443, Protocol: "http", Decision: "deny", Reason: EgressReasonNotInScopeDomain})
-	logger.LogLifecycle(EgressEventProxyStop, nil)
+	logger.LogLifecycle(EgressEventProxyStop, EgressStopReasonShutdown, nil)
 	logger.Close()
 
 	lines := egressLogLines(t, logFile)
@@ -325,7 +325,7 @@ func TestEgressLifecycleRecords(t *testing.T) {
 		TaskID: "t-life", Event: EgressEventProxyStart, Proxy: logger.ID(), Seq: 1,
 		EgressLifecycleFields: &EgressLifecycleFields{Domains: 1, CIDRs: 0, Never: 3, Deny: 0, PolicySHA256: policySHA256AExample},
 	}
-	if start.TaskID != wantStart.TaskID || start.Event != wantStart.Event || start.Proxy != wantStart.Proxy || start.Seq != wantStart.Seq ||
+	if start.TaskID != wantStart.TaskID || start.Event != wantStart.Event || start.Proxy != wantStart.Proxy || start.Seq != wantStart.Seq || start.Reason != "" ||
 		start.EgressLifecycleFields == nil || *start.EgressLifecycleFields != *wantStart.EgressLifecycleFields {
 		t.Fatalf("start = %+v %+v, want %+v %+v", start, start.EgressLifecycleFields, wantStart, wantStart.EgressLifecycleFields)
 	}
@@ -339,7 +339,7 @@ func TestEgressLifecycleRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	delete(stop, "ts")
-	wantStop := map[string]any{"task_id": "t-life", "event": "proxy_stop", "proxy": logger.ID(), "seq": float64(3)}
+	wantStop := map[string]any{"task_id": "t-life", "event": "proxy_stop", "proxy": logger.ID(), "seq": float64(3), "reason": "shutdown"}
 	if len(stop) != len(wantStop) {
 		t.Fatalf("stop = %v, want %v", stop, wantStop)
 	}
@@ -384,5 +384,68 @@ func TestEgressLoggerInstanceIDsDiffer(t *testing.T) {
 	got := decodeEgressLine(t, strings.TrimSpace(buf.String()))
 	if got.Proxy != a.ID() || got.Seq != 1 {
 		t.Fatalf("record proxy=%q seq=%d, want the logger's own %q and 1", got.Proxy, got.Seq, a.ID())
+	}
+}
+
+// TestEgressLogReasonNAT64Literal pins literalScopeClass on NAT64 literals: the
+// IPv4 address a 64:ff9b::/96 literal carries decides its class. Embedding a
+// never-list address is never_cidr, embedding a default-denied (private)
+// address is private_address, embedding a public address outside the scope is
+// not_in_scope_cidr, and the positive twin, inside a scope CIDR, is allowed.
+func TestEgressLogReasonNAT64Literal(t *testing.T) {
+	cases := []struct {
+		name, host string
+		cidrs      []string
+		wantReason string
+	}{
+		{name: "embedded never", host: "64:ff9b::7f00:1", wantReason: EgressReasonNeverCIDR},
+		{name: "embedded private", host: "64:ff9b::a00:5", wantReason: EgressReasonPrivateAddress},
+		{name: "embedded public", host: "64:ff9b::cb00:7107", wantReason: EgressReasonNotInScopeCIDR},
+		{name: "embedded public in scope", host: "64:ff9b::cb00:7107", cidrs: []string{"64:ff9b::cb00:7100/120"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			logFile := filepath.Join(t.TempDir(), "egress.jsonl")
+			logger := NewEgressLogger("t-nat64", logFile, io.Discard)
+			defer logger.Close()
+			pol, err := NewEgressPolicy("t-nat64", nil, tc.cidrs, logger)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pol.Never = []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}
+			addr, err := pol.Check(context.Background(), tc.host, 443, "http")
+			if addr.String() != tc.host {
+				t.Fatalf("Check addr = %s, want %s", addr, tc.host)
+			}
+			if tc.wantReason == "" {
+				if err != nil {
+					t.Fatalf("Check err = %v, want allowed", err)
+				}
+				if _, statErr := os.Stat(logFile); statErr != nil {
+					t.Fatal(statErr)
+				}
+				if lines := egressLogLines(t, logFile); len(lines) != 0 {
+					t.Fatalf("allowed Check logged %q", lines)
+				}
+				return
+			}
+			if want := "egress denied: IP " + tc.host + " is not in task scope CIDRs" + egressScopeHint; err == nil || err.Error() != want {
+				t.Fatalf("Check err = %v, want %q", err, want)
+			}
+			if got := egressReason(err); got != tc.wantReason {
+				t.Fatalf("egressReason = %q, want %q", got, tc.wantReason)
+			}
+			lines := egressLogLines(t, logFile)
+			if len(lines) != 1 {
+				t.Fatalf("lines = %d, want 1: %q", len(lines), lines)
+			}
+			want := EgressLogEntry{
+				TaskID: "t-nat64", Host: tc.host, Port: 443, ResolvedIP: tc.host,
+				Protocol: "http", Decision: "deny", Reason: tc.wantReason, Proxy: logger.ID(), Seq: 1,
+			}
+			if got := decodeEgressLine(t, lines[0]); got != want {
+				t.Fatalf("record = %+v, want %+v", got, want)
+			}
+		})
 	}
 }

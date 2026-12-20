@@ -20,6 +20,9 @@ import (
 const (
 	egressTailBytes  = 256 << 10
 	egressMaxEntries = 100
+	// egressStartScanBytes bounds the look-back for the newest proxy_start
+	// before the tail window, for a long log whose window holds none.
+	egressStartScanBytes = 1 << 20
 )
 
 // taskEgressScopeErrorLabel is what the card shows when the task scope cannot
@@ -38,11 +41,17 @@ type taskEgressResponse struct {
 	AuditMTime       string                   `json:"audit_mtime"`
 	Entries          []sandbox.EgressLogEntry `json:"entries"`
 	EntriesTruncated bool                     `json:"entries_truncated"`
-	// ProxyStarts counts the proxy_start lifecycle records in the read window
-	// and LastProxyStart is the newest of them (null when none). Lifecycle
-	// records are never part of Entries.
-	ProxyStarts    int                            `json:"proxy_starts"`
-	LastProxyStart *sandbox.EgressLifecycleRecord `json:"last_proxy_start"`
+	// ProxyStarts counts the proxy_start lifecycle records in the read window;
+	// ProxyStartsPartial is true when that window is not the whole file, so the
+	// count is a lower bound. LastProxyStart is the newest proxy_start in the
+	// file: taken from the window, else from up to egressStartScanBytes before
+	// it (null when none). ProxyStartUnknown is true when none was found but
+	// the look-back did not reach the start of the file. Lifecycle records are
+	// never part of Entries.
+	ProxyStarts        int                            `json:"proxy_starts"`
+	LastProxyStart     *sandbox.EgressLifecycleRecord `json:"last_proxy_start"`
+	ProxyStartsPartial bool                           `json:"proxy_starts_partial"`
+	ProxyStartUnknown  bool                           `json:"proxy_start_unknown"`
 }
 
 // GET /api/tasks/{id}/egress exposes why a task's sandbox traffic was blocked:
@@ -80,9 +89,10 @@ func (s *Server) taskEgress(w http.ResponseWriter, r *http.Request) {
 		resp.CIDRs = info.ScopeCIDRs
 	}
 	resp.AllowRuleCount = countTaskAllowRules(pg, tid)
-	tail := readEgressTail(s.m.dir, strconv.FormatInt(tid, 10), egressMaxEntries)
+	tail := readEgressTail(s.m.dir, strconv.FormatInt(tid, 10), egressMaxEntries, true)
 	resp.AuditWritten, resp.AuditSize, resp.AuditMTime, resp.Entries, resp.EntriesTruncated = tail.written, tail.size, tail.mtime, tail.entries, tail.truncated
 	resp.ProxyStarts, resp.LastProxyStart = tail.proxyStarts, tail.lastProxyStart
+	resp.ProxyStartsPartial, resp.ProxyStartUnknown = tail.proxyStartsPartial, tail.proxyStartUnknown
 	writeJSON(w, 200, resp)
 }
 
@@ -108,17 +118,20 @@ type egressTail struct {
 	mtime     string
 	entries   []sandbox.EgressLogEntry
 	truncated bool
-	// proxyStarts and lastProxyStart describe the proxy_start lifecycle
-	// records in the read window; lifecycle records are not entries.
-	proxyStarts    int
-	lastProxyStart *sandbox.EgressLifecycleRecord
+	// proxyStarts counts the proxy_start lifecycle records in the read window
+	// (a lower bound when proxyStartsPartial) and lastProxyStart is the newest
+	// proxy_start found (taskEgressResponse); lifecycle records are not entries.
+	proxyStarts        int
+	lastProxyStart     *sandbox.EgressLifecycleRecord
+	proxyStartsPartial bool
+	proxyStartUnknown  bool
 }
 
 // tailEgressLogN reads the newest-last connection records of
 // <dataDir>/egress-audit/<id>/egress.jsonl, keeping at most maxEntries.
 // Lifecycle records are left out (readEgressTail).
 func tailEgressLogN(dataDir, taskID string, maxEntries int) (written bool, size int64, mtime string, entries []sandbox.EgressLogEntry, truncated bool) {
-	t := readEgressTail(dataDir, taskID, maxEntries)
+	t := readEgressTail(dataDir, taskID, maxEntries, false)
 	return t.written, t.size, t.mtime, t.entries, t.truncated
 }
 
@@ -127,9 +140,11 @@ func tailEgressLogN(dataDir, taskID string, maxEntries int) (written bool, size 
 // under the server's data dir), keeping at most maxEntries connection records.
 // A record with an event (proxy_start, proxy_stop) is a lifecycle record: it is
 // counted, not listed, so the connection list and its counts are unchanged.
+// With lookBack, a window without a proxy_start is followed by a bounded look
+// back for the newest one before it (lastProxyStartBefore).
 // Any error leaves the log reported as unwritten so the caller can say the
 // audit trail is missing.
-func readEgressTail(dataDir, taskID string, maxEntries int) (t egressTail) {
+func readEgressTail(dataDir, taskID string, maxEntries int, lookBack bool) (t egressTail) {
 	t.entries = []sandbox.EgressLogEntry{}
 	root, err := os.OpenRoot(dataDir)
 	if err != nil {
@@ -169,6 +184,8 @@ func readEgressTail(dataDir, taskID string, maxEntries int) (t egressTail) {
 	if err != nil {
 		return
 	}
+	// windowStart is the file offset of the first whole line the window reads.
+	windowStart := off
 	if off > 0 {
 		// The window may start mid-line: drop the partial record before it.
 		i := bytes.IndexByte(buf, '\n')
@@ -176,7 +193,14 @@ func readEgressTail(dataDir, taskID string, maxEntries int) (t egressTail) {
 			return
 		}
 		buf = buf[i+1:]
+		windowStart = off + int64(i) + 1
+		t.proxyStartsPartial = true
 	}
+	defer func() {
+		if t.lastProxyStart == nil && windowStart > 0 && lookBack {
+			t.lastProxyStart, t.proxyStartUnknown = lastProxyStartBefore(f, windowStart)
+		}
+	}()
 	for _, line := range bytes.Split(buf, []byte{'\n'}) {
 		if len(bytes.TrimSpace(line)) == 0 {
 			continue
@@ -202,4 +226,40 @@ func readEgressTail(dataDir, taskID string, maxEntries int) (t egressTail) {
 		t.truncated = true
 	}
 	return
+}
+
+// lastProxyStartBefore returns the newest proxy_start record that ends before
+// file offset end (a line boundary), looking back at most egressStartScanBytes.
+// unknown is true when it found none without reaching the start of the file.
+func lastProxyStartBefore(f io.ReaderAt, end int64) (rec *sandbox.EgressLifecycleRecord, unknown bool) {
+	start := max(0, end-egressStartScanBytes)
+	buf := make([]byte, end-start)
+	if _, err := f.ReadAt(buf, start); err != nil {
+		return nil, true
+	}
+	if start > 0 {
+		// The look-back may start mid-line: that record is not whole.
+		i := bytes.IndexByte(buf, '\n')
+		if i < 0 {
+			return nil, true
+		}
+		buf = buf[i+1:]
+	}
+	marker := []byte(`"` + sandbox.EgressEventProxyStart + `"`)
+	for len(buf) > 0 {
+		line := buf
+		if i := bytes.LastIndexByte(buf[:len(buf)-1], '\n'); i >= 0 {
+			line, buf = buf[i+1:], buf[:i+1]
+		} else {
+			buf = nil
+		}
+		if !bytes.Contains(line, marker) {
+			continue
+		}
+		var r sandbox.EgressLifecycleRecord
+		if json.Unmarshal(line, &r) == nil && r.Event == sandbox.EgressEventProxyStart {
+			return &r, false
+		}
+	}
+	return nil, start > 0
 }
