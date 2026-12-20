@@ -73,6 +73,7 @@ func TestCheckpointRedactionPreservesOrdinaryCommandsAndAttachedCredentials(t *t
 		"sort -u urls.txt > unique.txt",
 		"ls -a /work/tasks/1/i1",
 		"ps -ax",
+		"curl --cookie-jar /work/cookies.txt https://target/api",
 	} {
 		if got := redactCheckpointText(keep); got != keep {
 			t.Errorf("ordinary text changed: %q -> %q", keep, got)
@@ -84,9 +85,14 @@ func TestCheckpointRedactionPreservesOrdinaryCommandsAndAttachedCredentials(t *t
 	}{
 		{"curl -uadmin:SECRETATTACHED https://target/api", "SECRETATTACHED"},
 		{"curl -u admin:'two words' https://target/api", "two words"},
+		{"curl -u admin:two\\ words https://target/api", "two"},
+		{"curl --user=admin:two\\ words https://target/api", "two"},
+		{"LANG='en US' curl -u admin:SECRETENV https://target/api", "SECRETENV"},
+		{"curl 'https://target/api?a=1&b=2' -u admin:SECRETAMP", "SECRETAMP"},
 		{"curl --user=admin:SECRETLONG https://target/api", "SECRETLONG"},
 		{"http -a admin:SECRETAUTH https://target/api", "SECRETAUTH"},
 		{"Command: curl -H 'Authorization: Bearer SECRETHEAD' https://target/api -o target.html; Next step: inspect target.html", "SECRETHEAD"},
+		{"Authorization: CustomScheme SECRETCUSTOM", "SECRETCUSTOM"},
 	} {
 		got := redactCheckpointText(tc.in)
 		if strings.Contains(got, tc.secret) {
@@ -97,6 +103,9 @@ func TestCheckpointRedactionPreservesOrdinaryCommandsAndAttachedCredentials(t *t
 		}
 		if strings.HasPrefix(tc.in, "Command:") && (!strings.Contains(got, "https://target/api") || !strings.Contains(got, "Next step: inspect target.html")) {
 			t.Errorf("quoted header redaction dropped the command tail: %q", got)
+		}
+		if strings.Contains(tc.in, "https://target/api") && !strings.Contains(got, "https://target/api") {
+			t.Errorf("redaction dropped the command tail: %q", got)
 		}
 	}
 	// Session credential assignments stay masked while descriptive session
