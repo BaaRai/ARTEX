@@ -414,17 +414,69 @@ func TestEgressProxyCaptureUpstreamDownFailsClosed(t *testing.T) {
 	if n := hits.Load(); n != 0 {
 		t.Fatalf("target reached %d time(s) without the recorder", n)
 	}
-	var errs int
+	var captureErrs, targetErrs int
 	for _, e := range auditEntries(t, logFile) {
 		if e.Decision == "allow" {
 			t.Fatalf("allow logged with the recorder down: %+v", e)
 		}
 		if e.Decision == "error" {
-			errs++
+			targetErrs++
+		}
+		if e.Decision == EgressDecisionCaptureError {
+			captureErrs++
 		}
 	}
-	if errs != 2 {
-		t.Fatalf("%d error entries, want 2", errs)
+	if targetErrs != 0 || captureErrs != 2 {
+		t.Fatalf("target errors=%d capture errors=%d, want 0 and 2", targetErrs, captureErrs)
+	}
+}
+
+// A recording proxy that accepts the plain-HTTP connection and closes before
+// response headers is a capture-hop failure, not a target transport failure.
+func TestEgressProxyCapturePlainCloseAfterDialLogsCaptureError(t *testing.T) {
+	pol, logFile := captureTestPolicy(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		buf := make([]byte, 4096)
+		_, _ = conn.Read(buf)
+		_ = conn.Close()
+	}()
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer target.Close()
+	_, port, _ := net.SplitHostPort(strings.TrimPrefix(target.URL, "http://"))
+	leg1 := NewEgressProxy(pol)
+	leg1.Capture = &CaptureChain{Upstream: ln.Addr().String(), DirectPort: DefaultCaptureDirectPort, Token: testCaptureToken}
+	srv := httptest.NewServer(leg1)
+	defer srv.Close()
+	pu, _ := url.Parse(srv.URL)
+	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(pu), DisableKeepAlives: true}}
+	resp, err := client.Get("http://allowed.example:" + port + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("plain HTTP with recorder EOF: %d, want 502", resp.StatusCode)
+	}
+	var captureErrs, targetErrs int
+	for _, e := range auditEntries(t, logFile) {
+		if e.Decision == EgressDecisionCaptureError {
+			captureErrs++
+		}
+		if e.Decision == "error" {
+			targetErrs++
+		}
+	}
+	if captureErrs != 1 || targetErrs != 0 {
+		t.Fatalf("capture errors=%d target errors=%d, want 1 and 0", captureErrs, targetErrs)
 	}
 }
 
