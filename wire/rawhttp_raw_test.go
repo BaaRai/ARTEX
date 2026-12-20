@@ -255,6 +255,13 @@ func TestDoRawHTTPHeadLimitErrorIsLocal(t *testing.T) {
 			return
 		}
 		defer conn.Close()
+		// Drain the request before responding. DoRawHTTP half-closes its write
+		// side after sending it, so ReadAll returns at the request's EOF; closing
+		// a connection with the request still unread would RST it and race the
+		// client's response read, surfacing "connection reset by peer" instead of
+		// the head-limit error (the sibling oversized-head test drains the same
+		// way for the same reason).
+		_, _ = io.ReadAll(conn)
 		_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nX-Pad: "+strings.Repeat("a", maxRawHeadBytes)+"\r\n")
 	}()
 	req := RawHTTPRequest{URL: "http://" + ln.Addr().String() + "/", TimeoutMS: 3000}
