@@ -2321,9 +2321,9 @@ func (t *ToolSet) recordOneFactWithAudit(it factItem, defaultIntent int64) (int6
 		}
 		if key == "checkpoint" {
 			// A budget checkpoint is stored in a fact other agents can read. It
-			// often quotes the unfinished command line, so apply the same
-			// deterministic redaction as the debrief before persisting it.
-			value = redactDebriefText(value)
+			// often quotes the unfinished command line, so apply deterministic
+			// checkpoint redaction before persisting it.
+			value = redactCheckpointText(value)
 		}
 		payload[key] = value
 	}

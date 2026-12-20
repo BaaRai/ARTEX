@@ -53,7 +53,7 @@ func TestWorkerBudgetPromptsAskForACheckpoint(t *testing.T) {
 }
 
 func TestCheckpointSecretRedaction(t *testing.T) {
-	got := redactDebriefText(checkpointSecretFixture)
+	got := redactCheckpointText(checkpointSecretFixture)
 	for _, secret := range checkpointSecrets {
 		if strings.Contains(got, secret) {
 			t.Errorf("secret %q survived checkpoint redaction:\n%s", secret, got)
@@ -61,6 +61,51 @@ func TestCheckpointSecretRedaction(t *testing.T) {
 	}
 	if !strings.Contains(got, "[redacted]") || !strings.Contains(got, "Next step: inspect response") {
 		t.Fatalf("redaction lost its marker or the non-secret progress:\n%s", got)
+	}
+	if !strings.Contains(got, "http://target/api") {
+		t.Fatalf("redaction dropped the command tail:\n%s", got)
+	}
+}
+
+func TestCheckpointRedactionPreservesOrdinaryCommandsAndAttachedCredentials(t *testing.T) {
+	for _, keep := range []string{
+		"session: initialization failed",
+		"sort -u urls.txt > unique.txt",
+		"ls -a /work/tasks/1/i1",
+		"ps -ax",
+	} {
+		if got := redactCheckpointText(keep); got != keep {
+			t.Errorf("ordinary text changed: %q -> %q", keep, got)
+		}
+	}
+	for _, tc := range []struct {
+		in     string
+		secret string
+	}{
+		{"curl -uadmin:SECRETATTACHED https://target/api", "SECRETATTACHED"},
+		{"curl -u admin:'two words' https://target/api", "two words"},
+		{"curl --user=admin:SECRETLONG https://target/api", "SECRETLONG"},
+		{"http -a admin:SECRETAUTH https://target/api", "SECRETAUTH"},
+		{"Command: curl -H 'Authorization: Bearer SECRETHEAD' https://target/api -o target.html; Next step: inspect target.html", "SECRETHEAD"},
+	} {
+		got := redactCheckpointText(tc.in)
+		if strings.Contains(got, tc.secret) {
+			t.Errorf("secret %q survived in %q: %q", tc.secret, tc.in, got)
+		}
+		if !strings.Contains(got, "[redacted]") {
+			t.Errorf("no redaction marker in %q", got)
+		}
+		if strings.HasPrefix(tc.in, "Command:") && (!strings.Contains(got, "https://target/api") || !strings.Contains(got, "Next step: inspect target.html")) {
+			t.Errorf("quoted header redaction dropped the command tail: %q", got)
+		}
+	}
+	// Session credential assignments stay masked while descriptive session
+	// prose and path segments stay distinct.
+	if got := redactCheckpointText("curl -b 'session=SECRETSESSION' https://target/api"); strings.Contains(got, "SECRETSESSION") || !strings.Contains(got, "https://target/api") {
+		t.Fatalf("session cookie redaction = %q", got)
+	}
+	if one, two := normalizeRoutePath("/api/session:one"), normalizeRoutePath("/api/session:two"); one == two {
+		t.Fatalf("route normalization collapsed distinct session segments: %q", one)
 	}
 }
 
