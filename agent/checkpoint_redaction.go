@@ -10,7 +10,7 @@ import (
 // made of unquoted and complete single- or double-quoted segments. Quoted
 // segments may contain spaces, so a password like admin:'two words' is
 // consumed whole instead of leaving the tail behind.
-const checkpointShellArg = `(?:"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|'[^']*'|\\[\s\S]|[^\s"'\\|;&<>])+`
+const checkpointShellArg = `(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S]|[^\s"'\\|;&<>])+`
 
 var checkpointLabelLineRe = regexp.MustCompile(`(?i)^[ \t]*[*_#>` + "`" + `]*[a-z][a-z0-9 _-]{0,30}:(?:\s|$)`)
 
@@ -44,7 +44,7 @@ func splitCheckpointSegments(s string) []string {
 				continue
 			}
 			if quote != 0 {
-				if c == '\\' {
+				if quote == '"' && c == '\\' {
 					escaped = true
 					continue
 				}
@@ -85,25 +85,67 @@ func checkpointLineIsCommand(line string) bool {
 		lower := strings.ToLower(strings.TrimLeft(trimmed, "*_#>` \t"))
 		return strings.HasPrefix(lower, "command:")
 	}
-	for _, field := range strings.Fields(trimmed) {
-		word := strings.Trim(field, "`*_>")
-		if word == "" {
-			continue
+	var words []string
+	var cur strings.Builder
+	inSingle, inDouble, escaped := false, false, false
+	flushWord := func() {
+		if cur.Len() > 0 {
+			words = append(words, cur.String())
+			cur.Reset()
 		}
-		if strings.HasSuffix(word, ":") && !strings.Contains(word, "://") {
-			return strings.EqualFold(word, "Command:")
-		}
-		if shellAssignment(word) {
-			continue
-		}
-		return checkpointCommandName(word)
 	}
-	return false
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		if escaped {
+			cur.WriteByte(c)
+			escaped = false
+			continue
+		}
+		if inSingle {
+			if c == '\'' {
+				inSingle = false
+			} else {
+				cur.WriteByte(c)
+			}
+			continue
+		}
+		if inDouble {
+			switch c {
+			case '"':
+				inDouble = false
+			case '\\':
+				escaped = true
+			default:
+				cur.WriteByte(c)
+			}
+			continue
+		}
+		switch c {
+		case '\\':
+			escaped = true
+		case '\'':
+			inSingle = true
+		case '"':
+			inDouble = true
+		case ';', '|', '&':
+			flushWord()
+			if checkpointSegmentIsCommand(words) {
+				return true
+			}
+			words = words[:0]
+		case ' ', '\t', '\r':
+			flushWord()
+		default:
+			cur.WriteByte(c)
+		}
+	}
+	flushWord()
+	return checkpointSegmentIsCommand(words)
 }
 
 var (
 	checkpointSessionRe = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])["']?session["']?\s*=\s*(?:` + checkpointShellArg + `)`)
-	checkpointFlagRe    = regexp.MustCompile(`(?i)(^|\s)(?:(--cookie|--user|--auth|--password)(\s+|=)|(-b|-u|-a)(\s+|=)?)(` + checkpointShellArg + `)`)
+	checkpointFlagRe    = regexp.MustCompile(`(?i)(^|\s)(?:(--cookie|--user|--proxy-user|--auth|--password|--http-password|--proxy-password)(\s+|=)|(-b|-u|-a)(\s+|=)?)(` + checkpointShellArg + `)`)
 )
 
 // redactCheckpointText applies the debrief redaction to a budget checkpoint and
@@ -169,6 +211,10 @@ func checkpointFlagAllowed(s string, start int, flag, arg string) bool {
 	switch strings.ToLower(flag) {
 	case "--password":
 		return true
+	case "--http-password", "--proxy-password":
+		return cmd == "wget"
+	case "--proxy-user":
+		return cmd == "curl" && strings.Contains(arg, ":")
 	case "-u", "--user", "-a", "--auth":
 		if !strings.Contains(arg, ":") {
 			return false
@@ -191,37 +237,20 @@ func checkpointCommandBefore(s string, pos int) string {
 	var words []string
 	var cur strings.Builder
 	inSingle, inDouble, escaped := false, false, false
-	commandSeen, lineIsProse := false, false
-	noteWord := func(word string) {
-		w := strings.Trim(word, "`")
-		if w == "" {
-			return
-		}
-		if strings.HasSuffix(w, ":") && !strings.Contains(w, "://") {
-			if strings.EqualFold(w, "Command:") {
-				commandSeen = true
-				lineIsProse = false
-			} else if !commandSeen {
-				lineIsProse = true
-			}
-			return
-		}
-		if shellAssignment(w) || lineIsProse || commandSeen {
-			return
-		}
-		if checkpointCommandName(w) {
-			commandSeen = true
-			return
-		}
-		lineIsProse = true
-	}
 	flush := func() {
 		if cur.Len() > 0 {
-			word := cur.String()
-			words = append(words, word)
-			noteWord(word)
+			words = append(words, cur.String())
 			cur.Reset()
 		}
+	}
+	segmentHasCommand := func(pending string) bool {
+		if pending == "" {
+			return checkpointSegmentIsCommand(words)
+		}
+		tmp := make([]string, len(words), len(words)+1)
+		copy(tmp, words)
+		tmp = append(tmp, pending)
+		return checkpointSegmentIsCommand(tmp)
 	}
 	for i := 0; i < len(prefix); i++ {
 		c := prefix[i]
@@ -231,11 +260,11 @@ func checkpointCommandBefore(s string, pos int) string {
 				// inside a command, not at the end of progress prose. The
 				// executable may still be buffered before its first space.
 				escaped = false
-				if !lineIsProse && (commandSeen || checkpointCommandName(cur.String())) {
+				if segmentHasCommand(cur.String()) {
 					continue
 				}
 			}
-			if (inSingle || inDouble) && commandSeen && !lineIsProse {
+			if (inSingle || inDouble) && segmentHasCommand(cur.String()) {
 				// A newline inside a quoted argument of a command belongs to
 				// the argument; keep the executable across the line break.
 				cur.WriteByte(c)
@@ -246,7 +275,6 @@ func checkpointCommandBefore(s string, pos int) string {
 			flush()
 			words = nil
 			inSingle, inDouble, escaped = false, false, false
-			commandSeen, lineIsProse = false, false
 			continue
 		}
 		if escaped {
@@ -302,26 +330,8 @@ func checkpointCommandBefore(s string, pos int) string {
 			continue
 		}
 		base := filepath.Base(word)
-		switch base {
-		case "sudo":
-			i = skipWrapperOptions(words, i+1, map[string]bool{"-u": true, "-g": true, "-p": true, "-C": true, "-D": true, "-h": true, "-r": true, "-t": true, "-T": true, "-U": true, "-G": true, "--user": true, "--group": true, "--prompt": true, "--close-from": true, "--chdir": true, "--host": true, "--role": true, "--type": true, "--command-timeout": true, "--other-user": true}) - 1
-			continue
-		case "env":
-			i = skipWrapperOptions(words, i+1, map[string]bool{"-u": true, "-C": true, "-S": true, "--unset": true, "--chdir": true, "--split-string": true}) - 1
-			continue
-		case "command":
-			i = skipWrapperOptions(words, i+1, nil) - 1
-			continue
-		case "time":
-			i = skipWrapperOptions(words, i+1, map[string]bool{"-f": true, "-o": true, "--format": true, "--output": true}) - 1
-			continue
-		case "nice":
-			i = skipWrapperOptions(words, i+1, map[string]bool{"-n": true, "--adjustment": true}) - 1
-			continue
-		case "nohup":
-			continue
-		case "exec":
-			i = skipWrapperOptions(words, i+1, map[string]bool{"-a": true, "--argv0": true}) - 1
+		if next, ok := unwrapCheckpointWrapper(words, i, base); ok {
+			i = next - 1
 			continue
 		}
 		return base
@@ -329,13 +339,112 @@ func checkpointCommandBefore(s string, pos int) string {
 	return ""
 }
 
-func checkpointCommandName(word string) bool {
-	switch filepath.Base(strings.Trim(word, "`")) {
-	case "curl", "wget", "http", "https", "xh", "xhs",
-		"sudo", "env", "command", "time", "nice", "nohup", "exec":
+var (
+	sudoWrapperOpts    = map[string]bool{"-u": true, "-g": true, "-p": true, "-C": true, "-D": true, "-h": true, "-r": true, "-t": true, "-T": true, "-U": true, "-G": true, "--user": true, "--group": true, "--prompt": true, "--close-from": true, "--chdir": true, "--host": true, "--role": true, "--type": true, "--command-timeout": true, "--other-user": true}
+	envWrapperOpts     = map[string]bool{"-u": true, "-C": true, "-S": true, "--unset": true, "--chdir": true, "--split-string": true}
+	timeWrapperOpts    = map[string]bool{"-f": true, "-o": true, "--format": true, "--output": true}
+	niceWrapperOpts    = map[string]bool{"-n": true, "--adjustment": true}
+	execWrapperOpts    = map[string]bool{"-a": true, "--argv0": true}
+	timeoutWrapperOpts = map[string]bool{"-k": true, "-s": true, "--kill-after": true, "--signal": true}
+)
+
+func unwrapCheckpointWrapper(words []string, i int, base string) (int, bool) {
+	switch base {
+	case "sudo":
+		return skipWrapperOptions(words, i+1, sudoWrapperOpts), true
+	case "env":
+		return skipWrapperOptions(words, i+1, envWrapperOpts), true
+	case "command":
+		return skipWrapperOptions(words, i+1, nil), true
+	case "time":
+		return skipWrapperOptions(words, i+1, timeWrapperOpts), true
+	case "nice":
+		return skipWrapperOptions(words, i+1, niceWrapperOpts), true
+	case "nohup":
+		return i + 1, true
+	case "exec":
+		return skipWrapperOptions(words, i+1, execWrapperOpts), true
+	case "timeout":
+		next := skipWrapperOptions(words, i+1, timeoutWrapperOpts)
+		if next >= len(words) {
+			return next, true
+		}
+		if !timeoutDuration(words[next]) {
+			return i, false
+		}
+		return next + 1, true
+	}
+	return i, false
+}
+
+func checkpointSegmentIsCommand(words []string) bool {
+	for i := 0; i < len(words); i++ {
+		word := strings.Trim(words[i], "`*_>")
+		if word == "" {
+			continue
+		}
+		if strings.HasSuffix(word, ":") && !strings.Contains(word, "://") {
+			return strings.EqualFold(word, "Command:")
+		}
+		if shellAssignment(word) {
+			continue
+		}
+		base := filepath.Base(word)
+		if next, ok := unwrapCheckpointWrapper(words, i, base); ok {
+			if next >= len(words) {
+				return true
+			}
+			i = next - 1
+			continue
+		}
+		return checkpointHTTPCommand(base)
+	}
+	return false
+}
+
+func checkpointHTTPCommand(base string) bool {
+	switch base {
+	case "curl", "wget", "http", "https", "xh", "xhs":
 		return true
 	}
 	return false
+}
+
+func timeoutDuration(word string) bool {
+	w := strings.Trim(word, "`")
+	if w == "" {
+		return false
+	}
+	lower := strings.ToLower(w)
+	if lower == "inf" || lower == "infinity" {
+		return true
+	}
+	if strings.HasSuffix(lower, "ms") {
+		w = w[:len(w)-2]
+	} else {
+		switch lower[len(lower)-1] {
+		case 's', 'm', 'h', 'd':
+			w = w[:len(w)-1]
+		}
+	}
+	if w == "" {
+		return false
+	}
+	digits := 0
+	dots := 0
+	for i := 0; i < len(w); i++ {
+		c := w[i]
+		if c >= '0' && c <= '9' {
+			digits++
+			continue
+		}
+		if c == '.' && dots == 0 {
+			dots++
+			continue
+		}
+		return false
+	}
+	return digits > 0
 }
 
 func skipWrapperOptions(words []string, start int, valueOpts map[string]bool) int {

@@ -74,6 +74,12 @@ func TestCheckpointRedactionPreservesOrdinaryCommandsAndAttachedCredentials(t *t
 		"ls -a /work/tasks/1/i1",
 		"ps -ax",
 		"curl --cookie-jar /work/cookies.txt https://target/api",
+		"timeout 30 sort -u urls.txt > unique.txt",
+		"Note: avoid --http-password flags in logs",
+		"Note: avoid --proxy-password flags in logs",
+		"Note: use --proxy-user user:pass only when needed",
+		"curl --proxy-user proxyonly https://target/api",
+		"timeout reached while checking sort -u urls.txt",
 	} {
 		if got := redactCheckpointText(keep); got != keep {
 			t.Errorf("ordinary text changed: %q -> %q", keep, got)
@@ -136,6 +142,25 @@ func TestCheckpointRedactionPreservesOrdinaryCommandsAndAttachedCredentials(t *t
 		{"curl \\\n  https://target/api -u admin:SECRETTAIL", "SECRETTAIL", ""},
 		{"curl --password 'first\nNext: SECRETTAIL' https://target/api", "SECRETTAIL", "curl --password [redacted] https://target/api"},
 		{"{\"Cookie\": sid=\"abc\nSECRETTAIL\"}", "SECRETTAIL", `{[redacted]}`},
+		{"cd /work && curl \\\n  -u admin:SECRETCHAIN https://target/api", "SECRETCHAIN", "cd /work && curl \\\n  -u [redacted] https://target/api"},
+		{"echo payload | curl \\\n  -u admin:SECRETPIPE https://target/api", "SECRETPIPE", "echo payload | curl \\\n  -u [redacted] https://target/api"},
+		{"cd /work; curl \\\n  -u admin:SECRETSEMI https://target/api", "SECRETSEMI", "cd /work; curl \\\n  -u [redacted] https://target/api"},
+		{"cd /work && curl \\\n  https://target/api -u admin:SECRETCHAINURL", "SECRETCHAINURL", "cd /work && curl \\\n  https://target/api -u [redacted]"},
+		{"cd /work && curl \\\n  -u admin:'first\nNext: SECRETCHAINML' https://target/api", "SECRETCHAINML", "cd /work && curl \\\n  -u [redacted] https://target/api"},
+		{"curl -u 'admin:first\\' -b ' SECRETCOOKIE' https://target/api", "SECRETCOOKIE", "curl -u [redacted] -b [redacted] https://target/api"},
+		{"curl -u 'admin:first\\' https://target/api\nNext step: verify response", "first", "curl -u [redacted] https://target/api\nNext step: verify response"},
+		{"curl --proxy-user proxy:SECRETPROXY https://target/api", "SECRETPROXY", "curl --proxy-user [redacted] https://target/api"},
+		{"curl --proxy-user=proxy:SECRETPROXYEQ https://target/api", "SECRETPROXYEQ", "curl --proxy-user=[redacted] https://target/api"},
+		{"wget --http-password SECRETHTTP https://target/api", "SECRETHTTP", "wget --http-password [redacted] https://target/api"},
+		{"wget --http-password 'two words' https://target/api", "two words", "wget --http-password [redacted] https://target/api"},
+		{"wget --http-password=SECRETHTTPEQ https://target/api", "SECRETHTTPEQ", "wget [redacted] https://target/api"},
+		{"wget --proxy-password SECRETWPROXY https://target/api", "SECRETWPROXY", "wget --proxy-password [redacted] https://target/api"},
+		{"wget --proxy-password=SECRETWPROXYEQ https://target/api", "SECRETWPROXYEQ", "wget [redacted] https://target/api"},
+		{"timeout 30 curl -u admin:SECRETTIMEOUT https://target/api", "SECRETTIMEOUT", "timeout 30 curl -u [redacted] https://target/api"},
+		{"timeout -k 5s --signal=KILL 30s curl -u admin:SECRETTIMEOUTOPT https://target/api", "SECRETTIMEOUTOPT", "timeout -k 5s --signal=KILL 30s curl -u [redacted] https://target/api"},
+		{"timeout --foreground -- 1.5m wget --http-password SECRETTIMEOUTWGET https://target/api", "SECRETTIMEOUTWGET", "timeout --foreground -- 1.5m wget --http-password [redacted] https://target/api"},
+		{"timeout 30 curl \\\n  --proxy-user proxy:SECRETTIMEOUTCONT https://target/api", "SECRETTIMEOUTCONT", "timeout 30 curl \\\n  --proxy-user [redacted] https://target/api"},
+		{"timeout waiting for 'host\nCommand: curl -u admin:SECRETTIMEOUTPROSE https://target/api", "SECRETTIMEOUTPROSE", "timeout waiting for 'host\nCommand: curl -u [redacted] https://target/api"},
 	} {
 		got := redactCheckpointText(tc.in)
 		if strings.Contains(got, tc.secret) {
@@ -195,6 +220,26 @@ func TestCheckpointRedactionPreservesOrdinaryCommandsAndAttachedCredentials(t *t
 	}
 	if one, two := normalizeRoutePath("/api/session:one"), normalizeRoutePath("/api/session:two"); one == two {
 		t.Fatalf("route normalization collapsed distinct session segments: %q", one)
+	}
+	for _, tc := range []struct {
+		line string
+		want bool
+	}{
+		{"cd /work && curl \\\n", true},
+		{"echo payload | curl \\\n", true},
+		{"cd /work; timeout 30 curl \\\n", true},
+		{"echo 'a\\' | curl \\\n", true},
+		{"echo \"a | curl\" \\\n", false},
+		{"echo 'a; curl' \\\n", false},
+		{"timeout waiting for 'host\n", false},
+		{"Progress: moved; curl \\\n", false},
+	} {
+		if got := checkpointLineIsCommand(tc.line); got != tc.want {
+			t.Errorf("checkpointLineIsCommand(%q) = %v, want %v", tc.line, got, tc.want)
+		}
+	}
+	if parts := splitCheckpointSegments("curl -u 'admin:first\\' https://target/api\nNext step: verify response"); len(parts) != 2 {
+		t.Errorf("splitCheckpointSegments with POSIX single-quoted trailing backslash = %d parts (%q), want 2", len(parts), parts)
 	}
 }
 
