@@ -108,6 +108,8 @@ func canonicalFindingAssetKey(assetIDs []int64, corpus string) string {
 		}
 		if port != "" {
 			host = net.JoinHostPort(host, port)
+		} else if strings.Contains(host, ":") {
+			host = "[" + host + "]"
 		}
 		return "host:" + host
 	}
