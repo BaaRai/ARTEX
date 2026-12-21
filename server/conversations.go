@@ -249,6 +249,9 @@ type conversationDeleteItem struct {
 }
 
 func (s *Server) cancelConversation(id int64) {
+	if s.m != nil {
+		s.m.dropReplayConversation(id)
+	}
 	busyKey := s.convBusyKey(id)
 	s.chatMu.Lock()
 	cancel := s.chatCancel[busyKey]

@@ -283,6 +283,7 @@ type Manager struct {
 	pg          *pgdb.DB
 	assets      *pgdb.AssetStore
 	traffic     *traffic.Traffic       // process-wide recording proxy (may be nil)
+	replays     *replayRegistry        // process-local replay templates and selected cookies
 	enrich      *enrich.Engine         // engine-side asset auto-completion (DNS/HTTP)
 	interceptor *intercept.Interceptor // user-configured tool-call interception rules
 	jepa        *jepaLink              // world model, nil while it is off (jepa.go); set once by NewManager
@@ -551,7 +552,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	}
 	m := &Manager{
 		dir: dir, pg: pg, assets: pg.Assets(), tasks: map[string]*Task{}, interceptor: intercept.New(pg),
-		taskUserAgents: cfg.TaskUserAgents,
+		taskUserAgents: cfg.TaskUserAgents, replays: newReplayRegistry(),
 	}
 	// Load the global egress proxy before starting listeners so a read error
 	// fails closed instead of silently serving direct egress.
@@ -1017,6 +1018,27 @@ func encodeJSON(v any) json.RawMessage {
 	return b
 }
 
+func (m *Manager) replaySessions() *replayRegistry {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.replays == nil {
+		m.replays = newReplayRegistry()
+	}
+	return m.replays
+}
+
+func (m *Manager) dropReplayTask(taskID string) {
+	if id, err := strconv.ParseInt(taskID, 10, 64); err == nil && id > 0 {
+		m.replaySessions().dropOwner(replayOwner{TaskID: id})
+	}
+}
+
+func (m *Manager) dropReplayConversation(id int64) {
+	if id > 0 {
+		m.replaySessions().dropOwner(replayOwner{ConversationID: strconv.FormatInt(id, 10)})
+	}
+}
+
 // HostTools are runtime host-provided tools added to EVERY agent's base list (via
 // ToolAugment); the tools table then filters them per-agent binding. Currently the
 // traffic tools, gated by the global capture switch: empty when capture is off, so
@@ -1237,6 +1259,9 @@ func (m *Manager) Close() error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.replays != nil {
+		m.replays.clear()
+	}
 	if m.traffic != nil {
 		m.traffic.Close()
 	}

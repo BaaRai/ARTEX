@@ -492,6 +492,9 @@ func (e *Engine) StopTask(taskID string) {
 // planner.Plan / worker.Execute), if present. Shared by Pause and the settle
 // sequence's hard-drain backstop.
 func (e *Engine) cancelExec(taskID string, cause error) {
+	if e.m != nil {
+		e.m.dropReplayTask(taskID)
+	}
 	e.execMu.Lock()
 	if cancel := e.execCancel[taskID]; cancel != nil {
 		cancel(cause)
