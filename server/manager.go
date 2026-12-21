@@ -941,21 +941,53 @@ func (m *Manager) syncBrowserMCPProxy() (synced bool, err error) {
 	}
 	srv.Args = encodeJSON(args)
 	srv.Env = encodeJSON(env)
-	applied, err := m.pg.SaveMCPAt(srv, srv.UpdatedAt)
-	if err != nil {
-		log.Printf("[mcp] browser proxy sync failed: %v", err)
-		return false, err
+	targetID := srv.ID
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt > 0 {
+			all, lerr := m.pg.ListMCP()
+			if lerr != nil {
+				log.Printf("[mcp] browser proxy sync retry read failed: %v", lerr)
+				return false, lerr
+			}
+			srv = nil
+			for _, candidate := range all {
+				if candidate.ID == targetID {
+					srv = candidate
+					break
+				}
+			}
+			if srv == nil || !isSharedBrowserMCP(srv) {
+				log.Printf("[mcp] browser proxy sync skipped: browser MCP server was deleted or replaced")
+				return false, nil
+			}
+			args = stripProxyArgs(decodeStrSlice(srv.Args))
+			env = decodeStrMap(srv.Env)
+			delete(env, "NODE_EXTRA_CA_CERTS")
+			if proxy != "" {
+				args = append(args, "--proxy-server", proxy)
+				if cert != "" {
+					env["NODE_EXTRA_CA_CERTS"] = cert
+				}
+			}
+			srv.Args = encodeJSON(args)
+			srv.Env = encodeJSON(env)
+		}
+		applied, err := m.pg.SaveMCPAt(srv, srv.UpdatedAt)
+		if err != nil {
+			log.Printf("[mcp] browser proxy sync failed: %v", err)
+			return false, err
+		}
+		if applied {
+			if proxy != "" {
+				log.Printf("[mcp] browser MCP now has the capture proxy %s attached (CA %s)", proxy, cert)
+			} else {
+				log.Printf("[mcp] browser MCP capture proxy configuration removed")
+			}
+			return true, nil
+		}
 	}
-	if !applied {
-		log.Printf("[mcp] browser proxy sync skipped: MCP server changed concurrently")
-		return false, nil
-	}
-	if proxy != "" {
-		log.Printf("[mcp] browser MCP now has the capture proxy %s attached (CA %s)", proxy, cert)
-	} else {
-		log.Printf("[mcp] browser MCP capture proxy configuration removed")
-	}
-	return true, nil
+	log.Printf("[mcp] browser proxy sync skipped: MCP server changed concurrently")
+	return false, nil
 }
 
 // browserSyncResult turns a syncBrowserMCPProxy outcome into an apply step.

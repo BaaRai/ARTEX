@@ -4146,7 +4146,11 @@ func (s *Server) getLogs(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, ferr.Error())
 		return
 	}
-	lines, cursor, gap, hasGap := logSink.recentWithGap(since, 0, limit, filter)
+	tail, batch := 0, limit
+	if filter.empty() {
+		tail, batch = limit, 0
+	}
+	lines, cursor, gap, hasGap := logSink.recentWithGap(since, tail, batch, filter)
 	if hasGap {
 		lines = append([]LogLine{gap}, lines...)
 	}
@@ -4416,11 +4420,6 @@ func (s *Server) streamLogsFrom(w http.ResponseWriter, r *http.Request, sink *lo
 			// former per-subscriber queue size, even for a full ring.
 			if !ok {
 				return
-			}
-			if gap, ok := sink.gap(since); ok {
-				if !send(gap) {
-					return
-				}
 			}
 			if filter.empty() {
 				if !sendRecent(0, 256) {

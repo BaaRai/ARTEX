@@ -40,7 +40,7 @@ const egressUpstreamNote = "[ARTEX diagnostic: egress_upstream]\n" +
 const egressTextOnlyNote = "[ARTEX diagnostic: possible_egress_refusal]\n" +
 	"The output contains text matching an ARTEX proxy refusal, but nothing establishes that the proxy produced it: a target response can quote the same words. " +
 	"If the proxy did refuse the request, worker egress is deny-by-default and this is normally a scope refusal, not a platform outage: call network_access for the host or ask the operator to approve it in Task Scope. " +
-	"Either way this is not assessment evidence."
+	"Verify the origin of this text (for example via egress_status) before accepting or rejecting the output as assessment evidence."
 
 func diagnoseBashTool(t actool.CoreTool) actool.CoreTool {
 	if t.Name() != "Bash" {

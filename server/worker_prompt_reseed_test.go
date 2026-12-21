@@ -41,12 +41,20 @@ func TestWorkerEgressPromptReseed(t *testing.T) {
 	if err := pg.QueryRow(`SELECT COALESCE(max(version),0) FROM agent_prompts WHERE agent_id=$1`, a.ID).Scan(&maxVersion); err != nil {
 		t.Fatal(err)
 	}
+	origFlag, origFound, origErr := pg.GetSetting(workerEgressFlag)
+	if origErr != nil {
+		t.Fatal(origErr)
+	}
 	clearFlag := func() { _, _ = pg.Exec(`DELETE FROM settings WHERE key=$1`, workerEgressFlag) }
 	t.Cleanup(func() {
 		// Remove only the versions this test wrote and restore the pointer.
 		_, _ = pg.Exec(`DELETE FROM agent_prompts WHERE agent_id=$1 AND version>$2`, a.ID, maxVersion)
 		_, _ = pg.Exec(`UPDATE agents SET current_prompt_id=$2 WHERE id=$1`, a.ID, origCurrent)
-		clearFlag()
+		if origFound {
+			_ = pg.SetSetting(workerEgressFlag, origFlag)
+		} else {
+			clearFlag()
+		}
 	})
 	setPrompt := func(text string) {
 		t.Helper()

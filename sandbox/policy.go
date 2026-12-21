@@ -775,6 +775,12 @@ const (
 // adb_not_configured instead of a generic deny.
 var errADBNotConfigured = errors.New("egress denied: ARTEX_ADB_SERIAL is not configured for this task")
 
+var (
+	errEgressNeverAllowed = errors.New("hard-denied by runner policy")
+	errEgressDenyRule     = errors.New("blocked by deny rule")
+	errEgressNotInScope   = errors.New("not in task scope")
+)
+
 // EgressReasonCode classifies a policy error into an audit reason code.
 func EgressReasonCode(err error) string {
 	if err == nil {
@@ -789,17 +795,17 @@ func EgressReasonCode(err error) string {
 		return EgressReasonManagement
 	case errors.Is(err, errADBNotConfigured):
 		return EgressReasonADB
+	case errors.Is(err, errEgressNeverAllowed):
+		return EgressReasonNeverAllowed
+	case errors.Is(err, errEgressDenyRule):
+		return EgressReasonDenyRule
+	case errors.Is(err, errEgressNotInScope):
+		return EgressReasonNotInScope
 	}
 	msg := strings.ToLower(err.Error())
 	switch {
 	case strings.Contains(msg, "invalid port"):
 		return EgressReasonInvalidPort
-	case strings.Contains(msg, "not in task scope"):
-		return EgressReasonNotInScope
-	case strings.Contains(msg, "hard-denied") || strings.Contains(msg, "never allowed") || strings.Contains(msg, "resolved only to disallowed"):
-		return EgressReasonNeverAllowed
-	case strings.Contains(msg, " is blocked") || strings.Contains(msg, "block rule") || strings.Contains(msg, "blocked by"):
-		return EgressReasonDenyRule
 	default:
 		return EgressReasonDenied
 	}
@@ -849,23 +855,23 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 			return addr, errManagementNetwork
 		}
 		if r, hit := p.deniedAddr(addr); hit {
-			return addr, fmt.Errorf("egress denied: IP %s is %s", addr, denyReason(r))
+			return addr, fmt.Errorf("egress denied: IP %s is %w (%s)", addr, errEgressDenyRule, denyReason(r))
 		}
 		if p.inNever(addr) {
-			return addr, fmt.Errorf("egress denied: IP %s is hard-denied by runner policy (never allowed)", addr)
+			return addr, fmt.Errorf("egress denied: IP %s is %w (never allowed)", addr, errEgressNeverAllowed)
 		}
 		if !p.ipInScopeCIDR(addr) {
-			return addr, fmt.Errorf("egress denied: IP %s is not in task scope CIDRs%s", addr, egressScopeHint)
+			return addr, fmt.Errorf("egress denied: IP %s is %w%s", addr, errEgressNotInScope, egressScopeHint)
 		}
 		return addr, nil
 	}
 
 	// Domain target: a block rule wins over any allowlist entry.
 	if r, hit := p.deniedDomain(h); hit {
-		return netip.Addr{}, fmt.Errorf("egress denied: domain %q is %s", h, denyReason(r))
+		return netip.Addr{}, fmt.Errorf("egress denied: domain %q is %w (%s)", h, errEgressDenyRule, denyReason(r))
 	}
 	if !p.domainAllowed(h) {
-		return netip.Addr{}, fmt.Errorf("egress denied: domain %q is not in task scope%s", h, egressScopeHint)
+		return netip.Addr{}, fmt.Errorf("egress denied: domain %q is %w%s", h, errEgressNotInScope, egressScopeHint)
 	}
 
 	addrs, err := p.resolve(ctx, h)
@@ -879,7 +885,7 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 	// same order the target gate applies to a resolved target.
 	for _, addr := range addrs {
 		if r, hit := p.deniedAddr(addr.Unmap()); hit {
-			return addr.Unmap(), fmt.Errorf("egress denied: %q resolves to %s, %s", h, addr.Unmap(), denyReason(r))
+			return addr.Unmap(), fmt.Errorf("egress denied: %q resolves to %s, %w (%s)", h, addr.Unmap(), errEgressDenyRule, denyReason(r))
 		}
 	}
 
@@ -887,14 +893,19 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 	// IPv4-only Docker/Kubernetes egress networks where DialPinned dials once.
 	var fallbackV6 netip.Addr
 	managementBlocked := false
+	neverBlocked := false
 	for _, rawAddr := range addrs {
 		addr := rawAddr.Unmap()
 		if managementnet.Contains(addr) {
 			managementBlocked = true
 			continue
 		}
-		allowed := (rawAddr.Zone() == "" && p.ipInScopeCIDR(addr)) || (!isDefaultDeniedAddr(rawAddr) && !p.inNever(addr))
+		inNever := p.inNever(addr)
+		allowed := (rawAddr.Zone() == "" && p.ipInScopeCIDR(addr)) || (!isDefaultDeniedAddr(rawAddr) && !inNever)
 		if !allowed {
+			if inNever {
+				neverBlocked = true
+			}
 			continue
 		}
 		if addr.Is4() {
@@ -910,7 +921,10 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 	if managementBlocked {
 		return netip.Addr{}, errManagementNetwork
 	}
-	return addrs[0].Unmap(), fmt.Errorf("egress denied: %q resolved only to disallowed/private/non-public address %s", h, addrs[0].Unmap())
+	if neverBlocked {
+		return addrs[0].Unmap(), fmt.Errorf("egress denied: %q resolved only to %w address %s", h, errEgressNeverAllowed, addrs[0].Unmap())
+	}
+	return addrs[0].Unmap(), fmt.Errorf("egress denied: %q resolved only to disallowed/private/non-public address %s (%w)", h, addrs[0].Unmap(), errEgressNotInScope)
 }
 
 // Check enforces the policy on host:port without dialling: it logs a denial or

@@ -625,7 +625,7 @@ func promoteSingleHostIPDetailed(ex egressExecer, taskID int64, netStr, src stri
 	}); ok {
 		if err := qr.QueryRow(`SELECT EXISTS (
 			SELECT 1 FROM task_scope
-			WHERE task_id=$1 AND net=$2::cidr AND kind='ip'
+			WHERE task_id=$1 AND net=$2::cidr AND kind IN ('ip','cidr')
 			  AND approved_by_operator AND NOT COALESCE(expanded, false)
 		)`, taskID, netStr).Scan(&alreadyEffective); err != nil {
 			return false, false, err

@@ -572,11 +572,23 @@ func validateRequestObject(raw []byte) (rpcRequest, bool) {
 		return rpcRequest{}, false
 	}
 	var probe struct {
-		JSONRPC string `json:"jsonrpc"`
-		Method  string `json:"method"`
+		JSONRPC string          `json:"jsonrpc"`
+		Method  string          `json:"method"`
+		ID      json.RawMessage `json:"id"`
 	}
 	if err := json.Unmarshal(trimmed, &probe); err != nil || probe.JSONRPC != "2.0" || probe.Method == "" {
 		return rpcRequest{}, false
+	}
+	if idRaw := bytes.TrimSpace(probe.ID); len(idRaw) > 0 {
+		switch idRaw[0] {
+		case '"', 'n', '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+			if idRaw[0] == 'n' && !bytes.Equal(idRaw, []byte("null")) {
+				return rpcRequest{}, false
+			}
+		default:
+			// Reject array, object, and boolean IDs per JSON-RPC 2.0.
+			return rpcRequest{}, false
+		}
 	}
 	var req rpcRequest
 	if err := json.Unmarshal(trimmed, &req); err != nil {

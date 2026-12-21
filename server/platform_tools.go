@@ -598,7 +598,7 @@ func (s *Server) toolUpdateMCP() actool.CoreTool {
 				return actool.Errorf(fmt.Sprintf("mcp %d changed while it was being updated (another editor saved it); read it again and retry", a.ID)), nil
 			}
 			if !updated.Enabled {
-				s.activeMCP.RevokeAll(a.ID)
+				s.activeMCP.RevokeThrough(a.ID, stored.UpdatedAt)
 			} else if configChanged {
 				s.activeMCP.RevokeThrough(a.ID, stored.UpdatedAt)
 			}

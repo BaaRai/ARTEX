@@ -444,13 +444,13 @@ export function pendingScopeApprovals(
   // Two spellings of the same grant ("example.com" and "*.example.com") cover
   // each other, so first keep one representative per canonical grant, the root
   // row when both exist: otherwise both would be dropped and nothing shown.
+  const isApprovableRoot = (entry: ScopeApproval) =>
+    entry.kind === "root_domain" && grantOf(entry.value).split(".").length <= 2;
   const representatives = new Map<string, ScopeApproval>();
   for (const p of pending) {
     if (p.kind !== "root_domain" && p.kind !== "subdomain") continue;
     const grant = grantOf(p.value);
     const current = representatives.get(grant);
-    const isApprovableRoot = (entry: ScopeApproval) =>
-      entry.kind === "root_domain" && grantOf(entry.value).split(".").length <= 2;
     if (
       !current ||
       (current.inherited && !p.inherited) ||
@@ -472,6 +472,7 @@ export function pendingScopeApprovals(
   const repByGrant = new Map<string, ScopeApproval>();
   const ownRepByGrant = new Map<string, ScopeApproval>();
   for (const rep of reps) {
+    if (rep.kind === "root_domain" && !isApprovableRoot(rep)) continue;
     repByGrant.set(grantOf(rep.value), rep);
     if (!rep.inherited) ownRepByGrant.set(grantOf(rep.value), rep);
   }

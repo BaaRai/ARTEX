@@ -85,6 +85,7 @@ func directionGroupKey(summary string) string {
 		intentExplicitPaths(summary),
 		intentExplicitEndpoints(summary),
 		intentExplicitURLTargets(summary),
+		intentExplicitMethodRoutes(summary),
 		intentExplicitQueryParams(summary),
 		intentExplicitActors(summary),
 	} {

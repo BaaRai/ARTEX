@@ -415,7 +415,7 @@ func TestScanIngestRound4Fixes(t *testing.T) {
 	if got := detectScanFormat([]byte("https://svc.example.com/x\n198.51.100.13:22\n198.51.100.12\n"), ""); got != "generic-lines" {
 		t.Fatalf("mixed URL-first format = %q, want generic-lines", got)
 	}
-	if got := detectScanFormat([]byte("https://svc.example.com/a\nhttps://svc.example.com/b\n"), ""); got != "katana" {
-		t.Fatalf("standalone URL list format = %q, want katana", got)
+	if got := detectScanFormat([]byte("https://svc.example.com/a\nhttps://svc.example.com/b\n"), ""); got != "generic-lines" {
+		t.Fatalf("URL-first list format = %q, want generic-lines", got)
 	}
 }

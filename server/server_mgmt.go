@@ -1211,9 +1211,9 @@ func (s *Server) pgSaveMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !isNew {
-		if !m.Enabled || storedBefore == nil {
+		if storedBefore == nil {
 			s.activeMCP.RevokeAll(id)
-		} else if reset {
+		} else if !m.Enabled || reset {
 			s.activeMCP.RevokeThrough(id, storedBefore.UpdatedAt)
 		}
 	}
@@ -1301,6 +1301,7 @@ func (s *Server) pgTestMCP(w http.ResponseWriter, r *http.Request) {
 	id, _ := pathInt(r, "id")
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
+	snapAllGen := s.activeMCP.SnapshotAllGen()
 	all, err := pg.ListMCPContext(ctx)
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -1321,13 +1322,31 @@ func (s *Server) pgTestMCP(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, "stdio MCP servers are not started on the panel while ARTEX_SANDBOX=required; configure an administrator MCP runtime profile on the runner")
 		return
 	}
+	setupCtx, doneSetup, setupOK := s.activeMCP.WatchSetup(ctx, target.ID, target.UpdatedAt, snapAllGen)
+	if !setupOK {
+		writeErr(w, http.StatusConflict, "MCP configuration changed or was deleted while testing")
+		return
+	}
 	start := time.Now()
-	cl, err := connectMCP(ctx, target, s.execPriv)
+	cl, err := connectMCP(setupCtx, target, s.execPriv)
+	doneSetup()
 	if err != nil {
+		if s.activeMCP.IsStale(target.ID, target.UpdatedAt, snapAllGen) {
+			writeErr(w, http.StatusConflict, "MCP configuration changed or was deleted while testing")
+			return
+		}
 		writeErr(w, 502, "connect failed: "+err.Error())
 		return
 	}
-	defer cl.Close()
+	unregister, registered := s.activeMCP.Register(target.ID, target.UpdatedAt, snapAllGen, cl)
+	if !registered {
+		writeErr(w, http.StatusConflict, "MCP configuration changed or was deleted while testing")
+		return
+	}
+	defer func() {
+		unregister()
+		_ = cl.Close()
+	}()
 	ts, err := cl.Tools(ctx)
 	if err != nil {
 		writeErr(w, 502, "tools/list failed: "+err.Error())

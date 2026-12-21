@@ -863,6 +863,20 @@ export default function MCPPage() {
               {s.tools && s.tools.length > 0 && (
                 <details className="grid gap-2" data-card-click-ignore>
                   <summary className="text-muted-foreground cursor-pointer text-xs">{t("Per-tool visibility")}</summary>
+                  {toolOverrides[s.id] == null && (
+                    <div className="mt-1 flex items-center gap-2 text-muted-foreground text-xs">
+                      <span>{t("Failed to load tool visibility overrides")}</span>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-6 px-2 text-xs"
+                        onClick={() => void queryClient.refetchQueries({ queryKey: queryKeys.resourceVisibility("mcp", s.id) })}
+                      >
+                        {t("Retry")}
+                      </Button>
+                    </div>
+                  )}
                   <div className="mt-2 grid gap-2">
                     {s.tools.map((tool) => (
                       <div key={tool} className="grid gap-1">

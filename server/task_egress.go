@@ -209,6 +209,11 @@ func (s *Server) taskEgressReconcile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer s.engine.decInflight(id)
+		afterAdmit := t.lifecycleSnapshot()
+		if afterAdmit.Paused || afterAdmit.Queued || isTerminalStatus(afterAdmit.Status) || s.engine.IsPaused(id) {
+			writeErr(w, http.StatusConflict, "task must be running to reconcile egress")
+			return
+		}
 		stopPause := context.AfterFunc(s.engine.execContextFor(context.Background(), id), cancel)
 		defer stopPause()
 	}

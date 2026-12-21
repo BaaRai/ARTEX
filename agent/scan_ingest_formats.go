@@ -90,9 +90,20 @@ const (
 )
 
 // domainServiceFor reports whether a port row appends a second, service asset
-// for a domain host (a non-HTTP service or an unnamed port).
+// for a domain host (a non-HTTP service, an unnamed port, or a UDP HTTP service
+// where no HTTP URL asset is emitted).
 func domainServiceFor(host, service string) bool {
-	return net.ParseIP(host) == nil && service != "http" && service != "https" && service != "http-proxy"
+	return domainServiceForProto(host, "tcp", service)
+}
+
+func domainServiceForProto(host, proto, service string) bool {
+	if net.ParseIP(host) != nil {
+		return false
+	}
+	if strings.EqualFold(proto, "udp") {
+		return true
+	}
+	return service != "http" && service != "https" && service != "http-proxy"
 }
 
 // portAssetNeed reports how many assets addPort emits for raw and service, so
@@ -120,7 +131,7 @@ func (s *scanIngest) addPort(raw string, port int, proto, service string) portAd
 	if h == "" || port <= 0 || port > 65535 {
 		return portInvalid
 	}
-	domainService := domainServiceFor(h, service)
+	domainService := domainServiceForProto(h, proto, service)
 	need := 1
 	if domainService {
 		need = 2
@@ -583,8 +594,14 @@ func readDalfox(r io.Reader, s *scanIngest) error {
 			}
 			s.addURL(u)
 			hits++
+			cleanTokens := strings.Fields(line)
+			for i, ft := range cleanTokens {
+				if strings.Contains(ft, "://") {
+					cleanTokens[i] = stripUserinfo(ft)
+				}
+			}
 			s.fact("dalfox: possible XSS on "+host+"; unverified scanner result",
-				map[string]any{"url": u, "line": boundedRaw(line, 512)})
+				map[string]any{"url": u, "line": boundedRaw(strings.Join(cleanTokens, " "), 512)})
 			return
 		}
 	})
@@ -638,9 +655,20 @@ func isSQLMapLogMeta(s string) bool {
 }
 
 func readSQLMap(r io.Reader, s *scanIngest) error {
+	const maxSQLMapTechniques = 16
 	target, targetHost, param, typ, payload := "", "", "", "", ""
+	var techniques []map[string]string
+	pushTech := func() {
+		if typ == "" && payload == "" {
+			return
+		}
+		if len(techniques) < maxSQLMapTechniques {
+			techniques = append(techniques, map[string]string{"type": typ, "payload": payload})
+		}
+	}
 	flush := func() {
-		defer func() { param, typ, payload = "", "", "" }()
+		defer func() { param, typ, payload, techniques = "", "", "", nil }()
+		pushTech()
 		if target == "" || param == "" {
 			return
 		}
@@ -651,12 +679,20 @@ func readSQLMap(r io.Reader, s *scanIngest) error {
 		}
 		// The summary carries only a validated token or a fixed label; the
 		// raw type/payload stay in the detail map, bounded.
-		summaryType := bbotToken(typ)
+		firstType, firstPayload := "", ""
+		if len(techniques) > 0 {
+			firstType = techniques[0]["type"]
+			firstPayload = techniques[0]["payload"]
+		}
+		summaryType := bbotToken(firstType)
 		if summaryType == "" {
 			summaryType = "reported injection"
 		}
-		s.fact("sqlmap: parameter "+param+" on "+targetHost+" reported "+summaryType+"; unverified scanner result",
-			map[string]any{"target": stripUserinfo(target), "parameter": param, "type": boundedRaw(typ, 256), "payload": boundedRaw(payload, 512)})
+		detail := map[string]any{"target": stripUserinfo(target), "parameter": param, "type": firstType, "payload": firstPayload}
+		if len(techniques) > 1 {
+			detail["techniques"] = techniques
+		}
+		s.fact("sqlmap: parameter "+param+" on "+targetHost+" reported "+summaryType+"; unverified scanner result", detail)
 		_, _ = s.addURL(target)
 		s.Events++
 	}
@@ -678,7 +714,9 @@ func readSQLMap(r io.Reader, s *scanIngest) error {
 				param = bbotToken(f[0])
 			}
 		case strings.HasPrefix(clean, "Type: "):
+			pushTech()
 			typ = boundedRaw(strings.TrimPrefix(clean, "Type: "), 256)
+			payload = ""
 		case strings.HasPrefix(clean, "Payload: "):
 			payload = boundedRaw(strings.TrimPrefix(clean, "Payload: "), 512)
 		}
@@ -780,17 +818,20 @@ func readGenericLines(r io.Reader, s *scanIngest) error {
 }
 
 func readGenericCSV(r io.Reader, s *scanIngest) error {
-	cr := csv.NewReader(r)
-	cr.FieldsPerRecord = -1
-	cr.LazyQuotes = true
+	const maxCSVFields = 256
 	hosts, urls := 0, 0
-	for {
-		row, err := cr.Read()
-		if errors.Is(err, io.EOF) {
-			break
+	err := scanLines(r, s, func(line string) {
+		if strings.Count(line, ",") >= maxCSVFields {
+			s.skip("oversized_csv_record")
+			return
 		}
-		if err != nil {
-			return err
+		cr := csv.NewReader(strings.NewReader(line))
+		cr.FieldsPerRecord = -1
+		cr.LazyQuotes = true
+		row, rerr := cr.Read()
+		if rerr != nil {
+			s.skip("invalid_csv_record")
+			return
 		}
 		for _, field := range row {
 			field = strings.TrimSpace(field)
@@ -819,12 +860,12 @@ func readGenericCSV(r io.Reader, s *scanIngest) error {
 				}
 			}
 		}
-	}
+	})
 	if hosts+urls > 0 {
 		s.fact(fmt.Sprintf("generic CSV: %d host(s), %d URL(s)", hosts, urls),
 			map[string]any{"hosts": hosts, "urls": urls})
 	}
-	return nil
+	return err
 }
 
 // detectScanFormat guesses a scanner format from the first bytes and the file
@@ -895,21 +936,12 @@ func detectScanFormat(head []byte, path string) string {
 		return "sqlmap"
 	case strings.Contains(first, "://"):
 		// A .csv row can embed a URL; the extension still decides the format.
-		// Mixed lists (URLs alongside host:port or bare IPs) belong on generic-lines
-		// so every record is accepted; standalone URL lists stay on katana.
+		// Route non-CSV URL-first lists to generic-lines so host:port or bare IP
+		// lines appearing past the initial peek window are still accepted.
 		if strings.EqualFold(filepath.Ext(path), ".csv") {
 			return "generic-csv"
 		}
-		for _, line := range strings.Split(text, "\n") {
-			line = strings.TrimSpace(line)
-			if line == "" || strings.HasPrefix(line, "#") {
-				continue
-			}
-			if !strings.Contains(line, "://") {
-				return "generic-lines"
-			}
-		}
-		return "katana"
+		return "generic-lines"
 	}
 	if strings.EqualFold(filepath.Ext(path), ".csv") || strings.Count(first, ",") >= 2 {
 		return "generic-csv"

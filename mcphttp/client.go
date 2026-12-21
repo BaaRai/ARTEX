@@ -541,6 +541,7 @@ func (c *Client) readLegacySSE(r *bufio.Reader) {
 					reconnected = false
 					attempt++
 				} else {
+					attempt = 0
 					c.streamAccepting.Store(true)
 					reconnected = false
 				}
@@ -573,7 +574,6 @@ func (c *Client) readLegacySSE(r *bufio.Reader) {
 			r = nil
 			continue
 		}
-		attempt = 0
 		r = next
 		reconnected = true
 	}
@@ -1005,15 +1005,20 @@ func (c *Client) call(ctx context.Context, method string, params any) (json.RawM
 			watchCtx, timeoutCancel = context.WithTimeout(ctx, c.http.Timeout)
 			defer timeoutCancel()
 		}
-		stopCancel := context.AfterFunc(watchCtx, func() {
+		sendCancelled := func() {
 			if c.closed.Load() {
 				return
 			}
 			nctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			_ = c.notify(nctx, "notifications/cancelled", map[string]any{"requestId": id, "reason": "client cancelled the request"})
-		})
-		defer stopCancel()
+		}
+		stopCancel := context.AfterFunc(watchCtx, sendCancelled)
+		defer func() {
+			if stopCancel() && watchCtx.Err() != nil && !c.closed.Load() {
+				go sendCancelled()
+			}
+		}()
 	}
 	resp, err := c.roundTrip(watchCtx, rpcRequest{JSONRPC: "2.0", ID: id, Method: method, Params: params}, true)
 	if err != nil {

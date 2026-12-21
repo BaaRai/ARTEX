@@ -303,9 +303,9 @@ func intentVulnClasses(low string) map[string]struct{} {
 	return out
 }
 
-// intentSchemelessURLRe matches bare host/path references (requiring a dot in
-// the hostname so prose like "read/write" is ignored).
-var intentSchemelessURLRe = regexp.MustCompile(`(?i)(?:^|[\s"'(\[])((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}(?::\d{1,5})?)(/[^\s"'<>?#)\]]*)`)
+// intentSchemelessURLRe matches bare host/path references (DNS names with a dot,
+// IPv4 literals, or bracketed IPv6 literals, ignoring prose like "read/write").
+var intentSchemelessURLRe = regexp.MustCompile(`(?i)(?:^|[\s"'(\[])((?:(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}|\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-f:.]+\])(?::\d{1,5})?)(/[^\s"'<>?#)\]]*)`)
 
 // intentURLTargetRe captures scheme, host (including bracketed IPv6), optional
 // explicit port, and optional path from an explicit http(s) URL.
@@ -480,7 +480,7 @@ func intentExplicitActors(s string) map[string]struct{} {
 	for _, m := range intentActorLabeledRe.FindAllStringSubmatch(s, -1) {
 		add(m[1])
 	}
-	if m := intentActorTrailingRe.FindStringSubmatch(s); m != nil {
+	for _, m := range intentActorTrailingRe.FindAllStringSubmatch(s, -1) {
 		add(m[1])
 	}
 	return out

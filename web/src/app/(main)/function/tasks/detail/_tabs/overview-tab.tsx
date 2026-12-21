@@ -344,9 +344,11 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       } else {
         deletingScopeCounts.current.set(taskId, next);
       }
-      scopeReqSeq.current++;
-      if (next <= 0 && taskIdRef.current === taskId) {
-        await loadScope();
+      if (taskIdRef.current === taskId) {
+        scopeReqSeq.current++;
+        if (next <= 0) {
+          await loadScope();
+        }
       }
     }
   };
