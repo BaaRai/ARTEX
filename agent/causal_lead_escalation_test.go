@@ -24,17 +24,23 @@ func TestParseWireCallCoverageRoutesAndVhosts(t *testing.T) {
 	t.Run("RawHTTP desync_probe smuggled_host and relative smuggled URL", func(t *testing.T) {
 		input := `{"desync_probe":{"carrier":{"method":"POST","url":"https://app.example.test/login"},"smuggled":{"method":"GET","url":"/admin_panel"},"follower":{"method":"GET","url":"/dashboard"},"smuggled_host":"internal.router:8001","variants":["cl_te"]}}`
 		cov := ParseWireCallCoverage("RawHTTP", input)
-		if !cov.TestsVhost("internal.router:8001") {
-			t.Fatalf("smuggled_host not covered: %+v", cov)
+		if !cov.TestsVhost("internal.router:8001") || !cov.TestsVhostOnAsset("internal.router:8001", "app.example.test:443") {
+			t.Fatalf("smuggled_host not covered on carrier asset: %+v", cov)
 		}
 		if cov.TestsVhost("other.internal") {
 			t.Fatalf("unrelated vhost covered: %+v", cov)
 		}
-		if !cov.CoversRoute("app.example.test:443", "GET", "/admin_panel") {
-			t.Fatalf("relative smuggled route not covered: %+v", cov)
+		if !cov.CoversRoute("internal.router:8001", "GET", "/admin_panel") {
+			t.Fatalf("relative smuggled route not covered under smuggled_host: %+v", cov)
+		}
+		if cov.CoversRoute("app.example.test:443", "GET", "/admin_panel") {
+			t.Fatalf("smuggled route counted under decoy URL Host despite smuggled_host: %+v", cov)
 		}
 		if !cov.CoversRoute("app.example.test:443", "POST", "/login") {
 			t.Fatalf("carrier route not covered: %+v", cov)
+		}
+		if !cov.CoversRoute("app.example.test:443", "GET", "/dashboard") {
+			t.Fatalf("follower route not covered: %+v", cov)
 		}
 	})
 
@@ -76,6 +82,27 @@ func TestParseWireCallCoverageRoutesAndVhosts(t *testing.T) {
 		}
 	})
 
+	t.Run("smuggled_host overrides decoy Host headers and raw_wire Host on smuggled only", func(t *testing.T) {
+		input := `{"desync_probe":{"carrier":{"method":"POST","url":"https://app.example.test/login"},"smuggled":{"method":"GET","url":"/admin","headers":[{"name":"Host","value":"decoy.structured"}],"raw_wire":"GET /admin HTTP/1.1\r\nHost: decoy.raw\r\n\r\n"},"follower":{"method":"GET","url":"/dashboard"},"smuggled_host":"internal.router","variants":["cl_te"]}}`
+		cov := ParseWireCallCoverage("RawHTTP", input)
+		if cov.TestsVhost("decoy.structured") || cov.TestsVhost("decoy.raw") {
+			t.Fatalf("decoy Host counted despite smuggled_host override: %+v", cov)
+		}
+		if !cov.TestsVhostOnAsset("internal.router", "app.example.test:443") || !cov.CoversRoute("internal.router", "GET", "/admin") {
+			t.Fatalf("smuggled_host override not recorded: %+v", cov)
+		}
+		if cov.CoversRoute("app.example.test:443", "GET", "/admin") {
+			t.Fatalf("smuggled route counted under decoy URL Host: %+v", cov)
+		}
+		partial := ParseExecutedWireCallCoverage("RawHTTP", input, `{"baseline":{"exchange_id":"b"},"variants":[{"carrier_exchange_id":"c","smuggled_exchange_id":"s"}]}`, true)
+		if partial.TestsVhost("decoy.structured") || partial.TestsVhost("decoy.raw") {
+			t.Fatalf("partial desync counted decoy Host despite smuggled_host override: %+v", partial)
+		}
+		if !partial.TestsVhostOnAsset("internal.router", "app.example.test:443") || !partial.CoversRoute("internal.router", "GET", "/admin") {
+			t.Fatalf("partial desync lost smuggled_host override: %+v", partial)
+		}
+	})
+
 	t.Run("executed coverage requires result evidence and keeps partial execution", func(t *testing.T) {
 		input := `{"requests":[{"method":"GET","url":"https://app.example.test/items/42"},{"method":"POST","url":"https://app.example.test/items/42/reset"}]}`
 		if cov := ParseExecutedWireCallCoverage("RaceHTTP", input, `{"attempts":[{"index":0,"exchange_id":"e1"},{"index":1,"exchange_id":""}]}`, true); !cov.CoversRoute("app.example.test:443", "GET", "/items/42") || cov.CoversRoute("app.example.test:443", "POST", "/items/42/reset") {
@@ -89,8 +116,11 @@ func TestParseWireCallCoverageRoutesAndVhosts(t *testing.T) {
 		}
 		desyncInput := `{"desync_probe":{"carrier":{"method":"POST","url":"https://app.example.test/login"},"smuggled":{"method":"GET","url":"/admin"},"follower":{"method":"GET","url":"/dashboard"},"smuggled_host":"internal.router","variants":["cl_te"]}}`
 		partial := ParseExecutedWireCallCoverage("RawHTTP", desyncInput, `{"baseline":{"exchange_id":"b"},"variants":[{"carrier_exchange_id":"c","smuggled_exchange_id":"s"}]}`, true)
-		if !partial.TestsVhostOnAsset("internal.router", "app.example.test:443") || !partial.CoversRoute("app.example.test:443", "GET", "/admin") {
-			t.Fatalf("partial desync coverage lost smuggled_host: %+v", partial)
+		if !partial.TestsVhostOnAsset("internal.router", "app.example.test:443") || !partial.CoversRoute("internal.router", "GET", "/admin") {
+			t.Fatalf("partial desync coverage lost smuggled_host override: %+v", partial)
+		}
+		if partial.CoversRoute("app.example.test:443", "GET", "/admin") {
+			t.Fatalf("partial desync smuggled route counted under decoy URL Host: %+v", partial)
 		}
 		baselineOnly := ParseExecutedWireCallCoverage("RawHTTP", desyncInput, `{"baseline":{"exchange_id":"b"},"variants":[{"carrier_exchange_id":"c"}]}`, true)
 		if baselineOnly.TestsVhost("internal.router") {
@@ -152,6 +182,16 @@ func TestRenderPassiveSignalsUnconsumedDirtyCausalLead(t *testing.T) {
 	}
 	if !strings.Contains(consumed, "DIRTY_STATE_MUTATION") || !strings.Contains(consumed, "mutator_exchange_id=mut-2") {
 		t.Fatalf("consumed DIRTY lead vanished or lost its evidence IDs:\n%s", consumed)
+	}
+
+	signals[1].Consumed = false
+	signals[1].CoverageUnknown = true
+	unknown := renderPassiveSignals(signals, env)
+	if strings.Contains(unknown, "UNCONSUMED_CAUSAL_LEAD") || strings.Contains(unknown, "before generic reconnaissance") {
+		t.Fatalf("unknown coverage reactivated DIRTY lead as unconsumed:\n%s", unknown)
+	}
+	if !strings.Contains(unknown, "DIRTY_STATE_MUTATION") || !strings.Contains(unknown, "mutator_exchange_id=mut-2") {
+		t.Fatalf("unknown-coverage DIRTY lead vanished or lost its evidence IDs:\n%s", unknown)
 	}
 }
 

@@ -96,37 +96,37 @@ func ParseWireCallCoverage(tool, input string) WireCallCoverage {
 			return out
 		}
 		for i := range root.Requests {
-			parseWireCoveragePart(root.Requests[i], nil, 0, "", &out)
+			parseWireCoveragePart(root.Requests[i], nil, 0, "", "", &out)
 		}
 		if root.Single != nil {
-			parseWireCoveragePart(*root.Single, nil, 0, "", &out)
+			parseWireCoveragePart(*root.Single, nil, 0, "", "", &out)
 		}
 		if root.BetweenRounds != nil {
-			parseWireCoveragePart(*root.BetweenRounds, nil, 0, "", &out)
+			parseWireCoveragePart(*root.BetweenRounds, nil, 0, "", "", &out)
 		}
 	case strings.EqualFold(strings.TrimSpace(tool), "RawHTTP"):
 		var root wireCoveragePart
 		if json.Unmarshal([]byte(raw), &root) != nil {
 			return out
 		}
-		parseWireCoveragePart(root, nil, 0, "", &out)
+		parseWireCoveragePart(root, nil, 0, "", "", &out)
 	default:
 		var root wireCoveragePart
 		if json.Unmarshal([]byte(raw), &root) == nil &&
 			(root.URL != "" || root.Method != "" || root.RawWire != "" || len(root.Requests) > 0 || root.DesyncProbe != nil) {
-			parseWireCoveragePart(root, nil, 0, "", &out)
+			parseWireCoveragePart(root, nil, 0, "", "", &out)
 			return out
 		}
 		var race wireCoverageRace
 		if json.Unmarshal([]byte(raw), &race) == nil {
 			for i := range race.Requests {
-				parseWireCoveragePart(race.Requests[i], nil, 0, "", &out)
+				parseWireCoveragePart(race.Requests[i], nil, 0, "", "", &out)
 			}
 			if race.Single != nil {
-				parseWireCoveragePart(*race.Single, nil, 0, "", &out)
+				parseWireCoveragePart(*race.Single, nil, 0, "", "", &out)
 			}
 			if race.BetweenRounds != nil {
-				parseWireCoveragePart(*race.BetweenRounds, nil, 0, "", &out)
+				parseWireCoveragePart(*race.BetweenRounds, nil, 0, "", "", &out)
 			}
 		}
 	}
@@ -170,12 +170,12 @@ func ParseExecutedWireCallCoverage(tool, input, result string, isError bool) Wir
 				if strings.TrimSpace(attempt.ExchangeID) == "" {
 					continue
 				}
-				parseWireCoveragePart(root.Requests[i%len(root.Requests)], nil, 0, "", &out)
+				parseWireCoveragePart(root.Requests[i%len(root.Requests)], nil, 0, "", "", &out)
 			}
 		} else if root.Single != nil {
 			for _, attempt := range rr.Attempts {
 				if strings.TrimSpace(attempt.ExchangeID) != "" {
-					parseWireCoveragePart(*root.Single, nil, 0, "", &out)
+					parseWireCoveragePart(*root.Single, nil, 0, "", "", &out)
 					break
 				}
 			}
@@ -183,7 +183,7 @@ func ParseExecutedWireCallCoverage(tool, input, result string, isError bool) Wir
 		if root.BetweenRounds != nil {
 			for _, attempt := range rr.BetweenAttempts {
 				if strings.TrimSpace(attempt.ExchangeID) != "" {
-					parseWireCoveragePart(*root.BetweenRounds, nil, 0, "", &out)
+					parseWireCoveragePart(*root.BetweenRounds, nil, 0, "", "", &out)
 					break
 				}
 			}
@@ -210,7 +210,7 @@ func ParseExecutedWireCallCoverage(tool, input, result string, isError bool) Wir
 				if i >= len(root.Requests) || strings.TrimSpace(response.ExchangeID) == "" {
 					continue
 				}
-				parseWireCoveragePart(root.Requests[i], nil, 0, "", &out)
+				parseWireCoveragePart(root.Requests[i], nil, 0, "", "", &out)
 			}
 			return out
 		}
@@ -218,7 +218,7 @@ func ParseExecutedWireCallCoverage(tool, input, result string, isError bool) Wir
 			ExchangeID string `json:"exchange_id"`
 		}
 		if json.Unmarshal([]byte(rawResult), &rr) == nil && strings.TrimSpace(rr.ExchangeID) != "" {
-			parseWireCoveragePart(root, nil, 0, "", &out)
+			parseWireCoveragePart(root, nil, 0, "", "", &out)
 		}
 	default:
 		return ParseWireCallCoverage(tool, input)
@@ -252,7 +252,7 @@ func parseExecutedRawDesync(root *wireCoveragePart, rawResult string, out *WireC
 	}
 	carrierAsset := wireURLAuthority(dbase)
 	if strings.TrimSpace(rr.Baseline.ExchangeID) != "" && d.Follower != nil {
-		parseWireCoveragePart(*d.Follower, dbase, 0, carrierAsset, out)
+		parseWireCoveragePart(*d.Follower, dbase, 0, carrierAsset, "", out)
 	}
 	carrierRan, smuggledRan, followerRan := false, false, false
 	for _, v := range rr.Variants {
@@ -267,16 +267,13 @@ func parseExecutedRawDesync(root *wireCoveragePart, rawResult string, out *WireC
 		}
 	}
 	if carrierRan && d.Carrier != nil {
-		parseWireCoveragePart(*d.Carrier, dbase, 0, carrierAsset, out)
+		parseWireCoveragePart(*d.Carrier, dbase, 0, carrierAsset, "", out)
 	}
 	if smuggledRan && d.Smuggled != nil {
-		parseWireCoveragePart(*d.Smuggled, dbase, 0, carrierAsset, out)
-		if auth := canonicalWireAuthority(d.SmuggledHost); auth != "" {
-			addWireCoverageVhost(out, auth, carrierAsset)
-		}
+		parseWireCoveragePart(*d.Smuggled, dbase, 0, carrierAsset, d.SmuggledHost, out)
 	}
 	if followerRan && d.Follower != nil {
-		parseWireCoveragePart(*d.Follower, dbase, 0, carrierAsset, out)
+		parseWireCoveragePart(*d.Follower, dbase, 0, carrierAsset, "", out)
 	}
 }
 
@@ -298,7 +295,7 @@ func resolveWireCoverageURL(raw string, base *url.URL) *url.URL {
 	return u
 }
 
-func parseWireCoveragePart(in wireCoveragePart, base *url.URL, depth int, pinnedAsset string, out *WireCallCoverage) {
+func parseWireCoveragePart(in wireCoveragePart, base *url.URL, depth int, pinnedAsset, overrideHost string, out *WireCallCoverage) {
 	if out == nil || depth > wireCoverageMaxDepth {
 		return
 	}
@@ -336,26 +333,35 @@ func parseWireCoveragePart(in wireCoveragePart, base *url.URL, depth int, pinned
 	if rawPath != "" {
 		path = rawPath
 	}
-	if !rawMode {
-		// BuildRequest ignores structured headers when raw_wire replaces them.
-		for _, h := range in.Headers {
-			if !strings.EqualFold(strings.TrimSpace(h.Name), "host") {
-				continue
-			}
-			if auth := canonicalWireAuthority(h.Value); auth != "" {
-				addWireCoverageVhost(out, auth, effectiveAsset)
+	overrideAuth := canonicalWireAuthority(overrideHost)
+	routeHost := ""
+	if overrideAuth != "" {
+		// The send path replaces every Host header (structured and raw_wire)
+		// with smuggled_host, so decoy Host sources must not be recorded.
+		addWireCoverageVhost(out, overrideAuth, effectiveAsset)
+		routeHost = overrideAuth
+	} else {
+		if !rawMode {
+			// BuildRequest ignores structured headers when raw_wire replaces them.
+			for _, h := range in.Headers {
+				if !strings.EqualFold(strings.TrimSpace(h.Name), "host") {
+					continue
+				}
+				if auth := canonicalWireAuthority(h.Value); auth != "" {
+					addWireCoverageVhost(out, auth, effectiveAsset)
+				}
 			}
 		}
-	}
-	for _, h := range rawHosts {
-		addWireCoverageVhost(out, h, effectiveAsset)
-	}
-	if urlAuth != "" {
-		addWireCoverageVhost(out, urlAuth, effectiveAsset)
-	}
-	routeHost := urlAuth
-	if routeHost == "" && len(rawHosts) > 0 {
-		routeHost = rawHosts[0]
+		for _, h := range rawHosts {
+			addWireCoverageVhost(out, h, effectiveAsset)
+		}
+		if urlAuth != "" {
+			addWireCoverageVhost(out, urlAuth, effectiveAsset)
+		}
+		routeHost = urlAuth
+		if routeHost == "" && len(rawHosts) > 0 {
+			routeHost = rawHosts[0]
+		}
 	}
 	if routeHost != "" && path != "" {
 		addWireCoverageRoute(out, WireRouteCoverage{Method: method, Host: routeHost, Path: path})
@@ -374,21 +380,18 @@ func parseWireCoveragePart(in wireCoveragePart, base *url.URL, depth int, pinned
 		if carrierAsset == "" {
 			carrierAsset = pinnedAsset
 		}
-		if auth := canonicalWireAuthority(d.SmuggledHost); auth != "" {
-			addWireCoverageVhost(out, auth, carrierAsset)
-		}
 		if d.Carrier != nil {
-			parseWireCoveragePart(*d.Carrier, dbase, depth+1, carrierAsset, out)
+			parseWireCoveragePart(*d.Carrier, dbase, depth+1, carrierAsset, "", out)
 		}
 		if d.Smuggled != nil {
-			parseWireCoveragePart(*d.Smuggled, dbase, depth+1, carrierAsset, out)
+			parseWireCoveragePart(*d.Smuggled, dbase, depth+1, carrierAsset, d.SmuggledHost, out)
 		}
 		if d.Follower != nil {
-			parseWireCoveragePart(*d.Follower, dbase, depth+1, carrierAsset, out)
+			parseWireCoveragePart(*d.Follower, dbase, depth+1, carrierAsset, "", out)
 		}
 	}
 	for i := range in.Requests {
-		parseWireCoveragePart(in.Requests[i], base, depth+1, pinnedAsset, out)
+		parseWireCoveragePart(in.Requests[i], base, depth+1, pinnedAsset, "", out)
 	}
 }
 

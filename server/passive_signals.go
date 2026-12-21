@@ -174,19 +174,37 @@ func (s *Server) taskPassiveTrafficSignals(taskID int64) []agent.PassiveSignalSu
 		return collected[i].Key < collected[j].Key
 	})
 	var wireCalls []agent.WireCallCoverage
-	wireLoaded := false
+	wireLoaded, wireComplete := false, false
 	for i := range collected {
 		if !strings.EqualFold(strings.TrimSpace(collected[i].Kind), "DIRTY_STATE_MUTATION") ||
 			!strings.EqualFold(strings.TrimSpace(collected[i].Severity), "high") {
 			continue
 		}
 		if !wireLoaded {
-			wireCalls, _ = s.taskWireCallCoverage(taskID)
+			wireCalls, wireComplete = s.taskWireCallCoverage(taskID)
 			wireLoaded = true
 		}
-		collected[i].Consumed = dirtySignalConsumed(wireCalls, collected[i])
+		applyDirtyCoverageStatus(&collected[i], wireCalls, wireComplete)
 	}
 	return collected
+}
+
+// applyDirtyCoverageStatus keeps positive execution evidence as consumed even
+// when history is partial, and records unknown coverage otherwise instead of
+// reactivating an already-exercised dirty lead as unconsumed.
+func applyDirtyCoverageStatus(sig *agent.PassiveSignalSummary, calls []agent.WireCallCoverage, complete bool) {
+	if sig == nil || !strings.EqualFold(strings.TrimSpace(sig.Kind), "DIRTY_STATE_MUTATION") ||
+		!strings.EqualFold(strings.TrimSpace(sig.Severity), "high") {
+		return
+	}
+	if dirtySignalConsumed(calls, *sig) {
+		sig.Consumed = true
+		sig.CoverageUnknown = false
+		return
+	}
+	if !complete {
+		sig.CoverageUnknown = true
+	}
 }
 
 // taskWireCallCoverage reads the bounded RawHTTP/RaceHTTP tool_use/tool_result

@@ -45,6 +45,42 @@ func appendCausalWireActivity(t *testing.T, s *Server, expID int64, seq *int, to
 	}
 }
 
+func TestApplyDirtyCoverageStatusUnknownAndCovered(t *testing.T) {
+	sig := agent.PassiveSignalSummary{
+		Host: "app.example.test:443", Severity: "high", Kind: "DIRTY_STATE_MUTATION",
+		Method: "GET", Template: "/profile",
+		Detail: "POST /login (403) -> GET /profile; mutator_exchange_id=mut-2 after_exchange_id=after-3",
+	}
+	partial := sig
+	applyDirtyCoverageStatus(&partial, nil, false)
+	if !partial.CoverageUnknown || partial.Consumed {
+		t.Fatalf("incomplete history without covering call = %+v, want CoverageUnknown", partial)
+	}
+	complete := sig
+	applyDirtyCoverageStatus(&complete, nil, true)
+	if complete.CoverageUnknown || complete.Consumed {
+		t.Fatalf("complete history without covering call = %+v, want untested", complete)
+	}
+	covering := sig
+	coverCall := []agent.WireCallCoverage{{
+		Tool:   "RaceHTTP",
+		Routes: []agent.WireRouteCoverage{{Method: "POST", Host: "app.example.test:443", Path: "/login"}},
+	}}
+	applyDirtyCoverageStatus(&covering, coverCall, false)
+	if !covering.Consumed || covering.CoverageUnknown {
+		t.Fatalf("incomplete history with covering call = %+v, want consumed", covering)
+	}
+	otherAsset := sig
+	otherCall := []agent.WireCallCoverage{{
+		Tool:   "RaceHTTP",
+		Routes: []agent.WireRouteCoverage{{Method: "POST", Host: "other.example.test:443", Path: "/login"}},
+	}}
+	applyDirtyCoverageStatus(&otherAsset, otherCall, true)
+	if otherAsset.Consumed || otherAsset.CoverageUnknown {
+		t.Fatalf("other-asset RaceHTTP call consumed lead: %+v", otherAsset)
+	}
+}
+
 func TestTaskPassiveCausalDirtyLeadConsumedByRaceHTTPPG(t *testing.T) {
 	s, _, _ := trafficEvidenceServer(t)
 	const root = "causal-dirty.test"

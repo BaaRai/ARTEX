@@ -30,6 +30,10 @@ type PassiveSignalSummary struct {
 	// recorded wire call. Zero value = unconsumed, so a caller that does not
 	// supply coverage still surfaces the lead for verification.
 	Consumed bool
+	// CoverageUnknown is set when the wire-call history could not be read in
+	// full. Unknown coverage must not reactivate an already-exercised lead as
+	// unconsumed.
+	CoverageUnknown bool
 }
 
 // SetPassiveSignals wires the source of deterministic passive traffic signals
@@ -135,7 +139,7 @@ const (
 func passiveIsUnconsumedCausalDirty(s PassiveSignalSummary) bool {
 	return strings.EqualFold(strings.TrimSpace(s.Severity), "high") &&
 		strings.EqualFold(strings.TrimSpace(s.Kind), "DIRTY_STATE_MUTATION") &&
-		!s.Consumed
+		!s.Consumed && !s.CoverageUnknown
 }
 
 // prioritizePassiveSignals moves unconsumed high-priority causal leads ahead of
