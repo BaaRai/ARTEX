@@ -26,21 +26,28 @@ var browserLookupNetIP = func(ctx context.Context, host string) ([]netip.Addr, e
 }
 
 // browserResolveAllowedTarget resolves host once and refuses any answer that is
-// loopback, unspecified, link-local, multicast or otherwise local. The returned
-// address is the one the browser connection must dial, so DNS rebinding between
-// this check and the upstream connect cannot reach a panel-local service.
-func browserResolveAllowedTarget(ctx context.Context, host string) (netip.Addr, error) {
+// loopback, unspecified, link-local, multicast, metadata or otherwise local.
+// All validated addresses are returned so the connection can try them in order
+// without resolving the hostname again (DNS rebinding cannot swap in a local
+// address between this check and the upstream connect).
+func browserResolveAllowedTarget(ctx context.Context, host string) ([]netip.Addr, error) {
 	ips, err := browserLookupNetIP(ctx, host)
 	if err != nil || len(ips) == 0 {
-		return netip.Addr{}, fmt.Errorf("cannot resolve %s", host)
+		return nil, fmt.Errorf("cannot resolve %s", host)
 	}
+	out := make([]netip.Addr, 0, len(ips))
+	seen := make(map[netip.Addr]bool, len(ips))
 	for _, ip := range ips {
 		ip = ip.Unmap().WithZone("")
 		if !ip.IsValid() || browserHardDeniedHostName(ip.String()) {
-			return netip.Addr{}, fmt.Errorf("%s resolves to a local or platform address", host)
+			return nil, fmt.Errorf("%s resolves to a local or platform address", host)
+		}
+		if !seen[ip] {
+			seen[ip] = true
+			out = append(out, ip)
 		}
 	}
-	return ips[0].Unmap().WithZone(""), nil
+	return out, nil
 }
 
 // browserProxyForTask returns a browser proxy listener dedicated to one task,
@@ -100,7 +107,7 @@ func (m *Manager) browserTaskPinDial(taskID string) traffic.PinDial {
 		if ctx == nil {
 			ctx = context.Background()
 		}
-		addr := target
+		var pinnedIPs []netip.Addr
 		if agent.SandboxRequired() {
 			info, err := taskSandboxRunInfoChecked(m.pg, m.dir, taskID)
 			if err != nil {
@@ -112,26 +119,55 @@ func (m *Manager) browserTaskPinDial(taskID string) traffic.PinDial {
 			if err != nil {
 				return nil, fmt.Errorf("browser egress denied: %w", err)
 			}
+			pinnedIP = pinnedIP.Unmap().WithZone("")
+			if !pinnedIP.IsValid() {
+				return nil, fmt.Errorf("browser egress denied: no validated address for %s", host)
+			}
+			pinnedIPs = []netip.Addr{pinnedIP}
 			ctx = intercept.WithSandboxIdentity(sbCtx, host, pinnedIP)
-			addr = net.JoinHostPort(pinnedIP.String(), strconv.Itoa(port))
 		} else {
-			pinnedIP, err := browserResolveAllowedTarget(ctx, host)
+			ips, err := browserResolveAllowedTarget(ctx, host)
 			if err != nil {
 				return nil, fmt.Errorf("browser egress denied: %w", err)
 			}
-			// Keep the hostname in the target-gate context while dialing the
-			// validated IP, so domain approvals and asset rules still match and
-			// a name that rebinds after this lookup cannot redirect the connection.
-			ctx = intercept.WithSandboxIdentity(ctx, host, pinnedIP)
-			addr = net.JoinHostPort(pinnedIP.String(), strconv.Itoa(port))
+			pinnedIPs = ips
+			// Keep the hostname in the target-gate context while dialing only the
+			// validated addresses, so domain approvals and asset rules still match
+			// and a name that rebinds after this lookup cannot redirect the connection.
+			ctx = intercept.WithSandboxIdentities(ctx, host, ips)
 		}
+		portStr = strconv.Itoa(port)
+		addr := net.JoinHostPort(pinnedIPs[0].String(), portStr)
 		// A browser connection cannot block for the tool-call wait bound: gate
 		// checks still open/reference the approval request, and fail fast so
 		// navigation/XHR retries after the operator decides.
 		scope := task.targetScope(0)
 		gateCtx := intercept.WithTargetScope(ctx, scope)
-		openDial := func(dctx context.Context, network, addr string) (net.Conn, error) {
-			return open(dctx, network, addr)
+		openDial := func(dctx context.Context, network, dialAddr string) (net.Conn, error) {
+			start := 0
+			if h, p, err := net.SplitHostPort(dialAddr); err == nil && p == portStr {
+				if ip, perr := netip.ParseAddr(h); perr == nil {
+					ip = ip.Unmap().WithZone("")
+					for i, candidate := range pinnedIPs {
+						if candidate == ip {
+							start = i
+							break
+						}
+					}
+				}
+			}
+			var last error
+			for i := start; i < len(pinnedIPs); i++ {
+				conn, err := open(dctx, network, net.JoinHostPort(pinnedIPs[i].String(), portStr))
+				if err == nil {
+					return conn, nil
+				}
+				last = err
+			}
+			if last == nil {
+				last = fmt.Errorf("browser egress denied: no validated address for %s", host)
+			}
+			return nil, last
 		}
 		return intercept.PinnedDialerVia("Browser", true, openDial)(gateCtx, network, addr)
 	}
@@ -185,8 +221,10 @@ func browserHardDeniedHostName(host string) bool {
 	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
 		return true
 	}
-	if ip := net.ParseIP(strings.Trim(h, "[]")); ip != nil {
-		return ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast()
+	if addr, err := netip.ParseAddr(strings.Trim(h, "[]")); err == nil {
+		addr = addr.Unmap().WithZone("")
+		return sandbox.IsNeverAllowedIP(addr) || addr.IsLoopback() || addr.IsUnspecified() ||
+			addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast()
 	}
 	return false
 }
@@ -200,11 +238,15 @@ func (m *Manager) browserHardDeniedHost(host string) bool {
 	}
 	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
 	if m != nil && m.pg != nil {
-		if profiles, err := m.pg.ListProfiles(); err == nil {
-			for _, p := range profiles {
-				if ph := browserHostFromEndpoint(p.BaseURL); ph != "" && ph == h {
-					return true
-				}
+		profiles, err := m.pg.ListProfiles()
+		if err != nil {
+			// Fail closed: without the profile list the LLM gateway hosts
+			// cannot be excluded from browser egress.
+			return true
+		}
+		for _, p := range profiles {
+			if ph := browserHostFromEndpoint(p.BaseURL); ph != "" && ph == h {
+				return true
 			}
 		}
 	}

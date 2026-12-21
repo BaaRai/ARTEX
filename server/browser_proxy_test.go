@@ -178,6 +178,8 @@ func TestSharedBrowserEnsureTaskSerializesWithStop(t *testing.T) {
 	}
 }
 
+type stubNetConn struct{ net.Conn }
+
 func TestBrowserTaskPinDialResolvesPinnedAddress(t *testing.T) {
 	orig := browserLookupNetIP
 	t.Cleanup(func() { browserLookupNetIP = orig })
@@ -186,7 +188,10 @@ func TestBrowserTaskPinDialResolvesPinnedAddress(t *testing.T) {
 	var dialed []string
 	open := func(_ context.Context, _, addr string) (net.Conn, error) {
 		dialed = append(dialed, addr)
-		return nil, errors.New("dial stop")
+		if addr == "203.0.113.7:8443" {
+			return nil, errors.New("first address down")
+		}
+		return stubNetConn{}, nil
 	}
 	browserLookupNetIP = func(context.Context, string) ([]netip.Addr, error) {
 		return []netip.Addr{netip.MustParseAddr("203.0.113.7"), netip.MustParseAddr("127.0.0.1")}, nil
@@ -198,11 +203,14 @@ func TestBrowserTaskPinDialResolvesPinnedAddress(t *testing.T) {
 		t.Fatalf("refused target reached open: %v", dialed)
 	}
 	browserLookupNetIP = func(context.Context, string) ([]netip.Addr, error) {
-		return []netip.Addr{netip.MustParseAddr("203.0.113.7")}, nil
+		return []netip.Addr{netip.MustParseAddr("203.0.113.7"), netip.MustParseAddr("203.0.113.8")}, nil
 	}
-	_, _ = dial(context.Background(), "tcp", "target.example.test:8443", open)
-	if len(dialed) != 1 || dialed[0] != "203.0.113.7:8443" {
-		t.Fatalf("browser dialed %v, want the validated IP 203.0.113.7:8443", dialed)
+	conn, err := dial(context.Background(), "tcp", "target.example.test:8443", open)
+	if err != nil || conn == nil {
+		t.Fatalf("fallback dial = (%v, %v)", conn, err)
+	}
+	if len(dialed) != 2 || dialed[0] != "203.0.113.7:8443" || dialed[1] != "203.0.113.8:8443" {
+		t.Fatalf("browser dialed %v, want both validated IPs in order", dialed)
 	}
 }
 
@@ -225,7 +233,8 @@ func TestSharedBrowserArgsKeepPasswordStoreAndDisableBackgroundNoise(t *testing.
 }
 
 func TestBrowserHardDeniedHost(t *testing.T) {
-	for _, host := range []string{"localhost", "app.localhost", "127.0.0.1", "127.8.8.8", "::1", "[::1]", "169.254.169.254", "fe80::1", "0.0.0.0"} {
+	for _, host := range []string{"localhost", "app.localhost", "127.0.0.1", "127.8.8.8", "::1", "[::1]", "169.254.169.254", "fe80::1", "0.0.0.0",
+		"100.100.100.200", "168.63.129.16", "fd00:ec2::254", "[fd20:ce::254]", "64:ff9b::6464:64c8", "64:ff9b::a9fe:a9fe"} {
 		if !browserHardDeniedHostName(host) {
 			t.Errorf("host %q should be hard denied", host)
 		}
