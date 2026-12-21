@@ -46,12 +46,18 @@ type wireCoverageHeader struct {
 }
 
 type wireCoveragePart struct {
-	Method      string               `json:"method"`
-	URL         string               `json:"url"`
-	Headers     []wireCoverageHeader `json:"headers"`
-	RawWire     string               `json:"raw_wire"`
-	Requests    []wireCoveragePart   `json:"requests"`
-	DesyncProbe *wireCoverageDesync  `json:"desync_probe"`
+	Method          string               `json:"method"`
+	URL             string               `json:"url"`
+	Headers         []wireCoverageHeader `json:"headers"`
+	RawWire         string               `json:"raw_wire"`
+	Requests        []wireCoveragePart   `json:"requests"`
+	DesyncProbe     *wireCoverageDesync  `json:"desync_probe"`
+	WAFDifferential *wireCoverageWAF     `json:"waf_differential"`
+}
+
+type wireCoverageWAF struct {
+	BenignBaseline *wireCoveragePart `json:"benign_baseline"`
+	BlockedProbe   *wireCoveragePart `json:"blocked_probe"`
 }
 
 type wireCoverageDesync struct {
@@ -113,7 +119,7 @@ func ParseWireCallCoverage(tool, input string) WireCallCoverage {
 	default:
 		var root wireCoveragePart
 		if json.Unmarshal([]byte(raw), &root) == nil &&
-			(root.URL != "" || root.Method != "" || root.RawWire != "" || len(root.Requests) > 0 || root.DesyncProbe != nil) {
+			(root.URL != "" || root.Method != "" || root.RawWire != "" || len(root.Requests) > 0 || root.DesyncProbe != nil || root.WAFDifferential != nil) {
 			parseWireCoveragePart(root, nil, 0, "", "", &out)
 			return out
 		}
@@ -197,6 +203,10 @@ func ParseExecutedWireCallCoverage(tool, input, result string, isError bool) Wir
 			parseExecutedRawDesync(&root, rawResult, &out)
 			return out
 		}
+		if root.WAFDifferential != nil {
+			parseExecutedRawWAF(&root, rawResult, &out)
+			return out
+		}
 		if len(root.Requests) > 0 {
 			var rr struct {
 				Responses []struct {
@@ -274,6 +284,39 @@ func parseExecutedRawDesync(root *wireCoveragePart, rawResult string, out *WireC
 	}
 	if followerRan && d.Follower != nil {
 		parseWireCoveragePart(*d.Follower, dbase, 0, carrierAsset, "", out)
+	}
+}
+
+func parseExecutedRawWAF(root *wireCoveragePart, rawResult string, out *WireCallCoverage) {
+	if root == nil || root.WAFDifferential == nil || out == nil {
+		return
+	}
+	var rr struct {
+		Baseline struct {
+			Status     int    `json:"status"`
+			ExchangeID string `json:"exchange_id"`
+		} `json:"baseline"`
+		BlockedProbe struct {
+			Status     int    `json:"status"`
+			ExchangeID string `json:"exchange_id"`
+		} `json:"blocked_probe"`
+	}
+	if json.Unmarshal([]byte(rawResult), &rr) != nil {
+		return
+	}
+	w := root.WAFDifferential
+	base := resolveWireCoverageURL(root.URL, nil)
+	if w.BlockedProbe != nil {
+		if u := resolveWireCoverageURL(w.BlockedProbe.URL, base); u != nil {
+			base = u
+		}
+	}
+	asset := wireURLAuthority(base)
+	if strings.TrimSpace(rr.Baseline.ExchangeID) != "" && w.BenignBaseline != nil {
+		parseWireCoveragePart(*w.BenignBaseline, base, 0, asset, "", out)
+	}
+	if strings.TrimSpace(rr.BlockedProbe.ExchangeID) != "" && w.BlockedProbe != nil {
+		parseWireCoveragePart(*w.BlockedProbe, base, 0, asset, "", out)
 	}
 }
 
@@ -388,6 +431,27 @@ func parseWireCoveragePart(in wireCoveragePart, base *url.URL, depth int, pinned
 		}
 		if d.Follower != nil {
 			parseWireCoveragePart(*d.Follower, dbase, depth+1, carrierAsset, "", out)
+		}
+	}
+	if w := in.WAFDifferential; w != nil {
+		wbase := resolved
+		if wbase == nil {
+			wbase = base
+		}
+		if w.BlockedProbe != nil {
+			if u := resolveWireCoverageURL(w.BlockedProbe.URL, wbase); u != nil {
+				wbase = u
+			}
+		}
+		asset := wireURLAuthority(wbase)
+		if asset == "" {
+			asset = pinnedAsset
+		}
+		if w.BenignBaseline != nil {
+			parseWireCoveragePart(*w.BenignBaseline, wbase, depth+1, asset, "", out)
+		}
+		if w.BlockedProbe != nil {
+			parseWireCoveragePart(*w.BlockedProbe, wbase, depth+1, asset, "", out)
 		}
 	}
 	for i := range in.Requests {
