@@ -334,6 +334,62 @@ func TestCanceledRequestKeepsLaterReservations(t *testing.T) {
 	})
 }
 
+// A pause moves the turns of the waiting requests, so they keep their pace after
+// it instead of all being sent when it ends.
+func TestPauseKeepsPaceOfWaitingRequests(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := open
+		p.RPS, p.Burst = 1, 1
+		g := New(p)
+		start := time.Now()
+		sent := make(chan time.Duration, 4)
+		request := func() {
+			go func() {
+				release, err := g.acquire(context.Background(), "h")
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				sent <- time.Since(start)
+				release()
+			}()
+			synctest.Wait()
+		}
+		request() // A, at once
+		request() // B, for 1s
+		request() // C, for 2s
+		time.Sleep(500 * time.Millisecond)
+		g.pause(g.host("h"), 2*time.Second) // until 2.5s
+		request()                           // D, during the pause, for 3s
+		for i, want := range []time.Duration{0, 3 * time.Second, 4 * time.Second, 5 * time.Second} {
+			if got := (<-sent).Round(time.Millisecond); got != want {
+				t.Errorf("request %d sent at %s, want %s", i+1, got, want)
+			}
+		}
+	})
+}
+
+// Requests that hold burst tokens still go together when the pause ends.
+func TestPauseKeepsBurst(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := open
+		p.RPS, p.Burst = 1, 2
+		g := New(p)
+		start := time.Now()
+		g.pause(g.host("h"), 2*time.Second)
+		for range 2 {
+			release, err := g.acquire(context.Background(), "h")
+			if err != nil {
+				t.Fatal(err)
+			}
+			release()
+			if d := time.Since(start).Round(time.Millisecond); d != 2*time.Second {
+				t.Errorf("sent at %s, want 2s", d)
+			}
+		}
+	})
+}
+
 // endsAtGlobalSlot is a context that ends just before acquire waits for the
 // global slot: the host slot and the pace wait before it still see it alive.
 type endsAtGlobalSlot struct {
