@@ -469,15 +469,29 @@ func TestDockerBackendExecReportsProxyAddrWhileLifecycleStalls(t *testing.T) {
 		err  error
 	}
 	done := make(chan result, 1)
+	returned := make(chan struct{})
 	go func() {
 		resp, err := b.Exec(ctx, "9", ExecRequest{Argv: []string{"true"}, TimeoutMS: 1000})
 		done <- result{resp, err}
+		close(returned)
 	}()
 	t.Cleanup(func() {
 		close(release)
-		<-done
-		<-lifecycleDone
-		if lifecycleErr != nil {
+		joined := func(what string, ch <-chan struct{}) bool {
+			select {
+			case <-ch:
+				return true
+			case <-time.After(10 * time.Second):
+				t.Errorf("%s did not return after the stall was released", what)
+				return false
+			}
+		}
+		joined("the first Exec", returned)
+		mu.Lock()
+		nested := started
+		mu.Unlock()
+		// The second Exec exists only once the first command reached Docker.
+		if nested && joined("the stalled Exec", lifecycleDone) && lifecycleErr != nil {
 			t.Errorf("stalled Exec: %v", lifecycleErr)
 		}
 	})
