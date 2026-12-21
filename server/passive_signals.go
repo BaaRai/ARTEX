@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"net"
 	"net/netip"
 	"sort"
 	"strings"
@@ -57,11 +58,11 @@ func (s *Server) taskPassiveTrafficSignals(taskID int64) []agent.PassiveSignalSu
 			slice = remaining
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), slice)
-		rep, err := s.m.traffic.SignalsWithOptions(ctx, traffic.SignalOptions{
+		rep, err := s.m.traffic.SignalsForTaskWithUnowned(ctx, traffic.SignalOptions{
 			Host:              tgt.Host,
 			IncludeSubdomains: tgt.IncludeSubdomains,
 			Limit:             passiveSignalPerHostLimit,
-		})
+		}, []int64{taskID})
 		cancel()
 		if err != nil || len(rep.Signals) == 0 {
 			continue
@@ -93,6 +94,37 @@ func (s *Server) taskPassiveTrafficSignals(taskID int64) []agent.PassiveSignalSu
 			}
 			byKey[item.Key] = item
 		}
+	}
+	var causalSignals []traffic.PassiveSignal
+	if s.m.TrafficEnabled() {
+		causalSignals = s.m.traffic.CausalSignalsForTask(taskID)
+	}
+	for _, sig := range causalSignals {
+		if sig.Severity != "high" && sig.Severity != "medium" {
+			continue
+		}
+		// Topology is rendered field-aware by the planner's proxy-stack block
+		// (RenderProxyStacks), not through the generic 160-char detail path.
+		if sig.Kind == "PROXY_STACK" {
+			continue
+		}
+		if !causalHostInDeclaredScope(sig.Host, targets) {
+			continue
+		}
+		item := agent.PassiveSignalSummary{
+			Key: sig.Key, Host: sig.Host, Severity: sig.Severity, Kind: sig.Kind,
+			Method: sig.Method, Template: sig.Template, Param: sig.Param,
+			Context: sig.Context, Detail: sig.Detail, Count: sig.Count, SampleID: sig.SampleID,
+		}
+		if prev, exists := byKey[item.Key]; exists {
+			if prev.Severity == "high" && item.Severity != "high" {
+				continue
+			}
+			if item.Count < prev.Count {
+				item.Count = prev.Count
+			}
+		}
+		byKey[item.Key] = item
 	}
 	if len(byKey) == 0 {
 		return nil
@@ -126,9 +158,69 @@ func (s *Server) taskPassiveTrafficSignals(taskID int64) []agent.PassiveSignalSu
 		if collected[i].Param != collected[j].Param {
 			return collected[i].Param < collected[j].Param
 		}
-		return collected[i].Context < collected[j].Context
+		if collected[i].Context != collected[j].Context {
+			return collected[i].Context < collected[j].Context
+		}
+		return collected[i].Key < collected[j].Key
 	})
 	return collected
+}
+
+// taskProxyStacks returns the task's bounded passive topology for declared
+// scope assets only, for the planner's field-aware RenderProxyStacks block.
+func (s *Server) taskProxyStacks(taskID int64) []traffic.ProxyStack {
+	if s == nil || s.m == nil || s.m.traffic == nil || taskID <= 0 || !s.m.TrafficEnabled() {
+		return nil
+	}
+	targets := s.declaredScopeTargetsForSignals(taskID)
+	if len(targets) == 0 {
+		return nil
+	}
+	stacks := s.m.traffic.ProxyStacksForTask(taskID)
+	out := make([]traffic.ProxyStack, 0, len(stacks))
+	for _, stack := range stacks {
+		if causalHostInDeclaredScope(stack.Asset, targets) {
+			out = append(out, stack)
+		}
+	}
+	return out
+}
+
+func normalizeCausalScopeHost(rawHost string) string {
+	h := strings.ToLower(strings.TrimSpace(rawHost))
+	if h == "" {
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(h); err == nil {
+		h = host
+	} else if strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") {
+		h = strings.TrimSuffix(strings.TrimPrefix(h, "["), "]")
+	}
+	h = strings.TrimSuffix(h, ".")
+	if h == "" {
+		return ""
+	}
+	if addr, err := netip.ParseAddr(h); err == nil {
+		h = addr.Unmap().String()
+	}
+	return h
+}
+
+func causalHostInDeclaredScope(rawHost string, targets []declaredSignalTarget) bool {
+	h := normalizeCausalScopeHost(rawHost)
+	if h == "" {
+		return false
+	}
+	for _, tgt := range targets {
+		th := normalizeCausalScopeHost(tgt.Host)
+		if th == "" {
+			continue
+		}
+		if h == th || (tgt.IncludeSubdomains && strings.HasSuffix(h, "."+th)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) declaredScopeTargetsForSignals(taskID int64) []declaredSignalTarget {
