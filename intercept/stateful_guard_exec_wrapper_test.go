@@ -78,6 +78,19 @@ func TestClassifyHTTPActionExecWrapperMutations(t *testing.T) {
 			wantHosts: []string{"target.lab.local"},
 		},
 		{
+			// A shell child runs its -c payload, which is classified on its own.
+			name:      "find_exec_sh_post",
+			command:   `find . -exec sh -c 'curl -d x https://target.lab.local/api' \;`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "find_exec_bash_get",
+			command:   `find . -exec bash -c 'curl -s https://target.lab.local/' \;`,
+			wantMut:   false,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
 			// An interpreter child is read through its payload, so python's own
 			// -d (debug) is not curl's body flag: this GET stays a read.
 			name:      "find_exec_python_debug_get",

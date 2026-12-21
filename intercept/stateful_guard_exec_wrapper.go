@@ -143,6 +143,18 @@ func childMutatesHTTP(words []callWord) bool {
 		}
 		return false
 	}
+	if isShellWrapper(p) || p == "sh" || p == "bash" || p == "dash" || p == "zsh" || p == "ksh" {
+		// A shell child runs its -c payload: classify that, not the shell text.
+		for _, payload := range interpreterPayloads(words) {
+			if _, mut, _, ok := classifyShellCommand(payload, 1); ok && mut {
+				return true
+			}
+			if textMatchesMutatingHTTP(payload) {
+				return true
+			}
+		}
+		return false
+	}
 	if !httpClientProgs[p] && p != "post" && p != "put" && p != "delete" {
 		return false
 	}
