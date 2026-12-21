@@ -20,6 +20,23 @@ test("preset colors accept single quotes and unquoted identifiers with optional 
   assert.deepEqual(readThemeColors(css, "soft-pop"), { light: "#abc", dark: "#def" });
 });
 
+test("quoted preset values can contain punctuation and unquoted identifiers can contain non-ASCII letters", () => {
+  const css = `
+    :root[data-theme-preset='soft.pop'] { --primary: #abc; }
+    .dark:root[data-theme-preset = "soft.pop"] { --primary: #def; }
+    :root[data-theme-preset='海洋'] { --primary: #123; }
+    .dark:root[data-theme-preset=海洋] { --primary: #456; }
+  `;
+  assert.deepEqual(readThemeColors(css, "soft.pop"), { light: "#abc", dark: "#def" });
+  assert.deepEqual(readThemeColors(css, "海洋"), { light: "#123", dark: "#456" });
+});
+
+test("a nonbreaking space belongs to the preset identifier", () => {
+  const css = ":root[data-theme-preset=\u00a0soft-pop] { --primary: #abc; }";
+  assert.deepEqual(readThemeColors(css, "soft-pop"), { light: "", dark: "" });
+  assert.deepEqual(readThemeColors(css, "\u00a0soft-pop"), { light: "#abc", dark: "" });
+});
+
 test("a missing light color stays empty even with a comment and a later dark color", () => {
   const css = `
     :root[data-theme-preset="ocean"] { /* --primary: red; */ --primary-foreground: black; }

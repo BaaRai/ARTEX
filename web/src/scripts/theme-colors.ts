@@ -23,6 +23,11 @@ export function readThemePreset(css: string, file: string) {
   return { label, value, primary: readThemeColors(root, value) };
 }
 
+// CSS whitespace excludes nonbreaking spaces, which can be part of an identifier.
+// Match the value as a double-quoted string, a single-quoted string or a bare identifier.
+const presetAttribute =
+  /\[[ \t\n\f\r]*data-theme-preset[ \t\n\f\r]*=[ \t\n\f\r]*(?:"([^"]*)"|'([^']*)'|((?:--|-?[a-zA-Z_\u0080-\uffff])[\w\u0080-\uffff-]*))[ \t\n\f\r]*\]$/;
+
 export function readThemeColors(css: string | Root, preset?: string): { light: string; dark: string } {
   const root = typeof css === "string" ? parse(css) : css;
   const light = preset ? `:root[data-theme-preset="${preset}"]` : ":root";
@@ -35,7 +40,7 @@ export function readThemeColors(css: string | Root, preset?: string): { light: s
 
     // PostCSS preserves the author's quote style and spacing around the preset identifier.
     const selectors = rule.selectors.map((selector) =>
-      selector.replace(/\[\s*data-theme-preset\s*=\s*(["']?)([\w-]+)\1\s*\]$/, '[data-theme-preset="$2"]'),
+      selector.replace(presetAttribute, '[data-theme-preset="$1$2$3"]'),
     );
     if (selectors.includes(light)) primary.light = declaration.value.trim();
     if (selectors.includes(dark)) primary.dark = declaration.value.trim();
