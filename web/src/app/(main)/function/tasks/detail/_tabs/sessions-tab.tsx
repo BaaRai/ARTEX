@@ -970,9 +970,16 @@ export function SessionsTab({
   // back/forward). Runs after the boot effect, so its selection wins over the main
   // session that boot resolves; mainSegmentsResolved is guarded to not clobber it.
   React.useEffect(() => {
-    if (appliedSessionRef.current.taskId === taskId && appliedSessionRef.current.session === sessionParam) return;
+    const prev = appliedSessionRef.current;
+    if (prev.taskId === taskId && prev.session === sessionParam) return;
     appliedSessionRef.current = { taskId, session: sessionParam };
-    if (!sessionParam) return;
+    if (!sessionParam) {
+      // Cleared while on this task (e.g. back/forward to a URL without it): restore the
+      // default selection. A fresh paramless open has nothing to restore — boot selects
+      // the current segment.
+      if (prev.taskId === taskId && prev.session !== "") dispatch({ type: "sessionSelected", id: MAIN_ID });
+      return;
+    }
     const isFixed = FIXED_SESSION_ID.test(sessionParam);
     // A non-fixed deep link is a worker (intent) id, always numeric. Ignore anything
     // else so a crafted ?session= value can't reach a control call as a path segment.
