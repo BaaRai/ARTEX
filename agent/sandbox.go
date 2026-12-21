@@ -281,6 +281,12 @@ type sandboxBashTool struct {
 
 var bashPreemptCancelGrace = 5 * time.Second
 
+// sandboxBashDefaultTimeoutMS is the timeout of a sandboxed Bash call that
+// names none. It is the default the Bash tool states in its schema and prompt
+// ("default 120000"): without it the runner applies sandbox.DefaultTimeoutMS,
+// five times longer, to a command the model believes is bounded at two minutes.
+const sandboxBashDefaultTimeoutMS = 120000
+
 func (t *sandboxBashTool) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
 	hooks, _ := bashLoopHooksFrom(ctx)
 	if hooks.Begin == nil {
@@ -387,10 +393,17 @@ func (t *sandboxBashTool) callBash(ctx context.Context, input json.RawMessage, t
 		workDir = tc.WorkingDir
 		env = tc.Env
 	}
-	resp, err := ExecInSandbox(ctx, []string{"bash", "-c", in.Command}, workDir, in.TimeoutMS, env)
+	timeoutMS := in.TimeoutMS
+	if timeoutMS == 0 {
+		timeoutMS = sandboxBashDefaultTimeoutMS
+	}
+	resp, err := ExecInSandbox(ctx, []string{"bash", "-c", in.Command}, workDir, timeoutMS, env)
 	if err != nil {
 		if preempted != nil && preempted.Load() {
 			return actool.Text("(command stopped by proxy loop preemption)"), nil
+		}
+		if errors.Is(err, sandbox.ErrWorkerReplaced) {
+			return actool.Errorf("Error: this command was stopped before it finished: the worker container of the task was replaced while it ran, because another command of the task timed out or was cancelled. The sandbox itself is fine and the files of the work directory are kept. Run the command again if you still need its result."), nil
 		}
 		if errors.Is(err, sandbox.ErrMissingSandboxContext) {
 			// Standalone chat agents carry no task sandbox context (#805): say so,
