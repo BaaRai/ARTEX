@@ -70,6 +70,13 @@ func TestDebriefFalsifiedClaimsPropagateVerifiedScopesWithoutSecrets(t *testing.
 	if len(debCross.FalsifiedClaims) != 1 || len(debCross.FalsifiedClaims[0].VerifiedScopes) != 1 {
 		t.Fatalf("expected same-debrief correlation on matching route/method, got %+v", debCross.FalsifiedClaims)
 	}
+	// Mismatched route/method hint must not fall back to an unrelated sole candidate.
+	mismatch := matchDebriefClaimScopes("POST /billing returned 401", "denied", []VerifiedScope{
+		{Principal: "anon", Mode: VerifiedModeSequential, Method: "GET", Status: 403, Host: "api.example.test", RouteTemplate: "/admin"},
+	}, true)
+	if len(mismatch) != 0 {
+		t.Fatalf("mismatched hint fell back to unrelated candidate: %+v", mismatch)
+	}
 }
 
 func TestDebriefFalsifiedClaimsIntentCorrelationPG(t *testing.T) {
@@ -131,15 +138,17 @@ func TestComputeUncoveredBlindSpotsCategoriesAndExclusions(t *testing.T) {
 	st200 := 200
 	spots := ComputeUncoveredBlindSpots(FrontierGateInput{
 		Endpoints: []FrontierEndpoint{
-			{Host: "app.example.test", Route: "/api/orders", Method: "POST"},     // unprobed -> INCLUDED
-			{Host: "app.example.test", Route: "/static/app.js", Method: "GET"},   // static -> EXCLUDED
-			{Host: "app.example.test", Route: "/favicon.ico", Method: "GET"},     // static -> EXCLUDED
-			{Host: "app.example.test", Route: "/trap/honey", Method: "GET"},      // decoy -> EXCLUDED
-			{Host: "down.example.test", Route: "/api/health", Method: "GET"},     // unhealthy -> EXCLUDED
-			{Host: "app.example.test", Route: "/api/probed", Method: "GET"},      // already probed -> EXCLUDED
-			{Host: "app.example.test", Route: "/api/admin", Method: "GET"},       // anon-only sensitive -> INCLUDED as anon_only_sensitive
-			{Host: "app.example.test", Route: "/api/admin-done", Method: "GET"},  // tested under auth -> EXCLUDED
-			{Host: "app.example.test", Route: "/api/stalled-ep", Method: "POST"}, // stalled -> EXCLUDED
+			{Host: "app.example.test", Route: "/api/orders", Method: "POST"},      // unprobed -> INCLUDED
+			{Host: "app.example.test", Route: "/static/app.js", Method: "GET"},    // static -> EXCLUDED
+			{Host: "app.example.test", Route: "/favicon.ico", Method: "GET"},      // static -> EXCLUDED
+			{Host: "app.example.test", Route: "/trap/honey", Method: "GET"},       // decoy -> EXCLUDED
+			{Host: "app.example.test", Route: "/trap/honey-child", Method: "GET"}, // chained decoy in Detail routes= -> EXCLUDED
+			{Host: "app.example.test", Route: "/api/js-found", Method: "GET"},     // discovery-only fact (no probe evidence) -> INCLUDED
+			{Host: "down.example.test", Route: "/api/health", Method: "GET"},      // unhealthy -> EXCLUDED
+			{Host: "app.example.test", Route: "/api/probed", Method: "GET"},       // already probed -> EXCLUDED
+			{Host: "app.example.test", Route: "/api/admin", Method: "GET"},        // anon-only sensitive -> INCLUDED as anon_only_sensitive
+			{Host: "app.example.test", Route: "/api/admin-done", Method: "GET"},   // tested under auth -> EXCLUDED
+			{Host: "app.example.test", Route: "/api/stalled-ep", Method: "POST"},  // stalled -> EXCLUDED
 		},
 		Facts: []map[string]any{
 			{
@@ -162,11 +171,14 @@ func TestComputeUncoveredBlindSpotsCategoriesAndExclusions(t *testing.T) {
 				"verified_scope":    "[verified_scope: principal=auth:deadbeef mode=sequential method=GET status=403]",
 				"observation_scope": &FactObservationScope{Host: "app.example.test", Path: "/api/admin-done", Method: "GET", Actor: "user", StatusCode: &st403},
 			},
+			{
+				"id": 5, "outcome": "", "summary": "Discovered https://app.example.test/api/js-found in JavaScript bundle",
+			},
 		},
 		PassiveSignals: []PassiveSignalSummary{
 			{Key: "dirty-1", Host: "app.example.test", Severity: "high", Kind: "DIRTY_STATE_MUTATION", Method: "POST", Template: "/api/balance", Consumed: false},
 			{Key: "dirty-down", Host: "down.example.test", Severity: "high", Kind: "DIRTY_STATE_MUTATION", Method: "POST", Template: "/api/balance", Consumed: false},
-			{Key: "decoy-1", Host: "app.example.test", Severity: "high", Kind: "SUSPECTED_DECOY_TRAP", Method: "GET", Template: "/trap/honey"},
+			{Key: "decoy-1", Host: "app.example.test", Severity: "medium", Kind: "SUSPECTED_DECOY_TRAP", Method: "GET", Template: "/trap/honey", Detail: "provenance=unrendered_only routes=/trap/honey,/trap/honey-child baseline_responses=6 missing_upstream_headers=server"},
 		},
 		ProxyStacks: []traffic.ProxyStack{
 			{Asset: "app.example.test", CandidateVhosts: []string{"internal.router", "tested.router"}, TestedVhosts: []string{"tested.router"}},
@@ -182,7 +194,7 @@ func TestComputeUncoveredBlindSpotsCategoriesAndExclusions(t *testing.T) {
 		if s.Host == "down.example.test" {
 			t.Fatalf("unhealthy host leaked into blind spots: %+v", s)
 		}
-		if s.Route == "/trap/honey" || s.Route == "/static/app.js" || s.Route == "/favicon.ico" || s.Route == "/api/probed" || s.Route == "/api/admin-done" || s.Route == "/api/stalled-ep" {
+		if s.Route == "/trap/honey" || s.Route == "/trap/honey-child" || s.Route == "/static/app.js" || s.Route == "/favicon.ico" || s.Route == "/api/probed" || s.Route == "/api/admin-done" || s.Route == "/api/stalled-ep" {
 			t.Fatalf("excluded route leaked into blind spots: %+v", s)
 		}
 	}
@@ -191,16 +203,17 @@ func TestComputeUncoveredBlindSpotsCategoriesAndExclusions(t *testing.T) {
 		"untested_candidate_vhost|vhost:internal.router",
 		"anon_only_sensitive|/api/admin",
 		"unprobed_route|/api/orders",
+		"unprobed_route|/api/js-found",
 	} {
 		if _, ok := byKind[want]; !ok {
 			t.Fatalf("missing expected blind spot %q; got %+v", want, spots)
 		}
 	}
-	if len(spots) != 4 {
+	if len(spots) != 5 {
 		t.Fatalf("unexpected blind spot count %d: %+v", len(spots), spots)
 	}
 	// Priority ordering: causal/vhost (3) before anon_only (2) before unprobed (1).
-	if spots[0].Priority != 3 || spots[1].Priority != 3 || spots[2].Priority != 2 || spots[3].Priority != 1 {
+	if spots[0].Priority != 3 || spots[1].Priority != 3 || spots[2].Priority != 2 || spots[3].Priority != 1 || spots[4].Priority != 1 {
 		t.Fatalf("unexpected priority ordering: %+v", spots)
 	}
 }

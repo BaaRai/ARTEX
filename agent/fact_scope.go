@@ -1442,6 +1442,9 @@ func intentFactVerifiedScopes(ts *db.ExplorationStore, intentID int64) []Verifie
 		if json.Unmarshal(n.Payload, &p) != nil {
 			continue
 		}
+		if p.Provenance != factProvenanceRecorded {
+			continue
+		}
 		if p.VerifiedScopeData != nil {
 			sc := *p.VerifiedScopeData
 			if p.ObservationScope != nil {
@@ -1525,9 +1528,10 @@ func matchDebriefClaimScopes(claim, evidence string, candidates []VerifiedScope,
 			}
 			matched = append(matched, sc)
 		}
-		if len(matched) > 0 {
-			return dedupeVerifiedScopes(matched, 4)
+		if len(matched) == 1 {
+			return matched
 		}
+		return nil
 	}
 	if allowUnambiguousSingle && len(unique) == 1 {
 		return unique

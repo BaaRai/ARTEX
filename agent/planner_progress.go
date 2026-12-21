@@ -149,8 +149,9 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		var veto *FrontierCompletenessVetoError
 		if errors.As(err, &veto) {
 			if attempt == 1 {
-				// Defensive bound: never loop past one retry per round.
-				p.markFrontierSpotsStalled(taskID, ts, veto.Spots)
+				// Defensive bound: never loop past one retry per round, and do
+				// not stall cells whose guidance was never delivered yet.
+				p.unmarkFrontierSpotsPrompted(taskID, ts, veto.Spots)
 				return false, reason, nil
 			}
 			if emit != nil {

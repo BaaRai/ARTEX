@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -155,6 +156,22 @@ func isDecoySignalKind(kind string) bool {
 	return u == "SUSPECTED_DECOY_TRAP" || strings.Contains(u, "DECOY_TRAP")
 }
 
+var decoyDetailRoutesRe = regexp.MustCompile(`(?i)\broutes=([^\s;]+)`)
+
+func decoyRoutesFromDetail(detail string) []string {
+	m := decoyDetailRoutesRe.FindStringSubmatch(detail)
+	if len(m) != 2 {
+		return nil
+	}
+	var out []string
+	for _, part := range strings.Split(m[1], ",") {
+		if r := canonicalRouteTemplate(part); r != "" {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 func hostUnhealthy(host string, unhealthy map[string]bool) bool {
 	if len(unhealthy) == 0 {
 		return false
@@ -210,6 +227,9 @@ func ComputeUncoveredBlindSpots(in FrontierGateInput) []FrontierBlindSpot {
 	for _, sig := range in.PassiveSignals {
 		if isDecoySignalKind(sig.Kind) {
 			markDecoy(sig.Host, sig.Template)
+			for _, extraRoute := range decoyRoutesFromDetail(sig.Detail) {
+				markDecoy(sig.Host, extraRoute)
+			}
 		}
 	}
 	for _, fm := range in.Facts {
@@ -272,8 +292,8 @@ func ComputeUncoveredBlindSpots(in FrontierGateInput) []FrontierBlindSpot {
 			}
 		}
 		if strings.HasPrefix(sc.Principal, "auth:") {
-			validStatus := (sc.Status >= 200 && sc.Status < 400) || (sc.Status == 0 && verifiedOutcome)
-			if validStatus || verifiedOutcome {
+			validStatus := sc.Status >= 200 && sc.Status < 300
+			if validStatus || (sc.Status == 0 && verifiedOutcome) {
 				recordAuthPrincipal(h, sc.Principal)
 			}
 		}
@@ -285,7 +305,8 @@ func ComputeUncoveredBlindSpots(in FrontierGateInput) []FrontierBlindSpot {
 
 	for _, fm := range in.Facts {
 		info := compactHeaderFactInfo(fm)
-		if info.host != "" && info.route != "" {
+		hasProbeEvidence := len(info.scopes) > 0 || info.status > 0 || info.method != "" || info.outcome == "verified" || info.outcome == "negative"
+		if info.host != "" && info.route != "" && hasProbeEvidence {
 			k := info.host + "|" + info.route
 			probedSurfaces[k] = true
 			surfaceHost[k] = info.host
@@ -562,6 +583,8 @@ func collectEndpointsForFrontierGate(as *db.AssetStore, taskID int64) []Frontier
 	return out
 }
 
+var targetHealthHintHostRe = regexp.MustCompile(`(?i)\btarget(?:\s+host)?\s+([A-Za-z0-9.\-:\[\]]+)`)
+
 func collectUnhealthyHostsForTask(p *Planner, taskID int64, ts *db.ExplorationStore, triggers []TriggerEvent) map[string]bool {
 	out := map[string]bool{}
 	if p != nil && p.unhealthyHosts != nil && taskID > 0 {
@@ -572,8 +595,18 @@ func collectUnhealthyHostsForTask(p *Planner, taskID int64, ts *db.ExplorationSt
 		}
 	}
 	for _, ev := range triggers {
-		if ev.Kind == "hint" && ev.HintOrigin == "target_health" && strings.TrimSpace(ev.HealthHost) != "" {
-			out[ev.HealthHost] = true
+		if ev.Kind == "hint" && ev.HintOrigin == "target_health" {
+			if strings.TrimSpace(ev.HealthHost) != "" {
+				out[ev.HealthHost] = true
+			}
+			for _, h := range ev.Hints {
+				if m := targetHealthHintHostRe.FindStringSubmatch(h); len(m) == 2 {
+					out[m[1]] = true
+				}
+				if host, _, _, _ := compactHeaderRouteFromText(h); host != "" {
+					out[host] = true
+				}
+			}
 		}
 	}
 	if ts != nil {
@@ -584,17 +617,21 @@ func collectUnhealthyHostsForTask(p *Planner, taskID int64, ts *db.ExplorationSt
 				}
 				var payload struct {
 					Origin string `json:"origin"`
+					Source string `json:"source"`
 					Text   string `json:"text"`
 					Host   string `json:"host"`
 				}
 				if json.Unmarshal(h.Payload, &payload) != nil {
 					continue
 				}
-				if payload.Origin != "target_health" {
+				if h.Origin != "target_health" && payload.Origin != "target_health" && payload.Source != "target_health" {
 					continue
 				}
 				if strings.TrimSpace(payload.Host) != "" {
 					out[payload.Host] = true
+				}
+				if m := targetHealthHintHostRe.FindStringSubmatch(payload.Text); len(m) == 2 {
+					out[m[1]] = true
 				}
 				if host, _, _, _ := compactHeaderRouteFromText(payload.Text); host != "" {
 					out[host] = true
@@ -718,9 +755,11 @@ func (p *Planner) evaluateFrontierCompletenessGate(
 	}, newlyStalled
 }
 
-// markFrontierSpotsStalled forces the supplied blind-spot keys into stalled
-// state (used when a retry attempt still ends without progress).
-func (p *Planner) markFrontierSpotsStalled(taskID int64, ts *db.ExplorationStore, spots []FrontierBlindSpot) {
+// unmarkFrontierSpotsPrompted rolls back prompted state for blind spots whose
+// retry guidance was never delivered (for example, when a second batch of
+// uncovered cells surfaces after the first batch stalls on attempt 1), so they
+// remain eligible on the next planning round rather than being silently dropped.
+func (p *Planner) unmarkFrontierSpotsPrompted(taskID int64, ts *db.ExplorationStore, spots []FrontierBlindSpot) {
 	if p == nil || len(spots) == 0 {
 		return
 	}
@@ -730,15 +769,11 @@ func (p *Planner) markFrontierSpotsStalled(taskID int64, ts *db.ExplorationStore
 	}
 	p.frontierGateMu.Lock()
 	defer p.frontierGateMu.Unlock()
-	if p.frontierGateStalled == nil {
-		p.frontierGateStalled = map[int64]map[string]bool{}
-	}
-	stalled := p.frontierGateStalled[stateKey]
-	if stalled == nil {
-		stalled = map[string]bool{}
-		p.frontierGateStalled[stateKey] = stalled
+	prompted := p.frontierGatePrompted[stateKey]
+	if prompted == nil {
+		return
 	}
 	for _, s := range spots {
-		stalled[s.Key] = true
+		delete(prompted, s.Key)
 	}
 }
