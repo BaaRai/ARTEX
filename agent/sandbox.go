@@ -273,6 +273,14 @@ func sandboxCapture(ex *SandboxExecutor) *sandbox.ExecCapture {
 	return &sandbox.ExecCapture{CACertPEM: string(pem), Token: token}
 }
 
+// CaptureState returns the current traffic-capture state for a runner request
+// (nil while capture is off). MCP requests carry it too, so an MCP container's
+// headless browser trusts the recording CA and routes HTTPS through the task's
+// chained egress proxy.
+func (ex *SandboxExecutor) CaptureState() *sandbox.ExecCapture {
+	return sandboxCapture(ex)
+}
+
 // sandboxBashTool wraps the SDK Bash tool so all Bash invocations route through
 // artex-runner when ARTEX_SANDBOX=required (CONTRACT.md §§3, 6).
 type sandboxBashTool struct {
