@@ -49,6 +49,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { isEmbedValue } from "@/lib/embed-mode";
 import { setVisibleInterval } from "@/lib/polling";
 import type { LLMProfile, Task } from "@/lib/types";
 
@@ -248,6 +249,7 @@ function TaskDetailInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const id = searchParams.get("id") ?? "";
+  const embedded = isEmbedValue(searchParams.get("embed"));
   const [state, dispatch] = React.useReducer(taskDetailReducer, initialTaskDetailState);
   const { task, paused, loaded } = state.detail;
   const [tab, setTab] = useQueryState(
@@ -386,7 +388,7 @@ function TaskDetailInner() {
         <p className="text-muted-foreground">
           {loaded ? t("Task {id} was deleted, archived, or does not exist", { id }) : t("Loading…")}
         </p>
-        {loaded && (
+        {loaded && !embedded && (
           <Button asChild variant="outline">
             <Link href="/function/tasks">
               <ArrowLeftIcon /> {t("Back to task list")}
@@ -447,12 +449,16 @@ function TaskDetailInner() {
         className="sticky top-0 z-10 flex flex-col gap-2 border-b bg-background/95 px-4 py-2.5 backdrop-blur lg:px-6"
       >
         <div className="flex items-center gap-2">
-          <SidebarTrigger className="-ml-1" />
-          <Button asChild variant="ghost" size="icon" className="size-7">
-            <Link href="/function/tasks">
-              <ArrowLeftIcon />
-            </Link>
-          </Button>
+          {!embedded && (
+            <>
+              <SidebarTrigger className="-ml-1" />
+              <Button asChild variant="ghost" size="icon" className="size-7">
+                <Link href="/function/tasks">
+                  <ArrowLeftIcon />
+                </Link>
+              </Button>
+            </>
+          )}
           <h1 className="min-w-0 flex-1 truncate text-sm font-semibold" title={task.name || task.description}>
             {task.name || task.description}
           </h1>
@@ -482,19 +488,21 @@ function TaskDetailInner() {
             </>
           )}
           {/* The task's working files live under tasks/<id> in the shared workspace. */}
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button asChild size="icon-sm" variant="ghost">
-                <Link
-                  href={`/function/workspace?path=${encodeURIComponent(`tasks/${task.id}`)}`}
-                  aria-label={t("Task files")}
-                >
-                  <FolderOpenIcon />
-                </Link>
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>{t("Task files")}</TooltipContent>
-          </Tooltip>
+          {!embedded && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button asChild size="icon-sm" variant="ghost">
+                  <Link
+                    href={`/function/workspace?path=${encodeURIComponent(`tasks/${task.id}`)}`}
+                    aria-label={t("Task files")}
+                  >
+                    <FolderOpenIcon />
+                  </Link>
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>{t("Task files")}</TooltipContent>
+            </Tooltip>
+          )}
           {canArchive ? (
             <AlertDialog>
               <AlertDialogTrigger asChild>{archiveTrigger}</AlertDialogTrigger>
