@@ -1893,10 +1893,23 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 	var lastStatus int
 	completed, stillRunning := false, false
 	delay := 5 * time.Millisecond
-	for {
-		// Each inspection uses a detached context, so a caller cancel cannot
-		// hide the state. The cancel is reported after the loop.
-		ic, cancelInspect := cleanupContext(ctx)
+	for attempt := 0; ; attempt++ {
+		// stillRunning reflects only this iteration. A later poll that reports
+		// Running=false (or omits Running) must not inherit a true from an
+		// earlier Running=true poll, or the wait would report "still running"
+		// after the command had in fact stopped.
+		stillRunning = false
+		// The first inspect uses a detached context, so a caller cancel cannot
+		// hide the final state. Follow-up polls (the command was still running)
+		// are bounded by execCtx, so a stalled /exec/<id>/json cannot extend
+		// teardown past the exec deadline. The cancel is reported after the loop.
+		var ic context.Context
+		var cancelInspect context.CancelFunc
+		if attempt == 0 {
+			ic, cancelInspect = cleanupContext(ctx)
+		} else {
+			ic, cancelInspect = context.WithTimeout(execCtx, cleanupTimeout)
+		}
 		inspectResp, err := b.dockerDo(ic, http.MethodGet, "/exec/"+url.PathEscape(created.ID)+"/json", nil)
 		if err != nil {
 			cancelInspect()
@@ -1925,7 +1938,7 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 	}
 	if decodeErr != nil || lastStatus != http.StatusOK || !completed {
 		cause := fmt.Errorf("cannot prove exec completed (HTTP %d): %v", lastStatus, decodeErr)
-		if stillRunning && !completed && decodeErr == nil && lastStatus == http.StatusOK {
+		if stillRunning && execCtx.Err() != nil {
 			cause = fmt.Errorf("cannot prove exec completed: still running when the wait ended: %w", execCtx.Err())
 		}
 		return ExecResponse{}, errors.Join(cause, cleanup(ctx))

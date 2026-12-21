@@ -172,3 +172,69 @@ func TestExecWaitsForFinalStateAfterStreamEnds(t *testing.T) {
 		t.Fatalf("inspects = %d, want %d", got, runningPolls+1)
 	}
 }
+
+// After an earlier Running=true poll, a poll that reports Running=false without
+// an ExitCode (or omits Running) is not a final state. The command has stopped
+// and the deadline has not passed, so execCtx.Err() is nil. The wait must fail
+// with the invalid-state error, not the "still running" branch. A sticky
+// stillRunning used that branch and wrapped a nil error as %!w(<nil>).
+func TestExecRejectsNonFinalStateAfterRunning(t *testing.T) {
+	cases := []struct {
+		name   string
+		second map[string]any
+	}{
+		{"running false without exit code", map[string]any{"ExitCode": nil, "Running": false}},
+		{"running omitted", map[string]any{"ExitCode": nil, "Running": nil}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var inspects atomic.Int64
+			f := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				p := r.URL.Path
+				switch {
+				case r.Method == http.MethodPost && strings.HasPrefix(p, "/containers/") && strings.HasSuffix(p, "/start"):
+					w.WriteHeader(http.StatusNoContent)
+				case r.Method == http.MethodPost && strings.HasPrefix(p, "/containers/") && strings.HasSuffix(p, "/exec"):
+					_ = json.NewEncoder(w).Encode(map[string]string{"Id": "exec-1"})
+				case p == "/exec/exec-1/start":
+					conn, buf, err := w.(http.Hijacker).Hijack()
+					if err != nil {
+						return
+					}
+					defer conn.Close()
+					fmt.Fprintf(buf, "HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.multiplexed-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
+					writeExecFrame(buf, "partial\n")
+					_ = buf.Flush()
+				case p == "/exec/exec-1/json":
+					// First poll: still running. Later polls: the non-final state.
+					if inspects.Add(1) == 1 {
+						_ = json.NewEncoder(w).Encode(map[string]any{"ExitCode": nil, "Running": true})
+						return
+					}
+					_ = json.NewEncoder(w).Encode(c.second)
+				case r.Method == http.MethodDelete && strings.HasPrefix(p, "/containers/"):
+					w.WriteHeader(http.StatusNoContent)
+				default:
+					http.NotFound(w, r)
+				}
+			})
+			b := newFakeDockerBackend(t, f)
+			sc := seedTask(b, "t1", "worker-1", "proxy-1", "net-1")
+			sc.scopeHash = scopeFingerprint(nil, nil, nil)
+
+			_, err := b.Exec(context.Background(), "t1", ExecRequest{Argv: []string{"x"}, TimeoutMS: 10000})
+			if err == nil {
+				t.Fatal("err = nil, want an invalid-state failure")
+			}
+			if !strings.Contains(err.Error(), "cannot prove exec completed") {
+				t.Fatalf("err = %v, want the invalid-state failure", err)
+			}
+			if strings.Contains(err.Error(), "still running when the wait ended") {
+				t.Fatalf("err = %v, must not use the still-running branch; the command stopped before the deadline", err)
+			}
+			if strings.Contains(err.Error(), "%!w") {
+				t.Fatalf("err = %v, must not wrap a nil error", err)
+			}
+		})
+	}
+}
