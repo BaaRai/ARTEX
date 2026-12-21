@@ -243,6 +243,22 @@ const respBodyLimit = 8 << 10
 // failures and 5xx/408/429 are "retryable"; the remaining 4xx are "permanent
 // failures" — retrying a 403 just logs the same error 3 times.
 func doJSON(ctx context.Context, method, url string, headers map[string]string, payload any) ([]byte, error) {
+	return doRequest(ctx, method, url, headers, payload, true)
+}
+
+// doJSONQuiet is doJSON for a channel whose request carries a credential the peer
+// could reflect back in its error body (LINE sends a bearer token in the
+// Authorization header). On a non-2xx status it reports only the HTTP status and
+// a fixed category, never the response body, so nothing the peer echoes reaches
+// the test-send response, the server logs, or notification_deliveries.last_error.
+func doJSONQuiet(ctx context.Context, method, url string, headers map[string]string, payload any) ([]byte, error) {
+	return doRequest(ctx, method, url, headers, payload, false)
+}
+
+// doRequest is the shared implementation behind doJSON and doJSONQuiet. With
+// includeResponseBody false, a non-2xx error reports only the status code and a
+// fixed category, dropping the peer's response body.
+func doRequest(ctx context.Context, method, url string, headers map[string]string, payload any, includeResponseBody bool) ([]byte, error) {
 	var body io.Reader
 	if payload != nil {
 		raw, err := json.Marshal(payload)
@@ -292,13 +308,21 @@ func doJSON(ctx context.Context, method, url string, headers map[string]string, 
 	}
 	// 429 (rate limit) and 408 (timeout) are worth retrying; the remaining 4xx
 	// are configuration or permission problems, and retrying is pointless.
+	//
+	// detail carries the peer's response body only when the caller allows it;
+	// doJSONQuiet keeps it to the status code so a credential the peer reflects
+	// back cannot reach last_error.
+	detail := fmt.Sprintf("(HTTP %d)", resp.StatusCode)
+	if includeResponseBody {
+		detail = fmt.Sprintf("(HTTP %d): %s", resp.StatusCode, snippet(raw))
+	}
 	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusRequestTimeout {
-		return nil, fmt.Errorf("peer rate limit or timeout (HTTP %d): %s", resp.StatusCode, snippet(raw))
+		return nil, fmt.Errorf("peer rate limit or timeout %s", detail)
 	}
 	if resp.StatusCode >= 500 {
-		return nil, fmt.Errorf("peer server error (HTTP %d): %s", resp.StatusCode, snippet(raw))
+		return nil, fmt.Errorf("peer server error %s", detail)
 	}
-	return nil, Permanent(fmt.Errorf("peer rejected the request (HTTP %d): %s", resp.StatusCode, snippet(raw)))
+	return nil, Permanent(fmt.Errorf("peer rejected the request %s", detail))
 }
 
 // snippet compresses a response body into a one-line short text for error

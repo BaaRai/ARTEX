@@ -127,10 +127,12 @@ func (c lineChannel) Send(ctx context.Context, cfg map[string]any, m Message) (i
 	headers := map[string]string{
 		"Authorization": "Bearer " + cfgString(cfg, "channel_access_token"),
 	}
-	// doJSON sets Content-Type, applies the Authorization header, redacts any
+	// doJSONQuiet sets Content-Type, applies the Authorization header, redacts any
 	// credential in a transport error, and classifies the HTTP status (429
-	// retryable, other 4xx permanent).
-	if _, err := doJSON(ctx, "POST", endpoint, headers, payload); err != nil {
+	// retryable, other 4xx permanent). The "quiet" variant drops the peer's
+	// response body from the error: a reflecting proxy must not be able to echo
+	// the bearer token (or request content) into last_error.
+	if _, err := doJSONQuiet(ctx, "POST", endpoint, headers, payload); err != nil {
 		return 0, err
 	}
 	return kept, nil
@@ -150,17 +152,14 @@ func lineEndpoint(cfg map[string]any) (string, error) {
 		// not echoed into an error string.
 		return "", fmt.Errorf("failed to build API URL (base URL: %s)", redactRequestTarget(base))
 	}
-	// Build the push URL from the scheme, host and escaped path only. Appending
-	// to the escaped path (not u.Path, which is decoded) preserves an escaped
-	// separator such as %2F in a proxy path prefix; dropping the query and
-	// fragment keeps a stray delimiter on base_url from being read as part of
-	// the appended path. Validate already rejects a query or fragment; this is
-	// the robust backstop. Re-parsing confirms the result is a valid URL.
-	raw := u.Scheme + "://" + u.Host + strings.TrimSuffix(u.EscapedPath(), "/") + "/v2/bot/message/push"
-	endpoint, err := url.Parse(raw)
-	if err != nil {
-		return "", fmt.Errorf("failed to build API URL (base URL: %s)", redactRequestTarget(base))
-	}
+	// JoinPath appends the push path, touching only the path: it preserves the
+	// authority (including an IPv6 zone id, which a manual scheme+host+path
+	// concat would corrupt by re-emitting the decoded host) and an escaped
+	// separator such as %2F in a proxy path prefix. Clearing the query and
+	// fragment keeps a stray delimiter on base_url from riding along; Validate
+	// already rejects both, so this is the robust backstop.
+	endpoint := u.JoinPath("v2", "bot", "message", "push")
+	endpoint.RawQuery, endpoint.Fragment = "", ""
 	return endpoint.String(), nil
 }
 

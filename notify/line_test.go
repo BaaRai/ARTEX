@@ -2,7 +2,9 @@ package notify
 
 import (
 	"context"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -155,6 +157,8 @@ func TestLineEndpointBuildsPushPath(t *testing.T) {
 		"https://proxy.example.com/api": "https://proxy.example.com/api/v2/bot/message/push",
 		// an escaped separator in the path prefix is preserved (not decoded to "/").
 		"https://proxy.example.com/tenant%2Fblue": "https://proxy.example.com/tenant%2Fblue/v2/bot/message/push",
+		// a scoped IPv6 authority keeps its %25-encoded zone id intact.
+		"https://[fe80::1%25eth0]/api": "https://[fe80::1%25eth0]/api/v2/bot/message/push",
 	}
 	for base, want := range cases {
 		got, err := lineEndpoint(map[string]any{"base_url": base})
@@ -165,6 +169,30 @@ func TestLineEndpointBuildsPushPath(t *testing.T) {
 		if got != want {
 			t.Errorf("lineEndpoint(%q) = %q, want %q", base, got, want)
 		}
+	}
+}
+
+func TestLineErrorOmitsPeerResponseBody(t *testing.T) {
+	// A reflecting proxy that echoes the Authorization header (or any request
+	// content) into its error body must not leak it: the LINE channel reports
+	// only the HTTP status, so nothing sensitive reaches last_error.
+	const token = "super-secret-token"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"message":"rejected request from `+r.Header.Get("Authorization")+`"}`)
+	}))
+	t.Cleanup(srv.Close)
+
+	cfg := map[string]any{"channel_access_token": token, "to": "U123", "base_url": srv.URL}
+	_, err := (lineChannel{}).Send(context.Background(), cfg, singleMsg())
+	if err == nil {
+		t.Fatal("Send on HTTP 400 should return an error")
+	}
+	if !strings.Contains(err.Error(), "HTTP 400") {
+		t.Errorf("error should name the HTTP status, got %q", err.Error())
+	}
+	if strings.Contains(err.Error(), token) || strings.Contains(err.Error(), "rejected request") {
+		t.Errorf("error leaked the peer response body: %q", err.Error())
 	}
 }
 
