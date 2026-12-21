@@ -221,6 +221,8 @@ func (r *httpTimeoutRunner) Exec(ctx context.Context, taskID string, req sandbox
 	return sandbox.ExecResponse{}, nil
 }
 
+func (r *httpTimeoutRunner) CancelExec(context.Context, string, string) error { return nil }
+
 // A run's own deadline expiring must not pause the task: the context error is
 // not a runner outage (#1295).
 func TestSandboxExpiredDeadlineDoesNotPauseTask(t *testing.T) {
