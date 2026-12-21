@@ -300,6 +300,75 @@ func TestAcquireRechecksPauseAfterGlobalSlot(t *testing.T) {
 	})
 }
 
+// A canceled request must not free capacity that a later request already
+// counts on: with one token per second, B, C and D may not share a second.
+func TestCanceledRequestKeepsLaterReservations(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := open
+		p.RPS, p.Burst = 1, 1
+		g := New(p)
+		start := time.Now()
+		sent := make(chan time.Duration, 3)
+		request := func(ctx context.Context) {
+			go func() {
+				if release, err := g.acquire(ctx, "h"); err == nil {
+					sent <- time.Since(start)
+					release()
+				}
+			}()
+			synctest.Wait()
+		}
+		request(context.Background()) // A, at once
+		ctxB, cancelB := context.WithCancel(context.Background())
+		request(ctxB)                 // B, for 1s
+		request(context.Background()) // C, for 2s
+		time.Sleep(500 * time.Millisecond)
+		cancelB()
+		synctest.Wait()
+		request(context.Background()) // D, for 3s
+		for i, want := range []time.Duration{0, 2 * time.Second, 3 * time.Second} {
+			if got := (<-sent).Round(time.Millisecond); got != want {
+				t.Errorf("request %d sent at %s, want %s", i+1, got, want)
+			}
+		}
+	})
+}
+
+// endsAtGlobalSlot is a context that ends just before acquire waits for the
+// global slot: the host slot and the pace wait before it still see it alive.
+type endsAtGlobalSlot struct {
+	context.Context
+	dones, errs int
+}
+
+func (c *endsAtGlobalSlot) Done() <-chan struct{} {
+	if c.dones++; c.dones == 1 {
+		return nil
+	}
+	return c.Context.Done()
+}
+
+func (c *endsAtGlobalSlot) Err() error {
+	if c.errs++; c.errs == 1 {
+		return nil
+	}
+	return c.Context.Err()
+}
+
+// With the context ended and the global slot free, select picks at random:
+// acquire must refuse either way and hold nothing.
+func TestAcquireRefusesEndedContext(t *testing.T) {
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	for range 200 {
+		g := New(open)
+		_, err := g.acquire(&endsAtGlobalSlot{Context: ended}, "h")
+		if h := g.host("h"); !errors.Is(err, context.Canceled) || len(g.global) != 0 || len(h.slots) != 0 {
+			t.Fatalf("err = %v, %d global and %d host slots held; want canceled and none", err, len(g.global), len(h.slots))
+		}
+	}
+}
+
 func TestBotCheckpointStopsRetries(t *testing.T) {
 	for _, code := range []int{http.StatusForbidden, http.StatusTooManyRequests, http.StatusServiceUnavailable} {
 		t.Run(http.StatusText(code), func(t *testing.T) {
