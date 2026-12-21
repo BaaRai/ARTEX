@@ -60,6 +60,10 @@ func (in TaskCredentialInput) normalize() (TaskCredentialInput, error) {
 // agent re-registering the same account overwrites the password in place instead
 // of piling up a second row.
 func (d *DB) UpsertTaskCredential(taskID int64, in TaskCredentialInput) (TaskCredential, error) {
+	return upsertTaskCredential(context.Background(), d, taskID, in)
+}
+
+func upsertTaskCredential(ctx context.Context, q sqlExecQuerier, taskID int64, in TaskCredentialInput) (TaskCredential, error) {
 	in, err := in.normalize()
 	if err != nil {
 		return TaskCredential{}, err
@@ -69,7 +73,7 @@ func (d *DB) UpsertTaskCredential(taskID int64, in TaskCredentialInput) (TaskCre
 		return TaskCredential{}, err
 	}
 	var c TaskCredential
-	err = d.QueryRow(`
+	err = q.QueryRowContext(ctx, `
 		INSERT INTO task_credentials (task_id, domain, username, password, source, note)
 		VALUES ($1, $2, $3, $4, $5, $6)
 		ON CONFLICT (task_id, domain, username) DO UPDATE

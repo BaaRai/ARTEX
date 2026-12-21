@@ -273,12 +273,12 @@ function StatusBadge({ status, loading, failed }: { status: SSStatus | null; loa
   if (status.reachable)
     return (
       <Badge className="bg-emerald-600 hover:bg-emerald-600">
-        <CheckCircle2Icon className="mr-1 size-3" /> {t("Connected")}
+        <CheckCircle2Icon className="me-1 size-3" /> {t("Connected")}
       </Badge>
     );
   return (
     <Badge variant="destructive">
-      <AlertCircleIcon className="mr-1 size-3" /> {t("Unreachable")}
+      <AlertCircleIcon className="me-1 size-3" /> {t("Unreachable")}
     </Badge>
   );
 }
@@ -396,7 +396,7 @@ function SyncWorkbench({ source, confirmed, sync }: { source: string; confirmed:
           </TableCell>
           <TableCell className="font-medium">{p.name}</TableCell>
           <TableCell>{p.tag ? <Badge variant="secondary">{p.tag}</Badge> : "—"}</TableCell>
-          <TableCell className="text-right">{p.AssetCount ?? 0}</TableCell>
+          <TableCell className="text-end">{p.AssetCount ?? 0}</TableCell>
         </TableRow>
       ));
     }
@@ -470,9 +470,9 @@ function SyncWorkbench({ source, confirmed, sync }: { source: string; confirmed:
         {/* Search + actions */}
         <div className="flex items-center gap-2">
           <div className="relative max-w-xs flex-1">
-            <SearchIcon className="absolute top-1/2 left-2 size-4 -translate-y-1/2 text-muted-foreground" />
+            <SearchIcon className="absolute top-1/2 start-2 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input
-              className="pl-8"
+              className="ps-8"
               placeholder={dimension === "project" ? t("Search project names") : t("Search task names")}
               value={search}
               onChange={(e) => dispatch({ type: "searchChanged", search: e.target.value })}
@@ -509,7 +509,7 @@ function SyncWorkbench({ source, confirmed, sync }: { source: string; confirmed:
                 {dimension === "project" ? (
                   <>
                     <TableHead>{t("Tag")}</TableHead>
-                    <TableHead className="text-right">{t("Assets")}</TableHead>
+                    <TableHead className="text-end">{t("Assets")}</TableHead>
                   </>
                 ) : (
                   <>

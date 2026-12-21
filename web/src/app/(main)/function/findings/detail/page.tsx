@@ -73,7 +73,7 @@ function ReviewField<T extends string>({
             <SelectTrigger
               size="sm"
               aria-label={`${label} · ${optionLabel(value)}`}
-              className="-ml-1 w-max max-w-full gap-1 border-transparent px-1 py-1 hover:border-border hover:bg-muted data-[size=sm]:h-auto [&>span]:whitespace-normal"
+              className="-ms-1 w-max max-w-full gap-1 border-transparent px-1 py-1 hover:border-border hover:bg-muted data-[size=sm]:h-auto [&>span]:whitespace-normal"
             >
               {children}
             </SelectTrigger>
