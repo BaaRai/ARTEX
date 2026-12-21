@@ -69,8 +69,8 @@ export function sameOriginImageSrc(src: string | undefined, origin: string | und
 // style each element). `node` is stripped — it's not a valid DOM attribute.
 const documentComponents: Components = {
   p: ({ node, ...p }) => <p className="leading-relaxed" {...p} />,
-  ul: ({ node, ...p }) => <ul className="my-1 list-disc space-y-0.5 pl-5" {...p} />,
-  ol: ({ node, ...p }) => <ol className="my-1 list-decimal space-y-0.5 pl-5" {...p} />,
+  ul: ({ node, ...p }) => <ul className="my-1 list-disc space-y-0.5 ps-5" {...p} />,
+  ol: ({ node, ...p }) => <ol className="my-1 list-decimal space-y-0.5 ps-5" {...p} />,
   strong: ({ node, ...p }) => <strong className="font-semibold" {...p} />,
   a: ({ node, ...p }) => (
     <a className="text-primary underline underline-offset-2" target="_blank" rel="noreferrer" {...p} />
@@ -86,7 +86,7 @@ const documentComponents: Components = {
     const href = httpHref(raw);
     const label = (
       <>
-        <ImageOff className="mr-1 inline size-3.5 align-text-bottom" aria-hidden="true" />
+        <ImageOff className="me-1 inline size-3.5 align-text-bottom" aria-hidden="true" />
         {alt}
         {alt && raw ? " " : null}
         {raw ? <span className="break-all font-mono text-xs">{raw}</span> : null}
@@ -102,7 +102,7 @@ const documentComponents: Components = {
   },
   hr: () => <hr className="my-2 border-border" />,
   blockquote: ({ node, ...p }) => (
-    <blockquote className="my-1 border-l-2 border-border pl-2.5 text-muted-foreground" {...p} />
+    <blockquote className="my-1 border-s-2 border-border ps-2.5 text-muted-foreground" {...p} />
   ),
   pre: MarkdownPre,
   code: MarkdownCode,
@@ -111,7 +111,7 @@ const documentComponents: Components = {
       <table className="wrap-normal w-full border-collapse text-xs" {...p} />
     </div>
   ),
-  th: ({ node, ...p }) => <th className="border border-border bg-muted/60 px-2 py-1 text-left font-medium" {...p} />,
+  th: ({ node, ...p }) => <th className="border border-border bg-muted/60 px-2 py-1 text-start font-medium" {...p} />,
   td: ({ node, ...p }) => <td className="border border-border px-2 py-1 align-top" {...p} />,
 };
 

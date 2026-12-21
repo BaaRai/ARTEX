@@ -320,6 +320,30 @@ ensure_docker_engine(){
   resolve_docker_sock
 }
 
+# use_desktop_overlay_on_windows layers docker-compose.desktop.yml, without which
+# Docker Desktop's bind mounts fail the agent isolation self-test (see README,
+# "Docker Desktop on Windows and macOS"). COMPOSE_FILE in .env keeps the overlay
+# for update.sh and manual compose commands too.
+use_desktop_overlay_on_windows(){
+  case "$DOCKER_HOST_OS" in
+    MINGW*|MSYS*|CYGWIN*) ;;
+    *) return 0 ;;
+  esac
+  # Every form Compose's .env parser accepts, so an existing selection is kept.
+  local assignment='^[[:space:]]*(export[[:space:]]+)?COMPOSE_FILE[[:space:]]*[=:]'
+  if ! grep -Eq "$assignment" .env 2>/dev/null; then
+    # A host key means a bind-mount deployment already ran here; the overlay's empty
+    # volumes would leave it without its secret key and data.
+    if [ -n "$(ls -A keys 2>/dev/null)" ]; then
+      warn "existing ./keys found: not switching to docker-compose.desktop.yml; seed its volumes first (README, \"Docker Desktop on Windows and macOS\"), then set COMPOSE_FILE in .env"
+      return 0
+    fi
+    # Quoted: backup.sh and reset-password.sh source .env, where a bare ';' ends the command.
+    set_env COMPOSE_FILE "'docker-compose.yml;docker-compose.desktop.yml'"
+  fi
+  ok "Docker Desktop on Windows: using $(grep -E "$assignment" .env | tail -n1 | sed -E "s/${assignment}[[:space:]]*//")"
+}
+
 # ── 1) All-Docker ───────────────────────────────
 install_docker(){
   ensure_docker
@@ -342,6 +366,7 @@ install_docker(){
   stamp_version
   ensure_runner_token
   persist_docker_sock
+  use_desktop_overlay_on_windows
   info "building the panel and the sandbox images from this checkout..."
   "${COMPOSE_CMD[@]}" build artex artex-runner
   "${COMPOSE_CMD[@]}" --profile build-only build artex-worker artex-egress-proxy

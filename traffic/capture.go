@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -812,13 +813,27 @@ func dialUpstreamProxy(ctx context.Context, u *url.URL, network, addr string) (n
 	return dialHTTPUpstreamProxy(ctx, u, addr, d.DialContext)
 }
 
+// dialHTTPUpstreamProxy dials addr through an HTTP or HTTPS proxy, verifying
+// the proxy certificate with the system trust pool by default.
 func dialHTTPUpstreamProxy(ctx context.Context, u *url.URL, addr string, connect DialFunc) (net.Conn, error) {
-	return dialHTTPUpstreamProxyWithRootCAs(ctx, u, addr, connect, nil)
+	return dialHTTPUpstreamProxyWithTLS(ctx, u, addr, connect, nil)
 }
 
 // dialHTTPUpstreamProxyWithRootCAs permits tests to supply a private proxy CA.
-// A nil pool keeps Go's normal system trust and proxy-hostname verification.
+// A nil pool retains the production TLS configuration, including its explicit
+// environment-controlled insecure opt-out.
 func dialHTTPUpstreamProxyWithRootCAs(ctx context.Context, u *url.URL, addr string, connect DialFunc, rootCAs *x509.CertPool) (net.Conn, error) {
+	if rootCAs == nil {
+		return dialHTTPUpstreamProxyWithTLS(ctx, u, addr, connect, nil)
+	}
+	return dialHTTPUpstreamProxyWithTLS(ctx, u, addr, connect, &tls.Config{ServerName: u.Hostname(), RootCAs: rootCAs})
+}
+
+// dialHTTPUpstreamProxyWithTLS is dialHTTPUpstreamProxy with an explicit TLS
+// configuration for an HTTPS proxy. A nil tlsConfig uses the production
+// default: verify with the system roots, or skip verification only when
+// ARTEX_GLOBAL_EGRESS_PROXY_INSECURE_TLS is explicitly "1".
+func dialHTTPUpstreamProxyWithTLS(ctx context.Context, u *url.URL, addr string, connect DialFunc, tlsConfig *tls.Config) (net.Conn, error) {
 	conn, err := connect(ctx, "tcp", u.Host)
 	if err != nil {
 		return nil, errors.New("global egress proxy: cannot connect")
@@ -826,7 +841,16 @@ func dialHTTPUpstreamProxyWithRootCAs(ctx context.Context, u *url.URL, addr stri
 	rawConn := conn
 	defer context.AfterFunc(ctx, func() { _ = rawConn.Close() })()
 	if u.Scheme == "https" {
-		tc := tls.Client(conn, &tls.Config{ServerName: u.Hostname(), RootCAs: rootCAs})
+		tcCfg := tlsConfig
+		if tcCfg == nil {
+			// Verify the proxy certificate by default (system trust pool + SNI).
+			// Opt out only for a private/self-signed proxy certificate via explicit env.
+			tcCfg = &tls.Config{ServerName: u.Hostname()}
+			if os.Getenv("ARTEX_GLOBAL_EGRESS_PROXY_INSECURE_TLS") == "1" {
+				tcCfg.InsecureSkipVerify = true // explicit opt-in only
+			}
+		}
+		tc := tls.Client(conn, tcCfg)
 		if err := tc.HandshakeContext(ctx); err != nil {
 			conn.Close()
 			return nil, errors.New("global egress proxy: TLS handshake failed")

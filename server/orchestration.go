@@ -46,6 +46,9 @@ func (s *Server) hostTools(ctx context.Context) ([]actool.CoreTool, map[string][
 	if s.m.traffic != nil && s.m.TrafficEnabled() {
 		tools = append(tools, s.trafficReplayTool())
 	}
+	if s.m != nil && s.m.oob != nil && s.m.oob.store != nil {
+		tools = append(tools, s.oobProbeTool())
+	}
 	tools = append(tools, s.findingRetestTools()...)
 	tools = append(tools, s.platformTools()...) // platform operation tools (create/edit skills/tools/MCP, for Auto)
 	if agent.SandboxContextMissing(ctx) {
@@ -931,7 +934,7 @@ type promptReseedStore interface {
 }
 
 const (
-	plannerPromptReseedFlag = "planner_prompt_compact_realistic_v6"
+	plannerPromptReseedFlag = "planner_prompt_compact_realistic_v8"
 	workerPromptReseedFlag  = "worker_prompt_compact_v9"
 )
 

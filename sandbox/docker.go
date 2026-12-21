@@ -288,9 +288,15 @@ func (b *DockerBackend) dockerExecStart(ctx context.Context, execID string) (*ht
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Connection", "Upgrade")
 	req.Header.Set("Upgrade", "tcp")
-	req.Close = true
+	// Do not set req.Close: it adds "Connection: close" next to the upgrade.
+	// Docker Engine 29 answers 101 with "Connection: close" instead of "Upgrade"
+	// (leaving Go with http.NoBody and lost output), and proxied sockets such as
+	// OrbStack honor it by cutting the stream right after 101 before the command
+	// starts. DisableKeepAlives below keeps the connection unpooled without that
+	// header for an upgrade request.
 	// Clone the pooled transport with keep-alives off, so this connection is
-	// dialed fresh, never pooled, and never handed to another call.
+	// dialed fresh, never pooled, and never handed to another call. Go does
+	// not add "Connection: close" to an upgrade request.
 	client := b.http
 	if tr, ok := b.http.Transport.(*http.Transport); ok {
 		clone := tr.Clone()
@@ -300,6 +306,16 @@ func (b *DockerBackend) dockerExecStart(ctx context.Context, execID string) (*ht
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrDockerUnavailable, err)
+	}
+	// A 101 that Go did not treat as a protocol switch has an empty body, so
+	// reading it would report an exec with no output that ended at once.
+	// Refuse it: a switched connection is the only body that is also a writer.
+	if resp.StatusCode == http.StatusSwitchingProtocols {
+		if _, ok := resp.Body.(io.Writer); !ok {
+			_ = resp.Body.Close()
+			return nil, fmt.Errorf("%w: exec start answered 101 without a protocol switch (Connection: %q, Upgrade: %q)",
+				ErrDockerUnavailable, resp.Header.Get("Connection"), resp.Header.Get("Upgrade"))
+		}
 	}
 	// After a 101 upgrade the transport no longer watches ctx for us, and a
 	// stalled stream must still die with the exec deadline or caller cancel.
@@ -1780,8 +1796,18 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 
 	// The worker always asks for a policy; MCP containers below pass "" instead,
 	// which keeps the argv an administrator's older MCP image was built for.
-	resp, err := b.execContainer(ctx, workerID, req, func(ctx context.Context) error { return b.removeExecWorker(ctx, tc, workerID) }, b.LandlockMode())
+	replaced := false
+	resp, err := b.execContainer(ctx, workerID, req, func(ctx context.Context) error {
+		gone, err := b.removeExecWorker(ctx, tc, workerID)
+		replaced = replaced || gone
+		return err
+	}, b.LandlockMode())
 	resp.ProxyHosts = proxyHosts
+	if err != nil && replaced && ctx.Err() == nil {
+		// This command did not fail on its own and the runner is not broken:
+		// the cleanup of another command had already removed the worker.
+		err = fmt.Errorf("%w: %w", ErrWorkerReplaced, err)
+	}
 	return resp, err
 }
 
@@ -1879,21 +1905,77 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 		return interrupted(err, ExecResponse{Stdout: stdout, Stderr: stderr, Truncated: truncated})
 	}
 
-	ic, cancelInspect := cleanupContext(ctx)
-	defer cancelInspect()
-	inspectResp, err := b.dockerDo(ic, http.MethodGet, "/exec/"+url.PathEscape(created.ID)+"/json", nil)
-	if err != nil {
-		return ExecResponse{}, errors.Join(err, cleanup(ctx))
-	}
 	var ins struct {
 		ExitCode *int  `json:"ExitCode"`
 		Running  *bool `json:"Running"`
 	}
-	decodeErr = json.NewDecoder(inspectResp.Body).Decode(&ins)
-	drainClose(inspectResp)
-	completed := ins.ExitCode != nil && ins.Running != nil && !*ins.Running
-	if decodeErr != nil || inspectResp.StatusCode != http.StatusOK || !completed {
-		return ExecResponse{}, errors.Join(fmt.Errorf("cannot prove exec completed (HTTP %d): %v", inspectResp.StatusCode, decodeErr), cleanup(ctx))
+	// The stream can end before the exec process exits: the command can close
+	// its stdout and stderr and keep running, and the daemon records the exit
+	// a moment after the stream closes. While Docker says Running=true, wait
+	// for the final state until the exec deadline, because the command may
+	// still run until then. Completion stays strict: Docker must report
+	// Running=false and an ExitCode. Any other answer fails closed at once.
+	var lastStatus int
+	var followUpCtxErr error
+	completed, stillRunning := false, false
+	delay := 5 * time.Millisecond
+	for attempt := 0; ; attempt++ {
+		// stillRunning reflects only this iteration. A later poll that reports
+		// Running=false (or omits Running) must not inherit a true from an
+		// earlier Running=true poll, or the wait would report "still running"
+		// after the command had in fact stopped.
+		stillRunning = false
+		// The first inspect uses a detached context, so a caller cancel cannot
+		// hide the final state. Follow-up polls (the command was still running)
+		// are bounded by execCtx, so a stalled /exec/<id>/json cannot extend
+		// teardown past the exec deadline. The cancel is reported after the loop.
+		var ic context.Context
+		var cancelInspect context.CancelFunc
+		if attempt == 0 {
+			ic, cancelInspect = cleanupContext(ctx)
+		} else {
+			ic, cancelInspect = context.WithTimeout(execCtx, cleanupTimeout)
+		}
+		inspectResp, err := b.dockerDo(ic, http.MethodGet, "/exec/"+url.PathEscape(created.ID)+"/json", nil)
+		if err != nil {
+			cancelInspect()
+			if attempt > 0 {
+				return ExecResponse{}, errors.Join(err, execCtx.Err(), cleanup(ctx))
+			}
+			return ExecResponse{}, errors.Join(err, cleanup(ctx))
+		}
+		ins.ExitCode, ins.Running = nil, nil
+		decodeErr = json.NewDecoder(inspectResp.Body).Decode(&ins)
+		lastStatus = inspectResp.StatusCode
+		drainClose(inspectResp)
+		cancelInspect()
+		if decodeErr != nil || lastStatus != http.StatusOK || ins.Running == nil {
+			if attempt > 0 && decodeErr != nil {
+				followUpCtxErr = execCtx.Err()
+			}
+			break
+		}
+		if !*ins.Running {
+			completed = ins.ExitCode != nil
+			break
+		}
+		stillRunning = true
+		select {
+		case <-execCtx.Done():
+		case <-time.After(delay):
+			delay = min(delay*2, 250*time.Millisecond)
+			continue
+		}
+		break
+	}
+	if decodeErr != nil || lastStatus != http.StatusOK || !completed {
+		cause := fmt.Errorf("cannot prove exec completed (HTTP %d): %v", lastStatus, decodeErr)
+		if stillRunning && execCtx.Err() != nil {
+			cause = fmt.Errorf("cannot prove exec completed: still running when the wait ended: %w", execCtx.Err())
+		} else if followUpCtxErr != nil {
+			cause = errors.Join(cause, followUpCtxErr)
+		}
+		return ExecResponse{}, errors.Join(cause, cleanup(ctx))
 	}
 
 	exitCode := *ins.ExitCode
@@ -1963,16 +2045,23 @@ func pathGrantArgs(grants []PathGrant) []string {
 // removeExecWorker removes the exact container that ran this exec. A timeout
 // also terminates sibling execs in that task, while preserving /workspace.
 // Never remove a replacement worker, or forget a failed cleanup.
-func (b *DockerBackend) removeExecWorker(ctx context.Context, tc *taskContainers, workerID string) error {
+//
+// alreadyGone reports that this container was no longer the task's worker when
+// the cleanup got its turn: another cleanup had removed it first, which is what
+// ended this exec.
+func (b *DockerBackend) removeExecWorker(ctx context.Context, tc *taskContainers, workerID string) (alreadyGone bool, err error) {
 	tc.cleanupMu.Lock()
 	defer tc.cleanupMu.Unlock()
+	b.mu.Lock()
+	alreadyGone = b.tasks[tc.taskID] != tc || tc.workerID != workerID
+	b.mu.Unlock()
 	cctx, cancel := cleanupContext(ctx)
 	defer cancel()
 	if err := b.removeContainer(cctx, workerID); err != nil {
-		return fmt.Errorf("exec cleanup for task %s: %w", tc.taskID, err)
+		return alreadyGone, fmt.Errorf("exec cleanup for task %s: %w", tc.taskID, err)
 	}
 	b.clearWorkerID(tc, workerID)
-	return nil
+	return alreadyGone, nil
 }
 
 // Kill terminates EVERY uid-10001 process inside the task's worker container

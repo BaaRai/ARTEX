@@ -34,6 +34,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/oob"
 	"github.com/Autumn-27/artex/traffic/rewrite"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
@@ -318,6 +319,10 @@ type Traffic struct {
 	// captureToken authenticates the capture marker of a sandbox egress
 	// proxy (CaptureToken).
 	captureToken string
+	// oob, when set, correlates active task OOB tokens found in outgoing
+	// request URL/headers/body with the recorded exchange id and contributes
+	// callback signals to passive scans.
+	oob atomic.Pointer[oob.Store]
 	// taskAuthKey signs per-task local attribution credentials (TaskProxyURL),
 	// kept distinct from captureToken so local Bash cannot forge artex-capture
 	// chains or another task's task_id.

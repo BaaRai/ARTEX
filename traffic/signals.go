@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/Autumn-27/norma/permission"
@@ -158,6 +159,9 @@ func (t *Traffic) signalsWithOptions(ctx context.Context, opts SignalOptions, ta
 	if includeUnowned {
 		cacheKey += "|unowned"
 	}
+	if st := t.oob.Load(); st != nil {
+		cacheKey += "|oob:" + strconv.FormatUint(st.Generation(), 10)
+	}
 
 	t.sigCacheMu.Lock()
 	cacheGen := t.sigCacheGen
@@ -174,7 +178,7 @@ func (t *Traffic) signalsWithOptions(ctx context.Context, opts SignalOptions, ta
 		}
 	}
 
-	q := `SELECT e.id, lower(e.host), e.method, COALESCE(e.url_template, ''), e.url, e.status, COALESCE(e.content_type, ''),
+	q := `SELECT e.id, COALESCE(e.task_id, ''), lower(e.host), e.method, COALESCE(e.url_template, ''), e.url, e.status, COALESCE(e.content_type, ''),
 COALESCE(b.req_head, ''), substr(b.req_body, 1, ?), COALESCE(b.resp_head, ''), substr(b.resp_body, 1, ?)
 FROM exchanges e
 LEFT JOIN exchange_bodies b ON b.id = e.id
@@ -214,6 +218,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 	scanned := 0
 	scanTruncated := false
 	timedOut := false
+	deceptionRecords := make([]deceptionRecord, 0, 128)
 	for rows.Next() {
 		if ctx.Err() != nil {
 			scanTruncated = true
@@ -225,11 +230,11 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 			break
 		}
 		var (
-			id, rowHost, method, tmpl, rawURL, ctype, reqHead, respHead string
-			status                                                      int
-			reqBody, respBody                                           []byte
+			id, taskID, rowHost, method, tmpl, rawURL, ctype, reqHead, respHead string
+			status                                                              int
+			reqBody, respBody                                                   []byte
 		)
-		if err := rows.Scan(&id, &rowHost, &method, &tmpl, &rawURL, &status, &ctype, &reqHead, &reqBody, &respHead, &respBody); err != nil {
+		if err := rows.Scan(&id, &taskID, &rowHost, &method, &tmpl, &rawURL, &status, &ctype, &reqHead, &reqBody, &respHead, &respBody); err != nil {
 			if ctx.Err() != nil {
 				scanTruncated = true
 				timedOut = true
@@ -314,6 +319,10 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 		if len(decodedResp) > 0 && !looksBinaryBytes(decodedResp) {
 			respText = string(decodedResp)
 		}
+		deceptionRecords = append(deceptionRecords, deceptionRecord{
+			ID: id, TaskID: taskID, Host: sigHost, Method: method, Template: tmpl,
+			URL: rawURL, Status: status, RespHeader: harHeadersToHTTP(respHeaders), RespBody: decodedResp,
+		})
 
 		access.observe(sigHost, method, tmpl, id, rawURL, status, mime, reqCT, reqHeaders, respHeaders, reqBody, respText)
 		detectSourceMaps(id, method, tmpl, rawURL, status, mime, respText, emit)
@@ -337,6 +346,17 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 		}
 	}
 
+	if !timedOut {
+		deception := analyzeDeception(deceptionRecords)
+		for _, sig := range deception.Signals {
+			record(sig)
+		}
+	}
+	if st := t.oob.Load(); st != nil {
+		for _, sig := range oobPassiveSignals(st, taskIDs, hostName, port, includeSub, displayHost) {
+			byKey[sig.Key] = &signalAcc{sig: sig}
+		}
+	}
 	signals := make([]PassiveSignal, 0, len(byKey))
 	for _, acc := range byKey {
 		// Request-side Authorization JWT signals (reported low by detectWeakJWTs)
