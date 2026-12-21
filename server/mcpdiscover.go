@@ -145,13 +145,17 @@ func (s *Server) discoverAndCacheMCPRow(ctx context.Context, m *db.MCPServer, re
 	}
 	cl, err := connectMCP(ctx, m, s.execPriv)
 	if err != nil {
-		s.recordMCPDiscoveryHealth(m, false, err.Error())
+		if !errors.Is(ctx.Err(), context.Canceled) {
+			s.recordMCPDiscoveryHealth(m, false, err.Error())
+		}
 		return err
 	}
 	defer cl.Close()
 	ts, err := cl.Tools(ctx)
 	if err != nil {
-		s.recordMCPDiscoveryHealth(m, false, err.Error())
+		if !errors.Is(ctx.Err(), context.Canceled) {
+			s.recordMCPDiscoveryHealth(m, false, err.Error())
+		}
 		return err
 	}
 	tools := make([]db.MCPTool, 0, len(ts))
@@ -279,12 +283,18 @@ func (s *Server) recordMCPDiscoveryHealth(m *db.MCPServer, ok bool, msg string) 
 // goroutine so we never spawn many stdio servers at once, and never blocks
 // startup. Best-effort: a failure leaves the cache empty to retry next start.
 func (s *Server) discoverEmptyMCPsOnStartup() {
+	if s.ctx.Err() != nil {
+		return
+	}
 	servers, err := s.m.pg.ListMCP()
 	if err != nil {
 		log.Printf("[mcp] startup auto-discovery: failed to read the list: %v", err)
 		return
 	}
 	for _, m := range servers {
+		if s.ctx.Err() != nil {
+			return
+		}
 		if !m.Enabled || len(m.Tools) > 0 || sandboxBlocksStdioMCP(m) {
 			continue
 		}

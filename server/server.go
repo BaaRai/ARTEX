@@ -444,6 +444,11 @@ func (s *Server) restoreTaskRuntimes() {
 	// tasks than the current cap must queue the excess instead of starting every
 	// loop. Paused tasks keep idle loops (only the operator resumes them); queued
 	// tasks are promoted by reconcileConcurrency as slots allow.
+	// Pause restore candidates in-memory before admission so not-yet-admitted
+	// tasks do not count against each other in runningTaskCount. Paused tasks
+	// keep idle loops (only the operator resumes them); queued tasks are
+	// promoted by reconcileConcurrency as slots allow.
+	var candidates []*Task
 	for _, t := range m.List() {
 		lifecycle := t.lifecycleSnapshot()
 		switch {
@@ -452,18 +457,23 @@ func (s *Server) restoreTaskRuntimes() {
 		case lifecycle.Paused || s.engine.IsPaused(t.ID):
 			s.engine.Run(s.ctx, t)
 		default:
-			// blockTimeoutRevive: a task the deadline coordinator timed out after
-			// the snapshot above must not be revived automatically by restore.
-			if _, err := s.admitTaskWhen(t, "resume", false, true); err != nil {
-				log.Printf("[engine] task %s failed to re-admit after restore: %v", t.ID, err)
-				// Do not enqueue a task whose terminal settlement already started
-				// or committed: the scheduler ignores terminal tasks, leaving queued=true stuck.
-				if !errors.Is(err, errTaskSettling) && !errors.Is(err, errTaskTerminal) {
-					// Do not leave it running with no loops while still holding a
-					// concurrency slot: park it in the queue so the scheduler retries.
-					if qerr := m.EnqueueTask(t.ID, "resume"); qerr != nil {
-						log.Printf("[engine] task %s failed to queue after restore admission failure: %v", t.ID, qerr)
-					}
+			s.engine.Pause(t.ID, agent.Causef("restore_admission", "task awaiting restore admission",
+				"the task is being re-admitted through the concurrency scheduler after restart"))
+			candidates = append(candidates, t)
+		}
+	}
+	for _, t := range candidates {
+		// blockTimeoutRevive: a task the deadline coordinator timed out after
+		// the snapshot above must not be revived automatically by restore.
+		if _, err := s.admitTaskWhen(t, "resume", false, true); err != nil {
+			log.Printf("[engine] task %s failed to re-admit after restore: %v", t.ID, err)
+			// Do not enqueue a task whose terminal settlement already started
+			// or committed: the scheduler ignores terminal tasks, leaving queued=true stuck.
+			if !errors.Is(err, errTaskSettling) && !errors.Is(err, errTaskTerminal) {
+				// Do not leave it running with no loops while still holding a
+				// concurrency slot: park it in the queue so the scheduler retries.
+				if qerr := m.EnqueueTask(t.ID, "resume"); qerr != nil {
+					log.Printf("[engine] task %s failed to queue after restore admission failure: %v", t.ID, qerr)
 				}
 			}
 		}

@@ -149,8 +149,8 @@ func TestSyncMCPToolCacheUpdatesWhenChanged(t *testing.T) {
 
 	// Subsequent connects with matching metadata skip redundant DB writes.
 	cached := []db.MCPTool{
-		{Name: "mcp__rea__strings", Description: "extract strings"},
-		{Name: "mcp__rea__decompile", Description: "decompile class"},
+		{Name: "mcp__rea__strings", Description: "extract strings", Schema: json.RawMessage(`{}`)},
+		{Name: "mcp__rea__decompile", Description: "decompile class", Schema: json.RawMessage(`{}`)},
 	}
 	if syncMCPToolCache(save, 9, cached, live) {
 		t.Fatal("expected matching tool cache to skip write")
@@ -161,6 +161,10 @@ func TestSyncMCPToolCacheUpdatesWhenChanged(t *testing.T) {
 
 	// A cached names-only row is refreshed even when the names match, so older
 	// installations gain the schema.
+	namesOnly := []db.MCPTool{
+		{Name: "mcp__rea__strings", Description: "extract strings"},
+		{Name: "mcp__rea__decompile", Description: "decompile class"},
+	}
 	withSchema := []actool.CoreTool{
 		actool.Build(actool.Spec{
 			Name: "mcp__rea__decompile", Description: "decompile class",
@@ -171,7 +175,7 @@ func TestSyncMCPToolCacheUpdatesWhenChanged(t *testing.T) {
 		}),
 		stubCoreTool("mcp__rea__strings", "extract strings"),
 	}
-	if !syncMCPToolCache(save, 9, cached, withSchema) {
+	if !syncMCPToolCache(save, 9, namesOnly, withSchema) {
 		t.Fatal("expected a schema difference to update the cache")
 	}
 	if saveCalls != 2 {
