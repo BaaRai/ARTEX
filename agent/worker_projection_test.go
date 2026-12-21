@@ -1407,6 +1407,8 @@ func TestHostMatchesBoundaryKeepsHostPunctuationControls(t *testing.T) {
 	}{
 		{name: "rejects full stop between host labels", text: "Probe api.alpha.test.evil/fetch", want: false},
 		{name: "rejects full stop between host and longer suffix", text: "Probe api.alpha.test.evil.com/fetch", want: false},
+		{name: "rejects full stop before a unicode label", text: "Probe api.alpha.test.рф/admin", want: false},
+		{name: "matches full stop before unicode punctuation", text: "Probe api.alpha.test.」", want: true},
 		{name: "rejects longer suffix without separator", text: "Probe api.alpha.tester/fetch", want: false},
 		{name: "rejects subdomain prefix", text: "Probe sub.api.alpha.test/fetch", want: false},
 		{name: "rejects hyphen prefix before trailing full stop", text: "Probe evil-api.alpha.test.", want: false},
