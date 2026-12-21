@@ -125,7 +125,7 @@ func parseInitialGoalTarget(goal string, appScopes map[string]bool, androidTask 
 	}
 
 	for _, idx := range reIPPort.FindAllStringSubmatchIndex(goal, -1) {
-		if overlapsURL(idx[0], idx[1]) {
+		if overlapsURL(idx[0], idx[1]) || ipFollowedByHost(goal, idx[1]) {
 			continue
 		}
 		host := goal[idx[2]:idx[3]]

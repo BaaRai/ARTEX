@@ -2467,6 +2467,18 @@ func trimURLTail(s string) string {
 	return s
 }
 
+// ipFollowedByHost reports whether text at end continues an IPv4 match as part
+// of a longer host name, such as 10.0.0.1.nip.io or 10.0.0.1-lab.example.
+func ipFollowedByHost(text string, end int) bool {
+	if end >= len(text) {
+		return false
+	}
+	if c := text[end]; c != '.' && isHostByte(c) {
+		return true
+	}
+	return text[end] == '.' && end+1 < len(text) && text[end+1] != '.' && isHostByte(text[end+1])
+}
+
 // parseTarget extracts a target (scheme, host, port) from free text, supporting
 // full URLs, IP[:port] and domain[:port]. ok=false when nothing parseable.
 func parseTarget(text string) (scheme, host string, port int, ok bool) {
@@ -2487,9 +2499,16 @@ func parseTargetForTask(text string, appScopes map[string]bool, androidTask bool
 			return scheme, host, port, true
 		}
 	}
-	if m := reIPPort.FindStringSubmatch(text); m != nil {
-		host = m[1]
-		port = portOr(m[2], 80)
+	for _, idx := range reIPPort.FindAllStringSubmatchIndex(text, -1) {
+		if ipFollowedByHost(text, idx[1]) {
+			continue
+		}
+		host = text[idx[2]:idx[3]]
+		portStr := ""
+		if idx[4] >= 0 && idx[5] >= 0 {
+			portStr = text[idx[4]:idx[5]]
+		}
+		port = portOr(portStr, 80)
 		return schemeForPort(port), host, port, true
 	}
 	for _, idx := range reDomain.FindAllStringSubmatchIndex(text, -1) {
