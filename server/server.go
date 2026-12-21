@@ -2355,7 +2355,7 @@ func (s *Server) updateTaskLLMProfiles(w http.ResponseWriter, r *http.Request) {
 var (
 	reURL               = regexp.MustCompile(`https?://[^\s'"]+`)
 	reIPPort            = regexp.MustCompile(`\b((?:\d{1,3}\.){3}\d{1,3})(?::(\d{1,5}))?`)
-	reHostAfterIP       = regexp.MustCompile(`^(?:\.[a-zA-Z0-9-]+)+\.[a-zA-Z]{2,}`)
+	reIPv4PrefixedHost  = regexp.MustCompile(`\b(?:\d{1,3}\.){4}(?:[a-zA-Z0-9-]+\.)+(?:xn--[a-zA-Z0-9-]+|[a-zA-Z]{2,})(?::\d{1,5})?(?:[/?#][^\s'"]*)?`)
 	reDomain            = regexp.MustCompile(`\b((?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,})(?::(\d{1,5}))?`)
 	androidPkgContextRe = regexp.MustCompile("(?i)(?:^|[\\s(\"'`/,;])(?:android|package(?:\\s+(?:id|name))?|application(?:\\s*id)?|apk|app|bundle)\\s*[:=]?\\s*[\"'`]?$")
 	privateLabTLDs      = map[string]bool{
@@ -2468,11 +2468,15 @@ func trimURLTail(s string) string {
 	return s
 }
 
-// ipFollowedByHost reports whether the IPv4 address that ends at end is the
-// start of a longer host name, such as 10.0.0.1.nip.io. Ranges (10.0.0.1-20)
-// and a sentence that starts right after the address (10.0.0.1.Then) are not.
-func ipFollowedByHost(text string, end int) bool {
-	return reHostAfterIP.MatchString(text[end:])
+// maskIPv4PrefixedHosts blanks host names that start with an IPv4 address, such
+// as 10.0.0.1.nip.io, with their port and path, so reIPPort finds no IP in them.
+// The length stays the same, so indexes are valid in the original text. Ranges
+// (10.0.0.1-20) and a sentence that starts right after the address
+// (10.0.0.1.Then) are kept.
+func maskIPv4PrefixedHosts(text string) string {
+	return reIPv4PrefixedHost.ReplaceAllStringFunc(text, func(m string) string {
+		return strings.Repeat(" ", len(m))
+	})
 }
 
 // parseTarget extracts a target (scheme, host, port) from free text, supporting
@@ -2495,16 +2499,9 @@ func parseTargetForTask(text string, appScopes map[string]bool, androidTask bool
 			return scheme, host, port, true
 		}
 	}
-	for _, idx := range reIPPort.FindAllStringSubmatchIndex(text, -1) {
-		if ipFollowedByHost(text, idx[3]) {
-			continue
-		}
-		host = text[idx[2]:idx[3]]
-		portStr := ""
-		if idx[4] >= 0 && idx[5] >= 0 {
-			portStr = text[idx[4]:idx[5]]
-		}
-		port = portOr(portStr, 80)
+	if m := reIPPort.FindStringSubmatch(maskIPv4PrefixedHosts(text)); m != nil {
+		host = m[1]
+		port = portOr(m[2], 80)
 		return schemeForPort(port), host, port, true
 	}
 	for _, idx := range reDomain.FindAllStringSubmatchIndex(text, -1) {
