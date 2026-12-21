@@ -416,7 +416,7 @@ export interface WorkspaceFile {
 export interface TaskScopeRow {
   id: number;
   task_id: number;
-  kind: "company" | "root_domain" | "subdomain" | "ip" | "cidr" | "icp" | "keyword";
+  kind: "company" | "root_domain" | "subdomain" | "exact_host" | "ip" | "cidr" | "icp" | "keyword";
   company_id?: number;
   company_name?: string; // resolved by a backend JOIN on companies; present only for kind=company
   domain?: string;
@@ -431,7 +431,7 @@ export interface TaskScopeRow {
 // One operator-approved egress entry of a task: an approved unexpanded task_scope
 // row or an entry frozen from an approved company grant (task_scope_egress).
 export interface TaskEgressGrant {
-  kind: "domain" | "cidr";
+  kind: "domain" | "cidr" | "exact_host";
   value: string;
 }
 
@@ -1586,7 +1586,7 @@ export interface AssetInterceptRule {
 }
 
 export interface InterceptPending {
-  decision_source?: "rule" | "model" | "unknown" | "";
+  decision_source?: "rule" | "model" | "target" | "unknown" | "";
   // Actor that settled the request, exactly as stored: "" while pending and on
   // rows decided before the column existed (shown as "Legacy").
   decided_by?: "human" | "rule" | "model" | "system" | "turbo" | "";
@@ -1615,7 +1615,7 @@ export interface InterceptRisk {
 export interface InterceptBatchDecideResult {
   decided: number;
   failed: number;
-  results: { id: number; ok: boolean; error?: string }[];
+  results: { id: number; ok: boolean; error?: string; egress_granted?: string[]; egress_error?: string }[];
 }
 
 // JudgeConfig: global config for model fallback approval (the model decides only when no interception rule matches).
