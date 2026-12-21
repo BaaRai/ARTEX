@@ -16,13 +16,16 @@ import (
 //	chunk-size   = 1*HEXDIG
 //	last-chunk   = 1*("0") [ chunk-ext ] CRLF
 //	trailer-section = *( field-line CRLF )
+//	chunk-ext    = *( BWS ";" BWS chunk-ext-name [ BWS "=" BWS chunk-ext-val ] )
 //
-// There is no whitespace around chunk-size and no sign: a parser that trims it
-// reads a body the target rejects, and then takes the bytes after it as body
-// bytes the target never sent as a body. In a tool that measures how two
-// parsers disagree, that difference is the finding, so it cannot be smoothed
-// over here. The shape view (wireBodyForShape) keeps its deliberate tolerance
-// and says so where it parses.
+// There is no whitespace before or inside chunk-size and no sign: a parser that
+// trims the line reads a body the target rejects, and then takes the bytes after
+// it as body bytes the target never sent as a body. In a tool that measures how
+// two parsers disagree, that difference is the finding, so it cannot be smoothed
+// over here. The whitespace the grammar does allow - BWS around the chunk-extension
+// separators, which RFC 9110 5.6.3 has recipients remove - is accepted. The shape
+// view (wireBodyForShape) keeps its deliberate tolerance and says so where it
+// parses.
 
 type chunkParseState int
 
@@ -44,15 +47,19 @@ var (
 	errChunkLineCRLF     = errors.New("chunk line: missing CRLF")
 	errChunkDataCRLF     = errors.New("chunk data: missing CRLF")
 	errTrailerCRLF       = errors.New("trailer line: missing CRLF")
+	errTrailerField      = errors.New("trailer field: malformed")
 )
 
 // parseChunkSize parses a chunk-size line strictly: 1*HEXDIG, then an optional
-// chunk-ext. Surrounding whitespace, a sign and a 0x prefix are all rejected,
-// because a strict peer rejects them too.
+// chunk-ext. Whitespace before the size, a sign and a 0x prefix are all
+// rejected, because a strict peer rejects them too. Whitespace immediately
+// before the ";" is not part of the size: RFC 9112 7.1.1 writes the extension
+// as *( BWS ";" BWS chunk-ext-name ... ), and RFC 9110 5.6.3 has recipients
+// parse and remove BWS.
 func parseChunkSize(line string) (int64, error) {
 	size := line
 	if i := strings.IndexByte(line, ';'); i >= 0 {
-		size = line[:i]
+		size = trimBWS(line[:i])
 		if err := validChunkExt(line[i+1:]); err != nil {
 			return 0, err
 		}
@@ -82,24 +89,66 @@ func parseChunkSize(line string) (int64, error) {
 	return int64(n), nil
 }
 
-// validChunkExt accepts what RFC 9112 allows after the size: one or more
-// ";" token [ "=" ( token / quoted-string ) ]. The content of an extension is
-// ignored by every peer, but its shape is not: a space before the ";" belongs
-// to the size token and makes the line malformed, and so does an empty name.
+// validChunkExt accepts what RFC 9112 7.1.1 allows after the size:
+//
+//	chunk-ext = *( BWS ";" BWS chunk-ext-name [ BWS "=" BWS chunk-ext-val ] )
+//
+// The content of an extension is ignored by every peer, but its shape is not:
+// an extension with no name makes the line malformed, and so does a value that
+// is neither a token nor a quoted-string.
 func validChunkExt(ext string) error {
-	for _, part := range strings.Split(ext, ";") {
-		name, value, hasValue := strings.Cut(part, "=")
-		if !isChunkExtToken(name) {
-			return fmt.Errorf("%w: name %q", errChunkExt, name)
+	for _, part := range splitChunkExt(ext) {
+		part = trimBWS(part)
+		if part == "" {
+			return fmt.Errorf("%w: empty extension name", errChunkExt)
 		}
-		if !hasValue {
+		name, rest := splitToken(part)
+		if name == "" {
+			return fmt.Errorf("%w: name %q", errChunkExt, part)
+		}
+		rest = trimBWS(rest)
+		if rest == "" {
 			continue
 		}
-		if value == "" || (!isChunkExtToken(value) && !isQuotedString(value)) {
+		if rest[0] != '=' {
+			return fmt.Errorf("%w: name %q followed by %q", errChunkExt, name, rest)
+		}
+		value := trimBWS(rest[1:])
+		if value == "" {
+			return fmt.Errorf("%w: empty value for %q", errChunkExt, name)
+		}
+		if !isChunkExtToken(value) && !isQuotedString(value) {
 			return fmt.Errorf("%w: value %q", errChunkExt, value)
 		}
 	}
 	return nil
+}
+
+// splitChunkExt splits on the ";" separators that sit outside quoted strings: a
+// quoted extension value may carry one, and splitting inside it would read the
+// value as unterminated.
+func splitChunkExt(ext string) []string {
+	parts := make([]string, 0, 2)
+	start := 0
+	inQuotes := false
+	for i := 0; i < len(ext); i++ {
+		switch {
+		case inQuotes && ext[i] == '\\':
+			i++
+		case ext[i] == '"':
+			inQuotes = !inQuotes
+		case ext[i] == ';' && !inQuotes:
+			parts = append(parts, ext[start:i])
+			start = i + 1
+		}
+	}
+	return append(parts, ext[start:])
+}
+
+// trimBWS removes the optional bad whitespace RFC 9110 5.6.3 has recipients
+// parse and remove at a grammar boundary.
+func trimBWS(s string) string {
+	return strings.Trim(s, " \t")
 }
 
 // isChunkExtToken reports whether s is an RFC 9110 token (tchar+).
@@ -108,15 +157,28 @@ func isChunkExtToken(s string) bool {
 		return false
 	}
 	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' {
-			continue
-		}
-		if strings.IndexByte("!#$%&'*+-.^_`|~", c) < 0 {
+		if !isTChar(s[i]) {
 			return false
 		}
 	}
 	return true
+}
+
+// isTChar reports whether c is an RFC 9110 tchar.
+func isTChar(c byte) bool {
+	if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' {
+		return true
+	}
+	return strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0
+}
+
+// splitToken splits the leading token of s from the rest.
+func splitToken(s string) (token, rest string) {
+	i := 0
+	for i < len(s) && isTChar(s[i]) {
+		i++
+	}
+	return s[:i], s[i:]
 }
 
 // isQuotedString reports whether s is a well-formed quoted-string: a DQUOTE,
@@ -131,6 +193,11 @@ func isQuotedString(s string) bool {
 		case c == '\\':
 			i++
 			if i >= len(s)-1 {
+				return false
+			}
+			// quoted-pair = "\" ( HTAB / SP / VCHAR / obs-text ): an escaped
+			// control byte is not a quoted-pair, so a strict peer rejects it.
+			if e := s[i]; e != '\t' && (e < 0x20 || e == 0x7f) {
 				return false
 			}
 		case c == '"':
@@ -156,6 +223,11 @@ func scanChunked(body []byte, start int) (end int, state chunkParseState, err er
 		chunkStart := i
 		nl := bytes.IndexByte(body[i:], '\n')
 		if nl < 0 {
+			// A prefix that no appended byte can repair is malformed now: waiting
+			// for the LF would spend the read deadline and lose the diagnostic.
+			if err := chunkLinePrefixError(body[i:]); err != nil {
+				return 0, chunkMalformed, err
+			}
 			return 0, chunkIncomplete, nil
 		}
 		line := body[i : i+nl]
@@ -184,21 +256,72 @@ func scanChunked(body []byte, start int) (end int, state chunkParseState, err er
 				if len(tline) == 1 {
 					return i, chunkComplete, nil
 				}
+				if err := validTrailerFieldLine(string(tline[:len(tline)-1])); err != nil {
+					return 0, chunkMalformed, err
+				}
 			}
 		}
 		if size > int64(len(body)-i) {
 			return 0, chunkIncomplete, nil
 		}
 		i += int(size)
+		if len(body)-i >= 1 && body[i] != '\r' {
+			// The byte that arrived already disproves the CRLF, so the body is
+			// malformed without waiting for a second byte.
+			return 0, chunkMalformed, errChunkDataCRLF
+		}
 		if len(body)-i < 2 {
 			return 0, chunkIncomplete, nil
 		}
-		if body[i] != '\r' || body[i+1] != '\n' {
+		if body[i+1] != '\n' {
 			return 0, chunkMalformed, errChunkDataCRLF
 		}
 		i += 2
 		_ = chunkStart
 	}
+}
+
+// chunkLinePrefixError reports whether the bytes of a chunk line received so far
+// can still become a valid chunk-size line. BWS is only legal immediately before
+// a ";", so a space or tab followed by anything else already ends the line's
+// chances, and so does a byte that is not a hex digit.
+func chunkLinePrefixError(partial []byte) error {
+	inBWS := false
+	for i := 0; i < len(partial); i++ {
+		c := partial[i]
+		switch {
+		case c == '\r' && i == len(partial)-1:
+			return nil // the CR of the line ending; wait for the LF
+		case c == ';':
+			return nil // the extension is checked once the line is whole
+		case c == ' ' || c == '\t':
+			inBWS = true
+			continue
+		}
+		if inBWS {
+			return fmt.Errorf("%w: %q", errChunkSizeNotHex, string(partial))
+		}
+		if !isHexDigit(c) {
+			return fmt.Errorf("%w: %q", errChunkSizeNotHex, string(partial))
+		}
+	}
+	return nil
+}
+
+func isHexDigit(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
+}
+
+// validTrailerFieldLine checks the trailer-section shape RFC 9112 7.1 gives it:
+// *( field-line CRLF ), and a field-line is field-name ":" OWS field-value OWS.
+// A line with no colon, or with a name that is not a token, is malformed; so is
+// obs-fold, which starts with SP or HTAB and is obsolete.
+func validTrailerFieldLine(line string) error {
+	name, _, ok := strings.Cut(line, ":")
+	if !ok || !isChunkExtToken(name) {
+		return fmt.Errorf("%w: %q", errTrailerField, line)
+	}
+	return nil
 }
 
 // chunkedComplete reports whether body is a complete, strictly framed chunked

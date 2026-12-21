@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strings"
 	"testing"
 	"time"
 )
@@ -30,7 +31,7 @@ func TestParseChunkSizeIsStrict(t *testing.T) {
 		{name: "leading space", line: " 10", err: errChunkSizeNotHex},
 		{name: "trailing space", line: "10 ", err: errChunkSizeNotHex},
 		{name: "leading tab", line: "\t10", err: errChunkSizeNotHex},
-		{name: "space before extension", line: "10 ;ext=1", err: errChunkSizeNotHex},
+		{name: "BWS before the extension", line: "10 ;ext=1", want: 16},
 		{name: "trailing carriage return", line: "10\r", err: errChunkSizeNotHex},
 		{name: "plus sign", line: "+10", err: errChunkSizeNotHex},
 		{name: "minus sign", line: "-1", err: errChunkSizeNotHex},
@@ -276,14 +277,20 @@ func TestChunkExtensionShapes(t *testing.T) {
 		{"quoted value with an escaped quote", `10;name="a\"b"`, 16, true},
 		{"several extensions", "10;a=1;b=2;c", 16, true},
 		{"empty extension name", "10;", 0, false},
-		{"space before the semicolon", "10 ;name", 0, false},
-		{"space before the extension name", "10; name", 0, false},
+		{"BWS before the semicolon", "10 ;name", 16, true},
+		{"BWS after the semicolon", "10; name", 16, true},
 		{"empty extension value", "10;name=", 0, false},
 		{"space inside a token value", "10;name=va lue", 0, false},
 		{"unterminated quoted value", `10;name="open`, 0, false},
 		{"escaped closing quote leaves it open", `10;name="a\"`, 0, false},
 		{"control byte in a quoted value", "10;name=\"a\x01b\"", 0, false},
 		{"extension name with a slash", "10;na/me", 0, false},
+		{"BWS around the equals sign", "10 ; ext = value", 16, true},
+		{"quoted value holding a semicolon", `10;ext="a;b"`, 16, true},
+		{"quoted value holding an escaped semicolon", `10;ext="a\";b"`, 16, true},
+		{"BWS before the semicolon with no name", "10 ;", 0, false},
+		{"BWS with an empty value", "10 ; ext = ", 0, false},
+		{"escaped control byte in a quoted value", "10;name=\"a\x01\"", 0, false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -320,5 +327,118 @@ func TestChunkedBodyWithExtensionsIsComplete(t *testing.T) {
 	}
 	if !chunkedComplete(body) {
 		t.Fatal("chunkedComplete = false for a body with extensions")
+	}
+}
+
+// A prefix that no appended byte can repair is malformed now, not incomplete.
+// The reader used to spend its whole deadline on the first byte of a bad line.
+func TestScanChunkedClassifiesPrefixesImmediately(t *testing.T) {
+	tests := []struct {
+		name  string
+		body  string
+		state chunkParseState
+	}{
+		{"non-hex size byte", "Z", chunkMalformed},
+		{"space inside the size", "1 0", chunkMalformed},
+		{"hex prefix", "1", chunkIncomplete},
+		{"hex prefix and CR", "1\r", chunkIncomplete},
+		{"size then BWS before the extension", "1 ;", chunkIncomplete},
+		{"chunk data complete, delimiter missing", "1\r\naX", chunkMalformed},
+		{"chunk data complete, CR only", "1\r\na\r", chunkIncomplete},
+		{"trailer line with no colon", "0\r\nNoColon\r\n\r\n", chunkMalformed},
+		{"trailer line with a space in the name", "0\r\nBad Name: v\r\n\r\n", chunkMalformed},
+		{"trailer line folded onto the next", "0\r\nX-T: v\r\n more\r\n\r\n", chunkMalformed},
+		{"well formed trailer", "0\r\nX-T: v\r\n\r\n", chunkComplete},
+		{"well formed trailer with BWS in the extension", "1 ; ext = v\r\na\r\n0\r\n\r\n", chunkComplete},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, state, err := scanChunked([]byte(tc.body), 0)
+			if state != tc.state {
+				t.Fatalf("scanChunked(%q) state = %v, want %v (err %v)", tc.body, state, tc.state, err)
+			}
+			if tc.state == chunkMalformed && err == nil {
+				t.Fatalf("scanChunked(%q) is malformed with no error", tc.body)
+			}
+			if tc.state == chunkComplete && err != nil {
+				t.Fatalf("scanChunked(%q) is complete but reported %v", tc.body, err)
+			}
+		})
+	}
+}
+
+// A head that does not parse is still the error to report: the body's framing
+// is moot when there is no response to attach it to.
+func TestRawReaderReportsAnUnparseableHeadEvenWithBadChunkFraming(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		buf := make([]byte, 1024)
+		_, _ = conn.Read(buf)
+		// A status line with a non-numeric code, and a body a strict peer
+		// rejects. The status line is the failure to name.
+		_, _ = io.WriteString(conn, "HTTP/1.1 OK\r\nTransfer-Encoding: chunked\r\n\r\n 1\r\na\r\n0\r\n\r\n")
+		time.Sleep(2 * time.Second)
+	}()
+
+	_, err = DoRawHTTP(context.Background(), RawHTTPRequest{
+		Method:    "GET",
+		URL:       "http://" + ln.Addr().String() + "/bad-head",
+		TimeoutMS: 1500,
+	}, (&net.Dialer{}).DialContext)
+	if err == nil {
+		t.Fatal("an unparseable status line returned no error")
+	}
+	if !strings.Contains(err.Error(), "status code") {
+		t.Fatalf("error %q does not name the status line", err)
+	}
+}
+
+// A sequence result carries the framing diagnostic on the result itself: the
+// caller sees Truncated, and it has to see why.
+func TestRawSequenceKeepsTheChunkFramingDiagnostic(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		buf := make([]byte, 2048)
+		_, _ = conn.Read(buf)
+		_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n 1\r\na\r\n0\r\n\r\n")
+		time.Sleep(2 * time.Second)
+	}()
+
+	url := "http://" + ln.Addr().String() + "/sequence"
+	results, err := DoRawHTTPSequence(context.Background(), []RawHTTPRequest{
+		{Method: "GET", URL: url, TimeoutMS: 1500},
+		{Method: "GET", URL: url, TimeoutMS: 1500},
+	}, (&net.Dialer{}).DialContext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) == 0 {
+		t.Fatal("no results")
+	}
+	if !results[0].Truncated {
+		t.Fatalf("first result not marked truncated: %+v", results[0])
+	}
+	if !strings.Contains(results[0].Error, "chunk") {
+		t.Fatalf("first result lost the framing diagnostic: %q", results[0].Error)
 	}
 }

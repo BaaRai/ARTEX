@@ -686,6 +686,12 @@ func DoRawHTTPSequence(ctx context.Context, reqs []RawHTTPRequest, dial DialCont
 		results[i].ResponseHead = res.ResponseHead
 		results[i].ResponseBody = res.ResponseBody
 		results[i].Truncated = res.Truncated
+		if res.Error != "" {
+			// The framing diagnostic travels on the result, not in the Go error:
+			// a malformed response body is an answer about the target, not a
+			// failure to read one.
+			results[i].Error = res.Error
+		}
 		results[i].DurationMS = time.Since(start).Milliseconds()
 		if err != nil {
 			results[i].Error = err.Error()
@@ -911,12 +917,18 @@ func (r *rawResponseReader) next(method string) (RawHTTPResult, error) {
 					// A strict peer rejects this body, so no further bytes can
 					// complete it: hand back what arrived, marked truncated and
 					// named, instead of waiting for a boundary that never comes.
-					res, _ := parseRawResponse(append([]byte(nil), r.buf[headOff:]...), method)
+					// A head that does not parse is still the error to report:
+					// the body's framing is moot when there is no response to
+					// attach it to.
+					res, perr := parseRawResponse(append([]byte(nil), r.buf[headOff:]...), method)
+					r.buf = nil
+					if perr != nil {
+						return res, perr
+					}
 					res.Truncated = true
 					if ferr != nil {
 						res.Error = ferr.Error()
 					}
-					r.buf = nil
 					return res, nil
 				}
 			case framingEOF:
