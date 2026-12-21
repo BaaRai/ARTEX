@@ -374,6 +374,7 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, trafficEnabled .
 		}
 		byKey := make(map[string]*db.Tool, len(rows))
 		for _, t := range rows {
+			applyTraceSearchDefaults(t)
 			byKey[t.Key] = t
 		}
 		runInfo := agent.RunInfoFrom(ctx)
