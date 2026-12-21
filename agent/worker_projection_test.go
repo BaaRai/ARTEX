@@ -1399,6 +1399,28 @@ func TestHostMatchesBoundaryMatchesHostBeforeTrailingFullStop(t *testing.T) {
 	}
 }
 
+func TestHostMatchesBoundaryKeepsHostPunctuationControls(t *testing.T) {
+	tests := []struct {
+		name string
+		text string
+		want bool
+	}{
+		{name: "rejects full stop between host labels", text: "Probe api.alpha.test.evil/fetch", want: false},
+		{name: "rejects full stop between host and longer suffix", text: "Probe api.alpha.test.evil.com/fetch", want: false},
+		{name: "rejects longer suffix without separator", text: "Probe api.alpha.tester/fetch", want: false},
+		{name: "rejects subdomain prefix", text: "Probe sub.api.alpha.test/fetch", want: false},
+		{name: "rejects hyphen prefix before trailing full stop", text: "Probe evil-api.alpha.test.", want: false},
+		{name: "matches host with path", text: "Probe api.alpha.test/admin", want: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := hostMatchesBoundary([]string{"api.alpha.test"}, tc.text); got != tc.want {
+				t.Fatalf("hostMatchesBoundary(api.alpha.test, %q) = %v, want %v", tc.text, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestIsStateBearingFactExcludesInferredAndFailureWordedFacts(t *testing.T) {
 	inferredVerified := makeProjectionFactNode(t, 1, 5, "confirmed", "worker-1", map[string]any{
 		"summary":    "Inferred admin foothold on https://api.alpha.test",
