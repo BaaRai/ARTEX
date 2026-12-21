@@ -28,6 +28,9 @@ function Progress({
         className
       )}
       {...props}
+      aria-valuemin={0}
+      aria-valuemax={max}
+      aria-valuenow={value ?? undefined}
     >
       <ProgressPrimitive.Indicator
         data-slot="progress-indicator"

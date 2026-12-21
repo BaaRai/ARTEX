@@ -47,6 +47,17 @@ test("finite progress is clamped to the range for both the indicator and accessi
   assert.match(custom, /translateX\(0%\)/);
 });
 
+test("extra ARIA attributes cannot override the progress range or invent a current value", () => {
+  const props = { "aria-label": "Upload", "aria-valuemin": 1, "aria-valuemax": 50, "aria-valuenow": 25 };
+  const html = renderProgress({ ...props, value: 12, max: 8 });
+  assert.match(html, /aria-label="Upload"/);
+  assert.match(html, /aria-valuemin="0"/);
+  assert.match(html, /aria-valuemax="8"/);
+  assert.match(html, /aria-valuenow="8"/);
+  assert.match(html, /translateX\(0%\)/);
+  assert.doesNotMatch(renderProgress({ ...props, value: null }), /aria-valuenow/);
+});
+
 test("invalid maxima fall back to 100 before calculating progress", () => {
   for (const max of [0, -1, NaN, Infinity, -Infinity]) {
     const html = renderProgress({ value: 25, max });
