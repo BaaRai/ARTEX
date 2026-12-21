@@ -122,7 +122,14 @@ func (c *findingCounts) writeSummary(b *strings.Builder) {
 }
 
 func findingHeading(severity, name string) string {
-	return fmt.Sprintf("[%s] %s", strings.ToUpper(nz(strings.TrimSpace(severity), "unrated")), headingName(name))
+	return fmt.Sprintf("[%s] %s", strings.ToUpper(nz(severityLabel(severity), "unrated")), headingName(name))
+}
+
+// severityLabel makes a finding's severity safe inside the heading's brackets.
+// It comes from the agent, so an embedded newline ("low\n\n## Fake section")
+// would otherwise end the heading and start a block of its own.
+func severityLabel(severity string) string {
+	return strings.Join(strings.Fields(severity), " ")
 }
 
 // headingName makes a finding's name safe to put in a Markdown heading. The name
@@ -151,7 +158,11 @@ const headingNameMaxRunes = 160
 // A legacy record's entire summary can also be its derived display name.
 // Only omit it when the heading already contains the full text.
 func writeFindingSummary(b *strings.Builder, name, summary string, single bool) {
-	if summary == name {
+	// The heading shows headingName(name), which collapses whitespace, drops
+	// markers and cuts an overlong name, so only that text is already in the
+	// heading. Comparing against the raw name dropped a summary whose text the
+	// heading had been forced to truncate.
+	if summary == headingName(name) {
 		return
 	}
 	if single {
