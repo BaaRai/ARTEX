@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect } from "react";
+import { Suspense, useEffect } from "react";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 
 import { useShallow } from "zustand/react/shallow";
 
@@ -26,13 +26,23 @@ import { CompanySwitcher } from "./company-switcher";
 import { NavMain } from "./nav-main";
 import { NavUser } from "./nav-user";
 
-export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
+// Reading search parameters needs a Suspense boundary during static export.
+export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
+  return (
+    <Suspense fallback={null}>
+      <AppSidebarInner {...props} />
+    </Suspense>
+  );
+}
+
+function AppSidebarInner(props: React.ComponentProps<typeof Sidebar>) {
   const pathname = usePathname();
+  const searchParams = useSearchParams();
   const { setOpenMobile } = useSidebar();
-  // The shared layout keeps the mobile sheet mounted across route changes.
+  // The shared layout keeps the sheet mounted even when only the conversation changes.
   useEffect(() => {
-    if (pathname) setOpenMobile(false);
-  }, [pathname, setOpenMobile]);
+    if (pathname && searchParams) setOpenMobile(false);
+  }, [pathname, searchParams, setOpenMobile]);
 
   const currentUser = useCurrentUser();
   const { sidebarVariant, sidebarCollapsible, isSynced } = usePreferencesStore(
