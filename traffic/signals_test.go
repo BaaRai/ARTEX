@@ -1119,3 +1119,19 @@ func TestTrafficSignalsMasksUpperSnakeSecretPathEndToEnd(t *testing.T) {
 		t.Fatalf("expected readable /api/USER_MANAGEMENT_API cookie_flags signal, got %+v", rep.Signals)
 	}
 }
+
+// A header line writes a secret as "name: value", and the unquoted form of that
+// was not redacted: only "name=value" was.
+func TestRedactSignalTextColonSeparatedSecrets(t *testing.T) {
+	cases := map[string]string{
+		"password: hunter2":      "hunter2",
+		"token: abcdef123456":    "abcdef123456",
+		"X-Api-Key: 9f8e7d6c":    "9f8e7d6c",
+		"cookie: session=abc123": "abc123",
+	}
+	for in, secret := range cases {
+		if got := redactSignalText(in); strings.Contains(got, secret) {
+			t.Fatalf("redactSignalText(%q) = %q, still carries %q", in, got, secret)
+		}
+	}
+}
