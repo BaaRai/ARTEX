@@ -832,6 +832,79 @@ func (s *Server) pgSetAgentVisibility(w http.ResponseWriter, r *http.Request) {
 
 // ---------- tools (built-in tool catalog) ----------
 
+const oldTraceSearchDescription = "Keyword-search (q) across the execution traces of this task's other intents - use when task_brief and recorded facts are missing a raw detail (a path, token, or error) that an earlier worker observed. " +
+	"Your own intent's steps are automatically excluded (those are already in your context)." +
+	"Returns only the matching steps' summaries (summary≤100 chars), each with its intent_id; then fetch full content via get_worker_trace(intent_id, step_ids=[...])."
+
+func isTraceSearchTool(row *db.Tool) bool {
+	return row.System && row.Kind == "builtin" && row.Key == "search_all_worker_traces"
+}
+
+// The editor historically accepted arbitrary numbers for integer defaults.
+// Omit invalid defaults from the in-memory copy and reject them on save.
+func decodeTraceSearchSchema(raw json.RawMessage) (schema map[string]any, validLimit bool) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&schema); err != nil {
+		return nil, false
+	}
+	props, _ := schema["properties"].(map[string]any)
+	limit, _ := props["limit"].(map[string]any)
+	if limit["default"] == nil {
+		return schema, true
+	}
+	number, _ := limit["default"].(json.Number)
+	// JSONB can retain a zero fraction (5.0). Accept it without rounding
+	// a fractional default like 5.0000000000000001 to an integer.
+	if whole, fraction, ok := strings.Cut(number.String(), "."); ok && strings.Trim(fraction, "0") == "" {
+		number = json.Number(whole)
+	}
+	n, err := number.Int64()
+	if err != nil || n < 1 || n > 100 {
+		delete(limit, "default")
+		return schema, false
+	}
+	return schema, true
+}
+
+// Present the current search contract to both catalog readers without writing
+// it back. A rollback can then read the original row with its old semantics.
+func applyTraceSearchDefaults(row *db.Tool) {
+	if !isTraceSearchTool(row) {
+		return
+	}
+	schema, validLimit := decodeTraceSearchSchema(row.Schema)
+	props, ok := schema["properties"].(map[string]any)
+	if !ok {
+		return
+	}
+	tool := agent.NewToolSet(nil, "").SearchWorkerTracesTool()
+	if row.Description == oldTraceSearchDescription {
+		row.Description = tool.Description()
+	}
+	changed := !validLimit
+	defaults := tool.InputSchema()["properties"].(map[string]any)
+	if _, present := props["include_detail"]; !present {
+		props["include_detail"] = defaults["include_detail"]
+		changed = true
+	}
+	for name, old := range map[string]string{
+		"q":     "keyword (searched in all work steps' summaries + full output)",
+		"limit": "return cap, default 100 (optional)",
+	} {
+		field, _ := props[name].(map[string]any)
+		if field["description"] == old {
+			field["description"] = defaults[name].(map[string]any)["description"]
+			changed = true
+		}
+	}
+	if changed {
+		if raw, err := json.Marshal(schema); err == nil {
+			row.Schema = raw
+		}
+	}
+}
+
 func (s *Server) pgListTools(w http.ResponseWriter, r *http.Request) {
 	pg := s.pg(w)
 	if pg == nil {
@@ -846,6 +919,7 @@ func (s *Server) pgListTools(w http.ResponseWriter, r *http.Request) {
 		ts = []*db.Tool{}
 	}
 	for _, tool := range ts {
+		applyTraceSearchDefaults(tool)
 		if !tool.System {
 			tool.Exec = maskToolExec(tool.Exec)
 		}
@@ -891,6 +965,12 @@ func (s *Server) pgUpdateTool(w http.ResponseWriter, r *http.Request) {
 	if err := decode(w, r, &body); err != nil {
 		writeErr(w, 400, err.Error())
 		return
+	}
+	if isTraceSearchTool(cur) && len(body.Schema) > 0 {
+		if _, ok := decodeTraceSearchSchema(body.Schema); !ok {
+			writeErr(w, 400, "limit default must be an integer from 1 to 100")
+			return
+		}
 	}
 	agents, _ := json.Marshal(body.Agents)
 	if err := pg.UpdateTool(key, body.Description, body.Schema, agents, body.Enabled); err != nil {
@@ -3126,6 +3206,9 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 				ContextLength   json.RawMessage `json:"context_length"`
 				MaxOutputTokens json.RawMessage `json:"max_output_tokens"`
 				TopProvider     json.RawMessage `json:"top_provider"`
+				// Gateways that follow the models.dev catalogue shape (for example
+				// opencode.ai/inference/go) nest the model's limits under "limit".
+				Limit json.RawMessage `json:"limit"`
 			} `json:"data"`
 		}
 		if err := json.Unmarshal(body, &parsed); err != nil {
@@ -3146,9 +3229,18 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 			if len(m.TopProvider) > 0 {
 				_ = json.Unmarshal(m.TopProvider, &top)
 			}
+			var limit struct {
+				Context json.RawMessage `json:"context"`
+				Output  json.RawMessage `json:"output"`
+			}
+			if len(m.Limit) > 0 {
+				_ = json.Unmarshal(m.Limit, &limit)
+			}
+			// Model-level fields win over the provider-level default; limit.* is
+			// the model's own figure, so it comes before top_provider.
 			l := modelTokenLimits{
-				ContextWindow:   firstTokenCount(m.ContextWindow, m.ContextLength, top.ContextLength),
-				MaxOutputTokens: firstTokenCount(m.MaxOutputTokens, top.MaxCompletionTokens),
+				ContextWindow:   firstTokenCount(m.ContextWindow, m.ContextLength, limit.Context, top.ContextLength),
+				MaxOutputTokens: firstTokenCount(m.MaxOutputTokens, limit.Output, top.MaxCompletionTokens),
 			}
 			if l != (modelTokenLimits{}) {
 				limits[m.ID] = l

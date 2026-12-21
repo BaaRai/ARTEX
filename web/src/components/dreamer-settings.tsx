@@ -88,7 +88,7 @@ export function DreamerSettings({ taskId }: { taskId: string }) {
         <CardDescription id="dreamer-effects" className="space-y-1">
           <p>
             {t(
-              "When you enable Dreamer and save, it reviews task records and adds unverified facts or open intents without further approval. These can affect what the task does next.",
+              "When you enable Dreamer and save, it reviews task records and adds unverified facts or open intents without further approval. For active tasks, these can affect what the task does next.",
             )}
           </p>
           <p>
@@ -111,7 +111,7 @@ export function DreamerSettings({ taskId }: { taskId: string }) {
         </div>
         <p className="text-sm text-muted-foreground">
           {t(
-            "Off by default. Runs only while the task is active, with at least five minutes between attempts and up to 48 attempts per day.",
+            "Off by default. Runs while the task is active and for completed tasks with unprocessed records, with at least five minutes between attempts and up to 48 attempts per day.",
           )}
         </p>
         {stored && (

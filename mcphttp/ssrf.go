@@ -30,13 +30,22 @@ func allowLocalTargets() bool {
 // loopback, link-local (including 169.254.169.254), unspecified and multicast
 // are the sensitive addresses the default should refuse.
 // Cloud metadata services outside link-local: Alibaba Cloud (100.100.100.200),
-// the Azure WireServer (168.63.129.16) and the AWS IMDS IPv6 endpoint
-// (fd00:ec2::254, a unique-local address).
+// the Azure WireServer (168.63.129.16), and the endpoints a cloud host routes on
+// a unique-local address: AWS IMDS (fd00:ec2::254), the ECS task metadata
+// endpoint (fd00:ec2::23) and the GCP metadata server (fd20:ce::254).
+//
+// The task proxy's never-list (sandbox/never.go) refuses the same IPv4 set and
+// the AWS IMDS and GCP endpoints; the ECS endpoint is on the Helm chart's
+// admission list. The two must not drift: a guard that misses one address lets a
+// configured MCP endpoint reach metadata the egress policy already refuses, and
+// both IPv6 endpoints beyond IMDS were missing here.
 var (
 	metadataIPs = []net.IP{
 		net.IPv4(100, 100, 100, 200),
 		net.IPv4(168, 63, 129, 16),
 		net.ParseIP("fd00:ec2::254"),
+		net.ParseIP("fd00:ec2::23"),
+		net.ParseIP("fd20:ce::254"),
 	}
 	_, nat64Prefix, _ = net.ParseCIDR("64:ff9b::/96")
 	// RFC 8215 local-use NAT64 prefix. The operator chooses where the IPv4

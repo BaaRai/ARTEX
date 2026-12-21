@@ -2936,10 +2936,10 @@
   "Could not load Dreamer settings. Reload to retry.": "Impossible de charger les paramètres de Dreamer. Rechargez pour réessayer.",
   "Dreamer settings changed elsewhere. Review the current setting before saving again.": "Les paramètres de Dreamer ont été modifiés ailleurs. Vérifiez le réglage actuel avant de réenregistrer.",
   "Could not save Dreamer settings. Your change is still here.": "Impossible d’enregistrer les paramètres de Dreamer. Votre modification est conservée.",
-  "When you enable Dreamer and save, it reviews task records and adds unverified facts or open intents without further approval. These can affect what the task does next.": "Une fois Dreamer activé et le réglage enregistré, Dreamer analyse l’historique de la tâche et ajoute des faits non vérifiés ou des intentions ouvertes sans autre approbation. Ces ajouts peuvent influencer la suite de la tâche.",
+  "When you enable Dreamer and save, it reviews task records and adds unverified facts or open intents without further approval. For active tasks, these can affect what the task does next.": "Une fois Dreamer activé et le réglage enregistré, Dreamer analyse l’historique de la tâche et ajoute des faits non vérifiés ou des intentions ouvertes sans autre approbation. Pour les tâches actives, ces ajouts peuvent influencer la suite de la tâche.",
   "Turning Dreamer off and saving stops new additions. Existing candidates, facts and intents remain.": "Désactivez Dreamer et enregistrez pour arrêter les ajouts. Les candidats, faits et intentions existants sont conservés.",
   "Enable Dreamer for this task": "Activer Dreamer pour cette tâche",
-  "Off by default. Runs only while the task is active, with at least five minutes between attempts and up to 48 attempts per day.": "Désactivé par défaut. Fonctionne uniquement pendant l’activité de la tâche, avec au moins cinq minutes entre les tentatives et au maximum 48 tentatives par jour.",
+  "Off by default. Runs while the task is active and for completed tasks with unprocessed records, with at least five minutes between attempts and up to 48 attempts per day.": "Désactivé par défaut. Fonctionne pendant l’activité de la tâche et pour les tâches terminées ayant des enregistrements non traités, avec au moins cinq minutes entre les tentatives et au maximum 48 tentatives par jour.",
   "Attempts today: {count}": "Tentatives aujourd’hui : {count}",
   "Dreamer tokens: {input} input / {output} output": "Jetons Dreamer : {input} en entrée / {output} en sortie",
   "Last completed pass: {time}": "Dernier passage terminé : {time}",
@@ -3011,5 +3011,10 @@
   "Saving reloads the active profile for new requests.": "L’enregistrement recharge le profil actif pour les nouvelles requêtes.",
   "Profile saved, but the active profile could not be reloaded.": "Profil enregistré, mais le rechargement du profil actif a échoué.",
   "Active profile reloaded.": "Profil actif rechargé.",
-  "No active profile.": "Aucun profil actif."
+  "No active profile.": "Aucun profil actif.",
+  "Also allow this target for the task's egress": "Autoriser aussi cette cible pour la sortie de la tâche",
+  "{host}: no address was shown": "{host} : aucune adresse n'était affichée",
+  "{host}: {addresses}": "{host} : {addresses}",
+  "Checking this writes the exact host and the addresses already shown. Those rows stay until you withdraw them. The proxy may later connect to a new address for that name. The grant is not limited to the pin's port, and an address looked up after you click is not included.": "Cocher ceci enregistre l'hôte exact et les adresses déjà affichées. Ces lignes restent jusqu'à ce que vous les retiriez. Le proxy peut ensuite se connecter à une nouvelle adresse de ce nom. L'autorisation n'est pas limitée au port de l'épingle, et une adresse résolue après le clic n'est pas incluse.",
+  "Exact host": "Hôte exact"
 }

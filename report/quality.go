@@ -195,28 +195,40 @@ const reportMaxReportBytes = 8 << 10
 // the body stays a section like its siblings. Nothing is rendered when the body
 // was never written.
 func detailedReport(body, heading string) string {
-	return detailedReportLimit(body, heading, reportMaxReportBytes, nil)
+	return detailedReportLimit(body, heading, reportMaxReportBytes)
 }
 
 // detailedReportFull renders the same body uncapped. The findings export is the
 // canonical per-finding document, so it must never silently shorten the report.
 func detailedReportFull(body, heading string) string {
-	return detailedReportLimit(body, heading, 0, nil)
+	return detailedReportLimit(body, heading, 0)
 }
 
-// detailedReportLimit caps body at limit bytes (0 = uncapped) and then applies
+// detailedReportLimit caps body at limit bytes (0 = uncapped).
+func detailedReportLimit(body, heading string, limit int) string {
+	return detailedReportShaped(body, heading, limit, nil)
+}
+
+// detailedReportShaped caps body at limit bytes (0 = uncapped) and then applies
 // shape, when given, to the text that will actually be rendered. Shaping after
 // the cut keeps any parsing it does bounded by limit rather than by the size a
 // finding's owner chose to store.
-func detailedReportLimit(body, heading string, limit int, shape func(string) string) string {
+func detailedReportShaped(body, heading string, limit int, shape func(string) string) string {
 	if strings.TrimSpace(body) == "" {
 		return ""
 	}
-	s := strings.Trim(body, "\r\n")
+	// The body is written by the agent and can carry invalid bytes of its own (a
+	// pasted tool output, a decoded attachment). The document is UTF-8 either
+	// way, so they become the replacement character here, once, instead of
+	// shortening the report.
+	s := strings.ToValidUTF8(strings.Trim(body, "\r\n"), "\uFFFD")
 	if limit > 0 && len(s) > limit {
 		cut := s[:limit]
-		for len(cut) > 0 && !utf8.ValidString(cut) {
-			cut = cut[:len(cut)-1] // never split a rune
+		// Back off an incomplete rune at the cut, and only that: the loop is
+		// bounded by the longest rune, so a body full of replacement characters
+		// cannot make it walk back through the whole document.
+		for i := 0; i < utf8.UTFMax && len(cut) > 0 && !utf8.ValidString(cut); i++ {
+			cut = cut[:len(cut)-1]
 		}
 		cut = strings.TrimRight(cut, " \t\r\n")
 		// Rune safety is not enough: a cut inside an open ``` fence would swallow the
