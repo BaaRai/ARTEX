@@ -74,8 +74,11 @@ func urlCredential(token string) (string, bool) {
 	if strings.HasPrefix(token, "[") {
 		if close := strings.IndexByte(token, ']'); close > 0 {
 			inner := token[:close]
-			// An address has a ':' and no '@'; anything else is a credential.
-			if strings.IndexByte(inner, ':') > 0 && strings.IndexByte(inner, '@') < 0 {
+			// An address has a ':' and no '@', and the authority ends there: a
+			// port, a path or the end of the token follows. An '@' after the
+			// bracket makes it a credential, not an address.
+			address := strings.IndexByte(inner, ':') > 0 && strings.IndexByte(inner, '@') < 0
+			if address && (close+1 >= len(token) || token[close+1] != '@') {
 				return "", false
 			}
 		}
@@ -87,7 +90,7 @@ func urlCredential(token string) (string, bool) {
 	pre := token[:first]
 	if !strings.ContainsAny(pre, "/?#") {
 		// "user:pass@host", "token@host", or a password that itself holds '@'.
-		return token[credentialEnd(token, first)+1:], true
+		return token[lastCredentialAt(token)+1:], true
 	}
 	authority := pre
 	if cut := strings.IndexAny(pre, "/?#"); cut >= 0 {
@@ -97,24 +100,42 @@ func urlCredential(token string) (string, bool) {
 	if colon < 0 || isPortNumber(authority[colon+1:]) {
 		return "", false
 	}
-	return token[credentialEnd(token, first)+1:], true
+	return token[lastCredentialAt(token)+1:], true
 }
 
-// credentialEnd walks the '@' positions after first and returns the last one
-// whose preceding gap holds no '/', '?' or '#'.
-func credentialEnd(token string, first int) int {
-	end := first
+// lastCredentialAt returns the '@' that ends the credential: the first one
+// followed by something that looks like a host, or the last one in the token
+// when none does.
+//
+// A password may hold '/', '?' or '#' and even '@' ("user:p@ss/word@host"), so
+// the end cannot be the first '@' as it used to be: that left "ss/word" in the
+// text. It cannot simply be the last '@' either, because a URL whose path holds
+// one ("user:pass@host/a@b") would lose its host and path. So a candidate is
+// accepted when the text after it, up to the next '/', '?' or '#', looks like a
+// host: it holds a '.', or a ':' (a port, or a bracketed address). When no
+// candidate qualifies, the last '@' is used, which masks more rather than less.
+func lastCredentialAt(token string) int {
+	at := strings.IndexByte(token, '@')
 	for {
-		next := strings.IndexByte(token[end+1:], '@')
+		next := strings.IndexByte(token[at+1:], '@')
 		if next < 0 {
-			return end
+			return at
 		}
-		next += end + 1
-		if strings.ContainsAny(token[end+1:next], "/?#") {
-			return end
+		next += at + 1
+		gap := token[at+1 : next]
+		if cut := strings.IndexAny(gap, "/?#"); cut >= 0 && looksLikeHost(gap[:cut]) {
+			// The authority ended at this '@': what follows is a host and then a
+			// path, so the rest of the token is not credential text.
+			return at
 		}
-		end = next
+		at = next
 	}
+}
+
+// looksLikeHost reports whether s ends an authority: a dotted name, or a name
+// with a port.
+func looksLikeHost(s string) bool {
+	return strings.ContainsAny(s, ".:")
 }
 
 // isPortNumber reports whether s is a port and nothing else: digits up to the

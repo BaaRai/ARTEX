@@ -146,3 +146,34 @@ func TestSafeTextMasksABracketedCredential(t *testing.T) {
 		t.Fatalf("SafeText = %q, want %q", got, want)
 	}
 }
+
+// TestSafeTextMasksAPasswordHoldingADelimiter covers the review cases where the
+// password itself holds '/' or '?': the credential runs to the last '@' in the
+// token, so no password text survives the mask.
+func TestSafeTextMasksAPasswordHoldingADelimiter(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"https://user:p@ss/word@host.example/x", "https://[redacted]@host.example/x"},
+		{"postgres://u:a@b?c@db:5432/x", "postgres://[redacted]@db:5432/x"},
+		{"https://u:p#w@host.example/x", "https://[redacted]@host.example/x"},
+	} {
+		if got := SafeText(tc.in, nil, 0); got != tc.want {
+			t.Errorf("SafeText(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// TestSafeTextLeavesAnAddressOrAPlainPathAlone keeps the mask off the shapes
+// that are not credentials: an IPv6 authority, a port with an '@' in the path,
+// and a path that starts with '@'.
+func TestSafeTextLeavesAnAddressOrAPlainPathAlone(t *testing.T) {
+	for _, in := range []string{
+		"https://[2001:db8::1]/a@b",
+		"https://[2001:db8::1]:8443/x",
+		"https://example.com:8080/a@b",
+		"https://registry.npmjs.org/@scope/pkg",
+	} {
+		if got := SafeText(in, nil, 0); got != in {
+			t.Errorf("SafeText(%q) = %q, want it unchanged", in, got)
+		}
+	}
+}
