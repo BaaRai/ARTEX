@@ -925,7 +925,7 @@ func TestExtractLessonsReopenRetractsNothing(t *testing.T) {
 func TestDispositionChangeExtractsLessons(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {
-		t.Skipf("postgres unavailable (%v) — skipping", err)
+		SkipPGUnavailable(t, err)
 	}
 	t.Cleanup(func() { d.Close() })
 
@@ -968,7 +968,7 @@ func TestDispositionChangeExtractsLessons(t *testing.T) {
 func TestNegativeStatusReplacesPriorNegativeLesson(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {
-		t.Skipf("postgres unavailable (%v) — skipping", err)
+		SkipPGUnavailable(t, err)
 	}
 	t.Cleanup(func() { d.Close() })
 
@@ -1014,7 +1014,7 @@ func TestNegativeStatusReplacesPriorNegativeLesson(t *testing.T) {
 func TestMultiCompanyExtractStillRetracts(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {
-		t.Skipf("postgres unavailable (%v) — skipping", err)
+		SkipPGUnavailable(t, err)
 	}
 	t.Cleanup(func() { d.Close() })
 

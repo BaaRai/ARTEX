@@ -314,7 +314,7 @@ func TestIntentWorkContextRotatesWithCachedExecCtx(t *testing.T) {
 func TestRunIntentRotatesPinnedProfileWithCachedExecCtx(t *testing.T) {
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
-		t.Skipf("postgres unavailable: %v", err)
+		db.SkipPGUnavailable(t, err)
 	}
 	defer m.Close()
 
