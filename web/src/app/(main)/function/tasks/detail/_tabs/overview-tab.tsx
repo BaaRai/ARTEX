@@ -980,7 +980,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
             {coverage.gaps && (
               <div className="text-xs">
                 <span className="font-medium">{t("Coverage gaps: {count}", { count: coverage.gaps.length })}</span>
-                <ul className="text-muted-foreground mt-1 list-disc pl-4">
+                <ul className="text-muted-foreground mt-1 list-disc ps-4">
                   {coverage.gaps.map((g, i) => (
                     <li key={i}>
                       {t(g.kind)} {g.surface ? g.surface + " " : ""}
@@ -1034,26 +1034,26 @@ export function OverviewTab({ taskId }: { taskId: string }) {
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead>
-                    <tr className="text-muted-foreground border-b text-left text-xs">
-                      <th className="py-1.5 pr-3 font-medium">{t("Model")}</th>
-                      <th className="py-1.5 pr-3 text-right font-medium">{t("Calls")}</th>
-                      <th className="py-1.5 pr-3 text-right font-medium">{t("Input")}</th>
-                      <th className="py-1.5 pr-3 text-right font-medium">{t("Output")}</th>
-                      <th className="py-1.5 pr-3 text-right font-medium">{t("Cache read")}</th>
-                      <th className="py-1.5 text-right font-medium">{t("Hit rate")}</th>
+                    <tr className="text-muted-foreground border-b text-start text-xs">
+                      <th className="py-1.5 pe-3 font-medium">{t("Model")}</th>
+                      <th className="py-1.5 pe-3 text-end font-medium">{t("Calls")}</th>
+                      <th className="py-1.5 pe-3 text-end font-medium">{t("Input")}</th>
+                      <th className="py-1.5 pe-3 text-end font-medium">{t("Output")}</th>
+                      <th className="py-1.5 pe-3 text-end font-medium">{t("Cache read")}</th>
+                      <th className="py-1.5 text-end font-medium">{t("Hit rate")}</th>
                     </tr>
                   </thead>
                   <tbody>
                     {modelTokens.map((m) => (
                       <tr key={m.model} className="border-b last:border-0">
-                        <td className="max-w-[16rem] truncate py-1.5 pr-3 font-mono text-xs" title={m.model}>
+                        <td className="max-w-[16rem] truncate py-1.5 pe-3 font-mono text-xs" title={m.model}>
                           {m.model}
                         </td>
-                        <td className="py-1.5 pr-3 text-right tabular-nums">{m.calls}</td>
-                        <td className="py-1.5 pr-3 text-right tabular-nums">{formatTokens(m.input_tokens)}</td>
-                        <td className="py-1.5 pr-3 text-right tabular-nums">{formatTokens(m.output_tokens)}</td>
-                        <td className="py-1.5 pr-3 text-right tabular-nums">{formatTokens(m.cache_read_tokens)}</td>
-                        <td className="py-1.5 text-right tabular-nums text-emerald-500">
+                        <td className="py-1.5 pe-3 text-end tabular-nums">{m.calls}</td>
+                        <td className="py-1.5 pe-3 text-end tabular-nums">{formatTokens(m.input_tokens)}</td>
+                        <td className="py-1.5 pe-3 text-end tabular-nums">{formatTokens(m.output_tokens)}</td>
+                        <td className="py-1.5 pe-3 text-end tabular-nums">{formatTokens(m.cache_read_tokens)}</td>
+                        <td className="py-1.5 text-end tabular-nums text-emerald-500">
                           {cacheHitRate(m.cache_read_tokens, m.input_tokens)}
                         </td>
                       </tr>
