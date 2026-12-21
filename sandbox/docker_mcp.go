@@ -41,14 +41,26 @@ func (b *DockerBackend) MCP(ctx context.Context, taskID string, req MCPRequest) 
 	}
 	epoch := tc.mcpEpoch
 	b.mu.Unlock()
-	// The request's block rules are part of the proxy policy, as for Exec: a
-	// call without them would replace the task's proxy by one with no rule.
-	if _, err := b.ensureTaskState(ctx, tc, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, &epoch); err != nil {
+	capture := req.Capture != nil
+	if capture && b.cfg.CaptureUpstream != "" {
+		if err := b.writeCaptureCA(taskID, req.Capture.CACertPEM); err != nil {
+			return out, fmt.Errorf("write capture CA: %w", err)
+		}
+	}
+	state := &captureRequest{on: capture}
+	if capture {
+		state.token = req.Capture.Token
+	}
+	// The request's block rules and capture state are part of the proxy policy,
+	// as for Exec: a call without them would start or replace the task's proxy
+	// without the rules or recording chain.
+	if _, err := b.ensureTaskStateCapture(ctx, tc, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, &epoch, state); err != nil {
 		return out, err
 	}
-	// The rules are the proxy's; the bridge in the MCP container has no use
-	// for them.
+	// The rules and capture state belong to the runner and proxy; the bridge
+	// in the MCP container has no use for them.
 	req.DenyRules = nil
+	req.Capture = nil
 	tc.cleanupMu.Lock()
 	if tc.mcps == nil {
 		tc.mcps = make(map[string]*mcpContainer)

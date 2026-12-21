@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -243,5 +245,57 @@ func TestTaskMCPCarriesCurrentDenyRules(t *testing.T) {
 	}
 	if len(r.requests) != sent {
 		t.Fatalf("an MCP request was sent while the block rules could not be read: %+v", r.requests[sent:])
+	}
+}
+
+func TestTaskMCPCarriesCaptureState(t *testing.T) {
+	old := agent.CurrentSandboxExecutor()
+	t.Cleanup(func() { agent.SetSandboxExecutor(old) })
+
+	caPath := filepath.Join(t.TempDir(), "ca.pem")
+	caPEM := "-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n"
+	if err := os.WriteFile(caPath, []byte(caPEM), 0600); err != nil {
+		t.Fatal(err)
+	}
+	token := "cap-token-1"
+	r := &testTaskMCPRunner{}
+	agent.SetSandboxExecutor(&agent.SandboxExecutor{
+		Mode:          sandbox.ModeRequired,
+		Runner:        r,
+		CaptureCACert: func() string { return caPath },
+		CaptureToken:  func() string { return token },
+	})
+
+	ctx := agent.WithSandboxRunInfo(t.Context(), agent.SandboxRunInfo{
+		TaskID:       "17",
+		ScopeDomains: []string{"example.test"},
+	})
+	client, err := connectTaskMCP(ctx, &db.MCPServer{Name: "fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools, err := client.Tools(ctx)
+	if err != nil || len(tools) != 1 {
+		t.Fatalf("tools=%v, error=%v", tools, err)
+	}
+	want := &sandbox.ExecCapture{CACertPEM: caPEM, Token: "cap-token-1"}
+	if got := r.requests[len(r.requests)-1].Capture; !reflect.DeepEqual(got, want) {
+		t.Fatalf("MCP list request capture = %+v, want %+v", got, want)
+	}
+
+	if result, err := tools[0].Call(ctx, json.RawMessage(`{}`), nil); err != nil || result.IsError {
+		t.Fatalf("call: %v %+v", err, result)
+	}
+	if got := r.requests[len(r.requests)-1].Capture; !reflect.DeepEqual(got, want) {
+		t.Fatalf("MCP call request capture = %+v, want %+v", got, want)
+	}
+
+	// Turning capture off clears the capture field on subsequent MCP calls.
+	token = ""
+	if result, err := tools[0].Call(ctx, json.RawMessage(`{}`), nil); err != nil || result.IsError {
+		t.Fatalf("call after capture off: %v %+v", err, result)
+	}
+	if got := r.requests[len(r.requests)-1].Capture; got != nil {
+		t.Fatalf("MCP call request capture after off = %+v, want nil", got)
 	}
 }

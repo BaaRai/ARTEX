@@ -211,7 +211,7 @@ func execInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		return sandbox.ExecResponse{}, err
 	}
 	meta := bashSandboxExecMetaFrom(ctx)
-	capCfg := sandboxCapture(ex)
+	capCfg := SandboxCapture(ex)
 	if capCfg != nil && meta.callToken != "" {
 		capCfg.CallToken = meta.callToken
 	}
@@ -254,12 +254,12 @@ func execInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 	return resp, err
 }
 
-// sandboxCapture is the capture state of an exec request: nil while capture is
-// off. A CA that cannot be read, or a missing capture token, sends no capture
-// state, so the runner keeps the proxy unchained instead of failing the
-// command.
-func sandboxCapture(ex *SandboxExecutor) *sandbox.ExecCapture {
-	if ex.CaptureCACert == nil || ex.CaptureToken == nil {
+// SandboxCapture is the capture state of a sandbox request: nil while capture
+// is off. A CA that cannot be read, or a missing capture token, sends no
+// capture state, so the runner keeps the proxy unchained instead of failing
+// the command.
+func SandboxCapture(ex *SandboxExecutor) *sandbox.ExecCapture {
+	if ex == nil || ex.CaptureCACert == nil || ex.CaptureToken == nil {
 		return nil
 	}
 	path, token := ex.CaptureCACert(), ex.CaptureToken()
