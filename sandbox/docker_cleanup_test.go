@@ -30,6 +30,10 @@ type fakeDocker struct {
 	execStartCode        int
 	inspectCode          int
 	inspectBody          string
+	inspectSequence      []string
+	inspectBlock         bool
+	inspectBlockFor      time.Duration
+	inspectStarted       chan struct{}
 	streamReady          chan struct{}
 	streamStarted        bool
 	execDelay            time.Duration // delay before the exec stream answers, as a running command would
@@ -71,6 +75,30 @@ func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		_, _ = w.Write(f.execStream)
 	case r.Method == http.MethodGet && strings.HasPrefix(p, "/exec/"):
+		f.mu.Lock()
+		sequenceResponse := false
+		if len(f.inspectSequence) > 0 {
+			f.inspectBody = f.inspectSequence[0]
+			f.inspectSequence = f.inspectSequence[1:]
+			sequenceResponse = true
+		}
+		f.mu.Unlock()
+		if f.inspectBlock && !sequenceResponse {
+			if f.inspectStarted != nil {
+				close(f.inspectStarted)
+				f.inspectStarted = nil
+			}
+			blockFor := f.inspectBlockFor
+			if blockFor == 0 {
+				blockFor = time.Second
+			}
+			select {
+			case <-r.Context().Done():
+			case <-time.After(blockFor):
+				http.Error(w, "inspection stalled", http.StatusGatewayTimeout)
+			}
+			return
+		}
 		if f.inspectBody != "" {
 			if f.inspectCode != 0 {
 				w.WriteHeader(f.inspectCode)

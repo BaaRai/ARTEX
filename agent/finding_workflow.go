@@ -119,15 +119,16 @@ func findingBindingOffToolNote(toolName string) string {
 // finding reporter agent must never receive, even if misbound in the DB. The
 // reporter verifies already-recorded evidence and writes the report only.
 var reporterForbiddenTools = map[string]bool{
-	"Bash":        true,
-	"WebFetch":    true,
-	"WebSearch":   true,
-	"web_search":  true,
-	"shell_open":  true,
-	"shell_send":  true,
-	"shell_read":  true,
-	"shell_close": true,
-	"shell_list":  true,
+	"Bash":           true,
+	"WebFetch":       true,
+	"WebSearch":      true,
+	"web_search":     true,
+	"shell_open":     true,
+	"shell_send":     true,
+	"shell_read":     true,
+	"shell_close":    true,
+	"shell_list":     true,
+	"traffic_replay": true,
 }
 
 func isReporterForbiddenTool(agentKey, toolName string) bool {

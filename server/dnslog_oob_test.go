@@ -333,6 +333,62 @@ func TestDNSLogOOBWakesActiveTaskPlannerButNotPausedTasks(t *testing.T) {
 	}
 }
 
+func TestDNSLogOOBFailedLateReviewPersistenceAllowsDrainedRetry(t *testing.T) {
+	stub, cfg := newEncryptedDNSLogStub(t)
+	task := &Task{
+		ID: "79", Status: "running", Paused: true, notify: make(chan struct{}, 1),
+	}
+	s := &Server{
+		m:           &Manager{tasks: map[string]*Task{"79": task}},
+		dnslogCfgFn: func() (dnslogConfigValue, error) { return cfg, nil },
+	}
+	alloc, err := s.dnslogService.CreateWithAttribution(t.Context(), "task:79", cfg, dnslogAttribution{
+		TaskID: 79, IntentID: 315, Target: "https://late-retry.example.test/hook", PayloadClass: "ssrf",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	uid := strings.SplitN(alloc.Domain, ".", 2)[0]
+	stub.enqueue(alloc.ID, map[string]any{
+		"protocol": "dns", "unique-id": uid, "full-id": "late-retry." + uid,
+		"remote-address": "203.0.113.79", "q-type": "A",
+	})
+
+	// This paused task intentionally has no Store, so late-review persistence
+	// fails after PollBackground drained the sole provider event.
+	if woke := s.pollDNSLogOnce(t.Context()); woke != 0 {
+		t.Fatalf("failed late review woke %d task(s), want 0", woke)
+	}
+	if trigs := task.drainTriggers(); len(trigs) != 0 {
+		t.Fatalf("late review emitted execution triggers: %+v", trigs)
+	}
+
+	// The provider queue is now empty. A retry must nevertheless surface the
+	// callback again instead of leaving it consumed by the stale Notified mark.
+	_, retry, err := s.dnslogService.PollBackground(t.Context(), "task:79", alloc.ID, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(retry) != 1 {
+		t.Fatalf("drained callback retry returned %d events, want 1", len(retry))
+	}
+	if trigs := task.drainTriggers(); len(trigs) != 0 {
+		t.Fatalf("retry emitted execution triggers: %+v", trigs)
+	}
+}
+
+func TestDNSLogAttributionPreservesExactLongEndpointTarget(t *testing.T) {
+	target := "https://long-endpoint.example.test/" + strings.Repeat("a", dnslogMaxAttrField) + "?id=exact"
+	normalized := normalizeDNSLogAttribution(dnslogAttribution{Target: target})
+	assets := []*db.Asset{{Type: "endpoint", URL: target}}
+	if !oobTargetMatchesAssets(normalized.Target, assets) {
+		t.Fatalf("normalized target lost exact endpoint identity: got %d bytes, want %d", len(normalized.Target), len(target))
+	}
+	if normalized.Target != target {
+		t.Fatalf("normalized target = %q, want exact target", normalized.Target)
+	}
+}
+
 func TestDNSLogOOBDedupeUsesFullIDAndStripsNULBytes(t *testing.T) {
 	stub, cfg := newEncryptedDNSLogStub(t)
 	var svc dnslogService

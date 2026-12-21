@@ -122,8 +122,12 @@ func replayOwnerFromContext(ctx context.Context) (replayOwner, error) {
 	if ri.TaskID > 0 {
 		return replayOwner{TaskID: ri.TaskID}, nil
 	}
-	if strings.TrimSpace(ri.SessionID) != "" {
-		return replayOwner{ConversationID: ri.SessionID}, nil
+	if sessionID := strings.TrimSpace(ri.SessionID); sessionID != "" {
+		// ChatAgent uses conv-<numeric id>; cleanup supplies the numeric id.
+		if after, ok := strings.CutPrefix(sessionID, "conv-"); ok && after != "" {
+			sessionID = after
+		}
+		return replayOwner{ConversationID: sessionID}, nil
 	}
 	return replayOwner{}, fmt.Errorf("traffic_replay requires task or conversation attribution")
 }
@@ -182,11 +186,9 @@ func (s *Server) runTrafficReplay(ctx context.Context, raw json.RawMessage, tc *
 			return actool.Errorf("sandbox traffic replay blocked: " + err.Error())
 		}
 	}
-	storedCookies := map[string]replayCookie{}
-	if in.CookieContinuity {
-		storedCookies = s.m.replaySessions().cookiesFor(owner, in.Actor, in.Session, u, selected, time.Now())
-		req.Headers = applyReplayCookies(req.Headers, storedCookies)
-	}
+	// The retained template contains only deliberate header edits. Cookies
+	// selected for one send are added after authorization and queue waits below.
+	recorded := cloneReplayRequest(req)
 	if err := validateReplayRequest(req); err != nil {
 		return actool.Errorf(err.Error())
 	}
@@ -213,6 +215,15 @@ func (s *Server) runTrafficReplay(ctx context.Context, raw json.RawMessage, tc *
 		return actool.Errorf("replay concurrency wait ended before send")
 	}
 	defer release()
+	if in.CookieContinuity {
+		// Eligibility is sampled at send time: a queue wait may expire or replace
+		// a selected cookie after the request template has been authorized.
+		storedCookies := registry.cookiesFor(owner, in.Actor, in.Session, u, selected, time.Now())
+		req.Headers = applyReplayCookies(req.Headers, storedCookies)
+		if err := validateReplayRequest(req); err != nil {
+			return actool.Errorf(err.Error())
+		}
+	}
 	httpReq, err := http.NewRequestWithContext(runCtx, req.Method, u.String(), bytes.NewReader(req.Body))
 	if err != nil {
 		return actool.Errorf("could not construct replay request")
@@ -224,9 +235,11 @@ func (s *Server) runTrafficReplay(ctx context.Context, raw json.RawMessage, tc *
 	}
 	if !hasReplayHeader(req.Headers, "User-Agent") {
 		if intercept.ApplyAssessmentUserAgent(httpReq) {
-			// Keep the evidence head faithful when the task's configured assessment
-			// identity supplies the field. An explicit field above still wins.
-			req.Headers = append(req.Headers, replayHeader{Name: "User-Agent", Value: httpReq.Header.Get("User-Agent")})
+			// Keep the selected assessment identity in the retained template. An
+			// explicit field above still wins; evidence uses the effective request.
+			header := replayHeader{Name: "User-Agent", Value: httpReq.Header.Get("User-Agent")}
+			req.Headers = append(req.Headers, header)
+			recorded.Headers = append(recorded.Headers, header)
 		} else {
 			// A present-but-empty field suppresses net/http's synthetic default
 			// without inventing a header in either the request or its evidence copy.
@@ -257,9 +270,10 @@ func (s *Server) runTrafficReplay(ctx context.Context, raw json.RawMessage, tc *
 		// not transparently synthesized Accept-Encoding or decompressed content.
 		clone := transport.Clone()
 		clone.DisableCompression = true
+		defer clone.CloseIdleConnections()
 		base = clone
 	}
-	client.Transport = egress.Current().Transport(replayToolName, base)
+	client.Transport = egress.Current().TransportUncached(replayToolName, base)
 	resp, err := client.Do(httpReq)
 	if err != nil {
 		return actool.Errorf("replay request failed: " + redactReplayError(err, u))
@@ -278,14 +292,17 @@ func (s *Server) runTrafficReplay(ctx context.Context, raw json.RawMessage, tc *
 	if resp.ContentLength > int64(respLen) {
 		respLen = int(resp.ContentLength)
 	}
-	recorded := cloneReplayRequest(req)
 	recorded.URL = u.String()
+	evidenceReq := resp.Request
+	if evidenceReq == nil {
+		evidenceReq = httpReq
+	}
 	exchangeID := ""
 	recording := "task"
 	if owner.TaskID > 0 {
 		exchangeID, err = s.m.traffic.RecordReplay(traffic.ReplayExchange{
 			TaskID: owner.TaskID, Method: req.Method, URL: u.String(), Status: resp.StatusCode, ContentType: resp.Header.Get("Content-Type"),
-			ReqHead: replayRequestHead(httpReq, req.Headers, len(req.Body)), RespHead: replayResponseHead(resp),
+			ReqHead: replayRequestHead(evidenceReq, len(req.Body)), RespHead: replayResponseHead(resp),
 			Request: req.Body, Response: respBody, RequestLen: len(req.Body), ResponseLen: respLen,
 		})
 		if err != nil {
@@ -676,7 +693,7 @@ func hasReplayHeader(headers []replayHeader, name string) bool {
 	return false
 }
 
-func replayRequestHead(req *http.Request, headers []replayHeader, bodyLen int) string {
+func replayRequestHead(req *http.Request, bodyLen int) string {
 	var b strings.Builder
 	uri := req.URL.RequestURI()
 	if uri == "" {
@@ -688,8 +705,20 @@ func replayRequestHead(req *http.Request, headers []replayHeader, bodyLen int) s
 		host = req.URL.Host
 	}
 	fmt.Fprintf(&b, "Host: %s\n", host)
-	for _, h := range headers {
-		fmt.Fprintf(&b, "%s: %s\n", h.Name, h.Value)
+	keys := make([]string, 0, len(req.Header))
+	for key := range req.Header {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		for _, value := range req.Header.Values(key) {
+			// An empty User-Agent suppresses net/http's synthetic default and is
+			// not serialized on the wire, so do not invent it in evidence either.
+			if strings.EqualFold(key, "User-Agent") && value == "" {
+				continue
+			}
+			fmt.Fprintf(&b, "%s: %s\n", key, value)
+		}
 	}
 	fmt.Fprintf(&b, "Content-Length: %s\n", strconv.Itoa(bodyLen))
 	return b.String()

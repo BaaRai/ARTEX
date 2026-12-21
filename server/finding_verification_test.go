@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
@@ -603,6 +605,118 @@ func TestVerificationOOBCallbackCommandInjectionAliasAndClassBoundary(t *testing
 	}
 	if status, _, _, _ := storedVerification(t, s, f.FindingID); status != db.VerificationVerified {
 		t.Fatalf("command-injection finding stored status %q", status)
+	}
+}
+
+func TestVerificationOOBClaimRechecksCorrelationAfterAssessmentPG(t *testing.T) {
+	for _, change := range []string{"class", "intent", "asset"} {
+		t.Run(change, func(t *testing.T) {
+			s, f, _ := verificationFixture(t, "")
+			allocationID := "allocation-correlation-race-" + change
+			intentID, assetID := correlateOOBFinding(t, s, f, "ssrf", "app.oob-race-"+change+".example.test")
+			attr := oobCallbackTestAttribution{
+				intentID: intentID, target: "https://app.oob-race-" + change + ".example.test/hook", payloadClass: "ssrf",
+			}
+			activityID := recordDNSLogCallback(t, verificationFindingStore(t, s, f.FindingID), allocationID, attr)
+			assessment := s.assessOOBCallbackVerification(f.FindingID, &findingVerificationEvidence{
+				Kind: verificationEvidenceOOBCallback, ActivityID: activityID, AllocationID: allocationID,
+			})
+			if assessment.status != db.VerificationVerified || assessment.oobActivityID != activityID {
+				t.Fatalf("initial assessment = %+v, want verified callback", assessment)
+			}
+
+			// Simulate the mutable correlation changing after assessment but before
+			// the durable callback claim. The claim must not consume stale evidence.
+			var err error
+			switch change {
+			case "class":
+				_, err = s.m.pg.SetFindingVulnClass(f.FindingID, "xxe")
+			case "intent":
+				_, err = s.m.pg.Exec(`DELETE FROM exploration_edges WHERE src_id=$1 AND rel=$2 AND dst_id=$3`, intentID, db.RelYields, f.NodeID)
+			case "asset":
+				_, err = s.m.pg.Exec(`UPDATE assets SET domain=$2 WHERE id=$1`, assetID, "unrelated.example.test")
+			}
+			if err != nil {
+				t.Fatalf("change %s correlation: %v", change, err)
+			}
+
+			claimErr := s.m.pg.VerifyFindingWithRecordedOOBCallback(t.Context(), f.FindingID, assessment.oobActivityID, assessment.oobExpectation)
+			if !errors.Is(claimErr, db.ErrOOBCallbackCorrelationChanged) {
+				t.Errorf("claim after %s correlation changed = %v, want ErrOOBCallbackCorrelationChanged", change, claimErr)
+			}
+			var boundFindingID int64
+			if err := s.m.pg.QueryRow(`SELECT COALESCE(verification_finding_id,0) FROM activity WHERE id=$1`, activityID).Scan(&boundFindingID); err != nil {
+				t.Fatal(err)
+			}
+			if boundFindingID != 0 {
+				t.Errorf("callback was bound to finding %d after %s correlation changed", boundFindingID, change)
+			}
+			status, _, _, _ := storedVerification(t, s, f.FindingID)
+			if status == db.VerificationVerified {
+				t.Errorf("finding remained verified after rejected %s correlation change", change)
+			}
+		})
+	}
+}
+
+func TestVerificationOOBClaimSerializesConcurrentProducingIntentInsertionPG(t *testing.T) {
+	s, f, _ := verificationFixture(t, "")
+	const allocationID = "allocation-correlation-phantom"
+	intentID, _ := correlateOOBFinding(t, s, f, "ssrf", "app.oob-phantom.example.test")
+	store := verificationFindingStore(t, s, f.FindingID)
+	activityID := recordDNSLogCallback(t, store, allocationID, oobCallbackTestAttribution{
+		intentID: intentID, target: "app.oob-phantom.example.test", payloadClass: "ssrf",
+	})
+	assessment := s.assessOOBCallbackVerification(f.FindingID, &findingVerificationEvidence{
+		Kind: verificationEvidenceOOBCallback, ActivityID: activityID, AllocationID: allocationID,
+	})
+	if assessment.status != db.VerificationVerified {
+		t.Fatalf("initial assessment = %+v, want verified callback", assessment)
+	}
+	secondIntentID, err := store.AddNode(db.KindIntent, map[string]any{"summary": "concurrent second producer"}, 1, "done", "test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	linkTx, err := s.m.pg.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer linkTx.Rollback()
+	if _, err := linkTx.Exec(`INSERT INTO exploration_edges(exploration_id,src_id,rel,dst_id)
+		SELECT exploration_id,$2,$3,$4 FROM exploration_nodes WHERE id=$1`, secondIntentID, secondIntentID, db.RelYields, f.NodeID); err != nil {
+		t.Fatal(err)
+	}
+
+	claimed := make(chan error, 1)
+	go func() {
+		claimed <- s.m.pg.VerifyFindingWithRecordedOOBCallback(t.Context(), f.FindingID, activityID, assessment.oobExpectation)
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		select {
+		case err := <-claimed:
+			t.Fatalf("claim did not serialize with the uncommitted producing-intent edge: %v", err)
+		default:
+		}
+		var waiting int
+		if err := s.m.pg.QueryRow(`SELECT count(*) FROM pg_stat_activity
+			WHERE pid<>pg_backend_pid() AND state='active' AND wait_event_type='Lock'
+			AND query LIKE '%a.verification_finding_id%'`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("claim never reached the destination-node lock")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := linkTx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-claimed; !errors.Is(err, db.ErrOOBCallbackCorrelationChanged) {
+		t.Fatalf("claim after concurrent producing-intent commit = %v, want ErrOOBCallbackCorrelationChanged", err)
 	}
 }
 

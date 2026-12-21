@@ -3,8 +3,10 @@ package db
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 )
 
 // Machine-checked verification state of a finding (S1). Kept apart from
@@ -45,8 +47,9 @@ type OOBCallbackActivityMetadata struct {
 }
 
 var (
-	ErrOOBCallbackAlreadyBound = errors.New("recorded OOB callback is already bound to another finding")
-	ErrOOBCallbackNotFound     = errors.New("recorded OOB callback not found in the finding task")
+	ErrOOBCallbackAlreadyBound       = errors.New("recorded OOB callback is already bound to another finding")
+	ErrOOBCallbackNotFound           = errors.New("recorded OOB callback not found in the finding task")
+	ErrOOBCallbackCorrelationChanged = errors.New("recorded OOB callback correlation changed after assessment")
 )
 
 // FindingOOBVerificationCorrelation contains server-owned graph and consumption
@@ -55,6 +58,27 @@ var (
 type FindingOOBVerificationCorrelation struct {
 	IntentIDs      []int64
 	BoundFindingID int64
+}
+
+// FindingOOBVerificationAssetIdentity contains exactly the asset fields used by
+// OOB target matching. Other asset metadata may change without invalidating the
+// assessed endpoint, service, domain or IP correlation.
+type FindingOOBVerificationAssetIdentity struct {
+	ID     int64
+	Type   string
+	Domain string
+	IP     string
+	URL    string
+}
+
+// FindingOOBVerificationExpectation is the server-assessed correlation snapshot
+// that must still hold while the callback claim transaction owns its row locks.
+type FindingOOBVerificationExpectation struct {
+	FindingVulnClass   string
+	FindingAssetIDs    []int64
+	ProducingIntentIDs []int64
+	CallbackMetadata   OOBCallbackActivityMetadata
+	AssetIdentities    []FindingOOBVerificationAssetIdentity // ordered by asset ID
 }
 
 // FindingOOBVerificationScope reads the finding's producing-intent edges and
@@ -142,18 +166,25 @@ func (d *DB) FindingRecordedActivity(findingID, activityID int64) (*Activity, in
 // idempotent; claiming it for another finding fails. Only the scalar claim and
 // findings verification fields change: no facts, graph edges, goals or task
 // execution state are created or resumed, including for late review callbacks.
-func (d *DB) VerifyFindingWithRecordedOOBCallback(ctx context.Context, findingID, activityID int64) error {
+func (d *DB) VerifyFindingWithRecordedOOBCallback(ctx context.Context, findingID, activityID int64, expected FindingOOBVerificationExpectation) error {
 	if findingID <= 0 || activityID <= 0 {
 		return fmt.Errorf("finding and activity IDs must be positive")
 	}
 	return d.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
-		var boundFindingID sql.NullInt64
-		err := tx.QueryRowContext(ctx, `SELECT a.verification_finding_id
+		var boundFindingID, activityNodeID, findingNodeID sql.NullInt64
+		var explorationID int64
+		var findingVulnClass string
+		var findingAssetRaw, activityMetadataRaw []byte
+		err := tx.QueryRowContext(ctx, `SELECT a.verification_finding_id,
+			f.vulnclass, COALESCE(f.asset_ids,'[]'::jsonb), COALESCE(a.metadata,'{}'::jsonb),
+			a.node_id, t.exploration_id, f.node_id
 			FROM activity a
 			JOIN tasks t ON t.exploration_id=a.exploration_id AND t.deleted_at IS NULL
 			JOIN findings f ON f.id=$2 AND f.task_id=t.id
+			JOIN exploration_nodes fn ON fn.id=f.node_id AND fn.exploration_id=t.exploration_id AND fn.kind='finding'
 			WHERE a.id=$1 AND a.kind IN ($3,$4) AND a.worker=$5 AND a.tool=$5 AND NOT a.is_error
-			FOR UPDATE OF a`, activityID, findingID, ActivityKindOOBCallback, ActivityKindOOBCallbackReview, OOBCallbackToolDNSLog).Scan(&boundFindingID)
+			FOR UPDATE OF a, f, fn`, activityID, findingID, ActivityKindOOBCallback, ActivityKindOOBCallbackReview, OOBCallbackToolDNSLog).
+			Scan(&boundFindingID, &findingVulnClass, &findingAssetRaw, &activityMetadataRaw, &activityNodeID, &explorationID, &findingNodeID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrOOBCallbackNotFound
 		}
@@ -163,6 +194,79 @@ func (d *DB) VerifyFindingWithRecordedOOBCallback(ctx context.Context, findingID
 		if boundFindingID.Valid && boundFindingID.Int64 != findingID {
 			return ErrOOBCallbackAlreadyBound
 		}
+
+		// The destination-node lock also serializes foreign-key checks for a new
+		// producing-intent edge. If an insertion is already in flight, this statement
+		// waits for it and the later edge query reads its committed result.
+		// Assessment necessarily happens before this transaction. Compare its exact
+		// correlation inputs while the activity and finding rows are locked, so a
+		// completed class or asset-list edit cannot be verified through stale data.
+		var findingAssetIDs []int64
+		var callbackMetadata OOBCallbackActivityMetadata
+		if json.Unmarshal(findingAssetRaw, &findingAssetIDs) != nil || json.Unmarshal(activityMetadataRaw, &callbackMetadata) != nil ||
+			findingVulnClass != expected.FindingVulnClass || !slices.Equal(findingAssetIDs, expected.FindingAssetIDs) ||
+			callbackMetadata != expected.CallbackMetadata || !activityNodeID.Valid || activityNodeID.Int64 != callbackMetadata.IntentID {
+			return ErrOOBCallbackCorrelationChanged
+		}
+
+		// Lock and reread the producing-intent edges selected during assessment.
+		// The associated intent nodes are locked as well, preventing replacement of
+		// an existing correlation while this claim is in flight.
+		var intentIDs []int64
+		if findingNodeID.Valid {
+			rows, err := tx.QueryContext(ctx, `SELECT e.src_id
+				FROM exploration_edges e
+				JOIN exploration_nodes n ON n.id=e.src_id AND n.exploration_id=e.exploration_id
+				WHERE e.exploration_id=$1 AND e.dst_id=$2 AND e.rel=$3 AND n.kind='intent'
+				ORDER BY e.src_id FOR UPDATE OF e, n`, explorationID, findingNodeID.Int64, RelYields)
+			if err != nil {
+				return err
+			}
+			for rows.Next() {
+				var intentID int64
+				if err := rows.Scan(&intentID); err != nil {
+					rows.Close()
+					return err
+				}
+				intentIDs = append(intentIDs, intentID)
+			}
+			if err := rows.Err(); err != nil {
+				rows.Close()
+				return err
+			}
+			rows.Close()
+		}
+		if !slices.Equal(intentIDs, expected.ProducingIntentIDs) {
+			return ErrOOBCallbackCorrelationChanged
+		}
+
+		// The raw target matcher ran during assessment. Lock and compare only the
+		// identity fields it consumed; unrelated asset enrichment remains mutable.
+		var assetIdentities []FindingOOBVerificationAssetIdentity
+		if len(findingAssetIDs) > 0 {
+			rows, err := tx.QueryContext(ctx, `SELECT id, type, COALESCE(domain,''), COALESCE(ip,''), COALESCE(url,'')
+				FROM assets WHERE id=ANY($1::bigint[]) ORDER BY id FOR UPDATE`, findingAssetIDs)
+			if err != nil {
+				return err
+			}
+			for rows.Next() {
+				var asset FindingOOBVerificationAssetIdentity
+				if err := rows.Scan(&asset.ID, &asset.Type, &asset.Domain, &asset.IP, &asset.URL); err != nil {
+					rows.Close()
+					return err
+				}
+				assetIdentities = append(assetIdentities, asset)
+			}
+			if err := rows.Err(); err != nil {
+				rows.Close()
+				return err
+			}
+			rows.Close()
+		}
+		if !slices.Equal(assetIdentities, expected.AssetIdentities) {
+			return ErrOOBCallbackCorrelationChanged
+		}
+
 		if !boundFindingID.Valid {
 			if _, err := tx.ExecContext(ctx, `UPDATE activity SET verification_finding_id=$2 WHERE id=$1`, activityID, findingID); err != nil {
 				return err

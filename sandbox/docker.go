@@ -1940,7 +1940,10 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 		if err != nil {
 			cancelInspect()
 			if attempt > 0 {
-				return ExecResponse{}, errors.Join(err, execCtx.Err(), cleanup(ctx))
+				if execCtx.Err() != nil {
+					return interrupted(errors.Join(err, execCtx.Err()), ExecResponse{Stdout: stdout, Stderr: stderr, Truncated: truncated})
+				}
+				return ExecResponse{}, errors.Join(err, cleanup(ctx))
 			}
 			return ExecResponse{}, errors.Join(err, cleanup(ctx))
 		}
@@ -1974,6 +1977,9 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 			cause = fmt.Errorf("cannot prove exec completed: still running when the wait ended: %w", execCtx.Err())
 		} else if followUpCtxErr != nil {
 			cause = errors.Join(cause, followUpCtxErr)
+		}
+		if execCtx.Err() != nil {
+			return interrupted(cause, ExecResponse{Stdout: stdout, Stderr: stderr, Truncated: truncated})
 		}
 		return ExecResponse{}, errors.Join(cause, cleanup(ctx))
 	}

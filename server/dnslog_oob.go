@@ -205,7 +205,11 @@ func (s *Server) pollDNSLogOnce(ctx context.Context) int {
 		if err != nil || len(novel) == 0 {
 			continue
 		}
-		if _, wake := s.recordDNSLogOOBHitsWithResult(ctx, target.task, handle, novel); wake {
+		committed, wake := s.recordDNSLogOOBHitsWithResult(ctx, target.task, handle, novel)
+		if !committed {
+			s.dnslogService.RetryBackground(target.sess.Owner, target.sess.ID, novel)
+		}
+		if wake {
 			woke++
 		}
 	}
@@ -269,7 +273,7 @@ func formatDNSLogAttribution(handle dnslogSessionHandle) string {
 		parts = append(parts, "class="+handle.Attr.PayloadClass)
 	}
 	if handle.Attr.Target != "" {
-		parts = append(parts, "target="+handle.Attr.Target)
+		parts = append(parts, "target="+truncateDNSLogUTF8(handle.Attr.Target, dnslogMaxAttrField))
 	}
 	if handle.Attr.Param != "" {
 		parts = append(parts, "param="+handle.Attr.Param)

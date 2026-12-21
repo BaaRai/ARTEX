@@ -581,11 +581,11 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			})
 			var verificationErr error
 			if assessment.oobActivityID > 0 {
-				verificationErr = s.m.pg.VerifyFindingWithRecordedOOBCallback(ctx, findingID, assessment.oobActivityID)
-				if errors.Is(verificationErr, db.ErrOOBCallbackAlreadyBound) {
-					// A concurrent reporter won the durable claim after assessment.
-					// Downgrade this finding rather than leaving a stale verified state.
-					assessment = findingVerificationAssessment{status: db.VerificationUnverified, note: db.ErrOOBCallbackAlreadyBound.Error()}
+				verificationErr = s.m.pg.VerifyFindingWithRecordedOOBCallback(ctx, findingID, assessment.oobActivityID, assessment.oobExpectation)
+				if errors.Is(verificationErr, db.ErrOOBCallbackAlreadyBound) || errors.Is(verificationErr, db.ErrOOBCallbackCorrelationChanged) {
+					// A concurrent reporter won the claim or a correlation changed
+					// after assessment. Downgrade rather than leave stale verification.
+					assessment = findingVerificationAssessment{status: db.VerificationUnverified, note: verificationErr.Error()}
 					verificationErr = s.m.pg.SetFindingVerification(findingID, assessment.status, assessment.poe, assessment.note)
 				}
 			} else {

@@ -13,6 +13,7 @@ import (
 	"log"
 	"net"
 	"net/url"
+	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -57,8 +58,9 @@ type findingVerificationInput struct {
 type findingVerificationAssessment struct {
 	status            string
 	note              string
-	poe               int    // server-approved value to persist; OOB does not adopt declarations
-	oobActivityID     int64  // positive only for a verified OOB callback to claim atomically
+	poe               int   // server-approved value to persist; OOB does not adopt declarations
+	oobActivityID     int64 // positive only for a verified OOB callback to claim atomically
+	oobExpectation    db.FindingOOBVerificationExpectation
 	verifiedReference string // non-sensitive success detail for the tool response
 }
 
@@ -505,9 +507,26 @@ func (s *Server) assessOOBCallbackVerification(findingID int64, evidence *findin
 	if class := normalizedOOBVulnerabilityClass(finding.VulnClass); class == "" || class != normalizedOOBVulnerabilityClass(metadata.PayloadClass) {
 		return unverified("recorded OOB callback vulnerability class does not match the finding")
 	}
+	assetIdentities := make([]db.FindingOOBVerificationAssetIdentity, 0, len(assets))
+	for _, asset := range assets {
+		if asset == nil {
+			continue
+		}
+		assetIdentities = append(assetIdentities, db.FindingOOBVerificationAssetIdentity{
+			ID: asset.ID, Type: asset.Type, Domain: asset.Domain, IP: asset.IP, URL: asset.URL,
+		})
+	}
+	sort.Slice(assetIdentities, func(i, j int) bool { return assetIdentities[i].ID < assetIdentities[j].ID })
 	return findingVerificationAssessment{
-		status:            db.VerificationVerified,
-		oobActivityID:     activity.ID,
+		status:        db.VerificationVerified,
+		oobActivityID: activity.ID,
+		oobExpectation: db.FindingOOBVerificationExpectation{
+			FindingVulnClass:   finding.VulnClass,
+			FindingAssetIDs:    append([]int64(nil), finding.AssetIDs...),
+			ProducingIntentIDs: append([]int64(nil), correlation.IntentIDs...),
+			CallbackMetadata:   metadata,
+			AssetIdentities:    assetIdentities,
+		},
 		verifiedReference: fmt.Sprintf("recorded OOB callback activity %d", activity.ID),
 	}
 }

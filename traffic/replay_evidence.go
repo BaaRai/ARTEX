@@ -64,6 +64,12 @@ func (t *Traffic) RecordReplay(e ReplayExchange) (string, error) {
 	defer t.wmu.Unlock()
 	reqB := t.spill(e.Request, replayHeaderValue(e.ReqHead, "Content-Type"))
 	respB := t.spill(e.Response, e.ContentType)
+	if reqB.err != nil {
+		return "", fmt.Errorf("spilling request body: %w", reqB.err)
+	}
+	if respB.err != nil {
+		return "", fmt.Errorf("spilling response body: %w", respB.err)
+	}
 	now := time.Now()
 	id := t.newExchangeID(now)
 	if err := t.insertExchangeForTask(id, now.Unix(), u.Hostname(), method, db.TemplatePath(u.EscapedPath()), u.String(), status, e.ContentType,
