@@ -60,6 +60,26 @@ test("preset metadata keeps nonbreaking spaces at both ends of a name", () => {
   assert.deepEqual(preset.primary, { light: "#abc", dark: "" });
 });
 
+test("invalid selectors cannot override a preset or stop its remaining colors from loading", () => {
+  const css = String.raw`
+    :root[data-theme-preset=soft\.pop] { --primary: #abc; }
+    :root[data-theme-preset=soft.pop] { --primary: red; }
+    :root[data-theme-preset="other"]! { --primary: orange; }
+    .dark:root[data-theme-preset="soft.pop"] { --primary: #def; }
+  `;
+  assert.deepEqual(readThemeColors(css, "soft.pop"), { light: "#abc", dark: "#def" });
+});
+
+test("CSS string continuations and ASCII case flags work without folding non-ASCII letters", () => {
+  const css = `
+    :root[data-theme-preset='SOFT\\\r\n-É' i] { --primary: #abc; }
+    .dark:root[data-theme-preset="soft\\\n-É"] { --primary: #def; }
+    :root[data-theme-preset="soft-é" i] { --primary: red; }
+    .dark:root[data-theme-preset="SOFT-É"] { --primary: orange; }
+  `;
+  assert.deepEqual(readThemeColors(css, "soft-É"), { light: "#abc", dark: "#def" });
+});
+
 test("a missing light color stays empty even with a comment and a later dark color", () => {
   const css = `
     :root[data-theme-preset="ocean"] { /* --primary: red; */ --primary-foreground: black; }

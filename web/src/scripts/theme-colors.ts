@@ -1,5 +1,5 @@
+import { type Selector, transform } from "lightningcss";
 import { parse, type Root } from "postcss";
-import selectorParser from "postcss-selector-parser";
 
 export function readThemePreset(css: string, file: string) {
   const root = parse(css);
@@ -25,20 +25,38 @@ export function readThemePreset(css: string, file: string) {
   return { label, value, primary: readThemeColors(root, value) };
 }
 
-// Compare the decoded attribute value so quote style and CSS escapes don't change the preset.
-function presetScope(selector: string, preset: string) {
-  if (!selector.startsWith(":root[") && !selector.startsWith(".dark:root[")) return;
-  const { nodes } = selectorParser().astSync(selector).first;
-  const attribute = nodes.at(-1);
-  if (
-    attribute?.type === "attribute" &&
-    !attribute.namespace &&
-    attribute.attribute === "data-theme-preset" &&
-    attribute.operator === "=" &&
-    attribute.value === preset
-  ) {
-    return nodes.slice(0, -1).join("");
-  }
+// Parse only the selector list. PostCSS keeps the original --primary value, while
+// Lightning CSS decodes escapes and drops invalid selectors as a browser would.
+function parseSelectors(selector: string) {
+  let selectors: Selector[] = [];
+  transform({
+    filename: "preset.css",
+    code: Buffer.from(`${selector} {}`),
+    errorRecovery: true,
+    visitor: {
+      Rule(rule) {
+        if (rule.type === "style") selectors = rule.value.selectors;
+      },
+    },
+  });
+  return selectors;
+}
+
+function asciiLower(value: string) {
+  return value.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+}
+
+function presetMode(selector: Selector, preset: string) {
+  const dark = selector[0]?.type === "class" && selector[0].name === "dark";
+  if (selector.length !== (dark ? 3 : 2)) return;
+  const [root, attribute] = selector.slice(-2);
+  if (root.type !== "pseudo-class" || root.kind !== "root") return;
+  if (attribute.type !== "attribute" || attribute.namespace || attribute.name !== "data-theme-preset") return;
+  const match = attribute.operation;
+  if (match?.operator !== "equal") return;
+  const insensitive = match.caseSensitivity === "ascii-case-insensitive";
+  if (insensitive ? asciiLower(match.value) !== asciiLower(preset) : match.value !== preset) return;
+  return dark ? "dark" : "light";
 }
 
 export function readThemeColors(css: string | Root, preset?: string): { light: string; dark: string } {
@@ -49,9 +67,17 @@ export function readThemeColors(css: string | Root, preset?: string): { light: s
     const rule = declaration.parent;
     if (rule?.type !== "rule" || rule.parent?.type !== "root") return;
 
-    const scopes = preset ? rule.selectors.map((selector) => presetScope(selector, preset)) : rule.selectors;
-    if (scopes.includes(":root")) primary.light = declaration.value.trim();
-    if (scopes.includes(preset ? ".dark:root" : ".dark")) primary.dark = declaration.value.trim();
+    const color = declaration.value.trim();
+    if (!preset) {
+      if (rule.selectors.includes(":root")) primary.light = color;
+      if (rule.selectors.includes(".dark")) primary.dark = color;
+      return;
+    }
+
+    for (const selector of parseSelectors(rule.selector)) {
+      const mode = presetMode(selector, preset);
+      if (mode) primary[mode] = color;
+    }
   });
 
   return primary;
