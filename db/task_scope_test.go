@@ -47,10 +47,30 @@ func TestStripHostPort(t *testing.T) {
 		{"example.com:443", "example.com"},          // domain + port → bare host
 		{"api.example.com:8080", "api.example.com"}, // subdomain + port
 		{"example.com", "example.com"},              // bare domain unchanged
+		{"https://www.tuneps.tn", "www.tuneps.tn"},  // pasted URL → host, not "https"
+		{"https://www.tuneps.tn:443/a?b=c", "www.tuneps.tn"},
+		{"http://[2001:db8::1]:8080/x", "2001:db8::1"},
 	}
 	for _, c := range cases {
 		if got := stripHostPort(c.in); got != c.want {
 			t.Errorf("stripHostPort(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+// TestDomainScopeHost verifies the domain scope path drops a URL scheme, path,
+// query and port, while a CIDR keeps its mask (it does not go through here).
+func TestDomainScopeHost(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"https://www.tuneps.tn", "www.tuneps.tn"},
+		{"https://www.tuneps.tn/path?q=1#frag", "www.tuneps.tn"},
+		{"www.tuneps.tn:443", "www.tuneps.tn"},
+		{"www.tuneps.tn/path", "www.tuneps.tn"},
+		{"www.tuneps.tn", "www.tuneps.tn"},
+	}
+	for _, c := range cases {
+		if got := domainScopeHost(c.in); got != c.want {
+			t.Errorf("domainScopeHost(%q) = %q, want %q", c.in, got, c.want)
 		}
 	}
 }
