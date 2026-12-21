@@ -51,6 +51,8 @@ All notable changes to this project are documented in this file. The format is b
 
 - **Passive causal MITM signals.** The traffic observer now feeds a bounded, deterministic in-memory analyzer per task: `DIRTY_STATE_MUTATION` detects a rejected/failed request that changed a later read for the same irreversibly hashed session (citing `before_exchange_id`, `mutator_exchange_id`, `after_exchange_id`); `TIMING_ANOMALY` flags clear `duration_ms` outliers after an 8-sample warm-up using sliding median and MAD even when the 200 OK skeleton is unchanged; and `ProxyStack`/`CandidateVhosts` records distinct `Server`/`Via`/`X-Powered-By` banners, 400/403/502 error-page signatures and reflected `Host`/internal authorities per `(task_id, asset)` with strict size and cardinality bounds. Raw cookies and credentials are never stored in analyzer memory or logs, task/session state is isolated, and topology reaches the planner only inside the `dataEnvelope` frame.
 
+- **A target fingerprint of an origin that closes the connection without answering returns that failure, not a 502.** When the recording proxy's upstream connection closed, go-mitmproxy half-closed the plain-HTTP client connection, which canceled the request in flight. When that cancel won the race against the read error, the request failed as canceled, and the recorder dropped a canceled request as a client cancellation, so the fingerprint caller got the proxy's own 502 as if the origin had sent it. The recorder now notes an upstream close that happens while the fingerprint request is still live and reports it as an origin failure. This also fixes the intermittent `TestFingerprintTransportReturnsRecorderOriginFailure` failure in CI.
+
 ## [0.7.2] - 2026-12-14
 
 ### Security

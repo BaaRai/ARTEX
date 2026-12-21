@@ -108,7 +108,7 @@ const documentComponents: Components = {
   code: MarkdownCode,
   table: ({ node, ...p }) => (
     <div className="my-1.5 overflow-x-auto">
-      <table className="w-full border-collapse text-xs" {...p} />
+      <table className="wrap-normal w-full border-collapse text-xs" {...p} />
     </div>
   ),
   th: ({ node, ...p }) => <th className="border border-border bg-muted/60 px-2 py-1 text-left font-medium" {...p} />,
@@ -125,7 +125,7 @@ const components: Components = {
 
 export function Markdown({ text, semanticHeadings = false }: { text: string; semanticHeadings?: boolean }) {
   return (
-    <div className="min-w-0 space-y-1.5 text-sm [&>*:first-child]:mt-0">
+    <div className="wrap-anywhere min-w-0 space-y-1.5 text-sm [&>*:first-child]:mt-0">
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={semanticHeadings ? documentComponents : components}>
         {text}
       </ReactMarkdown>
