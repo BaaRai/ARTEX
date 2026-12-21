@@ -290,7 +290,12 @@ func TestChunkExtensionShapes(t *testing.T) {
 		{"quoted value holding an escaped semicolon", `10;ext="a\";b"`, 16, true},
 		{"BWS before the semicolon with no name", "10 ;", 0, false},
 		{"BWS with an empty value", "10 ; ext = ", 0, false},
-		{"escaped control byte in a quoted value", "10;name=\"a\x01\"", 0, false},
+		{"trailing BWS after the extension name", "10;name ", 0, false},
+		{"trailing BWS after the extension value", "10;name=v ", 0, false},
+		{"BWS before a following separator", "10;name ;other", 16, true},
+		{"BWS before a following separator after a value", "10;name=v ;other", 16, true},
+		{"leading space with an extension", " 10;name", 0, false},
+		{"escaped control byte in a quoted value", "10;name=\"a\\\x01\"", 0, false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -339,10 +344,19 @@ func TestScanChunkedClassifiesPrefixesImmediately(t *testing.T) {
 		state chunkParseState
 	}{
 		{"non-hex size byte", "Z", chunkMalformed},
+		{"lone CR", "\r", chunkMalformed},
+		{"leading space only", " ", chunkMalformed},
+		{"leading tab before a digit", "\t1", chunkMalformed},
+		{"semicolon before any size digit", ";x", chunkMalformed},
+		{"BWS then CR", "1 \r", chunkMalformed},
+		{"extension name starts with a non-token byte", "1;=", chunkMalformed},
+		{"extension name after BWS starts with a non-token byte", "1; =", chunkMalformed},
 		{"space inside the size", "1 0", chunkMalformed},
 		{"hex prefix", "1", chunkIncomplete},
 		{"hex prefix and CR", "1\r", chunkIncomplete},
 		{"size then BWS before the extension", "1 ;", chunkIncomplete},
+		{"extension name still arriving", "1; a", chunkIncomplete},
+		{"extension value still arriving", "1;name=v", chunkIncomplete},
 		{"chunk data complete, delimiter missing", "1\r\naX", chunkMalformed},
 		{"chunk data complete, CR only", "1\r\na\r", chunkIncomplete},
 		{"trailer line with no colon", "0\r\nNoColon\r\n\r\n", chunkMalformed},

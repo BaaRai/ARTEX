@@ -59,7 +59,7 @@ var (
 func parseChunkSize(line string) (int64, error) {
 	size := line
 	if i := strings.IndexByte(line, ';'); i >= 0 {
-		size = trimBWS(line[:i])
+		size = trimTrailingBWS(line[:i])
 		if err := validChunkExt(line[i+1:]); err != nil {
 			return 0, err
 		}
@@ -97,8 +97,19 @@ func parseChunkSize(line string) (int64, error) {
 // an extension with no name makes the line malformed, and so does a value that
 // is neither a token nor a quoted-string.
 func validChunkExt(ext string) error {
-	for _, part := range splitChunkExt(ext) {
-		part = trimBWS(part)
+	parts := splitChunkExt(ext)
+	for idx, part := range parts {
+		last := idx == len(parts)-1
+		part = trimLeadingBWS(part)
+		if last {
+			// BWS sits before a separator, so whitespace after the final
+			// extension is not part of the grammar.
+			if part != trimTrailingBWS(part) {
+				return fmt.Errorf("%w: trailing whitespace in %q", errChunkExt, part)
+			}
+		} else {
+			part = trimTrailingBWS(part)
+		}
 		if part == "" {
 			return fmt.Errorf("%w: empty extension name", errChunkExt)
 		}
@@ -106,14 +117,14 @@ func validChunkExt(ext string) error {
 		if name == "" {
 			return fmt.Errorf("%w: name %q", errChunkExt, part)
 		}
-		rest = trimBWS(rest)
+		rest = trimLeadingBWS(rest)
 		if rest == "" {
 			continue
 		}
 		if rest[0] != '=' {
 			return fmt.Errorf("%w: name %q followed by %q", errChunkExt, name, rest)
 		}
-		value := trimBWS(rest[1:])
+		value := trimLeadingBWS(rest[1:])
 		if value == "" {
 			return fmt.Errorf("%w: empty value for %q", errChunkExt, name)
 		}
@@ -145,10 +156,16 @@ func splitChunkExt(ext string) []string {
 	return append(parts, ext[start:])
 }
 
-// trimBWS removes the optional bad whitespace RFC 9110 5.6.3 has recipients
-// parse and remove at a grammar boundary.
-func trimBWS(s string) string {
-	return strings.Trim(s, " \t")
+// trimLeadingBWS and trimTrailingBWS remove the optional bad whitespace RFC 9110
+// 5.6.3 has recipients parse and remove at a grammar boundary. They are kept
+// apart because BWS is directional: it may sit before a separator, never after
+// the last extension and never before the size.
+func trimLeadingBWS(s string) string {
+	return strings.TrimLeft(s, " \t")
+}
+
+func trimTrailingBWS(s string) string {
+	return strings.TrimRight(s, " \t")
 }
 
 // isChunkExtToken reports whether s is an RFC 9110 token (tchar+).
@@ -286,24 +303,59 @@ func scanChunked(body []byte, start int) (end int, state chunkParseState, err er
 // a ";", so a space or tab followed by anything else already ends the line's
 // chances, and so does a byte that is not a hex digit.
 func chunkLinePrefixError(partial []byte) error {
-	inBWS := false
-	for i := 0; i < len(partial); i++ {
-		c := partial[i]
-		switch {
-		case c == '\r' && i == len(partial)-1:
+	if len(partial) == 0 {
+		return nil
+	}
+	i := 0
+	for i < len(partial) && isHexDigit(partial[i]) {
+		i++
+	}
+	if i == 0 {
+		// No size digit yet. A leading CR, SP, HTAB or ";" can never become a
+		// chunk-size line.
+		return fmt.Errorf("%w: %q", errChunkSizeNotHex, string(partial))
+	}
+	if i == len(partial) {
+		return nil // more hex digits may still arrive
+	}
+	switch c := partial[i]; c {
+	case '\r':
+		if i+1 == len(partial) {
 			return nil // the CR of the line ending; wait for the LF
-		case c == ';':
-			return nil // the extension is checked once the line is whole
-		case c == ' ' || c == '\t':
-			inBWS = true
-			continue
 		}
-		if inBWS {
+		return fmt.Errorf("%w: %q", errChunkLineCRLF, string(partial))
+	case ';':
+		return chunkExtPrefixError(partial[i+1:])
+	case ' ', '\t':
+		j := i
+		for j < len(partial) && (partial[j] == ' ' || partial[j] == '\t') {
+			j++
+		}
+		if j == len(partial) {
+			return nil // the ";" may still arrive
+		}
+		if partial[j] != ';' {
+			// BWS is only valid immediately before ";".
 			return fmt.Errorf("%w: %q", errChunkSizeNotHex, string(partial))
 		}
-		if !isHexDigit(c) {
-			return fmt.Errorf("%w: %q", errChunkSizeNotHex, string(partial))
-		}
+		return chunkExtPrefixError(partial[j+1:])
+	default:
+		return fmt.Errorf("%w: %q", errChunkSizeNotHex, string(partial))
+	}
+}
+
+// chunkExtPrefixError checks the bytes after a ";" that has arrived: optional
+// BWS, then the first byte of an extension name, which has to be a tchar.
+func chunkExtPrefixError(rest []byte) error {
+	j := 0
+	for j < len(rest) && (rest[j] == ' ' || rest[j] == '\t') {
+		j++
+	}
+	if j == len(rest) {
+		return nil // the name may still arrive
+	}
+	if !isTChar(rest[j]) {
+		return fmt.Errorf("%w: %q", errChunkExt, string(rest))
 	}
 	return nil
 }
