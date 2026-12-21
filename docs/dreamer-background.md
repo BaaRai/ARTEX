@@ -35,9 +35,19 @@ candidates, facts and intents in place.
 - Use the current stored task profile, or the stored global profile when the
   task has none. Environment-only model configuration is not used by this prototype. The guarded model client retains the existing destination policy.
   There is no automatic model failover, task pause or task-budget mutation.
-- One completion per pass without provider retries, a two-minute deadline and a 4096-token output request.
-  Usage, including rejected completions, is recorded in the separate Dreamer
-  ledger. Operator/model failures leave records unconsumed and existing candidates intact.
+- One completion per pass without generic provider retries, a two-minute deadline, and at least a
+  4096-token output request; a larger profile output cap raises that budget. Dreamer does not
+  override an explicit profile thinking/reasoning setting. When those settings are unset, it sends
+  the documented per-request thinking toggle only for the official DeepSeek API with a
+  `deepseek-*` model and the official Anthropic API (`api.anthropic.com`), using each format's
+  environment-resolved base URL. The official Anthropic endpoint may retry once with the
+  compatibility `between_tools` mode if the model rejects `disabled`; this retry is enabled only
+  when that first request used disabled thinking and is re-authorized by the live pass/model check,
+  and usage from both attempts is recorded. Custom OpenAI- and Anthropic-compatible gateways,
+  OpenAI Chat Completions, other OpenAI-compatible endpoints and OpenAI Responses keep the
+  profile's request settings, including configured reasoning effort. Usage, including rejected
+  completions, is recorded in the separate Dreamer ledger. Operator/model failures leave records
+  unconsumed and existing candidates intact.
 
 ## Cancellation and publication
 

@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,6 +30,37 @@ type dreamerService struct {
 	revision int64
 	cancel   context.CancelFunc
 	wg       sync.WaitGroup
+}
+
+const dreamerOutputTokens = 4096
+
+// dreamerRequestSettings keeps Dreamer's per-request thinking override away
+// from providers that reject it or where it would discard configured reasoning
+// effort. The DeepSeek OpenAI-compatible API and the official Anthropic API
+// document an explicit thinking toggle; custom compatible gateways may not.
+// Anthropic's compatibility fallback is handled by Dreamer.Reflect. An explicit
+// profile thinking/reasoning setting is always respected.
+func dreamerRequestSettings(cfg agent.Config) (maxTokens int, thinking string) {
+	maxTokens = max(cfg.MaxTokens, dreamerOutputTokens)
+	if cfg.ThinkingType != "" || cfg.ReasoningEffort != "" {
+		return maxTokens, ""
+	}
+	switch cfg.Format {
+	case llm.FormatAnthropic:
+		base := llm.Config{Format: llm.FormatAnthropic, BaseURL: cfg.BaseURL}.ResolvedBaseURL()
+		u, err := url.Parse(base)
+		if err == nil && strings.EqualFold(u.Hostname(), "api.anthropic.com") {
+			return maxTokens, "disabled"
+		}
+	case llm.FormatOpenAI:
+		base := llm.Config{Format: llm.FormatOpenAI, BaseURL: cfg.BaseURL}.ResolvedBaseURL()
+		u, err := url.Parse(base)
+		if err == nil && strings.EqualFold(u.Hostname(), "api.deepseek.com") &&
+			strings.HasPrefix(strings.ToLower(strings.TrimSpace(cfg.Model)), "deepseek-") {
+			return maxTokens, "disabled"
+		}
+	}
+	return maxTokens, ""
 }
 
 func (s *Server) startDreamer() {
@@ -172,7 +204,9 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 	}
 	// Optional consolidation never multiplies a pass through provider retries.
 	cfg.Retry = agent.RetryConfig{ConnectAttempts: -1, EmptyAttempts: -1, StreamAttempts: -1}
-	cfg.MaxTokens = 4096
+	maxTokens, thinking := dreamerRequestSettings(cfg)
+	cfg.MaxTokens = maxTokens
+	retryThinkingCompatibility := thinking == "disabled" || cfg.ThinkingType == "disabled"
 	claim.Model, claim.ModelRevision = profile, revision
 	valid := func() bool {
 		state, err := s.m.pg.DreamerSettings(ctx, claim.TaskID)
@@ -231,7 +265,11 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 	if ctx.Err() != nil || !valid() {
 		return
 	}
-	result, used, err := (agent.Dreamer{Enabled: true, Provider: provider}).Reflect(ctx, snapshot)
+	result, used, err := (agent.Dreamer{
+		Enabled: true, Provider: provider, MaxTokens: maxTokens, Thinking: thinking,
+		RetryThinkingCompatibility: retryThinkingCompatibility,
+		BeforeCompatibilityRetry:   valid,
+	}).Reflect(ctx, snapshot)
 	claim.InputTokens, claim.OutputTokens = used.InputTokens, used.OutputTokens
 	if ctx.Err() != nil || !valid() {
 		return
