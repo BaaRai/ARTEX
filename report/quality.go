@@ -305,7 +305,7 @@ func atxDepth(line string) int {
 	if depth == 0 {
 		return 0
 	}
-	if depth == len(trimmed) || trimmed[depth] == ' ' {
+	if depth == len(trimmed) || trimmed[depth] == ' ' || trimmed[depth] == '\t' {
 		return depth
 	}
 	return 0
@@ -325,6 +325,12 @@ func advanceFence(delim string, delimLen int, line string) (string, int) {
 	}
 	ch := trimmed[0]
 	if ch != '`' && ch != '~' {
+		// When outside a fence, check for a fence opener after a bullet list marker.
+		if delim == "" {
+			if rest := listItemContent(trimmed); rest != "" {
+				return advanceFence("", 0, rest)
+			}
+		}
 		return delim, delimLen
 	}
 	size := 0
@@ -347,6 +353,17 @@ func advanceFence(delim string, delimLen int, line string) (string, int) {
 		return "", 0
 	}
 	return delim, delimLen
+}
+
+// listItemContent strips a bullet list marker (-, *, or + followed by a space
+// or tab) from s and returns the remaining content with leading whitespace
+// trimmed. Returns "" when s does not begin with a bullet list marker.
+func listItemContent(s string) string {
+	if len(s) >= 2 && (s[0] == '-' || s[0] == '*' || s[0] == '+') &&
+		(s[1] == ' ' || s[1] == '\t') {
+		return strings.TrimLeft(s[2:], " \t")
+	}
+	return ""
 }
 
 // reindentMarkdownHeadings shifts every ATX heading in body (outside code

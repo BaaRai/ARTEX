@@ -57,6 +57,18 @@ func TestReindentMarkdownHeadings(t *testing.T) {
 			minDepth: 4,
 			want:     "#### Title\n\n##### Sub",
 		},
+		{
+			name:     "tab separator after # recognized",
+			body:     "#\tOverview\n\n## Detail",
+			minDepth: 4,
+			want:     "####\tOverview\n\n##### Detail",
+		},
+		{
+			name:     "fence in list item — content not shifted, headings after preserved",
+			body:     "## Overview\n\n- ```sh\n # keep\n ```\n\n## Fix",
+			minDepth: 4,
+			want:     "#### Overview\n\n- ```sh\n # keep\n ```\n\n#### Fix",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := reindentMarkdownHeadings(tc.body, tc.minDepth)
