@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Autumn-27/artex/intercept"
@@ -159,6 +160,7 @@ func TestRetryAfterBeyondMaxDelayStillPausesHost(t *testing.T) {
 		value func() string
 	}{
 		{"seconds", func() string { return "3600" }},
+		{"seconds beyond int64", func() string { return "99999999999999999999" }},
 		{"http-date", func() string { return time.Now().Add(time.Hour).UTC().Format(http.TimeFormat) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -225,6 +227,69 @@ func TestRetryAfterPauseControls(t *testing.T) {
 		if pause := time.Until(g.host(HostKey(u)).notBefore); pause > 100*time.Millisecond {
 			t.Fatalf("host paused for %s, want no pause", pause)
 		}
+	})
+}
+
+// A request that already waits for a global slot must respect a pause that
+// another response records for its host in the meantime.
+func TestAcquireRechecksPauseAfterGlobalSlot(t *testing.T) {
+	setup := func(t *testing.T, ctx context.Context) (g *Governor, h *hostState, done chan error) {
+		p := open
+		p.MaxGlobal, p.RPS, p.Burst = 1, 0.001, 5
+		g = New(p)
+		releaseOther, err := g.acquire(context.Background(), "other")
+		if err != nil {
+			t.Fatal(err)
+		}
+		done = make(chan error, 1)
+		go func() {
+			release, err := g.acquire(ctx, "paused")
+			if err == nil {
+				release()
+			}
+			done <- err
+		}()
+		synctest.Wait() // the request now waits for the global slot
+		h = g.host("paused")
+		g.mu.Lock()
+		h.notBefore = time.Now().Add(2 * time.Second)
+		g.mu.Unlock()
+		releaseOther()
+		synctest.Wait()
+		return g, h, done
+	}
+
+	t.Run("waits without the global slot", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			start := time.Now()
+			g, h, done := setup(t, context.Background())
+			if n := len(g.global); n != 0 {
+				t.Errorf("%d global slots held during the pause, want 0", n)
+			}
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			if d := time.Since(start); d < 2*time.Second {
+				t.Errorf("sent after %s, want the 2s pause", d)
+			}
+			if h.tokens < 3.9 || h.sent != 1 {
+				t.Errorf("tokens %.2f, sent %d; want one of 5 tokens used and one request", h.tokens, h.sent)
+			}
+		})
+	})
+
+	t.Run("honors cancellation", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			g, h, done := setup(t, ctx)
+			if err := <-done; !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("err = %v, want deadline exceeded", err)
+			}
+			if len(g.global) != 0 || len(h.slots) != 0 || h.sent != 0 {
+				t.Errorf("global %d, host slots %d, sent %d; want all free and nothing sent", len(g.global), len(h.slots), h.sent)
+			}
+		})
 	})
 }
 
