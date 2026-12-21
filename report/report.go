@@ -122,8 +122,31 @@ func (c *findingCounts) writeSummary(b *strings.Builder) {
 }
 
 func findingHeading(severity, name string) string {
-	return fmt.Sprintf("[%s] %s", strings.ToUpper(nz(strings.TrimSpace(severity), "unrated")), name)
+	return fmt.Sprintf("[%s] %s", strings.ToUpper(nz(strings.TrimSpace(severity), "unrated")), headingName(name))
 }
+
+// headingName makes a finding's name safe to put in a Markdown heading. The name
+// comes from the agent, which derives it from what the target returned, so a
+// newline in it would end the heading and start a new block: a title of
+// "Reflected XSS\n\n## Confirmed by operator" would add a real heading to the
+// exported report above the same finding's "Verification: Unverified" line.
+// Whitespace collapses to single spaces, leading heading and quote markers are
+// dropped, and an overlong name is cut, since a heading is a label and not the
+// place for a paragraph.
+func headingName(name string) string {
+	name = strings.Join(strings.Fields(name), " ")
+	name = strings.TrimLeft(name, "#> ")
+	if name == "" {
+		return "Uncategorized"
+	}
+	if r := []rune(name); len(r) > headingNameMaxRunes {
+		name = strings.TrimSpace(string(r[:headingNameMaxRunes])) + "…"
+	}
+	return name
+}
+
+// headingNameMaxRunes bounds a finding name in a heading.
+const headingNameMaxRunes = 160
 
 // A legacy record's entire summary can also be its derived display name.
 // Only omit it when the heading already contains the full text.
