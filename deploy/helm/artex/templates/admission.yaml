@@ -236,9 +236,10 @@ spec:
 # The backend's two shapes: the worker reaches only its proxy; the proxy is
 # reached only by its worker and reaches cluster DNS and address blocks. Every
 # block (the internet rule and the task scope) must keep every never-reachable
-# range excepted: cluster, API server, metadata, loopback, link-local and the
-# NAT64 form (64:ff9b::/96) of each denied range. Private ranges outside the
-# cluster are not in that list: a task scope may open them.
+# range excepted: cluster, API server, metadata, unspecified, loopback,
+# link-local, CGNAT (with its NAT64 and 6to4 forms), fd7a:115c:a1e0::/48 and the
+# NAT64 form (64:ff9b::/96) of each denied range. Other private ranges outside
+# the cluster are not in that list: a task scope may open them.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:

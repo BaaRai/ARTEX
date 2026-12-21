@@ -165,6 +165,14 @@ func containerWorkdir(taskDir, workingDir string) string {
 // In ARTEX_SANDBOX=required mode it fails closed (no local fallback) and notifies
 // OnUnavailable when the runner cannot be reached so the engine pauses the task.
 func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeoutMS int, env []string) (sandbox.ExecResponse, error) {
+	return execInSandbox(ctx, argv, workingDir, timeoutMS, env, true)
+}
+
+// execInSandbox is ExecInSandbox with the runner-unavailable notification made
+// optional. Best-effort callers (the advisory tool availability probe) pass
+// false so a missing runner cannot pause the task on a path that would
+// otherwise have made no sandbox request.
+func execInSandbox(ctx context.Context, argv []string, workingDir string, timeoutMS int, env []string, notifyUnavailable bool) (sandbox.ExecResponse, error) {
 	if err := ctx.Err(); err != nil {
 		return sandbox.ExecResponse{}, err
 	}
@@ -183,7 +191,7 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 	}
 	if ex.Runner == nil {
 		err := fmt.Errorf("%w: runner client is not configured", sandbox.ErrRunnerUnavailable)
-		if ex.OnUnavailable != nil {
+		if notifyUnavailable && ex.OnUnavailable != nil {
 			ex.OnUnavailable(info.TaskID, err)
 		}
 		return sandbox.ExecResponse{}, err
@@ -210,7 +218,7 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 	}
 	// A run deadline or task cancellation says nothing about runner health.
 	// Keep this guard even for runner implementations that wrap cancellation.
-	if err != nil && ctx.Err() == nil && sandbox.IsUnavailable(err) && ex.OnUnavailable != nil {
+	if err != nil && ctx.Err() == nil && sandbox.IsUnavailable(err) && notifyUnavailable && ex.OnUnavailable != nil {
 		ex.OnUnavailable(info.TaskID, err)
 	}
 	return resp, err

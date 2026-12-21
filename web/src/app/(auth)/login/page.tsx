@@ -200,7 +200,7 @@ export default function LoginPage() {
                 </span>
                 {t("Article 1 · Definitions and Open-Source License")}
               </h4>
-              <p className="pl-7">
+              <p className="ps-7">
                 {t(
                   "This software (ARTEX) is an open-source program released under the GNU Affero General Public License v3.0 (AGPL-3.0). You may freely use, copy, modify, and distribute it under that license; however, any derivative work (including online services provided to third parties over a network) must likewise be open-sourced under the AGPL-3.0 license with the complete corresponding source code made public to its users. The full AGPL-3.0 terms are governed by the accompanying LICENSE file.",
                 )}
@@ -214,7 +214,7 @@ export default function LoginPage() {
                 </span>
                 {t("Article 2 · Permitted Scope of Use")}
               </h4>
-              <p className="pl-7">
+              <p className="ps-7">
                 {t(
                   "This software is a security-testing platform. You may use it for: personal study, code research, and technical verification in environments you set up yourself; security testing of systems you own; security testing of third-party systems when you hold the owner's explicit authorization; and testing within the written scope of a bug bounty or vulnerability disclosure program, in compliance with that program's rules of engagement. You are responsible for obtaining and keeping proof of authorization, for staying inside the authorized scope, and for the safety and proportionality of every action the software takes on your behalf.",
                 )}
@@ -229,7 +229,7 @@ export default function LoginPage() {
                 <AlertTriangle className="size-4" />
                 {t("Article 3 · Prohibited Conduct")}
               </h4>
-              <ul className="ml-7 list-decimal space-y-1.5 rounded-lg border border-destructive/20 bg-destructive/5 p-3 pl-8 text-foreground/80 marker:text-destructive/70">
+              <ul className="ms-7 list-decimal space-y-1.5 rounded-lg border border-destructive/20 bg-destructive/5 p-3 ps-8 text-foreground/80 marker:text-destructive/70">
                 <li>
                   {t(
                     "Strictly forbidden: scanning, probing, exploiting, or attacking any system whose owner has not explicitly authorized you to test it, or exceeding the authorized scope or a program's rules of engagement once granted;",
@@ -260,7 +260,7 @@ export default function LoginPage() {
                 </span>
                 {t("Article 4 · Intellectual Property")}
               </h4>
-              <p className="pl-7">
+              <p className="ps-7">
                 {t(
                   "The copyright and related intellectual property of this software belong to the project authors and contributors, who grant you the corresponding rights within the scope of the AGPL-3.0 license. Beyond the rights expressly granted by that license, this Statement grants you no other rights, expressly or by implication.",
                 )}
@@ -274,7 +274,7 @@ export default function LoginPage() {
                 </span>
                 {t("Article 5 · Data and Privacy")}
               </h4>
-              <p className="pl-7">
+              <p className="ps-7">
                 {t(
                   "This software is a self-deployable open-source program; the authors run no centralized service and neither collect nor upload your usage data. All data you generate, process, or touch while using it stays under your control, and you are responsible for its legality and security; any consequence of improper data handling is yours to bear.",
                 )}
@@ -288,7 +288,7 @@ export default function LoginPage() {
                 </span>
                 {t("Article 6 · Compliance and Legal Liability")}
               </h4>
-              <p className="pl-7">
+              <p className="ps-7">
                 {t(
                   "You must comply on your own with all laws and regulations of your country or region on cybersecurity, data security and personal-information protection, computer crime, and the like (for example, laws on unauthorized access to computer systems, on personal-data protection, and on the responsibilities of security researchers and penetration testers in your jurisdiction).",
                 )}
@@ -308,7 +308,7 @@ export default function LoginPage() {
                 </span>
                 {t("Article 7 · Disclaimer and Limitation of Liability")}
               </h4>
-              <p className="pl-7">
+              <p className="ps-7">
                 {t(
                   'This software is provided on an "AS IS" and "AS AVAILABLE" basis, without any express or implied warranty, including but not limited to warranties of merchantability, fitness for a particular purpose, accuracy, and non-infringement. To the maximum extent permitted by applicable law, this software\'s authors and contributors are not liable for any direct, indirect, incidental, special, or consequential loss arising from using or being unable to use this software (regardless of whether it is used properly), including but not limited to data loss, system damage, business interruption, loss of profit, or legal disputes.',
                 )}
@@ -322,7 +322,7 @@ export default function LoginPage() {
                 </span>
                 {t("Article 8 · Changes to the Terms and Final Interpretation")}
               </h4>
-              <p className="pl-7">
+              <p className="ps-7">
                 {t(
                   "The authors may update this Statement from time to time as laws, regulations, or project development require; the updated version ships with the project and takes effect on its publication date, and your continued use of this software means you accept the revised terms. To the extent permitted by law, the authors hold the final right of interpretation of this Statement. If any provision of this Statement is held invalid, the remaining provisions stay in effect.",
                 )}
@@ -335,7 +335,12 @@ export default function LoginPage() {
               {readToEnd ? t("You have read all the terms") : t("Scroll the terms to the bottom to confirm")}
             </p>
             <DialogClose asChild>
-              <Button type="button" disabled={!readToEnd} onClick={() => dispatch({ type: "termsAgreed" })}>
+              <Button
+                type="button"
+                className="h-auto min-h-8 whitespace-normal py-1"
+                disabled={!readToEnd}
+                onClick={() => dispatch({ type: "termsAgreed" })}
+              >
                 {t("I have read and agree to all the terms")}
               </Button>
             </DialogClose>
