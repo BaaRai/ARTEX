@@ -343,3 +343,120 @@ func TestDockerBackendExecReportsProxyAddrAtCompletion(t *testing.T) {
 		t.Fatalf("command that started before the restart: ProxyHosts = %q revision %d, want %q revision %d", resp.ProxyHosts, resp.ProxyRevision, want, wantRevision)
 	}
 }
+
+// A finished command reports the proxy address without waiting for another
+// exec's lifecycle request: Docker calls have no deadline of their own, and that
+// wait would not be bounded by the command's timeout_ms.
+func TestDockerBackendExecReportsProxyAddrWhileLifecycleStalls(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	b := NewDockerBackend(DockerConfig{WorkspaceRoot: root, AuditRoot: root})
+
+	labels := map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "9"}
+	var mu sync.Mutex
+	proxySeq := 0
+	started := false
+	stalled := make(chan struct{})
+	release := make(chan struct{})
+	lifecycleDone := make(chan error, 1)
+
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /networks/artex-task-9":
+			_ = json.NewEncoder(w).Encode(map[string]any{"Internal": true, "Driver": "bridge", "Options": fakeIsolatedBridgeOptions(), "Labels": labels})
+		case "GET /networks/egress-net":
+			_, _ = w.Write([]byte("{}"))
+		case "GET /networks":
+			_, _ = w.Write([]byte(`[{"Name":"egress-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.18.0.0/16"}]}}]`))
+		case "DELETE /containers/artex-egress-9":
+			mu.Lock()
+			stall := started
+			mu.Unlock()
+			if stall {
+				close(stalled)
+				<-release
+			}
+			w.WriteHeader(http.StatusNoContent)
+		case "DELETE /containers/artex-worker-9":
+			w.WriteHeader(http.StatusNotFound)
+		case "POST /networks/egress-net/connect":
+			w.WriteHeader(http.StatusNoContent)
+		case "POST /containers/create":
+			switch r.URL.Query().Get("name") {
+			case "artex-egress-9":
+				mu.Lock()
+				proxySeq++
+				id := fmt.Sprintf("proxy-%d", proxySeq)
+				mu.Unlock()
+				_ = json.NewEncoder(w).Encode(map[string]string{"Id": id})
+			case "artex-worker-9":
+				_ = json.NewEncoder(w).Encode(map[string]string{"Id": "worker-1"})
+			default:
+				http.NotFound(w, r)
+			}
+		case "POST /containers/proxy-1/start", "POST /containers/proxy-2/start", "POST /containers/worker-1/start":
+			w.WriteHeader(http.StatusNoContent)
+		case "GET /containers/proxy-1/json", "GET /containers/proxy-2/json":
+			n := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/containers/proxy-"), "/json")
+			fmt.Fprintf(w, `{"State":{"StartedAt":"2026-12-21T10:00:0%sZ"},"NetworkSettings":{"Networks":{"artex-task-9":{"IPAddress":"172.29.0.%s"}}}}`, n, n)
+		case "POST /containers/worker-1/exec":
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "exec-1"})
+		case "POST /exec/exec-1/start":
+			mu.Lock()
+			first := !started
+			started = true
+			mu.Unlock()
+			if first {
+				// While the command runs, a second exec with a new scope starts
+				// replacing the proxy and its Docker request stalls.
+				go func() {
+					_, err := b.Exec(ctx, "9", ExecRequest{Argv: []string{"true"}, TimeoutMS: 1000, ScopeDomains: []string{"xxx.com"}})
+					lifecycleDone <- err
+				}()
+				<-stalled
+			}
+			w.WriteHeader(http.StatusOK)
+		case "GET /exec/exec-1/json":
+			_, _ = w.Write([]byte(`{"ExitCode":0,"Running":false}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(fake.Close)
+
+	transport := b.http.Transport.(*http.Transport)
+	transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", fake.Listener.Addr().String())
+	}
+	t.Cleanup(transport.CloseIdleConnections)
+
+	type result struct {
+		resp ExecResponse
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		resp, err := b.Exec(ctx, "9", ExecRequest{Argv: []string{"true"}, TimeoutMS: 1000})
+		done <- result{resp, err}
+	}()
+	t.Cleanup(func() {
+		close(release)
+		<-done
+		if err := <-lifecycleDone; err != nil {
+			t.Errorf("stalled Exec: %v", err)
+		}
+	})
+
+	select {
+	case r := <-done:
+		done <- r
+		want := []string{"artex-egress-9", "172.29.0.1"}
+		wantRevision := time.Date(2026, 12, 21, 10, 0, 1, 0, time.UTC).UnixNano()
+		if r.err != nil || !slices.Equal(r.resp.ProxyHosts, want) || r.resp.ProxyRevision != wantRevision {
+			t.Fatalf("Exec = %q revision %d, %v; want %q revision %d", r.resp.ProxyHosts, r.resp.ProxyRevision, r.err, want, wantRevision)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a finished command waited for another exec's stalled Docker request")
+	}
+}

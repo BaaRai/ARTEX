@@ -118,8 +118,6 @@ type taskContainers struct {
 	workerLandlock  string
 	workerModeKnown bool
 	proxyID         string
-	proxyAddr       string
-	proxyStarted    int64
 	netName         string
 	scopeHash       string
 	proxyExtraHosts string
@@ -137,6 +135,18 @@ type taskContainers struct {
 	// cleanupMu serializes creation, recovery on exec, and cleanup for this task.
 	// Commands may execute concurrently, but lifecycle changes share this lock.
 	cleanupMu sync.Mutex
+	// proxyMu guards the proxy's address and start time, which Exec reads once
+	// a command has finished: cleanupMu can be held across Docker requests
+	// without a deadline. Lock order: cleanupMu, then proxyMu.
+	proxyMu      sync.Mutex
+	proxyAddr    string
+	proxyStarted int64
+}
+
+func (tc *taskContainers) setProxyAddr(addr string, started int64) {
+	tc.proxyMu.Lock()
+	tc.proxyAddr, tc.proxyStarted = addr, started
+	tc.proxyMu.Unlock()
 }
 
 // cleanupTimeout bounds Docker calls that must still complete after the
@@ -1442,12 +1452,13 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			proxyOK = err == nil
 			if started {
 				// A restarted container can come back on a different address.
-				tc.proxyAddr, tc.proxyStarted = b.containerAddr(ctx, tc.proxyID, netName)
+				tc.setProxyAddr(b.containerAddr(ctx, tc.proxyID, netName))
 			}
 		}
 		if !proxyOK && tc.proxyID != "" {
 			b.removeContainer(ctx, tc.proxyID)
-			tc.proxyID, tc.proxyAddr, tc.proxyStarted = "", "", 0
+			tc.proxyID = ""
+			tc.setProxyAddr("", 0)
 			tc.proxyExtraHosts = ""
 		}
 		if proxyOK {
@@ -1487,7 +1498,8 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 	if tc.proxyID == "" || tc.scopeHash != sh || tc.proxyExtraHosts != extraHostsHash {
 		// The old proxy goes first: it must not outlive a failed replacement.
 		b.removeContainer(ctx, proxyName)
-		tc.proxyID, tc.proxyAddr, tc.proxyStarted = "", "", 0
+		tc.proxyID = ""
+		tc.setProxyAddr("", 0)
 		tc.proxyExtraHosts = ""
 		if tc.capture {
 			if err := b.ensureNetwork(ctx, b.cfg.CaptureNet, true, ""); err != nil {
@@ -1584,7 +1596,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			return nil, err
 		}
 		tc.proxyID = pid
-		tc.proxyAddr, tc.proxyStarted = b.containerAddr(ctx, pid, netName)
+		tc.setProxyAddr(b.containerAddr(ctx, pid, netName))
 		tc.scopeHash = sh
 		tc.proxyExtraHosts = extraHostsHash
 	}
@@ -1801,13 +1813,13 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 	}, b.LandlockMode())
 	// Read the address after the command: another exec may have recreated the
 	// proxy meanwhile, and the panel keeps the address of the last response.
-	tc.cleanupMu.Lock()
+	tc.proxyMu.Lock()
 	resp.ProxyHosts = []string{ProxyName(taskID)}
 	if tc.proxyAddr != "" {
 		resp.ProxyHosts = append(resp.ProxyHosts, tc.proxyAddr)
 	}
 	resp.ProxyRevision = tc.proxyStarted
-	tc.cleanupMu.Unlock()
+	tc.proxyMu.Unlock()
 	if err != nil && replaced && ctx.Err() == nil {
 		// This command did not fail on its own and the runner is not broken:
 		// the cleanup of another command had already removed the worker.
