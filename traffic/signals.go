@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/Autumn-27/norma/permission"
@@ -157,6 +158,9 @@ func (t *Traffic) signalsWithOptions(ctx context.Context, opts SignalOptions, ta
 	}
 	if includeUnowned {
 		cacheKey += "|unowned"
+	}
+	if st := t.oob.Load(); st != nil {
+		cacheKey += "|oob:" + strconv.FormatUint(st.Generation(), 10)
 	}
 
 	t.sigCacheMu.Lock()
@@ -346,6 +350,11 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 		deception := analyzeDeception(deceptionRecords)
 		for _, sig := range deception.Signals {
 			record(sig)
+		}
+	}
+	if st := t.oob.Load(); st != nil {
+		for _, sig := range oobPassiveSignals(st, taskIDs, hostName, port, includeSub, displayHost) {
+			byKey[sig.Key] = &signalAcc{sig: sig}
 		}
 	}
 	signals := make([]PassiveSignal, 0, len(byKey))
