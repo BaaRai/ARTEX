@@ -590,6 +590,7 @@ export default function DashboardPage() {
                 <button
                   type="button"
                   key={v}
+                  aria-pressed={tokenVersion === v}
                   onClick={() => dispatch({ type: "tokenViewChanged", patch: { version: v } })}
                   title={
                     v === "new"
@@ -619,6 +620,7 @@ export default function DashboardPage() {
           <div className="flex flex-wrap items-center gap-1">
             <button
               type="button"
+              aria-pressed={tokenTab === "all"}
               onClick={() => dispatch({ type: "tokenViewChanged", patch: { tab: "all" } })}
               className={cn(
                 "rounded-md px-2.5 py-1 text-[10px] font-medium transition-colors",
@@ -637,6 +639,7 @@ export default function DashboardPage() {
                 <button
                   type="button"
                   key={p.id}
+                  aria-pressed={tokenTab === resolvedKey}
                   onClick={() => dispatch({ type: "tokenViewChanged", patch: { tab: resolvedKey } })}
                   className={cn(
                     "flex items-center gap-1 rounded-md px-2.5 py-1 text-[10px] font-medium transition-colors",
@@ -769,6 +772,7 @@ export default function DashboardPage() {
                   <button
                     type="button"
                     key={days}
+                    aria-pressed={tokenDays === days}
                     onClick={() => dispatch({ type: "tokenViewChanged", patch: { days } })}
                     className={cn(
                       "rounded px-2.5 py-0.5 text-[9px] font-medium transition-colors",
