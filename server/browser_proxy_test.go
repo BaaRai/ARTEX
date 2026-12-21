@@ -183,6 +183,8 @@ type stubNetConn struct{ net.Conn }
 func TestBrowserTaskPinDialResolvesPinnedAddress(t *testing.T) {
 	orig := browserLookupNetIP
 	t.Cleanup(func() { browserLookupNetIP = orig })
+	t.Setenv("ARTEX_LLM_BASE_URL", "")
+	t.Setenv("LLM_BASE_URL", "")
 	m := &Manager{tasks: map[string]*Task{"42": {ID: "42"}}}
 	dial := m.browserTaskPinDial("42")
 	var dialed []string
@@ -211,6 +213,60 @@ func TestBrowserTaskPinDialResolvesPinnedAddress(t *testing.T) {
 	}
 	if len(dialed) != 2 || dialed[0] != "203.0.113.7:8443" || dialed[1] != "203.0.113.8:8443" {
 		t.Fatalf("browser dialed %v, want both validated IPs in order", dialed)
+	}
+}
+
+func TestBrowserTaskPinDialHardDeniesGatewayAliases(t *testing.T) {
+	orig := browserLookupNetIP
+	t.Cleanup(func() { browserLookupNetIP = orig })
+	t.Setenv("ARTEX_LLM_BASE_URL", "https://gateway.example.test/v1")
+	m := &Manager{tasks: map[string]*Task{"42": {ID: "42"}}}
+	dial := m.browserTaskPinDial("42")
+	browserLookupNetIP = func(_ context.Context, host string) ([]netip.Addr, error) {
+		switch host {
+		case "gateway.example.test", "alias.example.test":
+			return []netip.Addr{netip.MustParseAddr("10.0.0.5")}, nil
+		default:
+			return []netip.Addr{netip.MustParseAddr("203.0.113.7")}, nil
+		}
+	}
+	var opened bool
+	open := func(context.Context, string, string) (net.Conn, error) {
+		opened = true
+		return stubNetConn{}, nil
+	}
+	for _, target := range []string{"alias.example.test:443", "[::ffff:10.0.0.5]:443", "10.0.0.5:443", "gateway.example.test:443"} {
+		if _, err := dial(context.Background(), "tcp", target, open); err == nil {
+			t.Fatalf("gateway alias target %s was allowed", target)
+		}
+	}
+	if opened {
+		t.Fatal("a gateway address reached the upstream dial")
+	}
+}
+
+func TestBrowserTaskPinDialFailsClosedOnGatewayResolveFailure(t *testing.T) {
+	orig := browserLookupNetIP
+	t.Cleanup(func() { browserLookupNetIP = orig })
+	t.Setenv("ARTEX_LLM_BASE_URL", "https://gateway.example.test/v1")
+	m := &Manager{tasks: map[string]*Task{"42": {ID: "42"}}}
+	dial := m.browserTaskPinDial("42")
+	browserLookupNetIP = func(_ context.Context, host string) ([]netip.Addr, error) {
+		if host == "gateway.example.test" {
+			return nil, errors.New("dns down")
+		}
+		return []netip.Addr{netip.MustParseAddr("203.0.113.7")}, nil
+	}
+	var opened bool
+	open := func(context.Context, string, string) (net.Conn, error) {
+		opened = true
+		return stubNetConn{}, nil
+	}
+	if _, err := dial(context.Background(), "tcp", "target.example.test:443", open); err == nil || !strings.Contains(err.Error(), "cannot determine LLM gateway addresses") {
+		t.Fatalf("gateway resolve failure err = %v, want fail-closed denial", err)
+	}
+	if opened {
+		t.Fatal("browser dialed with unresolved gateway addresses")
 	}
 }
 
@@ -254,6 +310,10 @@ func TestBrowserHardDeniedHost(t *testing.T) {
 	}
 	if got := browserHostFromEndpoint("http://user:pass@api.example.test:8080/v1"); got != "api.example.test" {
 		t.Fatalf("browserHostFromEndpoint = %q", got)
+	}
+	t.Setenv("ARTEX_LLM_BASE_URL", "https://10.0.0.5/v1")
+	if !m.browserHardDeniedHost("::ffff:10.0.0.5") {
+		t.Fatal("IPv4-mapped configured gateway address was not hard denied")
 	}
 }
 

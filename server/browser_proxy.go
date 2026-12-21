@@ -30,7 +30,7 @@ var browserLookupNetIP = func(ctx context.Context, host string) ([]netip.Addr, e
 // All validated addresses are returned so the connection can try them in order
 // without resolving the hostname again (DNS rebinding cannot swap in a local
 // address between this check and the upstream connect).
-func browserResolveAllowedTarget(ctx context.Context, host string) ([]netip.Addr, error) {
+func browserResolveAllowedTarget(ctx context.Context, host string, gateways browserGatewaySet) ([]netip.Addr, error) {
 	ips, err := browserLookupNetIP(ctx, host)
 	if err != nil || len(ips) == 0 {
 		return nil, fmt.Errorf("cannot resolve %s", host)
@@ -39,7 +39,7 @@ func browserResolveAllowedTarget(ctx context.Context, host string) ([]netip.Addr
 	seen := make(map[netip.Addr]bool, len(ips))
 	for _, ip := range ips {
 		ip = ip.Unmap().WithZone("")
-		if !ip.IsValid() || browserHardDeniedHostName(ip.String()) {
+		if !ip.IsValid() || browserHardDeniedHostName(ip.String()) || gateways.matchesAddr(ip) {
 			return nil, fmt.Errorf("%s resolves to a local or platform address", host)
 		}
 		if !seen[ip] {
@@ -97,15 +97,19 @@ func (m *Manager) browserTaskPinDial(taskID string) traffic.PinDial {
 		if m == nil {
 			return nil, fmt.Errorf("browser egress denied: task manager unavailable")
 		}
-		if m.browserHardDeniedHost(host) {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		gateways, err := m.browserGatewaySet(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("browser egress denied: cannot determine LLM gateway addresses: %w", err)
+		}
+		if browserHardDeniedHostName(host) || gateways.matchesHost(host) {
 			return nil, fmt.Errorf("browser egress denied: %s is a local or platform host", host)
 		}
 		task, ok := m.Task(taskID)
 		if !ok || task == nil {
 			return nil, fmt.Errorf("browser egress denied: task %s not found", taskID)
-		}
-		if ctx == nil {
-			ctx = context.Background()
 		}
 		var pinnedIPs []netip.Addr
 		if agent.SandboxRequired() {
@@ -123,10 +127,13 @@ func (m *Manager) browserTaskPinDial(taskID string) traffic.PinDial {
 			if !pinnedIP.IsValid() {
 				return nil, fmt.Errorf("browser egress denied: no validated address for %s", host)
 			}
+			if browserHardDeniedHostName(pinnedIP.String()) || gateways.matchesAddr(pinnedIP) {
+				return nil, fmt.Errorf("browser egress denied: %s resolves to a local or platform address", host)
+			}
 			pinnedIPs = []netip.Addr{pinnedIP}
 			ctx = intercept.WithSandboxIdentity(sbCtx, host, pinnedIP)
 		} else {
-			ips, err := browserResolveAllowedTarget(ctx, host)
+			ips, err := browserResolveAllowedTarget(ctx, host, gateways)
 			if err != nil {
 				return nil, fmt.Errorf("browser egress denied: %w", err)
 			}
@@ -143,22 +150,15 @@ func (m *Manager) browserTaskPinDial(taskID string) traffic.PinDial {
 		// navigation/XHR retries after the operator decides.
 		scope := task.targetScope(0)
 		gateCtx := intercept.WithTargetScope(ctx, scope)
-		openDial := func(dctx context.Context, network, dialAddr string) (net.Conn, error) {
-			start := 0
-			if h, p, err := net.SplitHostPort(dialAddr); err == nil && p == portStr {
-				if ip, perr := netip.ParseAddr(h); perr == nil {
-					ip = ip.Unmap().WithZone("")
-					for i, candidate := range pinnedIPs {
-						if candidate == ip {
-							start = i
-							break
-						}
-					}
-				}
-			}
+		tried := make(map[netip.Addr]bool, len(pinnedIPs))
+		openDial := func(dctx context.Context, network, _ string) (net.Conn, error) {
 			var last error
-			for i := start; i < len(pinnedIPs); i++ {
-				conn, err := open(dctx, network, net.JoinHostPort(pinnedIPs[i].String(), portStr))
+			for _, candidate := range pinnedIPs {
+				if tried[candidate] {
+					continue
+				}
+				tried[candidate] = true
+				conn, err := open(dctx, network, net.JoinHostPort(candidate.String(), portStr))
 				if err == nil {
 					return conn, nil
 				}
@@ -213,6 +213,101 @@ func browserHostFromEndpoint(raw string) string {
 	return strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
 }
 
+func normalizeBrowserHostOrIP(raw string) (string, netip.Addr, bool) {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(raw), "."))
+	h = strings.Trim(h, "[]")
+	if h == "" {
+		return "", netip.Addr{}, false
+	}
+	if ip, err := netip.ParseAddr(h); err == nil {
+		ip = ip.Unmap().WithZone("")
+		return ip.String(), ip, true
+	}
+	return h, netip.Addr{}, false
+}
+
+type browserGatewaySet struct {
+	hosts map[string]bool
+	ips   map[netip.Addr]bool
+}
+
+func (g browserGatewaySet) matchesHost(host string) bool {
+	h, ip, isIP := normalizeBrowserHostOrIP(host)
+	if h == "" {
+		return false
+	}
+	if isIP {
+		return g.ips[ip]
+	}
+	return g.hosts[h]
+}
+
+func (g browserGatewaySet) matchesAddr(ip netip.Addr) bool {
+	ip = ip.Unmap().WithZone("")
+	return ip.IsValid() && g.ips[ip]
+}
+
+func browserGatewayHosts(m *Manager) ([]string, error) {
+	var hosts []string
+	seen := map[string]bool{}
+	add := func(raw string) {
+		if h := browserHostFromEndpoint(raw); h != "" && !seen[h] {
+			seen[h] = true
+			hosts = append(hosts, h)
+		}
+	}
+	if m != nil && m.pg != nil {
+		profiles, err := m.pg.ListProfiles()
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range profiles {
+			add(p.BaseURL)
+		}
+	}
+	for _, env := range []string{"ARTEX_LLM_BASE_URL", "LLM_BASE_URL"} {
+		add(os.Getenv(env))
+	}
+	return hosts, nil
+}
+
+func (m *Manager) browserGatewaySet(ctx context.Context) (browserGatewaySet, error) {
+	set := browserGatewaySet{hosts: map[string]bool{}, ips: map[netip.Addr]bool{}}
+	hosts, err := browserGatewayHosts(m)
+	if err != nil {
+		return set, err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	for _, raw := range hosts {
+		h, ip, isIP := normalizeBrowserHostOrIP(raw)
+		if h == "" {
+			continue
+		}
+		set.hosts[h] = true
+		if isIP {
+			set.ips[ip] = true
+			continue
+		}
+		ips, err := browserLookupNetIP(ctx, h)
+		if err != nil {
+			return set, fmt.Errorf("resolve LLM gateway %s: %w", h, err)
+		}
+		if len(ips) == 0 {
+			return set, fmt.Errorf("resolve LLM gateway %s: no addresses", h)
+		}
+		for _, resolved := range ips {
+			resolved = resolved.Unmap().WithZone("")
+			if !resolved.IsValid() {
+				return set, fmt.Errorf("resolve LLM gateway %s: invalid address", h)
+			}
+			set.ips[resolved] = true
+		}
+	}
+	return set, nil
+}
+
 func browserHardDeniedHostName(host string) bool {
 	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
 	if h == "" {
@@ -236,22 +331,22 @@ func (m *Manager) browserHardDeniedHost(host string) bool {
 	if browserHardDeniedHostName(host) {
 		return true
 	}
-	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
-	if m != nil && m.pg != nil {
-		profiles, err := m.pg.ListProfiles()
-		if err != nil {
-			// Fail closed: without the profile list the LLM gateway hosts
-			// cannot be excluded from browser egress.
+	hosts, err := browserGatewayHosts(m)
+	if err != nil {
+		// Fail closed: without the profile list the LLM gateway hosts
+		// cannot be excluded from browser egress.
+		return true
+	}
+	h, ip, isIP := normalizeBrowserHostOrIP(host)
+	if h == "" {
+		return false
+	}
+	for _, raw := range hosts {
+		gh, gip, gisIP := normalizeBrowserHostOrIP(raw)
+		if gisIP && isIP && gip == ip {
 			return true
 		}
-		for _, p := range profiles {
-			if ph := browserHostFromEndpoint(p.BaseURL); ph != "" && ph == h {
-				return true
-			}
-		}
-	}
-	for _, env := range []string{"ARTEX_LLM_BASE_URL", "LLM_BASE_URL"} {
-		if ph := browserHostFromEndpoint(os.Getenv(env)); ph != "" && ph == h {
+		if !gisIP && !isIP && gh == h {
 			return true
 		}
 	}
