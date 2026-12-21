@@ -274,6 +274,24 @@ func TestTruncatedEvidenceCannotVerifyEvenWhenQuoteMatches(t *testing.T) {
 	}
 }
 
+func TestTruncatedBodyDoesNotVetoCompleteProofs(t *testing.T) {
+	truncated := boundBody{text: "unrelated partial response", truncated: true}
+	complete := boundBody{text: "user admin: x7 end of dump"}
+	status, note := assessBoundQuotes([]string{"user admin: x7 end of dump"}, []boundBody{truncated, complete})
+	if status != db.VerificationVerified || note != "" {
+		t.Fatalf("complete proof beside truncated body: status=%s note=%q", status, note)
+	}
+}
+
+func TestUnmatchedQuoteStaysNotAssessedBesideTruncatedEvidence(t *testing.T) {
+	truncated := boundBody{text: "partial response", truncated: true}
+	complete := boundBody{text: "ordinary response"}
+	status, note := assessBoundQuotes([]string{"missing proof quote"}, []boundBody{truncated, complete})
+	if status != db.VerificationNotAssessed || !strings.Contains(note, "incomplete") {
+		t.Fatalf("missing quote beside truncated body: status=%s note=%q", status, note)
+	}
+}
+
 func TestVerificationBindingRequiresAdmissibleTrafficProvenance(t *testing.T) {
 	snapshot := db.TrafficEvidenceSnapshot{
 		SourceTrafficID: "traffic-1", CapturedAt: 1700000000,
@@ -293,11 +311,13 @@ func TestVerificationBindingRequiresAdmissibleTrafficProvenance(t *testing.T) {
 			b.Snapshot.Rewritten = true
 			b.Snapshot.RewriteRuleIDs = []int64{4, 8}
 		}, ""},
+		{"rewritten traffic without rule ids", func(b *db.FindingTrafficBinding) {
+			b.Snapshot.Rewritten = true
+		}, ""},
 		{"missing source", func(b *db.FindingTrafficBinding) { b.Snapshot.SourceTrafficID = " " }, "source"},
 		{"missing identity", func(b *db.FindingTrafficBinding) { b.SnapshotID = "" }, "identity"},
 		{"binding mismatch", func(b *db.FindingTrafficBinding) { b.SnapshotID = strings.Repeat("c", 64) }, "identities differ"},
 		{"content mismatch", func(b *db.FindingTrafficBinding) { b.Snapshot.URL = "https://other.example/users" }, "contents"},
-		{"rewrite provenance missing", func(b *db.FindingTrafficBinding) { b.Snapshot.Rewritten = true }, "rewrite provenance"},
 		{"orphan rewrite provenance", func(b *db.FindingTrafficBinding) { b.Snapshot.RewriteRuleIDs = []int64{4} }, "unrewritten"},
 	}
 	for _, tc := range cases {

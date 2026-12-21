@@ -209,8 +209,9 @@ func (s *Server) assessFindingVerification(ctx context.Context, findingID int64,
 }
 
 // validateVerificationBinding accepts only an immutable traffic snapshot whose
-// binding, source record and snapshot identity still agree. Rewrite metadata
-// is admissible only as a complete, explicit provenance record.
+// binding, source record and snapshot identity still agree. The rewritten flag
+// is authoritative; rule IDs remain optional because hook and imported
+// exchanges can record a rewrite without a rule identifier.
 func validateVerificationBinding(b db.FindingTrafficBinding) error {
 	if b.Role != "proof" && b.Role != "verification" {
 		return fmt.Errorf("role %q is not proof evidence", b.Role)
@@ -227,9 +228,6 @@ func validateVerificationBinding(b db.FindingTrafficBinding) error {
 	if got := db.TrafficSnapshotID(b.Snapshot); got != b.Snapshot.ID {
 		return errors.New("traffic snapshot identity does not match its contents")
 	}
-	if b.Snapshot.Rewritten && len(b.Snapshot.RewriteRuleIDs) == 0 {
-		return errors.New("rewritten traffic has no rewrite provenance")
-	}
 	if !b.Snapshot.Rewritten && len(b.Snapshot.RewriteRuleIDs) != 0 {
 		return errors.New("unrewritten traffic carries rewrite provenance")
 	}
@@ -237,11 +235,6 @@ func validateVerificationBinding(b db.FindingTrafficBinding) error {
 }
 
 func assessBoundQuotes(quotes []string, bodies []boundBody) (status, note string) {
-	for _, bb := range bodies {
-		if bb.truncated {
-			return db.VerificationNotAssessed, "evidence read incomplete: quote cannot be assessed against a truncated bound body"
-		}
-	}
 	for _, q := range quotes {
 		nq := normalizeEvidenceText(q)
 		if nq == "" {
@@ -251,7 +244,7 @@ func assessBoundQuotes(quotes []string, bodies []boundBody) (status, note string
 			continue
 		}
 		for _, bb := range bodies {
-			if bb.claimOnly != "" && strings.Contains(bb.text, nq) {
+			if !bb.truncated && bb.claimOnly != "" && strings.Contains(bb.text, nq) {
 				return db.VerificationUnverified, bb.claimOnly
 			}
 		}
@@ -262,7 +255,7 @@ func assessBoundQuotes(quotes []string, bodies []boundBody) (status, note string
 		}
 		for _, bb := range bodies {
 			if bb.truncated {
-				return db.VerificationNotAssessed, "quote not found within read cap of bound evidence"
+				return db.VerificationNotAssessed, "evidence read incomplete: quote not found within read cap of bound evidence"
 			}
 		}
 		return db.VerificationUnverified, "quote not found in bound evidence: " + shortQuote(q)
@@ -423,7 +416,7 @@ func beaconObject(obj map[string]json.RawMessage) bool {
 
 func quoteInBodies(nq string, bodies []boundBody) bool {
 	for _, bb := range bodies {
-		if bb.nonText {
+		if bb.nonText || bb.truncated {
 			continue
 		}
 		if bb.restrictOutput {
