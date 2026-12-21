@@ -743,7 +743,9 @@ func commandMatchesMutatingHTTP(prog string, rest []callWord, shallow string, st
 		}
 		return false
 	}
-	return false
+	// find's -exec and GNU parallel's command list keep their child as a
+	// separate argv, which the shell parser never descends into.
+	return mutatingThroughExecWrapper(shallow)
 }
 
 func extractScriptPayloads(prog string, rest []callWord, stmt *syntax.Stmt) []string {
@@ -1128,7 +1130,7 @@ func unwrapSimpleCommand(words []callWord) (string, []callWord) {
 				}
 				break
 			}
-			words = rest[i:]
+			words = rest[min(i, len(rest)):]
 		case "timeout":
 			i := 0
 			for i < len(rest) && rest[i].Literal {
@@ -1151,7 +1153,7 @@ func unwrapSimpleCommand(words []callWord) (string, []callWord) {
 			if i < len(rest) {
 				i++
 			}
-			words = rest[i:]
+			words = rest[min(i, len(rest)):]
 		case "command", "nohup", "time":
 			i := 0
 			for i < len(rest) && rest[i].Literal && strings.HasPrefix(rest[i].Value, "-") {
@@ -1161,7 +1163,7 @@ func unwrapSimpleCommand(words []callWord) (string, []callWord) {
 				}
 				i++
 			}
-			words = rest[i:]
+			words = rest[min(i, len(rest)):]
 		case "nice":
 			i := 0
 			for i < len(rest) && rest[i].Literal {
@@ -1176,7 +1178,7 @@ func unwrapSimpleCommand(words []callWord) (string, []callWord) {
 				}
 				break
 			}
-			words = rest[i:]
+			words = rest[min(i, len(rest)):]
 		case "sudo":
 			i := 0
 			for i < len(rest) && rest[i].Literal {
@@ -1195,7 +1197,7 @@ func unwrapSimpleCommand(words []callWord) (string, []callWord) {
 				}
 				break
 			}
-			words = rest[i:]
+			words = rest[min(i, len(rest)):]
 		case "stdbuf":
 			i := 0
 			for i < len(rest) && rest[i].Literal {
@@ -1210,7 +1212,7 @@ func unwrapSimpleCommand(words []callWord) (string, []callWord) {
 				}
 				break
 			}
-			words = rest[i:]
+			words = rest[min(i, len(rest)):]
 		case "exec":
 			i := 0
 			for i < len(rest) && rest[i].Literal {
@@ -1232,7 +1234,7 @@ func unwrapSimpleCommand(words []callWord) (string, []callWord) {
 			if i >= len(rest) {
 				return prog, rest
 			}
-			words = rest[i:]
+			words = rest[min(i, len(rest)):]
 		case "busybox":
 			if len(rest) == 0 || (rest[0].Literal && strings.HasPrefix(rest[0].Value, "-")) {
 				return prog, rest
@@ -1263,7 +1265,7 @@ func unwrapSimpleCommand(words []callWord) (string, []callWord) {
 			if i >= len(rest) {
 				return prog, rest
 			}
-			words = rest[i:]
+			words = rest[min(i, len(rest)):]
 		default:
 			return prog, rest
 		}
@@ -2247,7 +2249,7 @@ func classifyHTTPActionOther(toolName string, input json.RawMessage, renderedTex
 	if text == "" && len(input) > 0 {
 		text = string(input)
 	}
-	mutating = textMatchesMutatingHTTP(text)
+	mutating = textMatchesMutatingHTTP(text) || mutatingThroughExecWrapper(text)
 	return hosts, mutating
 }
 
