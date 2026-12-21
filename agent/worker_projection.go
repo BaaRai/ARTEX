@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -162,6 +164,13 @@ func isHostTokenChar(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '.'
 }
 
+// startsWithHostRune is isHostTokenChar for the first rune of s, which may also
+// be a letter, mark or digit of an internationalized host name.
+func startsWithHostRune(s string) bool {
+	r, _ := utf8.DecodeRuneInString(s)
+	return s != "" && (isHostTokenChar(s[0]) || unicode.In(r, unicode.L, unicode.M, unicode.N))
+}
+
 func isIPv6TokenChar(b byte) bool {
 	return isHostTokenChar(b) || b == ':' || b == '%'
 }
@@ -216,7 +225,7 @@ func hostMatchesBoundary(hosts []string, text string) bool {
 			end := start + len(h)
 			leftOK := start == 0 || !isHostTokenChar(lower[start-1])
 			rightOK := end == len(lower) || !isHostTokenChar(lower[end]) ||
-				(lower[end] == '.' && (end+1 == len(lower) || !isHostTokenChar(lower[end+1])))
+				(lower[end] == '.' && !startsWithHostRune(lower[end+1:]))
 			if leftOK && rightOK {
 				return true
 			}
