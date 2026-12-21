@@ -36,6 +36,11 @@ type BrowserProxyConfig struct {
 	// reach the recording proxy, egress denials or passive signals. Nil uses
 	// IsChromiumBackgroundNoise.
 	NoiseFilter func(host, path string) bool
+	// AllowUnauthenticated permits a bare loopback client with no
+	// Proxy-Authorization when it targets this task-dedicated listener. This is
+	// required only for direct Chromium launches (Chromium rejects proxy URL
+	// userinfo); Playwright MCP clients should use AuthURL and leave this false.
+	AllowUnauthenticated bool
 }
 
 // BrowserProxy is a loopback HTTP proxy dedicated to one task's browser
@@ -43,13 +48,14 @@ type BrowserProxyConfig struct {
 // Playwright MCP's --proxy-server, whose credentials travel in the URL userinfo
 // (Playwright handles proxy authentication; direct Chromium does not).
 type BrowserProxy struct {
-	t       *Traffic
-	taskID  string
-	dial    PinDial
-	ln      net.Listener
-	url     string
-	authURL string
-	noise   func(host, path string) bool
+	t           *Traffic
+	taskID      string
+	dial        PinDial
+	ln          net.Listener
+	url         string
+	authURL     string
+	noise       func(host, path string) bool
+	allowUnauth bool
 
 	mu     sync.Mutex
 	conns  map[net.Conn]struct{}
@@ -80,7 +86,8 @@ func StartBrowserProxy(cfg BrowserProxyConfig) (*BrowserProxy, error) {
 	b := &BrowserProxy{
 		t: cfg.Traffic, taskID: taskID, dial: cfg.Dial,
 		ln: ln, url: base, authURL: cfg.Traffic.TaskProxyURL(base, taskID, false), noise: noise,
-		conns: map[net.Conn]struct{}{}, done: make(chan struct{}),
+		allowUnauth: cfg.AllowUnauthenticated,
+		conns:       map[net.Conn]struct{}{}, done: make(chan struct{}),
 	}
 	go b.acceptLoop()
 	return b, nil
@@ -193,6 +200,9 @@ func (b *BrowserProxy) handle(client net.Conn) {
 			writeBrowserProxyStatus(client, 407, "Proxy Authentication Required")
 			return
 		}
+	} else if !b.allowUnauth {
+		writeBrowserProxyStatus(client, 407, "Proxy Authentication Required")
+		return
 	}
 	if b.noise(req.host, req.path) {
 		writeBrowserProxyStatus(client, 403, "Forbidden")

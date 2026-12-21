@@ -191,6 +191,17 @@ WHERE e.task_id='101' AND e.url LIKE '%/plain/%' AND (lower(b.req_head) LIKE '%p
 		t.Fatalf("noise exchanges = %d err=%v", noiseRows, err)
 	}
 
+	// Without explicit AllowUnauthenticated, a bare URL request is refused.
+	bare := proxyClient(t, tr, bp101.URL())
+	resp, err = bare.Get("http://example.test/101/bare")
+	if err == nil {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode == 200 {
+			t.Fatal("unauthenticated browser proxy request was accepted by default")
+		}
+	}
+
 	// A task-scoped proxy rejects another task's signed credentials.
 	wrongURL, _ := url.Parse(bp101.URL())
 	authURL, _ := url.Parse(bp202.AuthURL())

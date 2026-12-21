@@ -32,6 +32,9 @@ func (s *Server) browserProxyForTask(taskID string) (*traffic.BrowserProxy, erro
 		TaskID:      taskID,
 		Dial:        s.m.browserTaskPinDial(taskID),
 		NoiseFilter: s.m.browserTaskNoiseFilter(taskID),
+		// Direct Chromium rejects userinfo in --proxy-server; it authenticates
+		// by reaching this task-dedicated loopback listener on its bare URL.
+		AllowUnauthenticated: true,
 	})
 	if err != nil {
 		return nil, err
