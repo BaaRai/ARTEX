@@ -4,7 +4,7 @@ import * as React from "react";
 
 import Link from "next/link";
 
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import {
   ActivityIcon,
   ArrowUpRightIcon,
@@ -27,8 +27,7 @@ import { api } from "@/lib/api";
 import { formatTokens } from "@/lib/format";
 import { POLL } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
-import { useLastData } from "@/lib/query/use-last-data";
-import type { Activity } from "@/lib/types";
+import type { Activity, Finding } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useActiveCompany } from "@/stores/company/company-store";
 
@@ -116,6 +115,8 @@ function SectionTitle({
 
 // ── page ─────────────────────────────────────────────────────────────────────
 
+const NO_FINDINGS: Finding[] = [];
+
 export default function DashboardPage() {
   // The sidebar's company switcher narrows the finding-derived panels to that
   // company (server-side `company` filter). Undefined means all companies.
@@ -130,10 +131,9 @@ export default function DashboardPage() {
   const findingsQuery = useQuery({
     queryKey: queryKeys.findings(undefined, company),
     queryFn: () => api.findings(undefined, company),
-    placeholderData: keepPreviousData,
     ...fast,
   });
-  const findings = useLastData(findingsQuery.data) ?? [];
+  const findings = findingsQuery.data ?? NO_FINDINGS;
   const stats = useQuery({ queryKey: queryKeys.stats(), queryFn: () => api.stats(), ...fast }).data ?? null;
   const settings = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings, ...fast }).data ?? null;
   const pending =
