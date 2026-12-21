@@ -290,6 +290,9 @@ func TestAcquireRechecksPauseAfterGlobalSlot(t *testing.T) {
 			if err := <-done; !errors.Is(err, context.DeadlineExceeded) {
 				t.Errorf("err = %v, want deadline exceeded", err)
 			}
+			if h.tokens < 4.9 {
+				t.Errorf("tokens %.2f after the cancellation, want the token back", h.tokens)
+			}
 			if len(g.global) != 0 || len(h.slots) != 0 || h.sent != 0 {
 				t.Errorf("global %d, host slots %d, sent %d; want all free and nothing sent", len(g.global), len(h.slots), h.sent)
 			}
