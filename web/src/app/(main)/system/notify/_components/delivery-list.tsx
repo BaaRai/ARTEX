@@ -97,7 +97,7 @@ export function DeliveryList({ channels }: { channels: NotificationChannel[] }) 
         <Button size="sm" variant="outline" onClick={() => void deliveries.refetch()} disabled={loading}>
           <RefreshCwIcon className={loading ? "animate-spin" : ""} /> {t("Refresh")}
         </Button>
-        <span className="text-muted-foreground ml-auto text-xs">{t("{count} in total", { count: total })}</span>
+        <span className="text-muted-foreground ms-auto text-xs">{t("{count} in total", { count: total })}</span>
       </div>
 
       <Card className="py-0">

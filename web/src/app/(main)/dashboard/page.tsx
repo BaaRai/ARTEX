@@ -580,7 +580,7 @@ export default function DashboardPage() {
             <ZapIcon className="size-3.5 text-muted-foreground" />
             {t("LLM token usage")}
             {/* Data source toggle: old = activity stats (includes historical tasks), new = the llm_usage metering ledger (more accurate, only covers data since it was enabled) */}
-            <div className="ml-1 flex gap-0.5 rounded-md border bg-muted/30 p-0.5">
+            <div className="ms-1 flex gap-0.5 rounded-md border bg-muted/30 p-0.5">
               {(
                 [
                   { v: "old", label: t("Old") },
@@ -888,7 +888,7 @@ export default function DashboardPage() {
                     <div className="text-[11px] font-medium">{kindLabel(a)}</div>
                     <div className="mt-0.5 truncate text-[10px] text-muted-foreground">{a.summary}</div>
                   </div>
-                  <div className="shrink-0 text-right">
+                  <div className="shrink-0 text-end">
                     <Badge variant="outline" className="px-1.5 py-0 text-[9px] text-muted-foreground">
                       {t(a.kind)}
                     </Badge>
@@ -968,7 +968,7 @@ export default function DashboardPage() {
               {["Task", "Status", "Engine", "Goal progress", "In flight", "Last activity"].map((h) => (
                 <th
                   key={h}
-                  className="px-4 py-2 text-left text-[9px] font-semibold uppercase tracking-widest text-muted-foreground first:pl-4"
+                  className="px-4 py-2 text-start text-[9px] font-semibold uppercase tracking-widest text-muted-foreground first:ps-4"
                 >
                   {t(h)}
                 </th>
@@ -1047,7 +1047,7 @@ export default function DashboardPage() {
             <div className="flex flex-col gap-2">
               {assetByType.map(([type, count]) => (
                 <div key={type} className="flex items-center gap-2 text-xs">
-                  <span className="w-8 shrink-0 text-right text-[10px] text-muted-foreground">
+                  <span className="w-8 shrink-0 text-end text-[10px] text-muted-foreground">
                     {ASSET_TYPE_LABELS[type] ?? type}
                   </span>
                   <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
@@ -1056,7 +1056,7 @@ export default function DashboardPage() {
                       style={{ width: `${(count / assetMax) * 100}%` }}
                     />
                   </div>
-                  <span className="w-4 text-right tabular-nums">{count}</span>
+                  <span className="w-4 text-end tabular-nums">{count}</span>
                 </div>
               ))}
             </div>

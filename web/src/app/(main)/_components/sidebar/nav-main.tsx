@@ -181,7 +181,7 @@ export function NavMain({ items }: NavMainProps) {
               >
                 <CollapsibleTrigger>
                   {group.label}
-                  <ChevronDown className="ml-auto transition-transform duration-200 group-data-[state=closed]/category:-rotate-90" />
+                  <ChevronDown className="ms-auto transition-transform duration-200 group-data-[state=closed]/category:-rotate-90" />
                 </CollapsibleTrigger>
               </SidebarGroupLabel>
               <CollapsibleContent>{menu}</CollapsibleContent>
@@ -329,7 +329,7 @@ function NavCollapsibleItem({ item, isActive, defaultOpen, isSubItemActive }: Na
           <SidebarMenuButton tooltip={item.title} isActive={isActive} disabled={item.disabled}>
             {Icon && <Icon />}
             <span>{item.title}</span>
-            <ChevronRight className="ml-auto transition-transform duration-200 group-data-[state=open]/collapsible:rotate-90" />
+            <ChevronRight className="ms-auto transition-transform duration-200 group-data-[state=open]/collapsible:rotate-90" />
           </SidebarMenuButton>
         </CollapsibleTrigger>
         <NavItemBadge badge={item.badge} />
