@@ -166,6 +166,7 @@ func TestDockerBackendRefreshesProxyAddrAfterRestart(t *testing.T) {
 	proxyIP := "172.29.0.2"
 	proxyStartedAt := "2026-12-21T10:00:00.000000001Z"
 	proxyInspects := 0
+	inspectFails := false
 
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
@@ -196,6 +197,10 @@ func TestDockerBackendRefreshesProxyAddrAfterRestart(t *testing.T) {
 			w.WriteHeader(http.StatusNotModified)
 		case "GET /containers/proxy-1/json":
 			proxyInspects++
+			if inspectFails {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
 			fmt.Fprintf(w, `{"State":{"StartedAt":%q},"NetworkSettings":{"Networks":{"artex-task-7":{"IPAddress":%q}}}}`, proxyStartedAt, proxyIP)
 		case "POST /containers/worker-1/exec":
 			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "exec-1"})
@@ -222,7 +227,11 @@ func TestDockerBackendRefreshesProxyAddrAfterRestart(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: Exec: %v", step, err)
 		}
-		if want := []string{"artex-egress-7", wantIP}; !slices.Equal(resp.ProxyHosts, want) {
+		want := []string{"artex-egress-7"}
+		if wantIP != "" {
+			want = append(want, wantIP)
+		}
+		if !slices.Equal(resp.ProxyHosts, want) {
 			t.Fatalf("%s: ProxyHosts = %q, want %q", step, resp.ProxyHosts, want)
 		}
 		if resp.ProxyRevision != wantRevision {
@@ -248,7 +257,15 @@ func TestDockerBackendRefreshesProxyAddrAfterRestart(t *testing.T) {
 	proxyIP = "172.29.0.5"
 	proxyStartedAt = "2026-12-21T10:05:00Z"
 	mu.Unlock()
-	exec("restarted", "172.29.0.5", 2, time.Date(2026, 12, 21, 10, 5, 0, 0, time.UTC).UnixNano())
+	restarted := time.Date(2026, 12, 21, 10, 5, 0, 0, time.UTC).UnixNano()
+	exec("restarted", "172.29.0.5", 2, restarted)
+
+	// The restart retires the address before the inspect, so a failed inspect
+	// reports only the name, at a revision a late report of 172.29.0.5 cannot match.
+	mu.Lock()
+	inspectFails = true
+	mu.Unlock()
+	exec("restarted, inspect failed", "", 3, restarted+1)
 }
 
 // A command reports the proxy address current when it finishes: another exec
