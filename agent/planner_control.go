@@ -62,9 +62,9 @@ func compactPlannerControlOverview(full map[string]any) map[string]any {
 func plannerOverviewData(ctx context.Context, tsx *ToolSet) (map[string]any, bool) {
 	full := tsx.graphOverviewDataFor(ctx, true)
 	if !plannerCompactViewEnabled() {
-		return full, false
+		return compactPlannerOverviewHistory(full), false
 	}
-	return compactPlannerControlOverview(full), true
+	return compactPlannerControlOverview(compactPlannerOverviewHistory(full)), true
 }
 
 func appendCompactPlannerLead(lead string, compact bool) string {
