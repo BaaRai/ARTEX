@@ -398,11 +398,11 @@ export function EgressOptIn({
         <label htmlFor={id}>{t("Also allow this target for the task's egress")}</label>
       </div>
       {lines.map((line, index) => (
-        <p key={`${index}-${line}`} className="pl-6">
+        <p key={`${index}-${line}`} className="ps-6">
           {line}
         </p>
       ))}
-      <p id={noteID} className="pl-6">
+      <p id={noteID} className="ps-6">
         {t(
           "Checking this writes the exact host and the addresses already shown. Those rows stay until you withdraw them. The proxy may later connect to a new address for that name. The grant is not limited to the pin's port, and an address looked up after you click is not included.",
         )}
