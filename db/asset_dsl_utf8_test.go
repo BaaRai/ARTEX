@@ -44,3 +44,55 @@ func TestParseDSLKeepsMultibyteValuesIntact(t *testing.T) {
 		}
 	}
 }
+
+// ASCII values and quoted values (including spaces and multibyte text) are
+// tokenised as before.
+func TestParseDSLKeepsASCIIAndQuotedValues(t *testing.T) {
+	cases := []struct {
+		query string
+		field string
+		value string
+	}{
+		{"domain=example.com", "domain", "example.com"},
+		{`title="hello world"`, "title", "hello world"},
+		{`title="公司"`, "title", "公司"},
+		{`title="a` + "\u00a0" + `b"`, "title", "a\u00a0b"},
+	}
+	for _, tc := range cases {
+		node, err := ParseDSL(tc.query)
+		if err != nil {
+			t.Errorf("ParseDSL(%q) = %v, want no error", tc.query, err)
+			continue
+		}
+		if node.kind != "leaf" || node.expr == nil {
+			t.Errorf("ParseDSL(%q) produced %s node with %d children, want a single leaf", tc.query, node.kind, len(node.children))
+			continue
+		}
+		if node.expr.Field != tc.field || node.expr.Value != tc.value {
+			t.Errorf("ParseDSL(%q) = field %q value %q, want field %q value %q",
+				tc.query, node.expr.Field, node.expr.Value, tc.field, tc.value)
+		}
+	}
+}
+
+// ASCII whitespace and a real NBSP (U+00A0) both separate tokens, consistent
+// with the strings.TrimSpace check at the start of ParseDSL.
+func TestParseDSLTreatsWhitespaceAsSeparator(t *testing.T) {
+	for _, sep := range []string{" ", "\t", "\n", "\r", "\u00a0"} {
+		query := sep + "domain=a" + sep + "AND" + sep + "domain=b" + sep
+		node, err := ParseDSL(query)
+		if err != nil {
+			t.Errorf("ParseDSL(%q) = %v, want no error", query, err)
+			continue
+		}
+		if node.kind != "and" || len(node.children) != 2 {
+			t.Errorf("ParseDSL(%q) produced %s node with %d children, want AND with 2", query, node.kind, len(node.children))
+			continue
+		}
+		for i, want := range []string{"a", "b"} {
+			if node.children[i].expr == nil || node.children[i].expr.Value != want {
+				t.Errorf("ParseDSL(%q) child %d = %+v, want value %q", query, i, node.children[i].expr, want)
+			}
+		}
+	}
+}
