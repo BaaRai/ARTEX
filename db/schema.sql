@@ -1764,3 +1764,27 @@ CREATE INDEX IF NOT EXISTS idx_coverage_frontier_task_state ON coverage_frontier
 CREATE INDEX IF NOT EXISTS idx_coverage_frontier_task_asset ON coverage_frontier(task_id, state, asset_id);
 CREATE UNIQUE INDEX IF NOT EXISTS coverage_ledger_task_cell_uidx ON coverage_ledger(task_id, surface, risk_area, vector);
 CREATE UNIQUE INDEX IF NOT EXISTS coverage_frontier_task_cell_uidx ON coverage_frontier(task_id, surface, risk_area, actor, vector);
+
+-- Approved extra directories for a task's worker filesystem policy. The agent
+-- requests a path (source='agent'); artex-runner forwards only approved rows,
+-- which artex-exec-wrap enforces with Landlock. decided_by records whether the
+-- LLM review ('model') or an operator ('human') settled the request.
+CREATE TABLE IF NOT EXISTS task_path_scope (
+    id                  BIGSERIAL PRIMARY KEY,
+    task_id             BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    path                TEXT NOT NULL,
+    access              TEXT NOT NULL CHECK (access IN ('read','write')),
+    source              TEXT NOT NULL DEFAULT 'agent' CHECK (source IN ('agent','manual')),
+    request_reason      TEXT,
+    reason              TEXT,
+    approved_by_operator BOOLEAN NOT NULL DEFAULT FALSE,
+    decided_by          TEXT NOT NULL DEFAULT '' CHECK (decided_by IN ('', 'model', 'human')),
+    decision_reason     TEXT,
+    decision_audit      JSONB,
+    review_claim        TEXT NOT NULL DEFAULT '',
+    review_claimed_at   TIMESTAMPTZ,
+    reviewed_at         TIMESTAMPTZ,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (task_id, path, access)
+);
+CREATE INDEX IF NOT EXISTS idx_task_path_scope_task ON task_path_scope(task_id);
