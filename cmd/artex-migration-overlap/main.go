@@ -30,7 +30,7 @@ func main() {
 		os.Exit(2)
 	}
 	lines := splitLines(string(raw))
-	if err := db.MigrationOverlap(lines); err != nil {
+	if err := db.MigrationOverlap(db.MigrationOverlapFocus, lines); err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		os.Exit(1)
 	}

@@ -8,7 +8,7 @@ import (
 func TestMigrationOverlap(t *testing.T) {
 	// The three pull requests in #1764 each added a different 0043 file.
 	// Each one is contiguous alone. Together they are not.
-	err := MigrationOverlap([]string{
+	err := MigrationOverlap(MigrationOverlapFocus, []string{
 		"this pull request\tdb/migrations/0043_llm_profile_request_timeout.sql",
 		"#1566\tdb/migrations/0043_other.sql",
 		"#1761\tdb/migrations/0043_dreamer_completed_lease.sql",
@@ -34,7 +34,7 @@ func TestMigrationOverlap(t *testing.T) {
 		t.Errorf("report mentions a file that does not collide: %s", got)
 	}
 
-	if err := MigrationOverlap([]string{
+	if err := MigrationOverlap(MigrationOverlapFocus, []string{
 		"this pull request\tdb/migrations/0043_one.sql",
 		"this pull request\tdb/migrations/0043_one.sql",
 		"#9\tdb/migrations/0044_two.sql",
@@ -42,11 +42,39 @@ func TestMigrationOverlap(t *testing.T) {
 		t.Fatalf("one file per version is not a collision: %v", err)
 	}
 
-	err = MigrationOverlap([]string{
+	err = MigrationOverlap(MigrationOverlapFocus, []string{
 		"this pull request\tdb/migrations/0045_a.sql",
 		"this pull request\tdb/migrations/0045_b.sql",
 	})
 	if err == nil || !strings.Contains(err.Error(), "this pull request (0045_a.sql)") || !strings.Contains(err.Error(), "this pull request (0045_b.sql)") {
 		t.Fatalf("one change with two files for 0045: %v", err)
+	}
+
+	// 0043_BAD.sql is not a migration name, so it is not this pull request's
+	// claim. Two other pull requests sharing 0043 are not its failure.
+	if err := MigrationOverlap(MigrationOverlapFocus, []string{
+		"this pull request\tdb/migrations/0043_BAD.sql",
+		"#1\tdb/migrations/0043_one.sql",
+		"#2\tdb/migrations/0043_two.sql",
+	}); err != nil {
+		t.Fatalf("invalid name is not a claim: %v", err)
+	}
+
+	// A subdirectory is still db/migrations, and the base name is the migration.
+	err = MigrationOverlap(MigrationOverlapFocus, []string{
+		"this pull request\tdb/migrations/sub/0043_ok.sql",
+		"#9\tdb/migrations/0043_other.sql",
+	})
+	if err == nil || !strings.Contains(err.Error(), "this pull request (0043_ok.sql)") || !strings.Contains(err.Error(), "#9 (0043_other.sql)") {
+		t.Fatalf("nested migration path: %v", err)
+	}
+
+	// Another pair can collide on 0049 without failing the request that added 0050.
+	if err := MigrationOverlap(MigrationOverlapFocus, []string{
+		"this pull request\tdb/migrations/0050_ok.sql",
+		"#1\tdb/migrations/0049_a.sql",
+		"#2\tdb/migrations/0049_b.sql",
+	}); err != nil {
+		t.Fatalf("a collision this pull request did not take: %v", err)
 	}
 }
