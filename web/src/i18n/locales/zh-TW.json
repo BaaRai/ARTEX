@@ -3051,7 +3051,7 @@
   "Header name is required": "請填寫標頭名稱",
   "Request timeout (seconds)": "請求逾時（秒）",
   "0 inherits the server settings for response headers and idle reads. A positive value sets each timeout separately to that many seconds (600 = 10 minutes). Use -1 to disable both. Connection tests also have a 30-second cap.": "填 0 沿用伺服器的回應標頭和閒置讀取逾時設定。填正數可分別限制這兩段等候時間，例如填 600 表示各 10 分鐘。填 -1 停用兩項逾時限制。測試連線另有 30 秒上限。",
-  "Draft connection succeeded \u00b7 {latency}ms \u00b7 {model}": "草稿設定連線成功 · {latency} 毫秒 · {model}",
+  "Draft connection succeeded · {latency}ms · {model}": "草稿設定連線成功 · {latency} 毫秒 · {model}",
   "Profile saved. The timeout was updated in another session.": "設定已儲存，逾時時間沿用其他工作階段更新後的值。",
   "Test saved profile": "測試已儲存的設定",
   "Connected, but the server did not confirm the timeout used for this test.": "已連線，但伺服器未確認本次測試使用的逾時設定。",
@@ -3059,5 +3059,6 @@
   "Saving reloads the active profile for new requests.": "儲存時會為後續請求重新載入目前啟用的設定。",
   "Profile saved, but the active profile could not be reloaded.": "設定已儲存，但無法重新載入目前啟用的設定。",
   "Active profile reloaded.": "已重新載入目前啟用的設定。",
-  "No active profile.": "目前沒有啟用的設定。"
+  "No active profile.": "目前沒有啟用的設定。",
+  "Failed to load tool visibility overrides": "載入工具可見性覆蓋失敗"
 }

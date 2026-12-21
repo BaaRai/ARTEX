@@ -3153,19 +3153,35 @@ func (s *ExplorationStore) ActivityTraceForTerminalIntent(nodeID int64, limit in
 	return scanTrace(rows)
 }
 
+// traceSearchWhere returns the ILIKE predicate for worker-trace searches.
+// summary-only is the fast default for global trace search; detail search is
+// opt-in because detail is large (TOAST) and its trigram matches are expensive.
+func traceSearchWhere(alias string, includeDetail bool, placeholder string) string {
+	if includeDetail {
+		return fmt.Sprintf("(%ssummary ILIKE %s ESCAPE '\\' OR %sdetail ILIKE %s ESCAPE '\\')", alias, placeholder, alias, placeholder)
+	}
+	return fmt.Sprintf("%ssummary ILIKE %s ESCAPE '\\'", alias, placeholder)
+}
+
 // ActivityTraceSearch finds steps whose summary OR detail matches q
 // (case-insensitive), returning summaries only. nodeID != nil scopes to one work;
 // nil searches across ALL works (node_id IS NOT NULL — planner/main steps have no
 // node_id, so this cleanly means "worker traces"). thinking/usage rows dropped.
 func (s *ExplorationStore) ActivityTraceSearch(nodeID *int64, q string, limit int, spillRoots ...string) ([]Activity, error) {
-	return s.activityTraceSearch(nodeID, q, limit, spillRoots, nil)
+	return s.ActivityTraceSearchContext(context.Background(), nodeID, q, limit, spillRoots...)
+}
+
+// ActivityTraceSearchContext is ActivityTraceSearch with a caller-controlled
+// context deadline for bounded tool searches.
+func (s *ExplorationStore) ActivityTraceSearchContext(ctx context.Context, nodeID *int64, q string, limit int, spillRoots ...string) ([]Activity, error) {
+	return s.activityTraceSearch(ctx, nodeID, q, limit, true, spillRoots, nil)
 }
 
 func escapeLikeLiteral(q string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q)
 }
 
-func (s *ExplorationStore) activityTraceSearch(nodeID *int64, q string, limit int, spillRoots []string, budget *int64) ([]Activity, error) {
+func (s *ExplorationStore) activityTraceSearch(ctx context.Context, nodeID *int64, q string, limit int, includeDetail bool, spillRoots []string, budget *int64) ([]Activity, error) {
 	if limit <= 0 {
 		limit = 100
 	}
@@ -3175,14 +3191,14 @@ func (s *ExplorationStore) activityTraceSearch(nodeID *int64, q string, limit in
 	var err error
 	if nodeID != nil {
 		sqlLimit, spillCond, orderBy := traceSearchBounds(limit, spill, "", "$3")
-		rows, err = s.db.Query(`SELECT `+traceSearchCols+`
+		rows, err = s.db.QueryContext(ctx, `SELECT `+traceSearchCols+`
 FROM activity WHERE exploration_id=$1 AND node_id=$2 AND kind NOT IN ('thinking','usage')
-AND (summary ILIKE $3 ESCAPE '\' OR detail ILIKE $3 ESCAPE '\'`+spillCond+`)`+orderBy+` LIMIT $4`, s.expID, *nodeID, like, sqlLimit)
+AND (`+traceSearchWhere("", includeDetail, "$3")+spillCond+`)`+orderBy+` LIMIT $4`, s.expID, *nodeID, like, sqlLimit)
 	} else {
 		sqlLimit, spillCond, orderBy := traceSearchBounds(limit, spill, "", "$2")
-		rows, err = s.db.Query(`SELECT `+traceSearchCols+`
+		rows, err = s.db.QueryContext(ctx, `SELECT `+traceSearchCols+`
 FROM activity WHERE exploration_id=$1 AND node_id IS NOT NULL AND kind NOT IN ('thinking','usage')
-AND (summary ILIKE $2 ESCAPE '\' OR detail ILIKE $2 ESCAPE '\'`+spillCond+`)`+orderBy+` LIMIT $3`, s.expID, like, sqlLimit)
+AND (`+traceSearchWhere("", includeDetail, "$2")+spillCond+`)`+orderBy+` LIMIT $3`, s.expID, like, sqlLimit)
 	}
 	if err != nil {
 		return nil, err
@@ -3194,17 +3210,27 @@ AND (summary ILIKE $2 ESCAPE '\' OR detail ILIKE $2 ESCAPE '\'`+spillCond+`)`+or
 // ActivityTraceSearchForTerminalIntent is the scoped inherited search variant;
 // terminal eligibility is evaluated by the same statement that reads the rows.
 func (s *ExplorationStore) ActivityTraceSearchForTerminalIntent(nodeID int64, q string, limit int) ([]Activity, error) {
+	return s.ActivityTraceSearchForTerminalIntentContext(context.Background(), nodeID, q, limit)
+}
+
+// ActivityTraceSearchForTerminalIntentContext is ActivityTraceSearchForTerminalIntent
+// with a caller-controlled context deadline.
+func (s *ExplorationStore) ActivityTraceSearchForTerminalIntentContext(ctx context.Context, nodeID int64, q string, limit int) ([]Activity, error) {
+	return s.activityTraceSearchForTerminalIntent(ctx, nodeID, q, limit, true)
+}
+
+func (s *ExplorationStore) activityTraceSearchForTerminalIntent(ctx context.Context, nodeID int64, q string, limit int, includeDetail bool) ([]Activity, error) {
 	if limit <= 0 {
 		limit = 100
 	}
 	like := "%" + escapeLikeLiteral(q) + "%"
-	rows, err := s.db.Query(`SELECT a.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''), COALESCE(a.tool,''), a.is_error, COALESCE(a.summary,'')
+	rows, err := s.db.QueryContext(ctx, `SELECT a.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''), COALESCE(a.tool,''), a.is_error, COALESCE(a.summary,'')
 	FROM activity a
 	JOIN exploration_nodes n ON n.id=a.node_id AND n.exploration_id=a.exploration_id
 	WHERE a.exploration_id=$1 AND a.node_id=$2 AND n.kind='intent'
 	  AND n.state IN ('done','blocked','exhausted','stopped')
 	  AND a.kind NOT IN ('thinking','usage')
-	  AND (a.summary ILIKE $3 ESCAPE '\' OR a.detail ILIKE $3 ESCAPE '\')
+	  AND `+traceSearchWhere("a.", includeDetail, "$3")+`
 	ORDER BY a.id LIMIT $4`, s.expID, nodeID, like, limit)
 	if err != nil {
 		return nil, err
@@ -3216,22 +3242,28 @@ func (s *ExplorationStore) ActivityTraceSearchForTerminalIntent(nodeID int64, q 
 // ActivityTraceSearchTerminalIntents searches inherited worker history without
 // exposing planner/main rows or work that is still open/running in the source.
 func (s *ExplorationStore) ActivityTraceSearchTerminalIntents(q string, limit int, spillRoots ...string) ([]Activity, error) {
-	return s.activityTraceSearchTerminalIntents(q, limit, spillRoots, nil)
+	return s.ActivityTraceSearchTerminalIntentsContext(context.Background(), q, limit, true, spillRoots...)
 }
 
-func (s *ExplorationStore) activityTraceSearchTerminalIntents(q string, limit int, spillRoots []string, budget *int64) ([]Activity, error) {
+// ActivityTraceSearchTerminalIntentsContext is ActivityTraceSearchTerminalIntents
+// with a caller-controlled context deadline and summary-only option.
+func (s *ExplorationStore) ActivityTraceSearchTerminalIntentsContext(ctx context.Context, q string, limit int, includeDetail bool, spillRoots ...string) ([]Activity, error) {
+	return s.activityTraceSearchTerminalIntents(ctx, q, limit, includeDetail, spillRoots, nil)
+}
+
+func (s *ExplorationStore) activityTraceSearchTerminalIntents(ctx context.Context, q string, limit int, includeDetail bool, spillRoots []string, budget *int64) ([]Activity, error) {
 	if limit <= 0 {
 		limit = 100
 	}
 	like := "%" + escapeLikeLiteral(q) + "%"
 	sqlLimit, spillCond, orderBy := traceSearchBounds(limit, len(spillRoots) > 0, "a.", "$2")
-	rows, err := s.db.Query(`SELECT a.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''), COALESCE(a.tool,''), a.is_error, COALESCE(a.summary,''), COALESCE(a.detail,'')
+	rows, err := s.db.QueryContext(ctx, `SELECT a.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''), COALESCE(a.tool,''), a.is_error, COALESCE(a.summary,''), COALESCE(a.detail,'')
 	FROM activity a
 	JOIN exploration_nodes n ON n.id=a.node_id AND n.exploration_id=a.exploration_id
 	WHERE a.exploration_id=$1 AND n.kind='intent'
 	  AND n.state IN ('done','blocked','exhausted','stopped')
 	  AND a.kind NOT IN ('thinking','usage')
-	  AND (a.summary ILIKE $2 ESCAPE '\' OR a.detail ILIKE $2 ESCAPE '\'`+spillCond+`)`+orderBy+` LIMIT $3`, s.expID, like, sqlLimit)
+	  AND (`+traceSearchWhere("a.", includeDetail, "$2")+spillCond+`)`+orderBy+` LIMIT $3`, s.expID, like, sqlLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -3327,22 +3359,28 @@ WHERE ea.asset_id = ANY($1::bigint[]) AND en.exploration_id = $2 AND en.kind IN 
 // search_all_worker_traces doesn't return its own in-progress trace (which is
 // already in its context). excludeNodeID<=0 → no exclusion (searches all nodes).
 func (s *ExplorationStore) ActivityTraceSearchExcluding(excludeNodeID int64, q string, limit int, spillRoots ...string) ([]Activity, error) {
-	return s.activityTraceSearchExcluding(excludeNodeID, q, limit, spillRoots, nil)
+	return s.ActivityTraceSearchExcludingContext(context.Background(), excludeNodeID, q, limit, true, spillRoots...)
 }
 
-func (s *ExplorationStore) activityTraceSearchExcluding(excludeNodeID int64, q string, limit int, spillRoots []string, budget *int64) ([]Activity, error) {
+// ActivityTraceSearchExcludingContext is ActivityTraceSearchExcluding with a
+// caller-controlled context deadline and summary-only option.
+func (s *ExplorationStore) ActivityTraceSearchExcludingContext(ctx context.Context, excludeNodeID int64, q string, limit int, includeDetail bool, spillRoots ...string) ([]Activity, error) {
+	return s.activityTraceSearchExcluding(ctx, excludeNodeID, q, limit, includeDetail, spillRoots, nil)
+}
+
+func (s *ExplorationStore) activityTraceSearchExcluding(ctx context.Context, excludeNodeID int64, q string, limit int, includeDetail bool, spillRoots []string, budget *int64) ([]Activity, error) {
 	if excludeNodeID <= 0 {
-		return s.activityTraceSearch(nil, q, limit, spillRoots, budget)
+		return s.activityTraceSearch(ctx, nil, q, limit, includeDetail, spillRoots, budget)
 	}
 	if limit <= 0 {
 		limit = 100
 	}
 	like := "%" + escapeLikeLiteral(q) + "%"
 	sqlLimit, spillCond, orderBy := traceSearchBounds(limit, len(spillRoots) > 0, "", "$3")
-	rows, err := s.db.Query(`SELECT `+traceSearchCols+`
+	rows, err := s.db.QueryContext(ctx, `SELECT `+traceSearchCols+`
 FROM activity WHERE exploration_id=$1 AND node_id IS NOT NULL AND node_id <> $2
 AND kind NOT IN ('thinking','usage')
-AND (summary ILIKE $3 ESCAPE '\' OR detail ILIKE $3 ESCAPE '\'`+spillCond+`)`+orderBy+` LIMIT $4`, s.expID, excludeNodeID, like, sqlLimit)
+AND (`+traceSearchWhere("", includeDetail, "$3")+spillCond+`)`+orderBy+` LIMIT $4`, s.expID, excludeNodeID, like, sqlLimit)
 	if err != nil {
 		return nil, err
 	}

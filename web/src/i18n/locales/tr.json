@@ -3051,7 +3051,7 @@
   "Header name is required": "Başlık adı zorunludur",
   "Request timeout (seconds)": "İstek zaman aşımı (saniye)",
   "0 inherits the server settings for response headers and idle reads. A positive value sets each timeout separately to that many seconds (600 = 10 minutes). Use -1 to disable both. Connection tests also have a 30-second cap.": "Yanıt başlıkları ve boşta okuma için sunucu ayarlarını kullanmak üzere 0 girin. Pozitif değer her iki süreyi de saniye olarak belirler (600 = 10 dakika). İki zaman aşımını da kapatmak için -1 girin. Bağlantı testi ayrıca 30 saniye ile sınırlıdır.",
-  "Draft connection succeeded \u00b7 {latency}ms \u00b7 {model}": "Taslak bağlantısı başarılı · {latency} ms · {model}",
+  "Draft connection succeeded · {latency}ms · {model}": "Taslak bağlantısı başarılı · {latency} ms · {model}",
   "Profile saved. The timeout was updated in another session.": "Profil kaydedildi. Zaman aşımı başka bir oturumda güncellendi.",
   "Test saved profile": "Kayıtlı profili test et",
   "Connected, but the server did not confirm the timeout used for this test.": "Bağlantı kuruldu ancak sunucu bu testte kullanılan zaman aşımı süresini doğrulamadı.",
@@ -3059,5 +3059,6 @@
   "Saving reloads the active profile for new requests.": "Kaydedildiğinde etkin profil yeni istekler için yeniden yüklenir.",
   "Profile saved, but the active profile could not be reloaded.": "Profil kaydedildi ancak etkin profil yeniden yüklenemedi.",
   "Active profile reloaded.": "Etkin profil yeniden yüklendi.",
-  "No active profile.": "Etkin profil yok."
+  "No active profile.": "Etkin profil yok.",
+  "Failed to load tool visibility overrides": "Araç görünürlük geçersiz kılmaları yüklenemedi"
 }

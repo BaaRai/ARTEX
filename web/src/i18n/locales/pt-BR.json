@@ -3051,7 +3051,7 @@
   "Header name is required": "O nome do cabeçalho é obrigatório",
   "Request timeout (seconds)": "Tempo limite da requisição (segundos)",
   "0 inherits the server settings for response headers and idle reads. A positive value sets each timeout separately to that many seconds (600 = 10 minutes). Use -1 to disable both. Connection tests also have a 30-second cap.": "Use 0 para herdar os limites do servidor para cabeçalhos e leituras. Um valor positivo define cada limite em segundos (600 = 10 minutos). Use -1 para desativar os dois limites. O teste de conexão também tem limite de 30 segundos.",
-  "Draft connection succeeded \u00b7 {latency}ms \u00b7 {model}": "Conexão com o rascunho bem-sucedida · {latency} ms · {model}",
+  "Draft connection succeeded · {latency}ms · {model}": "Conexão com o rascunho bem-sucedida · {latency} ms · {model}",
   "Profile saved. The timeout was updated in another session.": "Perfil salvo. O tempo limite foi atualizado em outra sessão.",
   "Test saved profile": "Testar perfil salvo",
   "Connected, but the server did not confirm the timeout used for this test.": "Conexão estabelecida, mas o servidor não confirmou o tempo limite usado neste teste.",
@@ -3059,5 +3059,6 @@
   "Saving reloads the active profile for new requests.": "Ao salvar, o perfil ativo é recarregado para novas solicitações.",
   "Profile saved, but the active profile could not be reloaded.": "Perfil salvo, mas não foi possível recarregar o perfil ativo.",
   "Active profile reloaded.": "Perfil ativo recarregado.",
-  "No active profile.": "Nenhum perfil ativo."
+  "No active profile.": "Nenhum perfil ativo.",
+  "Failed to load tool visibility overrides": "Falha ao carregar as substituições de visibilidade de ferramentas"
 }

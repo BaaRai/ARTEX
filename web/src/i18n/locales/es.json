@@ -3059,5 +3059,6 @@
   "Saving reloads the active profile for new requests.": "Al guardar se vuelve a cargar el perfil activo para las nuevas solicitudes.",
   "Profile saved, but the active profile could not be reloaded.": "Perfil guardado, pero no se pudo volver a cargar el perfil activo.",
   "Active profile reloaded.": "Se ha vuelto a cargar el perfil activo.",
-  "No active profile.": "No hay ningún perfil activo."
+  "No active profile.": "No hay ningún perfil activo.",
+  "Failed to load tool visibility overrides": "Error al cargar las anulaciones de visibilidad de herramientas"
 }

@@ -295,23 +295,38 @@ func (s *ExplorationStore) ActivityDetailWithSources(id int64) (string, error) {
 // by get_worker_trace. A node id resolves to at most one exploration because
 // exploration node ids are global.
 func (s *ExplorationStore) ActivityTraceSearchWithSources(nodeID int64, q string, limit int) ([]Activity, error) {
-	acts, err := s.ActivityTraceSearch(&nodeID, q, limit)
+	return s.ActivityTraceSearchWithSourcesContext(context.Background(), nodeID, q, limit)
+}
+
+// ActivityTraceSearchWithSourcesContext is ActivityTraceSearchWithSources with a
+// caller-controlled context deadline.
+func (s *ExplorationStore) ActivityTraceSearchWithSourcesContext(ctx context.Context, nodeID int64, q string, limit int) ([]Activity, error) {
+	acts, err := s.activityTraceSearch(ctx, &nodeID, q, limit, true, nil, nil)
 	if err != nil || len(acts) > 0 {
 		return acts, err
 	}
-	sources, err := s.DirectSourceStores()
+	// If the intent exists in this exploration, there is nothing to inherit for
+	// this node id; avoid querying every direct source for a local node.
+	localNode, nodeErr := s.GetNodeContext(ctx, nodeID)
+	if nodeErr != nil {
+		return nil, nodeErr
+	}
+	if localNode != nil {
+		return acts, nil
+	}
+	sources, err := s.DirectSourceStoresContext(ctx)
 	if err != nil {
 		return nil, err
 	}
 	for _, source := range sources {
-		node, nodeErr := source.Store.GetNode(nodeID)
+		node, nodeErr := source.Store.GetNodeContext(ctx, nodeID)
 		if nodeErr != nil {
 			return nil, nodeErr
 		}
 		if node == nil || node.Kind != KindIntent {
 			continue
 		}
-		acts, err = source.Store.ActivityTraceSearchForTerminalIntent(nodeID, q, limit)
+		acts, err = source.Store.activityTraceSearchForTerminalIntent(ctx, nodeID, q, limit, true)
 		if err != nil {
 			return nil, err
 		}
@@ -328,22 +343,28 @@ func (s *ExplorationStore) ActivityTraceSearchWithSources(nodeID int64, q string
 // also searches the full output spilled behind <persisted-output> pointers
 // (only files inside those roots are read).
 func (s *ExplorationStore) ActivityTraceSearchAllWithSources(excludeNodeID int64, q string, limit int, spillRoots ...string) ([]Activity, error) {
+	return s.ActivityTraceSearchAllWithSourcesContext(context.Background(), excludeNodeID, q, limit, true, spillRoots...)
+}
+
+// ActivityTraceSearchAllWithSourcesContext is ActivityTraceSearchAllWithSources
+// with a caller-controlled context deadline and summary-only option.
+func (s *ExplorationStore) ActivityTraceSearchAllWithSourcesContext(ctx context.Context, excludeNodeID int64, q string, limit int, includeDetail bool, spillRoots ...string) ([]Activity, error) {
 	if limit <= 0 {
 		limit = 100
 	}
 	// One spill byte budget covers the whole aggregate request: the local
 	// search and every source search draw from the same remaining bytes.
 	budget := int64(spillSearchByteBudget)
-	out, err := s.activityTraceSearchExcluding(excludeNodeID, q, limit, spillRoots, &budget)
+	out, err := s.activityTraceSearchExcluding(ctx, excludeNodeID, q, limit, includeDetail, spillRoots, &budget)
 	if err != nil {
 		return nil, err
 	}
-	sources, err := s.DirectSourceStores()
+	sources, err := s.DirectSourceStoresContext(ctx)
 	if err != nil {
 		return nil, err
 	}
 	for _, source := range sources {
-		acts, err := source.Store.activityTraceSearchTerminalIntents(q, limit, spillRoots, &budget)
+		acts, err := source.Store.activityTraceSearchTerminalIntents(ctx, q, limit, includeDetail, spillRoots, &budget)
 		if err != nil {
 			return nil, err
 		}

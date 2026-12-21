@@ -3051,7 +3051,7 @@
   "Header name is required": "请填写请求头名称",
   "Request timeout (seconds)": "请求超时（秒）",
   "0 inherits the server settings for response headers and idle reads. A positive value sets each timeout separately to that many seconds (600 = 10 minutes). Use -1 to disable both. Connection tests also have a 30-second cap.": "填 0 继承服务端的响应头和空闲读取超时。填正数可分别限制这两段等待时间，例如填 600 表示各 10 分钟。填 -1 关闭两项超时。测试连接另有 30 秒上限。",
-  "Draft connection succeeded \u00b7 {latency}ms \u00b7 {model}": "草稿配置连接成功 · {latency} 毫秒 · {model}",
+  "Draft connection succeeded · {latency}ms · {model}": "草稿配置连接成功 · {latency} 毫秒 · {model}",
   "Profile saved. The timeout was updated in another session.": "配置已保存，超时时间沿用其他会话更新后的值。",
   "Test saved profile": "测试已保存的配置",
   "Connected, but the server did not confirm the timeout used for this test.": "已连接，但服务端未确认本次测试使用的超时时间。",
@@ -3059,5 +3059,6 @@
   "Saving reloads the active profile for new requests.": "保存时会为后续请求重新加载当前激活的配置。",
   "Profile saved, but the active profile could not be reloaded.": "配置已保存，但重新加载当前激活的配置失败。",
   "Active profile reloaded.": "已重新加载当前激活的配置。",
-  "No active profile.": "当前没有激活的配置。"
+  "No active profile.": "当前没有激活的配置。",
+  "Failed to load tool visibility overrides": "加载工具可见性覆盖失败"
 }
