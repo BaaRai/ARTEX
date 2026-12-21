@@ -530,7 +530,7 @@ export default function NotifyPage() {
           <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4">
             <div className="grid gap-4 py-4">
               <div className="grid gap-2">
-                <Label>{t("Channel type")}</Label>
+                <Label htmlFor="n-kind">{t("Channel type")}</Label>
                 <Select
                   value={form.kind}
                   onValueChange={(v) => {
@@ -539,7 +539,7 @@ export default function NotifyPage() {
                   }}
                   disabled={!!editing}
                 >
-                  <SelectTrigger>
+                  <SelectTrigger id="n-kind">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -588,9 +588,9 @@ export default function NotifyPage() {
               )}
 
               <div className="grid gap-2">
-                <Label>{t("Delivery timing")}</Label>
+                <Label htmlFor="n-mode">{t("Delivery timing")}</Label>
                 <Select value={form.mode} onValueChange={(v) => setF({ mode: v as "realtime" | "digest" })}>
-                  <SelectTrigger>
+                  <SelectTrigger id="n-mode">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -626,12 +626,12 @@ export default function NotifyPage() {
                 <p className="mb-3 text-sm font-medium">{t("Filter rules (empty = no filtering)")}</p>
                 <div className="grid gap-4">
                   <div className="grid gap-2">
-                    <Label>{t("Minimum severity")}</Label>
+                    <Label htmlFor="n-min-severity">{t("Minimum severity")}</Label>
                     <Select
                       value={form.minSeverity || "all"}
                       onValueChange={(v) => setF({ minSeverity: v === "all" ? "" : v })}
                     >
-                      <SelectTrigger>
+                      <SelectTrigger id="n-min-severity">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>

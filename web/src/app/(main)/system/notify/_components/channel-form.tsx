@@ -65,9 +65,9 @@ export function ConfigField({
   if (def.kind === "select") {
     return (
       <div className="grid gap-2">
-        <Label>{def.label}</Label>
+        <Label htmlFor={id}>{def.label}</Label>
         <Select value={raw || def.options?.[0]?.value} onValueChange={onChange}>
-          <SelectTrigger>
+          <SelectTrigger id={id}>
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
