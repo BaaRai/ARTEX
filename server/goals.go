@@ -14,6 +14,8 @@ import (
 	"github.com/Autumn-27/artex/db"
 )
 
+var errTaskTerminal = errors.New("task is terminal and cannot be revived automatically")
+
 type goalSpec struct {
 	Text      string
 	VulnClass string
@@ -168,8 +170,8 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 	if !wasTerminal && s.engine.isSettling(t.ID) {
 		return false, fmt.Errorf("%w: task %s", errTaskSettling, t.ID)
 	}
-	if blockTimeoutRevive && lifecycle.Status == "timeout" {
-		return false, fmt.Errorf("task %s is timed out and cannot be revived automatically", t.ID)
+	if blockTimeoutRevive && isTerminalStatus(lifecycle.Status) {
+		return false, fmt.Errorf("%w: task %s (%s)", errTaskTerminal, t.ID, lifecycle.Status)
 	}
 	if wasTerminal {
 		if err := s.engine.checkPlanBudget(t.ID); err != nil {
@@ -486,7 +488,7 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 					if text == "" {
 						continue
 					}
-					vc, _ := p["vuln_class"].(string)
+					vc, _ := p["vulnclass"].(string)
 					specs = append(specs, goalSpec{Text: text, VulnClass: strings.TrimSpace(vc)})
 				}
 				if len(specs) > 0 {

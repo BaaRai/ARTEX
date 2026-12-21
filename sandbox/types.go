@@ -293,6 +293,9 @@ type HealthResponse struct {
 	// LandlockPaths lists base grants including inherited policy rights.
 	// Neither this table nor the ABI probe confirms per-worker enforcement.
 	LandlockPaths []PolicyPath `json:"landlock_paths,omitempty"`
+	// NeverCIDRs lists runner-enforced hard-deny prefixes when the backend
+	// exposes them so panel diagnostics can classify them as denied_hard.
+	NeverCIDRs []string `json:"never_cidrs,omitempty"`
 }
 
 // PolicyPath is one row of the admin-visible filesystem manifest.

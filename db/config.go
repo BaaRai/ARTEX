@@ -1205,10 +1205,16 @@ func renameMCPVisibilityTx(tx *sql.Tx, serverID int64, oldName, newName string) 
 	oldPrefix := "mcp__" + oldName + "__"
 	newPrefix := "mcp__" + newName + "__"
 	escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(oldPrefix)
-	_, err := tx.Exec(`UPDATE agent_visibility
+	if _, err := tx.Exec(`UPDATE agent_visibility
 SET mcp_tool_name = $2 || substring(mcp_tool_name FROM length($1) + 1)
 WHERE resource_kind='mcp' AND resource_id=$3
-  AND mcp_tool_name LIKE ($4 || '%') ESCAPE '\'`, oldPrefix, newPrefix, serverID, escaped)
+  AND mcp_tool_name LIKE ($4 || '%') ESCAPE '\'`, oldPrefix, newPrefix, serverID, escaped); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`UPDATE mcp_tools_cache
+SET tool_name = $2 || substring(tool_name FROM length($1) + 1)
+WHERE server_id=$3
+  AND tool_name LIKE ($4 || '%') ESCAPE '\'`, oldPrefix, newPrefix, serverID, escaped)
 	return err
 }
 
@@ -1230,7 +1236,7 @@ func (d *DB) SaveMCPResetting(m *MCPServer, reset bool) (int64, error) {
 			return 0, err
 		}
 	} else {
-		if err := tx.QueryRow(`SELECT name FROM mcp_servers WHERE id=$1`, m.ID).Scan(&oldName); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		if err := tx.QueryRow(`SELECT name FROM mcp_servers WHERE id=$1 FOR UPDATE`, m.ID).Scan(&oldName); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return 0, err
 		}
 		if _, err := tx.Exec(`UPDATE mcp_servers SET name=$1,transport=$2,command=NULLIF($3,''),args=$4,env=$5,url=NULLIF($6,''),enabled=$7,insecure=$8,timeout_seconds=$9,ca_cert=NULLIF($10,''),eager_schema=$11 WHERE id=$12`,
@@ -1278,7 +1284,7 @@ func (d *DB) SaveMCPAtResetting(m *MCPServer, revision time.Time, reset bool) (b
 	}
 	defer tx.Rollback()
 	var oldName string
-	if err := tx.QueryRow(`SELECT name FROM mcp_servers WHERE id=$1 AND updated_at=$2`, m.ID, revision).Scan(&oldName); err != nil {
+	if err := tx.QueryRow(`SELECT name FROM mcp_servers WHERE id=$1 AND updated_at=$2 FOR UPDATE`, m.ID, revision).Scan(&oldName); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, nil
 		}

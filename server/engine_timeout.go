@@ -73,6 +73,23 @@ func (e *Engine) beginTaskOperation(taskID string) bool {
 	return true
 }
 
+// beginRunningTaskOperation is beginTaskOperation additionally rejecting a
+// paused task under the same lock pair so pause and admission cannot interleave.
+func (e *Engine) beginRunningTaskOperation(taskID string) bool {
+	e.deleteMu.RLock()
+	defer e.deleteMu.RUnlock()
+	if e.IsDeleting(taskID) || e.IsPaused(taskID) {
+		return false
+	}
+	e.runtimeMu.Lock()
+	defer e.runtimeMu.Unlock()
+	if e.draining || e.IsPaused(taskID) {
+		return false
+	}
+	atomic.AddInt64(e.inflightCounter(taskID), 1)
+	return true
+}
+
 func (e *Engine) decInflight(taskID string) { atomic.AddInt64(e.inflightCounter(taskID), -1) }
 func (e *Engine) inflightCount(taskID string) int64 {
 	return atomic.LoadInt64(e.inflightCounter(taskID))

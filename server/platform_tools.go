@@ -574,13 +574,14 @@ func (s *Server) toolUpdateMCP() actool.CoreTool {
 				// explicit env so stored credentials are never sent elsewhere.
 				candidate := a.toDB()
 				candidate.Env = stored.Env
+				candidate.TimeoutSeconds = stored.TimeoutSeconds
 				destChanged := !sameMCPConnectionConfig(stored, candidate)
 				if destChanged && len(stored.Env) > 0 && string(stored.Env) != "{}" && string(stored.Env) != "null" {
 					return actool.Errorf("changing MCP connection settings (transport, url, command, or args) requires explicit env values so stored credentials are not sent to a new destination"), nil
 				}
 				a.Env = stored.Env
 				updated = a.toDB()
-				configChanged = destChanged
+				configChanged = !sameMCPConnectionConfig(stored, updated)
 			} else {
 				configChanged = !sameMCPConnectionConfig(stored, updated)
 			}

@@ -47,9 +47,10 @@ type ToolStat struct {
 	Total  int    `json:"total"`
 	Errors int    `json:"errors"`
 	// Latency percentiles (ms) from the tool_usage ledger, when recorded.
-	P50Ms int `json:"p50_ms,omitempty"`
-	P95Ms int `json:"p95_ms,omitempty"`
-	MaxMs int `json:"max_ms,omitempty"`
+	// Pointers preserve legitimate 0 ms measurements while omitting absent ones.
+	P50Ms *int `json:"p50_ms,omitempty"`
+	P95Ms *int `json:"p95_ms,omitempty"`
+	MaxMs *int `json:"max_ms,omitempty"`
 }
 
 // ToolStats counts executions grouped by tool under the same filters

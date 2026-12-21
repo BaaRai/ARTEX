@@ -51,7 +51,8 @@ func (s *Server) pgToolStats(w http.ResponseWriter, r *http.Request) {
 		}
 		for i := range stats {
 			if l, ok := byTool[stats[i].Tool]; ok {
-				stats[i].P50Ms, stats[i].P95Ms, stats[i].MaxMs = l.P50Ms, l.P95Ms, l.MaxMs
+				p50, p95, maxMs := l.P50Ms, l.P95Ms, l.MaxMs
+				stats[i].P50Ms, stats[i].P95Ms, stats[i].MaxMs = &p50, &p95, &maxMs
 			}
 		}
 	}

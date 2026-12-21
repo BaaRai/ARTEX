@@ -177,7 +177,7 @@ func (s *Server) sendWorkerMessage(w http.ResponseWriter, r *http.Request) {
 // from the whole member set. The Worker uses the per-entry markers to drop
 // members this transcript already recorded, so a retried old instruction
 // batched with fresh input is not delivered again, while a fresh one still is.
-func mergePendingIntoRun(pending []db.IntentMessage, requestID, message string) (string, string) {
+func mergePendingIntoRun(pending []db.IntentMessage, requestID, message string) (string, string, bool) {
 	type pendingPart struct {
 		id   string
 		text string
@@ -201,7 +201,7 @@ func mergePendingIntoRun(pending []db.IntentMessage, requestID, message string) 
 		}
 	}
 	if len(parts) == 0 {
-		return requestID, message
+		return requestID, message, false
 	}
 	if len(ids) > 1 {
 		batchParts := make([]agent.WorkerChatPart, 0, len(parts))
@@ -213,13 +213,13 @@ func mergePendingIntoRun(pending []db.IntentMessage, requestID, message string) 
 		// suppress the fresh instructions merged before it. The same batch
 		// retried keeps the same marker, so re-injection stays deduplicated.
 		sum := sha256.Sum256([]byte(strings.Join(ids, "\x00")))
-		return "batch-" + hex.EncodeToString(sum[:8]), agent.EncodeWorkerChatBatch(batchParts)
+		return "batch-" + hex.EncodeToString(sum[:8]), agent.EncodeWorkerChatBatch(batchParts), true
 	}
 	texts := make([]string, 0, len(parts))
 	for _, part := range parts {
 		texts = append(texts, part.text)
 	}
-	return requestID, strings.Join(texts, "\n\n")
+	return requestID, strings.Join(texts, "\n\n"), false
 }
 
 // ackRecordedIntentMessages removes the delivered operator messages from the

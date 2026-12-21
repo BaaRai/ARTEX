@@ -104,6 +104,7 @@ type Engine struct {
 	sandboxClient     SandboxClient
 	sandboxMode       string
 	sandboxDataDir    string
+	sandboxNever      atomic.Pointer[[]string]
 	m                 *Manager
 	debounce          time.Duration
 
@@ -270,6 +271,9 @@ func (e *Engine) withTaskSandbox(ctx context.Context, taskID string) context.Con
 		pg = e.m.pg
 	}
 	info := taskSandboxRunInfo(pg, e.sandboxDataDir, taskID)
+	if p := e.sandboxNever.Load(); p != nil && len(*p) > 0 {
+		info.BackendNever = append([]string(nil), (*p)...)
+	}
 	if pg != nil {
 		info.ResolveScope = func() ([]string, []string) {
 			fresh := taskSandboxRunInfo(pg, e.sandboxDataDir, taskID)
@@ -1060,6 +1064,13 @@ func (e *Engine) flushActivityOutbox(t *Task) {
 // emitActivity persists one captured step AND fans it out to live subscribers,
 // from a single point so storage and the SSE stream never diverge.
 func (e *Engine) emitActivity(t *Task, r db.Activity) db.Activity {
+	stored, _ := e.emitActivityPersisted(t, r)
+	return stored
+}
+
+// emitActivityPersisted is emitActivity reporting whether either the direct DB
+// append or the durable outbox enqueue accepted the row.
+func (e *Engine) emitActivityPersisted(t *Task, r db.Activity) (db.Activity, bool) {
 	id, err := e.appendActivity(t, r)
 	if err != nil {
 		// NO LONGER SILENT: dropping a record breaks command↔result pairing in the
@@ -1083,9 +1094,12 @@ func (e *Engine) emitActivity(t *Task, r db.Activity) db.Activity {
 		}
 		log.Printf("[activity] task %s dropping activity record (%d dropped for this task so far) worker=%s kind=%s tool=%s tuid=%s reason=%s summary=%q: %v%s",
 			t.ID, n, r.Worker, r.Kind, r.Tool, r.ToolUseID, dropReason(err), preview(r.Summary, 80), err, diag)
+		durablyAccepted := false
 		if t.Store != nil {
 			if qerr := t.Store.EnqueueActivity(r, err.Error()); qerr != nil {
 				log.Printf("[activity] task %s outbox: %v", t.ID, qerr)
+			} else {
+				durablyAccepted = true
 			}
 		}
 		// The row has no database id. Publish an error copy so a live session
@@ -1101,7 +1115,7 @@ func (e *Engine) emitActivity(t *Task, r db.Activity) db.Activity {
 			e.bc.Publish(t.ID, notice)
 		}
 		e.touch(t.ID)
-		return r
+		return r, durablyAccepted
 	}
 	r.ID = id
 	if r.CreatedAt.IsZero() {
@@ -1109,7 +1123,7 @@ func (e *Engine) emitActivity(t *Task, r db.Activity) db.Activity {
 	}
 	e.bc.Publish(t.ID, r)
 	e.touch(t.ID)
-	return r
+	return r, true
 }
 
 // appendActivity persists one activity row, retrying briefly on write failure.
@@ -1194,6 +1208,10 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 		hctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		h, err := e.sandboxClient.Health(hctx)
 		cancel()
+		if len(h.NeverCIDRs) > 0 {
+			cp := append([]string(nil), h.NeverCIDRs...)
+			e.sandboxNever.Store(&cp)
+		}
 		if err != nil || !h.OK || !h.Docker {
 			log.Printf("[sandbox] refusing to start task %s: runner unavailable (err=%v ok=%v docker=%v)", t.ID, err, h.OK, h.Docker)
 			e.paused.Store(t.ID, true)
@@ -1835,6 +1853,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	// ackRecordedIntentMessages below), so a crash or a startup failure leaves
 	// accepted input queued for the repaired rerun.
 	var pendingMessages []db.IntentMessage
+	isBatch := false
 	if pending, perr := t.Store.PendingIntentMessages(intent.ID); perr != nil {
 		log.Printf("[messages] task %s intent #%d: could not read queued operator messages, releasing claim for retry: %v", t.ID, intent.ID, perr)
 		// Do not execute without reading accepted queued messages: the run
@@ -1851,7 +1870,10 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		return true
 	} else if len(pending) > 0 {
 		pendingMessages = pending
-		requestID, message = mergePendingIntoRun(pending, requestID, message)
+		requestID, message, isBatch = mergePendingIntoRun(pending, requestID, message)
+		if isBatch {
+			workCtx = agent.WithWorkerChatBatch(workCtx)
+		}
 	}
 	hasChatMessage := message != ""
 	e.registerWorkForTask(t.ID, intent.ID, workCancel)

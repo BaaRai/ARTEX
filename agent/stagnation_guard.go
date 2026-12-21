@@ -114,6 +114,9 @@ func stagnationIntentMatch(entries []map[string]any, summary, host string) (map[
 				if h := extractIntentHost(nil, dir); h != "" && host != "" && !strings.EqualFold(h, host) {
 					continue
 				}
+				if dirHosts, sumHosts := intentExplicitHosts(dir), intentExplicitHosts(summary); len(dirHosts) > 0 && len(sumHosts) > 0 && explicitSetsDiffer(dirHosts, sumHosts) {
+					continue
+				}
 				if explicitSetsDiffer(intentExplicitPaths(dir), intentExplicitPaths(summary)) {
 					continue
 				}

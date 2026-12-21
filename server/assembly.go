@@ -62,17 +62,18 @@ func refreshToolRowsCache(pg *db.DB) {
 	if pg == nil {
 		return
 	}
-	// Advance generation before reading so an in-flight ToolResolve read that
-	// started before the write cannot overwrite the snapshot with stale rows.
+	// Advance generation before reading so an in-flight ToolResolve or older
+	// refresh that started earlier cannot overwrite a newer snapshot.
 	lastToolRows.Lock()
 	lastToolRows.gen++
+	gen := lastToolRows.gen
 	lastToolRows.Unlock()
 	rows, err := pg.ListTools()
 	if err != nil {
 		log.Printf("[tools] failed to refresh the last known bindings after a write: %v", err)
 		return
 	}
-	rememberToolRows(rows)
+	rememberToolRowsIfGen(rows, gen)
 }
 
 // mcpUntrustedNote is appended to every MCP tool description: a one-line

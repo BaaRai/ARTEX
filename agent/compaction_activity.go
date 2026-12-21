@@ -24,15 +24,26 @@ type emittingCompactor struct {
 // The raw slice is not a good measure: the SDK retains the original history and
 // inserts a boundary plus summary, so len grows even on a successful
 // compaction. MessagesForAPI returns what the model actually sees.
+func visibleMessageBytes(msgs []llm.Message) int {
+	n := 0
+	for _, m := range msgs {
+		for _, blk := range m.Content {
+			n += len(blk.Text) + len(blk.Thinking) + len(blk.Input) + len(blk.Content)
+		}
+	}
+	return n
+}
+
 func (c emittingCompactor) report(before, after []llm.Message) {
 	if c.emit == nil {
 		return
 	}
-	b, a := len(llm.MessagesForAPI(before)), len(llm.MessagesForAPI(after))
+	visBefore, visAfter := llm.MessagesForAPI(before), llm.MessagesForAPI(after)
+	b, a := len(visBefore), len(visAfter)
 	// Norma appends a boundary + summary to the full slice without dropping old
-	// messages, so a compaction that keeps the same visible count (e.g. 9 -> 9:
-	// 1 summary + 8 kept recent messages) still advances the raw slice length.
-	if a >= b && len(after) <= len(before) {
+	// messages (so a 9 -> 9 compaction still advances len(after)), and
+	// microCompact can clear tool-result bodies without changing slice lengths.
+	if a >= b && len(after) <= len(before) && visibleMessageBytes(visAfter) >= visibleMessageBytes(visBefore) {
 		return
 	}
 	c.emit(db.Activity{

@@ -42,7 +42,7 @@ func TestRegisterPendingRefusesAfterSweep(t *testing.T) {
 	c.pendingMu.Lock()
 	done := make(chan error, 1)
 	go func() {
-		_, err := c.registerPending(context.Background(), 7)
+		_, _, err := c.registerPending(context.Background(), 7)
 		done <- err
 	}()
 	// The goroutine can only register once the lock is released; the sweep
@@ -64,7 +64,7 @@ func TestRegisterPendingRefusesAfterSweep(t *testing.T) {
 	}
 
 	c.streamAccepting.Store(true)
-	if _, err := c.registerPending(context.Background(), 8); err != nil {
+	if _, _, err := c.registerPending(context.Background(), 8); err != nil {
 		t.Fatalf("admitted registration failed: %v", err)
 	}
 	if _, ok := c.pending[8]; !ok {

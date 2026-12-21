@@ -147,6 +147,9 @@ func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 	if reporter, ok := rs.backend.(interface{ LandlockMode() string }); ok {
 		resp.LandlockMode = reporter.LandlockMode()
 	}
+	if reporter, ok := rs.backend.(interface{ NeverCIDRs() []string }); ok {
+		resp.NeverCIDRs = reporter.NeverCIDRs()
+	}
 	if !dockerOK {
 		writeRunnerJSON(w, http.StatusConflict, resp)
 		return

@@ -606,6 +606,18 @@ func (b *KubernetesBackend) basePodSpec() map[string]any {
 
 func (b *KubernetesBackend) neverList() string { return joinPrefixes(b.never) }
 
+// NeverCIDRs returns the runner's hard-deny prefixes for panel diagnostics.
+func (b *KubernetesBackend) NeverCIDRs() []string {
+	if len(b.never) == 0 {
+		return nil
+	}
+	out := make([]string, len(b.never))
+	for i, p := range b.never {
+		out[i] = p.String()
+	}
+	return out
+}
+
 func (b *KubernetesBackend) proxyPodObj(name string, kt *kubeTask, scopeDomains, scopeCIDRs []string, denyRules []DenyRule) (map[string]any, error) {
 	raw, err := json.Marshal(denyRules)
 	if err != nil {

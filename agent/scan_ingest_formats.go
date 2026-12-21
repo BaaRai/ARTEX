@@ -518,6 +518,7 @@ func readDalfox(r io.Reader, s *scanIngest) error {
 		var rec struct {
 			Type     string `json:"type"`
 			URL      string `json:"url"`
+			Data     string `json:"data"`
 			Param    string `json:"param"`
 			Payload  string `json:"payload"`
 			Evidence string `json:"evidence"`
@@ -527,10 +528,15 @@ func readDalfox(r io.Reader, s *scanIngest) error {
 				s.skip("invalid_json")
 				return
 			}
-			if !strings.HasPrefix(strings.ToUpper(rec.Type), "V") || rec.URL == "" {
+			// Dalfox v3.2.4 emits vulnerability targets in "data" rather than "url".
+			target := rec.URL
+			if target == "" {
+				target = rec.Data
+			}
+			if !strings.HasPrefix(strings.ToUpper(rec.Type), "V") || target == "" {
 				return
 			}
-			u, host := scanURL(rec.URL)
+			u, host := scanURL(target)
 			if u == "" {
 				s.skip("invalid_url")
 				return
@@ -877,11 +883,11 @@ func detectScanFormat(head []byte, path string) string {
 		}
 		return "katana"
 	}
-	if _, _, ok := cutHostPort(first); ok {
-		return "naabu"
-	}
 	if strings.EqualFold(filepath.Ext(path), ".csv") || strings.Count(first, ",") >= 2 {
 		return "generic-csv"
+	}
+	if _, _, ok := cutHostPort(first); ok {
+		return "naabu"
 	}
 	return "generic-lines"
 }

@@ -3049,5 +3049,6 @@
   "Disabling isolation lets agent commands run directly on the panel, with access to its keys, config and database credentials. Only do this for trusted targets.": "关闭隔离会让智能体命令直接在面板上运行，并可访问其密钥、配置和数据库凭据。仅在可信目标上这样做。",
   "Disable isolation": "关闭隔离",
   "Load tool schemas eagerly (larger prompt)": "立即加载工具 Schema（会增大提示词）",
-  "Enter a credential value when changing authentication mode or header": "更改认证方式或请求头时请输入凭据值"
+  "Enter a credential value when changing authentication mode or header": "更改认证方式或请求头时请输入凭据值",
+  "Header name is required": "请填写请求头名称"
 }

@@ -358,7 +358,7 @@ func (s *logSinkT) gap(since int64) (LogLine, bool) {
 		return LogLine{}, false
 	}
 	first := s.ring[s.first].Seq
-	if since+1 >= first {
+	if since >= first-1 {
 		return LogLine{}, false
 	}
 	missed := first - since - 1

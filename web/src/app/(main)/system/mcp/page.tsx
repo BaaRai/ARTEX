@@ -239,36 +239,46 @@ export default function MCPPage() {
   const commandError = form.transport === "stdio" && !form.command.trim() ? t("Command is required") : "";
 
   // A new MCP is discovered in the background for up to 90 s, while the list
-  // query has no polling: watch that one row briefly so its tools and health
-  // outcome appear without a manual reload. Bounded and stopped as soon as the
-  // row reports a connect outcome.
-  const [discovery, setDiscovery] = React.useState<{ id: number; until: number } | null>(null);
+  // query has no polling: watch every pending row briefly so its tools and
+  // health outcome appear without a manual reload. Bounded and stopped per row
+  // as soon as that row reports a connect outcome or expires.
+  const [discoveries, setDiscoveries] = React.useState<Record<number, number>>({});
   const serversRef = React.useRef(servers);
   React.useEffect(() => {
     serversRef.current = servers;
   }, [servers]);
+  const hasDiscoveries = Object.keys(discoveries).length > 0;
   React.useEffect(() => {
-    if (!discovery) return;
-    const settled = () => {
-      const row = serversRef.current.find((s) => s.id === discovery.id);
-      return Boolean(row?.last_connect_at) || Date.now() > discovery.until;
-    };
-    if (settled()) {
-      setDiscovery(null);
-      return;
-    }
-    // The list query has no polling: keep refreshing just this row until it
-    // reports a connect outcome or the window closes.
-    const timer = window.setInterval(() => {
-      if (settled()) {
-        window.clearInterval(timer);
-        setDiscovery(null);
-        return;
+    if (!hasDiscoveries) return;
+    const sweep = () => {
+      const now = Date.now();
+      const settledIDs: number[] = [];
+      for (const [rawID, until] of Object.entries(discoveries)) {
+        const id = Number(rawID);
+        const row = serversRef.current.find((s) => s.id === id);
+        if (row?.last_connect_at || now > until) {
+          settledIDs.push(id);
+        }
       }
+      if (settledIDs.length > 0) {
+        for (const id of settledIDs) {
+          void refreshQueries(queryClient, { queryKey: queryKeys.mcpTools(id) });
+        }
+        setDiscoveries((prev) => {
+          const next = { ...prev };
+          for (const id of settledIDs) delete next[id];
+          return next;
+        });
+      }
+      return settledIDs;
+    };
+    sweep();
+    const timer = window.setInterval(() => {
+      sweep();
       void refreshQueries(queryClient, { queryKey: queryKeys.mcpServers() });
     }, 5000);
     return () => window.clearInterval(timer);
-  }, [discovery, queryClient]);
+  }, [discoveries, hasDiscoveries, queryClient]);
 
   const save = useMutation({
     mutationFn: (server: Parameters<typeof api.saveMcpServer>[0]) => api.saveMcpServer(server),
@@ -281,7 +291,10 @@ export default function MCPPage() {
       if (server.id === undefined) draft.current = null;
       if (server.id === undefined) dispatch({ type: "editorChanged", patch: { open: false } });
       reload();
-      if (server.id === undefined && data.id) setDiscovery({ id: data.id, until: Date.now() + 95_000 });
+      if (server.id === undefined && data.id) {
+        const addedID = data.id;
+        setDiscoveries((prev) => ({ ...prev, [addedID]: Date.now() + 95_000 }));
+      }
     },
     onError: (e) => toast.error(t("Save failed: {error}", { error: e.message })),
   });
@@ -317,13 +330,31 @@ export default function MCPPage() {
           : editing?.auth_scheme === "apikey"
             ? (editing.auth_header ?? "")
             : "";
+      if (form.authMode === "apikey" && !form.authHeader.trim()) {
+        toast.error(t("Header name is required"));
+        return;
+      }
       const nextHeader =
         form.authMode === "bearer" ? "Authorization" : form.authMode === "apikey" ? form.authHeader.trim() : "";
-      const hasExistingAuthValue =
-        nextHeader !== "" &&
-        Object.keys(headers).some((k) => k.toLowerCase() === nextHeader.toLowerCase() && Boolean(headers[k]?.trim()));
+      const rawEntry = Object.entries(headers).find(([k]) => k.toLowerCase() === nextHeader.toLowerCase());
+      const rawValue = rawEntry?.[1]?.trim() ?? "";
+      const isMaskedPlaceholder =
+        rawValue !== "" &&
+        (rawValue.includes("••") ||
+          rawValue.includes("***") ||
+          (editing?.env !== undefined &&
+            Object.entries(editing.env).some(
+              ([k, v]) => k.toLowerCase() === nextHeader.toLowerCase() && v.trim() === rawValue,
+            )));
+      const hasCleartextReplacement = rawValue !== "" && !isMaskedPlaceholder;
+      const hasExistingAuthValue = rawValue !== "";
       const authTargetChanged = previous.toLowerCase() !== nextHeader.toLowerCase();
-      if (form.authMode !== "none" && !form.authValue.trim() && (authTargetChanged || !hasExistingAuthValue)) {
+      if (
+        form.authMode !== "none" &&
+        !form.authValue.trim() &&
+        !hasCleartextReplacement &&
+        (authTargetChanged || !hasExistingAuthValue)
+      ) {
         toast.error(t("Enter a credential value when changing authentication mode or header"));
         return;
       }

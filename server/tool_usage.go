@@ -86,7 +86,7 @@ func toolErrorClass(ctx context.Context, err error, res actool.Result) string {
 	switch {
 	case errors.Is(err, context.DeadlineExceeded), ctx.Err() == context.DeadlineExceeded,
 		strings.Contains(text, "deadline exceeded"), strings.Contains(text, "timed out"),
-		strings.Contains(text, "handshake timeout"):
+		strings.Contains(text, "handshake timeout"), strings.Contains(text, "i/o timeout"):
 		return "timeout"
 	case errors.Is(err, context.Canceled), ctx.Err() == context.Canceled, strings.Contains(text, "context canceled"):
 		return "cancelled"

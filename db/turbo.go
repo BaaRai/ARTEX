@@ -625,11 +625,11 @@ func promoteSingleHostIP(ex egressExecer, taskID int64, netStr, src string) (boo
 			    approved_by_operator = TRUE,
 			    source = `+turboPromotedSourceSQL("source", "approved_by_operator", "expanded")+`,
 			    expanded = FALSE,
-			    approved_by = CASE WHEN kind <> 'ip' OR NOT approved_by_operator OR expanded
+			    approved_by = CASE WHEN NOT approved_by_operator OR expanded
 			        THEN COALESCE(NULLIF(approved_by,''), 'turbo') ELSE approved_by END,
-			    approved_at = CASE WHEN kind <> 'ip' OR NOT approved_by_operator OR expanded
+			    approved_at = CASE WHEN NOT approved_by_operator OR expanded
 			        THEN COALESCE(approved_at, now()) ELSE approved_at END,
-			    promoted_from = CASE WHEN kind <> 'ip' OR NOT approved_by_operator OR expanded
+			    promoted_from = CASE WHEN NOT approved_by_operator OR expanded
 			        THEN COALESCE(NULLIF(promoted_from,''), 'turbo') ELSE promoted_from END
 			WHERE task_id=$1 AND net=$2::cidr AND kind IN ('ip','cidr')`, taskID, netStr)
 	} else {

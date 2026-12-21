@@ -3049,5 +3049,6 @@
   "Disabling isolation lets agent commands run directly on the panel, with access to its keys, config and database credentials. Only do this for trusted targets.": "Tắt cách ly cho phép lệnh của tác nhân chạy trực tiếp trên bảng điều khiển, với quyền truy cập vào khóa, cấu hình và thông tin xác thực cơ sở dữ liệu của nó. Chỉ làm điều này với mục tiêu đáng tin cậy.",
   "Disable isolation": "Tắt cách ly",
   "Load tool schemas eagerly (larger prompt)": "Tải sẵn lược đồ công cụ (prompt lớn hơn)",
-  "Enter a credential value when changing authentication mode or header": "Nhập giá trị thông tin xác thực khi thay đổi chế độ xác thực hoặc tiêu đề"
+  "Enter a credential value when changing authentication mode or header": "Nhập giá trị thông tin xác thực khi thay đổi chế độ xác thực hoặc tiêu đề",
+  "Header name is required": "Tên tiêu đề là bắt buộc"
 }

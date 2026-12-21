@@ -163,6 +163,21 @@ func validWorkerChatMarkerID(id string) bool {
 	return true
 }
 
+type workerChatBatchCtxKey struct{}
+
+// WithWorkerChatBatch marks ctx as carrying an internal merged operator batch
+// emitted by mergePendingIntoRun so batch filtering never runs on a caller's
+// single message that happens to use a "batch-" request id.
+func WithWorkerChatBatch(ctx context.Context) context.Context {
+	return context.WithValue(ctx, workerChatBatchCtxKey{}, true)
+}
+
+// IsWorkerChatBatch reports whether ctx carries an internal merged batch.
+func IsWorkerChatBatch(ctx context.Context) bool {
+	v, _ := ctx.Value(workerChatBatchCtxKey{}).(bool)
+	return v
+}
+
 // splitWorkerChatBatch decodes a batch encoded by EncodeWorkerChatBatch.
 // Plain text (even text containing marker-like lines) returns ok=false.
 func splitWorkerChatBatch(message string) ([]WorkerChatPart, bool) {
@@ -1128,7 +1143,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 			return "", tsx.Writes(), err
 		}
 		alreadyRecorded = requestID != "" && hasWorkerChatMessage(s.Messages(), requestID)
-		if !alreadyRecorded && message != "" && strings.HasPrefix(requestID, "batch-") {
+		if !alreadyRecorded && message != "" && IsWorkerChatBatch(ctx) {
 			if fresh, ok := filterWorkerChatBatch(s.Messages(), message); ok {
 				if fresh == "" {
 					alreadyRecorded = true

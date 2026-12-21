@@ -379,19 +379,36 @@ export function pendingScopeApprovals(
   egress: TaskEgressGrant[] = [],
 ): ScopeApproval[] {
   const ownTaskID = Number(taskId);
+  const grantOf = (value: string) =>
+    value
+      .trim()
+      .toLowerCase()
+      .replace(/^(\*\.|\.)/, "")
+      .replace(/\.$/, "");
   const approved = new Set<string>();
-  const approvedDomains: string[] = [];
+  const approvedDomains = new Set<string>();
   const grants: ScopeNetwork[] = [];
   for (const row of rows) {
     if (row.task_id !== ownTaskID || row.approved_by_operator !== true || row.expanded === true) continue;
     const target = scopeApprovalTarget(row);
     if (!target) continue;
     approved.add(`${target.kind}:${target.value}`);
-    if (target.kind === "root_domain" || target.kind === "subdomain") approvedDomains.push(target.value);
+    if (target.kind === "root_domain" || target.kind === "subdomain") {
+      approvedDomains.add(grantOf(target.value));
+    }
     if (row.kind !== "ip" && row.kind !== "cidr") continue;
     const grant = enforceableGrant(row.net ?? "");
     if (grant !== null) grants.push(grant);
   }
+  const approvedDomainCovers = (value: string) => {
+    let v = grantOf(value);
+    for (;;) {
+      if (approvedDomains.has(v)) return true;
+      const dot = v.indexOf(".");
+      if (dot < 0) return false;
+      v = v.slice(dot + 1);
+    }
+  };
   for (const entry of egress) {
     if (entry.kind !== "cidr") continue;
     const grant = enforceableGrant(entry.value);
@@ -410,8 +427,7 @@ export function pendingScopeApprovals(
       continue;
     }
     if (approved.has(key) || scopeGrantCovers(grants, row)) continue;
-    if ((target.kind === "root_domain" || target.kind === "subdomain") && domainCovered(target.value, approvedDomains))
-      continue;
+    if ((target.kind === "root_domain" || target.kind === "subdomain") && approvedDomainCovers(target.value)) continue;
     const entry: ScopeApproval = {
       key,
       kind: target.kind,
@@ -428,12 +444,6 @@ export function pendingScopeApprovals(
   // Two spellings of the same grant ("example.com" and "*.example.com") cover
   // each other, so first keep one representative per canonical grant, the root
   // row when both exist: otherwise both would be dropped and nothing shown.
-  const grantOf = (value: string) =>
-    value
-      .trim()
-      .toLowerCase()
-      .replace(/^(\*\.|\.)/, "")
-      .replace(/\.$/, "");
   const representatives = new Map<string, ScopeApproval>();
   for (const p of pending) {
     if (p.kind !== "root_domain" && p.kind !== "subdomain") continue;

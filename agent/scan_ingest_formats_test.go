@@ -173,6 +173,19 @@ func TestScanIngestPreservesPortsAndEvidence(t *testing.T) {
 	}
 }
 
+func TestDalfoxV3DataFieldAndLegacyURLField(t *testing.T) {
+	// Dalfox v3.2.4 emits the target in "data" when "url" is omitted.
+	s := parseScan(t, "dalfox", `{"type":"V","data":"https://app.example.com/search?q=x","param":"q","payload":"<svg>","evidence":"reflected"}`+"\n")
+	if len(s.Assets) != 1 || len(s.Facts) != 1 {
+		t.Fatalf("dalfox v3 data: assets=%d facts=%d", len(s.Assets), len(s.Facts))
+	}
+	// Legacy "url" records keep working too.
+	s = parseScan(t, "dalfox", `{"type":"V","url":"https://app.example.com/old?q=x","param":"q"}`+"\n")
+	if len(s.Assets) != 1 || len(s.Facts) != 1 {
+		t.Fatalf("dalfox legacy url: assets=%d facts=%d", len(s.Assets), len(s.Facts))
+	}
+}
+
 // Exactly at the item cap, a reader's summary fact is not emitted past the
 // published bound and the omission is reported as truncated.
 func TestReadHostLinesExactCapOmitsSummaryFact(t *testing.T) {

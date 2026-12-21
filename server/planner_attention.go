@@ -32,10 +32,11 @@ func (e *Engine) notePlanningHeld(ctx context.Context, t *Task) {
 	if prev, ok := e.attention.Load(t.ID); ok && prev == p.Fingerprint {
 		return
 	}
-	e.attention.Store(t.ID, p.Fingerprint)
 	msg := planningHeldMessage(p.Reason, p.Failures, p.NextCheck)
 	log.Printf("[planner] task %s %s", t.ID, msg)
-	e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: msg})
+	if _, persisted := e.emitActivityPersisted(t, db.Activity{Worker: "system", Kind: "text", Summary: msg}); persisted {
+		e.attention.Store(t.ID, p.Fingerprint)
+	}
 }
 
 // planningHeldMessage explains a needs_attention hold in operator terms.

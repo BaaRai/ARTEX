@@ -122,6 +122,9 @@ func findDuplicateIntent(summary string, assets, parents []int64, existing []*db
 		if explicitSetsDiffer(newPaths, intentExplicitPaths(other)) {
 			continue
 		}
+		if explicitSetsDiffer(intentExplicitURLTargets(summary), intentExplicitURLTargets(other)) {
+			continue
+		}
 		// Different query-parameter targets on the same path are different work:
 		// "?name=alice" tests a different input than "?email=alice". A shared
 		// parameter (page=1) does not make the complete sets the same.
@@ -259,15 +262,42 @@ func intentExplicitHosts(s string) map[string]struct{} {
 	return out
 }
 
-// intentEndpointRe captures the authority and port of a URL with an explicit
-// port, so two directions on different services of one host stay distinct.
-var intentEndpointRe = regexp.MustCompile(`(?i)https?://(\[[0-9a-f:.]+\]|[^\s/"'<>?:#]+):(\d{1,5})`)
+// intentURLTargetRe captures scheme, host (including bracketed IPv6), optional
+// explicit port, and optional path from an explicit http(s) URL.
+var intentURLTargetRe = regexp.MustCompile(`(?i)(https?)://(\[[0-9a-f:.]+\]|[^\s/"'<>?:#]+)(?::(\d{1,5}))?(/[^\s"'<>?#]*)?`)
 
-// intentExplicitEndpoints returns the lower-cased host:port endpoints s names.
+func effectiveURLPort(scheme, port string) string {
+	if port != "" {
+		return port
+	}
+	if strings.EqualFold(scheme, "https") {
+		return "443"
+	}
+	return "80"
+}
+
+// intentExplicitEndpoints returns lower-cased host:effectivePort endpoints for
+// every explicit http(s) URL in s, so default-port URLs match their explicit
+// equivalents (https://app.test == https://app.test:443) while differing from
+// non-default ports (https://app.test:8443).
 func intentExplicitEndpoints(s string) map[string]struct{} {
 	out := map[string]struct{}{}
-	for _, m := range intentEndpointRe.FindAllStringSubmatch(s, -1) {
-		out[strings.ToLower(m[1])+":"+m[2]] = struct{}{}
+	for _, m := range intentURLTargetRe.FindAllStringSubmatch(s, -1) {
+		out[strings.ToLower(m[2])+":"+effectiveURLPort(m[1], m[3])] = struct{}{}
+	}
+	return out
+}
+
+// intentExplicitURLTargets returns normalized host:effectivePort+path tuples so
+// swapped host/path pairs stay distinct while reordered identical sets match.
+func intentExplicitURLTargets(s string) map[string]struct{} {
+	out := map[string]struct{}{}
+	for _, m := range intentURLTargetRe.FindAllStringSubmatch(s, -1) {
+		p := m[4]
+		if p == "" {
+			p = "/"
+		}
+		out[strings.ToLower(m[2])+":"+effectiveURLPort(m[1], m[3])+p] = struct{}{}
 	}
 	return out
 }

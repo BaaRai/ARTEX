@@ -1167,15 +1167,18 @@ func decodeRPC(r io.Reader) (*rpcResponse, error) {
 // stream reader's admission close and pending sweep: holding pendingMu across
 // the check and the registration means a call either registers in time to be
 // failed by the sweep, or is refused as reconnecting.
-func (c *Client) registerPending(ctx context.Context, id int) (chan *rpcResponse, error) {
+func (c *Client) registerPending(ctx context.Context, id int) (chan *rpcResponse, string, error) {
 	c.pendingMu.Lock()
 	defer c.pendingMu.Unlock()
 	if !c.streamAccepting.Load() && !isLegacyInitCall(ctx) {
-		return nil, errors.New("mcp sse stream reconnecting")
+		return nil, "", errors.New("mcp sse stream reconnecting")
 	}
+	c.mu.Lock()
+	messageURL := c.messageURL
+	c.mu.Unlock()
 	ch := make(chan *rpcResponse, 1)
 	c.pending[id] = ch
-	return ch, nil
+	return ch, messageURL, nil
 }
 
 // legacyRoundTrip posts to the endpoint announced by GET /sse. The HTTP POST
@@ -1202,12 +1205,13 @@ func (c *Client) legacyRoundTrip(ctx context.Context, body rpcRequest, expectRes
 		return nil, err
 	}
 	var responseCh chan *rpcResponse
+	var messageURL string
 	if expectResp {
-		// Register under the lock the stream reader takes to close admission
-		// and fail pending calls: a call cannot pass the admission check and
-		// then register after the sweep, where nothing would ever fail it.
+		// Register and capture the endpoint under the lock the stream reader
+		// takes to close admission and fail pending calls: a call cannot pass
+		// admission and then POST to a replacement generation's endpoint.
 		var rerr error
-		if responseCh, rerr = c.registerPending(ctx, body.ID); rerr != nil {
+		if responseCh, messageURL, rerr = c.registerPending(ctx, body.ID); rerr != nil {
 			return nil, rerr
 		}
 		defer func() {
@@ -1227,9 +1231,11 @@ func (c *Client) legacyRoundTrip(ctx context.Context, body rpcRequest, expectRes
 		stopPost := context.AfterFunc(c.streamCtx, postCancel)
 		defer stopPost()
 	}
-	c.mu.Lock()
-	messageURL := c.messageURL
-	c.mu.Unlock()
+	if !expectResp {
+		c.mu.Lock()
+		messageURL = c.messageURL
+		c.mu.Unlock()
+	}
 	req, err := http.NewRequestWithContext(postCtx, http.MethodPost, messageURL, bytes.NewReader(data))
 	if err != nil {
 		return nil, err

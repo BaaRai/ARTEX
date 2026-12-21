@@ -16,7 +16,10 @@ func TestMergePendingIntoRunBatchMarker(t *testing.T) {
 		{RequestID: "fresh-1", AgentMessage: "check /admin"},
 		{RequestID: "old-2", AgentMessage: "check /login"},
 	}
-	id, msg := mergePendingIntoRun(pending, "", "")
+	id, msg, isBatch := mergePendingIntoRun(pending, "", "")
+	if !isBatch {
+		t.Fatal("expected merged multi-message run to set isBatch=true")
+	}
 	if id == "old-2" {
 		t.Fatal("batch marker is the last (possibly recorded) request id")
 	}
@@ -32,11 +35,11 @@ func TestMergePendingIntoRunBatchMarker(t *testing.T) {
 	}); msg != want {
 		t.Fatalf("batched message = %q, want structured batch %q", msg, want)
 	}
-	if again, _ := mergePendingIntoRun(pending, "", ""); again != id {
+	if again, _, againBatch := mergePendingIntoRun(pending, "", ""); again != id || !againBatch {
 		t.Fatalf("same batch got different markers: %q vs %q", id, again)
 	}
 	// A single message keeps its own id, so a retry is still recognized.
-	if got, _ := mergePendingIntoRun(pending[:1], "", ""); got != "fresh-1" {
+	if got, _, singleBatch := mergePendingIntoRun(pending[:1], "", ""); got != "fresh-1" || singleBatch {
 		t.Fatalf("single message marker = %q, want its request id", got)
 	}
 }

@@ -3049,5 +3049,6 @@
   "Disabling isolation lets agent commands run directly on the panel, with access to its keys, config and database credentials. Only do this for trusted targets.": "Desativar o isolamento permite que os comandos dos agentes sejam executados diretamente no painel, com acesso às suas chaves, configuração e credenciais do banco de dados. Faça isso apenas para alvos confiáveis.",
   "Disable isolation": "Desativar isolamento",
   "Load tool schemas eagerly (larger prompt)": "Carregar esquemas de ferramentas antecipadamente (prompt maior)",
-  "Enter a credential value when changing authentication mode or header": "Informe uma credencial ao alterar o modo de autenticação ou o cabeçalho"
+  "Enter a credential value when changing authentication mode or header": "Informe uma credencial ao alterar o modo de autenticação ou o cabeçalho",
+  "Header name is required": "O nome do cabeçalho é obrigatório"
 }

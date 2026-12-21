@@ -941,9 +941,14 @@ func (m *Manager) syncBrowserMCPProxy() (synced bool, err error) {
 	}
 	srv.Args = encodeJSON(args)
 	srv.Env = encodeJSON(env)
-	if _, err := m.pg.SaveMCP(srv); err != nil {
+	applied, err := m.pg.SaveMCPAt(srv, srv.UpdatedAt)
+	if err != nil {
 		log.Printf("[mcp] browser proxy sync failed: %v", err)
 		return false, err
+	}
+	if !applied {
+		log.Printf("[mcp] browser proxy sync skipped: MCP server changed concurrently")
+		return false, nil
 	}
 	if proxy != "" {
 		log.Printf("[mcp] browser MCP now has the capture proxy %s attached (CA %s)", proxy, cert)
