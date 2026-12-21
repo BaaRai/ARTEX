@@ -138,6 +138,54 @@ class ReviewValidationTests(unittest.TestCase):
                 review.llm("https://api.example.test", "k", "m", "user")
         self.assertEqual(cm.exception.code, 3)
 
+    def test_parse_verdicts_ignores_surrounding_bracketed_prose(self) -> None:
+        payload = json.dumps(_all_verdicts())
+        wrapped = "[1] Program rules applied:\n" + payload + "\n[note: reviewed]"
+        parsed = review.parse_verdicts(wrapped, require_all_checks=True)
+        self.assertEqual(len(parsed), len(review.REQUIRED_CHECKS))
+
+    def test_stdin_report_without_out_writes_review_json_not_dash_file(self) -> None:
+        battery_ok = json.dumps(_all_verdicts())
+        battery_fail = json.dumps(_all_verdicts({"eligibility": {"pass": False}}))
+        grade = json.dumps(_all_verdicts({"ban_risk": {"reason": "Verified ? clean"}}))
+        argv = ["review.py", "--report", "-", "--rules", str(self.rules_path)]
+        env = {
+            "REVIEW_API": "https://api.example.test",
+            "REVIEW_API_KEY": "test-key",
+            "REVIEW_MODEL": "reviewer-model",
+        }
+        import io
+        import os
+        orig_cwd = os.getcwd()
+        try:
+            os.chdir(self.tmp)
+            with mock.patch.object(review.sys, "argv", argv), \
+                    mock.patch.object(review.sys, "stdin", io.StringIO("# Finding\n\nProof.")), \
+                    mock.patch.dict(review.os.environ, env, clear=True), \
+                    mock.patch.object(review, "llm", side_effect=[battery_ok, battery_fail, grade]), \
+                    mock.patch("builtins.print"):
+                with self.assertRaises(SystemExit) as cm:
+                    review.main()
+            self.assertEqual(cm.exception.code, 0)
+            self.assertTrue((self.tmp / "review.json").exists())
+            self.assertFalse((self.tmp / "-.review.json").exists())
+        finally:
+            os.chdir(orig_cwd)
+
+    def test_missing_report_file_exits_cleanly(self) -> None:
+        missing = self.tmp / "does-not-exist.md"
+        argv = ["review.py", "--report", str(missing), "--rules", str(self.rules_path)]
+        env = {
+            "REVIEW_API": "https://api.example.test",
+            "REVIEW_API_KEY": "test-key",
+            "REVIEW_MODEL": "reviewer-model",
+        }
+        with mock.patch.object(review.sys, "argv", argv), \
+                mock.patch.dict(review.os.environ, env, clear=True):
+            with self.assertRaises(SystemExit) as cm:
+                review.main()
+        self.assertIn("failed to read report", str(cm.exception))
+
 
 if __name__ == "__main__":
     unittest.main()
