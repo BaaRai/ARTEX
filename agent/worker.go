@@ -124,6 +124,84 @@ func workerChatMarker(requestID string) string {
 	return workerChatMarkerPrefix + requestID + " -->"
 }
 
+// workerChatPart is one member of a merged operator-message batch.
+type workerChatPart struct {
+	id   string
+	text string
+}
+
+// validWorkerChatMarkerID matches the request-id alphabet accepted by the
+// Worker message API, so marker-looking operator text is not mistaken for a
+// batch member boundary.
+func validWorkerChatMarkerID(id string) bool {
+	if id == "" || len(id) > 128 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == ':' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// splitWorkerChatBatch parses the per-member layout mergePendingIntoRun emits
+// for a batched operator message: each member starts with its own marker line,
+// followed by its text, and members are separated by a blank line. Any message
+// that does not have exactly that layout returns ok=false.
+func splitWorkerChatBatch(message string) ([]workerChatPart, bool) {
+	var parts []workerChatPart
+	rest := message
+	for {
+		if !strings.HasPrefix(rest, workerChatMarkerPrefix) {
+			return nil, false
+		}
+		tail := rest[len(workerChatMarkerPrefix):]
+		end := strings.Index(tail, " -->")
+		if end <= 0 {
+			return nil, false
+		}
+		id := tail[:end]
+		if !validWorkerChatMarkerID(id) {
+			return nil, false
+		}
+		body := tail[end+len(" -->"):]
+		if !strings.HasPrefix(body, "\n") {
+			return nil, false
+		}
+		body = body[1:]
+		next := strings.Index(body, "\n\n"+workerChatMarkerPrefix)
+		if next < 0 {
+			parts = append(parts, workerChatPart{id: id, text: body})
+			return parts, true
+		}
+		parts = append(parts, workerChatPart{id: id, text: body[:next]})
+		rest = body[next+2:]
+	}
+}
+
+// filterWorkerChatBatch drops the members of a merged batch that this
+// transcript already recorded, so retrying a batch with fresh input does not
+// replay an old instruction with side effects. ok is false when message is not
+// a per-member batch; callers then keep their single-message handling.
+func filterWorkerChatBatch(messages []llm.Message, message string) (fresh string, ok bool) {
+	parts, ok := splitWorkerChatBatch(message)
+	if !ok {
+		return message, false
+	}
+	kept := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if hasWorkerChatMessage(messages, part.id) {
+			continue
+		}
+		kept = append(kept, workerChatMarker(part.id)+"\n"+part.text)
+	}
+	return strings.Join(kept, "\n\n"), true
+}
+
 func hasWorkerChatMessage(messages []llm.Message, requestID string) bool {
 	marker := workerChatMarker(requestID)
 	for _, message := range messages {
@@ -132,6 +210,35 @@ func hasWorkerChatMessage(messages []llm.Message, requestID string) bool {
 		}
 	}
 	return false
+}
+
+// HasTranscript reports whether this Worker persists a resumable transcript.
+// Without one there is no durable recording to wait for before acknowledging
+// queued operator input.
+func (w *Worker) HasTranscript() bool {
+	return w != nil && w.tx != nil
+}
+
+// RecordedChatRequestIDs returns the subset of request ids whose transcript
+// marker is durably present in the intent's persisted conversation. A missing
+// transcript file is a fresh session and records none; a corrupt or unreadable
+// file is returned as an error so the caller leaves the queue pending.
+func (w *Worker) RecordedChatRequestIDs(explorationID, intentID int64, requestIDs []string) ([]string, error) {
+	if !w.HasTranscript() || len(requestIDs) == 0 {
+		return nil, nil
+	}
+	recs, err := w.tx.Load(w.tx.MainPath(WorkerSessionID(explorationID, intentID)))
+	if err != nil {
+		return nil, err
+	}
+	messages, _ := transcript.Messages(recs)
+	out := make([]string, 0, len(requestIDs))
+	for _, id := range requestIDs {
+		if id != "" && hasWorkerChatMessage(messages, id) {
+			out = append(out, id)
+		}
+	}
+	return out, nil
 }
 
 // SetNonStreaming wires a resolver deciding whether runs use the non-streaming
@@ -976,6 +1083,15 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 			return "", tsx.Writes(), err
 		}
 		alreadyRecorded = requestID != "" && hasWorkerChatMessage(s.Messages(), requestID)
+		if !alreadyRecorded && message != "" {
+			if fresh, ok := filterWorkerChatBatch(s.Messages(), message); ok {
+				if fresh == "" {
+					alreadyRecorded = true
+				} else {
+					message = fresh
+				}
+			}
+		}
 		if len(s.Messages()) > 0 && message == "" {
 			seedUnlockFromHistory(s.Messages(), def.UnlockSkill)
 			input = "Continue."

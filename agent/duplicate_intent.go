@@ -144,8 +144,10 @@ func findDuplicateIntent(summary string, assets, parents []int64, existing []*db
 			if otherHost := extractIntentHost(nil, other); newHost != "" && otherHost != "" && !strings.EqualFold(newHost, otherHost) {
 				continue
 			}
-			// Different explicit services of one host are different work too.
-			if explicitSetsConflict(intentExplicitEndpoints(summary), intentExplicitEndpoints(other)) {
+			// Different explicit services of one host are different work too:
+			// compare the complete sets, so a shared endpoint does not merge
+			// {app:8443} with {app:8443, api:9443}.
+			if explicitSetsDiffer(intentExplicitEndpoints(summary), intentExplicitEndpoints(other)) {
 				continue
 			}
 			// Conflicting vulnerability classes are different work even when the
@@ -184,13 +186,14 @@ func intentExplicitMethods(s string) map[string]struct{} {
 	return out
 }
 
-// intentExplicitPaths returns the normalized explicit URL paths named in s.
-// The root path is kept as an explicit route: a URL without a path targets
-// "/", which is different work from "/admin".
+// intentExplicitPaths returns the explicit URL paths named in s. Paths are
+// case-sensitive (RFC 3986): /Admin and /admin are different routes. The root
+// path is kept as an explicit route: a URL without a path targets "/", which
+// is different work from "/admin".
 func intentExplicitPaths(s string) map[string]struct{} {
 	out := map[string]struct{}{}
 	add := func(p string) {
-		p = strings.ToLower(strings.TrimSpace(p))
+		p = strings.TrimSpace(p)
 		if p == "" {
 			return
 		}
@@ -258,13 +261,14 @@ func intentExplicitEndpoints(s string) map[string]struct{} {
 // intentQueryParamRe matches an explicit query parameter name in a URL.
 var intentQueryParamRe = regexp.MustCompile(`[?&]([A-Za-z0-9_][A-Za-z0-9_.\[\]-]*)=`)
 
-// intentExplicitQueryParams returns the lower-cased query parameter names a
-// summary names. Distinct parameter targets are different work even when the
-// path and wording agree ("?name=alice" vs "?email=alice").
+// intentExplicitQueryParams returns the query parameter names a summary names.
+// Parameter names are case-sensitive: ?Name= and ?name= are different inputs.
+// Distinct parameter targets are different work even when the path and wording
+// agree ("?name=alice" vs "?email=alice").
 func intentExplicitQueryParams(s string) map[string]struct{} {
 	out := map[string]struct{}{}
 	for _, m := range intentQueryParamRe.FindAllStringSubmatch(s, -1) {
-		out[strings.ToLower(m[1])] = struct{}{}
+		out[m[1]] = struct{}{}
 	}
 	return out
 }

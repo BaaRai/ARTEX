@@ -1109,17 +1109,29 @@ func unmaskMCPEnv(pg *db.DB, m *db.MCPServer) error {
 	return err
 }
 
-// canonicalMCPArgs normalizes args JSON for comparison; empty means [] as in SaveMCP.
-func canonicalMCPArgs(raw json.RawMessage) string {
-	var v any
-	if len(raw) == 0 || string(raw) == "null" {
-		return "[]"
+// canonicalMCPJSON normalizes JSON for comparison; an absent or null value
+// reads as empty, the representation prepareMCP persists for that field.
+func canonicalMCPJSON(raw json.RawMessage, empty string) string {
+	t := strings.TrimSpace(string(raw))
+	if t == "" || t == "null" {
+		return empty
 	}
+	var v any
 	if json.Unmarshal(raw, &v) != nil {
 		return string(raw)
 	}
 	out, _ := json.Marshal(v)
 	return string(out)
+}
+
+// canonicalMCPArgs normalizes args JSON for comparison; empty means [] as in SaveMCP.
+func canonicalMCPArgs(raw json.RawMessage) string {
+	return canonicalMCPJSON(raw, "[]")
+}
+
+// canonicalMCPEnv normalizes env JSON for comparison; empty means {} as in SaveMCP.
+func canonicalMCPEnv(raw json.RawMessage) string {
+	return canonicalMCPJSON(raw, "{}")
 }
 
 func (s *Server) pgSaveMCP(w http.ResponseWriter, r *http.Request) {
@@ -1150,17 +1162,14 @@ func (s *Server) pgSaveMCP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	id, err := pg.SaveMCP(&m)
+	// The cached state belongs to the previous configuration: clear it in the
+	// same transaction as the save only when the connection config changed, so
+	// an enablement-only update or omitted env keeps the discovered tools.
+	reset := !isNew && (storedBefore == nil || !sameMCPConnectionConfig(storedBefore, &m))
+	id, err := pg.SaveMCPResetting(&m, reset)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
-	}
-	if !isNew && (storedBefore == nil || !sameMCPConnectionConfig(storedBefore, &m)) {
-		// The configuration changed: drop the old outcome and tool list
-		// so the card cannot show a stale "ok" or tools from the previous setup.
-		if rerr := pg.ResetMCPState(id); rerr != nil {
-			slog.Error("[mcp] reset cached state after update failed", "mcp", m.Name, "err", rerr)
-		}
 	}
 	// On initial add, auto-discover + cache the tool list in the background so the
 	// UI shows it shortly after (bounded so a slow/broken server can't hang the
@@ -1222,7 +1231,7 @@ func (s *Server) pgRefreshMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
-	if err := s.discoverAndCacheMCP(ctx, target); err != nil {
+	if err := s.discoverAndCacheMCPExplicit(ctx, target); err != nil {
 		if errors.Is(err, errMCPDiscoverySuperseded) {
 			writeErr(w, http.StatusConflict, "configuration changed during discovery; refresh again")
 			return

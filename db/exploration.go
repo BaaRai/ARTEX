@@ -1532,7 +1532,11 @@ func (s *ExplorationStore) SettleIntentClaimBlockedWithCounts(id int64, token, r
 }
 
 // IntentMessage is one operator message queued for an intent. It is stored in
-// the intent's payload so a process restart does not lose it.
+// the intent's payload so a process restart does not lose it. Messages stay
+// queued until the run that delivered them confirms their input is durably in
+// the intent transcript (AckIntentMessages), so a crash before that point
+// redelivers them after the claim lease expires; the transcript marker keeps
+// the redelivered instruction from being executed twice.
 type IntentMessage struct {
 	RequestID    string `json:"request_id"`
 	Message      string `json:"message"`
@@ -1602,34 +1606,35 @@ FROM exploration_nodes WHERE id=$1 AND exploration_id=$2 AND kind='intent'`, id,
 	return out, nil
 }
 
-// TakeIntentMessages atomically removes and returns the intent's queued
-// operator messages, so a message is delivered at most once. The SELECT locks
-// the row: a concurrent QueueIntentMessage then waits and appends to the
-// cleared payload (delivered by the next run) instead of being deleted
-// without ever being returned.
-func (s *ExplorationStore) TakeIntentMessages(id int64) ([]IntentMessage, error) {
-	var raw []byte
-	err := s.db.QueryRow(`WITH old AS (
-  SELECT payload->'pending_operator_messages' AS msgs
-  FROM exploration_nodes
-  WHERE id=$1 AND exploration_id=$2 AND kind='intent' AND payload ? 'pending_operator_messages'
-  FOR UPDATE
-), upd AS (
-  UPDATE exploration_nodes SET payload = payload - 'pending_operator_messages'
-  WHERE id=$1 AND exploration_id=$2 AND kind='intent' AND payload ? 'pending_operator_messages'
-)
-SELECT msgs FROM old`, id, s.expID).Scan(&raw)
-	if err == sql.ErrNoRows {
-		return nil, nil
+// AckIntentMessages removes delivered request ids from the intent's queued
+// operator messages, fenced on the running claim that owns the delivery. Only
+// the named ids are removed, so messages queued concurrently or left for a
+// later run stay pending. The caller invokes it only after the Worker's input
+// (with the matching transcript markers) is durably recorded; an expired claim
+// therefore redelivers the queue to the next run, whose transcript marker
+// suppresses input that was already recorded.
+func (s *ExplorationStore) AckIntentMessages(id int64, token string, requestIDs []string) error {
+	if len(requestIDs) == 0 {
+		return nil
 	}
+	res, err := s.db.Exec(`UPDATE exploration_nodes
+SET payload = CASE
+  WHEN payload ? 'pending_operator_messages' THEN jsonb_set(payload, '{pending_operator_messages}', COALESCE((
+    SELECT jsonb_agg(m ORDER BY ord)
+    FROM jsonb_array_elements(payload->'pending_operator_messages') WITH ORDINALITY AS x(m, ord)
+    WHERE NOT (COALESCE(m->>'request_id','') = ANY($3::text[]))
+  ), '[]'::jsonb))
+  ELSE payload
+END
+WHERE id=$1 AND exploration_id=$2 AND kind='intent'
+  AND state='running' AND unclaim_token=$4`, id, s.expID, requestIDs, token)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var out []IntentMessage
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, err
+	if n, _ := res.RowsAffected(); n != 1 {
+		return fmt.Errorf("%w: acknowledge for intent %d rejected", ErrIntentClaimLost, id)
 	}
-	return out, nil
+	return nil
 }
 
 // FactDedupKey identifies one fact by the stable fields ingest compares.

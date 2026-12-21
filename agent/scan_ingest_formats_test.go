@@ -173,6 +173,137 @@ func TestScanIngestPreservesPortsAndEvidence(t *testing.T) {
 	}
 }
 
+// Exactly at the item cap, a reader's summary fact is not emitted past the
+// published bound and the omission is reported as truncated.
+func TestReadHostLinesExactCapOmitsSummaryFact(t *testing.T) {
+	var b strings.Builder
+	for i := 0; i < scanMaxItems; i++ {
+		fmt.Fprintf(&b, "h%d.example.com\n", i)
+	}
+	s := newScanIngest()
+	if err := readHostLines(strings.NewReader(b.String()), s, "subfinder"); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(s.Assets) + len(s.Facts); got != scanMaxItems {
+		t.Fatalf("items = %d, want %d", got, scanMaxItems)
+	}
+	if len(s.Facts) != 0 || s.OverCap != 0 || !s.Truncated {
+		t.Fatalf("facts=%d over_cap=%d truncated=%v, want 0, 0, true", len(s.Facts), s.OverCap, s.Truncated)
+	}
+}
+
+func prefillScanAssets(s *scanIngest, n int) {
+	for i := 0; i < n; i++ {
+		s.Assets = append(s.Assets, assetInputItem{Type: "service", URL: fmt.Sprintf("https://prefill%d.example.com", i)})
+	}
+}
+
+// A multi-item record is admitted whole or dropped whole: one capacity
+// rejection counts once in OverCap and never leaves a partial asset/fact pair.
+func TestScanIngestAtomicRecordCap(t *testing.T) {
+	t.Run("nuclei_pair", func(t *testing.T) {
+		s := newScanIngest()
+		prefillScanAssets(s, scanMaxItems-1)
+		s.addNuclei([]byte(`{"template-id":"tpl","info":{"severity":"high"},"host":"https://app.example.com"}`))
+		if len(s.Assets) != scanMaxItems-1 || len(s.Facts) != 0 || s.Events != 0 || s.OverCap != 1 || !s.Truncated {
+			t.Fatalf("assets=%d facts=%d events=%d over_cap=%d truncated=%v",
+				len(s.Assets), len(s.Facts), s.Events, s.OverCap, s.Truncated)
+		}
+	})
+	t.Run("ffuf_pair", func(t *testing.T) {
+		s := newScanIngest()
+		prefillScanAssets(s, scanMaxItems-1)
+		s.addFfuf([]byte(`{"url":"https://app.example.com/a","status":200}`))
+		if len(s.Assets) != scanMaxItems-1 || len(s.Facts) != 0 || s.Events != 0 || s.OverCap != 1 || !s.Truncated {
+			t.Fatalf("assets=%d facts=%d events=%d over_cap=%d truncated=%v",
+				len(s.Assets), len(s.Facts), s.Events, s.OverCap, s.Truncated)
+		}
+	})
+	t.Run("nmap_xml_host_whole", func(t *testing.T) {
+		s := newScanIngest()
+		prefillScanAssets(s, scanMaxItems-4) // needs IP + 3 service assets + fact = 5
+		const xml = `<nmaprun><host><status state="up"/><address addr="198.51.100.30" addrtype="ipv4"/><ports>` +
+			`<port protocol="tcp" portid="22"><state state="open"/><service name="ssh"/></port>` +
+			`<port protocol="tcp" portid="80"><state state="open"/><service name="http"/></port>` +
+			`<port protocol="tcp" portid="443"><state state="open"/><service name="https"/></port>` +
+			`</ports></host></nmaprun>`
+		if err := readNmapXML(strings.NewReader(xml), s); err != nil {
+			t.Fatal(err)
+		}
+		if len(s.Assets) != scanMaxItems-4 || len(s.Facts) != 0 || s.Ports != 0 || len(s.hosts) != 0 || s.OverCap != 1 || !s.Truncated {
+			t.Fatalf("assets=%d facts=%d ports=%d hosts=%d over_cap=%d truncated=%v",
+				len(s.Assets), len(s.Facts), s.Ports, len(s.hosts), s.OverCap, s.Truncated)
+		}
+	})
+	t.Run("nmap_normal_web_port_pair", func(t *testing.T) {
+		s := newScanIngest()
+		prefillScanAssets(s, scanMaxItems-2)
+		content := "Nmap scan report for 198.51.100.31\n443/tcp open  https\n"
+		if err := readNmapNormal(strings.NewReader(content), s); err != nil {
+			t.Fatal(err)
+		}
+		if len(s.Assets) != scanMaxItems-1 || len(s.Facts) != 0 || s.Ports != 0 || len(s.urls) != 0 || s.OverCap != 1 || !s.Truncated {
+			t.Fatalf("assets=%d facts=%d ports=%d urls=%d over_cap=%d truncated=%v",
+				len(s.Assets), len(s.Facts), s.Ports, len(s.urls), s.OverCap, s.Truncated)
+		}
+	})
+	t.Run("nmap_grepable_domain_service_pair", func(t *testing.T) {
+		s := newScanIngest()
+		prefillScanAssets(s, scanMaxItems-2)
+		content := "Host: app.example.com\tPorts: 22/open/tcp//ssh//OpenSSH/\n"
+		if err := readNmapGrepable(strings.NewReader(content), s); err != nil {
+			t.Fatal(err)
+		}
+		if len(s.Assets) != scanMaxItems-1 || len(s.Facts) != 0 || s.Ports != 0 || s.OverCap != 1 || !s.Truncated {
+			t.Fatalf("assets=%d facts=%d ports=%d over_cap=%d truncated=%v",
+				len(s.Assets), len(s.Facts), s.Ports, s.OverCap, s.Truncated)
+		}
+	})
+}
+
+// Decoded scanner records with an invalid host or port are counted once as a
+// categorized skip, while closed ports stay intentionally ignored and full
+// capacity stays a capacity rejection.
+func TestScanIngestInvalidDecodedEndpoints(t *testing.T) {
+	cases := []struct {
+		name    string
+		format  string
+		content string
+	}{
+		{"naabu_json_invalid_host", "naabu", `{"host":"not a host","port":80}` + "\n"},
+		{"naabu_json_invalid_port", "naabu", `{"host":"app.example.com","port":0}` + "\n"},
+		{"masscan_json_invalid_host", "masscan", `{"ip":"not a host","ports":[{"port":80,"proto":"tcp","status":"open"},{"port":443,"proto":"tcp","status":"open"}]}` + "\n"},
+		{"masscan_list_invalid_port", "masscan", "open tcp 99999 198.51.100.10 1700000000\n"},
+		{"generic_csv_invalid_endpoint", "generic-csv", "not a host:80\n"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s := parseScan(t, c.format, c.content)
+			if s.Skipped != 1 || s.SkipReasons["invalid_host_port"] != 1 || s.OverCap != 0 {
+				t.Fatalf("skipped=%d reasons=%+v over_cap=%d", s.Skipped, s.SkipReasons, s.OverCap)
+			}
+		})
+	}
+
+	t.Run("masscan_closed_port_ignored", func(t *testing.T) {
+		s := parseScan(t, "masscan", `{"ip":"not a host","ports":[{"port":80,"proto":"tcp","status":"closed"}]}`+"\n")
+		if s.Skipped != 0 || s.OverCap != 0 {
+			t.Fatalf("closed port counted: skipped=%d reasons=%+v over_cap=%d", s.Skipped, s.SkipReasons, s.OverCap)
+		}
+	})
+
+	t.Run("capacity_rejection_not_invalid_skip", func(t *testing.T) {
+		s := newScanIngest()
+		prefillScanAssets(s, scanMaxItems)
+		if err := readNaabu(strings.NewReader(`{"host":"app.example.com","port":80}`+"\n"), s); err != nil {
+			t.Fatal(err)
+		}
+		if s.OverCap != 1 || s.Skipped != 0 || len(s.SkipReasons) != 0 {
+			t.Fatalf("over_cap=%d skipped=%d reasons=%+v", s.OverCap, s.Skipped, s.SkipReasons)
+		}
+	})
+}
+
 // One record over the item cap is counted once, even though the host-list
 // reader tries both the URL and the host parser for it.
 func TestReadHostLinesCountsCapOnce(t *testing.T) {

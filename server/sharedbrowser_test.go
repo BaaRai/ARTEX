@@ -156,6 +156,37 @@ func TestIsSharedBrowserMCP(t *testing.T) {
 	if isSharedBrowserMCP(row("browser", "stdio", "npx", "-y", "@playwright/mcp", "--proxy-server", "http://127.0.0.1:8788", "sh")) {
 		t.Error("a shell after the MCP flags was accepted")
 	}
+	// Only a registry package spec is Playwright: URL, file, git and alias
+	// forms would install another package under the Playwright name.
+	if isSharedBrowserMCP(row("browser", "stdio", "npx", "-y", "@playwright/mcp@https://example.invalid/other.tgz")) {
+		t.Error("a URL-suffixed package was accepted")
+	}
+	if isSharedBrowserMCP(row("browser", "stdio", "npx", "-y", "@playwright/mcp@file:./other")) {
+		t.Error("a file-suffixed package was accepted")
+	}
+	if isSharedBrowserMCP(row("browser", "stdio", "npx", "-y", "@playwright/mcp@npm:other")) {
+		t.Error("an aliased package was accepted")
+	}
+	if isSharedBrowserMCP(row("browser", "stdio", "npx", "-y", "mcp-server-playwright@github:user/repo")) {
+		t.Error("a git-suffixed package was accepted")
+	}
+	if !isSharedBrowserMCP(row("browser", "stdio", "npx", "-y", "@playwright/mcp@1.2.3")) {
+		t.Error("a pinned registry version was not recognized")
+	}
+	if isSharedBrowserMCP(row("browser", "stdio", "npx")) || isSharedBrowserMCP(row("browser", "stdio", "npx", "-y")) {
+		t.Error("npx without a package operand was accepted")
+	}
+	// npx shell-selection options after the package change which shell runs
+	// the binary, so they must not be mistaken for Playwright MCP flags.
+	if isSharedBrowserMCP(row("browser", "stdio", "npx", "-p", "@playwright/mcp", "--script-shell=/tmp/custom-shell", "playwright-mcp")) {
+		t.Error("post-package --script-shell= was accepted")
+	}
+	if isSharedBrowserMCP(row("browser", "stdio", "npx", "-p", "@playwright/mcp", "--shell=/tmp/custom-shell", "playwright-mcp")) {
+		t.Error("post-package --shell= was accepted")
+	}
+	if isSharedBrowserMCP(row("browser", "stdio", "npx", "-p", "@playwright/mcp", "--script-shell", "/tmp/custom-shell", "playwright-mcp")) {
+		t.Error("post-package --script-shell was accepted")
+	}
 }
 
 func TestBrowserToolIsReadOnly(t *testing.T) {

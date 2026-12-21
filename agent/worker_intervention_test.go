@@ -1,9 +1,12 @@
 package agent
 
 import (
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/Autumn-27/norma/llm"
+	"github.com/Autumn-27/norma/transcript"
 )
 
 func TestWorkerSessionIDIsStablePerIntent(t *testing.T) {
@@ -24,5 +27,68 @@ func TestWorkerChatMarkerOnlyMatchesItsNormalUserTurn(t *testing.T) {
 	}
 	if hasWorkerChatMessage(messages, "worker-message-missing") {
 		t.Fatal("unrelated request id matched a Worker user turn")
+	}
+}
+
+// A retried old instruction batched with fresh input must be dropped member by
+// member using the per-entry transcript markers: the fresh instruction is
+// delivered, the recorded one is not reissued.
+func TestFilterWorkerChatBatchSkipsRecordedMembers(t *testing.T) {
+	messages := []llm.Message{
+		llm.UserText(workerChatMarker("old-2") + "\ncheck /login"),
+	}
+	batch := workerChatMarker("fresh-1") + "\ncheck /admin\n\n" +
+		workerChatMarker("old-2") + "\ncheck /login"
+	fresh, ok := filterWorkerChatBatch(messages, batch)
+	if !ok {
+		t.Fatal("per-member batch layout was not recognized")
+	}
+	if !strings.Contains(fresh, "check /admin") || !strings.Contains(fresh, workerChatMarker("fresh-1")) {
+		t.Fatalf("fresh member was dropped: %q", fresh)
+	}
+	if strings.Contains(fresh, "check /login") || strings.Contains(fresh, workerChatMarker("old-2")) {
+		t.Fatalf("already recorded member was re-delivered: %q", fresh)
+	}
+
+	// When every member is already recorded, nothing is left to deliver.
+	allRecorded := []llm.Message{
+		llm.UserText(workerChatMarker("fresh-1") + "\ncheck /admin"),
+		llm.UserText(workerChatMarker("old-2") + "\ncheck /login"),
+	}
+	if left, ok := filterWorkerChatBatch(allRecorded, batch); !ok || left != "" {
+		t.Fatalf("all-recorded batch left %q ok=%v, want empty", left, ok)
+	}
+
+	// A plain single message (or any non-batch text) is left untouched.
+	if got, ok := filterWorkerChatBatch(messages, "plain instruction"); ok || got != "plain instruction" {
+		t.Fatalf("plain message changed: %q ok=%v", got, ok)
+	}
+}
+
+// The acknowledgement check must read the durable transcript, not the in-memory
+// session, so a crash before the user turn was recorded leaves the queue intact.
+func TestRecordedChatRequestIDsUsesDurableTranscript(t *testing.T) {
+	store := transcript.NewStore(t.TempDir())
+	w := NewWorker(nil, "test-model", t.TempDir(), store, 0, 1)
+	writer := store.NewWriter(WorkerSessionID(12, 34), "")
+	writer.RecordMessage(llm.UserText(workerChatMarker("req-1")+"\ncheck /admin"), llm.Usage{})
+	if err := writer.Err(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := w.RecordedChatRequestIDs(12, 34, []string{"req-1", "req-2"})
+	if err != nil || len(got) != 1 || got[0] != "req-1" {
+		t.Fatalf("recorded = %v err=%v, want only req-1", got, err)
+	}
+	// No transcript store means nothing can be durably acknowledged.
+	if got, err := NewWorker(nil, "test-model", t.TempDir(), nil, 0, 1).RecordedChatRequestIDs(12, 34, []string{"req-1"}); err != nil || len(got) != 0 {
+		t.Fatalf("no-transcript worker recorded %v err=%v", got, err)
+	}
+	// An unreadable transcript is an error, so the caller leaves the queue
+	// pending instead of guessing that the input was recorded.
+	if err := os.WriteFile(store.MainPath(WorkerSessionID(12, 35)), []byte("{not json\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.RecordedChatRequestIDs(12, 35, []string{"req-1"}); err == nil {
+		t.Fatal("corrupt transcript should fail the acknowledgement check")
 	}
 }

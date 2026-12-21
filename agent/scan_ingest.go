@@ -62,11 +62,17 @@ func (s *scanIngest) note(kind, item string) {
 	}
 }
 
-// full reports whether the item cap is reached; the record is then counted
-// in OverCap and dropped. It is checked once per record, so the last record
-// admitted may take the total slightly past the cap.
-func (s *scanIngest) full() bool {
-	if len(s.Assets)+len(s.Facts) < scanMaxItems {
+// room reports whether n more items fit under the per-file cap.
+func (s *scanIngest) room(n int) bool {
+	return n > 0 && len(s.Assets)+len(s.Facts)+n <= scanMaxItems
+}
+
+// reserve reports whether n more items fit; when they do not, the rejected
+// record is counted once in OverCap and marked truncated. Callers that emit
+// several items for one record reserve all of them before appending, so a
+// record is either admitted whole or counted once and dropped.
+func (s *scanIngest) reserve(n int) bool {
+	if s.room(n) {
 		return false
 	}
 	s.OverCap++
@@ -74,10 +80,21 @@ func (s *scanIngest) full() bool {
 	return true
 }
 
+// full reports whether the item cap leaves no room for another item; the
+// record is then counted in OverCap and dropped.
+func (s *scanIngest) full() bool {
+	return s.reserve(1)
+}
+
 // fact records a tool_output fact: the summary is built by the caller from
 // typed fields only, the detail is the compact JSON of detail as one Go-quoted
-// inert string.
+// inert string. Once the item cap leaves no room the fact is not emitted and
+// the result is marked truncated, so the cap holds for every asset and fact.
 func (s *scanIngest) fact(summary string, detail any) {
+	if !s.room(1) {
+		s.Truncated = true
+		return
+	}
 	b, _ := json.Marshal(detail)
 	s.Facts = append(s.Facts, factItem{Summary: summary, Detail: strconv.Quote(string(b)), Source: factSourceToolOutput})
 }
@@ -315,7 +332,7 @@ func formatNmapReasons(reasons []string) string {
 }
 
 func (s *scanIngest) addNmapHost(h nmapHost) {
-	if h.Status.State != "up" || s.full() {
+	if h.Status.State != "up" {
 		return
 	}
 	ip := ""
@@ -328,7 +345,6 @@ func (s *scanIngest) addNmapHost(h nmapHost) {
 		s.skip("unparsed_record")
 		return
 	}
-	s.hosts[ip] = true
 	detail := map[string]any{"ip": ip, "hostnames": h.Names, "os": h.OS}
 	var bound []string
 	for _, n := range h.Names {
@@ -338,9 +354,14 @@ func (s *scanIngest) addNmapHost(h nmapHost) {
 			bound = append(bound, hn)
 		}
 	}
+	type nmapOpenEmission struct {
+		pp, name, url string
+		asset         assetInputItem
+	}
 	var open []db.PortService
 	var list []string
 	var ports []map[string]any
+	var emit []nmapOpenEmission
 	seenPorts := map[struct {
 		proto string
 		port  int
@@ -397,21 +418,19 @@ func (s *scanIngest) addNmapHost(h nmapHost) {
 		if name == "" {
 			name = "unknown"
 		}
-		s.Ports++
 		pp := fmt.Sprintf("%d/%s", port, p.Proto)
 		list = append(list, pp)
 		open = append(open, db.PortService{Port: port, Service: name})
 		ports = append(ports, map[string]any{"port": pp, "service": p.Svc.Name, "product": p.Svc.Product,
 			"version": p.Svc.Version, "tunnel": p.Svc.Tunnel, "cpe": p.Svc.CPE})
-		s.note("ports", ip+" "+pp+" "+name)
+		e := nmapOpenEmission{pp: pp, name: name}
 		if scheme := nmapWebScheme(name, p.Svc.Tunnel); scheme != "" && p.Proto == "tcp" {
-			u := scheme + "://" + net.JoinHostPort(ip, strconv.Itoa(port))
-			s.urls[u] = true
-			s.note("urls", u)
-			s.Assets = append(s.Assets, assetInputItem{Type: "service", URL: u, IP: ip})
+			e.url = scheme + "://" + net.JoinHostPort(ip, strconv.Itoa(port))
+			e.asset = assetInputItem{Type: "service", URL: e.url, IP: ip}
 		} else {
-			s.Assets = append(s.Assets, assetInputItem{Type: "service", IP: ip, Port: port, ServiceName: name})
+			e.asset = assetInputItem{Type: "service", IP: ip, Port: port, ServiceName: name}
 		}
+		emit = append(emit, e)
 	}
 	for _, ep := range h.ExtraPorts {
 		if ep.Count <= 0 {
@@ -452,6 +471,26 @@ func (s *scanIngest) addNmapHost(h nmapHost) {
 		}
 	}
 	inconclusive := len(list) == 0 && reachedCount == 0 && unreachCount > 0
+	// A host yields its IP asset, one service asset per open port and its
+	// fact (or just the inconclusive fact); reserve them together so a host
+	// is either admitted whole or counted once in OverCap.
+	need := 2 + len(emit)
+	if inconclusive {
+		need = 1
+	}
+	if s.reserve(need) {
+		return
+	}
+	s.hosts[ip] = true
+	for _, e := range emit {
+		s.Ports++
+		s.note("ports", ip+" "+e.pp+" "+e.name)
+		if e.url != "" {
+			s.urls[e.url] = true
+			s.note("urls", e.url)
+		}
+		s.Assets = append(s.Assets, e.asset)
+	}
 	var summary string
 	if inconclusive {
 		reasonSuffix := formatNmapReasons(reasons)
@@ -519,9 +558,6 @@ type nucleiResult struct {
 // is unverified until the planner checks it.
 func (s *scanIngest) addNuclei(line []byte) {
 	var r nucleiResult
-	if s.full() {
-		return
-	}
 	if json.Unmarshal(line, &r) != nil {
 		s.skip("unparsed_record")
 		return
@@ -540,6 +576,10 @@ func (s *scanIngest) addNuclei(line []byte) {
 	case "info", "low", "medium", "high", "critical":
 	default:
 		sev = "unknown"
+	}
+	// One nuclei result emits its target asset and its fact together.
+	if s.reserve(2) {
+		return
 	}
 	s.Events++
 	s.hosts[host] = true
@@ -576,9 +616,6 @@ type httpxResult struct {
 
 func (s *scanIngest) addHttpx(line []byte) {
 	var r httpxResult
-	if s.full() {
-		return
-	}
 	if json.Unmarshal(line, &r) != nil {
 		s.skip("unparsed_record")
 		return
@@ -586,6 +623,10 @@ func (s *scanIngest) addHttpx(line []byte) {
 	u, host := scanURL(r.URL)
 	if u == "" {
 		s.skip("unparsed_record")
+		return
+	}
+	// One httpx result emits its URL asset and its fact together.
+	if s.reserve(2) {
 		return
 	}
 	s.Events++
@@ -669,9 +710,6 @@ func readFfufJSON(r io.Reader, s *scanIngest) error {
 
 func (s *scanIngest) addFfuf(raw json.RawMessage) {
 	var r ffufResult
-	if s.full() {
-		return
-	}
 	if json.Unmarshal(raw, &r) != nil {
 		s.skip("unparsed_record")
 		return
@@ -679,6 +717,10 @@ func (s *scanIngest) addFfuf(raw json.RawMessage) {
 	u, host := scanURL(r.URL)
 	if u == "" {
 		s.skip("unparsed_record")
+		return
+	}
+	// One ffuf result emits its URL asset and its fact together.
+	if s.reserve(2) {
 		return
 	}
 	s.Events++

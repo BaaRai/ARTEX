@@ -1830,14 +1830,15 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	}
 	// Deliver the operator messages persisted for this intent (the detached chat
 	// request and anything queued behind it, or messages left by a claim
-	// recovered from an expired lease). Taken only now that the run is guaranteed
-	// to reach ExecuteWithMessage: taking them before the pause gate above would
-	// drop accepted input when the run rolls back.
-	var takenPending []db.IntentMessage
-	if pending, perr := t.Store.TakeIntentMessages(intent.ID); perr != nil {
-		log.Printf("[messages] task %s intent #%d: could not take queued operator messages: %v", t.ID, intent.ID, perr)
+	// recovered from an expired lease). The queue stays in the database until
+	// the Worker confirms the input is durably in the transcript (see
+	// ackRecordedIntentMessages below), so a crash or a startup failure leaves
+	// accepted input queued for the repaired rerun.
+	var pendingMessages []db.IntentMessage
+	if pending, perr := t.Store.PendingIntentMessages(intent.ID); perr != nil {
+		log.Printf("[messages] task %s intent #%d: could not read queued operator messages: %v", t.ID, intent.ID, perr)
 	} else if len(pending) > 0 {
-		takenPending = pending
+		pendingMessages = pending
 		requestID, message = mergePendingIntoRun(pending, requestID, message)
 	}
 	hasChatMessage := message != ""
@@ -1941,19 +1942,11 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		addWrote(attemptWrites)
 		e.EndLLMCall(t.ID)
 	}
-	if hasChatMessage && err != nil && reason == "" && wrote.Total() == 0 {
-		// The worker returned before recording the operator input (e.g.
-		// transcript restoration failed): put the taken queue back so a
-		// repaired rerun still delivers it instead of losing accepted input.
-		restore := takenPending
-		if len(restore) == 0 && requestID != "" && message != "" {
-			restore = []db.IntentMessage{{RequestID: requestID, AgentMessage: message}}
-		}
-		for _, m := range restore {
-			if qerr := t.Store.QueueIntentMessage(intent.ID, m); qerr != nil {
-				log.Printf("[messages] task %s intent #%d: could not restore queued operator message %s: %v", t.ID, intent.ID, m.RequestID, qerr)
-			}
-		}
+	// Acknowledge only the queued messages this transcript durably contains. A
+	// startup failure (e.g. transcript restoration) leaves them pending, and the
+	// claim token fences this acknowledgement against a takeover run.
+	if len(pendingMessages) > 0 {
+		e.ackRecordedIntentMessages(t, worker, intent.ID, token, pendingMessages)
 	}
 	stopHeartbeat() // no longer busy: the state writes below follow within the just-renewed claim
 	if meter != nil {
@@ -2246,8 +2239,8 @@ func (e *Engine) runDetachedIntent(ctx context.Context, t *Task, intentID int64,
 	}
 	// Show every operator message queued for this intent (this request and
 	// anything a restart left behind) in the visible user turn. The queue is only
-	// READ here: runIntent takes it once the run is guaranteed to reach
-	// ExecuteWithMessage, so a run that cannot start leaves it queued.
+	// READ here: runIntent acknowledges each message once the Worker's input is
+	// durably recorded, so a run that cannot start leaves it queued.
 	display := message
 	if pending, perr := t.Store.PendingIntentMessages(intentID); perr != nil {
 		log.Printf("[messages] task %s intent #%d: could not read queued operator messages: %v", t.ID, intentID, perr)

@@ -2,6 +2,7 @@ package db
 
 import (
 	"encoding/json"
+	"errors"
 	"testing"
 )
 
@@ -80,12 +81,27 @@ func TestIntentMessageQueue(t *testing.T) {
 	if err != nil || len(pending) != 2 || pending[0].RequestID != "req-1" || pending[1].Message != "second message" {
 		t.Fatalf("pending = %+v err=%v", pending, err)
 	}
-	taken, err := es.TakeIntentMessages(id)
-	if err != nil || len(taken) != 2 || taken[1].RequestID != "req-2" {
-		t.Fatalf("taken = %+v err=%v", taken, err)
+	token, err := es.ClaimPausedIntentToken(id)
+	if err != nil || token == "" {
+		t.Fatalf("claim paused intent: token=%q err=%v", token, err)
 	}
-	if again, err := es.TakeIntentMessages(id); err != nil || len(again) != 0 {
-		t.Fatalf("messages were delivered twice: %+v err=%v", again, err)
+	// Reading the queue is not a delivery: only an acknowledgement from the
+	// claim owner removes a message, and it removes only the named ids.
+	if err := es.AckIntentMessages(id, "not-the-owner", []string{"req-1"}); !errors.Is(err, ErrIntentClaimLost) {
+		t.Fatalf("foreign acknowledgement err=%v, want ErrIntentClaimLost", err)
+	}
+	if err := es.AckIntentMessages(id, token, []string{"req-1"}); err != nil {
+		t.Fatalf("ack req-1: %v", err)
+	}
+	if rest, err := es.PendingIntentMessages(id); err != nil || len(rest) != 1 || rest[0].RequestID != "req-2" {
+		t.Fatalf("ack removed the wrong messages: %+v err=%v", rest, err)
+	}
+	// A second acknowledgement is a no-op for the remaining queue.
+	if err := es.AckIntentMessages(id, token, []string{"req-1"}); err != nil {
+		t.Fatalf("repeat ack: %v", err)
+	}
+	if err := es.AckIntentMessages(id, token, []string{"req-2"}); err != nil {
+		t.Fatalf("ack req-2: %v", err)
 	}
 	if rest, _ := es.PendingIntentMessages(id); len(rest) != 0 {
 		t.Fatalf("queue not cleared: %+v", rest)

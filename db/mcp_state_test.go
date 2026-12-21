@@ -53,6 +53,78 @@ func TestResetMCPState(t *testing.T) {
 	}
 }
 
+// SaveMCPAtResetting clears cached state in the same transaction as the save
+// only when the revision matches and reset is requested; a stale revision
+// changes neither the row nor its cached health/tools.
+func TestSaveMCPAtResetting(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { d.Close() })
+
+	d.Exec(`DELETE FROM mcp_servers WHERE name LIKE 't-resetting%'`)
+	id, err := d.SaveMCP(&MCPServer{Name: "t-resetting", Transport: "http", URL: "http://127.0.0.1:1/mcp", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Exec(`DELETE FROM mcp_servers WHERE id=$1`, id) })
+	if err := d.UpdateMCPHealth(id, true, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SaveMCPTools(id, []MCPTool{{Name: "kept"}}); err != nil {
+		t.Fatal(err)
+	}
+	var rev time.Time
+	if err := d.QueryRow(`SELECT updated_at FROM mcp_servers WHERE id=$1`, id).Scan(&rev); err != nil {
+		t.Fatal(err)
+	}
+
+	state := func(t *testing.T, wantOK bool, wantTools int) {
+		t.Helper()
+		var ok sql.NullBool
+		if err := d.QueryRow(`SELECT last_connect_ok FROM mcp_servers WHERE id=$1`, id).Scan(&ok); err != nil {
+			t.Fatal(err)
+		}
+		if ok.Valid != wantOK || (wantOK && !ok.Bool) {
+			t.Fatalf("last_connect_ok = %+v, want valid=%v true=%v", ok, wantOK, wantOK)
+		}
+		var n int
+		if err := d.QueryRow(`SELECT count(*) FROM mcp_tools_cache WHERE server_id=$1`, id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != wantTools {
+			t.Fatalf("cached tools = %d, want %d", n, wantTools)
+		}
+	}
+
+	// A stale revision must not update the row or reset its cached state.
+	applied, err := d.SaveMCPAtResetting(&MCPServer{ID: id, Name: "t-resetting", Transport: "http", URL: "http://127.0.0.1:2/mcp", Enabled: true}, rev.Add(-time.Hour), true)
+	if err != nil || applied {
+		t.Fatalf("stale revision: applied=%v err=%v, want a skipped write", applied, err)
+	}
+	state(t, true, 1)
+
+	// A matching revision with reset=false keeps the cached state.
+	if applied, err := d.SaveMCPAtResetting(&MCPServer{ID: id, Name: "t-resetting-renamed", Transport: "http", URL: "http://127.0.0.1:1/mcp", Enabled: false}, rev, false); err != nil || !applied {
+		t.Fatalf("matching revision without reset: applied=%v err=%v", applied, err)
+	}
+	state(t, true, 1)
+
+	var rev2 time.Time
+	if err := d.QueryRow(`SELECT updated_at FROM mcp_servers WHERE id=$1`, id).Scan(&rev2); err != nil {
+		t.Fatal(err)
+	}
+	if rev2.Equal(rev) {
+		t.Fatalf("configuration edit did not advance revision: %v", rev2)
+	}
+	// A matching revision with reset=true clears health and tools atomically.
+	if applied, err := d.SaveMCPAtResetting(&MCPServer{ID: id, Name: "t-resetting-renamed", Transport: "http", URL: "http://127.0.0.1:2/mcp", Enabled: true}, rev2, true); err != nil || !applied {
+		t.Fatalf("matching revision with reset: applied=%v err=%v", applied, err)
+	}
+	state(t, false, 0)
+}
+
 // A health-only update must not advance the configuration revision the
 // discovery fence compares; a configuration edit still does.
 func TestMCPHealthUpdateKeepsConfigRevision(t *testing.T) {

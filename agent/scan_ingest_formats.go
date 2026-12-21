@@ -78,14 +78,55 @@ func (s *scanIngest) addURL(raw string) (string, string) {
 	return u, host
 }
 
+// portAdmit is the outcome of addPort so callers can tell malformed scanner
+// input from a capacity rejection: invalid input is counted as a categorized
+// skip, a cap rejection is counted once in OverCap.
+type portAdmit int
+
+const (
+	portAdmitted portAdmit = iota
+	portInvalid
+	portOverCap
+)
+
+// domainServiceFor reports whether a port row appends a second, service asset
+// for a domain host (a known non-HTTP service).
+func domainServiceFor(host, service string) bool {
+	return net.ParseIP(host) == nil && service != "" && service != "http" && service != "https" && service != "http-proxy"
+}
+
+// portAssetNeed reports how many assets addPort emits for raw and service, so
+// a caller emitting an extra related asset (for example a web URL) can reserve
+// the whole record before appending anything. It returns 0 for an invalid host.
+func portAssetNeed(raw, service string) int {
+	h := scanHost(raw)
+	if h == "" {
+		return 0
+	}
+	if domainServiceFor(h, service) {
+		return 2
+	}
+	return 1
+}
+
 // addPort records host:port as a host asset and counts the port. The port
 // itself is preserved structurally: an IP host carries it in OpenPorts, and a
 // domain host with a known service also gets a service asset. service may be
-// empty when the scanner named only the transport protocol.
-func (s *scanIngest) addPort(raw string, port int, proto, service string) bool {
+// empty when the scanner named only the transport protocol. The assets the
+// port produces are reserved together, so a domain service cannot exceed the
+// item cap.
+func (s *scanIngest) addPort(raw string, port int, proto, service string) portAdmit {
 	h := scanHost(raw)
-	if h == "" || port <= 0 || port > 65535 || s.full() {
-		return false
+	if h == "" || port <= 0 || port > 65535 {
+		return portInvalid
+	}
+	domainService := domainServiceFor(h, service)
+	need := 1
+	if domainService {
+		need = 2
+	}
+	if s.reserve(need) {
+		return portOverCap
 	}
 	s.Ports++
 	s.hosts[h] = true
@@ -93,12 +134,12 @@ func (s *scanIngest) addPort(raw string, port int, proto, service string) bool {
 		s.Assets = append(s.Assets, assetInputItem{Type: "ip", IP: h, OpenPorts: []db.PortService{{Port: port, Service: service}}})
 	} else {
 		s.Assets = append(s.Assets, assetInputItem{Type: "subdomain", Domain: h})
-		if service != "" && service != "http" && service != "https" && service != "http-proxy" {
+		if domainService {
 			s.Assets = append(s.Assets, assetInputItem{Type: "service", Domain: h, Port: port, ServiceName: service})
 		}
 	}
 	_ = proto
-	return true
+	return portAdmitted
 }
 
 // cutHostPort splits host:port / [v6]:port, accepting only a valid port.
@@ -225,8 +266,11 @@ func readNmapNormal(r io.Reader, s *scanIngest) error {
 			if i := strings.LastIndex(rest, " ("); i > 0 && strings.HasSuffix(rest, ")") {
 				name, ip = rest[:i], rest[i+2:len(rest)-1]
 			}
-			host = s.addHost(ip)
-			if host == "" {
+			// Pick the first valid candidate once: when the cap is full, one
+			// rejected report line must count in OverCap only once.
+			if scanHost(ip) != "" {
+				host = s.addHost(ip)
+			} else {
 				host = s.addHost(name)
 			}
 			if host != "" {
@@ -243,20 +287,28 @@ func readNmapNormal(r io.Reader, s *scanIngest) error {
 		}
 		pp := strings.SplitN(fields[0], "/", 2)
 		port, perr := strconv.Atoi(pp[0])
-		if perr != nil {
+		if perr != nil || port <= 0 || port > 65535 {
 			return
 		}
 		svc := ""
 		if len(fields) > 2 {
 			svc = bbotToken(fields[2])
 		}
-		if !s.addPort(host, port, pp[1], svc) {
-			// The item cap is reached: do not keep growing the per-host port
-			// list past it (the documented 50000-item bound counts these).
+		web := pp[1] == "tcp" && (svc == "http" || svc == "https" || svc == "http-proxy" || strings.Contains(line, "ssl/http"))
+		// The port line emits its port asset and, for a web service, its URL
+		// asset together: reserve both before appending either.
+		need := portAssetNeed(host, svc)
+		if web {
+			need++
+		}
+		if need == 0 || s.reserve(need) {
+			return
+		}
+		if s.addPort(host, port, pp[1], svc) != portAdmitted {
 			return
 		}
 		ports = append(ports, map[string]any{"port": port, "proto": pp[1], "service": svc})
-		if pp[1] == "tcp" && (svc == "http" || svc == "https" || svc == "http-proxy" || strings.Contains(line, "ssl/http")) {
+		if web {
 			scheme := "http"
 			if svc == "https" || strings.Contains(line, "ssl/http") {
 				scheme = "https"
@@ -311,7 +363,7 @@ func readNmapGrepable(r io.Reader, s *scanIngest) error {
 			} else if len(f) > 3 {
 				svc = f[3]
 			}
-			if s.addPort(host, port, f[2], svc) {
+			if s.addPort(host, port, f[2], svc) == portAdmitted {
 				ports++
 			}
 		}
@@ -340,10 +392,20 @@ func readMasscan(r io.Reader, s *scanIngest) error {
 		if json.Unmarshal(raw, &rec) != nil {
 			return false
 		}
+		invalid := false
 		for _, p := range rec.Ports {
-			if p.Status == "open" && s.addPort(rec.IP, p.Port, p.Proto, "") {
-				ports++
+			if p.Status != "open" {
+				continue // closed or filtered ports are intentionally ignored
 			}
+			switch s.addPort(rec.IP, p.Port, p.Proto, "") {
+			case portAdmitted:
+				ports++
+			case portInvalid:
+				invalid = true
+			}
+		}
+		if invalid {
+			s.skip("invalid_host_port")
 		}
 		return true
 	}
@@ -380,8 +442,15 @@ func readMasscan(r io.Reader, s *scanIngest) error {
 				return
 			}
 			port, perr := strconv.Atoi(f[2])
-			if perr == nil && s.addPort(f[3], port, f[1], "") {
+			if perr != nil {
+				s.skip("invalid_host_port")
+				return
+			}
+			switch s.addPort(f[3], port, f[1], "") {
+			case portAdmitted:
 				ports++
+			case portInvalid:
+				s.skip("invalid_host_port")
 			}
 			return
 		}
@@ -415,8 +484,11 @@ func readNaabu(r io.Reader, s *scanIngest) error {
 			if h == "" {
 				h = rec.IP
 			}
-			if s.addPort(h, rec.Port, "tcp", "") {
+			switch s.addPort(h, rec.Port, "tcp", "") {
+			case portAdmitted:
 				ports++
+			case portInvalid:
+				s.skip("invalid_host_port")
 			}
 			return
 		}
@@ -425,8 +497,11 @@ func readNaabu(r io.Reader, s *scanIngest) error {
 			s.skip("invalid_host_port")
 			return
 		}
-		if s.addPort(h, p, "tcp", "") {
+		switch s.addPort(h, p, "tcp", "") {
+		case portAdmitted:
 			ports++
+		case portInvalid:
+			s.skip("invalid_host_port")
 		}
 	})
 	if ports > 0 {
@@ -455,11 +530,16 @@ func readDalfox(r io.Reader, s *scanIngest) error {
 			if !strings.HasPrefix(strings.ToUpper(rec.Type), "V") || rec.URL == "" {
 				return
 			}
-			u, host := s.addURL(rec.URL)
+			u, host := scanURL(rec.URL)
 			if u == "" {
 				s.skip("invalid_url")
 				return
 			}
+			// A hit emits its URL asset and its fact together.
+			if s.reserve(2) {
+				return
+			}
+			s.addURL(u)
 			hits++
 			s.fact("dalfox: possible XSS on "+host+"; unverified scanner result",
 				map[string]any{"url": u, "param": rec.Param, "payload": rec.Payload, "evidence": rec.Evidence})
@@ -469,12 +549,18 @@ func readDalfox(r io.Reader, s *scanIngest) error {
 			return
 		}
 		for _, tok := range strings.Fields(line) {
-			if u, host := s.addURL(tok); u != "" {
-				hits++
-				s.fact("dalfox: possible XSS on "+host+"; unverified scanner result",
-					map[string]any{"url": u, "line": bbotToken(line)})
+			u, host := scanURL(tok)
+			if u == "" {
+				continue
+			}
+			if s.reserve(2) {
 				return
 			}
+			s.addURL(u)
+			hits++
+			s.fact("dalfox: possible XSS on "+host+"; unverified scanner result",
+				map[string]any{"url": u, "line": bbotToken(line)})
+			return
 		}
 	})
 	if hits > 0 {
@@ -532,9 +618,9 @@ func readSQLMap(r io.Reader, s *scanIngest) error {
 		if target == "" || param == "" {
 			return
 		}
-		if s.full() {
-			// The documented per-file cap counts facts too; without this check a
-			// long sqlmap log would keep appending facts past it.
+		if s.reserve(2) {
+			// A sqlmap report emits its fact and its target URL asset together;
+			// the documented per-file cap covers both.
 			param, typ, payload = "", "", ""
 			return
 		}
@@ -605,16 +691,22 @@ func readBurpXML(r io.Reader, s *scanIngest) error {
 		if err := dec.DecodeElement(&issue, &se); err != nil {
 			return err
 		}
-		if s.full() {
-			continue
-		}
 		host := scanHostOf(issue.Host)
 		if host == "" {
 			s.skip("burp_issue_without_host")
 			continue
 		}
+		// A report emits its host asset, an optional URL asset and its fact.
+		u, _ := scanURL(issue.Host + issue.Location)
+		need := 2
+		if u != "" {
+			need = 3
+		}
+		if s.reserve(need) {
+			continue
+		}
 		s.addHost(host)
-		if u, _ := scanURL(issue.Host + issue.Location); u != "" {
+		if u != "" {
 			s.addURL(u)
 		}
 		s.Events++
@@ -628,7 +720,7 @@ func readBurpXML(r io.Reader, s *scanIngest) error {
 func readGenericLines(r io.Reader, s *scanIngest) error {
 	hosts, urls := 0, 0
 	err := scanLines(r, s, func(line string) {
-		if s.full() || strings.HasPrefix(line, "#") {
+		if strings.HasPrefix(line, "#") || s.full() {
 			return
 		}
 		if u, _ := s.addURL(line); u != "" {
@@ -636,9 +728,14 @@ func readGenericLines(r io.Reader, s *scanIngest) error {
 			s.Events++
 			return
 		}
-		if h, p, ok := cutHostPort(line); ok && s.addPort(h, p, "tcp", "") {
-			hosts++
-			s.Events++
+		if h, p, ok := cutHostPort(line); ok {
+			switch s.addPort(h, p, "tcp", "") {
+			case portAdmitted:
+				hosts++
+				s.Events++
+			case portInvalid:
+				s.skip("invalid_host_port")
+			}
 			return
 		}
 		if h := scanHostToken(line); h != "" {
@@ -681,9 +778,12 @@ func readGenericCSV(r io.Reader, s *scanIngest) error {
 				continue
 			}
 			if h, p, ok := cutHostPort(field); ok {
-				if s.addPort(h, p, "tcp", "") {
+				switch s.addPort(h, p, "tcp", "") {
+				case portAdmitted:
 					hosts++
 					s.Events++
+				case portInvalid:
+					s.skip("invalid_host_port")
 				}
 				continue
 			}

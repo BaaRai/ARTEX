@@ -102,16 +102,46 @@ func connectLocalStdioMCP(ctx context.Context, m *db.MCPServer, priv ExecPrivile
 
 // discoverAndCacheMCP connects to one MCP, lists its tools, and persists the tool
 // names to mcp_tools_cache so the UI shows them without a live connection.
+// Background discovery honors an operator withdrawal: when the stored row was
+// deleted or disabled before this work ran, nothing connects and configured
+// headers are not sent.
 func (s *Server) discoverAndCacheMCP(ctx context.Context, m *db.MCPServer) error {
-	if sandboxBlocksStdioMCP(m) {
-		return fmt.Errorf("stdio MCP servers are not started on the panel while ARTEX_SANDBOX=required; configure an administrator MCP runtime profile on the runner; discovery takes place in a task")
+	return s.discoverAndCacheMCPRow(ctx, m, true)
+}
+
+// discoverAndCacheMCPExplicit is discovery requested directly by an operator
+// (Refresh): a disabled row may still be refreshed, but a deleted one is not
+// recreated from the caller's submitted copy.
+func (s *Server) discoverAndCacheMCPExplicit(ctx context.Context, m *db.MCPServer) error {
+	return s.discoverAndCacheMCPRow(ctx, m, false)
+}
+
+func (s *Server) discoverAndCacheMCPRow(ctx context.Context, m *db.MCPServer, requireEnabled bool) error {
+	if m == nil {
+		return fmt.Errorf("cannot discover a nil MCP server")
 	}
 	// Connect with the persisted configuration (its timeout and revision), not
 	// the possibly-unsaved object a caller built from a partial save payload:
 	// an omitted timeout is stored as the default, and the revision fence
-	// below needs the stored updated_at.
-	if stored, ok := s.reloadMCPServer(m); ok {
+	// below needs the stored updated_at. A row that no longer exists is never
+	// replaced by that caller copy.
+	if m.ID != 0 {
+		stored, err := s.loadMCPServer(m.ID)
+		if err != nil {
+			return fmt.Errorf("reload mcp %d before discovery: %w", m.ID, err)
+		}
+		if stored == nil {
+			log.Printf("[mcp] %s was deleted before discovery started; not connecting", m.Name)
+			return errMCPDiscoverySuperseded
+		}
+		if requireEnabled && !stored.Enabled {
+			log.Printf("[mcp] %s was disabled before discovery started; not connecting", stored.Name)
+			return errMCPDiscoverySuperseded
+		}
 		m = stored
+	}
+	if sandboxBlocksStdioMCP(m) {
+		return fmt.Errorf("stdio MCP servers are not started on the panel while ARTEX_SANDBOX=required; configure an administrator MCP runtime profile on the runner; discovery takes place in a task")
 	}
 	cl, err := connectMCP(ctx, m, s.execPriv)
 	if err != nil {
@@ -164,21 +194,22 @@ func (s *Server) discoverAndCacheMCP(ctx context.Context, m *db.MCPServer) error
 	return nil
 }
 
-// reloadMCPServer returns the stored row for m's id, when one exists.
-func (s *Server) reloadMCPServer(m *db.MCPServer) (*db.MCPServer, bool) {
-	if s == nil || s.m == nil || s.m.pg == nil || m == nil || m.ID == 0 {
-		return nil, false
+// loadMCPServer returns the stored row with id, or nil when none exists. An
+// error means the list could not be read, which is distinct from a deleted row.
+func (s *Server) loadMCPServer(id int64) (*db.MCPServer, error) {
+	if s == nil || s.m == nil || s.m.pg == nil || id == 0 {
+		return nil, nil
 	}
 	servers, err := s.m.pg.ListMCP()
 	if err != nil {
-		return nil, false
+		return nil, err
 	}
 	for _, stored := range servers {
-		if stored.ID == m.ID {
-			return stored, true
+		if stored.ID == id {
+			return stored, nil
 		}
 	}
-	return nil, false
+	return nil, nil
 }
 
 // mcpStillConfigured reports whether the stored row still has the configuration
@@ -210,7 +241,7 @@ func sameMCPConfig(a, b *db.MCPServer) bool {
 func sameMCPConnectionConfig(a, b *db.MCPServer) bool {
 	return a.Transport == b.Transport && a.Command == b.Command &&
 		a.URL == b.URL && canonicalMCPArgs(a.Args) == canonicalMCPArgs(b.Args) &&
-		canonicalMCPArgs(a.Env) == canonicalMCPArgs(b.Env) &&
+		canonicalMCPEnv(a.Env) == canonicalMCPEnv(b.Env) &&
 		a.CACert == b.CACert && a.Insecure == b.Insecure &&
 		mcpTimeoutOrDefault(a.TimeoutSeconds) == mcpTimeoutOrDefault(b.TimeoutSeconds)
 }

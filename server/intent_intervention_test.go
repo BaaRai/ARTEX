@@ -25,6 +25,9 @@ func TestMergePendingIntoRunBatchMarker(t *testing.T) {
 	if !strings.Contains(msg, "fresh-1") || !strings.Contains(msg, "old-2") {
 		t.Fatalf("message markers missing: %q", msg)
 	}
+	if want := "<!-- ARTEX_WORKER_CHAT:fresh-1 -->\ncheck /admin\n\n<!-- ARTEX_WORKER_CHAT:old-2 -->\ncheck /login"; msg != want {
+		t.Fatalf("batched message = %q, want per-entry markers %q", msg, want)
+	}
 	if again, _ := mergePendingIntoRun(pending, "", ""); again != id {
 		t.Fatalf("same batch got different markers: %q vs %q", id, again)
 	}

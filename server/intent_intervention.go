@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 )
 
@@ -38,8 +39,9 @@ func validWorkerMessageRequestID(id string) bool {
 // so the message is picked up immediately even when every pool slot is busy — the same
 // way the main-agent chat handler starts its run directly. The message is
 // persisted on the intent before the run starts (payload
-// pending_operator_messages) and taken once the run has claimed the intent, so a
-// process restart replays it instead of losing it (at-most-once delivery).
+// pending_operator_messages) and acknowledged only once the Worker's input is
+// durably recorded in the transcript, so a crash before that point redelivers
+// it after the claim lease expires instead of losing accepted input.
 func (s *Server) sendWorkerMessage(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
@@ -162,24 +164,33 @@ func (s *Server) sendWorkerMessage(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// mergePendingIntoRun folds the taken operator-message queue into a run's next
+// mergePendingIntoRun folds the queued operator-message queue into a run's next
 // input, in queue order: each entry contributes its server-resolved agent text
 // (or the raw text when it has none), and the latest request id identifies the
 // run. The caller's message stays only when the queue is empty. When several
-// messages were queued, every earlier request id also gets its transcript
-// marker in the input (the worker writes the marker for the latest id itself),
-// so a later retry of any one of them is recognised as already delivered.
+// messages were queued, the latest request id identifies the run, every entry
+// carries its own transcript marker, and the run gets a batch identity derived
+// from the whole member set. The Worker uses the per-entry markers to drop
+// members this transcript already recorded, so a retried old instruction
+// batched with fresh input is not delivered again, while a fresh one still is.
 func mergePendingIntoRun(pending []db.IntentMessage, requestID, message string) (string, string) {
-	var parts []string
+	type pendingPart struct {
+		id   string
+		text string
+	}
+	var parts []pendingPart
 	var ids []string
 	seen := map[string]bool{}
 	for _, m := range pending {
-		if s := strings.TrimSpace(m.AgentMessage); s != "" {
-			parts = append(parts, s)
-		} else if s := strings.TrimSpace(m.Message); s != "" {
-			parts = append(parts, s)
+		text := strings.TrimSpace(m.AgentMessage)
+		if text == "" {
+			text = strings.TrimSpace(m.Message)
 		}
-		if id := strings.TrimSpace(m.RequestID); id != "" && !seen[id] {
+		id := strings.TrimSpace(m.RequestID)
+		if text != "" {
+			parts = append(parts, pendingPart{id: id, text: text})
+		}
+		if id != "" && !seen[id] {
 			seen[id] = true
 			ids = append(ids, id)
 			requestID = id
@@ -188,21 +199,69 @@ func mergePendingIntoRun(pending []db.IntentMessage, requestID, message string) 
 	if len(parts) == 0 {
 		return requestID, message
 	}
-	joined := strings.Join(parts, "\n\n")
 	if len(ids) > 1 {
-		markers := make([]string, 0, len(ids))
-		for _, id := range ids {
-			markers = append(markers, "<!-- ARTEX_WORKER_CHAT:"+id+" -->")
+		sections := make([]string, 0, len(parts))
+		for _, part := range parts {
+			if part.id == "" {
+				sections = append(sections, part.text)
+				continue
+			}
+			sections = append(sections, "<!-- ARTEX_WORKER_CHAT:"+part.id+" -->\n"+part.text)
 		}
-		joined = strings.Join(markers, "\n") + "\n\n" + joined
 		// Identify the batch by its whole member set, not by its last id: a
 		// retried (already recorded) last id would otherwise make the Worker
 		// suppress the fresh instructions merged before it. The same batch
 		// retried keeps the same marker, so re-injection stays deduplicated.
 		sum := sha256.Sum256([]byte(strings.Join(ids, "\x00")))
-		requestID = "batch-" + hex.EncodeToString(sum[:8])
+		return "batch-" + hex.EncodeToString(sum[:8]), strings.Join(sections, "\n\n")
 	}
-	return requestID, joined
+	texts := make([]string, 0, len(parts))
+	for _, part := range parts {
+		texts = append(texts, part.text)
+	}
+	return requestID, strings.Join(texts, "\n\n")
+}
+
+// ackRecordedIntentMessages removes the delivered operator messages from the
+// intent's pending queue once their transcript markers are durably present.
+// Messages whose markers are not in the transcript stay queued, so a startup
+// failure before the turn is recorded (or a crash before this acknowledgement)
+// is redelivered on the next run; the Worker's per-message markers suppress an
+// instruction that was already recorded. When transcript persistence is off
+// there is no durable turn to await, so the completed run keeps the previous
+// once-only delivery behavior.
+func (e *Engine) ackRecordedIntentMessages(t *Task, worker *agent.Worker, intentID int64, token string, pending []db.IntentMessage) {
+	if t == nil || t.Store == nil || worker == nil || len(pending) == 0 {
+		return
+	}
+	ids := make([]string, 0, len(pending))
+	seen := map[string]bool{}
+	for _, m := range pending {
+		id := strings.TrimSpace(m.RequestID)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return
+	}
+	recorded := ids
+	if worker.HasTranscript() {
+		var err error
+		recorded, err = worker.RecordedChatRequestIDs(t.Store.ID(), intentID, ids)
+		if err != nil {
+			log.Printf("[messages] task %s intent #%d: could not verify recorded operator messages: %v", t.ID, intentID, err)
+			return
+		}
+	}
+	if len(recorded) == 0 {
+		return
+	}
+	if err := t.Store.AckIntentMessages(intentID, token, recorded); err != nil {
+		log.Printf("[messages] task %s intent #%d: could not acknowledge recorded operator messages: %v", t.ID, intentID, err)
+	}
 }
 
 // mergeQueuedIntentMessages folds every queued operator message into the run's

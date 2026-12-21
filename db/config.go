@@ -1192,19 +1192,43 @@ func prepareMCP(m *MCPServer) (args, env string, timeout int, err error) {
 }
 
 func (d *DB) SaveMCP(m *MCPServer) (int64, error) {
+	return d.SaveMCPResetting(m, false)
+}
+
+// SaveMCPResetting saves an MCP server and, when reset is set, clears its
+// cached health and tools in the same transaction so a discovery that publishes
+// against the just-saved revision cannot leave state the reset would delete.
+func (d *DB) SaveMCPResetting(m *MCPServer, reset bool) (int64, error) {
 	args, env, timeout, err := prepareMCP(m)
 	if err != nil {
 		return 0, err
 	}
-	if m.ID == 0 {
-		var id int64
-		err := d.QueryRow(`INSERT INTO mcp_servers(name,transport,command,args,env,url,enabled,insecure,timeout_seconds,ca_cert,eager_schema) VALUES ($1,$2,NULLIF($3,''),$4,$5,NULLIF($6,''),$7,$8,$9,NULLIF($10,''),$11) RETURNING id`,
-			m.Name, m.Transport, m.Command, args, env, m.URL, m.Enabled, m.Insecure, timeout, m.CACert, m.EagerSchema).Scan(&id)
-		return id, err
+	tx, err := d.Begin()
+	if err != nil {
+		return 0, err
 	}
-	_, err = d.Exec(`UPDATE mcp_servers SET name=$1,transport=$2,command=NULLIF($3,''),args=$4,env=$5,url=NULLIF($6,''),enabled=$7,insecure=$8,timeout_seconds=$9,ca_cert=NULLIF($10,''),eager_schema=$11 WHERE id=$12`,
-		m.Name, m.Transport, m.Command, args, env, m.URL, m.Enabled, m.Insecure, timeout, m.CACert, m.EagerSchema, m.ID)
-	return m.ID, err
+	defer tx.Rollback()
+	id := m.ID
+	if m.ID == 0 {
+		if err := tx.QueryRow(`INSERT INTO mcp_servers(name,transport,command,args,env,url,enabled,insecure,timeout_seconds,ca_cert,eager_schema) VALUES ($1,$2,NULLIF($3,''),$4,$5,NULLIF($6,''),$7,$8,$9,NULLIF($10,''),$11) RETURNING id`,
+			m.Name, m.Transport, m.Command, args, env, m.URL, m.Enabled, m.Insecure, timeout, m.CACert, m.EagerSchema).Scan(&id); err != nil {
+			return 0, err
+		}
+	} else {
+		if _, err := tx.Exec(`UPDATE mcp_servers SET name=$1,transport=$2,command=NULLIF($3,''),args=$4,env=$5,url=NULLIF($6,''),enabled=$7,insecure=$8,timeout_seconds=$9,ca_cert=NULLIF($10,''),eager_schema=$11 WHERE id=$12`,
+			m.Name, m.Transport, m.Command, args, env, m.URL, m.Enabled, m.Insecure, timeout, m.CACert, m.EagerSchema, m.ID); err != nil {
+			return 0, err
+		}
+	}
+	if reset {
+		if err := resetMCPStateTx(tx, id); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return id, nil
 }
 
 // SaveMCPAt updates an existing row only if its configuration revision still
@@ -1212,6 +1236,14 @@ func (d *DB) SaveMCP(m *MCPServer) (int64, error) {
 // fields from that read must not write them back over a newer edit: reports
 // false instead (the row was changed or deleted since).
 func (d *DB) SaveMCPAt(m *MCPServer, revision time.Time) (bool, error) {
+	return d.SaveMCPAtResetting(m, revision, false)
+}
+
+// SaveMCPAtResetting is SaveMCPAt and, when reset is set, clears the cached
+// health and tools in the same transaction as the fenced update. The reset is
+// conditioned on the same revision check, so it cannot delete state published
+// by a discovery for the configuration just saved in a gap after commit.
+func (d *DB) SaveMCPAtResetting(m *MCPServer, revision time.Time, reset bool) (bool, error) {
 	if m.ID == 0 {
 		return false, fmt.Errorf("mcp id is required")
 	}
@@ -1219,7 +1251,12 @@ func (d *DB) SaveMCPAt(m *MCPServer, revision time.Time) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	res, err := d.Exec(`UPDATE mcp_servers SET name=$1,transport=$2,command=NULLIF($3,''),args=$4,env=$5,url=NULLIF($6,''),enabled=$7,insecure=$8,timeout_seconds=$9,ca_cert=NULLIF($10,''),eager_schema=$11 WHERE id=$12 AND updated_at=$13`,
+	tx, err := d.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`UPDATE mcp_servers SET name=$1,transport=$2,command=NULLIF($3,''),args=$4,env=$5,url=NULLIF($6,''),enabled=$7,insecure=$8,timeout_seconds=$9,ca_cert=NULLIF($10,''),eager_schema=$11 WHERE id=$12 AND updated_at=$13`,
 		m.Name, m.Transport, m.Command, args, env, m.URL, m.Enabled, m.Insecure, timeout, m.CACert, m.EagerSchema, m.ID, revision)
 	if err != nil {
 		return false, err
@@ -1228,18 +1265,41 @@ func (d *DB) SaveMCPAt(m *MCPServer, revision time.Time) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return n > 0, nil
+	if n == 0 {
+		return false, nil
+	}
+	if reset {
+		if err := resetMCPStateTx(tx, m.ID); err != nil {
+			return false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func resetMCPStateTx(tx *sql.Tx, id int64) error {
+	if _, err := tx.Exec(`UPDATE mcp_servers SET last_connect_at=NULL, last_connect_ok=NULL, last_connect_err=NULL, last_connect_ms=NULL WHERE id=$1`, id); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`DELETE FROM mcp_tools_cache WHERE server_id=$1`, id)
+	return err
 }
 
 // ResetMCPState clears a server's last connect outcome and cached tools when
 // its configuration changed, so a stale "ok" or tool list cannot outlive an
 // edit. Discovery repopulates the cache.
 func (d *DB) ResetMCPState(id int64) error {
-	if _, err := d.Exec(`UPDATE mcp_servers SET last_connect_at=NULL, last_connect_ok=NULL, last_connect_err=NULL, last_connect_ms=NULL WHERE id=$1`, id); err != nil {
+	tx, err := d.Begin()
+	if err != nil {
 		return err
 	}
-	_, err := d.Exec(`DELETE FROM mcp_tools_cache WHERE server_id=$1`, id)
-	return err
+	defer tx.Rollback()
+	if err := resetMCPStateTx(tx, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (d *DB) DeleteMCP(id int64) error {

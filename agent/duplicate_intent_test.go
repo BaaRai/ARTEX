@@ -171,6 +171,29 @@ func TestFindDuplicateIntentNearWording(t *testing.T) {
 	if dup := findDuplicateIntent("Inspect https://app.test:8443/admin for authorization issues", []int64{7}, nil, svcExisting, nil); dup == nil || dup.ID != 208 {
 		t.Fatalf("same service restatement should stay a duplicate, got %+v", dup)
 	}
+	// A shared endpoint does not make complete endpoint sets the same.
+	if dup := findDuplicateIntent("Inspect https://app.test:8443/admin and https://app.test:9443/admin for authorization weaknesses", []int64{7}, nil,
+		[]*db.Node{testIntentNode(210, "open", "Inspect https://app.test:8443/admin for authorization weaknesses", []int64{7})}, nil); dup != nil {
+		t.Fatalf("partially shared endpoints refused as duplicate of #%d", dup.ID)
+	}
+	// Paths and query-parameter names are case-sensitive: /Admin and ?Name are
+	// different targets from /admin and ?name.
+	caseExisting := []*db.Node{testIntentNode(211, "open", "Inspect https://app.test/Admin?Name=alice for authorization weaknesses", []int64{7})}
+	if dup := findDuplicateIntent("Inspect https://app.test/admin?name=alice for authorization weaknesses", []int64{7}, nil, caseExisting, nil); dup != nil {
+		t.Fatalf("differently cased route and parameter refused as duplicate of #%d", dup.ID)
+	}
+	if dup := findDuplicateIntent("Inspect https://app.test/Admin?Name=alice for authorization weaknesses", []int64{7}, nil, caseExisting, nil); dup == nil || dup.ID != 211 {
+		t.Fatalf("identical case-sensitive route should stay a duplicate, got %+v", dup)
+	}
+	// CSRF and SSRF are different classes, and a CSRF restatement stays a
+	// duplicate even though the class is not one the chain rules use.
+	csrfExisting := []*db.Node{testIntentNode(212, "open", "Fuzz login form for CSRF", []int64{8})}
+	if dup := findDuplicateIntent("Fuzz login form for SSRF", []int64{8}, nil, csrfExisting, nil); dup != nil {
+		t.Fatalf("SSRF refused as duplicate of CSRF #%d", dup.ID)
+	}
+	if dup := findDuplicateIntent("Fuzz login form for CSRF", []int64{8}, nil, csrfExisting, nil); dup == nil || dup.ID != 212 {
+		t.Fatalf("CSRF restatement should stay a duplicate, got %+v", dup)
+	}
 }
 
 // TestAddIntentBatchDeduplicatesWithinBatch checks that one batch shares one

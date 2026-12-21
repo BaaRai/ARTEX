@@ -48,7 +48,7 @@ var npxBooleanFlags = map[string]bool{
 // package operand was seen they must not be mistaken for the MCP's flags.
 var npxCommandFlags = map[string]bool{
 	"-c": true, "--call": true, "-p": true, "--package": true,
-	"--shell": true, "--shell-auto-fallback": true,
+	"--shell": true, "--shell-auto-fallback": true, "--script-shell": true,
 }
 
 // playwrightMCPValueFlags are Playwright MCP flags that take a separate value
@@ -112,7 +112,8 @@ func isPlaywrightMCPInvocation(command string, args []string) bool {
 			return false
 		case npxBooleanFlags[a]:
 			// An npx switch, not the command: keep looking for the operand.
-		case npxCommandFlags[a] || strings.HasPrefix(a, "--package=") || strings.HasPrefix(a, "--call="):
+		case npxCommandFlags[a] || strings.HasPrefix(a, "--package=") || strings.HasPrefix(a, "--call=") ||
+			strings.HasPrefix(a, "--shell=") || strings.HasPrefix(a, "--script-shell="):
 			// An npx option after the package operand changes the
 			// executed command, so the package no longer proves it.
 			return false
@@ -143,14 +144,44 @@ func isPlaywrightMCPInvocation(command string, args []string) bool {
 	return isPlaywrightPackageSpec(pkg)
 }
 
-// isPlaywrightPackageSpec matches @playwright/mcp[@version] or
-// mcp-server-playwright[@version].
+// isPlaywrightPackageSpec matches @playwright/mcp or mcp-server-playwright,
+// optionally pinned to a registry version or dist-tag. URL, file, git and
+// alias specs are rejected before a suffix is stripped: they make npx install
+// something other than the Playwright package under that name.
 func isPlaywrightPackageSpec(spec string) bool {
 	name := strings.ToLower(strings.TrimSpace(spec))
-	if i := strings.LastIndex(name, "@"); i > 0 {
-		name = name[:i] // strip @version, keeping a scoped name's leading @
+	if name == "" {
+		return false
 	}
-	return name == "@playwright/mcp" || name == "mcp-server-playwright"
+	base, version := name, ""
+	// For a scoped name the leading @ belongs to the name; the next @ starts
+	// the version or dist-tag.
+	if i := strings.Index(name[1:], "@"); i >= 0 {
+		base, version = name[:i+1], name[i+2:]
+		if !isRegistryVersionOrTag(version) {
+			return false
+		}
+	}
+	return base == "@playwright/mcp" || base == "mcp-server-playwright"
+}
+
+// isRegistryVersionOrTag accepts a registry version, semver range or dist-tag
+// token. URL/path/alias characters (":", "/", "\", whitespace, ...) are not
+// in the set, so "https://", "file:", "git+https:", "npm:" and "user/repo"
+// suffixes are refused.
+func isRegistryVersionOrTag(v string) bool {
+	if v == "" {
+		return false
+	}
+	for _, r := range v {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+		case strings.ContainsRune(".*^~<>=+_|-", r):
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // isSharedBrowserMCP reports whether an MCP row runs the Playwright browser MCP

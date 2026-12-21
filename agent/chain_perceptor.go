@@ -168,6 +168,8 @@ func classifyVulnText(low string) string {
 		return "sqli"
 	case containsWord(low, "xss") || containsAny(low, "cross-site scripting", "cross_site_scripting"):
 		return "xss"
+	case containsWord(low, "csrf", "xsrf") || containsAny(low, "cross-site request forgery", "cross_site_request_forgery"):
+		return "csrf"
 	case containsWord(low, "bola", "idor") || containsAny(low, "broken object", "broken_object"):
 		return "bola"
 	case containsAny(low, "upload", "unrestricted file", "unrestricted_file"):
