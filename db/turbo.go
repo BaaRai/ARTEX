@@ -127,7 +127,7 @@ WHERE id=$1 AND status='pending' AND target_key IS NULL FOR UPDATE`, id).Scan(&h
 // target gate is off gets the system denial a human approval gets
 // (ErrTargetGateDisabled).
 func (d *DB) ResolveTargetRequestTurbo(id int64, resolved *TargetAddresses) (pin *TargetPin, ok bool, err error) {
-	return d.resolveTargetRequest(id, true, decisionActor{class: DecidedByTurbo}, resolved)
+	return d.resolveTargetRequest(id, true, decisionActor{class: DecidedByTurbo}, resolved, nil)
 }
 
 type scopeQuerier interface {
