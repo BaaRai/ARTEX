@@ -97,3 +97,13 @@ func TestParseDSLTreatsWhitespaceAsSeparator(t *testing.T) {
 		}
 	}
 }
+
+// Invalid UTF-8 is a client syntax error. If it reached Postgres, the query
+// would fail there and the HTTP handler would answer 500 instead of 400.
+func TestValidateDSLRejectsInvalidUTF8(t *testing.T) {
+	for _, query := range []string{"domain=a\xa0b", "domain=a\x85b", "\xff", "title=\"a\xc3\""} {
+		if err := ValidateDSL(query); err == nil {
+			t.Errorf("ValidateDSL(%q) = nil, want a syntax error", query)
+		}
+	}
+}
