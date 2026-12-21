@@ -116,6 +116,32 @@ func TestClassifyHTTPActionLanguageOneLinerMutations(t *testing.T) {
 			wantHosts: []string{"target.lab.local"},
 		},
 		{
+			// One-liners that only print documentation are reads: the option
+			// and class names are text inside a literal, not a call.
+			name:      "php_echo_documentation",
+			command:   `php -r 'echo "CURLOPT_POSTFIELDS, the body flag";'`,
+			wantMut:   false,
+			wantHosts: nil,
+		},
+		{
+			name:      "php_echo_post_flag_documentation",
+			command:   `php -r 'echo "CURLOPT_POST, true turns the method on";'`,
+			wantMut:   false,
+			wantHosts: nil,
+		},
+		{
+			name:      "perl_print_documentation",
+			command:   `perl -e 'print "HTTP::Request->new(POST => \$url)\n";'`,
+			wantMut:   false,
+			wantHosts: nil,
+		},
+		{
+			name:      "ruby_puts_documentation",
+			command:   `ruby -e 'puts "Net::HTTP::Post and Net::HTTP::Put"'`,
+			wantMut:   false,
+			wantHosts: nil,
+		},
+		{
 			// The option name in a string literal is not a curl_setopt call.
 			name:      "php_option_name_in_literal",
 			command:   `php -r 'echo "CURLOPT_POSTFIELDS";'`,
