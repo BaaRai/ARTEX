@@ -392,6 +392,9 @@ func (t *sandboxBashTool) callBash(ctx context.Context, input json.RawMessage, t
 		if preempted != nil && preempted.Load() {
 			return actool.Text("(command stopped by proxy loop preemption)"), nil
 		}
+		if errors.Is(err, sandbox.ErrWorkerReplaced) {
+			return actool.Errorf("Error: this command was stopped before it finished: the worker container of the task was replaced while it ran, because another command of the task timed out or was cancelled. The sandbox itself is fine and the files of the work directory are kept. Run the command again if you still need its result."), nil
+		}
 		if errors.Is(err, sandbox.ErrMissingSandboxContext) {
 			// Standalone chat agents carry no task sandbox context (#805): say so,
 			// name the supported workflow, and stop the model from retrying Bash
