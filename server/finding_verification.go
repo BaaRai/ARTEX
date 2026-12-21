@@ -291,6 +291,13 @@ func classifyBoundBody(snap db.TrafficEvidenceSnapshot, body boundBody) boundCla
 	// truncated-evidence verdict in assessBoundQuotes.
 	var obj map[string]json.RawMessage
 	if json.Unmarshal([]byte(body.text), &obj) != nil || len(obj) == 0 {
+		if db.CallbackPath(snap.URL) && startsJSONObject(body.text) {
+			// A JSON object that does not parse is a partial one, and a
+			// partial acknowledgement is still an acknowledgement: the target
+			// chose this body, so its text cannot corroborate execution just
+			// because the framing was cut short.
+			return boundClaim{note: "callback response is an unreadable JSON object, not corroboration"}
+		}
 		return boundClaim{}
 	}
 	if beaconObject(obj) {
@@ -305,6 +312,12 @@ func classifyBoundBody(snap db.TrafficEvidenceSnapshot, body boundBody) boundCla
 		return boundClaim{note: note}
 	}
 	return boundClaim{note: note, outputs: outputs, restrictOutput: true}
+}
+
+// startsJSONObject reports whether the retained evidence text opens a JSON
+// object, ignoring the whitespace normalization applied to evidence.
+func startsJSONObject(text string) bool {
+	return strings.HasPrefix(strings.TrimLeft(text, " \t\r\n"), "{")
 }
 
 // callbackClaim reports a reason the whole response is claim-only, empty when

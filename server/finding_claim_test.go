@@ -150,6 +150,49 @@ func TestTruncatedCallbackReceiptDoesNotVerify(t *testing.T) {
 	}
 }
 
+// A callback body that opens a JSON object but does not parse one is a partial
+// acknowledgement. It must not fall back to an unrestricted substring match,
+// because the target chose that body and framing it as JSON is how a receipt is
+// written.
+func TestMalformedCallbackJSONDoesNotVerify(t *testing.T) {
+	for _, text := range []string{
+		`{"accepted":true,"message":"payload received"`,
+		`{"accepted":true,"message":"payload received"}}`,
+		`{"accepted":true,"message":"payload received",}`,
+		`{ "accepted": true, "message": "payload received" …`,
+	} {
+		body := classifyBody(db.TrafficEvidenceSnapshot{
+			URL: "https://target.example/callback", Status: 200,
+		}, boundBody{text: text})
+		if body.claimOnly == "" {
+			t.Fatalf("unreadable callback JSON was not classified: %s", text)
+		}
+		status, note := assessBoundQuotes([]string{"payload received"}, []boundBody{body})
+		if status != db.VerificationUnverified || note == "" {
+			t.Fatalf("unreadable callback JSON %s: status=%s note=%q", text, status, note)
+		}
+	}
+
+	// A non-JSON body on a callback keeps the previous behaviour: without an
+	// acknowledgement signal it is ordinary output.
+	plain := classifyBody(db.TrafficEvidenceSnapshot{
+		URL: "https://target.example/callback", Status: 200,
+	}, boundBody{text: "uid=1000(admin) gid=1000"})
+	status, note := assessBoundQuotes([]string{"uid=1000(admin)"}, []boundBody{plain})
+	if status != db.VerificationVerified || note != "" {
+		t.Fatalf("plain callback output: status=%s note=%q", status, note)
+	}
+
+	// Off a callback path an unreadable JSON object is still ordinary output.
+	other := classifyBody(db.TrafficEvidenceSnapshot{
+		URL: "https://target.example/api/users", Status: 200,
+	}, boundBody{text: `{"users":["alice"`})
+	status, note = assessBoundQuotes([]string{"alice"}, []boundBody{other})
+	if status != db.VerificationVerified || note != "" {
+		t.Fatalf("non-callback partial JSON: status=%s note=%q", status, note)
+	}
+}
+
 func TestBeaconOnAnyPathDoesNotVerify(t *testing.T) {
 	for _, rawURL := range []string{
 		"https://target.example/telemetry",
