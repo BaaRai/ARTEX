@@ -3011,5 +3011,10 @@
   "Saving reloads the active profile for new requests.": "Kaydedildiğinde etkin profil yeni istekler için yeniden yüklenir.",
   "Profile saved, but the active profile could not be reloaded.": "Profil kaydedildi ancak etkin profil yeniden yüklenemedi.",
   "Active profile reloaded.": "Etkin profil yeniden yüklendi.",
-  "No active profile.": "Etkin profil yok."
+  "No active profile.": "Etkin profil yok.",
+  "Also allow this target for the task's egress": "Bu hedefe görevin çıkışı için de izin ver",
+  "{host}: no address was shown": "{host}: gösterilen adres yok",
+  "{host}: {addresses}": "{host}: {addresses}",
+  "Checking this writes the exact host and the addresses already shown. Those rows stay until you withdraw them. The proxy may later connect to a new address for that name. The grant is not limited to the pin's port, and an address looked up after you click is not included.": "Bunu işaretlemek tam ana bilgisayarı ve zaten gösterilen adresleri yazar. Bu satırlar siz kaldırana kadar kalır. Vekil daha sonra bu ad için yeni bir adrese bağlanabilir. İzin pinin portuyla sınırlı değildir ve tıklamadan sonra bakılan bir adres dahil edilmez.",
+  "Exact host": "Tam ana bilgisayar"
 }
