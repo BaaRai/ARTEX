@@ -141,13 +141,6 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 			res = g.block(ev.ToolName, intercept.ArtifactTrapBlockMessage(sha), cmd)
 		}
 	}
-	if res.Decision != "block" && g.interceptor != nil {
-		toolName, input := ev.ToolName, ev.Input
-		if innerTool, innerInput, wrapped := intercept.UnwrapExtraTool(toolName, input); wrapped {
-			toolName, input = innerTool, innerInput
-		}
-		g.interceptor.RecordAllowedToolCall(ctx, toolName, input)
-	}
 	if g.targetOnly {
 		// Not recorded on a pass: the audit ring is for the gated worker and chat
 		// calls. A block still writes through block().
@@ -523,14 +516,16 @@ func (g *Guard) trappedHash(ctx context.Context, ev hook.Event) (string, error) 
 	if ev.ToolName == "report_trap" {
 		return "", nil
 	}
-	innerTool, innerInput, wrapped := intercept.UnwrapExtraTool(ev.ToolName, ev.Input)
-	if wrapped {
+	if sha, err := g.interceptor.TrappedHash(ctx, ev.ToolName, ev.Input); sha != "" || err != nil {
+		return sha, err
+	}
+	if innerTool, innerInput, wrapped := intercept.UnwrapExtraTool(ev.ToolName, ev.Input); wrapped {
 		if innerTool == "report_trap" {
 			return "", nil
 		}
 		return g.interceptor.TrappedHash(ctx, innerTool, innerInput)
 	}
-	return g.interceptor.TrappedHash(ctx, ev.ToolName, ev.Input)
+	return "", nil
 }
 
 func (g *Guard) block(tool, reason, cmd string) hook.Result {

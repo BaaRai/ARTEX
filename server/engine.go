@@ -116,6 +116,7 @@ type Engine struct {
 	goalFP         sync.Map // taskID -> string (sorted open-goal ids joined)
 	paused         sync.Map // taskID -> bool, user-paused (planner + workers idle but loops alive)
 	trapHold       sync.Map // taskID -> bool, pending report_trap or unreadable trap state
+	trapStopping   sync.Map // taskID -> bool, report_trap stop barrier before settling
 	deleting       sync.Map // taskID -> bool, delete barrier (no new task-owned writes)
 	killDataDir    string
 	killExecPriv   ExecPrivilege
@@ -312,8 +313,7 @@ func (e *Engine) pause(taskID string, cause error) error {
 	e.paused.Store(taskID, true)
 	e.cancelExec(taskID, cause)
 	if e.sandboxMode == sandbox.ModeRequired {
-		e.killSandboxTask(taskID)
-		return nil
+		return e.killSandboxTask(taskID)
 	}
 	return e.killLocalTask(taskID)
 }
@@ -554,7 +554,7 @@ func (e *Engine) ResumePlanning(t *Task) {
 func (e *Engine) execContextFor(parent context.Context, taskID string) context.Context {
 	e.execMu.Lock()
 	defer e.execMu.Unlock()
-	if e.IsPaused(taskID) {
+	if e.IsPaused(taskID) || e.isTrapStopping(taskID) {
 		// never hand out a live context while paused (guards the claim→Execute race)
 		c, cancel := context.WithCancelCause(parent)
 		cancel(agent.AbortPausedRaceGuard)
@@ -573,6 +573,23 @@ func (e *Engine) execContextFor(parent context.Context, taskID string) context.C
 func (e *Engine) IsPaused(taskID string) bool {
 	v, ok := e.paused.Load(taskID)
 	return ok && v.(bool)
+}
+
+func (e *Engine) beginTrapStop(taskID string) bool {
+	if taskID == "" {
+		return false
+	}
+	_, loaded := e.trapStopping.LoadOrStore(taskID, true)
+	return !loaded
+}
+
+func (e *Engine) endTrapStop(taskID string) {
+	e.trapStopping.Delete(taskID)
+}
+
+func (e *Engine) isTrapStopping(taskID string) bool {
+	value, ok := e.trapStopping.Load(taskID)
+	return ok && value.(bool)
 }
 
 // Started reports whether the engine loops are running for a task.
@@ -1679,6 +1696,12 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, name string) {
 		}
 		if e.IsDeleting(t.ID) {
 			return
+		}
+		if e.isTrapStopping(t.ID) {
+			if sleepCtx(ctx, 1000*time.Millisecond) {
+				return
+			}
+			continue
 		}
 		if e.isSettling(t.ID) {
 			if sleepCtx(ctx, 1000*time.Millisecond) {

@@ -80,15 +80,27 @@ func (e *Engine) trapTask(t *Task, r agent.TrapReport, reportedBy string, selfAd
 	var factNodeID *int64
 	// The hash and the terminal status commit together. A crash after this
 	// returns cannot leave the trap recorded on a task that restart would run.
+	e.holdTaskTrap(t.ID)
+	startedTrapStop := e.beginTrapStop(t.ID)
 	stopped, err := e.m.RecordTaskTrapAndStop(t.ID, r.ArtifactHash, r.ArtifactPath, r.Reason, reportedBy, factNodeID)
 	if err != nil {
+		if startedTrapStop {
+			pending, pendingErr := e.m.pg.TaskTrapPending(parseTaskIDForTrap(t.ID))
+			if pendingErr == nil && !pending {
+				e.endTrapStop(t.ID)
+				e.releaseTaskTrapHold(t.ID)
+			}
+		}
 		return fmt.Errorf("trapTask: record trap: %w", err)
 	}
-	e.holdTaskTrap(t.ID)
+	defer func() {
+		if stopped {
+			e.m.PostprocessTaskTrapTerminal(t.ID)
+		}
+	}()
 	log.Printf("[trap] task %s: worker %q flagged artifact hash=%s as malicious (%s); stopping the task", t.ID, reportedBy, r.ArtifactHash, r.Reason)
 	// Install the execution barrier before cancelling. A claim that reaches
 	// execContextFor after this point sees the barrier and cannot start work.
-	e.paused.Store(t.ID, true)
 	e.cancelExec(t.ID, agent.AbortTrapped)
 	if e.cancelTaskChat != nil {
 		e.cancelTaskChat(t.ID)
@@ -137,6 +149,11 @@ func (e *Engine) trapTask(t *Task, r agent.TrapReport, reportedBy string, selfAd
 	return nil
 }
 
+func parseTaskIDForTrap(taskID string) int64 {
+	id, _ := strconv.ParseInt(taskID, 10, 64)
+	return id
+}
+
 // withArtifactTrapPause wires the pause that follows an explicit trap_sha256
 // fact. The fact transaction already persisted paused=true; this callback
 // installs the execution barrier and cancels the current planner/worker/main
@@ -146,7 +163,7 @@ func (e *Engine) withArtifactTrapPause(ctx context.Context, t *Task) context.Con
 		return ctx
 	}
 	return agent.WithTrapPause(ctx, func() {
-		e.Pause(t.ID, agent.AbortArtifactTrap)
+		cleanupErr := e.pause(t.ID, agent.AbortArtifactTrap)
 		if e.cancelTaskChat != nil {
 			e.cancelTaskChat(t.ID)
 		}
@@ -155,5 +172,6 @@ func (e *Engine) withArtifactTrapPause(ctx context.Context, t *Task) context.Con
 			state.Queued = false
 			state.QueuedAt = 0
 		})
+		t.localPauseIncomplete = cleanupErr != nil
 	})
 }

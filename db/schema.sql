@@ -622,6 +622,8 @@ CREATE TABLE IF NOT EXISTS task_artifact_traps (
     task_id    BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
     sha256     TEXT NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),
     fact_id    BIGINT REFERENCES exploration_nodes(id) ON DELETE SET NULL,
+    fact_origin   BOOLEAN NOT NULL DEFAULT FALSE,
+    report_origin BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (task_id, sha256)
 );

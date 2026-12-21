@@ -1727,7 +1727,7 @@ func (m *Manager) SetTaskPaused(id string, paused bool) error {
 // preservePosition applies only when the row is already queued. A repeated
 // admission keeps its FIFO timestamp; a task that was explicitly paused and is
 // now re-queued receives a fresh tail position.
-func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued bool, mode string, preservePosition bool) error {
+func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued bool, mode string, preservePosition, allowArtifactPause bool) error {
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
 	n, err := strconv.ParseInt(id, 10, 64)
@@ -1784,7 +1784,15 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 	  AND ($2 IN ('done','failed','timeout') OR NOT EXISTS (
 	      SELECT 1 FROM task_traps WHERE task_id=$1 AND NOT cleared
 	  ))
-	RETURNING queued_at, queue_mode, completed_at, first_run_at, deadline_at`, n, status, queued, mode, preservePosition, expectedStatus).
+	  AND (
+	      NOT paused
+	      OR $7
+	      OR NOT EXISTS (
+	          SELECT 1 FROM task_artifact_traps
+	          WHERE task_id=$1 AND fact_origin
+	      )
+	  )
+	RETURNING queued_at, queue_mode, completed_at, first_run_at, deadline_at`, n, status, queued, mode, preservePosition, expectedStatus, allowArtifactPause).
 		Scan(&queuedAt, &committedMode, &completedAt, &firstRunAt, &deadlineAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("task %s lifecycle changed before admission (expected status %q)", id, expectedStatus)
@@ -2055,11 +2063,19 @@ func (m *Manager) RecordTaskTrapAndStop(id string, artifactHash, artifactPath, r
 		m.mu.Unlock()
 	}
 	m.taskStateMu.Unlock()
-	if stopped {
-		m.extractLessons(n)
-		m.notifyTerminal(id)
-	}
 	return stopped, nil
+}
+
+// PostprocessTaskTrapTerminal runs terminal side effects after the engine has
+// installed trap containment and cancelled existing runs.
+func (m *Manager) PostprocessTaskTrapTerminal(id string) {
+	if m == nil {
+		return
+	}
+	if taskID, err := strconv.ParseInt(id, 10, 64); err == nil {
+		m.extractLessons(taskID)
+	}
+	m.notifyTerminal(id)
 }
 
 // SetTaskStatus persists a task's lifecycle status (e.g. "done") and reflects it

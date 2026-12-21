@@ -271,6 +271,7 @@ func (s *Server) clearTaskTrap(t *Task, trapID int64, resume bool) (taskControlR
 		return out, nil
 	}
 	s.engine.releaseTaskTrapHold(t.ID)
+	s.engine.endTrapStop(t.ID)
 	if !resume {
 		out.Status = t.lifecycleSnapshot().Status
 		return out, nil

@@ -66,7 +66,15 @@ func (d *DB) RecordTaskTrap(taskID int64, artifactHash, artifactPath, reason, re
 	err := d.QueryRow(`
 INSERT INTO task_traps(task_id, artifact_hash, artifact_path, reason, fact_node_id, reported_by)
 VALUES ($1, $2, $3, $4, $5, $6)
-ON CONFLICT (task_id, artifact_hash) DO NOTHING
+ON CONFLICT (task_id, artifact_hash) DO UPDATE SET
+    artifact_path = EXCLUDED.artifact_path,
+    reason = EXCLUDED.reason,
+    fact_node_id = COALESCE(task_traps.fact_node_id, EXCLUDED.fact_node_id),
+    reported_by = EXCLUDED.reported_by,
+    cleared = FALSE,
+    cleared_by = NULL,
+    cleared_at = NULL
+WHERE task_traps.cleared
 RETURNING id`,
 		taskID, artifactHash, artifactPath, reason, factNodeID, reportedBy,
 	).Scan(&id)
@@ -102,7 +110,15 @@ func (d *DB) RecordTaskTrapAndStop(taskID int64, artifactHash, artifactPath, rea
 	err = tx.QueryRow(`
 INSERT INTO task_traps(task_id, artifact_hash, artifact_path, reason, fact_node_id, reported_by)
 VALUES ($1, $2, $3, $4, $5, $6)
-ON CONFLICT (task_id, artifact_hash) DO NOTHING
+ON CONFLICT (task_id, artifact_hash) DO UPDATE SET
+    artifact_path = EXCLUDED.artifact_path,
+    reason = EXCLUDED.reason,
+    fact_node_id = COALESCE(task_traps.fact_node_id, EXCLUDED.fact_node_id),
+    reported_by = EXCLUDED.reported_by,
+    cleared = FALSE,
+    cleared_by = NULL,
+    cleared_at = NULL
+WHERE task_traps.cleared
 RETURNING id`,
 		taskID, artifactHash, artifactPath, reason, factNodeID, reportedBy,
 	).Scan(&id)
@@ -114,9 +130,9 @@ RETURNING id`,
 	}
 	if normalized, normalizeErr := NormalizeArtifactSHA256(artifactHash); normalizeErr == nil {
 		if _, err := tx.Exec(`
-INSERT INTO task_artifact_traps(task_id, sha256, fact_id)
-VALUES ($1, $2, NULL)
-ON CONFLICT (task_id, sha256) DO NOTHING`, taskID, normalized); err != nil {
+INSERT INTO task_artifact_traps(task_id, sha256, fact_id, fact_origin, report_origin)
+VALUES ($1, $2, NULL, FALSE, TRUE)
+ON CONFLICT (task_id, sha256) DO UPDATE SET report_origin = TRUE`, taskID, normalized); err != nil {
 			return 0, false, err
 		}
 	}
@@ -220,8 +236,14 @@ WHERE id=$2 AND task_id=$1 AND NOT cleared`, taskID, trapID, clearedBy)
 	}
 	if normalized, normalizeErr := NormalizeArtifactSHA256(artifactHash); normalizeErr == nil {
 		if _, err := tx.Exec(`
+UPDATE task_artifact_traps
+   SET report_origin = FALSE
+ WHERE task_id=$1 AND sha256=$2`, taskID, normalized); err != nil {
+			return false, err
+		}
+		if _, err := tx.Exec(`
 DELETE FROM task_artifact_traps
-WHERE task_id=$1 AND sha256=$2 AND fact_id IS NULL`, taskID, normalized); err != nil {
+WHERE task_id=$1 AND sha256=$2 AND NOT fact_origin`, taskID, normalized); err != nil {
 			return false, err
 		}
 	}

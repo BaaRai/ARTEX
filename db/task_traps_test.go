@@ -202,6 +202,53 @@ func TestReportTrapFeedsGuardAndClearRemovesOnlyReportHash(t *testing.T) {
 	if err := d.QueryRow(`SELECT fact_id FROM task_artifact_traps WHERE task_id=$1 AND sha256=$2`, task.ID, sharedHash).Scan(&linked); err != nil || linked == 0 {
 		t.Fatalf("fact-backed link = %d, %v", linked, err)
 	}
+	if _, err := d.Exec(`DELETE FROM exploration_nodes WHERE id=$1`, linked); err != nil {
+		t.Fatalf("delete trap fact: %v", err)
+	}
+	var factID *int64
+	var factOrigin, reportOrigin bool
+	if err := d.QueryRow(`SELECT fact_id, fact_origin, report_origin FROM task_artifact_traps WHERE task_id=$1 AND sha256=$2`, task.ID, sharedHash).Scan(&factID, &factOrigin, &reportOrigin); err != nil {
+		t.Fatalf("read provenance after fact deletion: %v", err)
+	}
+	if factID != nil || !factOrigin || reportOrigin {
+		t.Fatalf("provenance after fact deletion = fact_id:%v fact_origin:%v report_origin:%v", factID, factOrigin, reportOrigin)
+	}
+	if hit, err := d.MatchingArtifactTrap(task.ID, []string{sharedHash}); err != nil || hit != sharedHash {
+		t.Fatalf("fact-origin digest after fact deletion = %q, %v", hit, err)
+	}
+}
+
+func TestRepeatedReportReopensClearedTrapAndDigestBlock(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+	task, err := d.CreateTaskWithOptions("trap-repeat-reopen", "goal", TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer deleteTrapTestTask(t, d, task.ID)
+
+	hash := strings.Repeat("a", 64)
+	trapID, _, err := d.RecordTaskTrapAndStop(task.ID, hash, "/workspace/reopen.pkl", "first report", "worker-1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cleared, err := d.ClearTaskTrap(task.ID, trapID, "operator"); err != nil || !cleared {
+		t.Fatalf("clear first report = %v, %v", cleared, err)
+	}
+	reopenedID, stopped, err := d.RecordTaskTrapAndStop(task.ID, hash, "/workspace/reopen.pkl", "second report", "worker-2", nil)
+	if err != nil || stopped || reopenedID != trapID {
+		t.Fatalf("reopen report = id:%d stopped:%v err:%v", reopenedID, stopped, err)
+	}
+	reopened, err := d.TaskTrapByHash(task.ID, hash)
+	if err != nil || reopened == nil || reopened.Cleared || reopened.ReportedBy != "worker-2" {
+		t.Fatalf("reopened trap = %+v, %v", reopened, err)
+	}
+	if hit, err := d.MatchingArtifactTrap(task.ID, []string{hash}); err != nil || hit != hash {
+		t.Fatalf("reopened digest block = %q, %v", hit, err)
+	}
 }
 
 func TestRecordTaskTrapAndStopRollsBackWhenStatusWriteFails(t *testing.T) {

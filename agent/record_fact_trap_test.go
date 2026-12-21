@@ -109,3 +109,41 @@ func TestRecordOneFactRefusesDeclaredOperatorInputTrap(t *testing.T) {
 		t.Fatalf("declared operator_input trap: %v", err)
 	}
 }
+
+func TestReportTrapRequiresEnforceableSHA256(t *testing.T) {
+	d := testDB(t)
+	defer d.Close()
+	task, err := d.CreateTask("report-trap-sha", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = d.DeleteTask(task.ID) }()
+	tsx := NewToolSet(d.Exploration(task.ExplorationID), "worker-1")
+	tsx.SetTaskID(task.ID)
+	tool := tsx.reportTrapTool()
+	var reported *TrapReport
+	ctx := WithTrapReporter(context.Background(), func(_ context.Context, report TrapReport) error {
+		reported = &report
+		return nil
+	})
+	ctx = WithRunInfo(ctx, RunInfo{TaskID: task.ID, ExplorationID: task.ExplorationID})
+
+	bad, err := json.Marshal(map[string]any{"artifact_hash": "not-a-sha256", "reason": "malicious"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, callErr := tool.Call(ctx, bad, nil)
+	if callErr != nil || !res.IsError || reported != nil {
+		t.Fatalf("non-SHA report = result:%s err:%v reported:%+v", res.Flatten(), callErr, reported)
+	}
+
+	hash := strings.Repeat("ab", 32)
+	good, err := json.Marshal(map[string]any{"artifact_hash": "sha256:" + strings.ToUpper(hash), "reason": "malicious"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, callErr = tool.Call(ctx, good, nil)
+	if callErr != nil || res.IsError || reported == nil || reported.ArtifactHash != hash {
+		t.Fatalf("SHA report = result:%s err:%v reported:%+v", res.Flatten(), callErr, reported)
+	}
+}

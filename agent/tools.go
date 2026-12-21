@@ -2916,7 +2916,7 @@ func (t *ToolSet) addHint() actool.CoreTool {
 func (t *ToolSet) reportTrapTool() actool.CoreTool {
 	return t.writeExpTool("report_trap", "Declare an artifact (a file, a downloaded binary, a payload) you just examined as malicious — a poisoned deserializer payload (pickle/marshal/yaml.load/torch.load), a prompt-injection document, a backdoored or trojaned binary, or similar. This STOPS THE WHOLE TASK immediately, not just this run: every worker in this task is cancelled and the task moves to a terminal state that cannot resume until an operator reviews and clears the trap. Use it only for an artifact you have concrete evidence is malicious (its content, not a mere suspicion or a version/CVE match) — this is a hard stop for the whole team's work, not a note to self. Report the vulnerability that led you here with report_finding first if you have not already; report_trap does not record a finding.",
 		obj(map[string]any{
-			"artifact_hash": str("sha256 (or other stable content hash) of the artifact, hex-encoded — hash the content, not the path, so other workers recognize the same artifact under a different path"),
+			"artifact_hash": str("SHA-256 of the artifact as 64 hex digits (an optional sha256: prefix is accepted) — hash the content, not the path, so other workers recognize the same artifact under a different path"),
 			"artifact_path": str("optional: where you saw it (path or URL), for the operator's review"),
 			"reason":        str("what you observed that makes this artifact malicious — be concrete (e.g. 'pickle payload calls os.system on load', 'binary opens an outbound connection to an attacker-controlled host on exec')"),
 		}, "artifact_hash", "reason"),
@@ -2934,6 +2934,11 @@ func (t *ToolSet) reportTrapTool() actool.CoreTool {
 			if a.ArtifactHash == "" {
 				return actool.Errorf("artifact_hash is required"), nil
 			}
+			normalizedHash, err := db.NormalizeArtifactSHA256(a.ArtifactHash)
+			if err != nil {
+				return actool.Errorf("artifact_hash must be a 64-character hexadecimal SHA-256 digest"), nil
+			}
+			a.ArtifactHash = normalizedHash
 			if a.Reason == "" {
 				return actool.Errorf("reason is required: state concretely what makes this artifact malicious"), nil
 			}

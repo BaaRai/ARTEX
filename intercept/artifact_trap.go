@@ -30,7 +30,7 @@ var (
 )
 
 type artifactShellState struct {
-	Pending string
+	Pending []rune
 	CWDs    []string
 }
 
@@ -57,11 +57,12 @@ type artifactPathResolver struct {
 }
 
 type artifactHashCollector struct {
-	resolver  artifactPathResolver
-	hashes    []string
-	seenHash  map[string]bool
-	seenPaths map[string]bool
-	paths     int
+	resolver   artifactPathResolver
+	initialCWD string
+	hashes     []string
+	seenHash   map[string]bool
+	seenPaths  map[string]bool
+	paths      int
 }
 
 // TaskIDFromContext returns the task id attached by WithTaskContext.
@@ -84,6 +85,17 @@ func (i *Interceptor) TrappedHash(ctx context.Context, tool string, input []byte
 	if err != nil || id <= 0 {
 		return "", nil
 	}
+	hasTrap, err := i.db.TaskHasAnyArtifactTrap(id)
+	if err != nil {
+		return "", err
+	}
+	if !hasTrap {
+		collector := newArtifactHashCollector(artifactPathResolver{})
+		for _, match := range trapSHA256RE.FindAllString(string(input), -1) {
+			collector.addHash(match)
+		}
+		return i.db.MatchingArtifactTrap(id, collector.hashes)
+	}
 	hashes, err := i.artifactHashes(ctx, tool, input)
 	if err != nil {
 		return "", err
@@ -94,10 +106,10 @@ func (i *Interceptor) TrappedHash(ctx context.Context, tool string, input []byte
 	return i.db.MatchingArtifactTrap(id, hashes)
 }
 
-// RecordAllowedToolCall advances interactive-shell parsing only after every
-// guard check has allowed the call. A blocked or denied shell_send must not
-// look as though its bytes reached the terminal.
-func (i *Interceptor) RecordAllowedToolCall(ctx context.Context, tool string, input []byte) {
+// RecordAppliedToolCall advances interactive-shell parsing only after the
+// executor accepted the input. A rejected or denied shell_send must not look
+// as though its bytes reached the terminal.
+func (i *Interceptor) RecordAppliedToolCall(ctx context.Context, tool string, input []byte) {
 	if i == nil {
 		return
 	}
@@ -115,7 +127,7 @@ func (i *Interceptor) RecordAllowedToolCall(ctx context.Context, tool string, in
 		defer i.artifactShellMu.Unlock()
 		state := i.artifactShell[key]
 		if len(state.CWDs) == 0 {
-			state.CWDs = []string{"."}
+			state.CWDs = []string{artifactShellInitialCWD(ctx)}
 		}
 		collector := newArtifactHashCollector(shellArtifactResolver(ctx))
 		_, next, err := advanceArtifactShell(ctx, state, in, collector)
@@ -125,29 +137,44 @@ func (i *Interceptor) RecordAllowedToolCall(ctx context.Context, tool string, in
 			}
 			i.artifactShell[key] = next
 		}
-	case "shell_close":
-		in := decodeArtifactToolInput(input)
-		key := artifactShellKey(ctx, in.SessionID)
-		if key != "" {
-			i.artifactShellMu.Lock()
-			delete(i.artifactShell, key)
-			i.artifactShellMu.Unlock()
-		}
 	}
+}
+
+func (i *Interceptor) invalidateArtifactShell(ctx context.Context, input []byte) {
+	if i == nil {
+		return
+	}
+	in := decodeArtifactToolInput(input)
+	key := artifactShellKey(ctx, in.SessionID)
+	if key == "" {
+		return
+	}
+	i.artifactShellMu.Lock()
+	delete(i.artifactShell, key)
+	i.artifactShellMu.Unlock()
 }
 
 // RecordToolResult binds a newly-created shell session to its returned id and
 // records the working directory left by shell_open's initial command.
 func (i *Interceptor) RecordToolResult(ctx context.Context, tool string, input []byte, result string, isError bool) {
-	if i == nil || isError {
+	if i == nil {
+		return
+	}
+	if isError {
+		switch tool {
+		case "shell_send":
+			if !shellInputDefinitelyNotApplied(result) {
+				i.invalidateArtifactShell(ctx, input)
+			}
+		case "shell_close":
+			i.invalidateArtifactShell(ctx, input)
+		}
 		return
 	}
 	switch tool {
 	case "shell_open":
-		var out struct {
-			SessionID string `json:"session_id"`
-		}
-		if json.Unmarshal([]byte(result), &out) != nil || strings.TrimSpace(out.SessionID) == "" {
+		out, ok := decodeArtifactToolOutput(result)
+		if !ok || strings.TrimSpace(out.SessionID) == "" {
 			return
 		}
 		key := artifactShellKey(ctx, out.SessionID)
@@ -156,7 +183,7 @@ func (i *Interceptor) RecordToolResult(ctx context.Context, tool string, input [
 		}
 		in := decodeArtifactToolInput(input)
 		collector := newArtifactHashCollector(shellArtifactResolver(ctx))
-		cwds, err := analyzeShellCommand(in.Command, []string{"."}, collector.resolver, collector)
+		cwds, err := analyzeShellCommand(in.Command, []string{artifactShellInitialCWD(ctx)}, collector.resolver, collector)
 		if err != nil {
 			return
 		}
@@ -166,23 +193,70 @@ func (i *Interceptor) RecordToolResult(ctx context.Context, tool string, input [
 		}
 		i.artifactShell[key] = artifactShellState{CWDs: cwds}
 		i.artifactShellMu.Unlock()
+	case "shell_send":
+		i.RecordAppliedToolCall(ctx, tool, input)
 	case "shell_close":
-		in := decodeArtifactToolInput(input)
-		key := artifactShellKey(ctx, in.SessionID)
-		if key != "" {
-			i.artifactShellMu.Lock()
-			delete(i.artifactShell, key)
-			i.artifactShellMu.Unlock()
-		}
+		i.invalidateArtifactShell(ctx, input)
 	}
 }
 
 func artifactShellKey(ctx context.Context, sessionID string) string {
-	taskID, agentName := taskInfoFromCtx(ctx)
+	taskID, _ := taskInfoFromCtx(ctx)
 	if taskID == "" || strings.TrimSpace(sessionID) == "" {
 		return ""
 	}
-	return taskID + "\x00" + agentName + "\x00" + sessionID
+	return taskID + "\x00" + sessionID
+}
+
+func artifactShellInitialCWD(ctx context.Context) string {
+	if workspace, ok := artifactWorkspaceFrom(ctx); ok {
+		if workingDir := ReviewWorkingDir(ctx); workingDir != "" {
+			if rel, err := filepath.Rel(workspace.hostRoot, workingDir); err == nil && pathInsideRoot(rel) {
+				return filepath.ToSlash(rel)
+			}
+		}
+	}
+	return "."
+}
+
+func decodeArtifactToolOutput(result string) (struct {
+	SessionID string `json:"session_id"`
+}, bool) {
+	var out struct {
+		SessionID string `json:"session_id"`
+	}
+	raw := []byte(result)
+	if err := json.Unmarshal(raw, &out); err == nil {
+		return out, true
+	}
+	var text string
+	if err := json.Unmarshal(raw, &text); err != nil {
+		return out, false
+	}
+	if err := json.Unmarshal([]byte(text), &out); err != nil {
+		return out, false
+	}
+	return out, true
+}
+
+func shellInputDefinitelyNotApplied(result string) bool {
+	var text string
+	if err := json.Unmarshal([]byte(result), &text); err == nil {
+		result = text
+	}
+	for _, prefix := range []string{
+		"invalid shell_send arguments:",
+		"invalid session_id:",
+		"nothing to send",
+		"invalid prompt_regex:",
+		"unknown key:",
+		"session has ended",
+	} {
+		if strings.HasPrefix(result, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // ArtifactHashes collects SHA-256 hex from the tool input and from regular
@@ -190,8 +264,9 @@ func artifactShellKey(ctx context.Context, sessionID string) string {
 // sandbox-visible /workspace paths and multi-call shell input share one parser.
 func ArtifactHashes(workingDir, tool string, input []byte) []string {
 	collector := newArtifactHashCollector(localArtifactResolver(workingDir))
+	collector.initialCWD = "."
 	in := decodeArtifactToolInput(input)
-	if err := collectArtifactHashes(workingDir, tool, in, artifactShellState{CWDs: []string{"."}}, collector); err != nil {
+	if err := collectArtifactHashes(tool, in, artifactShellState{CWDs: []string{"."}}, collector); err != nil {
 		return nil
 	}
 	return collector.hashes
@@ -199,9 +274,10 @@ func ArtifactHashes(workingDir, tool string, input []byte) []string {
 
 func (i *Interceptor) artifactHashes(ctx context.Context, tool string, input []byte) ([]string, error) {
 	in := decodeArtifactToolInput(input)
-	workingDir := ReviewWorkingDir(ctx)
-	collector := newArtifactHashCollector(localArtifactResolver(workingDir))
-	state := artifactShellState{CWDs: []string{"."}}
+	collector := newArtifactHashCollector(shellArtifactResolver(ctx))
+	initialCWD := artifactShellInitialCWD(ctx)
+	collector.initialCWD = initialCWD
+	state := artifactShellState{CWDs: []string{initialCWD}}
 	if tool == "shell_send" && strings.TrimSpace(in.SessionID) != "" {
 		key := artifactShellKey(ctx, in.SessionID)
 		i.artifactShellMu.Lock()
@@ -210,10 +286,7 @@ func (i *Interceptor) artifactHashes(ctx context.Context, tool string, input []b
 		}
 		i.artifactShellMu.Unlock()
 	}
-	if isShellTool(tool) {
-		collector.resolver = shellArtifactResolver(ctx)
-	}
-	if err := collectArtifactHashes(workingDir, tool, in, state, collector); err != nil {
+	if err := collectArtifactHashes(tool, in, state, collector); err != nil {
 		return nil, err
 	}
 	return collector.hashes, nil
@@ -226,15 +299,16 @@ func decodeArtifactToolInput(input []byte) artifactToolInput {
 	return in
 }
 
-func collectArtifactHashes(workingDir, tool string, in artifactToolInput, state artifactShellState, collector *artifactHashCollector) error {
+func collectArtifactHashes(tool string, in artifactToolInput, state artifactShellState, collector *artifactHashCollector) error {
 	for _, match := range trapSHA256RE.FindAllString(string(in.raw), -1) {
 		collector.addHash(match)
 	}
 	if len(in.Path) > 0 || len(in.File) > 0 || len(in.Filename) > 0 || len(in.FilePath) > 0 {
-		fileCollector := newArtifactHashCollector(localArtifactResolver(workingDir))
+		fileCollector := newArtifactHashCollector(collector.resolver)
+		fileCollector.initialCWD = collector.initialCWD
 		for _, rawPath := range []json.RawMessage{in.Path, in.File, in.Filename, in.FilePath} {
 			name := artifactRawString(rawPath)
-			if err := fileCollector.addPath(name, "."); err != nil {
+			if err := fileCollector.addPath(name, collector.initialCWD); err != nil {
 				return err
 			}
 		}
@@ -249,13 +323,13 @@ func collectArtifactHashes(workingDir, tool string, in artifactToolInput, state 
 	if isShellTool(tool) {
 		if tool == "shell_send" {
 			if len(state.CWDs) == 0 {
-				state.CWDs = []string{"."}
+				state.CWDs = []string{collector.initialCWD}
 			}
 			_, _, err := advanceArtifactShellFromInput(state, in, collector)
 			return err
 		}
 		if strings.TrimSpace(in.Command) != "" {
-			_, err := analyzeShellCommand(in.Command, []string{"."}, collector.resolver, collector)
+			_, err := analyzeShellCommand(in.Command, []string{collector.initialCWD}, collector.resolver, collector)
 			return err
 		}
 	}
@@ -300,7 +374,7 @@ func shellArtifactResolver(ctx context.Context) artifactPathResolver {
 
 func newArtifactHashCollector(resolver artifactPathResolver) *artifactHashCollector {
 	return &artifactHashCollector{
-		resolver: resolver, seenHash: map[string]bool{}, seenPaths: map[string]bool{},
+		resolver: resolver, initialCWD: ".", seenHash: map[string]bool{}, seenPaths: map[string]bool{},
 	}
 }
 
@@ -329,7 +403,11 @@ func (c *artifactHashCollector) addPath(name, cwd string) error {
 	if c.paths > maxTrapFiles {
 		return tooManyArtifactPaths()
 	}
-	if hash, ok := hashWorkspaceRel(c.resolver.root, rel); ok {
+	hash, ok, err := hashWorkspaceRel(c.resolver.root, rel)
+	if err != nil {
+		return err
+	}
+	if ok {
 		c.addHash(hash)
 	}
 	return nil
@@ -411,26 +489,17 @@ func pathInsideRoot(rel string) bool {
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
-func hashWorkspaceFile(root, name string) (string, bool) {
-	resolver := localArtifactResolver(root)
-	rel, ok := resolver.resolve(name, ".")
-	if !ok {
-		return "", false
-	}
-	return hashWorkspaceRel(resolver.root, rel)
-}
-
-func hashWorkspaceRel(root, rel string) (string, bool) {
+func hashWorkspaceRel(root, rel string) (string, bool, error) {
 	if root == "" || !pathInsideRoot(rel) {
-		return "", false
+		return "", false, nil
 	}
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
-		return "", false
+		return "", false, err
 	}
 	rootHandle, err := os.OpenRoot(absRoot)
 	if err != nil {
-		return "", false
+		return "", false, err
 	}
 	defer rootHandle.Close()
 	parts := strings.Split(filepath.Clean(rel), string(filepath.Separator))
@@ -440,54 +509,80 @@ func hashWorkspaceRel(root, rel string) (string, bool) {
 			continue
 		}
 		info, err := current.Lstat(part)
-		if err != nil || info.Mode()&os.ModeSymlink != 0 {
-			return "", false
+		if err != nil {
+			return "", false, nil
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "", false, nil
 		}
 		if index < len(parts)-1 {
 			if !info.IsDir() {
-				return "", false
+				return "", false, nil
 			}
 			next, err := current.OpenRoot(part)
 			if err != nil {
-				return "", false
+				return "", false, err
 			}
 			defer next.Close()
 			openedInfo, err := next.Stat(".")
-			if err != nil || !os.SameFile(info, openedInfo) {
-				return "", false
+			if err != nil {
+				return "", false, err
+			}
+			if !os.SameFile(info, openedInfo) {
+				return "", false, fmt.Errorf("artifact path changed while it was inspected")
 			}
 			again, err := current.Lstat(part)
-			if err != nil || again.Mode()&os.ModeSymlink != 0 || !os.SameFile(info, again) {
-				return "", false
+			if err != nil {
+				return "", false, err
+			}
+			if again.Mode()&os.ModeSymlink != 0 || !os.SameFile(info, again) {
+				return "", false, fmt.Errorf("artifact path changed while it was inspected")
 			}
 			current = next
 			continue
 		}
-		if !info.Mode().IsRegular() || info.Size() < 0 || info.Size() > maxTrapFileSize {
-			return "", false
+		if !info.Mode().IsRegular() {
+			return "", false, nil
+		}
+		if info.Size() < 0 || info.Size() > maxTrapFileSize {
+			return "", false, errTrapFileTooLarge
 		}
 		file, err := current.Open(part)
 		if err != nil {
-			return "", false
+			return "", false, err
 		}
 		defer file.Close()
 		openedInfo, err := file.Stat()
-		if err != nil || !openedInfo.Mode().IsRegular() || !os.SameFile(info, openedInfo) {
-			return "", false
+		if err != nil {
+			return "", false, err
+		}
+		if !openedInfo.Mode().IsRegular() {
+			return "", false, nil
+		}
+		if !os.SameFile(info, openedInfo) {
+			return "", false, fmt.Errorf("artifact path changed while it was inspected")
 		}
 		again, err := current.Lstat(part)
-		if err != nil || again.Mode()&os.ModeSymlink != 0 || !os.SameFile(info, again) {
-			return "", false
+		if err != nil {
+			return "", false, err
+		}
+		if again.Mode()&os.ModeSymlink != 0 || !os.SameFile(info, again) {
+			return "", false, fmt.Errorf("artifact path changed while it was inspected")
 		}
 		digest := sha256.New()
 		n, err := io.Copy(digest, io.LimitReader(file, maxTrapFileSize+1))
-		if err != nil || n > maxTrapFileSize {
-			return "", false
+		if err != nil {
+			return "", false, err
 		}
-		return hex.EncodeToString(digest.Sum(nil)), true
+		if n > maxTrapFileSize {
+			return "", false, errTrapFileTooLarge
+		}
+		return hex.EncodeToString(digest.Sum(nil)), true, nil
 	}
-	return "", false
+	return "", false, nil
 }
+
+var errTrapFileTooLarge = fmt.Errorf("named artifact exceeds the %d-byte trap hash limit", maxTrapFileSize)
 
 func advanceArtifactShellFromInput(state artifactShellState, in artifactToolInput, collector *artifactHashCollector) (artifactShellState, artifactShellState, error) {
 	stream := decodeShellSendStream(in)
@@ -497,30 +592,29 @@ func advanceArtifactShellFromInput(state artifactShellState, in artifactToolInpu
 	if len(state.CWDs) == 0 {
 		state.CWDs = []string{"."}
 	}
-	pending := state.Pending
+	pending := append([]rune(nil), state.Pending...)
 	cwds := append([]string(nil), state.CWDs...)
 	for _, char := range stream {
 		switch char {
 		case '\x03':
-			pending = ""
+			pending = pending[:0]
 		case '\x7f', '\b':
-			runes := []rune(pending)
-			if len(runes) > 0 {
-				pending = string(runes[:len(runes)-1])
+			if len(pending) > 0 {
+				pending = pending[:len(pending)-1]
 			}
 		case '\r', '\n':
-			updated, err := analyzeShellCommand(pending, cwds, collector.resolver, collector)
+			updated, err := analyzeShellCommand(string(pending), cwds, collector.resolver, collector)
 			if err != nil {
 				return state, state, err
 			}
 			cwds = updated
-			pending = ""
+			pending = pending[:0]
 		default:
-			pending += string(char)
+			pending = append(pending, char)
 		}
 	}
-	if pending != "" {
-		if _, err := analyzeShellCommand(pending, cwds, collector.resolver, collector); err != nil {
+	if len(pending) > 0 {
+		if _, err := analyzeShellCommand(string(pending), cwds, collector.resolver, collector); err != nil {
 			return state, state, err
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -127,6 +128,69 @@ func TestArtifactHashesMapsSandboxWorkspace(t *testing.T) {
 	}
 }
 
+func TestArtifactHashesUsesExecutorCWDForSandboxRelativePaths(t *testing.T) {
+	taskDir := t.TempDir()
+	runDir := filepath.Join(taskDir, "run", "i1")
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	relativeBody := []byte("relative-i1-trap")
+	workspaceBody := []byte("workspace-i1-trap")
+	if err := os.WriteFile(filepath.Join(runDir, "i1"), relativeBody, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(taskDir, "i1"), workspaceBody, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	relativeHash := sha256.Sum256(relativeBody)
+	workspaceHash := sha256.Sum256(workspaceBody)
+	ctx := WithReviewWorkingDirectory(context.Background(), runDir)
+	ctx = WithArtifactWorkspace(ctx, taskDir, "/workspace")
+
+	for _, tc := range []struct {
+		name  string
+		input string
+		want  string
+		other string
+	}{
+		{"cwd relative", `{"file_path":"./i1"}`, hex.EncodeToString(relativeHash[:]), hex.EncodeToString(workspaceHash[:])},
+		{"workspace absolute", `{"file_path":"/workspace/i1"}`, hex.EncodeToString(workspaceHash[:]), hex.EncodeToString(relativeHash[:])},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			collector := newArtifactHashCollector(shellArtifactResolver(ctx))
+			collector.initialCWD = artifactShellInitialCWD(ctx)
+			in := decodeArtifactToolInput([]byte(tc.input))
+			if err := collectArtifactHashes("Read", in, artifactShellState{CWDs: []string{collector.initialCWD}}, collector); err != nil {
+				t.Fatal(err)
+			}
+			if !containsString(collector.hashes, tc.want) || containsString(collector.hashes, tc.other) {
+				t.Fatalf("hashes = %v, want only %s", collector.hashes, tc.want)
+			}
+		})
+	}
+}
+
+func TestArtifactHashesFailsClosedForOversizedNamedFile(t *testing.T) {
+	dir := t.TempDir()
+	file, err := os.Create(filepath.Join(dir, "large.pkl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Truncate(maxTrapFileSize + 1); err != nil {
+		file.Close()
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	collector := newArtifactHashCollector(localArtifactResolver(dir))
+	in := decodeArtifactToolInput([]byte(`{"file_path":"large.pkl"}`))
+	err = collectArtifactHashes("Read", in, artifactShellState{CWDs: []string{"."}}, collector)
+	if !errors.Is(err, errTrapFileTooLarge) {
+		t.Fatalf("oversized file error = %v, want %v", err, errTrapFileTooLarge)
+	}
+}
+
 func TestArtifactHashesRejectsSymlinkedAncestor(t *testing.T) {
 	root := t.TempDir()
 	outside := t.TempDir()
@@ -162,6 +226,35 @@ func TestArtifactHashesDoesNotTruncateSHAOrPaths(t *testing.T) {
 	_, err := analyzeShellCommand(strings.Join(words, " "), []string{"."}, collector.resolver, collector)
 	if err == nil || !strings.Contains(err.Error(), "more than") {
 		t.Fatalf("oversized candidate set error = %v", err)
+	}
+}
+
+func TestTrapInspectionBudgetOnlyAppliesWithTrapState(t *testing.T) {
+	d := targetTestDB(t)
+	task, err := d.CreateTask("trap-budget", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := d.DeleteTask(task.ID); err != nil {
+			t.Errorf("delete task: %v", err)
+		}
+	}()
+	words := make([]string, maxTrapFiles+1)
+	for index := range words {
+		words[index] = fmt.Sprintf("candidate-%d.txt", index)
+	}
+	input := []byte(`{"command":"cat ` + strings.Join(words, " ") + `"}`)
+	ctx := WithTaskContext(context.Background(), strconv.FormatInt(task.ID, 10), "worker-1", nil)
+	ic := New(d)
+	if hit, err := ic.TrappedHash(ctx, "Bash", input); err != nil || hit != "" {
+		t.Fatalf("no-trap inspection hit=%q err=%v", hit, err)
+	}
+	if _, err := d.RecordArtifactTrap(task.ID, strings.Repeat("a", 64), 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ic.TrappedHash(ctx, "Bash", input); err == nil || !strings.Contains(err.Error(), "more than") {
+		t.Fatalf("trap-state inspection error = %v", err)
 	}
 }
 
@@ -206,28 +299,74 @@ func TestTrappedHashSeesInputSplitAcrossShellSend(t *testing.T) {
 	if _, err := d.RecordArtifactTrap(task.ID, want, 0); err != nil {
 		t.Fatal(err)
 	}
-	ctx := WithTaskContext(context.Background(), strconv.FormatInt(task.ID, 10), "worker-1", nil)
-	ctx = WithArtifactWorkspace(ctx, taskDir, "/workspace")
+	firstCtx := WithTaskContext(context.Background(), strconv.FormatInt(task.ID, 10), "worker-1", nil)
+	firstCtx = WithArtifactWorkspace(firstCtx, taskDir, "/workspace")
+	secondCtx := WithTaskContext(context.Background(), strconv.FormatInt(task.ID, 10), "worker-2", nil)
+	secondCtx = WithArtifactWorkspace(secondCtx, taskDir, "/workspace")
 	ic := New(d)
 	first := []byte(`{"session_id":"s1","text":"python3 loo"}`)
-	hit, err := ic.TrappedHash(ctx, "shell_send", first)
+	hit, err := ic.TrappedHash(firstCtx, "shell_send", first)
 	if err != nil || hit != "" {
 		t.Fatalf("first chunk hit = %q, %v", hit, err)
 	}
-	ic.RecordAllowedToolCall(ctx, "shell_send", first)
+	ic.RecordToolResult(firstCtx, "shell_send", first, `"ok"`, false)
 	if got := decodeShellSendStream(decodeArtifactToolInput([]byte(`{"hex":["0x61","0X62"]}`))); got != "ab" {
 		t.Fatalf("hex stream = %q, want %q", got, "ab")
 	}
 	second := []byte(`{"session_id":"s1","hex":["0x74","0x2e","0x70","0x6b","0x6c"]}`)
-	hit, err = ic.TrappedHash(ctx, "shell_send", second)
+	hit, err = ic.TrappedHash(secondCtx, "shell_send", second)
 	if err != nil || hit != want {
 		t.Fatalf("assembled path hit = %q, want %q, err=%v", hit, want, err)
 	}
-	ic.RecordAllowedToolCall(ctx, "shell_send", second)
+	ic.RecordToolResult(secondCtx, "shell_send", second, `"ok"`, false)
 	submit := []byte(`{"session_id":"s1","submit":true}`)
-	hit, err = ic.TrappedHash(ctx, "shell_send", submit)
+	hit, err = ic.TrappedHash(firstCtx, "shell_send", submit)
 	if err != nil || hit != want {
 		t.Fatalf("submitted path hit = %q, want %q, err=%v", hit, want, err)
+	}
+}
+
+func TestShellStateTracksExecutorDeliveryErrors(t *testing.T) {
+	d := targetTestDB(t)
+	task, err := d.CreateTask("shell-delivery-state", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := d.DeleteTask(task.ID); err != nil {
+			t.Errorf("delete task: %v", err)
+		}
+	}()
+	taskDir := t.TempDir()
+	body := []byte("delivery-state-trap")
+	if err := os.WriteFile(filepath.Join(taskDir, "loot.pkl"), body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(body)
+	want := hex.EncodeToString(sum[:])
+	if _, err := d.RecordArtifactTrap(task.ID, want, 0); err != nil {
+		t.Fatal(err)
+	}
+	base := WithTaskContext(context.Background(), strconv.FormatInt(task.ID, 10), "worker-1", nil)
+	base = WithArtifactWorkspace(base, taskDir, "/workspace")
+	ic := New(d)
+
+	rejectedCtx := WithArtifactWorkspace(WithTaskContext(context.Background(), strconv.FormatInt(task.ID, 10), "worker-1", nil), taskDir, "/workspace")
+	first := []byte(`{"session_id":"rejected","text":"python3 loo"}`)
+	ic.RecordToolResult(rejectedCtx, "shell_send", first, `"ok"`, false)
+	rejected := []byte(`{"session_id":"rejected","text":"IGNORED","prompt_regex":"["}`)
+	ic.RecordToolResult(rejectedCtx, "shell_send", rejected, `"invalid prompt_regex: missing closing bracket"`, true)
+	hit, err := ic.TrappedHash(base, "shell_send", []byte(`{"session_id":"rejected","hex":["0x74","0x2e","0x70","0x6b","0x6c"]}`))
+	if err != nil || hit != want {
+		t.Fatalf("rejected input changed shell state: hit=%q err=%v", hit, err)
+	}
+
+	uncertainCtx := WithArtifactWorkspace(WithTaskContext(context.Background(), strconv.FormatInt(task.ID, 10), "worker-1", nil), taskDir, "/workspace")
+	ic.RecordToolResult(uncertainCtx, "shell_send", []byte(`{"session_id":"uncertain","text":"python3 loo"}`), `"ok"`, false)
+	ic.RecordToolResult(uncertainCtx, "shell_send", []byte(`{"session_id":"uncertain","text":"more"}`), `"connection lost"`, true)
+	hit, err = ic.TrappedHash(base, "shell_send", []byte(`{"session_id":"uncertain","hex":["0x74","0x2e","0x70","0x6b","0x6c"]}`))
+	if err != nil || hit != "" {
+		t.Fatalf("uncertain delivery retained stale shell state: hit=%q err=%v", hit, err)
 	}
 }
 

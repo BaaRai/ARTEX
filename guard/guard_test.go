@@ -2,8 +2,13 @@ package guard
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -67,6 +72,93 @@ func TestPreToolUseAuditIsFinalDecision(t *testing.T) {
 		if e.Action == "allow" {
 			t.Fatalf("blocked call still has an allow row: %+v", audit)
 		}
+	}
+}
+
+func TestArtifactTrapIsRecheckedAfterDecisionWait(t *testing.T) {
+	dsn, _, err := db.DSN()
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	d, err := db.Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	task, err := d.CreateTaskWithOptions("guard trap approval wait", "goal", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	hash := strings.Repeat("c", 64)
+	ctx := intercept.WithTaskContext(context.Background(), strconv.FormatInt(task.ID, 10), "worker-1", nil)
+	g := NewTargetOnly(intercept.New(d))
+	called := false
+	ctx = WithAdvisor(ctx, func(context.Context, string, []byte) (string, bool) {
+		if !called {
+			called = true
+			if _, err := d.RecordArtifactTrap(task.ID, hash, 0); err != nil {
+				t.Errorf("record trap during wait: %v", err)
+			}
+		}
+		return "", false
+	})
+	block, msg, _ := g.Hooks().PreToolUse(ctx, "Bash", []byte(`{"command":"echo `+hash+`"}`))
+	if !block || !strings.Contains(msg, intercept.ArtifactTrapBlockMessage(hash)) {
+		t.Fatalf("trap recorded during wait: block=%v msg=%q", block, msg)
+	}
+}
+
+func TestExecuteExtraToolArtifactTrapChecksInnerFile(t *testing.T) {
+	dsn, _, err := db.DSN()
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	d, err := db.Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	task, err := d.CreateTaskWithOptions("guard wrapped trap", "goal", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	other, err := d.CreateTaskWithOptions("guard wrapped other task", "goal", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(other.ID) })
+	dir := t.TempDir()
+	body := []byte("wrapped-file-trap")
+	if err := os.WriteFile(filepath.Join(dir, "loot.pkl"), body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(body)
+	hash := hex.EncodeToString(sum[:])
+	if _, err := d.RecordArtifactTrap(task.ID, hash, 0); err != nil {
+		t.Fatal(err)
+	}
+	wrapped := `{"tool_name":"Read","params":{"file_path":"loot.pkl"}}`
+	newCtx := func(taskID int64) context.Context {
+		ctx := intercept.WithTaskContext(context.Background(), strconv.FormatInt(taskID, 10), "worker-1", nil)
+		return intercept.WithReviewWorkingDirectory(ctx, dir)
+	}
+	g := NewTargetOnly(intercept.New(d))
+	block, msg, _ := g.Hooks().PreToolUse(newCtx(task.ID), "ExecuteExtraTool", []byte(wrapped))
+	if !block || !strings.Contains(msg, intercept.ArtifactTrapBlockMessage(hash)) {
+		t.Fatalf("wrapped trapped file: block=%v msg=%q", block, msg)
+	}
+	if block, msg, _ := g.Hooks().PreToolUse(newCtx(other.ID), "ExecuteExtraTool", []byte(wrapped)); block {
+		t.Fatalf("other task blocked by trap: %q", msg)
+	}
+	clean := filepath.Join(t.TempDir(), "clean.pkl")
+	if err := os.WriteFile(clean, []byte("clean"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unwrappedClean := `{"tool_name":"Read","params":{"file_path":` + strconv.Quote(clean) + `}}`
+	if block, msg, _ := g.Hooks().PreToolUse(newCtx(task.ID), "ExecuteExtraTool", []byte(unwrappedClean)); block {
+		t.Fatalf("wrapped clean file blocked: %q", msg)
 	}
 }
 

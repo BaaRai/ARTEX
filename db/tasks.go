@@ -828,13 +828,28 @@ func (d *DB) SetQueued(id int64, queued bool) error {
 // stable); moving back to a non-terminal state clears it, so a re-run has no stale
 // finish time (and no stale end_reason).
 func (d *DB) SetStatus(id int64, status string) error {
-	_, err := d.Exec(`
+	res, err := d.Exec(`
 UPDATE tasks
    SET status = $1,
        completed_at = CASE WHEN $1 IN ('done','failed','timeout') THEN COALESCE(completed_at, now()) ELSE NULL END,
        end_reason = CASE WHEN $1 IN ('done','failed','timeout') THEN end_reason ELSE '' END
- WHERE id = $2`, status, id)
-	return err
+ WHERE id = $2
+   AND NOT (
+       paused
+       AND EXISTS (
+           SELECT 1 FROM task_artifact_traps
+           WHERE task_id=$2 AND fact_origin
+       )
+   )`, status, id)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return fmt.Errorf("task %d is paused by an artifact trap and its status cannot be overwritten", id)
+	}
+	return nil
 }
 
 // SetTerminalStatusGuarded sets a terminal status only when the task is NOT already
@@ -849,12 +864,37 @@ UPDATE tasks
    SET status = $1,
        completed_at = COALESCE(completed_at, now()),
        end_reason = $3
- WHERE id = $2 AND status NOT IN ('done','failed','timeout')`, status, id, endReason)
+ WHERE id = $2
+   AND status NOT IN ('done','failed','timeout')
+   AND NOT (
+       paused
+       AND EXISTS (
+           SELECT 1 FROM task_artifact_traps
+           WHERE task_id=$2 AND fact_origin
+       )
+   )`, status, id, endReason)
 	if err != nil {
 		return false, err
 	}
-	n, _ := res.RowsAffected()
-	return n > 0, nil
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if n > 0 {
+		return true, nil
+	}
+	var artifactPaused bool
+	if err := d.QueryRow(`
+SELECT paused AND EXISTS (
+    SELECT 1 FROM task_artifact_traps
+    WHERE task_id=$1 AND fact_origin
+) FROM tasks WHERE id=$1`, id).Scan(&artifactPaused); err != nil {
+		return false, err
+	}
+	if artifactPaused {
+		return false, fmt.Errorf("task %d is paused by an artifact trap and cannot enter a terminal state", id)
+	}
+	return false, nil
 }
 
 // ClearRunEndReason drops the end_reason of a task that is running again (a

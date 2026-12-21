@@ -67,19 +67,17 @@ func recordArtifactTrapTx(tx *sql.Tx, taskID int64, sha256 string, factID int64)
 	}
 	var got string
 	err := tx.QueryRow(`
-INSERT INTO task_artifact_traps (task_id, sha256, fact_id)
-VALUES ($1, $2, $3)
+INSERT INTO task_artifact_traps (task_id, sha256, fact_id, fact_origin, report_origin)
+VALUES ($1, $2, $3, TRUE, FALSE)
 ON CONFLICT (task_id, sha256) DO NOTHING
 RETURNING sha256`, taskID, sha256, fact).Scan(&got)
-	if errors.Is(err, sql.ErrNoRows) {
-		if factID > 0 {
-			if _, err := tx.Exec(`
-UPDATE task_artifact_traps SET fact_id=$3
-WHERE task_id=$1 AND sha256=$2 AND fact_id IS NULL`, taskID, sha256, factID); err != nil {
-				return false, err
-			}
-		}
-		return false, nil
+	if err == sql.ErrNoRows {
+		_, err = tx.Exec(`
+UPDATE task_artifact_traps
+   SET fact_origin = TRUE,
+       fact_id = COALESCE(fact_id, $3::bigint)
+ WHERE task_id=$1 AND sha256=$2`, taskID, sha256, fact)
+		return false, err
 	}
 	if err != nil {
 		return false, err
@@ -151,4 +149,35 @@ LIMIT 1`, taskID, norm).Scan(&hit)
 		return "", err
 	}
 	return hit, nil
+}
+
+// TaskHasFactArtifactTrap reports whether an explicit trap fact has paused this
+// task. The durable origin remains valid after the fact node itself is deleted.
+func (d *DB) TaskHasFactArtifactTrap(taskID int64) (bool, error) {
+	if taskID <= 0 {
+		return false, nil
+	}
+	var exists bool
+	err := d.QueryRow(`
+SELECT EXISTS(
+    SELECT 1 FROM task_artifact_traps
+    WHERE task_id=$1 AND fact_origin
+)`, taskID).Scan(&exists)
+	return exists, err
+}
+
+// TaskHasAnyArtifactTrap reports whether Guard has a digest block to enforce
+// for this task. Callers can skip expensive candidate-file inspection when no
+// such state exists; the final lookup still rechecks any literal digests.
+func (d *DB) TaskHasAnyArtifactTrap(taskID int64) (bool, error) {
+	if taskID <= 0 {
+		return false, nil
+	}
+	var exists bool
+	err := d.QueryRow(`
+SELECT EXISTS(
+    SELECT 1 FROM task_artifact_traps
+    WHERE task_id=$1
+)`, taskID).Scan(&exists)
+	return exists, err
 }

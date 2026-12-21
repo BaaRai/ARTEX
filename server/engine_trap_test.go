@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"strconv"
 	"strings"
 	"testing"
@@ -30,7 +31,7 @@ func TestAdmissionRejectsTrapCommittedAfterTerminalSnapshot(t *testing.T) {
 	if _, _, err := m.pg.RecordTaskTrapAndStop(taskID, strings.Repeat("a", 64), "", "late report", "worker", nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.ApplyTaskAdmission(task.ID, "done", "running", false, "resume", false); err == nil {
+	if err := m.ApplyTaskAdmission(task.ID, "done", "running", false, "resume", false, false); err == nil {
 		t.Fatal("admission committed running over a pending trap")
 	}
 	stored, err := m.pg.GetTask(taskID)
@@ -74,5 +75,96 @@ func TestClearTaskTrapReleasesSchedulerHold(t *testing.T) {
 	}
 	if pending, err := m.pg.TaskTrapPending(taskID); err != nil || pending {
 		t.Fatalf("pending after clear = %v, %v", pending, err)
+	}
+}
+
+func TestTrapStopBarrierBlocksExecutionWithoutPausedState(t *testing.T) {
+	e := NewEngine(nil)
+	if !e.beginTrapStop("42") {
+		t.Fatal("first trap stop did not install the barrier")
+	}
+	if e.beginTrapStop("42") {
+		t.Fatal("second trap stop replaced the active barrier")
+	}
+	defer e.endTrapStop("42")
+	if e.IsPaused("42") {
+		t.Fatal("trap stop incorrectly set the ordinary paused state")
+	}
+	if !e.isTrapStopping("42") {
+		t.Fatal("trap stop barrier is not active")
+	}
+	if ctx := e.execContextFor(context.Background(), "42"); ctx.Err() == nil {
+		t.Fatal("trap stop handed out a live execution context")
+	}
+}
+
+func TestAdmissionRevalidatesStaleTrapHold(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	defer m.Close()
+	defer restoreConcurrencySetting(t, m)()
+	if err := m.SetConcurrency(false, defaultConcurrencyLimit); err != nil {
+		t.Fatal(err)
+	}
+	task, err := m.CreateTask("stale trap hold", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) }()
+	taskID, _ := strconv.ParseInt(task.ID, 10, 64)
+	if err := m.pg.SetStatus(taskID, "done"); err != nil {
+		t.Fatal(err)
+	}
+	s := newAdmissionTestServer(m, nil)
+	s.engine.holdTaskTrap(task.ID)
+	s.engine.beginTrapStop(task.ID)
+
+	if _, err := s.admitTask(task, "resume"); err != nil {
+		t.Fatalf("stale trap hold blocked recovery: %v", err)
+	}
+	if s.engine.isTaskTrapHeld(task.ID) || s.engine.isTrapStopping(task.ID) {
+		t.Fatal("admission retained stale trap containment")
+	}
+}
+
+func TestArtifactFactPauseRequiresExplicitAdmission(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	defer m.Close()
+	task, err := m.CreateTask("artifact fact pause", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) }()
+	taskID, _ := strconv.ParseInt(task.ID, 10, 64)
+	if err := m.pg.SetStatus(taskID, "running"); err != nil {
+		t.Fatal(err)
+	}
+	hash := strings.Repeat("f", 64)
+	if _, inserted, err := task.Store.AddArtifactTrapFact(map[string]any{
+		"summary": "explicit malicious artifact", "trap_sha256": hash,
+	}, "worker", nil); err != nil || !inserted {
+		t.Fatalf("record fact trap: inserted=%v err=%v", inserted, err)
+	}
+
+	err = m.ApplyTaskAdmission(task.ID, "running", "running", false, "resume", false, false)
+	if err == nil {
+		t.Fatal("automatic admission lifted an artifact-trap pause")
+	}
+	if err := m.pg.SetStatus(taskID, "done"); err == nil {
+		t.Fatal("terminal status overwrote an active artifact-trap pause")
+	}
+	if _, err := m.SetTaskStatusGuarded(task.ID, "timeout", db.EndReasonBudget); err == nil {
+		t.Fatal("guarded terminal status overwrote an active artifact-trap pause")
+	}
+	if err := m.ApplyTaskAdmission(task.ID, "running", "running", false, "resume", false, true); err != nil {
+		t.Fatalf("explicit operator admission was refused: %v", err)
+	}
+	if err := m.pg.SetStatus(taskID, "done"); err != nil {
+		t.Fatalf("status update after explicit resume: %v", err)
 	}
 }

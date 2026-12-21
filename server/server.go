@@ -487,18 +487,21 @@ func (s *Server) holdUnclearedReportTrap(t *Task) bool {
 	if err != nil {
 		log.Printf("[trap] task %s: bad id, not resuming", t.ID)
 		s.engine.holdTaskTrap(t.ID)
+		s.engine.beginTrapStop(t.ID)
 		return true
 	}
 	pending, err := s.m.pg.TaskTrapPending(n)
 	if err != nil {
 		log.Printf("[trap] task %s: cannot read pending traps, not resuming: %v", t.ID, err)
 		s.engine.holdTaskTrap(t.ID)
+		s.engine.beginTrapStop(t.ID)
 		return true
 	}
 	if !pending {
 		return false
 	}
 	s.engine.holdTaskTrap(t.ID)
+	s.engine.beginTrapStop(t.ID)
 	var cleanupErr error
 	if s.engine.sandboxMode == sandbox.ModeRequired {
 		cleanupErr = s.engine.killSandboxTask(t.ID)
