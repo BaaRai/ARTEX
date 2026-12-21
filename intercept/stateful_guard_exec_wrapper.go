@@ -179,7 +179,8 @@ func childMutatesHTTP(words []callWord) bool {
 func interpreterPayloads(prog string, words []callWord) []string {
 	if prog == "pwsh" || prog == "powershell" {
 		for i, w := range words {
-			if w.Literal && w.Value == "-Command" {
+			// PowerShell accepts -c as the short form of -Command.
+			if w.Literal && (w.Value == "-Command" || w.Value == "-c") {
 				return []string{joinPayloadWords(words, i)}
 			}
 		}

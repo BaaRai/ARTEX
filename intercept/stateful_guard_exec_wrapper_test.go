@@ -131,6 +131,13 @@ func TestClassifyHTTPActionExecWrapperMutations(t *testing.T) {
 			wantHosts: []string{"target.lab.local"},
 		},
 		{
+			// PowerShell takes -c as the short form of -Command.
+			name:      "find_exec_pwsh_short_command_post",
+			command:   `find . -exec pwsh -c 'curl -d x https://target.lab.local/api' \;`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
 			// Program text attached to -c is not an option bundle.
 			name:      "find_exec_bash_attached_c_post",
 			command:   `find . -exec bash -c'curl -X POST http://target.lab.local/api -d a; echo done' \;`,
