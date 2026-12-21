@@ -1369,6 +1369,36 @@ func TestHostMatchesBoundaryRejectsPartialIPv6Matches(t *testing.T) {
 	}
 }
 
+func TestHostMatchesBoundaryMatchesHostBeforeTrailingFullStop(t *testing.T) {
+	for _, text := range []string{
+		"Retest the IDOR on api.alpha.test.",
+		"Probe api.alpha.test. Then stop.",
+	} {
+		if !hostMatchesBoundary([]string{"api.alpha.test"}, text) {
+			t.Errorf("hostMatchesBoundary(api.alpha.test, %q) = false, want true", text)
+		}
+	}
+
+	// A prior intent whose summary ends with the host and a full stop must have
+	// its debrief projected to the next worker on the same host.
+	prior := makeProjectionIntentNode(t, 41, "done", "Retest the IDOR on api.alpha.test.", nil, false)
+	tools := NewToolSet(nil, "worker")
+	claims, _ := projectPriorHostDebriefs(
+		[]*db.Node{prior},
+		99,
+		[]string{"api.alpha.test"},
+		nil,
+		nil,
+		tools.extractIntentHostsFromNode,
+		func(id int64) *Debrief {
+			return &Debrief{FalsifiedClaims: []DebriefClaim{{Claim: "SAME_HOST_CLAIM"}}}
+		},
+	)
+	if len(claims) != 1 {
+		t.Fatalf("prior debrief on the same host not projected: got %+v", claims)
+	}
+}
+
 func TestIsStateBearingFactExcludesInferredAndFailureWordedFacts(t *testing.T) {
 	inferredVerified := makeProjectionFactNode(t, 1, 5, "confirmed", "worker-1", map[string]any{
 		"summary":    "Inferred admin foothold on https://api.alpha.test",
