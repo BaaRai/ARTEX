@@ -4,6 +4,17 @@ import (
 	"strings"
 )
 
+// parallelValueOpts are GNU parallel's options that take a separate operand,
+// so the word after them is not the command. Every other option is a flag.
+var parallelValueOpts = map[string]bool{
+	"-j": true, "--jobs": true, "-S": true, "--sshlogin": true, "--sshloginfile": true,
+	"-a": true, "--arg-file": true, "--colsep": true, "-I": true, "--replace": true,
+	"--results": true, "--joblog": true, "-L": true, "--load": true, "--delay": true,
+	"--timeout": true, "-n": true, "--max-args": true, "--tmpdir": true, "--block": true,
+	"-N": true, "--max-lines": true, "--halt": true, "--limit": true, "--memfree": true,
+	"--nice": true, "--basefile": true, "--env": true, "--rpl": true,
+}
+
 // mutatingThroughExecWrapper reports whether the command that a find -exec or a
 // GNU parallel invocation runs is a mutating HTTP call. Both keep their child as
 // a separate argv, so the per-client method and body flags never saw it: the
@@ -89,12 +100,16 @@ func parallelChild(rest []callWord) []callWord {
 			break
 		}
 		if len(out) == 0 {
+			if w.Literal && w.Value == "--" {
+				// End of options: the next word is the command.
+				skipValue = false
+				continue
+			}
 			if w.Literal && strings.HasPrefix(w.Value, "-") {
-				// An option carries its own value when it is written as
-				// --flag=value, or as a short option with the value attached
-				// (-j2); a bare -j or --jobs takes the next word.
-				skipValue = !strings.Contains(w.Value, "=") &&
-					(len(w.Value) == 2 || strings.HasPrefix(w.Value, "--"))
+				// Only the options that take a separate operand consume the
+				// next word. -k/--keep-order and the other flags do not, so
+				// `parallel -k curl -d …` keeps curl as the command.
+				skipValue = !strings.Contains(w.Value, "=") && parallelValueOpts[w.Value]
 				continue
 			}
 			if skipValue {

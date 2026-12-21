@@ -78,6 +78,27 @@ func TestClassifyHTTPActionExecWrapperMutations(t *testing.T) {
 			wantHosts: []string{"target.lab.local"},
 		},
 		{
+			// -k is a flag, not a value-taking option: curl stays the command.
+			name:      "parallel_keep_order_post",
+			command:   `parallel -k curl -d 'x' https://target.lab.local/{} ::: one`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// A wrapper option whose value is missing must not panic, and the
+			// child is not a request.
+			name:      "parallel_env_missing_value",
+			command:   `parallel env -u ::: VARIABLE`,
+			wantMut:   false,
+			wantHosts: nil,
+		},
+		{
+			name:      "timeout_missing_value",
+			command:   `timeout -k`,
+			wantMut:   false,
+			wantHosts: nil,
+		},
+		{
 			// The HTTP flags are arguments to echo, not a request.
 			name:      "find_exec_echo_curl_flags",
 			command:   `find . -name x -exec echo curl -d 'a=1' https://target.lab.local/api \;`,
