@@ -283,8 +283,8 @@ func (s *socks5Server) handleUDPAssociate(client net.Conn, reqAtyp byte, reqHost
 		}
 	}()
 
-	// forward applies the per-datagram destination policy (target gate + egress
-	// governor) BEFORE forwarding. A denied destination drops that datagram
+	// forward applies the per-datagram destination policy (egress governor +
+	// target gate) BEFORE forwarding. A denied destination drops that datagram
 	// cleanly. It returns false when the association is over.
 	forward := func(dstHost string, dstPort int, payload []byte) bool {
 		targetAddr := net.JoinHostPort(dstHost, strconv.Itoa(dstPort))
@@ -460,29 +460,25 @@ func (s *socks5Server) acceptClientUDPSource(from *net.UDPAddr, expectedIP net.I
 	return (*pinned).IP.Equal(fromIP4) && (*pinned).Port == from.Port
 }
 
+// resolveAndPaceUDP4 waits for the egress governor (same egress.Do path as HTTP /
+// SOCKS5 TCP / transparent TCP) and then runs the target gate with a fresh DNS
+// resolution (IPv4), so a block that starts during the wait still applies.
 func (s *socks5Server) resolveAndPaceUDP4(assocCtx context.Context, targetAddr string) (*net.UDPAddr, error) {
-	// 1. Target gate + fresh DNS resolution (IPv4).
-	resCtx, resCancel := context.WithTimeout(assocCtx, s.cfg.DialTimeout)
-	defer resCancel()
-	dstAddr, err := s.cfg.ResolveUDP4(resCtx, targetAddr)
-	if err != nil {
-		return nil, err
-	}
-	if dstAddr == nil || dstAddr.IP == nil || dstAddr.IP.To4() == nil || dstAddr.Port <= 0 {
-		return nil, errSOCKS5UDPBadDestination
-	}
-
-	// 2. Egress governor (same egress.Do path as HTTP / SOCKS5 TCP / transparent TCP).
 	govCtx, govCancel := context.WithTimeout(assocCtx, s.cfg.PaceTimeout)
 	defer govCancel()
 	targetURL := &url.URL{Scheme: "udp", Host: targetAddr}
-	_, err = egress.Do(egress.Current(), govCtx, targetURL, func() (struct{}, error) {
-		return struct{}{}, nil
+	return egress.Do(egress.Current(), govCtx, targetURL, func() (*net.UDPAddr, error) {
+		resCtx, resCancel := context.WithTimeout(assocCtx, s.cfg.DialTimeout)
+		defer resCancel()
+		dstAddr, err := s.cfg.ResolveUDP4(resCtx, targetAddr)
+		if err != nil {
+			return nil, err
+		}
+		if dstAddr == nil || dstAddr.IP == nil || dstAddr.IP.To4() == nil || dstAddr.Port <= 0 {
+			return nil, errSOCKS5UDPBadDestination
+		}
+		return dstAddr, nil
 	})
-	if err != nil {
-		return nil, err
-	}
-	return dstAddr, nil
 }
 
 func (s *socks5Server) recordUDPCapture(rec RawUDPCapture) {
