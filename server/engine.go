@@ -1176,6 +1176,25 @@ func (e *Engine) plannerGateContext(ctx context.Context, t *Task, wait time.Dura
 	return intercept.WithTargetScope(ctx, t.targetScope(wait))
 }
 
+// settlePlannerMet settles a task whose planner judged every goal met. The terminal
+// write is guarded (race R1): a task already settled by another writer (timeout, budget,
+// operator) keeps its status and end_reason, and extractLessons / notifyTerminal run
+// only for the winner. The judgement is recorded either way.
+func (e *Engine) settlePlannerMet(t *Task, reason string) {
+	won, err := e.m.SetTaskStatusGuarded(t.ID, "done", db.EndReasonGoalMet)
+	if err != nil {
+		log.Printf("[planner] task %s failed to persist completion: %v", t.ID, err)
+	}
+	if t.Store != nil {
+		payload, _ := json.Marshal(map[string]any{"won": won})
+		e.emitActivity(t, db.Activity{Worker: "planner", Kind: "task_llm_judged_done", Summary: reason, Metadata: payload})
+	}
+	// Task judged complete → cancel the running workers at once: whatever their
+	// in-flight intents produce no longer matters. The next worker-loop pass claims
+	// nothing new at the terminal gate; the cancelled ones take the "task completed" branch below and end up stopped (not blocked).
+	e.cancelExec(t.ID, agent.AbortGoalMet)
+}
+
 func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 	interval := plannerHeartbeatInterval(t)
 	// Heartbeat deadlines are independent of edge traffic. Quiet-mode skips
@@ -1348,14 +1367,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			log.Printf("[planner] task %s planning error: %v", t.ID, err)
 		case met:
 			log.Printf("[planner] task %s judged all goals met: %q", t.ID, reason)
-			// All goals met → persist the task state as done (the frontend DTO shows this terminal state first).
-			if err := e.m.SetTaskStatus(t.ID, "done"); err != nil {
-				log.Printf("[planner] task %s failed to persist completion: %v", t.ID, err)
-			}
-			// Task judged complete → cancel the running workers at once: whatever their
-			// in-flight intents produce no longer matters. The next worker-loop pass claims
-			// nothing new at the terminal gate; the cancelled ones take the "task completed" branch below and end up stopped (not blocked).
-			e.cancelExec(t.ID, agent.AbortGoalMet)
+			e.settlePlannerMet(t, reason)
 		default:
 			log.Printf("[planner] task %s planning finished", t.ID)
 		}
