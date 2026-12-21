@@ -38,12 +38,20 @@ func TestParseTargetURLFollowedByPunctuation(t *testing.T) {
 }
 
 func TestGoalHostWithIPv4PrefixIsNotTheIP(t *testing.T) {
-	goal := "Audit 10.0.0.1.nip.io:8080 for SQL injection"
-	if scheme, host, port, ok := parseTarget(goal); !ok || scheme != "http" || host != "10.0.0.1.nip.io" || port != 8080 {
-		t.Errorf("parseTarget(%q) = (%q, %q, %d, %v); want (http, 10.0.0.1.nip.io, 8080, true)", goal, scheme, host, port, ok)
+	cases := []struct{ target, host, targetURL string }{
+		{"10.0.0.1.nip.io:8080", "10.0.0.1.nip.io", "http://10.0.0.1.nip.io:8080"},
+		// An IP in the path of that host is not the target.
+		{"10.0.0.1.nip.io:8080/192.168.1.5", "10.0.0.1.nip.io", "http://10.0.0.1.nip.io:8080/192.168.1.5"},
+		{"10.0.0.1.api.xn--p1ai:8080", "10.0.0.1.api.xn--p1ai", "http://10.0.0.1.api.xn--p1ai:8080"},
 	}
-	if kind, value, u, ok := parseInitialGoalTarget(goal, nil, false); !ok || kind != "subdomain" || value != "10.0.0.1.nip.io" || u != "http://10.0.0.1.nip.io:8080" {
-		t.Errorf("parseInitialGoalTarget(%q) = (%q, %q, %q, %v); want (subdomain, 10.0.0.1.nip.io, http://10.0.0.1.nip.io:8080, true)", goal, kind, value, u, ok)
+	for _, c := range cases {
+		goal := "Audit " + c.target + " for SQL injection"
+		if scheme, host, port, ok := parseTarget(goal); !ok || scheme != "http" || host != c.host || port != 8080 {
+			t.Errorf("parseTarget(%q) = (%q, %q, %d, %v); want (http, %s, 8080, true)", goal, scheme, host, port, ok, c.host)
+		}
+		if kind, value, u, ok := parseInitialGoalTarget(goal, nil, false); !ok || kind != "subdomain" || value != c.host || u != c.targetURL {
+			t.Errorf("parseInitialGoalTarget(%q) = (%q, %q, %q, %v); want (subdomain, %s, %s, true)", goal, kind, value, u, ok, c.host, c.targetURL)
+		}
 	}
 }
 
