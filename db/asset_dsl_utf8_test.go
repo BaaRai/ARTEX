@@ -75,10 +75,11 @@ func TestParseDSLKeepsASCIIAndQuotedValues(t *testing.T) {
 	}
 }
 
-// ASCII whitespace and a real NBSP (U+00A0) both separate tokens, consistent
-// with the strings.TrimSpace check at the start of ParseDSL.
+// ASCII whitespace, NBSP (U+00A0) and the ideographic space (U+3000) that CJK
+// keyboards type all separate tokens, consistent with the strings.TrimSpace
+// check at the start of ParseDSL.
 func TestParseDSLTreatsWhitespaceAsSeparator(t *testing.T) {
-	for _, sep := range []string{" ", "\t", "\n", "\r", "\u00a0"} {
+	for _, sep := range []string{" ", "\t", "\n", "\r", "\u00a0", "\u3000"} {
 		query := sep + "domain=a" + sep + "AND" + sep + "domain=b" + sep
 		node, err := ParseDSL(query)
 		if err != nil {
