@@ -326,13 +326,17 @@ func TestADBFilterDeniesForwardAndHostWithoutSerial(t *testing.T) {
 		}
 	}
 
-	_, client2, br2 := newFilterPair(t, "")
-	sendADB(t, client2, "host:version")
+	srv2, _, br2 := newFilterPair(t, "")
+	// A missing serial is refused before the relay reads a request. Sending one
+	// here races the refusal's connection close with an unnecessary client write.
 	if st := readStatus(t, br2); st != "FAIL" {
 		t.Fatalf("missing serial status = %q", st)
 	}
 	if msg := readFail(t, br2); !strings.Contains(msg, "ARTEX_ADB_SERIAL") {
 		t.Fatalf("missing serial message = %q", msg)
+	}
+	if got := srv2.snapshot(); len(got) != 0 {
+		t.Fatalf("missing-serial request reached upstream: %v", got)
 	}
 }
 

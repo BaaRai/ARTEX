@@ -121,10 +121,10 @@ func newFakeDockerBackend(t *testing.T, f http.Handler) *DockerBackend {
 	return newFakeDockerBackendWithConfig(t, DockerConfig{}, f)
 }
 
-func newFakeDockerBackendWithConfig(t *testing.T, cfg DockerConfig, f http.Handler) *DockerBackend {
+// fakeDockerSocket keeps long subtest names out of the Unix socket path.
+// GOTMPDIR can select a shorter root when the platform's default is too long.
+func fakeDockerSocket(t *testing.T) (string, net.Listener) {
 	t.Helper()
-	// t.TempDir includes the subtest name, which can exceed the Unix socket
-	// path limit before the cancellation and cleanup checks even start.
 	dir, err := os.MkdirTemp(os.Getenv("GOTMPDIR"), "artex-")
 	if err != nil {
 		t.Fatal(err)
@@ -139,6 +139,13 @@ func newFakeDockerBackendWithConfig(t *testing.T, cfg DockerConfig, f http.Handl
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = ln.Close() })
+	return sock, ln
+}
+
+func newFakeDockerBackendWithConfig(t *testing.T, cfg DockerConfig, f http.Handler) *DockerBackend {
+	t.Helper()
+	sock, ln := fakeDockerSocket(t)
 	// Release stalled handlers on teardown even if the client never cancels.
 	ctx := t.Context()
 	srv := &http.Server{Handler: f, BaseContext: func(net.Listener) context.Context { return ctx }}

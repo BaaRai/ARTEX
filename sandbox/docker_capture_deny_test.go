@@ -3,9 +3,7 @@ package sandbox
 import (
 	"context"
 	"encoding/json"
-	"net"
 	"net/http"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -33,11 +31,7 @@ func (f *captureExecDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func newCaptureExecBackend(t *testing.T, f *captureExecDocker, upstream string) *DockerBackend {
 	t.Helper()
-	sock := filepath.Join(t.TempDir(), "docker.sock")
-	ln, err := net.Listen("unix", sock)
-	if err != nil {
-		t.Fatal(err)
-	}
+	sock, ln := fakeDockerSocket(t)
 	srv := &http.Server{Handler: f}
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(func() { _ = srv.Close(); _ = ln.Close() })

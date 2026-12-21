@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -257,6 +258,9 @@ func TestEnginePauseKillSwitchKillsProcessTrees(t *testing.T) {
 // double-forked daemons ignoring SIGTERM, and an active HTTP egress loop) within
 // <= 5s with zero surviving PIDs and zero post-pause egress requests.
 func TestEnginePauseKillSwitchKillsEscapedDaemonsAndStopsEgress(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("escaped-daemon containment requires Linux process-group and subreaper semantics")
+	}
 	if _, err := exec.LookPath("curl"); err != nil {
 		t.Skip("curl not installed")
 	}

@@ -11,7 +11,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"math/big"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -126,11 +125,7 @@ func envValue(env []string, name string) string {
 
 func newCaptureBackend(t *testing.T, f http.Handler, upstream string) (*DockerBackend, string) {
 	t.Helper()
-	sock := filepath.Join(t.TempDir(), "docker.sock")
-	ln, err := net.Listen("unix", sock)
-	if err != nil {
-		t.Fatal(err)
-	}
+	sock, ln := fakeDockerSocket(t)
 	srv := &http.Server{Handler: f}
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(func() { _ = srv.Close(); _ = ln.Close() })

@@ -568,11 +568,7 @@ func TestDockerBackendRejectsUnsafeExistingNetwork(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			sock := filepath.Join(t.TempDir(), "docker.sock")
-			ln, err := net.Listen("unix", sock)
-			if err != nil {
-				t.Fatal(err)
-			}
+			sock, ln := fakeDockerSocket(t)
 			srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/networks/") {
 					_ = json.NewEncoder(w).Encode(map[string]any{
@@ -591,7 +587,7 @@ func TestDockerBackendRejectsUnsafeExistingNetwork(t *testing.T) {
 			})
 
 			b := NewDockerBackend(DockerConfig{SocketPath: sock})
-			err = b.ensureNetwork(context.Background(), "artex-task-t1", true, "t1")
+			err := b.ensureNetwork(context.Background(), "artex-task-t1", true, "t1")
 			if tc.wantErr && err == nil {
 				t.Fatalf("expected error for %s, got nil", tc.name)
 			}
@@ -606,11 +602,7 @@ func TestDockerBackendRejectsUnsafeExistingNetwork(t *testing.T) {
 // on a cached dead worker container, ensureTask removes it and creates a fresh
 // worker container rather than returning the stale ID.
 func TestDockerBackendRecreatesDeadWorker(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "docker.sock")
-	ln, err := net.Listen("unix", sock)
-	if err != nil {
-		t.Fatal(err)
-	}
+	sock, ln := fakeDockerSocket(t)
 	var workerCreates atomic.Int32
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
@@ -679,11 +671,7 @@ func TestDockerBackendRecreatesDeadWorker(t *testing.T) {
 // TestDockerBackendWorkerPythonBytecodeEnv pins the worker env that keeps Python
 // from loading a __pycache__ shipped in /workspace.
 func TestDockerBackendWorkerPythonBytecodeEnv(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "docker.sock")
-	ln, err := net.Listen("unix", sock)
-	if err != nil {
-		t.Fatal(err)
-	}
+	sock, ln := fakeDockerSocket(t)
 	var mu sync.Mutex
 	var workerEnv []string
 	var workerTmpfs map[string]string

@@ -39,6 +39,9 @@ func canaryServer(t *testing.T, ip string, h http.HandlerFunc) (*httptest.Server
 	}))
 	ln, err := net.Listen("tcp", ip+":0")
 	if err != nil {
+		if ip == "127.0.0.2" {
+			t.Skipf("secondary loopback is unavailable; run on Linux or configure a loopback alias: %v", err)
+		}
 		t.Fatalf("listen %s: %v", ip, err)
 	}
 	srv.Listener = ln

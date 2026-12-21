@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -237,6 +238,9 @@ func TestTaskArchivePackageSkipsOutsideSymlinks(t *testing.T) {
 // may hold them (tool output, extracted target data), and refusing them would make
 // the task impossible to archive.
 func TestTaskArchivePackageKeepsNonUTF8Names(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("Darwin rejects non-UTF-8 pathnames at the system-call boundary")
+	}
 	payload, _ := archiveSymlinkFixture(t)
 	dir := filepath.Join(payload, "main", "\xfe-dir")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
