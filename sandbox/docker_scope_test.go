@@ -533,6 +533,180 @@ func TestTaskContainersRetireProxyAddr(t *testing.T) {
 	tc.retireProxyAddr()
 	tc.setProxyAddr("172.29.0.4", 150)
 	check("replacement with an earlier start time", "172.29.0.4", 202)
+	tc.retireProxyAddr()
+	tc.setProxyAddr("172.29.0.5", 0)
+	check("replacement without a start time", "172.29.0.5", 203)
+}
+
+// After a runner restart or a Delete the runner knows no revision for the task.
+// A first inspect that fails, or reads no start time, must still report one past
+// the old proxy's, and the next command reads what the inspect missed.
+func TestDockerBackendRecoversFromFailedFirstProxyInspect(t *testing.T) {
+	const name = "artex-egress-11"
+	base := time.Now().Add(-time.Hour)
+	labels := map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "11", LabelComponent: ComponentProxy}
+
+	for _, lost := range []string{"runner restart", "Delete"} {
+		for _, failure := range []string{"failed", "failed, then no start time", "canceled", "no start time"} {
+			t.Run(lost+"/"+failure, func(t *testing.T) {
+				var mu sync.Mutex
+				proxies, inspects := 0, 0
+				running := false
+				mode := ""
+				cancelExec := func() {}
+
+				fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					mu.Lock()
+					defer mu.Unlock()
+					proxyID := fmt.Sprintf("proxy-%d", proxies)
+					switch r.Method + " " + r.URL.Path {
+					case "GET /containers/json":
+						_ = json.NewEncoder(w).Encode([]map[string]any{{"Id": proxyID, "Labels": labels}})
+					case "GET /networks/artex-task-11":
+						_ = json.NewEncoder(w).Encode(map[string]any{"Internal": true, "Driver": "bridge", "Options": fakeIsolatedBridgeOptions(), "Labels": labels})
+					case "GET /networks/egress-net":
+						_, _ = w.Write([]byte("{}"))
+					case "GET /networks":
+						_, _ = w.Write([]byte(`[{"Name":"egress-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.18.0.0/16"}]}}]`))
+					case "POST /containers/create":
+						id := "worker-1"
+						if r.URL.Query().Get("name") == name {
+							proxies++
+							running = false
+							id = fmt.Sprintf("proxy-%d", proxies)
+						}
+						_ = json.NewEncoder(w).Encode(map[string]string{"Id": id})
+					case "POST /containers/" + proxyID + "/start":
+						if running {
+							w.WriteHeader(http.StatusNotModified)
+							return
+						}
+						running = true
+						w.WriteHeader(http.StatusNoContent)
+					case "GET /containers/" + proxyID + "/json":
+						inspects++
+						started := base.Add(time.Duration(proxies) * time.Minute).Format(time.RFC3339Nano)
+						switch mode {
+						case "failed":
+							w.WriteHeader(http.StatusInternalServerError)
+							return
+						case "canceled":
+							cancelExec()
+							<-r.Context().Done()
+							return
+						case "no start time":
+							started = ""
+						}
+						fmt.Fprintf(w, `{"State":{"StartedAt":%q},"NetworkSettings":{"Networks":{"artex-task-11":{"IPAddress":"172.29.0.%d"}}}}`, started, proxies+1)
+					case "POST /networks/egress-net/connect", "POST /containers/worker-1/start":
+						w.WriteHeader(http.StatusNoContent)
+					case "POST /containers/worker-1/exec":
+						_ = json.NewEncoder(w).Encode(map[string]string{"Id": "exec-1"})
+					case "POST /exec/exec-1/start":
+						w.WriteHeader(http.StatusOK)
+					case "GET /exec/exec-1/json":
+						_, _ = w.Write([]byte(`{"ExitCode":0,"Running":false}`))
+					default:
+						if r.Method == http.MethodDelete {
+							w.WriteHeader(http.StatusNoContent)
+							return
+						}
+						http.NotFound(w, r)
+					}
+				}))
+				t.Cleanup(fake.Close)
+
+				newBackend := func() *DockerBackend {
+					root := t.TempDir()
+					b := NewDockerBackend(DockerConfig{WorkspaceRoot: root, AuditRoot: root})
+					transport := b.http.Transport.(*http.Transport)
+					transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+						var d net.Dialer
+						return d.DialContext(ctx, "tcp", fake.Listener.Addr().String())
+					}
+					t.Cleanup(transport.CloseIdleConnections)
+					return b
+				}
+				b := newBackend()
+				setMode := func(m string) {
+					mu.Lock()
+					defer mu.Unlock()
+					mode = m
+				}
+				exec := func(step string, wantInspects int, want ...string) int64 {
+					t.Helper()
+					resp, err := b.Exec(t.Context(), "11", ExecRequest{Argv: []string{"true"}, TimeoutMS: 1000})
+					if err != nil || !slices.Equal(resp.ProxyHosts, want) {
+						t.Fatalf("%s: ProxyHosts = %q, %v; want %q", step, resp.ProxyHosts, err, want)
+					}
+					mu.Lock()
+					defer mu.Unlock()
+					if inspects != wantInspects {
+						t.Fatalf("%s: proxy inspects = %d, want %d", step, inspects, wantInspects)
+					}
+					return resp.ProxyRevision
+				}
+
+				old := exec("old proxy", 1, name, "172.29.0.2")
+				if lost == "Delete" {
+					if err := b.Delete(t.Context(), "11"); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					b = newBackend()
+					if _, err := b.Recover(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				next := ""
+				if failure == "failed, then no start time" {
+					failure, next = "failed", "no start time"
+				}
+				setMode(failure)
+				var last int64
+				wantInspects := 3
+				switch failure {
+				case "failed":
+					last = exec("first inspect failed", 2, name)
+					if last <= old {
+						t.Fatalf("revision %d after a failed inspect, want one past the old proxy's %d", last, old)
+					}
+					if again := exec("retry failed", 3, name); again != last {
+						t.Fatalf("revision %d after a failed retry, want it unchanged at %d", again, last)
+					}
+					wantInspects = 4
+				case "canceled":
+					ctx, cancel := context.WithCancel(t.Context())
+					mu.Lock()
+					cancelExec = cancel
+					mu.Unlock()
+					if _, err := b.Exec(ctx, "11", ExecRequest{Argv: []string{"true"}, TimeoutMS: 1000}); err == nil {
+						t.Fatal("Exec succeeded although its request was canceled")
+					}
+					last = old
+				case "no start time":
+					last = exec("no start time", 2, name, "172.29.0.3")
+					if last <= old {
+						t.Fatalf("revision %d without a start time, want one past the old proxy's %d", last, old)
+					}
+					if again := exec("known address", 2, name, "172.29.0.3"); again != last {
+						t.Fatalf("revision %d for a known address, want it unchanged at %d", again, last)
+					}
+					return
+				}
+
+				setMode(next)
+				got := exec("next command", wantInspects, name, "172.29.0.3")
+				if got <= last {
+					t.Fatalf("revision %d once the address is read, want one past %d", got, last)
+				}
+				if again := exec("known address", wantInspects, name, "172.29.0.3"); again != got {
+					t.Fatalf("revision %d for a known address, want it unchanged at %d", again, got)
+				}
+			})
+		}
+	}
 }
 
 // A Delete whose proxy removal fails leaves that proxy running for the task,

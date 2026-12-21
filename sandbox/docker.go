@@ -172,6 +172,12 @@ func (tc *taskContainers) retireProxyAddr() {
 	tc.proxyMu.Unlock()
 }
 
+func (tc *taskContainers) proxyAddrKnown() bool {
+	tc.proxyMu.Lock()
+	defer tc.proxyMu.Unlock()
+	return tc.proxyAddr != ""
+}
+
 // cleanupTimeout bounds Docker calls that must still complete after the
 // caller's request context is gone (a paused or deleted task). Cleanup never
 // inherits cancellation: a cancelled request must not turn into a silent no-op
@@ -1477,6 +1483,13 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 				// A restarted container can come back on a different address.
 				tc.retireProxyAddr()
 				tc.setProxyAddr(b.containerAddr(ctx, tc.proxyID, netName))
+			} else if proxyOK && !tc.proxyAddrKnown() {
+				// The last inspect failed or was canceled. The revision moves
+				// only once the address is read.
+				if addr, at := b.containerAddr(ctx, tc.proxyID, netName); addr != "" {
+					tc.retireProxyAddr()
+					tc.setProxyAddr(addr, at)
+				}
 			}
 		}
 		if !proxyOK && tc.proxyID != "" {
@@ -1853,8 +1866,9 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 }
 
 // containerAddr returns the container's address on netName and its start time
-// in Unix nanoseconds, or "" and 0 when the inspect fails. Only the proxy's
-// name is then kept out of task scope.
+// in Unix nanoseconds, or "" and 0 when the inspect fails. Without an address,
+// only the proxy's name is kept out of task scope until a later command of the
+// task reads it.
 func (b *DockerBackend) containerAddr(ctx context.Context, id, netName string) (string, int64) {
 	resp, err := b.dockerDo(ctx, http.MethodGet, "/containers/"+url.PathEscape(id)+"/json", nil)
 	if err != nil {
