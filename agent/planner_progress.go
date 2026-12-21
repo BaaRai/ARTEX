@@ -259,9 +259,13 @@ func (p *Planner) checkPlanningProgress(ctx context.Context, ts *db.ExplorationS
 		return ts.SavePlanningProgress(ctx, after, "active", "Verified runnable/running work or worker completion", nil)
 	}
 	if w := tools.planningOutcome.get(); w != nil {
-		next, err := ts.ValidatePlanningWait(ctx, w.IDs, w.Reason, time.Now())
+		now := time.Now()
+		next, hasScheduled, err := ts.ValidatePlanningWaitKind(ctx, w.IDs, w.Reason, now)
 		if err == nil {
-			return ts.SavePlanningProgress(ctx, after, "waiting", w.Reason, &next)
+			if hasScheduled {
+				return ts.SavePlanningProgress(ctx, after, "waiting", w.Reason, &next)
+			}
+			return ts.SaveStaticPlanningWait(ctx, after, w.Reason, now)
 		}
 		toolErrors = append(toolErrors, "waiting declaration became invalid: "+err.Error())
 	}
