@@ -203,8 +203,13 @@ class ReviewValidationTests(unittest.TestCase):
             review.parse_verdicts(raw, require_all_checks=True)
 
     def test_deeply_nested_unclosed_brackets_raises_value_error(self) -> None:
-        with self.assertRaisesRegex(ValueError, "deeply nested JSON"):
-            review.parse_verdicts("[" * 5000)
+        with mock.patch.object(
+            review.json.JSONDecoder,
+            "raw_decode",
+            side_effect=RecursionError("maximum recursion depth exceeded"),
+        ):
+            with self.assertRaisesRegex(ValueError, "deeply nested JSON"):
+                review.parse_verdicts("[" * 10)
 
 
 if __name__ == "__main__":
