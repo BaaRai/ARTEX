@@ -1140,3 +1140,37 @@ func TestWireStatefulCustomMethodRequiresBaseline(t *testing.T) {
 		t.Fatalf("rejected custom method acquired lease: %+v", leases)
 	}
 }
+
+func TestRawHTTPStatefulGuardPlaceholderSiblingsAndAmbiguousFallback(t *testing.T) {
+	g := NewStatefulTargetGuard()
+	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-placeholder", 9)
+
+	// Ordinary top-level GET with schema-synthesized placeholder siblings stays read-only.
+	plainGet := json.RawMessage(`{"method":"GET","url":"http://app.example.test/ok","timeout_ms":-1,"requests":[{}],"desync_probe":{},"waf_differential":{}}`)
+	if err := CheckStatefulTool(ctx, "RawHTTP", plainGet, "", ""); err != nil {
+		t.Fatalf("ordinary GET with placeholder siblings rejected: %v", err)
+	}
+	if leases := g.LeaseStatuses("task-placeholder", ""); len(leases) != 0 {
+		t.Fatalf("ordinary GET acquired lease: %+v", leases)
+	}
+
+	// Ambiguous top-level GET with Content-Length: 0 and non-empty body must still require baseline/lease.
+	for name, payload := range map[string]string{
+		"placeholder_desync_probe": `{"method":"GET","url":"http://app.example.test/smuggle","headers":[{"name":"Content-Length","value":"0"}],"body":"GET /admin HTTP/1.1\r\nHost: app.example.test\r\n\r\n","desync_probe":{}}`,
+		"placeholder_requests":     `{"method":"GET","url":"http://app.example.test/smuggle","headers":[{"name":"Content-Length","value":"0"}],"body":"GET /admin HTTP/1.1\r\nHost: app.example.test\r\n\r\n","requests":[{}]}`,
+	} {
+		if err := CheckStatefulTool(ctx, "RawHTTP", json.RawMessage(payload), "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required") {
+			t.Fatalf("%s: ambiguous fallback skipped baseline: %v", name, err)
+		}
+	}
+
+	// Non-default positive timeout_ms on top-level conflicts with requests, while nonpositive default does not.
+	conflictTimeout := json.RawMessage(`{"timeout_ms":100,"requests":[{"method":"GET","url":"http://app.example.test/x"}]}`)
+	if err := CheckStatefulTool(ctx, "RawHTTP", conflictTimeout, "", ""); err == nil || !strings.Contains(err.Error(), "not both") {
+		t.Fatalf("non-default timeout_ms with requests = %v", err)
+	}
+	defaultNegTimeout := json.RawMessage(`{"timeout_ms":-1,"requests":[{"method":"GET","url":"http://app.example.test/x"}]}`)
+	if err := CheckStatefulTool(ctx, "RawHTTP", defaultNegTimeout, "", ""); err != nil {
+		t.Fatalf("nonpositive default timeout_ms with requests rejected: %v", err)
+	}
+}
