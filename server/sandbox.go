@@ -20,6 +20,7 @@ import (
 type SandboxClient interface {
 	Health(ctx context.Context) (sandbox.HealthResponse, error)
 	Exec(ctx context.Context, taskID string, req sandbox.ExecRequest) (sandbox.ExecResponse, error)
+	CancelExec(ctx context.Context, taskID, execID string) error
 	Kill(ctx context.Context, taskID string) (sandbox.KillResponse, error)
 	Delete(ctx context.Context, taskID string) (sandbox.DeleteResponse, error)
 }

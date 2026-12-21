@@ -83,23 +83,37 @@ func TruncateRunes(s string, max int) string {
 // handle quotes inside attributes, comments, and self-closing tags — complexity
 // out of proportion to the benefit.
 func TruncateHTML(s string, max int) string {
-	if max <= 0 || len([]rune(s)) <= max {
+	runes := []rune(s)
+	if max <= 0 || len(runes) <= max {
 		return s
 	}
-	cut := TruncateRunes(s, max)
+	suffix := ellipsis
+	if max <= 1 {
+		suffix = ""
+	}
+	cut := string(runes[:max-utf8.RuneCountInString(suffix)])
 	// If the tail is a fragment starting with `<` (no `>` after the last `<`),
-	// back off to before the `<`.
-	if lt := strings.LastIndex(cut, "<"); lt >= 0 && !strings.Contains(cut[lt:], ">") {
-		cut = cut[:lt]
+	// back off to before the `<`. Likewise, if the tail is a cut HTML entity
+	// (e.g. `&amp;` cut into `&amp`), back off as well. An entity fragment can
+	// get the **whole message** rejected by a parser that only recognizes
+	// entities — oversized digest messages are common enough that losing the
+	// whole notification over this is not worth it.
+	//
+	// Both back offs repeat: backing off one fragment can leave an earlier one at
+	// the new end ("&0&1;" cut to "&0&" leaves the dangling "&0"), so a single
+	// pass is not enough. cut shrinks on every pass, so this terminates.
+	for {
+		if lt := strings.LastIndex(cut, "<"); lt >= 0 && !strings.Contains(cut[lt:], ">") {
+			cut = cut[:lt]
+			continue
+		}
+		if amp := strings.LastIndex(cut, "&"); amp >= 0 && !strings.Contains(cut[amp:], ";") {
+			cut = cut[:amp]
+			continue
+		}
+		break
 	}
-	// Likewise, if the tail is a cut HTML entity (e.g. `&amp;` cut into `&amp`),
-	// back off as well. An entity fragment can get the **whole message** rejected
-	// by a parser that only recognizes entities — oversized digest messages are
-	// common enough that losing the whole notification over this is not worth it.
-	if amp := strings.LastIndex(cut, "&"); amp >= 0 && !strings.Contains(cut[amp:], ";") {
-		cut = cut[:amp]
-	}
-	return cut
+	return cut + suffix
 }
 
 // packItemCount computes how many items fit **wholly** within the budget, so

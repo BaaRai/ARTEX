@@ -95,6 +95,7 @@ var (
 	current      atomic.Pointer[Governor]
 	initCurrent  sync.Once
 	reporterOnce sync.Once
+	reportHold   sync.Mutex
 )
 
 // Current returns the governor of the process: the one SetProfile published
@@ -136,12 +137,27 @@ func startReporter() {
 			t := time.NewTicker(time.Minute)
 			defer t.Stop()
 			for range t.C {
-				for _, l := range Current().report() {
-					slog.Info(l)
-				}
+				reportCurrent()
 			}
 		}()
 	})
+}
+
+func reportCurrent() {
+	reportHold.Lock()
+	lines := Current().report()
+	reportHold.Unlock()
+	for _, l := range lines {
+		slog.Info(l)
+	}
+}
+
+// HoldReport keeps the minute reporter from starting a new minute until the
+// returned func is called, so the counters of Current read by a test are not
+// reset under it. A report due meanwhile runs once the hold is released.
+func HoldReport() (release func()) {
+	reportHold.Lock()
+	return sync.OnceFunc(reportHold.Unlock)
 }
 
 // Governor holds the per-host state and the per-task response cache.
