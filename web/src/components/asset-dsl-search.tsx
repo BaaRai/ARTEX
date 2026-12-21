@@ -187,11 +187,14 @@ interface DslSuggestion {
   insertText: string;
 }
 
+// Field names the query parser accepts: the suggested ones and their aliases.
+const DSL_FIELD_NAMES = [...DSL_FIELDS.map((f) => f.name), "title", "technologies", "tech", "status"];
+
 // One query token: a quoted value or an unquoted run, either one after an optional
-// field and operator. As in readToken (db/asset_dsl.go), a quote opens a value only
-// where the value starts; elsewhere it is literal. Group 1 is the closing quote,
-// empty while the value is still open.
-const DSL_TOKEN = /(?:[a-z_]\w*(?:[=!<>]=|[=<>]))?(?:"[^"]*("?)|[^\s()]+)/gi;
+// field and operator. As in tokenize (db/asset_dsl.go), a quote opens a value only at
+// the start of a token or after a known field; elsewhere it is literal. Group 1 is the
+// closing quote, empty while the value is still open.
+const DSL_TOKEN = new RegExp(`(?:(?:${DSL_FIELD_NAMES.join("|")})(?:[=!<>]=|[=<>]))?(?:"[^"]*("?)|[^\\s()]+)`, "gi");
 
 function endsInsideQuotedValue(before: string): boolean {
   return [...before.matchAll(DSL_TOKEN)].some((token) => token[1] === "");

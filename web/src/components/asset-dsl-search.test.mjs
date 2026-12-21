@@ -36,6 +36,17 @@ test("a quote in the middle of a token is literal, as in the query parser", () =
   assert.deepEqual(labels('17"monitor OR dom'), ["domain"]);
 });
 
+test("a quote after an unknown field name is literal, as in the query parser", () => {
+  assert.deepEqual(labels('release="v1 OR dom'), ["domain"]);
+  assert.deepEqual(labels('release="v1 '), ["AND", "OR"]);
+});
+
+test("field aliases of the query parser open a quoted value too", () => {
+  for (const field of ["title", "technologies", "tech", "status"]) {
+    assert.deepEqual(labels(`${field}="hello d`), [], field);
+  }
+});
+
 test("unquoted queries keep their suggestions", () => {
   assert.deepEqual(labels("dom"), ["domain"]);
   assert.deepEqual(labels("domain"), ["domain=", "domain==", "domain!="]);
