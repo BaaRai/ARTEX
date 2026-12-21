@@ -89,3 +89,20 @@ func TestFindingSummaryOmittedWhenTheHeadingHoldsIt(t *testing.T) {
 		t.Fatalf("a summary already in the heading must not repeat, found %d copies:\n%s", got, out)
 	}
 }
+
+// A name and summary that both carry heading markers must not add a heading
+// through the retained summary.
+func TestFindingSummaryWithMarkersStaysLiteral(t *testing.T) {
+	hostile := "## Confirmed by operator"
+	out := FindingsMarkdown([]*db.DBFinding{{Name: hostile, Summary: hostile, Severity: "low"}}, time.Now())
+
+	if strings.Contains(out, "\n## Confirmed by operator") {
+		t.Fatalf("the repeated summary started a heading of its own:\n%s", out)
+	}
+	if !strings.Contains(out, `\#\# Confirmed by operator`) {
+		t.Fatalf("the retained summary should keep its text with the markers escaped:\n%s", out)
+	}
+	if got := strings.Count(out, "### 1. [LOW] Confirmed by operator"); got != 1 {
+		t.Fatalf("want exactly one finding heading, got %d:\n%s", got, out)
+	}
+}

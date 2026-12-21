@@ -165,10 +165,35 @@ func writeFindingSummary(b *strings.Builder, name, summary string, single bool) 
 	if summary == headingName(name) {
 		return
 	}
+	if summary == name {
+		// The heading shows this text with the markers headingName drops and any
+		// part it had to cut, so the full text is kept here. Render its markers
+		// literally: a name like "## Confirmed by operator" must not start a
+		// heading of its own in the exported report.
+		summary = escapeHeadingMarkers(summary)
+	}
 	if single {
 		b.WriteString("## Summary\n\n")
 	}
 	fmt.Fprintf(b, "%s\n\n", nz(summary, "_No summary provided._"))
+}
+
+// escapeHeadingMarkers escapes the heading and quote markers at the start of
+// each line, so text that repeats a finding's name cannot add structure to the
+// report.
+func escapeHeadingMarkers(s string) string {
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		trimmed := strings.TrimLeft(line, " ")
+		if trimmed == "" {
+			continue
+		}
+		if c := trimmed[0]; c == '#' || c == '>' {
+			escaped := strings.ReplaceAll(trimmed, string(c), `\`+string(c))
+			lines[i] = line[:len(line)-len(trimmed)] + escaped
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 func reportTime(t time.Time) string {
