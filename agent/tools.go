@@ -1925,6 +1925,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			"items": obj(map[string]any{"traffic_id": str("a real traffic ID returned by traffic_search"), "role": map[string]any{"type": "string", "enum": []string{"baseline", "proof", "verification", "supporting"}}, "note": str("how this traffic supports the finding's conclusion")}, "traffic_id")},
 		"counterevidence":      str("optional: what you tested that did not work (variants, paths, or bypasses that were blocked or came back negative). Fill it when your confidence is not high; omitting it never blocks reporting."),
 		"confidence_rationale": str("optional: why the conclusion holds (which observation rules out the benign explanation). Fill it when your confidence is not high; omitting it never blocks reporting."),
+		"grants":               capabilityGrantsSchema(),
 		"force_register":       map[string]any{"type": "boolean", "description": "optional: register even though the advisory duplicate check would suppress this finding. Use it only after a suppression when the new evidence is in fact a distinct defect (different endpoint, parameter or root cause); the suppression answer says so and names the finding it matched."},
 	}, "vulnclass", "name", "severity", "summary"), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 		var a struct {
@@ -1932,6 +1933,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			Counterevidence                                     string            `json:"counterevidence"`
 			ConfidenceRationale                                 string            `json:"confidence_rationale"`
 			ForceRegister                                       bool              `json:"force_register"`
+			Grants                                              []capabilityGrant `json:"grants"`
 			IntentID                                            json.RawMessage   `json:"intent_id"`
 			AssetIDs                                            []json.RawMessage `json:"asset_ids"`
 			TrafficRefs                                         []db.TrafficRef   `json:"traffic_refs"`
@@ -1978,6 +1980,22 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 				return actool.Errorf(err.Error()), nil
 			}
 		}
+		// Call it before anything wakes the planner, whose next round is computed
+		// from the grants. A duplicate proves the same powers as the finding it
+		// repeats, which must be in this task's graph to prove anything here.
+		grantOn := func(node int64) []map[string]any {
+			if len(a.Grants) == 0 {
+				return nil
+			}
+			if n, err := t.ts.GetNode(node); err != nil || n == nil || n.Kind != db.KindFinding {
+				return nil
+			}
+			iid := pid(a.IntentID)
+			if iid <= 0 {
+				iid = t.runningIntent()
+			}
+			return t.grantCapabilities(a.Grants, node, iid, true, a.Summary, pidList(a.AssetIDs))
+		}
 		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, AssetIDs: pidList(a.AssetIDs), Counterevidence: a.Counterevidence, ConfidenceRationale: a.ConfidenceRationale}
 		// Advisory dedup (agent/triage.go): a decision model answers "same defect as
 		// an already registered finding?" in one small request instead of a
@@ -2003,6 +2021,9 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 					"If the new evidence is in fact a distinct defect (different endpoint, parameter or root cause), call report_finding again with force_register=true.",
 					dup.Fingerprint, dup.FindingID, dup.NodeID, dup.NodeID),
 			}
+			if granted := grantOn(dup.NodeID); len(granted) > 0 {
+				res["capability_grants"] = granted
+			}
 			t.bindDuplicateTraffic(ctx, res, dup.FindingID, input.IntentID, a.Summary, refs)
 			raw, _ := json.Marshal(res)
 			return actool.Text(fmt.Sprintf("finding matched existing finding_id %d (node %d, fingerprint %s) — not registered again\n%s", dup.FindingID, dup.NodeID, dup.Fingerprint, raw)), nil
@@ -2016,6 +2037,9 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 					"To extend that finding, call update_finding_report with finding_id=%d (it addresses the NODE id, not the findings-table id). "+
 					"If the new evidence is in fact a distinct defect (different endpoint, parameter or root cause), call report_finding again with force_register=true.",
 					ans.DuplicateOf, ans.DuplicateOfNode, ans.DuplicateOfNode),
+			}
+			if granted := grantOn(ans.DuplicateOfNode); len(granted) > 0 {
+				res["capability_grants"] = granted
 			}
 			t.bindDuplicateTraffic(ctx, res, ans.DuplicateOf, input.IntentID, a.Summary, refs)
 			raw, _ := json.Marshal(res)
@@ -2032,6 +2056,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		if err != nil {
 			return actool.Errorf(err.Error()), nil
 		}
+		granted := grantOn(recorded.NodeID)
 		if t.notifyFinding != nil {
 			iid := input.IntentID
 			if iid <= 0 {
@@ -2052,7 +2077,9 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			*db.RecordedFinding
 			EvidenceStatus string `json:"evidence_status"`
 			EvidenceNote   string `json:"evidence_note,omitempty"`
-		}{RecordedFinding: recorded, EvidenceStatus: "bound"}
+
+			CapabilityGrants []map[string]any `json:"capability_grants,omitempty"`
+		}{RecordedFinding: recorded, EvidenceStatus: "bound", CapabilityGrants: granted}
 		if len(recorded.Traffic.Bindings) == 0 {
 			result.EvidenceStatus = "not_bound"
 			result.EvidenceNote = "Finding saved without bound traffic (recorded and visible, but cannot close a goal via prove_goal until verified traffic matching its asset is bound). Bind verified HTTP traffic via bind_finding_traffic or the findings page; for non-HTTP goals, prove the goal with an observed tool_output fact tied to a recorded tool_result or an operator_input fact backed by a recorded operator message. Do not create the finding again."
@@ -2127,6 +2154,7 @@ type factItem struct {
 	IntentID         json.RawMessage       `json:"intent_id"`
 	AssetIDs         []json.RawMessage     `json:"asset_ids"`
 	TestedAssetIDs   []json.RawMessage     `json:"tested_asset_ids"`
+	Grants           []capabilityGrant     `json:"grants"` // see grantFromFact
 }
 
 // Fact sources (#124, F4): where a fact's content came from, as declared by the
@@ -2492,6 +2520,7 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 			errs := map[string]string{}
 			var scopeWarnings []string
 			maxOpenCells := 0
+			var granted []map[string]any
 			for i, it := range items {
 				if isRouteExhaustionClaim(it.Summary + " " + it.Detail) {
 					claimTxt := it.Summary + " " + it.Detail + " " + it.Evidence
@@ -2506,6 +2535,11 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 					continue
 				}
 				ids[i] = id
+				intent := pid(it.IntentID)
+				if intent <= 0 {
+					intent = defaultIntent
+				}
+				granted = append(granted, t.grantFromFact(it.Grants, id, intent)...)
 				if negAudit.Warning != "" {
 					scopeWarnings = append(scopeWarnings, negAudit.Warning)
 					if negAudit.OpenCellsForClass > maxOpenCells {
@@ -2514,7 +2548,14 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 				}
 			}
 
-			return formatRecordFactResult(batch, ids, errs, scopeWarnings, maxOpenCells)
+			res, err := formatRecordFactResult(batch, ids, errs, scopeWarnings, maxOpenCells)
+			if err == nil && len(granted) > 0 {
+				raw, _ := json.Marshal(granted)
+				isError := res.IsError
+				res = actool.Text(res.Flatten() + "\ncapability grants: " + string(raw))
+				res.IsError = isError
+			}
+			return res, err
 		})
 }
 
