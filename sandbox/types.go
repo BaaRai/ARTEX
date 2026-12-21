@@ -248,7 +248,8 @@ type ExecResponse struct {
 	ProxyHosts []string `json:"proxy_hosts,omitempty"`
 	// ProxyRevision orders ProxyHosts across responses: the proxy's start time
 	// in Unix nanoseconds (Docker container start, Kubernetes Service creation),
-	// which grows whenever its address can change. 0 means unknown.
+	// which grows whenever its address can change. 0 (an older runner) means
+	// unknown.
 	ProxyRevision int64 `json:"proxy_revision,omitempty"`
 }
 

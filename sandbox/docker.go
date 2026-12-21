@@ -143,13 +143,17 @@ type taskContainers struct {
 	proxyStarted int64
 }
 
-// setProxyAddr records the inspect of a new proxy instance, after
-// retireProxyAddr. The revision never goes back: a start time the inspect
-// could not read keeps it, and one behind it (the daemon's clock stepped back)
-// moves it one past instead.
+// setProxyAddr records an inspect of the proxy, after retireProxyAddr. The
+// revision never goes back: a start time the inspect could not read keeps it,
+// and one behind it (the daemon's clock stepped back) moves it one past
+// instead. A task's first revision falls back to the current time, so the
+// panel can order the report after those of an earlier runner or proxy.
 func (tc *taskContainers) setProxyAddr(addr string, started int64) {
 	tc.proxyMu.Lock()
 	tc.proxyAddr = addr
+	if started == 0 && tc.proxyStarted == 0 {
+		started = time.Now().UnixNano()
+	}
 	if started != 0 {
 		tc.proxyStarted = max(started, tc.proxyStarted+1)
 	}
