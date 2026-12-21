@@ -198,7 +198,7 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 	if err != nil {
 		return nil, 0, err
 	}
-	bodyBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+	bodyBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, traffic.FingerprintRecordBodyLimit))
 	resp.Body.Close()
 	if readErr != nil {
 		return nil, 0, fmt.Errorf("target fingerprint response body: %w", readErr)
@@ -267,8 +267,9 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 	probeExists := map[string]bool{}
 	if allowFingerprintExtraProbes(t.Goal, t.Description) {
 		originBase := cleanRoot.Scheme + "://" + cleanRoot.Host
-		for _, p := range []string{"/login", "/signup", "/app", "/docs"} {
-			st := probeHeadThenGet(reqCtx, client, originBase+p)
+		paths := []string{"/login", "/signup", "/app", "/docs"}
+		for i, p := range paths {
+			st := probeHeadThenGet(reqCtx, client, originBase+p, len(paths)-i)
 			probePaths[p] = st
 			probeExists[p] = st > 0 && st != http.StatusNotFound && st != http.StatusGone
 		}
@@ -529,7 +530,7 @@ func fingerprintTransportVia(policy *sandbox.EgressPolicy, open func(context.Con
 	return tr
 }
 
-func probeHeadThenGet(ctx context.Context, client *http.Client, target string) int {
+func probeHeadThenGet(ctx context.Context, client *http.Client, target string, probesRemaining int) int {
 	req, err := http.NewRequestWithContext(ctx, http.MethodHead, target, nil)
 	if err != nil {
 		return 0
@@ -549,8 +550,19 @@ func probeHeadThenGet(ctx context.Context, client *http.Client, target string) i
 	if err != nil {
 		return 0
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(respGet.Body, 4096))
-	respGet.Body.Close()
+	closeBody := sync.OnceFunc(func() {
+		_ = respGet.Body.Close()
+	})
+	var drainTimer *time.Timer
+	if deadline, ok := ctx.Deadline(); ok && probesRemaining > 0 {
+		drainBudget := time.Until(deadline) / time.Duration(probesRemaining)
+		drainTimer = time.AfterFunc(drainBudget, closeBody)
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(respGet.Body, traffic.FingerprintRecordBodyLimit))
+	if drainTimer != nil {
+		drainTimer.Stop()
+	}
+	closeBody()
 	return respGet.StatusCode
 }
 
