@@ -61,9 +61,16 @@ type Planner struct {
 	// per task so each planning round receives only new or escalated leads.
 	passiveSignals func(taskID int64) []PassiveSignalSummary
 	proxyStacks    func(taskID int64) []traffic.ProxyStack
+	unhealthyHosts func(taskID int64) map[string]bool
 	signalMu       sync.Mutex
 	seenSignals    map[int64]map[string]passiveSignalSeenState
 	seenProxyStack map[int64]map[string]string
+
+	// frontierGateMu protects per-task anti-loop state for the deterministic
+	// coverage frontier completeness gate (max 1 retry per exact blind-spot key).
+	frontierGateMu       sync.Mutex
+	frontierGatePrompted map[int64]map[string]bool
+	frontierGateStalled  map[int64]map[string]bool
 
 	// todos keeps ONE plan-scratchpad per task (keyed by exploration id) so the
 	// planner's multi-step plan survives across wake-ups — each Plan() is a fresh
@@ -332,6 +339,9 @@ func renderTriggers(evs []TriggerEvent, env dataEnvelope, look triggerLookup) st
 		case "planning_recovery":
 			b.WriteString("\nThe previous round left no executable work. Dispatch useful authorized work or report a validated wait.\n")
 			b.WriteString(env.wrap("planning_recovery", ev.Detail))
+		case "uncovered_frontier_gate":
+			b.WriteString("\n[UNCOVERED_FRONTIER_GATE] Early termination was vetoed because deterministic uncovered blind spots remain (each cell is retried at most once before being marked stalled). Dispatch targeted intents to probe or falsify the cells below, or call prove_goal if an explicit goal is already verified:\n")
+			b.WriteString(env.wrap(frontierGateField, ev.Detail))
 		case "finding":
 			b.WriteString(fmt.Sprintf("\n- The worker of intent #%d reported a finding:\n%s\n%s", ev.IntentID,
 				env.wrap("intent_summary", look.intentSummary(ev.IntentID)), env.wrap("finding", ev.Detail)))
@@ -650,6 +660,7 @@ Task goal: {{.Goal}}
    - **Per-host mutation leases (stateful targets)**: before adding a mutating intent on a host with an active mutation lease (mutation_leases in graph_overview or via lease_status), either pick a read-only direction for that host, do not add a competing mutating intent while the holder progresses, or call kill_work on the holder if lease_status reports it stale.
 
    - **Scoped negative facts (observation_scope / scope_warning / verified_scope)**: a negative fact (such as 403 Forbidden or "not injectable") only rules out the exact tuple in its observation_scope; if scope_warning flags unscoped_negative or untested_dimensions remains non-empty, treat untested identities, roles, or HTTP methods on that surface as still open. When a fact carries [verified_scope: principal=... mode=... method=... status=...], it closes ONLY that verified (principal, mode, method, route) tuple; never disqualify the same route under a new principal discovered later, nor under mode=race or mode=raw_desync when an active causal lead (UNCONSUMED_CAUSAL_LEAD) or topology lead (UNTESTED_CANDIDATE_VHOST / ProxyStack) justifies it.
+   - **Frontier completeness gate ([UNCOVERED_FRONTIER_GATE])**: when early termination is vetoed with [UNCOVERED_FRONTIER_GATE], dispatch targeted intents covering or falsifying the listed unprobed routes, anon-only sensitive routes under discovered auth principals, or unconsumed causal/vhost leads before concluding (unless an explicit goal is already met via prove_goal).
 
    - **Wire tools for framing and concurrency**: when a direction depends on a parsing difference between proxies/servers, ambiguous Content-Length/Transfer-Encoding framing, duplicate Content-Length, obfuscated headers/line endings, or pipelining on a shared connection (curl and standard clients normalize those bytes), instruct the worker to use RawHTTP (raw_wire for exact bytes, or a 1..4 request requests sequence sent on one TCP/TLS connection). For a response-queue desync or internal vhost routing check, have RawHTTP send a sequence on one keep-alive connection: an ambiguous/obfuscated framing carrier followed by a normal witness request on the same socket, so the check does not depend on other clients' traffic. When the hypothesis is a race/TOCTOU or any session, authentication, balance or authorization state read and written concurrently, instruct the worker to use **RaceHTTP** — never emulate the race with Bash/Python threads or sequential curl — and name "RaceHTTP" explicitly in the intent summary. For a short asymmetric read/write race, instruct an asymmetric fan-out in one "requests" call (e.g. 1–3 mutating requests plus 10–20 concurrent reads on the same barrier, up to 32), and re-establish or verify a valid session between bursts when a write alters session state. In "last_byte_h1" requests may target different endpoints/origins and carry different Cookie/Authorization headers; only "h2_single_packet" requires one scheme://host:port and equal timeout_ms. If the wire tools are unavailable in the worker's tool list (traffic capture off), record the race hypothesis as blocked instead of emulating it.
    - **Act on passive causal signals and topology (passive_traffic_signals / passive_topology)**:
@@ -801,9 +812,17 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// Hosts the sandbox egress proxy refused, and which the operator approved since.
 	situational += p.egressDenialsBlock(taskID, env)
 	// Deterministic passive vulnerability leads from recorded traffic on declared scope hosts.
-	passiveBlock, passiveShown := p.passiveSignalsBlock(taskID, env)
+	var passiveAll []PassiveSignalSummary
+	if p.passiveSignals != nil && taskID > 0 {
+		passiveAll = p.passiveSignals(taskID)
+	}
+	passiveBlock, passiveShown := p.passiveSignalsBlockFrom(taskID, passiveAll, env)
 	situational += passiveBlock
-	topologyBlock, topologyShown := p.proxyStacksBlock(taskID, env)
+	var stacksAll []traffic.ProxyStack
+	if p.proxyStacks != nil && taskID > 0 {
+		stacksAll = p.proxyStacks(taskID)
+	}
+	topologyBlock, topologyShown := p.proxyStacksBlockFrom(taskID, stacksAll, env)
 	situational += topologyBlock
 	// The main run directory <workDir>/tasks/<taskID>/main; create it first.
 	taskDir := ensureRunDir(p.workDir, taskID, 0)
@@ -924,6 +943,32 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 		})
 	if err == nil && !tsx.GoalMet && !tc.Final && !budgetRound.WrapUp && (budgetRound.Meter == nil || !budgetRound.Meter.Exhausted()) {
 		err = p.checkPlanningProgress(ctx, ts, tsx, before, terminal, observedProvider.refused.Load(), toolErrors)
+		if !observedProvider.refused.Load() && terminal == harness.ReasonCompleted && tsx.planningOutcome.get() == nil {
+			if err == nil {
+				if after, snapErr := ts.PlanningSnapshot(ctx); snapErr == nil && after.Ready == 0 && after.Running == 0 && after.Done <= before.Done {
+					veto, newlyStalled := p.evaluateFrontierCompletenessGate(ctx, taskID, as, ts, overview, passiveAll, stacksAll, triggers)
+					if len(newlyStalled) > 0 && emit != nil {
+						emit(db.Activity{
+							Worker:  "planner",
+							Kind:    "text",
+							Summary: fmt.Sprintf("Frontier completeness gate: %d blind spot(s) remained unresolved after retry and were marked stalled", len(newlyStalled)),
+							Detail:  formatFrontierGatePayload(newlyStalled),
+						})
+					}
+					if veto != nil {
+						err = veto
+					}
+				}
+			} else {
+				var empty *PlanningNoProgressError
+				if errors.As(err, &empty) && empty.Retryable {
+					veto, _ := p.evaluateFrontierCompletenessGate(ctx, taskID, as, ts, overview, passiveAll, stacksAll, triggers)
+					if veto != nil {
+						empty.FrontierGatePayload = veto.Payload
+					}
+				}
+			}
+		}
 	}
 	if err == nil {
 		// A failed round is retried or reopened: it shows its passive leads again.

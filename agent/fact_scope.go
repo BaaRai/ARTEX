@@ -1337,3 +1337,200 @@ func formatVerifiedScopes(scopes []VerifiedScope) string {
 	}
 	return strings.Join(labels, " ")
 }
+
+// VerifiedScopeFromCapturedExchange builds a secret-free VerifiedScope from a
+// captured HTTP exchange record (host, method, url, raw request head, status).
+// All authentication headers are irreversibly hashed into auth:<8-hex> and
+// hosts/paths are sanitized so no raw credentials or secret URL segments escape.
+func VerifiedScopeFromCapturedExchange(host, method, rawURL, reqHead string, status int, mode string) VerifiedScope {
+	out := VerifiedScope{Principal: "anon", Mode: strings.TrimSpace(mode)}
+	if out.Mode == "" {
+		out.Mode = VerifiedModeSequential
+	}
+	rm, rp, rh, auth, amb := parseRawWireRequest(reqHead)
+	if amb && out.Mode == VerifiedModeSequential {
+		out.Mode = VerifiedModeRawDesync
+	}
+	effMethod := strings.ToUpper(strings.TrimSpace(method))
+	if effMethod == "" {
+		effMethod = rm
+	}
+	if effMethod == "" {
+		effMethod = "GET"
+	}
+	effHost := canonicalWireHost(host)
+	effPath := ""
+	if u, err := url.Parse(strings.TrimSpace(rawURL)); err == nil {
+		if effHost == "" && u.Host != "" {
+			effHost = canonicalWireHost(u.Host)
+		}
+		if u.EscapedPath() != "" {
+			effPath = u.EscapedPath()
+		} else if u.Path != "" {
+			effPath = u.Path
+		}
+	}
+	if effHost == "" && rh != "" {
+		effHost = canonicalWireHost(rh)
+	}
+	if effPath == "" && rp != "" {
+		effPath = rp
+	}
+	out.Principal = principalFromMaterials(auth)
+	out.Method = effMethod
+	if status >= 100 && status <= 599 {
+		out.Status = status
+	}
+	out.Host = effHost
+	out.RouteTemplate = canonicalRouteTemplate(effPath)
+	return out
+}
+
+func dedupeVerifiedScopes(scopes []VerifiedScope, capMax int) []VerifiedScope {
+	if len(scopes) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(scopes))
+	out := make([]VerifiedScope, 0, len(scopes))
+	for _, sc := range scopes {
+		if sc.Principal == "" {
+			sc.Principal = "anon"
+		}
+		if sc.Mode == "" {
+			sc.Mode = VerifiedModeSequential
+		}
+		sc.Host = canonicalWireHost(sc.Host)
+		sc.RouteTemplate = canonicalRouteTemplate(sc.RouteTemplate)
+		sc.Method = strings.ToUpper(strings.TrimSpace(sc.Method))
+		key := sc.Label() + "|" + sc.Host + "|" + sc.RouteTemplate
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, sc)
+		if capMax > 0 && len(out) >= capMax {
+			break
+		}
+	}
+	return out
+}
+
+// intentFactVerifiedScopes collects verified scopes already persisted on
+// recorded facts yielded by intentID so a debrief falsified claim without
+// explicit exchange_ids can still inherit the intent's verified scope when
+// unambiguously matching.
+func intentFactVerifiedScopes(ts *db.ExplorationStore, intentID int64) []VerifiedScope {
+	if ts == nil || intentID <= 0 {
+		return nil
+	}
+	factIDs, err := ts.FactsYielded(intentID)
+	if err != nil || len(factIDs) == 0 {
+		return nil
+	}
+	var out []VerifiedScope
+	for _, fid := range factIDs {
+		n, err := ts.GetNode(fid)
+		if err != nil || n == nil || len(n.Payload) == 0 {
+			continue
+		}
+		var p struct {
+			Provenance        string                `json:"provenance"`
+			VerifiedScope     string                `json:"verified_scope"`
+			VerifiedScopeData *VerifiedScope        `json:"verified_scope_data"`
+			ObservationScope  *FactObservationScope `json:"observation_scope"`
+		}
+		if json.Unmarshal(n.Payload, &p) != nil {
+			continue
+		}
+		if p.VerifiedScopeData != nil {
+			sc := *p.VerifiedScopeData
+			if p.ObservationScope != nil {
+				obs := verifiedScopeFromObservation(p.ObservationScope)
+				if sc.Host == "" {
+					sc.Host = obs.Host
+				}
+				if sc.RouteTemplate == "" {
+					sc.RouteTemplate = obs.RouteTemplate
+				}
+				if sc.Method == "" {
+					sc.Method = obs.Method
+				}
+				if sc.Status == 0 {
+					sc.Status = obs.Status
+				}
+			}
+			out = append(out, sc)
+			continue
+		}
+		if strings.TrimSpace(p.VerifiedScope) != "" {
+			if sc, ok := parseVerifiedScopeLabel(p.VerifiedScope); ok {
+				if p.ObservationScope != nil {
+					obs := verifiedScopeFromObservation(p.ObservationScope)
+					if sc.Host == "" {
+						sc.Host = obs.Host
+					}
+					if sc.RouteTemplate == "" {
+						sc.RouteTemplate = obs.RouteTemplate
+					}
+				}
+				out = append(out, sc)
+				continue
+			}
+		}
+		if p.ObservationScope != nil && p.Provenance == factProvenanceRecorded {
+			if norm, err := normalizeFactObservationScope(p.ObservationScope); err == nil && norm != nil {
+				out = append(out, verifiedScopeFromObservation(norm))
+			}
+		}
+	}
+	return dedupeVerifiedScopes(out, 16)
+}
+
+// matchDebriefClaimScopes deterministically correlates a falsified claim's
+// text/evidence against verified candidate scopes. When the claim names a host,
+// route, method, or status, only candidates matching every named hint are
+// returned. When no hint is present and allowUnambiguousSingle is true, a scope
+// is returned only if all candidates agree on a single unique scope tuple.
+func matchDebriefClaimScopes(claim, evidence string, candidates []VerifiedScope, allowUnambiguousSingle bool) []VerifiedScope {
+	unique := dedupeVerifiedScopes(candidates, 32)
+	if len(unique) == 0 {
+		return nil
+	}
+	text := strings.TrimSpace(claim + " " + evidence)
+	host, route, method, status := compactHeaderRouteFromText(text)
+	hasHint := host != "" || route != "" || method != "" || status > 0
+	if hasHint {
+		var matched []VerifiedScope
+		for _, sc := range unique {
+			if host != "" && sc.Host != "" && sc.Host != host {
+				continue
+			}
+			if route != "" && sc.RouteTemplate != "" && sc.RouteTemplate != route {
+				continue
+			}
+			if method != "" && sc.Method != "" && !strings.EqualFold(sc.Method, method) {
+				continue
+			}
+			if status > 0 && sc.Status > 0 && sc.Status != status {
+				continue
+			}
+			// Require at least one concrete positive field overlap so a hint
+			// like method=GET does not match a completely unrelated route.
+			overlaps := (host != "" && sc.Host == host) ||
+				(route != "" && sc.RouteTemplate == route) ||
+				(method != "" && strings.EqualFold(sc.Method, method)) ||
+				(status > 0 && sc.Status == status)
+			if !overlaps {
+				continue
+			}
+			matched = append(matched, sc)
+		}
+		if len(matched) > 0 {
+			return dedupeVerifiedScopes(matched, 4)
+		}
+	}
+	if allowUnambiguousSingle && len(unique) == 1 {
+		return unique
+	}
+	return nil
+}
