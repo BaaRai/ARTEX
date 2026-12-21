@@ -10,6 +10,16 @@ test("a dark rule before the light rule keeps each preset color in its own mode"
   assert.deepEqual(readThemeColors(css, "ocean"), { light: "#fff", dark: "#111" });
 });
 
+test("preset colors accept single quotes and unquoted identifiers with optional whitespace", () => {
+  const css = `
+    :root[data-theme-preset='soft-pop'] { --primary: #abc; }
+    .dark:root[ data-theme-preset = soft-pop ] { --primary: #def; }
+    :root[data-theme-preset=soft-pop-extra] { --primary: red; }
+    .preview :root[data-theme-preset='soft-pop'] { --primary: orange; }
+  `;
+  assert.deepEqual(readThemeColors(css, "soft-pop"), { light: "#abc", dark: "#def" });
+});
+
 test("a missing light color stays empty even with a comment and a later dark color", () => {
   const css = `
     :root[data-theme-preset="ocean"] { /* --primary: red; */ --primary-foreground: black; }

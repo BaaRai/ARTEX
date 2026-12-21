@@ -33,8 +33,12 @@ export function readThemeColors(css: string | Root, preset?: string): { light: s
     const rule = declaration.parent;
     if (rule?.type !== "rule" || rule.parent?.type !== "root") return;
 
-    if (rule.selectors.includes(light)) primary.light = declaration.value.trim();
-    if (rule.selectors.includes(dark)) primary.dark = declaration.value.trim();
+    // PostCSS preserves the author's quote style and spacing around the preset identifier.
+    const selectors = rule.selectors.map((selector) =>
+      selector.replace(/\[\s*data-theme-preset\s*=\s*(["']?)([\w-]+)\1\s*\]$/, '[data-theme-preset="$2"]'),
+    );
+    if (selectors.includes(light)) primary.light = declaration.value.trim();
+    if (selectors.includes(dark)) primary.dark = declaration.value.trim();
   });
 
   return primary;
