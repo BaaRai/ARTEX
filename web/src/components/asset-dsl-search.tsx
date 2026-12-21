@@ -187,8 +187,20 @@ interface DslSuggestion {
   insertText: string;
 }
 
-function getDslSuggestions(text: string, cursor: number): DslSuggestion[] {
+// One query token: a quoted value or an unquoted run, either one after an optional
+// field and operator. As in readToken (db/asset_dsl.go), a quote opens a value only
+// where the value starts; elsewhere it is literal. Group 1 is the closing quote,
+// empty while the value is still open.
+const DSL_TOKEN = /(?:[a-z_]\w*(?:[=!<>]=|[=<>]))?(?:"[^"]*("?)|[^\s()]+)/gi;
+
+function endsInsideQuotedValue(before: string): boolean {
+  return [...before.matchAll(DSL_TOKEN)].some((token) => token[1] === "");
+}
+
+export function getDslSuggestions(text: string, cursor: number): DslSuggestion[] {
   const before = text.slice(0, cursor);
+  if (endsInsideQuotedValue(before)) return [];
+
   // Current token: non-whitespace, non-paren run ending at cursor
   const tokenMatch = before.match(/([^\s()]*$)/);
   const currentToken = tokenMatch?.[1] ?? "";
@@ -250,7 +262,7 @@ function getDslSuggestions(text: string, cursor: number): DslSuggestion[] {
   }));
 }
 
-function applyDslSuggestion(text: string, s: DslSuggestion): { text: string; cursor: number } {
+export function applyDslSuggestion(text: string, s: DslSuggestion): { text: string; cursor: number } {
   const newText = text.slice(0, s.replaceStart) + s.insertText + text.slice(s.replaceEnd);
   return { text: newText, cursor: s.replaceStart + s.insertText.length };
 }
