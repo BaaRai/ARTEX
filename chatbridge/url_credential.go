@@ -45,19 +45,27 @@ func maskURLUserinfo(s string) string {
 // maskTokenCredentials masks the credential of every URL inside one
 // whitespace-delimited token, keeping the rest of the token as it is.
 func maskTokenCredentials(token string) string {
-	// No '@' at or after a scheme means no credential can follow it, so the rest
-	// of the token is written once instead of being rescanned per scheme.
-	lastAt := strings.LastIndexByte(token, '@')
 	var b strings.Builder
 	for len(token) > 0 {
 		loc := urlSchemeRe.FindStringIndex(token)
-		if loc == nil || loc[1] > lastAt {
+		if loc == nil {
 			b.WriteString(token)
 			return b.String()
 		}
 		b.WriteString(token[:loc[1]])
 		body := token[loc[1]:]
-		userinfo, ok := urlCredential(body)
+		// The credential of this URL ends at the last '@' before the next
+		// scheme: a nested URL carries its own credential and its own host.
+		// Bounding the search by the next scheme also keeps the scan linear.
+		limit := len(body)
+		if next := urlSchemeRe.FindStringIndex(body[1:]); next != nil {
+			limit = 1 + next[0]
+		}
+		end := strings.LastIndexByte(body[:limit], '@')
+		userinfo, ok := "", false
+		if end >= 0 {
+			userinfo, ok = urlCredentialAt(body, end)
+		}
 		if !ok {
 			token = body
 			continue
@@ -71,6 +79,11 @@ func maskTokenCredentials(token string) string {
 // urlCredential returns what follows the credential of a URL token and whether
 // there was one (see maskURLUserinfo).
 func urlCredential(token string) (string, bool) {
+	return urlCredentialAt(token, lastCredentialAt(token))
+}
+
+// urlCredentialAt is urlCredential with the credential-end offset already known.
+func urlCredentialAt(token string, end int) (string, bool) {
 	if strings.HasPrefix(token, "[") {
 		if close := strings.IndexByte(token, ']'); close > 0 {
 			inner := token[:close]
@@ -90,17 +103,21 @@ func urlCredential(token string) (string, bool) {
 	pre := token[:first]
 	if !strings.ContainsAny(pre, "/?#") {
 		// "user:pass@host", "token@host", or a password that itself holds '@'.
-		return token[lastCredentialAt(token)+1:], true
+		return token[end+1:], true
 	}
-	authority := pre
+	authority, delimiter := pre, byte(0)
 	if cut := strings.IndexAny(pre, "/?#"); cut >= 0 {
-		authority = pre[:cut]
+		authority, delimiter = pre[:cut], pre[cut]
 	}
 	colon := strings.IndexByte(authority, ':')
-	if colon < 0 || isPortNumber(authority[colon+1:]) {
+	// Digits after the ':' are a port only where a port can be: before a path,
+	// or at the end. Before '#' or '?' they are the head of a password
+	// ("user:1234#secret@host"), so the credential is masked.
+	port := colon >= 0 && isPortNumber(authority[colon+1:]) && delimiter != '#' && delimiter != '?'
+	if colon < 0 || port {
 		return "", false
 	}
-	return token[lastCredentialAt(token)+1:], true
+	return token[end+1:], true
 }
 
 // lastCredentialAt returns the '@' that ends the credential: the last one in

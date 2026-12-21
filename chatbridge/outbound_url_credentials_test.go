@@ -179,3 +179,29 @@ func TestSafeTextLeavesAnAddressOrAPlainPathAlone(t *testing.T) {
 		}
 	}
 }
+
+// TestSafeTextMasksANumericPasswordPrefix covers a password that starts with
+// digits before '#' or '?': those digits are not a port, so the credential is
+// masked. A real host:port, and a query that holds an e-mail, stay as they are.
+func TestSafeTextMasksANumericPasswordPrefix(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"https://user:1234#secret@example.com/x", "https://[redacted]@example.com/x"},
+		{"https://user:1234?secret@example.com/x", "https://[redacted]@example.com/x"},
+		{"https://example.com:8080/a@b", "https://example.com:8080/a@b"},
+		{"https://h:443/?email=a@b.com", "https://h:443/?email=a@b.com"},
+	} {
+		if got := SafeText(tc.in, nil, 0); got != tc.want {
+			t.Errorf("SafeText(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// TestSafeTextMasksANestedURLWithoutEatingItsHost pins that the outer URL's
+// credential search stops at the next scheme, so the inner URL keeps its host.
+func TestSafeTextMasksANestedURLWithoutEatingItsHost(t *testing.T) {
+	in := "https://public.example/?next=https://u:secret@private.example/x"
+	want := "https://public.example/?next=https://[redacted]@private.example/x"
+	if got := SafeText(in, nil, 0); got != want {
+		t.Errorf("SafeText(%q) = %q, want %q", in, got, want)
+	}
+}
