@@ -10,8 +10,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/Autumn-27/artex/db"
 )
 
 func TestRenderTemplateCommand(t *testing.T) {
@@ -258,5 +261,41 @@ func TestHTTPToolTruncatesLargeBody(t *testing.T) {
 	out := res.Flatten()
 	if len(out) >= 40000 {
 		t.Fatalf("oversized http body was not truncated: len=%d", len(out))
+	}
+}
+
+// A numeric tool parameter must reach the rendered request as the number the
+// model sent: integers above 2^53 must not be rounded and large integers must
+// not be printed in exponent notation.
+func TestCustomToolRendersNumericParamsVerbatim(t *testing.T) {
+	var mu sync.Mutex
+	var gotQuery string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		gotQuery = r.URL.RawQuery
+		mu.Unlock()
+		w.WriteHeader(200)
+	}))
+	defer srv.Close()
+
+	execRaw, _ := json.Marshal(map[string]any{"method": "GET", "url": srv.URL + "/item?id={id}"})
+	tool := (&Server{}).buildCustomTool(&db.Tool{
+		Key:    "get_item",
+		Kind:   "http",
+		Exec:   execRaw,
+		Schema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"integer"}}}`),
+	})
+
+	for _, id := range []string{"9007199254740993", "1234567890123456789", "100000000000000000000000"} {
+		res, err := tool.Call(context.Background(), json.RawMessage(`{"id":`+id+`}`), nil)
+		if err != nil || res.IsError {
+			t.Fatalf("id %s: call failed: %v %s", id, err, res.Flatten())
+		}
+		mu.Lock()
+		q := gotQuery
+		mu.Unlock()
+		if q != "id="+id {
+			t.Errorf("id %s rendered as %q, want %q", id, q, "id="+id)
+		}
 	}
 }
