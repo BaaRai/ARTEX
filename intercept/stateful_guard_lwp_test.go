@@ -66,6 +66,28 @@ func TestClassifyHTTPActionPerlLWPMutations(t *testing.T) {
 			wantHosts: []string{"target.lab.local"},
 		},
 		{
+			// lwp-request registers its method option as m, so --m is the same
+			// option as --method and takes the next word.
+			name:      "lwp_request_double_dash_m_post",
+			command:   `lwp-request --m POST https://target.lab.local/api`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "lwp_request_double_dash_m_attached_post",
+			command:   `lwp-request --m=POST https://target.lab.local/api`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// A value-taking option's value is unrelated to the method, so an
+			// explicit GET survives it.
+			name:      "lwp_request_value_option_keeps_get",
+			command:   `lwp-request -m GET --H 'X-Note: test' https://target.lab.local/api`,
+			wantMut:   false,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
 			// --C is the double-dash spelling of -C, which takes a value, so
 			// -mGET here is that value and the POST program keeps its method.
 			name:      "post_program_double_dash_value_option",

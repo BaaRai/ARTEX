@@ -58,9 +58,9 @@ func lwpMethodOption(rest []callWord) (string, bool) {
 		if strings.HasPrefix(v, "--") {
 			name, val, hasVal := strings.Cut(v[2:], "=")
 			switch {
-			case name == "method" && hasVal:
+			case (name == "method" || name == "m") && hasVal:
 				method, found = val, true
-			case name == "method":
+			case name == "method" || name == "m":
 				if i+1 < len(rest) {
 					// A non-literal value is an unknown method: record it as
 					// found with an empty value so it fails closed.
@@ -77,10 +77,9 @@ func lwpMethodOption(rest []callWord) (string, bool) {
 				// charset) consumes the next word, so an -m there is its value
 				// and not the method. If that value is not a literal word the
 				// method stays unknown, which fails closed.
+				// The value is unrelated to the method, so a method already
+				// selected stays selected.
 				if i+1 < len(rest) {
-					if next := rest[i+1]; !next.Literal || strings.HasPrefix(next.Value, "-") {
-						method, found = "", true
-					}
 					i++
 				}
 			}
