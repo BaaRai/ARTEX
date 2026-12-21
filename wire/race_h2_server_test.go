@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -37,11 +38,15 @@ func TestH2SinglePacketSendsRequestsAStrictServerAccepts(t *testing.T) {
 	type seen struct {
 		method, path, proto, host string
 		probe                     string
+		body                      string
 	}
 	got := make(chan seen, 4)
 	server := &http2.Server{}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got <- seen{method: r.Method, path: r.URL.Path, proto: r.Proto, host: r.Host, probe: r.Header.Get("X-Probe")}
+		// Read the body: a dropped or altered request body has to fail here, not
+		// pass because the handler never looked.
+		body, _ := io.ReadAll(r.Body)
+		got <- seen{method: r.Method, path: r.URL.Path, proto: r.Proto, host: r.Host, probe: r.Header.Get("X-Probe"), body: string(body)}
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	})
@@ -110,6 +115,12 @@ func TestH2SinglePacketSendsRequestsAStrictServerAccepts(t *testing.T) {
 	}
 	if requests["/second"].method != "POST" || requests["/second"].probe != "two" {
 		t.Errorf("/second arrived as %+v", requests["/second"])
+	}
+	if requests["/second"].body != "a=1" {
+		t.Errorf("/second body arrived as %q, want %q", requests["/second"].body, "a=1")
+	}
+	if requests["/first"].body != "" {
+		t.Errorf("/first carried a body %q", requests["/first"].body)
 	}
 
 	if len(res.Attempts) != 2 {
