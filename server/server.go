@@ -559,6 +559,7 @@ func (s *Server) prepareLegacyLLMProfile(cfg agent.Config) (*db.LLMProfile, erro
 	var affinityOptions llmpolicy.Options
 	var retry db.RetryOverride
 	clearCustomHeaders := format != "bedrock-gateway"
+	clearAPIKey := format == string(agent.FormatClaudeCode)
 	profs, err := s.m.pg.ListProfiles()
 	if err != nil {
 		return nil, err
@@ -589,6 +590,7 @@ func (s *Server) prepareLegacyLLMProfile(cfg agent.Config) (*db.LLMProfile, erro
 		Priority: priority, PoolExclude: poolExclude, Streaming: streaming,
 		MaxTokens: maxTokens, MaxTokensField: maxTokensField, ExtraBody: extraBody, SessionHeaderKey: sessionHeaderKey, UserAgent: userAgent, Options: affinityOptions,
 		Retry: retry, CustomHeaders: cfg.CustomHeaders, ClearCustomHeaders: clearCustomHeaders,
+		ClearAPIKey: clearAPIKey,
 	}, nil
 }
 

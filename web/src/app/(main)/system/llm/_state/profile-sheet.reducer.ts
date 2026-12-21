@@ -13,8 +13,10 @@ export function profileAffinityModes(
 }
 
 // LLM profile formats. The default in the create form is "anthropic"; "ollama" is the
-// keyless local-server format (base URL defaults to http://127.0.0.1:11434/v1).
-export type ProfileFormat = "anthropic" | "openai" | "openai-responses" | "ollama" | "bedrock-gateway";
+// keyless local-server format (base URL defaults to http://127.0.0.1:11434/v1) and
+// "claude-code" is the keyless Claude Code subscription format executed by the
+// installed Claude Code CLI.
+export type ProfileFormat = "anthropic" | "openai" | "openai-responses" | "ollama" | "bedrock-gateway" | "claude-code";
 
 export type ProfileForm = {
   name: string;
@@ -152,7 +154,8 @@ export function profileSheetReducer(state: ProfileSheetState, action: ProfileShe
       const { form } = state;
       const { id, format } = action.preset;
       // Never reroute a configured endpoint or a credential when choosing a model.
-      const separateDeployment = form.format === "ollama" || form.format === "bedrock-gateway";
+      const separateDeployment =
+        form.format === "ollama" || form.format === "bedrock-gateway" || form.format === "claude-code";
       const setFormat =
         action.isNew && !form.baseUrl.trim() && !form.apiKey && !form.customHeaders && !separateDeployment;
       const compatible = format === "compatible";

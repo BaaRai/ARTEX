@@ -667,9 +667,37 @@ runtime supports it.
 
 **LLM**: `export ANTHROPIC_API_KEY=sk-...` (or `OPENAI_API_KEY`), or configure it in the UI's
 "LLM Configuration" page, which can also add a local Ollama server as a keyless provider (format
-"Ollama", default base URL `http://127.0.0.1:11434/v1`). Optional:
-`ARTEX_LLM_PROVIDER` (`anthropic | openai | openai-responses | ollama | bedrock-gateway`), `ARTEX_LLM_MODEL`,
+"Ollama", default base URL `http://127.0.0.1:11434/v1`) and a Claude Code subscription login
+(format "Claude Code"). Optional:
+`ARTEX_LLM_PROVIDER` (`anthropic | openai | openai-responses | ollama | bedrock-gateway | claude-code`), `ARTEX_LLM_MODEL`,
 `ARTEX_LLM_BASE_URL`, `ARTEX_LLM_PROXY`. The model list and the connection test only reach public addresses; to test a local server, add its exact `host:port` to `ARTEX_LLM_PRIVATE_ENDPOINTS` (comma-separated, for example `host.docker.internal:11434`). On a self-hosted model, see [docs/local-models.md](docs/local-models.md) for the four settings that decide whether a task can finish by proof.
+
+**Claude Code subscription**: the **Claude Code** format invokes the installed Claude Code
+CLI in print mode for each ARTEX model turn. Claude Code handles its own signed-in
+subscription authentication; ARTEX does not call Anthropic's subscription API or read
+OAuth tokens. Sign in with `claude` on the machine where the CLI runs. The supported model
+aliases are `sonnet`, `opus`, and `haiku`. For environment setup use
+`ARTEX_LLM_PROVIDER=claude-code`, `ARTEX_LLM_MODEL=sonnet`, and optionally
+`CLAUDE_CODE_CLI` to select the executable. In Docker, the runtime image does not include
+Claude Code: mount the host CLI executable and its `~/.claude` configuration directory
+read/write in a local Compose override, and set `CLAUDE_CODE_CLI` to the mounted executable
+path. The adapter runs the CLI in streaming JSON mode and forwards text deltas as they
+arrive; tool calls are emitted once the CLI validates their input, so tool arguments are
+not streamed token-by-token. Token usage is reported from the CLI result, including cached
+input tokens. The profile's proxy setting is applied to the CLI process environment.
+
+For example, on Linux add this to the git-ignored `docker-compose.override.yml`, replacing
+the host paths with the location of your installed CLI and signed-in config directory:
+
+```yaml
+services:
+  artex:
+    environment:
+      CLAUDE_CODE_CLI: /usr/local/bin/claude
+    volumes:
+      - /home/you/.local/bin/claude:/usr/local/bin/claude:ro
+      - /home/you/.claude:/root/.claude:rw
+```
 
 **Base URL gotcha**: for the Anthropic format, enter the host **without** `/v1` (for example
 `https://api.anthropic.com`); ARTEX appends `/v1/messages`. OpenAI-format providers append

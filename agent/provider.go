@@ -3,10 +3,10 @@
 // §4.3 (planner) and §4.4 (work agent).
 //
 // Provider configuration is read from the environment so the system runs with
-// any Anthropic-, OpenAI- or Ollama-format endpoint (the last being keyless).
-// If no usable configuration is found — a key for the cloud formats, a base
-// URL for keyless Ollama — FromEnv returns ok=false and the exploration engine
-// stays idle (an LLM is required).
+// any Anthropic-, OpenAI-, Ollama- or Claude Code CLI backend. Ollama and
+// Claude Code are keyless. If no usable configuration is found — a key for the
+// cloud formats, a base URL for keyless Ollama — FromEnv returns ok=false and
+// the exploration engine stays idle (an LLM is required).
 package agent
 
 import (
@@ -160,6 +160,17 @@ const (
 const FormatOllama llm.Format = "ollama"
 const FormatBedrockGateway llm.Format = "bedrock-gateway"
 
+// FormatClaudeCode marks a profile executed by the signed-in Claude Code CLI.
+// The CLI owns subscription authentication; ARTEX does not handle OAuth tokens.
+const FormatClaudeCode llm.Format = "claude-code"
+
+// DefaultClaudeCodeBaseURL is retained only for affinity/cache metadata. The
+// CLI-backed provider does not send requests to this endpoint.
+const DefaultClaudeCodeBaseURL = "https://api.anthropic.com"
+
+// defaultClaudeCodeModel is the default model for the Claude Code format.
+const defaultClaudeCodeModel = "sonnet"
+
 // DefaultOllamaBaseURL is the base of Ollama's OpenAI-compatible endpoint the
 // provider appends /chat/completions to. Must never end up empty: with an
 // empty BaseURL, the SDK would fall back to OpenAI's public endpoint.
@@ -189,8 +200,9 @@ func normalizeOllamaBaseURL(raw string) string {
 }
 
 // NeedsAPIKey reports whether this provider format requires an API key to be
-// usable. Ollama (local server) is keyless; every cloud format needs one.
-func (c Config) NeedsAPIKey() bool { return c.Format != FormatOllama }
+// usable. Ollama (local server) and Claude Code (local CLI) are
+// keyless; every other cloud format needs one.
+func (c Config) NeedsAPIKey() bool { return c.Format != FormatOllama && c.Format != FormatClaudeCode }
 
 // CompactionWindow returns the model context window in TOKENS for compaction
 // thresholds, resolved from the user-configured size (ContextWindowK). 0/unset →
@@ -242,11 +254,12 @@ const defaultOpenAIResponsesModel = "gpt-6.2-sol"
 
 // FromEnv resolves the LLM provider config:
 //
-//	ARTEX_LLM_PROVIDER = anthropic|openai|openai-responses|ollama (default: inferred from keys)
+//	ARTEX_LLM_PROVIDER = anthropic|openai|openai-responses|ollama|claude-code (default: inferred from keys)
 //	ARTEX_LLM_MODEL    = model id        (default: per provider)
 //	ARTEX_LLM_BASE_URL = endpoint        (optional; ollama defaults to localhost:11434/v1)
 //	ARTEX_LLM_PROXY    = proxy URL        (optional; http/https/socks5)
-//	ANTHROPIC_API_KEY / OPENAI_API_KEY         = credentials (unused for ollama)
+//	ANTHROPIC_API_KEY / OPENAI_API_KEY         = credentials (unused for ollama and claude-code)
+//	CLAUDE_CODE_CLI                            = executable (optional; default: claude)
 func FromEnv() (Config, bool) {
 	// Case- and space-insensitive: "Ollama" used to miss every case below and
 	// fall through to anthropic, sending ANTHROPIC_API_KEY to the Ollama base URL.
@@ -303,6 +316,14 @@ func FromEnv() (Config, bool) {
 		if c.BaseURL == "" || c.Model == "" {
 			return Config{}, false
 		}
+	case "claude-code":
+		c.Format = FormatClaudeCode
+		// Authentication is read and managed by the Claude Code CLI itself.
+		c.APIKey = ""
+		c.BaseURL = DefaultClaudeCodeBaseURL
+		if c.Model == "" {
+			c.Model = defaultClaudeCodeModel
+		}
 	default:
 		c.Format = llm.FormatAnthropic
 		c.APIKey = anthKey
@@ -358,6 +379,13 @@ func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
 		c.Format = FormatBedrockGateway
 		// No public-provider defaults: an absent URL, model or token fails closed.
 		c.BaseURL = strings.TrimRight(strings.TrimSuffix(strings.TrimSuffix(c.BaseURL, "/invoke-with-response-stream"), "/invoke"), "/")
+	case "claude-code":
+		c.Format = FormatClaudeCode
+		c.BaseURL = DefaultClaudeCodeBaseURL
+		c.APIKey = ""
+		if c.Model == "" {
+			c.Model = defaultClaudeCodeModel
+		}
 	default:
 		c.Format = llm.FormatAnthropic
 		// provider appends "/v1/messages".
@@ -391,6 +419,8 @@ func (c Config) Provider() string {
 		return "ollama"
 	case FormatBedrockGateway:
 		return "bedrock-gateway"
+	case FormatClaudeCode:
+		return "claude-code"
 	}
 	return "anthropic"
 }
@@ -417,6 +447,13 @@ func sameOriginRedirect(req *http.Request, via []*http.Request) error {
 // limiter lives on the single provider instance — so planner + all workers +
 // main agent (which share this provider) are bounded by one shared rate limit.
 func (c Config) NewProvider() (llm.Provider, error) {
+	if c.Format == FormatClaudeCode {
+		p := llm.Provider(&claudeCLIProvider{model: c.Model, proxy: c.Proxy})
+		if c.RatePerSecond > 0 || c.RatePerMinute > 0 {
+			p = llm.RateLimited(p, llm.RateLimit{PerSecond: c.RatePerSecond, PerMinute: c.RatePerMinute})
+		}
+		return p, nil
+	}
 	sessionHeader := c.SessionHeaderKey
 	if c.Options != (llmpolicy.Options{}) {
 		sessionHeader = "" // Affinity owns the header only after explicit opt-in.

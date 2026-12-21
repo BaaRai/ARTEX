@@ -2165,6 +2165,12 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	p := body.LLMProfile
 	p.APIKey = body.APIKey
+	if p.Format == "claude-code" {
+		// The CLI owns its login. Never retain or accept an OAuth token in an
+		// ARTEX provider profile.
+		p.APIKey = ""
+		p.ClearAPIKey = true
+	}
 	var stored *db.LLMProfile
 	if p.ID != 0 {
 		var err error
@@ -2219,9 +2225,15 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, 400, "enter the bearer token when changing the Bedrock gateway endpoint or proxy")
 				return
 			}
-			if stored.APIKey != "" {
+			// Claude Code is keyless: switching to it never requires a key, even
+			// when the old route stored one that must not follow the new route.
+			if p.Format != "claude-code" && stored.APIKey != "" {
 				writeErr(w, 400, "enter the API key when changing the provider, base URL or proxy; the saved key is only sent over the route it was saved for")
 				return
+			}
+			if p.Format == "claude-code" && stored.APIKey != "" {
+				// Do not keep the old route's key as a static OAuth token.
+				p.ClearAPIKey = true
 			}
 		}
 		if p.Format == "bedrock-gateway" && p.CustomHeaders == "" {
@@ -2913,7 +2925,7 @@ func firstTokenCount(fields ...json.RawMessage) int {
 // the OpenAI path, it falls back to the OpenAI endpoint at the stripped root.
 func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Provider  string `json:"provider"` // "openai" | "anthropic" | "ollama"
+		Provider  string `json:"provider"` // "openai" | "anthropic" | "ollama" | "claude-code"
 		BaseURL   string `json:"base_url"`
 		APIKey    string `json:"api_key"`
 		Proxy     string `json:"proxy"`
@@ -2925,6 +2937,12 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(req.Provider) == "bedrock-gateway" {
 		writeJSON(w, 200, map[string]any{"ok": false, "error": "enter the Bedrock model ID manually; this gateway has no model-list endpoint"})
+		return
+	}
+	if strings.TrimSpace(req.Provider) == "claude-code" {
+		// Claude Code model aliases are provided by the installed CLI. Avoid
+		// querying Anthropic's subscription API directly from ARTEX.
+		writeJSON(w, 200, map[string]any{"ok": true, "models": []string{"sonnet", "opus", "haiku"}})
 		return
 	}
 	var storedProfile *db.LLMProfile
@@ -2984,7 +3002,6 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 		h.Set("anthropic-version", "2023-06-01")
 		return h
 	}
-
 	var candidates []candidate
 	switch provider {
 	case "openai", "openai-responses":

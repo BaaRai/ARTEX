@@ -262,6 +262,12 @@ func (c Config) CachePolicy() (llmpolicy.Policy, error) {
 			base = DefaultOllamaBaseURL
 		}
 	}
+	if format == FormatClaudeCode {
+		format = llm.FormatAnthropic
+		if strings.TrimSpace(base) == "" {
+			base = DefaultClaudeCodeBaseURL
+		}
+	}
 	if format == FormatBedrockGateway {
 		format = llm.FormatAnthropic
 	}

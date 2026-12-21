@@ -33,7 +33,7 @@ const (
 // without a well-known value in the conventions keep their own name.
 func ProviderName(f llm.Format) string {
 	switch f {
-	case llm.FormatAnthropic:
+	case llm.FormatAnthropic, "claude-code":
 		return "anthropic"
 	case llm.FormatOpenAI, llm.FormatOpenAIResponses:
 		return "openai"
