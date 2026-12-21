@@ -57,6 +57,30 @@ func TestFromEnvOllamaBaseURLMatchesProfile(t *testing.T) {
 	}
 }
 
+// normalizeOllamaBaseURL accepts every shape operators paste for the local
+// endpoint: empty, host and port with or without a slash, the /v1 root, and a
+// full /chat/completions endpoint with or without a trailing slash.
+func TestNormalizeOllamaBaseURL(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"empty uses default", "", DefaultOllamaBaseURL},
+		{"host and port", "http://host:11434", "http://host:11434/v1"},
+		{"trailing slash", "http://host:11434/", "http://host:11434/v1"},
+		{"v1 base", "http://host:11434/v1", "http://host:11434/v1"},
+		{"full endpoint", "http://host:11434/v1/chat/completions", "http://host:11434/v1"},
+		{"full endpoint with trailing slash", "http://host:11434/v1/chat/completions/", "http://host:11434/v1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := normalizeOllamaBaseURL(tc.raw); got != tc.want {
+				t.Fatalf("normalizeOllamaBaseURL(%q)=%q, want %q", tc.raw, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestBedrockGatewayEnvDoesNotInheritPublicProviderKey(t *testing.T) {
 	t.Setenv("ARTEX_LLM_PROVIDER", "bedrock-gateway")
 	t.Setenv("ARTEX_LLM_BASE_URL", "https://gateway.example.com/bedrock")
