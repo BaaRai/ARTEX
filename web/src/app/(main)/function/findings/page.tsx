@@ -280,7 +280,7 @@ export default function FindingsPage() {
   });
   const stats = statsQuery.data ?? EMPTY_STATS;
   const statsLoaded = statsQuery.data !== undefined;
-  useReadState(queryKeys.findingStats(company));
+  const statsFresh = useReadState(queryKeys.findingStats(company)).fresh;
   const refreshStats = () => void refreshQueries(queryClient, { queryKey: queryKeys.findingStats(company) });
 
   // One lightweight request covers all rows/views, avoiding per-row fetches of full retest history.
@@ -470,7 +470,7 @@ export default function FindingsPage() {
   }, [flatSettled, flatTotal, flatPage, flatPageSize]);
 
   React.useEffect(() => {
-    if (!statsLoaded) return;
+    if (!statsFresh) return;
     if (vulnclass !== "all" && !stats.vulnclasses.includes(vulnclass)) {
       dispatch({ type: "filterChanged", patch: { vulnclass: "all" } });
     }
@@ -481,7 +481,7 @@ export default function FindingsPage() {
     ) {
       dispatch({ type: "filterChanged", patch: { task: "all" } });
     }
-  }, [stats, statsLoaded, task, vulnclass]);
+  }, [stats, statsFresh, task, vulnclass]);
 
   const patchFinding = useMutation({
     mutationKey: FINDING_PATCH_KEY,
@@ -875,6 +875,9 @@ export default function FindingsPage() {
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="all">{t("All types")}</SelectItem>
+              {vulnclass !== "all" && !stats.vulnclasses.includes(vulnclass) && (
+                <SelectItem value={vulnclass}>{vulnclass}</SelectItem>
+              )}
               {stats.vulnclasses.map((vc) => (
                 <SelectItem key={vc} value={vc}>
                   {vc}
@@ -890,6 +893,11 @@ export default function FindingsPage() {
             <SelectContent>
               <SelectItem value="all">{t("All tasks")}</SelectItem>
               <SelectItem value={UNASSIGNED_TASK}>{t("Unlinked / task deleted")}</SelectItem>
+              {task !== "all" &&
+                task !== UNASSIGNED_TASK &&
+                !(stats.tasks ?? []).some((option) => String(option.id) === task) && (
+                  <SelectItem value={task}>{t("Task #{id}", { id: task })}</SelectItem>
+                )}
               {(stats.tasks ?? []).map((option) => {
                 const id = String(option.id);
                 const label = option.name || option.description || t("Task #{id} (deleted)", { id });
