@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -466,4 +467,50 @@ func TestChunkUploadConcurrency1vs4Benchmark(t *testing.T) {
 	if d4 >= d1 {
 		t.Fatalf("expected concurrency=4 (%v) to be faster than concurrency=1 (%v)", d4, d1)
 	}
+}
+
+func TestChunkUploadStartupOrphanReapAndContextCancel(t *testing.T) {
+	workDir := t.TempDir()
+	expiredDir := filepath.Join(workDir, uploadTempRootDir, "expiredorphan")
+	youngDir := filepath.Join(workDir, uploadTempRootDir, "youngorphan")
+	if err := os.MkdirAll(expiredDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(youngDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(expiredDir, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	mgr := newChunkUploadManager()
+	mgr.sessionTTL = 25 * time.Millisecond
+	s := &Server{
+		m:                 &Manager{dir: workDir},
+		ctx:               ctx,
+		uploadMgrOverride: mgr,
+	}
+
+	// Startup sweep must immediately purge already-expired orphans and re-arm for younger ones.
+	s.startChunkUploadReaper()
+	if _, err := os.Stat(expiredDir); !os.IsNotExist(err) {
+		t.Fatalf("expired orphan dir survived startup sweep: err=%v", err)
+	}
+
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(youngDir); os.IsNotExist(err) {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if _, err := os.Stat(youngDir); !os.IsNotExist(err) {
+		t.Fatalf("young orphan dir was not reaped by re-armed timer: err=%v", err)
+	}
+
+	cancel()
 }

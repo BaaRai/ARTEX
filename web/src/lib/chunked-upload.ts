@@ -275,8 +275,8 @@ export async function uploadFilesChunked<T = Record<string, unknown>>(
       });
     }
     activeRequests++;
-    emitProgress();
     try {
+      emitProgress();
       return await fn();
     } finally {
       activeRequests--;

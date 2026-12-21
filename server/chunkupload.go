@@ -54,6 +54,7 @@ type chunkUploadManager struct {
 	globalSem        chan struct{}
 	sessionTTL       time.Duration
 	reapTimer        *time.Timer
+	reapStopOnce     sync.Once
 	tmpSeq           atomic.Uint64
 
 	// Concurrency observability counters (used by tests and diagnostics).
@@ -1030,8 +1031,41 @@ func (m *chunkUploadManager) reapIntervalLocked() time.Duration {
 	return d
 }
 
-// scheduleReapLocked ensures a bounded deadline timer is armed while sessions or
-// receipts exist, so abandoned staging data is reaped even when no new uploads start.
+// startChunkUploadReaper runs an immediate cleanup sweep on server startup and
+// arms the deadline reaper if any active sessions, receipts, or younger orphaned
+// staging directories exist on disk.
+func (s *Server) startChunkUploadReaper() {
+	if s.m == nil || s.m.dir == "" {
+		return
+	}
+	mgr := s.uploadMgr()
+	if s.ctx != nil {
+		mgr.reapStopOnce.Do(func() {
+			context.AfterFunc(s.ctx, func() {
+				mgr.stopReaper()
+			})
+		})
+	}
+	hasOrphans := mgr.reapExpired(s.m.dir)
+	mgr.mu.Lock()
+	if len(mgr.sessions) > 0 || len(mgr.receipts) > 0 || hasOrphans {
+		mgr.scheduleReapLocked(s.m.dir, s.ctx)
+	}
+	mgr.mu.Unlock()
+}
+
+func (m *chunkUploadManager) stopReaper() {
+	m.mu.Lock()
+	if m.reapTimer != nil {
+		m.reapTimer.Stop()
+		m.reapTimer = nil
+	}
+	m.mu.Unlock()
+}
+
+// scheduleReapLocked ensures a bounded deadline timer is armed while sessions,
+// receipts, or younger orphaned staging directories exist, so abandoned staging
+// data is reaped even when no new uploads start.
 func (m *chunkUploadManager) scheduleReapLocked(workDir string, ctx context.Context) {
 	if m.reapTimer != nil || workDir == "" {
 		return
@@ -1047,9 +1081,9 @@ func (m *chunkUploadManager) scheduleReapLocked(workDir string, ctx context.Cont
 			m.mu.Unlock()
 			return
 		}
-		m.reapExpired(workDir)
+		hasOrphans := m.reapExpired(workDir)
 		m.mu.Lock()
-		if (len(m.sessions) > 0 || len(m.receipts) > 0) && (ctx == nil || ctx.Err() == nil) {
+		if (len(m.sessions) > 0 || len(m.receipts) > 0 || hasOrphans) && (ctx == nil || ctx.Err() == nil) {
 			m.reapTimer.Reset(m.reapIntervalLocked())
 		} else {
 			m.reapTimer = nil
@@ -1058,7 +1092,7 @@ func (m *chunkUploadManager) scheduleReapLocked(workDir string, ctx context.Cont
 	})
 }
 
-func (m *chunkUploadManager) reapExpired(workDir string) {
+func (m *chunkUploadManager) reapExpired(workDir string) bool {
 	now := time.Now()
 	var expired []string
 	m.mu.Lock()
@@ -1084,7 +1118,7 @@ func (m *chunkUploadManager) reapExpired(workDir string) {
 
 	root, err := os.OpenRoot(workDir)
 	if err != nil {
-		return
+		return false
 	}
 	defer root.Close()
 	for _, id := range expired {
@@ -1094,13 +1128,14 @@ func (m *chunkUploadManager) reapExpired(workDir string) {
 	// Reconcile orphaned staging directories left on disk (e.g. from a prior restart).
 	tmpDir, err := root.Open(uploadTempRootDir)
 	if err != nil {
-		return
+		return false
 	}
 	entries, err := tmpDir.ReadDir(-1)
 	_ = tmpDir.Close()
 	if err != nil {
-		return
+		return false
 	}
+	hasYoungerOrphans := false
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
@@ -1113,8 +1148,14 @@ func (m *chunkUploadManager) reapExpired(workDir string) {
 			continue
 		}
 		fi, err := entry.Info()
-		if err == nil && now.Sub(fi.ModTime()) > m.sessionTTL {
+		if err != nil {
+			continue
+		}
+		if now.Sub(fi.ModTime()) > m.sessionTTL {
 			_ = root.RemoveAll(filepath.Join(uploadTempRootDir, name))
+		} else {
+			hasYoungerOrphans = true
 		}
 	}
+	return hasYoungerOrphans
 }
