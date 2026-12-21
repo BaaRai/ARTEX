@@ -53,6 +53,7 @@ type chunkUploadManager struct {
 	maxGlobalChunks  int
 	globalSem        chan struct{}
 	sessionTTL       time.Duration
+	reapTimer        *time.Timer
 	tmpSeq           atomic.Uint64
 
 	// Concurrency observability counters (used by tests and diagnostics).
@@ -359,6 +360,7 @@ func (s *Server) chunkUploadInit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mgr.sessions[uploadID] = sess
+	mgr.scheduleReapLocked(s.m.dir, s.ctx)
 	mgr.mu.Unlock()
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -1015,6 +1017,45 @@ func (m *chunkUploadManager) getReceipt(id string) (uploadReceipt, bool) {
 	rc, ok := m.receipts[id]
 	m.mu.Unlock()
 	return rc, ok
+}
+
+func (m *chunkUploadManager) reapIntervalLocked() time.Duration {
+	d := m.sessionTTL
+	if d <= 0 {
+		d = defaultUploadSessionTTL
+	}
+	if d > time.Minute {
+		return time.Minute
+	}
+	return d
+}
+
+// scheduleReapLocked ensures a bounded deadline timer is armed while sessions or
+// receipts exist, so abandoned staging data is reaped even when no new uploads start.
+func (m *chunkUploadManager) scheduleReapLocked(workDir string, ctx context.Context) {
+	if m.reapTimer != nil || workDir == "" {
+		return
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return
+	}
+	interval := m.reapIntervalLocked()
+	m.reapTimer = time.AfterFunc(interval, func() {
+		if ctx != nil && ctx.Err() != nil {
+			m.mu.Lock()
+			m.reapTimer = nil
+			m.mu.Unlock()
+			return
+		}
+		m.reapExpired(workDir)
+		m.mu.Lock()
+		if (len(m.sessions) > 0 || len(m.receipts) > 0) && (ctx == nil || ctx.Err() == nil) {
+			m.reapTimer.Reset(m.reapIntervalLocked())
+		} else {
+			m.reapTimer = nil
+		}
+		m.mu.Unlock()
+	})
 }
 
 func (m *chunkUploadManager) reapExpired(workDir string) {

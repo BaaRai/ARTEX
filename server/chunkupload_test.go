@@ -289,7 +289,7 @@ func TestChunkUploadCancelFailureAndTimeoutCleanup(t *testing.T) {
 		t.Fatalf("target file created despite checksum failure")
 	}
 
-	// 3. TTL expiry reaps stale session and removes temp data.
+	// 3. TTL expiry automatically reaps stale session and removes temp data without manual reapExpired.
 	code, initResp3 := initChunkSession(t, s, map[string]any{
 		"target":    "chat",
 		"scope":     "session",
@@ -302,10 +302,15 @@ func TestChunkUploadCancelFailureAndTimeoutCleanup(t *testing.T) {
 		t.Fatalf("init3 failed: %d", code)
 	}
 	id3 := initResp3["uploadId"].(string)
-	time.Sleep(35 * time.Millisecond)
-	mgr.reapExpired(workDir)
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(filepath.Join(workDir, uploadTempRootDir, id3)); os.IsNotExist(err) {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
 	if _, err := os.Stat(filepath.Join(workDir, uploadTempRootDir, id3)); !os.IsNotExist(err) {
-		t.Fatalf("temp dir survived TTL reap")
+		t.Fatalf("temp dir survived automatic TTL reap")
 	}
 }
 

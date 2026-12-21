@@ -314,3 +314,80 @@ test("chunked upload: cancel cleans up active session and pause/resume gates chu
   assert.equal(s.chunked.clampUploadConcurrency(0), 1);
   assert.equal(s.chunked.clampUploadConcurrency(99), 8);
 });
+
+test("chunked upload: finalize and abort respect bounded concurrency and progress activeRequests", async () => {
+  let nextId = 1;
+  let activeAll = 0;
+  let peakComplete = 0;
+  let peakDelete = 0;
+  let peakActiveReported = 0;
+
+  const s = setup(false, async (url, init) => {
+    activeAll++;
+    try {
+      if (url === "/api/uploads/init") {
+        const body = JSON.parse(init.body);
+        const uploadId = `u${nextId++}`;
+        const totalChunks = body.totalSize === 0 ? 0 : Math.ceil(body.totalSize / body.chunkSize);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ uploadId, chunkSize: body.chunkSize, totalChunks, maxConcurrency: 8 }),
+        };
+      }
+      if (url.includes("/complete")) {
+        peakComplete = Math.max(peakComplete, activeAll);
+        await new Promise((r) => setTimeout(r, 10));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            attachment: { name: "empty.bin", path: "uploads/empty.bin", size: 0, abs: "/w/empty.bin" },
+          }),
+        };
+      }
+      if (url.includes("/chunks/")) {
+        await new Promise((r) => setTimeout(r, 10));
+        return { ok: false, status: 400, json: async () => ({ error: "bad chunk" }) };
+      }
+      if (init.method === "DELETE") {
+        peakDelete = Math.max(peakDelete, activeAll);
+        await new Promise((r) => setTimeout(r, 10));
+        return { ok: true, status: 200, json: async () => ({ cancelled: true }) };
+      }
+      throw new Error(`unexpected URL: ${url}`);
+    } finally {
+      activeAll--;
+    }
+  });
+
+  // 8 zero-byte files with concurrency=2 must never exceed 2 concurrent /complete calls.
+  const emptyFiles = Array.from({ length: 8 }, (_, i) => makeMockFile(`empty-${i}.bin`, new Uint8Array(0)));
+  const res = await s.api.chatUpload("staging", "d1", emptyFiles, {
+    threshold: 0,
+    concurrency: 2,
+    onProgress: (p) => {
+      peakActiveReported = Math.max(peakActiveReported, p.activeRequests);
+    },
+  });
+  assert.equal(res.attachments.length, 8);
+  assert.ok(peakComplete <= 2, `peak /complete concurrency ${peakComplete} exceeded bound 2`);
+  assert.ok(peakActiveReported <= 2, `reported activeRequests ${peakActiveReported} exceeded bound 2`);
+
+  // 7 failing files with concurrency=2 must never exceed 2 concurrent DELETE cleanup calls.
+  peakActiveReported = 0;
+  const nonEmptyFiles = Array.from({ length: 7 }, (_, i) => makeMockFile(`fail-${i}.bin`, new Uint8Array(100)));
+  await assert.rejects(
+    s.api.chatUpload("staging", "d2", nonEmptyFiles, {
+      threshold: 0,
+      chunkSize: 100,
+      concurrency: 2,
+      onProgress: (p) => {
+        peakActiveReported = Math.max(peakActiveReported, p.activeRequests);
+      },
+    }),
+    /bad chunk/,
+  );
+  assert.ok(peakDelete <= 2, `peak DELETE concurrency ${peakDelete} exceeded bound 2`);
+  assert.ok(peakActiveReported <= 2, `reported activeRequests ${peakActiveReported} exceeded bound 2`);
+});

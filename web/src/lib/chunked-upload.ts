@@ -265,6 +265,29 @@ export async function uploadFilesChunked<T = Record<string, unknown>>(
     });
   };
 
+  // Single bounded scheduler shared across init, chunk PUTs, complete POSTs,
+  // and cancel DELETEs so total in-flight HTTP requests never exceed `concurrency`.
+  const waitQueue: Array<() => void> = [];
+  const scheduleRequest = async <R>(fn: () => Promise<R>): Promise<R> => {
+    if (activeRequests >= concurrency) {
+      await new Promise<void>((resolve) => {
+        waitQueue.push(resolve);
+      });
+    }
+    activeRequests++;
+    emitProgress();
+    try {
+      return await fn();
+    } finally {
+      activeRequests--;
+      const next = waitQueue.shift();
+      if (next) {
+        next();
+      }
+      emitProgress();
+    }
+  };
+
   emitProgress();
 
   // Initialize upload sessions sequentially (fast metadata calls) so every file
@@ -277,7 +300,7 @@ export async function uploadFilesChunked<T = Record<string, unknown>>(
     for (let i = 0; i < files.length; i++) {
       if (signal?.aborted) throw new UploadCancelledError();
       await controller.waitIfPaused(signal);
-      const sess = await initSession(target, files[i], requestedChunkSize, signal);
+      const sess = await scheduleRequest(() => initSession(target, files[i], requestedChunkSize, signal));
       sessions.push(sess);
       fileStates[i].totalChunks = sess.totalChunks;
       if (sess.totalChunks === 0) {
@@ -365,10 +388,12 @@ export async function uploadFilesChunked<T = Record<string, unknown>>(
           await awaitDependency(completionWaiters[prevSameNameIdx[fileIndex]].promise);
         }
         const sess = sessions[fileIndex];
-        const r = await apiFetch(`/uploads/${encodeURIComponent(sess.uploadId)}/complete`, {
-          method: "POST",
-          signal,
-        });
+        const r = await scheduleRequest(() =>
+          apiFetch(`/uploads/${encodeURIComponent(sess.uploadId)}/complete`, {
+            method: "POST",
+            signal,
+          }),
+        );
         if (!r.ok) {
           throw new ApiError(await errorMessage(r, `POST /uploads/${sess.uploadId}/complete: ${r.status}`), r.status);
         }
@@ -400,15 +425,15 @@ export async function uploadFilesChunked<T = Record<string, unknown>>(
 
         fileStates[task.fileIndex].status = "uploading";
         let resp: Response;
-        activeRequests++;
-        emitProgress();
         try {
-          resp = await apiFetch(`/uploads/${encodeURIComponent(sess.uploadId)}/chunks/${task.chunkIndex}`, {
-            method: "PUT",
-            headers: { "Content-Type": "application/octet-stream" },
-            body: blob,
-            signal,
-          });
+          resp = await scheduleRequest(() =>
+            apiFetch(`/uploads/${encodeURIComponent(sess.uploadId)}/chunks/${task.chunkIndex}`, {
+              method: "PUT",
+              headers: { "Content-Type": "application/octet-stream" },
+              body: blob,
+              signal,
+            }),
+          );
         } catch (err) {
           if (signal?.aborted || err instanceof UploadCancelledError) {
             throw new UploadCancelledError();
@@ -419,9 +444,6 @@ export async function uploadFilesChunked<T = Record<string, unknown>>(
             continue;
           }
           throw err;
-        } finally {
-          activeRequests--;
-          emitProgress();
         }
 
         if (!resp.ok) {
@@ -500,7 +522,9 @@ export async function uploadFilesChunked<T = Record<string, unknown>>(
     return results;
   } catch (err) {
     await Promise.all(
-      sessions.filter((s) => !completedSessionIds.has(s.uploadId)).map((s) => cancelSessionBestEffort(s.uploadId)),
+      sessions
+        .filter((s) => !completedSessionIds.has(s.uploadId))
+        .map((s) => scheduleRequest(() => cancelSessionBestEffort(s.uploadId))),
     );
     throw err;
   }
