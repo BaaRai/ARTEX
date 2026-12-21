@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -812,6 +813,12 @@ func dialUpstreamProxy(ctx context.Context, u *url.URL, network, addr string) (n
 }
 
 func dialHTTPUpstreamProxy(ctx context.Context, u *url.URL, addr string, connect DialFunc) (net.Conn, error) {
+	return dialHTTPUpstreamProxyWithRootCAs(ctx, u, addr, connect, nil)
+}
+
+// dialHTTPUpstreamProxyWithRootCAs permits tests to supply a private proxy CA.
+// A nil pool keeps Go's normal system trust and proxy-hostname verification.
+func dialHTTPUpstreamProxyWithRootCAs(ctx context.Context, u *url.URL, addr string, connect DialFunc, rootCAs *x509.CertPool) (net.Conn, error) {
 	conn, err := connect(ctx, "tcp", u.Host)
 	if err != nil {
 		return nil, errors.New("global egress proxy: cannot connect")
@@ -819,9 +826,7 @@ func dialHTTPUpstreamProxy(ctx context.Context, u *url.URL, addr string, connect
 	rawConn := conn
 	defer context.AfterFunc(ctx, func() { _ = rawConn.Close() })()
 	if u.Scheme == "https" {
-		// Keep the proxy hop consistent with the recorder, WebFetch and Bash.
-		// Supporting private proxy CAs is a separate, shared egress setting.
-		tc := tls.Client(conn, &tls.Config{ServerName: u.Hostname(), InsecureSkipVerify: true})
+		tc := tls.Client(conn, &tls.Config{ServerName: u.Hostname(), RootCAs: rootCAs})
 		if err := tc.HandshakeContext(ctx); err != nil {
 			conn.Close()
 			return nil, errors.New("global egress proxy: TLS handshake failed")
