@@ -3,6 +3,7 @@ package mcphttp
 import (
 	"crypto/tls"
 	"fmt"
+	"github.com/Autumn-27/artex/internal/managementnet"
 	"net"
 	"net/http"
 	"os"
@@ -57,6 +58,14 @@ func isBlockedDialIP(ip net.IP) bool {
 	}
 	if nat64LocalPrefix != nil && nat64LocalPrefix.Contains(ip) {
 		return true
+	}
+	// The shared canonical list is the source of truth for the cloud metadata
+	// destinations: it is the list notify refuses, so the two transports cannot
+	// drift apart. The local list above stays as the transport's own record.
+	for _, m := range managementnet.MetadataEndpoints() {
+		if ip.Equal(net.IP(m.AsSlice())) {
+			return true
+		}
 	}
 	for _, m := range metadataIPs {
 		if ip.Equal(m) {
