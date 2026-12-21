@@ -238,6 +238,9 @@ func ParseDSL(s string) (*astNode, error) {
 	if strings.TrimSpace(s) == "" {
 		return nil, nil
 	}
+	if !utf8.ValidString(s) {
+		return nil, fmt.Errorf("DSL syntax error: invalid UTF-8")
+	}
 	if len(s) > dslMaxLen {
 		return nil, fmt.Errorf("DSL query is too long")
 	}
