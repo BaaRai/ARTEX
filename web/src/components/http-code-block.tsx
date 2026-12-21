@@ -138,8 +138,8 @@ export function HttpCodeBlock({ raw }: { raw: string }) {
   };
 
   return (
-    <div className="relative mx-3 my-4 overflow-hidden rounded-md border bg-background shadow-xs">
-      <div className="absolute top-2 right-2 flex items-center gap-0.5 rounded-md border bg-background/95 p-0.5 shadow-xs">
+    <div dir="ltr" className="relative mx-3 my-4 overflow-hidden rounded-md border bg-background shadow-xs">
+      <div className="absolute top-2 end-2 flex items-center gap-0.5 rounded-md border bg-background/95 p-0.5 shadow-xs">
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
@@ -193,11 +193,11 @@ export function HttpCodeBlock({ raw }: { raw: string }) {
           <div
             key={`${index}-${line}`}
             data-line={index + 1}
-            className="grid min-w-0 grid-cols-[1.5rem_minmax(0,1fr)] leading-relaxed before:sticky before:left-0 before:self-stretch before:border-r before:bg-muted/20 before:px-1 before:text-right before:text-muted-foreground/60 before:content-[attr(data-line)]"
+            className="grid min-w-0 grid-cols-[1.5rem_minmax(0,1fr)] leading-relaxed before:sticky before:start-0 before:self-stretch before:border-e before:bg-muted/20 before:px-1 before:text-end before:text-muted-foreground/60 before:content-[attr(data-line)]"
           >
             <code
               className={cn(
-                "min-h-[1lh] min-w-0 pr-16 pl-1.5 [tab-size:4]",
+                "min-h-[1lh] min-w-0 pe-16 ps-1.5 [tab-size:4]",
                 wrapLines ? "break-words whitespace-pre-wrap" : "whitespace-pre",
               )}
             >

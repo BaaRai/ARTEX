@@ -142,7 +142,7 @@ jobs:
             echo "::warning::CHANGELOG.md has no section [$version]; using the generic release body"
             echo "Release $TAG. See CHANGELOG.md for the list of changes in this release." > "$RUNNER_TEMP/release-body.md"
           fi
-      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+      - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         if: github.event_name == 'push'
         with:
           files: |

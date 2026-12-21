@@ -1,6 +1,6 @@
 "use client";
 
-import { type ReactNode, useId } from "react";
+import { type ComponentRef, type ReactNode, useId, useRef } from "react";
 
 import { useQuery } from "@tanstack/react-query";
 
@@ -49,6 +49,9 @@ export function LayoutControls({
   readonly children: ReactNode;
 }) {
   const id = useId();
+  // The profile button is an anchor, so Radix has no popover trigger to refocus on Escape.
+  const restoreFocus = useRef(false);
+  const profileButton = useRef<ComponentRef<typeof PopoverAnchor>>(null);
   const health = useQuery({ queryKey: queryKeys.health(), queryFn: api.health, enabled: open, select: versionOf });
   const version = health.isSuccess && !health.isFetching ? health.data : "";
   const themeMode = usePreferencesStore((s) => s.themeMode);
@@ -126,8 +129,19 @@ export function LayoutControls({
 
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
-      <PopoverAnchor asChild>{children}</PopoverAnchor>
+      <PopoverAnchor ref={profileButton} asChild>
+        {children}
+      </PopoverAnchor>
       <PopoverContent
+        onEscapeKeyDown={() => {
+          restoreFocus.current = true;
+        }}
+        onCloseAutoFocus={(event) => {
+          if (!restoreFocus.current) return;
+          restoreFocus.current = false;
+          event.preventDefault();
+          profileButton.current?.focus();
+        }}
         side={side}
         align="end"
         sideOffset={16}
