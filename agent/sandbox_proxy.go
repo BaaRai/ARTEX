@@ -50,9 +50,9 @@ func recordSandboxProxyName(taskID, name string) {
 // the one recorded is dropped: it would bring back a retired address. An equal
 // revision replaces the addresses, since it describes the same proxy instance
 // and may carry an address an earlier inspect missed. Revision 0 comes from an
-// older runner or one that could not read the proxy's start time: it replaces
-// the addresses as before but keeps the recorded revision, so a stale report
-// that arrives later is still dropped.
+// older runner or one that could not read the proxy's start time. It cannot be
+// ordered against a numbered report, so it is dropped once the task has one;
+// until then such reports are applied in the order they arrive.
 func recordSandboxProxy(taskID string, revision int64, hosts ...string) {
 	if _, err := strconv.ParseInt(taskID, 10, 64); err != nil {
 		return
@@ -73,12 +73,10 @@ func recordSandboxProxy(taskID string, revision int64, hosts ...string) {
 		entry = &sandboxProxyEntry{}
 		sandboxProxies[taskID] = entry
 	}
-	if revision != 0 {
-		if revision < entry.revision {
-			return
-		}
-		entry.revision = revision
+	if revision < entry.revision {
+		return
 	}
+	entry.revision = revision
 	entry.addrs = addrs
 }
 

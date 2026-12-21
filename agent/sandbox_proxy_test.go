@@ -141,8 +141,8 @@ func TestSandboxProxyIgnoresStaleRevision(t *testing.T) {
 		want     string
 	}{
 		{2, "192.0.2.33", "192.0.2.33"}, // same instance: a newly read address is kept
-		{0, "192.0.2.34", "192.0.2.34"}, // older runner: replaced as before
-		{1, "192.0.2.31", "192.0.2.34"}, // still stale after an unordered report
+		{0, "192.0.2.34", "192.0.2.33"}, // unnumbered: cannot replace a numbered report
+		{1, "192.0.2.31", "192.0.2.33"}, // still stale after an unnumbered report
 		{3, "192.0.2.35", "192.0.2.35"},
 	}
 	for _, s := range steps {
@@ -152,6 +152,51 @@ func TestSandboxProxyIgnoresStaleRevision(t *testing.T) {
 		if hosts := sandboxProxyHosts(9005); !slices.Equal(hosts, []string{s.want}) {
 			t.Fatalf("after revision %d %s: sandboxProxyHosts = %q, want %s", s.revision, s.addr, hosts, s.want)
 		}
+	}
+}
+
+// Unnumbered reports are applied in arrival order until the task has a
+// numbered one, and are ignored from then on.
+func TestSandboxProxyUnnumberedReports(t *testing.T) {
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired, Runner: revisionRunner{}})
+	t.Cleanup(func() { SetSandboxExecutor(nil) })
+	type step struct {
+		revision   int64
+		addr, want string
+	}
+	for _, tc := range []struct {
+		name, taskID string
+		steps        []step
+	}{
+		{"only unnumbered", "9008", []step{
+			{0, "192.0.2.51", "192.0.2.51"},
+			{0, "192.0.2.52", "192.0.2.52"},
+			{0, "192.0.2.51", "192.0.2.51"},
+		}},
+		{"numbered in between", "9009", []step{
+			{0, "192.0.2.61", "192.0.2.61"},
+			{5, "192.0.2.62", "192.0.2.62"},
+			{0, "192.0.2.63", "192.0.2.62"},
+			{0, "artex-egress-9009", "192.0.2.62"},
+			{6, "192.0.2.64", "192.0.2.64"},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			forgetSandboxProxy(t, tc.taskID)
+			ctx := WithSandboxRunInfo(context.Background(), SandboxRunInfo{TaskID: tc.taskID})
+			id, err := strconv.ParseInt(tc.taskID, 10, 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, s := range tc.steps {
+				if err := reportProxy(ctx, s.revision, s.addr); err != nil {
+					t.Fatal(err)
+				}
+				if hosts := sandboxProxyHosts(id); !slices.Equal(hosts, []string{s.want}) {
+					t.Fatalf("step %d, revision %d %s: sandboxProxyHosts = %q, want %s", i, s.revision, s.addr, hosts, s.want)
+				}
+			}
+		})
 	}
 }
 
