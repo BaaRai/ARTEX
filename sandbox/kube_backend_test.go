@@ -420,6 +420,33 @@ func TestKubeExecReportsProxyServiceRevision(t *testing.T) {
 	}
 }
 
+// The runner keeps no state for a task after Delete or a failed setup, so a
+// replacement Service whose creation time is behind the old one (the API
+// server's clock stepped back) reports a lower revision, and the panel ignores
+// its address until a later one. This pins that documented limit.
+func TestKubeProxyRevisionAfterDeleteFollowsServiceCreation(t *testing.T) {
+	f, srv := newFakeKubeAPI(t)
+	b := newTestKubeBackend(t, f, srv)
+	ctx := context.Background()
+	first, err := b.Exec(ctx, "t1", execReq("true"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Delete(ctx, "t1"); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.svcCreated = "2026-12-21T09:00:00Z"
+	f.mu.Unlock()
+	replaced, err := b.Exec(ctx, "t1", execReq("true"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC).UnixNano(); replaced.ProxyRevision != want || replaced.ProxyRevision >= first.ProxyRevision {
+		t.Fatalf("replacement revision %d after %d, want the Service's creation time %d", replaced.ProxyRevision, first.ProxyRevision, want)
+	}
+}
+
 func TestKubeDeleteCleansUntrackedTask(t *testing.T) {
 	f, srv := newFakeKubeAPI(t)
 	b := newTestKubeBackend(t, f, srv)

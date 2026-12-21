@@ -143,14 +143,15 @@ type taskContainers struct {
 	proxyStarted int64
 }
 
-// setProxyAddr records what an inspect of the proxy read. A start time the
-// inspect could not read keeps the current revision, so it never drops below
-// the one that retired the previous address.
+// setProxyAddr records the inspect of a new proxy instance, after
+// retireProxyAddr. The revision never goes back: a start time the inspect
+// could not read keeps it, and one behind it (the daemon's clock stepped back)
+// moves it one past instead.
 func (tc *taskContainers) setProxyAddr(addr string, started int64) {
 	tc.proxyMu.Lock()
 	tc.proxyAddr = addr
 	if started != 0 {
-		tc.proxyStarted = started
+		tc.proxyStarted = max(started, tc.proxyStarted+1)
 	}
 	tc.proxyMu.Unlock()
 }

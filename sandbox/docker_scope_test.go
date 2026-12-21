@@ -266,6 +266,15 @@ func TestDockerBackendRefreshesProxyAddrAfterRestart(t *testing.T) {
 	inspectFails = true
 	mu.Unlock()
 	exec("restarted, inspect failed", "", 3, restarted+1)
+
+	// A start time behind the current revision (the daemon's clock stepped
+	// back) still orders the new address after every report of the old one.
+	mu.Lock()
+	inspectFails = false
+	proxyIP = "172.29.0.6"
+	proxyStartedAt = "2026-12-21T09:00:00Z"
+	mu.Unlock()
+	exec("restarted, clock stepped back", "172.29.0.6", 4, restarted+3)
 }
 
 // A command reports the proxy address current when it finishes: another exec
@@ -507,4 +516,7 @@ func TestTaskContainersRetireProxyAddr(t *testing.T) {
 	check("failed inspect", "", 101)
 	tc.setProxyAddr("172.29.0.3", 200)
 	check("replacement", "172.29.0.3", 200)
+	tc.retireProxyAddr()
+	tc.setProxyAddr("172.29.0.4", 150)
+	check("replacement with an earlier start time", "172.29.0.4", 202)
 }
