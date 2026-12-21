@@ -147,3 +147,25 @@ test("a request without a redirect keeps its response body", async () => {
   assert.equal(posted[0].status, 200);
   assert.equal(posted[0].responseBody, '{"ok":true}');
 });
+
+test("repeated response headers are joined with a comma, on a redirect hop and on the final response", async () => {
+  const { listeners, posted, send } = load();
+  assert.equal((await send({ type: "start" })).ok, true);
+  const ev = (m, p) => listeners.event({ tabId: 7 }, m, p);
+
+  ev("Network.requestWillBeSent", {
+    requestId: "5",
+    request: { method: "POST", url: "https://app.example/login", headers: {}, postData: "user=a" },
+  });
+  ev("Network.requestWillBeSent", {
+    requestId: "5",
+    redirectResponse: { status: 302, headers: { Location: "/home", "X-Trace": "one\ntwo" } },
+    request: { method: "GET", url: "https://app.example/home", headers: {} },
+  });
+  ev("Network.responseReceived", { requestId: "5", response: { status: 200, headers: { "X-Trace": "three\nfour" } } });
+  ev("Network.loadingFinished", { requestId: "5" });
+  await new Promise((r) => setTimeout(r, 20));
+  await send({ type: "stop" });
+
+  assert.deepEqual(posted.map((e) => e.responseHeaders["x-trace"]), ["one, two", "three, four"]);
+});
