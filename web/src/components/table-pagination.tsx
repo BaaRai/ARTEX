@@ -85,7 +85,7 @@ export function TablePagination({
                 onClick={() => onPageChange(safePage - 1)}
                 aria-label={t("Previous page")}
               >
-                <ChevronLeftIcon className="size-4" />
+                <ChevronLeftIcon className="size-4 rtl:rotate-180" />
               </Button>
             </PaginationItem>
             {pageWindows(safePage, totalPages).map((p, i) =>
@@ -116,7 +116,7 @@ export function TablePagination({
                 onClick={() => onPageChange(safePage + 1)}
                 aria-label={t("Next page")}
               >
-                <ChevronRightIcon className="size-4" />
+                <ChevronRightIcon className="size-4 rtl:rotate-180" />
               </Button>
             </PaginationItem>
           </PaginationContent>
