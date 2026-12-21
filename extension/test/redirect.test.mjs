@@ -1,5 +1,5 @@
 // The background worker captures network activity through the Chrome
-// debugger API. Run: node --test extension/test/
+// debugger API. Run: node --test "extension/test/*.test.mjs"
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
