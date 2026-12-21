@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"strings"
 	"testing"
@@ -181,17 +182,18 @@ func TestFingerprintDoesNotUseRecorderWithMismatchedUpstream(t *testing.T) {
 }
 
 func TestFingerprintTransportReturnsRecorderOriginFailure(t *testing.T) {
-	origin, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = origin.Close() })
-	go func() {
-		conn, err := origin.Accept()
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hijacker, ok := w.(http.Hijacker)
+		if !ok {
+			http.Error(w, "hijacking unavailable", http.StatusInternalServerError)
+			return
+		}
+		conn, _, err := hijacker.Hijack()
 		if err == nil {
 			_ = conn.Close()
 		}
-	}()
+	}))
+	t.Cleanup(origin.Close)
 
 	addr := recordingProxyTestAddr(t)
 	recorder, err := traffic.Open(t.TempDir(), addr)
@@ -217,7 +219,7 @@ func TestFingerprintTransportReturnsRecorderOriginFailure(t *testing.T) {
 
 	tr := (&Server{m: &Manager{traffic: recorder, trafficOn: true}}).fingerprintTransport("42", nil)
 	ctx := intercept.WithTargetScope(context.Background(), intercept.TargetScope{Enabled: func() bool { return false }})
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+origin.Addr().String()+"/", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, origin.URL+"/", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
