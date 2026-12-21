@@ -1,5 +1,7 @@
 package db
 
+import "os"
+
 // skipper is the part of testing.TB used by the PostgreSQL test helpers below.
 // A local interface keeps the production package from importing "testing":
 // *testing.T, *testing.B and the test-only wrappers all satisfy it.
@@ -7,6 +9,7 @@ type skipper interface {
 	Helper()
 	Skip(args ...any)
 	Skipf(format string, args ...any)
+	Fatalf(format string, args ...any)
 }
 
 // SkipPGUnavailable skips the calling test with one uniform reason when err
@@ -17,17 +20,31 @@ type skipper interface {
 // "database unavailable", "postgres unavailable — skipping", ...). Call it
 // with the err returned by DSN(), Open() or NewManager(). It does not change
 // when a test skips — only how the reason is reported.
+//
+// With ARTEX_REQUIRE_PG=1 the skip becomes a failure, so a CI run with no
+// reachable database cannot pass by skipping every PostgreSQL test.
 func SkipPGUnavailable(t skipper, err error) {
 	t.Helper()
-	if err != nil {
-		t.Skipf("postgres unavailable (%v)", err)
+	if err == nil {
+		return
 	}
+	if os.Getenv("ARTEX_REQUIRE_PG") == "1" {
+		t.Fatalf("postgres required (ARTEX_REQUIRE_PG=1) but unavailable: %v", err)
+		return
+	}
+	t.Skipf("postgres unavailable (%v)", err)
 }
 
 // SkipNoPG skips with the same uniform reason when a store is unexpectedly nil
 // after a successful open (for example Manager.pg when only some backends are
 // configured). It carries no error because there is none to report.
+//
+// With ARTEX_REQUIRE_PG=1 it fails the test instead of skipping.
 func SkipNoPG(t skipper) {
 	t.Helper()
+	if os.Getenv("ARTEX_REQUIRE_PG") == "1" {
+		t.Fatalf("postgres required (ARTEX_REQUIRE_PG=1) but unavailable")
+		return
+	}
 	t.Skip("postgres unavailable")
 }
