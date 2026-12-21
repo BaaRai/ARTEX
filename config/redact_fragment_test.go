@@ -67,3 +67,19 @@ func TestRedactKeywordSecretWithHash(t *testing.T) {
 		t.Fatalf("Redact = %q, want %q", got, want)
 	}
 }
+
+// TestRedactFragmentAlreadyMaskedQuery covers a fallback-path query whose value
+// is already "****": the output does not change, so the fragment must still be
+// masked because the key says it carries a secret.
+func TestRedactFragmentAlreadyMaskedQuery(t *testing.T) {
+	const tail = "defSECRETTAIL"
+	// A bad port fails URL parsing, so this runs through the fallback.
+	in := "https://h:badport/db?token=****#" + tail
+	got := Redact(in)
+	if strings.Contains(got, tail) {
+		t.Fatalf("Redact(%q) = %q leaks the fragment", in, got)
+	}
+	if !strings.HasSuffix(got, "#****") {
+		t.Fatalf("Redact(%q) = %q, want the fragment masked", in, got)
+	}
+}

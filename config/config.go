@@ -462,9 +462,19 @@ func hasSplitUserinfoPassword(u *url.URL) bool {
 // k=v&k=v list, with & or ; as the separator and the original separators kept.
 // A key that does not decode is taken as a secret.
 func redactParams(raw string) string {
+	out, _ := redactParamsMatch(raw)
+	return out
+}
+
+// redactParamsMatch is redactParams and whether a secret key was seen. The
+// caller needs the second value: a value that is already "****" leaves the
+// output unchanged, so a comparison of input and output cannot tell a masked
+// secret from one that was never there.
+func redactParamsMatch(raw string) (string, bool) {
 	var out strings.Builder
 	out.Grow(len(raw))
 	start := 0
+	matched := false
 	for i := 0; i <= len(raw); i++ {
 		if i < len(raw) && raw[i] != '&' && raw[i] != ';' {
 			continue
@@ -473,6 +483,7 @@ func redactParams(raw string) string {
 		key, _, _ := strings.Cut(p, "=")
 		if k, err := url.QueryUnescape(key); err != nil || isDSNSecretParam(k) {
 			out.WriteString(key + "=****")
+			matched = true
 		} else {
 			out.WriteString(p)
 		}
@@ -481,7 +492,7 @@ func redactParams(raw string) string {
 		}
 		start = i + 1
 	}
-	return out.String()
+	return out.String(), matched
 }
 
 // redactFragment masks the secret parameters of a fragment. When the query
@@ -587,8 +598,8 @@ func Redact(dsn string) string {
 		b.WriteString(base)
 		queryHasSecret := false
 		if hasQuery {
-			redacted := redactParams(query)
-			queryHasSecret = redacted != query
+			redacted, matched := redactParamsMatch(query)
+			queryHasSecret = matched
 			b.WriteByte('?')
 			b.WriteString(redacted)
 		}
