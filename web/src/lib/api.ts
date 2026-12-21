@@ -268,6 +268,7 @@ function findingFilterParams(q: Omit<FindingQuery, "page" | "pageSize">): URLSea
   if (q.sort) p.set("sort", q.sort);
   if (q.assetScope) p.set("asset_scope", q.assetScope);
   if (q.company) p.set("company", q.company);
+  if (q.parentFindingId) p.set("parent_finding_id", q.parentFindingId);
   return p;
 }
 

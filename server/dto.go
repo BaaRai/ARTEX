@@ -382,16 +382,17 @@ type FindingDTO struct {
 	Counterevidence       string                     `json:"counterevidence,omitempty"`      // what was tested and did not work; optional
 	ConfidenceRationale   string                     `json:"confidence_rationale,omitempty"` // why the conclusion holds; optional
 
-	ID          string `json:"id"`
-	FindingID   string `json:"finding_id,omitempty"` // standalone findings-table id — the handle for status updates
-	VulnClass   string `json:"vulnclass"`
-	Name        string `json:"name"`         // vulnerability name; auto-derived from summary or vulnclass when blank
-	Severity    string `json:"severity"`     // critical | high | medium | low
-	Status      string `json:"status"`       // pending | in_progress | confirmed | resolved | fixed | false_positive | ignored | duplicate | risk_accepted
-	ReportState string `json:"report_state"` // none | submitted | accepted | rejected | duplicate; workflow stage, not a triage verdict
-	Summary     string `json:"summary"`
-	Evidence    string `json:"evidence"`
-	Report      string `json:"report,omitempty"` // detailed report (Markdown); returned only by the detail endpoint, empty in lists
+	ID              string `json:"id"`
+	FindingID       string `json:"finding_id,omitempty"`        // standalone findings-table id
+	ParentFindingID string `json:"parent_finding_id,omitempty"` // parent finding id for derived findings — the handle for status updates
+	VulnClass       string `json:"vulnclass"`
+	Name            string `json:"name"`         // vulnerability name; auto-derived from summary or vulnclass when blank
+	Severity        string `json:"severity"`     // critical | high | medium | low
+	Status          string `json:"status"`       // pending | in_progress | confirmed | resolved | fixed | false_positive | ignored | duplicate | risk_accepted
+	ReportState     string `json:"report_state"` // none | submitted | accepted | rejected | duplicate; workflow stage, not a triage verdict
+	Summary         string `json:"summary"`
+	Evidence        string `json:"evidence"`
+	Report          string `json:"report,omitempty"` // detailed report (Markdown); returned only by the detail endpoint, empty in lists
 
 	IntentID        string            `json:"intent_id,omitempty"`
 	ParamID         string            `json:"param_id,omitempty"`
@@ -543,6 +544,9 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 		Evidence:    f.Evidence,
 		Report:      f.Report,
 		TS:          rfc3339(f.CreatedAt),
+	}
+	if f.ParentFindingID != nil {
+		d.ParentFindingID = i64s(*f.ParentFindingID)
 	}
 	d.Assets = findingAssetDTOs(f.AssetIDs, assets)
 	if f.TaskID != nil {

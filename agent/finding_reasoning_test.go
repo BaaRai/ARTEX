@@ -36,6 +36,25 @@ func TestReportFindingSchemaReasoningFieldsOptional(t *testing.T) {
 	}
 }
 
+func TestReportFindingParentFindingIDOptional(t *testing.T) {
+	schema := NewToolSet(nil, "").addFinding().InputSchema()
+	props, _ := schema["properties"].(map[string]any)
+	required, _ := schema["required"].([]string)
+	p, ok := props["parent_finding_id"].(map[string]any)
+	if !ok {
+		t.Fatal("report_finding schema missing parent_finding_id")
+	}
+	if p["type"] != "integer" {
+		t.Fatalf("parent_finding_id type = %v, want integer", p["type"])
+	}
+	if slices.Contains(required, "parent_finding_id") {
+		t.Fatalf("parent_finding_id must be optional: %v", required)
+	}
+	if desc, _ := p["description"].(string); !strings.HasPrefix(desc, "optional") {
+		t.Fatalf("parent_finding_id description should say optional: %q", desc)
+	}
+}
+
 // PG: the tool passes both fields into storage, and omitting them never blocks
 // a finding.
 func TestReportFindingStoresReasoningFields(t *testing.T) {
@@ -128,6 +147,34 @@ func TestReportFindingPopulatesEmptyName(t *testing.T) {
 			}
 			if rec.got.Name != tc.want {
 				t.Fatalf("recorded Name = %q, want %q", rec.got.Name, tc.want)
+			}
+		})
+	}
+}
+
+func TestReportFindingCapturesParentFindingID(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		field string
+		want  int64
+	}{
+		{"numeric", `,"parent_finding_id":42`, 42},
+		{"string", `,"parent_finding_id":"42"`, 42},
+		{"omitted", "", 0},
+		{"empty", `,"parent_finding_id":""`, 0},
+		{"zero", `,"parent_finding_id":0`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &capturingInputRecorder{}
+			ts := NewToolSet(&db.ExplorationStore{}, "worker-1")
+			ts.SetFindingRecorder(rec)
+			body := `{"vulnclass":"sqli","name":"derived finding","severity":"high","summary":"summary","evidence":"proof"` + tc.field + `}`
+			res, err := ts.addFinding().Call(t.Context(), json.RawMessage(body), nil)
+			if err != nil || res.IsError {
+				t.Fatalf("report_finding failed: err=%v out=%s", err, res.Flatten())
+			}
+			if rec.got.ParentFindingID != tc.want {
+				t.Fatalf("ParentFindingID = %d, want %d", rec.got.ParentFindingID, tc.want)
 			}
 		})
 	}
