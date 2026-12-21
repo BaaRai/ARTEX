@@ -175,6 +175,140 @@ RETURNING id`,
 	}
 }
 
+func TestTargetCredentialHiddenFromLegacyReaders(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	task, err := d.CreateTask("target credential compatibility", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := d.DeleteTask(task.ID); err != nil {
+			t.Errorf("delete target credential test task: %v", err)
+		}
+	}()
+
+	const targetPassword = "target-secret-for-legacy-reader"
+	stored, err := d.UpsertTaskCredential(task.ID, TaskCredentialInput{
+		Domain: "target.example", Username: "recovered", Password: targetPassword,
+		Source: TaskCredentialSourceTarget,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var legacySecret, targetSecret, writeToken string
+	if err := d.QueryRow(`SELECT password, target_secret, secret_write_token
+		FROM task_credentials WHERE id=$1`, stored.ID).
+		Scan(&legacySecret, &targetSecret, &writeToken); err != nil {
+		t.Fatal(err)
+	}
+	if legacySecret != "" || targetSecret == "" || writeToken == "" {
+		t.Fatalf("target storage split = legacy:%q target:%q token:%q", legacySecret, targetSecret, writeToken)
+	}
+	rows, err := d.TaskCredentials(task.ID)
+	if err != nil || len(rows) != 1 || rows[0].Password != targetPassword {
+		t.Fatalf("new reader target credential = %+v, %v", rows, err)
+	}
+
+	const legacyTargetPassword = "legacy-writer-target-secret"
+	legacyCiphertext, err := sealSecret(colCredPass, legacyTargetPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`UPDATE task_credentials
+SET password=$2, source=$3, note=$4, updated_at=now()
+WHERE id=$1`, stored.ID, legacyCiphertext, TaskCredentialSourceTarget, "legacy target update"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.QueryRow(`SELECT password, target_secret
+		FROM task_credentials WHERE id=$1`, stored.ID).
+		Scan(&legacySecret, &targetSecret); err != nil {
+		t.Fatal(err)
+	}
+	if legacySecret != "" || targetSecret == "" {
+		t.Fatalf("legacy target update storage split = legacy:%q target:%q", legacySecret, targetSecret)
+	}
+	rows, err = d.TaskCredentials(task.ID)
+	if err != nil || len(rows) != 1 || rows[0].Password != legacyTargetPassword {
+		t.Fatalf("legacy target update credential = %+v, %v", rows, err)
+	}
+
+	const legacyOperatorPassword = "legacy-operator-after-target"
+	legacyOperatorCiphertext, err := sealSecret(colCredPass, legacyOperatorPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`UPDATE task_credentials
+SET password=$2, source=$3, note=$4, updated_at=now()
+WHERE id=$1`, stored.ID, legacyOperatorCiphertext, TaskCredentialSourceUser, "legacy target-to-user update"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.QueryRow(`SELECT password, target_secret
+		FROM task_credentials WHERE id=$1`, stored.ID).
+		Scan(&legacySecret, &targetSecret); err != nil {
+		t.Fatal(err)
+	}
+	if targetSecret != "" {
+		t.Fatalf("legacy target-to-user update retained target secret: %q", targetSecret)
+	}
+	rows, err = d.TaskCredentials(task.ID)
+	if err != nil || len(rows) != 1 || rows[0].Password != legacyOperatorPassword || rows[0].Source != TaskCredentialSourceUser {
+		t.Fatalf("legacy target-to-user credential = %+v, %v", rows, err)
+	}
+}
+
+func TestLegacySameSourceOperatorUpdateRestoresProvenance(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	task, err := d.CreateTask("legacy same-source operator update", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := d.DeleteTask(task.ID); err != nil {
+			t.Errorf("delete same-source credential test task: %v", err)
+		}
+	}()
+
+	stored, err := d.UpsertTaskCredential(task.ID, TaskCredentialInput{
+		Domain: "legacy.example", Username: "operator", Source: TaskCredentialSourceUser, Note: "register this",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.UpsertTaskCredential(task.ID, TaskCredentialInput{
+		Domain: "legacy.example", Username: "operator", Password: "agent-filled",
+		Source: TaskCredentialSourceAgent,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	legacyOperatorPassword, err := sealSecret(colCredPass, "operator-recovered")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`UPDATE task_credentials
+SET password=$2, source=$3, note=$4, updated_at=now()
+WHERE id=$1`, stored.ID, legacyOperatorPassword, TaskCredentialSourceUser, "legacy same-source operator update"); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := d.TaskCredentials(task.ID)
+	if err != nil || len(rows) != 1 || rows[0].SecretSource != TaskCredentialSourceUser {
+		t.Fatalf("legacy same-source operator update provenance = %+v, %v", rows, err)
+	}
+	if _, err := d.UpsertTaskCredential(task.ID, TaskCredentialInput{
+		Domain: "legacy.example", Username: "operator", Password: "agent-overwrite",
+		Source: TaskCredentialSourceAgent,
+	}); !errors.Is(err, ErrTaskCredentialKept) {
+		t.Fatalf("agent overwrote legacy operator secret: %v", err)
+	}
+}
+
 func TestCredentialStoredNoteStaysOperator(t *testing.T) {
 	if got := credentialStoredNote(TaskCredentialSourceUser, TaskCredentialSourceAgent, "register this", "agent note"); got != "register this" {
 		t.Fatalf("agent fill replaced the operator note with %q", got)

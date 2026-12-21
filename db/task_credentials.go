@@ -2,7 +2,9 @@ package db
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"strings"
 	"time"
@@ -141,6 +143,21 @@ func credentialStoredNote(storedSource, incomingSource, storedNote, incomingNote
 	return incomingNote
 }
 
+func decryptCredentialSecret(legacy, target string) (string, error) {
+	if target != "" {
+		return openSecret(colCredTarget, target)
+	}
+	return openSecret(colCredPass, legacy)
+}
+
+func credentialWriteToken() (string, error) {
+	var token [16]byte
+	if _, err := rand.Read(token[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(token[:]), nil
+}
+
 // UpsertTaskCredential inserts or updates the (task, domain, username) entry: an
 // agent re-registering the same account overwrites the password in place instead
 // of piling up a second row.
@@ -153,9 +170,21 @@ func upsertTaskCredential(ctx context.Context, q sqlExecQuerier, taskID int64, i
 	if err != nil {
 		return TaskCredential{}, err
 	}
-	pass, err := sealSecret(colCredPass, in.Password)
+	writeToken, err := credentialWriteToken()
 	if err != nil {
 		return TaskCredential{}, err
+	}
+	legacySecret, targetSecret := "", ""
+	if in.Source == TaskCredentialSourceTarget {
+		targetSecret, err = sealSecret(colCredTarget, in.Password)
+		if err != nil {
+			return TaskCredential{}, err
+		}
+	} else {
+		legacySecret, err = sealSecret(colCredPass, in.Password)
+		if err != nil {
+			return TaskCredential{}, err
+		}
 	}
 	tx, err := d.Begin()
 	if err != nil {
@@ -164,13 +193,14 @@ func upsertTaskCredential(ctx context.Context, q sqlExecQuerier, taskID int64, i
 	defer tx.Rollback()
 
 	var c TaskCredential
+	storedTargetSecret := ""
 	err = tx.QueryRow(`
-		INSERT INTO task_credentials (task_id, domain, username, password, source, secret_source, note)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		INSERT INTO task_credentials (task_id, domain, username, password, target_secret, secret_write_token, source, secret_source, note)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		ON CONFLICT (task_id, domain, username) DO NOTHING
-		RETURNING id, task_id, domain, username, password, source, secret_source, note, created_at, updated_at`,
-		taskID, in.Domain, in.Username, pass, in.Source, in.Source, in.Note).
-		Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &c.Source, &c.SecretSource, &c.Note, &c.CreatedAt, &c.UpdatedAt)
+		RETURNING id, task_id, domain, username, password, target_secret, source, secret_source, note, created_at, updated_at`,
+		taskID, in.Domain, in.Username, legacySecret, targetSecret, writeToken, in.Source, in.Source, in.Note).
+		Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &storedTargetSecret, &c.Source, &c.SecretSource, &c.Note, &c.CreatedAt, &c.UpdatedAt)
 	if err == nil {
 		c.Password = in.Password
 		return c, tx.Commit()
@@ -178,15 +208,15 @@ func upsertTaskCredential(ctx context.Context, q sqlExecQuerier, taskID int64, i
 	if !errors.Is(err, sql.ErrNoRows) {
 		return TaskCredential{}, err
 	}
-	err = tx.QueryRow(`SELECT id, task_id, domain, username, password, source, secret_source, note, created_at, updated_at
+	err = tx.QueryRow(`SELECT id, task_id, domain, username, password, target_secret, source, secret_source, note, created_at, updated_at
 		FROM task_credentials WHERE task_id=$1 AND domain=$2 AND username=$3 FOR UPDATE`,
 		taskID, in.Domain, in.Username).
-		Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &c.Source, &c.SecretSource, &c.Note, &c.CreatedAt, &c.UpdatedAt)
+		Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &storedTargetSecret, &c.Source, &c.SecretSource, &c.Note, &c.CreatedAt, &c.UpdatedAt)
 	if err != nil {
 		return TaskCredential{}, err
 	}
 	if in.Source != TaskCredentialSourceUser {
-		plain, err := openSecret(colCredPass, c.Password)
+		plain, err := decryptCredentialSecret(c.Password, storedTargetSecret)
 		if err != nil {
 			return TaskCredential{}, err
 		}
@@ -198,11 +228,11 @@ func upsertTaskCredential(ctx context.Context, q sqlExecQuerier, taskID int64, i
 	note := credentialStoredNote(c.Source, in.Source, c.Note, in.Note)
 	source := credentialStoredSource(c.Source, in.Source)
 	err = tx.QueryRow(`UPDATE task_credentials
-		SET password=$2, source=$3, secret_source=$4, note=$5, updated_at=now()
+		SET password=$2, target_secret=$3, secret_write_token=$4, source=$5, secret_source=$6, note=$7, updated_at=now()
 		WHERE id=$1
-		RETURNING id, task_id, domain, username, password, source, secret_source, note, created_at, updated_at`,
-		c.ID, pass, source, in.Source, note).
-		Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &c.Source, &c.SecretSource, &c.Note, &c.CreatedAt, &c.UpdatedAt)
+		RETURNING id, task_id, domain, username, password, target_secret, source, secret_source, note, created_at, updated_at`,
+		c.ID, legacySecret, targetSecret, writeToken, source, in.Source, note).
+		Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &storedTargetSecret, &c.Source, &c.SecretSource, &c.Note, &c.CreatedAt, &c.UpdatedAt)
 	if err != nil {
 		return TaskCredential{}, err
 	}
@@ -218,7 +248,7 @@ func (d *DB) TaskCredentials(taskID int64) ([]TaskCredential, error) {
 
 func (d *DB) TaskCredentialsContext(ctx context.Context, taskID int64) ([]TaskCredential, error) {
 	rows, err := d.QueryContext(ctx, `
-		SELECT id, task_id, domain, username, password, source, secret_source, note, created_at, updated_at
+		SELECT id, task_id, domain, username, password, target_secret, source, secret_source, note, created_at, updated_at
 		FROM task_credentials WHERE task_id = $1 ORDER BY id`, taskID)
 	if err != nil {
 		return nil, err
@@ -227,10 +257,11 @@ func (d *DB) TaskCredentialsContext(ctx context.Context, taskID int64) ([]TaskCr
 	var out []TaskCredential
 	for rows.Next() {
 		var c TaskCredential
-		if err := rows.Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &c.Source, &c.SecretSource, &c.Note, &c.CreatedAt, &c.UpdatedAt); err != nil {
+		var targetSecret string
+		if err := rows.Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &targetSecret, &c.Source, &c.SecretSource, &c.Note, &c.CreatedAt, &c.UpdatedAt); err != nil {
 			return nil, err
 		}
-		if c.Password, err = openSecret(colCredPass, c.Password); err != nil {
+		if c.Password, err = decryptCredentialSecret(c.Password, targetSecret); err != nil {
 			return nil, err
 		}
 		out = append(out, c)

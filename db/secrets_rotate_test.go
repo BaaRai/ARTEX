@@ -56,6 +56,12 @@ func TestRotateSecretKeyAtomicallyReencryptsAndInvalidatesSessions(t *testing.T)
 	}); err != nil {
 		t.Fatal(err)
 	}
+	const targetPassword = "target-secret-rotate-pw"
+	if _, err := d.UpsertTaskCredential(task.ID, TaskCredentialInput{
+		Domain: "rotate.example.test", Username: "recovered", Password: targetPassword, Source: TaskCredentialSourceTarget,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if err := d.SetSetting("global_proxy", "http://u:rotate-proxy-pass@127.0.0.1:8080"); err != nil {
 		t.Fatal(err)
 	}
@@ -80,8 +86,8 @@ func TestRotateSecretKeyAtomicallyReencryptsAndInvalidatesSessions(t *testing.T)
 	if err != nil {
 		t.Fatalf("RotateSecretKey: %v", err)
 	}
-	if rotated < 2 {
-		t.Fatalf("rotated=%d, want >= 2", rotated)
+	if rotated < 3 {
+		t.Fatalf("rotated=%d, want >= 3", rotated)
 	}
 	if newVer < 1 {
 		t.Fatalf("newPwdVersion=%d, want >= 1", newVer)
@@ -103,7 +109,7 @@ func TestRotateSecretKeyAtomicallyReencryptsAndInvalidatesSessions(t *testing.T)
 		t.Fatalf("InitSecrets(keyB): %v", err)
 	}
 	creds, err := d.TaskCredentials(task.ID)
-	if err != nil || len(creds) != 1 || creds[0].Password != "super-secret-rotate-pw" {
+	if err != nil || len(creds) != 2 || creds[0].Password != "super-secret-rotate-pw" || creds[1].Password != targetPassword {
 		t.Fatalf("credentials after rotation = %+v err=%v", creds, err)
 	}
 	proxyVal, ok, err := d.GetSetting("global_proxy")

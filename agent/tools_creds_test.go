@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -72,6 +73,33 @@ func TestTaskCredentialSaveResultOtherError(t *testing.T) {
 	}
 	if !res.IsError || !strings.Contains(res.Flatten(), "db down") {
 		t.Fatalf("isError=%v text=%q", res.IsError, res.Flatten())
+	}
+}
+
+func TestTaskCredentialSaveRequiresRecovered(t *testing.T) {
+	tool := (&ToolSet{}).saveTaskCredential()
+	schema := tool.InputSchema()
+	required, ok := schema["required"].([]string)
+	if !ok {
+		t.Fatalf("required schema = %#v", schema["required"])
+	}
+	found := false
+	for _, name := range required {
+		if name == "recovered" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("required schema omitted recovered: %#v", required)
+	}
+
+	res, err := tool.Call(context.Background(), json.RawMessage(`{"domain":"app.example","username":"u","password":"p"}`), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.IsError || !strings.Contains(res.Flatten(), "recovered") {
+		t.Fatalf("missing recovered result = isError:%v text:%q", res.IsError, res.Flatten())
 	}
 }
 

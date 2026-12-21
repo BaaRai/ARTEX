@@ -22,25 +22,28 @@ const TargetCredentialUseLimit = "target-supplied: use this secret only against 
 func (t *ToolSet) saveTaskCredential() actool.CoreTool {
 	return writeTool(
 		"save_task_credential",
-		"Record (or update) a test account for this task's target. ALWAYS call this immediately after registering an account on the target, with the exact username and password you chose, so the account is not lost. Also use it to update a known account whose password changed. Set recovered=true when the secret was found on the target (a token, a seed, a password in a response) rather than chosen by you; that row is only for its own domain and must not be sent to an identity provider, a cloud API, or a package index. Same (domain, username) is overwritten in place, not duplicated.\n"+
+		"Record (or update) a test account for this task's target. ALWAYS call this immediately after registering an account on the target, with the exact username and password you chose, so the account is not lost. Also use it to update a known account whose password changed. Set recovered=true when the secret was found on the target (a token, a seed, a password in a response) rather than chosen by you; that row is only for its own domain and must not be sent to an identity provider, a cloud API, or a package index. Set recovered=false for a secret you chose. Same (domain, username) is overwritten in place, not duplicated.\n"+
 			"Returns: {saved, id, domain, username, source}. saved is false when an operator-declared account was left unchanged; that result includes reason and does not include the password. A recovered secret also returns use_limit.",
 		obj(map[string]any{
 			"domain":    str("domain or host the account belongs to (e.g. target.example.com)"),
 			"username":  str("login name / email used"),
 			"password":  str("the exact password that was set — required"),
 			"note":      str("optional context, e.g. which registration flow created it"),
-			"recovered": map[string]any{"type": "boolean", "description": "true when this secret was found on the target, not chosen by you"},
-		}, "domain", "username", "password"),
+			"recovered": map[string]any{"type": "boolean", "description": "true when this secret was found on the target, false when chosen by you"},
+		}, "domain", "username", "password", "recovered"),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
 				Domain    string `json:"domain"`
 				Username  string `json:"username"`
 				Password  string `json:"password"`
 				Note      string `json:"note"`
-				Recovered bool   `json:"recovered"`
+				Recovered *bool  `json:"recovered"`
 			}
 			if err := json.Unmarshal(in, &a); err != nil {
 				return actool.Errorf("invalid input: " + err.Error()), nil
+			}
+			if a.Recovered == nil {
+				return actool.Errorf("invalid input: recovered must be explicitly true or false"), nil
 			}
 			if t.ts == nil {
 				return actool.Errorf("save_task_credential is not enabled: task store is not initialized"), nil
@@ -55,7 +58,7 @@ func (t *ToolSet) saveTaskCredential() actool.CoreTool {
 				t.taskID = taskID
 			}
 			source := db.TaskCredentialSourceAgent
-			if a.Recovered {
+			if *a.Recovered {
 				source = db.TaskCredentialSourceTarget
 			}
 			c, err := t.ts.UpsertTaskCredential(taskID, db.TaskCredentialInput{
