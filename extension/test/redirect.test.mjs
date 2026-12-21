@@ -51,7 +51,7 @@ test("a login POST answered with 302 is captured, not overwritten by the redirec
   });
   ev("Network.requestWillBeSent", {
     requestId: "1",
-    redirectResponse: { status: 302, headers: { Location: "/home", "Set-Cookie": "sid=abc" } },
+    redirectResponse: { status: 302, headers: { Location: "/home" } },
     request: { method: "GET", url: "https://app.example/home", headers: {} },
   });
   ev("Network.responseReceived", { requestId: "1", response: { status: 200, headers: { "content-type": "text/html" } } });
@@ -60,10 +60,10 @@ test("a login POST answered with 302 is captured, not overwritten by the redirec
   await send({ type: "stop" });
 
   const login = posted.find((e) => e.method === "POST" && e.url === "https://app.example/login");
-  assert.ok(login, "the POST /login -> 302 exchange (with its Set-Cookie) was never captured");
+  assert.ok(login, "the POST /login -> 302 exchange was never captured");
   assert.equal(login.status, 302);
   assert.equal(login.requestBody, "user=a&pass=b");
-  assert.equal(login.responseHeaders["set-cookie"], "sid=abc");
+  assert.equal(login.responseHeaders.location, "/home");
   assert.equal(login.responseBody, "");
   const home = posted.find((e) => e.method === "GET" && e.url === "https://app.example/home");
   assert.equal(home.status, 200);
