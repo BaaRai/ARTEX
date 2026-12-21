@@ -36,6 +36,27 @@ func TestFromEnvProviderIsCaseInsensitive(t *testing.T) {
 	}
 }
 
+// FromEnv and ConfigFrom normalize an Ollama base URL the same way. A pasted
+// full endpoint with a trailing slash was tolerated by the profile path but
+// not by the environment path.
+func TestFromEnvOllamaBaseURLMatchesProfile(t *testing.T) {
+	const pasted = "http://127.0.0.1:11434/v1/chat/completions/"
+	t.Setenv("ARTEX_LLM_PROVIDER", "ollama")
+	t.Setenv("ARTEX_LLM_BASE_URL", pasted)
+	t.Setenv("ARTEX_LLM_MODEL", "")
+	c, ok := FromEnv()
+	if !ok {
+		t.Fatal("FromEnv returned ok=false")
+	}
+	profile := ConfigFrom("ollama", "", pasted, "", "")
+	if profile.BaseURL != "http://127.0.0.1:11434/v1" {
+		t.Fatalf("ConfigFrom BaseURL=%q, want http://127.0.0.1:11434/v1", profile.BaseURL)
+	}
+	if c.BaseURL != profile.BaseURL {
+		t.Fatalf("FromEnv BaseURL=%q, ConfigFrom BaseURL=%q", c.BaseURL, profile.BaseURL)
+	}
+}
+
 func TestBedrockGatewayEnvDoesNotInheritPublicProviderKey(t *testing.T) {
 	t.Setenv("ARTEX_LLM_PROVIDER", "bedrock-gateway")
 	t.Setenv("ARTEX_LLM_BASE_URL", "https://gateway.example.com/bedrock")
