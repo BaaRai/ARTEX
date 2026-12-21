@@ -3,6 +3,7 @@
 -- for target-supplied rows. New readers use target_secret.
 ALTER TABLE task_credentials
     ADD COLUMN IF NOT EXISTS target_secret TEXT NOT NULL DEFAULT '';
+
 ALTER TABLE task_credentials
     ADD COLUMN IF NOT EXISTS secret_write_token TEXT NOT NULL DEFAULT '';
 
