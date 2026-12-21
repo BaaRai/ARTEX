@@ -171,6 +171,9 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 		return false, fmt.Errorf("%w: task %s", errTaskSettling, t.ID)
 	}
 	if blockTimeoutRevive && isTerminalStatus(lifecycle.Status) {
+		if lifecycle.Status == "timeout" {
+			return false, fmt.Errorf("%w: task %s is timed out and cannot be revived automatically", errTaskTerminal, t.ID)
+		}
 		return false, fmt.Errorf("%w: task %s (%s)", errTaskTerminal, t.ID, lifecycle.Status)
 	}
 	if wasTerminal {
