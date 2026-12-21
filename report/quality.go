@@ -288,3 +288,122 @@ func verificationLabel(s string) string {
 func oneLine(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
+
+// atxDepth returns the ATX heading depth (1–6) of line, or 0 if not a heading.
+// It follows the CommonMark rule: at most 3 spaces of leading indent, then 1–6
+// '#' characters, then end-of-line or a space.
+func atxDepth(line string) int {
+	n := 0
+	for n < 3 && n < len(line) && line[n] == ' ' {
+		n++
+	}
+	trimmed := line[n:]
+	depth := 0
+	for depth < len(trimmed) && depth < 6 && trimmed[depth] == '#' {
+		depth++
+	}
+	if depth == 0 {
+		return 0
+	}
+	if depth == len(trimmed) || trimmed[depth] == ' ' {
+		return depth
+	}
+	return 0
+}
+
+// advanceFence updates the code-fence state machine for one line and returns
+// the new fence delimiter character and opening run length. An empty delimiter
+// means the caller is now outside a fence.
+func advanceFence(delim string, delimLen int, line string) (string, int) {
+	n := 0
+	for n < 3 && n < len(line) && line[n] == ' ' {
+		n++
+	}
+	trimmed := line[n:]
+	if len(trimmed) < 3 {
+		return delim, delimLen
+	}
+	ch := trimmed[0]
+	if ch != '`' && ch != '~' {
+		return delim, delimLen
+	}
+	size := 0
+	for size < len(trimmed) && trimmed[size] == ch {
+		size++
+	}
+	if size < 3 {
+		return delim, delimLen
+	}
+	tail := trimmed[size:]
+	if delim == "" {
+		// Backtick fences may not contain a backtick in the info string.
+		if ch == '`' && strings.ContainsRune(tail, '`') {
+			return delim, delimLen
+		}
+		return string(ch), size
+	}
+	// Closing: same character, at least as long, no non-space tail.
+	if ch == delim[0] && size >= delimLen && strings.TrimLeft(tail, " \t") == "" {
+		return "", 0
+	}
+	return delim, delimLen
+}
+
+// reindentMarkdownHeadings shifts every ATX heading in body (outside code
+// fences) so the shallowest heading reaches minDepth. Headings already at or
+// deeper than minDepth are left unchanged. If the body has no headings
+// shallower than minDepth it is returned unchanged.
+func reindentMarkdownHeadings(body string, minDepth int) string {
+	if minDepth <= 1 {
+		return body
+	}
+	original := body
+	body = strings.ReplaceAll(strings.ReplaceAll(body, "\r\n", "\n"), "\r", "\n")
+	lines := strings.Split(body, "\n")
+
+	// First pass: find the minimum ATX heading depth outside fences.
+	minFound := 7
+	delim, dlen := "", 0
+	for _, line := range lines {
+		delim, dlen = advanceFence(delim, dlen, line)
+		if delim != "" {
+			continue
+		}
+		if d := atxDepth(line); d > 0 && d < minFound {
+			minFound = d
+		}
+	}
+	if minFound > 6 || minFound >= minDepth {
+		return original
+	}
+	shift := minDepth - minFound
+
+	// Second pass: apply the shift.
+	var out strings.Builder
+	delim, dlen = "", 0
+	for i, line := range lines {
+		if i > 0 {
+			out.WriteByte('\n')
+		}
+		wasOut := delim == ""
+		delim, dlen = advanceFence(delim, dlen, line)
+		if wasOut {
+			if d := atxDepth(line); d > 0 {
+				spaces := 0
+				for spaces < 3 && spaces < len(line) && line[spaces] == ' ' {
+					spaces++
+				}
+				newDepth := d + shift
+				if newDepth > 6 {
+					newDepth = 6
+				}
+				out.WriteString(line[:spaces])
+				out.WriteString(strings.Repeat("#", newDepth))
+				out.WriteString(line[spaces+d:])
+				continue
+			}
+		}
+		out.WriteString(line)
+	}
+	return out.String()
+}

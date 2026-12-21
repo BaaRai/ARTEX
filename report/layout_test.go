@@ -8,6 +8,86 @@ import (
 	"github.com/Autumn-27/artex/db"
 )
 
+func TestReindentMarkdownHeadings(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		body     string
+		minDepth int
+		want     string
+	}{
+		{
+			name:     "shifts h2 to h4",
+			body:     "## Overview\n\ntext\n\n### Detail\n\nmore",
+			minDepth: 4,
+			want:     "#### Overview\n\ntext\n\n##### Detail\n\nmore",
+		},
+		{
+			name:     "already deep enough — no change",
+			body:     "#### Already\n\ntext",
+			minDepth: 4,
+			want:     "#### Already\n\ntext",
+		},
+		{
+			name:     "minDepth 2 — h2 stays",
+			body:     "## Stays\n\n### Sub",
+			minDepth: 2,
+			want:     "## Stays\n\n### Sub",
+		},
+		{
+			name:     "heading inside fence not shifted",
+			body:     "## Real\n\n```\n## In fence\n```\n\n## Also real",
+			minDepth: 4,
+			want:     "#### Real\n\n```\n## In fence\n```\n\n#### Also real",
+		},
+		{
+			name:     "capped at h6",
+			body:     "## H2\n\n###### H6",
+			minDepth: 6,
+			want:     "###### H2\n\n###### H6",
+		},
+		{
+			name:     "no headings — unchanged",
+			body:     "just text\n\n> quote",
+			minDepth: 4,
+			want:     "just text\n\n> quote",
+		},
+		{
+			name:     "h1 shifted",
+			body:     "# Title\n\n## Sub",
+			minDepth: 4,
+			want:     "#### Title\n\n##### Sub",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := reindentMarkdownHeadings(tc.body, tc.minDepth)
+			if got != tc.want {
+				t.Errorf("got:\n%s\nwant:\n%s", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestBulkExportShiftsDetailedReportHeadings(t *testing.T) {
+	f := &db.DBFinding{
+		ID: 1, Name: "Example", Severity: "high",
+		Report: "## Overview\n\ntext\n\n### Impact\n\nmore",
+	}
+	bulk := FindingsMarkdown([]*db.DBFinding{f}, time.Time{})
+	if strings.Contains(bulk, "\n## Overview") {
+		t.Error("combined export must not contain ## Overview (level-2 heading inside level-3 finding)")
+	}
+	if !strings.Contains(bulk, "\n#### Overview") {
+		t.Error("combined export must shift ## Overview to #### Overview")
+	}
+	if !strings.Contains(bulk, "\n##### Impact") {
+		t.Error("combined export must shift ### Impact to ##### Impact")
+	}
+	single := SingleFindingMarkdown(f, time.Time{})
+	if !strings.Contains(single, "\n## Overview") {
+		t.Error("single-file export must keep ## Overview at level 2")
+	}
+}
+
 func TestTaskSummarySeparatesSeverityTriageAndVerification(t *testing.T) {
 	in := Input{
 		Findings: []*db.Node{
@@ -39,7 +119,7 @@ func TestTaskSummarySeparatesSeverityTriageAndVerification(t *testing.T) {
 }
 
 func TestFindingExportsPutAssessmentBeforeEvidenceAndFlagStaleBody(t *testing.T) {
-	const body = "    indented text\n\n## Review\n\nKeep this [link](artifacts/notes.md)."
+	const body = "    indented text\n\n#### Review\n\nKeep this [link](artifacts/notes.md)."
 	f := &db.DBFinding{
 		ID: 22, Name: "Example", Severity: "high", Status: db.FindingIgnored,
 		Summary: "Brief summary", ConfidenceRationale: "Recorded rationale", Evidence: "  sample  ",
