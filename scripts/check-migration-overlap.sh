@@ -9,24 +9,44 @@ repo="${REPO:?REPO is required}"
 pr="${PR:?PR is required}"
 
 claims="$(mktemp)"
-trap 'rm -f "$claims"' EXIT
+ours="$(mktemp)"
+trap 'rm -f "$claims" "$ours"' EXIT
+
+# A migration file's four-digit version, or nothing when the path is not one.
+version_of() {
+  case "$1" in
+    db/migrations/[0-9][0-9][0-9][0-9]_*.sql)
+      local name="${1##*/}"
+      printf '%s\n' "${name%%_*}"
+      ;;
+  esac
+}
 
 collect() {
-  local number label files file
+  local number label files file ver
   number="$1"
   label="$2"
   files="$(gh api --paginate "/repos/${repo}/pulls/${number}/files?per_page=100" \
     --jq '.[] | select(.status == "added" or .status == "renamed") | .filename')"
   while IFS= read -r file; do
-    case "$file" in
-      db/migrations/*.sql) printf '%s\t%s\n' "$label" "$file" >>"$claims" ;;
-    esac
+    ver="$(version_of "$file")"
+    [ -n "$ver" ] || continue
+    # Other pull requests only matter when they took a number this one took.
+    # Two of them colliding with each other must not fail a third request.
+    if [ "$label" != "this pull request" ] && ! grep -qx "$ver" "$ours"; then
+      continue
+    fi
+    printf '%s\t%s\n' "$label" "$file" >>"$claims"
   done <<EOF
 $files
 EOF
 }
 
 collect "$pr" "this pull request"
+[ -s "$claims" ] || exit 0
+while IFS= read -r line; do
+  version_of "${line#*	}"
+done <"$claims" | sort -u >"$ours"
 
 numbers="$(gh api --paginate "/repos/${repo}/pulls?state=open&per_page=100" --jq '.[].number')"
 while IFS= read -r number; do
