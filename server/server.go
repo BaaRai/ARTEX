@@ -343,9 +343,10 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 				Priv:                s.execPriv,
 				Headed:              s.sharedBrowserHeaded,
 				OperatorLockTimeout: s.sharedBrowserLockTimeout,
+				TaskProxy:           s.browserProxyForTask,
 			})
 		}
-		wireAgentAugment(m.pg, s.skillDir, s.hostTools, s.execPriv, s.browser) // wire visible skills/MCP + traffic/orchestration host tools into the agent toolset
+		wireAgentAugment(m.pg, s.skillDir, s.hostTools, s.execPriv, s.browser, s.browserProxyForTask) // wire visible skills/MCP + traffic/orchestration host tools into the agent toolset
 		domainReg := s.buildDomainReg()
 		wireTools(m.pg, domainReg, m.TrafficEnabled) // built-in tools table: filter per agent + override description/schema + inject defaults
 		seedPrompts(m.pg)                            // seed built-in agent default prompt bodies into agent_prompts (only when empty)

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/Autumn-27/artex/agent"
@@ -38,7 +39,14 @@ func mcpGateKey(name string) string {
 // hostTools, if set, returns runtime host tools (currently the traffic tools when
 // capture is on) to add to EVERY agent's base list — the DB tools table then
 // filters them per-agent binding. Empty/nil → no host tools this run (capture off).
-func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context) ([]actool.CoreTool, map[string][]string), priv ExecPrivilege, browser *sharedBrowser) {
+func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context) ([]actool.CoreTool, map[string][]string), priv ExecPrivilege, browser *sharedBrowser, taskProxyFactory ...func(string) (*traffic.BrowserProxy, error)) {
+	var taskBrowserProxy func(string) (*traffic.BrowserProxy, error)
+	for _, fn := range taskProxyFactory {
+		if fn != nil {
+			taskBrowserProxy = fn
+			break
+		}
+	}
 	agent.SetToolAugment(func(ctx context.Context, agentKey string) ([]actool.CoreTool, agent.DeferredInfo, func()) {
 		ssrfGuidance := ssrfVerificationGuidance(pg)
 		// The run's identity for the shared browser's lease & profile isolation (sharedbrowser_guard.go).
@@ -127,6 +135,29 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 						continue
 					}
 					usedSharedBrowser = usedSharedBrowser || shared
+				}
+				if !shared && !agent.SandboxRequired() && isSharedBrowserMCP(m) &&
+					taskBrowserProxy != nil && browserRunInfo.TaskID != 0 {
+					// The default private headless Playwright MCP gets a per-task
+					// loopback proxy: task-scoped HMAC credentials, policy dial and
+					// Chromium background filtering, with no unscoped capture route.
+					bp, perr := taskBrowserProxy(strconv.FormatInt(browserRunInfo.TaskID, 10))
+					if perr != nil {
+						log.Printf("[browser] task-scoped browser proxy unavailable for task %d: %v", browserRunInfo.TaskID, perr)
+						continue
+					}
+					if bp != nil {
+						dial = browserMCPRowWithProxy(m, bp.AuthURL())
+						if withCA, cleanupCA, caErr := browserMCPRowWithCaptureCAPin(dial); caErr != nil {
+							log.Printf("[browser] Playwright capture CA pin unavailable for task %d: %v", browserRunInfo.TaskID, caErr)
+						} else {
+							dial = withCA
+							if cleanupCA != nil {
+								browserRevokes = append(browserRevokes, cleanupCA)
+							}
+						}
+						browserRevokes = append(browserRevokes, func() { _ = bp.Close() })
+					}
 				}
 				var cl mcpClient
 				if shared {
