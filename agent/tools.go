@@ -2894,6 +2894,20 @@ func traceSteps(acts []db.Activity) []map[string]any {
 	return steps
 }
 
+// traceSearchSummaryTimeout bounds the fast summary-only trace search path;
+// traceSearchDetailTimeout is the longer budget for explicit full-detail search.
+const (
+	traceSearchSummaryTimeout = 3 * time.Second
+	traceSearchDetailTimeout  = 10 * time.Second
+)
+
+func traceKeywordError(ctx context.Context, err error) actool.Result {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return actool.Errorf("get_worker_trace keyword search timed out; list the intent's steps without q and fetch specific step_ids, or use a narrower keyword")
+	}
+	return actool.Errorf(err.Error())
+}
+
 // getWorkerTrace exposes a work's execution PROCESS (not just its final output):
 // list step summaries, keyword-search within one work, or pull full detail of a
 // few specific steps. Thinking steps are excluded everywhere.
@@ -2903,14 +2917,14 @@ func (t *ToolSet) getWorkerTrace() actool.CoreTool {
 			"① intent_id only → returns a summary stream of the work's steps (summary≤100 chars, with step_id; just an action outline, no full output);\n"+
 			"② intent_id + q → returns only the summaries of steps matching the keyword (searches both summaries and full output; still gives only summary — use ③ for content);\n"+
 			"③ intent_id + step_ids → returns the full content (detail) of those steps; at most 5 per call — extras are dropped after the first 5 and reported in notice/omitted_step_ids.\n"+
-			"Typical flow: locate suspicious steps' step_ids with ①/②, then fetch their full output with ③. Thinking steps are excluded. Historical traces of directly related tasks are supported; their results carry source_task_id/inherited=true and are read-only.",
+			"Typical flow: locate suspicious steps' step_ids with ①/②, then fetch their full output with ③. Thinking steps are excluded. Historical traces of directly related tasks are supported; their results carry source_task_id/inherited=true and are read-only. Prefer this node-scoped lookup when the intent_id is known; use search_all_worker_traces only when the intent is unknown.",
 		obj(map[string]any{
 			"intent_id": idp("intent id (= the work handle)"),
 			"q":         str("keyword: return only steps whose summary/full output matches it (optional; mutually exclusive with step_ids)"),
 			"step_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "step_ids to fetch full content for (from ①/② returns; at most 5 per call — extras beyond the first 5 are listed in omitted_step_ids)"},
 			"limit":     intp("return cap for the summary stream/search (optional)"),
 		}, "intent_id"),
-		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
 				IntentID json.RawMessage   `json:"intent_id"`
 				Q        string            `json:"q"`
@@ -2922,9 +2936,24 @@ func (t *ToolSet) getWorkerTrace() actool.CoreTool {
 			if id <= 0 {
 				return actool.Errorf("intent_id is required"), nil
 			}
-			intentNode, nodeErr := t.ts.GetNodeWithSources(id)
-			if nodeErr != nil {
-				return actool.Errorf(nodeErr.Error()), nil
+			// The same deadline covers waiting for a connection, resolving
+			// the node and searching its activity, including inherited rows.
+			keyword := len(a.StepIDs) == 0 && strings.TrimSpace(a.Q) != ""
+			var intentNode *db.Node
+			var err error
+			if keyword {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, traceSearchDetailTimeout)
+				defer cancel()
+				intentNode, err = t.ts.GetNodeWithSourcesContext(ctx, id)
+				if err != nil {
+					return traceKeywordError(ctx, err), nil
+				}
+			} else {
+				intentNode, err = t.ts.GetNodeWithSources(id)
+				if err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
 			}
 			if intentNode == nil || intentNode.Kind != db.KindIntent {
 				return actool.Errorf("intent_id does not belong to this task or its directly related tasks"), nil
@@ -2986,14 +3015,16 @@ func (t *ToolSet) getWorkerTrace() actool.CoreTool {
 			}
 			// ①/② summary stream, optionally keyword-filtered; 100-char summaries.
 			var acts []db.Activity
-			var err error
-			if strings.TrimSpace(a.Q) != "" {
-				acts, err = t.ts.ActivityTraceSearchWithSources(id, a.Q, a.Limit)
+			if keyword {
+				acts, err = t.ts.ActivityTraceSearchWithSourcesContext(ctx, id, a.Q, a.Limit)
+				if err != nil {
+					return traceKeywordError(ctx, err), nil
+				}
 			} else {
 				acts, err = t.ts.ActivityTraceWithSources(id, a.Limit)
-			}
-			if err != nil {
-				return actool.Errorf(err.Error()), nil
+				if err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
 			}
 			result := map[string]any{"intent_id": id, "steps": traceSteps(acts)}
 			if intentNode.Inherited {
@@ -3009,24 +3040,51 @@ func (t *ToolSet) getWorkerTrace() actool.CoreTool {
 func (t *ToolSet) searchAllWorkerTraces() actool.CoreTool {
 	return t.readExpTool("search_all_worker_traces",
 		"Keyword-search (q) across the execution traces of this task's other intents - use when task_brief and recorded facts are missing a raw detail (a path, token, or error) that an earlier worker observed. "+
-			"Your own intent's steps are automatically excluded (those are already in your context)."+
+			"Default searches step summaries only (fast); set include_detail=true to also search full step output (slower; use only when summaries do not contain the raw detail). "+
+			"Your own intent's steps are automatically excluded (those are already in your context). "+
 			"Returns only the matching steps' summaries (summary≤100 chars), each with its intent_id; then fetch full content via get_worker_trace(intent_id, step_ids=[...]).",
 		obj(map[string]any{
-			"q":     str("keyword (searched in all work steps' summaries + full output)"),
-			"limit": intp("return cap, default 100 (optional)"),
+			"q":              str("keyword (searched in step summaries by default; with include_detail=true also searched in full output)"),
+			"include_detail": map[string]any{"type": "boolean", "description": "optional: also search full step output (detail); default false searches summaries only for speed"},
+			"limit":          intp("return cap, default 100 (max 100, optional)"),
 		}, "q"),
-		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
-				Q     string `json:"q"`
-				Limit int    `json:"limit"`
+				Q             string          `json:"q"`
+				Limit         int             `json:"limit"`
+				IncludeDetail json.RawMessage `json:"include_detail"`
 			}
-			_ = json.Unmarshal(in, &a)
+			if err := json.Unmarshal(in, &a); err != nil {
+				return actool.Errorf("invalid arguments: " + err.Error()), nil
+			}
 			if strings.TrimSpace(a.Q) == "" {
 				return actool.Errorf("q is required"), nil
 			}
+			includeDetail := false
+			if len(a.IncludeDetail) > 0 {
+				if strings.TrimSpace(string(a.IncludeDetail)) == "null" {
+					return actool.Errorf("invalid arguments: include_detail must be a boolean"), nil
+				}
+				if err := json.Unmarshal(a.IncludeDetail, &includeDetail); err != nil {
+					return actool.Errorf("invalid arguments: include_detail: " + err.Error()), nil
+				}
+			}
+			limit := clampToolLimit(a.Limit, 100)
+			timeout := traceSearchSummaryTimeout
+			if includeDetail {
+				timeout = traceSearchDetailTimeout
+			}
+			qctx, cancel := context.WithTimeout(ctx, timeout)
+			defer cancel()
 			// Exclude the caller's own intent's steps (a worker's own trace is already in its context).
-			acts, err := t.ts.ActivityTraceSearchAllWithSources(t.ownerNode, a.Q, a.Limit)
+			acts, err := t.ts.ActivityTraceSearchAllWithSourcesContext(qctx, t.ownerNode, a.Q, limit, includeDetail)
 			if err != nil {
+				if errors.Is(err, context.DeadlineExceeded) || errors.Is(qctx.Err(), context.DeadlineExceeded) {
+					if includeDetail {
+						return actool.Errorf("Trace search timed out while reading summaries and details."), nil
+					}
+					return actool.Errorf("Trace search timed out while reading summaries."), nil
+				}
 				return actool.Errorf(err.Error()), nil
 			}
 			hits := make([]map[string]any, 0, len(acts))
@@ -3045,7 +3103,16 @@ func (t *ToolSet) searchAllWorkerTraces() actool.CoreTool {
 				}
 				hits = append(hits, hit)
 			}
-			return jsonResult(map[string]any{"query": a.Q, "hits": hits})
+			searchedFields := []string{"summary"}
+			if includeDetail {
+				searchedFields = []string{"summary", "detail"}
+			}
+			result := map[string]any{"query": a.Q, "searched_fields": searchedFields, "hits": hits}
+			result["limit_reached"] = len(hits) == limit
+			if !includeDetail {
+				result["notice"] = "Searched step summaries only (fast). Call again with include_detail=true to also search full step output (slower) if the raw detail is not found."
+			}
+			return jsonResult(result)
 		})
 }
 
