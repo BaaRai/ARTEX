@@ -135,8 +135,8 @@ test("mock posture counts unfinished Turbo tasks independently of the gate", () 
   assert.equal(posture.explicit_opt_out_tasks, 1);
 });
 
-test("mock bulk finding delete keeps fixture ids and removes matches", async () => {
-  const response = await api.bulkDeleteFindings(["f-1", "missing"]);
+test("mock bulk finding delete normalizes and deduplicates ids before mutation", async () => {
+  const response = await api.bulkDeleteFindings([" f-1 ", "f-1", " missing ", "missing"]);
 
   assert.equal(response.deleted, 1);
   assert.equal(response.missing, 1);
@@ -148,5 +148,21 @@ test("mock bulk finding delete keeps fixture ids and removes matches", async () 
   assert.equal(
     findings.some((finding) => finding.id === "f-1"),
     false,
+  );
+});
+
+test("mock bulk finding delete rejects 501 distinct ids without mutating", async () => {
+  const ids = ["f-2", ...Array.from({ length: 500 }, (_, index) => `overflow-${index}`)];
+
+  await assert.rejects(api.bulkDeleteFindings(ids), (error) => {
+    assert.equal(error.status, 400);
+    assert.equal(error.message, "too many finding ids: max 500");
+    return true;
+  });
+
+  const findings = await api.findings();
+  assert.equal(
+    findings.some((finding) => finding.id === "f-2"),
+    true,
   );
 });

@@ -211,8 +211,6 @@ export default function FindingsPage() {
   // flat and grouped lists, the asset tree and the stat cards all send `company`.
   // Undefined means all companies.
   const company = useActiveCompany();
-  const activeCompanyRef = React.useRef(company);
-  activeCompanyRef.current = company;
   const [urlView, setUrlView] = useQueryState("view", "flat", FINDING_VIEWS);
   const [state, dispatch] = React.useReducer(findingsPageReducer, urlView as FindingView, (initialView) => ({
     ...createInitialFindingsPageState(),
@@ -553,7 +551,31 @@ export default function FindingsPage() {
     },
     onError: (e) => toast.error(t("Bulk update failed: {error}", { error: e.message })),
   });
-  const bulkBusy = bulkUpdate.isPending;
+
+  const bulkDelete = useMutation({
+    mutationFn: (ids: string[]) =>
+      deleteFindingsInBatches(ids, api.bulkDeleteFindings, (batch) => {
+        dispatch({ type: "selection/changed", ids: batch, selected: false });
+      }),
+    onSuccess: (result) => {
+      if (result.error) {
+        toast.error(t("Bulk delete failed: {error}", { error: (result.error as Error).message }));
+      }
+      if (result.processed.length > 0) {
+        toast.success(t("Deleted {count} findings", { count: result.deleted }));
+      }
+    },
+    onSettled: async (_result, _error, ids) => {
+      await Promise.all([
+        refreshQueries(queryClient, { queryKey: queryKeys.findingsPageAll() }),
+        refreshQueries(queryClient, { queryKey: queryKeys.findingGroupsAll() }),
+        refreshQueries(queryClient, { queryKey: queryKeys.findingAssetTreeAll() }),
+        refreshQueries(queryClient, { queryKey: queryKeys.findingStats(company) }),
+        ...ids.map((id) => refreshQueries(queryClient, { queryKey: queryKeys.getFindingAll(id) })),
+      ]);
+    },
+  });
+  const bulkBusy = bulkUpdate.isPending || bulkDelete.isPending;
   const applyBulkStatus = (next: FindingStatus) => {
     if (selectedIds.size === 0 || bulkBusy) return;
     bulkUpdate.mutate({ status: next });
@@ -563,39 +585,10 @@ export default function FindingsPage() {
     bulkUpdate.mutate({ reportState: next });
   };
 
-  const deleteSelectedFindings = React.useCallback(async () => {
+  const deleteSelectedFindings = () => {
     if (selectedIds.size === 0 || bulkBusy) return;
-    const ids = [...selectedIds];
-    const requestCompany = company;
-    dispatch({ type: "request/started", key: "bulkUpdate" });
-    const result = await deleteFindingsInBatches(ids, api.bulkDeleteFindings, (batch) => {
-      dispatch({ type: "selection/changed", ids: batch, selected: false });
-    });
-    if (result.error) toast.error(t("Bulk delete failed: {error}", { error: (result.error as Error).message }));
-    if (result.processed.length > 0) {
-      toast.success(t("Deleted {count} findings", { count: result.deleted }));
-      if (view === "asset") {
-        void loadFlat();
-        void loadAssetTree();
-      } else if (view === "flat") {
-        void loadFlat();
-      } else {
-        void refreshGroups();
-        for (const [key, group] of Object.entries(groupFindingsRef.current)) {
-          if (group.loaded) void loadGroup(key, group.page, group.pageSize);
-        }
-      }
-      api
-        .findingStats(requestCompany)
-        .then((s) => {
-          if (activeCompanyRef.current === requestCompany) dispatch({ type: "statsRefreshed", stats: s });
-        })
-        .catch(() => {
-          // The deletion remains valid even if the aggregate refresh fails.
-        });
-    }
-    dispatch({ type: "request/finished", key: "bulkUpdate" });
-  }, [bulkBusy, company, loadAssetTree, loadFlat, loadGroup, refreshGroups, selectedIds, view]);
+    bulkDelete.mutate([...selectedIds]);
+  };
 
   // Inline editable buffer: the expanded row's name/category/severity, initialized from the row on expand and cleared on collapse.
   // Only one row expands at a time, so one buffer suffices.

@@ -2013,11 +2013,12 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     return { updated, missing, results };
   }
   if (path === "/exploration/findings/bulk-delete" && m === "POST") {
-    const ids = Array.isArray(b.ids) ? b.ids : [];
+    const ids = Array.isArray(b.ids) ? [...new Set(b.ids.map((id) => String(id).trim()))] : [];
+    if (ids.length > 500) throw new ApiError("too many finding ids: max 500", 400);
     let deleted = 0;
     let missing = 0;
     const results = ids.map((id) => {
-      const index = mockFindings.findIndex((item) => item.id === String(id));
+      const index = mockFindings.findIndex((item) => item.id === id);
       if (index < 0) {
         missing++;
         return { id, found: false };

@@ -1,4 +1,4 @@
-// The server processes at most this many ids per request and ignores the rest
+// The server rejects requests over this many distinct ids
 // (maxBulkFindingStatus in server/server.go).
 export const MAX_DELETE_FINDINGS_BATCH = 500;
 
