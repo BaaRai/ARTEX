@@ -238,6 +238,11 @@ func compactionConfig(windowTokens int) *compaction.Config {
 // defaultOpenAIResponsesModel is the model used by the openai-responses format
 // when none is set. OpenAI shuts gpt-5 down on 2026-12-11 and lists
 // gpt-6.2-sol as its replacement (platform deprecations page).
+// defaultOpenAIModel is the model used by the openai (Chat Completions)
+// format when none is set. OpenAI's /v1/models dates the bare gpt-4o alias
+// for shutdown on 2027-01-14 and lists gpt-6-luna as its replacement.
+const defaultOpenAIModel = "gpt-6-luna"
+
 const defaultOpenAIResponsesModel = "gpt-6.2-sol"
 
 // FromEnv resolves the LLM provider config:
@@ -278,7 +283,7 @@ func FromEnv() (Config, bool) {
 		c.Format = llm.FormatOpenAI
 		c.APIKey = oaiKey
 		if c.Model == "" {
-			c.Model = "gpt-4o"
+			c.Model = defaultOpenAIModel
 		}
 	case "openai-responses":
 		c.Format = llm.FormatOpenAIResponses
@@ -335,7 +340,7 @@ func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
 		// provider appends "/chat/completions"; tolerate a full endpoint URL.
 		c.BaseURL = strings.TrimRight(strings.TrimSuffix(c.BaseURL, "/chat/completions"), "/")
 		if c.Model == "" {
-			c.Model = "gpt-4o"
+			c.Model = defaultOpenAIModel
 		}
 	case "openai-responses":
 		c.Format = llm.FormatOpenAIResponses
