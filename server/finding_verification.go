@@ -10,7 +10,10 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
+	"net/url"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/agent"
@@ -54,6 +57,7 @@ type findingVerificationAssessment struct {
 	status            string
 	note              string
 	poe               int    // server-approved value to persist; OOB does not adopt declarations
+	oobActivityID     int64  // positive only for a verified OOB callback to claim atomically
 	verifiedReference string // non-sensitive success detail for the tool response
 }
 
@@ -262,10 +266,115 @@ func (s *Server) assessHTTPResponseVerification(ctx context.Context, findingID i
 	return findingVerificationAssessment{status: db.VerificationVerified, poe: in.poe}
 }
 
-// assessOOBCallbackVerification accepts only a persisted DNSLog observation in
-// the finding's task/allocation scope. The request supplies references, not
-// proof content: neither report text, response quotes, nor PoE can substitute
-// for this server-side match. No callback payload is copied into the result.
+// normalizedOOBVulnerabilityClass compares the allocation's captured payload
+// class with the finding's structured vulnclass, not with report prose. Common
+// spellings of the DNSLog tool's documented classes share a canonical token.
+// Unknown classes still compare exactly after case/punctuation normalization;
+// this is correlation, not a semantic or cryptographic proof of vulnerability.
+func normalizedOOBVulnerabilityClass(class string) string {
+	compact := strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return unicode.ToLower(r)
+		}
+		return -1
+	}, strings.TrimSpace(class))
+	switch compact {
+	case "ssrf", "serversiderequestforgery":
+		return "ssrf"
+	case "xxe", "xmlexternalentity", "xmlexternalentityinjection":
+		return "xxe"
+	case "rce", "remotecodeexecution":
+		return "rce"
+	case "ssti", "serversidetemplateinjection":
+		return "ssti"
+	case "sqli", "sqlinjection", "blindsqli", "blindsqlinjection":
+		return "sqli"
+	default:
+		return compact
+	}
+}
+
+func normalizedOOBTargetHost(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	candidate := raw
+	if !strings.Contains(candidate, "://") {
+		candidate = "//" + candidate
+	}
+	u, err := url.Parse(candidate)
+	if err != nil || u.User != nil || u.Hostname() == "" {
+		return ""
+	}
+	return db.DomainKey(u.Hostname())
+}
+
+func normalizedOOBTargetURL(raw string) (origin, endpoint string, ok bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme == "" || u.Hostname() == "" || u.User != nil {
+		return "", "", false
+	}
+	u.Scheme = strings.ToLower(u.Scheme)
+	u.Host = strings.ToLower(u.Host)
+	u.User = nil
+	u.Fragment = ""
+	port := u.Port()
+	if port == "" {
+		switch u.Scheme {
+		case "http":
+			port = "80"
+		case "https":
+			port = "443"
+		}
+	}
+	if port != "" {
+		u.Host = net.JoinHostPort(strings.ToLower(u.Hostname()), port)
+	}
+	origin = u.Scheme + "://" + u.Host
+	if u.Path == "/" && u.RawQuery == "" {
+		u.Path = ""
+	}
+	return origin, u.String(), true
+}
+
+// oobTargetMatchesAssets uses the strongest identity available on each finding
+// asset: normalized URL for endpoints, origin including effective port for
+// services, and normalized host for domain/IP assets.
+func oobTargetMatchesAssets(target string, assets []*db.Asset) bool {
+	targetHost := normalizedOOBTargetHost(target)
+	if targetHost == "" {
+		return false
+	}
+	targetOrigin, targetURL, targetIsURL := normalizedOOBTargetURL(target)
+	for _, asset := range assets {
+		if asset == nil {
+			continue
+		}
+		if asset.URL != "" {
+			origin, endpoint, ok := normalizedOOBTargetURL(asset.URL)
+			if ok && targetIsURL && ((asset.Type == "endpoint" && targetURL == endpoint) ||
+				(asset.Type == "service" && targetOrigin == origin)) {
+				return true
+			}
+			// Never fall back to a host-only match that would hide an endpoint,
+			// scheme or port mismatch on a URL-bearing asset.
+			continue
+		}
+		for _, value := range []string{asset.Domain, asset.IP} {
+			if host := normalizedOOBTargetHost(value); host != "" && host == targetHost {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// assessOOBCallbackVerification accepts only a persisted DNSLog observation
+// correlated to this finding's task/allocation, producing intent, target asset,
+// vulnerability class and durable one-finding claim. The request supplies refs,
+// not proof content: report text, response quotes and PoE cannot substitute.
+// No callback payload is copied into the result.
 func (s *Server) assessOOBCallbackVerification(findingID int64, evidence *findingVerificationEvidence) findingVerificationAssessment {
 	unverified := func(note string) findingVerificationAssessment {
 		return findingVerificationAssessment{status: db.VerificationUnverified, note: note}
@@ -312,8 +421,42 @@ func (s *Server) assessOOBCallbackVerification(findingID int64, evidence *findin
 	if metadata.AllocationID != evidence.AllocationID {
 		return unverified("recorded OOB callback does not match allocation_id")
 	}
+	finding, err := s.m.pg.GetFinding(findingID)
+	if err != nil {
+		return findingVerificationAssessment{status: db.VerificationNotAssessed, note: "finding read error: " + err.Error()}
+	}
+	correlation, err := s.m.pg.FindingOOBVerificationScope(findingID, activity.ID)
+	if err != nil {
+		return findingVerificationAssessment{status: db.VerificationNotAssessed, note: "OOB correlation read error: " + err.Error()}
+	}
+	if finding == nil || correlation == nil {
+		return unverified("finding not found")
+	}
+	if correlation.BoundFindingID > 0 && correlation.BoundFindingID != findingID {
+		return unverified(db.ErrOOBCallbackAlreadyBound.Error())
+	}
+	if metadata.IntentID <= 0 || strings.TrimSpace(metadata.Target) == "" || strings.TrimSpace(metadata.PayloadClass) == "" {
+		return unverified("recorded OOB callback has no complete finding correlation metadata")
+	}
+	if activity.NodeID == nil || *activity.NodeID != metadata.IntentID || len(correlation.IntentIDs) != 1 {
+		return unverified("OOB callback verification requires consistent intent linkage and exactly one finding intent")
+	}
+	if correlation.IntentIDs[0] != metadata.IntentID {
+		return unverified("recorded OOB callback does not match the finding's producing intent")
+	}
+	assets, err := s.m.pg.Assets().GetByIDs(finding.AssetIDs)
+	if err != nil {
+		return findingVerificationAssessment{status: db.VerificationNotAssessed, note: "finding target read error: " + err.Error()}
+	}
+	if !oobTargetMatchesAssets(metadata.Target, assets) {
+		return unverified("recorded OOB callback target does not match the finding's affected assets")
+	}
+	if class := normalizedOOBVulnerabilityClass(finding.VulnClass); class == "" || class != normalizedOOBVulnerabilityClass(metadata.PayloadClass) {
+		return unverified("recorded OOB callback vulnerability class does not match the finding")
+	}
 	return findingVerificationAssessment{
 		status:            db.VerificationVerified,
+		oobActivityID:     activity.ID,
 		verifiedReference: fmt.Sprintf("recorded OOB callback activity %d", activity.ID),
 	}
 }

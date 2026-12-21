@@ -38,6 +38,30 @@ func TestShortQuoteCapsAtSixtyRunes(t *testing.T) {
 	}
 }
 
+func TestOOBTargetMatchesAssetsUsesStrongestAvailableIdentity(t *testing.T) {
+	service := []*db.Asset{{Type: "service", URL: "https://app.example.test/base"}}
+	endpoint := []*db.Asset{{Type: "endpoint", URL: "https://app.example.test/first?id=1"}}
+	for _, test := range []struct {
+		name   string
+		target string
+		assets []*db.Asset
+		want   bool
+	}{
+		{name: "service accepts same origin another path", target: "https://app.example.test:443/hook", assets: service, want: true},
+		{name: "service rejects another port", target: "https://app.example.test:8443/hook", assets: service},
+		{name: "endpoint accepts exact normalized URL", target: "https://app.example.test:443/first?id=1", assets: endpoint, want: true},
+		{name: "endpoint rejects another path on same host", target: "https://app.example.test/second?id=1", assets: endpoint},
+		{name: "endpoint rejects host-only attribution", target: "app.example.test", assets: endpoint},
+		{name: "domain normalizes case and trailing dot", target: "HTTPS://APP.EXAMPLE.TEST./hook", assets: []*db.Asset{{Type: "subdomain", Domain: "app.example.test"}}, want: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := oobTargetMatchesAssets(test.target, test.assets); got != test.want {
+				t.Fatalf("oobTargetMatchesAssets(%q) = %v, want %v", test.target, got, test.want)
+			}
+		})
+	}
+}
+
 // verificationFixture returns a server with one finding whose traffic "a" is
 // bound with the given role and whose response body is verificationBody.
 func verificationFixture(t *testing.T, role string) (*Server, *db.RecordedFinding, func(string, string, string) *httptest.ResponseRecorder) {
@@ -101,22 +125,38 @@ func verificationFindingStore(t *testing.T, s *Server, findingID int64) *db.Expl
 	return s.m.pg.Exploration(explorationID)
 }
 
-func recordDNSLogCallback(t *testing.T, store *db.ExplorationStore, allocationID string) int64 {
+type oobCallbackTestAttribution struct {
+	intentID     int64
+	target       string
+	payloadClass string
+}
+
+func recordDNSLogCallback(t *testing.T, store *db.ExplorationStore, allocationID string, attrs ...oobCallbackTestAttribution) int64 {
 	t.Helper()
 	taskID, err := store.TaskID()
 	if err != nil {
 		t.Fatal(err)
 	}
+	var attr oobCallbackTestAttribution
+	if len(attrs) > 0 {
+		attr = attrs[0]
+	}
 	metadata, err := json.Marshal(db.OOBCallbackActivityMetadata{
 		Source: db.OOBCallbackSourceTarget, OOBCallback: true, TaskID: taskID, AllocationID: allocationID,
+		IntentID: attr.intentID, Target: attr.target, PayloadClass: attr.payloadClass,
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	var nodeID *int64
+	if attr.intentID > 0 {
+		nodeID = &attr.intentID
 	}
 	id, err := store.AppendActivity(db.Activity{
 		Worker:   db.OOBCallbackToolDNSLog,
 		Kind:     db.ActivityKindOOBCallback,
 		Tool:     db.OOBCallbackToolDNSLog,
+		NodeID:   nodeID,
 		Summary:  "sensitive-callback-summary",
 		Detail:   "sensitive-callback-payload",
 		Metadata: metadata,
@@ -127,19 +167,28 @@ func recordDNSLogCallback(t *testing.T, store *db.ExplorationStore, allocationID
 	return id
 }
 
-func recordLateDNSLogCallback(t *testing.T, store *db.ExplorationStore, allocationID string) int64 {
+func recordLateDNSLogCallback(t *testing.T, store *db.ExplorationStore, allocationID string, attrs ...oobCallbackTestAttribution) int64 {
 	t.Helper()
 	taskID, err := store.TaskID()
 	if err != nil {
 		t.Fatal(err)
 	}
+	var attr oobCallbackTestAttribution
+	if len(attrs) > 0 {
+		attr = attrs[0]
+	}
 	metadata, _ := json.Marshal(db.OOBCallbackActivityMetadata{
 		Source: db.OOBCallbackSourceTarget, OOBCallback: true, TaskID: taskID, AllocationID: allocationID,
+		IntentID: attr.intentID, Target: attr.target, PayloadClass: attr.payloadClass,
 	})
+	var nodeID *int64
+	if attr.intentID > 0 {
+		nodeID = &attr.intentID
+	}
 	actID, _, committed, err := store.RecordDNSLogOOBTx(t.Context(), taskID, db.Activity{
-		Worker: db.OOBCallbackToolDNSLog, Kind: db.ActivityKindOOBCallback, Tool: db.OOBCallbackToolDNSLog,
+		Worker: db.OOBCallbackToolDNSLog, Kind: db.ActivityKindOOBCallback, Tool: db.OOBCallbackToolDNSLog, NodeID: nodeID,
 		Summary: "OOB DNSLog callback observed", Detail: "sensitive-late-callback-payload", Metadata: metadata,
-	}, map[string]any{"source": db.OOBCallbackSourceTarget, "allocation_id": allocationID}, 0, true,
+	}, map[string]any{"source": db.OOBCallbackSourceTarget, "allocation_id": allocationID}, attr.intentID, true,
 		func(_ db.Activity, _ int64, _ bool, txCommit func() error) (bool, error) { return true, txCommit() })
 	if err != nil || !committed || actID <= 0 {
 		t.Fatalf("record late callback: id=%d committed=%v err=%v", actID, committed, err)
@@ -149,6 +198,36 @@ func recordLateDNSLogCallback(t *testing.T, store *db.ExplorationStore, allocati
 
 func oobEvidence(activityID int64, allocationID string) string {
 	return fmt.Sprintf(`,"verification_evidence":{"kind":"oob_callback","activity_id":%d,"allocation_id":%q}`, activityID, allocationID)
+}
+
+// correlateOOBFinding gives an existing fixture the same server-owned graph
+// and asset relationships report_finding creates for an OOB finding.
+func correlateOOBFinding(t *testing.T, s *Server, finding *db.RecordedFinding, vulnClass, target string) (intentID, assetID int64) {
+	t.Helper()
+	taskID := findingTaskID(t, s, finding.FindingID)
+	store := verificationFindingStore(t, s, finding.FindingID)
+	host := normalizedOOBTargetHost(target)
+	if host == "" {
+		t.Fatalf("invalid test target %q", target)
+	}
+	assetID, err := s.m.pg.Assets().UpsertRootDomain(db.UpsertRootDomainReq{Domain: host, TaskID: taskID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	intentID, err = store.AddNode(db.KindIntent, map[string]any{"summary": "exercise blind OOB vulnerability"}, 1, "done", "test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Link(intentID, db.RelYields, finding.NodeID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.m.pg.Exec(`UPDATE findings SET vulnclass=$2, asset_ids=jsonb_build_array($3::bigint) WHERE id=$1`, finding.FindingID, vulnClass, assetID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.m.pg.Exec(`INSERT INTO exploration_anchors(node_id,asset_id) VALUES($1,$2) ON CONFLICT DO NOTHING`, finding.NodeID, assetID); err != nil {
+		t.Fatal(err)
+	}
+	return intentID, assetID
 }
 
 func TestVerificationNoBindingPOE4Unverified(t *testing.T) {
@@ -431,8 +510,10 @@ func TestVerificationTypedHTTPResponseExactQuoteVerified(t *testing.T) {
 
 func TestVerificationOOBCallbackRecordedEventVerified(t *testing.T) {
 	s, f, _ := verificationFixture(t, "")
+	intentID, _ := correlateOOBFinding(t, s, f, "Server-Side Request Forgery", "https://app.oob-active.example.test/hook")
 	const allocationID = "allocation-sensitive-token"
-	activityID := recordDNSLogCallback(t, verificationFindingStore(t, s, f.FindingID), allocationID)
+	attr := oobCallbackTestAttribution{intentID: intentID, target: "https://app.oob-active.example.test/hook", payloadClass: "ssrf"}
+	activityID := recordDNSLogCallback(t, verificationFindingStore(t, s, f.FindingID), allocationID, attr)
 	for _, test := range []struct {
 		name  string
 		extra string
@@ -462,8 +543,22 @@ func TestVerificationOOBCallbackRecordedEventVerified(t *testing.T) {
 
 func TestVerificationOOBLateRecordedEventVerified(t *testing.T) {
 	s, f, _ := verificationFixture(t, "")
+	intentID, _ := correlateOOBFinding(t, s, f, "ssrf", "app.oob-late.example.test")
 	allocationID := "late-allocation-sensitive-token"
-	activityID := recordLateDNSLogCallback(t, verificationFindingStore(t, s, f.FindingID), allocationID)
+	attr := oobCallbackTestAttribution{intentID: intentID, target: "https://app.oob-late.example.test/hook", payloadClass: "server-side request forgery"}
+	store := verificationFindingStore(t, s, f.FindingID)
+	activityID := recordLateDNSLogCallback(t, store, allocationID, attr)
+	graphCounts := func() (nodes, edges int) {
+		t.Helper()
+		if err := s.m.pg.QueryRow(`SELECT count(*) FROM exploration_nodes WHERE exploration_id=$1`, store.ID()).Scan(&nodes); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.m.pg.QueryRow(`SELECT count(*) FROM exploration_edges WHERE exploration_id=$1`, store.ID()).Scan(&edges); err != nil {
+			t.Fatal(err)
+		}
+		return nodes, edges
+	}
+	nodesBefore, edgesBefore := graphCounts()
 	msg, isErr := updateReport(t, s, f.NodeID, oobEvidence(activityID, allocationID))
 	if isErr || !strings.Contains(msg, fmt.Sprintf("verification: verified (recorded OOB callback activity %d)", activityID)) {
 		t.Fatalf("unexpected late verification result: err=%v %q", isErr, msg)
@@ -475,13 +570,26 @@ func TestVerificationOOBLateRecordedEventVerified(t *testing.T) {
 	if status != db.VerificationVerified || poe != 0 {
 		t.Fatalf("late callback stored status=%s poe=%d", status, poe)
 	}
+	nodesAfter, edgesAfter := graphCounts()
+	if nodesAfter != nodesBefore || edgesAfter != edgesBefore {
+		t.Fatalf("late verification changed graph: nodes %d->%d edges %d->%d", nodesBefore, nodesAfter, edgesBefore, edgesAfter)
+	}
+	var boundFindingID int64
+	if err := s.m.pg.QueryRow(`SELECT COALESCE(verification_finding_id,0) FROM activity WHERE id=$1`, activityID).Scan(&boundFindingID); err != nil {
+		t.Fatal(err)
+	}
+	if boundFindingID != f.FindingID {
+		t.Fatalf("late callback bound to finding %d, want %d", boundFindingID, f.FindingID)
+	}
 }
 
 func TestVerificationOOBCallbackRejectsInvalidReferences(t *testing.T) {
 	s, f, _ := verificationFixture(t, "")
 	store := verificationFindingStore(t, s, f.FindingID)
+	intentID, _ := correlateOOBFinding(t, s, f, "ssrf", "app.oob-invalid.example.test")
+	attr := oobCallbackTestAttribution{intentID: intentID, target: "app.oob-invalid.example.test", payloadClass: "ssrf"}
 	const allocationID = "allocation-one"
-	activityID := recordDNSLogCallback(t, store, allocationID)
+	activityID := recordDNSLogCallback(t, store, allocationID, attr)
 
 	other, err := s.m.CreateTask("unrelated verification task", "local evidence", nil, 0, 0)
 	if err != nil {
@@ -550,6 +658,96 @@ func TestVerificationOOBCallbackRejectsInvalidReferences(t *testing.T) {
 				t.Fatalf("stored: status=%s poe=%d note=%q report=%q", status, poe, note, report)
 			}
 		})
+	}
+}
+
+func TestVerificationOOBCallbackRejectsCrossFindingCorrelationAndReuse(t *testing.T) {
+	s, f, _ := verificationFixture(t, "")
+	store := verificationFindingStore(t, s, f.FindingID)
+	taskID := findingTaskID(t, s, f.FindingID)
+	const (
+		allocationID = "correlated-allocation"
+		targetA      = "app.correlation-a.example.test"
+		targetB      = "app.correlation-b.example.test"
+	)
+	intentA, assetA := correlateOOBFinding(t, s, f, "ssrf", targetA)
+	attr := oobCallbackTestAttribution{intentID: intentA, target: targetA, payloadClass: "ssrf"}
+	activityID := recordDNSLogCallback(t, store, allocationID, attr)
+	intentB, err := store.AddNode(db.KindIntent, map[string]any{"summary": "unrelated blind probe"}, 1, "done", "test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assetB, err := s.m.pg.Assets().UpsertRootDomain(db.UpsertRootDomainReq{Domain: targetB, TaskID: taskID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	newFinding := func(intentID, assetID int64, vulnClass string) *db.RecordedFinding {
+		t.Helper()
+		out, err := store.RecordFinding(t.Context(), db.RecordFindingInput{
+			TaskID: taskID, IntentID: intentID, AssetIDs: []int64{assetID}, VulnClass: vulnClass,
+			Name: "OOB negative control", Severity: "high", Summary: "same-task negative control", Worker: "test",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	for _, test := range []struct {
+		name     string
+		intentID int64
+		assetID  int64
+		class    string
+		note     string
+	}{
+		{name: "different intent", intentID: intentB, assetID: assetA, class: "ssrf", note: "does not match the finding's producing intent"},
+		{name: "different target", intentID: intentA, assetID: assetB, class: "ssrf", note: "target does not match the finding's affected assets"},
+		{name: "different vulnerability class", intentID: intentA, assetID: assetA, class: "xxe", note: "vulnerability class does not match the finding"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			other := newFinding(test.intentID, test.assetID, test.class)
+			msg, isErr := updateReport(t, s, other.NodeID, oobEvidence(activityID, allocationID))
+			if isErr || !strings.Contains(msg, "verification: unverified") || !strings.Contains(msg, test.note) {
+				t.Fatalf("unexpected result: err=%v %q; want note %q", isErr, msg, test.note)
+			}
+			var boundFindingID int64
+			if err := s.m.pg.QueryRow(`SELECT COALESCE(verification_finding_id,0) FROM activity WHERE id=$1`, activityID).Scan(&boundFindingID); err != nil {
+				t.Fatal(err)
+			}
+			if boundFindingID != 0 {
+				t.Fatalf("rejected callback became bound to finding %d", boundFindingID)
+			}
+		})
+	}
+
+	msg, isErr := updateReport(t, s, f.NodeID, oobEvidence(activityID, allocationID))
+	if isErr || !strings.Contains(msg, "verification: verified") {
+		t.Fatalf("correlated finding did not verify: err=%v %q", isErr, msg)
+	}
+	var boundFindingID int64
+	if err := s.m.pg.QueryRow(`SELECT COALESCE(verification_finding_id,0) FROM activity WHERE id=$1`, activityID).Scan(&boundFindingID); err != nil {
+		t.Fatal(err)
+	}
+	if boundFindingID != f.FindingID {
+		t.Fatalf("callback bound to finding %d, want %d", boundFindingID, f.FindingID)
+	}
+
+	t.Run("different finding cannot replay identical callback", func(t *testing.T) {
+		other := newFinding(intentA, assetA, "server-side request forgery")
+		msg, isErr := updateReport(t, s, other.NodeID, oobEvidence(activityID, allocationID))
+		if isErr || !strings.Contains(msg, "verification: unverified") || !strings.Contains(msg, db.ErrOOBCallbackAlreadyBound.Error()) {
+			t.Fatalf("unexpected replay result: err=%v %q", isErr, msg)
+		}
+		status, _, _, _ := storedVerification(t, s, other.FindingID)
+		if status != db.VerificationUnverified {
+			t.Fatalf("replayed callback left status %q", status)
+		}
+	})
+	// The recorded binding lets its owning finding retry even after another
+	// finding attempted to consume the same reference.
+	msg, isErr = updateReport(t, s, f.NodeID, oobEvidence(activityID, allocationID))
+	if isErr || !strings.Contains(msg, "verification: verified") {
+		t.Fatalf("owning finding could not retry its binding: err=%v %q", isErr, msg)
 	}
 }
 

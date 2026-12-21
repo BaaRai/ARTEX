@@ -361,11 +361,14 @@ func (s *Server) recordDNSLogOOBHitsWithResult(ctx context.Context, task *Task, 
 		detail += fmt.Sprintf("\n[dnslog buffer/dedupe cap reached: unread_dropped=%d notified_capped=%v]", handle.UnreadDropped, handle.NotifiedCapped)
 	}
 
-	metadata, _ := json.Marshal(map[string]any{
-		"source":        db.OOBCallbackSourceTarget,
-		"oob_callback":  true,
-		"task_id":       taskID,
-		"allocation_id": handle.ID,
+	metadata, _ := json.Marshal(db.OOBCallbackActivityMetadata{
+		Source:       db.OOBCallbackSourceTarget,
+		OOBCallback:  true,
+		TaskID:       taskID,
+		AllocationID: handle.ID,
+		IntentID:     handle.Attr.IntentID,
+		Target:       handle.Attr.Target,
+		PayloadClass: handle.Attr.PayloadClass,
 	})
 	act := db.Activity{
 		Worker:   db.OOBCallbackToolDNSLog,

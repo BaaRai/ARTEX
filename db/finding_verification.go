@@ -1,7 +1,9 @@
 package db
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 )
 
@@ -33,10 +35,66 @@ type OOBCallbackActivityMetadata struct {
 	OOBCallback            bool   `json:"oob_callback"`
 	TaskID                 int64  `json:"task_id"`
 	AllocationID           string `json:"allocation_id"`
+	IntentID               int64  `json:"intent_id"`
+	Target                 string `json:"target"`
+	PayloadClass           string `json:"payload_class"`
 	LateCallback           bool   `json:"late_callback,omitempty"`
 	ReviewStatus           string `json:"review_status,omitempty"`
 	RecordedEventRef       string `json:"recorded_event_ref,omitempty"`
 	FindingVerificationRef string `json:"finding_verification_ref,omitempty"`
+}
+
+var (
+	ErrOOBCallbackAlreadyBound = errors.New("recorded OOB callback is already bound to another finding")
+	ErrOOBCallbackNotFound     = errors.New("recorded OOB callback not found in the finding task")
+)
+
+// FindingOOBVerificationCorrelation contains server-owned graph and consumption
+// linkage for one candidate callback. Activity task ownership is checked
+// separately by FindingRecordedActivity.
+type FindingOOBVerificationCorrelation struct {
+	IntentIDs      []int64
+	BoundFindingID int64
+}
+
+// FindingOOBVerificationScope reads the finding's producing-intent edges and
+// whether the candidate activity has already been claimed by a finding.
+func (d *DB) FindingOOBVerificationScope(findingID, activityID int64) (*FindingOOBVerificationCorrelation, error) {
+	var explorationID int64
+	var nodeID sql.NullInt64
+	if err := d.QueryRow(`SELECT t.exploration_id, f.node_id
+		FROM findings f
+		JOIN tasks t ON t.id=f.task_id AND t.deleted_at IS NULL
+		WHERE f.id=$1`, findingID).Scan(&explorationID, &nodeID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	out := &FindingOOBVerificationCorrelation{}
+	if err := d.QueryRow(`SELECT COALESCE(verification_finding_id,0) FROM activity WHERE id=$1`, activityID).Scan(&out.BoundFindingID); err != nil {
+		return nil, err
+	}
+	if !nodeID.Valid {
+		return out, nil
+	}
+	rows, err := d.Query(`SELECT e.src_id
+		FROM exploration_edges e
+		JOIN exploration_nodes n ON n.id=e.src_id AND n.exploration_id=e.exploration_id
+		WHERE e.exploration_id=$1 AND e.dst_id=$2 AND e.rel=$3 AND n.kind='intent'
+		ORDER BY e.src_id`, explorationID, nodeID.Int64, RelYields)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var intentID int64
+		if err := rows.Scan(&intentID); err != nil {
+			return nil, err
+		}
+		out.IntentIDs = append(out.IntentIDs, intentID)
+	}
+	return out, rows.Err()
 }
 
 // ValidVerificationStatus reports whether s is a known verification state.
@@ -77,6 +135,54 @@ func (d *DB) FindingRecordedActivity(findingID, activityID int64) (*Activity, in
 		return nil, 0, fmt.Errorf("ambiguous recorded activity %d", activityID)
 	}
 	return &activities[0], taskID, nil
+}
+
+// VerifyFindingWithRecordedOOBCallback atomically claims one recorded callback
+// for findingID and marks that finding verified. Repeating the same binding is
+// idempotent; claiming it for another finding fails. Only the scalar claim and
+// findings verification fields change: no facts, graph edges, goals or task
+// execution state are created or resumed, including for late review callbacks.
+func (d *DB) VerifyFindingWithRecordedOOBCallback(ctx context.Context, findingID, activityID int64) error {
+	if findingID <= 0 || activityID <= 0 {
+		return fmt.Errorf("finding and activity IDs must be positive")
+	}
+	return d.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
+		var boundFindingID sql.NullInt64
+		err := tx.QueryRowContext(ctx, `SELECT a.verification_finding_id
+			FROM activity a
+			JOIN tasks t ON t.exploration_id=a.exploration_id AND t.deleted_at IS NULL
+			JOIN findings f ON f.id=$2 AND f.task_id=t.id
+			WHERE a.id=$1 AND a.kind IN ($3,$4) AND a.worker=$5 AND a.tool=$5 AND NOT a.is_error
+			FOR UPDATE OF a`, activityID, findingID, ActivityKindOOBCallback, ActivityKindOOBCallbackReview, OOBCallbackToolDNSLog).Scan(&boundFindingID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrOOBCallbackNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if boundFindingID.Valid && boundFindingID.Int64 != findingID {
+			return ErrOOBCallbackAlreadyBound
+		}
+		if !boundFindingID.Valid {
+			if _, err := tx.ExecContext(ctx, `UPDATE activity SET verification_finding_id=$2 WHERE id=$1`, activityID, findingID); err != nil {
+				return err
+			}
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE findings
+			SET verification_status=$2, poe_level=0, verification_note='' WHERE id=$1`,
+			findingID, VerificationVerified)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrFindingNotFound
+		}
+		return nil
+	})
 }
 
 // SetFindingVerification records the verification state, POE level and note on

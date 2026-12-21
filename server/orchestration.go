@@ -576,8 +576,20 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 				poe:      poe,
 				quotes:   a.EvidenceQuotes,
 			})
-			if err := s.m.pg.SetFindingVerification(findingID, assessment.status, assessment.poe, assessment.note); err != nil {
-				return actool.Errorf("report saved, but verification not recorded: " + err.Error()), nil
+			var verificationErr error
+			if assessment.oobActivityID > 0 {
+				verificationErr = s.m.pg.VerifyFindingWithRecordedOOBCallback(ctx, findingID, assessment.oobActivityID)
+				if errors.Is(verificationErr, db.ErrOOBCallbackAlreadyBound) {
+					// A concurrent reporter won the durable claim after assessment.
+					// Downgrade this finding rather than leaving a stale verified state.
+					assessment = findingVerificationAssessment{status: db.VerificationUnverified, note: db.ErrOOBCallbackAlreadyBound.Error()}
+					verificationErr = s.m.pg.SetFindingVerification(findingID, assessment.status, assessment.poe, assessment.note)
+				}
+			} else {
+				verificationErr = s.m.pg.SetFindingVerification(findingID, assessment.status, assessment.poe, assessment.note)
+			}
+			if verificationErr != nil {
+				return actool.Errorf("report saved, but verification not recorded: " + verificationErr.Error()), nil
 			}
 			msg := fmt.Sprintf("finding %d report updated (%d chars)\nverification: %s", nodeID, len(a.Report), assessment.status)
 			if assessment.status == db.VerificationVerified {
@@ -589,7 +601,7 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			} else {
 				msg += " - " + assessment.note + "\nwarning: the report is saved but the finding is not verified. "
 				if a.VerificationEvidence != nil && a.VerificationEvidence.Kind == verificationEvidenceOOBCallback {
-					msg += "To reach verified, reference the activity_id and allocation_id of an actually recorded DNSLog OOB callback in this finding's task scope."
+					msg += "To reach verified, reference an unclaimed recorded DNSLog callback whose allocation, intent, target and payload_class match this finding."
 				} else {
 					msg += "To reach verified, declare poe_level 3 or 4 and pass exact quotes copied from a bound proof/verification response body."
 				}

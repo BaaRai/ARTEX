@@ -190,7 +190,8 @@ func TestDNSLogLateCallbacksPersistReviewWithoutExecutionPG(t *testing.T) {
 			if metadata["late_callback"] != true || metadata["review_status"] != "pending" ||
 				metadata["recorded_event_ref"] != eventRef || metadata["finding_verification_ref"] != eventRef ||
 				metadata["allocation_id"] != alloc.ID || metadata["task_id"] != float64(taskID) ||
-				metadata["source"] != "target_response" {
+				metadata["intent_id"] != float64(intentID) || metadata["target"] != "https://app.example.test/hook" ||
+				metadata["payload_class"] != "ssrf" || metadata["source"] != "target_response" {
 				t.Fatalf("unexpected late review metadata: %+v (ref %q)", metadata, eventRef)
 			}
 			reviewPayload, ok := metadata["review_payload"].(map[string]any)

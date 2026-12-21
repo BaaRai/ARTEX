@@ -464,6 +464,13 @@ func TestDNSLogOOBRecordsFactAndWakesPlannerPG(t *testing.T) {
 			if a.Kind != "oob_callback" {
 				t.Fatalf("dnslog OOB activity kind = %q, want %q", a.Kind, "oob_callback")
 			}
+			var metadata db.OOBCallbackActivityMetadata
+			if err := json.Unmarshal(a.Metadata, &metadata); err != nil {
+				t.Fatal(err)
+			}
+			if metadata.TaskID != tid || metadata.IntentID != intentID || metadata.Target != "https://app.example.com/hooks" || metadata.PayloadClass != "ssrf" {
+				t.Fatalf("callback lost server-owned finding correlation: %+v", metadata)
+			}
 			foundOOBAct = true
 		}
 	}
