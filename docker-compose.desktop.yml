@@ -45,6 +45,26 @@ services:
       - keys:/app/keys
       - skills:/app/skills
 
+  artex-runner:
+    # The runner mounts the same named data volume as artex, so task workspaces and
+    # egress audit files are shared with the panel. The base file's host bind mounts
+    # of ./data/tasks and ./data/egress-audit are replaced.
+    #
+    # !override replaces the whole base volume list and requires Docker Compose
+    # >= 2.24.4 (included with Docker Desktop).
+    #
+    # Because the list is replaced, operators who identity-mount
+    # ARTEX_WORKER_EXTRA_BIND_ROOTS entries into the runner must repeat those
+    # mounts here, or extra binds under those roots are refused.
+    #
+    # No ARTEX_HOST_WORKSPACE_ROOT / ARTEX_HOST_AUDIT_ROOT override is set: the
+    # base defaults (./data/tasks, ./data/egress-audit) are relative, so the runner
+    # discovers the host path of its own /app/data volume mount. That path follows
+    # the active Compose project name (e.g. demo_data with -p demo).
+    volumes: !override
+      - ${ARTEX_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock
+      - data:/app/data
+
 volumes:
   data:
   keys:
