@@ -208,7 +208,7 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 		return false, fmt.Errorf("task %s has a pending trap (an artifact was flagged malicious) and cannot be revived until an operator clears it", t.ID)
 	}
 	wasPaused := lifecycle.Paused || s.engine.IsPaused(t.ID)
-	if wasPaused && !requirePaused {
+	if !requirePaused {
 		factPaused, err := s.m.pg.TaskHasFactArtifactTrap(parseTaskIDForTrap(t.ID))
 		if err != nil {
 			return false, fmt.Errorf("task %s artifact-trap pause state is unavailable: %w", t.ID, err)
