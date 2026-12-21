@@ -13,6 +13,9 @@ import (
 
 func newCausalLeadTestTask(t *testing.T, s *Server, root string) (int64, int64) {
 	t.Helper()
+	s.m.mu.Lock()
+	s.m.trafficOn = true
+	s.m.mu.Unlock()
 	task, err := s.m.CreateTask("causal lead escalation", "probe causal leads", nil, 0, 0)
 	if err != nil {
 		t.Fatal(err)
