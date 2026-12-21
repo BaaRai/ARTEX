@@ -118,10 +118,52 @@ func TestReindentMarkdownHeadings(t *testing.T) {
 			want:     "#### Overview\r```\r# code\r```\r#### Fix",
 		},
 		{
-			name:     "setext heading counted but not rewritten",
+			name:     "setext h1 rewritten as ATX and shifted with its sub-heading",
 			body:     "Title\n=====\n\n## Sub",
 			minDepth: 4,
-			want:     "Title\n=====\n\n##### Sub",
+			want:     "#### Title\n\n##### Sub",
+		},
+		{
+			name:     "setext h2 keeps level with ATX h2",
+			body:     "Title\n-----\n\n## B",
+			minDepth: 4,
+			want:     "#### Title\n\n#### B",
+		},
+		{
+			name:     "multi-line setext content joined",
+			body:     "Long\ntitle\n---\n\ntext",
+			minDepth: 4,
+			want:     "#### Long title\n\ntext",
+		},
+		{
+			name:     "empty ATX heading shifted",
+			body:     "##\n\n## Overview",
+			minDepth: 4,
+			want:     "####\n\n#### Overview",
+		},
+		{
+			name:     "empty ATX heading with closing run shifted",
+			body:     "## ##\n\n### X",
+			minDepth: 4,
+			want:     "#### ##\n\n##### X",
+		},
+		{
+			name:     "consecutive empty headings both shifted",
+			body:     "##\n###\n\ntext",
+			minDepth: 4,
+			want:     "####\n#####\n\ntext",
+		},
+		{
+			name:     "empty heading inside block quote and list item",
+			body:     "> ##\n\n- ##\n\n## Fix",
+			minDepth: 4,
+			want:     "> ####\n\n- ####\n\n#### Fix",
+		},
+		{
+			name:     "empty heading does not swallow hash line inside code",
+			body:     "##\n\n```\n##\n```\n\n## Fix",
+			minDepth: 4,
+			want:     "####\n\n```\n##\n```\n\n#### Fix",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -302,28 +302,126 @@ func oneLine(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-// headingMarker locates the opening '#' run of an ATX heading whose first
-// content byte is at contentStart. It returns the run's byte range and depth,
-// or ok=false for a setext heading, which has no marker to rewrite.
-func headingMarker(src []byte, contentStart int) (start, end, depth int, ok bool) {
-	end = contentStart
+// headingEdit is one heading rewrite: src[start:end] is replaced by a run of
+// depth+shift '#' characters followed by tail. For an ATX heading the range is
+// the opening marker and tail is empty; for a setext heading the range spans
+// the content and underline and tail carries the content back as ATX.
+type headingEdit struct {
+	start, end, depth int
+	tail              string
+}
+
+// atxMarker locates the opening '#' run of an ATX heading whose first content
+// byte is at contentStart. ok is false when no run precedes it (setext).
+func atxMarker(src []byte, contentStart int) (edit headingEdit, ok bool) {
+	end := contentStart
 	for end > 0 && (src[end-1] == ' ' || src[end-1] == '\t') {
 		end--
 	}
-	start = end
+	start := end
 	for start > 0 && src[start-1] == '#' {
 		start--
 	}
-	depth = end - start
-	return start, end, depth, depth > 0
+	return headingEdit{start: start, end: end, depth: end - start}, end > start
 }
 
-// reindentMarkdownHeadings shifts every ATX heading in body so the shallowest
-// one reaches minDepth, keeping the relative structure and capping at h6.
-// Headings are located with a CommonMark parser, so '#' lines inside fenced or
-// indented code, list items and block quotes are never mistaken for headings.
-// Setext headings are counted but not rewritten. The body is returned
-// unchanged when it has no heading shallower than minDepth.
+// lineEnd returns the index of the LF that ends the line containing pos, or
+// len(parsed) when it is the last line.
+func lineEnd(parsed []byte, pos int) int {
+	for pos < len(parsed) && parsed[pos] != '\n' {
+		pos++
+	}
+	return pos
+}
+
+// setextEdit turns a setext heading into an ATX one: the content lines are
+// joined with single spaces and the underline is dropped. parsed is the
+// LF-normalised copy used to find line ends; src supplies the text.
+func setextEdit(src, parsed []byte, h *ast.Heading) headingEdit {
+	lines := h.Lines()
+	first, last := lines.At(0), lines.At(lines.Len()-1)
+	parts := make([]string, 0, lines.Len())
+	for i := 0; i < lines.Len(); i++ {
+		seg := lines.At(i)
+		parts = append(parts, strings.TrimRight(string(src[seg.Start:seg.Stop]), " \t\r\n"))
+	}
+	// Paragraph segments run past their LF, so step back onto the content line
+	// before looking for the underline on the line after it.
+	contentEnd := last.Stop
+	if contentEnd > 0 && parsed[contentEnd-1] == '\n' {
+		contentEnd--
+	}
+	contentEnd = lineEnd(parsed, contentEnd)
+	underline := contentEnd
+	if underline < len(parsed) {
+		underline = lineEnd(parsed, underline+1)
+	}
+	return headingEdit{start: first.Start, end: underline, depth: h.Level, tail: " " + strings.Join(parts, " ")}
+}
+
+// emptyATXMarkers finds the opening '#' runs of up to count empty ATX
+// headings (`##`, `## `, `## ##`), which goldmark gives no line segments. They
+// are the lines in parsed[lo:hi], the gap between the neighbouring leaf
+// blocks, whose text after any container prefix is '#' characters, spaces
+// and tabs.
+func emptyATXMarkers(parsed []byte, lo, hi, count int) []headingEdit {
+	var found []headingEdit
+	for pos := lo; pos < hi && len(found) < count; {
+		end := lineEnd(parsed, pos)
+		if end > hi {
+			end = hi
+		}
+		i := pos
+		for i < end && (parsed[i] == ' ' || parsed[i] == '\t' || parsed[i] == '>') {
+			i++
+		}
+		if j := listMarkerEnd(parsed[i:end]); j > 0 {
+			i += j
+		}
+		start := i
+		for i < end && parsed[i] == '#' {
+			i++
+		}
+		depth := i - start
+		if depth >= 1 && depth <= 6 && strings.Trim(string(parsed[i:end]), " \t#\r") == "" {
+			found = append(found, headingEdit{start: start, end: start + depth, depth: depth})
+		}
+		pos = end + 1
+	}
+	return found
+}
+
+// listMarkerEnd returns the length of a leading bullet or ordered list marker
+// plus its following whitespace, or 0 when line does not start with one.
+func listMarkerEnd(line []byte) int {
+	i := 0
+	switch {
+	case len(line) >= 2 && (line[0] == '-' || line[0] == '*' || line[0] == '+'):
+		i = 1
+	default:
+		for i < len(line) && i < 9 && line[i] >= '0' && line[i] <= '9' {
+			i++
+		}
+		if i == 0 || i >= len(line) || (line[i] != '.' && line[i] != ')') {
+			return 0
+		}
+		i++
+	}
+	if i >= len(line) || (line[i] != ' ' && line[i] != '\t') {
+		return 0
+	}
+	for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+		i++
+	}
+	return i
+}
+
+// reindentMarkdownHeadings shifts every heading in body so the shallowest one
+// reaches minDepth, keeping the relative structure and capping at h6. Headings
+// are located with a CommonMark parser, so '#' lines inside fenced or indented
+// code, list items and block quotes are never mistaken for headings. Setext
+// headings are rewritten in ATX form so they shift with the rest. The body is
+// returned unchanged when it has no heading shallower than minDepth.
 func reindentMarkdownHeadings(body string, minDepth int) string {
 	if minDepth <= 1 || minDepth > 6 {
 		return body
@@ -343,37 +441,60 @@ func reindentMarkdownHeadings(body string, minDepth int) string {
 	}
 	doc := goldmark.DefaultParser().Parse(text.NewReader(parsed))
 
-	type marker struct{ start, end, depth int }
-	var markers []marker
+	var edits []headingEdit
 	minFound := 7
+	// Empty headings have no segments, so their markers are searched for in the
+	// gap between the last leaf block seen before them and the first one after.
+	lastStop, pendingEmpty := 0, 0
 	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
-		h, isHeading := n.(*ast.Heading)
-		if !entering || !isHeading {
+		if !entering {
 			return ast.WalkContinue, nil
 		}
-		if h.Level < minFound {
-			minFound = h.Level
+		if n.Type() == ast.TypeInline {
+			return ast.WalkSkipChildren, nil
 		}
-		if h.Lines().Len() == 0 {
-			return ast.WalkContinue, nil
+		lines := n.Lines()
+		hasLines := lines != nil && lines.Len() > 0
+		if hasLines && pendingEmpty > 0 {
+			edits = append(edits, emptyATXMarkers(parsed, lastStop, lines.At(0).Start, pendingEmpty)...)
+			pendingEmpty = 0
 		}
-		if s, e, d, ok := headingMarker(src, h.Lines().At(0).Start); ok {
-			markers = append(markers, marker{s, e, d})
+		if h, isHeading := n.(*ast.Heading); isHeading {
+			if h.Level < minFound {
+				minFound = h.Level
+			}
+			switch {
+			case !hasLines:
+				pendingEmpty++
+			default:
+				if e, ok := atxMarker(src, lines.At(0).Start); ok {
+					edits = append(edits, e)
+				} else {
+					edits = append(edits, setextEdit(src, parsed, h))
+				}
+			}
+		}
+		if hasLines {
+			lastStop = lineEnd(parsed, lines.At(lines.Len()-1).Stop)
 		}
 		return ast.WalkContinue, nil
 	})
-	if minFound >= minDepth || len(markers) == 0 {
+	if pendingEmpty > 0 {
+		edits = append(edits, emptyATXMarkers(parsed, lastStop, len(parsed), pendingEmpty)...)
+	}
+	if minFound >= minDepth || len(edits) == 0 {
 		return body
 	}
 	shift := minDepth - minFound
 
 	var out strings.Builder
-	out.Grow(len(src) + len(markers)*shift)
+	out.Grow(len(src) + len(edits)*shift)
 	prev := 0
-	for _, m := range markers {
-		out.Write(src[prev:m.start])
-		out.WriteString(strings.Repeat("#", min(m.depth+shift, 6)))
-		prev = m.end
+	for _, e := range edits {
+		out.Write(src[prev:e.start])
+		out.WriteString(strings.Repeat("#", min(e.depth+shift, 6)))
+		out.WriteString(e.tail)
+		prev = e.end
 	}
 	out.Write(src[prev:])
 	return out.String()
