@@ -216,6 +216,10 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 	return resp, err
 }
 
+// CaptureState is the capture state an MCP request carries: the same state this
+// executor's exec requests carry, nil while capture is off.
+func (ex *SandboxExecutor) CaptureState() *sandbox.ExecCapture { return sandboxCapture(ex) }
+
 // sandboxCapture is the capture state of an exec request: nil while capture is
 // off. A CA that cannot be read, or a missing capture token, sends no capture
 // state, so the runner keeps the proxy unchained instead of failing the

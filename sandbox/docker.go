@@ -1310,11 +1310,6 @@ func (b *DockerBackend) ensureTaskCapture(ctx context.Context, taskID string, sc
 	return b.ensureTaskStateCapture(ctx, tc, scopeDomains, scopeCIDRs, denyRules, nil, capture)
 }
 
-// MCP callers pin a lifecycle epoch so a pause/delete cannot revive task resources.
-func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, epoch *uint64) (*taskContainers, error) {
-	return b.ensureTaskStateCapture(ctx, tc, scopeDomains, scopeCIDRs, denyRules, epoch, nil)
-}
-
 func canonicalExtraHost(mapping string) string {
 	host, address, ok := strings.Cut(mapping, ":")
 	if !ok {

@@ -81,6 +81,14 @@ type MCPRequest struct {
 	// DenyRules are the task's block rules, as an exec request carries them:
 	// both build the same proxy policy, so neither may leave them out.
 	DenyRules []DenyRule `json:"deny_rules,omitempty"`
+	// Capture is the task's traffic capture state, as an exec request carries
+	// it. An MCP container reaches targets through the same egress proxy, so a
+	// call that is the task's first request has to turn the recording chain on;
+	// without it the chain would start at the first exec request, and the
+	// traffic of every MCP call before that is never recorded. A nil value
+	// leaves the task's capture state as it is, so an MCP call can never turn
+	// capture off.
+	Capture *ExecCapture `json:"capture,omitempty"`
 }
 
 type MCPTool struct {
@@ -119,12 +127,12 @@ func (rs *RunnerServer) handleMCP(w http.ResponseWriter, r *http.Request) {
 		writeRunnerErr(w, 400, "invalid MCP request")
 		return
 	}
-	scope := ExecRequest{Argv: []string{"true"}, ScopeDomains: req.ScopeDomains, ScopeCIDRs: req.ScopeCIDRs, DenyRules: req.DenyRules}
+	scope := ExecRequest{Argv: []string{"true"}, ScopeDomains: req.ScopeDomains, ScopeCIDRs: req.ScopeCIDRs, DenyRules: req.DenyRules, Capture: req.Capture}
 	if err := ValidateExecRequest(&scope); err != nil {
 		writeRunnerErr(w, 400, "invalid MCP scope")
 		return
 	}
-	req.ScopeDomains, req.ScopeCIDRs, req.DenyRules = scope.ScopeDomains, scope.ScopeCIDRs, scope.DenyRules
+	req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, req.Capture = scope.ScopeDomains, scope.ScopeCIDRs, scope.DenyRules, scope.Capture
 	b, ok := rs.backend.(MCPRunner)
 	if !ok {
 		writeRunnerErr(w, 400, "task-scoped stdio MCP requires the Docker backend")

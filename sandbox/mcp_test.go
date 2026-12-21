@@ -182,7 +182,7 @@ func TestMCPPauseDeleteAndRetry(t *testing.T) {
 				f.mu.Lock()
 				before := len(f.calls)
 				f.mu.Unlock()
-				if _, err := b.ensureTaskState(t.Context(), tc, nil, nil, nil, &epoch); !errors.Is(err, ErrNotFound) {
+				if _, err := b.ensureTaskStateCapture(t.Context(), tc, nil, nil, nil, &epoch, nil); !errors.Is(err, ErrNotFound) {
 					t.Fatal("stale MCP call reinitialized stopped task")
 				}
 				f.mu.Lock()

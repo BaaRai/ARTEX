@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"time"
 )
 
@@ -43,7 +44,19 @@ func (b *DockerBackend) MCP(ctx context.Context, taskID string, req MCPRequest) 
 	b.mu.Unlock()
 	// The request's block rules are part of the proxy policy, as for Exec: a
 	// call without them would replace the task's proxy by one with no rule.
-	if _, err := b.ensureTaskState(ctx, tc, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, &epoch); err != nil {
+	// Capture is the task's recording state: an MCP call that is the task's
+	// first request carries it, so the proxy is chained before the container
+	// makes its first request. A call without it leaves the state alone.
+	var capture *captureRequest
+	if req.Capture != nil {
+		capture = &captureRequest{on: true, token: req.Capture.Token}
+		if b.cfg.CaptureUpstream != "" {
+			if err := b.writeCaptureCA(taskID, req.Capture.CACertPEM); err != nil {
+				return out, fmt.Errorf("write capture CA: %w", err)
+			}
+		}
+	}
+	if _, err := b.ensureTaskStateCapture(ctx, tc, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, &epoch, capture); err != nil {
 		return out, err
 	}
 	// The rules are the proxy's; the bridge in the MCP container has no use
@@ -131,7 +144,14 @@ func (b *DockerBackend) ensureMCP(ctx context.Context, tc *taskContainers, name 
 		return "", err
 	}
 	config, _ := json.Marshal(p)
-	fingerprint := fmt.Sprintf("%x", sha256.Sum256(config))
+	// A container created while capture was off does not trust the recording CA,
+	// so the capture state is part of the fingerprint: turning capture on
+	// replaces the container, and with it the MCP session it held.
+	captureState := ""
+	if tc.capture {
+		captureState = "|capture=" + b.cfg.CaptureUpstream + "|" + tc.captureToken
+	}
+	fingerprint := fmt.Sprintf("%x", sha256.Sum256(append(config, captureState...)))
 	if m.id != "" {
 		if m.fingerprint == fingerprint && b.startContainer(ctx, m.id) == nil {
 			return m.id, nil
@@ -143,6 +163,24 @@ func (b *DockerBackend) ensureMCP(ctx context.Context, tc *taskContainers, name 
 	}
 	proxy := ProxyName(tc.taskID)
 	env := mcpContainerEnv(proxy)
+	// The capture CA directory is mounted whenever the runner has a capture
+	// upstream, empty while capture is off, the same way the worker gets it, so
+	// a container that has to record from its first call needs no second mount.
+	var captureBinds []string
+	if b.cfg.CaptureUpstream != "" {
+		if err := os.MkdirAll(b.localCaptureDir(tc.taskID), 0o755); err != nil {
+			return "", fmt.Errorf("create capture CA directory: %w", err)
+		}
+		captureBinds = append(captureBinds, b.hostCaptureDir(ctx, tc.taskID)+":"+WorkerCaptureDir+":ro")
+	}
+	// A chained proxy terminates HTTPS with the recording CA, so the container
+	// has to trust it: without these variables every HTTPS request from the MCP
+	// server fails its certificate check.
+	if tc.capture {
+		for _, key := range captureEnvNames {
+			env = append(env, key+"="+WorkerCaptureDir+"/"+captureCAFile)
+		}
+	}
 	if len(b.cfg.ADBAllowEndpoints) > 0 {
 		socksURL := fmt.Sprintf("socks5h://%s:%d", proxy, DefaultSocksPort)
 		env = append(env, adbClientEnv(b.cfg.ADBAllowEndpoints[0], socksURL, b.cfg.ADBSerial)...)
@@ -157,7 +195,7 @@ func (b *DockerBackend) ensureMCP(ctx context.Context, tc *taskContainers, name 
 			"Init":           true, // reap orphaned MCP children; Docker owns container teardown
 			"ReadonlyRootfs": true, "CapDrop": []string{"ALL"}, "SecurityOpt": []string{"no-new-privileges:true"},
 			"PidsLimit": int64(256), "Memory": p.MemoryMiB << 20, "MemorySwap": p.MemoryMiB << 20, "NanoCpus": int64(2_000_000_000),
-			"NetworkMode": tc.netName, "Binds": []string{b.hostTaskDir(ctx, tc.taskID) + ":/workspace:rw"},
+			"NetworkMode": tc.netName, "Binds": append([]string{b.hostTaskDir(ctx, tc.taskID) + ":/workspace:rw"}, captureBinds...),
 			"Tmpfs": map[string]string{"/tmp": "rw,noexec,nosuid,size=128m", "/home/exec": "rw,noexec,nosuid,size=128m,uid=10001,gid=10001,mode=0700"},
 		},
 	})

@@ -95,6 +95,10 @@ type taskMCPClient struct {
 	name          string
 	timeout       int
 	onUnavailable func(string, error)
+	// capture is the task's traffic capture state, read per request: the MCP
+	// container reaches targets through the task's egress proxy, so a call that
+	// is the task's first request has to start the recording chain.
+	capture func() *sandbox.ExecCapture
 }
 
 func connectTaskMCP(ctx context.Context, m *db.MCPServer) (mcpClient, error) {
@@ -117,7 +121,7 @@ func connectTaskMCP(ctx context.Context, m *db.MCPServer) (mcpClient, error) {
 	if timeout > sandbox.MaxTimeoutMS-10000 {
 		timeout = sandbox.MaxTimeoutMS - 10000
 	}
-	return &taskMCPClient{runner: r, taskID: info.TaskID, name: m.Name, timeout: timeout, onUnavailable: ex.OnUnavailable}, nil
+	return &taskMCPClient{runner: r, taskID: info.TaskID, name: m.Name, timeout: timeout, onUnavailable: ex.OnUnavailable, capture: ex.CaptureState}, nil
 }
 
 // The runner owns the persistent container; an individual agent run cannot
@@ -136,6 +140,9 @@ func (c *taskMCPClient) request(ctx context.Context, req sandbox.MCPRequest) (sa
 	}
 	req.Server, req.TimeoutMS = c.name, c.timeout
 	req.ScopeDomains, req.ScopeCIDRs, req.DenyRules = info.ScopeDomains, info.ScopeCIDRs, info.DenyRules
+	if c.capture != nil {
+		req.Capture = c.capture()
+	}
 	out, err := c.runner.MCP(ctx, c.taskID, req)
 	if ctx.Err() != nil {
 		return out, ctx.Err()

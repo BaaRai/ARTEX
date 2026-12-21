@@ -31,6 +31,7 @@ type captureDocker struct {
 	proxies         [][]string // Env of each proxy create
 	proxyExtraHosts [][]string
 	workers         []captureWorker
+	mcps            []captureMCP // one per MCP container create
 	removed         []string
 	connects        []string // network of each connect call
 	workerID        int
@@ -42,6 +43,12 @@ type captureWorker struct {
 	Binds      []string
 	Labels     map[string]string
 	ExtraHosts []string
+}
+
+type captureMCP struct {
+	Binds  []string
+	Env    []string
+	Labels map[string]string
 }
 
 func (f *captureDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -87,6 +94,11 @@ func (f *captureDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "worker-" + string(rune('0'+f.workerID))})
 			return
 		}
+		if strings.HasPrefix(r.URL.Query().Get("name"), "artex-mcp-") {
+			f.mcps = append(f.mcps, captureMCP{Binds: spec.HostConfig.Binds, Env: spec.Env, Labels: spec.Labels})
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "mcp-" + string(rune('0'+len(f.mcps)))})
+			return
+		}
 		f.proxies = append(f.proxies, spec.Env)
 		f.proxyExtraHosts = append(f.proxyExtraHosts, spec.HostConfig.ExtraHosts)
 		_ = json.NewEncoder(w).Encode(map[string]string{"Id": "proxy-1"})
@@ -106,6 +118,12 @@ func (f *captureDocker) snapshot() ([][]string, []captureWorker, []string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.proxies), slices.Clone(f.workers), slices.Clone(f.removed)
+}
+
+func (f *captureDocker) mcpCreates() []captureMCP {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.mcps)
 }
 
 func (f *captureDocker) networkConnects() []string {
