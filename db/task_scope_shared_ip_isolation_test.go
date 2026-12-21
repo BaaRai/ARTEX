@@ -1,0 +1,114 @@
+package db
+
+import (
+	"fmt"
+	"slices"
+	"testing"
+	"time"
+)
+
+// A task's approved IP/CIDR scope must not pull every global asset that shares
+// a CDN/edge IP into its asset library. Named assets from another task's target
+// stay out unless they belong to the task context or match a declared domain
+// scope; derived assets under the task's own domain still match.
+func TestSharedIPScopeDoesNotExposeOtherTaskAssets(t *testing.T) {
+	d, assets, _ := testSetup(t)
+	t.Cleanup(func() { d.Close() })
+
+	stamp := time.Now().UnixNano()
+	ip := fmt.Sprintf("198.18.%d.%d", (stamp>>8)%254+1, stamp%254+1)
+	targetRoot := fmt.Sprintf("divar-scope-%d.invalid", stamp)
+	otherRoot := fmt.Sprintf("other-scope-%d.invalid", stamp)
+
+	targetTask, err := d.CreateTask("divar scope isolation", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherTask, err := d.CreateTask("other scope isolation", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	type assetSpec struct {
+		typ, domain, rootDom, url, ip string
+		taskIDs                       string
+	}
+	specs := []assetSpec{
+		{typ: "service", domain: "api." + targetRoot, rootDom: targetRoot, url: "https://api." + targetRoot + "/", ip: ip, taskIDs: "{}"},
+		{typ: "service", domain: "seller." + otherRoot, rootDom: otherRoot, url: "https://seller." + otherRoot + "/", ip: ip, taskIDs: fmt.Sprintf("{%d}", otherTask.ID)},
+		{typ: "subdomain", domain: "api." + targetRoot + ".other", rootDom: targetRoot + ".other", ip: ip, taskIDs: "{}"},
+		{typ: "service", domain: "198.51.100.9", rootDom: "198.51.100.9", url: "http://198.51.100.9/", taskIDs: "{}"},
+	}
+	var assetIDs []int64
+	for _, s := range specs {
+		var id int64
+		if err := d.QueryRow(`INSERT INTO assets(type,domain,root_domain,url,ip,task_ids,last_seen)
+			VALUES ($1,NULLIF($2,''),NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),$6::bigint[],now()) RETURNING id`,
+			s.typ, s.domain, s.rootDom, s.url, s.ip, s.taskIDs).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		assetIDs = append(assetIDs, id)
+	}
+	t.Cleanup(func() {
+		cleanupExec(t, d, `DELETE FROM assets WHERE id=ANY($1::bigint[])`, assetIDs)
+		cleanupExec(t, d, `DELETE FROM tasks WHERE id=ANY($1::bigint[])`, []int64{targetTask.ID, otherTask.ID})
+	})
+
+	if err := assets.upsertTaskScope(TaskScope{TaskID: targetTask.ID, Kind: "root_domain", Domain: targetRoot, Source: "manual", ApprovedByOperator: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := assets.upsertTaskScope(TaskScope{TaskID: targetTask.ID, Kind: "ip", Net: ip + "/32", Source: "manual", ApprovedByOperator: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := assets.upsertTaskScope(TaskScope{TaskID: otherTask.ID, Kind: "root_domain", Domain: otherRoot, Source: "manual", ApprovedByOperator: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	// QueryDSLInScope: the target task sees its domain asset and the IP-literal
+	// asset on the shared IP, but not the other task's named service.
+	got, err := assets.QueryDSLInScope("", "", targetTask.ID, 500, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotIDs := map[int64]bool{}
+	for _, a := range got {
+		gotIDs[a.ID] = true
+	}
+	if !gotIDs[assetIDs[0]] {
+		t.Fatalf("target task asset %d missing from scoped query: %v", assetIDs[0], gotIDs)
+	}
+	if gotIDs[assetIDs[1]] {
+		t.Fatalf("other task's shared-IP asset %d leaked into target task scope", assetIDs[1])
+	}
+	if gotIDs[assetIDs[2]] {
+		t.Fatalf("unrelated suffix-similar asset %d leaked into target task scope", assetIDs[2])
+	}
+
+	// The task-scoped untested backlog and host candidate list must not expose
+	// the other task's named service either.
+	untested, _, err := assets.ListUntestedAssetsWithSources(targetTask.ID, "", 500, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	untestedIDs := map[int64]bool{}
+	for _, a := range untested {
+		untestedIDs[a.ID] = true
+	}
+	if !untestedIDs[assetIDs[0]] {
+		t.Fatalf("target task asset %d missing from untested backlog", assetIDs[0])
+	}
+	if untestedIDs[assetIDs[1]] {
+		t.Fatalf("other task's shared-IP asset %d leaked into untested backlog", assetIDs[1])
+	}
+
+	hosts, err := assets.HostsByTaskWithSources(targetTask.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(hosts, "seller."+otherRoot) {
+		t.Fatalf("other task's host leaked into target task host list: %v", hosts)
+	}
+	if !slices.Contains(hosts, "api."+targetRoot) {
+		t.Fatalf("target task host missing from task host list: %v", hosts)
+	}
+}

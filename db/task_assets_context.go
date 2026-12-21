@@ -21,6 +21,27 @@ context_tasks AS (
   WHERE relation.task_id=$1
 )`
 
+// ipScopeAssetBelongsToContext keeps an ip/cidr scope match from pulling
+// unrelated global assets that merely share a CDN/edge IP with the task's
+// target. Assets that are IP-literal, associated with the task context, or
+// covered by a domain scope row still match; named services from another
+// target on the same shared IP do not.
+const ipScopeAssetBelongsToContext = `(
+  a.domain IS NULL OR try_inet(a.domain) IS NOT NULL
+  OR EXISTS (SELECT 1 FROM context_tasks ctx WHERE ctx.task_id = ANY(a.task_ids))
+  OR EXISTS (
+    SELECT 1 FROM scope_rows ds
+    WHERE ds.kind IN ('root_domain','subdomain')
+      AND COALESCE(ds.domain,'') <> ''
+      AND (
+        a.domain = ds.domain
+        OR a.root_domain = ds.domain
+        OR (a.domain IS NOT NULL AND right(a.domain, length(ds.domain)+1) = '.' || ds.domain)
+        OR (a.root_domain IS NOT NULL AND right(a.root_domain, length(ds.domain)+1) = '.' || ds.domain)
+      )
+  )
+)`
+
 const contextCoverageCTE = directTaskContextCTE + `,
 task_companies AS (
   SELECT DISTINCT ts.company_id
@@ -117,7 +138,7 @@ scope_matches AS (
   UNION
   SELECT a.id, a.company_id
   FROM scope_rows ts JOIN assets a ON (ts.net >>= try_inet(a.ip) OR ts.net >>= try_inet(a.domain))
-  WHERE ts.kind IN ('ip','cidr')
+  WHERE ts.kind IN ('ip','cidr') AND ` + ipScopeAssetBelongsToContext + `
   UNION
   SELECT a.id, a.company_id
   FROM scope_rows ts JOIN assets a ON (
@@ -278,7 +299,7 @@ context_assets AS (
   UNION
   SELECT a.id
   FROM scope_rows ts JOIN assets a ON ts.net >>= try_inet(a.ip)
-  WHERE ts.kind IN ('ip','cidr')
+  WHERE ts.kind IN ('ip','cidr') AND `+ipScopeAssetBelongsToContext+`
   UNION
   SELECT a.id
   FROM scope_rows ts JOIN assets a ON (
