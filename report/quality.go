@@ -355,7 +355,13 @@ func setextEdit(src, parsed []byte, h *ast.Heading) headingEdit {
 	parts := make([]string, 0, lines.Len())
 	for i := 0; i < lines.Len(); i++ {
 		seg := lines.At(i)
-		parts = append(parts, strings.TrimRight(string(src[seg.Start:seg.Stop]), " \t\r\n"))
+		part := strings.TrimRight(string(src[seg.Start:seg.Stop]), " \t\r\n")
+		// A backslash ending a non-final line is a hard break, which the space
+		// that joins the lines already stands in for; keep a final one literal.
+		if i < lines.Len()-1 {
+			part = strings.TrimSuffix(part, `\`)
+		}
+		parts = append(parts, part)
 	}
 	// Paragraph segments run past their LF, so step back onto the content line
 	// before looking for the underline on the line after it.

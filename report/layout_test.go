@@ -160,6 +160,12 @@ func TestReindentMarkdownHeadings(t *testing.T) {
 			want:     "> ####\n\n- ####\n\n#### Fix",
 		},
 		{
+			name:     "setext hard break joins without a literal backslash",
+			body:     "Foo\\\nBar\n---\n\n## B",
+			minDepth: 4,
+			want:     "#### Foo Bar\n\n#### B",
+		},
+		{
 			name:     "setext title ending in literal hashes keeps them",
 			body:     "Title ###\n===\n\n## B",
 			minDepth: 4,
