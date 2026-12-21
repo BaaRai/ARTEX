@@ -47,6 +47,34 @@ func TestGoalHostWithIPv4PrefixIsNotTheIP(t *testing.T) {
 	}
 }
 
+func TestGoalTargetIPv4Controls(t *testing.T) {
+	cases := []struct {
+		text      string
+		scheme    string
+		host      string
+		port      int
+		kind      string
+		targetURL string
+	}{
+		{"Audit 10.0.0.1 for SQL injection", "http", "10.0.0.1", 80, "ip", "http://10.0.0.1"},
+		{"Audit 10.0.0.1:8080 for SQL injection", "http", "10.0.0.1", 8080, "ip", "http://10.0.0.1:8080"},
+		{"Audit 10.0.0.1.", "http", "10.0.0.1", 80, "ip", "http://10.0.0.1"},
+		{"Audit http://10.0.0.1/ for XSS", "http", "10.0.0.1", 80, "ip", "http://10.0.0.1/"},
+	}
+	for _, c := range cases {
+		scheme, host, port, ok := parseTarget(c.text)
+		if !ok || scheme != c.scheme || host != c.host || port != c.port {
+			t.Errorf("parseTarget(%q) = (%q, %q, %d, %v); want (%q, %q, %d, true)",
+				c.text, scheme, host, port, ok, c.scheme, c.host, c.port)
+		}
+		kind, value, u, ok := parseInitialGoalTarget(c.text, nil, false)
+		if !ok || kind != c.kind || value != c.host || u != c.targetURL {
+			t.Errorf("parseInitialGoalTarget(%q) = (%q, %q, %q, %v); want (%q, %q, %q, true)",
+				c.text, kind, value, u, ok, c.kind, c.host, c.targetURL)
+		}
+	}
+}
+
 func TestParseTargetSkipsAndroidPackagesAndKeepsWebDomains(t *testing.T) {
 	nonWebCases := []string{
 		"Assess Android APK oversecured.ovaa for security vulnerabilities",
