@@ -50,6 +50,8 @@ type Compactor struct {
 	running map[int64]bool
 	lastRun map[int64]time.Time
 	pending map[int64]int // exp id → off-threshold retries left for an incomplete pass
+
+	truncCap map[string]int // block key → highest output cap its summary was cut off at
 }
 
 // maxCompactionPendingRetries bounds how many times an incomplete pass is
@@ -818,11 +820,22 @@ func capCompressionInput(s string) string {
 // runs on without forcing thinking.type="disabled" (models such as Claude Sonnet
 // 5.5 reject {"type":"disabled"} with HTTP 400; inheriting the profile's working
 // thinking setting avoids sending an unsupported parameter, #550).
+//
+// A summary the model cut off at max_tokens is never retried unchanged: the cap
+// is doubled up to tokenCeiling, and a block still truncated at the ceiling is
+// split into halves that are summarised separately (up to
+// compactionMaxSplitDepth times) and joined. The caps already tried are
+// remembered per block, so a later round starts above them.
 func (c *Compactor) compress(ctx context.Context, g *coldGraph, b block, nodeByID map[int64]*db.Node) (string, error) {
+	return c.compressBlock(ctx, g, b, nodeByID, 0) // compaction_truncation.go
+}
+
+// compressOnce is one summary request with an output cap of tokens.
+func (c *Compactor) compressOnce(ctx context.Context, g *coldGraph, b block, nodeByID map[int64]*db.Node, tokens int) (string, error) {
 	req := llm.CompletionRequest{
 		System:    []string{compressionSystem},
 		Messages:  []llm.Message{llm.UserText(buildCompressionInput(g, b, nodeByID))},
-		MaxTokens: c.maxTokens(),
+		MaxTokens: tokens,
 	}
 	msg, stop, _, err := c.prov.Complete(ctx, req)
 	if err != nil && ctx.Err() == nil && llmpolicy.IsThinkingBetweenToolsError(err) && !llmpolicy.IsThinkingCompatibilityRetried(err) {
@@ -833,7 +846,7 @@ func (c *Compactor) compress(ctx context.Context, g *coldGraph, b block, nodeByI
 		return "", err
 	}
 	if stop == "max_tokens" || stop == "length" {
-		return "", fmt.Errorf("compaction summary truncated (%s)", stop)
+		return "", &compactionTruncatedError{stop: stop}
 	}
 	body := strings.TrimSpace(msg.Text())
 	if body == "" {

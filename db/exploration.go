@@ -2057,7 +2057,7 @@ func (s *ExplorationStore) ToolResultActivityContainingEvidence(nodeID int64, li
                              WHERE strpos(COALESCE(a.detail,''), line) > 0
                                 OR strpos(COALESCE(a.summary,''), line) > 0), E'\n')
 FROM activity a
-WHERE exploration_id=$1 AND node_id=$2 AND `+authoritativeToolResultFilter+`
+WHERE exploration_id=$1 AND node_id=$2 AND `+observedToolResultFilter+`
   AND EXISTS (SELECT 1 FROM unnest($3::text[]) AS line
               WHERE strpos(COALESCE(a.detail,''), line) > 0
                  OR strpos(COALESCE(a.summary,''), line) > 0)
@@ -2090,8 +2090,12 @@ ORDER BY id DESC LIMIT $4`, s.expID, nodeID, lines, evidenceMaxToolResults)
 	if !complete {
 		return 0, time.Time{}, false, true, false, nil
 	}
+	echoes, err := s.newLineEchoes(lines, inputs)
+	if err != nil {
+		return 0, time.Time{}, false, false, false, err
+	}
 	for _, r := range results {
-		if linesInToolInputs(r.matched, inputs, r.id) {
+		if echoes.echoedBefore(r.matched, r.id) {
 			echoed = true
 			continue
 		}
@@ -2147,8 +2151,8 @@ func EvidenceLinesIn(output string, quoted []string) bool {
 // line (EvidenceLinesIn).
 func (s *ExplorationStore) ToolResultContainsQuotedLines(activityID int64, quoted []string) (bool, error) {
 	var summary, detail string
-	err := s.db.QueryRow(`SELECT COALESCE(summary,''), COALESCE(detail,'') FROM activity
-WHERE exploration_id=$1 AND id=$2 AND `+authoritativeToolResultFilter, s.expID, activityID).Scan(&summary, &detail)
+	err := s.db.QueryRow(`SELECT COALESCE(summary,''), COALESCE(detail,'') FROM activity a
+WHERE exploration_id=$1 AND id=$2 AND `+observedToolResultFilter, s.expID, activityID).Scan(&summary, &detail)
 	if err == sql.ErrNoRows {
 		return false, nil
 	}
@@ -2161,6 +2165,7 @@ WHERE exploration_id=$1 AND id=$2 AND `+authoritativeToolResultFilter, s.expID, 
 // toolInput is the text of a recorded tool call's input.
 type toolInput struct {
 	id   int64
+	tool string // the recorded tool; for ExecuteExtraTool the tool it runs
 	text string
 }
 
@@ -2175,7 +2180,7 @@ func (s *ExplorationStore) toolInputsQuoting(beforeID int64, lines []string) (in
 	for i, line := range lines {
 		anchors[i] = jsonSafeRun(line)
 	}
-	rows, err := s.db.Query(`SELECT id, COALESCE(detail,'') FROM activity a
+	rows, err := s.db.Query(`SELECT id, COALESCE(tool,''), COALESCE(detail,'') FROM activity a
 WHERE exploration_id=$1 AND kind='tool_use' AND id < $2
   AND EXISTS (SELECT 1 FROM unnest($3::text[]) AS anchor WHERE strpos(COALESCE(a.detail,''), anchor) > 0)
 ORDER BY id DESC LIMIT $4`, s.expID, beforeID, anchors, evidenceMaxToolInputs+1)
@@ -2186,9 +2191,10 @@ ORDER BY id DESC LIMIT $4`, s.expID, beforeID, anchors, evidenceMaxToolInputs+1)
 	for rows.Next() {
 		var in toolInput
 		var detail string
-		if err := rows.Scan(&in.id, &detail); err != nil {
+		if err := rows.Scan(&in.id, &in.tool, &detail); err != nil {
 			return nil, false, err
 		}
+		in.tool = innerToolName(in.tool, detail)
 		in.text = detail + "\n" + jsonStrings(detail)
 		inputs = append(inputs, in)
 	}
@@ -2199,22 +2205,6 @@ ORDER BY id DESC LIMIT $4`, s.expID, beforeID, anchors, evidenceMaxToolInputs+1)
 		return nil, false, nil
 	}
 	return inputs, true, nil
-}
-
-// linesInToolInputs reports whether one of lines occurs in a tool input
-// recorded before activity beforeID.
-func linesInToolInputs(lines []string, inputs []toolInput, beforeID int64) bool {
-	for _, in := range inputs {
-		if in.id >= beforeID {
-			continue
-		}
-		for _, line := range lines {
-			if line != "" && strings.Contains(in.text, line) {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // jsonSafeRun returns the longest run of s made of printable ASCII that no JSON
@@ -2347,8 +2337,8 @@ func (s *ExplorationStore) ActivityMatchesProvenance(activityID int64, wantOpera
 		err = s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM activity
 WHERE exploration_id=$1 AND id=$2 AND worker='user' AND kind='user')`, s.expID, activityID).Scan(&ok)
 	} else {
-		err = s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM activity
-WHERE exploration_id=$1 AND id=$2 AND `+authoritativeToolResultFilter+`)`, s.expID, activityID).Scan(&ok)
+		err = s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM activity a
+WHERE exploration_id=$1 AND id=$2 AND `+observedToolResultFilter+`)`, s.expID, activityID).Scan(&ok)
 	}
 	return ok, err
 }
