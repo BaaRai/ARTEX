@@ -2152,6 +2152,7 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		ClearCustomHeaders  bool    `json:"clear_custom_headers"`
 		Streaming           *bool   `json:"streaming"`
 		ExtraBody           *string `json:"extra_body"`
+		CyberAccessProgram  *string `json:"cyber_access_program"`
 		// Prices shadow the embedded fields so an omitted one keeps the stored
 		// value instead of resetting it to 0 (every save rewrites all four).
 		PriceInputPerM      *float64 `json:"price_input_per_m"`
@@ -2178,6 +2179,11 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if body.CyberAccessProgram != nil {
+		p.CyberAccessProgram = *body.CyberAccessProgram
+	} else {
+		p.CyberAccessProgram = ""
+	}
 	key, opts, affinityErr := resolveAffinityInput(affinityInput{body.SessionHeaderKey, body.SessionHeaderMode, body.SessionRecoveryMode, body.PromptCacheKeyMode}, stored)
 	if affinityErr != nil {
 		writeErr(w, 400, affinityErr.Error())
@@ -2200,7 +2206,13 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		p.Proxy = stored.Proxy
 	}
 	sameRoute := stored != nil && sameLLMRoute(p.Format, p.BaseURL, p.Proxy, stored.Format, stored.BaseURL, stored.Proxy)
+	if body.CyberAccessProgram == nil && sameRoute {
+		p.CyberAccessProgram = stored.CyberAccessProgram
+	}
 	p.ExtraBody = resolveExtraBody(body.ExtraBody, stored, sameRoute)
+	if body.CyberAccessProgram != nil && strings.TrimSpace(*body.CyberAccessProgram) == "" {
+		p.ExtraBody = clearRawCyberAccessProgram(p.ExtraBody)
+	}
 	extra, err := agent.ParseExtraBody(p.ExtraBody)
 	if err != nil {
 		writeErr(w, 400, err.Error())
@@ -2268,6 +2280,13 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	if p.Format != "openai" || p.MaxTokensField != llm.MaxTokensFieldCompletion {
 		p.MaxTokensField = ""
 	}
+	p.CyberAccessProgram = strings.ToLower(strings.TrimSpace(p.CyberAccessProgram))
+	if p.Format != "openai-responses" {
+		p.CyberAccessProgram = ""
+	} else if p.CyberAccessProgram != "" && p.CyberAccessProgram != "standard" && p.CyberAccessProgram != "daybreak_blue" && p.CyberAccessProgram != "daybreak_red" {
+		writeErr(w, 400, "cyber_access_program must be standard, daybreak_blue, daybreak_red, or empty")
+		return
+	}
 	// Custom User-Agent: trim and reject control characters / over-long values so a
 	// bad value can never inject a header or bloat every request. "" = no override.
 	ua, err := agent.ValidateUserAgent(p.UserAgent)
@@ -2301,7 +2320,24 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	id, err := pg.SaveProfile(&p)
+	// Validate the fully merged provider config before persisting it. In
+	// particular, access_programs must be an object when the typed cyber choice
+	// is set, or the saved profile would not be buildable by runtime consumers.
+	if p.Format != "bedrock-gateway" {
+		validate := agent.ConfigFrom(p.Format, p.Model, p.BaseURL, p.APIKey, p.Proxy)
+		validate.CyberAccessProgram = p.CyberAccessProgram
+		validate.ExtraBody = p.ExtraBody
+		if _, err := validate.NewProvider(); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+	}
+	var id int64
+	if body.CyberAccessProgram == nil && sameRoute {
+		id, err = pg.SaveProfilePreservingCyberAccessProgram(&p)
+	} else {
+		id, err = pg.SaveProfile(&p)
+	}
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return

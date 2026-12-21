@@ -441,6 +441,10 @@ ALTER TABLE llm_profiles ADD  CONSTRAINT llm_profiles_format_check
 -- old configs behave exactly as before.
 ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS max_tokens       INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS max_tokens_field TEXT    NOT NULL DEFAULT '';
+ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS cyber_access_program TEXT NOT NULL DEFAULT '';
+ALTER TABLE llm_profiles DROP CONSTRAINT IF EXISTS llm_profiles_cyber_access_program_check;
+ALTER TABLE llm_profiles ADD CONSTRAINT llm_profiles_cyber_access_program_check
+    CHECK (cyber_access_program IN ('', 'standard', 'daybreak_blue', 'daybreak_red'));
 -- Same as format: drop then recreate, keeping every startup idempotent.
 ALTER TABLE llm_profiles DROP CONSTRAINT IF EXISTS llm_profiles_max_tokens_field_check;
 ALTER TABLE llm_profiles ADD  CONSTRAINT llm_profiles_max_tokens_field_check

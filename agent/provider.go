@@ -42,6 +42,10 @@ type Config struct {
 	BaseURL string
 	APIKey  string
 	Model   string
+	// CyberAccessProgram selects OpenAI's cyber access program for Responses API
+	// requests. Empty omits access_programs; accepted values are standard,
+	// daybreak_blue, and daybreak_red.
+	CyberAccessProgram string
 	// Proxy routes all LLM requests through the given proxy URL (http/https/socks5,
 	// optionally with user:pass@ credentials). Empty means direct — it does NOT
 	// fall back to the standard *_PROXY environment variables.
@@ -417,6 +421,13 @@ func sameOriginRedirect(req *http.Request, via []*http.Request) error {
 // limiter lives on the single provider instance — so planner + all workers +
 // main agent (which share this provider) are bounded by one shared rate limit.
 func (c Config) NewProvider() (llm.Provider, error) {
+	cyberProgram, err := normalizeCyberAccessProgram(c.CyberAccessProgram)
+	if err != nil {
+		return nil, err
+	}
+	if cyberProgram != "" && c.Format != llm.FormatOpenAIResponses {
+		return nil, errors.New("cyber access programs require the OpenAI Responses format")
+	}
 	sessionHeader := c.SessionHeaderKey
 	if c.Options != (llmpolicy.Options{}) {
 		sessionHeader = "" // Affinity owns the header only after explicit opt-in.
@@ -476,6 +487,10 @@ func (c Config) NewProvider() (llm.Provider, error) {
 	if err != nil {
 		return nil, err
 	}
+	extraBody, err = addCyberAccessProgram(extraBody, cyberProgram)
+	if err != nil {
+		return nil, err
+	}
 	if len(extraBody) > 0 {
 		if wireFormat != llm.FormatOpenAIResponses {
 			return nil, errors.New("extra arguments require the OpenAI Responses format")
@@ -519,6 +534,45 @@ func (c Config) NewProvider() (llm.Provider, error) {
 		return nil, err
 	}
 	return &affinityProvider{inner: inner}, nil
+}
+
+func normalizeCyberAccessProgram(raw string) (string, error) {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	switch v {
+	case "", "standard", "daybreak_blue", "daybreak_red":
+		return v, nil
+	default:
+		return "", fmt.Errorf("invalid cyber access program %q", raw)
+	}
+}
+
+// addCyberAccessProgram folds the provider selection into the existing extra
+// body merge path. Other access_programs members and RawMessage values remain
+// intact; an explicit profile selection owns only the "cyber" member.
+func addCyberAccessProgram(extra map[string]json.RawMessage, program string) (map[string]json.RawMessage, error) {
+	if program == "" {
+		return extra, nil
+	}
+	if extra == nil {
+		extra = make(map[string]json.RawMessage)
+	}
+	var programs map[string]json.RawMessage
+	if raw, ok := extra["access_programs"]; ok {
+		if err := json.Unmarshal(raw, &programs); err != nil || programs == nil {
+			return nil, errors.New("extra access_programs must be a JSON object when a cyber access program is selected")
+		}
+	}
+	if programs == nil {
+		programs = make(map[string]json.RawMessage)
+	}
+	value, _ := json.Marshal(program)
+	programs["cyber"] = value
+	merged, err := json.Marshal(programs)
+	if err != nil {
+		return nil, fmt.Errorf("encode access programs: %w", err)
+	}
+	extra["access_programs"] = merged
+	return extra, nil
 }
 
 // IsQuotaExhaustedMessage reports explicit balance, billing, credit, or

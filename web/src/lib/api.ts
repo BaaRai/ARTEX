@@ -1369,6 +1369,7 @@ export const api = {
     user_agent = "", // non-empty = the test overrides the User-Agent header with this value
     custom_headers = "",
     max_tokens_field?: string, // ""=max_tokens | "max_completion_tokens"; omitted = the stored profile's choice
+    cyber_access_program?: string,
     affinity?: Pick<LLMProfile, "session_header_mode" | "session_recovery_mode" | "prompt_cache_key_mode">,
     extra_body?: string, // JSON object merged into OpenAI Responses requests; omitted = use the stored profile's value
   ) =>
@@ -1394,6 +1395,7 @@ export const api = {
       user_agent,
       custom_headers,
       max_tokens_field,
+      ...(cyber_access_program !== undefined && { cyber_access_program }),
       ...affinity,
       extra_body,
     }),
@@ -1421,6 +1423,7 @@ export const api = {
     streaming?: boolean; // true (default) = streaming | false = non-streaming
     max_tokens?: number; // output cap per reply; 0 = not sent, the server default decides
     max_tokens_field?: string; // ""=max_tokens (default) | "max_completion_tokens" (openai format only)
+    cyber_access_program?: string; // Responses API: standard | daybreak_blue | daybreak_red
     extra_body?: string; // JSON object merged into top-level OpenAI Responses requests
     session_header_mode?: LLMProfile["session_header_mode"];
     session_recovery_mode?: LLMProfile["session_recovery_mode"];
