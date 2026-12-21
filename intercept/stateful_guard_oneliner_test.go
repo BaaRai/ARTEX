@@ -85,6 +85,19 @@ func TestClassifyHTTPActionLanguageOneLinerMutations(t *testing.T) {
 			wantHosts: []string{"target.lab.local"},
 		},
 		{
+			// curl_setopt($c, CURLOPT_POST, false) leaves the request a GET.
+			name:      "php_post_flag_false",
+			command:   `php -r '$c=curl_init("https://target.lab.local/api");curl_setopt($c,CURLOPT_POST,false);'`,
+			wantMut:   false,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "php_post_flag_true",
+			command:   `php -r '$c=curl_init("https://target.lab.local/api");curl_setopt($c,CURLOPT_POST,true);'`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
 			// No HTTP client in the one-liner: nothing to lease, and a bare host
 			// name is not a declared target.
 			name:      "php_no_http",
