@@ -96,6 +96,7 @@ import {
   VERIFICATION_META,
   VERIFICATION_STATUSES,
 } from "./_components/findings-table";
+import { type BulkDeleteFindingVariables, invalidateBulkDeleteQueries } from "./_state/bulk-delete-invalidation";
 import { deleteFindingsInBatches } from "./_state/delete-finding-batches";
 import {
   createInitialFindingsPageState,
@@ -235,6 +236,8 @@ export default function FindingsPage() {
   const retestFinding = retest.finding;
 
   const queryClient = useQueryClient();
+  const currentCompany = React.useRef(company);
+  currentCompany.current = company;
   const filterQuery = { severity, status, reportState, verificationStatus, vulnclass, query, sort, company, task };
 
   // The asset view's right-hand list = the flat list + a filter for the selected subtree, so both views share one list state.
@@ -553,7 +556,7 @@ export default function FindingsPage() {
   });
 
   const bulkDelete = useMutation({
-    mutationFn: (ids: string[]) =>
+    mutationFn: ({ ids }: BulkDeleteFindingVariables) =>
       deleteFindingsInBatches(ids, api.bulkDeleteFindings, (batch) => {
         dispatch({ type: "selection/changed", ids: batch, selected: false });
       }),
@@ -565,15 +568,8 @@ export default function FindingsPage() {
         toast.success(t("Deleted {count} findings", { count: result.deleted }));
       }
     },
-    onSettled: async (_result, _error, ids) => {
-      await Promise.all([
-        refreshQueries(queryClient, { queryKey: queryKeys.findingsPageAll() }),
-        refreshQueries(queryClient, { queryKey: queryKeys.findingGroupsAll() }),
-        refreshQueries(queryClient, { queryKey: queryKeys.findingAssetTreeAll() }),
-        refreshQueries(queryClient, { queryKey: queryKeys.findingStats(company) }),
-        ...ids.map((id) => refreshQueries(queryClient, { queryKey: queryKeys.getFindingAll(id) })),
-      ]);
-    },
+    onSettled: async (_result, _error, variables) =>
+      invalidateBulkDeleteQueries(queryClient, variables, currentCompany.current),
   });
   const bulkBusy = bulkUpdate.isPending || bulkDelete.isPending;
   const applyBulkStatus = (next: FindingStatus) => {
@@ -587,7 +583,7 @@ export default function FindingsPage() {
 
   const deleteSelectedFindings = () => {
     if (selectedIds.size === 0 || bulkBusy) return;
-    bulkDelete.mutate([...selectedIds]);
+    bulkDelete.mutate({ ids: [...selectedIds], companyId: company });
   };
 
   // Inline editable buffer: the expanded row's name/category/severity, initialized from the row on expand and cleared on collapse.
