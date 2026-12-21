@@ -1315,7 +1315,7 @@ menggunakan proyek ini berarti kamu telah membaca, memahami dan menyetujui semua
 > **Perubahan yang memutus kompatibilitas:** `ARTEX_SANDBOX` default-nya `required`. Perintah agent
 > (`Bash`, shell, tool perintah/skrip kustom) dieksekusi di dalam container `artex-worker`
 > sekali pakai per tugas via `artex-runner`, bukan di container panel.
-> Jika `artex-runner` tidak tersedia, ARTEX menolak memulai tugas dan menghentikan
+> Jika `artex-runner` tidak tersedia, ARTEX menolak memulai tugas dan menjeda
 > tugas yang berjalan tanpa fallback lokal. Untuk keluar secara eksplisit demi
 > pengembangan lokal, set `ARTEX_SANDBOX=off` (mencatat banner startup yang mencolok dan menulis
 > `sandbox=off` ke event log setiap tugas).
