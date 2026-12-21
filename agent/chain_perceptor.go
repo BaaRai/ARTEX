@@ -797,6 +797,7 @@ func detectInfoGainStagnationWithOptions(done, facts, findings []*db.Node, ctx s
 		if n.ID < d.firstID {
 			d.firstID = n.ID
 			d.summary = summ
+			d.host = h
 		}
 		d.repeats++
 	}

@@ -410,6 +410,9 @@ CREATE TABLE IF NOT EXISTS llm_profiles (
     user_agent       TEXT NOT NULL DEFAULT '',
     custom_headers   TEXT NOT NULL DEFAULT '',
     extra_body       TEXT NOT NULL DEFAULT '{}',
+    -- LLM response header and idle read timeout in seconds: 0 = inherit server limits, -1 = no timeout, >0 = seconds.
+    request_timeout_seconds INTEGER NOT NULL DEFAULT 0
+        CHECK (request_timeout_seconds >= -1 AND request_timeout_seconds <= 86400),
     -- Retry overrides: attempts 0=use global default / -1=disable / >0=use this value; interval 0=use default exponential backoff / >0=fixed milliseconds.
     -- The three groups correspond to connect retry, empty-response retry, and same-provider safe-window retry; see the ALTER comment below.
     retry_connect_attempts    INTEGER NOT NULL DEFAULT 0,
@@ -789,7 +792,7 @@ WHERE t.active_llm_profile_id IS NULL
 CREATE TABLE IF NOT EXISTS task_scope (
     id          BIGSERIAL PRIMARY KEY,
     task_id     BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-    kind        TEXT NOT NULL CHECK (kind IN ('company','root_domain','subdomain','ip','cidr','icp','keyword','app')),
+    kind        TEXT NOT NULL CHECK (kind IN ('company','root_domain','subdomain','exact_host','ip','cidr','icp','keyword','app')),
     company_id  BIGINT REFERENCES companies(id) ON DELETE CASCADE,  -- kind='company'
     domain      TEXT,          -- root_domain / subdomain
     net         CIDR,          -- ip / cidr
@@ -805,7 +808,7 @@ ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS approved_by_operator BOOLEAN NOT
 ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS value TEXT;
 ALTER TABLE task_scope DROP CONSTRAINT IF EXISTS task_scope_kind_check;
 ALTER TABLE task_scope ADD CONSTRAINT task_scope_kind_check
-    CHECK (kind IN ('company','root_domain','subdomain','ip','cidr','icp','keyword','app'));
+    CHECK (kind IN ('company','root_domain','subdomain','exact_host','ip','cidr','icp','keyword','app'));
 DO $$
 BEGIN
     IF NOT EXISTS (
@@ -1714,6 +1717,9 @@ CREATE TABLE IF NOT EXISTS coverage_frontier (
     evidence        TEXT NOT NULL DEFAULT '',
     waiver_reason   TEXT NOT NULL DEFAULT '',
     waived_by       TEXT NOT NULL DEFAULT '',
+    stagnation_count INTEGER NOT NULL DEFAULT 0,
+    last_stagnation_exchange_id TEXT NOT NULL DEFAULT '',
+    last_stagnation_at TIMESTAMPTZ,
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 ALTER TABLE coverage_frontier ADD COLUMN IF NOT EXISTS vector TEXT NOT NULL DEFAULT '';
@@ -1758,3 +1764,27 @@ CREATE INDEX IF NOT EXISTS idx_coverage_frontier_task_state ON coverage_frontier
 CREATE INDEX IF NOT EXISTS idx_coverage_frontier_task_asset ON coverage_frontier(task_id, state, asset_id);
 CREATE UNIQUE INDEX IF NOT EXISTS coverage_ledger_task_cell_uidx ON coverage_ledger(task_id, surface, risk_area, vector);
 CREATE UNIQUE INDEX IF NOT EXISTS coverage_frontier_task_cell_uidx ON coverage_frontier(task_id, surface, risk_area, actor, vector);
+
+-- Approved extra directories for a task's worker filesystem policy. The agent
+-- requests a path (source='agent'); artex-runner forwards only approved rows,
+-- which artex-exec-wrap enforces with Landlock. decided_by records whether the
+-- LLM review ('model') or an operator ('human') settled the request.
+CREATE TABLE IF NOT EXISTS task_path_scope (
+    id                  BIGSERIAL PRIMARY KEY,
+    task_id             BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    path                TEXT NOT NULL,
+    access              TEXT NOT NULL CHECK (access IN ('read','write')),
+    source              TEXT NOT NULL DEFAULT 'agent' CHECK (source IN ('agent','manual')),
+    request_reason      TEXT,
+    reason              TEXT,
+    approved_by_operator BOOLEAN NOT NULL DEFAULT FALSE,
+    decided_by          TEXT NOT NULL DEFAULT '' CHECK (decided_by IN ('', 'model', 'human')),
+    decision_reason     TEXT,
+    decision_audit      JSONB,
+    review_claim        TEXT NOT NULL DEFAULT '',
+    review_claimed_at   TIMESTAMPTZ,
+    reviewed_at         TIMESTAMPTZ,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (task_id, path, access)
+);
+CREATE INDEX IF NOT EXISTS idx_task_path_scope_task ON task_path_scope(task_id);
