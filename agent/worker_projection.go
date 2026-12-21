@@ -214,7 +214,8 @@ func hostMatchesBoundary(hosts []string, text string) bool {
 			start := idx + pos
 			end := start + len(h)
 			leftOK := start == 0 || !isHostTokenChar(lower[start-1])
-			rightOK := end == len(lower) || !isHostTokenChar(lower[end])
+			rightOK := end == len(lower) || !isHostTokenChar(lower[end]) ||
+				(lower[end] == '.' && (end+1 == len(lower) || !isHostTokenChar(lower[end+1])))
 			if leftOK && rightOK {
 				return true
 			}
