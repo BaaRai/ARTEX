@@ -796,12 +796,11 @@ func detectInfoGainStagnationWithOptions(done, facts, findings []*db.Node, ctx s
 		if fp == "" {
 			continue
 		}
-		key := fp + "\x00" + strings.ToLower(strings.TrimSpace(h))
-		d, ok := dirs[key]
+		d, ok := dirs[fp]
 		if !ok {
 			d = &dirAcc{firstID: n.ID, summary: summ, host: h}
-			dirs[key] = d
-			dirOrder = append(dirOrder, key)
+			dirs[fp] = d
+			dirOrder = append(dirOrder, fp)
 		}
 		if n.ID < d.firstID {
 			d.firstID = n.ID

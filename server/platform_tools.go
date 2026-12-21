@@ -566,13 +566,23 @@ func (s *Server) toolUpdateMCP() actool.CoreTool {
 				return actool.Errorf(fmt.Sprintf("mcp does not exist: id=%d", a.ID)), nil
 			}
 			updated := a.toDB()
-			configChanged := !sameMCPConnectionConfig(stored, updated)
+			var configChanged bool
 			if envOmitted {
-				if configChanged && len(stored.Env) > 0 && string(stored.Env) != "{}" && string(stored.Env) != "null" {
+				// Compare with stored Env carried over so an omitted env alone
+				// does not look like a destination change during a rename or
+				// timeout update. Only a real connection change requires
+				// explicit env so stored credentials are never sent elsewhere.
+				candidate := a.toDB()
+				candidate.Env = stored.Env
+				destChanged := !sameMCPConnectionConfig(stored, candidate)
+				if destChanged && len(stored.Env) > 0 && string(stored.Env) != "{}" && string(stored.Env) != "null" {
 					return actool.Errorf("changing MCP connection settings (transport, url, command, or args) requires explicit env values so stored credentials are not sent to a new destination"), nil
 				}
 				a.Env = stored.Env
 				updated = a.toDB()
+				configChanged = destChanged
+			} else {
+				configChanged = !sameMCPConnectionConfig(stored, updated)
 			}
 			// Write only against the revision just read: preserved fields came
 			// from it, and writing them over a concurrent operator edit would
