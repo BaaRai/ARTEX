@@ -96,6 +96,9 @@ func (s *Server) occupiesConcurrencySlot(t *Task) bool {
 	if lifecycle.Queued || lifecycle.Paused || isTerminalStatus(lifecycle.Status) {
 		return false
 	}
+	if _, pending := s.restorePending.Load(t.ID); pending {
+		return false
+	}
 	// Deletion temporarily pauses the Engine but has not committed yet. Preserve
 	// the task's slot until PostgreSQL deletion succeeds; otherwise FIFO promotion
 	// during the drain window could over-admit if deletion later aborts and the

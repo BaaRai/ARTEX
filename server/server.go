@@ -117,6 +117,10 @@ type Server struct {
 	// scheduler tick and an HTTP settings change / task creation can't both count
 	// free slots off the same snapshot and over-promote past the limit.
 	concMu sync.Mutex
+	// restorePending holds task IDs awaiting restore admission so not-yet-admitted
+	// candidates are excluded from occupiesConcurrencySlot without pausing or
+	// killing processes before admission.
+	restorePending sync.Map
 
 	readyPG readyCache
 
@@ -444,10 +448,10 @@ func (s *Server) restoreTaskRuntimes() {
 	// tasks than the current cap must queue the excess instead of starting every
 	// loop. Paused tasks keep idle loops (only the operator resumes them); queued
 	// tasks are promoted by reconcileConcurrency as slots allow.
-	// Pause restore candidates in-memory before admission so not-yet-admitted
-	// tasks do not count against each other in runningTaskCount. Paused tasks
-	// keep idle loops (only the operator resumes them); queued tasks are
-	// promoted by reconcileConcurrency as slots allow.
+	// Track restore candidates in restorePending before admission so not-yet-admitted
+	// tasks do not count against each other in runningTaskCount without triggering
+	// pause/process-kill overhead. Paused tasks keep idle loops (only the operator
+	// resumes them); queued tasks are promoted by reconcileConcurrency as slots allow.
 	var candidates []*Task
 	for _, t := range m.List() {
 		lifecycle := t.lifecycleSnapshot()
@@ -457,11 +461,15 @@ func (s *Server) restoreTaskRuntimes() {
 		case lifecycle.Paused || s.engine.IsPaused(t.ID):
 			s.engine.Run(s.ctx, t)
 		default:
-			s.engine.Pause(t.ID, agent.Causef("restore_admission", "task awaiting restore admission",
-				"the task is being re-admitted through the concurrency scheduler after restart"))
+			s.restorePending.Store(t.ID, struct{}{})
 			candidates = append(candidates, t)
 		}
 	}
+	defer func() {
+		for _, t := range candidates {
+			s.restorePending.Delete(t.ID)
+		}
+	}()
 	for _, t := range candidates {
 		// blockTimeoutRevive: a task the deadline coordinator timed out after
 		// the snapshot above must not be revived automatically by restore.
@@ -477,6 +485,7 @@ func (s *Server) restoreTaskRuntimes() {
 				}
 			}
 		}
+		s.restorePending.Delete(t.ID)
 	}
 	// Operator messages accepted before the restart are replayed once their
 	// task is admitted again; paused/queued tasks keep them until the operator
