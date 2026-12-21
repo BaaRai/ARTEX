@@ -1087,6 +1087,9 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/workspace/upload", perm.Authenticated, s.wsUpload)
 	s.handle(mux, "GET /api/tasks/{id}/scope", perm.Authenticated, s.taskScopeList)
 	s.handle(mux, "POST /api/tasks/{id}/scope", perm.Authenticated, s.taskScopeAdd)
+	s.handle(mux, "GET /api/tasks/{id}/path-scope", perm.Authenticated, s.taskPathScopeList)
+	s.handle(mux, "POST /api/tasks/{id}/path-scope", perm.Authenticated, s.taskPathScopeAdd)
+	s.handle(mux, "DELETE /api/tasks/{id}/path-scope/{row}", perm.Authenticated, s.taskPathScopeDelete)
 	s.handle(mux, "DELETE /api/tasks/{id}/scope/{sid}", perm.Authenticated, s.taskScopeDelete)
 	s.handle(mux, "GET /api/tasks/{id}/goals", perm.Authenticated, s.listGoals)                       // goal management: list all goals of this task
 	s.handle(mux, "POST /api/tasks/{id}/goals", perm.Authenticated, s.addGoal)                        // goal management: human-added goal (revives the task)
@@ -2810,6 +2813,102 @@ func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
 		log.Printf("[tasks] refresh companies of task %s: %v", t.ID, err)
 	}
 	writeJSON(w, 200, ts)
+}
+
+// taskPathScopeList returns the task's filesystem grant requests and approvals.
+// Approved rows are what artex-runner forwards to the worker's Landlock policy.
+func (s *Server) taskPathScopeList(w http.ResponseWriter, r *http.Request) {
+	t, ok := s.m.Task(r.PathValue("id"))
+	if !ok {
+		writeErr(w, 404, "task not found")
+		return
+	}
+	as := s.m.Assets()
+	if as == nil {
+		writeErr(w, 503, "asset store not enabled")
+		return
+	}
+	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	rows, err := as.ListTaskPathScopeContext(r.Context(), taskID)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"path_scope": rows})
+}
+
+// taskPathScopeAdd is the operator's approval: it records (and approves) one
+// extra directory for the task's worker policy.
+func (s *Server) taskPathScopeAdd(w http.ResponseWriter, r *http.Request) {
+	t, ok := s.m.Task(r.PathValue("id"))
+	if !ok {
+		writeErr(w, 404, "task not found")
+		return
+	}
+	as := s.m.Assets()
+	if as == nil {
+		writeErr(w, 503, "asset store not enabled")
+		return
+	}
+	var body struct {
+		Path   string `json:"path"`
+		Access string `json:"access"`
+		Reason string `json:"reason"`
+	}
+	dec := json.NewDecoder(r.Body)
+	if dec.Decode(&body) != nil || dec.Decode(new(any)) != io.EOF {
+		writeErr(w, 400, "invalid JSON")
+		return
+	}
+	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	ts, err := as.AddOperatorPathScopeContext(r.Context(), taskID, body.Path, body.Access, body.Reason)
+	if err != nil {
+		switch {
+		case errors.Is(err, db.ErrPathScopeBusy):
+			writeErr(w, http.StatusConflict, "path grant in use, retry approval after the active command ends")
+		case errors.Is(err, db.ErrPathScopeInvalid):
+			writeErr(w, http.StatusBadRequest, err.Error())
+		case errors.Is(err, db.ErrPathScopeTaskNotFound):
+			writeErr(w, http.StatusNotFound, "task not found")
+		default:
+			writeErr(w, http.StatusInternalServerError, "could not save path scope")
+		}
+		return
+	}
+	writeJSON(w, 200, ts)
+}
+
+func (s *Server) taskPathScopeDelete(w http.ResponseWriter, r *http.Request) {
+	t, ok := s.m.Task(r.PathValue("id"))
+	if !ok {
+		writeErr(w, 404, "task not found")
+		return
+	}
+	as := s.m.Assets()
+	if as == nil {
+		writeErr(w, 503, "asset store not enabled")
+		return
+	}
+	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	rowID, err := strconv.ParseInt(r.PathValue("row"), 10, 64)
+	if err != nil {
+		writeErr(w, 400, "invalid path scope id")
+		return
+	}
+	removed, err := as.DeleteTaskPathScopeContext(r.Context(), taskID, rowID)
+	if errors.Is(err, db.ErrPathScopeBusy) {
+		writeErr(w, http.StatusConflict, "path grant in use, retry removal after the active command ends")
+		return
+	}
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if !removed {
+		writeErr(w, 404, "path scope not found")
+		return
+	}
+	writeJSON(w, 200, map[string]any{"deleted": true})
 }
 
 func (s *Server) taskScopeDelete(w http.ResponseWriter, r *http.Request) {

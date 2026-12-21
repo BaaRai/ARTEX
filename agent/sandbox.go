@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/landlock"
 	"github.com/Autumn-27/artex/sandbox"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -82,6 +84,18 @@ type SandboxRunInfo struct {
 	ResolveScope func() (domains, cidrs []string)
 	// RefreshScope reads approved scope before subsequent commands and dials.
 	RefreshScope func(context.Context) ([]string, []string, error)
+	// PinPathGrants reads and protects live approvals during a direct
+	// dispatch. No callback means base policy only. Never cache these rights.
+	PinPathGrants func(context.Context) ([]sandbox.PathGrant, func(), error)
+	// ReviewPathAccess asks the configured LLM fallback judge whether a
+	// path_access request may be auto-approved. nil, disabled, or any non-allow
+	// verdict leaves the request pending for an operator.
+	ReviewPathAccess func(context.Context, string, json.RawMessage) (intercept.Decision, bool)
+	// PathAccessReviewCurrent verifies inside the settlement transaction that
+	// the judge configuration and model profile which produced an automatic
+	// allow are still enabled and unchanged, locking them until commit. nil,
+	// false or an error declines the automatic approval for an operator.
+	PathAccessReviewCurrent func(context.Context, *sql.Tx, intercept.Decision) (bool, error)
 	// NetworkAccessRules only checks declarations. Existing target gates still enforce block rules.
 	NetworkAccessRules NetworkAccessRuleReader
 	// ResolveDeny, when non-nil, refreshes DenyRules on each sandbox execution
@@ -211,6 +225,22 @@ func execInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		ScopeCIDRs:   info.ScopeCIDRs,
 		DenyRules:    info.DenyRules,
 		Capture:      capCfg,
+	}
+	if info.PinPathGrants != nil {
+		grants, release, err := info.PinPathGrants(ctx)
+		if err != nil {
+			return sandbox.ExecResponse{}, fmt.Errorf("cannot read approved path grants: %w", err)
+		}
+		if len(grants) > 0 && release == nil {
+			return sandbox.ExecResponse{}, errors.New("unprotected path grants")
+		}
+		if release != nil {
+			defer release()
+		}
+		if err := ctx.Err(); err != nil {
+			return sandbox.ExecResponse{}, err
+		}
+		req.PathGrants = grants
 	}
 	resp, err := ex.Runner.Exec(ctx, info.TaskID, req)
 	if err == nil {
@@ -400,21 +430,56 @@ func formatPreemptedSandboxExecResult(resp sandbox.ExecResponse, tc *actool.Tool
 	return actool.Text(out)
 }
 
-func formatSandboxExecResult(resp sandbox.ExecResponse, tc *actool.ToolContext) actool.Result {
+// FormatSandboxOutput joins a command's stdout and stderr the way tool results
+// have always shown them and moves the worker's policy diagnostics to the front.
+// actool.Capture keeps only the head of an oversized result, so a chatty command
+// would otherwise hide the one line that says what the policy did.
+//
+// Only stderr is inspected, and only for the wrapper's own notices and the
+// runner's "[sandbox]" hint: a command that prints "[sandbox] ..." on stdout is
+// ordinary output and keeps its order.
+func FormatSandboxOutput(stdout, stderr string) string {
+	diag, rest := splitPolicyDiagnostics(stderr)
 	var b strings.Builder
-	if resp.Stdout != "" {
-		b.WriteString(resp.Stdout)
-	}
-	if resp.Stderr != "" {
+	appendPart := func(part string) {
+		if part == "" {
+			return
+		}
 		if b.Len() > 0 && !strings.HasSuffix(b.String(), "\n") {
 			b.WriteByte('\n')
 		}
-		b.WriteString(resp.Stderr)
+		b.WriteString(part)
 	}
+	appendPart(strings.Join(diag, "\n"))
+	appendPart(stdout)
+	appendPart(strings.Join(rest, "\n"))
+	return b.String()
+}
+
+// splitPolicyDiagnostics separates the worker's policy lines from the rest of a
+// stderr stream.
+func splitPolicyDiagnostics(stderr string) (diag, rest []string) {
+	if stderr == "" {
+		return nil, nil
+	}
+	for _, line := range strings.Split(stderr, "\n") {
+		if strings.Contains(line, landlock.DegradedNotice) || strings.Contains(line, landlock.RefusedNotice) || strings.HasPrefix(line, "[sandbox] ") {
+			diag = append(diag, line)
+			continue
+		}
+		rest = append(rest, line)
+	}
+	return diag, rest
+}
+
+func formatSandboxExecResult(resp sandbox.ExecResponse, tc *actool.ToolContext) actool.Result {
+	// FormatSandboxOutput already joins the streams and moves the worker's own
+	// policy line (warning, refusal or hint) to the front, which keeps that one
+	// diagnostic visible when actool.Capture cuts an oversized result to its head.
+	out := FormatSandboxOutput(resp.Stdout, resp.Stderr)
 	if resp.Truncated {
-		b.WriteString("\n[output truncated at 1 MiB]")
+		out += "\n[output truncated at 1 MiB]"
 	}
-	out := b.String()
 	if tc != nil {
 		out = actool.Capture(tc, out)
 	}
