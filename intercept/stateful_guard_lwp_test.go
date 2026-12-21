@@ -66,6 +66,39 @@ func TestClassifyHTTPActionPerlLWPMutations(t *testing.T) {
 			wantHosts: []string{"target.lab.local"},
 		},
 		{
+			// Getopt::Long bundling: -um POST sets the method.
+			name:      "lwp_request_bundled_method",
+			command:   `lwp-request -um POST https://target.lab.local/api`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "lwp_request_bundled_method_attached",
+			command:   `lwp-request -umPOST https://target.lab.local/api`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// The client keeps one scalar option, so the last -m wins.
+			name:      "lwp_request_last_method_wins",
+			command:   `DELETE -m GET -m DELETE https://target.lab.local/api`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// -- ends the options: the trailing -m GET is a URL argument.
+			name:      "lwp_request_double_dash_ends_options",
+			command:   `DELETE -- https://target.lab.local/api -m GET`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "lwp_request_bundled_read_method",
+			command:   `lwp-request -um GET https://target.lab.local/api`,
+			wantMut:   false,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
 			// The method option is read from the arguments: a header value that
 			// merely contains "-m POST" does not make this GET a mutation.
 			name:      "lwp_request_header_mentioning_method",

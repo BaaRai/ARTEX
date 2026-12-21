@@ -9,10 +9,14 @@ import "strings"
 //     arguments as the body;
 //   - lwp-request takes the method from -m/--method.
 //
-// The method option is read from the parsed arguments, not from the command
-// text, so a header value that merely contains "-m POST" (lwp-request -H
-// 'X-Note: -m POST' …) does not make a GET look mutating. An explicit method on
-// the named programs is honoured the same way: POST -m GET is a read.
+// The method is read the way Getopt::Long reads it, from the arguments and not
+// from the command text: bundling is on, so -um POST and -umPOST set the method,
+// other value-taking short options (-b -t -i -c -C -H -p -o) consume their value
+// instead of letting it be scanned as an option, -- ends the options, and the
+// last -m wins because the client keeps one scalar. A header value that merely
+// contains "-m POST" (lwp-request -H 'X-Note: -m POST' …) therefore does not
+// make a GET look mutating, and an explicit read method on the named programs is
+// honoured: POST -m GET is a read.
 //
 // prog is already lower-cased and reduced to the program name.
 func mutatingPerlLWP(prog string, rest []callWord) bool {
@@ -29,26 +33,66 @@ func mutatingPerlLWP(prog string, rest []callWord) bool {
 	return false
 }
 
+// lwpValueShorts are lwp-request's short options that take a value.
+const lwpValueShorts = "btichHCpo"
+
+// lwpValueLongs are lwp-request's long options that take a value.
+var lwpValueLongs = map[string]bool{
+	"header": true, "user": true, "proxy": true, "accept": true,
+	"content-type": true, "output": true, "request-timeout": true, "base": true,
+}
+
 // lwpMethodOption reads the method option of libwww-perl's clients, which spell
-// it -m/--method rather than curl's -X: -m POST, -mPOST, --method POST and
-// --method=POST.
+// it -m/--method rather than curl's -X, and returns the last one given.
 func lwpMethodOption(rest []callWord) (string, bool) {
+	method, found := "", false
 	for i := 0; i < len(rest); i++ {
 		w := rest[i]
 		if !w.Literal {
 			continue
 		}
 		v := w.Value
-		switch {
-		case v == "-m" || v == "--method":
-			if i+1 < len(rest) && rest[i+1].Literal {
-				return rest[i+1].Value, true
+		if v == "--" {
+			break
+		}
+		if strings.HasPrefix(v, "--") {
+			name, val, hasVal := strings.Cut(v[2:], "=")
+			switch {
+			case name == "method" && hasVal:
+				method, found = val, true
+			case name == "method":
+				if i+1 < len(rest) && rest[i+1].Literal {
+					method, found = rest[i+1].Value, true
+					i++
+				}
+			case !hasVal && lwpValueLongs[name]:
+				i++
 			}
-		case strings.HasPrefix(v, "--method="):
-			return v[len("--method="):], true
-		case strings.HasPrefix(v, "-m") && len(v) > 2:
-			return v[2:], true
+			continue
+		}
+		if !strings.HasPrefix(v, "-") || len(v) < 2 {
+			continue
+		}
+		// A bundle of short options: scan the characters, because -um POST sets
+		// the method while -H takes the next word as its value.
+		for j := 1; j < len(v); j++ {
+			c := v[j]
+			if c == 'm' {
+				if j+1 < len(v) {
+					method, found = v[j+1:], true
+				} else if i+1 < len(rest) && rest[i+1].Literal {
+					method, found = rest[i+1].Value, true
+					i++
+				}
+				break
+			}
+			if strings.IndexByte(lwpValueShorts, c) >= 0 {
+				if j+1 == len(v) {
+					i++ // the value is the next word
+				}
+				break
+			}
 		}
 	}
-	return "", false
+	return method, found
 }
