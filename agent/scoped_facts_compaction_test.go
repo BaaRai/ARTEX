@@ -260,6 +260,11 @@ func TestPlannerCompactionThresholdAndInvariants(t *testing.T) {
 		})
 	}
 	recentFacts = append(recentFacts, map[string]any{"id": 300, "summary": "unique finding-fact UNIQUE-FACT-SUMMARY"})
+	st := 200
+	recentFacts = append(recentFacts, map[string]any{
+		"id": 301, "summary": "valid authenticated session identifier SESSION-ID-MUST-SURVIVE",
+		"outcome": "inferred", "observation_scope": &FactObservationScope{Host: "api.example.test", Path: "/items/50", Method: "GET", Actor: "user", StatusCode: &st},
+	})
 	data := map[string]any{
 		"task":                    map[string]any{"goal": "long horizon"},
 		"done_intents_total":      14,
@@ -307,7 +312,7 @@ func TestPlannerCompactionThresholdAndInvariants(t *testing.T) {
 	for _, needle := range []string{
 		"ACTIVE-OPEN-SUMMARY", "ACTIVE-RUNNING-SUMMARY", "ACTIVE-BLOCKED-SUMMARY",
 		"FINDING-SUMMARY-MUST-SURVIVE", "OBSERVED-DELTA-MUST-SURVIVE", "UNIQUE-FACT-SUMMARY",
-		"UNCONSUMED_CAUSAL_LEAD", "UNTESTED_CANDIDATE_VHOST",
+		"SESSION-ID-MUST-SURVIVE", "UNCONSUMED_CAUSAL_LEAD", "UNTESTED_CANDIDATE_VHOST",
 	} {
 		if !strings.Contains(after, needle) {
 			t.Fatalf("compacted render lost invariant %q:\n%s", needle, after)

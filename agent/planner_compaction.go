@@ -375,7 +375,7 @@ func compactPlannerOverviewHistory(data map[string]any) map[string]any {
 			continue
 		}
 		k := factOrder[i]
-		if plannerFactOutcomePreserved(info.outcome) {
+		if plannerFactOutcomePreserved(info.outcome) || stateBearingFactRe.MatchString(info.summary) {
 			keepFact[i] = true
 			getAccum(info.host, info.route).addFact(info, false)
 			seenSurface[k] = true
