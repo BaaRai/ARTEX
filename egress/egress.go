@@ -173,6 +173,7 @@ type hostState struct {
 	slots     chan struct{}
 	tokens    float64
 	last      time.Time
+	reserved  int       // tokens reserved so far
 	notBefore time.Time // end of a 429/503 backoff
 	// noise counter of the current minute, and the peak per minute so far
 	sent, dupes, inflight, peakInflight, peakRPM int
@@ -246,18 +247,26 @@ func (g *Governor) acquire(ctx context.Context, key string) (release func(), err
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	for wait := g.reserve(h); ; {
+	wait, n := g.reserve(h)
+	for {
 		if err = sleep(ctx, wait+g.jitter()); err == nil {
 			select {
 			case g.global <- struct{}{}:
+				// select picks at random when ctx has ended too.
+				if err = ctx.Err(); err != nil {
+					<-g.global
+				}
 			case <-ctx.Done():
 				err = ctx.Err()
 			}
 		}
 		if err != nil {
-			// Nothing was sent: give the token back.
+			// Nothing was sent: give the token back, unless a later request
+			// already has its turn after this one.
 			g.mu.Lock()
-			h.tokens = min(float64(g.p.Burst), h.tokens+1)
+			if h.reserved == n {
+				h.tokens++
+			}
 			g.mu.Unlock()
 			<-h.slots
 			return nil, err
@@ -280,14 +289,16 @@ func (g *Governor) acquire(ctx context.Context, key string) (release func(), err
 	}, nil
 }
 
-// reserve takes a token from h and returns how long to wait for it.
-func (g *Governor) reserve(h *hostState) time.Duration {
+// reserve takes a token from h and returns how long to wait for it, and its
+// number among the tokens taken.
+func (g *Governor) reserve(h *hostState) (wait time.Duration, n int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := time.Now()
 	h.tokens = min(float64(g.p.Burst), h.tokens+now.Sub(h.last).Seconds()*g.p.RPS) - 1
 	h.last = now
-	return max(time.Duration(-h.tokens/g.p.RPS*float64(time.Second)), h.notBefore.Sub(now), 0)
+	h.reserved++
+	return max(time.Duration(-h.tokens/g.p.RPS*float64(time.Second)), h.notBefore.Sub(now), 0), h.reserved
 }
 
 // backoff is the wait after a 429/503: Retry-After (seconds or HTTP date), else
