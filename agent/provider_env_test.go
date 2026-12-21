@@ -71,6 +71,7 @@ func TestNormalizeOllamaBaseURL(t *testing.T) {
 		{"trailing slash", "http://host:11434/", "http://host:11434/v1"},
 		{"v1 base", "http://host:11434/v1", "http://host:11434/v1"},
 		{"full endpoint", "http://host:11434/v1/chat/completions", "http://host:11434/v1"},
+		{"full endpoint with space and slash", "http://host:11434/v1/chat/completions /", "http://host:11434/v1"},
 		{"full endpoint with trailing slash", "http://host:11434/v1/chat/completions/", "http://host:11434/v1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
