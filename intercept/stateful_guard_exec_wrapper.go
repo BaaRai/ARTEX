@@ -1,18 +1,8 @@
 package intercept
 
 import (
-	"regexp"
 	"strings"
 )
-
-// findExecRe finds find's exec predicates. Their child command is a separate
-// argv, not a shell payload, so the shell parser never descends into it.
-var findExecRe = regexp.MustCompile(`(?i)(?:^|\s)(?:-exec(?:dir)?|-ok(?:dir)?)\s`)
-
-// findExecChildEnd is where a find -exec child ends: the ';' terminator
-// (escaped or quoted) runs one command per file, '+' runs one command with
-// every file appended.
-var findExecChildEndRe = regexp.MustCompile(`(?:^|\s)\\?;|\s\+\s|$`)
 
 // mutatingThroughExecWrapper reports whether the command that a find -exec or a
 // GNU parallel invocation runs is a mutating HTTP call. Both keep their child as
@@ -20,45 +10,121 @@ var findExecChildEndRe = regexp.MustCompile(`(?:^|\s)\\?;|\s\+\s|$`)
 // command was classified read-only and could run beside another intent's
 // mutation of the same stateful host.
 //
-// The command is split into its simple-command segments first and only a
-// segment whose own program is find or parallel is examined, so a quoted
-// pattern that merely contains "parallel curl -d …" (a grep or sed argument)
-// stays a read. Only the child segment is examined, so a read-only child stays a
-// read. The scan is one level deep; a wrapper nested inside the child is left to
-// the normal text rules, which still see the whole command.
+// The command is split into its simple-command segments and each segment is
+// unwrapped the way the classifier unwraps sudo, env, timeout and the other
+// command wrappers, so `sudo find … -exec curl -d …` is read as find. Only a
+// segment whose own program is find or parallel is examined, and only the child
+// command is tested, so a quoted pattern that merely mentions the wrapper, and a
+// read-only child, both stay reads.
 func mutatingThroughExecWrapper(cmd string) bool {
 	for _, seg := range shellSegments(cmd) {
-		fields := strings.Fields(seg)
-		if len(fields) == 0 {
+		words := wrapperWords(seg)
+		if len(words) == 0 {
 			continue
 		}
-		prog := strings.ToLower(wrapperProgramBase(fields[0]))
-		switch prog {
+		prog, rest := unwrapSimpleCommand(words)
+		switch strings.ToLower(wrapperProgramBase(prog)) {
 		case "find":
-			for _, loc := range findExecRe.FindAllStringIndex(seg, -1) {
-				rest := seg[loc[1]:]
-				end := len(rest)
-				if m := findExecChildEndRe.FindStringIndex(rest); m != nil && m[0] > 0 {
-					end = m[0]
-				}
-				if child := strings.TrimSpace(rest[:end]); child != "" && textMatchesMutatingHTTP(child) {
-					return true
-				}
+			if child := findExecChild(rest); child != nil && childMutatesHTTP(child) {
+				return true
 			}
 		case "parallel":
-			// GNU parallel runs the words after its options as the command,
-			// with the inputs following the ::: separator.
-			rest := strings.TrimSpace(seg[len(fields[0]):])
-			end := len(rest)
-			if i := strings.Index(rest, ":::"); i >= 0 {
-				end = i
-			}
-			if child := strings.TrimSpace(rest[:end]); child != "" && textMatchesMutatingHTTP(child) {
+			if child := parallelChild(rest); child != nil && childMutatesHTTP(child) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// wrapperWords reads a segment as literal words, the shape unwrapSimpleCommand
+// and the child scanners take.
+func wrapperWords(seg string) []callWord {
+	fields := strings.Fields(seg)
+	if len(fields) == 0 {
+		return nil
+	}
+	words := make([]callWord, len(fields))
+	for i, f := range fields {
+		words[i] = callWord{Value: f, Literal: true}
+	}
+	return words
+}
+
+// findExecChild returns the words find runs: the arguments after its exec
+// predicate, up to the ';' terminator (one command per file) or '+' (one command
+// with every file appended). It returns nil when the segment has no such
+// predicate.
+func findExecChild(rest []callWord) []callWord {
+	for i, w := range rest {
+		if !w.Literal {
+			continue
+		}
+		switch strings.ToLower(w.Value) {
+		case "-exec", "-execdir", "-ok", "-okdir":
+			out := make([]callWord, 0, len(rest)-i)
+			for _, c := range rest[i+1:] {
+				v := strings.TrimPrefix(c.Value, "\\")
+				if v == ";" || v == "+" {
+					break
+				}
+				out = append(out, c)
+			}
+			if len(out) == 0 {
+				return nil
+			}
+			return out
+		}
+	}
+	return nil
+}
+
+// parallelChild returns the words GNU parallel runs: its own options come first,
+// and the inputs follow the ':::' separator.
+func parallelChild(rest []callWord) []callWord {
+	out := make([]callWord, 0, len(rest))
+	skipValue := false
+	for _, w := range rest {
+		if w.Literal && w.Value == ":::" {
+			break
+		}
+		if len(out) == 0 {
+			if w.Literal && strings.HasPrefix(w.Value, "-") {
+				// An option carries its own value when it is written as
+				// --flag=value, or as a short option with the value attached
+				// (-j2); a bare -j or --jobs takes the next word.
+				skipValue = !strings.Contains(w.Value, "=") &&
+					(len(w.Value) == 2 || strings.HasPrefix(w.Value, "--"))
+				continue
+			}
+			if skipValue {
+				skipValue = false
+				continue
+			}
+		}
+		out = append(out, w)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// childMutatesHTTP reports whether a wrapper's child command is a mutating HTTP
+// request. Only a known HTTP client or script interpreter is interpreted, so
+// `-exec echo curl -d …` stays a read: the words are arguments to echo, not a
+// request.
+func childMutatesHTTP(words []callWord) bool {
+	prog, _ := unwrapSimpleCommand(words)
+	p := strings.ToLower(wrapperProgramBase(prog))
+	if !httpClientProgs[p] && !isScriptInterpreter(p) && p != "post" && p != "put" && p != "delete" {
+		return false
+	}
+	text := make([]string, 0, len(words))
+	for _, w := range words {
+		text = append(text, w.Value)
+	}
+	return textMatchesMutatingHTTP(strings.Join(text, " "))
 }
 
 // wrapperProgramBase is the program name of a command word: the last path

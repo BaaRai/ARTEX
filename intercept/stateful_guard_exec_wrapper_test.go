@@ -62,6 +62,29 @@ func TestClassifyHTTPActionExecWrapperMutations(t *testing.T) {
 			wantHosts: nil,
 		},
 		{
+			// A command wrapper in front of find is unwrapped like anywhere else
+			// in the classifier.
+			name:      "sudo_find_exec_post",
+			command:   `sudo find . -name x -exec curl -d 'a=1' https://target.lab.local/api \;`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// GNU parallel's own options, including a separate option value,
+			// come before the command.
+			name:      "parallel_jobs_value_then_post",
+			command:   `parallel --jobs 2 curl -d 'a=1' https://target.lab.local/api ::: one two`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// The HTTP flags are arguments to echo, not a request.
+			name:      "find_exec_echo_curl_flags",
+			command:   `find . -name x -exec echo curl -d 'a=1' https://target.lab.local/api \;`,
+			wantMut:   false,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
 			// A quoted pattern that merely contains the wrapper words is not a
 			// wrapper: the segment's own program is grep.
 			name:      "grep_pattern_mentioning_parallel",
