@@ -93,6 +93,11 @@ type DockerConfig struct {
 type captureRequest struct {
 	on    bool
 	token string // ExecCapture.Token
+	// caPEM is the recording CA the caller sent. It is written under the
+	// lifecycle lock in ensureTaskStateCapture, after the task is known to be
+	// current, so a call that arrives after a delete cannot recreate the CA
+	// directory it removed.
+	caPEM string
 }
 
 // labelCaptureCA marks a worker created with the capture CA mount.
@@ -1378,6 +1383,11 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 	if capture != nil {
 		tc.capture = capture.on && b.cfg.CaptureUpstream != ""
 		tc.captureToken = capture.token
+		if tc.capture && capture.caPEM != "" {
+			if err := b.writeCaptureCA(taskID, capture.caPEM); err != nil {
+				return nil, fmt.Errorf("write capture CA: %w", err)
+			}
+		}
 	}
 	// Capture off keeps the fingerprint of before, so the proxy of a task
 	// that never turns capture on is not recreated. A new capture token (the
@@ -1743,14 +1753,10 @@ func (b *DockerBackend) ensureWorkerStarted(ctx context.Context, tc *taskContain
 func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest) (ExecResponse, error) {
 	capture := req.Capture != nil
 	chained := capture && b.cfg.CaptureUpstream != ""
-	if chained {
-		if err := b.writeCaptureCA(taskID, req.Capture.CACertPEM); err != nil {
-			return ExecResponse{}, fmt.Errorf("write capture CA: %w", err)
-		}
-	}
 	state := &captureRequest{on: capture}
 	if capture {
 		state.token = req.Capture.Token
+		state.caPEM = req.Capture.CACertPEM
 	}
 	tc, err := b.ensureTaskCapture(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, state)
 	if err != nil {

@@ -89,22 +89,38 @@ func TestMCPWithoutCaptureKeepsTheChain(t *testing.T) {
 	}
 }
 
-// TestMCPCaptureReplacesContainerWithoutCA pins the container that existed
-// before capture turned on: it does not trust the recording CA, so the call
-// that turns capture on replaces it.
-func TestMCPCaptureReplacesContainerWithoutCA(t *testing.T) {
+// TestMCPCaptureChangesTheContainerFingerprint pins the container that existed
+// before capture turned on: it does not trust the recording CA, so the capture
+// state is part of its configuration fingerprint. The fingerprint is the label
+// the runner stores, and comparing it is independent of the fake's exec path,
+// which cannot complete a call and so removes the container it created.
+func TestMCPCaptureChangesTheContainerFingerprint(t *testing.T) {
 	b, f, _ := mcpCaptureBackend(t, "artex:8788")
 	ctx := context.Background()
 	_, _ = b.MCP(ctx, "t3", MCPRequest{Server: "fixture", Method: "list", TimeoutMS: 1000})
-	if got := f.mcpCreates(); len(got) != 1 || envValue(got[0].Env, "SSL_CERT_FILE") != "" {
-		t.Fatalf("the first call must create one container without the CA: %+v", got)
-	}
-	_, _ = b.MCP(ctx, "t3", MCPRequest{Server: "fixture", Method: "list", TimeoutMS: 1000, Capture: mcpCaptureState(t)})
 	mcps := f.mcpCreates()
-	if len(mcps) != 2 {
-		t.Fatalf("MCP container creates = %d, want the replacement", len(mcps))
+	if len(mcps) != 1 {
+		t.Fatalf("MCP container creates = %d, want 1", len(mcps))
 	}
-	if got := envValue(mcps[1].Env, "SSL_CERT_FILE"); got != WorkerCaptureDir+"/"+captureCAFile {
+	without := mcps[0].Labels[labelMCPConfig]
+	if without == "" {
+		t.Fatal("the container carries no configuration fingerprint")
+	}
+	if got := envValue(mcps[0].Env, "SSL_CERT_FILE"); got != "" {
+		t.Fatalf("a container created before capture trusts %q", got)
+	}
+	// The same capture state reuses the container: the fingerprint does not move.
+	_, _ = b.MCP(ctx, "t3", MCPRequest{Server: "fixture", Method: "list", TimeoutMS: 1000})
+	if got := f.mcpCreates(); len(got) != 2 || got[1].Labels[labelMCPConfig] != without {
+		t.Fatalf("an unchanged capture state changed the fingerprint: %+v", got)
+	}
+	// Turning capture on moves it, which is what replaces the container.
+	_, _ = b.MCP(ctx, "t3", MCPRequest{Server: "fixture", Method: "list", TimeoutMS: 1000, Capture: mcpCaptureState(t)})
+	mcps = f.mcpCreates()
+	if len(mcps) != 3 || mcps[2].Labels[labelMCPConfig] == without {
+		t.Fatalf("enabling capture kept the fingerprint %q", without)
+	}
+	if got := envValue(mcps[2].Env, "SSL_CERT_FILE"); got != WorkerCaptureDir+"/"+captureCAFile {
 		t.Fatalf("replacement SSL_CERT_FILE = %q, want the capture CA", got)
 	}
 }

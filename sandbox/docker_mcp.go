@@ -49,12 +49,7 @@ func (b *DockerBackend) MCP(ctx context.Context, taskID string, req MCPRequest) 
 	// makes its first request. A call without it leaves the state alone.
 	var capture *captureRequest
 	if req.Capture != nil {
-		capture = &captureRequest{on: true, token: req.Capture.Token}
-		if b.cfg.CaptureUpstream != "" {
-			if err := b.writeCaptureCA(taskID, req.Capture.CACertPEM); err != nil {
-				return out, fmt.Errorf("write capture CA: %w", err)
-			}
-		}
+		capture = &captureRequest{on: true, token: req.Capture.Token, caPEM: req.Capture.CACertPEM}
 	}
 	if _, err := b.ensureTaskStateCapture(ctx, tc, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, &epoch, capture); err != nil {
 		return out, err
