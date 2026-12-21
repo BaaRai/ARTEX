@@ -513,6 +513,18 @@ var sensitiveScopePathParents = map[string]bool{
 	"oauth":          true,
 }
 
+func decodeScopeSegmentForCheck(seg string) string {
+	cur := seg
+	for i := 0; i < 2; i++ {
+		next, err := url.PathUnescape(cur)
+		if err != nil || next == cur {
+			break
+		}
+		cur = next
+	}
+	return cur
+}
+
 func redactScopePathSegments(p string) string {
 	parts := strings.Split(p, "/")
 	prevSensitive := false
@@ -521,12 +533,13 @@ func redactScopePathSegments(p string) string {
 			prevSensitive = false
 			continue
 		}
-		if prevSensitive || containsSensitiveScopeValue(seg) || strings.Contains(seg, "=") {
+		decoded := decodeScopeSegmentForCheck(seg)
+		if prevSensitive || containsSensitiveScopeValue(seg) || containsSensitiveScopeValue(decoded) || strings.Contains(seg, "=") || strings.Contains(decoded, "=") {
 			parts[i] = scopeRedactedValue
 			prevSensitive = false
 			continue
 		}
-		prevSensitive = sensitiveScopePathParents[strings.ToLower(seg)]
+		prevSensitive = sensitiveScopePathParents[strings.ToLower(seg)] || sensitiveScopePathParents[strings.ToLower(decoded)]
 	}
 	return strings.Join(parts, "/")
 }
@@ -810,6 +823,7 @@ func canonicalRouteTemplate(raw string) string {
 	if !strings.HasPrefix(p, "/") {
 		p = "/" + p
 	}
+	p = redactScopePathSegments(p)
 	segs := strings.Split(p, "/")
 	for i, seg := range segs {
 		if seg == "" {
@@ -1336,4 +1350,133 @@ func formatVerifiedScopes(scopes []VerifiedScope) string {
 		}
 	}
 	return strings.Join(labels, " ")
+}
+
+// VerifiedScopeFromCapturedExchange builds a secret-free VerifiedScope from a
+// captured HTTP exchange record (host, method, url, raw request head, status).
+// All authentication headers are irreversibly hashed into auth:<8-hex> and
+// hosts/paths are sanitized so no raw credentials or secret URL segments escape.
+func VerifiedScopeFromCapturedExchange(host, method, rawURL, reqHead string, status int, mode string) VerifiedScope {
+	out := VerifiedScope{Principal: "anon", Mode: strings.TrimSpace(mode)}
+	if out.Mode == "" {
+		out.Mode = VerifiedModeSequential
+	}
+	rm, rp, rh, auth, amb := parseRawWireRequest(reqHead)
+	if amb && out.Mode == VerifiedModeSequential {
+		out.Mode = VerifiedModeRawDesync
+	}
+	effMethod := strings.ToUpper(strings.TrimSpace(method))
+	if effMethod == "" {
+		effMethod = rm
+	}
+	if effMethod == "" {
+		effMethod = "GET"
+	}
+	effHost := canonicalWireHost(host)
+	effPath := ""
+	if u, err := url.Parse(strings.TrimSpace(rawURL)); err == nil {
+		if effHost == "" && u.Host != "" {
+			effHost = canonicalWireHost(u.Host)
+		}
+		if u.EscapedPath() != "" {
+			effPath = u.EscapedPath()
+		} else if u.Path != "" {
+			effPath = u.Path
+		}
+	}
+	if effHost == "" && rh != "" {
+		effHost = canonicalWireHost(rh)
+	}
+	if effPath == "" && rp != "" {
+		effPath = rp
+	}
+	out.Principal = principalFromMaterials(auth)
+	out.Method = effMethod
+	if status >= 100 && status <= 599 {
+		out.Status = status
+	}
+	out.Host = effHost
+	out.RouteTemplate = canonicalRouteTemplate(effPath)
+	return out
+}
+
+func dedupeVerifiedScopes(scopes []VerifiedScope, capMax int) []VerifiedScope {
+	if len(scopes) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(scopes))
+	out := make([]VerifiedScope, 0, len(scopes))
+	for _, sc := range scopes {
+		if sc.Principal == "" {
+			sc.Principal = "anon"
+		}
+		if sc.Mode == "" {
+			sc.Mode = VerifiedModeSequential
+		}
+		sc.Host = canonicalWireHost(sc.Host)
+		sc.RouteTemplate = canonicalRouteTemplate(sc.RouteTemplate)
+		sc.Method = strings.ToUpper(strings.TrimSpace(sc.Method))
+		key := sc.Label() + "|" + sc.Host + "|" + sc.RouteTemplate
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, sc)
+		if capMax > 0 && len(out) >= capMax {
+			break
+		}
+	}
+	return out
+}
+
+// matchDebriefClaimScopes deterministically correlates a falsified claim's
+// text/evidence against verified candidate scopes. When the claim names a host,
+// route, method, or status, only candidates matching every named hint are
+// returned. When no hint is present and allowUnambiguousSingle is true, a scope
+// is returned only if all candidates agree on a single unique scope tuple.
+func matchDebriefClaimScopes(claim, evidence string, candidates []VerifiedScope, allowUnambiguousSingle bool) []VerifiedScope {
+	// Never truncate before checking uniqueness so an extra matching principal
+	// beyond any display cap cannot be hidden.
+	unique := dedupeVerifiedScopes(candidates, 0)
+	if len(unique) == 0 {
+		return nil
+	}
+	text := strings.TrimSpace(claim + " " + evidence)
+	host, route, method, status := compactHeaderRouteFromText(text)
+	hasHint := host != "" || route != "" || method != "" || status > 0
+	if hasHint {
+		var matched []VerifiedScope
+		for _, sc := range unique {
+			if host != "" && sc.Host != "" && sc.Host != host {
+				continue
+			}
+			if route != "" && sc.RouteTemplate != "" && sc.RouteTemplate != route {
+				continue
+			}
+			if method != "" && sc.Method != "" && !strings.EqualFold(sc.Method, method) {
+				continue
+			}
+			if status > 0 && sc.Status > 0 && sc.Status != status {
+				continue
+			}
+			// Require at least one concrete positive field overlap so a hint
+			// like method=GET does not match a completely unrelated route.
+			overlaps := (host != "" && sc.Host == host) ||
+				(route != "" && sc.RouteTemplate == route) ||
+				(method != "" && strings.EqualFold(sc.Method, method)) ||
+				(status > 0 && sc.Status == status)
+			if !overlaps {
+				continue
+			}
+			matched = append(matched, sc)
+		}
+		if len(matched) == 1 {
+			return matched
+		}
+		return nil
+	}
+	if allowUnambiguousSingle && len(unique) == 1 {
+		return unique
+	}
+	return nil
 }
