@@ -236,7 +236,9 @@ func (g *Governor) host(key string) *hostState {
 
 // acquire waits for a host slot, a token of the host's bucket (or the end of
 // its backoff) plus the jitter, then a global slot, taken last so a waiting
-// host holds no global slot. release frees both; it may be called twice.
+// host holds no global slot. If the host was paused meanwhile, it gives the
+// global slot back and waits again, on the same token. release frees both; it
+// may be called twice.
 func (g *Governor) acquire(ctx context.Context, key string) (release func(), err error) {
 	h := g.host(key)
 	select {
@@ -244,18 +246,26 @@ func (g *Governor) acquire(ctx context.Context, key string) (release func(), err
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	if err = sleep(ctx, g.reserve(h)+g.jitter()); err == nil {
-		select {
-		case g.global <- struct{}{}:
-		case <-ctx.Done():
-			err = ctx.Err()
+	for wait := g.reserve(h); ; {
+		if err = sleep(ctx, wait+g.jitter()); err == nil {
+			select {
+			case g.global <- struct{}{}:
+			case <-ctx.Done():
+				err = ctx.Err()
+			}
 		}
+		if err != nil {
+			<-h.slots
+			return nil, err
+		}
+		// Another response may have paused the host during the wait.
+		g.mu.Lock()
+		if wait = time.Until(h.notBefore); wait <= 0 {
+			break
+		}
+		g.mu.Unlock()
+		<-g.global
 	}
-	if err != nil {
-		<-h.slots
-		return nil, err
-	}
-	g.mu.Lock()
 	h.sent++
 	h.inflight++
 	h.peakInflight = max(h.peakInflight, h.inflight)
