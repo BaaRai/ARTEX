@@ -1136,6 +1136,11 @@ func TestRedactSignalTextColonSeparatedSecrets(t *testing.T) {
 			t.Fatalf("redactSignalText(%q) = %q, still carries %q", in, got, secret)
 		}
 	}
+	// A cookie field carries several pairs; the whole value goes, not only the
+	// first recognized key.
+	if got := redactSignalText("cookie: theme=dark; sid=qwerty123"); strings.Contains(got, "qwerty123") || strings.Contains(got, "dark") {
+		t.Fatalf("a later cookie pair survived: %q", got)
+	}
 	// The separator stays on its line: a value on the next line is another
 	// field, and that field's label has to survive.
 	if got := redactSignalText("token:\nHost: internal.example"); !strings.Contains(got, "Host:") {
