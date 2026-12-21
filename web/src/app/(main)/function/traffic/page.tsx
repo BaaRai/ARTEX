@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDownWideNarrowIcon,
   ArrowUpNarrowWideIcon,
@@ -141,10 +141,11 @@ export default function TrafficPage() {
       const { host, method, q, ...opts } = listQuery;
       return api.traffic(page, size, host, method, q, opts);
     },
-    placeholderData: keepPreviousData,
+    placeholderData: (previous, previousQuery) =>
+      previousQuery?.queryKey[3]?.company === companyId ? previous : undefined,
     ...poll,
   });
-  const traffic = useLastData(trafficQuery.data) ?? null;
+  const traffic = useLastData(trafficQuery.data, String(companyId)) ?? null;
   const hostsQuery = useQuery({
     queryKey: queryKeys.trafficHosts(),
     queryFn: api.trafficHosts,
