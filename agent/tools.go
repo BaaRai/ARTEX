@@ -2003,6 +2003,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 					"If the new evidence is in fact a distinct defect (different endpoint, parameter or root cause), call report_finding again with force_register=true.",
 					dup.Fingerprint, dup.FindingID, dup.NodeID, dup.NodeID),
 			}
+			t.bindDuplicateTraffic(ctx, res, dup.FindingID, input.IntentID, a.Summary, refs)
 			raw, _ := json.Marshal(res)
 			return actool.Text(fmt.Sprintf("finding matched existing finding_id %d (node %d, fingerprint %s) — not registered again\n%s", dup.FindingID, dup.NodeID, dup.Fingerprint, raw)), nil
 		} else if ans, ok := t.triageDuplicate(ctx, input); ok && triageDuplicateHit(ans) {
@@ -2016,6 +2017,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 					"If the new evidence is in fact a distinct defect (different endpoint, parameter or root cause), call report_finding again with force_register=true.",
 					ans.DuplicateOf, ans.DuplicateOfNode, ans.DuplicateOfNode),
 			}
+			t.bindDuplicateTraffic(ctx, res, ans.DuplicateOf, input.IntentID, a.Summary, refs)
 			raw, _ := json.Marshal(res)
 			return actool.Text(fmt.Sprintf("finding matched to existing finding_id %d (node %d, triage confidence %.2f) — not registered again\n%s", ans.DuplicateOf, ans.DuplicateOfNode, ans.Confidence, raw)), nil
 		}
@@ -2068,6 +2070,41 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		raw, _ := json.Marshal(result)
 		return actool.Text(fmt.Sprintf("finding recorded: %d\n%s", recorded.NodeID, raw)), nil
 	})
+}
+
+// bindDuplicateTraffic adds the verified traffic of a report that was refused
+// as a duplicate to the finding it duplicates, and says in res what became of
+// it. Without it the references went away with the refused report, and the
+// existing finding could stay without the bound traffic prove_goal asks for.
+// The recorder refuses a finding of another task, and an exchange that is not
+// this task's: res then carries the reason and the report stays a duplicate.
+func (t *ToolSet) bindDuplicateTraffic(ctx context.Context, res map[string]any, findingID, intentID int64, summary string, refs []db.TrafficRef) {
+	if len(refs) == 0 {
+		return
+	}
+	binder, ok := t.findingRecorder.(DuplicateTrafficBinder)
+	if !ok {
+		res["traffic_refs_status"] = "not_bound"
+		res["traffic_refs_note"] = "The traffic_refs of this report were not added to the existing finding: no traffic evidence store is available."
+		return
+	}
+	list, err := binder.BindForTask(ctx, t.taskID, findingID, refs)
+	if err != nil {
+		res["traffic_refs_status"] = "not_bound"
+		res["traffic_refs_note"] = "The traffic_refs of this report were not added to the existing finding: " + err.Error()
+		return
+	}
+	res["traffic_refs_status"] = "bound_to_existing_finding"
+	res["existing_finding_bound_traffic"] = len(list.Bindings)
+	if t.notifyFinding != nil {
+		if intentID <= 0 {
+			intentID = t.ownerNode
+		}
+		t.notifyFinding(intentID, summary)
+	}
+	if t.notify != nil {
+		t.notify()
+	}
 }
 
 // recordFact writes a general exploration RESULT/conclusion (not a vuln, not a
