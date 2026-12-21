@@ -175,6 +175,8 @@ func (s *Server) taskPassiveTrafficSignals(taskID int64) []agent.PassiveSignalSu
 	})
 	var wireCalls []agent.WireCallCoverage
 	wireLoaded, wireComplete := false, false
+	oobCtx, oobCancel := context.WithTimeout(context.Background(), passiveSignalWireQueryTimeout)
+	defer oobCancel()
 	for i := range collected {
 		kind := strings.TrimSpace(collected[i].Kind)
 		if !strings.EqualFold(collected[i].Severity, "high") {
@@ -188,7 +190,7 @@ func (s *Server) taskPassiveTrafficSignals(taskID int64) []agent.PassiveSignalSu
 			}
 			applyDirtyCoverageStatus(&collected[i], wireCalls, wireComplete)
 		case strings.EqualFold(kind, "OOB_INTERACTION_CONFIRMED"):
-			if s.oobSignalConsumed(taskID, collected[i].SampleID) {
+			if s.oobSignalConsumed(oobCtx, taskID, collected[i].SampleID) {
 				collected[i].Consumed = true
 				collected[i].CoverageUnknown = false
 			}
@@ -199,12 +201,15 @@ func (s *Server) taskPassiveTrafficSignals(taskID int64) []agent.PassiveSignalSu
 
 // oobSignalConsumed reports whether a finding of taskID already binds the
 // emitting exchange as traffic evidence, ending the unconsumed causal lead.
-func (s *Server) oobSignalConsumed(taskID int64, originExchangeID string) bool {
+func (s *Server) oobSignalConsumed(ctx context.Context, taskID int64, originExchangeID string) bool {
 	if s == nil || s.m == nil || s.m.pg == nil || taskID <= 0 || strings.TrimSpace(originExchangeID) == "" {
 		return false
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	var exists bool
-	err := s.m.pg.QueryRowContext(context.Background(), `
+	err := s.m.pg.QueryRowContext(ctx, `
 SELECT EXISTS(
   SELECT 1
   FROM finding_traffic_bindings b

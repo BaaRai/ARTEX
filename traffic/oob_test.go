@@ -124,6 +124,52 @@ func TestOBBCorrelationEndToEndAndTaskIsolation(t *testing.T) {
 	}
 }
 
+func TestOOBPassiveSignalsSanitizeKeyUseOriginHostAndReportAmbiguity(t *testing.T) {
+	st, err := oob.NewStore("http://callback.example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := st.Allocate("42", 1, "ssrf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.IndexOutgoing("42", "ex-1", "POST", "https://app.example.test/reset/resetcode", "app.example.test:443", "/reset/resetcode", nil, []byte(p.Token)) {
+		t.Fatal("origin exchange not indexed")
+	}
+	if _, ok := st.RecordCallback(p.Token, "GET", "/oob/"+p.Token+"/hit", "203.0.113.9:1234"); !ok {
+		t.Fatal("callback not recorded")
+	}
+	sigs := oobPassiveSignals(st, []int64{42}, "example.test", "", true, "example.test")
+	if len(sigs) != 1 {
+		t.Fatalf("oob signals = %+v", sigs)
+	}
+	sig := sigs[0]
+	if sig.Host != "app.example.test" || !strings.Contains(sig.Key, "|app.example.test|") {
+		t.Fatalf("signal host/key did not keep the emitting subdomain: %+v", sig)
+	}
+	if strings.Contains(sig.Key, "resetcode") || strings.Contains(sig.Template, "resetcode") {
+		t.Fatalf("sensitive template leaked in key/template: %+v", sig)
+	}
+	if sig.SampleID != "ex-1" || !strings.Contains(sig.Detail, "origin_exchange_id=ex-1") {
+		t.Fatalf("unambiguous signal = %+v", sig)
+	}
+
+	if !st.IndexOutgoing("42", "ex-2", "POST", "https://app.example.test/reset/resetcode", "app.example.test:443", "/reset/resetcode", nil, []byte(p.Token)) {
+		t.Fatal("reuse did not mark ambiguity")
+	}
+	sigs = oobPassiveSignals(st, []int64{42}, "example.test", "", true, "example.test")
+	if len(sigs) != 1 {
+		t.Fatalf("ambiguous oob signals = %+v", sigs)
+	}
+	sig = sigs[0]
+	if sig.SampleID != "" || strings.Contains(sig.Detail, "origin_exchange_id=") || !strings.Contains(sig.Detail, "origin_ambiguous=true") {
+		t.Fatalf("ambiguous signal still named one emitter: %+v", sig)
+	}
+	if !strings.Contains(sig.Key, "|ambiguous") {
+		t.Fatalf("ambiguous key = %q", sig.Key)
+	}
+}
+
 func waitExchangeID(tr *Traffic, taskID, like string) (string, error) {
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {

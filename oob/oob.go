@@ -22,6 +22,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -34,7 +35,22 @@ const (
 	maxProbes       = 1024
 	maxTaskProbes   = 128
 	maxInteractions = 256
+
+	maxCallbackPathInput   = 2048
+	maxCallbackPathBytes   = 256
+	maxCallbackMethodBytes = 16
 )
+
+func limitUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	s = s[:maxBytes]
+	for len(s) > 0 && !utf8.ValidString(s) {
+		s = s[:len(s)-1]
+	}
+	return s
+}
 
 // Config is the explicit opt-in configuration for the OOB listener.
 type Config struct {
@@ -59,11 +75,23 @@ func ConfigFromEnv() (Config, bool, error) {
 	if addr == "" || base == "" {
 		return Config{}, false, nil
 	}
-	u, err := url.Parse(base)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
-		return Config{}, false, errors.New("ARTEX_OOB_PUBLIC_BASE_URL must be an http(s) URL without userinfo")
+	u, err := normalizePublicBaseURL(base)
+	if err != nil {
+		return Config{}, false, err
 	}
-	return Config{Addr: addr, PublicBaseURL: strings.TrimRight(base, "/")}, true, nil
+	return Config{Addr: addr, PublicBaseURL: u}, true, nil
+}
+
+func normalizePublicBaseURL(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+		return "", errors.New("ARTEX_OOB_PUBLIC_BASE_URL must be an http(s) URL without userinfo")
+	}
+	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return "", errors.New("ARTEX_OOB_PUBLIC_BASE_URL must not contain a query or fragment")
+	}
+	return strings.TrimRight(raw, "/"), nil
 }
 
 // Probe is one allocated callback token bound to (task_id, intent_id, label).
@@ -78,6 +106,7 @@ type Probe struct {
 	OriginHost       string    `json:"origin_host,omitempty"`
 	OriginMethod     string    `json:"origin_method,omitempty"`
 	OriginTemplate   string    `json:"origin_template,omitempty"`
+	OriginAmbiguous  bool      `json:"origin_ambiguous,omitempty"`
 }
 
 // Interaction is one received callback, redacted and scoped to its task.
@@ -91,6 +120,7 @@ type Interaction struct {
 	OriginHost       string    `json:"origin_host,omitempty"`
 	OriginMethod     string    `json:"origin_method,omitempty"`
 	OriginTemplate   string    `json:"origin_template,omitempty"`
+	OriginAmbiguous  bool      `json:"origin_ambiguous,omitempty"`
 	CallbackMethod   string    `json:"callback_method"`
 	CallbackPath     string    `json:"callback_path"`
 	RemoteIP         string    `json:"remote_ip"`
@@ -104,6 +134,7 @@ type OriginSignal struct {
 	OriginHost       string
 	OriginMethod     string
 	OriginTemplate   string
+	OriginAmbiguous  bool
 	Count            int
 	Labels           []string
 	Latest           Interaction
@@ -144,8 +175,12 @@ func NewStoreWithSecret(publicBaseURL string, secret []byte) (*Store, error) {
 	if len(secret) == 0 {
 		return NewStore(publicBaseURL)
 	}
+	base, err := normalizePublicBaseURL(publicBaseURL)
+	if err != nil {
+		return nil, err
+	}
 	return &Store{
-		publicBaseURL: strings.TrimRight(strings.TrimSpace(publicBaseURL), "/"),
+		publicBaseURL: base,
 		secret:        append([]byte(nil), secret...),
 		probes:        map[string]*probeState{},
 		byTask:        map[string]map[string]*probeState{},
@@ -302,7 +337,17 @@ func (s *Store) IndexOutgoing(taskID, exchangeID, method, rawURL, host, template
 		}
 		token := string(hay[start : start+tokenLen])
 		st := taskProbes[token]
-		if st == nil || st.probe.OriginExchangeID != "" {
+		if st == nil {
+			continue
+		}
+		if st.probe.OriginExchangeID != "" {
+			if st.probe.OriginExchangeID != exchangeID && !st.probe.OriginAmbiguous {
+				st.probe.OriginAmbiguous = true
+				for i := range st.interactions {
+					st.interactions[i].OriginAmbiguous = true
+				}
+				changed = true
+			}
 			continue
 		}
 		st.probe.OriginExchangeID = exchangeID
@@ -340,6 +385,10 @@ func (s *Store) RecordCallback(token, method, rawPath, remoteAddr string) (Inter
 		return Interaction{}, false
 	}
 	now := time.Now().UTC()
+	callbackMethod := strings.ToUpper(strings.TrimSpace(method))
+	if callbackMethod == "" {
+		callbackMethod = "GET"
+	}
 	ev := Interaction{
 		ID:               fmt.Sprintf("oob-%d", s.seq.Add(1)),
 		TaskID:           st.probe.TaskID,
@@ -350,13 +399,11 @@ func (s *Store) RecordCallback(token, method, rawPath, remoteAddr string) (Inter
 		OriginHost:       st.probe.OriginHost,
 		OriginMethod:     st.probe.OriginMethod,
 		OriginTemplate:   st.probe.OriginTemplate,
-		CallbackMethod:   strings.ToUpper(strings.TrimSpace(method)),
+		OriginAmbiguous:  st.probe.OriginAmbiguous,
+		CallbackMethod:   limitUTF8Bytes(callbackMethod, maxCallbackMethodBytes),
 		CallbackPath:     RedactCallbackPath(rawPath, token),
 		RemoteIP:         AnonymizeRemoteIP(st.probe.TaskID, remoteAddr),
 		At:               now,
-	}
-	if ev.CallbackMethod == "" {
-		ev.CallbackMethod = "GET"
 	}
 	if len(st.interactions) >= maxInteractions {
 		copy(st.interactions, st.interactions[1:])
@@ -436,6 +483,9 @@ func (s *Store) OriginSignals(taskIDs []int64) []OriginSignal {
 				}
 				groups[key] = g
 			}
+			if ev.OriginAmbiguous || st.probe.OriginAmbiguous {
+				g.sig.OriginAmbiguous = true
+			}
 			g.sig.Count++
 			if ev.At.Before(g.sig.FirstAt) {
 				g.sig.FirstAt = ev.At
@@ -473,7 +523,7 @@ func RedactCallbackPath(rawPath, token string) string {
 	if i := strings.IndexAny(p, "?#"); i >= 0 {
 		p = p[:i]
 	}
-	p = strings.ToValidUTF8(p, "?")
+	p = limitUTF8Bytes(strings.ToValidUTF8(p, "?"), maxCallbackPathInput)
 	if token != "" {
 		p = strings.ReplaceAll(p, token, "[token]")
 	}
@@ -503,7 +553,7 @@ func RedactCallbackPath(rawPath, token string) string {
 	if len(kept) == 0 {
 		return "/[redacted]"
 	}
-	return "/" + strings.Join(kept, "/")
+	return limitUTF8Bytes("/"+strings.Join(kept, "/"), maxCallbackPathBytes)
 }
 
 func safeCallbackSegment(seg string) bool {

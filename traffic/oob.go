@@ -68,25 +68,42 @@ func oobPassiveSignals(st *oob.Store, taskIDs []int64, hostName, port string, in
 		if tmpl == "" {
 			tmpl = "/"
 		}
+		cleanTmpl := sanitizeSignalTemplate(redactSignalText(tmpl))
+		if cleanTmpl == "" {
+			cleanTmpl = "/"
+		}
+		sigHost := displayHost
+		if oh, _ := splitOOBAuthority(osig.OriginHost); oh != "" {
+			sigHost = oh
+		}
 		latest := osig.Latest
 		path := truncateOOBRunes(latest.CallbackPath, 100)
 		if path == "" {
 			path = "/[redacted]"
 		}
+		callbackMethod := truncateOOBRunes(strings.ToUpper(strings.TrimSpace(latest.CallbackMethod)), 16)
+		keyTail := osig.OriginExchangeID
+		sampleID := osig.OriginExchangeID
 		detail := fmt.Sprintf("origin_exchange_id=%s callback_method=%s callback_path=%s remote_ip=%s",
-			osig.OriginExchangeID, latest.CallbackMethod, path, latest.RemoteIP)
+			osig.OriginExchangeID, callbackMethod, path, latest.RemoteIP)
+		if osig.OriginAmbiguous {
+			detail = fmt.Sprintf("origin_ambiguous=true callback_method=%s callback_path=%s remote_ip=%s",
+				callbackMethod, path, latest.RemoteIP)
+			keyTail = "ambiguous"
+			sampleID = ""
+		}
 		detail = cleanSignalDetail(redactSignalText(detail))
 		out = append(out, PassiveSignal{
-			Key:      "OOB_INTERACTION_CONFIRMED|" + displayHost + "|" + method + "|" + tmpl + "|" + osig.OriginExchangeID,
+			Key:      "OOB_INTERACTION_CONFIRMED|" + sigHost + "|" + method + "|" + cleanTmpl + "|" + keyTail,
 			Kind:     "OOB_INTERACTION_CONFIRMED",
 			Severity: "high",
-			Host:     displayHost,
+			Host:     sigHost,
 			Method:   method,
-			Template: sanitizeSignalTemplate(redactSignalText(tmpl)),
+			Template: cleanTmpl,
 			Context:  "oob",
 			Detail:   detail,
 			Count:    max(1, osig.Count),
-			SampleID: osig.OriginExchangeID,
+			SampleID: sampleID,
 		})
 	}
 	return out

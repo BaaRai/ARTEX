@@ -85,6 +85,9 @@ func (l *Listener) Close() error {
 	if errors.Is(err, http.ErrServerClosed) {
 		err = nil
 	}
+	if err != nil {
+		_ = l.srv.Close()
+	}
 	_ = l.ln.Close()
 	<-l.done
 	return err

@@ -29,6 +29,15 @@ func TestConfigFromEnvDisabledByDefaultAndExplicitOptIn(t *testing.T) {
 	if _, _, err := ConfigFromEnv(); err == nil {
 		t.Fatal("non-http public base URL must be rejected")
 	}
+	for _, base := range []string{"https://oob.example.test/?x=1", "https://oob.example.test/#frag"} {
+		t.Setenv(EnvPublicBaseURL, base)
+		if _, _, err := ConfigFromEnv(); err == nil {
+			t.Fatalf("base URL with query/fragment accepted: %q", base)
+		}
+		if _, err := NewStore(base); err == nil {
+			t.Fatalf("store accepted base URL with query/fragment: %q", base)
+		}
+	}
 }
 
 func TestStoreAllocatesIsolatedTokensCorrelatesOriginAndRedactsCallbacks(t *testing.T) {
@@ -136,6 +145,63 @@ func TestListenerAcceptsOnlyValidTokensAndStaysOffByDefault(t *testing.T) {
 	bad.Body.Close()
 	if bad.StatusCode != http.StatusNotFound {
 		t.Fatalf("unknown token status = %d, want 404", bad.StatusCode)
+	}
+}
+
+func TestOOBReusedTokenMarksOriginAmbiguous(t *testing.T) {
+	st, err := NewStoreWithSecret("https://cb.example.test", []byte("test-secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := st.Allocate("404", 1, "ssrf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.IndexOutgoing("404", "ex-1", "POST", "https://app.example.test/a", "app.example.test:443", "/a", nil, []byte(p.Token)) {
+		t.Fatal("first exchange did not bind")
+	}
+	if st.probes[p.Token].probe.OriginAmbiguous {
+		t.Fatalf("single emitting exchange marked ambiguous: %+v", st.probes[p.Token].probe)
+	}
+	if !st.IndexOutgoing("404", "ex-2", "POST", "https://app.example.test/b", "app.example.test:443", "/b", nil, []byte(p.Token)) {
+		t.Fatal("second carrying exchange did not mark ambiguity")
+	}
+	if !st.probes[p.Token].probe.OriginAmbiguous {
+		t.Fatal("store probe not marked ambiguous")
+	}
+	ev, ok := st.RecordCallback(p.Token, "GET", "/oob/"+p.Token, "203.0.113.9:1234")
+	if !ok || !ev.OriginAmbiguous {
+		t.Fatalf("callback did not preserve ambiguity: %+v ok=%v", ev, ok)
+	}
+	sigs := st.OriginSignals([]int64{404})
+	if len(sigs) != 1 || !sigs[0].OriginAmbiguous {
+		t.Fatalf("origin signal missing ambiguity: %+v", sigs)
+	}
+}
+
+func TestOOBCallbackMetadataIsBounded(t *testing.T) {
+	st, err := NewStore("https://cb.example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := st.Allocate("405", 1, "xxe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	longPath := "/" + strings.Repeat("a/", 10000) + p.Token
+	ev, ok := st.RecordCallback(p.Token, strings.Repeat("X", 100), longPath, "203.0.113.9:1234")
+	if !ok {
+		t.Fatal("callback rejected")
+	}
+	if len(ev.CallbackPath) > maxCallbackPathBytes {
+		t.Fatalf("callback path retained %d bytes, limit %d", len(ev.CallbackPath), maxCallbackPathBytes)
+	}
+	if len(ev.CallbackMethod) > maxCallbackMethodBytes {
+		t.Fatalf("callback method retained %d bytes, limit %d", len(ev.CallbackMethod), maxCallbackMethodBytes)
+	}
+	evs := st.Interactions("405")
+	if len(evs) != 1 || len(evs[0].CallbackPath) > maxCallbackPathBytes || len(evs[0].CallbackMethod) > maxCallbackMethodBytes {
+		t.Fatalf("stored interaction not bounded: %+v", evs)
 	}
 }
 
