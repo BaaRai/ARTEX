@@ -147,37 +147,10 @@ func TestWriteCredentialToolContractCompareAndSwap(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = pg.Close() })
 
-	const key = "save_task_credential"
-	original, err := pg.GetTool(key)
-	if err != nil {
-		t.Fatalf("read original tool: %v", err)
-	}
+	const key = "test_save_task_credential_contract"
 	t.Cleanup(func() {
-		if original == nil {
-			if _, err := pg.Exec(`DELETE FROM tools WHERE key=$1`, key); err != nil {
-				t.Errorf("delete temporary tool: %v", err)
-			}
-			return
-		}
-		agents, err := json.Marshal(original.Agents)
-		if err != nil {
-			t.Errorf("marshal original tool agents: %v", err)
-			return
-		}
-		schema := original.Schema
-		if len(schema) == 0 {
-			schema = json.RawMessage(`{}`)
-		}
-		execSpec := original.Exec
-		if len(execSpec) == 0 {
-			execSpec = json.RawMessage(`{}`)
-		}
-		if _, err := pg.Exec(`UPDATE tools
-SET system=$2, description=$3, schema=$4::jsonb, agents=$5::jsonb, enabled=$6, kind=$7, exec=$8::jsonb, deferred=$9
-WHERE key=$1`,
-			key, original.System, original.Description, string(schema), string(agents), original.Enabled,
-			original.Kind, string(execSpec), original.Deferred); err != nil {
-			t.Errorf("restore original tool: %v", err)
+		if _, err := pg.Exec(`DELETE FROM tools WHERE key=$1`, key); err != nil {
+			t.Errorf("delete temporary tool: %v", err)
 		}
 	})
 	oldSchema := json.RawMessage(`{"type":"object","properties":{"domain":{"type":"string"},"username":{"type":"string"}}}`)

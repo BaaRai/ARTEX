@@ -106,6 +106,75 @@ func TestAgentFillsEmptyOperatorCredential(t *testing.T) {
 	}
 }
 
+func TestLegacyCredentialWritesReconcileSecretSource(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	task, err := d.CreateTask("legacy credential writer", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := d.DeleteTask(task.ID); err != nil {
+			t.Errorf("delete credential test task: %v", err)
+		}
+	}()
+
+	stored, err := d.UpsertTaskCredential(task.ID, TaskCredentialInput{
+		Domain: "legacy.example", Username: "operator", Password: "agent-owned",
+		Source: TaskCredentialSourceAgent,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyOperatorPassword, err := sealSecret(colCredPass, "operator-owned")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`UPDATE task_credentials
+SET password=$2, source=$3, note=$4, updated_at=now()
+WHERE id=$1`,
+		stored.ID, legacyOperatorPassword, TaskCredentialSourceUser, "legacy operator update"); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := d.TaskCredentials(task.ID)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("legacy operator update = %+v, %v", rows, err)
+	}
+	if rows[0].Source != TaskCredentialSourceUser || rows[0].SecretSource != TaskCredentialSourceUser {
+		t.Fatalf("legacy operator update secret source = %+v", rows[0])
+	}
+	if _, err := d.UpsertTaskCredential(task.ID, TaskCredentialInput{
+		Domain: "legacy.example", Username: "operator", Password: "agent-overwrite",
+		Source: TaskCredentialSourceAgent,
+	}); !errors.Is(err, ErrTaskCredentialKept) {
+		t.Fatalf("agent overwrote legacy operator secret: %v", err)
+	}
+
+	legacyAgentPassword, err := sealSecret(colCredPass, "legacy-agent-insert")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var insertedID int64
+	if err := d.QueryRow(`INSERT INTO task_credentials
+(task_id, domain, username, password, source, note)
+VALUES ($1, $2, $3, $4, $5, $6)
+RETURNING id`,
+		task.ID, "legacy-insert.example", "agent", legacyAgentPassword,
+		TaskCredentialSourceAgent, "legacy agent insert").Scan(&insertedID); err != nil {
+		t.Fatal(err)
+	}
+	var secretSource string
+	if err := d.QueryRow(`SELECT secret_source FROM task_credentials WHERE id=$1`, insertedID).Scan(&secretSource); err != nil {
+		t.Fatal(err)
+	}
+	if secretSource != TaskCredentialSourceAgent {
+		t.Fatalf("legacy agent insert secret source = %q", secretSource)
+	}
+}
+
 func TestCredentialStoredNoteStaysOperator(t *testing.T) {
 	if got := credentialStoredNote(TaskCredentialSourceUser, TaskCredentialSourceAgent, "register this", "agent note"); got != "register this" {
 		t.Fatalf("agent fill replaced the operator note with %q", got)
