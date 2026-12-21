@@ -291,7 +291,8 @@ func (g *Governor) reserve(h *hostState) time.Duration {
 // asks for more than MaxDelay.
 func (g *Governor) backoff(h http.Header, attempt int) (d time.Duration, ok bool) {
 	v := strings.TrimSpace(h.Get("Retry-After"))
-	if n, err := strconv.ParseInt(v, 10, 64); err == nil && n >= 0 {
+	// On ErrRange n is the largest int64, which is beyond MaxDelay.
+	if n, err := strconv.ParseInt(v, 10, 64); (err == nil || errors.Is(err, strconv.ErrRange)) && n >= 0 {
 		maxSec := max(int64(g.p.MaxDelay/time.Second), 0)
 		if n > maxSec {
 			return 0, false
