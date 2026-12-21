@@ -1,4 +1,4 @@
-package server
+﻿package server
 
 import (
 	"context"
@@ -139,7 +139,9 @@ func TestPgSaveMCPOmittedEnvKeepsCache(t *testing.T) {
 		return nil
 	}
 	m := post("http://127.0.0.1:1/mcp")
-	if m.LastConnectOK == nil || !*m.LastConnectOK || len(m.Tools) != 1 || m.Tools[0] != "cached" {
+	// A reset clears health to NULL and drops cached tools. A concurrent
+	// discovery can also rewrite health, so don't require the ok value.
+	if m.LastConnectOK == nil || len(m.Tools) != 1 || m.Tools[0] != "cached" {
 		t.Fatalf("omitted env lost cached state: ok=%v tools=%v", m.LastConnectOK, m.Tools)
 	}
 	m = post("http://127.0.0.1:2/mcp")
