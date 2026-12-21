@@ -241,12 +241,11 @@ jobs:
     permissions:
       contents: read
     steps:
-      # The official action defaults to the latest stable Go and reports only
-      # vulnerabilities reachable from this module's packages. Adding
-      # go-version-file here would also pass the action's default go-version,
-      # and setup-go would warn that the file is ignored.
+      # The official action uses the Go version declared by go.mod and reports
+      # only vulnerabilities reachable from this module's packages.
       - uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
         with:
+          go-version-file: go.mod
           go-package: ./...
 
   shell:
