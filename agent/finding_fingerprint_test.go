@@ -184,25 +184,107 @@ func TestFindingFingerprintBracketedIPv6URLs(t *testing.T) {
 		t.Fatalf("bracketed IPv6 URLs must yield identical non-empty fingerprint: fp1=%q fp2=%q", fp1, fp2)
 	}
 
-	if got := canonicalFindingAssetKey(nil, "[see https://host.example/x]"); got != "host:host.example" {
+	if got, _ := canonicalFindingAssetKey(nil, "[see https://host.example/x]"); got != "host:host.example" {
 		t.Fatalf("prose brackets must not swallow trailing ']': got %q", got)
 	}
-	if got := canonicalFindingAssetKey(nil, "[see https://[2001:db8::1]/x]"); got != "host:[2001:db8::1]" {
+	if got, _ := canonicalFindingAssetKey(nil, "[see https://[2001:db8::1]/x]"); got != "host:[2001:db8::1]" {
 		t.Fatalf("prose brackets around IPv6 URL must preserve IPv6 host: got %q", got)
 	}
-	if got := canonicalFindingAssetKey(nil, "http://[::1]:8080/api"); got != "host:[::1]:8080" {
+	if got, _ := canonicalFindingAssetKey(nil, "http://[::1]:8080/api"); got != "host:[::1]:8080" {
 		t.Fatalf("IPv6 URL with port must preserve host and port: got %q", got)
 	}
-	if got := canonicalFindingAssetKey(nil, "https://[::ffff:192.0.2.1]/login"); got != "host:[::ffff:192.0.2.1]" {
+	if got, _ := canonicalFindingAssetKey(nil, "https://[::ffff:192.0.2.1]/login"); got != "host:[::ffff:192.0.2.1]" {
 		t.Fatalf("IPv4-mapped IPv6 URL must parse host: got %q", got)
 	}
-	if got := canonicalFindingEndpointKey("GET https://[2001:db8::1]/admin?user=a"); got == "" {
+	if got := canonicalFindingEndpointKey("GET https://[2001:db8::1]/admin?user=a", ""); got == "" {
 		t.Fatal("endpoint key must be extracted from bracketed IPv6 URL")
 	}
-	if got := canonicalFindingAssetKey(nil, "https://[fe80::1%25eth0]:8080/status"); got != "host:[fe80::1%eth0]:8080" {
+	if got, _ := canonicalFindingAssetKey(nil, "https://[fe80::1%25eth0]:8080/status"); got != "host:[fe80::1%eth0]:8080" {
 		t.Fatalf("IPv6 zone-ID URL must preserve host and port: got %q", got)
 	}
-	if got := canonicalFindingAssetKey(nil, "https://[fe80::1%25%65th0]:8080/status"); got != "host:[fe80::1%eth0]:8080" {
+	if got, _ := canonicalFindingAssetKey(nil, "https://[fe80::1%25%65th0]:8080/status"); got != "host:[fe80::1%eth0]:8080" {
 		t.Fatalf("percent-encoded IPv6 zone-ID URL must preserve host and port: got %q", got)
+	}
+}
+
+// The host axis and the endpoint axis must come from the same URL: a path
+// lifted from another host's URL in the same finding pairs this finding's
+// asset with a different asset's endpoint, so two unrelated findings can
+// share a fingerprint and one is dropped as a duplicate (#1746).
+func TestFindingFingerprintHostAndPathFromOneURL(t *testing.T) {
+	crossHost := db.RecordFindingInput{
+		VulnClass: "xss",
+		Name:      "Reflected XSS",
+		Summary:   "https://origin.lab.local/ reflects the callback into https://target.lab.local/admin/users",
+	}
+	ownPath := db.RecordFindingInput{
+		VulnClass: "xss",
+		Name:      "Reflected XSS",
+		Summary:   "https://origin.lab.local/admin/users reflects the callback",
+	}
+	fpCross, fpOwn := FindingFingerprint(crossHost), FindingFingerprint(ownPath)
+	if fpCross != "" && fpCross == fpOwn {
+		t.Fatalf("a path from another host must not fingerprint as this host's endpoint: cross=%q own=%q", fpCross, fpOwn)
+	}
+	if fpCross != "" {
+		t.Fatalf("with no path of its own the finding has no endpoint axis and must fall through to triage: got %q", fpCross)
+	}
+
+	// A path on the host the asset axis came from still anchors the endpoint.
+	withLaterURL := db.RecordFindingInput{
+		VulnClass: "xss",
+		Name:      "Reflected XSS",
+		Summary:   "https://target.lab.local/ and https://target.lab.local/admin/users",
+	}
+	plain := db.RecordFindingInput{
+		VulnClass: "xss",
+		Name:      "Reflected XSS",
+		Summary:   "https://target.lab.local/admin/users",
+	}
+	fp1, fp2 := FindingFingerprint(withLaterURL), FindingFingerprint(plain)
+	if fp1 == "" || fp1 != fp2 {
+		t.Fatalf("a path on the same host must still fingerprint identically: fp1=%q fp2=%q", fp1, fp2)
+	}
+
+	// A parameter name from a rejected URL must not become the whole endpoint
+	// key: two findings whose foreign paths differ would then collide.
+	paramOnlyA := db.RecordFindingInput{
+		VulnClass: "xss",
+		Name:      "Reflected XSS",
+		Summary:   "https://origin.lab.local/ reflects https://target.lab.local/admin/users?field=q",
+	}
+	paramOnlyB := db.RecordFindingInput{
+		VulnClass: "xss",
+		Name:      "Reflected XSS",
+		Summary:   "https://origin.lab.local/ reflects https://target.lab.local/api/search?field=q",
+	}
+	fpA, fpB := FindingFingerprint(paramOnlyA), FindingFingerprint(paramOnlyB)
+	if fpA != "" || fpB != "" {
+		t.Fatalf("a parameter from another host's URL must not scope the endpoint: a=%q b=%q", fpA, fpB)
+	}
+
+	// Declared asset IDs name the asset themselves, so the endpoint may come
+	// from any URL in the finding.
+	byID := db.RecordFindingInput{
+		VulnClass: "xss",
+		Name:      "Reflected XSS",
+		Summary:   "https://a.lab.local/ mirrors https://b.lab.local/admin/users",
+		AssetIDs:  []int64{7},
+	}
+	if fp := FindingFingerprint(byID); fp == "" {
+		t.Fatal("declared asset IDs must still yield a fingerprint")
+	}
+
+	if got := canonicalFindingEndpointKey("https://origin.lab.local/ into https://target.lab.local/admin/users", "origin.lab.local"); got != "" {
+		t.Fatalf("endpoint key must ignore URLs of another host: got %q", got)
+	}
+	if got := canonicalFindingEndpointKey("https://target.lab.local/admin/users", "target.lab.local"); got != "path:/admin/users" {
+		t.Fatalf("endpoint key must use a URL of the declared host: got %q", got)
+	}
+	if got := canonicalFindingEndpointKey("https://target.lab.local/admin/users", ""); got != "path:/admin/users" {
+		t.Fatalf("without a declared host the endpoint key is unchanged: got %q", got)
+	}
+	if got := canonicalFindingEndpointKey("GET https://origin.lab.local/ then GET /admin/users", "origin.lab.local"); got != "path:/admin/users" {
+		t.Fatalf("host-free method paths stay eligible: got %q", got)
 	}
 }
