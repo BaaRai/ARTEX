@@ -168,6 +168,37 @@ func TestPlanningStaticWaitBackoffThenNeedsAttention(t *testing.T) {
 		t.Fatal("statically blocked task kept consuming planner rounds")
 	}
 
+	// Repeating the identical static wait write while the blocker fingerprint
+	// stays unchanged must stay idempotent and keep needs_attention intact.
+	if err := s.SaveStaticPlanningWait(ctx, snap, "waiting on paused intent", now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := s.PlanningProgress(ctx); err != nil || p.State != "needs_attention" || p.Reason != "waiting on paused intent" || p.Failures != MaxPlanningFailures+1 || p.NextCheck != nil {
+		t.Fatalf("repeated static wait after needs_attention: %+v %v, want needs_attention intact without next_check", p, err)
+	}
+	if planningAllowedLater(t, s) {
+		t.Fatal("repeated static wait write reopened planning from needs_attention")
+	}
+
+	// A genuine graph change resets static waits back to the 10-minute backoff.
+	if _, err := s.AddNode("fact", map[string]any{"summary": "worker observed new blocker update"}, 0, "confirmed", "worker-1", nil); err != nil {
+		t.Fatal(err)
+	}
+	changedSnap, err := s.PlanningSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changedSnap.Fingerprint == snap.Fingerprint {
+		t.Fatal("fixture: worker fact did not change planning fingerprint")
+	}
+	resetAt := now.Add(2 * time.Minute)
+	if err := s.SaveStaticPlanningWait(ctx, changedSnap, "reopened on changed input", resetAt); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := s.PlanningProgress(ctx); err != nil || p.State != "waiting" || p.Failures != 1 || p.NextCheck == nil || !p.NextCheck.Equal(resetAt.Add(10*time.Minute)) {
+		t.Fatalf("after genuine fingerprint change from needs_attention: %+v %v, want waiting with failures=1 and +10m deadline", p, err)
+	}
+
 	// New operator input reopens planning; a future scheduled intent stays in waiting.
 	futureID, err := s.AddIntent(map[string]any{"summary": "scheduled retry", "not_before": now.Add(2 * time.Hour).Format(time.RFC3339)}, 0, nil, "human")
 	if err != nil {

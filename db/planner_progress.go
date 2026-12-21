@@ -117,26 +117,35 @@ func (s *ExplorationStore) RecordPlanningRetry(ctx context.Context, snapshot Pla
 // SaveStaticPlanningWait atomically records a static-blocker waiting round
 // (no future not_before scheduled intent) at now. Consecutive static waits on
 // unchanged input back off across planningWaitBackoff (10 min, 30 min, 60 min)
-// and then transition to needs_attention with next_check_at = NULL.
+// and then transition to needs_attention with next_check_at = NULL; repeating
+// the write while the fingerprint remains unchanged keeps needs_attention intact.
 // Because the counter only increments while state='waiting' on the same
 // fingerprint, prior provider/storage retries do not consume static-wait budget.
 func (s *ExplorationStore) SaveStaticPlanningWait(ctx context.Context, snapshot PlanningSnapshot, reason string, now time.Time) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO planner_progress(exploration_id,state,reason,fingerprint,failures,next_check_at)
         VALUES($1,'waiting',$2,$3,1,$4)
         ON CONFLICT(exploration_id) DO UPDATE SET
-            reason=EXCLUDED.reason,
+            reason=CASE
+                WHEN planner_progress.fingerprint=EXCLUDED.fingerprint AND planner_progress.state='needs_attention'
+                THEN planner_progress.reason
+                ELSE EXCLUDED.reason
+            END,
             fingerprint=EXCLUDED.fingerprint,
             failures=CASE
+                WHEN planner_progress.fingerprint=EXCLUDED.fingerprint AND planner_progress.state='needs_attention'
+                THEN planner_progress.failures
                 WHEN planner_progress.fingerprint=EXCLUDED.fingerprint AND planner_progress.state='waiting'
                 THEN planner_progress.failures+1
                 ELSE 1
             END,
             state=CASE
-                WHEN planner_progress.fingerprint=EXCLUDED.fingerprint AND planner_progress.state='waiting' AND planner_progress.failures>=$7
+                WHEN planner_progress.fingerprint=EXCLUDED.fingerprint AND (planner_progress.state='needs_attention' OR (planner_progress.state='waiting' AND planner_progress.failures>=$7))
                 THEN 'needs_attention'
                 ELSE 'waiting'
             END,
             next_check_at=CASE
+                WHEN planner_progress.fingerprint=EXCLUDED.fingerprint AND planner_progress.state='needs_attention'
+                THEN NULL::timestamptz
                 WHEN planner_progress.fingerprint=EXCLUDED.fingerprint AND planner_progress.state='waiting' THEN
                     CASE planner_progress.failures
                         WHEN 0 THEN $4::timestamptz
