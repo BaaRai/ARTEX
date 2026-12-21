@@ -181,7 +181,7 @@ const ollamaPlaceholderKey = "ollama"
 // profile path (ConfigFrom) and the environment path (FromEnv): both used to
 // differ, and only the profile path normalized.
 func normalizeOllamaBaseURL(raw string) string {
-	b := strings.TrimRight(strings.TrimSuffix(strings.TrimSpace(raw), "/chat/completions"), "/")
+	b := strings.TrimRight(strings.TrimSuffix(strings.TrimRight(strings.TrimSpace(raw), "/"), "/chat/completions"), "/")
 	if b == "" {
 		return DefaultOllamaBaseURL
 	}
