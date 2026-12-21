@@ -62,7 +62,7 @@ type Planner struct {
 	passiveSignals func(taskID int64) []PassiveSignalSummary
 	proxyStacks    func(taskID int64) []traffic.ProxyStack
 	signalMu       sync.Mutex
-	seenSignals    map[int64]map[string]int
+	seenSignals    map[int64]map[string]passiveSignalSeenState
 	seenProxyStack map[int64]map[string]string
 
 	// todos keeps ONE plan-scratchpad per task (keyed by exploration id) so the

@@ -195,6 +195,37 @@ func TestRenderPassiveSignalsUnconsumedDirtyCausalLead(t *testing.T) {
 	}
 }
 
+func TestPlannerPassiveSignalsResurfacesDirtyWhenCoverageBecomesKnown(t *testing.T) {
+	env := newDataEnvelope()
+	sig := PassiveSignalSummary{
+		Host: "app.example.test:443", Severity: "high", Kind: "DIRTY_STATE_MUTATION",
+		Method: "GET", Template: "/profile", Context: "read_changed_after_failed_mutation",
+		Detail: "POST /login (403) -> GET /profile; mutator_exchange_id=mut-2 after_exchange_id=after-3",
+		Count:  1, SampleID: "after-3", CoverageUnknown: true,
+	}
+	p := &Planner{}
+	p.SetPassiveSignals(func(int64) []PassiveSignalSummary { return []PassiveSignalSummary{sig} })
+	first, shown := p.passiveSignalsBlock(7, env)
+	if first == "" || strings.Contains(first, "UNCONSUMED_CAUSAL_LEAD") || len(shown) != 1 {
+		t.Fatalf("unknown-coverage first block = %q, shown=%d", first, len(shown))
+	}
+	p.markPassiveSignalsSeen(7, shown)
+
+	sig.CoverageUnknown = false
+	second, shown := p.passiveSignalsBlock(7, env)
+	if !strings.Contains(second, "status=UNCONSUMED_CAUSAL_LEAD") || !strings.Contains(second, "mutator_exchange_id=mut-2") || len(shown) != 1 {
+		t.Fatalf("known unconsumed lead did not resurface:\n%s", second)
+	}
+	p.markPassiveSignalsSeen(7, shown)
+	if again, _ := p.passiveSignalsBlock(7, env); again != "" {
+		t.Fatalf("unchanged unconsumed lead repeated:\n%s", again)
+	}
+	sig.Consumed = true
+	if after, _ := p.passiveSignalsBlock(7, env); after != "" {
+		t.Fatalf("consumed lead resurfaced:\n%s", after)
+	}
+}
+
 func TestPlannerPassiveSignalsPrioritizesUnconsumedDirtyWithinCap(t *testing.T) {
 	env := newDataEnvelope()
 	signals := make([]PassiveSignalSummary, 0, plannerMaxPassiveSignals+1)

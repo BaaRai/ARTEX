@@ -14,6 +14,13 @@ import (
 
 // PassiveSignalSummary is one compact, zero-LLM vulnerability lead derived
 // deterministically from recorded traffic for a declared scope host.
+type passiveSignalSeenState struct {
+	rank      int
+	escalated bool
+}
+
+// PassiveSignalSummary is one compact, zero-LLM vulnerability lead derived
+// deterministically from recorded traffic for a declared scope host.
 type PassiveSignalSummary struct {
 	Key      string
 	Host     string
@@ -194,7 +201,8 @@ func (p *Planner) passiveSignalsBlock(taskID int64, env dataEnvelope) (string, [
 			continue
 		}
 		k := passiveSignalKey(s)
-		if prevRank, ok := seen[k]; ok && prevRank <= r {
+		escalated := passiveIsUnconsumedCausalDirty(s)
+		if prev, ok := seen[k]; ok && prev.rank <= r && (prev.escalated || !escalated) {
 			continue
 		}
 		novel = append(novel, s)
@@ -214,15 +222,18 @@ func (p *Planner) markPassiveSignalsSeen(taskID int64, shown []PassiveSignalSumm
 	p.signalMu.Lock()
 	defer p.signalMu.Unlock()
 	if p.seenSignals == nil {
-		p.seenSignals = map[int64]map[string]int{}
+		p.seenSignals = map[int64]map[string]passiveSignalSeenState{}
 	}
 	seen := p.seenSignals[taskID]
 	if seen == nil {
-		seen = map[string]int{}
+		seen = map[string]passiveSignalSeenState{}
 		p.seenSignals[taskID] = seen
 	}
 	for _, s := range shown {
-		seen[passiveSignalKey(s)] = passiveSeverityRank(s.Severity)
+		seen[passiveSignalKey(s)] = passiveSignalSeenState{
+			rank:      passiveSeverityRank(s.Severity),
+			escalated: passiveIsUnconsumedCausalDirty(s),
+		}
 	}
 }
 
