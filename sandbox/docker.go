@@ -938,9 +938,9 @@ func (b *DockerBackend) hostPathForDest(ctx context.Context, dest string) string
 // workerSkillsBind returns the read-only worker bind of the skill dir the runner
 // shares with the panel at WorkerSkillsDir (a host bind, or a named volume on
 // Docker Desktop), or "" when the runner has no such mount and the worker keeps
-// the skills baked into its image. A mount that cannot be passed on exactly, or
-// that overlaps ARTEX's task, audit, data or key dirs (or, for a bind, a system
-// dir), is skipped with a log line.
+// the skills baked into its image. A mount that cannot be passed on exactly, has
+// no absolute host Source to check, or overlaps ARTEX's task, audit, data or key
+// dirs (or, for a bind, a system dir), is skipped with a log line.
 func (b *DockerBackend) workerSkillsBind(ctx context.Context) string {
 	for _, m := range b.selfMounts(ctx) {
 		if filepath.Clean(m.Destination) != WorkerSkillsDir {
@@ -956,7 +956,7 @@ func (b *DockerBackend) workerSkillsBind(ctx context.Context) string {
 			// A worker bind can name only the whole volume, and a daemon that
 			// ignored a subpath option would mount all of it.
 			return skip("it is a volume subpath, which a worker bind would widen to the whole volume")
-		case m.Type == "bind" && m.Source != "":
+		case m.Type == "bind":
 			src = m.Source
 		case m.Type == "volume" && m.Name != "" && m.wholeSpec:
 			src = m.Name
@@ -967,27 +967,28 @@ func (b *DockerBackend) workerSkillsBind(ctx context.Context) string {
 		default:
 			return skip("only a host bind or a whole named volume can be passed on")
 		}
+		if !filepath.IsAbs(m.Source) {
+			return skip("its inspect shows no absolute host path to check against the protected areas")
+		}
 		if strings.ContainsRune(src, ':') || hasControlChar(src) {
 			return skip("the source contains ':' or a control character and cannot be expressed as a bind spec")
 		}
-		if m.Source != "" {
-			refused := b.skillsRefusedHostRoots(ctx)
-			if m.Type == "bind" {
-				// A volume's Source sits under the engine's data root by design.
-				// /root is narrowed to its hidden entries: installs cloned at
-				// /root/ARTEX keep ./skills there.
-				if skillsBindInRootHome(m.Source) {
-					return skip("it is /root, an ancestor of it, or under a hidden entry in /root")
-				}
-				for _, r := range staticRefusedHostRoots {
-					if r != "/root" {
-						refused = append(refused, r)
-					}
+		refused := b.skillsRefusedHostRoots(ctx)
+		if m.Type == "bind" {
+			// A volume's Source sits under the engine's data root by design.
+			// /root is narrowed to its hidden entries: installs cloned at
+			// /root/ARTEX keep ./skills there.
+			if skillsBindInRootHome(m.Source) {
+				return skip("it is /root, an ancestor of it, or under a hidden entry in /root")
+			}
+			for _, r := range staticRefusedHostRoots {
+				if r != "/root" {
+					refused = append(refused, r)
 				}
 			}
-			if rr, ok := pathOverlaps(m.Source, refused); ok {
-				return skip("it overlaps the protected area " + rr)
-			}
+		}
+		if rr, ok := pathOverlaps(m.Source, refused); ok {
+			return skip("it overlaps the protected area " + rr)
 		}
 		return src + ":" + WorkerSkillsDir + ":ro"
 	}

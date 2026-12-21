@@ -223,6 +223,28 @@ func TestWorkerSkipsRunnerSkillsBindInRootHome(t *testing.T) {
 	}
 }
 
+// Without an absolute host path the overlap checks have nothing to compare, and
+// a relative bind source would be read as a volume name.
+func TestWorkerSkipsRunnerSkillsWithoutAbsoluteSource(t *testing.T) {
+	for name, m := range map[string]mountPair{
+		"volume empty":    {Type: "volume", Name: "artex_skills"},
+		"volume relative": {Type: "volume", Name: "artex_skills", Source: "volumes/artex_skills/_data"},
+		"bind empty":      {Type: "bind"},
+		"bind relative":   {Type: "bind", Source: "skills"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m.Destination = "/app/skills"
+			got := skillsBinds(workerBindsForInspect(t, map[string]any{
+				"Mounts":     []mountPair{m},
+				"HostConfig": map[string]any{"Binds": []string{"artex_skills:/app/skills:ro"}},
+			}))
+			if len(got) != 0 {
+				t.Fatalf("worker skills binds = %q, want none for source %q", got, m.Source)
+			}
+		})
+	}
+}
+
 func TestWorkerSkipsRunnerSkillsSourceWithColon(t *testing.T) {
 	got := skillsBinds(workerBinds(t, []mountPair{
 		{Type: "bind", Source: "/opt/ar:tex/skills", Destination: "/app/skills"},
