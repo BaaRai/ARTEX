@@ -78,6 +78,20 @@ func TestClassifyHTTPActionExecWrapperMutations(t *testing.T) {
 			wantHosts: []string{"target.lab.local"},
 		},
 		{
+			// An interpreter child is read through its payload, so python's own
+			// -d (debug) is not curl's body flag: this GET stays a read.
+			name:      "find_exec_python_debug_get",
+			command:   `find . -exec python3 -d -c 'import requests; requests.get("https://target.lab.local/api")' \;`,
+			wantMut:   false,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "find_exec_python_post",
+			command:   `find . -exec python3 -c 'import requests; requests.post("https://target.lab.local/api")' \;`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
 			// -k is a flag, not a value-taking option: curl stays the command.
 			name:      "parallel_keep_order_post",
 			command:   `parallel -k curl -d 'x' https://target.lab.local/{} ::: one`,

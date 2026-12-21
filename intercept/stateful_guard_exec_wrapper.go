@@ -132,14 +132,65 @@ func parallelChild(rest []callWord) []callWord {
 func childMutatesHTTP(words []callWord) bool {
 	prog, _ := unwrapSimpleCommand(words)
 	p := strings.ToLower(wrapperProgramBase(prog))
-	if !httpClientProgs[p] && !isScriptInterpreter(p) && p != "post" && p != "put" && p != "delete" {
+	if isScriptInterpreter(p) {
+		// An interpreter child is read like one on the direct path: only its
+		// inline payload can issue a request, so the interpreter's own flags
+		// (-d for debug, -u for unbuffered) are never read as curl's.
+		for _, payload := range interpreterPayloads(words) {
+			if scriptPayloadMatchesMutatingHTTP(p, payload, 0) {
+				return true
+			}
+		}
+		return false
+	}
+	if !httpClientProgs[p] && p != "post" && p != "put" && p != "delete" {
 		return false
 	}
 	text := make([]string, 0, len(words))
 	for _, w := range words {
 		text = append(text, w.Value)
 	}
-	return textMatchesMutatingHTTP(strings.Join(text, " "))
+	child := strings.Join(text, " ")
+	if _, mut, _, ok := classifyShellCommand(child, 1); ok {
+		return mut
+	}
+	return textMatchesMutatingHTTP(child)
+}
+
+// interpreterPayloads returns the inline program text an interpreter child
+// carries: everything after -c/-e/-r (attached or separate), which is the
+// quoted program the shell handed over as separate words. A child that runs a
+// script file carries no inline text and yields nothing.
+func interpreterPayloads(words []callWord) []string {
+	for i := 0; i < len(words); i++ {
+		w := words[i]
+		if !w.Literal {
+			continue
+		}
+		v := w.Value
+		var head string
+		switch {
+		case v == "-c" || v == "-e" || v == "-r" || v == "--eval" || v == "-Command":
+			if i+1 < len(words) {
+				rest := make([]string, 0, len(words)-i-1)
+				for _, r := range words[i+1:] {
+					rest = append(rest, r.Value)
+				}
+				return []string{strings.Join(rest, " ")}
+			}
+			return nil
+		case strings.HasPrefix(v, "-c") && len(v) > 2,
+			strings.HasPrefix(v, "-e") && len(v) > 2,
+			strings.HasPrefix(v, "-r") && len(v) > 2:
+			head = v[2:]
+			rest := make([]string, 0, len(words)-i-1)
+			for _, r := range words[i+1:] {
+				rest = append(rest, r.Value)
+			}
+			return []string{strings.TrimSpace(head + " " + strings.Join(rest, " "))}
+		}
+	}
+	return nil
 }
 
 // wrapperProgramBase is the program name of a command word: the last path
@@ -153,14 +204,29 @@ func wrapperProgramBase(word string) string {
 }
 
 // shellSegments splits a command on its separators (';', '&&', '||', '|',
-// newline). It does not model quoting: a separator inside a quoted argument
-// splits too, which can only shorten a segment, and a segment that starts with a
-// quoted word is not read as find or parallel anyway.
+// newline) that are outside quotes and not escaped, so a separator inside a
+// quoted argument (a python -c payload, a grep pattern) does not split it.
 func shellSegments(cmd string) []string {
 	out := make([]string, 0, 4)
 	start := 0
+	var quote byte
 	for i := 0; i < len(cmd); i++ {
-		switch cmd[i] {
+		c := cmd[i]
+		if quote != 0 {
+			if c == '\\' && quote == '"' {
+				i++
+				continue
+			}
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '\'', '"':
+			quote = c
+		case '\\':
+			i++
 		case ';', '|', '\n':
 			if seg := strings.TrimSpace(cmd[start:i]); seg != "" {
 				out = append(out, seg)
