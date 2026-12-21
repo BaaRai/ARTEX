@@ -66,6 +66,27 @@ func TestClassifyHTTPActionPerlLWPMutations(t *testing.T) {
 			wantHosts: []string{"target.lab.local"},
 		},
 		{
+			// The method option is read from the arguments: a header value that
+			// merely contains "-m POST" does not make this GET a mutation.
+			name:      "lwp_request_header_mentioning_method",
+			command:   `lwp-request -H 'X-Note: -m POST' https://target.lab.local/api`,
+			wantMut:   false,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// An explicit read method on a named program wins.
+			name:      "post_program_method_get",
+			command:   `POST -m GET https://target.lab.local/api`,
+			wantMut:   false,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "lwp_request_method_attached",
+			command:   `lwp-request -mPOST https://target.lab.local/api`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
 			// A word that merely looks like the program is not the program: the
 			// segment's own program is grep.
 			name:      "grep_mentioning_post",

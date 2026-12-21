@@ -728,7 +728,7 @@ func commandMatchesMutatingHTTP(prog string, rest []callWord, shallow string, st
 	}
 	// libwww-perl's POST/PUT/DELETE programs send a mutating method by name, and
 	// lwp-request takes it from -m/--method.
-	if mutatingPerlLWP(p, shallow) {
+	if mutatingPerlLWP(p, rest) {
 		return true
 	}
 	if httpClientProgs[p] {
