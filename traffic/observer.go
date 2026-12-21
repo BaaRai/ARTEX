@@ -200,6 +200,17 @@ func (t *Traffic) observeWithGen(id, taskID string, rq requestView, rs responseV
 		}
 		t.causalPublishMu.Unlock()
 	}
+	if st := t.oob.Load(); st != nil {
+		originHost := rq.url.Host
+		if originHost != "" && rq.url.Port() == "" {
+			port := "80"
+			if strings.EqualFold(rq.url.Scheme, "https") || strings.EqualFold(rq.url.Scheme, "wss") {
+				port = "443"
+			}
+			originHost = net.JoinHostPort(rq.url.Hostname(), port)
+		}
+		st.IndexOutgoing(taskID, id, rq.method, rq.url.String(), originHost, db.TemplatePath(rq.url.EscapedPath()), rq.header, rq.body)
+	}
 }
 
 func reqHeaderClone(h http.Header) http.Header {
