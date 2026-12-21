@@ -885,6 +885,13 @@ func TestRedactURLUserinfoUnparseablePassword(t *testing.T) {
 		// This one parses with userinfo, so the parser path handles it: the
 		// credential goes and the rest is whatever the parser made of the URL.
 		{"https://user:p@ss/word@host.example/x", "https://ss/word@host.example/x"},
+		// A password that held an '@' leaves a second userinfo run behind; it
+		// goes too.
+		{"https://user:s3/cr@secret-tail@host.example/x", "https://host.example/x"},
+		// A bracketed IPv6 host has colons that are not a credential separator.
+		{"https://[::1]/a%zz@b", "https://[::1]/a%zz@b"},
+		// So does a query or fragment delimiter before the colon.
+		{"https://host.example?next=a:b@c#%zz", "https://host.example?next=a:b@c#%zz"},
 	}
 	for _, tc := range cases {
 		if got := redactURLUserinfo(tc.in); got != tc.want {

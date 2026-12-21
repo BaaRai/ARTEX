@@ -486,8 +486,10 @@ func redactURLUserinfo(raw string) string {
 	// '@' belongs to the host.
 	if at := strings.IndexByte(rest, '@'); at >= 0 {
 		prefix := rest[:at]
-		if colon := strings.IndexByte(prefix, ':'); colon >= 0 && !strings.ContainsRune(prefix[:colon], '/') && !isPortColon(prefix[colon+1:]) {
-			return s[:schemeEnd+3] + rest[at+1:]
+		if colon := strings.IndexByte(prefix, ':'); colon >= 0 &&
+			!strings.ContainsAny(prefix[:colon], "/?#[") &&
+			!isPortColon(prefix[colon+1:]) {
+			return s[:schemeEnd+3] + stripUserinfo(rest[at+1:])
 		}
 	}
 	return s
@@ -981,6 +983,26 @@ func findHeaderValue(headers []HARHeader, name string) string {
 		}
 	}
 	return ""
+}
+
+// stripUserinfo drops every "user:password@" run that still sits in the
+// authority, so a password that itself held an '@' cannot survive the cut. The
+// authority ends at the first '/', '?' or '#', and an '@' after it is a path
+// character.
+func stripUserinfo(rest string) string {
+	for {
+		end := strings.IndexAny(rest, "/?#")
+		auth := rest
+		tail := ""
+		if end >= 0 {
+			auth, tail = rest[:end], rest[end:]
+		}
+		at := strings.LastIndexByte(auth, '@')
+		if at < 0 {
+			return rest
+		}
+		rest = auth[at+1:] + tail
+	}
 }
 
 // isPortColon reports whether the text after a colon in an authority is a port:
