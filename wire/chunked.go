@@ -263,6 +263,12 @@ func scanChunked(body []byte, start int) (end int, state chunkParseState, err er
 			for {
 				tnl := bytes.IndexByte(body[i:], '\n')
 				if tnl < 0 {
+					// A trailer prefix that no appended byte can repair - an empty
+					// field name, a name byte that is not a tchar, a control byte in
+					// the value - is malformed now.
+					if err := trailerPrefixError(body[i:]); err != nil {
+						return 0, chunkMalformed, err
+					}
 					return 0, chunkIncomplete, nil
 				}
 				tline := body[i : i+tnl]
@@ -307,7 +313,15 @@ func chunkLinePrefixError(partial []byte) error {
 		return nil
 	}
 	i := 0
+	var n uint64
 	for i < len(partial) && isHexDigit(partial[i]) {
+		d := hexValue(partial[i])
+		if n > (math.MaxInt64-d)/16 {
+			// No appended byte can bring a size that already overflows int64
+			// back into range.
+			return fmt.Errorf("%w: %q", errChunkSizeOverflow, string(partial))
+		}
+		n = n*16 + d
 		i++
 	}
 	if i == 0 {
@@ -344,8 +358,13 @@ func chunkLinePrefixError(partial []byte) error {
 	}
 }
 
-// chunkExtPrefixError checks the bytes after a ";" that has arrived: optional
-// BWS, then the first byte of an extension name, which has to be a tchar.
+// chunkExtPrefixError checks the bytes after a ";" that has arrived. The name
+// has to start with a tchar, and every byte so far has to be one the extension
+// grammar can hold: tchars, BWS, "=", ";" outside a quoted value, and qdtext or
+// a quoted-pair inside one. A byte outside that set can never be repaired, so
+// the line is malformed now rather than at the deadline. Positional mistakes
+// inside the extension (a second "=" outside a value, say) still fail when the
+// line is whole.
 func chunkExtPrefixError(rest []byte) error {
 	j := 0
 	for j < len(rest) && (rest[j] == ' ' || rest[j] == '\t') {
@@ -357,6 +376,28 @@ func chunkExtPrefixError(rest []byte) error {
 	if !isTChar(rest[j]) {
 		return fmt.Errorf("%w: %q", errChunkExt, string(rest))
 	}
+	inQuotes := false
+	for i := j; i < len(rest); i++ {
+		c := rest[i]
+		switch {
+		case inQuotes && c == '\\':
+			i++
+			if i < len(rest) && rest[i] != '\t' && (rest[i] < 0x20 || rest[i] == 0x7f) {
+				return fmt.Errorf("%w: %q", errChunkExt, string(rest))
+			}
+		case inQuotes && c == '"':
+			inQuotes = false
+		case inQuotes:
+			if c != '\t' && (c < 0x20 || c == 0x7f) {
+				return fmt.Errorf("%w: %q", errChunkExt, string(rest))
+			}
+		case c == '"':
+			inQuotes = true
+		case c == ' ' || c == '\t' || c == '=' || c == ';' || isTChar(c):
+		default:
+			return fmt.Errorf("%w: %q", errChunkExt, string(rest))
+		}
+	}
 	return nil
 }
 
@@ -364,13 +405,64 @@ func isHexDigit(c byte) bool {
 	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
 }
 
+func hexValue(c byte) uint64 {
+	switch {
+	case c >= '0' && c <= '9':
+		return uint64(c - '0')
+	case c >= 'a' && c <= 'f':
+		return uint64(c-'a') + 10
+	default:
+		return uint64(c-'A') + 10
+	}
+}
+
+// trailerPrefixError checks the bytes of a trailer line received so far: a
+// tchar field name, then a colon, then a field value that may still arrive. A
+// trailing CR is the line ending whose LF is pending, so it is allowed.
+func trailerPrefixError(partial []byte) error {
+	partial = bytes.TrimSuffix(partial, []byte("\r"))
+	name, value, hasColon := bytes.Cut(partial, []byte(":"))
+	for _, c := range name {
+		if !isTChar(c) {
+			return fmt.Errorf("%w: %q", errTrailerField, string(partial))
+		}
+	}
+	if !hasColon {
+		return nil // the colon may still arrive
+	}
+	if len(name) == 0 {
+		return fmt.Errorf("%w: %q", errTrailerField, string(partial))
+	}
+	if !validFieldValueBytes(value) {
+		return fmt.Errorf("%w: %q", errTrailerField, string(partial))
+	}
+	return nil
+}
+
+// validFieldValueBytes reports whether b is a field value a strict peer accepts:
+// HTAB, SP, VCHAR and obs-text, with no NUL or other control byte (RFC 9110 5.5).
+func validFieldValueBytes(b []byte) bool {
+	for _, c := range b {
+		if c == '\t' {
+			continue
+		}
+		if c < 0x20 || c == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
 // validTrailerFieldLine checks the trailer-section shape RFC 9112 7.1 gives it:
 // *( field-line CRLF ), and a field-line is field-name ":" OWS field-value OWS.
 // A line with no colon, or with a name that is not a token, is malformed; so is
 // obs-fold, which starts with SP or HTAB and is obsolete.
 func validTrailerFieldLine(line string) error {
-	name, _, ok := strings.Cut(line, ":")
+	name, value, ok := strings.Cut(line, ":")
 	if !ok || !isChunkExtToken(name) {
+		return fmt.Errorf("%w: %q", errTrailerField, line)
+	}
+	if !validFieldValueBytes([]byte(value)) {
 		return fmt.Errorf("%w: %q", errTrailerField, line)
 	}
 	return nil
