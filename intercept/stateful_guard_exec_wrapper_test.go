@@ -105,6 +105,32 @@ func TestClassifyHTTPActionExecWrapperMutations(t *testing.T) {
 			wantHosts: []string{"target.lab.local"},
 		},
 		{
+			// A bundled shell flag: -lc ends in -c, which takes the payload.
+			name:      "find_exec_bash_bundled_lc_post",
+			command:   `find . -exec bash -lc 'curl -d x https://target.lab.local/api' \;`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "find_exec_bash_bundled_lc_get",
+			command:   `find . -exec bash -lc 'curl -s https://target.lab.local/' \;`,
+			wantMut:   false,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// node accepts --eval=CODE as one word.
+			name:      "find_exec_node_eval_attached_post",
+			command:   `find . -exec node --eval='fetch("https://target.lab.local/api",{method:"POST"})' \;`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "find_exec_node_eval_attached_get",
+			command:   `find . -exec node --eval='fetch("https://target.lab.local/api")' \;`,
+			wantMut:   false,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
 			// -k is a flag, not a value-taking option: curl stays the command.
 			name:      "parallel_keep_order_post",
 			command:   `parallel -k curl -d 'x' https://target.lab.local/{} ::: one`,

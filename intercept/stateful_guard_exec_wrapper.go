@@ -170,9 +170,10 @@ func childMutatesHTTP(words []callWord) bool {
 }
 
 // interpreterPayloads returns the inline program text an interpreter child
-// carries: everything after -c/-e/-r (attached or separate), which is the
-// quoted program the shell handed over as separate words. A child that runs a
-// script file carries no inline text and yields nothing.
+// carries: everything after -c/-e/-r (attached or separate), the bundled
+// spelling of the same flag (-lc, -ec, -ic for shells, -we and -pe for perl),
+// and --eval / --eval=CODE. A child that runs a script file carries no inline
+// text and yields nothing.
 func interpreterPayloads(words []callWord) []string {
 	for i := 0; i < len(words); i++ {
 		w := words[i]
@@ -180,29 +181,43 @@ func interpreterPayloads(words []callWord) []string {
 			continue
 		}
 		v := w.Value
-		var head string
 		switch {
 		case v == "-c" || v == "-e" || v == "-r" || v == "--eval" || v == "-Command":
-			if i+1 < len(words) {
-				rest := make([]string, 0, len(words)-i-1)
-				for _, r := range words[i+1:] {
-					rest = append(rest, r.Value)
-				}
-				return []string{strings.Join(rest, " ")}
-			}
-			return nil
+			return []string{joinPayloadWords(words, i)}
+		case shortBundleCarriesPayload(v):
+			// The bundle's last flag takes the program text: bash -lc 'cmd',
+			// perl -we 'code'.
+			return []string{joinPayloadWords(words, i)}
+		case strings.HasPrefix(v, "--eval="):
+			return []string{strings.TrimSpace(strings.TrimPrefix(v, "--eval=") + " " + joinPayloadWords(words, i))}
 		case strings.HasPrefix(v, "-c") && len(v) > 2,
 			strings.HasPrefix(v, "-e") && len(v) > 2,
 			strings.HasPrefix(v, "-r") && len(v) > 2:
-			head = v[2:]
-			rest := make([]string, 0, len(words)-i-1)
-			for _, r := range words[i+1:] {
-				rest = append(rest, r.Value)
-			}
-			return []string{strings.TrimSpace(head + " " + strings.Join(rest, " "))}
+			return []string{strings.TrimSpace(v[2:] + " " + joinPayloadWords(words, i))}
 		}
 	}
 	return nil
+}
+
+// joinPayloadWords joins the words after i, which is the program text of a
+// payload flag when the shell handed it over as separate words.
+func joinPayloadWords(words []callWord, i int) string {
+	rest := make([]string, 0, len(words)-i-1)
+	for _, r := range words[i+1:] {
+		rest = append(rest, r.Value)
+	}
+	return strings.Join(rest, " ")
+}
+
+// shortBundleCarriesPayload reports whether a bundled short-option word ends in
+// a flag that takes the program text (-lc, -ec, -ic, -we, -pe). Only a script
+// interpreter or a shell reaches this, so no other program's bundle is read.
+func shortBundleCarriesPayload(v string) bool {
+	if !strings.HasPrefix(v, "-") || strings.HasPrefix(v, "--") || len(v) < 3 || strings.Contains(v, "=") {
+		return false
+	}
+	last := v[len(v)-1]
+	return last == 'c' || last == 'e'
 }
 
 // wrapperProgramBase is the program name of a command word: the last path
