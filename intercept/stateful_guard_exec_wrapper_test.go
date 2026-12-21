@@ -131,6 +131,27 @@ func TestClassifyHTTPActionExecWrapperMutations(t *testing.T) {
 			wantHosts: []string{"target.lab.local"},
 		},
 		{
+			// Program text attached to -c is not an option bundle.
+			name:      "find_exec_bash_attached_c_post",
+			command:   `find . -exec bash -c'curl -X POST http://target.lab.local/api -d a; echo done' \;`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// The unused positional argument is not program text.
+			name:      "find_exec_bash_lc_positional_get",
+			command:   `find . -exec bash -lc 'curl -s "$1"' sh https://target.lab.local -d \;`,
+			wantMut:   false,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// A shell's -e is errexit: a script file carries no inline program.
+			name:      "find_exec_bash_script_file",
+			command:   `find . -exec bash -xe ./deploy.sh --method POST \;`,
+			wantMut:   false,
+			wantHosts: nil,
+		},
+		{
 			// -k is a flag, not a value-taking option: curl stays the command.
 			name:      "parallel_keep_order_post",
 			command:   `parallel -k curl -d 'x' https://target.lab.local/{} ::: one`,

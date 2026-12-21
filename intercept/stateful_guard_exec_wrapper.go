@@ -1,6 +1,7 @@
 package intercept
 
 import (
+	"strconv"
 	"strings"
 )
 
@@ -136,7 +137,7 @@ func childMutatesHTTP(words []callWord) bool {
 		// An interpreter child is read like one on the direct path: only its
 		// inline payload can issue a request, so the interpreter's own flags
 		// (-d for debug, -u for unbuffered) are never read as curl's.
-		for _, payload := range interpreterPayloads(words) {
+		for _, payload := range interpreterPayloads(p, words) {
 			if scriptPayloadMatchesMutatingHTTP(p, payload, 0) {
 				return true
 			}
@@ -145,7 +146,7 @@ func childMutatesHTTP(words []callWord) bool {
 	}
 	if isShellWrapper(p) || p == "sh" || p == "bash" || p == "dash" || p == "zsh" || p == "ksh" {
 		// A shell child runs its -c payload: classify that, not the shell text.
-		for _, payload := range interpreterPayloads(words) {
+		for _, payload := range interpreterPayloads(p, words) {
 			if _, mut, _, ok := classifyShellCommand(payload, 1); ok && mut {
 				return true
 			}
@@ -170,11 +171,24 @@ func childMutatesHTTP(words []callWord) bool {
 }
 
 // interpreterPayloads returns the inline program text an interpreter child
-// carries: everything after -c/-e/-r (attached or separate), the bundled
-// spelling of the same flag (-lc, -ec, -ic for shells, -we and -pe for perl),
-// and --eval / --eval=CODE. A child that runs a script file carries no inline
-// text and yields nothing.
-func interpreterPayloads(words []callWord) []string {
+// carries. The flag differs per interpreter: a shell's -c takes the program
+// while its -e is errexit, and perl, ruby and node take -e. The program is the
+// word that follows the flag, or the text attached to it; later words are
+// arguments and count only where the program reads them. A child that runs a
+// script file carries no inline text.
+func interpreterPayloads(prog string, words []callWord) []string {
+	if prog == "pwsh" || prog == "powershell" {
+		for i, w := range words {
+			if w.Literal && w.Value == "-Command" {
+				return []string{joinPayloadWords(words, i)}
+			}
+		}
+		return nil
+	}
+	flag, ok := interpreterPayloadFlag(prog)
+	if !ok {
+		return nil
+	}
 	for i := 0; i < len(words); i++ {
 		w := words[i]
 		if !w.Literal {
@@ -182,21 +196,105 @@ func interpreterPayloads(words []callWord) []string {
 		}
 		v := w.Value
 		switch {
-		case v == "-c" || v == "-e" || v == "-r" || v == "--eval" || v == "-Command":
-			return []string{joinPayloadWords(words, i)}
-		case shortBundleCarriesPayload(v):
-			// The bundle's last flag takes the program text: bash -lc 'cmd',
-			// perl -we 'code'.
-			return []string{joinPayloadWords(words, i)}
-		case strings.HasPrefix(v, "--eval="):
-			return []string{strings.TrimSpace(strings.TrimPrefix(v, "--eval=") + " " + joinPayloadWords(words, i))}
-		case strings.HasPrefix(v, "-c") && len(v) > 2,
-			strings.HasPrefix(v, "-e") && len(v) > 2,
-			strings.HasPrefix(v, "-r") && len(v) > 2:
-			return []string{strings.TrimSpace(v[2:] + " " + joinPayloadWords(words, i))}
+		case v == "-"+string(flag) || (flag == 'e' && v == "--eval"):
+			return []string{inlinePayload(prog, "", words[i+1:])}
+		case shortBundleCarriesPayload(v, flag):
+			// A bundle ends in the payload flag: bash -lc, perl -we.
+			return []string{inlinePayload(prog, "", words[i+1:])}
+		case flag == 'e' && strings.HasPrefix(v, "--eval="):
+			return []string{inlinePayload(prog, strings.TrimPrefix(v, "--eval="), words[i+1:])}
+		case strings.HasPrefix(v, "-"+string(flag)) && len(v) > 2:
+			return []string{inlinePayload(prog, v[2:], words[i+1:])}
 		}
 	}
 	return nil
+}
+
+// interpreterPayloadFlag returns the flag that carries inline program text for
+// this interpreter. A program it does not know runs a script file and carries
+// no inline text, so its options are never read as program text.
+func interpreterPayloadFlag(prog string) (byte, bool) {
+	if isShellWrapper(prog) {
+		return 'c', true
+	}
+	switch {
+	case strings.HasPrefix(prog, "perl"), strings.HasPrefix(prog, "ruby"), prog == "node", prog == "nodejs":
+		return 'e', true
+	case strings.HasPrefix(prog, "python"):
+		return 'c', true
+	case strings.HasPrefix(prog, "php"):
+		return 'r', true
+	}
+	return 0, false
+}
+
+// inlinePayload combines the program text, given as its own word or attached to
+// the flag, with the arguments the program actually reads. A shell's unused
+// positional arguments are not program text: `bash -lc 'curl -s "$1"' sh url -d`
+// runs one GET, while `bash -c 'curl "$@"' x -X POST url` passes the request
+// flags through.
+func inlinePayload(prog, attached string, args []callWord) string {
+	if !isShellWrapper(prog) {
+		parts := make([]string, 0, len(args)+1)
+		if attached != "" {
+			parts = append(parts, attached)
+		}
+		for _, a := range args {
+			parts = append(parts, a.Value)
+		}
+		return strings.TrimSpace(strings.Join(parts, " "))
+	}
+	text, rest := attached, args
+	if text == "" {
+		if len(args) == 0 {
+			return ""
+		}
+		text, rest = args[0].Value, args[1:]
+	}
+	// The word splitter that feeds this does not join quoted text, so a program
+	// that opens a quote keeps taking words until the quote closes.
+	for len(rest) > 0 && openQuote(text) != 0 {
+		text += " " + rest[0].Value
+		rest = rest[1:]
+	}
+	return shellPayloadWithArgs(text, rest)
+}
+
+// openQuote returns the quote character a word leaves open, or 0 when every
+// quote in it is closed.
+func openQuote(s string) byte {
+	var open byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case open == 0:
+			if c == '\'' || c == '"' {
+				open = c
+			}
+		case c == open:
+			open = 0
+		}
+	}
+	return open
+}
+
+// shellPayloadWithArgs returns a shell program plus the positional arguments it
+// references: $@ and $* take all of them, $1..$9 the one at that position, where
+// the first argument is $0.
+func shellPayloadWithArgs(prog string, args []callWord) string {
+	out := []string{prog}
+	all := strings.Contains(prog, "$@") || strings.Contains(prog, "$*")
+	for n := 1; n <= 9; n++ {
+		if strings.Contains(prog, "$"+strconv.Itoa(n)) && n < len(args) {
+			out = append(out, args[n].Value)
+		}
+	}
+	if all {
+		for _, a := range args {
+			out = append(out, a.Value)
+		}
+	}
+	return strings.TrimSpace(strings.Join(out, " "))
 }
 
 // joinPayloadWords joins the words after i, which is the program text of a
@@ -210,14 +308,20 @@ func joinPayloadWords(words []callWord, i int) string {
 }
 
 // shortBundleCarriesPayload reports whether a bundled short-option word ends in
-// a flag that takes the program text (-lc, -ec, -ic, -we, -pe). Only a script
-// interpreter or a shell reaches this, so no other program's bundle is read.
-func shortBundleCarriesPayload(v string) bool {
-	if !strings.HasPrefix(v, "-") || strings.HasPrefix(v, "--") || len(v) < 3 || strings.Contains(v, "=") {
+// the interpreter's payload flag (bash -lc, perl -we). Only a short run of
+// option letters qualifies, so program text attached to -c (-c'curl ...') is
+// not read as a bundle.
+func shortBundleCarriesPayload(v string, flag byte) bool {
+	if !strings.HasPrefix(v, "-") || strings.HasPrefix(v, "--") || len(v) < 3 || len(v) > 4 {
 		return false
 	}
-	last := v[len(v)-1]
-	return last == 'c' || last == 'e'
+	for i := 1; i < len(v); i++ {
+		c := v[i]
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') {
+			return false
+		}
+	}
+	return v[len(v)-1] == flag
 }
 
 // wrapperProgramBase is the program name of a command word: the last path
