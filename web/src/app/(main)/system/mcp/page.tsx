@@ -319,6 +319,14 @@ export default function MCPPage() {
             : "";
       const nextHeader =
         form.authMode === "bearer" ? "Authorization" : form.authMode === "apikey" ? form.authHeader.trim() : "";
+      const hasExistingAuthValue =
+        nextHeader !== "" &&
+        Object.keys(headers).some((k) => k.toLowerCase() === nextHeader.toLowerCase() && Boolean(headers[k]?.trim()));
+      const authTargetChanged = previous.toLowerCase() !== nextHeader.toLowerCase();
+      if (form.authMode !== "none" && !form.authValue.trim() && (authTargetChanged || !hasExistingAuthValue)) {
+        toast.error(t("Enter a credential value when changing authentication mode or header"));
+        return;
+      }
       if (previous && previous.toLowerCase() !== nextHeader.toLowerCase()) {
         const kept: Record<string, string> = {};
         for (const [k, v] of Object.entries(headers)) {
@@ -598,6 +606,17 @@ export default function MCPPage() {
             value={form.env}
             onChange={(e) => setF({ env: e.target.value })}
           />
+        </div>
+        <div className="flex items-center gap-2 text-sm">
+          <Checkbox
+            id="m-eager-schema"
+            aria-label={t("Load tool schemas eagerly (larger prompt)")}
+            checked={form.eagerSchema}
+            onCheckedChange={(v) => setF({ eagerSchema: v === true })}
+          />
+          <Label htmlFor="m-eager-schema" className="cursor-pointer font-normal">
+            {t("Load tool schemas eagerly (larger prompt)")}
+          </Label>
         </div>
       </div>
     );

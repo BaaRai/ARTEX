@@ -95,6 +95,10 @@ type SandboxRunInfo struct {
 	// could not be read: the run info is then unavailable, never the last
 	// rules read and never an empty list.
 	ResolveDeny func(context.Context) ([]sandbox.DenyRule, error)
+	// BackendNever holds runner-supplied hard-deny CIDRs (e.g. Kubernetes
+	// cluster/service CIDRs or Docker internal networks) so egress_status can
+	// report denied_hard consistently with the task proxy.
+	BackendNever []string
 	// DenyRules are the block rules layered over the allowlists.
 	DenyRules []sandbox.DenyRule
 }
@@ -464,6 +468,8 @@ func SandboxEgressPolicyFor(info SandboxRunInfo) *sandbox.EgressPolicy {
 		// policy allows nothing. Reload stays wired, so a corrected scope or
 		// rule set is picked up without a new run.
 		pol, _ = sandbox.NewEgressPolicy(info.TaskID, nil, nil, nil)
+	} else if err := pol.SetNever(info.BackendNever); err != nil {
+		pol, _ = sandbox.NewEgressPolicy(info.TaskID, nil, nil, nil)
 	}
 	if info.RefreshScope != nil || info.ResolveScope != nil || info.ResolveDeny != nil {
 		pol.Reload = func(ctx context.Context) (*sandbox.EgressPolicy, error) {
@@ -479,6 +485,9 @@ func SandboxEgressPolicyFor(info SandboxRunInfo) *sandbox.EgressPolicy {
 			// rebuilt mid-task would silently drop every block rule it had.
 			if err := current.SetDeny(fresh.DenyRules); err != nil {
 				return nil, fmt.Errorf("refresh deny rules: %w", err)
+			}
+			if err := current.SetNever(fresh.BackendNever); err != nil {
+				return nil, fmt.Errorf("refresh never CIDRs: %w", err)
 			}
 			return current, nil
 		}

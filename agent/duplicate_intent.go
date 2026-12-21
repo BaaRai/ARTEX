@@ -139,8 +139,14 @@ func findDuplicateIntent(summary string, assets, parents []int64, existing []*db
 			if tokenDice(tokens, directionTokens(other)) < nearDuplicateSimilarity {
 				continue
 			}
-			// A near duplicate on a different host is a different target, not a
-			// restatement: token overlap alone must not merge them.
+			// A near duplicate on a different host (or naming a different set of
+			// hosts) is a different target, not a restatement: token overlap
+			// alone must not merge them.
+			newHosts := intentExplicitHosts(summary)
+			otherHosts := intentExplicitHosts(other)
+			if len(newHosts) > 0 && len(otherHosts) > 0 && explicitSetsDiffer(newHosts, otherHosts) {
+				continue
+			}
 			if otherHost := extractIntentHost(nil, other); newHost != "" && otherHost != "" && !strings.EqualFold(newHost, otherHost) {
 				continue
 			}
@@ -197,10 +203,6 @@ func intentExplicitPaths(s string) map[string]struct{} {
 		if p == "" {
 			return
 		}
-		p = strings.TrimRight(p, "/")
-		if p == "" {
-			p = "/"
-		}
 		if !strings.HasPrefix(p, "/") {
 			p = "/" + p
 		}
@@ -241,9 +243,21 @@ func intentExplicitPaths(s string) map[string]struct{} {
 	return out
 }
 
-// intentPortURLRe matches http(s) URLs carrying an explicit port and captures
-// their path.
-var intentPortURLRe = regexp.MustCompile(`(?i)https?://[^\s/"'<>?:#]+:\d+(/[^\s"'<>?#]*)?`)
+// intentPortURLRe matches http(s) URLs carrying an explicit port (including
+// bracketed IPv6 literals) and captures their path.
+var intentPortURLRe = regexp.MustCompile(`(?i)https?://(?:\[[0-9a-f:.]+\]|[^\s/"'<>?:#]+):\d+(/[^\s"'<>?#]*)?`)
+
+// intentHostURLRe extracts hosts from explicit http(s) URLs so multi-host
+// summaries compare their complete named-host sets.
+var intentHostURLRe = regexp.MustCompile(`(?i)https?://(\[[0-9a-f:.]+\]|[^\s/"'<>?:#]+)(?::\d+)?`)
+
+func intentExplicitHosts(s string) map[string]struct{} {
+	out := map[string]struct{}{}
+	for _, m := range intentHostURLRe.FindAllStringSubmatch(s, -1) {
+		out[strings.ToLower(m[1])] = struct{}{}
+	}
+	return out
+}
 
 // intentEndpointRe captures the authority and port of a URL with an explicit
 // port, so two directions on different services of one host stay distinct.
@@ -277,9 +291,9 @@ func intentExplicitQueryParams(s string) map[string]struct{} {
 // (actor: alice, user=bob, identity: carol).
 var intentActorLabeledRe = regexp.MustCompile(`(?i)\b(?:actor|user|identity)\s*[:=]\s*([a-z0-9][a-z0-9._-]*)`)
 
-// intentActorTrailingRe matches a trailing "as <actor>" at the end of a
-// direction summary.
-var intentActorTrailingRe = regexp.MustCompile(`(?i)\bas\s+([a-z0-9][a-z0-9._-]*)\s*\.?\s*$`)
+// intentActorTrailingRe matches "as <actor>" at the end of a direction summary
+// or before a trailing purpose/clause delimiter, excluding sentence punctuation.
+var intentActorTrailingRe = regexp.MustCompile(`(?i)\bas\s+([a-z0-9][a-z0-9._-]*?)(?:\s+(?:to|for|in|on|at|with|via|when|after|before)\b|[.,;:]\s|\.?$)`)
 
 // intentExplicitActors returns the acting identities a summary names.
 func intentExplicitActors(s string) map[string]struct{} {

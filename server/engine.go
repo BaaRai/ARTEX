@@ -1836,7 +1836,19 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	// accepted input queued for the repaired rerun.
 	var pendingMessages []db.IntentMessage
 	if pending, perr := t.Store.PendingIntentMessages(intent.ID); perr != nil {
-		log.Printf("[messages] task %s intent #%d: could not read queued operator messages: %v", t.ID, intent.ID, perr)
+		log.Printf("[messages] task %s intent #%d: could not read queued operator messages, releasing claim for retry: %v", t.ID, intent.ID, perr)
+		// Do not execute without reading accepted queued messages: the run
+		// could settle done/exhausted and strand the instruction outside the
+		// replayable states.
+		workCancel(perr)
+		rollbackState := "open"
+		if message != "" {
+			rollbackState = "paused"
+		}
+		if serr := t.Store.SettleIntentClaim(intent.ID, token, rollbackState); serr != nil {
+			log.Printf("[worker %s] task %s intent #%d claim rollback after message read error failed: %v", name, t.ID, intent.ID, serr)
+		}
+		return true
 	} else if len(pending) > 0 {
 		pendingMessages = pending
 		requestID, message = mergePendingIntoRun(pending, requestID, message)

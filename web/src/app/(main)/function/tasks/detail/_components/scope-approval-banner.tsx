@@ -155,13 +155,17 @@ export function ScopeApprovalBanner({ taskId, onAddScope }: { taskId: string; on
       className="fade-in slide-in-from-top-1 flex shrink-0 animate-in flex-wrap items-center gap-x-2 gap-y-1 border-amber-500/40 border-b bg-amber-500/10 px-4 py-1.5 text-amber-900 text-xs duration-200 dark:text-amber-200"
     >
       <ShieldAlertIcon className="size-3.5 shrink-0" />
-      <span className="font-semibold">{t("Scope approval needed")}</span>
-      <span>
-        {t(
-          "Unapproved scope entries: {count}. Worker egress is deny-by-default, and an unapproved entry grants nothing until an operator approves it.",
-          { count: pending.length },
-        )}
-      </span>
+      {rows ? (
+        <>
+          <span className="font-semibold">{t("Scope approval needed")}</span>
+          <span>
+            {t(
+              "Unapproved scope entries: {count}. Worker egress is deny-by-default, and an unapproved entry grants nothing until an operator approves it.",
+              { count: pending.length },
+            )}
+          </span>
+        </>
+      ) : null}
       {loadError && (
         <span className="inline-flex items-center gap-1">
           {t("Scope refresh failed: {error}", { error: loadError })}
@@ -170,44 +174,48 @@ export function ScopeApprovalBanner({ taskId, onAddScope }: { taskId: string; on
           </Button>
         </span>
       )}
-      <button type="button" className="underline underline-offset-2" onClick={onAddScope}>
-        {t("Add scope")}
-      </button>
-      {collapsible && (
-        <Button size="xs" variant="outline" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>
-          <ChevronDownIcon className={cn("transition-transform", expanded && "rotate-180")} />
-          {expanded ? t("Collapse") : t("Expand")}
-        </Button>
-      )}
-      {pending.length > 1 && (
-        <Button size="xs" disabled={busy} onClick={() => void approve(pending)}>
-          {t("Approve all")}
-        </Button>
-      )}
-      <div
-        className={cn(
-          "flex max-h-24 min-w-0 basis-full flex-wrap items-center gap-1 overflow-y-auto",
-          collapsible && !expanded && "hidden",
-        )}
-      >
-        {pending.map((target) => (
-          <span
-            key={target.key}
-            className="inline-flex items-center gap-1 rounded-md border border-amber-500/40 bg-background/60 py-0.5 pr-0.5 pl-1.5"
-          >
-            <span className="font-mono">{target.label}</span>
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={busy}
-              aria-label={t("Approve {value}", { value: target.label })}
-              onClick={() => void approve([target])}
-            >
-              {t("Approve")}
+      {rows && (
+        <>
+          <button type="button" className="underline underline-offset-2" onClick={onAddScope}>
+            {t("Add scope")}
+          </button>
+          {collapsible && (
+            <Button size="xs" variant="outline" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>
+              <ChevronDownIcon className={cn("transition-transform", expanded && "rotate-180")} />
+              {expanded ? t("Collapse") : t("Expand")}
             </Button>
-          </span>
-        ))}
-      </div>
+          )}
+          {pending.length > 1 && (
+            <Button size="xs" disabled={busy} onClick={() => void approve(pending)}>
+              {t("Approve all")}
+            </Button>
+          )}
+          <div
+            className={cn(
+              "flex max-h-24 min-w-0 basis-full flex-wrap items-center gap-1 overflow-y-auto",
+              collapsible && !expanded && "hidden",
+            )}
+          >
+            {pending.map((target) => (
+              <span
+                key={target.key}
+                className="inline-flex items-center gap-1 rounded-md border border-amber-500/40 bg-background/60 py-0.5 pr-0.5 pl-1.5"
+              >
+                <span className="font-mono">{target.label}</span>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={busy}
+                  aria-label={t("Approve {value}", { value: target.label })}
+                  onClick={() => void approve([target])}
+                >
+                  {t("Approve")}
+                </Button>
+              </span>
+            ))}
+          </div>
+        </>
+      )}
     </div>
   );
 }

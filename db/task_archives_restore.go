@@ -123,6 +123,26 @@ WHERE relation.source_task_id=$1 LIMIT 1`, taskID).Scan(&dependent)
 	if _, err := tx.Exec(`DELETE FROM llm_records WHERE COALESCE(task_id,'')=$1`, strconv.FormatInt(taskID, 10)); err != nil {
 		return err
 	}
+	var archivedCalls, archivedErrors int64
+	if err := tx.QueryRow(`SELECT count(*), count(*) FILTER (WHERE COALESCE(status,'') NOT IN ('', 'ok'))
+FROM llm_usage WHERE COALESCE(task_id,'')=$1 OR exploration_id=$2`, strconv.FormatInt(taskID, 10), expID).Scan(&archivedCalls, &archivedErrors); err != nil {
+		return err
+	}
+	for _, kv := range []struct {
+		key string
+		n   int64
+	}{
+		{"archived_llm_calls_total", archivedCalls},
+		{"archived_llm_errors_total", archivedErrors},
+	} {
+		if kv.n <= 0 {
+			continue
+		}
+		if _, err := tx.Exec(`INSERT INTO settings(key, value) VALUES ($1, $2::text)
+ON CONFLICT (key) DO UPDATE SET value = ((CASE WHEN settings.value ~ '^\d+$' THEN settings.value::bigint ELSE 0 END) + EXCLUDED.value::bigint)::text`, kv.key, strconv.FormatInt(kv.n, 10)); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.Exec(`DELETE FROM llm_usage WHERE COALESCE(task_id,'')=$1 OR exploration_id=$2`, strconv.FormatInt(taskID, 10), expID); err != nil {
 		return err
 	}

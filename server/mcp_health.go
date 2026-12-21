@@ -59,7 +59,16 @@ func (s *Server) probeStaleMCPHealth(ctx context.Context) {
 		if !mcpHealthStale(m, now) {
 			continue
 		}
-		s.probeOneMCP(ctx, m)
+		// Reload right before connecting: an earlier probe may have taken long
+		// enough for an operator to disable, delete, or change this server.
+		stored, lerr := s.loadMCPServer(m.ID)
+		if lerr != nil || stored == nil || !stored.Enabled || stored.Transport == "" {
+			continue
+		}
+		if sandboxBlocksStdioMCP(stored) || !mcpHealthStale(stored, time.Now()) {
+			continue
+		}
+		s.probeOneMCP(ctx, stored)
 	}
 }
 

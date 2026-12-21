@@ -1395,7 +1395,7 @@ func (b *KubernetesBackend) Exec(ctx context.Context, taskID string, req ExecReq
 			// enforce the policy in required mode. That is the same contract as
 			// the Docker backend's exit 126: a failed command the agent can act
 			// on, not a runner outage that pauses the task.
-			return ExecResponse{ExitCode: 126, Stderr: err.Error(), DurationMS: time.Since(start).Milliseconds()}, nil
+			return ExecResponse{ExitCode: 126, Stderr: err.Error(), DurationMS: time.Since(start).Milliseconds(), DroppedScope: clusterDrops}, nil
 		}
 		return ExecResponse{}, err
 	}

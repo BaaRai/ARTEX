@@ -95,7 +95,7 @@ func (t *ToolSet) egressStatusReport(ctx context.Context, in json.RawMessage) (a
 		return jsonResult(result)
 	}
 	policy := SandboxEgressPolicyFor(info)
-	if addr, aerr := netip.ParseAddr(host); aerr == nil && sandbox.IsNeverAllowedIP(addr) {
+	if addr, aerr := netip.ParseAddr(host); aerr == nil && (sandbox.IsNeverAllowedIP(addr) || policy.DeniedByNever(addr)) {
 		result["status"] = "denied_hard"
 		result["next_action"] = "runner hard-deny policy blocks this address even with operator scope approval; do not request approval, retry or bypass"
 		return jsonResult(result)

@@ -3047,5 +3047,7 @@
   "Off · commands run on the panel": "Kapalı · komutlar panelde çalışır",
   "Saved; restart ARTEX to apply it (currently running: {mode}).": "Kaydedildi; uygulamak için ARTEX'i yeniden başlatın (şu anda çalışan: {mode}).",
   "Disabling isolation lets agent commands run directly on the panel, with access to its keys, config and database credentials. Only do this for trusted targets.": "Yalıtımı kapatmak, ajan komutlarının doğrudan panelde çalışmasına ve panelin anahtarlarına, yapılandırmasına ve veritabanı kimlik bilgilerine erişmesine izin verir. Bunu yalnızca güvenilir hedefler için yapın.",
-  "Disable isolation": "Yalıtımı kapat"
+  "Disable isolation": "Yalıtımı kapat",
+  "Load tool schemas eagerly (larger prompt)": "Araç şemalarını önceden yükle (daha büyük istem)",
+  "Enter a credential value when changing authentication mode or header": "Kimlik doğrulama modunu veya başlığını değiştirirken bir kimlik bilgisi girin"
 }

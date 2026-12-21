@@ -374,11 +374,12 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 		info.ScopeDomains = nil
 		info.ScopeCIDRs = nil
 	} else {
-		// De-duplicate by containment: the egress policy matches domain suffixes
-		// and CIDR prefixes, so api.example.com adds nothing next to example.com,
-		// nor does a /24 inside an approved /16. The DB rows stay for audit.
+		// De-duplicate domains by containment: the egress policy matches
+		// domain suffixes, so api.example.com adds nothing next to example.com.
+		// Keep narrow CIDRs intact until backend filtering (e.g. Kubernetes
+		// scopeForCluster) runs, so dropping a wide covering prefix cannot
+		// discard a valid narrower CIDR. The DB rows stay for audit.
 		info.ScopeDomains = dedupeDomainsByContainment(info.ScopeDomains)
-		info.ScopeCIDRs = dedupeCIDRsByContainment(info.ScopeCIDRs)
 	}
 	if ignoredDenyKinds > 0 {
 		log.Printf("[sandbox] task %s: %d block rule(s) have no network-layer equivalent; target gate still enforces them", taskID, ignoredDenyKinds)

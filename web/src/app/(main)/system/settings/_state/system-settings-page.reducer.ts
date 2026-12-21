@@ -45,7 +45,7 @@ export type SystemSettingsPageState = {
 };
 
 export type SystemSettingsPageAction =
-  | { type: "settingsLoaded"; settings: Settings }
+  | { type: "settingsLoaded"; settings: Settings; preserveSandboxMode?: boolean }
   | { type: "switchChanged"; key: SettingsSwitch; value: boolean }
   | { type: "webSearchChanged"; patch: Partial<WebSearchSettings> }
   | { type: "apiKeyInputChanged"; provider: ApiKeyProvider; input: string }
@@ -103,7 +103,11 @@ export function runningSandboxMode(s: Pick<Settings, "sandbox_mode" | "sandbox_m
 }
 
 /** Copies server settings into the form. Typed API keys are left alone (the server never returns them). */
-function applySettings(state: SystemSettingsPageState, s: Settings): SystemSettingsPageState {
+function applySettings(
+  state: SystemSettingsPageState,
+  s: Settings,
+  preserveSandboxMode = false,
+): SystemSettingsPageState {
   let next = setSlice(
     state,
     "switches",
@@ -132,7 +136,10 @@ function applySettings(state: SystemSettingsPageState, s: Settings): SystemSetti
     next = setSlice(next, "trafficRetention", String(s.traffic_retention_days ?? 0));
   }
   // The stored choice wins; "" means never set, so show what the process runs.
-  next = setSlice(next, "sandboxMode", savedSandboxMode(s));
+  // Unrelated mutation responses must not revert a newer saved sandbox mode.
+  if (!preserveSandboxMode) {
+    next = setSlice(next, "sandboxMode", savedSandboxMode(s));
+  }
   return setSlice(
     next,
     "runtime",
@@ -146,7 +153,7 @@ export function systemSettingsPageReducer(
 ): SystemSettingsPageState {
   switch (action.type) {
     case "settingsLoaded":
-      return applySettings(state, action.settings);
+      return applySettings(state, action.settings, action.preserveSandboxMode);
     case "switchChanged":
       return setSlice(state, "switches", mergePatch(state.switches, { [action.key]: action.value }));
     case "webSearchChanged":

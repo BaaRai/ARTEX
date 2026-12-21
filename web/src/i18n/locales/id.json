@@ -3047,5 +3047,7 @@
   "Off · commands run on the panel": "Nonaktif · perintah berjalan di panel",
   "Saved; restart ARTEX to apply it (currently running: {mode}).": "Disimpan; mulai ulang ARTEX untuk menerapkannya (sedang berjalan: {mode}).",
   "Disabling isolation lets agent commands run directly on the panel, with access to its keys, config and database credentials. Only do this for trusted targets.": "Menonaktifkan isolasi membuat perintah agen berjalan langsung di panel, dengan akses ke kunci, konfigurasi, dan kredensial basis datanya. Lakukan hanya untuk target tepercaya.",
-  "Disable isolation": "Nonaktifkan isolasi"
+  "Disable isolation": "Nonaktifkan isolasi",
+  "Load tool schemas eagerly (larger prompt)": "Muat skema alat secara langsung (prompt lebih besar)",
+  "Enter a credential value when changing authentication mode or header": "Masukkan nilai kredensial saat mengubah mode autentikasi atau header"
 }

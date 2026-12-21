@@ -29,7 +29,10 @@ func (c emittingCompactor) report(before, after []llm.Message) {
 		return
 	}
 	b, a := len(llm.MessagesForAPI(before)), len(llm.MessagesForAPI(after))
-	if a >= b {
+	// Norma appends a boundary + summary to the full slice without dropping old
+	// messages, so a compaction that keeps the same visible count (e.g. 9 -> 9:
+	// 1 summary + 8 kept recent messages) still advances the raw slice length.
+	if a >= b && len(after) <= len(before) {
 		return
 	}
 	c.emit(db.Activity{

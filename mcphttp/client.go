@@ -461,6 +461,7 @@ func (c *Client) failPendingLegacy(err error) {
 		err = errors.New("mcp sse stream closed")
 	}
 	c.pendingMu.Lock()
+	c.streamAccepting.Store(false)
 	pending := c.pending
 	c.pending = make(map[int]chan *rpcResponse)
 	c.pendingMu.Unlock()
@@ -482,13 +483,43 @@ func (c *Client) readLegacySSE(r *bufio.Reader) {
 		if r != nil {
 			done = make(chan error, 1)
 			reader := r
-			go func() { done <- c.readLegacyStream(reader) }()
+			var initCancel context.CancelFunc
+			var initCancelMu sync.Mutex
+			go func() {
+				err := c.readLegacyStream(reader)
+				initCancelMu.Lock()
+				cancel := initCancel
+				initCancelMu.Unlock()
+				if cancel != nil {
+					cancel()
+				}
+				done <- err
+			}()
 			if reconnected {
 				// A replacement stream is a replacement session on strict
 				// servers: complete initialize before admitting ordinary
 				// calls. The reader goroutine above stays live to dispatch
-				// the initialize response.
-				if err := c.initialize(legacyInitCtx(c.streamCtx)); err != nil {
+				// the initialize response, and cancels initCtx if the
+				// replacement stream ends before initialize completes.
+				initCtx, cancel := context.WithCancel(legacyInitCtx(c.streamCtx))
+				if c.requestTimeout > 0 {
+					var tcancel context.CancelFunc
+					initCtx, tcancel = context.WithTimeout(initCtx, c.requestTimeout)
+					origCancel := cancel
+					cancel = func() {
+						tcancel()
+						origCancel()
+					}
+				}
+				initCancelMu.Lock()
+				initCancel = cancel
+				initCancelMu.Unlock()
+				err := c.initialize(initCtx)
+				initCancelMu.Lock()
+				initCancel = nil
+				initCancelMu.Unlock()
+				cancel()
+				if err != nil {
 					c.mu.Lock()
 					body := c.streamBody
 					c.mu.Unlock()
@@ -497,7 +528,6 @@ func (c *Client) readLegacySSE(r *bufio.Reader) {
 					}
 					_ = <-done
 					c.failPendingLegacy(err)
-					c.streamAccepting.Store(false)
 					r = nil
 					reconnected = false
 					attempt++
@@ -1240,8 +1270,19 @@ func (c *Client) legacyRoundTrip(ctx context.Context, body rpcRequest, expectRes
 		default:
 			return nil, errors.New("mcp sse stream closed")
 		}
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	case <-postCtx.Done():
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if c.streamCtx != nil && c.streamCtx.Err() != nil {
+			select {
+			case err := <-c.streamErr:
+				return nil, fmt.Errorf("mcp sse stream: %w", err)
+			default:
+				return nil, errors.New("mcp sse stream closed")
+			}
+		}
+		return nil, postCtx.Err()
 	}
 }
 

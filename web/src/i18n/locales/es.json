@@ -3047,5 +3047,7 @@
   "Off · commands run on the panel": "Desactivado · los comandos se ejecutan en el panel",
   "Saved; restart ARTEX to apply it (currently running: {mode}).": "Guardado; reinicia ARTEX para aplicarlo (en ejecución: {mode}).",
   "Disabling isolation lets agent commands run directly on the panel, with access to its keys, config and database credentials. Only do this for trusted targets.": "Desactivar el aislamiento permite que los comandos de los agentes se ejecuten directamente en el panel, con acceso a sus claves, configuración y credenciales de la base de datos. Hazlo solo con objetivos de confianza.",
-  "Disable isolation": "Desactivar aislamiento"
+  "Disable isolation": "Desactivar aislamiento",
+  "Load tool schemas eagerly (larger prompt)": "Cargar esquemas de herramientas de forma inmediata (prompt más grande)",
+  "Enter a credential value when changing authentication mode or header": "Introduce una credencial al cambiar el modo de autenticación o la cabecera"
 }

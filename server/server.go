@@ -456,10 +456,14 @@ func (s *Server) restoreTaskRuntimes() {
 			// the snapshot above must not be revived automatically by restore.
 			if _, err := s.admitTaskWhen(t, "resume", false, true); err != nil {
 				log.Printf("[engine] task %s failed to re-admit after restore: %v", t.ID, err)
-				// Do not leave it running with no loops while still holding a
-				// concurrency slot: park it in the queue so the scheduler retries.
-				if qerr := m.EnqueueTask(t.ID, "resume"); qerr != nil {
-					log.Printf("[engine] task %s failed to queue after restore admission failure: %v", t.ID, qerr)
+				// Do not enqueue a task whose terminal settlement already started:
+				// the scheduler ignores terminal tasks, leaving queued=true stuck.
+				if !errors.Is(err, errTaskSettling) {
+					// Do not leave it running with no loops while still holding a
+					// concurrency slot: park it in the queue so the scheduler retries.
+					if qerr := m.EnqueueTask(t.ID, "resume"); qerr != nil {
+						log.Printf("[engine] task %s failed to queue after restore admission failure: %v", t.ID, qerr)
+					}
 				}
 			}
 		}
@@ -2789,13 +2793,13 @@ func (s *Server) taskScopeApproveBulk(w http.ResponseWriter, r *http.Request) {
 			failed = append(failed, map[string]any{"id": sid, "error": "scope row not found in this task"})
 			continue
 		}
-		if row.ApprovedByOperator && !row.Expanded {
-			approved = append(approved, sid) // idempotent: already an effective grant
-			continue
-		}
 		kind, value, grantable := db.OperatorScopeTarget(row)
 		if !grantable {
 			failed = append(failed, map[string]any{"id": sid, "error": "this scope kind does not grant egress"})
+			continue
+		}
+		if row.ApprovedByOperator && !row.Expanded {
+			approved = append(approved, sid) // idempotent: already an effective grant
 			continue
 		}
 		// The stored row must be the grant: approving a root_domain row that

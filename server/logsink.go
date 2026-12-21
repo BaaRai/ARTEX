@@ -361,13 +361,15 @@ func (s *logSinkT) gap(since int64) (LogLine, bool) {
 	if since+1 >= first {
 		return LogLine{}, false
 	}
+	missed := first - since - 1
+	s.dropSubs += missed
 	return LogLine{
 		Seq:   first - 1,
 		TS:    time.Now().Format(time.RFC3339),
 		Level: "warn",
 		Tag:   "logsink",
 		Text: fmt.Sprintf("%d log line(s) between seq %d and %d fell out of the in-memory ring; older history is in the database",
-			first-since-1, since, first),
+			missed, since, first),
 	}, true
 }
 

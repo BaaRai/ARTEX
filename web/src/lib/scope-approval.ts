@@ -439,10 +439,16 @@ export function pendingScopeApprovals(
     if (p.kind !== "root_domain" && p.kind !== "subdomain") continue;
     const grant = grantOf(p.value);
     const current = representatives.get(grant);
+    const isApprovableRoot = (entry: ScopeApproval) =>
+      entry.kind === "root_domain" && grantOf(entry.value).split(".").length <= 2;
     if (
       !current ||
       (current.inherited && !p.inherited) ||
-      (current.inherited === p.inherited && current.kind === "subdomain" && p.kind === "root_domain")
+      (current.inherited === p.inherited && current.kind === "subdomain" && isApprovableRoot(p)) ||
+      (current.inherited === p.inherited &&
+        current.kind === "root_domain" &&
+        !isApprovableRoot(current) &&
+        p.kind === "subdomain")
     )
       representatives.set(grant, p);
   }

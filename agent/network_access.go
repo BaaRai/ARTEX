@@ -36,8 +36,13 @@ func allowRuleCovers(rules []db.AssetInterceptRule, host string) bool {
 					return true
 				}
 			case "cidr":
-				if p, perr := netip.ParsePrefix(strings.TrimSpace(rule.Pattern)); perr == nil && p.Contains(ip.Unmap()) {
-					return true
+				if p, perr := netip.ParsePrefix(strings.TrimSpace(rule.Pattern)); perr == nil {
+					if p.Addr().Is4In6() && p.Bits() >= 96 {
+						p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+					}
+					if p.Masked().Contains(ip.Unmap()) {
+						return true
+					}
 				}
 			}
 		}

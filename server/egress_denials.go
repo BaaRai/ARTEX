@@ -48,18 +48,30 @@ func (s *Server) taskEgressDenials(taskID int64) []agent.EgressDeniedHost {
 		// has since disabled must stop holding the host unapproved, and a
 		// newly enabled block must hold it back. When the current rules cannot
 		// be read, egressDenials keeps its historical-reason fallback.
-		if info.NetworkAccessRules != nil {
-			if rules, rerr := info.NetworkAccessRules(context.Background()); rerr == nil {
-				blockedByCurrentRules = func(host string) bool {
-					var domains, ips []string
-					if _, perr := netip.ParseAddr(strings.Trim(host, "[]")); perr == nil {
-						ips = []string{host}
-					} else {
-						domains = []string{host}
-					}
-					_, _, hit := db.MatchAssetInterceptRules(rules, domains, ips, nil)
-					return hit
+		readRules := info.NetworkAccessRules
+		if readRules == nil {
+			readRules = func(context.Context) ([]db.AssetInterceptRule, error) {
+				global, rerr := s.m.pg.ListAssetInterceptRules()
+				if rerr != nil {
+					return nil, rerr
 				}
+				block, _, rerr := s.m.pg.Assets().TaskInterceptRulesSplit(taskID)
+				if rerr != nil {
+					return nil, rerr
+				}
+				return append(global, block...), nil
+			}
+		}
+		if rules, rerr := readRules(context.Background()); rerr == nil {
+			blockedByCurrentRules = func(host string) bool {
+				var domains, ips []string
+				if _, perr := netip.ParseAddr(strings.Trim(host, "[]")); perr == nil {
+					ips = []string{host}
+				} else {
+					domains = []string{host}
+				}
+				_, _, hit := db.MatchAssetInterceptRules(rules, domains, ips, nil)
+				return hit
 			}
 		}
 	}

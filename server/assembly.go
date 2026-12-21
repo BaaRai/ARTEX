@@ -25,11 +25,27 @@ import (
 var lastToolRows struct {
 	sync.RWMutex
 	rows []*db.Tool
+	gen  uint64
+}
+
+func toolRowsGen() uint64 {
+	lastToolRows.RLock()
+	defer lastToolRows.RUnlock()
+	return lastToolRows.gen
 }
 
 func rememberToolRows(rows []*db.Tool) {
 	lastToolRows.Lock()
 	lastToolRows.rows = rows
+	lastToolRows.gen++
+	lastToolRows.Unlock()
+}
+
+func rememberToolRowsIfGen(rows []*db.Tool, gen uint64) {
+	lastToolRows.Lock()
+	if lastToolRows.gen == gen {
+		lastToolRows.rows = rows
+	}
 	lastToolRows.Unlock()
 }
 
@@ -46,6 +62,11 @@ func refreshToolRowsCache(pg *db.DB) {
 	if pg == nil {
 		return
 	}
+	// Advance generation before reading so an in-flight ToolResolve read that
+	// started before the write cannot overwrite the snapshot with stale rows.
+	lastToolRows.Lock()
+	lastToolRows.gen++
+	lastToolRows.Unlock()
 	rows, err := pg.ListTools()
 	if err != nil {
 		log.Printf("[tools] failed to refresh the last known bindings after a write: %v", err)
@@ -439,6 +460,7 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, trafficEnabled .
 	// without ever referencing a tool that isn't injected (§14.1/§14.2).
 	const bashInteractiveShellNote = "\n\nPrograms that need [interactive input] (msfconsole / interactive ssh login / REPLs like mysql, psql, python / password or yes/no prompts / nc reverse shells) must not use Bash (it has no stdin and would hang); open an interactive session with shell_open instead (and shell_close when done). One-shot, non-interactive commands still use Bash."
 	agent.SetToolResolve(func(ctx context.Context, agentKey string, tools []actool.CoreTool) []actool.CoreTool {
+		gen := toolRowsGen()
 		rows, err := pg.ListTools()
 		if err != nil {
 			if cached := cachedToolRows(); cached != nil {
@@ -467,7 +489,7 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, trafficEnabled .
 				return out
 			}
 		} else {
-			rememberToolRows(rows)
+			rememberToolRowsIfGen(rows, gen)
 		}
 		byKey := make(map[string]*db.Tool, len(rows))
 		for _, t := range rows {
@@ -482,7 +504,7 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, trafficEnabled .
 			}
 			return meterTool(agent.DecorateTool(t, row.Description, schema), pg, row.Key, agentKey, runInfo)
 		}
-		out := tools[:0:0]
+		out := make([]actool.CoreTool, 0, len(tools))
 		for _, t := range tools {
 			t = diagnoseBashTool(t)
 			row, known := byKey[t.Name()]

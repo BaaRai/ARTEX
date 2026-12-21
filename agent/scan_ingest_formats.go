@@ -559,7 +559,7 @@ func readDalfox(r io.Reader, s *scanIngest) error {
 			s.addURL(u)
 			hits++
 			s.fact("dalfox: possible XSS on "+host+"; unverified scanner result",
-				map[string]any{"url": u, "line": bbotToken(line)})
+				map[string]any{"url": u, "line": boundedRaw(line, 512)})
 			return
 		}
 	})
@@ -640,8 +640,9 @@ func readSQLMap(r io.Reader, s *scanIngest) error {
 		clean := trimSQLMapPrefix(line)
 		switch {
 		case strings.HasPrefix(clean, "testing URL '"):
+			flush()
+			target, targetHost = "", ""
 			if u := strings.Trim(strings.TrimPrefix(clean, "testing URL '"), "'"); scanHostOf(u) != "" {
-				flush()
 				target = u
 				// The summary carries only the validated host: the URL path is
 				// target text and stays in the quoted detail.
@@ -812,7 +813,8 @@ func detectScanFormat(head []byte, path string) string {
 	first := ""
 	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "Status:") {
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "Status:") ||
+			(strings.HasPrefix(line, "Host: ") && strings.Contains(line, "Status:") && !strings.Contains(line, "Ports:")) {
 			continue
 		}
 		first = line

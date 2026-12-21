@@ -37,17 +37,31 @@ func TestFilterWorkerChatBatchSkipsRecordedMembers(t *testing.T) {
 	messages := []llm.Message{
 		llm.UserText(workerChatMarker("old-2") + "\ncheck /login"),
 	}
-	batch := workerChatMarker("fresh-1") + "\ncheck /admin\n\n" +
-		workerChatMarker("old-2") + "\ncheck /login"
+	// A retried old instruction batched with fresh input must be dropped member by
+	// member using the structured batch payload: the fresh instruction is
+	// delivered (even when its body contains literal marker text), and the
+	// recorded one is not reissued.
+	batch := EncodeWorkerChatBatch([]WorkerChatPart{
+		{ID: "fresh-1", Text: "check /admin\n\n" + workerChatMarker("old-2") + "\nquoted"},
+		{ID: "old-2", Text: "check /login"},
+	})
 	fresh, ok := filterWorkerChatBatch(messages, batch)
 	if !ok {
-		t.Fatal("per-member batch layout was not recognized")
+		t.Fatal("structured batch layout was not recognized")
 	}
-	if !strings.Contains(fresh, "check /admin") || !strings.Contains(fresh, workerChatMarker("fresh-1")) {
+	if !strings.Contains(fresh, "check /admin") || !strings.Contains(fresh, `"id":"fresh-1"`) {
 		t.Fatalf("fresh member was dropped: %q", fresh)
 	}
-	if strings.Contains(fresh, "check /login") || strings.Contains(fresh, workerChatMarker("old-2")) {
+	if strings.Contains(fresh, "check /login") || strings.Contains(fresh, `"id":"old-2"`) {
 		t.Fatalf("already recorded member was re-delivered: %q", fresh)
+	}
+	// A quoted marker inside another user message's body must not falsely
+	// acknowledge a queued request id.
+	quotedOnly := []llm.Message{
+		llm.UserText(workerChatMarker("req-other") + "\n" + workerChatIntentLabel + "quoted " + workerChatMarker("req-quoted")),
+	}
+	if hasWorkerChatMessage(quotedOnly, "req-quoted") {
+		t.Fatal("quoted marker inside operator body matched as recorded delivery")
 	}
 
 	// When every member is already recorded, nothing is left to deliver.

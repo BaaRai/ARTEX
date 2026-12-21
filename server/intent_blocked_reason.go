@@ -45,7 +45,8 @@ func blockedReasonFromError(err error) string {
 			return db.IntentBlockedEgressScope
 		}
 	}
-	line := strings.TrimSpace(strings.SplitN(err.Error(), "\n", 2)[0])
+	raw := strings.ReplaceAll(err.Error(), "\x00", "")
+	line := strings.TrimSpace(strings.SplitN(raw, "\n", 2)[0])
 	if len(line) > 160 {
 		line = line[:160]
 		for len(line) > 0 && !utf8.ValidString(line) {

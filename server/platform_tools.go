@@ -544,6 +544,7 @@ func (s *Server) toolUpdateMCP() actool.CoreTool {
 				return actool.Errorf("cannot read the stored MCP configuration, so the update was not saved: " + err.Error()), nil
 			}
 			var stored *db.MCPServer
+			envOmitted := len(a.Env) == 0
 			for _, m := range servers {
 				if m.ID != a.ID {
 					continue
@@ -551,9 +552,6 @@ func (s *Server) toolUpdateMCP() actool.CoreTool {
 				stored = m
 				if a.TimeoutSeconds <= 0 {
 					a.TimeoutSeconds = m.TimeoutSeconds
-				}
-				if len(a.Env) == 0 {
-					a.Env = m.Env
 				}
 				if strings.TrimSpace(a.CACert) == "" {
 					a.CACert = m.CACert
@@ -567,11 +565,19 @@ func (s *Server) toolUpdateMCP() actool.CoreTool {
 			if stored == nil {
 				return actool.Errorf(fmt.Sprintf("mcp does not exist: id=%d", a.ID)), nil
 			}
+			updated := a.toDB()
+			configChanged := !sameMCPConnectionConfig(stored, updated)
+			if envOmitted {
+				if configChanged && len(stored.Env) > 0 && string(stored.Env) != "{}" && string(stored.Env) != "null" {
+					return actool.Errorf("changing MCP connection settings (transport, url, command, or args) requires explicit env values so stored credentials are not sent to a new destination"), nil
+				}
+				a.Env = stored.Env
+				updated = a.toDB()
+			}
 			// Write only against the revision just read: preserved fields came
 			// from it, and writing them over a concurrent operator edit would
 			// silently undo that edit (an old CA or timeout).
-			updated := a.toDB()
-			applied, err := s.m.pg.SaveMCPAtResetting(updated, stored.UpdatedAt, !sameMCPConnectionConfig(stored, updated))
+			applied, err := s.m.pg.SaveMCPAtResetting(updated, stored.UpdatedAt, configChanged)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}

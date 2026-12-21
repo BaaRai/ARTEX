@@ -335,18 +335,27 @@ func (t *ToolSet) runScanIngest(ctx context.Context, in json.RawMessage, tc *act
 // activity and may downgrade the source a re-ingestion declares (#124 row 1), so
 // comparing it would rewrite the same fact on every run.
 func (t *ToolSet) recordScanFacts(facts []factItem) (written, existing int, errs []string, err error) {
-	keys := make([]db.FactDedupKey, len(facts))
+	rawKeys := make([]db.FactDedupKey, len(facts))
+	quotedKeys := make([]db.FactDedupKey, len(facts))
+	lookup := make([]db.FactDedupKey, 0, len(facts)*2)
 	for i, f := range facts {
-		keys[i] = db.FactDedupKey{Summary: quoteHookRefusals(f.Summary), Detail: quoteHookRefusals(f.Detail)}
+		rawKeys[i] = db.FactDedupKey{Summary: f.Summary, Detail: f.Detail}
+		quotedKeys[i] = db.FactDedupKey{Summary: quoteHookRefusals(f.Summary), Detail: quoteHookRefusals(f.Detail)}
+		lookup = append(lookup, quotedKeys[i])
+		if rawKeys[i] != quotedKeys[i] {
+			lookup = append(lookup, rawKeys[i])
+		}
 	}
-	// Indexed lookup instead of paging every fact in the graph (H7).
-	seen, err := t.ts.ExistingFactKeys(keys)
+	// Indexed lookup instead of paging every fact in the graph (H7). Check both
+	// raw and quoted forms: verified platform-refusal citations are stored raw,
+	// while forged/smuggled text is stored quoted.
+	seen, err := t.ts.ExistingFactKeys(lookup)
 	if err != nil {
 		return 0, 0, nil, err
 	}
 	for i, f := range facts {
-		k := keys[i].String()
-		if seen[k] {
+		rk, qk := rawKeys[i].String(), quotedKeys[i].String()
+		if seen[qk] || seen[rk] {
 			existing++
 			continue
 		}
@@ -356,7 +365,8 @@ func (t *ToolSet) recordScanFacts(facts []factItem) (written, existing int, errs
 			}
 			continue
 		}
-		seen[k] = true
+		seen[qk] = true
+		seen[rk] = true
 		written++
 	}
 	return written, existing, errs, nil

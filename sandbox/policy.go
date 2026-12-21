@@ -586,6 +586,45 @@ func (p *EgressPolicy) current(ctx context.Context) (*EgressPolicy, error) {
 	return &current, nil
 }
 
+// DeniedByNever reports whether addr (or its embedded NAT64 IPv4 address) is
+// blocked by the runner's hard-deny list (managementnet + p.Never).
+func (p *EgressPolicy) DeniedByNever(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return false
+	}
+	addr = addr.Unmap()
+	if p.inNever(addr) {
+		return true
+	}
+	if nat64WKP.Contains(addr) {
+		b := addr.As16()
+		if v4 := netip.AddrFrom4([4]byte(b[12:])); p.inNever(v4) {
+			return true
+		}
+	}
+	return false
+}
+
+// SetNever adds runner-supplied hard-deny prefixes (e.g., cluster or Docker
+// internal CIDRs) to p.Never.
+func (p *EgressPolicy) SetNever(cidrs []string) error {
+	for _, raw := range cidrs {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		pfx, err := netip.ParsePrefix(raw)
+		if err != nil {
+			return fmt.Errorf("invalid never CIDR %q: %w", raw, err)
+		}
+		if pfx.Addr().Is4In6() && pfx.Bits() >= 96 {
+			pfx = netip.PrefixFrom(pfx.Addr().Unmap(), pfx.Bits()-96)
+		}
+		p.Never = append(p.Never, pfx.Masked())
+	}
+	return nil
+}
+
 func (p *EgressPolicy) inNever(addr netip.Addr) bool {
 	// Apply to panel tools too, without a runner-supplied Never list. Scope and
 	// service-specific endpoint allowances cannot open management networks.

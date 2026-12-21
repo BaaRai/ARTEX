@@ -76,9 +76,9 @@ export default function SystemSettingsPage() {
     dispatch({ type: "settingsLoaded", settings: s });
   }, [loaded, settingsQuery.data]);
 
-  const apply = (s: Settings) => {
+  const apply = (s: Settings, preserveSandboxMode = true) => {
     reseed.current = false;
-    dispatch({ type: "settingsLoaded", settings: s });
+    dispatch({ type: "settingsLoaded", settings: s, preserveSandboxMode });
     void writeQueryData(queryClient, queryKeys.settings(), s);
   };
   const saveFailed = (e: Error) => toast.error(t("Save failed: {error}", { error: e.message }));
@@ -137,7 +137,7 @@ export default function SystemSettingsPage() {
   const sandboxSave = useMutation({
     mutationFn: (mode: string) => api.setSettings({ sandbox_mode: mode }),
     onSuccess: (s) => {
-      apply(s);
+      apply(s, false);
       toast.success(t("Saved the sandbox mode; restart ARTEX to apply it"));
     },
     onError: saveFailed,

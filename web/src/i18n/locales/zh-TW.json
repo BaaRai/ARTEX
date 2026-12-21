@@ -3047,5 +3047,7 @@
   "Off · commands run on the panel": "關閉 · 指令在面板上執行",
   "Saved; restart ARTEX to apply it (currently running: {mode}).": "已儲存；重新啟動 ARTEX 以生效（目前執行：{mode}）。",
   "Disabling isolation lets agent commands run directly on the panel, with access to its keys, config and database credentials. Only do this for trusted targets.": "關閉隔離會讓代理指令直接在面板上執行，並可存取其金鑰、設定和資料庫憑證。僅在可信目標上這樣做。",
-  "Disable isolation": "關閉隔離"
+  "Disable isolation": "關閉隔離",
+  "Load tool schemas eagerly (larger prompt)": "立即載入工具 Schema（會增大提示詞）",
+  "Enter a credential value when changing authentication mode or header": "變更認證方式或標頭時請輸入憑證值"
 }

@@ -1552,14 +1552,34 @@ func (s *ExplorationStore) QueueIntentMessage(id int64, msg IntentMessage) error
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec(`UPDATE exploration_nodes
+	res, err := s.db.Exec(`UPDATE exploration_nodes
 SET payload = jsonb_set(payload, '{pending_operator_messages}',
   COALESCE(payload->'pending_operator_messages','[]'::jsonb) || $3::jsonb)
-WHERE id=$1 AND exploration_id=$2 AND kind='intent'
+WHERE id=$1 AND exploration_id=$2 AND kind='intent' AND state='paused'
   AND NOT EXISTS (
     SELECT 1 FROM jsonb_array_elements(COALESCE(payload->'pending_operator_messages','[]'::jsonb)) m
     WHERE m->>'request_id' = $4)`, id, s.expID, string(raw), msg.RequestID)
-	return err
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		return nil
+	}
+	// Either the request_id was already queued (idempotent retry) or the intent
+	// is no longer paused and cannot accept a new message.
+	var alreadyQueued bool
+	if qerr := s.db.QueryRow(`SELECT EXISTS (
+  SELECT 1 FROM exploration_nodes n,
+    jsonb_array_elements(COALESCE(n.payload->'pending_operator_messages','[]'::jsonb)) m
+  WHERE n.id=$1 AND n.exploration_id=$2 AND n.kind='intent'
+    AND m->>'request_id' = $3
+)`, id, s.expID, msg.RequestID).Scan(&alreadyQueued); qerr != nil {
+		return qerr
+	}
+	if alreadyQueued {
+		return nil
+	}
+	return ErrIntentStateConflict
 }
 
 // IntentsWithPendingMessages lists every intent that still has queued
@@ -1763,17 +1783,23 @@ func (s *ExplorationStore) AppendActivity(a Activity) (int64, error) {
 }
 
 func (s *ExplorationStore) appendActivity(q queryRower, a Activity) (int64, error) {
+	id, _, err := s.appendActivityWithTime(q, a)
+	return id, err
+}
+
+func (s *ExplorationStore) appendActivityWithTime(q queryRower, a Activity) (int64, time.Time, error) {
 	metadata := a.Metadata
 	if len(metadata) == 0 {
 		metadata = json.RawMessage(`{}`)
 	}
 	var id int64
+	var createdAt time.Time
 	err := q.QueryRow(`
 INSERT INTO activity(exploration_id, node_id, worker, kind, tool, tool_use_id, is_error, summary, detail, metadata, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, main_seg)
 VALUES ($1,$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),NULLIF($6,''),$7,NULLIF($8,''),NULLIF($9,''),$10,$11,$12,$13,$14,$15)
-RETURNING id`, s.expID, a.NodeID, utf8Clean(a.Worker), utf8Clean(a.Kind), utf8Clean(a.Tool), utf8Clean(a.ToolUseID), a.IsError, utf8Clean(a.Summary), utf8Clean(a.Detail),
-		jsonbClean(metadata), a.InputTokens, a.OutputTokens, a.CacheReadTokens, a.CacheWriteTokens, a.MainSeg).Scan(&id)
-	return id, err
+RETURNING id, created_at`, s.expID, a.NodeID, utf8Clean(a.Worker), utf8Clean(a.Kind), utf8Clean(a.Tool), utf8Clean(a.ToolUseID), a.IsError, utf8Clean(a.Summary), utf8Clean(a.Detail),
+		jsonbClean(metadata), a.InputTokens, a.OutputTokens, a.CacheReadTokens, a.CacheWriteTokens, a.MainSeg).Scan(&id, &createdAt)
+	return id, createdAt, err
 }
 
 func (s *ExplorationStore) appendActivityCtx(ctx context.Context, tx *sql.Tx, a Activity) (int64, error) {
@@ -2914,7 +2940,7 @@ func traceSearchBounds(limit int, spill bool, alias, qParam string) (int, string
 		n = spillSearchMaxCandidates
 	}
 	ptr := alias + "detail LIKE '%<persisted-output>%'"
-	inline := "(" + alias + "summary ILIKE " + qParam + " OR " + alias + "detail ILIKE " + qParam + ")"
+	inline := "(" + alias + "summary ILIKE " + qParam + ` ESCAPE '\' OR ` + alias + "detail ILIKE " + qParam + ` ESCAPE '\')`
 	return n, ` OR ` + ptr, ` ORDER BY (CASE WHEN ` + inline + ` THEN 0 ELSE 1 END), (` + ptr + `), ` + alias + `id`
 }
 
@@ -3093,11 +3119,15 @@ func (s *ExplorationStore) ActivityTraceSearch(nodeID *int64, q string, limit in
 	return s.activityTraceSearch(nodeID, q, limit, spillRoots, nil)
 }
 
+func escapeLikeLiteral(q string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q)
+}
+
 func (s *ExplorationStore) activityTraceSearch(nodeID *int64, q string, limit int, spillRoots []string, budget *int64) ([]Activity, error) {
 	if limit <= 0 {
 		limit = 100
 	}
-	like := "%" + q + "%"
+	like := "%" + escapeLikeLiteral(q) + "%"
 	spill := len(spillRoots) > 0
 	var rows *sql.Rows
 	var err error
@@ -3105,12 +3135,12 @@ func (s *ExplorationStore) activityTraceSearch(nodeID *int64, q string, limit in
 		sqlLimit, spillCond, orderBy := traceSearchBounds(limit, spill, "", "$3")
 		rows, err = s.db.Query(`SELECT `+traceSearchCols+`
 FROM activity WHERE exploration_id=$1 AND node_id=$2 AND kind NOT IN ('thinking','usage')
-AND (summary ILIKE $3 OR detail ILIKE $3`+spillCond+`)`+orderBy+` LIMIT $4`, s.expID, *nodeID, like, sqlLimit)
+AND (summary ILIKE $3 ESCAPE '\' OR detail ILIKE $3 ESCAPE '\'`+spillCond+`)`+orderBy+` LIMIT $4`, s.expID, *nodeID, like, sqlLimit)
 	} else {
 		sqlLimit, spillCond, orderBy := traceSearchBounds(limit, spill, "", "$2")
 		rows, err = s.db.Query(`SELECT `+traceSearchCols+`
 FROM activity WHERE exploration_id=$1 AND node_id IS NOT NULL AND kind NOT IN ('thinking','usage')
-AND (summary ILIKE $2 OR detail ILIKE $2`+spillCond+`)`+orderBy+` LIMIT $3`, s.expID, like, sqlLimit)
+AND (summary ILIKE $2 ESCAPE '\' OR detail ILIKE $2 ESCAPE '\'`+spillCond+`)`+orderBy+` LIMIT $3`, s.expID, like, sqlLimit)
 	}
 	if err != nil {
 		return nil, err
@@ -3125,14 +3155,14 @@ func (s *ExplorationStore) ActivityTraceSearchForTerminalIntent(nodeID int64, q 
 	if limit <= 0 {
 		limit = 100
 	}
-	like := "%" + q + "%"
+	like := "%" + escapeLikeLiteral(q) + "%"
 	rows, err := s.db.Query(`SELECT a.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''), COALESCE(a.tool,''), a.is_error, COALESCE(a.summary,'')
 	FROM activity a
 	JOIN exploration_nodes n ON n.id=a.node_id AND n.exploration_id=a.exploration_id
 	WHERE a.exploration_id=$1 AND a.node_id=$2 AND n.kind='intent'
 	  AND n.state IN ('done','blocked','exhausted','stopped')
 	  AND a.kind NOT IN ('thinking','usage')
-	  AND (a.summary ILIKE $3 OR a.detail ILIKE $3)
+	  AND (a.summary ILIKE $3 ESCAPE '\' OR a.detail ILIKE $3 ESCAPE '\')
 	ORDER BY a.id LIMIT $4`, s.expID, nodeID, like, limit)
 	if err != nil {
 		return nil, err
@@ -3151,7 +3181,7 @@ func (s *ExplorationStore) activityTraceSearchTerminalIntents(q string, limit in
 	if limit <= 0 {
 		limit = 100
 	}
-	like := "%" + q + "%"
+	like := "%" + escapeLikeLiteral(q) + "%"
 	sqlLimit, spillCond, orderBy := traceSearchBounds(limit, len(spillRoots) > 0, "a.", "$2")
 	rows, err := s.db.Query(`SELECT a.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''), COALESCE(a.tool,''), a.is_error, COALESCE(a.summary,''), COALESCE(a.detail,'')
 	FROM activity a
@@ -3159,7 +3189,7 @@ func (s *ExplorationStore) activityTraceSearchTerminalIntents(q string, limit in
 	WHERE a.exploration_id=$1 AND n.kind='intent'
 	  AND n.state IN ('done','blocked','exhausted','stopped')
 	  AND a.kind NOT IN ('thinking','usage')
-	  AND (a.summary ILIKE $2 OR a.detail ILIKE $2`+spillCond+`)`+orderBy+` LIMIT $3`, s.expID, like, sqlLimit)
+	  AND (a.summary ILIKE $2 ESCAPE '\' OR a.detail ILIKE $2 ESCAPE '\'`+spillCond+`)`+orderBy+` LIMIT $3`, s.expID, like, sqlLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -3265,12 +3295,12 @@ func (s *ExplorationStore) activityTraceSearchExcluding(excludeNodeID int64, q s
 	if limit <= 0 {
 		limit = 100
 	}
-	like := "%" + q + "%"
+	like := "%" + escapeLikeLiteral(q) + "%"
 	sqlLimit, spillCond, orderBy := traceSearchBounds(limit, len(spillRoots) > 0, "", "$3")
 	rows, err := s.db.Query(`SELECT `+traceSearchCols+`
 FROM activity WHERE exploration_id=$1 AND node_id IS NOT NULL AND node_id <> $2
 AND kind NOT IN ('thinking','usage')
-AND (summary ILIKE $3 OR detail ILIKE $3`+spillCond+`)`+orderBy+` LIMIT $4`, s.expID, excludeNodeID, like, sqlLimit)
+AND (summary ILIKE $3 ESCAPE '\' OR detail ILIKE $3 ESCAPE '\'`+spillCond+`)`+orderBy+` LIMIT $4`, s.expID, excludeNodeID, like, sqlLimit)
 	if err != nil {
 		return nil, err
 	}

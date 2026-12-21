@@ -737,6 +737,11 @@ func (r *taskLLMRuntime) CompactionWindow() int {
 	if !ok || r.agentKey != "worker" {
 		return window
 	}
+	// An explicit worker binding wins over the rotating task chain in
+	// currentFor, so keep the binding's own context window.
+	if _, _, _, bound := r.s.agentBindingProvider(r.agentKey); bound {
+		return window
+	}
 	taskNum, err := parseTaskID(r.taskID)
 	if err != nil || r.s == nil || r.s.m == nil || r.s.m.pg == nil {
 		return window

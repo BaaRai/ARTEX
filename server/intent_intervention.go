@@ -140,6 +140,10 @@ func (s *Server) sendWorkerMessage(w http.ResponseWriter, r *http.Request) {
 		RequestID: requestID, Message: message, AgentMessage: agentMessage,
 		QueuedAt: time.Now().UTC().Format(time.RFC3339),
 	}); err != nil {
+		if errors.Is(err, db.ErrIntentStateConflict) {
+			writeErr(w, http.StatusConflict, "Only a paused Worker accepts messages; pause it first")
+			return
+		}
 		writeErr(w, http.StatusInternalServerError, "could not persist the Worker message: "+err.Error())
 		return
 	}
@@ -200,20 +204,16 @@ func mergePendingIntoRun(pending []db.IntentMessage, requestID, message string) 
 		return requestID, message
 	}
 	if len(ids) > 1 {
-		sections := make([]string, 0, len(parts))
+		batchParts := make([]agent.WorkerChatPart, 0, len(parts))
 		for _, part := range parts {
-			if part.id == "" {
-				sections = append(sections, part.text)
-				continue
-			}
-			sections = append(sections, "<!-- ARTEX_WORKER_CHAT:"+part.id+" -->\n"+part.text)
+			batchParts = append(batchParts, agent.WorkerChatPart{ID: part.id, Text: part.text})
 		}
 		// Identify the batch by its whole member set, not by its last id: a
 		// retried (already recorded) last id would otherwise make the Worker
 		// suppress the fresh instructions merged before it. The same batch
 		// retried keeps the same marker, so re-injection stays deduplicated.
 		sum := sha256.Sum256([]byte(strings.Join(ids, "\x00")))
-		return "batch-" + hex.EncodeToString(sum[:8]), strings.Join(sections, "\n\n")
+		return "batch-" + hex.EncodeToString(sum[:8]), agent.EncodeWorkerChatBatch(batchParts)
 	}
 	texts := make([]string, 0, len(parts))
 	for _, part := range parts {

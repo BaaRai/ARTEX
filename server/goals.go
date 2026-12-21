@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -165,7 +166,7 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 	}
 	wasTerminal := isTerminalStatus(lifecycle.Status)
 	if !wasTerminal && s.engine.isSettling(t.ID) {
-		return false, fmt.Errorf("task %s is settling and cannot be admitted", t.ID)
+		return false, fmt.Errorf("%w: task %s", errTaskSettling, t.ID)
 	}
 	if blockTimeoutRevive && lifecycle.Status == "timeout" {
 		return false, fmt.Errorf("task %s is timed out and cannot be revived automatically", t.ID)
@@ -470,8 +471,29 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 			log.Printf("[goals] task %s: no LLM provider configured, seeding raw goal as a single goal", t.ID)
 		} else {
 			// A contract miss (or any other decomposition failure) must not kill the
-			// task: the raw goal is still a valid planning contract, so fall back to
-			// it with a warning instead of failing the task.
+			// task: if the run already committed goals via set_goals, preserve them
+			// instead of duplicating or mixing in the raw goal.
+			if existing, lerr := t.Store.ListByKind(db.KindGoal, 100); lerr == nil && len(existing) > 0 {
+				var specs []goalSpec
+				for _, g := range existing {
+					if g.State == "retired" {
+						continue
+					}
+					var p map[string]any
+					_ = json.Unmarshal(g.Payload, &p)
+					text, _ := p["text"].(string)
+					text = strings.TrimSpace(text)
+					if text == "" {
+						continue
+					}
+					vc, _ := p["vuln_class"].(string)
+					specs = append(specs, goalSpec{Text: text, VulnClass: strings.TrimSpace(vc)})
+				}
+				if len(specs) > 0 {
+					log.Printf("[goals] task %s: goal decomposition failed (%v), keeping %d committed goal(s)", t.ID, err, len(specs))
+					return specs, nil
+				}
+			}
 			log.Printf("[goals] task %s: goal decomposition failed (%v), falling back to the raw goal", t.ID, err)
 		}
 		return s.seedRawGoal(t)

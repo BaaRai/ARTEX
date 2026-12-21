@@ -118,16 +118,31 @@ func WorkerSessionID(explorationID, intentID int64) string {
 	return fmt.Sprintf("exp%d-worker-i%d", explorationID, intentID)
 }
 
-const workerChatMarkerPrefix = "<!-- ARTEX_WORKER_CHAT:"
+const (
+	workerChatMarkerPrefix = "<!-- ARTEX_WORKER_CHAT:"
+	// WorkerChatBatchHeader marks a structured JSON batch emitted by
+	// mergePendingIntoRun so operator text containing marker-like lines can
+	// never be confused with batch boundaries.
+	WorkerChatBatchHeader = "<!-- ARTEX_WORKER_CHAT_BATCH:1 -->"
+	workerChatIntentLabel = "[New intent entered via human conversation]\n"
+)
 
 func workerChatMarker(requestID string) string {
 	return workerChatMarkerPrefix + requestID + " -->"
 }
 
-// workerChatPart is one member of a merged operator-message batch.
-type workerChatPart struct {
-	id   string
-	text string
+// WorkerChatPart is one member of a merged operator-message batch.
+type WorkerChatPart struct {
+	ID   string `json:"id"`
+	Text string `json:"text"`
+}
+
+// EncodeWorkerChatBatch serializes a merged batch of operator messages as a
+// JSON array after WorkerChatBatchHeader so member text and identity are
+// unambiguously separated.
+func EncodeWorkerChatBatch(parts []WorkerChatPart) string {
+	raw, _ := json.Marshal(parts)
+	return WorkerChatBatchHeader + "\n" + string(raw)
 }
 
 // validWorkerChatMarkerID matches the request-id alphabet accepted by the
@@ -148,65 +163,95 @@ func validWorkerChatMarkerID(id string) bool {
 	return true
 }
 
-// splitWorkerChatBatch parses the per-member layout mergePendingIntoRun emits
-// for a batched operator message: each member starts with its own marker line,
-// followed by its text, and members are separated by a blank line. Any message
-// that does not have exactly that layout returns ok=false.
-func splitWorkerChatBatch(message string) ([]workerChatPart, bool) {
-	var parts []workerChatPart
-	rest := message
-	for {
-		if !strings.HasPrefix(rest, workerChatMarkerPrefix) {
-			return nil, false
-		}
-		tail := rest[len(workerChatMarkerPrefix):]
-		end := strings.Index(tail, " -->")
-		if end <= 0 {
-			return nil, false
-		}
-		id := tail[:end]
-		if !validWorkerChatMarkerID(id) {
-			return nil, false
-		}
-		body := tail[end+len(" -->"):]
-		if !strings.HasPrefix(body, "\n") {
-			return nil, false
-		}
-		body = body[1:]
-		next := strings.Index(body, "\n\n"+workerChatMarkerPrefix)
-		if next < 0 {
-			parts = append(parts, workerChatPart{id: id, text: body})
-			return parts, true
-		}
-		parts = append(parts, workerChatPart{id: id, text: body[:next]})
-		rest = body[next+2:]
+// splitWorkerChatBatch decodes a batch encoded by EncodeWorkerChatBatch.
+// Plain text (even text containing marker-like lines) returns ok=false.
+func splitWorkerChatBatch(message string) ([]WorkerChatPart, bool) {
+	if !strings.HasPrefix(message, WorkerChatBatchHeader+"\n") {
+		return nil, false
 	}
+	payload := message[len(WorkerChatBatchHeader)+1:]
+	if i := strings.Index(payload, "\n\n"); i >= 0 {
+		// Trim trailing execution instructions appended after the batch body.
+		payload = payload[:i]
+	}
+	var parts []WorkerChatPart
+	if err := json.Unmarshal([]byte(payload), &parts); err != nil || len(parts) == 0 {
+		return nil, false
+	}
+	for _, p := range parts {
+		if p.ID != "" && !validWorkerChatMarkerID(p.ID) {
+			return nil, false
+		}
+	}
+	return parts, true
 }
 
 // filterWorkerChatBatch drops the members of a merged batch that this
 // transcript already recorded, so retrying a batch with fresh input does not
 // replay an old instruction with side effects. ok is false when message is not
-// a per-member batch; callers then keep their single-message handling.
+// a structured batch; callers then keep their single-message handling.
 func filterWorkerChatBatch(messages []llm.Message, message string) (fresh string, ok bool) {
 	parts, ok := splitWorkerChatBatch(message)
 	if !ok {
 		return message, false
 	}
-	kept := make([]string, 0, len(parts))
+	kept := make([]WorkerChatPart, 0, len(parts))
 	for _, part := range parts {
-		if hasWorkerChatMessage(messages, part.id) {
+		if part.ID != "" && hasWorkerChatMessage(messages, part.ID) {
 			continue
 		}
-		kept = append(kept, workerChatMarker(part.id)+"\n"+part.text)
+		kept = append(kept, part)
 	}
-	return strings.Join(kept, "\n\n"), true
+	if len(kept) == 0 {
+		return "", true
+	}
+	return EncodeWorkerChatBatch(kept), true
 }
 
+// hasWorkerChatMessage reports whether requestID was durably recorded as a
+// top-level user-turn marker or as a member of a structured batch turn.
+// Substrings inside operator message text never match.
 func hasWorkerChatMessage(messages []llm.Message, requestID string) bool {
+	if requestID == "" {
+		return false
+	}
 	marker := workerChatMarker(requestID)
 	for _, message := range messages {
-		if message.Role == llm.RoleUser && strings.Contains(message.Text(), marker) {
+		if message.Role != llm.RoleUser {
+			continue
+		}
+		text := message.Text()
+		// Top-level marker on a resumed turn (line 0).
+		if strings.HasPrefix(text, marker+"\n") || text == marker {
 			return true
+		}
+		// Top-level marker on an initial turn (after the opening prompt).
+		if i := strings.Index(text, "\n\n"+marker+"\n"+workerChatIntentLabel); i >= 0 {
+			return true
+		}
+		// Check structured batch members inside the turn body only.
+		body := ""
+		switch {
+		case strings.HasPrefix(text, workerChatMarkerPrefix):
+			if idx := strings.Index(text, "\n"+workerChatIntentLabel); idx >= 0 {
+				body = text[idx+len("\n"+workerChatIntentLabel):]
+			}
+		default:
+			if idx := strings.Index(text, "\n\n"+workerChatMarkerPrefix); idx >= 0 {
+				rest := text[idx+len("\n\n"):]
+				if j := strings.Index(rest, "\n"+workerChatIntentLabel); j >= 0 {
+					body = rest[j+len("\n"+workerChatIntentLabel):]
+				}
+			}
+		}
+		if body != "" {
+			if parts, ok := splitWorkerChatBatch(body); ok {
+				for _, p := range parts {
+					if p.ID == requestID {
+						return true
+					}
+				}
+			}
 		}
 	}
 	return false
@@ -1083,7 +1128,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 			return "", tsx.Writes(), err
 		}
 		alreadyRecorded = requestID != "" && hasWorkerChatMessage(s.Messages(), requestID)
-		if !alreadyRecorded && message != "" {
+		if !alreadyRecorded && message != "" && strings.HasPrefix(requestID, "batch-") {
 			if fresh, ok := filterWorkerChatBatch(s.Messages(), message); ok {
 				if fresh == "" {
 					alreadyRecorded = true

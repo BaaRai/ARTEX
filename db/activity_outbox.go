@@ -104,7 +104,7 @@ FOR UPDATE SKIP LOCKED`, s.expID, after).Scan(&id, &payload, &attempts)
 			}
 			continue
 		}
-		newID, err := s.appendActivity(tx, a)
+		newID, createdAt, err := s.appendActivityWithTime(tx, a)
 		if err != nil {
 			// The failed statement may have aborted the transaction: roll back
 			// before recording the attempt outside of it.
@@ -130,6 +130,7 @@ FOR UPDATE SKIP LOCKED`, s.expID, after).Scan(&id, &payload, &attempts)
 			return stored, err
 		}
 		a.ID = newID
+		a.CreatedAt = createdAt
 		stored = append(stored, a)
 	}
 }

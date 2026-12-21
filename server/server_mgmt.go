@@ -1167,7 +1167,19 @@ func (s *Server) pgSaveMCP(w http.ResponseWriter, r *http.Request) {
 	// same transaction as the save only when the connection config changed, so
 	// an enablement-only update or omitted env keeps the discovered tools.
 	reset := !isNew && (storedBefore == nil || !sameMCPConnectionConfig(storedBefore, &m))
-	id, err := pg.SaveMCPResetting(&m, reset)
+	var id int64
+	var err error
+	if !isNew && storedBefore != nil {
+		var applied bool
+		applied, err = pg.SaveMCPAtResetting(&m, storedBefore.UpdatedAt, reset)
+		if err == nil && !applied {
+			writeErr(w, http.StatusConflict, "MCP server changed while saving; reload and retry")
+			return
+		}
+		id = m.ID
+	} else {
+		id, err = pg.SaveMCPResetting(&m, reset)
+	}
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -1253,7 +1265,9 @@ func (s *Server) pgTestMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, _ := pathInt(r, "id")
-	all, err := pg.ListMCP()
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	defer cancel()
+	all, err := pg.ListMCPContext(ctx)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -1273,8 +1287,6 @@ func (s *Server) pgTestMCP(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, "stdio MCP servers are not started on the panel while ARTEX_SANDBOX=required; configure an administrator MCP runtime profile on the runner")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
-	defer cancel()
 	start := time.Now()
 	cl, err := connectMCP(ctx, target, s.execPriv)
 	if err != nil {

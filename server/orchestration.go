@@ -967,7 +967,12 @@ func (s *Server) reseedWorkerPrompt() {
 // the old prompt can set the flag to "skip" before upgrading.
 func (s *Server) reseedWorkerEgressPrompt() {
 	const flag = "worker_prompt_egress_rule_v1"
-	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" || v == "skip" {
+	v, _, err := s.m.pg.GetSetting(flag)
+	if err != nil {
+		log.Printf("[prompts] worker egress rule: read flag %s: %v", flag, err)
+		return
+	}
+	if v == "true" || v == "skip" {
 		return
 	}
 	a, err := s.m.pg.GetAgentByKey("worker")
@@ -1004,7 +1009,12 @@ func (s *Server) reseedWorkerEgressPrompt() {
 // default they seed.
 func (s *Server) reseedWorkerBlockedPrompt() {
 	const flag = "worker_prompt_blocked_outcome_v1"
-	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+	v, _, err := s.m.pg.GetSetting(flag)
+	if err != nil {
+		log.Printf("[prompts] worker blocked guidance: read flag %s: %v", flag, err)
+		return
+	}
+	if v == "true" {
 		return
 	}
 	a, err := s.m.pg.GetAgentByKey("worker")

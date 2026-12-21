@@ -59,7 +59,11 @@ func (d *DB) ToolStats(expID *int64, q string) ([]ToolStat, error) {
 	where, args, _ := commandFilter(expID, q)
 
 	rows, err := d.Query(`
-SELECT COALESCE(NULLIF(u.tool,''),'-') AS tool, COUNT(*) AS total,
+SELECT COALESCE(NULLIF(CASE
+         WHEN u.tool = 'ExecuteExtraTool' THEN NULLIF(substring(COALESCE(u.detail,'') FROM '"tool_name"[[:space:]]*:[[:space:]]*"([^"]+)"'), '')
+         ELSE u.tool
+       END, ''), COALESCE(NULLIF(u.tool,''),'-')) AS tool,
+       COUNT(*) AS total,
        COUNT(*) FILTER (WHERE COALESCE(r.is_error,false)) AS errors
 FROM activity u
 LEFT JOIN activity r ON r.tool_use_id = u.tool_use_id AND r.kind = 'tool_result'
@@ -178,8 +182,9 @@ func (d *DB) LLMCallMetrics() (LLMCallMetrics, error) {
 // LLMCallMetricsContext is LLMCallMetrics bounded by ctx.
 func (d *DB) LLMCallMetricsContext(ctx context.Context) (LLMCallMetrics, error) {
 	var m LLMCallMetrics
-	err := d.QueryRowContext(ctx, `SELECT count(*),
-       count(*) FILTER (WHERE COALESCE(status,'') NOT IN ('', 'ok')),
+	err := d.QueryRowContext(ctx, `SELECT
+       count(*) + COALESCE((SELECT value::bigint FROM settings WHERE key='archived_llm_calls_total' AND value ~ '^\d+$'), 0),
+       count(*) FILTER (WHERE COALESCE(status,'') NOT IN ('', 'ok')) + COALESCE((SELECT value::bigint FROM settings WHERE key='archived_llm_errors_total' AND value ~ '^\d+$'), 0),
        COALESCE(percentile_cont(0.5) WITHIN GROUP (ORDER BY latency_ms), 0)::int,
        COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms), 0)::int
 FROM llm_usage`).Scan(&m.Calls, &m.Errors, &m.P50Ms, &m.P95Ms)

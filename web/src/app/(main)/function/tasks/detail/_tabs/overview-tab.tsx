@@ -20,6 +20,7 @@ import {
   Trash2Icon,
   XIcon,
 } from "lucide-react";
+import { toast } from "sonner";
 
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
@@ -332,6 +333,9 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       if (result.approved === 0) {
         throw new Error(result.failed[0]?.error ?? t("Scope is no longer pending"));
       }
+      if (result.warning) {
+        toast.warning(result.warning);
+      }
       await loadScope();
     } catch (e) {
       if (taskIdRef.current !== taskId) return;
@@ -374,6 +378,9 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   };
 
   React.useEffect(() => {
+    // Reset task-owned pending scope state on navigation so an in-flight
+    // approval from the previous task cannot leave this task's controls stuck.
+    dispatch({ type: "request/finished", key: "scope" });
     let cancelled = false;
     let loading = false;
 

@@ -114,20 +114,20 @@ func stagnationIntentMatch(entries []map[string]any, summary, host string) (map[
 				if h := extractIntentHost(nil, dir); h != "" && host != "" && !strings.EqualFold(h, host) {
 					continue
 				}
-				if explicitPathsConflict(intentExplicitPaths(dir), intentExplicitPaths(summary)) {
+				if explicitSetsDiffer(intentExplicitPaths(dir), intentExplicitPaths(summary)) {
 					continue
 				}
 				// Digits are collapsed by the fingerprint: the same wording
 				// on another port or as another actor is different work.
-				if explicitSetsConflict(intentExplicitEndpoints(dir), intentExplicitEndpoints(summary)) {
+				if explicitSetsDiffer(intentExplicitEndpoints(dir), intentExplicitEndpoints(summary)) {
 					continue
 				}
 				// Parameter names are digit-collapsed too: field1 and field2
 				// are different injection targets, not a repeat.
-				if explicitSetsConflict(intentExplicitQueryParams(dir), intentExplicitQueryParams(summary)) {
+				if explicitSetsDiffer(intentExplicitQueryParams(dir), intentExplicitQueryParams(summary)) {
 					continue
 				}
-				if explicitSetsConflict(intentExplicitActors(dir), intentExplicitActors(summary)) {
+				if explicitSetsDiffer(intentExplicitActors(dir), intentExplicitActors(summary)) {
 					continue
 				}
 				return e, "direction"

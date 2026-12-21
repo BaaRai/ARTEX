@@ -176,10 +176,10 @@ func (s *Server) discoverAndCacheMCPRow(ctx context.Context, m *db.MCPServer, re
 			log.Printf("[mcp] %s changed while discovery ran; discarding its result", m.Name)
 			return errMCPDiscoverySuperseded
 		}
-		_ = s.m.pg.UpdateMCPHealth(m.ID, true, "")
 		if err := s.m.pg.SaveMCPTools(m.ID, tools); err != nil {
 			return err
 		}
+		_ = s.m.pg.UpdateMCPHealth(m.ID, true, "")
 	} else {
 		applied, perr := s.m.pg.PublishMCPDiscovery(m.ID, m.UpdatedAt, tools)
 		if perr != nil {
