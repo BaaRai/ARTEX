@@ -661,6 +661,10 @@ export function SessionsTab({
   // latest/older interleaving). Writes are ALWAYS keyed, so a late response can only
   // touch its own session cache — never the currently-viewed one (see §7.5).
   const reqTokenRef = React.useRef<Record<string, number>>({});
+  // The task this view currently shows. A load started for the previous task compares
+  // against it before writing, since the task switch reset the token counter and its
+  // delayed response could otherwise pass the token check.
+  const taskIdRef = React.useRef(taskId);
   // Keys with a latest-page load in flight — dedups the double trigger where the
   // first-load effect and the active-session effect both want "main" on mount (the
   // former also opens the SSE, so it must not be pre-empted).
@@ -676,6 +680,9 @@ export function SessionsTab({
       const token = (reqTokenRef.current[key] ?? 0) + 1;
       reqTokenRef.current[key] = token;
       dispatch({ type: "sessionLoadStarted", key });
+      // A response is current only while its token is the latest AND the task has not
+      // changed; both the write and the in-flight-guard cleanup are gated on it.
+      const current = () => reqTokenRef.current[key] === token && taskIdRef.current === taskId;
 
       if (key === "system") {
         void (async () => {
@@ -683,7 +690,7 @@ export function SessionsTab({
           let systemItems: Activity[] = [];
           for (;;) {
             const page = await api.activity(taskId, { since, limit: SYSTEM_SCAN_PAGE });
-            if (reqTokenRef.current[key] !== token) return;
+            if (!current()) return;
             systemItems = mergeBySeq(
               systemItems,
               page.items.filter(
@@ -696,25 +703,29 @@ export function SessionsTab({
           dispatch({ type: "systemHistoryLoaded", key, items: systemItems });
         })()
           .catch((error) => {
-            if (reqTokenRef.current[key] !== token) return;
+            if (!current()) return;
             dispatch({ type: "sessionLoadFailed", key, error: (error as Error).message || t("Failed to load") });
           })
-          .finally(() => loadingKeysRef.current.delete(key));
+          .finally(() => {
+            if (current()) loadingKeysRef.current.delete(key);
+          });
         return;
       }
 
       api
         .activityHistory(taskId, key, 0, PAGE)
         .then((r) => {
-          if (reqTokenRef.current[key] !== token) return; // superseded
+          if (!current()) return; // superseded or task changed
           if (r.snapshotCursor > snapshotRef.current) snapshotRef.current = r.snapshotCursor;
           dispatch({ type: "sessionLatestLoaded", key, items: r.items, hasMore: r.hasMore }); // keeps live frames arrived meanwhile
         })
         .catch((e) => {
-          if (reqTokenRef.current[key] !== token) return;
+          if (!current()) return;
           dispatch({ type: "sessionLoadFailed", key, error: (e as Error).message || t("Failed to load") });
         })
-        .finally(() => loadingKeysRef.current.delete(key));
+        .finally(() => {
+          if (current()) loadingKeysRef.current.delete(key);
+        });
     },
     [taskId],
   );
@@ -815,6 +826,7 @@ export function SessionsTab({
   // by session_key. EventSource auto-reconnects and (via our `id:` lines → Last-Event-
   // ID) resumes from the DB, so a dropped realtime link self-heals; seq-merge dedups.
   React.useEffect(() => {
+    taskIdRef.current = taskId;
     dispatch({ type: "taskChanged", mainId: MAIN_ID }); // a stale worker id from the previous task must not leak in
     snapshotRef.current = 0;
     llmToastSeqRef.current = new Set();
