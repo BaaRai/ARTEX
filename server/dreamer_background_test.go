@@ -112,6 +112,57 @@ func TestDreamerGuardedProviderRequest(t *testing.T) {
 	}
 }
 
+func TestDreamerAnthropicCompatibleEndpointRejectsThinking(t *testing.T) {
+	s, task, profile := dreamerFixture(t)
+	id := mustTaskID(t, task.ID)
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		if _, hasThinking := body["thinking"]; hasThinking {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"type":"error","error":{"type":"invalid_request_error","message":"unknown field: thinking"}}`)
+			return
+		}
+		if body["max_tokens"] != float64(4096) || body["stream"] != false {
+			t.Errorf("unexpected Anthropic-compatible request limits: %v", body)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"msg_fixture","type":"message","role":"assistant","content":[{"type":"text","text":"{\"proposals\":[]}"}],"stop_reason":"end_turn","usage":{"input_tokens":11,"output_tokens":13}}`)
+	}))
+	defer upstream.Close()
+	t.Setenv("ANTHROPIC_BASE_URL", "")
+	t.Setenv(LLMPrivateEndpointsEnv, upstream.Listener.Addr().String())
+	profile.Format, profile.BaseURL, profile.Model = "anthropic", upstream.URL, "claude-compatible"
+	profile.Streaming, profile.MaxTokens = false, 0
+	if _, err := s.m.pg.SaveProfile(profile); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := task.Store.AppendActivity(db.Activity{Kind: "tool_result", Summary: "3 records omitted"}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := s.m.pg.SetDreamerEnabled(ctx, id, true); err != nil {
+		t.Fatal(err)
+	}
+	claim, err := s.m.pg.ClaimDreamerPass(ctx, id)
+	if err != nil || claim == nil {
+		t.Fatal(claim, err)
+	}
+	s.runDreamerPass(ctx, task, *claim, nil)
+	if calls.Load() != 1 {
+		t.Fatalf("expected one accepted Anthropic-compatible request, got %d", calls.Load())
+	}
+	batches, _, err := s.m.pg.DreamerBatches(ctx, id, 0, 10)
+	if err != nil || len(batches) != 1 {
+		t.Fatalf("Anthropic-compatible endpoint did not persist display result: %v %v", batches, err)
+	}
+}
+
 func TestDreamerRequestSettings(t *testing.T) {
 	for _, tc := range []struct {
 		name                                 string
@@ -129,6 +180,8 @@ func TestDreamerRequestSettings(t *testing.T) {
 		{"other openai compatible", llm.FormatOpenAI, "https://gateway.example/v1", "fixture-model", "", "", 0, 4096, ""},
 		{"openai responses preserves effort", llm.FormatOpenAIResponses, "https://api.openai.com/v1", "gpt-5.2", "", "low", 8192, 8192, ""},
 		{"anthropic uses fallback capable override", llm.FormatAnthropic, "https://api.anthropic.com", "claude-opus-4-8", "", "", 0, 4096, "disabled"},
+		{"anthropic through custom gateway", llm.FormatAnthropic, "https://gateway.example/anthropic", "claude-compatible", "", "", 0, 4096, ""},
+		{"anthropic deceptive host suffix", llm.FormatAnthropic, "https://api.anthropic.com.gateway.example", "claude-compatible", "", "", 0, 4096, ""},
 		{"anthropic explicit thinking enabled", llm.FormatAnthropic, "https://api.anthropic.com", "claude-opus-4-8", "enabled", "", 0, 4096, ""},
 		{"ollama keeps profile", agent.FormatOllama, "http://127.0.0.1:11434/v1", "deepseek-r1:14b", "", "", 0, 4096, ""},
 	} {
@@ -159,6 +212,23 @@ func TestDreamerRequestSettingsResolvesOpenAIBaseURL(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("OPENAI_BASE_URL", tc.env)
 			gotTokens, gotThinking := dreamerRequestSettings(agent.Config{Format: llm.FormatOpenAI, Model: "deepseek-flash"})
+			if gotTokens != 4096 || gotThinking != tc.want {
+				t.Fatalf("dreamerRequestSettings = (%d, %q), want (4096, %q)", gotTokens, gotThinking, tc.want)
+			}
+		})
+	}
+}
+
+func TestDreamerRequestSettingsResolvesAnthropicBaseURL(t *testing.T) {
+	for _, tc := range []struct {
+		name, env, want string
+	}{
+		{"environment official anthropic", "https://api.anthropic.com", "disabled"},
+		{"environment anthropic-compatible gateway", "https://gateway.example/anthropic", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ANTHROPIC_BASE_URL", tc.env)
+			gotTokens, gotThinking := dreamerRequestSettings(agent.Config{Format: llm.FormatAnthropic, Model: "claude-opus-4-8"})
 			if gotTokens != 4096 || gotThinking != tc.want {
 				t.Fatalf("dreamerRequestSettings = (%d, %q), want (4096, %q)", gotTokens, gotThinking, tc.want)
 			}

@@ -36,9 +36,10 @@ const dreamerOutputTokens = 4096
 
 // dreamerRequestSettings keeps Dreamer's per-request thinking override away
 // from providers that reject it or where it would discard configured reasoning
-// effort. The DeepSeek OpenAI-compatible API documents an explicit thinking
-// toggle; Anthropic's compatibility fallback is handled by Dreamer.Reflect.
-// An explicit profile thinking/reasoning setting is always respected.
+// effort. The DeepSeek OpenAI-compatible API and the official Anthropic API
+// document an explicit thinking toggle; custom compatible gateways may not.
+// Anthropic's compatibility fallback is handled by Dreamer.Reflect. An explicit
+// profile thinking/reasoning setting is always respected.
 func dreamerRequestSettings(cfg agent.Config) (maxTokens int, thinking string) {
 	maxTokens = max(cfg.MaxTokens, dreamerOutputTokens)
 	if cfg.ThinkingType != "" || cfg.ReasoningEffort != "" {
@@ -46,7 +47,11 @@ func dreamerRequestSettings(cfg agent.Config) (maxTokens int, thinking string) {
 	}
 	switch cfg.Format {
 	case llm.FormatAnthropic:
-		return maxTokens, "disabled"
+		base := llm.Config{Format: llm.FormatAnthropic, BaseURL: cfg.BaseURL}.ResolvedBaseURL()
+		u, err := url.Parse(base)
+		if err == nil && strings.EqualFold(u.Hostname(), "api.anthropic.com") {
+			return maxTokens, "disabled"
+		}
 	case llm.FormatOpenAI:
 		base := llm.Config{Format: llm.FormatOpenAI, BaseURL: cfg.BaseURL}.ResolvedBaseURL()
 		u, err := url.Parse(base)
