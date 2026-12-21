@@ -317,7 +317,9 @@ use_desktop_overlay_on_windows(){
     MINGW*|MSYS*|CYGWIN*) ;;
     *) return 0 ;;
   esac
-  if ! grep -q '^COMPOSE_FILE=' .env 2>/dev/null; then
+  # Every form Compose's .env parser accepts, so an existing selection is kept.
+  local assignment='^[[:space:]]*(export[[:space:]]+)?COMPOSE_FILE[[:space:]]*[=:]'
+  if ! grep -Eq "$assignment" .env 2>/dev/null; then
     # A host key means a bind-mount deployment already ran here; the overlay's empty
     # volumes would leave it without its secret key and data.
     if [ -n "$(ls -A keys 2>/dev/null)" ]; then
@@ -327,7 +329,7 @@ use_desktop_overlay_on_windows(){
     # Quoted: backup.sh and reset-password.sh source .env, where a bare ';' ends the command.
     set_env COMPOSE_FILE "'docker-compose.yml;docker-compose.desktop.yml'"
   fi
-  ok "Docker Desktop on Windows: using $(grep '^COMPOSE_FILE=' .env | cut -d= -f2-)"
+  ok "Docker Desktop on Windows: using $(grep -E "$assignment" .env | tail -n1 | sed -E "s/${assignment}[[:space:]]*//")"
 }
 
 # ── 1) All-Docker ───────────────────────────────
