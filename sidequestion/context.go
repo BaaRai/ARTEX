@@ -105,7 +105,8 @@ func (b *contextBuilder) summarize(ctx context.Context, prior, text string) (str
 			return "", errors.New("side question context preparation has reached this request's processing limit; narrow the question scope and retry")
 		}
 		overhead := EstimateInputTokens(llm.CompletionRequest{System: []string{summaryInstruction}, Messages: []llm.Message{llm.UserText("[Prior summary]\n" + prior + "\n[New material fragment]\n")}})
-		chunkBytes := min(32000, b.window-2048-overhead-512) * 3
+		// Leave a few tokens for integer floor rounding in EstimateInputTokens.
+		chunkBytes := min(32000, b.window-2048-overhead-512-8) * 3
 		if chunkBytes < 1024 {
 			return "", ErrContextBudget
 		}
