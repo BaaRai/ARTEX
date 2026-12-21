@@ -72,7 +72,13 @@ test("sandbox mode loads the stored choice, else the effective mode, and follows
   assert.equal(load({ ...settings, sandbox_mode: "off" }).sandboxMode, "off");
   // Stale API-key save responses must not overwrite a newly saved sandboxMode.
   const afterKey = reduce(
-    [{ type: "apiKeySaved", provider: "brave", settings: { ...settings, sandbox_mode: "required", brave_key_set: true } }],
+    [
+      {
+        type: "apiKeySaved",
+        provider: "brave",
+        settings: { ...settings, sandbox_mode: "required", brave_key_set: true },
+      },
+    ],
     typed,
   );
   assert.equal(afterKey.sandboxMode, "off");

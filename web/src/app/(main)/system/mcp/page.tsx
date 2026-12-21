@@ -389,7 +389,8 @@ export default function MCPPage() {
               | ""
               | "bearer"
               | "apikey",
-            auth_header: form.authMode === "bearer" ? "Authorization" : form.authMode === "apikey" ? form.authHeader.trim() : "",
+            auth_header:
+              form.authMode === "bearer" ? "Authorization" : form.authMode === "apikey" ? form.authHeader.trim() : "",
           }
         : {
             transport: "stdio" as const,
