@@ -703,11 +703,16 @@ func promoteTargetForTurboTx(tx *sql.Tx, taskID int64, t *InterceptTarget) error
 // 'manual' and 'auto' provenance and setting 'turbo' on agent rows), skipping
 // any row covered by hard-deny ranges or active asset block rules and any row
 // outside the scope the operator approved.
-func promoteTaskScopeForTurboTx(tx *sql.Tx, taskID int64) error {
+func promoteTaskScopeForTurboTx(tx scopeQuerier, taskID int64) error {
 	if taskID <= 0 {
 		return nil
 	}
-	if err := lockTaskScopeDecisions(context.Background(), tx, taskID); err != nil {
+	// Serialize scope-decision promotion with concurrent scope edits, exactly as
+	// lockTaskScopeDecisions does. It is taken through the scopeQuerier rather
+	// than that helper (which needs a *sql.Tx) so a taskCreationTx still binds
+	// the request deadline to the lock wait, cancelling a blocked statement
+	// instead of letting it hang.
+	if _, err := tx.Exec(`SELECT pg_advisory_xact_lock($1::int4, ($2::bigint % 2147483647)::int4)`, taskScopeTurboLockClass, taskID); err != nil {
 		return err
 	}
 	blockRules, err := loadTaskBlockRules(tx, taskID)
