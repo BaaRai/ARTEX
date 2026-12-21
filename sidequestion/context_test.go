@@ -271,6 +271,42 @@ func TestSideSummarizeChunkFitsWindow(t *testing.T) {
 	}
 }
 
+func TestSideSummarizeChunksStayWithinWindow(t *testing.T) {
+	const window = 16384
+	calls := 0
+	p := fakeProvider{complete: func(_ context.Context, r llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		calls++
+		if EstimateInputTokens(r)+r.MaxTokens+512 > window {
+			t.Fatalf("summary request uses %d tokens, window is %d", EstimateInputTokens(r)+r.MaxTokens+512, window)
+		}
+		return assistant("summary"), "end_turn", llm.Usage{}, nil
+	}}
+	b := &contextBuilder{service: SideQuestionService{p}, window: window}
+	if _, err := b.summarize(t.Context(), "", strings.Repeat("a", 200000)); err != nil {
+		t.Fatal(err)
+	}
+	if calls < 2 {
+		t.Fatalf("calls=%d", calls)
+	}
+}
+
+func TestSideSummarizeRejectsWindowTooSmall(t *testing.T) {
+	for _, window := range []int{2048, 3000} {
+		t.Run(fmt.Sprint(window), func(t *testing.T) {
+			calls := 0
+			p := fakeProvider{complete: func(_ context.Context, _ llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+				calls++
+				return assistant("summary"), "end_turn", llm.Usage{}, nil
+			}}
+			b := &contextBuilder{service: SideQuestionService{p}, window: window}
+			_, err := b.summarize(t.Context(), "", strings.Repeat("a", 5000))
+			if !errors.Is(err, ErrContextBudget) || calls != 0 {
+				t.Fatalf("err=%v calls=%d", err, calls)
+			}
+		})
+	}
+}
+
 func TestSideSummaryCallCapAndStaticBudget(t *testing.T) {
 	calls := 0
 	p := fakeProvider{complete: func(_ context.Context, r llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
