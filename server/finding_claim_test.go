@@ -145,7 +145,7 @@ func TestTruncatedCallbackReceiptDoesNotVerify(t *testing.T) {
 		URL: "https://target.example/callback", Status: 201,
 	}, boundBody{text: "admin session issued", truncated: true})
 	status, note := assessBoundQuotes([]string{"admin session issued"}, []boundBody{body})
-	if status != db.VerificationUnverified || !strings.Contains(note, "receipt") {
+	if status != db.VerificationNotAssessed || !strings.Contains(note, "incomplete") {
 		t.Fatalf("truncated callback receipt: status=%s note=%q", status, note)
 	}
 }
@@ -261,7 +261,59 @@ func TestTruncatedCompleteBeaconDoesNotVerify(t *testing.T) {
 		truncated: true,
 	})
 	status, note := assessBoundQuotes([]string{"workspace"}, []boundBody{body})
-	if status != db.VerificationUnverified || !strings.Contains(note, "beacon") {
+	if status != db.VerificationNotAssessed || !strings.Contains(note, "incomplete") {
 		t.Fatalf("truncated complete beacon: status=%s note=%q", status, note)
+	}
+}
+
+func TestTruncatedEvidenceCannotVerifyEvenWhenQuoteMatches(t *testing.T) {
+	body := boundBody{text: "user admin: x7 end of dump", truncated: true}
+	status, note := assessBoundQuotes([]string{"user admin: x7 end of dump"}, []boundBody{body})
+	if status != db.VerificationNotAssessed || !strings.Contains(note, "incomplete") {
+		t.Fatalf("truncated matching quote: status=%s note=%q", status, note)
+	}
+}
+
+func TestVerificationBindingRequiresAdmissibleTrafficProvenance(t *testing.T) {
+	snapshot := db.TrafficEvidenceSnapshot{
+		SourceTrafficID: "traffic-1", CapturedAt: 1700000000,
+		URL: "https://target.example/users", Method: "GET", Status: 200,
+		ReqHash: strings.Repeat("a", 64), RespHash: strings.Repeat("b", 64),
+	}.Normalize()
+	snapshot.ID = db.TrafficSnapshotID(snapshot)
+	valid := db.FindingTrafficBinding{Role: "proof", SnapshotID: snapshot.ID, Snapshot: snapshot}
+
+	cases := []struct {
+		name    string
+		mutate  func(*db.FindingTrafficBinding)
+		errText string
+	}{
+		{"plain traffic", func(*db.FindingTrafficBinding) {}, ""},
+		{"rewritten traffic", func(b *db.FindingTrafficBinding) {
+			b.Snapshot.Rewritten = true
+			b.Snapshot.RewriteRuleIDs = []int64{4, 8}
+		}, ""},
+		{"missing source", func(b *db.FindingTrafficBinding) { b.Snapshot.SourceTrafficID = " " }, "source"},
+		{"missing identity", func(b *db.FindingTrafficBinding) { b.SnapshotID = "" }, "identity"},
+		{"binding mismatch", func(b *db.FindingTrafficBinding) { b.SnapshotID = strings.Repeat("c", 64) }, "identities differ"},
+		{"content mismatch", func(b *db.FindingTrafficBinding) { b.Snapshot.URL = "https://other.example/users" }, "contents"},
+		{"rewrite provenance missing", func(b *db.FindingTrafficBinding) { b.Snapshot.Rewritten = true }, "rewrite provenance"},
+		{"orphan rewrite provenance", func(b *db.FindingTrafficBinding) { b.Snapshot.RewriteRuleIDs = []int64{4} }, "unrewritten"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			binding := valid
+			tc.mutate(&binding)
+			err := validateVerificationBinding(binding)
+			if tc.errText == "" {
+				if err != nil {
+					t.Fatalf("admissible binding rejected: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.errText) {
+				t.Fatalf("error = %v, want text %q", err, tc.errText)
+			}
+		})
 	}
 }

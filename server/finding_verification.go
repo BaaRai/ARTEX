@@ -7,6 +7,7 @@ import (
 	"compress/zlib"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -192,6 +193,9 @@ func (s *Server) assessFindingVerification(ctx context.Context, findingID int64,
 	store := s.evidenceStore()
 	bodies := make([]boundBody, 0, len(proofs))
 	for _, b := range proofs {
+		if err := validateVerificationBinding(b); err != nil {
+			return db.VerificationNotAssessed, "evidence provenance invalid: " + err.Error()
+		}
 		bb, err := readBoundResponse(store, b.Snapshot)
 		if err != nil {
 			// Fail closed: an unreadable body is never an "unverified" verdict.
@@ -204,7 +208,40 @@ func (s *Server) assessFindingVerification(ctx context.Context, findingID int64,
 	return assessBoundQuotes(checked, bodies)
 }
 
+// validateVerificationBinding accepts only an immutable traffic snapshot whose
+// binding, source record and snapshot identity still agree. Rewrite metadata
+// is admissible only as a complete, explicit provenance record.
+func validateVerificationBinding(b db.FindingTrafficBinding) error {
+	if b.Role != "proof" && b.Role != "verification" {
+		return fmt.Errorf("role %q is not proof evidence", b.Role)
+	}
+	if strings.TrimSpace(b.Snapshot.SourceTrafficID) == "" {
+		return errors.New("traffic source is missing")
+	}
+	if b.SnapshotID == "" || b.Snapshot.ID == "" {
+		return errors.New("traffic snapshot identity is missing")
+	}
+	if b.SnapshotID != b.Snapshot.ID {
+		return errors.New("binding and traffic snapshot identities differ")
+	}
+	if got := db.TrafficSnapshotID(b.Snapshot); got != b.Snapshot.ID {
+		return errors.New("traffic snapshot identity does not match its contents")
+	}
+	if b.Snapshot.Rewritten && len(b.Snapshot.RewriteRuleIDs) == 0 {
+		return errors.New("rewritten traffic has no rewrite provenance")
+	}
+	if !b.Snapshot.Rewritten && len(b.Snapshot.RewriteRuleIDs) != 0 {
+		return errors.New("unrewritten traffic carries rewrite provenance")
+	}
+	return nil
+}
+
 func assessBoundQuotes(quotes []string, bodies []boundBody) (status, note string) {
+	for _, bb := range bodies {
+		if bb.truncated {
+			return db.VerificationNotAssessed, "evidence read incomplete: quote cannot be assessed against a truncated bound body"
+		}
+	}
 	for _, q := range quotes {
 		nq := normalizeEvidenceText(q)
 		if nq == "" {
