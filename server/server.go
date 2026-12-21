@@ -2356,6 +2356,7 @@ var (
 	reURL               = regexp.MustCompile(`https?://[^\s'"]+`)
 	reIPPort            = regexp.MustCompile(`\b((?:\d{1,3}\.){3}\d{1,3})(?::(\d{1,5}))?`)
 	reIPv4PrefixedHost  = regexp.MustCompile(`\b(?:\d{1,3}\.){4}(?:[a-zA-Z0-9-]+\.)*(?:(?i:xn--)[a-zA-Z0-9-]+|[a-zA-Z]{2,})(?::\d{1,5})?(?:[/?#][^\s'"]*)?`)
+	reNameContinues     = regexp.MustCompile(`^\.?[a-zA-Z0-9_-]`)
 	reDomain            = regexp.MustCompile(`\b((?:[a-zA-Z0-9-]+\.)+(?:(?i:xn--)[a-zA-Z0-9-]+|[a-zA-Z]{2,}))(?::(\d{1,5}))?`)
 	androidPkgContextRe = regexp.MustCompile("(?i)(?:^|[\\s(\"'`/,;])(?:android|package(?:\\s+(?:id|name))?|application(?:\\s*id)?|apk|app|bundle)\\s*[:=]?\\s*[\"'`]?$")
 	privateLabTLDs      = map[string]bool{
@@ -2474,17 +2475,28 @@ func trimURLTail(s string) string {
 // (10.0.0.1-20) are kept. With a single label after the address, only a port or
 // a path and a real TLD make it a host (10.0.0.1.com:8080): 10.0.0.1.Then is a
 // sentence and 10.0.0.1.md may be a file.
+//
+// A match after "@" (an email address), or one that ends inside a longer name
+// (10.0.0.1.foo.com1), is kept too.
 func maskIPv4PrefixedHosts(text string) string {
-	return reIPv4PrefixedHost.ReplaceAllStringFunc(text, func(m string) string {
+	masked := []byte(text)
+	for _, r := range reIPv4PrefixedHost.FindAllStringIndex(text, -1) {
+		m := text[r[0]:r[1]]
 		host := m
 		if i := strings.IndexAny(m, ":/?#"); i >= 0 {
 			host = m[:i]
 		}
 		if strings.Count(host, ".") == 4 && (host == m || !hasWebDomainTLD(strings.ToLower(host))) {
-			return m
+			continue
 		}
-		return strings.Repeat(" ", len(m))
-	})
+		if strings.HasSuffix(text[:r[0]], "@") || (host == m && reNameContinues.MatchString(text[r[1]:min(r[1]+2, len(text))])) {
+			continue
+		}
+		for i := r[0]; i < r[1]; i++ {
+			masked[i] = ' '
+		}
+	}
+	return string(masked)
 }
 
 // parseTarget extracts a target (scheme, host, port) from free text, supporting
@@ -2508,7 +2520,13 @@ func parseTargetForTask(text string, appScopes map[string]bool, androidTask bool
 		}
 	}
 	masked := maskIPv4PrefixedHosts(text)
-	ip := reIPPort.FindStringSubmatchIndex(masked)
+	var ip []int // the first valid IP
+	for _, idx := range reIPPort.FindAllStringSubmatchIndex(masked, -1) {
+		if net.ParseIP(text[idx[2]:idx[3]]) != nil {
+			ip = idx
+			break
+		}
+	}
 	ipTarget := func() (string, string, int, bool) {
 		port := 80
 		if ip[4] >= 0 {
