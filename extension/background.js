@@ -106,6 +106,9 @@ async function queueExchange(info, response, includeBody = true) {
   } else {
     for (const [k, v] of Object.entries(rawHeaders)) respHeaders[String(k).toLowerCase()] = v;
   }
+  // On navigations CDP joins repeated headers with "\n", and ingest rejects a
+  // value with a line break. Join them with a comma, as CDP does for fetch.
+  for (const [k, v] of Object.entries(respHeaders)) respHeaders[k] = String(v ?? "").replaceAll("\n", ", ");
   const mime = respHeaders["content-type"] || "";
 
   let reqBody = info.postData || "";
