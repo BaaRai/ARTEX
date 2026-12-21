@@ -290,6 +290,23 @@ func TestSideSummarizeChunksStayWithinWindow(t *testing.T) {
 	}
 }
 
+// Fitting a chunk to the window takes only the few bytes it has to: a text that
+// just fits in the 12 calls of the limit still does.
+func TestSideSummarizeKeepsCallLimit(t *testing.T) {
+	const window = 16384
+	calls := 0
+	p := fakeProvider{complete: func(_ context.Context, _ llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		calls++
+		return assistant("s"), "end_turn", llm.Usage{}, nil
+	}}
+	overhead := EstimateInputTokens(llm.CompletionRequest{System: []string{summaryInstruction}, Messages: []llm.Message{llm.UserText("[Prior summary]\ns\n[New material fragment]\n")}})
+	chunk := 3 * (window - 2048 - overhead - 512 - 3) // 3 tokens for rounding
+	b := &contextBuilder{service: SideQuestionService{p}, window: window}
+	if _, err := b.summarize(t.Context(), "", strings.Repeat("a", 12*chunk)); err != nil || calls != 12 {
+		t.Fatalf("err=%v calls=%d, want 12 calls", err, calls)
+	}
+}
+
 func TestSideSummarizeRejectsWindowTooSmall(t *testing.T) {
 	for _, window := range []int{2048, 3000} {
 		t.Run(fmt.Sprint(window), func(t *testing.T) {
