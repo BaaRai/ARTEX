@@ -48,6 +48,7 @@ jobs:
               - '!*.md'
             web:
               - 'web/**'
+              - 'extension/**'
               - '.github/**'
             python:
               - '**/*.py'
@@ -414,6 +415,9 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: web/package-lock.json
+      - name: extension tests
+        working-directory: .
+        run: node --test "extension/test/*.test.mjs"
       - run: npm ci
       - run: npx biome ci .
       - run: npx tsc --noEmit

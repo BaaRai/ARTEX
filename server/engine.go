@@ -262,6 +262,10 @@ func (e *Engine) withTaskSandbox(ctx context.Context, taskID string) context.Con
 		pg = e.m.pg
 	}
 	info := taskSandboxRunInfo(pg, e.sandboxDataDir, taskID)
+	if e.m != nil && e.m.interceptor != nil {
+		info.ReviewPathAccess = e.m.interceptor.Judge
+		info.PathAccessReviewCurrent = e.m.interceptor.JudgeConfigCurrentTx
+	}
 	if pg != nil {
 		info.ResolveScope = func() ([]string, []string) {
 			fresh := taskSandboxRunInfo(pg, e.sandboxDataDir, taskID)

@@ -260,9 +260,11 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, d
 	if rules {
 		if dec, ok := g.interceptor.Match(ev.ToolName, ev.Input); ok {
 			d.consider(dec, ev.ToolName, ev.Input, true)
-		} else if !d.ok {
+		} else if !d.ok && !intercept.ToolOwnsFallbackJudge(ev.ToolName) {
 			// No rule matched. Ask the LLM fallback judge (if enabled); when it is off
-			// or unwired, keep current behavior and allow.
+			// or unwired, keep current behavior and allow. Tools that own their
+			// permission review (path_access) skip this generic judge: their
+			// implementation decides after validating the request.
 			dec, _ := g.interceptor.Judge(ctx, ev.ToolName, ev.Input)
 			d.consider(dec, ev.ToolName, ev.Input, true)
 		}

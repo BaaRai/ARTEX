@@ -142,6 +142,13 @@ var (
 	// context error too, through errors.Is(err, context.DeadlineExceeded) or
 	// context.Canceled.
 	ErrRunnerCanceled = errors.New("sandbox runner request canceled")
+	// ErrWorkerReplaced marks a command that ended because the worker container
+	// of its task was removed under it: another command of the task timed out or
+	// was canceled, and that removes the worker with everything running in it.
+	// The runner is healthy and the next command gets a new worker, so
+	// IsUnavailable is false for it: the caller sees a failed command, and the
+	// task is not paused as for a runner outage.
+	ErrWorkerReplaced = errors.New("sandbox worker was replaced while the command ran")
 	// ErrWorkerPolicy marks a worker command that cannot start under the
 	// configured policy (required mode on a host that cannot enforce it). The
 	// Docker backend reports the same situation as an ordinary exit-126 result,
