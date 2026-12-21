@@ -30,8 +30,9 @@ func (o *planningOutcome) set(w planningWait) { o.mu.Lock(); defer o.mu.Unlock()
 func (o *planningOutcome) get() *planningWait { o.mu.Lock(); defer o.mu.Unlock(); return o.wait }
 
 type PlanningNoProgressError struct {
-	Detail    string
-	Retryable bool
+	Detail              string
+	Retryable           bool
+	FrontierGatePayload string
 }
 
 func (e *PlanningNoProgressError) Error() string {
@@ -145,6 +146,25 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 			err = ctx.Err()
 			break
 		}
+		var veto *FrontierCompletenessVetoError
+		if errors.As(err, &veto) {
+			if attempt == 1 {
+				// Defensive bound: never loop past one retry per round, and do
+				// not stall cells whose guidance was never delivered yet.
+				p.unmarkFrontierSpotsPrompted(taskID, ts, veto.Spots)
+				return false, reason, nil
+			}
+			if emit != nil {
+				emit(db.Activity{
+					Worker:  "planner",
+					Kind:    "text",
+					Summary: fmt.Sprintf("Frontier completeness gate vetoed early stop (%d uncovered blind spots); retrying once", len(veto.Spots)),
+					Detail:  veto.Payload,
+				})
+			}
+			triggers = append(append([]TriggerEvent(nil), triggers...), TriggerEvent{Kind: "uncovered_frontier_gate", Detail: veto.Payload})
+			continue
+		}
 		var empty *PlanningNoProgressError
 		if !errors.As(err, &empty) || !empty.Retryable || attempt == 1 {
 			break
@@ -153,6 +173,9 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 			emit(db.Activity{Worker: "planner", Kind: "text", IsError: true, Summary: "Empty planning round detected; retrying once with the observed queue and tool failures", Detail: err.Error()})
 		}
 		triggers = append(append([]TriggerEvent(nil), triggers...), TriggerEvent{Kind: "planning_recovery", Detail: err.Error()})
+		if empty.FrontierGatePayload != "" {
+			triggers = append(triggers, TriggerEvent{Kind: "uncovered_frontier_gate", Detail: empty.FrontierGatePayload})
+		}
 	}
 	if parentCtx.Err() != nil {
 		return false, reason, parentCtx.Err()
