@@ -1,0 +1,94 @@
+package intercept
+
+import (
+	"encoding/json"
+	"testing"
+)
+
+// TestClassifyHTTPActionPerlLWPMutations pins the mutation lease for
+// libwww-perl's command-line clients. POST/PUT/DELETE send that method by
+// definition, and lwp-request takes it from -m/--method, so none of them ever
+// reached the curl-style -X/--request flag and all were classified read-only.
+func TestClassifyHTTPActionPerlLWPMutations(t *testing.T) {
+	cases := []struct {
+		name      string
+		command   string
+		wantMut   bool
+		wantHosts []string
+	}{
+		{
+			name:      "post_program",
+			command:   `POST https://target.lab.local/api a=1`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "put_program",
+			command:   `PUT https://target.lab.local/api @payload.json`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "delete_program",
+			command:   `DELETE https://target.lab.local/api`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "lwp_request_method_post",
+			command:   `lwp-request -m POST https://target.lab.local/api`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "lwp_request_method_delete",
+			command:   `lwp-request -m DELETE https://target.lab.local/api`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "lwp_request_long_method_put",
+			command:   `lwp-request --method=PUT https://target.lab.local/api`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// Read methods stay reads: the lease must not be taken for them.
+			name:      "lwp_request_method_get",
+			command:   `lwp-request -m GET https://target.lab.local/api`,
+			wantMut:   false,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "lwp_request_plain",
+			command:   `lwp-request https://target.lab.local/api`,
+			wantMut:   false,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// A word that merely looks like the program is not the program: the
+			// segment's own program is grep.
+			name:      "grep_mentioning_post",
+			command:   `grep -rn "POST https://target.lab.local/api" docs/`,
+			wantMut:   false,
+			wantHosts: []string{"target.lab.local"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			input, _ := json.Marshal(map[string]string{"command": tc.command})
+			hosts, mut := ClassifyHTTPAction("Bash", input, tc.command, "")
+			if mut != tc.wantMut {
+				t.Fatalf("ClassifyHTTPAction(%q): mutating = %v, want %v (hosts=%v)", tc.command, mut, tc.wantMut, hosts)
+			}
+			if len(hosts) != len(tc.wantHosts) {
+				t.Fatalf("ClassifyHTTPAction(%q): hosts = %v, want %v", tc.command, hosts, tc.wantHosts)
+			}
+			for i, want := range tc.wantHosts {
+				if hosts[i] != want {
+					t.Fatalf("ClassifyHTTPAction(%q): hosts[%d] = %q, want %q (all=%v)", tc.command, i, hosts[i], want, hosts)
+				}
+			}
+		})
+	}
+}
