@@ -82,37 +82,42 @@ func packageInstallPatternWithGap(tilde, paths, gap string) string {
 var oldArtifactPackageInstallPattern = packageInstallPattern(`~/?`)
 
 // Go's regexp has no lookahead, so ~= is excluded by requiring ~ to start a
-// path: ~/ or ~user/ , or a bare ~ at the end of a command token, including
-// before a closing quote.
-const pipPathTilde = `~(?:[A-Za-z0-9_.-]*/|[\s"'\\]|$)`
+// path: ~/ or ~user/ , or a bare ~ at the end of a command token. Shell
+// separators are included because `pip install ~;` and `pip install ~|cmd`
+// still install the home directory. A JSON escape is only a boundary when it
+// encodes a quote; `\u0026` is the beginning of `&`, not the end of the token.
+const pipPathTilde = `~(?:[A-Za-z0-9_.-]*/|[\s"'#;|&()<>` + "`" + `]|\\["]|\\u0026|\\u007c|\\u003b|\\u003e|\\u003c|\\u0028|\\u0029|\\u0060|$)`
 
 // A local path is classified from its decoded argument value. A dot is a path
 // when it starts a segment or ends one before a separator (sdk./pkg); a dot in
 // foo.bar, ==1.2.3 or a sentence period is not a path. The intercept engine
 // also evaluates rules against the shell-decoded command, so these same values
 // cover removed quotes, backslash escapes and ANSI-C decoded operands.
-const localInstallPathValue = `\.\.(?:/|\\\\|[\s"'\\#]|\[|$)|\.(?:/|\\\\|[\s"'\\#]|\[|$)|(?i:(?:\\x2e|\\\\x2e|\\u002e|\\\\u002e|\\056|\\\\056)|\$'(?:\\x2e|\\\\x2e|\\u002e|\\\\u002e|\\056|\\\\056))(?:/|\\\\)|file:|git\+|~(?:[A-Za-z0-9_.-]*/|[\s"'\\]|$)|[A-Za-z]:\\\\` +
+const localInstallPathValue = `\.\.(?:/|\\\\|[\s"'\\#]|\[|$)|\.(?:/|\\\\|[\s"'\\#]|\[|$)|(?i:(?:\\x2e|\\\\x2e|\\u002e|\\\\u002e|\\056|\\\\056)|\$'(?:\\x2e|\\\\x2e|\\u002e|\\\\u002e|\\056|\\\\056|\.\.?|~))(?:/|\\\\)|file:|git\+|` + pipPathTilde + `|[A-Za-z]:\\\\` +
 	`|/(?:[A-Za-z0-9._~-]+)(?:/[A-Za-z0-9._~-]+|[\s"'\\#]|\[|$)` +
 	`|/(?:\.\.|\.)(?:/|\\\\|[\s"'\\#]|\[|$)|\\\\(?:\.\.|\.)(?:/|\\\\|[\s"'\\#]|\[|$)` +
-	`|[A-Za-z0-9_~.-]+(?:/|\\\\)[A-Za-z0-9_~./\\-]+`
+	`|(?:[A-Za-z0-9_~.-]+=)?(?:\.\.?)(?:/|\\\\)` +
+	`|[A-Za-z0-9_~.-]+(?:/|\\\\)[A-Za-z0-9_~./\\-]+` +
+	`|(?i:\\u002f|\\\\u002f|\\x2f|\\\\x2f|\\057|\\\\057)(?:/)?[A-Za-z0-9._~-]+(?:/(?:[A-Za-z0-9._~-]+|[\s"'\\#]|\[|$)|[\s"'\\#]|\[|$)`
 
 // Source options select a requirement file, constraint file, local editable
 // tree, alternate index or link location. Their values are part of the install
 // source even when the filename itself has no path marker (pip -r packages).
-const pipSourceValueFlag = `(?-i:--(?:editable|requirement|constraint|find-links|index-url|extra-index-url)|-[rcie](?:=|[^\s"'\\])?)`
+const pipSourceValueFlag = `(?-i:--(?:editable|requirement|constraint|find-links|index-url|extra-index-url)|-[rcief](?:=|[^\s"'\\])?)`
 
 // Options whose values select destinations, caches, reports, compatibility
 // dimensions or transport settings. A path after these options is not a
 // package operand: --report ./report.json requests installs requests.
-const pipOtherValueFlag = `(?-i:--(?:prefix|root|target|cache-dir|src|build|build-dir|trusted-host|cert|client-cert|proxy|timeout|retries|config-settings|report|log|exists-action|upgrade-strategy|no-binary|only-binary|progress-bar|python|python-version|implementation|abi|platform|group|keyring-provider)|-[tdb])`
+const pipOtherValueFlag = `(?-i:--(?:prefix|root|target|cache-dir|src|build|build-dir|trusted-host|cert|client-cert|proxy|timeout|retries|config-settings|global-option|report|log|exists-action|upgrade-strategy|no-binary|only-binary|progress-bar|root-user-action|use-feature|use-deprecated|python|python-version|implementation|abi|platform|group|keyring-provider)|-[tdbC])`
 
-const pipBooleanFlag = `(?-i:--(?:no-deps|user|upgrade|pre|dry-run|no-cache-dir|force-reinstall|ignore-installed|verbose|quiet|no-input|disable-pip-version-check|isolated|prefer-binary|no-warn-script-location|use-pep517|no-use-pep517|compile|no-compile|break-system-packages)|-[adefghijklmnopqsu-zA-Z0-9])`
+const pipBooleanFlag = `(?-i:--(?:no-deps|user|upgrade|pre|dry-run|no-cache-dir|force-reinstall|ignore-installed|ignore-requires-python|no-build-isolation|check-build-dependencies|verbose|quiet|no-input|disable-pip-version-check|isolated|prefer-binary|require-hashes|no-clean|no-warn-script-location|no-warn-conflicts|no-color|no-python-version-warning|use-pep517|no-use-pep517|compile|no-compile|break-system-packages|no-index|debug|require-virtualenv)|-[UVIqvh])`
 
 const pipNamedOperand = `[A-Za-z0-9_@+.,:*!=<>()\[\]][A-Za-z0-9_@+.,:*!=<>()\[\]-]*`
 
 func packageInstallOperandWalk(pathValue string) string {
 	separator := `(?:\s|["']|\\(?:["\\/bf]|t))+`
-	valueOption := pipOtherValueFlag + `(?:=[^\s"'\\]*|[^\s"'\\]+|` + separator + `[^\s"'\\]+)`
+	valueToken := `(?:[^\s"'\\]|\\(?:["\\/bf]|t|x[0-9A-Fa-f]{2}|[0-7]{3})|["'][^"']*["'])+`
+	valueOption := pipOtherValueFlag + `(?:=` + valueToken + `|` + valueToken + `|` + separator + valueToken + `)`
 	return `(?:` + separator + `(?:` + valueOption + `|` + pipBooleanFlag + `|` + pipNamedOperand + `)){0,12}` +
 		separator + `(?:` + pathValue + `)`
 }

@@ -89,6 +89,22 @@ func TestArtifactLoaderPatterns(t *testing.T) {
 		{"install", "pip install requests ./sdk"},
 		{"install", "pip install --no-deps -e ./sdk"},
 		{"install", "pip install --report ./report.json --find-links ./vendor"},
+		{"install", "pip install ~;"},
+		{"install", "pip install ~|true"},
+		{"install", "pip install $'./sdk'"},
+		{"install", "pip install --requirement=../reqs.txt"},
+		{"install", "pip install --editable=../sdk"},
+		{"install", "pip install -e=.\\\\sdk"},
+		{"install", "pip install --prefix=/opt /tmp/pkg"},
+		{"install", "pip install --report=/tmp/report.json /tmp/pkg"},
+		{"install", "pip install --config-settings=KEY=VALUE /tmp/pkg"},
+		{"install", "pip install --constraint=foo./bar"},
+		{"install", "pip install foo=./sdk"},
+		{"install", "pip install -f ./vendor"},
+		{"install", "pip install -C KEY=VALUE /tmp/pkg"},
+		{"install", "pip install --ignore-requires-python /tmp/pkg"},
+		{"install", "pip install --prefix '/opt path' /tmp/pkg"},
+		{"install", "pip install --report='/tmp/report.json' /tmp/pkg"},
 		{"helper", "credential_process = /workspace/helper"},
 		{"helper", "ssh -oProxyCommand=nc h"},
 		{"helper", "ssh -o ProxyCommand=nc h"},
@@ -122,6 +138,14 @@ func TestArtifactLoaderPatterns(t *testing.T) {
 		{"install", "pip install --target ./build requests"},
 		{"install", "pip install --prefix /opt"},
 		{"install", "pip install --report ./report.json --prefix /opt requests"},
+		{"install", "pip install --target=/tmp/build requests"},
+		{"install", "pip install acme-e.foo"},
+		{"install", "pip install foo-e.foo"},
+		{"install", "pip install -C KEY=./config requests"},
+		{"install", "pip install --prefix '/opt path' requests"},
+		{"install", "pip install --report '/tmp/report.json' requests"},
+		{"install", "pip install --prefix=/opt\u0026echo ./sdk"},
+		{"install", "pip install --config-settings=foo=./sdk requests"},
 		{"install", "pip install requests > /dev/null"},
 		{"install", `pip install requests && echo "done."`},
 		{"install", "pip install requests && echo ."},
@@ -154,6 +178,8 @@ func TestArtifactLoaderPatterns(t *testing.T) {
 		`{"command":"pip install \u002e/sdk"}`,
 		`{"command":"pip install \\\\u002e/sdk"}`,
 		`{"command":"pip install $'\\x2e/sdk'"}`,
+		`{"command":"pip install \u002ftmp/sdk"}`,
+		`{"command":"pip install --requirement \u002e/reqs.txt"}`,
 	} {
 		if !patterns["install"].MatchString(raw) {
 			t.Errorf("install missed encoded operand %q", raw)
@@ -165,6 +191,37 @@ func TestArtifactLoaderPatterns(t *testing.T) {
 	} {
 		if patterns["install"].MatchString(raw) {
 			t.Errorf("install matched encoded option value %q", raw)
+		}
+	}
+
+	decoded := func(command string) string {
+		raw, err := json.Marshal(map[string]string{"command": command})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var in map[string]string
+		if err := json.Unmarshal(raw, &in); err != nil {
+			t.Fatal(err)
+		}
+		out, err := json.Marshal(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	for _, command := range []string{
+		"pip install ~;", "pip install $'./sdk'", "pip install --requirement=./reqs.txt",
+		"pip install --prefix=/opt /tmp/pkg",
+	} {
+		if !patterns["install"].MatchString(decoded(command)) {
+			t.Errorf("install missed decoded argument %q", command)
+		}
+	}
+	for _, command := range []string{
+		"pip install --prefix=/opt requests", "pip install acme-e.foo",
+	} {
+		if patterns["install"].MatchString(decoded(command)) {
+			t.Errorf("install matched decoded non-target %q", command)
 		}
 	}
 }
@@ -230,7 +287,11 @@ func TestPackageInstallTildeIsNotCompatibleRelease(t *testing.T) {
 // leaves an edited row alone, keeps a disabled row disabled, runs once, and
 // does not recreate a deleted row.
 func TestSeedDefaultInterceptRulesInstallV8RewritesInstallPattern(t *testing.T) {
-	d := openTargetDB(t)
+	d, err := Open(scratchDSN(t, "install-v8"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
 	tx, err := d.BeginTx(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
