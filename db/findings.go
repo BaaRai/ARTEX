@@ -1015,7 +1015,13 @@ type FindingPatch struct {
 // exists. notified is false when the status did not change or its event could
 // not be registered; the latter does not affect the update.
 func (d *DB) PatchFinding(ctx context.Context, id int64, p FindingPatch) (from string, found bool, notified bool, err error) {
-	err = d.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
+	inTx := d.withTx
+	if p.Status != nil {
+		// Only the status side effects need the evidence lock. A slow archive
+		// holds it, and must not block an edit of the other fields.
+		inTx = d.WithEvidenceTx
+	}
+	err = inTx(ctx, func(tx *sql.Tx) error {
 		var nodeID sql.NullInt64
 		err := tx.QueryRowContext(ctx, `SELECT status, node_id FROM findings WHERE id=$1 FOR UPDATE`, id).Scan(&from, &nodeID)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -1025,21 +1031,10 @@ func (d *DB) PatchFinding(ctx context.Context, id int64, p FindingPatch) (from s
 			return err
 		}
 		found = true
-		changed := false
-		if p.Status != nil {
-			if _, _, changed, notified, err = SetFindingStatusTx(ctx, tx, id, *p.Status); err != nil {
-				return err
-			}
-		}
-		if p.ReportState != nil {
-			if _, _, _, err := setFindingReportStateTx(ctx, tx, id, *p.ReportState); err != nil {
-				return err
-			}
-		}
 		for _, f := range []struct {
 			col string
 			val *string
-		}{{"severity", p.Severity}, {"name", p.Name}, {"vulnclass", p.VulnClass}} {
+		}{{"report_state", p.ReportState}, {"severity", p.Severity}, {"name", p.Name}, {"vulnclass", p.VulnClass}} {
 			if f.val == nil {
 				continue
 			}
@@ -1047,6 +1042,15 @@ func (d *DB) PatchFinding(ctx context.Context, id int64, p FindingPatch) (from s
 				return err
 			}
 		}
+		if p.Status == nil {
+			return nil
+		}
+		// Last, so the event snapshot and the lessons read the new values.
+		_, _, changed, ok, err := SetFindingStatusTx(ctx, tx, id, *p.Status)
+		if err != nil {
+			return err
+		}
+		notified = ok
 		if changed {
 			return syncLessonsForFindingTx(ctx, tx, id)
 		}
@@ -1056,6 +1060,18 @@ func (d *DB) PatchFinding(ctx context.Context, id int64, p FindingPatch) (from s
 		return from, found, false, err
 	}
 	return from, found, notified, nil
+}
+
+func (d *DB) withTx(ctx context.Context, fn func(*sql.Tx) error) error {
+	tx, err := d.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // setFindingColTx updates one text column on the standalone finding row and
