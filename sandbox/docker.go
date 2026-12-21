@@ -2314,7 +2314,6 @@ func (b *DockerBackend) Delete(ctx context.Context, taskID string) error {
 	b.clearWorkerID(tc, workerID)
 
 	var errs []error
-	tc.retireProxyAddr()
 	if err := b.removeContainer(cctx, tc.proxyID); err != nil {
 		errs = append(errs, err)
 	} else {

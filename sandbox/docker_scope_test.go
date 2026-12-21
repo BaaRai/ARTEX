@@ -520,3 +520,97 @@ func TestTaskContainersRetireProxyAddr(t *testing.T) {
 	tc.setProxyAddr("172.29.0.4", 150)
 	check("replacement with an earlier start time", "172.29.0.4", 202)
 }
+
+// A Delete whose proxy removal fails leaves that proxy running for the task,
+// and the next command reuses it without a restart: it must still report the
+// proxy's address, or the panel would stop recognizing it.
+func TestDockerBackendKeepsProxyAddrWhenDeleteCannotRemoveProxy(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	b := NewDockerBackend(DockerConfig{WorkspaceRoot: root, AuditRoot: root})
+
+	labels := map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "10"}
+	var mu sync.Mutex
+	workers := 0
+	proxyCreates := 0
+	proxyRunning := false
+
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.Method + " " + r.URL.Path {
+		case "GET /networks/artex-task-10":
+			_ = json.NewEncoder(w).Encode(map[string]any{"Internal": true, "Driver": "bridge", "Options": fakeIsolatedBridgeOptions(), "Labels": labels})
+		case "GET /networks/egress-net":
+			_, _ = w.Write([]byte("{}"))
+		case "GET /networks":
+			_, _ = w.Write([]byte(`[{"Name":"egress-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.18.0.0/16"}]}}]`))
+		case "DELETE /containers/artex-egress-10", "DELETE /containers/artex-worker-10", "DELETE /networks/artex-task-10":
+			w.WriteHeader(http.StatusNotFound)
+		case "DELETE /containers/proxy-1":
+			http.Error(w, "device or resource busy", http.StatusInternalServerError)
+		case "DELETE /containers/worker-1", "DELETE /containers/worker-2":
+			w.WriteHeader(http.StatusNoContent)
+		case "POST /networks/egress-net/connect":
+			w.WriteHeader(http.StatusNoContent)
+		case "POST /containers/create":
+			switch r.URL.Query().Get("name") {
+			case "artex-egress-10":
+				proxyCreates++
+				_ = json.NewEncoder(w).Encode(map[string]string{"Id": "proxy-1"})
+			case "artex-worker-10":
+				workers++
+				_ = json.NewEncoder(w).Encode(map[string]string{"Id": fmt.Sprintf("worker-%d", workers)})
+			default:
+				http.NotFound(w, r)
+			}
+		case "POST /containers/proxy-1/start":
+			if proxyRunning {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			proxyRunning = true
+			w.WriteHeader(http.StatusNoContent)
+		case "POST /containers/worker-1/start", "POST /containers/worker-2/start":
+			w.WriteHeader(http.StatusNoContent)
+		case "GET /containers/proxy-1/json":
+			_, _ = w.Write([]byte(`{"State":{"StartedAt":"2026-12-21T10:00:00Z"},"NetworkSettings":{"Networks":{"artex-task-10":{"IPAddress":"172.29.0.2"}}}}`))
+		case "POST /containers/worker-1/exec", "POST /containers/worker-2/exec":
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "exec-1"})
+		case "POST /exec/exec-1/start":
+			w.WriteHeader(http.StatusOK)
+		case "GET /exec/exec-1/json":
+			_, _ = w.Write([]byte(`{"ExitCode":0,"Running":false}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(fake.Close)
+
+	transport := b.http.Transport.(*http.Transport)
+	transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", fake.Listener.Addr().String())
+	}
+	t.Cleanup(transport.CloseIdleConnections)
+
+	want := []string{"artex-egress-10", "172.29.0.2"}
+	revision := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC).UnixNano()
+	exec := func(step string) {
+		t.Helper()
+		resp, err := b.Exec(ctx, "10", ExecRequest{Argv: []string{"true"}, TimeoutMS: 1000})
+		if err != nil || !slices.Equal(resp.ProxyHosts, want) || resp.ProxyRevision != revision {
+			t.Fatalf("%s: ProxyHosts = %q revision %d, %v; want %q revision %d", step, resp.ProxyHosts, resp.ProxyRevision, err, want, revision)
+		}
+	}
+	exec("first command")
+	if err := b.Delete(ctx, "10"); err == nil {
+		t.Fatal("Delete succeeded although the proxy could not be removed")
+	}
+	exec("command after the failed Delete")
+	mu.Lock()
+	defer mu.Unlock()
+	if proxyCreates != 1 || workers != 2 {
+		t.Fatalf("proxy creates %d, worker creates %d; want the proxy reused and one new worker", proxyCreates, workers)
+	}
+}
