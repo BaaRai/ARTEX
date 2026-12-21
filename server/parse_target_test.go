@@ -44,6 +44,11 @@ func TestParseTargetURLFollowedByPunctuation(t *testing.T) {
 func TestGoalHostWithIPv4PrefixIsNotTheIP(t *testing.T) {
 	cases := []struct{ target, host, targetURL string }{
 		{"10.0.0.1.nip.io:8080", "10.0.0.1.nip.io", "http://10.0.0.1.nip.io:8080"},
+		// With one label after the address, a port or a path shows that it is a host.
+		{"10.0.0.1.com:8080", "10.0.0.1.com", "http://10.0.0.1.com:8080"},
+		{"10.0.0.1.com:8080/login", "10.0.0.1.com", "http://10.0.0.1.com:8080/login"},
+		// An IP named after the host is not the target.
+		{"10.0.0.1.nip.io:8080 and 10.0.0.2", "10.0.0.1.nip.io", "http://10.0.0.1.nip.io:8080"},
 		// An IP in the path of that host is not the target.
 		{"10.0.0.1.nip.io:8080/192.168.1.5", "10.0.0.1.nip.io", "http://10.0.0.1.nip.io:8080/192.168.1.5"},
 		{"10.0.0.1.api.xn--p1ai:8080", "10.0.0.1.api.xn--p1ai", "http://10.0.0.1.api.xn--p1ai:8080"},
@@ -93,6 +98,9 @@ func TestGoalTargetIPv4Controls(t *testing.T) {
 		{"Scan 10.0.0.1-20", "http", "10.0.0.1", 80, "ip", "http://10.0.0.1"},
 		{"Scan 10.0.0.1:8080-8090", "http", "10.0.0.1", 8080, "ip", "http://10.0.0.1:8080"},
 		{"Audit 10.0.0.1.Then report", "http", "10.0.0.1", 80, "ip", "http://10.0.0.1"},
+		{"Read 10.0.0.1.md", "http", "10.0.0.1", 80, "ip", "http://10.0.0.1"},
+		{"Audit 10.0.0.2 and 10.0.0.1.nip.io", "http", "10.0.0.2", 80, "ip", "http://10.0.0.2"},
+		{"Audit 10.0.0.1.foo.notatld and 10.0.0.2", "http", "10.0.0.2", 80, "ip", "http://10.0.0.2"},
 	}
 	for _, c := range cases {
 		scheme, host, port, ok := parseTarget(c.text)
