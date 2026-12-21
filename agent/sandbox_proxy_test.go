@@ -80,6 +80,111 @@ func TestSandboxProxyRotationReplacesOldAddress(t *testing.T) {
 	}
 }
 
+// revisionRunner reports the proxy address and revision a command names in its
+// argv ("report", revision, address). A command whose revision has a gate
+// finishes only once the gate is closed.
+type revisionRunner struct{ gates map[string]chan struct{} }
+
+func (r revisionRunner) Exec(_ context.Context, _ string, req sandbox.ExecRequest) (sandbox.ExecResponse, error) {
+	if g := r.gates[req.Argv[1]]; g != nil {
+		<-g
+	}
+	rev, err := strconv.ParseInt(req.Argv[1], 10, 64)
+	return sandbox.ExecResponse{ProxyHosts: []string{req.Argv[2]}, ProxyRevision: rev}, err
+}
+
+func (revisionRunner) CancelExec(context.Context, string, string) error { return nil }
+
+func forgetSandboxProxy(t *testing.T, taskID string) {
+	t.Cleanup(func() {
+		sandboxProxyMu.Lock()
+		delete(sandboxProxies, taskID)
+		sandboxProxyMu.Unlock()
+	})
+}
+
+func reportProxy(ctx context.Context, revision int64, addr string) error {
+	_, err := ExecInSandbox(ctx, []string{"report", strconv.FormatInt(revision, 10), addr}, "", 1000, nil)
+	return err
+}
+
+// A response that reports an older proxy revision than one already recorded
+// is stale: it must not bring back the retired address.
+func TestSandboxProxyIgnoresStaleRevision(t *testing.T) {
+	gates := map[string]chan struct{}{"1": make(chan struct{})}
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired, Runner: revisionRunner{gates}})
+	t.Cleanup(func() { SetSandboxExecutor(nil) })
+	forgetSandboxProxy(t, "9005")
+	ctx := WithSandboxRunInfo(context.Background(), SandboxRunInfo{TaskID: "9005"})
+
+	// The first command reads the proxy before a restart and its response
+	// arrives after the response of a command that ran after the restart.
+	stale := make(chan error, 1)
+	go func() { stale <- reportProxy(ctx, 1, "192.0.2.31") }()
+	if err := reportProxy(ctx, 2, "192.0.2.32"); err != nil {
+		t.Fatal(err)
+	}
+	close(gates["1"])
+	if err := <-stale; err != nil {
+		t.Fatal(err)
+	}
+	if hosts := sandboxProxyHosts(9005); !slices.Equal(hosts, []string{"192.0.2.32"}) {
+		t.Fatalf("after a stale response: sandboxProxyHosts = %q, want only the newer address", hosts)
+	}
+	if isSandboxProxy(9005, "192.0.2.31") {
+		t.Fatal("the retired address is classified as the proxy again")
+	}
+
+	steps := []struct {
+		revision int64
+		addr     string
+		want     string
+	}{
+		{2, "192.0.2.33", "192.0.2.33"}, // same instance: a newly read address is kept
+		{0, "192.0.2.34", "192.0.2.34"}, // older runner: replaced as before
+		{1, "192.0.2.31", "192.0.2.34"}, // still stale after an unordered report
+		{3, "192.0.2.35", "192.0.2.35"},
+	}
+	for _, s := range steps {
+		if err := reportProxy(ctx, s.revision, s.addr); err != nil {
+			t.Fatal(err)
+		}
+		if hosts := sandboxProxyHosts(9005); !slices.Equal(hosts, []string{s.want}) {
+			t.Fatalf("after revision %d %s: sandboxProxyHosts = %q, want %s", s.revision, s.addr, hosts, s.want)
+		}
+	}
+}
+
+// Concurrent responses in any order leave the address of the newest revision.
+func TestSandboxProxyConcurrentReportsKeepNewestRevision(t *testing.T) {
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired, Runner: revisionRunner{}})
+	t.Cleanup(func() { SetSandboxExecutor(nil) })
+	forgetSandboxProxy(t, "9006")
+	ctx := WithSandboxRunInfo(context.Background(), SandboxRunInfo{TaskID: "9006"})
+	const n = 64
+	for round := 0; round < 20; round++ {
+		base := int64(round*n + 1)
+		start := make(chan struct{})
+		errs := make(chan error, n)
+		for i := n - 1; i >= 0; i-- {
+			go func(rev int64) {
+				<-start
+				errs <- reportProxy(ctx, rev, fmt.Sprintf("198.51.100.%d", rev%n+1))
+			}(base + int64(i))
+		}
+		close(start)
+		for range n {
+			if err := <-errs; err != nil {
+				t.Fatal(err)
+			}
+		}
+		want := fmt.Sprintf("198.51.100.%d", (base+n-1)%n+1)
+		if hosts := sandboxProxyHosts(9006); !slices.Equal(hosts, []string{want}) {
+			t.Fatalf("round %d: sandboxProxyHosts = %q, want %s from the newest revision", round, hosts, want)
+		}
+	}
+}
+
 // A sandboxed run gives the target gate the address the runner reported, so a
 // worker command naming it on a proxy port needs no approval.
 func TestSandboxRunExemptsReportedProxyAddressPG(t *testing.T) {
@@ -124,7 +229,7 @@ func TestNetworkAccessOwnProxyIsNotRequested(t *testing.T) {
 	previous := CurrentSandboxExecutor()
 	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired})
 	t.Cleanup(func() { SetSandboxExecutor(previous) })
-	recordSandboxProxy("9003", "172.29.0.2")
+	recordSandboxProxy("9003", 0, "172.29.0.2")
 	ctx := WithSandboxRunInfo(t.Context(), SandboxRunInfo{TaskID: "9003", NetworkAccessRules: func(context.Context) ([]db.AssetInterceptRule, error) { return nil, nil }})
 	store := &networkScopeRecorder{}
 	result, err := declareNetworkAccess(ctx, 9003, store, []byte(`{"host":"172.29.0.2","reason":"probe"}`))
