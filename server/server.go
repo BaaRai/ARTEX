@@ -3234,66 +3234,39 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "bad severity: "+*body.Severity)
 		return
 	}
-	if body.Status != nil {
-		// Use the notifying variant: the status update and the "status-change push event" land in the same transaction,
-		// avoiding a window where the status changed but the push event was lost. Event-registration failure does not affect the status update,
-		// so it is only logged, not reported to the caller.
-		from, found, notified, err := s.m.pg.SetFindingStatusWithNotify(r.Context(), id, *body.Status)
-		if err != nil {
-			writeErr(w, 500, err.Error())
+	for _, f := range []struct {
+		key string
+		val *string
+	}{{"name", body.Name}, {"vulnclass", body.VulnClass}} {
+		if f.val == nil {
+			continue
+		}
+		// PostgreSQL text cannot hold a NUL byte.
+		if strings.ContainsRune(*f.val, 0) {
+			writeErr(w, 400, "bad "+f.key+": NUL byte not allowed")
 			return
 		}
-		if !found {
-			writeErr(w, 404, "finding not found")
-			return
-		}
-		if !notified && from != *body.Status {
-			log.Printf("[notify] status-change event not registered finding=%d %s→%s (status was updated)", id, from, *body.Status)
-		}
+		*f.val = strings.TrimSpace(*f.val)
 	}
-	if body.ReportState != nil {
-		n, err := s.m.pg.SetFindingReportState(id, *body.ReportState)
-		if err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		if n == 0 {
-			writeErr(w, 404, "finding not found")
-			return
-		}
+	// Every field, the node mirror and the "status-change push event" land in one transaction, so an error leaves
+	// nothing half-applied. Event-registration failure does not affect the update, so it is only logged.
+	from, found, notified, err := s.m.pg.PatchFinding(r.Context(), id, db.FindingPatch{
+		Status:      body.Status,
+		ReportState: body.ReportState,
+		Severity:    body.Severity,
+		Name:        body.Name,
+		VulnClass:   body.VulnClass,
+	})
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
 	}
-	if body.Severity != nil {
-		n, err := s.m.pg.SetFindingSeverity(id, *body.Severity)
-		if err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		if n == 0 {
-			writeErr(w, 404, "finding not found")
-			return
-		}
+	if !found {
+		writeErr(w, 404, "finding not found")
+		return
 	}
-	if body.Name != nil {
-		n, err := s.m.pg.SetFindingName(id, strings.TrimSpace(*body.Name))
-		if err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		if n == 0 {
-			writeErr(w, 404, "finding not found")
-			return
-		}
-	}
-	if body.VulnClass != nil {
-		n, err := s.m.pg.SetFindingVulnClass(id, strings.TrimSpace(*body.VulnClass))
-		if err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		if n == 0 {
-			writeErr(w, 404, "finding not found")
-			return
-		}
+	if body.Status != nil && !notified && from != *body.Status {
+		log.Printf("[notify] status-change event not registered finding=%d %s→%s (status was updated)", id, from, *body.Status)
 	}
 	f, err := s.m.pg.GetFinding(id)
 	if err != nil {
