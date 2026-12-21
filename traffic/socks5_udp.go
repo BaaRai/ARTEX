@@ -25,6 +25,13 @@ var (
 	errSOCKS5UDPBadDestination  = errors.New("invalid SOCKS5 UDP destination address or port")
 )
 
+// Datagrams that wait for the policy of their destination, per association.
+// Beyond these bounds a datagram is dropped, as a full UDP socket buffer does.
+const (
+	socks5UDPMaxPendingDests   = 64
+	socks5UDPMaxPendingPerDest = 256
+)
+
 var fallbackUDPAssocSeq atomic.Int64
 
 // RawUDPCapture holds one forwarded UDP datagram observed on a SOCKS5 UDP
@@ -276,6 +283,88 @@ func (s *socks5Server) handleUDPAssociate(client net.Conn, reqAtyp byte, reqHost
 		}
 	}()
 
+	// forward applies the per-datagram destination policy (target gate + egress
+	// governor) BEFORE forwarding. A denied destination drops that datagram
+	// cleanly. It returns false when the association is over.
+	forward := func(dstHost string, dstPort int, payload []byte) bool {
+		targetAddr := net.JoinHostPort(dstHost, strconv.Itoa(dstPort))
+		dstUDPAddr, err := s.resolveAndPaceUDP4(assocCtx, targetAddr)
+		if err != nil {
+			return assocCtx.Err() == nil
+		}
+
+		if !consumeBudget(len(payload)) {
+			closeAssoc()
+			return false
+		}
+
+		assocMu.Lock()
+		allowedPeers[dstUDPAddr.String()] = dstHost
+		assocMu.Unlock()
+
+		if _, err := upstreamConn.WriteToUDP(payload, dstUDPAddr); err != nil {
+			return assocCtx.Err() == nil
+		}
+		touchIdle()
+		s.recordUDPCapture(RawUDPCapture{
+			AssociationID: assocID,
+			Host:          dstHost,
+			Port:          dstPort,
+			Direction:     "c2s",
+			Timestamp:     time.Now().UTC(),
+			Payload:       payload,
+		})
+		return true
+	}
+
+	// Each destination with pending datagrams has one goroutine, so they leave in
+	// order and a paced destination does not hold back the others.
+	type udpDest struct {
+		host string
+		port int
+	}
+	var (
+		pendingMu    sync.Mutex
+		pending      = map[udpDest][][]byte{}
+		pendingBytes int64
+	)
+	drain := func(dst udpDest) {
+		defer wg.Done()
+		for {
+			pendingMu.Lock()
+			queue := pending[dst]
+			if len(queue) == 0 {
+				delete(pending, dst)
+				pendingMu.Unlock()
+				return
+			}
+			payload := queue[0]
+			pending[dst] = queue[1:]
+			pendingBytes -= int64(len(payload))
+			pendingMu.Unlock()
+			if !forward(dst.host, dst.port, payload) {
+				return // the association is over: nothing else is queued
+			}
+		}
+	}
+	enqueue := func(dst udpDest, payload []byte) {
+		pendingMu.Lock()
+		defer pendingMu.Unlock()
+		queue, active := pending[dst]
+		if (!active && len(pending) >= socks5UDPMaxPendingDests) || len(queue) >= socks5UDPMaxPendingPerDest ||
+			(pendingBytes > 0 && pendingBytes+int64(len(payload)) > s.cfg.UDPMaxBytes) {
+			return
+		}
+		// A datagram that alone is over UDPMaxBytes goes on, and closes the association.
+		// Copy the payload: the caller reuses its buffer.
+		pending[dst] = append(queue, append([]byte(nil), payload...))
+		pendingBytes += int64(len(payload))
+		if !active {
+			wg.Add(1)
+			go drain(dst)
+		}
+	}
+
 	// Goroutine 2: client -> upstream UDP relay (c2s).
 	go func() {
 		defer wg.Done()
@@ -294,42 +383,7 @@ func (s *socks5Server) handleUDPAssociate(client net.Conn, reqAtyp byte, reqHost
 				// Malformed header, FRAG != 0, or unsupported ATYP: drop datagram.
 				continue
 			}
-
-			// Copy payload before forwarding/recording so buf can be reused safely.
-			payloadCopy := append([]byte(nil), payload...)
-			targetAddr := net.JoinHostPort(dstHost, strconv.Itoa(dstPort))
-
-			// Enforce per-datagram destination policy (target gate + egress governor)
-			// BEFORE forwarding. A denied destination drops that datagram cleanly.
-			dstUDPAddr, err := s.resolveAndPaceUDP4(assocCtx, targetAddr)
-			if err != nil {
-				continue
-			}
-
-			if !consumeBudget(len(payloadCopy)) {
-				closeAssoc()
-				return
-			}
-
-			assocMu.Lock()
-			allowedPeers[dstUDPAddr.String()] = dstHost
-			assocMu.Unlock()
-
-			if _, err := upstreamConn.WriteToUDP(payloadCopy, dstUDPAddr); err != nil {
-				if assocCtx.Err() != nil {
-					return
-				}
-				continue
-			}
-			touchIdle()
-			s.recordUDPCapture(RawUDPCapture{
-				AssociationID: assocID,
-				Host:          dstHost,
-				Port:          dstPort,
-				Direction:     "c2s",
-				Timestamp:     time.Now().UTC(),
-				Payload:       payloadCopy,
-			})
+			enqueue(udpDest{dstHost, dstPort}, payload)
 		}
 	}()
 
