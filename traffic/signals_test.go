@@ -1124,14 +1124,21 @@ func TestTrafficSignalsMasksUpperSnakeSecretPathEndToEnd(t *testing.T) {
 // was not redacted: only "name=value" was.
 func TestRedactSignalTextColonSeparatedSecrets(t *testing.T) {
 	cases := map[string]string{
-		"password: hunter2":      "hunter2",
-		"token: abcdef123456":    "abcdef123456",
-		"X-Api-Key: 9f8e7d6c":    "9f8e7d6c",
-		"cookie: session=abc123": "abc123",
+		"password: hunter2":     "hunter2",
+		"token: abcdef123456":   "abcdef123456",
+		"X-Api-Key: 9f8e7d6c":   "9f8e7d6c",
+		"cookie: sid=abc123":    "abc123",
+		`X-Api-Key: "9f8e7d6c"`: "9f8e7d6c",
+		"api-key: 'qwerty123'":  "qwerty123",
 	}
 	for in, secret := range cases {
 		if got := redactSignalText(in); strings.Contains(got, secret) {
 			t.Fatalf("redactSignalText(%q) = %q, still carries %q", in, got, secret)
 		}
+	}
+	// The separator stays on its line: a value on the next line is another
+	// field, and that field's label has to survive.
+	if got := redactSignalText("token:\nHost: internal.example"); !strings.Contains(got, "Host:") {
+		t.Fatalf("a newline after the separator swallowed the next field's label: %q", got)
 	}
 }
