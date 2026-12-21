@@ -2146,6 +2146,9 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	// Seed exact-host operator scope from the operator-typed Goal before launchTask
+	// starts workers, when no company or manual scope was supplied.
+	s.seedInitialOperatorScope(t, req.Goal, len(req.CompanyIDs) > 0)
 	// Shared post-create flow (seed + seed intent + background goal decomposition + engine.Run), reusing the same launchTask as spawn_task.
 	// launchTask is async internally and never blocks the UI — goal decomposition visibly proceeds in the background.
 	s.launchTask(t, req.Description+" "+req.Goal, req.SeedFirstIntent != nil && *req.SeedFirstIntent)

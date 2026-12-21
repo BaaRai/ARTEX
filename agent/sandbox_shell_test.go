@@ -33,6 +33,8 @@ func (f *fakeShellRunner) Exec(_ context.Context, taskID string, req sandbox.Exe
 	return sandbox.ExecResponse{}, nil
 }
 
+func (f *fakeShellRunner) CancelExec(context.Context, string, string) error { return nil }
+
 func (f *fakeShellRunner) recorded() []sandbox.ExecRequest {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -71,6 +73,8 @@ func (r *realTmuxRunner) Exec(ctx context.Context, _ string, req sandbox.ExecReq
 	}
 	return sandbox.ExecResponse{Stdout: stdout.String(), Stderr: stderr.String(), ExitCode: code}, err
 }
+
+func (r *realTmuxRunner) CancelExec(context.Context, string, string) error { return nil }
 
 func errorAs(err error, target **exec.ExitError) bool {
 	if ee, ok := err.(*exec.ExitError); ok {

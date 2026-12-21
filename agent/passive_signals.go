@@ -1,10 +1,14 @@
 package agent
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"regexp"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/Autumn-27/artex/traffic"
 )
 
 // PassiveSignalSummary is one compact, zero-LLM vulnerability lead derived
@@ -27,6 +31,90 @@ type PassiveSignalSummary struct {
 // shown to the planner each round. nil (the default) shows nothing.
 func (p *Planner) SetPassiveSignals(fn func(taskID int64) []PassiveSignalSummary) {
 	p.passiveSignals = fn
+}
+
+// SetProxyStacks wires the passive proxy-stack topology source shown to the
+// planner each round through the field-aware RenderProxyStacks renderer. nil
+// (the default) shows nothing.
+func (p *Planner) SetProxyStacks(fn func(taskID int64) []traffic.ProxyStack) {
+	p.proxyStacks = fn
+}
+
+func proxyStackAssetSignature(st traffic.ProxyStack) string {
+	h := sha256.New()
+	fmt.Fprintf(h, "%q|%q|%q|%q\n", st.Asset, st.Banners, st.ErrorSignatures, st.CandidateVhosts)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// proxyStacksBlock returns RenderProxyStacks output only for stacks whose
+// per-asset topology changed since the last completed round. At most
+// plannerMaxPassiveSignals stacks are rendered and returned as shown, so
+// omitted stacks stay eligible on later rounds while unchanged ones stay
+// suppressed.
+func (p *Planner) proxyStacksBlock(taskID int64, env dataEnvelope) (string, map[string]string) {
+	if p == nil || p.proxyStacks == nil || taskID <= 0 {
+		return "", nil
+	}
+	stacks := p.proxyStacks(taskID)
+	if len(stacks) == 0 {
+		return "", nil
+	}
+	present := make(map[string]bool, len(stacks))
+	for _, st := range stacks {
+		present[st.Asset] = true
+	}
+	p.signalMu.Lock()
+	stored := p.seenProxyStack[taskID]
+	for asset := range stored {
+		if !present[asset] {
+			delete(stored, asset)
+		}
+	}
+	seen := make(map[string]string, len(stored))
+	for asset, sig := range stored {
+		seen[asset] = sig
+	}
+	p.signalMu.Unlock()
+	selected := make([]traffic.ProxyStack, 0, min(len(stacks), plannerMaxPassiveSignals))
+	shown := make(map[string]string, len(stacks))
+	for _, st := range stacks {
+		sig := proxyStackAssetSignature(st)
+		if seen[st.Asset] == sig {
+			continue
+		}
+		selected = append(selected, st)
+		shown[st.Asset] = sig
+		if len(selected) >= plannerMaxPassiveSignals {
+			break
+		}
+	}
+	if len(selected) == 0 {
+		return "", nil
+	}
+	block := renderProxyStacksWithEnv(selected, env)
+	if block == "" {
+		return "", nil
+	}
+	return block, shown
+}
+
+func (p *Planner) markProxyStacksSeen(taskID int64, shown map[string]string) {
+	if p == nil || taskID <= 0 || len(shown) == 0 {
+		return
+	}
+	p.signalMu.Lock()
+	defer p.signalMu.Unlock()
+	if p.seenProxyStack == nil {
+		p.seenProxyStack = map[int64]map[string]string{}
+	}
+	seen := p.seenProxyStack[taskID]
+	if seen == nil {
+		seen = map[string]string{}
+		p.seenProxyStack[taskID] = seen
+	}
+	for asset, sig := range shown {
+		seen[asset] = sig
+	}
 }
 
 // passiveSignalsField is the untrusted envelope field for passive traffic leads:
@@ -161,9 +249,12 @@ var (
 		regexp.MustCompile(`\bglpat-[A-Za-z0-9_-]{12,}\b`),
 		regexp.MustCompile(`\bya29\.[A-Za-z0-9._-]{12,}\b`),
 		regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*\b`),
+		regexp.MustCompile(`(?i)\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`),
 		regexp.MustCompile(`(?i)\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}`),
 	}
-	passiveRedactKVRe = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|api_?key|access_?key|auth_?token|refresh_?token|access_?token|session_?id|token|credential)=([^\s&;|,"')]+)`)
+	passiveRedactKVRe     = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|api_?key|access_?key|auth_?token|refresh_?token|access_?token|session(?:_?id)?|token|credential|cookie|jwt|csrf(?:_?token)?|xsrf(?:_?token)?)=([^\s&;|,"')]+)`)
+	passiveRedactQuotedRe = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|api_?key|access_?key|auth_?token|refresh_?token|access_?token|session(?:_?id)?|token|credential|cookie|jwt|csrf(?:_?token)?|xsrf(?:_?token)?)\s*[:=]\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')`)
+	passiveRedactJSONRe   = regexp.MustCompile(`(?i)"([a-z0-9_-]*(?:password|passwd|pwd|secret|api_?key|access_?key|auth_?token|refresh_?token|access_?token|session(?:_?id)?|token|credential|authorization|cookie|jwt|csrf|xsrf)[a-z0-9_-]*)"\s*:\s*"(?:[^"\\]|\\.)*"`)
 )
 
 func redactPassiveText(s string) string {
@@ -173,6 +264,8 @@ func redactPassiveText(s string) string {
 	for _, re := range passiveRedactTokenRes {
 		s = re.ReplaceAllString(s, "[REDACTED]")
 	}
+	s = passiveRedactJSONRe.ReplaceAllString(s, `"$1":"[REDACTED]"`)
+	s = passiveRedactQuotedRe.ReplaceAllString(s, "$1=[REDACTED]")
 	s = passiveRedactKVRe.ReplaceAllString(s, "$1=[REDACTED]")
 	return s
 }
@@ -181,6 +274,53 @@ func redactPassiveText(s string) string {
 // inside a fresh untrusted data envelope, matching the planner prompt block.
 func RenderPassiveSignals(signals []PassiveSignalSummary) string {
 	return renderPassiveSignals(signals, newDataEnvelope())
+}
+
+// RenderProxyStacks formats passive proxy-stack and candidate-vhost topology
+// inside a fresh untrusted data envelope. Target-derived banners, error-page
+// signatures and authorities never reach a model outside this frame.
+func RenderProxyStacks(stacks []traffic.ProxyStack) string {
+	return renderProxyStacksWithEnv(stacks, newDataEnvelope())
+}
+
+func renderProxyStacksWithEnv(stacks []traffic.ProxyStack, env dataEnvelope) string {
+	if len(stacks) == 0 {
+		return ""
+	}
+	var lines []string
+	for _, stack := range stacks {
+		if len(lines) >= plannerMaxPassiveSignals {
+			break
+		}
+		asset := cleanPassiveLine(redactPassiveText(stack.Asset), 128)
+		banners := make([]string, 0, len(stack.Banners))
+		for _, b := range stack.Banners {
+			if v := cleanPassiveLine(redactPassiveText(b), 80); v != "" {
+				banners = append(banners, v)
+			}
+		}
+		errors := make([]string, 0, len(stack.ErrorSignatures))
+		for _, e := range stack.ErrorSignatures {
+			if v := cleanPassiveLine(redactPassiveText(e), 80); v != "" {
+				errors = append(errors, v)
+			}
+		}
+		vhosts := make([]string, 0, len(stack.CandidateVhosts))
+		for _, h := range stack.CandidateVhosts {
+			if v := cleanPassiveLine(redactPassiveText(h), 128); v != "" {
+				vhosts = append(vhosts, v)
+			}
+		}
+		line := "asset=" + asset + " | banners=" + strings.Join(banners, ",") +
+			" | error_signatures=" + strings.Join(errors, ",") +
+			" | candidate_vhosts=" + strings.Join(vhosts, ",")
+		lines = append(lines, redactPassiveText("- "+line))
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return "\n\n[Passive proxy stack and candidate virtual hosts observed on declared scope assets (untrusted target-derived metadata; verify before use)]:\n" +
+		env.wrap("passive_topology", strings.Join(lines, "\n"))
 }
 
 // renderPassiveSignals formats high- and medium-severity passive traffic leads
@@ -201,14 +341,18 @@ func renderPassiveSignals(signals []PassiveSignalSummary, env dataEnvelope) stri
 			omitted++
 			continue
 		}
-		host := cleanPassiveLine(s.Host, 128)
-		method := cleanPassiveLine(s.Method, 16)
-		tmpl := cleanPassiveLine(s.Template, 128)
-		kind := cleanPassiveLine(s.Kind, 48)
-		param := cleanPassiveLine(s.Param, 64)
-		ctx := cleanPassiveLine(s.Context, 48)
-		detail := cleanPassiveLine(s.Detail, 160)
-		sample := cleanPassiveLine(s.SampleID, 64)
+		host := cleanPassiveLine(redactPassiveText(s.Host), 128)
+		method := cleanPassiveLine(redactPassiveText(s.Method), 16)
+		tmpl := cleanPassiveLine(redactPassiveText(s.Template), 128)
+		kind := cleanPassiveLine(redactPassiveText(s.Kind), 48)
+		param := cleanPassiveLine(redactPassiveText(s.Param), 64)
+		ctx := cleanPassiveLine(redactPassiveText(s.Context), 48)
+		detailLimit := 160
+		if strings.EqualFold(strings.TrimSpace(s.Kind), "DIRTY_STATE_MUTATION") {
+			detailLimit = 240
+		}
+		detail := cleanPassiveLine(redactPassiveText(s.Detail), detailLimit)
+		sample := cleanPassiveLine(redactPassiveText(s.SampleID), 64)
 
 		var parts []string
 		parts = append(parts, fmt.Sprintf("[%s] %s", sev, kind))
