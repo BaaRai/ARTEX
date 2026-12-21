@@ -81,20 +81,6 @@ jobs:
     needs: changes
     if: &run-go ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.go != 'false') }}
     runs-on: ubuntu-latest
-    services: &go-services
-      postgres:
-        image: public.ecr.aws/docker/library/postgres:16-alpine
-        env:
-          POSTGRES_USER: artex
-          POSTGRES_PASSWORD: testpass
-          POSTGRES_DB: artextest
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U artex"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
     env: &go-env
       ARTEX_PG_DSN: postgres://artex:testpass@localhost:5432/artextest?sslmode=disable
     steps:
@@ -102,6 +88,40 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      - &start-postgres
+        name: Start PostgreSQL
+        # Use the runner's preinstalled PostgreSQL service instead of pulling a
+        # container image, which hits anonymous registry data limits under
+        # concurrent CI runs.
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo systemctl start postgresql
+          for _ in $(seq 1 30); do
+            if pg_isready -h localhost -p 5432 >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          pg_isready -h localhost -p 5432
+          (
+            cd /tmp
+            sudo -u postgres psql -X -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$
+          BEGIN
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'artex') THEN
+              CREATE ROLE artex WITH LOGIN SUPERUSER PASSWORD 'testpass';
+            ELSE
+              ALTER ROLE artex WITH LOGIN SUPERUSER PASSWORD 'testpass';
+            END IF;
+          END
+          $$;
+          SQL
+            if ! sudo -u postgres psql -X -tAc "SELECT 1 FROM pg_database WHERE datname = 'artextest'" | grep -qx 1; then
+              sudo -u postgres createdb -O artex artextest
+            fi
+          )
+          psql "$ARTEX_PG_DSN" -X -v ON_ERROR_STOP=1 -c 'SELECT version()'
       - name: gofmt
         run: |
           files=$(gofmt -l $(git ls-files '*.go'))
@@ -153,15 +173,16 @@ jobs:
       fail-fast: false
       matrix:
         shard: [server, traffic-db, other]
-    # Each runner gets a fresh PostgreSQL service. Packages on the same runner
-    # still run serially so that one suite cannot clear another suite's data.
-    services: *go-services
+    # Each runner gets a fresh local PostgreSQL instance. Packages on the same
+    # runner still run serially so that one suite cannot clear another suite's
+    # data.
     env: *go-env
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      - *start-postgres
       - name: go test -race
         shell: bash
         env:
@@ -219,13 +240,13 @@ jobs:
     if: *run-go
     runs-on: ubuntu-latest
     continue-on-error: true
-    services: *go-services
     env: *go-env
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
+      - *start-postgres
       - name: toolchain in use
         run: go version
       - run: go build ./...
@@ -435,4 +456,5 @@ jobs:
       - run: python3 scripts/test_xbow_bench.py
       - run: python3 -m unittest discover -s scripts -p 'test_assessment_waf_check.py' -v
       - run: python3 -m unittest discover -s scripts/benchmark -p 'test_*.py' -v
+      - run: python3 -m unittest discover -s skills/api-recon/scripts -p 'test_*.py' -v
       - run: python3 -m unittest discover -s scripts/submission_review -p 'test_*.py' -v

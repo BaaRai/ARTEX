@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
@@ -25,6 +26,7 @@ import (
 // the runner client (*sandbox.Client in production, fakes in unit tests).
 type SandboxRunner interface {
 	Exec(ctx context.Context, taskID string, req sandbox.ExecRequest) (sandbox.ExecResponse, error)
+	CancelExec(ctx context.Context, taskID, execID string) error
 }
 
 // SandboxExecutor wires the panel's sandbox mode and runner client into agent tools.
@@ -186,15 +188,21 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		}
 		return sandbox.ExecResponse{}, err
 	}
+	meta := bashSandboxExecMetaFrom(ctx)
+	capCfg := sandboxCapture(ex)
+	if capCfg != nil && meta.callToken != "" {
+		capCfg.CallToken = meta.callToken
+	}
 	req := sandbox.ExecRequest{
 		Argv:         argv,
+		ExecID:       meta.execID,
 		Workdir:      containerWorkdir(info.TaskDir, workingDir),
 		TimeoutMS:    timeoutMS,
 		Env:          sandbox.FilterPanelEnv(env),
 		ScopeDomains: info.ScopeDomains,
 		ScopeCIDRs:   info.ScopeCIDRs,
 		DenyRules:    info.DenyRules,
-		Capture:      sandboxCapture(ex),
+		Capture:      capCfg,
 	}
 	resp, err := ex.Runner.Exec(ctx, info.TaskID, req)
 	if err == nil {
@@ -233,7 +241,95 @@ type sandboxBashTool struct {
 	actool.CoreTool
 }
 
+var bashPreemptCancelGrace = 5 * time.Second
+
 func (t *sandboxBashTool) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+	hooks, _ := bashLoopHooksFrom(ctx)
+	if hooks.Begin == nil {
+		return t.callBash(ctx, input, tc, nil)
+	}
+	taskID := bashLoopTaskID(ctx)
+	if taskID == "" {
+		return t.callBash(ctx, input, tc, nil)
+	}
+
+	subCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var preempted atomic.Bool
+	sandboxReq := SandboxRequired()
+	execID := ""
+	if sandboxReq {
+		execID = newBashExecID()
+	}
+
+	var cancelOnce sync.Once
+	onPreempt := func() {
+		cancelOnce.Do(func() {
+			preempted.Store(true)
+			if !sandboxReq {
+				cancel()
+				return
+			}
+			ex := activeSandboxExecutor.Load()
+			info, ok := SandboxRunInfoFromContext(ctx)
+			if ex == nil || ex.Runner == nil || !ok || info.TaskID == "" || execID == "" {
+				cancel()
+				return
+			}
+			go func() {
+				if subCtx.Err() != nil {
+					return
+				}
+				cctx, ccancel := context.WithTimeout(context.WithoutCancel(ctx), bashPreemptCancelGrace)
+				defer ccancel()
+				if err := ex.Runner.CancelExec(cctx, info.TaskID, execID); err != nil {
+					cancel()
+					return
+				}
+				timer := time.NewTimer(bashPreemptCancelGrace)
+				defer timer.Stop()
+				select {
+				case <-subCtx.Done():
+				case <-timer.C:
+					cancel()
+				}
+			}()
+		})
+	}
+
+	session := hooks.Begin(taskID, onPreempt)
+	var finishOnce sync.Once
+	finish := func() string {
+		var digest string
+		finishOnce.Do(func() {
+			if session.Finish != nil {
+				digest = session.Finish()
+			}
+		})
+		return digest
+	}
+	defer finish()
+
+	callCtx := subCtx
+	callTC := tc
+	if sandboxReq {
+		callCtx = withBashSandboxExecMeta(subCtx, bashSandboxExecMeta{
+			callToken: session.CallToken,
+			execID:    execID,
+		})
+	} else if tc != nil && session.ProxyURL != nil {
+		tcCopy := *tc
+		tcCopy.Env = rewriteBashProxyEnv(tc.Env, session.ProxyURL)
+		callTC = &tcCopy
+	}
+
+	res, err := t.callBash(callCtx, input, callTC, &preempted)
+	res = appendBashLoopDigest(res, finish())
+	return res, err
+}
+
+func (t *sandboxBashTool) callBash(ctx context.Context, input json.RawMessage, tc *actool.ToolContext, preempted *atomic.Bool) (actool.Result, error) {
 	if !SandboxRequired() {
 		return t.CoreTool.Call(ctx, input, tc)
 	}
@@ -255,6 +351,9 @@ func (t *sandboxBashTool) Call(ctx context.Context, input json.RawMessage, tc *a
 	}
 	resp, err := ExecInSandbox(ctx, []string{"bash", "-c", in.Command}, workDir, in.TimeoutMS, env)
 	if err != nil {
+		if preempted != nil && preempted.Load() {
+			return actool.Text("(command stopped by proxy loop preemption)"), nil
+		}
 		if errors.Is(err, sandbox.ErrMissingSandboxContext) {
 			// Standalone chat agents carry no task sandbox context (#805): say so,
 			// name the supported workflow, and stop the model from retrying Bash
@@ -263,7 +362,34 @@ func (t *sandboxBashTool) Call(ctx context.Context, input json.RawMessage, tc *a
 		}
 		return actool.Errorf(fmt.Sprintf("Error: sandbox execution failed (ARTEX_SANDBOX=required, no local fallback): %v", err)), nil
 	}
+	if preempted != nil && preempted.Load() {
+		return formatPreemptedSandboxExecResult(resp, tc), nil
+	}
 	return formatSandboxExecResult(resp, tc), nil
+}
+
+func formatPreemptedSandboxExecResult(resp sandbox.ExecResponse, tc *actool.ToolContext) actool.Result {
+	var b strings.Builder
+	if resp.Stdout != "" {
+		b.WriteString(resp.Stdout)
+	}
+	if resp.Stderr != "" {
+		if b.Len() > 0 && !strings.HasSuffix(b.String(), "\n") {
+			b.WriteByte('\n')
+		}
+		b.WriteString(resp.Stderr)
+	}
+	if resp.Truncated {
+		b.WriteString("\n[output truncated at 1 MiB]")
+	}
+	out := b.String()
+	if tc != nil {
+		out = actool.Capture(tc, out)
+	}
+	if strings.TrimSpace(out) == "" {
+		out = "(command stopped by proxy loop preemption)"
+	}
+	return actool.Text(out)
 }
 
 func formatSandboxExecResult(resp sandbox.ExecResponse, tc *actool.ToolContext) actool.Result {
