@@ -99,6 +99,65 @@ func TestArtifactHashesFollowsCDAndDecodesFileFields(t *testing.T) {
 	}
 }
 
+func TestArtifactHashesLiteralQuotedShellPaths(t *testing.T) {
+	dir := t.TempDir()
+	name := "literal; payload$copy{brace}[set].pkl"
+	body := []byte("quoted-shell-trap")
+	if err := os.WriteFile(filepath.Join(dir, name), body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(body)
+	want := hex.EncodeToString(sum[:])
+	for _, command := range []string{
+		"cat 'literal; payload$copy{brace}[set].pkl'",
+		`cat "literal; payload\$copy{brace}[set].pkl"`,
+		`cat literal\;\ payload\$copy\{brace\}\[set\].pkl`,
+	} {
+		got := ArtifactHashes(dir, "Bash", []byte(`{"command":`+strconv.Quote(command)+`}`))
+		if !containsString(got, want) {
+			t.Fatalf("%q hashes = %v, want %s", command, got, want)
+		}
+	}
+
+	got := ArtifactHashes(dir, "Bash", []byte(`{"command":"cat \"literal; payload$copy{brace}[set].pkl\""}`))
+	if containsString(got, want) {
+		t.Fatalf("parameter expansion hashed the literal file: %v", got)
+	}
+}
+
+func TestArtifactHashesLiteralShellPathWithoutExtension(t *testing.T) {
+	dir := t.TempDir()
+	body := []byte("literal-shell-trap")
+	if err := os.WriteFile(filepath.Join(dir, "loot;one"), body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(body)
+	want := hex.EncodeToString(sum[:])
+	for _, command := range []string{"cat 'loot;one'", `cat loot\;one`} {
+		got := ArtifactHashes(dir, "Bash", []byte(`{"command":`+strconv.Quote(command)+`}`))
+		if !containsString(got, want) {
+			t.Fatalf("%q hashes = %v, want %s", command, got, want)
+		}
+	}
+}
+
+func TestArtifactHashesRejectsUnquotedShellSyntaxAsFilename(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"loot;one", "loot*one"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0o600); err != nil {
+			if os.IsNotExist(err) || artifactLookupIsInvalidName(err) {
+				continue
+			}
+			t.Fatal(err)
+		}
+	}
+	for _, command := range []string{"cat loot;one", "cat loot*one"} {
+		if got := ArtifactHashes(dir, "Bash", []byte(`{"command":`+strconv.Quote(command)+`}`)); len(got) != 0 {
+			t.Fatalf("%q treated shell syntax as one literal path: %v", command, got)
+		}
+	}
+}
+
 func TestArtifactHashesMapsSandboxWorkspace(t *testing.T) {
 	taskDir := t.TempDir()
 	runDir := filepath.Join(taskDir, "i1")

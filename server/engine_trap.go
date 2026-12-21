@@ -7,6 +7,7 @@ import (
 	"log"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
@@ -73,6 +74,35 @@ func (e *Engine) lockTrapContainment(taskID string) func() {
 	return mu.Unlock
 }
 
+func (e *Engine) trapContainWaiterCounter(taskID string) *atomic.Int64 {
+	value, _ := e.trapContainWaiters.LoadOrStore(taskID, &atomic.Int64{})
+	return value.(*atomic.Int64)
+}
+
+// lockTrapContainmentReport tracks a report waiting for another report's
+// containment section. Those calls are already inflight worker operations, but
+// they cannot finish while the first report owns the barrier; excluding them
+// from the first report's drain avoids waiting for a lock the first report holds.
+func (e *Engine) lockTrapContainmentReport(taskID string) func() {
+	waiters := e.trapContainWaiterCounter(taskID)
+	waiters.Add(1)
+	unlock := e.lockTrapContainment(taskID)
+	waiters.Add(-1)
+	return unlock
+}
+
+func (e *Engine) trapDrainCount(taskID string, selfAdmitted bool) int64 {
+	n := e.inflightCount(taskID)
+	if selfAdmitted && n > 0 {
+		n--
+	}
+	n -= e.trapContainWaiterCounter(taskID).Load()
+	if n < 0 {
+		return 0
+	}
+	return n
+}
+
 // trapTask persists one worker's report_trap call (agent.TrapReport) and stops
 // the WHOLE task immediately: every worker/planner running under it is
 // cancelled (agent.AbortTrapped) exactly like a user pause, and the task is
@@ -92,7 +122,7 @@ func (e *Engine) trapTask(t *Task, r agent.TrapReport, reportedBy string, selfAd
 	// The hash and the terminal status commit together. A crash after this
 	// returns cannot leave the trap recorded on a task that restart would run.
 	stopped := false
-	unlockContainment := e.lockTrapContainment(t.ID)
+	unlockContainment := e.lockTrapContainmentReport(t.ID)
 	defer unlockContainment()
 	defer func() {
 		if stopped {
@@ -135,13 +165,7 @@ func (e *Engine) trapTask(t *Task, r agent.TrapReport, reportedBy string, selfAd
 		return nil
 	}
 	hardStop := time.Now().Add(settleDrainGrace)
-	otherInflight := func() int64 {
-		n := e.inflightCount(t.ID)
-		if selfAdmitted && n > 0 {
-			n--
-		}
-		return n
-	}
+	otherInflight := func() int64 { return e.trapDrainCount(t.ID, selfAdmitted) }
 	for otherInflight() > 0 {
 		if time.Now().After(hardStop) {
 			e.cancelExec(t.ID, agent.AbortSettleDrainTimeout)

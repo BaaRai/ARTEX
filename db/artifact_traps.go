@@ -166,6 +166,27 @@ SELECT EXISTS(
 	return exists, err
 }
 
+// TaskHasFactArtifactTrapExceptHash reports whether a separate explicit trap
+// fact remains after a report trap is cleared. A report and fact may share one
+// digest; clearing that report is an explicit recovery for the matching fact,
+// but it must not release a different fact-backed pause.
+func (d *DB) TaskHasFactArtifactTrapExceptHash(taskID int64, sha256 string) (bool, error) {
+	if taskID <= 0 {
+		return false, nil
+	}
+	normalized, err := NormalizeArtifactSHA256(sha256)
+	if err != nil {
+		return true, nil
+	}
+	var exists bool
+	err = d.QueryRow(`
+SELECT EXISTS(
+    SELECT 1 FROM task_artifact_traps
+    WHERE task_id=$1 AND fact_origin AND sha256 <> $2
+)`, taskID, normalized).Scan(&exists)
+	return exists, err
+}
+
 // TaskHasAnyArtifactTrap reports whether Guard has a digest block to enforce
 // for this task. Callers can skip expensive candidate-file inspection when no
 // such state exists; the final lookup still rechecks any literal digests.

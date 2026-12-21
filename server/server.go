@@ -156,6 +156,9 @@ type Server struct {
 	chatCancel map[string]context.CancelCauseFunc
 	// Includes retest sandbox cleanup before shutdown.
 	conversationWG sync.WaitGroup
+	// Serializes terminal sandbox recheck+Delete against task/chat startup so an
+	// old deferred release cannot delete resources created for a successor.
+	sandboxReapMu sync.Map
 
 	// triggerQ buffers P3 trigger fires PER AGENT. A per-agent "pump" launches runs up
 	// to a concurrency limit derived from the agent's policy: serial → limit 1 (+ optional
@@ -472,7 +475,9 @@ func (s *Server) restoreTaskRuntimes() {
 		}
 		lifecycle := t.lifecycleSnapshot()
 		if !lifecycle.Queued && !isTerminalStatus(lifecycle.Status) {
+			unlockSandbox := s.lockTaskSandboxLifecycle(t.ID)
 			s.engine.Run(s.ctx, t)
+			unlockSandbox()
 		}
 	}
 }
@@ -1669,7 +1674,9 @@ func (s *Server) setActive(w http.ResponseWriter, r *http.Request) {
 	// resume the engine for the opened task (idempotent — no-op if already running).
 	// Queued tasks: only set active for viewing; the engine is not started (the concurrency cap holds, reconcile fills freed slots).
 	if t, ok := s.m.Task(req.ID); ok && !t.lifecycleSnapshot().Queued {
+		unlockSandbox := s.lockTaskSandboxLifecycle(t.ID)
 		s.engine.Run(s.ctx, t)
+		unlockSandbox()
 	}
 	writeJSON(w, 200, map[string]any{"active": req.ID})
 }
@@ -5424,13 +5431,16 @@ func (s *Server) startTaskChat(t *Task, turn taskChatTurn) (mode, reply string, 
 	// Admission is serialized with deletion's chat cancellation. Mark every chat
 	// turn busy before its first activity/file write, including rule-mode turns.
 	// If deletion wins the race, the second barrier check rejects this request.
+	unlockSandbox := s.lockTaskSandboxLifecycle(t.ID)
 	s.chatMu.Lock()
 	if s.engine.IsDeleting(t.ID) {
 		s.chatMu.Unlock()
+		unlockSandbox()
 		return "", "", errTaskChatDeleting
 	}
 	if s.chatBusy[t.ID] {
 		s.chatMu.Unlock()
+		unlockSandbox()
 		return "", "", errTaskChatBusy
 	}
 	ctx, cancel := context.WithCancelCause(s.ctx)
@@ -5438,6 +5448,7 @@ func (s *Server) startTaskChat(t *Task, turn taskChatTurn) (mode, reply string, 
 	s.chatBusy[t.ID] = true
 	s.chatCancel[t.ID] = cancel
 	s.chatMu.Unlock()
+	unlockSandbox()
 
 	// The turn belongs to whichever main-agent segment the user is chatting in (any
 	// segment is interactive, like the top-level chat conversations). Stamp every

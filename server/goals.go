@@ -86,7 +86,9 @@ func (s *Server) startTaskEngine(t *Task) {
 	if s.engine.isTaskTrapHeld(t.ID) {
 		return
 	}
+	unlockSandbox := s.lockTaskSandboxLifecycle(t.ID)
 	s.engine.Run(s.ctx, t)
+	unlockSandbox()
 }
 
 func (s *Server) occupiesConcurrencySlot(t *Task) bool {
@@ -131,11 +133,11 @@ func (s *Server) admitPausedTask(t *Task) (queued bool, err error) {
 	return s.admitTaskWhen(t, "resume", true, false, false)
 }
 
-func (s *Server) admitTaskAfterTrapClear(t *Task) (queued bool, err error) {
-	return s.admitTaskWhen(t, "resume", false, false, true)
+func (s *Server) admitTaskAfterTrapClear(t *Task, clearedHash string) (queued bool, err error) {
+	return s.admitTaskWhen(t, "resume", false, false, true, clearedHash)
 }
 
-func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeoutRevive, allowArtifactPause bool) (queued bool, err error) {
+func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeoutRevive, allowArtifactPause bool, allowedFactHashes ...string) (queued bool, err error) {
 	if t == nil {
 		return false, fmt.Errorf("task not found")
 	}
@@ -168,7 +170,10 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 		s.engine.releaseTaskTrapHold(t.ID)
 	}
 	if t.localPauseIncomplete {
-		return false, errLocalPauseIncomplete
+		if cleanupErr := s.engine.pause(t.ID, agent.AbortArtifactTrap); cleanupErr != nil {
+			return false, fmt.Errorf("%w: %v", errLocalPauseIncomplete, cleanupErr)
+		}
+		t.localPauseIncomplete = false
 	}
 	if !s.engine.beginTaskOperation(t.ID) {
 		return false, fmt.Errorf("task is being deleted")
@@ -203,13 +208,24 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 		return false, fmt.Errorf("task %s has a pending trap (an artifact was flagged malicious) and cannot be revived until an operator clears it", t.ID)
 	}
 	wasPaused := lifecycle.Paused || s.engine.IsPaused(t.ID)
-	if wasPaused && !requirePaused && !allowArtifactPause {
+	if wasPaused && !requirePaused {
 		factPaused, err := s.m.pg.TaskHasFactArtifactTrap(parseTaskIDForTrap(t.ID))
 		if err != nil {
 			return false, fmt.Errorf("task %s artifact-trap pause state is unavailable: %w", t.ID, err)
 		}
 		if factPaused {
-			return false, fmt.Errorf("task %s is paused by an artifact trap and requires explicit operator resume", t.ID)
+			if !allowArtifactPause {
+				return false, fmt.Errorf("task %s is paused by an artifact trap and requires explicit operator resume", t.ID)
+			}
+			if len(allowedFactHashes) > 0 {
+				separate, err := s.m.pg.TaskHasFactArtifactTrapExceptHash(parseTaskIDForTrap(t.ID), allowedFactHashes[0])
+				if err != nil {
+					return false, fmt.Errorf("task %s artifact-trap provenance is unavailable: %w", t.ID, err)
+				}
+				if separate {
+					return false, fmt.Errorf("task %s has a separate fact-backed artifact pause that was not reviewed by this clearance", t.ID)
+				}
+			}
 		}
 	}
 	allowFactPause := requirePaused || allowArtifactPause
@@ -325,7 +341,9 @@ func (s *Server) startAdmittedTask(t *Task, mode string) {
 		}()
 		return
 	}
+	unlockSandbox := s.lockTaskSandboxLifecycle(t.ID)
 	s.engine.Run(s.ctx, t)
+	unlockSandbox()
 	s.engine.Resume(t)
 	// Run returns early for an already-started task. Explicitly ensure a timeout
 	// coordinator exists after resume; resetTimeoutRevival cleared the completed

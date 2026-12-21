@@ -415,6 +415,10 @@ func (c *artifactHashCollector) addPath(name, cwd string) error {
 	if !looksLikeArtifactPath(name) {
 		return nil
 	}
+	return c.addExactPath(name, cwd)
+}
+
+func (c *artifactHashCollector) addExactPath(name, cwd string) error {
 	rel, ok := c.resolver.resolve(name, cwd)
 	if !ok || rel == "." {
 		return nil
@@ -453,11 +457,10 @@ func looksLikeArtifactPath(name string) bool {
 }
 
 func looksLikeShellArtifactPath(name string) bool {
-	return looksLikeArtifactPath(name) && !strings.ContainsAny(name, ";(){}$`\"'")
+	return name != "" && len(name) <= 4096 && !strings.ContainsAny(name, "\x00\r\n")
 }
 
 func (r artifactPathResolver) resolve(name, cwd string) (string, bool) {
-	name = strings.TrimSpace(name)
 	if name == "" || r.root == "" {
 		return "", false
 	}
@@ -538,7 +541,7 @@ func hashWorkspaceRel(root, rel string) (string, bool, error) {
 		}
 		info, err := current.Lstat(part)
 		if err != nil {
-			if os.IsNotExist(err) {
+			if os.IsNotExist(err) || artifactLookupIsInvalidName(err) {
 				return "", false, nil
 			}
 			return "", false, err
@@ -873,12 +876,12 @@ func collectShellWord(word *shsyntax.Word, states []string, resolver artifactPat
 	if word == nil {
 		return nil
 	}
-	literal := wordLit(word)
+	literal, literalOK := shellWordLiteral(word)
 	for _, cwd := range states {
-		if !looksLikeShellArtifactPath(literal) {
+		if !literalOK || !looksLikeShellArtifactPath(literal) {
 			continue
 		}
-		if err := collector.addPath(literal, cwd); err != nil {
+		if err := collector.addExactPath(literal, cwd); err != nil {
 			return err
 		}
 	}
@@ -901,7 +904,10 @@ func shellCDTarget(args []*shsyntax.Word) string {
 	target := ""
 	optionsDone := false
 	for _, arg := range args {
-		text := wordLit(arg)
+		text, ok := shellWordLiteral(arg)
+		if !ok {
+			return ""
+		}
 		if !optionsDone && text == "--" {
 			optionsDone = true
 			continue
@@ -930,26 +936,80 @@ func normalizeShellCWDs(states []string) []string {
 }
 
 func wordLit(w *shsyntax.Word) string {
+	value, _ := shellWordLiteral(w)
+	return value
+}
+
+// shellWordLiteral returns the decoded text only when the whole word is made
+// from literal shell text. Quoting is syntax, not part of the filename; shell
+// expansions and substitutions are intentionally not guessed or partially
+// decoded because their result can name a different file at execution time.
+func shellWordLiteral(w *shsyntax.Word) (string, bool) {
 	if w == nil {
-		return ""
+		return "", false
 	}
-	if s := w.Lit(); s != "" {
-		return s
+	if literal := w.Lit(); literal != "" {
+		return unquotedShellLiteral(literal)
 	}
 	var b strings.Builder
 	for _, part := range w.Parts {
 		switch value := part.(type) {
 		case *shsyntax.Lit:
-			b.WriteString(value.Value)
+			literal, ok := unquotedShellLiteral(value.Value)
+			if !ok {
+				return "", false
+			}
+			b.WriteString(literal)
 		case *shsyntax.SglQuoted:
+			if value.Dollar {
+				return "", false
+			}
 			b.WriteString(value.Value)
 		case *shsyntax.DblQuoted:
-			for _, inner := range value.Parts {
-				if lit, ok := inner.(*shsyntax.Lit); ok {
-					b.WriteString(lit.Value)
-				}
+			if value.Dollar {
+				return "", false
 			}
+			for _, inner := range value.Parts {
+				lit, ok := inner.(*shsyntax.Lit)
+				if !ok {
+					return "", false
+				}
+				b.WriteString(unescapeDoubleQuotedLiteral(lit.Value))
+			}
+		default:
+			return "", false
 		}
+	}
+	return b.String(), true
+}
+
+func unquotedShellLiteral(value string) (string, bool) {
+	var b strings.Builder
+	for i := 0; i < len(value); i++ {
+		if value[i] == '\\' && i+1 < len(value) {
+			i++
+			if value[i] == '\n' {
+				continue
+			}
+		} else if strings.ContainsRune(" \t\n;|&<>(){}$`\"'*?[]~", rune(value[i])) {
+			return "", false
+		}
+		b.WriteByte(value[i])
+	}
+	return b.String(), true
+}
+
+func unescapeDoubleQuotedLiteral(value string) string {
+	var b strings.Builder
+	for i := 0; i < len(value); i++ {
+		if value[i] == '\\' && i+1 < len(value) && strings.ContainsRune("$`\"\\\n", rune(value[i+1])) {
+			if value[i+1] == '\n' {
+				i++
+				continue
+			}
+			i++
+		}
+		b.WriteByte(value[i])
 	}
 	return b.String()
 }

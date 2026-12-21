@@ -6,6 +6,7 @@ import (
 	"log"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Autumn-27/artex/sandbox"
@@ -23,6 +24,29 @@ func (s *Server) isTaskChatBusy(taskID string) bool {
 	busy := s.chatBusy[taskID]
 	s.chatMu.Unlock()
 	return busy
+}
+
+func (s *Server) taskSandboxReapMu(taskID string) *sync.Mutex {
+	value, _ := s.sandboxReapMu.LoadOrStore(taskID, &sync.Mutex{})
+	return value.(*sync.Mutex)
+}
+
+func (s *Server) lockTaskSandboxLifecycle(taskID string) func() {
+	mu := s.taskSandboxReapMu(taskID)
+	mu.Lock()
+	return mu.Unlock
+}
+
+// beginTaskSandboxReap keeps the terminal-state recheck and runner Delete in
+// one critical section. Startup paths use the same lock before creating or
+// replacing a task/chat sandbox.
+func (s *Server) beginTaskSandboxReap(taskID string) (func(), bool) {
+	unlock := s.lockTaskSandboxLifecycle(taskID)
+	if !s.canReapTaskSandbox(taskID) {
+		unlock()
+		return nil, false
+	}
+	return unlock, true
 }
 
 // canReapTaskSandbox re-verifies right before calling runner Delete that taskID
@@ -92,9 +116,11 @@ func (s *Server) releaseTaskSandboxWhenQuiet(ctx context.Context, taskID string)
 		}
 		return
 	}
-	if !s.canReapTaskSandbox(taskID) {
+	unlock, ok := s.beginTaskSandboxReap(taskID)
+	if !ok {
 		return
 	}
+	defer unlock()
 	delCtx, cancelDel := context.WithTimeout(ctx, finishedSandboxDeleteTimeout)
 	defer cancelDel()
 	if _, err := s.sandboxClient.Delete(delCtx, taskID); err != nil && !errors.Is(err, sandbox.ErrNotFound) {
@@ -165,12 +191,14 @@ func (s *Server) reapStaleSandboxes(ctx context.Context) {
 		}
 		// Re-check live task state right before each Delete so a task revived
 		// while earlier candidates were deleting keeps its sandbox.
-		if !s.canReapTaskSandbox(tid) {
+		unlock, ok := s.beginTaskSandboxReap(tid)
+		if !ok {
 			continue
 		}
 		delCtx, cancel := context.WithTimeout(ctx, finishedSandboxDeleteTimeout)
 		_, derr := s.sandboxClient.Delete(delCtx, tid)
 		cancel()
+		unlock()
 		if derr != nil && !errors.Is(derr, sandbox.ErrNotFound) {
 			log.Printf("[sandbox] startup reap task %s failed: %v", tid, derr)
 		}

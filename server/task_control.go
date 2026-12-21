@@ -240,6 +240,7 @@ func (s *Server) clearTaskTrap(t *Task, trapID int64, resume bool) (taskControlR
 		return out, fmt.Errorf("bad task id")
 	}
 	resumeAfterClear := false
+	clearedHash := ""
 	err = func() error {
 		unlockContainment := s.engine.lockTrapContainment(t.ID)
 		defer unlockContainment()
@@ -255,6 +256,7 @@ func (s *Server) clearTaskTrap(t *Task, trapID int64, resume bool) (taskControlR
 		for _, trap := range traps {
 			if trap.ID == trapID {
 				found = true
+				clearedHash = trap.ArtifactHash
 				break
 			}
 		}
@@ -285,7 +287,7 @@ func (s *Server) clearTaskTrap(t *Task, trapID int64, resume bool) (taskControlR
 	if !resumeAfterClear {
 		return out, nil
 	}
-	queued, err := s.admitTaskAfterTrapClear(t)
+	queued, err := s.admitTaskAfterTrapClear(t, clearedHash)
 	if err != nil {
 		return out, fmt.Errorf("trap cleared, but task resume failed: %w", err)
 	}
