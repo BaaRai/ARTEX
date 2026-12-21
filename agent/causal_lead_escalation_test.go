@@ -87,6 +87,15 @@ func TestParseWireCallCoverageRoutesAndVhosts(t *testing.T) {
 		if cov := ParseExecutedWireCallCoverage("RaceHTTP", input, `{}`, false); !cov.CoversRoute("app.example.test:443", "GET", "/items/42") || !cov.CoversRoute("app.example.test:443", "POST", "/items/42/reset") {
 			t.Fatalf("successful RaceHTTP call coverage = %+v", cov)
 		}
+		desyncInput := `{"desync_probe":{"carrier":{"method":"POST","url":"https://app.example.test/login"},"smuggled":{"method":"GET","url":"/admin"},"follower":{"method":"GET","url":"/dashboard"},"smuggled_host":"internal.router","variants":["cl_te"]}}`
+		partial := ParseExecutedWireCallCoverage("RawHTTP", desyncInput, `{"baseline":{"exchange_id":"b"},"variants":[{"carrier_exchange_id":"c","smuggled_exchange_id":"s"}]}`, true)
+		if !partial.TestsVhostOnAsset("internal.router", "app.example.test:443") || !partial.CoversRoute("app.example.test:443", "GET", "/admin") {
+			t.Fatalf("partial desync coverage lost smuggled_host: %+v", partial)
+		}
+		baselineOnly := ParseExecutedWireCallCoverage("RawHTTP", desyncInput, `{"baseline":{"exchange_id":"b"},"variants":[{"carrier_exchange_id":"c"}]}`, true)
+		if baselineOnly.TestsVhost("internal.router") {
+			t.Fatalf("baseline-only desync result counted smuggled_host: %+v", baselineOnly)
+		}
 	})
 }
 
@@ -243,5 +252,15 @@ func TestRenderProxyStacksUntestedCandidateVhosts(t *testing.T) {
 	}
 	if !strings.Contains(done, "candidate_vhosts=internal.router,alt.internal") {
 		t.Fatalf("topology lost candidate hosts:\n%s", done)
+	}
+	unknown := stack
+	unknown.TestedVhosts = nil
+	unknown.VhostCoverageUnknown = true
+	unknownOut := renderProxyStacksWithEnv([]traffic.ProxyStack{unknown}, env)
+	if strings.Contains(unknownOut, "UNTESTED_CANDIDATE_VHOST") || strings.Contains(unknownOut, "untested_candidate_vhosts") || strings.Contains(unknownOut, "smuggled_host") {
+		t.Fatalf("unknown coverage reactivated untested escalation:\n%s", unknownOut)
+	}
+	if !strings.Contains(unknownOut, "vhost_coverage=unknown") {
+		t.Fatalf("unknown coverage state not rendered:\n%s", unknownOut)
 	}
 }

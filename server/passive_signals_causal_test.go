@@ -88,8 +88,9 @@ func TestTaskPassiveCausalDirtyLeadConsumedByRaceHTTPPG(t *testing.T) {
 
 	seq := 0
 	coverBoth := `{"requests":[{"method":"POST","url":"https://` + host + `/login"},{"method":"GET","url":"https://` + host + `/profile"}],"rounds":2,"between_rounds":{"method":"POST","url":"https://` + host + `/login"}}`
+	invalidBetween := `{"requests":[{"method":"POST","url":"https://` + host + `/login"},{"method":"GET","url":"https://` + host + `/profile"}],"between_rounds":{"method":"POST","url":"https://` + host + `/login"}}`
 	// A rejected/unsent RaceHTTP call provides no execution evidence.
-	appendCausalWireActivity(t, s, expID, &seq, "RaceHTTP", coverBoth, "RaceHTTP between_rounds requires rounds >= 2", true)
+	appendCausalWireActivity(t, s, expID, &seq, "RaceHTTP", invalidBetween, "RaceHTTP between_rounds requires rounds >= 2", true)
 	if dirty = findDirty(); dirty == nil || dirty.Consumed {
 		t.Fatalf("rejected RaceHTTP call consumed lead: %+v", dirty)
 	}

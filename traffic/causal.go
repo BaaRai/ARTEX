@@ -58,6 +58,11 @@ type ProxyStack struct {
 	// RawHTTP/RaceHTTP call. Filled by the server before rendering the planner
 	// topology block; never persisted in the causal analyzer.
 	TestedVhosts []string `json:"tested_vhosts,omitempty"`
+	// VhostCoverageUnknown is set when the server could not read a complete wire
+	// call history (timeout, query failure or bounded-window truncation). The
+	// renderer then leaves candidate hosts unclassified instead of reactivating
+	// already-tested work as untested.
+	VhostCoverageUnknown bool `json:"vhost_coverage_unknown,omitempty"`
 }
 
 type causalEndpointKey struct {

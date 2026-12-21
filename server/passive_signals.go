@@ -23,8 +23,10 @@ const (
 	passiveSignalTotalBudget     = 2 * time.Second
 	passiveSignalMinPerHostSlice = 350 * time.Millisecond
 	// Bounded wire-tool history inspected when deciding whether an unconsumed
-	// causal lead was already exercised. The planner only needs recent calls.
-	passiveSignalWireActivityLimit = 4000
+	// causal lead was already exercised. The planner only needs recent calls;
+	// hitting the bound is reported as unknown instead of reactivating old work.
+	passiveSignalWireActivityLimit = 10000
+	passiveSignalWireQueryTimeout  = 2 * time.Second
 )
 
 var (
@@ -179,7 +181,7 @@ func (s *Server) taskPassiveTrafficSignals(taskID int64) []agent.PassiveSignalSu
 			continue
 		}
 		if !wireLoaded {
-			wireCalls = s.taskWireCallCoverage(taskID)
+			wireCalls, _ = s.taskWireCallCoverage(taskID)
 			wireLoaded = true
 		}
 		collected[i].Consumed = dirtySignalConsumed(wireCalls, collected[i])
@@ -191,15 +193,20 @@ func (s *Server) taskPassiveTrafficSignals(taskID int64) []agent.PassiveSignalSu
 // history of the task and keeps only the routes and virtual hosts whose calls
 // actually executed (successful result or per-request recorded exchange IDs on
 // partial failure). Rejected, hook-blocked and unsent calls contribute nothing.
-func (s *Server) taskWireCallCoverage(taskID int64) []agent.WireCallCoverage {
+// complete is false when the history could not be read in full (timeout, query
+// error or the activity bound hit); callers must preserve an unknown state
+// rather than treating missing evidence as "untested".
+func (s *Server) taskWireCallCoverage(taskID int64) (calls []agent.WireCallCoverage, complete bool) {
 	if s == nil || s.m == nil || s.m.pg == nil || taskID <= 0 {
-		return nil
+		return nil, false
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), passiveSignalWireQueryTimeout)
+	defer cancel()
 	var expID int64
-	if err := s.m.pg.QueryRow(`SELECT exploration_id FROM tasks WHERE id=$1`, taskID).Scan(&expID); err != nil || expID <= 0 {
-		return nil
+	if err := s.m.pg.QueryRowContext(ctx, `SELECT exploration_id FROM tasks WHERE id=$1`, taskID).Scan(&expID); err != nil || expID <= 0 {
+		return nil, false
 	}
-	rows, err := s.m.pg.Query(`
+	rows, err := s.m.pg.QueryContext(ctx, `
 SELECT u.tool,
        COALESCE(NULLIF(u.detail,''), u.summary, ''),
        r.is_error,
@@ -212,13 +219,19 @@ JOIN activity r
 WHERE u.exploration_id=$1 AND u.kind='tool_use'
   AND LOWER(COALESCE(u.tool,'')) IN ('rawhttp','racehttp')
   AND COALESCE(u.tool_use_id,'') <> ''
-ORDER BY u.id DESC LIMIT $2`, expID, passiveSignalWireActivityLimit)
+ORDER BY u.id DESC LIMIT $2`, expID, passiveSignalWireActivityLimit+1)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	defer rows.Close()
-	var out []agent.WireCallCoverage
+	complete = true
+	count := 0
 	for rows.Next() {
+		count++
+		if count > passiveSignalWireActivityLimit {
+			complete = false
+			break
+		}
 		var tool, input, result string
 		var isError bool
 		if err := rows.Scan(&tool, &input, &isError, &result); err != nil {
@@ -228,9 +241,12 @@ ORDER BY u.id DESC LIMIT $2`, expID, passiveSignalWireActivityLimit)
 		if len(cov.Routes) == 0 && len(cov.Vhosts) == 0 {
 			continue
 		}
-		out = append(out, cov)
+		calls = append(calls, cov)
 	}
-	return out
+	if err := rows.Err(); err != nil {
+		complete = false
+	}
+	return calls, complete
 }
 
 type dirtySignalRouteTarget struct {
@@ -327,14 +343,18 @@ func (s *Server) taskProxyStacks(taskID int64) []traffic.ProxyStack {
 		return out
 	}
 	var wireCalls []agent.WireCallCoverage
-	wireLoaded := false
+	wireLoaded, wireComplete := false, false
 	for i := range out {
 		if len(out[i].CandidateVhosts) == 0 {
 			continue
 		}
 		if !wireLoaded {
-			wireCalls = s.taskWireCallCoverage(taskID)
+			wireCalls, wireComplete = s.taskWireCallCoverage(taskID)
 			wireLoaded = true
+		}
+		if !wireComplete {
+			out[i].VhostCoverageUnknown = true
+			continue
 		}
 		out[i].TestedVhosts = wireCoverageTestedVhosts(wireCalls, out[i].CandidateVhosts, out[i].Asset)
 	}

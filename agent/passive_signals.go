@@ -47,7 +47,7 @@ func (p *Planner) SetProxyStacks(fn func(taskID int64) []traffic.ProxyStack) {
 
 func proxyStackAssetSignature(st traffic.ProxyStack) string {
 	h := sha256.New()
-	fmt.Fprintf(h, "%q|%q|%q|%q|%q\n", st.Asset, st.Banners, st.ErrorSignatures, st.CandidateVhosts, st.TestedVhosts)
+	fmt.Fprintf(h, "%q|%q|%q|%q|%q|%t\n", st.Asset, st.Banners, st.ErrorSignatures, st.CandidateVhosts, st.TestedVhosts, st.VhostCoverageUnknown)
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -350,13 +350,16 @@ func renderProxyStacksWithEnv(stacks []traffic.ProxyStack, env dataEnvelope) str
 				continue
 			}
 			vhosts = append(vhosts, v)
-			if !tested[passiveVhostKey(h)] && !tested[passiveVhostKey(v)] {
+			if !stack.VhostCoverageUnknown && !tested[passiveVhostKey(h)] && !tested[passiveVhostKey(v)] {
 				untested = append(untested, v)
 			}
 		}
 		line := "asset=" + asset + " | banners=" + strings.Join(banners, ",") +
 			" | error_signatures=" + strings.Join(errors, ",") +
 			" | candidate_vhosts=" + strings.Join(vhosts, ",")
+		if stack.VhostCoverageUnknown && len(vhosts) > 0 {
+			line += " | vhost_coverage=unknown"
+		}
 		if len(untested) > 0 {
 			anyUntested = true
 			line += " | untested_candidate_vhosts=" + strings.Join(untested, ",") +

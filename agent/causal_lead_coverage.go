@@ -271,6 +271,9 @@ func parseExecutedRawDesync(root *wireCoveragePart, rawResult string, out *WireC
 	}
 	if smuggledRan && d.Smuggled != nil {
 		parseWireCoveragePart(*d.Smuggled, dbase, 0, carrierAsset, out)
+		if auth := canonicalWireAuthority(d.SmuggledHost); auth != "" {
+			addWireCoverageVhost(out, auth, carrierAsset)
+		}
 	}
 	if followerRan && d.Follower != nil {
 		parseWireCoveragePart(*d.Follower, dbase, 0, carrierAsset, out)
