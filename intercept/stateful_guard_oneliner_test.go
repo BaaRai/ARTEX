@@ -98,6 +98,31 @@ func TestClassifyHTTPActionLanguageOneLinerMutations(t *testing.T) {
 			wantHosts: []string{"target.lab.local"},
 		},
 		{
+			name:      "perl_http_request_quoted_post",
+			command:   `perl -MLWP::UserAgent -e '$ua->request(HTTP::Request->new("POST", "https://target.lab.local/api"))'`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "perl_http_request_single_quoted_put",
+			command:   `perl -e 'HTTP::Request->new('"'"'PUT'"'"', "https://target.lab.local/api")'`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "perl_http_request_quoted_get",
+			command:   `perl -e 'HTTP::Request->new("GET", "https://target.lab.local/api")'`,
+			wantMut:   false,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// The option name in a string literal is not a curl_setopt call.
+			name:      "php_option_name_in_literal",
+			command:   `php -r 'echo "CURLOPT_POSTFIELDS";'`,
+			wantMut:   false,
+			wantHosts: nil,
+		},
+		{
 			// No HTTP client in the one-liner: nothing to lease, and a bare host
 			// name is not a declared target.
 			name:      "php_no_http",

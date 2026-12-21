@@ -21,4 +21,4 @@ import "regexp"
 //   - Net::HTTP::Post/Put/Patch/Delete are the mutating request classes;
 //   - HTTP::Request->new(POST => …) and its PUT/PATCH/DELETE counterparts build
 //     a mutating request, while the GET form does not.
-var mutatingOneLinerRe = regexp.MustCompile(`(?i)(?:CURLOPT_POSTFIELDS\b|CURLOPT_(?:POST|PUT|UPLOAD)\s*,\s*(?:1|true)\b|CURLOPT_CUSTOMREQUEST\s*,\s*["']?(?:POST|PUT|PATCH|DELETE)\b|Net::HTTP::(?:Post|Put|Patch|Delete)\b|HTTP::Request->new\s*\(\s*(?:POST|PUT|PATCH|DELETE)\b)`)
+var mutatingOneLinerRe = regexp.MustCompile(`(?i)(?:CURLOPT_POSTFIELDS\s*,|CURLOPT_(?:POST|PUT|UPLOAD)\s*,\s*(?:1|true)\b|CURLOPT_CUSTOMREQUEST\s*,\s*["']?(?:POST|PUT|PATCH|DELETE)\b|Net::HTTP::(?:Post|Put|Patch|Delete)\b|HTTP::Request->new\s*\(\s*["']?(?:POST|PUT|PATCH|DELETE)\b)`)
