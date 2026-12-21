@@ -146,6 +146,10 @@ func TestBackoff(t *testing.T) {
 	if d, ok := g.backoff(h, 0); !ok || d <= 0 || d > 2*time.Second {
 		t.Fatalf("HTTP-date Retry-After: %s, %v", d, ok)
 	}
+	// Digits that overflow before an invalid character are not a number.
+	if d, ok := g.backoff(http.Header{"Retry-After": {"99999999999999999999abc"}}, 0); !ok || d != open.BaseDelay {
+		t.Fatalf("malformed Retry-After: %s %v, want the base delay", d, ok)
+	}
 	// A huge second count used to wrap Duration and look like an immediate retry.
 	if d, ok := g.backoff(http.Header{"Retry-After": {"9223372036854775807"}}, 0); ok || d != 0 {
 		t.Fatalf("overflow Retry-After: %s %v, want refuse", d, ok)
@@ -272,7 +276,7 @@ func TestAcquireRechecksPauseAfterGlobalSlot(t *testing.T) {
 			if d := time.Since(start); d < 2*time.Second {
 				t.Errorf("sent after %s, want the 2s pause", d)
 			}
-			if h.tokens < 3.9 || h.sent != 1 {
+			if h.tokens < 3.9 || h.tokens > 4.1 || h.sent != 1 {
 				t.Errorf("tokens %.2f, sent %d; want one of 5 tokens used and one request", h.tokens, h.sent)
 			}
 		})
