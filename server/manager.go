@@ -287,6 +287,7 @@ type Manager struct {
 	interceptor *intercept.Interceptor // user-configured tool-call interception rules
 	jepa        *jepaLink              // world model, nil while it is off (jepa.go); set once by NewManager
 	stagnation  *stagnationLink        // traffic stagnation detector (stagnation.go); set once by NewManager
+	oob         *oobLink               // opt-in task-scoped OOB callback listener (oob.go); nil while off
 	engine      atomic.Pointer[Engine] // running engine, set by NewEngine
 
 	taskUserAgents config.TaskUserAgents // existing tasks verified at startup
@@ -655,6 +656,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	if m.traffic != nil {
 		m.traffic.BashLoopGuard().SetCaptureEnabled(m.trafficOn)
 	}
+	m.initOOB()
 	// LLM recording switch (off by default). The recorder reads this flag on every call.
 	m.llmRecOn = pg.GetBool(settingLLMRecord, false)
 	// Load persisted web-search config (default: off, ddgs).
@@ -1240,6 +1242,9 @@ func (m *Manager) Close() error {
 	}
 	if m.stagnation != nil {
 		m.stagnation.stop()
+	}
+	if m.oob != nil && m.oob.listener != nil {
+		_ = m.oob.listener.Close()
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
