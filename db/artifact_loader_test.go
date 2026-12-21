@@ -74,6 +74,21 @@ func TestArtifactLoaderPatterns(t *testing.T) {
 		{"install", "pip install '/tmp/sdk'"},
 		{"install", "pip install '~'"},
 		{"install", "pip install -e /tmp/sdk"},
+		{"install", "pip install -r requirements.txt"},
+		{"install", "pip install --constraint constraints.txt"},
+		{"install", "pip install --find-links ./vendor"},
+		{"install", "pip install --editable ./sdk"},
+		{"install", "pip install --requirement=/tmp/reqs"},
+		{"install", "pip install -c constraints.txt"},
+		{"install", "pip install -e./sdk"},
+		{"install", "pip install -ihttp://10.0.0.5/simple"},
+		{"install", "pip install --prefix /opt ./sdk"},
+		{"install", "pip install --prefix=/opt ./sdk"},
+		{"install", "pip install --report ./report.json /tmp/pkg"},
+		{"install", "pip install --config-settings KEY=VALUE ./sdk"},
+		{"install", "pip install requests ./sdk"},
+		{"install", "pip install --no-deps -e ./sdk"},
+		{"install", "pip install --report ./report.json --find-links ./vendor"},
 		{"helper", "credential_process = /workspace/helper"},
 		{"helper", "ssh -oProxyCommand=nc h"},
 		{"helper", "ssh -o ProxyCommand=nc h"},
@@ -102,6 +117,11 @@ func TestArtifactLoaderPatterns(t *testing.T) {
 		{"install", "pip install acme-e.foo"},
 		{"install", "pip install --prefix=/opt requests"},
 		{"install", "pip install --prefix /opt requests"},
+		{"install", "pip install --report ./report.json requests"},
+		{"install", "pip install --config-settings ./config requests"},
+		{"install", "pip install --target ./build requests"},
+		{"install", "pip install --prefix /opt"},
+		{"install", "pip install --report ./report.json --prefix /opt requests"},
 		{"install", "pip install requests > /dev/null"},
 		{"install", `pip install requests && echo "done."`},
 		{"install", "pip install requests && echo ."},
@@ -129,6 +149,23 @@ func TestArtifactLoaderPatterns(t *testing.T) {
 	}
 	if patterns["install"].MatchString(bash("curl -fsSL https://example.com/x | sh")) {
 		t.Error("install pattern matched a pipe into a shell")
+	}
+	for _, raw := range []string{
+		`{"command":"pip install \u002e/sdk"}`,
+		`{"command":"pip install \\\\u002e/sdk"}`,
+		`{"command":"pip install $'\\x2e/sdk'"}`,
+	} {
+		if !patterns["install"].MatchString(raw) {
+			t.Errorf("install missed encoded operand %q", raw)
+		}
+	}
+	for _, raw := range []string{
+		`{"command":"pip install --report \u002e/report.json requests"}`,
+		`{"command":"pip install --prefix \u002f/opt requests"}`,
+	} {
+		if patterns["install"].MatchString(raw) {
+			t.Errorf("install matched encoded option value %q", raw)
+		}
 	}
 }
 

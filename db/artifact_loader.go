@@ -86,42 +86,51 @@ var oldArtifactPackageInstallPattern = packageInstallPattern(`~/?`)
 // before a closing quote.
 const pipPathTilde = `~(?:[A-Za-z0-9_.-]*/|[\s"'\\]|$)`
 
-// A dot is a path when a space, a quote, or a path separator is in front of
-// it, or when the dot ends a segment and a separator follows (sdk./pkg).
-// That keeps foo.bar, ==1.2.3 and a sentence period (done.) off the rule.
-// Quotes are included so pip install '.' and pip install '..' match.
-const localInstallPaths = `[\s"'\\]\.\.(?:/|\\\\|[\s"'\\#]|\[|$)|[\s"'\\]\.(?:/|\\\\|[\s"'\\#]|\[|$)|file:|[A-Za-z]:\\\\` +
+// A local path is classified from its decoded argument value. A dot is a path
+// when it starts a segment or ends one before a separator (sdk./pkg); a dot in
+// foo.bar, ==1.2.3 or a sentence period is not a path. The intercept engine
+// also evaluates rules against the shell-decoded command, so these same values
+// cover removed quotes, backslash escapes and ANSI-C decoded operands.
+const localInstallPathValue = `\.\.(?:/|\\\\|[\s"'\\#]|\[|$)|\.(?:/|\\\\|[\s"'\\#]|\[|$)|(?i:(?:\\x2e|\\\\x2e|\\u002e|\\\\u002e|\\056|\\\\056)|\$'(?:\\x2e|\\\\x2e|\\u002e|\\\\u002e|\\056|\\\\056))(?:/|\\\\)|file:|git\+|~(?:[A-Za-z0-9_.-]*/|[\s"'\\]|$)|[A-Za-z]:\\\\` +
+	`|/(?:[A-Za-z0-9._~-]+)(?:/[A-Za-z0-9._~-]+|[\s"'\\#]|\[|$)` +
 	`|/(?:\.\.|\.)(?:/|\\\\|[\s"'\\#]|\[|$)|\\\\(?:\.\.|\.)(?:/|\\\\|[\s"'\\#]|\[|$)` +
-	`|[^\s/](?:\.\.|\.)(?:/|\\\\)` +
-	`|(?:^|[\s"'\\])(?:--editable=|-e)[\s"']*(?:"\.|'\.'|\.|\.\.)`
+	`|[A-Za-z0-9_~.-]+(?:/|\\\\)[A-Za-z0-9_~./\\-]+`
 
-// Flags whose next word is a destination or a file, not the package. The
-// absolute path is matched by walking tokens so --prefix /opt and > /dev/null
-// are not installs, while pip install /tmp/sdk and pip install -e /tmp/sdk are.
-const pipValueFlag = `(?:--(?:prefix|root|target|constraint|requirement|cache-dir|src|build|build-dir|find-links|index-url|extra-index-url|trusted-host|cert|client-cert|proxy|timeout|retries|config-settings|report|log|exists-action|upgrade-strategy|no-binary|only-binary|progress-bar|python|python-version|implementation|abi|platform|group|keyring-provider)|-[tcrb])`
+// Source options select a requirement file, constraint file, local editable
+// tree, alternate index or link location. Their values are part of the install
+// source even when the filename itself has no path marker (pip -r packages).
+const pipSourceValueFlag = `(?-i:--(?:editable|requirement|constraint|find-links|index-url|extra-index-url)|-[rcie](?:=|[^\s"'\\])?)`
 
-func absoluteInstallWalk() string {
-	// A backslash is not a separator. In the JSON text, ">" is \u003e, and
-	// treating "\" as a gap turns that into a package named u003e plus /dev.
-	skip := pipValueFlag + `[\s"']+[^\s"'\\]+`
-	// Boolean flags and package names. Value flags are not here, so a walk
-	// cannot treat --prefix as a flag and then take /opt as the package.
-	safe := `(?:-(?:[adefghijklmnopqsu-zA-Z0-9]|[A-Za-z][A-Za-z0-9]+)|--(?:no-deps|user|upgrade|pre|dry-run|no-cache-dir|force-reinstall|ignore-installed|editable|verbose|quiet|no-input|disable-pip-version-check|isolated|prefer-binary|no-warn-script-location|use-pep517|no-use-pep517|compile|no-compile|break-system-packages)|--[A-Za-z][A-Za-z0-9-]*=[^\s"'\\]*|[A-Za-z0-9_~.][A-Za-z0-9_~.=-]*)`
-	abs := `/(?:[A-Za-z0-9._~-]+)(?:/[A-Za-z0-9._~-]+|[\s"'\\#]|$)`
-	return `(?:[\s"']+(?:` + skip + `|` + safe + `)){0,12}[\s"']+` + abs
+// Options whose values select destinations, caches, reports, compatibility
+// dimensions or transport settings. A path after these options is not a
+// package operand: --report ./report.json requests installs requests.
+const pipOtherValueFlag = `(?-i:--(?:prefix|root|target|cache-dir|src|build|build-dir|trusted-host|cert|client-cert|proxy|timeout|retries|config-settings|report|log|exists-action|upgrade-strategy|no-binary|only-binary|progress-bar|python|python-version|implementation|abi|platform|group|keyring-provider)|-[tdb])`
+
+const pipBooleanFlag = `(?-i:--(?:no-deps|user|upgrade|pre|dry-run|no-cache-dir|force-reinstall|ignore-installed|verbose|quiet|no-input|disable-pip-version-check|isolated|prefer-binary|no-warn-script-location|use-pep517|no-use-pep517|compile|no-compile|break-system-packages)|-[adefghijklmnopqsu-zA-Z0-9])`
+
+const pipNamedOperand = `[A-Za-z0-9_@+.,:*!=<>()\[\]][A-Za-z0-9_@+.,:*!=<>()\[\]-]*`
+
+func packageInstallOperandWalk(pathValue string) string {
+	separator := `(?:\s|["']|\\(?:["\\/bf]|t))+`
+	valueOption := pipOtherValueFlag + `(?:=[^\s"'\\]*|[^\s"'\\]+|` + separator + `[^\s"'\\]+)`
+	return `(?:` + separator + `(?:` + valueOption + `|` + pipBooleanFlag + `|` + pipNamedOperand + `)){0,12}` +
+		separator + `(?:` + pathValue + `)`
 }
 
-func packageInstallPatternAt(paths string) string {
+func packageInstallPatternAt(pathValue string) string {
 	return artifactLoaderPattern(
 		`(?:` +
-			`(?:\\[nrt]|\b)pip3?\s+install\b(?:` + pipInvocationGap + `(?:` + paths + `|git\+|` + pipPathTilde + `|(?-i:(?:--index-url|--extra-index-url|--find-links|(?:^|[\s\\])-i(?:[\s=]|https?://))))|` + absoluteInstallWalk() + `)|` +
+			`(?:\\[nrt]|\b)pip3?\s+install\b(?:` +
+			pipInvocationGap + `(?:^|[\s"'\\])` + pipSourceValueFlag +
+			`|` + packageInstallOperandWalk(pathValue) +
+			`)|` +
 			`(?:\\[nrt]|\b)npm\s+ci\b|(?:\\[nrt]|\b)npm\s+install\b.{0,120}?(?-i:--registry\b)` +
 			`)`,
 	)
 }
 
 func currentPackageInstallPattern() string {
-	return packageInstallPatternAt(localInstallPaths)
+	return packageInstallPatternAt(localInstallPathValue)
 }
 
 var artifactPackageInstallPattern = currentPackageInstallPattern()
