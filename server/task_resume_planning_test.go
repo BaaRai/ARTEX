@@ -120,17 +120,20 @@ func TestResumePlanningQueuedTaskKeepsAdmissionBarrier(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.s.engine.started.Store(holder.ID, true)
-	g.s.concMu.Lock()
-	task := g.newTask(t, db.TaskCreateOptions{})
-	t.Cleanup(func() { g.s.engine.StopTask(task.ID) })
-	if err := g.m.SetTaskStatus(task.ID, "running"); err != nil {
-		t.Fatal(err)
-	}
-	if err := g.m.EnqueueTask(task.ID, "resume"); err != nil {
-		t.Fatal(err)
-	}
-	g.s.engine.Pause(task.ID, agent.AbortPausedByOrchestrator)
-	g.s.concMu.Unlock()
+	task := func() *Task {
+		g.s.concMu.Lock()
+		defer g.s.concMu.Unlock()
+		task := g.newTask(t, db.TaskCreateOptions{})
+		t.Cleanup(func() { g.s.engine.StopTask(task.ID) })
+		if err := g.m.SetTaskStatus(task.ID, "running"); err != nil {
+			t.Fatal(err)
+		}
+		if err := g.m.EnqueueTask(task.ID, "resume"); err != nil {
+			t.Fatal(err)
+		}
+		g.s.engine.Pause(task.ID, agent.AbortPausedByOrchestrator)
+		return task
+	}()
 	seedNeedsAttention(t, g, task)
 
 	code, body := g.do(t, "POST", "/api/tasks/"+task.ID+"/control", `{"action":"resume_planning"}`)
