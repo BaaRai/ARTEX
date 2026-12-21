@@ -112,11 +112,11 @@ function cooldownText(secs: number) {
 }
 
 // The "healthy or not" badge a profile shows on its card. A profile without a Key cannot send any request at all — say that before the breaker;
-// the exception is Ollama, a keyless local server that IS callable without a key. The other states come from the pool's breaker
+// the exceptions are Ollama and the Claude Code CLI, which ARE callable without a key. The other states come from the pool's breaker
 // records (with polling off no new records appear, so "healthy" = no known failure).
 type Health = { label: string; cls: string; hint?: string };
 function healthOf(p: LLMProfile, m?: LLMPoolMember): Health {
-  if (!p.api_key_hint && p.format !== "ollama") {
+  if (!p.api_key_hint && p.format !== "ollama" && p.format !== "claude-code-cli") {
     return {
       label: t("No Key configured"),
       cls: "border-muted-foreground/40 text-muted-foreground",
@@ -363,7 +363,8 @@ function profileFormOf(profile: LLMProfile | null): ProfileForm {
       profile?.format === "openai" ||
       profile?.format === "openai-responses" ||
       profile?.format === "ollama" ||
-      profile?.format === "bedrock-gateway"
+      profile?.format === "bedrock-gateway" ||
+      profile?.format === "claude-code-cli"
         ? profile.format
         : "anthropic",
     // UI-only preset, never stored: re-derived from the saved base URL when a profile reopens.
@@ -464,6 +465,7 @@ function ProfileSheet({
     clearCustomHeaders,
     retry,
   } = form;
+  const isCLI = format === "claude-code-cli";
   const { items: models, open: modelsOpen, query: modelQuery } = state.models;
   const windowInfo = profileWindow(form);
   const { cw } = windowInfo;
@@ -560,7 +562,7 @@ function ProfileSheet({
         model,
         baseUrl,
         apiKey,
-        proxy,
+        isCLI ? "" : proxy,
         toStore(thinkingType),
         toStore(effort),
         profileId,
@@ -698,7 +700,7 @@ function ProfileSheet({
       format,
       model: model.trim(),
       base_url: baseUrl.trim(),
-      proxy: proxy.trim(),
+      proxy: isCLI ? "" : proxy.trim(),
       api_key: apiKey,
       rate_per_second: Number(rps) || 0,
       rate_per_minute: Number(rpm) || 0,
@@ -800,21 +802,23 @@ function ProfileSheet({
             </div>
           )}
 
-          <div className="grid gap-2">
-            <Label htmlFor="p-proxy">{t("Proxy (optional)")}</Label>
-            <Input
-              id="p-proxy"
-              className="font-mono"
-              placeholder="socks5://user:pass@127.0.0.1:1080 · http://127.0.0.1:8080"
-              value={proxy}
-              onChange={(e) => dispatch({ type: "formFieldChanged", patch: { proxy: e.target.value } })}
-            />
-            <p className="text-muted-foreground text-xs">
-              {t(
-                "Only outbound LLM requests go through this proxy; http/https/socks5 are supported, optionally with credentials (e.g. socks5://user:pass@host:port — URL-encode the password if it contains special characters). Leave empty for no proxy (direct connection).",
-              )}
-            </p>
-          </div>
+          {!isCLI && (
+            <div className="grid gap-2">
+              <Label htmlFor="p-proxy">{t("Proxy (optional)")}</Label>
+              <Input
+                id="p-proxy"
+                className="font-mono"
+                placeholder="socks5://user:pass@127.0.0.1:1080 · http://127.0.0.1:8080"
+                value={proxy}
+                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { proxy: e.target.value } })}
+              />
+              <p className="text-muted-foreground text-xs">
+                {t(
+                  "Only outbound LLM requests go through this proxy; http/https/socks5 are supported, optionally with credentials (e.g. socks5://user:pass@host:port — URL-encode the password if it contains special characters). Leave empty for no proxy (direct connection).",
+                )}
+              </p>
+            </div>
+          )}
 
           <div className="grid gap-2">
             <Label htmlFor="p-session-header-mode">{t("Session routing header")}</Label>
@@ -883,7 +887,7 @@ function ProfileSheet({
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="auto">{t("Automatic")}</SelectItem>
-                <SelectItem value="session" disabled={format === "anthropic" || format === "bedrock-gateway"}>
+                <SelectItem value="session" disabled={format === "anthropic" || format === "bedrock-gateway" || isCLI}>
                   {t("Use session key")}
                 </SelectItem>
                 <SelectItem value="off">{t("Off")}</SelectItem>
@@ -1239,6 +1243,7 @@ function ProfileSheet({
                   <SelectItem value={OPENAI_COMPATIBLE_PRESET}>Custom OpenAI-compatible</SelectItem>
                   <SelectItem value="ollama">{t("Ollama (local, no key needed)")}</SelectItem>
                   <SelectItem value="bedrock-gateway">Bedrock gateway</SelectItem>
+                  <SelectItem value="claude-code-cli">Claude Code CLI</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -1310,59 +1315,68 @@ function ProfileSheet({
                 )}
               </Popover>
             </div>
+            {isCLI && (
+              <p className="text-muted-foreground text-xs">
+                {t("Uses the Claude Code CLI installed and logged in on the ARTEX server. ARTEX stores no key for it.")}
+              </p>
+            )}
             <ProfileWindowHint info={windowInfo} onUse={() => dispatch({ type: "useSuggestedContext" })} />
           </div>
 
-          <div className="grid gap-2">
-            <Label htmlFor="p-base-url">{baseLabel}</Label>
-            <Input
-              id="p-base-url"
-              className="font-mono"
-              placeholder={basePlaceholder}
-              value={baseUrl}
-              onChange={(e) => dispatch({ type: "formFieldChanged", patch: { baseUrl: e.target.value } })}
-            />
-            {(() => {
-              const suggestedUrl = suggestedBaseUrlFor(state.form);
-              if (!suggestedUrl) return null;
-              return (
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-muted-foreground text-xs">
-                  <Button
-                    type="button"
-                    variant="link"
-                    size="xs"
-                    className="h-auto max-w-full whitespace-normal break-all p-0 text-start font-mono text-xs"
-                    onClick={() => dispatch({ type: "formFieldChanged", patch: { baseUrl: suggestedUrl } })}
-                  >
-                    {t("Use {url}", { url: suggestedUrl })}
-                  </Button>
-                </div>
-              );
-            })()}
-            {compatPreset && (
-              <p className="text-muted-foreground text-xs">
-                {t("Enter the OpenAI-compatible base URL from your provider or gateway, usually ending in /v1.")}
-              </p>
-            )}
-          </div>
+          {!isCLI && (
+            <div className="grid gap-2">
+              <Label htmlFor="p-base-url">{baseLabel}</Label>
+              <Input
+                id="p-base-url"
+                className="font-mono"
+                placeholder={basePlaceholder}
+                value={baseUrl}
+                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { baseUrl: e.target.value } })}
+              />
+              {(() => {
+                const suggestedUrl = suggestedBaseUrlFor(state.form);
+                if (!suggestedUrl) return null;
+                return (
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-muted-foreground text-xs">
+                    <Button
+                      type="button"
+                      variant="link"
+                      size="xs"
+                      className="h-auto max-w-full whitespace-normal break-all p-0 text-start font-mono text-xs"
+                      onClick={() => dispatch({ type: "formFieldChanged", patch: { baseUrl: suggestedUrl } })}
+                    >
+                      {t("Use {url}", { url: suggestedUrl })}
+                    </Button>
+                  </div>
+                );
+              })()}
+              {compatPreset && (
+                <p className="text-muted-foreground text-xs">
+                  {t("Enter the OpenAI-compatible base URL from your provider or gateway, usually ending in /v1.")}
+                </p>
+              )}
+            </div>
+          )}
 
-          <div className="grid gap-2">
-            <Label htmlFor="p-api-key">{keyLabel}</Label>
-            <Input
-              id="p-api-key"
-              type="password"
-              placeholder={keyPlaceholder}
-              value={apiKey}
-              onChange={(e) => dispatch({ type: "formFieldChanged", patch: { apiKey: e.target.value } })}
-              // A masked field with no autocomplete hint looks like this site's
-              // login password: password managers fill it and Save persists the
-              // wrong secret over the stored key. new-password keeps them out.
-              autoComplete="new-password"
-              spellCheck={false}
-              data-1p-ignore="true"
-              data-lpignore="true"
-            />
-          </div>
+          {!isCLI && (
+            <div className="grid gap-2">
+              <Label htmlFor="p-api-key">{keyLabel}</Label>
+              <Input
+                id="p-api-key"
+                type="password"
+                placeholder={keyPlaceholder}
+                value={apiKey}
+                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { apiKey: e.target.value } })}
+                // A masked field with no autocomplete hint looks like this site's
+                // login password: password managers fill it and Save persists the
+                // wrong secret over the stored key. new-password keeps them out.
+                autoComplete="new-password"
+                spellCheck={false}
+                data-1p-ignore="true"
+                data-lpignore="true"
+              />
+            </div>
+          )}
 
           {advancedSettings}
         </div>

@@ -309,6 +309,13 @@ RUN npm install -g "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}" "@playwright/cli@
     && playwright install --with-deps chromium \
     && "$(npm root -g)/@playwright/mcp/node_modules/.bin/playwright-core" install chromium \
     && rm -rf /var/lib/apt/lists/*
+# Optional, and not in released images: the CLI behind the claude-code-cli LLM
+# format (docs/claude-code-cli.md).
+ARG ARTEX_WITH_CLAUDE_CODE=
+ARG CLAUDE_CODE_VERSION=2.1.353
+RUN if [ "$ARTEX_WITH_CLAUDE_CODE" = 1 ]; then \
+      npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" && claude --version; \
+    fi
 # Agent processes run as the executor with HOME and XDG_CACHE_HOME in the data
 # directory (server/execpriv_unix.go); the browsers installed above stay in root's
 # cache, which /root's 0711 lets the executor reach.
