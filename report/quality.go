@@ -356,7 +356,13 @@ func setextEdit(src, parsed []byte, h *ast.Heading) headingEdit {
 	if underline < len(parsed) {
 		underline = lineEnd(parsed, underline+1)
 	}
-	return headingEdit{start: first.Start, end: underline, depth: h.Level, tail: " " + strings.Join(parts, " ")}
+	title := strings.Join(parts, " ")
+	// A trailing '#' run that was literal text in the setext title would be read
+	// as an ATX closing sequence; escaping its first '#' keeps it in the title.
+	if i := strings.LastIndexFunc(title, func(r rune) bool { return r != '#' }); i < len(title)-1 && (i < 0 || title[i] == ' ' || title[i] == '\t') {
+		title = title[:i+1] + `\` + title[i+1:]
+	}
+	return headingEdit{start: first.Start, end: underline, depth: h.Level, tail: " " + title}
 }
 
 // emptyATXMarkers finds the opening '#' runs of up to count empty ATX
@@ -371,12 +377,19 @@ func emptyATXMarkers(parsed []byte, lo, hi, count int) []headingEdit {
 		if end > hi {
 			end = hi
 		}
+		// Containers nest in any order (`- > ##`, `> - ##`), so strip quote and
+		// list prefixes until a pass consumes nothing.
 		i := pos
-		for i < end && (parsed[i] == ' ' || parsed[i] == '\t' || parsed[i] == '>') {
-			i++
-		}
-		if j := listMarkerEnd(parsed[i:end]); j > 0 {
-			i += j
+		for {
+			j := i
+			for j < end && (parsed[j] == ' ' || parsed[j] == '\t' || parsed[j] == '>') {
+				j++
+			}
+			j += listMarkerEnd(parsed[j:end])
+			if j == i {
+				break
+			}
+			i = j
 		}
 		start := i
 		for i < end && parsed[i] == '#' {
@@ -475,7 +488,10 @@ func reindentMarkdownHeadings(body string, minDepth int) string {
 			}
 		}
 		if hasLines {
-			lastStop = lineEnd(parsed, lines.At(lines.Len()-1).Stop)
+			// Code block segments keep their LF, so Stop can already sit on the next
+			// line; measure from the segment's last byte instead.
+			last := lines.At(lines.Len() - 1)
+			lastStop = lineEnd(parsed, max(last.Stop-1, last.Start))
 		}
 		return ast.WalkContinue, nil
 	})
@@ -491,6 +507,9 @@ func reindentMarkdownHeadings(body string, minDepth int) string {
 	out.Grow(len(src) + len(edits)*shift)
 	prev := 0
 	for _, e := range edits {
+		if e.start < prev {
+			continue // overlapping edit: never let a rewrite slice backwards
+		}
 		out.Write(src[prev:e.start])
 		out.WriteString(strings.Repeat("#", min(e.depth+shift, 6)))
 		out.WriteString(e.tail)

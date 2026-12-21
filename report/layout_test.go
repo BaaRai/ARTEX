@@ -160,6 +160,24 @@ func TestReindentMarkdownHeadings(t *testing.T) {
 			want:     "> ####\n\n- ####\n\n#### Fix",
 		},
 		{
+			name:     "setext title ending in literal hashes keeps them",
+			body:     "Title ###\n===\n\n## B",
+			minDepth: 4,
+			want:     `#### Title \###` + "\n\n##### B",
+		},
+		{
+			name:     "empty heading under nested list and quote prefixes",
+			body:     "- > ##\n\n## Fix",
+			minDepth: 3,
+			want:     "- > ###\n\n### Fix",
+		},
+		{
+			name:     "empty heading right after indented code block",
+			body:     "    code\n##\n## Fix",
+			minDepth: 4,
+			want:     "    code\n####\n#### Fix",
+		},
+		{
 			name:     "empty heading does not swallow hash line inside code",
 			body:     "##\n\n```\n##\n```\n\n## Fix",
 			minDepth: 4,
