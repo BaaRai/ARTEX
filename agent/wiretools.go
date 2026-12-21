@@ -150,6 +150,10 @@ type wafDifferentialInput struct {
 	Variants       []string      `json:"variants"`
 }
 
+func rawHTTPInputHasNestedModes(in *rawHTTPInput) bool {
+	return in != nil && (len(in.Requests) > 0 || in.DesyncProbe != nil || in.WAFDifferential != nil)
+}
+
 func (in rawHTTPInput) toRequest() wire.RawHTTPRequest {
 	allowAmbiguous := true
 	if in.AllowAmbiguousFraming != nil {
@@ -498,7 +502,10 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 					return actool.Errorf(fmt.Sprintf("RawHTTP requests must contain 1..%d requests, got %d", wire.MaxRawSequence, len(in.Requests))), nil
 				}
 				reqs := make([]wire.RawHTTPRequest, 0, len(in.Requests))
-				for _, r := range in.Requests {
+				for i, r := range in.Requests {
+					if rawHTTPInputHasNestedModes(&r) {
+						return actool.Errorf(fmt.Sprintf("RawHTTP requests[%d] must be a leaf request (nested requests, desync_probe or waf_differential are not executed)", i)), nil
+					}
 					reqs = append(reqs, r.toRequest())
 				}
 				if err := validateWireRequests(ctx, "RawHTTP", reqs); err != nil {
@@ -696,6 +703,9 @@ func runRawHTTPWAF(ctx context.Context, input json.RawMessage, wd *wafDifferenti
 	if wd == nil || wd.BenignBaseline == nil || wd.BlockedProbe == nil {
 		return actool.Errorf("RawHTTP waf_differential requires benign_baseline and blocked_probe"), nil
 	}
+	if rawHTTPInputHasNestedModes(wd.BenignBaseline) || rawHTTPInputHasNestedModes(wd.BlockedProbe) {
+		return actool.Errorf("RawHTTP waf_differential benign_baseline and blocked_probe must be leaf requests (no requests, desync_probe or waf_differential fields)"), nil
+	}
 	baseline := wd.BenignBaseline.toRequest()
 	blocked := wd.BlockedProbe.toRequest()
 	if strings.TrimSpace(baseline.URL) == "" {
@@ -861,6 +871,9 @@ func runRawHTTPWAF(ctx context.Context, input json.RawMessage, wd *wafDifferenti
 func runRawHTTPDesync(ctx context.Context, input json.RawMessage, dp *desyncProbeInput) (actool.Result, error) {
 	if dp == nil || dp.Carrier == nil || dp.Smuggled == nil || dp.Follower == nil {
 		return actool.Errorf("RawHTTP desync_probe requires carrier, smuggled and follower"), nil
+	}
+	if rawHTTPInputHasNestedModes(dp.Carrier) || rawHTTPInputHasNestedModes(dp.Smuggled) || rawHTTPInputHasNestedModes(dp.Follower) {
+		return actool.Errorf("RawHTTP desync_probe carrier, smuggled and follower must be leaf requests (nested requests, desync_probe or waf_differential are not executed)"), nil
 	}
 	carrier := dp.Carrier.toRequest()
 	smuggled := dp.Smuggled.toRequest()
@@ -1079,15 +1092,24 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 				return actool.Errorf("RaceHTTP between_rounds requires rounds >= 2"), nil
 			}
 			rr := wire.RaceHTTPRequest{Count: in.Count, Mode: in.Mode, Rounds: rounds}
-			for _, r := range in.Requests {
+			for i, r := range in.Requests {
+				if rawHTTPInputHasNestedModes(&r) {
+					return actool.Errorf(fmt.Sprintf("RaceHTTP requests[%d] must be a leaf request (nested requests, desync_probe or waf_differential are not executed)", i)), nil
+				}
 				rr.Requests = append(rr.Requests, r.toRequest())
 			}
 			if in.Single != nil {
+				if rawHTTPInputHasNestedModes(in.Single) {
+					return actool.Errorf("RaceHTTP single must be a leaf request (nested requests, desync_probe or waf_differential are not executed)"), nil
+				}
 				s := in.Single.toRequest()
 				rr.Single = &s
 			}
 			var betweenReq *wire.RawHTTPRequest
 			if in.BetweenRounds != nil {
+				if rawHTTPInputHasNestedModes(in.BetweenRounds) {
+					return actool.Errorf("RaceHTTP between_rounds must be a leaf request (nested requests, desync_probe or waf_differential are not executed)"), nil
+				}
 				b := in.BetweenRounds.toRequest()
 				betweenReq = &b
 				rr.BetweenRounds = betweenReq

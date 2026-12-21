@@ -630,6 +630,47 @@ func TestWAFDifferentialSendCheckFailureStopsRemainingVariants(t *testing.T) {
 	}
 }
 
+func TestWAFDifferentialPreservesBlockedProbeSendCheckOnVariants(t *testing.T) {
+	srv := startNaiveWAFServer(t, "UNION+SELECT")
+	var checks atomic.Int32
+	baseline := RawHTTPRequest{
+		Method: "POST", URL: "http://" + srv.addr + "/search",
+		Headers: []Header{{Name: "Content-Type", Value: "application/x-www-form-urlencoded"}},
+		Body:    []byte("q=hello"),
+	}
+	blocked := RawHTTPRequest{
+		Method: "POST", URL: "http://" + srv.addr + "/search",
+		Headers: []Header{{Name: "Content-Type", Value: "application/x-www-form-urlencoded"}},
+		Body:    []byte("q=UNION+SELECT"),
+		SendCheck: func() error {
+			if checks.Add(1) > 1 {
+				return errors.New("blocked probe authorization revoked")
+			}
+			return nil
+		},
+	}
+	res, err := WAFDifferential(context.Background(), WAFDifferentialRequest{
+		BenignBaseline: baseline,
+		BlockedProbe:   blocked,
+		Variants:       []string{WAFChunkedSplit, WAFChunkedExtensions},
+	}, (&net.Dialer{}).DialContext)
+	if err == nil || !strings.Contains(err.Error(), "blocked probe authorization revoked") {
+		t.Fatalf("error = %v, want blocked probe SendCheck failure", err)
+	}
+	if res.Aborted != "send_check" {
+		t.Fatalf("aborted = %q, want send_check", res.Aborted)
+	}
+	if checks.Load() != 2 {
+		t.Fatalf("blocked probe SendCheck calls = %d, want 2 (blocked probe + first variant)", checks.Load())
+	}
+	if len(res.Variants) != 1 || !strings.Contains(res.Variants[0].Error, "authorization revoked") {
+		t.Fatalf("variants = %+v", res.Variants)
+	}
+	if got := len(srv.requestsSnapshot()); got != 2 {
+		t.Fatalf("server received %d requests after variant SendCheck failure, want 2", got)
+	}
+}
+
 func TestWAFDifferentialRequiresBlockedProbe403Or406(t *testing.T) {
 	srv := startNaiveWAFServer(t, "NEVER-BLOCKED")
 	var dials atomic.Int32

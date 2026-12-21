@@ -1008,6 +1008,7 @@ func WAFDifferential(ctx context.Context, req WAFDifferentialRequest, dial DialC
 	}
 	req.BenignBaseline = ensureWAFFraming(req.BenignBaseline)
 	req.BlockedProbe = ensureWAFFraming(req.BlockedProbe)
+	blockedCheck := req.BlockedProbe.SendCheck
 	out := WAFDifferentialResult{BypassCandidates: []string{}}
 	var leaseLost bool
 	sendOne := func(r RawHTTPRequest) (RawHTTPResult, error) {
@@ -1029,6 +1030,9 @@ func WAFDifferential(ctx context.Context, req WAFDifferentialRequest, dial DialC
 	baseline, err := sendOne(req.BenignBaseline)
 	out.BenignBaseline = baseline
 	if err != nil {
+		if out.BenignBaseline.Error == "" {
+			out.BenignBaseline.Error = err.Error()
+		}
 		if leaseLost {
 			out.Aborted = "send_check"
 		}
@@ -1037,6 +1041,9 @@ func WAFDifferential(ctx context.Context, req WAFDifferentialRequest, dial DialC
 	blocked, err := sendOne(req.BlockedProbe)
 	out.BlockedProbe = blocked
 	if err != nil {
+		if out.BlockedProbe.Error == "" {
+			out.BlockedProbe.Error = err.Error()
+		}
 		if leaseLost {
 			out.Aborted = "send_check"
 		}
@@ -1055,7 +1062,13 @@ func WAFDifferential(ctx context.Context, req WAFDifferentialRequest, dial DialC
 			out.Aborted = "send_check"
 			return out, errors.New("waf_differential aborted after send_check failure")
 		}
-		res, serr := sendOne(c.Request)
+		sendReq := c.Request
+		if blockedCheck != nil {
+			// A library caller may supply authorization only on BlockedProbe;
+			// its revocation must also stop the compiled variants derived from it.
+			sendReq.SendCheck = combinedSendChecks(blockedCheck, []RawHTTPRequest{c.Request})
+		}
+		res, serr := sendOne(sendReq)
 		vr := WAFVariantResult{Variant: c.Variant, Category: c.Category, Request: c.Request}
 		resCopy := res
 		vr.Response = &resCopy

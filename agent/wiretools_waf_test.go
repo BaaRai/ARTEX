@@ -254,6 +254,65 @@ func TestWAFDifferentialCoverageAndVerifiedScopes(t *testing.T) {
 	}
 }
 
+func TestWAFDifferentialCoverageIgnoresIgnoredNestedModes(t *testing.T) {
+	input := `{"waf_differential":{"benign_baseline":{"method":"GET","url":"https://app.example.test/base","requests":[{"url":"https://app.example.test/nested-admin"}],"waf_differential":{"blocked_probe":{"url":"https://app.example.test/nested-waf"}}},"blocked_probe":{"method":"GET","url":"https://app.example.test/search","desync_probe":{"carrier":{"url":"https://app.example.test/nested-desync"}}}}}`
+	cov := ParseWireCallCoverage("RawHTTP", input)
+	paths := map[string]bool{}
+	for _, r := range cov.Routes {
+		paths[r.Path] = true
+	}
+	if !paths["/base"] || !paths["/search"] {
+		t.Fatalf("calibration leaf routes missing: %+v", cov.Routes)
+	}
+	for _, ignored := range []string{"/nested-admin", "/nested-waf", "/nested-desync"} {
+		if paths[ignored] {
+			t.Fatalf("ignored nested route %s was credited as executed coverage: %+v", ignored, cov.Routes)
+		}
+	}
+	partial := ParseExecutedWireCallCoverage("RawHTTP", input, `{"baseline":{"status":200,"exchange_id":"ex-1"},"blocked_probe":{"status":403,"exchange_id":"ex-2"}}`, true)
+	for _, r := range partial.Routes {
+		if strings.HasPrefix(r.Path, "/nested-") {
+			t.Fatalf("partial calibration coverage credited ignored nested route: %+v", partial.Routes)
+		}
+	}
+
+	seq := `{"requests":[{"method":"GET","url":"https://app.example.test/seq","waf_differential":{"blocked_probe":{"url":"https://app.example.test/seq-nested"}}},{"method":"GET","url":"https://app.example.test/seq2"}]}`
+	seqCov := ParseWireCallCoverage("RawHTTP", seq)
+	for _, r := range seqCov.Routes {
+		if r.Path == "/seq-nested" {
+			t.Fatalf("sequence leaf nested waf_differential credited coverage: %+v", seqCov.Routes)
+		}
+	}
+	race := `{"requests":[{"method":"GET","url":"https://app.example.test/race1","waf_differential":{"blocked_probe":{"url":"https://app.example.test/race-nested"}}},{"method":"GET","url":"https://app.example.test/race2"}]}`
+	raceCov := ParseWireCallCoverage("RaceHTTP", race)
+	for _, r := range raceCov.Routes {
+		if r.Path == "/race-nested" {
+			t.Fatalf("RaceHTTP leaf nested waf_differential credited coverage: %+v", raceCov.Routes)
+		}
+	}
+}
+
+func TestRawHTTPWAFDifferentialRejectsNestedCalibrationModes(t *testing.T) {
+	rec := &fakeWireRecorder{}
+	ctx := wireTestContext("77", []string{"127.0.0.1/32"}, rec)
+	input, _ := json.Marshal(map[string]any{
+		"waf_differential": map[string]any{
+			"benign_baseline": map[string]any{
+				"method": "GET", "url": "http://127.0.0.1:1/base",
+				"requests": []map[string]any{{"method": "GET", "url": "http://127.0.0.1:1/nested"}},
+			},
+			"blocked_probe": map[string]any{"method": "GET", "url": "http://127.0.0.1:1/search"},
+		},
+	})
+	res, err := NewToolSet(nil, "worker").rawHTTPTool().Call(ctx, input, &actool.ToolContext{})
+	if err != nil {
+		t.Fatalf("unexpected Go error: %v", err)
+	}
+	if !res.IsError || !strings.Contains(res.Flatten(), "leaf requests") || len(rec.exchanges) != 0 {
+		t.Fatalf("nested calibration result = isError=%v %q rec=%d", res.IsError, res.Flatten(), len(rec.exchanges))
+	}
+}
+
 func TestWAFDifferentialSchemaAndWorkerGuidance(t *testing.T) {
 	schema := wafDifferentialSchema()
 	props, _ := schema["properties"].(map[string]any)
