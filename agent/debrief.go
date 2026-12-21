@@ -34,11 +34,12 @@ type Debrief struct {
 
 // DebriefClaim is one falsified hypothesis.
 type DebriefClaim struct {
-	Claim        string   `json:"claim"`
-	Evidence     string   `json:"evidence,omitempty"`
-	ExchangeIDs  []string `json:"exchange_ids,omitempty"`
-	ScopeWarning string   `json:"scope_warning,omitempty"`
-	invalid      bool
+	Claim          string          `json:"claim"`
+	Evidence       string          `json:"evidence,omitempty"`
+	ExchangeIDs    []string        `json:"exchange_ids,omitempty"`
+	ScopeWarning   string          `json:"scope_warning,omitempty"`
+	VerifiedScopes []VerifiedScope `json:"verified_scopes,omitempty"`
+	invalid        bool
 }
 
 // DebriefDelta is one observed state change on an endpoint or parameter.
@@ -544,7 +545,7 @@ func ParseDebrief(text string) (Debrief, bool) {
 	return d, true
 }
 
-func attachDebriefMetadata(ctx context.Context, taskID int64, recorder FindingRecorder, a db.Activity) db.Activity {
+func attachDebriefMetadata(ctx context.Context, taskID int64, recorder FindingRecorder, a db.Activity, session ...*db.ExplorationStore) db.Activity {
 	if a.Kind != "result" {
 		return a
 	}
@@ -561,15 +562,23 @@ func attachDebriefMetadata(ctx context.Context, taskID int64, recorder FindingRe
 	}
 	checkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
-	d = verifyDebriefTraffic(checkCtx, taskID, recorder, d)
+	d = verifyDebriefTraffic(checkCtx, taskID, recorder, d, session...)
 	a.Metadata = mergeDebriefMetadata(a.Metadata, d)
 	return a
 }
 
-func verifyDebriefTraffic(ctx context.Context, taskID int64, recorder FindingRecorder, d Debrief) Debrief {
+func verifyDebriefTraffic(ctx context.Context, taskID int64, recorder FindingRecorder, d Debrief, session ...*db.ExplorationStore) Debrief {
 	var checker TaskTrafficCaptureChecker
+	var scopeLookup TaskTrafficScopeLookup
 	if recorder != nil {
 		checker, _ = recorder.(TaskTrafficCaptureChecker)
+		scopeLookup, _ = recorder.(TaskTrafficScopeLookup)
+	}
+	scopeByExchange := map[string]VerifiedScope{}
+	if len(session) > 0 && session[0] != nil {
+		for id, scope := range sessionScopesFromStore(session[0], 600) {
+			scopeByExchange[id] = scope
+		}
 	}
 	verified := map[string]bool{}
 	rejectedIDs := map[string]struct{}{}
@@ -582,6 +591,13 @@ func verifyDebriefTraffic(ctx context.Context, taskID int64, recorder FindingRec
 			exists, err := checker.TrafficExistsForTask(ctx, taskID, id)
 			if err == nil {
 				ok = exists
+			}
+		}
+		if ok && scopeLookup != nil && taskID > 0 {
+			if _, exists := scopeByExchange[id]; !exists {
+				if scope, found, err := scopeLookup.TrafficScopeForTask(ctx, taskID, id); err == nil && found {
+					scopeByExchange[id] = scope
+				}
 			}
 		}
 		verified[id] = ok
@@ -615,6 +631,18 @@ func verifyDebriefTraffic(ctx context.Context, taskID int64, recorder FindingRec
 			continue
 		}
 		c.ExchangeIDs = ids
+		var scopes []VerifiedScope
+		seenScope := map[string]bool{}
+		for _, id := range ids {
+			if scope, ok := scopeByExchange[id]; ok {
+				key := scope.Label() + "|" + scope.Host + "|" + scope.RouteTemplate
+				if !seenScope[key] {
+					seenScope[key] = true
+					scopes = append(scopes, scope)
+				}
+			}
+		}
+		c.VerifiedScopes = scopes
 		out.FalsifiedClaims = append(out.FalsifiedClaims, c)
 	}
 	for _, delta := range d.ObservedDeltas {
@@ -694,6 +722,10 @@ func formatDebriefSummary(d *Debrief) string {
 				b.WriteString(c.Evidence)
 			}
 			writeIDs(c.ExchangeIDs)
+			if len(c.VerifiedScopes) > 0 {
+				b.WriteString(" ")
+				b.WriteString(formatVerifiedScopes(c.VerifiedScopes))
+			}
 			if c.ScopeWarning != "" {
 				b.WriteString(" ")
 				b.WriteString(debriefLocalOnlyTag)
