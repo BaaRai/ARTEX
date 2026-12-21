@@ -166,6 +166,14 @@ func TestClassifyHTTPActionExecWrapperMutations(t *testing.T) {
 			wantHosts: []string{"target.lab.local"},
 		},
 		{
+			// An escaped reference is literal text: the argument it would name
+			// is not program text.
+			name:      "find_exec_bash_lc_escaped_positional",
+			command:   `find . -exec bash -lc 'curl -s \$1' sh '-X POST https://target.lab.local' \;`,
+			wantMut:   false,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
 			// A shell's -e is errexit: a script file carries no inline program.
 			name:      "find_exec_bash_script_file",
 			command:   `find . -exec bash -xe ./deploy.sh --method POST \;`,
@@ -225,5 +233,27 @@ func TestClassifyHTTPActionExecWrapperMutations(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// An escaped reference is literal text, so the argument it would name is not
+// program text; the same reference with its backslash escaped is live.
+func TestShellPayloadWithArgs(t *testing.T) {
+	args := []callWord{{Value: "sh"}, {Value: "-X"}, {Value: "POST"}}
+	for _, tc := range []struct {
+		prog string
+		want string
+	}{
+		{`curl -s \$1`, `curl -s \$1`},
+		{`curl -s $1`, `curl -s $1 -X`},
+		{`curl -s ${1}`, `curl -s ${1} -X`},
+		{`curl -s \${1}`, `curl -s \${1}`},
+		{`curl -s \\$1`, `curl -s \\$1 -X`},
+		{`curl -s \$@`, `curl -s \$@`},
+		{`curl -s $@`, `curl -s $@ sh -X POST`},
+	} {
+		if got := shellPayloadWithArgs(tc.prog, args); got != tc.want {
+			t.Errorf("shellPayloadWithArgs(%q) = %q, want %q", tc.prog, got, tc.want)
+		}
 	}
 }

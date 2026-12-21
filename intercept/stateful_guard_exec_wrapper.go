@@ -279,17 +279,40 @@ func openQuote(s string) byte {
 	return open
 }
 
+// shellRefersTo reports whether prog expands ref, as opposed to carrying it as
+// escaped literal text: "\$1" is a backslash and a 1, so the argument it would
+// name is not program text. A backslash that is itself escaped keeps the
+// reference live. Quotes are not lexed here, so a reference inside single quotes
+// still counts, which is the direction that keeps program text visible.
+func shellRefersTo(prog, ref string) bool {
+	for i := 0; ; {
+		j := strings.Index(prog[i:], ref)
+		if j < 0 {
+			return false
+		}
+		at := i + j
+		esc := 0
+		for k := at - 1; k >= 0 && prog[k] == '\\'; k-- {
+			esc++
+		}
+		if esc%2 == 0 {
+			return true
+		}
+		i = at + 1
+	}
+}
+
 // shellPayloadWithArgs returns a shell program plus the positional arguments it
 // references: $@ and $* take all of them, $1..$9 the one at that position, where
 // the first argument is $0.
 func shellPayloadWithArgs(prog string, args []callWord) string {
 	out := []string{prog}
-	all := strings.Contains(prog, "$@") || strings.Contains(prog, "$*") ||
-		strings.Contains(prog, "${@}") || strings.Contains(prog, "${*}")
+	all := shellRefersTo(prog, "$@") || shellRefersTo(prog, "$*") ||
+		shellRefersTo(prog, "${@}") || shellRefersTo(prog, "${*}")
 	for n := 0; n <= 9; n++ {
 		plain := "$" + strconv.Itoa(n)
 		braced := "${" + strconv.Itoa(n) + "}"
-		if (strings.Contains(prog, plain) || strings.Contains(prog, braced)) && n < len(args) {
+		if (shellRefersTo(prog, plain) || shellRefersTo(prog, braced)) && n < len(args) {
 			out = append(out, args[n].Value)
 		}
 	}
