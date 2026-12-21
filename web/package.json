@@ -20,6 +20,7 @@
     "test:traffic-stream": "node --test scripts/traffic-stream.test.mjs",
     "test:i18n": "node scripts/check-i18n.mjs && node --test scripts/i18n.test.mjs",
     "test:theme-colors": "node --test scripts/theme-colors.test.mjs",
+    "test:progress": "node --import ./scripts/register-alias.mjs --test src/components/progress.test.mjs",
     "test:bash": "node --test src/lib/bash-exit-status.test.mjs",
     "test:sse": "node --test scripts/sse.test.mjs",
     "test:auth": "node --test scripts/auth.test.mjs",
