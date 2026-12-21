@@ -2717,8 +2717,11 @@ func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
 	// An approved scope entry may unblock intents that settled on an egress
 	// refusal: reopen them so the planner can retry under the new grant.
 	wakeupFailed := false
-	if !isTerminalStatus(t.lifecycleSnapshot().Status) && s.taskRuntimeAvailable(t, "planner", "worker") {
-		if n, reopenErr := t.Store.ReopenIntentsByBlockedReason(db.IntentBlockedEgressScope); reopenErr != nil {
+	if !isTerminalStatus(t.lifecycleSnapshot().Status) {
+		if !s.taskRuntimeAvailable(t, "planner", "worker") {
+			wakeupFailed = true
+			log.Printf("[scope] task %s: approved scope while planner/worker runtime is unavailable; egress-blocked intents remain pending", t.ID)
+		} else if n, reopenErr := t.Store.ReopenIntentsByBlockedReason(db.IntentBlockedEgressScope); reopenErr != nil {
 			wakeupFailed = true
 			log.Printf("[scope] task %s: reopen egress-blocked intents failed: %v", t.ID, reopenErr)
 		} else if n > 0 {
@@ -2819,8 +2822,11 @@ func (s *Server) taskScopeApproveBulk(w http.ResponseWriter, r *http.Request) {
 		approved = append(approved, sid)
 	}
 	wakeupFailed := false
-	if len(approved) > 0 && !isTerminalStatus(t.lifecycleSnapshot().Status) && s.taskRuntimeAvailable(t, "planner", "worker") {
-		if n, reopenErr := t.Store.ReopenIntentsByBlockedReason(db.IntentBlockedEgressScope); reopenErr != nil {
+	if len(approved) > 0 && !isTerminalStatus(t.lifecycleSnapshot().Status) {
+		if !s.taskRuntimeAvailable(t, "planner", "worker") {
+			wakeupFailed = true
+			log.Printf("[scope] task %s: bulk-approved scope while planner/worker runtime is unavailable; egress-blocked intents remain pending", t.ID)
+		} else if n, reopenErr := t.Store.ReopenIntentsByBlockedReason(db.IntentBlockedEgressScope); reopenErr != nil {
 			wakeupFailed = true
 			log.Printf("[scope] task %s: reopen egress-blocked intents failed: %v", t.ID, reopenErr)
 		} else if n > 0 {
@@ -4229,6 +4235,11 @@ func (s *Server) streamLogsFrom(w http.ResponseWriter, r *http.Request, sink *lo
 			// former per-subscriber queue size, even for a full ring.
 			if !ok {
 				return
+			}
+			if gap, ok := sink.gap(since); ok {
+				if !send(gap) {
+					return
+				}
 			}
 			if filter.empty() {
 				if !sendRecent(0, 256) {

@@ -963,13 +963,15 @@ func (c *Client) call(ctx context.Context, method string, params any) (json.RawM
 	c.mu.Unlock()
 	// Tell the server when a request is abandoned: without it a cancelled
 	// tools/call keeps running remotely. Best effort, bounded, never blocks the
-	// caller's return.
-	stopCancel := context.AfterFunc(ctx, func() {
-		nctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = c.notify(nctx, "notifications/cancelled", map[string]any{"requestId": id, "reason": "client cancelled the request"})
-	})
-	defer stopCancel()
+	// caller's return. MCP prohibits cancelling "initialize".
+	if method != "initialize" {
+		stopCancel := context.AfterFunc(ctx, func() {
+			nctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = c.notify(nctx, "notifications/cancelled", map[string]any{"requestId": id, "reason": "client cancelled the request"})
+		})
+		defer stopCancel()
+	}
 	resp, err := c.roundTrip(ctx, rpcRequest{JSONRPC: "2.0", ID: id, Method: method, Params: params}, true)
 	if err != nil {
 		return nil, err

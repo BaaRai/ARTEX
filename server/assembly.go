@@ -24,8 +24,9 @@ import (
 // defaults that could re-enable tools the operator disabled.
 var lastToolRows struct {
 	sync.RWMutex
-	rows []*db.Tool
-	gen  uint64
+	rows     []*db.Tool
+	gen      uint64
+	staleAll bool
 }
 
 func toolRowsGen() uint64 {
@@ -38,6 +39,7 @@ func rememberToolRows(rows []*db.Tool) {
 	lastToolRows.Lock()
 	lastToolRows.rows = rows
 	lastToolRows.gen++
+	lastToolRows.staleAll = false
 	lastToolRows.Unlock()
 }
 
@@ -45,19 +47,26 @@ func rememberToolRowsIfGen(rows []*db.Tool, gen uint64) {
 	lastToolRows.Lock()
 	if lastToolRows.gen == gen {
 		lastToolRows.rows = rows
+		lastToolRows.staleAll = false
 	}
 	lastToolRows.Unlock()
 }
 
 func cachedToolRows() []*db.Tool {
+	rows, _ := cachedToolRowsState()
+	return rows
+}
+
+func cachedToolRowsState() ([]*db.Tool, bool) {
 	lastToolRows.RLock()
 	defer lastToolRows.RUnlock()
-	return lastToolRows.rows
+	return lastToolRows.rows, lastToolRows.staleAll
 }
 
 // refreshToolRowsCache re-reads the tools table after a successful write, so a
 // later read failure cannot serve the pre-write binding (a tool the operator
-// just disabled or unbound). A failed refresh keeps the previous snapshot.
+// just disabled or unbound). If the refresh itself fails, the snapshot is
+// marked stale so fail-closed fallback does not reuse a stale enabled row.
 func refreshToolRowsCache(pg *db.DB) {
 	if pg == nil {
 		return
@@ -67,6 +76,7 @@ func refreshToolRowsCache(pg *db.DB) {
 	lastToolRows.Lock()
 	lastToolRows.gen++
 	gen := lastToolRows.gen
+	lastToolRows.staleAll = true
 	lastToolRows.Unlock()
 	rows, err := pg.ListTools()
 	if err != nil {
@@ -464,11 +474,22 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, trafficEnabled .
 		gen := toolRowsGen()
 		rows, err := pg.ListTools()
 		if err != nil {
-			if cached := cachedToolRows(); cached != nil {
+			if cached, staleAll := cachedToolRowsState(); cached != nil {
 				// Fail over to the last known bindings: code defaults could
-				// re-enable a tool the operator disabled.
-				log.Printf("[tools] failed to read tools table, reusing the last known bindings: %v", err)
-				rows = cached
+				// re-enable a tool the operator disabled. If a write happened
+				// whose refresh failed, treat cached rows as disabled so no
+				// newly disabled tool can be re-attached until a fresh read lands.
+				log.Printf("[tools] failed to read tools table, reusing the last known bindings (stale=%v): %v", staleAll, err)
+				if staleAll {
+					rows = make([]*db.Tool, len(cached))
+					for i, r := range cached {
+						cp := *r
+						cp.Enabled = false
+						rows[i] = &cp
+					}
+				} else {
+					rows = cached
+				}
 			} else {
 				log.Printf("[tools] failed to read tools table, passing through with code defaults: %v", err)
 				// Auto's base list is nil, and Norma reads nil as "use its own

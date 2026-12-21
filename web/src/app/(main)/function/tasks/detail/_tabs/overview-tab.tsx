@@ -163,10 +163,12 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     }
   }, [taskId]);
 
+  const scopeReqSeq = React.useRef(0);
   const loadScope = React.useCallback(async () => {
+    const seq = ++scopeReqSeq.current;
     try {
       const resp = await api.taskScope(taskId);
-      if (taskIdRef.current !== taskId) return;
+      if (taskIdRef.current !== taskId || seq !== scopeReqSeq.current) return;
       dispatch({ type: "scopeLoaded", rows: resp.scope });
     } catch {
       // Ignore: without an asset store the endpoint 503s and the scope card stays empty
@@ -317,6 +319,9 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   };
 
   const removeScope = async (row: TaskScopeRow) => {
+    // Invalidate any in-flight scope read (e.g. from approveScopeRow) so an
+    // earlier snapshot cannot restore the deleted row.
+    scopeReqSeq.current++;
     dispatch({ type: "scopeRemoved", id: row.id });
     try {
       await api.deleteTaskScope(taskId, row.id);

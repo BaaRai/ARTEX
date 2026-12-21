@@ -52,6 +52,9 @@ func syncMCPToolCache(save func(int64, []db.MCPTool) error, serverID int64, cach
 				entry.Schema = raw
 			}
 		}
+		if len(entry.Schema) == 0 {
+			entry.Schema = json.RawMessage(`{}`)
+		}
 		tools = append(tools, entry)
 	}
 	if sameMCPToolMetadata(cached, tools) {

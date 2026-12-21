@@ -24,12 +24,18 @@ type emittingCompactor struct {
 // The raw slice is not a good measure: the SDK retains the original history and
 // inserts a boundary plus summary, so len grows even on a successful
 // compaction. MessagesForAPI returns what the model actually sees.
+func contentBlockBytes(blocks []llm.ContentBlock) int {
+	n := 0
+	for _, blk := range blocks {
+		n += len(blk.Text) + len(blk.Thinking) + len(blk.Input) + contentBlockBytes(blk.Content)
+	}
+	return n
+}
+
 func visibleMessageBytes(msgs []llm.Message) int {
 	n := 0
 	for _, m := range msgs {
-		for _, blk := range m.Content {
-			n += len(blk.Text) + len(blk.Thinking) + len(blk.Input) + len(blk.Content)
-		}
+		n += contentBlockBytes(m.Content)
 	}
 	return n
 }

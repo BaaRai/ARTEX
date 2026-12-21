@@ -125,10 +125,16 @@ func TestRestoreTaskRuntimesRespectsConcurrencyCap(t *testing.T) {
 			queued++
 		}
 	}
-	// Other restored tasks can already hold admission slots and the started
-	// marker is set by the loop, so only the cap is exact: never more than 2
-	// started, the excess queued, and every task accounted for.
-	if started > 2 || queued < 1 || started+queued != len(tasks) {
-		t.Fatalf("restore bypassed the concurrency cap: started=%d queued=%d", started, queued)
+	// Count admission across all tasks in the manager so pre-existing tasks
+	// holding slots are accounted for while still guaranteeing that queuing
+	// every restored task fails this test.
+	allStarted := 0
+	for _, task := range m.List() {
+		if s.engine.Started(task.ID) {
+			allStarted++
+		}
+	}
+	if allStarted < 1 || started > 2 || queued < 1 || started+queued != len(tasks) {
+		t.Fatalf("restore violated cap or admitted nothing: allStarted=%d started=%d queued=%d", allStarted, started, queued)
 	}
 }

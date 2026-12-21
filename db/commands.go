@@ -3,7 +3,9 @@ package db
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
+	"sort"
 	"time"
 )
 
@@ -59,32 +61,59 @@ type ToolStat struct {
 func (d *DB) ToolStats(expID *int64, q string) ([]ToolStat, error) {
 	where, args, _ := commandFilter(expID, q)
 
+	// Group in Go for ExecuteExtraTool so we decode only the top-level
+	// tool_name JSON key (a regex can match a nested params.tool_name instead).
 	rows, err := d.Query(`
-SELECT COALESCE(NULLIF(CASE
-         WHEN u.tool = 'ExecuteExtraTool' THEN NULLIF(substring(COALESCE(u.detail,'') FROM '"tool_name"[[:space:]]*:[[:space:]]*"([^"]+)"'), '')
-         ELSE u.tool
-       END, ''), COALESCE(NULLIF(u.tool,''),'-')) AS tool,
-       COUNT(*) AS total,
-       COUNT(*) FILTER (WHERE COALESCE(r.is_error,false)) AS errors
+SELECT COALESCE(NULLIF(u.tool,''),'-') AS tool,
+       CASE WHEN u.tool = 'ExecuteExtraTool' THEN COALESCE(u.detail,'') ELSE '' END AS detail,
+       COALESCE(r.is_error, false) AS is_error
 FROM activity u
 LEFT JOIN activity r ON r.tool_use_id = u.tool_use_id AND r.kind = 'tool_result'
-`+where+`
-GROUP BY 1
-ORDER BY total DESC, tool ASC`, args...)
+`+where, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	out := []ToolStat{}
+	byTool := map[string]*ToolStat{}
 	for rows.Next() {
-		var s ToolStat
-		if err := rows.Scan(&s.Tool, &s.Total, &s.Errors); err != nil {
+		var tool, detail string
+		var isErr bool
+		if err := rows.Scan(&tool, &detail, &isErr); err != nil {
 			return nil, err
 		}
-		out = append(out, s)
+		if tool == "ExecuteExtraTool" && detail != "" {
+			var wrap struct {
+				ToolName string `json:"tool_name"`
+			}
+			if json.Unmarshal([]byte(detail), &wrap) == nil && wrap.ToolName != "" {
+				tool = wrap.ToolName
+			}
+		}
+		st, ok := byTool[tool]
+		if !ok {
+			st = &ToolStat{Tool: tool}
+			byTool[tool] = st
+		}
+		st.Total++
+		if isErr {
+			st.Errors++
+		}
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]ToolStat, 0, len(byTool))
+	for _, st := range byTool {
+		out = append(out, *st)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Total != out[j].Total {
+			return out[i].Total > out[j].Total
+		}
+		return out[i].Tool < out[j].Tool
+	})
+	return out, nil
 }
 
 // ListCommands returns tool executions (tool_use + paired tool_result) across all

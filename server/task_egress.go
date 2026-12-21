@@ -174,15 +174,16 @@ func (s *Server) taskEgressReconcile(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
 	// Admit the exec as a running-task operation: reject deleted, draining, or
-	// paused tasks atomically, and bind the exec context to the task's exec
-	// cancellation context so a concurrent pause stops it immediately.
+	// paused tasks atomically, and compose task-pause cancellation into the
+	// request-derived 60s context without losing its deadline.
 	if s.engine != nil {
 		if !s.engine.beginRunningTaskOperation(id) {
 			writeErr(w, http.StatusConflict, "task must be running to reconcile egress")
 			return
 		}
 		defer s.engine.decInflight(id)
-		ctx = s.engine.execContextFor(ctx, id)
+		stopPause := context.AfterFunc(s.engine.execContextFor(context.Background(), id), cancel)
+		defer stopPause()
 	}
 	// Carry the live capture state: an exec without it would rebuild the task's
 	// egress proxy unchained and silently stop traffic capture. Capture off is

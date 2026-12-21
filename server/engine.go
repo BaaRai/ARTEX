@@ -1821,7 +1821,14 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	// A run boundary is the right time to replay activities a transient store
 	// failure queued in the outbox; waiting for a restart would lose them from
 	// the live session and the trace pairing.
-	defer e.flushActivityOutbox(t)
+	flushedOutbox := false
+	flushOutbox := func() {
+		if !flushedOutbox {
+			flushedOutbox = true
+			e.flushActivityOutbox(t)
+		}
+	}
+	defer flushOutbox()
 	ledger, budgetErr := e.budgetFor(t.ID)
 	if budgetErr != nil {
 		// This intent was already claimed. Park it without starting a billable run.
@@ -2006,7 +2013,10 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		}
 	}
 	var controlErr error
-	defer func() { completeWork(controlErr) }()
+	defer func() {
+		flushOutbox()
+		completeWork(controlErr)
+	}()
 	if action == "pause" {
 		controlErr = t.Store.SettleIntentClaim(intent.ID, token, "paused")
 		if controlErr != nil {

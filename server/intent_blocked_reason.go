@@ -40,10 +40,18 @@ func blockedReasonFromError(err error) string {
 		return ""
 	}
 	msg := strings.ToLower(err.Error())
-	for _, sig := range []string{"not in task scope", "egress denied", "connect tunnel failed"} {
+	for _, sig := range []string{"not in task scope", "egress denied"} {
 		if strings.Contains(msg, sig) {
 			return db.IntentBlockedEgressScope
 		}
+	}
+	// Only treat CONNECT 403/407 tunnel refusals as scope denials; 502/503/504
+	// indicate upstream or DNS failures, not policy blocks.
+	if strings.Contains(msg, "connect tunnel failed") &&
+		!strings.Contains(msg, "response 502") &&
+		!strings.Contains(msg, "response 503") &&
+		!strings.Contains(msg, "response 504") {
+		return db.IntentBlockedEgressScope
 	}
 	raw := strings.ReplaceAll(err.Error(), "\x00", "")
 	line := strings.TrimSpace(strings.SplitN(raw, "\n", 2)[0])

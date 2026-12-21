@@ -887,7 +887,20 @@ func detectScanFormat(head []byte, path string) string {
 		return "generic-csv"
 	}
 	if _, _, ok := cutHostPort(first); ok {
-		return "naabu"
+		allEndpoints := true
+		for _, line := range strings.Split(text, "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			if _, _, ok := cutHostPort(line); !ok {
+				allEndpoints = false
+				break
+			}
+		}
+		if allEndpoints {
+			return "naabu"
+		}
 	}
 	return "generic-lines"
 }

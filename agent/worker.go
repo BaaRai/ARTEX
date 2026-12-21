@@ -123,8 +123,9 @@ const (
 	// WorkerChatBatchHeader marks a structured JSON batch emitted by
 	// mergePendingIntoRun so operator text containing marker-like lines can
 	// never be confused with batch boundaries.
-	WorkerChatBatchHeader = "<!-- ARTEX_WORKER_CHAT_BATCH:1 -->"
-	workerChatIntentLabel = "[New intent entered via human conversation]\n"
+	WorkerChatBatchHeader      = "<!-- ARTEX_WORKER_CHAT_BATCH:1 -->"
+	workerChatIntentLabel      = "[New intent entered via human conversation]\n"
+	workerChatBatchIntentLabel = "[New batched intent entered via human conversation]\n"
 )
 
 func workerChatMarker(requestID string) string {
@@ -244,18 +245,20 @@ func hasWorkerChatMessage(messages []llm.Message, requestID string) bool {
 		if i := strings.Index(text, "\n\n"+marker+"\n"+workerChatIntentLabel); i >= 0 {
 			return true
 		}
-		// Check structured batch members inside the turn body only.
+		// Only decode structured batches when the persisted turn carries the
+		// code-owned batch label (never for a single operator message whose
+		// text happens to match batch framing).
 		body := ""
 		switch {
 		case strings.HasPrefix(text, workerChatMarkerPrefix):
-			if idx := strings.Index(text, "\n"+workerChatIntentLabel); idx >= 0 {
-				body = text[idx+len("\n"+workerChatIntentLabel):]
+			if idx := strings.Index(text, "\n"+workerChatBatchIntentLabel); idx >= 0 {
+				body = text[idx+len("\n"+workerChatBatchIntentLabel):]
 			}
 		default:
 			if idx := strings.Index(text, "\n\n"+workerChatMarkerPrefix); idx >= 0 {
 				rest := text[idx+len("\n\n"):]
-				if j := strings.Index(rest, "\n"+workerChatIntentLabel); j >= 0 {
-					body = rest[j+len("\n"+workerChatIntentLabel):]
+				if j := strings.Index(rest, "\n"+workerChatBatchIntentLabel); j >= 0 {
+					body = rest[j+len("\n"+workerChatBatchIntentLabel):]
 				}
 			}
 		}
@@ -1160,13 +1163,17 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		}
 	}
 	if message != "" {
+		label := workerChatIntentLabel
+		if IsWorkerChatBatch(ctx) {
+			label = workerChatBatchIntentLabel
+		}
 		if alreadyRecorded {
 			input = "Continue executing the new intent entered in the previous human conversation. Do not repeat actions already completed."
 		} else if len(s.Messages()) > 0 {
-			input = workerChatMarker(requestID) + "\n[New intent entered via human conversation]\n" + message +
+			input = workerChatMarker(requestID) + "\n" + label + message +
 				"\n\nExecute this human input immediately; after completing it, decide from the context whether the original task needs to continue."
 		} else {
-			input += "\n\n" + workerChatMarker(requestID) + "\n[New intent entered via human conversation]\n" + message +
+			input += "\n\n" + workerChatMarker(requestID) + "\n" + label + message +
 				"\n\nExecute this human input first."
 		}
 	}

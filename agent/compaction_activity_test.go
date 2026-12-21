@@ -73,3 +73,35 @@ func TestEmittingCompactorMeasuresModelVisibleMessages(t *testing.T) {
 		t.Fatalf("activity = %+v", got)
 	}
 }
+
+func TestEmittingCompactorReportsMicroCompactionNestedToolResult(t *testing.T) {
+	var got []db.Activity
+	toolUse := llm.Message{
+		Role:    llm.RoleAssistant,
+		Content: []llm.ContentBlock{{Type: "tool_use", ID: "call_1", Name: "Bash"}},
+	}
+	before := []llm.Message{toolUse, {
+		Role: llm.RoleUser,
+		Content: []llm.ContentBlock{{
+			Type:      "tool_result",
+			ToolUseID: "call_1",
+			Content:   []llm.ContentBlock{llm.TextBlock(strings.Repeat("x", 200))},
+		}},
+	}}
+	after := []llm.Message{toolUse, {
+		Role: llm.RoleUser,
+		Content: []llm.ContentBlock{{
+			Type:      "tool_result",
+			ToolUseID: "call_1",
+			Content:   []llm.ContentBlock{llm.TextBlock("cleared")},
+		}},
+	}}
+	c := emittingCompactor{
+		inner: stubCompactor{preOut: after},
+		emit:  func(a db.Activity) { got = append(got, a) },
+	}
+	c.Pre(context.Background(), before, 0)
+	if len(got) != 1 || !strings.Contains(got[0].Summary, "2 → 2") {
+		t.Fatalf("micro-compaction activity = %+v, want 2 → 2", got)
+	}
+}

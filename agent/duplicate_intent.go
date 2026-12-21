@@ -116,7 +116,7 @@ func findDuplicateIntent(summary string, assets, parents []int64, existing []*db
 		// complete sets: a shared /login does not make {/login,/users} and
 		// {/login,/admin} the same work. The stagnation matcher keeps the
 		// intersection test, which only asks whether they can be the same work.
-		if explicitMethodsConflict(newMethods, intentExplicitMethods(other)) {
+		if explicitSetsDiffer(newMethods, intentExplicitMethods(other)) {
 			continue
 		}
 		if explicitSetsDiffer(newPaths, intentExplicitPaths(other)) {
@@ -159,10 +159,10 @@ func findDuplicateIntent(summary string, assets, parents []int64, existing []*db
 			if explicitSetsDiffer(intentExplicitEndpoints(summary), intentExplicitEndpoints(other)) {
 				continue
 			}
-			// Conflicting vulnerability classes are different work even when the
-			// wording is nearly identical: "fuzz login for SQLi" is not "fuzz
-			// login for XSS". Only a known, differing class on both sides counts.
-			if a, b := classifyVulnText(strings.ToLower(summary)), classifyVulnText(strings.ToLower(other)); a != "" && b != "" && a != b {
+			// Compare all recognized vulnerability classes: "SSRF and XSS" is
+			// different work from "SSRF and SQLi". Only identical sets (or a
+			// side with no recognized class) stay eligible for deduplication.
+			if a, b := intentVulnClasses(strings.ToLower(summary)), intentVulnClasses(strings.ToLower(other)); len(a) > 0 && len(b) > 0 && explicitSetsDiffer(a, b) {
 				continue
 			}
 		}
@@ -243,6 +243,11 @@ func intentExplicitPaths(s string) map[string]struct{} {
 		}
 		add(p)
 	}
+	for _, m := range intentSchemelessURLRe.FindAllStringSubmatch(s, -1) {
+		if m[2] != "" {
+			add(m[2])
+		}
+	}
 	return out
 }
 
@@ -261,6 +266,42 @@ func intentExplicitHosts(s string) map[string]struct{} {
 	}
 	return out
 }
+
+// intentVulnClasses collects every recognized vulnerability class mentioned in
+// low so multi-class directions (e.g. "SSRF and XSS" vs "SSRF and SQLi") stay
+// distinct in duplicate matching.
+func intentVulnClasses(low string) map[string]struct{} {
+	out := map[string]struct{}{}
+	if containsWord(low, "rce", "cmdi") || containsAny(low, "command injection", "command_injection", "code execution", "code_execution") {
+		out["rce"] = struct{}{}
+	}
+	if containsWord(low, "lfi") || containsAny(low, "path traversal", "path_traversal", "arbitrary file read", "file_read", "file read", "directory traversal", "directory_traversal") {
+		out["file_read"] = struct{}{}
+	}
+	if containsWord(low, "ssrf") || containsAny(low, "server-side request forgery", "server_side_request_forgery") {
+		out["ssrf"] = struct{}{}
+	}
+	if containsWord(low, "sqli") || containsAny(low, "sql injection", "sql_injection") {
+		out["sqli"] = struct{}{}
+	}
+	if containsWord(low, "xss") || containsAny(low, "cross-site scripting", "cross_site_scripting") {
+		out["xss"] = struct{}{}
+	}
+	if containsWord(low, "csrf", "xsrf") || containsAny(low, "cross-site request forgery", "cross_site_request_forgery") {
+		out["csrf"] = struct{}{}
+	}
+	if containsWord(low, "bola", "idor") || containsAny(low, "broken object", "broken_object") {
+		out["bola"] = struct{}{}
+	}
+	if containsAny(low, "upload", "unrestricted file", "unrestricted_file") {
+		out["upload"] = struct{}{}
+	}
+	return out
+}
+
+// intentSchemelessURLRe matches bare host/path references (requiring a dot in
+// the hostname so prose like "read/write" is ignored).
+var intentSchemelessURLRe = regexp.MustCompile(`(?i)(?:^|[\s"'(\[])((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}(?::\d{1,5})?)(/[^\s"'<>?#)\]]*)`)
 
 // intentURLTargetRe captures scheme, host (including bracketed IPv6), optional
 // explicit port, and optional path from an explicit http(s) URL.
@@ -298,6 +339,15 @@ func intentExplicitURLTargets(s string) map[string]struct{} {
 			p = "/"
 		}
 		out[strings.ToLower(m[2])+":"+effectiveURLPort(m[1], m[3])+p] = struct{}{}
+	}
+	if len(out) == 0 {
+		for _, m := range intentSchemelessURLRe.FindAllStringSubmatch(s, -1) {
+			p := m[2]
+			if p == "" {
+				p = "/"
+			}
+			out[strings.ToLower(m[1])+p] = struct{}{}
+		}
 	}
 	return out
 }

@@ -83,6 +83,7 @@ func directionGroupKey(summary string) string {
 	for _, set := range []map[string]struct{}{
 		intentExplicitPaths(summary),
 		intentExplicitEndpoints(summary),
+		intentExplicitURLTargets(summary),
 		intentExplicitQueryParams(summary),
 		intentExplicitActors(summary),
 	} {
@@ -123,6 +124,9 @@ func stagnationIntentMatch(entries []map[string]any, summary, host string) (map[
 				// Digits are collapsed by the fingerprint: the same wording
 				// on another port or as another actor is different work.
 				if explicitSetsDiffer(intentExplicitEndpoints(dir), intentExplicitEndpoints(summary)) {
+					continue
+				}
+				if explicitSetsDiffer(intentExplicitURLTargets(dir), intentExplicitURLTargets(summary)) {
 					continue
 				}
 				// Parameter names are digit-collapsed too: field1 and field2

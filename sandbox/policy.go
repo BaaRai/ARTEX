@@ -782,7 +782,7 @@ func EgressReasonCode(err error) string {
 		return EgressReasonInvalidPort
 	case strings.Contains(msg, "not in task scope"):
 		return EgressReasonNotInScope
-	case strings.Contains(msg, "resolved only to disallowed"):
+	case strings.Contains(msg, "hard-denied") || strings.Contains(msg, "never allowed") || strings.Contains(msg, "resolved only to disallowed"):
 		return EgressReasonNeverAllowed
 	case strings.Contains(msg, " is blocked") || strings.Contains(msg, "block rule") || strings.Contains(msg, "blocked by"):
 		return EgressReasonDenyRule
@@ -836,6 +836,9 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 		}
 		if r, hit := p.deniedAddr(addr); hit {
 			return addr, fmt.Errorf("egress denied: IP %s is %s", addr, denyReason(r))
+		}
+		if p.inNever(addr) {
+			return addr, fmt.Errorf("egress denied: IP %s is hard-denied by runner policy (never allowed)", addr)
 		}
 		if !p.ipInScopeCIDR(addr) {
 			return addr, fmt.Errorf("egress denied: IP %s is not in task scope CIDRs%s", addr, egressScopeHint)

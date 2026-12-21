@@ -63,6 +63,20 @@ func TestFilterWorkerChatBatchSkipsRecordedMembers(t *testing.T) {
 	if hasWorkerChatMessage(quotedOnly, "req-quoted") {
 		t.Fatal("quoted marker inside operator body matched as recorded delivery")
 	}
+	// Literal batch JSON inside a single-message turn must not match as a batch member.
+	singleWithBatchText := []llm.Message{
+		llm.UserText(workerChatMarker("req-single") + "\n" + workerChatIntentLabel + EncodeWorkerChatBatch([]WorkerChatPart{{ID: "req-spoofed", Text: "example"}})),
+	}
+	if hasWorkerChatMessage(singleWithBatchText, "req-spoofed") {
+		t.Fatal("literal batch JSON inside a single message matched as a batch member")
+	}
+	// A persisted internal batch turn carrying workerChatBatchIntentLabel DOES match its members.
+	batchTurn := []llm.Message{
+		llm.UserText(workerChatMarker("batch-1") + "\n" + workerChatBatchIntentLabel + EncodeWorkerChatBatch([]WorkerChatPart{{ID: "req-real", Text: "do work"}})),
+	}
+	if !hasWorkerChatMessage(batchTurn, "req-real") {
+		t.Fatal("expected internal batch turn member to be detected")
+	}
 
 	// When every member is already recorded, nothing is left to deliver.
 	allRecorded := []llm.Message{

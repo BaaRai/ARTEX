@@ -103,7 +103,7 @@ func TestIntentMessageQueue(t *testing.T) {
 	if err := es.AckIntentMessages(id, token, []string{"req-2"}); err != nil {
 		t.Fatalf("ack req-2: %v", err)
 	}
-	if rest, _ := es.PendingIntentMessages(id); len(rest) != 0 {
-		t.Fatalf("queue not cleared: %+v", rest)
+	if rest, err := es.PendingIntentMessages(id); err != nil || len(rest) != 0 {
+		t.Fatalf("queue not cleared: %+v err=%v", rest, err)
 	}
 }

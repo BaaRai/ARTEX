@@ -502,6 +502,8 @@ func (s *mcpServer) serve(ctx context.Context, in io.Reader, out io.Writer) erro
 		}
 		// JSON-RPC batch: the 2025-03-26 revision requires receiving arrays.
 		// Notifications produce no response and are dropped from the batch reply.
+		// Cap batch size before dispatch so aggregate responses cannot exhaust memory.
+		const maxJSONRPCBatchSize = 64
 		if line[0] == '[' {
 			var batch []json.RawMessage
 			if err := json.Unmarshal(line, &batch); err != nil {
@@ -510,7 +512,7 @@ func (s *mcpServer) serve(ctx context.Context, in io.Reader, out io.Writer) erro
 				}
 				continue
 			}
-			if len(batch) == 0 {
+			if len(batch) == 0 || len(batch) > maxJSONRPCBatchSize {
 				if writeErr := writeInvalidRequest(); writeErr != nil {
 					return writeErr
 				}
