@@ -149,4 +149,31 @@ func TestTrafficReplayAuthorizedStateChangeThreeTimesPG(t *testing.T) {
 	if got := debits.Load(); got != 3 {
 		t.Fatalf("failed controls changed state: debits=%d, want 3", got)
 	}
+
+	finding, err := g.s.evidenceStore().Record(ctx, db.RecordFindingInput{
+		TaskID: taskID, ExplorationID: task.ExpID, Worker: "test", VulnClass: "TEST_REPLAY",
+		Name: "Replay evidence ownership", Severity: "medium", Summary: "controlled replay evidence",
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound, err := g.s.toolBindFindingTraffic().Call(ctx, execJSON(t, map[string]any{
+		"finding_id": finding.FindingID, "traffic_refs": []db.TrafficRef{{TrafficID: lastID}},
+	}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bound.IsError {
+		t.Fatalf("owning task could not bind replay evidence: %s", bound.Flatten())
+	}
+	deleted, err := g.m.DeleteTask(task.ID, DeleteTaskOptions{DeleteTraffic: true, DeleteFindings: true, DeleteAssets: true, DeleteLLMRecords: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deleted.TrafficDeleted == 0 {
+		t.Fatal("task cleanup did not select replay evidence")
+	}
+	if _, _, err := store.Get(lastID); err == nil {
+		t.Fatal("task cleanup retained authenticated replay evidence")
+	}
 }

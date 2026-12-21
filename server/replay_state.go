@@ -156,6 +156,15 @@ func cloneReplayRequest(in replayRequest) replayRequest {
 	return out
 }
 
+// newEphemeralTemplateID reserves a process-local template key that cannot be
+// mistaken for a durable traffic exchange.
+func (r *replayRegistry) newEphemeralTemplateID() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.nextTemplate++
+	return fmt.Sprintf("ephemeral-%d", r.nextTemplate)
+}
+
 func (r *replayRegistry) template(owner replayOwner, actor, session, id string) (replayRequest, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

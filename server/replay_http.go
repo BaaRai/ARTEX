@@ -280,13 +280,23 @@ func (s *Server) runTrafficReplay(ctx context.Context, raw json.RawMessage, tc *
 	}
 	recorded := cloneReplayRequest(req)
 	recorded.URL = u.String()
-	exchangeID, err := s.m.traffic.RecordReplay(traffic.ReplayExchange{
-		Method: req.Method, URL: u.String(), Status: resp.StatusCode, ContentType: resp.Header.Get("Content-Type"),
-		ReqHead: replayRequestHead(httpReq, req.Headers, len(req.Body)), RespHead: replayResponseHead(resp),
-		Request: req.Body, Response: respBody, RequestLen: len(req.Body), ResponseLen: respLen,
-	})
-	if err != nil {
-		return actool.Errorf("replay completed but evidence recording failed")
+	exchangeID := ""
+	recording := "task"
+	if owner.TaskID > 0 {
+		exchangeID, err = s.m.traffic.RecordReplay(traffic.ReplayExchange{
+			TaskID: owner.TaskID, Method: req.Method, URL: u.String(), Status: resp.StatusCode, ContentType: resp.Header.Get("Content-Type"),
+			ReqHead: replayRequestHead(httpReq, req.Headers, len(req.Body)), RespHead: replayResponseHead(resp),
+			Request: req.Body, Response: respBody, RequestLen: len(req.Body), ResponseLen: respLen,
+		})
+		if err != nil {
+			return actool.Errorf("replay completed but evidence recording failed")
+		}
+	} else {
+		// Conversation-only replay has no authoritative task owner. Keep its
+		// template process-local instead of retaining authenticated traffic with
+		// no task scope or deletion lifecycle.
+		exchangeID = registry.newEphemeralTemplateID()
+		recording = "ephemeral_conversation"
 	}
 	if err := registry.storeTemplate(exchangeID, owner, in.Actor, in.Session, recorded); err != nil {
 		return actool.Errorf("replay was recorded, but its ephemeral template could not be retained: " + err.Error())
@@ -296,15 +306,20 @@ func (s *Server) runTrafficReplay(ctx context.Context, raw json.RawMessage, tc *
 	if in.CookieContinuity {
 		updated, dropped = registry.storeCookies(owner, in.Actor, in.Session, u, selected, resp.Cookies(), time.Now())
 	}
+	redaction := "Response bodies, credential values and cookie values are omitted. Use traffic_get with exchange_id for the ordinary evidence view."
+	if owner.TaskID == 0 {
+		redaction = "Response bodies, credential values and cookie values are omitted. Conversation-only replay evidence is not persisted; exchange_id is an ephemeral replay template reference."
+	}
 	result := map[string]any{
 		"exchange_id":        exchangeID,
+		"evidence_recording": recording,
 		"status":             resp.StatusCode,
 		"actor":              in.Actor,
 		"session":            in.Session,
 		"response_bytes":     respLen,
 		"response_truncated": truncated,
 		"template":           isTemplate,
-		"redaction":          "Response bodies, credential values and cookie values are omitted. Use traffic_get with exchange_id for the ordinary evidence view.",
+		"redaction":          redaction,
 	}
 	if in.CookieContinuity {
 		result["cookies_updated"] = updated

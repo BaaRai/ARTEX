@@ -80,10 +80,17 @@ func (t *Traffic) RecordExternal(e ExternalExchange) error {
 	return nil
 }
 
-// insertExchange writes the index row, the body row, blob references and the
-// FTS entry inside one transaction. record() and RecordExternal share it so
-// both capture paths stay byte-identical in storage layout.
+// insertExchange writes an unowned external exchange. Server-generated records
+// with a task owner use insertExchangeForTask so their ownership is committed in
+// the same transaction as the bodies, blobs and index entries.
 func (t *Traffic) insertExchange(id string, ts int64, host, method, urlTemplate, rawURL string, status int, contentType string, reqLen, respLen int, reqHead string, reqB storedBody, respHead string, respB storedBody) error {
+	return t.insertExchangeForTask(id, ts, host, method, urlTemplate, rawURL, status, contentType, reqLen, respLen, reqHead, reqB, respHead, respB, "")
+}
+
+// insertExchangeForTask writes the index row, the body row, blob references and
+// the FTS entry inside one transaction. record() and RecordExternal share it so
+// both capture paths stay byte-identical in storage layout.
+func (t *Traffic) insertExchangeForTask(id string, ts int64, host, method, urlTemplate, rawURL string, status int, contentType string, reqLen, respLen int, reqHead string, reqB storedBody, respHead string, respB storedBody, taskID string) error {
 	tx, err := t.db.Begin()
 	if err != nil {
 		return fmt.Errorf("beginning transaction: %w", err)
@@ -95,9 +102,13 @@ func (t *Traffic) insertExchange(id string, ts int64, host, method, urlTemplate,
 	if _, err := tx.Exec(`DELETE FROM exchange_rewrites WHERE exchange_id=?`, id); err != nil {
 		return fmt.Errorf("clearing rewrite trace: %w", err)
 	}
-	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
-VALUES(?,?,?,?,?,?,?,?,?,?,'')`,
-		id, ts, host, method, urlTemplate, rawURL, status, contentType, reqLen, respLen)
+	var owner any
+	if taskID != "" {
+		owner = taskID
+	}
+	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id)
+VALUES(?,?,?,?,?,?,?,?,?,?,'',?)`,
+		id, ts, host, method, urlTemplate, rawURL, status, contentType, reqLen, respLen, owner)
 	if err != nil {
 		return fmt.Errorf("writing index: %w", err)
 	}

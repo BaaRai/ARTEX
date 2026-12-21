@@ -2028,9 +2028,10 @@ func (m *Manager) extractLessons(taskID int64) {
 	}
 }
 
-// DeleteTask removes a task and optionally its related global data. Traffic has
-// no task-id column, so related exchanges are resolved by exact hosts from the
-// task's asset rows. Files are staged before the database operation; traffic is
+// DeleteTask removes a task and optionally its related global data. Legacy
+// captures are resolved by exact hosts from the task's asset rows; replay and
+// other explicitly owned exchanges are also selected by their server-owned task
+// ID. Files are staged before the database operation; traffic is
 // staged while PostgreSQL excludes asset/anchor writers. Both are restored on a
 // database failure and purged only after its commit.
 func (m *Manager) DeleteTask(id string, opts DeleteTaskOptions) (DeleteTaskResult, error) {
@@ -2061,10 +2062,7 @@ func (m *Manager) DeleteTask(id string, opts DeleteTaskOptions) (DeleteTaskResul
 	var prepare func(pgdb.TaskDeletePreparation) error
 	if opts.DeleteTraffic && m.traffic != nil {
 		prepare = func(p pgdb.TaskDeletePreparation) error {
-			if len(p.TrafficHosts) == 0 {
-				return nil
-			}
-			trafficStage, err = m.traffic.StageDeleteHostsExact(p.TrafficHosts)
+			trafficStage, err = m.traffic.StageDeleteTask(n, p.TrafficHosts)
 			if err != nil {
 				return err
 			}

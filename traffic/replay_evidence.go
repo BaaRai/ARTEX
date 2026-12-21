@@ -3,6 +3,7 @@ package traffic
 import (
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -11,10 +12,11 @@ import (
 
 // ReplayExchange is one deliberately recorded exploit-replay exchange. Unlike
 // ExternalExchange, request and response heads retain every header occurrence,
-// including repeated Cookie, Set-Cookie and challenge headers. Task/actor/session
-// ownership deliberately does not live here: replay templates are ephemeral and
-// owned by the caller, while this is an ordinary traffic evidence record.
+// including repeated Cookie, Set-Cookie and challenge headers. TaskID comes from
+// the server-derived run context, never from replay input. Actor/session/template
+// ownership remains process-local in the replay registry.
 type ReplayExchange struct {
+	TaskID      int64
 	Method      string
 	URL         string
 	Status      int
@@ -34,6 +36,9 @@ type ReplayExchange struct {
 func (t *Traffic) RecordReplay(e ReplayExchange) (string, error) {
 	if t == nil || t.db == nil {
 		return "", fmt.Errorf("traffic recording store unavailable")
+	}
+	if e.TaskID <= 0 {
+		return "", fmt.Errorf("replay evidence requires an owning task")
 	}
 	u, err := url.Parse(e.URL)
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
@@ -61,8 +66,8 @@ func (t *Traffic) RecordReplay(e ReplayExchange) (string, error) {
 	respB := t.spill(e.Response, e.ContentType)
 	now := time.Now()
 	id := t.newExchangeID(now)
-	if err := t.insertExchange(id, now.Unix(), u.Hostname(), method, db.TemplatePath(u.EscapedPath()), u.String(), status, e.ContentType,
-		reqLen, respLen, e.ReqHead, reqB, e.RespHead, respB); err != nil {
+	if err := t.insertExchangeForTask(id, now.Unix(), u.Hostname(), method, db.TemplatePath(u.EscapedPath()), u.String(), status, e.ContentType,
+		reqLen, respLen, e.ReqHead, reqB, e.RespHead, respB, strconv.FormatInt(e.TaskID, 10)); err != nil {
 		return "", fmt.Errorf("record replay exchange: %w", err)
 	}
 	return id, nil

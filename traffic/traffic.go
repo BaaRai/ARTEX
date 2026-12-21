@@ -2580,6 +2580,28 @@ func (t *Traffic) StageDeleteHostsExact(hosts []string) (*HostDeleteStage, error
 	return t.stageDeleteHostsExact(hosts, 0, 0)
 }
 
+// StageDeleteTask prepares deletion of both exclusive-host traffic and records
+// explicitly owned by a task. The latter includes authenticated replay evidence,
+// which can exist before any task asset names its host.
+func (t *Traffic) StageDeleteTask(taskID int64, hosts []string) (*HostDeleteStage, error) {
+	if taskID <= 0 {
+		return nil, errors.New("task id must be positive")
+	}
+	stage, err := t.stageDeleteHostsExact(hosts, 0, 0)
+	if err != nil {
+		return nil, err
+	}
+	n, err := t.deleteWhere(stage.tx, `task_id=?`, strconv.FormatInt(taskID, 10))
+	if err != nil {
+		if rollbackErr := stage.Rollback(); rollbackErr != nil {
+			return nil, errors.Join(err, rollbackErr)
+		}
+		return nil, err
+	}
+	stage.deleted += n
+	return stage, nil
+}
+
 // StageDeleteHostsExactForArchive ties the reversible traffic deletion to a
 // persistent task archive. Startup recovery uses archiveCommitted to decide
 // whether an interrupted stage must be completed or rolled back.
