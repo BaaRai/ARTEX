@@ -3,6 +3,7 @@ package chatbridge
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestSafeTextMasksCredentialsWithReservedCharacters pins the leak: a password
@@ -82,5 +83,43 @@ func TestSafeTextMasksTheWholeCredentialWhenThePasswordHoldsAt(t *testing.T) {
 		if got := SafeText(in, nil, 0); got != want {
 			t.Errorf("SafeText(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// TestSafeTextMasksNestedAndMarkedCredentials covers the review cases on the
+// rewritten reader: a URL nested in a query, a userinfo whose user part the
+// explicit-secret pass already replaced (so it looks like a bracket group), a
+// password that holds both '@' and '.', and a credential followed by a path
+// that holds its own '@'.
+func TestSafeTextMasksNestedAndMarkedCredentials(t *testing.T) {
+	for in, want := range map[string]string{
+		"see https://public.example/?next=https://u:passw0rd@private.example/x": "see https://public.example/?next=https://[redacted]@private.example/x",
+		"see https://user:p@ss.word@host.example/x":                             "see https://[redacted]@host.example/x",
+		"see https://u:pa/ss@host.example/a@b.com":                              "see https://[redacted]@host.example/a@b.com",
+	} {
+		if got := SafeText(in, nil, 0); got != want {
+			t.Errorf("SafeText(%q) = %q, want %q", in, got, want)
+		}
+	}
+	// The user part already replaced by the explicit-secret pass must not stop
+	// the password from being masked.
+	if got, want := SafeText("https://alice:hunter2@example.com/x", []string{"alice"}, 0), "https://[redacted]@example.com/x"; got != want {
+		t.Errorf("SafeText with an explicit secret = %q, want %q", got, want)
+	}
+}
+
+// TestMaskURLUserinfoLinear keeps a long run of '@' from making the scan
+// quadratic: the review measured seconds on an 80 000-character token.
+func TestMaskURLUserinfoLinear(t *testing.T) {
+	token := "see https://u:p" + strings.Repeat("@", 80000) + "x"
+	done := make(chan string, 1)
+	go func() { done <- SafeText(token, nil, 0) }()
+	select {
+	case out := <-done:
+		if strings.Contains(out, strings.Repeat("@@@@", 4)) && !strings.Contains(out, Redacted) {
+			t.Fatalf("the run was not masked: %q", out[:80])
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("SafeText did not finish on an 80 000-character token")
 	}
 }

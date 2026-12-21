@@ -11,14 +11,19 @@ import (
 // with no credential alone:
 //
 //   - A '[' starts an IPv6 authority, which ends at ']': only an '@' inside it
-//     is a credential.
-//   - With no '/', '?' or '#' before the first '@', everything before it is the
-//     credential.
+//     is a credential. A bracket group with no ':' is not an address (the
+//     explicit-secret pass leaves "[redacted]" in a userinfo), so it is read as
+//     a credential instead.
+//   - With no '/', '?' or '#' before the first '@', that run is the credential.
 //   - Otherwise a ':' in the authority (the part before the first '/', '?' or
 //     '#') makes it a credential, unless the text after that ':' is a port
 //     number, which is a host:port and not a password.
-//   - The credential then ends at the last '@' that is followed by a host: an
-//     '@' in a path stays in the path.
+//   - The credential then ends at the last '@' whose preceding gap holds no
+//     '/', '?' or '#': a delimiter before the next '@' means the credential
+//     already ended and the rest is a path.
+//
+// Every token is scanned for further URLs, so a URL nested in a query is masked
+// too, and the scan is linear in the text length.
 func maskURLUserinfo(s string) string {
 	var b strings.Builder
 	for {
@@ -28,17 +33,18 @@ func maskURLUserinfo(s string) string {
 			return b.String()
 		}
 		b.WriteString(s[:loc[1]])
-		rest := s[loc[1]:]
-		token, after := rest, ""
-		if end := strings.IndexAny(rest, " \t\r\n\v\f"); end >= 0 {
-			token, after = rest[:end], rest[end:]
+		s = s[loc[1]:]
+		token := s
+		if end := strings.IndexAny(s, " \t\r\n\v\f"); end >= 0 {
+			token = s[:end]
 		}
-		if userinfo, ok := urlCredential(token); ok {
-			b.WriteString(Redacted + "@" + userinfo)
-		} else {
-			b.WriteString(token)
+		userinfo, ok := urlCredential(token)
+		if !ok {
+			// No credential here: look inside the token for another URL.
+			continue
 		}
-		s = after
+		b.WriteString(Redacted + "@")
+		s = userinfo
 	}
 }
 
@@ -47,13 +53,12 @@ func maskURLUserinfo(s string) string {
 func urlCredential(token string) (string, bool) {
 	if strings.HasPrefix(token, "[") {
 		close := strings.IndexByte(token, ']')
-		if close < 0 {
+		if close > 0 && strings.IndexByte(token[:close], ':') > 0 {
+			if at := strings.IndexByte(token[:close], '@'); at >= 0 {
+				return token[at+1:], true
+			}
 			return "", false
 		}
-		if at := strings.IndexByte(token[:close], '@'); at >= 0 {
-			return token[at+1:], true
-		}
-		return "", false
 	}
 	first := strings.IndexByte(token, '@')
 	if first < 0 {
@@ -62,16 +67,7 @@ func urlCredential(token string) (string, bool) {
 	pre := token[:first]
 	if !strings.ContainsAny(pre, "/?#") {
 		// "user:pass@host", "token@host", or a password that itself holds '@'.
-		end := first
-		if strings.Contains(pre, ":") {
-			for at := nextAt(token, first+1); at >= 0; at = nextAt(token, at+1) {
-				if between := token[first+1 : at]; strings.ContainsAny(between, "./?#") {
-					break
-				}
-				end = at
-			}
-		}
-		return token[end+1:], true
+		return token[credentialEnd(token, first)+1:], true
 	}
 	authority := pre
 	if cut := strings.IndexAny(pre, "/?#"); cut >= 0 {
@@ -81,29 +77,24 @@ func urlCredential(token string) (string, bool) {
 	if colon < 0 || isPortNumber(authority[colon+1:]) {
 		return "", false
 	}
-	// The password itself may hold '@'. End the credential at the last '@' that
-	// is followed by a host, so a later '@' in a path stays in the path.
-	end := first
-	for at := first; at >= 0; at = nextAt(token, at+1) {
-		host := token[at+1:]
-		if cut := strings.IndexAny(host, "/?#"); cut >= 0 {
-			host = host[:cut]
-		}
-		if strings.ContainsAny(host, ".:") || strings.EqualFold(host, "localhost") {
-			end = at
-		}
-	}
-	return token[end+1:], true
+	return token[credentialEnd(token, first)+1:], true
 }
 
-func nextAt(s string, from int) int {
-	if from >= len(s) {
-		return -1
+// credentialEnd walks the '@' positions after first and returns the last one
+// whose preceding gap holds no '/', '?' or '#'.
+func credentialEnd(token string, first int) int {
+	end := first
+	for {
+		next := strings.IndexByte(token[end+1:], '@')
+		if next < 0 {
+			return end
+		}
+		next += end + 1
+		if strings.ContainsAny(token[end+1:next], "/?#") {
+			return end
+		}
+		end = next
 	}
-	if i := strings.IndexByte(s[from:], '@'); i >= 0 {
-		return from + i
-	}
-	return -1
 }
 
 // isPortNumber reports whether s is a port and nothing else: digits up to the
