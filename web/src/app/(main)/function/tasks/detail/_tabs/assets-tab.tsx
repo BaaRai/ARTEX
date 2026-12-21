@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -390,7 +390,7 @@ export function AssetsTab({ taskId }: { taskId: string }) {
     queryKey: listKey,
     queryFn: () =>
       dsl ? api.searchTaskAssets(taskId, dsl, tab, size, page * size) : api.taskAssets(taskId, tab, size, page * size),
-    placeholderData: keepPreviousData,
+    placeholderData: (previous, previousQuery) => (previousQuery?.queryKey[1] === taskId ? previous : undefined),
     refetchInterval: 10_000,
     ...POLL,
   });

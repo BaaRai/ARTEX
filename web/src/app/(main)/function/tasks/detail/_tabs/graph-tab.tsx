@@ -1,6 +1,6 @@
 "use client";
 
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 
 import { ExplorationGraph } from "@/components/exploration-graph";
 import { Card, CardContent } from "@/components/ui/card";
@@ -16,7 +16,6 @@ export function GraphTab({ taskId }: { taskId: string }) {
   const graph = useQuery({
     queryKey: queryKeys.explorationGraph(taskId),
     queryFn: () => api.explorationGraph(taskId),
-    placeholderData: keepPreviousData,
     refetchInterval: 20000,
     ...POLL,
   }).data;
