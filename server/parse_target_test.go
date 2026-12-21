@@ -37,6 +37,16 @@ func TestParseTargetURLFollowedByPunctuation(t *testing.T) {
 	}
 }
 
+func TestGoalHostWithIPv4PrefixIsNotTheIP(t *testing.T) {
+	goal := "Audit 10.0.0.1.nip.io:8080 for SQL injection"
+	if scheme, host, port, ok := parseTarget(goal); !ok || scheme != "http" || host != "10.0.0.1.nip.io" || port != 8080 {
+		t.Errorf("parseTarget(%q) = (%q, %q, %d, %v); want (http, 10.0.0.1.nip.io, 8080, true)", goal, scheme, host, port, ok)
+	}
+	if kind, value, u, ok := parseInitialGoalTarget(goal, nil, false); !ok || kind != "subdomain" || value != "10.0.0.1.nip.io" || u != "http://10.0.0.1.nip.io:8080" {
+		t.Errorf("parseInitialGoalTarget(%q) = (%q, %q, %q, %v); want (subdomain, 10.0.0.1.nip.io, http://10.0.0.1.nip.io:8080, true)", goal, kind, value, u, ok)
+	}
+}
+
 func TestParseTargetSkipsAndroidPackagesAndKeepsWebDomains(t *testing.T) {
 	nonWebCases := []string{
 		"Assess Android APK oversecured.ovaa for security vulnerabilities",
