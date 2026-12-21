@@ -60,6 +60,10 @@ func TestGoalTargetIPv4Controls(t *testing.T) {
 		{"Audit 10.0.0.1:8080 for SQL injection", "http", "10.0.0.1", 8080, "ip", "http://10.0.0.1:8080"},
 		{"Audit 10.0.0.1.", "http", "10.0.0.1", 80, "ip", "http://10.0.0.1"},
 		{"Audit http://10.0.0.1/ for XSS", "http", "10.0.0.1", 80, "ip", "http://10.0.0.1/"},
+		{"Scan 10.0.0.1-10.0.0.20", "http", "10.0.0.1", 80, "ip", "http://10.0.0.1"},
+		{"Scan 10.0.0.1-20", "http", "10.0.0.1", 80, "ip", "http://10.0.0.1"},
+		{"Scan 10.0.0.1:8080-8090", "http", "10.0.0.1", 8080, "ip", "http://10.0.0.1:8080"},
+		{"Audit 10.0.0.1.Then report", "http", "10.0.0.1", 80, "ip", "http://10.0.0.1"},
 	}
 	for _, c := range cases {
 		scheme, host, port, ok := parseTarget(c.text)
