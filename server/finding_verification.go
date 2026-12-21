@@ -283,7 +283,7 @@ func normalizedOOBVulnerabilityClass(class string) string {
 		return "ssrf"
 	case "xxe", "xmlexternalentity", "xmlexternalentityinjection":
 		return "xxe"
-	case "rce", "remotecodeexecution":
+	case "rce", "remotecodeexecution", "codeexecution", "commandinjection", "cmdi", "osexec", "oscommandinjection":
 		return "rce"
 	case "ssti", "serversidetemplateinjection":
 		return "ssti"

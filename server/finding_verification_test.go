@@ -541,6 +541,71 @@ func TestVerificationOOBCallbackRecordedEventVerified(t *testing.T) {
 	}
 }
 
+func TestNormalizedOOBVulnerabilityClassCommandInjectionAliases(t *testing.T) {
+	for _, test := range []struct {
+		class string
+		want  string
+	}{
+		{class: "rce", want: "rce"},
+		{class: "Remote Code Execution", want: "rce"},
+		{class: "code execution", want: "rce"},
+		{class: "command_injection", want: "rce"},
+		{class: "Command Injection", want: "rce"},
+		{class: "cmdi", want: "rce"},
+		{class: "os_exec", want: "rce"},
+		{class: "OS command injection", want: "rce"},
+		{class: "code_injection", want: "codeinjection"},
+		{class: "injection", want: "injection"},
+		{class: "sql_injection", want: "sqli"},
+		{class: "deserialization", want: "deserialization"},
+	} {
+		t.Run(test.class, func(t *testing.T) {
+			if got := normalizedOOBVulnerabilityClass(test.class); got != test.want {
+				t.Fatalf("normalizedOOBVulnerabilityClass(%q) = %q, want %q", test.class, got, test.want)
+			}
+		})
+	}
+}
+
+func TestVerificationOOBCallbackCommandInjectionAliasAndClassBoundary(t *testing.T) {
+	s, f, _ := verificationFixture(t, "")
+	store := verificationFindingStore(t, s, f.FindingID)
+	intentID, assetID := correlateOOBFinding(t, s, f, "OS command injection", "cmd.oob-alias.example.test")
+	const allocationID = "command-injection-allocation"
+	activityID := recordDNSLogCallback(t, store, allocationID, oobCallbackTestAttribution{
+		intentID: intentID, target: "https://cmd.oob-alias.example.test/run", payloadClass: "rce",
+	})
+
+	// A nearby but distinct class cannot borrow the callback merely because the
+	// allocation says rce; a rejected attempt must leave the proof unclaimed.
+	forged, err := store.RecordFinding(t.Context(), db.RecordFindingInput{
+		TaskID: findingTaskID(t, s, f.FindingID), IntentID: intentID, AssetIDs: []int64{assetID}, VulnClass: "code_injection",
+		Name: "forged OOB class", Severity: "high", Summary: "different vulnerability class", Worker: "test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, isErr := updateReport(t, s, forged.NodeID, oobEvidence(activityID, allocationID))
+	if isErr || !strings.Contains(msg, "verification: unverified") || !strings.Contains(msg, "vulnerability class does not match") {
+		t.Fatalf("unexpected different-class result: err=%v %q", isErr, msg)
+	}
+	var boundFindingID int64
+	if err := s.m.pg.QueryRow(`SELECT COALESCE(verification_finding_id,0) FROM activity WHERE id=$1`, activityID).Scan(&boundFindingID); err != nil {
+		t.Fatal(err)
+	}
+	if boundFindingID != 0 {
+		t.Fatalf("different-class attempt consumed callback for finding %d", boundFindingID)
+	}
+
+	msg, isErr = updateReport(t, s, f.NodeID, oobEvidence(activityID, allocationID))
+	if isErr || !strings.Contains(msg, "verification: verified") {
+		t.Fatalf("command-injection finding rejected DNSLog rce attribution: err=%v %q", isErr, msg)
+	}
+	if status, _, _, _ := storedVerification(t, s, f.FindingID); status != db.VerificationVerified {
+		t.Fatalf("command-injection finding stored status %q", status)
+	}
+}
+
 func TestVerificationOOBLateRecordedEventVerified(t *testing.T) {
 	s, f, _ := verificationFixture(t, "")
 	intentID, _ := correlateOOBFinding(t, s, f, "ssrf", "app.oob-late.example.test")
