@@ -72,6 +72,17 @@ func lwpMethodOption(rest []callWord) (string, bool) {
 				}
 			case !hasVal && lwpValueLongs[name]:
 				i++
+			case !hasVal && len(name) == 1 && strings.IndexByte(lwpValueShorts, name[0]) >= 0:
+				// A double-dash spelling of a value-taking short option (--C
+				// charset) consumes the next word, so an -m there is its value
+				// and not the method. If that value is not a literal word the
+				// method stays unknown, which fails closed.
+				if i+1 < len(rest) {
+					if next := rest[i+1]; !next.Literal || strings.HasPrefix(next.Value, "-") {
+						method, found = "", true
+					}
+					i++
+				}
 			}
 			continue
 		}
@@ -110,8 +121,16 @@ func lwpMethodOption(rest []callWord) (string, bool) {
 // method is unknown: that fails closed as a mutation rather than passing as a
 // read, because the client will send whatever the variable holds.
 func lwpMethodMutating(method string) bool {
-	if strings.TrimSpace(method) == "" {
+	m := strings.TrimSpace(method)
+	if m == "" {
 		return true
 	}
-	return isMutatingHTTPMethod(method)
+	for _, r := range m {
+		if (r < 'A' || r > 'Z') && (r < 'a' || r > 'z') {
+			// Not a literal method token: the shell or Perl expands it before
+			// the client sends it, so the method is unknown and fails closed.
+			return true
+		}
+	}
+	return isMutatingHTTPMethod(m)
 }

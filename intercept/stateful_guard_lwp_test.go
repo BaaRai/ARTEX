@@ -66,6 +66,21 @@ func TestClassifyHTTPActionPerlLWPMutations(t *testing.T) {
 			wantHosts: []string{"target.lab.local"},
 		},
 		{
+			// --C is the double-dash spelling of -C, which takes a value, so
+			// -mGET here is that value and the POST program keeps its method.
+			name:      "post_program_double_dash_value_option",
+			command:   `POST --C -mGET https://target.lab.local/api`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// With a real value for --C the -mGET after it is the method.
+			name:      "lwp_request_double_dash_value_option_then_method",
+			command:   `lwp-request --C utf-8 -mGET https://target.lab.local/api`,
+			wantMut:   false,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
 			// The method value needs runtime expansion, so the method is
 			// unknown: fail closed as a mutation.
 			name:      "lwp_request_method_variable",
