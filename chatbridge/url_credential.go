@@ -12,8 +12,9 @@ import (
 //
 //   - A '[' starts an IPv6 authority, which ends at ']': only an '@' inside it
 //     is a credential. A bracket group with no ':' is not an address (the
-//     explicit-secret pass leaves "[redacted]" in a userinfo), so it is read as
-//     a credential instead.
+//     explicit-secret pass leaves "[redacted]" in a userinfo), and one holding
+//     an '@' is not an address either, since an address cannot contain one, so
+//     both are read as a credential.
 //   - With no '/', '?' or '#' before the first '@', that run is the credential.
 //   - Otherwise a ':' in the authority (the part before the first '/', '?' or
 //     '#') makes it a credential, unless the text after that ':' is a port
@@ -23,41 +24,60 @@ import (
 //     already ended and the rest is a path.
 //
 // Every token is scanned for further URLs, so a URL nested in a query is masked
-// too, and the scan is linear in the text length.
+// too, and the text after a URL is kept.
 func maskURLUserinfo(s string) string {
 	var b strings.Builder
-	for {
-		loc := urlSchemeRe.FindStringIndex(s)
-		if loc == nil {
-			b.WriteString(s)
+	for len(s) > 0 {
+		token, rest := s, ""
+		if end := strings.IndexAny(s, " \t\r\n\v\f"); end >= 0 {
+			token, rest = s[:end], s[end:]
+		}
+		b.WriteString(maskTokenCredentials(token))
+		if rest == "" {
 			return b.String()
 		}
-		b.WriteString(s[:loc[1]])
-		s = s[loc[1]:]
-		token := s
-		if end := strings.IndexAny(s, " \t\r\n\v\f"); end >= 0 {
-			token = s[:end]
+		b.WriteString(rest[:1])
+		s = rest[1:]
+	}
+	return b.String()
+}
+
+// maskTokenCredentials masks the credential of every URL inside one
+// whitespace-delimited token, keeping the rest of the token as it is.
+func maskTokenCredentials(token string) string {
+	// No '@' at or after a scheme means no credential can follow it, so the rest
+	// of the token is written once instead of being rescanned per scheme.
+	lastAt := strings.LastIndexByte(token, '@')
+	var b strings.Builder
+	for len(token) > 0 {
+		loc := urlSchemeRe.FindStringIndex(token)
+		if loc == nil || loc[1] > lastAt {
+			b.WriteString(token)
+			return b.String()
 		}
-		userinfo, ok := urlCredential(token)
+		b.WriteString(token[:loc[1]])
+		body := token[loc[1]:]
+		userinfo, ok := urlCredential(body)
 		if !ok {
-			// No credential here: look inside the token for another URL.
+			token = body
 			continue
 		}
 		b.WriteString(Redacted + "@")
-		s = userinfo
+		token = userinfo
 	}
+	return b.String()
 }
 
 // urlCredential returns what follows the credential of a URL token and whether
 // there was one (see maskURLUserinfo).
 func urlCredential(token string) (string, bool) {
 	if strings.HasPrefix(token, "[") {
-		close := strings.IndexByte(token, ']')
-		if close > 0 && strings.IndexByte(token[:close], ':') > 0 {
-			if at := strings.IndexByte(token[:close], '@'); at >= 0 {
-				return token[at+1:], true
+		if close := strings.IndexByte(token, ']'); close > 0 {
+			inner := token[:close]
+			// An address has a ':' and no '@'; anything else is a credential.
+			if strings.IndexByte(inner, ':') > 0 && strings.IndexByte(inner, '@') < 0 {
+				return "", false
 			}
-			return "", false
 		}
 	}
 	first := strings.IndexByte(token, '@')

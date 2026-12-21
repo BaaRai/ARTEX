@@ -116,10 +116,33 @@ func TestMaskURLUserinfoLinear(t *testing.T) {
 	go func() { done <- SafeText(token, nil, 0) }()
 	select {
 	case out := <-done:
-		if strings.Contains(out, strings.Repeat("@@@@", 4)) && !strings.Contains(out, Redacted) {
+		if !strings.Contains(out, Redacted) {
 			t.Fatalf("the run was not masked: %q", out[:80])
+		}
+		// Nothing of the credential run may survive, however the masking
+		// happened to stop.
+		if strings.Contains(out, strings.Repeat("@", 8)) {
+			t.Fatalf("the credential run survived the masking: %q", out[:80])
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("SafeText did not finish on an 80 000-character token")
+	}
+}
+
+// TestSafeTextKeepsTextAfterTheURL pins the text around a URL: the rest of the
+// message and the following lines must survive the masking.
+func TestSafeTextKeepsTextAfterTheURL(t *testing.T) {
+	in := "see https://u:passw0rd@host.example/x and then keep this line\nsecond line"
+	want := "see https://[redacted]@host.example/x and then keep this line\nsecond line"
+	if got := SafeText(in, nil, 0); got != want {
+		t.Fatalf("SafeText(%q) = %q, want %q", in, got, want)
+	}
+}
+
+// TestSafeTextMasksABracketedCredential keeps a bracket group that holds an '@':
+// an IPv6 address cannot contain one, so it is a credential and is masked whole.
+func TestSafeTextMasksABracketedCredential(t *testing.T) {
+	if got, want := SafeText("see https://[u:pa@ss]word@host.example/x", nil, 0), "see https://[redacted]@host.example/x"; got != want {
+		t.Fatalf("SafeText = %q, want %q", got, want)
 	}
 }
