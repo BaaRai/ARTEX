@@ -356,6 +356,21 @@ RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, descripti
 			return nil, err
 		}
 	}
+	if len(opts.Credentials) > 0 {
+		// upsertTaskCredential seals passwords with the active secret box before
+		// inserting. A key rotation locks task_credentials, reseals the visible
+		// rows, and only then publishes the new box (RotateSecretKey). Hold the
+		// rotation mutex shared through commit so this transaction never seals
+		// under a box the rotation is about to retire, and take the same table
+		// lock before sealing so a rotation waits for these inserts before it
+		// scans. Mirrors proxyPoolTx; keeps creation-time ciphertext readable by
+		// later openSecret and re-rotatable.
+		secretKeyMu.RLock()
+		defer secretKeyMu.RUnlock()
+		if _, err := tx.Exec(`LOCK TABLE task_credentials IN SHARE ROW EXCLUSIVE MODE`); err != nil {
+			return nil, fmt.Errorf("lock task_credentials: %w", err)
+		}
+	}
 	for _, credential := range opts.Credentials {
 		if err := ctx.Err(); err != nil {
 			return nil, err

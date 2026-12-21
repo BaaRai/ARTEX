@@ -485,11 +485,12 @@ func (d *DB) RotateSecretKey(ctx context.Context, oldKey, newKey []byte, invalid
 	if err != nil {
 		return 0, 0, fmt.Errorf("new secret key: %w", err)
 	}
-	// Held until the new box is published: a pool write in this process
-	// waits for it, so it never seals or hashes under the old key after the
-	// rotation commits (see proxyPoolTx).
-	proxyPoolKeyMu.Lock()
-	defer proxyPoolKeyMu.Unlock()
+	// Held until the new box is published: a seal-under-active-key write in this
+	// process (proxy pool, creation-time task credentials) waits for it, so it
+	// never seals or hashes under the old key after the rotation commits
+	// (see proxyPoolTx and CreateTaskWithContext).
+	secretKeyMu.Lock()
+	defer secretKeyMu.Unlock()
 	err = withSchemaMigrationLock(ctx, d.DB, func(conn *sql.Conn) error {
 		tx, err := conn.BeginTx(ctx, nil)
 		if err != nil {
