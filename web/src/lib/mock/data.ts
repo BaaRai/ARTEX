@@ -3507,7 +3507,7 @@ export const tools: Tool[] = [
 // ── Settings ─────────────────────────────────────────────────────────────────
 export const settings: Settings = {
   traffic_capture: true,
-  agent_traffic_binding: false,
+  agent_traffic_binding: true,
   llm_record: false,
   web_search_enabled: true,
   web_search_backend: "ddgs",
@@ -3687,6 +3687,22 @@ interceptHistory.unshift({
   reason: "[model] Write the existing check conclusions into a local report without modifying business data.",
   created_at: T("2026-11-14T08:00:00Z"),
   decided_at: T("2026-11-14T08:00:02Z"),
+  conv_title: "",
+  conv_agent_key: "",
+  rule_name: "",
+});
+
+// A pending target-gate request, so the approval queue can offer the egress grant.
+interceptHistory.unshift({
+  id: 95,
+  task_id: "t-acme-web",
+  agent_name: "work#2",
+  tool_name: "WebFetch",
+  tool_input: { url: "https://app.example.com/" },
+  status: "pending",
+  decision_source: "target",
+  reason: "target app.example.com:443 is not approved",
+  created_at: T("2026-11-14T09:00:00Z"),
   conv_title: "",
   conv_agent_key: "",
   rule_name: "",

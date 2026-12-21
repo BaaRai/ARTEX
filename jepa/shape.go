@@ -48,12 +48,13 @@ type Header struct {
 // Two answers that differ only by a nonce, a CSRF token, a timestamp or a
 // string the request sent read as the same Shape.
 type Shape struct {
-	Kind     string
-	Skeleton string    // hash of the body tokens, "" for an empty or binary body
-	HeaderFP string    // hash of the header names and of the cookie names set
-	Sketch   []float32 // SketchDim values of unit length, all zero without any token
-	Size     int       // size bucket, 0 to 4
-	Entropy  int       // byte entropy bucket, 0 to 3
+	Kind        string
+	Skeleton    string    // hash of the body tokens, "" for an empty or binary body
+	HeaderFP    string    // hash of the header names and of the cookie names set
+	Sketch      []float32 // SketchDim values of unit length, all zero without any token
+	Size        int       // size bucket, 0 to 4
+	Entropy     int       // byte entropy bucket, 0 to 3
+	StateSignal bool      // a Set-Cookie, Location or WWW-Authenticate header is present
 }
 
 // errorMarkers are the words that tell one error page from another once the
@@ -117,9 +118,13 @@ func ShapeOf(status int, mime string, headers []Header, body []byte, echo []stri
 			continue
 		}
 		head.add("h:" + name)
-		if name == "set-cookie" {
+		switch name {
+		case "set-cookie":
 			cookie, _, _ := strings.Cut(h.Value, "=")
 			head.add("c:" + structuralName(strings.TrimSpace(cookie)))
+			sh.StateSignal = true
+		case "location", "www-authenticate":
+			sh.StateSignal = true
 		}
 	}
 	headTokens := head.sorted()
