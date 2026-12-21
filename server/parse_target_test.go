@@ -47,6 +47,7 @@ func TestGoalHostWithIPv4PrefixIsNotTheIP(t *testing.T) {
 		// An IP in the path of that host is not the target.
 		{"10.0.0.1.nip.io:8080/192.168.1.5", "10.0.0.1.nip.io", "http://10.0.0.1.nip.io:8080/192.168.1.5"},
 		{"10.0.0.1.api.xn--p1ai:8080", "10.0.0.1.api.xn--p1ai", "http://10.0.0.1.api.xn--p1ai:8080"},
+		{"10.0.0.1.api.XN--P1AI:8080", "10.0.0.1.api.xn--p1ai", "http://10.0.0.1.api.xn--p1ai:8080"},
 	}
 	for _, c := range cases {
 		goal := "Audit " + c.target + " for SQL injection"
