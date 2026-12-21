@@ -190,6 +190,7 @@ func ipv6AddrMatchesText(target netip.Addr, lower string) bool {
 // hostMatchesBoundary checks whether any target host appears in text bounded by
 // non-hostname characters, preventing substring collisions such as matching
 // api.alpha.test inside evil-api.alpha.test or 2001:db8::1 inside 2001:db8::1:2.
+// A trailing full stop is accepted when not followed by another hostname char.
 func hostMatchesBoundary(hosts []string, text string) bool {
 	if len(hosts) == 0 || text == "" {
 		return false
