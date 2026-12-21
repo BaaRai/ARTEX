@@ -151,6 +151,34 @@ func TestBackoff(t *testing.T) {
 	}
 }
 
+// A 429 whose Retry-After (in seconds) exceeds MaxDelay is not retried, but the
+// host must still be paused, as it is for the HTTP-date form of the same value.
+func TestRetryAfterBeyondMaxDelayStillPausesHost(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value func() string
+	}{
+		{"seconds", func() string { return "3600" }},
+		{"http-date", func() string { return time.Now().Add(time.Hour).UTC().Format(http.TimeFormat) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := New(open)
+			s := newServer(t, 0, func(n int64, w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Retry-After", tc.value())
+				w.WriteHeader(http.StatusTooManyRequests)
+			})
+			if code, _ := do(t, g, context.Background(), "GET", s.URL); code != 429 {
+				t.Fatalf("status %d, want 429", code)
+			}
+			u, _ := url.Parse(s.URL)
+			pause := time.Until(g.host(HostKey(u)).notBefore)
+			if pause < open.MaxDelay/2 {
+				t.Fatalf("Retry-After %s: host paused for %s, want about MaxDelay (%s)", tc.name, pause, open.MaxDelay)
+			}
+		})
+	}
+}
+
 func TestBotCheckpointStopsRetries(t *testing.T) {
 	for _, code := range []int{http.StatusForbidden, http.StatusTooManyRequests, http.StatusServiceUnavailable} {
 		t.Run(http.StatusText(code), func(t *testing.T) {
