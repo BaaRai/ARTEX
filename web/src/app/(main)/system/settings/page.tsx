@@ -700,7 +700,7 @@ export default function SystemSettingsPage() {
               <div className="flex flex-col gap-2">
                 <Label htmlFor="brave-key" className="text-sm font-normal text-muted-foreground">
                   Brave Search API Key
-                  {braveKeySet && <span className="ml-2 text-xs text-emerald-500">{t("Configured")}</span>}
+                  {braveKeySet && <span className="ms-2 text-xs text-emerald-500">{t("Configured")}</span>}
                 </Label>
                 <div className="flex items-center gap-2">
                   <Input
@@ -737,7 +737,7 @@ export default function SystemSettingsPage() {
               <div className="flex flex-col gap-2">
                 <Label htmlFor="tavily-key" className="text-sm font-normal text-muted-foreground">
                   Tavily Search API Key
-                  {tavilyKeySet && <span className="ml-2 text-xs text-emerald-500">{t("Configured")}</span>}
+                  {tavilyKeySet && <span className="ms-2 text-xs text-emerald-500">{t("Configured")}</span>}
                 </Label>
                 <div className="flex items-center gap-2">
                   <Input
@@ -778,7 +778,7 @@ export default function SystemSettingsPage() {
               <div className="flex flex-col gap-2">
                 <Label htmlFor="keenable-key" className="text-sm font-normal text-muted-foreground">
                   {t("Keenable Search API Key (optional)")}
-                  {keenableKeySet && <span className="ml-2 text-xs text-emerald-500">{t("Configured")}</span>}
+                  {keenableKeySet && <span className="ms-2 text-xs text-emerald-500">{t("Configured")}</span>}
                 </Label>
                 <div className="flex items-center gap-2">
                   <Input

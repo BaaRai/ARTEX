@@ -426,6 +426,7 @@ jobs:
       - run: npm run test:tamper-hooks
       - run: npm run test:i18n
       - run: npm run test:theme-colors
+      - run: npm run test:progress
       - run: npm run test:navigation
       - run: npm run test:chat-filter
       - run: npm run test:bash
@@ -441,6 +442,7 @@ jobs:
       - run: npm run test:markdown
       - run: npm run test:scroll-to-bottom
       - run: npm run test:query
+      - run: npm run test:rtl
       - run: npm run build:static
 
   python:
@@ -456,4 +458,5 @@ jobs:
       - run: python3 scripts/test_xbow_bench.py
       - run: python3 -m unittest discover -s scripts -p 'test_assessment_waf_check.py' -v
       - run: python3 -m unittest discover -s scripts/benchmark -p 'test_*.py' -v
+      - run: python3 -m unittest discover -s skills/api-recon/scripts -p 'test_*.py' -v
       - run: python3 -m unittest discover -s scripts/submission_review -p 'test_*.py' -v

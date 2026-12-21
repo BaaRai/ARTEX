@@ -105,15 +105,35 @@ func TestResumePlanningPausedTaskTakesFullResume(t *testing.T) {
 func TestResumePlanningQueuedTaskKeepsAdmissionBarrier(t *testing.T) {
 	g := newGateServer(t)
 	defer restoreConcurrencySetting(t, g.m)()
-	task := g.newTask(t, db.TaskCreateOptions{})
-	t.Cleanup(func() { g.s.engine.StopTask(task.ID) })
-	if err := g.m.SetTaskStatus(task.ID, "running"); err != nil {
+	// Keep task queued until resume_planning runs: with an LLM configured the
+	// holder fills the single slot, and without one the limit alone stops
+	// reconcileConcurrency from dequeuing it. Holding concMu during setup keeps
+	// the reconcile that New starts in the background from parking the new task
+	// first, which would pin its queue mode to bootstrap; bootstrap admission
+	// never starts the engine here because the server context is cancelled.
+	if err := g.m.SetConcurrency(true, 1); err != nil {
 		t.Fatal(err)
 	}
-	if err := g.m.EnqueueTask(task.ID, "resume"); err != nil {
+	holder := g.newTask(t, db.TaskCreateOptions{})
+	t.Cleanup(func() { g.s.engine.StopTask(holder.ID) })
+	if err := g.m.SetTaskStatus(holder.ID, "running"); err != nil {
 		t.Fatal(err)
 	}
-	g.s.engine.Pause(task.ID, agent.AbortPausedByOrchestrator)
+	g.s.engine.started.Store(holder.ID, true)
+	task := func() *Task {
+		g.s.concMu.Lock()
+		defer g.s.concMu.Unlock()
+		task := g.newTask(t, db.TaskCreateOptions{})
+		t.Cleanup(func() { g.s.engine.StopTask(task.ID) })
+		if err := g.m.SetTaskStatus(task.ID, "running"); err != nil {
+			t.Fatal(err)
+		}
+		if err := g.m.EnqueueTask(task.ID, "resume"); err != nil {
+			t.Fatal(err)
+		}
+		g.s.engine.Pause(task.ID, agent.AbortPausedByOrchestrator)
+		return task
+	}()
 	seedNeedsAttention(t, g, task)
 
 	code, body := g.do(t, "POST", "/api/tasks/"+task.ID+"/control", `{"action":"resume_planning"}`)

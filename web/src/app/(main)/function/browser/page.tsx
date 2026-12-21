@@ -327,7 +327,7 @@ export default function SharedBrowserPage() {
             })}
           </span>
           {!status.operator && (
-            <Button size="sm" className="ml-auto h-7" disabled={busy} onClick={() => void control("take")}>
+            <Button size="sm" className="ms-auto h-7" disabled={busy} onClick={() => void control("take")}>
               <HandIcon className="size-3.5" />
               {t("Take over")}
             </Button>

@@ -505,7 +505,6 @@
   "Cleared egress proxy (direct connection)": "Đã xóa proxy egress (kết nối trực tiếp)",
   "Cleared global proxy (direct connection)": "Đã xóa proxy toàn cục (kết nối trực tiếp)",
   "Cleared; the built-in default will be used": "Đã xóa; sẽ dùng mặc định tích hợp",
-  "Click save after editing; saving the active profile takes effect immediately for all agents.": "Nhấp lưu sau khi chỉnh sửa; lưu hồ sơ đang dùng sẽ có hiệu lực ngay cho mọi agent.",
   "client -> server": "máy khách -> máy chủ",
   "Close": "Đóng",
   "Close an interactive session": "Đóng một phiên tương tác",
@@ -2047,7 +2046,6 @@
   "Saved web search config": "Đã lưu cấu hình tìm kiếm web",
   "Saved; {count} invalid lines": "Đã lưu; {count} dòng không hợp lệ",
   "Saved; takes effect immediately (calls already in flight still use the old parameters)": "Đã lưu; có hiệu lực ngay (các lượt gọi đang xử lý vẫn dùng tham số cũ)",
-  "Saved; the active profile takes effect immediately, no restart needed": "Đã lưu; hồ sơ đang dùng có hiệu lực ngay, không cần khởi động lại",
   "Saving": "Đang lưu",
   "Saving replaces all existing scopes. ICP matches assets exactly; company keywords only serve as agent hints.": "Lưu sẽ thay thế mọi phạm vi hiện có. ICP khớp tài sản chính xác; từ khóa công ty chỉ dùng làm gợi ý cho agent.",
   "Saving...": "Đang lưu...",
@@ -3002,5 +3000,16 @@
   "Traffic IDs": "ID lưu lượng",
   "Fact IDs": "ID dữ kiện",
   "View the full value in Raw.": "Xem giá trị đầy đủ ở chế độ thô.",
-  "PoE L{level}": "PoE cấp {level}"
+  "PoE L{level}": "PoE cấp {level}",
+  "Request timeout (seconds)": "Thời gian chờ yêu cầu (giây)",
+  "0 inherits the server settings for response headers and idle reads. A positive value sets each timeout separately to that many seconds (600 = 10 minutes). Use -1 to disable both. Connection tests also have a 30-second cap.": "Nhập 0 để dùng thời gian chờ tiêu đề phản hồi và dữ liệu của máy chủ. Số dương đặt riêng mỗi giới hạn theo số giây đó (600 = 10 phút). Nhập -1 để tắt cả hai. Kiểm tra kết nối còn có giới hạn 30 giây.",
+  "Draft connection succeeded \u00b7 {latency}ms \u00b7 {model}": "Kết nối thành công với cấu hình nháp · {latency} ms · {model}",
+  "Profile saved. The timeout was updated in another session.": "Đã lưu hồ sơ. Thời gian chờ đã được cập nhật trong một phiên khác.",
+  "Test saved profile": "Kiểm tra hồ sơ đã lưu",
+  "Connected, but the server did not confirm the timeout used for this test.": "Đã kết nối nhưng máy chủ chưa xác nhận thời gian chờ dùng cho lần kiểm tra này.",
+  "Profile saved, but the server did not confirm the timeout. Check the server version and save the timeout again.": "Đã lưu hồ sơ nhưng máy chủ chưa xác nhận thời gian chờ. Hãy kiểm tra phiên bản máy chủ rồi lưu lại thời gian chờ.",
+  "Saving reloads the active profile for new requests.": "Khi lưu, hồ sơ đang hoạt động sẽ được tải lại cho các yêu cầu mới.",
+  "Profile saved, but the active profile could not be reloaded.": "Đã lưu hồ sơ nhưng không thể tải lại hồ sơ đang hoạt động.",
+  "Active profile reloaded.": "Đã tải lại hồ sơ đang hoạt động.",
+  "No active profile.": "Không có hồ sơ nào đang hoạt động."
 }
