@@ -131,6 +131,20 @@ func TestClassifyHTTPActionExecWrapperMutations(t *testing.T) {
 			wantHosts: []string{"target.lab.local"},
 		},
 		{
+			// $0 is the first word after the program, and a flag can come from it.
+			name:      "find_exec_bash_dollar_zero_post",
+			command:   `find . -exec bash -c 'curl "$0" x https://target.lab.local/api' -d \;`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// Braced positional references read the same arguments.
+			name:      "find_exec_bash_braced_positional_post",
+			command:   `find . -exec bash -c 'curl ${1} x https://target.lab.local/api' sh -d \;`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
 			// PowerShell takes -c as the short form of -Command.
 			name:      "find_exec_pwsh_short_command_post",
 			command:   `find . -exec pwsh -c 'curl -d x https://target.lab.local/api' \;`,

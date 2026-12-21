@@ -284,9 +284,12 @@ func openQuote(s string) byte {
 // the first argument is $0.
 func shellPayloadWithArgs(prog string, args []callWord) string {
 	out := []string{prog}
-	all := strings.Contains(prog, "$@") || strings.Contains(prog, "$*")
-	for n := 1; n <= 9; n++ {
-		if strings.Contains(prog, "$"+strconv.Itoa(n)) && n < len(args) {
+	all := strings.Contains(prog, "$@") || strings.Contains(prog, "$*") ||
+		strings.Contains(prog, "${@}") || strings.Contains(prog, "${*}")
+	for n := 0; n <= 9; n++ {
+		plain := "$" + strconv.Itoa(n)
+		braced := "${" + strconv.Itoa(n) + "}"
+		if (strings.Contains(prog, plain) || strings.Contains(prog, braced)) && n < len(args) {
 			out = append(out, args[n].Value)
 		}
 	}
