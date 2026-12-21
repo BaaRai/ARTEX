@@ -743,7 +743,9 @@ func commandMatchesMutatingHTTP(prog string, rest []callWord, shallow string, st
 		}
 		return false
 	}
-	return false
+	// find's -exec and GNU parallel's command list keep their child as a
+	// separate argv, which the shell parser never descends into.
+	return mutatingThroughExecWrapper(shallow)
 }
 
 func extractScriptPayloads(prog string, rest []callWord, stmt *syntax.Stmt) []string {
@@ -2247,7 +2249,7 @@ func classifyHTTPActionOther(toolName string, input json.RawMessage, renderedTex
 	if text == "" && len(input) > 0 {
 		text = string(input)
 	}
-	mutating = textMatchesMutatingHTTP(text)
+	mutating = textMatchesMutatingHTTP(text) || mutatingThroughExecWrapper(text)
 	return hosts, mutating
 }
 
