@@ -346,7 +346,9 @@ func TestDockerBackendExecReportsProxyAddrAtCompletion(t *testing.T) {
 
 // A finished command reports the proxy address without waiting for another
 // exec's lifecycle request: Docker calls have no deadline of their own, and that
-// wait would not be bounded by the command's timeout_ms.
+// wait would not be bounded by the command's timeout_ms. A command that finishes
+// while the proxy is being replaced reports only its name, with a revision
+// above the retired address's, so a late report of that address is dropped.
 func TestDockerBackendExecReportsProxyAddrWhileLifecycleStalls(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
@@ -357,8 +359,10 @@ func TestDockerBackendExecReportsProxyAddrWhileLifecycleStalls(t *testing.T) {
 	proxySeq := 0
 	started := false
 	stalled := make(chan struct{})
+	var stallOnce sync.Once
 	release := make(chan struct{})
-	lifecycleDone := make(chan error, 1)
+	var lifecycleErr error
+	lifecycleDone := make(chan struct{})
 
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
@@ -373,7 +377,7 @@ func TestDockerBackendExecReportsProxyAddrWhileLifecycleStalls(t *testing.T) {
 			stall := started
 			mu.Unlock()
 			if stall {
-				close(stalled)
+				stallOnce.Do(func() { close(stalled) })
 				<-release
 			}
 			w.WriteHeader(http.StatusNoContent)
@@ -410,10 +414,13 @@ func TestDockerBackendExecReportsProxyAddrWhileLifecycleStalls(t *testing.T) {
 				// While the command runs, a second exec with a new scope starts
 				// replacing the proxy and its Docker request stalls.
 				go func() {
-					_, err := b.Exec(ctx, "9", ExecRequest{Argv: []string{"true"}, TimeoutMS: 1000, ScopeDomains: []string{"xxx.com"}})
-					lifecycleDone <- err
+					_, lifecycleErr = b.Exec(ctx, "9", ExecRequest{Argv: []string{"true"}, TimeoutMS: 1000, ScopeDomains: []string{"xxx.com"}})
+					close(lifecycleDone)
 				}()
-				<-stalled
+				select {
+				case <-stalled:
+				case <-lifecycleDone:
+				}
 			}
 			w.WriteHeader(http.StatusOK)
 		case "GET /exec/exec-1/json":
@@ -443,20 +450,44 @@ func TestDockerBackendExecReportsProxyAddrWhileLifecycleStalls(t *testing.T) {
 	t.Cleanup(func() {
 		close(release)
 		<-done
-		if err := <-lifecycleDone; err != nil {
-			t.Errorf("stalled Exec: %v", err)
+		<-lifecycleDone
+		if lifecycleErr != nil {
+			t.Errorf("stalled Exec: %v", lifecycleErr)
 		}
 	})
 
 	select {
 	case r := <-done:
 		done <- r
-		want := []string{"artex-egress-9", "172.29.0.1"}
-		wantRevision := time.Date(2026, 12, 21, 10, 0, 1, 0, time.UTC).UnixNano()
+		want := []string{"artex-egress-9"}
+		wantRevision := time.Date(2026, 12, 21, 10, 0, 1, 0, time.UTC).UnixNano() + 1
 		if r.err != nil || !slices.Equal(r.resp.ProxyHosts, want) || r.resp.ProxyRevision != wantRevision {
 			t.Fatalf("Exec = %q revision %d, %v; want %q revision %d", r.resp.ProxyHosts, r.resp.ProxyRevision, r.err, want, wantRevision)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("a finished command waited for another exec's stalled Docker request")
 	}
+}
+
+// Retiring the address moves the revision past it, and an inspect that cannot
+// read the start time never moves it back.
+func TestTaskContainersRetireProxyAddr(t *testing.T) {
+	tc := &taskContainers{}
+	check := func(step, wantAddr string, wantRevision int64) {
+		t.Helper()
+		tc.proxyMu.Lock()
+		defer tc.proxyMu.Unlock()
+		if tc.proxyAddr != wantAddr || tc.proxyStarted != wantRevision {
+			t.Fatalf("%s: address %q revision %d, want %q revision %d", step, tc.proxyAddr, tc.proxyStarted, wantAddr, wantRevision)
+		}
+	}
+	tc.retireProxyAddr()
+	check("no revision yet", "", 0)
+	tc.setProxyAddr("172.29.0.2", 100)
+	tc.retireProxyAddr()
+	check("retired", "", 101)
+	tc.setProxyAddr("", 0)
+	check("failed inspect", "", 101)
+	tc.setProxyAddr("172.29.0.3", 200)
+	check("replacement", "172.29.0.3", 200)
 }

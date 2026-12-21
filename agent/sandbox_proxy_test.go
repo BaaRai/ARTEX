@@ -155,6 +155,31 @@ func TestSandboxProxyIgnoresStaleRevision(t *testing.T) {
 	}
 }
 
+// While the runner replaces the proxy it reports only the name, with a revision
+// one past the retired address's: a late report of the old address must not
+// bring it back.
+func TestSandboxProxyReplacementDropsLateOldAddress(t *testing.T) {
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired, Runner: revisionRunner{}})
+	t.Cleanup(func() { SetSandboxExecutor(nil) })
+	forgetSandboxProxy(t, "9007")
+	ctx := WithSandboxRunInfo(context.Background(), SandboxRunInfo{TaskID: "9007"})
+	for _, r := range []struct {
+		revision int64
+		host     string
+	}{
+		{100, "192.0.2.41"},
+		{101, "artex-egress-9007"},
+		{100, "192.0.2.41"},
+	} {
+		if err := reportProxy(ctx, r.revision, r.host); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if hosts := sandboxProxyHosts(9007); isSandboxProxy(9007, "192.0.2.41") || !slices.Equal(hosts, []string{"artex-egress-9007"}) {
+		t.Fatalf("sandboxProxyHosts = %q, want only the name, the retired address gone", hosts)
+	}
+}
+
 // Concurrent responses in any order leave the address of the newest revision.
 func TestSandboxProxyConcurrentReportsKeepNewestRevision(t *testing.T) {
 	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired, Runner: revisionRunner{}})

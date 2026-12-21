@@ -143,9 +143,27 @@ type taskContainers struct {
 	proxyStarted int64
 }
 
+// setProxyAddr records what an inspect of the proxy read. A start time the
+// inspect could not read keeps the current revision, so it never drops below
+// the one that retired the previous address.
 func (tc *taskContainers) setProxyAddr(addr string, started int64) {
 	tc.proxyMu.Lock()
-	tc.proxyAddr, tc.proxyStarted = addr, started
+	tc.proxyAddr = addr
+	if started != 0 {
+		tc.proxyStarted = started
+	}
+	tc.proxyMu.Unlock()
+}
+
+// retireProxyAddr clears the address before the proxy is removed or restarted.
+// The revision moves one past the retired one, so the panel drops a late report
+// of the old address; the next proxy starts later and reports a higher one.
+func (tc *taskContainers) retireProxyAddr() {
+	tc.proxyMu.Lock()
+	tc.proxyAddr = ""
+	if tc.proxyStarted != 0 {
+		tc.proxyStarted++
+	}
 	tc.proxyMu.Unlock()
 }
 
@@ -1452,13 +1470,14 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			proxyOK = err == nil
 			if started {
 				// A restarted container can come back on a different address.
+				tc.retireProxyAddr()
 				tc.setProxyAddr(b.containerAddr(ctx, tc.proxyID, netName))
 			}
 		}
 		if !proxyOK && tc.proxyID != "" {
+			tc.retireProxyAddr()
 			b.removeContainer(ctx, tc.proxyID)
 			tc.proxyID = ""
-			tc.setProxyAddr("", 0)
 			tc.proxyExtraHosts = ""
 		}
 		if proxyOK {
@@ -1497,9 +1516,9 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 	// Recreate the proxy if it is missing or its scope/mappings changed.
 	if tc.proxyID == "" || tc.scopeHash != sh || tc.proxyExtraHosts != extraHostsHash {
 		// The old proxy goes first: it must not outlive a failed replacement.
+		tc.retireProxyAddr()
 		b.removeContainer(ctx, proxyName)
 		tc.proxyID = ""
-		tc.setProxyAddr("", 0)
 		tc.proxyExtraHosts = ""
 		if tc.capture {
 			if err := b.ensureNetwork(ctx, b.cfg.CaptureNet, true, ""); err != nil {
@@ -2294,6 +2313,7 @@ func (b *DockerBackend) Delete(ctx context.Context, taskID string) error {
 	b.clearWorkerID(tc, workerID)
 
 	var errs []error
+	tc.retireProxyAddr()
 	if err := b.removeContainer(cctx, tc.proxyID); err != nil {
 		errs = append(errs, err)
 	} else {
