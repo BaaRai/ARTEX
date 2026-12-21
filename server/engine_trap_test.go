@@ -117,6 +117,7 @@ func TestAdmissionRevalidatesStaleTrapHold(t *testing.T) {
 	if err := m.pg.SetStatus(taskID, "done"); err != nil {
 		t.Fatal(err)
 	}
+	task.updateLifecycle(func(state *taskLifecycleState) { state.Status = "done" })
 	s := newAdmissionTestServer(m, nil)
 	s.engine.holdTaskTrap(task.ID)
 	s.engine.beginTrapStop(task.ID)
