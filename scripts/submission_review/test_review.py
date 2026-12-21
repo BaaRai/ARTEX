@@ -187,5 +187,25 @@ class ReviewValidationTests(unittest.TestCase):
         self.assertIn("failed to read report", str(cm.exception))
 
 
+    def test_rejects_nested_verdict_array_inside_outer_array(self) -> None:
+        nested = [
+            {"check": "eligibility", "pass": False},
+            [{"check": c, "pass": True, "evidence": "ok"} for c in review.REQUIRED_CHECKS],
+        ]
+        with self.assertRaisesRegex(ValueError, "must be a JSON object"):
+            review.parse_verdicts(json.dumps(nested), require_all_checks=True)
+
+    def test_rejects_multiple_verdict_arrays(self) -> None:
+        first = [{"check": c, "pass": True, "evidence": "echo"} for c in review.REQUIRED_CHECKS]
+        second = [{"check": c, "pass": False, "evidence": "actual"} for c in review.REQUIRED_CHECKS]
+        raw = f"Echoed:\n{json.dumps(first)}\nActual:\n{json.dumps(second)}"
+        with self.assertRaisesRegex(ValueError, "multiple JSON verdict arrays"):
+            review.parse_verdicts(raw, require_all_checks=True)
+
+    def test_deeply_nested_unclosed_brackets_raises_value_error(self) -> None:
+        with self.assertRaisesRegex(ValueError, "deeply nested JSON"):
+            review.parse_verdicts("[" * 5000)
+
+
 if __name__ == "__main__":
     unittest.main()

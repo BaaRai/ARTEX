@@ -90,6 +90,7 @@ def llm(base: str, key: str, model: str, user: str, max_tokens: int = 3000) -> s
 
 def _extract_json_array(raw: str) -> list:
     decoder = json.JSONDecoder()
+    candidates: list[list] = []
     fallback: list | None = None
     pos = 0
     while True:
@@ -97,16 +98,22 @@ def _extract_json_array(raw: str) -> list:
         if idx == -1:
             break
         try:
-            value, _ = decoder.raw_decode(raw, idx)
+            value, end = decoder.raw_decode(raw, idx)
+        except RecursionError as exc:
+            raise ValueError("deeply nested JSON in reviewer output") from exc
         except ValueError:
             pos = idx + 1
             continue
         if isinstance(value, list):
             if value and all(isinstance(x, dict) for x in value):
-                return value
-            if fallback is None:
+                candidates.append(value)
+            elif fallback is None:
                 fallback = value
-        pos = idx + 1
+        pos = end
+    if len(candidates) > 1:
+        raise ValueError("ambiguous reviewer output: multiple JSON verdict arrays")
+    if len(candidates) == 1:
+        return candidates[0]
     if fallback is not None:
         return fallback
     raise ValueError("no JSON array in reviewer output")
