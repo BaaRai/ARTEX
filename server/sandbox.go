@@ -121,6 +121,13 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 		}
 		return fresh.ScopeDomains, fresh.ScopeCIDRs, nil
 	}
+	info.PinPathGrants = func(ctx context.Context) ([]sandbox.PathGrant, func(), error) {
+		tid, err := strconv.ParseInt(taskID, 10, 64)
+		if pg == nil || err != nil || tid <= 0 {
+			return nil, nil, errors.New("missing task path policy")
+		}
+		return pg.PinTaskPathGrants(ctx, tid)
+	}
 	info.ResolveDeny = func(ctx context.Context) ([]sandbox.DenyRule, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
