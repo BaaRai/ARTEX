@@ -247,6 +247,30 @@ func TestSideSummaryCancellationAndFailureDoNotAdvanceMemory(t *testing.T) {
 	}
 }
 
+func TestSideSummarizeChunkFitsWindow(t *testing.T) {
+	for _, window := range []int{4096, 8192, 16384, 32000, 32768} {
+		t.Run(fmt.Sprint(window), func(t *testing.T) {
+			text := strings.Repeat("a", min(200000, 8*window))
+			var failed []int
+			for n := 1; n <= 24; n++ {
+				prior := strings.Repeat("s", n)
+				p := fakeProvider{complete: func(_ context.Context, r llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+					return assistant(prior), "end_turn", llm.Usage{}, nil
+				}}
+				b := &contextBuilder{service: SideQuestionService{p}, window: window}
+				if _, err := b.summarize(t.Context(), prior, text); errors.Is(err, ErrContextBudget) {
+					failed = append(failed, n)
+				} else if err != nil {
+					t.Fatalf("prior length %d: %v", n, err)
+				}
+			}
+			if len(failed) > 0 {
+				t.Fatalf("summarize refused the chunk it sized itself (ErrContextBudget) for prior summary lengths %v", failed)
+			}
+		})
+	}
+}
+
 func TestSideSummaryCallCapAndStaticBudget(t *testing.T) {
 	calls := 0
 	p := fakeProvider{complete: func(_ context.Context, r llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
