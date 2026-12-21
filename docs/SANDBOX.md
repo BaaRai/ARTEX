@@ -241,6 +241,11 @@ other concurrent commands and background services in that task**. The next exec
 recreates the worker; the task's `/workspace` directory survives. Successful
 commands keep their worker and may leave intentional background services running.
 
+A command that ends because another command's cleanup removed its worker fails
+with `sandbox worker was replaced while the command ran` (HTTP 410 from the
+runner). That is not a runner outage: the task is not paused, and the worker is
+told that it can run the command again.
+
 Cleanup uses the captured container ID, so a delayed completion cannot remove a
 replacement worker or another task's worker. Failed removal returns an error and
 keeps the worker tracked for retry. Deleting a task removes its worker before its

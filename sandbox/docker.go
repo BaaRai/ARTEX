@@ -1796,8 +1796,18 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 
 	// The worker always asks for a policy; MCP containers below pass "" instead,
 	// which keeps the argv an administrator's older MCP image was built for.
-	resp, err := b.execContainer(ctx, workerID, req, func(ctx context.Context) error { return b.removeExecWorker(ctx, tc, workerID) }, b.LandlockMode())
+	replaced := false
+	resp, err := b.execContainer(ctx, workerID, req, func(ctx context.Context) error {
+		gone, err := b.removeExecWorker(ctx, tc, workerID)
+		replaced = replaced || gone
+		return err
+	}, b.LandlockMode())
 	resp.ProxyHosts = proxyHosts
+	if err != nil && replaced && ctx.Err() == nil {
+		// This command did not fail on its own and the runner is not broken:
+		// the cleanup of another command had already removed the worker.
+		err = fmt.Errorf("%w: %w", ErrWorkerReplaced, err)
+	}
 	return resp, err
 }
 
@@ -2035,16 +2045,23 @@ func pathGrantArgs(grants []PathGrant) []string {
 // removeExecWorker removes the exact container that ran this exec. A timeout
 // also terminates sibling execs in that task, while preserving /workspace.
 // Never remove a replacement worker, or forget a failed cleanup.
-func (b *DockerBackend) removeExecWorker(ctx context.Context, tc *taskContainers, workerID string) error {
+//
+// alreadyGone reports that this container was no longer the task's worker when
+// the cleanup got its turn: another cleanup had removed it first, which is what
+// ended this exec.
+func (b *DockerBackend) removeExecWorker(ctx context.Context, tc *taskContainers, workerID string) (alreadyGone bool, err error) {
 	tc.cleanupMu.Lock()
 	defer tc.cleanupMu.Unlock()
+	b.mu.Lock()
+	alreadyGone = b.tasks[tc.taskID] != tc || tc.workerID != workerID
+	b.mu.Unlock()
 	cctx, cancel := cleanupContext(ctx)
 	defer cancel()
 	if err := b.removeContainer(cctx, workerID); err != nil {
-		return fmt.Errorf("exec cleanup for task %s: %w", tc.taskID, err)
+		return alreadyGone, fmt.Errorf("exec cleanup for task %s: %w", tc.taskID, err)
 	}
 	b.clearWorkerID(tc, workerID)
-	return nil
+	return alreadyGone, nil
 }
 
 // Kill terminates EVERY uid-10001 process inside the task's worker container
