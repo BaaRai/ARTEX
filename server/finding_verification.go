@@ -19,17 +19,43 @@ import (
 	"github.com/andybalholm/brotli"
 )
 
-// S1 receipt check. A finding is verified only when a proof/verification
-// traffic body is bound, the agent declared POE L3 or higher, and every quote
-// appears verbatim (after whitespace normalization) in one of those response
-// bodies. Anything else is unverified, blocked or not_assessed, with a note.
+// Finding verification dispatches to modality-specific server-side validators.
+// Legacy HTTP calls retain the S1 receipt check; typed recorded-callback calls
+// instead prove the exact activity/allocation linkage. No validator trusts a
+// model-declared verification status, impact, or evidence kind by itself.
 
 const (
 	verificationMinPOE        = 3
 	verificationMinQuoteRunes = 8       // shorter normalized quotes are ignored: "x7" proves nothing
 	verificationReadCap       = 4 << 20 // bytes read per bound body; a quote beyond this cannot be confirmed
 	verificationNoteQuoteLen  = 60
+
+	verificationEvidenceHTTPResponse = "http_response"
+	verificationEvidenceOOBCallback  = "oob_callback"
 )
+
+// findingVerificationEvidence is the optional typed extension to
+// update_finding_report. HTTP uses the already-bound proof snapshots and needs
+// no reference fields. OOB requires both stable references so a late callback
+// recorded by the DNSLog writer can be checked without trusting report prose.
+type findingVerificationEvidence struct {
+	Kind         string `json:"kind"`
+	ActivityID   int64  `json:"activity_id"`
+	AllocationID string `json:"allocation_id"`
+}
+
+type findingVerificationInput struct {
+	evidence *findingVerificationEvidence
+	poe      int
+	quotes   []string
+}
+
+type findingVerificationAssessment struct {
+	status            string
+	note              string
+	poe               int    // server-approved value to persist; OOB does not adopt declarations
+	verifiedReference string // non-sensitive success detail for the tool response
+}
 
 // boundBody is one bound response body, read through the evidence store and
 // normalized for the substring check.
@@ -137,20 +163,43 @@ func readBoundResponse(store *evidence.Store, snap db.TrafficEvidenceSnapshot) (
 	return bb, nil
 }
 
-// assessFindingVerification computes the verification state of a finding from
-// its bound traffic and the quotes the agent supplied. poe is the declared POE
-// level (0 when absent). It never returns "verified" unless every rule passes.
-func (s *Server) assessFindingVerification(ctx context.Context, findingID int64, poe int, quotes []string) (status, note string) {
+// assessFindingVerification selects exactly one modality. An omitted evidence
+// object is the legacy HTTP contract, never an inferred OOB proof. Conversely,
+// invalid typed OOB evidence never falls back to otherwise-valid HTTP quotes.
+func (s *Server) assessFindingVerification(ctx context.Context, findingID int64, in findingVerificationInput) findingVerificationAssessment {
+	kind := verificationEvidenceHTTPResponse
+	if in.evidence != nil {
+		kind = in.evidence.Kind
+		if kind == "" {
+			return findingVerificationAssessment{status: db.VerificationUnverified, note: "verification_evidence.kind is required"}
+		}
+	}
+	switch kind {
+	case verificationEvidenceHTTPResponse:
+		return s.assessHTTPResponseVerification(ctx, findingID, in)
+	case verificationEvidenceOOBCallback:
+		return s.assessOOBCallbackVerification(findingID, in.evidence)
+	default:
+		return findingVerificationAssessment{status: db.VerificationUnverified, note: "unsupported verification evidence kind"}
+	}
+}
+
+// assessHTTPResponseVerification preserves the legacy bound-snapshot, PoE and
+// verbatim-quote rules for both untyped calls and explicit http_response.
+func (s *Server) assessHTTPResponseVerification(ctx context.Context, findingID int64, in findingVerificationInput) findingVerificationAssessment {
+	if in.evidence != nil && (in.evidence.ActivityID != 0 || in.evidence.AllocationID != "") {
+		return findingVerificationAssessment{status: db.VerificationUnverified, note: "http_response evidence does not accept activity_id or allocation_id", poe: in.poe}
+	}
 	finding, err := s.m.pg.GetFinding(findingID)
 	if err != nil {
-		return db.VerificationNotAssessed, "finding read error: " + err.Error()
+		return findingVerificationAssessment{status: db.VerificationNotAssessed, note: "finding read error: " + err.Error(), poe: in.poe}
 	}
 	if finding == nil {
-		return db.VerificationNotAssessed, "finding not found"
+		return findingVerificationAssessment{status: db.VerificationNotAssessed, note: "finding not found", poe: in.poe}
 	}
 	tr, err := s.m.pg.GetFindingTraffic(ctx, findingID)
 	if err != nil {
-		return db.VerificationNotAssessed, "binding read error: " + err.Error()
+		return findingVerificationAssessment{status: db.VerificationNotAssessed, note: "binding read error: " + err.Error(), poe: in.poe}
 	}
 	var proofs []db.FindingTrafficBinding
 	for _, b := range tr.Bindings {
@@ -159,29 +208,29 @@ func (s *Server) assessFindingVerification(ctx context.Context, findingID int64,
 		}
 	}
 	if len(proofs) == 0 {
-		return db.VerificationUnverified, "no proof traffic bound"
+		return findingVerificationAssessment{status: db.VerificationUnverified, note: "no proof traffic bound", poe: in.poe}
 	}
 	if db.IsCORSFinding(finding.VulnClass) {
 		for _, proof := range proofs {
 			if err := db.ValidateCORSProofHeads(proof.Snapshot.ReqHead, proof.Snapshot.RespHead); err != nil {
-				return db.VerificationUnverified, "CORS proof validation failed: " + err.Error()
+				return findingVerificationAssessment{status: db.VerificationUnverified, note: "CORS proof validation failed: " + err.Error(), poe: in.poe}
 			}
 		}
 	}
-	if poe < verificationMinPOE {
-		return db.VerificationUnverified, fmt.Sprintf("POE L%d below L3", poe)
+	if in.poe < verificationMinPOE {
+		return findingVerificationAssessment{status: db.VerificationUnverified, note: fmt.Sprintf("POE L%d below L3", in.poe), poe: in.poe}
 	}
-	if len(quotes) == 0 {
-		return db.VerificationUnverified, "no evidence quotes provided"
+	if len(in.quotes) == 0 {
+		return findingVerificationAssessment{status: db.VerificationUnverified, note: "no evidence quotes provided", poe: in.poe}
 	}
 	var checked []string
-	for _, q := range quotes {
+	for _, q := range in.quotes {
 		if utf8.RuneCountInString(normalizeEvidenceText(q)) >= verificationMinQuoteRunes {
 			checked = append(checked, q)
 		}
 	}
 	if len(checked) == 0 {
-		return db.VerificationUnverified, "evidence quote too short"
+		return findingVerificationAssessment{status: db.VerificationUnverified, note: "evidence quote too short", poe: in.poe}
 	}
 	store := s.evidenceStore()
 	bodies := make([]boundBody, 0, len(proofs))
@@ -189,7 +238,7 @@ func (s *Server) assessFindingVerification(ctx context.Context, findingID int64,
 		bb, err := readBoundResponse(store, b.Snapshot)
 		if err != nil {
 			// Fail closed: an unreadable body is never an "unverified" verdict.
-			return db.VerificationNotAssessed, "evidence body unreadable: " + err.Error()
+			return findingVerificationAssessment{status: db.VerificationNotAssessed, note: "evidence body unreadable: " + err.Error(), poe: in.poe}
 		}
 		bodies = append(bodies, bb)
 	}
@@ -200,17 +249,73 @@ func (s *Server) assessFindingVerification(ctx context.Context, findingID int64,
 		}
 		for _, bb := range bodies {
 			if bb.nonText {
-				return db.VerificationNotAssessed, "non-text evidence"
+				return findingVerificationAssessment{status: db.VerificationNotAssessed, note: "non-text evidence", poe: in.poe}
 			}
 		}
 		for _, bb := range bodies {
 			if bb.truncated {
-				return db.VerificationNotAssessed, "quote not found within read cap of bound evidence"
+				return findingVerificationAssessment{status: db.VerificationNotAssessed, note: "quote not found within read cap of bound evidence", poe: in.poe}
 			}
 		}
-		return db.VerificationUnverified, "quote not found in bound evidence: " + shortQuote(q)
+		return findingVerificationAssessment{status: db.VerificationUnverified, note: "quote not found in bound evidence: " + shortQuote(q), poe: in.poe}
 	}
-	return db.VerificationVerified, ""
+	return findingVerificationAssessment{status: db.VerificationVerified, poe: in.poe}
+}
+
+// assessOOBCallbackVerification accepts only a persisted DNSLog observation in
+// the finding's task/allocation scope. The request supplies references, not
+// proof content: neither report text, response quotes, nor PoE can substitute
+// for this server-side match. No callback payload is copied into the result.
+func (s *Server) assessOOBCallbackVerification(findingID int64, evidence *findingVerificationEvidence) findingVerificationAssessment {
+	unverified := func(note string) findingVerificationAssessment {
+		return findingVerificationAssessment{status: db.VerificationUnverified, note: note}
+	}
+	if evidence == nil || evidence.ActivityID <= 0 || strings.TrimSpace(evidence.AllocationID) == "" {
+		return unverified("oob_callback evidence requires positive activity_id and non-empty allocation_id")
+	}
+	activity, findingTaskID, err := s.m.pg.FindingRecordedActivity(findingID, evidence.ActivityID)
+	if err != nil {
+		return findingVerificationAssessment{status: db.VerificationNotAssessed, note: "recorded activity read error: " + err.Error()}
+	}
+	if activity == nil {
+		return unverified("OOB callback activity not found in the finding task or authorized linked scope")
+	}
+	if activity.IsError || activity.Worker != db.OOBCallbackToolDNSLog || activity.Tool != db.OOBCallbackToolDNSLog {
+		return unverified("referenced activity is not an observed DNSLog OOB callback")
+	}
+	var metadata db.OOBCallbackActivityMetadata
+	if len(activity.Metadata) == 0 || json.Unmarshal(activity.Metadata, &metadata) != nil ||
+		metadata.Source != db.OOBCallbackSourceTarget || !metadata.OOBCallback || strings.TrimSpace(metadata.AllocationID) == "" {
+		return unverified("recorded activity has no verifiable DNSLog allocation linkage")
+	}
+	recordedTaskID := findingTaskID
+	if activity.Inherited {
+		recordedTaskID = activity.SourceTaskID
+	}
+	if recordedTaskID <= 0 || metadata.TaskID != recordedTaskID {
+		return unverified("recorded OOB callback does not match its owning task")
+	}
+	switch activity.Kind {
+	case db.ActivityKindOOBCallback:
+		if metadata.LateCallback || metadata.ReviewStatus != "" || metadata.RecordedEventRef != "" || metadata.FindingVerificationRef != "" {
+			return unverified("active OOB callback contains inconsistent late-review metadata")
+		}
+	case db.ActivityKindOOBCallbackReview:
+		eventRef := db.DNSLogOOBActivityRef(activity.ID)
+		if !metadata.LateCallback || metadata.ReviewStatus != "pending" ||
+			metadata.RecordedEventRef != eventRef || metadata.FindingVerificationRef != eventRef {
+			return unverified("late OOB callback has no valid server-recorded event reference")
+		}
+	default:
+		return unverified("referenced activity is not an observed DNSLog OOB callback")
+	}
+	if metadata.AllocationID != evidence.AllocationID {
+		return unverified("recorded OOB callback does not match allocation_id")
+	}
+	return findingVerificationAssessment{
+		status:            db.VerificationVerified,
+		verifiedReference: fmt.Sprintf("recorded OOB callback activity %d", activity.ID),
+	}
 }
 
 func quoteInBodies(nq string, bodies []boundBody) bool {
@@ -232,7 +337,7 @@ func shortQuote(q string) string {
 	return string(r)
 }
 
-// seedFindingVerificationSchema adds the S1 optional properties to the
+// seedFindingVerificationSchema adds optional verification properties to the
 // update_finding_report schema of existing databases. Idempotent: a property is
 // added only when the stored schema lacks it, and user edits are preserved.
 func (s *Server) seedFindingVerificationSchema() {
@@ -249,7 +354,7 @@ func (s *Server) seedFindingVerificationSchema() {
 	if err := json.Unmarshal(obj["properties"], &properties); err != nil {
 		return
 	}
-	for _, name := range []string{"poe_level", "evidence_quotes"} {
+	for _, name := range []string{"poe_level", "evidence_quotes", "verification_evidence"} {
 		if len(properties[name]) == 0 {
 			continue
 		}

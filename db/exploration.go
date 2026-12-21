@@ -2900,21 +2900,22 @@ AND (summary ILIKE $3 OR detail ILIKE $3) ORDER BY id LIMIT $4`, s.expID, exclud
 	return scanTrace(rows)
 }
 
-// ActivityByIDs loads full detail for specific step ids (the trace drill-down),
-// scoped to this exploration. thinking rows are skipped (never returned, even if
-// their id is asked for). Order is ascending id, not the input order.
+// ActivityByIDs loads full detail and recorded metadata for specific step ids
+// (the trace drill-down and typed finding-evidence checks), scoped to this
+// exploration. thinking rows are skipped (never returned, even if their id is
+// asked for). Order is ascending id, not the input order.
 func (s *ExplorationStore) ActivityByIDs(ids []int64) ([]Activity, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
 	marks, args := inListArgs(s.expID, ids)
-	return queryList(s.db, scanActivityDetail, `SELECT id, node_id, COALESCE(kind,''), COALESCE(tool,''), is_error, COALESCE(detail,'')
+	return queryList(s.db, scanActivityDetail, `SELECT id, node_id, COALESCE(worker,''), COALESCE(kind,''), COALESCE(tool,''), is_error, COALESCE(detail,''), metadata
 FROM activity WHERE exploration_id=$1 AND kind<>'thinking' AND id IN (`+marks+`) ORDER BY id`, args...)
 }
 
 func scanActivityDetail(rows *sql.Rows) (Activity, error) {
 	var a Activity
-	err := rows.Scan(&a.ID, &a.NodeID, &a.Kind, &a.Tool, &a.IsError, &a.Detail)
+	err := rows.Scan(&a.ID, &a.NodeID, &a.Worker, &a.Kind, &a.Tool, &a.IsError, &a.Detail, &a.Metadata)
 	return a, err
 }
 
@@ -2927,7 +2928,7 @@ func (s *ExplorationStore) ActivityByIDsForTerminalIntents(ids []int64) ([]Activ
 		return nil, nil
 	}
 	marks, args := inListArgs(s.expID, ids)
-	return queryList(s.db, scanActivityDetail, `SELECT a.id, a.node_id, COALESCE(a.kind,''), COALESCE(a.tool,''), a.is_error, COALESCE(a.detail,'')
+	return queryList(s.db, scanActivityDetail, `SELECT a.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''), COALESCE(a.tool,''), a.is_error, COALESCE(a.detail,''), a.metadata
 	FROM activity a
 	JOIN exploration_nodes n ON n.id=a.node_id AND n.exploration_id=a.exploration_id
 		WHERE a.exploration_id=$1 AND a.kind NOT IN ('thinking','usage') AND n.kind='intent'

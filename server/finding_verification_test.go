@@ -92,6 +92,65 @@ func storedVerification(t *testing.T, s *Server, findingID int64) (status string
 	return
 }
 
+func verificationFindingStore(t *testing.T, s *Server, findingID int64) *db.ExplorationStore {
+	t.Helper()
+	var explorationID int64
+	if err := s.m.pg.QueryRow(`SELECT t.exploration_id FROM findings f JOIN tasks t ON t.id=f.task_id WHERE f.id=$1`, findingID).Scan(&explorationID); err != nil {
+		t.Fatal(err)
+	}
+	return s.m.pg.Exploration(explorationID)
+}
+
+func recordDNSLogCallback(t *testing.T, store *db.ExplorationStore, allocationID string) int64 {
+	t.Helper()
+	taskID, err := store.TaskID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata, err := json.Marshal(db.OOBCallbackActivityMetadata{
+		Source: db.OOBCallbackSourceTarget, OOBCallback: true, TaskID: taskID, AllocationID: allocationID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := store.AppendActivity(db.Activity{
+		Worker:   db.OOBCallbackToolDNSLog,
+		Kind:     db.ActivityKindOOBCallback,
+		Tool:     db.OOBCallbackToolDNSLog,
+		Summary:  "sensitive-callback-summary",
+		Detail:   "sensitive-callback-payload",
+		Metadata: metadata,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func recordLateDNSLogCallback(t *testing.T, store *db.ExplorationStore, allocationID string) int64 {
+	t.Helper()
+	taskID, err := store.TaskID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata, _ := json.Marshal(db.OOBCallbackActivityMetadata{
+		Source: db.OOBCallbackSourceTarget, OOBCallback: true, TaskID: taskID, AllocationID: allocationID,
+	})
+	actID, _, committed, err := store.RecordDNSLogOOBTx(t.Context(), taskID, db.Activity{
+		Worker: db.OOBCallbackToolDNSLog, Kind: db.ActivityKindOOBCallback, Tool: db.OOBCallbackToolDNSLog,
+		Summary: "OOB DNSLog callback observed", Detail: "sensitive-late-callback-payload", Metadata: metadata,
+	}, map[string]any{"source": db.OOBCallbackSourceTarget, "allocation_id": allocationID}, 0, true,
+		func(_ db.Activity, _ int64, _ bool, txCommit func() error) (bool, error) { return true, txCommit() })
+	if err != nil || !committed || actID <= 0 {
+		t.Fatalf("record late callback: id=%d committed=%v err=%v", actID, committed, err)
+	}
+	return actID
+}
+
+func oobEvidence(activityID int64, allocationID string) string {
+	return fmt.Sprintf(`,"verification_evidence":{"kind":"oob_callback","activity_id":%d,"allocation_id":%q}`, activityID, allocationID)
+}
+
 func TestVerificationNoBindingPOE4Unverified(t *testing.T) {
 	s, f, _ := verificationFixture(t, "")
 	msg, isErr := updateReport(t, s, f.NodeID, `,"poe_level":4,"evidence_quotes":["x7"]`)
@@ -317,5 +376,205 @@ func TestVerificationProofPOE3BrotliQuoteVerified(t *testing.T) {
 	status, poe, _, _ := storedVerification(t, s, f.FindingID)
 	if status != db.VerificationVerified || poe != 3 {
 		t.Fatalf("stored: status=%s poe=%d, want verified/3", status, poe)
+	}
+}
+
+func TestFindingVerificationSchemaUpgradeAddsOptionalTypedEvidence(t *testing.T) {
+	s, _, _ := trafficEvidenceServer(t)
+	old, err := s.m.pg.GetTool("update_finding_report")
+	if err != nil || old == nil {
+		t.Fatal("missing update_finding_report", err)
+	}
+	t.Cleanup(func() {
+		bindings, _ := json.Marshal(old.Agents)
+		_ = s.m.pg.UpdateTool(old.Key, old.Description, old.Schema, bindings, old.Enabled)
+	})
+	custom := json.RawMessage(`{"type":"object","properties":{"report":{"type":"string","description":"user report"},"poe_level":{"type":"integer","description":"user poe customization"}},"required":["report"]}`)
+	if err := s.m.pg.UpdateTool(old.Key, old.Description, custom, json.RawMessage(`["reporter"]`), old.Enabled); err != nil {
+		t.Fatal(err)
+	}
+	s.seedFindingVerificationSchema()
+	upgraded, err := s.m.pg.GetTool("update_finding_report")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var schema struct {
+		Properties map[string]json.RawMessage `json:"properties"`
+		Required   []string                   `json:"required"`
+	}
+	if err := json.Unmarshal(upgraded.Schema, &schema); err != nil {
+		t.Fatal(err)
+	}
+	if len(schema.Properties["verification_evidence"]) == 0 || len(schema.Properties["evidence_quotes"]) == 0 {
+		t.Fatalf("verification properties not upgraded: %s", upgraded.Schema)
+	}
+	if !strings.Contains(string(schema.Properties["poe_level"]), "user poe customization") {
+		t.Fatalf("custom poe_level overwritten: %s", schema.Properties["poe_level"])
+	}
+	if len(schema.Required) != 1 || schema.Required[0] != "report" {
+		t.Fatalf("typed evidence became required: %v", schema.Required)
+	}
+}
+
+func TestVerificationTypedHTTPResponseExactQuoteVerified(t *testing.T) {
+	s, f, _ := verificationFixture(t, "proof")
+	extra := `,"poe_level":3,"evidence_quotes":["user admin:  x7"],"verification_evidence":{"kind":"http_response"}`
+	msg, isErr := updateReport(t, s, f.NodeID, extra)
+	if isErr || !strings.Contains(msg, "verification: verified (POE L3)") {
+		t.Fatalf("unexpected result: err=%v %q", isErr, msg)
+	}
+	status, poe, note, _ := storedVerification(t, s, f.FindingID)
+	if status != db.VerificationVerified || poe != 3 || note != "" {
+		t.Fatalf("stored: status=%s poe=%d note=%q", status, poe, note)
+	}
+}
+
+func TestVerificationOOBCallbackRecordedEventVerified(t *testing.T) {
+	s, f, _ := verificationFixture(t, "")
+	const allocationID = "allocation-sensitive-token"
+	activityID := recordDNSLogCallback(t, verificationFindingStore(t, s, f.FindingID), allocationID)
+	for _, test := range []struct {
+		name  string
+		extra string
+	}{
+		{name: "without PoE or quotes", extra: oobEvidence(activityID, allocationID)},
+		// The callback verifies the event, while the server must not adopt PoE
+		// L4 or proof impact from model declarations.
+		{name: "declarations do not set impact", extra: `,"poe_level":4,"evidence_quotes":["model claims impact"]` + oobEvidence(activityID, allocationID)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			msg, isErr := updateReport(t, s, f.NodeID, test.extra)
+			if isErr || !strings.Contains(msg, fmt.Sprintf("verification: verified (recorded OOB callback activity %d)", activityID)) {
+				t.Fatalf("unexpected result: err=%v %q", isErr, msg)
+			}
+			for _, secret := range []string{allocationID, "sensitive-callback-summary", "sensitive-callback-payload"} {
+				if strings.Contains(msg, secret) {
+					t.Fatalf("tool result exposed recorded evidence %q: %q", secret, msg)
+				}
+			}
+			status, poe, note, report := storedVerification(t, s, f.FindingID)
+			if status != db.VerificationVerified || poe != 0 || note != "" || report == "" {
+				t.Fatalf("stored: status=%s poe=%d note=%q report=%q", status, poe, note, report)
+			}
+		})
+	}
+}
+
+func TestVerificationOOBLateRecordedEventVerified(t *testing.T) {
+	s, f, _ := verificationFixture(t, "")
+	allocationID := "late-allocation-sensitive-token"
+	activityID := recordLateDNSLogCallback(t, verificationFindingStore(t, s, f.FindingID), allocationID)
+	msg, isErr := updateReport(t, s, f.NodeID, oobEvidence(activityID, allocationID))
+	if isErr || !strings.Contains(msg, fmt.Sprintf("verification: verified (recorded OOB callback activity %d)", activityID)) {
+		t.Fatalf("unexpected late verification result: err=%v %q", isErr, msg)
+	}
+	if strings.Contains(msg, allocationID) || strings.Contains(msg, "sensitive-late-callback-payload") {
+		t.Fatalf("late callback result exposed sensitive evidence: %q", msg)
+	}
+	status, poe, _, _ := storedVerification(t, s, f.FindingID)
+	if status != db.VerificationVerified || poe != 0 {
+		t.Fatalf("late callback stored status=%s poe=%d", status, poe)
+	}
+}
+
+func TestVerificationOOBCallbackRejectsInvalidReferences(t *testing.T) {
+	s, f, _ := verificationFixture(t, "")
+	store := verificationFindingStore(t, s, f.FindingID)
+	const allocationID = "allocation-one"
+	activityID := recordDNSLogCallback(t, store, allocationID)
+
+	other, err := s.m.CreateTask("unrelated verification task", "local evidence", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherID, err := strconv.ParseInt(other.ID, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = s.m.pg.Exec(`DELETE FROM task_archives WHERE task_id=$1`, otherID)
+		_ = s.m.pg.DeleteTask(otherID)
+	})
+	otherActivityID := recordDNSLogCallback(t, other.Store, allocationID)
+
+	taskID, err := store.TaskID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ordinaryMetadata, _ := json.Marshal(db.OOBCallbackActivityMetadata{
+		Source: db.OOBCallbackSourceTarget, OOBCallback: true, TaskID: taskID, AllocationID: allocationID,
+	})
+	ordinaryActivityID, err := store.AppendActivity(db.Activity{Kind: "tool_result", Detail: "model declares callback observed", Metadata: ordinaryMetadata})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlinkedActivityID, err := store.AppendActivity(db.Activity{Worker: db.OOBCallbackToolDNSLog, Tool: db.OOBCallbackToolDNSLog, Kind: db.ActivityKindOOBCallback, Metadata: json.RawMessage(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongTaskMetadata, _ := json.Marshal(db.OOBCallbackActivityMetadata{
+		Source: db.OOBCallbackSourceTarget, OOBCallback: true, TaskID: otherID, AllocationID: allocationID,
+	})
+	wrongTaskMetadataID, err := store.AppendActivity(db.Activity{Worker: db.OOBCallbackToolDNSLog, Tool: db.OOBCallbackToolDNSLog, Kind: db.ActivityKindOOBCallback, Metadata: wrongTaskMetadata})
+	if err != nil {
+		t.Fatal(err)
+	}
+	forgedRefID, err := store.AppendActivity(db.Activity{Worker: db.OOBCallbackToolDNSLog, Tool: db.OOBCallbackToolDNSLog, Kind: db.ActivityKindOOBCallbackReview, Metadata: json.RawMessage(fmt.Sprintf(`{"source":"target_response","oob_callback":true,"task_id":%d,"allocation_id":%q,"late_callback":true,"review_status":"pending","recorded_event_ref":"dnslog-oob:activity:999999","finding_verification_ref":"dnslog-oob:activity:999999"}`, taskID, allocationID))})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name     string
+		evidence string
+		note     string
+	}{
+		{name: "wrong task", evidence: oobEvidence(otherActivityID, allocationID), note: "not found in the finding task or authorized linked scope"},
+		{name: "wrong allocation", evidence: oobEvidence(activityID, "allocation-two"), note: "does not match allocation_id"},
+		{name: "unknown activity", evidence: oobEvidence(1<<60, allocationID), note: "not found in the finding task or authorized linked scope"},
+		{name: "absent activity", evidence: `,"verification_evidence":{"kind":"oob_callback","allocation_id":"allocation-one"}`, note: "requires positive activity_id"},
+		{name: "absent allocation", evidence: fmt.Sprintf(`,"verification_evidence":{"kind":"oob_callback","activity_id":%d}`, activityID), note: "non-empty allocation_id"},
+		{name: "incompatible activity kind", evidence: oobEvidence(ordinaryActivityID, allocationID), note: "not an observed DNSLog OOB callback"},
+		{name: "recorded linkage absent", evidence: oobEvidence(unlinkedActivityID, allocationID), note: "no verifiable DNSLog allocation linkage"},
+		{name: "forged task metadata", evidence: oobEvidence(wrongTaskMetadataID, allocationID), note: "does not match its owning task"},
+		{name: "forged late reference", evidence: oobEvidence(forgedRefID, allocationID), note: "no valid server-recorded event reference"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			msg, isErr := updateReport(t, s, f.NodeID, test.evidence)
+			if isErr || !strings.Contains(msg, "verification: unverified") || !strings.Contains(msg, test.note) {
+				t.Fatalf("unexpected result: err=%v %q; want note %q", isErr, msg, test.note)
+			}
+			status, poe, note, report := storedVerification(t, s, f.FindingID)
+			if status != db.VerificationUnverified || poe != 0 || !strings.Contains(note, test.note) || report == "" {
+				t.Fatalf("stored: status=%s poe=%d note=%q report=%q", status, poe, note, report)
+			}
+		})
+	}
+}
+
+func TestVerificationResponseOnlyDeclarationsDoNotVerifyOtherKinds(t *testing.T) {
+	s, f, _ := verificationFixture(t, "proof")
+	legacyProof := `,"poe_level":4,"evidence_quotes":["user admin:  x7"]`
+	for _, test := range []struct {
+		name     string
+		evidence string
+		note     string
+	}{
+		{name: "OOB unknown activity", evidence: legacyProof + oobEvidence(1<<60, "declared-allocation"), note: "not found in the finding task"},
+		{name: "OOB response quote alone", evidence: legacyProof + `,"verification_evidence":{"kind":"oob_callback"}`, note: "requires positive activity_id"},
+		{name: "unsupported kind", evidence: legacyProof + `,"verification_evidence":{"kind":"command_output"}`, note: "unsupported verification evidence kind"},
+		{name: "HTTP activity reference", evidence: legacyProof + `,"verification_evidence":{"kind":"http_response","activity_id":123}`, note: "does not accept activity_id"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			msg, isErr := updateReport(t, s, f.NodeID, test.evidence)
+			if isErr || !strings.Contains(msg, "verification: unverified") || !strings.Contains(msg, test.note) {
+				t.Fatalf("unexpected result: err=%v %q; want note %q", isErr, msg, test.note)
+			}
+			status, _, _, report := storedVerification(t, s, f.FindingID)
+			if status != db.VerificationUnverified || report == "" {
+				t.Fatalf("stored: status=%s report=%q", status, report)
+			}
+		})
 	}
 }
