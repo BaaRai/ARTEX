@@ -1226,8 +1226,10 @@ export function SessionsTab({
   const activeState = store[activeKey];
   // True when the active session's cache is missing or unloaded, including after a task
   // change clears the store. Drives the lazy-load effect so a session kept selected
-  // across a task change reloads even though activeKey is unchanged.
-  const activeNeedsLoad = !activeState || (!activeState.loaded && !activeState.loading);
+  // across a task change reloads even though activeKey is unchanged. A failed load keeps
+  // its error, so this stays false and the effect does not spin on a persistent error
+  // (the transcript shows a Retry button); a new task or manual retry clears it.
+  const activeNeedsLoad = !activeState || (!activeState.loaded && !activeState.loading && !activeState.error);
   // A main turn is serialized per task (chat lock), so "busy" is task-wide: while any
   // main segment is mid-turn the active composer is disabled. Clear it the moment the
   // active session's terminal record (kind='result', or an error) lands, so the input
