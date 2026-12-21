@@ -562,11 +562,19 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			}
 			// The report is saved above; verification only decides the status. A
 			// downgrade is recorded and reported, never used to drop the report.
+			// The verdict is written only while this report is still the one on
+			// the row: a concurrent newer report owns its own verdict, and an
+			// older verdict arriving late must not overwrite it.
 			status, note := s.assessFindingVerification(ctx, findingID, poe, a.EvidenceQuotes)
-			if err := s.m.pg.SetFindingVerification(findingID, status, poe, note); err != nil {
+			applied, err := s.m.pg.SetFindingVerificationForReport(findingID, a.Report, status, poe, note)
+			if err != nil {
 				return actool.Errorf("report saved, but verification not recorded: " + err.Error()), nil
 			}
-			msg := fmt.Sprintf("finding %d report updated (%d chars)\nverification: %s", nodeID, len(a.Report), status)
+			msg := fmt.Sprintf("finding %d report updated (%d chars)", nodeID, len(a.Report))
+			if !applied {
+				return actool.Text(msg + "\nverification: superseded - a newer report replaced this one while it was assessed; its verdict stands"), nil
+			}
+			msg += "\nverification: " + status
 			if status == db.VerificationVerified {
 				msg += fmt.Sprintf(" (POE L%d)", poe)
 			} else {
