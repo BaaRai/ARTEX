@@ -1,6 +1,7 @@
 package traffic
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -14,6 +15,32 @@ import (
 	"sync/atomic"
 	"testing"
 )
+
+func TestBrowserProxyRequestPreservesUpgradeConnectionHeader(t *testing.T) {
+	head := "GET http://app.example.test/ws HTTP/1.1\r\nHost: app.example.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nProxy-Authorization: Basic x\r\n\r\n"
+	req, err := readBrowserProxyRequest(bufio.NewReader(strings.NewReader(head)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(req.head)
+	for _, want := range []string{"Connection: Upgrade\r\n", "Upgrade: websocket\r\n"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("upgrade head missing %q: %q", want, got)
+		}
+	}
+	if strings.Contains(got, "Proxy-Authorization") || strings.Contains(got, "Connection: close") {
+		t.Fatalf("upgrade head leaked or forced close: %q", got)
+	}
+	plain := "GET http://app.example.test/ HTTP/1.1\r\nHost: app.example.test\r\nConnection: keep-alive\r\n\r\n"
+	req, err = readBrowserProxyRequest(bufio.NewReader(strings.NewReader(plain)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = string(req.head)
+	if strings.Contains(got, "Connection: keep-alive") || !strings.Contains(got, "Connection: close\r\n") {
+		t.Fatalf("plain HTTP connection header = %q, want close", got)
+	}
+}
 
 func TestChromiumBackgroundNoiseFilter(t *testing.T) {
 	cases := []struct {

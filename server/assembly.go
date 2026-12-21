@@ -148,6 +148,14 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 					}
 					if bp != nil {
 						dial = browserMCPRowWithProxy(m, bp.AuthURL())
+						if withCA, cleanupCA, caErr := browserMCPRowWithCaptureCAPin(dial); caErr != nil {
+							log.Printf("[browser] Playwright capture CA pin unavailable for task %d: %v", browserRunInfo.TaskID, caErr)
+						} else {
+							dial = withCA
+							if cleanupCA != nil {
+								browserRevokes = append(browserRevokes, cleanupCA)
+							}
+						}
 						browserRevokes = append(browserRevokes, func() { _ = bp.Close() })
 					}
 				}

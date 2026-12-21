@@ -309,6 +309,29 @@ func readBrowserProxyRequest(br *bufio.Reader) (*browserProxyRequest, error) {
 	kept = append(kept, rawLines[0])
 	blank := "\r\n"
 	upgrade := false
+	connectionUpgrade := false
+	for _, raw := range rawLines[1:] {
+		trimmed := strings.TrimRight(raw, "\r\n")
+		if trimmed == "" {
+			break
+		}
+		name, value, ok := strings.Cut(trimmed, ":")
+		if !ok {
+			return nil, errors.New("malformed proxy header")
+		}
+		switch strings.ToLower(strings.TrimSpace(name)) {
+		case "upgrade":
+			upgrade = true
+		case "connection":
+			for _, token := range strings.Split(value, ",") {
+				if strings.EqualFold(strings.TrimSpace(token), "upgrade") {
+					connectionUpgrade = true
+				}
+			}
+		}
+	}
+	upgradeRequested := upgrade && connectionUpgrade
+	upgrade = false
 	for _, raw := range rawLines[1:] {
 		trimmed := strings.TrimRight(raw, "\r\n")
 		if trimmed == "" {
@@ -331,7 +354,7 @@ func readBrowserProxyRequest(br *bufio.Reader) (*browserProxyRequest, error) {
 		case "proxy-connection":
 			continue
 		case "connection":
-			if method != "CONNECT" {
+			if method != "CONNECT" && !upgradeRequested {
 				continue
 			}
 		case "upgrade":

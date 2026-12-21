@@ -145,6 +145,7 @@ type sharedBrowser struct {
 	cfg    sharedBrowserConfig
 
 	launchMu sync.Mutex // serializes Ensure/stop
+	proxyMu  sync.Mutex // serializes task-proxy ownership with launch/Stop
 	castMu   sync.Mutex // serializes refreshScreencast
 
 	mu            sync.Mutex
@@ -423,6 +424,11 @@ func (b *sharedBrowser) EnsureTask(ctx context.Context, scope, proxy, caCertPath
 	if taskID == "" || b.cfg.TaskProxy == nil {
 		return b.Ensure(ctx, scope, proxy, caCertPath, holder)
 	}
+	// Serialize proxy creation, browser launch and ownership commit with Stop so
+	// overlapping EnsureTask calls cannot close the proxy a newer launch uses or
+	// leak a listener after Stop.
+	b.proxyMu.Lock()
+	defer b.proxyMu.Unlock()
 	b.mu.Lock()
 	existing, existingTask := b.taskProxy, b.taskProxyTask
 	b.mu.Unlock()
@@ -655,6 +661,8 @@ func (b *sharedBrowser) stopLocked() {
 
 // Stop closes the browser; the profile stays on disk.
 func (b *sharedBrowser) Stop() {
+	b.proxyMu.Lock()
+	defer b.proxyMu.Unlock()
 	b.launchMu.Lock()
 	defer b.launchMu.Unlock()
 	b.stopLocked()

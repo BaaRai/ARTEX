@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -14,6 +15,33 @@ import (
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/traffic"
 )
+
+// browserLookupNetIP resolves one browser target host to its addresses. It is a
+// variable so tests can exercise a DNS answer that rebinds to a local address.
+var browserLookupNetIP = func(ctx context.Context, host string) ([]netip.Addr, error) {
+	if ip, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil {
+		return []netip.Addr{ip.Unmap().WithZone("")}, nil
+	}
+	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+}
+
+// browserResolveAllowedTarget resolves host once and refuses any answer that is
+// loopback, unspecified, link-local, multicast or otherwise local. The returned
+// address is the one the browser connection must dial, so DNS rebinding between
+// this check and the upstream connect cannot reach a panel-local service.
+func browserResolveAllowedTarget(ctx context.Context, host string) (netip.Addr, error) {
+	ips, err := browserLookupNetIP(ctx, host)
+	if err != nil || len(ips) == 0 {
+		return netip.Addr{}, fmt.Errorf("cannot resolve %s", host)
+	}
+	for _, ip := range ips {
+		ip = ip.Unmap().WithZone("")
+		if !ip.IsValid() || browserHardDeniedHostName(ip.String()) {
+			return netip.Addr{}, fmt.Errorf("%s resolves to a local or platform address", host)
+		}
+	}
+	return ips[0].Unmap().WithZone(""), nil
+}
 
 // browserProxyForTask returns a browser proxy listener dedicated to one task,
 // or nil when traffic capture is off (the browser then keeps its normal proxy
@@ -85,6 +113,16 @@ func (m *Manager) browserTaskPinDial(taskID string) traffic.PinDial {
 				return nil, fmt.Errorf("browser egress denied: %w", err)
 			}
 			ctx = intercept.WithSandboxIdentity(sbCtx, host, pinnedIP)
+			addr = net.JoinHostPort(pinnedIP.String(), strconv.Itoa(port))
+		} else {
+			pinnedIP, err := browserResolveAllowedTarget(ctx, host)
+			if err != nil {
+				return nil, fmt.Errorf("browser egress denied: %w", err)
+			}
+			// Keep the hostname in the target-gate context while dialing the
+			// validated IP, so domain approvals and asset rules still match and
+			// a name that rebinds after this lookup cannot redirect the connection.
+			ctx = intercept.WithSandboxIdentity(ctx, host, pinnedIP)
 			addr = net.JoinHostPort(pinnedIP.String(), strconv.Itoa(port))
 		}
 		// A browser connection cannot block for the tool-call wait bound: gate
