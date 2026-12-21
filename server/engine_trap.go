@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
@@ -62,6 +63,16 @@ func (e *Engine) isTaskTrapHeld(taskID string) bool {
 	return held
 }
 
+func (e *Engine) lockTrapContainment(taskID string) func() {
+	if e == nil {
+		return func() {}
+	}
+	value, _ := e.trapContainMu.LoadOrStore(taskID, &sync.Mutex{})
+	mu := value.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
 // trapTask persists one worker's report_trap call (agent.TrapReport) and stops
 // the WHOLE task immediately: every worker/planner running under it is
 // cancelled (agent.AbortTrapped) exactly like a user pause, and the task is
@@ -80,9 +91,18 @@ func (e *Engine) trapTask(t *Task, r agent.TrapReport, reportedBy string, selfAd
 	var factNodeID *int64
 	// The hash and the terminal status commit together. A crash after this
 	// returns cannot leave the trap recorded on a task that restart would run.
+	stopped := false
+	unlockContainment := e.lockTrapContainment(t.ID)
+	defer unlockContainment()
+	defer func() {
+		if stopped {
+			e.m.PostprocessTaskTrapTerminal(t.ID)
+		}
+	}()
 	e.holdTaskTrap(t.ID)
 	startedTrapStop := e.beginTrapStop(t.ID)
-	stopped, err := e.m.RecordTaskTrapAndStop(t.ID, r.ArtifactHash, r.ArtifactPath, r.Reason, reportedBy, factNodeID)
+	var err error
+	stopped, err = e.m.RecordTaskTrapAndStop(t.ID, r.ArtifactHash, r.ArtifactPath, r.Reason, reportedBy, factNodeID)
 	if err != nil {
 		if startedTrapStop {
 			pending, pendingErr := e.m.pg.TaskTrapPending(parseTaskIDForTrap(t.ID))
@@ -93,17 +113,12 @@ func (e *Engine) trapTask(t *Task, r agent.TrapReport, reportedBy string, selfAd
 		}
 		return fmt.Errorf("trapTask: record trap: %w", err)
 	}
-	defer func() {
-		if stopped {
-			e.m.PostprocessTaskTrapTerminal(t.ID)
-		}
-	}()
 	log.Printf("[trap] task %s: worker %q flagged artifact hash=%s as malicious (%s); stopping the task", t.ID, reportedBy, r.ArtifactHash, r.Reason)
 	// Install the execution barrier before cancelling. A claim that reaches
 	// execContextFor after this point sees the barrier and cannot start work.
 	e.cancelExec(t.ID, agent.AbortTrapped)
 	if e.cancelTaskChat != nil {
-		e.cancelTaskChat(t.ID)
+		e.cancelTaskChat(t.ID, agent.AbortArtifactTrap)
 	}
 	var cleanupErr error
 	if e.sandboxMode == sandbox.ModeRequired {
@@ -154,19 +169,41 @@ func parseTaskIDForTrap(taskID string) int64 {
 	return id
 }
 
-// withArtifactTrapPause wires the pause that follows an explicit trap_sha256
-// fact. The fact transaction already persisted paused=true; this callback
-// installs the execution barrier and cancels the current planner/worker/main
-// agent run without waiting for another tool call.
 func (e *Engine) withArtifactTrapPause(ctx context.Context, t *Task) context.Context {
 	if e == nil || t == nil {
 		return ctx
 	}
+	if e.artifactTrapPause != nil {
+		return e.artifactTrapPause(ctx, t)
+	}
 	return agent.WithTrapPause(ctx, func() {
 		cleanupErr := e.pause(t.ID, agent.AbortArtifactTrap)
 		if e.cancelTaskChat != nil {
-			e.cancelTaskChat(t.ID)
+			e.cancelTaskChat(t.ID, agent.AbortArtifactTrap)
 		}
+		t.updateLifecycle(func(state *taskLifecycleState) {
+			state.Paused = true
+			state.Queued = false
+			state.QueuedAt = 0
+		})
+		t.localPauseIncomplete = cleanupErr != nil
+	})
+}
+
+// withArtifactTrapPause wires the pause that follows an explicit trap_sha256
+// fact. The fact transaction already persisted paused=true; this callback
+// installs the execution barrier and cancels the current planner/worker/main
+// agent run without waiting for another tool call. Admission serializes on
+// concMu, so cleanup must publish its result under the same lock.
+func (s *Server) withArtifactTrapPause(ctx context.Context, t *Task) context.Context {
+	if s == nil || s.engine == nil || t == nil {
+		return ctx
+	}
+	return agent.WithTrapPause(ctx, func() {
+		s.concMu.Lock()
+		defer s.concMu.Unlock()
+		cleanupErr := s.engine.pause(t.ID, agent.AbortArtifactTrap)
+		s.cancelTaskChat(t.ID, agent.AbortArtifactTrap)
 		t.updateLifecycle(func(state *taskLifecycleState) {
 			state.Paused = true
 			state.Queued = false

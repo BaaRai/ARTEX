@@ -59,22 +59,73 @@ func TestClearTaskTrapReleasesSchedulerHold(t *testing.T) {
 	if err != nil || !stopped {
 		t.Fatalf("record trap: stopped=%v err=%v", stopped, err)
 	}
+	if _, err := m.RecordTaskTrapAndStop(task.ID, strings.Repeat("c", 64), "/workspace/y.pkl", "poisoned", "worker", nil); err != nil {
+		t.Fatalf("record second trap: %v", err)
+	}
 	traps, err := m.pg.ListTaskTraps(taskID)
-	if err != nil || len(traps) != 1 {
+	if err != nil || len(traps) != 2 {
 		t.Fatalf("list traps = %+v, %v", traps, err)
 	}
-	trapID := traps[0].ID
+	firstTrapID := traps[0].ID
+	secondTrapID := traps[1].ID
 	s := newAdmissionTestServer(m, nil)
 	s.engine.holdTaskTrap(task.ID)
-	result, err := s.clearTaskTrap(task, trapID, false)
-	if err != nil || !result.TrapCleared {
+	result, err := s.clearTaskTrap(task, firstTrapID, false)
+	if err != nil || !result.TrapCleared || result.PendingTraps != 1 {
 		t.Fatalf("clear trap = %+v, %v", result, err)
+	}
+	if !s.engine.isTaskTrapHeld(task.ID) {
+		t.Fatal("scheduler hold was released while another trap remained")
+	}
+	result, err = s.clearTaskTrap(task, secondTrapID, false)
+	if err != nil || !result.TrapCleared || result.PendingTraps != 0 {
+		t.Fatalf("clear last trap = %+v, %v", result, err)
 	}
 	if s.engine.isTaskTrapHeld(task.ID) {
 		t.Fatal("scheduler hold survived clearing the last trap")
 	}
 	if pending, err := m.pg.TaskTrapPending(taskID); err != nil || pending {
 		t.Fatalf("pending after clear = %v, %v", pending, err)
+	}
+}
+
+func TestClearTaskTrapAllowsExplicitFactPauseRecovery(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	defer m.Close()
+	defer restoreConcurrencySetting(t, m)()
+	if err := m.SetConcurrency(false, defaultConcurrencyLimit); err != nil {
+		t.Fatal(err)
+	}
+	task, err := m.CreateTask("fact-pause-recovery", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) }()
+	hash := strings.Repeat("d", 64)
+	if _, inserted, err := task.Store.AddArtifactTrapFact(map[string]any{
+		"summary": "explicit malicious artifact", "trap_sha256": hash,
+	}, "worker", nil); err != nil || !inserted {
+		t.Fatalf("record fact trap: inserted=%v err=%v", inserted, err)
+	}
+	if _, err := m.RecordTaskTrapAndStop(task.ID, hash, "/workspace/loot.pkl", "poisoned", "worker", nil); err != nil {
+		t.Fatalf("record report trap: %v", err)
+	}
+	taskID, _ := strconv.ParseInt(task.ID, 10, 64)
+	traps, err := m.pg.ListTaskTraps(taskID)
+	if err != nil || len(traps) != 1 {
+		t.Fatalf("list report trap = %+v, %v", traps, err)
+	}
+	s := newAdmissionTestServer(m, nil)
+	s.engine.holdTaskTrap(task.ID)
+	result, err := s.clearTaskTrap(task, traps[0].ID, true)
+	if err != nil || result.Status != "running" || result.PendingTraps != 0 {
+		t.Fatalf("explicit recovery = %+v, %v", result, err)
+	}
+	if hit, err := m.pg.MatchingArtifactTrap(taskID, []string{hash}); err != nil || hit != hash {
+		t.Fatalf("fact-backed digest block after recovery = %q, %v", hit, err)
 	}
 }
 

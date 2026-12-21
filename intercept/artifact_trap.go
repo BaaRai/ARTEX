@@ -151,6 +151,25 @@ func (i *Interceptor) invalidateArtifactShell(ctx context.Context, input []byte)
 	}
 	i.artifactShellMu.Lock()
 	delete(i.artifactShell, key)
+	delete(i.artifactShellUncertain, key)
+	i.artifactShellMu.Unlock()
+}
+
+func (i *Interceptor) markArtifactShellUncertain(ctx context.Context, input []byte, reason string) {
+	if i == nil {
+		return
+	}
+	in := decodeArtifactToolInput(input)
+	key := artifactShellKey(ctx, in.SessionID)
+	if key == "" {
+		return
+	}
+	i.artifactShellMu.Lock()
+	if i.artifactShellUncertain == nil {
+		i.artifactShellUncertain = map[string]string{}
+	}
+	delete(i.artifactShell, key)
+	i.artifactShellUncertain[key] = reason
 	i.artifactShellMu.Unlock()
 }
 
@@ -164,10 +183,10 @@ func (i *Interceptor) RecordToolResult(ctx context.Context, tool string, input [
 		switch tool {
 		case "shell_send":
 			if !shellInputDefinitelyNotApplied(result) {
-				i.invalidateArtifactShell(ctx, input)
+				i.markArtifactShellUncertain(ctx, input, result)
 			}
 		case "shell_close":
-			i.invalidateArtifactShell(ctx, input)
+			i.markArtifactShellUncertain(ctx, input, result)
 		}
 		return
 	}
@@ -192,6 +211,7 @@ func (i *Interceptor) RecordToolResult(ctx context.Context, tool string, input [
 			i.artifactShell = map[string]artifactShellState{}
 		}
 		i.artifactShell[key] = artifactShellState{CWDs: cwds}
+		delete(i.artifactShellUncertain, key)
 		i.artifactShellMu.Unlock()
 	case "shell_send":
 		i.RecordAppliedToolCall(ctx, tool, input)
@@ -281,6 +301,10 @@ func (i *Interceptor) artifactHashes(ctx context.Context, tool string, input []b
 	if tool == "shell_send" && strings.TrimSpace(in.SessionID) != "" {
 		key := artifactShellKey(ctx, in.SessionID)
 		i.artifactShellMu.Lock()
+		if reason, uncertain := i.artifactShellUncertain[key]; uncertain {
+			i.artifactShellMu.Unlock()
+			return nil, fmt.Errorf("interactive shell input delivery is uncertain (%s); synchronize or recreate the session before further artifact inspection", reason)
+		}
 		if saved, ok := i.artifactShell[key]; ok && len(saved.CWDs) > 0 {
 			state = saved
 		}
@@ -428,6 +452,10 @@ func looksLikeArtifactPath(name string) bool {
 	return true
 }
 
+func looksLikeShellArtifactPath(name string) bool {
+	return looksLikeArtifactPath(name) && !strings.ContainsAny(name, ";(){}$`\"'")
+}
+
 func (r artifactPathResolver) resolve(name, cwd string) (string, bool) {
 	name = strings.TrimSpace(name)
 	if name == "" || r.root == "" {
@@ -510,7 +538,10 @@ func hashWorkspaceRel(root, rel string) (string, bool, error) {
 		}
 		info, err := current.Lstat(part)
 		if err != nil {
-			return "", false, nil
+			if os.IsNotExist(err) {
+				return "", false, nil
+			}
+			return "", false, err
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
 			return "", false, nil
@@ -844,6 +875,9 @@ func collectShellWord(word *shsyntax.Word, states []string, resolver artifactPat
 	}
 	literal := wordLit(word)
 	for _, cwd := range states {
+		if !looksLikeShellArtifactPath(literal) {
+			continue
+		}
 		if err := collector.addPath(literal, cwd); err != nil {
 			return err
 		}

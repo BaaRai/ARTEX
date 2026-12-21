@@ -365,8 +365,16 @@ func TestShellStateTracksExecutorDeliveryErrors(t *testing.T) {
 	ic.RecordToolResult(uncertainCtx, "shell_send", []byte(`{"session_id":"uncertain","text":"python3 loo"}`), `"ok"`, false)
 	ic.RecordToolResult(uncertainCtx, "shell_send", []byte(`{"session_id":"uncertain","text":"more"}`), `"connection lost"`, true)
 	hit, err = ic.TrappedHash(base, "shell_send", []byte(`{"session_id":"uncertain","hex":["0x74","0x2e","0x70","0x6b","0x6c"]}`))
-	if err != nil || hit != "" {
-		t.Fatalf("uncertain delivery retained stale shell state: hit=%q err=%v", hit, err)
+	if err == nil || hit != "" {
+		t.Fatalf("uncertain delivery allowed inspection: hit=%q err=%v", hit, err)
+	}
+
+	recoveredCtx := WithArtifactWorkspace(WithTaskContext(context.Background(), strconv.FormatInt(task.ID, 10), "worker-1", nil), taskDir, "/workspace")
+	ic.RecordToolResult(recoveredCtx, "shell_open", []byte(`{"command":"true"}`), `{"session_id":"recovered"}`, false)
+	ic.RecordToolResult(recoveredCtx, "shell_send", []byte(`{"session_id":"recovered","text":"python3 loo"}`), `"ok"`, false)
+	hit, err = ic.TrappedHash(base, "shell_send", []byte(`{"session_id":"recovered","hex":["0x74","0x2e","0x70","0x6b","0x6c"]}`))
+	if err != nil || hit != want {
+		t.Fatalf("recreated shell session did not recover inspection: hit=%q err=%v", hit, err)
 	}
 }
 

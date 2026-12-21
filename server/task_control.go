@@ -239,44 +239,53 @@ func (s *Server) clearTaskTrap(t *Task, trapID int64, resume bool) (taskControlR
 	if err != nil {
 		return out, fmt.Errorf("bad task id")
 	}
-	if !s.engine.beginTaskOperation(t.ID) {
-		return out, fmt.Errorf("task is being deleted, control unavailable")
-	}
-	defer s.engine.decInflight(t.ID)
-	traps, err := s.m.pg.ListTaskTraps(n)
-	if err != nil {
-		return out, err
-	}
-	found := false
-	for _, trap := range traps {
-		if trap.ID == trapID {
-			found = true
-			break
+	resumeAfterClear := false
+	err = func() error {
+		unlockContainment := s.engine.lockTrapContainment(t.ID)
+		defer unlockContainment()
+		if !s.engine.beginTaskOperation(t.ID) {
+			return fmt.Errorf("task is being deleted, control unavailable")
 		}
-	}
-	if !found {
-		return out, fmt.Errorf("trap %d does not belong to task %s", trapID, t.ID)
-	}
-	if _, err := s.m.pg.ClearTaskTrap(n, trapID, "operator"); err != nil {
+		defer s.engine.decInflight(t.ID)
+		traps, err := s.m.pg.ListTaskTraps(n)
+		if err != nil {
+			return err
+		}
+		found := false
+		for _, trap := range traps {
+			if trap.ID == trapID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fmt.Errorf("trap %d does not belong to task %s", trapID, t.ID)
+		}
+		if _, err := s.m.pg.ClearTaskTrap(n, trapID, "operator"); err != nil {
+			return err
+		}
+		out.TrapCleared = true
+		pending, err := s.m.pg.TaskTrapPendingCount(n)
+		if err != nil {
+			return fmt.Errorf("trap cleared, but pending-trap state is unavailable: %w", err)
+		}
+		out.PendingTraps = pending
+		out.Status = t.lifecycleSnapshot().Status
+		if pending > 0 {
+			return nil
+		}
+		s.engine.releaseTaskTrapHold(t.ID)
+		s.engine.endTrapStop(t.ID)
+		resumeAfterClear = resume
+		return nil
+	}()
+	if err != nil {
 		return out, err
 	}
-	out.TrapCleared = true
-	pending, err := s.m.pg.TaskTrapPending(n)
-	if err != nil {
-		return out, fmt.Errorf("trap cleared, but pending-trap state is unavailable: %w", err)
-	}
-	if pending {
-		out.Status = t.lifecycleSnapshot().Status
-		out.PendingTraps = 1
+	if !resumeAfterClear {
 		return out, nil
 	}
-	s.engine.releaseTaskTrapHold(t.ID)
-	s.engine.endTrapStop(t.ID)
-	if !resume {
-		out.Status = t.lifecycleSnapshot().Status
-		return out, nil
-	}
-	queued, err := s.admitTask(t, "resume")
+	queued, err := s.admitTaskAfterTrapClear(t)
 	if err != nil {
 		return out, fmt.Errorf("trap cleared, but task resume failed: %w", err)
 	}

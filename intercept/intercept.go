@@ -412,8 +412,9 @@ type Interceptor struct {
 	dial func(ctx context.Context, network, addr string) (net.Conn, error)
 	// artifactShell keeps the pending input and working directory of interactive
 	// shell sessions so a path assembled across shell_send calls is still checked.
-	artifactShellMu sync.Mutex
-	artifactShell   map[string]artifactShellState
+	artifactShellMu        sync.Mutex
+	artifactShell          map[string]artifactShellState
+	artifactShellUncertain map[string]string
 }
 
 // SetUpstreamProxyCheck installs the function that reports whether an upstream

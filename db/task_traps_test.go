@@ -29,6 +29,9 @@ func TestTaskTraps(t *testing.T) {
 	} else if pending {
 		t.Fatalf("TaskTrapPending = true before any trap was recorded")
 	}
+	if count, err := d.TaskTrapPendingCount(task.ID); err != nil || count != 0 {
+		t.Fatalf("TaskTrapPendingCount (none yet) = %d, %v", count, err)
+	}
 
 	id1, err := d.RecordTaskTrap(task.ID, "hash-a", "/workspace/payload.pkl", "poisoned pickle: pickle.load on a downloaded file", "worker-1", nil)
 	if err != nil {
@@ -42,6 +45,9 @@ func TestTaskTraps(t *testing.T) {
 		t.Fatalf("TaskTrapPending (after record): %v", err)
 	} else if !pending {
 		t.Fatalf("TaskTrapPending = false right after RecordTaskTrap")
+	}
+	if count, err := d.TaskTrapPendingCount(task.ID); err != nil || count != 1 {
+		t.Fatalf("TaskTrapPendingCount (after record) = %d, %v", count, err)
 	}
 
 	// A second, independent report of the same hash must not duplicate the row
@@ -85,6 +91,9 @@ func TestTaskTraps(t *testing.T) {
 	if len(traps) != 2 {
 		t.Fatalf("ListTaskTraps returned %d rows, want 2", len(traps))
 	}
+	if count, err := d.TaskTrapPendingCount(task.ID); err != nil || count != 2 {
+		t.Fatalf("TaskTrapPendingCount (two reports) = %d, %v", count, err)
+	}
 
 	// Clearing one trap must not clear TaskTrapPending while the other is still
 	// pending.
@@ -99,6 +108,9 @@ func TestTaskTraps(t *testing.T) {
 		t.Fatalf("TaskTrapPending (one cleared, one pending): %v", err)
 	} else if !pending {
 		t.Fatalf("TaskTrapPending = false while hash-b is still uncleared")
+	}
+	if count, err := d.TaskTrapPendingCount(task.ID); err != nil || count != 1 {
+		t.Fatalf("TaskTrapPendingCount (one cleared) = %d, %v", count, err)
 	}
 
 	// Clearing an already-cleared trap is a no-op, not an error.
@@ -117,6 +129,9 @@ func TestTaskTraps(t *testing.T) {
 		t.Fatalf("TaskTrapPending (both cleared): %v", err)
 	} else if pending {
 		t.Fatalf("TaskTrapPending = true after both traps were cleared")
+	}
+	if count, err := d.TaskTrapPendingCount(task.ID); err != nil || count != 0 {
+		t.Fatalf("TaskTrapPendingCount (both cleared) = %d, %v", count, err)
 	}
 }
 

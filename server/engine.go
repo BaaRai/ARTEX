@@ -113,16 +113,18 @@ type Engine struct {
 	// quiet-mode (#79): open-goal fingerprint recorded at the end of the last
 	// completed planning round, per task. Edge-triggered rounds are skipped
 	// while it is unchanged and work is still in flight.
-	goalFP         sync.Map // taskID -> string (sorted open-goal ids joined)
-	paused         sync.Map // taskID -> bool, user-paused (planner + workers idle but loops alive)
-	trapHold       sync.Map // taskID -> bool, pending report_trap or unreadable trap state
-	trapStopping   sync.Map // taskID -> bool, report_trap stop barrier before settling
-	deleting       sync.Map // taskID -> bool, delete barrier (no new task-owned writes)
-	killDataDir    string
-	killExecPriv   ExecPrivilege
-	localCleanup   func(string, ExecPrivilege) error
-	cancelTaskChat func(string) // independent main-agent turn; set by Server
-	dropCnt        sync.Map     // taskID -> *int64, running count of dropped (unpersistable) activity records
+	goalFP            sync.Map // taskID -> string (sorted open-goal ids joined)
+	paused            sync.Map // taskID -> bool, user-paused (planner + workers idle but loops alive)
+	trapHold          sync.Map // taskID -> bool, pending report_trap or unreadable trap state
+	trapContainMu     sync.Map // taskID -> *sync.Mutex, report containment and clearance barrier
+	trapStopping      sync.Map // taskID -> bool, report_trap stop barrier before settling
+	deleting          sync.Map // taskID -> bool, delete barrier (no new task-owned writes)
+	killDataDir       string
+	killExecPriv      ExecPrivilege
+	localCleanup      func(string, ExecPrivilege) error
+	cancelTaskChat    func(string, error)                          // independent main-agent turn; set by Server
+	artifactTrapPause func(context.Context, *Task) context.Context // set by Server
+	dropCnt           sync.Map                                     // taskID -> *int64, running count of dropped (unpersistable) activity records
 
 	// deleteMu makes installing the delete barrier atomic with registering a new
 	// task operation. Once BeginDelete returns, every admitted writer is reflected
@@ -491,6 +493,9 @@ func (e *Engine) StopTask(taskID string) {
 	e.clearPendingCost(taskID)
 	e.clearUnpricedWarnings(taskID)
 	e.timeoutMu.Delete(taskID)
+	e.trapHold.Delete(taskID)
+	e.trapStopping.Delete(taskID)
+	e.trapContainMu.Delete(taskID)
 	e.deleteMu.Lock()
 	e.deleting.Delete(taskID)
 	e.deleteMu.Unlock()
@@ -2288,7 +2293,7 @@ func taskExecutionPaused(cause error) bool {
 	switch abort.Code {
 	case "paused_by_user", "paused_by_orchestrator", "paused_on_reload", "paused_race_guard",
 		"queued_for_admission", "llm_unavailable_queued", "sandbox_unavailable", "task_deleted",
-		"artifact_trap", "trapped":
+		"artifact_trap", "trapped", "target_unhealthy":
 		return true
 	default:
 		return false

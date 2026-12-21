@@ -250,7 +250,11 @@ function TaskDetailInner() {
   const id = searchParams.get("id") ?? "";
   const [state, dispatch] = React.useReducer(taskDetailReducer, initialTaskDetailState);
   const { task, paused, loaded } = state.detail;
-  const [pendingTraps, setPendingTraps] = React.useState<TaskTrap[]>([]);
+  const [pendingTrapSnapshot, setPendingTrapSnapshot] = React.useState<{
+    taskID: string;
+    traps: TaskTrap[];
+  }>({ taskID: id, traps: [] });
+  const pendingTraps = pendingTrapSnapshot.taskID === id ? pendingTrapSnapshot.traps : [];
   const [clearingTrap, setClearingTrap] = React.useState<number | null>(null);
   const [tab, setTab] = useQueryState(
     "tab",
@@ -303,7 +307,12 @@ function TaskDetailInner() {
     Promise.all([api.task(id), api.stats(id).catch(() => null), api.taskTraps(id).catch(() => null)])
       .then(([task, s, traps]) => {
         if (taskLoadInFlight.current !== id) return;
-        if (traps) setPendingTraps(traps.traps.filter((trap) => !trap.cleared));
+        if (traps) {
+          setPendingTrapSnapshot({
+            taskID: id,
+            traps: traps.traps.filter((trap) => !trap.cleared),
+          });
+        }
         const base = { ...task };
         const at = s?.active_task;
         if (at) {

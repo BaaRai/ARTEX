@@ -164,6 +164,14 @@ func (d *DB) TaskTrapPending(taskID int64) (bool, error) {
 	return exists, err
 }
 
+// TaskTrapPendingCount returns the number of uncleared reports that still block
+// admission and remain visible in the operator review queue.
+func (d *DB) TaskTrapPendingCount(taskID int64) (int, error) {
+	var count int
+	err := d.QueryRow(`SELECT COUNT(*) FROM task_traps WHERE task_id=$1 AND NOT cleared`, taskID).Scan(&count)
+	return count, err
+}
+
 // TaskTrapByHash looks up this task's trap row for a given content hash (nil, nil
 // when none exists, cleared or not), for a worker about to load an artifact to
 // check against before doing so.
