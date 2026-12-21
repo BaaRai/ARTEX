@@ -103,39 +103,18 @@ func urlCredential(token string) (string, bool) {
 	return token[lastCredentialAt(token)+1:], true
 }
 
-// lastCredentialAt returns the '@' that ends the credential: the first one
-// followed by something that looks like a host, or the last one in the token
-// when none does.
+// lastCredentialAt returns the '@' that ends the credential: the last one in
+// the token.
 //
-// A password may hold '/', '?' or '#' and even '@' ("user:p@ss/word@host"), so
-// the end cannot be the first '@' as it used to be: that left "ss/word" in the
-// text. It cannot simply be the last '@' either, because a URL whose path holds
-// one ("user:pass@host/a@b") would lose its host and path. So a candidate is
-// accepted when the text after it, up to the next '/', '?' or '#', looks like a
-// host: it holds a '.', or a ':' (a port, or a bracketed address). When no
-// candidate qualifies, the last '@' is used, which masks more rather than less.
+// The end cannot be found by looking for a host-like tail. "user:p@ss/word@host"
+// (a password holding '/') and "user:pass@host/a@b" (a host, then a path holding
+// '@') have the same shape, so any rule that stops at the first dotted or
+// ported segment either leaks password text or drops a host and path. The mask
+// therefore runs to the last '@': no password text survives it, and the cost is
+// that a URL which carries a credential loses its host and path from the
+// excerpt. A URL without a credential is not touched at all.
 func lastCredentialAt(token string) int {
-	at := strings.IndexByte(token, '@')
-	for {
-		next := strings.IndexByte(token[at+1:], '@')
-		if next < 0 {
-			return at
-		}
-		next += at + 1
-		gap := token[at+1 : next]
-		if cut := strings.IndexAny(gap, "/?#"); cut >= 0 && looksLikeHost(gap[:cut]) {
-			// The authority ended at this '@': what follows is a host and then a
-			// path, so the rest of the token is not credential text.
-			return at
-		}
-		at = next
-	}
-}
-
-// looksLikeHost reports whether s ends an authority: a dotted name, or a name
-// with a port.
-func looksLikeHost(s string) bool {
-	return strings.ContainsAny(s, ".:")
+	return strings.LastIndexByte(token, '@')
 }
 
 // isPortNumber reports whether s is a port and nothing else: digits up to the

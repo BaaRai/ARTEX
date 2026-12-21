@@ -75,7 +75,7 @@ func TestSafeTextKeepsURLsThatOnlyLookLikeCredentials(t *testing.T) {
 func TestSafeTextMasksTheWholeCredentialWhenThePasswordHoldsAt(t *testing.T) {
 	for in, want := range map[string]string{
 		"see https://user:p@ss@host.example/x":   "see https://[redacted]@host.example/x",
-		"see https://user:pass@host.example/a@b": "see https://[redacted]@host.example/a@b",
+		"see https://user:pass@host.example/a@b": "see https://[redacted]@b",
 		"see https://user:p@ss@10.0.0.1:8080/x":  "see https://[redacted]@10.0.0.1:8080/x",
 		"see https://user:pa/ss@host.example/x":  "see https://[redacted]@host.example/x",
 		"see https://user:pass@[2001:db8::1]/x":  "see https://[redacted]@[2001:db8::1]/x",
@@ -95,7 +95,7 @@ func TestSafeTextMasksNestedAndMarkedCredentials(t *testing.T) {
 	for in, want := range map[string]string{
 		"see https://public.example/?next=https://u:passw0rd@private.example/x": "see https://public.example/?next=https://[redacted]@private.example/x",
 		"see https://user:p@ss.word@host.example/x":                             "see https://[redacted]@host.example/x",
-		"see https://u:pa/ss@host.example/a@b.com":                              "see https://[redacted]@host.example/a@b.com",
+		"see https://u:pa/ss@host.example/a@b.com":                              "see https://[redacted]@b.com",
 	} {
 		if got := SafeText(in, nil, 0); got != want {
 			t.Errorf("SafeText(%q) = %q, want %q", in, got, want)
@@ -155,6 +155,8 @@ func TestSafeTextMasksAPasswordHoldingADelimiter(t *testing.T) {
 		{"https://user:p@ss/word@host.example/x", "https://[redacted]@host.example/x"},
 		{"postgres://u:a@b?c@db:5432/x", "postgres://[redacted]@db:5432/x"},
 		{"https://u:p#w@host.example/x", "https://[redacted]@host.example/x"},
+		{"https://u:p@ss.word/word@host.example/x", "https://[redacted]@host.example/x"},
+		{"https://u:p@localhost/a@b", "https://[redacted]@b"},
 	} {
 		if got := SafeText(tc.in, nil, 0); got != tc.want {
 			t.Errorf("SafeText(%q) = %q, want %q", tc.in, got, tc.want)
