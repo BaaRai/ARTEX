@@ -810,3 +810,30 @@ func TestSOCKS5UDPPacedDestinationDoesNotBlockOthers(t *testing.T) {
 		t.Errorf("paced destination order = %v, want %v", got, want)
 	}
 }
+
+// A block that starts while a datagram waits for its pace must stop it: the
+// target gate decides after the wait, as for TCP.
+func TestSOCKS5UDPGateDecidesAfterPacing(t *testing.T) {
+	prev := egress.CurrentProfile()
+	t.Cleanup(func() { egress.SetProfile(prev) })
+	egress.SetProfile(egress.Profile{Name: "tight", RPS: 2, Burst: 1, MaxPerHost: 1, MaxGlobal: 1})
+
+	var blocked atomic.Bool
+	s := &socks5Server{cfg: SOCKS5Config{
+		DialTimeout: time.Second,
+		PaceTimeout: 5 * time.Second,
+		ResolveUDP4: func(_ context.Context, addr string) (*net.UDPAddr, error) {
+			if blocked.Load() {
+				return nil, errors.New("blocked by target gate")
+			}
+			return net.ResolveUDPAddr("udp4", addr)
+		},
+	}}
+	if _, err := s.resolveAndPaceUDP4(context.Background(), "127.0.0.1:9"); err != nil {
+		t.Fatalf("first datagram: %v", err)
+	}
+	time.AfterFunc(100*time.Millisecond, func() { blocked.Store(true) })
+	if addr, err := s.resolveAndPaceUDP4(context.Background(), "127.0.0.1:9"); err == nil {
+		t.Fatalf("datagram blocked during its wait was allowed to %v", addr)
+	}
+}
