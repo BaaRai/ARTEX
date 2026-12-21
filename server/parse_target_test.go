@@ -102,6 +102,13 @@ func TestGoalTargetIPv4Controls(t *testing.T) {
 		{"Audit 10.0.0.2 and 10.0.0.1.nip.io", "http", "10.0.0.2", 80, "ip", "http://10.0.0.2"},
 		{"Audit 10.0.0.1.foo.notatld and 10.0.0.2", "http", "10.0.0.2", 80, "ip", "http://10.0.0.2"},
 		{"Audit 10.0.0.1.foo.notatld and 10.0.0.2:8080 and example.com:9090", "http", "10.0.0.2", 8080, "ip", "http://10.0.0.2:8080"},
+		// A match that ends inside a longer name is not a host.
+		{"Audit 10.0.0.1.foo.com1", "http", "10.0.0.1", 80, "ip", "http://10.0.0.1"},
+		{"Audit 10.0.0.1.foo.com-2", "http", "10.0.0.1", 80, "ip", "http://10.0.0.1"},
+		{"Audit 10.0.0.1.foo.com.c0m", "http", "10.0.0.1", 80, "ip", "http://10.0.0.1"},
+		{"Mail bob@10.0.0.1.nip.io about 10.0.0.2", "http", "10.0.0.1", 80, "ip", "http://10.0.0.1"},
+		// An invalid IP does not hide the domain after it.
+		{"Audit 10.0.0.1.foo.notatld and 999.999.999.999 and example.com", "https", "example.com", 443, "subdomain", "https://example.com"},
 	}
 	for _, c := range cases {
 		scheme, host, port, ok := parseTarget(c.text)
