@@ -411,9 +411,12 @@ func rewriteRawWireHost(raw []byte, host string) ([]byte, error) {
 				out.WriteString("Host: " + host + eol)
 				replaced = true
 			}
+			// Stop at the first blank line: any bytes after it belong to the
+			// request body (or a splitter edge case) and must stay verbatim.
 			out.Write(line)
-			head = next
-			continue
+			out.Write(next)
+			head = nil
+			break
 		}
 		if name, _, ok := strings.Cut(content, ":"); ok && strings.EqualFold(strings.TrimSpace(name), "host") {
 			if !replaced {
