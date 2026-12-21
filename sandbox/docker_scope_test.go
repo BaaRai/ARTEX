@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestDockerBackendRecreatesProxyWhenScopeApproved(t *testing.T) {
@@ -163,6 +164,7 @@ func TestDockerBackendRefreshesProxyAddrAfterRestart(t *testing.T) {
 	var mu sync.Mutex
 	proxyStart := http.StatusNoContent
 	proxyIP := "172.29.0.2"
+	proxyStartedAt := "2026-12-21T10:00:00.000000001Z"
 	proxyInspects := 0
 
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -194,7 +196,7 @@ func TestDockerBackendRefreshesProxyAddrAfterRestart(t *testing.T) {
 			w.WriteHeader(http.StatusNotModified)
 		case "GET /containers/proxy-1/json":
 			proxyInspects++
-			fmt.Fprintf(w, `{"NetworkSettings":{"Networks":{"artex-task-7":{"IPAddress":%q}}}}`, proxyIP)
+			fmt.Fprintf(w, `{"State":{"StartedAt":%q},"NetworkSettings":{"Networks":{"artex-task-7":{"IPAddress":%q}}}}`, proxyStartedAt, proxyIP)
 		case "POST /containers/worker-1/exec":
 			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "exec-1"})
 		case "POST /exec/exec-1/start":
@@ -214,7 +216,7 @@ func TestDockerBackendRefreshesProxyAddrAfterRestart(t *testing.T) {
 	}
 	t.Cleanup(transport.CloseIdleConnections)
 
-	exec := func(step string, wantIP string, wantInspects int) {
+	exec := func(step string, wantIP string, wantInspects int, wantRevision int64) {
 		t.Helper()
 		resp, err := b.Exec(ctx, "7", ExecRequest{Argv: []string{"true"}, TimeoutMS: 1000})
 		if err != nil {
@@ -223,6 +225,9 @@ func TestDockerBackendRefreshesProxyAddrAfterRestart(t *testing.T) {
 		if want := []string{"artex-egress-7", wantIP}; !slices.Equal(resp.ProxyHosts, want) {
 			t.Fatalf("%s: ProxyHosts = %q, want %q", step, resp.ProxyHosts, want)
 		}
+		if resp.ProxyRevision != wantRevision {
+			t.Fatalf("%s: ProxyRevision = %d, want %d", step, resp.ProxyRevision, wantRevision)
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		if proxyInspects != wantInspects {
@@ -230,18 +235,20 @@ func TestDockerBackendRefreshesProxyAddrAfterRestart(t *testing.T) {
 		}
 	}
 
-	exec("create", "172.29.0.2", 1)
+	first := time.Date(2026, 12, 21, 10, 0, 0, 1, time.UTC).UnixNano()
+	exec("create", "172.29.0.2", 1, first)
 
 	mu.Lock()
 	proxyStart = http.StatusNotModified
 	mu.Unlock()
-	exec("already running", "172.29.0.2", 1)
+	exec("already running", "172.29.0.2", 1, first)
 
 	mu.Lock()
 	proxyStart = http.StatusNoContent
 	proxyIP = "172.29.0.5"
+	proxyStartedAt = "2026-12-21T10:05:00Z"
 	mu.Unlock()
-	exec("restarted", "172.29.0.5", 2)
+	exec("restarted", "172.29.0.5", 2, time.Date(2026, 12, 21, 10, 5, 0, 0, time.UTC).UnixNano())
 }
 
 // A command reports the proxy address current when it finishes: another exec
@@ -289,7 +296,7 @@ func TestDockerBackendExecReportsProxyAddrAtCompletion(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 		case "GET /containers/proxy-1/json", "GET /containers/proxy-2/json":
 			n := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/containers/proxy-"), "/json")
-			fmt.Fprintf(w, `{"NetworkSettings":{"Networks":{"artex-task-8":{"IPAddress":"172.29.0.%s"}}}}`, n)
+			fmt.Fprintf(w, `{"State":{"StartedAt":"2026-12-21T10:00:0%sZ"},"NetworkSettings":{"Networks":{"artex-task-8":{"IPAddress":"172.29.0.%s"}}}}`, n, n)
 		case "POST /containers/worker-1/exec":
 			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "exec-1"})
 		case "POST /exec/exec-1/start":
@@ -328,10 +335,11 @@ func TestDockerBackendExecReportsProxyAddrAtCompletion(t *testing.T) {
 		t.Fatalf("Exec: %v, nested Exec: %v", err, nestedErr)
 	}
 	want := []string{"artex-egress-8", "172.29.0.2"}
-	if !slices.Equal(nestedResp.ProxyHosts, want) {
-		t.Fatalf("nested ProxyHosts = %q, want %q", nestedResp.ProxyHosts, want)
+	wantRevision := time.Date(2026, 12, 21, 10, 0, 2, 0, time.UTC).UnixNano()
+	if !slices.Equal(nestedResp.ProxyHosts, want) || nestedResp.ProxyRevision != wantRevision {
+		t.Fatalf("nested ProxyHosts = %q revision %d, want %q revision %d", nestedResp.ProxyHosts, nestedResp.ProxyRevision, want, wantRevision)
 	}
-	if !slices.Equal(resp.ProxyHosts, want) {
-		t.Fatalf("ProxyHosts of the command that started before the restart = %q, want %q", resp.ProxyHosts, want)
+	if !slices.Equal(resp.ProxyHosts, want) || resp.ProxyRevision != wantRevision {
+		t.Fatalf("command that started before the restart: ProxyHosts = %q revision %d, want %q revision %d", resp.ProxyHosts, resp.ProxyRevision, want, wantRevision)
 	}
 }

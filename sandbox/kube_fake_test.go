@@ -207,6 +207,7 @@ func (f *fakeKubeAPI) finalize(kind, name string, o map[string]any) {
 	case "services":
 		f.nextIP++
 		o["spec"].(map[string]any)["clusterIP"] = fmt.Sprintf("10.43.0.%d", f.nextIP)
+		o["metadata"].(map[string]any)["creationTimestamp"] = fmt.Sprintf("2026-12-21T10:00:%02dZ", f.nextIP)
 	case "pods":
 		switch f.podMode[name[:max(0, len(name)-7)]] { // keyed by name without the generation
 		case "pull-error":

@@ -119,6 +119,7 @@ type taskContainers struct {
 	workerModeKnown bool
 	proxyID         string
 	proxyAddr       string
+	proxyStarted    int64
 	netName         string
 	scopeHash       string
 	proxyExtraHosts string
@@ -1441,12 +1442,12 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			proxyOK = err == nil
 			if started {
 				// A restarted container can come back on a different address.
-				tc.proxyAddr = b.containerAddr(ctx, tc.proxyID, netName)
+				tc.proxyAddr, tc.proxyStarted = b.containerAddr(ctx, tc.proxyID, netName)
 			}
 		}
 		if !proxyOK && tc.proxyID != "" {
 			b.removeContainer(ctx, tc.proxyID)
-			tc.proxyID, tc.proxyAddr = "", ""
+			tc.proxyID, tc.proxyAddr, tc.proxyStarted = "", "", 0
 			tc.proxyExtraHosts = ""
 		}
 		if proxyOK {
@@ -1486,7 +1487,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 	if tc.proxyID == "" || tc.scopeHash != sh || tc.proxyExtraHosts != extraHostsHash {
 		// The old proxy goes first: it must not outlive a failed replacement.
 		b.removeContainer(ctx, proxyName)
-		tc.proxyID, tc.proxyAddr = "", ""
+		tc.proxyID, tc.proxyAddr, tc.proxyStarted = "", "", 0
 		tc.proxyExtraHosts = ""
 		if tc.capture {
 			if err := b.ensureNetwork(ctx, b.cfg.CaptureNet, true, ""); err != nil {
@@ -1583,7 +1584,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			return nil, err
 		}
 		tc.proxyID = pid
-		tc.proxyAddr = b.containerAddr(ctx, pid, netName)
+		tc.proxyAddr, tc.proxyStarted = b.containerAddr(ctx, pid, netName)
 		tc.scopeHash = sh
 		tc.proxyExtraHosts = extraHostsHash
 	}
@@ -1805,6 +1806,7 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 	if tc.proxyAddr != "" {
 		resp.ProxyHosts = append(resp.ProxyHosts, tc.proxyAddr)
 	}
+	resp.ProxyRevision = tc.proxyStarted
 	tc.cleanupMu.Unlock()
 	if err != nil && replaced && ctx.Err() == nil {
 		// This command did not fail on its own and the runner is not broken:
@@ -1814,15 +1816,19 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 	return resp, err
 }
 
-// containerAddr returns "" when the inspect fails. Only the proxy's name is
-// then kept out of task scope.
-func (b *DockerBackend) containerAddr(ctx context.Context, id, netName string) string {
+// containerAddr returns the container's address on netName and its start time
+// in Unix nanoseconds, or "" and 0 when the inspect fails. Only the proxy's
+// name is then kept out of task scope.
+func (b *DockerBackend) containerAddr(ctx context.Context, id, netName string) (string, int64) {
 	resp, err := b.dockerDo(ctx, http.MethodGet, "/containers/"+url.PathEscape(id)+"/json", nil)
 	if err != nil {
-		return ""
+		return "", 0
 	}
 	defer resp.Body.Close()
 	var info struct {
+		State struct {
+			StartedAt string `json:"StartedAt"`
+		} `json:"State"`
 		NetworkSettings struct {
 			Networks map[string]struct {
 				IPAddress string `json:"IPAddress"`
@@ -1830,9 +1836,13 @@ func (b *DockerBackend) containerAddr(ctx context.Context, id, netName string) s
 		} `json:"NetworkSettings"`
 	}
 	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&info) != nil {
-		return ""
+		return "", 0
 	}
-	return info.NetworkSettings.Networks[netName].IPAddress
+	var started int64
+	if t, err := time.Parse(time.RFC3339Nano, info.State.StartedAt); err == nil && t.Unix() > 0 {
+		started = t.UnixNano()
+	}
+	return info.NetworkSettings.Networks[netName].IPAddress, started
 }
 
 // execContainer runs one command in a container. landlockMode is the filesystem
