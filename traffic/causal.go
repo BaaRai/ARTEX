@@ -1403,6 +1403,27 @@ type causalPrecomputedTopology struct {
 	vhosts   []string
 }
 
+// causalHTTPProtocolToken rejects bare HTTP header names/protocol values that
+// occasional body text (for example "Connection: keep-alive") leaks as if they
+// were hostnames. Authorities with a dot or a valid host:port stay eligible.
+func causalHTTPProtocolToken(raw string) bool {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" || strings.Contains(s, ".") {
+		return false
+	}
+	if h, p, err := net.SplitHostPort(s); err == nil && h != "" && p != "" {
+		if n, perr := strconv.Atoi(p); perr == nil && n >= 1 && n <= 65535 {
+			return false
+		}
+	}
+	switch s {
+	case "connection", "keep-alive", "close", "upgrade", "chunked", "te", "host",
+		"proxy-connection", "transfer-encoding", "content-length", "expect", "trailer":
+		return true
+	}
+	return false
+}
+
 func sameCausalAssetAuthority(candidate, asset string) bool {
 	if candidate == "" || asset == "" {
 		return false
@@ -1443,7 +1464,7 @@ func precomputeCausalTopology(o Observed, host string, sh jepa.Shape) causalPrec
 	}
 	reqSecrets := causalRequestSecrets(o.ReqHeader)
 	addVhost := func(v string) {
-		if v == "" || sameCausalAssetAuthority(v, asset) || causalMatchesRequestSecret(v, reqSecrets) {
+		if v == "" || causalHTTPProtocolToken(v) || sameCausalAssetAuthority(v, asset) || causalMatchesRequestSecret(v, reqSecrets) {
 			return
 		}
 		addCausalUnique(&res.vhosts, v, causalMaxVhostsPerAsset)
