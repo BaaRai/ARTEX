@@ -562,6 +562,10 @@ func (t *transport) send(req *http.Request) (*http.Response, error) {
 			return resp, nil
 		}
 		d, ok := t.g.backoff(resp.Header, attempt)
+		// A Retry-After beyond MaxDelay still pauses the host for MaxDelay.
+		if !ok {
+			d = t.g.p.MaxDelay
+		}
 		t.g.mu.Lock()
 		h := t.g.hosts[host]
 		if until := time.Now().Add(min(d, t.g.p.MaxDelay)); until.After(h.notBefore) {
