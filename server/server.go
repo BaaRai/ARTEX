@@ -2355,6 +2355,7 @@ func (s *Server) updateTaskLLMProfiles(w http.ResponseWriter, r *http.Request) {
 var (
 	reURL               = regexp.MustCompile(`https?://[^\s'"]+`)
 	reIPPort            = regexp.MustCompile(`\b((?:\d{1,3}\.){3}\d{1,3})(?::(\d{1,5}))?`)
+	reHostAfterIP       = regexp.MustCompile(`^(?:\.[a-zA-Z0-9-]+)+\.[a-zA-Z]{2,}`)
 	reDomain            = regexp.MustCompile(`\b((?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,})(?::(\d{1,5}))?`)
 	androidPkgContextRe = regexp.MustCompile("(?i)(?:^|[\\s(\"'`/,;])(?:android|package(?:\\s+(?:id|name))?|application(?:\\s*id)?|apk|app|bundle)\\s*[:=]?\\s*[\"'`]?$")
 	privateLabTLDs      = map[string]bool{
@@ -2467,16 +2468,11 @@ func trimURLTail(s string) string {
 	return s
 }
 
-// ipFollowedByHost reports whether text at end continues an IPv4 match as part
-// of a longer host name, such as 10.0.0.1.nip.io or 10.0.0.1-lab.example.
+// ipFollowedByHost reports whether the IPv4 address that ends at end is the
+// start of a longer host name, such as 10.0.0.1.nip.io. Ranges (10.0.0.1-20)
+// and a sentence that starts right after the address (10.0.0.1.Then) are not.
 func ipFollowedByHost(text string, end int) bool {
-	if end >= len(text) {
-		return false
-	}
-	if c := text[end]; c != '.' && isHostByte(c) {
-		return true
-	}
-	return text[end] == '.' && end+1 < len(text) && text[end+1] != '.' && isHostByte(text[end+1])
+	return reHostAfterIP.MatchString(text[end:])
 }
 
 // parseTarget extracts a target (scheme, host, port) from free text, supporting
@@ -2500,7 +2496,7 @@ func parseTargetForTask(text string, appScopes map[string]bool, androidTask bool
 		}
 	}
 	for _, idx := range reIPPort.FindAllStringSubmatchIndex(text, -1) {
-		if ipFollowedByHost(text, idx[1]) {
+		if ipFollowedByHost(text, idx[3]) {
 			continue
 		}
 		host = text[idx[2]:idx[3]]
