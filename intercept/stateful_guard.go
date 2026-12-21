@@ -962,7 +962,7 @@ func isCommandWrapperName(prog string) bool {
 }
 
 func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int) bool {
-	if mutatingScriptCallRe.MatchString(payload) || oneLinerMatchOutsideLiterals(payload, 0) || curlAttachedBodyRe.MatchString(payload) {
+	if mutatingScriptCallRe.MatchString(payload) || oneLinerNamesMutatingCall(payload) || curlAttachedBodyRe.MatchString(payload) {
 		return true
 	}
 	if depth >= 3 {
@@ -1040,7 +1040,7 @@ func textMatchesMutatingHTTP(text string) bool {
 		mutatingBodyFlagRe.MatchString(text) ||
 		curlAttachedBodyRe.MatchString(text) ||
 		mutatingScriptCallRe.MatchString(text) ||
-		oneLinerMatchOutsideLiterals(text, 1) ||
+		oneLinerNamesMutatingCall(text) ||
 		httpieMutatingRe.MatchString(text)
 }
 

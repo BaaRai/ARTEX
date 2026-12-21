@@ -142,6 +142,21 @@ func TestClassifyHTTPActionLanguageOneLinerMutations(t *testing.T) {
 			wantHosts: nil,
 		},
 		{
+			// Ruby interpolation is code inside a double quoted string: the
+			// POST class there is a real request, not printed text.
+			name:      "ruby_interpolated_post",
+			command:   `ruby -e 'require "net/http";u=URI("https://target.lab.local/api");Net::HTTP.start(u.host,u.port,use_ssl:true){|h|puts "#{h.request(Net::HTTP::Post.new(u.request_uri)).code}"}'`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// An apostrophe inside one literal must not hide a later call.
+			name:      "php_apostrophe_then_post",
+			command:   `php -r '$note="it's";$c=curl_init("https://target.lab.local/api");curl_setopt($c,CURLOPT_POST,true);curl_exec($c);'`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
 			// The option name in a string literal is not a curl_setopt call.
 			name:      "php_option_name_in_literal",
 			command:   `php -r 'echo "CURLOPT_POSTFIELDS";'`,
