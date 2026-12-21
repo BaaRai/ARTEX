@@ -1038,6 +1038,97 @@ func TestCheckStatefulBaselineDoesNotAcquireWireLease(t *testing.T) {
 	}
 }
 
+func TestWireStatefulClassifiesRawWireAndRequestSequences(t *testing.T) {
+	g := NewStatefulTargetGuard()
+	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-wire-raw", 7)
+
+	// raw_wire without a top-level method must infer POST from the raw request
+	// line and require a baseline; a read-only raw_wire GET must not acquire a
+	// lease and must not be rejected for a vhost Host header.
+	rawPost := json.RawMessage(`{"url":"http://raw.example.test/change","raw_wire":"POST /change HTTP/1.1\r\nHost: raw.example.test\r\nContent-Length: 0\r\n\r\n"}`)
+	if err := CheckStatefulTool(ctx, "RawHTTP", rawPost, "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required for host raw.example.test") {
+		t.Fatalf("raw_wire POST without baseline = %v", err)
+	}
+	rawGet := json.RawMessage(`{"url":"http://raw.example.test/","raw_wire":"GET / HTTP/1.1\r\nHost: internal.router\r\n\r\n"}`)
+	if err := CheckStatefulTool(ctx, "RawHTTP", rawGet, "", ""); err != nil {
+		t.Fatalf("read-only raw_wire GET rejected: %v", err)
+	}
+	if lease := g.LeaseStatuses("task-wire-raw", "raw.example.test"); len(lease) != 0 {
+		t.Fatalf("read-only raw_wire acquired lease: %+v", lease)
+	}
+
+	// A smuggled mutating request line embedded later in raw_wire bytes must
+	// not bypass the mutation baseline just because the first line is GET.
+	smuggled := json.RawMessage(`{"url":"http://smug.example.test/","raw_wire":"GET / HTTP/1.1\r\nHost: x\r\n\r\nPOST /change HTTP/1.1\r\nHost: x\r\n\r\n"}`)
+	if err := CheckStatefulTool(ctx, "RawHTTP", smuggled, "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required for host smug.example.test") {
+		t.Fatalf("smuggled POST inside raw_wire = %v", err)
+	}
+
+	// A pipelined POST hidden after a fixed-length body on the same raw string
+	// must also require the baseline; the GET body boundary is verified, but
+	// the trailing request makes the whole payload unsafe for lease-free use.
+	bodySmuggled := json.RawMessage(`{"url":"http://body-smug.example.test/","raw_wire":"GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 15\r\n\r\nGET / HTTP/1.1 POST /change HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n"}`)
+	if err := CheckStatefulTool(ctx, "RawHTTP", bodySmuggled, "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required for host body-smug.example.test") {
+		t.Fatalf("body-hidden POST inside raw_wire = %v", err)
+	}
+
+	// Ambiguous framing (Transfer-Encoding, duplicate/mismatched Content-Length)
+	// is treated as mutating even when the visible method is GET.
+	for name, payload := range map[string]string{
+		"chunked":         "GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+		"duplicate-cl":    "GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nContent-Length: 1\r\n\r\n",
+		"cl-mismatch":     "GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nxx",
+		"trailing-bytes":  "GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\nEXTRA",
+		"missing-newline": "GET / HTTP/1.1\r\nHost: x\r\n",
+	} {
+		data, _ := json.Marshal(map[string]any{"url": "http://ambig.example.test/", "raw_wire": payload})
+		if err := CheckStatefulTool(ctx, "RawHTTP", json.RawMessage(data), "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required for host ambig.example.test") {
+			t.Fatalf("%s ambiguous raw_wire not treated as mutating = %v", name, err)
+		}
+	}
+
+	// A custom first-line method must be retained even when the payload also
+	// carries a read-only-looking request line in a header value.
+	customMethod := json.RawMessage(`{"url":"http://custom.example.test/","raw_wire":"FOO.BAR / HTTP/1.1\r\nHost: x\r\nX-Note: GET / HTTP/1.1\r\n\r\n"}`)
+	if err := CheckStatefulTool(ctx, "RawHTTP", customMethod, "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required for host custom.example.test") {
+		t.Fatalf("custom first-line method inside raw_wire = %v", err)
+	}
+
+	// Structured requests with a body or framing headers are inspected too;
+	// a GET with a body containing a POST request must require the baseline.
+	structuredSmuggle := json.RawMessage(`{"requests":[{"method":"GET","url":"http://structured.example.test/","headers":[{"name":"Content-Length","value":"0"}],"body":"POST /change HTTP/1.1\r\nHost: structured.example.test\r\nContent-Length: 0\r\n\r\n"}]}`)
+	if err := CheckStatefulTool(ctx, "RawHTTP", structuredSmuggle, "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required for host structured.example.test") {
+		t.Fatalf("structured GET body smuggle = %v", err)
+	}
+
+	// A RawHTTP request sequence classifies every item: GET + raw_wire POST on
+	// one host must require the mutation baseline on that host.
+	seq := json.RawMessage(`{"requests":[
+		{"url":"http://seq.example.test/a","raw_wire":"GET /a HTTP/1.1\r\nHost: internal.router\r\n\r\n"},
+		{"url":"http://seq.example.test/b","raw_wire":"POST /b HTTP/1.1\r\nHost: internal.router\r\n\r\n"}
+	]}`)
+	if err := CheckStatefulTool(ctx, "RawHTTP", seq, "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required for host seq.example.test") {
+		t.Fatalf("sequence POST without baseline = %v", err)
+	}
+	// A read-only sequence passes without a lease.
+	seqGet := json.RawMessage(`{"requests":[
+		{"url":"http://seq2.example.test/a","method":"GET"},
+		{"url":"http://seq2.example.test/b","raw_wire":"GET /b HTTP/1.1\r\nHost: internal.router\r\n\r\n"}
+	]}`)
+	if err := CheckStatefulTool(ctx, "RawHTTP", seqGet, "", ""); err != nil {
+		t.Fatalf("read-only sequence rejected: %v", err)
+	}
+	if lease := g.LeaseStatuses("task-wire-raw", "seq2.example.test"); len(lease) != 0 {
+		t.Fatalf("read-only sequence acquired lease: %+v", lease)
+	}
+
+	// RaceHTTP raw_wire single infers POST too.
+	raceSingle := json.RawMessage(`{"single":{"url":"http://race-raw.example.test/change","raw_wire":"POST /change HTTP/1.1\r\nHost: x\r\n\r\n"},"count":2}`)
+	if err := CheckStatefulTool(ctx, "RaceHTTP", raceSingle, "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required for host race-raw.example.test") {
+		t.Fatalf("RaceHTTP raw_wire single without baseline = %v", err)
+	}
+}
+
 func TestWireStatefulCustomMethodRequiresBaseline(t *testing.T) {
 	g := NewStatefulTargetGuard()
 	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-wire-custom", 7)

@@ -104,6 +104,10 @@ type Server struct {
 	modelDialContext    func(ctx context.Context, network, addr string) (net.Conn, error)
 	modelRootCAs        *x509.CertPool
 
+	// targetHealthProbe is the active TCP/HEAD liveness probe run before an
+	// unreachable escalation pauses a task; nil uses the task egress dialer.
+	targetHealthProbe func(context.Context, string, string, string) bool
+
 	loginLimit     *loginLimiter  // per-IP attempt limit on POST /api/auth/login
 	pwdLimit       *loginLimiter  // attempt limit on POST /api/auth/change-password (IP + session token)
 	trustedProxies []netip.Prefix // ARTEX_TRUSTED_PROXIES; see clientIP
@@ -233,6 +237,11 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		provByProfile:  map[int64]*provEntry{},
 		taskAgents:     map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
 		loginLimit: newLoginLimiter(time.Now), pwdLimit: newLoginLimiter(time.Now)}
+	if m != nil && m.stagnation != nil {
+		m.stagnation.setUnreachableHandler(func(ev traffic.TargetHealthEvent) {
+			s.pauseTaskForTargetHealth(ev)
+		})
+	}
 	s.llmHealth, s.llmHealthSync = newLLMHealthRegistry(ctx, m.pg)
 	for _, o := range opts {
 		o(s)
@@ -329,9 +338,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		}
 		wireAgentAugment(m.pg, s.skillDir, s.hostTools, s.execPriv, s.browser) // wire visible skills/MCP + traffic/orchestration host tools into the agent toolset
 		domainReg := s.buildDomainReg()
-		wireTools(m.pg, domainReg)   // built-in tools table: filter per agent + override description/schema + inject defaults
-		seedPrompts(m.pg)            // seed built-in agent default prompt bodies into agent_prompts (only when empty)
-		warnBrokenSkills(s.skillDir) // surface skills whose frontmatter silently failed to parse
+		wireTools(m.pg, domainReg, m.TrafficEnabled) // built-in tools table: filter per agent + override description/schema + inject defaults
+		seedPrompts(m.pg)                            // seed built-in agent default prompt bodies into agent_prompts (only when empty)
+		warnBrokenSkills(s.skillDir)                 // surface skills whose frontmatter silently failed to parse
 		if err := s.seedDNSLog(); err != nil {
 			log.Printf("[tools] seed DNSLog failed: %v", err)
 		}
@@ -402,6 +411,9 @@ func (s *Server) restoreTaskRuntimes() {
 	// reload tasks persisted on disk so the task list survives a restart, and
 	// restore persisted paused state (so a task paused before restart stays paused).
 	for _, t := range m.LoadExisting() {
+		if m.stagnation != nil {
+			m.stagnation.markStartupTask(t.ID)
+		}
 		lifecycle := t.lifecycleSnapshot()
 		// clear stale 'running' intents from a prior crash/restart (no live worker
 		// owns them) so they re-claim instead of spinning forever in the UI.
@@ -866,6 +878,9 @@ func (s *Server) invalidateProfileAgents() {
 	s.provByProfile = map[int64]*provEntry{}
 	s.provCacheMu.Unlock()
 	s.invalidateTaskAgents()
+	if s.engine != nil {
+		s.engine.invalidateProfilePricing()
+	}
 }
 
 func (s *Server) chatAgentRef() *agent.ChatAgent {
@@ -2086,7 +2101,20 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
-	t, err := s.m.CreateTaskWithOptions(req.Description, req.Goal, db.TaskCreateOptions{
+	credentials := make([]db.TaskCredentialInput, 0, len(req.Credentials))
+	for _, c := range req.Credentials {
+		credentials = append(credentials, db.TaskCredentialInput{
+			Domain: c.Domain, Username: c.Username, Password: c.Password,
+			Source: "user", Note: c.Note,
+		})
+	}
+	ctx := r.Context()
+	if len(credentials) > 0 && len(req.CompanyIDs) > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+	}
+	t, err := s.m.createTaskWithContext(ctx, req.Description, req.Goal, db.TaskCreateOptions{
 		Name: strings.TrimSpace(req.Name), CategoryID: req.CategoryID,
 		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, LLMProfileIDs: req.LLMProfileIDs,
 		TimeoutSeconds: req.TimeoutSeconds, PlanHeartbeatSeconds: req.PlanHeartbeatSeconds, PlanQuietMode: req.PlanQuietMode,
@@ -2095,6 +2123,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		CoverageProfile:     req.CoverageProfile,
 		CoverageRiskClasses: req.CoverageRiskClasses,
 		InterceptRules:      interceptRules,
+		Credentials:         credentials,
 		LLMRotate:           req.LLMRotate,
 		TargetGate:          req.TargetGate,
 		Turbo:               req.Turbo == nil || *req.Turbo,
@@ -2109,7 +2138,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, "linked company not found or invalid")
 			return
 		}
-		if errors.Is(err, db.ErrTaskModeInvalid) || errors.Is(err, db.ErrCoverageProfileInvalid) {
+		if errors.Is(err, db.ErrTaskCredentialInvalid) || errors.Is(err, db.ErrTaskModeInvalid) || errors.Is(err, db.ErrCoverageProfileInvalid) {
 			writeErr(w, 400, err.Error())
 			return
 		}
@@ -2117,20 +2146,9 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("[task] created task #%s description=%q goal=%q", t.ID, req.Description, req.Goal)
-	// Task credentials (#3): rows land after the task row commits; a bad entry
-	// fails the whole request so the UI never shows a half-configured task.
-	if len(req.Credentials) > 0 {
-		taskNum, _ := strconv.ParseInt(t.ID, 10, 64)
-		for _, c := range req.Credentials {
-			if _, err := s.m.PG().UpsertTaskCredential(taskNum, db.TaskCredentialInput{
-				Domain: c.Domain, Username: c.Username, Password: c.Password,
-				Source: "user", Note: c.Note,
-			}); err != nil {
-				writeErr(w, 400, "invalid credential for "+c.Domain+": "+err.Error())
-				return
-			}
-		}
-	}
+	// Seed exact-host operator scope from the operator-typed Goal before launchTask
+	// starts workers, when no company or manual scope was supplied.
+	s.seedInitialOperatorScope(t, req.Goal, len(req.CompanyIDs) > 0)
 	// Shared post-create flow (seed + seed intent + background goal decomposition + engine.Run), reusing the same launchTask as spawn_task.
 	// launchTask is async internally and never blocks the UI — goal decomposition visibly proceeds in the background.
 	s.launchTask(t, req.Description+" "+req.Goal, req.SeedFirstIntent != nil && *req.SeedFirstIntent)
@@ -2655,6 +2673,10 @@ func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	// The edit is committed, so a failed refresh only leaves the filter stale.
+	if err := s.m.refreshTaskCompanies(t); err != nil {
+		log.Printf("[tasks] refresh companies of task %s: %v", t.ID, err)
+	}
 	writeJSON(w, 200, ts)
 }
 
@@ -2683,6 +2705,9 @@ func (s *Server) taskScopeDelete(w http.ResponseWriter, r *http.Request) {
 	if !deleted {
 		writeErr(w, 404, "scope row not found")
 		return
+	}
+	if err := s.m.refreshTaskCompanies(t); err != nil {
+		log.Printf("[tasks] refresh companies of task %s: %v", t.ID, err)
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
@@ -3841,6 +3866,10 @@ func (s *Server) getLogsHistory(w http.ResponseWriter, r *http.Request) {
 // streamLogs is the live SSE tail of the backend log: replays history after
 // ?since=<seq>, then pushes each new line.
 func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
+	s.streamLogsFrom(w, r, logSink)
+}
+
+func (s *Server) streamLogsFrom(w http.ResponseWriter, r *http.Request, sink *logSinkT) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeErr(w, 500, "streaming unsupported")
@@ -3857,41 +3886,51 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 
-	ch, unsub := logSink.subscribe()
+	// Subscribe before replay so a write during the snapshot or a slow flush
+	// always leaves a wake-up. The cursor filters any overlap with the replay.
+	ch, unsub := sink.subscribe()
 	defer unsub()
-	send := func(l LogLine) {
-		b, _ := json.Marshal(l)
-		fmt.Fprintf(w, "data: %s\n\n", b)
-		flusher.Flush()
-	}
-	lines, cursor := logSink.recent(since, 1000)
-	for _, l := range lines {
-		if !s.sessionOK(tok) {
-			return
+	ctx := r.Context()
+	sendRecent := func(tail, batch int) bool {
+		for {
+			lines, cursor := sink.readWindow(since, tail, batch)
+			if len(lines) == 0 {
+				// A wake-up already covered by replay still checks for logout.
+				return s.sessionOK(tok)
+			}
+			for _, l := range lines {
+				if ctx.Err() != nil || !s.sessionOK(tok) {
+					return false
+				}
+				b, _ := json.Marshal(l)
+				if _, err := fmt.Fprintf(w, "data: %s\n\n", b); err != nil {
+					return false
+				}
+				flusher.Flush()
+				since = l.Seq
+			}
+			if since >= cursor {
+				return true
+			}
 		}
-		send(l)
 	}
-	if cursor > since {
-		since = cursor
+	if !sendRecent(1000, 0) {
+		return
 	}
 	flusher.Flush()
 
-	ctx := r.Context()
 	ping := time.NewTicker(20 * time.Second)
 	defer ping.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case l, ok := <-ch:
-			if !ok || !s.sessionOK(tok) {
+		case _, ok := <-ch:
+			// Bound the live snapshot held across a slow flush to the
+			// former per-subscriber queue size, even for a full ring.
+			if !ok || !sendRecent(0, 256) {
 				return
 			}
-			if l.Seq <= since {
-				continue
-			}
-			since = l.Seq
-			send(l)
 		case <-ping.C:
 			if !s.sessionOK(tok) {
 				return
@@ -4370,7 +4409,7 @@ func (s *Server) settingsPayload() map[string]any {
 	return map[string]any{
 		"traffic_capture":          s.m.TrafficEnabled(),
 		"traffic_retention_days":   trafficRetentionDays(s.m.pg),
-		"agent_traffic_binding":    s.m.pg.GetBool(settingAgentTrafficBinding, false),
+		"agent_traffic_binding":    boolSettingOrFailClosed(s.m.pg, settingAgentTrafficBinding, defaultAgentTrafficBinding),
 		"triage_profile_id":        s.triageProfileID(),
 		"triage_min_confidence":    s.triageMinConfidence(),
 		"llm_record":               s.m.LLMRecordEnabled(),
@@ -4661,8 +4700,11 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// The browser MCP step of a capture toggle. The flag is saved even when it
+	// failed, so it is reported in the answer instead of failing the request.
+	var browserSync string
 	if req.TrafficCapture != nil {
-		if err := s.m.SetTrafficEnabled(*req.TrafficCapture); err != nil {
+		if browserSync, err = s.m.SetTrafficEnabled(*req.TrafficCapture); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
@@ -4725,7 +4767,11 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, 200, s.settingsPayload())
+	out := s.settingsPayload()
+	if browserSync != "" {
+		out["browser_sync"] = browserSync
+	}
+	writeJSON(w, 200, out)
 }
 
 // testWebSearch probes the form settings. Saved credentials are only used

@@ -36,16 +36,56 @@ const (
 
 // RaceHTTPRequest describes a synchronized burst. Requests holds 2..32
 // distinct requests released on one barrier. Single is the shortcut for Count
-// identical copies of one request.
+// identical copies of one request. Rounds repeats the barrier 1..25 times;
+// BetweenRounds is an optional sequential request sent on a fresh connection
+// between consecutive barriers to reset or switch session state.
 type RaceHTTPRequest struct {
-	Requests []RawHTTPRequest `json:"requests,omitempty"`
-	Single   *RawHTTPRequest  `json:"single,omitempty"`
-	Count    int              `json:"count,omitempty"`
-	Mode     string           `json:"mode,omitempty"`
+	Requests      []RawHTTPRequest `json:"requests,omitempty"`
+	Single        *RawHTTPRequest  `json:"single,omitempty"`
+	Count         int              `json:"count,omitempty"`
+	Mode          string           `json:"mode,omitempty"`
+	Rounds        int              `json:"rounds,omitempty"`
+	BetweenRounds *RawHTTPRequest  `json:"between_rounds,omitempty"`
 	// SendCheck is the batch-level authorization check invoked immediately
 	// before staged request frames are written; every per-request SendCheck
 	// in Requests/Single is also invoked in that check.
 	SendCheck func() error `json:"-"`
+}
+
+const (
+	MaxRaceRounds         = 25
+	MaxRaceTotalRequests  = 256
+	maxRaceTotalBodyBytes = 32 << 20
+)
+
+func applyRaceBodyBudget(attempts []RawHTTPResult, total *int64, limit int64) {
+	for i := range attempts {
+		a := &attempts[i]
+		n := int64(len(a.ResponseBody))
+		if n == 0 {
+			continue
+		}
+		if *total+n <= limit {
+			*total += n
+			continue
+		}
+		keep := int(limit - *total)
+		if keep < 0 {
+			keep = 0
+		}
+		*total += int64(keep)
+		if keep == 0 {
+			a.ResponseBody = nil
+		} else {
+			a.ResponseBody = append([]byte(nil), a.ResponseBody[:keep]...)
+		}
+		if len(a.Body) > maxShapeBodyBytes {
+			a.Body = append([]byte(nil), a.Body[:maxShapeBodyBytes]...)
+		} else if len(a.Body) > 0 {
+			a.Body = append([]byte(nil), a.Body...)
+		}
+		a.Truncated = true
+	}
 }
 
 func combinedSendChecks(batch func() error, requests []RawHTTPRequest) func() error {
@@ -74,12 +114,18 @@ func combinedSendChecks(batch func() error, requests []RawHTTPRequest) func() er
 // RaceHTTPResult is the compact race summary plus per-attempt details.
 type RaceHTTPResult struct {
 	Mode               string          `json:"mode"`
+	Rounds             int             `json:"rounds,omitempty"`
 	Count              int             `json:"count"`
 	StatusDistribution map[int]int     `json:"status_distribution"`
 	HeaderSignatures   []string        `json:"header_signatures"`
+	Buckets            []RaceBucket    `json:"buckets,omitempty"`
 	TimeWindowMS       int64           `json:"time_window_ms"`
 	ExchangeIDs        []string        `json:"exchange_ids,omitempty"`
 	Attempts           []RawHTTPResult `json:"attempts,omitempty"`
+	BetweenAttempts    []RawHTTPResult `json:"-"`
+	// TransportError marks a batch-level dial/TLS/write/read failure against
+	// the target, as opposed to local request validation.
+	TransportError bool `json:"-"`
 }
 
 // ExpandRaceRequests resolves the requests/single shortcut into the exact
@@ -129,15 +175,126 @@ func RaceHTTP(ctx context.Context, req RaceHTTPRequest, dial DialContext) (RaceH
 	if mode == "" {
 		mode = ModeLastByteH1
 	}
-	sendCheck := combinedSendChecks(req.SendCheck, requests)
-	switch mode {
-	case ModeLastByteH1:
-		return raceLastByteH1(ctx, requests, dial, sendCheck)
-	case ModeH2SinglePacket:
-		return raceH2SinglePacket(ctx, requests, dial, sendCheck)
-	default:
+	if mode != ModeLastByteH1 && mode != ModeH2SinglePacket {
 		return RaceHTTPResult{}, fmt.Errorf("unknown race mode %q (use %s or %s)", mode, ModeLastByteH1, ModeH2SinglePacket)
 	}
+	rounds := req.Rounds
+	if rounds == 0 {
+		rounds = 1
+	}
+	if rounds < 1 || rounds > MaxRaceRounds {
+		return RaceHTTPResult{}, fmt.Errorf("RaceHTTP rounds must be 1..%d, got %d", MaxRaceRounds, rounds)
+	}
+	if req.BetweenRounds != nil && rounds < 2 {
+		return RaceHTTPResult{}, fmt.Errorf("RaceHTTP between_rounds requires rounds >= 2")
+	}
+	totalRequests := rounds * len(requests)
+	if req.BetweenRounds != nil {
+		totalRequests += rounds - 1
+	}
+	if totalRequests > MaxRaceTotalRequests {
+		return RaceHTTPResult{}, fmt.Errorf("RaceHTTP total requests (%d rounds x %d + between) exceed %d", rounds, len(requests), MaxRaceTotalRequests)
+	}
+	var between *RawHTTPRequest
+	if req.BetweenRounds != nil {
+		b := *req.BetweenRounds
+		if _, _, _, err := b.BuildRequest(); err != nil {
+			return RaceHTTPResult{}, fmt.Errorf("RaceHTTP between_rounds: %w", err)
+		}
+		between = &b
+	}
+	sendCheck := combinedSendChecks(req.SendCheck, requests)
+	allAttempts := make([]RawHTTPResult, 0, totalRequests)
+	betweenAttempts := make([]RawHTTPResult, 0, max(0, rounds-1))
+	var firstErr error
+	var maxWindow int64
+	var totalBodyBytes int64
+	anyTransport := false
+	for round := 0; round < rounds; round++ {
+		if err := ctx.Err(); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			break
+		}
+		remainingBudget := int64(maxRaceTotalBodyBytes) - totalBodyBytes
+		if remainingBudget < 0 {
+			remainingBudget = 0
+		}
+		var r RaceHTTPResult
+		var roundErr error
+		switch mode {
+		case ModeLastByteH1:
+			perAttemptCap := int64(maxRawBodyBytes)
+			if remainingBudget < perAttemptCap {
+				perAttemptCap = remainingBudget
+			}
+			if perAttemptCap < maxShapeBodyBytes {
+				perAttemptCap = maxShapeBodyBytes
+			}
+			r, roundErr = raceLastByteH1(ctx, requests, dial, sendCheck, int(perAttemptCap))
+		case ModeH2SinglePacket:
+			h2Limit := int64(maxH2BodyPerRace)
+			minShapeBudget := int64(len(requests)) * maxShapeBodyBytes
+			if remainingBudget < h2Limit {
+				h2Limit = remainingBudget
+				if h2Limit < minShapeBudget {
+					h2Limit = minShapeBudget
+				}
+				if h2Limit > maxH2BodyPerRace {
+					h2Limit = maxH2BodyPerRace
+				}
+			}
+			r, roundErr = raceH2SinglePacket(ctx, requests, dial, sendCheck, h2Limit)
+		}
+		applyRaceBodyBudget(r.Attempts, &totalBodyBytes, maxRaceTotalBodyBytes)
+		allAttempts = append(allAttempts, r.Attempts...)
+		if r.TransportError {
+			anyTransport = true
+		}
+		if r.TimeWindowMS > maxWindow {
+			maxWindow = r.TimeWindowMS
+		}
+		if roundErr != nil {
+			if firstErr == nil {
+				firstErr = roundErr
+			}
+			break
+		}
+		if between != nil && round < rounds-1 {
+			if err := ctx.Err(); err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				break
+			}
+			b := *between
+			b.SendCheck = combinedSendChecks(req.SendCheck, []RawHTTPRequest{b})
+			br, berr := DoRawHTTP(ctx, b, dial)
+			betweenAttempts = append(betweenAttempts, br)
+			applyRaceBodyBudget(betweenAttempts[len(betweenAttempts)-1:], &totalBodyBytes, maxRaceTotalBodyBytes)
+			if berr != nil {
+				// Between-round failures stay on their own result
+				// (BetweenAttempts[i].TransportError); the batch flag describes
+				// only the raced requests, so tool attribution names the right
+				// request.
+				if firstErr == nil {
+					firstErr = berr
+				}
+				break
+			}
+		}
+	}
+	out := buildRaceSummary(mode, allAttempts)
+	out.Rounds = rounds
+	out.TimeWindowMS = maxWindow
+	out.BetweenAttempts = betweenAttempts
+	out.Buckets = BuildRaceBuckets(allAttempts)
+	out.TransportError = anyTransport
+	if firstErr != nil {
+		return out, firstErr
+	}
+	return out, nil
 }
 
 type h1Prepared struct {
@@ -153,7 +310,7 @@ type h1Prepared struct {
 	stopCancel func()
 }
 
-func h1SetupFailure(requests []RawHTTPRequest, prepared []h1Prepared, failedAt int, duringWrite bool, msg string) RaceHTTPResult {
+func h1SetupFailure(requests []RawHTTPRequest, prepared []h1Prepared, failedAt int, duringWrite, transport bool, msg string) RaceHTTPResult {
 	results := make([]RawHTTPResult, len(requests))
 	for i := range results {
 		results[i] = RawHTTPResult{
@@ -167,6 +324,10 @@ func h1SetupFailure(requests []RawHTTPRequest, prepared []h1Prepared, failedAt i
 		case i == failedAt && duringWrite:
 			results[i].Error = "batch setup failed during this request's pre-write; partial request bytes may have been sent: " + msg
 			results[i].Truncated = true
+			results[i].TransportError = transport
+		case i == failedAt && transport:
+			results[i].Error = "batch setup failed before this request was sent: " + msg
+			results[i].TransportError = true
 		default:
 			results[i].Error = "batch setup failed before this request was sent: " + msg
 		}
@@ -174,7 +335,7 @@ func h1SetupFailure(requests []RawHTTPRequest, prepared []h1Prepared, failedAt i
 	return buildRaceSummary(ModeLastByteH1, results)
 }
 
-func raceLastByteH1(ctx context.Context, requests []RawHTTPRequest, dial DialContext, sendCheck func() error) (RaceHTTPResult, error) {
+func raceLastByteH1(ctx context.Context, requests []RawHTTPRequest, dial DialContext, sendCheck func() error, maxBodyBytes int) (RaceHTTPResult, error) {
 	prepared := make([]h1Prepared, len(requests))
 	for i, r := range requests {
 		head, body, ti, err := r.BuildRequest()
@@ -208,13 +369,13 @@ func raceLastByteH1(ctx context.Context, requests []RawHTTPRequest, dial DialCon
 		if err := runSendCheck(sendCheck); err != nil {
 			cleanup()
 			msg := fmt.Sprintf("send authorization failed before pre-write: %v", err)
-			return h1SetupFailure(requests, prepared, i, false, msg), fmt.Errorf("%s", msg)
+			return h1SetupFailure(requests, prepared, i, false, false, msg), fmt.Errorf("%s", msg)
 		}
 		conn, err := dialRaw(ctx, p.req, p.ti, dial, "http/1.1")
 		if err != nil {
 			cleanup()
 			msg := fmt.Sprintf("request %d: %v", i, err)
-			return h1SetupFailure(requests, prepared, i, false, msg), fmt.Errorf("%s", msg)
+			return h1SetupFailure(requests, prepared, i, false, !IsLocalError(err), msg), fmt.Errorf("%s", msg)
 		}
 		p.conn = conn
 		p.stopCancel = interruptConnOnCancel(ctx, conn)
@@ -222,7 +383,7 @@ func raceLastByteH1(ctx context.Context, requests []RawHTTPRequest, dial DialCon
 		if err := writeAll(conn, p.full[:len(p.full)-1]); err != nil {
 			cleanup()
 			msg := fmt.Sprintf("request %d pre-write: %v", i, err)
-			return h1SetupFailure(requests, prepared, i, true, msg), fmt.Errorf("%s", msg)
+			return h1SetupFailure(requests, prepared, i, true, true, msg), fmt.Errorf("%s", msg)
 		}
 	}
 
@@ -256,17 +417,21 @@ func raceLastByteH1(ctx context.Context, requests []RawHTTPRequest, dial DialCon
 			if _, err := p.conn.Write(p.last); err != nil {
 				results[i] = RawHTTPResult{
 					RequestHead: p.head, RequestBody: p.body, Error: fmt.Sprintf("final write: %v", err),
+					TransportError: true,
 				}
 				return
 			}
 			closeWrite(p.conn)
 			_ = p.conn.SetReadDeadline(p.deadline)
-			res, err := readRawResponse(p.conn, requestMethod(p.req.Method))
+			res, err := readRawResponseWithLimit(p.conn, requestMethodForWire(p.req, p.head), maxBodyBytes)
 			res.RequestHead = p.head
 			res.RequestBody = p.body
 			res.DurationMS = time.Since(sent[i]).Milliseconds()
 			if err != nil {
 				res.Error = err.Error()
+				if len(res.ResponseHead) == 0 {
+					res.TransportError = !IsLocalError(err)
+				}
 			}
 			results[i] = res
 		}(i)
@@ -318,7 +483,7 @@ type h2Req struct {
 	streamID  uint32
 }
 
-func raceH2SinglePacket(ctx context.Context, requests []RawHTTPRequest, dial DialContext, sendCheck func() error) (RaceHTTPResult, error) {
+func raceH2SinglePacket(ctx context.Context, requests []RawHTTPRequest, dial DialContext, sendCheck func() error, maxBodyPerRace int64) (RaceHTTPResult, error) {
 	start := time.Now()
 	reqs := make([]h2Req, len(requests))
 	var firstAuthority string
@@ -405,7 +570,7 @@ func raceH2SinglePacket(ctx context.Context, requests []RawHTTPRequest, dial Dia
 	deadline := requestDeadline(ctx, reqs[0].req, start)
 	conn, err := dialRawWithDeadline(ctx, reqs[0].req, reqs[0].ti, dial, deadline, "h2")
 	if err != nil {
-		return RaceHTTPResult{}, err
+		return RaceHTTPResult{TransportError: !IsLocalError(err)}, err
 	}
 	graceful := true
 	stopCancel := interruptConnOnCancel(ctx, conn)
@@ -437,6 +602,7 @@ func raceH2SinglePacket(ctx context.Context, requests []RawHTTPRequest, dial Dia
 			results[i].Truncated = true
 		}
 		summary := buildRaceSummary(ModeH2SinglePacket, results)
+		summary.TransportError = true
 		return summary, errors.New(msg)
 	}
 
@@ -541,6 +707,7 @@ func raceH2SinglePacket(ctx context.Context, requests []RawHTTPRequest, dial Dia
 		}
 		summary := buildRaceSummary(ModeH2SinglePacket, results)
 		summary.TimeWindowMS = releaseMS
+		summary.TransportError = true
 		return summary, fmt.Errorf("h2 request frames write: %v", cause)
 	}
 	type streamState struct {
@@ -550,6 +717,7 @@ func raceH2SinglePacket(ctx context.Context, requests []RawHTTPRequest, dial Dia
 		hdrs        []Header
 		done        bool
 		err         string
+		localErr    bool
 		gotHead     bool
 		settled     time.Time
 		headerBytes int
@@ -575,6 +743,13 @@ func raceH2SinglePacket(ctx context.Context, requests []RawHTTPRequest, dial Dia
 		st.settled = time.Now()
 		st.err = msg
 		remaining--
+	}
+	finishLocal := func(st *streamState, msg string) {
+		if st == nil || st.done {
+			return
+		}
+		st.localErr = true
+		finish(st, msg)
 	}
 	failUnfinished := func(msg string) {
 		for _, st := range byStream {
@@ -614,7 +789,7 @@ readLoop:
 				continue
 			}
 			if f.Truncated {
-				finish(st, "response headers truncated")
+				finishLocal(st, "response headers truncated")
 				continue
 			}
 			fields := f.RegularFields()
@@ -625,7 +800,7 @@ readLoop:
 			st.headerBytes += fieldBytes
 			headerTotal += fieldBytes
 			if st.headerBytes > maxH2HeaderPerStream || headerTotal > maxH2HeaderPerRace {
-				finish(st, "response headers exceed capture limit")
+				finishLocal(st, "response headers exceed capture limit")
 				continue
 			}
 			code := f.PseudoValue("status")
@@ -676,8 +851,8 @@ readLoop:
 				continue
 			}
 			data := f.Data()
-			if st.bodyBytes+int64(len(data)) > maxH2BodyPerStream || bodyTotal+int64(len(data)) > maxH2BodyPerRace {
-				finish(st, "response body exceeds capture limit")
+			if st.bodyBytes+int64(len(data)) > maxH2BodyPerStream || bodyTotal+int64(len(data)) > maxBodyPerRace {
+				finishLocal(st, "response body exceeds capture limit")
 				continue
 			}
 			st.body = append(st.body, data...)
@@ -719,8 +894,9 @@ readLoop:
 			res.StatusCode = st.status
 			res.StatusLine = fmt.Sprintf("HTTP/2 %d", st.status)
 			res.Headers = st.hdrs
-			res.Body = append([]byte(nil), st.body...)
-			res.ResponseBody = append([]byte(nil), st.body...)
+			bodyCopy := append([]byte(nil), st.body...)
+			res.Body = bodyCopy
+			res.ResponseBody = bodyCopy
 			var rh bytes.Buffer
 			fmt.Fprintf(&rh, "HTTP/2 %d\r\n", st.status)
 			for _, h := range st.hdrs {
@@ -732,6 +908,9 @@ readLoop:
 		res.Error = st.err
 		if st.err != "" {
 			res.Truncated = true
+			if len(res.ResponseHead) == 0 && !st.localErr {
+				res.TransportError = true
+			}
 			graceful = false
 		}
 	}

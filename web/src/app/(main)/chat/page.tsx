@@ -634,38 +634,33 @@ function ChatView({
     () => (contentRef.current?.closest('[data-slot="scroll-area-viewport"]') as HTMLElement | null) ?? null,
     [],
   );
-  // Scroll-up loads one older page and prepends it, preserving the visual position
-  // so the view doesn't jump (record height/offset before, restore the delta after).
-  const loadEarlier = React.useCallback(async () => {
-    if (loadingMoreRef.current || !hasMoreRef.current) return;
-    const vp = viewport();
-    if (!vp) return;
-    loadingMoreRef.current = true;
-    const prevH = vp.scrollHeight;
-    const prevTop = vp.scrollTop;
-    try {
-      const r = await api.conversationHistory(conv.id, earliestRef.current, HISTORY_PAGE);
-      dispatch({ type: "olderHistoryMerged", items: r.items, hasMore: r.hasMore });
-      if (r.items.length) earliestRef.current = r.items[0].seq;
-      hasMoreRef.current = r.hasMore;
-      requestAnimationFrame(() => {
-        const v = viewport();
-        if (v) v.scrollTop = prevTop + (v.scrollHeight - prevH);
-      });
-    } catch {
-      /* transient — a later scroll retries */
-    } finally {
-      loadingMoreRef.current = false;
-    }
-  }, [conv.id, viewport]);
+  // Scroll-up loads one older page and preserves the visible row unless the reader jumps to the end.
+  const loadEarlier = React.useCallback(
+    async (restoreAfterPrepend: () => void) => {
+      if (loadingMoreRef.current || !hasMoreRef.current) return;
+      loadingMoreRef.current = true;
+      try {
+        const r = await api.conversationHistory(conv.id, earliestRef.current, HISTORY_PAGE);
+        dispatch({ type: "olderHistoryMerged", items: r.items, hasMore: r.hasMore });
+        if (r.items.length) earliestRef.current = r.items[0].seq;
+        hasMoreRef.current = r.hasMore;
+        requestAnimationFrame(restoreAfterPrepend);
+      } catch {
+        /* transient — a later scroll retries */
+      } finally {
+        loadingMoreRef.current = false;
+      }
+    },
+    [conv.id],
+  );
   const ignoreTranscriptScroll = React.useCallback(
     () => Boolean(approvalFocus.state && !focusHistory.ready),
     [approvalFocus.state, focusHistory.ready],
   );
   const handleTranscriptScroll = React.useCallback(
-    (vp: HTMLElement) => {
+    (vp: HTMLElement, restoreAfterPrepend: () => void) => {
       if (approvalFocus.state && !focusHistory.ready) return;
-      if (vp.scrollTop <= 80) void loadEarlier(); // near top → pull an older page
+      if (vp.scrollTop <= 80) void loadEarlier(restoreAfterPrepend); // near top → pull an older page
     },
     [approvalFocus.state, focusHistory.ready, loadEarlier],
   );
