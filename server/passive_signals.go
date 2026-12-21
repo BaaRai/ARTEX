@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -21,6 +22,13 @@ const (
 	passiveSignalPerHostLimit    = 100
 	passiveSignalTotalBudget     = 2 * time.Second
 	passiveSignalMinPerHostSlice = 350 * time.Millisecond
+	// Bounded wire-tool history inspected when deciding whether an unconsumed
+	// causal lead was already exercised. The planner only needs recent calls.
+	passiveSignalWireActivityLimit = 4000
+)
+
+var (
+	dirtySignalRouteRe = regexp.MustCompile(`\b([A-Z]+)\s+(\S+)\s+\(\d+\)\s+->\s+([A-Z]+)\s+([^;\s]+)`)
 )
 
 type declaredSignalTarget struct {
@@ -163,7 +171,122 @@ func (s *Server) taskPassiveTrafficSignals(taskID int64) []agent.PassiveSignalSu
 		}
 		return collected[i].Key < collected[j].Key
 	})
+	var wireCalls []agent.WireCallCoverage
+	wireLoaded := false
+	for i := range collected {
+		if !strings.EqualFold(strings.TrimSpace(collected[i].Kind), "DIRTY_STATE_MUTATION") ||
+			!strings.EqualFold(strings.TrimSpace(collected[i].Severity), "high") {
+			continue
+		}
+		if !wireLoaded {
+			wireCalls = s.taskWireCallCoverage(taskID)
+			wireLoaded = true
+		}
+		collected[i].Consumed = dirtySignalConsumed(wireCalls, collected[i])
+	}
 	return collected
+}
+
+// taskWireCallCoverage reads the bounded RawHTTP/RaceHTTP tool_use history of
+// the task and parses the routes and virtual hosts each call exercised.
+func (s *Server) taskWireCallCoverage(taskID int64) []agent.WireCallCoverage {
+	if s == nil || s.m == nil || s.m.pg == nil || taskID <= 0 {
+		return nil
+	}
+	var expID int64
+	if err := s.m.pg.QueryRow(`SELECT exploration_id FROM tasks WHERE id=$1`, taskID).Scan(&expID); err != nil || expID <= 0 {
+		return nil
+	}
+	rows, err := s.m.pg.Query(`
+SELECT COALESCE(tool,''), COALESCE(NULLIF(detail,''), summary, '')
+FROM activity
+WHERE exploration_id=$1 AND kind='tool_use'
+  AND LOWER(COALESCE(tool,'')) IN ('rawhttp','racehttp')
+ORDER BY id DESC LIMIT $2`, expID, passiveSignalWireActivityLimit)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []agent.WireCallCoverage
+	for rows.Next() {
+		var tool, input string
+		if err := rows.Scan(&tool, &input); err != nil {
+			continue
+		}
+		cov := agent.ParseWireCallCoverage(tool, input)
+		if len(cov.Routes) == 0 && len(cov.Vhosts) == 0 {
+			continue
+		}
+		out = append(out, cov)
+	}
+	return out
+}
+
+type dirtySignalRouteTarget struct {
+	method   string
+	template string
+}
+
+func dirtySignalRouteTargets(sig agent.PassiveSignalSummary) []dirtySignalRouteTarget {
+	seen := map[string]bool{}
+	var out []dirtySignalRouteTarget
+	add := func(method, template string) {
+		method = strings.ToUpper(strings.TrimSpace(method))
+		template = strings.TrimSpace(template)
+		if template == "" {
+			return
+		}
+		if !strings.HasPrefix(template, "/") {
+			template = "/" + template
+		}
+		key := method + " " + template
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, dirtySignalRouteTarget{method: method, template: template})
+	}
+	add(sig.Method, sig.Template)
+	if m := dirtySignalRouteRe.FindStringSubmatch(sig.Detail); len(m) == 5 {
+		add(m[1], m[2])
+		add(m[3], m[4])
+	}
+	return out
+}
+
+func dirtySignalConsumed(calls []agent.WireCallCoverage, sig agent.PassiveSignalSummary) bool {
+	if !strings.EqualFold(strings.TrimSpace(sig.Kind), "DIRTY_STATE_MUTATION") ||
+		!strings.EqualFold(strings.TrimSpace(sig.Severity), "high") {
+		return false
+	}
+	targets := dirtySignalRouteTargets(sig)
+	if len(targets) == 0 {
+		return false
+	}
+	for _, call := range calls {
+		if !strings.EqualFold(strings.TrimSpace(call.Tool), "RaceHTTP") {
+			continue
+		}
+		for _, target := range targets {
+			if call.CoversRoute(sig.Host, target.method, target.template) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func wireCoverageTestedVhosts(calls []agent.WireCallCoverage, candidates []string) []string {
+	var tested []string
+	for _, candidate := range candidates {
+		for _, call := range calls {
+			if call.TestsVhost(candidate) {
+				tested = append(tested, candidate)
+				break
+			}
+		}
+	}
+	return tested
 }
 
 // taskProxyStacks returns the task's bounded passive topology for declared
@@ -182,6 +305,21 @@ func (s *Server) taskProxyStacks(taskID int64) []traffic.ProxyStack {
 		if causalHostInDeclaredScope(stack.Asset, targets) {
 			out = append(out, stack)
 		}
+	}
+	if len(out) == 0 {
+		return out
+	}
+	var wireCalls []agent.WireCallCoverage
+	wireLoaded := false
+	for i := range out {
+		if len(out[i].CandidateVhosts) == 0 {
+			continue
+		}
+		if !wireLoaded {
+			wireCalls = s.taskWireCallCoverage(taskID)
+			wireLoaded = true
+		}
+		out[i].TestedVhosts = wireCoverageTestedVhosts(wireCalls, out[i].CandidateVhosts)
 	}
 	return out
 }
