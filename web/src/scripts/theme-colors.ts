@@ -47,11 +47,12 @@ function asciiLower(value: string) {
 }
 
 function presetMode(selector: Selector, preset: string) {
-  const dark = selector[0]?.type === "class" && selector[0].name === "dark";
+  // Only :root, the preset attribute and an optional .dark class may share this compound selector.
+  const dark = selector.some((part) => part.type === "class" && part.name === "dark");
   if (selector.length !== (dark ? 3 : 2)) return;
-  const [root, attribute] = selector.slice(-2);
-  if (root.type !== "pseudo-class" || root.kind !== "root") return;
-  if (attribute.type !== "attribute" || attribute.namespace || attribute.name !== "data-theme-preset") return;
+  if (!selector.some((part) => part.type === "pseudo-class" && part.kind === "root")) return;
+  const attribute = selector.find((part) => part.type === "attribute");
+  if (!attribute || attribute.namespace || asciiLower(attribute.name) !== "data-theme-preset") return;
   const match = attribute.operation;
   if (match?.operator !== "equal") return;
   const insensitive = match.caseSensitivity === "ascii-case-insensitive";

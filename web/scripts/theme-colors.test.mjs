@@ -80,6 +80,17 @@ test("CSS string continuations and ASCII case flags work without folding non-ASC
   assert.deepEqual(readThemeColors(css, "soft-É"), { light: "#abc", dark: "#def" });
 });
 
+test("root preset selectors allow reordered parts and HTML attribute names in either case", () => {
+  const css = `
+    [DATA-THEME-PRESET=neon]:root { --primary: #abc; }
+    :root[data-theme-preset=neon].dark { --primary: #def; }
+    .dark :root[data-theme-preset=neon] { --primary: red; }
+    :root[data-theme-preset=neon].other { --primary: orange; }
+    :root[data-theme-preset=NEON] { --primary: green; }
+  `;
+  assert.deepEqual(readThemeColors(css, "neon"), { light: "#abc", dark: "#def" });
+});
+
 test("a missing light color stays empty even with a comment and a later dark color", () => {
   const css = `
     :root[data-theme-preset="ocean"] { /* --primary: red; */ --primary-foreground: black; }
