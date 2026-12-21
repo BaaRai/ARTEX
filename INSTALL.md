@@ -99,7 +99,10 @@ docker compose --profile build-only build artex-worker artex-egress-proxy
 docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d
 ```
 
-Use the same `-f` pair for later commands (`logs`, `up -d artex`, `down`). Docker Engine inside WSL2
+Use the same `-f` pair for later commands (`logs`, `up -d artex`, `down`). On Windows, `./install.sh`
+(Git Bash) layers the overlay itself by setting `COMPOSE_FILE` in `.env`, which later `docker compose`
+commands and `./update.sh` pick up. If `./keys` already holds a bind-mount deployment's keys, it
+leaves `COMPOSE_FILE` unset: seed the volumes as the README section below describes, then set it. Docker Engine inside WSL2
 with the repository under `/mnt/c` has the same problem: use the overlay or move the checkout to the
 WSL2 native filesystem. See the README section
 [Docker Desktop on Windows and macOS](README.md#docker-desktop-on-windows-and-macos) for the
@@ -134,6 +137,10 @@ not the console afterwards.
 - Build the binary from source: see option 4 in the same section.
 - Prebuilt GHCR images: `0.7.1` and later are published and pull anonymously; see
   [Compose stack from the prebuilt image](README.md#compose-stack-from-the-prebuilt-image).
+- Kubernetes: the Helm chart in [`deploy/helm/artex`](deploy/helm/artex/README.md) runs the panel,
+  PostgreSQL and the sandbox runner with its Kubernetes backend: each task runs in its own pods, and
+  no container runtime socket is mounted. It needs Kubernetes 1.31 or later, a CNI that enforces
+  NetworkPolicy and images of 0.7.2 or later.
 
 ## Troubleshooting
 

@@ -1,6 +1,6 @@
 import ts from "typescript";
 
-import { literalTranslationKeys } from "./i18n-keys.mjs";
+import { duplicateDictionaryKeys, literalTranslationKeys } from "./i18n-keys.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -26,6 +26,19 @@ test("TSX checks static templates and nested calls but skips examples, methods a
     const view = <p>{t(\`Ready\`)}{t(key, { label: t("Name") })}</p>;
   `;
   assert.deepEqual(literalTranslationKeys("view.tsx", source), ["Ready", "Name"]);
+});
+
+test("duplicate dictionary keys are reported once, including equivalent JSON escapes", () => {
+  const source = String.raw`{
+    "Save": "one", "Save": "two", "Save": "three",
+    "Café": "one", "Caf\u00e9": "two"
+  }`;
+  assert.deepEqual(duplicateDictionaryKeys("fr.json", source), ["Save", "Café"]);
+});
+
+test("only top-level dictionary keys count, regardless of repeated values or nested names", () => {
+  const source = '{"Name": "Save", "name": "Save", "Nested": {"Name": "Save"}}';
+  assert.deepEqual(duplicateDictionaryKeys("fr.json", source), []);
 });
 
 const sourceURL = new URL("../src/i18n/index.ts", import.meta.url);
