@@ -3126,6 +3126,9 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 				ContextLength   json.RawMessage `json:"context_length"`
 				MaxOutputTokens json.RawMessage `json:"max_output_tokens"`
 				TopProvider     json.RawMessage `json:"top_provider"`
+				// Gateways that follow the models.dev catalogue shape (for example
+				// opencode.ai/inference/go) nest the model's limits under "limit".
+				Limit json.RawMessage `json:"limit"`
 			} `json:"data"`
 		}
 		if err := json.Unmarshal(body, &parsed); err != nil {
@@ -3146,9 +3149,18 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 			if len(m.TopProvider) > 0 {
 				_ = json.Unmarshal(m.TopProvider, &top)
 			}
+			var limit struct {
+				Context json.RawMessage `json:"context"`
+				Output  json.RawMessage `json:"output"`
+			}
+			if len(m.Limit) > 0 {
+				_ = json.Unmarshal(m.Limit, &limit)
+			}
+			// Model-level fields win over the provider-level default; limit.* is
+			// the model's own figure, so it comes before top_provider.
 			l := modelTokenLimits{
-				ContextWindow:   firstTokenCount(m.ContextWindow, m.ContextLength, top.ContextLength),
-				MaxOutputTokens: firstTokenCount(m.MaxOutputTokens, top.MaxCompletionTokens),
+				ContextWindow:   firstTokenCount(m.ContextWindow, m.ContextLength, limit.Context, top.ContextLength),
+				MaxOutputTokens: firstTokenCount(m.MaxOutputTokens, limit.Output, top.MaxCompletionTokens),
 			}
 			if l != (modelTokenLimits{}) {
 				limits[m.ID] = l
