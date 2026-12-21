@@ -547,11 +547,18 @@ var (
 	reSigJWTInline   = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*\b`)
 	reSigJWTInlineCI = regexp.MustCompile(`(?i)\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`)
 	// A cookie field carries several pairs, and only the first key is one of the
-	// names above: the whole field value goes.
-	reSigCookieField = regexp.MustCompile(`(?i)\b(cookie|set-cookie)[ \t]*:[ \t]*[^\r\n]*`)
-	reSigKVRedact    = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|api[-_]?key|access_?key|auth_?token|refresh_?token|access_?token|session(?:_?id)?|token|credential|cookie|jwt|csrf(?:_?token)?|xsrf(?:_?token)?)[ \t]*[:=][ \t]*([^\s&;|,"')]+)`)
-	reSigQuotedKV    = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|api[-_]?key|access_?key|auth_?token|refresh_?token|access_?token|session(?:_?id)?|token|credential|cookie|jwt|csrf(?:_?token)?|xsrf(?:_?token)?)[ \t]*[:=][ \t]*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')`)
-	reSigJSONField   = regexp.MustCompile(`(?i)"([a-z0-9_-]*(?:password|passwd|pwd|secret|api_?key|access_?key|auth_?token|refresh_?token|access_?token|session(?:_?id)?|token|credential|authorization|cookie|jwt|csrf|xsrf)[a-z0-9_-]*)"\s*:\s*"(?:[^"\\]|\\.)*"`)
+	// names above, so the whole field value goes. The field starts a line or
+	// follows a ';' separator: inside an object literal the rest of the line is
+	// other fields, not a cookie value.
+	reSigCookieField  = regexp.MustCompile(`(?im)^[ \t]*(cookie|set-cookie)[ \t]*:[ \t]*[^\r\n]*`)
+	reSigCookieInline = regexp.MustCompile(`(?i);[ \t]*(cookie|set-cookie)[ \t]*:[ \t]*[^\r\n]*`)
+	// The value must carry something other than digits: "token:8080" is a host
+	// and port, not an assignment.
+	reSigKVRedact = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|api[-_]?key|access_?key|auth_?token|refresh_?token|access_?token|session(?:_?id)?|token|credential|cookie|jwt|csrf(?:_?token)?|xsrf(?:_?token)?)[ \t]*[:=][ \t]*([^\s&;|,"')]*[^\s&;|,"')\d][^\s&;|,"')]*)`)
+	// A quoted value may sit on the line below its label. Only a quote can follow,
+	// so this cannot swallow the next field.
+	reSigQuotedKV  = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|api[-_]?key|access_?key|auth_?token|refresh_?token|access_?token|session(?:_?id)?|token|credential|cookie|jwt|csrf(?:_?token)?|xsrf(?:_?token)?)[ \t]*[:=][ \t]*(?:\r?\n[ \t]*)?(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')`)
+	reSigJSONField = regexp.MustCompile(`(?i)"([a-z0-9_-]*(?:password|passwd|pwd|secret|api[-_]?key|access_?key|auth_?token|refresh_?token|access_?token|session(?:_?id)?|token|credential|authorization|cookie|jwt|csrf|xsrf)[a-z0-9_-]*)"\s*:\s*"(?:[^"\\]|\\.)*"`)
 )
 
 var sensitiveSegmentKeywords = []string{
@@ -938,8 +945,9 @@ func redactSignalText(s string) string {
 		s = re.ReplaceAllString(s, "[REDACTED]")
 	}
 	s = reSigJSONField.ReplaceAllString(s, `"$1":"[REDACTED]"`)
-	s = reSigQuotedKV.ReplaceAllString(s, "$1=[REDACTED]")
 	s = reSigCookieField.ReplaceAllString(s, "$1=[REDACTED]")
+	s = reSigCookieInline.ReplaceAllString(s, "; $1=[REDACTED]")
+	s = reSigQuotedKV.ReplaceAllString(s, "$1=[REDACTED]")
 	if strings.Contains(s, "eyJ") {
 		s = reSigJWTInline.ReplaceAllString(s, "[REDACTED]")
 	}

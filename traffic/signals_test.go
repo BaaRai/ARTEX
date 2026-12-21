@@ -1147,3 +1147,40 @@ func TestRedactSignalTextColonSeparatedSecrets(t *testing.T) {
 		t.Fatalf("a newline after the separator swallowed the next field's label: %q", got)
 	}
 }
+
+// A redaction pass must stay inside the field it names: an object literal's
+// later fields, a host and port, and a value on the next line each survive or
+// redact as their own shape.
+func TestRedactSignalTextFieldBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		in       string
+		want     string
+		leakFree string
+	}{
+		// The cookie field wins over the quoted pass, so a quoted first pair
+		// does not leave the later pairs visible.
+		{in: `Cookie: "theme=dark"; sid=qwerty123`, want: "Cookie=[REDACTED]"},
+		// The rest of an object literal is not a cookie value.
+		{in: `const cfg = {cookie: true, upstream: "http://upstream.internal:8080/api"};`, leakFree: "http://upstream.internal:8080/api"},
+		// A host and port is not an assignment.
+		{in: "Host: token:8080", want: "Host: token:8080"},
+		// A quoted value may sit on the line below its label.
+		{in: "password:\n\"https://leaked.internal\"", want: "password=[REDACTED]"},
+		// A hyphenated JSON key is the same key.
+		{in: `{"api-key":"s3cr3t-value"}`, want: `{"api-key":"[REDACTED]"}`},
+	} {
+		got := redactSignalText(tc.in)
+		if tc.leakFree != "" {
+			if !strings.Contains(got, tc.leakFree) {
+				t.Errorf("redactSignalText(%q) = %q, lost %q", tc.in, got, tc.leakFree)
+			}
+			if strings.Contains(got, "theme") || strings.Contains(got, "sid=") {
+				t.Errorf("redactSignalText(%q) = %q, kept a cookie pair", tc.in, got)
+			}
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("redactSignalText(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
