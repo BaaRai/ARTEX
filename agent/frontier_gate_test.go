@@ -70,12 +70,33 @@ func TestDebriefFalsifiedClaimsPropagateVerifiedScopesWithoutSecrets(t *testing.
 	if len(debCross.FalsifiedClaims) != 1 || len(debCross.FalsifiedClaims[0].VerifiedScopes) != 1 {
 		t.Fatalf("expected same-debrief correlation on matching route/method, got %+v", debCross.FalsifiedClaims)
 	}
+	// Percent-encoded and double-encoded sensitive parent segments must still redact.
+	for _, encURL := range []string{
+		"https://app.example.test/%72eset/SecretTok99",
+		"https://app.example.test/%2572eset/SecretTok99",
+	} {
+		encScope := VerifiedScopeFromCapturedExchange("app.example.test", "POST", encURL, "", 403, VerifiedModeSequential)
+		deduped := dedupeVerifiedScopes([]VerifiedScope{encScope}, 4)
+		if strings.Contains(encScope.RouteTemplate, "SecretTok99") || strings.Contains(deduped[0].RouteTemplate, "SecretTok99") {
+			t.Fatalf("encoded sensitive parent leaked secret for %q: raw=%q deduped=%q", encURL, encScope.RouteTemplate, deduped[0].RouteTemplate)
+		}
+	}
+
 	// Mismatched route/method hint must not fall back to an unrelated sole candidate.
 	mismatch := matchDebriefClaimScopes("POST /billing returned 401", "denied", []VerifiedScope{
 		{Principal: "anon", Mode: VerifiedModeSequential, Method: "GET", Status: 403, Host: "api.example.test", RouteTemplate: "/admin"},
 	}, true)
 	if len(mismatch) != 0 {
 		t.Fatalf("mismatched hint fell back to unrelated candidate: %+v", mismatch)
+	}
+	// Candidate ambiguity past 32 unrelated entries must still be detected.
+	many := []VerifiedScope{{Principal: "anon", Mode: VerifiedModeSequential, Method: "GET", Status: 403, Host: "api.example.test", RouteTemplate: "/admin"}}
+	for i := 0; i < 40; i++ {
+		many = append(many, VerifiedScope{Principal: "anon", Mode: VerifiedModeSequential, Method: "GET", Status: 200, Host: "api.example.test", RouteTemplate: fmt.Sprintf("/other/%d", i)})
+	}
+	many = append(many, VerifiedScope{Principal: "auth:11223344", Mode: VerifiedModeSequential, Method: "GET", Status: 403, Host: "api.example.test", RouteTemplate: "/admin"})
+	if got := matchDebriefClaimScopes("GET /admin returned 403", "denied", many, true); len(got) != 0 {
+		t.Fatalf("ambiguous match past 32 candidates should return nil, got %+v", got)
 	}
 }
 
@@ -172,7 +193,7 @@ func TestComputeUncoveredBlindSpotsCategoriesAndExclusions(t *testing.T) {
 				"observation_scope": &FactObservationScope{Host: "app.example.test", Path: "/api/admin-done", Method: "GET", Actor: "user", StatusCode: &st403},
 			},
 			{
-				"id": 5, "outcome": "", "summary": "Discovered https://app.example.test/api/js-found in JavaScript bundle",
+				"id": 5, "outcome": "", "summary": "Discovered https://app.example.test/api/js-found in JavaScript bundle; 200 links",
 			},
 		},
 		PassiveSignals: []PassiveSignalSummary{
@@ -215,6 +236,16 @@ func TestComputeUncoveredBlindSpotsCategoriesAndExclusions(t *testing.T) {
 	// Priority ordering: causal/vhost (3) before anon_only (2) before unprobed (1).
 	if spots[0].Priority != 3 || spots[1].Priority != 3 || spots[2].Priority != 2 || spots[3].Priority != 1 || spots[4].Priority != 1 {
 		t.Fatalf("unexpected priority ordering: %+v", spots)
+	}
+
+	// Verify target_health hint prefix "[Target health] Target host ..." extracts the host, not "health]".
+	unhealthy := collectUnhealthyHostsForTask(nil, 0, nil, []TriggerEvent{{
+		Kind:       "hint",
+		HintOrigin: "target_health",
+		Hints:      []string{"[Target health] Target host down.example.test:8443 stopped answering"},
+	}})
+	if !hostUnhealthy("down.example.test", unhealthy) {
+		t.Fatalf("expected down.example.test in unhealthy hosts, got %+v", unhealthy)
 	}
 }
 

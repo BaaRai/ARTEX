@@ -305,8 +305,10 @@ func ComputeUncoveredBlindSpots(in FrontierGateInput) []FrontierBlindSpot {
 
 	for _, fm := range in.Facts {
 		info := compactHeaderFactInfo(fm)
-		hasProbeEvidence := len(info.scopes) > 0 || info.status > 0 || info.method != "" || info.outcome == "verified" || info.outcome == "negative"
-		if info.host != "" && info.route != "" && hasProbeEvidence {
+		// Only structured scope observations (verified_scope or observation_scope)
+		// prove an executed probe; text-only discovery facts such as
+		// "Discovered /api/admin in JS; 200 links" must not mark a route covered.
+		if info.host != "" && info.route != "" && len(info.scopes) > 0 {
 			k := info.host + "|" + info.route
 			probedSurfaces[k] = true
 			surfaceHost[k] = info.host
@@ -331,7 +333,9 @@ func ComputeUncoveredBlindSpots(in FrontierGateInput) []FrontierBlindSpot {
 	for _, dg := range in.Digests {
 		h := canonicalWireHost(dg.Host)
 		r := canonicalRouteTemplate(dg.RouteTemplate)
-		if h != "" && r != "" && (dg.Attempts > 0 || len(dg.Observed) > 0 || len(dg.TestedScopes) > 0 || len(dg.TestedNegative) > 0) {
+		// Require concrete tested scopes (not raw compacted-fact counts or
+		// text-parsed Observed strings) before treating a digest as a probe.
+		if h != "" && r != "" && (len(dg.TestedScopes) > 0 || len(dg.TestedNegative) > 0) {
 			k := h + "|" + r
 			probedSurfaces[k] = true
 			surfaceHost[k] = h
@@ -583,28 +587,36 @@ func collectEndpointsForFrontierGate(as *db.AssetStore, taskID int64) []Frontier
 	return out
 }
 
-var targetHealthHintHostRe = regexp.MustCompile(`(?i)\btarget(?:\s+host)?\s+([A-Za-z0-9.\-:\[\]]+)`)
+var targetHealthHintHostRe = regexp.MustCompile(`(?i)\btarget\s+host\s+([A-Za-z0-9.\-:\[\]]+)`)
 
 func collectUnhealthyHostsForTask(p *Planner, taskID int64, ts *db.ExplorationStore, triggers []TriggerEvent) map[string]bool {
 	out := map[string]bool{}
+	addHost := func(raw string) {
+		raw = strings.ToLower(strings.TrimSpace(raw))
+		if raw == "" {
+			return
+		}
+		out[raw] = true
+		if c := canonicalWireHost(raw); c != "" {
+			out[c] = true
+		}
+	}
 	if p != nil && p.unhealthyHosts != nil && taskID > 0 {
 		for h, bad := range p.unhealthyHosts(taskID) {
-			if bad && strings.TrimSpace(h) != "" {
-				out[h] = true
+			if bad {
+				addHost(h)
 			}
 		}
 	}
 	for _, ev := range triggers {
 		if ev.Kind == "hint" && ev.HintOrigin == "target_health" {
-			if strings.TrimSpace(ev.HealthHost) != "" {
-				out[ev.HealthHost] = true
-			}
+			addHost(ev.HealthHost)
 			for _, h := range ev.Hints {
 				if m := targetHealthHintHostRe.FindStringSubmatch(h); len(m) == 2 {
-					out[m[1]] = true
+					addHost(m[1])
 				}
 				if host, _, _, _ := compactHeaderRouteFromText(h); host != "" {
-					out[host] = true
+					addHost(host)
 				}
 			}
 		}
@@ -627,14 +639,12 @@ func collectUnhealthyHostsForTask(p *Planner, taskID int64, ts *db.ExplorationSt
 				if h.Origin != "target_health" && payload.Origin != "target_health" && payload.Source != "target_health" {
 					continue
 				}
-				if strings.TrimSpace(payload.Host) != "" {
-					out[payload.Host] = true
-				}
+				addHost(payload.Host)
 				if m := targetHealthHintHostRe.FindStringSubmatch(payload.Text); len(m) == 2 {
-					out[m[1]] = true
+					addHost(m[1])
 				}
 				if host, _, _, _ := compactHeaderRouteFromText(payload.Text); host != "" {
-					out[host] = true
+					addHost(host)
 				}
 			}
 		}

@@ -680,11 +680,13 @@ func verifyDebriefTrafficForIntent(ctx context.Context, taskID, intentID int64, 
 
 	var intentCandidates []VerifiedScope
 	if ts != nil && intentID > 0 {
+		// Use only exchange-backed executed wire observations for this intent
+		// (never observation-only fallbacks from unverified facts), and avoid
+		// truncating before the uniqueness check.
 		for _, ob := range sessionScopeObservationsForFact(ts, intentID, 0) {
 			intentCandidates = append(intentCandidates, ob.Scope)
 		}
-		intentCandidates = append(intentCandidates, intentFactVerifiedScopes(ts, intentID)...)
-		intentCandidates = dedupeVerifiedScopes(intentCandidates, 32)
+		intentCandidates = dedupeVerifiedScopes(intentCandidates, 0)
 	}
 
 	for _, c := range survivingClaims {

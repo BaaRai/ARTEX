@@ -513,6 +513,18 @@ var sensitiveScopePathParents = map[string]bool{
 	"oauth":          true,
 }
 
+func decodeScopeSegmentForCheck(seg string) string {
+	cur := seg
+	for i := 0; i < 2; i++ {
+		next, err := url.PathUnescape(cur)
+		if err != nil || next == cur {
+			break
+		}
+		cur = next
+	}
+	return cur
+}
+
 func redactScopePathSegments(p string) string {
 	parts := strings.Split(p, "/")
 	prevSensitive := false
@@ -521,12 +533,13 @@ func redactScopePathSegments(p string) string {
 			prevSensitive = false
 			continue
 		}
-		if prevSensitive || containsSensitiveScopeValue(seg) || strings.Contains(seg, "=") {
+		decoded := decodeScopeSegmentForCheck(seg)
+		if prevSensitive || containsSensitiveScopeValue(seg) || containsSensitiveScopeValue(decoded) || strings.Contains(seg, "=") || strings.Contains(decoded, "=") {
 			parts[i] = scopeRedactedValue
 			prevSensitive = false
 			continue
 		}
-		prevSensitive = sensitiveScopePathParents[strings.ToLower(seg)]
+		prevSensitive = sensitiveScopePathParents[strings.ToLower(seg)] || sensitiveScopePathParents[strings.ToLower(decoded)]
 	}
 	return strings.Join(parts, "/")
 }
@@ -810,6 +823,7 @@ func canonicalRouteTemplate(raw string) string {
 	if !strings.HasPrefix(p, "/") {
 		p = "/" + p
 	}
+	p = redactScopePathSegments(p)
 	segs := strings.Split(p, "/")
 	for i, seg := range segs {
 		if seg == "" {
@@ -1415,87 +1429,15 @@ func dedupeVerifiedScopes(scopes []VerifiedScope, capMax int) []VerifiedScope {
 	return out
 }
 
-// intentFactVerifiedScopes collects verified scopes already persisted on
-// recorded facts yielded by intentID so a debrief falsified claim without
-// explicit exchange_ids can still inherit the intent's verified scope when
-// unambiguously matching.
-func intentFactVerifiedScopes(ts *db.ExplorationStore, intentID int64) []VerifiedScope {
-	if ts == nil || intentID <= 0 {
-		return nil
-	}
-	factIDs, err := ts.FactsYielded(intentID)
-	if err != nil || len(factIDs) == 0 {
-		return nil
-	}
-	var out []VerifiedScope
-	for _, fid := range factIDs {
-		n, err := ts.GetNode(fid)
-		if err != nil || n == nil || len(n.Payload) == 0 {
-			continue
-		}
-		var p struct {
-			Provenance        string                `json:"provenance"`
-			VerifiedScope     string                `json:"verified_scope"`
-			VerifiedScopeData *VerifiedScope        `json:"verified_scope_data"`
-			ObservationScope  *FactObservationScope `json:"observation_scope"`
-		}
-		if json.Unmarshal(n.Payload, &p) != nil {
-			continue
-		}
-		if p.Provenance != factProvenanceRecorded {
-			continue
-		}
-		if p.VerifiedScopeData != nil {
-			sc := *p.VerifiedScopeData
-			if p.ObservationScope != nil {
-				obs := verifiedScopeFromObservation(p.ObservationScope)
-				if sc.Host == "" {
-					sc.Host = obs.Host
-				}
-				if sc.RouteTemplate == "" {
-					sc.RouteTemplate = obs.RouteTemplate
-				}
-				if sc.Method == "" {
-					sc.Method = obs.Method
-				}
-				if sc.Status == 0 {
-					sc.Status = obs.Status
-				}
-			}
-			out = append(out, sc)
-			continue
-		}
-		if strings.TrimSpace(p.VerifiedScope) != "" {
-			if sc, ok := parseVerifiedScopeLabel(p.VerifiedScope); ok {
-				if p.ObservationScope != nil {
-					obs := verifiedScopeFromObservation(p.ObservationScope)
-					if sc.Host == "" {
-						sc.Host = obs.Host
-					}
-					if sc.RouteTemplate == "" {
-						sc.RouteTemplate = obs.RouteTemplate
-					}
-				}
-				out = append(out, sc)
-				continue
-			}
-		}
-		if p.ObservationScope != nil && p.Provenance == factProvenanceRecorded {
-			if norm, err := normalizeFactObservationScope(p.ObservationScope); err == nil && norm != nil {
-				out = append(out, verifiedScopeFromObservation(norm))
-			}
-		}
-	}
-	return dedupeVerifiedScopes(out, 16)
-}
-
 // matchDebriefClaimScopes deterministically correlates a falsified claim's
 // text/evidence against verified candidate scopes. When the claim names a host,
 // route, method, or status, only candidates matching every named hint are
 // returned. When no hint is present and allowUnambiguousSingle is true, a scope
 // is returned only if all candidates agree on a single unique scope tuple.
 func matchDebriefClaimScopes(claim, evidence string, candidates []VerifiedScope, allowUnambiguousSingle bool) []VerifiedScope {
-	unique := dedupeVerifiedScopes(candidates, 32)
+	// Never truncate before checking uniqueness so an extra matching principal
+	// beyond any display cap cannot be hidden.
+	unique := dedupeVerifiedScopes(candidates, 0)
 	if len(unique) == 0 {
 		return nil
 	}
