@@ -64,7 +64,7 @@ export function DeliveryList({ channels }: { channels: NotificationChannel[] }) 
             dispatch({ type: "filtersChanged", patch: { channelID: v === "all" ? undefined : Number(v) } });
           }}
         >
-          <SelectTrigger size="sm" className="w-44">
+          <SelectTrigger size="sm" className="w-44" aria-label={t("Channel")}>
             <SelectValue placeholder={t("All channels")} />
           </SelectTrigger>
           <SelectContent>
@@ -82,7 +82,7 @@ export function DeliveryList({ channels }: { channels: NotificationChannel[] }) 
             dispatch({ type: "filtersChanged", patch: { state: v === "all" ? undefined : v } });
           }}
         >
-          <SelectTrigger size="sm" className="w-32">
+          <SelectTrigger size="sm" className="w-32" aria-label={t("Status")}>
             <SelectValue placeholder={t("All statuses")} />
           </SelectTrigger>
           <SelectContent>

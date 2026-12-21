@@ -62,11 +62,16 @@ func TestReseedPromptDefaultRefreshesChangedPromptsOnce(t *testing.T) {
 		flag string
 		v    string
 	}{
-		{"planner", plannerPromptReseedFlag, "_v6"},
+		{"planner", plannerPromptReseedFlag, "_v7"},
 		{"worker", workerPromptReseedFlag, "_v9"},
 	} {
 		if !strings.HasSuffix(tc.flag, tc.v) {
 			t.Fatalf("%s flag %q was not bumped to %s", tc.key, tc.flag, tc.v)
+		}
+		if tc.key == "planner" {
+			if !strings.Contains(seeds[tc.key], "verified_scope") || !strings.Contains(seeds[tc.key], "endpoint_state_digests") {
+				t.Fatalf("planner builtin seed missing verified_scope/endpoint_state_digests rules")
+			}
 		}
 		store := &fakePromptReseedStore{
 			settings: map[string]string{},

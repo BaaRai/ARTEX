@@ -335,7 +335,12 @@ export default function LoginPage() {
               {readToEnd ? t("You have read all the terms") : t("Scroll the terms to the bottom to confirm")}
             </p>
             <DialogClose asChild>
-              <Button type="button" disabled={!readToEnd} onClick={() => dispatch({ type: "termsAgreed" })}>
+              <Button
+                type="button"
+                className="h-auto min-h-8 whitespace-normal py-1"
+                disabled={!readToEnd}
+                onClick={() => dispatch({ type: "termsAgreed" })}
+              >
                 {t("I have read and agree to all the terms")}
               </Button>
             </DialogClose>

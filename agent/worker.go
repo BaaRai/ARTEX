@@ -907,7 +907,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	intentID := intent.ID
 	emitWrap := func(r db.Activity) {
 		if r.Kind == "result" {
-			r = attachDebriefMetadata(ctx, taskID, w.findingRecorder, r)
+			r = attachDebriefMetadata(ctx, taskID, w.findingRecorder, r, ts)
 		}
 		if emit != nil {
 			r.NodeID, r.Worker = &intentID, name
