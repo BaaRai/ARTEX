@@ -47,7 +47,7 @@ func (p *Planner) SetProxyStacks(fn func(taskID int64) []traffic.ProxyStack) {
 
 func proxyStackAssetSignature(st traffic.ProxyStack) string {
 	h := sha256.New()
-	fmt.Fprintf(h, "%q|%q|%q|%q\n", st.Asset, st.Banners, st.ErrorSignatures, st.CandidateVhosts)
+	fmt.Fprintf(h, "%q|%q|%q|%q|%q\n", st.Asset, st.Banners, st.ErrorSignatures, st.CandidateVhosts, st.TestedVhosts)
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -361,7 +361,7 @@ func renderProxyStacksWithEnv(stacks []traffic.ProxyStack, env dataEnvelope) str
 			anyUntested = true
 			line += " | untested_candidate_vhosts=" + strings.Join(untested, ",") +
 				" | " + untestedCandidateStatus +
-				" require=RawHTTP desync_probe smuggled_host or direct request with Host: pinned to the declared target; never out-of-scope IP access"
+				" require=RawHTTP desync_probe smuggled_host or raw_wire with Host: pinned while url stays the declared target; never out-of-scope IP access"
 		}
 		lines = append(lines, redactPassiveText("- "+line))
 	}
@@ -372,7 +372,7 @@ func renderProxyStacksWithEnv(stacks []traffic.ProxyStack, env dataEnvelope) str
 	if anyUntested {
 		header += "[Untested internal/private candidate_vhosts (" + untestedCandidateStatus +
 			"): test them via RawHTTP with desync_probe.smuggled_host (carrier.url pinned to the declared target) " +
-			"or a direct request with the Host header pinned rather than dialing an out-of-scope IP.]\n"
+			"or a RawHTTP raw_wire request carrying that Host: header while url remains the declared target, rather than dialing an out-of-scope IP.]\n"
 	}
 	return header + env.wrap("passive_topology", strings.Join(lines, "\n"))
 }

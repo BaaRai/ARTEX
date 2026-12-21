@@ -57,9 +57,35 @@ func TestParseWireCallCoverageRoutesAndVhosts(t *testing.T) {
 		if !cov.TestsVhost("raw.internal") || !cov.CoversRoute("app.example.test:80", "GET", "/admin") {
 			t.Fatalf("raw_wire coverage = %+v", cov)
 		}
+		if !cov.TestsVhostOnAsset("raw.internal", "app.example.test:80") || cov.TestsVhostOnAsset("raw.internal", "other.example.test:80") {
+			t.Fatalf("vhost observations lost pinned asset: %+v", cov.VhostObservations)
+		}
 		summaryCov := ParseWireCallCoverage("RaceHTTP", `RaceHTTP {"requests":[{"method":"GET","url":"http://app.example.test/summary"}]}`)
 		if !summaryCov.CoversRoute("app.example.test:80", "GET", "/summary") {
 			t.Fatalf("summary-prefixed input not parsed: %+v", summaryCov)
+		}
+	})
+
+	t.Run("raw_wire ignores structured headers replaced on the wire", func(t *testing.T) {
+		cov := ParseWireCallCoverage("RawHTTP", `{"url":"https://app.example.test/","headers":[{"name":"Host","value":"structured.internal"}],"raw_wire":"GET / HTTP/1.1\r\nHost: wire.internal\r\n\r\n"}`)
+		if cov.TestsVhost("structured.internal") {
+			t.Fatalf("structured Host counted although raw_wire replaces it: %+v", cov)
+		}
+		if !cov.TestsVhostOnAsset("wire.internal", "app.example.test:443") {
+			t.Fatalf("raw Host not recorded: %+v", cov)
+		}
+	})
+
+	t.Run("executed coverage requires result evidence and keeps partial execution", func(t *testing.T) {
+		input := `{"requests":[{"method":"GET","url":"https://app.example.test/items/42"},{"method":"POST","url":"https://app.example.test/items/42/reset"}]}`
+		if cov := ParseExecutedWireCallCoverage("RaceHTTP", input, `{"attempts":[{"index":0,"exchange_id":"e1"},{"index":1,"exchange_id":""}]}`, true); !cov.CoversRoute("app.example.test:443", "GET", "/items/42") || cov.CoversRoute("app.example.test:443", "POST", "/items/42/reset") {
+			t.Fatalf("partial RaceHTTP coverage = %+v", cov)
+		}
+		if cov := ParseExecutedWireCallCoverage("RaceHTTP", input, `RaceHTTP between_rounds requires rounds >= 2`, true); len(cov.Routes) != 0 || len(cov.Vhosts) != 0 {
+			t.Fatalf("rejected RaceHTTP call counted as coverage: %+v", cov)
+		}
+		if cov := ParseExecutedWireCallCoverage("RaceHTTP", input, `{}`, false); !cov.CoversRoute("app.example.test:443", "GET", "/items/42") || !cov.CoversRoute("app.example.test:443", "POST", "/items/42/reset") {
+			t.Fatalf("successful RaceHTTP call coverage = %+v", cov)
 		}
 	})
 }
@@ -154,6 +180,26 @@ func TestCausalLeadEscalationPromptTerms(t *testing.T) {
 		if !strings.Contains(planner, want) {
 			t.Errorf("planner prompt missing causal-lead escalation term %q", want)
 		}
+	}
+}
+
+func TestPlannerProxyStacksSignatureTracksTestedState(t *testing.T) {
+	env := newDataEnvelope()
+	stack := traffic.ProxyStack{Asset: "app.example.test:443", CandidateVhosts: []string{"internal.router"}}
+	p := &Planner{}
+	p.SetProxyStacks(func(int64) []traffic.ProxyStack { return []traffic.ProxyStack{stack} })
+	block, shown := p.proxyStacksBlock(7, env)
+	if block == "" || !strings.Contains(block, "UNTESTED_CANDIDATE_VHOST") {
+		t.Fatalf("first topology block = %q", block)
+	}
+	p.markProxyStacksSeen(7, shown)
+	if again, _ := p.proxyStacksBlock(7, env); again != "" {
+		t.Fatalf("unchanged tested state was not suppressed: %q", again)
+	}
+	stack.TestedVhosts = []string{"internal.router"}
+	updated, _ := p.proxyStacksBlock(7, env)
+	if updated == "" || strings.Contains(updated, "UNTESTED_CANDIDATE_VHOST") || strings.Contains(updated, "untested_candidate_vhosts") {
+		t.Fatalf("tested-state change not surfaced without escalation: %q", updated)
 	}
 }
 

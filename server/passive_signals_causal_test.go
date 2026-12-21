@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -26,6 +27,22 @@ func newCausalLeadTestTask(t *testing.T, s *Server, root string) (int64, int64) 
 		t.Fatal(err)
 	}
 	return tid, task.ExpID
+}
+
+func appendCausalWireActivity(t *testing.T, s *Server, expID int64, seq *int, tool, input, result string, isError bool) {
+	t.Helper()
+	*seq++
+	useID := fmt.Sprintf("causal-wire-%d", *seq)
+	if _, err := s.m.pg.Exploration(expID).AppendActivity(db.Activity{
+		Kind: "tool_use", Tool: tool, ToolUseID: useID, Detail: input,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.m.pg.Exploration(expID).AppendActivity(db.Activity{
+		Kind: "tool_result", Tool: tool, ToolUseID: useID, IsError: isError, Detail: result,
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestTaskPassiveCausalDirtyLeadConsumedByRaceHTTPPG(t *testing.T) {
@@ -69,12 +86,21 @@ func TestTaskPassiveCausalDirtyLeadConsumedByRaceHTTPPG(t *testing.T) {
 		t.Fatalf("unconsumed dirty lead not rendered:\n%s", before)
 	}
 
-	if _, err := s.m.pg.Exploration(expID).AppendActivity(db.Activity{
-		Kind: "tool_use", Tool: "RaceHTTP",
-		Detail: `{"requests":[{"method":"POST","url":"https://` + host + `/login"},{"method":"GET","url":"https://` + host + `/profile"}],"rounds":2,"between_rounds":{"method":"POST","url":"https://` + host + `/login"}}`,
-	}); err != nil {
-		t.Fatal(err)
+	seq := 0
+	coverBoth := `{"requests":[{"method":"POST","url":"https://` + host + `/login"},{"method":"GET","url":"https://` + host + `/profile"}],"rounds":2,"between_rounds":{"method":"POST","url":"https://` + host + `/login"}}`
+	// A rejected/unsent RaceHTTP call provides no execution evidence.
+	appendCausalWireActivity(t, s, expID, &seq, "RaceHTTP", coverBoth, "RaceHTTP between_rounds requires rounds >= 2", true)
+	if dirty = findDirty(); dirty == nil || dirty.Consumed {
+		t.Fatalf("rejected RaceHTTP call consumed lead: %+v", dirty)
 	}
+	// Repeating only the read route does not exercise the mutator window.
+	readOnly := `{"requests":[{"method":"GET","url":"https://` + host + `/profile"},{"method":"GET","url":"https://` + host + `/profile"}],"rounds":2}`
+	appendCausalWireActivity(t, s, expID, &seq, "RaceHTTP", readOnly, `{"exchange_ids":["ex-read"]}`, false)
+	if dirty = findDirty(); dirty == nil || dirty.Consumed {
+		t.Fatalf("read-only RaceHTTP call consumed DIRTY lead: %+v", dirty)
+	}
+	// Executed burst covering the mutator route consumes the lead.
+	appendCausalWireActivity(t, s, expID, &seq, "RaceHTTP", coverBoth, `{"exchange_ids":["ex-1","ex-2"]}`, false)
 	dirty = findDirty()
 	if dirty == nil || !dirty.Consumed {
 		t.Fatalf("dirty signal after covering RaceHTTP call = %+v, want consumed", dirty)
@@ -106,11 +132,15 @@ func TestTaskProxyStacksMarksVhostsConsumedByWirePG(t *testing.T) {
 		t.Fatalf("untested candidate vhosts not rendered:\n%s", rendered)
 	}
 
-	appendWire := func(tool, detail string) {
+	seq := 0
+	appendWire := func(tool, input string) {
 		t.Helper()
-		if _, err := s.m.pg.Exploration(expID).AppendActivity(db.Activity{Kind: "tool_use", Tool: tool, Detail: detail}); err != nil {
-			t.Fatal(err)
-		}
+		appendCausalWireActivity(t, s, expID, &seq, tool, input, `{"exchange_ids":["ex-wire"]}`, false)
+	}
+	// An unsent/rejected call must not consume a candidate vhost.
+	appendCausalWireActivity(t, s, expID, &seq, "RawHTTP", `{"desync_probe":{"carrier":{"method":"POST","url":"https://`+host+`/login"},"smuggled":{"method":"GET","url":"/admin"},"follower":{"method":"GET","url":"/dashboard"},"smuggled_host":"internal.router","variants":["cl_te"]}}`, "Blocked by hook", true)
+	if got := s.taskProxyStacks(tid); len(got) != 1 || len(got[0].TestedVhosts) != 0 {
+		t.Fatalf("rejected wire call consumed vhost: %+v", got)
 	}
 	appendWire("RawHTTP", `{"desync_probe":{"carrier":{"method":"POST","url":"https://`+host+`/login"},"smuggled":{"method":"GET","url":"/admin"},"follower":{"method":"GET","url":"/dashboard"},"smuggled_host":"internal.router","variants":["cl_te"]}}`)
 	if got := s.taskProxyStacks(tid); len(got) != 1 || len(got[0].TestedVhosts) != 1 || got[0].TestedVhosts[0] != "internal.router" {
@@ -121,7 +151,7 @@ func TestTaskProxyStacksMarksVhostsConsumedByWirePG(t *testing.T) {
 		t.Fatalf("tested vhost still untested after smuggled_host:\n%s", partial)
 	}
 
-	appendWire("RawHTTP", `{"method":"GET","url":"https://`+host+`/","headers":[{"name":"Host","value":"alt.internal"}]}`)
+	appendWire("RawHTTP", `{"url":"https://`+host+`/","raw_wire":"GET / HTTP/1.1\r\nHost: alt.internal\r\n\r\n"}`)
 	appendWire("RawHTTP", `{"url":"https://`+host+`/","raw_wire":"GET /admin HTTP/1.1\r\nHost: raw.internal\r\n\r\n"}`)
 	stacks = s.taskProxyStacks(tid)
 	if len(stacks) != 1 || len(stacks[0].TestedVhosts) != 3 {

@@ -187,8 +187,10 @@ func (s *Server) taskPassiveTrafficSignals(taskID int64) []agent.PassiveSignalSu
 	return collected
 }
 
-// taskWireCallCoverage reads the bounded RawHTTP/RaceHTTP tool_use history of
-// the task and parses the routes and virtual hosts each call exercised.
+// taskWireCallCoverage reads the bounded RawHTTP/RaceHTTP tool_use/tool_result
+// history of the task and keeps only the routes and virtual hosts whose calls
+// actually executed (successful result or per-request recorded exchange IDs on
+// partial failure). Rejected, hook-blocked and unsent calls contribute nothing.
 func (s *Server) taskWireCallCoverage(taskID int64) []agent.WireCallCoverage {
 	if s == nil || s.m == nil || s.m.pg == nil || taskID <= 0 {
 		return nil
@@ -198,22 +200,31 @@ func (s *Server) taskWireCallCoverage(taskID int64) []agent.WireCallCoverage {
 		return nil
 	}
 	rows, err := s.m.pg.Query(`
-SELECT COALESCE(tool,''), COALESCE(NULLIF(detail,''), summary, '')
-FROM activity
-WHERE exploration_id=$1 AND kind='tool_use'
-  AND LOWER(COALESCE(tool,'')) IN ('rawhttp','racehttp')
-ORDER BY id DESC LIMIT $2`, expID, passiveSignalWireActivityLimit)
+SELECT u.tool,
+       COALESCE(NULLIF(u.detail,''), u.summary, ''),
+       r.is_error,
+       COALESCE(NULLIF(r.detail,''), r.summary, '')
+FROM activity u
+JOIN activity r
+  ON r.exploration_id=u.exploration_id
+ AND r.kind='tool_result'
+ AND r.tool_use_id=u.tool_use_id
+WHERE u.exploration_id=$1 AND u.kind='tool_use'
+  AND LOWER(COALESCE(u.tool,'')) IN ('rawhttp','racehttp')
+  AND COALESCE(u.tool_use_id,'') <> ''
+ORDER BY u.id DESC LIMIT $2`, expID, passiveSignalWireActivityLimit)
 	if err != nil {
 		return nil
 	}
 	defer rows.Close()
 	var out []agent.WireCallCoverage
 	for rows.Next() {
-		var tool, input string
-		if err := rows.Scan(&tool, &input); err != nil {
+		var tool, input, result string
+		var isError bool
+		if err := rows.Scan(&tool, &input, &isError, &result); err != nil {
 			continue
 		}
-		cov := agent.ParseWireCallCoverage(tool, input)
+		cov := agent.ParseExecutedWireCallCoverage(tool, input, result, isError)
 		if len(cov.Routes) == 0 && len(cov.Vhosts) == 0 {
 			continue
 		}
@@ -227,7 +238,10 @@ type dirtySignalRouteTarget struct {
 	template string
 }
 
-func dirtySignalRouteTargets(sig agent.PassiveSignalSummary) []dirtySignalRouteTarget {
+// dirtySignalMutatorTargets returns the mutating route of a DIRTY_STATE_MUTATION
+// lead (from the detail pair when available). Repeating only the read route in
+// a RaceHTTP burst does not exercise the race window.
+func dirtySignalMutatorTargets(sig agent.PassiveSignalSummary) []dirtySignalRouteTarget {
 	seen := map[string]bool{}
 	var out []dirtySignalRouteTarget
 	add := func(method, template string) {
@@ -246,11 +260,14 @@ func dirtySignalRouteTargets(sig agent.PassiveSignalSummary) []dirtySignalRouteT
 		seen[key] = true
 		out = append(out, dirtySignalRouteTarget{method: method, template: template})
 	}
-	add(sig.Method, sig.Template)
 	if m := dirtySignalRouteRe.FindStringSubmatch(sig.Detail); len(m) == 5 {
 		add(m[1], m[2])
+		if len(out) > 0 {
+			return out
+		}
 		add(m[3], m[4])
 	}
+	add(sig.Method, sig.Template)
 	return out
 }
 
@@ -259,7 +276,7 @@ func dirtySignalConsumed(calls []agent.WireCallCoverage, sig agent.PassiveSignal
 		!strings.EqualFold(strings.TrimSpace(sig.Severity), "high") {
 		return false
 	}
-	targets := dirtySignalRouteTargets(sig)
+	targets := dirtySignalMutatorTargets(sig)
 	if len(targets) == 0 {
 		return false
 	}
@@ -276,11 +293,11 @@ func dirtySignalConsumed(calls []agent.WireCallCoverage, sig agent.PassiveSignal
 	return false
 }
 
-func wireCoverageTestedVhosts(calls []agent.WireCallCoverage, candidates []string) []string {
+func wireCoverageTestedVhosts(calls []agent.WireCallCoverage, candidates []string, asset string) []string {
 	var tested []string
 	for _, candidate := range candidates {
 		for _, call := range calls {
-			if call.TestsVhost(candidate) {
+			if call.TestsVhostOnAsset(candidate, asset) {
 				tested = append(tested, candidate)
 				break
 			}
@@ -319,7 +336,7 @@ func (s *Server) taskProxyStacks(taskID int64) []traffic.ProxyStack {
 			wireCalls = s.taskWireCallCoverage(taskID)
 			wireLoaded = true
 		}
-		out[i].TestedVhosts = wireCoverageTestedVhosts(wireCalls, out[i].CandidateVhosts)
+		out[i].TestedVhosts = wireCoverageTestedVhosts(wireCalls, out[i].CandidateVhosts, out[i].Asset)
 	}
 	return out
 }
