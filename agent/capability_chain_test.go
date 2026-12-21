@@ -392,3 +392,109 @@ func TestChainAdvancesFromGrantToGrant(t *testing.T) {
 		t.Fatalf("a path toward what is already held: %+v", c)
 	}
 }
+
+// A capability granted by an unbound finding or a target_response fact stays
+// verified for chain planning, but prove_goal validates its underlying proving
+// node so it cannot bypass finding traffic binding or fact provenance gates.
+func TestProveGoalValidatesCapabilityProvingNode(t *testing.T) {
+	e := newEchoTestIntent(t)
+	e.call("Bash", map[string]string{"command": "curl -s https://" + pathHost + "/app.js.map"}, "const SESSION_SECRET = 'dev-secret-value'")
+
+	goalID, err := e.s.AddNode(db.KindGoal, map[string]any{"text": "Prove verified admin access"}, 0, "open", "goals", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	planner := NewToolSet(e.s, "planner")
+
+	// 1. Unbound finding with a grant: capability is verified for chaining,
+	//    but prove_goal refuses it because the finding has no bound traffic.
+	findRes := callGuardTool(t, e.tsx.addFinding(), `{"vulnclass":"auth_bypass","severity":"high","name":"Admin bypass","summary":"Admin bypass on https://`+pathHost+`/admin","grants":[{"verb":"act_as_admin","object":"https://`+pathHost+`/admin"}]}`)
+	if findRes.IsError {
+		t.Fatalf("report_finding: %s", findRes.Flatten())
+	}
+	var findReply struct {
+		Grants []grantReply `json:"capability_grants"`
+	}
+	txt := findRes.Flatten()
+	if err := json.Unmarshal([]byte(txt[strings.Index(txt, "{"):]), &findReply); err != nil || len(findReply.Grants) != 1 || !findReply.Grants[0].Verified {
+		t.Fatalf("expected verified finding grant, got: %s", txt)
+	}
+	proveUnbound, _ := json.Marshal(map[string]any{"goal_id": goalID, "evidence_id": findReply.Grants[0].ID, "reason": "granted by unbound finding"})
+	if res := callGuardTool(t, planner.proveGoal(), string(proveUnbound)); !res.IsError {
+		t.Fatalf("prove_goal must refuse capability backed by unbound finding, got: %s", res.Flatten())
+	}
+
+	// 2. target_response fact with recorded evidence and grant: capability is
+	//    verified for chaining, but prove_goal refuses it because target_response
+	//    facts cannot prove goals directly.
+	const quote = `"evidence":"const SESSION_SECRET = 'dev-secret-value'"`
+	trRes := callGuardTool(t, e.tsx.recordFact(), `{"facts":[{"summary":"target disclosed secret","source":"target_response","confidence":"observed",`+quote+`,"grants":[{"verb":"know_signing_key","object":"https://`+pathHost+`/app.js.map"}]}]}`)
+	_, trRaw, ok := strings.Cut(trRes.Flatten(), "capability grants: ")
+	if trRes.IsError || !ok {
+		t.Fatalf("record_fact target_response: %s", trRes.Flatten())
+	}
+	var trGrants []grantReply
+	if err := json.Unmarshal([]byte(trRaw), &trGrants); err != nil || len(trGrants) != 1 || !trGrants[0].Verified {
+		t.Fatalf("expected verified target_response grant, got: %s", trRes.Flatten())
+	}
+	proveTR, _ := json.Marshal(map[string]any{"goal_id": goalID, "evidence_id": trGrants[0].ID, "reason": "granted by target_response fact"})
+	if res := callGuardTool(t, planner.proveGoal(), string(proveTR)); !res.IsError || !strings.Contains(res.Flatten(), "target_response") {
+		t.Fatalf("prove_goal must refuse capability backed by target_response fact, got: %s", res.Flatten())
+	}
+
+	// 3. tool_output fact with recorded evidence and grant: underlying fact
+	//    passes prove_goal's provenance & quoted-line checks, so prove_goal succeeds.
+	toRes := callGuardTool(t, e.tsx.recordFact(), `{"facts":[{"summary":"extracted secret from tool output","source":"tool_output","confidence":"observed",`+quote+`,"grants":[{"verb":"read_source","object":"https://`+pathHost+`/app.js.map"}]}]}`)
+	_, toRaw, ok := strings.Cut(toRes.Flatten(), "capability grants: ")
+	if toRes.IsError || !ok {
+		t.Fatalf("record_fact tool_output: %s", toRes.Flatten())
+	}
+	var toGrants []grantReply
+	if err := json.Unmarshal([]byte(toRaw), &toGrants); err != nil || len(toGrants) != 1 || !toGrants[0].Verified {
+		t.Fatalf("expected verified tool_output grant, got: %s", toRes.Flatten())
+	}
+	proveTO, _ := json.Marshal(map[string]any{"goal_id": goalID, "evidence_id": toGrants[0].ID, "reason": "granted by verified tool_output fact"})
+	if res := callGuardTool(t, planner.proveGoal(), string(proveTO)); res.IsError {
+		t.Fatalf("prove_goal should accept capability backed by verified tool_output fact, got: %s", res.Flatten())
+	}
+}
+
+// An unverified capability grant yielded by an intent that ended negative must
+// not prevent closedNegative from closing the dead-end hop.
+func TestClosedNegativeIgnoresUnverifiedCapabilityGrant(t *testing.T) {
+	required := makeTestNode(t, 50, db.KindFact, "confirmed", map[string]any{
+		"subtype": db.FactSubtypeCapability, "status": "required",
+		"holder": "admin", "verb": "act_as_admin", "object": "https://" + pathHost + "/admin",
+	})
+	held := makeTestNode(t, 10, db.KindFact, "confirmed", map[string]any{
+		"subtype": db.FactSubtypeCapability, "status": "held", "verified": true,
+		"holder": "attacker", "verb": "read_file", "object": "https://" + pathHost + "/download",
+	})
+	hopID := "capability_path#50:read_file-to-know_signing_key"
+	intent := makeTestNode(t, 60, db.KindIntent, "done", map[string]any{
+		"summary": "Try reading signing key on " + pathHost + " [" + hopID + "]",
+	})
+	unverifiedCap := makeTestNode(t, 61, db.KindFact, "confirmed", map[string]any{
+		"subtype": db.FactSubtypeCapability, "status": "held", "verified": false,
+		"holder": "attacker", "verb": "know_signing_key", "object": "guessed secret",
+	})
+	negFact := makeTestNode(t, 62, db.KindFact, "confirmed", map[string]any{
+		"summary": "no signing key readable", "outcome": "negative", "source": factSourceToolOutput,
+	})
+	facts := []*db.Node{held, required, unverifiedCap, negFact}
+	hist := chainHistory{
+		intents:  []*db.Node{intent},
+		yieldsOf: map[int64][]int64{intent.ID: {unverifiedCap.ID, negFact.ID}},
+	}
+	chains := perceiveUnlockedChains(facts, nil, nil, nil, hist)
+	for _, c := range chains {
+		if c.ID == hopID {
+			t.Fatalf("unverified capability grant kept failed hop %s open: %+v", hopID, c)
+		}
+	}
+	if !slices.ContainsFunc(chains, func(c UnlockedChain) bool {
+		return c.ID == "capability_path#50:read_file-to-know_credential"
+	}) {
+		t.Fatalf("expected fallback hop read_file->know_credential, got: %+v", chains)
+	}
+}

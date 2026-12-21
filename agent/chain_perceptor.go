@@ -226,8 +226,10 @@ func (h chainHistory) closedNegative(c UnlockedChain, facts, findings []*db.Node
 			if n == nil || !slices.Contains(yields, n.ID) || isInactiveChainNode(n) {
 				continue
 			}
-			if _, ok := isCapabilityNode(n); ok {
-				other = true // it gained something
+			if capP, ok := isCapabilityNode(n); ok {
+				if capP.Status == "held" && capP.Verified {
+					other = true // it gained something verified
+				}
 				continue
 			}
 			var p map[string]any
