@@ -1,0 +1,113 @@
+package intercept
+
+import (
+	"encoding/json"
+	"testing"
+)
+
+// TestClassifyHTTPActionLanguageOneLinerMutations pins the mutation lease for
+// the language one-liners whose HTTP client is neither curl, wget nor HTTPie.
+// Each command here sends a mutating request, so a read-only classification let
+// it run beside another intent's mutation of the same stateful host.
+func TestClassifyHTTPActionLanguageOneLinerMutations(t *testing.T) {
+	cases := []struct {
+		name      string
+		command   string
+		wantMut   bool
+		wantHosts []string
+	}{
+		{
+			name:      "php_custom_request_delete",
+			command:   `php -r '$c=curl_init("https://target.lab.local/api");curl_setopt($c,CURLOPT_CUSTOMREQUEST,"DELETE");curl_exec($c);'`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "php_custom_request_put_attached",
+			command:   `php -r '$c=curl_init("https://target.lab.local/api");curl_setopt($c,CURLOPT_CUSTOMREQUEST,"PUT");'`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "php_post_flag",
+			command:   `php -r '$c=curl_init("https://target.lab.local/api");curl_setopt($c,CURLOPT_POST,1);'`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "php_postfields",
+			command:   `php -r '$c=curl_init("https://target.lab.local/api");curl_setopt($c,CURLOPT_POSTFIELDS,"a=1");'`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "php_upload",
+			command:   `php -r '$c=curl_init("https://target.lab.local/up");curl_setopt($c,CURLOPT_UPLOAD,1);'`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "ruby_net_http_post",
+			command:   `ruby -e 'require "net/http";Net::HTTP::Post.new(URI("https://target.lab.local/api"))'`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "ruby_net_http_delete",
+			command:   `ruby -e 'Net::HTTP::Delete.new(URI("https://target.lab.local/api"))'`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "perl_http_request_post",
+			command:   `perl -MLWP::UserAgent -e '$ua->request(HTTP::Request->new(POST=>"https://target.lab.local/api"))'`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// A custom request that carries a read method stays a read: the
+			// lease must not be taken for it.
+			name:      "php_custom_request_get",
+			command:   `php -r '$c=curl_init("https://target.lab.local/api");curl_setopt($c,CURLOPT_CUSTOMREQUEST,"GET");'`,
+			wantMut:   false,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "ruby_net_http_get",
+			command:   `ruby -e 'Net::HTTP::Get.new(URI("https://target.lab.local/api"))'`,
+			wantMut:   false,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "perl_http_request_get",
+			command:   `perl -MLWP::UserAgent -e '$ua->request(HTTP::Request->new(GET=>"https://target.lab.local/api"))'`,
+			wantMut:   false,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// No HTTP client in the one-liner: nothing to lease, and a bare host
+			// name is not a declared target.
+			name:      "php_no_http",
+			command:   `php -r 'echo "target.lab.local";'`,
+			wantMut:   false,
+			wantHosts: nil,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			input, _ := json.Marshal(map[string]string{"command": tc.command})
+			hosts, mut := ClassifyHTTPAction("Bash", input, tc.command, "")
+			if mut != tc.wantMut {
+				t.Fatalf("ClassifyHTTPAction(%q): mutating = %v, want %v (hosts=%v)", tc.command, mut, tc.wantMut, hosts)
+			}
+			if len(hosts) != len(tc.wantHosts) {
+				t.Fatalf("ClassifyHTTPAction(%q): hosts = %v, want %v", tc.command, hosts, tc.wantHosts)
+			}
+			for i, want := range tc.wantHosts {
+				if hosts[i] != want {
+					t.Fatalf("ClassifyHTTPAction(%q): hosts[%d] = %q, want %q (all=%v)", tc.command, i, hosts[i], want, hosts)
+				}
+			}
+		})
+	}
+}
