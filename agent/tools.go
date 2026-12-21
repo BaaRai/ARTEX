@@ -716,7 +716,7 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 		// deterministic precondition -> next-hop leads derived from verified capabilities,
 		// confirmed findings, observed surfaces, and credential metadata (no passwords).
 		credsMeta, _ := out["task_credentials"].([]map[string]any)
-		chains := perceiveUnlockedChains(factNodes, vulnNodes, activeIntents, credsMeta)
+		chains := perceiveUnlockedChains(factNodes, vulnNodes, activeIntents, credsMeta, chainHistory{intents: all, yieldsOf: yieldsOf})
 		if len(chains) > 0 {
 			out["unlocked_chains"] = chains
 		}
