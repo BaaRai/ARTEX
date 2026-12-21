@@ -4146,7 +4146,7 @@ func (s *Server) getLogs(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, ferr.Error())
 		return
 	}
-	lines, cursor, gap, hasGap := logSink.recentWithGap(since, limit, filter)
+	lines, cursor, gap, hasGap := logSink.recentWithGap(since, 0, limit, filter)
 	if hasGap {
 		lines = append([]LogLine{gap}, lines...)
 	}
@@ -4334,11 +4334,11 @@ func (s *Server) streamLogsFrom(w http.ResponseWriter, r *http.Request, sink *lo
 	}
 	sendRecent := func(tail, batch int) bool {
 		for {
-			limit := batch
-			if since == 0 && tail > 0 {
-				limit = tail
+			replay := 0
+			if since == 0 {
+				replay = tail
 			}
-			lines, cursor, gap, hasGap := sink.recentWithGap(since, limit, logFilter{})
+			lines, cursor, gap, hasGap := sink.recentWithGap(since, replay, batch, logFilter{})
 			if hasGap {
 				if ctx.Err() != nil || !s.sessionOK(tok) {
 					return false
@@ -4373,7 +4373,7 @@ func (s *Server) streamLogsFrom(w http.ResponseWriter, r *http.Request, sink *lo
 	// miss a match behind a filtered-out line.
 	sendFiltered := func(batch int) bool {
 		for {
-			lines, cursor, gap, hasGap := sink.recentWithGap(since, batch, filter)
+			lines, cursor, gap, hasGap := sink.recentWithGap(since, 0, batch, filter)
 			if hasGap {
 				if ctx.Err() != nil || !s.sessionOK(tok) {
 					return false

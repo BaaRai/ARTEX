@@ -86,9 +86,11 @@ func TestDirectTargetCannotSpoofRefusalHeader(t *testing.T) {
 	}
 }
 
-// A refusal classification relayed from the direct leg through capture is
-// preserved: the direct leg already stripped target-supplied values.
-func TestCapturePreservesDirectLegRefusalHeader(t *testing.T) {
+// A refusal classification relayed from an upstream leg through capture is
+// not trusted: the capture chain crosses a CONNECT tunnel, where the direct
+// leg cannot strip target-supplied headers, so a marker there may come from
+// the target itself. Only markers this proxy writes are forwarded.
+func TestCaptureStripsUpstreamRefusalHeader(t *testing.T) {
 	pol, _ := captureTestPolicy(t)
 	direct := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(EgressRefusalHeader, "deny")
@@ -106,8 +108,8 @@ func TestCapturePreservesDirectLegRefusalHeader(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusForbidden || resp.Header.Get(EgressRefusalHeader) != "deny" {
+	if resp.StatusCode != http.StatusForbidden || resp.Header.Get(EgressRefusalHeader) != "" {
 		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf("captured refusal = %d %q (%s), want 403 with the marker", resp.StatusCode, resp.Header.Get(EgressRefusalHeader), body)
+		t.Fatalf("captured refusal = %d %q (%s), want 403 without the marker", resp.StatusCode, resp.Header.Get(EgressRefusalHeader), body)
 	}
 }

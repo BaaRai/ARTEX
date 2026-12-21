@@ -356,7 +356,7 @@ func (s *logSinkT) recentFiltered(since int64, limit int, f logFilter) (lines []
 // recentWithGap reads the ring window (filtered when !f.empty()) and checks
 // whether since predates the ring under the same lock, so a line included in
 // the returned window can never be simultaneously reported as lost.
-func (s *logSinkT) recentWithGap(since int64, limit int, f logFilter) (lines []LogLine, cursor int64, gap LogLine, hasGap bool) {
+func (s *logSinkT) recentWithGap(since int64, tail, batch int, f logFilter) (lines []LogLine, cursor int64, gap LogLine, hasGap bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.ring) == 0 {
@@ -384,10 +384,15 @@ func (s *logSinkT) recentWithGap(since int64, limit int, f logFilter) (lines []L
 		start = int(since-first) + 1
 	}
 	if f.empty() {
-		if limit > 0 {
-			start = max(start, len(s.ring)-limit)
+		// tail bounds the initial replay snapshot; batch bounds one catch-up
+		// read so a slow reader resumes from cursor instead of skipping ahead.
+		if tail > 0 {
+			start = max(start, len(s.ring)-tail)
 		}
 		count := len(s.ring) - start
+		if batch > 0 {
+			count = min(count, batch)
+		}
 		lines = make([]LogLine, count)
 		n := copy(lines, s.ring[s.slot(start):])
 		copy(lines[n:], s.ring)
@@ -396,7 +401,7 @@ func (s *logSinkT) recentWithGap(since int64, limit int, f logFilter) (lines []L
 	cursor = s.seq
 	for i := start; i < len(s.ring); i++ {
 		l := s.ring[s.slot(i)]
-		if limit > 0 && len(lines) >= limit {
+		if batch > 0 && len(lines) >= batch {
 			cursor = l.Seq - 1
 			break
 		}
