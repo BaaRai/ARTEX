@@ -179,6 +179,55 @@ func TestRetryAfterBeyondMaxDelayStillPausesHost(t *testing.T) {
 	}
 }
 
+func TestRetryAfterPauseControls(t *testing.T) {
+	t.Run("503 beyond MaxDelay pauses without retry", func(t *testing.T) {
+		g := New(open)
+		s := newServer(t, 0, func(n int64, w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Retry-After", "3600")
+			w.WriteHeader(http.StatusServiceUnavailable)
+		})
+		if code, _ := do(t, g, context.Background(), "GET", s.URL); code != 503 || s.hits.Load() != 1 {
+			t.Fatalf("status %d, hits %d; want 503 after one hit", code, s.hits.Load())
+		}
+		u, _ := url.Parse(s.URL)
+		if pause := time.Until(g.host(HostKey(u)).notBefore); pause < open.MaxDelay/2 {
+			t.Fatalf("host paused for %s, want about MaxDelay (%s)", pause, open.MaxDelay)
+		}
+	})
+
+	t.Run("POST within MaxDelay pauses without retry", func(t *testing.T) {
+		g := New(open)
+		s := newServer(t, 0, func(n int64, w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+		})
+		if code, _ := do(t, g, context.Background(), "POST", s.URL); code != 429 || s.hits.Load() != 1 {
+			t.Fatalf("status %d, hits %d; want 429 after one hit", code, s.hits.Load())
+		}
+		u, _ := url.Parse(s.URL)
+		if pause := time.Until(g.host(HostKey(u)).notBefore); pause < time.Second/2 || pause > 3*time.Second/2 {
+			t.Fatalf("host paused for %s, want about 1s", pause)
+		}
+	})
+
+	t.Run("GET Retry-After zero retries without pause", func(t *testing.T) {
+		g := New(open)
+		s := newServer(t, 0, func(n int64, w http.ResponseWriter, r *http.Request) {
+			if n == 1 {
+				w.Header().Set("Retry-After", "0")
+				w.WriteHeader(http.StatusTooManyRequests)
+			}
+		})
+		if code, _ := do(t, g, context.Background(), "GET", s.URL); code != 200 || s.hits.Load() != 2 {
+			t.Fatalf("status %d, hits %d; want 200 after retry", code, s.hits.Load())
+		}
+		u, _ := url.Parse(s.URL)
+		if pause := time.Until(g.host(HostKey(u)).notBefore); pause > 100*time.Millisecond {
+			t.Fatalf("host paused for %s, want no pause", pause)
+		}
+	})
+}
+
 func TestBotCheckpointStopsRetries(t *testing.T) {
 	for _, code := range []int{http.StatusForbidden, http.StatusTooManyRequests, http.StatusServiceUnavailable} {
 		t.Run(http.StatusText(code), func(t *testing.T) {
