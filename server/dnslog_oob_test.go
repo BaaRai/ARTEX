@@ -27,12 +27,14 @@ import (
 )
 
 type encryptedDNSLogStub struct {
-	mu      sync.Mutex
-	pubKeys map[string]*rsa.PublicKey
-	queued  map[string][]json.RawMessage
-	onPoll  func(id string)
-	polls   atomic.Int32
-	srv     *httptest.Server
+	mu           sync.Mutex
+	pubKeys      map[string]*rsa.PublicKey
+	queued       map[string][]json.RawMessage
+	onPoll       func(id string)
+	onDeregister func()
+	polls        atomic.Int32
+	failPoll     atomic.Bool
+	srv          *httptest.Server
 }
 
 func newEncryptedDNSLogStub(t *testing.T) (*encryptedDNSLogStub, dnslogConfigValue) {
@@ -70,6 +72,10 @@ func newEncryptedDNSLogStub(t *testing.T) (*encryptedDNSLogStub, dnslogConfigVal
 			_, _ = w.Write([]byte(`{"message":"registration successful"}`))
 		case "/poll":
 			st.polls.Add(1)
+			if st.failPoll.Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 			id := r.URL.Query().Get("id")
 			st.mu.Lock()
 			hook := st.onPoll
@@ -107,6 +113,12 @@ func newEncryptedDNSLogStub(t *testing.T) (*encryptedDNSLogStub, dnslogConfigVal
 			})
 			_, _ = w.Write(resp)
 		case "/deregister":
+			st.mu.Lock()
+			hook := st.onDeregister
+			st.mu.Unlock()
+			if hook != nil {
+				hook()
+			}
 			_, _ = w.Write([]byte(`{}`))
 		default:
 			w.WriteHeader(404)
@@ -224,7 +236,7 @@ func TestDNSLogBackgroundPollBuffersForManualPollAndDedupes(t *testing.T) {
 	}
 }
 
-func TestDNSLogOOBWakesActiveTaskPlannerAndSkipsPausedTasks(t *testing.T) {
+func TestDNSLogOOBWakesActiveTaskPlannerButNotPausedTasks(t *testing.T) {
 	stub, cfg := newEncryptedDNSLogStub(t)
 	task := &Task{
 		ID:     "77",
@@ -277,13 +289,15 @@ func TestDNSLogOOBWakesActiveTaskPlannerAndSkipsPausedTasks(t *testing.T) {
 		"remote-address": "203.0.113.43",
 	})
 
-	// Run the real pollDNSLogOnce path: only active task 77 may be polled; paused task 78 must be skipped.
+	// Both allocations are polled, but only active task 77 may wake its planner.
+	// Task 78 has no Store here, so its late event remains buffered without a
+	// durable write or a notification.
 	woke := s.pollDNSLogOnce(t.Context())
 	if woke != 1 {
 		t.Fatalf("pollDNSLogOnce woke = %d, want 1", woke)
 	}
-	if stub.polls.Load() != 1 {
-		t.Fatalf("polls = %d, want 1 (paused task must not be polled)", stub.polls.Load())
+	if stub.polls.Load() != 2 {
+		t.Fatalf("polls = %d, want 2 (active and within-grace paused allocations)", stub.polls.Load())
 	}
 
 	select {
@@ -308,6 +322,14 @@ func TestDNSLogOOBWakesActiveTaskPlannerAndSkipsPausedTasks(t *testing.T) {
 		if !strings.Contains(trigs[0].Detail, want) {
 			t.Fatalf("trigger detail missing %q: %s", want, trigs[0].Detail)
 		}
+	}
+	if pausedTrigs := paused.drainTriggers(); len(pausedTrigs) != 0 {
+		t.Fatalf("paused task received execution triggers: %+v", pausedTrigs)
+	}
+	select {
+	case <-paused.notify:
+		t.Fatal("paused task planner notify channel must not be signaled")
+	default:
 	}
 }
 
@@ -580,7 +602,8 @@ func TestDNSLogDrainTriggersIfNoOOBPreservesConcurrentOOB(t *testing.T) {
 }
 
 func TestDNSLogOOBSkipsPausedAndDeletedTasksAfterPoll(t *testing.T) {
-	t.Run("zero_active_tasks_skips_config_read", func(t *testing.T) {
+	t.Run("zero_eligible_tasks_with_late_grace_off_skips_config_read", func(t *testing.T) {
+		t.Setenv(DNSLogLateGraceEnv, "off")
 		_, cfg := newEncryptedDNSLogStub(t)
 		paused := &Task{
 			ID:     "101",
@@ -746,7 +769,7 @@ func TestDNSLogOOBSkipsPausedAndDeletedTasksAfterPoll(t *testing.T) {
 	})
 }
 
-func TestDNSLogOOBMidPollPauseAndDeleteBlockPGWrites(t *testing.T) {
+func TestDNSLogOOBMidPollPauseRetainsLateReviewAndDeleteBlocksWritesPG(t *testing.T) {
 	stub, cfg := newEncryptedDNSLogStub(t)
 	s, _, _ := trafficEvidenceServer(t)
 	s.dnslogCfgFn = func() (dnslogConfigValue, error) { return cfg, nil }
@@ -808,10 +831,18 @@ func TestDNSLogOOBMidPollPauseAndDeleteBlockPGWrites(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			lateActivities := 0
 			for _, a := range acts {
-				if a.Worker == "dnslog" {
+				if a.Worker != "dnslog" {
+					continue
+				}
+				if mode == "delete" || a.Kind != "oob_callback_review" {
 					t.Fatalf("unexpected dnslog activity written after mid-poll %s: %+v", mode, a)
 				}
+				lateActivities++
+			}
+			if mode == "pause" && lateActivities != 1 {
+				t.Fatalf("late review activities after mid-poll pause = %d, want 1", lateActivities)
 			}
 			if trigs := task.drainTriggers(); len(trigs) != 0 {
 				t.Fatalf("unexpected triggers after mid-poll %s: %+v", mode, trigs)
@@ -859,6 +890,26 @@ func TestDNSLogFailedCreateClosesSessionForConcurrentPollWaiters(t *testing.T) {
 		t.Fatalf("ActiveTaskSessions = %d, want 1 during in-flight registration", len(sessions))
 	}
 	sess := sessions[0]
+
+	// Exercise the service-lock eligibility reader while failed registration
+	// closes the reserved session through the gate-held cleanup path.
+	eligibilityStop := make(chan struct{})
+	eligibilityDone := make(chan struct{})
+	go func() {
+		defer close(eligibilityDone)
+		for {
+			select {
+			case <-eligibilityStop:
+				return
+			default:
+				svc.TaskSessionPollEligible(sess.Owner, sess.ID, false, time.Now(), time.Hour)
+			}
+		}
+	}()
+	defer func() {
+		close(eligibilityStop)
+		<-eligibilityDone
+	}()
 
 	// Synchronously look up the reserved session before registration fails so
 	// the waiter is guaranteed to block inside x.acquire(ctx) on x.gate.
@@ -950,14 +1001,14 @@ func TestDNSLogUTF8SafeTruncation(t *testing.T) {
 	}
 }
 
-func TestDNSLogOOBPauseAndDeleteAfterAdmissionBlockAllWritesPG(t *testing.T) {
+func TestDNSLogOOBPauseAfterAdmissionRetainsLateReviewAndDeleteBlocksWritesPG(t *testing.T) {
 	_, cfg := newEncryptedDNSLogStub(t)
 	s, _, _ := trafficEvidenceServer(t)
 	s.dnslogCfgFn = func() (dnslogConfigValue, error) { return cfg, nil }
 
 	for _, mode := range []string{"pause", "pause_sql_only", "delete"} {
 		t.Run(mode, func(t *testing.T) {
-			task, err := s.m.CreateTask("oob post-admission "+mode, "verify post-admission pause/delete blocks all writes", nil, 0, 0)
+			task, err := s.m.CreateTask("oob post-admission "+mode, "verify late review and delete barrier", nil, 0, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -989,8 +1040,8 @@ func TestDNSLogOOBPauseAndDeleteAfterAdmissionBlockAllWritesPG(t *testing.T) {
 			})
 
 			// Hold an EXCLUSIVE table lock on activity so recordDNSLogOOBHits
-			// passes admission (beginTaskOperation + dnslogTaskActive) and then
-			// stalls on the PostgreSQL INSERT INTO activity statement.
+			// passes administrative admission and then stalls on the PostgreSQL
+			// INSERT INTO activity statement.
 			lockTx, err := s.m.pg.BeginTx(t.Context(), nil)
 			if err != nil {
 				t.Fatal(err)
@@ -1053,8 +1104,8 @@ func TestDNSLogOOBPauseAndDeleteAfterAdmissionBlockAllWritesPG(t *testing.T) {
 				}
 			}
 
-			// Release the SQL lock and verify the admitted OOB operation committed
-			// zero activities, zero facts, and zero notifications.
+			// Release the SQL lock: pause becomes one review-only activity, while
+			// deletion still rolls back everything. Neither path notifies a planner.
 			if err := lockTx.Rollback(); err != nil {
 				t.Fatalf("unlock activity table failed: %v", err)
 			}
@@ -1062,8 +1113,9 @@ func TestDNSLogOOBPauseAndDeleteAfterAdmissionBlockAllWritesPG(t *testing.T) {
 
 			select {
 			case recorded := <-done:
-				if recorded {
-					t.Fatalf("mode=%s: recordDNSLogOOBHits returned true, want false", mode)
+				wantRecorded := mode != "delete"
+				if recorded != wantRecorded {
+					t.Fatalf("mode=%s: recordDNSLogOOBHits returned %v, want %v", mode, recorded, wantRecorded)
 				}
 			case <-time.After(5 * time.Second):
 				t.Fatalf("mode=%s: timed out waiting for recordDNSLogOOBHits to exit", mode)
@@ -1076,10 +1128,18 @@ func TestDNSLogOOBPauseAndDeleteAfterAdmissionBlockAllWritesPG(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			lateActivities := 0
 			for _, a := range acts {
-				if a.Worker == "dnslog" {
+				if a.Worker != "dnslog" {
+					continue
+				}
+				if mode == "delete" || a.Kind != "oob_callback_review" {
 					t.Fatalf("mode=%s: unexpected dnslog activity committed after lock release: %+v", mode, a)
 				}
+				lateActivities++
+			}
+			if mode != "delete" && lateActivities != 1 {
+				t.Fatalf("mode=%s: late review activities = %d, want 1", mode, lateActivities)
 			}
 			facts, err := task.Store.ListByKind(db.KindFact, 50)
 			if err != nil {

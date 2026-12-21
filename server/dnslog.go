@@ -28,6 +28,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -131,8 +132,9 @@ type dnslogSession struct {
 	unreadDropped             int               // count of background events dropped past dnslogMaxBuffered
 	notified                  map[string]bool   // dedupe keys already surfaced asynchronously
 	notifiedCapped            bool              // true once dnslogMaxNotified unique keys have been reached
-	closed                    bool
+	closed                    atomic.Bool       // registration failure/Close; safe across gate and service.mu readers
 	expires                   time.Time
+	inactiveSince             time.Time // first observed task-inactive poll; guarded by dnslogService.mu
 }
 
 // dnslogService keeps bounded, task/conversation-owned allocations in memory.
@@ -264,7 +266,7 @@ func (s *dnslogService) CreateWithAttribution(ctx context.Context, owner string,
 			// Mark closed while x.gate is still held (this defer runs before the
 			// gate-release defer) so any waiter blocked in x.acquire sees
 			// x.closed == true instead of polling an unregistered session.
-			x.closed = true
+			x.closed.Store(true)
 			s.mu.Lock()
 			if s.sessions[x.id] == x {
 				delete(s.sessions, x.id)
@@ -333,7 +335,7 @@ func (x *dnslogSession) acquire(ctx context.Context) error {
 		return ctx.Err()
 	}
 	err := ctx.Err()
-	if err == nil && (x.closed || !time.Now().Before(x.expires)) {
+	if err == nil && (x.closed.Load() || !time.Now().Before(x.expires)) {
 		err = errors.New("DNSLog allocation is closed or expired")
 	}
 	if err != nil {
@@ -449,6 +451,30 @@ func (s *dnslogService) ActiveTaskSessions() []dnslogSessionHandle {
 	return out
 }
 
+// TaskSessionPollEligible applies the bounded in-process late-callback window.
+// Active allocations always remain eligible and clear any prior inactive window.
+// Inactive allocations are eligible only until the earlier of their grace
+// deadline and the immutable allocation expiry. No state survives ARTEX restart.
+func (s *dnslogService) TaskSessionPollEligible(owner, id string, active bool, now time.Time, grace time.Duration) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	x := s.sessions[id]
+	if x == nil || x.closed.Load() || x.owner != owner || !dnslogTaskOwnerMatches(x.owner, x.attr.TaskID) || !now.Before(x.expires) {
+		return false
+	}
+	if active {
+		x.inactiveSince = time.Time{}
+		return true
+	}
+	if grace <= 0 {
+		return false
+	}
+	if x.inactiveSince.IsZero() {
+		x.inactiveSince = now
+	}
+	return now.Sub(x.inactiveSince) < grace
+}
+
 // PollBackground polls one task allocation for asynchronous OOB attribution,
 // buffering any fetched interactions into x.unread so a subsequent manual poll
 // still observes them, and returning only newly-fetched interactions whose
@@ -514,7 +540,7 @@ func (s *dnslogService) Close(ctx context.Context, owner, id string, cfg dnslogC
 	if err := s.request(ctx, cfg, "POST", "/deregister", map[string]string{"correlation-id": x.id, "secret-key": x.secret}, nil); err != nil {
 		return err
 	}
-	x.closed = true
+	x.closed.Store(true)
 	s.mu.Lock()
 	delete(s.sessions, id)
 	s.mu.Unlock()
