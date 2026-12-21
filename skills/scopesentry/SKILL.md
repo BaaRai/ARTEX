@@ -1,7 +1,7 @@
 ---
 name: scopesentry
 description: "Manage the security scanning platform (projects, tasks, templates, assets, nodes) through the ScopeSentry MCP. Invoke this skill when the task needs ScopeSentry operations: creating scans, querying assets, or reading scan results."
-mcps: scopesentry
+mcps: ScopeSentry
 ---
 
 # ScopeSentry MCP usage guide
@@ -23,13 +23,15 @@ For deployments connected to an external **ScopeSentry instance** through ARTEX'
 
 ### 1.3 Configure the MCP server in ARTEX
 
-In ARTEX, open **System -> MCP -> Add Server** (HTTP/Streamable HTTP transport):
-- **Name**: `scopesentry`
-- **URL**: `http://<your-host>:8082/mcp`
-- **Headers**: `X-API-Key: ssk_your-key` (or `Authorization: Bearer ssk_your-key`)
-- Bind it to the agents that should query ScopeSentry.
+ARTEX ships a default `ScopeSentry` HTTP MCP placeholder that is shared between **Asset Sync** and **System -> MCP**:
+- **UI Asset Sync (recommended for importing scans directly)**: open **Asset Sync -> ScopeSentry**, fill in the MCP URL (`http://<your-host>:8082/mcp`) and `X-API-Key` (`ssk_your-key`), then click **Save & enable**. You can then import projects and scan tasks straight into ARTEX Companies/Assets.
+- **Or via System -> MCP**: edit the built-in `ScopeSentry` server (or add an HTTP/Streamable HTTP server) with:
+  - **Name**: `ScopeSentry`
+  - **URL**: `http://<your-host>:8082/mcp`
+  - **Headers**: `X-API-Key: ssk_your-key` (or `Authorization: Bearer ssk_your-key`)
+- Enable this skill on the agents that should query ScopeSentry (or bind the MCP server directly).
 
-In ARTEX, MCP tools are exposed with the server prefix `mcp__scopesentry__<tool>` (for example `mcp__scopesentry__list_assets` and `mcp__scopesentry__list_tasks`; do not confuse them with ARTEX's built-in `list_assets` or `list_tasks` tools).
+In ARTEX, MCP tools are exposed with the server prefix `mcp__<server>__<tool>` (by default `mcp__ScopeSentry__<tool>`, e.g. `mcp__ScopeSentry__list_assets` and `mcp__ScopeSentry__list_tasks`; do not confuse them with ARTEX's built-in `list_assets` or `list_tasks` tools).
 
 ---
 
