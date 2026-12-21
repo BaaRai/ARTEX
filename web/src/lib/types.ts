@@ -1297,6 +1297,8 @@ export interface LLMProfile {
   // Which request field name carries the cap; only meaningful for format="openai":
   // ""=max_tokens (default) | "max_completion_tokens" (OpenAI reasoning models only accept it)
   max_tokens_field?: string;
+  // LLM response header and idle read timeout in seconds: 0 = inherit server limits, -1 = no timeout, >0 = seconds.
+  request_timeout_seconds?: number;
   // JSON object merged into top-level OpenAI Responses requests.
   extra_body?: string;
   // Custom routing header name; session_header_mode controls whether it is used.

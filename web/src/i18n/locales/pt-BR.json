@@ -505,7 +505,6 @@
   "Cleared egress proxy (direct connection)": "Proxy de saída removido (conexão direta)",
   "Cleared global proxy (direct connection)": "Proxy global removido (conexão direta)",
   "Cleared; the built-in default will be used": "Limpo; o padrão embutido será usado",
-  "Click save after editing; saving the active profile takes effect immediately for all agents.": "Clique em salvar após editar; salvar o perfil ativo entra em vigor imediatamente para todos os agentes.",
   "client -> server": "cliente -> servidor",
   "Close": "Fechar",
   "Close an interactive session": "Fechar uma sessão interativa",
@@ -2047,7 +2046,6 @@
   "Saved web search config": "Configuração de busca na web salva",
   "Saved; {count} invalid lines": "Salvo; {count} linhas inválidas",
   "Saved; takes effect immediately (calls already in flight still use the old parameters)": "Salvo; entra em vigor imediatamente (chamadas já em andamento ainda usam os parâmetros antigos)",
-  "Saved; the active profile takes effect immediately, no restart needed": "Salvo; o perfil ativo entra em vigor imediatamente, sem necessidade de reinício",
   "Saving": "Salvando",
   "Saving replaces all existing scopes. ICP matches assets exactly; company keywords only serve as agent hints.": "Salvar substitui todos os escopos existentes. ICP corresponde exatamente aos ativos; palavras-chave de empresa servem apenas como dicas para o agente.",
   "Saving...": "Salvando...",
@@ -3002,5 +3000,16 @@
   "Traffic IDs": "IDs de tráfego",
   "Fact IDs": "IDs de fatos",
   "View the full value in Raw.": "Confira o valor completo na visualização bruta.",
-  "PoE L{level}": "PoE N{level}"
+  "PoE L{level}": "PoE N{level}",
+  "Request timeout (seconds)": "Tempo limite da requisição (segundos)",
+  "0 inherits the server settings for response headers and idle reads. A positive value sets each timeout separately to that many seconds (600 = 10 minutes). Use -1 to disable both. Connection tests also have a 30-second cap.": "Use 0 para herdar os limites do servidor para cabeçalhos e leituras. Um valor positivo define cada limite em segundos (600 = 10 minutos). Use -1 para desativar os dois limites. O teste de conexão também tem limite de 30 segundos.",
+  "Draft connection succeeded \u00b7 {latency}ms \u00b7 {model}": "Conexão com o rascunho bem-sucedida · {latency} ms · {model}",
+  "Profile saved. The timeout was updated in another session.": "Perfil salvo. O tempo limite foi atualizado em outra sessão.",
+  "Test saved profile": "Testar perfil salvo",
+  "Connected, but the server did not confirm the timeout used for this test.": "Conexão estabelecida, mas o servidor não confirmou o tempo limite usado neste teste.",
+  "Profile saved, but the server did not confirm the timeout. Check the server version and save the timeout again.": "O perfil foi salvo, mas o servidor não confirmou o tempo limite. Verifique a versão do servidor e salve o tempo limite novamente.",
+  "Saving reloads the active profile for new requests.": "Ao salvar, o perfil ativo é recarregado para novas solicitações.",
+  "Profile saved, but the active profile could not be reloaded.": "Perfil salvo, mas não foi possível recarregar o perfil ativo.",
+  "Active profile reloaded.": "Perfil ativo recarregado.",
+  "No active profile.": "Nenhum perfil ativo."
 }
