@@ -378,13 +378,12 @@ func applyDesyncSmuggledHost(req RawHTTPRequest, host string) (RawHTTPRequest, e
 }
 
 // rewriteRawWireHost replaces (or inserts) the Host header line in raw_wire
-// while leaving every other byte and line ending untouched. A terminated
-// request head is required so the Host override can never be appended inside
-// an unterminated header value.
+// while leaving every other byte and line ending untouched. A blank-line
+// request-head terminator is detected in this loop (rather than through
+// findHeadEnd, which only recognizes uniform line endings) so a Host override
+// is never appended inside an unterminated header value and mixed custom line
+// endings still work.
 func rewriteRawWireHost(raw []byte, host string) ([]byte, error) {
-	if idx, _ := findHeadEnd(raw); idx < 0 {
-		return nil, errors.New("smuggled raw_wire must end its request head with a blank line for smuggled_host")
-	}
 	head, body := rawWireHeadBody(raw)
 	if len(head) == 0 {
 		return nil, errors.New("smuggled raw_wire has no request head for smuggled_host")
@@ -395,7 +394,7 @@ func rewriteRawWireHost(raw []byte, host string) ([]byte, error) {
 		eol = "\n"
 	}
 	var out bytes.Buffer
-	replaced := false
+	replaced, terminated := false, false
 	for len(head) > 0 {
 		idx := bytes.IndexByte(head, '\n')
 		line := head
@@ -415,6 +414,7 @@ func rewriteRawWireHost(raw []byte, host string) ([]byte, error) {
 			// request body (or a splitter edge case) and must stay verbatim.
 			out.Write(line)
 			out.Write(next)
+			terminated = true
 			head = nil
 			break
 		}
@@ -429,8 +429,11 @@ func rewriteRawWireHost(raw []byte, host string) ([]byte, error) {
 		out.Write(line)
 		head = next
 	}
+	if !terminated {
+		return nil, errors.New("smuggled raw_wire request head has no blank line terminator for smuggled_host")
+	}
 	if !replaced {
-		return nil, errors.New("smuggled raw_wire request head has no blank-line terminator for smuggled_host")
+		return nil, errors.New("smuggled raw_wire has no request head for smuggled_host")
 	}
 	out.Write(body)
 	return out.Bytes(), nil

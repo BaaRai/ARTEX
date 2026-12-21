@@ -88,6 +88,13 @@ func TestCompileDesyncProbeSmuggledHostRewritesRawWire(t *testing.T) {
 		!strings.Contains(got, "Host: body.example\r\n") || strings.Contains(got, "old.example") {
 		t.Fatalf("mixed-ending rewritten raw_wire = %q", got)
 	}
+	c, err = compile("GET / HTTP/1.1\nHost: a\n\r\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(c.SmuggledWire); got != "GET / HTTP/1.1\nHost: internal.router\n\r\n" {
+		t.Fatalf("mixed blank-line rewritten raw_wire = %q", got)
+	}
 	smuggled := RawHTTPRequest{URL: "/admin", RawWire: []byte("GET /admin HTTP/1.1\r\nHost: old.example\r\n\r\n")}
 	if _, err := CompileDesyncProbe(DesyncProbeRequest{
 		Carrier: carrier, Smuggled: smuggled, Follower: follower,
