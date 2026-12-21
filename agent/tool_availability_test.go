@@ -29,6 +29,8 @@ func (f *ctxShellRunner) Exec(ctx context.Context, taskID string, req sandbox.Ex
 	return f.fn(ctx, taskID, req)
 }
 
+func (f *ctxShellRunner) CancelExec(context.Context, string, string) error { return nil }
+
 func (f *ctxShellRunner) recordedCalls() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
