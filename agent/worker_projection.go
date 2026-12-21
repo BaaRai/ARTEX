@@ -165,10 +165,10 @@ func isHostTokenChar(b byte) bool {
 }
 
 // startsWithHostRune is isHostTokenChar for the first rune of s, which may also
-// be a letter, mark or digit of an internationalized host name.
+// be an underscore, or a letter, mark or digit of an internationalized host name.
 func startsWithHostRune(s string) bool {
 	r, _ := utf8.DecodeRuneInString(s)
-	return s != "" && (isHostTokenChar(s[0]) || unicode.In(r, unicode.L, unicode.M, unicode.N))
+	return s != "" && (isHostTokenChar(s[0]) || r == '_' || unicode.In(r, unicode.L, unicode.M, unicode.N))
 }
 
 func isIPv6TokenChar(b byte) bool {
