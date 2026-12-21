@@ -112,6 +112,12 @@ func TestReindentMarkdownHeadings(t *testing.T) {
 			want:     "#### Overview ##\r\n\r\ntext\r\n",
 		},
 		{
+			name:     "lone CR line endings preserved and split correctly",
+			body:     "## Overview\r```\r# code\r```\r## Fix",
+			minDepth: 4,
+			want:     "#### Overview\r```\r# code\r```\r#### Fix",
+		},
+		{
 			name:     "setext heading counted but not rewritten",
 			body:     "Title\n=====\n\n## Sub",
 			minDepth: 4,

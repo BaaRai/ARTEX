@@ -195,16 +195,20 @@ const reportMaxReportBytes = 8 << 10
 // the body stays a section like its siblings. Nothing is rendered when the body
 // was never written.
 func detailedReport(body, heading string) string {
-	return detailedReportLimit(body, heading, reportMaxReportBytes)
+	return detailedReportLimit(body, heading, reportMaxReportBytes, nil)
 }
 
 // detailedReportFull renders the same body uncapped. The findings export is the
 // canonical per-finding document, so it must never silently shorten the report.
 func detailedReportFull(body, heading string) string {
-	return detailedReportLimit(body, heading, 0)
+	return detailedReportLimit(body, heading, 0, nil)
 }
 
-func detailedReportLimit(body, heading string, limit int) string {
+// detailedReportLimit caps body at limit bytes (0 = uncapped) and then applies
+// shape, when given, to the text that will actually be rendered. Shaping after
+// the cut keeps any parsing it does bounded by limit rather than by the size a
+// finding's owner chose to store.
+func detailedReportLimit(body, heading string, limit int, shape func(string) string) string {
 	if strings.TrimSpace(body) == "" {
 		return ""
 	}
@@ -222,8 +226,14 @@ func detailedReportLimit(body, heading string, limit int) string {
 		if fence := unclosedFence(cut); fence != "" {
 			cut += "\n" + fence
 		}
+		if shape != nil {
+			cut = shape(cut)
+		}
 		return heading + "\n\n" + cut +
 			fmt.Sprintf("\n\n_Detailed report truncated at %d KiB; read the full text from the finding record._\n\n", limit>>10)
+	}
+	if shape != nil {
+		s = shape(s)
 	}
 	return heading + "\n\n" + s + "\n\n"
 }
@@ -319,7 +329,19 @@ func reindentMarkdownHeadings(body string, minDepth int) string {
 		return body
 	}
 	src := []byte(body)
-	doc := goldmark.DefaultParser().Parse(text.NewReader(src))
+	// goldmark ends lines only at LF, so a lone CR would fold the next line into
+	// the heading. Parse a same-length copy with lone CRs turned into LFs; the
+	// offsets it reports still index src, which is what gets rewritten.
+	parsed := src
+	if strings.Contains(body, "\r") {
+		parsed = []byte(body)
+		for i := 0; i < len(parsed); i++ {
+			if parsed[i] == '\r' && (i+1 == len(parsed) || parsed[i+1] != '\n') {
+				parsed[i] = '\n'
+			}
+		}
+	}
+	doc := goldmark.DefaultParser().Parse(text.NewReader(parsed))
 
 	type marker struct{ start, end, depth int }
 	var markers []marker

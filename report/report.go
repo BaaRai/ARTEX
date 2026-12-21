@@ -217,8 +217,9 @@ func Markdown(in Input) string {
 			fmt.Fprintf(&b, "- **Status**: %s\n\n", nz(f.Status, "Not recorded"))
 			writeAssessment(&b, f.Q, f.PoC, "####", true)
 			b.WriteString(staleReportNotice(f.Q.ReportStale()))
-			body := reindentMarkdownHeadings(reportBody(f.Q.Report, name, f.Severity), 4)
-			b.WriteString(detailedReport(body, "**Detailed report:**"))
+			// Reindent after the cap so the parse is bounded by reportMaxReportBytes.
+			b.WriteString(detailedReportLimit(reportBody(f.Q.Report, name, f.Severity), "**Detailed report:**",
+				reportMaxReportBytes, func(s string) string { return reindentMarkdownHeadings(s, 4) }))
 		}
 	}
 
