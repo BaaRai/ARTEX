@@ -158,6 +158,8 @@ func TestSnapshotDoesNotReset(t *testing.T) {
 func TestHoldReportDefersTheMinute(t *testing.T) {
 	keepProfile(t)
 	g := SetProfile(open)
+	release := HoldReport()
+	defer release()
 	srv := newServer(t, 0, nil)
 	tr := g.Transport("ns", nil)
 	for range 3 {
@@ -168,7 +170,6 @@ func TestHoldReportDefersTheMinute(t *testing.T) {
 		}
 		resp.Body.Close()
 	}
-	release := HoldReport()
 	done := make(chan struct{})
 	go func() { reportCurrent(); close(done) }()
 	select {

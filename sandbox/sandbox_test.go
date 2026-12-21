@@ -96,6 +96,14 @@ func (f *fakeBackend) Exec(_ context.Context, taskID string, req ExecRequest) (E
 	f.lastExecReq = req
 	return ExecResponse{ExitCode: 0, Stdout: "ran:" + strings.Join(req.Argv, " "), DurationMS: 5}, nil
 }
+func (f *fakeBackend) CancelExec(_ context.Context, taskID, _ string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.workers[taskID] {
+		return fmt.Errorf("%w: %s", ErrNotFound, taskID)
+	}
+	return nil
+}
 func (f *fakeBackend) Kill(_ context.Context, taskID string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

@@ -112,6 +112,9 @@ type upstreamRoute struct {
 	// taskID is the sandbox task a chained connection records for; "" for
 	// panel traffic and for markers without attribution.
 	taskID string
+	// bashCallToken attributes a connection to one active Bash tool call when
+	// set by BashCallProxyURL or a sandbox egress proxy capture marker.
+	bashCallToken string
 	// Fingerprint pins preserve the read-only request and response the caller
 	// sent and authenticate origin TLS before the recorder sends HTTP bytes.
 	bypassRewrites      bool
@@ -174,32 +177,38 @@ func isCaptureMarker(proxyAuthorization string) bool {
 // marker. It is made when the recording proxy is opened and never stored.
 func (t *Traffic) CaptureToken() string { return t.captureToken }
 
-// captureDirectLeg returns the direct leg and task attribution named by a
-// capture marker from peer, or nil when the value is not the marker with this
-// proxy's token. A task id that does not parse drops attribution only; the
-// token is what authenticates the chain.
-func (t *Traffic) captureDirectLeg(proxyAuthorization, peer string) (*url.URL, string) {
+// captureDirectLeg returns the direct leg, task attribution, and optional
+// per-Bash-call token named by a capture marker from peer, or nil when the
+// value is not the marker with this proxy's token. A task id or call token
+// that does not parse drops attribution only; the token is what authenticates
+// the chain.
+func (t *Traffic) captureDirectLeg(proxyAuthorization, peer string) (*url.URL, string, string) {
 	user, pass, ok := basicCredentials(proxyAuthorization)
 	if !ok || user != CaptureMarkerUser {
-		return nil, ""
+		return nil, "", ""
 	}
 	portStr, rest, _ := strings.Cut(pass, ":")
-	token, taskID, _ := strings.Cut(rest, ":")
+	token, rest, _ := strings.Cut(rest, ":")
+	taskID, callToken, _ := strings.Cut(rest, ":")
 	if t.captureToken == "" || subtle.ConstantTimeCompare([]byte(token), []byte(t.captureToken)) != 1 {
-		return nil, ""
+		return nil, "", ""
 	}
 	port, err := strconv.Atoi(portStr)
 	if err != nil || port <= 0 || port > 65535 {
-		return nil, ""
+		return nil, "", ""
 	}
 	ap, err := netip.ParseAddrPort(peer)
 	if err != nil || ap.Addr().IsUnspecified() {
-		return nil, ""
+		return nil, "", ""
 	}
 	if taskID != "" && !validCaptureTaskID(taskID) {
 		taskID = ""
+		callToken = ""
 	}
-	return &url.URL{Scheme: "http", Host: net.JoinHostPort(ap.Addr().Unmap().String(), strconv.Itoa(port))}, taskID
+	if taskID == "" || (callToken != "" && !validBashCallToken(callToken)) {
+		callToken = ""
+	}
+	return &url.URL{Scheme: "http", Host: net.JoinHostPort(ap.Addr().Unmap().String(), strconv.Itoa(port))}, taskID, callToken
 }
 
 // validCaptureTaskID mirrors sandbox.ValidateTaskID without importing the
@@ -261,30 +270,73 @@ func (t *Traffic) TaskProxyURL(rawURL, taskID string, paced bool) string {
 	return u.String()
 }
 
-// verifyTaskAttribution extracts and verifies a task id from a Basic
-// Proxy-Authorization header minted by TaskProxyURL. Invalid, forged, or
-// unattributed credentials return "".
-func (t *Traffic) verifyTaskAttribution(proxyAuthorization string) string {
+// BashCallProxyURL returns rawURL with per-Bash-call HMAC-authenticated
+// egress.PaceUser credentials (<taskID>.<callToken>.<hmac>) when rawURL targets
+// this recording proxy. Existing pace/task marker credentials on rawURL are
+// replaced; non-recording proxy URLs and unrelated credentials are returned
+// unchanged.
+func (t *Traffic) BashCallProxyURL(rawURL, taskID, callToken string) string {
 	if t == nil || len(t.taskAuthKey) == 0 {
-		return ""
+		return rawURL
+	}
+	taskID = strings.TrimSpace(taskID)
+	callToken = strings.TrimSpace(callToken)
+	if taskID == "" || taskID == "0" || !validCaptureTaskID(taskID) || !validBashCallToken(callToken) {
+		return rawURL
+	}
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Host == "" || !strings.EqualFold(u.Scheme, "http") {
+		return rawURL
+	}
+	if t.addr != "" {
+		if own, perr := url.Parse(t.ProxyAddr()); perr == nil && own.Host != "" && !strings.EqualFold(u.Host, own.Host) {
+			return rawURL
+		}
+	}
+	if u.User != nil {
+		user := u.User.Username()
+		if user != egress.PaceUser && user != TaskMarkerUser {
+			return rawURL
+		}
+	}
+	payload := taskID + "." + callToken
+	u.User = url.UserPassword(egress.PaceUser, payload+"."+t.signTaskID(payload))
+	return u.String()
+}
+
+// verifyTaskAttribution extracts and verifies task and optional Bash call
+// attribution from a Basic Proxy-Authorization header minted by TaskProxyURL
+// (2-part: taskID.sig) or BashCallProxyURL (3-part: taskID.callToken.sig).
+// Invalid, forged, or unattributed credentials return "", "".
+func (t *Traffic) verifyTaskAttribution(proxyAuthorization string) (string, string) {
+	if t == nil || len(t.taskAuthKey) == 0 {
+		return "", ""
 	}
 	user, pass, ok := basicCredentials(proxyAuthorization)
 	if !ok || (user != egress.PaceUser && user != TaskMarkerUser) {
-		return ""
+		return "", ""
 	}
 	dot := strings.LastIndexByte(pass, '.')
 	if dot <= 0 || dot >= len(pass)-1 {
-		return ""
+		return "", ""
 	}
-	taskID, sig := pass[:dot], pass[dot+1:]
-	if taskID == "0" || !validCaptureTaskID(taskID) {
-		return ""
-	}
-	want := t.signTaskID(taskID)
+	payload, sig := pass[:dot], pass[dot+1:]
+	want := t.signTaskID(payload)
 	if want == "" || subtle.ConstantTimeCompare([]byte(sig), []byte(want)) != 1 {
-		return ""
+		return "", ""
 	}
-	return taskID
+	if user == egress.PaceUser {
+		if inner := strings.LastIndexByte(payload, '.'); inner > 0 && inner < len(payload)-1 {
+			candTask, candToken := payload[:inner], payload[inner+1:]
+			if candTask != "0" && validCaptureTaskID(candTask) && validBashCallToken(candToken) {
+				return candTask, candToken
+			}
+		}
+	}
+	if payload == "0" || !validCaptureTaskID(payload) {
+		return "", ""
+	}
+	return payload, ""
 }
 
 // admit runs on every request a client sends to the proxy itself (a CONNECT
@@ -293,9 +345,10 @@ func (t *Traffic) verifyTaskAttribution(proxyAuthorization string) string {
 // the pinned leg when PinUpstream registered the connection, the egress
 // proxy's direct leg when the request carries the capture marker with this
 // proxy's token, or the recording proxy's own choice otherwise (with verified
-// per-task attribution when TaskProxyURL credentials are present). A capture
-// marker that does not authenticate is refused (407) instead of being served
-// unchained. Later requests of the connection keep the route.
+// per-task attribution when TaskProxyURL or BashCallProxyURL credentials are
+// present). A capture marker that does not authenticate is refused (407)
+// instead of being served unchained. Later requests of the connection keep the
+// route.
 func (t *Traffic) admit(_ http.ResponseWriter, req *http.Request) (bool, error) {
 	key := connKey(req.RemoteAddr)
 	id, ok := t.conns.Load(key)
@@ -309,13 +362,13 @@ func (t *Traffic) admit(_ http.ResponseWriter, req *http.Request) (bool, error) 
 	if pinned, ok := t.pinned.Load(key); ok {
 		route = pinned.(*upstreamRoute)
 	} else if auth := req.Header.Get("Proxy-Authorization"); isCaptureMarker(auth) {
-		leg, taskID := t.captureDirectLeg(auth, req.RemoteAddr)
+		leg, taskID, callToken := t.captureDirectLeg(auth, req.RemoteAddr)
 		if leg == nil {
 			return false, errors.New("capture marker refused from " + key)
 		}
-		route = &upstreamRoute{leg: leg, chained: true, taskID: taskID}
-	} else if taskID := t.verifyTaskAttribution(auth); taskID != "" {
-		route = &upstreamRoute{taskID: taskID}
+		route = &upstreamRoute{leg: leg, chained: true, taskID: taskID, bashCallToken: callToken}
+	} else if taskID, callToken := t.verifyTaskAttribution(auth); taskID != "" {
+		route = &upstreamRoute{taskID: taskID, bashCallToken: callToken}
 	}
 	t.routes.LoadOrStore(id, route)
 	return true, nil
@@ -351,15 +404,22 @@ func (t *Traffic) chainedConn(c *mproxy.ClientConn) bool {
 	return ok && r.(*upstreamRoute).chained
 }
 
-// rememberFlowTask captures the task id of a chained connection while its route
-// is still registered: a client can disconnect after the response is buffered
-// and connClosed then deletes the route, before the exchange is recorded.
+type flowAttribution struct {
+	taskID        string
+	bashCallToken string
+}
+
+// rememberFlowTask captures the task and optional Bash call attribution of a
+// connection while its route is still registered: a client can disconnect after
+// the response is buffered and connClosed then deletes the route, before the
+// exchange is recorded.
 func (t *Traffic) rememberFlowTask(f *mproxy.Flow) {
 	if f == nil || f.ConnContext == nil {
 		return
 	}
-	if id := t.taskIDForConn(f.ConnContext.ClientConn); id != "" {
-		t.flowTasks.Store(keyOf(f), id)
+	attr := t.attributionForConn(f.ConnContext.ClientConn)
+	if attr.taskID != "" || attr.bashCallToken != "" {
+		t.flowTasks.Store(keyOf(f), attr)
 	}
 }
 
@@ -412,16 +472,23 @@ func (t *Traffic) takeFlowDurationMs(f *mproxy.Flow) int64 {
 	return ms
 }
 
-// takeFlowTaskID returns and forgets the task id captured at request time,
-// falling back to the live route when it was not captured.
-func (t *Traffic) takeFlowTaskID(f *mproxy.Flow) string {
+// takeFlowAttribution returns and forgets the task and optional Bash call
+// attribution captured at request time, falling back to the live route when it
+// was not captured.
+func (t *Traffic) takeFlowAttribution(f *mproxy.Flow) flowAttribution {
 	if f != nil {
 		t.fingerprintFlows.Delete(keyOf(f))
 		if v, ok := t.flowTasks.LoadAndDelete(keyOf(f)); ok {
-			return v.(string)
+			return v.(flowAttribution)
 		}
 	}
-	return t.taskIDForConn(flowClientConn(f))
+	return t.attributionForConn(flowClientConn(f))
+}
+
+// takeFlowTaskID returns and forgets the task id captured at request time,
+// falling back to the live route when it was not captured.
+func (t *Traffic) takeFlowTaskID(f *mproxy.Flow) string {
+	return t.takeFlowAttribution(f).taskID
 }
 
 // peekFlowTaskID returns the task id captured for a flow without consuming it,
@@ -429,7 +496,7 @@ func (t *Traffic) takeFlowTaskID(f *mproxy.Flow) string {
 func (t *Traffic) peekFlowTaskID(f *mproxy.Flow) string {
 	if f != nil {
 		if v, ok := t.flowTasks.Load(keyOf(f)); ok {
-			return v.(string)
+			return v.(flowAttribution).taskID
 		}
 	}
 	return t.taskIDForConn(flowClientConn(f))
@@ -445,17 +512,22 @@ func (t *Traffic) forgetFlowTask(f *mproxy.Flow) {
 	}
 }
 
-// taskIDForConn returns the task a chained connection records for, or "" for
-// panel traffic and unknown connections.
-func (t *Traffic) taskIDForConn(c *mproxy.ClientConn) string {
+func (t *Traffic) attributionForConn(c *mproxy.ClientConn) flowAttribution {
 	if c == nil {
-		return ""
+		return flowAttribution{}
 	}
 	r, ok := t.routes.Load(c.Id)
 	if !ok {
-		return ""
+		return flowAttribution{}
 	}
-	return r.(*upstreamRoute).taskID
+	route := r.(*upstreamRoute)
+	return flowAttribution{taskID: route.taskID, bashCallToken: route.bashCallToken}
+}
+
+// taskIDForConn returns the task a chained connection records for, or "" for
+// panel traffic and unknown connections.
+func (t *Traffic) taskIDForConn(c *mproxy.ClientConn) string {
+	return t.attributionForConn(c).taskID
 }
 
 // bypassRewritesForFlow reports a flow on a pinned fingerprint connection.

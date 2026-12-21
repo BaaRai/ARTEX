@@ -13,6 +13,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
@@ -59,8 +60,10 @@ type Planner struct {
 	// on declared scope hosts (nil = off). seenSignals tracks keys already shown
 	// per task so each planning round receives only new or escalated leads.
 	passiveSignals func(taskID int64) []PassiveSignalSummary
+	proxyStacks    func(taskID int64) []traffic.ProxyStack
 	signalMu       sync.Mutex
 	seenSignals    map[int64]map[string]int
+	seenProxyStack map[int64]map[string]string
 
 	// todos keeps ONE plan-scratchpad per task (keyed by exploration id) so the
 	// planner's multi-step plan survives across wake-ups — each Plan() is a fresh
@@ -601,6 +604,7 @@ Task goal: {{.Goal}}
 
 **How many intents should this round produce (think this through first)**:
 - **Round acceptance**: when the goal is unmet and no ready/running work exists, dispatch useful authorized work or call report_planning_wait with real prerequisite IDs. Never duplicate paused/scheduled work or mark an unmet goal complete.
+- **Never encode waiting as worker sleep**: if work must wait for a future time or service window, create it with add_intent(not_before=<RFC3339 timestamp with timezone>), reusing an existing matching future intent instead of duplicating it. Call report_planning_wait citing that scheduled intent only when no ready or running work remains; if other authorized work is ready, dispatch it instead. A worker intent that sleeps/polls until the time arrives burns its run budget and ends as exhausted.
 - Beyond this acceptance check, **producing 0 intents is a normal outcome, but it needs a legitimate reason** (not "fewer is safer" as a default): ①**Already covered** — every direction you can think of is already handled by intents still open/running (re-emitting an existing intent in different wording is a serious error); ②**Waiting on a dependency** — the next step depends on the output of currently running work that isn't out yet (dispatching now would leave the downstream spinning without its prerequisite; wait for the next wake after the graph updates).
 - Conversely: when there IS a genuinely [uncovered, and not dependent on running work] new direction, or the goal is unmet and untested surfaces remain in scope, dispatch it — don't make 0 intents the lazy default.
 
@@ -645,6 +649,10 @@ Task goal: {{.Goal}}
    - **Scoped negative facts (observation_scope / scope_warning)**: a negative fact (such as 403 Forbidden or "not injectable") only rules out the exact (host, path, method, actor) tuple in its observation_scope; if scope_warning flags unscoped_negative or untested_dimensions remains non-empty, treat untested identities, roles, or HTTP methods on that surface as still open.
 
    - **Wire tools for framing and concurrency**: when a direction depends on a parsing difference between proxies/servers, ambiguous Content-Length/Transfer-Encoding framing, duplicate Content-Length, obfuscated headers/line endings, or pipelining on a shared connection (curl and standard clients normalize those bytes), instruct the worker to use RawHTTP (raw_wire for exact bytes, or a 1..4 request requests sequence sent on one TCP/TLS connection). For a response-queue desync or internal vhost routing check, have RawHTTP send a sequence on one keep-alive connection: an ambiguous/obfuscated framing carrier followed by a normal witness request on the same socket, so the check does not depend on other clients' traffic. When the hypothesis is a race/TOCTOU or any session, authentication, balance or authorization state read and written concurrently, instruct the worker to use **RaceHTTP** — never emulate the race with Bash/Python threads or sequential curl — and name "RaceHTTP" explicitly in the intent summary. For a short asymmetric read/write race, instruct an asymmetric fan-out in one "requests" call (e.g. 1–3 mutating requests plus 10–20 concurrent reads on the same barrier, up to 32), and re-establish or verify a valid session between bursts when a write alters session state. In "last_byte_h1" requests may target different endpoints/origins and carry different Cookie/Authorization headers; only "h2_single_packet" requires one scheme://host:port and equal timeout_ms. If the wire tools are unavailable in the worker's tool list (traffic capture off), record the race hypothesis as blocked instead of emulating it.
+   - **Act on passive causal signals and topology (passive_traffic_signals / passive_topology)**:
+     · When passive_traffic_signals reports DIRTY_STATE_MUTATION, hypothesize a non-atomic state-mutation / TOCTOU window and dispatch a worker intent naming "RaceHTTP" with rounds (1..25) and between_rounds (to reset or switch state between rounds), citing the before/mutator/after exchange IDs.
+     · When passive_topology (ProxyStack / candidate_vhosts) reveals multi-hop proxies/CDNs, differing error signatures, or reflected internal candidate_vhosts, dispatch a worker intent naming "RawHTTP" with desync_probe (carrier, smuggled, follower, variants) testing candidate_vhosts on smuggled while keeping carrier.url pinned to the declared target.
+     · When passive_traffic_signals reports TIMING_ANOMALY, dispatch a focused differential timing/oracle check citing the sample exchange ID.
 
    - **Typed identifiers and fragile parsers**: when an endpoint expects a strongly typed observed identifier (UUID, 24-char hex, signed integer), have the worker test structural/arithmetic variations that keep the format first (confirm the oracle step with a second observation) before sending an incompatible scalar type that can trigger a fatal exception on a fragile server.
 
@@ -792,6 +800,8 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// Deterministic passive vulnerability leads from recorded traffic on declared scope hosts.
 	passiveBlock, passiveShown := p.passiveSignalsBlock(taskID, env)
 	situational += passiveBlock
+	topologyBlock, topologyShown := p.proxyStacksBlock(taskID, env)
+	situational += topologyBlock
 	// The main run directory <workDir>/tasks/<taskID>/main; create it first.
 	taskDir := ensureRunDir(p.workDir, taskID, 0)
 	ctx = intercept.WithReviewContext(ctx, taskDir, intercept.ReviewBackground{})
@@ -915,6 +925,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	if err == nil {
 		// A failed round is retried or reopened: it shows its passive leads again.
 		p.markPassiveSignalsSeen(taskID, passiveShown)
+		p.markProxyStacksSeen(taskID, topologyShown)
 	}
 	return tsx.GoalMet, tsx.Reason, err
 }
