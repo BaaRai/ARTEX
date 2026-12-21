@@ -20,6 +20,11 @@ import (
 // Controlled local exploit exercise, not evidence against an external target.
 func TestTrafficReplayAuthorizedStateChangeThreeTimesPG(t *testing.T) {
 	g := newGateServer(t)
+	previousBinding := g.m.pg.GetBool(settingAgentTrafficBinding, defaultAgentTrafficBinding)
+	if err := g.m.pg.SetBool(settingAgentTrafficBinding, true); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = g.m.pg.SetBool(settingAgentTrafficBinding, previousBinding) })
 	on := true
 	task := g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
 	store, err := traffic.Open(t.TempDir(), "")
