@@ -7,16 +7,21 @@ import { cn } from "@/lib/utils"
 
 function Progress({
   className,
-  value,
+  max: maxProp,
+  value: valueProp,
   ...props
 }: React.ComponentProps<typeof ProgressPrimitive.Root>) {
-  // Match Radix's default range and leave indeterminate bars empty.
-  const max = props.max != null && props.max > 0 ? props.max : 100
-  const percent = value != null && value >= 0 && value <= max ? (value / max) * 100 : 0
+  const max = maxProp != null && Number.isFinite(maxProp) && maxProp > 0 ? maxProp : 100
+  const value =
+    valueProp != null && Number.isFinite(valueProp)
+      ? Math.min(max, Math.max(0, valueProp))
+      : null
+  const percent = value == null ? 0 : (value / max) * 100
 
   return (
     <ProgressPrimitive.Root
       data-slot="progress"
+      max={max}
       value={value}
       className={cn(
         "relative flex h-1 w-full items-center overflow-x-hidden rounded-full bg-muted",
