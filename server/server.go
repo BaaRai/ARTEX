@@ -415,6 +415,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.startTaskArchiveWorker()
 	s.startDreamer()
 	s.startDNSLogWatcher()
+	s.wireTargetDecisions()
 	s.wireInterceptReviewer() // LLM fallback approval: commands that hit no interception rule go to the model for judgment
 	return s
 }
@@ -2978,6 +2979,24 @@ func (s *Server) taskPathScopeDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"deleted": true})
+}
+
+// approvalText is the planner trigger text of a decided approval.
+func approvalText(what string, allowed bool) string {
+	if allowed {
+		return what + " was allowed by the operator"
+	}
+	return what + " was denied by the operator"
+}
+
+// wireTargetDecisions passes human decisions on a task's target requests to
+// the task's planner (#1690).
+func (s *Server) wireTargetDecisions() {
+	s.m.interceptor.SetTargetDecided(func(d intercept.TargetDecision) {
+		if t, ok := s.m.Task(d.TaskID); ok {
+			t.NotifyApproval(approvalText(fmt.Sprintf("target request #%d for %s", d.PendingID, d.Target), d.Allowed))
+		}
+	})
 }
 
 func (s *Server) taskScopeDelete(w http.ResponseWriter, r *http.Request) {
