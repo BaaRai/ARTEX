@@ -255,6 +255,10 @@ func (g *Governor) acquire(ctx context.Context, key string) (release func(), err
 			}
 		}
 		if err != nil {
+			// Nothing was sent: give the token back.
+			g.mu.Lock()
+			h.tokens = min(float64(g.p.Burst), h.tokens+1)
+			g.mu.Unlock()
 			<-h.slots
 			return nil, err
 		}
