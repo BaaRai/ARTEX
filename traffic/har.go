@@ -454,7 +454,13 @@ func redactURLUserinfo(raw string) string {
 	if s == "" {
 		return ""
 	}
-	if u, err := url.Parse(s); err == nil && u.User != nil {
+	if u, err := url.Parse(s); err == nil {
+		// A URL that parses carries its userinfo in u.User, or none at all. Only
+		// a URL the parser rejects reaches the text fallback below, which cannot
+		// tell a credential from a path or a port.
+		if u.User == nil {
+			return s
+		}
 		u.User = nil
 		return u.String()
 	}
@@ -474,11 +480,13 @@ func redactURLUserinfo(raw string) string {
 		return s[:schemeEnd+3] + auth[at+1:] + tail
 	}
 	// A password that carries an unencoded slash or question mark stops the cut
-	// above before the '@', which leaves the credential in place. When the text
-	// before an '@' has the user:password shape, drop all of it.
-	if at := strings.LastIndexByte(rest, '@'); at >= 0 {
+	// above before the '@', which leaves the credential in place. The credential
+	// ends at the first '@' of the authority, and it is one only when the colon
+	// before it is not a port: a colon followed by digits and then '/', '?' or
+	// '@' belongs to the host.
+	if at := strings.IndexByte(rest, '@'); at >= 0 {
 		prefix := rest[:at]
-		if colon := strings.IndexByte(prefix, ':'); colon >= 0 && !strings.ContainsRune(prefix[:colon], '/') {
+		if colon := strings.IndexByte(prefix, ':'); colon >= 0 && !strings.ContainsRune(prefix[:colon], '/') && !isPortColon(prefix[colon+1:]) {
 			return s[:schemeEnd+3] + rest[at+1:]
 		}
 	}
@@ -973,4 +981,22 @@ func findHeaderValue(headers []HARHeader, name string) string {
 		}
 	}
 	return ""
+}
+
+// isPortColon reports whether the text after a colon in an authority is a port:
+// digits only up to the next '/', '?' or '@' (or the end of the authority).
+func isPortColon(rest string) bool {
+	end := strings.IndexAny(rest, "/?#@")
+	if end >= 0 {
+		rest = rest[:end]
+	}
+	if rest == "" {
+		return false
+	}
+	for i := 0; i < len(rest); i++ {
+		if rest[i] < '0' || rest[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
