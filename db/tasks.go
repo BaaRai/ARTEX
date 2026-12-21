@@ -361,13 +361,15 @@ RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, descripti
 		// inserting. A key rotation locks task_credentials, reseals the visible
 		// rows, and only then publishes the new box (RotateSecretKey). Hold the
 		// rotation mutex shared through commit so this transaction never seals
-		// under a box the rotation is about to retire, and take the same table
-		// lock before sealing so a rotation waits for these inserts before it
-		// scans. Mirrors proxyPoolTx; keeps creation-time ciphertext readable by
-		// later openSecret and re-rotatable.
+		// under a box the rotation is about to retire — the same guard proxyPoolTx
+		// uses, which keeps creation-time ciphertext readable by later openSecret
+		// and re-rotatable. Take ROW EXCLUSIVE before sealing so a rotation (which
+		// takes the conflicting SHARE ROW EXCLUSIVE) still orders against these
+		// inserts, without blocking unrelated tasks' credential writes that already
+		// hold ROW EXCLUSIVE.
 		secretKeyMu.RLock()
 		defer secretKeyMu.RUnlock()
-		if _, err := tx.Exec(`LOCK TABLE task_credentials IN SHARE ROW EXCLUSIVE MODE`); err != nil {
+		if _, err := tx.Exec(`LOCK TABLE task_credentials IN ROW EXCLUSIVE MODE`); err != nil {
 			return nil, fmt.Errorf("lock task_credentials: %w", err)
 		}
 	}
