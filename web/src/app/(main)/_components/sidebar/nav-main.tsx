@@ -119,7 +119,8 @@ export function NavMain({ items }: NavMainProps) {
   // Collapsed to icons, the labels are hidden, so every group shows its icons.
   const iconsOnly = state === "collapsed" && !isMobile;
   const { closed, toggle } = useClosedGroups();
-  const rawPath = usePathname();
+  // Static exports append a trailing slash, while sidebar URLs omit it.
+  const rawPath = usePathname().replace(/\/+$/, "") || "/";
   // Route segments contain Chinese, so the pathname may be percent-encoded; decode it before comparing against nav urls so highlighting hits.
   const path = (() => {
     try {
@@ -250,6 +251,7 @@ function NavLinkItem({ item, isActive, showIconFallback }: NavLinkItemProps) {
         <Link
           prefetch={false}
           href={item.url}
+          aria-current={isActive ? "page" : undefined}
           target={item.newTab ? "_blank" : undefined}
           rel={item.newTab ? "noreferrer" : undefined}
         >
@@ -347,6 +349,7 @@ function NavCollapsibleItem({ item, isActive, defaultOpen, isSubItemActive }: Na
                     <Link
                       prefetch={false}
                       href={subItem.url}
+                      aria-current={isSubItemActive(subItem.url) ? "page" : undefined}
                       target={subItem.newTab ? "_blank" : undefined}
                       rel={subItem.newTab ? "noreferrer" : undefined}
                     >
