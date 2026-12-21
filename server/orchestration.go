@@ -899,7 +899,7 @@ type promptReseedStore interface {
 }
 
 const (
-	plannerPromptReseedFlag = "planner_prompt_compact_realistic_v6"
+	plannerPromptReseedFlag = "planner_prompt_compact_realistic_v8"
 	workerPromptReseedFlag  = "worker_prompt_compact_v9"
 )
 

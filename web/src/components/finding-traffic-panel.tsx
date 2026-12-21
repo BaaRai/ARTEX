@@ -157,7 +157,7 @@ export function FindingTrafficPanel({
                 </div>
                 <Button
                   variant="link"
-                  className="h-auto justify-start p-0 text-left whitespace-normal"
+                  className="h-auto justify-start p-0 text-start whitespace-normal"
                   onClick={() => dispatch({ type: "previewChanged", id: b.id })}
                 >
                   <span className="break-all font-mono text-xs">{b.snapshot.url}</span>

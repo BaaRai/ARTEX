@@ -71,8 +71,11 @@ func (p *Planner) proxyStacksBlock(taskID int64, env dataEnvelope) (string, map[
 	if p == nil || p.proxyStacks == nil || taskID <= 0 {
 		return "", nil
 	}
-	stacks := p.proxyStacks(taskID)
-	if len(stacks) == 0 {
+	return p.proxyStacksBlockFrom(taskID, p.proxyStacks(taskID), env)
+}
+
+func (p *Planner) proxyStacksBlockFrom(taskID int64, stacks []traffic.ProxyStack, env dataEnvelope) (string, map[string]string) {
+	if p == nil || taskID <= 0 || len(stacks) == 0 {
 		return "", nil
 	}
 	present := make(map[string]bool, len(stacks))
@@ -188,8 +191,11 @@ func (p *Planner) passiveSignalsBlock(taskID int64, env dataEnvelope) (string, [
 	if p == nil || p.passiveSignals == nil || taskID <= 0 {
 		return "", nil
 	}
-	all := p.passiveSignals(taskID)
-	if len(all) == 0 {
+	return p.passiveSignalsBlockFrom(taskID, p.passiveSignals(taskID), env)
+}
+
+func (p *Planner) passiveSignalsBlockFrom(taskID int64, all []PassiveSignalSummary, env dataEnvelope) (string, []PassiveSignalSummary) {
+	if p == nil || taskID <= 0 || len(all) == 0 {
 		return "", nil
 	}
 	p.signalMu.Lock()

@@ -170,7 +170,7 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 		mode = s.resumeAdmissionMode(t)
 	}
 	wasTerminal := isTerminalStatus(lifecycle.Status)
-	if !wasTerminal && s.engine.isSettling(t.ID) {
+	if s.engine.isSettling(t.ID) {
 		return false, fmt.Errorf("%w: task %s", errTaskSettling, t.ID)
 	}
 	if blockTimeoutRevive && lifecycle.Status == "timeout" {

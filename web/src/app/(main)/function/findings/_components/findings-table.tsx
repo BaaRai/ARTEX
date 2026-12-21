@@ -321,7 +321,10 @@ export function FindingsTable({
                 <TableCell onClick={(e) => e.stopPropagation()}>
                   {f.finding_id ? (
                     <Select value={f.status} onValueChange={(v) => onStatusChange(f, v as FindingStatus)}>
-                      <SelectTrigger size="sm" className="h-7 w-full border-none px-1 shadow-none focus-visible:ring-0">
+                      <SelectTrigger
+                        size="sm"
+                        className="h-7 w-full border-none ps-1 pe-1 shadow-none focus-visible:ring-0"
+                      >
                         <StatusBadge domain="finding" value={f.status} dot />
                       </SelectTrigger>
                       <SelectContent position="popper" align="end">
@@ -342,7 +345,10 @@ export function FindingsTable({
                       value={f.report_state ?? "none"}
                       onValueChange={(v) => onReportStateChange(f, v as FindingReportState)}
                     >
-                      <SelectTrigger size="sm" className="h-7 w-full border-none px-1 shadow-none focus-visible:ring-0">
+                      <SelectTrigger
+                        size="sm"
+                        className="h-7 w-full border-none ps-1 pe-1 shadow-none focus-visible:ring-0"
+                      >
                         <ReportStateBadge state={f.report_state} />
                       </SelectTrigger>
                       <SelectContent position="popper" align="end">

@@ -966,6 +966,14 @@ known to be HTTPS: directly over TLS, or via `X-Forwarded-Proto: https` from a t
 same list above enables it, so with nginx in front, the 443 server answers with HSTS after you set
 `ARTEX_TRUSTED_PROXIES`.
 
+**Embedding the console**: set `ARTEX_FRAME_ANCESTORS` to a comma-separated list of HTTPS parent
+origins (for example `https://console.example.com`) to let a control plane show the console in an
+iframe. When the list is non-empty the CSP `frame-ancestors` carries those origins and
+`X-Frame-Options` is omitted. Empty (the default) keeps `frame-ancestors 'self'` and
+`X-Frame-Options: SAMEORIGIN`. Only list origins you control: a page on one of them can frame the
+console with the signed-in operator's session. Plain HTTP is not accepted (CSP would also match its
+HTTPS upgrade).
+
 > Only when SSE needs a different origin from the page (e.g. a dedicated subdomain) should you set
 > `NEXT_PUBLIC_SSE_BASE` **at build time** (it is baked into the static bundle during `next build`;
 > setting it at container runtime has no effect).
