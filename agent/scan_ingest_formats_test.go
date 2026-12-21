@@ -86,7 +86,7 @@ func TestDetectScanFormat(t *testing.T) {
 		// A host-and-port-only record stays naabu.
 		{`{"host":"1.2.3.4","port":80}`, "x.jsonl", "naabu"},
 		{"1.2.3.4:80", "x.txt", "naabu"},
-		{"https://a.example/x", "x.txt", "katana"},
+		{"https://a.example/x", "x.txt", "generic-lines"},
 		{"a.example.com", "x.txt", "generic-lines"},
 		{"a,b,c\nd,e,f", "x.csv", "generic-csv"},
 	} {

@@ -871,7 +871,9 @@ export default function MCPPage() {
                         variant="outline"
                         size="sm"
                         className="h-6 px-2 text-xs"
-                        onClick={() => void queryClient.refetchQueries({ queryKey: queryKeys.resourceVisibility("mcp", s.id) })}
+                        onClick={() =>
+                          void queryClient.refetchQueries({ queryKey: queryKeys.resourceVisibility("mcp", s.id) })
+                        }
                       >
                         {t("Retry")}
                       </Button>

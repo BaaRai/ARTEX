@@ -861,7 +861,7 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 			return addr, fmt.Errorf("egress denied: IP %s is %w (never allowed)", addr, errEgressNeverAllowed)
 		}
 		if !p.ipInScopeCIDR(addr) {
-			return addr, fmt.Errorf("egress denied: IP %s is %w%s", addr, errEgressNotInScope, egressScopeHint)
+			return addr, fmt.Errorf("egress denied: IP %s is %w CIDRs%s", addr, errEgressNotInScope, egressScopeHint)
 		}
 		return addr, nil
 	}
