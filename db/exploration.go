@@ -2403,6 +2403,26 @@ WHERE exploration_id=$1 AND id=$2 AND `+authoritativeToolResultFilter+`)`, s.exp
 	return ok, err
 }
 
+// LatestAuthoritativeToolActivity returns the id of the newest authoritative
+// tool_result activity recorded for nodeID in THIS exploration, or 0 when there
+// is none. A nodeID <= 0 matches nothing.
+func (s *ExplorationStore) LatestAuthoritativeToolActivity(nodeID int64) (int64, error) {
+	if nodeID <= 0 {
+		return 0, nil
+	}
+	var id int64
+	err := s.db.QueryRow(`SELECT id FROM activity
+WHERE exploration_id=$1 AND node_id=$2 AND `+authoritativeToolResultFilter+`
+ORDER BY id DESC LIMIT 1`, s.expID, nodeID).Scan(&id)
+	if err == sql.ErrNoRows {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return id, nil
+}
+
 // OperatorActivityContainingQuote matches the full quote in a human turn on
 // this intent. A worker can also emit kind=user when it asks for help.
 func (s *ExplorationStore) OperatorActivityContainingQuote(nodeID int64, quote string) (id int64, err error) {
