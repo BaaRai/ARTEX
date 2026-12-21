@@ -23,7 +23,7 @@ import {
   initialInterceptCardState,
   interceptCardReducer,
 } from "@/components/_state/intercept-card.reducer";
-import { ApprovalDetail } from "@/components/approval-records";
+import { ApprovalDetail, EgressOptIn } from "@/components/approval-records";
 import { Markdown } from "@/components/markdown";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -203,6 +203,7 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
   const { detail, expanded } = state;
   const { pending, decided, statusError, retry } = state.approval;
   const deciding = state.requests.decide.pending;
+  const [allowEgress, setAllowEgress] = React.useState(false);
   // Stable: ApprovalDetail reloads whenever onResolved changes.
   const onResolved = React.useCallback((decision: InterceptDecision) => dispatch({ type: "decided", decision }), []);
 
@@ -248,11 +249,12 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
     };
   }, [pendingId, retry]);
 
-  async function decide(decision: "allowed" | "denied") {
+  async function decide(decision: "allowed" | "denied", egress?: boolean) {
     if (step.inherited || !pendingId || deciding) return;
     dispatch({ type: "request/started", key: "decide" });
     try {
-      await api.interceptDecide(pendingId, decision);
+      const grant = egress ?? allowEgress;
+      await api.interceptDecide(pendingId, decision, decision === "allowed" && grant);
       dispatch({ type: "decided", decision });
       toast.success(decision === "allowed" ? t("Execution allowed") : t("Execution denied"));
     } catch (e) {
@@ -327,6 +329,16 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
           </div>
         )}
       </div>
+      {!step.inherited && !decided && pending?.decision_source === "target" && pending.task_id ? (
+        <div className="mt-2">
+          <EgressOptIn
+            checked={allowEgress}
+            disabled={deciding || !pendingId}
+            onCheckedChange={setAllowEgress}
+            lines={pending.reason ? [pending.reason] : []}
+          />
+        </div>
+      ) : null}
       {pendingId ? (
         <Collapsible
           open={expanded}
@@ -348,7 +360,9 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
               <ApprovalDetail
                 row={row}
                 busy={deciding}
-                decide={(_id, decision) => decide(decision)}
+                decide={(_id, decision, detailEgress) => decide(decision, detailEgress)}
+                allowEgress={allowEgress}
+                onAllowEgressChange={setAllowEgress}
                 revision={retry}
                 readOnly={Boolean(step.inherited)}
                 defaultExpanded

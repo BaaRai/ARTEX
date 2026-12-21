@@ -573,10 +573,7 @@ func (s *Server) runCommandTool(ctx context.Context, key string, execRaw json.Ra
 		if serr != nil {
 			res = actool.Errorf(fmt.Sprintf("sandbox command tool failed (ARTEX_SANDBOX=required, no local fallback): %v", serr))
 		} else {
-			out := sresp.Stdout
-			if sresp.Stderr != "" {
-				out += "\n" + sresp.Stderr
-			}
+			out := agent.FormatSandboxOutput(sresp.Stdout, sresp.Stderr)
 			if sresp.ExitCode != 0 || sresp.TimedOut {
 				res = actool.Errorf(fmt.Sprintf("%s\n\n[exit code %d]", actool.Capture(tc, out), sresp.ExitCode))
 			} else {
@@ -632,10 +629,7 @@ func (s *Server) runScriptTool(ctx context.Context, key string, execRaw json.Raw
 		if serr != nil {
 			err = fmt.Errorf("sandbox script tool failed (ARTEX_SANDBOX=required, no local fallback): %w", serr)
 		} else {
-			body = sresp.Stdout
-			if sresp.Stderr != "" {
-				body += "\n" + sresp.Stderr
-			}
+			body = formatSandboxScriptOutput(sresp)
 			if sresp.ExitCode != 0 || sresp.TimedOut {
 				err = fmt.Errorf("%s\n[exit code %d]", strings.TrimSpace(body), sresp.ExitCode)
 			}
@@ -648,6 +642,14 @@ func (s *Server) runScriptTool(ctx context.Context, key string, execRaw json.Raw
 	}
 	intercept.RecordStatefulReadOnly(ctx, key, rawParams, spec.Code, "")
 	return actool.Text(actool.Capture(tc, body)), nil
+}
+
+// formatSandboxScriptOutput is a sandboxed script tool's output before the
+// caller's single actool.Capture: the worker's own policy diagnostics first (a
+// script that prints a lot must not hide the warning), then the script's output.
+// Capturing here too would spill the same output twice.
+func formatSandboxScriptOutput(resp sandbox.ExecResponse) string {
+	return agent.FormatSandboxOutput(resp.Stdout, resp.Stderr)
 }
 
 // execPython writes the code to a temp .py under workDir/.tools, runs it via interp

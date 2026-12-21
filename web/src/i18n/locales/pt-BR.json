@@ -3011,5 +3011,10 @@
   "Saving reloads the active profile for new requests.": "Ao salvar, o perfil ativo é recarregado para novas solicitações.",
   "Profile saved, but the active profile could not be reloaded.": "Perfil salvo, mas não foi possível recarregar o perfil ativo.",
   "Active profile reloaded.": "Perfil ativo recarregado.",
-  "No active profile.": "Nenhum perfil ativo."
+  "No active profile.": "Nenhum perfil ativo.",
+  "Also allow this target for the task's egress": "Permitir também este alvo na saída da tarefa",
+  "{host}: no address was shown": "{host}: nenhum endereço foi mostrado",
+  "{host}: {addresses}": "{host}: {addresses}",
+  "Checking this writes the exact host and the addresses already shown. Those rows stay until you withdraw them. The proxy may later connect to a new address for that name. The grant is not limited to the pin's port, and an address looked up after you click is not included.": "Marcar isto grava o host exato e os endereços já mostrados. Essas linhas ficam até serem retiradas. O proxy pode depois ligar a um endereço novo desse nome. A permissão não se limita à porta do pin, e um endereço consultado depois do clique não entra.",
+  "Exact host": "Host exato"
 }
