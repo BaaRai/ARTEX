@@ -188,6 +188,32 @@ func TestCompactionTruncationNeverRepeatsAFailedRequest(t *testing.T) {
 	}
 }
 
+// A block whose member changed after every cap failed is a new request: it is
+// retried from the first cap instead of waiting for a restart. The control
+// leaves the content alone and costs no request.
+func TestCompactionTruncationRetriesBlockWhoseMemberChanged(t *testing.T) {
+	g, b, nodes := truncationBlock(2)
+	prov := &scriptedCompactionProvider{script: func(int, []string) (string, string) { return "cut off", "max_tokens" }}
+	c := NewCompactor(prov, "m")
+	if _, err := c.compress(context.Background(), g, b, nodes); err == nil {
+		t.Fatal("round one: want the truncation error")
+	}
+	if fmt.Sprint(prov.caps) != "[1500 3000 4096 1500 3000 4096]" {
+		t.Fatalf("round one caps = %v, want [1500 3000 4096 1500 3000 4096]", prov.caps)
+	}
+	if _, err := c.compress(context.Background(), g, b, nodes); err == nil || len(prov.caps) != 6 {
+		t.Fatalf("unchanged round two: err=%v caps=%v, want the error and no new request", err, prov.caps)
+	}
+
+	nodes[100].Payload, _ = json.Marshal(map[string]string{"summary": "marker-0 edited"})
+	if _, err := c.compress(context.Background(), g, b, nodes); err == nil {
+		t.Fatal("changed round three: want the truncation error")
+	}
+	if fmt.Sprint(prov.caps[6:]) != "[1500 3000 4096 1500 3000 4096]" {
+		t.Errorf("changed round three caps = %v, want [1500 3000 4096 1500 3000 4096]", prov.caps[6:])
+	}
+}
+
 // Retries are bounded: a block that is never summarised costs 3 requests per
 // split level (1500, 3000, 4096) down its first half, whatever its size.
 func TestCompactionTruncationIsBounded(t *testing.T) {

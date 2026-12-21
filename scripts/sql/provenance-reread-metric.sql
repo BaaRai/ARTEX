@@ -7,7 +7,8 @@
 --   evidence line  the first non-blank line of a fact's payload.evidence, >= 12 chars
 --   re-read intent an intent I that ran an OBSERVED tool_result (a tool_result of a
 --                  tool outside the ARTEX knowledge-tool list, an ExecuteExtraTool
---                  result attributed to its inner tool) holding the evidence line of
+--                  result attributed to its inner tools: any "tool_name" value in its
+--                  input in the list excludes it) holding the evidence line of
 --                  a fact that a DIFFERENT intent recorded before I's first activity.
 --                  I went back to a line the task already holds.
 --   refused re-read intent  a re-read intent that yielded a fact the server stored
@@ -27,16 +28,19 @@
 
 WITH tr AS (
   SELECT a.id, a.exploration_id, a.node_id, a.created_at, a.detail,
-         regexp_replace(COALESCE(NULLIF(a.tool,'ExecuteExtraTool'),
-           (SELECT substring(u.detail from '"tool_name"\s*:\s*"([^"]+)"') FROM activity u
-             WHERE u.exploration_id=a.exploration_id AND u.kind='tool_use'
-               AND COALESCE(a.tool_use_id,'')<>'' AND u.tool_use_id=a.tool_use_id
-             ORDER BY u.id DESC LIMIT 1), ''), '^mcp__.*__', '') AS eff_tool
+         (CASE WHEN a.tool IS NULL OR a.tool='ExecuteExtraTool' THEN COALESCE(
+    (SELECT ARRAY(SELECT regexp_replace(m[1], '^mcp__.*__', '')
+                    FROM regexp_matches(u.detail, '"tool_name"\s*:\s*"([^"]+)"', 'g') AS m)
+       FROM activity u
+      WHERE u.exploration_id=a.exploration_id AND u.kind='tool_use'
+        AND COALESCE(a.tool_use_id,'')<>'' AND u.tool_use_id=a.tool_use_id
+      ORDER BY u.id DESC LIMIT 1), ARRAY[]::text[])
+  ELSE ARRAY[regexp_replace(a.tool, '^mcp__.*__', '')] END) AS eff_tools
   FROM activity a
   WHERE a.exploration_id = ANY(:'exps'::bigint[]) AND a.kind='tool_result'
 ), obs AS (
   SELECT * FROM tr
-  WHERE eff_tool <> ALL(ARRAY['add_company_scope','add_hint','add_intent','add_task_scope','expand_digest',
+  WHERE NOT (eff_tools && ARRAY['add_company_scope','add_hint','add_intent','add_task_scope','expand_digest',
     'get_intent_context','get_worker_output','get_worker_trace','goal_met','graph_overview','insert_assets',
     'kill_work','knowledge_lookup','lease_status','list_assets','list_companies','list_facts','list_findings',
     'list_goals','list_planning_continuations','list_task_credentials','list_untested_assets','list_worker_traces',

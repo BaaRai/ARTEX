@@ -6,6 +6,8 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strconv"
@@ -43,17 +45,23 @@ func (c *Compactor) tokenCeiling() int {
 	return compactionMaxTokensCeiling
 }
 
-func blockKey(b block) string {
+// blockKey identifies a block by its member ids and by the exact prompt input
+// built from them: a member whose content changed after every cap had failed
+// is a new request, so it is retried instead of waiting for a restart.
+func blockKey(b block, input string) string {
 	var sb strings.Builder
 	for _, m := range b.Members {
 		sb.WriteString(strconv.FormatInt(m, 10))
 		sb.WriteByte(',')
 	}
+	sum := sha256.Sum256([]byte(input))
+	sb.WriteByte('#')
+	sb.WriteString(hex.EncodeToString(sum[:8]))
 	return sb.String()
 }
 
-// truncatedAt returns the highest output cap this block's summary was cut off
-// at, or 0. The next attempt on the block starts above it, so a later round
+// truncatedAt returns the highest output cap this block's summary (this exact
+// input) was cut off at, or 0. The next attempt on the block starts above it, so a later round
 // never repeats a request that already failed.
 func (c *Compactor) truncatedAt(key string) int {
 	c.mu.Lock()
@@ -73,7 +81,7 @@ func (c *Compactor) noteTruncated(key string, tokens int) {
 }
 
 func (c *Compactor) compressBlock(ctx context.Context, g *coldGraph, b block, nodeByID map[int64]*db.Node, depth int) (string, error) {
-	key := blockKey(b)
+	key := blockKey(b, buildCompressionInput(g, b, nodeByID))
 	tokens := c.maxTokens()
 	ceiling := max(c.tokenCeiling(), tokens)
 	tried := c.truncatedAt(key)

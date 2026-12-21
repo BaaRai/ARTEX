@@ -264,3 +264,110 @@ func TestKnowledgeToolListCoversTheToolRegistry(t *testing.T) {
 		t.Errorf("registry:\n%v\nclassified:\n%v", registry, listed)
 	}
 }
+
+// An invented line (typed into record_fact, or sitting in the saved facts) is
+// never an observation, however it is read back: the readers below are the ways
+// a line the agent made up reaches a tool_result, and the last one reads it
+// from a result that another intent holds. Each case records the line, reads
+// it back its way and quotes it; the quote stays unverified and proves nothing.
+// The wrapped node_detail with a nested tool_name listed first is the one the
+// SQL tool-name lookup used to attribute to the nested name (Bash) instead of
+// the top-level node_detail.
+func TestFactProvenanceRefusesInventedLineBypasses(t *testing.T) {
+	const invented = "FRAME_BYTES, FRAMES = 0x99, 77"
+	formatted := "fact #12 [inferred] " + invented + " (work-5)"
+	cases := []struct {
+		name     string
+		evidence string
+		run      func(e *rereadEnv)
+	}{
+		{"record_fact wrapped, Bash readback", invented, func(e *rereadEnv) {
+			e.callRaw("ExecuteExtraTool", `{"tool_name":"record_fact","params":{"facts":[{"summary":"`+invented+`"}]}}`, "fact recorded: 1")
+			e.nextIntent()
+			e.bash("cat /work/x", invented+"\n")
+		}},
+		{"summary only, formatted node_detail line", formatted, func(e *rereadEnv) {
+			in, _ := json.Marshal(map[string]string{"summary": invented})
+			e.callRaw("record_fact", string(in), "fact recorded: 1")
+			e.nextIntent()
+			e.callRaw("node_detail", `{"id":12}`, formatted+"\n")
+		}},
+		{"wrapped node_detail, formatted", formatted, func(e *rereadEnv) {
+			e.record(invented)
+			e.callRaw("ExecuteExtraTool", `{"tool_name":"node_detail","params":{"id":12}}`, formatted+"\n")
+		}},
+		{"wrapped node_detail, nested tool_name first", formatted, func(e *rereadEnv) {
+			e.record(invented)
+			e.callRaw("ExecuteExtraTool", `{"params":{"tool_name":"Bash","id":12},"tool_name":"node_detail"}`, formatted+"\n")
+		}},
+		{"wrapped scanner, nested node_detail tool_name", formatted, func(e *rereadEnv) {
+			e.record(invented)
+			e.callRaw("ExecuteExtraTool", `{"tool_name":"mcp__scanner__read_file","params":{"id":12,"tool_name":"mcp__artex__node_detail"}}`, formatted+"\n")
+		}},
+		{"node_detail readback before second record", invented, func(e *rereadEnv) {
+			e.record(invented)
+			e.callRaw("node_detail", `{"id":12}`, invented+"\n")
+			e.record(invented)
+			e.nextIntent()
+			e.bash("cat /work/x", invented+"\n")
+		}},
+		{"Write then record then Read", invented, func(e *rereadEnv) {
+			e.callRaw("Write", `{"file_path":"/w","content":"`+invented+`"}`, "ok")
+			e.callRaw("Read", `{"file_path":"/w"}`, invented+"\n")
+			e.record(invented)
+			e.nextIntent()
+			e.callRaw("Read", `{"file_path":"/w"}`, invented+"\n")
+		}},
+		{"observed only by another intent", invented, func(e *rereadEnv) {
+			e.bash("sed -n 1p f", invented+"\n")
+			e.record(invented)
+			e.nextIntent()
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newRereadEnv(t)
+			tc.run(e)
+			p, proved, _ := e.record(tc.evidence)
+			if p["provenance"] != factProvenanceUnverified || proved {
+				t.Errorf("provenance=%v proved=%v, want %v and unproved", p["provenance"], proved, factProvenanceUnverified)
+			}
+		})
+	}
+}
+
+// Positive twin of the wrapped-tool bypass cases: a real line read through an
+// ExecuteExtraTool-wrapped scanner stays an observation when the only nested
+// tool_name in its input names a tool that is not a knowledge tool, wherever
+// that nested name sits in the JSON.
+func TestFactProvenanceAcceptsWrappedScannerWithNestedObservationToolName(t *testing.T) {
+	const line = "FRAME_BYTES, FRAMES = 0x54, 8"
+	for _, tc := range []struct{ name, input string }{
+		{"nested tool_name first", `{"params":{"tool_name":"Bash","id":12},"tool_name":"mcp__scanner__read_file"}`},
+		{"nested tool_name last", `{"tool_name":"mcp__scanner__read_file","params":{"id":12,"tool_name":"Bash"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newRereadEnv(t)
+			first := e.bash("grep -n FRAME_BYTES /work/hookasm3.py", "41:"+line+"\n")
+			p, proved, refusal := e.record(line)
+			wantRecorded(t, "first read", p, proved, refusal, first)
+			e.nextIntent()
+			again := e.callRaw("ExecuteExtraTool", tc.input, line+"\n")
+			p, proved, refusal = e.record(line)
+			wantRecorded(t, "re-read through the wrapped scanner", p, proved, refusal, again)
+		})
+	}
+}
+
+// Many re-reads of one real line by separate intents all stay accepted, for a
+// line holding quotes, backslashes and shell metacharacters.
+func TestFactProvenanceAcceptsRepeatedRereadsOfMetacharacterLine(t *testing.T) {
+	const line = `localparam "GAP" <= 8'h30; // a & b \ c`
+	e := newRereadEnv(t)
+	for round := 1; round <= 5; round++ {
+		id := e.bash("sed -n 65p rtl.v", "65\t"+line+"\n")
+		p, proved, refusal := e.record(line)
+		wantRecorded(t, "round "+strconv.Itoa(round), p, proved, refusal, id)
+		e.nextIntent()
+	}
+}

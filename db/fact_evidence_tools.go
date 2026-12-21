@@ -53,25 +53,34 @@ var KnowledgeToolNames = []string{
 
 var toolNameRe = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
-// toolResultToolSQL is the name of the tool a tool_result row of alias a ran: the
-// row's own tool, or for an ExecuteExtraTool result (the wrapper every deferred
-// and MCP tool is recorded under) the tool_name of the tool_use row with the
-// same tool_use_id; an MCP prefix (mcp__server__) is stripped. The empty string
-// when the inner name is not recorded.
-const toolResultToolSQL = `regexp_replace(COALESCE(NULLIF(a.tool,'ExecuteExtraTool'),
-    (SELECT substring(u.detail from '"tool_name"\s*:\s*"([^"]+)"') FROM activity u
+// toolResultToolNamesSQL is the names of the tools a tool_result row of alias a
+// ran, as a text[]: the row's own tool, or for an ExecuteExtraTool result (the
+// wrapper every deferred and MCP tool is recorded under) EVERY "tool_name" value
+// in the input of the tool_use row with the same tool_use_id, the nested ones
+// too; an MCP prefix (mcp__server__) is stripped from each. The raw input is
+// scanned, not parsed, so malformed JSON and \u0000 cannot make the lookup
+// error, and a nested "tool_name" cannot hide the top-level one behind the first
+// match. Empty when the input is not recorded.
+// scripts/sql/provenance-reread-metric.sql carries this text verbatim; a test
+// keeps the two equal.
+const toolResultToolNamesSQL = `(CASE WHEN a.tool IS NULL OR a.tool='ExecuteExtraTool' THEN COALESCE(
+    (SELECT ARRAY(SELECT regexp_replace(m[1], '^mcp__.*__', '')
+                    FROM regexp_matches(u.detail, '"tool_name"\s*:\s*"([^"]+)"', 'g') AS m)
+       FROM activity u
       WHERE u.exploration_id=a.exploration_id AND u.kind='tool_use'
         AND COALESCE(a.tool_use_id,'')<>'' AND u.tool_use_id=a.tool_use_id
-      ORDER BY u.id DESC LIMIT 1), ''), '^mcp__.*__', '')`
+      ORDER BY u.id DESC LIMIT 1), ARRAY[]::text[])
+  ELSE ARRAY[regexp_replace(a.tool, '^mcp__.*__', '')] END)`
 
 // observedToolResultFilter is authoritativeToolResultFilter without the results
 // of ARTEX's own knowledge tools (KnowledgeToolNames), attributed to the inner
-// tool for ExecuteExtraTool results, and rows marked metadata.source =
-// 'loci_recall' (text recalled from another task, never an observation of this
-// one). The query must alias activity as a.
+// tool for ExecuteExtraTool results (any inner name in the list excludes the
+// result: fail closed), and rows marked metadata.source = 'loci_recall' (text
+// recalled from another task, never an observation of this one). The query must
+// alias activity as a.
 var observedToolResultFilter = authoritativeToolResultFilter + `
   AND COALESCE(a.metadata->>'source','') <> 'loci_recall'
-  AND ` + toolResultToolSQL + ` <> ALL(` + sqlTextArray(KnowledgeToolNames) + `)`
+  AND NOT (` + toolResultToolNamesSQL + ` && ` + sqlTextArray(KnowledgeToolNames) + `)`
 
 // sqlTextArray renders names as a SQL text[] literal. Names are code constants,
 // so a name that is not a plain identifier is a programming error.
