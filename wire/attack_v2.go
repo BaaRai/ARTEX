@@ -139,7 +139,7 @@ func wireBodyForShape(r RawHTTPResult) []byte {
 		if len(lineBytes) > 0 && lineBytes[len(lineBytes)-1] == '\r' {
 			lineBytes = lineBytes[:len(lineBytes)-1]
 		}
-		n, err := parseChunkSize(string(lineBytes))
+		n, err := parseChunkSizeLenient(string(lineBytes))
 		if err != nil || n < 0 {
 			break
 		}

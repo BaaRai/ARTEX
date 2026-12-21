@@ -1,0 +1,324 @@
+package wire
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net"
+	"testing"
+	"time"
+)
+
+// Chunked framing is parsed the way a strict peer parses it: chunk-size is
+// 1*HEXDIG with no surrounding whitespace and no sign, and every line in the
+// chunk and trailer sections ends in CRLF. Each row below states what we
+// decide and, where it differs, what a strict peer does with the same bytes.
+func TestParseChunkSizeIsStrict(t *testing.T) {
+	tests := []struct {
+		name string
+		line string
+		want int64
+		err  error
+	}{
+		{name: "plain hex", line: "10", want: 16},
+		{name: "uppercase hex", line: "A", want: 10},
+		{name: "leading zeros", line: "000f", want: 15},
+		{name: "chunk extension", line: "10;ext=1", want: 16},
+		{name: "extension with quoted value", line: `10;ext="a b"`, want: 16},
+		{name: "largest size", line: "7fffffffffffffff", want: 1<<63 - 1},
+
+		{name: "leading space", line: " 10", err: errChunkSizeNotHex},
+		{name: "trailing space", line: "10 ", err: errChunkSizeNotHex},
+		{name: "leading tab", line: "\t10", err: errChunkSizeNotHex},
+		{name: "space before extension", line: "10 ;ext=1", err: errChunkSizeNotHex},
+		{name: "trailing carriage return", line: "10\r", err: errChunkSizeNotHex},
+		{name: "plus sign", line: "+10", err: errChunkSizeNotHex},
+		{name: "minus sign", line: "-1", err: errChunkSizeNotHex},
+		{name: "0x prefix", line: "0x10", err: errChunkSizeNotHex},
+		{name: "empty", line: "", err: errChunkSizeEmpty},
+		{name: "empty extension name", line: "10;", err: errChunkExt},
+		{name: "extension without name", line: "10;=1", err: errChunkExt},
+		{name: "extension name with space", line: "10;ext name=1", err: errChunkExt},
+		{name: "overflow", line: "8000000000000000", err: errChunkSizeOverflow},
+		{name: "overflow by far", line: "ffffffffffffffff", err: errChunkSizeOverflow},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseChunkSize(tc.line)
+			if tc.err != nil {
+				if !errors.Is(err, tc.err) {
+					t.Fatalf("parseChunkSize(%q) error = %v, want %v", tc.line, err, tc.err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parseChunkSize(%q) unexpected error: %v", tc.line, err)
+			}
+			if got != tc.want {
+				t.Fatalf("parseChunkSize(%q) = %d, want %d", tc.line, got, tc.want)
+			}
+		})
+	}
+}
+
+// A body a strict peer rejects must not read as complete here: completing it
+// would frame the next response from bytes the peer never sent as a body.
+func TestChunkedFramingRejectsWhatAStrictPeerRejects(t *testing.T) {
+	tests := []struct {
+		name   string
+		body   string
+		state  chunkParseState
+		end    int
+		errAny bool
+	}{
+		{
+			name:  "complete",
+			body:  "5\r\nhello\r\n0\r\n\r\n",
+			state: chunkComplete,
+			end:   15,
+		},
+		{
+			name:  "complete with trailer",
+			body:  "5\r\nhello\r\n0\r\nX-Trailer: v\r\n\r\n",
+			state: chunkComplete,
+			end:   29,
+		},
+		{
+			name:  "empty body",
+			body:  "0\r\n\r\n",
+			state: chunkComplete,
+			end:   5,
+		},
+		{
+			name:  "missing final CRLF",
+			body:  "5\r\nhello\r\n0\r\n",
+			state: chunkIncomplete,
+		},
+		{
+			name:  "chunk data truncated",
+			body:  "5\r\nhel",
+			state: chunkIncomplete,
+		},
+		{
+			name:   "leading space in chunk size",
+			body:   " 5\r\nhello\r\n0\r\n\r\n",
+			state:  chunkMalformed,
+			errAny: true,
+		},
+		{
+			name:   "trailing space in chunk size",
+			body:   "5 \r\nhello\r\n0\r\n\r\n",
+			state:  chunkMalformed,
+			errAny: true,
+		},
+		{
+			name:   "bare LF line endings",
+			body:   "5\nhello\n0\n\n",
+			state:  chunkMalformed,
+			errAny: true,
+		},
+		{
+			name:   "missing CRLF after chunk data",
+			body:   "5\r\nhelloX0\r\n\r\n",
+			state:  chunkMalformed,
+			errAny: true,
+		},
+		{
+			name:   "trailer line without CRLF",
+			body:   "5\r\nhello\r\n0\r\nX-Trailer: v\n\n",
+			state:  chunkMalformed,
+			errAny: true,
+		},
+		{
+			name:   "negative chunk size",
+			body:   "-5\r\nhello\r\n0\r\n\r\n",
+			state:  chunkMalformed,
+			errAny: true,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			end, state, err := scanChunked([]byte(tc.body), 0)
+			if state != tc.state {
+				t.Fatalf("state = %v, want %v (err %v)", state, tc.state, err)
+			}
+			if tc.errAny && err == nil {
+				t.Fatal("malformed body reported no reason")
+			}
+			if tc.state == chunkComplete {
+				if end != tc.end {
+					t.Fatalf("end = %d, want %d", end, tc.end)
+				}
+				if !chunkedComplete([]byte(tc.body)) {
+					t.Fatal("chunkedComplete said false for a complete body")
+				}
+				if got, ok := chunkedCompleteEnd([]byte(tc.body)); !ok || got != tc.end {
+					t.Fatalf("chunkedCompleteEnd = %d,%v want %d,true", got, ok, tc.end)
+				}
+			} else if chunkedComplete([]byte(tc.body)) {
+				t.Fatal("chunkedComplete said true for a body that is not complete")
+			}
+		})
+	}
+}
+
+// The shape view dechunks to fingerprint a body and deliberately tolerates the
+// framing differences the reader reports, so it keeps its own parser.
+func TestChunkSizeLenientIsOnlyForTheShapeView(t *testing.T) {
+	for _, line := range []string{" 10", "10 ", "\t10"} {
+		n, err := parseChunkSizeLenient(line)
+		if err != nil || n != 16 {
+			t.Fatalf("parseChunkSizeLenient(%q) = %d, %v; want 16, nil", line, n, err)
+		}
+		if _, err := parseChunkSize(line); err == nil {
+			t.Fatalf("parseChunkSize(%q) accepted a line a strict peer rejects", line)
+		}
+	}
+}
+
+// End to end: a response whose chunk size a strict peer rejects is handed back
+// truncated and named, instead of the reader waiting for a boundary the peer
+// will never send.
+func TestRawReaderStopsOnChunkedFramingAStrictPeerRejects(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		buf := make([]byte, 1024)
+		_, _ = conn.Read(buf)
+		// " 5" instead of "5": a strict peer rejects the body. The connection
+		// stays open, so a reader that waits for a boundary hangs here.
+		_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n 5\r\nhello\r\n0\r\n\r\n")
+		time.Sleep(2 * time.Second)
+	}()
+
+	start := time.Now()
+	res, err := DoRawHTTP(context.Background(), RawHTTPRequest{
+		Method:    "GET",
+		URL:       "http://" + ln.Addr().String() + "/chunk-size",
+		TimeoutMS: 1500,
+	}, (&net.Dialer{}).DialContext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Truncated {
+		t.Fatalf("body a strict peer rejects read as complete: %+v", res)
+	}
+	if res.Error == "" {
+		t.Fatal("truncation was not named")
+	}
+	if took := time.Since(start); took > time.Second {
+		t.Fatalf("reader waited %s for a boundary that never comes", took)
+	}
+}
+
+// A strictly framed body on a keep-alive connection still completes without
+// waiting for the connection to close.
+func TestRawReaderCompletesStrictChunkedBodyOnKeepAlive(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		buf := make([]byte, 1024)
+		_, _ = conn.Read(buf)
+		_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n")
+		time.Sleep(2 * time.Second)
+	}()
+
+	start := time.Now()
+	res, err := DoRawHTTP(context.Background(), RawHTTPRequest{
+		Method:    "GET",
+		URL:       "http://" + ln.Addr().String() + "/strict",
+		TimeoutMS: 1500,
+	}, (&net.Dialer{}).DialContext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Truncated {
+		t.Fatalf("strict chunked body marked truncated: %+v", res)
+	}
+	if took := time.Since(start); took > time.Second {
+		t.Fatalf("complete chunked body waited for the connection: %s", took)
+	}
+}
+
+// The chunk-ext grammar is where parsers disagree most quietly: a space before
+// the ";" belongs to the size token, an extension with no name is malformed,
+// and a quoted value has to close. Peers that "just look for the next CRLF"
+// accept every row below; the ones that parse the extension reject them.
+func TestChunkExtensionShapes(t *testing.T) {
+	tests := []struct {
+		name string
+		line string
+		want int64
+		ok   bool
+	}{
+		{"no extension", "1a", 26, true},
+		{"token extension, no value", "10;name", 16, true},
+		{"token extension with token value", "10;name=value", 16, true},
+		{"quoted value with a space", `10;name="two words"`, 16, true},
+		{"quoted value with an escaped quote", `10;name="a\"b"`, 16, true},
+		{"several extensions", "10;a=1;b=2;c", 16, true},
+		{"empty extension name", "10;", 0, false},
+		{"space before the semicolon", "10 ;name", 0, false},
+		{"space before the extension name", "10; name", 0, false},
+		{"empty extension value", "10;name=", 0, false},
+		{"space inside a token value", "10;name=va lue", 0, false},
+		{"unterminated quoted value", `10;name="open`, 0, false},
+		{"escaped closing quote leaves it open", `10;name="a\"`, 0, false},
+		{"control byte in a quoted value", "10;name=\"a\x01b\"", 0, false},
+		{"extension name with a slash", "10;na/me", 0, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseChunkSize(tc.line)
+			if tc.ok {
+				if err != nil {
+					t.Fatalf("parseChunkSize(%q) = %v; the extension is well formed", tc.line, err)
+				}
+				if got != tc.want {
+					t.Fatalf("parseChunkSize(%q) = %d, want %d", tc.line, got, tc.want)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("parseChunkSize(%q) = %d, nil; a strict peer rejects this line", tc.line, got)
+			}
+			if !errors.Is(err, errChunkExt) && !errors.Is(err, errChunkSizeNotHex) && !errors.Is(err, errChunkSizeEmpty) {
+				t.Fatalf("parseChunkSize(%q) = %v; want a typed framing error", tc.line, err)
+			}
+		})
+	}
+}
+
+// A body whose chunks carry extensions is still a complete body: the extension
+// is ignored by every peer, but it has to parse first.
+func TestChunkedBodyWithExtensionsIsComplete(t *testing.T) {
+	body := []byte("5;name=value\r\nhello\r\n0;last=1\r\nX-Trailer: v\r\n\r\n")
+	end, state, err := scanChunked(body, 0)
+	if err != nil || state != chunkComplete {
+		t.Fatalf("scanChunked = %d, %v, %v; want a complete body", end, state, err)
+	}
+	if end != len(body) {
+		t.Fatalf("scanChunked end = %d, want %d", end, len(body))
+	}
+	if !chunkedComplete(body) {
+		t.Fatal("chunkedComplete = false for a body with extensions")
+	}
+}

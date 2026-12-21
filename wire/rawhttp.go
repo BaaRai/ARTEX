@@ -903,8 +903,21 @@ func (r *rawResponseReader) next(method string) (RawHTTPResult, error) {
 					return r.take(headOff, bodyStart+int(fr.length), method)
 				}
 			case framingChunked:
-				if end, ok := chunkedCompleteEnd(r.buf[bodyStart:]); ok {
-					return r.take(headOff, bodyStart+end, method)
+				end, state, ferr := scanChunked(r.buf, bodyStart)
+				switch state {
+				case chunkComplete:
+					return r.take(headOff, end, method)
+				case chunkMalformed:
+					// A strict peer rejects this body, so no further bytes can
+					// complete it: hand back what arrived, marked truncated and
+					// named, instead of waiting for a boundary that never comes.
+					res, _ := parseRawResponse(append([]byte(nil), r.buf[headOff:]...), method)
+					res.Truncated = true
+					if ferr != nil {
+						res.Error = ferr.Error()
+					}
+					r.buf = nil
+					return res, nil
 				}
 			case framingEOF:
 				if r.eof {
@@ -1095,121 +1108,6 @@ func responseBodyComplete(method string, status int, headers []Header, body []by
 	default:
 		return false
 	}
-}
-
-func chunkedComplete(body []byte) bool {
-	complete, _ := chunkedProgressAt(body, 0)
-	return complete
-}
-
-// chunkedProgressAt resumes chunk parsing at start (the beginning of the first
-// not-yet-confirmed chunk) and returns the next resume offset, so repeated
-// reads do not reparse every completed chunk from the beginning.
-func chunkedProgressAt(body []byte, start int) (complete bool, next int) {
-	if start < 0 {
-		start = 0
-	}
-	i := start
-	for {
-		chunkStart := i
-		if i > len(body) {
-			return false, len(body)
-		}
-		nl := bytes.IndexByte(body[i:], '\n')
-		if nl < 0 {
-			return false, chunkStart
-		}
-		lineBytes := body[i : i+nl]
-		i += nl + 1
-		if len(lineBytes) > 0 && lineBytes[len(lineBytes)-1] == '\r' {
-			lineBytes = lineBytes[:len(lineBytes)-1]
-		}
-		size, err := parseChunkSize(string(lineBytes))
-		if err != nil || size < 0 {
-			return false, chunkStart
-		}
-		if size == 0 {
-			if bytes.HasPrefix(body[i:], []byte("\r\n")) || bytes.HasPrefix(body[i:], []byte("\n")) {
-				return true, i
-			}
-			if _, sep := findHeadEnd(body[i:]); sep > 0 {
-				return true, i
-			}
-			// Keep chunkStart so the next read re-enters at "0\r\n" instead of
-			// landing inside an incomplete trailer header line.
-			return false, chunkStart
-		}
-		if size > int64(len(body)-i) {
-			return false, chunkStart
-		}
-		i += int(size)
-		if bytes.HasPrefix(body[i:], []byte("\r\n")) {
-			i += 2
-		} else if bytes.HasPrefix(body[i:], []byte("\n")) {
-			i++
-		} else {
-			return false, chunkStart
-		}
-	}
-}
-
-// chunkedCompleteEnd returns the exact byte length of a complete chunked body
-// (chunks plus terminating chunk and trailers), or ok=false when incomplete.
-func chunkedCompleteEnd(body []byte) (int, bool) {
-	i := 0
-	for {
-		nl := bytes.IndexByte(body[i:], '\n')
-		if nl < 0 {
-			return 0, false
-		}
-		lineBytes := body[i : i+nl]
-		i += nl + 1
-		if len(lineBytes) > 0 && lineBytes[len(lineBytes)-1] == '\r' {
-			lineBytes = lineBytes[:len(lineBytes)-1]
-		}
-		size, err := parseChunkSize(string(lineBytes))
-		if err != nil || size < 0 {
-			return 0, false
-		}
-		if size == 0 {
-			if bytes.HasPrefix(body[i:], []byte("\r\n")) {
-				return i + 2, true
-			}
-			if bytes.HasPrefix(body[i:], []byte("\n")) {
-				return i + 1, true
-			}
-			if he, sep := findHeadEnd(body[i:]); he >= 0 {
-				return i + he + sep, true
-			}
-			return 0, false
-		}
-		if size > int64(len(body)-i) {
-			return 0, false
-		}
-		i += int(size)
-		if bytes.HasPrefix(body[i:], []byte("\r\n")) {
-			i += 2
-		} else if bytes.HasPrefix(body[i:], []byte("\n")) {
-			i++
-		} else {
-			return 0, false
-		}
-	}
-}
-
-func parseChunkSize(line string) (int64, error) {
-	if i := strings.IndexByte(line, ';'); i >= 0 {
-		line = line[:i]
-	}
-	line = strings.TrimSpace(line)
-	if line == "" {
-		return 0, errors.New("empty chunk size")
-	}
-	n, err := strconv.ParseUint(line, 16, 63)
-	if err != nil {
-		return 0, err
-	}
-	return int64(n), nil
 }
 
 // parseRawResponse parses one raw HTTP/1.x response from buf without
