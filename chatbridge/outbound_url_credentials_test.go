@@ -50,3 +50,37 @@ func TestSafeTextKeepsOrdinaryURLs(t *testing.T) {
 		t.Errorf("SafeText = %q, want %q", got, want)
 	}
 }
+
+// TestSafeTextKeepsURLsThatOnlyLookLikeCredentials covers the review cases: a
+// port followed by a path with an '@', a query with an e-mail address, and an
+// IPv6 authority. None of them is a credential, and masking one would delete
+// the host the reader needs.
+func TestSafeTextKeepsURLsThatOnlyLookLikeCredentials(t *testing.T) {
+	for _, in := range []string{
+		"see https://example.com:8080/a@b",
+		"see https://h:443/?email=a@b.com",
+		"see https://[2001:db8::1]/a@b",
+		"see https://example.com/a:b@c",
+	} {
+		if got := SafeText(in, nil, 0); got != in {
+			t.Errorf("SafeText(%q) = %q, want it unchanged", in, got)
+		}
+	}
+}
+
+// TestSafeTextMasksTheWholeCredentialWhenThePasswordHoldsAt keeps the '@' a
+// password may carry: only the part before the host is the credential, and the
+// host and path stay readable.
+func TestSafeTextMasksTheWholeCredentialWhenThePasswordHoldsAt(t *testing.T) {
+	for in, want := range map[string]string{
+		"see https://user:p@ss@host.example/x":   "see https://[redacted]@host.example/x",
+		"see https://user:pass@host.example/a@b": "see https://[redacted]@host.example/a@b",
+		"see https://user:p@ss@10.0.0.1:8080/x":  "see https://[redacted]@10.0.0.1:8080/x",
+		"see https://user:pa/ss@host.example/x":  "see https://[redacted]@host.example/x",
+		"see https://user:pass@[2001:db8::1]/x":  "see https://[redacted]@[2001:db8::1]/x",
+	} {
+		if got := SafeText(in, nil, 0); got != want {
+			t.Errorf("SafeText(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
