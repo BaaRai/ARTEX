@@ -281,6 +281,12 @@ type sandboxBashTool struct {
 
 var bashPreemptCancelGrace = 5 * time.Second
 
+// sandboxBashDefaultTimeoutMS is the timeout of a sandboxed Bash call that
+// names none. It is the default the Bash tool states in its schema and prompt
+// ("default 120000"): without it the runner applies sandbox.DefaultTimeoutMS,
+// five times longer, to a command the model believes is bounded at two minutes.
+const sandboxBashDefaultTimeoutMS = 120000
+
 func (t *sandboxBashTool) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
 	hooks, _ := bashLoopHooksFrom(ctx)
 	if hooks.Begin == nil {
@@ -387,7 +393,11 @@ func (t *sandboxBashTool) callBash(ctx context.Context, input json.RawMessage, t
 		workDir = tc.WorkingDir
 		env = tc.Env
 	}
-	resp, err := ExecInSandbox(ctx, []string{"bash", "-c", in.Command}, workDir, in.TimeoutMS, env)
+	timeoutMS := in.TimeoutMS
+	if timeoutMS == 0 {
+		timeoutMS = sandboxBashDefaultTimeoutMS
+	}
+	resp, err := ExecInSandbox(ctx, []string{"bash", "-c", in.Command}, workDir, timeoutMS, env)
 	if err != nil {
 		if preempted != nil && preempted.Load() {
 			return actool.Text("(command stopped by proxy loop preemption)"), nil
