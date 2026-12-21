@@ -1463,24 +1463,24 @@ func precomputeCausalTopology(o Observed, host string, sh jepa.Shape) causalPrec
 		res.errorSig = fmt.Sprintf("%d:%s:%s", o.Status, sh.Kind, sh.Skeleton)
 	}
 	reqSecrets := causalRequestSecrets(o.ReqHeader)
-	addVhost := func(v string) {
-		if v == "" || causalHTTPProtocolToken(v) || sameCausalAssetAuthority(v, asset) || causalMatchesRequestSecret(v, reqSecrets) {
+	addVhost := func(v string, fromBody bool) {
+		if v == "" || (fromBody && causalHTTPProtocolToken(v)) || sameCausalAssetAuthority(v, asset) || causalMatchesRequestSecret(v, reqSecrets) {
 			return
 		}
 		addCausalUnique(&res.vhosts, v, causalMaxVhostsPerAsset)
 	}
 	if v := normalizeCausalAuthority(o.ReqHost); v != "" {
-		addVhost(v)
+		addVhost(v, false)
 	}
 	if o.RespHeader != nil {
 		for _, name := range []string{"Location", "Content-Location", "X-Forwarded-Host", "X-Original-Host", "X-Backend-Host", "Host", "Link", "Refresh"} {
 			for _, val := range o.RespHeader.Values(name) {
-				extractCausalAuthorities(val, true, addVhost)
+				extractCausalAuthorities(val, true, func(v string) { addVhost(v, false) })
 			}
 		}
 	}
 	if len(o.RespBody) > 0 {
-		extractCausalBodyAuthorities(string(o.RespBody), asset, addVhost)
+		extractCausalBodyAuthorities(string(o.RespBody), asset, func(v string) { addVhost(v, true) })
 	}
 	return res
 }

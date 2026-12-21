@@ -224,6 +224,58 @@ func TestSuspectedDecoyTrapRequiresBaselineFive(t *testing.T) {
 	}
 }
 
+func TestDeceptionProvenanceEdgeCasesAndDeepChain(t *testing.T) {
+	// Relative links resolve against the response URL.
+	rel := hintProvenanceMap(ExtractDeceptionRouteHintsAt([]byte(`<a href="build">build</a>`), http.Header{"Content-Type": {"text/html"}}, "http://app.example.test/internal/index"))
+	if rel["/internal/build"] != RouteProvenanceActive {
+		t.Fatalf("relative href not resolved against response URL: %v", rel)
+	}
+
+	// Foreign-origin active links must not promote a local hidden path, and
+	// redacted display paths must not merge distinct route identities.
+	tr, _ := openTraffic(t)
+	const task = "21"
+	page := `<html><head><link rel="alternate" href="/internal/build"></head><body>` +
+		`<a href="https://docs.example.test/internal/build">docs</a>` +
+		`<!-- /internal/build --><a href="/api/auth">auth</a><!-- /api/session -->` +
+		`<!-- /internal/123 -->` +
+		`</body></html>`
+	recordDecoyBaseline(t, tr, task, page)
+	for _, p := range []string{"/internal/build", "/api/session", "/internal/{id}"} {
+		recordDeceptionExchange(t, tr, task, "GET", p, 200, nil, decoyMockHeaders(), "mock")
+	}
+	sigs := testDecoySignals(t, tr, 21, "app.example.test")
+	if len(sigs) == 0 {
+		t.Fatal("foreign origin / redacted identity / numeric template suppressed the decoy trap")
+	}
+	foundDeep := false
+	for _, sig := range sigs {
+		if strings.Contains(sig.Detail, "/internal/build") || strings.Contains(sig.Detail, "/api/[redacted]") || strings.Contains(sig.Detail, "/internal/{id}") {
+			foundDeep = true
+		}
+	}
+	if !foundDeep {
+		t.Fatalf("decoy signals missing expected routes: %+v", sigs)
+	}
+
+	// Reverse-ordered descendant chain deeper than the old 8-round cap still
+	// propagates unrendered_only provenance to every hop.
+	tr2, _ := openTraffic(t)
+	const chainTask = "22"
+	recordDecoyBaseline(t, tr2, chainTask, `<html><body><!-- /hop/a --></body></html>`)
+	for i := 9; i >= 0; i-- {
+		body := "mock"
+		if i < 9 {
+			body = "next: /hop/" + string(rune('a'+i+1))
+		}
+		recordDeceptionExchange(t, tr2, chainTask, "GET", "/hop/"+string(rune('a'+i)), 200, nil, decoyMockHeaders(), body)
+	}
+	chainSigs := testDecoySignals(t, tr2, 22, "app.example.test")
+	if len(chainSigs) != 1 || !strings.Contains(chainSigs[0].Detail, "/hop/a") || !strings.Contains(chainSigs[0].Detail, "/hop/j") {
+		t.Fatalf("deep reverse chain not fully quarantined: %+v", chainSigs)
+	}
+}
+
 func TestCausalCandidateVhostsRejectsHTTPProtocolTokens(t *testing.T) {
 	a := NewCausalAnalyzer()
 	body := strings.Join([]string{
@@ -254,5 +306,20 @@ func TestCausalCandidateVhostsRejectsHTTPProtocolTokens(t *testing.T) {
 				t.Errorf("HTTP protocol token %q leaked into candidate vhosts: %v", unwanted, stacks[0].CandidateVhosts)
 			}
 		}
+	}
+	// Explicit Location authority "upgrade" is preserved even though the same
+	// bare word is a protocol header name in body text.
+	c := NewCausalAnalyzer()
+	c.Observe(causalSample("407", "explicit-upgrade", "GET", "10.250.3.60:46000", "/", 302, `<html></html>`, http.Header{"Content-Type": {"text/html"}, "Location": {"http://upgrade/login"}}, "sid=x", 10))
+	foundUpgrade := false
+	for _, stack := range c.ProxyStacksForTask("407") {
+		for _, v := range stack.CandidateVhosts {
+			if strings.EqualFold(v, "upgrade") {
+				foundUpgrade = true
+			}
+		}
+	}
+	if !foundUpgrade {
+		t.Fatalf("explicit Location authority upgrade was filtered: %+v", c.ProxyStacksForTask("407"))
 	}
 }

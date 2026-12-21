@@ -45,13 +45,14 @@ type SurfaceRoute struct {
 
 // SurfaceSummary is the bounded read-only route inventory returned by Surface.
 type SurfaceSummary struct {
-	Host              string         `json:"host"`
-	Scanned           int            `json:"scanned"`
-	ScanTruncated     bool           `json:"scan_truncated,omitempty"`
-	RouteCount        int            `json:"route_count"`
-	QuarantinedRoutes int            `json:"quarantined_routes,omitempty"`
-	RouteTruncated    bool           `json:"route_truncated,omitempty"`
-	Routes            []SurfaceRoute `json:"routes"`
+	Host                    string         `json:"host"`
+	Scanned                 int            `json:"scanned"`
+	ScanTruncated           bool           `json:"scan_truncated,omitempty"`
+	RouteCount              int            `json:"route_count"`
+	QuarantinedRoutes       int            `json:"quarantined_routes,omitempty"`
+	QuarantinedRouteDetails []SurfaceRoute `json:"quarantined_route_details,omitempty"`
+	RouteTruncated          bool           `json:"route_truncated,omitempty"`
+	Routes                  []SurfaceRoute `json:"routes"`
 }
 
 type surfaceAcc struct {
@@ -282,7 +283,13 @@ WHERE lower(e.host) = ?`
 		}
 	}
 	routeTruncated := false
+	var quarantinedDetails []SurfaceRoute
 	if len(routes) > limit {
+		for _, r := range routes[limit:] {
+			if r.Quarantined {
+				quarantinedDetails = append(quarantinedDetails, r)
+			}
+		}
 		routes = routes[:limit]
 		routeTruncated = true
 	}
@@ -291,13 +298,14 @@ WHERE lower(e.host) = ?`
 		displayHost = net.JoinHostPort(hostName, port)
 	}
 	return SurfaceSummary{
-		Host:              displayHost,
-		Scanned:           scanned,
-		ScanTruncated:     scanTruncated,
-		RouteCount:        routeCount,
-		QuarantinedRoutes: quarantinedRoutes,
-		RouteTruncated:    routeTruncated,
-		Routes:            routes,
+		Host:                    displayHost,
+		Scanned:                 scanned,
+		ScanTruncated:           scanTruncated,
+		RouteCount:              routeCount,
+		QuarantinedRoutes:       quarantinedRoutes,
+		QuarantinedRouteDetails: quarantinedDetails,
+		RouteTruncated:          routeTruncated,
+		Routes:                  routes,
 	}, nil
 }
 
