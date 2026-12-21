@@ -1,15 +1,17 @@
 import { parse, type Root } from "postcss";
+import selectorParser from "postcss-selector-parser";
 
 export function readThemePreset(css: string, file: string) {
   const root = parse(css);
   const comments = root.nodes
     .filter((node) => node.type === "comment")
-    .map((comment) => comment.text)
+    // PostCSS can store a trailing nonbreaking space from the preset name in raws.right.
+    .map((comment) => comment.text + (comment.raws.right ?? ""))
     .join("\n");
 
   const fallback = file.replace(/\.css$/, "");
   let label = comments.match(/^[ \t]*\*?[ \t]*label:(.*)$/m)?.[1].trim();
-  let value = comments.match(/^[ \t]*\*?[ \t]*value:(.*)$/m)?.[1].trim();
+  let value = comments.match(/^[ \t]*\*?[ \t]*value:[ \t\f]*(.*?)[ \t\f]*$/m)?.[1];
 
   if (!label) {
     console.warn(`⚠️ No 'label:' found in ${file}, using filename as fallback.`);
@@ -23,27 +25,33 @@ export function readThemePreset(css: string, file: string) {
   return { label, value, primary: readThemeColors(root, value) };
 }
 
-// CSS whitespace excludes nonbreaking spaces, which can be part of an identifier.
-// Match the value as a double-quoted string, a single-quoted string or a bare identifier.
-const presetAttribute =
-  /\[[ \t\n\f\r]*data-theme-preset[ \t\n\f\r]*=[ \t\n\f\r]*(?:"([^"]*)"|'([^']*)'|((?:--|-?[a-zA-Z_\u0080-\uffff])[\w\u0080-\uffff-]*))[ \t\n\f\r]*\]$/;
+// Compare the decoded attribute value so quote style and CSS escapes don't change the preset.
+function presetScope(selector: string, preset: string) {
+  if (!selector.startsWith(":root[") && !selector.startsWith(".dark:root[")) return;
+  const { nodes } = selectorParser().astSync(selector).first;
+  const attribute = nodes.at(-1);
+  if (
+    attribute?.type === "attribute" &&
+    !attribute.namespace &&
+    attribute.attribute === "data-theme-preset" &&
+    attribute.operator === "=" &&
+    attribute.value === preset
+  ) {
+    return nodes.slice(0, -1).join("");
+  }
+}
 
 export function readThemeColors(css: string | Root, preset?: string): { light: string; dark: string } {
   const root = typeof css === "string" ? parse(css) : css;
-  const light = preset ? `:root[data-theme-preset="${preset}"]` : ":root";
-  const dark = preset ? `.dark${light}` : ".dark";
   const primary = { light: "", dark: "" };
 
   root.walkDecls("--primary", (declaration) => {
     const rule = declaration.parent;
     if (rule?.type !== "rule" || rule.parent?.type !== "root") return;
 
-    // PostCSS preserves the author's quote style and spacing around the preset identifier.
-    const selectors = rule.selectors.map((selector) =>
-      selector.replace(presetAttribute, '[data-theme-preset="$1$2$3"]'),
-    );
-    if (selectors.includes(light)) primary.light = declaration.value.trim();
-    if (selectors.includes(dark)) primary.dark = declaration.value.trim();
+    const scopes = preset ? rule.selectors.map((selector) => presetScope(selector, preset)) : rule.selectors;
+    if (scopes.includes(":root")) primary.light = declaration.value.trim();
+    if (scopes.includes(preset ? ".dark:root" : ".dark")) primary.dark = declaration.value.trim();
   });
 
   return primary;

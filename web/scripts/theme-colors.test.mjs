@@ -37,6 +37,29 @@ test("a nonbreaking space belongs to the preset identifier", () => {
   assert.deepEqual(readThemeColors(css, "\u00a0soft-pop"), { light: "#abc", dark: "" });
 });
 
+test("escaped quotes and hexadecimal escapes match the decoded preset value", () => {
+  const css = String.raw`
+    /* label: Soft Pop */
+    /* value: soft'pop */
+    :root[data-theme-preset='soft\'pop'] { --primary: #abc; }
+    .dark:root[data-theme-preset="soft\27 pop"] { --primary: #def; }
+  `;
+  assert.deepEqual(readThemePreset(css, "different.css").primary, { light: "#abc", dark: "#def" });
+  assert.deepEqual(readThemeColors(css, "soft\\'pop"), { light: "", dark: "" });
+});
+
+test("preset metadata keeps nonbreaking spaces at both ends of a name", () => {
+  const css = `
+    /* label: Soft Pop */
+    /* value: \u00a0soft-pop\u00a0 */
+    :root[data-theme-preset='\u00a0soft-pop\u00a0'] { --primary: #abc; }
+    .dark:root[data-theme-preset=soft-pop] { --primary: red; }
+  `;
+  const preset = readThemePreset(css, "different.css");
+  assert.equal(preset.value, "\u00a0soft-pop\u00a0");
+  assert.deepEqual(preset.primary, { light: "#abc", dark: "" });
+});
+
 test("a missing light color stays empty even with a comment and a later dark color", () => {
   const css = `
     :root[data-theme-preset="ocean"] { /* --primary: red; */ --primary-foreground: black; }
