@@ -24,7 +24,7 @@ import (
 //   - Net::HTTP::Post/Put/Patch/Delete are the mutating request classes;
 //   - HTTP::Request->new(POST => …) and its PUT/PATCH/DELETE counterparts build
 //     a mutating request, while the GET form does not.
-var mutatingOneLinerRe = regexp.MustCompile(`(?i)(?:CURLOPT_POSTFIELDS\s*,|CURLOPT_(?:POST|PUT|UPLOAD)\s*,\s*(?:1|true)\b|CURLOPT_CUSTOMREQUEST\s*,\s*["']?(?:POST|PUT|PATCH|DELETE)\b|Net::HTTP::(?:Post|Put|Patch|Delete)\b|HTTP::Request->new\s*\(\s*["']?(?:POST|PUT|PATCH|DELETE)\b)`)
+var mutatingOneLinerRe = regexp.MustCompile(`(?i)(?:CURLOPT_POSTFIELDS\s*(?:,|=>)|CURLOPT_(?:POST|PUT|UPLOAD)\s*(?:,|=>)\s*(?:1|true)\b|CURLOPT_CUSTOMREQUEST\s*(?:,|=>)\s*["']?(?:POST|PUT|PATCH|DELETE)\b|Net::HTTP::(?:Post|Put|Patch|Delete)\b|HTTP::Request->new\s*\(\s*["']?(?:POST|PUT|PATCH|DELETE)\b)`)
 
 // oneLinerNamesMutatingCall reports whether text names a mutating client call
 // in code rather than printing the name as text. A one-liner that only echoes
@@ -46,25 +46,38 @@ func oneLinerNamesMutatingCall(text string) bool {
 }
 
 // oneLinerMatchIsPrinted reports whether the match sits inside a literal that a
-// print-style keyword opened in the same statement, which is documentation text
-// and not a call. Ruby interpolation is the exception: a name inside #{...} is
-// code, so an open interpolation makes the match a call again.
+// print-style keyword opened at the start of the statement, which is
+// documentation text and not a call. The keyword must begin the statement: a
+// URL or identifier that merely contains "echo" or "warn" is not a print, and
+// PHP statements end on ';' or a brace, not on a newline. Ruby interpolation is
+// the exception: a name inside #{...} is code, so an open interpolation makes
+// the match a call again.
 func oneLinerMatchIsPrinted(text string, loc []int) bool {
 	stmt := text[:loc[0]]
-	if i := strings.LastIndexAny(stmt, ";{}\n"); i >= 0 {
+	if i := strings.LastIndexAny(stmt, ";{}"); i >= 0 {
 		stmt = stmt[i+1:]
 	}
-	lower := strings.ToLower(stmt)
-	best := -1
-	for _, kw := range []string{"print", "echo", "puts", "say", "printf", "warn"} {
-		if i := strings.LastIndex(lower, kw); i > best {
-			best = i
+	trimmed := strings.TrimLeft(stmt, " \t\r\n")
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "<?php") {
+		trimmed = strings.TrimLeft(trimmed[5:], " \t\r\n")
+		lower = strings.ToLower(trimmed)
+	}
+	keyword := ""
+	for _, cand := range []string{"printf", "print", "echo", "puts", "say", "warn"} {
+		if strings.HasPrefix(lower, cand) {
+			keyword = cand
+			break
 		}
 	}
-	if best < 0 {
+	if keyword == "" {
 		return false
 	}
-	rest := stmt[best:]
+	// A whole word: "printer" and "echoes" are identifiers, not the keyword.
+	if rest := lower[len(keyword):]; rest != "" && isIdentifierByte(rest[0]) {
+		return false
+	}
+	rest := trimmed[len(keyword):]
 	quoted := false
 	for _, q := range []string{"\"", "'", "`"} {
 		if strings.Count(rest, q)%2 == 1 {
@@ -78,6 +91,12 @@ func oneLinerMatchIsPrinted(text string, loc []int) bool {
 	return strings.Count(rest, "#{") <= strings.Count(rest, "}")
 }
 
+// isIdentifierByte reports whether b can be part of an identifier, so a keyword
+// followed by one is a longer name rather than the keyword.
+func isIdentifierByte(b byte) bool {
+	return b == '_' || b == '$' || (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
 // oneLinerMatchIsCode reports whether one match of mutatingOneLinerRe is the
 // call shape and not a name in a sentence.
 func oneLinerMatchIsCode(text string, loc []int) bool {
@@ -86,15 +105,15 @@ func oneLinerMatchIsCode(text string, loc []int) bool {
 	case strings.HasPrefix(match, "curlopt_"):
 		// A curl option is code when the statement hands it to curl_setopt.
 		stmt := text[:loc[0]]
-		if i := strings.LastIndexAny(stmt, ";{}\n"); i >= 0 {
+		if i := strings.LastIndexAny(stmt, ";{}"); i >= 0 {
 			stmt = stmt[i+1:]
 		}
 		return strings.Contains(strings.ToLower(stmt), "curl_setopt")
 	case strings.HasPrefix(match, "net::http::"):
 		// Net::HTTP::Post is a request class when a method is called on it;
 		// a sentence or a puts line names it without one.
-		rest := strings.TrimLeft(text[loc[1]:], " \t")
-		return strings.HasPrefix(rest, ".")
+		rest := strings.TrimLeft(text[loc[1]:], " \t\r\n")
+		return strings.HasPrefix(rest, ".") || strings.HasPrefix(rest, "::")
 	default:
 		// HTTP::Request->new(POST => ...) already carries the call shape.
 		return true

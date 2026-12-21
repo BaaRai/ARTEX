@@ -157,6 +157,35 @@ func TestClassifyHTTPActionLanguageOneLinerMutations(t *testing.T) {
 			wantHosts: []string{"target.lab.local"},
 		},
 		{
+			// A URL that merely contains "echo" is not a print keyword.
+			name:      "php_url_contains_echo_post",
+			command:   `php -r 'curl_setopt(curl_init("https://target.lab.local/echo"), CURLOPT_POST, true);'`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// PHP statements end on ';', so a newline before the option is not
+			// the end of the curl_setopt call.
+			name:      "php_multiline_post",
+			command:   "php -r '$c=curl_init(\"https://target.lab.local/api\");curl_setopt($c,\nCURLOPT_POST, true);'",
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// Net::HTTP::Post::new and a newline before the call are both valid.
+			name:      "ruby_double_colon_new_post",
+			command:   `ruby -e 'Net::HTTP::Post::new(URI("https://target.lab.local/api"))'`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// curl_setopt_array takes the options as an array with =>.
+			name:      "php_setopt_array_post",
+			command:   `php -r '$c=curl_init("https://target.lab.local/api");curl_setopt_array($c, [CURLOPT_POST => true]);'`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
 			// The option name in a string literal is not a curl_setopt call.
 			name:      "php_option_name_in_literal",
 			command:   `php -r 'echo "CURLOPT_POSTFIELDS";'`,
