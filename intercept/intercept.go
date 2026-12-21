@@ -1536,7 +1536,15 @@ var ErrTargetAddressBlocked = errors.New("the approved name resolves to an addre
 // both values go to the pin: a decision is the only thing that creates a pin,
 // a human one here, an automatic one in turboAccept.
 func (i *Interceptor) Decide(pendingID int64, allowed bool, approver, remoteAddr string) error {
-	return i.decide(pendingID, allowed, false, approver, remoteAddr)
+	return i.decide(pendingID, allowed, false, approver, remoteAddr, nil)
+}
+
+// DecideBeforeRelease is Decide, and runs grant inside the decision transaction
+// after the pin is written and before the request leaves pending. A polling
+// worker then observes the approval only once the egress rows are committed
+// with it. An error from grant rolls the decision back.
+func (i *Interceptor) DecideBeforeRelease(pendingID int64, allowed bool, approver, remoteAddr string, grant db.TargetScopeGrant) error {
+	return i.decide(pendingID, allowed, false, approver, remoteAddr, grant)
 }
 
 // turboAccept accepts one pending request of a task in Turbo mode. It takes
@@ -1559,12 +1567,12 @@ func (i *Interceptor) turboAccept(pendingID int64) error {
 	if !covers {
 		return db.ErrTurboNotApplied
 	}
-	return i.decide(pendingID, true, true, "", "")
+	return i.decide(pendingID, true, true, "", "", nil)
 }
 
 // decide is Decide and turboAccept: one decision on one pending request, by a
 // human (approver, remoteAddr) or, with turbo set, by Turbo, which only allows.
-func (i *Interceptor) decide(pendingID int64, allowed, turbo bool, approver, remoteAddr string) error {
+func (i *Interceptor) decide(pendingID int64, allowed, turbo bool, approver, remoteAddr string, grant db.TargetScopeGrant) error {
 	status := "denied"
 	if allowed {
 		status = "allowed"
@@ -1588,7 +1596,7 @@ func (i *Interceptor) decide(pendingID int64, allowed, turbo bool, approver, rem
 		if turbo {
 			_, resolved, err = i.db.ResolveTargetRequestTurbo(pendingID, addrs)
 		} else {
-			_, resolved, err = i.db.ResolveTargetRequestWith(pendingID, allowed, approver, remoteAddr, addrs)
+			_, resolved, err = i.db.ResolveTargetRequestWith(pendingID, allowed, approver, remoteAddr, addrs, grant)
 		}
 	} else if turbo {
 		resolved, err = i.db.ResolveInterceptTurbo(pendingID)

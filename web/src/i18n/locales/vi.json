@@ -3011,5 +3011,10 @@
   "Saving reloads the active profile for new requests.": "Khi lưu, hồ sơ đang hoạt động sẽ được tải lại cho các yêu cầu mới.",
   "Profile saved, but the active profile could not be reloaded.": "Đã lưu hồ sơ nhưng không thể tải lại hồ sơ đang hoạt động.",
   "Active profile reloaded.": "Đã tải lại hồ sơ đang hoạt động.",
-  "No active profile.": "Không có hồ sơ nào đang hoạt động."
+  "No active profile.": "Không có hồ sơ nào đang hoạt động.",
+  "Also allow this target for the task's egress": "Đồng thời cho phép mục tiêu này trong egress của tác vụ",
+  "{host}: no address was shown": "{host}: không có địa chỉ nào được hiển thị",
+  "{host}: {addresses}": "{host}: {addresses}",
+  "Checking this writes the exact host and the addresses already shown. Those rows stay until you withdraw them. The proxy may later connect to a new address for that name. The grant is not limited to the pin's port, and an address looked up after you click is not included.": "Chọn mục này ghi máy chủ chính xác và các địa chỉ đã hiển thị. Các dòng đó giữ đến khi bạn rút lại. Proxy sau đó có thể kết nối tới địa chỉ mới của tên đó. Quyền không giới hạn ở cổng của pin, và địa chỉ tra sau khi bấm không được ghi.",
+  "Exact host": "Máy chủ chính xác"
 }

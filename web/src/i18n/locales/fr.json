@@ -3011,5 +3011,10 @@
   "Saving reloads the active profile for new requests.": "L’enregistrement recharge le profil actif pour les nouvelles requêtes.",
   "Profile saved, but the active profile could not be reloaded.": "Profil enregistré, mais le rechargement du profil actif a échoué.",
   "Active profile reloaded.": "Profil actif rechargé.",
-  "No active profile.": "Aucun profil actif."
+  "No active profile.": "Aucun profil actif.",
+  "Also allow this target for the task's egress": "Autoriser aussi cette cible pour la sortie de la tâche",
+  "{host}: no address was shown": "{host} : aucune adresse n'était affichée",
+  "{host}: {addresses}": "{host} : {addresses}",
+  "Checking this writes the exact host and the addresses already shown. Those rows stay until you withdraw them. The proxy may later connect to a new address for that name. The grant is not limited to the pin's port, and an address looked up after you click is not included.": "Cocher ceci enregistre l'hôte exact et les adresses déjà affichées. Ces lignes restent jusqu'à ce que vous les retiriez. Le proxy peut ensuite se connecter à une nouvelle adresse de ce nom. L'autorisation n'est pas limitée au port de l'épingle, et une adresse résolue après le clic n'est pas incluse.",
+  "Exact host": "Hôte exact"
 }
