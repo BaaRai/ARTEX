@@ -17,6 +17,8 @@ var likeLiteralCases = []struct{ name, q, hit, decoy string }{
 	{"trailing backslash", `C:\`, `found C:\ share`, "found C: share"},
 	{"quotes", `name="csrf"`, `field NAME="csrf" found`, "field name=csrf found"},
 	{"backslash and quote", `x\"admin`, `payload x\"admin`, `payload x"admin`},
+	// The decoy ends in a backslash: in JSON text its closing quote follows it.
+	{"trailing backslash and quote", `x\"`, `payload x\" end`, `payload x\`},
 }
 
 func likeLiteralStore(t *testing.T) (*DB, *ExplorationStore, int64) {

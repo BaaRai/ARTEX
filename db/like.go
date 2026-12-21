@@ -1,6 +1,9 @@
 package db
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+)
 
 var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
@@ -12,13 +15,18 @@ func likeContains(q string) string {
 
 var jsonEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
 
+// jsonKeyRe finds a quoted key and its separator, as in "outcome": .
+var jsonKeyRe = regexp.MustCompile(`"[^"]*"\s*:`)
+
 // likeContainsJSON returns the patterns for "contains q" on a jsonb column read
-// as text, where a string value has its backslashes and quotes escaped. A quote
-// in q can also belong to the JSON itself, as in "outcome": "blocked", so q gets
-// a second pattern that escapes only its backslashes.
+// as text, where a string value has its backslashes and quotes escaped. When q
+// holds a key and its separator, as in "outcome": "blocked", its quotes belong
+// to the JSON itself, so q gets a second pattern that escapes only its
+// backslashes. Without a key, a quote in q is text: read as structure, x\" would
+// also match a value that ends in x\.
 func likeContainsJSON(q string) []string {
 	patterns := []string{likeContains(jsonEscaper.Replace(q))}
-	if strings.Contains(q, `"`) {
+	if jsonKeyRe.MatchString(q) {
 		patterns = append(patterns, likeContains(strings.ReplaceAll(q, `\`, `\\`)))
 	}
 	return patterns
