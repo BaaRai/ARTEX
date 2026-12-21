@@ -1241,6 +1241,12 @@ func scalarStr(v any) (string, bool) {
 	case bool:
 		return fmt.Sprintf("%t", x), true
 	case json.Number:
+		// Integers keep every digit; 80.0 and 1e3 still render as 80 and 1000.
+		if strings.ContainsAny(x.String(), ".eE") {
+			if f, err := x.Float64(); err == nil {
+				return scalarStr(f)
+			}
+		}
 		return x.String(), true
 	case float64:
 		if x == float64(int64(x)) {

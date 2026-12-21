@@ -67,6 +67,9 @@ func TestScalarStr(t *testing.T) {
 		{float64(80), "80", true},   // integer-valued float → no decimal
 		{float64(1.5), "1.5", true}, // real float
 		{json.Number("9007199254740993"), "9007199254740993", true},
+		{json.Number("80.0"), "80", true},
+		{json.Number("1e3"), "1000", true},
+		{json.Number("1.50"), "1.5", true},
 		{[]any{1, 2}, "", false}, // array → not scalar
 		{map[string]any{}, "", false},
 	}
@@ -323,6 +326,7 @@ func TestCustomToolRendersScalarParams(t *testing.T) {
 	cases := []struct{ input, want string }{
 		{`{"id":42}`, "id=42"},
 		{`{"id":1.5}`, "id=1.5"},
+		{`{"id":80.0}`, "id=80"},
 		{`{"id":true}`, "id=true"},
 		{`{"id":"hello"}`, "id=hello"},
 	}
