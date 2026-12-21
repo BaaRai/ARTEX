@@ -473,6 +473,15 @@ func redactURLUserinfo(raw string) string {
 	if at := strings.LastIndexByte(auth, '@'); at >= 0 {
 		return s[:schemeEnd+3] + auth[at+1:] + tail
 	}
+	// A password that carries an unencoded slash or question mark stops the cut
+	// above before the '@', which leaves the credential in place. When the text
+	// before an '@' has the user:password shape, drop all of it.
+	if at := strings.LastIndexByte(rest, '@'); at >= 0 {
+		prefix := rest[:at]
+		if colon := strings.IndexByte(prefix, ':'); colon >= 0 && !strings.ContainsRune(prefix[:colon], '/') {
+			return s[:schemeEnd+3] + rest[at+1:]
+		}
+	}
 	return s
 }
 

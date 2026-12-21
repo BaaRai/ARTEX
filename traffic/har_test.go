@@ -864,3 +864,28 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?)`, id, 1700000000, host, "GET", "/"+id, "https://"+
 		t.Fatalf("ExportHAR = (%+v, %+v), want 1 entry for %s", meta, doc.Log.Entries, lastHost)
 	}
 }
+
+// A password that carries an unencoded slash makes the URL unparseable, and the
+// fallback used to cut the authority at that slash, so the credential before it
+// stayed in the exported HAR.
+func TestRedactURLUserinfoUnparseablePassword(t *testing.T) {
+	cases := []string{
+		"https://user:s3cr/et@host.example/x",
+		"https://user:p@ss/word@host.example/x",
+	}
+	for _, in := range cases {
+		got := redactURLUserinfo(in)
+		for _, secret := range []string{"s3cr", "p@ss", "user:"} {
+			if strings.Contains(got, secret) {
+				t.Fatalf("redactURLUserinfo(%q) = %q, still carries %q", in, got, secret)
+			}
+		}
+		if !strings.Contains(got, "host.example") {
+			t.Fatalf("redactURLUserinfo(%q) = %q, lost the host", in, got)
+		}
+	}
+	// An @ in a path is not userinfo and must survive.
+	if got := redactURLUserinfo("https://host.example/a@b"); got != "https://host.example/a@b" {
+		t.Fatalf("path @ must survive: got %q", got)
+	}
+}
