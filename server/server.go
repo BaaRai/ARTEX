@@ -2530,6 +2530,9 @@ func parseTargetForTask(text string, appScopes map[string]bool, androidTask bool
 		if isExcludedDomainCandidate(text, hostStart, hostEnd, host, portStr, appScopes, androidTask) {
 			continue
 		}
+		if ip != nil && ip[0] < hostStart {
+			break
+		}
 		if portStr == "" {
 			return "https", host, 443, true
 		}
