@@ -293,11 +293,13 @@ export function AssetDslSearch({
   count?: number;
 }) {
   const inputRef = React.useRef<HTMLInputElement>(null);
+  const suggestedAt = React.useRef<number | null>(null); // caret position of the current suggestions
   const [suggestions, setSuggestions] = React.useState<DslSuggestion[]>([]);
   const [selIdx, setSelIdx] = React.useState(0);
   const [open, setOpen] = React.useState(false);
 
   const refresh = React.useCallback((val: string, pos: number) => {
+    suggestedAt.current = pos;
     const suggs = getDslSuggestions(val, pos);
     setSuggestions(suggs);
     setSelIdx(0);
@@ -363,6 +365,10 @@ export function AssetDslSearch({
           onKeyDown={handleKeyDown}
           onFocus={() => refresh(query, cursorPos())}
           onClick={() => refresh(query, cursorPos())}
+          // Arrow keys, Home and End move the caret without a change or click event.
+          onSelect={() => {
+            if (cursorPos() !== suggestedAt.current) refresh(query, cursorPos());
+          }}
           onBlur={() => setTimeout(() => setOpen(false), 120)}
           className="h-8 ps-8 font-mono text-xs"
         />
