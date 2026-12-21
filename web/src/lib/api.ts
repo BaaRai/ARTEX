@@ -1,4 +1,10 @@
 import type { LLMCachePolicy, LLMPolicyInput } from "@/lib/types";
+
+// Real backend client. /api/* is proxied to the Go backend (next.config rewrites).
+// Returns the domain types in lib/types.ts. Shapes match the backend handlers;
+// a few fields the backend serializes differently (e.g. created_at as a unix int)
+// are passed through and formatted at the call site.
+
 // Real backend client. /api/* is proxied to the Go backend (next.config rewrites).
 // Returns the domain types in lib/types.ts. Shapes match the backend handlers;
 // a few fields the backend serializes differently (e.g. created_at as a unix int)
@@ -8,6 +14,7 @@ import { t } from "@/i18n";
 import { ApiError, apiFetch, errorMessage, getToken } from "@/lib/api-fetch";
 import { clearSession } from "@/lib/auth";
 import type { ChatMention } from "@/lib/chat-mentions";
+import { shouldUseChunkedUpload, type UploadOptions, uploadFilesChunked } from "@/lib/chunked-upload";
 import { MOCK } from "@/lib/mock/enabled";
 import { mockHandle } from "@/lib/mock/handler";
 import { SSEStream } from "@/lib/sse";
@@ -676,8 +683,20 @@ export const api = {
     post<{ ok: boolean; path: string }>(`/workspace/write`, { path, content }),
   workspaceMkdir: (path: string) => post<{ ok: boolean; path: string }>(`/workspace/mkdir`, { path }),
   workspaceDelete: (path: string) => del<{ ok: boolean }>(`/workspace/delete?path=${encodeURIComponent(path)}`),
-  workspaceUpload: async (dir: string, files: File[]) => {
+  workspaceUpload: async (dir: string, files: File[], options?: UploadOptions) => {
+    const totalSize = files.reduce((total, file) => total + file.size, 0);
+    if (totalSize > MAX_CHAT_UPLOAD_BYTES) {
+      throw new Error(t("Files exceed the 512 MiB upload limit (combined size)."));
+    }
     if (MOCK) return { uploaded: files.length };
+    if (shouldUseChunkedUpload(files, options?.threshold)) {
+      const results = await uploadFilesChunked<{ uploaded: number }>(
+        { target: "workspace", path: dir },
+        files,
+        options,
+      );
+      return { uploaded: results.reduce((sum, r) => sum + (r.uploaded ?? 1), 0) };
+    }
     const fd = new FormData();
     for (const f of files) fd.append("file", f);
     const r = await apiFetch(`/workspace/upload?path=${encodeURIComponent(dir)}`, {
@@ -1306,7 +1325,7 @@ export const api = {
     post<{ reply: string; mode: string }>(`/chat${tq(task)}`, { message, attachments, seg }),
   chatStatus: (taskId: string) => get<{ running: boolean }>(`/tasks/${taskId}/chat/status`),
   // Option 1, file upload: lands in the session/task working directory uploads/, returning a relative path the agent can Read.
-  chatUpload: async (scope: "task" | "session" | "staging", id: string, files: File[]) => {
+  chatUpload: async (scope: "task" | "session" | "staging", id: string, files: File[], options?: UploadOptions) => {
     const totalSize = files.reduce((total, file) => total + file.size, 0);
     if (totalSize > MAX_CHAT_UPLOAD_BYTES) {
       throw new Error(t("Files exceed the 512 MiB upload limit (combined size)."));
@@ -1320,6 +1339,14 @@ export const api = {
           abs: `/mock/${f.name}`,
         })),
       };
+    if (shouldUseChunkedUpload(files, options?.threshold)) {
+      const results = await uploadFilesChunked<{ attachment: ChatAttachment }>(
+        { target: "chat", scope, id },
+        files,
+        options,
+      );
+      return { attachments: results.map((r) => r.attachment) };
+    }
     const fd = new FormData();
     for (const f of files) fd.append("file", f);
     const r = await apiFetch(`/chat/upload?scope=${scope}&id=${encodeURIComponent(id)}`, {
