@@ -335,7 +335,6 @@ export default function TasksPage() {
       return result;
     },
     select: markActiveTask,
-    placeholderData: keepPreviousData,
     refetchInterval: POLL_MS,
     ...POLL,
   });
