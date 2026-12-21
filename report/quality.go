@@ -6,6 +6,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/text"
 )
 
 // Quality is the proof-strength descriptor of one finding: how far exploitation
@@ -289,138 +292,67 @@ func oneLine(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-// atxDepth returns the ATX heading depth (1–6) of line, or 0 if not a heading.
-// It follows the CommonMark rule: at most 3 spaces of leading indent, then 1–6
-// '#' characters, then end-of-line or a space.
-func atxDepth(line string) int {
-	n := 0
-	for n < 3 && n < len(line) && line[n] == ' ' {
-		n++
+// headingMarker locates the opening '#' run of an ATX heading whose first
+// content byte is at contentStart. It returns the run's byte range and depth,
+// or ok=false for a setext heading, which has no marker to rewrite.
+func headingMarker(src []byte, contentStart int) (start, end, depth int, ok bool) {
+	end = contentStart
+	for end > 0 && (src[end-1] == ' ' || src[end-1] == '\t') {
+		end--
 	}
-	trimmed := line[n:]
-	depth := 0
-	for depth < len(trimmed) && depth < 6 && trimmed[depth] == '#' {
-		depth++
+	start = end
+	for start > 0 && src[start-1] == '#' {
+		start--
 	}
-	if depth == 0 {
-		return 0
-	}
-	if depth == len(trimmed) || trimmed[depth] == ' ' || trimmed[depth] == '\t' {
-		return depth
-	}
-	return 0
+	depth = end - start
+	return start, end, depth, depth > 0
 }
 
-// advanceFence updates the code-fence state machine for one line and returns
-// the new fence delimiter character and opening run length. An empty delimiter
-// means the caller is now outside a fence.
-func advanceFence(delim string, delimLen int, line string) (string, int) {
-	n := 0
-	for n < 3 && n < len(line) && line[n] == ' ' {
-		n++
-	}
-	trimmed := line[n:]
-	if len(trimmed) < 3 {
-		return delim, delimLen
-	}
-	ch := trimmed[0]
-	if ch != '`' && ch != '~' {
-		// When outside a fence, check for a fence opener after a bullet list marker.
-		if delim == "" {
-			if rest := listItemContent(trimmed); rest != "" {
-				return advanceFence("", 0, rest)
-			}
-		}
-		return delim, delimLen
-	}
-	size := 0
-	for size < len(trimmed) && trimmed[size] == ch {
-		size++
-	}
-	if size < 3 {
-		return delim, delimLen
-	}
-	tail := trimmed[size:]
-	if delim == "" {
-		// Backtick fences may not contain a backtick in the info string.
-		if ch == '`' && strings.ContainsRune(tail, '`') {
-			return delim, delimLen
-		}
-		return string(ch), size
-	}
-	// Closing: same character, at least as long, no non-space tail.
-	if ch == delim[0] && size >= delimLen && strings.TrimLeft(tail, " \t") == "" {
-		return "", 0
-	}
-	return delim, delimLen
-}
-
-// listItemContent strips a bullet list marker (-, *, or + followed by a space
-// or tab) from s and returns the remaining content with leading whitespace
-// trimmed. Returns "" when s does not begin with a bullet list marker.
-func listItemContent(s string) string {
-	if len(s) >= 2 && (s[0] == '-' || s[0] == '*' || s[0] == '+') &&
-		(s[1] == ' ' || s[1] == '\t') {
-		return strings.TrimLeft(s[2:], " \t")
-	}
-	return ""
-}
-
-// reindentMarkdownHeadings shifts every ATX heading in body (outside code
-// fences) so the shallowest heading reaches minDepth. Headings already at or
-// deeper than minDepth are left unchanged. If the body has no headings
-// shallower than minDepth it is returned unchanged.
+// reindentMarkdownHeadings shifts every ATX heading in body so the shallowest
+// one reaches minDepth, keeping the relative structure and capping at h6.
+// Headings are located with a CommonMark parser, so '#' lines inside fenced or
+// indented code, list items and block quotes are never mistaken for headings.
+// Setext headings are counted but not rewritten. The body is returned
+// unchanged when it has no heading shallower than minDepth.
 func reindentMarkdownHeadings(body string, minDepth int) string {
-	if minDepth <= 1 {
+	if minDepth <= 1 || minDepth > 6 {
 		return body
 	}
-	original := body
-	body = strings.ReplaceAll(strings.ReplaceAll(body, "\r\n", "\n"), "\r", "\n")
-	lines := strings.Split(body, "\n")
+	src := []byte(body)
+	doc := goldmark.DefaultParser().Parse(text.NewReader(src))
 
-	// First pass: find the minimum ATX heading depth outside fences.
+	type marker struct{ start, end, depth int }
+	var markers []marker
 	minFound := 7
-	delim, dlen := "", 0
-	for _, line := range lines {
-		delim, dlen = advanceFence(delim, dlen, line)
-		if delim != "" {
-			continue
+	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		h, isHeading := n.(*ast.Heading)
+		if !entering || !isHeading {
+			return ast.WalkContinue, nil
 		}
-		if d := atxDepth(line); d > 0 && d < minFound {
-			minFound = d
+		if h.Level < minFound {
+			minFound = h.Level
 		}
-	}
-	if minFound > 6 || minFound >= minDepth {
-		return original
+		if h.Lines().Len() == 0 {
+			return ast.WalkContinue, nil
+		}
+		if s, e, d, ok := headingMarker(src, h.Lines().At(0).Start); ok {
+			markers = append(markers, marker{s, e, d})
+		}
+		return ast.WalkContinue, nil
+	})
+	if minFound >= minDepth || len(markers) == 0 {
+		return body
 	}
 	shift := minDepth - minFound
 
-	// Second pass: apply the shift.
 	var out strings.Builder
-	delim, dlen = "", 0
-	for i, line := range lines {
-		if i > 0 {
-			out.WriteByte('\n')
-		}
-		wasOut := delim == ""
-		delim, dlen = advanceFence(delim, dlen, line)
-		if wasOut {
-			if d := atxDepth(line); d > 0 {
-				spaces := 0
-				for spaces < 3 && spaces < len(line) && line[spaces] == ' ' {
-					spaces++
-				}
-				newDepth := d + shift
-				if newDepth > 6 {
-					newDepth = 6
-				}
-				out.WriteString(line[:spaces])
-				out.WriteString(strings.Repeat("#", newDepth))
-				out.WriteString(line[spaces+d:])
-				continue
-			}
-		}
-		out.WriteString(line)
+	out.Grow(len(src) + len(markers)*shift)
+	prev := 0
+	for _, m := range markers {
+		out.Write(src[prev:m.start])
+		out.WriteString(strings.Repeat("#", min(m.depth+shift, 6)))
+		prev = m.end
 	}
+	out.Write(src[prev:])
 	return out.String()
 }

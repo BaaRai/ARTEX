@@ -64,10 +64,58 @@ func TestReindentMarkdownHeadings(t *testing.T) {
 			want:     "####\tOverview\n\n##### Detail",
 		},
 		{
-			name:     "fence in list item — content not shifted, headings after preserved",
-			body:     "## Overview\n\n- ```sh\n # keep\n ```\n\n## Fix",
+			name:     "fence in bullet list item",
+			body:     "## Overview\n\n- ```sh\n  # keep\n  ```\n\n## Fix",
 			minDepth: 4,
-			want:     "#### Overview\n\n- ```sh\n # keep\n ```\n\n#### Fix",
+			want:     "#### Overview\n\n- ```sh\n  # keep\n  ```\n\n#### Fix",
+		},
+		{
+			name:     "fence in ordered list item",
+			body:     "## Overview\n\n1. ```sh\n   ## x\n   ```\n\n## Fix",
+			minDepth: 4,
+			want:     "#### Overview\n\n1. ```sh\n   ## x\n   ```\n\n#### Fix",
+		},
+		{
+			name:     "list fence closed by end of list",
+			body:     "## Overview\n\n- ```sh\n  echo ok\n\n## Fix",
+			minDepth: 4,
+			want:     "#### Overview\n\n- ```sh\n  echo ok\n\n#### Fix",
+		},
+		{
+			name:     "closing fence indented four spaces under wide marker",
+			body:     "## Overview\n\n-   ```sh\n    # keep\n    ```\n\n## Fix",
+			minDepth: 4,
+			want:     "#### Overview\n\n-   ```sh\n    # keep\n    ```\n\n#### Fix",
+		},
+		{
+			name:     "five-space padding is indented code, heading after still shifts",
+			body:     "## Overview\n\n-     ```sh\n\n  ## Fix",
+			minDepth: 4,
+			want:     "#### Overview\n\n-     ```sh\n\n  #### Fix",
+		},
+		{
+			name:     "indented code block not a heading",
+			body:     "## Overview\n\n    # code\n\n## Fix",
+			minDepth: 4,
+			want:     "#### Overview\n\n    # code\n\n#### Fix",
+		},
+		{
+			name:     "heading in block quote shifted, hash in quoted code not",
+			body:     "## Overview\n\n> ## Quoted\n> ```\n> # code\n> ```",
+			minDepth: 4,
+			want:     "#### Overview\n\n> #### Quoted\n> ```\n> # code\n> ```",
+		},
+		{
+			name:     "closing hashes and CRLF preserved",
+			body:     "## Overview ##\r\n\r\ntext\r\n",
+			minDepth: 4,
+			want:     "#### Overview ##\r\n\r\ntext\r\n",
+		},
+		{
+			name:     "setext heading counted but not rewritten",
+			body:     "Title\n=====\n\n## Sub",
+			minDepth: 4,
+			want:     "Title\n=====\n\n##### Sub",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
