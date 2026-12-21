@@ -1,6 +1,10 @@
 package server
 
-import "testing"
+import (
+	"strings"
+	"testing"
+	"time"
+)
 
 func TestParseTargetURLFollowedByPunctuation(t *testing.T) {
 	cases := []struct {
@@ -52,6 +56,22 @@ func TestGoalHostWithIPv4PrefixIsNotTheIP(t *testing.T) {
 		if kind, value, u, ok := parseInitialGoalTarget(goal, nil, false); !ok || kind != "subdomain" || value != c.host || u != c.targetURL {
 			t.Errorf("parseInitialGoalTarget(%q) = (%q, %q, %q, %v); want (subdomain, %s, %s, true)", goal, kind, value, u, ok, c.host, c.targetURL)
 		}
+	}
+}
+
+// A long dotted run must be scanned once, not once per IPv4 match in it. The
+// linear scan takes milliseconds; the quadratic one takes far over the limit.
+func TestGoalLongDottedRunIsLinear(t *testing.T) {
+	host := strings.Repeat("1.1.1.1.", 32<<10) + "nip.io"
+	start := time.Now()
+	if _, got, port, ok := parseTarget(host + ":8080"); !ok || got != host || port != 8080 {
+		t.Errorf("parseTarget: got a %d-byte host, port %d, %v; want the full %d-byte host on 8080", len(got), port, ok, len(host))
+	}
+	if kind, got, _, ok := parseInitialGoalTarget(host+":8080", nil, false); !ok || kind != "subdomain" || got != host {
+		t.Errorf("parseInitialGoalTarget: got kind %q, a %d-byte host, %v; want the full %d-byte host", kind, len(got), ok, len(host))
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Errorf("parsing a %d-byte goal took %v", len(host), d)
 	}
 }
 
