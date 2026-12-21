@@ -164,13 +164,20 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   }, [taskId]);
 
   const scopeReqSeq = React.useRef(0);
-  const deletingScopeCount = React.useRef(0);
+  const deletingScopeCounts = React.useRef<Map<string, number>>(new Map());
   const loadScope = React.useCallback(async () => {
-    if (deletingScopeCount.current > 0) return;
+    if (taskIdRef.current !== taskId) return;
+    if ((deletingScopeCounts.current.get(taskId) ?? 0) > 0) return;
     const seq = ++scopeReqSeq.current;
     try {
       const resp = await api.taskScope(taskId);
-      if (taskIdRef.current !== taskId || seq !== scopeReqSeq.current || deletingScopeCount.current > 0) return;
+      if (
+        taskIdRef.current !== taskId ||
+        seq !== scopeReqSeq.current ||
+        (deletingScopeCounts.current.get(taskId) ?? 0) > 0
+      ) {
+        return;
+      }
       dispatch({ type: "scopeLoaded", rows: resp.scope });
     } catch {
       // Ignore: without an asset store the endpoint 503s and the scope card stays empty
@@ -323,7 +330,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   const removeScope = async (row: TaskScopeRow) => {
     // Fence scope reads until DELETE finishes so an overlapping approval
     // refresh cannot capture pre-delete state and restore the row.
-    deletingScopeCount.current++;
+    deletingScopeCounts.current.set(taskId, (deletingScopeCounts.current.get(taskId) ?? 0) + 1);
     scopeReqSeq.current++;
     dispatch({ type: "scopeRemoved", id: row.id });
     try {
@@ -331,9 +338,14 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     } catch {
       // Reload below restores authoritative server state if DELETE failed.
     } finally {
-      deletingScopeCount.current--;
+      const next = (deletingScopeCounts.current.get(taskId) ?? 1) - 1;
+      if (next <= 0) {
+        deletingScopeCounts.current.delete(taskId);
+      } else {
+        deletingScopeCounts.current.set(taskId, next);
+      }
       scopeReqSeq.current++;
-      if (deletingScopeCount.current === 0 && taskIdRef.current === taskId) {
+      if (next <= 0 && taskIdRef.current === taskId) {
         await loadScope();
       }
     }

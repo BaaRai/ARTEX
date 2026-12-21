@@ -50,26 +50,33 @@ func (m *meteredTool) AcceptsRawInput() bool {
 	return ok && r.AcceptsRawInput()
 }
 
-func (m *meteredTool) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+func (m *meteredTool) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (res actool.Result, err error) {
 	ctx, span := startToolSpan(ctx, m)
 	start := time.Now()
-	res, err := m.CoreTool.Call(ctx, input, tc)
-	isErr := err != nil || res.IsError
-	errClass := toolErrorClass(ctx, err, res)
-	endToolSpan(span, start, errClass)
-	if ierr := m.recorder.InsertToolUsage(&db.ToolUsage{
-		ToolKey:       m.toolKey,
-		AgentKey:      m.agentKey,
-		TaskID:        m.ri.TaskID,
-		ExplorationID: m.ri.ExplorationID,
-		IntentID:      m.ri.IntentID,
-		SessionID:     m.ri.SessionID,
-		IsError:       isErr,
-		DurationMs:    int(time.Since(start).Milliseconds()),
-		ErrorClass:    errClass,
-	}); ierr != nil {
-		log.Printf("[toolusage] insert %s: %v", m.toolKey, ierr)
-	}
+	panicked := true
+	defer func() {
+		isErr := panicked || err != nil || res.IsError
+		errClass := toolErrorClass(ctx, err, res)
+		if panicked {
+			errClass = "panic"
+		}
+		endToolSpan(span, start, errClass)
+		if ierr := m.recorder.InsertToolUsage(&db.ToolUsage{
+			ToolKey:       m.toolKey,
+			AgentKey:      m.agentKey,
+			TaskID:        m.ri.TaskID,
+			ExplorationID: m.ri.ExplorationID,
+			IntentID:      m.ri.IntentID,
+			SessionID:     m.ri.SessionID,
+			IsError:       isErr,
+			DurationMs:    int(time.Since(start).Milliseconds()),
+			ErrorClass:    errClass,
+		}); ierr != nil {
+			log.Printf("[toolusage] insert %s: %v", m.toolKey, ierr)
+		}
+	}()
+	res, err = m.CoreTool.Call(ctx, input, tc)
+	panicked = false
 	return res, err
 }
 

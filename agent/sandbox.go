@@ -84,6 +84,10 @@ type SandboxRunInfo struct {
 	ResolveScope func() (domains, cidrs []string)
 	// RefreshScope reads approved scope before subsequent commands and dials.
 	RefreshScope func(context.Context) ([]string, []string, error)
+	// RefreshPolicy, when non-nil, reads ScopeDomains, ScopeCIDRs, DenyRules,
+	// and PolicyRevision as one consistent snapshot. When set, it takes
+	// precedence over RefreshScope/ResolveScope/ResolveDeny.
+	RefreshPolicy func(context.Context) (SandboxRunInfo, error)
 	// NetworkAccessRules only checks declarations. Existing target gates still enforce block rules.
 	NetworkAccessRules NetworkAccessRuleReader
 	// NetworkAllowRules returns the task's enabled allow rules: they widen the
@@ -120,6 +124,17 @@ func CurrentSandboxRunInfo(ctx context.Context) (SandboxRunInfo, error) {
 	info, ok := SandboxRunInfoFromContext(ctx)
 	if !ok {
 		return info, errors.New("missing task sandbox context")
+	}
+	if info.RefreshPolicy != nil {
+		fresh, err := info.RefreshPolicy(ctx)
+		if err != nil {
+			return SandboxRunInfo{}, fmt.Errorf("NETWORK_POLICY_UNAVAILABLE: cannot read task policy: %w", err)
+		}
+		info.ScopeDomains = fresh.ScopeDomains
+		info.ScopeCIDRs = fresh.ScopeCIDRs
+		info.DenyRules = fresh.DenyRules
+		info.PolicyRevision = fresh.PolicyRevision
+		return info, nil
 	}
 	if info.RefreshScope != nil {
 		var err error

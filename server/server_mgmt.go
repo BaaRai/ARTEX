@@ -1040,6 +1040,10 @@ func mcpAuthHint(raw json.RawMessage) (scheme, header string) {
 		}
 	}
 	for _, k := range keys {
+		val, ok := env[k].(string)
+		if !ok || strings.TrimSpace(val) == "" {
+			continue
+		}
 		lower := strings.ToLower(k)
 		if strings.Contains(lower, "api") && strings.Contains(lower, "key") {
 			return "apikey", k
@@ -1047,6 +1051,10 @@ func mcpAuthHint(raw json.RawMessage) (scheme, header string) {
 	}
 	for _, k := range keys {
 		if strings.EqualFold(k, "authorization") {
+			continue
+		}
+		val, ok := env[k].(string)
+		if !ok || strings.TrimSpace(val) == "" {
 			continue
 		}
 		lower := strings.ToLower(k)

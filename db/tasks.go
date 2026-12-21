@@ -855,7 +855,10 @@ func (d *DB) SetTerminalStatusGuarded(id int64, status, endReason string) (won b
 UPDATE tasks
    SET status = $1,
        completed_at = COALESCE(completed_at, now()),
-       end_reason = $3
+       end_reason = $3,
+       queued = false,
+       queued_at = NULL,
+       queue_mode = ''
  WHERE id = $2 AND status NOT IN ('done','failed','timeout')`, status, id, endReason)
 	if err != nil {
 		return false, err

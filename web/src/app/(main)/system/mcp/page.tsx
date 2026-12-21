@@ -256,7 +256,9 @@ export default function MCPPage() {
       for (const [rawID, until] of Object.entries(discoveries)) {
         const id = Number(rawID);
         const row = serversRef.current.find((s) => s.id === id);
-        if (row?.last_connect_at || now > until) {
+        const hasCachedTools = (row?.tools?.length ?? 0) > 0;
+        const failed = row?.last_connect_ok === false;
+        if (hasCachedTools || failed || now > until) {
           settledIDs.push(id);
         }
       }
@@ -348,7 +350,8 @@ export default function MCPPage() {
             )));
       const hasCleartextReplacement = rawValue !== "" && !isMaskedPlaceholder;
       const hasExistingAuthValue = rawValue !== "";
-      const authTargetChanged = previous.toLowerCase() !== nextHeader.toLowerCase();
+      const previousMode = editing?.auth_scheme || "none";
+      const authTargetChanged = previousMode !== form.authMode || previous.toLowerCase() !== nextHeader.toLowerCase();
       if (
         form.authMode !== "none" &&
         !form.authValue.trim() &&

@@ -257,8 +257,15 @@ CREATE INDEX IF NOT EXISTS idx_expnodes_frontier ON exploration_nodes(exploratio
 -- bounded digest: a B-tree entry is limited to about a third of a page, and a
 -- long fact detail would otherwise make the INSERT fail. The query compares the
 -- digest AND the exact text, so a digest collision cannot match another fact.
+CREATE OR REPLACE FUNCTION artex_fact_digest(val text)
+RETURNS text
+LANGUAGE sql
+IMMUTABLE
+PARALLEL SAFE
+AS $$ SELECT encode(sha256(convert_to(COALESCE(val, ''), 'UTF8')), 'hex') $$;
+
 CREATE INDEX IF NOT EXISTS idx_exploration_nodes_fact_dedup
-    ON exploration_nodes (exploration_id, md5(payload->>'summary'), md5(COALESCE(payload->>'detail','')))
+    ON exploration_nodes (exploration_id, artex_fact_digest(payload->>'summary'), artex_fact_digest(COALESCE(payload->>'detail','')))
     WHERE kind = 'fact';
 DROP TRIGGER IF EXISTS trg_expnodes_upd ON exploration_nodes;
 CREATE TRIGGER trg_expnodes_upd BEFORE UPDATE ON exploration_nodes

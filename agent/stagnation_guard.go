@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"sort"
 	"strings"
 
@@ -129,6 +130,9 @@ func stagnationIntentMatch(entries []map[string]any, summary, host string) (map[
 				if explicitSetsDiffer(intentExplicitURLTargets(dir), intentExplicitURLTargets(summary)) {
 					continue
 				}
+				if explicitSetsDiffer(intentExplicitMethodRoutes(dir), intentExplicitMethodRoutes(summary)) {
+					continue
+				}
 				// Parameter names are digit-collapsed too: field1 and field2
 				// are different injection targets, not a repeat.
 				if explicitSetsDiffer(intentExplicitQueryParams(dir), intentExplicitQueryParams(summary)) {
@@ -142,7 +146,33 @@ func stagnationIntentMatch(entries []map[string]any, summary, host string) (map[
 			continue
 		}
 		h, _ := e["host"].(string)
-		if h == "" || host == "" || !strings.EqualFold(h, host) {
+		if h == "" {
+			continue
+		}
+		matchedHost := host != "" && strings.EqualFold(h, host)
+		if !matchedHost {
+			for ep := range intentExplicitEndpoints(summary) {
+				if epHost, _, err := net.SplitHostPort(ep); err == nil && strings.EqualFold(h, epHost) {
+					matchedHost = true
+					break
+				}
+			}
+		}
+		if !matchedHost {
+			for tgt := range intentExplicitURLTargets(summary) {
+				if hp, _, ok := strings.Cut(tgt, "/"); ok {
+					if epHost, _, err := net.SplitHostPort(hp); err == nil && strings.EqualFold(h, epHost) {
+						matchedHost = true
+						break
+					}
+					if strings.EqualFold(h, hp) {
+						matchedHost = true
+						break
+					}
+				}
+			}
+		}
+		if !matchedHost {
 			continue
 		}
 		if act, _ := e["action"].(string); act == "verify_or_close" {

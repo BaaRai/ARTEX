@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
@@ -132,6 +133,7 @@ type taskMCPClient struct {
 	name          string
 	timeout       int
 	onUnavailable func(string, error)
+	revoked       atomic.Bool
 }
 
 func connectTaskMCP(ctx context.Context, m *db.MCPServer) (mcpClient, error) {
@@ -161,7 +163,17 @@ func connectTaskMCP(ctx context.Context, m *db.MCPServer) (mcpClient, error) {
 // close a session still used by another agent in the same task.
 func (c *taskMCPClient) Close() error { return nil }
 
+// Revoke stops retained tool closures from invoking the runner after the MCP
+// server entry has been disabled, deleted, or superseded.
+func (c *taskMCPClient) Revoke() error {
+	c.revoked.Store(true)
+	return nil
+}
+
 func (c *taskMCPClient) request(ctx context.Context, req sandbox.MCPRequest) (sandbox.MCPResponse, error) {
+	if c.revoked.Load() {
+		return sandbox.MCPResponse{}, errors.New("MCP client has been revoked")
+	}
 	info, ok := agent.ResolveSandboxRunInfo(ctx)
 	if !ok || info.TaskID != c.taskID {
 		return sandbox.MCPResponse{}, fmt.Errorf("MCP client cannot cross task boundary")

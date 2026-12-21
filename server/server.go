@@ -4202,7 +4202,22 @@ func (s *Server) streamLogsFrom(w http.ResponseWriter, r *http.Request, sink *lo
 	}
 	sendRecent := func(tail, batch int) bool {
 		for {
-			lines, cursor := sink.readWindow(since, tail, batch)
+			limit := batch
+			if since == 0 && tail > 0 {
+				limit = tail
+			}
+			lines, cursor, gap, hasGap := sink.recentWithGap(since, limit, logFilter{})
+			if hasGap {
+				if ctx.Err() != nil || !s.sessionOK(tok) {
+					return false
+				}
+				if !send(gap) {
+					return false
+				}
+				if gap.Seq > since {
+					since = gap.Seq
+				}
+			}
 			if len(lines) == 0 {
 				// A wake-up already covered by replay still checks for logout.
 				return s.sessionOK(tok)
@@ -4226,7 +4241,15 @@ func (s *Server) streamLogsFrom(w http.ResponseWriter, r *http.Request, sink *lo
 	// miss a match behind a filtered-out line.
 	sendFiltered := func(batch int) bool {
 		for {
-			lines, cursor := sink.recentFiltered(since, batch, filter)
+			lines, cursor, gap, hasGap := sink.recentWithGap(since, batch, filter)
+			if hasGap {
+				if ctx.Err() != nil || !s.sessionOK(tok) {
+					return false
+				}
+				if !send(gap) {
+					return false
+				}
+			}
 			for _, l := range lines {
 				if ctx.Err() != nil || !s.sessionOK(tok) {
 					return false
@@ -4239,11 +4262,6 @@ func (s *Server) streamLogsFrom(w http.ResponseWriter, r *http.Request, sink *lo
 			if len(lines) == 0 {
 				return s.sessionOK(tok)
 			}
-		}
-	}
-	if gap, ok := sink.gap(since); ok {
-		if !send(gap) {
-			return
 		}
 	}
 	if filter.empty() {
@@ -5713,6 +5731,7 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 	} else {
 		prov.TokensUnavailable = true
 	}
+	prov.ToolStatsUnavailable = true
 	if s.m.pg != nil {
 		if models, merr := s.m.pg.TokenByModel(t.ID); merr == nil {
 			for _, m := range models {
@@ -5720,12 +5739,11 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if latency, lerr := s.m.pg.ToolLatencyStats(&t.ExpID, ""); lerr == nil {
+			prov.ToolStatsUnavailable = false
 			for _, l := range latency {
 				prov.ToolCalls += l.Calls
 				prov.ToolErrors += l.Errors
 			}
-		} else {
-			prov.ToolStatsUnavailable = true
 		}
 		if servers, serr := s.m.pg.ListMCP(); serr == nil {
 			for _, m := range servers {

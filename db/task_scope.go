@@ -589,7 +589,7 @@ func (s *AssetStore) addScopeInternalChanged(taskID int64, kind, value, reason, 
 		// asking for the same host after every refresh (#1268). Drop a legacy
 		// cidr twin when an ip row already exists, and normalize the row that
 		// remains so later lookups see one approved single-host grant.
-		promoted, err := promoteSingleHostIP(s.execer(), taskID, ts.Net, ts.Source)
+		promoted, changed, err := promoteSingleHostIPDetailed(s.execer(), taskID, ts.Net, ts.Source)
 		if err != nil {
 			return ts, false, err
 		}
@@ -604,7 +604,7 @@ func (s *AssetStore) addScopeInternalChanged(taskID int64, kind, value, reason, 
 					ts.Expanded = persistedExpanded
 				}
 			}
-			return ts, true, nil
+			return ts, changed, nil
 		}
 	}
 	shouldSnapshotCompany := operatorApproved && ts.Kind == "company" && ts.CompanyID != nil

@@ -125,8 +125,9 @@ func (s *Server) discoverAndCacheMCPRow(ctx context.Context, m *db.MCPServer, re
 	// an omitted timeout is stored as the default, and the revision fence
 	// below needs the stored updated_at. A row that no longer exists is never
 	// replaced by that caller copy.
+	snapAllGen := s.activeMCP.SnapshotAllGen()
 	if m.ID != 0 {
-		stored, err := s.loadMCPServer(m.ID)
+		stored, err := s.loadMCPServer(ctx, m.ID)
 		if err != nil {
 			return fmt.Errorf("reload mcp %d before discovery: %w", m.ID, err)
 		}
@@ -143,17 +144,30 @@ func (s *Server) discoverAndCacheMCPRow(ctx context.Context, m *db.MCPServer, re
 	if sandboxBlocksStdioMCP(m) {
 		return fmt.Errorf("stdio MCP servers are not started on the panel while ARTEX_SANDBOX=required; configure an administrator MCP runtime profile on the runner; discovery takes place in a task")
 	}
-	cl, err := connectMCP(ctx, m, s.execPriv)
+	setupCtx, doneSetup, setupOK := s.activeMCP.WatchSetup(ctx, m.ID, m.UpdatedAt, snapAllGen)
+	if !setupOK {
+		log.Printf("[mcp] %s was withdrawn before discovery started; not connecting", m.Name)
+		return errMCPDiscoverySuperseded
+	}
+	cl, err := connectMCP(setupCtx, m, s.execPriv)
+	doneSetup()
 	if err != nil {
-		if !errors.Is(ctx.Err(), context.Canceled) {
+		if !errors.Is(ctx.Err(), context.Canceled) && !s.activeMCP.IsStale(m.ID, m.UpdatedAt, snapAllGen) {
 			s.recordMCPDiscoveryHealth(m, false, err.Error())
 		}
 		return err
 	}
-	defer cl.Close()
+	unregister, registered := s.activeMCP.Register(m.ID, m.UpdatedAt, snapAllGen, cl)
+	if !registered {
+		return errMCPDiscoverySuperseded
+	}
+	defer func() {
+		unregister()
+		_ = cl.Close()
+	}()
 	ts, err := cl.Tools(ctx)
 	if err != nil {
-		if !errors.Is(ctx.Err(), context.Canceled) {
+		if !errors.Is(ctx.Err(), context.Canceled) && !s.activeMCP.IsStale(m.ID, m.UpdatedAt, snapAllGen) {
 			s.recordMCPDiscoveryHealth(m, false, err.Error())
 		}
 		return err
@@ -203,11 +217,11 @@ func (s *Server) discoverAndCacheMCPRow(ctx context.Context, m *db.MCPServer, re
 
 // loadMCPServer returns the stored row with id, or nil when none exists. An
 // error means the list could not be read, which is distinct from a deleted row.
-func (s *Server) loadMCPServer(id int64) (*db.MCPServer, error) {
+func (s *Server) loadMCPServer(ctx context.Context, id int64) (*db.MCPServer, error) {
 	if s == nil || s.m == nil || s.m.pg == nil || id == 0 {
 		return nil, nil
 	}
-	servers, err := s.m.pg.ListMCP()
+	servers, err := s.m.pg.ListMCPContext(ctx)
 	if err != nil {
 		return nil, err
 	}

@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
@@ -134,9 +133,9 @@ func countTaskAllowRules(pg *db.DB, tid int64) int {
 // action: run a no-op command in the task sandbox so the runner re-applies the
 // approved egress scope (recreating the proxy when the policy changed). It cuts
 // in-flight connections to hosts no longer approved, hence the confirmation.
-func (s *Server) egressReconcileLock(taskID string) *sync.Mutex {
-	v, _ := s.egressReconcileMu.LoadOrStore(taskID, &sync.Mutex{})
-	return v.(*sync.Mutex)
+func (s *Server) egressReconcileLock(taskID string) chan struct{} {
+	v, _ := s.egressReconcileMu.LoadOrStore(taskID, make(chan struct{}, 1))
+	return v.(chan struct{})
 }
 
 func (s *Server) taskEgressReconcile(w http.ResponseWriter, r *http.Request) {
@@ -166,12 +165,30 @@ func (s *Server) taskEgressReconcile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "reconcile cuts in-flight connections when the policy changed; resend with confirm=true")
 		return
 	}
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
 	// Serialize per-task egress reconciliation from scope read through runner
 	// apply so an older reconcile request cannot overwrite a newer policy after
-	// a revocation commits.
-	mu := s.egressReconcileLock(id)
-	mu.Lock()
-	defer mu.Unlock()
+	// a revocation commits. Context-aware acquisition lets cancelled callers
+	// exit instead of blocking behind another reconcile.
+	gate := s.egressReconcileLock(id)
+	select {
+	case gate <- struct{}{}:
+		defer func() { <-gate }()
+	case <-ctx.Done():
+		if errors.Is(r.Context().Err(), context.Canceled) {
+			return
+		}
+		writeErr(w, http.StatusGatewayTimeout, "timed out waiting for another egress reconcile")
+		return
+	}
+	if err := ctx.Err(); err != nil {
+		if errors.Is(r.Context().Err(), context.Canceled) {
+			return
+		}
+		writeErr(w, http.StatusGatewayTimeout, "timed out waiting for another egress reconcile")
+		return
+	}
 	lifecycle := t.lifecycleSnapshot()
 	if lifecycle.Paused || lifecycle.Queued || isTerminalStatus(lifecycle.Status) || s.engine.IsPaused(id) {
 		writeErr(w, http.StatusConflict, "task must be running to reconcile egress")
@@ -183,8 +200,6 @@ func (s *Server) taskEgressReconcile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, taskEgressScopeErrorLabel)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
-	defer cancel()
 	// Admit the exec as a running-task operation: reject deleted, draining, or
 	// paused tasks atomically, and compose task-pause cancellation into the
 	// request-derived 60s context without losing its deadline.

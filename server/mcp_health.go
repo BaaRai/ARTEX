@@ -61,7 +61,8 @@ func (s *Server) probeStaleMCPHealth(ctx context.Context) {
 		}
 		// Reload right before connecting: an earlier probe may have taken long
 		// enough for an operator to disable, delete, or change this server.
-		stored, lerr := s.loadMCPServer(m.ID)
+		snapAllGen := s.activeMCP.SnapshotAllGen()
+		stored, lerr := s.loadMCPServer(ctx, m.ID)
 		if lerr != nil || stored == nil || !stored.Enabled || stored.Transport == "" {
 			continue
 		}
@@ -71,7 +72,7 @@ func (s *Server) probeStaleMCPHealth(ctx context.Context) {
 		if sandboxBlocksStdioMCP(stored) || !mcpHealthStale(stored, time.Now()) {
 			continue
 		}
-		s.probeOneMCP(ctx, stored)
+		s.probeOneMCP(ctx, stored, snapAllGen)
 	}
 }
 
@@ -79,27 +80,37 @@ func (s *Server) probeStaleMCPHealth(ctx context.Context) {
 // outcome is fenced on the configuration revision that was probed: an edit made
 // while the probe ran drops the stale result instead of mislabeling the new
 // configuration.
-func (s *Server) probeOneMCP(ctx context.Context, m *db.MCPServer) {
+func (s *Server) probeOneMCP(ctx context.Context, m *db.MCPServer, snapAllGen map[int64]uint64) {
 	pctx, cancel := context.WithTimeout(ctx, mcpConnectTimeout)
 	defer cancel()
+	setupCtx, doneSetup, setupOK := s.activeMCP.WatchSetup(pctx, m.ID, m.UpdatedAt, snapAllGen)
+	if !setupOK {
+		return
+	}
 	start := time.Now()
 	record := func(ok bool, errMsg string) {
 		if _, err := s.m.pg.UpdateMCPHealthTimedAt(m.ID, m.UpdatedAt, ok, errMsg, time.Since(start)); err != nil {
 			log.Printf("[mcp] health probe %s: could not record the outcome: %v", m.Name, err)
 		}
 	}
-	cl, err := connectMCP(pctx, m, s.execPriv)
+	cl, err := connectMCP(setupCtx, m, s.execPriv)
+	doneSetup()
 	if err != nil {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || s.activeMCP.IsStale(m.ID, m.UpdatedAt, snapAllGen) {
 			return
 		}
 		record(false, "probe: "+err.Error())
 		return
 	}
+	unregister, registered := s.activeMCP.Register(m.ID, m.UpdatedAt, snapAllGen, cl)
+	if !registered {
+		return
+	}
+	defer unregister()
 	_, terr := cl.Tools(pctx)
 	_ = cl.Close()
 	if terr != nil {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || s.activeMCP.IsStale(m.ID, m.UpdatedAt, snapAllGen) {
 			return
 		}
 		record(false, "probe tools/list: "+terr.Error())

@@ -3,6 +3,7 @@ package db
 import (
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 var (
@@ -11,7 +12,14 @@ var (
 )
 
 func init() {
-	egressPolicyRev.Store(1)
+	// Seed from wall-clock microseconds so a panel restart advances past any
+	// revision retained by a surviving runner (while staying within JS safe
+	// integer range and strictly monotonic within this process via Add(1)).
+	seed := time.Now().UnixMicro()
+	if seed <= 0 {
+		seed = 1
+	}
+	egressPolicyRev.Store(uint64(seed))
 }
 
 // RLockEgressPolicy acquires a shared lock so reading a task's egress policy

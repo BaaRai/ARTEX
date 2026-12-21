@@ -334,13 +334,34 @@ func intentExplicitEndpoints(s string) map[string]struct{} {
 }
 
 // intentMethodRouteRe pairs an explicit HTTP method with the route immediately
-// following it so swapped method/route combinations remain distinct.
-var intentMethodRouteRe = regexp.MustCompile(`(?i)\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+((?:https?://[^\s"'<>?#]+)?/[^\s"'<>?#]*)`)
+// following it (including any query string) so swapped method/route or
+// route/query combinations remain distinct.
+var intentMethodRouteRe = regexp.MustCompile(`(?i)\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+((?:https?://[^\s"'<>?#]+)?/[^\s"'<>?#]*)(\?[^\s"'<>#]*)?`)
+
+func normalizeMethodRoute(raw, query string) string {
+	route := raw
+	if strings.HasPrefix(strings.ToLower(route), "http://") || strings.HasPrefix(strings.ToLower(route), "https://") {
+		if schemeEnd := strings.Index(route, "://"); schemeEnd >= 0 {
+			scheme := strings.ToLower(route[:schemeEnd])
+			rest := route[schemeEnd+3:]
+			slash := strings.IndexByte(rest, '/')
+			if slash >= 0 {
+				route = scheme + "://" + strings.ToLower(rest[:slash]) + rest[slash:]
+			} else {
+				route = scheme + "://" + strings.ToLower(rest)
+			}
+		}
+	}
+	if query != "" {
+		route += intentURLQueryNames(query)
+	}
+	return route
+}
 
 func intentExplicitMethodRoutes(s string) map[string]struct{} {
 	out := map[string]struct{}{}
 	for _, m := range intentMethodRouteRe.FindAllStringSubmatch(s, -1) {
-		out[strings.ToUpper(m[1])+" "+m[2]] = struct{}{}
+		out[strings.ToUpper(m[1])+" "+normalizeMethodRoute(m[2], m[3])] = struct{}{}
 	}
 	return out
 }
@@ -438,12 +459,12 @@ func intentExplicitQueryParams(s string) map[string]struct{} {
 }
 
 // intentActorLabeledRe matches an explicitly labeled acting identity
-// (actor: alice, user=bob, identity: carol).
-var intentActorLabeledRe = regexp.MustCompile(`(?i)\b(?:actor|user|identity)\s*[:=]\s*([a-z0-9][a-z0-9._-]*)`)
+// (actor: alice, user=bob@example.com, identity: carol).
+var intentActorLabeledRe = regexp.MustCompile(`(?i)\b(?:actor|user|identity)\s*[:=]\s*([a-z0-9][a-z0-9._+-]*(?:@[a-z0-9-]+(?:\.[a-z0-9-]+)*)?)`)
 
 // intentActorTrailingRe matches "as <actor>" at the end of a direction summary
 // or before a trailing purpose/clause delimiter, excluding sentence punctuation.
-var intentActorTrailingRe = regexp.MustCompile(`(?i)\bas\s+([a-z0-9][a-z0-9._-]*?)(?:\s+(?:to|for|in|on|at|with|via|when|after|before)\b|[.,;:]\s|\.?$)`)
+var intentActorTrailingRe = regexp.MustCompile(`(?i)\bas\s+([a-z0-9][a-z0-9._+-]*(?:@[a-z0-9-]+(?:\.[a-z0-9-]+)*)?)(?:\s+(?:to|for|in|on|at|with|via|when|after|before)\b|[.,;:]\s|\.?$)`)
 
 // intentExplicitActors returns the acting identities a summary names.
 func intentExplicitActors(s string) map[string]struct{} {

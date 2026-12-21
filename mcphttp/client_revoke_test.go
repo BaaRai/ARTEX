@@ -34,7 +34,11 @@ func TestRevokeStopsLegacySSEReconnect(t *testing.T) {
 			_, _ = fmt.Fprintf(w, "event: endpoint\ndata: /message-%d\n\n", n)
 			flusher.Flush()
 			if n == 1 {
-				<-initDone
+				select {
+				case <-initDone:
+				case <-r.Context().Done():
+					return
+				}
 				_, _ = fmt.Fprintf(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"%s\",\"capabilities\":{},\"serverInfo\":{\"name\":\"t\"}}}\n\n", legacySSEProtocolVersion)
 				flusher.Flush()
 				select {

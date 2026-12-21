@@ -173,11 +173,8 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 	if !wasTerminal && s.engine.isSettling(t.ID) {
 		return false, fmt.Errorf("%w: task %s", errTaskSettling, t.ID)
 	}
-	if blockTimeoutRevive && isTerminalStatus(lifecycle.Status) {
-		if lifecycle.Status == "timeout" {
-			return false, fmt.Errorf("%w: task %s is timed out and cannot be revived automatically", errTaskTerminal, t.ID)
-		}
-		return false, fmt.Errorf("%w: task %s (%s)", errTaskTerminal, t.ID, lifecycle.Status)
+	if blockTimeoutRevive && lifecycle.Status == "timeout" {
+		return false, fmt.Errorf("%w: task %s is timed out and cannot be revived automatically", errTaskTerminal, t.ID)
 	}
 	if wasTerminal {
 		if err := s.engine.checkPlanBudget(t.ID); err != nil {

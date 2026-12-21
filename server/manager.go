@@ -2040,6 +2040,9 @@ func (m *Manager) SetTaskStatusGuarded(id, status, endReason string, onTerminal 
 	if t := m.tasks[id]; t != nil {
 		t.updateLifecycle(func(state *taskLifecycleState) {
 			state.Status = status
+			state.Queued = false
+			state.QueuedAt = 0
+			state.QueueMode = ""
 			if state.CompletedAt == 0 {
 				state.CompletedAt = time.Now().Unix()
 			}

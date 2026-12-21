@@ -527,14 +527,14 @@ func readJSONLines(r io.Reader, fn func(line []byte)) (int, error) {
 			oversized++
 			line = nil
 		}
+		if err != nil && !errors.Is(err, io.EOF) {
+			return oversized, err
+		}
 		if len(bytes.TrimSpace(line)) > 0 {
 			fn(line)
 		}
 		if errors.Is(err, io.EOF) {
 			return oversized, nil
-		}
-		if err != nil {
-			return oversized, err
 		}
 	}
 }

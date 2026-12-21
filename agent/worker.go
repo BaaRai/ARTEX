@@ -224,52 +224,81 @@ func filterWorkerChatBatch(messages []llm.Message, message string) (fresh string
 	return EncodeWorkerChatBatch(kept), true
 }
 
-// hasWorkerChatMessage reports whether requestID was durably recorded as a
-// top-level user-turn marker or as a member of a structured batch turn.
-// Substrings inside operator message text never match.
+// workerChatTurnFrame extracts the code-owned marker ID and optional batch
+// body from the enclosing frame of a persisted user turn. Embedded marker text
+// inside an operator message body never produces a match.
+func workerChatTurnFrame(msgIdx int, text string) (markerID string, batchBody string, ok bool) {
+	rest := ""
+	switch {
+	case strings.HasPrefix(text, workerChatMarkerPrefix):
+		rest = text
+	case msgIdx == 0:
+		if idx := strings.Index(text, "\n\n"+workerChatMarkerPrefix); idx >= 0 {
+			rest = text[idx+len("\n\n"):]
+		}
+	}
+	if rest == "" {
+		return "", "", false
+	}
+	const markerSuffix = " -->"
+	nl := strings.IndexByte(rest, '\n')
+	if nl < 0 {
+		line := rest
+		if strings.HasPrefix(line, workerChatMarkerPrefix) && strings.HasSuffix(line, markerSuffix) {
+			id := line[len(workerChatMarkerPrefix) : len(line)-len(markerSuffix)]
+			return id, "", id != ""
+		}
+		return "", "", false
+	}
+	line := rest[:nl]
+	if !strings.HasPrefix(line, workerChatMarkerPrefix) || !strings.HasSuffix(line, markerSuffix) {
+		return "", "", false
+	}
+	id := line[len(workerChatMarkerPrefix) : len(line)-len(markerSuffix)]
+	if id == "" {
+		return "", "", false
+	}
+	after := rest[nl+1:]
+	switch {
+	case strings.HasPrefix(after, workerChatBatchIntentLabel):
+		return id, after[len(workerChatBatchIntentLabel):], true
+	case strings.HasPrefix(after, workerChatIntentLabel):
+		return id, "", true
+	case strings.HasPrefix(text, workerChatMarkerPrefix):
+		// Legacy/direct line-0 turn marker without a label still identifies its own turn.
+		return id, "", true
+	default:
+		return "", "", false
+	}
+}
+
+// hasWorkerChatMessage reports whether requestID was durably recorded as the
+// enclosing marker of a persisted user turn or as a member of a structured
+// batch turn. Substrings inside operator message text never match.
 func hasWorkerChatMessage(messages []llm.Message, requestID string) bool {
 	if requestID == "" {
 		return false
 	}
-	marker := workerChatMarker(requestID)
-	for _, message := range messages {
+	for i, message := range messages {
 		if message.Role != llm.RoleUser {
 			continue
 		}
-		text := message.Text()
-		// Top-level marker on a resumed turn (line 0).
-		if strings.HasPrefix(text, marker+"\n") || text == marker {
-			return true
+		frameID, batchBody, ok := workerChatTurnFrame(i, message.Text())
+		if !ok {
+			continue
 		}
-		// Top-level marker on an initial turn (after the opening prompt).
-		if i := strings.Index(text, "\n\n"+marker+"\n"+workerChatIntentLabel); i >= 0 {
-			return true
-		}
-		// Only decode structured batches when the persisted turn carries the
-		// code-owned batch label (never for a single operator message whose
-		// text happens to match batch framing).
-		body := ""
-		switch {
-		case strings.HasPrefix(text, workerChatMarkerPrefix):
-			if idx := strings.Index(text, "\n"+workerChatBatchIntentLabel); idx >= 0 {
-				body = text[idx+len("\n"+workerChatBatchIntentLabel):]
-			}
-		default:
-			if idx := strings.Index(text, "\n\n"+workerChatMarkerPrefix); idx >= 0 {
-				rest := text[idx+len("\n\n"):]
-				if j := strings.Index(rest, "\n"+workerChatBatchIntentLabel); j >= 0 {
-					body = rest[j+len("\n"+workerChatBatchIntentLabel):]
-				}
-			}
-		}
-		if body != "" {
-			if parts, ok := splitWorkerChatBatch(body); ok {
+		if batchBody != "" {
+			if parts, ok := splitWorkerChatBatch(batchBody); ok {
 				for _, p := range parts {
 					if p.ID == requestID {
 						return true
 					}
 				}
 			}
+			continue
+		}
+		if frameID == requestID {
+			return true
 		}
 	}
 	return false
@@ -1145,15 +1174,19 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		if err := resumeSession(s, opts.SessionID); err != nil {
 			return "", tsx.Writes(), err
 		}
-		alreadyRecorded = requestID != "" && hasWorkerChatMessage(s.Messages(), requestID)
-		if !alreadyRecorded && message != "" && IsWorkerChatBatch(ctx) {
+		if message != "" && IsWorkerChatBatch(ctx) {
 			if fresh, ok := filterWorkerChatBatch(s.Messages(), message); ok {
 				if fresh == "" {
 					alreadyRecorded = true
 				} else {
+					alreadyRecorded = false
 					message = fresh
 				}
+			} else {
+				alreadyRecorded = requestID != "" && hasWorkerChatMessage(s.Messages(), requestID)
 			}
+		} else {
+			alreadyRecorded = requestID != "" && hasWorkerChatMessage(s.Messages(), requestID)
 		}
 		if len(s.Messages()) > 0 && message == "" {
 			seedUnlockFromHistory(s.Messages(), def.UnlockSkill)

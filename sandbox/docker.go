@@ -1630,6 +1630,11 @@ func (b *DockerBackend) ensureTaskStateCaptureRev(ctx context.Context, tc *taskC
 		tc.scopeAppliedAt = time.Now().UTC().Format(time.RFC3339)
 		tc.proxyExtraHosts = extraHostsHash
 	}
+	// Advance policyRev as soon as the proxy has the supplied policy applied,
+	// before worker creation/start can fail, so older revisions remain rejected.
+	if policyRev > tc.policyRev {
+		tc.policyRev = policyRev
+	}
 
 	// Recover does not know the proxy's scope. After reconciling the proxy,
 	// start any tracked worker before reusing it, including workers found stopped

@@ -164,6 +164,12 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 	// A policy error clears the initial grants. Refreshes also return the
 	// error so callers can distinguish an unavailable policy from an empty one.
 	info, _ := taskSandboxRunInfoChecked(pg, dataDir, taskID)
+	info.RefreshPolicy = func(ctx context.Context) (agent.SandboxRunInfo, error) {
+		if err := ctx.Err(); err != nil {
+			return agent.SandboxRunInfo{}, err
+		}
+		return taskSandboxRunInfoChecked(pg, dataDir, taskID)
+	}
 	info.RefreshScope = func(ctx context.Context) ([]string, []string, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err

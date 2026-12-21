@@ -134,7 +134,9 @@ func TestRestoreTaskRuntimesRespectsConcurrencyCap(t *testing.T) {
 			allStarted++
 		}
 	}
-	if allStarted < 1 || started > 2 || queued < 1 || started+queued != len(tasks) {
-		t.Fatalf("restore violated cap or admitted nothing: allStarted=%d started=%d queued=%d", allStarted, started, queued)
+	preStarted := allStarted - started
+	wantStarted := min(len(tasks), max(0, 2-preStarted))
+	if started != wantStarted || started > 2 || queued != len(tasks)-wantStarted || started+queued != len(tasks) {
+		t.Fatalf("restore admission mismatch: allStarted=%d preStarted=%d started=%d wantStarted=%d queued=%d", allStarted, preStarted, started, wantStarted, queued)
 	}
 }

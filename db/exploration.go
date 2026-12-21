@@ -1731,8 +1731,8 @@ func (s *ExplorationStore) ExistingFactKeys(keys []FactDedupKey) (map[string]boo
 FROM (VALUES `+strings.Join(vals, ",")+`) AS k(summary, detail)
 JOIN exploration_nodes n
   ON n.exploration_id=$1 AND n.kind='fact'
- AND md5(n.payload->>'summary') = md5(k.summary)
- AND md5(COALESCE(n.payload->>'detail','')) = md5(k.detail)
+ AND artex_fact_digest(n.payload->>'summary') = artex_fact_digest(k.summary)
+ AND artex_fact_digest(COALESCE(n.payload->>'detail','')) = artex_fact_digest(k.detail)
  AND n.payload->>'summary' = k.summary
  AND COALESCE(n.payload->>'detail','') = k.detail`, args...)
 		if err != nil {

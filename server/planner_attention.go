@@ -15,6 +15,7 @@ import (
 // indefinitely with nothing in the transcript. One announcement per stuck
 // fingerprint: a resume or a changed graph re-announces.
 func (e *Engine) notePlanningHeld(ctx context.Context, t *Task) {
+	gen := t.planResets.Load()
 	p, err := t.Store.PlanningProgress(ctx)
 	if err != nil {
 		return
@@ -29,13 +30,14 @@ func (e *Engine) notePlanningHeld(ctx context.Context, t *Task) {
 	// (e.g. an announcement whose append failed) even when the announcement
 	// itself is deduplicated below.
 	e.flushActivityOutbox(t)
-	if prev, ok := e.attention.Load(t.ID); ok && prev == p.Fingerprint {
+	key := fmt.Sprintf("%d:%s", gen, p.Fingerprint)
+	if prev, ok := e.attention.Load(t.ID); ok && prev == key {
 		return
 	}
 	msg := planningHeldMessage(p.Reason, p.Failures, p.NextCheck)
 	log.Printf("[planner] task %s %s", t.ID, msg)
-	if _, persisted := e.emitActivityPersisted(t, db.Activity{Worker: "system", Kind: "text", Summary: msg}); persisted {
-		e.attention.Store(t.ID, p.Fingerprint)
+	if _, persisted := e.emitActivityPersisted(t, db.Activity{Worker: "system", Kind: "text", Summary: msg}); persisted && t.planResets.Load() == gen {
+		e.attention.Store(t.ID, key)
 	}
 }
 

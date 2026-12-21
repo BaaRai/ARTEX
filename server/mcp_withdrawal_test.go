@@ -141,7 +141,7 @@ func TestMCPWithdrawalClosesActiveClients(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = pg.DeleteMCP(id1) })
-	stored1, err := s.loadMCPServer(id1)
+	stored1, err := s.loadMCPServer(context.Background(), id1)
 	if err != nil || stored1 == nil {
 		t.Fatalf("loadMCPServer(%d): %v", id1, err)
 	}
@@ -166,7 +166,7 @@ func TestMCPWithdrawalClosesActiveClients(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = pg.DeleteMCP(id2) })
-	stored2, err := s.loadMCPServer(id2)
+	stored2, err := s.loadMCPServer(context.Background(), id2)
 	if err != nil || stored2 == nil {
 		t.Fatalf("loadMCPServer(%d): %v", id2, err)
 	}
@@ -191,7 +191,7 @@ func TestMCPWithdrawalClosesActiveClients(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = pg.DeleteMCP(id3) })
-	stored3, err := s.loadMCPServer(id3)
+	stored3, err := s.loadMCPServer(context.Background(), id3)
 	if err != nil || stored3 == nil {
 		t.Fatalf("loadMCPServer(%d): %v", id3, err)
 	}

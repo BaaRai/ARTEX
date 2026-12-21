@@ -198,18 +198,26 @@ func wireAgentAugmentWithRegistry(pg *db.DB, skillDir string, hostTools func(con
 				// handshake and the tool listing, and close the client as soon
 				// as it cannot be used.
 				connectCtx, cancelConnect := context.WithTimeout(ctx, mcpConnectTimeout)
+				setupCtx, doneSetup, setupOK := activeMCP.WatchSetup(connectCtx, m.ID, m.UpdatedAt, mcpAllGen)
+				if !setupOK {
+					cancelConnect()
+					continue
+				}
 				if shared {
 					// A prepared shared-browser MCP is a narrowly scoped panel-owned
 					// client: it can only reach the run's authenticated loopback CDP
 					// endpoint, and every browser tool is wrapped by sharedBrowserTool.
-					cl, err = connectPreparedSharedBrowserMCP(connectCtx, dial, priv)
+					cl, err = connectPreparedSharedBrowserMCP(setupCtx, dial, priv)
 				} else {
-					cl, err = connectMCP(connectCtx, dial, priv)
+					cl, err = connectMCP(setupCtx, dial, priv)
 				}
+				doneSetup()
 				cancelConnect()
 				if err != nil {
-					logMCPFailure(m.Name, "connect", err)
-					_ = pg.UpdateMCPHealth(m.ID, false, "connect: "+err.Error())
+					if !activeMCP.IsStale(m.ID, m.UpdatedAt, mcpAllGen) {
+						logMCPFailure(m.Name, "connect", err)
+						_ = pg.UpdateMCPHealth(m.ID, false, "connect: "+err.Error())
+					}
 					continue
 				}
 				unregister, registered := activeMCP.Register(m.ID, m.UpdatedAt, mcpAllGen, cl)

@@ -996,9 +996,13 @@ func (c *Client) call(ctx context.Context, method string, params any) (json.RawM
 	// caller's return. MCP prohibits cancelling "initialize".
 	watchCtx := ctx
 	if method != "initialize" {
-		if c.legacySSE && c.requestTimeout > 0 {
+		if c.requestTimeout > 0 {
 			var timeoutCancel context.CancelFunc
 			watchCtx, timeoutCancel = context.WithTimeout(ctx, c.requestTimeout)
+			defer timeoutCancel()
+		} else if !c.legacySSE && c.http != nil && c.http.Timeout > 0 {
+			var timeoutCancel context.CancelFunc
+			watchCtx, timeoutCancel = context.WithTimeout(ctx, c.http.Timeout)
 			defer timeoutCancel()
 		}
 		stopCancel := context.AfterFunc(watchCtx, func() {
@@ -1160,7 +1164,11 @@ func (c *Client) replyToServer(id any, legacy bool) {
 	}
 	go func() {
 		defer func() { <-c.replySem }()
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		baseCtx := context.Background()
+		if !legacy && c.closeCtx != nil {
+			baseCtx = c.closeCtx
+		}
+		ctx, cancel := context.WithTimeout(baseCtx, 5*time.Second)
 		defer cancel()
 		if legacy && c.streamCtx != nil {
 			// A reply belongs to the stream that asked for it: closing the

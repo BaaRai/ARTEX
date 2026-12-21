@@ -796,6 +796,9 @@ func detectInfoGainStagnationWithOptions(done, facts, findings []*db.Node, ctx s
 		if fp == "" {
 			continue
 		}
+		if hostKey := strings.ToLower(strings.TrimSpace(h)); hostKey != "" {
+			fp = hostKey + "\x00" + fp
+		}
 		d, ok := dirs[fp]
 		if !ok {
 			d = &dirAcc{firstID: n.ID, summary: summ, host: h}
