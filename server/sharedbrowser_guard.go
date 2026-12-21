@@ -52,6 +52,20 @@ func browserMCPProxy(args []string, env map[string]string) (proxy string, caCert
 	return proxy, caCertPath
 }
 
+// browserMCPRowWithProxy returns a per-run copy of the browser MCP row whose
+// --proxy-server is replaced with proxyURL. The copy is never persisted, so
+// task-scoped credentials do not enter the stored/listed MCP configuration.
+func browserMCPRowWithProxy(m *db.MCPServer, proxyURL string) *db.MCPServer {
+	if m == nil || strings.TrimSpace(proxyURL) == "" {
+		return m
+	}
+	cp := *m
+	args := stripProxyArgs(decodeStrSlice(m.Args))
+	args = append(args, "--proxy-server", proxyURL)
+	cp.Args = encodeJSON(args)
+	return &cp
+}
+
 // isPreparedSharedBrowserMCP reports whether the row is the known Playwright
 // browser MCP pointed at the per-run authenticated CDP proxy. Requiring a
 // loopback endpoint prevents this exception from becoming a general stdio
@@ -283,7 +297,11 @@ func prepareSharedBrowserMCP(ctx context.Context, b *sharedBrowser, m *db.MCPSer
 	args := jsonStrSlice(m.Args)
 	proxy, caCertPath := browserMCPProxy(args, jsonStrMap(m.Env))
 	scope := browserProfileScope(ri)
-	if err := b.Ensure(ctx, scope, proxy, caCertPath, holder); err != nil {
+	taskID := ""
+	if ri.TaskID != 0 {
+		taskID = fmt.Sprint(ri.TaskID)
+	}
+	if err := b.EnsureTask(ctx, scope, proxy, caCertPath, holder, taskID); err != nil {
 		if b.cfg.Headed {
 			// Explicit headed mode must not silently run the stock private
 			// headless browser when the shared display/browser is unavailable.

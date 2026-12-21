@@ -41,9 +41,22 @@ func (b *DockerBackend) MCP(ctx context.Context, taskID string, req MCPRequest) 
 	}
 	epoch := tc.mcpEpoch
 	b.mu.Unlock()
-	// The request's block rules are part of the proxy policy, as for Exec: a
-	// call without them would replace the task's proxy by one with no rule.
-	if _, err := b.ensureTaskState(ctx, tc, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, &epoch); err != nil {
+	// The request's block rules and capture state are part of the proxy policy,
+	// as for Exec: a call without them would replace the task's proxy by one
+	// with no rule or no recording chain.
+	capture := req.Capture != nil
+	if capture && b.cfg.CaptureUpstream != "" {
+		if err := b.writeCaptureCA(taskID, req.Capture.CACertPEM); err != nil {
+			return out, fmt.Errorf("write capture CA: %w", err)
+		}
+	}
+	capReq := &captureRequest{}
+	if capture {
+		capReq.on = true
+		capReq.token = req.Capture.Token
+	}
+	tc, err = b.ensureTaskStateCapture(ctx, tc, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, &epoch, capReq)
+	if err != nil {
 		return out, err
 	}
 	// The rules are the proxy's; the bridge in the MCP container has no use
@@ -72,6 +85,9 @@ func (b *DockerBackend) MCP(ctx context.Context, taskID string, req MCPRequest) 
 	if err != nil {
 		return out, err
 	}
+	// Capture state configured the container/proxy above; it must not travel
+	// further into the MCP bridge payload or child-process arguments.
+	req.Capture = nil
 	cleanup := func(ctx context.Context) error {
 		tc.cleanupMu.Lock()
 		defer tc.cleanupMu.Unlock()
@@ -131,7 +147,12 @@ func (b *DockerBackend) ensureMCP(ctx context.Context, tc *taskContainers, name 
 		return "", err
 	}
 	config, _ := json.Marshal(p)
-	fingerprint := fmt.Sprintf("%x", sha256.Sum256(config))
+	captureMounted := tc.capture && b.cfg.CaptureUpstream != ""
+	fingerprintSeed := config
+	if captureMounted {
+		fingerprintSeed = append(append([]byte(nil), config...), []byte("|capture=true")...)
+	}
+	fingerprint := fmt.Sprintf("%x", sha256.Sum256(fingerprintSeed))
 	if m.id != "" {
 		if m.fingerprint == fingerprint && b.startContainer(ctx, m.id) == nil {
 			return m.id, nil
@@ -143,6 +164,14 @@ func (b *DockerBackend) ensureMCP(ctx context.Context, tc *taskContainers, name 
 	}
 	proxy := ProxyName(tc.taskID)
 	env := mcpContainerEnv(proxy)
+	binds := []string{b.hostTaskDir(ctx, tc.taskID) + ":/workspace:rw"}
+	if captureMounted {
+		caPath := WorkerCaptureDir + "/" + captureCAFile
+		for _, k := range captureEnvNames {
+			env = append(env, k+"="+caPath)
+		}
+		binds = append(binds, b.hostCaptureDir(ctx, tc.taskID)+":"+WorkerCaptureDir+":ro")
+	}
 	if len(b.cfg.ADBAllowEndpoints) > 0 {
 		socksURL := fmt.Sprintf("socks5h://%s:%d", proxy, DefaultSocksPort)
 		env = append(env, adbClientEnv(b.cfg.ADBAllowEndpoints[0], socksURL, b.cfg.ADBSerial)...)
@@ -157,7 +186,7 @@ func (b *DockerBackend) ensureMCP(ctx context.Context, tc *taskContainers, name 
 			"Init":           true, // reap orphaned MCP children; Docker owns container teardown
 			"ReadonlyRootfs": true, "CapDrop": []string{"ALL"}, "SecurityOpt": []string{"no-new-privileges:true"},
 			"PidsLimit": int64(256), "Memory": p.MemoryMiB << 20, "MemorySwap": p.MemoryMiB << 20, "NanoCpus": int64(2_000_000_000),
-			"NetworkMode": tc.netName, "Binds": []string{b.hostTaskDir(ctx, tc.taskID) + ":/workspace:rw"},
+			"NetworkMode": tc.netName, "Binds": binds,
 			"Tmpfs": map[string]string{"/tmp": "rw,noexec,nosuid,size=128m", "/home/exec": "rw,noexec,nosuid,size=128m,uid=10001,gid=10001,mode=0700"},
 		},
 	})

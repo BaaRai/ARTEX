@@ -21,6 +21,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Autumn-27/artex/traffic"
 )
 
 // The shared browser.
@@ -84,6 +86,9 @@ type sharedBrowserConfig struct {
 	OperatorLockTimeout time.Duration
 	// Now overrides the clock in tests; nil uses time.Now.
 	Now func() time.Time
+	// TaskProxy creates a loopback browser proxy dedicated to one task. Nil
+	// keeps the previous static-proxy behavior (tests/operator-only setups).
+	TaskProxy func(taskID string) (*traffic.BrowserProxy, error)
 }
 
 // sbPage is one open tab as the server tracks it.
@@ -142,14 +147,16 @@ type sharedBrowser struct {
 	launchMu sync.Mutex // serializes Ensure/stop
 	castMu   sync.Mutex // serializes refreshScreencast
 
-	mu           sync.Mutex
-	cmd          *exec.Cmd
-	conn         *cdpConn
-	cdpProxy     *cdpProxy
-	profileScope string // isolated per-task / per-session scope
-	proxy        string
-	caSPKI       string // SHA-256 base64 SPKI pin of ARTEX's recording CA
-	lastErr      string
+	mu            sync.Mutex
+	cmd           *exec.Cmd
+	conn          *cdpConn
+	cdpProxy      *cdpProxy
+	profileScope  string // isolated per-task / per-session scope
+	proxy         string
+	caSPKI        string // SHA-256 base64 SPKI pin of ARTEX's recording CA
+	taskProxy     *traffic.BrowserProxy
+	taskProxyTask string
+	lastErr       string
 
 	pages    map[string]*sbPage
 	sessions map[string]string // target id → flatten session id
@@ -329,6 +336,10 @@ func sharedBrowserArgs(profileDir, proxy, caSPKI, goos string, headed bool) []st
 		"--no-default-browser-check",
 		"--password-store=basic",
 		"--disable-dev-shm-usage",
+		"--disable-background-networking",
+		"--disable-component-update",
+		"--disable-sync",
+		"--disable-default-apps",
 		fmt.Sprintf("--window-size=%d,%d", sharedBrowserWidth, sharedBrowserHeight),
 	)
 	if goos == "linux" {
@@ -400,6 +411,43 @@ func (b *sharedBrowser) Ensure(ctx context.Context, scope, proxy, caCertPath, ho
 	b.mu.Unlock()
 	b.broadcastStatus()
 	return err
+}
+
+// EnsureTask starts or reuses the shared browser with a loopback proxy
+// dedicated to taskID when a task proxy factory is configured. The shared
+// browser is single-profile at a time; changing task switches the Chromium
+// process to the new task-scoped proxy and closes the previous listener after
+// the new browser is up. A factory error fails closed rather than falling back
+// to an unscoped capture route.
+func (b *sharedBrowser) EnsureTask(ctx context.Context, scope, proxy, caCertPath, holder, taskID string) error {
+	if taskID == "" || b.cfg.TaskProxy == nil {
+		return b.Ensure(ctx, scope, proxy, caCertPath, holder)
+	}
+	b.mu.Lock()
+	existing, existingTask := b.taskProxy, b.taskProxyTask
+	b.mu.Unlock()
+	if existing != nil && existingTask == taskID {
+		return b.Ensure(ctx, scope, existing.URL(), caCertPath, holder)
+	}
+	tp, err := b.cfg.TaskProxy(taskID)
+	if err != nil {
+		return fmt.Errorf("task browser proxy: %w", err)
+	}
+	if tp == nil {
+		return b.Ensure(ctx, scope, proxy, caCertPath, holder)
+	}
+	if err := b.Ensure(ctx, scope, tp.URL(), caCertPath, holder); err != nil {
+		_ = tp.Close()
+		return err
+	}
+	b.mu.Lock()
+	old := b.taskProxy
+	b.taskProxy, b.taskProxyTask = tp, taskID
+	b.mu.Unlock()
+	if old != nil {
+		_ = old.Close()
+	}
+	return nil
 }
 
 // IssueMCPEndpoint ensures the authenticated server-side CDP proxy is running
@@ -610,6 +658,13 @@ func (b *sharedBrowser) Stop() {
 	b.launchMu.Lock()
 	defer b.launchMu.Unlock()
 	b.stopLocked()
+	b.mu.Lock()
+	tp := b.taskProxy
+	b.taskProxy, b.taskProxyTask = nil, ""
+	b.mu.Unlock()
+	if tp != nil {
+		_ = tp.Close()
+	}
 }
 
 // Running reports whether the browser is up.
