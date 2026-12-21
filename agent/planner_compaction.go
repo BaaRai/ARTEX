@@ -166,7 +166,7 @@ func compactHeaderFactInfo(m map[string]any) plannerFactSurfaceInfo {
 	info := plannerFactSurfaceInfo{
 		summary:  plannerTruncateRedacted(rawSummary, plannerCompactionSummaryMax),
 		outcome:  strings.ToLower(strings.TrimSpace(stringish(m["outcome"]))),
-		preserve: stateBearingFactRe.MatchString(rawSummary),
+		preserve: stateBearingFactRe.MatchString(rawSummary) || isPositiveBypassOrSuccessText(rawSummary),
 	}
 	var labeledScope *VerifiedScope
 	if raw, ok := m["verified_scope"].(string); ok && strings.TrimSpace(raw) != "" {
@@ -215,8 +215,8 @@ func compactHeaderFactInfo(m map[string]any) plannerFactSurfaceInfo {
 			info.status = st
 		}
 	}
-	info.negative = info.outcome == "negative" || info.outcome == "blocked" || info.outcome == "incomplete" ||
-		(info.outcome == "" && info.status >= 400)
+	info.negative = info.outcome == "negative" ||
+		(info.outcome == "" && !info.preserve && (labeledScope != nil || info.status >= 400))
 	return info
 }
 
@@ -229,6 +229,10 @@ func scopeKey(s VerifiedScope) string {
 	st := "-"
 	if s.Status > 0 {
 		st = strconv.Itoa(s.Status)
+	}
+	method := strings.ToUpper(strings.TrimSpace(s.Method))
+	if method != "" {
+		return s.Principal + "/" + s.Mode + "/" + method + ":" + st
 	}
 	return s.Principal + "/" + s.Mode + ":" + st
 }

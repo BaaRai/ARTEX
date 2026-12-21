@@ -407,3 +407,122 @@ func TestPlannerCompactionPayloadStaysInsideDataEnvelope(t *testing.T) {
 		t.Fatalf("spoofed envelope marker survived neutralisation:\n%s", rendered)
 	}
 }
+
+func TestPositiveBypassNotTaggedNegativeAndSecretHostsPathsRedacted(t *testing.T) {
+	// Positive facts mentioning "403 bypass" or "not blocked" must never be
+	// classified as negative/blocking, whether outcome=verified or omitted.
+	for _, tc := range []struct {
+		outcome string
+		summary string
+	}{
+		{"verified", "403 bypass on GET /admin via X-Original-URL"},
+		{"", "403 bypass on GET /admin via X-Original-URL returned 200"},
+		{"verified", "WAF not blocked on POST /search; SQLi confirmed"},
+		{"", "Request not blocked by WAF on POST /search"},
+		{"", "Endpoint does not check CSRF token on POST /profile"},
+	} {
+		if isNegativeOrBlockingFact(tc.outcome, tc.summary, "", factNegationAudit{}, AuditNegationClaim(tc.summary)) {
+			t.Fatalf("positive fact misclassified as negative: outcome=%q summary=%q", tc.outcome, tc.summary)
+		}
+	}
+
+	// Genuine negative/failed-bypass facts still classify as negative.
+	for _, tc := range []struct {
+		outcome string
+		summary string
+	}{
+		{"negative", "GET /admin returned 403"},
+		{"", "GET /admin returned 403 Forbidden"},
+		{"", "403 bypass failed on GET /admin"},
+		{"", "POST /search is not vulnerable to SQLi"},
+	} {
+		if !isNegativeOrBlockingFact(tc.outcome, tc.summary, "", factNegationAudit{}, AuditNegationClaim(tc.summary)) {
+			t.Fatalf("negative fact missed: outcome=%q summary=%q", tc.outcome, tc.summary)
+		}
+	}
+
+	// Compaction must keep positive bypass facts intact and must not put
+	// positive bypass or blocked/incomplete facts into tested_negative.
+	doneIntents := make([]map[string]any, 0, 13)
+	for i := 0; i < 13; i++ {
+		doneIntents = append(doneIntents, map[string]any{
+			"id":      1000 + i,
+			"state":   "done",
+			"summary": fmt.Sprintf("GET https://api.example.test/admin probe %d", i),
+		})
+	}
+	st403 := 403
+	recentFacts := []map[string]any{
+		{
+			"id":                2001,
+			"outcome":           "negative",
+			"summary":           "GET /admin returned 403",
+			"observation_scope": &FactObservationScope{Host: "api.example.test", Path: "/admin", Method: "GET", Actor: "anon", StatusCode: &st403},
+		},
+		{
+			"id":                2002,
+			"outcome":           "negative",
+			"summary":           "POST /admin returned 403",
+			"observation_scope": &FactObservationScope{Host: "api.example.test", Path: "/admin", Method: "POST", Actor: "anon", StatusCode: &st403},
+		},
+		{
+			"id":                2003,
+			"outcome":           "blocked",
+			"summary":           "DELETE /admin blocked by hook",
+			"observation_scope": &FactObservationScope{Host: "api.example.test", Path: "/admin", Method: "DELETE", Actor: "anon"},
+		},
+		{
+			"id":                2004,
+			"outcome":           "",
+			"summary":           "403 bypass on /admin via X-Original-URL BYPASS-MUST-SURVIVE",
+			"observation_scope": &FactObservationScope{Host: "api.example.test", Path: "/admin", Method: "GET", Actor: "anon"},
+		},
+	}
+	out := compactPlannerOverviewHistory(map[string]any{
+		"task":                map[string]any{"goal": "verify compaction safety"},
+		"done_intents_total":  13,
+		"facts":               25,
+		"recent_done_intents": doneIntents,
+		"recent_facts":        recentFacts,
+	})
+	rendered := renderGraphOverview(out, newDataEnvelope())
+	if !strings.Contains(rendered, "BYPASS-MUST-SURVIVE") {
+		t.Fatalf("positive bypass fact lost during compaction:\n%s", rendered)
+	}
+	digests, _ := out["endpoint_state_digests"].([]EndpointStateDigest)
+	if len(digests) != 1 {
+		t.Fatalf("digests = %+v", digests)
+	}
+	joined := strings.Join(digests[0].TestedNegative, ",")
+	if !strings.Contains(joined, "anon/sequential/GET:403") || !strings.Contains(joined, "anon/sequential/POST:403") {
+		t.Fatalf("tested_negative missing per-method entries: %v", digests[0].TestedNegative)
+	}
+	if strings.Contains(joined, "DELETE") {
+		t.Fatalf("blocked fact entered tested_negative: %v", digests[0].TestedNegative)
+	}
+
+	// Secret userinfo in bare host and reset/token path segments must never leak.
+	for _, rawHost := range []string{
+		"admin:SuperSecretPass99@api.example.test:8443",
+		"token_secret_abc@api.example.test",
+		"https://user:Pass1234@api.example.test/path",
+	} {
+		got := canonicalWireHost(rawHost)
+		if got != "api.example.test" || strings.Contains(got, "SuperSecret") || strings.Contains(got, "token_secret") || strings.Contains(got, "Pass1234") {
+			t.Fatalf("canonicalWireHost(%q) = %q, want api.example.test", rawHost, got)
+		}
+	}
+	for _, rawPath := range []string{
+		"/reset/ResetSecretToken99",
+		"/token/MyOpaqueBearerValue",
+		"/invite/PrivateInviteCode77",
+	} {
+		got := canonicalRouteTemplate(rawPath)
+		if strings.Contains(got, "ResetSecretToken99") || strings.Contains(got, "MyOpaqueBearerValue") || strings.Contains(got, "PrivateInviteCode77") {
+			t.Fatalf("secret path segment leaked in canonicalRouteTemplate(%q) = %q", rawPath, got)
+		}
+		if !strings.HasSuffix(got, "/[redacted]") {
+			t.Fatalf("canonicalRouteTemplate(%q) = %q, want /[redacted] suffix", rawPath, got)
+		}
+	}
+}

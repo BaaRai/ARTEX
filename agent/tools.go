@@ -2336,7 +2336,10 @@ func (t *ToolSet) recordOneFactWithAudit(it factItem, defaultIntent int64) (int6
 		payload["observation_scope"] = scope
 	}
 	if isNegativeOrBlockingFact(it.Outcome, it.Summary, it.Detail, factNegationAudit{}, AuditNegationClaim(it.Summary)) {
-		sessionScopes := sessionScopeObservationsForFact(t.ts, intent, provActivity)
+		var sessionScopes []sessionScopeObservation
+		if scope != nil || provActivity > 0 {
+			sessionScopes = sessionScopeObservationsForFact(t.ts, intent, provActivity)
+		}
 		if scope != nil || len(sessionScopes) > 0 {
 			vs := factVerifiedScope(scope, sessionScopes)
 			payload["verified_scope"] = vs.Label()

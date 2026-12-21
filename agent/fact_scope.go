@@ -483,18 +483,50 @@ func sanitizeScopePath(raw string) string {
 		}
 		return redactScopePathSegments(s)
 	}
+	if strings.HasPrefix(s, "/") {
+		return redactScopePathSegments(s)
+	}
 	return s
+}
+
+var sensitiveScopePathParents = map[string]bool{
+	"reset":          true,
+	"reset-password": true,
+	"token":          true,
+	"tokens":         true,
+	"session":        true,
+	"sessions":       true,
+	"secret":         true,
+	"secrets":        true,
+	"auth":           true,
+	"key":            true,
+	"keys":           true,
+	"apikey":         true,
+	"api-key":        true,
+	"magic":          true,
+	"invite":         true,
+	"verify":         true,
+	"credential":     true,
+	"credentials":    true,
+	"password":       true,
+	"passwd":         true,
+	"oauth":          true,
 }
 
 func redactScopePathSegments(p string) string {
 	parts := strings.Split(p, "/")
+	prevSensitive := false
 	for i, seg := range parts {
 		if seg == "" || seg == scopeRedactedValue {
+			prevSensitive = false
 			continue
 		}
-		if containsSensitiveScopeValue(seg) || strings.Contains(seg, "=") {
+		if prevSensitive || containsSensitiveScopeValue(seg) || strings.Contains(seg, "=") {
 			parts[i] = scopeRedactedValue
+			prevSensitive = false
+			continue
 		}
+		prevSensitive = sensitiveScopePathParents[strings.ToLower(seg)]
 	}
 	return strings.Join(parts, "/")
 }
@@ -739,15 +771,20 @@ func parseRawWireRequest(raw string) (method, path, host string, auth []string, 
 }
 
 func canonicalWireHost(raw string) string {
-	h := strings.ToLower(strings.TrimSpace(raw))
+	h := sanitizeScopeHost(raw)
 	if h == "" {
 		return ""
 	}
-	if u, err := url.Parse(h); err == nil && u.Host != "" {
-		h = u.Host
-	}
-	if host, _, err := net.SplitHostPort(h); err == nil {
-		h = host
+	if strings.HasPrefix(h, "[") {
+		if host, _, err := net.SplitHostPort(h); err == nil {
+			h = host
+		} else if strings.HasSuffix(h, "]") {
+			h = h[1 : len(h)-1]
+		}
+	} else if strings.Count(h, ":") == 1 {
+		if host, _, err := net.SplitHostPort(h); err == nil {
+			h = host
+		}
 	}
 	return strings.TrimSuffix(strings.TrimSpace(h), ".")
 }
@@ -1200,8 +1237,27 @@ func sessionScopeObservationsFiltered(ts *db.ExplorationStore, limit int, intent
 	return out
 }
 
+var positiveBypassOrSuccessRe = regexp.MustCompile(`(?i)\b(?:bypass(?:ed|es|ing)?|not\s+blocked|unblocked|not\s+denied|not\s+rejected|succeeded|succeeds|exploitable|vulnerable|access\s+granted|returned\s+20[0-9]|status\s*[:=]?\s*20[0-9]|takeover|rce|sqli\s+confirmed|xss\s+confirmed|ssrf\s+confirmed)\b`)
+
+func isPositiveBypassOrSuccessText(text string) bool {
+	if !positiveBypassOrSuccessRe.MatchString(text) {
+		return false
+	}
+	// Avoid treating explicit negated phrases like "not vulnerable" or "not exploitable" as positive.
+	lower := strings.ToLower(text)
+	for _, neg := range []string{"not vulnerable", "not exploitable", "bypass failed", "failed to bypass", "unable to bypass", "no bypass"} {
+		if strings.Contains(lower, neg) {
+			return false
+		}
+	}
+	return true
+}
+
 func isNegativeOrBlockingFact(outcome, summary, detail string, audit factNegationAudit, textAudit NegationAuditResult) bool {
 	o := strings.ToLower(strings.TrimSpace(outcome))
+	if o == "verified" {
+		return false
+	}
 	if o == "negative" || o == "blocked" || o == "incomplete" {
 		return true
 	}
@@ -1209,7 +1265,10 @@ func isNegativeOrBlockingFact(outcome, summary, detail string, audit factNegatio
 		return true
 	}
 	text := strings.ToLower(summary + " " + detail)
-	for _, marker := range []string{"403", "401", "denied", "forbidden", "refused", "blocked", "not injectable", "no entry", "closed", "not vulnerable", "not exploitable", "does not", "cannot", "unreachable"} {
+	if isPositiveBypassOrSuccessText(text) {
+		return false
+	}
+	for _, marker := range []string{"403", "401", "access denied", "denied", "forbidden", "refused", "blocked", "not injectable", "no entry", "port closed", "not vulnerable", "not exploitable", "unreachable", "rejected"} {
 		if strings.Contains(text, marker) {
 			return true
 		}
