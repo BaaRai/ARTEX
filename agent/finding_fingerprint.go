@@ -160,6 +160,13 @@ func canonicalFindingEndpointKey(corpus string, host string) string {
 		}
 	}
 	paramNames = dedupSortedStrings(paramNames)
+	if pathSig == "" && host != "" {
+		// The asset axis came from a corpus host, and no path of that host was
+		// found. A parameter name alone cannot scope the endpoint: the ones left
+		// come from URLs of other hosts, which this finding is not about, so two
+		// different foreign paths would fingerprint alike.
+		return ""
+	}
 	if pathSig == "" && len(paramNames) == 0 {
 		return ""
 	}

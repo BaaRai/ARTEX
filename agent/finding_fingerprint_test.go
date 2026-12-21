@@ -246,6 +246,23 @@ func TestFindingFingerprintHostAndPathFromOneURL(t *testing.T) {
 		t.Fatalf("a path on the same host must still fingerprint identically: fp1=%q fp2=%q", fp1, fp2)
 	}
 
+	// A parameter name from a rejected URL must not become the whole endpoint
+	// key: two findings whose foreign paths differ would then collide.
+	paramOnlyA := db.RecordFindingInput{
+		VulnClass: "xss",
+		Name:      "Reflected XSS",
+		Summary:   "https://origin.lab.local/ reflects https://target.lab.local/admin/users?field=q",
+	}
+	paramOnlyB := db.RecordFindingInput{
+		VulnClass: "xss",
+		Name:      "Reflected XSS",
+		Summary:   "https://origin.lab.local/ reflects https://target.lab.local/api/search?field=q",
+	}
+	fpA, fpB := FindingFingerprint(paramOnlyA), FindingFingerprint(paramOnlyB)
+	if fpA != "" || fpB != "" {
+		t.Fatalf("a parameter from another host's URL must not scope the endpoint: a=%q b=%q", fpA, fpB)
+	}
+
 	// Declared asset IDs name the asset themselves, so the endpoint may come
 	// from any URL in the finding.
 	byID := db.RecordFindingInput{
