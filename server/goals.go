@@ -480,8 +480,13 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 		} else {
 			// A contract miss (or any other decomposition failure) must not kill the
 			// task: if the run already committed goals via set_goals, preserve them
-			// instead of duplicating or mixing in the raw goal.
-			if existing, lerr := t.Store.ListByKind(db.KindGoal, 100); lerr == nil && len(existing) > 0 {
+			// instead of duplicating or mixing in the raw goal. Do not treat a read
+			// failure as "no goals committed" or seedRawGoal would duplicate them.
+			existing, lerr := t.Store.ListByKind(db.KindGoal, 100)
+			if lerr != nil {
+				return nil, fmt.Errorf("goal decomposition failed (%w) and checking committed goals failed: %w", err, lerr)
+			}
+			if len(existing) > 0 {
 				var specs []goalSpec
 				for _, g := range existing {
 					if g.State == "retired" {

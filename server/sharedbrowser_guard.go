@@ -57,6 +57,11 @@ var playwrightMCPValueFlags = map[string]bool{
 	"--browser": true, "--proxy-server": true, "--proxy-bypass": true,
 	"--cdp-endpoint": true, "--user-data-dir": true, "--executable-path": true,
 	"--storage-state": true, "--device": true, "--user-agent": true, "--caps": true,
+	"--config": true, "--allowed-origins": true, "--blocked-origins": true,
+	"--output-dir": true, "--secrets": true, "--init-script": true,
+	"--viewport-size": true, "--cdp-header": true,
+	"--timeout-action": true, "--timeout-navigation": true,
+	"--host": true, "--port": true,
 }
 
 // isPlaywrightMCPInvocation reports whether command is the Playwright MCP

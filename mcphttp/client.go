@@ -103,6 +103,11 @@ type Client struct {
 	// toolsDirty records a notifications/tools/list_changed from the server so
 	// a later Tools() call knows the cached list is stale.
 	toolsDirty atomic.Bool
+	// closed marks the client as closed/revoked so Close and Revoke are
+	// idempotent and no further outbound calls are initiated.
+	closed      atomic.Bool
+	closeCtx    context.Context
+	closeCancel context.CancelFunc
 	// replySem bounds the ping replies in flight: answering the server must not
 	// block the reader that dispatches call responses, nor grow without bound.
 	replySem chan struct{}
@@ -264,15 +269,19 @@ func NewWithOptions(ctx context.Context, server, url string, headers map[string]
 		}
 	}
 	hc := &http.Client{Timeout: timeout, CheckRedirect: redirectPolicy(base), Transport: mcpTransport(opts.Insecure, roots)}
+	closeCtx, closeCancel := context.WithCancel(context.Background())
 	c := &Client{
-		server:   server,
-		url:      url,
-		headers:  cleanHeaders,
-		http:     hc,
-		protocol: protocolVersion,
-		replySem: make(chan struct{}, mcpMaxConcurrentReplies),
+		server:      server,
+		url:         url,
+		headers:     cleanHeaders,
+		http:        hc,
+		protocol:    protocolVersion,
+		replySem:    make(chan struct{}, mcpMaxConcurrentReplies),
+		closeCtx:    closeCtx,
+		closeCancel: closeCancel,
 	}
 	if err := c.initialize(ctx); err != nil {
+		closeCancel()
 		return nil, err
 	}
 	return c, nil
@@ -915,6 +924,24 @@ func (c *Client) Call(ctx context.Context, tool string, args any) (string, error
 // Close terminates the MCP session best-effort (DELETE with the session id, per the
 // Streamable HTTP spec). Servers that don't track sessions simply ignore it.
 func (c *Client) Close() error {
+	return c.closeClient(true)
+}
+
+// Revoke withdraws the client immediately without sending a credential-bearing
+// DELETE: it stops active SSE streams/reconnects, cancels in-flight Streamable
+// HTTP requests, and rejects subsequent calls. Safe to call multiple times or
+// concurrently with Close.
+func (c *Client) Revoke() error {
+	return c.closeClient(false)
+}
+
+func (c *Client) closeClient(sendSessionDelete bool) error {
+	if !c.closed.CompareAndSwap(false, true) {
+		return nil
+	}
+	if c.closeCancel != nil {
+		c.closeCancel()
+	}
 	if c.legacySSE {
 		if c.streamCancel != nil {
 			c.streamCancel()
@@ -930,6 +957,9 @@ func (c *Client) Close() error {
 		case <-c.streamDone:
 		case <-time.After(time.Second):
 		}
+		return nil
+	}
+	if !sendSessionDelete {
 		return nil
 	}
 	c.mu.Lock()
@@ -964,15 +994,24 @@ func (c *Client) call(ctx context.Context, method string, params any) (json.RawM
 	// Tell the server when a request is abandoned: without it a cancelled
 	// tools/call keeps running remotely. Best effort, bounded, never blocks the
 	// caller's return. MCP prohibits cancelling "initialize".
+	watchCtx := ctx
 	if method != "initialize" {
-		stopCancel := context.AfterFunc(ctx, func() {
+		if c.legacySSE && c.requestTimeout > 0 {
+			var timeoutCancel context.CancelFunc
+			watchCtx, timeoutCancel = context.WithTimeout(ctx, c.requestTimeout)
+			defer timeoutCancel()
+		}
+		stopCancel := context.AfterFunc(watchCtx, func() {
+			if c.closed.Load() {
+				return
+			}
 			nctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			_ = c.notify(nctx, "notifications/cancelled", map[string]any{"requestId": id, "reason": "client cancelled the request"})
 		})
 		defer stopCancel()
 	}
-	resp, err := c.roundTrip(ctx, rpcRequest{JSONRPC: "2.0", ID: id, Method: method, Params: params}, true)
+	resp, err := c.roundTrip(watchCtx, rpcRequest{JSONRPC: "2.0", ID: id, Method: method, Params: params}, true)
 	if err != nil {
 		return nil, err
 	}
@@ -994,6 +1033,9 @@ func (c *Client) notify(ctx context.Context, method string, params any) error {
 // server replies 202 Accepted with no body. Otherwise the reply is parsed from JSON
 // or from an SSE stream, whichever the server chose.
 func (c *Client) roundTrip(ctx context.Context, body rpcRequest, expectResp bool) (*rpcResponse, error) {
+	if c.closed.Load() {
+		return nil, errors.New("mcp client closed")
+	}
 	if c.legacySSE {
 		return c.legacyRoundTrip(ctx, body, expectResp)
 	}
@@ -1001,7 +1043,15 @@ func (c *Client) roundTrip(ctx context.Context, body rpcRequest, expectResp bool
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, bytes.NewReader(data))
+	reqCtx := ctx
+	if c.closeCtx != nil {
+		var cancel context.CancelFunc
+		reqCtx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		stop := context.AfterFunc(c.closeCtx, cancel)
+		defer stop()
+	}
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, c.url, bytes.NewReader(data))
 	if err != nil {
 		return nil, err
 	}

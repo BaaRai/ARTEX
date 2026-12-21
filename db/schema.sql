@@ -956,6 +956,8 @@ ALTER TABLE mcp_servers ADD COLUMN IF NOT EXISTS last_connect_err TEXT;
 ALTER TABLE mcp_servers ADD COLUMN IF NOT EXISTS last_connect_ms INTEGER;
 ALTER TABLE mcp_servers ADD COLUMN IF NOT EXISTS ca_cert TEXT;
 ALTER TABLE mcp_servers ADD COLUMN IF NOT EXISTS eager_schema BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE mcp_servers ADD COLUMN IF NOT EXISTS auth_scheme TEXT;
+ALTER TABLE mcp_servers ADD COLUMN IF NOT EXISTS auth_header TEXT;
 -- updated_at is the configuration revision the discovery and probe fences
 -- compare, so a health-only update (last_connect_*) must not advance it: a
 -- discovery that succeeded during a health probe would otherwise be discarded
@@ -963,10 +965,12 @@ ALTER TABLE mcp_servers ADD COLUMN IF NOT EXISTS eager_schema BOOLEAN NOT NULL D
 CREATE OR REPLACE FUNCTION set_mcp_config_updated_at() RETURNS trigger AS $$
 BEGIN
     IF (NEW.name, NEW.transport, NEW.command, NEW.args, NEW.env, NEW.url,
-        NEW.enabled, NEW.insecure, NEW.timeout_seconds, NEW.ca_cert, NEW.eager_schema)
+        NEW.enabled, NEW.insecure, NEW.timeout_seconds, NEW.ca_cert, NEW.eager_schema,
+        NEW.auth_scheme, NEW.auth_header)
        IS DISTINCT FROM
        (OLD.name, OLD.transport, OLD.command, OLD.args, OLD.env, OLD.url,
-        OLD.enabled, OLD.insecure, OLD.timeout_seconds, OLD.ca_cert, OLD.eager_schema) THEN
+        OLD.enabled, OLD.insecure, OLD.timeout_seconds, OLD.ca_cert, OLD.eager_schema,
+        OLD.auth_scheme, OLD.auth_header) THEN
         NEW.updated_at = now();
     ELSE
         NEW.updated_at = OLD.updated_at;

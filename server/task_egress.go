@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
@@ -133,6 +134,11 @@ func countTaskAllowRules(pg *db.DB, tid int64) int {
 // action: run a no-op command in the task sandbox so the runner re-applies the
 // approved egress scope (recreating the proxy when the policy changed). It cuts
 // in-flight connections to hosts no longer approved, hence the confirmation.
+func (s *Server) egressReconcileLock(taskID string) *sync.Mutex {
+	v, _ := s.egressReconcileMu.LoadOrStore(taskID, &sync.Mutex{})
+	return v.(*sync.Mutex)
+}
+
 func (s *Server) taskEgressReconcile(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	tid, err := strconv.ParseInt(id, 10, 64)
@@ -160,6 +166,12 @@ func (s *Server) taskEgressReconcile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "reconcile cuts in-flight connections when the policy changed; resend with confirm=true")
 		return
 	}
+	// Serialize per-task egress reconciliation from scope read through runner
+	// apply so an older reconcile request cannot overwrite a newer policy after
+	// a revocation commits.
+	mu := s.egressReconcileLock(id)
+	mu.Lock()
+	defer mu.Unlock()
 	lifecycle := t.lifecycleSnapshot()
 	if lifecycle.Paused || lifecycle.Queued || isTerminalStatus(lifecycle.Status) || s.engine.IsPaused(id) {
 		writeErr(w, http.StatusConflict, "task must be running to reconcile egress")
@@ -191,7 +203,8 @@ func (s *Server) taskEgressReconcile(w http.ResponseWriter, r *http.Request) {
 	resp, err := s.sandboxClient.Exec(ctx, id, sandbox.ExecRequest{
 		Argv: []string{"true"}, Workdir: "/workspace", TimeoutMS: 30000,
 		ScopeDomains: info.ScopeDomains, ScopeCIDRs: info.ScopeCIDRs, DenyRules: info.DenyRules,
-		Capture: agent.SandboxCaptureForExec(),
+		PolicyRevision: info.PolicyRevision,
+		Capture:        agent.SandboxCaptureForExec(),
 	})
 	if err != nil {
 		writeErr(w, 502, "reconcile exec failed: "+err.Error())
@@ -215,8 +228,9 @@ func (s *Server) taskEgressReconcile(w http.ResponseWriter, r *http.Request) {
 	// them, so an absent list proves nothing.
 	writeJSON(w, 200, map[string]any{
 		"ok":                   true,
-		"policy_fully_applied": resp.PolicyAcknowledged && len(resp.DroppedScope) == 0,
+		"policy_fully_applied": resp.PolicyAcknowledged && !resp.PolicyStale && len(resp.DroppedScope) == 0,
 		"policy_acknowledged":  resp.PolicyAcknowledged,
+		"policy_stale":         resp.PolicyStale,
 		"dropped_scope":        resp.DroppedScope,
 	})
 }

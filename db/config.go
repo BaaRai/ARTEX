@@ -887,6 +887,8 @@ type MCPServer struct {
 	// instead of withholding them until they are searched for (default false,
 	// the pre-existing deferred behaviour). Skill-gated servers stay deferred.
 	EagerSchema    bool       `json:"eager_schema,omitempty"`
+	AuthScheme     string     `json:"auth_scheme,omitempty"`
+	AuthHeader     string     `json:"auth_header,omitempty"`
 	LastConnectAt  *time.Time `json:"last_connect_at,omitempty"`
 	LastConnectOK  *bool      `json:"last_connect_ok,omitempty"`
 	LastConnectErr *string    `json:"last_connect_err,omitempty"`
@@ -902,7 +904,7 @@ func (d *DB) ListMCP() ([]*MCPServer, error) {
 // ListMCPContext is ListMCP bounded by ctx, so a disconnected caller does not
 // leave the queries running.
 func (d *DB) ListMCPContext(ctx context.Context) ([]*MCPServer, error) {
-	rows, err := d.QueryContext(ctx, `SELECT id,name,transport,COALESCE(command,''),args,env,COALESCE(url,''),enabled,insecure,COALESCE(timeout_seconds,120),last_connect_at,last_connect_ok,last_connect_err,last_connect_ms,COALESCE(ca_cert,''),eager_schema,updated_at FROM mcp_servers ORDER BY id`)
+	rows, err := d.QueryContext(ctx, `SELECT id,name,transport,COALESCE(command,''),args,env,COALESCE(url,''),enabled,insecure,COALESCE(timeout_seconds,120),last_connect_at,last_connect_ok,last_connect_err,last_connect_ms,COALESCE(ca_cert,''),eager_schema,COALESCE(auth_scheme,''),COALESCE(auth_header,''),updated_at FROM mcp_servers ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -910,7 +912,7 @@ func (d *DB) ListMCPContext(ctx context.Context) ([]*MCPServer, error) {
 	for rows.Next() {
 		var m MCPServer
 		var args, env []byte
-		if err := rows.Scan(&m.ID, &m.Name, &m.Transport, &m.Command, &args, &env, &m.URL, &m.Enabled, &m.Insecure, &m.TimeoutSeconds, &m.LastConnectAt, &m.LastConnectOK, &m.LastConnectErr, &m.LastConnectMs, &m.CACert, &m.EagerSchema, &m.UpdatedAt); err != nil {
+		if err := rows.Scan(&m.ID, &m.Name, &m.Transport, &m.Command, &args, &env, &m.URL, &m.Enabled, &m.Insecure, &m.TimeoutSeconds, &m.LastConnectAt, &m.LastConnectOK, &m.LastConnectErr, &m.LastConnectMs, &m.CACert, &m.EagerSchema, &m.AuthScheme, &m.AuthHeader, &m.UpdatedAt); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -1231,16 +1233,16 @@ func (d *DB) SaveMCPResetting(m *MCPServer, reset bool) (int64, error) {
 	id := m.ID
 	var oldName string
 	if m.ID == 0 {
-		if err := tx.QueryRow(`INSERT INTO mcp_servers(name,transport,command,args,env,url,enabled,insecure,timeout_seconds,ca_cert,eager_schema) VALUES ($1,$2,NULLIF($3,''),$4,$5,NULLIF($6,''),$7,$8,$9,NULLIF($10,''),$11) RETURNING id`,
-			m.Name, m.Transport, m.Command, args, env, m.URL, m.Enabled, m.Insecure, timeout, m.CACert, m.EagerSchema).Scan(&id); err != nil {
+		if err := tx.QueryRow(`INSERT INTO mcp_servers(name,transport,command,args,env,url,enabled,insecure,timeout_seconds,ca_cert,eager_schema,auth_scheme,auth_header) VALUES ($1,$2,NULLIF($3,''),$4,$5,NULLIF($6,''),$7,$8,$9,NULLIF($10,''),$11,NULLIF($12,''),NULLIF($13,'')) RETURNING id`,
+			m.Name, m.Transport, m.Command, args, env, m.URL, m.Enabled, m.Insecure, timeout, m.CACert, m.EagerSchema, m.AuthScheme, m.AuthHeader).Scan(&id); err != nil {
 			return 0, err
 		}
 	} else {
 		if err := tx.QueryRow(`SELECT name FROM mcp_servers WHERE id=$1 FOR UPDATE`, m.ID).Scan(&oldName); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return 0, err
 		}
-		if _, err := tx.Exec(`UPDATE mcp_servers SET name=$1,transport=$2,command=NULLIF($3,''),args=$4,env=$5,url=NULLIF($6,''),enabled=$7,insecure=$8,timeout_seconds=$9,ca_cert=NULLIF($10,''),eager_schema=$11 WHERE id=$12`,
-			m.Name, m.Transport, m.Command, args, env, m.URL, m.Enabled, m.Insecure, timeout, m.CACert, m.EagerSchema, m.ID); err != nil {
+		if _, err := tx.Exec(`UPDATE mcp_servers SET name=$1,transport=$2,command=NULLIF($3,''),args=$4,env=$5,url=NULLIF($6,''),enabled=$7,insecure=$8,timeout_seconds=$9,ca_cert=NULLIF($10,''),eager_schema=$11,auth_scheme=NULLIF($12,''),auth_header=NULLIF($13,'') WHERE id=$14`,
+			m.Name, m.Transport, m.Command, args, env, m.URL, m.Enabled, m.Insecure, timeout, m.CACert, m.EagerSchema, m.AuthScheme, m.AuthHeader, m.ID); err != nil {
 			return 0, err
 		}
 		if err := renameMCPVisibilityTx(tx, m.ID, oldName, m.Name); err != nil {
@@ -1290,8 +1292,8 @@ func (d *DB) SaveMCPAtResetting(m *MCPServer, revision time.Time, reset bool) (b
 		}
 		return false, err
 	}
-	res, err := tx.Exec(`UPDATE mcp_servers SET name=$1,transport=$2,command=NULLIF($3,''),args=$4,env=$5,url=NULLIF($6,''),enabled=$7,insecure=$8,timeout_seconds=$9,ca_cert=NULLIF($10,''),eager_schema=$11 WHERE id=$12 AND updated_at=$13`,
-		m.Name, m.Transport, m.Command, args, env, m.URL, m.Enabled, m.Insecure, timeout, m.CACert, m.EagerSchema, m.ID, revision)
+	res, err := tx.Exec(`UPDATE mcp_servers SET name=$1,transport=$2,command=NULLIF($3,''),args=$4,env=$5,url=NULLIF($6,''),enabled=$7,insecure=$8,timeout_seconds=$9,ca_cert=NULLIF($10,''),eager_schema=$11,auth_scheme=NULLIF($12,''),auth_header=NULLIF($13,'') WHERE id=$14 AND updated_at=$15`,
+		m.Name, m.Transport, m.Command, args, env, m.URL, m.Enabled, m.Insecure, timeout, m.CACert, m.EagerSchema, m.AuthScheme, m.AuthHeader, m.ID, revision)
 	if err != nil {
 		return false, err
 	}
@@ -1466,16 +1468,39 @@ ON CONFLICT (agent_id,resource_kind,resource_id,mcp_tool_name) DO UPDATE SET ena
 	return err
 }
 
+// ErrStaleMCPToolName reports that a per-tool visibility override referenced an
+// MCP tool name whose server prefix does not match the server's current name.
+var ErrStaleMCPToolName = errors.New("mcp tool name does not match the current server name; reload and retry")
+
 // ToggleMCPToolVisibility sets one agent's per-tool override for an MCP server.
 // The override is explicit state (enabled=false is remembered), so toggling it
-// back on is a real decision rather than a missing row.
+// back on is a real decision rather than a missing row. When toolName carries an
+// mcp__ prefix it is validated against the server's current name inside the
+// same transaction so a concurrent rename cannot leave a stale orphaned row.
 func (d *DB) ToggleMCPToolVisibility(agentID, serverID int64, toolName string, on bool) error {
 	if strings.TrimSpace(toolName) == "" {
 		return fmt.Errorf("tool name is required")
 	}
-	_, err := d.Exec(`INSERT INTO agent_visibility(agent_id,resource_kind,resource_id,mcp_tool_name,enabled) VALUES ($1,'mcp',$2,$3,$4)
-ON CONFLICT (agent_id,resource_kind,resource_id,mcp_tool_name) DO UPDATE SET enabled=$4`, agentID, serverID, toolName, on)
-	return err
+	tx, err := d.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var serverName string
+	if err := tx.QueryRow(`SELECT name FROM mcp_servers WHERE id=$1 FOR SHARE`, serverID).Scan(&serverName); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("mcp server %d not found", serverID)
+		}
+		return err
+	}
+	if strings.HasPrefix(toolName, "mcp__") && !strings.HasPrefix(toolName, "mcp__"+serverName+"__") {
+		return ErrStaleMCPToolName
+	}
+	if _, err := tx.Exec(`INSERT INTO agent_visibility(agent_id,resource_kind,resource_id,mcp_tool_name,enabled) VALUES ($1,'mcp',$2,$3,$4)
+ON CONFLICT (agent_id,resource_kind,resource_id,mcp_tool_name) DO UPDATE SET enabled=$4`, agentID, serverID, toolName, on); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // MCPToolVisibility returns the agent's explicit per-tool overrides for one MCP

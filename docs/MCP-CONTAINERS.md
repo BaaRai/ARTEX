@@ -124,9 +124,11 @@ Binding the panel transport to the task egress policy would require moving the
 SSRF and scope checks before the dial (a proxy hides the target address from
 the dial hook). It is not done: it would also break platform MCP servers that
 legitimately sit outside the engagement scope. Operators who need strict task
-scoping should keep remote MCP URLs on dedicated infrastructure, or use
-task-scoped stdio MCP containers (above), which do inherit the task egress
-proxy. The MCP management form states the same boundary next to the URL field.
+scoping should enforce the egress policy independently on any dedicated remote
+MCP service, or use task-scoped stdio MCP containers (above), which do inherit
+the task egress proxy — dedicated hosting alone does not enforce task scope
+because the panel forwards tool arguments outside the proxy. The MCP
+management form states the same boundary next to the URL field.
 
 ## Sessions, failures and verification
 

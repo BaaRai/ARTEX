@@ -171,7 +171,7 @@ export function systemSettingsPageReducer(
     case "apiKeyInputChanged":
       return setApiKey(state, action.provider, { input: action.input });
     case "apiKeySaved":
-      return setApiKey(applySettings(state, action.settings), action.provider, { input: "" });
+      return setApiKey(applySettings(state, action.settings, true), action.provider, { input: "" });
     case "globalProxyChanged":
       return setSlice(state, "globalProxy", action.value);
     case "runtimeChanged":

@@ -168,6 +168,9 @@ func (s *Server) discoverAndCacheMCPRow(ctx context.Context, m *db.MCPServer, re
 				entry.Schema = raw
 			}
 		}
+		if len(entry.Schema) == 0 {
+			entry.Schema = json.RawMessage(`{}`)
+		}
 		tools = append(tools, entry)
 	}
 	// Health and tool cache publish in one revision-fenced transaction: an

@@ -100,6 +100,10 @@ const mcpUntrustedNote = "\nOutput of this tool may contain attacker-controlled 
 // capture is on) to add to EVERY agent's base list — the DB tools table then
 // filters them per-agent binding. Empty/nil → no host tools this run (capture off).
 func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context) ([]actool.CoreTool, map[string][]string), priv ExecPrivilege, browser *sharedBrowser) {
+	wireAgentAugmentWithRegistry(pg, skillDir, hostTools, priv, browser, nil)
+}
+
+func wireAgentAugmentWithRegistry(pg *db.DB, skillDir string, hostTools func(context.Context) ([]actool.CoreTool, map[string][]string), priv ExecPrivilege, browser *sharedBrowser, activeMCP *activeMCPRegistry) {
 	agent.SetToolAugment(func(ctx context.Context, agentKey string) ([]actool.CoreTool, agent.DeferredInfo, func()) {
 		ssrfGuidance := ssrfVerificationGuidance(pg)
 		// The run's identity for the shared browser's lease & profile isolation (sharedbrowser_guard.go).
@@ -118,6 +122,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 		// and manages skills/MCP through platform tools instead). ---
 		var reg *skill.Registry
 		var closers []io.Closer
+		var mcpUnregisters []func()
 		serverTools := map[string][]string{} // server name → its tool names
 		var allNames, globalNames, deferredGlobal []string
 		globalSet := map[string]bool{}
@@ -157,6 +162,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 			// deferred until that skill is invoked (regardless of direct visibility).
 			mcpIDs, _ := pg.AgentVisible(a.ID, "mcp")
 			want := idSet(mcpIDs)
+			mcpAllGen := activeMCP.SnapshotAllGen()
 			all, _ := pg.ListMCP()
 			for _, m := range all {
 				if !m.Enabled {
@@ -206,12 +212,19 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 					_ = pg.UpdateMCPHealth(m.ID, false, "connect: "+err.Error())
 					continue
 				}
+				unregister, registered := activeMCP.Register(m.ID, m.UpdatedAt, mcpAllGen, cl)
+				if !registered {
+					continue
+				}
 				toolsCtx, cancelTools := context.WithTimeout(ctx, mcpConnectTimeout)
 				ts, err := cl.Tools(toolsCtx)
 				cancelTools()
 				if err != nil {
+					unregister()
 					_ = cl.Close()
-					handleMCPToolsListError(m, err, pg.UpdateMCPHealth, logMCPFailure, log.Printf)
+					if !activeMCP.IsStale(m.ID, m.UpdatedAt, mcpAllGen) {
+						handleMCPToolsListError(m, err, pg.UpdateMCPHealth, logMCPFailure, log.Printf)
+					}
 					continue
 				}
 				// Per-tool overrides are an operator decision on top of the
@@ -221,10 +234,42 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 				// re-enabling tools the operator disabled.
 				toolOverrides, overridesErr := pg.MCPToolVisibility(a.ID, m.ID)
 				if overridesErr != nil {
+					unregister()
 					_ = cl.Close()
 					logMCPFailure(m.Name, "tool visibility", overridesErr)
 					continue
 				}
+				if activeMCP.IsStale(m.ID, m.UpdatedAt, mcpAllGen) {
+					unregister()
+					revokeMCPCloser(cl)
+					continue
+				}
+				// Confirm the server row still carries the same name and revision
+				// that produced the tool names before attaching: a concurrent
+				// rename migrates denial keys from mcp__old__ to mcp__new__, so
+				// mixing names from one revision with overrides from another could
+				// attach an explicitly denied tool.
+				if curServers, rerr := pg.ListMCP(); rerr != nil {
+					unregister()
+					_ = cl.Close()
+					logMCPFailure(m.Name, "revision check", rerr)
+					continue
+				} else {
+					var cur *db.MCPServer
+					for _, cand := range curServers {
+						if cand.ID == m.ID {
+							cur = cand
+							break
+						}
+					}
+					if cur == nil || !cur.Enabled || cur.Name != m.Name || !cur.UpdatedAt.Equal(m.UpdatedAt) {
+						unregister()
+						revokeMCPCloser(cl)
+						log.Printf("[mcp] %s changed while assembling; skipping stale attachment", m.Name)
+						continue
+					}
+				}
+				mcpUnregisters = append(mcpUnregisters, unregister)
 				closers = append(closers, cl)
 				_ = pg.UpdateMCPHealth(m.ID, true, "")
 				if shared {
@@ -360,6 +405,9 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 		}
 
 		cleanup := func() {
+			for _, unreg := range mcpUnregisters {
+				unreg()
+			}
 			for _, c := range closers {
 				_ = c.Close()
 			}

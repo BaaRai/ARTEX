@@ -279,3 +279,55 @@ func TestAddIntentRejectsDuplicateInFlight(t *testing.T) {
 		t.Fatalf("same direction on a different asset refused: %s", otherAsset.Flatten())
 	}
 }
+
+func TestFindDuplicateIntentRound4Associations(t *testing.T) {
+	mkNode := func(id int64, summary string) *db.Node {
+		raw, _ := json.Marshal(map[string]any{"summary": summary, "asset_ids": []int64{1}})
+		return &db.Node{ID: id, State: "open", Payload: raw}
+	}
+	cases := []struct {
+		name    string
+		first   string
+		second  string
+		wantDup bool
+	}{
+		{
+			"swapped method/route pairs are distinct",
+			"Inspect GET /login and POST /admin for authorization weaknesses",
+			"Inspect POST /login and GET /admin for authorization weaknesses",
+			false,
+		},
+		{
+			"reordered identical method/route pairs deduplicate",
+			"Inspect GET /login and POST /admin for authorization weaknesses",
+			"Inspect POST /admin and GET /login for authorization weaknesses",
+			true,
+		},
+		{
+			"swapped query params on URLs are distinct",
+			"Inspect https://app.test/login?name=alice and https://app.test/admin?email=alice for injection weaknesses",
+			"Inspect https://app.test/login?email=alice and https://app.test/admin?name=alice for injection weaknesses",
+			false,
+		},
+		{
+			"mixed explicit and schemeless URLs stay distinct",
+			"Inspect https://app.test/login and api.test/admin for authorization weaknesses",
+			"Inspect https://app.test/login and admin.test/admin for authorization weaknesses",
+			false,
+		},
+		{
+			"identical mixed explicit and schemeless URLs deduplicate",
+			"Inspect https://app.test/login and api.test/admin for authorization weaknesses",
+			"Inspect api.test/admin and https://app.test/login for authorization weaknesses",
+			true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := findDuplicateIntent(tc.second, []int64{1}, nil, []*db.Node{mkNode(10, tc.first)}, nil)
+			if (got != nil) != tc.wantDup {
+				t.Fatalf("dup=%v, want %v (first=%q second=%q)", got != nil, tc.wantDup, tc.first, tc.second)
+			}
+		})
+	}
+}

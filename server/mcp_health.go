@@ -65,6 +65,9 @@ func (s *Server) probeStaleMCPHealth(ctx context.Context) {
 		if lerr != nil || stored == nil || !stored.Enabled || stored.Transport == "" {
 			continue
 		}
+		if ctx.Err() != nil {
+			return
+		}
 		if sandboxBlocksStdioMCP(stored) || !mcpHealthStale(stored, time.Now()) {
 			continue
 		}
@@ -87,12 +90,18 @@ func (s *Server) probeOneMCP(ctx context.Context, m *db.MCPServer) {
 	}
 	cl, err := connectMCP(pctx, m, s.execPriv)
 	if err != nil {
+		if ctx.Err() != nil {
+			return
+		}
 		record(false, "probe: "+err.Error())
 		return
 	}
 	_, terr := cl.Tools(pctx)
 	_ = cl.Close()
 	if terr != nil {
+		if ctx.Err() != nil {
+			return
+		}
 		record(false, "probe tools/list: "+terr.Error())
 		return
 	}

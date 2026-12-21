@@ -45,16 +45,14 @@ func blockedReasonFromError(err error) string {
 			return db.IntentBlockedEgressScope
 		}
 	}
-	// Only treat CONNECT 403/407 tunnel refusals as scope denials; 502/503/504
-	// indicate upstream or DNS failures, not policy blocks.
+	// Only treat CONNECT 403/407 tunnel refusals as scope denials; other
+	// statuses (e.g. 500/502/503/504) are upstream/proxy failures.
 	if strings.Contains(msg, "connect tunnel failed") &&
-		!strings.Contains(msg, "response 502") &&
-		!strings.Contains(msg, "response 503") &&
-		!strings.Contains(msg, "response 504") {
+		(strings.Contains(msg, "response 403") || strings.Contains(msg, "response 407")) {
 		return db.IntentBlockedEgressScope
 	}
 	raw := strings.ReplaceAll(err.Error(), "\x00", "")
-	line := strings.TrimSpace(strings.SplitN(raw, "\n", 2)[0])
+	line := strings.ToValidUTF8(strings.TrimSpace(strings.SplitN(raw, "\n", 2)[0]), "\uFFFD")
 	if len(line) > 160 {
 		line = line[:160]
 		for len(line) > 0 && !utf8.ValidString(line) {

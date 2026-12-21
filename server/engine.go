@@ -116,14 +116,15 @@ type Engine struct {
 	// quiet-mode (#79): open-goal fingerprint recorded at the end of the last
 	// completed planning round, per task. Edge-triggered rounds are skipped
 	// while it is unchanged and work is still in flight.
-	goalFP       sync.Map // taskID -> string (sorted open-goal ids joined)
-	attention    sync.Map // taskID -> string, last announced needs_attention fingerprint
-	paused       sync.Map // taskID -> bool, user-paused (planner + workers idle but loops alive)
-	deleting     sync.Map // taskID -> bool, delete barrier (no new task-owned writes)
-	killDataDir  string
-	killExecPriv ExecPrivilege
-	localCleanup func(string, ExecPrivilege) error
-	dropCnt      sync.Map // taskID -> *int64, running count of dropped (unpersistable) activity records
+	goalFP           sync.Map // taskID -> string (sorted open-goal ids joined)
+	attention        sync.Map // taskID -> string, last announced needs_attention fingerprint
+	scopeApprovalGen sync.Map // taskID -> *atomic.Uint64, bumped on committed operator scope approval
+	paused           sync.Map // taskID -> bool, user-paused (planner + workers idle but loops alive)
+	deleting         sync.Map // taskID -> bool, delete barrier (no new task-owned writes)
+	killDataDir      string
+	killExecPriv     ExecPrivilege
+	localCleanup     func(string, ExecPrivilege) error
+	dropCnt          sync.Map // taskID -> *int64, running count of dropped (unpersistable) activity records
 
 	// deleteMu makes installing the delete barrier atomic with registering a new
 	// task operation. Once BeginDelete returns, every admitted writer is reflected
@@ -1195,6 +1196,24 @@ func (e *Engine) ReadyFor(t *Task) bool {
 	return p != nil && w != nil
 }
 
+func (e *Engine) bumpScopeApprovalGen(taskID string) {
+	if e == nil || taskID == "" {
+		return
+	}
+	v, _ := e.scopeApprovalGen.LoadOrStore(taskID, new(atomic.Uint64))
+	v.(*atomic.Uint64).Add(1)
+}
+
+func (e *Engine) scopeApprovalVersion(taskID string) uint64 {
+	if e == nil || taskID == "" {
+		return 0
+	}
+	if v, ok := e.scopeApprovalGen.Load(taskID); ok {
+		return v.(*atomic.Uint64).Load()
+	}
+	return 0
+}
+
 // Run starts the planner loop + N worker loops for a task. The loops always run
 // but no-op until an LLM is configured (so a task created while idle picks up
 // automatically once LLM is set from the UI).
@@ -1941,6 +1960,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		}()
 	}
 	e.BeginLLMCall(t.ID)
+	startScopeGen := e.scopeApprovalVersion(t.ID)
 	var reason harness.TerminalReason
 	var wrote agent.WriteCounts
 	// Each Execute creates its own ToolSet, so its counts cover that attempt
@@ -2218,6 +2238,18 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 			reason = db.IntentBlockedLLMQuota
 		}
 		stateErr = t.Store.SettleIntentClaimBlockedWithCounts(intent.ID, token, reason, writeCounts)
+		// If an operator scope approval committed while this worker was running
+		// (when the intent was still 'running' so the approval reopened 0 rows),
+		// reopen egress-blocked intents now so the earlier refusal cannot strand it.
+		if stateErr == nil && reason == db.IntentBlockedEgressScope &&
+			e.scopeApprovalVersion(t.ID) != startScopeGen && !isTerminalStatus(t.lifecycleSnapshot().Status) {
+			if n, rerr := t.Store.ReopenIntentsByBlockedReason(db.IntentBlockedEgressScope); rerr != nil {
+				log.Printf("[scope] task %s: reopen egress-blocked intents after concurrent approval failed: %v", t.ID, rerr)
+			} else if n > 0 {
+				log.Printf("[scope] task %s: reopened %d egress-blocked intent(s) after concurrent scope approval", t.ID, n)
+				t.Notify()
+			}
+		}
 	} else {
 		stateErr = t.Store.SettleIntentClaimWithCounts(intent.ID, token, state, writeCounts)
 	}

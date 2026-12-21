@@ -1857,6 +1857,48 @@ func (m *Manager) ApplyTaskPause(id string) error {
 	return nil
 }
 
+// EnqueueTaskIfNonTerminal is EnqueueTask gated on a non-terminal persisted
+// status so a task that settled as done/failed/timeout concurrently cannot be
+// left with queued=true. Returns queued=false, err=nil when already terminal.
+func (m *Manager) EnqueueTaskIfNonTerminal(id, mode string) (bool, error) {
+	m.taskStateMu.Lock()
+	defer m.taskStateMu.Unlock()
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		return false, err
+	}
+	if mode != "bootstrap" && mode != "resume" {
+		return false, fmt.Errorf("invalid queue mode %q", mode)
+	}
+	var queuedAt time.Time
+	var committedMode string
+	err = m.pg.QueryRow(`UPDATE tasks
+		SET queued=true,
+		    queued_at=CASE WHEN queued THEN COALESCE(queued_at, now()) ELSE now() END,
+		    queue_mode=CASE
+		        WHEN queue_mode='bootstrap' OR $2='bootstrap' THEN 'bootstrap'
+		        ELSE 'resume'
+		    END
+		WHERE id=$1 AND deleted_at IS NULL AND status NOT IN ('done','failed','timeout')
+		RETURNING queued_at, queue_mode`, n, mode).Scan(&queuedAt, &committedMode)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	m.mu.Lock()
+	if t := m.tasks[id]; t != nil {
+		t.updateLifecycle(func(state *taskLifecycleState) {
+			state.QueuedAt = queuedAt.UnixNano()
+			state.Queued = true
+			state.QueueMode = committedMode
+		})
+	}
+	m.mu.Unlock()
+	return true, nil
+}
+
 // EnqueueTask persists the concurrency hold and syncs the in-memory handle.
 func (m *Manager) EnqueueTask(id, mode string) error {
 	m.taskStateMu.Lock()

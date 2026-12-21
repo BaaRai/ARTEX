@@ -294,11 +294,11 @@ func (s *AssetStore) AddOperatorScopeBy(taskID int64, kind, value, reason, appro
 		return s.addOperatorScope(taskID, kind, value, reason)
 	}
 	if s.tx != nil {
-		ts, err := s.addOperatorScope(taskID, kind, value, reason)
+		ts, changed, err := s.addOperatorScopeChanged(taskID, kind, value, reason)
 		if err != nil {
 			return ts, err
 		}
-		return s.recordScopeApprover(s.tx, taskID, ts, approver)
+		return s.recordScopeApprover(s.tx, taskID, ts, approver, changed)
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -306,11 +306,11 @@ func (s *AssetStore) AddOperatorScopeBy(taskID int64, kind, value, reason, appro
 	}
 	defer tx.Rollback() //nolint:errcheck
 	scoped := &AssetStore{db: s.db, company: s.company, tx: tx}
-	ts, err := scoped.addOperatorScope(taskID, kind, value, reason)
+	ts, changed, err := scoped.addOperatorScopeChanged(taskID, kind, value, reason)
 	if err != nil {
 		return ts, err
 	}
-	ts, err = scoped.recordScopeApprover(tx, taskID, ts, approver)
+	ts, err = scoped.recordScopeApprover(tx, taskID, ts, approver, changed)
 	if err != nil {
 		return ts, err
 	}
@@ -322,22 +322,22 @@ type scopeRowQuerier interface {
 	QueryRow(query string, args ...any) *sql.Row
 }
 
-// recordScopeApprover stamps the approver provenance on the just-upserted row.
-// The upsert does not return the row id, so the row is located by the same
-// unique key it wrote (kind is normalized exactly as the upsert does). A no-op
-// re-approval must not overwrite the original promotion: the upsert skips an
-// already-approved row, so this update would otherwise replace its approver and
-// time with whoever submitted the same grant next.
-func (s *AssetStore) recordScopeApprover(q scopeRowQuerier, taskID int64, ts TaskScope, approver string) (TaskScope, error) {
+// recordScopeApprover stamps the approver provenance on the just-upserted row
+// only when the write actually created or promoted it (changed=true). On a
+// no-op re-approval, return the stored nullable provenance as-is so legacy
+// unknown history is never backfilled with the repeating operator's identity.
+func (s *AssetStore) recordScopeApprover(q scopeRowQuerier, taskID int64, ts TaskScope, approver string, changed bool) (TaskScope, error) {
 	storedKind := hostPrefixKind(ts.Kind, ts.Net)
 	companyVal := int64(0)
 	if ts.CompanyID != nil {
 		companyVal = *ts.CompanyID
 	}
 	var id int64
-	var approvedAt time.Time
-	var approvedBy, promotedFrom string
-	err := q.QueryRow(`UPDATE task_scope SET
+	var approvedAt sql.NullTime
+	var approvedBy, promotedFrom sql.NullString
+	var err error
+	if changed {
+		err = q.QueryRow(`UPDATE task_scope SET
   approved_by=COALESCE(NULLIF(approved_by,''), $2),
   approved_at=COALESCE(approved_at, now()),
   promoted_from=COALESCE(NULLIF(promoted_from,''), 'operator')
@@ -347,34 +347,54 @@ WHERE task_id=$1 AND kind=$3
   AND COALESCE(company_id,0)=$6
   AND COALESCE(value,'')=COALESCE($7,'')
 RETURNING id, approved_at, approved_by, promoted_from`, taskID, approver, storedKind, ts.Domain, ts.Net, companyVal, ts.Value).Scan(&id, &approvedAt, &approvedBy, &promotedFrom)
+	} else {
+		err = q.QueryRow(`SELECT id, approved_at, approved_by, promoted_from
+FROM task_scope
+WHERE task_id=$1 AND kind=$2
+  AND COALESCE(domain,'')=COALESCE($3,'')
+  AND COALESCE(net::text,'')=COALESCE((NULLIF($4,'')::cidr)::text,'')
+  AND COALESCE(company_id,0)=$5
+  AND COALESCE(value,'')=COALESCE($6,'')`, taskID, storedKind, ts.Domain, ts.Net, companyVal, ts.Value).Scan(&id, &approvedAt, &approvedBy, &promotedFrom)
+	}
 	if err != nil {
 		return ts, err
 	}
-	ts.ID, ts.ApprovedBy, ts.ApprovedAt, ts.PromotedFrom = id, approvedBy, &approvedAt, promotedFrom
+	ts.ID = id
+	if approvedAt.Valid {
+		t := approvedAt.Time
+		ts.ApprovedAt = &t
+	}
+	ts.ApprovedBy = approvedBy.String
+	ts.PromotedFrom = promotedFrom.String
 	return ts, nil
 }
 
 func (s *AssetStore) addOperatorScope(taskID int64, kind, value, reason string) (TaskScope, error) {
+	ts, _, err := s.addOperatorScopeChanged(taskID, kind, value, reason)
+	return ts, err
+}
+
+func (s *AssetStore) addOperatorScopeChanged(taskID int64, kind, value, reason string) (TaskScope, bool, error) {
 	if s.tx != nil {
 		if err := lockTaskRowForScopeWrite(s.tx, taskID); err != nil {
-			return TaskScope{TaskID: taskID, Kind: kind, Source: "manual", Reason: reason, ApprovedByOperator: true}, err
+			return TaskScope{TaskID: taskID, Kind: kind, Source: "manual", Reason: reason, ApprovedByOperator: true}, false, err
 		}
-		return s.addScopeInternal(taskID, kind, value, reason, "manual", true, false)
+		return s.addScopeInternalChanged(taskID, kind, value, reason, "manual", true, false)
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
-		return TaskScope{TaskID: taskID, Kind: kind, Source: "manual", Reason: reason, ApprovedByOperator: true}, err
+		return TaskScope{TaskID: taskID, Kind: kind, Source: "manual", Reason: reason, ApprovedByOperator: true}, false, err
 	}
 	defer tx.Rollback() //nolint:errcheck
 	if err := lockTaskRowForScopeWrite(tx, taskID); err != nil {
-		return TaskScope{TaskID: taskID, Kind: kind, Source: "manual", Reason: reason, ApprovedByOperator: true}, err
+		return TaskScope{TaskID: taskID, Kind: kind, Source: "manual", Reason: reason, ApprovedByOperator: true}, false, err
 	}
 	scoped := &AssetStore{db: s.db, company: s.company, tx: tx}
-	ts, err := scoped.addScopeInternal(taskID, kind, value, reason, "manual", true, false)
+	ts, changed, err := scoped.addScopeInternalChanged(taskID, kind, value, reason, "manual", true, false)
 	if err != nil {
-		return ts, err
+		return ts, false, err
 	}
-	return ts, tx.Commit()
+	return ts, changed, tx.Commit()
 }
 
 // lockTaskRowForScopeWrite takes the tasks row FOR KEY SHARE before an operator
@@ -441,21 +461,26 @@ WHERE task_id=$1
 }
 
 func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source string, approvedByOperator, allowTurbo bool) (TaskScope, error) {
+	ts, _, err := s.addScopeInternalChanged(taskID, kind, value, reason, source, approvedByOperator, allowTurbo)
+	return ts, err
+}
+
+func (s *AssetStore) addScopeInternalChanged(taskID int64, kind, value, reason, source string, approvedByOperator, allowTurbo bool) (TaskScope, bool, error) {
 	if source == "" {
 		source = "agent"
 	}
 	ts := TaskScope{TaskID: taskID, Kind: kind, Source: source, Reason: reason, ApprovedByOperator: approvedByOperator}
 	if taskID <= 0 {
-		return ts, fmt.Errorf("task_id is required")
+		return ts, false, fmt.Errorf("task_id is required")
 	}
 	value = strings.TrimSpace(value)
 	if value == "" {
-		return ts, fmt.Errorf("value must not be empty")
+		return ts, false, fmt.Errorf("value must not be empty")
 	}
 	switch kind {
 	case "company":
 		if s.company == nil {
-			return ts, fmt.Errorf("company store is not enabled")
+			return ts, false, fmt.Errorf("company store is not enabled")
 		}
 		var comp *Company
 		var err error
@@ -465,10 +490,10 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 			comp, err = s.company.GetCompanyByName(value)
 		}
 		if err != nil {
-			return ts, err
+			return ts, false, err
 		}
 		if comp == nil {
-			return ts, fmt.Errorf("company does not exist: %s (confirm with list_companies first, or create the company)", value)
+			return ts, false, fmt.Errorf("company does not exist: %s (confirm with list_companies first, or create the company)", value)
 		}
 		ts.CompanyID = &comp.ID
 	case "root_domain":
@@ -478,13 +503,13 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 			root = d
 		}
 		if root == "" {
-			return ts, fmt.Errorf("invalid root domain: %s", value)
+			return ts, false, fmt.Errorf("invalid root domain: %s", value)
 		}
 		ts.Domain = root
 	case "subdomain":
 		d := canonicalScopeDomain(domainScopeHost(value))
 		if d == "" {
-			return ts, fmt.Errorf("invalid subdomain: %s", value)
+			return ts, false, fmt.Errorf("invalid subdomain: %s", value)
 		}
 		ts.Domain = d
 	case "ip", "cidr":
@@ -499,11 +524,11 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 			v = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96).String()
 		}
 		if v == "" {
-			return ts, fmt.Errorf("invalid ip/cidr: %s", value)
+			return ts, false, fmt.Errorf("invalid ip/cidr: %s", value)
 		}
 		_, ipnet, err := net.ParseCIDR(v)
 		if err != nil {
-			return ts, fmt.Errorf("invalid ip/cidr: %s", value)
+			return ts, false, fmt.Errorf("invalid ip/cidr: %s", value)
 		}
 		// Store the network, not the value as typed: the cidr cast rejects
 		// host bits right of the mask (192.168.1.10/24), as company scope
@@ -521,17 +546,17 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 	case "icp", "keyword":
 		parsed, err := ParseScopeInput(ScopeInput{Kind: kind, Value: value})
 		if err != nil {
-			return ts, err
+			return ts, false, err
 		}
 		ts.Value = parsed.Value
 	case "app":
 		pkg, err := NormalizeAndroidPackage(value)
 		if err != nil {
-			return ts, err
+			return ts, false, err
 		}
 		ts.Value = pkg
 	default:
-		return ts, fmt.Errorf("unsupported kind: %s (company/root_domain/subdomain/ip/cidr/icp/keyword/app)", kind)
+		return ts, false, fmt.Errorf("unsupported kind: %s (company/root_domain/subdomain/ip/cidr/icp/keyword/app)", kind)
 	}
 	operatorApproved := approvedByOperator
 	turboPromoted := false
@@ -539,7 +564,7 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 	if !approvedByOperator && allowTurbo {
 		var err error
 		if promote, err = s.shouldTurboPromote(taskID, ts); err != nil {
-			return ts, err
+			return ts, false, err
 		}
 	}
 	if promote {
@@ -552,7 +577,7 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 	if source == "agent" && !ts.ApprovedByOperator {
 		expanded, err := s.scopeExpansionTolerant(taskID, ts)
 		if err != nil {
-			return ts, err
+			return ts, false, err
 		}
 		ts.Expanded = expanded
 	}
@@ -566,27 +591,27 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 		// remains so later lookups see one approved single-host grant.
 		promoted, err := promoteSingleHostIP(s.execer(), taskID, ts.Net, ts.Source)
 		if err != nil {
-			return ts, err
+			return ts, false, err
 		}
 		if promoted {
 			ts.Kind = "ip"
 			if turboPromoted {
 				if found, persistedSrc, persistedApproved, persistedExpanded, err := s.lookupTaskScope(ts, false); err != nil {
-					return ts, err
+					return ts, false, err
 				} else if found {
 					ts.Source = persistedSrc
 					ts.ApprovedByOperator = persistedApproved
 					ts.Expanded = persistedExpanded
 				}
 			}
-			return ts, nil
+			return ts, true, nil
 		}
 	}
 	shouldSnapshotCompany := operatorApproved && ts.Kind == "company" && ts.CompanyID != nil
 	if turboPromoted && ts.Kind == "company" && ts.CompanyID != nil {
 		found, _, existingApproved, _, err := s.lookupTaskScope(ts, true)
 		if err != nil {
-			return ts, err
+			return ts, false, err
 		}
 		// Only snapshot when creating or newly promoting an eligible company link;
 		// do not refresh/expand an already-approved grant when the agent repeats it.
@@ -594,7 +619,7 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 	}
 	wrote, err := s.upsertTaskScopeResult(ts)
 	if err != nil {
-		return ts, err
+		return ts, false, err
 	}
 	// Read the row back after a Turbo write, and when the write changed nothing:
 	// a repeat of an entry that is already stored reports its stored state
@@ -602,7 +627,7 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 	// pending state of the insert that conflicted.
 	if turboPromoted || !wrote {
 		if found, persistedSrc, persistedApproved, persistedExpanded, err := s.lookupTaskScope(ts, false); err != nil {
-			return ts, err
+			return ts, false, err
 		} else if found {
 			ts.Source = persistedSrc
 			ts.ApprovedByOperator = persistedApproved
@@ -618,10 +643,10 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 			ex = s.tx
 		}
 		if err := snapshotCompanyEgress(ex, taskID, []int64{*ts.CompanyID}); err != nil {
-			return ts, fmt.Errorf("record company egress snapshot: %w", err)
+			return ts, wrote, fmt.Errorf("record company egress snapshot: %w", err)
 		}
 	}
-	return ts, nil
+	return ts, wrote, nil
 }
 
 // scopeExpansionTolerant classifies candidate with isScopeExpansion. When the

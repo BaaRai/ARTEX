@@ -121,6 +121,12 @@ type Server struct {
 	// candidates are excluded from occupiesConcurrencySlot without pausing or
 	// killing processes before admission.
 	restorePending sync.Map
+	// activeMCP tracks live MCP clients opened by assembled runs so disabling,
+	// deleting, or reconfiguring an MCP server immediately revokes them.
+	activeMCP *activeMCPRegistry
+	// egressReconcileMu serializes per-task egress reconciliation requests from
+	// scope read through runner apply.
+	egressReconcileMu sync.Map
 
 	readyPG readyCache
 
@@ -241,7 +247,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		profChatAgents: map[int64]*agent.ChatAgent{},
 		provByProfile:  map[int64]*provEntry{},
 		taskAgents:     map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
-		loginLimit: newLoginLimiter(time.Now), pwdLimit: newLoginLimiter(time.Now)}
+		loginLimit: newLoginLimiter(time.Now), pwdLimit: newLoginLimiter(time.Now),
+		activeMCP: newActiveMCPRegistry()}
 	if m != nil && m.stagnation != nil {
 		m.stagnation.setUnreachableHandler(func(ev traffic.TargetHealthEvent) {
 			s.pauseTaskForTargetHealth(ev)
@@ -341,7 +348,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 				OperatorLockTimeout: s.sharedBrowserLockTimeout,
 			})
 		}
-		wireAgentAugment(m.pg, s.skillDir, s.hostTools, s.execPriv, s.browser) // wire visible skills/MCP + traffic/orchestration host tools into the agent toolset
+		wireAgentAugmentWithRegistry(m.pg, s.skillDir, s.hostTools, s.execPriv, s.browser, s.activeMCP) // wire visible skills/MCP + traffic/orchestration host tools into the agent toolset
 		domainReg := s.buildDomainReg()
 		wireTools(m.pg, domainReg, m.TrafficEnabled) // built-in tools table: filter per agent + override description/schema + inject defaults
 		seedPrompts(m.pg)                            // seed built-in agent default prompt bodies into agent_prompts (only when empty)
@@ -479,8 +486,8 @@ func (s *Server) restoreTaskRuntimes() {
 			// or committed: the scheduler ignores terminal tasks, leaving queued=true stuck.
 			if !errors.Is(err, errTaskSettling) && !errors.Is(err, errTaskTerminal) {
 				// Do not leave it running with no loops while still holding a
-				// concurrency slot: park it in the queue so the scheduler retries.
-				if qerr := m.EnqueueTask(t.ID, "resume"); qerr != nil {
+				// concurrency slot: park it in the queue only if still non-terminal.
+				if _, qerr := m.EnqueueTaskIfNonTerminal(t.ID, "resume"); qerr != nil {
 					log.Printf("[engine] task %s failed to queue after restore admission failure: %v", t.ID, qerr)
 				}
 			}
@@ -2733,6 +2740,10 @@ func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	db.BumpEgressPolicyRev()
+	if s.engine != nil {
+		s.engine.bumpScopeApprovalGen(t.ID)
+	}
 	// An approved scope entry may unblock intents that settled on an egress
 	// refusal: reopen them so the planner can retry under the new grant.
 	wakeupFailed := false
@@ -2841,6 +2852,12 @@ func (s *Server) taskScopeApproveBulk(w http.ResponseWriter, r *http.Request) {
 		approved = append(approved, sid)
 	}
 	wakeupFailed := false
+	if len(approved) > 0 {
+		db.BumpEgressPolicyRev()
+		if s.engine != nil {
+			s.engine.bumpScopeApprovalGen(t.ID)
+		}
+	}
 	if len(approved) > 0 && !isTerminalStatus(t.lifecycleSnapshot().Status) {
 		if !s.taskRuntimeAvailable(t, "planner", "worker") {
 			wakeupFailed = true
@@ -2887,6 +2904,7 @@ func (s *Server) taskScopeDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "scope row not found")
 		return
 	}
+	db.BumpEgressPolicyRev()
 	if err := s.m.refreshTaskCompanies(t); err != nil {
 		log.Printf("[tasks] refresh companies of task %s: %v", t.ID, err)
 	}
@@ -3996,14 +4014,8 @@ func (s *Server) getLogs(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, ferr.Error())
 		return
 	}
-	var lines []LogLine
-	var cursor int64
-	if filter.empty() {
-		lines, cursor = logSink.recent(since, limit)
-	} else {
-		lines, cursor = logSink.recentFiltered(since, limit, filter)
-	}
-	if gap, ok := logSink.gap(since); ok {
+	lines, cursor, gap, hasGap := logSink.recentWithGap(since, limit, filter)
+	if hasGap {
 		lines = append([]LogLine{gap}, lines...)
 	}
 	queueDrops, subDrops := logSink.drops()

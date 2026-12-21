@@ -90,9 +90,9 @@ const (
 )
 
 // domainServiceFor reports whether a port row appends a second, service asset
-// for a domain host (a known non-HTTP service).
+// for a domain host (a non-HTTP service or an unnamed port).
 func domainServiceFor(host, service string) bool {
-	return net.ParseIP(host) == nil && service != "" && service != "http" && service != "https" && service != "http-proxy"
+	return net.ParseIP(host) == nil && service != "http" && service != "https" && service != "http-proxy"
 }
 
 // portAssetNeed reports how many assets addPort emits for raw and service, so
@@ -135,7 +135,11 @@ func (s *scanIngest) addPort(raw string, port int, proto, service string) portAd
 	} else {
 		s.Assets = append(s.Assets, assetInputItem{Type: "subdomain", Domain: h})
 		if domainService {
-			s.Assets = append(s.Assets, assetInputItem{Type: "service", Domain: h, Port: port, ServiceName: service})
+			svcName := service
+			if svcName == "" {
+				svcName = "unknown"
+			}
+			s.Assets = append(s.Assets, assetInputItem{Type: "service", Domain: h, Port: port, ServiceName: svcName})
 		}
 	}
 	_ = proto
@@ -363,8 +367,23 @@ func readNmapGrepable(r io.Reader, s *scanIngest) error {
 			} else if len(f) > 3 {
 				svc = f[3]
 			}
+			web := f[2] == "tcp" && (svc == "http" || svc == "https" || svc == "http-proxy" || strings.Contains(entry, "ssl/http"))
+			need := portAssetNeed(host, svc)
+			if web {
+				need++
+			}
+			if need == 0 || s.reserve(need) {
+				continue
+			}
 			if s.addPort(host, port, f[2], svc) == portAdmitted {
 				ports++
+				if web {
+					scheme := "http"
+					if svc == "https" || strings.Contains(entry, "ssl/http") {
+						scheme = "https"
+					}
+					_, _ = s.addURL(fmt.Sprintf("%s://%s", scheme, net.JoinHostPort(host, strconv.Itoa(port))))
+				}
 			}
 		}
 	})
@@ -621,13 +640,13 @@ func isSQLMapLogMeta(s string) bool {
 func readSQLMap(r io.Reader, s *scanIngest) error {
 	target, targetHost, param, typ, payload := "", "", "", "", ""
 	flush := func() {
+		defer func() { param, typ, payload = "", "", "" }()
 		if target == "" || param == "" {
 			return
 		}
 		if s.reserve(2) {
 			// A sqlmap report emits its fact and its target URL asset together;
 			// the documented per-file cap covers both.
-			param, typ, payload = "", "", ""
 			return
 		}
 		// The summary carries only a validated token or a fixed label; the
@@ -640,7 +659,6 @@ func readSQLMap(r io.Reader, s *scanIngest) error {
 			map[string]any{"target": stripUserinfo(target), "parameter": param, "type": boundedRaw(typ, 256), "payload": boundedRaw(payload, 512)})
 		_, _ = s.addURL(target)
 		s.Events++
-		param, typ, payload = "", "", ""
 	}
 	err := scanLines(r, s, func(line string) {
 		clean := trimSQLMapPrefix(line)
@@ -877,9 +895,19 @@ func detectScanFormat(head []byte, path string) string {
 		return "sqlmap"
 	case strings.Contains(first, "://"):
 		// A .csv row can embed a URL; the extension still decides the format.
-		// Standalone URL lines stay a katana-style URL list.
+		// Mixed lists (URLs alongside host:port or bare IPs) belong on generic-lines
+		// so every record is accepted; standalone URL lists stay on katana.
 		if strings.EqualFold(filepath.Ext(path), ".csv") {
 			return "generic-csv"
+		}
+		for _, line := range strings.Split(text, "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			if !strings.Contains(line, "://") {
+				return "generic-lines"
+			}
 		}
 		return "katana"
 	}

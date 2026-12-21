@@ -385,6 +385,11 @@ export default function MCPPage() {
             ...(Number.isFinite(Number(form.timeoutSeconds)) && Number(form.timeoutSeconds) > 0
               ? { timeout_seconds: Number(form.timeoutSeconds) }
               : {}),
+            auth_scheme: (form.authMode === "bearer" || form.authMode === "apikey" ? form.authMode : "") as
+              | ""
+              | "bearer"
+              | "apikey",
+            auth_header: form.authMode === "bearer" ? "Authorization" : form.authMode === "apikey" ? form.authHeader.trim() : "",
           }
         : {
             transport: "stdio" as const,

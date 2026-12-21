@@ -164,11 +164,13 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   }, [taskId]);
 
   const scopeReqSeq = React.useRef(0);
+  const deletingScopeCount = React.useRef(0);
   const loadScope = React.useCallback(async () => {
+    if (deletingScopeCount.current > 0) return;
     const seq = ++scopeReqSeq.current;
     try {
       const resp = await api.taskScope(taskId);
-      if (taskIdRef.current !== taskId || seq !== scopeReqSeq.current) return;
+      if (taskIdRef.current !== taskId || seq !== scopeReqSeq.current || deletingScopeCount.current > 0) return;
       dispatch({ type: "scopeLoaded", rows: resp.scope });
     } catch {
       // Ignore: without an asset store the endpoint 503s and the scope card stays empty
@@ -319,14 +321,21 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   };
 
   const removeScope = async (row: TaskScopeRow) => {
-    // Invalidate any in-flight scope read (e.g. from approveScopeRow) so an
-    // earlier snapshot cannot restore the deleted row.
+    // Fence scope reads until DELETE finishes so an overlapping approval
+    // refresh cannot capture pre-delete state and restore the row.
+    deletingScopeCount.current++;
     scopeReqSeq.current++;
     dispatch({ type: "scopeRemoved", id: row.id });
     try {
       await api.deleteTaskScope(taskId, row.id);
     } catch {
-      await loadScope(); // delete failed: re-fetch to restore
+      // Reload below restores authoritative server state if DELETE failed.
+    } finally {
+      deletingScopeCount.current--;
+      scopeReqSeq.current++;
+      if (deletingScopeCount.current === 0 && taskIdRef.current === taskId) {
+        await loadScope();
+      }
     }
   };
 

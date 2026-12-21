@@ -1,6 +1,44 @@
 package server
 
-import "testing"
+import (
+	"testing"
+	"time"
+
+	"github.com/Autumn-27/artex/db"
+)
+
+// Restoring a DB log row reconstructs the [tag] prefix so correlation IDs match live lines.
+func TestLogLineFromDBRestoresTaskIDFromTag(t *testing.T) {
+	got := logLineFromDB(&db.DBLog{
+		ID:        1,
+		CreatedAt: time.Unix(1700000000, 0).UTC(),
+		Level:     "info",
+		Tag:       "task 7",
+		Text:      "done",
+	})
+	if got.TaskID != "7" {
+		t.Fatalf("TaskID = %q, want 7", got.TaskID)
+	}
+}
+
+func TestLogSinkRecentWithGapSingleSnapshot(t *testing.T) {
+	sink := &logSinkT{cap: 3}
+	for i := 0; i < 5; i++ {
+		sink.add(LogLine{Level: "info", Tag: "t", Text: "line"})
+	}
+	last := sink.seq // ring holds [last-2, last-1, last]
+	lines, cursor, _, hasGap := sink.recentWithGap(last-3, 10, logFilter{})
+	if hasGap {
+		t.Fatalf("since=first-1 should not report a gap")
+	}
+	if len(lines) != 3 || lines[0].Seq != last-2 || cursor != last {
+		t.Fatalf("lines=%v cursor=%d, want 3 lines from %d cursor=%d", lines, cursor, last-2, last)
+	}
+	lines, cursor, gap, hasGap := sink.recentWithGap(last-4, 10, logFilter{})
+	if !hasGap || gap.Seq != last-3 || len(lines) != 3 || cursor != last {
+		t.Fatalf("gap=%v hasGap=%v lines=%d cursor=%d", gap, hasGap, len(lines), cursor)
+	}
+}
 
 // The line as the default slog handler writes it through the standard logger.
 func TestParseLogSlogWarnLineKeepsTagAndLevel(t *testing.T) {

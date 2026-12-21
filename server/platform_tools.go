@@ -581,6 +581,8 @@ func (s *Server) toolUpdateMCP() actool.CoreTool {
 				}
 				a.Env = stored.Env
 				updated = a.toDB()
+				updated.AuthScheme = stored.AuthScheme
+				updated.AuthHeader = stored.AuthHeader
 				configChanged = !sameMCPConnectionConfig(stored, updated)
 			} else {
 				configChanged = !sameMCPConnectionConfig(stored, updated)
@@ -594,6 +596,11 @@ func (s *Server) toolUpdateMCP() actool.CoreTool {
 			}
 			if !applied {
 				return actool.Errorf(fmt.Sprintf("mcp %d changed while it was being updated (another editor saved it); read it again and retry", a.ID)), nil
+			}
+			if !updated.Enabled {
+				s.activeMCP.RevokeAll(a.ID)
+			} else if configChanged {
+				s.activeMCP.RevokeThrough(a.ID, stored.UpdatedAt)
 			}
 			return actool.Text(fmt.Sprintf("mcp updated: id=%d", a.ID)), nil
 		})

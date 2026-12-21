@@ -73,10 +73,11 @@ func SandboxContextMissing(ctx context.Context) bool {
 
 // SandboxRunInfo carries per-task sandbox metadata on context.Context.
 type SandboxRunInfo struct {
-	TaskID       string
-	TaskDir      string // panel host path for /app/data/tasks/<id>
-	ScopeDomains []string
-	ScopeCIDRs   []string
+	TaskID         string
+	TaskDir        string // panel host path for /app/data/tasks/<id>
+	ScopeDomains   []string
+	ScopeCIDRs     []string
+	PolicyRevision uint64
 	// ResolveScope, when non-nil, refreshes ScopeDomains and ScopeCIDRs on each
 	// sandbox execution or policy check so operator scope approvals and
 	// revocations apply immediately inside an already-running intent or round.
@@ -203,15 +204,16 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		capCfg.CallToken = meta.callToken
 	}
 	req := sandbox.ExecRequest{
-		Argv:         argv,
-		ExecID:       meta.execID,
-		Workdir:      containerWorkdir(info.TaskDir, workingDir),
-		TimeoutMS:    timeoutMS,
-		Env:          sandbox.FilterPanelEnv(env),
-		ScopeDomains: info.ScopeDomains,
-		ScopeCIDRs:   info.ScopeCIDRs,
-		DenyRules:    info.DenyRules,
-		Capture:      capCfg,
+		Argv:           argv,
+		ExecID:         meta.execID,
+		Workdir:        containerWorkdir(info.TaskDir, workingDir),
+		TimeoutMS:      timeoutMS,
+		Env:            sandbox.FilterPanelEnv(env),
+		ScopeDomains:   info.ScopeDomains,
+		ScopeCIDRs:     info.ScopeCIDRs,
+		DenyRules:      info.DenyRules,
+		PolicyRevision: info.PolicyRevision,
+		Capture:        capCfg,
 	}
 	resp, err := ex.Runner.Exec(ctx, info.TaskID, req)
 	if err == nil {

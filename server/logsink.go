@@ -83,9 +83,14 @@ func logLineFromDB(row *db.DBLog) LogLine {
 		Tag:   row.Tag,
 		Text:  text,
 	}
-	// The persisted row has no id columns, so re-parse them from the text: a
-	// restored or paged line must match the same task filter as a live one.
-	l.TaskID, l.SessionID, l.TraceID = correlationIDs(text)
+	// The persisted row has no id columns and stores the leading [tag] separately,
+	// so reconstruct it before re-parsing correlation ids: a restored or paged line
+	// must match the same task filter as a live one.
+	corrText := text
+	if row.Tag != "" {
+		corrText = "[" + row.Tag + "] " + text
+	}
+	l.TaskID, l.SessionID, l.TraceID = correlationIDs(corrText)
 	return l
 }
 
@@ -346,6 +351,60 @@ func (s *logSinkT) recentFiltered(since int64, limit int, f logFilter) (lines []
 		}
 	}
 	return lines, cursor
+}
+
+// recentWithGap reads the ring window (filtered when !f.empty()) and checks
+// whether since predates the ring under the same lock, so a line included in
+// the returned window can never be simultaneously reported as lost.
+func (s *logSinkT) recentWithGap(since int64, limit int, f logFilter) (lines []LogLine, cursor int64, gap LogLine, hasGap bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.ring) == 0 {
+		return nil, s.seq, LogLine{}, false
+	}
+	first := s.ring[s.first].Seq
+	if since > 0 && since < first-1 {
+		missed := first - since - 1
+		s.dropSubs += missed
+		gap = LogLine{
+			Seq:   first - 1,
+			TS:    time.Now().Format(time.RFC3339),
+			Level: "warn",
+			Tag:   "logsink",
+			Text: fmt.Sprintf("%d log line(s) between seq %d and %d fell out of the in-memory ring; older history is in the database",
+				missed, since, first),
+		}
+		hasGap = true
+	}
+	if since >= s.seq {
+		return nil, s.seq, gap, hasGap
+	}
+	start := 0
+	if since >= first {
+		start = int(since-first) + 1
+	}
+	if f.empty() {
+		if limit > 0 {
+			start = max(start, len(s.ring)-limit)
+		}
+		count := len(s.ring) - start
+		lines = make([]LogLine, count)
+		n := copy(lines, s.ring[s.slot(start):])
+		copy(lines[n:], s.ring)
+		return lines, s.seq, gap, hasGap
+	}
+	cursor = s.seq
+	for i := start; i < len(s.ring); i++ {
+		l := s.ring[s.slot(i)]
+		if limit > 0 && len(lines) >= limit {
+			cursor = l.Seq - 1
+			break
+		}
+		if f.matches(l) {
+			lines = append(lines, l)
+		}
+	}
+	return lines, cursor, gap, hasGap
 }
 
 // gap returns a synthetic warning line when since predates the ring, so a

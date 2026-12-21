@@ -1197,6 +1197,47 @@ func (s *ExplorationStore) EdgesTouching(ids []int64) ([]Edge, error) {
 WHERE exploration_id=$1 AND (src_id IN (`+list+`) OR dst_id IN (`+list+`))`, args...)
 }
 
+// YieldedNodeIDsBounded returns at most perIntent yielded destination IDs per
+// source intent plus the count of omitted IDs per intent, bounding both the SQL
+// result set and downstream serialization.
+func (s *ExplorationStore) YieldedNodeIDsBounded(fromIDs []int64, perIntent int) (map[int64][]int64, map[int64]int, error) {
+	if len(fromIDs) == 0 || perIntent <= 0 {
+		return nil, nil, nil
+	}
+	list, args := inListArgs(s.expID, fromIDs)
+	args = append(args, RelYields, perIntent)
+	relArg := len(args) - 1
+	capArg := len(args)
+	rows, err := s.db.Query(`
+WITH ranked AS (
+	SELECT src_id, dst_id,
+	       ROW_NUMBER() OVER (PARTITION BY src_id ORDER BY dst_id) AS rn,
+	       COUNT(*) OVER (PARTITION BY src_id) AS total
+	FROM exploration_edges
+	WHERE exploration_id=$1 AND rel=$`+strconv.Itoa(relArg)+` AND src_id IN (`+list+`)
+)
+SELECT src_id, dst_id, total FROM ranked WHERE rn <= $`+strconv.Itoa(capArg)+`
+ORDER BY src_id, dst_id`, args...)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	yields := map[int64][]int64{}
+	omitted := map[int64]int{}
+	for rows.Next() {
+		var srcID, dstID int64
+		var total int
+		if err := rows.Scan(&srcID, &dstID, &total); err != nil {
+			return nil, nil, err
+		}
+		yields[srcID] = append(yields[srcID], dstID)
+		if total > perIntent {
+			omitted[srcID] = total - perIntent
+		}
+	}
+	return yields, omitted, rows.Err()
+}
+
 func scanEdge(rows *sql.Rows) (Edge, error) {
 	var e Edge
 	err := rows.Scan(&e.From, &e.Rel, &e.To)
@@ -2935,10 +2976,11 @@ func traceSearchBounds(limit int, spill bool, alias, qParam string) (int, string
 	if !spill {
 		return limit, "", " ORDER BY " + alias + "id"
 	}
-	n := limit * spillSearchCandidateMul
-	if n > spillSearchMaxCandidates {
-		n = spillSearchMaxCandidates
+	extra := limit * (spillSearchCandidateMul - 1)
+	if extra > spillSearchMaxCandidates {
+		extra = spillSearchMaxCandidates
 	}
+	n := limit + extra
 	ptr := alias + "detail LIKE '%<persisted-output>%'"
 	inline := "(" + alias + "summary ILIKE " + qParam + ` ESCAPE '\' OR ` + alias + "detail ILIKE " + qParam + ` ESCAPE '\')`
 	return n, ` OR ` + ptr, ` ORDER BY (CASE WHEN ` + inline + ` THEN 0 ELSE 1 END), (` + ptr + `), ` + alias + `id`

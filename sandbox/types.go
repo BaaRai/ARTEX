@@ -203,6 +203,9 @@ type ExecRequest struct {
 	ScopeDomains []string          `json:"scope_domains,omitempty"`
 	ScopeCIDRs   []string          `json:"scope_cidrs,omitempty"`
 	DenyRules    []DenyRule        `json:"deny_rules,omitempty"`
+	// PolicyRevision is the panel's monotonic revision for this scope/deny
+	// snapshot so the runner refuses to overwrite a newer applied policy.
+	PolicyRevision uint64 `json:"policy_revision,omitempty"`
 	// Capture is set while traffic capture is on. A runner configured with a
 	// capture upstream then records the task's proxied HTTP(S) traffic and the
 	// worker trusts the recording CA; otherwise it only drops the panel's CA
@@ -240,6 +243,9 @@ type ExecResponse struct {
 	// filtering result. An older runner leaves it false, so the panel treats
 	// an absent drop list as unknown rather than fully applied.
 	PolicyAcknowledged bool `json:"policy_acknowledged,omitempty"`
+	// PolicyStale reports that the runner kept a newer policy revision instead
+	// of applying this request's older scope/deny snapshot.
+	PolicyStale bool `json:"policy_stale,omitempty"`
 	// DroppedScope lists configured scope entries the runner refused as
 	// invalid, so the panel can tell the operator instead of silently
 	// narrowing the egress policy.

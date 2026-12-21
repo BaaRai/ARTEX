@@ -119,6 +119,12 @@ func TestIsSharedBrowserMCP(t *testing.T) {
 	if !isSharedBrowserMCP(row("browser", "stdio", "npx", "-p", "@playwright/mcp", "--", "mcp-server-playwright")) {
 		t.Error("npx -p with -- and the Playwright command not recognized")
 	}
+	if !isSharedBrowserMCP(row("browser", "stdio", "npx", "-y", "@playwright/mcp", "--config", "/tmp/mcp.json")) {
+		t.Error("npx @playwright/mcp with --config value flag not recognized")
+	}
+	if isSharedBrowserMCP(row("browser", "stdio", "npx", "-y", "@playwright/mcp", "--config", "/tmp/mcp.json", "sh")) {
+		t.Error("npx @playwright/mcp with --config followed by shell was accepted")
+	}
 	if !isSharedBrowserMCP(row("browser", "stdio", "npx", "-p", "@playwright/mcp", "playwright-mcp")) {
 		t.Error("npx -p with the Playwright command not recognized")
 	}

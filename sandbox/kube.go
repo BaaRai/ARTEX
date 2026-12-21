@@ -117,6 +117,7 @@ type kubeTask struct {
 	// applied. Read by TaskState.
 	scopePolicy    string
 	scopeAppliedAt string
+	policyRev      uint64
 	workerPod      string // pod names are unique per generation (kubePodName)
 	workerUID      string
 	// workerLandlock is the policy mode the worker pod was created with, from
@@ -1095,10 +1096,15 @@ func (b *KubernetesBackend) cleanupTask(ctx context.Context, hash string) (found
 }
 
 func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule) (*kubeTask, error) {
+	kt, _, err := b.ensureTaskRev(ctx, taskID, scopeDomains, scopeCIDRs, denyRules, 0)
+	return kt, err
+}
+
+func (b *KubernetesBackend) ensureTaskRev(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, policyRev uint64) (*kubeTask, bool, error) {
 	unlock, deleted := b.lockTask(taskID)
 	defer unlock()
 	if deleted {
-		return nil, fmt.Errorf("%w: task %s was deleted", ErrNotFound, taskID)
+		return nil, false, fmt.Errorf("%w: task %s was deleted", ErrNotFound, taskID)
 	}
 
 	kt := &kubeTask{taskID: taskID, hash: kubeTaskHash(taskID)}
@@ -1113,10 +1119,20 @@ func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scope
 		workerOK, err = b.podAlive(ctx, kt.workerPod, kt.workerUID)
 	}
 	if err != nil {
-		return nil, err // the pods may be fine: fail this exec only
+		return nil, false, err // the pods may be fine: fail this exec only
+	}
+	if policyRev > 0 && policyRev < kt.policyRev {
+		if kt.verified && kt.proxyIP != "" && proxyOK && workerOK {
+			return kt, true, nil
+		}
+		return nil, true, fmt.Errorf("%w: refusing to apply stale policy revision %d (current %d)", ErrBadRequest, policyRev, kt.policyRev)
 	}
 	if kt.verified && kt.scopeHash == sh && kt.proxyIP != "" && proxyOK && workerOK && kt.workerLandlock == b.LandlockMode() {
-		return kt, nil
+		if policyRev > kt.policyRev {
+			kt.policyRev = policyRev
+			b.setTask(taskID, kt)
+		}
+		return kt, false, nil
 	}
 	kt.verified = false
 	// A scope change replaces both pods, so the probes run in a worker no command
@@ -1143,12 +1159,15 @@ func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scope
 			err = fmt.Errorf("worker setup failed: %v; cleanup failed: %w", err, cerr)
 		}
 		b.setTask(taskID, nil)
-		return nil, err
+		return nil, false, err
 	}
 	kt.verified = true
 	kt.workerLandlock = b.LandlockMode()
+	if policyRev > kt.policyRev {
+		kt.policyRev = policyRev
+	}
 	b.setTask(taskID, kt)
-	return kt, nil
+	return kt, false, nil
 }
 
 func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh string, keepProxy, keepWorker bool, scopeDomains, scopeCIDRs []string, denyRules []DenyRule) error {
@@ -1400,14 +1419,14 @@ func (b *KubernetesBackend) Exec(ctx context.Context, taskID string, req ExecReq
 	keptCIDRs, clusterDrops := b.scopeForCluster(req.ScopeCIDRs)
 	req.ScopeCIDRs = keptCIDRs
 	start := time.Now()
-	kt, err := b.ensureTask(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules)
+	kt, policyStale, err := b.ensureTaskRev(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, req.PolicyRevision)
 	if err != nil {
 		if errors.Is(err, ErrWorkerPolicy) {
 			// The wrapper refused to start the command because the node cannot
 			// enforce the policy in required mode. That is the same contract as
 			// the Docker backend's exit 126: a failed command the agent can act
 			// on, not a runner outage that pauses the task.
-			return ExecResponse{ExitCode: 126, Stderr: err.Error(), DurationMS: time.Since(start).Milliseconds(), DroppedScope: clusterDrops}, nil
+			return ExecResponse{ExitCode: 126, Stderr: err.Error(), DurationMS: time.Since(start).Milliseconds(), DroppedScope: clusterDrops, PolicyStale: policyStale}, nil
 		}
 		return ExecResponse{}, err
 	}
@@ -1439,6 +1458,7 @@ func (b *KubernetesBackend) Exec(ctx context.Context, taskID string, req ExecReq
 		DurationMS:   time.Since(start).Milliseconds(),
 		ProxyHosts:   []string{kt.proxyIP},
 		DroppedScope: clusterDrops,
+		PolicyStale:  policyStale,
 	}, b.LandlockMode()), nil
 }
 

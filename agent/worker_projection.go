@@ -40,6 +40,7 @@ const (
 	workerProjectionFactPageSize         = 200
 	workerProjectionMaxFactScanPages     = 10
 	workerProjectionMaxPriorIntents      = 8
+	workerProjectionMaxYieldsPerIntent   = 16
 )
 
 // ProjectedDebriefClaim is one bounded, redacted falsified hypothesis from a
@@ -930,16 +931,13 @@ func (t *ToolSet) priorIntentsOnTargets(hosts []string, targetAssets map[int64]s
 	}
 	slices.Reverse(selected)
 	yields := map[int64][]int64{}
+	yieldOmitted := map[int64]int{}
 	ids := make([]int64, 0, len(selected))
 	for _, n := range selected {
 		ids = append(ids, n.ID)
 	}
-	if edges, err := t.ts.EdgesTouching(ids); err == nil {
-		for _, e := range edges {
-			if e.Rel == db.RelYields {
-				yields[e.From] = append(yields[e.From], e.To)
-			}
-		}
+	if bounded, omitted, err := t.ts.YieldedNodeIDsBounded(ids, workerProjectionMaxYieldsPerIntent); err == nil {
+		yields, yieldOmitted = bounded, omitted
 	}
 	out := make([]map[string]any, 0, len(selected))
 	for _, n := range selected {
@@ -958,6 +956,9 @@ func (t *ToolSet) priorIntentsOnTargets(hosts []string, targetAssets map[int64]s
 		}
 		if ys := yields[n.ID]; len(ys) > 0 {
 			m["yielded_ids"] = ys
+		}
+		if om := yieldOmitted[n.ID]; om > 0 {
+			m["yielded_omitted"] = om
 		}
 		out = append(out, m)
 	}

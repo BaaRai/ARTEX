@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
@@ -120,6 +121,9 @@ func findDuplicateIntent(summary string, assets, parents []int64, existing []*db
 			continue
 		}
 		if explicitSetsDiffer(newPaths, intentExplicitPaths(other)) {
+			continue
+		}
+		if explicitSetsDiffer(intentExplicitMethodRoutes(summary), intentExplicitMethodRoutes(other)) {
 			continue
 		}
 		if explicitSetsDiffer(intentExplicitURLTargets(summary), intentExplicitURLTargets(other)) {
@@ -329,25 +333,91 @@ func intentExplicitEndpoints(s string) map[string]struct{} {
 	return out
 }
 
-// intentExplicitURLTargets returns normalized host:effectivePort+path tuples so
-// swapped host/path pairs stay distinct while reordered identical sets match.
+// intentMethodRouteRe pairs an explicit HTTP method with the route immediately
+// following it so swapped method/route combinations remain distinct.
+var intentMethodRouteRe = regexp.MustCompile(`(?i)\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+((?:https?://[^\s"'<>?#]+)?/[^\s"'<>?#]*)`)
+
+func intentExplicitMethodRoutes(s string) map[string]struct{} {
+	out := map[string]struct{}{}
+	for _, m := range intentMethodRouteRe.FindAllStringSubmatch(s, -1) {
+		out[strings.ToUpper(m[1])+" "+m[2]] = struct{}{}
+	}
+	return out
+}
+
+// intentURLQueryNames extracts sorted, unique, case-sensitive query parameter
+// names from a query suffix starting with '?'.
+func intentURLQueryNames(q string) string {
+	seen := map[string]struct{}{}
+	var names []string
+	for _, m := range intentQueryParamRe.FindAllStringSubmatch(q, -1) {
+		if _, ok := seen[m[1]]; !ok {
+			seen[m[1]] = struct{}{}
+			names = append(names, m[1])
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	sort.Strings(names)
+	return "?" + strings.Join(names, "&")
+}
+
+// intentExplicitURLTargets returns normalized host:effectivePort+path[?params]
+// tuples (plus non-overlapping scheme-less host/path[?params] targets) so
+// swapped host/path or path/param pairs stay distinct while reordered identical
+// sets match.
 func intentExplicitURLTargets(s string) map[string]struct{} {
 	out := map[string]struct{}{}
-	for _, m := range intentURLTargetRe.FindAllStringSubmatch(s, -1) {
-		p := m[4]
-		if p == "" {
-			p = "/"
+	var spans [][2]int
+	for _, idx := range intentURLTargetRe.FindAllStringSubmatchIndex(s, -1) {
+		spans = append(spans, [2]int{idx[0], idx[1]})
+		scheme := s[idx[2]:idx[3]]
+		host := s[idx[4]:idx[5]]
+		port := ""
+		if idx[6] >= 0 {
+			port = s[idx[6]:idx[7]]
 		}
-		out[strings.ToLower(m[2])+":"+effectiveURLPort(m[1], m[3])+p] = struct{}{}
-	}
-	if len(out) == 0 {
-		for _, m := range intentSchemelessURLRe.FindAllStringSubmatch(s, -1) {
-			p := m[2]
-			if p == "" {
-				p = "/"
+		p := "/"
+		if idx[8] >= 0 && idx[9] > idx[8] {
+			p = s[idx[8]:idx[9]]
+		}
+		qs := ""
+		if idx[1] < len(s) && s[idx[1]] == '?' {
+			end := idx[1]
+			for end < len(s) && !strings.ContainsRune(" \t\r\n\"'<>#)]", rune(s[end])) {
+				end++
 			}
-			out[strings.ToLower(m[1])+p] = struct{}{}
+			qs = intentURLQueryNames(s[idx[1]:end])
 		}
+		out[strings.ToLower(host)+":"+effectiveURLPort(scheme, port)+p+qs] = struct{}{}
+	}
+	for _, idx := range intentSchemelessURLRe.FindAllStringSubmatchIndex(s, -1) {
+		start, end := idx[2], idx[5]
+		overlaps := false
+		for _, sp := range spans {
+			if start < sp[1] && end > sp[0] {
+				overlaps = true
+				break
+			}
+		}
+		if overlaps {
+			continue
+		}
+		host := s[idx[2]:idx[3]]
+		p := "/"
+		if idx[4] >= 0 && idx[5] > idx[4] {
+			p = s[idx[4]:idx[5]]
+		}
+		qs := ""
+		if end < len(s) && s[end] == '?' {
+			qend := end
+			for qend < len(s) && !strings.ContainsRune(" \t\r\n\"'<>#)]", rune(s[qend])) {
+				qend++
+			}
+			qs = intentURLQueryNames(s[end:qend])
+		}
+		out[strings.ToLower(host)+p+qs] = struct{}{}
 	}
 	return out
 }

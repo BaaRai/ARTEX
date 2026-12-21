@@ -978,7 +978,10 @@ func (s *Server) pgListMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	views := make([]mcpServerView, 0, len(ms))
 	for _, m := range ms {
-		scheme, header := mcpAuthHint(m.Env)
+		scheme, header := m.AuthScheme, m.AuthHeader
+		if scheme == "" || !mcpEnvHasHeader(m.Env, header) {
+			scheme, header = mcpAuthHint(m.Env)
+		}
 		m.Env = maskMCPEnv(m.Env)
 		views = append(views, mcpServerView{MCPServer: m, AuthScheme: scheme, AuthHeader: header})
 	}
@@ -992,6 +995,26 @@ type mcpServerView struct {
 	*db.MCPServer
 	AuthScheme string `json:"auth_scheme,omitempty"`
 	AuthHeader string `json:"auth_header,omitempty"`
+}
+
+// mcpEnvHasHeader reports whether raw contains header (case-insensitively) with a
+// non-empty string value, so stale auth metadata never masks an actual header edit.
+func mcpEnvHasHeader(raw json.RawMessage, header string) bool {
+	if strings.TrimSpace(header) == "" {
+		return false
+	}
+	var env map[string]any
+	if json.Unmarshal(raw, &env) != nil {
+		return false
+	}
+	for k, v := range env {
+		if strings.EqualFold(k, header) {
+			if s, ok := v.(string); ok && s != "" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // mcpAuthHint derives the auth scheme and header name from the stored headers
@@ -1184,6 +1207,13 @@ func (s *Server) pgSaveMCP(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	if !isNew {
+		if !m.Enabled || storedBefore == nil {
+			s.activeMCP.RevokeAll(id)
+		} else if reset {
+			s.activeMCP.RevokeThrough(id, storedBefore.UpdatedAt)
+		}
+	}
 	// On initial add, auto-discover + cache the tool list in the background so the
 	// UI shows it shortly after (bounded so a slow/broken server can't hang the
 	// request or leak a goroutine past shutdown). Skipped on plain updates (e.g.
@@ -1215,6 +1245,7 @@ func (s *Server) pgDeleteMCP(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	s.activeMCP.RevokeAll(id)
 	writeJSON(w, 200, map[string]any{"deleted": id})
 }
 
@@ -2305,6 +2336,10 @@ func (s *Server) pgToggleVisibility(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.Kind == "mcp" && body.ToolName != "" {
 		if err := pg.ToggleMCPToolVisibility(body.AgentID, body.ResourceID, body.ToolName, body.Visible); err != nil {
+			if errors.Is(err, db.ErrStaleMCPToolName) {
+				writeErr(w, http.StatusConflict, err.Error())
+				return
+			}
 			writeErr(w, 500, err.Error())
 			return
 		}

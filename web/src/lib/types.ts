@@ -1454,7 +1454,7 @@ export interface MCPServer {
   ca_cert?: string; // PEM root CA for an operator-owned endpoint
   eager_schema?: boolean; // show tool schemas in the prompt from the start (default false = deferred)
   tools?: string[]; // mcp_tools_cache (names only, for the count)
-  auth_scheme?: "bearer" | "apikey"; // non-secret hint: how env's auth header is used
+  auth_scheme?: "" | "bearer" | "apikey"; // non-secret hint: how env's auth header is used
   auth_header?: string; // non-secret hint: the header name carrying the credential
 }
 

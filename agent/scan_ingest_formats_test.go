@@ -379,3 +379,43 @@ func TestSQLMapSummaryUsesValidatedHost(t *testing.T) {
 		t.Fatalf("full target lost from the detail: %q", joined)
 	}
 }
+
+func TestScanIngestRound4Fixes(t *testing.T) {
+	// Unnamed domain port preserves port as an unknown-service asset.
+	s := parseScan(t, "naabu", "api.example.com:8443\n")
+	foundPort := false
+	for _, a := range s.Assets {
+		if a.Type == "service" && a.Domain == "api.example.com" && a.Port == 8443 && a.ServiceName == "unknown" {
+			foundPort = true
+		}
+	}
+	if !foundPort {
+		t.Fatalf("naabu unnamed domain port lost: %+v", s.Assets)
+	}
+
+	// Grepable Nmap HTTP domain record emits a valid URL asset.
+	s = parseScan(t, "nmap-grepable", "Host: web.example.com\tPorts: 443/open/tcp//https///\n")
+	foundURL := false
+	for _, a := range s.Assets {
+		if a.Type == "service" && a.URL == "https://web.example.com:443" {
+			foundURL = true
+		}
+	}
+	if !foundURL {
+		t.Fatalf("nmap-grepable HTTP URL missing: %+v", s.Assets)
+	}
+
+	// Invalid SQLMap target flushes and discards pending parameter/type/payload.
+	s = parseScan(t, "sqlmap", "testing URL 'not a URL'\nParameter: leak (GET)\nType: boolean-based blind\nPayload: 1=1\ntesting URL 'https://clean.example.com/'\n")
+	if len(s.Facts) != 0 {
+		t.Fatalf("invalid SQLMap target leaked evidence into next target: %+v", s.Facts)
+	}
+
+	// URL-first mixed list routes to generic-lines instead of katana.
+	if got := detectScanFormat([]byte("https://svc.example.com/x\n198.51.100.13:22\n198.51.100.12\n"), ""); got != "generic-lines" {
+		t.Fatalf("mixed URL-first format = %q, want generic-lines", got)
+	}
+	if got := detectScanFormat([]byte("https://svc.example.com/a\nhttps://svc.example.com/b\n"), ""); got != "katana" {
+		t.Fatalf("standalone URL list format = %q, want katana", got)
+	}
+}

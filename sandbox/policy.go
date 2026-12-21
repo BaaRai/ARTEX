@@ -163,6 +163,7 @@ type EgressPolicy struct {
 	ADBSerial string
 
 	domainSet    map[string]struct{}
+	denyMappedV4 bool
 	domainSetLen int
 	// Reload is panel-owned. The container proxy receives an immutable policy.
 	Reload func(context.Context) (*EgressPolicy, error)
@@ -592,10 +593,10 @@ func (p *EgressPolicy) DeniedByNever(addr netip.Addr) bool {
 	if !addr.IsValid() {
 		return false
 	}
-	addr = addr.Unmap()
 	if p.inNever(addr) {
 		return true
 	}
+	addr = addr.Unmap()
 	if nat64WKP.Contains(addr) {
 		b := addr.As16()
 		if v4 := netip.AddrFrom4([4]byte(b[12:])); p.inNever(v4) {
@@ -617,8 +618,18 @@ func (p *EgressPolicy) SetNever(cidrs []string) error {
 		if err != nil {
 			return fmt.Errorf("invalid never CIDR %q: %w", raw, err)
 		}
-		if pfx.Addr().Is4In6() && pfx.Bits() >= 96 {
-			pfx = netip.PrefixFrom(pfx.Addr().Unmap(), pfx.Bits()-96)
+		// Keep ::ffff:0:0/96 as an encoding-only guard against IPv4-mapped IPv6
+		// addresses rather than unmapping it to 0.0.0.0/0 (which would deny all
+		// native IPv4 destinations). Specific mapped prefixes (bits > 96) still
+		// normalize to their IPv4 CIDR.
+		if pfx.Addr().Is4In6() {
+			if pfx.Bits() == 96 {
+				p.denyMappedV4 = true
+				continue
+			}
+			if pfx.Bits() > 96 {
+				pfx = netip.PrefixFrom(pfx.Addr().Unmap(), pfx.Bits()-96)
+			}
 		}
 		p.Never = append(p.Never, pfx.Masked())
 	}
@@ -629,6 +640,9 @@ func (p *EgressPolicy) inNever(addr netip.Addr) bool {
 	// Apply to panel tools too, without a runner-supplied Never list. Scope and
 	// service-specific endpoint allowances cannot open management networks.
 	if managementnet.Contains(addr) {
+		return true
+	}
+	if p.denyMappedV4 && addr.Is4In6() {
 		return true
 	}
 	addr = addr.Unmap()
@@ -646,10 +660,10 @@ func (p *EgressPolicy) inNever(addr netip.Addr) bool {
 // that prefix for non-global IPv4, and the Kubernetes backend's never-list
 // holds the same forms.
 func (p *EgressPolicy) ipInScopeCIDR(addr netip.Addr) bool {
-	addr = addr.Unmap()
 	if p.inNever(addr) {
 		return false
 	}
+	addr = addr.Unmap()
 	if nat64WKP.Contains(addr) {
 		b := addr.As16()
 		if v4 := netip.AddrFrom4([4]byte(b[12:])); p.inNever(v4) || isDefaultDeniedAddr(v4) {

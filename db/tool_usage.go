@@ -34,12 +34,13 @@ VALUES ($1, NULLIF($2,''), $3, $4, $5, NULLIF($6,''), $7, $8, NULLIF($9,''))`,
 // ToolLatencyStat is one tool's latency and outcome aggregate from the usage
 // ledger (tool_usage), where every call records is_error and duration_ms.
 type ToolLatencyStat struct {
-	ToolKey string `json:"tool_key"`
-	Calls   int    `json:"calls"`
-	Errors  int    `json:"errors"`
-	P50Ms   int    `json:"p50_ms"`
-	P95Ms   int    `json:"p95_ms"`
-	MaxMs   int    `json:"max_ms"`
+	ToolKey  string `json:"tool_key"`
+	Calls    int    `json:"calls"`
+	Errors   int    `json:"errors"`
+	Measured int    `json:"measured"`
+	P50Ms    int    `json:"p50_ms"`
+	P95Ms    int    `json:"p95_ms"`
+	MaxMs    int    `json:"max_ms"`
 }
 
 // ToolLatencyStats returns p50/p95/max latency plus call/error counts per tool
@@ -66,7 +67,7 @@ func (d *DB) ToolLatencyStats(expID *int64, q string) ([]ToolLatencyStat, error)
 	if len(conds) > 0 {
 		where = "WHERE " + strings.Join(conds, " AND ")
 	}
-	rows, err := d.Query(`SELECT tool_key, COUNT(*), COUNT(*) FILTER (WHERE is_error),
+	rows, err := d.Query(`SELECT tool_key, COUNT(*), COUNT(*) FILTER (WHERE is_error), COUNT(duration_ms),
        COALESCE(percentile_cont(0.5) WITHIN GROUP (ORDER BY duration_ms), 0)::int,
        COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms), 0)::int,
        COALESCE(MAX(duration_ms), 0)
@@ -80,7 +81,7 @@ ORDER BY COUNT(*) DESC, tool_key`, args...)
 	out := []ToolLatencyStat{}
 	for rows.Next() {
 		var s ToolLatencyStat
-		if err := rows.Scan(&s.ToolKey, &s.Calls, &s.Errors, &s.P50Ms, &s.P95Ms, &s.MaxMs); err != nil {
+		if err := rows.Scan(&s.ToolKey, &s.Calls, &s.Errors, &s.Measured, &s.P50Ms, &s.P95Ms, &s.MaxMs); err != nil {
 			return nil, err
 		}
 		out = append(out, s)
