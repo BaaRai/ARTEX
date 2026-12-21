@@ -3369,6 +3369,14 @@ func normalizeFindingIDs(ids []int64, capN int) []int64 {
 	return out
 }
 
+func bulkDeleteFindingIDs(raw []int64) ([]int64, error) {
+	ids := normalizeFindingIDs(raw, 0)
+	if len(ids) > maxBulkFindingStatus {
+		return nil, errors.New(fmt.Sprintf("too many finding ids: max %d", maxBulkFindingStatus))
+	}
+	return ids, nil
+}
+
 // bulkPatchFindingReportState sets the same report stage on a batch of findings
 // in one transaction. Same cap/dedupe/per-id result as bulk status, without
 // status-change notifications: report_state is a workflow stage, not a verdict.
@@ -3419,7 +3427,11 @@ func (s *Server) bulkDeleteFindings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "bad json: "+err.Error())
 		return
 	}
-	ids := normalizeFindingIDs(body.IDs, maxBulkFindingStatus)
+	ids, err := bulkDeleteFindingIDs(body.IDs)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
 	if len(ids) == 0 {
 		writeErr(w, 400, "no finding ids")
 		return

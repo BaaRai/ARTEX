@@ -1,6 +1,8 @@
 package server
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -42,6 +44,52 @@ func TestNormalizeFindingIDs(t *testing.T) {
 	}
 	if got := normalizeFindingIDs(nil, 500); len(got) != 0 {
 		t.Fatalf("empty input: %v", got)
+	}
+}
+
+func TestBulkDeleteFindingIDs(t *testing.T) {
+	limitIDs := make([]int64, maxBulkFindingStatus)
+	for i := range limitIDs {
+		limitIDs[i] = int64(i + 1)
+	}
+	overLimitIDs := append(append([]int64(nil), limitIDs...), int64(maxBulkFindingStatus+1))
+
+	tests := []struct {
+		name    string
+		raw     []int64
+		wantLen int
+		wantErr string
+	}{
+		{
+			name:    "limit ignores duplicates and non-positive ids",
+			raw:     append(append([]int64(nil), limitIDs...), 0, -1, 1, maxBulkFindingStatus),
+			wantLen: maxBulkFindingStatus,
+		},
+		{
+			name:    "over limit",
+			raw:     overLimitIDs,
+			wantErr: fmt.Sprintf("too many finding ids: max %d", maxBulkFindingStatus),
+		},
+		{
+			name: "empty",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := bulkDeleteFindingIDs(tt.raw)
+			if tt.wantErr != "" {
+				if err == nil || err.Error() != tt.wantErr {
+					t.Fatalf("error = %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != tt.wantLen {
+				t.Fatalf("ids = %v (len %d), want len %d", got, len(got), tt.wantLen)
+			}
+		})
 	}
 }
 
@@ -93,4 +141,31 @@ func TestBulkFindingDeleteValidation(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("too many distinct ids", func(t *testing.T) {
+		ids := make([]int64, maxBulkFindingStatus+1)
+		for i := range ids {
+			ids[i] = int64(i + 1)
+		}
+		body, err := json.Marshal(map[string]any{"ids": ids})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/exploration/findings/bulk-delete", strings.NewReader(string(body)))
+		s.bulkDeleteFindings(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("status %d, want %d: %s", rec.Code, http.StatusBadRequest, rec.Body.String())
+		}
+		var response struct {
+			Error string `json:"error"`
+		}
+		if err := json.NewDecoder(rec.Body).Decode(&response); err != nil {
+			t.Fatal(err)
+		}
+		wantError := fmt.Sprintf("too many finding ids: max %d", maxBulkFindingStatus)
+		if response.Error != wantError {
+			t.Fatalf("error = %q, want %q", response.Error, wantError)
+		}
+	})
 }
