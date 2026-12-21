@@ -66,6 +66,20 @@ func TestClassifyHTTPActionPerlLWPMutations(t *testing.T) {
 			wantHosts: []string{"target.lab.local"},
 		},
 		{
+			// The method value needs runtime expansion, so the method is
+			// unknown: fail closed as a mutation.
+			name:      "lwp_request_method_variable",
+			command:   `M=POST; lwp-request -m "$M" https://target.lab.local/api`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "lwp_request_bundled_method_variable",
+			command:   `M=POST; lwp-request -um "$M" https://target.lab.local/api`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
 			// Getopt::Long bundling: -um POST sets the method.
 			name:      "lwp_request_bundled_method",
 			command:   `lwp-request -um POST https://target.lab.local/api`,

@@ -23,12 +23,12 @@ func mutatingPerlLWP(prog string, rest []callWord) bool {
 	switch prog {
 	case "post", "put", "delete":
 		if method, ok := lwpMethodOption(rest); ok {
-			return isMutatingHTTPMethod(method)
+			return lwpMethodMutating(method)
 		}
 		return true
 	case "lwp-request":
 		method, ok := lwpMethodOption(rest)
-		return ok && isMutatingHTTPMethod(method)
+		return ok && lwpMethodMutating(method)
 	}
 	return false
 }
@@ -61,8 +61,13 @@ func lwpMethodOption(rest []callWord) (string, bool) {
 			case name == "method" && hasVal:
 				method, found = val, true
 			case name == "method":
-				if i+1 < len(rest) && rest[i+1].Literal {
-					method, found = rest[i+1].Value, true
+				if i+1 < len(rest) {
+					// A non-literal value is an unknown method: record it as
+					// found with an empty value so it fails closed.
+					method, found = "", true
+					if rest[i+1].Literal {
+						method = rest[i+1].Value
+					}
 					i++
 				}
 			case !hasVal && lwpValueLongs[name]:
@@ -80,8 +85,11 @@ func lwpMethodOption(rest []callWord) (string, bool) {
 			if c == 'm' {
 				if j+1 < len(v) {
 					method, found = v[j+1:], true
-				} else if i+1 < len(rest) && rest[i+1].Literal {
-					method, found = rest[i+1].Value, true
+				} else if i+1 < len(rest) {
+					method, found = "", true
+					if rest[i+1].Literal {
+						method = rest[i+1].Value
+					}
 					i++
 				}
 				break
@@ -95,4 +103,15 @@ func lwpMethodOption(rest []callWord) (string, bool) {
 		}
 	}
 	return method, found
+}
+
+// lwpMethodMutating decides one explicit method. An empty value means the option
+// was given but its value needs runtime expansion (lwp-request -m "$M"), so the
+// method is unknown: that fails closed as a mutation rather than passing as a
+// read, because the client will send whatever the variable holds.
+func lwpMethodMutating(method string) bool {
+	if strings.TrimSpace(method) == "" {
+		return true
+	}
+	return isMutatingHTTPMethod(method)
 }
