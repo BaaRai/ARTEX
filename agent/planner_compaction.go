@@ -20,35 +20,39 @@ const (
 // (host, route_template) surface. It is rendered inside the planner data
 // envelope; all target-derived strings are redacted before assembly.
 type EndpointStateDigest struct {
-	Host             string   `json:"host,omitempty"`
-	RouteTemplate    string   `json:"route_template"`
-	Attempts         int      `json:"attempts"`
-	Observed         []string `json:"observed,omitempty"`
-	TestedNegative   []string `json:"tested_negative,omitempty"`
-	LatestSummary    string   `json:"latest_summary,omitempty"`
-	CompactedIntents int      `json:"compacted_intents,omitempty"`
-	CompactedFacts   int      `json:"compacted_facts,omitempty"`
+	Host             string          `json:"host,omitempty"`
+	RouteTemplate    string          `json:"route_template"`
+	Attempts         int             `json:"attempts"`
+	Observed         []string        `json:"observed,omitempty"`
+	TestedNegative   []string        `json:"tested_negative,omitempty"`
+	TestedScopes     []VerifiedScope `json:"tested_scopes,omitempty"`
+	LatestSummary    string          `json:"latest_summary,omitempty"`
+	CompactedIntents int             `json:"compacted_intents,omitempty"`
+	CompactedFacts   int             `json:"compacted_facts,omitempty"`
 }
 
 type plannerSurfaceAccum struct {
-	host     string
-	route    string
-	attempts int
-	observed map[string]bool
-	tested   map[string]bool
-	latest   string
-	intents  int
-	facts    int
+	host         string
+	route        string
+	attempts     int
+	observed     map[string]bool
+	tested       map[string]bool
+	testedScopes map[string]VerifiedScope
+	latest       string
+	intents      int
+	facts        int
 }
 
 type plannerFactSurfaceInfo struct {
-	host    string
-	route   string
-	method  string
-	status  int
-	summary string
-	scopes  []VerifiedScope
-	outcome string
+	host     string
+	route    string
+	method   string
+	status   int
+	summary  string
+	scopes   []VerifiedScope
+	outcome  string
+	negative bool
+	preserve bool
 }
 
 var (
@@ -158,7 +162,18 @@ func factObservationScopeFromMap(m map[string]any) *FactObservationScope {
 }
 
 func compactHeaderFactInfo(m map[string]any) plannerFactSurfaceInfo {
-	info := plannerFactSurfaceInfo{summary: plannerTruncateRedacted(stringish(m["summary"]), plannerCompactionSummaryMax), outcome: strings.ToLower(strings.TrimSpace(stringish(m["outcome"])))}
+	rawSummary := stringish(m["summary"])
+	info := plannerFactSurfaceInfo{
+		summary:  plannerTruncateRedacted(rawSummary, plannerCompactionSummaryMax),
+		outcome:  strings.ToLower(strings.TrimSpace(stringish(m["outcome"]))),
+		preserve: stateBearingFactRe.MatchString(rawSummary),
+	}
+	var labeledScope *VerifiedScope
+	if raw, ok := m["verified_scope"].(string); ok && strings.TrimSpace(raw) != "" {
+		if parsed, ok := parseVerifiedScopeLabel(raw); ok {
+			labeledScope = &parsed
+		}
+	}
 	scope := factObservationScopeFromMap(m)
 	if scope != nil {
 		vs := verifiedScopeFromObservation(scope)
@@ -166,29 +181,27 @@ func compactHeaderFactInfo(m map[string]any) plannerFactSurfaceInfo {
 		info.route = vs.RouteTemplate
 		info.method = vs.Method
 		info.status = vs.Status
-		if info.method != "" || info.status > 0 || info.host != "" || info.route != "" {
+		if labeledScope == nil && (info.method != "" || info.status > 0 || info.host != "" || info.route != "") {
 			info.scopes = append(info.scopes, vs)
 		}
 	}
-	if raw, ok := m["verified_scope"].(string); ok && strings.TrimSpace(raw) != "" {
-		if parsed, ok := parseVerifiedScopeLabel(raw); ok {
-			info.scopes = append(info.scopes, parsed)
-			if info.method == "" {
-				info.method = parsed.Method
-			}
-			if info.status == 0 {
-				info.status = parsed.Status
-			}
-			if info.host == "" {
-				info.host = parsed.Host
-			}
-			if info.route == "" {
-				info.route = parsed.RouteTemplate
-			}
+	if labeledScope != nil {
+		info.scopes = append(info.scopes, *labeledScope)
+		if info.method == "" {
+			info.method = labeledScope.Method
+		}
+		if info.status == 0 {
+			info.status = labeledScope.Status
+		}
+		if info.host == "" {
+			info.host = labeledScope.Host
+		}
+		if info.route == "" {
+			info.route = labeledScope.RouteTemplate
 		}
 	}
 	if info.host == "" || info.route == "" || info.method == "" || info.status == 0 {
-		h, r, meth, st := compactHeaderRouteFromText(stringish(m["summary"]))
+		h, r, meth, st := compactHeaderRouteFromText(rawSummary)
 		if info.host == "" {
 			info.host = h
 		}
@@ -202,6 +215,8 @@ func compactHeaderFactInfo(m map[string]any) plannerFactSurfaceInfo {
 			info.status = st
 		}
 	}
+	info.negative = info.outcome == "negative" || info.outcome == "blocked" || info.outcome == "incomplete" ||
+		(info.outcome == "" && info.status >= 400)
 	return info
 }
 
@@ -239,6 +254,9 @@ func (a *plannerSurfaceAccum) ensureMaps() {
 	if a.tested == nil {
 		a.tested = map[string]bool{}
 	}
+	if a.testedScopes == nil {
+		a.testedScopes = map[string]VerifiedScope{}
+	}
 }
 
 func (a *plannerSurfaceAccum) addFact(info plannerFactSurfaceInfo, compacted bool) {
@@ -253,11 +271,16 @@ func (a *plannerSurfaceAccum) addFact(info plannerFactSurfaceInfo, compacted boo
 	if tag := observedTag(info.method, info.status); tag != "" {
 		a.observed[tag] = true
 	}
+	if !info.negative {
+		return
+	}
 	for _, s := range info.scopes {
 		if s.Principal == "" {
 			continue
 		}
 		a.tested[scopeKey(s)] = true
+		k := scopeKey(s) + "|" + strings.ToUpper(strings.TrimSpace(s.Method))
+		a.testedScopes[k] = s
 	}
 }
 
@@ -286,12 +309,22 @@ func (a *plannerSurfaceAccum) digest() EndpointStateDigest {
 		tested = append(tested, v)
 	}
 	sort.Strings(tested)
+	scopeKeys := make([]string, 0, len(a.testedScopes))
+	for k := range a.testedScopes {
+		scopeKeys = append(scopeKeys, k)
+	}
+	sort.Strings(scopeKeys)
+	testedScopes := make([]VerifiedScope, 0, len(scopeKeys))
+	for _, k := range scopeKeys {
+		testedScopes = append(testedScopes, a.testedScopes[k])
+	}
 	return EndpointStateDigest{
 		Host:             a.host,
 		RouteTemplate:    a.route,
 		Attempts:         a.attempts,
 		Observed:         observed,
 		TestedNegative:   tested,
+		TestedScopes:     testedScopes,
 		LatestSummary:    a.latest,
 		CompactedIntents: a.intents,
 		CompactedFacts:   a.facts,
@@ -375,7 +408,7 @@ func compactPlannerOverviewHistory(data map[string]any) map[string]any {
 			continue
 		}
 		k := factOrder[i]
-		if plannerFactOutcomePreserved(info.outcome) || stateBearingFactRe.MatchString(info.summary) {
+		if plannerFactOutcomePreserved(info.outcome) || info.preserve {
 			keepFact[i] = true
 			getAccum(info.host, info.route).addFact(info, false)
 			seenSurface[k] = true

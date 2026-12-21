@@ -757,6 +757,10 @@ func canonicalRouteTemplate(raw string) string {
 	if p == "" {
 		return ""
 	}
+	p = sanitizeScopePath(p)
+	if p == "" {
+		return ""
+	}
 	if u, err := url.Parse(p); err == nil && u.Path != "" {
 		p = u.Path
 	} else if i := strings.IndexAny(p, "?#"); i >= 0 {
@@ -887,22 +891,23 @@ func scopeFromWirePart(part *wireCoveragePart, mode string, status int, baseURL,
 			host = canonicalWireHost(base.Host)
 		}
 	}
-	materials := authMaterialsFromHeaders(part.Headers)
+	var materials []string
 	if strings.TrimSpace(part.RawWire) != "" {
+		// BuildRequest sends raw_wire verbatim and ignores structured method/headers.
 		rm, rp, rh, ra, amb := parseRawWireRequest(part.RawWire)
-		if method == "" && rm != "" {
-			method = rm
-		}
+		method = rm
 		if rp != "" {
 			path = rp
 		}
 		if host == "" && rh != "" {
 			host = canonicalWireHost(rh)
 		}
-		materials = append(materials, ra...)
+		materials = ra
 		if amb && mode == VerifiedModeSequential {
 			out.Mode = VerifiedModeRawDesync
 		}
+	} else {
+		materials = authMaterialsFromHeaders(part.Headers)
 	}
 	if method == "" {
 		method = "GET"
@@ -1088,29 +1093,42 @@ func scopesFromGenericTool(tool, input, result string) []sessionScopeObservation
 	if len(materials) > 0 {
 		scope.Principal = principalFromMaterials(materials)
 	}
-	seen := map[string]bool{}
-	var out []sessionScopeObservation
-	for _, id := range sessionExchangeIDRe.FindAllString(result+" "+input, -1) {
-		if seen[id] {
-			continue
-		}
-		seen[id] = true
-		out = append(out, sessionScopeObservation{ExchangeID: id, Scope: scope})
+	// Only a structured exchange_id in the tool result may bind this scope to
+	// a captured exchange; arbitrary text mentioning an exchange ID (for example
+	// a printf/echo command or quoted output) must not create or replace one.
+	var structured struct {
+		ExchangeID string `json:"exchange_id"`
 	}
-	return out
+	if json.Unmarshal([]byte(strings.TrimSpace(result)), &structured) != nil || strings.TrimSpace(structured.ExchangeID) == "" {
+		return nil
+	}
+	return []sessionScopeObservation{{ExchangeID: structured.ExchangeID, Scope: scope}}
 }
 
 func sessionScopesFromStore(ts *db.ExplorationStore, limit int) map[string]VerifiedScope {
 	out := map[string]VerifiedScope{}
 	for _, ob := range sessionScopeObservationsFromStore(ts, limit) {
 		if ob.ExchangeID != "" {
-			out[ob.ExchangeID] = ob.Scope
+			if _, exists := out[ob.ExchangeID]; !exists {
+				out[ob.ExchangeID] = ob.Scope
+			}
 		}
 	}
 	return out
 }
 
+func sessionScopeObservationsForFact(ts *db.ExplorationStore, intent, activityID int64) []sessionScopeObservation {
+	if ts == nil || (intent <= 0 && activityID <= 0) {
+		return nil
+	}
+	return sessionScopeObservationsFiltered(ts, 800, intent, activityID)
+}
+
 func sessionScopeObservationsFromStore(ts *db.ExplorationStore, limit int) []sessionScopeObservation {
+	return sessionScopeObservationsFiltered(ts, limit, 0, 0)
+}
+
+func sessionScopeObservationsFiltered(ts *db.ExplorationStore, limit int, intent, activityID int64) []sessionScopeObservation {
 	var out []sessionScopeObservation
 	if ts == nil {
 		return out
@@ -1157,6 +1175,12 @@ func sessionScopeObservationsFromStore(ts *db.ExplorationStore, limit int) []ses
 	for _, useID := range order {
 		p := pairs[useID]
 		if p.use == nil || p.result == nil {
+			continue
+		}
+		if intent > 0 && (p.use.NodeID == nil || *p.use.NodeID != intent) {
+			continue
+		}
+		if activityID > 0 && p.use.ID != activityID && p.result.ID != activityID {
 			continue
 		}
 		useDetail, _ := ts.ActivityDetail(p.use.ID)

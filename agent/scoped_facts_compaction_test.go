@@ -12,11 +12,21 @@ import (
 
 func appendWireActivityForTest(t *testing.T, ts *db.ExplorationStore, tool, input, result string, isError bool) {
 	t.Helper()
+	appendWireActivityForNodeForTest(t, ts, 0, tool, input, result, isError)
+}
+
+func appendWireActivityForNodeForTest(t *testing.T, ts *db.ExplorationStore, nodeID int64, tool, input, result string, isError bool) {
+	t.Helper()
 	id := fmt.Sprintf("scope-act-%d", activitySeqForTest(t, ts))
-	if _, err := ts.AppendActivity(db.Activity{Kind: "tool_use", Tool: tool, ToolUseID: id, Detail: input}); err != nil {
+	var node *int64
+	if nodeID > 0 {
+		n := nodeID
+		node = &n
+	}
+	if _, err := ts.AppendActivity(db.Activity{NodeID: node, Kind: "tool_use", Tool: tool, ToolUseID: id, Detail: input}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ts.AppendActivity(db.Activity{Kind: "tool_result", Tool: tool, ToolUseID: id, IsError: isError, Detail: result}); err != nil {
+	if _, err := ts.AppendActivity(db.Activity{NodeID: node, Kind: "tool_result", Tool: tool, ToolUseID: id, IsError: isError, Detail: result}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -71,6 +81,23 @@ func TestVerifiedScopePrincipalHashingAndModes(t *testing.T) {
 	if len(rawWireAmbiguous) != 1 || rawWireAmbiguous[0].Scope.Mode != VerifiedModeRawDesync {
 		t.Fatalf("ambiguous raw_wire scope = %+v", rawWireAmbiguous)
 	}
+	rawAuthIgnored := scopesFromWireCall("RawHTTP", `{"method":"GET","url":"https://app.example.test/login","headers":[{"name":"Authorization","value":"Bearer DECOY_TOKEN_SHOULD_NOT_COUNT"}],"raw_wire":"POST /login HTTP/1.1\r\nHost: app.example.test\r\n\r\n"}`, `{"status":401,"exchange_id":"1700000000-0007"}`)
+	if len(rawAuthIgnored) != 1 || rawAuthIgnored[0].Scope.Method != "POST" || rawAuthIgnored[0].Scope.Principal != "anon" {
+		t.Fatalf("structured method/headers beside raw_wire leaked into scope: %+v", rawAuthIgnored)
+	}
+	// Arbitrary tool text mentioning an exchange ID must not create a scope.
+	textual := scopesFromWireCall("Bash", `{"command":"printf '%s\\n' 'https://app.example.test/admin 1700000000-0008'"}`, "https://app.example.test/admin 1700000000-0008")
+	if len(textual) != 0 {
+		t.Fatalf("textual Bash exchange-ID reference created scope: %+v", textual)
+	}
+	// Sensitive path segments are redacted before entering VerifiedScope/debrief metadata.
+	sensitive := scopesFromWireCall("RawHTTP", `{"method":"POST","url":"https://app.example.test/reset/sk_live_ExampleToken999"}`, `{"status":403,"exchange_id":"1700000000-0009"}`)
+	if len(sensitive) != 1 || strings.Contains(sensitive[0].Scope.RouteTemplate, "sk_live_ExampleToken999") {
+		t.Fatalf("sensitive route segment leaked into verified scope: %+v", sensitive)
+	}
+	if !strings.Contains(sensitive[0].Scope.RouteTemplate, "[redacted]") {
+		t.Fatalf("sensitive route segment was not redacted: %+v", sensitive[0].Scope)
+	}
 }
 
 type scopedDebriefRecorder struct {
@@ -118,14 +145,18 @@ func TestVerifiedScopeFactMatchingAndDebriefLookupWithoutSecrets(t *testing.T) {
 
 func TestRecordFactNegativeAttachesVerifiedScopeWithoutSecrets(t *testing.T) {
 	ts := guardTaskStore(t)
-	appendWireActivityForTest(t, ts, "RawHTTP",
+	intentID, err := ts.AddNode(db.KindIntent, map[string]any{"summary": "probe admin"}, 5, "running", "planner", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendWireActivityForNodeForTest(t, ts, intentID, "RawHTTP",
 		`{"method":"GET","url":"https://api.example.test/admin","headers":[{"name":"Cookie","value":"session=SECRET_SESSION_VALUE_1"}]}`,
 		`{"status":403,"exchange_id":"1700000000-0011"}`, false)
-	appendWireActivityForTest(t, ts, "RawHTTP",
+	appendWireActivityForNodeForTest(t, ts, intentID, "RawHTTP",
 		`{"method":"GET","url":"https://api.example.test/admin","headers":[{"name":"Cookie","value":"session=SECRET_SESSION_VALUE_2"}]}`,
 		`{"status":403,"exchange_id":"1700000000-0012"}`, false)
 	tools := NewToolSet(ts, "worker")
-	res := callGuardTool(t, tools.recordFact(), `{"facts":[{"outcome":"negative","summary":"GET /admin returned 403 for the tested session","observation_scope":{"host":"api.example.test","path":"/admin","method":"GET","actor":"anon","status_code":403}}]}`)
+	res := callGuardTool(t, tools.recordFact(), fmt.Sprintf(`{"facts":[{"intent_id":%d,"outcome":"negative","summary":"GET /admin returned 403 for the tested session","observation_scope":{"host":"api.example.test","path":"/admin","method":"GET","actor":"anon","status_code":403}}]}`, intentID))
 	if res.IsError {
 		t.Fatalf("record_fact failed: %s", res.Flatten())
 	}
