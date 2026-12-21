@@ -172,7 +172,9 @@ func (s *Server) pgTestCustomTool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req testToolReq
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	dec := json.NewDecoder(r.Body)
+	dec.UseNumber()
+	if err := dec.Decode(&req); err != nil {
 		writeErr(w, 400, "invalid request body")
 		return
 	}
@@ -477,7 +479,9 @@ func (s *Server) buildCustomTool(t *db.Tool) actool.CoreTool {
 	run := func(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
 		var params map[string]any
 		if len(in) > 0 {
-			_ = json.Unmarshal(in, &params)
+			dec := json.NewDecoder(bytes.NewReader(in))
+			dec.UseNumber()
+			_ = dec.Decode(&params)
 		}
 		if params == nil {
 			params = map[string]any{}
@@ -1236,6 +1240,8 @@ func scalarStr(v any) (string, bool) {
 		return x, true
 	case bool:
 		return fmt.Sprintf("%t", x), true
+	case json.Number:
+		return x.String(), true
 	case float64:
 		if x == float64(int64(x)) {
 			return fmt.Sprintf("%d", int64(x)), true
