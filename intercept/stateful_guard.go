@@ -726,6 +726,11 @@ func commandMatchesMutatingHTTP(prog string, rest []callWord, shallow string, st
 	if p == "" {
 		return textMatchesMutatingHTTP(shallow)
 	}
+	// libwww-perl's POST/PUT/DELETE programs send a mutating method by name, and
+	// lwp-request takes it from -m/--method.
+	if mutatingPerlLWP(p, rest) {
+		return true
+	}
 	if httpClientProgs[p] {
 		if httpieClientProgs[p] && httpieArgsMutating(rest) {
 			return true
@@ -743,7 +748,9 @@ func commandMatchesMutatingHTTP(prog string, rest []callWord, shallow string, st
 		}
 		return false
 	}
-	return false
+	// find's -exec and GNU parallel's command list keep their child as a
+	// separate argv, which the shell parser never descends into.
+	return mutatingThroughExecWrapper(shallow)
 }
 
 func extractScriptPayloads(prog string, rest []callWord, stmt *syntax.Stmt) []string {
@@ -962,7 +969,7 @@ func isCommandWrapperName(prog string) bool {
 }
 
 func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int) bool {
-	if mutatingScriptCallRe.MatchString(payload) || curlAttachedBodyRe.MatchString(payload) {
+	if mutatingScriptCallRe.MatchString(payload) || oneLinerNamesMutatingCall(payload) || curlAttachedBodyRe.MatchString(payload) {
 		return true
 	}
 	if depth >= 3 {
@@ -1040,6 +1047,7 @@ func textMatchesMutatingHTTP(text string) bool {
 		mutatingBodyFlagRe.MatchString(text) ||
 		curlAttachedBodyRe.MatchString(text) ||
 		mutatingScriptCallRe.MatchString(text) ||
+		oneLinerNamesMutatingCall(text) ||
 		httpieMutatingRe.MatchString(text)
 }
 
@@ -1128,7 +1136,7 @@ func unwrapSimpleCommand(words []callWord) (string, []callWord) {
 				}
 				break
 			}
-			words = rest[i:]
+			words = rest[min(i, len(rest)):]
 		case "timeout":
 			i := 0
 			for i < len(rest) && rest[i].Literal {
@@ -1151,7 +1159,7 @@ func unwrapSimpleCommand(words []callWord) (string, []callWord) {
 			if i < len(rest) {
 				i++
 			}
-			words = rest[i:]
+			words = rest[min(i, len(rest)):]
 		case "command", "nohup", "time":
 			i := 0
 			for i < len(rest) && rest[i].Literal && strings.HasPrefix(rest[i].Value, "-") {
@@ -1161,7 +1169,7 @@ func unwrapSimpleCommand(words []callWord) (string, []callWord) {
 				}
 				i++
 			}
-			words = rest[i:]
+			words = rest[min(i, len(rest)):]
 		case "nice":
 			i := 0
 			for i < len(rest) && rest[i].Literal {
@@ -1176,7 +1184,7 @@ func unwrapSimpleCommand(words []callWord) (string, []callWord) {
 				}
 				break
 			}
-			words = rest[i:]
+			words = rest[min(i, len(rest)):]
 		case "sudo":
 			i := 0
 			for i < len(rest) && rest[i].Literal {
@@ -1195,7 +1203,7 @@ func unwrapSimpleCommand(words []callWord) (string, []callWord) {
 				}
 				break
 			}
-			words = rest[i:]
+			words = rest[min(i, len(rest)):]
 		case "stdbuf":
 			i := 0
 			for i < len(rest) && rest[i].Literal {
@@ -1210,7 +1218,7 @@ func unwrapSimpleCommand(words []callWord) (string, []callWord) {
 				}
 				break
 			}
-			words = rest[i:]
+			words = rest[min(i, len(rest)):]
 		case "exec":
 			i := 0
 			for i < len(rest) && rest[i].Literal {
@@ -1232,7 +1240,7 @@ func unwrapSimpleCommand(words []callWord) (string, []callWord) {
 			if i >= len(rest) {
 				return prog, rest
 			}
-			words = rest[i:]
+			words = rest[min(i, len(rest)):]
 		case "busybox":
 			if len(rest) == 0 || (rest[0].Literal && strings.HasPrefix(rest[0].Value, "-")) {
 				return prog, rest
@@ -1263,7 +1271,7 @@ func unwrapSimpleCommand(words []callWord) (string, []callWord) {
 			if i >= len(rest) {
 				return prog, rest
 			}
-			words = rest[i:]
+			words = rest[min(i, len(rest)):]
 		default:
 			return prog, rest
 		}
@@ -1808,9 +1816,142 @@ func (a *statefulAction) addMutationHost(host string) {
 	a.mutationHosts = append(a.mutationHosts, h)
 }
 
+type wireHeaderShape struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
 type wireRequestShape struct {
-	Method string `json:"method"`
-	URL    string `json:"url"`
+	Method  string            `json:"method"`
+	URL     string            `json:"url"`
+	RawWire string            `json:"raw_wire"`
+	Headers []wireHeaderShape `json:"headers"`
+	Body    string            `json:"body"`
+}
+
+// wireRawRequestLineRe finds request-line shaped runs anywhere in raw bytes,
+// including a method hidden after another HTTP/1.1 token on the same line.
+var wireRawRequestLineRe = regexp.MustCompile(`(?i)(?:^|[[:space:]])([^[:space:]]+)[[:space:]]+[^[:space:]]+[[:space:]]+HTTP/[0-9]+\.[0-9]+`)
+
+// structuredWireBoundaryVerified reports whether a structured RawHTTP/RaceHTTP
+// request is safely read-only: no body and no framing header that can hide or
+// smuggle additional request bytes.
+func structuredWireBoundaryVerified(r wireRequestShape) bool {
+	if r.Body != "" {
+		return false
+	}
+	contentLengths := 0
+	for _, h := range r.Headers {
+		name := strings.ToLower(strings.TrimSpace(h.Name))
+		switch name {
+		case "transfer-encoding":
+			return false
+		case "content-length":
+			contentLengths++
+			if contentLengths > 1 {
+				return false
+			}
+			n, err := strconv.ParseUint(strings.TrimSpace(h.Value), 10, 63)
+			if err != nil || n != 0 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// rawWireBoundaryVerified reports whether raw contains one request whose header
+// block and body framing have an unambiguous boundary. Any Transfer-Encoding,
+// duplicate/invalid Content-Length, missing header terminator, or trailing bytes
+// after the declared body is treated as ambiguous.
+func rawWireBoundaryVerified(raw string) bool {
+	head := ""
+	body := ""
+	best := -1
+	sepLen := 0
+	for _, sep := range []string{"\r\n\r\n", "\n\n", "\r\r"} {
+		if i := strings.Index(raw, sep); i >= 0 && (best < 0 || i < best) {
+			best = i
+			sepLen = len(sep)
+		}
+	}
+	if best < 0 {
+		return false
+	}
+	head = raw[:best]
+	body = raw[best+sepLen:]
+	head = strings.ReplaceAll(head, "\r\n", "\n")
+	head = strings.ReplaceAll(head, "\r", "\n")
+	lines := strings.Split(head, "\n")
+	if len(lines) == 0 {
+		return false
+	}
+	first := strings.Fields(lines[0])
+	if len(first) < 3 || !strings.HasPrefix(strings.ToUpper(first[2]), "HTTP/") {
+		return false
+	}
+	var contentLengths []uint64
+	for _, line := range lines[1:] {
+		if line == "" {
+			continue
+		}
+		colon := strings.IndexByte(line, ':')
+		if colon <= 0 {
+			return false
+		}
+		name := strings.ToLower(strings.TrimSpace(line[:colon]))
+		value := strings.TrimSpace(line[colon+1:])
+		switch name {
+		case "transfer-encoding":
+			return false
+		case "content-length":
+			n, err := strconv.ParseUint(value, 10, 63)
+			if err != nil {
+				return false
+			}
+			contentLengths = append(contentLengths, n)
+		}
+	}
+	if len(contentLengths) > 1 {
+		return false
+	}
+	if len(contentLengths) == 0 {
+		return len(body) == 0
+	}
+	return uint64(len(body)) == contentLengths[0]
+}
+
+// inspectRawWire extracts every HTTP request-line method found in raw_wire
+// bytes and whether the request boundary could be verified. A smuggled request
+// hidden inside a body or ambiguous framing must never be classified read-only.
+func inspectRawWire(raw string) ([]string, bool) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, true
+	}
+	var methods []string
+	seen := map[string]bool{}
+	addMethod := func(m string) {
+		m = strings.ToUpper(strings.TrimSpace(m))
+		if m != "" && !seen[m] {
+			seen[m] = true
+			methods = append(methods, m)
+		}
+	}
+	// Always classify the actual first request line, including custom method
+	// tokens that the broader scanner below cannot spell.
+	line := raw
+	if i := strings.IndexAny(raw, "\r\n"); i >= 0 {
+		line = raw[:i]
+	}
+	if fields := strings.Fields(line); len(fields) > 0 {
+		addMethod(fields[0])
+	}
+	for _, match := range wireRawRequestLineRe.FindAllStringSubmatch(raw, -1) {
+		if len(match) >= 2 {
+			addMethod(match[1])
+		}
+	}
+	return methods, rawWireBoundaryVerified(raw)
 }
 
 func classifyWireHTTPAction(toolName string, input json.RawMessage) (statefulAction, error) {
@@ -1849,21 +1990,143 @@ func classifyWireHTTPAction(toolName string, input json.RawMessage) (statefulAct
 		}
 		return nil
 	}
+	addShape := func(r wireRequestShape) error {
+		if methods, verified := inspectRawWire(r.RawWire); len(methods) > 0 {
+			for _, method := range methods {
+				if err := addRequest(method, r.URL); err != nil {
+					return err
+				}
+			}
+			if !verified {
+				// Ambiguous framing or a boundary we cannot verify must require
+				// the mutation baseline and lease without rewriting the bytes.
+				if err := addRequest("AMBIGUOUS", r.URL); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		method := strings.TrimSpace(r.Method)
+		if method == "" && strings.TrimSpace(r.RawWire) != "" {
+			return fmt.Errorf("%s raw_wire has no readable request method", toolName)
+		}
+		if err := addRequest(method, r.URL); err != nil {
+			return err
+		}
+		upper := strings.ToUpper(strings.TrimSpace(method))
+		if upper == "" || upper == "GET" || upper == "HEAD" || upper == "OPTIONS" {
+			if !structuredWireBoundaryVerified(r) {
+				// Structured headers/body carry the same smuggling surface as
+				// raw_wire bytes; ambiguous shapes require a mutation lease.
+				if err := addRequest("AMBIGUOUS", r.URL); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
 	if toolName == "RawHTTP" {
-		var raw wireRequestShape
+		var raw struct {
+			Method          string          `json:"method"`
+			URL             string          `json:"url"`
+			RawWire         string          `json:"raw_wire"`
+			Requests        json.RawMessage `json:"requests"`
+			DesyncProbe     json.RawMessage `json:"desync_probe"`
+			WAFDifferential json.RawMessage `json:"waf_differential"`
+		}
 		if err := json.Unmarshal(input, &raw); err != nil {
 			return action, fmt.Errorf("invalid RawHTTP input: %w", err)
 		}
-		if err := addRequest(raw.Method, raw.URL); err != nil {
+		if len(raw.DesyncProbe) > 0 && string(raw.DesyncProbe) != "null" {
+			if len(raw.Requests) > 0 || raw.URL != "" || raw.Method != "" || raw.RawWire != "" ||
+				(len(raw.WAFDifferential) > 0 && string(raw.WAFDifferential) != "null") {
+				return action, fmt.Errorf("RawHTTP must pass either desync_probe or the top-level single/sequence fields, not both")
+			}
+			var dp struct {
+				Carrier  wireRequestShape  `json:"carrier"`
+				Smuggled *wireRequestShape `json:"smuggled"`
+				Follower *wireRequestShape `json:"follower"`
+				Variants []string          `json:"variants"`
+			}
+			if err := json.Unmarshal(raw.DesyncProbe, &dp); err != nil {
+				return action, fmt.Errorf("invalid RawHTTP desync_probe: %w", err)
+			}
+			if strings.TrimSpace(dp.Carrier.URL) == "" {
+				return action, fmt.Errorf("RawHTTP desync_probe carrier URL is missing")
+			}
+			if dp.Smuggled == nil || dp.Follower == nil {
+				return action, fmt.Errorf("RawHTTP desync_probe requires carrier, smuggled and follower")
+			}
+			if len(dp.Variants) > 6 {
+				return action, fmt.Errorf("RawHTTP desync_probe has too many variants")
+			}
+			// A compiled probe embeds arbitrary smuggled request bytes on the
+			// carrier connection; treat it as an ambiguous mutation on carrier.
+			if err := addRequest("AMBIGUOUS", dp.Carrier.URL); err != nil {
+				return action, err
+			}
+			return action, nil
+		}
+		if len(raw.WAFDifferential) > 0 && string(raw.WAFDifferential) != "null" {
+			if len(raw.Requests) > 0 || raw.URL != "" || raw.Method != "" || raw.RawWire != "" {
+				return action, fmt.Errorf("RawHTTP must pass either waf_differential or the top-level single/sequence fields, not both")
+			}
+			var wd struct {
+				BenignBaseline *wireRequestShape `json:"benign_baseline"`
+				BlockedProbe   *wireRequestShape `json:"blocked_probe"`
+				Variants       []string          `json:"variants"`
+			}
+			if err := json.Unmarshal(raw.WAFDifferential, &wd); err != nil {
+				return action, fmt.Errorf("invalid RawHTTP waf_differential: %w", err)
+			}
+			if wd.BenignBaseline == nil || wd.BlockedProbe == nil {
+				return action, fmt.Errorf("RawHTTP waf_differential requires benign_baseline and blocked_probe")
+			}
+			if strings.TrimSpace(wd.BenignBaseline.URL) == "" || strings.TrimSpace(wd.BlockedProbe.URL) == "" {
+				return action, fmt.Errorf("RawHTTP waf_differential baseline/probe URL is missing")
+			}
+			if len(wd.Variants) > 24 {
+				return action, fmt.Errorf("RawHTTP waf_differential has too many variants")
+			}
+			if err := addShape(*wd.BenignBaseline); err != nil {
+				return action, err
+			}
+			if err := addShape(*wd.BlockedProbe); err != nil {
+				return action, err
+			}
+			// Compiled variants can carry bodies and chunked framing; require the
+			// mutation lease on the pinned blocked_probe authority.
+			if err := addRequest("AMBIGUOUS", wd.BlockedProbe.URL); err != nil {
+				return action, err
+			}
+			return action, nil
+		}
+		if len(raw.Requests) > 0 {
+			var list []wireRequestShape
+			if err := json.Unmarshal(raw.Requests, &list); err == nil && len(list) > 0 {
+				if len(list) > 4 {
+					return action, fmt.Errorf("RawHTTP requests must contain 1..4 requests, got %d", len(list))
+				}
+				for _, r := range list {
+					if err := addShape(r); err != nil {
+						return action, err
+					}
+				}
+				return action, nil
+			}
+		}
+		if err := addShape(wireRequestShape{Method: raw.Method, URL: raw.URL, RawWire: raw.RawWire}); err != nil {
 			return action, err
 		}
 		return action, nil
 	}
 	var raw struct {
-		Requests []wireRequestShape `json:"requests"`
-		Single   *wireRequestShape  `json:"single"`
-		Count    int                `json:"count"`
-		Mode     string             `json:"mode"`
+		Requests      []wireRequestShape `json:"requests"`
+		Single        *wireRequestShape  `json:"single"`
+		Count         int                `json:"count"`
+		Mode          string             `json:"mode"`
+		Rounds        int                `json:"rounds"`
+		BetweenRounds *wireRequestShape  `json:"between_rounds"`
 	}
 	if err := json.Unmarshal(input, &raw); err != nil {
 		return action, fmt.Errorf("invalid RaceHTTP input: %w", err)
@@ -1873,32 +2136,60 @@ func classifyWireHTTPAction(toolName string, input json.RawMessage) (statefulAct
 	default:
 		return action, fmt.Errorf("RaceHTTP has unknown mode %q", raw.Mode)
 	}
+	rounds := raw.Rounds
+	if rounds == 0 {
+		rounds = 1
+	}
+	if rounds < 1 || rounds > 25 {
+		return action, fmt.Errorf("RaceHTTP rounds must be 1..25, got %d", rounds)
+	}
+	if raw.BetweenRounds != nil && rounds < 2 {
+		return action, fmt.Errorf("RaceHTTP between_rounds requires rounds >= 2")
+	}
 	if len(raw.Requests) > 0 && raw.Single != nil {
 		return action, fmt.Errorf("RaceHTTP must pass either requests or single, not both")
 	}
+	perRound := 0
 	if len(raw.Requests) > 0 {
 		if len(raw.Requests) < 2 || len(raw.Requests) > 32 {
 			return action, fmt.Errorf("RaceHTTP requests must contain 2..32 requests, got %d", len(raw.Requests))
 		}
 		for _, r := range raw.Requests {
-			if err := addRequest(r.Method, r.URL); err != nil {
+			if err := addShape(r); err != nil {
 				return action, err
 			}
 		}
-		return action, nil
+		perRound = len(raw.Requests)
+	} else {
+		if raw.Single == nil {
+			return action, fmt.Errorf("RaceHTTP requests or single is required")
+		}
+		n := raw.Count
+		if n == 0 {
+			n = 2
+		}
+		if n < 2 || n > 32 {
+			return action, fmt.Errorf("RaceHTTP count must be 2..32, got %d", n)
+		}
+		if err := addShape(*raw.Single); err != nil {
+			return action, err
+		}
+		perRound = n
 	}
-	if raw.Single == nil {
-		return action, fmt.Errorf("RaceHTTP requests or single is required")
+	if raw.BetweenRounds != nil {
+		if strings.TrimSpace(raw.BetweenRounds.URL) == "" && strings.TrimSpace(raw.BetweenRounds.RawWire) == "" {
+			return action, fmt.Errorf("RaceHTTP between_rounds URL is missing")
+		}
+		if err := addShape(*raw.BetweenRounds); err != nil {
+			return action, err
+		}
 	}
-	n := raw.Count
-	if n == 0 {
-		n = 2
+	total := rounds * perRound
+	if raw.BetweenRounds != nil {
+		total += rounds - 1
 	}
-	if n < 2 || n > 32 {
-		return action, fmt.Errorf("RaceHTTP count must be 2..32, got %d", n)
-	}
-	if err := addRequest(raw.Single.Method, raw.Single.URL); err != nil {
-		return action, err
+	if total > 256 {
+		return action, fmt.Errorf("RaceHTTP total requests (%d rounds x %d + between) exceed 256", rounds, perRound)
 	}
 	return action, nil
 }
@@ -2000,7 +2291,7 @@ func classifyHTTPActionOther(toolName string, input json.RawMessage, renderedTex
 	if text == "" && len(input) > 0 {
 		text = string(input)
 	}
-	mutating = textMatchesMutatingHTTP(text)
+	mutating = textMatchesMutatingHTTP(text) || mutatingThroughExecWrapper(text)
 	return hosts, mutating
 }
 

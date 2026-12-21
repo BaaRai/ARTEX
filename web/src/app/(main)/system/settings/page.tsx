@@ -145,7 +145,16 @@ export default function SystemSettingsPage() {
 
   const trafficSave = useMutation({
     mutationFn: (v: boolean) => api.setSettings({ traffic_capture: v }),
-    onSuccess: apply,
+    onSuccess: (s) => {
+      apply(s);
+      if (s.browser_sync === "failed") {
+        toast.warning(
+          t(
+            "Traffic capture saved, but the browser MCP could not be updated and does not follow it. See the server log.",
+          ),
+        );
+      }
+    },
     onError: (_, v) => dispatch({ type: "switchChanged", key: "trafficCapture", value: !v }), // revert on failure
   });
   const toggleTraffic = (v: boolean) => {
@@ -358,7 +367,7 @@ export default function SystemSettingsPage() {
               <br />
               {rich(
                 t(
-                  "When off (default) no traffic is recorded: the agent does <b>not</b> receive proxy configuration or traffic tools, and the prompt contains <b>no</b> proxy-related content. Agents are rebuilt immediately after switching.",
+                  "On by default. When off no traffic is recorded: the agent does <b>not</b> receive proxy configuration or traffic tools, and the prompt contains <b>no</b> proxy-related content. Agents are rebuilt immediately after switching.",
                 ),
               )}
             </CardDescription>
@@ -440,7 +449,7 @@ export default function SystemSettingsPage() {
             <CardDescription id="agent-traffic-binding-description">
               {rich(
                 t(
-                  "Off by default. When enabled, the report agent triggered on vulnerability creation reviews existing HTTP requests/responses and links the matching traffic before writing the report. <b>Reading packets and the extra tool calls increase token consumption.</b>",
+                  "On by default. When enabled, the report agent triggered on vulnerability creation reviews existing HTTP requests/responses and links the matching traffic before writing the report. <b>Reading packets and the extra tool calls increase token consumption.</b>",
                 ),
               )}
               <br />
@@ -691,7 +700,7 @@ export default function SystemSettingsPage() {
               <div className="flex flex-col gap-2">
                 <Label htmlFor="brave-key" className="text-sm font-normal text-muted-foreground">
                   Brave Search API Key
-                  {braveKeySet && <span className="ml-2 text-xs text-emerald-500">{t("Configured")}</span>}
+                  {braveKeySet && <span className="ms-2 text-xs text-emerald-500">{t("Configured")}</span>}
                 </Label>
                 <div className="flex items-center gap-2">
                   <Input
@@ -728,7 +737,7 @@ export default function SystemSettingsPage() {
               <div className="flex flex-col gap-2">
                 <Label htmlFor="tavily-key" className="text-sm font-normal text-muted-foreground">
                   Tavily Search API Key
-                  {tavilyKeySet && <span className="ml-2 text-xs text-emerald-500">{t("Configured")}</span>}
+                  {tavilyKeySet && <span className="ms-2 text-xs text-emerald-500">{t("Configured")}</span>}
                 </Label>
                 <div className="flex items-center gap-2">
                   <Input
@@ -769,7 +778,7 @@ export default function SystemSettingsPage() {
               <div className="flex flex-col gap-2">
                 <Label htmlFor="keenable-key" className="text-sm font-normal text-muted-foreground">
                   {t("Keenable Search API Key (optional)")}
-                  {keenableKeySet && <span className="ml-2 text-xs text-emerald-500">{t("Configured")}</span>}
+                  {keenableKeySet && <span className="ms-2 text-xs text-emerald-500">{t("Configured")}</span>}
                 </Label>
                 <div className="flex items-center gap-2">
                   <Input

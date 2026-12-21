@@ -7,16 +7,19 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 )
 
 const (
-	sinkQueue      = 1024                   // transitions waiting for the writer
-	sinkBufferSize = 64 << 10               // bytes buffered before a disk write
-	sinkFlushEvery = 250 * time.Millisecond // longest an accepted line waits in memory
-	maxArchiveFile = 256 << 20              // bytes of one day of archive
+	sinkQueue        = 1024                   // transitions waiting for the writer
+	sinkBufferSize   = 64 << 10               // bytes buffered before a disk write
+	sinkFlushEvery   = 250 * time.Millisecond // longest an accepted line waits in memory
+	maxArchiveFile   = 256 << 20              // bytes of one archive shard
+	maxArchiveShards = 10000                  // safety bound on daily shard names
 )
 
 // Transition is one line of the archive the trainer reads: what a cell
@@ -90,17 +93,23 @@ func (s *sink) run() {
 		bw          *bufio.Writer
 		day         string
 		badDay      string
+		shardDay    string
+		shard       int
 		size        int64 // accepted bytes of the current file: flushed plus buffered
 		flushed     int64 // bytes known to end on a complete record on disk
 		pending     []int // line lengths accepted into bw since the last flush
 		pendingSize int64
 	)
-	reset := func() {
+	closeFile := func() {
 		if f != nil {
 			_ = f.Close()
 		}
-		f, bw, day, size, flushed = nil, nil, "", 0, 0
+		f, bw, size, flushed = nil, nil, 0, 0
 		pending, pendingSize = nil, 0
+	}
+	reset := func() {
+		closeFile()
+		day = ""
 	}
 	flush := func() {
 		if bw == nil {
@@ -161,36 +170,135 @@ func (s *sink) run() {
 		}
 		reset()
 	}
-	ensureOpen := func(d string) bool {
+	adopt := func(file *os.File, sz int64, d string, idx int) {
+		f, size, day, shard, shardDay = file, sz, d, idx, d
+		flushed = sz
+		bw = bufio.NewWriterSize(file, sinkBufferSize)
+		pending, pendingSize = nil, 0
+	}
+	shardName := func(d string, idx int) string {
+		if idx == 0 {
+			return "transitions-" + d + ".jsonl"
+		}
+		return fmt.Sprintf("transitions-%s-%d.jsonl", d, idx)
+	}
+	highestExistingShard := func(d string) (int, bool) {
+		dir, err := s.root.Open(".")
+		if err != nil {
+			return 0, false
+		}
+		defer dir.Close()
+		entries, err := dir.ReadDir(-1)
+		if err != nil {
+			return 0, false
+		}
+		base := "transitions-" + d + ".jsonl"
+		prefix := "transitions-" + d + "-"
+		best := 0
+		for _, e := range entries {
+			name := e.Name()
+			if name == base {
+				continue
+			}
+			if !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, ".jsonl") {
+				continue
+			}
+			num := strings.TrimSuffix(strings.TrimPrefix(name, prefix), ".jsonl")
+			idx, err := strconv.Atoi(num)
+			if err != nil || idx <= 0 || idx >= maxArchiveShards || strconv.Itoa(idx) != num {
+				continue
+			}
+			if idx > best {
+				best = idx
+			}
+		}
+		return best, true
+	}
+	// ensureOpen selects the active shard for day d and makes sure need bytes
+	// still fit. When the current shard would overflow limit it is flushed and
+	// closed, and the next suffix shard (transitions-YYYYMMDD-<n>.jsonl) is
+	// opened; nothing is ever deleted or truncated to make room.
+	ensureOpen := func(d string, need int64) bool {
 		if d == badDay {
 			s.dropped.Add(1)
 			return false
+		}
+		if shardDay != d {
+			if f != nil {
+				flush()
+				if d == badDay {
+					s.dropped.Add(1)
+					return false
+				}
+				if f != nil {
+					reset()
+				} else {
+					day = ""
+				}
+			}
+			hi, ok := highestExistingShard(d)
+			if !ok {
+				s.dropped.Add(1)
+				return false
+			}
+			shard = hi
+			shardDay = d
 		}
 		if f != nil && day == d {
+			if size+need <= limit {
+				return true
+			}
+			flush()
+			if d == badDay {
+				s.dropped.Add(1)
+				return false
+			}
+			if f != nil {
+				closeFile()
+				day = ""
+			}
+			shard++
+		} else if f != nil {
+			flush()
+			if d == badDay {
+				s.dropped.Add(1)
+				return false
+			}
+			if f != nil {
+				reset()
+			} else {
+				day = ""
+			}
+		}
+		for idx := shard; idx < maxArchiveShards; idx++ {
+			name := shardName(d, idx)
+			if _, err := s.root.Lstat(name); err != nil {
+				if !errors.Is(err, fs.ErrNotExist) {
+					s.dropped.Add(1)
+					return false
+				}
+				nf, sz, err := openArchive(s.root, name)
+				if err != nil {
+					s.dropped.Add(1)
+					return false
+				}
+				adopt(nf, sz, d, idx)
+				return true
+			}
+			nf, sz, err := openArchive(s.root, name)
+			if err != nil {
+				s.dropped.Add(1)
+				return false
+			}
+			if sz+need > limit {
+				_ = nf.Close()
+				continue
+			}
+			adopt(nf, sz, d, idx)
 			return true
 		}
-		flush()
-		if f != nil && day != d {
-			reset()
-		}
-		if f != nil {
-			return true
-		}
-		if d == badDay {
-			s.dropped.Add(1)
-			return false
-		}
-		var err error
-		f, size, err = openArchive(s.root, "transitions-"+d+".jsonl")
-		if err != nil {
-			f = nil
-			s.dropped.Add(1)
-			return false
-		}
-		day = d
-		flushed = size
-		bw = bufio.NewWriterSize(f, sinkBufferSize)
-		return true
+		s.dropped.Add(1)
+		return false
 	}
 	defer func() {
 		flush()
@@ -206,16 +314,16 @@ func (s *sink) run() {
 		}
 		line = append(line, '\n')
 		d := s.now().UTC().Format("20060102")
-		if !ensureOpen(d) {
+		if int64(len(line)) > limit {
+			s.dropped.Add(1)
 			return
 		}
-		if size+int64(len(line)) > limit {
-			s.dropped.Add(1)
+		if !ensureOpen(d, int64(len(line))) {
 			return
 		}
 		if len(line) > sinkBufferSize {
 			flush()
-			if !ensureOpen(d) {
+			if !ensureOpen(d, int64(len(line))) {
 				return
 			}
 			n, err := f.Write(line)
@@ -234,7 +342,7 @@ func (s *sink) run() {
 		}
 		if bw.Available() < len(line) {
 			flush()
-			if !ensureOpen(d) {
+			if !ensureOpen(d, int64(len(line))) {
 				return
 			}
 		}

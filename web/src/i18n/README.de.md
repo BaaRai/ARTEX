@@ -21,6 +21,12 @@ Sprache gefunden wird, bleibt Englisch die Standardsprache. Da die Anwendung
 die Sprache beim Laden des Moduls ermittelt, speichert sie beim Sprachwechsel
 die Auswahl und lädt die Seite neu.
 
+Jedes Wörterbuch ist eine eigene Datei, und der Browser lädt nur das der aktiven
+Sprache. `index.ts` wartet darauf, bevor Module ausgeführt werden, die `t()`
+aufrufen. So sind auch Modulkonstanten übersetzt. Englisch benötigt kein
+Wörterbuch. Schlägt der Download fehl, bleibt die Oberfläche bis zum nächsten
+Laden der Seite auf Englisch.
+
 Um eine Sprache hinzuzufügen, lege die Datei `locales/<code>.json` an und trage
 die Sprache in `index.ts` unter `Locale`, `LOCALES`, `DICTIONARIES` und
 `INTL_LOCALES` ein. Die Formatierung von Datumsangaben und Zahlen richtet sich
