@@ -40,7 +40,7 @@ if [ -f "$LOG" ]; then
   awk '/ query\[(A|AAAA)\] / {for(i=1;i<=NF;i++) if($i ~ /^query\[/){print tolower($(i+1))}}' "$LOG" | sort | uniq -c | sort -rn \
     | while read -r cnt name; do
         ok=0; for s in "${sfx[@]}"; do [[ "$name" == "$s" || "$name" == *".$s" ]] && { ok=1; break; }; done
-        [ $ok -eq 0 ] && printf '%6s  %s\n' "$cnt" "$name"
+        if [ $ok -eq 0 ]; then printf '%6s  %s\n' "$cnt" "$name"; fi
       done
 else
   echo "(no $LOG yet)"
