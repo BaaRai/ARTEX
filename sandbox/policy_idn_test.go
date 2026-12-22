@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"net/netip"
+	"strings"
 	"testing"
 )
 
@@ -130,9 +131,9 @@ func TestDomainAllowedASCIIHostDoesNotAllocate(t *testing.T) {
 }
 
 // DNS only knows the punycode name, so that is what must be resolved.
-func TestResolveAndCheckResolvesIDNHostAsPunycode(t *testing.T) {
+func TestIDNHostIsResolvedAsPunycode(t *testing.T) {
 	for _, scope := range []string{"bücher.example", "xn--bcher-kva.example"} {
-		for _, host := range []string{"bücher.example", "BÜCHER.example", "xn--bcher-kva.example"} {
+		for _, host := range []string{"bücher.example", "BÜCHER.example", "xn--bcher-kva.example", "bücher.example.", "xn--bcher-kva.example."} {
 			p, err := NewEgressPolicy("1", []string{scope}, nil, nil)
 			if err != nil {
 				t.Fatal(err)
@@ -145,8 +146,16 @@ func TestResolveAndCheckResolvesIDNHostAsPunycode(t *testing.T) {
 			if _, err := p.ResolveAndCheck(context.Background(), host); err != nil {
 				t.Errorf("scope %q, host %q: %v", scope, host, err)
 			}
-			if asked != "xn--bcher-kva.example" {
+			want := "xn--bcher-kva.example"
+			if strings.HasSuffix(host, ".") {
+				want += "."
+			}
+			if asked != want {
 				t.Errorf("scope %q, host %q: resolved %q", scope, host, asked)
+			}
+			asked = ""
+			if err := p.CheckURL(context.Background(), "https://"+host+"/"); err != nil || asked != want {
+				t.Errorf("scope %q, CheckURL host %q: resolved %q, err %v", scope, host, asked, err)
 			}
 		}
 	}

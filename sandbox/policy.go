@@ -757,7 +757,15 @@ const (
 	EgressDecisionCaptureError = "capture_error"
 )
 
+// resolve looks up the spelling DNS knows: Go's resolver does not map Unicode
+// names. The final dot of an absolute name stays, so that it does not go through
+// the search domains.
 func (p *EgressPolicy) resolve(ctx context.Context, host string) ([]netip.Addr, error) {
+	rooted := strings.HasSuffix(host, ".")
+	host = ScopeDomainASCII(toLowerFast(host))
+	if rooted && !strings.HasSuffix(host, ".") {
+		host += "."
+	}
 	if p.Resolver != nil {
 		return p.Resolver(ctx, host)
 	}
@@ -817,8 +825,7 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 		return netip.Addr{}, fmt.Errorf("egress denied: domain %q is not in task scope%s", h, egressScopeHint)
 	}
 
-	// Resolve the spelling DNS knows: Go's resolver does not map Unicode names.
-	addrs, err := p.resolve(ctx, ScopeDomainASCII(toLowerFast(h)))
+	addrs, err := p.resolve(ctx, h)
 	if err != nil || len(addrs) == 0 {
 		if err == nil {
 			err = errors.New("no addresses")
