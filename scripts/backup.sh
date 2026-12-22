@@ -36,13 +36,16 @@ done
 case "$KEEP" in (*[!0-9]*|''|0*) echo "--keep must be a positive integer" >&2; exit 2 ;; esac
 
 # Load POSTGRES_USER and POSTGRES_DB from a Docker Compose .env file without
-# executing it as shell. Single-quoted values stay literal; unquoted and
-# double-quoted values support $$, simple escapes (\\, \", and \$ in double
-# quotes), and $VAR / ${VAR} / ${VAR:-default} / ${VAR-default} references
-# against the inherited environment and earlier .env entries. Existing
+# executing it as shell. Supports KEY=value and KEY: value records, keeps
+# single-quoted values literal, and supports $$, simple escapes (\\, \", and \$
+# in double quotes), and $VAR / ${VAR} / ${VAR:-default} / ${VAR-default} /
+# ${VAR:?err} / ${VAR?err} / ${VAR:+alt} / ${VAR+alt} against the inherited
+# environment and earlier .env entries. Fails closed on unsupported or malformed
+# variable syntax instead of silently falling back to artex. Existing
 # environment variables always win, matching Docker Compose interpolation.
 dotenv_keys=()
 dotenv_vals=()
+dotenv_ok=()
 
 # Read exported process environment via printenv so parser-local variables
 # (name, raw, expr, default, etc.) can never shadow a referenced variable.
@@ -68,6 +71,10 @@ dotenv_lookup() {
   fi
   for ((_dl_i = ${#dotenv_keys[@]} - 1; _dl_i >= 0; _dl_i--)); do
     if [ "${dotenv_keys[_dl_i]}" = "$_dl_name" ]; then
+      if [ "${dotenv_ok[_dl_i]}" != "1" ]; then
+        echo "failed to resolve referenced variable $_dl_name from .env" >&2
+        return 2
+      fi
       printf '%s' "${dotenv_vals[_dl_i]}"
       return 0
     fi
@@ -113,7 +120,7 @@ dotenv_expand_value() {
   local _dev_dq="$2"
   local _dev_depth="${3:-0}"
   local _dev_out="" _dev_i=0 _dev_len _dev_ch _dev_next _dev_end
-  local _dev_expr _dev_ref _dev_op _dev_def _dev_val _dev_found
+  local _dev_expr _dev_ref _dev_op _dev_arg _dev_val _dev_found _dev_rc
   if [ "$_dev_depth" -gt 16 ]; then
     echo "dotenv interpolation exceeded maximum nesting depth" >&2
     return 1
@@ -139,51 +146,108 @@ dotenv_expand_value() {
         continue
       fi
       if [ "$_dev_next" = '{' ]; then
-        if _dev_end="$(dotenv_find_close_brace "$_dev_raw" "$((_dev_i + 2))")"; then
-          _dev_expr="${_dev_raw:_dev_i+2:$((_dev_end - _dev_i - 2))}"
-          _dev_i=$((_dev_end + 1))
-          if [[ "$_dev_expr" =~ ^([A-Za-z_][A-Za-z0-9_]*)(:-|-) ]]; then
-            _dev_ref="${BASH_REMATCH[1]}"
-            _dev_op="${BASH_REMATCH[2]}"
-            _dev_def="${_dev_expr:${#BASH_REMATCH[0]}}"
-            _dev_found=0
-            if _dev_val="$(dotenv_lookup "$_dev_ref" && printf '.')"; then
-              _dev_val="${_dev_val%.}"
-              _dev_found=1
-            fi
-            if [ "$_dev_op" = ":-" ]; then
+        if ! _dev_end="$(dotenv_find_close_brace "$_dev_raw" "$((_dev_i + 2))")"; then
+          echo "unclosed \${...} expression in .env" >&2
+          return 1
+        fi
+        _dev_expr="${_dev_raw:_dev_i+2:$((_dev_end - _dev_i - 2))}"
+        _dev_i=$((_dev_end + 1))
+        if [[ "$_dev_expr" =~ ^([A-Za-z_][A-Za-z0-9_]*)(:-|:\?|:\+|-|\?|\+) ]]; then
+          _dev_ref="${BASH_REMATCH[1]}"
+          _dev_op="${BASH_REMATCH[2]}"
+          _dev_arg="${_dev_expr:${#BASH_REMATCH[0]}}"
+          _dev_found=0
+          _dev_rc=0
+          _dev_val="$(dotenv_lookup "$_dev_ref" && printf '.')" || _dev_rc=$?
+          if [ "$_dev_rc" -eq 2 ]; then
+            return 1
+          fi
+          if [ "$_dev_rc" -eq 0 ]; then
+            _dev_val="${_dev_val%.}"
+            _dev_found=1
+          fi
+          case "$_dev_op" in
+            ':-')
               if [ "$_dev_found" -eq 1 ] && [ -n "$_dev_val" ]; then
                 _dev_out+="$_dev_val"
               else
-                _dev_val="$(dotenv_expand_value "$_dev_def" "$_dev_dq" "$((_dev_depth + 1))" && printf '.')" || return 1
-                _dev_val="${_dev_val%.}"
-                _dev_out+="$_dev_val"
+                _dev_val="$(dotenv_expand_value "$_dev_arg" "$_dev_dq" "$((_dev_depth + 1))" && printf '.')" || return 1
+                _dev_out+="${_dev_val%.}"
               fi
-            else
+              ;;
+            '-')
               if [ "$_dev_found" -eq 1 ]; then
                 _dev_out+="$_dev_val"
               else
-                _dev_val="$(dotenv_expand_value "$_dev_def" "$_dev_dq" "$((_dev_depth + 1))" && printf '.')" || return 1
-                _dev_val="${_dev_val%.}"
-                _dev_out+="$_dev_val"
+                _dev_val="$(dotenv_expand_value "$_dev_arg" "$_dev_dq" "$((_dev_depth + 1))" && printf '.')" || return 1
+                _dev_out+="${_dev_val%.}"
               fi
-            fi
-          else
-            if _dev_val="$(dotenv_lookup "$_dev_expr" && printf '.')"; then
-              _dev_val="${_dev_val%.}"
-              _dev_out+="$_dev_val"
-            fi
+              ;;
+            ':?')
+              if [ "$_dev_found" -eq 1 ] && [ -n "$_dev_val" ]; then
+                _dev_out+="$_dev_val"
+              else
+                if [ -n "$_dev_arg" ]; then
+                  _dev_val="$(dotenv_expand_value "$_dev_arg" "$_dev_dq" "$((_dev_depth + 1))" && printf '.')" || return 1
+                  echo "required variable $_dev_ref in .env: ${_dev_val%.}" >&2
+                else
+                  echo "required variable $_dev_ref is unset or empty in .env" >&2
+                fi
+                return 1
+              fi
+              ;;
+            '?')
+              if [ "$_dev_found" -eq 1 ]; then
+                _dev_out+="$_dev_val"
+              else
+                if [ -n "$_dev_arg" ]; then
+                  _dev_val="$(dotenv_expand_value "$_dev_arg" "$_dev_dq" "$((_dev_depth + 1))" && printf '.')" || return 1
+                  echo "required variable $_dev_ref in .env: ${_dev_val%.}" >&2
+                else
+                  echo "required variable $_dev_ref is unset in .env" >&2
+                fi
+                return 1
+              fi
+              ;;
+            ':+')
+              if [ "$_dev_found" -eq 1 ] && [ -n "$_dev_val" ]; then
+                _dev_val="$(dotenv_expand_value "$_dev_arg" "$_dev_dq" "$((_dev_depth + 1))" && printf '.')" || return 1
+                _dev_out+="${_dev_val%.}"
+              fi
+              ;;
+            '+')
+              if [ "$_dev_found" -eq 1 ]; then
+                _dev_val="$(dotenv_expand_value "$_dev_arg" "$_dev_dq" "$((_dev_depth + 1))" && printf '.')" || return 1
+                _dev_out+="${_dev_val%.}"
+              fi
+              ;;
+          esac
+        elif [[ "$_dev_expr" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+          _dev_rc=0
+          _dev_val="$(dotenv_lookup "$_dev_expr" && printf '.')" || _dev_rc=$?
+          if [ "$_dev_rc" -eq 2 ]; then
+            return 1
           fi
-          continue
+          if [ "$_dev_rc" -eq 0 ]; then
+            _dev_out+="${_dev_val%.}"
+          fi
+        else
+          echo "unsupported interpolation syntax in .env: \${$_dev_expr}" >&2
+          return 1
         fi
+        continue
       elif [[ "$_dev_next" =~ [A-Za-z_] ]]; then
         _dev_expr="${_dev_raw:_dev_i+1}"
         if [[ "$_dev_expr" =~ ^([A-Za-z_][A-Za-z0-9_]*) ]]; then
           _dev_ref="${BASH_REMATCH[1]}"
           _dev_i=$((_dev_i + 1 + ${#_dev_ref}))
-          if _dev_val="$(dotenv_lookup "$_dev_ref" && printf '.')"; then
-            _dev_val="${_dev_val%.}"
-            _dev_out+="$_dev_val"
+          _dev_rc=0
+          _dev_val="$(dotenv_lookup "$_dev_ref" && printf '.')" || _dev_rc=$?
+          if [ "$_dev_rc" -eq 2 ]; then
+            return 1
+          fi
+          if [ "$_dev_rc" -eq 0 ]; then
+            _dev_out+="${_dev_val%.}"
           fi
           continue
         fi
@@ -292,17 +356,15 @@ load_dotenv_pg_vars() {
       _ld_line="${BASH_REMATCH[1]}"
       _ld_line="${_ld_line#"${_ld_line%%[![:space:]]*}"}"
     fi
-    case "$_ld_line" in
-      *=*)
-        _ld_key="${_ld_line%%=*}"
-        _ld_raw="${_ld_line#*=}"
-        ;;
-      *) continue ;;
-    esac
-    _ld_key="${_ld_key%"${_ld_key##*[![:space:]]}"}"
-    case "$_ld_key" in
-      ''|[!A-Za-z_]*|*[!A-Za-z0-9_]*) continue ;;
-    esac
+    if [[ "$_ld_line" =~ ^([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*= ]]; then
+      _ld_key="${BASH_REMATCH[1]}"
+      _ld_raw="${_ld_line:${#BASH_REMATCH[0]}}"
+    elif [[ "$_ld_line" =~ ^([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*:([[:space:]]|$) ]]; then
+      _ld_key="${BASH_REMATCH[1]}"
+      _ld_raw="${_ld_line:${#BASH_REMATCH[0]}}"
+    else
+      continue
+    fi
     _ld_trimmed="${_ld_raw#"${_ld_raw%%[![:space:]]*}"}"
     _ld_quote=""
     case "$_ld_trimmed" in
@@ -324,19 +386,27 @@ load_dotenv_pg_vars() {
       done
     fi
     _ld_rc=0
-    _ld_parsed="$(dotenv_parse_rhs "$_ld_raw" && printf '.')" || _ld_rc=$?
+    if [ "$_ld_key" = "POSTGRES_USER" ] || [ "$_ld_key" = "POSTGRES_DB" ]; then
+      _ld_parsed="$(dotenv_parse_rhs "$_ld_raw" && printf '.')" || _ld_rc=$?
+    else
+      _ld_parsed="$(dotenv_parse_rhs "$_ld_raw" 2>/dev/null && printf '.')" || _ld_rc=$?
+    fi
     if [ "$_ld_rc" -ne 0 ]; then
       if [ "$_ld_key" = "POSTGRES_USER" ] || [ "$_ld_key" = "POSTGRES_DB" ]; then
         echo "failed to parse $_ld_key in .env" >&2
         return 1
       fi
+      dotenv_keys+=("$_ld_key")
+      dotenv_vals+=("")
+      dotenv_ok+=("0")
       continue
     fi
     _ld_parsed="${_ld_parsed%.}"
     # Retain all parsed entries purely as data so earlier keys referenced by
-    # POSTGRES_USER / POSTGRES_DB (for example BASE_USER) resolve cleanly.
+    # POSTGRES_USER / POSTGRES_DB (for example DB_SUFFIX or BASE_USER) resolve.
     dotenv_keys+=("$_ld_key")
     dotenv_vals+=("$_ld_parsed")
+    dotenv_ok+=("1")
   done < .env
 }
 
@@ -346,15 +416,31 @@ fi
 
 PGUSER_NAME="${POSTGRES_USER:-}"
 if [ -z "${POSTGRES_USER+x}" ]; then
-  PGUSER_NAME="$(dotenv_lookup POSTGRES_USER && printf '.' || true)"
-  PGUSER_NAME="${PGUSER_NAME%.}"
+  _pg_rc=0
+  PGUSER_NAME="$(dotenv_lookup POSTGRES_USER && printf '.')" || _pg_rc=$?
+  if [ "$_pg_rc" -eq 2 ]; then
+    exit 1
+  fi
+  if [ "$_pg_rc" -eq 0 ]; then
+    PGUSER_NAME="${PGUSER_NAME%.}"
+  else
+    PGUSER_NAME=""
+  fi
 fi
 PGUSER_NAME="${PGUSER_NAME:-artex}"
 
 PGDATABASE_NAME="${POSTGRES_DB:-}"
 if [ -z "${POSTGRES_DB+x}" ]; then
-  PGDATABASE_NAME="$(dotenv_lookup POSTGRES_DB && printf '.' || true)"
-  PGDATABASE_NAME="${PGDATABASE_NAME%.}"
+  _pg_rc=0
+  PGDATABASE_NAME="$(dotenv_lookup POSTGRES_DB && printf '.')" || _pg_rc=$?
+  if [ "$_pg_rc" -eq 2 ]; then
+    exit 1
+  fi
+  if [ "$_pg_rc" -eq 0 ]; then
+    PGDATABASE_NAME="${PGDATABASE_NAME%.}"
+  else
+    PGDATABASE_NAME=""
+  fi
 fi
 PGDATABASE_NAME="${PGDATABASE_NAME:-artex}"
 

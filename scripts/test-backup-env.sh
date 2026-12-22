@@ -206,4 +206,167 @@ if [ "$got11" != "$want11" ]; then
   exit 1
 fi
 
+# 12. Helper variable defined in .env referenced by $VAR (BaaRai review #6430994859).
+cat > "$TMP_ROOT/.env" <<'ENV'
+DB_SUFFIX=blue
+POSTGRES_USER=appuser
+POSTGRES_DB=test_$DB_SUFFIX
+ENV
+env -u POSTGRES_USER -u POSTGRES_DB -u DB_SUFFIX \
+  PATH="$TMP_ROOT/bin:$PATH" \
+  DOCKER_ARGS_LOG="$TMP_ROOT/args12" \
+  bash "$TMP_ROOT/scripts/backup.sh" --output-dir "$TMP_ROOT/out12"
+got12=$(cat "$TMP_ROOT/args12")
+want12='compose exec -T postgres pg_dump -U appuser test_blue'
+if [ "$got12" != "$want12" ]; then
+  echo "FAIL: helper var mismatch: got [$got12], want [$want12]" >&2
+  exit 1
+fi
+
+# 13. Required ${VAR:?err} fails closed before pg_dump and does not prune existing dumps (--keep 1).
+mkdir -p "$TMP_ROOT/out13"
+printf 'keepme\n' > "$TMP_ROOT/out13/artex-db-20260101T000000Z.sql.gz"
+cat > "$TMP_ROOT/.env" <<'ENV'
+POSTGRES_USER=appuser
+POSTGRES_DB=${MISSING_DB:?database is required}
+ENV
+if env -u POSTGRES_USER -u POSTGRES_DB -u MISSING_DB \
+  PATH="$TMP_ROOT/bin:$PATH" \
+  DOCKER_ARGS_LOG="$TMP_ROOT/args13" \
+  bash "$TMP_ROOT/scripts/backup.sh" --keep 1 --output-dir "$TMP_ROOT/out13" >/dev/null 2>&1; then
+  echo "FAIL: required :\? with unset var should have failed" >&2
+  exit 1
+fi
+if [ -e "$TMP_ROOT/args13" ] || [ ! -f "$TMP_ROOT/out13/artex-db-20260101T000000Z.sql.gz" ]; then
+  echo "FAIL: failed :\? ran pg_dump or pruned existing backup" >&2
+  exit 1
+fi
+
+# 14. Required ${VAR:?err} fails on empty value; ${VAR?err} allows empty value and fails when unset.
+cat > "$TMP_ROOT/.env" <<'ENV'
+EMPTY_DB=
+POSTGRES_USER=appuser
+POSTGRES_DB=${EMPTY_DB:?must not be empty}
+ENV
+if env -u POSTGRES_USER -u POSTGRES_DB -u EMPTY_DB \
+  PATH="$TMP_ROOT/bin:$PATH" \
+  DOCKER_ARGS_LOG="$TMP_ROOT/args14a" \
+  bash "$TMP_ROOT/scripts/backup.sh" --output-dir "$TMP_ROOT/out14a" >/dev/null 2>&1; then
+  echo "FAIL: required :\? with empty var should have failed" >&2
+  exit 1
+fi
+cat > "$TMP_ROOT/.env" <<'ENV'
+SET_DB=realdb
+POSTGRES_USER=appuser
+POSTGRES_DB=${SET_DB:?required}
+ENV
+env -u POSTGRES_USER -u POSTGRES_DB -u SET_DB \
+  PATH="$TMP_ROOT/bin:$PATH" \
+  DOCKER_ARGS_LOG="$TMP_ROOT/args14b" \
+  bash "$TMP_ROOT/scripts/backup.sh" --output-dir "$TMP_ROOT/out14b"
+got14b=$(cat "$TMP_ROOT/args14b")
+want14b='compose exec -T postgres pg_dump -U appuser realdb'
+if [ "$got14b" != "$want14b" ]; then
+  echo "FAIL: set :\? mismatch: got [$got14b], want [$want14b]" >&2
+  exit 1
+fi
+cat > "$TMP_ROOT/.env" <<'ENV'
+EMPTY_DB=
+POSTGRES_USER=appuser
+POSTGRES_DB=${EMPTY_DB?must be set}
+ENV
+env -u POSTGRES_USER -u POSTGRES_DB -u EMPTY_DB \
+  PATH="$TMP_ROOT/bin:$PATH" \
+  DOCKER_ARGS_LOG="$TMP_ROOT/args14c" \
+  bash "$TMP_ROOT/scripts/backup.sh" --output-dir "$TMP_ROOT/out14c"
+got14c=$(cat "$TMP_ROOT/args14c")
+want14c='compose exec -T postgres pg_dump -U appuser artex'
+if [ "$got14c" != "$want14c" ]; then
+  echo "FAIL: set empty \? mismatch: got [$got14c], want [$want14c]" >&2
+  exit 1
+fi
+cat > "$TMP_ROOT/.env" <<'ENV'
+POSTGRES_USER=appuser
+POSTGRES_DB=${UNSET_DB?must be set}
+ENV
+if env -u POSTGRES_USER -u POSTGRES_DB -u UNSET_DB \
+  PATH="$TMP_ROOT/bin:$PATH" \
+  DOCKER_ARGS_LOG="$TMP_ROOT/args14d" \
+  bash "$TMP_ROOT/scripts/backup.sh" --output-dir "$TMP_ROOT/out14d" >/dev/null 2>&1; then
+  echo "FAIL: unset \? should have failed" >&2
+  exit 1
+fi
+
+# 15. Alternative value expressions (${VAR:+alt} and ${VAR+alt}).
+cat > "$TMP_ROOT/.env" <<'ENV'
+FLAG_SET=1
+FLAG_EMPTY=
+POSTGRES_USER=${FLAG_EMPTY+altuser}${FLAG_SET:+_ok}
+POSTGRES_DB=${FLAG_EMPTY:+wrong}${UNSET_FLAG+wrong}${FLAG_SET:+altdb}
+ENV
+env -u POSTGRES_USER -u POSTGRES_DB -u FLAG_SET -u FLAG_EMPTY -u UNSET_FLAG \
+  PATH="$TMP_ROOT/bin:$PATH" \
+  DOCKER_ARGS_LOG="$TMP_ROOT/args15" \
+  bash "$TMP_ROOT/scripts/backup.sh" --output-dir "$TMP_ROOT/out15"
+got15=$(cat "$TMP_ROOT/args15")
+want15='compose exec -T postgres pg_dump -U altuser_ok altdb'
+if [ "$got15" != "$want15" ]; then
+  echo "FAIL: alternative expression mismatch: got [$got15], want [$want15]" >&2
+  exit 1
+fi
+
+# 16. Unsupported or unclosed ${...} expressions fail closed before pg_dump.
+cat > "$TMP_ROOT/.env" <<'ENV'
+POSTGRES_USER=appuser
+POSTGRES_DB=${UNSUPPORTED/a/b}
+ENV
+if env -u POSTGRES_USER -u POSTGRES_DB -u UNSUPPORTED \
+  PATH="$TMP_ROOT/bin:$PATH" \
+  DOCKER_ARGS_LOG="$TMP_ROOT/args16a" \
+  bash "$TMP_ROOT/scripts/backup.sh" --output-dir "$TMP_ROOT/out16a" >/dev/null 2>&1; then
+  echo "FAIL: unsupported interpolation syntax should have failed" >&2
+  exit 1
+fi
+cat > "$TMP_ROOT/.env" <<'ENV'
+POSTGRES_USER=appuser
+POSTGRES_DB=${UNCLOSED
+ENV
+if env -u POSTGRES_USER -u POSTGRES_DB -u UNCLOSED \
+  PATH="$TMP_ROOT/bin:$PATH" \
+  DOCKER_ARGS_LOG="$TMP_ROOT/args16b" \
+  bash "$TMP_ROOT/scripts/backup.sh" --output-dir "$TMP_ROOT/out16b" >/dev/null 2>&1; then
+  echo "FAIL: unclosed interpolation expression should have failed" >&2
+  exit 1
+fi
+
+# 17. Colon-delimited Compose .env records (KEY: value).
+cat > "$TMP_ROOT/.env" <<'ENV'
+POSTGRES_USER: colonuser
+POSTGRES_DB: colondb # comment
+ENV
+env -u POSTGRES_USER -u POSTGRES_DB \
+  PATH="$TMP_ROOT/bin:$PATH" \
+  DOCKER_ARGS_LOG="$TMP_ROOT/args17" \
+  bash "$TMP_ROOT/scripts/backup.sh" --output-dir "$TMP_ROOT/out17"
+got17=$(cat "$TMP_ROOT/args17")
+want17='compose exec -T postgres pg_dump -U colonuser colondb'
+if [ "$got17" != "$want17" ]; then
+  echo "FAIL: colon-delimited record mismatch: got [$got17], want [$want17]" >&2
+  exit 1
+fi
+
+# 18. Failed helper variable referenced by POSTGRES_DB fails closed instead of resolving empty.
+cat > "$TMP_ROOT/.env" <<'ENV'
+BAD_HELPER=${MISSING_HELPER:?missing}
+POSTGRES_USER=appuser
+POSTGRES_DB=$BAD_HELPER
+ENV
+if env -u POSTGRES_USER -u POSTGRES_DB -u BAD_HELPER -u MISSING_HELPER \
+  PATH="$TMP_ROOT/bin:$PATH" \
+  DOCKER_ARGS_LOG="$TMP_ROOT/args18" \
+  bash "$TMP_ROOT/scripts/backup.sh" --output-dir "$TMP_ROOT/out18" >/dev/null 2>&1; then
+  echo "FAIL: failed helper reference should have failed closed" >&2
+  exit 1
+fi
+
 echo "PASS: backup.sh parses .env safely without executing it"
