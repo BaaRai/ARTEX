@@ -106,7 +106,8 @@ type UnlockedChain struct {
 	NextAction      string   `json:"next_action"`
 	EvidenceNodeIDs []int64  `json:"evidence_node_ids,omitempty"`
 
-	pair bool // opened by two findings together (pairLeads)
+	pair    bool // opened by two findings together (pairLeads)
+	assumed bool // rests on what a finding class usually gives (findingPowers)
 }
 
 func isInactiveChainNode(n *db.Node) bool {
@@ -1126,7 +1127,9 @@ func detectInfoGainStagnationWithOptions(done, facts, findings []*db.Node, ctx s
 		}
 		if h != "" {
 			chainHosts[h] = true
-		} else {
+		} else if !c.assumed {
+			// A lead that only assumes a power on an unknown host is no reason to
+			// keep every host open.
 			hasHostlessChain = true
 		}
 	}
