@@ -983,6 +983,34 @@ func isCookieKeyByte(c byte) bool {
 	return c == '_' || c == '-' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 }
 
+// redactKeyValueAssignments redacts "key=value" and "key: value" pairs, and
+// leaves alone the shapes where the key is only a word that happens to appear:
+// a URL authority ("http://token:8080/api"), a value that carries a path, and a
+// diagnostic that quotes a fragment ("unrecognized token: \"'foo"). Those are
+// context a reader needs, and none of them is an assignment.
+func redactKeyValueAssignments(s string) string {
+	var b strings.Builder
+	last := 0
+	for _, m := range reSigKVRedact.FindAllStringSubmatchIndex(s, -1) {
+		key, value := s[m[2]:m[3]], s[m[4]:m[5]]
+		if m[0] > 0 && s[m[0]-1] == '/' {
+			continue
+		}
+		if strings.ContainsAny(value, "/") || strings.ContainsAny(value, "\"'") {
+			continue
+		}
+		b.WriteString(s[last:m[0]])
+		b.WriteString(key)
+		b.WriteString("=[REDACTED]")
+		last = m[1]
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
 func redactSignalText(s string) string {
 	if s == "" {
 		return ""
@@ -1009,7 +1037,7 @@ func redactSignalText(s string) string {
 		s = reSigJWTInlineCI.ReplaceAllString(s, "[REDACTED]")
 	}
 	if strings.ContainsAny(s, "=:") {
-		s = reSigKVRedact.ReplaceAllString(s, "$1=[REDACTED]")
+		s = redactKeyValueAssignments(s)
 	}
 	return s
 }

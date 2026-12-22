@@ -1178,6 +1178,11 @@ func TestRedactSignalTextFieldBoundaries(t *testing.T) {
 		{in: "cookie: \n\"https://cookie-secret.internal\"", want: "cookie=[REDACTED]"},
 		// A Set-Cookie value keeps its Expires date and loses the session.
 		{in: "Set-Cookie: sid=secret123; Expires=Wed, 21 Oct 2026 07:28:00 GMT; Path=/", want: "Set-Cookie=[REDACTED]"},
+		// A URL authority and a diagnostic are not assignments.
+		{in: "http://token:8080/api", want: "http://token:8080/api"},
+		{in: `unrecognized token: "'foo`, want: `unrecognized token: "'foo`},
+		// A purely numeric secret is still redacted.
+		{in: "session_id=482910", want: "session_id=[REDACTED]"},
 		// A hyphenated JSON key is the same key.
 		{in: `{"api-key":"s3cr3t-value"}`, want: `{"api-key":"[REDACTED]"}`},
 	} {
