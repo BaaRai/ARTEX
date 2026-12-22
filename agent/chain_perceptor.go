@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -9,12 +10,14 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/Autumn-27/artex/db"
 )
 
 const (
 	maxUnlockedChains    = 6
+	maxBridgeHeld        = 3 // held capabilities one capability_bridge entry names
 	hostZeroGainMinRuns  = 8
 	stagnationMaxEntries = 5
 )
@@ -90,10 +93,15 @@ var nonHostFileExtensions = map[string]bool{
 // the idea of CHECKMATE (arXiv:2512.11143); that system runs a classical
 // planner, while this is a fixed list of eight rules and plans nothing.
 type UnlockedChain struct {
+	// ID names the chain across rounds. The planner copies it into the summary of
+	// the intent it dispatches (plannerUnlockedChainsRule), which is how
+	// perceiveUnlockedChains recognises a chain that is in progress or closed.
+	ID              string   `json:"chain_id"`
 	RuleID          string   `json:"rule_id"`
 	Priority        int      `json:"priority"`
 	Host            string   `json:"host,omitempty"`
 	Preconditions   []string `json:"preconditions"`
+	Path            []string `json:"path,omitempty"` // capability kinds from the held one to the required one
 	NextAction      string   `json:"next_action"`
 	EvidenceNodeIDs []int64  `json:"evidence_node_ids,omitempty"`
 }
@@ -190,10 +198,209 @@ func classifyFindingVulnClass(vulnClass, summary string) string {
 	return classifyVulnText(stripNonConfirmedRCEMentions(strings.ToLower(summary)))
 }
 
+// chainHistory is what earlier rounds did: the finished intents and the
+// intent -> yielded fact/finding edges. The zero value means no history.
+type chainHistory struct {
+	intents  []*db.Node
+	yieldsOf map[int64][]int64
+}
+
+// closedNegative reports whether a finished intent that carried the chain's ID
+// ended negative: at least one fact with outcome negative, and no finding, no
+// verified fact, and no work left to do (a blocked or incomplete fact, or a
+// negative one that lists untested dimensions).
+// Evidence newer than that intent, other than what it wrote itself, reopens the
+// chain. A negative fact that only relays target text does not close anything:
+// such text does not unlock a chain either.
+func (h chainHistory) closedNegative(c UnlockedChain, facts, findings []*db.Node) bool {
+	for _, in := range h.intents {
+		if in == nil || in.State != "done" || !intentNamesChain(in, c.ID) {
+			continue
+		}
+		yields := h.yieldsOf[in.ID]
+		if slices.ContainsFunc(c.EvidenceNodeIDs, func(id int64) bool { return id > in.ID && !slices.Contains(yields, id) }) {
+			continue
+		}
+		negative, other := false, false
+		for _, n := range facts {
+			if n == nil || !slices.Contains(yields, n.ID) || isInactiveChainNode(n) {
+				continue
+			}
+			if capP, ok := isCapabilityNode(n); ok {
+				if capP.Status == "held" && capP.Verified {
+					other = true // it gained something verified
+				}
+				continue
+			}
+			var p map[string]any
+			_ = json.Unmarshal(n.Payload, &p)
+			outcome, _ := p["outcome"].(string)
+			switch strings.ToLower(strings.TrimSpace(outcome)) {
+			case "negative":
+				negative = negative || !isUntrustedFactProvenance(n, p)
+				// A negative that names what it did not test leaves that to do.
+				scope, _ := p["observation_scope"].(map[string]any)
+				untested, _ := scope["untested_dimensions"].([]any)
+				other = other || len(untested) > 0
+			case "verified", "blocked", "incomplete":
+				other = true
+			}
+		}
+		for _, n := range findings {
+			if n == nil || !slices.Contains(yields, n.ID) || isInactiveChainNode(n) {
+				continue
+			}
+			var p map[string]any
+			_ = json.Unmarshal(n.Payload, &p)
+			status, _ := p["status"].(string)
+			other = other || !isDismissedFindingStatus(status)
+		}
+		if negative && !other {
+			return true
+		}
+	}
+	return false
+}
+
+// intentNamesChain reports whether the summary of an intent carries the chain ID
+// as a whole: capability_bridge#1 is not in capability_bridge#12, nor the ID of
+// a host in the one of a longer host name.
+func intentNamesChain(in *db.Node, id string) bool {
+	if in == nil || id == "" {
+		return false
+	}
+	var p struct {
+		Summary string `json:"summary"`
+	}
+	if json.Unmarshal(in.Payload, &p) != nil {
+		return false
+	}
+	name := func(b byte) bool { return b == '-' || b == '_' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' }
+	text := strings.ToLower(p.Summary)
+	id = strings.ToLower(id)
+	for from := 0; ; {
+		i := strings.Index(text[from:], id)
+		if i < 0 {
+			return false
+		}
+		start, rest := from+i, text[from+i+len(id):]
+		longer := rest != "" && (name(rest[0]) || len(rest) > 1 && (rest[0] == '.' || rest[0] == ':') && name(rest[1]))
+		if !longer && (start == 0 || !name(text[start-1])) {
+			return true
+		}
+		from = start + 1
+	}
+}
+
+// capRef is a capability of the ledger with its node ID.
+type capRef struct {
+	id  int64
+	cap capabilityPayload
+}
+
+func sameCapability(a, b capabilityPayload) bool {
+	same := func(x, y string) bool { return strings.EqualFold(strings.TrimSpace(x), strings.TrimSpace(y)) }
+	return same(a.Holder, b.Holder) && same(a.Verb, b.Verb) && same(a.Object, b.Object)
+}
+
+// capabilitySettled reports whether nothing is left to bridge toward r: the same
+// capability is held, or was recorded as unreachable after it was required. The
+// ledger only grows, so the required entry itself never changes.
+func capabilitySettled(r capRef, held, closed []capRef) bool {
+	return slices.ContainsFunc(held, func(h capRef) bool { return sameCapability(h.cap, r.cap) }) ||
+		slices.ContainsFunc(closed, func(c capRef) bool { return c.id > r.id && sameCapability(c.cap, r.cap) })
+}
+
+// bridgeCandidates returns the held capabilities to offer for a required one, at
+// most maxBridgeHeld: those that share the most words with what is required
+// come first, then the newest. Words cannot tell that a signing key forges a
+// session, so the entry lists candidates instead of choosing one, and always
+// has the newest, which is what the last round gained.
+func bridgeCandidates(required capabilityPayload, held []capRef) []capRef {
+	words := func(ss ...string) []string {
+		return strings.FieldsFunc(strings.ToLower(strings.Join(ss, " ")), func(r rune) bool {
+			return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+		})
+	}
+	want := words(required.Verb, required.Object, required.Precondition)
+	score := func(c capRef) int {
+		n := 0
+		for _, w := range slices.Compact(slices.Sorted(slices.Values(words(c.cap.Verb, c.cap.Object)))) {
+			if len(w) >= 3 && slices.Contains(want, w) {
+				n++
+			}
+		}
+		return n
+	}
+	var out []capRef
+	for _, h := range held {
+		if strings.TrimSpace(h.cap.Verb) != "" || strings.TrimSpace(h.cap.Object) != "" {
+			out = append(out, h)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	newest := slices.MaxFunc(out, func(a, b capRef) int { return cmp.Compare(a.id, b.id) })
+	slices.SortFunc(out, func(a, b capRef) int {
+		return cmp.Or(cmp.Compare(score(b), score(a)), cmp.Compare(b.id, a.id))
+	})
+	if len(out) > maxBridgeHeld {
+		out = out[:maxBridgeHeld]
+		if !slices.ContainsFunc(out, func(c capRef) bool { return c.id == newest.id }) {
+			out[maxBridgeHeld-1] = newest
+		}
+	}
+	return out
+}
+
+// intentSeeksCapability reports whether an active intent already goes for the
+// required capability: its gains name it, or its summary does, on that host or
+// on none. A one-word verb ("read") is in too many summaries to mean anything
+// alone, so it counts only together with the object.
+func intentSeeksCapability(in *db.Node, r capRef, host string) bool {
+	if isInactiveChainNode(in) {
+		return false
+	}
+	var p struct {
+		Summary string            `json:"summary"`
+		Gains   []json.RawMessage `json:"gains"`
+	}
+	if json.Unmarshal(in.Payload, &p) != nil {
+		return false
+	}
+	for _, g := range p.Gains {
+		if pid(g) == r.id {
+			return true
+		}
+		var c capabilityPayload
+		if json.Unmarshal(g, &c) == nil && c.Verb != "" {
+			c.Holder = r.cap.Holder
+			if sameCapability(c, r.cap) {
+				return true
+			}
+		}
+	}
+	text := strings.ToLower(p.Summary)
+	if h := extractFirstHost(text); host != "" && h != "" && !strings.Contains(text, host) {
+		return false
+	}
+	spaced := func(s string) string {
+		return strings.ReplaceAll(strings.ToLower(strings.TrimSpace(s)), "_", " ")
+	}
+	text = spaced(text)
+	verb, object := spaced(r.cap.Verb), spaced(r.cap.Object)
+	if verb == "" || isAlphaNumWord(verb) && object != "" {
+		return (verb == "" || containsWord(text, verb)) && containsWord(text, object)
+	}
+	return containsWord(text, verb)
+}
+
 // perceiveUnlockedChains deterministically evaluates precondition -> unlocked
 // next-hop rules over the current exploration graph. It never inspects or emits
-// plaintext passwords, and suppresses chains already covered by open intents.
-func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map[string]any) []UnlockedChain {
+// plaintext passwords, and suppresses chains already covered by open intents or
+// closed by a finished one (chainHistory).
+func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map[string]any, history chainHistory) []UnlockedChain {
 	// 1. Credential metadata only (domain + distinct usernames; never touch password).
 	usersByHost := map[string]map[string]bool{}
 	for _, c := range creds {
@@ -217,11 +424,7 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 	}
 
 	// 2. Capabilities (verified held vs open required) and non-negative observed surfaces.
-	type capRef struct {
-		id  int64
-		cap capabilityPayload
-	}
-	var heldCaps, reqCaps []capRef
+	var heldCaps, reqCaps, closedCaps []capRef
 	surfaceHosts := map[string]map[string][]int64{} // surfaceKind -> host ("" when hostless) -> factIDs
 	addSurface := func(kind, host string, id int64) {
 		if surfaceHosts[kind] == nil {
@@ -244,6 +447,8 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 				}
 			case "required":
 				reqCaps = append(reqCaps, capRef{id: f.ID, cap: capP})
+			case "closed":
+				closedCaps = append(closedCaps, capRef{id: f.ID, cap: capP})
 			}
 			continue
 		}
@@ -363,51 +568,56 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 
 	var chains []UnlockedChain
 
-	// Rule 1: Capability bridge (verified held capability + open required capabilities).
-	if len(heldCaps) > 0 && len(reqCaps) > 0 {
-		var held capRef
-		hasHeld := false
-		for _, cand := range heldCaps {
-			if strings.TrimSpace(cand.cap.Verb) != "" || strings.TrimSpace(cand.cap.Object) != "" {
-				held = cand
-				hasHeld = true
-				break
-			}
+	// Rule 1: Capability path, or bridge when no path is known (verified held
+	// capabilities + an open required one).
+	onPath := map[int64]bool{} // findings that granted the start of a path
+	for _, r := range reqCaps {
+		if strings.TrimSpace(r.cap.Verb) == "" && strings.TrimSpace(r.cap.Object) == "" {
+			continue
 		}
-		if hasHeld {
-			for _, r := range reqCaps {
-				verb := strings.TrimSpace(r.cap.Verb)
-				obj := strings.TrimSpace(r.cap.Object)
-				if verb == "" && obj == "" {
-					continue
-				}
-				var kws []string
-				if verb != "" {
-					kws = append(kws, strings.ToLower(verb))
-				}
-				if obj != "" {
-					kws = append(kws, strings.ToLower(obj))
-				}
-				if isAlreadyOpen("", kws...) {
-					continue
-				}
-				capHost := extractFirstHost(r.cap.Object + " " + r.cap.Evidence)
-				if capHost == "" {
-					capHost = extractFirstHost(held.cap.Object + " " + held.cap.Evidence)
-				}
-				chains = append(chains, UnlockedChain{
-					RuleID:   "capability_bridge",
-					Priority: 95,
-					Host:     capHost,
-					Preconditions: []string{
-						fmt.Sprintf("held_verified(%s:%s:%s)", held.cap.Holder, held.cap.Verb, held.cap.Object),
-						fmt.Sprintf("required(%s:%s:%s)", r.cap.Holder, r.cap.Verb, r.cap.Object),
-					},
-					NextAction:      fmt.Sprintf("chain held capability %q on %q toward required capability %q on %q", held.cap.Verb, held.cap.Object, r.cap.Verb, r.cap.Object),
-					EvidenceNodeIDs: []int64{held.id, r.id},
-				})
-			}
+		if capabilitySettled(r, heldCaps, closedCaps) {
+			continue
 		}
+		start, path := capabilityPath(r, heldCaps, func(id string, evidence []int64) bool {
+			return history.closedNegative(UnlockedChain{ID: id, EvidenceNodeIDs: evidence}, facts, findings)
+		})
+		if len(path) > 0 {
+			for _, id := range start.cap.ProvingIDs {
+				onPath[id] = true
+			}
+			c := capabilityPathChain(r, start, path)
+			if !slices.ContainsFunc(openIntents, func(in *db.Node) bool { return intentSeeksCapability(in, r, c.Host) }) {
+				chains = append(chains, c)
+			}
+			continue
+		}
+		held := bridgeCandidates(r.cap, heldCaps)
+		if len(held) == 0 {
+			continue
+		}
+		capHost := extractFirstHost(r.cap.Object + " " + r.cap.Evidence)
+		if capHost == "" {
+			capHost = extractFirstHost(held[0].cap.Object + " " + held[0].cap.Evidence)
+		}
+		if slices.ContainsFunc(openIntents, func(in *db.Node) bool { return intentSeeksCapability(in, r, capHost) }) {
+			continue
+		}
+		c := UnlockedChain{
+			ID:       fmt.Sprintf("capability_bridge#%d", r.id),
+			RuleID:   "capability_bridge",
+			Priority: 95,
+			Host:     capHost,
+		}
+		var names []string
+		for _, h := range held {
+			names = append(names, fmt.Sprintf("%q on %q", h.cap.Verb, h.cap.Object))
+			c.Preconditions = append(c.Preconditions, fmt.Sprintf("held_verified(%s:%s:%s)", h.cap.Holder, h.cap.Verb, h.cap.Object))
+			c.EvidenceNodeIDs = append(c.EvidenceNodeIDs, h.id)
+		}
+		c.Preconditions = append(c.Preconditions, fmt.Sprintf("required(%s:%s:%s)", r.cap.Holder, r.cap.Verb, r.cap.Object))
+		c.EvidenceNodeIDs = append(c.EvidenceNodeIDs, r.id)
+		c.NextAction = fmt.Sprintf("chain the held capability that fits (%s) toward required capability %q on %q", strings.Join(names, "; "), r.cap.Verb, r.cap.Object)
+		chains = append(chains, c)
 	}
 
 	// Rule 2: LFI / arbitrary file read -> config/secret extraction -> session forge or RCE.
@@ -528,6 +738,23 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 			EvidenceNodeIDs: ids,
 		})
 	}
+
+	for i := range chains {
+		if chains[i].ID == "" {
+			chains[i].ID = chains[i].RuleID + "@" + chainHostLabel(chains[i].Host)
+		}
+	}
+	chains = slices.DeleteFunc(chains, func(c UnlockedChain) bool {
+		// The path says more than the rule of the finding class it starts from.
+		if len(c.EvidenceNodeIDs) > 0 && !slices.ContainsFunc(c.EvidenceNodeIDs, func(id int64) bool {
+			return !onPath[id] || !slices.ContainsFunc(findings, func(n *db.Node) bool { return n != nil && n.ID == id })
+		}) {
+			return true
+		}
+		return slices.ContainsFunc(openIntents, func(in *db.Node) bool {
+			return !isInactiveChainNode(in) && intentNamesChain(in, c.ID)
+		}) || history.closedNegative(c, facts, findings)
+	})
 
 	sort.Slice(chains, func(i, j int) bool {
 		if chains[i].Priority != chains[j].Priority {

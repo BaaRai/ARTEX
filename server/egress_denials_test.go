@@ -10,6 +10,18 @@ import (
 	"github.com/Autumn-27/artex/sandbox"
 )
 
+func TestExactHostGrantDoesNotMarkSiblingOrParentApproved(t *testing.T) {
+	grants := []db.ScopeEgress{{Kind: "exact_host", Value: "a.example.test"}}
+	if !egressGranted("a.example.test", grants) {
+		t.Fatal("exact host not approved")
+	}
+	for _, host := range []string{"b.example.test", "example.test", "www.a.example.test"} {
+		if egressGranted(host, grants) {
+			t.Fatalf("exact grant marked %s approved", host)
+		}
+	}
+}
+
 func TestEgressDenialsKeepsLastDecisionAndMarksGrants(t *testing.T) {
 	entries := []sandbox.EgressLogEntry{
 		{TS: "2026-12-11T02:11:55Z", Host: "crt.sh", Decision: "deny"},

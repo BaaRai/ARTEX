@@ -257,7 +257,7 @@ func (s *Server) wsResolveConfined(rel string) (confinedPath, bool) {
 var workspaceDeniedPrefixes = []string{
 	"traffic/_ca", "traffic/_index", "traffic/_blobs", "traffic/_delete_staging",
 	"archives", "egress-audit", "transcripts", "noa", "exec-scripts", ".exec-permissions-v1",
-	jepaDirName,
+	jepaDirName, uploadTempRootDir,
 }
 
 // workspacePathDenied reports whether realPath lands in a platform-internal

@@ -293,7 +293,7 @@ func TestTaskMCPCarriesCurrentCaptureState(t *testing.T) {
 	caPath := writeMCPCaptureTestFile(t, ca)
 	captureOn, calls := true, 0
 	old := agent.CurrentSandboxExecutor()
-	agent.SetSandboxExecutor(&agent.SandboxExecutor{
+	ex := &agent.SandboxExecutor{
 		Mode: sandbox.ModeRequired, Runner: r,
 		CaptureState: func() (string, string) {
 			calls++
@@ -303,10 +303,11 @@ func TestTaskMCPCarriesCurrentCaptureState(t *testing.T) {
 			captureOn = false
 			return caPath, "capture-token"
 		},
-	})
+	}
+	agent.SetSandboxExecutor(ex)
 	t.Cleanup(func() { agent.SetSandboxExecutor(old) })
 	ctx := agent.WithSandboxRunInfo(t.Context(), agent.SandboxRunInfo{TaskID: "17"})
-	client := &taskMCPClient{runner: r, taskID: "17", name: "fixture", timeout: 1000}
+	client := &taskMCPClient{runner: r, executor: ex, taskID: "17", name: "fixture", timeout: 1000}
 
 	if _, err := client.Tools(ctx); err != nil {
 		t.Fatal(err)
@@ -343,14 +344,15 @@ func TestTaskMCPRejectsInvalidCaptureBeforeRunner(t *testing.T) {
 			r := &testTaskMCPRunner{}
 			unavailable := false
 			old := agent.CurrentSandboxExecutor()
-			agent.SetSandboxExecutor(&agent.SandboxExecutor{
+			ex := &agent.SandboxExecutor{
 				Mode: sandbox.ModeRequired, Runner: r,
 				CaptureState:  func() (string, string) { return tc.path, tc.token },
 				OnUnavailable: func(string, error) { unavailable = true },
-			})
+			}
+			agent.SetSandboxExecutor(ex)
 			t.Cleanup(func() { agent.SetSandboxExecutor(old) })
 			ctx := agent.WithSandboxRunInfo(t.Context(), agent.SandboxRunInfo{TaskID: "17"})
-			client := &taskMCPClient{runner: r, taskID: "17", name: "fixture", timeout: 1000, onUnavailable: func(string, error) {
+			client := &taskMCPClient{runner: r, executor: ex, taskID: "17", name: "fixture", timeout: 1000, onUnavailable: func(string, error) {
 				unavailable = true
 			}}
 			if _, err := client.Tools(ctx); err == nil {

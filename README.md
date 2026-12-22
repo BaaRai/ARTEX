@@ -504,6 +504,11 @@ mode. [Interactive results](docs/LANDLOCK.md#interactive-sessions) include
 `landlock_warning` when the worker reports degraded enforcement. Set
 `ARTEX_LANDLOCK=required` if workers must refuse to run without Landlock.
 
+Changing the mode replaces existing workers at each task's next command.
+For immediate enforcement, stop and remove the affected workers during the
+upgrade. Their background processes and interactive sessions otherwise
+keep the old policy. See the [Landlock upgrade steps](docs/LANDLOCK.md#upgrading).
+
 ```bash
 docker compose -f docker-compose.ghcr.yml --profile build-only pull
 # --profile build-only also updates artex-worker and artex-egress-proxy, which the
@@ -965,6 +970,14 @@ referrer policy and a `frame-ancestors 'self'` CSP; console documents additional
 known to be HTTPS: directly over TLS, or via `X-Forwarded-Proto: https` from a trusted proxy. The
 same list above enables it, so with nginx in front, the 443 server answers with HSTS after you set
 `ARTEX_TRUSTED_PROXIES`.
+
+**Embedding the console**: set `ARTEX_FRAME_ANCESTORS` to a comma-separated list of HTTPS parent
+origins (for example `https://console.example.com`) to let a control plane show the console in an
+iframe. When the list is non-empty the CSP `frame-ancestors` carries those origins and
+`X-Frame-Options` is omitted. Empty (the default) keeps `frame-ancestors 'self'` and
+`X-Frame-Options: SAMEORIGIN`. Only list origins you control: a page on one of them can frame the
+console with the signed-in operator's session. Plain HTTP is not accepted (CSP would also match its
+HTTPS upgrade).
 
 > Only when SSE needs a different origin from the page (e.g. a dedicated subdomain) should you set
 > `NEXT_PUBLIC_SSE_BASE` **at build time** (it is baked into the static bundle during `next build`;

@@ -72,7 +72,7 @@ func TestMCPRouteRejectsInvalidCaptureState(t *testing.T) {
 	r.Header.Set("Authorization", "Bearer token")
 	w := httptest.NewRecorder()
 	rs.Handler().ServeHTTP(w, r)
-	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid MCP capture state") {
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid MCP scope") {
 		t.Fatalf("invalid capture: HTTP %d %s", w.Code, w.Body.String())
 	}
 }
