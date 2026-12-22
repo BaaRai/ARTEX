@@ -166,3 +166,36 @@ func TestRewriteSkillFrontmatterUnindentedContinuation(t *testing.T) {
 		t.Errorf("rewrite = %q, want %q", out, want)
 	}
 }
+
+// The entries are the ones the YAML parser sees, whatever their layout.
+func TestRewriteSkillFrontmatterEntryBoundaries(t *testing.T) {
+	description, license := "new text", "Apache-2.0"
+	for name, header := range map[string]string{
+		"alias in a flow value":  "name: demo\nx: &ref rea\nmcps: [*ref]\nlicense: GPL\ndescription: old\n",
+		"tagged quoted value":    "name: demo\ndescription: !!str \"a\nb: c\"\nlicense: GPL\n",
+		"anchored quoted value":  "name: demo\ndescription: &d \"a\nb: c\"\nlicense: GPL\n",
+		"indented root mapping":  "  name: demo\n  description: old\n  license: GPL\n",
+		"key with a hyphen":      "name: demo\ndescription: old\n-extra: keep\nlicense: GPL\n",
+		"quoted key":             "name: demo\n\"description\": old\nlicense: GPL\n",
+		"quote closed after #":   "name: demo\ndescription: \"a\n# b\"\nlicense: GPL\n",
+		"unicode line separator": "name: demo\nnote: \"a\u2028b\"\ndescription: old\nlicense: GPL\n",
+		"new keys, indented":     "  name: demo\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := "---\n" + header + "---\nbody\n"
+			out, err := rewriteSkillFrontmatter([]byte(in), nil, &description, &license, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkRewrite(t, in, string(out), map[string]any{"description": description, "license": license})
+		})
+	}
+
+	none := []string{}
+	in := "---\n  name: demo\n  mcps: rea\n---\nbody\n"
+	out, err := rewriteSkillFrontmatter([]byte(in), &none, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkRewrite(t, in, string(out), map[string]any{"mcps": nil})
+}
