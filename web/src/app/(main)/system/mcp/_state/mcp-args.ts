@@ -9,7 +9,7 @@ export function formatMcpArgs(args: readonly string[]): string {
     .map((arg) => {
       if (arg.length === 0) return '""';
       if (!NEEDS_QUOTING.test(arg)) return arg;
-      return `"${arg.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+      return `"${arg.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\r/g, "\\r").replace(/\n/g, "\\n")}"`;
     })
     .join(" ");
 }
@@ -49,6 +49,10 @@ export function parseMcpArgs(input: string): ParseMcpArgsResult {
             const next = input[i + 1];
             if (next === "\\" || next === '"') {
               token += next;
+            } else if (next === "n") {
+              token += "\n";
+            } else if (next === "r") {
+              token += "\r";
             } else {
               token += c + next;
             }
@@ -66,8 +70,14 @@ export function parseMcpArgs(input: string): ParseMcpArgsResult {
         if (!closed) return { ok: false, error: "Unclosed double quote in args" };
       } else if (ch === "\\") {
         if (i + 1 >= len) return { ok: false, error: "Trailing backslash in args" };
-        token += input[i + 1];
-        i += 2;
+        const next = input[i + 1];
+        if (/\s/.test(next) || next === "'" || next === '"' || next === "\\") {
+          token += next;
+          i += 2;
+        } else {
+          token += ch;
+          i++;
+        }
       } else {
         token += ch;
         i++;

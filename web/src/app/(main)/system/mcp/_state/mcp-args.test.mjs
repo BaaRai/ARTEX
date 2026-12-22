@@ -9,6 +9,7 @@ test("round-trips plain args, spaces, quotes, backslashes, and empty args", () =
     ["--config", '/path/with spaces/file "1".json', ""],
     ["--win", "C:\\Program Files\\Tool\\app.exe", "it's ok"],
     ["--script", "console.log('a b');"],
+    ["--multi", "line1\nline2\r\nline3", "a\\nb"],
   ];
 
   for (const args of cases) {
@@ -22,6 +23,10 @@ test("supports unquoted backslash escapes and single-quoted literals", () => {
   assert.deepEqual(parseMcpArgs("foo\\ bar 'baz qux' --flag=1"), {
     ok: true,
     args: ["foo bar", "baz qux", "--flag=1"],
+  });
+  assert.deepEqual(parseMcpArgs("C:\\tools\\app.exe"), {
+    ok: true,
+    args: ["C:\\tools\\app.exe"],
   });
   assert.deepEqual(parseMcpArgs("   \t  \n  "), { ok: true, args: [] });
 });
