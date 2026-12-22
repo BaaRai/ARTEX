@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -813,5 +814,88 @@ func TestHARImportStripsAndRedactsURLUserinfo(t *testing.T) {
 	raw, _ := json.Marshal(doc)
 	if strings.Contains(string(raw), "supersecret") || strings.Contains(string(raw), "alice") {
 		t.Fatalf("exported HAR leaked userinfo: %s", string(raw))
+	}
+}
+
+// Company host filters above SQLite's 32766 bound-variable limit must succeed
+// in both Page and ExportHAR without hitting "too many SQL variables".
+func TestHARExportLargeCompanyHostFilter(t *testing.T) {
+	tr, err := Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tr.Close()
+
+	insert := func(id, host string) {
+		t.Helper()
+		if _, err := tr.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
+VALUES(?,?,?,?,?,?,?,?,?,?,?)`, id, 1700000000, host, "GET", "/"+id, "https://"+host+"/"+id, 200, "text/plain", 0, 2, ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tr.DB().Exec(`INSERT INTO exchange_bodies(id,req_head,req_body,resp_head,resp_body) VALUES(?,?,?,?,?)`,
+			id, "GET /"+id+" HTTP/1.1\nHost: "+host+"\n", nil, "HTTP 200\nContent-Type: text/plain\n", []byte("ok")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	const hostCount = 33000
+	hosts := make([]string, hostCount)
+	for i := range hosts {
+		hosts[i] = "h" + strconv.Itoa(i) + ".acme.example"
+	}
+	lastHost := hosts[hostCount-1]
+	insert("match-last", lastHost)
+	insert("foreign", "other.vendor.example")
+
+	pq := PageQuery{Hosts: hosts, RespMin: -1, RespMax: -1}
+	rows, total, err := tr.Page(pq, 0, 10)
+	if err != nil {
+		t.Fatalf("Page with %d hosts: %v", hostCount, err)
+	}
+	if total != 1 || len(rows) != 1 || rows[0].Host != lastHost {
+		t.Fatalf("Page = (%d, %+v), want 1 row for %s", total, rows, lastHost)
+	}
+
+	doc, meta, err := tr.ExportHAR(pq, HARExportOptions{})
+	if err != nil {
+		t.Fatalf("ExportHAR with %d hosts: %v", hostCount, err)
+	}
+	if meta.Exported != 1 || len(doc.Log.Entries) != 1 || !strings.Contains(doc.Log.Entries[0].Request.URL, lastHost) {
+		t.Fatalf("ExportHAR = (%+v, %+v), want 1 entry for %s", meta, doc.Log.Entries, lastHost)
+	}
+}
+
+// A password that carries an unencoded slash makes the URL unparseable, and the
+// fallback used to cut the authority at that slash, so the credential before it
+// stayed in the exported HAR.
+func TestRedactURLUserinfoUnparseablePassword(t *testing.T) {
+	cases := []struct{ in, want string }{
+		// The credential is dropped, the host and path survive.
+		{"https://user:s3cr/et@host.example/x", "https://host.example/x"},
+		{"https://user:s3/cr@host.example/p@q", "https://host.example/p@q"},
+		// An @ in a path is not a credential.
+		{"https://host.example/a@b", "https://host.example/a@b"},
+		// A port colon is not a credential separator, and a URL that parses is
+		// left to the parser.
+		{"https://host.example:8080/a@b", "https://host.example:8080/a@b"},
+		{"https://host.example?next=a:b@c", "https://host.example?next=a:b@c"},
+		// Known limit: "user:12" reads as a host and a port, the way the URL
+		// parser reads it, so this malformed input is left alone.
+		{"https://user:12/x@host.example", "https://user:12/x@host.example"},
+		// This one parses with userinfo, so the parser path handles it: the
+		// credential goes and the rest is whatever the parser made of the URL.
+		{"https://user:p@ss/word@host.example/x", "https://ss/word@host.example/x"},
+		// A password that held an '@' leaves a second userinfo run behind; it
+		// goes too.
+		{"https://user:s3/cr@secret-tail@host.example/x", "https://host.example/x"},
+		// A bracketed IPv6 host has colons that are not a credential separator.
+		{"https://[::1]/a%zz@b", "https://[::1]/a%zz@b"},
+		// So does a query or fragment delimiter before the colon.
+		{"https://host.example?next=a:b@c#%zz", "https://host.example?next=a:b@c#%zz"},
+	}
+	for _, tc := range cases {
+		if got := redactURLUserinfo(tc.in); got != tc.want {
+			t.Fatalf("redactURLUserinfo(%q) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }

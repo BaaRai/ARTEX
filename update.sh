@@ -61,8 +61,17 @@ normalize_env(){
 # ensure_runner_token fills ARTEX_RUNNER_TOKEN in .env once. The panel and the
 # runner authenticate the internal execution API with it; an empty value makes
 # the panel fail closed, so an existing .env gets one before the upgrade.
+# A token that nothing expands is replaced too: Compose hands over as written a
+# value that holds $( and a single-quoted one that holds ${, and the panel and
+# the runner refuse to start with either. A ${VAR} outside single quotes stays:
+# Compose expands it. Neither the old value nor the new one is printed.
 ensure_runner_token(){
   [ -f .env ] || return 0
+  if grep -Eq "^ARTEX_RUNNER_TOKEN=([^#]*[$][(]|'[^']*[$][{])" .env; then
+    set_env ARTEX_RUNNER_TOKEN "$(rand)"
+    warn "ARTEX_RUNNER_TOKEN in .env held an unexpanded command or variable: it was regenerated in .env. A runner deployed elsewhere needs the new value."
+    return 0
+  fi
   grep -q '^ARTEX_RUNNER_TOKEN=[^[:space:]]' .env && return 0
   set_env ARTEX_RUNNER_TOKEN "$(rand)"
   ok "ARTEX_RUNNER_TOKEN generated"
@@ -90,18 +99,22 @@ RECOVER
 # resolve_docker_sock picks and validates the host Docker API socket before the
 # images are rebuilt. Docker Engine uses /var/run/docker.sock; rootless Podman
 # exposes the same API under XDG_RUNTIME_DIR, so a hardcoded path cannot work
-# there (issue #742). persist_docker_sock records it in .env, and only the host
-# side is configurable: compose mounts it at the fixed in-container path the
-# runner dials.
+# there (issue #742). DOCKER_SOCK_RESOLVED is the bind-mount source, which is
+# not always the host socket (see below). persist_docker_sock records it in .env,
+# and only the source side is configurable: compose mounts it at the fixed
+# in-container path the runner dials.
+DOCKER_DEFAULT_SOCK="/var/run/docker.sock"
+DOCKER_HOST_OS="$(uname -s)"
 DOCKER_SOCK_RESOLVED=""
 DOCKER_ENGINE_PODMAN=0
 resolve_docker_sock(){
-  local sock="" engine=""
+  local sock="" engine="" ctx_host="" mount="" pipe=""
   DOCKER_SOCK_RESOLVED=""
   DOCKER_ENGINE_PODMAN=0
   case "${DOCKER_HOST:-}" in
     "") ;;
     unix://*) sock="${DOCKER_HOST#unix://}" ;;
+    npipe://*) pipe="$DOCKER_HOST" ;;
     *) die "the sandbox runner needs a local Unix Docker socket, but DOCKER_HOST=${DOCKER_HOST} cannot be mounted into a container. Unset DOCKER_HOST or point it at a unix:// socket" ;;
   esac
 
@@ -116,13 +129,51 @@ resolve_docker_sock(){
 
   # Podman advertises a Docker-compatible socket; ask it where its API socket
   # actually is instead of assuming the Docker default.
-  if [ "$DOCKER_ENGINE_PODMAN" = 1 ] && [ -z "$sock" ]; then
+  if [ "$DOCKER_ENGINE_PODMAN" = 1 ] && [ -z "$sock" ] && [ -z "$pipe" ]; then
     if command -v podman >/dev/null 2>&1; then
       sock="$(podman info --format '{{.Host.RemoteSocket.Path}}' 2>/dev/null || true)"
     fi
     [ -n "$sock" ] || sock="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/podman/podman.sock"
   fi
-  [ -n "$sock" ] || sock="/var/run/docker.sock"
+
+  # Without DOCKER_HOST, the CLI talks to the endpoint of the active context:
+  # rootless Docker, OrbStack, Colima, Rancher Desktop and Docker Desktop all
+  # register one there. A tcp:// or ssh:// context is a remote engine whose
+  # socket cannot be mounted, so refuse it rather than mounting an unrelated
+  # local socket.
+  if [ -z "$sock" ] && [ -z "$pipe" ] && [ "$DOCKER_ENGINE_PODMAN" = 0 ] && command -v docker >/dev/null 2>&1; then
+    ctx_host="$(docker context inspect --format '{{ .Endpoints.docker.Host }}' 2>/dev/null || true)"
+    case "$ctx_host" in
+      "") ;;
+      unix://*) sock="${ctx_host#unix://}" ;;
+      npipe://*) pipe="$ctx_host" ;;
+      *) die "the active Docker context points at ${ctx_host}, which cannot be mounted into a container. Switch to a local context ('docker context use default') or set DOCKER_HOST=unix:///path/to.sock and rerun" ;;
+    esac
+  fi
+
+  # Docker Desktop on Windows: the CLI reaches the engine over a named pipe, which
+  # has no host socket to check, but the engine runs in a VM and mounts its own
+  # /var/run/docker.sock, as on macOS. Outside Windows a named pipe is not local.
+  if [ -n "$pipe" ]; then
+    case "$DOCKER_HOST_OS" in
+      MINGW*|MSYS*|CYGWIN*) DOCKER_SOCK_RESOLVED="$DOCKER_DEFAULT_SOCK"; return 0 ;;
+      *) die "the Docker endpoint ${pipe} cannot be mounted into a container; point DOCKER_HOST or the active context at a unix:// socket" ;;
+    esac
+  fi
+  [ -n "$sock" ] || sock="$DOCKER_DEFAULT_SOCK"
+
+  # $sock is the socket on this host, which the checks below validate. The
+  # bind-mount source is resolved by the engine, though, and an engine that
+  # runs in a VM (every Docker engine on macOS, and Docker Desktop on Linux)
+  # cannot mount a host Unix socket: it mounts its own socket, which lives at
+  # /var/run/docker.sock inside the VM. A native Linux engine, rootless Docker
+  # or Podman included, mounts the host path itself.
+  mount="$sock"
+  if [ "$DOCKER_ENGINE_PODMAN" = 0 ]; then
+    case "$DOCKER_HOST_OS:$sock" in
+      Darwin:*|*/.docker/desktop/docker.sock) mount="$DOCKER_DEFAULT_SOCK" ;;
+    esac
+  fi
 
   # Docker Desktop on macOS publishes /var/run/docker.sock as a symlink into
   # ~/.docker/run, so follow it (test -S and find -L) instead of refusing it.
@@ -135,7 +186,7 @@ resolve_docker_sock(){
   if find -L "$sock" -maxdepth 0 -perm -0002 2>/dev/null | grep -q .; then
     die "the Docker API socket $sock is world-writable; run 'chmod o-w $sock' and rerun"
   fi
-  DOCKER_SOCK_RESOLVED="$sock"
+  DOCKER_SOCK_RESOLVED="$mount"
   if [ "$DOCKER_ENGINE_PODMAN" = 1 ]; then
     warn "Podman detected: the API socket is supported, but task networking, cgroup limits and port publishing are not verified yet (#742); run one task and report what breaks"
   fi
@@ -147,7 +198,7 @@ persist_docker_sock(){
   if [ -z "$DOCKER_SOCK_RESOLVED" ] || [ ! -f .env ]; then
     return 0
   fi
-  if [ "$DOCKER_SOCK_RESOLVED" = "/var/run/docker.sock" ]; then
+  if [ "$DOCKER_SOCK_RESOLVED" = "$DOCKER_DEFAULT_SOCK" ]; then
     return 0
   fi
   set_env ARTEX_DOCKER_SOCK "$DOCKER_SOCK_RESOLVED"

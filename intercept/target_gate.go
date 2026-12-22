@@ -150,7 +150,8 @@ func (i *Interceptor) CheckTargets(ctx context.Context, scope TargetScope, toolN
 	if len(declared.targets) == 0 {
 		return nil, TargetResult{}
 	}
-	c := &targetCheck{i: i, ctx: ctx, scope: scope, tool: toolName, input: input, urls: declared.urls}
+	c := &targetCheck{i: i, ctx: ctx, scope: scope, tool: toolName, input: input, urls: declared.urls,
+		workerCommand: workerCommandTool(toolName, input)}
 	return c.run(declared.targets)
 }
 
@@ -172,6 +173,11 @@ type targetCheck struct {
 	// no proxy chooses its address, so no cover is name-only and the
 	// connection goes only to the addresses the run compared.
 	direct bool
+	// workerCommand marks a check of a command the sandbox worker runs when the
+	// task is sandboxed (Bash, shell_open, shell_send, and rendered command and
+	// script handlers): only those may name the task's own egress proxy without
+	// an approval.
+	workerCommand bool
 	// checked is what the run decided about each target, read by dialTarget.
 	checked []*checkedTarget
 	// pins are the active pins of the scope, read once per run (pinsRead).
@@ -284,6 +290,11 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 	ex, err := i.loadExemptions()
 	if err != nil {
 		return c.block(TargetGateUnavailable, "gate_unavailable", first, "the exemption list could not be read: "+err.Error())
+	}
+	if c.workerCommand && !c.direct && !DirectHop(c.ctx) {
+		for _, key := range i.workerCommandExemptions(c.ctx, c.ref) {
+			ex.derived[key] = true
+		}
 	}
 	grants, err := i.targets.EgressGrants(c.ref)
 	if err != nil {
@@ -607,6 +618,8 @@ func scopeGrantCover(grants []db.ScopeEgress, ct *checkedTarget) bool {
 			return false
 		}
 		for _, g := range grants {
+			// exact_host is an egress grant for that name. It does not replace
+			// the pin: revoking the pin must make the next call ask again.
 			if g.Kind == "domain" && (h == g.Value || strings.HasSuffix(h, "."+g.Value)) {
 				return true
 			}

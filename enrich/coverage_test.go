@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -44,6 +45,32 @@ func TestExtractTitle(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got := extractTitle([]byte(tt.body))
+			if got != tt.want {
+				t.Errorf("extractTitle(%q) = %q, want %q", tt.body, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestExtractTitleKeepsTitleValidUTF8(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		want string
+	}{
+		{"gbk bytes", "<title>Admin \xc4\xe3\xba\xc3 Login</title>", "Admin \uFFFD Login"},
+		{"latin-1 bytes", "<title>Caf\xe9 Portal</title>", "Caf\uFFFD Portal"},
+		{"nul byte", "<title>Log\x00in</title>", "Login"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := extractTitle([]byte(tt.body))
+			if !utf8.ValidString(got) {
+				t.Fatalf("extractTitle(%q) = %q, not valid UTF-8", tt.body, got)
+			}
+			if strings.IndexByte(got, 0) >= 0 {
+				t.Fatalf("extractTitle(%q) = %q, still holds a NUL byte", tt.body, got)
+			}
 			if got != tt.want {
 				t.Errorf("extractTitle(%q) = %q, want %q", tt.body, got, tt.want)
 			}
@@ -220,6 +247,24 @@ func TestOnCooldown(t *testing.T) {
 	}
 }
 
+func TestOnCooldownScopesByTaskID(t *testing.T) {
+	e := &Engine{jobs: make(chan job, 8), closed: make(chan struct{})}
+	jA := job{kind: jobHTTP, id: 77, arg: "http://example.test/a", taskID: 1}
+	jB := job{kind: jobHTTP, id: 77, arg: "http://example.test/a", taskID: 2}
+	if e.onCooldown(jA) {
+		t.Fatal("first task should not be on cooldown")
+	}
+	if !e.onCooldown(jA) {
+		t.Fatal("same task should be on cooldown")
+	}
+	if e.onCooldown(jB) {
+		t.Fatal("a different task should not inherit the previous task's cooldown")
+	}
+	if !e.onCooldown(jB) {
+		t.Fatal("second task should be on cooldown after its own run")
+	}
+}
+
 func TestOnCooldownExpires(t *testing.T) {
 	e := &Engine{jobs: make(chan job, 8), closed: make(chan struct{})}
 	j := job{kind: jobDNS, id: 1, arg: "test.com"}
@@ -254,28 +299,31 @@ func TestCloseIdempotent(t *testing.T) {
 // Public methods: ResolveDomain, ProbeSite
 // ---------------------------------------------------------------------------
 
+// jobCtxKey marks the context a job is queued under: the job keeps its values.
+type jobCtxKey struct{}
+
 func TestResolveDomainEnqueues(t *testing.T) {
 	e := &Engine{jobs: make(chan job, 8), closed: make(chan struct{})}
-	ctx := context.Background()
+	ctx := context.WithValue(context.Background(), jobCtxKey{}, "scope")
 	e.ResolveDomain(ctx, 1, "example.com")
 	if len(e.jobs) != 1 {
 		t.Error("ResolveDomain should enqueue one job")
 	}
 	j := <-e.jobs
-	if j.kind != jobDNS || j.id != 1 || j.arg != "example.com" || j.ctx != ctx {
+	if j.kind != jobDNS || j.id != 1 || j.arg != "example.com" || j.ctx.Value(jobCtxKey{}) != "scope" {
 		t.Errorf("unexpected job: %+v", j)
 	}
 }
 
 func TestProbeSiteEnqueues(t *testing.T) {
 	e := &Engine{jobs: make(chan job, 8), closed: make(chan struct{})}
-	ctx := context.Background()
+	ctx := context.WithValue(context.Background(), jobCtxKey{}, "scope")
 	e.ProbeSite(ctx, 2, "https://example.com")
 	if len(e.jobs) != 1 {
 		t.Error("ProbeSite should enqueue one job")
 	}
 	j := <-e.jobs
-	if j.kind != jobHTTP || j.id != 2 || j.arg != "https://example.com" || j.ctx != ctx {
+	if j.kind != jobHTTP || j.id != 2 || j.arg != "https://example.com" || j.ctx.Value(jobCtxKey{}) != "scope" {
 		t.Errorf("unexpected job: %+v", j)
 	}
 }

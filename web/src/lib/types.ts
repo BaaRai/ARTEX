@@ -4,7 +4,7 @@
 export type TaskStatus = "created" | "queued" | "running" | "paused" | "done" | "failed" | "timeout";
 export type EngineMode = "exploring" | "paused" | "stalled" | "idle";
 export type TaskMode = "goal" | "coverage";
-export type CoverageProfile = "web_api" | "auth_access" | "recon_surface";
+export type CoverageProfile = "web_api" | "auth_access" | "recon_surface" | "android_apk";
 
 export interface Task {
   id: string;
@@ -47,7 +47,7 @@ export interface Task {
   coverage_risk_classes?: string[]; // normalized risk classes tracked in coverage mode
   planning?: TaskPlanning; // planner recovery state; task detail only, absent without a planner_progress row
   target_gate?: boolean; // target approval gate (opt-in; defaults on for scoped tasks); off = no network-target approval and no target rule enforcement
-  turbo?: boolean; // Turbo mode (off by default): the platform accepts this task's approvals automatically; block rules and network controls still apply
+  turbo?: boolean; // Turbo mode (on by default): the platform accepts this task's approvals automatically; block rules and network controls still apply
 }
 
 // TaskPlanning is the planner_progress row of GET /tasks/{id}.
@@ -354,10 +354,12 @@ export type FrontierCellState = "untested" | "running" | "verified_clean" | "vul
 export interface FrontierKey {
   surface: string;
   risk_area: string;
+  vector?: string;
   actor?: string;
 }
 
 export interface FrontierCell extends FrontierKey {
+  requires_device?: boolean;
   state: FrontierCellState | string;
   asset_id?: number;
   intent_id?: number;
@@ -373,6 +375,8 @@ export interface CoverageFrontierReport {
   coverage_risk_classes: string[];
   counts_by_state: Record<string, number>;
   open_count: number;
+  static_open_count?: number;
+  device_open_count?: number;
   total_count: number;
   capped?: boolean;
   top_uncovered: FrontierCell[];
@@ -412,16 +416,23 @@ export interface WorkspaceFile {
 export interface TaskScopeRow {
   id: number;
   task_id: number;
-  kind: "company" | "root_domain" | "subdomain" | "ip" | "cidr" | "icp" | "keyword";
+  kind: "company" | "root_domain" | "subdomain" | "exact_host" | "ip" | "cidr" | "icp" | "keyword";
   company_id?: number;
   company_name?: string; // resolved by a backend JOIN on companies; present only for kind=company
   domain?: string;
   net?: string;
   value?: string;
-  source: "auto" | "agent" | "manual";
+  source: "auto" | "agent" | "manual" | "turbo";
   reason?: string;
   approved_by_operator: boolean;
   expanded?: boolean; // omitted when false (json omitempty)
+}
+
+// One operator-approved egress entry of a task: an approved unexpanded task_scope
+// row or an entry frozen from an approved company grant (task_scope_egress).
+export interface TaskEgressGrant {
+  kind: "domain" | "cidr" | "exact_host";
+  value: string;
 }
 
 export type CompanyScopeKind = "domain" | "ip" | "cidr" | "icp" | "keyword";
@@ -514,6 +525,11 @@ export interface TaskGoal {
   state: string; // GoalState
   origin?: string;
   ts: string;
+  // Operator waiver sign-off, present only on a waived (state === "abandoned") goal.
+  waived_by_operator?: boolean;
+  waiver_reason?: string;
+  waived_by?: string;
+  waived_at?: string;
 }
 
 // Operation constraints for the constraint management card (allow=permit / deny=forbid).
@@ -823,6 +839,8 @@ export interface Conversation {
   llm_profile_id?: number;
   pinned?: boolean;
   pinned_at?: string | null;
+  target_gate?: boolean;
+  turbo?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -1086,7 +1104,10 @@ export interface TrafficHost {
 // ---- App settings (runtime toggles) ----
 export interface Settings {
   traffic_capture: boolean;
-  agent_traffic_binding: boolean; // agents auto-bind traffic evidence, off by default; does not affect manual binding
+  // PUT response only, when traffic_capture was sent: whether the browser MCP row took the change
+  // ("skipped": there is no browser row). The flag is saved either way.
+  browser_sync?: "ok" | "failed" | "skipped";
+  agent_traffic_binding: boolean; // agents auto-bind traffic evidence, on by default; does not affect manual binding
   llm_record: boolean; // LLM recording switch (off by default); when off no LLM calls are recorded
   // Web search. brave_key_set / tavily_key_set / keenable_key_set reflect whether a key is stored
   // (the values are never returned). On PUT, send the corresponding field to set/clear.
@@ -1106,6 +1127,9 @@ export interface Settings {
   global_proxy?: string;
   python_interpreter?: string; // python interpreter path for custom script tools (empty = detect at runtime)
   workers?: number; // concurrent worker agent count (default 3); applies to tasks started afterwards
+  // Traffic retention: delete recorded exchanges older than this many days.
+  // 0 (default) keeps traffic forever. Bound finding evidence is unaffected.
+  traffic_retention_days?: number;
   // Task concurrency cap: max simultaneously "running" tasks. Off = unlimited; on, new tasks beyond the limit queue and start automatically when a slot frees up.
   task_concurrency_enabled?: boolean; // false by default
   task_concurrency_limit?: number; // defaults to 5 when enabled
@@ -1235,6 +1259,11 @@ export type LLMPolicyInput = Pick<
   "session_header_key" | "session_header_mode" | "session_recovery_mode" | "prompt_cache_key_mode"
 > & { provider: string; base_url: string };
 
+export interface LLMModelLimits {
+  context_window?: number;
+  max_output_tokens?: number;
+}
+
 export interface LLMProfile {
   id: string;
   name: string;
@@ -1268,6 +1297,10 @@ export interface LLMProfile {
   // Which request field name carries the cap; only meaningful for format="openai":
   // ""=max_tokens (default) | "max_completion_tokens" (OpenAI reasoning models only accept it)
   max_tokens_field?: string;
+  // LLM response header and idle read timeout in seconds: 0 = inherit server limits, -1 = no timeout, >0 = seconds.
+  request_timeout_seconds?: number;
+  // JSON object merged into top-level OpenAI Responses requests.
+  extra_body?: string;
   // Custom routing header name; session_header_mode controls whether it is used.
   session_header_key?: string;
   // Custom User-Agent: when non-empty, every outbound LLM request overrides its User-Agent header with this value. "" = do not override (keep the default UA).
@@ -1553,7 +1586,7 @@ export interface AssetInterceptRule {
 }
 
 export interface InterceptPending {
-  decision_source?: "rule" | "model" | "unknown" | "";
+  decision_source?: "rule" | "model" | "target" | "unknown" | "";
   // Actor that settled the request, exactly as stored: "" while pending and on
   // rows decided before the column existed (shown as "Legacy").
   decided_by?: "human" | "rule" | "model" | "system" | "turbo" | "";
@@ -1582,7 +1615,7 @@ export interface InterceptRisk {
 export interface InterceptBatchDecideResult {
   decided: number;
   failed: number;
-  results: { id: number; ok: boolean; error?: string }[];
+  results: { id: number; ok: boolean; error?: string; egress_granted?: string[]; egress_error?: string }[];
 }
 
 // JudgeConfig: global config for model fallback approval (the model decides only when no interception rule matches).
@@ -1995,6 +2028,8 @@ export interface SharedBrowserTab {
 export interface SharedBrowserStatus {
   enabled: boolean;
   running: boolean;
+  // True when the shared browser runs headed (ARTEX_BROWSER_HEADED plus DISPLAY).
+  headed: boolean;
   error?: string;
   tabs: SharedBrowserTab[];
   viewed: string;

@@ -8,13 +8,45 @@ import (
 	"strings"
 )
 
-// Match strings.TrimSpace, including Unicode whitespace, in the published schema.
-const factWhitespace = "\t\n\v\f\r \u0085   -     　"
+// factASCIISpace lists the horizontal ASCII whitespace the summary pattern
+// tolerates. It stays horizontal and ASCII: some OpenAI-compatible gateways
+// rewrite tool schemas and answer a negated class that lists non-ASCII
+// whitespace with an empty completion, and serving stacks that compile tool
+// schemas into a structured-output grammar (llama.cpp's grammar parser, as
+// vLLM uses) reject a newline inside a character class, failing the whole
+// request — some gateways even wrap that compile error in HTTP 200 with an
+// in-stream error chunk, which a client then reads as an empty successful
+// completion. One gap is deliberate: with a newline barred from classes and
+// every escaped form rejected outside one, no in-subset pattern can turn
+// away a whitespace-ONLY summary ("\n", "\v\f", NBSP runs) while still
+// admitting a newline mid-summary, so such a summary passes the schema and
+// recordOneFact's strings.TrimSpace refuses it at runtime — the handler
+// stays the guard, and the schema keeps guiding models toward non-empty
+// summaries without failing every grammar-compiling request.
+const factASCIISpace = "\t "
 
+// factHSpace adds the Unicode horizontal whitespace Go trims, for the asset
+// ID pattern: a model quoting an ID with an ideographic space matches the
+// schema exactly when pid's TrimSpace accepts it at runtime. Grammar-compiled
+// stacks take lone codepoints inside a class fine but reject both a newline
+// in a class and a backslash escape outside one (the \+ of the old asset
+// pattern), hence the [+]? class form below.
+const factHSpace = "\t \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u202f\u205f\u3000"
+
+// factAssetIDSchema publishes the asset ID union as an anyOf-only schema
+// object, with each keyword inside the branch it applies to. A multi-type
+// `type` array beside minimum/pattern is valid JSON Schema, but
+// OpenAI-compatible gateways rewrite it into `any_of` plus those sibling
+// keywords, and Gemini function calling rejects any_of unless it is the only
+// field of its schema object (Vertex AI HTTP 400 on every worker turn that
+// sends record_fact). The handler's parseFactAssetIDs still normalizes
+// numeric strings.
 func factAssetIDSchema() map[string]any {
 	return map[string]any{
-		"type": []string{"integer", "string"}, "minimum": 1,
-		"pattern": "^[" + factWhitespace + "]*\\+?0*[1-9][0-9]*[" + factWhitespace + "]*$",
+		"anyOf": []any{
+			map[string]any{"type": "integer", "minimum": 1},
+			map[string]any{"type": "string", "pattern": "^[" + factHSpace + "]*[+]?0*[1-9][0-9]*[" + factHSpace + "]*$"},
+		},
 	}
 }
 
@@ -24,10 +56,11 @@ func factAssetIDSchema() map[string]any {
 func factItemSchema() map[string]any {
 	schema := obj(map[string]any{
 		"outcome":           str("Optional: verified, negative, blocked or incomplete. A checkpoint or blocker is not goal completion."),
-		"checkpoint":        str("Remaining steps and already-observed progress for incomplete work."),
+		"checkpoint":        str("Remaining steps and already-observed progress for incomplete work. Never include literal secrets (passwords, tokens, cookies, Authorization headers)."),
 		"revisit_condition": str("Concrete external prerequisite needed to revisit blocked work."),
 		"test_dimension":    str("Specific dimension actually tested."),
 		"observation_scope": factObservationScopeSchema(),
+		"grants":            capabilityGrantsSchema(),
 		"summary":           str("Required: a non-empty one-sentence summary of this conclusion."),
 		"intent_id":         idp("The intent that produced this fact. Omit it to link the fact to the intent this worker is running; a batch may name a different intent per item."),
 		"detail":            str("Details of this fact, including all related observations."),
@@ -42,7 +75,7 @@ func factItemSchema() map[string]any {
 	// Ollama and llama.cpp reject unanchored patterns, and "." stops at line
 	// ends there, so spell out "contains a non-whitespace character" with
 	// anchors and character classes only.
-	summary["pattern"] = "^[" + factWhitespace + "]*[^" + factWhitespace + "]([" + factWhitespace + "]|[^" + factWhitespace + "])*$"
+	summary["pattern"] = "^[" + factASCIISpace + "]*[^" + factASCIISpace + "]([" + factASCIISpace + "]|[^" + factASCIISpace + "])*$"
 	schema["additionalProperties"] = false
 	return schema
 }
@@ -185,7 +218,7 @@ func exactFactFields(in json.RawMessage, topLevel bool) (map[string]json.RawMess
 	}
 	for name, raw := range fields {
 		switch name {
-		case "summary", "detail", "evidence", "confidence", "source", "intent_id", "asset_ids", "tested_asset_ids", "outcome", "checkpoint", "revisit_condition", "test_dimension":
+		case "summary", "detail", "evidence", "confidence", "source", "intent_id", "asset_ids", "tested_asset_ids", "outcome", "checkpoint", "revisit_condition", "test_dimension", "grants":
 		case "observation_scope":
 			if err := exactObservationScopeFields(raw); err != nil {
 				return nil, err

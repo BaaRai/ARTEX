@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/url"
 	"strconv"
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/enrich"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -148,6 +150,24 @@ func (t *ToolSet) triggerEnrichment(ctx context.Context, typ string, id int64, i
 	if t.enrich == nil || id <= 0 {
 		return
 	}
+	ctx = enrich.WithTaskID(ctx, t.taskID)
+	ip := strings.TrimSpace(item.ServiceIP)
+	if ip == "" {
+		ip = strings.TrimSpace(item.IP)
+	}
+	if ip == "" {
+		if u, err := url.Parse(strings.TrimSpace(item.URL)); err == nil {
+			if h := u.Hostname(); net.ParseIP(h) != nil {
+				ip = h
+			}
+		}
+	}
+	ctx = enrich.WithAttributionIP(ctx, ip)
+	if t.as != nil {
+		if cid, err := t.as.AssetCompanyID(ctx, id); err == nil && cid != nil {
+			ctx = enrich.WithOriginCompany(ctx, cid)
+		}
+	}
 	switch typ {
 	case "root_domain", "subdomain":
 		if host := strings.TrimSpace(item.Domain); host != "" {
@@ -273,6 +293,9 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 
 			var results []result
 			var errs []errEntry
+			// Batch frontier seeding after the asset loop so multi-asset inserts
+			// filter by declared scope and use normalized stored labels in one pass.
+			frontierAssetIDs := make([]int64, 0, len(a.Assets))
 
 			// Interception rules = global ∪ task-level block; allow rules = task-level allow.
 			// Fail closed: a rule-load error must not evaluate as an empty set (allow all).
@@ -350,6 +373,13 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 						if svcIP == "" {
 							svcIP = item.IP
 						}
+						if svcIP == "" {
+							if u, uErr := url.Parse(strings.TrimSpace(item.URL)); uErr == nil {
+								if h := strings.TrimSpace(u.Hostname()); net.ParseIP(h) != nil {
+									svcIP = h
+								}
+							}
+						}
 						id, err = t.as.UpsertHTTPService(db.UpsertHTTPServiceReq{
 							URL:           item.URL,
 							Technologies:  item.Technologies,
@@ -373,11 +403,19 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 					}
 
 				case "endpoint":
+					epIP := strings.TrimSpace(item.ServiceIP)
+					if epIP == "" {
+						if u, uErr := url.Parse(strings.TrimSpace(item.URL)); uErr == nil {
+							if h := strings.TrimSpace(u.Hostname()); net.ParseIP(h) != nil {
+								epIP = h
+							}
+						}
+					}
 					id, err = t.as.UpsertEndpoint(db.UpsertEndpointReq{
 						URL:    item.URL,
 						Method: item.Method,
 						Params: item.Params,
-						IP:     item.ServiceIP,
+						IP:     epIP,
 						TaskID: taskID,
 					})
 
@@ -426,17 +464,31 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 					if svcIP == "" {
 						svcIP = item.IP
 					}
-					_ = t.as.AddAutoScope(taskID, typ, item.Domain, item.URL, svcIP)
+					_ = t.as.AddAutoScope(taskID, typ, notSandboxProxy(taskID, item.Domain),
+						notSandboxProxy(taskID, item.URL), notSandboxProxy(taskID, svcIP))
+					if taskID > 0 && !t.coverageDisabled {
+						frontierAssetIDs = append(frontierAssetIDs, id)
+					}
+				}
+			}
+			var frontierSeedErr string
+			if len(frontierAssetIDs) > 0 {
+				if _, _, seedErr := t.as.SeedFrontierAssetsInDeclaredScope(taskID, frontierAssetIDs); seedErr != nil {
+					frontierSeedErr = seedErr.Error()
 				}
 			}
 
 			if len(results) > 0 && t.notify != nil {
 				t.notify()
 			}
-			return jsonResult(map[string]any{
+			resp := map[string]any{
 				"results": results,
 				"errors":  errs,
-			})
+			}
+			if frontierSeedErr != "" {
+				resp["frontier_seed_error"] = frontierSeedErr
+			}
+			return jsonResult(resp)
 		},
 	)
 }
@@ -506,14 +558,14 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 	return writeTool(
 		"add_task_scope",
 		"Add test scope to [this task] — "+taskScopeLabel+": it is the denominator of asset test coverage; this tool does not grant network access. In Docker mode the proxy enforces operator-approved scope; use network_access for a network approval request.\n"+
-			"Supported kinds: company (all assets under the company) / root_domain (a whole root domain, including all subdomains) / subdomain (a single precise subdomain) / ip / cidr / icp / keyword.\n"+
+			"Supported kinds: company (all assets under the company) / root_domain (a whole root domain, including all subdomains) / subdomain (a single precise subdomain) / ip / cidr / icp / keyword / app (an Android package id declared as the APK surface coverage root; app scope never grants network egress).\n"+
 			"Note: hosts a worker touches one by one are [automatically] added to the scope by the system (precise subdomains), but they count toward coverage and list_untested_assets only under a declared domain or IP root (a root_domain/subdomain/ip/cidr goal target or scope added here or manually; a company/icp/keyword entry is not such a root); this tool is for [deliberate widening] — pulling in a whole root domain / whole company, or adding a specific subdomain/IP.\n"+
-			"value: for company pass the company name or id (the company must already exist); for root_domain/subdomain pass a domain; for ip/cidr pass an IP or range; for icp/keyword pass an ICP number or company keyword.\n"+
+			"value: for company pass the company name or id (the company must already exist); for root_domain/subdomain pass a domain; for ip/cidr pass an IP or range; for icp/keyword pass an ICP number or company keyword; for app pass the Android package id (e.g. com.example.app).\n"+
 			"Always give reason explaining the basis (auditable). Use the entries array for multiple entries.",
 		obj(map[string]any{
-			"entries": map[string]any{"type": "array", "description": "batch: [{kind, value}]. kind ∈ company/root_domain/subdomain/ip/cidr/icp/keyword.", "items": map[string]any{"type": "object"}},
-			"kind":    str("[single] company / root_domain / subdomain / ip / cidr / icp / keyword"),
-			"value":   str("[single] company name or id / domain / IP / CIDR / ICP / keyword"),
+			"entries": map[string]any{"type": "array", "description": "batch: [{kind, value}]. kind ∈ company/root_domain/subdomain/ip/cidr/icp/keyword/app.", "items": map[string]any{"type": "object"}},
+			"kind":    str("[single] company / root_domain / subdomain / ip / cidr / icp / keyword / app"),
+			"value":   str("[single] company name or id / domain / IP / CIDR / ICP / keyword / Android package id"),
 			"reason":  str("basis for adding (for audit); required"),
 		}),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
@@ -540,6 +592,14 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 			var added []map[string]any
 			errs := map[string]string{}
 			for i, e := range items {
+				if isSandboxProxy(t.taskID, e.Value) {
+					errs[strconv.Itoa(i)] = e.Value + " is this task's own sandbox egress proxy, not a target"
+					continue
+				}
+				if isADBEndpoint(e.Value) {
+					errs[strconv.Itoa(i)] = e.Value + " is a configured ADB platform endpoint, not a target"
+					continue
+				}
 				ts, err := t.as.AddAgentScope(t.taskID, strings.TrimSpace(e.Kind), e.Value, a.Reason, "agent")
 				if err != nil {
 					errs[strconv.Itoa(i)] = err.Error()
@@ -715,7 +775,7 @@ func splitLines(s string) []string {
 // WorkerTools returns the tool set for a work agent.
 func (t *ToolSet) WorkerTools() []actool.CoreTool {
 	return []actool.CoreTool{
-		t.networkAccess(), t.getIntentContext(),
+		t.networkAccess(), t.pathAccess(), t.getIntentContext(),
 		// list_findings stays: check the task's confirmed findings before reporting, to
 		// avoid reporting the same finding twice.
 		t.listFindings(),
@@ -731,6 +791,12 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		t.ingestBbot(),
 		// scanner output (nmap -oX) by path, without the raw output.
 		t.ingestScanOutput(),
+		// Android APK static surface JSON: app asset, scoped hosts, intel facts
+		// and declared-app frontier candidates.
+		t.ingestAndroidSurface(),
+		// Grey-box web source surface JSON/dir: scoped target_host check, framed
+		// source_surface fact, and canonical coverage frontier candidates.
+		t.ingestSourceSurface(),
 		// Task credentials (#3): reuse user-declared test accounts, record
 		// self-registered ones so they are not forgotten.
 		t.saveTaskCredential(), t.listTaskCredentials(),
@@ -765,7 +831,7 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 // MainAgentTools returns the human-interface tool set.
 func (t *ToolSet) MainAgentTools() []actool.CoreTool {
 	return []actool.CoreTool{
-		t.networkAccess(), t.graphOverview(), t.listFindings(), t.listFacts(), t.nodeDetail(),
+		t.networkAccess(), t.pathAccess(), t.graphOverview(), t.listFindings(), t.listFacts(), t.nodeDetail(),
 		t.expandDigest(), // cold-digest §6.1
 		t.getWorkerOutput(), t.getWorkerTrace(), t.searchAllWorkerTraces(), t.addHint(), t.addIntent(),
 		// steer_work: the human can inject a course-correction instruction into a running

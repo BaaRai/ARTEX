@@ -640,23 +640,6 @@ func TestInterceptDecideRecordsApproverOverHTTP(t *testing.T) {
 	}
 }
 
-func TestJWTSubject(t *testing.T) {
-	key := []byte("0123456789abcdef0123456789abcdef")
-	token, err := signJWT(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := jwtSubject(token, key); got != "ARTEX" {
-		t.Fatalf("subject = %q, want ARTEX", got)
-	}
-	if got := jwtSubject(token, []byte("another key, another key, another")); got != "" {
-		t.Fatalf("subject of a token signed with another key = %q, want none", got)
-	}
-	if got := jwtSubject("", key); got != "" {
-		t.Fatalf("subject of no token = %q", got)
-	}
-}
-
 // Pin routes: list and revoke, scoped to one existing task or conversation.
 func TestTargetPinRoutes(t *testing.T) {
 	g := newGateServer(t)
@@ -759,7 +742,7 @@ func TestClaimLostEndsGateWait(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancelCause(intercept.WithTaskContext(context.Background(), task.ID, "work#1", nil))
 	defer cancel(nil)
-	stop := startClaimHeartbeat(store, 20*time.Millisecond, "work#1", intent, token, cancel)
+	stop := startClaimHeartbeat(store, 20*time.Millisecond, "work#1", intent, token, time.Now(), cancel)
 	defer stop()
 
 	scope := task.targetScope(time.Minute)

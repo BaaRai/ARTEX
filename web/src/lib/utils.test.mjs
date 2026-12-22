@@ -14,7 +14,7 @@ globalThis.document = {
   querySelector: (selector) => elements.find((el) => matchesAny(el, selector)) ?? null,
 };
 
-const { preventDismissUnlessOverlayClick } = await import("@/lib/utils");
+const { copyText, preventDismissUnlessOverlayClick } = await import("@/lib/utils");
 
 // Supports exactly the selector forms the guard uses: [a], [a='v'] and :not([a='v']), compounded,
 // joined by commas. Anything else throws, so a new selector form fails this test instead of silently not matching.
@@ -85,4 +85,100 @@ test("the trigger of the open sheet/dialog does not block its own overlay close"
 
 test("an expanded Collapsible (sidebar group) does not block the overlay close", () => {
   assert.equal(blocked([{ "aria-expanded": "true", "data-state": "open", "data-slot": "collapsible-trigger" }]), false);
+});
+
+function clipboardFallback(t, outcome, text = "copied fixture") {
+  const previousDocument = globalThis.document;
+  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const nodes = [];
+  const clipboard = {};
+  const button = {
+    isConnected: true,
+    focus() {
+      document.activeElement = this;
+    },
+  };
+  let textarea;
+  const body = {
+    appendChild(node) {
+      nodes.push(node);
+    },
+    removeChild(node) {
+      nodes.splice(nodes.indexOf(node), 1);
+      if (document.activeElement === node) document.activeElement = body;
+    },
+  };
+  globalThis.document = {
+    activeElement: button,
+    body,
+    createElement(tag) {
+      assert.equal(tag, "textarea");
+      textarea = {
+        value: "",
+        style: {},
+        listeners: {},
+        addEventListener(type, fn) {
+          this.listeners[type] = fn;
+        },
+        focus() {
+          document.activeElement = this;
+        },
+        select() {
+          this.selected = true;
+        },
+        remove() {
+          body.removeChild(this);
+        },
+      };
+      return textarea;
+    },
+    execCommand(command) {
+      assert.equal(command, "copy");
+      assert.equal(textarea.value, text);
+      assert.equal(textarea.selected, true);
+      if (outcome instanceof Error) throw outcome;
+      let prevented = false;
+      textarea.listeners.copy?.({
+        clipboardData: { setData: (type, data) => (clipboard[type] = data) },
+        preventDefault: () => (prevented = true),
+      });
+      // Without a handler the browser copies the textarea value, which has only LF line endings.
+      if (!prevented) clipboard["text/plain"] = textarea.value.replace(/\r\n?/g, "\n");
+      return outcome;
+    },
+  };
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { isSecureContext: false } });
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: {} });
+  t.after(() => {
+    globalThis.document = previousDocument;
+    for (const [key, descriptor] of [
+      ["window", previousWindow],
+      ["navigator", previousNavigator],
+    ]) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
+  });
+  return { nodes, button, clipboard };
+}
+
+for (const [name, outcome, expected] of [
+  ["succeeds", true, true],
+  ["returns false", false, false],
+  ["throws", new Error("clipboard denied"), false],
+]) {
+  test(`clipboard fallback cleans up and restores keyboard focus when copy ${name}`, async (t) => {
+    const fixture = clipboardFallback(t, outcome);
+    assert.equal(await copyText("copied fixture"), expected);
+    assert.deepEqual(fixture.nodes, [], "the temporary textarea must always be removed");
+    assert.equal(document.activeElement, fixture.button, "keyboard focus returns to the caller");
+  });
+}
+
+test("clipboard fallback keeps CRLF and CR line endings", async (t) => {
+  const text = "GET / HTTP/1.1\r\nHost: example.test\r\rbody\n";
+  const fixture = clipboardFallback(t, true, text);
+  assert.equal(await copyText(text), true);
+  assert.equal(fixture.clipboard["text/plain"], text);
 });
