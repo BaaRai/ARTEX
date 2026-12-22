@@ -95,9 +95,22 @@ func firstGoalURL(text string) string {
 	return ""
 }
 
+// sameSiteHost reports whether a link host shares the registrable domain of the
+// target host. An IP or single-label target has no registrable domain.
+func sameSiteHost(targetHost, linkHost string) bool {
+	if net.ParseIP(targetHost) != nil || !strings.Contains(targetHost, ".") {
+		return false
+	}
+	targetRoot, _ := db.RootDomain(targetHost)
+	linkRoot, _ := db.RootDomain(linkHost)
+	return targetRoot == linkRoot
+}
+
 // scanFingerprintLinks collects the links of a response body and picks the
 // alternate host it points at. canonicalHost carries the host of a cross-host
 // redirect, if any: a <link rel=canonical> replaces it, other links do not.
+// Other links only count on the target's own site, so that CDN assets and XML
+// namespaces are not reported as alternate hosts.
 func scanFingerprintLinks(body, rootHost, canonicalHost string) ([]string, string) {
 	seenLinks := map[string]bool{}
 	var links []string
@@ -123,7 +136,7 @@ func scanFingerprintLinks(body, rootHost, canonicalHost string) ([]string, strin
 			addLink(m[1])
 			if cu, cerr := url.Parse(m[1]); cerr == nil && (cu.Scheme == "http" || cu.Scheme == "https") && cu.Hostname() != "" {
 				ch := strings.ToLower(cu.Hostname())
-				if canonicalHost == "" && ch != rootHost {
+				if canonicalHost == "" && ch != rootHost && sameSiteHost(rootHost, ch) {
 					canonicalHost = ch
 				}
 			}
@@ -132,8 +145,10 @@ func scanFingerprintLinks(body, rootHost, canonicalHost string) ([]string, strin
 	for _, raw := range rawHTTPLinkRe.FindAllString(body, 20) {
 		addLink(raw)
 		if canonicalHost == "" {
-			if cu, cerr := url.Parse(raw); cerr == nil && cu.Hostname() != "" && strings.ToLower(cu.Hostname()) != rootHost {
-				canonicalHost = strings.ToLower(cu.Hostname())
+			if cu, cerr := url.Parse(raw); cerr == nil && cu.Hostname() != "" {
+				if ch := strings.ToLower(cu.Hostname()); ch != rootHost && sameSiteHost(rootHost, ch) {
+					canonicalHost = ch
+				}
 			}
 		}
 	}
