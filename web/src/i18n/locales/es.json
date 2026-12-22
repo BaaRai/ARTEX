@@ -907,6 +907,7 @@
   "Enter a valid IP": "Introduzca una IP válida",
   "Enter Brave API Key": "Introduzca la clave de API de Brave",
   "Enter Tavily API Key (tvly-…)": "Introduzca la clave de API de Tavily (tvly-…)",
+  "Enter it as KEY=VALUE": "Introdúzcalo como KEY=VALUE",
   "Enter the password again": "Introduzca de nuevo la contraseña",
   "Enter the test scope directly. Domains and IPs create or reuse global assets; CIDRs, ICP records, and keywords act as agent scope context.": "Introduzca el alcance de la prueba directamente. Los dominios y las IP crean o reutilizan activos globales; las CIDR, los registros ICP y las palabras clave actúan como contexto de alcance del agente.",
   "Enter to send, Shift+Enter for newline": "Enter para enviar, Shift+Enter para salto de línea",

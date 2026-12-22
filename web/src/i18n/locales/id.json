@@ -907,6 +907,7 @@
   "Enter a valid IP": "Masukkan IP yang valid",
   "Enter Brave API Key": "Masukkan Brave API Key",
   "Enter Tavily API Key (tvly-…)": "Masukkan Tavily API Key (tvly-…)",
+  "Enter it as KEY=VALUE": "Tulis sebagai KEY=VALUE",
   "Enter the password again": "Masukkan kata sandi lagi",
   "Enter the test scope directly. Domains and IPs create or reuse global assets; CIDRs, ICP records, and keywords act as agent scope context.": "Masukkan cakupan pengujian secara langsung. Domain dan IP membuat atau menggunakan kembali aset global; CIDR, catatan ICP, dan kata kunci berperan sebagai konteks cakupan agen.",
   "Enter to send, Shift+Enter for newline": "Enter untuk mengirim, Shift+Enter untuk baris baru",

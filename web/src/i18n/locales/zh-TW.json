@@ -907,6 +907,7 @@
   "Enter a valid IP": "請輸入有效 IP",
   "Enter Brave API Key": "輸入 Brave API Key",
   "Enter Tavily API Key (tvly-…)": "輸入 Tavily API Key（tvly-…）",
+  "Enter it as KEY=VALUE": "請按 KEY=VALUE 格式填寫",
   "Enter the password again": "再次輸入密碼",
   "Enter the test scope directly. Domains and IPs create or reuse global assets; CIDRs, ICP records, and keywords act as agent scope context.": "直接填寫測試範圍。域名和 IP 會建立或複用全域性資產；CIDR、ICP 和關鍵詞作為 Agent 範圍上下文。",
   "Enter to send, Shift+Enter for newline": "Enter 傳送，Shift+Enter 換行",
