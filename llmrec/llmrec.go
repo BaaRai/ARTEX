@@ -254,7 +254,11 @@ func (r *Recorder) Complete(ctx context.Context, req llm.CompletionRequest) (llm
 	if err == nil {
 		reportStop(ctx, stopReason)
 	}
-	c.finish(ctx, usage, stopReason, msg.Text(), thinkingText(msg), err)
+	var text, thinking string
+	if c.recordBodies {
+		text, thinking = msg.Text(), thinkingText(msg)
+	}
+	c.finish(ctx, usage, stopReason, text, thinking, err)
 	return msg, stopReason, usage, err
 }
 
