@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -104,29 +105,129 @@ public class ReportController
 	{
 		name: "method opens a route of a protected class",
 		source: `@PreAuthorize("isAuthenticated()")
-public class MixedController {
-    @PermitAll
+public class ExpressionController {
+    @PreAuthorize("permitAll()")
     @GetMapping("/a")
     public String a() { return ""; }
 
-    @PreAuthorize("permitAll()")
     @GetMapping("/b")
     public String b() { return ""; }
+}
 
-    @Secured("IS_AUTHENTICATED_ANONYMOUSLY")
+@RolesAllowed("ADMIN")
+public class JsrController {
+    @PermitAll
     @GetMapping("/c")
     public String c() { return ""; }
+}
 
+@Secured("ROLE_ADMIN")
+public class SecuredController {
+    @Secured("IS_AUTHENTICATED_ANONYMOUSLY")
     @GetMapping("/d")
     public String d() { return ""; }
 }
 `,
 		want: map[string]string{
 			"GET /a": AuthHintPublic,
-			"GET /b": AuthHintPublic,
+			"GET /b": AuthHintProtected,
 			"GET /c": AuthHintPublic,
-			"GET /d": AuthHintProtected,
+			"GET /d": AuthHintPublic,
 		},
+	},
+	{
+		// Spring checks each annotation family on its own.
+		name: "opening one annotation family keeps the others",
+		source: `@Secured("ROLE_ADMIN")
+public class FamilyController {
+    @PreAuthorize("permitAll()")
+    @GetMapping("/a")
+    public String a() { return ""; }
+
+    @PermitAll
+    @GetMapping("/b")
+    public String b() { return ""; }
+}
+`,
+		want: map[string]string{
+			"GET /a": AuthHintProtected,
+			"GET /b": AuthHintProtected,
+		},
+	},
+	{
+		name: "role names that look like open access",
+		source: `public class RoleController {
+    @RolesAllowed("permitAll")
+    @GetMapping("/a")
+    public String a() { return ""; }
+
+    @RolesAllowed("IS_AUTHENTICATED_ANONYMOUSLY")
+    @GetMapping("/b")
+    public String b() { return ""; }
+}
+`,
+		want: map[string]string{
+			"GET /a": AuthHintProtected,
+			"GET /b": AuthHintProtected,
+		},
+	},
+	{
+		name: "method names do not open a route",
+		source: `@Secured("ROLE_ADMIN")
+public class GuardedNames {
+    @GetMapping("/a")
+    public String skipAuth() { return ""; }
+}
+
+public class PlainNames {
+    @GetMapping("/b")
+    public String skipAuth() { return ""; }
+
+    @AllowAnonymous
+    @GetMapping("/c")
+    public String c() { return ""; }
+}
+`,
+		want: map[string]string{
+			"GET /a": AuthHintProtected,
+			"GET /b": AuthHintUnknown,
+			"GET /c": AuthHintPublic,
+		},
+	},
+	{
+		name: "guard call on the line of the method body",
+		source: `public class InlineGuardController {
+    @GetMapping("/a")
+    public String a() { authenticate(); return ""; }
+
+    @GetMapping("/b")
+    public String b() { return ""; }
+}
+`,
+		want: map[string]string{
+			"GET /a": AuthHintProtected,
+			"GET /b": AuthHintUnknown,
+		},
+	},
+	{
+		name: "brace in a block comment",
+		source: `@Secured("ROLE_ADMIN")
+public class OuterController {
+    public static class InnerController {
+        /* } */
+        @GetMapping("/inner")
+        public String inner() { return ""; }
+    }
+}
+`,
+		want: map[string]string{"GET /inner": AuthHintUnknown},
+	},
+	{
+		name: "access annotation far below the mapping",
+		source: "@PermitAll\npublic class LongController {\n    @GetMapping(\"/long\")\n    @Operation(\n" +
+			strings.Repeat("        // detail\n", 40) +
+			"    )\n    @RolesAllowed(\"ADMIN\")\n    public String get() { return \"\"; }\n}\n",
+		want: map[string]string{"GET /long": AuthHintProtected},
 	},
 	{
 		name: "method guards a route of an open class",
@@ -288,7 +389,7 @@ public class GuardedController {
 		name: "CRLF line endings and non-ASCII text",
 		source: "// Café menu – naïve résumé export\r\n@Secured(\"ROLE_CAFÉ\")\r\npublic class CafeController {\r\n" +
 			"    @Operation(summary = \"Café menu – read; inspect\")\r\n    @GetMapping(\"/crlf\")\r\n    public String crlf() { return \"\"; }\r\n\r\n" +
-			"    @PreAuthorize(\"permitAll()\")\r\n    @GetMapping(\"/open\")\r\n    public String open() { return \"café\"; }\r\n}\r\n",
+			"    @Secured(\"IS_AUTHENTICATED_ANONYMOUSLY\")\r\n    @GetMapping(\"/open\")\r\n    public String open() { return \"café\"; }\r\n}\r\n",
 		want: map[string]string{
 			"GET /crlf": AuthHintProtected,
 			"GET /open": AuthHintPublic,
