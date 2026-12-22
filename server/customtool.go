@@ -371,6 +371,9 @@ func maskToolExec(raw json.RawMessage) json.RawMessage {
 			e[k], e[k+"_set"] = maskedSecret(s), s != ""
 		}
 	}
+	if u, ok := e["url"].(string); ok {
+		e["url"] = maskURLUserinfoPassword(u)
+	}
 	out, _ := json.Marshal(e)
 	return out
 }
@@ -879,14 +882,52 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 }
 
 // httpToolHasSecrets reports whether an HTTP tool carries stored values the API
-// masks: any non-empty header value or body.
+// masks: any non-empty header value or body, or a credential in the url's
+// userinfo. A password written as https://user:pass@host is a stored secret
+// too, and a tool saved before the save-time refusal below still carries one.
 func httpToolHasSecrets(spec httpExec) bool {
 	for _, v := range spec.Headers {
 		if strings.TrimSpace(v) != "" {
 			return true
 		}
 	}
-	return strings.TrimSpace(spec.Body) != ""
+	if strings.TrimSpace(spec.Body) != "" {
+		return true
+	}
+	return urlCarriesUserinfo(spec.URL)
+}
+
+// urlCarriesUserinfo reports whether the authority of a tool url names a user,
+// which is where a credential would sit: https://user:pass@host/. The authority
+// is read as text because a url template may carry a {param} in the host, which
+// url.Parse refuses, and such a template is allowed for a tool without stored
+// secrets.
+func urlCarriesUserinfo(raw string) bool {
+	s := strings.TrimSpace(raw)
+	schemeEnd := strings.Index(s, "://")
+	if schemeEnd < 0 {
+		return false
+	}
+	authority := s[schemeEnd+3:]
+	if end := strings.IndexAny(authority, "/?#"); end >= 0 {
+		authority = authority[:end]
+	}
+	return strings.Contains(authority, "@")
+}
+
+// maskURLUserinfoPassword replaces the password of a tool url's userinfo, so a
+// row stored before the save-time refusal does not show it in the console. The
+// user name stays: it names the account the tool used.
+func maskURLUserinfoPassword(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.User == nil {
+		return raw
+	}
+	if _, hasPassword := u.User.Password(); !hasPassword {
+		return raw
+	}
+	u.User = url.UserPassword(u.User.Username(), maskedSecret("url"))
+	return u.String()
 }
 
 // validateHTTPToolExec refuses a secret-bearing HTTP tool whose url authority is
@@ -900,6 +941,13 @@ func validateHTTPToolExec(e map[string]any) error {
 	var spec httpExec
 	if json.Unmarshal(raw, &spec) != nil {
 		return errors.New("invalid HTTP tool exec")
+	}
+	// A credential in the url is shown in clear, follows a parameterized host
+	// to any third party, and makes https://api.example.com@evil.example look
+	// like the host it is not. A header value is masked and pinned to a fixed
+	// origin, so that is where a credential belongs.
+	if urlCarriesUserinfo(spec.URL) {
+		return errors.New("a custom HTTP tool cannot carry a credential in its url: put it in a header, which the API masks and pins to the tool's origin")
 	}
 	if !httpToolHasSecrets(spec) {
 		return nil
