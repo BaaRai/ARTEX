@@ -2375,7 +2375,9 @@ func (s *Server) updateTaskLLMProfiles(w http.ResponseWriter, r *http.Request) {
 var (
 	reURL               = regexp.MustCompile(`https?://[^\s'"]+`)
 	reIPPort            = regexp.MustCompile(`\b((?:\d{1,3}\.){3}\d{1,3})(?::(\d{1,5}))?`)
-	reDomain            = regexp.MustCompile(`\b((?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,})(?::(\d{1,5}))?`)
+	reIPv4PrefixedHost  = regexp.MustCompile(`\b(?:\d{1,3}\.){4}(?:[a-zA-Z0-9-]+\.)*(?:(?i:xn--)[a-zA-Z0-9-]+|[a-zA-Z]{2,})(?::\d{1,5})?(?:[/?#][^\s'"]*)?`)
+	reNameContinues     = regexp.MustCompile(`^\.?[a-zA-Z0-9_-]`)
+	reDomain            = regexp.MustCompile(`\b((?:[a-zA-Z0-9-]+\.)+(?:(?i:xn--)[a-zA-Z0-9-]+|[a-zA-Z]{2,}))(?::(\d{1,5}))?`)
 	androidPkgContextRe = regexp.MustCompile("(?i)(?:^|[\\s(\"'`/,;])(?:android|package(?:\\s+(?:id|name))?|application(?:\\s*id)?|apk|app|bundle)\\s*[:=]?\\s*[\"'`]?$")
 	privateLabTLDs      = map[string]bool{
 		"local":     true,
@@ -2487,6 +2489,36 @@ func trimURLTail(s string) string {
 	return s
 }
 
+// maskIPv4PrefixedHosts blanks host names that start with an IPv4 address, such
+// as 10.0.0.1.nip.io, with their port and path, so reIPPort finds no IP in them.
+// The length stays the same, so indexes are valid in the original text. Ranges
+// (10.0.0.1-20) are kept. With a single label after the address, only a port or
+// a path and a real TLD make it a host (10.0.0.1.com:8080): 10.0.0.1.Then is a
+// sentence and 10.0.0.1.md may be a file.
+//
+// A match after "@" (an email address), or one that ends inside a longer name
+// (10.0.0.1.foo.com1), is kept too.
+func maskIPv4PrefixedHosts(text string) string {
+	masked := []byte(text)
+	for _, r := range reIPv4PrefixedHost.FindAllStringIndex(text, -1) {
+		m := text[r[0]:r[1]]
+		host := m
+		if i := strings.IndexAny(m, ":/?#"); i >= 0 {
+			host = m[:i]
+		}
+		if strings.Count(host, ".") == 4 && (host == m || !hasWebDomainTLD(strings.ToLower(host))) {
+			continue
+		}
+		if strings.HasSuffix(text[:r[0]], "@") || (host == m && reNameContinues.MatchString(text[r[1]:min(r[1]+2, len(text))])) {
+			continue
+		}
+		for i := r[0]; i < r[1]; i++ {
+			masked[i] = ' '
+		}
+	}
+	return string(masked)
+}
+
 // parseTarget extracts a target (scheme, host, port) from free text, supporting
 // full URLs, IP[:port] and domain[:port]. ok=false when nothing parseable.
 func parseTarget(text string) (scheme, host string, port int, ok bool) {
@@ -2507,10 +2539,24 @@ func parseTargetForTask(text string, appScopes map[string]bool, androidTask bool
 			return scheme, host, port, true
 		}
 	}
-	if m := reIPPort.FindStringSubmatch(text); m != nil {
-		host = m[1]
-		port = portOr(m[2], 80)
-		return schemeForPort(port), host, port, true
+	masked := maskIPv4PrefixedHosts(text)
+	var ip []int // the first valid IP
+	for _, idx := range reIPPort.FindAllStringSubmatchIndex(masked, -1) {
+		if net.ParseIP(text[idx[2]:idx[3]]) != nil {
+			ip = idx
+			break
+		}
+	}
+	ipTarget := func() (string, string, int, bool) {
+		port := 80
+		if ip[4] >= 0 {
+			port = portOr(text[ip[4]:ip[5]], 80)
+		}
+		return schemeForPort(port), text[ip[2]:ip[3]], port, true
+	}
+	// An IPv4-prefixed host before the IP is the target, as in parseInitialGoalTarget.
+	if ip != nil && masked[:ip[0]] == text[:ip[0]] {
+		return ipTarget()
 	}
 	for _, idx := range reDomain.FindAllStringSubmatchIndex(text, -1) {
 		hostStart, hostEnd := idx[2], idx[3]
@@ -2522,11 +2568,17 @@ func parseTargetForTask(text string, appScopes map[string]bool, androidTask bool
 		if isExcludedDomainCandidate(text, hostStart, hostEnd, host, portStr, appScopes, androidTask) {
 			continue
 		}
+		if ip != nil && ip[0] < hostStart {
+			break
+		}
 		if portStr == "" {
 			return "https", host, 443, true
 		}
 		port = portOr(portStr, 443)
 		return schemeForPort(port), host, port, true
+	}
+	if ip != nil {
+		return ipTarget()
 	}
 	return "", "", 0, false
 }
