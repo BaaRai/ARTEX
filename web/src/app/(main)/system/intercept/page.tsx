@@ -316,7 +316,7 @@ function JudgeCard() {
                 placeholder={t("Leave empty to use the built-in template")}
                 spellCheck={false}
               />
-              <p className="text-right text-[11px] text-muted-foreground">
+              <p className="text-end text-[11px] text-muted-foreground">
                 {t("{count} chars", { count: cfg.prompt.length })}
               </p>
             </CardContent>

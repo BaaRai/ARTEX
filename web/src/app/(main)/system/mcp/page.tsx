@@ -440,7 +440,7 @@ export default function MCPPage() {
               <div className="flex min-w-0 items-center gap-2">
                 <ServerIcon className="text-muted-foreground size-4 shrink-0" />
                 <CardTitle className="truncate text-base">{s.name}</CardTitle>
-                <div className="ml-auto flex shrink-0 items-center gap-2" data-card-click-ignore>
+                <div className="ms-auto flex shrink-0 items-center gap-2" data-card-click-ignore>
                   <Switch
                     checked={s.enabled}
                     disabled={!serversFresh}

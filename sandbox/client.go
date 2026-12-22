@@ -154,6 +154,8 @@ func (c *Client) doOnce(ctx context.Context, method, path string, raw []byte, ou
 			return fmt.Errorf("%w: %s", ErrNotFound, msg)
 		case http.StatusConflict:
 			return fmt.Errorf("%w: %s", ErrDockerUnavailable, msg)
+		case http.StatusGone:
+			return fmt.Errorf("%w: %s", ErrWorkerReplaced, msg)
 		default:
 			return fmt.Errorf("%w: %w", ErrRunnerUnavailable, &runnerStatusError{code: resp.StatusCode, msg: msg})
 		}
@@ -185,6 +187,18 @@ func (c *Client) Exec(ctx context.Context, taskID string, req ExecRequest) (Exec
 	var out ExecResponse
 	err := c.doJSON(ctx, http.MethodPost, "/v1/tasks/"+url.PathEscape(taskID)+"/exec", req, &out)
 	return out, err
+}
+
+// CancelExec calls POST /v1/tasks/{id}/exec/{exec_id}/cancel.
+func (c *Client) CancelExec(ctx context.Context, taskID, execID string) error {
+	if err := ValidateTaskID(taskID); err != nil {
+		return err
+	}
+	if err := ValidateExecID(execID); err != nil {
+		return err
+	}
+	var out CancelExecResponse
+	return c.doJSON(ctx, http.MethodPost, "/v1/tasks/"+url.PathEscape(taskID)+"/exec/"+url.PathEscape(execID)+"/cancel", nil, &out)
 }
 
 // Kill calls POST /v1/tasks/{id}/kill.
