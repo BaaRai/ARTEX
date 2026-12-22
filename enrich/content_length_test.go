@@ -1,6 +1,7 @@
 package enrich
 
 import (
+	"compress/gzip"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -66,4 +67,36 @@ func lengthText(n *int64) string {
 		return "unset"
 	}
 	return strconv.FormatInt(*n, 10)
+}
+
+func TestDoHTTPUnknownContentLengthKeepsKnownSize(t *testing.T) {
+	as := stubAssetStore(t)
+	known := int64(5 << 20)
+
+	for name, serve := range map[string]func(http.ResponseWriter){
+		"chunked body over the read cap": func(w http.ResponseWriter) {
+			_ = http.NewResponseController(w).Flush()
+			_, _ = w.Write([]byte(strings.Repeat("x", 3<<20)))
+		},
+		"compressed body over the read cap": func(w http.ResponseWriter) {
+			w.Header().Set("Content-Encoding", "gzip")
+			gz := gzip.NewWriter(w)
+			_, _ = gz.Write([]byte(strings.Repeat("x", 3<<20)))
+			_ = gz.Close()
+		},
+		"chunked body cut by the server": func(w http.ResponseWriter) {
+			_, _ = w.Write([]byte("partial"))
+			_ = http.NewResponseController(w).Flush()
+			panic(http.ErrAbortHandler)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := probeContentLength(t, as, &known, serve); got == nil || *got != known {
+				t.Errorf("content_length = %s, want the known %d", lengthText(got), known)
+			}
+			if got := probeContentLength(t, as, nil, serve); got != nil {
+				t.Errorf("content_length = %s, want unset", lengthText(got))
+			}
+		})
+	}
 }
