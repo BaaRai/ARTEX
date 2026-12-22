@@ -647,8 +647,6 @@ func (s *AssetStore) frontierRiskAreas(taskID int64) ([]string, error) {
 	return riskAreas, nil
 }
 
-// seedFrontierTargets seeds the task's in-scope assets that match filter, an
-// extra SQL condition whose arguments start at $3.
 func (s *AssetStore) seedFrontierTargets(taskID int64, riskAreas []string, filter string, args ...any) (int, bool, error) {
 	var expID int64
 	if err := s.db.QueryRow(`SELECT COALESCE(exploration_id,0) FROM tasks WHERE id=$1`, taskID).Scan(&expID); err != nil {

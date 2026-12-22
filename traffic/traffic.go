@@ -3054,10 +3054,9 @@ func (t *Traffic) legacyBlobRefs(refs map[string]struct{}) error {
 	})
 }
 
-// authorityFilter matches recorded URLs on one host and port. Recorded rows
-// historically store URL.Hostname() (without the port), so the original URL
-// authority is constrained as a compatibility fallback. New and old captures
-// therefore share the same search contract.
+// Recorded rows historically store URL.Hostname() (without the port),
+// so constrain the original URL authority as a compatibility fallback.
+// New and old captures therefore share the same search contract.
 func authorityFilter(col, hostName, port string) (string, []any) {
 	authority := net.JoinHostPort(hostName, port)
 	var prefixes []string

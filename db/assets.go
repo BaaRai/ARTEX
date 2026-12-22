@@ -161,7 +161,6 @@ func (s *AssetStore) resolveCompanyForTask(rootDomain, ipStr, icp string, taskID
 // Helpers
 // =====================================================================
 
-// taskIDArray is the bigint[] literal for the task an asset is attached to.
 func taskIDArray(taskID int64) string {
 	if taskID > 0 {
 		return fmt.Sprintf("{%d}", taskID)
@@ -1206,7 +1205,6 @@ SELECT COALESCE(domain,''), COALESCE(ip,''), COALESCE(url,'')
 FROM assets WHERE $1 = ANY(task_ids)`, taskID)
 }
 
-// queryHosts reads domain, ip and url rows into a sorted list of distinct hosts.
 func (s *AssetStore) queryHosts(query string, args ...any) ([]string, error) {
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
