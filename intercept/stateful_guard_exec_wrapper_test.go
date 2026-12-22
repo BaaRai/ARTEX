@@ -166,6 +166,14 @@ func TestClassifyHTTPActionExecWrapperMutations(t *testing.T) {
 			wantHosts: []string{"target.lab.local"},
 		},
 		{
+			// The invoking shell consumes the backslash inside double quotes,
+			// so the reference is live and -d is program text.
+			name:      "find_exec_bash_c_double_quoted_escaped_positional",
+			command:   `find . -exec bash -c "curl \$1 x https://target.lab.local/api" sh -d \;`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
 			// PowerShell parameter names are case-insensitive.
 			name:      "find_exec_pwsh_command_lowercase",
 			command:   `find . -exec pwsh -command 'curl -d x https://target.lab.local/api' \;`,
@@ -256,6 +264,9 @@ func TestShellPayloadWithArgs(t *testing.T) {
 		{`curl -s ${1}`, `curl -s ${1} -X`},
 		{`curl -s \${1}`, `curl -s \${1}`},
 		{`curl -s \\$1`, `curl -s \\$1 -X`},
+		// Inside double quotes the invoking shell has already consumed the
+		// backslash, so the reference is live.
+		{`"curl -s \$1"`, `"curl -s \$1" -X`},
 		{`curl -s \$@`, `curl -s \$@`},
 		{`curl -s $@`, `curl -s $@ sh -X POST`},
 	} {

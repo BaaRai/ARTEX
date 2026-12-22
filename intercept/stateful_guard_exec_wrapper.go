@@ -280,18 +280,27 @@ func openQuote(s string) byte {
 	return open
 }
 
+// outerShellUnescapes reports whether the program text arrived inside double
+// quotes, where the invoking shell turns "\$" into "$" before the child sees it.
+func outerShellUnescapes(prog string) bool {
+	return strings.HasPrefix(prog, "\"")
+}
+
 // shellRefersTo reports whether prog expands ref, as opposed to carrying it as
 // escaped literal text: "\$1" is a backslash and a 1, so the argument it would
 // name is not program text. A backslash that is itself escaped keeps the
-// reference live. Quotes are not lexed here, so a reference inside single quotes
-// still counts, which is the direction that keeps program text visible.
-func shellRefersTo(prog, ref string) bool {
+// reference live. When the invoking shell has already consumed the backslashes,
+// every occurrence counts.
+func shellRefersTo(prog, ref string, unescaped bool) bool {
 	for i := 0; ; {
 		j := strings.Index(prog[i:], ref)
 		if j < 0 {
 			return false
 		}
 		at := i + j
+		if unescaped {
+			return true
+		}
 		esc := 0
 		for k := at - 1; k >= 0 && prog[k] == '\\'; k-- {
 			esc++
@@ -308,12 +317,17 @@ func shellRefersTo(prog, ref string) bool {
 // the first argument is $0.
 func shellPayloadWithArgs(prog string, args []callWord) string {
 	out := []string{prog}
-	all := shellRefersTo(prog, "$@") || shellRefersTo(prog, "$*") ||
-		shellRefersTo(prog, "${@}") || shellRefersTo(prog, "${*}")
+	// A program the wrapper handed over inside double quotes has already lost
+	// its backslashes to the invoking shell, so "\$1" there is a live reference
+	// by the time the child runs. Inside single quotes, or with no quotes at
+	// all, the backslash survives.
+	live := outerShellUnescapes(prog)
+	all := shellRefersTo(prog, "$@", live) || shellRefersTo(prog, "$*", live) ||
+		shellRefersTo(prog, "${@}", live) || shellRefersTo(prog, "${*}", live)
 	for n := 0; n <= 9; n++ {
 		plain := "$" + strconv.Itoa(n)
 		braced := "${" + strconv.Itoa(n) + "}"
-		if (shellRefersTo(prog, plain) || shellRefersTo(prog, braced)) && n < len(args) {
+		if (shellRefersTo(prog, plain, live) || shellRefersTo(prog, braced, live)) && n < len(args) {
 			out = append(out, args[n].Value)
 		}
 	}
