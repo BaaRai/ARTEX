@@ -1,13 +1,12 @@
+import { formatMcpArgs, parseMcpArgs } from "./mcp-args.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
-
-import { formatMcpArgs, parseMcpArgs } from "./mcp-args.ts";
 
 test("round-trips plain args, spaces, quotes, backslashes, and empty args", () => {
   const cases = [
     [],
     ["-y", "@modelcontextprotocol/server-filesystem", "/tmp/my dir"],
-    ["--config", "/path/with spaces/file \"1\".json", ""],
+    ["--config", '/path/with spaces/file "1".json', ""],
     ["--win", "C:\\Program Files\\Tool\\app.exe", "it's ok"],
     ["--script", "console.log('a b');"],
   ];
