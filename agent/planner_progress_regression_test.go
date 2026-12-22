@@ -279,6 +279,44 @@ func TestPlannerProgressRoundTimeoutSchedulesRecovery(t *testing.T) {
 	}
 }
 
+// A round that spends its run budget ends with the terminal reason ReasonTimeout
+// and a nil error (the wrap-up ends by a natural stop). Open goals with no
+// runnable work must not park the task in needs_attention without a timer: the
+// stored row is retrying, and its next check is what wakes the engine.
+func TestPlannerProgressBudgetTimeoutRetriesWithNextCheck(t *testing.T) {
+	var calls int
+	slow := &progressProbeProvider{response: func(int, llm.CompletionRequest) (llm.Message, string, error) {
+		calls++
+		if calls == 1 {
+			time.Sleep(150 * time.Millisecond) // runs past the 20 ms round budget
+		}
+		return progressText("I reviewed the graph and have nothing to dispatch."), "end_turn", nil
+	}}
+	p, s, id := progressFixture(t, slow)
+	p.SetRunTimeout(20 * time.Millisecond)
+	met, _, err := p.Plan(t.Context(), id, nil, s, "Produce the missing comparison from supplied fixture facts", nil, nil, nil)
+	if met {
+		t.Fatal("a budget-ended round must not report the goal as met")
+	}
+	var empty *PlanningNoProgressError
+	if !errors.As(err, &empty) || !empty.TimedOut {
+		t.Fatalf("round error = %v, want a PlanningNoProgressError marked TimedOut", err)
+	}
+	progress, queryErr := s.PlanningProgress(t.Context())
+	if queryErr != nil {
+		t.Fatal(queryErr)
+	}
+	if progress.State != "retrying" || progress.NextCheck == nil {
+		t.Fatalf("stored progress = %+v, want retrying with a next check", progress)
+	}
+	if ok, allowedErr := s.PlanningAllowed(t.Context(), time.Now()); allowedErr != nil || ok {
+		t.Fatalf("planning allowed before the next check: ok=%v err=%v", ok, allowedErr)
+	}
+	if ok, allowedErr := s.PlanningAllowed(t.Context(), progress.NextCheck.Add(time.Second)); allowedErr != nil || !ok {
+		t.Fatalf("planning not allowed at the next check: ok=%v err=%v", ok, allowedErr)
+	}
+}
+
 func TestPlannerProgressToolFailureIsNotDispatch(t *testing.T) {
 	sawFailure := false
 	provider := &progressProbeProvider{response: func(call int, r llm.CompletionRequest) (llm.Message, string, error) {
