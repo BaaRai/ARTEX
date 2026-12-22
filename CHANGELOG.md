@@ -104,6 +104,8 @@ All notable changes to this project are documented in this file. The format is b
 
 - **A target fingerprint of an origin that closes the connection without answering returns that failure, not a 502.** When the recording proxy's upstream connection closed, go-mitmproxy half-closed the plain-HTTP client connection, which canceled the request in flight. When that cancel won the race against the read error, the request failed as canceled, and the recorder dropped a canceled request as a client cancellation, so the fingerprint caller got the proxy's own 502 as if the origin had sent it. The recorder now notes an upstream close that happens while the fingerprint request is still live and reports it as an origin failure. This also fixes the intermittent `TestFingerprintTransportReturnsRecorderOriginFailure` failure in CI.
 
+- **The HTTP probe records the real size of a large page.** The enrichment probe reads at most 1 MiB of a page and stored the number of bytes it had read as the asset's `content_length`, so every larger page was listed as exactly 1 MiB, also when a scanner had already recorded the right size. The probe now stores the length the server declares. Without one, it stores the bytes read only when it read the whole body; otherwise the size stays as it was.
+
 ## [0.7.2] - 2026-12-14
 
 ### Security
