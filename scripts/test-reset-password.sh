@@ -306,7 +306,38 @@ expect "keyword DSN password in PGPASSWORD" \
   'args=host=dsn.internal user=u dbname=artex -v ON_ERROR_STOP=1 -q' "PGPASSWORD=it's s3cret"
 no_secret "keyword DSN" 's3cret'
 
-# 27. In docker mode the database name reaches psql in the container through
+run_reset "$tmp/dsn-secret" ARTEX_PG_DSN='host=dsn.internal password=a\ s3cret\\x user=u dbname=artex' -- -m local || true
+expect "escaped keyword DSN password in PGPASSWORD" \
+  'args=host=dsn.internal user=u dbname=artex -v ON_ERROR_STOP=1 -q' 'PGPASSWORD=a s3cret\x'
+no_secret "escaped keyword DSN" 's3cret'
+
+run_reset "$tmp/dsn-secret" ARTEX_PG_DSN='postgres://u@h1.internal:5432,[::1]:5433/artex?sslmode=disable' -- -m local || true
+expect "DSN with several hosts and no password" \
+  'args=postgres://u@h1.internal:5432,[::1]:5433/artex?sslmode=disable -v ON_ERROR_STOP=1 -q' 'PGPASSWORD='
+
+run_reset "$tmp/dsn-secret" ARTEX_PG_DSN='postgres://dsn.internal:5432/artex?user=u@srv' -- -m local || true
+expect "DSN with an @ in the query" \
+  'args=postgres://dsn.internal:5432/artex?user=u@srv -v ON_ERROR_STOP=1 -q'
+
+# 27. A DSN whose password cannot be told apart is refused without printing it.
+for dsn in 'postgres://u:s3cret/x@dsn.internal/artex' 'postgres://u:12/s3cret@dsn.internal/artex' \
+  'postgres://u:s3cret?x@dsn.internal/artex' 'postgresql+asyncpg://u:s3cret@dsn.internal/artex' \
+  'postgres://u@dsn.internal/artex?password=s3cret&password=other' \
+  'host=dsn.internal password=s3cret user=u password=other' \
+  "host=dsn.internal user=u password='s3cret x"; do
+  status=0
+  run_reset "$tmp/dsn-secret" ARTEX_PG_DSN="$dsn" -- -m local || status=$?
+  if [ "$status" -ne 0 ] && [ ! -f "$tmp/psql.log" ] && ! grep -q 's3cret' "$tmp/log"; then
+    echo "PASS: refused without showing the password: $dsn"
+  else
+    echo "FAIL: refused without showing the password: $dsn (status $status)"
+    sed 's/^/  log: /' "$tmp/log"
+    [ -f "$tmp/psql.log" ] && sed 's/^/  psql: /' "$tmp/psql.log"
+    fail=1
+  fi
+done
+
+# 28. In docker mode the database name reaches psql in the container through
 # PGDATABASE, so a name holding "=" is a plain name there too.
 cat > "$tmp/bin/docker" <<'STUB'
 #!/usr/bin/env bash
