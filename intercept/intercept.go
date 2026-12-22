@@ -410,6 +410,45 @@ type Interceptor struct {
 	// dial is the base dialer of PinnedDialer: every connection it lets through
 	// is opened here. See SetBaseDialer.
 	dial func(ctx context.Context, network, addr string) (net.Conn, error)
+	// targetDecided is told about human decisions on a task's target requests
+	// (nil = nobody). See SetTargetDecided.
+	targetDecided func(TargetDecision)
+}
+
+// TargetDecision is a human decision on a target request of a task.
+type TargetDecision struct {
+	TaskID    string
+	PendingID int64
+	Target    string
+	Allowed   bool
+}
+
+// SetTargetDecided installs the function told about each human decision on a
+// task's target request, after it is stored. A call that returned approval_pending no longer waits on the row, so
+// this is how the task learns that the request was decided (#1690). Passing
+// nil disables it.
+func (i *Interceptor) SetTargetDecided(f func(TargetDecision)) {
+	i.mu.Lock()
+	i.targetDecided = f
+	i.mu.Unlock()
+}
+
+// reportTargetDecision passes a stored human decision on a target request to
+// the function SetTargetDecided installed. A row that belongs to no task, or
+// that cannot be read, is not reported.
+func (i *Interceptor) reportTargetDecision(pendingID int64, allowed bool) {
+	i.mu.RLock()
+	f := i.targetDecided
+	i.mu.RUnlock()
+	if f == nil {
+		return
+	}
+	detail, err := i.db.GetInterceptDetail(pendingID)
+	if err != nil || detail == nil || detail.TaskID == nil || detail.Audit == nil || len(detail.Audit.Targets) != 1 {
+		return
+	}
+	t := detail.Audit.Targets[0]
+	f(TargetDecision{TaskID: *detail.TaskID, PendingID: pendingID, Target: Target{Kind: t.Kind, Host: t.Host, Port: t.Port}.String(), Allowed: allowed})
 }
 
 // SetUpstreamProxyCheck installs the function that reports whether an upstream
@@ -1590,6 +1629,11 @@ func (i *Interceptor) decide(pendingID int64, allowed, turbo bool, approver, rem
 		var addrs *db.TargetAddresses
 		if allowed {
 			if addrs, err = i.resolveApprovedName(pendingID); err != nil {
+				// The name does not exist or resolves to a blocked address: the
+				// system closed the row as denied, and that is what the task hears.
+				if !turbo && errors.Is(err, ErrAlreadyDecided) && (errors.Is(err, db.ErrTargetPinEmpty) || errors.Is(err, ErrTargetAddressBlocked)) {
+					i.reportTargetDecision(pendingID, false)
+				}
 				return err
 			}
 		}
@@ -1616,6 +1660,11 @@ func (i *Interceptor) decide(pendingID int64, allowed, turbo bool, approver, rem
 		return ErrAlreadyDecided
 	}
 	i.pending.resolve(pendingID, allowed)
+	// Turbo decides only for a call that is running; a human decision may
+	// answer a call that returned approval_pending long ago.
+	if targetKey != "" && !turbo {
+		i.reportTargetDecision(pendingID, allowed)
+	}
 	return nil
 }
 

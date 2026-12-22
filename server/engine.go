@@ -1443,7 +1443,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			log.Printf("[planner] task %s cannot validate recovery state: %v", t.ID, progressErr)
 			return
 		}
-		if !allowed {
+		if !allowed && !t.approvalEndsWait(ctx) {
 			return
 		}
 		// quiet-mode (#79): an edge round is redundant while work is in flight
