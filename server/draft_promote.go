@@ -28,16 +28,6 @@ func stagedUploadDir(workDir string) *regexp.Regexp {
 	return regexp.MustCompile(prefix + `([A-Za-z0-9_-]+)/uploads/`)
 }
 
-// stagedUploadRef matches one whole staging reference as far as a name can be
-// delimited by its characters alone. It is not used to decide what to promote;
-// the directory listing decides that. It is what finds the references left over
-// after promotion, so a file that is gone, is not a regular file, or is a
-// symlink out of the workspace is still reported instead of passing silently.
-func stagedUploadRef(workDir string) *regexp.Regexp {
-	prefix := regexp.QuoteMeta(filepath.Join(workDir, "drafts") + string(filepath.Separator))
-	return regexp.MustCompile(prefix + `([A-Za-z0-9_-]+)/uploads/([^/\s"'` + "`" + `),\]\[]+)`)
-}
-
 // promoteStagedUploads copies the files a description references out of the
 // pre-task staging area into the task's run directory and rewrites the paths to
 // the form the worker can reach.
@@ -92,8 +82,16 @@ func (s *Server) promoteStagedUploads(taskID int64, description string) (string,
 	// brackets and quotes, and the text after it may end the sentence with a full
 	// stop.
 	var refs []stagedRef
+	scanned := map[string]bool{}
 	for _, m := range dirs {
 		draftID := description[m[2]:m[3]]
+		if scanned[draftID] {
+			// One pass over the description per draft: every reference to a name
+			// in it is found by the scan below, so listing and scanning again for
+			// the same draft only multiplies the work by the number of references.
+			continue
+		}
+		scanned[draftID] = true
 		dirRef := description[m[0]:m[1]]
 		staged := filepath.Join("drafts", draftID, "uploads")
 		names, err := stagedUploadNames(root, staged)
@@ -164,8 +162,17 @@ func (s *Server) promoteStagedUploads(taskID int64, description string) (string,
 	// Whatever is still a staging reference was not promoted. Report it, so a
 	// file that is gone, is not a regular file, or that the workspace root
 	// refused does not pass as a working attachment.
-	for _, m := range stagedUploadRef(s.m.dir).FindAllStringSubmatch(out, -1) {
-		failures = append(failures, fmt.Sprintf("%s: %s", m[2], stagedUploadFailure(root, filepath.Join("drafts", m[1], "uploads", m[2]))))
+	for _, m := range stagedUploadDir(s.m.dir).FindAllStringSubmatchIndex(out, -1) {
+		start := m[1]
+		if start >= len(out) || isReferenceSpace(out[start]) {
+			continue
+		}
+		end := start + 1
+		for end < len(out) && !referenceEnds(out, end) {
+			end++
+		}
+		name := out[start:end]
+		failures = append(failures, fmt.Sprintf("%s: %s", name, stagedUploadFailure(root, filepath.Join("drafts", out[m[2]:m[3]], "uploads", name))))
 	}
 	if len(failures) > 0 {
 		return out, fmt.Errorf("some attachments could not be promoted: %s", strings.Join(failures, "; "))
@@ -285,6 +292,15 @@ func (s *Server) promoteTaskUploads(taskID int64, description string) string {
 		}
 	}
 	return rewritten
+}
+
+// isReferenceSpace reports whether b is whitespace, which can never start a name.
+func isReferenceSpace(b byte) bool {
+	switch b {
+	case ' ', '\t', '\r', '\n':
+		return true
+	}
+	return false
 }
 
 // referenceEnds reports whether the text at i ends a staged reference instead of

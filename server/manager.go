@@ -302,13 +302,17 @@ type Manager struct {
 	hookSet      atomic.Pointer[traffic.HookSet]
 	hookLoadErrs map[int64]string
 
-	// createMu serializes task creation against LoadExisting. A creation writes
-	// its description while finalizing, after the row is committed and before the
-	// task is published; a reload that snapshots the table inside that window
-	// would publish a handle carrying the pre-finalization description and keep
-	// returning it. Both take this lock around the snapshot and the publication,
-	// in the same order, so the window cannot be observed.
-	createMu sync.Mutex
+	// createGate is a one-slot gate (not a sync.Mutex) serializing task creation
+	// against LoadExisting. A creation writes its description while finalizing,
+	// after the row is committed and before the task is published; a reload that
+	// snapshots the table inside that window would publish a handle carrying the
+	// pre-finalization description and keep returning it. Both hold the gate
+	// around the snapshot and the publication, in the same order, so the window
+	// cannot be observed. A channel rather than a mutex because a request waiting
+	// here honors its own context: a client that goes away must not keep a
+	// goroutine, and any company gate it holds, waiting for the current creation.
+	createGateOnce sync.Once
+	createGate     chan struct{}
 
 	// companyMu is a one-slot gate (not a sync.Mutex) serializing task/company-scope
 	// commits with live handle registration. A channel lets acquisition honor a
@@ -1420,6 +1424,33 @@ func (m *Manager) CreateTaskWithOptions(description, goal string, opts pgdb.Task
 	return m.createTaskWithContext(context.Background(), description, goal, opts, nil)
 }
 
+// createGateChan lazily builds the one-slot creation gate so a zero-value
+// Manager still works, and returns it.
+func (m *Manager) createGateChan() chan struct{} {
+	m.createGateOnce.Do(func() { m.createGate = make(chan struct{}, 1) })
+	return m.createGate
+}
+
+// lockCreateCtx acquires the creation gate, honoring ctx cancellation so a
+// request whose client went away does not wait out another creation.
+func (m *Manager) lockCreateCtx(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	gate := m.createGateChan()
+	select {
+	case gate <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// lockCreate acquires the creation gate, blocking until it is free. Use it where
+// there is no request deadline to honor.
+func (m *Manager) lockCreate()   { m.createGateChan() <- struct{}{} }
+func (m *Manager) unlockCreate() { <-m.createGateChan() }
+
 // companyGate lazily builds the one-slot companyMu gate so a zero-value Manager
 // still works, and returns it.
 func (m *Manager) companyGate() chan struct{} {
@@ -1455,8 +1486,10 @@ func (m *Manager) createTaskWithContext(ctx context.Context, description, goal s
 		}
 		defer m.unlockCompany()
 	}
-	m.createMu.Lock()
-	defer m.createMu.Unlock()
+	if err := m.lockCreateCtx(ctx); err != nil {
+		return nil, err
+	}
+	defer m.unlockCreate()
 	pt, err := m.pg.CreateTaskWithContext(ctx, description, goal, opts)
 	if err != nil {
 		return nil, err
@@ -1678,8 +1711,8 @@ func (m *Manager) ReplaceTaskLLMProfiles(id string, profileIDs []int64, activePr
 
 // LoadExisting rebuilds in-memory task handles from the PG task registry.
 func (m *Manager) LoadExisting() []*Task {
-	m.createMu.Lock()
-	defer m.createMu.Unlock()
+	m.lockCreate()
+	defer m.unlockCreate()
 	pts, err := m.pg.ListTasks()
 	if err != nil {
 		log.Printf("[manager] reload: %v", err)

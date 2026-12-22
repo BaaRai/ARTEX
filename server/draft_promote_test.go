@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -396,5 +397,39 @@ func TestPromoteStagedUploadsDoesNotRewriteInsideAMissingReference(t *testing.T)
 	}
 	if _, statErr := os.Stat(filepath.Join(dir, "tasks", "16", "main", "uploads", "report.txt.bak")); !os.IsNotExist(statErr) {
 		t.Fatal("a path was rewritten to a copy that does not exist")
+	}
+}
+
+// A name the upload endpoint accepts can start with a character a character
+// class would have excluded, and a missing one of those still has to be
+// reported: the worker must not be handed a staging path that does not exist.
+func TestPromoteStagedUploadsReportsAMissingNameWithLeadingPunctuation(t *testing.T) {
+	sandboxModeForTest(t)
+	s, dir := newStagedServer(t)
+	uploads := filepath.Join(dir, "drafts", "dr_q", "uploads")
+	if err := os.MkdirAll(uploads, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(uploads, `"gone.txt`)
+	out, err := s.promoteStagedUploads(17, "See "+missing)
+	if err == nil {
+		t.Fatal("a missing attachment whose name starts with a quote was reported as promoted")
+	}
+	if out != "See "+missing {
+		t.Fatalf("a path that could not be promoted was rewritten: %s", out)
+	}
+}
+
+// A creation waiting for the creation gate has to honor its request context: a
+// client that goes away must not keep the goroutine, and any company gate it
+// holds, waiting for the creation in progress.
+func TestCreateTaskHonorsContextWhileWaitingForTheCreationGate(t *testing.T) {
+	m := &Manager{}
+	m.lockCreate()
+	defer m.unlockCreate()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := m.createTaskWithContext(ctx, "waiting", "goal", db.TaskCreateOptions{}, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("create task: got %v, want context cancellation", err)
 	}
 }
