@@ -1408,11 +1408,7 @@ func (s *Server) fsCreateSkill(w http.ResponseWriter, r *http.Request) {
 	}
 	// mcps: MCP servers this skill unlocks on load (skill-gated deferred tools).
 	if mcps := cleanStrs(body.MCPs); len(mcps) > 0 {
-		quoted := make([]string, len(mcps))
-		for i, m := range mcps {
-			quoted[i] = yamlScalar(m)
-		}
-		fmt.Fprintf(&sb, "mcps: %s\n", strings.Join(quoted, ", "))
+		fmt.Fprintf(&sb, "mcps: %s\n", yamlNameList(mcps))
 	}
 	sb.WriteString("---\n")
 	if strings.TrimSpace(body.Instructions) != "" {
@@ -1494,12 +1490,28 @@ func (s *Server) fsUpdateSkillMeta(w http.ResponseWriter, r *http.Request) {
 // with internal quotes doubled (YAML single-quote escaping).
 func yamlScalar(s string) string {
 	if s != "" && !strings.ContainsAny(s, ":#{}[]&*!|>'\"%@`,\n") && !strings.HasPrefix(s, " ") && !strings.HasSuffix(s, " ") {
-		var m map[string]string // "- x" would start a list, and "null" is no text
+		var m map[string]any // "- x" would start a list, and "null" is no text
 		if yaml.Unmarshal([]byte("k: "+s), &m) == nil && m["k"] == s {
 			return s
 		}
 	}
+	if strings.ContainsAny(s, "\r\n") { // single quotes would fold the line breaks
+		b, _ := json.Marshal(s) // a JSON string is a double-quoted YAML scalar
+		return string(b)
+	}
 	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}
+
+// yamlNameList renders names as one comma-separated scalar. It is quoted as a
+// whole when a name needs it: 'a', b is not valid YAML.
+func yamlNameList(names []string) string {
+	list := strings.Join(names, ", ")
+	for _, n := range names {
+		if yamlScalar(n) != n {
+			return yamlScalar(list)
+		}
+	}
+	return list
 }
 
 // verifySkillFile re-loads a written SKILL.md with the real skill parser and
@@ -1665,13 +1677,7 @@ func rewriteSkillFrontmatter(content []byte, mcps *[]string, description, licens
 			}
 		}
 		if cleaned := cleanStrs(*mcps); len(cleaned) > 0 {
-			v := strings.Join(cleaned, ", ")
-			for _, m := range cleaned {
-				if yamlScalar(m) != m {
-					v = yamlScalar(v) // one string: 'a', b is not valid YAML
-					break
-				}
-			}
+			v := yamlNameList(cleaned)
 			expect("mcps", v)
 			add("mcps", v)
 		}

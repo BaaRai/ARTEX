@@ -138,15 +138,11 @@ func TestRewriteSkillFrontmatterIndentedDelimiter(t *testing.T) {
 }
 
 // A quoted or flow value may continue on unindented lines that look like keys,
-// which is how a description with line breaks is written.
+// which is how a description with line breaks used to be written.
 func TestRewriteSkillFrontmatterUnindentedContinuation(t *testing.T) {
-	description, license, multi := "new text", "MIT", "Scans.\n\nUse when: asked."
-	first, err := rewriteSkillFrontmatter([]byte("---\nname: demo\n---\nbody\n"), nil, &multi, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	description, license := "new text", "MIT"
 	for _, in := range []string{
-		string(first),
+		"---\nname: demo\ndescription: 'Scans.\n\nUse when: asked.'\n---\nbody\n",
 		"---\nname: demo\ndescription: {a: 1,\nb: 2}\nlicense: GPL\n---\nbody\n",
 	} {
 		out, err := rewriteSkillFrontmatter([]byte(in), nil, &description, &license, nil)
@@ -235,14 +231,14 @@ func TestRewriteSkillFrontmatterRefusesUnsafeLayouts(t *testing.T) {
 // Values that are not plain text in YAML are quoted, so they read back as sent.
 func TestRewriteSkillFrontmatterQuotesValues(t *testing.T) {
 	in := "---\nname: demo\nlicense: MIT\n---\nbody\n"
-	for _, v := range []string{"- item", "-", "? x", "null", "~", "a: b", "---", "123", "true", "plain text"} {
+	for _, v := range []string{"- item", "-", "? x", "null", "~", "a: b", "---", "123", "true", "plain text", "Scans.\n\nUse when: \"asked\" <b>.", "a\r\nb"} {
 		out, err := rewriteSkillFrontmatter([]byte(in), &[]string{"a:b", "c"}, &v, nil, nil)
 		if err != nil {
 			t.Errorf("%q: %v", v, err)
 			continue
 		}
 		head, _, _ := strings.Cut(strings.TrimPrefix(string(out), "---\n"), "\n---\n")
-		var m map[string]string
+		var m map[string]any
 		if err := yaml.Unmarshal([]byte(head), &m); err != nil || m["description"] != v || m["mcps"] != "a:b, c" {
 			t.Errorf("%q: got %q, err %v\n%s", v, m, err, out)
 		}
