@@ -2267,6 +2267,19 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel = context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 	}
+	// Files attached in the new-task form were staged before this task existed, so
+	// the description names a staging path no worker can reach. Promotion runs
+	// inside creation, before the task is published to readers, so no request can
+	// observe the staging path or race the rewrite.
+	finalizeTask := func(t *Task) {
+		taskID, err := strconv.ParseInt(t.ID, 10, 64)
+		if err != nil || taskID <= 0 {
+			return
+		}
+		if rewritten := s.promoteTaskUploads(taskID, t.Description); rewritten != t.Description {
+			t.Description = rewritten
+		}
+	}
 	t, err := s.m.createTaskWithContext(ctx, req.Description, req.Goal, db.TaskCreateOptions{
 		Name: strings.TrimSpace(req.Name), CategoryID: req.CategoryID,
 		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, LLMProfileIDs: req.LLMProfileIDs,
@@ -2281,7 +2294,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		TargetGate:          req.TargetGate,
 		Turbo:               req.Turbo == nil || *req.Turbo,
 		TurboChangedBy:      s.approver(r), TurboClientIP: clientIP(r, s.trustedProxies),
-	})
+	}, finalizeTask)
 	if err != nil {
 		if errors.Is(err, db.ErrTaskCategoryInvalid) || errors.Is(err, db.ErrTaskCategoryNotFound) {
 			writeErr(w, 400, "task category not found or invalid")
@@ -2299,15 +2312,9 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("[task] created task #%s description=%q goal=%q", t.ID, req.Description, req.Goal)
-	// Files attached in the new-task form were staged before this task existed, so
-	// the description names a staging path no worker can reach. Promote them into
-	// the run directory and carry the rewritten text into the launch as well.
-	if taskID, err := strconv.ParseInt(t.ID, 10, 64); err == nil && taskID > 0 {
-		if rewritten := s.promoteTaskUploads(taskID, t.Description); rewritten != t.Description {
-			t.Description = rewritten
-			req.Description = rewritten
-		}
-	}
+	// The description is final now: promotion already ran before the task was
+	// published, so the launch text and the task row carry the same paths.
+	req.Description = t.Description
 	// Seed exact-host operator scope from the operator-typed Goal before launchTask
 	// starts workers, when no company or manual scope was supplied.
 	s.seedInitialOperatorScope(t, req.Goal, len(req.CompanyIDs) > 0)

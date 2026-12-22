@@ -1409,7 +1409,7 @@ func (m *Manager) CreateTask(description, goal string, llmProfileID *int64, time
 }
 
 func (m *Manager) CreateTaskWithOptions(description, goal string, opts pgdb.TaskCreateOptions) (*Task, error) {
-	return m.createTaskWithContext(context.Background(), description, goal, opts)
+	return m.createTaskWithContext(context.Background(), description, goal, opts, nil)
 }
 
 // companyGate lazily builds the one-slot companyMu gate so a zero-value Manager
@@ -1436,7 +1436,11 @@ func (m *Manager) lockCompanyCtx(ctx context.Context) error {
 func (m *Manager) lockCompany()   { m.companyGate() <- struct{}{} }
 func (m *Manager) unlockCompany() { <-m.companyGate() }
 
-func (m *Manager) createTaskWithContext(ctx context.Context, description, goal string, opts pgdb.TaskCreateOptions) (*Task, error) {
+// createTaskWithContext creates the task row and publishes the task to readers.
+// finalize, when set, runs on the new task after its row exists and before it is
+// published, so a change it makes (a rewritten description, say) is complete
+// before any concurrent reader can hold the pointer to the task.
+func (m *Manager) createTaskWithContext(ctx context.Context, description, goal string, opts pgdb.TaskCreateOptions, finalize func(*Task)) (*Task, error) {
 	if len(opts.CompanyIDs) > 0 {
 		if err := m.lockCompanyCtx(ctx); err != nil {
 			return nil, err
@@ -1448,6 +1452,9 @@ func (m *Manager) createTaskWithContext(ctx context.Context, description, goal s
 		return nil, err
 	}
 	t := taskFromPG(pt, m.pg.Exploration(pt.ExplorationID), m.interceptor)
+	if finalize != nil {
+		finalize(t)
+	}
 	m.mu.Lock()
 	m.tasks[t.ID] = t
 	m.active = t.ID

@@ -1,13 +1,16 @@
 package server
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 func newStagedServer(t *testing.T) (*Server, string) {
@@ -16,11 +19,21 @@ func newStagedServer(t *testing.T) (*Server, string) {
 	return &Server{m: &Manager{dir: dir}}, dir
 }
 
+// sandboxModeForTest puts the process in sandbox mode for one test, where the
+// task run directory is mounted at /workspace inside the worker, and restores
+// the default afterwards.
+func sandboxModeForTest(t *testing.T) {
+	t.Helper()
+	agent.SetSandboxExecutor(&agent.SandboxExecutor{Mode: sandbox.ModeRequired})
+	t.Cleanup(func() { agent.SetSandboxExecutor(nil) })
+}
+
 // A file attached in the new-task form is staged under drafts/<id>/uploads, and
 // the description carries that absolute path. The worker only mounts its own
 // task directory, so the file has to move into the run directory and the path
 // has to be rewritten to one inside /workspace.
 func TestPromoteStagedUploadsCopiesIntoTheRunDirectory(t *testing.T) {
+	sandboxModeForTest(t)
 	s, dir := newStagedServer(t)
 	staged := filepath.Join(dir, "drafts", "dr_ab12", "uploads", "report.txt")
 	if err := os.MkdirAll(filepath.Dir(staged), 0o755); err != nil {
@@ -119,6 +132,7 @@ func TestPromoteStagedUploadsRefusesASymlinkOutOfTheWorkspace(t *testing.T) {
 // The rewritten description has to reach the database: a later worker reads the
 // task row, not the value this process happened to hold at creation time.
 func TestPromoteTaskUploadsPersistsTheRewrittenDescriptionPG(t *testing.T) {
+	sandboxModeForTest(t)
 	dsn, _, err := db.DSN()
 	if err != nil {
 		db.SkipPGUnavailable(t, err)
@@ -166,5 +180,160 @@ func TestPromoteTaskUploadsPersistsTheRewrittenDescriptionPG(t *testing.T) {
 	}
 	if !strings.Contains(rootDesc, "/workspace/main/uploads/evidence.txt") || strings.Contains(rootDesc, "drafts") {
 		t.Fatalf("exploration description = %q", rootDesc)
+	}
+}
+
+// The upload endpoint keeps the name the browser sent, so a staged name can
+// carry a space, a comma, brackets and quotes. Reading the names from the
+// staging directory is what promotes "annual report (final), v2.txt" whole
+// instead of stopping at the first space and opening a file that is not there.
+func TestPromoteStagedUploadsKeepsANameWithSpaces(t *testing.T) {
+	sandboxModeForTest(t)
+	s, dir := newStagedServer(t)
+	name := "annual report (final), v2.txt"
+	staged := filepath.Join(dir, "drafts", "dr_sp1", "uploads", name)
+	if err := os.MkdirAll(filepath.Dir(staged), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(staged, []byte("numbers"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := s.promoteStagedUploads(11, "Read "+staged+" and report.")
+	if err != nil {
+		t.Fatalf("promote: %v", err)
+	}
+	if strings.Contains(out, "drafts") {
+		t.Fatalf("staging path survived: %s", out)
+	}
+	if !strings.Contains(out, "/workspace/main/uploads/"+name) {
+		t.Fatalf("rewritten path missing: %s", out)
+	}
+	if !strings.HasSuffix(out, " and report.") {
+		t.Fatalf("surrounding text was rewritten: %s", out)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "tasks", "11", "main", "uploads", name)); err != nil || string(got) != "numbers" {
+		t.Fatalf("promoted file = %q, %v", got, err)
+	}
+}
+
+// Two drafts can stage files of the same name, and the run directory holds one
+// uploads/ directory: the second source gets a destination of its own instead of
+// truncating the first, and each reference keeps pointing at its own file.
+func TestPromoteStagedUploadsKeepsSameNamedSourcesApart(t *testing.T) {
+	sandboxModeForTest(t)
+	s, dir := newStagedServer(t)
+	var refs []string
+	for _, draft := range []string{"dr_one", "dr_two"} {
+		staged := filepath.Join(dir, "drafts", draft, "uploads", "report.txt")
+		if err := os.MkdirAll(filepath.Dir(staged), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(staged, []byte(draft), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		refs = append(refs, staged)
+	}
+	out, err := s.promoteStagedUploads(12, "Compare "+refs[0]+" with "+refs[1]+".")
+	if err != nil {
+		t.Fatalf("promote: %v", err)
+	}
+	if strings.Contains(out, "drafts") {
+		t.Fatalf("a staging path survived: %s", out)
+	}
+	first, err := os.ReadFile(filepath.Join(dir, "tasks", "12", "main", "uploads", "report.txt"))
+	if err != nil {
+		t.Fatalf("first promoted file missing: %v", err)
+	}
+	second, err := os.ReadFile(filepath.Join(dir, "tasks", "12", "main", "uploads", "dr_two-report.txt"))
+	if err != nil {
+		t.Fatalf("second promoted file missing: %v", err)
+	}
+	if string(first) != "dr_one" || string(second) != "dr_two" {
+		t.Fatalf("promoted content = %q and %q", first, second)
+	}
+	if !strings.Contains(out, "/workspace/main/uploads/report.txt") || !strings.Contains(out, "/workspace/main/uploads/dr_two-report.txt") {
+		t.Fatalf("references were not rewritten to their own destinations: %s", out)
+	}
+}
+
+// Outside sandbox mode Bash runs on the host and nothing is mounted at
+// /workspace, so the promoted file has to be named by its host path there.
+func TestPromoteStagedUploadsUsesTheHostPathWithoutSandbox(t *testing.T) {
+	s, dir := newStagedServer(t)
+	staged := filepath.Join(dir, "drafts", "dr_loc", "uploads", "notes.txt")
+	if err := os.MkdirAll(filepath.Dir(staged), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(staged, []byte("notes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := s.promoteStagedUploads(14, "Read "+staged+".")
+	if err != nil {
+		t.Fatalf("promote: %v", err)
+	}
+	hostPath := filepath.Join(dir, "tasks", "14", "main", "uploads", "notes.txt")
+	if !strings.Contains(out, hostPath) {
+		t.Fatalf("rewritten path = %q, want the host path %q", out, hostPath)
+	}
+	if strings.Contains(out, "/workspace") {
+		t.Fatalf("a container path was written for a run with no mount: %s", out)
+	}
+	if _, err := os.Stat(hostPath); err != nil {
+		t.Fatalf("promoted file missing: %v", err)
+	}
+}
+
+// Promotion runs inside creation, before the task is published to readers, so a
+// request that can already reach the task never sees the staging path and never
+// races the rewrite.
+func TestCreateTaskPromotesBeforePublishingPG(t *testing.T) {
+	sandboxModeForTest(t)
+	dsn, _, err := db.DSN()
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	d, err := db.Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	dir := t.TempDir()
+	s := &Server{m: &Manager{pg: d, dir: dir}}
+	staged := filepath.Join(dir, "drafts", "dr_ord", "uploads", "brief.txt")
+	if err := os.MkdirAll(filepath.Dir(staged), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(staged, []byte("brief"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	task, err := s.m.createTaskWithContext(context.Background(), "read "+staged, "goal", db.TaskCreateOptions{}, func(t *Task) {
+		id, convErr := strconv.ParseInt(t.ID, 10, 64)
+		if convErr != nil || id <= 0 {
+			return
+		}
+		if rewritten := s.promoteTaskUploads(id, t.Description); rewritten != t.Description {
+			t.Description = rewritten
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		var expID int64
+		_ = d.QueryRow(`SELECT exploration_id FROM tasks WHERE id=$1`, task.ID).Scan(&expID)
+		_, _ = d.Exec(`DELETE FROM tasks WHERE id=$1`, task.ID)
+		if expID != 0 {
+			_, _ = d.Exec(`DELETE FROM explorations WHERE id=$1`, expID)
+		}
+	})
+	if strings.Contains(task.Description, "drafts") {
+		t.Fatalf("created task still carries the staging path: %q", task.Description)
+	}
+	published, ok := s.m.Task(task.ID)
+	if !ok || published == nil {
+		t.Fatal("task was not published")
+	}
+	if strings.Contains(published.Description, "drafts") || !strings.Contains(published.Description, "/workspace/main/uploads/brief.txt") {
+		t.Fatalf("published task description = %q", published.Description)
 	}
 }
