@@ -171,6 +171,21 @@ func (t *Traffic) DiffBlind(ctx context.Context, req BlindDiffRequest) (BlindDif
 		return BlindDiffResult{}, err
 	}
 
+	// An ID the store did not return is not an exchange. Counting it as a sample
+	// gave the comparison a zero baseline and a zero false-probe, and two of those
+	// "agree" with each other, so a mistyped or stale ID could report a boolean
+	// split that no request ever produced.
+	baseIDs, missingBase := splitKnownIDs(baseIDs, byID)
+	probeIDs, missingProbe := splitKnownIDs(probeIDs, byID)
+	falseIDs, missingFalse := splitKnownIDs(falseIDs, byID)
+	if missing := append(append(missingBase, missingProbe...), missingFalse...); len(missing) > 0 {
+		limitations = append(limitations, fmt.Sprintf("%d requested exchange(s) were not found and were left out: %s",
+			len(missing), strings.Join(missing, ", ")))
+	}
+	if len(baseIDs) == 0 || len(probeIDs) == 0 {
+		return BlindDiffResult{}, errors.New("baseline_ids and probe_ids must each name at least one exchange that exists")
+	}
+
 	collect := func(ids []string) ([]blindSample, []BlindSampleStats) {
 		samples := make([]blindSample, 0, len(ids))
 		stats := make([]BlindSampleStats, 0, len(ids))
@@ -205,6 +220,19 @@ func (t *Traffic) DiffBlind(ctx context.Context, req BlindDiffRequest) (BlindDif
 	}
 
 	return res, nil
+}
+
+// splitKnownIDs returns the requested ids the store returned and the ones it did
+// not, in the order they were asked for.
+func splitKnownIDs(ids []string, found map[string]blindSample) (known, missing []string) {
+	for _, id := range ids {
+		if _, ok := found[id]; ok {
+			known = append(known, id)
+			continue
+		}
+		missing = append(missing, id)
+	}
+	return known, missing
 }
 
 func hasIncompleteBody(groups ...[]blindSample) bool {
@@ -335,6 +363,12 @@ func jaccardSimilarity(a, b map[string]struct{}) float64 {
 // divergence, never as an anomaly: an error page or a filter does that too.
 func evalBooleanOracle(base, probes, falseProbes []blindSample) *BlindBooleanOracle {
 	ref := base[0]
+	// A sample with no status and no body is not an exchange. Two of them look
+	// identical, so a baseline built from them would make any probe look like a
+	// boolean split; refuse the verdict instead.
+	if ref.stats.Status == 0 && ref.stats.BodyBytes == 0 {
+		return &BlindBooleanOracle{Summary: "baseline exchange has no recorded response; no boolean verdict"}
+	}
 	like := func(s blindSample) bool {
 		return s.stats.Status == ref.stats.Status && s.stats.StructureHash == ref.stats.StructureHash &&
 			jaccardSimilarity(ref.tokens, s.tokens) >= 0.85
