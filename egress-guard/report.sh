@@ -17,7 +17,8 @@ if [ -f "$LOG" ]; then
 fi
 
 echo "=== 1) Connections flagged by the firewall (since: $SINCE) ==="
-if [ -z "$(journalctl -k -n 1 -q --no-pager 2>/dev/null)" ]; then
+# Without access to the system journal, journalctl may still exit 0 and only hint at it on stderr, unless -q is given.
+if [ -z "$(journalctl -k -n 1 -q --no-pager 2>/dev/null)" ] && [ -n "$(journalctl -k -n 1 --no-pager 2>&1 >/dev/null)" ]; then
   echo "(cannot read kernel log: run with sudo or add your user to the adm group)"
 else
   # No journalctl -g: it exits 1 both on an error and when nothing matches.

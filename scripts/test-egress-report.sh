@@ -12,18 +12,21 @@ echo 'allowed.example' > "$tmp/guard/lists/base-domains.txt"
 : > "$tmp/guard/lists/scope-domains.txt"
 
 # Prints $KLOG. Like the real one, it exits 1 when it can open no journal, when
-# --since is not a date, and when -g matches nothing.
+# --since is not a date, and when -g matches nothing. A user who can open only
+# their own journal gets exit 0 and a hint, which -q hides.
 cat > "$tmp/bin/journalctl" <<'EOS'
 #!/usr/bin/env bash
 if [ ! -r "$KLOG" ]; then echo "No journal files were opened due to insufficient permissions." >&2; exit 1; fi
-pattern=""
+pattern="" quiet=""
 while [ $# -gt 0 ]; do
   case "$1" in
+    -q) quiet=1; shift ;;
     -g) pattern="$2"; shift 2 ;;
     --since) [ "$2" != nonsense ] || { echo "Failed to parse timestamp: $2" >&2; exit 1; }; shift 2 ;;
     *) shift ;;
   esac
 done
+if [ "${KLOG##*/}" = own.log ] && [ -z "$quiet" ]; then echo "Hint: You are currently not seeing messages from other users and the system." >&2; fi
 if [ -n "$pattern" ]; then grep -e "$pattern" "$KLOG"; else cat "$KLOG"; fi
 EOS
 chmod +x "$tmp/bin/journalctl"
@@ -44,6 +47,8 @@ expect() { # name, wanted exit code, wanted text, unwanted text
 
 boot='Dec 22 10:00:00 host kernel: Linux version 6.12'
 echo "$boot" > "$tmp/quiet.log"
+: > "$tmp/empty.log"
+: > "$tmp/own.log"
 {
   echo "$boot"
   echo 'Dec 22 10:00:01 host kernel: ARTEX-EGRESS-enforce IN=br0 OUT=eth0 SRC=172.30.0.2 DST=203.0.113.7 LEN=60 PROTO=TCP SPT=40000 DPT=443 SYN'
@@ -51,6 +56,10 @@ echo "$boot" > "$tmp/quiet.log"
 
 run quiet.log
 expect "readable log without flagged connections" 0 '(none)' 'cannot read kernel log'
+run empty.log
+expect "readable log without entries" 0 '(none)' 'cannot read kernel log'
+run own.log
+expect "only the user's own journal is readable" 0 'cannot read kernel log' '(none)'
 run missing.log
 expect "unreadable log" 0 'cannot read kernel log' '(none)'
 run quiet.log nonsense
