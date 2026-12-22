@@ -1537,6 +1537,32 @@ func warnBrokenSkills(dir string) {
 	}
 }
 
+// frontmatterKeys returns the top-level keys of the frontmatter lines by line
+// index, and the indentation they share. The YAML parser finds them, so a value
+// that continues on lines that look like keys is not split. In a header that is
+// not a valid block mapping every unindented "key:" line counts, so an update
+// can repair it.
+func frontmatterKeys(lines []string) (keys map[int]string, indent string) {
+	keys = map[int]string{}
+	// YAML also breaks lines at these runes, which would shift the numbers.
+	src := strings.NewReplacer("\r", "", "\u0085", " ", "\u2028", " ", "\u2029", " ").Replace(strings.Join(lines, "\n"))
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(src), &doc); err == nil && len(doc.Content) == 1 &&
+		doc.Content[0].Kind == yaml.MappingNode && doc.Content[0].Style&yaml.FlowStyle == 0 {
+		root := doc.Content[0].Content
+		for i := 0; i < len(root); i += 2 {
+			keys[root[i].Line-1] = root[i].Value
+		}
+		return keys, strings.Repeat(" ", root[0].Column-1)
+	}
+	for i, l := range lines {
+		if key, _, ok := strings.Cut(l, ":"); ok && !strings.ContainsAny(l[:1], " \t#") && !strings.HasPrefix(l, "- ") {
+			keys[i] = strings.TrimSpace(key)
+		}
+	}
+	return keys, ""
+}
+
 // rewriteSkillFrontmatter replaces the SKILL.md frontmatter fields given as
 // non-nil pointers. Every other line, including the instruction body after the
 // closing ---, is preserved verbatim. Returns an error if the file has no
@@ -1557,30 +1583,17 @@ func rewriteSkillFrontmatter(content []byte, mcps *[]string, description, licens
 	if fmEnd < 0 {
 		return nil, fmt.Errorf("SKILL.md frontmatter is not closed")
 	}
-	// Group the lines into entries: an unindented "key:" line plus everything up
-	// to the next one (block scalars, nested maps and lists, comments).
+	// Group the lines into entries: the line of a top-level key plus everything
+	// up to the next one (block scalars, nested maps and lists, comments).
 	type entry struct {
 		key   string
 		lines []string
 	}
-	// A quoted or flow value may go on in unindented lines that look like keys.
-	// In valid YAML, an entry that does not parse on its own is still open.
-	// Invalid YAML splits on every key line, so an update can repair it.
-	parses := func(ls []string) bool {
-		var v any
-		return yaml.Unmarshal([]byte(strings.Join(ls, "\n")), &v) == nil
-	}
-	valid := parses(lines[1:fmEnd])
-	open := func(e entry) bool {
-		_, val, _ := strings.Cut(e.lines[0], ":")
-		val = strings.TrimSpace(val)
-		return val != "" && strings.ContainsAny(val[:1], `"'[{`) && !parses(e.lines)
-	}
+	keys, indent := frontmatterKeys(lines[1:fmEnd])
 	var entries []entry
-	for _, l := range lines[1:fmEnd] {
-		key, _, ok := strings.Cut(l, ":")
-		if ok && !strings.ContainsAny(l[:1], " \t#-") && !(valid && len(entries) > 0 && open(entries[len(entries)-1])) {
-			entries = append(entries, entry{key: strings.TrimSpace(key)})
+	for i, l := range lines[1:fmEnd] {
+		if key, ok := keys[i]; ok {
+			entries = append(entries, entry{key: key})
 		} else if len(entries) == 0 {
 			entries = append(entries, entry{})
 		}
@@ -1591,17 +1604,27 @@ func rewriteSkillFrontmatter(content []byte, mcps *[]string, description, licens
 	if strings.HasSuffix(lines[0], "\r") {
 		eol = "\r"
 	}
-	// trailing returns the blank and unindented comment lines that close an
-	// entry. They introduce what follows, so replacing the entry keeps them.
+	// trailing returns the blank and top-level comment lines that close an entry.
+	// They introduce what follows, so replacing the entry keeps them. A quoted
+	// value can also end on a line that starts with #: without it, the entry no
+	// longer parses, and nothing is kept.
 	trailing := func(ls []string) []string {
-		i := len(ls)
-		for i > 0 && (strings.TrimSpace(ls[i-1]) == "" || strings.HasPrefix(ls[i-1], "#")) {
+		i, comment := len(ls), false
+		for i > 1 && (strings.TrimSpace(ls[i-1]) == "" || strings.HasPrefix(ls[i-1], indent+"#")) {
 			i--
+			comment = comment || strings.TrimSpace(ls[i]) != ""
+		}
+		if comment {
+			var n yaml.Node
+			err := yaml.Unmarshal([]byte(strings.Join(ls[:i], "\n")), &n)
+			if err != nil && !strings.Contains(err.Error(), "unknown anchor") {
+				return nil
+			}
 		}
 		return ls[i:]
 	}
 	add := func(key, val string) {
-		entries = append(entries, entry{key, []string{key + ": " + val + eol}})
+		entries = append(entries, entry{key, []string{indent + key + ": " + val + eol}})
 	}
 	// Apply updates (nil pointer = no change)
 	applyStr := func(key string, val *string) {
@@ -1611,7 +1634,7 @@ func rewriteSkillFrontmatter(content []byte, mcps *[]string, description, licens
 		v := yamlScalar(strings.TrimSpace(*val))
 		for i, e := range entries {
 			if e.key == key {
-				entries[i].lines = append([]string{key + ": " + v + eol}, trailing(e.lines)...)
+				entries[i].lines = append([]string{indent + key + ": " + v + eol}, trailing(e.lines)...)
 				return
 			}
 		}
