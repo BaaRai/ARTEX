@@ -21,6 +21,7 @@ import (
 	"io/fs"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -181,6 +182,65 @@ func createDatabaseSQL(name string) string {
 	return "CREATE DATABASE " + pgx.Identifier{name}.Sanitize()
 }
 
+// DefaultStartupConnectTimeout bounds each connection attempt made while
+// starting, so an unreachable database is reported as an error instead of
+// leaving the process waiting on a TCP connect that never completes (a stale
+// Docker bridge endpoint after an unclean Windows/WSL shutdown is the reported
+// case, #1874). It is a startup bound only: once Open returns, the pool keeps
+// database/sql's normal behaviour and no per-query deadline is imposed.
+const DefaultStartupConnectTimeout = 15 * time.Second
+
+// startupConnectTimeoutEnv overrides DefaultStartupConnectTimeout. A Go
+// duration ("30s", "2m") or a number of seconds is accepted; an invalid or
+// non-positive value keeps the default.
+const startupConnectTimeoutEnv = "ARTEX_PG_CONNECT_TIMEOUT"
+
+// StartupConnectTimeout returns the bound applied to each connection attempt
+// made while starting.
+func StartupConnectTimeout() time.Duration {
+	raw := strings.TrimSpace(os.Getenv(startupConnectTimeoutEnv))
+	if raw == "" {
+		return DefaultStartupConnectTimeout
+	}
+	if d, err := time.ParseDuration(raw); err == nil {
+		if d <= 0 {
+			return DefaultStartupConnectTimeout
+		}
+		return d
+	}
+	if secs, err := strconv.Atoi(raw); err == nil {
+		if secs <= 0 {
+			return DefaultStartupConnectTimeout
+		}
+		return time.Duration(secs) * time.Second
+	}
+	return DefaultStartupConnectTimeout
+}
+
+// withConnectTimeout adds connect_timeout to a postgres:// URL DSN that does
+// not set one, so the driver bounds each connect. An existing value is left
+// alone, as is a DSN that does not parse as a URL (key/value form), where the
+// operator's own settings are the only guidance.
+func withConnectTimeout(dsn string, timeout time.Duration) string {
+	if timeout <= 0 {
+		return dsn
+	}
+	u, err := url.Parse(dsn)
+	if err != nil || u.Scheme == "" {
+		return dsn
+	}
+	q := u.Query()
+	if strings.TrimSpace(q.Get("connect_timeout")) != "" {
+		return dsn
+	}
+	// connect_timeout is in whole seconds; round up so a sub-second bound is
+	// never turned into 0 (which the driver reads as "no timeout").
+	secs := int64((timeout + time.Second - 1) / time.Second)
+	q.Set("connect_timeout", strconv.FormatInt(secs, 10))
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
 // Open connects, applies the schema (idempotent) and the embedded versioned
 // migrations, and seeds builtin rows.
 func Open(dsn string) (*DB, error) {
@@ -190,6 +250,7 @@ func Open(dsn string) (*DB, error) {
 // openWithMigrations is Open with the migration set as a parameter, so tests
 // can pass an fstest.MapFS.
 func openWithMigrations(dsn string, migrations fs.FS) (*DB, error) {
+	dsn = withConnectTimeout(dsn, StartupConnectTimeout())
 	if err := ensureDatabase(dsn); err != nil {
 		return nil, err
 	}
