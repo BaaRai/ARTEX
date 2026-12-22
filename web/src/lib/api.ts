@@ -440,7 +440,12 @@ export const api = {
     get<{ results: KnowledgeSearchResult[]; mode: string }>(
       `/knowledge/search?q=${encodeURIComponent(query)}&source=${encodeURIComponent(source)}`,
     ),
-  knowledgeGraph: (center = "") => get<KnowledgeGraph>(`/knowledge/graph?center=${encodeURIComponent(center)}`),
+  knowledgeGraph: (center = "", limit = 120) =>
+    get<KnowledgeGraph>(
+      `/knowledge/graph?center=${encodeURIComponent(center)}&limit=${encodeURIComponent(String(limit))}`,
+    ),
+  knowledgeLogs: (since = 0) =>
+    get<{ items: import("@/lib/types").LogLine[]; cursor: number }>(`/logs?since=${since}&limit=500`),
   knowledgeAssetMatches: (assetId: number) => get<{ matches: KnowledgeAssetMatch[] }>(`/knowledge/assets/${assetId}`),
   previewLLMPolicy: (input: LLMPolicyInput) => post<LLMCachePolicy>("/llm/policy", input),
   // Backend application version (injected via ldflags at release, default "dev").

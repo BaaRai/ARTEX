@@ -288,11 +288,17 @@ func (s *Server) syncKnowledgeSources(ctx context.Context, names []string) bool 
 	}
 	go func() {
 		defer knowledgeSyncQueue.Unlock()
+		log.Printf("[knowledge] source sync batch started sources=%d", len(names))
 		for _, name := range names {
+			started := time.Now()
+			log.Printf("[knowledge] source sync started source=%s", name)
 			if err := s.syncKnowledge(ctx, name); err != nil {
-				log.Printf("[knowledge] sync %s: %v", name, err)
+				log.Printf("[knowledge] source sync failed source=%s elapsed=%s error=%v", name, time.Since(started).Round(time.Second), err)
+			} else {
+				log.Printf("[knowledge] source sync complete source=%s elapsed=%s", name, time.Since(started).Round(time.Second))
 			}
 		}
+		log.Printf("[knowledge] source sync batch complete sources=%d", len(names))
 	}()
 	return true
 }
@@ -463,6 +469,17 @@ func (s *Server) knowledgeSearch(w http.ResponseWriter, r *http.Request) {
 }
 func (s *Server) knowledgeGraph(w http.ResponseWriter, r *http.Request) {
 	limit := 120
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil {
+			limit = parsed
+		}
+	}
+	if limit < 20 {
+		limit = 20
+	}
+	if limit > 250 {
+		limit = 250
+	}
 	g, err := s.m.pg.Knowledge().Graph(r.Context(), r.URL.Query().Get("center"), limit)
 	if err != nil {
 		writeErr(w, 500, err.Error())

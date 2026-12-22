@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -34,28 +36,8 @@ func CatalogDownload(ctx context.Context, spec SourceSpec) (string, func(), erro
 		}
 		return nil
 	}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, start.String(), nil)
-	if err != nil {
-		return "", nil, err
-	}
-	userAgent := "ARTEX-Knowledge-Ingest/1.0"
-	if spec.Name == "cisa-advisories" {
-		// CISA's feed rejects generic client identifiers; use the same crawler
-		// identity as THE FRAMEWORK's source worker.
-		userAgent = "the-framework-kb/0.1"
-	}
-	req.Header.Set("User-Agent", userAgent)
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", nil, fmt.Errorf("download %s: %w", spec.Name, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", nil, fmt.Errorf("download %s returned HTTP %d", spec.Name, resp.StatusCode)
-	}
-	if resp.ContentLength > spec.MaxBytes {
-		return "", nil, fmt.Errorf("%s download exceeds %d byte limit", spec.Name, spec.MaxBytes)
-	}
+	// THE FRAMEWORK's guarded source client uses this stable crawler identity.
+	userAgent := "the-framework-kb/0.1"
 	ext := filepath.Ext(start.Path)
 	if strings.HasSuffix(strings.ToLower(start.Path), ".tar.gz") {
 		ext = ".tar.gz"
@@ -66,27 +48,97 @@ func CatalogDownload(ctx context.Context, spec SourceSpec) (string, func(), erro
 	if ext == "" {
 		ext = ".data"
 	}
-	f, err := os.CreateTemp("", "artex-knowledge-*"+ext)
-	if err != nil {
-		return "", nil, err
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return "", nil, err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, start.String(), nil)
+		if err != nil {
+			return "", nil, err
+		}
+		req.Header.Set("User-Agent", userAgent)
+		req.Header.Set("Accept-Encoding", "identity")
+		resp, err := client.Do(req)
+		if err != nil {
+			lastErr = fmt.Errorf("download %s: %w", spec.Name, err)
+			if !retryableDownloadError(err) || attempt == 2 {
+				return "", nil, lastErr
+			}
+			log.Printf("[knowledge] source %s transient fetch error; retry %d/2", spec.Name, attempt+1)
+			if err := waitCatalogRetry(ctx, attempt); err != nil {
+				return "", nil, err
+			}
+			continue
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			status := resp.StatusCode
+			_ = resp.Body.Close()
+			lastErr = fmt.Errorf("download %s returned HTTP %d", spec.Name, status)
+			if (status == http.StatusTooManyRequests || status >= 500) && attempt < 2 {
+				log.Printf("[knowledge] source %s returned HTTP %d; retry %d/2", spec.Name, status, attempt+1)
+				if err := waitCatalogRetry(ctx, attempt); err != nil {
+					return "", nil, err
+				}
+				continue
+			}
+			return "", nil, lastErr
+		}
+		if resp.ContentLength > spec.MaxBytes {
+			_ = resp.Body.Close()
+			return "", nil, fmt.Errorf("%s download exceeds %d byte limit", spec.Name, spec.MaxBytes)
+		}
+		f, createErr := os.CreateTemp("", "artex-knowledge-*"+ext)
+		if createErr != nil {
+			_ = resp.Body.Close()
+			return "", nil, createErr
+		}
+		path := f.Name()
+		cleanup := func() { _ = os.Remove(path) }
+		n, copyErr := io.Copy(f, io.LimitReader(resp.Body, spec.MaxBytes+1))
+		bodyCloseErr := resp.Body.Close()
+		closeErr := f.Close()
+		if copyErr != nil || bodyCloseErr != nil || closeErr != nil {
+			cleanup()
+			lastErr = errors.Join(copyErr, bodyCloseErr, closeErr)
+			if retryableDownloadError(lastErr) && attempt < 2 {
+				log.Printf("[knowledge] source %s interrupted while saving; retry %d/2", spec.Name, attempt+1)
+				if err := waitCatalogRetry(ctx, attempt); err != nil {
+					return "", nil, err
+				}
+				continue
+			}
+			return "", nil, fmt.Errorf("download %s: %w", spec.Name, lastErr)
+		}
+		if n == 0 || n > spec.MaxBytes {
+			cleanup()
+			return "", nil, fmt.Errorf("%s download size %d is outside its limit", spec.Name, n)
+		}
+		return path, cleanup, nil
 	}
-	path := f.Name()
-	cleanup := func() { _ = os.Remove(path) }
-	n, copyErr := io.Copy(f, io.LimitReader(resp.Body, spec.MaxBytes+1))
-	closeErr := f.Close()
-	if copyErr != nil {
-		cleanup()
-		return "", nil, copyErr
+	return "", nil, lastErr
+}
+
+func retryableDownloadError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
 	}
-	if closeErr != nil {
-		cleanup()
-		return "", nil, closeErr
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
 	}
-	if n == 0 || n > spec.MaxBytes {
-		cleanup()
-		return "", nil, fmt.Errorf("%s download size %d is outside its limit", spec.Name, n)
+	var networkErr net.Error
+	return errors.As(err, &networkErr)
+}
+
+func waitCatalogRetry(ctx context.Context, attempt int) error {
+	timer := time.NewTimer(time.Duration(250*(1<<attempt)) * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
 	}
-	return path, cleanup, nil
 }
 
 var catalogHosts = map[string]map[string]bool{
