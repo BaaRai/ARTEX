@@ -110,9 +110,14 @@ func canonicalFindingAssetKey(assetIDs []int64, corpus string) (key string, host
 }
 
 // canonicalURLHost returns the lower-case host of u without a trailing dot or
-// the default port of its scheme. An IPv6 host keeps its brackets.
+// the default port of its scheme. An IPv6 host keeps its brackets and a dot that
+// ends its zone.
 func canonicalURLHost(u *url.URL) string {
-	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	host := strings.ToLower(u.Hostname())
+	ipv6 := strings.Contains(host, ":")
+	if !ipv6 {
+		host = strings.TrimSuffix(host, ".")
+	}
 	if host == "" {
 		return ""
 	}
@@ -126,7 +131,7 @@ func canonicalURLHost(u *url.URL) string {
 	if port != "" {
 		return net.JoinHostPort(host, port)
 	}
-	if strings.Contains(host, ":") {
+	if ipv6 {
 		return "[" + host + "]"
 	}
 	return host

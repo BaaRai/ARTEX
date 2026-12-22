@@ -314,6 +314,27 @@ func TestFindingFingerprintIPv6IgnoresDefaultPort(t *testing.T) {
 	}
 }
 
+func TestFindingFingerprintDefaultPortIsTheSameHostForThePath(t *testing.T) {
+	in := db.RecordFindingInput{VulnClass: "xss", Summary: "https://target.lab.local:443/ and https://target.lab.local/admin/users"}
+	plain := db.RecordFindingInput{VulnClass: "xss", Summary: "https://target.lab.local/admin/users"}
+	if got, want := FindingFingerprint(in), FindingFingerprint(plain); got == "" || got != want {
+		t.Errorf("FindingFingerprint(%q) = %q, want %q", in.Summary, got, want)
+	}
+}
+
+func TestFindingFingerprintIPv6ZoneKeepsTrailingDot(t *testing.T) {
+	for corpus, want := range map[string]string{
+		"https://[fe80::1%25eth0.]/x":      "host:[fe80::1%eth0.]",
+		"https://[fe80::1%25eth0.]:443/x":  "host:[fe80::1%eth0.]",
+		"https://[fe80::1%25eth0.]:8443/x": "host:[fe80::1%eth0.]:8443",
+		"https://[fe80::1%25eth0]/x":       "host:[fe80::1%eth0]",
+	} {
+		if got, _ := canonicalFindingAssetKey(nil, corpus); got != want {
+			t.Errorf("canonicalFindingAssetKey(%q) = %q, want %q", corpus, got, want)
+		}
+	}
+}
+
 // The host axis and the endpoint axis must come from the same URL: a path
 // lifted from another host's URL in the same finding pairs this finding's
 // asset with a different asset's endpoint, so two unrelated findings can
