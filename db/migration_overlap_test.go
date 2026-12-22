@@ -69,6 +69,15 @@ func TestMigrationOverlap(t *testing.T) {
 		t.Fatalf("nested path is not a migration: %v", err)
 	}
 
+	// A backslash is a character in the Git name, not a separator. Turning it
+	// into a slash would make path.Dir collapse sub\..\ onto db/migrations.
+	if err := MigrationOverlap(MigrationOverlapFocus, []string{
+		"this pull request\tdb/migrations/0043_real.sql",
+		"#9\tdb/migrations/sub\\..\\0043_fake.sql",
+	}); err != nil {
+		t.Fatalf("a backslash in a peer filename is not a migration: %v", err)
+	}
+
 	// A JSON path is one record even when the name itself contains a newline.
 	// Decoding it in the shell and splitting on newlines would invent 0043_fake.sql.
 	fake, err := json.Marshal("readme\ndb/migrations/0043_fake.sql")

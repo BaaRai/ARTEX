@@ -26,9 +26,10 @@ type migrationClaim struct {
 // lines are "label<TAB>path". path is the file path, or a JSON string of that
 // path so a name that contains a newline stays one record. The base name must
 // be NNNN_slug.sql, the same rule as migrationNameRE, and its parent directory
-// must be db/migrations. The loader reads only that directory, so a nested
-// file is not a migration. An invalid name is ignored. The same file listed
-// twice under one label is one claim.
+// must be db/migrations. A backslash stays part of the name: it is not a
+// directory separator. The loader reads only that directory, so a nested file
+// is not a migration. An invalid name is ignored. The same file listed twice
+// under one label is one claim.
 //
 // focus limits the report to versions claimed by that label. Collisions that
 // only involve other labels are not this change's problem. An empty focus
@@ -51,9 +52,8 @@ func MigrationOverlap(focus string, lines []string) error {
 		}
 		file, err := claimPath(raw)
 		if err != nil {
-			return err
+			continue
 		}
-		file = strings.ReplaceAll(file, "\\", "/")
 		name := path.Base(file)
 		match := migrationNameRE.FindStringSubmatch(name)
 		// loadMigrations reads the root of db/migrations and nothing under it.

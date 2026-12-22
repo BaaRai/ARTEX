@@ -84,7 +84,9 @@ jobs:
   # The result is the set of open pull requests at the time this job runs.
   # GitHub does not re-run it when a later request takes the same number;
   # that later request fails its own check, and this one is rechecked on its
-  # next push. The required check is "go", which fails with this job.
+  # next push. The required check is "go", which fails when this job finds a
+  # shared version. A failure to list files is not that, and a pull request
+  # with no migration the loader would read does not list the others.
   migration-overlap:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
