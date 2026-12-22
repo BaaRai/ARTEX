@@ -181,7 +181,7 @@ func interpreterPayloads(prog string, words []callWord) []string {
 		for i, w := range words {
 			// PowerShell accepts -c as the short form of -Command, and its
 			// parameter names are case-insensitive.
-			if w.Literal && (strings.EqualFold(w.Value, "-Command") || w.Value == "-c") {
+			if w.Literal && (strings.EqualFold(w.Value, "-Command") || strings.EqualFold(w.Value, "-c")) {
 				return []string{joinPayloadWords(words, i)}
 			}
 		}

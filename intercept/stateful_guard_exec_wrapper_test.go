@@ -181,6 +181,21 @@ func TestClassifyHTTPActionExecWrapperMutations(t *testing.T) {
 			wantHosts: []string{"target.lab.local"},
 		},
 		{
+			// The short alias is a PowerShell parameter too, so its case does
+			// not change what it means: -C carries the program just as -c does.
+			name:      "find_exec_pwsh_uppercase_short_command_post",
+			command:   `find . -exec pwsh -C 'curl -d x https://target.lab.local/api' \;`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// Mixed case on the long form, as a control for the same rule.
+			name:      "find_exec_pwsh_mixed_case_command_post",
+			command:   `find . -exec pwsh -CoMmAnD 'curl -d x https://target.lab.local/api' \;`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
 			// An escaped reference is literal text: the argument it would name
 			// is not program text.
 			name:      "find_exec_bash_lc_escaped_positional",
