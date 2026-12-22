@@ -268,13 +268,9 @@ const SYSTEM_SESSION: Session = {
   last_activity: "",
 };
 
-// The fixed, non-worker session ids (main segments, planner, system). A ?session=
-// deep link whose value isn't one of these is treated as a worker (intent) id.
 const FIXED_SESSION_ID = /^s-(main-\d+|planner|system)$/;
 
-// Build a minimal worker Session for a deep-linked intent id that may not be on the
-// first page of the intent list, so it stays selectable and its transcript loads
-// (keyed intent:<id>). A real list entry, when present, is preferred over this.
+// Stands in for a deep-linked worker that is not on the first page of the intent list.
 function syntheticWorkerSession(intentId: string): Session {
   return {
     id: intentId,
@@ -286,6 +282,11 @@ function syntheticWorkerSession(intentId: string): Session {
     last_activity: "",
     synthetic: true,
   };
+}
+
+// The default main session stays paramless only while it is the current segment.
+function setSessionQuery(id: string, currentSeg: number) {
+  updateQuery({ session: id === MAIN_ID && currentSeg === 0 ? null : id }, "replace");
 }
 
 // keyForSession maps a UI Session → its stable store key (main:<seg> | plan | intent:<id>).
@@ -508,8 +509,6 @@ export function SessionsTab({
   const [state, dispatch] = React.useReducer(sessionsTabReducer, MAIN_ID, initSessionsTabState);
   const { store } = state;
   const { selectedSessionId, locatedSession, listOpen } = state.nav;
-  // The active session is mirrored in the URL (?session=<id>) so a particular session
-  // is linkable — e.g. the exploration-graph node drawer links an intent here.
   const [sessionParam] = useQueryState("session", "");
   const { segs: mainSegs, currentSeg, confirmNew: confirmNewMain } = state.main;
   const {
@@ -612,40 +611,12 @@ export function SessionsTab({
     uploadRequest.mutate({ task: taskId, files: Array.from(files) });
   }
 
-  // A fresh identity for each mounted view, cleared on unmount. SessionsTab stays
-  // mounted across task changes, so comparing taskId alone would also pass for a request
-  // started on task A that completes after an A→B→A round trip; this token would not.
-  const viewTokenRef = React.useRef<object | null>(null);
-  React.useEffect(() => {
-    const token = { taskId };
-    viewTokenRef.current = token;
-    return () => {
-      if (viewTokenRef.current === token) viewTokenRef.current = null;
-    };
-  }, [taskId]);
-
   // Start a fresh main-agent session: only the segment counter advances — the task's
   // graph/assets/goal are untouched, so the agent continues over the same task with a
   // clean context. The old segment stays as read-only history you can switch back to.
   const createMainRequest = useMutation({
-    mutationFn: (_view: object | null) => api.newMainSession(taskId),
-    onSuccess: (r, view) => {
-      // The view was replaced (task change or unmount) while the request was in flight:
-      // drop the result so it cannot seed a segment or rewrite the URL of the new view.
-      if (viewTokenRef.current !== view) return;
-      // Also seeds an empty, loaded state so the new (empty) session renders immediately.
-      dispatch({
-        type: "mainSessionCreated",
-        segment: { seq: r.seq, created_at: r.created_at },
-        current: r.current ?? r.seq,
-        key: mainSessionKey(r.seq),
-        id: mainSessionId(r.seq),
-      });
-      // Mirror the new session into the URL so a reload or share reopens it rather than
-      // the worker the URL may still name.
-      const createdId = mainSessionId(r.seq);
-      updateQuery({ session: createdId === MAIN_ID && (r.current ?? r.seq) === 0 ? null : createdId }, "replace");
-    },
+    mutationKey: ["createMainSession", taskId],
+    mutationFn: () => api.newMainSession(taskId),
     onError: (e) => toast.error(t("Failed to create session: {error}", { error: e.message })),
     onSettled: () => dispatch({ type: "mainChanged", patch: { confirmNew: false } }),
   });
@@ -653,7 +624,19 @@ export function SessionsTab({
 
   function createMainSession() {
     if (creatingMain) return;
-    createMainRequest.mutate(viewTokenRef.current);
+    createMainRequest.mutate(undefined, {
+      onSuccess: (r) => {
+        const current = r.current ?? r.seq;
+        dispatch({
+          type: "mainSessionCreated",
+          segment: { seq: r.seq, created_at: r.created_at },
+          current,
+          key: mainSessionKey(r.seq),
+          id: mainSessionId(r.seq),
+        });
+        setSessionQuery(mainSessionId(r.seq), current);
+      },
+    });
   }
 
   const patchIntentState = React.useCallback((intentId: string, state?: string) => {
@@ -761,9 +744,7 @@ export function SessionsTab({
   // latest/older interleaving). Writes are ALWAYS keyed, so a late response can only
   // touch its own session cache — never the currently-viewed one (see §7.5).
   const reqTokenRef = React.useRef<Record<string, number>>({});
-  // The task this view currently shows. A load started for the previous task compares
-  // against it before writing, since the task switch reset the token counter and its
-  // delayed response could otherwise pass the token check.
+  // Task switches reset the token counter, so a late response also checks the task.
   const taskIdRef = React.useRef(taskId);
   // Keys with a latest-page load in flight — dedups the double trigger where the
   // first-load effect and the active-session effect both want "main" on mount (the
@@ -780,8 +761,6 @@ export function SessionsTab({
       const token = (reqTokenRef.current[key] ?? 0) + 1;
       reqTokenRef.current[key] = token;
       dispatch({ type: "sessionLoadStarted", key });
-      // A response is current only while its token is the latest AND the task has not
-      // changed; both the write and the in-flight-guard cleanup are gated on it.
       const current = () => reqTokenRef.current[key] === token && taskIdRef.current === taskId;
 
       if (key === "system") {
@@ -991,31 +970,20 @@ export function SessionsTab({
     };
   }, [taskId, queryClient]);
 
-  // appliedSessionRef records the (taskId, session) last applied, so the URL value is
-  // applied once per task even when it equals the previous task's selection (back or
-  // forward between two tasks that name the same session).
   const appliedSessionRef = React.useRef<{ taskId: string; session: string }>({ taskId: "", session: "" });
-  // URL → selection: apply a ?session= deep link (initial open, a graph-node link, or
-  // back/forward). Runs after the boot effect, so its selection wins over the main
-  // session that boot resolves; mainSegmentsResolved is guarded to not clobber it.
+  // Applies ?session= after the boot effect, so a deep link wins over the boot's default.
   React.useEffect(() => {
     const prev = appliedSessionRef.current;
     if (prev.taskId === taskId && prev.session === sessionParam) return;
     appliedSessionRef.current = { taskId, session: sessionParam };
     if (!sessionParam) {
-      // Cleared while on this task (e.g. back/forward to a URL without it): restore the
-      // default selection. A fresh paramless open has nothing to restore — boot selects
-      // the current segment.
       if (prev.taskId === taskId && prev.session !== "") dispatch({ type: "sessionSelected", id: MAIN_ID });
       return;
     }
     const isFixed = FIXED_SESSION_ID.test(sessionParam);
-    // A non-fixed deep link is a worker (intent) id, always numeric. Ignore anything
-    // else so a crafted ?session= value can't reach a control call as a path segment.
+    // Worker ids are numeric; anything else must not reach a control call's path.
     if (!isFixed && !/^\d+$/.test(sessionParam)) return;
     dispatch({ type: "sessionSelected", id: sessionParam });
-    // A deep-linked worker (intent) may sit beyond the first page of the list; retain
-    // a minimal session so it stays selectable and its transcript loads.
     if (!isFixed) {
       dispatch({
         type: "navChanged",
@@ -1227,10 +1195,7 @@ export function SessionsTab({
   };
 
   const resolvedActive = sessions.find((s) => s.id === activeId);
-  // An explicitly selected main segment the boot has not resolved (a deep link to a
-  // segment still loading, or one that does not exist). Falling back to the writable
-  // segment zero would let send() post active.seg = 0 and land the turn in the wrong
-  // conversation, so keep it non-actionable and shown as unavailable until it resolves.
+  // Read-only until it resolves: falling back to segment 0 would send the turn there.
   const mainSegmentUnresolved = !resolvedActive && activeId.startsWith("s-main-");
   const active = resolvedActive ?? MAIN_SESSION;
   const side = useSideQuestions(
@@ -1247,11 +1212,7 @@ export function SessionsTab({
   const isSystem = active.role === "system";
   const activeKey = keyForSession(active);
   const activeState = store[activeKey];
-  // True when the active session's cache is missing or unloaded, including after a task
-  // change clears the store. Drives the lazy-load effect so a session kept selected
-  // across a task change reloads even though activeKey is unchanged. A failed load keeps
-  // its error, so this stays false and the effect does not spin on a persistent error
-  // (the transcript shows a Retry button); a new task or manual retry clears it.
+  // A failed load keeps its error, so the effect below does not retry it in a loop.
   const activeNeedsLoad = !activeState || (!activeState.loaded && !activeState.loading && !activeState.error);
   // A main turn is serialized per task (chat lock), so "busy" is task-wide: while any
   // main segment is mid-turn the active composer is disabled. Clear it the moment the
@@ -1271,11 +1232,7 @@ export function SessionsTab({
   );
 
   // Keep the SSE dispatcher's notion of the active session current, and lazily load
-  // + clear unread whenever the active session changes. currentSeg is a dependency so an
-  // explicitly selected s-main-0 loads once boot resolves a later current segment and
-  // drops its initial main:0 reservation. activeNeedsLoad is a dependency so a session
-  // kept selected across a task change (store cleared to {}) reloads: activeKey does not
-  // change, but its cache entry flips back to needing a load.
+  // + clear unread whenever the active session changes or its cache is cleared.
   // biome-ignore lint/correctness/useExhaustiveDependencies: cache updates other than the active session's load state must not reactivate it.
   React.useEffect(() => {
     activeKeyRef.current = activeKey;
@@ -1642,10 +1599,7 @@ export function SessionsTab({
                             approvalFocus.close();
                             // On mobile this also collapses the list to give the height back to the transcript.
                             dispatch({ type: "sessionSelected", id: s.id });
-                            // Mirror into the URL so the session is linkable. Keep the
-                            // default main session paramless only while it is the current
-                            // segment, so a reload reopens the segment that is selected.
-                            updateQuery({ session: s.id === MAIN_ID && currentSeg === 0 ? null : s.id }, "replace");
+                            setSessionQuery(s.id, currentSeg);
                           }}
                           controlling={controllingIntent === s.intent_id}
                           deleted={meta?.deleted}
