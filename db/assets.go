@@ -161,6 +161,14 @@ func (s *AssetStore) resolveCompanyForTask(rootDomain, ipStr, icp string, taskID
 // Helpers
 // =====================================================================
 
+// taskIDArray is the bigint[] literal for the task an asset is attached to.
+func taskIDArray(taskID int64) string {
+	if taskID > 0 {
+		return fmt.Sprintf("{%d}", taskID)
+	}
+	return "{}"
+}
+
 // calcCSegment computes the /24 (IPv4) or /48 (IPv6) network for an IP string.
 func calcCSegment(ipStr string) string {
 	if ipStr == "" {
@@ -313,12 +321,7 @@ func (s *AssetStore) UpsertRootDomain(req UpsertRootDomainReq) (int64, error) {
 		return 0, err
 	}
 
-	var taskIDs string
-	if req.TaskID > 0 {
-		taskIDs = fmt.Sprintf("{%d}", req.TaskID)
-	} else {
-		taskIDs = "{}"
-	}
+	taskIDs := taskIDArray(req.TaskID)
 
 	var icpVal any
 	if req.ICP != "" {
@@ -425,12 +428,7 @@ func (s *AssetStore) UpsertIP(req UpsertIPReq) (int64, error) {
 		return 0, err
 	}
 
-	var taskIDs string
-	if req.TaskID > 0 {
-		taskIDs = fmt.Sprintf("{%d}", req.TaskID)
-	} else {
-		taskIDs = "{}"
-	}
+	taskIDs := taskIDArray(req.TaskID)
 
 	boundDomains := marshalStringArray(req.BoundDomains)
 	openPortsJSON, err := marshalPortServices(req.OpenPorts)
@@ -612,12 +610,7 @@ func (s *AssetStore) UpsertSubdomain(req UpsertSubdomainReq) (id int64, err erro
 
 	cseg := calcCSegment(ipStr)
 
-	var taskIDs string
-	if req.TaskID > 0 {
-		taskIDs = fmt.Sprintf("{%d}", req.TaskID)
-	} else {
-		taskIDs = "{}"
-	}
+	taskIDs := taskIDArray(req.TaskID)
 
 	var icpVal, csegVal, ipVal any
 	if req.ICP != "" {
@@ -696,12 +689,7 @@ func (s *AssetStore) UpsertApp(req UpsertAppReq) (int64, error) {
 		})
 	}
 
-	var taskIDs string
-	if req.TaskID > 0 {
-		taskIDs = fmt.Sprintf("{%d}", req.TaskID)
-	} else {
-		taskIDs = "{}"
-	}
+	taskIDs := taskIDArray(req.TaskID)
 
 	var bundleVal, catVal, descVal, icpVal, companyIDVal any
 	companySource := "scope"
@@ -813,12 +801,7 @@ func (s *AssetStore) UpsertHTTPService(req UpsertHTTPServiceReq) (int64, error) 
 		return 0, err
 	}
 
-	var taskIDs string
-	if req.TaskID > 0 {
-		taskIDs = fmt.Sprintf("{%d}", req.TaskID)
-	} else {
-		taskIDs = "{}"
-	}
+	taskIDs := taskIDArray(req.TaskID)
 
 	techsArr := marshalStringArray(req.Technologies)
 	authJSON, err := marshalJSONBArray(req.Auth)
@@ -979,30 +962,11 @@ func (s *AssetStore) UpsertOtherService(req UpsertOtherServiceReq) (int64, error
 		return 0, err
 	}
 
-	var taskIDs string
-	if req.TaskID > 0 {
-		taskIDs = fmt.Sprintf("{%d}", req.TaskID)
-	} else {
-		taskIDs = "{}"
-	}
+	taskIDs := taskIDArray(req.TaskID)
 
 	authJSON, err := marshalJSONBArray(req.Auth)
 	if err != nil {
 		return 0, err
-	}
-
-	var domainVal, rootDomainVal, ipVal, csegVal any
-	if domain != "" {
-		domainVal = domain
-	}
-	if rootDomain != "" {
-		rootDomainVal = rootDomain
-	}
-	if req.IP != "" {
-		ipVal = req.IP
-	}
-	if cseg != "" {
-		csegVal = cseg
 	}
 
 	var id int64
@@ -1027,8 +991,8 @@ ON CONFLICT (COALESCE(domain,''), COALESCE(ip,''), port, service_name) WHERE typ
     `+upsertCompanyKeepExplicit+`
     last_seen  = now()
 RETURNING id`,
-		serviceName, domainVal, ipVal, req.Port, rootDomainVal,
-		csegVal, authJSON, companyID, taskIDs,
+		serviceName, nullIfEmpty(domain), nullIfEmpty(req.IP), req.Port, nullIfEmpty(rootDomain),
+		nullIfEmpty(cseg), authJSON, companyID, taskIDs,
 	).Scan(&id)
 	if err != nil {
 		return 0, err
@@ -1108,30 +1072,11 @@ func (s *AssetStore) UpsertEndpoint(req UpsertEndpointReq) (int64, error) {
 		return 0, err
 	}
 
-	var taskIDs string
-	if req.TaskID > 0 {
-		taskIDs = fmt.Sprintf("{%d}", req.TaskID)
-	} else {
-		taskIDs = "{}"
-	}
+	taskIDs := taskIDArray(req.TaskID)
 
 	paramsJSON, err := marshalJSONBArray(req.Params)
 	if err != nil {
 		return 0, err
-	}
-
-	var domainVal, rootDomainVal, ipVal, csegVal any
-	if domain != "" {
-		domainVal = domain
-	}
-	if rootDomain != "" {
-		rootDomainVal = rootDomain
-	}
-	if req.IP != "" {
-		ipVal = req.IP
-	}
-	if cseg != "" {
-		csegVal = cseg
 	}
 
 	var id int64
@@ -1156,8 +1101,8 @@ ON CONFLICT (url, method) WHERE type = 'endpoint' DO UPDATE SET
     `+upsertCompanyKeepExplicit+`
     last_seen  = now()
 RETURNING id`,
-		normURL, method, domainVal, ipVal, nullableInt(port), rootDomainVal,
-		paramsJSON, companyID, taskIDs, csegVal,
+		normURL, method, nullIfEmpty(domain), nullIfEmpty(req.IP), nullableInt(port), nullIfEmpty(rootDomain),
+		paramsJSON, companyID, taskIDs, nullIfEmpty(cseg),
 	).Scan(&id)
 	if err != nil {
 		return 0, err
@@ -1305,9 +1250,14 @@ func (s *AssetStore) DeleteByTaskID(taskID int64) (int64, error) {
 // assets. Domain/IP columns cover root domains, subdomains and non-HTTP
 // services; URL covers HTTP services and endpoints.
 func (s *AssetStore) HostsByTask(taskID int64) ([]string, error) {
-	rows, err := s.db.Query(`
+	return s.queryHosts(`
 SELECT COALESCE(domain,''), COALESCE(ip,''), COALESCE(url,'')
 FROM assets WHERE $1 = ANY(task_ids)`, taskID)
+}
+
+// queryHosts reads domain, ip and url rows into a sorted list of distinct hosts.
+func (s *AssetStore) queryHosts(query string, args ...any) ([]string, error) {
+	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
