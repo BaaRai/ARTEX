@@ -1,4 +1,4 @@
--- Migration 0043: a secret recovered from the target is not a test account the operator or the
+-- Migration 0057: a secret recovered from the target is not a test account the operator or the
 -- agent chose. source gains 'target' so those rows can be told apart from
 -- source=user and source=agent.
 ALTER TABLE task_credentials DROP CONSTRAINT IF EXISTS task_credentials_source_check;

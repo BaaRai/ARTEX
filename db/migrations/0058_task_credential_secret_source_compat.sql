@@ -1,4 +1,4 @@
--- Migration 0044: binaries that predate secret_source still write task
+-- Migration 0058: binaries that predate secret_source still write task
 -- credentials after this schema is installed. Their INSERT/UPDATE omits the
 -- column, so derive it from the writer they do send. This also repairs a
 -- source transition made by such a writer during the upgrade overlap.
