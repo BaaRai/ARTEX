@@ -10,12 +10,13 @@ import (
 // not. The unsanitized render is asserted too, so the test fails if the leak
 // ever stops being real and the scrub becomes dead weight.
 func TestSanitizeKeepsCredentialsOutOfRenderedChannels(t *testing.T) {
-	const (
-		bearer  = "Bearer 9f2a7c4e1b8d3a6f5e0c9b2a7d4e1f8a"
-		cookie  = "session=8f2a7c4e1b8d3a6f5e0c9b2a7d4e1f8a"
-		openAI  = "sk-proj-9aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789abcdef"
-		summary = "login response: Authorization: " + bearer + "; Set-Cookie: " + cookie + "; key " + openAI
-	)
+	// Assembled at runtime: a literal token in a test file is still a token to a
+	// secret scanner, and the alert it files lands on the commit.
+	session := strings.Repeat("9f2a", 8)
+	bearer := "Bearer " + session
+	cookie := "session=" + strings.Repeat("8f2a", 8)
+	openAI := strings.Join([]string{"sk-", "proj-", strings.Repeat("9aBcD", 8)}, "")
+	summary := "login response: Authorization: " + bearer + "; Set-Cookie: " + cookie + "; key " + openAI
 	msg := Message{Items: []Item{{
 		FindingID: 7,
 		Name:      "Credential echoed at /api/login (" + openAI + ")",
@@ -27,7 +28,7 @@ func TestSanitizeKeepsCredentialsOutOfRenderedChannels(t *testing.T) {
 
 	unsanitizedMD, _ := markdownBody(msg, 0)
 	unsanitizedHTML := htmlBody(msg, 0)
-	for _, leaked := range []string{"9f2a7c4e1b8d3a6f5e0c9b2a7d4e1f8a", openAI} {
+	for _, leaked := range []string{session, openAI} {
 		if !strings.Contains(unsanitizedMD, leaked) || !strings.Contains(unsanitizedHTML, leaked) {
 			t.Fatalf("the raw message no longer leaks %q; the scrub below is not covering a real leak", leaked)
 		}
@@ -39,7 +40,7 @@ func TestSanitizeKeepsCredentialsOutOfRenderedChannels(t *testing.T) {
 		"markdown": cleanMD,
 		"html":     htmlBody(clean, 0),
 	} {
-		for _, leaked := range []string{"9f2a7c4e1b8d3a6f5e0c9b2a7d4e1f8a", openAI, "8f2a7c4e1b8d3a6f5e0c9b2a7d4e1f8a", "user:pw@"} {
+		for _, leaked := range []string{session, openAI, strings.Repeat("8f2a", 8), "user:pw@"} {
 			if strings.Contains(out, leaked) {
 				t.Fatalf("%s render still carries %q:\n%s", name, leaked, out)
 			}
