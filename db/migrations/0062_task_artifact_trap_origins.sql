@@ -1,4 +1,4 @@
--- Migration 0048: a digest can be contributed by an explicit trap fact, a report_trap, or
+-- Migration 0062: a digest can be contributed by an explicit trap fact, a report_trap, or
 -- both. Keep those origins separately so clearing one contribution cannot
 -- remove a block still owned by the other, even after the fact node is deleted.
 ALTER TABLE task_artifact_traps
