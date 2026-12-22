@@ -3267,6 +3267,10 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 
 	fs, err := s.m.pg.ListFindingsForExport(filter, ids)
 	if err != nil {
+		if errors.Is(err, db.ErrFindingExportTooLarge) {
+			writeErr(w, http.StatusRequestEntityTooLarge, err.Error())
+			return
+		}
 		writeErr(w, 500, err.Error())
 		return
 	}

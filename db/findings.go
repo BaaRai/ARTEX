@@ -733,17 +733,43 @@ RETURNING id, created_at`, s.expID, audit.NodeID, utf8Clean(audit.Worker), utf8C
 	return intentID, audit, nil
 }
 
+// Export limits keep the findings page export from materializing an unbounded
+// number of findings or structured affected URL bytes in server memory.
+const (
+	MaxFindingsExportRows             = 5000
+	MaxFindingsExportAffectedURLBytes = 8 << 20
+)
+
+// ErrFindingExportTooLarge is returned when a findings export exceeds the row
+// or aggregate affected URL byte budget.
+var ErrFindingExportTooLarge = errors.New("finding export too large")
+
 // ListFindingsForExport returns findings for the findings page's export
 // function, carrying the full report field and unpaginated. When ids is
 // non-empty it exports exactly that set of finding ids (selected export),
 // ignoring filter; when ids is empty it exports by filter (the current
 // filter/everything). The result is ordered by severity descending, then time
 // descending, matching the grouping order of the "export summary report".
+// Exports larger than MaxFindingsExportRows or
+// MaxFindingsExportAffectedURLBytes fail with an error wrapping
+// ErrFindingExportTooLarge before rows are materialized.
 func (d *DB) ListFindingsForExport(f FindingFilter, ids []int64) ([]*DBFinding, error) {
+	return d.listFindingsForExport(f, ids, MaxFindingsExportRows, MaxFindingsExportAffectedURLBytes)
+}
+
+func (d *DB) listFindingsForExport(f FindingFilter, ids []int64, maxRows int, maxAffectedURLBytes int64) ([]*DBFinding, error) {
+	if maxRows <= 0 {
+		maxRows = MaxFindingsExportRows
+	}
+	if maxAffectedURLBytes <= 0 {
+		maxAffectedURLBytes = MaxFindingsExportAffectedURLBytes
+	}
 	const order = `ORDER BY CASE f.severity WHEN 'critical' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 WHEN 'low' THEN 1 ELSE 0 END DESC, f.created_at DESC`
 	cols := findingSelectCols + `, COALESCE(f.report, '')`
 
-	var q string
+	fromWhere := `
+			FROM findings f
+			LEFT JOIN tasks t ON f.task_id = t.id`
 	var args []any
 	if len(ids) > 0 {
 		ph := make([]string, len(ids))
@@ -751,24 +777,33 @@ func (d *DB) ListFindingsForExport(f FindingFilter, ids []int64) ([]*DBFinding, 
 			ph[i] = fmt.Sprintf("$%d", i+1)
 			args = append(args, id)
 		}
-		q = `SELECT ` + cols + `
-			FROM findings f
-			LEFT JOIN tasks t ON f.task_id = t.id
-			WHERE f.id IN (` + strings.Join(ph, ",") + `)
-			` + order
+		fromWhere += `
+			WHERE f.id IN (` + strings.Join(ph, ",") + `)`
 	} else {
 		scoped, err := d.applyAssetScope(f)
 		if err != nil {
 			return nil, err
 		}
 		where, wargs := scoped.where()
-		q = `SELECT ` + cols + `
-			FROM findings f
-			LEFT JOIN tasks t ON f.task_id = t.id` + where + `
-			` + order
+		fromWhere += where
 		args = wargs
 	}
 
+	var total int
+	var affectedBytes int64
+	if err := d.QueryRow(`SELECT COUNT(*), COALESCE(SUM(octet_length(array_to_json(f.affected_urls)::text)), 0)`+fromWhere, args...).Scan(&total, &affectedBytes); err != nil {
+		return nil, err
+	}
+	if total > maxRows {
+		return nil, fmt.Errorf("%w: %d findings exceed the %d-row limit; narrow the filter or select fewer findings", ErrFindingExportTooLarge, total, maxRows)
+	}
+	if affectedBytes > maxAffectedURLBytes {
+		return nil, fmt.Errorf("%w: affected URLs total %d bytes, above the %d-byte limit; narrow the filter or select fewer findings", ErrFindingExportTooLarge, affectedBytes, maxAffectedURLBytes)
+	}
+
+	q := `SELECT ` + cols + fromWhere + `
+			` + order + fmt.Sprintf(`
+			LIMIT %d`, maxRows+1)
 	rows, err := d.Query(q, args...)
 	if err != nil {
 		return nil, err
@@ -776,13 +811,21 @@ func (d *DB) ListFindingsForExport(f FindingFilter, ids []int64) ([]*DBFinding, 
 	defer rows.Close()
 
 	var out []*DBFinding
+	var scannedAffectedBytes int64
 	for rows.Next() {
+		if len(out) >= maxRows {
+			return nil, fmt.Errorf("%w: more than %d findings match; narrow the filter or select fewer findings", ErrFindingExportTooLarge, maxRows)
+		}
 		f := &DBFinding{}
 		var aidsJSON, affectedJSON string
 		if err := rows.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
 			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt,
 			&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &affectedJSON, &f.TrafficCount, &f.Report); err != nil {
 			return nil, err
+		}
+		scannedAffectedBytes += int64(len(affectedJSON))
+		if scannedAffectedBytes > maxAffectedURLBytes {
+			return nil, fmt.Errorf("%w: affected URLs exceed the %d-byte limit; narrow the filter or select fewer findings", ErrFindingExportTooLarge, maxAffectedURLBytes)
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
 		_ = json.Unmarshal([]byte(affectedJSON), &f.AffectedURLs)

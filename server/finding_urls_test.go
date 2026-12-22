@@ -184,6 +184,22 @@ func TestFindingsAPIAndPatchAffectedURLs(t *testing.T) {
 	}
 }
 
+// PG: the export endpoint rejects exports over the affected-URL byte budget
+// before staging findings, and does not return a file attachment.
+func TestFindingsExportRejectsOverLimitAffectedURLs(t *testing.T) {
+	s, f, req := trafficEvidenceServer(t)
+	if _, err := s.m.pg.Exec(`UPDATE findings SET affected_urls = ARRAY(SELECT 'https://app.example.test/' || repeat('a', 1900) || g::text FROM generate_series(1, 5000) g) WHERE id=$1`, f.FindingID); err != nil {
+		t.Fatal(err)
+	}
+	w := req("GET", fmt.Sprintf("/api/exploration/findings/export?scope=selected&ids=%d&format=json", f.FindingID), "")
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized export status=%d body=%s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "finding export too large") || w.Header().Get("Content-Disposition") != "" {
+		t.Fatalf("oversized export headers=%v body=%s", w.Header(), w.Body.String())
+	}
+}
+
 // PG: update_finding_report saves report and affected_urls in one transaction.
 // If the exploration-node payload sync fails, neither the report nor
 // affected_urls changes, so a new report cannot be left behind with stale

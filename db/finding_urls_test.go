@@ -2,6 +2,7 @@ package db
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -65,6 +66,70 @@ func TestNormalizeAffectedURLs(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := NormalizeAffectedURLs(tc.in); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("error = %v, want containing %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestListFindingsForExportBounds(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+	tk, err := d.CreateTask("finding export bounds", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(tk.ID)
+	es := d.Exploration(tk.ExplorationID)
+
+	urlsA := []string{"https://app.example.test/a/1", "https://app.example.test/a/2"}
+	urlsB := []string{"https://app.example.test/b/1"}
+	a, err := es.RecordFinding(t.Context(), RecordFindingInput{
+		TaskID: tk.ID, VulnClass: "IDOR", Severity: "high", Summary: "export bounds a", Worker: "test",
+		AffectedURLs: urlsA,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteFinding(a.FindingID)
+	b, err := es.RecordFinding(t.Context(), RecordFindingInput{
+		TaskID: tk.ID, VulnClass: "IDOR", Severity: "low", Summary: "export bounds b", Worker: "test",
+		AffectedURLs: urlsB,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteFinding(b.FindingID)
+
+	filter := FindingFilter{TaskID: strconv.FormatInt(tk.ID, 10)}
+	got, err := d.listFindingsForExport(filter, nil, 10, 1<<20)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("within limits: n=%d err=%v", len(got), err)
+	}
+	byID := map[int64][]string{}
+	for _, f := range got {
+		byID[f.ID] = f.AffectedURLs
+	}
+	if !slices.Equal(byID[a.FindingID], urlsA) || !slices.Equal(byID[b.FindingID], urlsB) {
+		t.Fatalf("within-limits affected URLs = %#v, want %#v and %#v", byID, urlsA, urlsB)
+	}
+
+	for _, tc := range []struct {
+		name     string
+		filter   FindingFilter
+		ids      []int64
+		maxRows  int
+		maxBytes int64
+	}{
+		{"row limit", filter, nil, 1, 1 << 20},
+		{"affected URL byte limit", filter, nil, 10, 1},
+		{"selected affected URL byte limit", FindingFilter{}, []int64{a.FindingID, b.FindingID}, 10, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := d.listFindingsForExport(tc.filter, tc.ids, tc.maxRows, tc.maxBytes); !errors.Is(err, ErrFindingExportTooLarge) {
+				t.Fatalf("err = %v, want ErrFindingExportTooLarge", err)
 			}
 		})
 	}
