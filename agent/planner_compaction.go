@@ -60,6 +60,10 @@ var (
 	plannerSummaryPathRe   = regexp.MustCompile(`(?:^|[\s"'` + "`" + `(])(/[A-Za-z0-9._~/{}\-]+)`)
 	plannerSummaryMethodRe = regexp.MustCompile(`\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b`)
 	plannerSummaryStatusRe = regexp.MustCompile(`\b([1-5][0-9]{2})\b`)
+	// Request targets, removed before the status is read. A path stops at ':',
+	// ',' and non-ASCII text, so "/admin:403" and "/admin返回403" keep it.
+	plannerSummaryTargetURLRe  = regexp.MustCompile(`(?i)[a-z][a-z0-9+.\-]*://[^\s"'<>/?#]*(/[A-Za-z0-9._~/{}%@+\-!$&*=\[\]]*)?([?#][^\s"'<>]*)?`)
+	plannerSummaryTargetPathRe = regexp.MustCompile(`(^|[\s"'` + "`" + `(\[=:])/[A-Za-z0-9._~/{}%@+\-!$&*=\[\]]*([?#][^\s"'<>]*)?`)
 )
 
 func plannerMapSlice(v any) ([]map[string]any, bool) {
@@ -133,7 +137,9 @@ func compactHeaderRouteFromText(summary string) (host, route, method string, sta
 	if m := plannerSummaryMethodRe.FindStringSubmatch(text); len(m) == 2 {
 		method = strings.ToUpper(m[1])
 	}
-	if m := plannerSummaryStatusRe.FindStringSubmatch(text); len(m) == 2 {
+	rest := plannerSummaryTargetURLRe.ReplaceAllString(text, " ")
+	rest = plannerSummaryTargetPathRe.ReplaceAllString(rest, "$1 ")
+	if m := plannerSummaryStatusRe.FindStringSubmatch(rest); len(m) == 2 {
 		status, _ = strconv.Atoi(m[1])
 	}
 	return host, route, method, status
