@@ -1,11 +1,6 @@
 package db
 
-import (
-	"net/url"
-	"sort"
-	"strconv"
-	"strings"
-)
+import "strconv"
 
 // directTaskContextCTE is the current task plus exactly its explicitly related
 // source tasks. It is deliberately non-recursive.
@@ -28,25 +23,19 @@ task_companies AS (
   JOIN context_tasks ctx ON ctx.task_id=ts.task_id
   WHERE ts.kind='company' AND ts.company_id IS NOT NULL AND ts.approved_by_operator=true
 ),
-target AS (
-  SELECT DISTINCT a.id, a.type,
-         COALESCE(a.url, a.domain, a.ip, a.app_name, a.root_domain, '') AS label
-  FROM assets a
-  JOIN task_scope ts ON (
-       (ts.kind='company'     AND a.company_id = ts.company_id)
-    OR (ts.kind='root_domain' AND a.root_domain = ts.domain)
-    OR (ts.kind='subdomain'   AND a.domain = ts.domain)
-    OR (ts.kind IN ('ip','cidr') AND ts.net >>= try_inet(a.ip))
-    OR (ts.kind='icp' AND (
-         lower(regexp_replace(COALESCE(a.icp,''), '[[:space:]]+', '', 'g')) = ts.value
-         OR lower(regexp_replace(COALESCE(a.app_icp,''), '[[:space:]]+', '', 'g')) = ts.value
-       ))
-  )
+scope_rows AS (
+  SELECT ts.*
+  FROM task_scope ts
   JOIN context_tasks ctx ON ctx.task_id=ts.task_id
   WHERE ` + declaredScopeFilter + `
-    AND (NOT EXISTS (SELECT 1 FROM task_companies)
-         OR a.company_id IS NULL
-         OR a.company_id IN (SELECT company_id FROM task_companies))
+),
+` + coverageScopeMatches + `,
+target AS (
+  SELECT a.id, a.type, a.label
+  FROM scope_matches a
+  WHERE NOT EXISTS (SELECT 1 FROM task_companies)
+     OR a.company_id IS NULL
+     OR a.company_id IN (SELECT company_id FROM task_companies)
 	UNION
 	SELECT a.id, a.type,
 	       COALESCE(a.url, a.domain, a.ip, a.app_name, a.root_domain, '') AS label
@@ -102,20 +91,39 @@ task_companies AS (
   JOIN context_tasks ctx ON ctx.task_id=ts.task_id
   WHERE ts.kind='company' AND ts.company_id IS NOT NULL AND ts.approved_by_operator=true
 ),
-target AS (
-  SELECT DISTINCT a.id
-  FROM assets a
-  JOIN task_scope ts ON ts.approved_by_operator=true AND (
-       (ts.kind='company'     AND a.company_id = ts.company_id)
-    OR (ts.kind='root_domain' AND a.root_domain = ts.domain)
-    OR (ts.kind='subdomain'   AND a.domain = ts.domain)
-    OR (ts.kind IN ('ip','cidr') AND (ts.net >>= try_inet(a.ip) OR ts.net >>= try_inet(a.domain)))
-    OR (ts.kind='icp' AND (
-         lower(regexp_replace(COALESCE(a.icp,''), '[[:space:]]+', '', 'g')) = ts.value
-         OR lower(regexp_replace(COALESCE(a.app_icp,''), '[[:space:]]+', '', 'g')) = ts.value
-       ))
-  )
+scope_rows AS (
+  SELECT ts.*
+  FROM task_scope ts
   JOIN context_tasks ctx ON ctx.task_id=ts.task_id
+  WHERE ts.approved_by_operator=true
+),
+scope_matches AS (
+  SELECT a.id, a.company_id
+  FROM scope_rows ts JOIN assets a ON a.company_id = ts.company_id
+  WHERE ts.kind='company'
+  UNION
+  SELECT a.id, a.company_id
+  FROM scope_rows ts JOIN assets a ON a.root_domain = ts.domain
+  WHERE ts.kind='root_domain'
+  UNION
+  SELECT a.id, a.company_id
+  FROM scope_rows ts JOIN assets a ON a.domain = ts.domain
+  WHERE ts.kind='subdomain'
+  UNION
+  SELECT a.id, a.company_id
+  FROM scope_rows ts JOIN assets a ON (ts.net >>= try_inet(a.ip) OR ts.net >>= try_inet(a.domain))
+  WHERE ts.kind IN ('ip','cidr')
+  UNION
+  SELECT a.id, a.company_id
+  FROM scope_rows ts JOIN assets a ON (
+       lower(regexp_replace(COALESCE(a.icp,''), '[[:space:]]+', '', 'g')) = ts.value
+       OR lower(regexp_replace(COALESCE(a.app_icp,''), '[[:space:]]+', '', 'g')) = ts.value
+  )
+  WHERE ts.kind='icp'
+),
+target AS (
+  SELECT a.id
+  FROM scope_matches a
   WHERE NOT EXISTS (SELECT 1 FROM task_companies)
      OR a.company_id IS NULL
      OR a.company_id IN (SELECT company_id FROM task_companies)
@@ -160,31 +168,10 @@ func (s *AssetStore) TaskCoverageWithSources(taskID int64) (*Coverage, error) {
 	cov := &Coverage{ByType: []CoverageByType{}}
 	_ = s.db.QueryRow(`WITH `+directTaskContextCTE+`
 SELECT count(*) FROM task_scope ts JOIN context_tasks ctx ON ctx.task_id=ts.task_id`, taskID).Scan(&cov.ScopeRows)
-	rows, err := s.db.Query(`WITH `+contextCoverageCTE+`
+	return s.readCoverage(cov, `WITH `+contextCoverageCTE+`
 SELECT target.type, count(*) AS total,
        count(*) FILTER (WHERE target.id IN (SELECT asset_id FROM tested)) AS tested
 FROM target GROUP BY target.type ORDER BY target.type`, taskID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var byType CoverageByType
-		if err := rows.Scan(&byType.Type, &byType.Total, &byType.Tested); err != nil {
-			return nil, err
-		}
-		cov.ByType = append(cov.ByType, byType)
-		cov.Denominator += byType.Total
-		cov.Tested += byType.Tested
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if cov.Denominator > 0 {
-		pct := float64(cov.Tested) / float64(cov.Denominator)
-		cov.Pct = &pct
-	}
-	return cov, nil
 }
 
 // ListUntestedAssetsWithSources is the direct-source-aware backlog query used
@@ -210,23 +197,11 @@ SELECT count(*) FROM target WHERE target.id NOT IN (SELECT asset_id FROM tested)
 	pageArgs := append(append([]any{}, args...), limit, offset)
 	limitPosition := strconv.Itoa(len(args) + 1)
 	offsetPosition := strconv.Itoa(len(args) + 2)
-	rows, err := s.db.Query(`WITH `+contextCoverageCTE+`
+	out, err := queryList(s.db, scanCoverageAsset, `WITH `+contextCoverageCTE+`
 SELECT target.id, target.type, target.label FROM target
 WHERE target.id NOT IN (SELECT asset_id FROM tested)`+typeFilter+`
 ORDER BY target.id LIMIT $`+limitPosition+` OFFSET $`+offsetPosition, pageArgs...)
-	if err != nil {
-		return nil, total, err
-	}
-	defer rows.Close()
-	out := []CoverageAsset{}
-	for rows.Next() {
-		var asset CoverageAsset
-		if err := rows.Scan(&asset.ID, &asset.Type, &asset.Label); err != nil {
-			return nil, total, err
-		}
-		out = append(out, asset)
-	}
-	return out, total, rows.Err()
+	return out, total, err
 }
 
 // HostsByTaskWithSources resolves exact HTTP host candidates from assets that
@@ -235,7 +210,12 @@ ORDER BY target.id LIMIT $`+limitPosition+` OFFSET $`+offsetPosition, pageArgs..
 // used for destructive task cleanup; HostsByTask intentionally retains that
 // narrower, task-owned behavior.
 func (s *AssetStore) HostsByTaskWithSources(taskID int64) ([]string, error) {
-	rows, err := s.db.Query(`WITH `+directTaskContextCTE+`,
+	return s.queryHosts(`WITH `+directTaskContextCTE+`,
+scope_rows AS (
+  SELECT ts.*
+  FROM task_scope ts
+  JOIN context_tasks ctx ON ctx.task_id=ts.task_id
+),
 context_assets AS (
   SELECT DISTINCT a.id
   FROM assets a
@@ -246,19 +226,28 @@ context_assets AS (
   JOIN exploration_nodes en ON en.id=ea.node_id
   JOIN context_tasks ctx ON ctx.exploration_id=en.exploration_id
   UNION
-  SELECT DISTINCT a.id
-  FROM assets a
-  JOIN task_scope ts ON (
-       (ts.kind='company'     AND a.company_id=ts.company_id)
-    OR (ts.kind='root_domain' AND a.root_domain=ts.domain)
-    OR (ts.kind='subdomain'   AND a.domain=ts.domain)
-    OR (ts.kind IN ('ip','cidr') AND ts.net >>= try_inet(a.ip))
-    OR (ts.kind='icp' AND (
-         lower(regexp_replace(COALESCE(a.icp,''), '[[:space:]]+', '', 'g')) = ts.value
-         OR lower(regexp_replace(COALESCE(a.app_icp,''), '[[:space:]]+', '', 'g')) = ts.value
-       ))
+  SELECT a.id
+  FROM scope_rows ts JOIN assets a ON a.company_id = ts.company_id
+  WHERE ts.kind='company'
+  UNION
+  SELECT a.id
+  FROM scope_rows ts JOIN assets a ON a.root_domain = ts.domain
+  WHERE ts.kind='root_domain'
+  UNION
+  SELECT a.id
+  FROM scope_rows ts JOIN assets a ON a.domain = ts.domain
+  WHERE ts.kind='subdomain'
+  UNION
+  SELECT a.id
+  FROM scope_rows ts JOIN assets a ON ts.net >>= try_inet(a.ip)
+  WHERE ts.kind IN ('ip','cidr')
+  UNION
+  SELECT a.id
+  FROM scope_rows ts JOIN assets a ON (
+       lower(regexp_replace(COALESCE(a.icp,''), '[[:space:]]+', '', 'g')) = ts.value
+       OR lower(regexp_replace(COALESCE(a.app_icp,''), '[[:space:]]+', '', 'g')) = ts.value
   )
-  JOIN context_tasks ctx ON ctx.task_id=ts.task_id
+  WHERE ts.kind='icp'
 )
 SELECT COALESCE(a.domain,''), COALESCE(a.ip,''), COALESCE(a.url,'')
 FROM assets a JOIN context_assets ctx ON ctx.id=a.id
@@ -273,35 +262,4 @@ WHERE NOT EXISTS (
         JOIN context_tasks tctx ON tctx.task_id=tc.task_id
         WHERE tc.kind='company' AND tc.company_id IS NOT NULL AND tc.approved_by_operator=true
       )`, taskID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	hosts := map[string]struct{}{}
-	add := func(host string) {
-		host = strings.TrimSpace(strings.ToLower(host))
-		if host != "" {
-			hosts[host] = struct{}{}
-		}
-	}
-	for rows.Next() {
-		var domain, ip, rawURL string
-		if err := rows.Scan(&domain, &ip, &rawURL); err != nil {
-			return nil, err
-		}
-		add(domain)
-		add(ip)
-		if parsed, err := url.Parse(rawURL); err == nil {
-			add(parsed.Hostname())
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	out := make([]string, 0, len(hosts))
-	for host := range hosts {
-		out = append(out, host)
-	}
-	sort.Strings(out)
-	return out, nil
 }

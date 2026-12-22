@@ -43,6 +43,9 @@ func jsonResult(v any) (actool.Result, error) {
 func (s *Server) hostTools(ctx context.Context) ([]actool.CoreTool, map[string][]string) {
 	tools := append(s.m.HostTools(), s.orchestrationTools()...)
 	tools = append(tools, s.dnslogTool())
+	if s.m != nil && s.m.oob != nil && s.m.oob.store != nil {
+		tools = append(tools, s.oobProbeTool())
+	}
 	tools = append(tools, s.findingRetestTools()...)
 	tools = append(tools, s.platformTools()...) // platform operation tools (create/edit skills/tools/MCP, for Auto)
 	if agent.SandboxContextMissing(ctx) {
@@ -456,11 +459,11 @@ func (s *Server) toolAddHint() actool.CoreTool {
 
 func (s *Server) toolGetWorkerTrace() actool.CoreTool {
 	return roTool("get_task_worker_trace",
-		"View how one work (intent) in the given task ran: get_task_worker_trace(task_id, intent_id) shows step summaries; then pass step_ids=[...] to fetch the full content of those steps (at most 5 per call; passing more returns only the first 5).",
+		"View how one work (intent) in the given task ran: get_task_worker_trace(task_id, intent_id) shows step summaries; then pass step_ids=[...] to fetch the full content of those steps (at most 12 per call; long ones are shortened when read together, fetch such a step alone to get it in full).",
 		objSchema(map[string]any{
 			"task_id":   strParam("task id"),
 			"intent_id": map[string]any{"type": "integer", "description": "intent id (the work within that task)"},
-			"step_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "optional: step ids to fetch full content for (at most 5 per call; passing more returns only the first 5, the rest are listed in omitted_step_ids)"},
+			"step_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "optional: step ids to fetch full content for (at most 12 per call; the rest are listed in omitted_step_ids)"},
 		}, "task_id", "intent_id"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			return s.delegateToTask(ctx, in, (*agent.ToolSet).GetWorkerTraceTool)
@@ -897,8 +900,8 @@ type promptReseedStore interface {
 }
 
 const (
-	plannerPromptReseedFlag = "planner_prompt_compact_realistic_v4"
-	workerPromptReseedFlag  = "worker_prompt_compact_v7"
+	plannerPromptReseedFlag = "planner_prompt_compact_realistic_v8"
+	workerPromptReseedFlag  = "worker_prompt_compact_v9"
 )
 
 // reseedPromptDefault appends the current code default as a new prompt version
@@ -937,23 +940,23 @@ func reseedPromptDefault(pg promptReseedStore, agentKey, flag, logFailure, logSu
 }
 
 // reseedPlannerPrompt refreshes the planner prompt to the current code default,
-// adding the worker debrief guidance (never re-dispatch a FALSIFIED_CLAIMS
+// adding the wire-tool RaceHTTP guidance (never re-dispatch a FALSIFIED_CLAIMS
 // hypothesis without new evidence, prioritize OBSERVED_DELTAS and
 // ADJACENT_PIVOTS). Bump the flag whenever the default changes materially.
 func (s *Server) reseedPlannerPrompt() {
 	reseedPromptDefault(s.m.pg, "planner", plannerPromptReseedFlag,
 		"[prompts] failed to refresh planner prompt to the new default: %v",
-		"[prompts] planner prompt: appended a new default version (worker debrief guidance, one-time)")
+		"[prompts] planner prompt: appended a new default version (wire tools / RaceHTTP guidance, one-time)")
 }
 
 // reseedWorkerPrompt refreshes the worker prompt to the current code default,
-// adding the falsification-first, mutation-budget, mandatory-oracle, and
+// adding the RaceHTTP concurrency rule, falsification-first, mutation-budget, mandatory-oracle, and
 // structured-identifier discipline. Bump the flag whenever the default changes
 // materially.
 func (s *Server) reseedWorkerPrompt() {
 	reseedPromptDefault(s.m.pg, "worker", workerPromptReseedFlag,
 		"[prompts] failed to refresh worker prompt to the new default: %v",
-		"[prompts] worker prompt: appended a new default version (falsification-first discipline, one-time)")
+		"[prompts] worker prompt: appended a new default version (RaceHTTP / falsification-first discipline, one-time)")
 }
 
 // reporterToolCallMessage must unconditionally require reading get_finding_traffic once before writing the report.

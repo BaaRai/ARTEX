@@ -211,12 +211,13 @@ DOCKER_HOST_OS="$(uname -s)"
 DOCKER_SOCK_RESOLVED=""
 DOCKER_ENGINE_PODMAN=0
 resolve_docker_sock(){
-  local sock="" engine="" ctx_host="" mount=""
+  local sock="" engine="" ctx_host="" mount="" pipe=""
   DOCKER_SOCK_RESOLVED=""
   DOCKER_ENGINE_PODMAN=0
   case "${DOCKER_HOST:-}" in
     "") ;;
     unix://*) sock="${DOCKER_HOST#unix://}" ;;
+    npipe://*) pipe="$DOCKER_HOST" ;;
     *) die "the sandbox runner needs a local Unix Docker socket, but DOCKER_HOST=${DOCKER_HOST} cannot be mounted into a container. Unset DOCKER_HOST or point it at a unix:// socket" ;;
   esac
 
@@ -231,7 +232,7 @@ resolve_docker_sock(){
 
   # Podman advertises a Docker-compatible socket; ask it where its API socket
   # actually is instead of assuming the Docker default.
-  if [ "$DOCKER_ENGINE_PODMAN" = 1 ] && [ -z "$sock" ]; then
+  if [ "$DOCKER_ENGINE_PODMAN" = 1 ] && [ -z "$sock" ] && [ -z "$pipe" ]; then
     if command -v podman >/dev/null 2>&1; then
       sock="$(podman info --format '{{.Host.RemoteSocket.Path}}' 2>/dev/null || true)"
     fi
@@ -243,12 +244,23 @@ resolve_docker_sock(){
   # register one there. A tcp:// or ssh:// context is a remote engine whose
   # socket cannot be mounted, so refuse it rather than mounting an unrelated
   # local socket.
-  if [ -z "$sock" ] && [ "$DOCKER_ENGINE_PODMAN" = 0 ] && command -v docker >/dev/null 2>&1; then
+  if [ -z "$sock" ] && [ -z "$pipe" ] && [ "$DOCKER_ENGINE_PODMAN" = 0 ] && command -v docker >/dev/null 2>&1; then
     ctx_host="$(docker context inspect --format '{{ .Endpoints.docker.Host }}' 2>/dev/null || true)"
     case "$ctx_host" in
       "") ;;
       unix://*) sock="${ctx_host#unix://}" ;;
+      npipe://*) pipe="$ctx_host" ;;
       *) die "the active Docker context points at ${ctx_host}, which cannot be mounted into a container. Switch to a local context ('docker context use default') or set DOCKER_HOST=unix:///path/to.sock and rerun" ;;
+    esac
+  fi
+
+  # Docker Desktop on Windows: the CLI reaches the engine over a named pipe, which
+  # has no host socket to check, but the engine runs in a VM and mounts its own
+  # /var/run/docker.sock, as on macOS. Outside Windows a named pipe is not local.
+  if [ -n "$pipe" ]; then
+    case "$DOCKER_HOST_OS" in
+      MINGW*|MSYS*|CYGWIN*) DOCKER_SOCK_RESOLVED="$DOCKER_DEFAULT_SOCK"; return 0 ;;
+      *) die "the Docker endpoint ${pipe} cannot be mounted into a container; point DOCKER_HOST or the active context at a unix:// socket" ;;
     esac
   fi
   [ -n "$sock" ] || sock="$DOCKER_DEFAULT_SOCK"
@@ -308,6 +320,30 @@ ensure_docker_engine(){
   resolve_docker_sock
 }
 
+# use_desktop_overlay_on_windows layers docker-compose.desktop.yml, without which
+# Docker Desktop's bind mounts fail the agent isolation self-test (see README,
+# "Docker Desktop on Windows and macOS"). COMPOSE_FILE in .env keeps the overlay
+# for update.sh and manual compose commands too.
+use_desktop_overlay_on_windows(){
+  case "$DOCKER_HOST_OS" in
+    MINGW*|MSYS*|CYGWIN*) ;;
+    *) return 0 ;;
+  esac
+  # Every form Compose's .env parser accepts, so an existing selection is kept.
+  local assignment='^[[:space:]]*(export[[:space:]]+)?COMPOSE_FILE[[:space:]]*[=:]'
+  if ! grep -Eq "$assignment" .env 2>/dev/null; then
+    # A host key means a bind-mount deployment already ran here; the overlay's empty
+    # volumes would leave it without its secret key and data.
+    if [ -n "$(ls -A keys 2>/dev/null)" ]; then
+      warn "existing ./keys found: not switching to docker-compose.desktop.yml; seed its volumes first (README, \"Docker Desktop on Windows and macOS\"), then set COMPOSE_FILE in .env"
+      return 0
+    fi
+    # Quoted: backup.sh and reset-password.sh source .env, where a bare ';' ends the command.
+    set_env COMPOSE_FILE "'docker-compose.yml;docker-compose.desktop.yml'"
+  fi
+  ok "Docker Desktop on Windows: using $(grep -E "$assignment" .env | tail -n1 | sed -E "s/${assignment}[[:space:]]*//")"
+}
+
 # ── 1) All-Docker ───────────────────────────────
 install_docker(){
   ensure_docker
@@ -330,6 +366,7 @@ install_docker(){
   stamp_version
   ensure_runner_token
   persist_docker_sock
+  use_desktop_overlay_on_windows
   info "building the panel and the sandbox images from this checkout..."
   "${COMPOSE_CMD[@]}" build artex artex-runner
   "${COMPOSE_CMD[@]}" --profile build-only build artex-worker artex-egress-proxy

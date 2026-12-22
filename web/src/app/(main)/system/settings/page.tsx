@@ -145,7 +145,16 @@ export default function SystemSettingsPage() {
 
   const trafficSave = useMutation({
     mutationFn: (v: boolean) => api.setSettings({ traffic_capture: v }),
-    onSuccess: apply,
+    onSuccess: (s) => {
+      apply(s);
+      if (s.browser_sync === "failed") {
+        toast.warning(
+          t(
+            "Traffic capture saved, but the browser MCP could not be updated and does not follow it. See the server log.",
+          ),
+        );
+      }
+    },
     onError: (_, v) => dispatch({ type: "switchChanged", key: "trafficCapture", value: !v }), // revert on failure
   });
   const toggleTraffic = (v: boolean) => {
@@ -358,7 +367,7 @@ export default function SystemSettingsPage() {
               <br />
               {rich(
                 t(
-                  "When off (default) no traffic is recorded: the agent does <b>not</b> receive proxy configuration or traffic tools, and the prompt contains <b>no</b> proxy-related content. Agents are rebuilt immediately after switching.",
+                  "On by default. When off no traffic is recorded: the agent does <b>not</b> receive proxy configuration or traffic tools, and the prompt contains <b>no</b> proxy-related content. Agents are rebuilt immediately after switching.",
                 ),
               )}
             </CardDescription>
@@ -440,7 +449,7 @@ export default function SystemSettingsPage() {
             <CardDescription id="agent-traffic-binding-description">
               {rich(
                 t(
-                  "Off by default. When enabled, the report agent triggered on vulnerability creation reviews existing HTTP requests/responses and links the matching traffic before writing the report. <b>Reading packets and the extra tool calls increase token consumption.</b>",
+                  "On by default. When enabled, the report agent triggered on vulnerability creation reviews existing HTTP requests/responses and links the matching traffic before writing the report. <b>Reading packets and the extra tool calls increase token consumption.</b>",
                 ),
               )}
               <br />
@@ -614,7 +623,7 @@ export default function SystemSettingsPage() {
               <br />
               {rich(
                 t(
-                  "Sources: <b>DuckDuckGo (ddgs)</b> (no key needed), <b>Brave (free tier)</b> (requires a Brave API Key), <b>Tavily</b> (requires a Tavily API Key) or <b>DeepSeek</b> (reuses the current LLM config). When the master switch is off, the per-agent web search switches are unavailable.",
+                  "Sources: <b>DuckDuckGo (ddgs)</b> (no key needed), <b>Brave</b> (requires a Brave API Key), <b>Tavily</b> (requires a Tavily API Key), <b>Keenable</b> (no key needed; a key raises the limit) or <b>DeepSeek</b> (reuses the current LLM config). When the master switch is off, the per-agent web search switches are unavailable.",
                 ),
               )}
             </CardDescription>
@@ -653,7 +662,7 @@ export default function SystemSettingsPage() {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="ddgs">{t("DuckDuckGo (ddgs · free, no key)")}</SelectItem>
-                    <SelectItem value="brave-free">{t("Brave (free tier · requires key)")}</SelectItem>
+                    <SelectItem value="brave-free">{t("Brave (requires key)")}</SelectItem>
                     <SelectItem value="tavily">{t("Tavily (requires key)")}</SelectItem>
                     <SelectItem value="keenable">{t("Keenable (keyless, optional key)")}</SelectItem>
                     <SelectItem value="deepseek">{t("DeepSeek (official)")}</SelectItem>
@@ -691,7 +700,7 @@ export default function SystemSettingsPage() {
               <div className="flex flex-col gap-2">
                 <Label htmlFor="brave-key" className="text-sm font-normal text-muted-foreground">
                   Brave Search API Key
-                  {braveKeySet && <span className="ml-2 text-xs text-emerald-500">{t("Configured")}</span>}
+                  {braveKeySet && <span className="ms-2 text-xs text-emerald-500">{t("Configured")}</span>}
                 </Label>
                 <div className="flex items-center gap-2">
                   <Input
@@ -719,7 +728,9 @@ export default function SystemSettingsPage() {
                   </p>
                 )}
                 <p className="text-muted-foreground text-xs">
-                  {t("The free tier allows about 2,000 queries/month. Get a key at https://brave.com/search/api/.")}
+                  {t(
+                    "Brave's Search API is paid: a card is required, and a monthly credit covers light use. Get a key at https://brave.com/search/api/.",
+                  )}
                 </p>
               </div>
             )}
@@ -728,7 +739,7 @@ export default function SystemSettingsPage() {
               <div className="flex flex-col gap-2">
                 <Label htmlFor="tavily-key" className="text-sm font-normal text-muted-foreground">
                   Tavily Search API Key
-                  {tavilyKeySet && <span className="ml-2 text-xs text-emerald-500">{t("Configured")}</span>}
+                  {tavilyKeySet && <span className="ms-2 text-xs text-emerald-500">{t("Configured")}</span>}
                 </Label>
                 <div className="flex items-center gap-2">
                   <Input
@@ -769,7 +780,7 @@ export default function SystemSettingsPage() {
               <div className="flex flex-col gap-2">
                 <Label htmlFor="keenable-key" className="text-sm font-normal text-muted-foreground">
                   {t("Keenable Search API Key (optional)")}
-                  {keenableKeySet && <span className="ml-2 text-xs text-emerald-500">{t("Configured")}</span>}
+                  {keenableKeySet && <span className="ms-2 text-xs text-emerald-500">{t("Configured")}</span>}
                 </Label>
                 <div className="flex items-center gap-2">
                   <Input

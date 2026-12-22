@@ -53,6 +53,7 @@ const transpile = (file) =>
 const sources = {
   "@/lib/auth": output,
   "@/lib/api-fetch": transpile("../src/lib/api-fetch.ts"),
+  "@/lib/chunked-upload": transpile("../src/lib/chunked-upload.ts"),
   "@/lib/api": transpile("../src/lib/api.ts"),
 };
 

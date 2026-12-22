@@ -30,8 +30,15 @@ func (o *planningOutcome) set(w planningWait) { o.mu.Lock(); defer o.mu.Unlock()
 func (o *planningOutcome) get() *planningWait { o.mu.Lock(); defer o.mu.Unlock(); return o.wait }
 
 type PlanningNoProgressError struct {
-	Detail    string
-	Retryable bool
+	Detail              string
+	Retryable           bool
+	FrontierGatePayload string
+	// TimedOut marks a round that ended by its own run budget (the harness
+	// terminal reason ReasonTimeout) rather than by a dead end. It is a
+	// timeout, so the round is retried with backoff instead of parking the
+	// task in needs_attention, but it is not Retryable: the next attempt waits
+	// for its scheduled check, it does not start immediately.
+	TimedOut bool
 }
 
 func (e *PlanningNoProgressError) Error() string {
@@ -77,7 +84,7 @@ func (p *planningProvider) Stream(ctx context.Context, req llm.CompletionRequest
 }
 
 func (t *ToolSet) reportPlanningWait() actool.CoreTool {
-	return t.writeExpTool("report_planning_wait", "When no ready or running work remains, report why ALL remaining useful steps depend on specific existing prerequisites. Cite same-task delayed/paused/blocked intents, or confirmed blocked facts with evidence and revisit_condition. This records a wait only, never goal completion; ordinary prose is insufficient.", obj(map[string]any{
+	return t.writeExpTool("report_planning_wait", "When no ready or running work remains, report why ALL remaining useful steps depend on specific existing prerequisites. For a future clock time or service window, first create the future work with add_intent(not_before=<RFC3339 with timezone>), reusing an existing matching future intent; then cite that scheduled intent (and any other real prerequisites) here. Cite same-task future-scheduled/paused/blocked intents, or confirmed blocked facts with evidence and revisit_condition. This records a wait only, never goal completion; ordinary prose is insufficient; if other authorized work is ready, dispatch it instead of waiting.", obj(map[string]any{
 		"prerequisite_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "minItems": 1, "maxItems": 32},
 		"reason":           str("Explain which unmet goal needs each cited prerequisite and why no independent authorized step can run now."),
 	}, "prerequisite_ids", "reason"), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
@@ -145,6 +152,25 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 			err = ctx.Err()
 			break
 		}
+		var veto *FrontierCompletenessVetoError
+		if errors.As(err, &veto) {
+			if attempt == 1 {
+				// Defensive bound: never loop past one retry per round, and do
+				// not stall cells whose guidance was never delivered yet.
+				p.unmarkFrontierSpotsPrompted(taskID, ts, veto.Spots)
+				return false, reason, nil
+			}
+			if emit != nil {
+				emit(db.Activity{
+					Worker:  "planner",
+					Kind:    "text",
+					Summary: fmt.Sprintf("Frontier completeness gate vetoed early stop (%d uncovered blind spots); retrying once", len(veto.Spots)),
+					Detail:  veto.Payload,
+				})
+			}
+			triggers = append(append([]TriggerEvent(nil), triggers...), TriggerEvent{Kind: "uncovered_frontier_gate", Detail: veto.Payload})
+			continue
+		}
 		var empty *PlanningNoProgressError
 		if !errors.As(err, &empty) || !empty.Retryable || attempt == 1 {
 			break
@@ -153,6 +179,9 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 			emit(db.Activity{Worker: "planner", Kind: "text", IsError: true, Summary: "Empty planning round detected; retrying once with the observed queue and tool failures", Detail: err.Error()})
 		}
 		triggers = append(append([]TriggerEvent(nil), triggers...), TriggerEvent{Kind: "planning_recovery", Detail: err.Error()})
+		if empty.FrontierGatePayload != "" {
+			triggers = append(triggers, TriggerEvent{Kind: "uncovered_frontier_gate", Detail: empty.FrontierGatePayload})
+		}
 	}
 	if parentCtx.Err() != nil {
 		return false, reason, parentCtx.Err()
@@ -181,7 +210,15 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	var empty *PlanningNoProgressError
 	if errors.As(err, &empty) {
 		state = "stalled"
-		if !empty.Retryable {
+		switch {
+		case empty.TimedOut:
+			// The round ran out of its run budget: that is a timeout, not a
+			// dead end. RecordPlanningRetry stores the row with its next
+			// check, so the engine wakes the task again instead of parking
+			// it in needs_attention with no timer.
+			state = "retrying"
+			nextPtr = nil
+		case !empty.Retryable:
 			state = "needs_attention"
 			nextPtr = nil
 		}
@@ -236,9 +273,13 @@ func (p *Planner) checkPlanningProgress(ctx context.Context, ts *db.ExplorationS
 		return ts.SavePlanningProgress(ctx, after, "active", "Verified runnable/running work or worker completion", nil)
 	}
 	if w := tools.planningOutcome.get(); w != nil {
-		next, err := ts.ValidatePlanningWait(ctx, w.IDs, w.Reason, time.Now())
+		now := time.Now()
+		next, hasScheduled, err := ts.ValidatePlanningWaitKind(ctx, w.IDs, w.Reason, now)
 		if err == nil {
-			return ts.SavePlanningProgress(ctx, after, "waiting", w.Reason, &next)
+			if hasScheduled {
+				return ts.SavePlanningProgress(ctx, after, "waiting", w.Reason, &next)
+			}
+			return ts.SaveStaticPlanningWait(ctx, after, w.Reason, now)
 		}
 		toolErrors = append(toolErrors, "waiting declaration became invalid: "+err.Error())
 	}
@@ -255,7 +296,7 @@ func (p *Planner) checkPlanningProgress(ctx context.Context, ts *db.ExplorationS
 	if refused {
 		detail = "provider refused the request; do not automatically retry. " + detail
 	}
-	return &PlanningNoProgressError{Detail: detail, Retryable: !refused && terminal == harness.ReasonCompleted && (after.OpenGoals > 0 || uncovered > 0 || candidatesOmitted)}
+	return &PlanningNoProgressError{Detail: detail, Retryable: !refused && terminal == harness.ReasonCompleted && (after.OpenGoals > 0 || uncovered > 0 || candidatesOmitted), TimedOut: !refused && terminal == harness.ReasonTimeout}
 }
 
 const planningRoundContract = `
@@ -264,5 +305,6 @@ Large-graph planning contract:
 - planning_continuations and list_planning_continuations search old checkpoints and blocker facts beyond recent windows. Read node_detail and validate current relevance before continuing; a candidate is not permission to repeat work.
 - Round acceptance: when an unmet goal has no ready/running work, dispatch useful authorized non-duplicate work or call report_planning_wait with existing prerequisite IDs. A normal response alone is not progress. Never duplicate paused or scheduled work to satisfy a dispatch count.
 - If all remaining steps depend on a real prerequisite, explain why no independent step is available. Waiting never proves completion. Do not mark an unmet goal done to end a round.
+- Scheduling and waiting: when the next action must wait for a future clock time or window (a checkpoint, service-hours gate, or rate window), create that future work with add_intent(not_before=<RFC3339 timestamp with timezone>). Before adding it, reuse an existing matching future intent instead of duplicating it. Only when no ready or running work remains, call report_planning_wait citing the scheduled intent(s) and all relevant prerequisites; if other authorized work is ready, continue dispatching it and do not register a wait. Never create a worker intent whose plan is to sleep or poll until the time arrives: a worker run has a fixed wall-clock budget and sleeping consumes it, ending as exhausted. report_planning_wait accepts only future-scheduled, paused, or blocked intents, or confirmed blocked facts with evidence and revisit_condition.
 - Record incomplete work with checkpoint, and externally blocked work with evidence and revisit_condition. Budget exhaustion is incomplete work, not a negative result. The planner dispatches remaining execution through add_intent.
 `

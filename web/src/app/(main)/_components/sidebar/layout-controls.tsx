@@ -1,6 +1,6 @@
 "use client";
 
-import { type ReactNode, useEffect, useId, useState } from "react";
+import { type ComponentRef, type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -38,6 +38,9 @@ export function LayoutControls({
   readonly children: ReactNode;
 }) {
   const id = useId();
+  // The profile button is an anchor, so Radix has no popover trigger to refocus on Escape.
+  const restoreFocus = useRef(false);
+  const profileButton = useRef<ComponentRef<typeof PopoverAnchor>>(null);
   const [version, setVersion] = useState("");
   useEffect(() => {
     if (!open || version) return;
@@ -127,8 +130,19 @@ export function LayoutControls({
 
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
-      <PopoverAnchor asChild>{children}</PopoverAnchor>
+      <PopoverAnchor ref={profileButton} asChild>
+        {children}
+      </PopoverAnchor>
       <PopoverContent
+        onEscapeKeyDown={() => {
+          restoreFocus.current = true;
+        }}
+        onCloseAutoFocus={(event) => {
+          if (!restoreFocus.current) return;
+          restoreFocus.current = false;
+          event.preventDefault();
+          profileButton.current?.focus();
+        }}
         side={side}
         align="end"
         sideOffset={16}

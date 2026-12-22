@@ -96,6 +96,14 @@ func (f *fakeBackend) Exec(_ context.Context, taskID string, req ExecRequest) (E
 	f.lastExecReq = req
 	return ExecResponse{ExitCode: 0, Stdout: "ran:" + strings.Join(req.Argv, " "), DurationMS: 5}, nil
 }
+func (f *fakeBackend) CancelExec(_ context.Context, taskID, _ string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.workers[taskID] {
+		return fmt.Errorf("%w: %s", ErrNotFound, taskID)
+	}
+	return nil
+}
 func (f *fakeBackend) Kill(_ context.Context, taskID string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -482,6 +490,34 @@ func TestComposeLandlockSettings(t *testing.T) {
 		const want = "${ARTEX_LANDLOCK:-enforce}"
 		if got := project.Services["artex-runner"].Environment[EnvLandlockMode]; got != want {
 			t.Errorf("%s: %s = %q, want %q", file, EnvLandlockMode, got, want)
+		}
+	}
+}
+
+func TestComposeCostBudgetEnvForwarding(t *testing.T) {
+	wantVars := []string{
+		"ARTEX_TASK_BUDGET_COST",
+		"ARTEX_TASK_BUDGET_USD",
+		"ARTEX_INTENT_BUDGET_COST",
+		"ARTEX_INTENT_BUDGET_USD",
+	}
+	for _, file := range []string{"docker-compose.yml", "docker-compose.ghcr.yml"} {
+		raw, err := os.ReadFile("../" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var project struct {
+			Services map[string]struct{ Environment map[string]string }
+		}
+		if err := yaml.Unmarshal(raw, &project); err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
+		env := project.Services["artex"].Environment
+		for _, k := range wantVars {
+			want := "${" + k + ":-}"
+			if got := env[k]; got != want {
+				t.Errorf("%s: artex environment %s = %q, want %q", file, k, got, want)
+			}
 		}
 	}
 }

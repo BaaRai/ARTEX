@@ -316,7 +316,7 @@ function JudgeCard() {
                 placeholder={t("Leave empty to use the built-in template")}
                 spellCheck={false}
               />
-              <p className="text-right text-[11px] text-muted-foreground">
+              <p className="text-end text-[11px] text-muted-foreground">
                 {t("{count} chars", { count: cfg.prompt.length })}
               </p>
             </CardContent>
@@ -740,6 +740,8 @@ export default function InterceptPage() {
                               size="icon"
                               variant="ghost"
                               className="h-7 w-7"
+                              aria-label={t("Edit")}
+                              title={t("Edit")}
                               onClick={() => dispatch({ type: "editRuleOpened", rule })}
                               disabled={!rulesFresh}
                             >
@@ -749,6 +751,8 @@ export default function InterceptPage() {
                               size="icon"
                               variant="ghost"
                               className="h-7 w-7 text-destructive hover:text-destructive"
+                              aria-label={t("Delete")}
+                              title={t("Delete")}
                               disabled={!rulesRead.seen}
                               onClick={() => handleDelete(rule.id)}
                             >

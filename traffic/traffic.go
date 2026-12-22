@@ -34,6 +34,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/oob"
 	"github.com/Autumn-27/artex/traffic/rewrite"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
@@ -301,14 +302,27 @@ type Traffic struct {
 	// verifyFingerprintTLS is nil in production, where x509.Certificate.Verify
 	// uses system roots. Tests may replace only the verifier, not route behavior.
 	verifyFingerprintTLS func(*x509.Certificate, x509.VerifyOptions) error
-	// flowTasks keeps the task id captured at request time, so a response
-	// recorded after the client connection closed still carries it.
-	flowTasks        sync.Map // flowKey -> string
+	// flowTasks keeps the task and optional Bash call attribution captured at
+	// request time, so a response recorded after the client connection closed
+	// still carries it.
+	flowTasks        sync.Map // flowKey -> flowAttribution
 	flowStarts       sync.Map // flowKey -> time.Time
 	fingerprintFlows sync.Map // flowKey -> *upstreamRoute
+	// fingerprintReqs keeps the context of the request a fingerprint client
+	// connection has in flight, and originClosed the client connections whose
+	// upstream connection closed while that request was still live. fpMu
+	// serializes updates against connClosed so an upstream-close mark cannot be
+	// recreated after connection cleanup.
+	fpMu            sync.Mutex
+	fingerprintReqs sync.Map // ClientConn.Id -> context.Context
+	originClosed    sync.Map // ClientConn.Id -> struct{}
 	// captureToken authenticates the capture marker of a sandbox egress
 	// proxy (CaptureToken).
 	captureToken string
+	// oob, when set, correlates active task OOB tokens found in outgoing
+	// request URL/headers/body with the recorded exchange id and contributes
+	// callback signals to passive scans.
+	oob atomic.Pointer[oob.Store]
 	// taskAuthKey signs per-task local attribution credentials (TaskProxyURL),
 	// kept distinct from captureToken so local Bash cannot forge artex-capture
 	// chains or another task's task_id.
@@ -335,6 +349,12 @@ type Traffic struct {
 	// produced no HTTP response (wire tool dial/read errors). Protected by
 	// observerMu.
 	transportObservers []func(Observed)
+	// causal is the passive causal signal analyzer fed from observed traffic.
+	causal atomic.Pointer[CausalAnalyzer]
+	// causalGen advances when recorded traffic is deleted; causalPublishMu
+	// serializes causal observation publication with that invalidation.
+	causalGen       atomic.Uint64
+	causalPublishMu sync.Mutex
 	// snaps keeps the original of each request a rule rewrote until its
 	// exchange is recorded (rewrite_flow.go). Nil on the zero value.
 	snaps *snapTable
@@ -348,6 +368,9 @@ type Traffic struct {
 	// via StartTransparentTCP (P4.1b).
 	transparentMu sync.Mutex
 	transparent   *transparentServer
+	// bashLoop tracks active Bash calls and preempts stagnant proxy loops.
+	bashLoopOnce sync.Once
+	bashLoop     atomic.Pointer[BashLoopGuard]
 }
 
 // Open initializes the traffic tree, blob store and SQLite index under dir.
@@ -474,6 +497,7 @@ func Open(dir, addr string) (*Traffic, error) {
 	})
 	p.AddAddon(&sink{t: t})
 	t.proxy = p
+	t.causal.Store(NewCausalAnalyzer())
 	t.sweeping.Go(t.sweepSnapshots) // stops on t.closed; Close waits for it
 	return t, nil
 }
@@ -878,6 +902,10 @@ type sink struct {
 	bypass  sync.Map // flowKey of a replay flow bypassing rewrite rules -> struct{}
 }
 
+// errOriginClosed stands in for the cancellation a fingerprint request gets when
+// the origin closed its connection without an answer (upstreamClosed).
+var errOriginClosed = fmt.Errorf("target closed the connection before it answered: %w", io.ErrUnexpectedEOF)
+
 // reportFingerprintOriginFailure preserves a transport failure that
 // go-mitmproxy will turn into its own 502. The fingerprint caller can then
 // distinguish that synthetic response from a real 502 returned by the origin.
@@ -891,6 +919,16 @@ func (t *Traffic) reportFingerprintOriginFailure(f *mproxy.Flow, err error) bool
 		return false
 	}
 	route := v.(*upstreamRoute)
+	if errors.Is(err, context.Canceled) {
+		if c := flowClientConn(f); c != nil {
+			t.fpMu.Lock()
+			_, closed := t.originClosed.Load(c.Id)
+			t.fpMu.Unlock()
+			if closed {
+				err = errOriginClosed
+			}
+		}
+	}
 	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) && route.reportOriginFailure != nil {
 		route.reportOriginFailure(err)
 	}
@@ -1004,7 +1042,8 @@ func proxyCausedErr(err error) bool {
 // full-text index. Nothing is written to a per-request directory — only bodies
 // above maxInlineBody spill to the content-addressed blob store.
 func (t *Traffic) record(f *mproxy.Flow) {
-	t.recordViews(flowRequestView(f.Request), flowResponseView(f.Response), nil, t.takeFlowTaskID(f), t.takeFlowDurationMs(f))
+	attr := t.takeFlowAttribution(f)
+	t.recordViewsWithCall(flowRequestView(f.Request), flowResponseView(f.Response), nil, attr.taskID, attr.bashCallToken, t.takeFlowDurationMs(f))
 }
 
 // flowClientConn is the client connection of a flow, nil when unknown.
@@ -1059,16 +1098,28 @@ const unavailableMarker = "[original request unavailable]\n"
 // the background indexer (fts_queue.go). A failure rolls everything back, so
 // there is never a rewritten exchange without its trace.
 func (t *Traffic) recordViews(rq requestView, rs responseView, lines []rewrite.TraceLine, taskID string, durationMs int64) {
-	job, id := t.writeViews(rq, rs, lines, taskID, durationMs)
+	t.recordViewsWithCall(rq, rs, lines, taskID, "", durationMs)
+}
+
+func (t *Traffic) recordViewsWithCall(rq requestView, rs responseView, lines []rewrite.TraceLine, taskID, callToken string, durationMs int64) {
+	job, id, causalGen := t.writeViews(rq, rs, lines, taskID, durationMs)
 	if job != nil {
 		t.ftsq.add(*job)
 	}
-	t.observe(id, taskID, rq, rs, lines)
+	if g := t.bashLoopGuardIfSet(); g != nil && id != "" && taskID != "" && callToken != "" {
+		if rewritten, _ := appliedRules(lines); rewritten {
+			g.ResetEndpoint(taskID, callToken, rq.method, rq.url)
+		} else {
+			g.observeRecorded(id, taskID, callToken, rq, rs, durationMs)
+		}
+	}
+	t.observeForIntent(id, taskID, t.bashLoopGuardIfSet().IntentOf(taskID, callToken), rq, rs, lines, durationMs, causalGen)
 }
 
 // writeViews returns the full-text job of the exchange, nil when there is
-// none, and the id it was recorded under, "" when it was not recorded.
-func (t *Traffic) writeViews(rq requestView, rs responseView, lines []rewrite.TraceLine, taskID string, durationMs int64) (*ftsJob, string) {
+// none, the id it was recorded under ("" when it was not recorded), and the
+// causal generation captured under the traffic write lock.
+func (t *Traffic) writeViews(rq requestView, rs responseView, lines []rewrite.TraceLine, taskID string, durationMs int64) (*ftsJob, string, uint64) {
 	// Decoding a compressed body is CPU work on up to maxIndexBody bytes each;
 	// it runs before the write lock so concurrent records do not wait on it.
 	reqIdx, reqDecoded := indexBody(rq.header, rq.body)
@@ -1117,7 +1168,7 @@ func (t *Traffic) writeViews(rq requestView, rs responseView, lines []rewrite.Tr
 	tx, err := t.db.Begin()
 	if err != nil {
 		fail("beginning transaction", err)
-		return nil, ""
+		return nil, "", 0
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op once committed
 
@@ -1125,7 +1176,7 @@ func (t *Traffic) writeViews(rq requestView, rs responseView, lines []rewrite.Tr
 	// exchange it replaces must not stay attached to this one.
 	if _, err := tx.Exec(`DELETE FROM exchange_rewrites WHERE exchange_id=?`, id); err != nil {
 		fail("clearing rewrite trace", err)
-		return nil, ""
+		return nil, "", 0
 	}
 	// path stays empty for db-resident exchanges; a non-empty path marks a legacy
 	// row whose bodies still live in the old on-disk tree (see Get).
@@ -1138,19 +1189,19 @@ VALUES(?,?,?,?,?,?,?,?,?,?,'',?,?)`,
 		len(rq.body), len(rs.body), taskID, durationMs)
 	if err != nil {
 		fail("writing index", err)
-		return nil, ""
+		return nil, "", 0
 	}
 	rowid, err := res.LastInsertId()
 	if err != nil {
 		fail("fetching rowid", err)
-		return nil, ""
+		return nil, "", 0
 	}
 
 	if _, err := tx.Exec(`INSERT OR REPLACE INTO exchange_bodies(id,req_head,req_body,req_blob,resp_head,resp_body,resp_blob)
 VALUES(?,?,?,?,?,?,?)`,
 		id, reqHead, reqB.inline, nullIfEmpty(reqB.hash), respHead, respB.inline, nullIfEmpty(respB.hash)); err != nil {
 		fail("writing body", err)
-		return nil, ""
+		return nil, "", 0
 	}
 
 	for _, h := range []string{reqB.hash, respB.hash} {
@@ -1159,7 +1210,7 @@ VALUES(?,?,?,?,?,?,?)`,
 		}
 		if _, err := tx.Exec(`INSERT OR IGNORE INTO blob_refs(hash,exchange_id) VALUES(?,?)`, h, id); err != nil {
 			fail("registering blob reference", err)
-			return nil, ""
+			return nil, "", 0
 		}
 	}
 
@@ -1167,7 +1218,7 @@ VALUES(?,?,?,?,?,?,?)`,
 		var re *recordError
 		errors.As(err, &re)
 		fail(re.step, re.err)
-		return nil, ""
+		return nil, "", 0
 	}
 
 	var job *ftsJob
@@ -1179,20 +1230,20 @@ VALUES(?,?,?,?,?,?,?)`,
 		if t.ftsq != nil {
 			if _, err := tx.Exec(`INSERT OR REPLACE INTO ex_fts_pending(rowid,id,content) VALUES(?,?,?)`, rowid, id, idx); err != nil {
 				fail("queueing full-text index", err)
-				return nil, ""
+				return nil, "", 0
 			}
 			job = &ftsJob{rowid: rowid, id: id}
 		} else if _, err := tx.Exec(`INSERT INTO ex_fts(rowid,content) VALUES(?,?)`, rowid, idx); err != nil {
 			fail("writing full-text index", err)
-			return nil, ""
+			return nil, "", 0
 		}
 	}
 
 	if err := tx.Commit(); err != nil {
 		fail("committing", err)
-		return nil, ""
+		return nil, "", 0
 	}
-	return job, id
+	return job, id, t.causalGen.Load()
 }
 
 // appliedRules reports whether a trace rewrote its exchange, with the ids of
@@ -1838,6 +1889,12 @@ func statusFilter(s string) (cond string, args []any, ok bool) {
 	return "", nil, false
 }
 
+// likeContains turns s into a LIKE pattern matching it as a literal substring,
+// for use with ESCAPE '\', so % and _ in a filter are not wildcards.
+func likeContains(s string) string {
+	return "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s) + "%"
+}
+
 // pageWhere builds the SQL WHERE clause and bound arguments for PageQuery.
 // Page and ExportHAR share this so list queries and HAR exports honor the exact
 // same filter semantics.
@@ -1852,7 +1909,7 @@ func (t *Traffic) pageWhere(f PageQuery) (where string, args []any) {
 		args = append(args, vs...)
 	}
 	if h := strings.TrimSpace(f.Host); h != "" {
-		add("host LIKE ?", "%"+h+"%")
+		add(`host LIKE ? ESCAPE '\'`, likeContains(h))
 	}
 	if f.MatchNone {
 		add("1=0")
@@ -1872,7 +1929,7 @@ func (t *Traffic) pageWhere(f PageQuery) (where string, args []any) {
 		add("method=?", strings.ToUpper(m))
 	}
 	if p := strings.TrimSpace(f.Path); p != "" {
-		add("url_template LIKE ?", "%"+p+"%")
+		add(`url_template LIKE ? ESCAPE '\'`, likeContains(p))
 	}
 	if cond, sargs, ok := statusFilter(f.Status); ok {
 		add(cond, sargs...)
@@ -1893,8 +1950,8 @@ func (t *Traffic) pageWhere(f PageQuery) (where string, args []any) {
 		add("ts<=?", *f.Until)
 	}
 	if s := strings.TrimSpace(f.Query); s != "" {
-		like := "%" + s + "%"
-		const meta = "host LIKE ? OR url LIKE ? OR url_template LIKE ? OR method LIKE ? OR content_type LIKE ? OR CAST(status AS TEXT) LIKE ?"
+		like := likeContains(s)
+		const meta = `host LIKE ? ESCAPE '\' OR url LIKE ? ESCAPE '\' OR url_template LIKE ? ESCAPE '\' OR method LIKE ? ESCAPE '\' OR content_type LIKE ? ESCAPE '\' OR CAST(status AS TEXT) LIKE ? ESCAPE '\'`
 		// Metadata match OR full-text match: one search box, widest recall. Terms
 		// too short for trigram silently fall back to metadata only.
 		if cond, arg, ok := t.ftsFilter(s); ok {
@@ -2062,12 +2119,12 @@ func (t *Traffic) Count() (int, error) {
 // blobs are shared across hosts and so are garbage-collected afterwards rather
 // than deleted by host. Returns rows deleted.
 func (t *Traffic) DeleteHost(host string) (int64, error) {
-	like := "%" + host + "%"
+	like := likeContains(host)
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
 	// Resolved before the rows go away: with a substring match, the index is the
 	// only record of which host directories the filter actually hit.
-	legacy, err := t.hostTrees(`host LIKE ?`, like)
+	legacy, err := t.hostTrees(`host LIKE ? ESCAPE '\'`, like)
 	if err != nil {
 		return 0, err
 	}
@@ -2076,7 +2133,7 @@ func (t *Traffic) DeleteHost(host string) (int64, error) {
 		return 0, err
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op once committed
-	n, err := t.deleteWhere(tx, `host LIKE ?`, like)
+	n, err := t.deleteWhere(tx, `host LIKE ? ESCAPE '\'`, like)
 	if err != nil {
 		return 0, err
 	}
@@ -2091,6 +2148,9 @@ func (t *Traffic) DeleteHost(host string) (int64, error) {
 		return 0, errors.Join(fmt.Errorf("commit traffic index deletion: %w", err), t.restoreTrees(stageDir, moves))
 	}
 	t.clearSignalCache()
+	if n > 0 {
+		t.invalidateCausalState()
+	}
 	t.reapStage(stageDir)
 	if n > 0 {
 		t.reclaim()
@@ -2134,6 +2194,9 @@ func (t *Traffic) DeleteOlderThan(cutoffUnix int64) (int64, error) {
 		return 0, errors.Join(fmt.Errorf("commit traffic retention deletion: %w", err), t.restoreTrees(stageDir, moves))
 	}
 	t.clearSignalCache()
+	if n > 0 {
+		t.invalidateCausalState()
+	}
 	t.reapStage(stageDir)
 	if n > 0 {
 		t.reclaim()
@@ -2184,6 +2247,7 @@ func (t *Traffic) DeleteAll() (deleted int64, reclaimed int64, err error) {
 		return 0, 0, errors.Join(fmt.Errorf("commit traffic index deletion: %w", err), t.restoreTrees(stageDir, moves))
 	}
 	t.clearSignalCache()
+	t.invalidateCausalState()
 	t.reapStage(stageDir)
 	if err := t.gcBlobs(); err != nil {
 		return deleted, 0, err
@@ -2711,6 +2775,7 @@ func (t *Traffic) deleteArchivedHosts(hosts []string) error {
 		return err
 	}
 	t.clearSignalCache()
+	t.invalidateCausalState()
 	return nil
 }
 
@@ -2758,6 +2823,7 @@ func (s *HostDeleteStage) Commit() error {
 	// it now runs in the background, while collection below only needs them to be
 	// out of the live tree — which the staging rename already guaranteed.
 	s.traffic.clearSignalCache()
+	s.traffic.invalidateCausalState()
 	s.traffic.reapStage(s.stageDir)
 	s.traffic.reclaim()
 	var errs []error
@@ -2988,10 +3054,47 @@ func (t *Traffic) legacyBlobRefs(refs map[string]struct{}) error {
 	})
 }
 
+// Recorded rows historically store URL.Hostname() (without the port),
+// so constrain the original URL authority as a compatibility fallback.
+// New and old captures therefore share the same search contract.
+func authorityFilter(col, hostName, port string) (string, []any) {
+	authority := net.JoinHostPort(hostName, port)
+	var prefixes []string
+	// Anchored per scheme, so a URL quoted in the query string (an
+	// open-redirect or SSRF probe) can't match.
+	for _, scheme := range []string{"http", "https", "ws", "wss"} {
+		prefixes = append(prefixes, scheme+"://"+authority)
+	}
+	// Clients leave a default port out of the Host header, so a capture
+	// of https://host:443 is recorded as https://host, and a WebSocket
+	// over it as wss://host.
+	bare := strings.TrimSuffix(authority, ":"+port)
+	switch port {
+	case "80":
+		prefixes = append(prefixes, "http://"+bare, "ws://"+bare)
+	case "443":
+		prefixes = append(prefixes, "https://"+bare, "wss://"+bare)
+	}
+	var conds []string
+	var args []any
+	for _, p := range prefixes {
+		conds = append(conds, col+` LIKE ? OR `+col+` LIKE ? OR `+col+` LIKE ?`)
+		args = append(args, p+"/%", p+"?%", p)
+	}
+	return `(` + strings.Join(conds, ` OR `) + `)`, args
+}
+
 // query returns one page of exchange metadata filtered by host and/or a url
 // substring. Default page size is intentionally small (3) to keep tool results
 // lightweight and capped at 10; page is 0-based (page*limit offset).
 func (t *Traffic) query(host, contains, bodyContains string, page, limit int) ([]ExchangeMeta, error) {
+	return t.queryForTasks(host, contains, bodyContains, page, limit, nil)
+}
+
+// queryForTasks is query restricted to exchanges captured by taskIDs. An empty
+// taskIDs slice is the internal unscoped path; agent tools pass a non-empty
+// scope and fail closed before reaching it.
+func (t *Traffic) queryForTasks(host, contains, bodyContains string, page, limit int, taskIDs []int64) ([]ExchangeMeta, error) {
 	if limit <= 0 {
 		limit = 3
 	}
@@ -3012,37 +3115,14 @@ func (t *Traffic) query(host, contains, bodyContains string, page, limit int) ([
 		q += ` AND lower(host)=?`
 		args = append(args, hostName)
 		if port != "" {
-			// Recorded rows historically store URL.Hostname() (without the port),
-			// so constrain the original URL authority as a compatibility fallback.
-			// New and old captures therefore share the same search contract.
-			authority := net.JoinHostPort(hostName, port)
-			var prefixes []string
-			// Anchored per scheme, so a URL quoted in the query string (an
-			// open-redirect or SSRF probe) can't match.
-			for _, scheme := range []string{"http", "https", "ws", "wss"} {
-				prefixes = append(prefixes, scheme+"://"+authority)
-			}
-			// Clients leave a default port out of the Host header, so a capture
-			// of https://host:443 is recorded as https://host, and a WebSocket
-			// over it as wss://host.
-			bare := strings.TrimSuffix(authority, ":"+port)
-			switch port {
-			case "80":
-				prefixes = append(prefixes, "http://"+bare, "ws://"+bare)
-			case "443":
-				prefixes = append(prefixes, "https://"+bare, "wss://"+bare)
-			}
-			var conds []string
-			for _, p := range prefixes {
-				conds = append(conds, `url LIKE ? OR url LIKE ? OR url LIKE ?`)
-				args = append(args, p+"/%", p+"?%", p)
-			}
-			q += ` AND (` + strings.Join(conds, ` OR `) + `)`
+			cond, condArgs := authorityFilter("url", hostName, port)
+			q += ` AND ` + cond
+			args = append(args, condArgs...)
 		}
 	}
 	if contains != "" {
-		q += ` AND (url LIKE ? OR url_template LIKE ?)`
-		args = append(args, "%"+contains+"%", "%"+contains+"%")
+		q += ` AND (url LIKE ? ESCAPE '\' OR url_template LIKE ? ESCAPE '\')`
+		args = append(args, likeContains(contains), likeContains(contains))
 	}
 	if b := strings.TrimSpace(bodyContains); b != "" {
 		cond, arg, ok := t.ftsFilter(b)
@@ -3054,6 +3134,10 @@ func (t *Traffic) query(host, contains, bodyContains string, page, limit int) ([
 		}
 		q += ` AND ` + cond
 		args = append(args, arg)
+	}
+	if cond, taskArgs := taskFilterSQL("task_id", taskIDs); cond != "" {
+		q += cond
+		args = append(args, taskArgs...)
 	}
 	q += ` ORDER BY ts DESC LIMIT ? OFFSET ?`
 	args = append(args, limit, page*limit)
@@ -3109,9 +3193,17 @@ func normalizeSearchHost(raw string) (host, port string, err error) {
 	return strings.ToLower(host), port, nil
 }
 
-// Tools exposes traffic lookup to work agents so they query already-captured
-// traffic instead of re-curling the same resource (token + dedup win).
-func (t *Traffic) Tools() []actool.CoreTool {
+// Tools exposes unscoped traffic lookup tools for catalog seeding and
+// low-level tests. Agent runs must receive ScopedTools so every read is bounded
+// to the caller's task ids.
+func (t *Traffic) Tools() []actool.CoreTool { return t.tools(nil) }
+
+// ScopedTools exposes the traffic tools with every lookup restricted to the
+// task ids scope returns for the tool call's context. A context without a task
+// fails closed.
+func (t *Traffic) ScopedTools(scope TaskScope) []actool.CoreTool { return t.tools(scope) }
+
+func (t *Traffic) tools(scope TaskScope) []actool.CoreTool {
 	allow := func(context.Context, json.RawMessage, permission.Context) permission.Decision {
 		return permission.Allowed()
 	}
@@ -3133,7 +3225,7 @@ func (t *Traffic) Tools() []actool.CoreTool {
 		},
 		ReadOnly:    ro,
 		Permissions: allow,
-		Run: func(_ context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+		Run: func(ctx context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
 			var a struct {
 				Host, Contains string
 				BodyContains   string `json:"body_contains"`
@@ -3144,7 +3236,11 @@ func (t *Traffic) Tools() []actool.CoreTool {
 			if strings.TrimSpace(a.Host) == "" {
 				return actool.Errorf("host is a required parameter: specify a bare host, host:port, or full URL to avoid a full-database scan."), nil
 			}
-			rows, err := t.query(a.Host, a.Contains, a.BodyContains, a.Page, a.Limit)
+			taskIDs, err := t.scopeTaskIDs(scope, ctx)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			rows, err := t.queryForTasks(a.Host, a.Contains, a.BodyContains, a.Page, a.Limit, taskIDs)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
@@ -3178,9 +3274,16 @@ func (t *Traffic) Tools() []actool.CoreTool {
 		},
 		ReadOnly:    ro,
 		Permissions: allow,
-		Run: func(_ context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+		Run: func(ctx context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
 			var a struct{ ID string }
 			_ = json.Unmarshal(in, &a)
+			taskIDs, err := t.scopeTaskIDs(scope, ctx)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			if err := t.checkExchangeTask(ctx, a.ID, taskIDs); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
 			req, resp, err := t.Get(a.ID)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -3218,7 +3321,7 @@ func (t *Traffic) Tools() []actool.CoreTool {
 		},
 		ReadOnly:    ro,
 		Permissions: allow,
-		Run: func(_ context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+		Run: func(ctx context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
 			var a struct {
 				Hash   string
 				Offset int64
@@ -3227,6 +3330,14 @@ func (t *Traffic) Tools() []actool.CoreTool {
 			_ = json.Unmarshal(in, &a)
 			if a.Length <= 0 || a.Length > maxBlobRead {
 				a.Length = maxBlobRead
+			}
+			a.Hash = strings.ToLower(strings.TrimSpace(a.Hash))
+			taskIDs, err := t.scopeTaskIDs(scope, ctx)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			if err := t.checkBlobTask(ctx, a.Hash, taskIDs); err != nil {
+				return actool.Errorf(err.Error()), nil
 			}
 			data, total, err := t.BlobRange(a.Hash, a.Offset, a.Length)
 			if err != nil {
@@ -3258,7 +3369,7 @@ func (t *Traffic) Tools() []actool.CoreTool {
 		},
 		ReadOnly:    ro,
 		Permissions: allow,
-		Run: func(_ context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+		Run: func(ctx context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
 			var a struct {
 				ID        string
 				Direction string
@@ -3268,6 +3379,13 @@ func (t *Traffic) Tools() []actool.CoreTool {
 			_ = json.Unmarshal(in, &a)
 			if strings.TrimSpace(a.ID) == "" {
 				return actool.Errorf("id is a required parameter"), nil
+			}
+			taskIDs, err := t.scopeTaskIDs(scope, ctx)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			if err := t.checkExchangeTask(ctx, a.ID, taskIDs); err != nil {
+				return actool.Errorf(err.Error()), nil
 			}
 			if a.Limit <= 0 {
 				a.Limit = 20
@@ -3312,7 +3430,7 @@ func (t *Traffic) Tools() []actool.CoreTool {
 		},
 	})
 
-	return []actool.CoreTool{search, get, blob, messages, t.identityDiffTool(), t.surfaceTool(), t.objectFlowTool(), t.blindDiffTool(), t.aiSurfaceTool(), t.signalsTool()}
+	return []actool.CoreTool{search, get, blob, messages, t.identityDiffTool(scope), t.surfaceTool(scope), t.objectFlowTool(scope), t.blindDiffTool(scope), t.aiSurfaceTool(scope), t.signalsTool(scope)}
 }
 
 // SeedToolMetas returns the traffic tools built on a ZERO receiver, for seeding the

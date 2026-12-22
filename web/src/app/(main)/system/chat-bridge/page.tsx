@@ -15,7 +15,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
-import { t } from "@/i18n";
+import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
 import { POLL, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
@@ -169,7 +169,7 @@ export default function ChatBridgePage() {
           )}
           {status.last_poll_at && (
             <p className="text-muted-foreground">
-              {t("Last poll: {time}", { time: new Date(status.last_poll_at).toLocaleString() })}
+              {t("Last poll: {time}", { time: new Date(status.last_poll_at).toLocaleString(intlLocale) })}
             </p>
           )}
           {status.state === "error" && status.last_error && (
