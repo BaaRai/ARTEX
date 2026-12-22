@@ -2518,8 +2518,8 @@ var (
 	reNamedTarget = regexp.MustCompile("(?i)(?:\\*\\.|\\b(?:targets?|(?:pentest|penetration test|assessment|audit) of)(?:\\s+(?:is|are|the|domain|host|ip|site))*\\s*[:=]?\\s*)$")
 	reNegation    = regexp.MustCompile(`(?i)\b(?:not|never|no|don't|except|exclud\w*|avoid|skip|without|out[ -]of[ -]scope)\b`)
 	// reExcludedTarget matches text that ends by excluding the next name itself,
-	// not an action on it: "do not use ", "exclude the host ".
-	reExcludedTarget = regexp.MustCompile(`(?i)\b(?:(?:not|never|don't)(?:\s+(?:use|test|target|touch|scan|attack|assess|visit|access|include))?|except|exclud\w*|avoid|skip|without|out[ -]of[ -]scope)(?:\s+(?:the|host|domain|site|url|testing|touching|scanning))*\s*:?\s*(?:\*\.)?$`)
+	// not an action on it: "do not use ", "exclude the host ", "exclude a.com and ".
+	reExcludedTarget = regexp.MustCompile(`(?i)\b(?:(?:not|never|don't)(?:\s+(?:use|test|target|touch|scan|attack|assess|visit|access|include))?|except|exclud\w*|avoid|skip|without|out[ -]of[ -]scope)(?:\s+(?:the|host|domain|site|url|testing|touching|scanning))*\s*:?\s*(?:(?:x{8,}|[^\s,]+\.[^\s,]+)(?:\s*,)?(?:\s*(?:and|or|&))?\s+)*(?:\*\.)?$`)
 	// reLocatedAt matches the text between a name and the URL it is served from:
 	// "login.do at http://...", "acme.com staging on https://...".
 	reLocatedAt = regexp.MustCompile(`(?i)^(?:\s+\w+)?\s+(?:at|on)\s+$`)
@@ -2554,12 +2554,13 @@ func lastClause(text string) string {
 func targetCandidates(text string, appScopes map[string]bool, androidTask bool) []seedTarget {
 	text = strings.TrimSpace(text)
 	var urls, ips, domains []seedTarget
-	negated := func(start int) bool { return reNegation.MatchString(lastClause(text[:start])) }
-	excluded := func(start int) bool { return reExcludedTarget.MatchString(lastClause(text[:start])) }
+	masked := []byte(text) // text with its URLs blanked, so their parts are not read as names or prose
+	clause := func(start int) string { return lastClause(string(masked[max(0, start-contextWindow):start])) }
+	negated := func(start int) bool { return reNegation.MatchString(clause(start)) }
+	excluded := func(start int) bool { return reExcludedTarget.MatchString(clause(start)) }
 	var restricted []seedTarget // first candidates from a negated sentence
 	var named, excludedURL, excludedName *seedTarget
 	namedAt, firstURL := len(text), len(text)
-	masked := []byte(text) // text without its URLs, so their parts are not read as bare names
 	for _, loc := range reURL.FindAllStringIndex(text, -1) {
 		raw := trimURLTail(text[loc[0]:loc[1]])
 		u, err := url.Parse(raw)
@@ -2580,7 +2581,7 @@ func targetCandidates(text string, appScopes map[string]bool, androidTask bool) 
 			urls, restricted = append(urls, c), append(restricted, c)
 		}
 		for i := loc[0]; i < loc[0]+len(raw); i++ {
-			masked[i] = ' '
+			masked[i] = 'x'
 		}
 	}
 	add := func(list *[]seedTarget, c seedTarget, start, end int) {
@@ -2597,7 +2598,7 @@ func targetCandidates(text string, appScopes map[string]bool, androidTask bool) 
 			return
 		}
 		*list = append(*list, c)
-		if start < min(namedAt, firstURL) && reNamedTarget.MatchString(lastClause(text[:start])) &&
+		if start < min(namedAt, firstURL) && reNamedTarget.MatchString(clause(start)) &&
 			!reLocatedAt.MatchString(text[end:firstURL]) {
 			named, namedAt = &c, start
 		}
@@ -2717,14 +2718,18 @@ func (s *Server) seedCandidates(t *Task, text string) []seedTarget {
 
 // rootURL is the URL of the root asset that seedRoot creates for t.
 func (t seedTarget) rootURL() string {
-	u := t.scheme + "://" + t.host
+	host := t.host
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	u := t.scheme + "://" + host
 	if t.port != defaultPort(t.scheme) {
 		u += ":" + strconv.Itoa(t.port)
 	}
 	return u
 }
 
-// seedRoot creates the root asset of t. It reports whether it accepted target.
+// seedRoot creates the root asset of t. It reports whether target became one.
 func (s *Server) seedRoot(t *Task, target seedTarget) bool {
 	scheme, host := target.scheme, target.host
 	// P0-1 guard: never treat the configured LLM gateway as a target.
@@ -2737,12 +2742,17 @@ func (s *Server) seedRoot(t *Task, target seedTarget) bool {
 	var rootID int64
 	if as := s.m.Assets(); as != nil {
 		taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+		var err error
 		if net.ParseIP(host) != nil {
-			rootID, _ = as.UpsertIP(db.UpsertIPReq{IP: host, TaskID: taskID})
+			rootID, err = as.UpsertIP(db.UpsertIPReq{IP: host, TaskID: taskID})
 		} else if scheme == "https" || scheme == "http" {
-			rootID, _ = as.UpsertHTTPService(db.UpsertHTTPServiceReq{URL: u, TaskID: taskID})
+			rootID, err = as.UpsertHTTPService(db.UpsertHTTPServiceReq{URL: u, TaskID: taskID})
 		} else {
-			rootID, _ = as.UpsertRootDomain(db.UpsertRootDomainReq{Domain: host, TaskID: taskID})
+			rootID, err = as.UpsertRootDomain(db.UpsertRootDomainReq{Domain: host, TaskID: taskID})
+		}
+		if err != nil {
+			log.Printf("[seed] task %s: could not create target site %s: %v", t.ID, u, err)
+			return false
 		}
 		if rootID > 0 {
 			_ = as.SetTaskAssetSource(taskID, rootID, "task", "initialized from the task description or goal", nil)
