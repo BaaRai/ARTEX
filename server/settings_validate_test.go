@@ -2,8 +2,10 @@ package server
 
 import (
 	"database/sql"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -99,5 +101,183 @@ WHEN NEW.key = '` + tc.key + `' BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END
 				t.Fatalf("status = %d, want 500: %s", rec.Code, rec.Body)
 			}
 		})
+	}
+}
+
+func storedSettings(t *testing.T, d *sql.DB) map[string]string {
+	t.Helper()
+	rows, err := d.Query(`SELECT key, value FROM settings`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			t.Fatal(err)
+		}
+		out[k] = v
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestPutSettingsRejectsUnstorableText(t *testing.T) {
+	prev := egress.CurrentProfile()
+	t.Cleanup(func() { egress.SetProfile(prev) })
+	off, _ := egress.ProfileByName("off")
+
+	for _, tc := range []struct {
+		name  string
+		field string
+		value string
+	}{
+		{"web search backend", "web_search_backend", `tavily\u0000`},
+		{"brave key", "brave_search_api_key", `key\u0000`},
+		{"tavily key", "tavily_search_api_key", `key\u0000`},
+		{"keenable key", "keenable_search_api_key", `key\u0000`},
+		{"web search proxy", "web_search_proxy", `http://proxy.example:8080\u0000`},
+		{"global proxy", "global_proxy", `http://proxy.example:8080\u0000`},
+		{"proxy check URL", "proxy_check_url", `https://echo.example/\u0000`},
+		{"python interpreter", "python_interpreter", `/usr/bin/python3\u0000`},
+		{"notify base URL", "notify_public_base_url", `https://artex.example/\u0000`},
+		{"noise profile name", "noise_profile", `quiet\u0000`},
+		{"masked key", "brave_search_api_key", `__masked__\u0000`},
+		{"invalid UTF-8", "python_interpreter", "/usr/bin/python3\xff"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			egress.SetProfile(off)
+			s, raw := settingsTestServer(t)
+			body := `{"noise_profile":"quiet","traffic_retention_days":7,"workers":4,"llm_record":true,"` + tc.field + `":"` + tc.value + `"}`
+			rec := httptest.NewRecorder()
+			s.putSettings(rec, httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(body)))
+			if rec.Code != http.StatusBadRequest {
+				t.Errorf("status = %d, want 400: %s", rec.Code, rec.Body)
+			}
+			if stored := storedSettings(t, raw); len(stored) != 0 {
+				t.Errorf("rejected request stored %v", stored)
+			}
+			if got := egress.CurrentProfile().Name; got != "off" {
+				t.Errorf("rejected request switched the noise profile to %q", got)
+			}
+			if s.m.LLMRecordEnabled() {
+				t.Error("rejected request turned LLM recording on")
+			}
+		})
+	}
+}
+
+// Whichever write fails, the other fields of the request keep their stored
+// and in-memory values.
+func TestPutSettingsStoreFailureChangesNothing(t *testing.T) {
+	prev := egress.CurrentProfile()
+	t.Cleanup(func() { egress.SetProfile(prev) })
+	off, _ := egress.ProfileByName("off")
+	const body = `{"traffic_retention_days":7,"noise_profile":"quiet","constraints_inject_planner":false,
+		"constraints_inject_worker":false,"triage_min_confidence":0.9,"triage_profile_id":0,"noa_compaction":true,
+		"workers":8,"task_concurrency_enabled":true,"task_concurrency_limit":2,"python_interpreter":"/opt/python3",
+		"llm_record":true,"llm_pool_enabled":true,"llm_pool_bind_fallback":true,"agent_traffic_binding":false,
+		"traffic_capture":true,"web_search_enabled":true,"web_search_backend":"tavily","notify_enabled":false}`
+
+	for _, key := range []string{
+		settingTrafficRetentionDays, settingNoiseProfile, settingConstraintsInjectPlanner, settingConstraintsInjectWorker,
+		settingTriageMinConfidence, settingTriageProfile, settingNoaCompaction, settingWorkers, settingConcurrencyLimit,
+		settingConcurrencyOn, settingPythonInterp, settingLLMRecord, settingLLMPoolOn, settingLLMPoolBindFallback,
+		settingAgentTrafficBinding, settingTrafficCapture, settingWebSearchOn, settingWebSearchBackend, settingNotifyEnabled,
+	} {
+		t.Run(key, func(t *testing.T) {
+			egress.SetProfile(off)
+			s, raw := settingsTestServer(t)
+			if _, err := raw.Exec(`INSERT INTO settings(key, value) VALUES
+('` + settingTrafficRetentionDays + `', '30'), ('` + settingWorkers + `', '2'), ('` + settingNoiseProfile + `', 'off');
+CREATE TRIGGER fail_write BEFORE INSERT ON settings
+WHEN NEW.key = '` + key + `' BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`); err != nil {
+				t.Fatal(err)
+			}
+			before := storedSettings(t, raw)
+			rec := httptest.NewRecorder()
+			s.putSettings(rec, httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(body)))
+			if rec.Code != http.StatusInternalServerError {
+				t.Errorf("status = %d, want 500: %s", rec.Code, rec.Body)
+			}
+			if after := storedSettings(t, raw); !maps.Equal(before, after) {
+				t.Errorf("failed request changed the store from %v to %v", before, after)
+			}
+			if got := egress.CurrentProfile().Name; got != "off" {
+				t.Errorf("failed request switched the noise profile to %q", got)
+			}
+			if s.m.LLMRecordEnabled() {
+				t.Error("failed request turned LLM recording on")
+			}
+			if s.m.TrafficEnabled() {
+				t.Error("failed request turned traffic capture on")
+			}
+			if on, backend, _, _, _, _ := s.m.WebSearch(); on || backend != defaultWebSearchBackend {
+				t.Errorf("failed request changed web search to %t, %q", on, backend)
+			}
+		})
+	}
+}
+
+// The global proxy is saved together with the other fields: when one of them
+// cannot be written, the active pool entry stays the global proxy.
+func TestPutSettingsStoreFailureKeepsGlobalProxy(t *testing.T) {
+	s, _, request := trafficEvidenceServer(t)
+	pg := s.m.PG()
+	reset := func() {
+		pg.Exec(`DROP TRIGGER IF EXISTS t_refuse_setting ON settings`)
+		pg.Exec(`DROP FUNCTION IF EXISTS t_refuse_setting()`)
+		pg.Exec(`DELETE FROM proxy_pool WHERE label='t-settings-atomic'`)
+	}
+	reset()
+	workers := s.m.Workers()
+	t.Cleanup(func() {
+		reset()
+		if err := s.m.SetWorkers(workers); err != nil {
+			t.Errorf("restore workers: %v", err)
+		}
+		if err := s.m.SetGlobalProxy(""); err != nil {
+			t.Errorf("clear the global proxy: %v", err)
+		}
+	})
+	e, err := pg.CreateProxyPoolEntry("t-settings-atomic", "http://pool.example:3128", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.m.ActivateProxyPoolEntry(e.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pg.Exec(`CREATE FUNCTION t_refuse_setting() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+	RAISE EXCEPTION 'setting is read-only';
+END $$`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pg.Exec(`CREATE TRIGGER t_refuse_setting BEFORE INSERT ON settings
+FOR EACH ROW WHEN (NEW.key = 'web_search_proxy') EXECUTE FUNCTION t_refuse_setting()`); err != nil {
+		t.Fatal(err)
+	}
+	resp := request("PUT", "/api/settings", `{"workers":`+strconv.Itoa(workers+1)+`,
+		"global_proxy":"http://manual.example:8080","web_search_proxy":"http://search.example:8080"}`)
+	if resp.Code != http.StatusInternalServerError {
+		t.Fatalf("PUT: HTTP %d %s, want 500", resp.Code, resp.Body)
+	}
+	if got := s.m.Workers(); got != workers {
+		t.Errorf("failed request changed workers from %d to %d", workers, got)
+	}
+	if act, err := pg.ActiveProxyPoolEntry(); err != nil || act == nil || act.ID != e.ID {
+		t.Errorf("active pool entry = %+v, %v, want %d", act, err, e.ID)
+	}
+	if v, _, err := pg.GetSetting(settingGlobalProxy); err != nil || v != e.Address {
+		t.Errorf("stored global proxy = %q, %v, want %q", v, err, e.Address)
+	}
+	if got := s.m.GlobalProxy(); got != e.Address {
+		t.Errorf("global proxy in memory = %q, want %q", got, e.Address)
+	}
+	if !s.m.Traffic().UsesUpstreamProxy(e.Address) {
+		t.Error("the recording proxy switched its upstream")
 	}
 }
