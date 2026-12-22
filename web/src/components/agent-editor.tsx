@@ -620,7 +620,7 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
                 <DialogTitle>
                   v{viewVer?.version}
                   {viewVer?.version === versions[0]?.version && (
-                    <Badge variant="secondary" className="ml-2 px-1.5 py-0 align-middle">
+                    <Badge variant="secondary" className="ms-2 px-1.5 py-0 align-middle">
                       {t("Current")}
                     </Badge>
                   )}
@@ -628,7 +628,7 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
                 <DialogDescription>
                   {viewVer?.note || t("(no note)")}
                   {viewVer?.ts && (
-                    <span className="ml-2 text-muted-foreground/60">
+                    <span className="ms-2 text-muted-foreground/60">
                       {new Date(viewVer.ts).toLocaleString(intlLocale)}
                     </span>
                   )}
@@ -646,7 +646,7 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
                       if (viewVer) dispatch({ type: "viewedVersionCompared" });
                     }}
                   >
-                    <GitCompareIcon className="mr-1 size-3.5" /> {t("Compare with current")}
+                    <GitCompareIcon className="me-1 size-3.5" /> {t("Compare with current")}
                   </Button>
                 )}
                 <Button
@@ -846,7 +846,7 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
                 onCheckedChange={() => toggleVisibility("mcp", m.id, m.name)}
               />
               {m.name}
-              <span className="text-muted-foreground ml-auto text-xs">{m.transport}</span>
+              <span className="text-muted-foreground ms-auto text-xs">{m.transport}</span>
             </div>
           ))}
           {mcpQuery.isError && <ReadErrorNotice error={mcpQuery.error} onRetry={() => void mcpQuery.refetch()} />}
@@ -870,7 +870,7 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
                 onCheckedChange={() => toggleVisibility("skill", s.name, s.name)}
               />
               <span className="font-mono text-xs">{s.name}</span>
-              {s.description && <span className="text-muted-foreground ml-auto truncate text-xs">{s.description}</span>}
+              {s.description && <span className="text-muted-foreground ms-auto truncate text-xs">{s.description}</span>}
             </div>
           ))}
           {skillsQuery.isError && (
@@ -913,10 +913,10 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
                   </Badge>
                 )}
                 {gated ? (
-                  <span className="text-muted-foreground ml-auto text-xs">{t("Requires traffic capture")}</span>
+                  <span className="text-muted-foreground ms-auto text-xs">{t("Requires traffic capture")}</span>
                 ) : (
                   tool.description && (
-                    <span className="text-muted-foreground ml-auto line-clamp-1 max-w-[55%] text-xs">
+                    <span className="text-muted-foreground ms-auto line-clamp-1 max-w-[55%] text-xs">
                       {tool.description}
                     </span>
                   )
@@ -995,7 +995,7 @@ function DiffView({ oldText, newText }: { oldText: string; newText: string }) {
             l.type === "same" && "text-muted-foreground",
           )}
         >
-          <span className="select-none mr-1 opacity-50">{l.type === "del" ? "-" : l.type === "add" ? "+" : " "}</span>
+          <span className="select-none me-1 opacity-50">{l.type === "del" ? "-" : l.type === "add" ? "+" : " "}</span>
           {l.text}
         </div>
       ))}
@@ -1189,7 +1189,9 @@ function AgentTriggersTab({
         </Label>
         <div className="flex flex-wrap items-center gap-4">
           <div className="grid gap-1">
-            <Label className="text-xs">{t("Run mode")}</Label>
+            <Label htmlFor="tr-run-mode" className="text-xs">
+              {t("Run mode")}
+            </Label>
             <Select
               value={runMode}
               disabled={!agentReady}
@@ -1197,7 +1199,7 @@ function AgentTriggersTab({
                 if (agentReady) savePolicy.mutate({ trigger_run_mode: v as "serial" | "parallel" });
               }}
             >
-              <SelectTrigger size="sm" className="h-8 w-40">
+              <SelectTrigger id="tr-run-mode" size="sm" className="h-8 w-40">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent position="popper">
@@ -1208,7 +1210,9 @@ function AgentTriggersTab({
           </div>
 
           <div className="grid gap-1">
-            <Label className="text-xs">{t("Merge mode")}</Label>
+            <Label htmlFor="tr-merge-mode" className="text-xs">
+              {t("Merge mode")}
+            </Label>
             <Select
               value={mergeMode}
               disabled={!agentReady || runMode === "parallel"}
@@ -1216,7 +1220,7 @@ function AgentTriggersTab({
                 if (agentReady) savePolicy.mutate({ trigger_merge_mode: v as "by_task" | "all" | "none" });
               }}
             >
-              <SelectTrigger size="sm" className="h-8 w-44">
+              <SelectTrigger id="tr-merge-mode" size="sm" className="h-8 w-44">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent position="popper">

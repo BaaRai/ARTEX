@@ -25,6 +25,7 @@ import { retryToast, useReadState } from "@/lib/query/use-fresh-read";
 import { useQueryErrorToast } from "@/lib/query/use-query-error-toast";
 import type { MCPServer } from "@/lib/types";
 
+import { formatMcpArgs, parseMcpArgs } from "./_state/mcp-args";
 import { type FormState, initialMCPPageState, type MCPEditorTab, mcpPageReducer } from "./_state/mcp-page.reducer";
 
 const VISIBILITY_TOAST = "mcp-visibility-failed";
@@ -151,7 +152,7 @@ export default function MCPPage() {
         name: s.name,
         transport: s.transport,
         command: s.command ?? "",
-        args: (s.args ?? []).join(" "),
+        args: formatMcpArgs(s.args ?? []),
         url: s.url ?? "",
         env: envToText(s.env),
         insecure: s.insecure ?? false,
@@ -190,6 +191,12 @@ export default function MCPPage() {
     }
     const current = editing ? servers.find((s) => s.id === editing.id) : undefined;
     if (editing && (!serversFresh || !current)) return;
+    const parsedArgs =
+      form.transport === "stdio" ? parseMcpArgs(form.args) : { ok: true as const, args: [] as string[] };
+    if (!parsedArgs.ok) {
+      toast.error(t("Save failed: {error}", { error: parsedArgs.error }));
+      return;
+    }
     const base =
       form.transport !== "stdio"
         ? {
@@ -206,7 +213,7 @@ export default function MCPPage() {
         : {
             transport: "stdio" as const,
             command: form.command.trim(),
-            args: form.args.trim() ? form.args.trim().split(/\s+/) : [],
+            args: parsedArgs.args,
             env: parseEnv(form.env),
             insecure: false,
           };
@@ -440,7 +447,7 @@ export default function MCPPage() {
               <div className="flex min-w-0 items-center gap-2">
                 <ServerIcon className="text-muted-foreground size-4 shrink-0" />
                 <CardTitle className="truncate text-base">{s.name}</CardTitle>
-                <div className="ml-auto flex shrink-0 items-center gap-2" data-card-click-ignore>
+                <div className="ms-auto flex shrink-0 items-center gap-2" data-card-click-ignore>
                   <Switch
                     checked={s.enabled}
                     disabled={!serversFresh}

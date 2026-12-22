@@ -225,8 +225,17 @@ func (s *ExplorationStore) Root() (description, goal string, err error) {
 
 // AddNode writes a typed reasoning node with optional anchors to asset ids.
 func (s *ExplorationStore) AddNode(kind string, payload map[string]any, priority int, state, origin string, anchors []int64) (int64, error) {
+	return s.AddNodeContext(context.Background(), kind, payload, priority, state, origin, anchors)
+}
+
+// AddNodeContext is AddNode with a caller-supplied context bounding the
+// transaction, statement execution and commit.
+func (s *ExplorationStore) AddNodeContext(ctx context.Context, kind string, payload map[string]any, priority int, state, origin string, anchors []int64) (int64, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	raw, _ := json.Marshal(payload)
-	tx, err := s.db.Begin()
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -234,19 +243,19 @@ func (s *ExplorationStore) AddNode(kind string, payload map[string]any, priority
 	// Validate asset anchors before creating a node. Key-share locks retain the
 	// checked assets through commit, closing the check/insert deletion race.
 	if len(anchors) > 0 {
-		if err := checkAnchorAssets(tx, anchors); err != nil {
+		if err := checkAnchorAssetsContext(ctx, tx, anchors); err != nil {
 			return 0, err
 		}
 	}
 	var id int64
-	if err := tx.QueryRow(`
+	if err := tx.QueryRowContext(ctx, `
 INSERT INTO exploration_nodes(exploration_id, kind, payload, priority, state, origin)
 VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
 		s.expID, kind, string(raw), priority, state, origin).Scan(&id); err != nil {
 		return 0, err
 	}
 	for _, a := range anchors {
-		if _, err := tx.Exec(`INSERT INTO exploration_anchors(node_id, asset_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, id, a); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO exploration_anchors(node_id, asset_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, id, a); err != nil {
 			return 0, err
 		}
 	}
@@ -254,7 +263,11 @@ VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
 }
 
 func checkAnchorAssets(tx *sql.Tx, ids []int64) error {
-	rows, err := tx.Query("SELECT id FROM assets WHERE id = ANY($1::bigint[]) ORDER BY id FOR KEY SHARE", ids)
+	return checkAnchorAssetsContext(context.Background(), tx, ids)
+}
+
+func checkAnchorAssetsContext(ctx context.Context, tx *sql.Tx, ids []int64) error {
+	rows, err := tx.QueryContext(ctx, "SELECT id FROM assets WHERE id = ANY($1::bigint[]) ORDER BY id FOR KEY SHARE", ids)
 	if err != nil {
 		return err
 	}
@@ -965,7 +978,7 @@ func (s *ExplorationStore) listByKindPageFiltered(kind string, before int64, lim
 	where := `exploration_id=$1 AND kind=$2 AND ($3 <= 0 OR id < $3)`
 	args := []any{s.expID, kind, before}
 	if q != "" {
-		args = append(args, "%"+q+"%")
+		args = append(args, likeContains(q))
 		where += fmt.Sprintf(` AND payload->>'summary' ILIKE $%d`, len(args))
 	}
 	args = append(args, limit+1)
@@ -984,7 +997,7 @@ func (s *ExplorationStore) countByKindFiltered(kind, q string) (int, error) {
 	where := `exploration_id=$1 AND kind=$2`
 	args := []any{s.expID, kind}
 	if q != "" {
-		args = append(args, "%"+q+"%")
+		args = append(args, likeContains(q))
 		where += fmt.Sprintf(` AND payload->>'summary' ILIKE $%d`, len(args))
 	}
 	var n int
@@ -1081,9 +1094,11 @@ func (s *ExplorationStore) NodesPage(f NodeFilter, page, size int) ([]*Node, int
 	addIn("kind", f.Kinds)
 	addIn("state", f.States)
 	if q := strings.TrimSpace(f.Query); q != "" {
-		args = append(args, "%"+q+"%")
-		mark := "$" + fmt.Sprint(len(args))
-		ors := []string{"payload::text ILIKE " + mark, "COALESCE(origin,'') ILIKE " + mark}
+		args = append(args, likeContainsJSON(q), likeContains(q))
+		ors := []string{
+			"payload::text ILIKE ANY($" + fmt.Sprint(len(args)-1) + "::text[])",
+			"COALESCE(origin,'') ILIKE $" + fmt.Sprint(len(args)),
+		}
 		// A bare number (or the "#"-prefixed form the UI shows, e.g. "#41") is
 		// treated as an exact node-id match, making it easy to jump to a node.
 		if idStr := strings.TrimPrefix(q, "#"); idStr != "" {
@@ -1320,15 +1335,14 @@ ORDER BY priority DESC, id ASC LIMIT $2`, s.expID, limit)
 	return scanNodes(rows)
 }
 
-// HasActiveIntent reports whether this exploration has any intent still in play
-// (state open OR running). Used to decide whether to kick the FIRST planner round:
-// a seeded task's intent may already have been claimed (open→running) by a worker
-// before the check, so counting only 'open' (Frontier) races with worker claim and
-// wrongly kicks a redundant first round. Counting open+running is race-proof.
+// HasActiveIntent reports whether this exploration has any intent still in play:
+// open, running or paused. plannerLoop uses it to decide whether a task with no
+// open goal is finished. A paused intent waits for the operator, and a done task
+// refuses the reply, so it keeps the task open until it is resumed or deleted.
 func (s *ExplorationStore) HasActiveIntent() (bool, error) {
 	var exists bool
 	err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM exploration_nodes
-WHERE exploration_id=$1 AND kind='intent' AND state IN ('open','running'))`, s.expID).Scan(&exists)
+WHERE exploration_id=$1 AND kind='intent' AND state IN ('open','running','paused'))`, s.expID).Scan(&exists)
 	return exists, err
 }
 
@@ -1966,12 +1980,50 @@ func scanTerminalActivity(rows *sql.Rows) (Activity, error) {
 	return a, err
 }
 
+func scanTerminalActivityDebrief(rows *sql.Rows) (Activity, error) {
+	var a Activity
+	err := rows.Scan(&a.ID, &a.NodeID, &a.Worker, &a.Kind, &a.Tool, &a.ToolUseID, &a.IsError, &a.Summary, &a.Metadata, &a.CreatedAt,
+		&a.InputTokens, &a.OutputTokens, &a.CacheReadTokens, &a.CacheWriteTokens)
+	return a, err
+}
+
 func activityCursor(items []Activity, sinceID int64) int64 {
 	cursor := sinceID
 	for _, a := range items {
 		cursor = max(cursor, a.ID)
 	}
 	return cursor
+}
+
+// LatestWorkerOutput returns the newest result and newest text activity of one
+// node, using two bounded indexed queries instead of scanning the entire
+// activity history.
+func (s *ExplorationStore) LatestWorkerOutput(nodeID int64) (result, text *Activity, err error) {
+	if s == nil || s.db == nil || nodeID <= 0 {
+		return nil, nil, nil
+	}
+	const cols = `id, node_id, COALESCE(worker,''), COALESCE(kind,''), COALESCE(tool,''), COALESCE(tool_use_id,''), is_error, COALESCE(summary,''), metadata, created_at, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, main_seg`
+	queryKind := func(kind string) (*Activity, error) {
+		items, err := queryList(s.db, scanActivity, `SELECT `+cols+`
+FROM activity WHERE exploration_id=$1 AND node_id=$2 AND kind=$3
+ORDER BY id DESC LIMIT 1`, s.expID, nodeID, kind)
+		if err != nil {
+			return nil, err
+		}
+		if len(items) == 0 {
+			return nil, nil
+		}
+		return &items[0], nil
+	}
+	result, err = queryKind("result")
+	if err != nil {
+		return nil, nil, err
+	}
+	text, err = queryKind("text")
+	if err != nil {
+		return nil, nil, err
+	}
+	return result, text, nil
 }
 
 // ActivityContainingEvidence returns the newest activity recorded for nodeID
@@ -2377,8 +2429,9 @@ func (s *ExplorationStore) ActivityListForTerminalIntent(nodeID, sinceID int64, 
 	if limit <= 0 {
 		limit = 300
 	}
-	out, err := queryList(s.db, scanTerminalActivity, `SELECT a.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''),
+	out, err := queryList(s.db, scanTerminalActivityDebrief, `SELECT a.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''),
 		COALESCE(a.tool,''), COALESCE(a.tool_use_id,''), a.is_error, COALESCE(a.summary,''),
+		CASE WHEN a.kind='result' AND a.metadata ? 'debrief' THEN jsonb_build_object('debrief', a.metadata->'debrief') ELSE '{}'::jsonb END,
 		a.created_at, a.input_tokens, a.output_tokens, a.cache_read_tokens, a.cache_write_tokens
 	FROM activity a
 	JOIN exploration_nodes n ON n.id=a.node_id AND n.exploration_id=a.exploration_id
@@ -2625,25 +2678,45 @@ func (s *ExplorationStore) ActivityTraceForTerminalIntent(nodeID int64, limit in
 	return scanTrace(rows)
 }
 
+// traceSearchWhere returns the ILIKE predicate for worker-trace searches.
+// summary-only is the fast default for global trace search; detail search is
+// opt-in because detail is large (TOAST) and its trigram matches are expensive.
+func traceSearchWhere(alias string, includeDetail bool, placeholder string) string {
+	if includeDetail {
+		return fmt.Sprintf("(%ssummary ILIKE %s OR %sdetail ILIKE %s)", alias, placeholder, alias, placeholder)
+	}
+	return fmt.Sprintf("%ssummary ILIKE %s", alias, placeholder)
+}
+
 // ActivityTraceSearch finds steps whose summary OR detail matches q
 // (case-insensitive), returning summaries only. nodeID != nil scopes to one work;
 // nil searches across ALL works (node_id IS NOT NULL — planner/main steps have no
 // node_id, so this cleanly means "worker traces"). thinking/usage rows dropped.
 func (s *ExplorationStore) ActivityTraceSearch(nodeID *int64, q string, limit int) ([]Activity, error) {
+	return s.ActivityTraceSearchContext(context.Background(), nodeID, q, limit)
+}
+
+// ActivityTraceSearchContext is ActivityTraceSearch with a caller-controlled
+// context deadline for bounded tool searches.
+func (s *ExplorationStore) ActivityTraceSearchContext(ctx context.Context, nodeID *int64, q string, limit int) ([]Activity, error) {
+	return s.activityTraceSearch(ctx, nodeID, q, limit, true)
+}
+
+func (s *ExplorationStore) activityTraceSearch(ctx context.Context, nodeID *int64, q string, limit int, includeDetail bool) ([]Activity, error) {
 	if limit <= 0 {
 		limit = 100
 	}
-	like := "%" + q + "%"
+	like := likeContains(q)
 	var rows *sql.Rows
 	var err error
 	if nodeID != nil {
-		rows, err = s.db.Query(`SELECT `+traceCols+`
+		rows, err = s.db.QueryContext(ctx, `SELECT `+traceCols+`
 FROM activity WHERE exploration_id=$1 AND node_id=$2 AND kind NOT IN ('thinking','usage')
-AND (summary ILIKE $3 OR detail ILIKE $3) ORDER BY id LIMIT $4`, s.expID, *nodeID, like, limit)
+AND `+traceSearchWhere("", includeDetail, "$3")+` ORDER BY id LIMIT $4`, s.expID, *nodeID, like, limit)
 	} else {
-		rows, err = s.db.Query(`SELECT `+traceCols+`
+		rows, err = s.db.QueryContext(ctx, `SELECT `+traceCols+`
 FROM activity WHERE exploration_id=$1 AND node_id IS NOT NULL AND kind NOT IN ('thinking','usage')
-AND (summary ILIKE $2 OR detail ILIKE $2) ORDER BY id LIMIT $3`, s.expID, like, limit)
+AND `+traceSearchWhere("", includeDetail, "$2")+` ORDER BY id LIMIT $3`, s.expID, like, limit)
 	}
 	if err != nil {
 		return nil, err
@@ -2655,17 +2728,27 @@ AND (summary ILIKE $2 OR detail ILIKE $2) ORDER BY id LIMIT $3`, s.expID, like, 
 // ActivityTraceSearchForTerminalIntent is the scoped inherited search variant;
 // terminal eligibility is evaluated by the same statement that reads the rows.
 func (s *ExplorationStore) ActivityTraceSearchForTerminalIntent(nodeID int64, q string, limit int) ([]Activity, error) {
+	return s.ActivityTraceSearchForTerminalIntentContext(context.Background(), nodeID, q, limit)
+}
+
+// ActivityTraceSearchForTerminalIntentContext is ActivityTraceSearchForTerminalIntent
+// with a caller-controlled context deadline.
+func (s *ExplorationStore) ActivityTraceSearchForTerminalIntentContext(ctx context.Context, nodeID int64, q string, limit int) ([]Activity, error) {
+	return s.activityTraceSearchForTerminalIntent(ctx, nodeID, q, limit, true)
+}
+
+func (s *ExplorationStore) activityTraceSearchForTerminalIntent(ctx context.Context, nodeID int64, q string, limit int, includeDetail bool) ([]Activity, error) {
 	if limit <= 0 {
 		limit = 100
 	}
-	like := "%" + q + "%"
-	rows, err := s.db.Query(`SELECT a.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''), COALESCE(a.tool,''), a.is_error, COALESCE(a.summary,'')
+	like := likeContains(q)
+	rows, err := s.db.QueryContext(ctx, `SELECT a.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''), COALESCE(a.tool,''), a.is_error, COALESCE(a.summary,'')
 	FROM activity a
 	JOIN exploration_nodes n ON n.id=a.node_id AND n.exploration_id=a.exploration_id
 	WHERE a.exploration_id=$1 AND a.node_id=$2 AND n.kind='intent'
 	  AND n.state IN ('done','blocked','exhausted','stopped')
 	  AND a.kind NOT IN ('thinking','usage')
-	  AND (a.summary ILIKE $3 OR a.detail ILIKE $3)
+	  AND `+traceSearchWhere("a.", includeDetail, "$3")+`
 	ORDER BY a.id LIMIT $4`, s.expID, nodeID, like, limit)
 	if err != nil {
 		return nil, err
@@ -2677,17 +2760,23 @@ func (s *ExplorationStore) ActivityTraceSearchForTerminalIntent(nodeID int64, q 
 // ActivityTraceSearchTerminalIntents searches inherited worker history without
 // exposing planner/main rows or work that is still open/running in the source.
 func (s *ExplorationStore) ActivityTraceSearchTerminalIntents(q string, limit int) ([]Activity, error) {
+	return s.ActivityTraceSearchTerminalIntentsContext(context.Background(), q, limit, true)
+}
+
+// ActivityTraceSearchTerminalIntentsContext is ActivityTraceSearchTerminalIntents
+// with a caller-controlled context deadline and summary-only option.
+func (s *ExplorationStore) ActivityTraceSearchTerminalIntentsContext(ctx context.Context, q string, limit int, includeDetail bool) ([]Activity, error) {
 	if limit <= 0 {
 		limit = 100
 	}
-	like := "%" + q + "%"
-	rows, err := s.db.Query(`SELECT a.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''), COALESCE(a.tool,''), a.is_error, COALESCE(a.summary,'')
+	like := likeContains(q)
+	rows, err := s.db.QueryContext(ctx, `SELECT a.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''), COALESCE(a.tool,''), a.is_error, COALESCE(a.summary,'')
 	FROM activity a
 	JOIN exploration_nodes n ON n.id=a.node_id AND n.exploration_id=a.exploration_id
 	WHERE a.exploration_id=$1 AND n.kind='intent'
 	  AND n.state IN ('done','blocked','exhausted','stopped')
 	  AND a.kind NOT IN ('thinking','usage')
-	  AND (a.summary ILIKE $2 OR a.detail ILIKE $2)
+	  AND `+traceSearchWhere("a.", includeDetail, "$2")+`
 	ORDER BY a.id LIMIT $3`, s.expID, like, limit)
 	if err != nil {
 		return nil, err
@@ -2784,17 +2873,23 @@ WHERE ea.asset_id = ANY($1::bigint[]) AND en.exploration_id = $2 AND en.kind IN 
 // search_all_worker_traces doesn't return its own in-progress trace (which is
 // already in its context). excludeNodeID<=0 → no exclusion (searches all nodes).
 func (s *ExplorationStore) ActivityTraceSearchExcluding(excludeNodeID int64, q string, limit int) ([]Activity, error) {
+	return s.ActivityTraceSearchExcludingContext(context.Background(), excludeNodeID, q, limit, true)
+}
+
+// ActivityTraceSearchExcludingContext is ActivityTraceSearchExcluding with a
+// caller-controlled context deadline and summary-only option.
+func (s *ExplorationStore) ActivityTraceSearchExcludingContext(ctx context.Context, excludeNodeID int64, q string, limit int, includeDetail bool) ([]Activity, error) {
 	if excludeNodeID <= 0 {
-		return s.ActivityTraceSearch(nil, q, limit)
+		return s.activityTraceSearch(ctx, nil, q, limit, includeDetail)
 	}
 	if limit <= 0 {
 		limit = 100
 	}
-	like := "%" + q + "%"
-	rows, err := s.db.Query(`SELECT `+traceCols+`
+	like := likeContains(q)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+traceCols+`
 FROM activity WHERE exploration_id=$1 AND node_id IS NOT NULL AND node_id <> $2
 AND kind NOT IN ('thinking','usage')
-AND (summary ILIKE $3 OR detail ILIKE $3) ORDER BY id LIMIT $4`, s.expID, excludeNodeID, like, limit)
+AND `+traceSearchWhere("", includeDetail, "$3")+` ORDER BY id LIMIT $4`, s.expID, excludeNodeID, like, limit)
 	if err != nil {
 		return nil, err
 	}

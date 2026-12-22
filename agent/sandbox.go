@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,8 +16,10 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/landlock"
 	"github.com/Autumn-27/artex/sandbox"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -25,6 +28,7 @@ import (
 // the runner client (*sandbox.Client in production, fakes in unit tests).
 type SandboxRunner interface {
 	Exec(ctx context.Context, taskID string, req sandbox.ExecRequest) (sandbox.ExecResponse, error)
+	CancelExec(ctx context.Context, taskID, execID string) error
 }
 
 // SandboxExecutor wires the panel's sandbox mode and runner client into agent tools.
@@ -80,6 +84,18 @@ type SandboxRunInfo struct {
 	ResolveScope func() (domains, cidrs []string)
 	// RefreshScope reads approved scope before subsequent commands and dials.
 	RefreshScope func(context.Context) ([]string, []string, error)
+	// PinPathGrants reads and protects live approvals during a direct
+	// dispatch. No callback means base policy only. Never cache these rights.
+	PinPathGrants func(context.Context) ([]sandbox.PathGrant, func(), error)
+	// ReviewPathAccess asks the configured LLM fallback judge whether a
+	// path_access request may be auto-approved. nil, disabled, or any non-allow
+	// verdict leaves the request pending for an operator.
+	ReviewPathAccess func(context.Context, string, json.RawMessage) (intercept.Decision, bool)
+	// PathAccessReviewCurrent verifies inside the settlement transaction that
+	// the judge configuration and model profile which produced an automatic
+	// allow are still enabled and unchanged, locking them until commit. nil,
+	// false or an error declines the automatic approval for an operator.
+	PathAccessReviewCurrent func(context.Context, *sql.Tx, intercept.Decision) (bool, error)
 	// NetworkAccessRules only checks declarations. Existing target gates still enforce block rules.
 	NetworkAccessRules NetworkAccessRuleReader
 	// ResolveDeny, when non-nil, refreshes DenyRules on each sandbox execution
@@ -99,6 +115,7 @@ func WithSandboxRunInfo(ctx context.Context, info SandboxRunInfo) context.Contex
 	if SandboxRequired() && info.TaskID != "" {
 		ctx = intercept.WithRuntimeEgress(ctx)
 		recordSandboxProxyName(info.TaskID, sandbox.ProxyName(info.TaskID))
+		ctx = intercept.WithOwnProxyHosts(ctx, sandboxProxyHosts)
 	}
 	return context.WithValue(ctx, sandboxCtxKey{}, info)
 }
@@ -163,6 +180,14 @@ func containerWorkdir(taskDir, workingDir string) string {
 // In ARTEX_SANDBOX=required mode it fails closed (no local fallback) and notifies
 // OnUnavailable when the runner cannot be reached so the engine pauses the task.
 func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeoutMS int, env []string) (sandbox.ExecResponse, error) {
+	return execInSandbox(ctx, argv, workingDir, timeoutMS, env, true)
+}
+
+// execInSandbox is ExecInSandbox with the runner-unavailable notification made
+// optional. Best-effort callers (the advisory tool availability probe) pass
+// false so a missing runner cannot pause the task on a path that would
+// otherwise have made no sandbox request.
+func execInSandbox(ctx context.Context, argv []string, workingDir string, timeoutMS int, env []string, notifyUnavailable bool) (sandbox.ExecResponse, error) {
 	if err := ctx.Err(); err != nil {
 		return sandbox.ExecResponse{}, err
 	}
@@ -181,28 +206,50 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 	}
 	if ex.Runner == nil {
 		err := fmt.Errorf("%w: runner client is not configured", sandbox.ErrRunnerUnavailable)
-		if ex.OnUnavailable != nil {
+		if notifyUnavailable && ex.OnUnavailable != nil {
 			ex.OnUnavailable(info.TaskID, err)
 		}
 		return sandbox.ExecResponse{}, err
 	}
+	meta := bashSandboxExecMetaFrom(ctx)
+	capCfg := sandboxCapture(ex)
+	if capCfg != nil && meta.callToken != "" {
+		capCfg.CallToken = meta.callToken
+	}
 	req := sandbox.ExecRequest{
 		Argv:         argv,
+		ExecID:       meta.execID,
 		Workdir:      containerWorkdir(info.TaskDir, workingDir),
 		TimeoutMS:    timeoutMS,
 		Env:          sandbox.FilterPanelEnv(env),
 		ScopeDomains: info.ScopeDomains,
 		ScopeCIDRs:   info.ScopeCIDRs,
 		DenyRules:    info.DenyRules,
-		Capture:      sandboxCapture(ex),
+		Capture:      capCfg,
+	}
+	if info.PinPathGrants != nil {
+		grants, release, err := info.PinPathGrants(ctx)
+		if err != nil {
+			return sandbox.ExecResponse{}, fmt.Errorf("cannot read approved path grants: %w", err)
+		}
+		if len(grants) > 0 && release == nil {
+			return sandbox.ExecResponse{}, errors.New("unprotected path grants")
+		}
+		if release != nil {
+			defer release()
+		}
+		if err := ctx.Err(); err != nil {
+			return sandbox.ExecResponse{}, err
+		}
+		req.PathGrants = grants
 	}
 	resp, err := ex.Runner.Exec(ctx, info.TaskID, req)
 	if err == nil {
-		recordSandboxProxy(info.TaskID, resp.ProxyHosts...)
+		recordSandboxProxy(info.TaskID, resp.ProxyRevision, resp.ProxyHosts...)
 	}
 	// A run deadline or task cancellation says nothing about runner health.
 	// Keep this guard even for runner implementations that wrap cancellation.
-	if err != nil && ctx.Err() == nil && sandbox.IsUnavailable(err) && ex.OnUnavailable != nil {
+	if err != nil && ctx.Err() == nil && sandbox.IsUnavailable(err) && notifyUnavailable && ex.OnUnavailable != nil {
 		ex.OnUnavailable(info.TaskID, err)
 	}
 	return resp, err
@@ -227,13 +274,115 @@ func sandboxCapture(ex *SandboxExecutor) *sandbox.ExecCapture {
 	return &sandbox.ExecCapture{CACertPEM: string(pem), Token: token}
 }
 
+// CaptureState returns the current traffic-capture state for a runner request
+// (nil while capture is off). MCP requests carry it too, so an MCP container's
+// headless browser trusts the recording CA and routes HTTPS through the task's
+// chained egress proxy.
+func (ex *SandboxExecutor) CaptureState() *sandbox.ExecCapture {
+	return sandboxCapture(ex)
+}
+
 // sandboxBashTool wraps the SDK Bash tool so all Bash invocations route through
 // artex-runner when ARTEX_SANDBOX=required (CONTRACT.md §§3, 6).
 type sandboxBashTool struct {
 	actool.CoreTool
 }
 
+var bashPreemptCancelGrace = 5 * time.Second
+
+// sandboxBashDefaultTimeoutMS is the timeout of a sandboxed Bash call that
+// names none. It is the default the Bash tool states in its schema and prompt
+// ("default 120000"): without it the runner applies sandbox.DefaultTimeoutMS,
+// five times longer, to a command the model believes is bounded at two minutes.
+const sandboxBashDefaultTimeoutMS = 120000
+
 func (t *sandboxBashTool) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+	hooks, _ := bashLoopHooksFrom(ctx)
+	if hooks.Begin == nil {
+		return t.callBash(ctx, input, tc, nil)
+	}
+	taskID := bashLoopTaskID(ctx)
+	if taskID == "" {
+		return t.callBash(ctx, input, tc, nil)
+	}
+
+	subCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var preempted atomic.Bool
+	sandboxReq := SandboxRequired()
+	execID := ""
+	if sandboxReq {
+		execID = newBashExecID()
+	}
+
+	var cancelOnce sync.Once
+	onPreempt := func() {
+		cancelOnce.Do(func() {
+			preempted.Store(true)
+			if !sandboxReq {
+				cancel()
+				return
+			}
+			ex := activeSandboxExecutor.Load()
+			info, ok := SandboxRunInfoFromContext(ctx)
+			if ex == nil || ex.Runner == nil || !ok || info.TaskID == "" || execID == "" {
+				cancel()
+				return
+			}
+			go func() {
+				if subCtx.Err() != nil {
+					return
+				}
+				cctx, ccancel := context.WithTimeout(context.WithoutCancel(ctx), bashPreemptCancelGrace)
+				defer ccancel()
+				if err := ex.Runner.CancelExec(cctx, info.TaskID, execID); err != nil {
+					cancel()
+					return
+				}
+				timer := time.NewTimer(bashPreemptCancelGrace)
+				defer timer.Stop()
+				select {
+				case <-subCtx.Done():
+				case <-timer.C:
+					cancel()
+				}
+			}()
+		})
+	}
+
+	session := hooks.Begin(taskID, RunInfoFrom(ctx).IntentID, onPreempt)
+	var finishOnce sync.Once
+	finish := func() string {
+		var digest string
+		finishOnce.Do(func() {
+			if session.Finish != nil {
+				digest = session.Finish()
+			}
+		})
+		return digest
+	}
+	defer finish()
+
+	callCtx := subCtx
+	callTC := tc
+	if sandboxReq {
+		callCtx = withBashSandboxExecMeta(subCtx, bashSandboxExecMeta{
+			callToken: session.CallToken,
+			execID:    execID,
+		})
+	} else if tc != nil && session.ProxyURL != nil {
+		tcCopy := *tc
+		tcCopy.Env = rewriteBashProxyEnv(tc.Env, session.ProxyURL)
+		callTC = &tcCopy
+	}
+
+	res, err := t.callBash(callCtx, input, callTC, &preempted)
+	res = appendBashLoopDigest(res, finish())
+	return res, err
+}
+
+func (t *sandboxBashTool) callBash(ctx context.Context, input json.RawMessage, tc *actool.ToolContext, preempted *atomic.Bool) (actool.Result, error) {
 	if !SandboxRequired() {
 		return t.CoreTool.Call(ctx, input, tc)
 	}
@@ -253,8 +402,18 @@ func (t *sandboxBashTool) Call(ctx context.Context, input json.RawMessage, tc *a
 		workDir = tc.WorkingDir
 		env = tc.Env
 	}
-	resp, err := ExecInSandbox(ctx, []string{"bash", "-c", in.Command}, workDir, in.TimeoutMS, env)
+	timeoutMS := in.TimeoutMS
+	if timeoutMS == 0 {
+		timeoutMS = sandboxBashDefaultTimeoutMS
+	}
+	resp, err := ExecInSandbox(ctx, []string{"bash", "-c", in.Command}, workDir, timeoutMS, env)
 	if err != nil {
+		if preempted != nil && preempted.Load() {
+			return actool.Text("(command stopped by proxy loop preemption)"), nil
+		}
+		if errors.Is(err, sandbox.ErrWorkerReplaced) {
+			return actool.Errorf("Error: this command was stopped before it finished: the worker container of the task was replaced while it ran, because another command of the task timed out or was cancelled. The sandbox itself is fine and the files of the work directory are kept. Run the command again if you still need its result."), nil
+		}
 		if errors.Is(err, sandbox.ErrMissingSandboxContext) {
 			// Standalone chat agents carry no task sandbox context (#805): say so,
 			// name the supported workflow, and stop the model from retrying Bash
@@ -263,10 +422,13 @@ func (t *sandboxBashTool) Call(ctx context.Context, input json.RawMessage, tc *a
 		}
 		return actool.Errorf(fmt.Sprintf("Error: sandbox execution failed (ARTEX_SANDBOX=required, no local fallback): %v", err)), nil
 	}
+	if preempted != nil && preempted.Load() {
+		return formatPreemptedSandboxExecResult(resp, tc), nil
+	}
 	return formatSandboxExecResult(resp, tc), nil
 }
 
-func formatSandboxExecResult(resp sandbox.ExecResponse, tc *actool.ToolContext) actool.Result {
+func formatPreemptedSandboxExecResult(resp sandbox.ExecResponse, tc *actool.ToolContext) actool.Result {
 	var b strings.Builder
 	if resp.Stdout != "" {
 		b.WriteString(resp.Stdout)
@@ -281,6 +443,65 @@ func formatSandboxExecResult(resp sandbox.ExecResponse, tc *actool.ToolContext) 
 		b.WriteString("\n[output truncated at 1 MiB]")
 	}
 	out := b.String()
+	if tc != nil {
+		out = actool.Capture(tc, out)
+	}
+	if strings.TrimSpace(out) == "" {
+		out = "(command stopped by proxy loop preemption)"
+	}
+	return actool.Text(out)
+}
+
+// FormatSandboxOutput joins a command's stdout and stderr the way tool results
+// have always shown them and moves the worker's policy diagnostics to the front.
+// actool.Capture keeps only the head of an oversized result, so a chatty command
+// would otherwise hide the one line that says what the policy did.
+//
+// Only stderr is inspected, and only for the wrapper's own notices and the
+// runner's "[sandbox]" hint: a command that prints "[sandbox] ..." on stdout is
+// ordinary output and keeps its order.
+func FormatSandboxOutput(stdout, stderr string) string {
+	diag, rest := splitPolicyDiagnostics(stderr)
+	var b strings.Builder
+	appendPart := func(part string) {
+		if part == "" {
+			return
+		}
+		if b.Len() > 0 && !strings.HasSuffix(b.String(), "\n") {
+			b.WriteByte('\n')
+		}
+		b.WriteString(part)
+	}
+	appendPart(strings.Join(diag, "\n"))
+	appendPart(stdout)
+	appendPart(strings.Join(rest, "\n"))
+	return b.String()
+}
+
+// splitPolicyDiagnostics separates the worker's policy lines from the rest of a
+// stderr stream.
+func splitPolicyDiagnostics(stderr string) (diag, rest []string) {
+	if stderr == "" {
+		return nil, nil
+	}
+	for _, line := range strings.Split(stderr, "\n") {
+		if strings.Contains(line, landlock.DegradedNotice) || strings.Contains(line, landlock.RefusedNotice) || strings.HasPrefix(line, "[sandbox] ") {
+			diag = append(diag, line)
+			continue
+		}
+		rest = append(rest, line)
+	}
+	return diag, rest
+}
+
+func formatSandboxExecResult(resp sandbox.ExecResponse, tc *actool.ToolContext) actool.Result {
+	// FormatSandboxOutput already joins the streams and moves the worker's own
+	// policy line (warning, refusal or hint) to the front, which keeps that one
+	// diagnostic visible when actool.Capture cuts an oversized result to its head.
+	out := FormatSandboxOutput(resp.Stdout, resp.Stderr)
+	if resp.Truncated {
+		out += "\n[output truncated at 1 MiB]"
+	}
 	if tc != nil {
 		out = actool.Capture(tc, out)
 	}

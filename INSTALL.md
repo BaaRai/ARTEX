@@ -49,13 +49,25 @@ docker compose logs artex | grep "Setup token"
 ```bash
 git clone https://github.com/BaaRai/ARTEX.git
 cd ARTEX
-cp .env.example .env            # set POSTGRES_PASSWORD, optionally an LLM key
+[ -f .env ] || cp .env.example .env   # set POSTGRES_PASSWORD, optionally an LLM key
 # set ARTEX_RUNNER_TOKEN too: Compose refuses to start while it is empty
 # (openssl rand -hex 32)
 docker compose build artex artex-runner
 docker compose --profile build-only build artex-worker artex-egress-proxy
 docker compose up -d
 docker compose logs artex | grep "Setup token"
+```
+
+`ARTEX_RUNNER_TOKEN` is empty in `.env.example` on purpose: it is a secret shared by the panel and
+the runner, so each installation needs its own value. Paste what `openssl rand -hex 32` prints after
+`ARTEX_RUNNER_TOKEN=` before the first `docker compose` command. In PowerShell, where `cp` and
+`openssl` may be missing, the same two steps are:
+
+```powershell
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }   # keeps an existing .env
+$b = New-Object byte[] 32
+[System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
+-join ($b | ForEach-Object { $_.ToString('x2') })   # paste the output after ARTEX_RUNNER_TOKEN=
 ```
 
 The two build commands are both needed: `artex-worker` and `artex-egress-proxy` are build-only
@@ -87,7 +99,10 @@ docker compose --profile build-only build artex-worker artex-egress-proxy
 docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d
 ```
 
-Use the same `-f` pair for later commands (`logs`, `up -d artex`, `down`). Docker Engine inside WSL2
+Use the same `-f` pair for later commands (`logs`, `up -d artex`, `down`). On Windows, `./install.sh`
+(Git Bash) layers the overlay itself by setting `COMPOSE_FILE` in `.env`, which later `docker compose`
+commands and `./update.sh` pick up. If `./keys` already holds a bind-mount deployment's keys, it
+leaves `COMPOSE_FILE` unset: seed the volumes as the README section below describes, then set it. Docker Engine inside WSL2
 with the repository under `/mnt/c` has the same problem: use the overlay or move the checkout to the
 WSL2 native filesystem. See the README section
 [Docker Desktop on Windows and macOS](README.md#docker-desktop-on-windows-and-macos) for the
@@ -122,8 +137,25 @@ not the console afterwards.
 - Build the binary from source: see option 4 in the same section.
 - Prebuilt GHCR images: `0.7.1` and later are published and pull anonymously; see
   [Compose stack from the prebuilt image](README.md#compose-stack-from-the-prebuilt-image).
+- Kubernetes: the Helm chart in [`deploy/helm/artex`](deploy/helm/artex/README.md) runs the panel,
+  PostgreSQL and the sandbox runner with its Kubernetes backend: each task runs in its own pods, and
+  no container runtime socket is mounted. It needs Kubernetes 1.31 or later, a CNI that enforces
+  NetworkPolicy and images of 0.7.2 or later.
 
 ## Troubleshooting
+
+### `required variable ARTEX_RUNNER_TOKEN is missing a value`
+
+Compose stops before it builds or starts anything because `.env` is missing or its
+`ARTEX_RUNNER_TOKEN=` line is empty. `.env.example` ships no token, and only `install.sh` and
+`update.sh` generate one. Run Compose from the checkout, create `.env` if it does not exist, and set
+the token as shown in [Option 2](#option-2-docker-compose-manual), which has the PowerShell commands
+for Windows. Paste the printed value itself: Compose runs no command it finds in `.env`, so a line
+such as `ARTEX_RUNNER_TOKEN=$(openssl rand -hex 32)` is refused at start.
+
+If `.env` holds a token and the message stays, the shell has an empty `ARTEX_RUNNER_TOKEN` of its
+own, and Compose reads the shell before `.env`. Remove it with `unset ARTEX_RUNNER_TOKEN`, or
+`Remove-Item Env:ARTEX_RUNNER_TOKEN` in PowerShell.
 
 ### `http://localhost:8787` does not answer
 
@@ -145,14 +177,29 @@ Windows or 9p mount.
 ### SELinux denies access to `./data`, `./keys` or `./skills`
 
 On Fedora, RHEL, Rocky or Alma with SELinux enforcing, a bind mount needs a label. Layer the opt-in
-overlay, which applies private `:Z` labels so only the ARTEX container can read the keys:
+overlay, which applies private `:Z` labels to `./data` and `./keys` so only the ARTEX container can
+read the keys, and a shared `:z` label to `./skills`, which the sandbox workers read too:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.selinux.yml up -d
 ```
 
-Do not add `:z` to the base file: a shared label lets other containers on the host read the
-encryption keys.
+Do not add `:z` to `./data` or `./keys`: a shared label lets other containers on the host read the
+encryption keys. Keep secrets out of `./skills` for the same reason. The shared label also lets
+processes in other containers write `./skills` where its file permissions allow.
+
+A file in `./skills` can still end up with a label the sandbox workers cannot read. A skill created
+in the panel (a new skill, or a new file in one) may get the panel container's private label, and a
+file moved into `./skills` on the host keeps the label it had before (`mv` and `cp -a` keep it,
+and so does copying over an existing file; only a new file created or copied there gets the shared
+label). Restarting a container does not reliably fix this: Podman skips relabeling a volume it has
+already relabeled. Relabel the tree on the host (`-H` follows `./skills` if it is a symlink), then
+check that the files show `container_file_t:s0`:
+
+```bash
+sudo chcon -R -H -t container_file_t -l s0 ./skills
+ls -RZ ./skills/
+```
 
 ### `docker buildx version` fails
 
