@@ -167,6 +167,32 @@ func TestScanFingerprintLinksAlternateHost(t *testing.T) {
 			wantLink: "https://main.example.test/",
 		},
 		{
+			name:     "canonical_link_before_deep_markup_without_body_tag",
+			rootHost: "edge.example.com",
+			body:     `<link rel="canonical" href="https://main.example.test/">` + strings.Repeat("<div>", 600),
+			wantHost: "main.example.test",
+			wantLink: "https://main.example.test/",
+		},
+		{
+			name:     "canonical_link_after_a_commented_body_tag_in_a_deep_page",
+			rootHost: "edge.example.com",
+			body:     `<!-- <body> --><link rel="canonical" href="https://main.example.test/"><body>` + strings.Repeat("<div>", 600),
+			wantHost: "main.example.test",
+			wantLink: "https://main.example.test/",
+		},
+		{
+			name:     "target_host_with_a_final_dot",
+			rootHost: "edge.example.com",
+			body:     `<a href="https://edge.example.com./">Home</a>`,
+			wantLink: "https://edge.example.com./",
+		},
+		{
+			name:     "final_dot_in_the_target",
+			rootHost: "edge.example.com.",
+			body:     `<a href="https://edge.example.com/">Home</a>`,
+			wantLink: "https://edge.example.com/",
+		},
+		{
 			name:     "canonical_among_rel_values",
 			rootHost: "edge.example.com",
 			body:     `<LINK REL="shortlink Canonical" HREF="https://main.example.test/" />`,

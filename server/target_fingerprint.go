@@ -27,7 +27,6 @@ import (
 
 var (
 	htmlTitleRe             = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
-	htmlBodyTagRe           = regexp.MustCompile(`(?i)<body[\s/>]`)
 	htmlLinkHrefRe          = regexp.MustCompile(`(?is)(?:href|src|action)=["']([^"'>\s]+)["']`)
 	rawHTTPLinkRe           = regexp.MustCompile(`(?i)https?://[^\s"'<>\\)\]]+`)
 	fingerprintCTFConsoleRe = regexp.MustCompile(`(?i)\b(ctf|capture\s+(?:the\s+)?flag|flag\s*[1-9#]|flags\b|gablewrick|bb\s+arena|console|control\s+plane)\b`)
@@ -108,20 +107,24 @@ func sameSiteHost(targetHost, linkHost string) bool {
 	return targetRoot == linkRoot
 }
 
+// linkHost returns the host of a link in the form hosts are compared in: lower
+// case, without the final dot of an absolute DNS name.
+func linkHost(u *url.URL) string {
+	return strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+}
+
 // canonicalLinkHref returns the href of the first <link rel=canonical> of an HTML
 // body, or "". Markup inside comments, scripts, templates, SVG and MathML does
 // not count.
 func canonicalLinkHref(body string) string {
 	doc, err := html.Parse(strings.NewReader(body))
+	for err != nil && body != "" {
+		// The parser rejects deeply nested pages: read a shorter start of the page.
+		body = body[:len(body)/2]
+		doc, err = html.Parse(strings.NewReader(body))
+	}
 	if err != nil {
-		// The parser rejects deeply nested pages: read what comes before <body>.
-		loc := htmlBodyTagRe.FindStringIndex(body)
-		if loc == nil {
-			return ""
-		}
-		if doc, err = html.Parse(strings.NewReader(body[:loc[0]])); err != nil {
-			return ""
-		}
+		return ""
 	}
 	for n := range doc.Descendants() {
 		if n.Type != html.ElementNode || n.Data != "link" || n.Namespace != "" || inTemplate(n) {
@@ -158,6 +161,7 @@ func inTemplate(n *html.Node) bool {
 // Other links only count on the target's own site, so that CDN assets and XML
 // namespaces are not reported as alternate hosts.
 func scanFingerprintLinks(body, rootHost, canonicalHost string) ([]string, string) {
+	rootHost = strings.TrimSuffix(rootHost, ".")
 	seenLinks := map[string]bool{}
 	var links []string
 	addLink := func(l string) {
@@ -171,7 +175,7 @@ func scanFingerprintLinks(body, rootHost, canonicalHost string) ([]string, strin
 	if href := canonicalLinkHref(body); href != "" {
 		addLink(href)
 		if cu, cerr := url.Parse(href); cerr == nil && cu.Hostname() != "" {
-			ch := strings.ToLower(cu.Hostname())
+			ch := linkHost(cu)
 			if ch != rootHost {
 				canonicalHost = ch
 			}
@@ -181,7 +185,7 @@ func scanFingerprintLinks(body, rootHost, canonicalHost string) ([]string, strin
 		if len(m) == 2 {
 			addLink(m[1])
 			if cu, cerr := url.Parse(m[1]); cerr == nil && (cu.Scheme == "http" || cu.Scheme == "https") && cu.Hostname() != "" {
-				ch := strings.ToLower(cu.Hostname())
+				ch := linkHost(cu)
 				if canonicalHost == "" && ch != rootHost && sameSiteHost(rootHost, ch) {
 					canonicalHost = ch
 				}
@@ -192,7 +196,7 @@ func scanFingerprintLinks(body, rootHost, canonicalHost string) ([]string, strin
 		addLink(raw)
 		if canonicalHost == "" {
 			if cu, cerr := url.Parse(raw); cerr == nil && cu.Hostname() != "" {
-				if ch := strings.ToLower(cu.Hostname()); ch != rootHost && sameSiteHost(rootHost, ch) {
+				if ch := linkHost(cu); ch != rootHost && sameSiteHost(rootHost, ch) {
 					canonicalHost = ch
 				}
 			}
