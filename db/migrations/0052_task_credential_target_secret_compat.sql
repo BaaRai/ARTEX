@@ -1,4 +1,4 @@
--- Migration 0059: keep target-recovered secrets out of the legacy password
+-- Migration 0052: keep target-recovered secrets out of the legacy password
 -- column. Older readers only know that column, so they must see an empty value
 -- for target-supplied rows. New readers use target_secret.
 ALTER TABLE task_credentials

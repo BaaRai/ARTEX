@@ -49,10 +49,6 @@ var (
 		net.ParseIP("fd00:ec2::23"),
 		net.ParseIP("fd20:ce::254"),
 	}
-	_, nat64Prefix, _ = net.ParseCIDR("64:ff9b::/96")
-	// RFC 8215 local-use NAT64 prefix. The operator chooses where the IPv4
-	// address sits inside it, so the whole prefix is refused.
-	_, nat64LocalPrefix, _ = net.ParseCIDR("64:ff9b:1::/48")
 )
 
 func isBlockedDialIP(ip net.IP) bool {
@@ -62,12 +58,19 @@ func isBlockedDialIP(ip net.IP) bool {
 	// IPv4-mapped IPv6 must be converted back or it bypasses the IPv4 checks.
 	if v4 := ip.To4(); v4 != nil {
 		ip = v4
-	} else if len(ip) == net.IPv6len && nat64Prefix != nil && nat64Prefix.Contains(ip) {
-		// Check the embedded IPv4 address in RFC 6052 well-known NAT64 prefix.
-		return isBlockedDialIP(net.IPv4(ip[12], ip[13], ip[14], ip[15]))
-	}
-	if nat64LocalPrefix != nil && nat64LocalPrefix.Contains(ip) {
-		return true
+	} else if addr, ok := netip.AddrFromSlice(ip); ok {
+		// The translating forms carry an IPv4 address: NAT64 (RFC 6052) in the
+		// last four bytes, 6to4 (RFC 3056) in bytes 2-5, IPv4-mapped above. A
+		// guard that reads only the literal IPv6 address lets a translated
+		// loopback, link-local or metadata destination through. The RFC 8215
+		// local-use prefix keeps its IPv4 address at an operator-chosen offset,
+		// so the whole prefix is refused.
+		if v4, ok := managementnet.TranslatedIPv4(addr); ok {
+			return isBlockedDialIP(net.IP(v4.AsSlice()))
+		}
+		if managementnet.IsLocalUseNAT64(addr) {
+			return true
+		}
 	}
 	// The shared canonical list is the source of truth for the cloud metadata
 	// destinations: it is the list notify refuses, so the two transports cannot

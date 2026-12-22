@@ -86,6 +86,9 @@ func NewPlanner(prov llm.Provider, model, workDir string, tx *transcript.Store, 
 
 func (p *Planner) SetRunTimeout(run time.Duration) { p.runTimeout = run }
 
+// RunTimeout returns the configured per-round wall-clock budget (0 = unlimited).
+func (p *Planner) RunTimeout() time.Duration { return p.runTimeout }
+
 func (p *Planner) SetCompactionWindowResolver(fn func() int) { p.windowFn = fn }
 
 // SetCompactor wires the cold-node compactor (cold-digest §7). Called each
@@ -336,6 +339,10 @@ func renderTriggers(evs []TriggerEvent, env dataEnvelope, look triggerLookup) st
 			b.WriteString(fmt.Sprintf("\n- The human edited a goal, from \"%s\" to \"%s\" — please adjust exploration directions to the new goal (stop dispatching the old directions if they no longer apply).", ev.OldGoal, ev.NewGoal))
 		case "goal_waived":
 			b.WriteString(fmt.Sprintf("\n- The operator signed off this goal as settled without verified agent evidence: %s — the goal is abandoned by explicit operator decision; re-judge the remaining goals accordingly (no need to dispatch intents for it anymore).", ev.Detail))
+		case "approval":
+			// The target is what an agent asked for: framed as data.
+			b.WriteString("\n- The operator decided an approval an agent asked for (approval_pending). A call still waiting on it has already continued on its own; work that got approval_pending can run again if it was allowed, and must not be retried, or the target reached another way, if it was denied:\n")
+			b.WriteString(env.wrap("approval", ev.Detail))
 		case "planning_recovery":
 			b.WriteString("\nThe previous round left no executable work. Dispatch useful authorized work or report a validated wait.\n")
 			b.WriteString(env.wrap("planning_recovery", ev.Detail))
