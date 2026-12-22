@@ -4856,7 +4856,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			proxyCheckURL = u.String()
 		}
 	}
-	notifications, err := req.notifySettingsPatch.values()
+	values, err := req.notifySettingsPatch.values()
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -4902,168 +4902,100 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.GlobalProxy != nil {
-		if v := strings.TrimSpace(*req.GlobalProxy); v != "" {
+		v := strings.TrimSpace(*req.GlobalProxy)
+		if v != "" {
 			if _, err := traffic.ValidateProxyURL(v); err != nil {
 				writeErr(w, 400, err.Error())
 				return
 			}
 		}
+		req.GlobalProxy = &v
+	}
+	// Nothing is written or applied before this point. All rows are saved in
+	// one transaction, and the running state follows only once it is committed.
+	if values == nil {
+		values = map[string]string{}
 	}
 	if req.TrafficRetentionDays != nil {
-		if err := s.m.pg.SetSetting(settingTrafficRetentionDays, strconv.Itoa(*req.TrafficRetentionDays)); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
-	if req.NoiseProfile != nil {
-		if err := s.m.pg.SetSetting(settingNoiseProfile, noise.Name); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		egress.SetProfile(noise)
-	}
-	if req.ConstraintsInjectPlanner != nil {
-		if err := s.m.pg.SetBool(settingConstraintsInjectPlanner, *req.ConstraintsInjectPlanner); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
-	if req.ConstraintsInjectWorker != nil {
-		if err := s.m.pg.SetBool(settingConstraintsInjectWorker, *req.ConstraintsInjectWorker); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
+		values[settingTrafficRetentionDays] = strconv.Itoa(*req.TrafficRetentionDays)
 	}
 	if req.TriageMinConfidence != nil {
-		if err := s.m.pg.SetSetting(settingTriageMinConfidence, strconv.FormatFloat(*req.TriageMinConfidence, 'f', 3, 64)); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		s.applyTriageThreshold()
+		values[settingTriageMinConfidence] = strconv.FormatFloat(*req.TriageMinConfidence, 'f', 3, 64)
 	}
 	if req.TriageProfileID != nil {
-		if err := s.m.pg.SetSetting(settingTriageProfile, strconv.FormatInt(*req.TriageProfileID, 10)); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
-	if req.NoaCompaction != nil {
-		// The resolver is read per run; toggling takes effect immediately for runs started afterwards, no applyLLM rebuild needed.
-		if err := s.m.SetNoaCompaction(*req.NoaCompaction); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
+		values[settingTriageProfile] = strconv.FormatInt(*req.TriageProfileID, 10)
 	}
 	if req.Workers != nil {
-		if err := s.m.SetWorkers(*req.Workers); err != nil {
-			writeErr(w, 500, err.Error())
-			return
+		values[settingWorkers] = strconv.Itoa(*req.Workers)
+	}
+	if req.PythonInterp != nil {
+		values[settingPythonInterp] = strings.TrimSpace(*req.PythonInterp)
+	}
+	if req.ProxyCheckURL != nil {
+		// Read per check, so no rebuild: it only changes what the next check fetches.
+		values[settingProxyCheckURL] = proxyCheckURL
+	}
+	// The constraint and noa switches are read per round or run, so they need no rebuild.
+	for key, v := range map[string]*bool{
+		settingConstraintsInjectPlanner: req.ConstraintsInjectPlanner,
+		settingConstraintsInjectWorker:  req.ConstraintsInjectWorker,
+		settingNoaCompaction:            req.NoaCompaction,
+		settingLLMPoolOn:                req.LLMPoolEnabled,
+		settingLLMPoolBindFallback:      req.LLMPoolBindFallback,
+		settingAgentTrafficBinding:      req.AgentTrafficBinding,
+	} {
+		if v != nil {
+			values[key] = strconv.FormatBool(*v)
 		}
 	}
-	if req.ConcurrencyEnabled != nil || req.ConcurrencyLimit != nil {
+	concurrency := req.ConcurrencyEnabled != nil || req.ConcurrencyLimit != nil
+	if concurrency {
 		// Partial PUT: fields not supplied fall back to current values, so changing one doesn't reset the other.
-		curOn, curLimit := s.m.ConcurrencyLimit()
-		if curLimit == 0 {
-			curLimit = defaultConcurrencyLimit
-		}
-		on, limit := curOn, curLimit
+		on, limit := s.m.ConcurrencyLimit()
 		if req.ConcurrencyEnabled != nil {
 			on = *req.ConcurrencyEnabled
 		}
 		if req.ConcurrencyLimit != nil {
 			limit = *req.ConcurrencyLimit
 		}
-		if err := s.m.SetConcurrency(on, limit); err != nil {
-			writeErr(w, 500, err.Error())
+		maps.Copy(values, concurrencySettings(on, limit))
+	}
+	update := settingsUpdate{
+		values: values, llmRecord: req.LLMRecord, trafficCapture: req.TrafficCapture, globalProxy: req.GlobalProxy,
+		webSearchOn: req.WebSearchEnabled, webSearchBackend: req.WebSearchBackend, webSearchProxy: req.WebSearchProxy,
+		braveKey: req.BraveKey, tavilyKey: req.TavilyKey, keenableKey: req.KeenableKey,
+	}
+	if req.NoiseProfile != nil {
+		update.noise = &noise
+	}
+	browserSync, err := s.m.saveSettings(r.Context(), update)
+	if err != nil {
+		if req.ProxyCheckURL != nil || req.GlobalProxy != nil {
+			// The error is logged, not returned: it can be about a secret setting.
+			log.Printf("[settings] settings not saved or applied: %v", err)
+			writeErr(w, 500, "the settings could not be saved or applied")
 			return
 		}
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if req.TriageMinConfidence != nil {
+		s.applyTriageThreshold()
+	}
+	if concurrency {
 		// Reconcile immediately: turning off releases all queued tasks, raising the cap backfills starts — no need to wait for the next tick.
 		go s.reconcileConcurrency()
 	}
-	if req.PythonInterp != nil {
-		if err := s.m.pg.SetSetting(settingPythonInterp, strings.TrimSpace(*req.PythonInterp)); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
-	if req.LLMRecord != nil {
-		// The recorder reads this flag on every call; toggling takes effect immediately, no applyLLM rebuild needed.
-		if err := s.m.SetLLMRecordEnabled(*req.LLMRecord); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
-	changed := false
-	if req.LLMPoolEnabled != nil {
-		if err := s.m.SetLLMPoolEnabled(*req.LLMPoolEnabled); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		changed = true // the provider chain itself changes shape → rebuild
-	}
-	if req.LLMPoolBindFallback != nil {
-		if err := s.m.SetLLMPoolBindFallback(*req.LLMPoolBindFallback); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		changed = true
-	}
-	if req.LLMPoolEnabled != nil || req.LLMPoolBindFallback != nil {
+	poolChanged := req.LLMPoolEnabled != nil || req.LLMPoolBindFallback != nil
+	if poolChanged {
 		// Pinned tasks' planner/worker and per-profile chat agents hold providers
 		// built under the OLD switch state — drop them so they pick up the new one.
 		s.invalidateProfileAgents()
 	}
-	if req.AgentTrafficBinding != nil {
-		if err := s.m.pg.SetBool(settingAgentTrafficBinding, *req.AgentTrafficBinding); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
-	// The browser MCP step of a capture toggle. The flag is saved even when it
-	// failed, so it is reported in the answer instead of failing the request.
-	var browserSync string
-	if req.TrafficCapture != nil {
-		if browserSync, err = s.m.SetTrafficEnabled(*req.TrafficCapture); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		changed = true
-	}
-	if req.ProxyCheckURL != nil {
-		// Read per check, so no rebuild: it only changes what the next check
-		// fetches. The store error is logged, not returned: it is about a
-		// secret setting.
-		if err := s.m.pg.SetSetting(settingProxyCheckURL, proxyCheckURL); err != nil {
-			log.Printf("[settings] proxy check URL not saved: %v", err)
-			writeErr(w, 500, "the proxy check URL could not be saved")
-			return
-		}
-	}
-	if req.GlobalProxy != nil {
-		// A failure to save or apply a value that passed validation is not a
-		// client error.
-		if err := s.m.SetGlobalProxy(*req.GlobalProxy); err != nil {
-			log.Printf("[settings] global proxy not saved or applied: %v", err)
-			writeErr(w, 500, "the global proxy could not be saved or applied")
-			return
-		}
-		changed = true // capture-off egress is baked into agents at build time → rebuild
-	}
-	if req.WebSearchEnabled != nil || req.WebSearchBackend != nil || req.BraveKey != nil || req.TavilyKey != nil || req.KeenableKey != nil || req.WebSearchProxy != nil {
-		// Fill unspecified fields from current state so a partial PUT doesn't reset them.
-		on, backend, _, _, _, _ := s.m.WebSearch()
-		if req.WebSearchEnabled != nil {
-			on = *req.WebSearchEnabled
-		}
-		if req.WebSearchBackend != nil {
-			backend = *req.WebSearchBackend
-		}
-		if err := s.m.SetWebSearch(on, backend, req.BraveKey, req.TavilyKey, req.KeenableKey, req.WebSearchProxy); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		changed = true
-	}
+	// The provider chain, capture-off egress and web search are baked into agents at build time.
+	changed := poolChanged || req.TrafficCapture != nil || req.GlobalProxy != nil ||
+		req.WebSearchEnabled != nil || req.WebSearchBackend != nil || req.WebSearchProxy != nil ||
+		req.BraveKey != nil || req.TavilyKey != nil || req.KeenableKey != nil
 	if changed {
 		// rebuild agents so the new proxy/tools/prompt/web-search take hold (only if LLM configured).
 		if _, _, err := s.reloadLLM(s.currentLLMConfig); err != nil {
@@ -5071,12 +5003,10 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := s.m.pg.SetSettingsAtomic(r.Context(), notifications); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
 	out := s.settingsPayload()
-	if browserSync != "" {
+	// The browser MCP step of a capture toggle. The flag is saved even when it
+	// failed, so it is reported in the answer instead of failing the request.
+	if req.TrafficCapture != nil {
 		out["browser_sync"] = browserSync
 	}
 	writeJSON(w, 200, out)
