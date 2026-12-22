@@ -67,11 +67,28 @@ func isBlockedDialIP(ip net.IP) bool {
 	if ip == nil {
 		return true
 	}
-	// IPv4-mapped IPv6 (::ffff:127.0.0.1) must be converted back to IPv4 before
-	// the check, otherwise it bypasses it.
-	if v4 := ip.To4(); v4 != nil {
-		ip = v4
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return true
 	}
+	return blockedDialAddr(addr)
+}
+
+// blockedDialAddr classifies one address, including the IPv4-translating forms.
+// A NAT64 or 6to4 encoding of loopback, link-local or multicast is that address
+// (64:ff9b::7f00:1 is 127.0.0.1, 2002:a9fe:a9fe:: is 169.254.169.254), and the
+// literal IPv6 predicates cannot see it: an IPv6 address is never loopback
+// because the IPv4 address inside it is. The RFC 8215 local-use NAT64 prefix has
+// no extractable address, so the whole prefix is refused.
+func blockedDialAddr(addr netip.Addr) bool {
+	addr = addr.Unmap().WithZone("")
+	if v4, ok := managementnet.TranslatedIPv4(addr); ok {
+		return blockedDialAddr(v4)
+	}
+	if managementnet.IsLocalUseNAT64(addr) {
+		return true
+	}
+	ip := net.IP(addr.AsSlice())
 	return ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
 		ip.IsInterfaceLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast()
 }
