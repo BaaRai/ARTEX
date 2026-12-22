@@ -590,6 +590,112 @@ func (b *DockerBackend) proxyNeverList(ctx context.Context, taskNet string, chai
 	return joinPrefixes(never), nil
 }
 
+// resolveScopedTargetNetworks finds, for each in-scope target IP (a /32 or
+// /128 host CIDR in scopeCIDRs, or a scope "domain" that is actually a literal
+// IP), the docker network that genuinely hosts a container at that address --
+// never the default bridge or any other network blindly. A target IP with no
+// container answering at it, or whose IP is not actually a single host, is
+// skipped: this only grants the proxy L3 reachability to a network that is
+// provably where the scoped target lives, it never widens the scope itself
+// (ARTEX_SCOPE_CIDRS/ARTEX_NEVER_CIDRS still gate what the worker can reach).
+// EgressNet, CaptureNet and the task's own network are excluded: those are
+// joined separately and unconditionally.
+func (b *DockerBackend) resolveScopedTargetNetworks(ctx context.Context, scopeDomains, scopeCIDRs []string, taskNet string) ([]string, error) {
+	targets := map[netip.Addr]bool{}
+	for _, c := range scopeCIDRs {
+		p, err := netip.ParsePrefix(c)
+		if err != nil {
+			continue
+		}
+		if p.Bits() == p.Addr().BitLen() {
+			targets[p.Addr()] = true
+		}
+	}
+	for _, d := range scopeDomains {
+		if a, err := netip.ParseAddr(d); err == nil {
+			targets[a] = true
+		}
+	}
+	if len(targets) == 0 {
+		return nil, nil
+	}
+
+	resp, err := b.dockerDo(ctx, http.MethodGet, "/networks", nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, fmt.Errorf("list networks: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var nets []struct {
+		Name string
+		IPAM struct {
+			Config []struct{ Subnet string }
+		}
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&nets); err != nil {
+		return nil, fmt.Errorf("list networks: %w", err)
+	}
+
+	var candidates []string
+	for _, n := range nets {
+		if n.Name == b.cfg.EgressNet || n.Name == b.cfg.CaptureNet || n.Name == taskNet {
+			continue
+		}
+		for _, c := range n.IPAM.Config {
+			if c.Subnet == "" {
+				continue
+			}
+			p, err := netip.ParsePrefix(c.Subnet)
+			if err != nil {
+				continue
+			}
+			for ip := range targets {
+				if p.Contains(ip) {
+					candidates = append(candidates, n.Name)
+					break
+				}
+			}
+		}
+	}
+
+	var resolved []string
+	for _, name := range candidates {
+		iresp, err := b.dockerDo(ctx, http.MethodGet, "/networks/"+url.PathEscape(name), nil)
+		if err != nil {
+			return nil, err
+		}
+		var detail struct {
+			Containers map[string]struct{ IPv4Address string }
+		}
+		decErr := json.NewDecoder(iresp.Body).Decode(&detail)
+		status := iresp.StatusCode
+		iresp.Body.Close()
+		if status != http.StatusOK || decErr != nil {
+			continue
+		}
+		for _, c := range detail.Containers {
+			addr, _, ok := strings.Cut(c.IPv4Address, "/")
+			if !ok {
+				continue
+			}
+			a, err := netip.ParseAddr(addr)
+			if err != nil {
+				continue
+			}
+			if targets[a] {
+				resolved = append(resolved, name)
+				break
+			}
+		}
+	}
+	sort.Strings(resolved)
+	resolved = slices.Compact(resolved)
+	return resolved, nil
+}
+
 func (b *DockerBackend) connectNetwork(ctx context.Context, netName, containerID string) error {
 	resp, err := b.dockerDo(ctx, http.MethodPost, "/networks/"+url.PathEscape(netName)+"/connect", map[string]any{
 		"Container": containerID,
@@ -1383,6 +1489,17 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 	if tc.capture {
 		sh += "|capture=" + b.cfg.CaptureUpstream + "|" + b.cfg.CaptureNet + "|" + tc.captureToken
 	}
+	// Fold the resolved scoped-target network set into the fingerprint so a
+	// bridge-IP reshuffle (the target container's network membership changed,
+	// even though scopeDomains/scopeCIDRs text did not) still recreates the
+	// proxy with the right network joined.
+	targetNets, err := b.resolveScopedTargetNetworks(ctx, scopeDomains, scopeCIDRs, netName)
+	if err != nil {
+		return nil, fmt.Errorf("resolve scoped target networks: %w", err)
+	}
+	if len(targetNets) > 0 {
+		sh += "|targetnets=" + strings.Join(targetNets, ",")
+	}
 	// A worker without the capture CA mount (created before the runner had a
 	// capture upstream) cannot trust the recording CA: replace it.
 	if tc.capture && tc.workerID != "" && !tc.workerCapture {
@@ -1549,6 +1666,15 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 		if tc.capture {
 			// The recording proxy is on the capture network only.
 			if err := b.connectNetwork(ctx, b.cfg.CaptureNet, pid); err != nil {
+				b.removeContainer(ctx, pid)
+				return nil, err
+			}
+		}
+		for _, tn := range targetNets {
+			if tn == b.cfg.EgressNet || tn == b.cfg.CaptureNet || tn == netName {
+				continue
+			}
+			if err := b.connectNetwork(ctx, tn, pid); err != nil {
 				b.removeContainer(ctx, pid)
 				return nil, err
 			}

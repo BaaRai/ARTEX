@@ -243,3 +243,157 @@ func TestDockerBackendRefreshesProxyAddrAfterRestart(t *testing.T) {
 	mu.Unlock()
 	exec("restarted", "172.29.0.5", 2)
 }
+
+// TestDockerBackendJoinsScopedTargetNetwork is the positive case: a scope CIDR
+// names a single host (a /32) that a real container actually answers at, on a
+// bridge network that is neither EgressNet, CaptureNet, nor the task net. The
+// proxy must be connected to that network so it can actually reach the target.
+func TestDockerBackendJoinsScopedTargetNetwork(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	b := NewDockerBackend(DockerConfig{WorkspaceRoot: root, AuditRoot: root})
+
+	labels := map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "8"}
+	var mu sync.Mutex
+	var scopeBridgeConnects int
+
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /networks/artex-task-8":
+			_ = json.NewEncoder(w).Encode(map[string]any{"Internal": true, "Driver": "bridge", "Options": fakeIsolatedBridgeOptions(), "Labels": labels})
+		case "GET /networks/egress-net":
+			_, _ = w.Write([]byte("{}"))
+		case "GET /networks":
+			_, _ = w.Write([]byte(`[
+				{"Name":"egress-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.18.0.0/16"}]}},
+				{"Name":"scope-bridge","Driver":"bridge","IPAM":{"Config":[{"Subnet":"203.0.113.0/24"}]}}
+			]`))
+		case "GET /networks/scope-bridge":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Containers": map[string]any{"target-1": map[string]string{"IPv4Address": "203.0.113.5/24"}},
+			})
+		case "DELETE /containers/artex-egress-8", "DELETE /containers/artex-worker-8":
+			w.WriteHeader(http.StatusNotFound)
+		case "POST /networks/egress-net/connect":
+			w.WriteHeader(http.StatusNoContent)
+		case "POST /networks/scope-bridge/connect":
+			mu.Lock()
+			scopeBridgeConnects++
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+		case "POST /containers/create":
+			switch r.URL.Query().Get("name") {
+			case "artex-egress-8":
+				_ = json.NewEncoder(w).Encode(map[string]string{"Id": "proxy8-1"})
+			case "artex-worker-8":
+				_ = json.NewEncoder(w).Encode(map[string]string{"Id": "worker8-1"})
+			default:
+				http.NotFound(w, r)
+			}
+		case "POST /containers/proxy8-1/start", "POST /containers/worker8-1/start":
+			w.WriteHeader(http.StatusNoContent)
+		case "GET /containers/proxy8-1/json":
+			_, _ = w.Write([]byte(`{"NetworkSettings":{"Networks":{"artex-task-8":{"IPAddress":"172.29.0.2"},"egress-net":{"IPAddress":"172.18.0.9"}}}}`))
+		case "POST /containers/worker8-1/exec":
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "exec8-1"})
+		case "POST /exec/exec8-1/start":
+			w.WriteHeader(http.StatusOK)
+		case "GET /exec/exec8-1/json":
+			_, _ = w.Write([]byte(`{"ExitCode":0,"Running":false}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(fake.Close)
+
+	transport := b.http.Transport.(*http.Transport)
+	transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", fake.Listener.Addr().String())
+	}
+	t.Cleanup(transport.CloseIdleConnections)
+
+	if _, err := b.Exec(ctx, "8", ExecRequest{Argv: []string{"true"}, TimeoutMS: 1000, ScopeCIDRs: []string{"203.0.113.5/32"}}); err != nil {
+		t.Fatalf("Exec: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if scopeBridgeConnects != 1 {
+		t.Fatalf("scope-bridge connect calls = %d, want 1 (proxy must join the network actually hosting the scoped target)", scopeBridgeConnects)
+	}
+}
+
+// TestDockerBackendSkipsUnhostedScopedTarget is the negative twin: the same
+// scope CIDR shape, but no container anywhere answers at that IP. No extra
+// network connect beyond EgressNet must happen -- a blind bridge join is
+// exactly what this feature must not do.
+func TestDockerBackendSkipsUnhostedScopedTarget(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	b := NewDockerBackend(DockerConfig{WorkspaceRoot: root, AuditRoot: root})
+
+	labels := map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "9"}
+	var mu sync.Mutex
+	var otherConnects int
+
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /networks/artex-task-9":
+			_ = json.NewEncoder(w).Encode(map[string]any{"Internal": true, "Driver": "bridge", "Options": fakeIsolatedBridgeOptions(), "Labels": labels})
+		case "GET /networks/egress-net":
+			_, _ = w.Write([]byte("{}"))
+		case "GET /networks":
+			// No network's subnet contains the scoped IP at all.
+			_, _ = w.Write([]byte(`[{"Name":"egress-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.18.0.0/16"}]}}]`))
+		case "DELETE /containers/artex-egress-9", "DELETE /containers/artex-worker-9":
+			w.WriteHeader(http.StatusNotFound)
+		case "POST /networks/egress-net/connect":
+			w.WriteHeader(http.StatusNoContent)
+		case "POST /containers/create":
+			switch r.URL.Query().Get("name") {
+			case "artex-egress-9":
+				_ = json.NewEncoder(w).Encode(map[string]string{"Id": "proxy9-1"})
+			case "artex-worker-9":
+				_ = json.NewEncoder(w).Encode(map[string]string{"Id": "worker9-1"})
+			default:
+				http.NotFound(w, r)
+			}
+		case "POST /containers/proxy9-1/start", "POST /containers/worker9-1/start":
+			w.WriteHeader(http.StatusNoContent)
+		case "GET /containers/proxy9-1/json":
+			_, _ = w.Write([]byte(`{"NetworkSettings":{"Networks":{"artex-task-9":{"IPAddress":"172.29.0.2"},"egress-net":{"IPAddress":"172.18.0.9"}}}}`))
+		case "POST /containers/worker9-1/exec":
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "exec9-1"})
+		case "POST /exec/exec9-1/start":
+			w.WriteHeader(http.StatusOK)
+		case "GET /exec/exec9-1/json":
+			_, _ = w.Write([]byte(`{"ExitCode":0,"Running":false}`))
+		default:
+			mu.Lock()
+			if strings.HasPrefix(r.URL.Path, "/networks/") && strings.HasSuffix(r.URL.Path, "/connect") {
+				otherConnects++
+			}
+			mu.Unlock()
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(fake.Close)
+
+	transport := b.http.Transport.(*http.Transport)
+	transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", fake.Listener.Addr().String())
+	}
+	t.Cleanup(transport.CloseIdleConnections)
+
+	if _, err := b.Exec(ctx, "9", ExecRequest{Argv: []string{"true"}, TimeoutMS: 1000, ScopeCIDRs: []string{"203.0.113.5/32"}}); err != nil {
+		t.Fatalf("Exec: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if otherConnects != 0 {
+		t.Fatalf("unexpected network connect calls beyond egress-net: %d", otherConnects)
+	}
+}
