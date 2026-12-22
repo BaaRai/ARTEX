@@ -861,7 +861,8 @@ func TestVerificationOOBClaimRechecksCorrelationAfterAssessmentPG(t *testing.T) 
 			var err error
 			switch change {
 			case "class":
-				_, err = s.m.pg.SetFindingVulnClass(f.FindingID, "xxe")
+				updatedClass := "xxe"
+				_, _, _, err = s.m.pg.PatchFinding(t.Context(), f.FindingID, db.FindingPatch{VulnClass: &updatedClass})
 			case "intent":
 				_, err = s.m.pg.Exec(`DELETE FROM exploration_edges WHERE src_id=$1 AND rel=$2 AND dst_id=$3`, intentID, db.RelYields, f.NodeID)
 			case "asset":
