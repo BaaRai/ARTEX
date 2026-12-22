@@ -93,13 +93,13 @@ type KnowledgeSearchQuery struct {
 }
 
 type KnowledgeSearchResult struct {
-	DocumentID string
-	Title      string
-	Source     string
-	URL        string
-	UpdatedAt  time.Time
-	Match      string
-	Snippet    string
+	DocumentID string    `json:"document_id"`
+	Title      string    `json:"title"`
+	Source     string    `json:"source"`
+	URL        string    `json:"url"`
+	UpdatedAt  time.Time `json:"updated_at"`
+	Match      string    `json:"match"`
+	Snippet    string    `json:"snippet"`
 }
 
 type KnowledgeAssetMatch struct {
@@ -139,19 +139,34 @@ func (s *KnowledgeStore) SuggestAssetMatches(ctx context.Context, assetID int64,
 	if assetID <= 0 || len(service) > 4096 {
 		return nil, errors.New("invalid asset knowledge query")
 	}
-	match := serviceProductVersion.FindStringSubmatch(service)
-	if len(match) != 3 {
+	matches := serviceProductVersion.FindAllStringSubmatch(service, -1)
+	if len(matches) == 0 {
 		return []KnowledgeAssetMatch{}, nil
 	}
-	product, version := strings.ToLower(match[1]), strings.ToLower(match[2])
-	aliases := knowledgeProductVersionKeys(product, version)
-	needle := product + " " + version
+	aliasSet := make(map[string]struct{})
+	needles := make([]string, 0, len(matches))
+	for _, match := range matches {
+		if len(match) != 3 {
+			continue
+		}
+		product, version := strings.ToLower(match[1]), strings.ToLower(match[2])
+		for _, key := range knowledgeProductVersionKeys(product, version) {
+			aliasSet[key] = struct{}{}
+		}
+		needles = append(needles, product+" "+version)
+	}
+	aliases := make([]string, 0, len(aliasSet))
+	for key := range aliasSet {
+		aliases = append(aliases, key)
+	}
+	needle := strings.Join(needles, ", ")
 	rows, err := s.db.QueryContext(ctx, `WITH candidates AS (
 		SELECT DISTINCT d.id,d.title,d.source_name,d.url
 		FROM knowledge_documents d JOIN knowledge_sources s ON s.name=d.source_name AND s.active_generation=d.generation
-		JOIN knowledge_entities p ON p.document_id=d.id AND p.source_name=d.source_name AND p.generation=d.generation AND p.kind='product_version'
+		JOIN knowledge_entities p ON p.source_name=d.source_name AND p.generation=d.generation AND p.kind='product_version'
+		JOIN knowledge_entity_documents pd ON pd.source_name=p.source_name AND pd.generation=p.generation AND pd.kind=p.kind AND pd.entity_key=p.entity_key AND pd.document_id=d.id
 		WHERE d.source_name IN ('cvelist','osv') AND p.entity_key=ANY($1::text[])
-		AND EXISTS (SELECT 1 FROM knowledge_entities e WHERE e.document_id=d.id AND e.source_name=d.source_name AND e.generation=d.generation AND e.kind='cve')
+		AND EXISTS (SELECT 1 FROM knowledge_entities e JOIN knowledge_entity_documents ed ON ed.source_name=e.source_name AND ed.generation=e.generation AND ed.kind=e.kind AND ed.entity_key=e.entity_key WHERE ed.document_id=d.id AND e.source_name=d.source_name AND e.generation=d.generation AND e.kind='cve')
 		ORDER BY d.id LIMIT 20
 	) INSERT INTO knowledge_asset_matches(asset_id,document_id,source_name,generation,match_kind,matched_value,confidence,status)
 	SELECT $2,c.id,c.source_name,d.generation,'product_version',$3,0.45,'suggested'
@@ -196,7 +211,9 @@ func (s *KnowledgeStore) SuggestAssetMatches(ctx context.Context, assetID int64,
 func (s *KnowledgeStore) AssetMatches(ctx context.Context, assetID int64) ([]KnowledgeAssetMatch, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT m.document_id::text,e.entity_key,m.source_name,d.url,m.matched_value,m.confidence,m.status
 		FROM knowledge_asset_matches m JOIN knowledge_documents d ON d.id=m.document_id AND d.generation=m.generation
-		LEFT JOIN knowledge_entities e ON e.document_id=d.id AND e.kind='cve' AND e.generation=d.generation
+		JOIN knowledge_sources s ON s.name=m.source_name AND s.active_generation=m.generation
+		LEFT JOIN knowledge_entity_documents ed ON ed.document_id=d.id AND ed.source_name=d.source_name AND ed.generation=d.generation AND ed.kind='cve'
+		LEFT JOIN knowledge_entities e ON e.source_name=ed.source_name AND e.generation=ed.generation AND e.kind=ed.kind AND e.entity_key=ed.entity_key
 		WHERE m.asset_id=$1 AND m.status='suggested' ORDER BY m.confidence DESC,m.observed_at DESC LIMIT 20`, assetID)
 	if err != nil {
 		return nil, err
@@ -258,22 +275,26 @@ func (s *KnowledgeStore) Search(ctx context.Context, q KnowledgeSearchQuery) ([]
 	if candidateLimit > 100 {
 		candidateLimit = 100
 	}
-	cacheKey := knowledgeCacheKey(q)
+	cacheEpoch := sharedKnowledgeLRU.generation()
+	cacheKey := knowledgeCacheKey(q, cacheEpoch)
 	if cached, ok := sharedKnowledgeLRU.get(cacheKey); ok {
 		return cached, nil
 	}
 	rows, err := s.db.QueryContext(ctx, `WITH exact AS (
  SELECT DISTINCT d.id,d.title,d.source_name,d.url,d.fetched_at,1000000::float8 AS rank, left(d.content,1200) AS snippet
  FROM knowledge_entities e JOIN knowledge_sources s ON s.name=e.source_name AND s.active_generation=e.generation
- JOIN knowledge_documents d ON d.id=e.document_id AND d.generation=s.active_generation
+ JOIN knowledge_entity_documents ed ON ed.source_name=e.source_name AND ed.generation=e.generation AND ed.kind=e.kind AND ed.entity_key=e.entity_key
+ JOIN knowledge_documents d ON d.id=ed.document_id AND d.generation=s.active_generation
  WHERE lower(e.entity_key)=lower($1) AND ($2='' OR d.source_name=$2)
-), fulltext AS (
- SELECT d.id,d.title,d.source_name,d.url,d.fetched_at,
+), fulltext_ranked AS (
+ SELECT DISTINCT ON (d.id) d.id,d.title,d.source_name,d.url,d.fetched_at,
  GREATEST(ts_rank_cd(to_tsvector('simple',c.body),plainto_tsquery('simple',$1)),ts_rank_cd(to_tsvector('simple',c.body),websearch_to_tsquery('simple',$1))) AS rank,
  left(ts_headline('simple',c.body,websearch_to_tsquery('simple',$1),'MaxFragments=2,MaxWords=45,MinWords=12'),1200) AS snippet
  FROM knowledge_chunks c JOIN knowledge_documents d ON d.id=c.document_id
  JOIN knowledge_sources s ON s.name=d.source_name AND s.active_generation=d.generation
  WHERE ($2='' OR d.source_name=$2) AND (to_tsvector('simple',c.body) @@ plainto_tsquery('simple',$1) OR to_tsvector('simple',c.body) @@ websearch_to_tsquery('simple',$1))
+ ORDER BY d.id,rank DESC
+), fulltext AS (SELECT * FROM fulltext_ranked ORDER BY rank DESC,id LIMIT $3
 ), combined AS (SELECT * FROM exact UNION ALL SELECT f.* FROM fulltext f WHERE NOT EXISTS (SELECT 1 FROM exact e WHERE e.id=f.id))
 		SELECT id,title,source_name,url,fetched_at,rank,snippet FROM combined ORDER BY rank DESC,id LIMIT $3`, q.Text, q.Source, candidateLimit)
 	if err != nil {
@@ -339,7 +360,7 @@ func (s *KnowledgeStore) Search(ctx context.Context, q KnowledgeSearchQuery) ([]
 	if len(out) > q.Limit {
 		out = out[:q.Limit]
 	}
-	sharedKnowledgeLRU.put(cacheKey, out)
+	sharedKnowledgeLRU.put(cacheKey, out, cacheEpoch)
 	return out, nil
 }
 
@@ -358,10 +379,11 @@ func (s *KnowledgeStore) hyperbolicSearch(ctx context.Context, q KnowledgeSearch
 	if err = json.Unmarshal([]byte(centerJSON), &center); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT d.id,d.title,d.source_name,d.url,d.fetched_at,left(d.content,1200),array_to_json(e.hyperbolic_coords)::text
+	rows, err := s.db.QueryContext(ctx, `SELECT d.id,d.title,d.source_name,d.url,d.fetched_at,left(d.content,1200),array_to_json(e.hyperbolic_coords)::text
 		FROM knowledge_entities e JOIN knowledge_sources s ON s.name=e.source_name AND s.active_generation=e.generation
-		JOIN knowledge_documents d ON d.id=e.document_id AND d.generation=e.generation
-		WHERE e.hyperbolic_coords IS NOT NULL AND ($2='' OR d.source_name=$2) LIMIT 5000`, q.HyperbolicKey, q.Source)
+		JOIN knowledge_entity_documents ed ON ed.source_name=e.source_name AND ed.generation=e.generation AND ed.kind=e.kind AND ed.entity_key=e.entity_key
+		JOIN knowledge_documents d ON d.id=ed.document_id AND d.generation=e.generation
+		WHERE e.hyperbolic_coords IS NOT NULL AND ($1='' OR d.source_name=$1) LIMIT 5000`, q.Source)
 	if err != nil {
 		return nil, err
 	}
@@ -371,6 +393,7 @@ func (s *KnowledgeStore) hyperbolicSearch(ctx context.Context, q KnowledgeSearch
 		distance float64
 	}
 	items := []item{}
+	bestByDocument := make(map[string]item)
 	for rows.Next() {
 		var v KnowledgeSearchResult
 		var encoded string
@@ -386,10 +409,16 @@ func (s *KnowledgeStore) hyperbolicSearch(ctx context.Context, q KnowledgeSearch
 			continue
 		}
 		v.Match = "hyperbolic"
-		items = append(items, item{v, distance})
+		candidate := item{v, distance}
+		if current, ok := bestByDocument[v.DocumentID]; !ok || distance < current.distance {
+			bestByDocument[v.DocumentID] = candidate
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	for _, candidate := range bestByDocument {
+		items = append(items, candidate)
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].distance < items[j].distance })
 	if len(items) > q.Limit {
@@ -423,11 +452,15 @@ func (s *KnowledgeStore) curveSearch(ctx context.Context, q KnowledgeSearchQuery
 	if q.HilbertRadius < 0 {
 		return nil, errors.New("invalid Hilbert search radius")
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT d.id,d.title,d.source_name,d.url,d.fetched_at,left(d.content,1200),e.hilbert_index
+	rows, err := s.db.QueryContext(ctx, `WITH candidates AS (
+		SELECT DISTINCT ON (d.id) d.id,d.title,d.source_name,d.url,d.fetched_at,left(d.content,1200) AS snippet,e.hilbert_index
 		FROM knowledge_entities e JOIN knowledge_sources s ON s.name=e.source_name AND s.active_generation=e.generation
-		JOIN knowledge_documents d ON d.id=e.document_id AND d.generation=e.generation
+		JOIN knowledge_entity_documents ed ON ed.source_name=e.source_name AND ed.generation=e.generation AND ed.kind=e.kind AND ed.entity_key=e.entity_key
+		JOIN knowledge_documents d ON d.id=ed.document_id AND d.generation=e.generation
 		WHERE e.hilbert_index BETWEEN $1-$2 AND $1+$2 AND ($3='' OR d.source_name=$3)
-		ORDER BY abs(e.hilbert_index-$1),d.id LIMIT $4`, *q.HilbertCenter, q.HilbertRadius, q.Source, q.Limit)
+		ORDER BY d.id,abs(e.hilbert_index-$1)
+	) SELECT id,title,source_name,url,fetched_at,snippet,hilbert_index FROM candidates
+		ORDER BY abs(hilbert_index-$1),id LIMIT $4`, *q.HilbertCenter, q.HilbertRadius, q.Source, q.Limit)
 	if err != nil {
 		return nil, err
 	}
@@ -525,13 +558,16 @@ func (s *KnowledgeStore) vectorSearch(ctx context.Context, q KnowledgeSearchQuer
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT d.id,d.title,d.source_name,d.url,d.fetched_at,
+	rows, err := s.db.QueryContext(ctx, `WITH ranked AS (
+		SELECT DISTINCT ON (d.id) d.id,d.title,d.source_name,d.url,d.fetched_at,
 		left(c.body,1200) AS snippet,1-(e.embedding <=> $1::halfvec) AS similarity
 		FROM knowledge_embeddings e JOIN knowledge_chunks c ON c.id=e.chunk_id
 		JOIN knowledge_documents d ON d.id=c.document_id
 		JOIN knowledge_sources s ON s.name=d.source_name AND s.active_generation=d.generation
 		WHERE e.model=$2 AND ($3='' OR d.source_name=$3)
-		ORDER BY e.embedding <=> $1::halfvec LIMIT $4`, literal, q.Model, q.Source, q.Limit)
+		ORDER BY d.id,e.embedding <=> $1::halfvec
+	) SELECT id,title,source_name,url,fetched_at,snippet,similarity FROM ranked
+	ORDER BY similarity DESC,id LIMIT $4`, literal, q.Model, q.Source, q.Limit)
 	if err != nil {
 		return nil, err
 	}
@@ -546,7 +582,10 @@ func (s *KnowledgeStore) vectorSearch(ctx context.Context, q KnowledgeSearchQuer
 		v.Match = "vector"
 		out = append(out, v)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func optionalVectorUnavailable(err error) bool {
@@ -572,11 +611,13 @@ func reciprocalRankFuse(channels [][]KnowledgeSearchResult, limit int) []Knowled
 	}
 	byID := map[string]*ranked{}
 	for _, list := range channels {
+		seen := make(map[string]bool, len(list))
 		for rank, v := range list {
 			key := v.DocumentID
-			if key == "" {
+			if key == "" || seen[key] {
 				continue
 			}
+			seen[key] = true
 			x := byID[key]
 			if x == nil {
 				x = &ranked{v: v, matches: map[string]bool{}}
@@ -640,9 +681,11 @@ func (s *KnowledgeStore) Graph(ctx context.Context, center string, limit int) (K
 	}
 	center = strings.TrimSpace(center)
 	rows, err := s.db.QueryContext(ctx, `WITH current AS (
- SELECT e.source_name,e.kind,e.entity_key,e.label,coalesce(d.url,'') AS url,e.kind||':'||e.entity_key AS id
+ SELECT DISTINCT ON (e.source_name,e.kind,e.entity_key) e.source_name,e.kind,e.entity_key,e.label,coalesce(d.url,'') AS url,e.kind||':'||e.entity_key AS id
  FROM knowledge_entities e JOIN knowledge_sources s ON s.name=e.source_name AND s.active_generation=e.generation
- LEFT JOIN knowledge_documents d ON d.id=e.document_id AND d.generation=e.generation
+	 LEFT JOIN knowledge_entity_documents ed ON ed.source_name=e.source_name AND ed.generation=e.generation AND ed.kind=e.kind AND ed.entity_key=e.entity_key
+	 LEFT JOIN knowledge_documents d ON d.id=ed.document_id AND d.generation=e.generation
+ ORDER BY e.source_name,e.kind,e.entity_key,d.id
 ), live_links AS (
  SELECT l.from_kind||':'||l.from_key AS src,l.to_kind||':'||l.to_key AS dst,l.relation
  FROM knowledge_entity_links l JOIN knowledge_sources s ON s.name=l.source_name AND s.active_generation=l.generation
@@ -809,11 +852,16 @@ func (s *KnowledgeStore) PutDocument(ctx context.Context, generation string, doc
 	if err != nil {
 		return err
 	}
-	for _, table := range []string{"knowledge_chunks", "knowledge_entities", "knowledge_entity_links"} {
+	for _, table := range []string{"knowledge_chunks", "knowledge_entity_links", "knowledge_entity_documents"} {
 		query := "DELETE FROM " + table + " WHERE document_id=$1"
 		if _, err := tx.ExecContext(ctx, query, documentID); err != nil {
 			return err
 		}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM knowledge_entities e WHERE e.document_id=$1 AND NOT EXISTS (
+		SELECT 1 FROM knowledge_entity_documents ed WHERE ed.source_name=e.source_name AND ed.generation=e.generation
+		AND ed.kind=e.kind AND ed.entity_key=e.entity_key)`, documentID); err != nil {
+		return err
 	}
 	for _, chunk := range chunks {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO knowledge_chunks(document_id,ordinal,body) VALUES($1,$2,$3)`, documentID, chunk.Ordinal, chunk.Text); err != nil {
@@ -828,7 +876,10 @@ func (s *KnowledgeStore) PutDocument(ctx context.Context, generation string, doc
 		if _, err := tx.ExecContext(ctx, `INSERT INTO knowledge_entities(source_name,generation,kind,entity_key,label,data,document_id,hilbert_index,hyperbolic_coords)
 			SELECT r.source_name,r.generation,$2,$3,$4,$5::jsonb,$6,$7,$8 FROM knowledge_sync_runs r
 			WHERE r.generation=$1::uuid ON CONFLICT(source_name,generation,kind,entity_key) DO UPDATE SET
-			label=EXCLUDED.label,data=EXCLUDED.data,document_id=EXCLUDED.document_id,hilbert_index=EXCLUDED.hilbert_index,hyperbolic_coords=EXCLUDED.hyperbolic_coords`, generation, entity.Kind, entity.Key, entity.Label, string(data), documentID, entity.HilbertIndex, entity.HyperbolicCoords); err != nil {
+			label=EXCLUDED.label,data=EXCLUDED.data,hilbert_index=COALESCE(EXCLUDED.hilbert_index,knowledge_entities.hilbert_index),hyperbolic_coords=COALESCE(EXCLUDED.hyperbolic_coords,knowledge_entities.hyperbolic_coords)`, generation, entity.Kind, entity.Key, entity.Label, string(data), documentID, entity.HilbertIndex, entity.HyperbolicCoords); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO knowledge_entity_documents(source_name,generation,kind,entity_key,document_id) SELECT source_name,generation,$2,$3,$4 FROM knowledge_sync_runs WHERE generation=$1::uuid ON CONFLICT DO NOTHING`, generation, entity.Kind, entity.Key, documentID); err != nil {
 			return err
 		}
 	}
@@ -927,7 +978,11 @@ func (s *KnowledgeStore) CompleteSync(ctx context.Context, sourceName, generatio
 	if n, _ := result.RowsAffected(); n == 0 {
 		return fmt.Errorf("unknown knowledge source %q", sourceName)
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	sharedKnowledgeLRU.invalidate()
+	return nil
 }
 
 func (s *KnowledgeStore) FailSync(ctx context.Context, sourceName, generation, reason string, partial bool) error {

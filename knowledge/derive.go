@@ -65,6 +65,7 @@ type DerivedDocument struct {
 	Content     string
 	Chunks      []Chunk
 	Entities    []Entity
+	entitySet   map[string]struct{}
 	Links       []EntityLink
 	Enrichments []EntityEnrichment
 }
@@ -392,7 +393,7 @@ func productVersionAliases(vendor, product, version string) []string {
 		}
 		return strings.Trim(b.String(), "-")
 	}
-	items := []string{normalize(product), normalize(vendor)}
+	items := []string{normalize(product)}
 	combined := normalize(strings.TrimSpace(vendor + " " + product))
 	if combined != "" {
 		items = append(items, combined)
@@ -455,11 +456,17 @@ func addTextMentions(text string, out *DerivedDocument) {
 }
 
 func addEntity(out *DerivedDocument, entity Entity) {
-	for _, old := range out.Entities {
-		if old.Kind == entity.Kind && old.Key == entity.Key {
-			return
+	if out.entitySet == nil {
+		out.entitySet = make(map[string]struct{}, len(out.Entities)+1)
+		for _, old := range out.Entities {
+			out.entitySet[old.Kind+"\x00"+old.Key] = struct{}{}
 		}
 	}
+	key := entity.Kind + "\x00" + entity.Key
+	if _, exists := out.entitySet[key]; exists {
+		return
+	}
+	out.entitySet[key] = struct{}{}
 	if len(entity.Data) == 0 {
 		entity.Data = json.RawMessage(`{}`)
 	}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/knowledge"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/harness"
@@ -27,6 +28,7 @@ import (
 // assets, judges whether the task goal is met, and emits 0..N exploration intents
 // into the frontier. It is the sole intent generator.
 type Planner struct {
+	knowledgeEmbedder *knowledge.Embedder
 	runTimeout        time.Duration
 	settlementGrace   time.Duration
 	findingRecorder   FindingRecorder
@@ -79,6 +81,9 @@ type Planner struct {
 	todoMu sync.Mutex
 	todos  map[int64]*actool.TodoStore
 }
+
+// SetKnowledgeEmbedder supplies the server-captured embedder to task-local tools.
+func (p *Planner) SetKnowledgeEmbedder(embedder *knowledge.Embedder) { p.knowledgeEmbedder = embedder }
 
 func NewPlanner(prov llm.Provider, model, workDir string, tx *transcript.Store, window, maxTurns int) *Planner {
 	return &Planner{prov: prov, model: model, workDir: workDir, tx: tx, window: window, maxTurns: maxTurns, todos: map[int64]*actool.TodoStore{}}
@@ -760,6 +765,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// runs in a detached goroutine so it never adds latency to this round.
 	// Compactor advances once in Plan, not on an internal retry.
 	tsx := NewToolSet(ts, "planner")
+	tsx.SetKnowledgeEmbedder(p.knowledgeEmbedder)
 	if turboFromContext(ctx) && !gateConstantEnvExplicit() {
 		tsx.SetGateConstantStrict(false)
 	}

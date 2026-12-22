@@ -53,3 +53,19 @@ func TestImportPathOpensStagedPhrackArchives(t *testing.T) {
 		t.Fatalf("imported %d documents %v, want one from each archive", count, sink.ids)
 	}
 }
+
+func TestImportCVEIdentityUsesMetadataNotDescriptionOrder(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "record.json")
+	raw := `{"containers":{"cna":{"descriptions":[{"lang":"en","value":"References CVE-2025-1111"}]}},"cveMetadata":{"cveId":"CVE-2025-2222"}}`
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sink := &importTestSink{}
+	if _, err := ImportPath(context.Background(), SourceSpec{Name: "cvelist", Kind: "cve-json5"}, path, sink); err != nil {
+		t.Fatal(err)
+	}
+	if len(sink.ids) != 1 || sink.ids[0] != "CVE-2025-2222" {
+		t.Fatalf("external ids = %v", sink.ids)
+	}
+}

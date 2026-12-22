@@ -23,6 +23,26 @@ func TestDeriveCVEJSON5ProducesLinkedEvidenceChunks(t *testing.T) {
 	}
 }
 
+func TestProductVersionAliasesNeverUseVendorAsProduct(t *testing.T) {
+	aliases := productVersionAliases("Example", "Widget", "1.2")
+	for _, alias := range aliases {
+		if alias == "example@1.2" {
+			t.Fatalf("vendor-only alias was emitted: %v", aliases)
+		}
+	}
+	contains := func(want string) bool {
+		for _, alias := range aliases {
+			if alias == want {
+				return true
+			}
+		}
+		return false
+	}
+	if !contains("widget@1.2") || !contains("example-widget@1.2") {
+		t.Fatalf("product aliases = %v, want product and vendor/product", aliases)
+	}
+}
+
 func TestDeriveOSVNormalizesCVEAliasAndPackage(t *testing.T) {
 	raw := []byte(`{"id":"GHSA-1234-abcd-efgh","aliases":["CVE-2024-12345"],"summary":"Package flaw","details":"Affected package details","affected":[{"package":{"name":"pkg-one","ecosystem":"npm","purl":"pkg:npm/pkg-one"},"versions":["1.0.0"],"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"2.0.1"}]}]}]}`)
 	got, err := Derive(Document{ContentType: "application/json", Raw: raw})

@@ -120,7 +120,7 @@ func fetchKEV(ctx context.Context, source string, body io.Reader, sink RecordSin
 		return Cursor{}, false, errors.New("CISA KEV feed exceeds byte limit")
 	}
 	var feed kevFeed
-	if err := json.Unmarshal(raw, &feed); err != nil || len(feed.Vulnerabilities) > 100_000 {
+	if err := json.Unmarshal(raw, &feed); err != nil || len(feed.Vulnerabilities) == 0 || len(feed.Vulnerabilities) > 100_000 {
 		return Cursor{}, false, errors.New("CISA KEV feed is malformed or exceeds record limit")
 	}
 	for _, entry := range feed.Vulnerabilities {

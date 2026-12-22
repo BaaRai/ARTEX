@@ -14,6 +14,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/knowledge"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
@@ -76,7 +77,8 @@ func (o WebSearchOpts) applyTo(opts *agentcore.Options) {
 }
 
 type Worker struct {
-	findingRecorder FindingRecorder
+	knowledgeEmbedder *knowledge.Embedder
+	findingRecorder   FindingRecorder
 	// triage is the advisory decision-model client for closed-list judgements,
 	// handed to the per-run ToolSet (see agent/triage.go). nil = off.
 	triage       TriageClient
@@ -121,6 +123,9 @@ type Worker struct {
 	// rendered system prompt. The server renders the text from outcome records.
 	lessonsBlock string
 }
+
+// SetKnowledgeEmbedder supplies the server-captured embedder to task-local tools.
+func (w *Worker) SetKnowledgeEmbedder(embedder *knowledge.Embedder) { w.knowledgeEmbedder = embedder }
 
 // WorkerSessionID returns the stable transcript key used by a worker intent.
 // Worker slots are reusable, so the intent id (rather than work#N) is the
@@ -717,6 +722,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		ctx = WithWireUpstreamProxy(ctx, w.wireProxy)
 	}
 	tsx := NewToolSet(ts, name)
+	tsx.SetKnowledgeEmbedder(w.knowledgeEmbedder)
 	if turboFromContext(ctx) && !gateConstantEnvExplicit() {
 		tsx.SetGateConstantStrict(false)
 	}

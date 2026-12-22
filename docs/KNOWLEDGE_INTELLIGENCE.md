@@ -37,6 +37,21 @@ Import a staged source directory or supported archive:
 ./artex-ingest.exe -source cisa-advisories -fetch
 ```
 
+For a Compose database, the importer must run on the Compose network because PostgreSQL does not publish its port to the host. For a source already reachable over HTTPS, run the importer in the ARTEX container:
+
+```sh
+docker compose exec artex /app/artex-ingest -source cvelist -fetch
+```
+
+For staged files, copy the source into the container first, then pass that path:
+
+```sh
+docker compose cp ./cvelistV5 artex:/tmp/cvelistV5
+docker compose exec artex /app/artex-ingest -source cvelist -path /tmp/cvelistV5
+```
+
+For a host-installed importer, set `ARTEX_PG_HOST`, `ARTEX_PG_PORT`, `ARTEX_PG_USER`, `ARTEX_PG_PASSWORD`, `ARTEX_PG_DBNAME`, and `ARTEX_PG_SSLMODE` to the PostgreSQL connection values before running it. A Compose deployment requires a deliberate host port mapping to use the host-installed command; otherwise use `docker compose exec` above.
+
 `-fetch` downloads only the registered HTTPS URL, follows only source-specific HTTPS redirects, and enforces the catalog byte limit. The same command stages one downloaded corpus at a time and removes the temporary archive afterward. OSV's multi-million-entry ZIP must be expanded first and imported with `-path` to avoid retaining its ZIP directory in memory. Phrack exposes an index of tarballs, so download those tarballs to a directory and pass that directory with `-path`. CISA `-fetch` imports the RSS items and follows up to 40 advisory pages at one request per second; staged RSS imports only index the feed records.
 
 Supported inputs include CVE JSON 5, OSV JSON, CWE XML, ExploitDB CSV and inert artifact references, Nuclei YAML, OWASP-style Markdown, Phrack text, generic text/HTML, IOC CSV, ESET MISP/IOC files, CISA RSS/HTML and Intel SDM PDF. PDF text extraction uses Poppler's `pdftotext`; the Docker image includes `poppler-utils`, and host installs need Poppler on PATH. Source files are stored as provenance-bearing documents, and exploit/template artifacts are not executed.

@@ -113,7 +113,15 @@ func (s *Server) seedKnowledge(ctx context.Context) error {
 			return err
 		}
 	}
+	embeddedSpecs := knowledge.EmbeddedSourceSpecs(pack)
+	embeddedNames := make(map[string]bool, len(embeddedSpecs))
+	for _, spec := range embeddedSpecs {
+		embeddedNames[spec.Name] = true
+	}
 	for _, spec := range knowledge.CatalogSources() {
+		if embeddedNames[spec.Name] {
+			continue
+		}
 		if err = store.EnsureSource(ctx, db.KnowledgeSource{Name: spec.Name, Kind: spec.Kind, URL: spec.URL, LicenseNote: spec.License, Enabled: false}); err != nil {
 			return err
 		}
@@ -122,15 +130,12 @@ func (s *Server) seedKnowledge(ctx context.Context) error {
 	for _, spec := range knowledge.CatalogSources() {
 		catalogNames[spec.Name] = struct{}{}
 	}
-	for _, spec := range knowledge.EmbeddedSourceSpecs(pack) {
-		if _, hasOfflineCatalog := catalogNames[spec.Name]; hasOfflineCatalog {
-			continue
-		}
+	for _, spec := range embeddedSpecs {
 		if err = store.EnsureSource(ctx, db.KnowledgeSource{Name: spec.Name, Kind: spec.Kind, URL: spec.URL, LicenseNote: spec.License, Enabled: true}); err != nil {
 			return err
 		}
 	}
-	for _, spec := range knowledge.EmbeddedSourceSpecs(pack) {
+	for _, spec := range embeddedSpecs {
 		items, e := store.ListSources(ctx)
 		if e != nil {
 			return e
@@ -145,6 +150,11 @@ func (s *Server) seedKnowledge(ctx context.Context) error {
 		if active {
 			continue
 		}
+		if _, collidesWithCatalog := catalogNames[spec.Name]; collidesWithCatalog {
+			if _, e = store.SetSourceEnabled(ctx, spec.Name, true); e != nil {
+				return e
+			}
+		}
 		gen, e := store.BeginSync(ctx, spec.Name)
 		if e != nil {
 			return e
@@ -155,6 +165,7 @@ func (s *Server) seedKnowledge(ctx context.Context) error {
 			return e
 		}
 		if e = store.CompleteSync(ctx, spec.Name, gen, ""); e != nil {
+			_ = store.FailSync(context.Background(), spec.Name, gen, e.Error(), false)
 			return e
 		}
 	}
@@ -207,7 +218,7 @@ func (s *Server) syncKnowledgeLocked(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	fetch := knowledge.SourceFetcher{}
+	fetch := knowledge.NewSourceFetcher()
 	sink := knowledgeSink{store: store, generation: gen, embedder: s.knowledgeEmbedder}
 	_, complete, err := fetch.Fetch(ctx, *spec, knowledge.Cursor{}, &sink)
 	if err != nil {
@@ -223,7 +234,11 @@ func (s *Server) syncKnowledgeLocked(ctx context.Context, name string) error {
 		_ = store.FailSync(context.Background(), name, gen, err.Error(), true)
 		return err
 	}
-	return store.CompleteSync(ctx, name, gen, "")
+	if err = store.CompleteSync(ctx, name, gen, ""); err != nil {
+		_ = store.FailSync(context.Background(), name, gen, err.Error(), false)
+		return err
+	}
+	return nil
 }
 
 func (s *Server) runKnowledgeSync(ctx context.Context) {

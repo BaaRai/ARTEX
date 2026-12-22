@@ -32,6 +32,14 @@ type responseWriter struct {
 	status int
 }
 
+func TestFetchKEVRejectsMissingOrEmptySnapshot(t *testing.T) {
+	for _, body := range []string{"null", "{}", `{"vulnerabilities":[]}`} {
+		if _, complete, err := fetchKEV(context.Background(), "kev", strings.NewReader(body), &captureSink{}); err == nil || complete {
+			t.Errorf("fetchKEV(%s) = complete %v, err %v; want refusal", body, complete, err)
+		}
+	}
+}
+
 func (w *responseWriter) Header() http.Header         { return w.header }
 func (w *responseWriter) WriteHeader(status int)      { w.status = status }
 func (w *responseWriter) Write(b []byte) (int, error) { return w.body.Write(b) }

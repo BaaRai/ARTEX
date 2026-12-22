@@ -30,7 +30,8 @@ const MATCH_LABELS: Record<KnowledgeSearchResult["match"], string> = {
   vector: "Vector neighbor",
   hilbert: "Hilbert profile",
   hyperbolic: "CWE hierarchy",
-  fulltext: "Full text",
+  full_text: "Full text",
+  hybrid: "Hybrid",
 };
 
 function sourceStateLabel(kind: string): string {
@@ -43,6 +44,8 @@ export default function KnowledgePage() {
   const [query, setQuery] = React.useState("");
   const [searchQuery, setSearchQuery] = React.useState("");
   const [results, setResults] = React.useState<KnowledgeSearchResult[]>([]);
+  const [hasSearched, setHasSearched] = React.useState(false);
+  const searchOperation = React.useRef(0);
   const [busy, setBusy] = React.useState(false);
   const [selected, setSelected] = React.useState<KnowledgeGraph["nodes"][number] | null>(null);
   const refresh = React.useCallback(async () => {
@@ -61,10 +64,20 @@ export default function KnowledgePage() {
     void refresh();
   }, [refresh]);
   React.useEffect(() => {
-    if (sources.length > 0) return;
+    const pending =
+      sources.length === 0 ||
+      sources.some(
+        (s) =>
+          s.last_sync_state === "running" ||
+          (s.kind === "embedded" &&
+            !s.active_generation &&
+            s.last_sync_state !== "failed" &&
+            s.last_sync_state !== "partial"),
+      );
+    if (!pending) return;
     const timer = window.setInterval(() => void refresh(), 3000);
     return () => window.clearInterval(timer);
-  }, [refresh, sources.length]);
+  }, [refresh, sources]);
 
   const nodes = React.useMemo<Node[]>(
     () =>
@@ -107,19 +120,23 @@ export default function KnowledgePage() {
   async function search(event: React.FormEvent) {
     event.preventDefault();
     const q = query.trim();
+    const operation = ++searchOperation.current;
     setSearchQuery(q);
     setSelected(null);
+    setResults([]);
+    setHasSearched(false);
     if (!q) {
-      setResults([]);
       await refresh();
       return;
     }
     setBusy(true);
     try {
       const r = await api.knowledgeSearch(q);
+      if (operation !== searchOperation.current) return;
       setResults(r.results ?? []);
+      setHasSearched(true);
       const g = await api.knowledgeGraph(q);
-      setGraph(g);
+      if (operation === searchOperation.current) setGraph(g);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Knowledge search failed");
     } finally {
@@ -162,7 +179,7 @@ export default function KnowledgePage() {
       </div>
       <form onSubmit={(e) => void search(e)} className="flex gap-2">
         <div className="relative max-w-2xl flex-1">
-          <Search className="absolute top-1/2 start-3 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Search className="absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -178,9 +195,11 @@ export default function KnowledgePage() {
             type="button"
             variant="ghost"
             onClick={() => {
+              searchOperation.current++;
               setQuery("");
               setSearchQuery("");
               setResults([]);
+              setHasSearched(false);
               void refresh();
             }}
           >
@@ -260,7 +279,7 @@ export default function KnowledgePage() {
           </CardContent>
         </Card>
       </div>
-      {(selected || results.length > 0) && (
+      {(selected || hasSearched || results.length > 0) && (
         <Card>
           <CardHeader>
             <CardTitle className="text-base">

@@ -101,8 +101,13 @@ func ImportPath(ctx context.Context, spec SourceSpec, path string, sink RecordSi
 			}
 			var external = filepath.ToSlash(name)
 			if strings.EqualFold(spec.Kind, "cve-json5") {
-				if id := cveMention.Find(raw); len(id) > 0 {
-					external = strings.ToUpper(string(id))
+				var head struct {
+					Metadata struct {
+						ID string `json:"cveId"`
+					} `json:"cveMetadata"`
+				}
+				if json.Unmarshal(raw, &head) == nil && normalizeCVE(head.Metadata.ID) != "" {
+					external = normalizeCVE(head.Metadata.ID)
 				}
 			}
 			if strings.EqualFold(spec.Kind, "osv-json") {
@@ -212,7 +217,7 @@ func ImportPath(ctx context.Context, spec SourceSpec, path string, sink RecordSi
 				if e != nil {
 					return count, e
 				}
-				if e = emit(f.Name, raw, contentTypeFor(f.Name)); e != nil {
+				if e = emit(filepath.Base(path)+":"+f.Name, raw, contentTypeFor(f.Name)); e != nil {
 					return count, e
 				}
 			}
@@ -246,15 +251,22 @@ func ImportPath(ctx context.Context, spec SourceSpec, path string, sink RecordSi
 					if e != nil {
 						return count, e
 					}
-					if e = emit(h.Name, raw, contentTypeFor(h.Name)); e != nil {
+					if e = emit(filepath.Base(path)+":"+h.Name, raw, contentTypeFor(h.Name)); e != nil {
 						return count, e
 					}
 				}
 			}
 		}
 	} else {
+		var file *os.File
+		file, err = os.Open(path)
 		var raw []byte
-		raw, err = os.ReadFile(path)
+		if err == nil {
+			raw, err = io.ReadAll(io.LimitReader(file, importFileLimit+1))
+			if closeErr := file.Close(); err == nil {
+				err = closeErr
+			}
+		}
 		if err == nil {
 			err = emit(filepath.Base(path), raw, contentTypeFor(path))
 		}
@@ -293,6 +305,19 @@ func importIntelPDF(ctx context.Context, path string, sink RecordSink) (int64, e
 	if info.Size() <= 0 || info.Size() > maxPDFBytes {
 		return 0, fmt.Errorf("PDF source exceeds %d byte limit", maxPDFBytes)
 	}
+	pdf, err := os.Open(path)
+	if err != nil {
+		return 0, err
+	}
+	hasher := sha256.New()
+	if _, err = io.Copy(hasher, pdf); err != nil {
+		_ = pdf.Close()
+		return 0, err
+	}
+	if err = pdf.Close(); err != nil {
+		return 0, err
+	}
+	fileHash := hasher.Sum(nil)
 	cmd := exec.CommandContext(ctx, "pdftotext", "-layout", path, "-")
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -317,7 +342,7 @@ func importIntelPDF(ctx context.Context, path string, sink RecordSink) (int64, e
 			continue
 		}
 		pages++
-		id := fmt.Sprintf("intel-sdm:page:%04d", pages)
+		id := fmt.Sprintf("intel-sdm:%x:page:%04d", fileHash[:8], pages)
 		raw := bytes.Clone(page)
 		doc := Document{ExternalID: id, Title: fmt.Sprintf("Intel SDM page %d", pages), ContentType: "text/plain", Raw: raw}
 		derived, deriveErr := Derive(doc)

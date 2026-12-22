@@ -117,6 +117,15 @@ func TestKnowledgeHybridRankingFusesBroadChannelCandidates(t *testing.T) {
 	}
 }
 
+func TestKnowledgeFusionCountsEachDocumentOncePerChannel(t *testing.T) {
+	got := reciprocalRankFuse([][]KnowledgeSearchResult{{
+		{DocumentID: "long", Match: "full_text"}, {DocumentID: "long", Match: "full_text"}, {DocumentID: "other", Match: "full_text"},
+	}}, 3)
+	if len(got) != 2 {
+		t.Fatalf("fused results = %#v, want two unique documents", got)
+	}
+}
+
 func TestPassiveKnowledgeMatchesAreAttachedToAsset(t *testing.T) {
 	_, d := openScratch(t, "knowledge_asset_matches")
 	ctx := context.Background()

@@ -117,6 +117,18 @@ func (t *ToolSet) knowledgeSearch() actool.CoreTool {
 		}
 		result := map[string]any{"query": strings.TrimSpace(a.Query), "mode": mode, "results": rows}
 		if a.AssetID > 0 {
+			if t.taskID > 0 {
+				if t.as == nil {
+					return actool.Errorf("asset store is unavailable for task-scoped knowledge lookup"), nil
+				}
+				assets, scopeErr := t.as.GetByIDsInScope(t.taskID, []int64{a.AssetID})
+				if scopeErr != nil {
+					return actool.Errorf("could not verify asset scope: " + scopeErr.Error()), nil
+				}
+				if len(assets) == 0 {
+					return actool.Errorf("asset is not in the current task scope"), nil
+				}
+			}
 			matches, matchErr := t.knowledge.AssetMatches(ctx, a.AssetID)
 			if matchErr != nil {
 				return actool.Errorf(matchErr.Error()), nil
