@@ -151,7 +151,11 @@ import {
   concurrencySettingsDialogReducer,
   initialConcurrencySettingsDialogState,
 } from "./_state/concurrency-settings-dialog.reducer";
-import { createTaskSheetReducer, initialCreateTaskSheetState } from "./_state/create-task-sheet.reducer";
+import {
+  createTaskSheetReducer,
+  initialCreateTaskSheetState,
+  parseBudgetInput,
+} from "./_state/create-task-sheet.reducer";
 import { initialTaskArchivesPanelState, taskArchivesPanelReducer } from "./_state/task-archives-panel.reducer";
 import { bulkControlling, initTasksPageState, moveTaskCategory, tasksPageReducer } from "./_state/tasks-page.reducer";
 
@@ -3261,11 +3265,15 @@ function CreateTaskSheet({
       toast.error(t("Link up to {count} source tasks", { count: MAX_SOURCE_TASKS }));
       return;
     }
+    const budgetTok = parseBudgetInput(budgetTokens);
+    const budgetTrn = parseBudgetInput(budgetTurns);
+    if (budgetTok === null || budgetTrn === null) {
+      toast.error(t("Budgets must be whole numbers of 0 or more. Leave a field blank to use the server default."));
+      return;
+    }
     dispatch({ type: "request/started", key: "create" });
     try {
       const timeoutSec = Math.max(0, Math.floor(Number(timeoutMin) || 0)) * 60;
-      const budgetTok = Math.max(0, Math.floor(Number(budgetTokens) || 0));
-      const budgetTrn = Math.max(0, Math.floor(Number(budgetTurns) || 0));
       const heartbeatSec = Math.max(10, Math.floor(Number(heartbeatMin) || 10)) * 60; // minimum 10min, matching the backend's normalization
       await api.createTask({
         name: name.trim(),
@@ -3588,8 +3596,8 @@ function CreateTaskSheet({
                   <Label htmlFor="budget-tokens">{t("Token budget (optional)")}</Label>
                   <Input
                     id="budget-tokens"
-                    type="number"
-                    min={0}
+                    type="text"
+                    inputMode="numeric"
                     className="w-40"
                     placeholder={t("Server default")}
                     value={budgetTokens}
@@ -3598,8 +3606,8 @@ function CreateTaskSheet({
                   <Label htmlFor="budget-turns">{t("Turn budget (optional)")}</Label>
                   <Input
                     id="budget-turns"
-                    type="number"
-                    min={0}
+                    type="text"
+                    inputMode="numeric"
                     className="w-40"
                     placeholder={t("Server default")}
                     value={budgetTurns}

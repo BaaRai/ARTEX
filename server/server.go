@@ -2337,11 +2337,12 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	if req.TimeoutSeconds < 0 {
 		req.TimeoutSeconds = 0
 	}
-	if req.BudgetTokens < 0 {
-		req.BudgetTokens = 0
-	}
-	if req.BudgetTurns < 0 {
-		req.BudgetTurns = 0
+	// A negative budget is a client error, not a request to inherit the server
+	// cap: 0 is the only inheritance value. Fractions and out-of-range numbers
+	// already fail decoding into int64 above.
+	if req.BudgetTokens < 0 || req.BudgetTurns < 0 {
+		writeErr(w, 400, "budget_tokens and budget_turns must be 0 (server default) or a positive integer")
+		return
 	}
 	if len(req.SourceTaskIDs) > db.MaxTaskSourceCount {
 		writeErr(w, 400, fmt.Sprintf("at most %d source tasks may be selected", db.MaxTaskSourceCount))

@@ -1,4 +1,4 @@
-import { createTaskSheetReducer, initialCreateTaskSheetState } from "./create-task-sheet.reducer.ts";
+import { createTaskSheetReducer, initialCreateTaskSheetState, parseBudgetInput } from "./create-task-sheet.reducer.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -47,4 +47,19 @@ test("android_apk coverage profile can be selected and resets on taskCreated", (
 
   const reset = reduce([{ type: "taskCreated" }], selected);
   assert.equal(reset.form.coverageProfile, "web_api");
+});
+
+test("parseBudgetInput keeps blank and 0 as inheritance and accepts safe whole numbers", () => {
+  assert.equal(parseBudgetInput(""), 0);
+  assert.equal(parseBudgetInput("   "), 0);
+  assert.equal(parseBudgetInput("0"), 0);
+  assert.equal(parseBudgetInput("12"), 12);
+  assert.equal(parseBudgetInput(" 500000 "), 500000);
+  assert.equal(parseBudgetInput("9007199254740991"), Number.MAX_SAFE_INTEGER);
+});
+
+test("parseBudgetInput rejects values that would otherwise be rounded or clamped", () => {
+  for (const raw of ["0.5", "-1", "12.7", "2.1", "1e3", "abc", "1-", "+5", "9007199254740992", "9007199254740993"]) {
+    assert.equal(parseBudgetInput(raw), null, `expected ${JSON.stringify(raw)} to be rejected`);
+  }
 });

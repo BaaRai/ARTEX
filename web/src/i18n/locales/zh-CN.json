@@ -3077,5 +3077,6 @@
   "Token budget (optional)": "令牌上限（可选）",
   "Turn budget (optional)": "轮次上限（可选）",
   "Server default": "服务器默认值",
-  "Blank or 0 uses the server default for that field. You can only lower server limits. The task may start wrapping up early to reserve resources or if the next cycle is estimated to cost too much. If spending reaches a limit plus its reserve, running work may be canceled and the task may time out without a final verdict.": "留空或填 0 的字段使用服务器对应的默认值。只能调低服务器上限。为预留资源，或在下一轮预计开销过高时，任务可能提前进入收尾阶段。用量达到上限与预留量之和时，正在进行的工作可能被取消，任务可能因超时而结束，且没有最终判定。"
+  "Blank or 0 uses the server default for that field. You can only lower server limits. The task may start wrapping up early to reserve resources or if the next cycle is estimated to cost too much. If spending reaches a limit plus its reserve, running work may be canceled and the task may time out without a final verdict.": "留空或填 0 的字段使用服务器对应的默认值。只能调低服务器上限。为预留资源，或在下一轮预计开销过高时，任务可能提前进入收尾阶段。用量达到上限与预留量之和时，正在进行的工作可能被取消，任务可能因超时而结束，且没有最终判定。",
+  "Budgets must be whole numbers of 0 or more. Leave a field blank to use the server default.": "预算必须是大于或等于 0 的整数。留空则使用服务器默认值。"
 }

@@ -32,6 +32,18 @@ export function appendUploads(desc: string, lines: string[]): string {
   return `${head}${UPLOAD_MARKER} worker can open them by path with Read/Bash:\n${bullets}\n`;
 }
 
+// parseBudgetInput reads a per-task budget field. Blank or 0 inherits the server
+// cap (returns 0). Any other value must be a safe non-negative integer; fractions,
+// negatives, exponents and values past Number.MAX_SAFE_INTEGER return null so the
+// caller can reject them instead of submitting a rounded or clamped number.
+export function parseBudgetInput(raw: string): number | null {
+  const text = raw.trim();
+  if (text === "") return 0;
+  if (!/^\d+$/.test(text)) return null;
+  const value = Number(text);
+  return Number.isSafeInteger(value) ? value : null;
+}
+
 export type CreateTaskForm = {
   name: string;
   categoryID: number | undefined;
