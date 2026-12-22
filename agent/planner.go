@@ -563,10 +563,16 @@ func factOnlyBlock(ts *db.ExplorationStore, env dataEnvelope) string {
 	if ts == nil {
 		return ""
 	}
-	rows, err := ts.FactOnlyIntents(0)
-	if err != nil || len(rows) == 0 {
+	// More rows than shown, so that dropping some does not hide older ones.
+	rows, err := ts.FactOnlyIntents(50)
+	if err != nil {
 		return ""
 	}
+	rows = withoutCheckpointOnly(ts, rows)
+	if len(rows) == 0 {
+		return ""
+	}
+	rows = rows[:min(len(rows), 10)]
 	var b strings.Builder
 	var list strings.Builder
 	b.WriteString("\n\n[Proved but not registered: ")

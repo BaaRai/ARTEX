@@ -342,9 +342,10 @@ func TestADBFilterDeniesForwardAndHostWithoutSerial(t *testing.T) {
 	}
 
 	_, _, br2 := newFilterPair(t, "")
-	// A missing serial is refused before the relay reads a request. Its direct
-	// FAIL is the observable contract; an empty upstream log without a request
-	// would prove nothing. The allowed control above exercises the request log.
+	// A missing serial is refused before the relay reads a request, and the
+	// connection closes immediately, so sending another one could hit a reset.
+	// The direct FAIL is the observable contract; the allowed control above
+	// exercises the request log.
 	if st := readStatus(t, br2); st != "FAIL" {
 		t.Fatalf("missing serial status = %q", st)
 	}

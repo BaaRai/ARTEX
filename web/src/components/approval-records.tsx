@@ -48,7 +48,7 @@ import type {
   InterceptReviewInput,
   InterceptRisk,
 } from "@/lib/types";
-import { cn } from "@/lib/utils";
+import { cn, copyText } from "@/lib/utils";
 
 import { approvalRecordsReducer, initialApprovalRecordsState } from "./_state/approval-records.reducer";
 
@@ -188,12 +188,8 @@ function MatchCell({ row, showReason = true }: { row: InterceptApprovalRow; show
 
 function CodeBlock({ label, text, truncated = false }: { label: string; text: string; truncated?: boolean }) {
   async function copy() {
-    try {
-      await navigator.clipboard.writeText(text);
-      toast.success(t("Copied"));
-    } catch {
-      toast.error(t("Copy failed; select the content manually to copy"));
-    }
+    if (await copyText(text)) toast.success(t("Copied"));
+    else toast.error(t("Copy failed; select the content manually to copy"));
   }
   return (
     <section className="flex min-w-0 flex-col gap-2" aria-label={label}>
