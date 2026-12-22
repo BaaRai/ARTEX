@@ -121,8 +121,14 @@ type ChatBridgeApproval struct {
 // path: a save that removed the chat, disabled the bridge or turned off
 // share_text after the tick read its snapshot must not let the worker send
 // under the old configuration, least of all on a retry of a pair the old
-// configuration already failed to deliver. Any other existing row (open,
-// sent, spent, decided or expired) is left untouched and created is false.
+// configuration already failed to deliver. The bridge row is share-locked
+// in the statement, like the pending request, so the version check is
+// linearizable against a save: a save that commits while the claim is
+// being decided is rechecked against the locked row and refuses the
+// claim, instead of the claim reading the old version from its snapshot
+// and sending under a configuration the operator just replaced. Any other
+// existing row (open, sent, spent, decided or expired) is left untouched
+// and created is false.
 // attempts is
 // the send attempt the claim is for; the caller passes it back when it
 // stores the sent message or closes the row, so a stale caller cannot act
@@ -133,7 +139,7 @@ INSERT INTO chat_bridge_approvals(kind, chat_id, pending_id, nonce_hash, message
 SELECT $1, $2, $3, $4, $5, $6
 FROM intercept_pending p
 JOIN chat_bridges b ON b.kind=$1 AND b.enabled AND b.config_version=$9
-WHERE p.id=$3 AND p.status='pending' FOR SHARE OF p
+WHERE p.id=$3 AND p.status='pending' FOR SHARE OF p, b
 ON CONFLICT (kind, chat_id, pending_id) DO UPDATE SET
   nonce_hash=EXCLUDED.nonce_hash,
   message_text=EXCLUDED.message_text,
@@ -268,33 +274,71 @@ WHERE id=$1 AND closed_at IS NULL AND send_attempts=$3
 }
 
 // RecordChatBridgeApprovalRetryAfter stores the wait a rate-limited send
-// asked for on the still-open row, before the send-failed close. Writing
-// the wait first means it survives even when the close is interrupted
-// (shutdown, a dropped connection): the stale-send sweep later closes the
-// row keeping the recorded wait, and ChatBridgeApprovalCooldown reads it
-// back, so a replacement server does not claim other deliveries during a
-// bridge-wide limit it never saw. Scoped to the observed attempt and an
-// open row, like the close. A later deadline wins.
-func (d *DB) RecordChatBridgeApprovalRetryAfter(ctx context.Context, id int64, attempts int, wait time.Duration) error {
+// asked for, before the send-failed close. Writing the wait first means
+// it survives even when the close is interrupted (shutdown, a dropped
+// connection). The bridge-wide deadline lives on the bridge row, scoped
+// to the configuration identity that received the refusal: it is
+// recovered after a restart and by a replacement server, it survives the
+// refused row being archived away with its task, and a late refusal from
+// a replaced bot cannot restore a deadline the replacement cleared,
+// because the write only lands while identity is still the stored
+// configuration (an empty stored identity is a bridge saved before
+// migration 0052, whose first save has not happened yet; a token
+// replacement is a save, so the fence is in force where it matters). The
+// refused row also keeps its own wait, scoped to the observed attempt
+// only: the stale-send sweep may already have closed that attempt as
+// send-failed during the send, and dropping the wait then would release
+// the pair early. A later deadline wins. The bridge row is written
+// before the approval row, the same lock order as the claim and the
+// save, so the three cannot deadlock each other. It reports whether the
+// wait was recorded: false means the bot was replaced while the send was
+// in flight, and the caller must not write the wait through the
+// send-failed close either, which would restore it for the replacement.
+func (d *DB) RecordChatBridgeApprovalRetryAfter(ctx context.Context, kind, identity string, id int64, attempts int, wait time.Duration) (bool, error) {
 	if wait <= 0 {
-		return nil
+		return false, nil
 	}
-	_, err := d.ExecContext(ctx, `UPDATE chat_bridge_approvals
+	tx, err := d.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE chat_bridges
+SET approval_cooldown_until=GREATEST(COALESCE(approval_cooldown_until, NOW()), NOW() + ($3 * INTERVAL '1 second')),
+    approval_cooldown_identity=$2
+WHERE kind=$1 AND config_identity IN ('', $2)`, kind, identity, wait.Seconds())
+	if err != nil {
+		return false, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return false, nil // the bot was replaced while the send was in flight
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE chat_bridge_approvals
 SET send_retry_at=GREATEST(COALESCE(send_retry_at, NOW()), NOW() + ($3 * INTERVAL '1 second'))
-WHERE id=$1 AND send_attempts=$2 AND closed_at IS NULL`, id, attempts, wait.Seconds())
-	return err
+WHERE id=$1 AND send_attempts=$2`, id, attempts, wait.Seconds()); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
-// ChatBridgeApprovalCooldown returns the latest not-before deadline a
-// rate-limited approval send of kind recorded, or the zero time when none
-// is in force. The deadline lives on the refused row, so it is recovered
-// after a restart and by a replacement server; the in-memory deadline of
-// one process alone would let the next process claim attempts during the
-// wait the service asked for.
-func (d *DB) ChatBridgeApprovalCooldown(ctx context.Context, kind string) (time.Time, error) {
+// ChatBridgeApprovalCooldown returns the not-before deadline a
+// rate-limited approval send recorded for the configuration identity, or
+// the zero time when none is in force for it. The deadline lives on the
+// bridge row, so it is recovered after a restart and by a replacement
+// server; the in-memory deadline of one process alone would let the next
+// process claim attempts during the wait the service asked for. A
+// deadline recorded for another identity, a replaced bot, is not
+// returned.
+func (d *DB) ChatBridgeApprovalCooldown(ctx context.Context, kind, identity string) (time.Time, error) {
 	var until sql.NullTime
-	err := d.QueryRowContext(ctx, `SELECT MAX(send_retry_at) FROM chat_bridge_approvals
-WHERE kind=$1 AND send_retry_at > NOW()`, kind).Scan(&until)
+	err := d.QueryRowContext(ctx, `SELECT approval_cooldown_until FROM chat_bridges
+WHERE kind=$1 AND approval_cooldown_identity=$2 AND approval_cooldown_until > NOW()`, kind, identity).Scan(&until)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, nil
+	}
 	if err != nil {
 		return time.Time{}, err
 	}

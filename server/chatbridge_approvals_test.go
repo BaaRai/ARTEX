@@ -386,6 +386,9 @@ func TestChatBridgeApprovalRateLimitAcrossTicks(t *testing.T) {
 	if _, err := pg.Exec(`UPDATE chat_bridge_approvals SET send_retry_at=NULL WHERE kind=$1`, fakeBridgeKind); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := pg.Exec(`UPDATE chat_bridges SET approval_cooldown_until=NULL WHERE kind=$1`, fakeBridgeKind); err != nil {
+		t.Fatal(err)
+	}
 	s.approvalCooldownMu.Lock()
 	for k := range s.approvalCooldown {
 		s.approvalCooldown[k] = time.Now().Add(-time.Second)
