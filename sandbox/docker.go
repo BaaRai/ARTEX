@@ -1071,7 +1071,7 @@ func taskResolverFile(servers []string) []byte {
 
 // resolverDirName is the runner-only directory, under the audit root, of the
 // resolver file bound into the egress proxies under gVisor. A task ID starts
-// with a letter or a digit (IsValidTaskID), so it is never a task's audit
+// with a letter or a digit (isValidTaskID), so it is never a task's audit
 // directory.
 const (
 	resolverDirName  = "_resolver"
