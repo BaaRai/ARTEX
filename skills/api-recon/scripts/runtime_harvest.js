@@ -168,7 +168,7 @@ function neutralize(txt, n) {
     // forward real request, then rewrite the unauthorized code field
     try {
       const headers = Object.assign({}, req.headers());
-      if (Array.isArray(cfg.cookies) && cfg.cookies.length > 0) headers.cookie = cfg.cookies.map(c => `${c.name}=${cookieValue(c.value)}`).join('; ');
+      if (new URL(u).origin === origin && Array.isArray(cfg.cookies) && cfg.cookies.length > 0) headers.cookie = cfg.cookies.map(c => `${c.name}=${cookieValue(c.value)}`).join('; ');
       const r = await fetch(u, { method: m, headers, body: (m !== 'GET' && m !== 'HEAD') ? req.postData() : undefined });
       const t = await r.text();
       if (cfg.captureResponses) { entry.resp = t.slice(0, cfg.respMax); entry.ct = r.headers.get('content-type') || ''; }
