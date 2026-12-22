@@ -34,8 +34,9 @@ run at the same time; each has its own row, allowlists and status.
 
 1. In the [Discord developer portal](https://discord.com/developers/applications), create an
    application, add a **Bot**, and copy its token. Under **Privileged Gateway Intents**, enable
-   **Message Content Intent**: without it the bot receives guild messages with empty text and
-   cannot read commands. DM messages do not need this intent.
+   **Message Content Intent**: ARTEX always requests it, so until it is enabled Discord closes the
+   gateway with code 4013/4014 and the bot cannot connect, even for DM-only use. The intent itself
+   only affects guild message text; DM text is not subject to it.
 2. Invite the bot to your server with the `bot` scope and the **View Channels**, **Send Messages**
    and **Read Message History** permissions. Buttons on approval messages need no extra permission.
 3. Open **System → Chat bot**, select **Discord**, paste the token, switch the bot on and save.
@@ -170,9 +171,10 @@ the new configuration is read. A new token clears the update cursor, because Tel
 are per bot and Discord gateway sessions belong to the previous bot. A batch fetched under a
 configuration that was replaced during the poll is dropped.
 
-For Discord, changing the token or API address also replaces the gateway connection. The bot must
-keep the **Message Content Intent** enabled; if Discord rejects the intents, the status shows an
-error and the connection retries after a few minutes.
+For Discord, changing the token or API address also replaces the gateway connection. ARTEX always
+requests the **Message Content Intent**, so the bot must keep it enabled even for DM-only use:
+until it is, Discord closes the gateway with code 4013/4014, the status shows an error and the
+connection retries after a few minutes. The intent itself only affects guild message text.
 
 ## API
 

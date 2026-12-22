@@ -108,6 +108,13 @@ type Transport interface {
 	AnswerCallback(ctx context.Context, cfg map[string]any, callbackID, text string) error
 }
 
+// PendingDiscarder is implemented by a transport that retains a polled batch
+// until the caller's cursor acknowledges it. The server uses it when a
+// configuration change invalidates a batch it deliberately did not process.
+type PendingDiscarder interface {
+	DiscardPending()
+}
+
 var registry = map[string]Transport{
 	KindTelegram: telegramTransport{},
 	KindDiscord:  discordTransport{},

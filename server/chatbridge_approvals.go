@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Autumn-27/artex/chatbridge"
@@ -46,19 +47,35 @@ const (
 )
 
 // runChatBridgeApprovals pushes and closes approval messages until ctx ends.
+// Every registered bridge kind gets its own ticker loop, so a slow delivery on
+// one bridge (a Discord REST call, say) does not delay the others. The loops
+// are joined when ctx ends.
 func (s *Server) runChatBridgeApprovals(ctx context.Context) {
-	t := time.NewTicker(chatBridgeApprovalTick)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-		}
-		for _, kind := range chatbridge.Kinds() {
-			s.chatBridgeApprovalTick(ctx, kind)
-		}
+	runChatBridgeApprovalLoops(ctx, chatbridge.Kinds(), chatBridgeApprovalTick, s.chatBridgeApprovalTick)
+}
+
+// runChatBridgeApprovalLoops runs tick for each kind on its own ticker, first
+// after one interval, until ctx ends, then waits for the loops to return. A
+// tick that blocks only holds up its own kind.
+func runChatBridgeApprovalLoops(ctx context.Context, kinds []string, every time.Duration, tick func(context.Context, string)) {
+	var wg sync.WaitGroup
+	for _, kind := range kinds {
+		wg.Add(1)
+		go func(kind string) {
+			defer wg.Done()
+			t := time.NewTicker(every)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					tick(ctx, kind)
+				}
+			}
+		}(kind)
 	}
+	wg.Wait()
 }
 
 // chatBridgeApprovalTick runs one round for a bridge: close what stopped

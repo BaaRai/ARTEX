@@ -43,6 +43,9 @@ const (
 	discordEphemeralFlag     = 64
 	discordInteractionUpdate = 6 // DEFERRED_UPDATE_MESSAGE
 	discordInteractionReply  = 4 // CHANNEL_MESSAGE_WITH_SOURCE
+	// discordDeferredMarker marks a callback ID whose interaction was already
+	// acknowledged by the gateway reader.
+	discordDeferredMarker = "deferred"
 	// discordSuppressEmbeds keeps links in agent output from being fetched
 	// and rendered by Discord.
 	discordSuppressEmbeds = 4
@@ -220,9 +223,33 @@ func (t discordTransport) EditText(ctx context.Context, cfg map[string]any, chat
 // notice is an ephemeral message only the pressing user sees. With no notice,
 // the press is acknowledged as a deferred message update, and the caller's
 // EditText then replaces the message.
+//
+// A callback ID with the deferred marker was already acknowledged by the
+// gateway reader. Empty text needs no further callback; non-empty text is
+// delivered as an ephemeral follow-up through the interaction webhook.
 func (t discordTransport) AnswerCallback(ctx context.Context, cfg map[string]any, callbackID, text string) error {
-	id, token, ok := strings.Cut(callbackID, "|")
-	if !ok || !discordSnowflakeRe.MatchString(id) || token == "" {
+	parts := strings.Split(callbackID, "|")
+	if len(parts) == 4 && parts[3] == discordDeferredMarker {
+		id, token, appID := parts[0], parts[1], parts[2]
+		if !discordSnowflakeRe.MatchString(id) || token == "" || !discordSnowflakeRe.MatchString(appID) {
+			return errors.New("invalid Discord interaction id")
+		}
+		if text == "" {
+			return nil
+		}
+		body := map[string]any{
+			"content":          notify.TruncateRunes(text, discordTextLimit),
+			"flags":            discordEphemeralFlag,
+			"allowed_mentions": map[string]any{"parse": []string{}},
+		}
+		path := "/webhooks/" + appID + "/" + url.PathEscape(token)
+		return discordInteractionAPICall(ctx, discordBaseURL(cfg), cfgString(cfg, "bot_token"), token, "followUpInteraction", http.MethodPost, path, body, nil)
+	}
+	if len(parts) != 2 {
+		return errors.New("invalid Discord interaction id")
+	}
+	id, token := parts[0], parts[1]
+	if !discordSnowflakeRe.MatchString(id) || token == "" {
 		return errors.New("invalid Discord interaction id")
 	}
 	body := map[string]any{"type": discordInteractionUpdate}
@@ -235,7 +262,7 @@ func (t discordTransport) AnswerCallback(ctx context.Context, cfg map[string]any
 		}
 	}
 	path := "/interactions/" + id + "/" + url.PathEscape(token) + "/callback"
-	return t.call(ctx, cfg, "answerInteraction", http.MethodPost, path, body, nil)
+	return discordInteractionAPICall(ctx, discordBaseURL(cfg), cfgString(cfg, "bot_token"), token, "answerInteraction", http.MethodPost, path, body, nil)
 }
 
 // discordAuthError marks a rejected bot token, so the gateway can back off for
@@ -265,6 +292,17 @@ func (t discordTransport) call(ctx context.Context, cfg map[string]any, action, 
 }
 
 func discordAPICall(ctx context.Context, base, token, action, method, path string, payload, result any) error {
+	return discordAPICallWithAuth(ctx, base, token, action, method, path, payload, result, true, token)
+}
+
+// discordInteractionAPICall calls an interaction endpoint. The interaction
+// token in the path is the credential, so the bot token is not sent; both are
+// still redacted from provider-controlled error text.
+func discordInteractionAPICall(ctx context.Context, base, botToken, interactionToken, action, method, path string, payload, result any) error {
+	return discordAPICallWithAuth(ctx, base, botToken, action, method, path, payload, result, false, botToken, interactionToken)
+}
+
+func discordAPICallWithAuth(ctx context.Context, base, token, action, method, path string, payload, result any, authorize bool, secrets ...string) error {
 	var body io.Reader
 	if payload != nil {
 		raw, err := json.Marshal(payload)
@@ -277,7 +315,9 @@ func discordAPICall(ctx context.Context, base, token, action, method, path strin
 	if err != nil {
 		return fmt.Errorf("discord %s: invalid API address", action)
 	}
-	req.Header.Set("Authorization", "Bot "+token)
+	if authorize {
+		req.Header.Set("Authorization", "Bot "+token)
+	}
 	req.Header.Set("User-Agent", discordUserAgent)
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -297,9 +337,9 @@ func discordAPICall(ctx context.Context, base, token, action, method, path strin
 
 	var apiErr discordErrorBody
 	_ = json.Unmarshal(raw, &apiErr)
-	detail := notify.OneLine(apiErr.Message, 200)
+	detail := redactDiscordSecrets(notify.OneLine(apiErr.Message, 200), secrets...)
 	if detail == "" {
-		detail = notify.OneLine(string(raw), 200)
+		detail = redactDiscordSecrets(notify.OneLine(string(raw), 200), secrets...)
 	}
 	switch {
 	case resp.StatusCode == http.StatusTooManyRequests:
@@ -330,4 +370,23 @@ func discordAPICall(ctx context.Context, base, token, action, method, path strin
 		return fmt.Errorf("discord %s: unexpected response: %w", action, err)
 	}
 	return nil
+}
+
+// redactDiscordSecrets removes credentials from provider-controlled text
+// before it reaches an API response or a log line. URL-escaped forms are
+// covered because a provider may echo a token from a request path.
+func redactDiscordSecrets(text string, secrets ...string) string {
+	for _, secret := range secrets {
+		if secret == "" {
+			continue
+		}
+		text = strings.ReplaceAll(text, secret, "[redacted]")
+		if escaped := url.PathEscape(secret); escaped != secret {
+			text = strings.ReplaceAll(text, escaped, "[redacted]")
+		}
+		if escaped := url.QueryEscape(secret); escaped != secret {
+			text = strings.ReplaceAll(text, escaped, "[redacted]")
+		}
+	}
+	return text
 }

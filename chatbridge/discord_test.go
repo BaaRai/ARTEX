@@ -73,6 +73,12 @@ func newFakeDiscord(t *testing.T) (*fakeDiscord, map[string]any) {
 		f.record(r, "interaction:"+r.URL.Path, body)
 		w.WriteHeader(http.StatusNoContent)
 	})
+	mux.HandleFunc("/api/v10/webhooks/", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		f.record(r, "interaction:"+r.URL.Path, body)
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("/gateway", f.gateway.serveHTTP)
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
@@ -122,6 +128,21 @@ func (f *fakeDiscord) userAgentOK() bool {
 		}
 	}
 	return len(f.agents) > 0
+}
+
+func (f *fakeDiscord) callCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.calls)
+}
+
+func (f *fakeDiscord) lastAuth() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.auth) == 0 {
+		return ""
+	}
+	return f.auth[len(f.auth)-1]
 }
 
 func writeJSONTest(w http.ResponseWriter, v any) {
@@ -388,6 +409,117 @@ func TestDiscordAnswerCallback(t *testing.T) {
 	}
 }
 
+func TestDiscordDeferredAnswerCallback(t *testing.T) {
+	f, cfg := newFakeDiscord(t)
+	tr := discordTransport{}
+	deferred := "77|interaction-token|42|" + discordDeferredMarker
+	before := f.callCount()
+	if err := tr.AnswerCallback(context.Background(), cfg, deferred, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.callCount(); got != before {
+		t.Fatalf("empty deferred answer made %d API calls, want 0", got-before)
+	}
+	if err := tr.AnswerCallback(context.Background(), cfg, deferred, "Not allowed"); err != nil {
+		t.Fatal(err)
+	}
+	body := f.body(t, "interaction:/api/v10/webhooks/42/interaction-token")
+	if body["content"] != "Not allowed" || int(body["flags"].(float64)) != discordEphemeralFlag {
+		t.Fatalf("follow-up body = %#v", body)
+	}
+	if auth := f.lastAuth(); auth != "" {
+		t.Fatalf("follow-up sent Authorization %q, want interaction-token auth only", auth)
+	}
+}
+
+func TestDiscordErrorRedactsToken(t *testing.T) {
+	t.Setenv(notify.AllowLocalTargetsEnv, "1")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]any{"message": "echo " + testDiscordToken})
+	}))
+	t.Cleanup(srv.Close)
+	err := discordAPICall(context.Background(), srv.URL, testDiscordToken, "test", http.MethodGet, "/echo", nil, nil)
+	if err == nil {
+		t.Fatal("expected an API error")
+	}
+	if strings.Contains(err.Error(), testDiscordToken) || !strings.Contains(err.Error(), "[redacted]") {
+		t.Fatalf("error did not redact the token: %v", err)
+	}
+}
+
+func TestRedactDiscordSecretsEscapedForms(t *testing.T) {
+	secret := "token/with space"
+	for _, echoed := range []string{secret, "token%2Fwith%20space", "token%2Fwith+space"} {
+		if got := redactDiscordSecrets("echo "+echoed, secret); strings.Contains(got, echoed) || !strings.Contains(got, "[redacted]") {
+			t.Fatalf("redactDiscordSecrets(%q) = %q", echoed, got)
+		}
+	}
+}
+
+func TestDiscordPollRetainsPendingUntilAcknowledged(t *testing.T) {
+	s := newDiscordSession("token", "base")
+	s.ready = true
+	s.events = []Update{{ChatID: "one"}, {ChatID: "two"}}
+	first, err := s.poll(context.Background(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first) != 2 || first[0].ID == 0 || first[1].ID <= first[0].ID {
+		t.Fatalf("first batch = %+v", first)
+	}
+	second, err := s.poll(context.Background(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(second) != 2 || second[0].ID != first[0].ID || second[1].ID != first[1].ID {
+		t.Fatalf("unacknowledged batch changed: first=%+v second=%+v", first, second)
+	}
+	s.enqueue(Update{ChatID: "three"})
+	third, err := s.poll(context.Background(), first[1].ID+1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(third) != 1 || third[0].ChatID != "three" || third[0].ID <= first[1].ID {
+		t.Fatalf("batch after acknowledgement = %+v", third)
+	}
+}
+
+func TestDiscordSessionStopAll(t *testing.T) {
+	m := &discordSessionManager{sessions: map[string]*discordSession{}}
+	s := newDiscordSession("token", "base")
+	s.events = []Update{{ChatID: "queued"}}
+	s.pending = []Update{{ID: 1}}
+	m.sessions["x"] = s
+	m.stopAll()
+	if len(m.sessions) != 0 {
+		t.Fatalf("sessions left after stop: %d", len(m.sessions))
+	}
+	select {
+	case <-s.ctx.Done():
+	default:
+		t.Fatal("session context was not cancelled")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.events) != 0 || len(s.pending) != 0 {
+		t.Fatalf("stopped session retained work: events=%d pending=%d", len(s.events), len(s.pending))
+	}
+}
+
+func TestDiscordDiscardPending(t *testing.T) {
+	s := newDiscordSession("token", "base")
+	s.events = []Update{{ChatID: "new"}}
+	s.pending = []Update{{ID: 1}}
+	m := &discordSessionManager{sessions: map[string]*discordSession{"x": s}}
+	m.discardPending()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.pending) != 0 || len(s.events) != 1 {
+		t.Fatalf("pending=%d events=%d, want 0 and 1", len(s.pending), len(s.events))
+	}
+}
+
 func TestDiscordPollMessageAndInteraction(t *testing.T) {
 	f, cfg := newFakeDiscord(t)
 	tr := discordTransport{}
@@ -458,18 +590,19 @@ func TestDiscordPollMessageAndInteraction(t *testing.T) {
 	}
 	firstID := u.ID
 
-	second := poll(u.ID)
+	second := poll(u.ID + 1)
 	f.gateway.send(t, map[string]any{
 		"op": 0, "s": 3, "t": "INTERACTION_CREATE",
 		"d": map[string]any{
-			"id":         "88",
-			"token":      "interaction-token",
-			"type":       3,
-			"guild_id":   "666",
-			"channel_id": "555",
-			"data":       map[string]any{"custom_id": "ap:nonce:a"},
-			"message":    map[string]any{"id": "99"},
-			"member":     map[string]any{"user": map[string]any{"id": "77", "username": "alice"}},
+			"id":             "88",
+			"token":          "interaction-token",
+			"application_id": "42",
+			"type":           3,
+			"guild_id":       "666",
+			"channel_id":     "555",
+			"data":           map[string]any{"custom_id": "ap:nonce:a"},
+			"message":        map[string]any{"id": "99"},
+			"member":         map[string]any{"user": map[string]any{"id": "77", "username": "alice"}},
 		},
 	})
 	select {
@@ -484,11 +617,15 @@ func TestDiscordPollMessageAndInteraction(t *testing.T) {
 		t.Fatalf("updates = %+v", r.updates)
 	}
 	u = r.updates[0]
-	if u.CallbackID != "88|interaction-token" || u.CallbackData != "ap:nonce:a" || u.MessageID != "99" || u.ChatID != "555" || u.ChatType != "guild" {
+	if u.CallbackID != "88|interaction-token|42|deferred" || u.CallbackData != "ap:nonce:a" || u.MessageID != "99" || u.ChatID != "555" || u.ChatType != "guild" {
 		t.Fatalf("interaction update = %+v", u)
 	}
 	if u.ID <= firstID {
 		t.Fatalf("interaction id = %d, want above the previous cursor %d", u.ID, firstID)
+	}
+	ack := f.body(t, "interaction:/api/v10/interactions/88/interaction-token/callback")
+	if int(ack["type"].(float64)) != discordInteractionUpdate {
+		t.Fatalf("ack type = %#v, want deferred update", ack["type"])
 	}
 }
 

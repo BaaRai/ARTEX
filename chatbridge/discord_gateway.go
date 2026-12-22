@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
@@ -29,6 +30,9 @@ const (
 	// It is long because re-identifying with a bad token or a disabled intent
 	// cannot succeed, and short enough to recover after the portal is fixed.
 	discordFatalRetry = 5 * time.Minute
+	// discordInteractionAckWindow bounds the immediate interaction ack. Discord
+	// invalidates the interaction token if the initial response takes >3s.
+	discordInteractionAckWindow = 2 * time.Second
 )
 
 var discordGatewayDialer = &websocket.Dialer{
@@ -48,6 +52,7 @@ type discordSession struct {
 	ready    bool
 	err      error
 	events   []Update
+	pending  []Update
 	lastID   int64
 	session  string
 	resume   string
@@ -91,13 +96,60 @@ func (m *discordSessionManager) get(cfg map[string]any) *discordSession {
 		}
 	}
 	for k, s := range m.sessions {
-		s.cancel()
+		s.stop()
 		delete(m.sessions, k)
 	}
 	s := newDiscordSession(token, base)
 	m.sessions[key] = s
 	go s.run()
 	return s
+}
+
+// stopAll removes every session, clears its queued work and cancels its
+// connection. It is used when the bridge is switched off or its credential or
+// endpoint changes, so an old gateway cannot keep receiving events.
+func (m *discordSessionManager) stopAll() {
+	m.mu.Lock()
+	sessions := make([]*discordSession, 0, len(m.sessions))
+	for k, s := range m.sessions {
+		sessions = append(sessions, s)
+		delete(m.sessions, k)
+	}
+	m.mu.Unlock()
+	for _, s := range sessions {
+		s.stop()
+	}
+}
+
+// discardPending drops batches that were returned by Poll but not
+// acknowledged. Events that arrived after the batch stay queued.
+func (m *discordSessionManager) discardPending() {
+	m.mu.Lock()
+	sessions := make([]*discordSession, 0, len(m.sessions))
+	for _, s := range m.sessions {
+		sessions = append(sessions, s)
+	}
+	m.mu.Unlock()
+	for _, s := range sessions {
+		s.mu.Lock()
+		s.pending = nil
+		s.mu.Unlock()
+	}
+}
+
+// StopDiscordSessions terminates all Discord gateway intake. The server calls
+// it when the bridge is disabled or its connection settings are replaced.
+func StopDiscordSessions() { discordSessions.stopAll() }
+
+// DiscardPending implements chatbridge.PendingDiscarder.
+func (discordTransport) DiscardPending() { discordSessions.discardPending() }
+
+func (s *discordSession) stop() {
+	s.mu.Lock()
+	s.events = nil
+	s.pending = nil
+	s.mu.Unlock()
+	s.cancel()
 }
 
 func (s *discordSession) signal() {
@@ -121,6 +173,10 @@ func (s *discordSession) setErr(err error) {
 	s.signal()
 }
 
+func (s *discordSession) redact(text string) string {
+	return redactDiscordSecrets(text, s.token)
+}
+
 func (s *discordSession) enqueue(u Update) {
 	s.mu.Lock()
 	if len(s.events) >= discordEventBuffer {
@@ -134,12 +190,30 @@ func (s *discordSession) enqueue(u Update) {
 // poll waits until the gateway has an event or the window ends. IDs are
 // assigned here, above the caller's cursor, so a restarted ARTEX never writes
 // a cursor older than the one already stored.
+//
+// A returned batch stays pending until a later call carries an offset past
+// it. If the server fails to commit the cursor, the next Poll returns the
+// same batch with the same IDs instead of losing it.
 func (s *discordSession) poll(ctx context.Context, offset int64) ([]Update, error) {
 	timer := time.NewTimer(discordPollWindow)
 	defer timer.Stop()
 	wake := s.wake
 	for {
 		s.mu.Lock()
+		if len(s.pending) > 0 {
+			drop := 0
+			for drop < len(s.pending) && s.pending[drop].ID < offset {
+				drop++
+			}
+			if drop > 0 {
+				s.pending = append([]Update(nil), s.pending[drop:]...)
+			}
+			if len(s.pending) > 0 {
+				batch := append([]Update(nil), s.pending...)
+				s.mu.Unlock()
+				return batch, nil
+			}
+		}
 		if s.err != nil {
 			err := s.err
 			s.mu.Unlock()
@@ -160,6 +234,7 @@ func (s *discordSession) poll(ctx context.Context, offset int64) ([]Update, erro
 				batch[i].ID = base
 			}
 			s.lastID = base
+			s.pending = append([]Update(nil), batch...)
 			s.mu.Unlock()
 			return batch, nil
 		}
@@ -259,7 +334,7 @@ func normalizeDiscordGatewayURL(raw string) (string, error) {
 		return "", errors.New("discord gateway: the gateway URL must not carry credentials")
 	}
 	if u.Scheme != "wss" && u.Scheme != "ws" {
-		return "", fmt.Errorf("discord gateway: unsupported scheme %q", u.Scheme)
+		return "", errors.New("discord gateway: unsupported URL scheme")
 	}
 	httpScheme := "https"
 	if u.Scheme == "ws" {
@@ -328,7 +403,7 @@ func (s *discordSession) connectAndServe() error {
 	_ = ws.SetReadDeadline(time.Now().Add(30 * time.Second))
 	var hello discordGatewayPacket
 	if err := ws.ReadJSON(&hello); err != nil {
-		return fmt.Errorf("discord gateway hello: %w", err)
+		return fmt.Errorf("discord gateway hello: %s", s.redact(err.Error()))
 	}
 	if hello.Op != 10 {
 		return fmt.Errorf("discord gateway: expected hello (op 10), got op %d", hello.Op)
@@ -428,24 +503,25 @@ func (s *discordSession) connectAndServe() error {
 			}
 			var closeErr *websocket.CloseError
 			if errors.As(err, &closeErr) {
+				reason := s.redact(closeErr.Text)
 				switch closeErr.Code {
 				case 4004:
-					return &discordFatalError{fmt.Errorf("discord gateway: authentication failed (4004 %s)", closeErr.Text)}
+					return &discordFatalError{fmt.Errorf("discord gateway: authentication failed (4004 %s)", reason)}
 				case 4006, 4007, 4009:
 					// The session or its sequence is no longer usable: start
 					// over with a fresh identify.
 					s.mu.Lock()
 					s.session, s.resume, s.sequence = "", "", 0
 					s.mu.Unlock()
-					return fmt.Errorf("discord gateway: session expired (%d %s)", closeErr.Code, closeErr.Text)
+					return fmt.Errorf("discord gateway: session expired (%d %s)", closeErr.Code, reason)
 				case 4010, 4011, 4012:
-					return &discordFatalError{fmt.Errorf("discord gateway: invalid shard or API version (%d %s)", closeErr.Code, closeErr.Text)}
+					return &discordFatalError{fmt.Errorf("discord gateway: invalid shard or API version (%d %s)", closeErr.Code, reason)}
 				case 4013, 4014:
-					return &discordFatalError{fmt.Errorf("discord gateway: invalid or disallowed intents (%d %s); enable the Message Content intent in the developer portal", closeErr.Code, closeErr.Text)}
+					return &discordFatalError{fmt.Errorf("discord gateway: invalid or disallowed intents (%d %s); enable the Message Content intent in the developer portal", closeErr.Code, reason)}
 				}
-				return fmt.Errorf("discord gateway closed (%d %s)", closeErr.Code, closeErr.Text)
+				return fmt.Errorf("discord gateway closed (%d %s)", closeErr.Code, reason)
 			}
-			return fmt.Errorf("discord gateway read: %w", err)
+			return fmt.Errorf("discord gateway read: %s", s.redact(err.Error()))
 		}
 		_ = ws.SetReadDeadline(time.Now().Add(readWindow))
 		switch pkt.Op {
@@ -532,12 +608,13 @@ func (s *discordSession) messageCreated(raw json.RawMessage) {
 
 func (s *discordSession) interactionCreated(raw json.RawMessage) {
 	var in struct {
-		ID        string `json:"id"`
-		Token     string `json:"token"`
-		Type      int    `json:"type"`
-		GuildID   string `json:"guild_id"`
-		ChannelID string `json:"channel_id"`
-		Data      struct {
+		ID            string `json:"id"`
+		Token         string `json:"token"`
+		ApplicationID string `json:"application_id"`
+		Type          int    `json:"type"`
+		GuildID       string `json:"guild_id"`
+		ChannelID     string `json:"channel_id"`
+		Data          struct {
 			CustomID string `json:"custom_id"`
 		} `json:"data"`
 		Message *struct {
@@ -583,5 +660,30 @@ func (s *discordSession) interactionCreated(raw json.RawMessage) {
 	if in.GuildID == "" {
 		u.ChatType = ChatTypePrivate
 	}
+	if discordSnowflakeRe.MatchString(in.ApplicationID) {
+		go s.acknowledgeAndEnqueue(u, in.ID, in.Token, in.ApplicationID)
+		return
+	}
 	s.enqueue(u)
+}
+
+// acknowledgeAndEnqueue answers the interaction inside Discord's three-second
+// window, then makes the press available to the server. The eventual decision
+// notice is sent later through the interaction follow-up webhook.
+func (s *discordSession) acknowledgeAndEnqueue(u Update, id, token, appID string) {
+	if s.acknowledgeInteraction(id, token) {
+		u.CallbackID = id + "|" + token + "|" + appID + "|" + discordDeferredMarker
+	}
+	if s.ctx.Err() != nil {
+		return
+	}
+	s.enqueue(u)
+}
+
+func (s *discordSession) acknowledgeInteraction(id, token string) bool {
+	ctx, cancel := context.WithTimeout(s.ctx, discordInteractionAckWindow)
+	defer cancel()
+	body := map[string]any{"type": discordInteractionUpdate}
+	path := "/interactions/" + id + "/" + url.PathEscape(token) + "/callback"
+	return discordInteractionAPICall(ctx, s.base, s.token, token, "acknowledgeInteraction", http.MethodPost, path, body, nil) == nil
 }

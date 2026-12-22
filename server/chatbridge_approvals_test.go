@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -226,5 +227,67 @@ func TestChatBridgeApprovalRechecksAccess(t *testing.T) {
 	}
 	if p, _ := pg.GetInterceptPending(pending); p == nil || p.Status != "allowed" {
 		t.Fatalf("current member did not decide: %+v", p)
+	}
+}
+
+// TestChatBridgeApprovalLoopsAreIndependent checks that one bridge's slow
+// delivery cannot delay another bridge's approval ticks, and that cancelling
+// the context still waits for a tick already in flight.
+func TestChatBridgeApprovalLoopsAreIndependent(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+
+	slowStarted := make(chan struct{}, 1)
+	fastTicks := make(chan struct{}, 16)
+	done := make(chan struct{})
+	go func() {
+		runChatBridgeApprovalLoops(ctx, []string{"slow", "fast"}, time.Millisecond, func(_ context.Context, kind string) {
+			if kind == "fast" {
+				select {
+				case fastTicks <- struct{}{}:
+				default:
+				}
+				return
+			}
+			select {
+			case slowStarted <- struct{}{}:
+			default:
+			}
+			<-release // a slow Discord call, for the duration of the test
+		})
+		close(done)
+	}()
+
+	select {
+	case <-slowStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("slow kind never ticked")
+	}
+	// The slow kind is stuck in its tick; the fast kind must keep ticking.
+	for i := 0; i < 2; i++ {
+		select {
+		case <-fastTicks:
+		case <-time.After(5 * time.Second):
+			t.Fatal("fast kind was delayed by the slow kind")
+		}
+	}
+
+	cancel()
+	// Cancellation stops the tickers, but the loops must wait for the tick
+	// that is still in flight.
+	select {
+	case <-done:
+		t.Fatal("loops returned before the in-flight tick finished")
+	case <-time.After(50 * time.Millisecond):
+	}
+	unblock()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("loops did not stop after ctx cancellation")
 	}
 }

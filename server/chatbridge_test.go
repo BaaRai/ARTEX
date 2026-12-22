@@ -28,6 +28,8 @@ type fakeBridgeTransport struct {
 	buttons []fakeButtonMessage
 	edits   map[string]string
 	toasts  []string
+	// pendingDiscards counts PendingDiscarder calls after a config-version race.
+	pendingDiscards int
 }
 
 type fakeButtonMessage struct {
@@ -91,6 +93,11 @@ func (f *fakeBridgeTransport) AnswerCallback(_ context.Context, _ map[string]any
 	defer f.mu.Unlock()
 	f.toasts = append(f.toasts, text)
 	return nil
+}
+func (f *fakeBridgeTransport) DiscardPending() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pendingDiscards++
 }
 
 func bridgeTestDB(t *testing.T) *db.DB {
@@ -171,6 +178,9 @@ func TestChatBridgeRunnerStep(t *testing.T) {
 	r.step(ctx, fakeBridgeKind)
 	if len(fake.sent["100"]) != before {
 		t.Fatal("a batch polled under a replaced configuration was acted on")
+	}
+	if fake.pendingDiscards != 1 {
+		t.Fatalf("pending batch discards = %d, want 1", fake.pendingDiscards)
 	}
 
 	// An empty allowlist: the bridge runs but serves no chat. Every chat,

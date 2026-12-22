@@ -29,6 +29,17 @@ type BridgeKind = (typeof KINDS)[number];
 // How often the live status ("bot online") is refreshed while the page is open.
 const STATUS_POLL_MS = 5000;
 
+type SaveVariables = {
+  kind: BridgeKind;
+  payload: {
+    enabled: boolean;
+    config: Record<string, unknown>;
+    allowed_chats: string[];
+    allowed_users: string[];
+    share_text: boolean;
+  };
+};
+
 function parseIDs(raw: string): string[] {
   return raw
     .split(/[\s,]+/)
@@ -56,6 +67,12 @@ export default function ChatBridgePage() {
   // The form is loaded once per selected transport; the status refresh must
   // not overwrite what the operator is typing.
   const [loadedKind, setLoadedKind] = React.useState<BridgeKind | null>(null);
+  // Save callbacks can run after a later render changed the selected transport.
+  // Refs keep the current selection/loaded transport available to those callbacks.
+  const kindRef = React.useRef(kind);
+  kindRef.current = kind;
+  const loadedKindRef = React.useRef(loadedKind);
+  loadedKindRef.current = loadedKind;
   const discord = kind === "discord";
 
   const queryClient = useQueryClient();
@@ -85,27 +102,38 @@ export default function ChatBridgePage() {
   }
 
   const save = useMutation({
-    mutationFn: () => {
-      const config: Record<string, unknown> = { base_url: form.baseURL.trim() };
-      // An empty token field keeps the stored token: the masked value tells the server "unchanged".
-      config.bot_token = form.token.trim() || storedToken;
-      return api.chatBridgeSave(kind, {
+    // The variables are a snapshot taken when Save is pressed: the mutation must
+    // not read the form or selected transport from a later render.
+    mutationFn: ({ kind: submittedKind, payload }: SaveVariables) => api.chatBridgeSave(submittedKind, payload),
+    onSuccess: (saved, { kind: submittedKind }) => {
+      const savedKind = saved.kind || submittedKind;
+      void writeQueryData<ChatBridge[]>(queryClient, queryKeys.chatBridges(), (list = []) =>
+        list.some((x) => x.kind === savedKind) ? list.map((x) => (x.kind === savedKind ? saved : x)) : [...list, saved],
+      );
+      // A late save must not reset or mark ready the form of another transport.
+      if (kindRef.current === submittedKind && loadedKindRef.current === submittedKind) {
+        dispatch({ type: "formReset", bridge: saved });
+      }
+      toast.success(t("Saved"));
+    },
+    onError: (e) => toast.error(t("Save failed: {error}", { error: e.message })),
+  });
+
+  const submitSave = () => {
+    const config: Record<string, unknown> = { base_url: form.baseURL.trim() };
+    // An empty token field keeps the stored token: the masked value tells the server "unchanged".
+    config.bot_token = form.token.trim() || storedToken;
+    save.mutate({
+      kind,
+      payload: {
         enabled: form.enabled,
         config,
         allowed_chats: parseIDs(form.chats),
         allowed_users: parseIDs(form.users),
         share_text: form.shareText,
-      });
-    },
-    onSuccess: (saved) => {
-      void writeQueryData<ChatBridge[]>(queryClient, queryKeys.chatBridges(), (list = []) =>
-        list.some((x) => x.kind === kind) ? list.map((x) => (x.kind === kind ? saved : x)) : [...list, saved],
-      );
-      dispatch({ type: "formReset", bridge: saved });
-      toast.success(t("Saved"));
-    },
-    onError: (e) => toast.error(t("Save failed: {error}", { error: e.message })),
-  });
+      },
+    });
+  };
 
   const test = useMutation({
     mutationFn: () => api.chatBridgeTest(kind),
@@ -138,10 +166,19 @@ export default function ChatBridgePage() {
         </p>
       </div>
 
-      <Tabs value={kind} onValueChange={(v) => setKind(v as BridgeKind)}>
+      <Tabs
+        value={kind}
+        onValueChange={(v) => {
+          if (!saving) setKind(v as BridgeKind);
+        }}
+      >
         <TabsList>
-          <TabsTrigger value="telegram">Telegram</TabsTrigger>
-          <TabsTrigger value="discord">Discord</TabsTrigger>
+          <TabsTrigger value="telegram" disabled={saving}>
+            Telegram
+          </TabsTrigger>
+          <TabsTrigger value="discord" disabled={saving}>
+            Discord
+          </TabsTrigger>
         </TabsList>
       </Tabs>
 
@@ -301,7 +338,7 @@ export default function ChatBridgePage() {
           </div>
 
           <div className="flex flex-wrap gap-2">
-            <Button onClick={() => save.mutate()} disabled={!formReady || saving}>
+            <Button onClick={submitSave} disabled={!formReady || saving}>
               <SaveIcon />
               {saving ? t("Saving…") : t("Save")}
             </Button>
@@ -323,7 +360,7 @@ export default function ChatBridgePage() {
           <p className="text-muted-foreground text-xs">
             {discord
               ? t(
-                  "The bot keeps an outbound gateway connection, so ARTEX opens no inbound port. In servers, the Message Content intent must be enabled for the bot to read commands. Messages contain summaries and links, never evidence bodies or credentials.",
+                  "The bot keeps an outbound gateway connection, so ARTEX opens no inbound port. In servers, the Message Content intent must be enabled for the bot to read commands. By default, messages contain summaries and links, not evidence bodies or credentials. Text excerpts are filtered, but no filter catches every secret.",
                 )
               : t(
                   "The bot uses long polling, so ARTEX opens no inbound port. Messages it sends contain summaries and links, never evidence bodies or credentials.",

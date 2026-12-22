@@ -204,14 +204,6 @@ func (r *chatBridgeRunner) step(ctx context.Context, kind string) time.Duration 
 	if err != nil {
 		return r.fail(kind, fmt.Errorf("load configuration: %w", err))
 	}
-	var cfg map[string]any
-	if err := json.Unmarshal(b.Config, &cfg); err != nil {
-		return r.fail(kind, fmt.Errorf("configuration is not valid JSON: %w", err))
-	}
-	if err := tr.Validate(cfg); err != nil {
-		return r.fail(kind, err)
-	}
-
 	st := r.get(kind)
 	sig := configSig(b.Config)
 	r.mu.Lock()
@@ -219,6 +211,20 @@ func (r *chatBridgeRunner) step(ctx context.Context, kind string) time.Duration 
 	router := st.router
 	prevBot := st.status.Bot
 	r.mu.Unlock()
+	// A new token or API address replaces the old gateway even when the new
+	// configuration cannot be parsed, validated or identified. Otherwise the
+	// old session would keep receiving events under a configuration the
+	// operator has already replaced.
+	if !known && kind == chatbridge.KindDiscord {
+		chatbridge.StopDiscordSessions()
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(b.Config, &cfg); err != nil {
+		return r.fail(kind, fmt.Errorf("configuration is not valid JSON: %w", err))
+	}
+	if err := tr.Validate(cfg); err != nil {
+		return r.fail(kind, err)
+	}
 	if !known {
 		r.setState(kind, "connecting")
 		me, err := tr.Identity(ctx, cfg)
@@ -292,6 +298,9 @@ func (r *chatBridgeRunner) step(ctx context.Context, kind string) time.Duration 
 		// The configuration was saved while this poll ran (a new token, a
 		// new allowlist, or the bridge was disabled). The batch belongs to
 		// the old configuration: drop it and start over from the saved row.
+		if d, ok := tr.(chatbridge.PendingDiscarder); ok {
+			d.DiscardPending()
+		}
 		log.Printf("%s configuration changed during a poll, %d update(s) dropped", tag, len(updates))
 		return 0
 	}
@@ -411,6 +420,11 @@ func (r *chatBridgeRunner) handleCallback(ctx context.Context, tr chatbridge.Tra
 }
 
 func (r *chatBridgeRunner) setOff(kind string) {
+	if kind == chatbridge.KindDiscord {
+		// Discord owns a long-lived gateway independent of the poll loop.
+		// Stop it so a disabled bridge cannot keep receiving events.
+		chatbridge.StopDiscordSessions()
+	}
 	st := r.get(kind)
 	r.mu.Lock()
 	defer r.mu.Unlock()
