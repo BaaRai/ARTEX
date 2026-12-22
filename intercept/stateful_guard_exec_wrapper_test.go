@@ -166,6 +166,13 @@ func TestClassifyHTTPActionExecWrapperMutations(t *testing.T) {
 			wantHosts: []string{"target.lab.local"},
 		},
 		{
+			// PowerShell parameter names are case-insensitive.
+			name:      "find_exec_pwsh_command_lowercase",
+			command:   `find . -exec pwsh -command 'curl -d x https://target.lab.local/api' \;`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
 			// An escaped reference is literal text: the argument it would name
 			// is not program text.
 			name:      "find_exec_bash_lc_escaped_positional",
