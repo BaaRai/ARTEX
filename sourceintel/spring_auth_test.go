@@ -485,6 +485,35 @@ public class OneLineController {
 		},
 	},
 	{
+		name: "DenyAll",
+		source: `@PermitAll
+public class ClosedRouteController {
+    @DenyAll
+    @GetMapping("/a")
+    public String a() { return ""; }
+
+    @GetMapping("/b")
+    public String b() { return ""; }
+}
+
+@DenyAll
+public class ClosedController {
+    @GetMapping("/c")
+    public String c() { return ""; }
+
+    @PermitAll
+    @GetMapping("/d")
+    public String d() { return ""; }
+}
+`,
+		want: map[string]string{
+			"GET /a": AuthHintProtected,
+			"GET /b": AuthHintPublic,
+			"GET /c": AuthHintProtected,
+			"GET /d": AuthHintPublic,
+		},
+	},
+	{
 		name:   "annotation names in JavaScript",
 		file:   "routes.js",
 		source: "app.get(\"/a\", describe(\"uses @Secured\"), handler);\n",

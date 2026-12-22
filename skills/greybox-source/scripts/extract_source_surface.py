@@ -147,7 +147,7 @@ RE_JAVA_COMMENT_OR_LITERAL = re.compile(
     r"\"(?:\\[^\n]|[^\"\\\n])*\"?|'(?:\\[^\n]|[^'\\\n])*'?"
 )
 RE_JAVA_ACCESS_ANNOTATION = re.compile(
-    r"@(?:\w+\.)*(PermitAll|PreAuthorize|Secured|RolesAllowed)\b"
+    r"@(?:\w+\.)*(PermitAll|DenyAll|PreAuthorize|Secured|RolesAllowed)\b"
 )
 RE_JAVA_OPEN_ACCESS = re.compile(
     r"PermitAll\b|"
@@ -165,6 +165,7 @@ JAVA_ACCESS_FAMILY = {
     "Secured": "secured",
     "RolesAllowed": "jsr250",
     "PermitAll": "jsr250",
+    "DenyAll": "jsr250",
 }
 # Bounds how far one declaration is read, so a hostile file of mappings without a
 # body cannot make the scan quadratic.

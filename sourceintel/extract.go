@@ -391,7 +391,7 @@ var (
 	// its family as its whole argument: "permitAll() and hasRole('X')" restricts.
 	reJavaTypeDecl         = regexp.MustCompile(`\b(class|interface|enum|record)\s+[A-Za-z_][A-Za-z0-9_]*`)
 	reJavaCommentOrLiteral = regexp.MustCompile(`/\*[\s\S]*?(?:\*/|\z)|//[^\n]*|"""(?:\\[\s\S]|[^\\])*?(?:"""|\z)|"(?:\\[^\n]|[^"\\\n])*"?|'(?:\\[^\n]|[^'\\\n])*'?`)
-	reJavaAccessAnnotation = regexp.MustCompile(`@(?:\w+\.)*(PermitAll|PreAuthorize|Secured|RolesAllowed)\b`)
+	reJavaAccessAnnotation = regexp.MustCompile(`@(?:\w+\.)*(PermitAll|DenyAll|PreAuthorize|Secured|RolesAllowed)\b`)
 	reJavaOpenAccess       = regexp.MustCompile(`^(?:PermitAll\b|PreAuthorize\s*\(\s*(?:value\s*=\s*)?"\s*permitAll(?:\s*\(\s*\))?\s*"\s*\)|Secured\s*\(\s*(?:value\s*=\s*)?\{?\s*"IS_AUTHENTICATED_ANONYMOUSLY"\s*\}?\s*\))`)
 	reJavaOpenAnnotation   = regexp.MustCompile(`(?i)@(?:\w+\.)*(?:allow_?anonymous|public_?route|no_?auth|skip_?auth)\b`)
 
@@ -648,7 +648,7 @@ func (s javaSource) signatureEnd(line, pos int) int {
 // same family of its class.
 type javaAccess [3]string
 
-var javaAccessFamily = map[string]int{"PreAuthorize": 0, "Secured": 1, "RolesAllowed": 2, "PermitAll": 2}
+var javaAccessFamily = map[string]int{"PreAuthorize": 0, "Secured": 1, "RolesAllowed": 2, "PermitAll": 2, "DenyAll": 2}
 
 func (a javaAccess) has(hint string) bool { return slices.Contains(a[:], hint) }
 
