@@ -119,9 +119,13 @@ func (s *Server) seedKnowledge(ctx context.Context) error {
 		}
 	}
 	catalogNames := make(map[string]struct{})
-	for _, spec := range knowledge.CatalogSources() { catalogNames[spec.Name] = struct{}{} }
+	for _, spec := range knowledge.CatalogSources() {
+		catalogNames[spec.Name] = struct{}{}
+	}
 	for _, spec := range knowledge.EmbeddedSourceSpecs(pack) {
-		if _, hasOfflineCatalog := catalogNames[spec.Name]; hasOfflineCatalog { continue }
+		if _, hasOfflineCatalog := catalogNames[spec.Name]; hasOfflineCatalog {
+			continue
+		}
 		if err = store.EnsureSource(ctx, db.KnowledgeSource{Name: spec.Name, Kind: spec.Kind, URL: spec.URL, LicenseNote: spec.License, Enabled: true}); err != nil {
 			return err
 		}

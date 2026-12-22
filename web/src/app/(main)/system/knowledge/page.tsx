@@ -25,6 +25,17 @@ const COLORS: Record<string, string> = {
   package: "#10b981",
 };
 const _queryKeys = { sources: ["knowledge", "sources"], graph: ["knowledge", "graph"] } as const;
+const MATCH_LABELS: Record<KnowledgeSearchResult["match"], string> = {
+  exact_id: "Exact ID",
+  vector: "Vector neighbor",
+  hilbert: "Hilbert profile",
+  hyperbolic: "CWE hierarchy",
+  fulltext: "Full text",
+};
+
+function sourceStateLabel(kind: string): string {
+  return kind === "embedded" ? "loading" : "not imported";
+}
 
 export default function KnowledgePage() {
   const [sources, setSources] = React.useState<KnowledgeSource[]>([]);
@@ -218,11 +229,7 @@ export default function KnowledgePage() {
                     <span className="font-medium">{s.name}</span>
                   </div>
                   <Badge variant={s.active_generation ? "secondary" : "outline"}>
-                    {s.active_generation
-                      ? s.last_sync_state || "ready"
-                      : s.kind === "embedded"
-                        ? "loading"
-                        : "not imported"}
+                    {s.active_generation ? s.last_sync_state || "ready" : sourceStateLabel(s.kind)}
                   </Badge>
                   <Switch
                     checked={s.enabled}
@@ -281,17 +288,7 @@ export default function KnowledgePage() {
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-medium">{r.title}</span>
                   <Badge variant="outline">{r.source}</Badge>
-                  <Badge variant="secondary">
-                    {r.match === "exact_id"
-                      ? "Exact ID"
-                      : r.match === "vector"
-                        ? "Vector neighbor"
-                        : r.match === "hilbert"
-                          ? "Hilbert profile"
-                          : r.match === "hyperbolic"
-                            ? "CWE hierarchy"
-                            : "Full text"}
-                  </Badge>
+                  <Badge variant="secondary">{MATCH_LABELS[r.match]}</Badge>
                 </div>
                 <p className="mt-2 whitespace-pre-wrap text-muted-foreground text-sm">{r.snippet}</p>
                 {r.url && (
