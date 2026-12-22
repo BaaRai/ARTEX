@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -21,11 +22,11 @@ import (
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/traffic"
+	"golang.org/x/net/html"
 )
 
 var (
 	htmlTitleRe             = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
-	htmlCanonicalLinkRe     = regexp.MustCompile(`(?is)<link[^>]+rel=["']?canonical["']?[^>]+href=["']([^"'>\s]+)["']`)
 	htmlLinkHrefRe          = regexp.MustCompile(`(?is)(?:href|src|action)=["']([^"'>\s]+)["']`)
 	rawHTTPLinkRe           = regexp.MustCompile(`(?i)https?://[^\s"'<>\\)\]]+`)
 	fingerprintCTFConsoleRe = regexp.MustCompile(`(?i)\b(ctf|capture\s+(?:the\s+)?flag|flag\s*[1-9#]|flags\b|gablewrick|bb\s+arena|console|control\s+plane)\b`)
@@ -106,8 +107,34 @@ func sameSiteHost(targetHost, linkHost string) bool {
 	return targetRoot == linkRoot
 }
 
-// htmlCanonicalHrefFirstRe is htmlCanonicalLinkRe with the attributes swapped.
-var htmlCanonicalHrefFirstRe = regexp.MustCompile(`(?is)<link[^>]+href=["']([^"'>\s]+)["'][^>]+rel=["']?canonical["']?`)
+// canonicalLinkHref returns the href of the first <link rel=canonical> of an HTML
+// body, or "". Markup inside comments and scripts does not count.
+func canonicalLinkHref(body string) string {
+	z := html.NewTokenizer(strings.NewReader(body))
+	for {
+		switch z.Next() {
+		case html.ErrorToken:
+			return ""
+		case html.StartTagToken, html.SelfClosingTagToken:
+			tok := z.Token()
+			if tok.Data != "link" {
+				continue
+			}
+			var rel, href string
+			for _, a := range tok.Attr {
+				switch a.Key {
+				case "rel":
+					rel = a.Val
+				case "href":
+					href = strings.TrimSpace(a.Val)
+				}
+			}
+			if href != "" && slices.ContainsFunc(strings.Fields(rel), func(r string) bool { return strings.EqualFold(r, "canonical") }) {
+				return href
+			}
+		}
+	}
+}
 
 // scanFingerprintLinks collects the links of a response body and picks the
 // alternate host it points at. canonicalHost carries the host of a cross-host
@@ -125,13 +152,9 @@ func scanFingerprintLinks(body, rootHost, canonicalHost string) ([]string, strin
 		seenLinks[l] = true
 		links = append(links, l)
 	}
-	m := htmlCanonicalLinkRe.FindStringSubmatch(body)
-	if m == nil {
-		m = htmlCanonicalHrefFirstRe.FindStringSubmatch(body)
-	}
-	if len(m) == 2 {
-		addLink(m[1])
-		if cu, cerr := url.Parse(m[1]); cerr == nil && cu.Hostname() != "" {
+	if href := canonicalLinkHref(body); href != "" {
+		addLink(href)
+		if cu, cerr := url.Parse(href); cerr == nil && cu.Hostname() != "" {
 			ch := strings.ToLower(cu.Hostname())
 			if ch != rootHost {
 				canonicalHost = ch
