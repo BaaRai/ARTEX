@@ -1356,6 +1356,8 @@ export default function ChatPage() {
       void reloadConvs();
     } catch (error) {
       toast.error(t("Bulk delete failed: {error}", { error: (error as Error).message }));
+      // Earlier batches may have succeeded: uncheck those and drop their drafts.
+      for (const id of deleted) dispatch({ type: "conversationDeleted", id });
       void reloadConvs();
     } finally {
       dispatch({ type: "request/finished", key: "bulkDelete" });
