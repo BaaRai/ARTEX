@@ -186,6 +186,114 @@ public class AuthenticateController {
 `,
 		want: map[string]string{"POST /sessions": AuthHintUnknown},
 	},
+	{
+		name: "delimiters inside annotation arguments",
+		source: `public class ReportController {
+    @PreAuthorize("hasRole('ADMIN')")
+    @Operation(summary = "Read; inspect {all}")
+    @GetMapping("/strings")
+    public String strings() { return ""; }
+
+    @RolesAllowed({
+        "ADMIN"
+    }
+    )
+    @GetMapping("/array")
+    public String array() { return ""; }
+
+    private Guard authorize; // authorize
+    @GetMapping("/after-field")
+    public String afterField() { return ""; }
+}
+`,
+		want: map[string]string{
+			"GET /strings":     AuthHintProtected,
+			"GET /array":       AuthHintProtected,
+			"GET /after-field": AuthHintUnknown,
+		},
+	},
+	{
+		name: "block comments",
+		source: `/*
+@Secured("ROLE_ADMIN")
+*/
+public class CommentedController {
+    /*
+    @PreAuthorize("isAuthenticated()")
+    */
+    @GetMapping("/commented")
+    public String commented() { return ""; }
+
+    @Secured("ROLE_ADMIN")
+    /*
+    @PermitAll
+    */
+    @GetMapping("/live")
+    public String live() { return ""; }
+}
+`,
+		want: map[string]string{
+			"GET /commented": AuthHintUnknown,
+			"GET /live":      AuthHintProtected,
+		},
+	},
+	{
+		name: "access words in documentation",
+		source: `@Tag(description = "Callers need @Secured")
+public class DocsController {
+    @PreAuthorize("hasRole('ADMIN')")
+    @Operation(description = "permitAll")
+    @GetMapping("/guarded")
+    public String guarded() { return ""; }
+
+    @GetMapping("/plain")
+    public String plain() { return ""; }
+}
+`,
+		want: map[string]string{
+			"GET /guarded": AuthHintProtected,
+			"GET /plain":   AuthHintUnknown,
+		},
+	},
+	{
+		name: "documentation does not open a protected class",
+		source: `@Secured("ROLE_ADMIN")
+@Tag(description = "permitAll")
+public class GuardedController {
+    @Operation(description = "permitAll")
+    @GetMapping("/guarded")
+    public String guarded() { return ""; }
+}
+`,
+		want: map[string]string{"GET /guarded": AuthHintProtected},
+	},
+	{
+		name: "permitAll as part of an expression",
+		source: `public class ExpressionController {
+    @PreAuthorize("permitAll() and hasRole('ADMIN')")
+    @GetMapping("/both")
+    public String both() { return ""; }
+
+    @PreAuthorize(value = "permitAll")
+    @GetMapping("/open")
+    public String open() { return ""; }
+}
+`,
+		want: map[string]string{
+			"GET /both": AuthHintProtected,
+			"GET /open": AuthHintPublic,
+		},
+	},
+	{
+		name: "CRLF line endings and non-ASCII text",
+		source: "// Relatório de usuários\r\n@Secured(\"ROLE_GESTÃO\")\r\npublic class RelatorioController {\r\n" +
+			"    @Operation(summary = \"Página pública; ação\")\r\n    @GetMapping(\"/crlf\")\r\n    public String crlf() { return \"\"; }\r\n\r\n" +
+			"    @PreAuthorize(\"permitAll()\")\r\n    @GetMapping(\"/aberta\")\r\n    public String aberta() { return \"é\"; }\r\n}\r\n",
+		want: map[string]string{
+			"GET /crlf":   AuthHintProtected,
+			"GET /aberta": AuthHintPublic,
+		},
+	},
 }
 
 func checkSpringAuth(t *testing.T, routes []SourceRoute, want map[string]string) {
