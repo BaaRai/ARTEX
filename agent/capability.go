@@ -139,7 +139,7 @@ func (t *ToolSet) recordCapability() actool.CoreTool {
 				Object: strings.TrimSpace(a.Object),
 			}
 			if status == "held" && t.ts != nil {
-				if nodes, err := t.ts.ListByKind(db.KindFact, 500); err == nil {
+				if nodes, err := t.ts.FactsBySubtype(db.FactSubtypeCapability); err == nil {
 					if existing, ok := findDuplicateHeldCapability(nodes, candidate, validProving, verified); ok {
 						return jsonResult(map[string]any{
 							"id":           existing.id,
@@ -196,7 +196,7 @@ func (t *ToolSet) recordCapability() actool.CoreTool {
 func (t *ToolSet) checkIntentCapabilities(it intentItem) (warning string, err error) {
 	// Reject/flag assuming a closed capability.
 	if t.ts != nil && len(it.Consumes) > 0 {
-		nodes, _ := t.ts.ListByKind(db.KindFact, 500)
+		nodes, _ := t.ts.FactsBySubtype(db.FactSubtypeCapability)
 		closedByID := map[int64]capabilityPayload{}
 		for _, n := range nodes {
 			if p, ok := isCapabilityNode(n); ok && p.Status == "closed" {
@@ -232,7 +232,7 @@ func (t *ToolSet) capabilityOverview() (held, required, closed []map[string]any)
 	if t.ts == nil {
 		return nil, nil, nil
 	}
-	nodes, err := t.ts.ListByKind(db.KindFact, 500)
+	nodes, err := t.ts.FactsBySubtype(db.FactSubtypeCapability)
 	if err != nil {
 		return nil, nil, nil
 	}
@@ -262,6 +262,48 @@ func (t *ToolSet) capabilityOverview() (held, required, closed []map[string]any)
 		}
 	}
 	return held, required, closed
+}
+
+// ledgerViewMax bounds how many entries of a ledger a prompt shows. The guards
+// and unlocked_chains read the whole ledger.
+const ledgerViewMax = 50
+
+// newestLedger returns the entries of a newest-first ledger list that a prompt
+// shows, and the size of the ledger when that is not all of them (0 otherwise).
+func newestLedger(list []map[string]any) ([]map[string]any, int) {
+	if len(list) <= ledgerViewMax {
+		return list, 0
+	}
+	return list[:ledgerViewMax], len(list)
+}
+
+// putLedger adds a ledger list to an overview, with <key>_total when only the
+// newest entries are shown.
+func putLedger(out map[string]any, key string, list []map[string]any) {
+	if len(list) == 0 {
+		return
+	}
+	shown, total := newestLedger(list)
+	out[key] = shown
+	if total > 0 {
+		out[key+"_total"] = total
+	}
+}
+
+// withOlderCapabilities adds to a newest-first window of facts the capabilities
+// that are older than it: a required or held capability stands however many facts
+// followed it.
+func (t *ToolSet) withOlderCapabilities(window []*db.Node) []*db.Node {
+	caps, err := t.ts.FactsBySubtype(db.FactSubtypeCapability)
+	if err != nil || len(window) == 0 {
+		return window
+	}
+	oldest := window[len(window)-1].ID
+	i := slices.IndexFunc(caps, func(n *db.Node) bool { return n.ID < oldest })
+	if i < 0 {
+		return window
+	}
+	return slices.Concat(window, caps[i:])
 }
 
 // findDuplicateHeldCapability returns an existing active held capability that
