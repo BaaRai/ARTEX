@@ -114,6 +114,10 @@ const (
 	WorkerUID = 10001
 	WorkerGID = 10001
 
+	// WorkerSkillsDir is the panel image's default skill dir, the path the
+	// Skill tool names to the agent.
+	WorkerSkillsDir = "/app/skills"
+
 	// WorkerPycachePrefix is prebuilt by Dockerfile.worker on the read-only rootfs.
 	WorkerPycachePrefix = "/usr/local/lib/artex-pycache"
 
@@ -246,6 +250,11 @@ type ExecResponse struct {
 	// ProxyHosts are the name and address the task's egress proxy answers on
 	// inside the task network: platform infrastructure, never a target.
 	ProxyHosts []string `json:"proxy_hosts,omitempty"`
+	// ProxyRevision orders ProxyHosts across responses: the proxy's start time
+	// in Unix nanoseconds (Docker container start, Kubernetes Service creation),
+	// which grows whenever its address can change. 0 (an older runner) means
+	// unknown.
+	ProxyRevision int64 `json:"proxy_revision,omitempty"`
 }
 
 // KillResponse is the response body for POST /v1/tasks/{id}/kill.
