@@ -277,22 +277,8 @@ func (s *Server) interceptListPending(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) interceptGetOne(w http.ResponseWriter, r *http.Request) {
-	pg := s.pg(w)
-	if pg == nil {
-		return
-	}
-	id, ok := pathInt(r, "id")
+	_, p, ok := s.interceptPendingFromPath(w, r)
 	if !ok {
-		writeErr(w, 400, "bad pending id")
-		return
-	}
-	p, err := pg.GetInterceptPending(id)
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	if p == nil {
-		writeErr(w, 404, "not found")
 		return
 	}
 	writeJSON(w, 200, pendingDTO(*p))
@@ -558,22 +544,8 @@ const alwaysAllowPriority = -1000
 // The request body is never read: the command comes from the stored row, so a
 // caller cannot choose what gets allowed. The request itself stays pending.
 func (s *Server) interceptAlwaysAllow(w http.ResponseWriter, r *http.Request) {
-	pg := s.pg(w)
-	if pg == nil {
-		return
-	}
-	id, ok := pathInt(r, "id")
+	pg, p, ok := s.interceptPendingFromPath(w, r)
 	if !ok {
-		writeErr(w, 400, "bad pending id")
-		return
-	}
-	p, err := pg.GetInterceptPending(id)
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	if p == nil {
-		writeErr(w, 404, "not found")
 		return
 	}
 	if p.Status != "pending" {
@@ -969,4 +941,26 @@ func (s *Server) interceptExecution(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"conversation_id": target.ConversationID, "task_id": target.TaskID, "session": target.Session, "seq": target.Seq, "items": activityDTOs(target.Items)})
+}
+
+func (s *Server) interceptPendingFromPath(w http.ResponseWriter, r *http.Request) (*db.DB, *db.InterceptPending, bool) {
+	pg := s.pg(w)
+	if pg == nil {
+		return nil, nil, false
+	}
+	id, ok := pathInt(r, "id")
+	if !ok {
+		writeErr(w, 400, "bad pending id")
+		return nil, nil, false
+	}
+	p, err := pg.GetInterceptPending(id)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return nil, nil, false
+	}
+	if p == nil {
+		writeErr(w, 404, "not found")
+		return nil, nil, false
+	}
+	return pg, p, true
 }

@@ -746,17 +746,7 @@ func (e *Engine) SteerWork(intentID int64, msg string) error {
 func (e *Engine) drainSteer(intentID int64) (string, bool) {
 	e.steerMu.Lock()
 	defer e.steerMu.Unlock()
-	q := e.steerBox[intentID]
-	if len(q) == 0 {
-		return "", false
-	}
-	msg := q[0]
-	if len(q) == 1 {
-		delete(e.steerBox, intentID)
-	} else {
-		e.steerBox[intentID] = q[1:]
-	}
-	return msg, true
+	return popQueued(e.steerBox, intentID)
 }
 
 // WarnWork queues an automatic stagnation warning for a running work. The
@@ -814,17 +804,7 @@ func (e *Engine) WarnTask(taskID string, msg string) {
 func (e *Engine) drainWarn(intentID int64) (string, bool) {
 	e.steerMu.Lock()
 	defer e.steerMu.Unlock()
-	q := e.warnBox[intentID]
-	if len(q) == 0 {
-		return "", false
-	}
-	msg := q[0]
-	if len(q) == 1 {
-		delete(e.warnBox, intentID)
-	} else {
-		e.warnBox[intentID] = q[1:]
-	}
-	return msg, true
+	return popQueued(e.warnBox, intentID)
 }
 
 // drainWarnForTool pops the first queued warning that applies to the tool call
@@ -1887,21 +1867,24 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 			}
 		}()
 	}
-	e.BeginLLMCall(t.ID)
 	var reason harness.TerminalReason
 	var wrote agent.WriteCounts
 	var err error
-	var attemptWrote agent.WriteCounts
-	lastResultActivityID.Store(0)
-	if hasChatMessage {
-		reason, attemptWrote, err = worker.ExecuteWithMessage(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding, requestID, message)
-	} else {
-		reason, attemptWrote, err = worker.Execute(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding)
+	runAttempt := func() {
+		e.BeginLLMCall(t.ID)
+		lastResultActivityID.Store(0)
+		var attemptWrote agent.WriteCounts
+		if hasChatMessage {
+			reason, attemptWrote, err = worker.ExecuteWithMessage(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding, requestID, message)
+		} else {
+			reason, attemptWrote, err = worker.Execute(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding)
+		}
+		wrote.Facts += attemptWrote.Facts
+		wrote.Assets += attemptWrote.Assets
+		wrote.Findings += attemptWrote.Findings
+		e.EndLLMCall(t.ID)
 	}
-	wrote.Facts += attemptWrote.Facts
-	wrote.Assets += attemptWrote.Assets
-	wrote.Findings += attemptWrote.Findings
-	e.EndLLMCall(t.ID)
+	runAttempt()
 	// model_error finish → a few extra reruns (retry after backoff). Retry only while
 	// the intent still belongs to this work and the task is not paused/killed/cancelled
 	// [and has not entered settlement]; otherwise yield to the matching branch (no retries during settlement, so backoff does not eat into other workers' graceful-settlement window).
@@ -1914,17 +1897,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		if sleepCtx(workCtx, retryBackoff) {
 			break // cancelled during backoff (kill/pause) → handled by the branches below
 		}
-		e.BeginLLMCall(t.ID)
-		lastResultActivityID.Store(0)
-		if hasChatMessage {
-			reason, attemptWrote, err = worker.ExecuteWithMessage(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding, requestID, message)
-		} else {
-			reason, attemptWrote, err = worker.Execute(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding)
-		}
-		wrote.Facts += attemptWrote.Facts
-		wrote.Assets += attemptWrote.Assets
-		wrote.Findings += attemptWrote.Findings
-		e.EndLLMCall(t.ID)
+		runAttempt()
 	}
 	stopHeartbeat() // no longer busy: the state writes below follow within the just-renewed claim
 	if meter != nil {
@@ -2353,4 +2326,17 @@ func (e *Engine) emitSweepLoopOperatorHandoff(t *Task, workerName string, intent
 		Summary: "(paused for operator input: " + agent.AbortOperatorHandoff.Short + "; gate_constant recorded — awaiting planner/operator pivot)",
 		Detail:  agent.AbortOperatorHandoff.Text,
 	})
+}
+
+func popQueued(box map[int64][]string, id int64) (string, bool) {
+	q := box[id]
+	if len(q) == 0 {
+		return "", false
+	}
+	if len(q) == 1 {
+		delete(box, id)
+	} else {
+		box[id] = q[1:]
+	}
+	return q[0], true
 }
