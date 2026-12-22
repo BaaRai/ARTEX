@@ -139,6 +139,7 @@ func TestParseTargetPrefersURLOverIncidentalNames(t *testing.T) {
 		{"Do not target example.org; test https://shop.example.com", "https", "shop.example.com", 443},
 		{"Do not use https://docs.example.org; test https://shop.example.com", "https", "shop.example.com", 443},
 		{"Do not brute force the login at https://shop.example.com", "https", "shop.example.com", 443},
+		{"Do not brute force the login at https://shop.example.com; use https://docs.example.org for reference", "https", "shop.example.com", 443},
 		{"Exclude *.example.org and test https://shop.example.com", "https", "shop.example.com", 443},
 		// A name the text calls the target wins over a later reference URL.
 		{"Full pentest of *.example.co.th. Resolve names with DoH at https://dns.google/resolve.", "https", "example.co.th", 443},
@@ -179,6 +180,8 @@ func TestFirstPermittedTarget(t *testing.T) {
 		{"block wins over an exact allow rule", "Test the shop", rules{rule("exact_domain", "denied.example.com")}, rules{rule("exact_domain", "denied.example.com"), rule("exact_domain", "shop.example.org")}, "shop.example.org"},
 		{"denied URL does not promote an incidental name", "Test the ASP.NET app at https://denied.example.com, not https://shop.example.org", rules{rule("exact_domain", "denied.example.com")}, nil, ""},
 		{"denied name does not promote an excluded URL", "Target denied.example.com; do not use https://shop.example.org", rules{rule("exact_domain", "denied.example.com")}, nil, ""},
+		{"named domain after its denied URL", "Target example.com; start at https://denied.example.com", rules{rule("exact_domain", "denied.example.com")}, nil, "example.com"},
+		{"denied name does not promote a URL listed as excluded", "Target denied.example.com; exclude a.example.org and https://b.example.org", rules{rule("exact_domain", "denied.example.com")}, nil, ""},
 		{"block rule on the stored root URL", "Test the app", rules{rule("exact_url", "https://app.example.com")}, rules{rule("exact_domain", "app.example.com")}, ""},
 		{"denied name does not promote an excluded one", "Test denied.example.com but never shop.example.org", rules{rule("exact_domain", "denied.example.com")}, nil, ""},
 		{"outside the allow rules", "Use https://dns.google; assess https://example.com", nil, rules{rule("domain_suffix", "example.com")}, "example.com"},

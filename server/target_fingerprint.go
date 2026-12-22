@@ -566,13 +566,9 @@ func probeHeadThenGet(ctx context.Context, client *http.Client, target string, p
 	return respGet.StatusCode
 }
 
-func (s *Server) fingerprintTaskAsync(t *Task, seedText string) {
+func (s *Server) fingerprintTaskAsync(t *Task, urlStr string) {
 	if s == nil || t == nil || s.ctx.Err() != nil {
 		return
-	}
-	urlStr := firstGoalURL(seedText)
-	if urlStr == "" {
-		urlStr = firstGoalURL(t.Goal + " " + t.Description)
 	}
 	if urlStr == "" {
 		return
