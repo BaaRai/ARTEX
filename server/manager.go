@@ -441,16 +441,10 @@ func (m *Manager) ConcurrencyLimit() (enabled bool, limit int) {
 	return true, limit
 }
 
-// SetConcurrency persists the running-task concurrency cap. limit<1 is clamped to 1.
+// SetConcurrency persists the running-task concurrency cap. limit<1 becomes defaultConcurrencyLimit.
 func (m *Manager) SetConcurrency(enabled bool, limit int) error {
-	return m.pg.SetSettingsAtomic(context.Background(), concurrencySettings(enabled, limit))
-}
-
-func concurrencySettings(enabled bool, limit int) map[string]string {
-	if limit < 1 {
-		limit = defaultConcurrencyLimit
-	}
-	return map[string]string{settingConcurrencyLimit: strconv.Itoa(limit), settingConcurrencyOn: strconv.FormatBool(enabled)}
+	_, err := m.saveSettings(context.Background(), settingsUpdate{concurrencyOn: &enabled, concurrencyLimit: &limit})
+	return err
 }
 
 // Workers returns the configured concurrent work-agent count (default 3). Read
@@ -816,10 +810,13 @@ func (m *Manager) SetWebSearch(on bool, backend string, braveKey, tavilyKey, kee
 	return err
 }
 
-// settingsUpdate is one settings save. values are the rows without an
-// in-memory copy; each other field is saved and then applied, nil = unchanged.
+// settingsUpdate is one settings save. values and the concurrency fields are
+// rows without an in-memory copy; each other field is saved and then applied.
+// nil = unchanged: the row is not written, so a concurrent save of it is kept.
 type settingsUpdate struct {
 	values           map[string]string
+	concurrencyOn    *bool
+	concurrencyLimit *int
 	noise            *egress.Profile
 	llmRecord        *bool
 	trafficCapture   *bool
@@ -843,10 +840,18 @@ func (m *Manager) saveSettings(ctx context.Context, u settingsUpdate) (browserSy
 	}
 	for key, v := range map[string]*bool{
 		settingLLMRecord: u.llmRecord, settingTrafficCapture: u.trafficCapture, settingWebSearchOn: u.webSearchOn,
+		settingConcurrencyOn: u.concurrencyOn,
 	} {
 		if v != nil {
 			values[key] = strconv.FormatBool(*v)
 		}
+	}
+	if u.concurrencyLimit != nil {
+		limit := *u.concurrencyLimit
+		if limit < 1 {
+			limit = defaultConcurrencyLimit
+		}
+		values[settingConcurrencyLimit] = strconv.Itoa(limit)
 	}
 	if u.webSearchBackend != nil {
 		backend := strings.TrimSpace(*u.webSearchBackend)

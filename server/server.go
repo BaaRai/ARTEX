@@ -4967,20 +4967,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			values[key] = strconv.FormatBool(*v)
 		}
 	}
-	concurrency := req.ConcurrencyEnabled != nil || req.ConcurrencyLimit != nil
-	if concurrency {
-		// Partial PUT: fields not supplied fall back to current values, so changing one doesn't reset the other.
-		on, limit := s.m.ConcurrencyLimit()
-		if req.ConcurrencyEnabled != nil {
-			on = *req.ConcurrencyEnabled
-		}
-		if req.ConcurrencyLimit != nil {
-			limit = *req.ConcurrencyLimit
-		}
-		maps.Copy(values, concurrencySettings(on, limit))
-	}
 	update := settingsUpdate{
-		values: values, llmRecord: req.LLMRecord, trafficCapture: req.TrafficCapture, globalProxy: req.GlobalProxy,
+		values: values, concurrencyOn: req.ConcurrencyEnabled, concurrencyLimit: req.ConcurrencyLimit,
+		llmRecord: req.LLMRecord, trafficCapture: req.TrafficCapture, globalProxy: req.GlobalProxy,
 		webSearchOn: req.WebSearchEnabled, webSearchBackend: req.WebSearchBackend, webSearchProxy: req.WebSearchProxy,
 		braveKey: req.BraveKey, tavilyKey: req.TavilyKey, keenableKey: req.KeenableKey,
 	}
@@ -5001,7 +4990,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	if req.TriageMinConfidence != nil {
 		s.applyTriageThreshold()
 	}
-	if concurrency {
+	if req.ConcurrencyEnabled != nil || req.ConcurrencyLimit != nil {
 		// Reconcile immediately: turning off releases all queued tasks, raising the cap backfills starts — no need to wait for the next tick.
 		go s.reconcileConcurrency()
 	}
