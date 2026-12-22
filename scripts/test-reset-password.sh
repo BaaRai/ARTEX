@@ -272,6 +272,24 @@ else
     [ -f "$tmp/psql.log" ] && sed 's/^/  psql: /' "$tmp/psql.log"
     fail=1
   fi
+
+  # The server's JSON decoder reads all of these keys as dsn.
+  mkdir -p "$tmp/dsn-spelling"
+  for dsn in '"\u0064sn": "postgres://u:s3cret@dsn.internal/dsndb"' '"DSN": "postgres://u:s3cret@dsn.internal/dsndb"' \
+    $'"dsn":\n"postgres://u:s3cret@dsn.internal/dsndb"' $'"dsn"\n: "postgres://u:s3cret@dsn.internal/dsndb"'; do
+    printf '{"database": {%s, "host": "file.internal", "user": "fileuser", "dbname": "filedb"}}\n' "$dsn" \
+      > "$tmp/dsn-spelling/config.json"
+    status=0
+    run_reset "$tmp/dsn-spelling" PATH="$tmp/nopy" -- -m local || status=$?
+    if [ "$status" -ne 0 ] && [ ! -f "$tmp/psql.log" ] && grep -q 'python3' "$tmp/log" && ! grep -q 's3cret' "$tmp/log"; then
+      echo "PASS: refused without python3: ${dsn//$'\n'/ }"
+    else
+      echo "FAIL: refused without python3: ${dsn//$'\n'/ } (status $status)"
+      sed 's/^/  log: /' "$tmp/log"
+      [ -f "$tmp/psql.log" ] && sed 's/^/  psql: /' "$tmp/psql.log"
+      fail=1
+    fi
+  done
 fi
 
 
