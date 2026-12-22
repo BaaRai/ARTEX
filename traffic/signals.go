@@ -430,24 +430,9 @@ func buildSignalWhere(hostName, port string, includeSub bool) (string, []any) {
 	where := `lower(e.host) = ?`
 	args := []any{hostName}
 	if port != "" {
-		authority := net.JoinHostPort(hostName, port)
-		var prefixes []string
-		for _, scheme := range []string{"http", "https", "ws", "wss"} {
-			prefixes = append(prefixes, scheme+"://"+authority)
-		}
-		bare := strings.TrimSuffix(authority, ":"+port)
-		switch port {
-		case "80":
-			prefixes = append(prefixes, "http://"+bare, "ws://"+bare)
-		case "443":
-			prefixes = append(prefixes, "https://"+bare, "wss://"+bare)
-		}
-		var conds []string
-		for _, p := range prefixes {
-			conds = append(conds, `e.url LIKE ? OR e.url LIKE ? OR e.url LIKE ?`)
-			args = append(args, p+"/%", p+"?%", p)
-		}
-		where += ` AND (` + strings.Join(conds, ` OR `) + `)`
+		cond, condArgs := authorityFilter("e.url", hostName, port)
+		where += ` AND ` + cond
+		args = append(args, condArgs...)
 	}
 	return where, args
 }

@@ -323,11 +323,6 @@ func (s *AssetStore) UpsertRootDomain(req UpsertRootDomainReq) (int64, error) {
 
 	taskIDs := taskIDArray(req.TaskID)
 
-	var icpVal any
-	if req.ICP != "" {
-		icpVal = req.ICP
-	}
-
 	var id int64
 	err = s.tx.QueryRow(`
 INSERT INTO assets(type, domain, root_domain, icp, company_id, company_source, task_ids)
@@ -338,7 +333,7 @@ ON CONFLICT (domain) WHERE type = 'root_domain' DO UPDATE SET
     task_ids   = (SELECT ARRAY(SELECT DISTINCT unnest(assets.task_ids || EXCLUDED.task_ids))),
     extra      = CASE WHEN `+upsertOwnerChanged+` THEN EXCLUDED.extra ELSE assets.extra || EXCLUDED.extra END,
     last_seen  = now()
-RETURNING id`, domain, icpVal, companyID, taskIDs).Scan(&id)
+RETURNING id`, domain, nullIfEmpty(req.ICP), companyID, taskIDs).Scan(&id)
 	return id, err
 }
 
@@ -436,11 +431,6 @@ func (s *AssetStore) UpsertIP(req UpsertIPReq) (int64, error) {
 		return 0, err
 	}
 
-	var csegVal any
-	if cseg != "" {
-		csegVal = cseg
-	}
-
 	companyUpdate, ownerChanged := upsertCompanyKeepExplicit, upsertOwnerChanged
 	observationStale := "FALSE"
 	var observationOwner any
@@ -456,7 +446,7 @@ func (s *AssetStore) UpsertIP(req UpsertIPReq) (int64, error) {
 		observationStale = "(assets.company_id IS NOT NULL AND assets.company_id IS DISTINCT FROM $7::bigint)"
 	}
 	var id int64
-	ipArgs := []any{req.IP, csegVal, boundDomains, openPortsJSON, companyID, taskIDs}
+	ipArgs := []any{req.IP, nullIfEmpty(cseg), boundDomains, openPortsJSON, companyID, taskIDs}
 	if req.ObservationOnly {
 		ipArgs = append(ipArgs, observationOwner)
 	}
@@ -612,16 +602,6 @@ func (s *AssetStore) UpsertSubdomain(req UpsertSubdomainReq) (id int64, err erro
 
 	taskIDs := taskIDArray(req.TaskID)
 
-	var icpVal, csegVal, ipVal any
-	if req.ICP != "" {
-		icpVal = req.ICP
-	}
-	if cseg != "" {
-		csegVal = cseg
-	}
-	if ipStr != "" {
-		ipVal = ipStr
-	}
 	recordType := req.RecordType
 	recordValueArr := marshalStringArray(req.RecordValue)
 
@@ -639,7 +619,7 @@ func (s *AssetStore) UpsertSubdomain(req UpsertSubdomainReq) (id int64, err erro
 		}
 		observationStale = "(assets.company_id IS DISTINCT FROM $10::bigint)"
 	}
-	subArgs := []any{domain, rootDomain, recordType, recordValueArr, ipVal, csegVal, icpVal, companyID, taskIDs}
+	subArgs := []any{domain, rootDomain, recordType, recordValueArr, nullIfEmpty(ipStr), nullIfEmpty(cseg), nullIfEmpty(req.ICP), companyID, taskIDs}
 	if req.ObservationOnly {
 		subArgs = append(subArgs, observationOwner)
 	}
@@ -691,20 +671,8 @@ func (s *AssetStore) UpsertApp(req UpsertAppReq) (int64, error) {
 
 	taskIDs := taskIDArray(req.TaskID)
 
-	var bundleVal, catVal, descVal, icpVal, companyIDVal any
+	var companyIDVal any
 	companySource := "scope"
-	if req.BundleID != "" {
-		bundleVal = req.BundleID
-	}
-	if req.Category != "" {
-		catVal = req.Category
-	}
-	if req.Description != "" {
-		descVal = req.Description
-	}
-	if req.ICP != "" {
-		icpVal = req.ICP
-	}
 	if req.CompanyID != nil {
 		companyIDVal = *req.CompanyID
 		companySource = "explicit"
@@ -733,7 +701,7 @@ ON CONFLICT (bundle_id) WHERE type = 'app' AND bundle_id IS NOT NULL DO UPDATE S
     `+upsertCompanyIncomingExplicitWins+`
     task_ids        = (SELECT ARRAY(SELECT DISTINCT unnest(assets.task_ids || EXCLUDED.task_ids))),
     last_seen       = now()
-RETURNING id`, bundleVal, req.Name, catVal, descVal, icpVal, companyIDVal, companySource, taskIDs).Scan(&id)
+RETURNING id`, nullIfEmpty(req.BundleID), req.Name, nullIfEmpty(req.Category), nullIfEmpty(req.Description), nullIfEmpty(req.ICP), companyIDVal, companySource, taskIDs).Scan(&id)
 	} else {
 		err = s.tx.QueryRow(`
 INSERT INTO assets(type, bundle_id, app_name, category, app_description, app_icp, company_id, company_source, task_ids)
@@ -745,7 +713,7 @@ ON CONFLICT (app_name) WHERE type = 'app' AND bundle_id IS NULL DO UPDATE SET
     `+upsertCompanyIncomingExplicitWins+`
     task_ids        = (SELECT ARRAY(SELECT DISTINCT unnest(assets.task_ids || EXCLUDED.task_ids))),
     last_seen       = now()
-RETURNING id`, req.Name, catVal, descVal, icpVal, companyIDVal, companySource, taskIDs).Scan(&id)
+RETURNING id`, req.Name, nullIfEmpty(req.Category), nullIfEmpty(req.Description), nullIfEmpty(req.ICP), companyIDVal, companySource, taskIDs).Scan(&id)
 	}
 	return id, err
 }
@@ -809,23 +777,6 @@ func (s *AssetStore) UpsertHTTPService(req UpsertHTTPServiceReq) (int64, error) 
 		return 0, err
 	}
 
-	var domainVal, ipVal, csegVal, titleVal, faviconVal any
-	if domain != "" {
-		domainVal = domain
-	}
-	if req.IP != "" {
-		ipVal = req.IP
-	}
-	if cseg != "" {
-		csegVal = cseg
-	}
-	if req.PageTitle != "" {
-		titleVal = req.PageTitle
-	}
-	if req.FaviconMMH3 != "" {
-		faviconVal = req.FaviconMMH3
-	}
-
 	companyUpdate, ownerChanged := upsertCompanyKeepExplicit, upsertOwnerChanged
 	preserveAttribution := "FALSE"
 	observationStale := "FALSE"
@@ -842,8 +793,8 @@ func (s *AssetStore) UpsertHTTPService(req UpsertHTTPServiceReq) (int64, error) 
 	}
 	var id int64
 	svcArgs := []any{
-		normURL, serviceName, domainVal, ipVal, nullableInt(port), rootDomain,
-		csegVal, faviconVal, techsArr, req.StatusCode, req.ContentLength, titleVal,
+		normURL, serviceName, nullIfEmpty(domain), nullIfEmpty(req.IP), nullableInt(port), rootDomain,
+		nullIfEmpty(cseg), nullIfEmpty(req.FaviconMMH3), techsArr, req.StatusCode, req.ContentLength, nullIfEmpty(req.PageTitle),
 		authJSON, companyID, taskIDs,
 	}
 	if req.ObservationOnly {
