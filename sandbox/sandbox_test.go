@@ -69,6 +69,7 @@ type fakeBackend struct {
 	killed      []string
 	deleted     []string
 	lastExecReq ExecRequest
+	lastMCPReq  MCPRequest
 }
 
 func newFakeBackend() *fakeBackend {
@@ -95,6 +96,10 @@ func (f *fakeBackend) Exec(_ context.Context, taskID string, req ExecRequest) (E
 	f.workers[taskID] = true
 	f.lastExecReq = req
 	return ExecResponse{ExitCode: 0, Stdout: "ran:" + strings.Join(req.Argv, " "), DurationMS: 5}, nil
+}
+func (f *fakeBackend) MCP(_ context.Context, _ string, req MCPRequest) (MCPResponse, error) {
+	f.lastMCPReq = req
+	return MCPResponse{}, nil
 }
 func (f *fakeBackend) CancelExec(_ context.Context, taskID, _ string) error {
 	f.mu.Lock()

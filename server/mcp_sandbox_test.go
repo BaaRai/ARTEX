@@ -2,10 +2,19 @@ package server
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -16,6 +25,38 @@ import (
 	"github.com/Autumn-27/artex/sandbox"
 	actool "github.com/Autumn-27/norma/tool"
 )
+
+func mcpCaptureTestCert(t *testing.T, isCA bool) (certPEM, keyPEM string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "MCP capture test"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		IsCA: isCA, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})),
+		string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}))
+}
+
+func writeMCPCaptureTestFile(t *testing.T, contents string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(path, []byte(contents), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
 
 type testTaskMCPRunner struct {
 	requests []sandbox.MCPRequest
@@ -243,5 +284,86 @@ func TestTaskMCPCarriesCurrentDenyRules(t *testing.T) {
 	}
 	if len(r.requests) != sent {
 		t.Fatalf("an MCP request was sent while the block rules could not be read: %+v", r.requests[sent:])
+	}
+}
+
+func TestTaskMCPCarriesCurrentCaptureState(t *testing.T) {
+	r := &testTaskMCPRunner{}
+	ca, _ := mcpCaptureTestCert(t, true)
+	caPath := writeMCPCaptureTestFile(t, ca)
+	captureOn, calls := true, 0
+	old := agent.CurrentSandboxExecutor()
+	ex := &agent.SandboxExecutor{
+		Mode: sandbox.ModeRequired, Runner: r,
+		CaptureState: func() (string, string) {
+			calls++
+			if !captureOn {
+				return "", ""
+			}
+			captureOn = false
+			return caPath, "capture-token"
+		},
+	}
+	agent.SetSandboxExecutor(ex)
+	t.Cleanup(func() { agent.SetSandboxExecutor(old) })
+	ctx := agent.WithSandboxRunInfo(t.Context(), agent.SandboxRunInfo{TaskID: "17"})
+	client := &taskMCPClient{runner: r, executor: ex, taskID: "17", name: "fixture", timeout: 1000}
+
+	if _, err := client.Tools(ctx); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(r.requests[len(r.requests)-1])
+	if !strings.Contains(string(raw), `"capture":{"ca_cert_pem":`) || !strings.Contains(string(raw), `"token":"capture-token"`) {
+		t.Fatalf("capture on: request = %s, want the CA and token", raw)
+	}
+	if _, err := client.Tools(ctx); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = json.Marshal(r.requests[len(r.requests)-1])
+	if !strings.Contains(string(raw), `"capture":null`) {
+		t.Fatalf("capture off: request = %s, want explicit off", raw)
+	}
+	if calls != 2 {
+		t.Fatalf("CaptureState called %d times for two requests, want once per request", calls)
+	}
+}
+
+func TestTaskMCPRejectsInvalidCaptureBeforeRunner(t *testing.T) {
+	ca, key := mcpCaptureTestCert(t, true)
+	leaf, _ := mcpCaptureTestCert(t, false)
+	missing := filepath.Join(t.TempDir(), "missing.pem")
+	for _, tc := range []struct{ name, path, token string }{
+		{name: "garbage PEM", path: writeMCPCaptureTestFile(t, "not a certificate"), token: "capture-token"},
+		{name: "non-CA certificate", path: writeMCPCaptureTestFile(t, leaf), token: "capture-token"},
+		{name: "private key block", path: writeMCPCaptureTestFile(t, key), token: "capture-token"},
+		{name: "unreadable path", path: missing, token: "capture-token"},
+		{name: "invalid token", path: writeMCPCaptureTestFile(t, ca), token: "bad token"},
+		{name: "inconsistent snapshot", path: missing, token: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &testTaskMCPRunner{}
+			unavailable := false
+			old := agent.CurrentSandboxExecutor()
+			ex := &agent.SandboxExecutor{
+				Mode: sandbox.ModeRequired, Runner: r,
+				CaptureState:  func() (string, string) { return tc.path, tc.token },
+				OnUnavailable: func(string, error) { unavailable = true },
+			}
+			agent.SetSandboxExecutor(ex)
+			t.Cleanup(func() { agent.SetSandboxExecutor(old) })
+			ctx := agent.WithSandboxRunInfo(t.Context(), agent.SandboxRunInfo{TaskID: "17"})
+			client := &taskMCPClient{runner: r, executor: ex, taskID: "17", name: "fixture", timeout: 1000, onUnavailable: func(string, error) {
+				unavailable = true
+			}}
+			if _, err := client.Tools(ctx); err == nil {
+				t.Fatal("invalid capture state succeeded")
+			}
+			if len(r.requests) != 0 {
+				t.Fatalf("runner received %d requests, want none", len(r.requests))
+			}
+			if unavailable {
+				t.Fatal("invalid local capture state triggered OnUnavailable")
+			}
+		})
 	}
 }

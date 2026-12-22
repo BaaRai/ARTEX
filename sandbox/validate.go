@@ -406,3 +406,8 @@ func validateCapture(c *ExecCapture) error {
 	}
 	return nil
 }
+
+// ValidateCapture verifies that capture state is safe to send to a runner.
+func ValidateCapture(c *ExecCapture) error {
+	return validateCapture(c)
+}
