@@ -33,3 +33,16 @@ func TestDeliveryRefusesTranslatedAddressForms(t *testing.T) {
 		}
 	}
 }
+
+// The local-targets allowance is for a local service the operator runs, not for
+// a translated address: the RFC 8215 prefix carries its IPv4 address at an
+// operator-chosen offset, so the destination cannot be classified at all, and
+// the allowance must not carry it past the guard.
+func TestDeliveryRefusesLocalUseNAT64WithLocalTargetsAllowed(t *testing.T) {
+	t.Setenv(AllowLocalTargetsEnv, "1")
+	for _, host := range []string{"64:ff9b:1::a9fe:a9fe", "64:ff9b:1::7f00:1"} {
+		if err := checkDeliveryDial("relay.example:443", "["+host+"]:443"); err == nil {
+			t.Fatalf("%s: delivered with the local-targets allowance set", host)
+		}
+	}
+}

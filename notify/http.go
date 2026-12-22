@@ -127,6 +127,13 @@ func checkDeliveryDial(endpoint, address string) error {
 		}
 		return nil
 	}
+	// The local-use NAT64 prefix is refused before the local-targets allowance:
+	// its IPv4 address sits at an operator-chosen offset, so the destination
+	// cannot be classified at all, and the allowance exists for a local service
+	// the operator runs, not for a translated address.
+	if managementnet.IsLocalUseNAT64(addr) {
+		return errors.New("refusing delivery to the RFC 8215 local-use NAT64 prefix")
+	}
 	if allowLocalTargets() {
 		return nil
 	}
