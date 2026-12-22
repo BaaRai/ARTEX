@@ -233,6 +233,23 @@ Isolation self-tests, key protection and recursive repair's symlink/hard-link
 checks remain enabled. Traffic blob permission scanning is unchanged. Startup
 logs report reused/migrated directory counts and elapsed permission-setup time.
 
+## Idle sandboxes for paused tasks
+
+The panel checks runner task IDs at startup and every 15 minutes. A paused,
+idle sandbox stays warm for 30 minutes from its first idle observation.
+Set `ARTEX_PAUSED_SANDBOX_IDLE_WAIT` on the panel to a positive Go duration
+such as `45m` or `2h` to change this grace period. Empty, invalid or
+non-positive values use 30 minutes. Cleanup happens on the next eligible
+sweep and preserves workspace files. Chat activity and successful task
+attachment uploads restart the idle period.
+
+If cleanup times out, the panel checks the runner before accepting resume
+or chat for that task. While removal is unconfirmed, the request returns
+an error. The next sweep can retry cleanup without a new grace period.
+
+Older runners that report only a worker count get a single cleanup pass for
+terminal tasks. Periodic cleanup requires a runner that reports task IDs.
+
 ## Security Hardening Notes
 
 ### Worker cleanup after execution errors

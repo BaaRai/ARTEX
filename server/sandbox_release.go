@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"log"
+	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,7 +20,6 @@ var (
 	staleSandboxHealthAttempts   = 3
 	staleSandboxHealthRetryDelay = 2 * time.Second
 	staleSandboxReapInterval     = 15 * time.Minute
-	pausedSandboxIdleWait        = 30 * time.Minute
 )
 
 func (s *Server) isTaskChatBusy(taskID string) bool {
@@ -122,10 +123,20 @@ func (s *Server) canReapPausedTaskSandbox(taskID string) bool {
 	return paused
 }
 
+// The panel accepts a positive Go duration. A malformed value must never
+// shorten the default grace period.
+func pausedSandboxIdleWait() time.Duration {
+	raw := strings.TrimSpace(os.Getenv("ARTEX_PAUSED_SANDBOX_IDLE_WAIT"))
+	if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+		return d
+	}
+	return 30 * time.Minute
+}
+
 func (s *Server) pausedSandboxIdleEnough(taskID string, now time.Time) bool {
 	if v, loaded := s.pausedSandboxSeen.LoadOrStore(taskID, now); loaded {
 		seen, ok := v.(time.Time)
-		return ok && now.Sub(seen) >= pausedSandboxIdleWait
+		return ok && now.Sub(seen) >= pausedSandboxIdleWait()
 	}
 	return false
 }
@@ -240,19 +251,51 @@ func (s *Server) reapPausedSandboxIfIdle(ctx context.Context, taskID string) {
 	if !s.pausedSandboxIdleEnough(taskID, time.Now()) {
 		return
 	}
-	if s.deleteReapableSandbox(ctx, taskID) {
+	if err := s.deleteReapableSandbox(ctx, taskID); err == nil {
 		s.clearPausedSandboxSeen(taskID)
+	} else if errors.Is(err, context.DeadlineExceeded) {
+		// Docker cleanup can outlive the panel's request deadline.
+		s.timedOutReaps.Store(taskID, true)
 	}
 }
 
-func (s *Server) deleteReapableSandbox(ctx context.Context, taskID string) bool {
+var errSandboxCleanupPending = errors.New("sandbox cleanup not yet confirmed, try again shortly")
+
+// After a timed-out paused reap, require a fresh snapshot before accepting
+// a resume or chat. Call outside shared locks with the task protected by
+// its sandbox lock or an in-flight operation.
+func (s *Server) checkSandboxCleanup(taskID string) error {
+	if _, pending := s.timedOutReaps.Load(taskID); !pending {
+		return nil
+	}
+	base := s.ctx
+	if base == nil {
+		base = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(base, 5*time.Second)
+	defer cancel()
+	h, err := s.sandboxClient.Health(ctx)
+	if err != nil || !h.OK || !h.Docker || !hasSandboxInventory(h) || slices.Contains(h.TaskIDs, taskID) {
+		return errSandboxCleanupPending
+	}
+	s.timedOutReaps.Delete(taskID)
+	return nil
+}
+
+// A positive count without IDs is an old runner, not evidence of removal.
+func hasSandboxInventory(h sandbox.HealthResponse) bool {
+	return h.Workers == 0 || len(h.TaskIDs) > 0
+}
+
+func (s *Server) deleteReapableSandbox(ctx context.Context, taskID string) error {
 	delCtx, cancelDel := context.WithTimeout(ctx, finishedSandboxDeleteTimeout)
 	defer cancelDel()
 	if _, err := s.sandboxClient.Delete(delCtx, taskID); err != nil && !errors.Is(err, sandbox.ErrNotFound) {
 		log.Printf("[sandbox] reap task %s failed: %v", taskID, err)
-		return false
+		return err
 	}
-	return true
+	s.timedOutReaps.Delete(taskID)
+	return nil
 }
 
 // startStaleSandboxReap reconciles runner-tracked sandboxes against PostgreSQL
@@ -264,25 +307,17 @@ func (s *Server) startStaleSandboxReap() {
 	if s == nil || s.sandboxMode != sandbox.ModeRequired || s.sandboxClient == nil {
 		return
 	}
-	if s.ctx == nil || s.ctx.Done() == nil {
-		// Without a cancellable server context, run only the startup sweep so no
-		// goroutine can outlive the server or block conversationWG.Wait forever.
-		baseCtx := s.ctx
-		if baseCtx == nil {
-			baseCtx = context.Background()
-		}
-		s.conversationWG.Add(1)
-		go func() {
-			defer s.conversationWG.Done()
-			s.reapStaleSandboxes(baseCtx)
-		}()
-		return
-	}
 	baseCtx := s.ctx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
 	s.conversationWG.Add(1)
 	go func() {
 		defer s.conversationWG.Done()
 		s.reapStaleSandboxes(baseCtx)
+		if baseCtx.Done() == nil {
+			return // A periodic loop without cancellation would block shutdown.
+		}
 		interval := staleSandboxReapInterval
 		if interval <= 0 {
 			interval = 15 * time.Minute
@@ -326,19 +361,21 @@ func (s *Server) reapStaleSandboxes(ctx context.Context) {
 		}
 	}
 	if herr != nil || !health.OK || !health.Docker {
-		log.Printf("[sandbox] startup stale sandbox reap skipped: runner health unavailable (err=%v ok=%v docker=%v)", herr, health.OK, health.Docker)
+		log.Printf("[sandbox] stale sandbox reap skipped: runner health unavailable (err=%v ok=%v docker=%v)", herr, health.OK, health.Docker)
 		return
 	}
 
 	candidates := health.TaskIDs
-	// Fallback for older runners that report Workers > 0 without TaskIDs.
-	if len(candidates) == 0 && health.Workers > 0 && s.m != nil {
-		for _, t := range s.m.List() {
-			snap := t.lifecycleSnapshot()
-			if isTerminalStatus(snap.Status) || taskPausedForReap(snap.Status, snap.Paused, snap.Queued) {
-				candidates = append(candidates, t.ID)
+	// Older runners only report a worker count. Preserve the one-time
+	// terminal sweep without probing every historical task on each tick.
+	if !hasSandboxInventory(health) && s.m != nil {
+		s.legacySandboxSweep.Do(func() {
+			for _, t := range s.m.List() {
+				if isTerminalStatus(t.lifecycleSnapshot().Status) {
+					candidates = append(candidates, t.ID)
+				}
 			}
-		}
+		})
 	}
 	for _, tid := range candidates {
 		if ctx.Err() != nil {
@@ -371,6 +408,14 @@ func (s *Server) reapStaleSandboxes(ctx context.Context) {
 	active := make(map[string]bool, len(candidates))
 	for _, tid := range candidates {
 		active[tid] = true
+	}
+	if hasSandboxInventory(health) {
+		s.timedOutReaps.Range(func(key, _ any) bool {
+			if !active[key.(string)] {
+				s.timedOutReaps.Delete(key)
+			}
+			return true
+		})
 	}
 	s.pausedSandboxSeen.Range(func(key, _ any) bool {
 		if id, ok := key.(string); !ok || !active[id] {

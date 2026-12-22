@@ -158,7 +158,9 @@ type Server struct {
 	// pausedSandboxSeen records when the sandbox reaper first observed a paused
 	// task's sandbox as idle (taskID -> time.Time), so it can be released after a
 	// grace period while keeping recently paused tasks warm.
-	pausedSandboxSeen sync.Map
+	pausedSandboxSeen  sync.Map
+	legacySandboxSweep sync.Once
+	timedOutReaps      sync.Map // task IDs awaiting runner confirmation after a paused reap timeout
 
 	// triggerQ buffers P3 trigger fires PER AGENT. A per-agent "pump" launches runs up
 	// to a concurrency limit derived from the agent's policy: serial → limit 1 (+ optional
@@ -5366,11 +5368,15 @@ func (s *Server) startTaskChat(t *Task, turn taskChatTurn) (mode, reply string, 
 	// deleted (and a delete cannot race a just-admitted chat). Hold the lock
 	// only through admission; the admitted chatBusy flag blocks later reaps.
 	unlockSandbox := s.lockTaskSandbox(t.ID)
+	if err := s.checkSandboxCleanup(t.ID); err != nil {
+		unlockSandbox()
+		return "", "", err
+	}
 	// Admission is serialized with deletion's chat cancellation. Mark every chat
 	// turn busy before its first activity/file write, including rule-mode turns.
-	// If deletion wins the race, the second barrier check rejects this request.
+	// A completed deletion clears its barrier. Reject the old handle too.
 	s.chatMu.Lock()
-	if s.engine.IsDeleting(t.ID) {
+	if s.engine.IsDeleting(t.ID) || s.m.ResolveTask(t.ID) != t {
 		s.chatMu.Unlock()
 		unlockSandbox()
 		return "", "", errTaskChatDeleting
