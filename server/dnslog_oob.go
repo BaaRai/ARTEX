@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,16 +16,27 @@ import (
 	"github.com/Autumn-27/artex/db"
 )
 
-// DNSLogPollIntervalEnv configures the background OOB callback poll interval
-// for active task DNSLog allocations (Go duration, e.g. "15s"). Set to "0" or
-// "off" to disable background polling. Unset uses dnslogDefaultPollInterval.
-const DNSLogPollIntervalEnv = "ARTEX_DNSLOG_POLL_INTERVAL"
+const (
+	// DNSLogPollIntervalEnv configures the background OOB callback poll interval
+	// (Go duration, e.g. "15s"). Set to "0" or "off" to disable all background
+	// polling. Unset uses dnslogDefaultPollInterval.
+	DNSLogPollIntervalEnv = "ARTEX_DNSLOG_POLL_INTERVAL"
+	// DNSLogLateGraceEnv configures how long already-allocated handles continue
+	// to be polled after their task becomes inactive. The default and maximum are
+	// both the existing one-hour allocation TTL; allocation expiry always wins.
+	// Set to "0" or "off" to retain active-only polling. Handles and RSA keys are
+	// deliberately process-local, so this window cannot continue after restart.
+	DNSLogLateGraceEnv = "ARTEX_DNSLOG_LATE_GRACE"
+)
 
 const (
 	dnslogDefaultPollInterval = 15 * time.Second
 	dnslogMinPollInterval     = 2 * time.Second
 	dnslogPollTimeout         = 10 * time.Second
+	dnslogRecordTimeout       = 10 * time.Second
 	dnslogMaxOOBSnippet       = 512
+	dnslogDefaultLateGrace    = dnslogSessionTTL
+	dnslogMaxLateGrace        = dnslogSessionTTL
 )
 
 func dnslogPollInterval() (time.Duration, bool) {
@@ -45,10 +58,26 @@ func dnslogPollInterval() (time.Duration, bool) {
 	return d, true
 }
 
-// startDNSLogWatcher polls active task DNSLog allocations in the background so
-// delayed OOB callbacks (blind SSRF, blind XXE, second-order webhooks) that
-// arrive after a worker exits are attributed, recorded as observed facts, and
-// immediately wake the task's planner.
+func dnslogLateGrace() time.Duration {
+	raw := strings.TrimSpace(os.Getenv(DNSLogLateGraceEnv))
+	if raw == "" {
+		return dnslogDefaultLateGrace
+	}
+	switch strings.ToLower(raw) {
+	case "0", "off", "false", "disabled":
+		return 0
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d <= 0 {
+		return dnslogDefaultLateGrace
+	}
+	return min(d, dnslogMaxLateGrace)
+}
+
+// startDNSLogWatcher polls existing task DNSLog allocations in the background.
+// Active-task hits retain their observed fact and immediate planner wakeup;
+// inactive-task hits inside the bounded late grace window become review-only
+// activities and never wake execution.
 func (s *Server) startDNSLogWatcher() {
 	interval, enabled := dnslogPollInterval()
 	if !enabled || s == nil || s.ctx == nil {
@@ -90,6 +119,21 @@ func (s *Server) dnslogTaskActive(t *Task) bool {
 	return true
 }
 
+// dnslogTaskRecordable allows administrative evidence retention for an existing
+// task without treating that permission as execution admission. Paused, queued,
+// and terminal tasks are recordable until deletion or server shutdown.
+func (s *Server) dnslogTaskRecordable(t *Task) bool {
+	if t == nil {
+		return false
+	}
+	if s.m != nil {
+		if cur, ok := s.m.Task(t.ID); !ok || cur != t {
+			return false
+		}
+	}
+	return s.engine == nil || !s.engine.IsDeleting(t.ID)
+}
+
 func dnslogHandleMatchesTask(task *Task, handle dnslogSessionHandle) (int64, bool) {
 	if task == nil || handle.Attr.TaskID <= 0 {
 		return 0, false
@@ -104,11 +148,11 @@ func dnslogHandleMatchesTask(task *Task, handle dnslogSessionHandle) (int64, boo
 	return taskID, true
 }
 
-// pollDNSLogOnce checks all live task-owned DNSLog allocations for active tasks.
-// It makes zero network calls when no active task holds an allocation or when
-// DNSLog is disabled.
+// pollDNSLogOnce checks live task-owned DNSLog allocations. Active tasks are
+// always eligible; paused/terminal tasks are eligible only inside the bounded
+// late grace window and only for review recording, never planner wakeups.
 func (s *Server) pollDNSLogOnce(ctx context.Context) int {
-	if s == nil || s.m == nil || ctx.Err() != nil {
+	if s == nil || s.m == nil || ctx == nil || ctx.Err() != nil {
 		return 0
 	}
 	sessions := s.dnslogService.ActiveTaskSessions()
@@ -119,14 +163,18 @@ func (s *Server) pollDNSLogOnce(ctx context.Context) int {
 		sess dnslogSessionHandle
 		task *Task
 	}
+	grace := dnslogLateGrace()
 	targets := make([]pollTarget, 0, len(sessions))
 	for _, sess := range sessions {
 		taskIDStr := strconv.FormatInt(sess.Attr.TaskID, 10)
 		task, ok := s.m.Task(taskIDStr)
-		if !ok || !s.dnslogTaskActive(task) {
+		if !ok || !s.dnslogTaskRecordable(task) {
 			continue
 		}
 		if _, ok := dnslogHandleMatchesTask(task, sess); !ok {
+			continue
+		}
+		if !s.dnslogService.TaskSessionPollEligible(sess.Owner, sess.ID, s.dnslogTaskActive(task), time.Now(), grace) {
 			continue
 		}
 		targets = append(targets, pollTarget{sess: sess, task: task})
@@ -147,7 +195,10 @@ func (s *Server) pollDNSLogOnce(ctx context.Context) int {
 		if ctx.Err() != nil {
 			break
 		}
-		if !s.dnslogTaskActive(target.task) {
+		if !s.dnslogTaskRecordable(target.task) {
+			continue
+		}
+		if !s.dnslogService.TaskSessionPollEligible(target.sess.Owner, target.sess.ID, s.dnslogTaskActive(target.task), time.Now(), grace) {
 			continue
 		}
 		pollCtx, cancel := context.WithTimeout(ctx, dnslogPollTimeout)
@@ -156,7 +207,13 @@ func (s *Server) pollDNSLogOnce(ctx context.Context) int {
 		if err != nil || len(novel) == 0 {
 			continue
 		}
-		if s.recordDNSLogOOBHits(ctx, target.task, handle, novel) {
+		committed, wake := s.recordDNSLogOOBHitsWithResult(ctx, target.task, handle, novel)
+		if committed {
+			s.dnslogService.AcknowledgeBackground(target.sess.Owner, target.sess.ID, novel)
+		} else {
+			s.dnslogService.RetryBackground(target.sess.Owner, target.sess.ID, novel)
+		}
+		if wake {
 			woke++
 		}
 	}
@@ -210,6 +267,23 @@ func dnslogInteractionDedupeKey(raw json.RawMessage) string {
 	return proto + "|" + ev.RemoteAddress + "|" + ev.FullID + "|" + ev.UniqueID + "|" + ev.QType
 }
 
+// dnslogOOBActivityIdentity identifies the exact retained recording batch.
+// PollBackground never mixes a retry with new provider events, so this identity
+// remains stable even when the first database commit acknowledgement is lost.
+func dnslogOOBActivityIdentity(handle dnslogSessionHandle, events []json.RawMessage) string {
+	keys := make([]string, 0, len(events))
+	for _, event := range events {
+		keys = append(keys, dnslogInteractionDedupeKey(event))
+	}
+	raw, _ := json.Marshal(struct {
+		AllocationID string
+		Domain       string
+		EventKeys    []string
+	}{AllocationID: handle.ID, Domain: handle.Domain, EventKeys: keys})
+	sum := sha256.Sum256(raw)
+	return "dnslog-oob:v1:" + hex.EncodeToString(sum[:])
+}
+
 func formatDNSLogAttribution(handle dnslogSessionHandle) string {
 	var parts []string
 	parts = append(parts, "domain="+handle.Domain)
@@ -220,7 +294,7 @@ func formatDNSLogAttribution(handle dnslogSessionHandle) string {
 		parts = append(parts, "class="+handle.Attr.PayloadClass)
 	}
 	if handle.Attr.Target != "" {
-		parts = append(parts, "target="+handle.Attr.Target)
+		parts = append(parts, "target="+truncateDNSLogUTF8(handle.Attr.Target, dnslogMaxAttrField))
 	}
 	if handle.Attr.Param != "" {
 		parts = append(parts, "param="+handle.Attr.Param)
@@ -232,39 +306,41 @@ func formatDNSLogAttribution(handle dnslogSessionHandle) string {
 }
 
 func (s *Server) recordDNSLogOOBHits(ctx context.Context, task *Task, handle dnslogSessionHandle, events []json.RawMessage) bool {
-	if task == nil || len(events) == 0 {
-		return false
+	committed, _ := s.recordDNSLogOOBHitsWithResult(ctx, task, handle, events)
+	return committed
+}
+
+// recordDNSLogOOBHitsWithResult reports durable recording and active wakeup
+// separately. Late review commits return (true, false).
+func (s *Server) recordDNSLogOOBHitsWithResult(ctx context.Context, task *Task, handle dnslogSessionHandle, events []json.RawMessage) (bool, bool) {
+	if task == nil || len(events) == 0 || !s.dnslogTaskRecordable(task) {
+		return false, false
 	}
 	taskID, ok := dnslogHandleMatchesTask(task, handle)
-	if !ok {
-		return false
+	if !ok || (ctx != nil && ctx.Err() != nil) {
+		return false, false
 	}
 	if s.engine != nil {
 		if !s.engine.beginTaskOperation(task.ID) {
-			return false
+			return false, false
 		}
 		defer s.engine.decInflight(task.ID)
 	}
-	opCtx := ctx
-	if opCtx == nil {
-		opCtx = context.Background()
+	// Callback retention is administrative persistence, not execution. Combine
+	// caller/service cancellation with an independent DB lock/pool-wait deadline;
+	// never consult or create an execCtx.
+	base := context.Background()
+	if s.ctx != nil && s.ctx.Err() == nil {
+		base = s.ctx
 	}
-	if s.engine != nil {
-		base := context.Background()
-		if s.ctx != nil && s.ctx.Err() == nil {
-			base = s.ctx
-		}
-		execCtx := s.engine.execContextFor(base, task.ID)
-		var cancelOp context.CancelFunc
-		opCtx, cancelOp = context.WithCancel(execCtx)
-		defer cancelOp()
-		if ctx != nil {
-			stop := context.AfterFunc(ctx, cancelOp)
-			defer stop()
-		}
+	opCtx, cancelOp := context.WithTimeout(base, dnslogRecordTimeout)
+	defer cancelOp()
+	if ctx != nil {
+		stop := context.AfterFunc(ctx, cancelOp)
+		defer stop()
 	}
-	if opCtx.Err() != nil || !s.dnslogTaskActive(task) {
-		return false
+	if opCtx.Err() != nil || !s.dnslogTaskRecordable(task) {
+		return false, false
 	}
 	parsed := make([]dnslogParsedEvent, 0, len(events))
 	protos := make([]string, 0, len(events))
@@ -310,13 +386,23 @@ func (s *Server) recordDNSLogOOBHits(ctx context.Context, task *Task, handle dns
 		detail += fmt.Sprintf("\n[dnslog buffer/dedupe cap reached: unread_dropped=%d notified_capped=%v]", handle.UnreadDropped, handle.NotifiedCapped)
 	}
 
+	metadata, _ := json.Marshal(db.OOBCallbackActivityMetadata{
+		Source:       db.OOBCallbackSourceTarget,
+		OOBCallback:  true,
+		TaskID:       taskID,
+		AllocationID: handle.ID,
+		IntentID:     handle.Attr.IntentID,
+		Target:       handle.Attr.Target,
+		PayloadClass: handle.Attr.PayloadClass,
+	})
 	act := db.Activity{
-		Worker:   "dnslog",
-		Kind:     "oob_callback",
-		Tool:     "dnslog",
-		Summary:  summary,
-		Detail:   detail,
-		Metadata: json.RawMessage(`{"source":"target_response","oob_callback":true}`),
+		Worker:    db.OOBCallbackToolDNSLog,
+		Kind:      db.ActivityKindOOBCallback,
+		Tool:      db.OOBCallbackToolDNSLog,
+		ToolUseID: dnslogOOBActivityIdentity(handle, events),
+		Summary:   summary,
+		Detail:    detail,
+		Metadata:  metadata,
 	}
 	if handle.Attr.IntentID > 0 {
 		iid := handle.Attr.IntentID
@@ -348,42 +434,62 @@ func (s *Server) recordDNSLogOOBHits(ctx context.Context, task *Task, handle dns
 		if handle.Attr.Note != "" {
 			payload["note"] = handle.Attr.Note
 		}
-		commitFn := func(actID, factID int64, txCommit func() error) (bool, error) {
-			if s.engine != nil {
-				s.engine.deleteMu.RLock()
-				defer s.engine.deleteMu.RUnlock()
-				s.engine.execMu.Lock()
-				defer s.engine.execMu.Unlock()
-			}
-			if opCtx.Err() != nil || !s.dnslogTaskActive(task) {
-				return false, nil
-			}
-			if err := txCommit(); err != nil {
-				return false, err
-			}
-			if s.engine != nil {
-				recorded := act
-				recorded.ID = actID
-				if recorded.CreatedAt.IsZero() {
-					recorded.CreatedAt = time.Now()
+		wake := false
+		record := func(lateOnly bool) (bool, error) {
+			commitFn := func(recorded db.Activity, factID int64, late bool, txCommit func() error) (bool, error) {
+				if s.engine != nil {
+					s.engine.deleteMu.RLock()
+					defer s.engine.deleteMu.RUnlock()
+					s.engine.execMu.Lock()
+					defer s.engine.execMu.Unlock()
 				}
-				if s.engine.bc != nil {
-					s.engine.bc.Publish(task.ID, recorded)
+				if opCtx.Err() != nil || !s.dnslogTaskRecordable(task) {
+					return false, nil
 				}
-				s.engine.touch(task.ID)
+				if !late && !s.dnslogTaskActive(task) {
+					return false, nil
+				}
+				if err := txCommit(); err != nil {
+					return false, err
+				}
+				if late {
+					// Publish the transaction's final activity directly: no unbounded
+					// post-commit DB read while engine locks are held. Review evidence
+					// never updates lastAct, triggers execution, or wakes a planner.
+					if s.engine != nil && s.engine.bc != nil {
+						s.engine.bc.Publish(task.ID, recorded)
+					}
+					return true, nil
+				}
+
+				if s.engine != nil {
+					if s.engine.bc != nil {
+						s.engine.bc.Publish(task.ID, recorded)
+					}
+					s.engine.touch(task.ID)
+				}
+				triggerDetail := detail
+				if factID > 0 {
+					triggerDetail = fmt.Sprintf("fact #%d: %s", factID, detail)
+				}
+				task.NotifyOOB(handle.Attr.IntentID, triggerDetail)
+				wake = true
+				return true, nil
 			}
-			triggerDetail := detail
-			if factID > 0 {
-				triggerDetail = fmt.Sprintf("fact #%d: %s", factID, detail)
-			}
-			task.NotifyOOB(handle.Attr.IntentID, triggerDetail)
-			return true, nil
+			_, _, committed, err := task.Store.RecordDNSLogOOBTx(opCtx, taskID, act, payload, handle.Attr.IntentID, lateOnly, commitFn)
+			return committed, err
 		}
-		_, _, committed, err := task.Store.RecordDNSLogOOBTx(opCtx, taskID, act, payload, handle.Attr.IntentID, commitFn)
+		committed, err := record(false)
+		if !committed && err == nil && opCtx.Err() == nil && !s.dnslogTaskActive(task) && s.dnslogTaskRecordable(task) {
+			// The engine may pause before the database transition becomes visible.
+			// Retry once in forced administrative review mode after the active
+			// transaction rolled back, avoiding both loss and duplicate records.
+			committed, err = record(true)
+		}
 		if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 			log.Printf("[dnslog] task %s record OOB hit failed: %v", task.ID, err)
 		}
-		return committed
+		return committed, wake
 	}
 
 	if s.engine != nil {
@@ -392,9 +498,11 @@ func (s *Server) recordDNSLogOOBHits(ctx context.Context, task *Task, handle dns
 		s.engine.execMu.Lock()
 		defer s.engine.execMu.Unlock()
 	}
-	if opCtx.Err() != nil || !s.dnslogTaskActive(task) {
-		return false
+	if opCtx.Err() != nil || !s.dnslogTaskRecordable(task) || !s.dnslogTaskActive(task) {
+		// Without a Store there is no durable late-review record. In particular,
+		// never fall back to waking a paused or terminal task.
+		return false, false
 	}
 	task.NotifyOOB(handle.Attr.IntentID, detail)
-	return true
+	return true, true
 }

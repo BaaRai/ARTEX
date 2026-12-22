@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
@@ -14,7 +15,7 @@ func TestExecFailsClosedAndRemovesWorker(t *testing.T) {
 		wantErr bool
 	}{
 		{"timeout", &fakeDocker{execExitCode: 124, execDelay: 20 * time.Millisecond}, false},
-		{"still_running", &fakeDocker{execRunning: true}, true},
+		{"still_running_until_deadline", &fakeDocker{execRunning: true}, false},
 		{"truncated_stream", &fakeDocker{execStream: []byte{1, 0, 0}}, true},
 		{"truncated_payload", &fakeDocker{execStream: []byte{1, 0, 0, 0, 0, 0, 0, 4, 'x'}}, true},
 		{"inspect_failure", &fakeDocker{inspectCode: http.StatusInternalServerError}, true},
@@ -42,6 +43,84 @@ func TestExecFailsClosedAndRemovesWorker(t *testing.T) {
 				t.Fatal("worker survived failed/timed-out execution")
 			}
 		})
+	}
+}
+
+func TestExecWaitsWhenOutputStreamClosesBeforeInspectionCompletes(t *testing.T) {
+	f := &fakeDocker{inspectSequence: []string{
+		`{"ID":"exec-1","Running":true,"ExitCode":null}`,
+		`{"ID":"exec-1","Running":false,"ExitCode":0}`,
+	}}
+	b := newFakeDockerBackend(t, f)
+	tc := seedTask(b, "t1", "worker-1", "proxy-1", "artex-task-t1")
+	tc.scopeHash = scopeFingerprint(nil, nil, nil)
+	res, err := b.Exec(context.Background(), "t1", ExecRequest{Argv: []string{"true"}, TimeoutMS: 1000})
+	if err != nil || res.ExitCode != 0 || res.TimedOut {
+		t.Fatalf("response=%+v error=%v", res, err)
+	}
+	if tc.workerID != "worker-1" || f.seen("DELETE /containers/worker-1") {
+		t.Fatal("transient running inspection destroyed the worker")
+	}
+}
+
+func TestExecCancellationInterruptsFollowupInspection(t *testing.T) {
+	started := make(chan struct{})
+	f := &fakeDocker{
+		inspectSequence: []string{`{"ID":"exec-1","Running":true,"ExitCode":null}`},
+		inspectBlock:    true,
+		inspectStarted:  started,
+	}
+	b := newFakeDockerBackend(t, f)
+	tc := seedTask(b, "t1", "worker-1", "proxy-1", "artex-task-t1")
+	tc.scopeHash = scopeFingerprint(nil, nil, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		select {
+		case <-started:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	began := time.Now()
+	res, err := b.Exec(ctx, "t1", ExecRequest{Argv: []string{"true"}, TimeoutMS: 30000})
+	if !errors.Is(err, context.Canceled) || res.TimedOut {
+		t.Fatalf("follow-up inspection lost caller cancellation: response=%+v error=%v", res, err)
+	}
+	if elapsed := time.Since(began); elapsed > 750*time.Millisecond {
+		t.Fatalf("follow-up inspection outlived cancellation for %s", elapsed)
+	}
+	if !f.seen("DELETE /containers/worker-1") {
+		t.Fatal("cancellation did not clean up the worker")
+	}
+}
+
+func TestExecDeadlineInterruptsFollowupInspection(t *testing.T) {
+	started := make(chan struct{})
+	f := &fakeDocker{
+		inspectSequence: []string{`{"ID":"exec-1","Running":true,"ExitCode":null}`},
+		inspectBlock:    true,
+		inspectBlockFor: 20 * time.Second,
+		inspectStarted:  started,
+	}
+	b := newFakeDockerBackend(t, f)
+	tc := seedTask(b, "t1", "worker-1", "proxy-1", "artex-task-t1")
+	tc.scopeHash = scopeFingerprint(nil, nil, nil)
+	began := time.Now()
+	res, err := b.Exec(context.Background(), "t1", ExecRequest{Argv: []string{"true"}, TimeoutMS: 1000})
+	if err != nil || !res.TimedOut || res.ExitCode != 124 {
+		t.Fatalf("follow-up inspection lost execution timeout: response=%+v error=%v", res, err)
+	}
+	if elapsed := time.Since(began); elapsed > 14*time.Second {
+		t.Fatalf("follow-up inspection outlived the execution deadline: %s", elapsed)
+	}
+	select {
+	case <-started:
+	default:
+		t.Fatal("test did not reach the blocked follow-up inspection")
+	}
+	if tc.workerID != "" || !f.seen("DELETE /containers/worker-1") {
+		t.Fatal("timed-out inspection did not clean up the worker")
 	}
 }
 

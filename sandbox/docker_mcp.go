@@ -131,6 +131,8 @@ func (b *DockerBackend) MCP(ctx context.Context, taskID string, req MCPRequest) 
 	if capture {
 		capReq.on = true
 		capReq.token = req.Capture.Token
+		capReq.upstreamProxy = req.Capture.UpstreamProxy
+		capReq.insecureUpstreamProxyTLS = req.Capture.InsecureUpstreamProxyTLS
 	}
 	tc, err = b.ensureTaskStateCapture(ctx, tc, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, &epoch, capReq)
 	if err != nil {

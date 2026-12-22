@@ -371,7 +371,8 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, trafficEnabled .
 	// is still gated by the global capture switch (hostTools() returns them only when
 	// capture is on), so an off-capture binding simply never surfaces the tool.
 	trafficAgents, _ := json.Marshal([]string{"worker"})
-	for _, t := range traffic.SeedToolMetas() {
+	trafficMetas := append(traffic.SeedToolMetas(), trafficReplayToolMeta())
+	for _, t := range trafficMetas {
 		schema, _ := json.Marshal(t.InputSchema())
 		if err := pg.SeedTool(t.Name(), t.Description(), schema, trafficAgents); err != nil {
 			log.Printf("[tools] seed %s failed: %v", t.Name(), err)

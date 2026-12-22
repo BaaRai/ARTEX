@@ -179,9 +179,29 @@ func (c *Client) Health(ctx context.Context) (HealthResponse, error) {
 	return out, err
 }
 
+// requireCaptureReturnProxySupport prevents an older runner from silently
+// discarding the route field and using a direct return leg. This check belongs
+// to the client so direct runner users and MCP get the same version-skew gate.
+func (c *Client) requireCaptureReturnProxySupport(ctx context.Context, capture *ExecCapture) error {
+	if capture == nil || strings.TrimSpace(capture.UpstreamProxy) == "" {
+		return nil
+	}
+	health, err := c.Health(ctx)
+	if err != nil {
+		return err
+	}
+	if !health.CaptureReturnProxy {
+		return fmt.Errorf("%w: runner does not support capture return proxy routing; refusing execution", ErrRunnerUnavailable)
+	}
+	return nil
+}
+
 // Exec calls POST /v1/tasks/{id}/exec.
 func (c *Client) Exec(ctx context.Context, taskID string, req ExecRequest) (ExecResponse, error) {
 	if err := ValidateTaskID(taskID); err != nil {
+		return ExecResponse{}, err
+	}
+	if err := c.requireCaptureReturnProxySupport(ctx, req.Capture); err != nil {
 		return ExecResponse{}, err
 	}
 	var out ExecResponse

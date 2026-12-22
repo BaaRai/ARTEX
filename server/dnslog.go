@@ -28,6 +28,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -103,17 +104,22 @@ func truncateDNSLogUTF8(s string, maxBytes int) string {
 	return s[:cut]
 }
 
-func sanitizeDNSLogAttrField(s string) string {
+func sanitizeDNSLogAttrText(s string) string {
 	s = strings.ReplaceAll(s, "\x00", "")
-	s = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(s, "\r", " "), "\n", " "))
-	return truncateDNSLogUTF8(s, dnslogMaxAttrField)
+	return strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(s, "\r", " "), "\n", " "))
+}
+
+func sanitizeDNSLogAttrField(s string) string {
+	return truncateDNSLogUTF8(sanitizeDNSLogAttrText(s), dnslogMaxAttrField)
 }
 
 func normalizeDNSLogAttribution(a dnslogAttribution) dnslogAttribution {
 	return dnslogAttribution{
-		TaskID:       a.TaskID,
-		IntentID:     a.IntentID,
-		Target:       sanitizeDNSLogAttrField(a.Target),
+		TaskID:   a.TaskID,
+		IntentID: a.IntentID,
+		// Target participates in exact endpoint equality verification. Keep its
+		// complete sanitized value; only the human-readable attribution is capped.
+		Target:       sanitizeDNSLogAttrText(a.Target),
 		Param:        sanitizeDNSLogAttrField(a.Param),
 		PayloadClass: sanitizeDNSLogAttrField(a.PayloadClass),
 		Note:         sanitizeDNSLogAttrField(a.Note),
@@ -129,10 +135,12 @@ type dnslogSession struct {
 	attr                      dnslogAttribution
 	unread                    []json.RawMessage // background-polled interactions buffered for manual poll
 	unreadDropped             int               // count of background events dropped past dnslogMaxBuffered
+	retry                     []json.RawMessage // drained interactions whose asynchronous recording was not committed
 	notified                  map[string]bool   // dedupe keys already surfaced asynchronously
 	notifiedCapped            bool              // true once dnslogMaxNotified unique keys have been reached
-	closed                    bool
+	closed                    atomic.Bool       // registration failure/Close; safe across gate and service.mu readers
 	expires                   time.Time
+	inactiveSince             time.Time // first observed task-inactive poll; guarded by dnslogService.mu
 }
 
 // dnslogService keeps bounded, task/conversation-owned allocations in memory.
@@ -264,7 +272,7 @@ func (s *dnslogService) CreateWithAttribution(ctx context.Context, owner string,
 			// Mark closed while x.gate is still held (this defer runs before the
 			// gate-release defer) so any waiter blocked in x.acquire sees
 			// x.closed == true instead of polling an unregistered session.
-			x.closed = true
+			x.closed.Store(true)
 			s.mu.Lock()
 			if s.sessions[x.id] == x {
 				delete(s.sessions, x.id)
@@ -333,7 +341,7 @@ func (x *dnslogSession) acquire(ctx context.Context) error {
 		return ctx.Err()
 	}
 	err := ctx.Err()
-	if err == nil && (x.closed || !time.Now().Before(x.expires)) {
+	if err == nil && (x.closed.Load() || !time.Now().Before(x.expires)) {
 		err = errors.New("DNSLog allocation is closed or expired")
 	}
 	if err != nil {
@@ -408,7 +416,7 @@ func (s *dnslogService) pollRemote(ctx context.Context, x *dnslogSession, cfg dn
 		if json.Unmarshal(plain, &item) != nil {
 			return nil, errors.New("invalid DNSLog interaction")
 		}
-		if item.UniqueID == strings.SplitN(x.domain, ".", 2)[0] {
+		if item.UniqueID == strings.SplitN(x.domain, ".", 2)[0] || item.UniqueID == x.domain {
 			result = append(result, json.RawMessage(plain))
 		}
 	}
@@ -449,6 +457,30 @@ func (s *dnslogService) ActiveTaskSessions() []dnslogSessionHandle {
 	return out
 }
 
+// TaskSessionPollEligible applies the bounded in-process late-callback window.
+// Active allocations always remain eligible and clear any prior inactive window.
+// Inactive allocations are eligible only until the earlier of their grace
+// deadline and the immutable allocation expiry. No state survives ARTEX restart.
+func (s *dnslogService) TaskSessionPollEligible(owner, id string, active bool, now time.Time, grace time.Duration) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	x := s.sessions[id]
+	if x == nil || x.closed.Load() || x.owner != owner || !dnslogTaskOwnerMatches(x.owner, x.attr.TaskID) || !now.Before(x.expires) {
+		return false
+	}
+	if active {
+		x.inactiveSince = time.Time{}
+		return true
+	}
+	if grace <= 0 {
+		return false
+	}
+	if x.inactiveSince.IsZero() {
+		x.inactiveSince = now
+	}
+	return now.Sub(x.inactiveSince) < grace
+}
+
 // PollBackground polls one task allocation for asynchronous OOB attribution,
 // buffering any fetched interactions into x.unread so a subsequent manual poll
 // still observes them, and returning only newly-fetched interactions whose
@@ -465,15 +497,28 @@ func (s *dnslogService) PollBackground(ctx context.Context, owner, id string, cf
 	if !dnslogTaskOwnerMatches(x.owner, x.attr.TaskID) {
 		return dnslogSessionHandle{}, nil, errors.New("DNSLog owner does not match task attribution")
 	}
-	remote, err := s.pollRemote(ctx, x, cfg)
-	if err != nil {
-		return dnslogSessionHandle{}, nil, err
-	}
 	handle := dnslogSessionHandle{ID: x.id, Owner: x.owner, Domain: x.domain, Attr: x.attr}
-	if len(remote) == 0 {
+	// Keep pending events queued until AcknowledgeBackground confirms their
+	// database commit. Another poller sees only this in-flight retry and cannot
+	// fetch a different batch whose eventual rollback could change its identity.
+	retry := x.retry
+	var remote []json.RawMessage
+	if len(retry) == 0 {
+		// A retained batch must reach the database even while the provider is
+		// unavailable. Processing it before another provider request also preserves
+		// its exact membership, which is the durable idempotency identity used by
+		// callback recording after an ambiguous commit.
+		remote, err = s.pollRemote(ctx, x, cfg)
+		if err != nil {
+			return dnslogSessionHandle{}, nil, err
+		}
+	}
+	if len(remote) == 0 && len(retry) == 0 {
 		return handle, nil, nil
 	}
-	// Preserve events for manual dnslog(action="poll") callers up to a fixed cap.
+	// Preserve newly fetched events for manual dnslog(action="poll") callers up
+	// to a fixed cap. Retried events are already in this buffer and are not added
+	// a second time.
 	for _, ev := range remote {
 		if len(x.unread) < dnslogMaxBuffered {
 			x.unread = append(x.unread, ev)
@@ -484,8 +529,11 @@ func (s *dnslogService) PollBackground(ctx context.Context, owner, id string, cf
 	if x.notified == nil {
 		x.notified = map[string]bool{}
 	}
+	candidates := make([]json.RawMessage, 0, len(retry)+len(remote))
+	candidates = append(candidates, retry...)
+	candidates = append(candidates, remote...)
 	var novel []json.RawMessage
-	for _, ev := range remote {
+	for _, ev := range candidates {
 		key := dnslogInteractionDedupeKey(ev)
 		if x.notified[key] {
 			continue
@@ -497,9 +545,86 @@ func (s *dnslogService) PollBackground(ctx context.Context, owner, id string, cf
 		x.notified[key] = true
 		novel = append(novel, ev)
 	}
+	if len(retry) == 0 && len(novel) > 0 {
+		// Retain this exact returned batch while its database write is in flight.
+		// A concurrent poller therefore drains no more provider events and cannot
+		// merge a different batch into an ambiguous-commit retry.
+		x.retry = append([]json.RawMessage(nil), novel...)
+	}
 	handle.UnreadDropped = x.unreadDropped
 	handle.NotifiedCapped = x.notifiedCapped
 	return handle, novel, nil
+}
+
+// AcknowledgeBackground removes only the committed events from the bounded
+// pending-record queue. Their notified marks remain set, preventing the provider
+// or a later poller from recording the same interaction again.
+func (s *dnslogService) AcknowledgeBackground(owner, id string, events []json.RawMessage) {
+	if len(events) == 0 {
+		return
+	}
+	s.mu.Lock()
+	x := s.sessions[id]
+	s.mu.Unlock()
+	if x == nil || x.owner != owner || !dnslogTaskOwnerMatches(x.owner, x.attr.TaskID) {
+		return
+	}
+	if err := x.acquire(context.Background()); err != nil {
+		return
+	}
+	defer func() { <-x.gate }()
+	committed := make(map[string]bool, len(events))
+	for _, event := range events {
+		committed[dnslogInteractionDedupeKey(event)] = true
+	}
+	pending := x.retry
+	x.retry = nil
+	for _, event := range pending {
+		if !committed[dnslogInteractionDedupeKey(event)] {
+			x.retry = append(x.retry, event)
+		}
+	}
+}
+
+// RetryBackground releases asynchronous dedupe marks after recording failed and
+// retains the provider-drained events for the next background poll. The session
+// gate serializes this rollback with PollBackground; manual-poll buffering stays
+// unchanged. No task execution or planner wakeup occurs here.
+func (s *dnslogService) RetryBackground(owner, id string, events []json.RawMessage) {
+	if len(events) == 0 {
+		return
+	}
+	s.mu.Lock()
+	x := s.sessions[id]
+	s.mu.Unlock()
+	if x == nil || x.owner != owner || !dnslogTaskOwnerMatches(x.owner, x.attr.TaskID) {
+		return
+	}
+	// The event must remain retryable even if the caller's poll context has been
+	// canceled. acquire still rejects closed and expired sessions; an active poll
+	// is bounded by its own request context.
+	if err := x.acquire(context.Background()); err != nil {
+		return
+	}
+	defer func() { <-x.gate }()
+	pending := x.retry
+	x.retry = nil
+	seen := make(map[string]bool, len(pending)+len(events))
+	for _, batch := range [][]json.RawMessage{pending, events} {
+		for _, ev := range batch {
+			key := dnslogInteractionDedupeKey(ev)
+			delete(x.notified, key)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			if len(x.retry) >= dnslogMaxNotified {
+				x.notifiedCapped = true
+				continue
+			}
+			x.retry = append(x.retry, ev)
+		}
+	}
 }
 
 func (s *dnslogService) Close(ctx context.Context, owner, id string, cfg dnslogConfigValue) error {
@@ -514,7 +639,7 @@ func (s *dnslogService) Close(ctx context.Context, owner, id string, cfg dnslogC
 	if err := s.request(ctx, cfg, "POST", "/deregister", map[string]string{"correlation-id": x.id, "secret-key": x.secret}, nil); err != nil {
 		return err
 	}
-	x.closed = true
+	x.closed.Store(true)
 	s.mu.Lock()
 	delete(s.sessions, id)
 	s.mu.Unlock()

@@ -46,6 +46,13 @@ type SandboxExecutor struct {
 	// carries it to the task's egress proxy, the only client the recording
 	// proxy opens the capture chain for.
 	CaptureToken func() string
+	// CaptureUpstreamProxy returns the panel's configured global egress proxy.
+	// The runner applies it after the direct leg's scope check and target pin,
+	// so capture and non-capture target traffic use the same operator route.
+	CaptureUpstreamProxy func() string
+	// CaptureUpstreamProxyInsecureTLS returns only the explicit HTTPS-proxy
+	// certificate verification opt-out, not a target TLS exception.
+	CaptureUpstreamProxyInsecureTLS func() bool
 }
 
 var activeSandboxExecutor atomic.Pointer[SandboxExecutor]
@@ -271,7 +278,14 @@ func sandboxCapture(ex *SandboxExecutor) *sandbox.ExecCapture {
 	if err != nil || len(pem) == 0 || len(pem) > sandbox.MaxCaptureCAPEMBytes {
 		return nil
 	}
-	return &sandbox.ExecCapture{CACertPEM: string(pem), Token: token}
+	capture := &sandbox.ExecCapture{CACertPEM: string(pem), Token: token}
+	if ex.CaptureUpstreamProxy != nil {
+		capture.UpstreamProxy = ex.CaptureUpstreamProxy()
+	}
+	if ex.CaptureUpstreamProxyInsecureTLS != nil {
+		capture.InsecureUpstreamProxyTLS = ex.CaptureUpstreamProxyInsecureTLS()
+	}
+	return capture
 }
 
 // CaptureState returns the current traffic-capture state for a runner request

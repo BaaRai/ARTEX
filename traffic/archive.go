@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -58,7 +59,21 @@ type ArchiveExchange struct {
 // lock while reading SQLite and blobs, so each body and its index row come from
 // one consistent point in time.
 func (t *Traffic) ExportHosts(hosts []string, dir string) (int64, error) {
-	if t == nil || len(hosts) == 0 {
+	return t.exportTaskArchive(0, hosts, dir)
+}
+
+// ExportTaskArchive exports current-task evidence regardless of host, plus
+// legacy unowned captures on the task's asset hosts. Another task's explicit
+// evidence never crosses the archive boundary merely because it shares a host.
+func (t *Traffic) ExportTaskArchive(taskID int64, hosts []string, dir string) (int64, error) {
+	if taskID <= 0 {
+		return 0, fmt.Errorf("task id must be positive")
+	}
+	return t.exportTaskArchive(taskID, hosts, dir)
+}
+
+func (t *Traffic) exportTaskArchive(taskID int64, hosts []string, dir string) (int64, error) {
+	if t == nil || (taskID == 0 && len(hosts) == 0) {
 		return 0, nil
 	}
 	if err := os.MkdirAll(filepath.Join(dir, "blobs"), 0o700); err != nil {
@@ -68,10 +83,21 @@ func (t *Traffic) ExportHosts(hosts []string, dir string) (int64, error) {
 	defer t.wmu.Unlock()
 	unique := uniqueArchiveHosts(hosts)
 	placeholders := make([]string, len(unique))
-	args := make([]any, len(unique))
+	hostArgs := make([]any, len(unique))
 	for i, host := range unique {
 		placeholders[i] = "?"
-		args[i] = host
+		hostArgs[i] = host
+	}
+	where := `e.host IN (` + strings.Join(placeholders, ",") + `)`
+	args := hostArgs
+	if taskID > 0 {
+		where = `COALESCE(e.task_id,'')=?`
+		args = []any{strconv.FormatInt(taskID, 10)}
+		if len(unique) > 0 {
+			where += ` OR (COALESCE(e.task_id,'')='' AND e.host IN (` + strings.Join(placeholders, ",") + `))`
+			args = append(args, hostArgs...)
+		}
+		where = `(` + where + `)`
 	}
 	// Keep a single cursor even with a one-connection pool. Aggregate the
 	// trace separately so multiple applied rules never duplicate large bodies.
@@ -82,7 +108,7 @@ func (t *Traffic) ExportHosts(hosts []string, dir string) (int64, error) {
   (SELECT json_group_array(DISTINCT r.rule_id ORDER BY r.rule_id) FILTER (WHERE r.rule_id IS NOT NULL)
    FROM exchange_rewrites r WHERE r.exchange_id=e.id AND r.outcome='applied' HAVING count(*)>0)
 FROM exchanges e LEFT JOIN exchange_bodies b ON b.id=e.id
-WHERE e.host IN (`+strings.Join(placeholders, ",")+`)`, args...)
+WHERE `+where, args...)
 	if err != nil {
 		return 0, err
 	}

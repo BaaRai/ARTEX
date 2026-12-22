@@ -315,6 +315,21 @@ func TestADBFilterDeniesUnsafeDeviceServices(t *testing.T) {
 
 func TestADBFilterDeniesForwardAndHostWithoutSerial(t *testing.T) {
 	srv, client, br := newFilterPair(t, "dev-1")
+	// Prove controlled traffic really reaches this fake upstream before relying
+	// on its request log to detect an improperly forwarded request.
+	sendADB(t, client, "host:version")
+	if st := readStatus(t, br); st != "OKAY" {
+		t.Fatalf("host:version control status = %q", st)
+	}
+	if payload, err := ADBReadLengthPayload(br); err != nil || string(payload) != "0029" {
+		t.Fatalf("host:version control = %q, %v", payload, err)
+	}
+	if got := srv.snapshot(); len(got) != 1 || got[0] != "host:version" {
+		t.Fatalf("host:version control did not reach upstream: %v", got)
+	}
+
+	// host:version completes its connection; use a fresh pair for the denial.
+	srv, client, br = newFilterPair(t, "dev-1")
 	sendADB(t, client, "host:forward:tcp:27042;tcp:27042")
 	if st := readStatus(t, br); st != "FAIL" {
 		t.Fatalf("host:forward status = %q", st)
@@ -326,9 +341,11 @@ func TestADBFilterDeniesForwardAndHostWithoutSerial(t *testing.T) {
 		}
 	}
 
-	// The filter refuses an empty serial without reading a request, and the
-	// connection closes right after, so sending one here could hit a reset.
 	_, _, br2 := newFilterPair(t, "")
+	// A missing serial is refused before the relay reads a request, and the
+	// connection closes immediately, so sending another one could hit a reset.
+	// The direct FAIL is the observable contract; the allowed control above
+	// exercises the request log.
 	if st := readStatus(t, br2); st != "FAIL" {
 		t.Fatalf("missing serial status = %q", st)
 	}

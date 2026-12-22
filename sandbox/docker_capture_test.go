@@ -11,7 +11,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"math/big"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -27,15 +26,16 @@ import (
 // noCaptureSubnet leaves the capture network out of the network list and
 // openCaptureNet reports it as not internal.
 type captureDocker struct {
-	mu              sync.Mutex
-	proxies         [][]string // Env of each proxy create
-	proxyExtraHosts [][]string
-	workers         []captureWorker
-	removed         []string
-	connects        []string // network of each connect call
-	workerID        int
-	noCaptureSubnet bool
-	openCaptureNet  bool
+	mu               sync.Mutex
+	proxies          [][]string // Env of each proxy create
+	proxyExtraHosts  [][]string
+	workers          []captureWorker
+	removed          []string
+	connects         []string // network of each connect call
+	workerID         int
+	noCaptureSubnet  bool
+	openCaptureNet   bool
+	legacyProxyImage bool
 }
 
 type captureWorker struct {
@@ -47,6 +47,12 @@ type captureWorker struct {
 func (f *captureDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Path
 	switch {
+	case r.Method == http.MethodGet && strings.HasPrefix(p, "/images/") && strings.HasSuffix(p, "/json"):
+		labels := map[string]string{}
+		if !f.legacyProxyImage {
+			labels[LabelCaptureReturnProxy] = "1"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"Id": "sha256:proxy-image", "Config": map[string]any{"Labels": labels}})
 	case r.Method == http.MethodGet && p == "/networks":
 		nets := []map[string]any{
 			{"Name": "egress-net", "Driver": "bridge", "IPAM": map[string]any{"Config": []map[string]string{{"Subnet": "172.30.0.0/24", "Gateway": "172.30.0.1"}}}},
@@ -126,11 +132,7 @@ func envValue(env []string, name string) string {
 
 func newCaptureBackend(t *testing.T, f http.Handler, upstream string) (*DockerBackend, string) {
 	t.Helper()
-	sock := filepath.Join(t.TempDir(), "docker.sock")
-	ln, err := net.Listen("unix", sock)
-	if err != nil {
-		t.Fatal(err)
-	}
+	sock, ln := fakeDockerSocket(t)
 	srv := &http.Server{Handler: f}
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(func() { _ = srv.Close(); _ = ln.Close() })
@@ -406,6 +408,90 @@ func TestDockerCaptureRefusesOpenOrUnlistedCaptureNet(t *testing.T) {
 			}
 			if proxies, _, _ := f.snapshot(); len(proxies) != 0 {
 				t.Fatalf("a proxy was created: %v", proxies)
+			}
+		})
+	}
+}
+
+func TestDockerCaptureReturnProxyChangeRecreatesProxy(t *testing.T) {
+	f := &captureDocker{}
+	b, _ := newCaptureBackend(t, f, "artex:8788")
+	ctx := context.Background()
+	states := []captureRequest{
+		{on: true, token: "token-1", upstreamProxy: "http://gateway-a:3128"},
+		{on: true, token: "token-1", upstreamProxy: "http://gateway-a:3128"},
+		{on: true, token: "token-1", upstreamProxy: "http://gateway-b:3128"},
+		{on: true, token: "token-1", upstreamProxy: "http://gateway-b:3128", insecureUpstreamProxyTLS: true},
+		{on: true, token: "token-1"},
+		{on: true, token: "token-1", upstreamProxy: "https://gateway-a:3128"},
+		{on: true, token: "token-1", upstreamProxy: "https://gateway-c/x", insecureUpstreamProxyTLS: true},
+		// These two distinct settings collided when the optional TLS suffix was
+		// concatenated without encoding. Both transition directions must replace
+		// the proxy, especially clearing the explicit verification opt-out.
+		{on: true, token: "token-1", upstreamProxy: "https://gateway-c/x|insecure-upstream-proxy-tls"},
+		{on: true, token: "token-1", upstreamProxy: "https://gateway-c/x", insecureUpstreamProxyTLS: true},
+	}
+	wantCreates := []int{1, 1, 2, 3, 4, 5, 6, 7, 8}
+	for i, state := range states {
+		if _, err := b.ensureTaskCapture(ctx, "t-return-route", nil, nil, nil, &state); err != nil {
+			t.Fatal(err)
+		}
+		proxies, _, _ := f.snapshot()
+		if len(proxies) != wantCreates[i] {
+			t.Fatalf("after route state %+v (call %d): %d proxy creates, want %d", state, i+1, len(proxies), wantCreates[i])
+		}
+		if got := envValue(proxies[len(proxies)-1], EnvCaptureReturnProxy); got != state.upstreamProxy {
+			t.Fatalf("proxy return route = %q, want %q", got, state.upstreamProxy)
+		}
+		if got, want := envValue(proxies[len(proxies)-1], EnvCaptureReturnInsecureTLS) == "1", state.insecureUpstreamProxyTLS; got != want {
+			t.Fatalf("insecure proxy TLS present=%t, want %t", got, want)
+		}
+	}
+}
+
+func TestDockerCaptureReturnRouteRefusesLegacyProxyImageBeforeExecOrMCP(t *testing.T) {
+	for _, operation := range []string{"exec", "mcp"} {
+		t.Run(operation, func(t *testing.T) {
+			f := &captureDocker{legacyProxyImage: true}
+			b, _ := newCaptureBackend(t, f, "artex:8788")
+			b.cfg.MCPProfiles = map[string]MCPProfile{"fixture": {Image: "mcp-fixture", Command: "server"}}
+			capture := &ExecCapture{CACertPEM: "public test CA", Token: "capture-token", UpstreamProxy: "http://target-gateway:3128"}
+			var err error
+			if operation == "exec" {
+				_, err = b.Exec(context.Background(), "legacy-proxy", ExecRequest{Argv: []string{"true"}, TimeoutMS: 1000, Capture: capture})
+			} else {
+				_, err = b.MCP(context.Background(), "legacy-proxy", MCPRequest{Server: "fixture", Method: "list", TimeoutMS: 1000, Capture: capture})
+			}
+			if err == nil {
+				t.Fatal("routed capture accepted a proxy image without route support")
+			}
+			proxies, workers, _ := f.snapshot()
+			if len(proxies) != 0 || len(workers) != 0 {
+				t.Fatalf("legacy image was reached before refusal: proxies=%d workers=%d", len(proxies), len(workers))
+			}
+		})
+	}
+}
+
+func TestDockerCaptureReturnRouteRequiresCaptureUpstream(t *testing.T) {
+	for _, operation := range []string{"exec", "mcp"} {
+		t.Run(operation, func(t *testing.T) {
+			f := &captureDocker{}
+			b, _ := newCaptureBackend(t, f, "")
+			b.cfg.MCPProfiles = map[string]MCPProfile{"fixture": {Image: "mcp-fixture", Command: "server"}}
+			capture := &ExecCapture{CACertPEM: "public test CA", Token: "capture-token", UpstreamProxy: "http://target-gateway:3128"}
+			var err error
+			if operation == "exec" {
+				_, err = b.Exec(context.Background(), "no-capture-upstream", ExecRequest{Argv: []string{"true"}, TimeoutMS: 1000, Capture: capture})
+			} else {
+				_, err = b.MCP(context.Background(), "no-capture-upstream", MCPRequest{Server: "fixture", Method: "list", TimeoutMS: 1000, Capture: capture})
+			}
+			if !errors.Is(err, ErrDockerUnavailable) {
+				t.Fatalf("routed capture without a capture upstream returned %v, want ErrDockerUnavailable", err)
+			}
+			proxies, workers, _ := f.snapshot()
+			if len(proxies) != 0 || len(workers) != 0 {
+				t.Fatalf("unenforceable route was reached before refusal: proxies=%d workers=%d", len(proxies), len(workers))
 			}
 		})
 	}

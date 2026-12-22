@@ -515,13 +515,25 @@ func (g *Governor) Transport(namespace string, base http.RoundTripper) http.Roun
 	if g.off() {
 		return base
 	}
-	return &transport{g, namespace, base}
+	return &transport{g: g, namespace: namespace, base: base}
+}
+
+// TransportUncached applies the same identity, pacing, retries and concurrency
+// controls as Transport, but every call performs its own origin exchange instead
+// of sharing or caching a response. Off, base itself is returned as usual.
+func (g *Governor) TransportUncached(namespace string, base http.RoundTripper) http.RoundTripper {
+	tr := g.Transport(namespace, base)
+	if governed, ok := tr.(*transport); ok {
+		governed.uncached = true
+	}
+	return tr
 }
 
 type transport struct {
 	g         *Governor
 	namespace string
 	base      http.RoundTripper
+	uncached  bool
 }
 
 // Dynamic returns base (nil: http.DefaultTransport) governed by the governor
@@ -551,7 +563,7 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		req.Header.Set("User-Agent", ua)
 	}
 	task := taskKey(req.Context())
-	if task == "" || req.Method != http.MethodGet || (req.Body != nil && req.Body != http.NoBody) {
+	if t.uncached || task == "" || req.Method != http.MethodGet || (req.Body != nil && req.Body != http.NoBody) {
 		return t.send(req)
 	}
 	// The key holds the headers: a request with other credentials is its own.

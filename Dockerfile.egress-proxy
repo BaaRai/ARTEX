@@ -38,6 +38,9 @@ RUN set -eu; \
       amd64:3e00|arm64:b700) ;; \
       *) echo "artex-egress-proxy architecture mismatch: image is ${arch}, ELF machine is ${machine}" >&2; exit 1 ;; \
     esac
+# artex-runner verifies this image capability before advertising or accepting
+# capture return routing. Its absence fails closed for mixed-version upgrades.
+LABEL artex.capture_return_proxy="1"
 USER 10001:10001
 EXPOSE 3128 1080
 ENTRYPOINT ["/usr/local/bin/artex-egress-proxy"]

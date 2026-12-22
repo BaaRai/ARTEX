@@ -8,9 +8,11 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -23,6 +25,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/sandbox"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 	xproxy "golang.org/x/net/proxy"
 )
@@ -175,8 +178,27 @@ func isCaptureMarker(proxyAuthorization string) bool {
 }
 
 // CaptureToken is the secret a sandbox egress proxy presents in its capture
-// marker. It is made when the recording proxy is opened and never stored.
+// marker. By default it is random when the recording proxy opens; a separately
+// administered control plane may instead supply ConfiguredCaptureTokenEnv.
 func (t *Traffic) CaptureToken() string { return t.captureToken }
+
+// ConfiguredCaptureTokenEnv lets an operator inject the recording proxy's
+// capture secret into a separately administered sandbox control plane. It is
+// never exposed to tasks; without it, every recording proxy keeps a random key.
+const ConfiguredCaptureTokenEnv = "ARTEX_TRAFFIC_CAPTURE_TOKEN"
+
+func configuredCaptureToken() (string, error) {
+	value, configured := os.LookupEnv(ConfiguredCaptureTokenEnv)
+	if !configured {
+		return rand.Text(), nil
+	}
+	if len(value) < 32 || len(value) > sandbox.MaxCaptureTokenBytes || strings.ContainsFunc(value, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_')
+	}) {
+		return "", fmt.Errorf("%s must be 32 to %d characters of [A-Za-z0-9_-]", ConfiguredCaptureTokenEnv, sandbox.MaxCaptureTokenBytes)
+	}
+	return value, nil
+}
 
 // captureDirectLeg returns the direct leg, task attribution, and optional
 // per-Bash-call token named by a capture marker from peer, or nil when the
@@ -816,6 +838,16 @@ func dialUpstreamProxy(ctx context.Context, u *url.URL, network, addr string) (n
 // the proxy certificate with the system trust pool by default.
 func dialHTTPUpstreamProxy(ctx context.Context, u *url.URL, addr string, connect DialFunc) (net.Conn, error) {
 	return dialHTTPUpstreamProxyWithTLS(ctx, u, addr, connect, nil)
+}
+
+// dialHTTPUpstreamProxyWithRootCAs permits tests to supply a private proxy CA.
+// A nil pool retains the production TLS configuration, including its explicit
+// environment-controlled insecure opt-out.
+func dialHTTPUpstreamProxyWithRootCAs(ctx context.Context, u *url.URL, addr string, connect DialFunc, rootCAs *x509.CertPool) (net.Conn, error) {
+	if rootCAs == nil {
+		return dialHTTPUpstreamProxyWithTLS(ctx, u, addr, connect, nil)
+	}
+	return dialHTTPUpstreamProxyWithTLS(ctx, u, addr, connect, &tls.Config{ServerName: u.Hostname(), RootCAs: rootCAs})
 }
 
 // dialHTTPUpstreamProxyWithTLS is dialHTTPUpstreamProxy with an explicit TLS

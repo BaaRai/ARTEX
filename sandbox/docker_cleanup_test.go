@@ -30,6 +30,10 @@ type fakeDocker struct {
 	execStartCode        int
 	inspectCode          int
 	inspectBody          string
+	inspectSequence      []string
+	inspectBlock         bool
+	inspectBlockFor      time.Duration
+	inspectStarted       chan struct{}
 	streamReady          chan struct{}
 	streamStarted        bool
 	execDelay            time.Duration // delay before the exec stream answers, as a running command would
@@ -71,6 +75,30 @@ func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		_, _ = w.Write(f.execStream)
 	case r.Method == http.MethodGet && strings.HasPrefix(p, "/exec/"):
+		f.mu.Lock()
+		sequenceResponse := false
+		if len(f.inspectSequence) > 0 {
+			f.inspectBody = f.inspectSequence[0]
+			f.inspectSequence = f.inspectSequence[1:]
+			sequenceResponse = true
+		}
+		f.mu.Unlock()
+		if f.inspectBlock && !sequenceResponse {
+			if f.inspectStarted != nil {
+				close(f.inspectStarted)
+				f.inspectStarted = nil
+			}
+			blockFor := f.inspectBlockFor
+			if blockFor == 0 {
+				blockFor = time.Second
+			}
+			select {
+			case <-r.Context().Done():
+			case <-time.After(blockFor):
+				http.Error(w, "inspection stalled", http.StatusGatewayTimeout)
+			}
+			return
+		}
 		if f.inspectBody != "" {
 			if f.inspectCode != 0 {
 				w.WriteHeader(f.inspectCode)
@@ -121,10 +149,10 @@ func newFakeDockerBackend(t *testing.T, f http.Handler) *DockerBackend {
 	return newFakeDockerBackendWithConfig(t, DockerConfig{}, f)
 }
 
-func newFakeDockerBackendWithConfig(t *testing.T, cfg DockerConfig, f http.Handler) *DockerBackend {
+// fakeDockerSocket keeps long subtest names out of the Unix socket path.
+// GOTMPDIR can select a shorter root when the platform's default is too long.
+func fakeDockerSocket(t *testing.T) (string, net.Listener) {
 	t.Helper()
-	// t.TempDir includes the subtest name, which can exceed the Unix socket
-	// path limit before the cancellation and cleanup checks even start.
 	dir, err := os.MkdirTemp(os.Getenv("GOTMPDIR"), "artex-")
 	if err != nil {
 		t.Fatal(err)
@@ -139,6 +167,13 @@ func newFakeDockerBackendWithConfig(t *testing.T, cfg DockerConfig, f http.Handl
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = ln.Close() })
+	return sock, ln
+}
+
+func newFakeDockerBackendWithConfig(t *testing.T, cfg DockerConfig, f http.Handler) *DockerBackend {
+	t.Helper()
+	sock, ln := fakeDockerSocket(t)
 	// Release stalled handlers on teardown even if the client never cancels.
 	ctx := t.Context()
 	srv := &http.Server{Handler: f, BaseContext: func(net.Listener) context.Context { return ctx }}

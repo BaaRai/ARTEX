@@ -323,6 +323,10 @@ CREATE TABLE IF NOT EXISTS activity (
     created_at         TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 ALTER TABLE activity ADD COLUMN IF NOT EXISTS metadata JSONB NOT NULL DEFAULT '{}';
+-- A recorded OOB activity can be consumed by only one finding. This durable
+-- server-owned claim survives later report downgrades. No FK is used: a deleted
+-- finding's numeric ID remains a tombstone until the activity itself is removed.
+ALTER TABLE activity ADD COLUMN IF NOT EXISTS verification_finding_id BIGINT;
 -- main_seg segments the main-agent session into resettable conversations: a new
 -- main session bumps the segment so its transcript + activity start clean while the
 -- task's graph/assets/goal are untouched. NULL == legacy rows == segment 0 (the

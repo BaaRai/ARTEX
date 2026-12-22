@@ -410,7 +410,12 @@ func Open(dir, addr string) (*Traffic, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := &Traffic{dir: dir, addr: addr, db: db, closed: make(chan struct{}), snaps: newSnapTable(), captureToken: rand.Text(), taskAuthKey: []byte(rand.Text())}
+	captureToken, err := configuredCaptureToken()
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	t := &Traffic{dir: dir, addr: addr, db: db, closed: make(chan struct{}), snaps: newSnapTable(), captureToken: captureToken, taskAuthKey: []byte(rand.Text())}
 	if err := t.initIndex(); err != nil {
 		db.Close()
 		return nil, err
@@ -2393,8 +2398,10 @@ type hostDeleteStageMove struct {
 }
 
 const (
-	hostDeleteStageParent      = "_delete_staging"
-	hostDeleteStageJournalName = "journal.json"
+	hostDeleteStageParent                 = "_delete_staging"
+	hostDeleteStageJournalName            = "journal.json"
+	hostDeleteStageJournalVersionHostOnly = 1
+	hostDeleteStageJournalVersionTaskWide = 2
 )
 
 func stagedTreeName(index int, hostTree string) string {
@@ -2431,12 +2438,13 @@ func (t *Traffic) stageTreesForArchive(dirs, hosts []string, archiveID, taskID i
 		}
 		planned = append(planned, stagedTrafficPath{source: source})
 	}
-	// The archive path must leave a journal behind even when there is not a single legacy host directory (a fresh install's traffic lands only in SQLite + _blobs):
-	// if the crash lands between the PostgreSQL commit and the SQLite commit, the SQLite transaction is rolled back on restart,
-	// and only this journal lets recovery finish deleting the host rows. Without it,
-	// traffic exclusively owned by already-cold tasks would stay in the hot store forever.
+	// The archive path must leave a journal even when every exchange is in SQLite
+	// + _blobs and there are no asset hosts. If the crash lands between PostgreSQL
+	// commit and SQLite commit, SQLite rolls back on restart. Only this journal lets
+	// recovery finish deleting host and task-owned replay rows; without it, traffic
+	// exclusively owned by already-cold tasks would stay in the hot store forever.
 	uniqueHosts := uniqueArchiveHosts(hosts)
-	if len(planned) == 0 && len(uniqueHosts) == 0 {
+	if len(planned) == 0 && len(uniqueHosts) == 0 && archiveID == 0 {
 		return "", nil, nil
 	}
 	parent := filepath.Join(t.dir, hostDeleteStageParent)
@@ -2449,7 +2457,13 @@ func (t *Traffic) stageTreesForArchive(dirs, hosts []string, archiveID, taskID i
 	if stageDir, err = os.MkdirTemp(parent, "hosts-"); err != nil {
 		return "", nil, fmt.Errorf("create traffic staging directory: %w", err)
 	}
-	journal := hostDeleteStageJournal{Version: 1, ArchiveID: archiveID, TaskID: taskID, Hosts: uniqueHosts}
+	journalVersion := hostDeleteStageJournalVersionHostOnly
+	if archiveID > 0 {
+		// v2 archives contain task-owned replay evidence beyond their asset hosts.
+		// A v1 journal must retain its historical host-only deletion contract.
+		journalVersion = hostDeleteStageJournalVersionTaskWide
+	}
+	journal := hostDeleteStageJournal{Version: journalVersion, ArchiveID: archiveID, TaskID: taskID, Hosts: uniqueHosts}
 	for i := range planned {
 		planned[i].staged = filepath.Join(stageDir, stagedTreeName(i, filepath.Base(planned[i].source)))
 		journal.Moves = append(journal.Moves, hostDeleteStageMove{Source: planned[i].source, Staged: planned[i].staged})
@@ -2582,7 +2596,29 @@ func (s *HostDeleteStage) Deleted() int64 {
 // StageDeleteHostsExact prepares a reversible exact-host deletion. Callers must
 // finish every successful stage with Commit or Rollback.
 func (t *Traffic) StageDeleteHostsExact(hosts []string) (*HostDeleteStage, error) {
-	return t.stageDeleteHostsExact(hosts, 0, 0)
+	return t.stageDeleteHostsExact(hosts, 0, 0, 0)
+}
+
+// StageDeleteTask prepares deletion of both exclusive-host traffic and records
+// explicitly owned by a task. The latter includes authenticated replay evidence,
+// which can exist before any task asset names its host.
+func (t *Traffic) StageDeleteTask(taskID int64, hosts []string) (*HostDeleteStage, error) {
+	if taskID <= 0 {
+		return nil, errors.New("task id must be positive")
+	}
+	stage, err := t.stageDeleteHostsExact(hosts, 0, 0, taskID)
+	if err != nil {
+		return nil, err
+	}
+	n, err := t.deleteWhere(stage.tx, `task_id=?`, strconv.FormatInt(taskID, 10))
+	if err != nil {
+		if rollbackErr := stage.Rollback(); rollbackErr != nil {
+			return nil, errors.Join(err, rollbackErr)
+		}
+		return nil, err
+	}
+	stage.deleted += n
+	return stage, nil
 }
 
 // StageDeleteHostsExactForArchive ties the reversible traffic deletion to a
@@ -2592,10 +2628,26 @@ func (t *Traffic) StageDeleteHostsExactForArchive(hosts []string, archiveID, tas
 	if archiveID <= 0 || taskID <= 0 {
 		return nil, errors.New("archive and task ids must be positive")
 	}
-	return t.stageDeleteHostsExact(hosts, archiveID, taskID)
+	stage, err := t.stageDeleteHostsExact(hosts, archiveID, taskID, taskID)
+	if err != nil {
+		return nil, err
+	}
+	// Replays can predate any asset for their host. They were exported by task,
+	// so compact them by the same owner rather than leaving them in the hot store.
+	n, err := t.deleteWhere(stage.tx, `task_id=?`, strconv.FormatInt(taskID, 10))
+	if err != nil {
+		if rollbackErr := stage.Rollback(); rollbackErr != nil {
+			return nil, errors.Join(err, rollbackErr)
+		}
+		return nil, err
+	}
+	stage.deleted += n
+	return stage, nil
 }
 
-func (t *Traffic) stageDeleteHostsExact(hosts []string, archiveID, taskID int64) (*HostDeleteStage, error) {
+// ownerTaskID scopes task/archive cleanup without changing archive journal metadata;
+// zero retains the unrestricted exact-host behavior used by manual deletion.
+func (t *Traffic) stageDeleteHostsExact(hosts []string, archiveID, taskID, ownerTaskID int64) (*HostDeleteStage, error) {
 	t.wmu.Lock()
 	stage := &HostDeleteStage{traffic: t}
 	fail := func(cause error) (*HostDeleteStage, error) {
@@ -2623,10 +2675,10 @@ func (t *Traffic) stageDeleteHostsExact(hosts []string, archiveID, taskID int64)
 	// Exact hosts are known up front, so their directories are derived directly
 	// rather than looked up: a host whose index rows are already gone can still
 	// own an orphaned directory that this deletion should take with it.
-	legacy := make([]string, 0, len(unique))
+	legacy := make(map[string]string, len(unique))
 	for _, h := range unique {
 		if dir, ok := hostDir(t.dir, h); ok {
-			legacy = append(legacy, dir)
+			legacy[h] = dir
 		}
 	}
 
@@ -2635,15 +2687,55 @@ func (t *Traffic) stageDeleteHostsExact(hosts []string, archiveID, taskID int64)
 		return abort(err)
 	}
 	stage.tx = tx
+	retainedHosts := make(map[string]struct{})
+	owner := strconv.FormatInt(ownerTaskID, 10)
 	for _, h := range unique {
-		n, err := t.deleteWhere(tx, `host=?`, h)
+		where := `host=?`
+		args := []any{h}
+		if ownerTaskID > 0 {
+			// Asset-derived hosts predate per-exchange ownership. Keep the historical
+			// unowned cleanup, but never delete another task's explicit evidence.
+			where = `host=? AND (task_id=? OR task_id='')`
+			args = append(args, owner)
+		}
+		n, err := t.deleteWhere(tx, where, args...)
 		if err != nil {
 			return fail(err)
 		}
 		stage.deleted += n
+		if ownerTaskID > 0 {
+			var retained bool
+			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM exchanges WHERE host=?)`, h).Scan(&retained); err != nil {
+				return fail(err)
+			}
+			if retained {
+				retainedHosts[h] = struct{}{}
+			}
+		}
 	}
 
-	stage.stageDir, stage.moves, err = t.stageTreesForArchive(legacy, unique, archiveID, taskID)
+	// Legacy host trees are shared by every exchange on that host. If another
+	// task's rows remain, retaining the whole tree is safer than orphaning its
+	// on-disk bodies; owned rows above were still removed from the index.
+	cleanupHosts := make([]string, 0, len(unique))
+	cleanupLegacy := make([]string, 0, len(legacy))
+	for _, h := range unique {
+		if _, retained := retainedHosts[h]; retained {
+			continue
+		}
+		cleanupHosts = append(cleanupHosts, h)
+		if dir, ok := legacy[h]; ok {
+			cleanupLegacy = append(cleanupLegacy, dir)
+		}
+	}
+	// A committed archive must journal owner-scoped SQL deletion even when a
+	// shared host tree is retained. Without that journal, crash recovery would
+	// roll back this transaction and leave the archived task's rows in SQLite.
+	journalHosts := cleanupHosts
+	if archiveID > 0 {
+		journalHosts = unique
+	}
+	stage.stageDir, stage.moves, err = t.stageTreesForArchive(cleanupLegacy, journalHosts, archiveID, taskID)
 	if err != nil {
 		return fail(err)
 	}
@@ -2728,7 +2820,7 @@ func (t *Traffic) RecoverHostDeleteStages(archiveCommitted func(int64, int64) (b
 			}
 			continue
 		}
-		if err := t.deleteArchivedHosts(journal.Hosts); err != nil {
+		if err := t.deleteArchivedHosts(journal.Hosts, journal.TaskID, journal.Version >= hostDeleteStageJournalVersionTaskWide); err != nil {
 			errs = append(errs, err)
 			continue
 		}
@@ -2760,14 +2852,29 @@ func (t *Traffic) hostsHaveNoExchanges(hosts []string) (bool, error) {
 	return true, nil
 }
 
-func (t *Traffic) deleteArchivedHosts(hosts []string) error {
+func (t *Traffic) deleteArchivedHosts(hosts []string, taskID int64, taskWide bool) error {
 	tx, err := t.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck
+	owner := strconv.FormatInt(taskID, 10)
 	for _, host := range hosts {
-		if _, err := t.deleteWhere(tx, `host=?`, host); err != nil {
+		where := `host=?`
+		args := []any{host}
+		if taskID > 0 {
+			where = `host=? AND (task_id=? OR task_id='')`
+			args = append(args, owner)
+		}
+		if _, err := t.deleteWhere(tx, where, args...); err != nil {
+			return err
+		}
+	}
+	if taskWide && taskID > 0 {
+		// Match a v2 staged archive: owned replay evidence can exist without an
+		// asset host and must follow the same commit outcome. Base v1 journals did
+		// not archive that evidence and deliberately never enter this branch.
+		if _, err := t.deleteWhere(tx, `task_id=?`, owner); err != nil {
 			return err
 		}
 	}

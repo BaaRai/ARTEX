@@ -41,12 +41,60 @@ func TestRunnerHealthReportsTrackedTaskIDs(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if !got.OK || !got.Docker || got.Workers != 3 {
+	if !got.OK || !got.Docker || got.CaptureReturnProxy || got.Workers != 3 {
 		t.Fatalf("unexpected health: %+v", got)
 	}
 	want := []string{"12", "42", "retest-9"}
 	if !reflect.DeepEqual(got.TaskIDs, want) {
 		t.Fatalf("TaskIDs=%v want %v", got.TaskIDs, want)
+	}
+}
+
+func TestRunnerHealthRequiresVerifiedCaptureReturnProxyImage(t *testing.T) {
+	t.Run("daemon unavailable", func(t *testing.T) {
+		backend := NewDockerBackend(DockerConfig{SocketPath: t.TempDir() + "/missing.sock"})
+		rs := &RunnerServer{backend: backend}
+		rec := httptest.NewRecorder()
+		rs.handleHealth(rec, httptest.NewRequest(http.MethodGet, "/v1/health", nil))
+		var got HealthResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Code != http.StatusConflict || got.CaptureReturnProxy {
+			t.Fatalf("status=%d capture_return_proxy=%t; an unreachable image cannot prove routing support", rec.Code, got.CaptureReturnProxy)
+		}
+	})
+	t.Run("no capture upstream", func(t *testing.T) {
+		backend, _ := newCaptureBackend(t, &captureDocker{}, "")
+		rs := &RunnerServer{backend: backend}
+		rec := httptest.NewRecorder()
+		rs.handleHealth(rec, httptest.NewRequest(http.MethodGet, "/v1/health", nil))
+		var got HealthResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Code != http.StatusOK || got.CaptureReturnProxy {
+			t.Fatalf("status=%d capture_return_proxy=%t; routing requires a configured capture upstream", rec.Code, got.CaptureReturnProxy)
+		}
+	})
+	for _, tc := range []struct {
+		name   string
+		legacy bool
+		want   bool
+	}{{"current proxy image", false, true}, {"legacy proxy image", true, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend, _ := newCaptureBackend(t, &captureDocker{legacyProxyImage: tc.legacy}, "artex:8788")
+			rs := &RunnerServer{backend: backend}
+			rec := httptest.NewRecorder()
+			rs.handleHealth(rec, httptest.NewRequest(http.MethodGet, "/v1/health", nil))
+			var got HealthResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if rec.Code != http.StatusOK || got.CaptureReturnProxy != tc.want {
+				t.Fatalf("status=%d capture_return_proxy=%t, want %t", rec.Code, got.CaptureReturnProxy, tc.want)
+			}
+		})
 	}
 }
 

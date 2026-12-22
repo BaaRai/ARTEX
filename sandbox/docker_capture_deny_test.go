@@ -3,9 +3,7 @@ package sandbox
 import (
 	"context"
 	"encoding/json"
-	"net"
 	"net/http"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -33,11 +31,7 @@ func (f *captureExecDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func newCaptureExecBackend(t *testing.T, f *captureExecDocker, upstream string) *DockerBackend {
 	t.Helper()
-	sock := filepath.Join(t.TempDir(), "docker.sock")
-	ln, err := net.Listen("unix", sock)
-	if err != nil {
-		t.Fatal(err)
-	}
+	sock, ln := fakeDockerSocket(t)
 	srv := &http.Server{Handler: f}
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(func() { _ = srv.Close(); _ = ln.Close() })
@@ -97,8 +91,9 @@ func TestDockerCaptureExecPreservesDenyRules(t *testing.T) {
 	if !slices.Equal(gotFirst, firstRules) {
 		t.Fatalf("first ARTEX_DENY_RULES = %+v, want %+v", gotFirst, firstRules)
 	}
+	captureHashSuffix := "|capture=artex:8788|" + DefaultCaptureNet + "|token-1|" + `""|insecure-upstream-proxy-tls=false`
 	firstHash := b.tasks["t-cap-deny"].scopeHash
-	wantFirstHash := scopeFingerprint([]string{"allowed.example"}, nil, firstRules) + "|capture=artex:8788|" + DefaultCaptureNet + "|token-1"
+	wantFirstHash := scopeFingerprint([]string{"allowed.example"}, nil, firstRules) + captureHashSuffix
 	if firstHash != wantFirstHash {
 		t.Fatalf("first scopeHash = %q, want %q", firstHash, wantFirstHash)
 	}
@@ -125,7 +120,7 @@ func TestDockerCaptureExecPreservesDenyRules(t *testing.T) {
 	if secondHash == firstHash {
 		t.Fatalf("scopeHash did not change after deny rule update: %q", secondHash)
 	}
-	wantSecondHash := scopeFingerprint([]string{"allowed.example"}, nil, secondRules) + "|capture=artex:8788|" + DefaultCaptureNet + "|token-1"
+	wantSecondHash := scopeFingerprint([]string{"allowed.example"}, nil, secondRules) + captureHashSuffix
 	if secondHash != wantSecondHash {
 		t.Fatalf("second scopeHash = %q, want %q", secondHash, wantSecondHash)
 	}

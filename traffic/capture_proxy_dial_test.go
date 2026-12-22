@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -65,6 +66,13 @@ func TestHTTPProxyDialerConnectsToPinnedAddress(t *testing.T) {
 	}
 }
 
+func httpsProxyRoots(t *testing.T, proxy *httptest.Server) *x509.CertPool {
+	t.Helper()
+	roots := x509.NewCertPool()
+	roots.AddCert(proxy.Certificate())
+	return roots
+}
+
 // The production default must reject an HTTPS proxy certificate that the
 // system trust pool does not contain.
 func TestHTTPSProxyDialerRejectsUntrustedProxyTLSByDefault(t *testing.T) {
@@ -78,15 +86,65 @@ func TestHTTPSProxyDialerRejectsUntrustedProxyTLSByDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	connect := func(context.Context, string, string) (net.Conn, error) {
-		return net.Dial("tcp", proxy.Listener.Addr().String())
+	dialer := &net.Dialer{}
+	conn, err := dialHTTPUpstreamProxy(t.Context(), u, "203.0.113.7:443", dialer.DialContext)
+	if conn != nil {
+		_ = conn.Close()
+		t.Fatal("HTTPS proxy with an untrusted certificate was accepted")
 	}
-	_, err = dialHTTPUpstreamProxy(t.Context(), u, "203.0.113.7:443", connect)
-	if err == nil {
-		t.Fatal("expected TLS verification error for untrusted HTTPS proxy certificate")
+	if err == nil || err.Error() != "global egress proxy: TLS handshake failed" {
+		t.Fatalf("untrusted HTTPS proxy error = %v", err)
 	}
-	if got := err.Error(); got != "global egress proxy: TLS handshake failed" {
-		t.Fatalf("unexpected error: %v", err)
+}
+
+func TestHTTPSProxyDialerRejectsWrongHostname(t *testing.T) {
+	proxy := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer proxy.Close()
+	u, err := url.Parse(proxy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, port, err := net.SplitHostPort(u.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.Host = "localhost:" + port
+	connect := func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, proxy.Listener.Addr().String())
+	}
+
+	conn, err := dialHTTPUpstreamProxyWithRootCAs(t.Context(), u, "203.0.113.7:443", connect, httpsProxyRoots(t, proxy))
+	if conn != nil {
+		_ = conn.Close()
+		t.Fatal("HTTPS proxy certificate for another hostname was accepted")
+	}
+	if err == nil || err.Error() != "global egress proxy: TLS handshake failed" {
+		t.Fatalf("wrong-hostname HTTPS proxy error = %v", err)
+	}
+}
+
+func TestHTTPSProxyDialerAcceptsTrustedProxyAndConnects(t *testing.T) {
+	seen := make(chan string, 1)
+	proxy := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen <- fmt.Sprintf("%s %s", r.Method, r.Host)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer proxy.Close()
+	u, err := url.Parse(proxy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dialer := &net.Dialer{}
+	conn, err := dialHTTPUpstreamProxyWithRootCAs(t.Context(), u, "203.0.113.7:443", dialer.DialContext, httpsProxyRoots(t, proxy))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+	if got := <-seen; got != "CONNECT 203.0.113.7:443" {
+		t.Fatalf("HTTPS proxy request = %q", got)
 	}
 }
 

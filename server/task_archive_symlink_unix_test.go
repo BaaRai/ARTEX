@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	pgdb "github.com/Autumn-27/artex/db"
@@ -240,10 +241,19 @@ func TestTaskArchivePackageKeepsNonUTF8Names(t *testing.T) {
 	payload, _ := archiveSymlinkFixture(t)
 	dir := filepath.Join(payload, "main", "\xfe-dir")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
+		// APFS rejects malformed UTF-8 with EILSEQ, but other filesystems mounted
+		// on Darwin can support arbitrary pathname bytes. Skip only when the
+		// filesystem proves it cannot create the fixture, not for all of Darwin.
+		if errors.Is(err, syscall.EILSEQ) {
+			t.Skipf("filesystem cannot create non-UTF-8 pathnames: %v", err)
+		}
 		t.Fatal(err)
 	}
 	for _, path := range []string{filepath.Join(payload, "main", "\xff\xfe.txt"), filepath.Join(dir, "inner.txt")} {
 		if err := os.WriteFile(path, []byte("body"), 0o600); err != nil {
+			if errors.Is(err, syscall.EILSEQ) {
+				t.Skipf("filesystem cannot create non-UTF-8 pathnames: %v", err)
+			}
 			t.Fatal(err)
 		}
 	}

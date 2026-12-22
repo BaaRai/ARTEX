@@ -3,7 +3,6 @@ package sandbox
 import (
 	"context"
 	"encoding/json"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -17,11 +16,7 @@ import (
 // newFakeDockerBackend but lets the test control WorkspaceRoot/AuditRoot/KeysRoot.
 func newExtraBindsBackend(t *testing.T, cfg DockerConfig, f http.Handler) *DockerBackend {
 	t.Helper()
-	sock := filepath.Join(t.TempDir(), "docker.sock")
-	ln, err := net.Listen("unix", sock)
-	if err != nil {
-		t.Fatal(err)
-	}
+	sock, ln := fakeDockerSocket(t)
 	srv := &http.Server{Handler: f}
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(func() {
@@ -170,8 +165,12 @@ func TestBuildExtraBindPolicyRefusesSymlinkResolvedArtexDir(t *testing.T) {
 	if !pathInSlice(p.refusedHostRoots, symWS) {
 		t.Fatalf("refusedHostRoots missing the lexical workspace root %q: %v", symWS, p.refusedHostRoots)
 	}
-	if !pathInSlice(p.refusedHostRoots, realWS) {
-		t.Fatalf("refusedHostRoots missing the symlink-resolved workspace root %q: %v", realWS, p.refusedHostRoots)
+	resolvedWS, err := filepath.EvalSymlinks(realWS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !pathInSlice(p.refusedHostRoots, resolvedWS) {
+		t.Fatalf("refusedHostRoots missing the symlink-resolved workspace root %q: %v", resolvedWS, p.refusedHostRoots)
 	}
 }
 

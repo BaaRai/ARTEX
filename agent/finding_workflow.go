@@ -119,15 +119,16 @@ func findingBindingOffToolNote(toolName string) string {
 // finding reporter agent must never receive, even if misbound in the DB. The
 // reporter verifies already-recorded evidence and writes the report only.
 var reporterForbiddenTools = map[string]bool{
-	"Bash":        true,
-	"WebFetch":    true,
-	"WebSearch":   true,
-	"web_search":  true,
-	"shell_open":  true,
-	"shell_send":  true,
-	"shell_read":  true,
-	"shell_close": true,
-	"shell_list":  true,
+	"Bash":           true,
+	"WebFetch":       true,
+	"WebSearch":      true,
+	"web_search":     true,
+	"shell_open":     true,
+	"shell_send":     true,
+	"shell_read":     true,
+	"shell_close":    true,
+	"shell_list":     true,
+	"traffic_replay": true,
 }
 
 func isReporterForbiddenTool(agentKey, toolName string) bool {
@@ -282,7 +283,6 @@ func (t *ToolSet) findingRefsFromHint(hintID int64, explicit []db.TrafficRef) ([
 	return db.NormalizeTrafficRefs(append(append([]db.TrafficRef{}, explicit...), payload.Refs...))
 }
 
-// findingVerificationGuidance tells the report writer how to declare proof
-// (S1). The server downgrades any finding whose declaration does not hold up,
-// so the agent must never state a level or quote it cannot read in the bound body.
-const findingVerificationGuidance = "\n\n**Verification (S1)**: when you call update_finding_report, also declare poe_level (0-4) and evidence_quotes. poe_level 1 = error, timing or response variation; 2 = structural manipulation (boolean, UNION, parser difference); 3 = actual data extracted; 4 = critical impact (admin credentials, code execution). L3 is the minimum for a verified finding. evidence_quotes must be exact lines copied from a bound proof or verification response body (read it with get_finding_traffic first), never from memory or from the report text; the server checks each quote verbatim after whitespace normalization. If you cannot quote the proof, omit the quotes: the finding then stays unverified, which is acceptable. Do not raise poe_level to get a verified status."
+// findingVerificationGuidance tells the report writer how to reference proof.
+// The server validates each modality and downgrades unsupported declarations.
+const findingVerificationGuidance = "\n\n**Verification**: for legacy or explicit http_response evidence, update_finding_report uses poe_level (0-4) and evidence_quotes. poe_level 1 = error, timing or response variation; 2 = structural manipulation (boolean, UNION, parser difference); 3 = actual data extracted; 4 = critical impact (admin credentials, code execution). L3 is the minimum for verified HTTP evidence. evidence_quotes must be exact lines copied from a bound proof or verification response body (read it with get_finding_traffic first), never from memory or from the report text; the server checks each quote verbatim after whitespace normalization. For an actually observed DNSLog blind/OOB callback, instead pass verification_evidence={kind:\"oob_callback\",activity_id:<stable recorded activity ID>,allocation_id:<its recorded allocation ID>}; poe_level and response quotes are not required and do not prove impact. The server accepts that kind only when the recorded activity's task/allocation, producing intent, captured target and payload_class correlate to the finding and its affected assets, and the callback is not already bound to another finding; a declaration, response quotation, or report statement alone stays unverified. Do not guess references. Other kinds, including command/activity-output declarations, are not currently supported. If proof is absent or incompatible, leave the finding unverified rather than raising poe_level."

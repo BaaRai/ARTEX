@@ -27,6 +27,7 @@ func TestFindingWorkflowStripsExecutionAndProbingToolsFromReporter(t *testing.T)
 				dummyTool("shell_read"),
 				dummyTool("shell_close"),
 				dummyTool("shell_list"),
+				dummyTool("traffic_replay"),
 				dummyTool("get_finding_traffic"),
 				dummyTool("update_finding_report"),
 			}
@@ -41,6 +42,9 @@ func TestFindingWorkflowStripsExecutionAndProbingToolsFromReporter(t *testing.T)
 					t.Errorf("reporter must not receive %q (bindingOn=%v)", forbidden, bindingOn)
 				}
 			}
+			if gotReporter["traffic_replay"] {
+				t.Errorf("reporter must not receive traffic_replay (bindingOn=%v)", bindingOn)
+			}
 			if !gotReporter["get_finding_traffic"] || !gotReporter["update_finding_report"] {
 				t.Errorf("reporter lost evidence/reporting tools: %+v", gotReporter)
 			}
@@ -50,7 +54,7 @@ func TestFindingWorkflowStripsExecutionAndProbingToolsFromReporter(t *testing.T)
 			for _, tl := range workerTools {
 				gotWorker[tl.Name()] = true
 			}
-			for _, keep := range []string{"Bash", "WebFetch", "shell_open"} {
+			for _, keep := range []string{"Bash", "WebFetch", "shell_open", "traffic_replay"} {
 				if !gotWorker[keep] {
 					t.Errorf("worker should keep %q (bindingOn=%v)", keep, bindingOn)
 				}

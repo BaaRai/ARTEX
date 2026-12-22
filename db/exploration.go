@@ -1537,21 +1537,22 @@ RETURNING id`, s.expID, a.NodeID, utf8Clean(a.Worker), utf8Clean(a.Kind), utf8Cl
 	return id, err
 }
 
-func (s *ExplorationStore) appendActivityCtx(ctx context.Context, tx *sql.Tx, a Activity) (int64, error) {
+func (s *ExplorationStore) appendActivityCtx(ctx context.Context, tx *sql.Tx, a Activity) (int64, time.Time, error) {
 	metadata := a.Metadata
 	if len(metadata) == 0 {
 		metadata = json.RawMessage(`{}`)
 	}
 	var id int64
+	var createdAt time.Time
 	err := tx.QueryRowContext(ctx, `
 INSERT INTO activity(exploration_id, node_id, worker, kind, tool, tool_use_id, is_error, summary, detail, metadata, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, main_seg)
 VALUES ($1,$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),NULLIF($6,''),$7,NULLIF($8,''),NULLIF($9,''),$10,$11,$12,$13,$14,$15)
-RETURNING id`, s.expID, a.NodeID, utf8Clean(a.Worker), utf8Clean(a.Kind), utf8Clean(a.Tool), utf8Clean(a.ToolUseID), a.IsError, utf8Clean(a.Summary), utf8Clean(a.Detail),
-		jsonbClean(metadata), a.InputTokens, a.OutputTokens, a.CacheReadTokens, a.CacheWriteTokens, a.MainSeg).Scan(&id)
-	return id, err
+RETURNING id, created_at`, s.expID, a.NodeID, utf8Clean(a.Worker), utf8Clean(a.Kind), utf8Clean(a.Tool), utf8Clean(a.ToolUseID), a.IsError, utf8Clean(a.Summary), utf8Clean(a.Detail),
+		jsonbClean(metadata), a.InputTokens, a.OutputTokens, a.CacheReadTokens, a.CacheWriteTokens, a.MainSeg).Scan(&id, &createdAt)
+	return id, createdAt, err
 }
 
-func (s *ExplorationStore) taskActiveForOOBTx(ctx context.Context, tx *sql.Tx, taskID int64, forShare bool) (bool, error) {
+func (s *ExplorationStore) taskStateForOOBTx(ctx context.Context, tx *sql.Tx, taskID int64, forShare bool) (alive, active bool, err error) {
 	query := `SELECT status, paused, queued, deleted_at IS NULL
 FROM tasks
 WHERE id=$1 AND exploration_id=$2
@@ -1563,35 +1564,44 @@ WHERE id=$1 AND exploration_id=$2
 FOR SHARE`
 	}
 	var status string
-	var paused, queued, alive bool
-	err := tx.QueryRowContext(ctx, query, taskID, s.expID).Scan(&status, &paused, &queued, &alive)
+	var paused, queued bool
+	err = tx.QueryRowContext(ctx, query, taskID, s.expID).Scan(&status, &paused, &queued, &alive)
 	if err == sql.ErrNoRows {
-		return false, nil
+		return false, false, nil
 	}
-	if err != nil {
-		return false, err
+	if err != nil || !alive {
+		return alive, false, err
 	}
-	if !alive || paused || queued {
-		return false, nil
-	}
-	return status == "created" || status == "running", nil
+	active = !paused && !queued && (status == "created" || status == "running")
+	return true, active, nil
 }
 
-// RecordDNSLogOOBTx atomically writes an asynchronous DNSLog OOB callback
-// activity, its observed target_response fact, and optional intent link inside
-// one transaction. It verifies that the owning task row is still active both
-// before writing (FOR KEY SHARE, so concurrent pause is not blocked while a
-// write waits on another lock) and right before commit (FOR SHARE, observing
-// any concurrent pause, terminal transition, or deletion). When commitFn is
-// non-nil, it is invoked right before commit to check in-memory pause/delete
-// barriers and call txCommit; returning (false, nil) rolls back all writes.
+// DNSLogOOBActivityRef is the stable reference embedded in late-callback review
+// activities. It deliberately identifies recorded evidence, not a confirmed
+// vulnerability; proof validators can resolve the scoped activity by its ID.
+func DNSLogOOBActivityRef(activityID int64) string {
+	if activityID <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("dnslog-oob:activity:%d", activityID)
+}
+
+// RecordDNSLogOOBTx atomically writes an asynchronous DNSLog OOB callback.
+// Active tasks retain the original activity + observed target_response fact +
+// optional intent link. Paused/terminal tasks instead get one pending-review
+// activity with no fact or edge, leaving graph lifecycle rules unchanged.
+// lateOnly forces review mode when an in-memory pause wins over the database
+// state. The task must remain the live owner of this exploration throughout.
+// commitFn runs immediately before commit and must call txCommit; returning
+// (false, nil) rolls back every write.
 func (s *ExplorationStore) RecordDNSLogOOBTx(
 	ctx context.Context,
 	taskID int64,
 	act Activity,
 	factPayload map[string]any,
 	intentID int64,
-	commitFn func(actID, factID int64, txCommit func() error) (bool, error),
+	lateOnly bool,
+	commitFn func(act Activity, factID int64, late bool, txCommit func() error) (bool, error),
 ) (actID int64, factID int64, committed bool, err error) {
 	if s == nil || s.db == nil || taskID <= 0 {
 		return 0, 0, false, nil
@@ -1608,9 +1618,56 @@ func (s *ExplorationStore) RecordDNSLogOOBTx(
 	}
 	defer tx.Rollback()
 
-	active, err := s.taskActiveForOOBTx(ctx, tx, taskID, false)
-	if err != nil || !active {
+	alive, _, err := s.taskStateForOOBTx(ctx, tx, taskID, false)
+	if err != nil || !alive {
 		return 0, 0, false, err
+	}
+
+	if strings.HasPrefix(act.ToolUseID, "dnslog-oob:v1:") {
+		// A lost commit acknowledgement cannot reveal whether this batch reached
+		// PostgreSQL. Serialize its stable identity and reconcile an existing row
+		// before deciding to append anything; never blindly insert a second fact.
+		identityLock := strconv.FormatInt(s.expID, 10) + "|" + act.ToolUseID
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, identityLock); err != nil {
+			return 0, 0, false, err
+		}
+		existing, err := recordedOOBActivityByIdentity(ctx, tx, s.expID, OOBCallbackToolDNSLog, act.ToolUseID)
+		if err != nil {
+			return 0, 0, false, err
+		}
+		if existing != nil {
+			act = *existing
+			actID = act.ID
+			alive, active, err := s.taskStateForOOBTx(ctx, tx, taskID, true)
+			if err != nil || !alive {
+				return 0, 0, false, err
+			}
+			late := lateOnly || act.Kind == ActivityKindOOBCallbackReview || !active
+			if act.Kind != ActivityKindOOBCallbackReview {
+				err = tx.QueryRowContext(ctx, `SELECT id FROM exploration_nodes
+					WHERE exploration_id=$1 AND kind=$2 AND origin='dnslog'
+					AND payload->>'provenance_activity_id'=$3 ORDER BY id LIMIT 1`,
+					s.expID, KindFact, strconv.FormatInt(actID, 10)).Scan(&factID)
+				if errors.Is(err, sql.ErrNoRows) {
+					return 0, 0, false, fmt.Errorf("recorded OOB callback %d has no observed fact", actID)
+				}
+				if err != nil {
+					return 0, 0, false, err
+				}
+			}
+			if err := ctx.Err(); err != nil {
+				return 0, 0, false, err
+			}
+			if commitFn != nil {
+				ok, err := commitFn(act, factID, late, tx.Commit)
+				if err != nil || !ok {
+					return 0, 0, false, err
+				}
+			} else if err := tx.Commit(); err != nil {
+				return 0, 0, false, err
+			}
+			return actID, factID, true, nil
+		}
 	}
 
 	linkIntent := false
@@ -1626,49 +1683,86 @@ func (s *ExplorationStore) RecordDNSLogOOBTx(
 		}
 	}
 
-	actID, err = s.appendActivityCtx(ctx, tx, act)
+	actID, createdAt, err := s.appendActivityCtx(ctx, tx, act)
 	if err != nil {
 		return 0, 0, false, err
 	}
+	act.ID = actID
+	act.CreatedAt = createdAt
 
-	payload := make(map[string]any, len(factPayload)+2)
-	for k, v := range factPayload {
-		payload[k] = v
-	}
-	if actID > 0 {
-		payload["provenance"] = "recorded_activity"
-		payload["provenance_activity_id"] = actID
-	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
+	alive, active, err := s.taskStateForOOBTx(ctx, tx, taskID, true)
+	if err != nil || !alive {
 		return 0, 0, false, err
 	}
-	if err := tx.QueryRowContext(ctx, `
-INSERT INTO exploration_nodes(exploration_id, kind, payload, priority, state, origin)
-VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
-		s.expID, KindFact, string(jsonbClean(raw)), 0, "confirmed", "dnslog").Scan(&factID); err != nil {
-		return 0, 0, false, err
-	}
-
-	if linkIntent {
+	late := lateOnly || !active
+	if late {
+		eventRef := DNSLogOOBActivityRef(actID)
+		metadataFields := map[string]any{}
+		_ = json.Unmarshal(act.Metadata, &metadataFields)
+		metadataFields["late_callback"] = true
+		metadataFields["review_status"] = "pending"
+		metadataFields["recorded_event_ref"] = eventRef
+		metadataFields["finding_verification_ref"] = eventRef
+		metadataFields["review_payload"] = factPayload
+		metadata, marshalErr := json.Marshal(metadataFields)
+		if marshalErr != nil {
+			return 0, 0, false, marshalErr
+		}
+		act.Kind = ActivityKindOOBCallbackReview
+		if act.Summary == "" {
+			act.Summary = "Late OOB DNSLog callback"
+		} else {
+			act.Summary = "Late " + act.Summary
+		}
+		detailLines := make([]string, 0, 3)
+		if act.Detail != "" {
+			detailLines = append(detailLines, act.Detail)
+		}
+		detailLines = append(detailLines, "late_callback_review=pending", "finding_verification_ref="+eventRef)
+		act.Detail = strings.Join(detailLines, "\n")
+		act.Metadata = metadata
 		if _, err := tx.ExecContext(ctx, `
-INSERT INTO exploration_edges(exploration_id, src_id, rel, dst_id) VALUES ($1,$2,$3,$4)
-ON CONFLICT (exploration_id, src_id, rel, dst_id) DO NOTHING`,
-			s.expID, intentID, RelYields, factID); err != nil {
+UPDATE activity
+SET kind=$3,
+    summary=NULLIF($4,''),
+    detail=NULLIF($5,''),
+    metadata=$6
+WHERE id=$1 AND exploration_id=$2`, actID, s.expID, act.Kind, act.Summary, act.Detail, jsonbClean(act.Metadata)); err != nil {
 			return 0, 0, false, err
 		}
-	}
+	} else {
+		payload := make(map[string]any, len(factPayload)+2)
+		for k, v := range factPayload {
+			payload[k] = v
+		}
+		payload["provenance"] = "recorded_activity"
+		payload["provenance_activity_id"] = actID
+		raw, marshalErr := json.Marshal(payload)
+		if marshalErr != nil {
+			return 0, 0, false, marshalErr
+		}
+		if err := tx.QueryRowContext(ctx, `
+INSERT INTO exploration_nodes(exploration_id, kind, payload, priority, state, origin)
+VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+			s.expID, KindFact, string(jsonbClean(raw)), 0, "confirmed", "dnslog").Scan(&factID); err != nil {
+			return 0, 0, false, err
+		}
 
-	active, err = s.taskActiveForOOBTx(ctx, tx, taskID, true)
-	if err != nil || !active {
-		return 0, 0, false, err
+		if linkIntent {
+			if _, err := tx.ExecContext(ctx, `
+INSERT INTO exploration_edges(exploration_id, src_id, rel, dst_id) VALUES ($1,$2,$3,$4)
+ON CONFLICT (exploration_id, src_id, rel, dst_id) DO NOTHING`,
+				s.expID, intentID, RelYields, factID); err != nil {
+				return 0, 0, false, err
+			}
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return 0, 0, false, err
 	}
 
 	if commitFn != nil {
-		ok, err := commitFn(actID, factID, tx.Commit)
+		ok, err := commitFn(act, factID, late, tx.Commit)
 		if err != nil || !ok {
 			return 0, 0, false, err
 		}
@@ -2897,21 +2991,22 @@ AND `+traceSearchWhere("", includeDetail, "$3")+` ORDER BY id LIMIT $4`, s.expID
 	return scanTrace(rows)
 }
 
-// ActivityByIDs loads full detail for specific step ids (the trace drill-down),
-// scoped to this exploration. thinking rows are skipped (never returned, even if
-// their id is asked for). Order is ascending id, not the input order.
+// ActivityByIDs loads full detail and recorded metadata for specific step ids
+// (the trace drill-down and typed finding-evidence checks), scoped to this
+// exploration. thinking rows are skipped (never returned, even if their id is
+// asked for). Order is ascending id, not the input order.
 func (s *ExplorationStore) ActivityByIDs(ids []int64) ([]Activity, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
 	marks, args := inListArgs(s.expID, ids)
-	return queryList(s.db, scanActivityDetail, `SELECT id, node_id, COALESCE(kind,''), COALESCE(tool,''), is_error, COALESCE(detail,'')
+	return queryList(s.db, scanActivityDetail, `SELECT id, node_id, COALESCE(worker,''), COALESCE(kind,''), COALESCE(tool,''), is_error, COALESCE(detail,''), metadata
 FROM activity WHERE exploration_id=$1 AND kind<>'thinking' AND id IN (`+marks+`) ORDER BY id`, args...)
 }
 
 func scanActivityDetail(rows *sql.Rows) (Activity, error) {
 	var a Activity
-	err := rows.Scan(&a.ID, &a.NodeID, &a.Kind, &a.Tool, &a.IsError, &a.Detail)
+	err := rows.Scan(&a.ID, &a.NodeID, &a.Worker, &a.Kind, &a.Tool, &a.IsError, &a.Detail, &a.Metadata)
 	return a, err
 }
 
@@ -2924,7 +3019,7 @@ func (s *ExplorationStore) ActivityByIDsForTerminalIntents(ids []int64) ([]Activ
 		return nil, nil
 	}
 	marks, args := inListArgs(s.expID, ids)
-	return queryList(s.db, scanActivityDetail, `SELECT a.id, a.node_id, COALESCE(a.kind,''), COALESCE(a.tool,''), a.is_error, COALESCE(a.detail,'')
+	return queryList(s.db, scanActivityDetail, `SELECT a.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''), COALESCE(a.tool,''), a.is_error, COALESCE(a.detail,''), a.metadata
 	FROM activity a
 	JOIN exploration_nodes n ON n.id=a.node_id AND n.exploration_id=a.exploration_id
 		WHERE a.exploration_id=$1 AND a.kind NOT IN ('thinking','usage') AND n.kind='intent'

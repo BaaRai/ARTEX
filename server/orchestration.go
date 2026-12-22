@@ -43,6 +43,9 @@ func jsonResult(v any) (actool.Result, error) {
 func (s *Server) hostTools(ctx context.Context) ([]actool.CoreTool, map[string][]string) {
 	tools := append(s.m.HostTools(), s.orchestrationTools()...)
 	tools = append(tools, s.dnslogTool())
+	if s.m.traffic != nil && s.m.TrafficEnabled() {
+		tools = append(tools, s.trafficReplayTool())
+	}
 	if s.m != nil && s.m.oob != nil && s.m.oob.store != nil {
 		tools = append(tools, s.oobProbeTool())
 	}
@@ -511,16 +514,22 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			"finding_id":       map[string]any{"type": "integer", "description": "target vulnerability id (the id returned by report_finding)"},
 			"report":           strParam("full report text, Markdown format"),
 			"evidence_version": map[string]any{"type": "integer", "description": "evidence version returned by get_finding_traffic; prevents the report from overwriting newer evidence changes"},
-			"poe_level":        map[string]any{"type": "integer", "description": "proof-of-exploitation level 0-4: 1 error/timing/response variation, 2 structural manipulation, 3 actual data extracted, 4 critical impact. L3 is the minimum for verified. Omit or 0 when not proven."},
-			"evidence_quotes":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "exact lines copied from a bound proof/verification response body (get_finding_traffic). Never from memory; the server checks each one verbatim after whitespace normalization."},
+			"poe_level":        map[string]any{"type": "integer", "description": "proof-of-exploitation level 0-4: 1 error/timing/response variation, 2 structural manipulation, 3 actual data extracted, 4 critical impact. L3 is the minimum for verified HTTP evidence. Ignored for oob_callback, whose observation does not establish impact."},
+			"evidence_quotes":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "exact lines copied from a bound proof/verification response body (get_finding_traffic), used only for http_response/legacy verification. Never from memory; the server checks each one verbatim after whitespace normalization."},
+			"verification_evidence": objSchema(map[string]any{
+				"kind":          map[string]any{"type": "string", "enum": []string{verificationEvidenceHTTPResponse, verificationEvidenceOOBCallback}, "description": "evidence modality; omit this object for the legacy HTTP contract"},
+				"activity_id":   map[string]any{"type": "integer", "description": "oob_callback only: stable ID of the server-recorded callback activity in this finding's task or authorized linked scope"},
+				"allocation_id": strParam("oob_callback only: opaque allocation ID recorded with the callback; the server requires an exact match"),
+			}, "kind"),
 		}, "finding_id", "report"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
-				EvidenceVersion *int64          `json:"evidence_version"`
-				FindingID       json.RawMessage `json:"finding_id"`
-				Report          string          `json:"report"`
-				PoELevel        *int            `json:"poe_level"`
-				EvidenceQuotes  []string        `json:"evidence_quotes"`
+				EvidenceVersion      *int64                       `json:"evidence_version"`
+				FindingID            json.RawMessage              `json:"finding_id"`
+				Report               string                       `json:"report"`
+				PoELevel             *int                         `json:"poe_level"`
+				EvidenceQuotes       []string                     `json:"evidence_quotes"`
+				VerificationEvidence *findingVerificationEvidence `json:"verification_evidence"`
 			}
 			_ = json.Unmarshal(in, &a)
 			nodeID := parseProfileID(a.FindingID) // reuses the "number or numeric string" parser
@@ -565,15 +574,40 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			}
 			// The report is saved above; verification only decides the status. A
 			// downgrade is recorded and reported, never used to drop the report.
-			status, note := s.assessFindingVerification(ctx, findingID, poe, a.EvidenceQuotes)
-			if err := s.m.pg.SetFindingVerification(findingID, status, poe, note); err != nil {
-				return actool.Errorf("report saved, but verification not recorded: " + err.Error()), nil
-			}
-			msg := fmt.Sprintf("finding %d report updated (%d chars)\nverification: %s", nodeID, len(a.Report), status)
-			if status == db.VerificationVerified {
-				msg += fmt.Sprintf(" (POE L%d)", poe)
+			assessment := s.assessFindingVerification(ctx, findingID, findingVerificationInput{
+				evidence: a.VerificationEvidence,
+				poe:      poe,
+				quotes:   a.EvidenceQuotes,
+			})
+			var verificationErr error
+			if assessment.oobActivityID > 0 {
+				verificationErr = s.m.pg.VerifyFindingWithRecordedOOBCallback(ctx, findingID, assessment.oobActivityID, assessment.oobExpectation)
+				if errors.Is(verificationErr, db.ErrOOBCallbackAlreadyBound) || errors.Is(verificationErr, db.ErrOOBCallbackCorrelationChanged) {
+					// A concurrent reporter won the claim or a correlation changed
+					// after assessment. Downgrade rather than leave stale verification.
+					assessment = findingVerificationAssessment{status: db.VerificationUnverified, note: verificationErr.Error()}
+					verificationErr = s.m.pg.SetFindingVerification(findingID, assessment.status, assessment.poe, assessment.note)
+				}
 			} else {
-				msg += " - " + note + "\nwarning: the report is saved but the finding is not verified. To reach verified, declare poe_level 3 or 4 and pass exact quotes copied from a bound proof/verification response body."
+				verificationErr = s.m.pg.SetFindingVerification(findingID, assessment.status, assessment.poe, assessment.note)
+			}
+			if verificationErr != nil {
+				return actool.Errorf("report saved, but verification not recorded: " + verificationErr.Error()), nil
+			}
+			msg := fmt.Sprintf("finding %d report updated (%d chars)\nverification: %s", nodeID, len(a.Report), assessment.status)
+			if assessment.status == db.VerificationVerified {
+				if assessment.verifiedReference != "" {
+					msg += " (" + assessment.verifiedReference + ")"
+				} else {
+					msg += fmt.Sprintf(" (POE L%d)", assessment.poe)
+				}
+			} else {
+				msg += " - " + assessment.note + "\nwarning: the report is saved but the finding is not verified. "
+				if a.VerificationEvidence != nil && a.VerificationEvidence.Kind == verificationEvidenceOOBCallback {
+					msg += "To reach verified, reference an unclaimed recorded DNSLog callback whose allocation, intent, target and payload_class match this finding."
+				} else {
+					msg += "To reach verified, declare poe_level 3 or 4 and pass exact quotes copied from a bound proof/verification response body."
+				}
 			}
 			return actool.Text(msg), nil
 		})
@@ -642,7 +676,7 @@ func (s *Server) seedOrchestrationTools() {
 	s.upgradeReporterTriggerMessage() // backfill migration for old DBs: makes the reporter send evidence_version back (one-time)
 	s.seedFindingTrafficTools()       // adds optional evidence params and read-only evidence tools, preserving user config
 	s.seedFindingWorkflowTools()
-	s.seedFindingVerificationSchema()  // S1: poe_level / evidence_quotes on update_finding_report, added once per DB
+	s.seedFindingVerificationSchema()  // optional typed evidence + legacy HTTP properties on update_finding_report
 	s.seedFindingEvidenceSchema()      // optional counterevidence / confidence_rationale on report_finding, added once per DB
 	s.seedFactInputSchema()            // restore record_fact single/batch contracts
 	s.seedFactSourceSchema()           // source enum on record_fact, added once per DB
