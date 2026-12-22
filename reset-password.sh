@@ -102,9 +102,11 @@ for k in ("host","port","user","password","dbname","sslmode"):
 PY
   else
     # Minimal fallback: grep key by key (values are strings or numbers)
-    if grep -oE '"dsn"[[:space:]]*:[[:space:]]*("[^"]*"|[^[:space:],}]+)' "$path" \
-        | grep -vqE ':[[:space:]]*("[[:space:]]*"|null)$'; then
-      echo "error: $path sets database.dsn, which needs python3 to read; install python3 or pass --dsn" >&2
+    # A backslash can spell the dsn key as an escape, which grep does not decode.
+    if grep -qF '\' "$path" || tr '\r\n' '  ' < "$path" \
+        | grep -oiE '"dsn"[[:space:]]*:[[:space:]]*("[^"]*"|[^[:space:],}]+)' \
+        | grep -vE ':[[:space:]]*("[[:space:]]*"|null)$' > /dev/null; then
+      echo "error: $path sets database.dsn or holds a backslash escape, which needs python3 to read; install python3 or pass --dsn" >&2
       return 1
     fi
     local k
