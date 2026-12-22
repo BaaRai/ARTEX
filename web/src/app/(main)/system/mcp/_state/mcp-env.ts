@@ -1,19 +1,22 @@
-export type ParseMcpEnvResult = { ok: true; env: Record<string, string> };
+import type { Transport } from "./mcp-page.reducer";
+
+export type ParseMcpEnvResult = { ok: true; env: Record<string, string> } | { ok: false; line: number };
+
+const HEADER_NAME = /^[\w!#$%&'*+.^`|~-]+$/;
 
 /**
  * Parses the "one KEY=VALUE per line" field: environment variables of a stdio
- * server, request headers of a remote one.
+ * server, request headers of a remote one. A line that cannot be read is
+ * reported by its number; its text may hold a credential.
  */
-export function parseMcpEnv(text: string): ParseMcpEnvResult {
+export function parseMcpEnv(text: string, transport: Transport): ParseMcpEnvResult {
   const env: Record<string, string> = {};
-  for (const line of text.split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    const idx = trimmed.indexOf("=");
-    if (idx > 0) {
-      const key = trimmed.slice(0, idx).trim();
-      if (key) env[key] = trimmed.slice(idx + 1).trim();
-    }
+  for (const [index, line] of text.split("\n").entries()) {
+    if (!line.trim()) continue;
+    const idx = line.indexOf("=");
+    const key = line.slice(0, Math.max(0, idx)).trim();
+    if (!key || (transport !== "stdio" && !HEADER_NAME.test(key))) return { ok: false, line: index + 1 };
+    env[key] = line.slice(idx + 1).trim();
   }
   return { ok: true, env };
 }

@@ -185,7 +185,11 @@ export default function MCPPage() {
       toast.error(t("Save failed: {error}", { error: parsedArgs.error }));
       return;
     }
-    const parsedEnv = parseMcpEnv(form.env);
+    const parsedEnv = parseMcpEnv(form.env, form.transport);
+    if (!parsedEnv.ok) {
+      toast.error(t("Line {line}: {error}", { line: parsedEnv.line, error: t("Enter it as KEY=VALUE") }));
+      return;
+    }
     const base =
       form.transport !== "stdio"
         ? {
