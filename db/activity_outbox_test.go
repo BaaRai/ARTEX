@@ -2,11 +2,12 @@ package db
 
 import (
 	"context"
-	"database/sql"
 	"errors"
-	"net/url"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 )
 
 func TestActivityOutboxKeepsDetail(t *testing.T) {
@@ -152,18 +153,20 @@ func testConcurrentOutboxReplay(t *testing.T, unavailableNode bool) {
 	}
 	start := func(name string) <-chan result {
 		t.Helper()
-		u, err := url.Parse(dsn)
+		// Parse the DSN with pgx rather than net/url: a keyword-format DSN
+		// ("host=... user=...") is a relative path to url.Parse, and rebuilding
+		// it as a URL escaped its spaces and appended query text, so the worker
+		// never received the original connection settings.
+		cfg, err := pgx.ParseConfig(dsn)
 		if err != nil {
 			t.Fatal(err)
 		}
-		params := u.Query()
-		params.Set("application_name", name)
-		params.Set("statement_timeout", "15000")
-		u.RawQuery = params.Encode()
-		conn, err := sql.Open("pgx", u.String())
-		if err != nil {
-			t.Fatal(err)
+		if cfg.RuntimeParams == nil {
+			cfg.RuntimeParams = map[string]string{}
 		}
+		cfg.RuntimeParams["application_name"] = name
+		cfg.RuntimeParams["statement_timeout"] = "15000"
+		conn := stdlib.OpenDB(*cfg)
 		t.Cleanup(func() { _ = conn.Close() })
 		done := make(chan result, 1)
 		go func() {
