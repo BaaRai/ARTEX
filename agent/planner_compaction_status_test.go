@@ -59,6 +59,11 @@ func TestCompactHeaderRouteFromTextStatus(t *testing.T) {
 		{"GET https://例子.测试返回403", 403},
 		{"GET https://a.test返回:403", 403},
 		{"GET https://a.test：403", 403},
+		{"GET https://a.test，HTTP:403", 403},
+		{"GET https://a.test→HTTP:403", 403},
+		{"GET https://a.test:443，HTTP:403", 403},
+		{"GET https://例子.测试:443，HTTP:403", 403},
+		{"GET https://भारत.example:443/x returned 200", 200},
 		{"GET https://[fe80::1%25eth0]:500/x returned 200", 200},
 		{"[fe80::1%eth0]:500 returned 404", 404},
 	}
