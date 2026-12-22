@@ -550,11 +550,11 @@ var (
 	// names above, so the whole field value goes. The field starts a line or
 	// follows a ';' separator: inside an object literal the rest of the line is
 	// other fields, not a cookie value.
-	reSigCookieField  = regexp.MustCompile(`(?im)^[ \t]*(cookie|set-cookie)[ \t]*:[ \t]*[^\r\n]*`)
-	reSigCookieInline = regexp.MustCompile(`(?i);[ \t]*(cookie|set-cookie)[ \t]*:[ \t]*[^\r\n]*`)
+	reSigCookieField  = regexp.MustCompile(`(?im)^[ \t]*(cookie|set-cookie)[ \t]*:[ \t]*[^\r\n]+`)
+	reSigCookieInline = regexp.MustCompile(`(?i)([;\s])(cookie|set-cookie)[ \t]*:[ \t]*[^\r\n]+`)
 	// The value must carry something other than digits: "token:8080" is a host
 	// and port, not an assignment.
-	reSigKVRedact = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|api[-_]?key|access_?key|auth_?token|refresh_?token|access_?token|session(?:_?id)?|token|credential|cookie|jwt|csrf(?:_?token)?|xsrf(?:_?token)?)[ \t]*[:=][ \t]*([^\s&;|,"')]*[^\s&;|,"')\d][^\s&;|,"')]*)`)
+	reSigKVRedact = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|api[-_]?key|access_?key|auth_?token|refresh_?token|access_?token|session(?:_?id)?|token|credential|cookie|jwt|csrf(?:_?token)?|xsrf(?:_?token)?)[ \t]*[:=][ \t]*([^\s&;|,"')]*[^\s&;|,"')\d][^\s&;|,"')]*|\d{6,})`)
 	// A quoted value may sit on the line below its label. Only a quote can follow,
 	// so this cannot swallow the next field.
 	reSigQuotedKV  = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|api[-_]?key|access_?key|auth_?token|refresh_?token|access_?token|session(?:_?id)?|token|credential|cookie|jwt|csrf(?:_?token)?|xsrf(?:_?token)?)[ \t]*[:=][ \t]*(?:\r?\n[ \t]*)?(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')`)
@@ -946,7 +946,7 @@ func redactSignalText(s string) string {
 	}
 	s = reSigJSONField.ReplaceAllString(s, `"$1":"[REDACTED]"`)
 	s = reSigCookieField.ReplaceAllString(s, "$1=[REDACTED]")
-	s = reSigCookieInline.ReplaceAllString(s, "; $1=[REDACTED]")
+	s = reSigCookieInline.ReplaceAllString(s, "$1$2=[REDACTED]")
 	s = reSigQuotedKV.ReplaceAllString(s, "$1=[REDACTED]")
 	if strings.Contains(s, "eyJ") {
 		s = reSigJWTInline.ReplaceAllString(s, "[REDACTED]")

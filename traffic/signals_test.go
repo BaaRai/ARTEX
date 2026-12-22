@@ -1166,6 +1166,12 @@ func TestRedactSignalTextFieldBoundaries(t *testing.T) {
 		{in: "Host: token:8080", want: "Host: token:8080"},
 		// A quoted value may sit on the line below its label.
 		{in: "password:\n\"https://leaked.internal\"", want: "password=[REDACTED]"},
+		// A numeric secret is still a secret; a port is not one.
+		{in: "password=12345678", want: "password=[REDACTED]"},
+		// A cookie field can start mid-line, and its quoted value can sit on
+		// the next line.
+		{in: "GET / Cookie: theme=dark; sid=qwerty123", want: "GET / Cookie=[REDACTED]"},
+		{in: "cookie:\n\"https://cookie-secret.internal\"", want: "cookie=[REDACTED]"},
 		// A hyphenated JSON key is the same key.
 		{in: `{"api-key":"s3cr3t-value"}`, want: `{"api-key":"[REDACTED]"}`},
 	} {
