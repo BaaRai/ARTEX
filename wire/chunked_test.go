@@ -180,7 +180,7 @@ func TestChunkSizeLenientIsOnlyForTheShapeView(t *testing.T) {
 // End to end: a response whose chunk size a strict peer rejects is handed back
 // truncated and named, instead of the reader waiting for a boundary the peer
 // will never send.
-func TestRawReaderStopsOnChunkedFramingAStrictPeerRejects(t *testing.T) {
+func TestRawReaderKeepsALenientBodyAndNamesTheAnomaly(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -195,8 +195,9 @@ func TestRawReaderStopsOnChunkedFramingAStrictPeerRejects(t *testing.T) {
 		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
 		buf := make([]byte, 1024)
 		_, _ = conn.Read(buf)
-		// " 5" instead of "5": a strict peer rejects the body. The connection
-		// stays open, so a reader that waits for a boundary hangs here.
+		// " 5" instead of "5": a strict peer rejects the body, a lenient one
+		// reads it. The connection stays open, so the answer cannot come from a
+		// close.
 		_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n 5\r\nhello\r\n0\r\n\r\n")
 		time.Sleep(2 * time.Second)
 	}()
@@ -210,19 +211,141 @@ func TestRawReaderStopsOnChunkedFramingAStrictPeerRejects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !res.Truncated {
-		t.Fatalf("body a strict peer rejects read as complete: %+v", res)
+	if res.Truncated {
+		t.Fatalf("a body the target delimited was dropped: %+v", res)
 	}
-	if res.Error == "" {
-		t.Fatal("truncation was not named")
+	if res.Error != "" {
+		t.Fatalf("a readable body was reported as an error: %q", res.Error)
+	}
+	if want := " 5\r\nhello\r\n0\r\n\r\n"; string(res.Body) != want {
+		t.Fatalf("body = %q, want the bytes the target sent %q", res.Body, want)
+	}
+	if !strings.Contains(res.FramingAnomaly, "chunk size") {
+		t.Fatalf("framing anomaly = %q, want the strict verdict", res.FramingAnomaly)
 	}
 	if took := time.Since(start); took > time.Second {
-		t.Fatalf("reader waited %s for a boundary that never comes", took)
+		t.Fatalf("reader waited %s for a boundary it did not need", took)
 	}
 }
 
-// A strictly framed body on a keep-alive connection still completes without
-// waiting for the connection to close.
+// A body nothing can delimit keeps the strict verdict and stays truncated, so
+// the caller is not told a body it never received is complete.
+func TestRawReaderReportsAnUndelimitableBodyAsTruncated(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		buf := make([]byte, 1024)
+		_, _ = conn.Read(buf)
+		// "Z" is not a chunk size in any reading, and nothing follows it.
+		_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nZ")
+		time.Sleep(2 * time.Second)
+	}()
+
+	res, err := DoRawHTTP(context.Background(), RawHTTPRequest{
+		Method:    "GET",
+		URL:       "http://" + ln.Addr().String() + "/undelimitable",
+		TimeoutMS: 400,
+	}, (&net.Dialer{}).DialContext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Truncated {
+		t.Fatalf("an undelimitable body read as complete: %+v", res)
+	}
+	if !strings.Contains(res.FramingAnomaly, "chunk size") {
+		t.Fatalf("framing anomaly = %q, want the strict verdict", res.FramingAnomaly)
+	}
+}
+
+// The pipeline case: a lenient first response must not end the sequence, or
+// every follower looks missing.
+func TestRawSequenceKeepsReadingPastALenientBody(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		buf := make([]byte, 2048)
+		_, _ = conn.Read(buf)
+		_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n 5\r\nhello\r\n0\r\n\r\n")
+		_, _ = io.WriteString(conn, "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
+		time.Sleep(2 * time.Second)
+	}()
+
+	url := "http://" + ln.Addr().String() + "/sequence"
+	results, err := DoRawHTTPSequence(context.Background(), []RawHTTPRequest{
+		{Method: "GET", URL: url, TimeoutMS: 1500},
+		{Method: "GET", URL: url, TimeoutMS: 1500},
+	}, (&net.Dialer{}).DialContext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 2 {
+		t.Fatalf("got %d results, want 2", len(results))
+	}
+	if results[0].Truncated || results[0].FramingAnomaly == "" {
+		t.Fatalf("first response: truncated=%v anomaly=%q", results[0].Truncated, results[0].FramingAnomaly)
+	}
+	if results[1].StatusCode != 204 {
+		t.Fatalf("follower response = %d %q, want 204", results[1].StatusCode, results[1].Error)
+	}
+}
+
+// The desync probe reads its responses through the same reader: a lenient
+// carrier must not look like a missing follower.
+func TestDesyncResponsesContinuePastALenientBody(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n 5\r\nhello\r\n0\r\n\r\n")
+		_, _ = io.WriteString(conn, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+		time.Sleep(2 * time.Second)
+	}()
+
+	conn, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	results, err := readDesyncResponses(conn, []string{"GET", "GET"}, time.Now().Add(2*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) < 2 {
+		t.Fatalf("read %d responses, want the follower too: %+v", len(results), results)
+	}
+	if results[0].FramingAnomaly == "" {
+		t.Fatal("the lenient carrier's anomaly was not recorded")
+	}
+	if results[1].StatusCode != 403 {
+		t.Fatalf("follower = %d, want 403", results[1].StatusCode)
+	}
+}
+
 func TestRawReaderCompletesStrictChunkedBodyOnKeepAlive(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -443,7 +566,7 @@ func TestRawReaderReportsAnUnparseableHeadEvenWithBadChunkFraming(t *testing.T) 
 
 // A sequence result carries the framing diagnostic on the result itself: the
 // caller sees Truncated, and it has to see why.
-func TestRawSequenceKeepsTheChunkFramingDiagnostic(t *testing.T) {
+func TestRawSequenceCarriesTheFramingAnomaly(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -473,10 +596,41 @@ func TestRawSequenceKeepsTheChunkFramingDiagnostic(t *testing.T) {
 	if len(results) == 0 {
 		t.Fatal("no results")
 	}
-	if !results[0].Truncated {
-		t.Fatalf("first result not marked truncated: %+v", results[0])
+	if results[0].Truncated {
+		t.Fatalf("first result was dropped: %+v", results[0])
 	}
-	if !strings.Contains(results[0].Error, "chunk") {
-		t.Fatalf("first result lost the framing diagnostic: %q", results[0].Error)
+	if !strings.Contains(results[0].FramingAnomaly, "chunk") {
+		t.Fatalf("first result lost the framing verdict: %q", results[0].FramingAnomaly)
+	}
+}
+
+// The review that held #1900 read the incremental extension validator and the
+// complete one as disagreeing about trailing BWS before the CR. They agree: pin
+// it over every extension string a chunk line can carry in five bytes or fewer,
+// so the two readings cannot drift apart again.
+func TestChunkExtPrefixAgreesWithTheCompleteValidator(t *testing.T) {
+	alpha := []byte{'a', '=', ';', ' ', '\t', '"'}
+	checked := 0
+	var walk func(pre []byte, depth int)
+	walk = func(pre []byte, depth int) {
+		if len(pre) > 0 {
+			withCR := append(append([]byte(nil), pre...), '\r')
+			full := validChunkExt(string(pre))
+			prefix := chunkExtPrefixError(withCR)
+			if (full == nil) != (prefix == nil) {
+				t.Fatalf("%q: complete=%v prefix=%v", pre, full, prefix)
+			}
+			checked++
+		}
+		if depth == 0 {
+			return
+		}
+		for _, c := range alpha {
+			walk(append(append([]byte(nil), pre...), c), depth-1)
+		}
+	}
+	walk(nil, 5)
+	if checked < 1000 {
+		t.Fatalf("only %d extension strings checked", checked)
 	}
 }

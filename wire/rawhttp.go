@@ -109,20 +109,25 @@ type DialContext func(ctx context.Context, network, addr string) (net.Conn, erro
 
 // RawHTTPResult is the raw response and request bytes of one exchange.
 type RawHTTPResult struct {
-	StatusLine       string   `json:"status_line,omitempty"`
-	StatusCode       int      `json:"status,omitempty"`
-	Headers          []Header `json:"headers,omitempty"`
-	Body             []byte   `json:"body,omitempty"`
-	RequestHead      []byte   `json:"-"`
-	RequestBody      []byte   `json:"-"`
-	ResponseHead     []byte   `json:"-"`
-	ResponseBody     []byte   `json:"-"`
-	DurationMS       int64    `json:"duration_ms"`
-	Truncated        bool     `json:"truncated,omitempty"`
-	Error            string   `json:"error,omitempty"`
-	ExchangeID       string   `json:"exchange_id,omitempty"`
-	RequestBytesSent int      `json:"request_bytes_sent,omitempty"`
-	MaybeSent        bool     `json:"maybe_sent,omitempty"`
+	StatusLine   string   `json:"status_line,omitempty"`
+	StatusCode   int      `json:"status,omitempty"`
+	Headers      []Header `json:"headers,omitempty"`
+	Body         []byte   `json:"body,omitempty"`
+	RequestHead  []byte   `json:"-"`
+	RequestBody  []byte   `json:"-"`
+	ResponseHead []byte   `json:"-"`
+	ResponseBody []byte   `json:"-"`
+	DurationMS   int64    `json:"duration_ms"`
+	Truncated    bool     `json:"truncated,omitempty"`
+	Error        string   `json:"error,omitempty"`
+	// FramingAnomaly names the strict framing rule the response broke when its
+	// bytes were still delimited by the tolerant reading. The body is what the
+	// target sent, so the anomaly is reported instead of the bytes being
+	// dropped: a lenient peer is a finding here, not a read error.
+	FramingAnomaly   string `json:"framing_anomaly,omitempty"`
+	ExchangeID       string `json:"exchange_id,omitempty"`
+	RequestBytesSent int    `json:"request_bytes_sent,omitempty"`
+	MaybeSent        bool   `json:"maybe_sent,omitempty"`
 	// TransportError marks a dial/write/read failure against the target, as
 	// opposed to local input validation or send-authorization errors.
 	TransportError bool `json:"-"`
@@ -686,6 +691,7 @@ func DoRawHTTPSequence(ctx context.Context, reqs []RawHTTPRequest, dial DialCont
 		results[i].ResponseHead = res.ResponseHead
 		results[i].ResponseBody = res.ResponseBody
 		results[i].Truncated = res.Truncated
+		results[i].FramingAnomaly = res.FramingAnomaly
 		if res.Error != "" {
 			// The framing diagnostic travels on the result, not in the Go error:
 			// a malformed response body is an answer about the target, not a
@@ -835,6 +841,9 @@ type rawResponseReader struct {
 	maxBuffered int
 	eof         bool
 	readErr     error
+	// anomaly is the strict verdict on the body being read, carried to the
+	// result so a lenient target's bytes are kept and still named.
+	anomaly string
 }
 
 func newRawResponseReader(conn net.Conn) *rawResponseReader {
@@ -874,6 +883,8 @@ func (r *rawResponseReader) take(off, consumed int, method string) (RawHTTPResul
 	}
 	respBytes := append([]byte(nil), r.buf[off:consumed]...)
 	res, err := parseRawResponse(respBytes, method)
+	res.FramingAnomaly = r.anomaly
+	r.anomaly = ""
 	r.consume(consumed)
 	return res, err
 }
@@ -914,22 +925,22 @@ func (r *rawResponseReader) next(method string) (RawHTTPResult, error) {
 				case chunkComplete:
 					return r.take(headOff, end, method)
 				case chunkMalformed:
-					// A strict peer rejects this body, so no further bytes can
-					// complete it: hand back what arrived, marked truncated and
-					// named, instead of waiting for a boundary that never comes.
-					// A head that does not parse is still the error to report:
-					// the body's framing is moot when there is no response to
-					// attach it to.
-					res, perr := parseRawResponse(append([]byte(nil), r.buf[headOff:]...), method)
-					r.buf = nil
-					if perr != nil {
-						return res, perr
+					// A strict peer rejects this body, but the target may be one
+					// of the lenient peers this tool exists to describe: its bytes
+					// are the evidence, so delimit the body with the tolerant
+					// reading and record what a strict peer would have rejected
+					// instead of dropping the rest of the stream. Aborting here
+					// ended a pipelined read after the first response and lost the
+					// in-flight bytes with it.
+					if ferr != nil && r.anomaly == "" {
+						r.anomaly = ferr.Error()
 					}
-					res.Truncated = true
-					if ferr != nil {
-						res.Error = ferr.Error()
+					if lend, _, ok := scanChunkedLenient(r.buf, bodyStart); ok {
+						return r.take(headOff, lend, method)
 					}
-					return res, nil
+					// Nothing delimits the body yet: a lenient peer may still
+					// finish it, so keep reading. The truncation paths below
+					// report the anomaly if it never does.
 				}
 			case framingEOF:
 				if r.eof {
@@ -971,6 +982,8 @@ func (r *rawResponseReader) next(method string) (RawHTTPResult, error) {
 			if hasHead {
 				res, _ := parseRawResponse(append([]byte(nil), r.buf[headOff:]...), method)
 				res.Truncated = true
+				res.FramingAnomaly = r.anomaly
+				r.anomaly = ""
 				r.buf = nil
 				if r.readErr != nil && !isEOF(r.readErr) && !isTimeout(r.readErr) {
 					return res, r.readErr
@@ -1161,7 +1174,11 @@ func parseRawResponse(buf []byte, method string) (RawHTTPResult, error) {
 	}
 	switch fr.kind {
 	case framingChunked:
-		if !chunkedComplete(res.Body) {
+		// A body a lenient peer delimits is not truncated, even when a strict
+		// peer would reject its framing: the anomaly is reported separately and
+		// the bytes are the evidence. Only a body no reading can finish is
+		// truncated.
+		if !chunkedComplete(res.Body) && !chunkedCompleteLenient(res.Body) {
 			res.Truncated = true
 		}
 	case framingLength:
