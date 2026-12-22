@@ -156,18 +156,18 @@ export default function KnowledgePage() {
           </p>
         </div>
         <Button variant="outline" onClick={() => void refresh()} disabled={busy}>
-          <RefreshCw className={`mr-2 size-4 ${busy ? "animate-spin" : ""}`} />
+          <RefreshCw className={`me-2 size-4 ${busy ? "animate-spin" : ""}`} />
           Refresh
         </Button>
       </div>
       <form onSubmit={(e) => void search(e)} className="flex gap-2">
         <div className="relative max-w-2xl flex-1">
-          <Search className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Search className="absolute top-1/2 start-3 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="CVE-2021-44228, CWE-79, T1190, package or security question"
-            className="pl-9"
+            className="ps-9"
           />
         </div>
         <Button type="submit" disabled={busy}>
@@ -242,12 +242,12 @@ export default function KnowledgePage() {
                   {s.enrichment_count.toLocaleString()} scores · {s.chunk_count.toLocaleString()} searchable chunks
                 </div>
                 <div className="mt-3 flex items-center justify-between">
-                  <span className="truncate pr-2 text-muted-foreground text-xs">
+                  <span className="truncate pe-2 text-muted-foreground text-xs">
                     {s.schedule || (s.kind === "embedded" ? "Embedded" : "Offline import: artex-ingest")}
                   </span>
                   {(s.kind === "kev-json" || s.kind === "epss-csv") && (
                     <Button size="sm" variant="outline" disabled={!s.enabled} onClick={() => void sync(s.name)}>
-                      <RefreshCw className="mr-1.5 size-3.5" />
+                      <RefreshCw className="me-1.5 size-3.5" />
                       Sync
                     </Button>
                   )}
