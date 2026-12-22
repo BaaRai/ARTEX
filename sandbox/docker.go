@@ -118,7 +118,6 @@ type taskContainers struct {
 	workerLandlock  string
 	workerModeKnown bool
 	proxyID         string
-	proxyAddr       string
 	netName         string
 	scopeHash       string
 	proxyExtraHosts string
@@ -136,6 +135,47 @@ type taskContainers struct {
 	// cleanupMu serializes creation, recovery on exec, and cleanup for this task.
 	// Commands may execute concurrently, but lifecycle changes share this lock.
 	cleanupMu sync.Mutex
+	// proxyMu guards the proxy's address and start time, which Exec reads once
+	// a command has finished: cleanupMu can be held across Docker requests
+	// without a deadline. Lock order: cleanupMu, then proxyMu.
+	proxyMu      sync.Mutex
+	proxyAddr    string
+	proxyStarted int64
+}
+
+// setProxyAddr records an inspect of the proxy, after retireProxyAddr. The
+// revision never goes back: a start time the inspect could not read keeps it,
+// and one behind it (the daemon's clock stepped back) moves it one past
+// instead. A task's first revision falls back to the current time, so the
+// panel can order the report after those of an earlier runner or proxy.
+func (tc *taskContainers) setProxyAddr(addr string, started int64) {
+	tc.proxyMu.Lock()
+	tc.proxyAddr = addr
+	if started == 0 && tc.proxyStarted == 0 {
+		started = time.Now().UnixNano()
+	}
+	if started != 0 {
+		tc.proxyStarted = max(started, tc.proxyStarted+1)
+	}
+	tc.proxyMu.Unlock()
+}
+
+// retireProxyAddr clears the address before the proxy is removed or restarted.
+// The revision moves one past the retired one, so the panel drops a late report
+// of the old address; the next proxy starts later and reports a higher one.
+func (tc *taskContainers) retireProxyAddr() {
+	tc.proxyMu.Lock()
+	tc.proxyAddr = ""
+	if tc.proxyStarted != 0 {
+		tc.proxyStarted++
+	}
+	tc.proxyMu.Unlock()
+}
+
+func (tc *taskContainers) proxyAddrKnown() bool {
+	tc.proxyMu.Lock()
+	defer tc.proxyMu.Unlock()
+	return tc.proxyAddr != ""
 }
 
 // cleanupTimeout bounds Docker calls that must still complete after the
@@ -1571,12 +1611,21 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			proxyOK = err == nil
 			if started {
 				// A restarted container can come back on a different address.
-				tc.proxyAddr = b.containerAddr(ctx, tc.proxyID, netName)
+				tc.retireProxyAddr()
+				tc.setProxyAddr(b.containerAddr(ctx, tc.proxyID, netName))
+			} else if proxyOK && !tc.proxyAddrKnown() {
+				// The last inspect failed or was canceled. The revision moves
+				// only once the address is read.
+				if addr, at := b.containerAddr(ctx, tc.proxyID, netName); addr != "" {
+					tc.retireProxyAddr()
+					tc.setProxyAddr(addr, at)
+				}
 			}
 		}
 		if !proxyOK && tc.proxyID != "" {
+			tc.retireProxyAddr()
 			b.removeContainer(ctx, tc.proxyID)
-			tc.proxyID, tc.proxyAddr = "", ""
+			tc.proxyID = ""
 			tc.proxyExtraHosts = ""
 		}
 		if proxyOK {
@@ -1615,8 +1664,9 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 	// Recreate the proxy if it is missing or its scope/mappings changed.
 	if tc.proxyID == "" || tc.scopeHash != sh || tc.proxyExtraHosts != extraHostsHash {
 		// The old proxy goes first: it must not outlive a failed replacement.
+		tc.retireProxyAddr()
 		b.removeContainer(ctx, proxyName)
-		tc.proxyID, tc.proxyAddr = "", ""
+		tc.proxyID = ""
 		tc.proxyExtraHosts = ""
 		if tc.capture {
 			if err := b.ensureNetwork(ctx, b.cfg.CaptureNet, true, ""); err != nil {
@@ -1713,7 +1763,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			return nil, err
 		}
 		tc.proxyID = pid
-		tc.proxyAddr = b.containerAddr(ctx, pid, netName)
+		tc.setProxyAddr(b.containerAddr(ctx, pid, netName))
 		tc.scopeHash = sh
 		tc.proxyExtraHosts = extraHostsHash
 	}
@@ -1914,10 +1964,6 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 	tc.cleanupMu.Lock()
 	workerID := tc.workerID
 	workerCapture := tc.workerCapture
-	proxyHosts := []string{ProxyName(taskID)}
-	if tc.proxyAddr != "" {
-		proxyHosts = append(proxyHosts, tc.proxyAddr)
-	}
 	tc.cleanupMu.Unlock()
 	callToken := ""
 	if req.Capture != nil {
@@ -1936,7 +1982,15 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 		replaced = replaced || gone
 		return err
 	}, b.LandlockMode())
-	resp.ProxyHosts = proxyHosts
+	// Read the address after the command: another exec may have recreated the
+	// proxy meanwhile, and the panel keeps the address of the last response.
+	tc.proxyMu.Lock()
+	resp.ProxyHosts = []string{ProxyName(taskID)}
+	if tc.proxyAddr != "" {
+		resp.ProxyHosts = append(resp.ProxyHosts, tc.proxyAddr)
+	}
+	resp.ProxyRevision = tc.proxyStarted
+	tc.proxyMu.Unlock()
 	if err != nil && replaced && ctx.Err() == nil {
 		// This command did not fail on its own and the runner is not broken:
 		// the cleanup of another command had already removed the worker.
@@ -1945,15 +1999,20 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 	return resp, err
 }
 
-// containerAddr returns "" when the inspect fails. Only the proxy's name is
-// then kept out of task scope.
-func (b *DockerBackend) containerAddr(ctx context.Context, id, netName string) string {
+// containerAddr returns the container's address on netName and its start time
+// in Unix nanoseconds, or "" and 0 when the inspect fails. Without an address,
+// only the proxy's name is kept out of task scope until a later command of the
+// task reads it.
+func (b *DockerBackend) containerAddr(ctx context.Context, id, netName string) (string, int64) {
 	resp, err := b.dockerDo(ctx, http.MethodGet, "/containers/"+url.PathEscape(id)+"/json", nil)
 	if err != nil {
-		return ""
+		return "", 0
 	}
 	defer resp.Body.Close()
 	var info struct {
+		State struct {
+			StartedAt string `json:"StartedAt"`
+		} `json:"State"`
 		NetworkSettings struct {
 			Networks map[string]struct {
 				IPAddress string `json:"IPAddress"`
@@ -1961,9 +2020,13 @@ func (b *DockerBackend) containerAddr(ctx context.Context, id, netName string) s
 		} `json:"NetworkSettings"`
 	}
 	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&info) != nil {
-		return ""
+		return "", 0
 	}
-	return info.NetworkSettings.Networks[netName].IPAddress
+	var started int64
+	if t, err := time.Parse(time.RFC3339Nano, info.State.StartedAt); err == nil && t.Unix() > 0 {
+		started = t.UnixNano()
+	}
+	return info.NetworkSettings.Networks[netName].IPAddress, started
 }
 
 // execContainer runs one command in a container. landlockMode is the filesystem
