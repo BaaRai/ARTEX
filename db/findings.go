@@ -75,9 +75,11 @@ const (
 // NormalizeAffectedURLs cleans and validates the structured affected URL list of
 // a finding: entries are trimmed, empty entries are dropped, duplicates are
 // removed while order is kept, and every remaining entry must be an absolute URL
-// (scheme and host) without whitespace or control characters. URLs are not
-// rewritten otherwise, so the stored value is the URL the finding names and the
-// affected_url filter can match it exactly.
+// (scheme and host) without whitespace, control characters or credentials.
+// URLs with userinfo or credential-like query/fragment parameters are rejected
+// so the structured list cannot copy secrets into finding metadata, agent
+// results and exports. URLs are not rewritten otherwise, so the stored value is
+// the URL the finding names and the affected_url filter can match it exactly.
 func NormalizeAffectedURLs(raw []string) ([]string, error) {
 	out := make([]string, 0, len(raw))
 	seen := make(map[string]struct{}, len(raw))
@@ -103,6 +105,9 @@ func NormalizeAffectedURLs(raw []string) ([]string, error) {
 		default:
 			return nil, fmt.Errorf("affected_urls: %q uses unsupported scheme %q (only http and https are allowed)", u, parsed.Scheme)
 		}
+		if parsed.User != nil || containsAffectedURLCredential(parsed.RawQuery) || containsAffectedURLCredential(parsed.Fragment) {
+			return nil, fmt.Errorf("affected_urls: %q must not contain credentials", u)
+		}
 		if _, dup := seen[u]; dup {
 			continue
 		}
@@ -113,6 +118,49 @@ func NormalizeAffectedURLs(raw []string) ([]string, error) {
 		}
 	}
 	return out, nil
+}
+
+// containsAffectedURLCredential reports whether a query or fragment string has a
+// credential-like parameter name, using the same secret names as config.Redact.
+func containsAffectedURLCredential(raw string) bool {
+	for _, part := range strings.FieldsFunc(raw, func(r rune) bool { return r == '&' || r == ';' }) {
+		key, _, hasValue := strings.Cut(part, "=")
+		if !hasValue {
+			continue
+		}
+		if decoded, err := url.QueryUnescape(key); err == nil {
+			key = decoded
+		}
+		if isAffectedURLCredentialParam(key) {
+			return true
+		}
+	}
+	return false
+}
+
+func isAffectedURLCredentialParam(key string) bool {
+	switch len(key) {
+	case 4:
+		return strings.EqualFold(key, "auth")
+	case 5:
+		return strings.EqualFold(key, "token")
+	case 6:
+		return strings.EqualFold(key, "apikey") || strings.EqualFold(key, "secret") || strings.EqualFold(key, "passwd")
+	case 7:
+		return strings.EqualFold(key, "api_key") || strings.EqualFold(key, "api-key")
+	case 8:
+		return strings.EqualFold(key, "password") || strings.EqualFold(key, "id_token")
+	case 10:
+		return strings.EqualFold(key, "auth_token") || strings.EqualFold(key, "auth-token") || strings.EqualFold(key, "pgpassword")
+	case 11:
+		return strings.EqualFold(key, "sslpassword")
+	case 12:
+		return strings.EqualFold(key, "access_token") || strings.EqualFold(key, "access-token")
+	case 13:
+		return strings.EqualFold(key, "refresh_token") || strings.EqualFold(key, "client_secret") || strings.EqualFold(key, "client-secret")
+	default:
+		return false
+	}
 }
 
 // DBFinding is a row in the standalone findings table. It persists across task
