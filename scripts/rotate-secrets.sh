@@ -42,6 +42,8 @@ done
 
 mkdir -p "$KEY_DIR"
 chmod 0700 "$KEY_DIR"
+# The `go run` fallback runs from the repository root, where a relative path names another directory.
+KEY_DIR="$(CDPATH='' cd -- "$KEY_DIR" && pwd)"
 
 JWT_PATH="$KEY_DIR/jwt.key"
 SECRET_PATH="$KEY_DIR/secret.key"
