@@ -655,6 +655,15 @@ type TaskPatch struct {
 	ClientIP  string
 }
 
+// UpdateTaskDescription replaces a task's description. Files attached in the
+// new-task form are staged before the task exists, so the description carries a
+// staging path; at creation they are promoted into the task's run directory and
+// the stored description has to follow them.
+func (d *DB) UpdateTaskDescription(id int64, description string) error {
+	_, err := d.Exec(`UPDATE tasks SET description=$2 WHERE id=$1`, id, description)
+	return err
+}
+
 // UpdateTask applies a metadata patch and records target gate and Turbo mode
 // changes in task activity.
 // Re-pinning an already pinned task preserves its original position.

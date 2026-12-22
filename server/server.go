@@ -2299,6 +2299,15 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("[task] created task #%s description=%q goal=%q", t.ID, req.Description, req.Goal)
+	// Files attached in the new-task form were staged before this task existed, so
+	// the description names a staging path no worker can reach. Promote them into
+	// the run directory and carry the rewritten text into the launch as well.
+	if taskID, err := strconv.ParseInt(t.ID, 10, 64); err == nil && taskID > 0 {
+		if rewritten := s.promoteTaskUploads(taskID, t.Description); rewritten != t.Description {
+			t.Description = rewritten
+			req.Description = rewritten
+		}
+	}
 	// Seed exact-host operator scope from the operator-typed Goal before launchTask
 	// starts workers, when no company or manual scope was supplied.
 	s.seedInitialOperatorScope(t, req.Goal, len(req.CompanyIDs) > 0)
