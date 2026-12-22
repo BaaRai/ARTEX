@@ -10,7 +10,7 @@
 //
 // To translate the UI into another language, add locales/<code>.json and register it below.
 
-export type Locale = "tr" | "en" | "es" | "fr" | "id" | "pt-BR" | "zh-CN" | "zh-TW" | "vi";
+export type Locale = "tr" | "en" | "es" | "fr" | "id" | "ko" | "pt-BR" | "zh-CN" | "zh-TW" | "vi";
 
 // Used when nothing is saved and the browser language is not one of LOCALES,
 // and for the static prerender, which has no browser.
@@ -22,6 +22,7 @@ export const LOCALES: { code: Locale; label: string }[] = [
   { code: "es", label: "Español" },
   { code: "fr", label: "Français" },
   { code: "id", label: "Bahasa Indonesia" },
+  { code: "ko", label: "한국어" },
   { code: "pt-BR", label: "Português" },
   { code: "zh-CN", label: "简体中文" },
   { code: "zh-TW", label: "繁體中文（台灣）" },
@@ -37,6 +38,7 @@ const DICTIONARIES: Record<Exclude<Locale, "en">, () => Promise<{ default: Dicti
   es: () => import("./locales/es.json"),
   fr: () => import("./locales/fr.json"),
   id: () => import("./locales/id.json"),
+  ko: () => import("./locales/ko.json"),
   "pt-BR": () => import("./locales/pt-BR.json"),
   "zh-CN": () => import("./locales/zh-CN.json"),
   "zh-TW": () => import("./locales/zh-TW.json"),
@@ -49,6 +51,7 @@ const INTL_LOCALES: Record<Locale, string> = {
   es: "es-ES",
   fr: "fr-FR",
   id: "id-ID",
+  ko: "ko-KR",
   "pt-BR": "pt-BR",
   "zh-CN": "zh-CN",
   "zh-TW": "zh-TW",
