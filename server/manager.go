@@ -2552,13 +2552,13 @@ func (t *Task) hasPendingOOB() bool {
 }
 
 // drainTriggersIfNoOOB atomically clears pending triggers and returns true
-// unless an asynchronous oob_callback or target-health trigger is queued, in
-// which case all pending triggers are preserved and it returns false.
+// unless an asynchronous oob_callback, approval or target-health trigger is
+// queued, in which case all pending triggers are preserved and it returns false.
 func (t *Task) drainTriggersIfNoOOB() bool {
 	t.trigMu.Lock()
 	defer t.trigMu.Unlock()
 	for _, ev := range t.pendingTriggers {
-		if ev.Kind == "oob_callback" || (ev.Kind == "hint" && ev.HintOrigin == "target_health") {
+		if ev.Kind == "oob_callback" || ev.Kind == "approval" || (ev.Kind == "hint" && ev.HintOrigin == "target_health") {
 			return false
 		}
 	}
@@ -2619,15 +2619,16 @@ func (t *Task) notifyHint(origin string, texts []string, transient bool) {
 	t.Notify()
 }
 
-// RequeueTransientHints puts unpersisted hint triggers back in the queue after
-// a failed planning round so a transient warning is not lost on a snapshot or
-// provider error before the planner sees it. It does not wake the planner: the
+// RequeueTransientHints puts unpersisted hint triggers and approval triggers
+// back in the queue after a failed planning round so a transient warning or an
+// operator's decision (#1690) is not lost on a snapshot or provider error
+// before the planner sees it. It does not wake the planner: the
 // failed round must not immediately start another round on the same error; the
 // queued warning rides the next normal heartbeat/recovery trigger.
 func (t *Task) RequeueTransientHints(evs []agent.TriggerEvent) {
 	var keep []agent.TriggerEvent
 	for _, ev := range evs {
-		if ev.Kind == "hint" && ev.HintTransient && len(ev.Hints) > 0 {
+		if ev.Kind == "hint" && ev.HintTransient && len(ev.Hints) > 0 || ev.Kind == "approval" {
 			keep = append(keep, ev)
 		}
 	}
@@ -2665,6 +2666,49 @@ func (t *Task) NotifyGoalEdited(oldText, newText string) {
 	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "goal_edited", OldGoal: oldText, NewGoal: newText})
 	t.trigMu.Unlock()
 	t.Notify()
+}
+
+// NotifyApproval tells the planner that the operator decided a target request
+// of the task. A call that returned approval_pending no longer waits on it, so
+// without this the planner would not learn that the blocked work can run
+// again, or that it must not (#1690). A queued approval lets a round past the
+// planner's wait (see hasPendingApproval) and survives a quiet round.
+func (t *Task) NotifyApproval(text string) {
+	t.trigMu.Lock()
+	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "approval", Detail: text})
+	t.trigMu.Unlock()
+	t.Notify()
+}
+
+// approvalEndsWait reports whether a queued approval lets a round past the
+// planner's gate (#1690). Only a reported wait ends: the decision is new input
+// it may be waiting for, so the wait is cleared and the round plans. A retry
+// backoff or a stopped planner keeps its gate.
+func (t *Task) approvalEndsWait(ctx context.Context) bool {
+	if !t.hasPendingApproval() {
+		return false
+	}
+	p, err := t.Store.PlanningProgress(ctx)
+	if err != nil || p.State != "waiting" {
+		return false
+	}
+	if err := t.Store.ResetPlanningProgress(ctx); err != nil {
+		log.Printf("[planner] task %s could not clear its wait for an approval: %v", t.ID, err)
+		return false
+	}
+	return true
+}
+
+// hasPendingApproval reports whether an approval trigger is queued.
+func (t *Task) hasPendingApproval() bool {
+	t.trigMu.Lock()
+	defer t.trigMu.Unlock()
+	for _, ev := range t.pendingTriggers {
+		if ev.Kind == "approval" {
+			return true
+		}
+	}
+	return false
 }
 
 // NotifyGoalWaived records that the operator waived a goal (via overview goal
