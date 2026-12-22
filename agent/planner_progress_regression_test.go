@@ -279,16 +279,19 @@ func TestPlannerProgressRoundTimeoutSchedulesRecovery(t *testing.T) {
 	}
 }
 
-// A round that spends its run budget ends with the terminal reason ReasonTimeout
-// and a nil error (the wrap-up ends by a natural stop). Open goals with no
-// runnable work must not park the task in needs_attention without a timer: the
-// stored row is retrying, and its next check is what wakes the engine.
+// A round that spends its run budget must not park the task in needs_attention
+// without a timer: the stored row is retrying, and its next check is what wakes
+// the engine. The harness only checks the wall-clock budget at a TOOL-turn
+// boundary (norma harness/query.go: a text-only turn finishes as ReasonCompleted
+// even after the deadline), so the round crosses the budget with a read-only tool
+// call and ends with final text during settlement.
 func TestPlannerProgressBudgetTimeoutRetriesWithNextCheck(t *testing.T) {
 	var calls int
 	slow := &progressProbeProvider{response: func(int, llm.CompletionRequest) (llm.Message, string, error) {
 		calls++
 		if calls == 1 {
 			time.Sleep(150 * time.Millisecond) // runs past the 20 ms round budget
+			return progressTool("list_goals", map[string]any{}), "tool_use", nil
 		}
 		return progressText("I reviewed the graph and have nothing to dispatch."), "end_turn", nil
 	}}
