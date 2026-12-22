@@ -1,6 +1,15 @@
 package server
 
-import "testing"
+import (
+	"context"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"testing"
+
+	"github.com/Autumn-27/artex/db"
+)
 
 // The goal URL of an IPv6 literal carries brackets, and "]" otherwise ends a
 // link, so only the brackets around the host belong to it.
@@ -31,6 +40,72 @@ func TestFirstGoalURL(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := firstGoalURL(tc.text); got != tc.want {
 				t.Fatalf("firstGoalURL(%q) = %q, want %q", tc.text, got, tc.want)
+			}
+		})
+	}
+}
+
+// An IPv6 literal goal is read from the task text and fetched, with the sandbox
+// off and with it required and the address in the task scope.
+func TestFingerprintTargetIPv6Literal(t *testing.T) {
+	for _, sandboxed := range []bool{false, true} {
+		t.Run("sandbox="+strconv.FormatBool(sandboxed), func(t *testing.T) {
+			skipWithoutDSN(t)
+			ln, err := net.Listen("tcp6", "[::1]:0")
+			if err != nil {
+				t.Skipf("IPv6 loopback is not available: %v", err)
+			}
+			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/app" && r.URL.Path != "/login" {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				w.Header().Set("Content-Type", "text/html")
+				_, _ = w.Write([]byte(`<title>IPv6 Target</title>`))
+			}))
+			_ = srv.Listener.Close()
+			srv.Listener = ln
+			srv.Start()
+			defer srv.Close()
+			if sandboxed {
+				setTestSandboxRequired(t)
+			}
+
+			m, err := NewManager(t.TempDir(), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = m.Close() })
+			if m.pg == nil {
+				db.SkipNoPG(t)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			s := New(ctx, m, "", m.dir, m.dir)
+			t.Cleanup(func() { stopTestServer(t, s, cancel) })
+
+			// "flag" turns on the extra path probes, which rebuild the origin.
+			off := false
+			task, err := m.CreateTaskWithOptions("fp-ipv6", "Capture the flag on [the app]("+srv.URL+"/app).", db.TaskCreateOptions{TargetGate: &off})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) })
+			if sandboxed {
+				tid, err := strconv.ParseInt(task.ID, 10, 64)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := m.assets.AddOperatorScope(tid, "cidr", "::1/128", "test"); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			fp, fid, err := s.FingerprintTarget(ctx, task, "")
+			if err != nil || fp == nil || fid <= 0 {
+				t.Fatalf("fingerprint of %s: fp=%+v fid=%d err=%v", srv.URL, fp, fid, err)
+			}
+			if fp.URL != srv.URL+"/app" || fp.Status != http.StatusOK || fp.Title != "IPv6 Target" || fp.ProbePaths["/login"] != http.StatusOK {
+				t.Fatalf("fingerprint of %s: %+v", srv.URL, fp)
 			}
 		})
 	}
