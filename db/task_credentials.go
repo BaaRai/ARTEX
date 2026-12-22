@@ -162,7 +162,22 @@ func credentialWriteToken() (string, error) {
 // agent re-registering the same account overwrites the password in place instead
 // of piling up a second row.
 func (d *DB) UpsertTaskCredential(taskID int64, in TaskCredentialInput) (TaskCredential, error) {
-	return upsertTaskCredential(context.Background(), d, taskID, in)
+	ctx := context.Background()
+	secretKeyMu.RLock()
+	defer secretKeyMu.RUnlock()
+	tx, err := d.Begin()
+	if err != nil {
+		return TaskCredential{}, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `LOCK TABLE task_credentials IN ROW EXCLUSIVE MODE`); err != nil {
+		return TaskCredential{}, err
+	}
+	c, err := upsertTaskCredential(ctx, tx, taskID, in)
+	if err != nil {
+		return c, err
+	}
+	return c, tx.Commit()
 }
 
 func upsertTaskCredential(ctx context.Context, q sqlExecQuerier, taskID int64, in TaskCredentialInput) (TaskCredential, error) {
@@ -186,15 +201,9 @@ func upsertTaskCredential(ctx context.Context, q sqlExecQuerier, taskID int64, i
 			return TaskCredential{}, err
 		}
 	}
-	tx, err := d.Begin()
-	if err != nil {
-		return TaskCredential{}, err
-	}
-	defer tx.Rollback()
-
 	var c TaskCredential
 	storedTargetSecret := ""
-	err = tx.QueryRow(`
+	err = q.QueryRowContext(ctx, `
 		INSERT INTO task_credentials (task_id, domain, username, password, target_secret, secret_write_token, source, secret_source, note)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		ON CONFLICT (task_id, domain, username) DO NOTHING
@@ -203,12 +212,12 @@ func upsertTaskCredential(ctx context.Context, q sqlExecQuerier, taskID int64, i
 		Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &storedTargetSecret, &c.Source, &c.SecretSource, &c.Note, &c.CreatedAt, &c.UpdatedAt)
 	if err == nil {
 		c.Password = in.Password
-		return c, tx.Commit()
+		return c, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return TaskCredential{}, err
 	}
-	err = tx.QueryRow(`SELECT id, task_id, domain, username, password, target_secret, source, secret_source, note, created_at, updated_at
+	err = q.QueryRowContext(ctx, `SELECT id, task_id, domain, username, password, target_secret, source, secret_source, note, created_at, updated_at
 		FROM task_credentials WHERE task_id=$1 AND domain=$2 AND username=$3 FOR UPDATE`,
 		taskID, in.Domain, in.Username).
 		Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &storedTargetSecret, &c.Source, &c.SecretSource, &c.Note, &c.CreatedAt, &c.UpdatedAt)
@@ -227,7 +236,7 @@ func upsertTaskCredential(ctx context.Context, q sqlExecQuerier, taskID int64, i
 	}
 	note := credentialStoredNote(c.Source, in.Source, c.Note, in.Note)
 	source := credentialStoredSource(c.Source, in.Source)
-	err = tx.QueryRow(`UPDATE task_credentials
+	err = q.QueryRowContext(ctx, `UPDATE task_credentials
 		SET password=$2, target_secret=$3, secret_write_token=$4, source=$5, secret_source=$6, note=$7, updated_at=now()
 		WHERE id=$1
 		RETURNING id, task_id, domain, username, password, target_secret, source, secret_source, note, created_at, updated_at`,
@@ -237,7 +246,7 @@ func upsertTaskCredential(ctx context.Context, q sqlExecQuerier, taskID int64, i
 		return TaskCredential{}, err
 	}
 	c.Password = in.Password
-	return c, tx.Commit()
+	return c, nil
 }
 
 // TaskCredentials lists a task's credentials, oldest first (the user-declared
