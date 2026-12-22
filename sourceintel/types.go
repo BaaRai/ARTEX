@@ -139,18 +139,26 @@ var (
 	// validation failed"), so they are matched only behind the header name.
 	// A SigV4 header keeps its credential inside the value rather than behind a
 	// fixed prefix.
-	reAuthHeaderScheme = regexp.MustCompile(`(?i)\b((?:proxy-)?authorization\s*:\s*)(Bearer|Basic|Token|Digest|Negotiate|ApiKey|AWS4-HMAC-SHA256)\s+[A-Za-z0-9._~+/=:,\-]{8,}`)
+	reAuthHeaderScheme = regexp.MustCompile(`(?i)\b((?:proxy-)?authorization\s*:\s*)(Bearer|Basic|Token|Digest|Negotiate|ApiKey|AWS4-HMAC-SHA256)\s+[A-Za-z0-9._~+/=:,\-\[\]]{8,}`)
+	// A structured Authorization value is a parameter list, not one token:
+	// Digest carries the credential in named parameters (username, nonce,
+	// response) and SigV4 in Credential and Signature. The single-token class
+	// above stops at the first quote, so `Digest username="bob", nonce="...",
+	// response="..."` kept the authentication response readable. The whole value
+	// is redacted for those schemes, the way Proxy-Authorization already is.
+	reAuthStructured = regexp.MustCompile(`(?i)\b((?:proxy-)?authorization\s*:\s*(?:Digest|Negotiate|AWS4-HMAC-SHA256|ApiKey|Mutual)\s+)[^\r\n]+`)
 	// Header values that are a credential by name, whatever their shape. The
 	// colon is required, so prose that merely names the header is left alone.
 	reSensitiveHeader = regexp.MustCompile(`(?i)\b((?:set-)?cookie|x-api-key|api-key|x-auth-token|x-amz-security-token|proxy-authorization)\s*:\s*([^\r\n]+)`)
 	// Vendor token shapes that are recognizable on their own, with no key and
 	// no scheme in front of them: they arrive inside a URL, a log line or a
 	// body, where an assignment rule never fires.
-	reVendorToken          = regexp.MustCompile(`\b(?:sk-ant-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9_-]{20,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{20,}|ya29\.[A-Za-z0-9._-]{20,}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}|dop_v1_[A-Za-z0-9]{64}|shpat_[A-Za-z0-9]{20,})`)
-	reTelegramBotToken     = regexp.MustCompile(`\d{8,10}:AA[A-Za-z0-9_-]{30,}\b`)
-	reURLCreds             = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:)([^/\s@]+)(@)`)
-	reSecretAssignPrefix   = regexp.MustCompile(`(?i)\b([a-z0-9_.-]*(?:secret|password|passwd|pwd|api[_-]?key|apikey|access[_-]?token|auth[_-]?token|private[_-]?key|client[_-]?secret|signing[_-]?key|jwt[_-]?secret|db[_-]?pass(?:word)?|signature|token)[a-z0-9_.-]*)\b["']?\s*(?::=|=|:)\s*`)
-	reSecretDetectKeyMatch = regexp.MustCompile(`(?i)\b([a-z0-9_.-]*(?:secret|password|passwd|pwd|api[_-]?key|apikey|access[_-]?token|auth[_-]?token|private[_-]?key|client[_-]?secret|signing[_-]?key|jwt[_-]?secret|db[_-]?pass(?:word)?)[a-z0-9_.-]*)\b["']?\s*(?::=|=|:)\s*`)
+	reVendorToken             = regexp.MustCompile(`\b(?:sk-ant-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9_-]{20,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{20,}|ya29\.[A-Za-z0-9._-]{20,}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}|dop_v1_[A-Za-z0-9]{64}|shpat_[A-Za-z0-9]{20,})`)
+	reTelegramBotToken        = regexp.MustCompile(`\d{8,10}:AA[A-Za-z0-9_-]{30,}\b`)
+	reURLCreds                = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:)([^/\s@]+)(@)`)
+	reAuthorizationHeaderName = regexp.MustCompile(`(?i)\b(?:proxy-)?authorization\s*:`)
+	reSecretAssignPrefix      = regexp.MustCompile(`(?i)\b([a-z0-9_.-]*(?:secret|password|passwd|pwd|api[_-]?key|apikey|access[_-]?token|auth[_-]?token|private[_-]?key|client[_-]?secret|signing[_-]?key|jwt[_-]?secret|db[_-]?pass(?:word)?|signature|token)[a-z0-9_.-]*)\b["']?\s*(?::=|=|:)\s*`)
+	reSecretDetectKeyMatch    = regexp.MustCompile(`(?i)\b([a-z0-9_.-]*(?:secret|password|passwd|pwd|api[_-]?key|apikey|access[_-]?token|auth[_-]?token|private[_-]?key|client[_-]?secret|signing[_-]?key|jwt[_-]?secret|db[_-]?pass(?:word)?)[a-z0-9_.-]*)\b["']?\s*(?::=|=|:)\s*`)
 )
 
 // scanQuotedLiteral scans a single-line quoted literal starting at start (which
@@ -279,11 +287,16 @@ func RedactSecrets(s string) string {
 	out = reJWTToken.ReplaceAllString(out, "[REDACTED]")
 	out = reVendorToken.ReplaceAllString(out, "[REDACTED]")
 	out = reTelegramBotToken.ReplaceAllString(out, "[REDACTED]")
+	// The quoted-assignment pass runs before the header passes: a scheme
+	// substitution would otherwise consume the key of `Authorization: Token
+	// api_key="..."` (the value class stops at the quote) and the quoted value
+	// would survive.
+	out = redactSecretAssignments(out)
+	out = reAuthStructured.ReplaceAllString(out, "$1[REDACTED]")
 	out = reAuthHeaderScheme.ReplaceAllString(out, "$1$2 [REDACTED]")
 	out = reAuthHeaderVal.ReplaceAllString(out, "$1 [REDACTED]")
 	out = reSensitiveHeader.ReplaceAllString(out, "$1: [REDACTED]")
 	out = reURLCreds.ReplaceAllString(out, "${1}[REDACTED]${3}")
-	out = redactSecretAssignments(out)
 	out = redactUnquotedAssignments(out)
 	return out
 }
@@ -325,7 +338,12 @@ func redactUnquotedAssignments(s string) string {
 			continue
 		}
 		end := valStart
-		for end < len(s) && !isAssignValueStop(s[end]) {
+		// A comma belongs to the value in a query string or a form body, and
+		// separates parameters in a structured Authorization list. Reading it as
+		// a boundary everywhere cut `?password=abc,def1234567890` down to `abc`,
+		// which is too short to look like a credential, so the password stayed.
+		commaInValue := !inAuthorizationParameterList(s, valStart)
+		for end < len(s) && !isAssignValueStop(s[end], commaInValue) {
 			end++
 		}
 		val := s[valStart:end]
@@ -339,13 +357,27 @@ func redactUnquotedAssignments(s string) string {
 	return b.String()
 }
 
-// isAssignValueStop reports the bytes that end an unquoted assignment value.
-func isAssignValueStop(c byte) bool {
+// isAssignValueStop reports the bytes that end an unquoted assignment value. A
+// comma ends one only when the value is not in a query or form carrier, where it
+// is part of the value (see inAuthorizationParameterList).
+func isAssignValueStop(c byte, commaInValue bool) bool {
 	switch c {
-	case ' ', '\t', '\r', '\n', '&', ',', ';', '"', '\'', '<', '>', ')', ']', '}', '[', '`':
+	case ' ', '\t', '\r', '\n', '&', ';', '"', '\'', '<', '>', ')', ']', '}', '[', '`':
 		return true
+	case ',':
+		return !commaInValue
 	}
 	return false
+}
+
+// inAuthorizationParameterList reports whether the assignment at pos sits in the
+// parameter list of a structured Authorization header on the same line, where a
+// comma separates parameters. Everywhere else a comma is ordinary value text.
+func inAuthorizationParameterList(s string, pos int) bool {
+	start := strings.LastIndexByte(s[:pos], '\n') + 1
+	prefix := s[start:pos]
+	loc := reAuthorizationHeaderName.FindStringIndex(prefix)
+	return loc != nil
 }
 
 // credentialShaped reports whether an unquoted value is a credential rather
@@ -363,7 +395,7 @@ func credentialShaped(val string) bool {
 			return true
 		}
 		switch c {
-		case '-', '_', '.', '+', '/', '=', ':':
+		case '-', '_', '.', '+', '/', '=', ':', '!', '@', '$', '~', '^', '*', '?', '#', '%':
 			return true
 		}
 	}

@@ -130,3 +130,89 @@ func TestRedactSecretsLeavesOrdinaryTextAlone(t *testing.T) {
 		}
 	}
 }
+
+// A structured Authorization value is a parameter list, and a token class that
+// stops at the first quote leaves the rest of it readable: the Digest response
+// (the actual credential) survived that way, and a quoted key inside a Token
+// scheme was consumed as the scheme's value before the quoted pass could see it.
+func TestRedactSecretsStructuredAuthorizationAndQuotedKeys(t *testing.T) {
+	response := assembled(strings.Repeat("0123456789abcdef", 2))
+	quoted := assembled(strings.Repeat("9f2a", 8))
+	cases := []struct {
+		name string
+		in   string
+		raw  string
+	}{
+		{
+			"digest parameter list",
+			`Authorization: Digest username="bob", nonce="n0nc3val", response="` + response + `"`,
+			response,
+		},
+		{
+			"proxy digest parameter list",
+			`Proxy-Authorization: Digest username="bob", realm="proxy", response="` + response + `"`,
+			response,
+		},
+		{
+			"token scheme with a quoted key",
+			`Authorization: Token api_key="` + quoted + `"`,
+			quoted,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			out := RedactSecrets(c.in)
+			if strings.Contains(out, c.raw) {
+				t.Fatalf("credential survived redaction\n input: %s\noutput: %s", c.in, out)
+			}
+			if !strings.Contains(out, "[REDACTED]") {
+				t.Fatalf("no redaction marker in output %q", out)
+			}
+		})
+	}
+}
+
+// A comma is value text in a query string and a form body, and a parameter
+// separator only in a structured Authorization list. Reading it as a boundary
+// everywhere cut the value at the comma, and the prefix was too short to look
+// like a credential, so the password stayed.
+func TestRedactSecretsCommaInsideAQueryOrFormValue(t *testing.T) {
+	secret := "abc,def" + assembled("1234567890")
+	cases := []string{
+		"GET /?password=" + secret + " HTTP/1.1",
+		"POST /login\n\nuser=bob&password=" + secret + "&remember=1",
+	}
+	for _, in := range cases {
+		out := RedactSecrets(in)
+		if strings.Contains(out, secret) || strings.Contains(out, "def1234567890") {
+			t.Fatalf("credential survived redaction\n input: %s\noutput: %s", in, out)
+		}
+	}
+	// A structured parameter list is redacted whole, so the comma inside it
+	// never matters: the header name and the scheme stay, the value does not.
+	out := RedactSecrets(`Authorization: Digest username="bob", nonce="n0nc3val"`)
+	if out != "Authorization: Digest [REDACTED]" {
+		t.Fatalf("structured value = %q, want the whole value redacted", out)
+	}
+}
+
+// A password that qualifies by its symbol alone still has to be redacted: the
+// documented rule is six bytes with a symbol, and the symbol set left out the
+// punctuation a password actually carries.
+func TestRedactSecretsSymbolOnlyPassword(t *testing.T) {
+	for _, in := range []string{
+		"password=Abcdef!",
+		"password=Abcdef@",
+		"password=Abcdef$",
+		"db_password=S3cret!",
+	} {
+		out := RedactSecrets(in)
+		if strings.Contains(out, "Abcdef") || strings.Contains(out, "S3cret") {
+			t.Fatalf("redactSecrets(%q) = %q, still carries the value", in, out)
+		}
+	}
+	// The ordinary-word control stays: a sentence that names a secret is prose.
+	if out := RedactSecrets("the password policy is documented"); out != "the password policy is documented" {
+		t.Fatalf("prose was rewritten: %q", out)
+	}
+}
