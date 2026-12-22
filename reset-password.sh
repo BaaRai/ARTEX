@@ -140,8 +140,9 @@ percent_decode() {
 
 # split_dsn sets DSN_NOPASS to the DSN without its password and DSN_PASS to the
 # password, so the password reaches psql through PGPASSWORD and not its argv.
+# A DSN whose password cannot be told apart is refused, without printing it.
 split_dsn() {
-  local dsn="$1" re q="'"
+  local dsn="$1" re q="'" hosts
   DSN_NOPASS="$dsn"; DSN_PASS=""
   if [[ "$dsn" =~ ^(postgres(ql)?://)(.*)$ ]]; then
     local scheme="${BASH_REMATCH[1]}" rest="${BASH_REMATCH[3]}" authority tail userinfo
@@ -154,25 +155,33 @@ split_dsn() {
       fi
       authority="$userinfo@$authority"
     fi
+    hosts="$(printf '%s' "${authority##*@}" | sed -E 's/\[[^]]*\]//g')"
+    if [[ "$hosts" =~ :[0-9]*[^0-9,] || "${tail%%[?#]*}" == *@* ]]; then
+      die "cannot read the DSN; percent-encode the reserved characters in its password (/ is %2F, ? is %3F, # is %23, @ is %40)"
+    fi
     re='^(.*[?&])password=([^&#]*)&?(.*)$'
     if [[ "$tail" =~ $re ]]; then
       DSN_PASS="$(percent_decode "${BASH_REMATCH[2]}")"
       tail="${BASH_REMATCH[1]}${BASH_REMATCH[3]}"
       tail="${tail%[?&]}"
     fi
+    [[ ! "$tail" =~ [?\&]password= ]] || die "the DSN sets password more than once"
     DSN_NOPASS="$scheme$authority$tail"
     return 0
   fi
-  re="^(.*[[:space:]])password[[:space:]]*=[[:space:]]*(${q}(([^${q}\\\\]|\\\\.)*)${q}|([^[:space:]]*))(.*)\$"
+  [[ ! "$dsn" =~ ^[^=[:space:]]*:// ]] || die "the DSN must start with postgres:// or postgresql://, or hold key=value pairs"
+  re="^(.*[[:space:]])password[[:space:]]*=[[:space:]]*(${q}(([^${q}\\\\]|\\\\.)*)${q}|(([^${q}[:space:]\\\\]|\\\\.)([^[:space:]\\\\]|\\\\.)*)?)([[:space:]].*)?\$"
   if [[ " $dsn" =~ $re ]]; then
     if [[ "${BASH_REMATCH[2]:0:1}" == "$q" ]]; then
       DSN_PASS="$(printf '%s' "${BASH_REMATCH[3]}" | sed -E 's/\\(.)/\1/g')"
     else
-      DSN_PASS="${BASH_REMATCH[5]}"
+      DSN_PASS="$(printf '%s' "${BASH_REMATCH[5]}" | sed -E 's/\\(.)/\1/g')"
     fi
-    DSN_NOPASS="${BASH_REMATCH[1]}${BASH_REMATCH[6]}"
+    DSN_NOPASS="${BASH_REMATCH[1]}${BASH_REMATCH[8]}"
     DSN_NOPASS="$(printf '%s' "$DSN_NOPASS" | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//')"
   fi
+  re='(^|[[:space:]])password[[:space:]]*='
+  [[ ! "$DSN_NOPASS" =~ $re ]] || die "cannot read the password in the DSN; set it once and close its quotes"
 }
 
 # The server assembles its DSN from these parts and ignores the config file when
