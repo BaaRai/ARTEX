@@ -1,4 +1,10 @@
 import type { LLMCachePolicy, LLMPolicyInput } from "@/lib/types";
+
+// Real backend client. /api/* is proxied to the Go backend (next.config rewrites).
+// Returns the domain types in lib/types.ts. Shapes match the backend handlers;
+// a few fields the backend serializes differently (e.g. created_at as a unix int)
+// are passed through and formatted at the call site.
+
 // Real backend client. /api/* is proxied to the Go backend (next.config rewrites).
 // Returns the domain types in lib/types.ts. Shapes match the backend handlers;
 // a few fields the backend serializes differently (e.g. created_at as a unix int)
@@ -8,6 +14,7 @@ import { t } from "@/i18n";
 import { ApiError, apiFetch, errorMessage, getToken } from "@/lib/api-fetch";
 import { clearSession } from "@/lib/auth";
 import type { ChatMention } from "@/lib/chat-mentions";
+import { shouldUseChunkedUpload, type UploadOptions, uploadFilesChunked } from "@/lib/chunked-upload";
 import { MOCK } from "@/lib/mock/enabled";
 import { mockHandle } from "@/lib/mock/handler";
 import { SSEStream } from "@/lib/sse";
@@ -565,14 +572,21 @@ export const api = {
       id: number;
       state: "paused" | "open" | "deleted" | "";
       deleted?: { intents: number; facts: number; findings: number; activities: number };
-    }>(`/tasks/${taskId}/intents/${intentId}/control`, { action, reason: reason ?? "", mode: mode ?? "soft" }),
+    }>(`/tasks/${encodeURIComponent(taskId)}/intents/${encodeURIComponent(intentId)}/control`, {
+      action,
+      reason: reason ?? "",
+      mode: mode ?? "soft",
+    }),
   sendWorkerMessage: (taskId: string, intentId: string, message: string, requestId: string) =>
     post<{
       id: number;
       state: "running";
       accepted: true;
       request_id: string;
-    }>(`/tasks/${taskId}/intents/${intentId}/messages`, { message, request_id: requestId }),
+    }>(`/tasks/${encodeURIComponent(taskId)}/intents/${encodeURIComponent(intentId)}/messages`, {
+      message,
+      request_id: requestId,
+    }),
   taskLLMResolution: (id: string) => get<TaskLLMResolutions>(`/tasks/${id}/llm/resolution`),
   // Rerun an intent that did not succeed (blocked/exhausted/stopped): set back to open, and a worker re-claims and reruns it from scratch.
   rerunIntent: (taskId: string, intentId: string) =>
@@ -676,8 +690,20 @@ export const api = {
     post<{ ok: boolean; path: string }>(`/workspace/write`, { path, content }),
   workspaceMkdir: (path: string) => post<{ ok: boolean; path: string }>(`/workspace/mkdir`, { path }),
   workspaceDelete: (path: string) => del<{ ok: boolean }>(`/workspace/delete?path=${encodeURIComponent(path)}`),
-  workspaceUpload: async (dir: string, files: File[]) => {
+  workspaceUpload: async (dir: string, files: File[], options?: UploadOptions) => {
+    const totalSize = files.reduce((total, file) => total + file.size, 0);
+    if (totalSize > MAX_CHAT_UPLOAD_BYTES) {
+      throw new Error(t("Files exceed the 512 MiB upload limit (combined size)."));
+    }
     if (MOCK) return { uploaded: files.length };
+    if (shouldUseChunkedUpload(files, options?.threshold)) {
+      const results = await uploadFilesChunked<{ uploaded: number }>(
+        { target: "workspace", path: dir },
+        files,
+        options,
+      );
+      return { uploaded: results.reduce((sum, r) => sum + (r.uploaded ?? 1), 0) };
+    }
     const fd = new FormData();
     for (const f of files) fd.append("file", f);
     const r = await apiFetch(`/workspace/upload?path=${encodeURIComponent(dir)}`, {
@@ -1306,7 +1332,7 @@ export const api = {
     post<{ reply: string; mode: string }>(`/chat${tq(task)}`, { message, attachments, seg }),
   chatStatus: (taskId: string) => get<{ running: boolean }>(`/tasks/${taskId}/chat/status`),
   // Option 1, file upload: lands in the session/task working directory uploads/, returning a relative path the agent can Read.
-  chatUpload: async (scope: "task" | "session" | "staging", id: string, files: File[]) => {
+  chatUpload: async (scope: "task" | "session" | "staging", id: string, files: File[], options?: UploadOptions) => {
     const totalSize = files.reduce((total, file) => total + file.size, 0);
     if (totalSize > MAX_CHAT_UPLOAD_BYTES) {
       throw new Error(t("Files exceed the 512 MiB upload limit (combined size)."));
@@ -1320,6 +1346,14 @@ export const api = {
           abs: `/mock/${f.name}`,
         })),
       };
+    if (shouldUseChunkedUpload(files, options?.threshold)) {
+      const results = await uploadFilesChunked<{ attachment: ChatAttachment }>(
+        { target: "chat", scope, id },
+        files,
+        options,
+      );
+      return { attachments: results.map((r) => r.attachment) };
+    }
     const fd = new FormData();
     for (const f of files) fd.append("file", f);
     const r = await apiFetch(`/chat/upload?scope=${scope}&id=${encodeURIComponent(id)}`, {
@@ -1681,11 +1715,19 @@ export const api = {
   // ---- intercept pending (ask) ----
   interceptPending: () => get<{ pending: InterceptPending[] }>("/intercept/pending").then((r) => arr(r.pending)),
   interceptGetOne: (id: number) => get<InterceptPending>(`/intercept/pending/${id}`),
-  interceptDecide: (id: number, decision: "allowed" | "denied") =>
-    post<{ ok: boolean }>(`/intercept/pending/${id}/decide`, { decision }),
+  interceptDecide: (id: number, decision: "allowed" | "denied", allowEgress = false) =>
+    post<{ ok: boolean; egress_granted?: string[]; egress_error?: string }>(`/intercept/pending/${id}/decide`, {
+      decision,
+      ...(allowEgress ? { allow_egress: true } : {}),
+    }),
   // 200 even on partial failure: each id carries its own ok/error.
-  interceptBatchDecide: (ids: number[], decision: "allowed" | "denied") =>
-    post<import("@/lib/types").InterceptBatchDecideResult>("/intercept/pending/batch-decide", { ids, decision }),
+  // allow_egress writes task scope only for target approvals in this batch.
+  interceptBatchDecide: (ids: number[], decision: "allowed" | "denied", allowEgress = false) =>
+    post<import("@/lib/types").InterceptBatchDecideResult>("/intercept/pending/batch-decide", {
+      ids,
+      decision,
+      ...(allowEgress ? { allow_egress: true } : {}),
+    }),
   // No body: the server derives the rule from the stored request, which stays pending.
   interceptAlwaysAllow: (id: number) =>
     post<{ rule: InterceptRule; created: boolean }>(`/intercept/pending/${id}/always-allow`),

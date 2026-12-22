@@ -504,6 +504,11 @@ mode. [Interactive results](docs/LANDLOCK.md#interactive-sessions) include
 `landlock_warning` when the worker reports degraded enforcement. Set
 `ARTEX_LANDLOCK=required` if workers must refuse to run without Landlock.
 
+Changing the mode replaces existing workers at each task's next command.
+For immediate enforcement, stop and remove the affected workers during the
+upgrade. Their background processes and interactive sessions otherwise
+keep the old policy. See the [Landlock upgrade steps](docs/LANDLOCK.md#upgrading).
+
 ```bash
 docker compose -f docker-compose.ghcr.yml --profile build-only pull
 # --profile build-only also updates artex-worker and artex-egress-proxy, which the
@@ -514,7 +519,8 @@ docker compose -f docker-compose.ghcr.yml up -d
 `ARTEX_IMAGE_TAG` defaults to `0.7.1` in `docker-compose.ghcr.yml`; set it to a newer tag (for
 example `ARTEX_IMAGE_TAG=v0.7.2`) to pin explicitly, or to `latest` to float. To use
 custom skills, copy them into a host directory and add `- ./skills:/app/skills` to the `artex`
-volumes, which overrides the built-in `/app/skills`.
+volumes, which overrides the built-in `/app/skills`, and `- ./skills:/app/skills:ro` to the
+`artex-runner` volumes, so sandboxed commands read the same skills.
 
 #### Docker Desktop on Windows and macOS
 

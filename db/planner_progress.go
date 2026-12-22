@@ -101,17 +101,32 @@ func (s *ExplorationStore) SavePlanningProgress(ctx context.Context, snapshot Pl
 // failures now recorded on unchanged input: 30 s, then 5 min, then 30 min.
 // The failure after the 30 min wait moves the task to needs_attention, so a
 // persistent error costs MaxPlanningFailures+1 attempts in all, never more.
+//
+// The retry row and its schedule are committed together: a row in retrying
+// whose next_check_at was lost (an interrupted second statement) would leave
+// the engine with no timer to wake the task, and PlanningAllowed rejects
+// heartbeat rounds on unchanged input. One transaction makes that state
+// unrepresentable instead of leaving it to be repaired later.
 func (s *ExplorationStore) RecordPlanningRetry(ctx context.Context, snapshot PlanningSnapshot, reason string, now time.Time) error {
-	failures, err := s.upsertPlanningProgress(ctx, snapshot, "retrying", reason, nil)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	if delay, ok := PlanningRetryDelay(failures); ok {
-		_, err = s.db.ExecContext(ctx, `UPDATE planner_progress SET next_check_at=$2 WHERE exploration_id=$1`, s.expID, now.Add(delay))
+	defer tx.Rollback()
+	failures, err := s.upsertPlanningProgressTx(ctx, tx, snapshot, "retrying", reason, nil)
+	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `UPDATE planner_progress SET state='needs_attention',next_check_at=NULL WHERE exploration_id=$1`, s.expID)
-	return err
+	delay, ok := PlanningRetryDelay(failures)
+	var next *time.Time
+	if ok {
+		at := now.Add(delay)
+		next = &at
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE planner_progress SET state=CASE WHEN $2 THEN 'retrying' ELSE 'needs_attention' END,next_check_at=$3 WHERE exploration_id=$1`, s.expID, ok, next); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // SaveStaticPlanningWait atomically records a static-blocker waiting round
@@ -170,8 +185,14 @@ func (s *ExplorationStore) SaveStaticPlanningWait(ctx context.Context, snapshot 
 // timeout error (retrying) alike: a retrying upsert keeps counting rather than
 // resetting the circuit, so a persistent error cannot retry forever.
 func (s *ExplorationStore) upsertPlanningProgress(ctx context.Context, snapshot PlanningSnapshot, state, reason string, next *time.Time) (int, error) {
+	return s.upsertPlanningProgressTx(ctx, s.db, snapshot, state, reason, next)
+}
+
+// upsertPlanningProgressTx is upsertPlanningProgress on a caller's handle (a
+// transaction when the row and its schedule must commit together).
+func (s *ExplorationStore) upsertPlanningProgressTx(ctx context.Context, q sqlExecQuerier, snapshot PlanningSnapshot, state, reason string, next *time.Time) (int, error) {
 	var failures int
-	err := s.db.QueryRowContext(ctx, `INSERT INTO planner_progress(exploration_id,state,reason,fingerprint,failures,next_check_at)
+	err := q.QueryRowContext(ctx, `INSERT INTO planner_progress(exploration_id,state,reason,fingerprint,failures,next_check_at)
         VALUES($1,$2,$3,$4,CASE WHEN $2 IN ('stalled','needs_attention','retrying') THEN 1 ELSE 0 END,$5)
         ON CONFLICT(exploration_id) DO UPDATE SET state=EXCLUDED.state,reason=EXCLUDED.reason,fingerprint=EXCLUDED.fingerprint,
         failures=CASE WHEN EXCLUDED.state IN ('stalled','needs_attention','retrying') THEN

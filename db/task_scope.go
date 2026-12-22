@@ -23,7 +23,7 @@ import (
 type TaskScope struct {
 	ID        int64  `json:"id"`
 	TaskID    int64  `json:"task_id"`
-	Kind      string `json:"kind"` // company|root_domain|subdomain|ip|cidr|icp|keyword|app
+	Kind      string `json:"kind"` // company|root_domain|subdomain|exact_host|ip|cidr|icp|keyword|app
 	CompanyID *int64 `json:"company_id,omitempty"`
 	// CompanyName is resolved for kind=company so callers can label a scope row
 	// without a second lookup. Empty when the row is not a company reference.
@@ -355,6 +355,9 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 		ts.CompanyID = &comp.ID
 	case "root_domain":
 		d := DomainKey(stripHostPort(value))
+		if strings.Contains(d, "=") {
+			return ts, fmt.Errorf("invalid root domain: %s", value)
+		}
 		root, _ := RootDomain(d)
 		if root == "" {
 			root = d
@@ -365,10 +368,17 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 		ts.Domain = root
 	case "subdomain":
 		d := DomainKey(stripHostPort(value))
-		if d == "" {
+		if d == "" || strings.Contains(d, "=") {
 			return ts, fmt.Errorf("invalid subdomain: %s", value)
 		}
 		ts.Domain = d
+	case "exact_host":
+		d := DomainKey(stripHostPort(value))
+		if d == "" || net.ParseIP(d) != nil || strings.ContainsAny(d, "*= \t") || strings.HasPrefix(d, ".") || strings.Contains(d, "..") {
+			return ts, fmt.Errorf("invalid exact host: %s", value)
+		}
+		ts.Domain = d
+		ts.Kind = "exact_host"
 	case "ip", "cidr":
 		v := value
 		if !strings.Contains(v, "/") {
@@ -407,7 +417,7 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 		}
 		ts.Value = pkg
 	default:
-		return ts, fmt.Errorf("unsupported kind: %s (company/root_domain/subdomain/ip/cidr/icp/keyword/app)", kind)
+		return ts, fmt.Errorf("unsupported kind: %s (company/root_domain/subdomain/exact_host/ip/cidr/icp/keyword/app)", kind)
 	}
 	operatorApproved := approvedByOperator
 	turboPromoted := false
