@@ -457,10 +457,6 @@ func (s *AssetStore) SeedCoverageFrontier(taskID int64, surfaces []frontierSurfa
 	if err := tx.QueryRow(`SELECT COUNT(*) FROM coverage_frontier WHERE task_id=$1`, taskID).Scan(&current); err != nil {
 		return 0, false, err
 	}
-	if current >= MaxFrontierCellsPerTask {
-		return 0, true, tx.Commit()
-	}
-
 	validSurfaces, validRiskAreas := normalizeFrontierSeedInputs(surfaces, riskAreas)
 	if len(validSurfaces) == 0 || len(validRiskAreas) == 0 {
 		return 0, false, tx.Commit()
@@ -476,8 +472,34 @@ func (s *AssetStore) SeedCoverageFrontier(taskID int64, surfaces []frontierSurfa
 		requiresDevice[i] = sf.RequiresDevice
 		assetIDs[i] = sf.AssetID
 	}
+	var missing int
+	if err := tx.QueryRow(`
+WITH candidates AS (
+    SELECT DISTINCT sf.surface, sf.vector, ra.risk_area
+    FROM unnest($2::text[], $3::text[]) AS sf(surface, vector)
+    CROSS JOIN unnest($4::text[]) AS ra(risk_area)
+)
+SELECT COUNT(*)
+FROM candidates c
+WHERE NOT EXISTS (
+    SELECT 1
+    FROM coverage_frontier f
+    WHERE f.task_id = $1
+      AND f.surface = c.surface
+      AND f.risk_area = c.risk_area
+      AND f.actor = $5
+      AND f.vector = c.vector
+)`, taskID, surfaceNames, vectorNames, validRiskAreas, normActor).Scan(&missing); err != nil {
+		return 0, false, err
+	}
+	if missing == 0 {
+		return 0, false, tx.Commit()
+	}
 	capacity := MaxFrontierCellsPerTask - current
-	candidateCount := len(surfaceNames) * len(validRiskAreas)
+	if capacity <= 0 {
+		return 0, true, tx.Commit()
+	}
+	candidateCount := missing
 	if candidateCount > capacity {
 		candidateCount = capacity
 	}
@@ -511,7 +533,7 @@ ON CONFLICT (task_id, surface, risk_area, actor, vector) DO NOTHING`,
 	}
 	added64, _ := res.RowsAffected()
 	added := int(added64)
-	capped := current+added >= MaxFrontierCellsPerTask
+	capped := missing > added
 	return added, capped, tx.Commit()
 }
 

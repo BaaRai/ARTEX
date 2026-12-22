@@ -84,10 +84,15 @@ func TestCoverageSurfaceNamedInText(t *testing.T) {
 	if parseCoverageSurface("https://a.test/orders", "").namedIn(wrongPort, "GET https://a.test:8443/orders returned 200") {
 		t.Error("a fact observed on a.test:8443/orders is taken for one about https://a.test/orders")
 	}
-	// Method extraction only attributes methods from clauses naming the surface.
+	// Method extraction only attributes methods paired with the surface.
 	s := parseCoverageSurface("https://a.test/orders", "http:post")
-	if got := s.surfaceMethodsInText("GET https://a.test/orders returned 200; POST https://a.test/users returned 403"); slices.Contains(got, "POST") || !slices.Contains(got, "GET") {
-		t.Errorf("surfaceMethodsInText cross-endpoint bleed: got %v, want only GET", got)
+	for _, text := range []string{
+		"GET https://a.test/orders returned 200; POST https://a.test/users returned 403",
+		"GET https://a.test/orders and POST https://a.test/users returned 200",
+	} {
+		if got := s.surfaceMethodsInText(text); slices.Contains(got, "POST") || !slices.Contains(got, "GET") {
+			t.Errorf("surfaceMethodsInText(%q) cross-endpoint bleed: got %v, want only GET", text, got)
+		}
 	}
 	if got := s.surfaceMethodsInText("TRACE https://a.test/orders returned 200"); !slices.Contains(got, "TRACE") {
 		t.Errorf("surfaceMethodsInText missed TRACE: got %v", got)

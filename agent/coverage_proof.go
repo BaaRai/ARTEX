@@ -80,6 +80,9 @@ func urlPort(u *url.URL) string {
 
 // coveragePath folds a path so that two requests of one route compare equal.
 func coveragePath(p string) string {
+	if i := strings.IndexAny(p, "?#"); i >= 0 {
+		p = p[:i]
+	}
 	segs := strings.Split(db.TemplatePath("/"+strings.Trim(p, "/")), "/")
 	for i, s := range segs {
 		if strings.HasPrefix(s, "{") || strings.HasPrefix(s, ":") {
@@ -243,42 +246,79 @@ func (s coverageSurface) namedIn(scope factScopeTarget, text string) bool {
 	return s.pathMatchesText(text, true)
 }
 
+func (s coverageSurface) wordMatchesEndpoint(word string, allowBarePath bool) (matches bool, isOtherEndpoint bool) {
+	clean := strings.TrimRight(word, ".:")
+	u, err := url.Parse(clean)
+	if err != nil || !strings.HasPrefix(u.Path, "/") {
+		return false, false
+	}
+	if u.Host != "" {
+		if s.host != "" && !strings.EqualFold(u.Hostname(), s.host) {
+			return false, true
+		}
+		if s.port != "" && urlPort(u) != "" && urlPort(u) != s.port {
+			return false, true
+		}
+		if coveragePath(u.Path) == s.path {
+			return true, false
+		}
+		return false, true
+	}
+	if allowBarePath && coveragePath(u.Path) == s.path {
+		return true, false
+	}
+	return false, true
+}
+
 func (s coverageSurface) pathMatchesText(text string, allowBarePath bool) bool {
 	return slices.ContainsFunc(coverageTextWords(text), func(word string) bool {
-		u, err := url.Parse(strings.TrimRight(word, ".:"))
-		if err != nil || !strings.HasPrefix(u.Path, "/") {
-			return false
-		}
-		if u.Host != "" {
-			if s.host != "" && !strings.EqualFold(u.Hostname(), s.host) {
-				return false
-			}
-			if s.port != "" && urlPort(u) != "" && urlPort(u) != s.port {
-				return false
-			}
-			return coveragePath(u.Path) == s.path
-		}
-		return allowBarePath && coveragePath(u.Path) == s.path
+		matched, _ := s.wordMatchesEndpoint(word, allowBarePath)
+		return matched
 	})
 }
 
-// surfaceMethodsInText extracts HTTP methods from clauses of text that actually
-// refer to surface s, so a method mentioned for another endpoint in a multi-route
-// fact is not credited to s.
+// surfaceMethodsInText extracts HTTP methods associated with surface s. When a
+// clause mentions multiple endpoints (for example "GET https://a.test/orders and
+// POST https://a.test/users"), a method is attributed only when it immediately
+// precedes a URL or path matching s.
 func (s coverageSurface) surfaceMethodsInText(text string) []string {
 	var out []string
 	clauses := strings.FieldsFunc(text, func(r rune) bool { return r == '\n' || r == ';' })
 	for _, clause := range clauses {
-		matched := false
 		if !s.web || s.path == "" {
-			matched = s.namedIn(factScopeTarget{}, clause)
-		} else {
-			matched = s.namedIn(factScopeTarget{}, clause) || s.pathMatchesText(clause, true)
-		}
-		if !matched {
+			if s.namedIn(factScopeTarget{}, clause) {
+				out = append(out, coverageMethodRe.FindAllString(clause, -1)...)
+			}
 			continue
 		}
-		out = append(out, coverageMethodRe.FindAllString(clause, -1)...)
+		words := coverageTextWords(clause)
+		sawMatch := false
+		sawOther := false
+		var direct []string
+		for i, word := range words {
+			matched, other := s.wordMatchesEndpoint(word, true)
+			if other {
+				sawOther = true
+			}
+			if !matched {
+				continue
+			}
+			sawMatch = true
+			if i > 0 {
+				prev := strings.Trim(words[i-1], ".:")
+				if coverageMethodRe.FindString(prev) == prev {
+					direct = append(direct, prev)
+				}
+			}
+		}
+		if !sawMatch {
+			continue
+		}
+		if sawOther || len(direct) > 0 {
+			out = append(out, direct...)
+		} else {
+			out = append(out, coverageMethodRe.FindAllString(clause, -1)...)
+		}
 	}
 	return out
 }
