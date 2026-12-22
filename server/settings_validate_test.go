@@ -330,19 +330,29 @@ func TestPutSettingsConcurrentPartialUpdates(t *testing.T) {
 			t.Errorf("restore the concurrency settings: %v", err)
 		}
 	})
+	t.Cleanup(func() { settingsBeforeSaveLockHook = nil })
 	bodies := []string{`{"task_concurrency_enabled":true}`, `{"task_concurrency_limit":7}`}
 	for round := range 10 {
 		reset()
-		// Holding the save lock lets both handlers get as far as they can
-		// before either one writes.
-		s.m.globalProxyMu.Lock()
+		// Neither request may save until both are about to.
+		arrived, release := make(chan struct{}, len(bodies)), make(chan struct{})
+		settingsBeforeSaveLockHook = func() {
+			arrived <- struct{}{}
+			<-release
+		}
 		var wg sync.WaitGroup
 		codes := make([]int, len(bodies))
 		for i, body := range bodies {
 			wg.Go(func() { codes[i] = request("PUT", "/api/settings", body).Code })
 		}
-		time.Sleep(50 * time.Millisecond)
-		s.m.globalProxyMu.Unlock()
+		for range bodies {
+			select {
+			case <-arrived:
+			case <-time.After(30 * time.Second):
+				t.Errorf("round %d: a request did not reach the save lock", round)
+			}
+		}
+		close(release)
 		wg.Wait()
 		for i, code := range codes {
 			if code != http.StatusOK {

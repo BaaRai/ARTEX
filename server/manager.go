@@ -829,6 +829,11 @@ type settingsUpdate struct {
 	webSearchProxy   *string
 }
 
+// settingsBeforeSaveLockHook is an optional test hook invoked in saveSettings
+// right before it takes globalProxyMu, allowing deterministic tests of
+// overlapping saves (always nil in production).
+var settingsBeforeSaveLockHook func()
+
 // saveSettings writes u in one transaction and applies it in memory only once
 // that is committed: a failed write changes neither. browserSync is the
 // browser MCP step of a capture or global proxy change, "" without one.
@@ -873,6 +878,9 @@ func (m *Manager) saveSettings(ctx context.Context, u settingsUpdate) (browserSy
 		}
 	}
 
+	if settingsBeforeSaveLockHook != nil {
+		settingsBeforeSaveLockHook()
+	}
 	m.globalProxyMu.Lock()
 	defer m.globalProxyMu.Unlock()
 	// A client that goes away must not leave a committed write unapplied.
