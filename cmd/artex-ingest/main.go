@@ -142,14 +142,14 @@ func run() (err error) {
 	}
 	fmt.Printf("Imported %d records from %s\n", count, spec.Name)
 	if embedder := knowledge.NewEmbedderFromEnv(); embedder != nil {
-		backfill(ctx, store, embedder)
+		backfill(ctx, store, embedder, *sourceName)
 	}
 	return nil
 }
 
-func backfill(ctx context.Context, store *db.KnowledgeStore, embedder *knowledge.Embedder) {
+func backfill(ctx context.Context, store *db.KnowledgeStore, embedder *knowledge.Embedder, sourceName string) {
 	for {
-		chunks, err := store.PendingEmbeddingChunks(ctx, embedder.Model, 128)
+		chunks, err := store.PendingEmbeddingChunks(ctx, embedder.Model, sourceName, 128)
 		if err != nil {
 			log.Printf("embedding backfill unavailable: %v", err)
 			return

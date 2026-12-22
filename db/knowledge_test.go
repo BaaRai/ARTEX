@@ -119,11 +119,19 @@ func TestKnowledgeHybridRankingFusesBroadChannelCandidates(t *testing.T) {
 }
 
 func TestKnowledgeFusionCountsEachDocumentOncePerChannel(t *testing.T) {
-	got := reciprocalRankFuse([][]KnowledgeSearchResult{{
-		{DocumentID: "long", Match: "full_text"}, {DocumentID: "long", Match: "full_text"}, {DocumentID: "other", Match: "full_text"},
-	}}, 3)
-	if len(got) != 2 {
-		t.Fatalf("fused results = %#v, want two unique documents", got)
+	got := reciprocalRankFuse([][]KnowledgeSearchResult{
+		{{DocumentID: "A", Match: "full_text"}, {DocumentID: "A", Match: "full_text"}, {DocumentID: "B", Match: "full_text"}},
+		{{DocumentID: "B", Match: "vector"}},
+	}, 2)
+	if len(got) != 2 || got[0].DocumentID != "B" {
+		t.Fatalf("fused results = %#v, want two unique documents with B first", got)
+	}
+}
+
+func TestKnowledgeSearchResultJSONUsesBrowserFieldNames(t *testing.T) {
+	encoded, err := json.Marshal(KnowledgeSearchResult{DocumentID: "doc-1", Match: "full_text"})
+	if err != nil || !strings.Contains(string(encoded), `"document_id"`) || strings.Contains(string(encoded), `"DocumentID"`) {
+		t.Fatalf("search result JSON = %s, %v; want browser field names", encoded, err)
 	}
 }
 
@@ -151,6 +159,23 @@ func TestKnowledgeVectorSearchWhenExtensionIsAvailable(t *testing.T) {
 	if err = store.CompleteSync(ctx, "osv", generation, ""); err != nil {
 		t.Fatal(err)
 	}
+	if err = store.EnsureSource(ctx, KnowledgeSource{Name: "cvelist", Kind: "cve-json5", URL: "https://example.test/cves", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	otherGeneration, err := store.BeginSync(ctx, "cvelist")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = store.PutDocument(ctx, otherGeneration, KnowledgeDocument{SourceName: "cvelist", ExternalID: "CVE-2025-9000", Title: "Other source fixture", Content: "must not be backfilled by an OSV-only run"}, []KnowledgeChunk{{Ordinal: 0, Text: "must not be backfilled by an OSV-only run"}}, []KnowledgeEntity{{Kind: "cve", Key: "CVE-2025-9000", Label: "Other source fixture"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err = store.CompleteSync(ctx, "cvelist", otherGeneration, ""); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := store.PendingEmbeddingChunks(ctx, "fixture-384", "osv", 10)
+	if err != nil || len(pending) != 1 || pending[0].Text != "a distinctive stored vulnerability record" {
+		t.Fatalf("OSV-scoped embedding candidates = %#v, %v; want only the OSV chunk", pending, err)
+	}
 	vector := make([]float32, 384)
 	vector[0] = 1
 	if err = store.PutEmbeddings(ctx, generation, "osv", "OSV-EMBED-1", "fixture-384", []int{0}, [][]float32{vector}); err != nil {
@@ -159,10 +184,6 @@ func TestKnowledgeVectorSearchWhenExtensionIsAvailable(t *testing.T) {
 	got, err := store.Search(ctx, KnowledgeSearchQuery{Text: "unrelated query", Source: "osv", Limit: 5, Embedding: vector, Model: "fixture-384"})
 	if err != nil || len(got) != 1 || got[0].DocumentID == "" {
 		t.Fatalf("vector search = %#v, %v; want the embedded fixture", got, err)
-	}
-	encoded, err := json.Marshal(got[0])
-	if err != nil || !strings.Contains(string(encoded), `"document_id"`) || strings.Contains(string(encoded), `"DocumentID"`) {
-		t.Fatalf("search result JSON = %s, %v; want browser field names", encoded, err)
 	}
 }
 

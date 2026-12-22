@@ -512,7 +512,7 @@ func (s *KnowledgeStore) PutEmbeddings(ctx context.Context, generation, source, 
 	return nil
 }
 
-func (s *KnowledgeStore) PendingEmbeddingChunks(ctx context.Context, model string, limit int) ([]KnowledgeEmbeddingChunk, error) {
+func (s *KnowledgeStore) PendingEmbeddingChunks(ctx context.Context, model, sourceName string, limit int) ([]KnowledgeEmbeddingChunk, error) {
 	if limit < 1 || limit > 256 {
 		limit = 128
 	}
@@ -520,7 +520,7 @@ func (s *KnowledgeStore) PendingEmbeddingChunks(ctx context.Context, model strin
 		JOIN knowledge_documents d ON d.id=c.document_id
 		JOIN knowledge_sources s ON s.name=d.source_name AND s.active_generation=d.generation
 		LEFT JOIN knowledge_embeddings e ON e.chunk_id=c.id AND e.model=$1
-		WHERE e.chunk_id IS NULL ORDER BY c.id LIMIT $2`, model, limit)
+		WHERE e.chunk_id IS NULL AND ($2='' OR d.source_name=$2) ORDER BY c.id LIMIT $3`, model, sourceName, limit)
 	if err != nil {
 		return nil, err
 	}
