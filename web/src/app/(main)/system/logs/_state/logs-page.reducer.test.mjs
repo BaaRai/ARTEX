@@ -60,6 +60,23 @@ test("an exhausted page stays exhausted on live updates, even if the first ID ex
   assert.equal(s.hasMore, false);
 });
 
+test("loading history at the live cap keeps it across both single and batched arrivals until reset", () => {
+  const expanded = reduce([
+    live(...rows(201, LIVE_LINES_MAX - 200)),
+    { type: "olderLoaded", items: rows(1, 200), hasMore: false },
+    { type: "lineReceived", line: line(LIVE_LINES_MAX + 1, { db_id: LIVE_LINES_MAX + 1 }) },
+    live(...rows(LIVE_LINES_MAX + 2, 2)),
+  ]);
+  assert.equal(expanded.lines.length, LIVE_LINES_MAX + 3);
+  assert.equal(expanded.beforeId, 1);
+  assert.equal(expanded.hasMore, false);
+  for (const reset of [{ type: "cleared" }, { type: "linesReplaced", lines: [] }]) {
+    const tail = reduce([reset, live(...rows(1, LIVE_LINES_MAX + 1))], expanded);
+    assert.equal(tail.lines.length, LIVE_LINES_MAX);
+    assert.equal(tail.beforeId, 2);
+  }
+});
+
 test("history pagination stops when the window is full and the next live line displaces just one row", () => {
   const s = reduce([
     live(...rows(3001, LIVE_LINES_MAX)),
@@ -90,4 +107,21 @@ test("clear resets history and its pending state, preserving filters and pause",
   assert.equal(s.requests.history.pending, false);
   assert.equal(s.filters.q, "test");
   assert.equal(s.paused, true);
+});
+
+test("live replay does not duplicate already loaded persisted history", () => {
+  const withHistory = reduce([
+    live(line(20, { db_id: 20 })),
+    { type: "olderLoaded", items: rows(18, 2), hasMore: true },
+  ]);
+  assert.equal(logsPageReducer(withHistory, { type: "lineReceived", line: line(18, { db_id: 18 }) }), withHistory);
+
+  const replayed = logsPageReducer(
+    withHistory,
+    live(line(18, { db_id: 18 }), line(19, { db_id: 19 }), line(21, { db_id: 21 }), line(22, { db_id: 21 })),
+  );
+  assert.deepEqual(
+    replayed.lines.map((entry) => entry.db_id),
+    [18, 19, 20, 21],
+  );
 });

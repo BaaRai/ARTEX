@@ -2,6 +2,7 @@
 // Unmatched routes always return safe defaults ([] / {} / {ok:true}) so no page ever crashes.
 // Only entered via the http() short-circuit in api.ts when NEXT_PUBLIC_MOCK=1.
 
+import { ApiError } from "../api-fetch";
 import {
   classifyCompanyScopeLine,
   companyScopeRuleError,
@@ -71,6 +72,7 @@ export function getMockTargetGatePosture(
 }
 const mockFindings = structuredClone(D.findings);
 const mockLLMRecords = structuredClone(D.llmRecords);
+const mockProfileTimeouts = new Map(D.llmProfiles.map((p) => [Number(p.id), p.request_timeout_seconds ?? 0]));
 const mockTaskTemplates = structuredClone(D.taskTemplates);
 const mockTaskCategories = structuredClone(D.taskCategories);
 const mockConversations = structuredClone(D.conversations);
@@ -245,6 +247,7 @@ const mockTaskArchives: MockTaskArchive[] = [];
 let nextMockTaskArchiveID = 1;
 const mockTaskAssetIDs = new Map(D.tasks.map((task, index) => [task.id, index + 1]));
 const mockTaskScopes = new Map<string, TaskScopeRow[]>();
+const mockDreamerSettings = new Map<string, { enabled: boolean; revision: string }>();
 type MockTaskAssetSource = Pick<Asset, "task_source" | "task_source_summary" | "task_source_node_id">;
 const mockTaskAssetSources = new Map<string, MockTaskAssetSource>();
 let nextMockTaskAssetID = D.tasks.length + 1;
@@ -1468,6 +1471,18 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       llm_records_deleted: llmRecordsDeleted,
     };
   }
+  if (seg[0] === "tasks" && seg[2] === "dreamer" && seg[3] === "settings" && (m === "GET" || m === "PUT")) {
+    let current = mockDreamerSettings.get(seg[1]) ?? { enabled: false, revision: "0" };
+    if (m === "PUT") {
+      if (typeof b.enabled !== "boolean" || typeof b.revision !== "string") throw new ApiError("Invalid settings", 400);
+      if (current.enabled !== b.enabled) {
+        if (current.revision !== b.revision) throw new ApiError("Dreamer settings changed", 409);
+        current = { enabled: b.enabled, revision: String(Number(current.revision) + 1) };
+        mockDreamerSettings.set(seg[1], current);
+      }
+    }
+    return { ...current, passes_today: 0, input_tokens: 0, output_tokens: 0 };
+  }
   if (seg[0] === "tasks" && seg[2] === "llm" && m === "PUT") {
     const ids = [...((b.llm_profile_ids as number[] | undefined) ?? [])];
     const activeID = typeof b.active_llm_profile_id === "number" ? b.active_llm_profile_id : ids[0];
@@ -2410,11 +2425,29 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   }
   if (path === "/llm" && m === "GET") return D.llmConfig;
   if (path === "/llm" && m === "POST") return { ok: true };
-  if (path === "/llm/test")
-    return { ok: true, latency_ms: 128, model: String(b.model ?? "claude-opus-4-8"), reply: "OK" };
-  if (path === "/llm/profiles" && m === "GET") return { profiles: D.llmProfiles };
-  if (path === "/llm/profiles" && m === "POST") return { id: Number(b.id) || 3 };
-  if (path === "/llm/profiles/active") return { ok: true };
+  if (path === "/llm/profiles" && m === "GET") {
+    const profiles = D.llmProfiles.map((p) => ({
+      ...p,
+      request_timeout_seconds: mockProfileTimeouts.get(Number(p.id)),
+    }));
+    return { profiles };
+  }
+  if (m === "POST" && (path === "/llm/test" || path === "/llm/profiles")) {
+    const testing = path === "/llm/test";
+    const profileId = Number(testing ? b.profile_id : b.id);
+    const seconds = b.request_timeout_seconds ?? mockProfileTimeouts.get(profileId) ?? 0;
+    const request_timeout_seconds = Math.min(86400, Math.max(-1, Math.trunc(Number(seconds))));
+    if (testing) {
+      const stored = D.llmProfiles.find((p) => Number(p.id) === profileId);
+      const model = String(b.model ?? stored?.model ?? "claude-opus-4-8");
+      return { ok: true, latency_ms: 128, model, reply: "OK", request_timeout_seconds };
+    }
+    const id = profileId || Math.max(0, ...mockProfileTimeouts.keys()) + 1;
+    mockProfileTimeouts.set(id, request_timeout_seconds);
+    return { id, request_timeout_seconds, active_profile_reload: "applied" };
+  }
+  if (path === "/llm/profiles/active") return { ok: true, active_profile_reload: "applied" };
+  if (path === "/llm/profiles/reload" && m === "POST") return { active_profile_reload: "applied" };
   if (path === "/llm/pool" && m === "GET") return D.llmPool;
   if (path === "/llm/pool/reset")
     return { ...D.llmPool, chain: D.llmPool.chain.map((c) => ({ ...c, state: "ok", fails: 0, cooldown_secs: 0 })) };
@@ -2575,6 +2608,10 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       detail.execution_status = b.decision === "allowed" ? "unknown" : "not_executed";
       detail.output = b.decision === "allowed" ? "Demo mode did not execute the tool." : "";
     }
+    if (b.allow_egress && b.decision === "allowed") {
+      if (row.decision_source === "target" && row.task_id) return { ok: true, egress_granted: ["app.example.com"] };
+      return { ok: true, egress_granted: [] };
+    }
     return { ok: true };
   }
   if (seg[0] === "intercept" && seg[1] === "history" && seg.length === 3) {
@@ -2589,7 +2626,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const decisionSource = q.get("decision_source") || "";
     if (status && !["pending", "allowed", "denied", "timeout"].includes(status))
       throw new Error("invalid approval status");
-    if (decisionSource && !["model", "rule", "unknown"].includes(decisionSource))
+    if (decisionSource && !["model", "rule", "target", "unknown"].includes(decisionSource))
       throw new Error("invalid decision source");
     const decidedBy = q.get("decided_by") || "";
     if (decidedBy && !["human", "rule", "model", "system", "turbo"].includes(decidedBy))

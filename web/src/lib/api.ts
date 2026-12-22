@@ -1,4 +1,10 @@
 import type { LLMCachePolicy, LLMPolicyInput } from "@/lib/types";
+
+// Real backend client. /api/* is proxied to the Go backend (next.config rewrites).
+// Returns the domain types in lib/types.ts. Shapes match the backend handlers;
+// a few fields the backend serializes differently (e.g. created_at as a unix int)
+// are passed through and formatted at the call site.
+
 // Real backend client. /api/* is proxied to the Go backend (next.config rewrites).
 // Returns the domain types in lib/types.ts. Shapes match the backend handlers;
 // a few fields the backend serializes differently (e.g. created_at as a unix int)
@@ -8,6 +14,7 @@ import { t } from "@/i18n";
 import { ApiError, apiFetch, errorMessage, getToken } from "@/lib/api-fetch";
 import { clearSession } from "@/lib/auth";
 import type { ChatMention } from "@/lib/chat-mentions";
+import { shouldUseChunkedUpload, type UploadOptions, uploadFilesChunked } from "@/lib/chunked-upload";
 import { MOCK } from "@/lib/mock/enabled";
 import { mockHandle } from "@/lib/mock/handler";
 import { SSEStream } from "@/lib/sse";
@@ -65,6 +72,7 @@ import type {
   InterceptRule,
   JudgeConfig,
   JudgeUsage,
+  LLMModelLimits,
   LLMPoolStatus,
   LLMProfile,
   LLMRecordDetail,
@@ -108,6 +116,7 @@ import type {
   TaskConstraint,
   TaskCredential,
   TaskCredentialInput,
+  TaskEgressGrant,
   TaskGoal,
   TaskLLMResolutions,
   TaskNode,
@@ -323,6 +332,66 @@ export type TaskEgressView = {
   entries_truncated: boolean;
 };
 
+// World model (jepa) view of a task: the panel-wide service status plus this task's counters,
+// calibration and latest surprises (newest first, at most 20). Always 200; mode "off" is the default.
+export type TaskJepaCounters = {
+  observed: number;
+  advised: number;
+  pruned_noop: number;
+  pruned_block: number;
+  surprises: number;
+  suppressed: number;
+};
+
+export type TaskJepaStatus = {
+  mode: string;
+  recording: boolean;
+  service: string;
+  last_error?: string;
+  failures: number;
+  model?: string;
+  trained: boolean;
+  timeout_ms: number;
+  transitions_written: number;
+  transitions_dropped: number;
+  exchanges_dropped: number;
+  totals: TaskJepaCounters;
+};
+
+export type TaskJepaCalibration = {
+  compared: number;
+  noop_hit: number;
+  noop_miss: number;
+  noop_false: number;
+  block_hit: number;
+  block_miss: number;
+  block_false: number;
+  uncertainty_sum: number;
+  surprise_sum: number;
+};
+
+export type TaskJepaSurprise = {
+  id: number;
+  created_at: string;
+  asset_id: number | null;
+  actor: string;
+  endpoint: string;
+  exchange_id: string;
+  code: string;
+  surprise: number;
+  uncertainty: number;
+  node_id: number | null;
+};
+
+export type TaskJepaView = {
+  status: TaskJepaStatus;
+  counters: TaskJepaCounters;
+  calibration: TaskJepaCalibration;
+  surprises: TaskJepaSurprise[];
+};
+
+type ProfileReload = { active_profile_reload?: "applied" | "inactive" | "failed" };
+
 export const api = {
   previewLLMPolicy: (input: LLMPolicyInput) => post<LLMCachePolicy>("/llm/policy", input),
   // Backend application version (injected via ldflags at release, default "dev").
@@ -530,7 +599,7 @@ export const api = {
       pct: number | null;
       by_type: { type: string; total: number; tested: number }[];
       // coverage ledger (absent when the feature is off): gaps = open items; an unexamined class is never clean
-      gaps?: { kind: string; surface?: string; risk_area: string }[];
+      gaps?: { kind: string; surface?: string; risk_area: string; vector?: string }[];
       completeness?: { complete: boolean; state: string; caveat: string };
       frontier?: CoverageFrontierReport;
     }>(`/tasks/${id}/coverage`),
@@ -592,9 +661,11 @@ export const api = {
     post<{ ok: boolean; enabled: boolean }>(`/tasks/${id}/intercept-rules/${ruleId}/toggle`, { enabled }),
 
   // Test scope list of this task (including scopes inherited from source tasks).
-  taskScope: (id: string) => get<{ scope: TaskScopeRow[] }>(`/tasks/${id}/scope`),
+  taskScope: (id: string) => get<{ scope: TaskScopeRow[]; egress: TaskEgressGrant[] }>(`/tasks/${id}/scope`),
   // Enforced sandbox egress allowlist + recent proxy decisions of this task (degraded reads stay 200).
   taskEgress: (id: string) => get<TaskEgressView>(`/tasks/${id}/egress`),
+  // World model status, counters, calibration and latest surprises of this task (read-only, always 200).
+  taskJepa: (id: string) => get<TaskJepaView>(`/tasks/${id}/jepa`),
   // Manually add one test scope row (kind=company/root_domain/subdomain/ip/cidr).
   addTaskScope: (id: string, kind: string, value: string, reason?: string) =>
     post<TaskScopeRow>(`/tasks/${id}/scope`, { kind, value, reason }),
@@ -604,14 +675,28 @@ export const api = {
   taskAssetRefs: (id: string, assetId: number) => get<CoverageAssetRefs>(`/tasks/${id}/asset-refs?asset_id=${assetId}`),
 
   // ---- workspace file manager (workDir) ----
-  workspaceList: (path = "") => get<WorkspaceListing>(`/workspace/list?path=${encodeURIComponent(path)}`),
-  workspaceRead: (path: string) => get<WorkspaceFile>(`/workspace/read?path=${encodeURIComponent(path)}`),
+  workspaceList: (path = "", signal?: AbortSignal) =>
+    http<WorkspaceListing>(`/workspace/list?path=${encodeURIComponent(path)}`, { signal }),
+  workspaceRead: (path: string, signal?: AbortSignal) =>
+    http<WorkspaceFile>(`/workspace/read?path=${encodeURIComponent(path)}`, { signal }),
   workspaceWrite: (path: string, content: string) =>
     post<{ ok: boolean; path: string }>(`/workspace/write`, { path, content }),
   workspaceMkdir: (path: string) => post<{ ok: boolean; path: string }>(`/workspace/mkdir`, { path }),
   workspaceDelete: (path: string) => del<{ ok: boolean }>(`/workspace/delete?path=${encodeURIComponent(path)}`),
-  workspaceUpload: async (dir: string, files: File[]) => {
+  workspaceUpload: async (dir: string, files: File[], options?: UploadOptions) => {
+    const totalSize = files.reduce((total, file) => total + file.size, 0);
+    if (totalSize > MAX_CHAT_UPLOAD_BYTES) {
+      throw new Error(t("Files exceed the 512 MiB upload limit (combined size)."));
+    }
     if (MOCK) return { uploaded: files.length };
+    if (shouldUseChunkedUpload(files, options?.threshold)) {
+      const results = await uploadFilesChunked<{ uploaded: number }>(
+        { target: "workspace", path: dir },
+        files,
+        options,
+      );
+      return { uploaded: results.reduce((sum, r) => sum + (r.uploaded ?? 1), 0) };
+    }
     const fd = new FormData();
     for (const f of files) fd.append("file", f);
     const r = await apiFetch(`/workspace/upload?path=${encodeURIComponent(dir)}`, {
@@ -1078,6 +1163,7 @@ export const api = {
       /** Inclusive RFC 3339 capture bounds. */
       since?: string;
       until?: string;
+      company?: number | null;
     } = {},
   ): Promise<TrafficHARExportMeta> => {
     if (MOCK) throw new Error(t("HAR export is not available in mock mode"));
@@ -1093,6 +1179,7 @@ export const api = {
     if (opts.respMax) qs.set("resp_max", opts.respMax);
     if (opts.since) qs.set("since", opts.since);
     if (opts.until) qs.set("until", opts.until);
+    if (opts.company) qs.set("company", String(opts.company));
     const suffix = qs.toString();
     const r = await apiFetch(`/traffic/export/har${suffix ? `?${suffix}` : ""}`);
     if (!r.ok) {
@@ -1238,7 +1325,7 @@ export const api = {
     post<{ reply: string; mode: string }>(`/chat${tq(task)}`, { message, attachments, seg }),
   chatStatus: (taskId: string) => get<{ running: boolean }>(`/tasks/${taskId}/chat/status`),
   // Option 1, file upload: lands in the session/task working directory uploads/, returning a relative path the agent can Read.
-  chatUpload: async (scope: "task" | "session" | "staging", id: string, files: File[]) => {
+  chatUpload: async (scope: "task" | "session" | "staging", id: string, files: File[], options?: UploadOptions) => {
     const totalSize = files.reduce((total, file) => total + file.size, 0);
     if (totalSize > MAX_CHAT_UPLOAD_BYTES) {
       throw new Error(t("Files exceed the 512 MiB upload limit (combined size)."));
@@ -1252,6 +1339,14 @@ export const api = {
           abs: `/mock/${f.name}`,
         })),
       };
+    if (shouldUseChunkedUpload(files, options?.threshold)) {
+      const results = await uploadFilesChunked<{ attachment: ChatAttachment }>(
+        { target: "chat", scope, id },
+        files,
+        options,
+      );
+      return { attachments: results.map((r) => r.attachment) };
+    }
     const fd = new FormData();
     for (const f of files) fd.append("file", f);
     const r = await apiFetch(`/chat/upload?scope=${scope}&id=${encodeURIComponent(id)}`, {
@@ -1289,6 +1384,11 @@ export const api = {
     proxy = "",
     context_window_k = 0,
   ) => post("/llm", { provider, model, base_url, proxy, api_key, rate_per_second, rate_per_minute, context_window_k }),
+  testSavedLLMProfile: (profile_id: number) =>
+    post<{ ok: boolean; error?: string; request_timeout_seconds?: number; latency_ms?: number; model?: string }>(
+      "/llm/test",
+      { profile_id },
+    ),
   testLLM: (
     provider: string,
     model: string,
@@ -1304,6 +1404,8 @@ export const api = {
     custom_headers = "",
     max_tokens_field?: string, // ""=max_tokens | "max_completion_tokens"; omitted = the stored profile's choice
     affinity?: Pick<LLMProfile, "session_header_mode" | "session_recovery_mode" | "prompt_cache_key_mode">,
+    extra_body?: string, // JSON object merged into OpenAI Responses requests; omitted = use the stored profile's value
+    request_timeout_seconds?: number, // 0 = inherit server limits, -1 = no timeout; omitted = use the stored profile's value
   ) =>
     // reply = the model's actual reply (truncated); the backend marks a profile that replies with nothing as failed
     post<{
@@ -1312,6 +1414,7 @@ export const api = {
       latency_ms?: number;
       model?: string;
       reply?: string;
+      request_timeout_seconds?: number;
       policy?: { platform: string; session_header: string; prompt_cache_key: boolean; recover_session: boolean };
     }>("/llm/test", {
       provider,
@@ -1328,6 +1431,8 @@ export const api = {
       custom_headers,
       max_tokens_field,
       ...affinity,
+      extra_body,
+      request_timeout_seconds,
     }),
   llmProfiles: () => get<{ profiles: LLMProfile[] }>("/llm/profiles").then((r) => arr(r.profiles)),
   saveLLMProfile: (p: {
@@ -1353,6 +1458,8 @@ export const api = {
     streaming?: boolean; // true (default) = streaming | false = non-streaming
     max_tokens?: number; // output cap per reply; 0 = not sent, the server default decides
     max_tokens_field?: string; // ""=max_tokens (default) | "max_completion_tokens" (openai format only)
+    request_timeout_seconds?: number; // 0 = inherit server limits, -1 = no timeout, >0 = seconds
+    extra_body?: string; // JSON object merged into top-level OpenAI Responses requests
     session_header_mode?: LLMProfile["session_header_mode"];
     session_recovery_mode?: LLMProfile["session_recovery_mode"];
     prompt_cache_key_mode?: LLMProfile["prompt_cache_key_mode"];
@@ -1361,9 +1468,10 @@ export const api = {
     custom_headers?: string; // static Bedrock gateway headers; values are write-only
     clear_custom_headers?: boolean;
     retry?: LLMRetryOverride; // this profile's retry override; all zeros = follow the global retry policy
-  }) => post<{ id: number }>("/llm/profiles", p),
+  }) => post<ProfileReload & { id: number; request_timeout_seconds?: number }>("/llm/profiles", p),
   deleteLLMProfile: (id: string) => del<{ deleted: number }>(`/llm/profiles/${id}`),
-  activateLLMProfile: (id: string) => post<{ ok: boolean }>("/llm/profiles/active", { id: Number(id) }),
+  activateLLMProfile: (id: string) => post<ProfileReload & { ok: boolean }>("/llm/profiles/active", { id: Number(id) }),
+  reloadActiveLLMProfile: () => post<ProfileReload>("/llm/profiles/reload"),
   // The pool chain's actual order + each profile's breaker state.
   llmPool: () => get<LLMPoolStatus>("/llm/pool"),
   // Clear the breaker so the next call retries this profile immediately; no id = clear all.
@@ -1372,7 +1480,7 @@ export const api = {
   llmRetryPolicy: () => get<LLMRetryPolicy>("/llm/retry-policy"),
   saveLLMRetryPolicy: (p: LLMRetryPolicy) => post<LLMRetryPolicy>("/llm/retry-policy", p),
   fetchLLMModels: (provider: string, base_url: string, api_key: string, proxy = "", profile_id?: number) =>
-    post<{ ok: boolean; error?: string; models?: string[] }>("/llm/models", {
+    post<{ ok: boolean; error?: string; models?: string[]; limits?: Record<string, LLMModelLimits> }>("/llm/models", {
       provider,
       base_url,
       api_key,
@@ -1392,10 +1500,11 @@ export const api = {
   conversations: () => get<{ conversations: Conversation[] }>("/conversations").then((r) => arr(r.conversations)),
   createConversation: (agent_key: string, title = "", llm_profile_id?: number | null) =>
     post<Conversation>("/conversations", { agent_key, title, llm_profile_id: llm_profile_id ?? null }),
-  updateConversation: (id: number, input: { title?: string; pinned?: boolean }) =>
+  updateConversation: (id: number, input: { title?: string; pinned?: boolean; turbo?: boolean }) =>
     patch<Conversation>(`/conversations/${id}`, input),
   renameConversation: (id: number, title: string) => patch<Conversation>(`/conversations/${id}`, { title }),
   pinConversation: (id: number, pinned: boolean) => patch<Conversation>(`/conversations/${id}`, { pinned }),
+  setConversationTurbo: (id: number, turbo: boolean) => patch<Conversation>(`/conversations/${id}`, { turbo }),
   updateConversationProfile: (id: number, llm_profile_id: number | null) =>
     patch<{ ok: boolean }>(`/conversations/${id}/profile`, { llm_profile_id }),
   deleteConversation: (id: number) => del<{ deleted: number }>(`/conversations/${id}`),
@@ -1465,8 +1574,6 @@ export const api = {
   previewAgentPrompt: (key: string, template: string, sample?: Record<string, string>) =>
     post<{ rendered: string; error?: string }>(`/agents/${key}/prompt/preview`, { template, sample }),
   getAgentVisibility: (key: string) => get<{ mcp: number[]; skill: string[] }>(`/agents/${key}/visibility`),
-  setAgentVisibility: (key: string, mcp: number[], skill: string[]) =>
-    put<{ ok: boolean }>(`/agents/${key}/visibility`, { mcp, skill }),
 
   // ---- tools (built-in tool catalog) ----
   tools: () => get<{ tools: Tool[] }>("/tools").then((r) => arr(r.tools)),
@@ -1601,11 +1708,19 @@ export const api = {
   // ---- intercept pending (ask) ----
   interceptPending: () => get<{ pending: InterceptPending[] }>("/intercept/pending").then((r) => arr(r.pending)),
   interceptGetOne: (id: number) => get<InterceptPending>(`/intercept/pending/${id}`),
-  interceptDecide: (id: number, decision: "allowed" | "denied") =>
-    post<{ ok: boolean }>(`/intercept/pending/${id}/decide`, { decision }),
+  interceptDecide: (id: number, decision: "allowed" | "denied", allowEgress = false) =>
+    post<{ ok: boolean; egress_granted?: string[]; egress_error?: string }>(`/intercept/pending/${id}/decide`, {
+      decision,
+      ...(allowEgress ? { allow_egress: true } : {}),
+    }),
   // 200 even on partial failure: each id carries its own ok/error.
-  interceptBatchDecide: (ids: number[], decision: "allowed" | "denied") =>
-    post<import("@/lib/types").InterceptBatchDecideResult>("/intercept/pending/batch-decide", { ids, decision }),
+  // allow_egress writes task scope only for target approvals in this batch.
+  interceptBatchDecide: (ids: number[], decision: "allowed" | "denied", allowEgress = false) =>
+    post<import("@/lib/types").InterceptBatchDecideResult>("/intercept/pending/batch-decide", {
+      ids,
+      decision,
+      ...(allowEgress ? { allow_egress: true } : {}),
+    }),
   // No body: the server derives the rule from the stored request, which stays pending.
   interceptAlwaysAllow: (id: number) =>
     post<{ rule: InterceptRule; created: boolean }>(`/intercept/pending/${id}/always-allow`),

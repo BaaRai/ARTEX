@@ -123,6 +123,11 @@ func declareNetworkAccess(ctx context.Context, taskID int64, store networkScopeS
 		result["next_action"] = "execute task work; runtime IP checks still apply; this is not a connectivity test"
 		return jsonResult(result)
 	}
+	if isSandboxProxy(taskID, target.Host) {
+		result["status"] = "platform_proxy"
+		result["next_action"] = "this is the task's own egress proxy, which every command already goes through; it is not a target and needs no approval"
+		return jsonResult(result)
+	}
 	if store == nil {
 		return actool.Errorf("NETWORK_POLICY_UNAVAILABLE: cannot persist an approval request; no access was granted"), nil
 	}
@@ -130,8 +135,14 @@ func declareNetworkAccess(ctx context.Context, taskID int64, store networkScopeS
 	if _, err := netip.ParseAddr(target.Host); err == nil {
 		kind = "ip"
 	}
-	if _, err := store.AddAgentScope(taskID, kind, target.Host, "Network access requested: "+args.Reason, "agent"); err != nil {
+	ts, err := store.AddAgentScope(taskID, kind, target.Host, "Network access requested: "+args.Reason, "agent")
+	if err != nil {
 		return actool.Errorf(fmt.Sprintf("NETWORK_POLICY_UNAVAILABLE: cannot record request: %v; no access was granted", err)), nil
+	}
+	if ts.ApprovedByOperator {
+		result["status"] = "in_scope"
+		result["next_action"] = "execute task work; runtime IP checks still apply; this is not a connectivity test"
+		return jsonResult(result)
 	}
 	result["status"] = "approval_pending"
 	result["approval_location"] = "Task → Overview → Test scope (operator adds the same host/IP to approve it)"

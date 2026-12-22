@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -47,12 +49,14 @@ func TestKubeChartPolicy(t *testing.T) {
 
 // chartPolicy is the data of the admission policies (their JSON variables).
 type chartPolicy struct {
-	WorkerVolumes map[string]struct{ MountPath, SizeLimit string }
-	WorkerEnv     [][2]string // name, RE2 pattern of the value
-	ProxyEnv      []string
-	NeverCIDRs    []string
-	ProxyProbes   [][]string
-	runnerEnv     map[string]string
+	WorkerVolumes     map[string]struct{ MountPath, SizeLimit string }
+	WorkerEnv         [][2]string // name, RE2 pattern of the value
+	ProxyEnv          []string
+	NeverCIDRs        []string
+	ProxyProbes       [][]string
+	WorkerAnnotations []string
+	ProxyAnnotations  []string
+	runnerEnv         map[string]string
 }
 
 // chartK3s are the required CIDR values of a k3s cluster.
@@ -141,7 +145,8 @@ func renderChartPolicy(t *testing.T, helm string, values []string) chartPolicy {
 		}
 	}
 	for name, v := range map[string]any{"workerVolumes": &p.WorkerVolumes, "workerEnv": &p.WorkerEnv,
-		"proxyEnv": &p.ProxyEnv, "neverCIDRs": &p.NeverCIDRs, "proxyProbes": &p.ProxyProbes} {
+		"proxyEnv": &p.ProxyEnv, "neverCIDRs": &p.NeverCIDRs, "proxyProbes": &p.ProxyProbes,
+		"workerAnnotations": &p.WorkerAnnotations, "proxyAnnotations": &p.ProxyAnnotations} {
 		if err := json.Unmarshal([]byte(exprs[name]), v); err != nil {
 			t.Fatalf("policy variable %s: %v", name, err)
 		}
@@ -161,7 +166,7 @@ func checkChartPolicy(t *testing.T, helm, serviceHost string, values []string) {
 		}
 	}
 	for k, v := range pol.runnerEnv {
-		if strings.HasPrefix(k, "ARTEX_KUBE_") {
+		if strings.HasPrefix(k, "ARTEX_KUBE_") || k == EnvLandlockMode {
 			t.Setenv(k, v)
 		}
 	}
@@ -170,6 +175,10 @@ func checkChartPolicy(t *testing.T, helm, serviceHost string, values []string) {
 	cfg, err := KubeConfigFromEnv()
 	if err != nil {
 		t.Fatal(err)
+	}
+	// The chart's default policy mode must reach the backend unchanged.
+	if cfg.Landlock != LandlockEnforce {
+		t.Errorf("chart runner env -> landlock mode = %q, want %q", cfg.Landlock, LandlockEnforce)
 	}
 	f, srv := newFakeKubeAPI(t)
 	b := newTestKubeBackend(t, f, srv, func(c *KubeConfig) {
@@ -191,6 +200,40 @@ func checkChartPolicy(t *testing.T, helm, serviceHost string, values []string) {
 	worker, proxy := pods["artex-w"], pods["artex-p"]
 	if worker == nil || proxy == nil {
 		t.Fatalf("pods created: %v", f.opsSnapshot())
+	}
+
+	// The admission policy's annotation allowlists must cover exactly what the
+	// backend puts on each pod: an annotation the runner writes but the chart
+	// does not allow would make every new worker pod fail admission.
+	for _, tc := range []struct {
+		name    string
+		obj     map[string]any
+		allowed []string
+	}{
+		{"worker", worker, pol.WorkerAnnotations},
+		{"proxy", proxy, pol.ProxyAnnotations},
+	} {
+		meta, _ := dig(tc.obj, "metadata").(map[string]any)
+		ann, _ := meta["annotations"].(map[string]any)
+		if len(ann) == 0 {
+			t.Fatalf("%s pod has no annotations", tc.name)
+		}
+		for k := range ann {
+			if !slices.Contains(tc.allowed, k) {
+				t.Errorf("%s pod annotation %q is not in the chart's allowlist %v; update admission.yaml", tc.name, k, tc.allowed)
+			}
+		}
+		if tc.name == "worker" {
+			mode, _ := ann[AnnotationLandlock].(string)
+			if mode != LandlockEnforce {
+				t.Errorf("worker pod %s = %q, want %q", AnnotationLandlock, mode, LandlockEnforce)
+			}
+		}
+		if tc.name == "proxy" {
+			if _, ok := ann[AnnotationLandlock]; ok {
+				t.Errorf("proxy pod must not carry %s", AnnotationLandlock)
+			}
+		}
 	}
 
 	// Worker volumes and mounts: the data claim and the policy's emptyDirs.
@@ -426,5 +469,249 @@ func TestKubeChartGuards(t *testing.T) {
 	}
 	if lists == 0 || cmds == 0 {
 		t.Fatalf("checked %d lists and %d init container commands", lists, cmds)
+	}
+}
+
+// chartScopes are the task scopes TestKubeChartRequests runs: none, IPv4 and
+// IPv6 lists, the widest blocks, NAT64, an IPv4-mapped block and the private
+// ranges around the cluster CIDRs.
+var chartScopes = []struct {
+	name           string
+	domains, cidrs []string
+}{
+	{"none", nil, nil},
+	{"v4", []string{"example.com", "*.example.org", "bücher.example"}, []string{"198.51.100.0/24"}},
+	{"v6", []string{"example.net"}, []string{"2001:db8::/32", "2001:db8:1::7"}},
+	{"all4", nil, []string{"0.0.0.0/0"}},
+	{"all6", nil, []string{"::/0"}},
+	{"wide6", nil, []string{"::/1", "8000::/1"}},
+	{"nat64", nil, []string{"64:ff9b::/96"}},
+	{"mapped", nil, []string{"::ffff:198.51.100.0/120"}},
+	{"private", nil, []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"}},
+}
+
+// chartRequest is one API call the backend made: a create, update or delete
+// of a pod, service or network policy, or an exec, which admission sees; and
+// once per resource, each read (GET of one object, LIST, WATCH), for the Role
+// check.
+type chartRequest struct {
+	Op        string         `json:"op"` // CREATE, UPDATE, DELETE, CONNECT, GET, LIST, WATCH
+	Resource  string         `json:"resource"`
+	Sub       string         `json:"subresource,omitempty"`
+	Name      string         `json:"name"`
+	Object    map[string]any `json:"object,omitempty"`
+	OldObject map[string]any `json:"oldObject,omitempty"`
+}
+
+// TestKubeChartRequests records every pod, service, network policy and exec
+// request the backend makes for a set of tasks, with the runner environment
+// the Helm chart renders. deploy/helm/test/check.sh writes <set>-env.json
+// files to ARTEX_CHART_CHECK_DIR, runs this test, and replays the
+// <set>-requests.json it writes against the chart's admission policies, so a
+// change to the objects or commands of kube.go fails that check until the
+// policies follow.
+func TestKubeChartRequests(t *testing.T) {
+	dir := os.Getenv("ARTEX_CHART_CHECK_DIR")
+	if dir == "" {
+		t.Skip("run by deploy/helm/test/check.sh")
+	}
+	sets, err := filepath.Glob(filepath.Join(dir, "*-env.json"))
+	if err != nil || len(sets) == 0 {
+		t.Fatalf("no *-env.json in %s (%v)", dir, err)
+	}
+	for _, in := range sets {
+		set := strings.TrimSuffix(filepath.Base(in), "-env.json")
+		t.Run(set, func(t *testing.T) {
+			reqs := recordChartRequests(t, in)
+			raw, err := json.MarshalIndent(reqs, "", " ")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, set+"-requests.json"), raw, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func recordChartRequests(t *testing.T, envFile string) []chartRequest {
+	var in struct {
+		Env         map[string]string `json:"env"`
+		ServiceHost string            `json:"serviceHost"`
+	}
+	raw, err := os.ReadFile(envFile)
+	if err == nil {
+		err = json.Unmarshal(raw, &in)
+	}
+	if err != nil || len(in.Env) == 0 || in.ServiceHost == "" {
+		t.Fatalf("%s: %v", envFile, err)
+	}
+	// Only what the chart sets: clear ARTEX_* settings of the calling shell.
+	for _, kv := range os.Environ() {
+		if k, _, _ := strings.Cut(kv, "="); strings.HasPrefix(k, "ARTEX_") {
+			t.Setenv(k, "")
+		}
+	}
+	for k, v := range in.Env {
+		t.Setenv(k, v)
+	}
+	t.Setenv("KUBERNETES_SERVICE_HOST", in.ServiceHost)
+	t.Setenv("KUBERNETES_SERVICE_PORT", "443")
+	// As cmd/artex-runner's buildBackend does.
+	cfg, err := KubeConfigFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.WorkerImage, cfg.ProxyImage = os.Getenv(EnvWorkerImage), os.Getenv(EnvProxyImage)
+	if cfg.WorkerImage == "" || cfg.ProxyImage == "" {
+		t.Fatalf("the chart sets no %s or %s", EnvWorkerImage, EnvProxyImage)
+	}
+
+	f, _ := newFakeKubeAPI(t)
+	f.ns = cfg.Namespace
+	var reqs []chartRequest
+	reads := map[string]bool{}
+	// In front of the fake: keep each call admission sees, with its object and
+	// the stored object it replaces or deletes, and each kind of read once. Any
+	// other path or method (another kind, a patch) fails: the Role check and
+	// the policies cover only these.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		m := fakeKubePathRE.FindStringSubmatch(r.URL.Path)
+		if m == nil {
+			t.Errorf("request the recorder does not know: %s %s", r.Method, r.URL.Path)
+		}
+		if m != nil && r.Method == http.MethodGet && m[4] == "" {
+			rq := chartRequest{Op: "LIST", Resource: m[2]}
+			if m[3] != "" {
+				rq.Op = "GET"
+			}
+			if w := r.URL.Query().Get("watch"); w == "true" || w == "1" {
+				rq.Op = "WATCH"
+			}
+			f.mu.Lock()
+			if !reads[rq.Op+rq.Resource] {
+				reads[rq.Op+rq.Resource] = true
+				reqs = append(reqs, rq)
+			}
+			f.mu.Unlock()
+		}
+		if m == nil || r.Method == http.MethodGet && m[4] == "" {
+			f.serve(w, r)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		rq := chartRequest{Resource: m[2], Name: m[3]}
+		switch {
+		case m[4] == "exec":
+			q := r.URL.Query()
+			rq.Op, rq.Sub = "CONNECT", "exec"
+			rq.Object = map[string]any{"container": q.Get("container"), "command": q["command"],
+				"stdin": q.Get("stdin") == "true", "stdout": q.Get("stdout") == "true",
+				"stderr": q.Get("stderr") == "true", "tty": q.Get("tty") == "true"}
+		case r.Method == http.MethodPost:
+			rq.Op = "CREATE"
+			if err := json.Unmarshal(body, &rq.Object); err != nil {
+				t.Error(err)
+			}
+			rq.Name, _ = dig(rq.Object, "metadata", "name").(string)
+		case r.Method == http.MethodPut, r.Method == http.MethodDelete:
+			rq.Op = map[string]string{http.MethodPut: "UPDATE", http.MethodDelete: "DELETE"}[r.Method]
+			if r.Method == http.MethodPut {
+				if err := json.Unmarshal(body, &rq.Object); err != nil {
+					t.Error(err)
+				}
+			}
+			f.mu.Lock()
+			if old := f.objs[rq.Resource][rq.Name]; old != nil {
+				rq.OldObject = jsonCopy(t, old)
+			}
+			f.mu.Unlock()
+		default:
+			t.Errorf("request the recorder does not know: %s %s", r.Method, r.URL.Path)
+		}
+		f.mu.Lock()
+		reqs = append(reqs, rq)
+		f.mu.Unlock()
+		f.serve(w, r)
+	}))
+	t.Cleanup(srv.Close)
+
+	tok := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tok, []byte(f.token), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.APIServer, cfg.TokenPath, cfg.allowPlainHTTP = srv.URL, tok, true
+	cfg.WorkspaceRoot, cfg.AuditRoot = t.TempDir(), t.TempDir()
+	b, err := NewKubernetesBackend(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := b.Ping(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range chartScopes {
+		req := ExecRequest{Argv: []string{"id"}, ScopeDomains: s.domains, ScopeCIDRs: s.cidrs}
+		if err := ValidateExecRequest(&req); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.Exec(ctx, "task-"+s.name, req); err != nil {
+			t.Fatalf("task-%s: %v", s.name, err)
+		}
+	}
+	// A scope change, with block rules, replaces both pods and updates the
+	// policies; Kill execs into the worker; Delete removes every task object.
+	req := ExecRequest{Argv: []string{"true"}, ScopeCIDRs: []string{"203.0.113.0/24"}, DenyRules: []DenyRule{
+		{Kind: "domain_suffix", Pattern: "blocked.example.com"}, {Kind: "cidr", Pattern: "203.0.113.128/25"},
+	}}
+	if err := ValidateExecRequest(&req); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Exec(ctx, "task-v4", req); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Kill(ctx, "task-v4"); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range chartScopes {
+		if err := b.Delete(ctx, "task-"+s.name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return reqs
+}
+
+func jsonCopy(t *testing.T, v map[string]any) map[string]any {
+	var out map[string]any
+	raw, err := json.Marshal(v)
+	if err == nil {
+		err = json.Unmarshal(raw, &out)
+	}
+	if err != nil {
+		t.Error(err)
+	}
+	return out
+}
+
+// TestKubeChartLandlockMode pins the operator-facing value: every mode renders
+// into ARTEX_LANDLOCK on the runner, and the runner's own env parser accepts
+// exactly the values the schema allows.
+func TestKubeChartLandlockMode(t *testing.T) {
+	helm := chartHelm(t)
+	for _, mode := range []string{LandlockEnforce, LandlockRequired, LandlockOff} {
+		values := append(slices.Clone(chartK3s), `sandbox.landlock="`+mode+`"`)
+		pol := renderChartPolicy(t, helm, values)
+		if got := pol.runnerEnv[EnvLandlockMode]; got != mode {
+			t.Errorf("sandbox.landlock=%s: runner %s = %q", mode, EnvLandlockMode, got)
+		}
+		if parsed, err := ParseLandlockMode(pol.runnerEnv[EnvLandlockMode]); err != nil || parsed != mode {
+			t.Errorf("sandbox.landlock=%s: ParseLandlockMode = %q, %v", mode, parsed, err)
+		}
 	}
 }

@@ -261,7 +261,14 @@ worker remains confined to the intent it claimed.
   are applied: when a human verification challenge appears, acting tools are refused and the agent hands
   off via `ask_operator`; press **Take over**, complete it in the view, and **Hand back** so the agent
   continues in the same tab (an idle operator lock or `ask_operator` hold expires automatically after
-  `-shared-browser-lock-timeout` / `ARTEX_SHARED_BROWSER_LOCK_TIMEOUT`, default `15m`). Profiles are
+  `-shared-browser-lock-timeout` / `ARTEX_SHARED_BROWSER_LOCK_TIMEOUT`, default `15m`). By default the
+  shared browser runs headless. To let an operator complete an interactive login that needs a real
+  browser window (MFA, SSO, WebAuthn, anti-automation widgets), start ARTEX with
+  `-shared-browser-headed` or `ARTEX_BROWSER_HEADED=true` and provide a `DISPLAY` on the server host
+  (an X socket mount, or an Xvfb + VNC/noVNC sidecar). Headed mode fails at start if `DISPLAY` is
+  empty instead of falling back to headless. The native window is outside ARTEX's take-over hold:
+  input in that window does not renew the hold, and Hand back does not close the window. Use the web
+  Take over control when the agent must stay paused during native interaction. Profiles are
   isolated per task or chat session under `<data>/browser-profiles/<scope>`, CDP is isolated over
   `--remote-debugging-pipe` (Unix) behind a per-run token-authenticated server proxy so agent `Bash`
   cannot drive Chromium directly, and traffic capture trusts only ARTEX's recording CA SPKI pin rather
@@ -311,6 +318,10 @@ worker remains confined to the intent it claimed.
   addresses for the task, as a click does, and creates no rule and no exemption. Turbo is not the
   target gate switch: the gate stays on, a target or a call that a block or deny rule refuses stays
   refused, and sandbox egress, platform exemptions and every other network control are unchanged.
+  Turbo approves a Task Scope entry only when it falls inside the scope the operator approved: a
+  subdomain of an approved domain, an address or range inside an approved range, a company the
+  operator granted. Anything else the agent asks for waits for an operator, because the agent reads
+  content the target controls and must not widen the engagement's scope on its own.
   Two kinds of request still wait for an operator: the approval of a command that a deny rule
   matches or may match (the ask stands for the deny rule, or outranks it), and the built-in
   approvals of persistent changes (custom tools, MCP servers, skills).
@@ -471,7 +482,7 @@ built-in skills are used.
 
 `docker-compose.ghcr.yml` runs the same ARTEX + PostgreSQL stack from the released image, with no
 checkout build. It pins `0.7.1` unless `ARTEX_IMAGE_TAG` overrides it. Download the file and
-`.env.example` once:
+`.env.example` for the initial installation:
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/BaaRai/ARTEX/main/docker-compose.ghcr.yml
@@ -484,7 +495,19 @@ docker compose -f docker-compose.ghcr.yml up -d
 # → http://localhost:8787  (docker compose -f docker-compose.ghcr.yml logs artex | grep "Setup token")
 ```
 
-Update the stack without a git checkout:
+Before an image upgrade, merge changes from the target release's
+`docker-compose.ghcr.yml` into your local copy. Preserve your `.env` and local
+overrides. For Landlock, the `artex-runner` environment needs
+`ARTEX_LANDLOCK: ${ARTEX_LANDLOCK:-enforce}`. Pulling images alone leaves
+older Compose files unchanged. The runner's startup log shows the configured
+mode. [Interactive results](docs/LANDLOCK.md#interactive-sessions) include
+`landlock_warning` when the worker reports degraded enforcement. Set
+`ARTEX_LANDLOCK=required` if workers must refuse to run without Landlock.
+
+Changing the mode replaces existing workers at each task's next command.
+For immediate enforcement, stop and remove the affected workers during the
+upgrade. Their background processes and interactive sessions otherwise
+keep the old policy. See the [Landlock upgrade steps](docs/LANDLOCK.md#upgrading).
 
 ```bash
 docker compose -f docker-compose.ghcr.yml --profile build-only pull
@@ -658,6 +681,14 @@ runtime supports it.
 `/chat/completions` (or `/responses` for `openai-responses`), so their base **does** end in `/v1`
 (for example `https://api.openai.com/v1`).
 
+**Responses extra arguments**: For an **OpenAI (Responses API)** profile, enter a JSON
+object in **Extra arguments (JSON)** to add top-level fields to each request. ARTEX rejects
+fields it already controls, including `store` and `prompt_cache_key`. For example, an
+approved [Daybreak Blue](https://developers.openai.com/api/docs/guides/daybreak) project
+using `gpt-5.6-sol` can enter `{"access_programs":{"cyber":"daybreak_blue"}}`.
+Choose the model and access-program value from the linked guide; the UI does not infer a
+program from a model name. Test the connection before using the profile.
+
 **OpenAI-compatible gateways**: any provider that serves an OpenAI-style
 `/v1/chat/completions` endpoint works through the **OpenAI** format — no dedicated format
 needed. Create a profile with format **OpenAI**, set **Base URL** to the gateway's `/v1`
@@ -702,6 +733,42 @@ integrity checks, temporary disk requirements and recovery.
 agent are framed between nonce-tagged markers so the model treats them as data, not instructions.
 Unset or empty, the boundary is on; set `ARTEX_UNTRUSTED_BOUNDARY=0` (or `false` / `off` / `no`) to
 disable it. Cost: about 154 bytes per tool result plus one system note.
+
+**Polling and failure loops**: a worker that repeats the same read-only Bash or WebFetch call, with
+a sleep between the calls, and gets the same response pauses for operator input. The same guard
+covers `ExecuteExtraTool` (every deferred custom tool and every MCP tool) and a direct `mcp__…`
+call. The signature is the tool name plus a canonical JSON fingerprint of its parameters, so key
+order and whitespace do not hide a repeat, and a wrapped Bash or WebFetch call keeps that tool's
+existing rule. By default, a changed response starts a new streak, even for browser reads.
+Automatic classification uses only the tool part of `mcp__<server>__<tool>` to recognize
+waits and writes. An extra `__` makes the boundary ambiguous and resets the streak.
+Writes (such as `click`, `type`, `fill`, `submit`, or an HTTP
+`POST` / `PUT` / `PATCH` / `DELETE`) break the streak. `SearchExtraTools`, `ask_operator`,
+`record_fact`, and the other platform tools keep resetting it. Three repeats is the default
+(`ARTEX_ANTIPOLL_REPEAT`, integer 2–100; unset or invalid stays 3).
+Set `ARTEX_ANTIPOLL_EXTRA_RESPONSE_HASH=0` (or `false` / `off` / `no`) to count extra-tool reads
+by call signature alone. Otherwise, the responses must match.
+`ARTEX_ANTIPOLL_EXTRA_TOOLS` is a comma-separated list of additional exact tool names or prefixes
+ending in `*` (`browser_*`) for tools that run outside `ExecuteExtraTool` and `mcp__…`.
+To override automatic classification, list full tool names separated by commas. These lists are
+empty by default, ignore case and do not accept wildcards. Use the same name for a direct call
+and for the tool inside `ExecuteExtraTool`. No separate `ARTEX_ANTIPOLL_EXTRA_TOOLS` entry is needed.
+
+```dotenv
+ARTEX_ANTIPOLL_READ_TOOLS=mcp__foo__get_status
+ARTEX_ANTIPOLL_WAIT_TOOLS=mcp__foo__wait
+ARTEX_ANTIPOLL_MUTATE_TOOLS=mcp__foo__custom_action
+```
+
+A read uses the normal response check. A wait acts like `Sleep`: its result, even `OK` or an empty
+string, does not replace the previous read. A write resets the streak. If a name appears in several
+lists, a write takes priority over a wait, and a wait over a read. The fixed rules for `Bash`,
+`WebFetch`, `Sleep` and reserved names such as `record_fact` and `knowledge_lookup` still apply.
+
+A separate failure loop pauses the worker after the same
+call fails with the same error three times (`ARTEX_FAILLOOP_REPEAT`, same default and range), and
+an `ExecuteExtraTool` or MCP failure is counted under the inner tool name. Neither knob changes
+Bash or WebFetch matching.
 
 **Noise profile (off by default)**: `ARTEX_NOISE_PROFILE` paces the requests ARTEX sends to targets
 (WebFetch, HTTP custom tools, the enrich probe). Unset or `off` keeps today's behaviour: no limit,
@@ -757,6 +824,13 @@ budget is exhausted.
 Chat, goal decomposition, and side questions are stored on the same task and are not counted.
 The per-worker average is not restored (usage rows have no run boundary), so the estimate starts
 from the defaults until a worker finishes in this process.
+
+**World model sidecar (off by default)**: `ARTEX_JEPA_MODE` (`off | shadow | active`) lets the
+panel ask the optional `artex-jepa` sidecar to score the traffic a task's recording proxy captured,
+from secret-free structural descriptions. It never widens scope or forbids a request, and a slow or
+dead sidecar never blocks a task. The model starts untrained: record transitions with
+`ARTEX_JEPA_RECORD=true` and train it first, or download a published checkpoint. Start it with
+the `docker-compose.jepa.yml` overlay (or `jepa.enabled` in Helm); see [docs/jepa.md](docs/jepa.md).
 
 **Common flags**: `./start.sh -addr :8787 -proxy :8788` (`-addr` frontend/API, `-proxy` traffic
 recording proxy).
@@ -896,6 +970,14 @@ referrer policy and a `frame-ancestors 'self'` CSP; console documents additional
 known to be HTTPS: directly over TLS, or via `X-Forwarded-Proto: https` from a trusted proxy. The
 same list above enables it, so with nginx in front, the 443 server answers with HSTS after you set
 `ARTEX_TRUSTED_PROXIES`.
+
+**Embedding the console**: set `ARTEX_FRAME_ANCESTORS` to a comma-separated list of HTTPS parent
+origins (for example `https://console.example.com`) to let a control plane show the console in an
+iframe. When the list is non-empty the CSP `frame-ancestors` carries those origins and
+`X-Frame-Options` is omitted. Empty (the default) keeps `frame-ancestors 'self'` and
+`X-Frame-Options: SAMEORIGIN`. Only list origins you control: a page on one of them can frame the
+console with the signed-in operator's session. Plain HTTP is not accepted (CSP would also match its
+HTTPS upgrade).
 
 > Only when SSE needs a different origin from the page (e.g. a dedicated subdomain) should you set
 > `NEXT_PUBLIC_SSE_BASE` **at build time** (it is baked into the static bundle during `next build`;
@@ -1261,11 +1343,17 @@ build the three images:
 Manual, from a source checkout:
 
 ```bash
-# Put ARTEX_RUNNER_TOKEN=$(openssl rand -hex 32) in .env once.
+# Set ARTEX_RUNNER_TOKEN in .env once: paste after ARTEX_RUNNER_TOKEN= what the
+# next command prints. Compose runs no command it finds in .env.
+openssl rand -hex 32
 docker compose build artex artex-runner
 docker compose --profile build-only build artex-worker artex-egress-proxy
 docker compose up -d
 ```
+
+A `.env` line such as `ARTEX_RUNNER_TOKEN=$(openssl rand -hex 32)` would make those
+very characters the token, the same on every installation. The panel and
+`artex-runner` refuse to start with a token that holds `$(` or `${`.
 
 From the published images:
 

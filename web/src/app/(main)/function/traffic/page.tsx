@@ -365,6 +365,7 @@ export default function TrafficPage() {
     dispatch({ type: "request/started", key: "harExport" });
     try {
       const meta = await api.trafficExportHAR({
+        company: companyId,
         host: applied.host,
         method: filters.method,
         q: applied.query,
@@ -403,12 +404,12 @@ export default function TrafficPage() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4">
-      <div className="flex items-center justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">{t("Traffic")}</h1>
           <p className="text-muted-foreground text-sm">{t("Global recording proxy · all HTTP traffic")}</p>
         </div>
-        <div className="flex items-center gap-4 text-sm">
+        <div className="flex min-w-0 flex-wrap items-center justify-end gap-4 text-sm">
           <span
             className={cn(
               "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs font-medium",
@@ -420,8 +421,12 @@ export default function TrafficPage() {
             <RadioTowerIcon className="size-3.5" />
             {traffic?.enabled ? t("Recording") : t("Disabled")}
           </span>
-          {traffic?.proxy && <span className="font-mono text-xs text-muted-foreground">{traffic.proxy}</span>}
-          <span className="text-xs text-muted-foreground tabular-nums">
+          {traffic?.proxy && (
+            <span title={traffic.proxy} className="max-w-full truncate font-mono text-xs text-muted-foreground">
+              {traffic.proxy}
+            </span>
+          )}
+          <span className="whitespace-nowrap text-xs text-muted-foreground tabular-nums">
             {t("{count} records", { count: traffic?.count ?? 0 })}
           </span>
           <input
@@ -499,7 +504,7 @@ export default function TrafficPage() {
                   </p>
                 ) : null}
                 {harSummary.errors && harSummary.errors.length > 0 ? (
-                  <ul className="list-disc pl-4 text-muted-foreground">
+                  <ul className="list-disc ps-4 text-muted-foreground">
                     {harSummary.errors.slice(0, 5).map((item) => (
                       <li key={`${item.index}-${item.reason}`} className="font-mono">
                         #{item.index}: {item.reason}
@@ -601,7 +606,7 @@ export default function TrafficPage() {
                           onCheckedChange={() => dispatch({ type: "hostToggled", host: h.host })}
                         />
                         <span className="truncate font-mono">{h.host}</span>
-                        <span className="ml-auto shrink-0 tabular-nums text-muted-foreground">{h.count}</span>
+                        <span className="ms-auto shrink-0 tabular-nums text-muted-foreground">{h.count}</span>
                       </label>
                     ))
                   )}
@@ -655,12 +660,12 @@ export default function TrafficPage() {
               {t("Purge all")}
             </Button>
             <div className="relative max-w-sm flex-1">
-              <SearchIcon className="absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+              <SearchIcon className="absolute top-1/2 start-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
               <Input
                 placeholder={t("Search everything (URL / method / type / status…)")}
                 value={filters.input.query}
                 onChange={(e) => dispatch({ type: "filterInputChanged", field: "query", value: e.target.value })}
-                className="h-8 pl-8"
+                className="h-8 ps-8"
               />
             </div>
             <Select value={filters.method} onValueChange={(method) => dispatch({ type: "methodChanged", method })}>
@@ -692,7 +697,7 @@ export default function TrafficPage() {
               </SelectContent>
             </Select>
 
-            <div className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
+            <div className="ms-auto flex items-center gap-2 text-xs text-muted-foreground">
               <span className="tabular-nums">
                 {rangeStart}–{rangeEnd} / {total}
               </span>
@@ -702,6 +707,7 @@ export default function TrafficPage() {
                 className="size-8"
                 disabled={page <= 0}
                 onClick={() => dispatch({ type: "previousPageRequested" })}
+                aria-label={t("Previous page")}
               >
                 <ChevronLeftIcon />
               </Button>
@@ -714,6 +720,7 @@ export default function TrafficPage() {
                 className="size-8"
                 disabled={page + 1 >= pageCount}
                 onClick={() => dispatch({ type: "nextPageRequested", pageCount })}
+                aria-label={t("Next page")}
               >
                 <ChevronRightIcon />
               </Button>
@@ -722,7 +729,7 @@ export default function TrafficPage() {
 
           {/* Advanced filters (issue #177): narrow 660k+ exchanges down to the one packet. */}
           <div className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/30 px-2 py-1.5">
-            <span className="pl-1 text-xs font-medium text-muted-foreground">{t("Advanced filters")}</span>
+            <span className="ps-1 text-xs font-medium text-muted-foreground">{t("Advanced filters")}</span>
             <div className="relative w-56">
               <Input
                 placeholder={t("Response content (body keyword, ≥3 chars)")}
@@ -896,7 +903,7 @@ export default function TrafficPage() {
                         direction={sort.direction}
                         onSort={toggleSort}
                         align="right"
-                        className="w-24 text-right"
+                        className="w-24 text-end"
                       />
                     </TableRow>
                   </TableHeader>
@@ -945,7 +952,7 @@ export default function TrafficPage() {
                           </span>
                         </TableCell>
                         <TableCell className="text-xs text-muted-foreground">{e.content_type}</TableCell>
-                        <TableCell className="text-right text-xs tabular-nums">{formatBytes(e.resp_len)}</TableCell>
+                        <TableCell className="text-end text-xs tabular-nums">{formatBytes(e.resp_len)}</TableCell>
                       </TableRow>
                     ))}
                     {exchanges.length === 0 && (
@@ -973,7 +980,7 @@ export default function TrafficPage() {
               {selected && (
                 <>
                   <SheetHeader className="border-b px-5 py-4">
-                    <div className="flex items-center gap-2 pr-8">
+                    <div className="flex items-center gap-2 pe-8">
                       <MethodBadge method={selected.method} />
                       <Badge
                         variant="secondary"
@@ -989,7 +996,7 @@ export default function TrafficPage() {
                           {t("Rewritten")}
                         </Badge>
                       ) : null}
-                      <span className="ml-auto text-xs text-muted-foreground tabular-nums">
+                      <span className="ms-auto text-xs text-muted-foreground tabular-nums">
                         {formatShortDateTime(selected.ts)}
                       </span>
                     </div>

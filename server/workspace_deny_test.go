@@ -1,14 +1,76 @@
 package server
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
+
+func TestWorkspaceDeniesDeleteStaging(t *testing.T) {
+	dir := t.TempDir()
+	s := newTestWorkspaceServer(dir)
+	const stage = "traffic/_delete_staging/hosts-123"
+	const journal = stage + "/journal.json"
+	mustWriteFile(t, filepath.Join(dir, journal), "original")
+
+	for _, path := range []string{"traffic/_delete_staging", "TRAFFIC/_DELETE_STAGING", "traffic/_delete_staging. ", stage, journal} {
+		if _, ok := s.wsResolveConfined(path); ok {
+			t.Errorf("resolved private path %q", path)
+		}
+	}
+	for name, rec := range map[string]*httptest.ResponseRecorder{
+		"list":     wsDo(t, "GET", "/api/workspace/list?path="+stage, s.wsList),
+		"read":     wsDo(t, "GET", "/api/workspace/read?path="+journal, s.wsRead),
+		"download": wsDo(t, "GET", "/api/workspace/download?path="+journal, s.wsDownload),
+		"mkdir":    doJSONReq(t, "POST", "/api/workspace/mkdir", map[string]string{"path": stage + "/new"}, s.wsMkdir),
+		"write":    doJSONReq(t, "POST", "/api/workspace/write", map[string]string{"path": journal, "content": "changed"}, s.wsWrite),
+		"upload":   doUploadReq(t, s, stage, "journal.json", "changed"),
+		"delete":   wsDo(t, "DELETE", "/api/workspace/delete?path="+stage, s.wsDelete),
+	} {
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s returned %d, want 400", name, rec.Code)
+		}
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, journal)); err != nil || string(data) != "original" {
+		t.Fatalf("journal changed: %q, err=%v", data, err)
+	}
+}
+
+func TestWorkspaceListHidesPrivateTrees(t *testing.T) {
+	dir := t.TempDir()
+	s := newTestWorkspaceServer(dir)
+	for _, path := range append(slices.Clone(workspaceDeniedPrefixes), "traffic/host", "traffic/_delete_staging-note") {
+		if err := os.MkdirAll(filepath.Join(dir, path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for path, want := range map[string][]string{
+		"":        {"traffic"},
+		"traffic": {"traffic/_delete_staging-note", "traffic/host"},
+	} {
+		rec := wsDo(t, "GET", "/api/workspace/list?path="+path, s.wsList)
+		var result struct {
+			Path    string    `json:"path"`
+			Entries []wsEntry `json:"entries"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil || rec.Code != 200 {
+			t.Fatalf("list %q returned %d, err=%v", path, rec.Code, err)
+		}
+		var got []string
+		for _, entry := range result.Entries {
+			got = append(got, entry.Path)
+		}
+		if result.Path != path || !slices.Equal(got, want) {
+			t.Errorf("list %q returned path %q and entries %q, want %q", path, result.Path, got, want)
+		}
+	}
+}
 
 func TestWorkspaceDeniesPlatformPaths(t *testing.T) {
 	dir := t.TempDir()
@@ -205,5 +267,46 @@ func TestWorkspaceDeniesEgressAuditAndResolverFile(t *testing.T) {
 	got, err := os.ReadFile(resolverPath)
 	if err != nil || string(got) != orig {
 		t.Fatalf("resolver file was modified or removed: content=%q err=%v", got, err)
+	}
+}
+
+func TestWorkspaceDeniesInternalServerDirs(t *testing.T) {
+	dir := t.TempDir()
+	s := newTestWorkspaceServer(dir)
+	targets := []string{
+		"transcripts/session.jsonl",
+		"noa/state.json",
+		"exec-scripts/run.sh",
+		".exec-permissions-v1/cache.json",
+	}
+	for _, rel := range targets {
+		mustWriteFile(t, filepath.Join(dir, rel), "internal-secret")
+	}
+	for _, rel := range []string{
+		"transcripts",
+		"TRANSCRIPTS/session.jsonl",
+		"transcripts./session.jsonl",
+		"noa",
+		"noa/state.json",
+		"exec-scripts",
+		"exec-scripts/run.sh",
+		".exec-permissions-v1",
+		".exec-permissions-v1/cache.json",
+	} {
+		if _, ok := s.wsResolveConfined(rel); ok {
+			t.Errorf("wsResolveConfined(%q) succeeded, want refusal", rel)
+		}
+		if rec := wsDo(t, "GET", "/api/workspace/read?path="+url.QueryEscape(rel), s.wsRead); rec.Code != http.StatusBadRequest {
+			t.Errorf("read %q: status=%d, want 400", rel, rec.Code)
+		}
+		if rec := doJSONReq(t, "POST", "/api/workspace/write", map[string]string{"path": rel, "content": "overwrite"}, s.wsWrite); rec.Code != http.StatusBadRequest {
+			t.Errorf("write %q: status=%d, want 400", rel, rec.Code)
+		}
+	}
+	for _, rel := range targets {
+		got, err := os.ReadFile(filepath.Join(dir, rel))
+		if err != nil || string(got) != "internal-secret" {
+			t.Fatalf("%s modified: content=%q err=%v", rel, got, err)
+		}
 	}
 }

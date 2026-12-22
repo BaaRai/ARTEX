@@ -51,6 +51,20 @@ func main() {
 		}
 		policy.Never = append(policy.Never, pfx.Masked())
 	}
+	if adbEndpoints, dropped := sandbox.ParseADBAllowEndpoints(os.Getenv(sandbox.EnvADBAllowEndpoints)); len(adbEndpoints) > 0 || len(dropped) > 0 {
+		if len(dropped) > 0 {
+			log.Printf("[egress-proxy] ignoring invalid %s entries: %s", sandbox.EnvADBAllowEndpoints, strings.Join(dropped, ","))
+		}
+		policy.ADBEndpoints = adbEndpoints
+	}
+	if serial := strings.TrimSpace(os.Getenv(sandbox.EnvADBSerial)); serial != "" {
+		if !sandbox.ValidADBSerial(serial) {
+			log.Fatalf("[egress-proxy] invalid %s %q: expected one device serial", sandbox.EnvADBSerial, serial)
+		}
+		policy.ADBSerial = serial
+	} else if len(policy.ADBEndpoints) > 0 {
+		log.Printf("[egress-proxy] %s is not set; ADB protocol streams on configured endpoints will be refused", sandbox.EnvADBSerial)
+	}
 	var deny []sandbox.DenyRule
 	if raw := strings.TrimSpace(os.Getenv("ARTEX_DENY_RULES")); raw != "" {
 		if err := json.Unmarshal([]byte(raw), &deny); err != nil {
@@ -76,7 +90,7 @@ func main() {
 		if token == "" {
 			log.Fatalf("[egress-proxy] %s is set without %s", sandbox.EnvCaptureUpstream, sandbox.EnvCaptureToken)
 		}
-		proxy.Capture = &sandbox.CaptureChain{Upstream: upstream, DirectPort: directPort, Token: token}
+		proxy.Capture = &sandbox.CaptureChain{Upstream: upstream, DirectPort: directPort, Token: token, TaskID: taskID}
 		direct := sandbox.NewEgressProxy(policy)
 		direct.LogPrefix = "capture-"
 		directAddr := fmt.Sprintf(":%d", directPort)
@@ -90,7 +104,7 @@ func main() {
 
 	httpAddr := fmt.Sprintf(":%d", httpPort)
 	socksAddr := fmt.Sprintf(":%d", socksPort)
-	log.Printf("[egress-proxy] task=%s http=%s socks5=%s domains=%d cidrs=%d never=%d deny=%d", taskID, httpAddr, socksAddr, len(domains), len(cidrs), len(policy.Never), len(deny))
+	log.Printf("[egress-proxy] task=%s http=%s socks5=%s domains=%d cidrs=%d never=%d deny=%d adb=%d adb_serial=%t", taskID, httpAddr, socksAddr, len(domains), len(cidrs), len(policy.Never), len(deny), len(policy.ADBEndpoints), policy.ADBSerial != "")
 	if err := proxy.ListenAndServe(ctx, httpAddr, socksAddr); err != nil {
 		log.Fatalf("[egress-proxy] failed: %v", err)
 	}

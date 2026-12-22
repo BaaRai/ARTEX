@@ -65,7 +65,9 @@ export function DreamerFacts({ taskId, live }: { taskId: string; live: boolean }
         </Button>
       </div>
       <p className="text-xs text-muted-foreground">
-        {t("Display only. These candidates are not supplied to the planner or task tools.")}
+        {t(
+          "When enabled, Dreamer automatically adds new candidates to this task as unverified facts or open intents. Turning it off leaves existing candidates and task records in place.",
+        )}
       </p>
       {error && (
         <p role="alert" className="text-sm text-destructive">
@@ -77,12 +79,12 @@ export function DreamerFacts({ taskId, live }: { taskId: string; live: boolean }
       {page?.items.map((batch) => (
         <div key={batch.id} className="space-y-2">
           <p className="text-xs text-muted-foreground">
-            Dreamer · {new Date(batch.created_at).toLocaleString(intlLocale)}
+            Dreamer #{batch.id} · {new Date(batch.created_at).toLocaleString(intlLocale)}
           </p>
           {batch.proposals.map((proposal, index) => (
             <details key={`${batch.id}-${index}`} className="rounded-md border p-3">
               <summary className="cursor-pointer break-words text-sm">
-                <span className="mr-2 rounded bg-muted px-1.5 text-xs">
+                <span className="me-2 rounded bg-muted px-1.5 text-xs">
                   {proposal.kind === "relation"
                     ? t("Inferred connection")
                     : proposal.kind === "candidate_fact"
@@ -91,6 +93,11 @@ export function DreamerFacts({ taskId, live }: { taskId: string; live: boolean }
                 </span>
                 {proposal.text}
               </summary>
+              {proposal.record_id && (
+                <p className="mt-2 text-xs text-muted-foreground">
+                  {t("Node")} #{proposal.record_id}
+                </p>
+              )}
               {proposal.kind === "relation" && (
                 <p className="mt-2 break-words text-xs">
                   #{proposal.from_fact_id} → #{proposal.to_fact_id} · {proposal.relation}
@@ -102,7 +109,7 @@ export function DreamerFacts({ taskId, live }: { taskId: string; live: boolean }
                 return (
                   <div
                     key={`${evidence.kind}-${evidence.id}-${i}`}
-                    className="mt-2 min-w-0 space-y-1 border-l-2 pl-3 text-xs"
+                    className="mt-2 min-w-0 space-y-1 border-s-2 ps-3 text-xs"
                   >
                     <p>
                       {evidence.kind === "fact" ? t("Fact") : t("Activity")} #{evidence.id} · {source?.origin}
