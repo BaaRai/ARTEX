@@ -66,19 +66,33 @@ func (s *AssetStore) seedFrontierMatrix(taskID int64, surfaces []frontierSurface
 			shared = append(shared, ra)
 		}
 	}
-	added, capped, err := s.seedFrontierCells(taskID, surfaces, shared)
-	if err != nil || capped || len(perMethod) == 0 {
-		return added, capped, err
+	added, sharedCapped, err := s.seedFrontierCells(taskID, surfaces, shared)
+	if err != nil {
+		return added, sharedCapped, err
+	}
+	if len(perMethod) == 0 {
+		if sharedCapped {
+			if omErr := s.MarkCoverageCandidatesOmitted(taskID); omErr != nil {
+				return added, sharedCapped, omErr
+			}
+		}
+		return added, sharedCapped, nil
 	}
 	withMethods, err := s.surfacesWithMethods(surfaces)
 	if err != nil {
-		return added, false, err
+		return added, sharedCapped, err
 	}
-	n, capped, err := s.seedFrontierCells(taskID, withMethods, perMethod)
+	n, methodCapped, err := s.seedFrontierCells(taskID, withMethods, perMethod)
 	if err != nil {
-		return added + n, capped, err
+		return added + n, sharedCapped || methodCapped, err
 	}
-	return added + n, capped, s.settleSharedMethodCells(taskID)
+	capped := sharedCapped || methodCapped
+	if capped {
+		if omErr := s.MarkCoverageCandidatesOmitted(taskID); omErr != nil {
+			return added + n, capped, omErr
+		}
+	}
+	return added + n, capped, s.settleSharedMethodCells(taskID, !capped)
 }
 
 // surfacesWithMethods returns surfaces with the method of their endpoint asset as
@@ -116,16 +130,20 @@ func (s *AssetStore) surfacesWithMethods(surfaces []frontierSurface) ([]frontier
 
 // settleSharedMethodCells deals with the cells without a method that stand next to
 // cells with one, as a task has them that was seeded before methods were told
-// apart. An untested one asks for nothing more than the others and is removed. One
-// that an operator waived was waived for every method.
-func (s *AssetStore) settleSharedMethodCells(taskID int64) error {
+// apart. One that an operator waived was waived for every method. Untested legacy
+// cells are deleted only when deleteLegacyUntested is true (i.e. seeding was not
+// capped, so all method successors were materialized).
+func (s *AssetStore) settleSharedMethodCells(taskID int64, deleteLegacyUntested bool) error {
 	const sameCell = `m.task_id=$1 AND g.task_id=$1 AND g.vector='' AND m.vector LIKE 'http:%'
   AND m.surface=g.surface AND m.risk_area=g.risk_area AND m.actor=g.actor`
 	if _, err := s.db.Exec(`UPDATE coverage_frontier m
 SET state='waived', waiver_reason=g.waiver_reason, waived_by=g.waived_by, updated_at=now()
 FROM coverage_frontier g
-WHERE `+sameCell+` AND g.state='waived' AND m.state='untested'`, taskID); err != nil {
+WHERE `+sameCell+` AND g.state='waived' AND m.state IN ('untested','running')`, taskID); err != nil {
 		return err
+	}
+	if !deleteLegacyUntested {
+		return nil
 	}
 	_, err := s.db.Exec(`DELETE FROM coverage_frontier g USING coverage_frontier m
 WHERE `+sameCell+` AND g.state='untested'`, taskID)

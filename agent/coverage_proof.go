@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"net"
 	"net/url"
 	"regexp"
 	"slices"
@@ -26,7 +27,7 @@ const maxCoverageCitations = 20
 var (
 	coverageNodeRe   = regexp.MustCompile(`(?i)\b(?:facts?|findings?)\b[\s#:=]*(?:(?:node|id|ids)\b[\s#:=]*)*((?:#?\d{1,18}\b(?:\s*(?:,|and|&)\s*)?)+)`)
 	coverageNumberRe = regexp.MustCompile(`\d+`)
-	coverageMethodRe = regexp.MustCompile(`\b(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)\b`)
+	coverageMethodRe = regexp.MustCompile(`\b(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|TRACE|CONNECT|PROPFIND|PROPPATCH|MKCOL|COPY|MOVE|LOCK|UNLOCK|QUERY)\b`)
 	coverageHostRe   = regexp.MustCompile(`^(?:[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?(?:\.[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?)+|localhost|\[[0-9a-f:.]+\])(?::\d+)?$`)
 )
 
@@ -102,27 +103,184 @@ func (s coverageSurface) requestedBy(rawURL string, discovery bool) bool {
 	return s.path == "" || path == s.path || discovery && strings.HasPrefix(path, strings.TrimSuffix(s.path, "/")+"/")
 }
 
+type factScopeTarget struct {
+	hasScope bool
+	host     string
+	port     string
+	route    string
+	method   string
+}
+
+func splitScopeHostPort(raw string) (host, port string) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", ""
+	}
+	if strings.Contains(raw, "://") {
+		if u, err := url.Parse(raw); err == nil && u.Hostname() != "" {
+			return strings.ToLower(strings.TrimSuffix(u.Hostname(), ".")), urlPort(u)
+		}
+	}
+	if strings.HasPrefix(raw, "[") || strings.Count(raw, ":") == 1 {
+		if h, p, err := net.SplitHostPort(raw); err == nil {
+			return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(h), ".")), strings.TrimSpace(p)
+		}
+	}
+	return canonicalWireHost(raw), ""
+}
+
+func factScopeFromNode(n *db.Node, info plannerFactSurfaceInfo) factScopeTarget {
+	if n != nil && len(n.Payload) > 0 {
+		var p struct {
+			ObservationScope *FactObservationScope `json:"observation_scope"`
+		}
+		if json.Unmarshal(n.Payload, &p) == nil && p.ObservationScope != nil {
+			obs := p.ObservationScope
+			h, port := splitScopeHostPort(obs.Host)
+			route := strings.TrimSpace(obs.Path)
+			method := strings.ToUpper(strings.TrimSpace(obs.Method))
+			if h != "" || route != "" || method != "" {
+				if route == "" {
+					route = info.route
+				}
+				if method == "" {
+					method = strings.ToUpper(strings.TrimSpace(info.method))
+				}
+				return factScopeTarget{hasScope: true, host: h, port: port, route: route, method: method}
+			}
+		}
+	}
+	if len(info.scopes) > 0 {
+		return factScopeTarget{
+			hasScope: true,
+			host:     strings.ToLower(strings.TrimSpace(info.host)),
+			route:    info.route,
+			method:   strings.ToUpper(strings.TrimSpace(info.method)),
+		}
+	}
+	return factScopeTarget{}
+}
+
+func coverageTextWords(text string) []string {
+	return strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune(" \t\r\n\"'`()<>,;", r) })
+}
+
+func (s coverageSurface) hostMatchesText(text string) bool {
+	if s.host == "" {
+		return true
+	}
+	low := strings.ToLower(text)
+	if !containsToken(low, s.host) {
+		return false
+	}
+	if s.port == "" {
+		return true
+	}
+	sawHostURL := false
+	matchedPort := false
+	for _, word := range coverageTextWords(text) {
+		clean := strings.TrimRight(word, ".:")
+		if strings.Contains(clean, "://") {
+			u, err := url.Parse(clean)
+			if err != nil || !strings.EqualFold(u.Hostname(), s.host) {
+				continue
+			}
+			sawHostURL = true
+			if urlPort(u) == s.port {
+				matchedPort = true
+			}
+			continue
+		}
+		if h, p, err := net.SplitHostPort(clean); err == nil && strings.EqualFold(h, s.host) {
+			sawHostURL = true
+			if p == s.port {
+				matchedPort = true
+			}
+		}
+	}
+	return !sawHostURL || matchedPort
+}
+
 // namedIn reports whether a fact or finding is about the surface: by the place it
 // was observed on, else by naming it in its text.
-func (s coverageSurface) namedIn(info plannerFactSurfaceInfo, text string) bool {
+func (s coverageSurface) namedIn(scope factScopeTarget, text string) bool {
 	low := strings.ToLower(text)
 	if !s.web {
-		return containsToken(low, s.raw) || containsToken(low, s.raw[strings.LastIndexAny(s.raw, "/:")+1:])
+		if containsToken(low, s.raw) {
+			return true
+		}
+		if rest, ok := strings.CutPrefix(s.raw, "android:"); ok {
+			return containsToken(low, rest)
+		}
+		if _, rest, ok := strings.Cut(s.raw, "://"); ok {
+			return containsToken(low, strings.TrimRight(rest, "/"))
+		}
+		return false
 	}
-	hostNamed := s.host == "" || info.host == s.host || containsToken(low, s.host)
+	// When the fact carries an explicit observation scope with a host, require
+	// that host (and port when present) to match before considering any text.
+	if scope.hasScope && scope.host != "" {
+		if s.host != "" && !strings.EqualFold(scope.host, s.host) {
+			return false
+		}
+		if s.port != "" && scope.port != "" && scope.port != s.port {
+			return false
+		}
+		if s.path == "" {
+			return s.host != ""
+		}
+		if scope.route != "" {
+			return coveragePath(scope.route) == s.path
+		}
+	}
+	hostNamed := s.host == "" || (scope.hasScope && strings.EqualFold(scope.host, s.host)) || s.hostMatchesText(text)
 	if s.path == "" || !hostNamed {
 		return hostNamed && s.host != ""
 	}
-	if len(info.scopes) > 0 && info.route != "" {
-		return coveragePath(info.route) == s.path
+	if scope.hasScope && scope.route != "" {
+		return coveragePath(scope.route) == s.path
 	}
-	return slices.ContainsFunc(strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune(" \t\r\n\"'`()<>,;", r) }), func(word string) bool {
+	return s.pathMatchesText(text, true)
+}
+
+func (s coverageSurface) pathMatchesText(text string, allowBarePath bool) bool {
+	return slices.ContainsFunc(coverageTextWords(text), func(word string) bool {
 		u, err := url.Parse(strings.TrimRight(word, ".:"))
-		if err != nil || !strings.HasPrefix(u.Path, "/") || u.Host != "" && s.host != "" && !strings.EqualFold(u.Hostname(), s.host) {
+		if err != nil || !strings.HasPrefix(u.Path, "/") {
 			return false
 		}
-		return coveragePath(u.Path) == s.path
+		if u.Host != "" {
+			if s.host != "" && !strings.EqualFold(u.Hostname(), s.host) {
+				return false
+			}
+			if s.port != "" && urlPort(u) != "" && urlPort(u) != s.port {
+				return false
+			}
+			return coveragePath(u.Path) == s.path
+		}
+		return allowBarePath && coveragePath(u.Path) == s.path
 	})
+}
+
+// surfaceMethodsInText extracts HTTP methods from clauses of text that actually
+// refer to surface s, so a method mentioned for another endpoint in a multi-route
+// fact is not credited to s.
+func (s coverageSurface) surfaceMethodsInText(text string) []string {
+	var out []string
+	clauses := strings.FieldsFunc(text, func(r rune) bool { return r == '\n' || r == ';' })
+	for _, clause := range clauses {
+		matched := false
+		if !s.web || s.path == "" {
+			matched = s.namedIn(factScopeTarget{}, clause)
+		} else {
+			matched = s.namedIn(factScopeTarget{}, clause) || s.pathMatchesText(clause, true)
+		}
+		if !matched {
+			continue
+		}
+		out = append(out, coverageMethodRe.FindAllString(clause, -1)...)
+	}
+	return out
 }
 
 // containsToken reports whether text contains token on its own and not as a part
@@ -166,6 +324,8 @@ func (t *ToolSet) proveCoverage(ctx context.Context, e db.CoverageEntry, extra s
 	if err != nil || mode != db.TaskModeCoverage {
 		return e, ""
 	}
+	e.Surface = db.NormalizeCoverageField(e.Surface)
+	e.Vector = db.NormalizeCoverageField(e.Vector)
 	address, method := db.SplitMethodSurface(e.Surface)
 	vector := db.CoverageMethodVector(cmp.Or(e.Vector, method), e.RiskArea)
 	want := strings.ToUpper(strings.TrimPrefix(vector, db.HTTPVectorPrefix))
@@ -196,12 +356,15 @@ func (t *ToolSet) proveCoverage(ctx context.Context, e db.CoverageEntry, extra s
 		_ = json.Unmarshal(n.Payload, &p)
 		text := p.Name + "\n" + p.Summary + "\n" + p.Evidence
 		info := compactHeaderFactInfo(compactFact(n))
-		if !surface.namedIn(info, text) {
+		scope := factScopeFromNode(n, info)
+		if !surface.namedIn(scope, text) {
 			continue
 		}
-		shown := coverageMethodRe.FindAllString(text, -1)
-		if len(info.scopes) > 0 && info.method != "" {
-			shown = []string{strings.ToUpper(info.method)}
+		var shown []string
+		if scope.hasScope && scope.method != "" {
+			shown = []string{scope.method}
+		} else {
+			shown = surface.surfaceMethodsInText(text)
 		}
 		add(shown, n.Kind == db.KindFinding)
 	}

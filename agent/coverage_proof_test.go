@@ -62,17 +62,35 @@ func TestCoverageSurfaceNamedInText(t *testing.T) {
 		{"/orders", "GET /orders returned 403", true},
 		{"android:com.example.app/.Main", "com.example.app/.Main starts from adb", true},
 		{"android:com.example.app/.Main", "com.example.app/.MainOther starts from adb", false},
+		{"android:com.example.lab/.MainActivity", "com.other.app/.MainActivity starts from adb", false},
+		{"https://a.test/orders", "GET https://a.test:8443/orders returned 200", false},
+		{"https://a.test/orders", "GET https://a.test:443/orders returned 200", true},
 		{"content://com.example.app.data", "query on com.example.app.data is denied", true},
 	} {
-		info := compactHeaderFactInfo(map[string]any{"summary": tc.text})
-		if got := parseCoverageSurface(tc.surface, "").namedIn(info, tc.text); got != tc.want {
+		if got := parseCoverageSurface(tc.surface, "").namedIn(factScopeTarget{}, tc.text); got != tc.want {
 			t.Errorf("%q named in %q = %v, want %v", tc.surface, tc.text, got, tc.want)
 		}
 	}
 	// Where the fact was observed counts before what its text names.
-	info := compactHeaderFactInfo(map[string]any{"summary": "like /orders", "observation_scope": &FactObservationScope{Host: "a.test", Path: "/users", Method: "GET"}})
-	if parseCoverageSurface("https://a.test/orders", "").namedIn(info, "like /orders on a.test") {
+	wrongPath := factScopeTarget{hasScope: true, host: "a.test", route: "/users", method: "GET"}
+	if parseCoverageSurface("https://a.test/orders", "").namedIn(wrongPath, "like /orders on a.test") {
 		t.Error("a fact observed on /users is taken for one about /orders")
+	}
+	wrongHost := factScopeTarget{hasScope: true, host: "b.test", route: "/orders", method: "GET"}
+	if parseCoverageSurface("https://a.test/orders", "").namedIn(wrongHost, "response links to a.test") {
+		t.Error("a fact observed on b.test/orders is taken for one about a.test/orders")
+	}
+	wrongPort := factScopeTarget{hasScope: true, host: "a.test", port: "8443", route: "/orders", method: "GET"}
+	if parseCoverageSurface("https://a.test/orders", "").namedIn(wrongPort, "GET https://a.test:8443/orders returned 200") {
+		t.Error("a fact observed on a.test:8443/orders is taken for one about https://a.test/orders")
+	}
+	// Method extraction only attributes methods from clauses naming the surface.
+	s := parseCoverageSurface("https://a.test/orders", "http:post")
+	if got := s.surfaceMethodsInText("GET https://a.test/orders returned 200; POST https://a.test/users returned 403"); slices.Contains(got, "POST") || !slices.Contains(got, "GET") {
+		t.Errorf("surfaceMethodsInText cross-endpoint bleed: got %v, want only GET", got)
+	}
+	if got := s.surfaceMethodsInText("TRACE https://a.test/orders returned 200"); !slices.Contains(got, "TRACE") {
+		t.Errorf("surfaceMethodsInText missed TRACE: got %v", got)
 	}
 }
 
@@ -171,6 +189,7 @@ func TestCoverageCellClosesOnlyOnRecordedProofPG(t *testing.T) {
 		"reported without finding": {"outcome": "reported", "vector": "http:delete", "evidence": "SQL injection, traffic " + post},
 		"proven, says the agent":   {"outcome": "no_issue_found", "vector": "http:delete", "evidence": "x", "Proven": true, "ProvenMethods": []string{"DELETE"}, "proven": true},
 		"another method":           {"outcome": "no_issue_found", "vector": "http:delete", "evidence": "traffic " + get},
+		"tabbed vector mismatch":   {"outcome": "no_issue_found", "vector": "http:\tpost", "evidence": "traffic " + get},
 		"another page":             {"outcome": "no_issue_found", "vector": "http:delete", "evidence": "traffic " + elsewhere},
 		"no answer":                {"outcome": "no_issue_found", "vector": "http:delete", "evidence": "traffic " + unanswered},
 		"no such fact":             {"outcome": "no_issue_found", "vector": "http:delete", "evidence": "fact 999999999"},
