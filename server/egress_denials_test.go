@@ -25,15 +25,15 @@ func TestExactHostGrantDoesNotMarkSiblingOrParentApproved(t *testing.T) {
 func TestEgressDenialsKeepsLastDecisionAndMarksGrants(t *testing.T) {
 	entries := []sandbox.EgressLogEntry{
 		{TS: "2026-12-11T02:11:55Z", Host: "crt.sh", Decision: "deny"},
-		{TS: "2026-12-11T02:12:20Z", Host: "thaiairways.co.th", Decision: "deny"},
-		{TS: "2026-12-11T02:12:20Z", Host: "WWW.thaiairways.co.th.", Decision: "deny"},
+		{TS: "2026-12-11T02:12:20Z", Host: "example.co.th", Decision: "deny"},
+		{TS: "2026-12-11T02:12:20Z", Host: "WWW.example.co.th.", Decision: "deny"},
 		{TS: "2026-12-11T02:12:58Z", Host: "dns.google", Decision: "deny"},
 		{TS: "2026-12-11T02:13:00Z", Host: "10.0.0.7", Decision: "deny"},
 		{TS: "2026-12-11T02:16:46Z", Host: "crt.sh", Decision: "allow"},
 	}
-	grants := []db.ScopeEgress{{Kind: "domain", Value: "thaiairways.co.th"}, {Kind: "cidr", Value: "10.0.0.0/24"}}
+	grants := []db.ScopeEgress{{Kind: "domain", Value: "example.co.th"}, {Kind: "cidr", Value: "10.0.0.0/24"}}
 	got := egressDenials(entries, grants)
-	want := map[string]bool{"thaiairways.co.th": true, "www.thaiairways.co.th": true, "dns.google": false, "10.0.0.7": true}
+	want := map[string]bool{"example.co.th": true, "www.example.co.th": true, "dns.google": false, "10.0.0.7": true}
 	if len(got) != len(want) {
 		t.Fatalf("got %d hosts, want %d: %+v", len(got), len(want), got)
 	}
