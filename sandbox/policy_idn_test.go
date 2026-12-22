@@ -33,3 +33,85 @@ func TestScopeDomainMatchesBothIDNSpellings(t *testing.T) {
 		}
 	}
 }
+
+// Names IDNA cannot map are matched as written, as before.
+func TestScopeDomainUnmappableNames(t *testing.T) {
+	p, err := NewEgressPolicy("1", []string{"_dmarc.example.test", "=_sip.bücher.example", "münchen.example"}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, host := range []string{
+		"_dmarc.example.test", "a._dmarc.example.test", "_sip.bücher.example",
+		"_x.münchen.example", "_x.xn--mnchen-3ya.example",
+	} {
+		if !p.HostInScope(host) {
+			t.Errorf("refuses %q", host)
+		}
+	}
+	for _, host := range []string{"example.test", "x_dmarc.example.test", "bücher.example", "_sip.xn--bcher-kva.example"} {
+		if p.HostInScope(host) {
+			t.Errorf("allows %q", host)
+		}
+	}
+}
+
+// The ASCII spelling is an extra grant for the same name only: never an IP, an
+// empty label, or the "ss" form of a name with "ß" (a different domain).
+func TestScopeDomainASCIINeverWidens(t *testing.T) {
+	for _, d := range []string{
+		"", "example.test", "xn--zzzz.example",
+		"\u00ad",                   // maps to nothing
+		"\u3002example",            // maps to an empty first label
+		"a\u3002\u3002b",           // maps to an empty label
+		"\uff11\uff12\uff17.0.0.1", // full-width digits map to an IP
+	} {
+		if got := ScopeDomainASCII(d); got != d {
+			t.Errorf("ScopeDomainASCII(%q) = %q, want it unchanged", d, got)
+		}
+	}
+	p, err := NewEgressPolicy("1", []string{"faß.example", "\uff11\uff12\uff17.0.0.1", "\u00ad"}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, host := range []string{"fass.example", "127.0.0.1", "x.127.0.0.1", "example"} {
+		if p.HostInScope(host) || p.domainAllowed(host) {
+			t.Errorf("allows %q", host)
+		}
+	}
+	if !p.HostInScope("xn--fa-hia.example") {
+		t.Error("refuses the punycode form of faß.example")
+	}
+}
+
+// A block rule wins over an allow entry whichever spelling each one uses.
+func TestScopeDomainIDNDenyWins(t *testing.T) {
+	spellings := []string{"bücher.example", "xn--bcher-kva.example"}
+	for _, allow := range spellings {
+		for _, deny := range spellings {
+			p, err := NewEgressPolicy("1", []string{allow}, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := p.SetDeny([]DenyRule{{Kind: "domain_suffix", Pattern: deny}}); err != nil {
+				t.Fatal(err)
+			}
+			for _, host := range []string{"bücher.example", "xn--bcher-kva.example", "www.bücher.example", "www.xn--bcher-kva.example"} {
+				if p.HostInScope(host) || p.AllowsDomain(host) {
+					t.Errorf("allow %q, deny %q: allows %q", allow, deny, host)
+				}
+			}
+		}
+	}
+}
+
+func TestDomainAllowedASCIIHostDoesNotAllocate(t *testing.T) {
+	p, err := NewEgressPolicy("1", []string{"bücher.example", "example.test"}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, host := range []string{"api.example.test", "xn--bcher-kva.example", "unapproved.example.org"} {
+		if n := testing.AllocsPerRun(100, func() { p.domainAllowed(host) }); n != 0 {
+			t.Errorf("domainAllowed(%q) allocates %v times", host, n)
+		}
+	}
+}
