@@ -104,7 +104,7 @@ def _find_prose_bracket_close(raw: str, start: int) -> int | None:
             continue
         if ch == '"':
             in_str = True
-        elif ch == "[":
+        elif ch in "[{}":
             return None
         elif ch == "]":
             return i
@@ -112,10 +112,13 @@ def _find_prose_bracket_close(raw: str, start: int) -> int | None:
 
 
 def _contains_dict(value: object) -> bool:
-    if isinstance(value, dict):
-        return True
-    if isinstance(value, list):
-        return any(_contains_dict(item) for item in value)
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            return True
+        if isinstance(item, list):
+            stack.extend(item)
     return False
 
 

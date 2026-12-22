@@ -228,6 +228,17 @@ class ReviewValidationTests(unittest.TestCase):
                 review.main()
         self.assertIn("failed to read report", str(cm.exception))
 
+    def test_rejects_malformed_verdict_array_before_valid_verdicts(self) -> None:
+        payload = '[{"check":"eligibility","pass":false},]\n' + json.dumps(_all_verdicts())
+        with self.assertRaisesRegex(ValueError, "malformed JSON array"):
+            review.parse_verdicts(payload, require_all_checks=True)
+
+    def test_contains_dict_handles_deeply_nested_list_iteratively(self) -> None:
+        deep: object = {"check": "eligibility", "pass": False}
+        for _ in range(5000):
+            deep = [deep]
+        self.assertTrue(review._contains_dict(deep))
+
     def test_deeply_nested_unclosed_brackets_raises_value_error(self) -> None:
         with mock.patch.object(
             review.json.JSONDecoder,
