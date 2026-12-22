@@ -153,7 +153,8 @@ type wafDifferentialInput struct {
 func (in rawHTTPInput) isPlaceholder() bool {
 	if strings.TrimSpace(in.URL) != "" || strings.TrimSpace(in.RawWire) != "" ||
 		in.Body != "" || len(in.Headers) > 0 || strings.TrimSpace(in.TLSServerName) != "" ||
-		(in.TimeoutMS > 0 && in.TimeoutMS != 5000) {
+		(in.TimeoutMS > 0 && in.TimeoutMS != 5000) ||
+		(in.AllowAmbiguousFraming != nil && !*in.AllowAmbiguousFraming) {
 		return false
 	}
 	method := strings.ToUpper(strings.TrimSpace(in.Method))
@@ -164,9 +165,9 @@ func (dp *desyncProbeInput) isPlaceholder() bool {
 	if dp == nil {
 		return true
 	}
-	return (dp.Carrier == nil || dp.Carrier.isPlaceholder()) &&
-		(dp.Smuggled == nil || dp.Smuggled.isPlaceholder()) &&
-		(dp.Follower == nil || dp.Follower.isPlaceholder()) &&
+	return (dp.Carrier == nil || (dp.Carrier.isPlaceholder() && !rawHTTPInputHasNestedModes(dp.Carrier))) &&
+		(dp.Smuggled == nil || (dp.Smuggled.isPlaceholder() && !rawHTTPInputHasNestedModes(dp.Smuggled))) &&
+		(dp.Follower == nil || (dp.Follower.isPlaceholder() && !rawHTTPInputHasNestedModes(dp.Follower))) &&
 		strings.TrimSpace(dp.SmuggledHost) == "" &&
 		len(dp.Variants) == 0
 }
@@ -175,8 +176,8 @@ func (wd *wafDifferentialInput) isPlaceholder() bool {
 	if wd == nil {
 		return true
 	}
-	return (wd.BenignBaseline == nil || wd.BenignBaseline.isPlaceholder()) &&
-		(wd.BlockedProbe == nil || wd.BlockedProbe.isPlaceholder()) &&
+	return (wd.BenignBaseline == nil || (wd.BenignBaseline.isPlaceholder() && !rawHTTPInputHasNestedModes(wd.BenignBaseline))) &&
+		(wd.BlockedProbe == nil || (wd.BlockedProbe.isPlaceholder() && !rawHTTPInputHasNestedModes(wd.BlockedProbe))) &&
 		len(wd.Variants) == 0
 }
 
@@ -501,7 +502,7 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 		Schema: func() map[string]any {
 			props := rawHTTPInputProperties()
 			props["requests"] = map[string]any{
-				"type": "array", "minItems": 1, "maxItems": wire.MaxRawSequence,
+				"type": "array", "maxItems": wire.MaxRawSequence,
 				"description": "1..4 raw requests sent back-to-back on one TCP/TLS connection (all must share scheme://host:port); responses are read in order from that socket. Alternative to the top-level single-request fields.",
 				"items":       rawHTTPInputSchema(),
 			}
