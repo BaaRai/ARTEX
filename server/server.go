@@ -2375,7 +2375,9 @@ func (s *Server) updateTaskLLMProfiles(w http.ResponseWriter, r *http.Request) {
 var (
 	reURL               = regexp.MustCompile(`https?://[^\s'"]+`)
 	reIPPort            = regexp.MustCompile(`\b((?:\d{1,3}\.){3}\d{1,3})(?::(\d{1,5}))?`)
-	reDomain            = regexp.MustCompile(`\b((?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,})(?::(\d{1,5}))?`)
+	reIPv4PrefixedHost  = regexp.MustCompile(`\b(?:\d{1,3}\.){4}(?:[a-zA-Z0-9-]+\.)*(?:(?i:xn--)[a-zA-Z0-9-]+|[a-zA-Z]{2,})(?::\d{1,5})?(?:[/?#][^\s'"]*)?`)
+	reNameContinues     = regexp.MustCompile(`^\.?[a-zA-Z0-9_-]`)
+	reDomain            = regexp.MustCompile(`\b((?:[a-zA-Z0-9-]+\.)+(?:(?i:xn--)[a-zA-Z0-9-]+|[a-zA-Z]{2,}))(?::(\d{1,5}))?`)
 	androidPkgContextRe = regexp.MustCompile("(?i)(?:^|[\\s(\"'`/,;])(?:android|package(?:\\s+(?:id|name))?|application(?:\\s*id)?|apk|app|bundle)\\s*[:=]?\\s*[\"'`]?$")
 	privateLabTLDs      = map[string]bool{
 		"local":     true,
@@ -2487,6 +2489,36 @@ func trimURLTail(s string) string {
 	return s
 }
 
+// maskIPv4PrefixedHosts blanks host names that start with an IPv4 address, such
+// as 10.0.0.1.nip.io, with their port and path, so reIPPort finds no IP in them.
+// The length stays the same, so indexes are valid in the original text. Ranges
+// (10.0.0.1-20) are kept. With a single label after the address, only a port or
+// a path and a real TLD make it a host (10.0.0.1.com:8080): 10.0.0.1.Then is a
+// sentence and 10.0.0.1.md may be a file.
+//
+// A match after "@" (an email address), or one that ends inside a longer name
+// (10.0.0.1.foo.com1), is kept too.
+func maskIPv4PrefixedHosts(text string) string {
+	masked := []byte(text)
+	for _, r := range reIPv4PrefixedHost.FindAllStringIndex(text, -1) {
+		m := text[r[0]:r[1]]
+		host := m
+		if i := strings.IndexAny(m, ":/?#"); i >= 0 {
+			host = m[:i]
+		}
+		if strings.Count(host, ".") == 4 && (host == m || !hasWebDomainTLD(strings.ToLower(host))) {
+			continue
+		}
+		if strings.HasSuffix(text[:r[0]], "@") || (host == m && reNameContinues.MatchString(text[r[1]:min(r[1]+2, len(text))])) {
+			continue
+		}
+		for i := r[0]; i < r[1]; i++ {
+			masked[i] = ' '
+		}
+	}
+	return string(masked)
+}
+
 // parseTarget extracts a target (scheme, host, port) from free text, supporting
 // full URLs, IP[:port] and domain[:port]. ok=false when nothing parseable.
 func parseTarget(text string) (scheme, host string, port int, ok bool) {
@@ -2507,10 +2539,24 @@ func parseTargetForTask(text string, appScopes map[string]bool, androidTask bool
 			return scheme, host, port, true
 		}
 	}
-	if m := reIPPort.FindStringSubmatch(text); m != nil {
-		host = m[1]
-		port = portOr(m[2], 80)
-		return schemeForPort(port), host, port, true
+	masked := maskIPv4PrefixedHosts(text)
+	var ip []int // the first valid IP
+	for _, idx := range reIPPort.FindAllStringSubmatchIndex(masked, -1) {
+		if net.ParseIP(text[idx[2]:idx[3]]) != nil {
+			ip = idx
+			break
+		}
+	}
+	ipTarget := func() (string, string, int, bool) {
+		port := 80
+		if ip[4] >= 0 {
+			port = portOr(text[ip[4]:ip[5]], 80)
+		}
+		return schemeForPort(port), text[ip[2]:ip[3]], port, true
+	}
+	// An IPv4-prefixed host before the IP is the target, as in parseInitialGoalTarget.
+	if ip != nil && masked[:ip[0]] == text[:ip[0]] {
+		return ipTarget()
 	}
 	for _, idx := range reDomain.FindAllStringSubmatchIndex(text, -1) {
 		hostStart, hostEnd := idx[2], idx[3]
@@ -2522,11 +2568,17 @@ func parseTargetForTask(text string, appScopes map[string]bool, androidTask bool
 		if isExcludedDomainCandidate(text, hostStart, hostEnd, host, portStr, appScopes, androidTask) {
 			continue
 		}
+		if ip != nil && ip[0] < hostStart {
+			break
+		}
 		if portStr == "" {
 			return "https", host, 443, true
 		}
 		port = portOr(portStr, 443)
 		return schemeForPort(port), host, port, true
+	}
+	if ip != nil {
+		return ipTarget()
 	}
 	return "", "", 0, false
 }
@@ -3338,78 +3390,51 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "nothing to update: provide status/severity/name/vulnclass/report_state")
 		return
 	}
-	if body.Status != nil {
-		if !db.ValidFindingStatus(*body.Status) {
-			writeErr(w, 400, "bad status: "+*body.Status)
-			return
-		}
-		// Use the notifying variant: the status update and the "status-change push event" land in the same transaction,
-		// avoiding a window where the status changed but the push event was lost. Event-registration failure does not affect the status update,
-		// so it is only logged, not reported to the caller.
-		from, found, notified, err := s.m.pg.SetFindingStatusWithNotify(r.Context(), id, *body.Status)
-		if err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		if !found {
-			writeErr(w, 404, "finding not found")
-			return
-		}
-		if !notified && from != *body.Status {
-			log.Printf("[notify] status-change event not registered finding=%d %s→%s (status was updated)", id, from, *body.Status)
-		}
+	if body.Status != nil && !db.ValidFindingStatus(*body.Status) {
+		writeErr(w, 400, "bad status: "+*body.Status)
+		return
 	}
-	if body.ReportState != nil {
-		if !db.ValidFindingReportState(*body.ReportState) {
-			writeErr(w, 400, "bad report_state: "+*body.ReportState)
-			return
-		}
-		n, err := s.m.pg.SetFindingReportState(id, *body.ReportState)
-		if err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		if n == 0 {
-			writeErr(w, 404, "finding not found")
-			return
-		}
+	if body.ReportState != nil && !db.ValidFindingReportState(*body.ReportState) {
+		writeErr(w, 400, "bad report_state: "+*body.ReportState)
+		return
 	}
-	if body.Severity != nil {
-		if !db.ValidSeverity(*body.Severity) {
-			writeErr(w, 400, "bad severity: "+*body.Severity)
-			return
-		}
-		n, err := s.m.pg.SetFindingSeverity(id, *body.Severity)
-		if err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		if n == 0 {
-			writeErr(w, 404, "finding not found")
-			return
-		}
+	if body.Severity != nil && !db.ValidSeverity(*body.Severity) {
+		writeErr(w, 400, "bad severity: "+*body.Severity)
+		return
 	}
-	if body.Name != nil {
-		n, err := s.m.pg.SetFindingName(id, strings.TrimSpace(*body.Name))
-		if err != nil {
-			writeErr(w, 500, err.Error())
+	for _, f := range []struct {
+		key string
+		val *string
+	}{{"name", body.Name}, {"vulnclass", body.VulnClass}} {
+		if f.val == nil {
+			continue
+		}
+		// PostgreSQL text cannot hold a NUL byte.
+		if strings.ContainsRune(*f.val, 0) {
+			writeErr(w, 400, "bad "+f.key+": NUL byte not allowed")
 			return
 		}
-		if n == 0 {
-			writeErr(w, 404, "finding not found")
-			return
-		}
+		*f.val = strings.TrimSpace(*f.val)
 	}
-	if body.VulnClass != nil {
-		n, err := s.m.pg.SetFindingVulnClass(id, strings.TrimSpace(*body.VulnClass))
-		if err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		if n == 0 {
-			writeErr(w, 404, "finding not found")
-			return
-		}
+	// Every field, the node mirror and the "status-change push event" land in one transaction, so an error leaves
+	// nothing half-applied. Event-registration failure does not affect the update, so it is only logged.
+	from, found, notified, err := s.m.pg.PatchFinding(r.Context(), id, db.FindingPatch{
+		Status:      body.Status,
+		ReportState: body.ReportState,
+		Severity:    body.Severity,
+		Name:        body.Name,
+		VulnClass:   body.VulnClass,
+	})
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if !found {
+		writeErr(w, 404, "finding not found")
+		return
+	}
+	if body.Status != nil && !notified && from != *body.Status {
+		log.Printf("[notify] status-change event not registered finding=%d %s→%s (status was updated)", id, from, *body.Status)
 	}
 	f, err := s.m.pg.GetFinding(id)
 	if err != nil {

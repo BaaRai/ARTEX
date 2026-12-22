@@ -150,8 +150,47 @@ type wafDifferentialInput struct {
 	Variants       []string      `json:"variants"`
 }
 
+func (in rawHTTPInput) isPlaceholder() bool {
+	if strings.TrimSpace(in.URL) != "" || strings.TrimSpace(in.RawWire) != "" ||
+		in.Body != "" || len(in.Headers) > 0 || strings.TrimSpace(in.TLSServerName) != "" ||
+		(in.TimeoutMS > 0 && in.TimeoutMS != 5000) {
+		return false
+	}
+	method := strings.ToUpper(strings.TrimSpace(in.Method))
+	return method == "" || method == "GET"
+}
+
+func (dp *desyncProbeInput) isPlaceholder() bool {
+	if dp == nil {
+		return true
+	}
+	return (dp.Carrier == nil || (dp.Carrier.isPlaceholder() && !rawHTTPInputHasNestedModes(dp.Carrier))) &&
+		(dp.Smuggled == nil || (dp.Smuggled.isPlaceholder() && !rawHTTPInputHasNestedModes(dp.Smuggled))) &&
+		(dp.Follower == nil || (dp.Follower.isPlaceholder() && !rawHTTPInputHasNestedModes(dp.Follower))) &&
+		strings.TrimSpace(dp.SmuggledHost) == "" &&
+		len(dp.Variants) == 0
+}
+
+func (wd *wafDifferentialInput) isPlaceholder() bool {
+	if wd == nil {
+		return true
+	}
+	return (wd.BenignBaseline == nil || (wd.BenignBaseline.isPlaceholder() && !rawHTTPInputHasNestedModes(wd.BenignBaseline))) &&
+		(wd.BlockedProbe == nil || (wd.BlockedProbe.isPlaceholder() && !rawHTTPInputHasNestedModes(wd.BlockedProbe))) &&
+		len(wd.Variants) == 0
+}
+
+func rawHTTPRequestsActive(reqs []rawHTTPInput) bool {
+	for _, r := range reqs {
+		if !r.isPlaceholder() || rawHTTPInputHasNestedModes(&r) {
+			return true
+		}
+	}
+	return false
+}
+
 func rawHTTPInputHasNestedModes(in *rawHTTPInput) bool {
-	return in != nil && (len(in.Requests) > 0 || in.DesyncProbe != nil || in.WAFDifferential != nil)
+	return in != nil && (rawHTTPRequestsActive(in.Requests) || !in.DesyncProbe.isPlaceholder() || !in.WAFDifferential.isPlaceholder())
 }
 
 func (in rawHTTPInput) toRequest() wire.RawHTTPRequest {
@@ -462,7 +501,7 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 		Schema: func() map[string]any {
 			props := rawHTTPInputProperties()
 			props["requests"] = map[string]any{
-				"type": "array", "minItems": 1, "maxItems": wire.MaxRawSequence,
+				"type": "array", "maxItems": wire.MaxRawSequence,
 				"description": "1..4 raw requests sent back-to-back on one TCP/TLS connection (all must share scheme://host:port); responses are read in order from that socket. Alternative to the top-level single-request fields.",
 				"items":       rawHTTPInputSchema(),
 			}
@@ -479,23 +518,24 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 			if err := json.Unmarshal(input, &in); err != nil {
 				return actool.Errorf("invalid RawHTTP input: " + err.Error()), nil
 			}
-			if in.DesyncProbe != nil {
-				if len(in.Requests) > 0 || strings.TrimSpace(in.URL) != "" || in.Method != "" || len(in.Headers) > 0 ||
-					in.Body != "" || in.RawWire != "" || in.TimeoutMS != 0 || in.TLSServerName != "" || in.AllowAmbiguousFraming != nil || in.WAFDifferential != nil {
+			desyncActive := !in.DesyncProbe.isPlaceholder()
+			wafActive := !in.WAFDifferential.isPlaceholder()
+			requestsActive := rawHTTPRequestsActive(in.Requests)
+			topLevelActive := !in.isPlaceholder()
+			if desyncActive {
+				if requestsActive || wafActive || topLevelActive {
 					return actool.Errorf("RawHTTP: pass either desync_probe or the top-level single/sequence fields, not both"), nil
 				}
 				return runRawHTTPDesync(ctx, input, in.DesyncProbe)
 			}
-			if in.WAFDifferential != nil {
-				if len(in.Requests) > 0 || strings.TrimSpace(in.URL) != "" || in.Method != "" || len(in.Headers) > 0 ||
-					in.Body != "" || in.RawWire != "" || in.TimeoutMS != 0 || in.TLSServerName != "" || in.AllowAmbiguousFraming != nil {
+			if wafActive {
+				if requestsActive || topLevelActive {
 					return actool.Errorf("RawHTTP: pass either waf_differential or the top-level single/sequence fields, not both"), nil
 				}
 				return runRawHTTPWAF(ctx, input, in.WAFDifferential)
 			}
-			if len(in.Requests) > 0 {
-				if strings.TrimSpace(in.URL) != "" || in.Method != "" || len(in.Headers) > 0 || in.Body != "" || in.RawWire != "" ||
-					in.TimeoutMS != 0 || in.TLSServerName != "" || in.AllowAmbiguousFraming != nil {
+			if requestsActive {
+				if topLevelActive {
 					return actool.Errorf("RawHTTP: pass either requests or the top-level single-request fields, not both"), nil
 				}
 				if len(in.Requests) > wire.MaxRawSequence {
