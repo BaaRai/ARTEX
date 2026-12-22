@@ -295,9 +295,10 @@ func (s *socks5Server) handleUDPAssociate(client net.Conn, reqAtyp byte, reqHost
 		}
 
 		// Budget, reply label and write go under one lock: a destination that runs
-		// out of budget must not close the socket under a datagram already admitted,
-		// and another name for the same address must not take its label. assocMu is
-		// not held while writing, so a blocked write does not stop the replies.
+		// out of budget must not close the socket under a datagram already admitted.
+		// Replies take the label of the last name sent to their address: two names
+		// for one address share it, because UDP does not tell their replies apart.
+		// assocMu is not held while writing, so a blocked write does not stop them.
 		sendMu.Lock()
 		if !consumeBudget(len(payload)) {
 			sendMu.Unlock()
