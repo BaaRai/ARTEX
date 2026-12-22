@@ -77,6 +77,13 @@ func TestScanFingerprintLinksAlternateHost(t *testing.T) {
 			wantHost: "main.example.test",
 			wantLink: "https://main.example.test/app",
 		},
+		{
+			name:     "canonical_link_with_href_first",
+			rootHost: "edge.example.com",
+			body:     `<link href="https://main.example.test/app" rel="canonical">`,
+			wantHost: "main.example.test",
+			wantLink: "https://main.example.test/app",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

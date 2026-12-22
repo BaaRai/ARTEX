@@ -106,6 +106,9 @@ func sameSiteHost(targetHost, linkHost string) bool {
 	return targetRoot == linkRoot
 }
 
+// htmlCanonicalHrefFirstRe is htmlCanonicalLinkRe with the attributes swapped.
+var htmlCanonicalHrefFirstRe = regexp.MustCompile(`(?is)<link[^>]+href=["']([^"'>\s]+)["'][^>]+rel=["']?canonical["']?`)
+
 // scanFingerprintLinks collects the links of a response body and picks the
 // alternate host it points at. canonicalHost carries the host of a cross-host
 // redirect, if any: a <link rel=canonical> replaces it, other links do not.
@@ -122,7 +125,11 @@ func scanFingerprintLinks(body, rootHost, canonicalHost string) ([]string, strin
 		seenLinks[l] = true
 		links = append(links, l)
 	}
-	if m := htmlCanonicalLinkRe.FindStringSubmatch(body); len(m) == 2 {
+	m := htmlCanonicalLinkRe.FindStringSubmatch(body)
+	if m == nil {
+		m = htmlCanonicalHrefFirstRe.FindStringSubmatch(body)
+	}
+	if len(m) == 2 {
 		addLink(m[1])
 		if cu, cerr := url.Parse(m[1]); cerr == nil && cu.Hostname() != "" {
 			ch := strings.ToLower(cu.Hostname())
