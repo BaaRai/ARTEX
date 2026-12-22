@@ -202,8 +202,8 @@ function Composer({
           ))}
         </div>
       )}
-      <div className="flex flex-wrap items-center gap-2">
-        {leftSlot ? <div className="w-full sm:w-auto">{leftSlot}</div> : null}
+      <div className="flex flex-wrap items-start gap-2">
+        {leftSlot ? <div className="mt-1 w-full sm:w-auto">{leftSlot}</div> : null}
         {onPickFiles && (
           <>
             <input
@@ -220,6 +220,7 @@ function Composer({
               }}
             />
             <Button
+              className="mt-1"
               size="icon"
               variant="ghost"
               onClick={() => fileInputRef.current?.click()}
@@ -240,18 +241,32 @@ function Composer({
           onKeyDown={onKeyDown}
         />
         {running && allowBtw && isBtwCommand(value) && (
-          <Button size="icon" onClick={onSend} aria-label={t("Send side question")} title={t("Send side question")}>
+          <Button
+            className="mt-1"
+            size="icon"
+            onClick={onSend}
+            aria-label={t("Send side question")}
+            title={t("Send side question")}
+          >
             <ArrowUpIcon />
           </Button>
         )}
         {running ? (
           // while a run is in flight the send button becomes a stop button —
           // aborts just this session (the trigger queue keeps going).
-          <Button size="icon" variant="destructive" onClick={onStop} disabled={stopDisabled} title={t("Stop this run")}>
+          <Button
+            className="mt-1"
+            size="icon"
+            variant="destructive"
+            onClick={onStop}
+            disabled={stopDisabled}
+            title={t("Stop this run")}
+          >
             <Square className="size-3.5 fill-current" />
           </Button>
         ) : (
           <Button
+            className="mt-1"
             size="icon"
             onClick={onSend}
             disabled={disabled || (!value.trim() && atts.length === 0)}
