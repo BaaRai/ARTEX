@@ -281,7 +281,9 @@ type HealthResponse struct {
 	Docker  bool     `json:"docker"`
 	Workers int      `json:"workers"`
 	TaskIDs []string `json:"task_ids,omitempty"`
-	Version string   `json:"version"`
+	// Opaque, runner-local identities for conditional idle cleanup.
+	TaskGenerations map[string]string `json:"task_generations,omitempty"`
+	Version         string            `json:"version"`
 	// LandlockABI is the ABI visible to this runner. A worker may run on
 	// a different node or under a different runtime.
 	LandlockABI int `json:"landlock_abi"`

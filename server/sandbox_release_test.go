@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/sandbox"
 )
 
@@ -44,6 +45,16 @@ func (c *recordingSandboxClient) CancelExec(context.Context, string, string) err
 
 func (c *recordingSandboxClient) Kill(context.Context, string) (sandbox.KillResponse, error) {
 	return sandbox.KillResponse{}, nil
+}
+
+func (c *recordingSandboxClient) DeleteIfCurrent(ctx context.Context, id, generation string) (sandbox.DeleteResponse, error) {
+	c.mu.Lock()
+	current := c.health.TaskGenerations[id]
+	c.mu.Unlock()
+	if generation == "" || generation != current {
+		return sandbox.DeleteResponse{}, sandbox.ErrNotFound
+	}
+	return c.Delete(ctx, id)
 }
 
 func (c *recordingSandboxClient) Delete(_ context.Context, taskID string) (sandbox.DeleteResponse, error) {
@@ -207,7 +218,7 @@ func pausedReapFixture(t *testing.T, id string) (*Server, *recordingSandboxClien
 		st.FirstRunAt = 1
 	})
 	m := &Manager{tasks: map[string]*Task{id: task}}
-	client := &recordingSandboxClient{health: sandbox.HealthResponse{OK: true, Docker: true, Workers: 1, TaskIDs: []string{id}}}
+	client := &recordingSandboxClient{health: sandbox.HealthResponse{OK: true, Docker: true, Workers: 1, TaskIDs: []string{id}, TaskGenerations: map[string]string{id: "first"}}}
 	s := &Server{
 		ctx: t.Context(), m: m, engine: NewEngine(m),
 		sandboxMode: sandbox.ModeRequired, sandboxClient: client,
@@ -223,7 +234,7 @@ func TestReapIdlePausedSandboxAfterGrace(t *testing.T) {
 	if got := client.deletedIDs(); len(got) != 0 {
 		t.Fatalf("paused sandbox deleted on first observation before grace: %v", got)
 	}
-	s.pausedSandboxSeen.Store("20", time.Now().Add(-2*time.Hour))
+	s.pausedSandboxSeen.Store("20", sandboxIdleWindow{"first", time.Now().Add(-2 * time.Hour)})
 	s.reapStaleSandboxes(context.Background())
 	if got := client.deletedIDs(); len(got) != 1 || got[0] != "20" {
 		t.Fatalf("expected idle paused task 20 deleted after grace, got %v", got)
@@ -247,7 +258,8 @@ func TestReapIdlePausedSandboxSkipsBusyQueuedRevivedAndNonNumeric(t *testing.T) 
 	}}
 	client := &recordingSandboxClient{health: sandbox.HealthResponse{
 		OK: true, Docker: true,
-		TaskIDs: []string{"21", "22", "23", "24", "25", "retest-9"},
+		TaskIDs:         []string{"21", "22", "23", "24", "25", "retest-9"},
+		TaskGenerations: map[string]string{"21": "first", "22": "first", "23": "first", "24": "first", "25": "first", "retest-9": "first"},
 	}}
 	s := &Server{
 		ctx:           context.Background(),
@@ -261,7 +273,7 @@ func TestReapIdlePausedSandboxSkipsBusyQueuedRevivedAndNonNumeric(t *testing.T) 
 
 	s.reapStaleSandboxes(context.Background())
 	for _, id := range client.health.TaskIDs {
-		s.pausedSandboxSeen.Store(id, time.Now().Add(-2*time.Hour))
+		s.pausedSandboxSeen.Store(id, sandboxIdleWindow{"first", time.Now().Add(-2 * time.Hour)})
 	}
 	revivedTask.updateLifecycle(func(st *taskLifecycleState) { st.Paused = false; st.Status = "running" })
 	s.reapStaleSandboxes(context.Background())
@@ -288,7 +300,7 @@ func TestReapIdlePausedSandboxNonZeroGraceAndActivityReset(t *testing.T) {
 	if _, ok := s.pausedSandboxSeen.Load("26"); ok {
 		t.Fatal("engine activity did not reset paused sandbox idle tracking")
 	}
-	s.pausedSandboxSeen.Store("26", time.Now().Add(-2*time.Hour))
+	s.pausedSandboxSeen.Store("26", sandboxIdleWindow{"first", time.Now().Add(-2 * time.Hour)})
 	s.reapStaleSandboxes(context.Background())
 	if got := client.deletedIDs(); len(got) != 0 {
 		t.Fatalf("paused sandbox deleted during active LLM call: %v", got)
@@ -299,7 +311,7 @@ func TestReapIdlePausedSandboxNonZeroGraceAndActivityReset(t *testing.T) {
 		t.Fatalf("paused sandbox deleted right after LLM call without fresh grace: %v", got)
 	}
 
-	s.pausedSandboxSeen.Store("26", time.Now().Add(-2*time.Hour))
+	s.pausedSandboxSeen.Store("26", sandboxIdleWindow{"first", time.Now().Add(-2 * time.Hour)})
 	s.reapStaleSandboxes(context.Background())
 	if got := client.deletedIDs(); len(got) != 1 || got[0] != "26" {
 		t.Fatalf("expected idle paused task 26 deleted after grace, got %v", got)
@@ -314,7 +326,7 @@ func TestReapSandboxHoldsTaskLockDuringDelete(t *testing.T) {
 		close(started)
 		<-release
 	}
-	s.pausedSandboxSeen.Store("29", time.Now().Add(-2*time.Hour))
+	s.pausedSandboxSeen.Store("29", sandboxIdleWindow{"first", time.Now().Add(-2 * time.Hour)})
 	reapDone := make(chan struct{})
 	go func() {
 		s.reapStaleSandboxes(context.Background())
@@ -401,7 +413,7 @@ func TestSandboxLockCoversUnloadedTaskIDs(t *testing.T) {
 func TestSweepDuringPendingAdmissionPreservesPausedSandboxGrace(t *testing.T) {
 	s, client := pausedReapFixture(t, "32")
 	old := time.Now().Add(-2 * time.Hour)
-	s.pausedSandboxSeen.Store("32", old)
+	s.pausedSandboxSeen.Store("32", sandboxIdleWindow{"first", old})
 
 	// Simulate an admission that passed beginTaskOperation but has not yet
 	// validated/committed. A sweep during this window must not clear the timer.
@@ -413,7 +425,7 @@ func TestSweepDuringPendingAdmissionPreservesPausedSandboxGrace(t *testing.T) {
 	if !ok {
 		t.Fatal("sweep cleared paused sandbox clock during pending admission")
 	}
-	if gotTime, ok := got.(time.Time); !ok || !gotTime.Equal(old) {
+	if got != (sandboxIdleWindow{"first", old}) {
 		t.Fatalf("sweep changed paused sandbox clock during pending admission: %v -> %v", old, got)
 	}
 	if deleted := client.deletedIDs(); len(deleted) != 0 {
@@ -432,19 +444,19 @@ func TestSweepDuringPendingAdmissionPreservesPausedSandboxGrace(t *testing.T) {
 func TestPausedReapHelperDuringPendingAdmissionPreservesGrace(t *testing.T) {
 	s, client := pausedReapFixture(t, "33")
 	old := time.Now().Add(-2 * time.Hour)
-	s.pausedSandboxSeen.Store("33", old)
+	s.pausedSandboxSeen.Store("33", sandboxIdleWindow{"first", old})
 	if !s.engine.beginTaskOperation("33") {
 		t.Fatal("beginTaskOperation rejected")
 	}
 
 	// This is the locked inner path. It must preserve the timestamp while the
 	// pending operation keeps the paused task transiently non-reapable.
-	s.reapPausedSandboxIfIdle(context.Background(), "33")
+	s.reapPausedSandboxIfIdle(context.Background(), "33", "first")
 	got, ok := s.pausedSandboxSeen.Load("33")
 	if !ok {
 		t.Fatal("locked paused reap cleared grace during pending admission")
 	}
-	if gotTime, ok := got.(time.Time); !ok || !gotTime.Equal(old) {
+	if got != (sandboxIdleWindow{"first", old}) {
 		t.Fatalf("locked paused reap changed grace: %v -> %v", old, got)
 	}
 	if deleted := client.deletedIDs(); len(deleted) != 0 {
@@ -452,7 +464,7 @@ func TestPausedReapHelperDuringPendingAdmissionPreservesGrace(t *testing.T) {
 	}
 
 	s.engine.decInflight("33")
-	s.reapPausedSandboxIfIdle(context.Background(), "33")
+	s.reapPausedSandboxIfIdle(context.Background(), "33", "first")
 	if deleted := client.deletedIDs(); len(deleted) != 1 || deleted[0] != "33" {
 		t.Fatalf("expected task 33 reaped after pending admission ended, got %v", deleted)
 	}
@@ -462,14 +474,14 @@ func TestFailedPausedDeletePreservesGraceForRetry(t *testing.T) {
 	s, client := pausedReapFixture(t, "34")
 	client.deleteErr = errors.New("runner transient failure")
 	old := time.Now().Add(-2 * time.Hour)
-	s.pausedSandboxSeen.Store("34", old)
+	s.pausedSandboxSeen.Store("34", sandboxIdleWindow{"first", old})
 
 	s.reapStaleSandboxes(context.Background())
 	got, ok := s.pausedSandboxSeen.Load("34")
 	if !ok {
 		t.Fatal("failed Delete cleared paused grace timestamp")
 	}
-	if gotTime, ok := got.(time.Time); !ok || !gotTime.Equal(old) {
+	if got != (sandboxIdleWindow{"first", old}) {
 		t.Fatalf("failed Delete changed grace: %v -> %v", old, got)
 	}
 
@@ -486,7 +498,7 @@ func TestFailedResumeDoesNotResetPausedSandboxGrace(t *testing.T) {
 	s, _ := pausedReapFixture(t, "31")
 	task, _ := s.m.Task("31")
 	old := time.Now().Add(-2 * time.Hour)
-	s.pausedSandboxSeen.Store("31", old)
+	s.pausedSandboxSeen.Store("31", sandboxIdleWindow{"first", old})
 	s.engine.settling.Store("31", true)
 	t.Cleanup(func() { s.engine.settling.Delete("31") })
 
@@ -497,7 +509,7 @@ func TestFailedResumeDoesNotResetPausedSandboxGrace(t *testing.T) {
 	if !ok {
 		t.Fatal("failed resume cleared paused sandbox idle timestamp")
 	}
-	if gotTime, ok := got.(time.Time); !ok || !gotTime.Equal(old) {
+	if got != (sandboxIdleWindow{"first", old}) {
 		t.Fatalf("failed resume changed paused sandbox timestamp: %v -> %v", old, got)
 	}
 }
@@ -661,7 +673,7 @@ func TestIdleReapChatRejectsDeletedTask(t *testing.T) {
 func TestPausedSandboxGraceEnv(t *testing.T) {
 	s := &Server{}
 	now := time.Now()
-	s.pausedSandboxSeen.Store("1", now)
+	s.pausedSandboxSeen.Store("1", sandboxIdleWindow{"first", now})
 	for _, tc := range []struct {
 		raw  string
 		want time.Duration
@@ -670,7 +682,7 @@ func TestPausedSandboxGraceEnv(t *testing.T) {
 		{"bad", 30 * time.Minute}, {"0", 30 * time.Minute}, {"-1s", 30 * time.Minute},
 	} {
 		t.Setenv("ARTEX_PAUSED_SANDBOX_IDLE_WAIT", tc.raw)
-		if s.pausedSandboxIdleEnough("1", now.Add(tc.want-time.Nanosecond)) || !s.pausedSandboxIdleEnough("1", now.Add(tc.want)) {
+		if s.pausedSandboxIdleEnough("1", "first", now.Add(tc.want-time.Nanosecond)) || !s.pausedSandboxIdleEnough("1", "first", now.Add(tc.want)) {
 			t.Errorf("grace for %q should be %v", tc.raw, tc.want)
 		}
 	}
@@ -680,7 +692,7 @@ func TestIdleReapUploadResetsGraceOnlyOnSuccess(t *testing.T) {
 	m := &Manager{dir: t.TempDir(), active: "7", tasks: map[string]*Task{"7": newTestTaskHandle("7", "paused")}}
 	s := &Server{m: m, engine: NewEngine(m)}
 	old := time.Now().Add(-time.Hour)
-	s.pausedSandboxSeen.Store("7", old)
+	s.pausedSandboxSeen.Store("7", sandboxIdleWindow{"first", old})
 	upload := func(field string) int {
 		body, ctype := buildUploadMultipart(t, field, "note.txt", "hello")
 		req := httptest.NewRequest(http.MethodPost, "/api/chat/upload?scope=task&id=active", body)
@@ -692,7 +704,7 @@ func TestIdleReapUploadResetsGraceOnlyOnSuccess(t *testing.T) {
 	if code := upload("missing"); code != http.StatusBadRequest {
 		t.Fatalf("invalid upload: HTTP %d", code)
 	}
-	if got, _ := s.pausedSandboxSeen.Load("7"); got != old {
+	if got, _ := s.pausedSandboxSeen.Load("7"); got != (sandboxIdleWindow{"first", old}) {
 		t.Fatal("invalid upload changed grace")
 	}
 	if code := upload("file"); code != http.StatusOK {
@@ -702,7 +714,7 @@ func TestIdleReapUploadResetsGraceOnlyOnSuccess(t *testing.T) {
 		t.Error("upload kept stale idle time")
 	}
 
-	s.pausedSandboxSeen.Store("7", old)
+	s.pausedSandboxSeen.Store("7", sandboxIdleWindow{"first", old})
 	code, init := initChunkSession(t, s, map[string]any{"target": "chat", "scope": "task", "id": "7", "filename": "part.txt", "totalSize": 1})
 	if code != http.StatusOK {
 		t.Fatalf("init: HTTP %d", code)
@@ -711,7 +723,7 @@ func TestIdleReapUploadResetsGraceOnlyOnSuccess(t *testing.T) {
 	if rec := putChunkPart(s, id, 0, []byte("a")); rec.Code != http.StatusOK {
 		t.Fatalf("chunk: HTTP %d", rec.Code)
 	}
-	if got, _ := s.pausedSandboxSeen.Load("7"); got != old {
+	if got, _ := s.pausedSandboxSeen.Load("7"); got != (sandboxIdleWindow{"first", old}) {
 		t.Fatal("uncommitted chunks changed grace")
 	}
 	if code, _ := completeChunkSession(t, s, id); code != http.StatusOK {
@@ -727,7 +739,7 @@ func TestIdleReapTimeoutNeedsConfirmation(t *testing.T) {
 	task, _ := s.m.Task("35")
 	s.engine.settling.Store(task.ID, true) // stop admission after the cleanup check
 	client.deleteErr = context.DeadlineExceeded
-	s.pausedSandboxSeen.Store(task.ID, time.Now().Add(-2*time.Hour))
+	s.pausedSandboxSeen.Store(task.ID, sandboxIdleWindow{"first", time.Now().Add(-2 * time.Hour)})
 	s.reapStaleSandboxes(s.ctx)
 	for _, health := range []sandbox.HealthResponse{
 		client.health, {}, {OK: true, Docker: true, Workers: 1},
@@ -758,11 +770,11 @@ func TestIdleReapTimeoutNeedsConfirmation(t *testing.T) {
 }
 
 func TestIdleReapLostResponse(t *testing.T) {
-	for _, cause := range []error{io.EOF, io.ErrUnexpectedEOF, sandbox.ErrRunnerUnavailable, context.Canceled} {
+	for _, cause := range []error{io.EOF, io.ErrUnexpectedEOF, sandbox.ErrNotFound, sandbox.ErrRunnerUnavailable, context.Canceled} {
 		t.Run(cause.Error(), func(t *testing.T) {
 			s, client := pausedReapFixture(t, "41")
 			client.deleteErr = cause
-			s.pausedSandboxSeen.Store("41", time.Now().Add(-2*time.Hour))
+			s.pausedSandboxSeen.Store("41", sandboxIdleWindow{"first", time.Now().Add(-2 * time.Hour)})
 			s.reapStaleSandboxes(s.ctx)
 			if err := s.checkSandboxCleanup("41"); !errors.Is(err, errSandboxCleanupPending) {
 				t.Fatalf("lost response did not gate admission: %v", err)
@@ -781,8 +793,11 @@ func TestIdleReapUnconfirmedHTTPDelete(t *testing.T) {
 		runner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case "/v1/health":
-				io.WriteString(w, `{"ok":true,"docker":true,"workers":1,"task_ids":["42"]}`)
-			case "/v1/tasks/42":
+				io.WriteString(w, `{"ok":true,"docker":true,"workers":1,"task_ids":["42"],"task_generations":{"42":"first"}}`)
+			case "/v1/tasks/42/idle":
+				if r.Method != "DELETE" || r.URL.Query().Get("generation") != "first" {
+					t.Error("wrong conditional cleanup request")
+				}
 				if partial {
 					w.Header().Set("Content-Length", "16")
 					io.WriteString(w, `{"deleted":`)
@@ -794,7 +809,7 @@ func TestIdleReapUnconfirmedHTTPDelete(t *testing.T) {
 			}
 		}))
 		s.sandboxClient = sandbox.NewClient(runner.URL, "")
-		s.pausedSandboxSeen.Store("42", time.Now().Add(-2*time.Hour))
+		s.pausedSandboxSeen.Store("42", sandboxIdleWindow{"first", time.Now().Add(-2 * time.Hour)})
 		s.reapStaleSandboxes(s.ctx)
 		err := s.checkSandboxCleanup("42")
 		runner.Close()
@@ -808,7 +823,7 @@ func TestIdleReapPanelRestart(t *testing.T) {
 	s, task, _, _ := newArchiveSandboxFixture(t)
 	task.updateLifecycle(func(st *taskLifecycleState) { st.Paused = true })
 	t.Setenv("ARTEX_PAUSED_SANDBOX_IDLE_WAIT", "30m")
-	client := &recordingSandboxClient{health: sandbox.HealthResponse{OK: true, Docker: true, Workers: 1, TaskIDs: []string{task.ID}}, deleteErr: io.EOF}
+	client := &recordingSandboxClient{health: sandbox.HealthResponse{OK: true, Docker: true, Workers: 1, TaskIDs: []string{task.ID}, TaskGenerations: map[string]string{task.ID: "first"}}, deleteErr: io.EOF}
 	s.sandboxClient = client
 	restart := func() *Server {
 		m := &Manager{pg: s.m.pg, tasks: map[string]*Task{task.ID: task}}
@@ -820,10 +835,10 @@ func TestIdleReapPanelRestart(t *testing.T) {
 			t.Errorf("replacement missed in-progress cleanup: %v", err)
 		}
 	}
-	s.pausedSandboxSeen.Store(task.ID, time.Now().Add(-time.Hour))
+	s.pausedSandboxSeen.Store(task.ID, sandboxIdleWindow{"first", time.Now().Add(-time.Hour)})
 	canceled, cancel := context.WithCancel(s.ctx)
 	cancel()
-	s.reapPausedSandboxIfIdle(canceled, task.ID)
+	s.reapPausedSandboxIfIdle(canceled, task.ID, "first")
 	if len(client.deletedIDs()) != 0 {
 		t.Fatal("delete dispatched when the marker could not be committed")
 	}
@@ -853,12 +868,80 @@ func TestIdleReapPanelRestart(t *testing.T) {
 	if err := restart().checkSandboxCleanup(task.ID); !errors.Is(err, errSandboxCleanupPending) {
 		t.Fatal("old response cleared the newer marker")
 	}
-	client.health = sandbox.HealthResponse{OK: true, Docker: true}
+	// A new runner generation also confirms that the old request can no longer
+	// touch this task, even though its ID is still present after a restart.
+	client.health.TaskGenerations[task.ID] = "replacement"
 	if err := replacement.checkSandboxCleanup(task.ID); err != nil {
 		t.Fatal(err)
 	}
 	client.health = sandbox.HealthResponse{OK: true, Docker: true, Workers: 1, TaskIDs: []string{task.ID}}
 	if err := restart().checkSandboxCleanup(task.ID); err != nil {
 		t.Fatalf("stale cleanup marker affected replacement sandbox: %v", err)
+	}
+}
+
+func TestIdleReapLegacyInventory(t *testing.T) {
+	s, client := pausedReapFixture(t, "43")
+	client.health = sandbox.HealthResponse{OK: true, Docker: true, Workers: 1, TaskIDs: []string{"43"}}
+	s.pausedSandboxSeen.Store("43", sandboxIdleWindow{"first", time.Now().Add(-2 * time.Hour)})
+	s.reapStaleSandboxes(s.ctx)
+	if got := client.deletedIDs(); len(got) != 0 {
+		t.Fatalf("unconditional cleanup with only a task ID: %v", got)
+	}
+}
+
+func TestIdleReapGoalConflictBeforeSave(t *testing.T) {
+	s, task, _, _ := newArchiveSandboxFixture(t)
+	task.updateLifecycle(func(st *taskLifecycleState) { st.Paused = true })
+	s.sandboxClient = &recordingSandboxClient{health: sandbox.HealthResponse{OK: true, Docker: true, Workers: 1, TaskIDs: []string{task.ID}}}
+	s.pendingReaps.Store(task.ID, "pending")
+	gid, err := task.Store.AddGoal(map[string]any{"text": "original"}, "human")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		method, body string
+		handler      http.HandlerFunc
+	}{
+		{"POST", `{"text":"another"}`, s.addGoal},
+		{"PATCH", `{"text":"edited"}`, s.editGoal},
+		{"PATCH", `{"state":"abandoned","reason":"reviewed"}`, s.editGoal},
+	} {
+		req := httptest.NewRequest(tc.method, "/", strings.NewReader(tc.body))
+		req.SetPathValue("id", task.ID)
+		req.SetPathValue("gid", i64s(gid))
+		rec := httptest.NewRecorder()
+		tc.handler(rec, req)
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "sandbox cleanup") {
+			t.Errorf("goal change %s returned HTTP %d", tc.body, rec.Code)
+		}
+		if s.engine.inflightCount(task.ID) != 0 {
+			t.Fatal("goal change left task busy")
+		}
+	}
+	goals, err := task.Store.ListByKind(db.KindGoal, 10)
+	if err != nil || len(goals) != 1 || goals[0].State != "open" || goalDTO(goals[0]).Text != "original" {
+		t.Fatalf("goal changed during cleanup: count=%d err=%v", len(goals), err)
+	}
+}
+
+func TestIdleReapReplacementGetsNewGrace(t *testing.T) {
+	for _, lost := range []bool{false, true} {
+		s, client := pausedReapFixture(t, "44")
+		s.pausedSandboxSeen.Store("44", sandboxIdleWindow{"first", time.Now().Add(-2 * time.Hour)})
+		if lost {
+			client.deleteErr = io.EOF
+			s.reapStaleSandboxes(s.ctx)
+			client.deleteErr = nil
+		}
+		before := len(client.deletedIDs())
+		client.health.TaskGenerations["44"] = "replacement"
+		s.reapStaleSandboxes(s.ctx)
+		if len(client.deletedIDs()) != before {
+			t.Errorf("lost=%t: replacement inherited a cleanup", lost)
+		}
+		if _, pending := s.pendingReaps.Load("44"); pending {
+			t.Error("replacement still gated by old cleanup")
+		}
 	}
 }

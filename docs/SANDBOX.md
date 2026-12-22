@@ -243,14 +243,21 @@ non-positive values use 30 minutes. Cleanup happens on the next eligible
 sweep and preserves workspace files. Chat activity and successful task
 attachment uploads restart the idle period.
 
-Before requesting removal, the panel records the pending cleanup in
-PostgreSQL. If the response is lost or the panel restarts, resume and chat
-for that task require confirmation that the old sandbox is gone. While
-removal is unconfirmed, the request returns an error. The next sweep can
-retry cleanup without a new grace period.
+The panel records the pending cleanup in PostgreSQL and sends the runner
+the sandbox generation from `GET /v1/health`. Docker and Kubernetes check
+that generation under the task lock before removing resources. A delayed
+request cannot remove a replacement, which gets a fresh grace period.
 
-Older runners that report only a worker count get a single cleanup pass for
-terminal tasks. Periodic cleanup requires a runner that reports task IDs.
+After a lost response or panel restart, resume and chat wait for confirmation
+that the original generation is gone. Until then, adding, editing or waiving
+a goal returns HTTP 409 before saving. Retry the change after cleanup.
+The next sweep can retry removal of the same generation without waiting
+another grace period.
+
+Upgrade the runner and panel to enable paused cleanup. Runners without
+`task_generations` skip it. Count-only runners still get one terminal-task
+cleanup pass. Before rolling back, drain pending deletes while the upgraded
+panel and runner can still confirm them.
 
 ## Security Hardening Notes
 

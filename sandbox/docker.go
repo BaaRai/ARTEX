@@ -106,10 +106,11 @@ const captureCAFile = "ca.pem"
 var captureEnvNames = []string{"SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS"}
 
 type taskContainers struct {
-	mcps     map[string]*mcpContainer // protected by cleanupMu
-	mcpEpoch uint64                   // protected by mu; invalidates calls arriving before pause/delete
-	taskID   string
-	workerID string
+	generation string                   // protected by b.mu, assigned on the first inventory
+	mcps       map[string]*mcpContainer // protected by cleanupMu
+	mcpEpoch   uint64                   // protected by mu; invalidates calls arriving before pause/delete
+	taskID     string
+	workerID   string
 	// workerLandlock is the policy mode the worker container was created with,
 	// from its label (empty for a worker created before the label existed).
 	// workerModeKnown is false for a task tracked without a container of ours
@@ -428,14 +429,24 @@ func (b *DockerBackend) WorkerCount() int {
 
 // TaskIDs returns a sorted snapshot of task IDs currently tracked by the backend.
 func (b *DockerBackend) TaskIDs() []string {
+	ids, _ := b.taskInventory()
+	return ids
+}
+
+func (b *DockerBackend) taskInventory() ([]string, map[string]string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	ids := make([]string, 0, len(b.tasks))
-	for id := range b.tasks {
+	generations := make(map[string]string, len(b.tasks))
+	for id, task := range b.tasks {
+		if task.generation == "" {
+			task.generation = rand.Text()
+		}
 		ids = append(ids, id)
+		generations[id] = task.generation
 	}
 	sort.Strings(ids)
-	return ids
+	return ids, generations
 }
 
 // Recover discovers existing runner-created containers by label on startup.
@@ -1873,7 +1884,10 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			}
 			return nil, err
 		}
+		b.mu.Lock()
 		tc.workerID = wid
+		tc.generation = "" // a replacement must not inherit an outstanding cleanup
+		b.mu.Unlock()
 		tc.workerCapture = withCapture
 		tc.workerExtraHosts = extraHostsHash
 		tc.workerRecovered = false
@@ -2437,6 +2451,10 @@ func (b *DockerBackend) runWorkerWrapCmd(ctx context.Context, workerID string, c
 // absent: a failed cleanup must remain visible and retryable instead of leaving
 // a worker or proxy running while the control plane forgets its identifiers.
 func (b *DockerBackend) Delete(ctx context.Context, taskID string) error {
+	return b.deleteTask(ctx, taskID, "")
+}
+
+func (b *DockerBackend) deleteTask(ctx context.Context, taskID, generation string) error {
 	b.mu.Lock()
 	tc := b.tasks[taskID]
 	b.mu.Unlock()
@@ -2447,6 +2465,11 @@ func (b *DockerBackend) Delete(ctx context.Context, taskID string) error {
 	tc.cleanupMu.Lock()
 	defer tc.cleanupMu.Unlock()
 	b.mu.Lock()
+	// A queued delete may have waited through another delete and recreation.
+	if b.tasks[taskID] != tc || (generation != "" && tc.generation != generation) {
+		b.mu.Unlock()
+		return ErrNotFound
+	}
 	tc.mcpEpoch++
 	b.mu.Unlock()
 

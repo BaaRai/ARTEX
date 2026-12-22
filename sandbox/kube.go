@@ -109,11 +109,12 @@ type KubeConfig struct {
 // kubeTask is never modified once stored in KubernetesBackend.tasks: updates
 // store a new copy under mu, so readers holding a pointer never race.
 type kubeTask struct {
-	taskID    string
-	hash      string
-	scopeHash string
-	workerPod string // pod names are unique per generation (kubePodName)
-	workerUID string
+	generation string // immutable once published
+	taskID     string
+	hash       string
+	scopeHash  string
+	workerPod  string // pod names are unique per generation (kubePodName)
+	workerUID  string
 	// workerLandlock is the policy mode the worker pod was created with, from
 	// its annotation (empty for a pod created before the annotation existed).
 	workerLandlock string
@@ -447,14 +448,21 @@ func (b *KubernetesBackend) WorkerCount() int {
 
 // TaskIDs returns a sorted snapshot of task IDs currently tracked by the backend.
 func (b *KubernetesBackend) TaskIDs() []string {
+	ids, _ := b.taskInventory()
+	return ids
+}
+
+func (b *KubernetesBackend) taskInventory() ([]string, map[string]string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	ids := make([]string, 0, len(b.tasks))
-	for id := range b.tasks {
+	generations := make(map[string]string, len(b.tasks))
+	for id, task := range b.tasks {
 		ids = append(ids, id)
+		generations[id] = task.generation
 	}
 	sort.Strings(ids)
-	return ids
+	return ids, generations
 }
 
 // Recover rebuilds task state from pods carrying artex.managed_by=artex-runner.
@@ -505,6 +513,7 @@ func (b *KubernetesBackend) Recover(ctx context.Context) (int, error) {
 			cp := *cur
 			kt = &cp
 		}
+		kt.generation = rand.Text()
 		b.tasks[tid] = kt
 		switch p.Metadata.Labels[LabelComponent] {
 		case ComponentWorker:
@@ -1041,6 +1050,7 @@ func (b *KubernetesBackend) setTask(taskID string, kt *kubeTask) {
 	if kt == nil {
 		delete(b.tasks, taskID)
 	} else {
+		kt.generation = rand.Text()
 		b.tasks[taskID] = kt
 	}
 }
@@ -1498,12 +1508,20 @@ func (b *KubernetesBackend) killWorker(ctx context.Context, taskID, uid string) 
 // process does not track (failed setup, lost state) is still cleaned up. Policies
 // go only after the pods are gone; on failure everything else stays for a retry.
 func (b *KubernetesBackend) Delete(ctx context.Context, taskID string) error {
+	return b.deleteTask(ctx, taskID, "")
+}
+
+func (b *KubernetesBackend) deleteTask(ctx context.Context, taskID, generation string) error {
 	if err := kubeTaskID(taskID); err != nil {
 		return err
 	}
 	unlock, _ := b.lockTask(taskID)
 	defer unlock()
-	tracked := b.getTask(taskID) != nil
+	tracked := b.getTask(taskID)
+	// Label-based cleanup would otherwise include a replacement's objects.
+	if generation != "" && (tracked == nil || tracked.generation != generation) {
+		return ErrNotFound
+	}
 	found, err := b.cleanupTask(ctx, kubeTaskHash(taskID))
 	if err != nil {
 		return err
@@ -1512,7 +1530,7 @@ func (b *KubernetesBackend) Delete(ctx context.Context, taskID string) error {
 	b.mu.Lock()
 	b.locks[taskID].deletes++ // this call holds a reference: the entry exists
 	b.mu.Unlock()
-	if !found && !tracked {
+	if !found && tracked == nil {
 		return fmt.Errorf("%w: task %s", ErrNotFound, taskID)
 	}
 	return nil

@@ -135,12 +135,19 @@ func pausedSandboxIdleWait() time.Duration {
 	return 30 * time.Minute
 }
 
-func (s *Server) pausedSandboxIdleEnough(taskID string, now time.Time) bool {
-	if v, loaded := s.pausedSandboxSeen.LoadOrStore(taskID, now); loaded {
-		seen, ok := v.(time.Time)
-		return ok && now.Sub(seen) >= pausedSandboxIdleWait()
+type sandboxIdleWindow struct {
+	generation string
+	since      time.Time
+}
+
+func (s *Server) pausedSandboxIdleEnough(taskID, generation string, now time.Time) bool {
+	v, _ := s.pausedSandboxSeen.Load(taskID)
+	window, ok := v.(sandboxIdleWindow)
+	if !ok || window.generation != generation {
+		s.pausedSandboxSeen.Store(taskID, sandboxIdleWindow{generation, now})
+		return false
 	}
-	return false
+	return now.Sub(window.since) >= pausedSandboxIdleWait()
 }
 
 func (s *Server) clearPausedSandboxSeen(taskID string) {
@@ -238,7 +245,17 @@ func (s *Server) reapSandboxIfEligible(ctx context.Context, taskID string, eligi
 	return true
 }
 
-func (s *Server) reapPausedSandboxIfIdle(ctx context.Context, taskID string) {
+type idleSandboxClient interface {
+	DeleteIfCurrent(context.Context, string, string) (sandbox.DeleteResponse, error)
+}
+
+func (s *Server) reapPausedSandboxIfIdle(ctx context.Context, taskID, generation string) {
+	client, supported := s.sandboxClient.(idleSandboxClient)
+	if !supported || generation == "" {
+		// A runner without conditional deletion cannot safely reap a paused task.
+		s.clearPausedSandboxSeen(taskID)
+		return
+	}
 	unlock := s.lockTaskSandbox(taskID)
 	defer unlock()
 	if !s.canReapPausedTaskSandbox(taskID) {
@@ -250,13 +267,19 @@ func (s *Server) reapPausedSandboxIfIdle(ctx context.Context, taskID string) {
 		}
 		return
 	}
-	_, retry := s.pendingReaps.Load(taskID)
-	if !retry && !s.pausedSandboxIdleEnough(taskID, time.Now()) {
+	previous, retry := s.pendingReaps.Load(taskID)
+	if retry && replacedSandbox(previous, generation) {
+		if err := s.finishPendingReap(ctx, taskID, previous); err != nil {
+			return
+		}
+		retry = false
+	}
+	if !retry && !s.pausedSandboxIdleEnough(taskID, generation, time.Now()) {
 		return
 	}
 	// Commit the marker before dispatch. A panel can disappear at any point
 	// after this, including before it learns that the response was lost.
-	token := rand.Text()
+	token := rand.Text() + ":" + generation
 	if s.m.pg != nil {
 		writeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		_, err := s.m.pg.ExecContext(writeCtx, `INSERT INTO scheduler_state(key,value) VALUES ($1,$2)
@@ -268,11 +291,23 @@ func (s *Server) reapPausedSandboxIfIdle(ctx context.Context, taskID string) {
 		}
 	}
 	s.pendingReaps.Store(taskID, token)
-	if err := s.deleteReapableSandbox(ctx, taskID); err == nil {
+	delCtx, cancel := context.WithTimeout(ctx, finishedSandboxDeleteTimeout)
+	defer cancel()
+	resp, err := client.DeleteIfCurrent(delCtx, taskID, generation)
+	if err == nil && resp.Deleted {
 		s.clearPausedSandboxSeen(taskID)
-	} else if !retry && reapRejected(err) {
+		s.finishPendingReap(ctx, taskID, token)
+		return
+	}
+	// Even a 404 could be an older runner missing the conditional route.
+	// Let inventory confirm absence before clearing an ambiguous attempt.
+	if !retry && reapRejected(err) {
 		s.finishPendingReap(ctx, taskID, token)
 	}
+	if err == nil {
+		err = errSandboxCleanupPending
+	}
+	log.Printf("[sandbox] paused cleanup for task %s: %v", taskID, err)
 }
 
 // Only clear a fresh marker when we know the request could not have started
@@ -333,6 +368,12 @@ func (s *Server) finishPendingReap(ctx context.Context, taskID string, token any
 	return nil
 }
 
+// Legacy markers and runners without a generation still need confirmed absence.
+func replacedSandbox(token any, current string) bool {
+	_, target, _ := strings.Cut(token.(string), ":")
+	return target != "" && current != "" && target != current
+}
+
 // Check the runner outside shared locks, while the task is protected by
 // its sandbox lock or an in-flight operation.
 func (s *Server) checkSandboxCleanup(taskID string) error {
@@ -347,10 +388,16 @@ func (s *Server) checkSandboxCleanup(taskID string) error {
 	if !pending {
 		return nil
 	}
+	if s.sandboxClient == nil {
+		return errSandboxCleanupPending
+	}
 	ctx, cancel := context.WithTimeout(base, 5*time.Second)
 	defer cancel()
 	h, err := s.sandboxClient.Health(ctx)
-	if err != nil || !h.OK || !h.Docker || !hasSandboxInventory(h) || slices.Contains(h.TaskIDs, taskID) {
+	if err != nil || !h.OK || !h.Docker || !hasSandboxInventory(h) {
+		return errSandboxCleanupPending
+	}
+	if slices.Contains(h.TaskIDs, taskID) && !replacedSandbox(token, h.TaskGenerations[taskID]) {
 		return errSandboxCleanupPending
 	}
 	if err := s.finishPendingReap(ctx, taskID, token); err != nil {
@@ -364,21 +411,20 @@ func hasSandboxInventory(h sandbox.HealthResponse) bool {
 	return h.Workers == 0 || len(h.TaskIDs) > 0
 }
 
-func (s *Server) deleteReapableSandbox(ctx context.Context, taskID string) error {
-	delCtx, cancelDel := context.WithTimeout(ctx, finishedSandboxDeleteTimeout)
-	defer cancelDel()
+func (s *Server) deleteReapableSandbox(ctx context.Context, taskID string) {
+	delCtx, cancel := context.WithTimeout(ctx, finishedSandboxDeleteTimeout)
+	defer cancel()
 	resp, err := s.sandboxClient.Delete(delCtx, taskID)
 	if err == nil && !resp.Deleted {
 		err = errSandboxCleanupPending
 	}
 	if err != nil && !errors.Is(err, sandbox.ErrNotFound) {
 		log.Printf("[sandbox] reap task %s failed: %v", taskID, err)
-		return err
+		return
 	}
 	if token, pending := s.pendingReaps.Load(taskID); pending {
-		return s.finishPendingReap(ctx, taskID, token)
+		s.finishPendingReap(ctx, taskID, token)
 	}
-	return nil
 }
 
 // startStaleSandboxReap reconciles runner-tracked sandboxes against PostgreSQL
@@ -477,7 +523,7 @@ func (s *Server) reapStaleSandboxes(ctx context.Context) {
 			continue
 		}
 		if s.canReapPausedTaskSandbox(tid) {
-			s.reapPausedSandboxIfIdle(ctx, tid)
+			s.reapPausedSandboxIfIdle(ctx, tid, health.TaskGenerations[tid])
 			continue
 		}
 		// Preserve the idle clock while a paused task is transiently busy

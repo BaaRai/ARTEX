@@ -156,7 +156,7 @@ type Server struct {
 	// Includes retest sandbox cleanup before shutdown.
 	conversationWG sync.WaitGroup
 	// pausedSandboxSeen records when the sandbox reaper first observed a paused
-	// task's sandbox as idle (taskID -> time.Time), so it can be released after a
+	// task's sandbox as idle (taskID -> sandboxIdleWindow), so it can be released after a
 	// grace period while keeping recently paused tasks warm.
 	pausedSandboxSeen  sync.Map
 	legacySandboxSweep sync.Once

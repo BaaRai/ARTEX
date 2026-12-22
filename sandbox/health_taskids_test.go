@@ -74,3 +74,74 @@ func TestDockerAndKubeBackendTaskIDsSorted(t *testing.T) {
 		t.Fatalf("KubernetesBackend.TaskIDs()=%v want %v", got, want)
 	}
 }
+
+// Both deletes refer to the original inventory. Deliver one after a successful
+// cleanup and recreation, before the handler has even looked up the task.
+func TestIdleReapDelayedDelete(t *testing.T) {
+	check := func(t *testing.T, backend Backend, install func(string)) {
+		t.Helper()
+		const token = "test-idle-cleanup"
+		rs, err := NewRunnerServer(token, "test", backend)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := httptest.NewServer(rs.Handler())
+		defer srv.Close()
+		client := NewClient(srv.URL, token)
+		current := func() string {
+			t.Helper()
+			h, err := client.Health(t.Context())
+			if err != nil || h.Workers != 1 || h.TaskGenerations["42"] == "" {
+				t.Fatalf("missing sandbox identity: workers=%d err=%v", h.Workers, err)
+			}
+			return h.TaskGenerations["42"]
+		}
+		install("original")
+		first := current()
+		if current() != first {
+			t.Fatal("inventory changed the identity of a live sandbox")
+		}
+		send := func(path string) int {
+			req := httptest.NewRequest(http.MethodDelete, path, nil)
+			req.Header.Set("Authorization", "Bearer "+token)
+			rec := httptest.NewRecorder()
+			rs.Handler().ServeHTTP(rec, req)
+			return rec.Code
+		}
+		if code := send("/v1/tasks/42/idle"); code != http.StatusBadRequest {
+			t.Fatalf("missing generation returned HTTP %d", code)
+		}
+		if resp, err := client.DeleteIfCurrent(t.Context(), "42", first); err != nil || !resp.Deleted || backend.WorkerCount() != 0 {
+			t.Fatalf("current generation cleanup: deleted=%t err=%v", resp.Deleted, err)
+		}
+		install("replacement")
+		second := current()
+		if second == first {
+			t.Fatal("replacement reused old generation")
+		}
+		if code := send("/v1/tasks/42/idle?generation=" + first); code != http.StatusNotFound || current() != second {
+			t.Fatalf("late delete affected replacement: HTTP %d", code)
+		}
+	}
+	t.Run("docker", func(t *testing.T) {
+		f := &fakeDocker{}
+		b := newFakeDockerBackendWithConfig(t, DockerConfig{AuditRoot: t.TempDir()}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/_ping" {
+				f.ServeHTTP(w, r)
+			}
+		}))
+		check(t, b, func(worker string) {
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			seedTask(b, "42", worker, "", "")
+		})
+		if f.seen("DELETE /containers/replacement") {
+			t.Fatal("late delete reached Docker")
+		}
+	})
+	t.Run("kubernetes", func(t *testing.T) {
+		f, srv := newFakeKubeAPI(t)
+		b := newTestKubeBackend(t, f, srv)
+		check(t, b, func(worker string) { b.setTask("42", &kubeTask{taskID: "42", workerPod: worker}) })
+	})
+}
