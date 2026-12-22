@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -751,7 +752,113 @@ func TestIdleReapTimeoutNeedsConfirmation(t *testing.T) {
 	if _, err := s.admitPausedTask(task); err == nil || !strings.Contains(err.Error(), "settling") {
 		t.Fatalf("confirmed cleanup still blocked resume: %v", err)
 	}
-	if _, pending := s.timedOutReaps.Load(task.ID); pending {
+	if _, pending := s.pendingReaps.Load(task.ID); pending {
 		t.Fatal("confirmed cleanup still marked pending")
+	}
+}
+
+func TestIdleReapLostResponse(t *testing.T) {
+	for _, cause := range []error{io.EOF, io.ErrUnexpectedEOF, sandbox.ErrRunnerUnavailable, context.Canceled} {
+		t.Run(cause.Error(), func(t *testing.T) {
+			s, client := pausedReapFixture(t, "41")
+			client.deleteErr = cause
+			s.pausedSandboxSeen.Store("41", time.Now().Add(-2*time.Hour))
+			s.reapStaleSandboxes(s.ctx)
+			if err := s.checkSandboxCleanup("41"); !errors.Is(err, errSandboxCleanupPending) {
+				t.Fatalf("lost response did not gate admission: %v", err)
+			}
+			client.health = sandbox.HealthResponse{OK: true, Docker: true}
+			if err := s.checkSandboxCleanup("41"); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestIdleReapUnconfirmedHTTPDelete(t *testing.T) {
+	for _, partial := range []bool{false, true} {
+		s, _ := pausedReapFixture(t, "42")
+		runner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/v1/health":
+				io.WriteString(w, `{"ok":true,"docker":true,"workers":1,"task_ids":["42"]}`)
+			case "/v1/tasks/42":
+				if partial {
+					w.Header().Set("Content-Length", "16")
+					io.WriteString(w, `{"deleted":`)
+				} else {
+					w.WriteHeader(http.StatusOK)
+				}
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		s.sandboxClient = sandbox.NewClient(runner.URL, "")
+		s.pausedSandboxSeen.Store("42", time.Now().Add(-2*time.Hour))
+		s.reapStaleSandboxes(s.ctx)
+		err := s.checkSandboxCleanup("42")
+		runner.Close()
+		if !errors.Is(err, errSandboxCleanupPending) {
+			t.Errorf("partial=%t, missing confirmation accepted: %v", partial, err)
+		}
+	}
+}
+
+func TestIdleReapPanelRestart(t *testing.T) {
+	s, task, _, _ := newArchiveSandboxFixture(t)
+	task.updateLifecycle(func(st *taskLifecycleState) { st.Paused = true })
+	t.Setenv("ARTEX_PAUSED_SANDBOX_IDLE_WAIT", "30m")
+	client := &recordingSandboxClient{health: sandbox.HealthResponse{OK: true, Docker: true, Workers: 1, TaskIDs: []string{task.ID}}, deleteErr: io.EOF}
+	s.sandboxClient = client
+	restart := func() *Server {
+		m := &Manager{pg: s.m.pg, tasks: map[string]*Task{task.ID: task}}
+		return &Server{ctx: t.Context(), m: m, engine: NewEngine(m), sandboxClient: client, sandboxMode: sandbox.ModeRequired}
+	}
+	// A replacement can accept requests before the first health sweep.
+	client.onDel = func(id string) {
+		if err := restart().checkSandboxCleanup(id); !errors.Is(err, errSandboxCleanupPending) {
+			t.Errorf("replacement missed in-progress cleanup: %v", err)
+		}
+	}
+	s.pausedSandboxSeen.Store(task.ID, time.Now().Add(-time.Hour))
+	canceled, cancel := context.WithCancel(s.ctx)
+	cancel()
+	s.reapPausedSandboxIfIdle(canceled, task.ID)
+	if len(client.deletedIDs()) != 0 {
+		t.Fatal("delete dispatched when the marker could not be committed")
+	}
+	s.reapStaleSandboxes(s.ctx)
+	if ids := client.deletedIDs(); len(ids) != 1 {
+		t.Fatalf("expected one cleanup, got %v", ids)
+	}
+	replacement := restart()
+	replacement.ctx = canceled
+	if err := replacement.checkSandboxCleanup(task.ID); !errors.Is(err, errSandboxCleanupPending) {
+		t.Fatal("failed restore allowed admission")
+	}
+	replacement.ctx = t.Context()
+	if err := replacement.checkSandboxCleanup(task.ID); !errors.Is(err, errSandboxCleanupPending) {
+		t.Errorf("replacement missed uncertain cleanup: %v", err)
+	}
+	// A late acknowledgement for the old request cannot settle a newer one.
+	client.onDel = nil
+	replacement.reapStaleSandboxes(replacement.ctx)
+	if len(client.deletedIDs()) != 2 {
+		t.Fatal("replacement did not reconcile pending cleanup")
+	}
+	old, _ := s.pendingReaps.Load(task.ID)
+	if err := s.finishPendingReap(s.ctx, task.ID, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := restart().checkSandboxCleanup(task.ID); !errors.Is(err, errSandboxCleanupPending) {
+		t.Fatal("old response cleared the newer marker")
+	}
+	client.health = sandbox.HealthResponse{OK: true, Docker: true}
+	if err := replacement.checkSandboxCleanup(task.ID); err != nil {
+		t.Fatal(err)
+	}
+	client.health = sandbox.HealthResponse{OK: true, Docker: true, Workers: 1, TaskIDs: []string{task.ID}}
+	if err := restart().checkSandboxCleanup(task.ID); err != nil {
+		t.Fatalf("stale cleanup marker affected replacement sandbox: %v", err)
 	}
 }

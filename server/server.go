@@ -160,7 +160,9 @@ type Server struct {
 	// grace period while keeping recently paused tasks warm.
 	pausedSandboxSeen  sync.Map
 	legacySandboxSweep sync.Once
-	timedOutReaps      sync.Map // task IDs awaiting runner confirmation after a paused reap timeout
+	pendingReaps       sync.Map // task ID -> cleanup token in scheduler_state
+	reapRestoreMu      sync.Mutex
+	reapsRestored      bool
 
 	// triggerQ buffers P3 trigger fires PER AGENT. A per-agent "pump" launches runs up
 	// to a concurrency limit derived from the agent's policy: serial → limit 1 (+ optional

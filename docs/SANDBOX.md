@@ -243,9 +243,11 @@ non-positive values use 30 minutes. Cleanup happens on the next eligible
 sweep and preserves workspace files. Chat activity and successful task
 attachment uploads restart the idle period.
 
-If cleanup times out, the panel checks the runner before accepting resume
-or chat for that task. While removal is unconfirmed, the request returns
-an error. The next sweep can retry cleanup without a new grace period.
+Before requesting removal, the panel records the pending cleanup in
+PostgreSQL. If the response is lost or the panel restarts, resume and chat
+for that task require confirmation that the old sandbox is gone. While
+removal is unconfirmed, the request returns an error. The next sweep can
+retry cleanup without a new grace period.
 
 Older runners that report only a worker count get a single cleanup pass for
 terminal tasks. Periodic cleanup requires a runner that reports task IDs.

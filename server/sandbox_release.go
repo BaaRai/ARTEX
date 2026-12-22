@@ -2,8 +2,10 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"log"
+	"net"
 	"os"
 	"slices"
 	"strconv"
@@ -248,29 +250,102 @@ func (s *Server) reapPausedSandboxIfIdle(ctx context.Context, taskID string) {
 		}
 		return
 	}
-	if !s.pausedSandboxIdleEnough(taskID, time.Now()) {
+	_, retry := s.pendingReaps.Load(taskID)
+	if !retry && !s.pausedSandboxIdleEnough(taskID, time.Now()) {
 		return
 	}
+	// Commit the marker before dispatch. A panel can disappear at any point
+	// after this, including before it learns that the response was lost.
+	token := rand.Text()
+	if s.m.pg != nil {
+		writeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		_, err := s.m.pg.ExecContext(writeCtx, `INSERT INTO scheduler_state(key,value) VALUES ($1,$2)
+			ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`, reapKeyPrefix+taskID, token)
+		cancel()
+		if err != nil {
+			log.Printf("[sandbox] skip paused cleanup for task %s: %v", taskID, err)
+			return
+		}
+	}
+	s.pendingReaps.Store(taskID, token)
 	if err := s.deleteReapableSandbox(ctx, taskID); err == nil {
 		s.clearPausedSandboxSeen(taskID)
-	} else if errors.Is(err, context.DeadlineExceeded) {
-		// Docker cleanup can outlive the panel's request deadline.
-		s.timedOutReaps.Store(taskID, true)
+	} else if !retry && reapRejected(err) {
+		s.finishPendingReap(ctx, taskID, token)
 	}
 }
 
+// Only clear a fresh marker when we know the request could not have started
+// cleanup. EOF, resets and canceled requests can leave the runner working.
+func reapRejected(err error) bool {
+	var op *net.OpError
+	return errors.Is(err, sandbox.ErrBadRequest) || errors.Is(err, sandbox.ErrUnauthorized) ||
+		errors.Is(err, sandbox.ErrDockerUnavailable) || (errors.As(err, &op) && op.Op == "dial")
+}
+
+const reapKeyPrefix = "sandbox-reap:"
+
 var errSandboxCleanupPending = errors.New("sandbox cleanup not yet confirmed, try again shortly")
 
-// After a timed-out paused reap, require a fresh snapshot before accepting
-// a resume or chat. Call outside shared locks with the task protected by
-// its sandbox lock or an in-flight operation.
-func (s *Server) checkSandboxCleanup(taskID string) error {
-	if _, pending := s.timedOutReaps.Load(taskID); !pending {
+// Admission can beat the startup sweep. Both must restore pending work before
+// proceeding. A failed read remains retryable and does not open the gate.
+func (s *Server) restorePendingReaps(ctx context.Context) error {
+	if s.m == nil || s.m.pg == nil || s.sandboxMode != sandbox.ModeRequired {
 		return nil
 	}
+	s.reapRestoreMu.Lock()
+	defer s.reapRestoreMu.Unlock()
+	if s.reapsRestored {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	rows, err := s.m.pg.QueryContext(ctx, `SELECT key,value FROM scheduler_state WHERE starts_with(key,$1)`, reapKeyPrefix)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key, token string
+		if err := rows.Scan(&key, &token); err != nil {
+			return err
+		}
+		s.pendingReaps.Store(strings.TrimPrefix(key, reapKeyPrefix), token)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	s.reapsRestored = true
+	return nil
+}
+
+// A delayed response from a previous panel must not clear a newer attempt.
+func (s *Server) finishPendingReap(ctx context.Context, taskID string, token any) error {
+	if s.m != nil && s.m.pg != nil {
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		if _, err := s.m.pg.ExecContext(ctx, `DELETE FROM scheduler_state WHERE key=$1 AND value=$2`, reapKeyPrefix+taskID, token); err != nil {
+			log.Printf("[sandbox] clearing cleanup marker for task %s: %v", taskID, err)
+			return err
+		}
+	}
+	s.pendingReaps.CompareAndDelete(taskID, token)
+	return nil
+}
+
+// Check the runner outside shared locks, while the task is protected by
+// its sandbox lock or an in-flight operation.
+func (s *Server) checkSandboxCleanup(taskID string) error {
 	base := s.ctx
 	if base == nil {
 		base = context.Background()
+	}
+	if err := s.restorePendingReaps(base); err != nil {
+		return errSandboxCleanupPending
+	}
+	token, pending := s.pendingReaps.Load(taskID)
+	if !pending {
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(base, 5*time.Second)
 	defer cancel()
@@ -278,7 +353,9 @@ func (s *Server) checkSandboxCleanup(taskID string) error {
 	if err != nil || !h.OK || !h.Docker || !hasSandboxInventory(h) || slices.Contains(h.TaskIDs, taskID) {
 		return errSandboxCleanupPending
 	}
-	s.timedOutReaps.Delete(taskID)
+	if err := s.finishPendingReap(ctx, taskID, token); err != nil {
+		return errSandboxCleanupPending
+	}
 	return nil
 }
 
@@ -290,11 +367,17 @@ func hasSandboxInventory(h sandbox.HealthResponse) bool {
 func (s *Server) deleteReapableSandbox(ctx context.Context, taskID string) error {
 	delCtx, cancelDel := context.WithTimeout(ctx, finishedSandboxDeleteTimeout)
 	defer cancelDel()
-	if _, err := s.sandboxClient.Delete(delCtx, taskID); err != nil && !errors.Is(err, sandbox.ErrNotFound) {
+	resp, err := s.sandboxClient.Delete(delCtx, taskID)
+	if err == nil && !resp.Deleted {
+		err = errSandboxCleanupPending
+	}
+	if err != nil && !errors.Is(err, sandbox.ErrNotFound) {
 		log.Printf("[sandbox] reap task %s failed: %v", taskID, err)
 		return err
 	}
-	s.timedOutReaps.Delete(taskID)
+	if token, pending := s.pendingReaps.Load(taskID); pending {
+		return s.finishPendingReap(ctx, taskID, token)
+	}
 	return nil
 }
 
@@ -336,6 +419,10 @@ func (s *Server) startStaleSandboxReap() {
 }
 
 func (s *Server) reapStaleSandboxes(ctx context.Context) {
+	if err := s.restorePendingReaps(ctx); err != nil {
+		log.Printf("[sandbox] skip sweep: cannot restore pending cleanups: %v", err)
+		return
+	}
 	var health sandbox.HealthResponse
 	var herr error
 	attempts := staleSandboxHealthAttempts
@@ -410,11 +497,11 @@ func (s *Server) reapStaleSandboxes(ctx context.Context) {
 		active[tid] = true
 	}
 	if hasSandboxInventory(health) {
-		s.timedOutReaps.Range(func(key, _ any) bool {
-			if !active[key.(string)] {
-				s.timedOutReaps.Delete(key)
+		s.pendingReaps.Range(func(key, token any) bool {
+			if id := key.(string); !active[id] {
+				s.finishPendingReap(ctx, id, token)
 			}
-			return true
+			return ctx.Err() == nil
 		})
 	}
 	s.pausedSandboxSeen.Range(func(key, _ any) bool {
