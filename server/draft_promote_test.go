@@ -158,4 +158,13 @@ func TestPromoteTaskUploadsPersistsTheRewrittenDescriptionPG(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "tasks", strconv.FormatInt(pt.ID, 10), "main", "uploads", "evidence.txt")); err != nil {
 		t.Fatalf("promoted file missing: %v", err)
 	}
+	// The exploration root carries the description the planner and worker read,
+	// so it has to move with the task row.
+	rootDesc, _, err := d.Exploration(pt.ExplorationID).Root()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(rootDesc, "/workspace/main/uploads/evidence.txt") || strings.Contains(rootDesc, "drafts") {
+		t.Fatalf("exploration description = %q", rootDesc)
+	}
 }
