@@ -941,3 +941,30 @@ func TestHARRoundTripKeepsCompressedBodySearchable(t *testing.T) {
 		t.Fatalf("body search after import: total=%d err=%v, want 1", total, err)
 	}
 }
+
+// Browsers export the decoded text and keep the Content-Encoding header.
+func TestHARImportIndexesTextUnderContentEncoding(t *testing.T) {
+	for _, enc := range []string{"gzip", "deflate", "br"} {
+		t.Run(enc, func(t *testing.T) {
+			raw, err := json.Marshal(HAR{Log: &HARLog{Version: HARVersion, Entries: []HAREntry{{
+				StartedDateTime: "2026-05-01T10:00:00Z",
+				Request:         HARRequest{Method: "GET", URL: "https://api.example.com/passwd"},
+				Response: HARResponse{
+					Status:  200,
+					Headers: []HARHeader{{Name: "Content-Type", Value: "text/html"}, {Name: "Content-Encoding", Value: enc}},
+					Content: HARContent{MimeType: "text/html", Text: compressedPage},
+				},
+			}}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			tr, _ := openTraffic(t)
+			if res, err := tr.ImportHAR(raw, HARImportOptions{}); err != nil || res.Imported != 1 {
+				t.Fatalf("ImportHAR = %+v, %v; want 1 imported", res, err)
+			}
+			if _, total, err := tr.Page(PageQuery{Body: "root:x:0", RespMin: -1, RespMax: -1}, 0, 10); err != nil || total != 1 {
+				t.Fatalf("body search: total=%d err=%v, want 1", total, err)
+			}
+		})
+	}
+}
