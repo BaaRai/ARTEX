@@ -220,7 +220,7 @@ func stagedUploadFailure(root *os.Root, staged string) string {
 	if fi, err := root.Stat(staged); err == nil && !fi.Mode().IsRegular() {
 		return "not a regular file"
 	}
-	f, err := root.Open(staged)
+	f, err := openStaged(root, staged)
 	if err != nil {
 		return err.Error()
 	}
@@ -255,7 +255,9 @@ func workerUploadPath(destDir, name string) string {
 // resolved through the workspace root, so a symlink inside the draft that points
 // outside the workspace is refused rather than followed.
 func copyStagedUpload(root *os.Root, relSrc, dest string) error {
-	f, err := root.Open(relSrc)
+	// Non-blocking on unix: a FIFO swapped in after the listing would block the
+	// open, and the type check below is what rejects it.
+	f, err := openStaged(root, relSrc)
 	if err != nil {
 		return err
 	}
