@@ -162,7 +162,6 @@ func parseSession(s string) (taskID, worker string) {
 // planner and multiple workers share one Recorder instance.
 func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
 	ctx, c := r.beginCall(ctx, req)
-	recordBodies := c.recordBodies
 
 	return func(yield func(llm.StreamEvent, error) bool) {
 		var (
@@ -174,8 +173,8 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 			complete    bool // message_stop was seen
 		)
 		spanCtx, span := r.startSpan(ctx, c.session, c.taskID, c.worker)
-		captureText := recordBodies || captureContent(span)
-		captureThinking := recordBodies || captureReasoning(span)
+		captureText := c.recordBodies || captureContent(span)
+		captureThinking := c.recordBodies || captureReasoning(span)
 
 		finished := false
 		finish := func(err error) {

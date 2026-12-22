@@ -2437,7 +2437,7 @@ func CheckStatefulBaseline(ctx context.Context, toolName string, input json.RawM
 	return err
 }
 
-func requireStatefulBaselines(g *StatefulTargetGuard, actor StatefulActor, toolName string, input json.RawMessage, renderedText string, explicitMethod string) ([]string, error) {
+func requireStatefulBaselines(g *StatefulTargetGuard, actor StatefulActor, toolName string, input json.RawMessage, renderedText, explicitMethod string) ([]string, error) {
 	g.Heartbeat(actor.TaskID, actor.IntentID)
 	action, err := classifyHTTPActionDetailed(toolName, input, renderedText, explicitMethod)
 	if err != nil {

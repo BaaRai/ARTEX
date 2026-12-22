@@ -393,11 +393,10 @@ func ingestFactDetail(n *db.Node, summaryPrefix string) (string, bool) {
 	if !strings.HasPrefix(p.Summary, summaryPrefix) {
 		return "", false
 	}
-	rawDetail := p.Detail
-	if unquoted, err := strconv.Unquote(rawDetail); err == nil {
-		rawDetail = unquoted
+	if unquoted, err := strconv.Unquote(p.Detail); err == nil {
+		return unquoted, true
 	}
-	return rawDetail, true
+	return p.Detail, true
 }
 
 func matchPriorAndroidSurfaceIngest(nodes []*db.Node, pkg, apkSHA, actor, wantedHash, wantedEndpointsHash string) (androidSurfaceIngestMeta, bool) {

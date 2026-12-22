@@ -550,25 +550,19 @@ func (c *Compactor) finish(expID int64) {
 
 // --- helpers: db ↔ coldgraph ---
 
-func loadColdSnapshot(ts *db.ExplorationStore) (int64, map[int64]int, *coldGraph, map[int64]*db.Node, map[int64]*int64, error) {
-	round, err := ts.RoundNo()
-	if err != nil {
-		return 0, nil, nil, nil, nil, err
+func loadColdSnapshot(ts *db.ExplorationStore) (round int64, cvers map[int64]int, g *coldGraph, nodeByID map[int64]*db.Node, stamps map[int64]*int64, err error) {
+	if round, err = ts.RoundNo(); err != nil {
+		return
 	}
 	// Never tag an old payload with a newer version if the two reads race.
-	cvers, err := ts.ContentVersions()
-	if err != nil {
-		return 0, nil, nil, nil, nil, err
+	if cvers, err = ts.ContentVersions(); err != nil {
+		return
 	}
-	g, nodeByID, err := loadColdGraph(ts)
-	if err != nil {
-		return 0, nil, nil, nil, nil, err
+	if g, nodeByID, err = loadColdGraph(ts); err != nil {
+		return
 	}
-	stamps, err := ts.ColdStamps()
-	if err != nil {
-		return 0, nil, nil, nil, nil, err
-	}
-	return round, cvers, g, nodeByID, stamps, nil
+	stamps, err = ts.ColdStamps()
+	return
 }
 
 // loadColdGraph reads the exploration's nodes + edges and builds the cold-graph

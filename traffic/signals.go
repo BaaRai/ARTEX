@@ -435,7 +435,7 @@ func (t *Traffic) reportHost(host string, limit, defaultLimit, maxLimit int) (st
 }
 
 // Match exact host and subdomains for bare DNS hosts; constrain exact
-// host and authority-anchored port when a port is given (matching Signals).
+// host and authority-anchored port when a port is given.
 func hostTaskWhere(hostName, port string, taskIDs []int64) (string, []any) {
 	includeSub := net.ParseIP(hostName) == nil && port == ""
 	whereSQL, whereArgs := buildSignalWhere(hostName, port, includeSub)
