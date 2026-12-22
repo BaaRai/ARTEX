@@ -267,7 +267,11 @@ func TestPlannerProgressRoundTimeoutSchedulesRecovery(t *testing.T) {
 	p, s, id := progressFixture(t, stub)
 	deadlineProvider := &progressDeadlineProvider{}
 	p.prov = deadlineProvider
-	p.SetRunTimeout(100 * time.Millisecond)
+	// The budget must outlive the round's own database work: a deadline shorter
+	// than one planning snapshot expires before the provider is called, and the
+	// test would then prove nothing about the provider-stall path. The provider
+	// blocks until the deadline, so the expiry itself is deterministic.
+	p.SetRunTimeout(2 * time.Second)
 	p.settlementGrace = 50 * time.Millisecond
 	_, _, err := p.Plan(t.Context(), id, nil, s, "comparison", nil, nil, nil)
 	if !errors.Is(err, context.DeadlineExceeded) || deadlineProvider.calls != 1 {
