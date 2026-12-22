@@ -254,23 +254,47 @@ func TestFlushActivityOutboxDeadlineLeavesContendedRowQueued(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+	// Give the replay its own connection so pg_stat_activity can name it. The
+	// deadline only proves cancellation during a row-lock wait if the worker is
+	// already waiting when it fires, so wait for that wait_event below.
+	const replayName = "outbox-test-deadline"
+	const replayDeadline = 3 * time.Second
+	cfg, err := pgx.ParseConfig(testDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.RuntimeParams == nil {
+		cfg.RuntimeParams = map[string]string{}
+	}
+	cfg.RuntimeParams["application_name"] = replayName
+	cfg.RuntimeParams["statement_timeout"] = "15000"
+	conn := stdlib.OpenDB(*cfg)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	ctx, cancel := context.WithTimeout(t.Context(), replayDeadline)
 	defer cancel()
 	type result struct {
 		count int
 		err   error
 	}
 	done := make(chan result, 1)
+	started := time.Now()
 	go func() {
-		n, err := es.FlushActivityOutboxContext(ctx)
+		n, err := (&DB{conn}).Exploration(expID).FlushActivityOutboxContext(ctx)
 		done <- result{n, err}
 	}()
+	// Half the deadline leaves room for the wait itself; reaching it later would
+	// mean the deadline could expire before the worker ever blocked.
+	waitForLockWait(t, d, replayName, replayDeadline/2)
+	if elapsed := time.Since(started); elapsed >= replayDeadline {
+		t.Fatalf("replay reached the lock wait after %v, at or past its %v deadline", elapsed, replayDeadline)
+	}
 	select {
 	case r := <-done:
 		if r.count != 0 || !errors.Is(r.err, context.DeadlineExceeded) {
 			t.Fatalf("replay returned %d, %v; want no insert and deadline exceeded", r.count, r.err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(replayDeadline + 2*time.Second):
 		// Unblock the goroutine before cleaning up even on an old head.
 		_ = gate.Rollback()
 		<-done
@@ -286,4 +310,24 @@ func TestFlushActivityOutboxDeadlineLeavesContendedRowQueued(t *testing.T) {
 	if n, err := es.FlushActivityOutboxContext(t.Context()); err != nil || n != 1 {
 		t.Fatalf("replay after contention returned %d, %v; want 1, nil", n, err)
 	}
+}
+
+// waitForLockWait polls pg_stat_activity until the named connection is waiting on
+// a lock, so a test that relies on blocking cannot pass before it blocks.
+func waitForLockWait(t *testing.T, d *DB, applicationName string, within time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	for time.Now().Before(deadline) {
+		var blocked bool
+		err := d.QueryRow(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+WHERE datname = current_database() AND application_name = $1 AND wait_event_type = 'Lock')`, applicationName).Scan(&blocked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if blocked {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("%s did not reach a blocked database statement within %v", applicationName, within)
 }
