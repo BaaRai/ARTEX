@@ -95,7 +95,7 @@ func TestClosedChainsDoNotUseUpTheCap(t *testing.T) {
 		}
 	}
 	got := chainIDs(perceiveUnlockedChains(facts, findings, nil, nil, chainHistory{intents: intents, yieldsOf: yields}))
-	want := []string{"sqli_to_auth_or_exec@h6.example.test", "sqli_to_auth_or_exec@h7.example.test"}
+	want := []string{fmt.Sprintf("sqli_to_auth_or_exec@h%d.example.test", maxUnlockedChains), fmt.Sprintf("sqli_to_auth_or_exec@h%d.example.test", maxUnlockedChains+1)}
 	if !slices.Equal(got, want) {
 		t.Fatalf("chains = %v, want %v", got, want)
 	}
