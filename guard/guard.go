@@ -141,11 +141,12 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	return res
 }
 
-// toolAuditCommand is the shell-command surface for the audit log: Bash and
-// shell_open's command, shell_send's text. Other tools record an empty command.
+// toolAuditCommand is the shell-command surface for the audit log: Bash,
+// shell_open and Monitor's command, shell_send's text, hex and paste, one per
+// line in the order they are typed. Other tools record an empty command.
 func toolAuditCommand(ev hook.Event) string {
 	switch ev.ToolName {
-	case "Bash", "shell_open":
+	case "Bash", "shell_open", "Monitor":
 		var in struct {
 			Command string `json:"command"`
 		}
@@ -153,14 +154,18 @@ func toolAuditCommand(ev hook.Event) string {
 		return in.Command
 	case "shell_send":
 		var in struct {
-			Text  string `json:"text"`
-			Paste string `json:"paste"`
+			Text  string   `json:"text"`
+			Paste string   `json:"paste"`
+			Hex   []string `json:"hex"`
 		}
 		_ = json.Unmarshal(ev.Input, &in)
-		if in.Text != "" {
-			return in.Text
+		var typed []string
+		for _, s := range []string{in.Text, intercept.DecodeShellHex(in.Hex), in.Paste} {
+			if s != "" {
+				typed = append(typed, s)
+			}
 		}
-		return in.Paste
+		return strings.Join(typed, "\n")
 	}
 	return ""
 }
