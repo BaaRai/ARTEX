@@ -875,6 +875,13 @@ type mountPair struct {
 	Source      string `json:"Source"`
 	Destination string `json:"Destination"`
 	Type        string `json:"Type"`
+	Name        string `json:"Name"` // volume name, for Type == "volume"
+	// Subpath is the volume subpath mounted, from HostConfig.Mounts: the Mounts
+	// list itself names only the volume.
+	Subpath string `json:"Subpath"`
+	// wholeSpec is set when HostConfig.Binds, or HostConfig.Mounts without a
+	// subpath, names this destination, so the mount is known to be the whole source.
+	wholeSpec bool
 }
 
 // selfMounts inspects the runner's own container (by hostname) via the Docker API
@@ -894,10 +901,38 @@ func (b *DockerBackend) selfMounts(ctx context.Context) []mountPair {
 		return nil
 	}
 	var info struct {
-		Mounts []mountPair `json:"Mounts"`
+		Mounts     []mountPair `json:"Mounts"`
+		HostConfig struct {
+			Binds  []string `json:"Binds"`
+			Mounts []struct {
+				Target        string `json:"Target"`
+				VolumeOptions *struct {
+					Subpath string `json:"Subpath"`
+				} `json:"VolumeOptions"`
+			} `json:"Mounts"`
+		} `json:"HostConfig"`
 	}
 	if json.NewDecoder(resp.Body).Decode(&info) != nil {
 		return nil
+	}
+	for i := range info.Mounts {
+		m := &info.Mounts[i]
+		dest := filepath.Clean(m.Destination)
+		for _, hb := range info.HostConfig.Binds {
+			if parts := strings.Split(hb, ":"); len(parts) >= 2 && filepath.Clean(parts[1]) == dest {
+				m.wholeSpec = true
+			}
+		}
+		for _, hm := range info.HostConfig.Mounts {
+			if filepath.Clean(hm.Target) != dest {
+				continue
+			}
+			if hm.VolumeOptions != nil && hm.VolumeOptions.Subpath != "" {
+				m.Subpath = hm.VolumeOptions.Subpath
+			} else {
+				m.wholeSpec = true
+			}
+		}
 	}
 	return info.Mounts
 }
@@ -914,6 +949,101 @@ func (b *DockerBackend) hostPathForDest(ctx context.Context, dest string) string
 		}
 	}
 	return ""
+}
+
+// workerSkillsBind returns the read-only worker bind of the skill dir the runner
+// shares with the panel at WorkerSkillsDir (a host bind, or a named volume on
+// Docker Desktop), or "" when the runner has no such mount and the worker keeps
+// the skills baked into its image. A mount that cannot be passed on exactly, has
+// no absolute host Source to check, or overlaps ARTEX's task, audit, data or key
+// dirs (or, for a bind, a system dir), is skipped with a log line.
+func (b *DockerBackend) workerSkillsBind(ctx context.Context) string {
+	for _, m := range b.selfMounts(ctx) {
+		if filepath.Clean(m.Destination) != WorkerSkillsDir {
+			continue
+		}
+		skip := func(why string) string {
+			log.Printf("[runner] not mounting the runner's %s into workers (%s %q): %s; workers keep the image's skills", WorkerSkillsDir, m.Type, m.Source, why)
+			return ""
+		}
+		var src string
+		switch {
+		case m.Subpath != "":
+			// A worker bind can name only the whole volume, and a daemon that
+			// ignored a subpath option would mount all of it.
+			return skip("it is a volume subpath, which a worker bind would widen to the whole volume")
+		case m.Type == "bind":
+			src = m.Source
+		case m.Type == "volume" && m.Name != "" && m.wholeSpec:
+			src = m.Name
+		case m.Type == "volume":
+			// An engine that reports subpaths elsewhere, or not at all, gives no
+			// proof that the whole volume is what the runner sees.
+			return skip("its inspect shows no HostConfig.Binds entry or subpath-free HostConfig.Mounts entry for it, so it may not be the whole volume")
+		default:
+			return skip("only a host bind or a whole named volume can be passed on")
+		}
+		if !filepath.IsAbs(m.Source) {
+			return skip("its inspect shows no absolute host path to check against the protected areas")
+		}
+		if strings.ContainsRune(src, ':') || hasControlChar(src) {
+			return skip("the source contains ':' or a control character and cannot be expressed as a bind spec")
+		}
+		refused := b.skillsRefusedHostRoots(ctx)
+		if m.Type == "bind" {
+			// A volume's Source sits under the engine's data root by design.
+			// /root is narrowed to its hidden entries: installs cloned at
+			// /root/ARTEX keep ./skills there.
+			if skillsBindInRootHome(m.Source) {
+				return skip("it is /root, an ancestor of it, or under a hidden entry in /root")
+			}
+			for _, r := range staticRefusedHostRoots {
+				if r != "/root" {
+					refused = append(refused, r)
+				}
+			}
+		}
+		if rr, ok := pathOverlaps(m.Source, refused); ok {
+			return skip("it overlaps the protected area " + rr)
+		}
+		return src + ":" + WorkerSkillsDir + ":ro"
+	}
+	return ""
+}
+
+// skillsBindInRootHome reports whether src is /root, an ancestor of it, or at or
+// under a hidden entry directly in /root (such as /root/.ssh). It is lexical,
+// like skillsRefusedHostRoots.
+func skillsBindInRootHome(src string) bool {
+	if bindWithin(src, "/root") {
+		return true
+	}
+	rel, err := filepath.Rel("/root", filepath.Clean(src))
+	if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+		return false
+	}
+	return strings.HasPrefix(rel, ".")
+}
+
+// skillsRefusedHostRoots are the host dirs a shared skill dir may not overlap:
+// the task workspace, audit and key roots and the data dir above the first two.
+// Unlike the extra-bind policy, the install dir above the keys is not refused,
+// since it holds the panel's ./skills. The check is lexical and best effort
+// against a misconfigured mount: the runner cannot see host paths, so a symlinked
+// source or a volume whose local driver binds a host dir is not resolved.
+func (b *DockerBackend) skillsRefusedHostRoots(ctx context.Context) []string {
+	ws, audit := b.resolveHostWorkspaceRoot(ctx), b.resolveHostAuditRoot(ctx)
+	var roots []string
+	for _, d := range []string{ws, filepath.Dir(ws), audit, filepath.Dir(audit), b.resolveHostKeysRoot(ctx)} {
+		if d == "" {
+			continue
+		}
+		if d = filepath.Clean(d); d == "/" || slices.Contains(roots, d) {
+			continue
+		}
+		roots = append(roots, d)
+	}
+	return roots
 }
 
 func (b *DockerBackend) resolveHostWorkspaceRoot(ctx context.Context) string {
@@ -1660,6 +1790,10 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			},
 		}
 		b.applyTaskExtraHosts(workerSpec["HostConfig"].(map[string]any))
+		if skills := b.workerSkillsBind(ctx); skills != "" {
+			hc := workerSpec["HostConfig"].(map[string]any)
+			hc["Binds"] = append(hc["Binds"].([]string), skills)
+		}
 		withCapture := b.cfg.CaptureUpstream != ""
 		if withCapture {
 			// The capture CA directory exists, empty while capture is off, so
