@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"net"
 	"net/netip"
 	"os"
@@ -12,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -64,7 +64,7 @@ func newTaskProxy(t *testing.T, cidrs, never []string, routes map[string]string)
 			var d net.Dialer
 			return d.DialContext(ctx, network, to)
 		}
-		return nil, errors.New("connection refused")
+		return nil, &net.OpError{Op: "dial", Net: "network", Err: syscall.ECONNREFUSED}
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -152,8 +152,8 @@ func portStates(out string) map[string]string {
 func noClosedOrFiltered(t *testing.T, out string) {
 	t.Helper()
 	for p, s := range portStates(out) {
-		if st := strings.Fields(s)[0]; st != stateOpen && st != stateUnknown {
-			t.Fatalf("port %s reported %q; only open or inconclusive may be reported:\n%s", p, s, out)
+		if st := strings.Fields(s)[0]; st != stateOpen && st != stateUnknown && st != stateClosed {
+			t.Fatalf("port %s reported %q; only open, closed or inconclusive may be reported:\n%s", p, s, out)
 		}
 	}
 	if strings.Contains(out, "0 open ports") || strings.Contains(strings.ToLower(out), "no open ports") {
@@ -183,11 +183,11 @@ func TestTaskProxyScanApprovedTargetOpen(t *testing.T) {
 	if states["80"] != "open proxy-connect" {
 		t.Fatalf("approved 203.0.113.10:80 not reported open through the proxy: %q\n%s", states["80"], out)
 	}
-	if states["81"] != "inconclusive proxy-refused" || !strings.Contains(approved, "INCONCLUSIVE") {
-		t.Fatalf("approved but not listening port 81 must read inconclusive:\n%s", out)
+	if states["81"] != "closed proxy-refused" {
+		t.Fatalf("approved but not listening port 81 must read closed:\n%s", out)
 	}
-	if s := portStates(refused); s["80"] != "inconclusive proxy-refused" || s["81"] != "inconclusive proxy-refused" {
-		t.Fatalf("out-of-scope 198.51.100.20 must read inconclusive: %v\n%s", s, out)
+	if s := portStates(refused); s["80"] != "inconclusive proxy-denied" || s["81"] != "inconclusive proxy-denied" {
+		t.Fatalf("out-of-scope 198.51.100.20 must read inconclusive proxy-denied: %v\n%s", s, out)
 	}
 	noClosedOrFiltered(t, out)
 	tp.waitDecision(t, "203.0.113.10", 80, "allow")
@@ -218,7 +218,7 @@ func TestTaskProxyScanOutOfScopeAndDenylistedRefused(t *testing.T) {
 			if code != 0 {
 				t.Fatalf("exit %d\n%s\n%s", code, out, errOut)
 			}
-			if s := portStates(out)["80"]; s != "inconclusive proxy-refused" {
+			if s := portStates(out)["80"]; s != "inconclusive proxy-denied" {
 				t.Fatalf("%s:80 = %q, want inconclusive proxy-refused:\n%s", target, s, out)
 			}
 			noClosedOrFiltered(t, out)
@@ -368,7 +368,7 @@ func TestTaskProxyScanBounded(t *testing.T) {
 	}
 
 	code, out, errOut := scanWith(tp.env, "-sT", "-Pn", "-n", "-p", "1000-1299", "203.0.113.10")
-	if code != 0 || !strings.Contains(out, "Not shown: 300 inconclusive tcp ports (300 proxy-refused)") {
+	if code != 0 || !strings.Contains(out, "Not shown: 300 closed tcp ports (refused through the task proxy)") {
 		t.Fatalf("exit %d\n%s\n%s", code, out, errOut)
 	}
 	if len(out) > 4096 || len(portStates(out)) != 0 {
