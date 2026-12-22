@@ -2,12 +2,15 @@ package server
 
 import (
 	"database/sql"
+	"encoding/json"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
@@ -279,5 +282,80 @@ FOR EACH ROW WHEN (NEW.key = 'web_search_proxy') EXECUTE FUNCTION t_refuse_setti
 	}
 	if !s.m.Traffic().UsesUpstreamProxy(e.Address) {
 		t.Error("the recording proxy switched its upstream")
+	}
+}
+
+// The limit is stored while the cap is off, and switching the cap on keeps it.
+func TestPutSettingsKeepsConcurrencyLimitWhileOff(t *testing.T) {
+	s, raw := settingsTestServer(t)
+	for _, body := range []string{`{"task_concurrency_limit":7}`, `{"task_concurrency_enabled":false}`, `{"task_concurrency_enabled":true}`} {
+		rec := httptest.NewRecorder()
+		s.putSettings(rec, httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(body)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("PUT %s: HTTP %d %s", body, rec.Code, rec.Body)
+		}
+		if got := storedSettings(t, raw)[settingConcurrencyLimit]; got != "7" {
+			t.Fatalf("stored limit after %s = %q, want 7", body, got)
+		}
+	}
+	if on, limit := s.m.ConcurrencyLimit(); !on || limit != 7 {
+		t.Errorf("concurrency = %t, %d, want true, 7", on, limit)
+	}
+}
+
+// Two requests that each change one of the concurrency fields keep both
+// changes, whichever is saved first.
+func TestPutSettingsConcurrentPartialUpdates(t *testing.T) {
+	s, _, request := trafficEvidenceServer(t)
+	pg := s.m.PG()
+	reset := func() {
+		if _, err := pg.Exec(`DELETE FROM settings WHERE key IN ($1, $2)`, settingConcurrencyOn, settingConcurrencyLimit); err != nil {
+			t.Errorf("reset the concurrency settings: %v", err)
+		}
+	}
+	t.Cleanup(reset)
+	bodies := []string{`{"task_concurrency_enabled":true}`, `{"task_concurrency_limit":7}`}
+	for round := range 10 {
+		reset()
+		// Holding the save lock lets both handlers get as far as they can
+		// before either one writes.
+		s.m.globalProxyMu.Lock()
+		var wg sync.WaitGroup
+		codes := make([]int, len(bodies))
+		for i, body := range bodies {
+			wg.Go(func() { codes[i] = request("PUT", "/api/settings", body).Code })
+		}
+		time.Sleep(50 * time.Millisecond)
+		s.m.globalProxyMu.Unlock()
+		wg.Wait()
+		for i, code := range codes {
+			if code != http.StatusOK {
+				t.Fatalf("round %d: PUT %s: HTTP %d, want 200", round, bodies[i], code)
+			}
+		}
+		on, _, err := pg.GetSetting(settingConcurrencyOn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		limit, _, err := pg.GetSetting(settingConcurrencyLimit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if on != "true" || limit != "7" {
+			t.Errorf("round %d: stored enabled = %q, limit = %q, want true, 7", round, on, limit)
+		}
+		if on, limit := s.m.ConcurrencyLimit(); !on || limit != 7 {
+			t.Errorf("round %d: concurrency = %t, %d, want true, 7", round, on, limit)
+		}
+		var got struct {
+			Enabled bool `json:"task_concurrency_enabled"`
+			Limit   int  `json:"task_concurrency_limit"`
+		}
+		if err := json.Unmarshal(request("GET", "/api/settings", "").Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if !got.Enabled || got.Limit != 7 {
+			t.Errorf("round %d: GET /api/settings = %+v, want true, 7", round, got)
+		}
 	}
 }
