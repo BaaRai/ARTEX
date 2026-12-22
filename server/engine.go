@@ -776,6 +776,17 @@ func (e *Engine) WarnWork(intentID int64, msg string) error {
 	}
 	if len(e.warnBox[intentID]) < 8 {
 		e.warnBox[intentID] = append(e.warnBox[intentID], msg)
+	} else if strings.HasPrefix(msg, "[Target health]") {
+		// Prioritize target-health warnings when exempt tool calls have left
+		// the queue filled with stagnation advisories.
+		q := e.warnBox[intentID]
+		for i, existing := range q {
+			if !strings.HasPrefix(existing, "[Target health]") {
+				q = append(q[:i], q[i+1:]...)
+				e.warnBox[intentID] = append(q, msg)
+				break
+			}
+		}
 	}
 	e.steerMu.Unlock()
 	e.workMu.Unlock()
@@ -836,6 +847,17 @@ func (e *Engine) drainWarnForTool(intentID int64, name string, input []byte) (st
 	return "", false
 }
 
+// isWritebackTool reports whether name persists worker findings, facts,
+// coverage, or assets. Neither planner steering nor automatic warnings should
+// cancel a write-back call mid-flight.
+func isWritebackTool(name string) bool {
+	switch name {
+	case "record_fact", "report_finding", "update_finding_report", "record_coverage", "insert_assets":
+		return true
+	}
+	return false
+}
+
 // warningAppliesToTool reports whether an automatic stagnation or target-health
 // warning should intercept the tool call (name, input). Write-back, inspection,
 // and coordination tools are never blocked so workers can always persist
@@ -843,10 +865,11 @@ func (e *Engine) drainWarnForTool(intentID int64, name string, input []byte) (st
 // protocol/concurrency tools (RaceHTTP, oob_probe, and RawHTTP desync_probe /
 // waf_differential) because switching to them is itself an angle pivot.
 func warningAppliesToTool(msg, name string, input []byte) bool {
+	if isWritebackTool(name) {
+		return false
+	}
 	switch name {
-	case "record_fact", "report_finding", "update_finding_report", "record_coverage",
-		"insert_assets", "node_detail", "lease_status", "wait_for_lease",
-		"SearchExtraTools":
+	case "node_detail", "lease_status", "wait_for_lease", "SearchExtraTools":
 		return false
 	}
 	if strings.HasPrefix(name, "traffic_") || strings.HasPrefix(name, "list_") ||
@@ -964,10 +987,10 @@ func isThinkingOnlyTurn(messages []llm.Message) bool {
 }
 
 func (h steerHooks) PreToolUse(ctx context.Context, name string, input []byte) (bool, string, []byte) {
-	if h.drain != nil {
+	if h.drain != nil && !isWritebackTool(name) {
 		if msg, ok := h.drain(); ok {
 			return true, "[Planner real-time steering] " + msg +
-				"\n(This is the planner's immediate instruction for this intent; the tool call was not executed — adjust your next step accordingly. If it conflicts with your current plan, this takes precedence.)", nil
+				"\n(This is the planner's immediate instruction for this intent; the tool call was not executed - adjust your next step accordingly. If it conflicts with your current plan, this takes precedence.)", nil
 		}
 	}
 	var warnMsg string

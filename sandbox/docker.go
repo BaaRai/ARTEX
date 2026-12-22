@@ -118,7 +118,6 @@ type taskContainers struct {
 	workerLandlock  string
 	workerModeKnown bool
 	proxyID         string
-	proxyAddr       string
 	netName         string
 	scopeHash       string
 	proxyExtraHosts string
@@ -136,6 +135,47 @@ type taskContainers struct {
 	// cleanupMu serializes creation, recovery on exec, and cleanup for this task.
 	// Commands may execute concurrently, but lifecycle changes share this lock.
 	cleanupMu sync.Mutex
+	// proxyMu guards the proxy's address and start time, which Exec reads once
+	// a command has finished: cleanupMu can be held across Docker requests
+	// without a deadline. Lock order: cleanupMu, then proxyMu.
+	proxyMu      sync.Mutex
+	proxyAddr    string
+	proxyStarted int64
+}
+
+// setProxyAddr records an inspect of the proxy, after retireProxyAddr. The
+// revision never goes back: a start time the inspect could not read keeps it,
+// and one behind it (the daemon's clock stepped back) moves it one past
+// instead. A task's first revision falls back to the current time, so the
+// panel can order the report after those of an earlier runner or proxy.
+func (tc *taskContainers) setProxyAddr(addr string, started int64) {
+	tc.proxyMu.Lock()
+	tc.proxyAddr = addr
+	if started == 0 && tc.proxyStarted == 0 {
+		started = time.Now().UnixNano()
+	}
+	if started != 0 {
+		tc.proxyStarted = max(started, tc.proxyStarted+1)
+	}
+	tc.proxyMu.Unlock()
+}
+
+// retireProxyAddr clears the address before the proxy is removed or restarted.
+// The revision moves one past the retired one, so the panel drops a late report
+// of the old address; the next proxy starts later and reports a higher one.
+func (tc *taskContainers) retireProxyAddr() {
+	tc.proxyMu.Lock()
+	tc.proxyAddr = ""
+	if tc.proxyStarted != 0 {
+		tc.proxyStarted++
+	}
+	tc.proxyMu.Unlock()
+}
+
+func (tc *taskContainers) proxyAddrKnown() bool {
+	tc.proxyMu.Lock()
+	defer tc.proxyMu.Unlock()
+	return tc.proxyAddr != ""
 }
 
 // cleanupTimeout bounds Docker calls that must still complete after the
@@ -875,6 +915,13 @@ type mountPair struct {
 	Source      string `json:"Source"`
 	Destination string `json:"Destination"`
 	Type        string `json:"Type"`
+	Name        string `json:"Name"` // volume name, for Type == "volume"
+	// Subpath is the volume subpath mounted, from HostConfig.Mounts: the Mounts
+	// list itself names only the volume.
+	Subpath string `json:"Subpath"`
+	// wholeSpec is set when HostConfig.Binds, or HostConfig.Mounts without a
+	// subpath, names this destination, so the mount is known to be the whole source.
+	wholeSpec bool
 }
 
 // selfMounts inspects the runner's own container (by hostname) via the Docker API
@@ -894,10 +941,38 @@ func (b *DockerBackend) selfMounts(ctx context.Context) []mountPair {
 		return nil
 	}
 	var info struct {
-		Mounts []mountPair `json:"Mounts"`
+		Mounts     []mountPair `json:"Mounts"`
+		HostConfig struct {
+			Binds  []string `json:"Binds"`
+			Mounts []struct {
+				Target        string `json:"Target"`
+				VolumeOptions *struct {
+					Subpath string `json:"Subpath"`
+				} `json:"VolumeOptions"`
+			} `json:"Mounts"`
+		} `json:"HostConfig"`
 	}
 	if json.NewDecoder(resp.Body).Decode(&info) != nil {
 		return nil
+	}
+	for i := range info.Mounts {
+		m := &info.Mounts[i]
+		dest := filepath.Clean(m.Destination)
+		for _, hb := range info.HostConfig.Binds {
+			if parts := strings.Split(hb, ":"); len(parts) >= 2 && filepath.Clean(parts[1]) == dest {
+				m.wholeSpec = true
+			}
+		}
+		for _, hm := range info.HostConfig.Mounts {
+			if filepath.Clean(hm.Target) != dest {
+				continue
+			}
+			if hm.VolumeOptions != nil && hm.VolumeOptions.Subpath != "" {
+				m.Subpath = hm.VolumeOptions.Subpath
+			} else {
+				m.wholeSpec = true
+			}
+		}
 	}
 	return info.Mounts
 }
@@ -914,6 +989,101 @@ func (b *DockerBackend) hostPathForDest(ctx context.Context, dest string) string
 		}
 	}
 	return ""
+}
+
+// workerSkillsBind returns the read-only worker bind of the skill dir the runner
+// shares with the panel at WorkerSkillsDir (a host bind, or a named volume on
+// Docker Desktop), or "" when the runner has no such mount and the worker keeps
+// the skills baked into its image. A mount that cannot be passed on exactly, has
+// no absolute host Source to check, or overlaps ARTEX's task, audit, data or key
+// dirs (or, for a bind, a system dir), is skipped with a log line.
+func (b *DockerBackend) workerSkillsBind(ctx context.Context) string {
+	for _, m := range b.selfMounts(ctx) {
+		if filepath.Clean(m.Destination) != WorkerSkillsDir {
+			continue
+		}
+		skip := func(why string) string {
+			log.Printf("[runner] not mounting the runner's %s into workers (%s %q): %s; workers keep the image's skills", WorkerSkillsDir, m.Type, m.Source, why)
+			return ""
+		}
+		var src string
+		switch {
+		case m.Subpath != "":
+			// A worker bind can name only the whole volume, and a daemon that
+			// ignored a subpath option would mount all of it.
+			return skip("it is a volume subpath, which a worker bind would widen to the whole volume")
+		case m.Type == "bind":
+			src = m.Source
+		case m.Type == "volume" && m.Name != "" && m.wholeSpec:
+			src = m.Name
+		case m.Type == "volume":
+			// An engine that reports subpaths elsewhere, or not at all, gives no
+			// proof that the whole volume is what the runner sees.
+			return skip("its inspect shows no HostConfig.Binds entry or subpath-free HostConfig.Mounts entry for it, so it may not be the whole volume")
+		default:
+			return skip("only a host bind or a whole named volume can be passed on")
+		}
+		if !filepath.IsAbs(m.Source) {
+			return skip("its inspect shows no absolute host path to check against the protected areas")
+		}
+		if strings.ContainsRune(src, ':') || hasControlChar(src) {
+			return skip("the source contains ':' or a control character and cannot be expressed as a bind spec")
+		}
+		refused := b.skillsRefusedHostRoots(ctx)
+		if m.Type == "bind" {
+			// A volume's Source sits under the engine's data root by design.
+			// /root is narrowed to its hidden entries: installs cloned at
+			// /root/ARTEX keep ./skills there.
+			if skillsBindInRootHome(m.Source) {
+				return skip("it is /root, an ancestor of it, or under a hidden entry in /root")
+			}
+			for _, r := range staticRefusedHostRoots {
+				if r != "/root" {
+					refused = append(refused, r)
+				}
+			}
+		}
+		if rr, ok := pathOverlaps(m.Source, refused); ok {
+			return skip("it overlaps the protected area " + rr)
+		}
+		return src + ":" + WorkerSkillsDir + ":ro"
+	}
+	return ""
+}
+
+// skillsBindInRootHome reports whether src is /root, an ancestor of it, or at or
+// under a hidden entry directly in /root (such as /root/.ssh). It is lexical,
+// like skillsRefusedHostRoots.
+func skillsBindInRootHome(src string) bool {
+	if bindWithin(src, "/root") {
+		return true
+	}
+	rel, err := filepath.Rel("/root", filepath.Clean(src))
+	if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+		return false
+	}
+	return strings.HasPrefix(rel, ".")
+}
+
+// skillsRefusedHostRoots are the host dirs a shared skill dir may not overlap:
+// the task workspace, audit and key roots and the data dir above the first two.
+// Unlike the extra-bind policy, the install dir above the keys is not refused,
+// since it holds the panel's ./skills. The check is lexical and best effort
+// against a misconfigured mount: the runner cannot see host paths, so a symlinked
+// source or a volume whose local driver binds a host dir is not resolved.
+func (b *DockerBackend) skillsRefusedHostRoots(ctx context.Context) []string {
+	ws, audit := b.resolveHostWorkspaceRoot(ctx), b.resolveHostAuditRoot(ctx)
+	var roots []string
+	for _, d := range []string{ws, filepath.Dir(ws), audit, filepath.Dir(audit), b.resolveHostKeysRoot(ctx)} {
+		if d == "" {
+			continue
+		}
+		if d = filepath.Clean(d); d == "/" || slices.Contains(roots, d) {
+			continue
+		}
+		roots = append(roots, d)
+	}
+	return roots
 }
 
 func (b *DockerBackend) resolveHostWorkspaceRoot(ctx context.Context) string {
@@ -1441,12 +1611,21 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			proxyOK = err == nil
 			if started {
 				// A restarted container can come back on a different address.
-				tc.proxyAddr = b.containerAddr(ctx, tc.proxyID, netName)
+				tc.retireProxyAddr()
+				tc.setProxyAddr(b.containerAddr(ctx, tc.proxyID, netName))
+			} else if proxyOK && !tc.proxyAddrKnown() {
+				// The last inspect failed or was canceled. The revision moves
+				// only once the address is read.
+				if addr, at := b.containerAddr(ctx, tc.proxyID, netName); addr != "" {
+					tc.retireProxyAddr()
+					tc.setProxyAddr(addr, at)
+				}
 			}
 		}
 		if !proxyOK && tc.proxyID != "" {
+			tc.retireProxyAddr()
 			b.removeContainer(ctx, tc.proxyID)
-			tc.proxyID, tc.proxyAddr = "", ""
+			tc.proxyID = ""
 			tc.proxyExtraHosts = ""
 		}
 		if proxyOK {
@@ -1485,8 +1664,9 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 	// Recreate the proxy if it is missing or its scope/mappings changed.
 	if tc.proxyID == "" || tc.scopeHash != sh || tc.proxyExtraHosts != extraHostsHash {
 		// The old proxy goes first: it must not outlive a failed replacement.
+		tc.retireProxyAddr()
 		b.removeContainer(ctx, proxyName)
-		tc.proxyID, tc.proxyAddr = "", ""
+		tc.proxyID = ""
 		tc.proxyExtraHosts = ""
 		if tc.capture {
 			if err := b.ensureNetwork(ctx, b.cfg.CaptureNet, true, ""); err != nil {
@@ -1583,7 +1763,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			return nil, err
 		}
 		tc.proxyID = pid
-		tc.proxyAddr = b.containerAddr(ctx, pid, netName)
+		tc.setProxyAddr(b.containerAddr(ctx, pid, netName))
 		tc.scopeHash = sh
 		tc.proxyExtraHosts = extraHostsHash
 	}
@@ -1660,6 +1840,10 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			},
 		}
 		b.applyTaskExtraHosts(workerSpec["HostConfig"].(map[string]any))
+		if skills := b.workerSkillsBind(ctx); skills != "" {
+			hc := workerSpec["HostConfig"].(map[string]any)
+			hc["Binds"] = append(hc["Binds"].([]string), skills)
+		}
 		withCapture := b.cfg.CaptureUpstream != ""
 		if withCapture {
 			// The capture CA directory exists, empty while capture is off, so
@@ -1780,10 +1964,6 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 	tc.cleanupMu.Lock()
 	workerID := tc.workerID
 	workerCapture := tc.workerCapture
-	proxyHosts := []string{ProxyName(taskID)}
-	if tc.proxyAddr != "" {
-		proxyHosts = append(proxyHosts, tc.proxyAddr)
-	}
 	tc.cleanupMu.Unlock()
 	callToken := ""
 	if req.Capture != nil {
@@ -1802,7 +1982,15 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 		replaced = replaced || gone
 		return err
 	}, b.LandlockMode())
-	resp.ProxyHosts = proxyHosts
+	// Read the address after the command: another exec may have recreated the
+	// proxy meanwhile, and the panel keeps the address of the last response.
+	tc.proxyMu.Lock()
+	resp.ProxyHosts = []string{ProxyName(taskID)}
+	if tc.proxyAddr != "" {
+		resp.ProxyHosts = append(resp.ProxyHosts, tc.proxyAddr)
+	}
+	resp.ProxyRevision = tc.proxyStarted
+	tc.proxyMu.Unlock()
 	if err != nil && replaced && ctx.Err() == nil {
 		// This command did not fail on its own and the runner is not broken:
 		// the cleanup of another command had already removed the worker.
@@ -1811,15 +1999,20 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 	return resp, err
 }
 
-// containerAddr returns "" when the inspect fails. Only the proxy's name is
-// then kept out of task scope.
-func (b *DockerBackend) containerAddr(ctx context.Context, id, netName string) string {
+// containerAddr returns the container's address on netName and its start time
+// in Unix nanoseconds, or "" and 0 when the inspect fails. Without an address,
+// only the proxy's name is kept out of task scope until a later command of the
+// task reads it.
+func (b *DockerBackend) containerAddr(ctx context.Context, id, netName string) (string, int64) {
 	resp, err := b.dockerDo(ctx, http.MethodGet, "/containers/"+url.PathEscape(id)+"/json", nil)
 	if err != nil {
-		return ""
+		return "", 0
 	}
 	defer resp.Body.Close()
 	var info struct {
+		State struct {
+			StartedAt string `json:"StartedAt"`
+		} `json:"State"`
 		NetworkSettings struct {
 			Networks map[string]struct {
 				IPAddress string `json:"IPAddress"`
@@ -1827,9 +2020,13 @@ func (b *DockerBackend) containerAddr(ctx context.Context, id, netName string) s
 		} `json:"NetworkSettings"`
 	}
 	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&info) != nil {
-		return ""
+		return "", 0
 	}
-	return info.NetworkSettings.Networks[netName].IPAddress
+	var started int64
+	if t, err := time.Parse(time.RFC3339Nano, info.State.StartedAt); err == nil && t.Unix() > 0 {
+		started = t.UnixNano()
+	}
+	return info.NetworkSettings.Networks[netName].IPAddress, started
 }
 
 // execContainer runs one command in a container. landlockMode is the filesystem

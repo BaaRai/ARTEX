@@ -2375,7 +2375,9 @@ func (s *Server) updateTaskLLMProfiles(w http.ResponseWriter, r *http.Request) {
 var (
 	reURL               = regexp.MustCompile(`https?://[^\s'"]+`)
 	reIPPort            = regexp.MustCompile(`\b((?:\d{1,3}\.){3}\d{1,3})(?::(\d{1,5}))?`)
-	reDomain            = regexp.MustCompile(`\b((?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,})(?::(\d{1,5}))?`)
+	reIPv4PrefixedHost  = regexp.MustCompile(`\b(?:\d{1,3}\.){4}(?:[a-zA-Z0-9-]+\.)*(?:(?i:xn--)[a-zA-Z0-9-]+|[a-zA-Z]{2,})(?::\d{1,5})?(?:[/?#][^\s'"]*)?`)
+	reNameContinues     = regexp.MustCompile(`^\.?[a-zA-Z0-9_-]`)
+	reDomain            = regexp.MustCompile(`\b((?:[a-zA-Z0-9-]+\.)+(?:(?i:xn--)[a-zA-Z0-9-]+|[a-zA-Z]{2,}))(?::(\d{1,5}))?`)
 	androidPkgContextRe = regexp.MustCompile("(?i)(?:^|[\\s(\"'`/,;])(?:android|package(?:\\s+(?:id|name))?|application(?:\\s*id)?|apk|app|bundle)\\s*[:=]?\\s*[\"'`]?$")
 	// fileNameRe matches the common file names whose extension is also a TLD
 	// (notes.md, run.sh); hasWebDomainTLD already refuses .txt, .pdf and the like.
@@ -2490,6 +2492,36 @@ func trimURLTail(s string) string {
 	return s
 }
 
+// maskIPv4PrefixedHosts blanks host names that start with an IPv4 address, such
+// as 10.0.0.1.nip.io, with their port and path, so reIPPort finds no IP in them.
+// The length stays the same, so indexes are valid in the original text. Ranges
+// (10.0.0.1-20) are kept. With a single label after the address, only a port or
+// a path and a real TLD make it a host (10.0.0.1.com:8080): 10.0.0.1.Then is a
+// sentence and 10.0.0.1.md may be a file.
+//
+// A match after "@" (an email address), or one that ends inside a longer name
+// (10.0.0.1.foo.com1), is kept too.
+func maskIPv4PrefixedHosts(text string) string {
+	masked := []byte(text)
+	for _, r := range reIPv4PrefixedHost.FindAllStringIndex(text, -1) {
+		m := text[r[0]:r[1]]
+		host := m
+		if i := strings.IndexAny(m, ":/?#"); i >= 0 {
+			host = m[:i]
+		}
+		if strings.Count(host, ".") == 4 && (host == m || !hasWebDomainTLD(strings.ToLower(host))) {
+			continue
+		}
+		if strings.HasSuffix(text[:r[0]], "@") || (host == m && reNameContinues.MatchString(text[r[1]:min(r[1]+2, len(text))])) {
+			continue
+		}
+		for i := r[0]; i < r[1]; i++ {
+			masked[i] = ' '
+		}
+	}
+	return string(masked)
+}
+
 // parseTarget extracts a target (scheme, host, port) from free text, supporting
 // full URLs, IP[:port] and domain[:port]. ok=false when nothing parseable.
 func parseTarget(text string) (scheme, host string, port int, ok bool) {
@@ -2519,10 +2551,16 @@ var (
 	reNegation    = regexp.MustCompile(`(?i)\b(?:not|never|no|don't|except|exclud\w*|avoid|skip|without|out[ -]of[ -]scope)\b`)
 	// reExcludedTarget matches text that ends by excluding the next name itself,
 	// not an action on it: "do not use ", "exclude the host ", "exclude a.com and ".
-	reExcludedTarget = regexp.MustCompile(`(?i)\b(?:(?:not|never|don't)(?:\s+(?:use|test|target|touch|scan|attack|assess|visit|access|include))?|except|exclud\w*|avoid|skip|without|out[ -]of[ -]scope)(?:\s+(?:the|host|domain|site|url|testing|touching|scanning))*\s*:?\s*(?:(?:x{8,}|[^\s,]+\.[^\s,]+)(?:\s*,)?(?:\s*(?:and|or|&))?\s+)*(?:\*\.)?$`)
+	// Group 1 is a double negation ("do not exclude "), which excludes nothing.
+	reExcludedTarget = regexp.MustCompile(`(?i)\b(?:(?:not|never|don't)(?:\s+(?:use|test|target|touch|scan|attack|assess|visit|access|include))?|(\b(?:not|never|don't)\s+)?(?:except|exclud\w*|avoid|skip|without|out[ -]of[ -]scope))(?:\s+(?:the|host|domain|site|url|testing|touching|scanning))*\s*:?\s*(?:(?:x{8,}|[^\s,]+\.[^\s,]+)(?:\s*,)?(?:\s*(?:and|or|&))?\s+)*(?:\*\.)?$`)
+	// reExclusionEnd matches what may follow an excluded name. Anything else limits
+	// a part or an action: "do not test example.com/admin", "... at night".
+	reExclusionEnd = regexp.MustCompile(`(?i)^(?:[,;:!)]|\.?\s*$|\.\s|\s*\n|\s+[&-]|\s+(?:and|or|but|then|test|use|target)\b)`)
 	// reLocatedAt matches the text between a name and the URL it is served from:
-	// "login.do at http://...", "acme.com staging on https://...".
-	reLocatedAt = regexp.MustCompile(`(?i)^(?:\s+\w+)?\s+(?:at|on)\s+$`)
+	// "login.do at http://...", "acme.com staging, hosted on https://...".
+	reLocatedAt = regexp.MustCompile(`(?i)^(?:\s+\w+){0,2}(?:,\s+(?:hosted|served|running|deployed|available))?\s+(?:at|on)\s+$`)
+	// reProductName matches product names that look like a domain.
+	reProductName = regexp.MustCompile(`^(?:(?:asp|ado|vb)\.net|socket\.io)$`)
 )
 
 // contextWindow bounds how far back the parser looks for what introduces a name,
@@ -2542,8 +2580,9 @@ func lastClause(text string) string {
 }
 
 // targetCandidates extracts the web/network targets of a free text, best first:
-// its URLs, or without any its IPs, then its domains. A bare name before the first URL goes ahead of
-// the URLs only when the text calls it the target ("Full pentest of
+// its URLs, or without any its IPs, then its domains (an IPv4-prefixed host such
+// as 10.0.0.1.nip.io before the first IP puts the domains first). A bare name
+// before the first URL goes ahead of the URLs only when the text calls it the target ("Full pentest of
 // *.example.com. Resolve names with DoH at https://dns.google"), and then a URL
 // on that name still goes first. Any other name before a URL (a path, a file, a
 // product) is not a candidate. A name the text excludes ("do not test ...") is
@@ -2557,7 +2596,13 @@ func targetCandidates(text string, appScopes map[string]bool, androidTask bool) 
 	masked := []byte(text) // text with its URLs blanked, so their parts are not read as names or prose
 	clause := func(start int) string { return lastClause(string(masked[max(0, start-contextWindow):start])) }
 	negated := func(start int) bool { return reNegation.MatchString(clause(start)) }
-	excluded := func(start int) bool { return reExcludedTarget.MatchString(clause(start)) }
+	excluded := func(start, end int) bool {
+		if !negated(start) || !reExclusionEnd.MatchString(text[end:]) {
+			return false
+		}
+		m := reExcludedTarget.FindStringSubmatchIndex(clause(start))
+		return m != nil && m[2] < 0
+	}
 	var restricted []seedTarget // first candidates from a negated sentence
 	var named, excludedURL, excludedName *seedTarget
 	namedAt, firstURL := len(text), len(text)
@@ -2571,7 +2616,7 @@ func targetCandidates(text string, appScopes map[string]bool, androidTask bool) 
 		scheme := strings.ToLower(u.Scheme)
 		c := seedTarget{scheme, strings.ToLower(u.Hostname()), portOr(u.Port(), defaultPort(scheme)), raw}
 		switch {
-		case excluded(loc[0]):
+		case strings.Trim(u.Path, "/") == "" && excluded(loc[0], loc[0]+len(raw)):
 			if excludedURL == nil {
 				excludedURL = &c
 			}
@@ -2585,7 +2630,7 @@ func targetCandidates(text string, appScopes map[string]bool, androidTask bool) 
 		}
 	}
 	add := func(list *[]seedTarget, c seedTarget, start, end int) {
-		if excluded(start) {
+		if excluded(start, end) {
 			if excludedName == nil {
 				excludedName = &c
 			}
@@ -2598,12 +2643,21 @@ func targetCandidates(text string, appScopes map[string]bool, androidTask bool) 
 			return
 		}
 		*list = append(*list, c)
-		if start < min(namedAt, firstURL) && reNamedTarget.MatchString(clause(start)) &&
+		if start < min(namedAt, firstURL) && !reProductName.MatchString(c.host) && reNamedTarget.MatchString(clause(start)) &&
 			!reLocatedAt.MatchString(text[end:firstURL]) {
 			named, namedAt = &c, start
 		}
 	}
-	for _, m := range reIPPort.FindAllSubmatchIndex(masked, -1) {
+	noURLs := string(masked)
+	ipText := maskIPv4PrefixedHosts(noURLs)
+	ipAt, domainAt := -1, -1 // the first valid IP and the first domain
+	for _, m := range reIPPort.FindAllStringSubmatchIndex(ipText, -1) {
+		if net.ParseIP(text[m[2]:m[3]]) == nil {
+			continue
+		}
+		if ipAt < 0 {
+			ipAt = m[0]
+		}
 		port := 80
 		if m[4] >= 0 {
 			port = portOr(text[m[4]:m[5]], 80)
@@ -2621,16 +2675,23 @@ func targetCandidates(text string, appScopes map[string]bool, androidTask bool) 
 		if isExcludedDomainCandidate(text, m[2], m[3], c.host, portStr, appScopes, androidTask) {
 			continue
 		}
+		if domainAt < 0 {
+			domainAt = m[0]
+		}
 		add(&domains, c, m[0], m[1])
 	}
 	out := urls
 	if firstURL == len(text) {
-		out = append(ips, domains...)
+		out = slices.Concat(ips, domains)
+		// An IPv4-prefixed host before the first IP is the target, as in parseInitialGoalTarget.
+		if ipAt >= 0 && ipText[:ipAt] != noURLs[:ipAt] && domainAt >= 0 && domainAt < ipAt {
+			out = slices.Concat(domains, ips)
+		}
 	}
 	if named != nil {
 		first := *named
 		for _, u := range urls {
-			if u.host == named.host || strings.HasSuffix(u.host, "."+named.host) {
+			if (u.host == named.host || strings.HasSuffix(u.host, "."+named.host)) && !slices.Contains(restricted, u) {
 				first = u
 				break
 			}
@@ -3484,78 +3545,51 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "nothing to update: provide status/severity/name/vulnclass/report_state")
 		return
 	}
-	if body.Status != nil {
-		if !db.ValidFindingStatus(*body.Status) {
-			writeErr(w, 400, "bad status: "+*body.Status)
-			return
-		}
-		// Use the notifying variant: the status update and the "status-change push event" land in the same transaction,
-		// avoiding a window where the status changed but the push event was lost. Event-registration failure does not affect the status update,
-		// so it is only logged, not reported to the caller.
-		from, found, notified, err := s.m.pg.SetFindingStatusWithNotify(r.Context(), id, *body.Status)
-		if err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		if !found {
-			writeErr(w, 404, "finding not found")
-			return
-		}
-		if !notified && from != *body.Status {
-			log.Printf("[notify] status-change event not registered finding=%d %s→%s (status was updated)", id, from, *body.Status)
-		}
+	if body.Status != nil && !db.ValidFindingStatus(*body.Status) {
+		writeErr(w, 400, "bad status: "+*body.Status)
+		return
 	}
-	if body.ReportState != nil {
-		if !db.ValidFindingReportState(*body.ReportState) {
-			writeErr(w, 400, "bad report_state: "+*body.ReportState)
-			return
-		}
-		n, err := s.m.pg.SetFindingReportState(id, *body.ReportState)
-		if err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		if n == 0 {
-			writeErr(w, 404, "finding not found")
-			return
-		}
+	if body.ReportState != nil && !db.ValidFindingReportState(*body.ReportState) {
+		writeErr(w, 400, "bad report_state: "+*body.ReportState)
+		return
 	}
-	if body.Severity != nil {
-		if !db.ValidSeverity(*body.Severity) {
-			writeErr(w, 400, "bad severity: "+*body.Severity)
-			return
-		}
-		n, err := s.m.pg.SetFindingSeverity(id, *body.Severity)
-		if err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		if n == 0 {
-			writeErr(w, 404, "finding not found")
-			return
-		}
+	if body.Severity != nil && !db.ValidSeverity(*body.Severity) {
+		writeErr(w, 400, "bad severity: "+*body.Severity)
+		return
 	}
-	if body.Name != nil {
-		n, err := s.m.pg.SetFindingName(id, strings.TrimSpace(*body.Name))
-		if err != nil {
-			writeErr(w, 500, err.Error())
+	for _, f := range []struct {
+		key string
+		val *string
+	}{{"name", body.Name}, {"vulnclass", body.VulnClass}} {
+		if f.val == nil {
+			continue
+		}
+		// PostgreSQL text cannot hold a NUL byte.
+		if strings.ContainsRune(*f.val, 0) {
+			writeErr(w, 400, "bad "+f.key+": NUL byte not allowed")
 			return
 		}
-		if n == 0 {
-			writeErr(w, 404, "finding not found")
-			return
-		}
+		*f.val = strings.TrimSpace(*f.val)
 	}
-	if body.VulnClass != nil {
-		n, err := s.m.pg.SetFindingVulnClass(id, strings.TrimSpace(*body.VulnClass))
-		if err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		if n == 0 {
-			writeErr(w, 404, "finding not found")
-			return
-		}
+	// Every field, the node mirror and the "status-change push event" land in one transaction, so an error leaves
+	// nothing half-applied. Event-registration failure does not affect the update, so it is only logged.
+	from, found, notified, err := s.m.pg.PatchFinding(r.Context(), id, db.FindingPatch{
+		Status:      body.Status,
+		ReportState: body.ReportState,
+		Severity:    body.Severity,
+		Name:        body.Name,
+		VulnClass:   body.VulnClass,
+	})
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if !found {
+		writeErr(w, 404, "finding not found")
+		return
+	}
+	if body.Status != nil && !notified && from != *body.Status {
+		log.Printf("[notify] status-change event not registered finding=%d %s→%s (status was updated)", id, from, *body.Status)
 	}
 	f, err := s.m.pg.GetFinding(id)
 	if err != nil {

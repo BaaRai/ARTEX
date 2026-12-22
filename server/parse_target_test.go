@@ -1,7 +1,9 @@
 package server
 
 import (
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -37,6 +39,89 @@ func TestParseTargetURLFollowedByPunctuation(t *testing.T) {
 		if !ok || scheme != c.scheme || host != c.host || port != c.port {
 			t.Errorf("parseTarget(%q) = %q, %q, %d, %v; want %q, %q, %d, true",
 				c.text, scheme, host, port, ok, c.scheme, c.host, c.port)
+		}
+	}
+}
+
+func TestGoalHostWithIPv4PrefixIsNotTheIP(t *testing.T) {
+	cases := []struct{ target, host, targetURL string }{
+		{"10.0.0.1.nip.io:8080", "10.0.0.1.nip.io", "http://10.0.0.1.nip.io:8080"},
+		// With one label after the address, a port or a path shows that it is a host.
+		{"10.0.0.1.com:8080", "10.0.0.1.com", "http://10.0.0.1.com:8080"},
+		{"10.0.0.1.com:8080/login", "10.0.0.1.com", "http://10.0.0.1.com:8080/login"},
+		// An IP named after the host is not the target.
+		{"10.0.0.1.nip.io:8080 and 10.0.0.2", "10.0.0.1.nip.io", "http://10.0.0.1.nip.io:8080"},
+		// An IP in the path of that host is not the target.
+		{"10.0.0.1.nip.io:8080/192.168.1.5", "10.0.0.1.nip.io", "http://10.0.0.1.nip.io:8080/192.168.1.5"},
+		{"10.0.0.1.api.xn--p1ai:8080", "10.0.0.1.api.xn--p1ai", "http://10.0.0.1.api.xn--p1ai:8080"},
+		{"10.0.0.1.api.XN--P1AI:8080", "10.0.0.1.api.xn--p1ai", "http://10.0.0.1.api.xn--p1ai:8080"},
+	}
+	for _, c := range cases {
+		goal := "Audit " + c.target + " for SQL injection"
+		if scheme, host, port, ok := parseTarget(goal); !ok || scheme != "http" || host != c.host || port != 8080 {
+			t.Errorf("parseTarget(%q) = (%q, %q, %d, %v); want (http, %s, 8080, true)", goal, scheme, host, port, ok, c.host)
+		}
+		if kind, value, u, ok := parseInitialGoalTarget(goal, nil, false); !ok || kind != "subdomain" || value != c.host || u != c.targetURL {
+			t.Errorf("parseInitialGoalTarget(%q) = (%q, %q, %q, %v); want (subdomain, %s, %s, true)", goal, kind, value, u, ok, c.host, c.targetURL)
+		}
+	}
+}
+
+// A long dotted run must be scanned once, not once per IPv4 match in it. The
+// linear scan takes milliseconds; the quadratic one takes far over the limit.
+func TestGoalLongDottedRunIsLinear(t *testing.T) {
+	host := strings.Repeat("1.1.1.1.", 32<<10) + "nip.io"
+	start := time.Now()
+	if _, got, port, ok := parseTarget(host + ":8080"); !ok || got != host || port != 8080 {
+		t.Errorf("parseTarget: got a %d-byte host, port %d, %v; want the full %d-byte host on 8080", len(got), port, ok, len(host))
+	}
+	if kind, got, _, ok := parseInitialGoalTarget(host+":8080", nil, false); !ok || kind != "subdomain" || got != host {
+		t.Errorf("parseInitialGoalTarget: got kind %q, a %d-byte host, %v; want the full %d-byte host", kind, len(got), ok, len(host))
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Errorf("parsing a %d-byte goal took %v", len(host), d)
+	}
+}
+
+func TestGoalTargetIPv4Controls(t *testing.T) {
+	cases := []struct {
+		text      string
+		scheme    string
+		host      string
+		port      int
+		kind      string
+		targetURL string
+	}{
+		{"Audit 10.0.0.1 for SQL injection", "http", "10.0.0.1", 80, "ip", "http://10.0.0.1"},
+		{"Audit 10.0.0.1:8080 for SQL injection", "http", "10.0.0.1", 8080, "ip", "http://10.0.0.1:8080"},
+		{"Audit 10.0.0.1.", "http", "10.0.0.1", 80, "ip", "http://10.0.0.1"},
+		{"Audit http://10.0.0.1/ for XSS", "http", "10.0.0.1", 80, "ip", "http://10.0.0.1/"},
+		{"Scan 10.0.0.1-10.0.0.20", "http", "10.0.0.1", 80, "ip", "http://10.0.0.1"},
+		{"Scan 10.0.0.1-20", "http", "10.0.0.1", 80, "ip", "http://10.0.0.1"},
+		{"Scan 10.0.0.1:8080-8090", "http", "10.0.0.1", 8080, "ip", "http://10.0.0.1:8080"},
+		{"Audit 10.0.0.1.Then report", "http", "10.0.0.1", 80, "ip", "http://10.0.0.1"},
+		{"Read 10.0.0.1.md", "http", "10.0.0.1", 80, "ip", "http://10.0.0.1"},
+		{"Audit 10.0.0.2 and 10.0.0.1.nip.io", "http", "10.0.0.2", 80, "ip", "http://10.0.0.2"},
+		{"Audit 10.0.0.1.foo.notatld and 10.0.0.2", "http", "10.0.0.2", 80, "ip", "http://10.0.0.2"},
+		{"Audit 10.0.0.1.foo.notatld and 10.0.0.2:8080 and example.com:9090", "http", "10.0.0.2", 8080, "ip", "http://10.0.0.2:8080"},
+		// A match that ends inside a longer name is not a host.
+		{"Audit 10.0.0.1.foo.com1", "http", "10.0.0.1", 80, "ip", "http://10.0.0.1"},
+		{"Audit 10.0.0.1.foo.com-2", "http", "10.0.0.1", 80, "ip", "http://10.0.0.1"},
+		{"Audit 10.0.0.1.foo.com.c0m", "http", "10.0.0.1", 80, "ip", "http://10.0.0.1"},
+		{"Mail bob@10.0.0.1.nip.io about 10.0.0.2", "http", "10.0.0.1", 80, "ip", "http://10.0.0.1"},
+		// An invalid IP does not hide the domain after it.
+		{"Audit 10.0.0.1.foo.notatld and 999.999.999.999 and example.com", "https", "example.com", 443, "subdomain", "https://example.com"},
+	}
+	for _, c := range cases {
+		scheme, host, port, ok := parseTarget(c.text)
+		if !ok || scheme != c.scheme || host != c.host || port != c.port {
+			t.Errorf("parseTarget(%q) = (%q, %q, %d, %v); want (%q, %q, %d, true)",
+				c.text, scheme, host, port, ok, c.scheme, c.host, c.port)
+		}
+		kind, value, u, ok := parseInitialGoalTarget(c.text, nil, false)
+		if !ok || kind != c.kind || value != c.host || u != c.targetURL {
+			t.Errorf("parseInitialGoalTarget(%q) = (%q, %q, %q, %v); want (%q, %q, %q, true)",
+				c.text, kind, value, u, ok, c.kind, c.host, c.targetURL)
 		}
 	}
 }
@@ -144,7 +229,18 @@ func TestParseTargetPrefersURLOverIncidentalNames(t *testing.T) {
 		{"Exclude https://a.example.org, https://b.example.org; test https://shop.example.com", "https", "shop.example.com", 443},
 		{"Exclude a.example.org and b.example.org; test shop.example.com", "https", "shop.example.com", 443},
 		{"Exclude *.example.org and test https://shop.example.com", "https", "shop.example.com", 443},
+		// A limit on an action or a part, or a double negation, excludes no host.
+		{"Do not test https://example.com/admin. Resolver https://dns.google", "https", "example.com", 443},
+		{"Do not scan https://example.com at night; resolver https://dns.google", "https", "example.com", 443},
+		{"Do not exclude https://example.com; resolver https://dns.google", "https", "example.com", 443},
+		{"Do not scan example.com at night; report to ops.example.org", "https", "example.com", 443},
+		{"Target example.com:8443; do not touch https://example.com/admin", "https", "example.com", 8443},
+		// A name served from the URL, or a product, is not the target.
+		{"Target example.com staging environment at https://staging.example.org", "https", "staging.example.org", 443},
+		{"Target the staging.example.com login, hosted at https://shop.example.org", "https", "shop.example.org", 443},
+		{"Target ASP.NET application https://shop.example.com", "https", "shop.example.com", 443},
 		// A name the text calls the target wins over a later reference URL.
+		{"Target 10.0.0.1.nip.io:8080; docs at https://docs.example.org", "http", "10.0.0.1.nip.io", 8080},
 		{"Full pentest of *.example.co.th. Resolve names with DoH at https://dns.google/resolve.", "https", "example.co.th", 443},
 		{"Target example.com; use https://crt.sh for OSINT", "https", "example.com", 443},
 		{"Target 10.0.0.5:8080, check https://example.org later", "http", "10.0.0.5", 8080},

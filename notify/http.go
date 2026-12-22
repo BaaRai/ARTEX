@@ -98,10 +98,13 @@ func checkDeliveryDial(endpoint, address string) error {
 	if err != nil {
 		return fmt.Errorf("cannot parse target address %q", host)
 	}
+	// A metadata endpoint is refused before any allowance is considered: it is
+	// not inside the overlay prefixes (the IPv6 ones are unique-local), so an
+	// exception or the local-targets escape hatch must not reach it either.
+	if managementnet.IsMetadata(addr) {
+		return errors.New("refusing delivery to a protected metadata address")
+	}
 	if managementnet.Contains(addr) {
-		if managementnet.IsMetadata(addr) {
-			return errors.New("refusing delivery to a protected metadata address")
-		}
 		if !privateEndpointAllowed(endpoint) {
 			return fmt.Errorf("refusing delivery to a protected management network (configure an exact host:port in %s for a self-hosted integration)", PrivateEndpointsEnv)
 		}
