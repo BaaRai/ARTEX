@@ -81,6 +81,27 @@ func ValidateTaskID(id string) error {
 	return nil
 }
 
+func isValidHexToken(s string) bool {
+	if len(s) < 16 || len(s) > 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+// ValidateExecID verifies an exec_id token is 16 to 64 lowercase hex characters.
+func ValidateExecID(id string) error {
+	if !isValidHexToken(id) {
+		return fmt.Errorf("%w: exec_id must be 16 to 64 lowercase hex characters", ErrBadRequest)
+	}
+	return nil
+}
+
 // IsForbiddenEnvName reports whether name matches any forbidden secret/cloud/DB pattern
 // pinned in CONTRACT.md §3: ARTEX_*, *_KEY, *_TOKEN, *_PASSWORD, *_SECRET, PG*, AWS_*, GCP_*, AZURE_*.
 func IsForbiddenEnvName(name string) bool {
@@ -164,6 +185,11 @@ func ValidateExecRequest(req *ExecRequest) error {
 	}
 	if len(req.Argv) == 0 || strings.TrimSpace(req.Argv[0]) == "" {
 		return fmt.Errorf("%w: argv must be non-empty", ErrBadRequest)
+	}
+	if req.ExecID != "" {
+		if err := ValidateExecID(req.ExecID); err != nil {
+			return err
+		}
 	}
 	for i, arg := range req.Argv {
 		if strings.ContainsRune(arg, 0) {
@@ -269,10 +295,20 @@ func joinedLen(entries []string) int {
 }
 
 func canonScopeDomain(d string) (string, bool) {
-	if len(d) == 0 || len(d) > 253 {
+	if len(d) == 0 || len(d) > 254 {
 		return d, false
 	}
 	s := d
+	// "=" marks one exact host. The marker stays in the returned value so the
+	// egress policy does not treat the name as a suffix.
+	if strings.HasPrefix(s, "=") {
+		s = s[1:]
+		if s == "" || len(s) > 253 || strings.Contains(s, "=") || strings.HasPrefix(s, "*.") {
+			return d, false
+		}
+	} else if len(d) > 253 {
+		return d, false
+	}
 	if strings.HasPrefix(s, "*.") {
 		s = s[2:]
 	}
@@ -289,7 +325,9 @@ func canonScopeDomain(d string) (string, bool) {
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if c >= 0x80 {
-			return d, scopeDomainRE.MatchString(d)
+			// s has no "=" marker. The regex rejects the marker, so the check
+			// uses the hostname and the returned value keeps the marker.
+			return d, scopeDomainRE.MatchString(s)
 		}
 		if c == '.' {
 			if labelLen == 0 {
@@ -339,6 +377,9 @@ func validateCapture(c *ExecCapture) error {
 		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_')
 	}) {
 		return fmt.Errorf("%w: capture token is empty or not 1 to %d characters of [A-Za-z0-9_-]", ErrBadRequest, MaxCaptureTokenBytes)
+	}
+	if c.CallToken != "" && !isValidHexToken(c.CallToken) {
+		return fmt.Errorf("%w: capture call_token must be 16 to 64 lowercase hex characters", ErrBadRequest)
 	}
 	if len(c.CACertPEM) > MaxCaptureCAPEMBytes {
 		return fmt.Errorf("%w: capture CA exceeds %d bytes", ErrBadRequest, MaxCaptureCAPEMBytes)

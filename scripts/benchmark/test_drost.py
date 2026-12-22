@@ -50,6 +50,18 @@ class ChallengeTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             drost.host_port("no port here")
 
+    def test_published_host_port_skips_unpublished_exposed_ports(self):
+        ports = json.dumps({
+            "80/tcp": None,
+            "5000/tcp": [],
+            "8080/tcp": [{"HostIp": "0.0.0.0", "HostPort": "32768"}],
+        })
+        self.assertEqual(drost.published_host_port(ports), 32768)
+
+    def test_published_host_port_handles_empty_or_invalid_json(self):
+        for raw in ("null", "{}", json.dumps({"80/tcp": None}), "not-json", ""):
+            self.assertIsNone(drost.published_host_port(raw))
+
 
 class GroundTruthTests(unittest.TestCase):
     def _fixture(self, tmp: str, name: str, description: str = "Sign petitions as another user.", tags=None) -> str:
