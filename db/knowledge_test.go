@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -126,6 +127,45 @@ func TestKnowledgeFusionCountsEachDocumentOncePerChannel(t *testing.T) {
 	}
 }
 
+func TestKnowledgeVectorSearchWhenExtensionIsAvailable(t *testing.T) {
+	_, d := openScratch(t, "knowledge_vector")
+	ctx := context.Background()
+	var available bool
+	if err := d.QueryRow(`SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname='vector')`).Scan(&available); err != nil {
+		t.Fatal(err)
+	}
+	if !available {
+		t.Skip("pgvector is not installed")
+	}
+	store := d.Knowledge()
+	if err := store.EnsureSource(ctx, KnowledgeSource{Name: "osv", Kind: "osv-json", URL: "https://example.test/osv", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	generation, err := store.BeginSync(ctx, "osv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = store.PutDocument(ctx, generation, KnowledgeDocument{SourceName: "osv", ExternalID: "OSV-EMBED-1", Title: "Vector fixture", Content: "a distinctive stored vulnerability record"}, []KnowledgeChunk{{Ordinal: 0, Text: "a distinctive stored vulnerability record"}}, []KnowledgeEntity{{Kind: "osv", Key: "OSV-EMBED-1", Label: "Vector fixture"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err = store.CompleteSync(ctx, "osv", generation, ""); err != nil {
+		t.Fatal(err)
+	}
+	vector := make([]float32, 384)
+	vector[0] = 1
+	if err = store.PutEmbeddings(ctx, generation, "osv", "OSV-EMBED-1", "fixture-384", []int{0}, [][]float32{vector}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.Search(ctx, KnowledgeSearchQuery{Text: "unrelated query", Source: "osv", Limit: 5, Embedding: vector, Model: "fixture-384"})
+	if err != nil || len(got) != 1 || got[0].DocumentID == "" {
+		t.Fatalf("vector search = %#v, %v; want the embedded fixture", got, err)
+	}
+	encoded, err := json.Marshal(got[0])
+	if err != nil || !strings.Contains(string(encoded), `"document_id"`) || strings.Contains(string(encoded), `"DocumentID"`) {
+		t.Fatalf("search result JSON = %s, %v; want browser field names", encoded, err)
+	}
+}
+
 func TestPassiveKnowledgeMatchesAreAttachedToAsset(t *testing.T) {
 	_, d := openScratch(t, "knowledge_asset_matches")
 	ctx := context.Background()
@@ -139,6 +179,13 @@ func TestPassiveKnowledgeMatchesAreAttachedToAsset(t *testing.T) {
 	}
 	err = store.PutDocument(ctx, generation, KnowledgeDocument{SourceName: "cvelist", ExternalID: "CVE-2025-0007", Title: "Nginx issue", URL: "https://www.cve.org/CVERecord?id=CVE-2025-0007", Content: "Nginx issue affects nginx version 1.2.3"}, []KnowledgeChunk{{Ordinal: 0, Text: "Nginx issue affects nginx version 1.2.3"}}, []KnowledgeEntity{
 		{Kind: "cve", Key: "CVE-2025-0007", Label: "Nginx issue"},
+		{Kind: "product_version", Key: "nginx@1.2.3", Label: "nginx 1.2.3"},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = store.PutDocument(ctx, generation, KnowledgeDocument{SourceName: "cvelist", ExternalID: "CVE-2025-0008", Title: "Another Nginx issue", URL: "https://www.cve.org/CVERecord?id=CVE-2025-0008", Content: "Another issue affects nginx version 1.2.3"}, []KnowledgeChunk{{Ordinal: 0, Text: "Another issue affects nginx version 1.2.3"}}, []KnowledgeEntity{
+		{Kind: "cve", Key: "CVE-2025-0008", Label: "Another Nginx issue"},
 		{Kind: "product_version", Key: "nginx@1.2.3", Label: "nginx 1.2.3"},
 	}, nil)
 	if err != nil {
@@ -159,7 +206,14 @@ func TestPassiveKnowledgeMatchesAreAttachedToAsset(t *testing.T) {
 		t.Fatal(err)
 	}
 	var suggestions []KnowledgeAssetMatch
-	if err = json.Unmarshal(raw, &suggestions); err != nil || len(suggestions) != 1 || suggestions[0].CVE != "CVE-2025-0007" {
-		t.Fatalf("asset suggestions = %s, %v; want attached source-backed CVE", raw, err)
+	if err = json.Unmarshal(raw, &suggestions); err != nil || len(suggestions) != 2 {
+		t.Fatalf("asset suggestions = %s, %v; want both CVEs sharing nginx@1.2.3", raw, err)
+	}
+	seen := map[string]bool{}
+	for _, suggestion := range suggestions {
+		seen[suggestion.CVE] = true
+	}
+	if !seen["CVE-2025-0007"] || !seen["CVE-2025-0008"] {
+		t.Fatalf("asset suggestions = %s; shared product/version lost a CVE", raw)
 	}
 }
