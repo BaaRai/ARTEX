@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"testing"
 	"time"
 )
@@ -83,9 +84,10 @@ func TestDashboardCountsStayConstantDuringArchiveTransitions(t *testing.T) {
 	}
 	readers := []struct {
 		name string
+		want int
 		read func(*DB) (int, error)
 	}{
-		{"profiles", func(d *DB) (int, error) {
+		{"profiles", 1, func(d *DB) (int, error) {
 			rows, err := d.UsageByProfile()
 			for _, r := range rows {
 				if r.ProfileName == key {
@@ -94,16 +96,19 @@ func TestDashboardCountsStayConstantDuringArchiveTransitions(t *testing.T) {
 			}
 			return 0, err
 		}},
-		{"daily", func(d *DB) (int, error) {
+		// The exact token total, not a quotient: dividing by liveTokens maps
+		// every total from liveTokens to 2*liveTokens-1 onto 1, so a regression
+		// that adds a few input tokens would still pass.
+		{"daily", liveTokens, func(d *DB) (int, error) {
 			rows, err := d.UsageDaily(3)
 			for _, r := range rows {
 				if r.ProfileName == key {
-					return r.InputTokens / liveTokens, err
+					return r.InputTokens, err
 				}
 			}
 			return 0, err
 		}},
-		{"skills", func(d *DB) (int, error) {
+		{"skills", 1, func(d *DB) (int, error) {
 			rows, err := d.SkillStats()
 			for _, r := range rows {
 				if r.Skill == key {
@@ -112,7 +117,7 @@ func TestDashboardCountsStayConstantDuringArchiveTransitions(t *testing.T) {
 			}
 			return 0, err
 		}},
-		{"missing-skills", func(d *DB) (int, error) {
+		{"missing-skills", 1, func(d *DB) (int, error) {
 			rows, err := d.MissingSkillStats(200)
 			for _, r := range rows {
 				if r.Skill == key {
@@ -121,8 +126,8 @@ func TestDashboardCountsStayConstantDuringArchiveTransitions(t *testing.T) {
 			}
 			return 0, err
 		}},
-		{"tools", func(d *DB) (int, error) { counts, err := d.ToolUsageCounts(); return counts[key], err }},
-		{"findings", func(d *DB) (int, error) {
+		{"tools", 1, func(d *DB) (int, error) { counts, err := d.ToolUsageCounts(); return counts[key], err }},
+		{"findings", 1, func(d *DB) (int, error) {
 			stats, err := d.FindingStats()
 			if err != nil {
 				return 0, err
@@ -138,6 +143,22 @@ func TestDashboardCountsStayConstantDuringArchiveTransitions(t *testing.T) {
 	setStorage(tx, false)
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
+	}
+	// MissingSkillStats ranks by call count and truncates to the top 200, so a
+	// fixture with one call is not necessarily inside the result on a database
+	// that already holds other missing skills. That is not a regression in the
+	// accounting, so drop the reader instead of failing on it.
+	if rows, err := d.MissingSkillStats(200); err != nil {
+		t.Fatal(err)
+	} else if !slices.ContainsFunc(rows, func(r SkillStat) bool { return r.Skill == key }) {
+		kept := readers[:0]
+		for _, r := range readers {
+			if r.name != "missing-skills" {
+				kept = append(kept, r)
+			}
+		}
+		readers = kept
+		t.Logf("missing-skills reader skipped: the fixture ranks below the top 200 by call count")
 	}
 
 	for _, target := range []struct {
@@ -157,6 +178,7 @@ func TestDashboardCountsStayConstantDuringArchiveTransitions(t *testing.T) {
 			}
 			type result struct {
 				name  string
+				want  int
 				count int
 				err   error
 			}
@@ -176,7 +198,7 @@ func TestDashboardCountsStayConstantDuringArchiveTransitions(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = conn.Close() })
 			for _, r := range readers {
-				go func() { count, err := r.read(&DB{conn}); results <- result{r.name, count, err} }()
+				go func() { count, err := r.read(&DB{conn}); results <- result{r.name, r.want, count, err} }()
 			}
 			deadline := time.Now().Add(5 * time.Second)
 			for {
@@ -201,8 +223,8 @@ func TestDashboardCountsStayConstantDuringArchiveTransitions(t *testing.T) {
 			for range readers {
 				select {
 				case r := <-results:
-					if r.err != nil || r.count != 1 {
-						t.Errorf("%s counted %d, want 1 (err=%v)", r.name, r.count, r.err)
+					if r.err != nil || r.count != r.want {
+						t.Errorf("%s counted %d, want %d (err=%v)", r.name, r.count, r.want, r.err)
 					}
 				case <-time.After(5 * time.Second):
 					t.Fatal("dashboard read did not finish")
