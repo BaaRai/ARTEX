@@ -137,6 +137,15 @@ RE_JAVA_REQ_METHOD = re.compile(
 RE_JAVA_METHOD = re.compile(
     r"\b(?:public|protected|private)\s+[\w<>\[\], ?]+\s+([A-Za-z_][A-Za-z0-9_]*)\s*\("
 )
+# A line that ends the previous declaration: a statement, a block's braces or an
+# empty body. The "{" of an annotation array follows "(" or "=".
+RE_JAVA_STATEMENT_END = re.compile(
+    r";|^\{|^\}(?:[^)]|$)|[^(=\s]\s*\{$|\)[^\"]*\{\s*\}"
+)
+RE_JAVA_CLASS_PROTECTED = re.compile(r"@(?:PreAuthorize|Secured|RolesAllowed)\b")
+RE_JAVA_OPEN_ACCESS = re.compile(
+    r"\b(?:permitall|is_authenticated_anonymously)\b", re.IGNORECASE
+)
 
 RE_PHP_ROUTE = re.compile(
     r"\bRoute::(get|post|put|delete|patch|any|match)\s*\(\s*[\"']([^\"']+)[\"']([^;\n]*)"
@@ -152,11 +161,12 @@ RE_PARAM_BRACKETS = re.compile(
 RE_PARAM_NAMED = re.compile(r"\(\?P<([A-Za-z_][A-Za-z0-9_]*)>")
 
 RE_AUTH_PROTECTED = re.compile(
-    r"\b(require_?auth|auth_?required|login_?required|jwt_?required|permission_?required|"
+    r"(?:\b(?:require_?auth|auth_?required|login_?required|jwt_?required|permission_?required|"
     r"authmiddleware|authenticate|isauthenticated|is_authenticated|isadmin|is_admin|"
-    r"preauthorize|@secured|@rolesallowed|verify_?token|verify_?jwt|getserversession|"
+    r"preauthorize|verify_?token|verify_?jwt|getserversession|"
     r"getsession|get_current_user|current_user|currentuser|securitycontextholder|"
-    r"passport\.authenticate|auth:sanctum|auth:api|middleware\(['\"]auth|protect|checkrole|authorize)\b",
+    r"passport\.authenticate|auth:sanctum|auth:api|middleware\(['\"]auth|protect|checkrole|authorize)|"
+    r"@(?:secured|rolesallowed))\b",
     re.IGNORECASE,
 )
 RE_AUTH_PUBLIC = re.compile(
@@ -510,19 +520,60 @@ def python_auth_ctx(lines: list[str], idx: int) -> str:
     return "\n".join(lines[start : end + 1])
 
 
+def java_annotations_above(lines: list[str], idx: int) -> str:
+    """Lines between the previous statement or block and the declaration at idx,
+    without comments. An annotation may span lines."""
+    above: list[str] = []
+    for j in range(idx - 1, max(-1, idx - 31), -1):
+        tr = lines[j].strip()
+        if is_comment("java", tr):
+            continue
+        if RE_JAVA_STATEMENT_END.search(tr):
+            break
+        above.append(tr)
+    return "\n".join(reversed(above))
+
+
 def java_auth_ctx(lines: list[str], idx: int) -> str:
-    start = idx
-    while start > 0 and lines[start - 1].strip().startswith("@"):
-        start -= 1
-    end = idx
+    ctx = [java_annotations_above(lines, idx), lines[idx]]
     for j in range(idx + 1, min(len(lines), idx + 7)):
         tr = lines[j].strip()
         if not tr:
             break
-        end = j
+        if is_comment("java", tr):
+            continue
+        ctx.append(lines[j])
         if "{" in tr:
             break
-    return "\n".join(lines[start : end + 1])
+    return "\n".join(ctx)
+
+
+def java_class_auth(lines: list[str], idx: int) -> str:
+    """Classify the annotations of the class declared at idx. Only access
+    annotations count: the words the route heuristics look for also appear in
+    class names and API descriptions."""
+    ctx = java_annotations_above(lines, idx)
+    m = RE_JAVA_CLASS.search(lines[idx])
+    if m:
+        ctx += "\n" + lines[idx][: m.start()]
+    if RE_JAVA_OPEN_ACCESS.search(ctx):
+        return "public"
+    if RE_JAVA_CLASS_PROTECTED.search(ctx):
+        return "protected"
+    return "unknown"
+
+
+def classify_java_auth(route_path: str, ctx: str, class_hint: str) -> str:
+    """Apply the precedence of Spring Security: the method's own annotations, then
+    those of its class. The path decides only without both."""
+    if RE_JAVA_OPEN_ACCESS.search(ctx):
+        return "public"
+    hint = classify_auth("", ctx)
+    if hint != "unknown":
+        return hint
+    if class_hint != "unknown":
+        return class_hint
+    return classify_auth(route_path, "")
 
 
 def php_auth_ctx(lines: list[str], idx: int) -> str:
@@ -840,8 +891,9 @@ def extract_routes(lang: str, rel_path: str, lines: list[str]) -> list[dict[str,
                     }
                 )
     elif lang == "java":
-        class_stack: list[tuple[int, str]] = []
+        class_stack: list[tuple[int, str, str]] = []
         pending_class_prefix = ""
+        pending_class_auth = "unknown"
         awaiting_class_brace = False
         awaiting_class_depth = 0
         brace_depth = 0
@@ -860,8 +912,9 @@ def extract_routes(lang: str, rel_path: str, lines: list[str]) -> list[dict[str,
             depth_before = brace_depth
 
             if RE_JAVA_CLASS.search(line):
+                pending_class_auth = java_class_auth(lines, i)
                 if opens > 0:
-                    class_stack.append((depth_before, pending_class_prefix))
+                    class_stack.append((depth_before, pending_class_prefix, pending_class_auth))
                     pending_class_prefix = ""
                     awaiting_class_brace = False
                 else:
@@ -873,7 +926,9 @@ def extract_routes(lang: str, rel_path: str, lines: list[str]) -> list[dict[str,
                 continue
 
             if awaiting_class_brace and opens > 0:
-                class_stack.append((awaiting_class_depth, pending_class_prefix))
+                class_stack.append(
+                    (awaiting_class_depth, pending_class_prefix, pending_class_auth)
+                )
                 pending_class_prefix = ""
                 awaiting_class_brace = False
 
@@ -891,7 +946,7 @@ def extract_routes(lang: str, rel_path: str, lines: list[str]) -> list[dict[str,
                         rm = RE_JAVA_REQ_METHOD.search(args)
                         if rm:
                             method = rm.group(1)
-                    combined = class_stack[-1][1] if class_stack else ""
+                    _, combined, class_auth = class_stack[-1] if class_stack else (0, "", "unknown")
                     if sub_path:
                         if combined and not combined.endswith("/") and not sub_path.startswith("/"):
                             combined += "/"
@@ -910,7 +965,9 @@ def extract_routes(lang: str, rel_path: str, lines: list[str]) -> list[dict[str,
                             "file": rel_path,
                             "line": i + 1,
                             "handler": handler,
-                            "auth_hint": classify_auth(rpath, java_auth_ctx(lines, i)),
+                            "auth_hint": classify_java_auth(
+                                rpath, java_auth_ctx(lines, i), class_auth
+                            ),
                         }
                     )
 

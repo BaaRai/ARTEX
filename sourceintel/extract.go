@@ -9,6 +9,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -386,6 +387,12 @@ var (
 	reJavaMethodDecl  = regexp.MustCompile(`\b(?:public|protected|private)\s+[\w<>\[\], ?]+\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
 	reJavaPathAttrVal = regexp.MustCompile(`(?:path|value)\s*=\s*(?:\{\s*)?"([^"]*)"`)
 
+	// A line that ends the previous declaration: a statement, a block's braces or
+	// an empty body. The "{" of an annotation array follows "(" or "=".
+	reJavaStatementEnd   = regexp.MustCompile(`;|^\{|^\}(?:[^)]|$)|[^(=\s]\s*\{$|\)[^"]*\{\s*\}`)
+	reJavaClassProtected = regexp.MustCompile(`@(?:PreAuthorize|Secured|RolesAllowed)\b`)
+	reJavaOpenAccess     = regexp.MustCompile(`(?i)\b(?:permitall|is_authenticated_anonymously)\b`)
+
 	// PHP: Laravel / Slim Route::verb.
 	rePHPRoute = regexp.MustCompile(`\bRoute::(get|post|put|delete|patch|any|match)\s*\(\s*["']([^"']+)["']([^;\n]*)`)
 
@@ -397,7 +404,7 @@ var (
 	reParamNamedRe  = regexp.MustCompile(`\(\?P<([A-Za-z_][A-Za-z0-9_]*)>`)
 
 	// Auth classification heuristics.
-	reAuthProtected = regexp.MustCompile(`(?i)\b(require_?auth|auth_?required|login_?required|jwt_?required|permission_?required|authmiddleware|authenticate|isauthenticated|is_authenticated|isadmin|is_admin|preauthorize|@secured|@rolesallowed|verify_?token|verify_?jwt|getserversession|getsession|get_current_user|current_user|currentuser|securitycontextholder|passport\.authenticate|auth:sanctum|auth:api|middleware\(['"]auth|protect|checkrole|authorize)\b`)
+	reAuthProtected = regexp.MustCompile(`(?i)(?:\b(?:require_?auth|auth_?required|login_?required|jwt_?required|permission_?required|authmiddleware|authenticate|isauthenticated|is_authenticated|isadmin|is_admin|preauthorize|verify_?token|verify_?jwt|getserversession|getsession|get_current_user|current_user|currentuser|securitycontextholder|passport\.authenticate|auth:sanctum|auth:api|middleware\(['"]auth|protect|checkrole|authorize)|@(?:secured|rolesallowed))\b`)
 	reAuthPublic    = regexp.MustCompile(`(?i)\b(allow_?anonymous|allowany|permitall|public_?route|no_?auth|skip_?auth)\b`)
 	rePublicPath    = regexp.MustCompile(`(?i)^(?:/api(?:/v\d+)?)?/(?:healthz?|readyz?|ping|status|login|signin|register|signup|forgot[-_]?password|reset[-_]?password|public|docs|openapi|swagger)(?:/|$)`)
 	reSensitivePath = regexp.MustCompile(`(?i)/(?:admin|auth|login|token|session|role|permission|user|account|profile|order|invoice|payment|billing|transfer|checkout|refund|coupon|credit|internal|settings|secret|key)(?:/|$)`)
@@ -540,28 +547,73 @@ func pythonRouteAuthContext(lines []string, idx int) string {
 	return strings.Join(lines[start:end+1], "\n")
 }
 
-func javaRouteAuthContext(lines []string, idx int) string {
-	start := idx
-	for start > 0 {
-		prev := strings.TrimSpace(lines[start-1])
-		if strings.HasPrefix(prev, "@") {
-			start--
+// javaAnnotationsAbove returns the lines between the previous statement or block
+// and the declaration at idx, without comments. An annotation may span lines.
+func javaAnnotationsAbove(lines []string, idx int) string {
+	const maxLines = 30
+	var above []string
+	for j := idx - 1; j >= 0 && j >= idx-maxLines; j-- {
+		tr := strings.TrimSpace(lines[j])
+		if tr == "" || isCommentLine("java", tr) {
 			continue
 		}
-		break
+		if reJavaStatementEnd.MatchString(tr) {
+			break
+		}
+		above = append(above, tr)
 	}
-	end := idx
+	slices.Reverse(above)
+	return strings.Join(above, "\n")
+}
+
+func javaRouteAuthContext(lines []string, idx int) string {
+	ctx := []string{javaAnnotationsAbove(lines, idx), lines[idx]}
 	for j := idx + 1; j < len(lines) && j <= idx+6; j++ {
 		tr := strings.TrimSpace(lines[j])
 		if tr == "" {
 			break
 		}
-		end = j
+		if isCommentLine("java", tr) {
+			continue
+		}
+		ctx = append(ctx, lines[j])
 		if strings.Contains(tr, "{") {
 			break
 		}
 	}
-	return strings.Join(lines[start:end+1], "\n")
+	return strings.Join(ctx, "\n")
+}
+
+// javaClassAuthHint classifies the annotations of the class declared at idx. It
+// accepts only access annotations: the words the route heuristics look for also
+// appear in class names and API descriptions.
+func javaClassAuthHint(lines []string, idx int) string {
+	ctx := javaAnnotationsAbove(lines, idx)
+	if loc := reJavaClassDecl.FindStringIndex(lines[idx]); loc != nil {
+		ctx += "\n" + lines[idx][:loc[0]]
+	}
+	switch {
+	case reJavaOpenAccess.MatchString(ctx):
+		return AuthHintPublic
+	case reJavaClassProtected.MatchString(ctx):
+		return AuthHintProtected
+	}
+	return AuthHintUnknown
+}
+
+// classifyJavaAuthHint applies the precedence of Spring Security: the method's
+// own annotations, then those of its class. The path decides only without both.
+func classifyJavaAuthHint(routePath, ctx, classHint string) string {
+	if reJavaOpenAccess.MatchString(ctx) {
+		return AuthHintPublic
+	}
+	if hint := classifyAuthHint("", ctx); hint != AuthHintUnknown {
+		return hint
+	}
+	if classHint != AuthHintUnknown {
+		return classHint
+	}
+	return classifyAuthHint(routePath, "")
 }
 
 func phpRouteAuthContext(lines []string, idx int) string {
@@ -997,9 +1049,11 @@ func extractJavaRoutes(relPath string, lines []string) []SourceRoute {
 	type javaClassScope struct {
 		startDepth int
 		prefix     string
+		authHint   string
 	}
 	var classStack []javaClassScope
 	pendingClassPrefix := ""
+	pendingClassAuth := AuthHintUnknown
 	awaitingClassBrace := false
 	awaitingClassDepth := 0
 	braceDepth := 0
@@ -1023,11 +1077,11 @@ func extractJavaRoutes(relPath string, lines []string) []SourceRoute {
 		return ""
 	}
 
-	activePrefix := func() string {
+	activeClass := func() javaClassScope {
 		if len(classStack) == 0 {
-			return ""
+			return javaClassScope{authHint: AuthHintUnknown}
 		}
-		return classStack[len(classStack)-1].prefix
+		return classStack[len(classStack)-1]
 	}
 
 	for i, line := range lines {
@@ -1040,10 +1094,12 @@ func extractJavaRoutes(relPath string, lines []string) []SourceRoute {
 		}
 
 		if reJavaClassDecl.MatchString(line) {
+			pendingClassAuth = javaClassAuthHint(lines, i)
 			if opens > 0 {
 				classStack = append(classStack, javaClassScope{
 					startDepth: depthBefore,
 					prefix:     pendingClassPrefix,
+					authHint:   pendingClassAuth,
 				})
 				pendingClassPrefix = ""
 				awaitingClassBrace = false
@@ -1062,6 +1118,7 @@ func extractJavaRoutes(relPath string, lines []string) []SourceRoute {
 			classStack = append(classStack, javaClassScope{
 				startDepth: awaitingClassDepth,
 				prefix:     pendingClassPrefix,
+				authHint:   pendingClassAuth,
 			})
 			pendingClassPrefix = ""
 			awaitingClassBrace = false
@@ -1093,7 +1150,8 @@ func extractJavaRoutes(relPath string, lines []string) []SourceRoute {
 					}
 				}
 
-				combined := activePrefix()
+				class := activeClass()
+				combined := class.prefix
 				if subPath != "" {
 					if combined != "" && !strings.HasSuffix(combined, "/") && !strings.HasPrefix(subPath, "/") {
 						combined += "/"
@@ -1108,7 +1166,7 @@ func extractJavaRoutes(relPath string, lines []string) []SourceRoute {
 					File:     relPath,
 					Line:     i + 1,
 					Handler:  findJavaHandler(i),
-					AuthHint: classifyAuthHint(rpath, ctx),
+					AuthHint: classifyJavaAuthHint(rpath, ctx, class.authHint),
 				})
 			}
 		}
