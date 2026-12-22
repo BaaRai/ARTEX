@@ -88,15 +88,15 @@ func writeExportDetails(b *strings.Builder, f *db.DBFinding, generatedAt *time.T
 	name := findingTitle(f)
 	writeFindingSummary(b, name, f.Summary, single)
 	if f.VulnClass != "" && f.VulnClass != name {
-		fmt.Fprintf(b, "- **Class**: %s\n", f.VulnClass)
+		fmt.Fprintf(b, "- **Class**: %s\n", oneLine(f.VulnClass))
 	}
-	fmt.Fprintf(b, "- **Status**: %s\n", nz(f.Status, "pending"))
+	fmt.Fprintf(b, "- **Status**: %s\n", nz(oneLine(f.Status), "pending"))
 	if cwe := knowledge.CanonicalCWE(f.VulnClass); cwe != "" {
 		fmt.Fprintf(b, "- **CWE**: %s\n", cwe)
 	}
-	fmt.Fprintf(b, "- **Report stage**: %s\n", nz(f.ReportState, "none"))
+	fmt.Fprintf(b, "- **Report stage**: %s\n", nz(oneLine(f.ReportState), "none"))
 	if desc := strings.TrimSpace(f.TaskDescription); desc != "" {
-		fmt.Fprintf(b, "- **Task**: %s\n", desc)
+		fmt.Fprintf(b, "- **Task**: %s\n", oneLine(desc))
 	}
 	fmt.Fprintf(b, "- **Found at**: %s\n", reportTime(f.CreatedAt))
 	if single {
