@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"iter"
 	"log"
@@ -40,6 +41,27 @@ func testBudgetLedger(t *testing.T, e *Engine, id string) *agent.BudgetLedger {
 		t.Fatal(err)
 	}
 	return ledger
+}
+
+func TestTaskBudgetRespectsServerCaps(t *testing.T) {
+	t.Setenv("ARTEX_TASK_BUDGET_TOKENS", "100000")
+	t.Setenv("ARTEX_TASK_BUDGET_TURNS", "100")
+	for _, tc := range []struct {
+		tokens, turns int64
+		want          agent.Budget
+	}{
+		{0, 0, agent.NewBudget(100000, 100)},
+		{50000, 0, agent.NewBudget(50000, 100)},
+		{0, 30, agent.NewBudget(100000, 30)},
+		{200000, 200, agent.NewBudget(100000, 100)},
+		{200000, 30, agent.NewBudget(100000, 30)},
+	} {
+		task := &Task{ID: "7", BudgetTokens: tc.tokens, BudgetTurns: tc.turns}
+		e := NewEngine(&Manager{tasks: map[string]*Task{task.ID: task}})
+		if got := testBudgetLedger(t, e, task.ID).State().Task; got != tc.want {
+			t.Errorf("limits (%d, %d): got %v, want %v", tc.tokens, tc.turns, got, tc.want)
+		}
+	}
 }
 
 // With the budget env vars unset the engine decides exactly as before (no round
@@ -898,5 +920,39 @@ func TestDeadlineFinalPlannerRoundCtxMetersWithoutBudgetWrapup(t *testing.T) {
 	st := ledger.State()
 	if st.Spent.CostMicros != 140_000 || st.Spent.Turns != 1 || !st.HardExhausted {
 		t.Fatalf("deadline final round ctx did not meter cost: spent=%+v hardExhausted=%v", st.Spent, st.HardExhausted)
+	}
+}
+
+func TestGoalChangesReportBudgetRefusalAfterSave(t *testing.T) {
+	s, _, request := trafficEvidenceServer(t)
+	task, err := s.m.CreateTaskWithOptions("budget refusal", "Check the saved goal", pgdb.TaskCreateOptions{BudgetTokens: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = s.m.DeleteTask(task.ID, DeleteTaskOptions{}) })
+	if err := s.m.SetTaskStatus(task.ID, "done"); err != nil {
+		t.Fatal(err)
+	}
+
+	resp := request("POST", "/api/tasks/"+task.ID+"/goals", `{"text":"Check the new goal"}`)
+	var result struct {
+		GoalDTO
+		Warning string `json:"warning"`
+	}
+	if resp.Code != 200 || json.Unmarshal(resp.Body.Bytes(), &result) != nil || result.ID == "" || result.Warning == "" {
+		t.Fatalf("expected a saved goal with a warning, got %d %s", resp.Code, resp.Body.String())
+	}
+	path := "/api/tasks/" + task.ID + "/goals/" + result.ID
+	for _, body := range []string{`{"text":"Updated goal"}`, `{"state":"abandoned","reason":"Out of scope"}`} {
+		resp := request("PATCH", path, body)
+		var updated struct {
+			Warning string `json:"warning"`
+		}
+		if resp.Code != 200 || json.Unmarshal(resp.Body.Bytes(), &updated) != nil || updated.Warning == "" {
+			t.Fatalf("expected a saved change with a warning, got %d %s", resp.Code, resp.Body.String())
+		}
+	}
+	if got := task.lifecycleSnapshot().Status; got != "done" {
+		t.Fatalf("task status = %s, want done", got)
 	}
 }

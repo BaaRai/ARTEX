@@ -29,8 +29,14 @@ func (e *Engine) budgetFor(taskID string) (*agent.BudgetLedger, error) {
 		}
 		return l, nil
 	}
-	taskBudget, intentBudget := agent.BudgetsFromEnv()
-	created := agent.NewBudgetLedgerWithCacheFactor(taskBudget, intentBudget, agent.BudgetCacheFactorFromEnv())
+	// Task limits can tighten each server cap independently. Zero inherits it.
+	taskB, intentB := agent.BudgetsFromEnv()
+	if e.m != nil {
+		if t, ok := e.m.Task(taskID); ok && t != nil {
+			taskB = agent.EffectiveBudget(agent.NewBudget(t.BudgetTokens, t.BudgetTurns), taskB)
+		}
+	}
+	created := agent.NewBudgetLedgerWithCacheFactor(taskB, intentB, agent.BudgetCacheFactorFromEnv())
 	if err := e.seedBudget(taskID, created); err != nil {
 		// Leave the cache empty so a later successful read can restore the total.
 		log.Printf("[budget] task %s: %v", taskID, err)
