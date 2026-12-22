@@ -1,0 +1,92 @@
+package server
+
+import (
+	"slices"
+	"testing"
+)
+
+func TestScanFingerprintLinksAlternateHost(t *testing.T) {
+	cases := []struct {
+		name     string
+		rootHost string
+		body     string
+		wantHost string
+		wantLink string
+	}{
+		{
+			name:     "cdn_script",
+			rootHost: "edge.example.com",
+			body:     `<script src="https://cdn.jsdelivr.net/x.js"></script>`,
+			wantLink: "https://cdn.jsdelivr.net/x.js",
+		},
+		{
+			name:     "svg_xmlns",
+			rootHost: "edge.example.com",
+			body:     `<svg xmlns="http://www.w3.org/2000/svg"></svg>`,
+			wantLink: "http://www.w3.org/2000/svg",
+		},
+		{
+			name:     "sibling_host_in_href_after_cdn",
+			rootHost: "edge.example.com",
+			body:     `<script src="https://cdn.jsdelivr.net/x.js"></script><a href="https://console.example.com/">Console</a>`,
+			wantHost: "console.example.com",
+			wantLink: "https://console.example.com/",
+		},
+		{
+			name:     "sibling_host_in_json_body",
+			rootHost: "edge.example.com",
+			body:     `{"docs":"https://docs.vendor.test/","console":"https://console.example.com/login"}`,
+			wantHost: "console.example.com",
+			wantLink: "https://console.example.com/login",
+		},
+		{
+			name:     "apex_of_the_target",
+			rootHost: "edge.example.com",
+			body:     `<a href="https://example.com/">Home</a>`,
+			wantHost: "example.com",
+			wantLink: "https://example.com/",
+		},
+		{
+			name:     "public_suffix_siblings_cctld",
+			rootHost: "a.co.uk",
+			body:     `<a href="https://b.co.uk/">Other</a>`,
+			wantLink: "https://b.co.uk/",
+		},
+		{
+			name:     "public_suffix_siblings_private",
+			rootHost: "a.github.io",
+			body:     `{"url":"https://b.github.io/"}`,
+			wantLink: "https://b.github.io/",
+		},
+		{
+			name:     "ip_target",
+			rootHost: "10.0.0.1",
+			body:     `<a href="http://10.0.0.2/">Peer</a><a href="https://console.example.com/">Console</a>`,
+			wantLink: "http://10.0.0.2/",
+		},
+		{
+			name:     "single_label_target",
+			rootHost: "localhost",
+			body:     `<a href="http://app.localhost/">App</a>`,
+			wantLink: "http://app.localhost/",
+		},
+		{
+			name:     "canonical_link_wins_across_domains",
+			rootHost: "edge.example.com",
+			body:     `<a href="https://console.example.com/">Console</a><link rel="canonical" href="https://main.example.test/app">`,
+			wantHost: "main.example.test",
+			wantLink: "https://main.example.test/app",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			links, host := scanFingerprintLinks(tc.body, tc.rootHost, "")
+			if host != tc.wantHost {
+				t.Errorf("alternate host = %q, want %q", host, tc.wantHost)
+			}
+			if !slices.Contains(links, tc.wantLink) {
+				t.Errorf("links = %q, want %q recorded", links, tc.wantLink)
+			}
+		})
+	}
+}
