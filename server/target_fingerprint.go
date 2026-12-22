@@ -108,18 +108,43 @@ func sameSiteHost(targetHost, linkHost string) bool {
 }
 
 // canonicalLinkHref returns the href of the first <link rel=canonical> of an HTML
-// body, or "". Markup inside comments and scripts does not count.
+// body, or "". Markup inside comments, scripts, templates, SVG and MathML does
+// not count. It reads tokens because html.Parse rejects deeply nested pages.
 func canonicalLinkHref(body string) string {
-	doc, err := html.Parse(strings.NewReader(body))
-	if err != nil {
-		return ""
-	}
-	for n := range doc.Descendants() {
-		if n.Type != html.ElementNode || n.Data != "link" {
+	z := html.NewTokenizer(strings.NewReader(body))
+	foreign, template := 0, 0 // open <svg> or <math>, and <template>
+	for {
+		tt := z.Next()
+		if tt == html.ErrorToken {
+			return ""
+		}
+		if tt != html.StartTagToken && tt != html.SelfClosingTagToken && tt != html.EndTagToken {
+			continue
+		}
+		tok := z.Token()
+		step := 1
+		if tt == html.EndTagToken {
+			step = -1
+		}
+		switch tok.Data {
+		case "svg", "math":
+			if tt != html.SelfClosingTagToken {
+				foreign = max(foreign+step, 0)
+			}
+		case "template":
+			if foreign == 0 {
+				template = max(template+step, 0)
+			}
+		}
+		if foreign > 0 {
+			z.NextIsNotRawText() // an SVG <title/> does not hide what follows it
+			continue
+		}
+		if tok.Data != "link" || tt == html.EndTagToken || template > 0 {
 			continue
 		}
 		var rel, href string
-		for _, a := range n.Attr {
+		for _, a := range tok.Attr {
 			switch a.Key {
 			case "rel":
 				rel = a.Val
@@ -131,7 +156,6 @@ func canonicalLinkHref(body string) string {
 			return href
 		}
 	}
-	return ""
 }
 
 // scanFingerprintLinks collects the links of a response body and picks the

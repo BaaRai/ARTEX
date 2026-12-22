@@ -2,6 +2,7 @@ package server
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -116,6 +117,32 @@ func TestScanFingerprintLinksAlternateHost(t *testing.T) {
 			name:     "canonical_link_in_a_script",
 			rootHost: "edge.example.com",
 			body:     `<script>var s = '<link rel="canonical" href="https://main.example.test/">'</script>`,
+			wantLink: "https://main.example.test/",
+		},
+		{
+			name:     "canonical_link_in_svg",
+			rootHost: "edge.example.com",
+			body:     `<svg><link rel="canonical" href="https://main.example.test/"></svg>`,
+			wantLink: "https://main.example.test/",
+		},
+		{
+			name:     "canonical_link_in_a_template",
+			rootHost: "edge.example.com",
+			body:     `<template><link rel="canonical" href="https://main.example.test/"></template>`,
+			wantLink: "https://main.example.test/",
+		},
+		{
+			name:     "canonical_link_after_svg_and_template",
+			rootHost: "edge.example.com",
+			body:     `<svg><style/><g/></svg><svg/><template><p></p></template><link rel="canonical" href="https://main.example.test/">`,
+			wantHost: "main.example.test",
+			wantLink: "https://main.example.test/",
+		},
+		{
+			name:     "canonical_link_before_deep_markup",
+			rootHost: "edge.example.com",
+			body:     `<link rel="canonical" href="https://main.example.test/">` + strings.Repeat("<div>", 600),
+			wantHost: "main.example.test",
 			wantLink: "https://main.example.test/",
 		},
 		{
