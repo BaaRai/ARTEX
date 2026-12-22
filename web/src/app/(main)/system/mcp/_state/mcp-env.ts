@@ -10,13 +10,13 @@ const HEADER_NAME = /^[\w!#$%&'*+.^`|~-]+$/;
  * reported by its number; its text may hold a credential.
  */
 export function parseMcpEnv(text: string, transport: Transport): ParseMcpEnvResult {
-  const env: Record<string, string> = {};
+  const env = new Map<string, string>();
   for (const [index, line] of text.split("\n").entries()) {
     if (!line.trim()) continue;
     const idx = line.indexOf("=");
     const key = line.slice(0, Math.max(0, idx)).trim();
     if (!key || (transport !== "stdio" && !HEADER_NAME.test(key))) return { ok: false, line: index + 1 };
-    env[key] = line.slice(idx + 1).trim();
+    env.set(key, line.slice(idx + 1).trim());
   }
-  return { ok: true, env };
+  return { ok: true, env: Object.fromEntries(env) };
 }

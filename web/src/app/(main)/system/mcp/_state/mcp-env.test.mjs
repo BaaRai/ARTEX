@@ -25,3 +25,8 @@ test("an environment line without a key or an equals sign is reported", () => {
   assert.deepEqual(parseMcpEnv("API_KEY xxxx", "stdio"), { ok: false, line: 1 });
   assert.deepEqual(parseMcpEnv("FOO=bar\n=baz", "stdio"), { ok: false, line: 2 });
 });
+
+test("a key named __proto__ reaches the request body", () => {
+  const parsed = parseMcpEnv("__proto__=a\nFOO=b", "stdio");
+  assert.equal(JSON.stringify(parsed), '{"ok":true,"env":{"__proto__":"a","FOO":"b"}}');
+});
