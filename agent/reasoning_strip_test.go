@@ -116,8 +116,8 @@ func TestShouldStripReasoningContent(t *testing.T) {
 		"auto":  false,
 	}
 	for in, want := range cases {
-		if got := (Config{StripReasoningContent: in}).shouldStripReasoningContent(); got != want {
-			t.Errorf("shouldStripReasoningContent(%q) = %v, want %v", in, got, want)
+		if got := (Config{StripReasoningContent: in}).StripsReasoningContent(); got != want {
+			t.Errorf("StripsReasoningContent(%q) = %v, want %v", in, got, want)
 		}
 	}
 }

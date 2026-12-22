@@ -493,7 +493,7 @@ func (c Config) NewProvider() (llm.Provider, error) {
 	// extra_forbidden, while reasoning models emit it on output and the SDK
 	// replays it in history. StripReasoningContent=on removes it from the wire
 	// body; DeepSeek-style providers keep it (default).
-	if wireFormat == llm.FormatOpenAI && c.shouldStripReasoningContent() {
+	if wireFormat == llm.FormatOpenAI && c.StripsReasoningContent() {
 		client.Transport = reasoningStripTransport{base: client.Transport}
 	}
 	lc := llm.Config{
@@ -576,10 +576,10 @@ func (t reasoningStripTransport) RoundTrip(req *http.Request) (*http.Response, e
 	return t.base.RoundTrip(req)
 }
 
-// shouldStripReasoningContent reports whether outgoing Chat Completions bodies
+// StripsReasoningContent reports whether outgoing Chat Completions bodies
 // get reasoning_content stripped from assistant messages, per the profile's
 // StripReasoningContent setting: on/true/1/yes strips; anything else keeps it.
-func (c Config) shouldStripReasoningContent() bool {
+func (c Config) StripsReasoningContent() bool {
 	switch strings.ToLower(strings.TrimSpace(c.StripReasoningContent)) {
 	case "on", "true", "1", "yes":
 		return true

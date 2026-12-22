@@ -1,6 +1,8 @@
 package server
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -8,7 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/norma/llm"
 )
 
 // The save endpoint must accept ""/"on"/"off" (plus common synonyms, normalized),
@@ -90,5 +94,26 @@ func TestProfileStripReasoningContentReachesConfig(t *testing.T) {
 	}
 	if cfg.StripReasoningContent != "on" {
 		t.Fatalf("cfg.StripReasoningContent=%q, want \"on\"", cfg.StripReasoningContent)
+	}
+}
+
+// The default keep policy ("", "off", ...) must hash exactly like a pre-upgrade
+// profile so saved side-question snapshots stay usable; strip must invalidate them.
+func TestSideModelIdentityStripReasoningCompat(t *testing.T) {
+	cfg := agent.Config{Format: llm.FormatOpenAI, BaseURL: "https://api.example.test/v1", Model: "m", Stream: true}
+	b, _ := json.Marshal([]any{cfg.Format, cfg.BaseURL, cfg.Model, cfg.ThinkingType, cfg.ReasoningEffort, cfg.Stream, cfg.MaxTokensField, cfg.ExtraBody, cfg.SessionHeaderKey, cfg.Options, cfg.UserAgent})
+	h := sha256.Sum256(b)
+	legacy := hex.EncodeToString(h[:])
+	for _, v := range []string{"", "off", "no", "false"} {
+		cfg.StripReasoningContent = v
+		if got := sideModel(cfg, 1, "p").Identity; got != legacy {
+			t.Fatalf("strip=%q identity changed: %s != legacy %s", v, got, legacy)
+		}
+	}
+	for _, v := range []string{"on", "yes", "true", "1"} {
+		cfg.StripReasoningContent = v
+		if got := sideModel(cfg, 1, "p").Identity; got == legacy {
+			t.Fatalf("strip=%q must invalidate the legacy identity", v)
+		}
 	}
 }
