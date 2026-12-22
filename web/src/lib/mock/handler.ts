@@ -22,6 +22,7 @@ import type {
   FindingTraffic,
   FindingTrafficBinding,
   IntentAsset,
+  NotificationFilter,
   ScopeRow,
   Task,
   TaskArchive,
@@ -1715,6 +1716,13 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       defaults: { digest_interval_min: 10 },
       stats: { channels: 0, channels_on: 0, pending: 0, failed: 0, sent_today: 0, backlog_age_ms: 0 },
     };
+  if (seg[0] === "notify" && seg[1] === "channels" && (m === "POST" || m === "PATCH")) {
+    const filter = b.filter as Partial<NotificationFilter> | undefined;
+    for (const key of ["task_ids", "asset_ids"] as const) {
+      const bad = filter?.[key]?.find((id) => id <= 0);
+      if (bad !== undefined) throw new ApiError(`invalid ${key} entry ${bad}; IDs must be positive integers`, 400);
+    }
+  }
   if (path === "/notify/channels") return { channels: [] };
   if (path === "/notify/deliveries") return { deliveries: [], total: 0, page: 1, page_size: 50 };
   if (path === "/workspace/list") return D.workspaceList(q.get("path") ?? "");
