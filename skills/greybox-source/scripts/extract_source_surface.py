@@ -9,6 +9,7 @@ symlink escape protection. Zero third-party dependencies (Python 3 stdlib only).
 from __future__ import annotations
 
 import argparse
+import bisect
 import heapq
 import json
 import os
@@ -139,8 +140,8 @@ RE_JAVA_METHOD = re.compile(
 )
 # Java access annotations. An open one is @PermitAll or has the open value of its
 # family as its whole argument: "permitAll() and hasRole('X')" restricts.
-RE_JAVA_TYPE_DECL = re.compile(
-    r"\b(class|interface|enum|record)\s+[A-Za-z_][A-Za-z0-9_]*"
+RE_JAVA_TYPE_OR_DELIMITER = re.compile(
+    r"\b(?:class|interface|enum|record)\s+[A-Za-z_][A-Za-z0-9_]*|[(){};]"
 )
 RE_JAVA_COMMENT_OR_LITERAL = re.compile(
     r"/\*[\s\S]*?(?:\*/|\Z)|//[^\n]*|\"\"\"(?:\\[\s\S]|[^\\])*?(?:\"\"\"|\Z)|"
@@ -563,12 +564,15 @@ class JavaSource:
             lambda m: blank_keeping_lines(m) if m.group(0)[0] == "/" else m.group(0), raw
         )
         self.code = RE_JAVA_COMMENT_OR_LITERAL.sub(blank_keeping_lines, raw)
+        self.scope_start: list[int] = []
+        self.scope_access: list[dict[str, str]] = []
+        self.read_access_scopes()
 
-    def declaration_start(self, line: int, pos: int) -> int:
+    def declaration_start(self, line: int, pos: int, floor: int) -> int:
         """Where the annotations and modifiers before pos begin: after the ";",
-        "{" or "}" that ends the previous declaration. Brackets inside annotation
-        arguments do not count."""
-        limit = self.line_start[max(0, line - JAVA_DECLARATION_MAX_LINES)]
+        "{" or "}" that ends the previous declaration, and not before floor.
+        Brackets inside annotation arguments do not count."""
+        limit = max(floor, self.line_start[max(0, line - JAVA_DECLARATION_MAX_LINES)])
         depth = 0
         for i in range(pos - 1, limit - 1, -1):
             c = self.code[i]
@@ -609,21 +613,57 @@ class JavaSource:
                 found.setdefault(family, "public")
         return found
 
-    def class_access(self, line: int, col: int) -> dict[str, str]:
-        """Read the class whose declaration starts at column col."""
-        pos = self.line_start[line] + col
-        return self.access(self.declaration_start(line, pos), pos)
+    def read_access_scopes(self) -> None:
+        """Read the access annotations of every type in the file. A type does not
+        inherit them from the type around it. Each entry of scope_access applies
+        from its scope_start to the next one."""
+        self.scope_start.append(0)
+        self.scope_access.append({})
+        stack: list[tuple[dict[str, str], int]] = []
+        current: dict[str, str] = {}
+        declared: dict[str, str] = {}
+        pending = False  # a type was declared and its body has not started
+        parens = line = last_decl = 0
+        for m in RE_JAVA_TYPE_OR_DELIMITER.finditer(self.code):
+            tok = m.group(0)
+            if tok == "(":
+                parens += 1
+            elif tok == ")":
+                parens -= 1
+            elif tok == ";":
+                if parens <= 0:
+                    pending = False
+            elif tok == "{":
+                stack.append((current, parens))
+                if pending and parens <= 0:
+                    current, pending = declared, False
+                parens = 0
+            elif tok == "}":
+                if stack:
+                    current, parens = stack.pop()
+            else:
+                while line + 1 < len(self.line_start) and self.line_start[line + 1] <= m.start():
+                    line += 1
+                # Not before the previous type name, which also keeps the scan linear.
+                start = self.declaration_start(line, m.start(), last_decl)
+                declared, pending = self.access(start, m.start()), True
+                parens, last_decl = 0, m.end()
+            if current != self.scope_access[-1]:
+                self.scope_start.append(m.end())
+                self.scope_access.append(current)
 
-    def route_auth(
-        self, line: int, col: int, route_path: str, class_access: dict[str, str]
-    ) -> str:
+    def type_access(self, pos: int) -> dict[str, str]:
+        """Access annotations of the type around pos."""
+        return self.scope_access[bisect.bisect_right(self.scope_start, pos) - 1]
+
+    def route_auth(self, line: int, col: int, route_path: str) -> str:
         """Classify the route whose mapping starts at column col, from its method
         and the access annotations of its class. The path decides only when neither
         says anything."""
         pos = self.line_start[line] + col
-        start, end = self.declaration_start(line, pos), self.signature_end(line, pos)
+        start, end = self.declaration_start(line, pos, 0), self.signature_end(line, pos)
         method = self.access(start, end)
-        effective = {**class_access, **method}.values()
+        effective = {**self.type_access(pos), **method}.values()
         # A guard call may share the line that opens the method body.
         body_line = self.code.find("\n", end)
         if body_line < 0:
@@ -956,9 +996,8 @@ def extract_routes(lang: str, rel_path: str, lines: list[str]) -> list[dict[str,
     elif lang == "java":
         src = JavaSource(lines)
         code_lines = src.code.split("\n")
-        class_stack: list[tuple[int, str, dict[str, str]]] = []
+        class_stack: list[tuple[int, str]] = []
         pending_class_prefix = ""
-        pending_class_access: dict[str, str] = {}
         awaiting_class_brace = False
         awaiting_class_depth = 0
         brace_depth = 0
@@ -976,42 +1015,26 @@ def extract_routes(lang: str, rel_path: str, lines: list[str]) -> list[dict[str,
             opens, closes = brace_delta_outside_strings(code_lines[i])
             depth_before = brace_depth
 
-            nested_type = -1  # column of an interface, enum or record on this line
-            cm = RE_JAVA_TYPE_DECL.search(code_lines[i])
-            if cm:
-                pending_class_access = src.class_access(i, cm.start())
-                if cm.group(1) != "class":
-                    nested_type = cm.start()
-                    # Only a class takes a mapping prefix of its own.
-                    pending_class_prefix = class_stack[-1][1] if class_stack else ""
+            if RE_JAVA_CLASS.search(code_lines[i]):
                 if opens > 0:
-                    class_stack.append((depth_before, pending_class_prefix, pending_class_access))
+                    class_stack.append((depth_before, pending_class_prefix))
                     pending_class_prefix = ""
                     awaiting_class_brace = False
                 else:
                     awaiting_class_brace = True
                     awaiting_class_depth = depth_before
-                if nested_type < 0:
-                    brace_depth = max(0, brace_depth + opens - closes)
-                    while class_stack and brace_depth <= class_stack[-1][0]:
-                        class_stack.pop()
-                    continue
+                brace_depth = max(0, brace_depth + opens - closes)
+                while class_stack and brace_depth <= class_stack[-1][0]:
+                    class_stack.pop()
+                continue
 
             if awaiting_class_brace and opens > 0:
-                class_stack.append(
-                    (awaiting_class_depth, pending_class_prefix, pending_class_access)
-                )
+                class_stack.append((awaiting_class_depth, pending_class_prefix))
                 pending_class_prefix = ""
                 awaiting_class_brace = False
 
             m = RE_JAVA_MAPPING.search(line)
             if m:
-                if 0 <= nested_type < m.start():
-                    # The type may have closed before the mapping:
-                    # "enum A {} @GetMapping".
-                    o, c = brace_delta_outside_strings(code_lines[i][nested_type : m.start()])
-                    if o > 0 and o == c:
-                        class_stack.pop()
                 ann, args = m.group(1), m.group(2) or ""
                 pa = RE_JAVA_PATH_ATTR.search(args)
                 qm = RE_JAVA_QUOTED.search(args)
@@ -1024,7 +1047,7 @@ def extract_routes(lang: str, rel_path: str, lines: list[str]) -> list[dict[str,
                         rm = RE_JAVA_REQ_METHOD.search(args)
                         if rm:
                             method = rm.group(1)
-                    _, combined, class_access = class_stack[-1] if class_stack else (0, "", {})
+                    combined = class_stack[-1][1] if class_stack else ""
                     if sub_path:
                         if combined and not combined.endswith("/") and not sub_path.startswith("/"):
                             combined += "/"
@@ -1043,7 +1066,7 @@ def extract_routes(lang: str, rel_path: str, lines: list[str]) -> list[dict[str,
                             "file": rel_path,
                             "line": i + 1,
                             "handler": handler,
-                            "auth_hint": src.route_auth(i, m.start(), rpath, class_access),
+                            "auth_hint": src.route_auth(i, m.start(), rpath),
                         }
                     )
 

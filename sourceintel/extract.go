@@ -389,7 +389,7 @@ var (
 
 	// Java access annotations. An open one is @PermitAll or has the open value of
 	// its family as its whole argument: "permitAll() and hasRole('X')" restricts.
-	reJavaTypeDecl         = regexp.MustCompile(`\b(class|interface|enum|record)\s+[A-Za-z_][A-Za-z0-9_]*`)
+	reJavaTypeOrDelimiter  = regexp.MustCompile(`\b(?:class|interface|enum|record)\s+[A-Za-z_][A-Za-z0-9_]*|[(){};]`)
 	reJavaCommentOrLiteral = regexp.MustCompile(`/\*[\s\S]*?(?:\*/|\z)|//[^\n]*|"""(?:\\[\s\S]|[^\\])*?(?:"""|\z)|"(?:\\[^\n]|[^"\\\n])*"?|'(?:\\[^\n]|[^'\\\n])*'?`)
 	reJavaAccessAnnotation = regexp.MustCompile(`@(?:\w+\.)*(PermitAll|DenyAll|PreAuthorize|Secured|RolesAllowed)\b`)
 	reJavaOpenAccess       = regexp.MustCompile(`^(?:PermitAll\b|PreAuthorize\s*\(\s*(?:value\s*=\s*)?"\s*permitAll(?:\s*\(\s*\))?\s*"\s*\)|Secured\s*\(\s*(?:value\s*=\s*)?\{?\s*"IS_AUTHENTICATED_ANONYMOUSLY"\s*\}?\s*\))`)
@@ -555,6 +555,13 @@ func pythonRouteAuthContext(lines []string, idx int) string {
 type javaSource struct {
 	code, text string
 	lineStart  []int
+	scopes     []javaAccessScope
+}
+
+// javaAccessScope says which type access applies from start to the next scope.
+type javaAccessScope struct {
+	start  int
+	access javaAccess
 }
 
 func newJavaSource(lines []string) javaSource {
@@ -572,6 +579,7 @@ func newJavaSource(lines []string) javaSource {
 		return tok
 	})
 	src.code = reJavaCommentOrLiteral.ReplaceAllStringFunc(raw, blankKeepingLines)
+	src.scopes = src.accessScopes()
 	return src
 }
 
@@ -598,11 +606,11 @@ func (s javaSource) codeLine(line int) string {
 }
 
 // declarationStart returns where the annotations and modifiers before pos begin:
-// after the ";", "{" or "}" that ends the previous declaration. Brackets inside
-// annotation arguments do not count.
-func (s javaSource) declarationStart(line, pos int) int {
+// after the ";", "{" or "}" that ends the previous declaration, and not before
+// floor. Brackets inside annotation arguments do not count.
+func (s javaSource) declarationStart(line, pos, floor int) int {
 	const maxLines = javaDeclarationMaxLines
-	limit := s.lineStart[max(0, line-maxLines)]
+	limit := max(floor, s.lineStart[max(0, line-maxLines)])
 	depth := 0
 	for i := pos - 1; i >= limit; i-- {
 		switch s.code[i] {
@@ -668,20 +676,69 @@ func (s javaSource) access(start, end int) javaAccess {
 	return access
 }
 
-// classAccess reads the class whose declaration starts at column col.
-func (s javaSource) classAccess(line, col int) javaAccess {
-	pos := s.lineStart[line] + col
-	return s.access(s.declarationStart(line, pos), pos)
+// accessScopes reads the access annotations of every type in the file. A type
+// does not inherit them from the type around it.
+func (s javaSource) accessScopes() []javaAccessScope {
+	type block struct {
+		access javaAccess
+		parens int
+	}
+	scopes := []javaAccessScope{{}}
+	var stack []block
+	var current, declared javaAccess
+	pending := false // a type was declared and its body has not started
+	parens, line, lastDecl := 0, 0, 0
+	for _, m := range reJavaTypeOrDelimiter.FindAllStringIndex(s.code, -1) {
+		switch s.code[m[0]] {
+		case '(':
+			parens++
+		case ')':
+			parens--
+		case ';':
+			if parens <= 0 {
+				pending = false
+			}
+		case '{':
+			stack = append(stack, block{current, parens})
+			if pending && parens <= 0 {
+				current, pending = declared, false
+			}
+			parens = 0
+		case '}':
+			if len(stack) > 0 {
+				current, parens = stack[len(stack)-1].access, stack[len(stack)-1].parens
+				stack = stack[:len(stack)-1]
+			}
+		default:
+			for line+1 < len(s.lineStart) && s.lineStart[line+1] <= m[0] {
+				line++
+			}
+			// Not before the previous type name, which also keeps the scan linear.
+			start := s.declarationStart(line, m[0], lastDecl)
+			declared, pending = s.access(start, m[0]), true
+			parens, lastDecl = 0, m[1]
+		}
+		if current != scopes[len(scopes)-1].access {
+			scopes = append(scopes, javaAccessScope{m[1], current})
+		}
+	}
+	return scopes
+}
+
+// typeAccess returns the access annotations of the type around pos.
+func (s javaSource) typeAccess(pos int) javaAccess {
+	i := sort.Search(len(s.scopes), func(i int) bool { return s.scopes[i].start > pos })
+	return s.scopes[i-1].access
 }
 
 // routeAuthHint classifies the route whose mapping starts at column col, from
 // its method and the access annotations of its class. The path decides only when
 // neither says anything.
-func (s javaSource) routeAuthHint(line, col int, routePath string, class javaAccess) string {
+func (s javaSource) routeAuthHint(line, col int, routePath string) string {
 	pos := s.lineStart[line] + col
-	start, end := s.declarationStart(line, pos), s.signatureEnd(line, pos)
+	start, end := s.declarationStart(line, pos, 0), s.signatureEnd(line, pos)
 	method := s.access(start, end)
-	effective := class
+	effective := s.typeAccess(pos)
 	for family, hint := range method {
 		if hint != "" {
 			effective[family] = hint
@@ -1139,11 +1196,9 @@ func extractJavaRoutes(relPath string, lines []string) []SourceRoute {
 	type javaClassScope struct {
 		startDepth int
 		prefix     string
-		access     javaAccess
 	}
 	var classStack []javaClassScope
 	pendingClassPrefix := ""
-	var pendingClassAccess javaAccess
 	awaitingClassBrace := false
 	awaitingClassDepth := 0
 	braceDepth := 0
@@ -1167,11 +1222,11 @@ func extractJavaRoutes(relPath string, lines []string) []SourceRoute {
 		return ""
 	}
 
-	activeClass := func() javaClassScope {
+	activePrefix := func() string {
 		if len(classStack) == 0 {
-			return javaClassScope{}
+			return ""
 		}
-		return classStack[len(classStack)-1]
+		return classStack[len(classStack)-1].prefix
 	}
 
 	for i, line := range lines {
@@ -1183,19 +1238,11 @@ func extractJavaRoutes(relPath string, lines []string) []SourceRoute {
 			continue
 		}
 
-		nestedType := -1 // column of an interface, enum or record on this line
-		if m := reJavaTypeDecl.FindStringSubmatchIndex(src.codeLine(i)); m != nil {
-			pendingClassAccess = src.classAccess(i, m[0])
-			if src.codeLine(i)[m[2]:m[3]] != "class" {
-				nestedType = m[0]
-				// Only a class takes a mapping prefix of its own.
-				pendingClassPrefix = activeClass().prefix
-			}
+		if reJavaClassDecl.MatchString(src.codeLine(i)) {
 			if opens > 0 {
 				classStack = append(classStack, javaClassScope{
 					startDepth: depthBefore,
 					prefix:     pendingClassPrefix,
-					access:     pendingClassAccess,
 				})
 				pendingClassPrefix = ""
 				awaitingClassBrace = false
@@ -1203,20 +1250,17 @@ func extractJavaRoutes(relPath string, lines []string) []SourceRoute {
 				awaitingClassBrace = true
 				awaitingClassDepth = depthBefore
 			}
-			if nestedType < 0 {
-				braceDepth += opens - closes
-				for len(classStack) > 0 && braceDepth <= classStack[len(classStack)-1].startDepth {
-					classStack = classStack[:len(classStack)-1]
-				}
-				continue
+			braceDepth += opens - closes
+			for len(classStack) > 0 && braceDepth <= classStack[len(classStack)-1].startDepth {
+				classStack = classStack[:len(classStack)-1]
 			}
+			continue
 		}
 
 		if awaitingClassBrace && opens > 0 {
 			classStack = append(classStack, javaClassScope{
 				startDepth: awaitingClassDepth,
 				prefix:     pendingClassPrefix,
-				access:     pendingClassAccess,
 			})
 			pendingClassPrefix = ""
 			awaitingClassBrace = false
@@ -1224,12 +1268,6 @@ func extractJavaRoutes(relPath string, lines []string) []SourceRoute {
 
 		if m := reJavaMapping.FindStringSubmatch(line); m != nil {
 			col := reJavaMapping.FindStringIndex(line)[0]
-			if nestedType >= 0 && col > nestedType {
-				// The type may have closed before the mapping: "enum A {} @GetMapping".
-				if o, c := braceDeltaOutsideStrings(src.codeLine(i)[nestedType:col]); o > 0 && o == c {
-					classStack = classStack[:len(classStack)-1]
-				}
-			}
 			ann := m[1]
 			args := m[2]
 			subPath := parseSpringPath(args)
@@ -1255,8 +1293,7 @@ func extractJavaRoutes(relPath string, lines []string) []SourceRoute {
 					}
 				}
 
-				class := activeClass()
-				combined := class.prefix
+				combined := activePrefix()
 				if subPath != "" {
 					if combined != "" && !strings.HasSuffix(combined, "/") && !strings.HasPrefix(subPath, "/") {
 						combined += "/"
@@ -1270,7 +1307,7 @@ func extractJavaRoutes(relPath string, lines []string) []SourceRoute {
 					File:     relPath,
 					Line:     i + 1,
 					Handler:  findJavaHandler(i),
-					AuthHint: src.routeAuthHint(i, col, rpath, class.access),
+					AuthHint: src.routeAuthHint(i, col, rpath),
 				})
 			}
 		}

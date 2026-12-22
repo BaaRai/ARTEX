@@ -514,6 +514,56 @@ public class ClosedController {
 		},
 	},
 	{
+		name: "several type declarations on one line",
+		source: `public class SeveralTypesController {
+    interface Empty {} @PreAuthorize("hasRole('ADMIN')") interface Api { @GetMapping("/a") String a(); }
+
+    interface Closed { } enum Kind { A } @GetMapping("/b")
+    public String b() { return ""; }
+}
+`,
+		want: map[string]string{
+			"GET /a": AuthHintProtected,
+			"GET /b": AuthHintUnknown,
+		},
+	},
+	{
+		name: "variable named record",
+		source: `@Secured("ROLE_ADMIN")
+public class RecordController {
+    boolean isItem(Object record) {
+        boolean match = record instanceof Item;
+        return match;
+    }
+
+    @GetMapping("/a") public String a() { return ""; }
+}
+`,
+		want: map[string]string{"GET /a": AuthHintProtected},
+	},
+	{
+		name: "braces in a record header",
+		source: `@Secured("ROLE_ADMIN")
+public class HeaderController {
+    record Item(@JsonAlias({"n"}) String name) { }
+
+    @PermitAll
+    interface Api
+    {
+        @PostMapping(path = "/a", consumes = {"application/json"})
+        String a();
+    }
+
+    @GetMapping("/b")
+    public String b() { return ""; }
+}
+`,
+		want: map[string]string{
+			"POST /a": AuthHintPublic,
+			"GET /b":  AuthHintProtected,
+		},
+	},
+	{
 		name:   "annotation names in JavaScript",
 		file:   "routes.js",
 		source: "app.get(\"/a\", describe(\"uses @Secured\"), handler);\n",
