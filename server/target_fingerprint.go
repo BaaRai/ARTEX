@@ -87,17 +87,26 @@ type TargetFingerprint struct {
 	Warnings      []string        `json:"warnings,omitempty"`
 }
 
-// firstGoalURL returns the first http(s) URL of a task text, without its
-// credentials: the URL goes to the server log and to the target gate.
+// firstGoalURL returns the first http(s) URL of a task text. It keeps the
+// credentials, so that target gate URL rules see the URL as written.
 func firstGoalURL(text string) string {
 	for _, raw := range rawHTTPLinkRe.FindAllString(text, 4) {
 		trimmed := strings.TrimRight(raw, `.,;:'")`)
 		if u, err := url.Parse(trimmed); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" {
-			u.User = nil
 			return u.String()
 		}
 	}
 	return ""
+}
+
+// goalURLForLog returns a goal URL without its credentials.
+func goalURLForLog(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	u.User = nil
+	return u.String()
 }
 
 // FingerprintTarget fetches goalURL (GET/HEAD only, respecting task scope),
@@ -585,7 +594,7 @@ func (s *Server) fingerprintTaskAsync(t *Task, seedText string) {
 	if s.engine == nil {
 		go func() {
 			if _, _, err := s.FingerprintTarget(s.ctx, t, urlStr); err != nil {
-				log.Printf("[fingerprint] task %s (%q): %v", t.ID, urlStr, err)
+				log.Printf("[fingerprint] task %s (%q): %v", t.ID, goalURLForLog(urlStr), err)
 			}
 		}()
 		return
@@ -596,7 +605,7 @@ func (s *Server) fingerprintTaskAsync(t *Task, seedText string) {
 	go func() {
 		defer s.engine.decInflight(t.ID)
 		if _, _, err := s.FingerprintTarget(s.ctx, t, urlStr); err != nil {
-			log.Printf("[fingerprint] task %s (%q): %v", t.ID, urlStr, err)
+			log.Printf("[fingerprint] task %s (%q): %v", t.ID, goalURLForLog(urlStr), err)
 		}
 	}()
 }

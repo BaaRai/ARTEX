@@ -29,8 +29,8 @@ func TestFirstGoalURL(t *testing.T) {
 		{"unclosed bracket then a valid link", "http://[::1 or http://a.test/x", "http://a.test/x"},
 		{"hostname", "test http://app.example.com:8080/x.", "http://app.example.com:8080/x"},
 		{"ipv4", "test https://192.0.2.1/login", "https://192.0.2.1/login"},
-		{"userinfo", "test http://user:pw@a.test/x", "http://a.test/x"},
-		{"ipv6 with userinfo", "test http://user:pw@[::1]:8080/x", "http://[::1]:8080/x"},
+		{"userinfo", "test http://user:pw@a.test/x", "http://user:pw@a.test/x"},
+		{"ipv6 with userinfo", "test http://user:pw@[::1]:8080/x", "http://user:pw@[::1]:8080/x"},
 		{"at sign and brackets in a path", "http://a.test/@[1]", "http://a.test/@[1"},
 		{"hostname in markdown", "[text](http://a.test/x)", "http://a.test/x"},
 		{"hostname in brackets", "[http://a.test/x]", "http://a.test/x"},
@@ -42,6 +42,19 @@ func TestFirstGoalURL(t *testing.T) {
 				t.Fatalf("firstGoalURL(%q) = %q, want %q", tc.text, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestGoalURLForLogDropsCredentials(t *testing.T) {
+	for in, want := range map[string]string{
+		"http://user:pw@a.test/x":       "http://a.test/x",
+		"http://token@[::1]:8080/x?q=1": "http://[::1]:8080/x?q=1",
+		"http://a.test/@x":              "http://a.test/@x",
+		"http://user:pw@[::1":           "",
+	} {
+		if got := goalURLForLog(in); got != want {
+			t.Errorf("goalURLForLog(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
 
