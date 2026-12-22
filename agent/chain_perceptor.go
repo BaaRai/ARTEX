@@ -16,10 +16,15 @@ import (
 )
 
 const (
-	maxUnlockedChains    = 10
-	maxBridgeHeld        = 3 // held capabilities one capability_bridge entry names
-	hostZeroGainMinRuns  = 8
-	stagnationMaxEntries = 5
+	maxUnlockedChains = 10
+	// maxUnlockedChainPaths is the most of the window capability_path may take
+	// when another rule also has an entry, so a finding-derived chain keeps a
+	// place.
+	maxUnlockedChainPaths   = 6
+	chainRuleCapabilityPath = "capability_path"
+	maxBridgeHeld           = 3 // held capabilities one capability_bridge entry names
+	hostZeroGainMinRuns     = 8
+	stagnationMaxEntries    = 5
 )
 
 const rceMentionTermPattern = `(?:(?:remote|arbitrary|os|system|server[- ]side|direct|confirmed)\s+)*(?:rce|rces|cmdi|cmdis|command[\s_-]+injection|command[\s_-]+execution|code[\s_-]+execution)`
@@ -832,7 +837,33 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 		return chains[i].NextAction < chains[j].NextAction
 	})
 	if len(chains) > maxUnlockedChains {
-		chains = chains[:maxUnlockedChains]
+		// capability_path sits at the top of the order, one entry per open
+		// required capability, so a graph with many of them fills the window and
+		// drops every finding-derived chain. The window was raised to ten so
+		// those entries would not push the others out, so a path may take at most
+		// its share and the rest keeps its place.
+		others := 0
+		for _, c := range chains {
+			if c.RuleID != chainRuleCapabilityPath {
+				others++
+			}
+		}
+		pathShare := maxUnlockedChains - min(others, maxUnlockedChains-maxUnlockedChainPaths)
+		kept := make([]UnlockedChain, 0, maxUnlockedChains)
+		paths := 0
+		for _, c := range chains {
+			if c.RuleID == chainRuleCapabilityPath {
+				if paths >= pathShare {
+					continue
+				}
+				paths++
+			}
+			kept = append(kept, c)
+		}
+		if len(kept) > maxUnlockedChains {
+			kept = kept[:maxUnlockedChains]
+		}
+		chains = kept
 	}
 	return chains
 }
