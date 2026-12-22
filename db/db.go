@@ -251,74 +251,150 @@ func connectTimeoutSeconds(timeout time.Duration) int64 {
 	return secs
 }
 
-// hasConnectTimeout reports whether the raw query already sets connect_timeout.
-// It scans the string as sent (split on '&' and ';', key before '=') instead of
-// going through url.Values: a decode-and-re-encode would drop a value with a
-// stray ';' and could change the order of the remaining parameters, both of
-// which alter what pgx connects to.
+// hasConnectTimeout reports whether a URL query already names
+// connect_timeout. It splits on '&' only, as pgconn's URL query parser does
+// (a ';' is ordinary data inside a URL query value, unlike in keyword/value
+// form), and compares the percent-decoded key after trimming the ASCII spaces
+// uriDecode skips.
 func hasConnectTimeout(rawQuery string) bool {
 	for rawQuery != "" {
 		var pair string
 		pair, rawQuery, _ = strings.Cut(rawQuery, "&")
-		if i := strings.IndexByte(pair, ';'); i >= 0 {
-			// ';' also separates parameters: rescan the tail as its own pair.
-			rawQuery = pair[i+1:] + "&" + rawQuery
-			pair = pair[:i]
-		}
 		key, _, _ := strings.Cut(pair, "=")
-		// pgx percent-decodes the key and matches it exactly, so decode the
-		// same way (a malformed escape keeps the raw key, as pgx would fail).
 		if k, err := url.QueryUnescape(key); err == nil {
 			key = k
 		}
-		if strings.TrimSpace(key) == "connect_timeout" {
+		if strings.Trim(key, " ") == "connect_timeout" {
 			return true
 		}
 	}
 	return false
 }
 
-// withConnectTimeout appends connect_timeout to a postgres:// URL DSN that
-// does not set one, so the driver bounds each connect. The original query text
-// is kept verbatim: it is never decoded and re-encoded, because pgx reads the
-// parameters in order and a re-encode reorders them (sslmode=disable&ssl=true
-// would become ssl=true&sslmode=disable and silently enable TLS), rewrites
-// escapes (password=p%20w -> p+w, which pgx does not decode as a space), and
-// drops values containing ';'. An existing connect_timeout is left alone, as
-// is a DSN that is not a URL (key/value form), where the operator's own
-// settings are the only guidance.
+// pgxQueryStart returns the offset of the '?' that starts the URL query, or -1.
+// It mirrors pgconn's parseURLSettings instead of net/url: pgx does not treat
+// '#' as a fragment (it is data everywhere), '#' and '?' are literal inside
+// userinfo, and the host list is comma separated with ':' ports. Verified
+// against pgx.ParseConfig: for postgres://u:a#b@h/db and postgres://u:a?b@h/db
+// the password is a#b and a?b; for .../db?application_name=a#b the application
+// name is a#b; for ...?x=1& (a trailing separator is accepted) the query is
+// x=1; for ?password=a;b&sslmode=disable the password is a;b; the multi-host
+// form parts as host h1, port 5432.
+func pgxQueryStart(dsn string) int {
+	p := dsn
+	for _, prefix := range []string{"postgres://", "postgresql://"} {
+		if strings.HasPrefix(p, prefix) {
+			p = p[len(prefix):]
+			break
+		}
+	}
+	// Userinfo runs to the first '@' that precedes any '/' (the same lookahead
+	// pgx uses), so a '?' or '#' inside it is data.
+	if i := strings.IndexAny(p, "@/"); i >= 0 && p[i] == '@' {
+		p = p[i+1:]
+	}
+	// Walk the comma-separated host list, skipping ':' ports and '[...]' IPv6
+	// hosts, until the path, the query, or the end.
+	for {
+		if strings.HasPrefix(p, "[") {
+			end := strings.IndexByte(p, ']')
+			if end < 0 {
+				return -1
+			}
+			p = p[end+1:]
+			if strings.HasPrefix(p, ":") {
+				p = p[1:]
+				i := strings.IndexAny(p, "/?,")
+				if i < 0 {
+					return -1
+				}
+				p = p[i:]
+			}
+		} else {
+			i := strings.IndexAny(p, ":/?,")
+			if i < 0 {
+				return -1
+			}
+			p = p[i:]
+			if strings.HasPrefix(p, ":") {
+				p = p[1:]
+				j := strings.IndexAny(p, "/?,")
+				if j < 0 {
+					return -1
+				}
+				p = p[j:]
+			}
+		}
+		if strings.HasPrefix(p, ",") {
+			p = p[1:]
+			continue
+		}
+		break
+	}
+	if strings.HasPrefix(p, "/") {
+		p = p[1:]
+	}
+	if i := strings.IndexByte(p, '?'); i >= 0 {
+		return len(dsn) - len(p) + i
+	}
+	return -1
+}
+
+// withConnectTimeout appends connect_timeout to a postgres:// URL DSN when the
+// driver has no connect timeout of its own, so the driver bounds each connect.
 //
-// The split is textual on purpose. A URL net/url rejects but pgx accepts (the
-// multi-host form, postgres://h1:5432,h2:5432/db, where net/url reads the port
-// list as invalid) still gets the parameter, inserted before any '#'
-// fragment. Only the query's start and the presence of connect_timeout need
-// locating, which a '?'/'&'/'#' scan does exactly.
+// The driver's parser is the source of truth. pgx.ParseConfig decides whether a
+// timeout is already in effect -- from the URL, PGCONNECT_TIMEOUT, or a service
+// file -- and such a DSN is returned unchanged; a DSN pgx rejects is returned
+// unchanged too, so Open reports the operator's own parse error. Only a
+// timeout-less DSN is touched, and then the parameter is appended to the query
+// located by pgxQueryStart: the rest of the string stays byte for byte, because
+// a decode-and-re-encode would reorder parameters (pgx is order-sensitive:
+// sslmode=disable&ssl=true would become ssl=true&sslmode=disable and enable
+// TLS), rewrite escapes (password=p%20w -> p+w), and drop ';' values. A
+// trailing '&' is joined instead of doubled, since pgx rejects the empty pair.
+// A key/value DSN is never touched: there is no URL query to extend.
 func withConnectTimeout(dsn string, timeout time.Duration) string {
 	secs := connectTimeoutSeconds(timeout)
 	if secs <= 0 || !strings.HasPrefix(dsn, "postgres://") && !strings.HasPrefix(dsn, "postgresql://") {
 		return dsn
 	}
-	body, fragment, hasFragment := strings.Cut(dsn, "#")
-	queryStart := strings.IndexByte(body, '?')
+	at := pgxQueryStart(dsn)
 	rawQuery := ""
-	if queryStart >= 0 {
-		rawQuery = body[queryStart+1:]
+	if at >= 0 {
+		rawQuery = dsn[at+1:]
 	}
 	if hasConnectTimeout(rawQuery) {
 		return dsn
 	}
+	// An existing bound from the environment or a service file wins; parsing
+	// also rejects a malformed DSN, which is left for Open to report.
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil || cfg.ConnectTimeout != 0 {
+		return dsn
+	}
 	param := "connect_timeout=" + strconv.FormatInt(secs, 10)
-	if queryStart < 0 {
-		body += "?" + param
-	} else if rawQuery == "" {
-		body += param
-	} else {
-		body += "&" + param
+	if at < 0 {
+		return dsn + "?" + param
 	}
-	if hasFragment {
-		body += "#" + fragment
+	if rawQuery == "" || strings.HasSuffix(rawQuery, "&") {
+		return dsn + param
 	}
-	return body
+	return dsn + "&" + param
+}
+
+// redactDriverError is config.Redact applied to a driver error's text. pgx
+// masks recognizable passwords on a best-effort basis, but a malformed DSN can
+// be ambiguous and the error text can echo the connection string (or a bad
+// value that sits next to a password suffix), so the text is masked again
+// before it is wrapped and logged. The sentinel errors callers match on
+// (context.Canceled, driver.ErrBadConn, ...) are not preserved: this is for
+// the reported text of an open failure.
+func redactDriverError(err error) error {
+	if err == nil {
+		return nil
+	}
+	return errors.New(config.Redact(err.Error()))
 }
 
 // Open connects, applies the schema (idempotent) and the embedded versioned
@@ -356,7 +432,7 @@ func openWithMigrations(dsn string, migrations fs.FS) (*DB, error) {
 	sqlDB.SetConnMaxIdleTime(5 * time.Minute)
 	if err := sqlDB.Ping(); err != nil {
 		sqlDB.Close()
-		return nil, fmt.Errorf("ping postgres (%s): %w", config.Redact(dsn), err)
+		return nil, fmt.Errorf("ping postgres (%s): %w", config.Redact(dsn), redactDriverError(err))
 	}
 	d := &DB{sqlDB}
 	if dsn == suffixedTestDSN && testSchemaReady.Load() {

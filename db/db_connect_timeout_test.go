@@ -2,9 +2,10 @@ package db
 
 import (
 	"math"
-	"net/url"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // A stalled connect must be bounded while starting, so an unreachable database
@@ -46,20 +47,46 @@ func TestStartupConnectTimeoutDefaultAndOverride(t *testing.T) {
 	}
 }
 
-// withConnectTimeout appends connect_timeout to the raw query without
-// re-encoding it, so the rest of the DSN reaches pgx byte for byte.
+// assertPGXIdentity parses dsn with the driver and checks that the fields a
+// textual insertion could corrupt survive: user, password, database, host and
+// application_name.
+func assertPGXIdentity(t *testing.T, dsn string, want pgxConnIdentity) {
+	t.Helper()
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatalf("pgx.ParseConfig(%q): %v", dsn, err)
+	}
+	got := pgxConnIdentity{
+		Host:            cfg.Host,
+		Port:            cfg.Port,
+		Database:        cfg.Database,
+		User:            cfg.User,
+		Password:        cfg.Password,
+		ApplicationName: cfg.RuntimeParams["application_name"],
+	}
+	if got != want {
+		t.Fatalf("pgx parsed %q as %+v, want %+v", dsn, got, want)
+	}
+}
+
+type pgxConnIdentity struct {
+	Host, Database, User, Password, ApplicationName string
+	Port                                            uint16
+}
+
+// withConnectTimeout appends connect_timeout to the query without re-encoding
+// it, so the rest of the DSN reaches pgx byte for byte, and the result still
+// parses to the same connection identity.
 func TestWithConnectTimeout(t *testing.T) {
 	const dsn = "postgres://artex:pw@db.example:5432/artex?sslmode=disable"
 	got := withConnectTimeout(dsn, 30*time.Second)
 	if want := dsn + "&connect_timeout=30"; got != want {
 		t.Fatalf("withConnectTimeout = %q, want %q", got, want)
 	}
-	u, err := url.Parse(got)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if u.Host != "db.example:5432" || u.User.String() != "artex:pw" {
-		t.Fatalf("withConnectTimeout changed the DSN: %s", got)
+	base := pgxConnIdentity{Host: "db.example", Port: 5432, Database: "artex", User: "artex", Password: "pw"}
+	assertPGXIdentity(t, got, base)
+	if cfg, _ := pgx.ParseConfig(got); cfg.ConnectTimeout != 30*time.Second {
+		t.Fatalf("connect_timeout = %v, want 30s", cfg.ConnectTimeout)
 	}
 
 	// No query at all: the parameter introduces the '?'.
@@ -70,22 +97,57 @@ func TestWithConnectTimeout(t *testing.T) {
 
 	// The query is preserved verbatim: order, escapes and ';'-bearing values
 	// are exactly what pgx will read.
-	for _, raw := range []string{
-		"password=p%20w&sslmode=disable&ssl=true", // re-encode would reorder and turn %20 into '+'
-		"password=a;b&sslmode=disable",            // url.Query() would drop password=a;b
-		"sslmode=disable&ssl=true",
+	for _, tc := range []struct {
+		dsn  string
+		want pgxConnIdentity
+	}{
+		{"postgres://artex:pw@db.example:5432/artex?password=p%20w&sslmode=disable&ssl=true", pgxConnIdentity{Host: "db.example", Port: 5432, Database: "artex", User: "artex", Password: "p w"}},
+		{"postgres://artex:pw@db.example:5432/artex?password=a;b&sslmode=disable", pgxConnIdentity{Host: "db.example", Port: 5432, Database: "artex", User: "artex", Password: "a;b"}},
+		{"postgres://artex:pw@db.example:5432/artex?sslmode=disable&ssl=true", base},
 	} {
-		d := "postgres://artex:pw@db.example:5432/artex?" + raw
-		if got, want := withConnectTimeout(d, time.Minute), d+"&connect_timeout=60"; got != want {
-			t.Fatalf("withConnectTimeout(%q) = %q, want %q", d, got, want)
+		got := withConnectTimeout(tc.dsn, time.Minute)
+		if want := tc.dsn + "&connect_timeout=60"; got != want {
+			t.Fatalf("withConnectTimeout(%q) = %q, want %q", tc.dsn, got, want)
+		}
+		assertPGXIdentity(t, got, tc.want)
+	}
+
+	// '#' and '?' are data in pgx (inside userinfo and query values), not a
+	// fragment: the parameter goes after them and the identity is unchanged.
+	for _, tc := range []struct {
+		dsn  string
+		want pgxConnIdentity
+	}{
+		{"postgres://u:a#b@h/db", pgxConnIdentity{Host: "h", Port: 5432, Database: "db", User: "u", Password: "a#b"}},
+		{"postgres://u:a?b@h/db", pgxConnIdentity{Host: "h", Port: 5432, Database: "db", User: "u", Password: "a?b"}},
+		{"postgres://u:p@h/db?application_name=a#b", pgxConnIdentity{Host: "h", Port: 5432, Database: "db", User: "u", Password: "p", ApplicationName: "a#b"}},
+		// A '#' with no '?' before it stays part of the database name; the
+		// appended '?' then starts the query, and the name is unchanged.
+		{"postgres://u:p@h/db#frag", pgxConnIdentity{Host: "h", Port: 5432, Database: "db#frag", User: "u", Password: "p"}},
+	} {
+		got := withConnectTimeout(tc.dsn, time.Minute)
+		assertPGXIdentity(t, got, tc.want)
+		if cfg, _ := pgx.ParseConfig(got); cfg.ConnectTimeout != time.Minute {
+			t.Fatalf("%q: connect_timeout = %v, want 1m", got, cfg.ConnectTimeout)
 		}
 	}
 
-	// The parameter may hide in a ';' separated tail, be escaped, or be empty;
-	// all count as already set.
+	// A trailing separator is joined, not doubled: pgx rejects an empty pair.
+	const trailing = "postgres://u:p@h/db?x=1&"
+	if got, want := withConnectTimeout(trailing, time.Minute), "postgres://u:p@h/db?x=1&connect_timeout=60"; got != want {
+		t.Fatalf("trailing separator = %q, want %q", got, want)
+	}
+	assertPGXIdentity(t, withConnectTimeout(trailing, time.Minute), pgxConnIdentity{Host: "h", Port: 5432, Database: "db", User: "u", Password: "p"})
+
+	// A ';' is data inside a URL query value: it is not an option boundary.
+	const semi = "postgres://u:p@h/db?password=a;b"
+	if got, want := withConnectTimeout(semi, time.Minute), semi+"&connect_timeout=60"; got != want {
+		t.Fatalf("semicolon = %q, want %q", got, want)
+	}
+
+	// Existing values are left alone, whatever their spelling or source.
 	for _, raw := range []string{
 		"sslmode=disable&connect_timeout=2",
-		"sslmode=disable;connect_timeout=2",
 		"sslmode=disable&connect%5Ftimeout=2",
 		"sslmode=disable&connect_timeout=",
 	} {
@@ -94,21 +156,19 @@ func TestWithConnectTimeout(t *testing.T) {
 			t.Fatalf("existing connect_timeout in %q rewritten: %s", raw, got)
 		}
 	}
+	// PGCONNECT_TIMEOUT already bounds the connection; do not override it.
+	t.Setenv("PGCONNECT_TIMEOUT", "7")
+	if d := "postgres://artex:pw@db.example:5432/artex"; withConnectTimeout(d, time.Minute) != d {
+		t.Fatalf("PGCONNECT_TIMEOUT=7 overridden")
+	}
+	t.Setenv("PGCONNECT_TIMEOUT", "")
 
-	// A multi-host URL is rejected by net/url but accepted by pgx; the
-	// parameter is still appended, and before any '#' fragment.
+	// The multi-host form is parsed by pgx (host list), not net/url.
 	const multi = "postgres://artex:pw@h1:5432,h2:5432/artex?sslmode=disable"
 	if got, want := withConnectTimeout(multi, time.Minute), multi+"&connect_timeout=60"; got != want {
 		t.Fatalf("multi-host = %q, want %q", got, want)
 	}
-	const withFragment = "postgres://artex:pw@h1:5432,h2:5432/artex?sslmode=disable#frag"
-	if got, want := withConnectTimeout(withFragment, time.Minute), "postgres://artex:pw@h1:5432,h2:5432/artex?sslmode=disable&connect_timeout=60#frag"; got != want {
-		t.Fatalf("fragment = %q, want %q", got, want)
-	}
-	const bareFragment = "postgres://artex:pw@db.example:5432/artex#frag"
-	if got, want := withConnectTimeout(bareFragment, time.Minute), "postgres://artex:pw@db.example:5432/artex?connect_timeout=60#frag"; got != want {
-		t.Fatalf("bare fragment = %q, want %q", got, want)
-	}
+	assertPGXIdentity(t, withConnectTimeout(multi, time.Minute), pgxConnIdentity{Host: "h1", Port: 5432, Database: "artex", User: "artex", Password: "pw"})
 
 	// A sub-second bound rounds up: 0 would mean "no timeout" to the driver.
 	if got, want := withConnectTimeout(dsn, 300*time.Millisecond), dsn+"&connect_timeout=1"; got != want {
