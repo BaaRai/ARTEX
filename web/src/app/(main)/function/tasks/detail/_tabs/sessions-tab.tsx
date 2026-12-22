@@ -341,7 +341,7 @@ function SessionItem({
       <button
         type="button"
         onClick={onClick}
-        className="flex min-w-0 flex-1 items-center gap-1 px-2 py-1.5 text-left text-sm"
+        className="flex min-w-0 flex-1 items-center gap-1 px-2 py-1.5 text-start text-sm"
       >
         {icon ?? <span className="size-3.5 shrink-0" />}
         {s.intent_id && (
@@ -378,7 +378,7 @@ function SessionItem({
         )}
       </button>
       {(filesHref !== undefined || cancellable) && (
-        <div className="flex shrink-0 items-center gap-0.5 pr-1 opacity-100 sm:opacity-0 sm:transition-opacity sm:group-hover/session:opacity-100 sm:group-focus-within/session:opacity-100">
+        <div className="flex shrink-0 items-center gap-0.5 pe-1 opacity-100 sm:opacity-0 sm:transition-opacity sm:group-hover/session:opacity-100 sm:group-focus-within/session:opacity-100">
           {filesHref !== undefined && (
             <Button asChild variant="ghost" size="icon-xs">
               <Link
@@ -675,21 +675,15 @@ export function SessionsTab({
 
   // Load one older page (scroll-up) for a session, preserving scroll position.
   const loadEarlier = React.useCallback(
-    (key: string, viewport: () => HTMLElement | null) => {
+    (key: string, restoreAfterPrepend: () => void) => {
       const st = store[key];
       if (!st || st.loadingMore || !st.hasMore || !st.earliestSeq) return;
-      const vp = viewport();
-      const prevH = vp?.scrollHeight ?? 0;
-      const prevTop = vp?.scrollTop ?? 0;
       dispatch({ type: "sessionOlderLoadStarted", key });
       api
         .activityHistory(taskId, key, st.earliestSeq, PAGE)
         .then((r) => {
           dispatch({ type: "sessionOlderLoaded", key, items: r.items, hasMore: r.hasMore });
-          requestAnimationFrame(() => {
-            const v = viewport();
-            if (v) v.scrollTop = prevTop + (v.scrollHeight - prevH);
-          });
+          requestAnimationFrame(restoreAfterPrepend);
         })
         .catch(() => {
           dispatch({ type: "sessionOlderLoadFailed", key });
@@ -1320,11 +1314,11 @@ export function SessionsTab({
     [approvalFocus.state, focusHistory.ready],
   );
   const handleTranscriptScroll = React.useCallback(
-    (vp: HTMLElement) => {
+    (vp: HTMLElement, restoreAfterPrepend: () => void) => {
       if (approvalFocus.state && !focusHistory.ready) return;
-      if (vp.scrollTop <= 80) loadEarlier(activeKeyRef.current, viewport); // near top → older page
+      if (vp.scrollTop <= 80) loadEarlier(activeKeyRef.current, restoreAfterPrepend); // near top → older page
     },
-    [approvalFocus.state, focusHistory.ready, loadEarlier, viewport],
+    [approvalFocus.state, focusHistory.ready, loadEarlier],
   );
   const { showScrollToBottom, scrollToBottom, resetToBottom, syncBottom } = useStickyBottomScroll({
     getViewport: viewport,
@@ -1419,14 +1413,15 @@ export function SessionsTab({
 
   return (
     <TooltipProvider delayDuration={300}>
-      {/* Height reserve: page header (title row + goal + Tabs ≈ 7.5rem) + content padding. Mobile p-4,
-        desktop lg:p-6, and desktop also needs scroll headroom, so the two tiers reserve 10rem / 13rem respectively — mobile
-        reusing 13rem would waste 3rem of transcript height. */}
+      {/* Height reserve: the page header (--task-header-h, measured by the page; ≈ 7.5rem with
+        the title row + goal + Tabs, more while a banner shows) + content padding. Mobile p-4, desktop lg:p-6,
+        and desktop also needs scroll headroom, so the two tiers add 2.5rem / 5.5rem — mobile reusing 5.5rem
+        would waste 3rem of transcript height. The floor keeps the composer usable under a tall header. */}
       <div
         className={cn(
-          "grid h-[calc(100svh-10rem)] min-h-0 grid-cols-1 gap-4",
+          "grid h-[calc(100svh-var(--task-header-h,7.5rem)-2.5rem)] min-h-[20rem] grid-cols-1 gap-4",
           listOpen ? "grid-rows-[minmax(0,40svh)_minmax(0,1fr)]" : "grid-rows-[auto_minmax(0,1fr)]",
-          "lg:h-[calc(100svh-13rem)] lg:grid-cols-[18rem_1fr] lg:grid-rows-[minmax(0,1fr)]",
+          "lg:h-[calc(100svh-var(--task-header-h,7.5rem)-5.5rem)] lg:grid-cols-[18rem_1fr] lg:grid-rows-[minmax(0,1fr)]",
         )}
       >
         {/* Left: session list */}
@@ -1438,7 +1433,7 @@ export function SessionsTab({
                 onClick={() => dispatch({ type: "sessionListToggled" })}
                 aria-expanded={listOpen}
                 aria-controls="session-list-panel"
-                className="flex min-w-0 flex-1 items-center gap-1 text-left text-xs font-medium text-muted-foreground lg:pointer-events-none"
+                className="flex min-w-0 flex-1 items-center gap-1 text-start text-xs font-medium text-muted-foreground lg:pointer-events-none"
               >
                 <ChevronDownIcon
                   className={cn("size-3.5 shrink-0 transition-transform lg:hidden", !listOpen && "-rotate-90")}
@@ -1457,7 +1452,7 @@ export function SessionsTab({
                   </>
                 )}
               </button>
-              {!MOCK && (
+              {!MOCK && sseLive !== null && (
                 <span
                   className={cn(
                     "inline-flex items-center gap-1 text-[10px]",
@@ -1532,7 +1527,7 @@ export function SessionsTab({
                           disabled={creatingMain}
                           title={t("New main agent session (clears context, task state preserved)")}
                           aria-label={t("New main agent session")}
-                          className="ml-auto flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-accent/60 hover:text-foreground disabled:opacity-50"
+                          className="ms-auto flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-accent/60 hover:text-foreground disabled:opacity-50"
                         >
                           {creatingMain ? (
                             <Loader2Icon className="size-3.5 animate-spin" />
@@ -1663,7 +1658,7 @@ export function SessionsTab({
                   ↑ {t("Earlier history")}
                 </span>
               )}
-              <div className="ml-auto flex min-w-0 max-w-full items-center justify-end gap-x-3 gap-y-1 text-xs text-muted-foreground max-sm:w-full max-sm:flex-wrap">
+              <div className="ms-auto flex min-w-0 max-w-full items-center justify-end gap-x-3 gap-y-1 text-xs text-muted-foreground max-sm:w-full max-sm:flex-wrap">
                 {tokenTotal.any && (
                   <Tooltip>
                     {/* Mobile uses short labels (In/Cache/Out): long labels wrap this row onto two lines, further squeezing the transcript. */}
@@ -1754,12 +1749,12 @@ export function SessionsTab({
                     </div>
                   )}
                   {showLoader ? (
-                    <div className="flex items-center gap-2 pl-9 text-xs text-muted-foreground">
+                    <div className="flex items-center gap-2 ps-9 text-xs text-muted-foreground">
                       <Loader2Icon className="size-3.5 animate-spin" />
                       {t("Loading activity stream…")}
                     </div>
                   ) : activeState?.error ? (
-                    <div className="flex items-center gap-2 pl-9 text-xs text-red-500">
+                    <div className="flex items-center gap-2 ps-9 text-xs text-red-500">
                       <CircleXIcon className="size-3.5" />
                       {t("Failed to load: {error}", { error: activeState.error })}
                       <Button
@@ -1780,7 +1775,7 @@ export function SessionsTab({
                       focusedSeq={focusHistory.ready ? approvalFocus.state?.source?.seq : undefined}
                     />
                   ) : (
-                    <div className="pl-9 text-xs text-muted-foreground">
+                    <div className="ps-9 text-xs text-muted-foreground">
                       {isMain
                         ? t(
                             "No conversation yet. Message the main agent below to steer exploration or step into the flow.",
@@ -1807,7 +1802,7 @@ export function SessionsTab({
                         <span className="text-muted-foreground">{formatBytes(a.size)}</span>
                         <button
                           type="button"
-                          className="ml-0.5 text-muted-foreground hover:text-foreground"
+                          className="ms-0.5 text-muted-foreground hover:text-foreground"
                           onClick={() => dispatch({ type: "attachmentRemoved", path: a.path })}
                           title={t("Remove")}
                         >
@@ -1862,7 +1857,7 @@ export function SessionsTab({
                     )}
                     {mainBusy ? (
                       <InputGroupButton
-                        className="ml-auto"
+                        className="ms-auto"
                         size="icon-xs"
                         variant="destructive"
                         onClick={stop}
@@ -1874,7 +1869,7 @@ export function SessionsTab({
                       </InputGroupButton>
                     ) : (
                       <InputGroupButton
-                        className="ml-auto"
+                        className="ms-auto"
                         size="icon-xs"
                         variant="default"
                         onClick={send}
@@ -1927,7 +1922,7 @@ export function SessionsTab({
                     )}
                     {active.status === "running" ? (
                       <InputGroupButton
-                        className="ml-auto"
+                        className="ms-auto"
                         size="icon-xs"
                         variant="destructive"
                         onClick={() => void controlWorker(active, "pause")}
@@ -1944,7 +1939,7 @@ export function SessionsTab({
                     ) : (
                       <>
                         <InputGroupButton
-                          className="ml-auto"
+                          className="ms-auto"
                           size="xs"
                           variant="ghost"
                           onClick={() => void controlWorker(active, "resume")}
@@ -2018,7 +2013,7 @@ export function SessionsTab({
                   type="button"
                   onClick={() => dispatch({ type: "workerControlChanged", patch: { deleteMode: "soft" } })}
                   className={cn(
-                    "rounded-md border px-3 py-2 text-left text-sm transition-colors",
+                    "rounded-md border px-3 py-2 text-start text-sm transition-colors",
                     deleteMode === "soft" ? "border-primary bg-primary/5" : "hover:bg-accent",
                   )}
                 >
@@ -2029,7 +2024,7 @@ export function SessionsTab({
                   type="button"
                   onClick={() => dispatch({ type: "workerControlChanged", patch: { deleteMode: "hard" } })}
                   className={cn(
-                    "rounded-md border px-3 py-2 text-left text-sm transition-colors",
+                    "rounded-md border px-3 py-2 text-start text-sm transition-colors",
                     deleteMode === "hard" ? "border-destructive bg-destructive/5" : "hover:bg-accent",
                   )}
                 >

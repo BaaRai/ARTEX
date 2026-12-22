@@ -96,9 +96,7 @@ CREATE INDEX IF NOT EXISTS idx_av2_task_ids     ON assets USING GIN(task_ids);
 CREATE INDEX IF NOT EXISTS idx_av2_domain       ON assets(domain)      WHERE domain IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_av2_root_domain  ON assets(root_domain) WHERE root_domain IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_av2_ip           ON assets(ip)          WHERE ip IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_av2_c_segment    ON assets USING GIST(c_segment inet_ops) WHERE c_segment IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_av2_technologies ON assets USING GIN(technologies) WHERE type = 'service';
-CREATE INDEX IF NOT EXISTS idx_av2_bound_domains ON assets USING GIN(bound_domains) WHERE type = 'ip';
 CREATE INDEX IF NOT EXISTS idx_av2_open_ports   ON assets USING GIN(open_ports)    WHERE type = 'ip';
 CREATE INDEX IF NOT EXISTS idx_av2_last_seen    ON assets(last_seen DESC);
 CREATE INDEX IF NOT EXISTS idx_av2_type_seen    ON assets(type, last_seen DESC);
@@ -409,6 +407,10 @@ CREATE TABLE IF NOT EXISTS llm_profiles (
     -- Custom User-Agent: when non-empty, every outbound LLM request overrides the User-Agent header with this value. ''=do not override (keep the default UA).
     user_agent       TEXT NOT NULL DEFAULT '',
     custom_headers   TEXT NOT NULL DEFAULT '',
+    extra_body       TEXT NOT NULL DEFAULT '{}',
+    -- LLM response header and idle read timeout in seconds: 0 = inherit server limits, -1 = no timeout, >0 = seconds.
+    request_timeout_seconds INTEGER NOT NULL DEFAULT 0
+        CHECK (request_timeout_seconds >= -1 AND request_timeout_seconds <= 86400),
     -- Retry overrides: attempts 0=use global default / -1=disable / >0=use this value; interval 0=use default exponential backoff / >0=fixed milliseconds.
     -- The three groups correspond to connect retry, empty-response retry, and same-provider safe-window retry; see the ALTER comment below.
     retry_connect_attempts    INTEGER NOT NULL DEFAULT 0,
@@ -788,12 +790,12 @@ WHERE t.active_llm_profile_id IS NULL
 CREATE TABLE IF NOT EXISTS task_scope (
     id          BIGSERIAL PRIMARY KEY,
     task_id     BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-    kind        TEXT NOT NULL CHECK (kind IN ('company','root_domain','subdomain','ip','cidr','icp','keyword')),
+    kind        TEXT NOT NULL CHECK (kind IN ('company','root_domain','subdomain','exact_host','ip','cidr','icp','keyword','app')),
     company_id  BIGINT REFERENCES companies(id) ON DELETE CASCADE,  -- kind='company'
     domain      TEXT,          -- root_domain / subdomain
     net         CIDR,          -- ip / cidr
     value       TEXT,          -- icp / keyword
-    source      TEXT NOT NULL DEFAULT 'auto' CHECK (source IN ('auto','agent','manual')),
+    source      TEXT NOT NULL DEFAULT 'auto' CHECK (source IN ('auto','agent','manual','turbo')),
     reason      TEXT,
     expanded    BOOLEAN NOT NULL DEFAULT FALSE,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -804,7 +806,20 @@ ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS approved_by_operator BOOLEAN NOT
 ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS value TEXT;
 ALTER TABLE task_scope DROP CONSTRAINT IF EXISTS task_scope_kind_check;
 ALTER TABLE task_scope ADD CONSTRAINT task_scope_kind_check
-    CHECK (kind IN ('company','root_domain','subdomain','ip','cidr','icp','keyword'));
+    CHECK (kind IN ('company','root_domain','subdomain','exact_host','ip','cidr','icp','keyword','app'));
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid='task_scope'::regclass
+          AND conname='task_scope_source_check'
+          AND pg_get_constraintdef(oid) LIKE '%''turbo''%'
+    ) THEN
+        ALTER TABLE task_scope DROP CONSTRAINT IF EXISTS task_scope_source_check;
+        ALTER TABLE task_scope ADD CONSTRAINT task_scope_source_check
+            CHECK (source IN ('auto','agent','manual','turbo'));
+    END IF;
+END $$;
 -- Dedup: the same scope entry is stored only once per task (auto-fill bulk inserts rely on it for idempotence).
 DROP INDEX IF EXISTS uq_task_scope;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_task_scope_v2 ON task_scope(
@@ -1003,7 +1018,6 @@ CREATE TABLE IF NOT EXISTS tool_usage (
     intent_id      BIGINT,
     session_id     TEXT
 );
-CREATE INDEX IF NOT EXISTS idx_tool_usage_tool ON tool_usage(tool_key, ts DESC);
 CREATE INDEX IF NOT EXISTS idx_tool_usage_task ON tool_usage(task_id);
 
 -- =====================================================================
@@ -1040,6 +1054,8 @@ CREATE TABLE IF NOT EXISTS conversations (
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS pinned_at TIMESTAMPTZ;
 -- Approval gate for asset targets, opt-in per conversation (a chat has no task). false (default) = no gate.
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS target_gate BOOLEAN NOT NULL DEFAULT false;
+-- Turbo mode per conversation (on by default): accepts approval requests automatically.
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS turbo BOOLEAN NOT NULL DEFAULT true;
 CREATE INDEX IF NOT EXISTS idx_conversations_llm_profile ON conversations(llm_profile_id) WHERE llm_profile_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_conversations_pinned ON conversations(pinned_at DESC) WHERE pinned_at IS NOT NULL;
 DROP TRIGGER IF EXISTS trg_conversations_upd ON conversations;
@@ -1087,6 +1103,13 @@ CREATE TABLE IF NOT EXISTS agent_triggers (
     task_create_message         TEXT NOT NULL DEFAULT '',
     tool_names                  TEXT NOT NULL DEFAULT '',
     last_fire                   TIMESTAMPTZ,
+    -- Per-condition activation stamps (see db/triggers.go). NULL means the
+    -- condition is inactive, or was already active before stamps existed.
+    finding_enabled_at          TIMESTAMPTZ,
+    goal_enabled_at             TIMESTAMPTZ,
+    task_timeout_enabled_at     TIMESTAMPTZ,
+    tool_call_enabled_at        TIMESTAMPTZ,
+    task_create_enabled_at      TIMESTAMPTZ,
     created_at                  TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at                  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -1098,6 +1121,11 @@ ALTER TABLE agent_triggers ADD COLUMN IF NOT EXISTS tool_call_message   TEXT    
 ALTER TABLE agent_triggers ADD COLUMN IF NOT EXISTS tool_names          TEXT    NOT NULL DEFAULT '';
 ALTER TABLE agent_triggers ADD COLUMN IF NOT EXISTS on_task_create      BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE agent_triggers ADD COLUMN IF NOT EXISTS task_create_message TEXT    NOT NULL DEFAULT '';
+ALTER TABLE agent_triggers ADD COLUMN IF NOT EXISTS finding_enabled_at      TIMESTAMPTZ;
+ALTER TABLE agent_triggers ADD COLUMN IF NOT EXISTS goal_enabled_at         TIMESTAMPTZ;
+ALTER TABLE agent_triggers ADD COLUMN IF NOT EXISTS task_timeout_enabled_at TIMESTAMPTZ;
+ALTER TABLE agent_triggers ADD COLUMN IF NOT EXISTS tool_call_enabled_at    TIMESTAMPTZ;
+ALTER TABLE agent_triggers ADD COLUMN IF NOT EXISTS task_create_enabled_at  TIMESTAMPTZ;
 DROP TRIGGER IF EXISTS trg_agent_triggers_upd ON agent_triggers;
 CREATE TRIGGER trg_agent_triggers_upd BEFORE UPDATE ON agent_triggers
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
@@ -1343,7 +1371,6 @@ CREATE TABLE IF NOT EXISTS server_logs (
     tag        TEXT NOT NULL DEFAULT '',
     text       TEXT NOT NULL DEFAULT ''
 );
-CREATE INDEX IF NOT EXISTS idx_server_logs_id ON server_logs(id DESC);
 
 -- Independent /btw history and the latest provider-ready main checkpoint.
 CREATE TABLE IF NOT EXISTS side_question_sessions (
@@ -1627,28 +1654,30 @@ CREATE TABLE IF NOT EXISTS rsi_lesson_usage (
 );
 
 -- Coverage ledger (agent_reported layer, see db/coverage_ledger.go): what a worker
--- examined, ruled out or left open, per (task, surface, risk_area). One current row
--- per key; every write is also appended to coverage_ledger_history. A risk class with
--- no row is unexamined, never clean. Rows exist only for tasks with coverage_enabled.
+-- examined, ruled out or left open, per (task, surface, risk_area, vector). One
+-- current row per key; every write is also appended to coverage_ledger_history. A
+-- risk class with no row is unexamined, never clean. Rows exist only for tasks with
+-- coverage_enabled.
 CREATE TABLE IF NOT EXISTS coverage_ledger (
     id          BIGSERIAL PRIMARY KEY,
     task_id     BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
     surface     TEXT NOT NULL,
     risk_area   TEXT NOT NULL,  -- stored lower-case, matched against goal vulnclass
+    vector      TEXT NOT NULL DEFAULT '',
     outcome     TEXT NOT NULL
                 CHECK (outcome IN ('reported','no_issue_found','ruled_out','not_applicable','needs_follow_up')),
     evidence    TEXT NOT NULL DEFAULT '',
     reason      TEXT NOT NULL DEFAULT '',
     worker      TEXT NOT NULL DEFAULT '',
     intent_id   BIGINT,
-    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
-    UNIQUE (task_id, surface, risk_area)
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE TABLE IF NOT EXISTS coverage_ledger_history (
     id          BIGSERIAL PRIMARY KEY,
     task_id     BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
     surface     TEXT NOT NULL,
     risk_area   TEXT NOT NULL,
+    vector      TEXT NOT NULL DEFAULT '',
     outcome     TEXT NOT NULL,
     evidence    TEXT NOT NULL DEFAULT '',
     reason      TEXT NOT NULL DEFAULT '',
@@ -1661,25 +1690,97 @@ CREATE INDEX IF NOT EXISTS idx_coverage_ledger_history_task ON coverage_ledger_h
 -- written with the guarded terminal status, cleared when the task moves back to a
 -- non-terminal state (revive), so an earlier run's reason never marks a later one.
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS end_reason TEXT NOT NULL DEFAULT '';
--- Active-SLAM coverage mode and frontier columns (mirrors migration 0030 for pre-migration schema tests).
+-- Active-SLAM coverage mode and frontier columns (mirrors migrations 0030 and 0037).
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS task_mode TEXT NOT NULL DEFAULT 'goal';
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS coverage_profile TEXT NOT NULL DEFAULT '';
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS coverage_risk_classes JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS coverage_candidates_omitted BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE coverage_ledger ADD COLUMN IF NOT EXISTS actor TEXT NOT NULL DEFAULT '';
 ALTER TABLE coverage_ledger_history ADD COLUMN IF NOT EXISTS actor TEXT NOT NULL DEFAULT '';
+ALTER TABLE coverage_ledger ADD COLUMN IF NOT EXISTS vector TEXT NOT NULL DEFAULT '';
+ALTER TABLE coverage_ledger_history ADD COLUMN IF NOT EXISTS vector TEXT NOT NULL DEFAULT '';
 CREATE TABLE IF NOT EXISTS coverage_frontier (
-    id            BIGSERIAL PRIMARY KEY,
-    task_id       BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-    surface       TEXT NOT NULL,
-    risk_area     TEXT NOT NULL,
-    actor         TEXT NOT NULL DEFAULT '',
-    state         TEXT NOT NULL DEFAULT 'untested',
-    asset_id      BIGINT,
-    intent_id     BIGINT,
-    evidence      TEXT NOT NULL DEFAULT '',
-    waiver_reason TEXT NOT NULL DEFAULT '',
-    waived_by     TEXT NOT NULL DEFAULT '',
-    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
-    UNIQUE (task_id, surface, risk_area, actor)
+    id              BIGSERIAL PRIMARY KEY,
+    task_id         BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    surface         TEXT NOT NULL,
+    risk_area       TEXT NOT NULL,
+    actor           TEXT NOT NULL DEFAULT '',
+    vector          TEXT NOT NULL DEFAULT '',
+    requires_device BOOLEAN NOT NULL DEFAULT FALSE,
+    state           TEXT NOT NULL DEFAULT 'untested',
+    asset_id        BIGINT,
+    intent_id       BIGINT,
+    evidence        TEXT NOT NULL DEFAULT '',
+    waiver_reason   TEXT NOT NULL DEFAULT '',
+    waived_by       TEXT NOT NULL DEFAULT '',
+    stagnation_count INTEGER NOT NULL DEFAULT 0,
+    last_stagnation_exchange_id TEXT NOT NULL DEFAULT '',
+    last_stagnation_at TIMESTAMPTZ,
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE coverage_frontier ADD COLUMN IF NOT EXISTS vector TEXT NOT NULL DEFAULT '';
+ALTER TABLE coverage_frontier ADD COLUMN IF NOT EXISTS requires_device BOOLEAN NOT NULL DEFAULT FALSE;
+DO $$
+DECLARE c record;
+BEGIN
+    FOR c IN
+        SELECT con.conname
+        FROM pg_constraint con
+        WHERE con.conrelid = 'coverage_frontier'::regclass
+          AND con.contype = 'u'
+          AND (
+              SELECT array_agg(a.attname::text ORDER BY u.ord)
+              FROM unnest(con.conkey) WITH ORDINALITY AS u(attnum, ord)
+              JOIN pg_attribute a
+                ON a.attrelid = con.conrelid
+               AND a.attnum = u.attnum
+               AND NOT a.attisdropped
+          ) = ARRAY['task_id', 'surface', 'risk_area', 'actor']
+    LOOP
+        EXECUTE format('ALTER TABLE coverage_frontier DROP CONSTRAINT %I', c.conname);
+    END LOOP;
+    FOR c IN
+        SELECT con.conname
+        FROM pg_constraint con
+        WHERE con.conrelid = 'coverage_ledger'::regclass
+          AND con.contype = 'u'
+          AND (
+              SELECT array_agg(a.attname::text ORDER BY u.ord)
+              FROM unnest(con.conkey) WITH ORDINALITY AS u(attnum, ord)
+              JOIN pg_attribute a
+                ON a.attrelid = con.conrelid
+               AND a.attnum = u.attnum
+               AND NOT a.attisdropped
+          ) = ARRAY['task_id', 'surface', 'risk_area']
+    LOOP
+        EXECUTE format('ALTER TABLE coverage_ledger DROP CONSTRAINT %I', c.conname);
+    END LOOP;
+END $$;
 CREATE INDEX IF NOT EXISTS idx_coverage_frontier_task_state ON coverage_frontier(task_id, state, risk_area, surface);
+CREATE INDEX IF NOT EXISTS idx_coverage_frontier_task_asset ON coverage_frontier(task_id, state, asset_id);
+CREATE UNIQUE INDEX IF NOT EXISTS coverage_ledger_task_cell_uidx ON coverage_ledger(task_id, surface, risk_area, vector);
+CREATE UNIQUE INDEX IF NOT EXISTS coverage_frontier_task_cell_uidx ON coverage_frontier(task_id, surface, risk_area, actor, vector);
+
+-- Approved extra directories for a task's worker filesystem policy. The agent
+-- requests a path (source='agent'); artex-runner forwards only approved rows,
+-- which artex-exec-wrap enforces with Landlock. decided_by records whether the
+-- LLM review ('model') or an operator ('human') settled the request.
+CREATE TABLE IF NOT EXISTS task_path_scope (
+    id                  BIGSERIAL PRIMARY KEY,
+    task_id             BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    path                TEXT NOT NULL,
+    access              TEXT NOT NULL CHECK (access IN ('read','write')),
+    source              TEXT NOT NULL DEFAULT 'agent' CHECK (source IN ('agent','manual')),
+    request_reason      TEXT,
+    reason              TEXT,
+    approved_by_operator BOOLEAN NOT NULL DEFAULT FALSE,
+    decided_by          TEXT NOT NULL DEFAULT '' CHECK (decided_by IN ('', 'model', 'human')),
+    decision_reason     TEXT,
+    decision_audit      JSONB,
+    review_claim        TEXT NOT NULL DEFAULT '',
+    review_claimed_at   TIMESTAMPTZ,
+    reviewed_at         TIMESTAMPTZ,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (task_id, path, access)
+);
+CREATE INDEX IF NOT EXISTS idx_task_path_scope_task ON task_path_scope(task_id);

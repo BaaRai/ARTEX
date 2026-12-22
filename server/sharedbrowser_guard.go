@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
+	"os"
+	"slices"
 	"strings"
 
 	"github.com/Autumn-27/artex/agent"
@@ -48,6 +51,109 @@ func browserMCPProxy(args []string, env map[string]string) (proxy string, caCert
 		caCertPath = strings.TrimSpace(env["NODE_EXTRA_CA_CERTS"])
 	}
 	return proxy, caCertPath
+}
+
+// browserMCPRowWithProxy returns a per-run copy of the browser MCP row whose
+// --proxy-server is replaced with proxyURL. The copy is never persisted, so
+// task-scoped credentials do not enter the stored/listed MCP configuration.
+func browserMCPRowWithProxy(m *db.MCPServer, proxyURL string) *db.MCPServer {
+	if m == nil || strings.TrimSpace(proxyURL) == "" {
+		return m
+	}
+	cp := *m
+	args := stripProxyArgs(decodeStrSlice(m.Args))
+	args = append(args, "--proxy-server", proxyURL)
+	cp.Args = encodeJSON(args)
+	return &cp
+}
+
+// browserMCPRowWithCaptureCAPin returns a per-run copy of the Playwright MCP
+// row that trusts the recording CA by its SPKI pin via PLAYWRIGHT_MCP_CONFIG.
+// Chromium ignores Node's NODE_EXTRA_CA_CERTS; without the pin HTTPS navigation
+// fails when capture is on. An administrator-supplied config is left untouched.
+func browserMCPRowWithCaptureCAPin(m *db.MCPServer) (*db.MCPServer, func(), error) {
+	if m == nil {
+		return m, nil, nil
+	}
+	env := decodeStrMap(m.Env)
+	caPath := strings.TrimSpace(env["NODE_EXTRA_CA_CERTS"])
+	if caPath == "" || strings.TrimSpace(env["PLAYWRIGHT_MCP_CONFIG"]) != "" {
+		return m, nil, nil
+	}
+	for _, a := range jsonStrSlice(m.Args) {
+		if a == "--config" || strings.HasPrefix(a, "--config=") {
+			return m, nil, nil
+		}
+	}
+	spki, err := certSPKIHash(caPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	cfg, err := json.Marshal(map[string]any{
+		"browser": map[string]any{
+			"launchOptions": map[string]any{
+				"args": []string{"--ignore-certificate-errors-spki-list=" + spki},
+			},
+		},
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	f, err := os.CreateTemp("", "artex-playwright-mcp-*.json")
+	if err != nil {
+		return nil, nil, err
+	}
+	name := f.Name()
+	cleanup := func() { _ = os.Remove(name) }
+	if _, err := f.Write(cfg); err != nil {
+		_ = f.Close()
+		cleanup()
+		return nil, nil, err
+	}
+	if err := f.Chmod(0o644); err != nil {
+		_ = f.Close()
+		cleanup()
+		return nil, nil, err
+	}
+	if err := f.Close(); err != nil {
+		cleanup()
+		return nil, nil, err
+	}
+	cp := *m
+	env["PLAYWRIGHT_MCP_CONFIG"] = name
+	cp.Env = encodeJSON(env)
+	return &cp, cleanup, nil
+}
+
+// isPreparedSharedBrowserMCP reports whether the row is the known Playwright
+// browser MCP pointed at the per-run authenticated CDP proxy. Requiring a
+// loopback endpoint prevents this exception from becoming a general stdio
+// escape hatch in ARTEX_SANDBOX=required mode.
+func isPreparedSharedBrowserMCP(m *db.MCPServer) bool {
+	if !isSharedBrowserMCP(m) {
+		return false
+	}
+	args := jsonStrSlice(m.Args)
+	for i := 0; i < len(args); i++ {
+		endpoint := ""
+		if args[i] == "--cdp-endpoint" && i+1 < len(args) {
+			i++
+			endpoint = args[i]
+		} else if v, ok := strings.CutPrefix(args[i], "--cdp-endpoint="); ok {
+			endpoint = v
+		}
+		if endpoint == "" {
+			continue
+		}
+		u, err := url.Parse(endpoint)
+		if err != nil || u.Scheme != "ws" || u.Hostname() != "127.0.0.1" || u.Port() == "" ||
+			u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			return false
+		}
+		parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+		return len(parts) == 4 && parts[0] == "cdp" && parts[1] != "" && parts[2] == "devtools" && parts[3] == "browser"
+	}
+	return false
 }
 
 // sharedBrowserMCPArgs rewrites the browser MCP's arguments to drive the shared
@@ -126,6 +232,21 @@ func sanitizeProfileScope(in string) string {
 	return out
 }
 
+func blockedSharedBrowserTool(name string) bool {
+	if i := strings.LastIndex(name, "__"); i >= 0 {
+		name = name[i+2:]
+	}
+	switch name {
+	case "browser_run_code_unsafe", "browser_file_upload", "browser_drop":
+		return true
+	}
+	return false
+}
+
+func filterSharedBrowserTools(tools []actool.CoreTool) []actool.CoreTool {
+	return slices.DeleteFunc(tools, func(t actool.CoreTool) bool { return blockedSharedBrowserTool(t.Name()) })
+}
+
 // sharedBrowserTool wraps one browser MCP tool with the shared-browser gate:
 // operator control, the one-run-at-a-time lease, and the CAPTCHA handoff.
 type sharedBrowserTool struct {
@@ -136,6 +257,9 @@ type sharedBrowserTool struct {
 }
 
 func (t *sharedBrowserTool) Call(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+	if blockedSharedBrowserTool(t.Name()) {
+		return actool.Errorf("tool is disabled for the shared browser"), nil
+	}
 	if agent.SandboxRequired() {
 		if err := sandboxCheckBrowserInput(ctx, t.Name(), in); err != nil {
 			return actool.Errorf(fmt.Sprintf("sandbox browser navigation blocked: %v", err)), nil
@@ -232,12 +356,26 @@ func prepareSharedBrowserMCP(ctx context.Context, b *sharedBrowser, m *db.MCPSer
 	args := jsonStrSlice(m.Args)
 	proxy, caCertPath := browserMCPProxy(args, jsonStrMap(m.Env))
 	scope := browserProfileScope(ri)
-	if err := b.Ensure(ctx, scope, proxy, caCertPath, holder); err != nil {
+	taskID := ""
+	if ri.TaskID != 0 {
+		taskID = fmt.Sprint(ri.TaskID)
+	}
+	if err := b.EnsureTask(ctx, scope, proxy, caCertPath, holder, taskID); err != nil {
+		if b.cfg.Headed {
+			// Explicit headed mode must not silently run the stock private
+			// headless browser when the shared display/browser is unavailable.
+			logExecOnce("[browser] shared browser unavailable in headed mode, browser tools disabled: %v", err)
+			return nil, false, nil
+		}
 		logSharedBrowserFallback(err)
 		return m, false, nil
 	}
 	endpoint, revoke, err := b.IssueMCPEndpoint(holder)
 	if err != nil {
+		if b.cfg.Headed {
+			logExecOnce("[browser] shared browser unavailable in headed mode, browser tools disabled: %v", err)
+			return nil, false, nil
+		}
 		logSharedBrowserFallback(err)
 		return m, false, nil
 	}

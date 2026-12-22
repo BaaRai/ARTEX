@@ -30,7 +30,7 @@ func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent bool) {
 	if !s.engine.beginTaskOperation(t.ID) {
 		return
 	}
-	s.seed(t, s.seedTargetText(t, seedText))
+	s.seed(t, seedText)
 	s.fingerprintTaskAsync(t, seedText)
 	if seedFirstIntent {
 		s.seedFirstIntent(t)
@@ -141,6 +141,9 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 	if !exists || current != t || s.engine.IsDeleting(t.ID) {
 		return false, fmt.Errorf("task is being deleted")
 	}
+	if t.localPauseIncomplete {
+		return false, errLocalPauseIncomplete
+	}
 	if !s.engine.beginTaskOperation(t.ID) {
 		return false, fmt.Errorf("task is being deleted")
 	}
@@ -159,14 +162,16 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 		mode = s.resumeAdmissionMode(t)
 	}
 	wasTerminal := isTerminalStatus(lifecycle.Status)
-	if !wasTerminal && s.engine.isSettling(t.ID) {
+	if s.engine.isSettling(t.ID) {
 		return false, fmt.Errorf("task %s is settling and cannot be admitted", t.ID)
 	}
 	if blockTimeoutRevive && lifecycle.Status == "timeout" {
 		return false, fmt.Errorf("task %s is timed out and cannot be revived automatically", t.ID)
 	}
-	if wasTerminal && s.engine.budgetBlocksPlan(t.ID) {
-		return false, fmt.Errorf("task %s run budget is exhausted", t.ID)
+	if wasTerminal {
+		if err := s.engine.checkPlanBudget(t.ID); err != nil {
+			return false, err
+		}
 	}
 	wasPaused := lifecycle.Paused || s.engine.IsPaused(t.ID)
 	wasQueued := lifecycle.Queued
@@ -256,7 +261,7 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 func (s *Server) hasReadyQueuedTask(excludeID string) bool {
 	for _, task := range s.m.List() {
 		lifecycle := task.lifecycleSnapshot()
-		if task.ID != excludeID && lifecycle.Queued && !lifecycle.Paused && !isTerminalStatus(lifecycle.Status) && s.engine.ReadyFor(task) {
+		if task.ID != excludeID && lifecycle.Queued && !lifecycle.Paused && !task.localPauseIncomplete && !isTerminalStatus(lifecycle.Status) && s.engine.ReadyFor(task) {
 			return true
 		}
 	}
@@ -324,7 +329,7 @@ func (s *Server) reconcileConcurrency() {
 	queued := []queuedTask{}
 	for _, task := range s.m.List() {
 		lifecycle := task.lifecycleSnapshot()
-		if lifecycle.Queued && !isTerminalStatus(lifecycle.Status) {
+		if lifecycle.Queued && !task.localPauseIncomplete && !isTerminalStatus(lifecycle.Status) {
 			queued = append(queued, queuedTask{task: task, lifecycle: lifecycle})
 		}
 	}
@@ -435,7 +440,7 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
 	s.engine.BeginLLMCall(t.ID)
 	goalRuntime := s.agentsForTask(t).runtime
-	decomposed, err := agent.DecomposeGoalsWithProvider(ctx, goalRuntime, s.m.dir, t.Goal, t.Description, as, t.Store, taskID, goalRuntime.nonStreaming(), goalRuntime.maxTokens(), emit)
+	decomposed, err := agent.DecomposeGoalsWithProvider(ctx, goalRuntime, s.m.dir, t.Goal, t.Description, as, t.Store, taskID, goalRuntime.nonStreaming(), goalRuntime.maxTokens(), ssrfVerificationGuidance(s.m.pg), emit)
 	s.engine.EndLLMCall(t.ID)
 	if err != nil {
 		if errors.Is(err, agent.ErrGoalDecompositionNoProvider) {
@@ -467,57 +472,4 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 		return nil, fmt.Errorf("goal decomposition produced no valid goals")
 	}
 	return specs, nil
-}
-
-// seedTargetText returns the text the root target is seeded from. An operator's
-// enabled task allow rule that names one target exactly (exact_url,
-// exact_domain, exact_ip, first by id) is the explicit scope and wins over the
-// free text, where the goal may mention other hosts (resolvers, OSINT
-// services) before or after the target. Otherwise the free text is used.
-func (s *Server) seedTargetText(t *Task, text string) string {
-	if t == nil || s.m == nil {
-		return text
-	}
-	as := s.m.Assets()
-	if as == nil {
-		return text
-	}
-	taskID, err := parseTaskID(t.ID)
-	if err != nil {
-		return text
-	}
-	rules, err := as.ListTaskInterceptRules(taskID)
-	if err != nil {
-		return text
-	}
-	if target := seedTargetFromRules(rules); target != "" {
-		return target
-	}
-	return text
-}
-
-// seedTargetFromRules picks the first enabled allow rule that names one target
-// exactly and renders it as seedable text, or "" when there is none.
-func seedTargetFromRules(rules []db.AssetInterceptRule) string {
-	sort.SliceStable(rules, func(i, j int) bool { return rules[i].ID < rules[j].ID })
-	for _, r := range rules {
-		if !r.Enabled || r.Action != "allow" {
-			continue
-		}
-		p := strings.TrimSpace(r.Pattern)
-		if p == "" {
-			continue
-		}
-		switch r.Kind {
-		case "exact_url":
-			if _, _, _, ok := parseTarget(p); ok {
-				return p
-			}
-		case "exact_domain":
-			return "https://" + p
-		case "exact_ip":
-			return p
-		}
-	}
-	return ""
 }

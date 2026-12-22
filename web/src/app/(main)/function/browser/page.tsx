@@ -38,6 +38,7 @@ import { initSharedBrowserPageState, sharedBrowserPageReducer } from "./_state/s
 const EMPTY: SharedBrowserStatus = {
   enabled: true,
   running: false,
+  headed: false,
   tabs: [],
   viewed: "",
   operator: false,
@@ -306,6 +307,17 @@ export default function SharedBrowserPage() {
         </div>
       )}
 
+      {status.enabled && !status.headed && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm">
+          <ShieldAlertIcon className="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+          <span>
+            {t(
+              "This shared browser is running headless. Interactive logins that need a real browser (MFA, SSO, WebAuthn, anti-automation checks) may fail. Start ARTEX with -shared-browser-headed (env ARTEX_BROWSER_HEADED=true) and a DISPLAY/X server to use headed mode.",
+            )}
+          </span>
+        </div>
+      )}
+
       {status.enabled && status.captcha && (
         <div className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm">
           <ShieldAlertIcon className="size-4 text-amber-600 dark:text-amber-400" />
@@ -315,7 +327,7 @@ export default function SharedBrowserPage() {
             })}
           </span>
           {!status.operator && (
-            <Button size="sm" className="ml-auto h-7" disabled={busy} onClick={() => void control("take")}>
+            <Button size="sm" className="ms-auto h-7" disabled={busy} onClick={() => void control("take")}>
               <HandIcon className="size-3.5" />
               {t("Take over")}
             </Button>

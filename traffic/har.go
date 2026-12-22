@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
+	"golang.org/x/net/http/httpguts"
 )
 
 const (
@@ -323,7 +324,7 @@ func parseHAREntry(entry HAREntry) (parsedHARExchange, error) {
 	u.User = nil
 
 	method := strings.ToUpper(strings.TrimSpace(entry.Request.Method))
-	if method == "" || !validHeaderName(method) {
+	if method == "" || !httpguts.ValidHeaderFieldName(method) {
 		return parsedHARExchange{}, fmt.Errorf("invalid request method %q", entry.Request.Method)
 	}
 	if entry.Response.Status < 0 || entry.Response.Status > 999 {
@@ -453,7 +454,13 @@ func redactURLUserinfo(raw string) string {
 	if s == "" {
 		return ""
 	}
-	if u, err := url.Parse(s); err == nil && u.User != nil {
+	if u, err := url.Parse(s); err == nil {
+		// A URL that parses carries its userinfo in u.User, or none at all. Only
+		// a URL the parser rejects reaches the text fallback below, which cannot
+		// tell a credential from a path or a port.
+		if u.User == nil {
+			return s
+		}
 		u.User = nil
 		return u.String()
 	}
@@ -472,6 +479,19 @@ func redactURLUserinfo(raw string) string {
 	if at := strings.LastIndexByte(auth, '@'); at >= 0 {
 		return s[:schemeEnd+3] + auth[at+1:] + tail
 	}
+	// A password that carries an unencoded slash or question mark stops the cut
+	// above before the '@', which leaves the credential in place. The credential
+	// ends at the first '@' of the authority, and it is one only when the colon
+	// before it is not a port: a colon followed by digits and then '/', '?' or
+	// '@' belongs to the host.
+	if at := strings.IndexByte(rest, '@'); at >= 0 {
+		prefix := rest[:at]
+		if colon := strings.IndexByte(prefix, ':'); colon >= 0 &&
+			!strings.ContainsAny(prefix[:colon], "/?#[") &&
+			!isPortColon(prefix[colon+1:]) {
+			return s[:schemeEnd+3] + stripUserinfo(rest[at+1:])
+		}
+	}
 	return s
 }
 
@@ -488,7 +508,7 @@ func formatHARHeaders(headers []HARHeader, checkHeader string) (formatted string
 		if strings.HasPrefix(name, ":") {
 			continue
 		}
-		if !validHeaderName(name) {
+		if !httpguts.ValidHeaderFieldName(name) {
 			return "", "", false, fmt.Errorf("invalid header name %q", h.Name)
 		}
 		if strings.ContainsAny(h.Value, "\r\n\x00") {
@@ -947,7 +967,7 @@ func appendParsedHeaders(dst []HARHeader, lines []string) []HARHeader {
 			continue
 		}
 		name := strings.TrimSpace(line[:colon])
-		if name == "" || !validHeaderName(name) {
+		if name == "" || !httpguts.ValidHeaderFieldName(name) {
 			continue
 		}
 		val := strings.TrimSpace(line[colon+1:])
@@ -963,4 +983,42 @@ func findHeaderValue(headers []HARHeader, name string) string {
 		}
 	}
 	return ""
+}
+
+// stripUserinfo drops every "user:password@" run that still sits in the
+// authority, so a password that itself held an '@' cannot survive the cut. The
+// authority ends at the first '/', '?' or '#', and an '@' after it is a path
+// character.
+func stripUserinfo(rest string) string {
+	for {
+		end := strings.IndexAny(rest, "/?#")
+		auth := rest
+		tail := ""
+		if end >= 0 {
+			auth, tail = rest[:end], rest[end:]
+		}
+		at := strings.LastIndexByte(auth, '@')
+		if at < 0 {
+			return rest
+		}
+		rest = auth[at+1:] + tail
+	}
+}
+
+// isPortColon reports whether the text after a colon in an authority is a port:
+// digits only up to the next '/', '?' or '@' (or the end of the authority).
+func isPortColon(rest string) bool {
+	end := strings.IndexAny(rest, "/?#@")
+	if end >= 0 {
+		rest = rest[:end]
+	}
+	if rest == "" {
+		return false
+	}
+	for i := 0; i < len(rest); i++ {
+		if rest[i] < '0' || rest[i] > '9' {
+			return false
+		}
+	}
+	return true
 }

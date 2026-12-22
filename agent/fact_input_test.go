@@ -17,7 +17,7 @@ func TestRecordFactSummaryContract(t *testing.T) {
 	tool := tools.recordFact()
 	for _, input := range []string{
 		`{}`, `null`, `[]`,
-		`{"summary":""}`, `{"summary":"   "}`,
+		`{"summary":""}`, `{"summary":"   "}`, `{"summary":"\u00a0"}`,
 		`{"summary":"must not substitute","facts":[]}`,
 		`{"summary":"must not substitute","facts":null}`,
 		`{"summary":"must not inherit","facts":[{"detail":"missing summary"}]}`,
@@ -166,12 +166,28 @@ func TestRecordFactStrictFields(t *testing.T) {
 func TestRecordFactSchemaMatchesStrings(t *testing.T) {
 	props := factItemSchema()["properties"].(map[string]any)
 	summary := regexp.MustCompile(props["summary"].(map[string]any)["pattern"].(string))
-	for _, value := range []string{"", " ", "\t\r\n", "\u00a0\u0085", "\u2003\u3000", "conclusion", "  observed  ", "line one\nline two", " \n trailing\n ", "a\u2028b", "漏洞已确认"} {
+	// The summary pattern is ASCII-only (see factASCIISpace); the handler's
+	// strings.TrimSpace, not the pattern, is the runtime guard. Wherever
+	// TrimSpace keeps a non-empty string, schema and runtime must agree …
+	for _, value := range []string{"", " ", "conclusion", "  observed  ", "line one\nline two", " \n trailing\n ", "a\u2028b", "漏洞已确认"} {
 		if got, want := summary.MatchString(value), strings.TrimSpace(value) != ""; got != want {
 			t.Errorf("summary %q: schema=%v runtime=%v", value, got, want)
 		}
 	}
-	id := regexp.MustCompile(factAssetIDSchema()["pattern"].(string))
+	// … but no in-subset pattern can refuse a whitespace-ONLY summary while
+	// still admitting a mid-summary newline (classes may not list a newline,
+	// and escaped forms are rejected outside classes on grammar-compiling
+	// stacks), so these pass the schema on purpose and recordOneFact's
+	// TrimSpace refuse them at runtime — the documented gap, asserted here.
+	for _, gap := range []string{"\n", "\t\r\n", "\v\f", "\u00a0\u0085", "\u2003\u3000"} {
+		if !summary.MatchString(gap) {
+			t.Errorf("summary %q: schema rejects — grammar-subset invariant changed", gap)
+		}
+		if strings.TrimSpace(gap) != "" {
+			t.Errorf("summary gap %q: TrimSpace unexpectedly non-empty", gap)
+		}
+	}
+	id := regexp.MustCompile(factAssetIDStringPattern(t))
 	for _, value := range []string{"1", "001", "+1", " +001 ", "\u200312\u3000", "", "0", "-1", "1.5", "a"} {
 		raw, _ := json.Marshal(value)
 		if got, want := id.MatchString(value), pid(raw) > 0; got != want {
@@ -184,6 +200,89 @@ func TestRecordFactSchemaMatchesStrings(t *testing.T) {
 	} {
 		if err := actool.ValidateInput(recordFactSchema(), json.RawMessage(input)); err != nil {
 			t.Errorf("numeric-string compatibility rejected: %v", err)
+		}
+	}
+}
+
+// factAssetIDStringPattern returns the pattern of the string branch of the
+// asset ID union.
+func factAssetIDStringPattern(t *testing.T) string {
+	t.Helper()
+	branches, _ := factAssetIDSchema()["anyOf"].([]any)
+	for _, branch := range branches {
+		m, ok := branch.(map[string]any)
+		if !ok || m["type"] != "string" {
+			continue
+		}
+		if p, ok := m["pattern"].(string); ok {
+			return p
+		}
+	}
+	t.Fatal("asset ID schema has no string branch with a pattern")
+	return ""
+}
+
+// Vertex AI's Gemini function calling rejects a schema object that carries
+// anyOf beside any other keyword, and OpenAI-compatible gateways rewrite a
+// multi-type `type` array beside minimum/pattern into exactly that shape, so
+// every record_fact turn failed with HTTP 400 (#1660). The asset ID union must
+// stay an anyOf-only object with its keywords inside the branches, and no
+// schema object may publish a non-string `type`.
+func TestRecordFactSchemaUnionIsGeminiCompatible(t *testing.T) {
+	var walk func(path string, v any)
+	walk = func(path string, v any) {
+		switch v := v.(type) {
+		case map[string]any:
+			if branches, ok := v["anyOf"]; ok {
+				if len(v) != 1 {
+					t.Errorf("%s: anyOf must be the only field of its schema object, got siblings %v", path, v)
+				}
+				if list, ok := branches.([]any); !ok || len(list) < 2 {
+					t.Errorf("%s: anyOf must hold at least two branches: %v", path, branches)
+				}
+			}
+			if typ, ok := v["type"]; ok {
+				if _, single := typ.(string); !single {
+					t.Errorf("%s: type must be a single string, got %v", path, typ)
+				}
+			}
+			for k, child := range v {
+				walk(path+"."+k, child)
+			}
+		case []any:
+			for i, child := range v {
+				walk(fmt.Sprintf("%s[%d]", path, i), child)
+			}
+		}
+	}
+	walk("record_fact", recordFactSchema())
+
+	branches, _ := factAssetIDSchema()["anyOf"].([]any)
+	if len(branches) != 2 {
+		t.Fatalf("asset ID union must keep the integer and string branches, got %v", branches)
+	}
+	intBranch, _ := branches[0].(map[string]any)
+	if intBranch["type"] != "integer" || intBranch["minimum"] != 1 || intBranch["pattern"] != nil {
+		t.Errorf("integer branch must carry only type and minimum: %v", intBranch)
+	}
+	strBranch, _ := branches[1].(map[string]any)
+	if strBranch["type"] != "string" || strBranch["minimum"] != nil {
+		t.Errorf("string branch must carry only type and pattern: %v", strBranch)
+	}
+	if p, _ := strBranch["pattern"].(string); !strings.HasPrefix(p, "^") || !strings.HasSuffix(p, "$") {
+		t.Errorf("string branch pattern must stay anchored: %q", p)
+	}
+}
+
+// Some OpenAI-compatible gateways rewrite tool schemas and answer with an
+// empty completion instead of an error when a negated character class lists
+// non-ASCII whitespace, so the summary pattern must stay in ASCII.
+func TestFactSummaryPatternASCII(t *testing.T) {
+	props := factItemSchema()["properties"].(map[string]any)
+	pattern := props["summary"].(map[string]any)["pattern"].(string)
+	for _, r := range pattern {
+		if r >= 0x80 {
+			t.Errorf("summary pattern must stay ASCII-only; found U+%04X in %q", r, pattern)
 		}
 	}
 }

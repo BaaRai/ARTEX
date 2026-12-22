@@ -59,16 +59,35 @@ func BaseDir() string {
 }
 
 // KeyDir holds jwt.key and secret.key: ARTEX_JWT_KEY_DIR (the Docker image points
-// it at the /app/keys volume) or the base dir. Never the browsable data dir.
+// it at the /app/keys volume) or, for a local start, keys/ under the base dir.
+// Never the browsable data dir.
+//
+// The server chmods the key dir to 0700. The base dir holds the artex binary that
+// the Bash shim runs as the unprivileged executor, so a key dir equal to the base
+// dir locks the executor out of that binary and the isolation self-test fails at
+// startup. An install whose keys already sit in the base dir (jwt.key or
+// secret.key there) keeps that location: moving secret.key would leave the stored
+// secrets unreadable.
 func KeyDir() string {
 	dir := strings.TrimSpace(os.Getenv("ARTEX_JWT_KEY_DIR"))
 	if dir == "" {
-		dir = BaseDir()
+		dir = defaultKeyDir(BaseDir())
 	}
 	if abs, err := filepath.Abs(dir); err == nil {
 		dir = abs
 	}
 	return dir
+}
+
+// defaultKeyDir returns base when a key file already exists there (an install
+// from before keys/ was the default), otherwise base/keys.
+func defaultKeyDir(base string) string {
+	for _, name := range []string{"jwt.key", "secret.key"} {
+		if _, err := os.Lstat(filepath.Join(base, name)); err == nil {
+			return base
+		}
+	}
+	return filepath.Join(base, "keys")
 }
 
 // isGoRunDir reports whether dir is where `go run` parked its executable: under
@@ -443,9 +462,19 @@ func hasSplitUserinfoPassword(u *url.URL) bool {
 // k=v&k=v list, with & or ; as the separator and the original separators kept.
 // A key that does not decode is taken as a secret.
 func redactParams(raw string) string {
+	out, _ := redactParamsMatch(raw)
+	return out
+}
+
+// redactParamsMatch is redactParams and whether a secret key was seen. The
+// caller needs the second value: a value that is already "****" leaves the
+// output unchanged, so a comparison of input and output cannot tell a masked
+// secret from one that was never there.
+func redactParamsMatch(raw string) (string, bool) {
 	var out strings.Builder
 	out.Grow(len(raw))
 	start := 0
+	matched := false
 	for i := 0; i <= len(raw); i++ {
 		if i < len(raw) && raw[i] != '&' && raw[i] != ';' {
 			continue
@@ -454,6 +483,7 @@ func redactParams(raw string) string {
 		key, _, _ := strings.Cut(p, "=")
 		if k, err := url.QueryUnescape(key); err != nil || isDSNSecretParam(k) {
 			out.WriteString(key + "=****")
+			matched = true
 		} else {
 			out.WriteString(p)
 		}
@@ -462,7 +492,19 @@ func redactParams(raw string) string {
 		}
 		start = i + 1
 	}
-	return out.String()
+	return out.String(), matched
+}
+
+// redactFragment masks the secret parameters of a fragment. When the query
+// already carried a secret, the fragment may be the tail of its value: a '#' in
+// a password is not encoded in a real DSN, so the URL parser splits the rest of
+// the password into the fragment, where it cannot be told from a real fragment.
+// Such a fragment is masked whole rather than printed.
+func redactFragment(queryHasSecret bool, fragment string) string {
+	if queryHasSecret {
+		return "****"
+	}
+	return redactParams(fragment)
 }
 
 // Redact is a log-safe view of a PostgreSQL DSN, or of another URL. It masks
@@ -493,38 +535,26 @@ func Redact(dsn string) string {
 		}
 		fragment := u.EscapedFragment()
 		u.Fragment, u.RawFragment = "", ""
+		maskedSecret := false
 		if u.RawQuery != "" {
 			q, qerr := url.ParseQuery(u.RawQuery)
 			if qerr != nil {
 				return u.Scheme + "://[redacted]"
 			}
-			masked := false
 			for k := range q {
 				if isDSNSecretParam(k) {
 					q[k] = []string{"****"}
-					masked = true
+					maskedSecret = true
 				}
 			}
-			if masked {
+			if maskedSecret {
 				u.RawQuery = q.Encode()
 			}
 		}
 		if fragment != "" {
-			return u.String() + "#" + redactParams(fragment)
+			return u.String() + "#" + redactFragment(maskedSecret, fragment)
 		}
 		return u.String()
-	}
-	// A URL whose password has an unencoded # / ? or % does not parse; its
-	// password still runs from the first : after the scheme to the last @. A
-	// userinfo without a colon is masked whole.
-	if i := strings.Index(dsn, "://"); i >= 0 {
-		if at := strings.LastIndexByte(dsn, '@'); at > i {
-			if c := strings.IndexByte(dsn[i+3:at], ':'); c >= 0 {
-				dsn = dsn[:i+3+c+1] + "****" + dsn[at:]
-			} else if !strings.ContainsAny(dsn[i+3:at], "/?#") {
-				dsn = dsn[:i+3] + "****" + dsn[at:]
-			}
-		}
 	}
 	trimmed := strings.TrimSpace(dsn)
 	if len(trimmed) >= len("postgres://") && (strings.EqualFold(trimmed[:len("postgres://")], "postgres://") ||
@@ -532,6 +562,52 @@ func Redact(dsn string) string {
 		// Fail closed: a malformed URL (e.g. raw '%' in password or bad port) may
 		// carry user:pass@ that keyword=value redaction will not match.
 		return "postgres://[redacted]"
+	}
+	// A URL whose password has an unencoded # / ? or % (or whose host/path is
+	// malformed) does not parse; mask userinfo in the authority, fail closed if
+	// an ambiguous '@' appears after '/', '?' or '#' (indistinguishable from a
+	// split userinfo password), and redact query and fragment parameters before
+	// falling back to keyword redaction.
+	if i := strings.Index(dsn, "://"); i >= 0 {
+		authEnd := len(dsn)
+		if end := strings.IndexAny(dsn[i+3:], "/?#"); end >= 0 {
+			authEnd = i + 3 + end
+		}
+		if strings.IndexByte(dsn[authEnd:], '@') >= 0 {
+			// Any '@' after '/', '?' or '#' may terminate a split password or a
+			// trailing URL with credentials and cannot be told from a harmless
+			// '@' in the path, query or fragment. Keep text before the scheme
+			// with its keyword secrets masked.
+			return redactKeywordPasswords(strings.TrimSpace(dsn[:i]) + "://[redacted]")
+		}
+		tailStart := i + 3
+		if at := strings.LastIndexByte(dsn[:authEnd], '@'); at > i {
+			if c := strings.IndexByte(dsn[i+3:at], ':'); c >= 0 {
+				dsn = dsn[:i+3+c+1] + "****" + dsn[at:]
+				tailStart = i + 3 + c + 1 + len("****") + 1
+			} else {
+				dsn = dsn[:i+3] + "****" + dsn[at:]
+				tailStart = i + 3 + len("****") + 1
+			}
+		}
+		prefix, tail := dsn[:tailStart], dsn[tailStart:]
+		beforeFrag, frag, hasFrag := strings.Cut(tail, "#")
+		base, query, hasQuery := strings.Cut(beforeFrag, "?")
+		var b strings.Builder
+		b.WriteString(prefix)
+		b.WriteString(base)
+		queryHasSecret := false
+		if hasQuery {
+			redacted, matched := redactParamsMatch(query)
+			queryHasSecret = matched
+			b.WriteByte('?')
+			b.WriteString(redacted)
+		}
+		if hasFrag {
+			b.WriteByte('#')
+			b.WriteString(redactFragment(queryHasSecret, frag))
+		}
+		dsn = b.String()
 	}
 	return redactKeywordPasswords(dsn)
 }

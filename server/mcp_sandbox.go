@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,8 +16,82 @@ import (
 	actool "github.com/Autumn-27/norma/tool"
 )
 
+const (
+	mcpUnconfiguredProfilePrefix = "unconfigured: "
+	mcpUnconfiguredProfileMsg    = "no administrator runtime profile configured on runner"
+)
+
+func isMCPNoRuntimeProfileErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	return strings.Contains(err.Error(), "has no administrator runtime profile")
+}
+
+func isMCPUnconfiguredErr(errStr string) bool {
+	s := strings.TrimSpace(errStr)
+	return strings.HasPrefix(s, mcpUnconfiguredProfilePrefix) ||
+		strings.Contains(s, "has no administrator runtime profile")
+}
+
+// syncMCPToolCache persists discovered tool names/descriptions to mcp_tools_cache
+// when the live tool set differs from the cached list, so task-scoped stdio MCPs
+// (which cannot be discovered on the panel under ARTEX_SANDBOX=required) report
+// their real tool count in mcp_status and the UI.
+func syncMCPToolCache(save func(int64, []db.MCPTool) error, m *db.MCPServer, ts []actool.CoreTool) bool {
+	if save == nil || m == nil || m.ID <= 0 {
+		return false
+	}
+	tools := make([]db.MCPTool, 0, len(ts))
+	liveNames := make([]string, 0, len(ts))
+	for _, t := range ts {
+		tools = append(tools, db.MCPTool{Name: t.Name(), Description: t.Description()})
+		liveNames = append(liveNames, t.Name())
+	}
+	slices.Sort(liveNames)
+	cachedNames := append([]string(nil), m.Tools...)
+	slices.Sort(cachedNames)
+	if slices.Equal(cachedNames, liveNames) {
+		return false
+	}
+	_ = save(m.ID, tools)
+	return true
+}
+
+// handleMCPToolsListError records a tools/list error without spamming repeated
+// runtime failure logs for stdio MCPs that simply have no administrator runtime
+// profile configured on the sandbox runner.
+func handleMCPToolsListError(
+	m *db.MCPServer,
+	err error,
+	updateHealth func(int64, bool, string) error,
+	logFail func(name, stage string, err error),
+	logSkip func(format string, args ...any),
+) {
+	if m == nil || err == nil {
+		return
+	}
+	if isMCPNoRuntimeProfileErr(err) {
+		alreadyUnconfigured := m.LastConnectErr != nil && isMCPUnconfiguredErr(*m.LastConnectErr)
+		if !alreadyUnconfigured && logSkip != nil {
+			logSkip("[mcp] %s skipped: %s (ARTEX_SANDBOX=required)", m.Name, mcpUnconfiguredProfileMsg)
+		}
+		if updateHealth != nil {
+			_ = updateHealth(m.ID, false, mcpUnconfiguredProfilePrefix+mcpUnconfiguredProfileMsg)
+		}
+		return
+	}
+	if logFail != nil {
+		logFail(m.Name, "tools/list", err)
+	}
+	if updateHealth != nil {
+		_ = updateHealth(m.ID, false, "tools/list: "+err.Error())
+	}
+}
+
 type taskMCPClient struct {
 	runner        sandbox.MCPRunner
+	executor      *agent.SandboxExecutor
 	taskID        string
 	name          string
 	timeout       int
@@ -43,7 +118,7 @@ func connectTaskMCP(ctx context.Context, m *db.MCPServer) (mcpClient, error) {
 	if timeout > sandbox.MaxTimeoutMS-10000 {
 		timeout = sandbox.MaxTimeoutMS - 10000
 	}
-	return &taskMCPClient{runner: r, taskID: info.TaskID, name: m.Name, timeout: timeout, onUnavailable: ex.OnUnavailable}, nil
+	return &taskMCPClient{runner: r, executor: ex, taskID: info.TaskID, name: m.Name, timeout: timeout, onUnavailable: ex.OnUnavailable}, nil
 }
 
 // The runner owns the persistent container; an individual agent run cannot
@@ -61,7 +136,10 @@ func (c *taskMCPClient) request(ctx context.Context, req sandbox.MCPRequest) (sa
 		return sandbox.MCPResponse{}, err
 	}
 	req.Server, req.TimeoutMS = c.name, c.timeout
-	req.ScopeDomains, req.ScopeCIDRs = info.ScopeDomains, info.ScopeCIDRs
+	req.ScopeDomains, req.ScopeCIDRs, req.DenyRules = info.ScopeDomains, info.ScopeCIDRs, info.DenyRules
+	if c.executor != nil {
+		req.Capture = c.executor.CaptureState()
+	}
 	out, err := c.runner.MCP(ctx, c.taskID, req)
 	if ctx.Err() != nil {
 		return out, ctx.Err()

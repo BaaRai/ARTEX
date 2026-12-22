@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net/netip"
@@ -50,14 +51,60 @@ func main() {
 		}
 		policy.Never = append(policy.Never, pfx.Masked())
 	}
+	if adbEndpoints, dropped := sandbox.ParseADBAllowEndpoints(os.Getenv(sandbox.EnvADBAllowEndpoints)); len(adbEndpoints) > 0 || len(dropped) > 0 {
+		if len(dropped) > 0 {
+			log.Printf("[egress-proxy] ignoring invalid %s entries: %s", sandbox.EnvADBAllowEndpoints, strings.Join(dropped, ","))
+		}
+		policy.ADBEndpoints = adbEndpoints
+	}
+	if serial := strings.TrimSpace(os.Getenv(sandbox.EnvADBSerial)); serial != "" {
+		if !sandbox.ValidADBSerial(serial) {
+			log.Fatalf("[egress-proxy] invalid %s %q: expected one device serial", sandbox.EnvADBSerial, serial)
+		}
+		policy.ADBSerial = serial
+	} else if len(policy.ADBEndpoints) > 0 {
+		log.Printf("[egress-proxy] %s is not set; ADB protocol streams on configured endpoints will be refused", sandbox.EnvADBSerial)
+	}
+	var deny []sandbox.DenyRule
+	if raw := strings.TrimSpace(os.Getenv("ARTEX_DENY_RULES")); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &deny); err != nil {
+			log.Fatalf("[egress-proxy] invalid ARTEX_DENY_RULES: %v", err)
+		}
+	}
+	if err := policy.SetDeny(deny); err != nil {
+		log.Fatalf("[egress-proxy] invalid deny policy: %v", err)
+	}
 	proxy := sandbox.NewEgressProxy(policy)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// Traffic capture: the HTTP proxy hands allowed requests to the recording
+	// proxy, which sends them back through the direct leg. The direct leg is
+	// the same policy without the chain (sandbox.CaptureChain).
+	if upstream := strings.TrimSpace(os.Getenv(sandbox.EnvCaptureUpstream)); upstream != "" {
+		directPort := envInt("ARTEX_CAPTURE_DIRECT_PORT", sandbox.DefaultCaptureDirectPort)
+		// The recording proxy opens the chain only for its capture token:
+		// without one every allowed request would be refused there.
+		token := strings.TrimSpace(os.Getenv(sandbox.EnvCaptureToken))
+		if token == "" {
+			log.Fatalf("[egress-proxy] %s is set without %s", sandbox.EnvCaptureUpstream, sandbox.EnvCaptureToken)
+		}
+		proxy.Capture = &sandbox.CaptureChain{Upstream: upstream, DirectPort: directPort, Token: token, TaskID: taskID}
+		direct := sandbox.NewEgressProxy(policy)
+		direct.LogPrefix = "capture-"
+		directAddr := fmt.Sprintf(":%d", directPort)
+		go func() {
+			if err := direct.ListenAndServe(ctx, directAddr, ""); err != nil {
+				log.Fatalf("[egress-proxy] capture direct leg failed: %v", err)
+			}
+		}()
+		log.Printf("[egress-proxy] task=%s traffic capture via %s, direct leg %s", taskID, upstream, directAddr)
+	}
+
 	httpAddr := fmt.Sprintf(":%d", httpPort)
 	socksAddr := fmt.Sprintf(":%d", socksPort)
-	log.Printf("[egress-proxy] task=%s http=%s socks5=%s domains=%d cidrs=%d never=%d", taskID, httpAddr, socksAddr, len(domains), len(cidrs), len(policy.Never))
+	log.Printf("[egress-proxy] task=%s http=%s socks5=%s domains=%d cidrs=%d never=%d deny=%d adb=%d adb_serial=%t", taskID, httpAddr, socksAddr, len(domains), len(cidrs), len(policy.Never), len(deny), len(policy.ADBEndpoints), policy.ADBSerial != "")
 	if err := proxy.ListenAndServe(ctx, httpAddr, socksAddr); err != nil {
 		log.Fatalf("[egress-proxy] failed: %v", err)
 	}

@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Activity timestamps deliberately do not participate: an empty model response
@@ -40,14 +42,14 @@ func (s *ExplorationStore) PlanningSnapshot(ctx context.Context) (PlanningSnapsh
         count(*) FILTER(WHERE kind='intent' AND state='open' AND `+intentReadySQL+`),
         count(*) FILTER(WHERE kind='intent' AND state='running'),
         count(*) FILTER(WHERE kind='intent' AND state='done'),
-        md5(COALESCE(string_agg(id::text||':'||kind||':'||state||':'||md5(payload::text)||':'||COALESCE(blocked_reason,''),'|' ORDER BY id)
+        encode(sha256(convert_to(COALESCE(string_agg(id::text||':'||kind||':'||state||':'||encode(sha256(convert_to(payload::text,'UTF8')),'hex')||':'||COALESCE(blocked_reason,''),'|' ORDER BY id)
             FILTER(WHERE COALESCE(origin,'')<>'planner' OR (kind='intent' AND state<>'open')),'')
           ||COALESCE((SELECT goal||description||COALESCE(active_llm_profile_id::text,'')||llm_chain_revision::text FROM tasks WHERE exploration_id=$1),'')
           ||COALESCE((SELECT jsonb_agg(to_jsonb(c) ORDER BY c.id)::text FROM task_constraints c WHERE exploration_id=$1),'')
  ||COALESCE((SELECT jsonb_agg(jsonb_build_array(c.id,c.domain,c.username,c.source,c.note) ORDER BY c.id)::text FROM task_credentials c JOIN tasks t ON t.id=c.task_id WHERE t.exploration_id=$1),'')
  ||'|scope:'||COALESCE((SELECT jsonb_agg(jsonb_build_array(sc.id,sc.kind,sc.company_id,sc.domain,sc.net::text,sc.value,sc.source,sc.expanded) ORDER BY sc.id)::text FROM task_scope sc JOIN tasks t ON t.id=sc.task_id WHERE t.exploration_id=$1 AND sc.source<>'agent'),'')
  ||'|assets:'||COALESCE((SELECT count(*)::text FROM tasks t JOIN assets a ON a.task_ids @> ARRAY[t.id] WHERE t.exploration_id=$1),'')
- ||'|links:'||COALESCE((SELECT count(*)::text||':'||COALESCE(max(l.updated_at)::text,'') FROM task_asset_links l JOIN tasks t ON t.id=l.task_id WHERE t.exploration_id=$1),''))
+ ||'|links:'||COALESCE((SELECT count(*)::text||':'||COALESCE(max(l.updated_at)::text,'') FROM task_asset_links l JOIN tasks t ON t.id=l.task_id WHERE t.exploration_id=$1),''),'UTF8')),'hex')
         FROM exploration_nodes WHERE exploration_id=$1 AND kind IN ('goal','intent','fact','finding','hint')`, s.expID).
 		Scan(&out.OpenGoals, &out.Ready, &out.Running, &out.Done, &out.Fingerprint)
 	return out, err
@@ -112,6 +114,57 @@ func (s *ExplorationStore) RecordPlanningRetry(ctx context.Context, snapshot Pla
 	return err
 }
 
+// SaveStaticPlanningWait atomically records a static-blocker waiting round
+// (no future not_before scheduled intent) at now. Consecutive static waits on
+// unchanged input back off across planningWaitBackoff (10 min, 30 min, 60 min)
+// and then transition to needs_attention with next_check_at = NULL; repeating
+// the write while the fingerprint remains unchanged keeps needs_attention intact.
+// Because the counter only increments while state='waiting' on the same
+// fingerprint, prior provider/storage retries do not consume static-wait budget.
+func (s *ExplorationStore) SaveStaticPlanningWait(ctx context.Context, snapshot PlanningSnapshot, reason string, now time.Time) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO planner_progress(exploration_id,state,reason,fingerprint,failures,next_check_at)
+        VALUES($1,'waiting',$2,$3,1,$4)
+        ON CONFLICT(exploration_id) DO UPDATE SET
+            reason=CASE
+                WHEN planner_progress.fingerprint=EXCLUDED.fingerprint AND planner_progress.state='needs_attention'
+                THEN planner_progress.reason
+                ELSE EXCLUDED.reason
+            END,
+            fingerprint=EXCLUDED.fingerprint,
+            failures=CASE
+                WHEN planner_progress.fingerprint=EXCLUDED.fingerprint AND planner_progress.state='needs_attention'
+                THEN planner_progress.failures
+                WHEN planner_progress.fingerprint=EXCLUDED.fingerprint AND planner_progress.state='waiting'
+                THEN planner_progress.failures+1
+                ELSE 1
+            END,
+            state=CASE
+                WHEN planner_progress.fingerprint=EXCLUDED.fingerprint AND (planner_progress.state='needs_attention' OR (planner_progress.state='waiting' AND planner_progress.failures>=$7))
+                THEN 'needs_attention'
+                ELSE 'waiting'
+            END,
+            next_check_at=CASE
+                WHEN planner_progress.fingerprint=EXCLUDED.fingerprint AND planner_progress.state='needs_attention'
+                THEN NULL::timestamptz
+                WHEN planner_progress.fingerprint=EXCLUDED.fingerprint AND planner_progress.state='waiting' THEN
+                    CASE planner_progress.failures
+                        WHEN 0 THEN $4::timestamptz
+                        WHEN 1 THEN $5::timestamptz
+                        WHEN 2 THEN $6::timestamptz
+                        ELSE NULL::timestamptz
+                    END
+                ELSE $4::timestamptz
+            END,
+            updated_at=now()`,
+		s.expID, reason, snapshot.Fingerprint,
+		now.Add(planningWaitBackoff[0]),
+		now.Add(planningWaitBackoff[1]),
+		now.Add(planningWaitBackoff[2]),
+		MaxPlanningFailures,
+	)
+	return err
+}
+
 // upsertPlanningProgress writes the row and returns the failures it now holds.
 // Every failed round counts, an empty one (stalled) and a provider, storage or
 // timeout error (retrying) alike: a retrying upsert keeps counting rather than
@@ -122,7 +175,7 @@ func (s *ExplorationStore) upsertPlanningProgress(ctx context.Context, snapshot 
         VALUES($1,$2,$3,$4,CASE WHEN $2 IN ('stalled','needs_attention','retrying') THEN 1 ELSE 0 END,$5)
         ON CONFLICT(exploration_id) DO UPDATE SET state=EXCLUDED.state,reason=EXCLUDED.reason,fingerprint=EXCLUDED.fingerprint,
         failures=CASE WHEN EXCLUDED.state IN ('stalled','needs_attention','retrying') THEN
-           CASE WHEN planner_progress.fingerprint=EXCLUDED.fingerprint THEN planner_progress.failures+1 ELSE 1 END ELSE 0 END,
+           CASE WHEN planner_progress.fingerprint=EXCLUDED.fingerprint AND planner_progress.state IN ('stalled','needs_attention','retrying') THEN planner_progress.failures+1 ELSE 1 END ELSE 0 END,
         next_check_at=EXCLUDED.next_check_at,updated_at=now()
         RETURNING failures`, s.expID, state, reason, snapshot.Fingerprint, next).Scan(&failures)
 	return failures, err
@@ -148,6 +201,21 @@ func PlanningRetryDelay(failures int) (time.Duration, bool) {
 	return planningRetryBackoff[failures-1], true
 }
 
+// planningWaitBackoff is the wait after the 1st, 2nd and 3rd consecutive
+// static-blocker waiting rounds on unchanged input (no future not_before
+// scheduled intent).
+var planningWaitBackoff = [MaxPlanningFailures]time.Duration{10 * time.Minute, 30 * time.Minute, 60 * time.Minute}
+
+// PlanningWaitDelay returns the wait before the next recheck after count
+// consecutive static-blocker waiting rounds on unchanged input, and false once
+// the recheck budget is spent and the task should move to needs_attention.
+func PlanningWaitDelay(count int) (time.Duration, bool) {
+	if count < 1 || count > len(planningWaitBackoff) {
+		return 0, false
+	}
+	return planningWaitBackoff[count-1], true
+}
+
 func (s *ExplorationStore) PlanningAllowed(ctx context.Context, now time.Time) (bool, error) {
 	p, err := s.PlanningProgress(ctx)
 	if err != nil {
@@ -166,26 +234,96 @@ func (s *ExplorationStore) PlanningAllowed(ctx context.Context, now time.Time) (
 	return p.NextCheck != nil && !now.Before(*p.NextCheck), nil
 }
 
+var (
+	waitQuotedPlatformVoiceMarkers = []string{
+		"(quoted text) blocked by hook -",
+		"(quoted text) blocked by platform notice -",
+		"(quoted text) artex platform control -",
+		"(quoted text) budget reached -",
+		"(quoted text) egress proxy -",
+		"(quoted text) resource exhaustion -",
+		"(quoted text) scope guard -",
+	}
+	waitPlannerControlDirectiveRe = regexp.MustCompile(`(?i)\b(?:kill_work|report_planning_wait|running_intents|steer_work|add_intent)\b`)
+)
+
+func normalizeWaitMarkerText(s string) string {
+	runes := []rune(s)
+	isWord := func(r rune) bool {
+		return unicode.IsLetter(r) || unicode.IsDigit(r)
+	}
+	var sb strings.Builder
+	sb.Grow(len(s))
+	for i, r := range runes {
+		if unicode.Is(unicode.Cf, r) || (r >= 0xfe00 && r <= 0xfe0f) || (r >= 0xe0100 && r <= 0xe01ef) || r == 0x034f || r == 0x180e {
+			continue
+		}
+		if r == '*' || r == '`' || r == '~' {
+			continue
+		}
+		if r == '_' {
+			prevWord := i > 0 && isWord(runes[i-1])
+			nextWord := i+1 < len(runes) && isWord(runes[i+1])
+			if !prevWord || !nextWord {
+				continue
+			}
+		}
+		if unicode.Is(unicode.Zs, r) {
+			sb.WriteByte(' ')
+			continue
+		}
+		sb.WriteRune(unicode.ToLower(r))
+	}
+	return sb.String()
+}
+
+func factContainsDisallowedWaitMarker(fields ...string) bool {
+	for _, f := range fields {
+		if strings.TrimSpace(f) == "" {
+			continue
+		}
+		norm := normalizeWaitMarkerText(f)
+		for _, marker := range waitQuotedPlatformVoiceMarkers {
+			if strings.Contains(norm, marker) {
+				return true
+			}
+		}
+		if waitPlannerControlDirectiveRe.MatchString(norm) {
+			return true
+		}
+	}
+	return false
+}
+
 // A wait declaration must cite real, same-task prerequisites. Prose alone never
 // constitutes a wait, and exhausted work is not a prerequisite or completion.
 // This checks the existence of the blocker; its relevance is still a planning
 // judgment, so waiting is periodically reconsidered even without graph changes.
 func (s *ExplorationStore) ValidatePlanningWait(ctx context.Context, ids []int64, reason string, now time.Time) (time.Time, error) {
+	next, _, err := s.ValidatePlanningWaitKind(ctx, ids, reason, now)
+	return next, err
+}
+
+// ValidatePlanningWaitKind validates a wait declaration and additionally reports
+// whether at least one cited prerequisite is a future scheduled intent
+// (kind='intent', state='open', not_before > now).
+func (s *ExplorationStore) ValidatePlanningWaitKind(ctx context.Context, ids []int64, reason string, now time.Time) (time.Time, bool, error) {
 	if strings.TrimSpace(reason) == "" || len(ids) == 0 || len(ids) > 32 {
-		return time.Time{}, fmt.Errorf("waiting needs a reason and 1..32 prerequisite node IDs")
+		return time.Time{}, false, fmt.Errorf("waiting needs a reason and 1..32 prerequisite node IDs")
 	}
 	next := now.Add(10 * time.Minute)
+	hasScheduled := false
 	seen := map[int64]bool{}
 	for _, id := range ids {
 		if id <= 0 || seen[id] {
-			return time.Time{}, fmt.Errorf("invalid or duplicate prerequisite %d", id)
+			return time.Time{}, false, fmt.Errorf("invalid or duplicate prerequisite %d", id)
 		}
 		seen[id] = true
 		var kind, state, blocked string
 		var raw []byte
 		err := s.db.QueryRowContext(ctx, `SELECT kind,state,COALESCE(blocked_reason,''),payload FROM exploration_nodes WHERE exploration_id=$1 AND id=$2`, s.expID, id).Scan(&kind, &state, &blocked, &raw)
 		if err != nil {
-			return time.Time{}, fmt.Errorf("prerequisite %d not available in this task: %w", id, err)
+			return time.Time{}, false, fmt.Errorf("prerequisite %d not available in this task: %w", id, err)
 		}
 		var p struct {
 			NotBefore     string          `json:"not_before"`
@@ -193,9 +331,15 @@ func (s *ExplorationStore) ValidatePlanningWait(ctx context.Context, ids []int64
 			Outcome       string          `json:"outcome"`
 			Revisit       string          `json:"revisit_condition"`
 			Evidence      string          `json:"evidence"`
+			Source        string          `json:"source"`
+			Provenance    string          `json:"provenance"`
+			Summary       string          `json:"summary"`
+			Detail        string          `json:"detail"`
+			Checkpoint    string          `json:"checkpoint"`
+			TestDimension string          `json:"test_dimension"`
 		}
 		if err = json.Unmarshal(raw, &p); err != nil {
-			return time.Time{}, fmt.Errorf("invalid prerequisite metadata for %d", id)
+			return time.Time{}, false, fmt.Errorf("invalid prerequisite metadata for %d", id)
 		}
 		switch {
 		case kind == KindIntent && state == "paused":
@@ -209,15 +353,24 @@ func (s *ExplorationStore) ValidatePlanningWait(ctx context.Context, ids []int64
 				expected++
 			}
 			if err != nil || e != nil || sec != expected || !time.Unix(sec, 0).After(now) {
-				return time.Time{}, fmt.Errorf("intent %d is not valid future work", id)
+				return time.Time{}, false, fmt.Errorf("intent %d is not valid future work", id)
 			}
+			hasScheduled = true
 			if d := time.Unix(sec, 0); d.Before(next) {
 				next = d
 			}
+		case kind == KindFact && strings.EqualFold(strings.TrimSpace(p.Source), "target_response"):
+			// What the target says does not suspend the task any more than
+			// it proves a goal: the target could have planted it.
+			return time.Time{}, false, fmt.Errorf("fact %d has source \"target_response\": its content comes from the target, which could have planted it, so it cannot justify waiting. Dispatch other authorized work, schedule the retry as an intent with not_before, or ask the operator", id)
+		case kind == KindFact && strings.EqualFold(strings.TrimSpace(p.Provenance), "unverified"):
+			return time.Time{}, false, fmt.Errorf("fact %d has provenance \"unverified\": an unverified fact cannot justify waiting. Dispatch other authorized work, corroborate the blocker from recorded tool output or operator input, or ask the operator", id)
+		case kind == KindFact && factContainsDisallowedWaitMarker(p.Summary, p.Detail, p.Evidence, p.Revisit, p.Checkpoint, p.TestDimension):
+			return time.Time{}, false, fmt.Errorf("fact %d contains quoted platform-voice text or internal planner control directives, so it cannot justify waiting", id)
 		case kind == KindFact && state == "confirmed" && p.Outcome == "blocked" && strings.TrimSpace(p.Revisit) != "" && strings.TrimSpace(p.Evidence) != "":
 		default:
-			return time.Time{}, fmt.Errorf("node %d is not a scheduled, paused, or evidenced blocked prerequisite", id)
+			return time.Time{}, false, fmt.Errorf("node %d is not a scheduled, paused, or evidenced blocked prerequisite", id)
 		}
 	}
-	return next, nil
+	return next, hasScheduled, nil
 }

@@ -74,6 +74,51 @@ func ValidTrafficRole(role string) bool {
 	return role == "baseline" || role == "proof" || role == "verification" || role == "supporting"
 }
 
+// ResponseStatus returns the captured HTTP status. A zero column falls back to
+// the status line in respHead, which is how older captures stored it.
+func ResponseStatus(status int, respHead string) int {
+	if status != 0 {
+		return status
+	}
+	line, _, _ := strings.Cut(respHead, "\n")
+	fields := strings.Fields(line)
+	if len(fields) < 2 {
+		return 0
+	}
+	n, err := strconv.Atoi(fields[1])
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+// CallbackPath reports whether rawURL names an explicit callback, beacon or
+// telemetry endpoint. An ordinary resource path is not one of those.
+func CallbackPath(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	for _, part := range strings.Split(strings.ToLower(u.Path), "/") {
+		switch part {
+		case "callback", "callbacks", "beacon", "telemetry":
+			return true
+		}
+	}
+	return false
+}
+
+// CallbackReceipt reports whether this response only acknowledges delivery on
+// a callback endpoint. 201, 202 and 204 there are not evidence of execution.
+func CallbackReceipt(rawURL string, status int) bool {
+	switch status {
+	case 201, 202, 204:
+		return CallbackPath(rawURL)
+	default:
+		return false
+	}
+}
+
 type TrafficEvidenceSnapshot struct {
 	ID              string    `json:"id"`
 	SourceTrafficID string    `json:"source_traffic_id"`
@@ -414,10 +459,16 @@ func RecordFindingTx(ctx context.Context, tx *sql.Tx, in RecordFindingInput, pre
 			return nil, errors.New("intent_id must be an intent of this task (intents of associated tasks are read-only)")
 		}
 	}
+	if len(in.AssetIDs) > 0 {
+		if err := checkAnchorAssets(tx, in.AssetIDs); err != nil {
+			return nil, err
+		}
+	}
 	// The severity comes from the model as free text. Store the canonical level
 	// ("High" -> "high"): the severity counters and the min_severity filter of
 	// the notification channels compare it exactly.
 	in.Severity = strings.ToLower(strings.TrimSpace(in.Severity))
+	in.Name = ResolveFindingName(in.Name, in.Summary, in.VulnClass)
 	payload, _ := json.Marshal(map[string]any{"vulnclass": in.VulnClass, "name": in.Name, "severity": in.Severity, "summary": in.Summary, "evidence": map[string]any{"by": in.Worker, "poc": in.Evidence}})
 	out := &RecordedFinding{}
 	if err := tx.QueryRow(`INSERT INTO exploration_nodes(exploration_id,kind,payload,priority,state,origin)

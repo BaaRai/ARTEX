@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -21,11 +23,14 @@ type Client struct {
 
 // NewClient constructs a runner client. Ambient HTTP_PROXY is explicitly disabled
 // (Proxy: nil) so panel->runner calls on runner-net are never proxied.
+// Keep-alives are off: every call gets a fresh connection, so no response
+// state can carry into a later exec call. Exec calls run for seconds to
+// minutes, so the extra dial on the local runner network is negligible
+// (issue 1191 saw worker output inside a later response status line).
 func NewClient(baseURL, token string) *Client {
 	tr := &http.Transport{
 		Proxy:                 nil,
-		MaxIdleConns:          16,
-		IdleConnTimeout:       60 * time.Second,
+		DisableKeepAlives:     true,
 		ResponseHeaderTimeout: 0, // exec calls can run up to MaxTimeoutMS
 	}
 	return &Client{
@@ -35,23 +40,87 @@ func NewClient(baseURL, token string) *Client {
 	}
 }
 
+// Runner failures that a second attempt can fix: the panel and the runner share
+// a Docker network, so a runner restart makes its name unresolvable for a
+// moment, and a 5xx on a read is worth retrying once the runner is back.
+const (
+	runnerRetries   = 2
+	runnerRetryBase = 300 * time.Millisecond
+)
+
+// runnerStatusError carries a non-2xx runner response so the retry decision can
+// read the status code without parsing the message.
+type runnerStatusError struct {
+	code int
+	msg  string
+}
+
+func (e *runnerStatusError) Error() string { return fmt.Sprintf("HTTP %d: %s", e.code, e.msg) }
+
 func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, out any) error {
 	if c == nil || c.baseURL == "" {
 		return fmt.Errorf("%w: runner URL is empty", ErrRunnerUnavailable)
 	}
-	var body io.Reader
+	var raw []byte
 	if reqBody != nil {
-		raw, err := json.Marshal(reqBody)
+		var err error
+		raw, err = json.Marshal(reqBody)
 		if err != nil {
 			return err
 		}
+	}
+	var lastErr error
+	for attempt := 0; ; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("%w: %w", ErrRunnerCanceled, ctx.Err())
+			case <-time.After(time.Duration(attempt) * runnerRetryBase):
+			}
+		}
+		lastErr = c.doOnce(ctx, method, path, raw, out)
+		if lastErr == nil {
+			return nil
+		}
+		if attempt >= runnerRetries || !retryableRunnerFailure(lastErr, method) {
+			return lastErr
+		}
+	}
+}
+
+// retryableRunnerFailure reports whether a failed call can be attempted again.
+// A dial failure never reached the runner, so retrying it cannot repeat a
+// command; a 5xx is retried only for a read.
+func retryableRunnerFailure(err error, method string) bool {
+	if errors.Is(err, ErrBadRequest) || errors.Is(err, ErrUnauthorized) ||
+		errors.Is(err, ErrNotFound) || errors.Is(err, ErrDockerUnavailable) {
+		return false
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return true
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Op == "dial" {
+		return true
+	}
+	var status *runnerStatusError
+	if errors.As(err, &status) {
+		return method == http.MethodGet && status.code >= 500
+	}
+	return false
+}
+
+func (c *Client) doOnce(ctx context.Context, method, path string, raw []byte, out any) error {
+	var body io.Reader
+	if raw != nil {
 		body = bytes.NewReader(raw)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, body)
 	if err != nil {
 		return err
 	}
-	if reqBody != nil {
+	if raw != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if c.token != "" {
@@ -60,9 +129,9 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, out a
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
-			return fmt.Errorf("runner request canceled: %w", ctx.Err())
+			return fmt.Errorf("%w: %w", ErrRunnerCanceled, ctx.Err())
 		}
-		return fmt.Errorf("%w: %v", ErrRunnerUnavailable, err)
+		return fmt.Errorf("%w: %w", ErrRunnerUnavailable, err)
 	}
 	defer resp.Body.Close()
 
@@ -70,7 +139,7 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, out a
 	respRaw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		if ctx.Err() != nil {
-			return fmt.Errorf("runner response canceled: %w", ctx.Err())
+			return fmt.Errorf("%w: %w", ErrRunnerCanceled, ctx.Err())
 		}
 		return fmt.Errorf("%w: read response: %v", ErrRunnerUnavailable, err)
 	}
@@ -85,8 +154,10 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, out a
 			return fmt.Errorf("%w: %s", ErrNotFound, msg)
 		case http.StatusConflict:
 			return fmt.Errorf("%w: %s", ErrDockerUnavailable, msg)
+		case http.StatusGone:
+			return fmt.Errorf("%w: %s", ErrWorkerReplaced, msg)
 		default:
-			return fmt.Errorf("%w: HTTP %d: %s", ErrRunnerUnavailable, resp.StatusCode, msg)
+			return fmt.Errorf("%w: %w", ErrRunnerUnavailable, &runnerStatusError{code: resp.StatusCode, msg: msg})
 		}
 	}
 	if out != nil && len(respRaw) > 0 {
@@ -101,6 +172,10 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, out a
 func (c *Client) Health(ctx context.Context) (HealthResponse, error) {
 	var out HealthResponse
 	err := c.doJSON(ctx, http.MethodGet, "/v1/health", nil, &out)
+	// Older runners may return a full health report on 409. Keep it out of user-facing errors.
+	if errors.Is(err, ErrDockerUnavailable) {
+		return out, ErrDockerUnavailable
+	}
 	return out, err
 }
 
@@ -112,6 +187,18 @@ func (c *Client) Exec(ctx context.Context, taskID string, req ExecRequest) (Exec
 	var out ExecResponse
 	err := c.doJSON(ctx, http.MethodPost, "/v1/tasks/"+url.PathEscape(taskID)+"/exec", req, &out)
 	return out, err
+}
+
+// CancelExec calls POST /v1/tasks/{id}/exec/{exec_id}/cancel.
+func (c *Client) CancelExec(ctx context.Context, taskID, execID string) error {
+	if err := ValidateTaskID(taskID); err != nil {
+		return err
+	}
+	if err := ValidateExecID(execID); err != nil {
+		return err
+	}
+	var out CancelExecResponse
+	return c.doJSON(ctx, http.MethodPost, "/v1/tasks/"+url.PathEscape(taskID)+"/exec/"+url.PathEscape(execID)+"/cancel", nil, &out)
 }
 
 // Kill calls POST /v1/tasks/{id}/kill.

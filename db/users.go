@@ -13,8 +13,8 @@ import (
 )
 
 // Users, identity-provider links and sessions (migration 0029_users.sql).
-// Nothing outside this package calls these yet: login still uses the single
-// ARTEX account in settings (server/auth.go).
+// Login checks the password of a users row and every session token has a
+// user_sessions row (server/auth.go).
 
 // User sources: the only values the users.source CHECK allows.
 const (
@@ -270,8 +270,10 @@ type UserSession struct {
 	RevokedAt  *time.Time `json:"revoked_at,omitempty"`
 	UserAgent  string     `json:"user_agent"`
 	ClientIP   string     `json:"client_ip"`
-	// UserDisabled is set when the session's user is disabled (GetSession).
-	UserDisabled bool `json:"user_disabled,omitempty"`
+	// Username and UserDisabled are the session user's name and disabled
+	// state (GetSession).
+	Username     string `json:"username,omitempty"`
+	UserDisabled bool   `json:"user_disabled,omitempty"`
 }
 
 // Active reports whether the session is neither revoked nor expired at now,
@@ -310,10 +312,10 @@ RETURNING created_at, expires_at, last_seen_at`, s.ID, s.UserID, s.ExpiresAt, s.
 func (d *DB) GetSession(id string) (*UserSession, error) {
 	var s UserSession
 	err := d.QueryRow(`SELECT s.id, s.user_id, s.created_at, s.expires_at, s.last_seen_at, s.revoked_at,
-	s.user_agent, s.client_ip, u.disabled_at IS NOT NULL
+	s.user_agent, s.client_ip, u.username, u.disabled_at IS NOT NULL
 FROM user_sessions s JOIN users u ON u.id = s.user_id
 WHERE s.id=$1`, id).Scan(
-		&s.ID, &s.UserID, &s.CreatedAt, &s.ExpiresAt, &s.LastSeenAt, &s.RevokedAt, &s.UserAgent, &s.ClientIP, &s.UserDisabled)
+		&s.ID, &s.UserID, &s.CreatedAt, &s.ExpiresAt, &s.LastSeenAt, &s.RevokedAt, &s.UserAgent, &s.ClientIP, &s.Username, &s.UserDisabled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

@@ -22,6 +22,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Autumn-27/artex/config"
@@ -115,7 +116,8 @@ func DSN() (dsn, source string, err error) {
 // database: parallel package processes then cannot contend on the same tables
 // (the under-load deadlock family, #80). No-op when ARTEX_PG_DSN is unset —
 // config-file and production paths are untouched. Open creates the suffixed
-// database automatically (ensureDatabase).
+// database automatically (ensureDatabase) and builds its schema only on the
+// first Open of the process.
 func SuffixTestDatabase(suffix string) {
 	v := strings.TrimSpace(os.Getenv("ARTEX_PG_DSN"))
 	if v == "" {
@@ -126,8 +128,14 @@ func SuffixTestDatabase(suffix string) {
 		return
 	}
 	u.Path = "/" + strings.TrimPrefix(u.Path, "/") + "_" + suffix
-	_ = os.Setenv("ARTEX_PG_DSN", u.String())
+	suffixedTestDSN = u.String()
+	_ = os.Setenv("ARTEX_PG_DSN", suffixedTestDSN)
 }
+
+var (
+	suffixedTestDSN string
+	testSchemaReady atomic.Bool
+)
 
 // DB wraps the shared *sql.DB. PG handles its own connection pool + concurrency
 // (MVCC), so unlike the old SQLite store there is no process-wide write mutex.
@@ -207,6 +215,9 @@ func openWithMigrations(dsn string, migrations fs.FS) (*DB, error) {
 		return nil, fmt.Errorf("ping postgres (%s): %w", config.Redact(dsn), err)
 	}
 	d := &DB{sqlDB}
+	if dsn == suffixedTestDSN && testSchemaReady.Load() {
+		return d, nil
+	}
 	// pgx runs multi-statement Exec via the simple protocol when there are no args.
 	// Keep the dedicated lock connection checked out until both DDL and seeding
 	// finish so concurrent application instances cannot initialize out of order.
@@ -227,6 +238,9 @@ func openWithMigrations(dsn string, migrations fs.FS) (*DB, error) {
 	if err != nil {
 		sqlDB.Close()
 		return nil, err
+	}
+	if dsn == suffixedTestDSN {
+		testSchemaReady.Store(true)
 	}
 	return d, nil
 }
@@ -355,6 +369,9 @@ ON CONFLICT (name) DO NOTHING`,
 	if err := d.seedPersistenceApprovalRules(); err != nil {
 		return fmt.Errorf("seed persistence approval rules: %w", err)
 	}
+	if err := d.seedFindingStatusApprovalRule(); err != nil {
+		return fmt.Errorf("seed finding status approval rule: %w", err)
+	}
 	if err := d.seedDefaultInterceptRulesV2(); err != nil {
 		return fmt.Errorf("seed intercept rules v2: %w", err)
 	}
@@ -369,6 +386,15 @@ ON CONFLICT (name) DO NOTHING`,
 	}
 	if err := d.seedDefaultInterceptRulesV6(); err != nil {
 		return fmt.Errorf("seed intercept rules v6: %w", err)
+	}
+	if err := d.seedDefaultInterceptRulesV7(); err != nil {
+		return fmt.Errorf("seed intercept rules v7: %w", err)
+	}
+	if err := d.seedDefaultInterceptRulesInstallV8(); err != nil {
+		return fmt.Errorf("seed install intercept rules v8: %w", err)
+	}
+	if err := d.seedDefaultInterceptRulesV8(); err != nil {
+		return fmt.Errorf("seed intercept rules v8: %w", err)
 	}
 	if err := d.seedDefaultAssetInterceptRules(); err != nil {
 		return fmt.Errorf("seed asset intercept rules: %w", err)
@@ -416,7 +442,10 @@ ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 // declares `mcps: ScopeSentry`, which only takes effect once it's made visible and
 // that MCP is enabled/configured.
 var builtinSkillVisibility = map[string][]string{
-	"api-recon": {"pentest", "worker"},
+	"api-recon":       {"pentest", "worker"},
+	"android-surface": {"pentest", "worker"},
+	"android-device":  {"pentest", "worker"},
+	"greybox-source":  {"pentest", "worker"},
 }
 
 // seedBuiltinSkillVisibility binds the shipped built-in skills to their default
@@ -525,6 +554,19 @@ const oldPythonHTTPDeletePattern = `(?i)\b(?:requests|httpx|aiohttp|urllib\.requ
 // What stays open: a verb held in a variable, and encoded text.
 const jsDeleteMethodPattern = `(?i)axios\.delete\s*\(|method\\?['"]?\s*[:=]\s*\\?['"]DELETE\\?['"]`
 
+// oldDeleteCriticalDirsPattern is the v1 regex that left `/` unanchored, which
+// matched any absolute path (`rm /tmp/foo`, `rm -f /workspace/poc.py`,
+// `adb shell rm /data/local/tmp/frida-server`). The v8 seed rewrites rows that
+// still carry it verbatim.
+const oldDeleteCriticalDirsPattern = `\brm\b[^"'\n]{0,60}["'\s](/|/etc|/bin|/usr|/boot|/var|/lib|/sys|/proc|/dev|/sbin|/root)`
+
+// deleteCriticalDirsPattern blocks removing the root directory (`/`, `/*`) or
+// critical system trees (`/etc`, `/bin`, `/usr`, `/boot`, `/var`, `/lib`,
+// `/sys`, `/proc`, `/dev`, `/sbin`, `/root`), including repeated slashes or
+// `/./` segments, while allowing ordinary absolute paths such as `/tmp/foo`,
+// `/workspace/poc.py`, and `/data/local/tmp/...`.
+const deleteCriticalDirsPattern = `\brm\b[^"'\n]{0,60}["'\s](?:/(?:/|\./)*(?:\*(?:[\s"';|&\\]|$)|[\s"';|&\\]|$)|/(?:/|\./)*(?:etc|bin|usr|boot|var|lib|sys|proc|dev|sbin|root)(?:[/\s"';|&\\]|$))`
+
 // oldJSDeleteMethodPattern is the v1 text that took the verb in single quotes
 // only, since a double quote reaches the rule as \"; the v6 seed rewrites a
 // row that still carries it.
@@ -561,7 +603,7 @@ func (d *DB) seedDefaultInterceptRules() error {
 			name:     "[built-in] Delete critical system directories",
 			target:   "tool_input",
 			typ:      "regex",
-			pattern:  `\brm\b[^"'\n]{0,60}["'\s](/|/etc|/bin|/usr|/boot|/var|/lib|/sys|/proc|/dev|/sbin|/root)`,
+			pattern:  deleteCriticalDirsPattern,
 			action:   "deny",
 			message:  "Deleting critical system paths is forbidden",
 			priority: 100,
@@ -1000,4 +1042,21 @@ func (d *DB) seedDefaultInterceptRulesV6() error {
 		}
 	}
 	return d.SetSetting("intercept_default_rules_v6", "done")
+}
+
+// seedDefaultInterceptRulesV8 anchors `/` in "[built-in] Delete critical system
+// directories" in place on existing databases so ordinary absolute paths like
+// `rm /tmp/foo` or `rm -f /workspace/poc.py` are no longer hard-denied, while
+// `rm -rf /`, `rm -rf /*`, and `/etc`, `/bin`, ... stay blocked. Only rows
+// still carrying the unmodified v1 pattern are updated.
+func (d *DB) seedDefaultInterceptRulesV8() error {
+	if v, _, _ := d.GetSetting("intercept_default_rules_v8"); v == "done" {
+		return nil
+	}
+	const name = "[built-in] Delete critical system directories"
+	if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2 AND pattern=$3`,
+		deleteCriticalDirsPattern, name, oldDeleteCriticalDirsPattern); err != nil {
+		return fmt.Errorf("rule %q: %w", name, err)
+	}
+	return d.SetSetting("intercept_default_rules_v8", "done")
 }

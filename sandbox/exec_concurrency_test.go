@@ -12,6 +12,7 @@ import (
 )
 
 // A timed-out command removes its task's worker, ending sibling exec streams.
+// The sibling is told its worker was replaced, which is not a runner outage.
 // An exec in another task must remain live until it finishes independently.
 func TestExecTimeoutStopsSiblingsButPreservesOtherTask(t *testing.T) {
 	siblingStarted := make(chan struct{})
@@ -73,7 +74,7 @@ func TestExecTimeoutStopsSiblingsButPreservesOtherTask(t *testing.T) {
 	b := newFakeDockerBackend(t, f)
 	a := seedTask(b, "a", "worker-a", "proxy-a", "net-a")
 	other := seedTask(b, "b", "worker-b", "proxy-b", "net-b")
-	a.scopeHash = scopeFingerprint(nil, nil)
+	a.scopeHash = scopeFingerprint(nil, nil, nil)
 	other.scopeHash = a.scopeHash
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -98,6 +99,9 @@ func TestExecTimeoutStopsSiblingsButPreservesOtherTask(t *testing.T) {
 	case err := <-siblingDone:
 		if err == nil {
 			t.Fatal("sibling reported success after its worker was removed")
+		}
+		if !errors.Is(err, ErrWorkerReplaced) || IsUnavailable(err) {
+			t.Fatalf("sibling error = %v, want ErrWorkerReplaced and no runner outage", err)
 		}
 	case <-ctx.Done():
 		t.Fatal("sibling did not finish after worker removal")
@@ -164,7 +168,7 @@ func TestEnsureTaskDoesNotRecreateDuringDelete(t *testing.T) {
 	})
 	b := newFakeDockerBackend(t, f)
 	tc := seedTask(b, "t1", "worker-1", "proxy-1", "net-1")
-	tc.scopeHash = scopeFingerprint(nil, nil)
+	tc.scopeHash = scopeFingerprint(nil, nil, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	var releaseOnce sync.Once
@@ -174,7 +178,7 @@ func TestEnsureTaskDoesNotRecreateDuringDelete(t *testing.T) {
 	go func() { deleteDone <- b.Delete(ctx, "t1") }()
 	waitSignal(t, ctx, deleting)
 	ensureDone := make(chan error, 1)
-	go func() { _, err := b.ensureTask(ctx, "t1", nil, nil); ensureDone <- err }()
+	go func() { _, err := b.ensureTask(ctx, "t1", nil, nil, nil); ensureDone <- err }()
 	select {
 	case <-creationAttempt:
 		t.Fatal("ensureTask contacted Docker while Delete held the worker")
