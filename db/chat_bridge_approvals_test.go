@@ -93,7 +93,7 @@ func TestChatBridgeApprovalLifecycle(t *testing.T) {
 		t.Fatalf("second press = %+v %v", a, err)
 	}
 	// A used push is not closed again.
-	if ok, err := d.CloseChatBridgeApproval(ctx, id, attempts, "expired", 0); err != nil || ok {
+	if ok, err := d.CloseChatBridgeApproval(ctx, id, attempts, "expired", 0, "", false); err != nil || ok {
 		t.Fatalf("close after use = %v %v", ok, err)
 	}
 }
@@ -148,7 +148,7 @@ func TestChatBridgeApprovalsToClose(t *testing.T) {
 		t.Fatalf("expired press = %+v %v", a, err)
 	}
 	for _, a := range got {
-		if ok, err := d.CloseChatBridgeApproval(ctx, a.ID, a.SendAttempts, "decided", 0); err != nil || !ok {
+		if ok, err := d.CloseChatBridgeApproval(ctx, a.ID, a.SendAttempts, "decided", 0, "", false); err != nil || !ok {
 			t.Fatalf("close %d = %v %v", a.ID, ok, err)
 		}
 	}
@@ -262,11 +262,11 @@ func TestChatBridgeApprovalHashesAndAudit(t *testing.T) {
 	// Block-only hash: an Allow attempt using the full-action hash must fail
 	// without closing the row, and a Block attempt via UseChatBridgeApprovalHashes
 	// must spend the row.
-	id, created, err := d.CreateChatBridgeApproval(ctx, kind, "100", pending, "hash-block-only", "text", time.Now().Add(time.Hour))
+	id, attempts, created, err := d.CreateChatBridgeApproval(ctx, kind, "100", pending, "hash-block-only", "text", time.Now().Add(time.Hour), br.ConfigVersion)
 	if err != nil || !created {
 		t.Fatalf("create = %v %v", created, err)
 	}
-	if err := d.SetChatBridgeApprovalMessage(ctx, id, "m-block"); err != nil {
+	if err := d.SetChatBridgeApprovalMessage(ctx, id, attempts, "m-block"); err != nil {
 		t.Fatal(err)
 	}
 	if a, err := d.UseChatBridgeApproval(ctx, kind, "100", "m-block", "hash-allow", "u", br.ConfigVersion); err != nil || a != nil {
