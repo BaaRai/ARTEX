@@ -156,7 +156,7 @@ helm.sh/chart: {{ printf "%s-%s" $root.Chart.Name $root.Chart.Version | replace 
      metadata endpoints (managementnet.MetadataEndpoints), then the overlay
      prefixes. The admission policy compares ARTEX_NEVER_CIDRS as one string, so a
      reorder on either side refuses every proxy pod. */ -}}
-{{- $never := list "0.0.0.0/8" "127.0.0.0/8" "169.254.0.0/16" "::/128" "::1/128" "::ffff:0.0.0.0/96" "fe80::/10" "100.100.100.200/32" "168.63.129.16/32" "169.254.169.254/32" "fd00:ec2::254/128" "fd00:ec2::23/128" "fd20:ce::254/128" -}}
+{{- $never := list "0.0.0.0/8" "127.0.0.0/8" "169.254.0.0/16" "::/128" "::1/128" "::ffff:0.0.0.0/96" "fe80::/10" "2002:6464:64c8::/48" "100.100.100.200/32" "2002:a83f:8110::/48" "168.63.129.16/32" "2002:a9fe:a9fe::/48" "169.254.169.254/32" "fd00:ec2::254/128" "fd00:ec2::23/128" "fd20:ce::254/128" -}}
 {{- $never = concat $never (list "100.64.0.0/10" "fd7a:115c:a1e0::/48" "64:ff9b::6440:0/106" "2002:6440::/26") -}}
 {{- $never = concat $never (splitList "," (include "artex.clusterCIDRs" .)) -}}
 {{- $denied := list "0.0.0.0/8" "10.0.0.0/8" "100.64.0.0/10" "100.100.100.200/32" "127.0.0.0/8" "168.63.129.16/32" "169.254.0.0/16" "172.16.0.0/12" "192.168.0.0/16" "224.0.0.0/4" "240.0.0.0/4" -}}
