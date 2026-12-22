@@ -473,6 +473,30 @@ func TestDockerCaptureReturnRouteRefusesLegacyProxyImageBeforeExecOrMCP(t *testi
 	}
 }
 
+func TestDockerCaptureReturnRouteRequiresCaptureUpstream(t *testing.T) {
+	for _, operation := range []string{"exec", "mcp"} {
+		t.Run(operation, func(t *testing.T) {
+			f := &captureDocker{}
+			b, _ := newCaptureBackend(t, f, "")
+			b.cfg.MCPProfiles = map[string]MCPProfile{"fixture": {Image: "mcp-fixture", Command: "server"}}
+			capture := &ExecCapture{CACertPEM: "public test CA", Token: "capture-token", UpstreamProxy: "http://target-gateway:3128"}
+			var err error
+			if operation == "exec" {
+				_, err = b.Exec(context.Background(), "no-capture-upstream", ExecRequest{Argv: []string{"true"}, TimeoutMS: 1000, Capture: capture})
+			} else {
+				_, err = b.MCP(context.Background(), "no-capture-upstream", MCPRequest{Server: "fixture", Method: "list", TimeoutMS: 1000, Capture: capture})
+			}
+			if !errors.Is(err, ErrDockerUnavailable) {
+				t.Fatalf("routed capture without a capture upstream returned %v, want ErrDockerUnavailable", err)
+			}
+			proxies, workers, _ := f.snapshot()
+			if len(proxies) != 0 || len(workers) != 0 {
+				t.Fatalf("unenforceable route was reached before refusal: proxies=%d workers=%d", len(proxies), len(workers))
+			}
+		})
+	}
+}
+
 func TestValidateCaptureToken(t *testing.T) {
 	ca, _ := testCert(t, true)
 	for _, token := range []string{"token-1", "A", strings.Repeat("k", MaxCaptureTokenBytes), "abc_DEF-123"} {

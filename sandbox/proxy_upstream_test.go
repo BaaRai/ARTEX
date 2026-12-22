@@ -391,6 +391,67 @@ func TestCaptureUpstreamProxyCancellationClosesCONNECT(t *testing.T) {
 	}
 }
 
+func TestCaptureUpstreamCONNECTPayloadReadsAreNotOneByte(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	payload := strings.Repeat("tunneled-payload-", 8)
+	payloadWritten := make(chan struct{})
+	proxyResult := make(chan error, 1)
+	serverDone := make(chan struct{})
+	defer close(serverDone)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			proxyResult <- err
+			return
+		}
+		defer conn.Close()
+		req, err := http.ReadRequest(bufio.NewReader(conn))
+		if err == nil {
+			_ = req.Body.Close()
+			response := "HTTP/1.1 200 Connection Established\r\n\r\n" + payload
+			_, err = io.WriteString(conn, response)
+		}
+		close(payloadWritten)
+		proxyResult <- err
+		<-serverDone
+	}()
+	proxyURL, _ := url.Parse("http://" + ln.Addr().String())
+	conn, err := dialCaptureUpstreamProxyBound(context.Background(), proxyURL, "tcp", "10.20.30.40:80", false, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	<-payloadWritten
+	if err := <-proxyResult; err != nil {
+		t.Fatalf("proxy handshake failed: %v", err)
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	got := make([]byte, len(payload))
+	maxRead := 0
+	for offset := 0; offset < len(got); {
+		n, err := conn.Read(got[offset:])
+		if n > maxRead {
+			maxRead = n
+		}
+		offset += n
+		if err != nil {
+			t.Fatalf("tunneled payload read ended after %d bytes: %v", offset, err)
+		}
+	}
+	if string(got) != payload {
+		t.Fatalf("tunneled payload = %q, want %q", got, payload)
+	}
+	if maxRead <= 1 {
+		t.Fatalf("every tunneled payload read returned at most one byte (maximum %d)", maxRead)
+	}
+}
+
 type closeWriteWitness struct {
 	net.Conn
 	called bool

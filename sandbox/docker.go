@@ -1421,7 +1421,10 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 	if !current {
 		return nil, fmt.Errorf("%w: task %s was stopped or deleted", ErrNotFound, tc.taskID)
 	}
-	if capture != nil && capture.on && capture.upstreamProxy != "" && b.cfg.CaptureUpstream != "" {
+	if capture != nil && capture.on && strings.TrimSpace(capture.upstreamProxy) != "" {
+		if b.cfg.CaptureUpstream == "" {
+			return nil, fmt.Errorf("%w: capture return proxy routing requires a configured capture upstream", ErrDockerUnavailable)
+		}
 		if err := b.captureReturnProxySupported(ctx); err != nil {
 			return nil, err
 		}

@@ -2,11 +2,13 @@ package sandbox
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -153,7 +155,19 @@ func dialCaptureUpstreamProxyBound(ctx context.Context, u *url.URL, network, add
 		return nil, fmt.Errorf("capture upstream proxy: CONNECT refused with status %d", resp.StatusCode)
 	}
 	_ = conn.SetDeadline(time.Time{})
-	return &bufferedConn{Conn: conn, r: br}, nil
+	// oneByteConnReader bounds only header parsing. Do not retain it in the
+	// tunnel: with no buffered payload, reads must go directly to conn.
+	if br.Buffered() == 0 {
+		return conn, nil
+	}
+	// A parser change could leave payload in br. Preserve those bytes, then
+	// continue directly from conn rather than through oneByteConnReader.
+	buffered := make([]byte, br.Buffered())
+	if _, err := io.ReadFull(br, buffered); err != nil {
+		_ = conn.Close()
+		return nil, captureUpstreamError(ctx, err, "CONNECT failed")
+	}
+	return &bufferedConn{Conn: conn, r: bufio.NewReader(io.MultiReader(bytes.NewReader(buffered), conn))}, nil
 }
 
 func captureUpstreamError(ctx context.Context, cause error, message string) error {

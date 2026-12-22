@@ -107,7 +107,7 @@ func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	captureReturnProxy := false
-	if backend, ok := rs.backend.(*DockerBackend); ok && dockerOK {
+	if backend, ok := rs.backend.(*DockerBackend); ok && dockerOK && backend.cfg.CaptureUpstream != "" {
 		captureReturnProxy = backend.captureReturnProxySupported(r.Context()) == nil
 	}
 	resp := HealthResponse{

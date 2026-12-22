@@ -64,6 +64,19 @@ func TestRunnerHealthRequiresVerifiedCaptureReturnProxyImage(t *testing.T) {
 			t.Fatalf("status=%d capture_return_proxy=%t; an unreachable image cannot prove routing support", rec.Code, got.CaptureReturnProxy)
 		}
 	})
+	t.Run("no capture upstream", func(t *testing.T) {
+		backend, _ := newCaptureBackend(t, &captureDocker{}, "")
+		rs := &RunnerServer{backend: backend}
+		rec := httptest.NewRecorder()
+		rs.handleHealth(rec, httptest.NewRequest(http.MethodGet, "/v1/health", nil))
+		var got HealthResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Code != http.StatusOK || got.CaptureReturnProxy {
+			t.Fatalf("status=%d capture_return_proxy=%t; routing requires a configured capture upstream", rec.Code, got.CaptureReturnProxy)
+		}
+	})
 	for _, tc := range []struct {
 		name   string
 		legacy bool
