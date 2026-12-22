@@ -716,7 +716,11 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 		// deterministic precondition -> next-hop leads derived from verified capabilities,
 		// confirmed findings, observed surfaces, and credential metadata (no passwords).
 		credsMeta, _ := out["task_credentials"].([]map[string]any)
-		chains := perceiveUnlockedChains(factNodes, vulnNodes, activeIntents, credsMeta, chainHistory{intents: all, yieldsOf: yieldsOf})
+		chainFacts := factNodes
+		if factTruncated {
+			chainFacts = t.withOlderCapabilities(factNodes)
+		}
+		chains := perceiveUnlockedChains(chainFacts, vulnNodes, activeIntents, credsMeta, chainHistory{intents: all, yieldsOf: yieldsOf})
 		if len(chains) > 0 {
 			out["unlocked_chains"] = chains
 		}
@@ -831,28 +835,14 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	// Direct source tasks are a live, read-only blackboard view. Keep their
 	// summaries in a separate field so their intents never enter this task's
 	// frontier or get mistaken for locally claimable work.
-	if heldCap, reqCap, closedCap := t.capabilityOverview(); len(heldCap) > 0 || len(reqCap) > 0 || len(closedCap) > 0 {
-		if len(heldCap) > 0 {
-			out["capabilities_held"] = heldCap
-		}
-		if len(reqCap) > 0 {
-			out["capabilities_required"] = reqCap
-		}
-		if len(closedCap) > 0 {
-			out["capabilities_closed"] = closedCap
-		}
-	}
-	if gcs := t.gateConstantOverview(); len(gcs) > 0 {
-		out["gate_constants"] = gcs
-	}
-	if openHyp, closedHyp := t.hypothesisOverview(); len(openHyp) > 0 || len(closedHyp) > 0 {
-		if len(openHyp) > 0 {
-			out["open_hypotheses"] = openHyp
-		}
-		if len(closedHyp) > 0 {
-			out["closed_hypotheses"] = closedHyp
-		}
-	}
+	heldCap, reqCap, closedCap := t.capabilityOverview()
+	putLedger(out, "capabilities_held", heldCap)
+	putLedger(out, "capabilities_required", reqCap)
+	putLedger(out, "capabilities_closed", closedCap)
+	putLedger(out, "gate_constants", t.gateConstantOverview())
+	openHyp, closedHyp := t.hypothesisOverview()
+	putLedger(out, "open_hypotheses", openHyp)
+	putLedger(out, "closed_hypotheses", closedHyp)
 	out["related_tasks"] = t.relatedTaskOverviews()
 	// coverage: a rough reference for asset test coverage — among the assets inside
 	// the scope (task_scope), the share touched by facts + by_type (total/tested per

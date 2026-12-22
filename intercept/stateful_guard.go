@@ -1822,11 +1822,17 @@ type wireHeaderShape struct {
 }
 
 type wireRequestShape struct {
-	Method  string            `json:"method"`
-	URL     string            `json:"url"`
-	RawWire string            `json:"raw_wire"`
-	Headers []wireHeaderShape `json:"headers"`
-	Body    string            `json:"body"`
+	Method                string            `json:"method"`
+	URL                   string            `json:"url"`
+	RawWire               string            `json:"raw_wire"`
+	Headers               []wireHeaderShape `json:"headers"`
+	Body                  string            `json:"body"`
+	TLSServerName         string            `json:"tls_server_name"`
+	TimeoutMS             int               `json:"timeout_ms"`
+	AllowAmbiguousFraming *bool             `json:"allow_ambiguous_framing"`
+	Requests              json.RawMessage   `json:"requests"`
+	DesyncProbe           json.RawMessage   `json:"desync_probe"`
+	WAFDifferential       json.RawMessage   `json:"waf_differential"`
 }
 
 // wireRawRequestLineRe finds request-line shaped runs anywhere in raw bytes,
@@ -2027,57 +2033,151 @@ func classifyWireHTTPAction(toolName string, input json.RawMessage) (statefulAct
 	}
 	if toolName == "RawHTTP" {
 		var raw struct {
-			Method          string          `json:"method"`
-			URL             string          `json:"url"`
-			RawWire         string          `json:"raw_wire"`
-			Requests        json.RawMessage `json:"requests"`
-			DesyncProbe     json.RawMessage `json:"desync_probe"`
-			WAFDifferential json.RawMessage `json:"waf_differential"`
+			Method                string            `json:"method"`
+			URL                   string            `json:"url"`
+			RawWire               string            `json:"raw_wire"`
+			Headers               []wireHeaderShape `json:"headers"`
+			Body                  string            `json:"body"`
+			TLSServerName         string            `json:"tls_server_name"`
+			TimeoutMS             int               `json:"timeout_ms"`
+			AllowAmbiguousFraming *bool             `json:"allow_ambiguous_framing"`
+			Requests              json.RawMessage   `json:"requests"`
+			DesyncProbe           json.RawMessage   `json:"desync_probe"`
+			WAFDifferential       json.RawMessage   `json:"waf_differential"`
 		}
 		if err := json.Unmarshal(input, &raw); err != nil {
 			return action, fmt.Errorf("invalid RawHTTP input: %w", err)
 		}
-		if len(raw.DesyncProbe) > 0 && string(raw.DesyncProbe) != "null" {
-			if len(raw.Requests) > 0 || raw.URL != "" || raw.Method != "" || raw.RawWire != "" ||
-				(len(raw.WAFDifferential) > 0 && string(raw.WAFDifferential) != "null") {
-				return action, fmt.Errorf("RawHTTP must pass either desync_probe or the top-level single/sequence fields, not both")
+		isPlaceholderItem := func(r wireRequestShape) bool {
+			if strings.TrimSpace(r.URL) != "" || strings.TrimSpace(r.RawWire) != "" ||
+				r.Body != "" || len(r.Headers) > 0 || strings.TrimSpace(r.TLSServerName) != "" ||
+				(r.TimeoutMS > 0 && r.TimeoutMS != 5000) {
+				return false
 			}
+			m := strings.ToUpper(strings.TrimSpace(r.Method))
+			return m == "" || m == "GET"
+		}
+		var hasNestedModes func(wireRequestShape) bool
+		hasNestedModes = func(r wireRequestShape) bool {
+			if len(r.Requests) > 0 && strings.TrimSpace(string(r.Requests)) != "null" {
+				var nestedReqs []wireRequestShape
+				if err := json.Unmarshal(r.Requests, &nestedReqs); err == nil {
+					for _, nr := range nestedReqs {
+						if !isPlaceholderItem(nr) || hasNestedModes(nr) {
+							return true
+						}
+					}
+				}
+			}
+			if len(r.DesyncProbe) > 0 && strings.TrimSpace(string(r.DesyncProbe)) != "null" {
+				var ndp struct {
+					Carrier      wireRequestShape  `json:"carrier"`
+					Smuggled     *wireRequestShape `json:"smuggled"`
+					Follower     *wireRequestShape `json:"follower"`
+					SmuggledHost string            `json:"smuggled_host"`
+					Variants     []string          `json:"variants"`
+				}
+				if err := json.Unmarshal(r.DesyncProbe, &ndp); err != nil ||
+					!(isPlaceholderItem(ndp.Carrier) && !hasNestedModes(ndp.Carrier) &&
+						(ndp.Smuggled == nil || (isPlaceholderItem(*ndp.Smuggled) && !hasNestedModes(*ndp.Smuggled))) &&
+						(ndp.Follower == nil || (isPlaceholderItem(*ndp.Follower) && !hasNestedModes(*ndp.Follower))) &&
+						strings.TrimSpace(ndp.SmuggledHost) == "" && len(ndp.Variants) == 0) {
+					return true
+				}
+			}
+			if len(r.WAFDifferential) > 0 && strings.TrimSpace(string(r.WAFDifferential)) != "null" {
+				var nwd struct {
+					BenignBaseline *wireRequestShape `json:"benign_baseline"`
+					BlockedProbe   *wireRequestShape `json:"blocked_probe"`
+					Variants       []string          `json:"variants"`
+				}
+				if err := json.Unmarshal(r.WAFDifferential, &nwd); err != nil ||
+					!((nwd.BenignBaseline == nil || (isPlaceholderItem(*nwd.BenignBaseline) && !hasNestedModes(*nwd.BenignBaseline))) &&
+						(nwd.BlockedProbe == nil || (isPlaceholderItem(*nwd.BlockedProbe) && !hasNestedModes(*nwd.BlockedProbe))) &&
+						len(nwd.Variants) == 0) {
+					return true
+				}
+			}
+			return false
+		}
+		topLevel := wireRequestShape{
+			Method:                raw.Method,
+			URL:                   raw.URL,
+			RawWire:               raw.RawWire,
+			Headers:               raw.Headers,
+			Body:                  raw.Body,
+			TLSServerName:         raw.TLSServerName,
+			TimeoutMS:             raw.TimeoutMS,
+			AllowAmbiguousFraming: raw.AllowAmbiguousFraming,
+		}
+		hasTopLevel := !isPlaceholderItem(topLevel)
+		var reqList []wireRequestShape
+		hasRequests := false
+		if len(raw.Requests) > 0 && string(raw.Requests) != "null" {
+			if err := json.Unmarshal(raw.Requests, &reqList); err == nil {
+				for _, r := range reqList {
+					if !isPlaceholderItem(r) || hasNestedModes(r) {
+						hasRequests = true
+						break
+					}
+				}
+			}
+		}
+		var wd struct {
+			BenignBaseline *wireRequestShape `json:"benign_baseline"`
+			BlockedProbe   *wireRequestShape `json:"blocked_probe"`
+			Variants       []string          `json:"variants"`
+		}
+		hasWAF := false
+		if len(raw.WAFDifferential) > 0 && string(raw.WAFDifferential) != "null" {
+			if err := json.Unmarshal(raw.WAFDifferential, &wd); err != nil {
+				return action, fmt.Errorf("invalid RawHTTP waf_differential: %w", err)
+			}
+			wdPlaceholder := (wd.BenignBaseline == nil || (isPlaceholderItem(*wd.BenignBaseline) && !hasNestedModes(*wd.BenignBaseline))) &&
+				(wd.BlockedProbe == nil || (isPlaceholderItem(*wd.BlockedProbe) && !hasNestedModes(*wd.BlockedProbe))) &&
+				len(wd.Variants) == 0
+			hasWAF = !wdPlaceholder
+		}
+		if len(raw.DesyncProbe) > 0 && string(raw.DesyncProbe) != "null" {
 			var dp struct {
-				Carrier  wireRequestShape  `json:"carrier"`
-				Smuggled *wireRequestShape `json:"smuggled"`
-				Follower *wireRequestShape `json:"follower"`
-				Variants []string          `json:"variants"`
+				Carrier      wireRequestShape  `json:"carrier"`
+				Smuggled     *wireRequestShape `json:"smuggled"`
+				Follower     *wireRequestShape `json:"follower"`
+				SmuggledHost string            `json:"smuggled_host"`
+				Variants     []string          `json:"variants"`
 			}
 			if err := json.Unmarshal(raw.DesyncProbe, &dp); err != nil {
 				return action, fmt.Errorf("invalid RawHTTP desync_probe: %w", err)
 			}
-			if strings.TrimSpace(dp.Carrier.URL) == "" {
-				return action, fmt.Errorf("RawHTTP desync_probe carrier URL is missing")
+			dpPlaceholder := isPlaceholderItem(dp.Carrier) && !hasNestedModes(dp.Carrier) &&
+				(dp.Smuggled == nil || (isPlaceholderItem(*dp.Smuggled) && !hasNestedModes(*dp.Smuggled))) &&
+				(dp.Follower == nil || (isPlaceholderItem(*dp.Follower) && !hasNestedModes(*dp.Follower))) &&
+				strings.TrimSpace(dp.SmuggledHost) == "" &&
+				len(dp.Variants) == 0
+			if !dpPlaceholder {
+				if hasRequests || hasWAF || hasTopLevel {
+					return action, fmt.Errorf("RawHTTP must pass either desync_probe or the top-level single/sequence fields, not both")
+				}
+				if strings.TrimSpace(dp.Carrier.URL) == "" {
+					return action, fmt.Errorf("RawHTTP desync_probe carrier URL is missing")
+				}
+				if dp.Smuggled == nil || dp.Follower == nil {
+					return action, fmt.Errorf("RawHTTP desync_probe requires carrier, smuggled and follower")
+				}
+				if len(dp.Variants) > 6 {
+					return action, fmt.Errorf("RawHTTP desync_probe has too many variants")
+				}
+				// A compiled probe embeds arbitrary smuggled request bytes on the
+				// carrier connection; treat it as an ambiguous mutation on carrier.
+				if err := addRequest("AMBIGUOUS", dp.Carrier.URL); err != nil {
+					return action, err
+				}
+				return action, nil
 			}
-			if dp.Smuggled == nil || dp.Follower == nil {
-				return action, fmt.Errorf("RawHTTP desync_probe requires carrier, smuggled and follower")
-			}
-			if len(dp.Variants) > 6 {
-				return action, fmt.Errorf("RawHTTP desync_probe has too many variants")
-			}
-			// A compiled probe embeds arbitrary smuggled request bytes on the
-			// carrier connection; treat it as an ambiguous mutation on carrier.
-			if err := addRequest("AMBIGUOUS", dp.Carrier.URL); err != nil {
-				return action, err
-			}
-			return action, nil
 		}
-		if len(raw.WAFDifferential) > 0 && string(raw.WAFDifferential) != "null" {
-			if len(raw.Requests) > 0 || raw.URL != "" || raw.Method != "" || raw.RawWire != "" {
+		if hasWAF {
+			if hasRequests || hasTopLevel {
 				return action, fmt.Errorf("RawHTTP must pass either waf_differential or the top-level single/sequence fields, not both")
-			}
-			var wd struct {
-				BenignBaseline *wireRequestShape `json:"benign_baseline"`
-				BlockedProbe   *wireRequestShape `json:"blocked_probe"`
-				Variants       []string          `json:"variants"`
-			}
-			if err := json.Unmarshal(raw.WAFDifferential, &wd); err != nil {
-				return action, fmt.Errorf("invalid RawHTTP waf_differential: %w", err)
 			}
 			if wd.BenignBaseline == nil || wd.BlockedProbe == nil {
 				return action, fmt.Errorf("RawHTTP waf_differential requires benign_baseline and blocked_probe")
@@ -2101,21 +2201,21 @@ func classifyWireHTTPAction(toolName string, input json.RawMessage) (statefulAct
 			}
 			return action, nil
 		}
-		if len(raw.Requests) > 0 {
-			var list []wireRequestShape
-			if err := json.Unmarshal(raw.Requests, &list); err == nil && len(list) > 0 {
-				if len(list) > 4 {
-					return action, fmt.Errorf("RawHTTP requests must contain 1..4 requests, got %d", len(list))
-				}
-				for _, r := range list {
-					if err := addShape(r); err != nil {
-						return action, err
-					}
-				}
-				return action, nil
+		if hasRequests {
+			if hasTopLevel {
+				return action, fmt.Errorf("RawHTTP must pass either requests or the top-level single-request fields, not both")
 			}
+			if len(reqList) > 4 {
+				return action, fmt.Errorf("RawHTTP requests must contain 1..4 requests, got %d", len(reqList))
+			}
+			for _, r := range reqList {
+				if err := addShape(r); err != nil {
+					return action, err
+				}
+			}
+			return action, nil
 		}
-		if err := addShape(wireRequestShape{Method: raw.Method, URL: raw.URL, RawWire: raw.RawWire}); err != nil {
+		if err := addShape(topLevel); err != nil {
 			return action, err
 		}
 		return action, nil
