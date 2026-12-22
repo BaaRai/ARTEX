@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -268,6 +269,62 @@ func TestCaptureUpstreamNegotiationHasIndependentSetupBound(t *testing.T) {
 	}
 }
 
+func TestCaptureUpstreamErrorPreservesCauseClassification(t *testing.T) {
+	timeoutCause := fmt.Errorf("proxy negotiation: %w", os.ErrDeadlineExceeded)
+	if err := captureUpstreamError(context.Background(), timeoutCause, "cannot connect"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("socket deadline returned %v, want context.DeadlineExceeded", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := captureUpstreamError(ctx, timeoutCause, "cannot connect"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("earlier cancellation returned %v, want context.Canceled", err)
+	}
+	if err := captureUpstreamError(context.Background(), errors.New("connection refused"), "cannot connect"); err == nil || err.Error() != "capture upstream proxy: cannot connect" {
+		t.Fatalf("unrelated cause returned %v, want generic proxy error", err)
+	}
+}
+
+func TestCaptureUpstreamSOCKS5CancellationClosesNegotiation(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err == nil {
+			accepted <- conn
+		}
+	}()
+	proxyURL, _ := url.Parse("socks5://" + ln.Addr().String())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		conn, err := dialCaptureUpstreamProxyBound(ctx, proxyURL, "tcp", "10.20.30.40:80", true, time.Hour)
+		if conn != nil {
+			_ = conn.Close()
+		}
+		result <- err
+	}()
+	select {
+	case serverConn := <-accepted:
+		defer serverConn.Close()
+	case <-time.After(time.Second):
+		t.Fatal("SOCKS5 proxy did not receive a connection")
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("stalled SOCKS5 cancellation returned %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("stalled SOCKS5 negotiation ignored caller cancellation")
+	}
+}
+
 func TestCaptureUpstreamProxyCancellationClosesCONNECT(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -278,13 +335,15 @@ func TestCaptureUpstreamProxyCancellationClosesCONNECT(t *testing.T) {
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
-		defer func() { <-done }()
 		conn, err := ln.Accept()
 		if err != nil {
 			requestSeen <- err
 			return
 		}
-		defer conn.Close()
+		defer func() {
+			<-done
+			_ = conn.Close()
+		}()
 		_, err = http.ReadRequest(bufio.NewReader(conn))
 		requestSeen <- err
 	}()

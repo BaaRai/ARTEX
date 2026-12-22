@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -101,7 +102,7 @@ func dialCaptureUpstreamProxyBound(ctx context.Context, u *url.URL, network, add
 		}
 		conn, err := dialer.(xproxy.ContextDialer).DialContext(ctx, network, addr)
 		if err != nil {
-			return nil, captureUpstreamError(ctx, "cannot connect")
+			return nil, captureUpstreamError(ctx, err, "cannot connect")
 		}
 		_ = conn.SetDeadline(time.Time{})
 		return conn, nil
@@ -109,7 +110,7 @@ func dialCaptureUpstreamProxyBound(ctx context.Context, u *url.URL, network, add
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "tcp", u.Host)
 	if err != nil {
-		return nil, captureUpstreamError(ctx, "cannot connect")
+		return nil, captureUpstreamError(ctx, err, "cannot connect")
 	}
 	// Cancellation must interrupt TLS and CONNECT too, not only the TCP dial.
 	// Keep the fixed deadline as an independent bound for an uncancelled call.
@@ -123,7 +124,7 @@ func dialCaptureUpstreamProxyBound(ctx context.Context, u *url.URL, network, add
 		tlsConn := tls.Client(conn, tlsConfig)
 		if err := tlsConn.HandshakeContext(ctx); err != nil {
 			_ = conn.Close()
-			return nil, captureUpstreamError(ctx, "TLS handshake failed")
+			return nil, captureUpstreamError(ctx, err, "TLS handshake failed")
 		}
 		conn = tlsConn
 	}
@@ -137,14 +138,14 @@ func dialCaptureUpstreamProxyBound(ctx context.Context, u *url.URL, network, add
 	}
 	if err := req.Write(conn); err != nil {
 		_ = conn.Close()
-		return nil, captureUpstreamError(ctx, "CONNECT failed")
+		return nil, captureUpstreamError(ctx, err, "CONNECT failed")
 	}
 	// Do not read application bytes into a discarded buffer before returning.
 	br := bufio.NewReaderSize(oneByteConnReader{conn}, 1)
 	resp, err := http.ReadResponse(br, req)
 	if err != nil {
 		_ = conn.Close()
-		return nil, captureUpstreamError(ctx, "CONNECT failed")
+		return nil, captureUpstreamError(ctx, err, "CONNECT failed")
 	}
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -155,9 +156,12 @@ func dialCaptureUpstreamProxyBound(ctx context.Context, u *url.URL, network, add
 	return &bufferedConn{Conn: conn, r: br}, nil
 }
 
-func captureUpstreamError(ctx context.Context, message string) error {
+func captureUpstreamError(ctx context.Context, cause error, message string) error {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if errors.Is(cause, os.ErrDeadlineExceeded) {
+		return context.DeadlineExceeded
 	}
 	return errors.New("capture upstream proxy: " + message)
 }
