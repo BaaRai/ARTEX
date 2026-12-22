@@ -817,7 +817,8 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 		return netip.Addr{}, fmt.Errorf("egress denied: domain %q is not in task scope%s", h, egressScopeHint)
 	}
 
-	addrs, err := p.resolve(ctx, h)
+	// Resolve the spelling DNS knows: Go's resolver does not map Unicode names.
+	addrs, err := p.resolve(ctx, ScopeDomainASCII(toLowerFast(h)))
 	if err != nil || len(addrs) == 0 {
 		if err == nil {
 			err = errors.New("no addresses")

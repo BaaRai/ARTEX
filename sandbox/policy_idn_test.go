@@ -1,6 +1,10 @@
 package sandbox
 
-import "testing"
+import (
+	"context"
+	"net/netip"
+	"testing"
+)
 
 // Task scope is stored as the operator typed it, while clients ask for the
 // punycode name. Both spellings of one name must get the same decision.
@@ -121,6 +125,29 @@ func TestDomainAllowedASCIIHostDoesNotAllocate(t *testing.T) {
 	for _, host := range []string{"api.example.test", "xn--bcher-kva.example", "unapproved.example.org"} {
 		if n := testing.AllocsPerRun(100, func() { p.domainAllowed(host) }); n != 0 {
 			t.Errorf("domainAllowed(%q) allocates %v times", host, n)
+		}
+	}
+}
+
+// DNS only knows the punycode name, so that is what must be resolved.
+func TestResolveAndCheckResolvesIDNHostAsPunycode(t *testing.T) {
+	for _, scope := range []string{"bücher.example", "xn--bcher-kva.example"} {
+		for _, host := range []string{"bücher.example", "BÜCHER.example", "xn--bcher-kva.example"} {
+			p, err := NewEgressPolicy("1", []string{scope}, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var asked string
+			p.Resolver = func(_ context.Context, name string) ([]netip.Addr, error) {
+				asked = name
+				return []netip.Addr{netip.MustParseAddr("8.8.8.8")}, nil
+			}
+			if _, err := p.ResolveAndCheck(context.Background(), host); err != nil {
+				t.Errorf("scope %q, host %q: %v", scope, host, err)
+			}
+			if asked != "xn--bcher-kva.example" {
+				t.Errorf("scope %q, host %q: resolved %q", scope, host, asked)
+			}
 		}
 	}
 }
