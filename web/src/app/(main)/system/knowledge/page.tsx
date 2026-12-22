@@ -10,6 +10,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { api, type KnowledgeGraph, type KnowledgeSearchResult, type KnowledgeSource } from "@/lib/api";
@@ -265,49 +267,51 @@ export default function KnowledgePage() {
     : [];
 
   return (
-    <div className="space-y-5 p-6">
-      <div className="flex flex-wrap items-start justify-between gap-4">
+    <div className="flex min-h-0 flex-1 flex-col gap-4 p-4 md:p-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="font-semibold text-2xl">Knowledge</h1>
+          <h1 className="font-semibold text-xl tracking-tight">Knowledge</h1>
           <p className="mt-1 text-muted-foreground text-sm">
             Search and inspect attributed security references used by ARTEX agents.
           </p>
         </div>
-        <Button variant="outline" onClick={() => void refresh()} disabled={busy}>
+        <Button size="sm" variant="outline" onClick={() => void refresh()} disabled={busy}>
           <RefreshCw className={`me-2 size-4 ${busy ? "animate-spin" : ""}`} />
           Refresh
         </Button>
       </div>
 
-      <Tabs value={tab} onValueChange={setTab}>
-        <TabsList className="w-full justify-start sm:w-auto">
-          <TabsTrigger value="sources">
-            <Database className="size-4" /> Sources
-          </TabsTrigger>
-          <TabsTrigger value="graph">
-            <Network className="size-4" /> Graph
-          </TabsTrigger>
-          <TabsTrigger value="settings">
-            <Settings2 className="size-4" /> Settings
-          </TabsTrigger>
-        </TabsList>
+      <Tabs value={tab} onValueChange={setTab} className="flex min-h-0 flex-1 flex-col gap-4">
+        <div className="overflow-x-auto overflow-y-hidden">
+          <TabsList variant="default">
+            <TabsTrigger value="sources">
+              <Database className="size-3.5" /> Sources
+            </TabsTrigger>
+            <TabsTrigger value="graph">
+              <Network className="size-3.5" /> Graph
+            </TabsTrigger>
+            <TabsTrigger value="settings">
+              <Settings2 className="size-3.5" /> Settings
+            </TabsTrigger>
+          </TabsList>
+        </div>
 
-        <TabsContent value="sources" className="mt-4 space-y-4">
+        <TabsContent value="sources" className="mt-0 space-y-4">
           <Card>
-            <CardHeader className="flex flex-row items-center justify-between gap-4">
+            <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 space-y-0">
               <div>
                 <CardTitle className="text-base">Knowledge sources</CardTitle>
                 <CardDescription>
                   Enabled sources refresh daily. The full sync queues large archives one at a time.
                 </CardDescription>
               </div>
-              <Button onClick={() => void syncAll()} disabled={busy}>
+              <Button size="sm" onClick={() => void syncAll()} disabled={busy}>
                 <RefreshCw className="me-2 size-4" /> Sync all sources
               </Button>
             </CardHeader>
             <CardContent className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
               {sources.map((source) => (
-                <div key={source.name} className="rounded-lg border p-3">
+                <Card key={source.name} size="sm" className="gap-3 p-3">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex min-w-0 items-center gap-2">
                       <Database className="size-4 shrink-0 text-muted-foreground" />
@@ -317,11 +321,11 @@ export default function KnowledgePage() {
                       {source.last_sync_state || (source.active_generation ? "ready" : sourceStateLabel(source.kind))}
                     </Badge>
                   </div>
-                  <div className="mt-2 text-muted-foreground text-xs">
+                  <div className="text-muted-foreground text-xs">
                     {(source.document_count + source.enrichment_count).toLocaleString()} records ·{" "}
                     {source.enrichment_count.toLocaleString()} scores · {source.chunk_count.toLocaleString()} chunks
                   </div>
-                  <div className="mt-3 flex items-center justify-between gap-2">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="truncate text-muted-foreground text-xs">
                       {source.schedule || (source.kind === "embedded" ? "Bundled taxonomy" : "Full corpus")}
                     </span>
@@ -343,18 +347,18 @@ export default function KnowledgePage() {
                       />
                     </div>
                   </div>
-                </div>
+                </Card>
               ))}
               {sources.length === 0 && (
-                <p className="text-muted-foreground text-sm">Knowledge sources are initializing.</p>
+                <p className="py-8 text-center text-muted-foreground text-sm">Knowledge sources are initializing.</p>
               )}
             </CardContent>
           </Card>
         </TabsContent>
 
-        <TabsContent value="graph" className="mt-4 space-y-4">
+        <TabsContent value="graph" className="mt-0 space-y-4">
           <form onSubmit={(event) => void search(event)} className="flex flex-wrap gap-2">
-            <div className="relative min-w-64 max-w-2xl flex-1">
+            <div className="relative w-full max-w-2xl flex-1">
               <Search className="absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
               <Input
                 value={query}
@@ -363,12 +367,13 @@ export default function KnowledgePage() {
                 className="ps-9"
               />
             </div>
-            <Button type="submit" disabled={busy}>
+            <Button type="submit" size="sm" disabled={busy}>
               Search
             </Button>
             {selected && (
               <Button
                 type="button"
+                size="sm"
                 variant="outline"
                 onClick={() => {
                   setSelected(null);
@@ -382,6 +387,7 @@ export default function KnowledgePage() {
             {searchQuery && (
               <Button
                 type="button"
+                size="sm"
                 variant="ghost"
                 onClick={() => {
                   searchOperation.current++;
@@ -409,7 +415,7 @@ export default function KnowledgePage() {
                 </CardDescription>
               </CardHeader>
               <CardContent className="p-0">
-                <div className="h-[650px] bg-muted/20">
+                <div className="h-[min(68vh,650px)] min-h-[420px] bg-muted/20">
                   <ReactFlow
                     nodes={nodes}
                     edges={edges}
@@ -519,39 +525,41 @@ export default function KnowledgePage() {
           </div>
         </TabsContent>
 
-        <TabsContent value="settings" className="mt-4 grid gap-4 lg:grid-cols-2">
+        <TabsContent value="settings" className="mt-0 grid gap-4 lg:grid-cols-2">
           <Card>
             <CardHeader>
               <CardTitle className="text-base">Graph display</CardTitle>
               <CardDescription>These choices are saved in this browser.</CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
-              <label className="flex flex-col gap-1.5 text-sm">
-                <span>Nodes to request</span>
-                <select
-                  className="h-9 rounded-md border bg-background px-3"
-                  value={graphLimit}
-                  onChange={(event) => saveGraphLimit(Number(event.target.value))}
-                >
-                  {[80, 120, 200, 250].map((limit) => (
-                    <option key={limit} value={limit}>
-                      {limit} nodes
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="flex flex-col gap-1.5 text-sm">
-                <span>Node label</span>
-                <select
-                  className="h-9 rounded-md border bg-background px-3"
-                  value={labelMode}
-                  onChange={(event) => saveLabelMode(event.target.value as "name" | "key" | "both")}
-                >
-                  <option value="both">Name and ID</option>
-                  <option value="name">Name</option>
-                  <option value="key">ID</option>
-                </select>
-              </label>
+              <div className="grid gap-1.5">
+                <Label>Nodes to request</Label>
+                <Select value={String(graphLimit)} onValueChange={(value) => saveGraphLimit(Number(value))}>
+                  <SelectTrigger className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {[80, 120, 200, 250].map((limit) => (
+                      <SelectItem key={limit} value={String(limit)}>
+                        {limit} nodes
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="grid gap-1.5">
+                <Label>Node label</Label>
+                <Select value={labelMode} onValueChange={(value) => saveLabelMode(value as "name" | "key" | "both")}>
+                  <SelectTrigger className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="both">Name and ID</SelectItem>
+                    <SelectItem value="name">Name</SelectItem>
+                    <SelectItem value="key">ID</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
             </CardContent>
           </Card>
           <Card>
@@ -560,21 +568,22 @@ export default function KnowledgePage() {
               <CardDescription>Choose a source scope for searches from the Graph tab.</CardDescription>
             </CardHeader>
             <CardContent>
-              <label className="flex flex-col gap-1.5 text-sm">
-                <span>Default source</span>
-                <select
-                  className="h-9 rounded-md border bg-background px-3"
-                  value={sourceFilter}
-                  onChange={(event) => saveSourceFilter(event.target.value)}
-                >
-                  <option value="all">All sources</option>
-                  {sources.map((source) => (
-                    <option key={source.name} value={source.name}>
-                      {source.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <div className="grid gap-1.5">
+                <Label>Default source</Label>
+                <Select value={sourceFilter} onValueChange={saveSourceFilter}>
+                  <SelectTrigger className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All sources</SelectItem>
+                    {sources.map((source) => (
+                      <SelectItem key={source.name} value={source.name}>
+                        {source.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
             </CardContent>
           </Card>
           <Card>
