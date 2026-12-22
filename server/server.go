@@ -2551,8 +2551,9 @@ var (
 	reNegation    = regexp.MustCompile(`(?i)\b(?:not|never|no|don't|except|exclud\w*|avoid|skip|without|out[ -]of[ -]scope)\b`)
 	// reExcludedTarget matches text that ends by excluding the next name itself,
 	// not an action on it: "do not use ", "exclude the host ", "exclude a.com and ".
-	// Group 1 is a double negation ("do not exclude "), which excludes nothing.
-	reExcludedTarget = regexp.MustCompile(`(?i)\b(?:(?:not|never|don't)(?:\s+(?:use|test|target|touch|scan|attack|assess|visit|access|include))?|(\b(?:not|never|don't)\s+)?(?:except|exclud\w*|avoid|skip|without|out[ -]of[ -]scope))(?:\s+(?:the|host|domain|site|url|testing|touching|scanning))*\s*:?\s*(?:(?:x{8,}|[^\s,]+\.[^\s,]+)(?:\s*,)?(?:\s*(?:and|or|&))?\s+)*(?:\*\.)?$`)
+	// Group 1 negates the exclusion ("do not exclude ", "without excluding "), which
+	// then excludes nothing; so may a Thai or Chinese word directly before it.
+	reExcludedTarget = regexp.MustCompile(`(?i)(\b(?:no|none|nothing|not|never|cannot|dont|\w+n['’]t|avoid|skip|without|except)\s+(?:(?:is|are|to|be|ever)\s+)?|[\p{Thai}\p{Han}]\s*)?\b(?:(?:not|never|don't)(?:\s+(?:use|test|target|touch|scan|attack|assess|visit|access|include))?|except|exclud\w*|avoid|skip|without|out[ -]of[ -]scope)(?:\s+(?:the|host|domain|site|url|testing|touching|scanning))*\s*:?\s*(?:(?:x{8,}|[^\s,]+\.[^\s,]+)(?:\s*,)?(?:\s*(?:and|or|&))?\s+)*(?:\*\.)?$`)
 	// reExclusionEnd matches what may follow an excluded name. Anything else limits
 	// a part or an action: "do not test example.com/admin", "... at night".
 	reExclusionEnd = regexp.MustCompile(`(?i)^(?:[,;:!)]|\.?\s*$|\.\s|\s*\n|\s+[&-]|\s+(?:and|or|but|then|test|use|target)\b)`)

@@ -260,6 +260,23 @@ func TestParseTargetPrefersURLOverIncidentalNames(t *testing.T) {
 	}
 }
 
+// A negating word directly before an exclusion excludes nothing.
+func TestParseTargetNegatedExclusion(t *testing.T) {
+	check := func(text, want string) {
+		t.Helper()
+		if _, host, _, _ := parseTarget(text); host != want {
+			t.Errorf("parseTarget(%q) = %s, want %s", text, host, want)
+		}
+	}
+	for _, cue := range []string{"not", "never", "don't", "not test", "except", "exclude", "excluded", "excluding", "avoid", "skip", "without", "out of scope"} {
+		check(cue+" https://example.com; test https://shop.example.com", "shop.example.com")
+		for _, neg := range []string{"no", "nothing is", "not", "never", "don't", "shouldn’t", "cannot", "avoid", "skip", "without", "except", "ไม่ต้อง", "อย่า", "不要"} {
+			check(neg+" "+cue+" https://example.com; resolver https://dns.google", "example.com")
+			check(neg+" "+cue+" example.com; report to ops.example.org", "example.com")
+		}
+	}
+}
+
 func TestFirstPermittedTarget(t *testing.T) {
 	rule := func(kind, pattern string) db.AssetInterceptRule {
 		return db.AssetInterceptRule{Enabled: true, Kind: kind, Pattern: pattern}
