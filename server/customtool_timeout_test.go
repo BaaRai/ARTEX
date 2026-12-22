@@ -19,3 +19,12 @@ func TestCommandToolBashInputTimeout(t *testing.T) {
 		t.Fatalf("Bash input = %+v, want the command with timeout_ms 300000", in)
 	}
 }
+
+// With no timeout configured, Bash keeps its default.
+func TestCommandToolBashInputNoTimeout(t *testing.T) {
+	for _, ms := range []int{0, -1} {
+		if got := string(commandToolBashInput("id", ms)); got != `{"command":"id"}` {
+			t.Fatalf("timeout %d: Bash input = %s", ms, got)
+		}
+	}
+}
