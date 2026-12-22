@@ -437,13 +437,6 @@ func intentSummary(ts *db.ExplorationStore, id int64) string {
 	return "?"
 }
 
-// workerOutput returns the finished worker's conclusion for an intent — the last
-// 'result' (else 'text') activity's full detail, truncated. Same source get_worker_output uses.
-func workerOutput(ts *db.ExplorationStore, id int64) string {
-	out, _ := workerOutputAndDebrief(ts, id)
-	return out
-}
-
 // workerOutputAndDebrief returns the worker conclusion and formatted debrief
 // from one selected result activity, so both always describe the same result.
 func workerOutputAndDebrief(ts *db.ExplorationStore, id int64) (string, string) {

@@ -1007,13 +1007,6 @@ func readRawResponseWithLimit(conn net.Conn, method string, maxBodyBytes int) (R
 	return newRawResponseReaderWithLimit(conn, maxBodyBytes).next(method)
 }
 
-func readErrOr(parseErr, readErr error) error {
-	if readErr != nil {
-		return readErr
-	}
-	return parseErr
-}
-
 func isEOF(err error) bool { return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) }
 
 func isTimeout(err error) bool {
@@ -1080,21 +1073,6 @@ func rawStatusFromLine(line string) int {
 	}
 	n, _ := strconv.Atoi(fields[1])
 	return n
-}
-
-func responseBodyComplete(method string, status int, headers []Header, body []byte) bool {
-	fr := framingForResponse(method, status, headers)
-	if fr.err != nil {
-		return false
-	}
-	switch fr.kind {
-	case framingChunked:
-		return chunkedComplete(body)
-	case framingLength:
-		return int64(len(body)) >= fr.length
-	default:
-		return false
-	}
 }
 
 func chunkedComplete(body []byte) bool {

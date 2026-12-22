@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"strconv"
-	"strings"
 	"unicode/utf16"
 )
 
@@ -441,17 +440,4 @@ func walkXML(n *xmlNode, fn func(*xmlNode)) {
 	for _, k := range n.Kids {
 		walkXML(k, fn)
 	}
-}
-
-// findChild returns the first direct child whose tag matches, case-insensitively.
-func findChild(n *xmlNode, tag string) *xmlNode {
-	if n == nil {
-		return nil
-	}
-	for _, k := range n.Kids {
-		if strings.EqualFold(k.Tag, tag) {
-			return k
-		}
-	}
-	return nil
 }

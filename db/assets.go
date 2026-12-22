@@ -135,13 +135,6 @@ func (s *AssetStore) withCompanyScopeMutation(fn func(*AssetStore) (int64, error
 	return id, nil
 }
 
-func (s *AssetStore) resolveCompanyWithICP(rootDomain, ipStr, icp string) (*int64, error) {
-	if s.tx != nil {
-		return resolveCompanyWithICP(s.tx, rootDomain, ipStr, icp)
-	}
-	return s.company.ResolveCompanyWithICP(rootDomain, ipStr, icp)
-}
-
 // resolveCompanyForTask prefers the company scope of the task writing the
 // asset, then falls back to the global attribution lookup. This keeps a fresh
 // company's writes attributable to that company when its scope overlaps an
