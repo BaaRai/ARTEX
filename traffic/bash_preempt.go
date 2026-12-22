@@ -412,7 +412,7 @@ func (g *BashLoopGuard) ObserveResponse(s BashLoopSample) {
 				}
 			}
 			if !novel && len(st.durations) >= bashPreemptLatencyWarmup {
-				med := bashMedianInt64(st.durations)
+				med := medianOf(st.durations)
 				limit := med * 3
 				if alt := med + 250; alt > limit {
 					limit = alt
@@ -535,19 +535,6 @@ func jepaHeaders(h http.Header) []jepa.Header {
 		}
 	}
 	return out
-}
-
-func bashMedianInt64(values []int64) int64 {
-	if len(values) == 0 {
-		return 0
-	}
-	cp := append([]int64(nil), values...)
-	sort.Slice(cp, func(i, j int) bool { return cp[i] < cp[j] })
-	mid := len(cp) / 2
-	if len(cp)%2 == 1 {
-		return cp[mid]
-	}
-	return (cp[mid-1] + cp[mid]) / 2
 }
 
 func appendBoundedDuration(values []int64, v int64, max int) []int64 {

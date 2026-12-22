@@ -3,7 +3,6 @@ package traffic
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -80,21 +79,9 @@ func (t *Traffic) SurfaceForTasks(ctx context.Context, host string, limit int, t
 }
 
 func (t *Traffic) surface(ctx context.Context, host string, limit int, taskIDs []int64) (SurfaceSummary, error) {
-	if strings.TrimSpace(host) == "" {
-		return SurfaceSummary{}, errors.New("host is required: pass a bare host, host:port, or URL")
-	}
-	if t == nil || t.db == nil {
-		return SurfaceSummary{}, errors.New("traffic store is not initialized")
-	}
-	hostName, port, err := normalizeSearchHost(host)
+	hostName, port, limit, err := t.reportHost(host, limit, surfaceDefaultLimit, surfaceMaxLimit)
 	if err != nil {
 		return SurfaceSummary{}, err
-	}
-	if limit <= 0 {
-		limit = surfaceDefaultLimit
-	}
-	if limit > surfaceMaxLimit {
-		limit = surfaceMaxLimit
 	}
 
 	q := `SELECT e.id, COALESCE(e.task_id, ''), e.method, COALESCE(e.url_template, ''), e.url, e.status, COALESCE(e.content_type, ''),
@@ -146,18 +133,8 @@ WHERE lower(e.host) = ?`
 			return SurfaceSummary{}, err
 		}
 		scanned++
-		method = strings.ToUpper(strings.TrimSpace(method))
-		if method == "" {
-			method = "GET"
-		}
-		tmpl = strings.TrimSpace(tmpl)
-		if tmpl == "" {
-			if u, perr := url.Parse(rawURL); perr == nil && u.Path != "" {
-				tmpl = u.Path
-			} else {
-				tmpl = "/"
-			}
-		}
+		method = canonicalMethod(method)
+		tmpl = templateOrPath(tmpl, rawURL)
 		key := routeKey{method: method, template: tmpl}
 		acc := byRoute[key]
 		if acc == nil {

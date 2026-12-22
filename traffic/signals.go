@@ -119,22 +119,9 @@ func (t *Traffic) SignalsForTaskWithUnowned(ctx context.Context, opts SignalOpti
 }
 
 func (t *Traffic) signalsWithOptions(ctx context.Context, opts SignalOptions, taskIDs []int64, includeUnowned bool) (SignalReport, error) {
-	if strings.TrimSpace(opts.Host) == "" {
-		return SignalReport{}, errors.New("host is required: pass a bare host, host:port, or URL")
-	}
-	if t == nil || t.db == nil {
-		return SignalReport{}, errors.New("traffic store is not initialized")
-	}
-	hostName, port, err := normalizeSearchHost(opts.Host)
+	hostName, port, limit, err := t.reportHost(opts.Host, opts.Limit, signalDefaultLimit, signalMaxLimit)
 	if err != nil {
 		return SignalReport{}, err
-	}
-	limit := opts.Limit
-	if limit <= 0 {
-		limit = signalDefaultLimit
-	}
-	if limit > signalMaxLimit {
-		limit = signalMaxLimit
 	}
 
 	// Subdomain matching only makes sense for DNS hostnames (not IP literals).
@@ -183,12 +170,7 @@ COALESCE(b.req_head, ''), substr(b.req_body, 1, ?), COALESCE(b.resp_head, ''), s
 FROM exchanges e
 LEFT JOIN exchange_bodies b ON b.id = e.id
 WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
-	args := make([]any, 0, 2+len(whereArgs)+1)
-	args = append(args, signalMaxBodyParse, signalMaxBodyParse)
-	args = append(args, whereArgs...)
-	args = append(args, signalScanLimit+1)
-
-	rows, err := t.db.QueryContext(ctx, q, args...)
+	rows, err := t.db.QueryContext(ctx, q, bodyScanArgs(signalMaxBodyParse, whereArgs, signalScanLimit+1)...)
 	if err != nil {
 		return SignalReport{}, err
 	}
@@ -250,18 +232,8 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 		if port != "" && !strings.Contains(sigHost, ":") {
 			sigHost = net.JoinHostPort(sigHost, port)
 		}
-		method = strings.ToUpper(strings.TrimSpace(method))
-		if method == "" {
-			method = "GET"
-		}
-		tmpl = strings.TrimSpace(tmpl)
-		if tmpl == "" {
-			if u, perr := url.Parse(rawURL); perr == nil && u.Path != "" {
-				tmpl = u.Path
-			} else {
-				tmpl = "/"
-			}
-		}
+		method = canonicalMethod(method)
+		tmpl = templateOrPath(tmpl, rawURL)
 		tmpl = sanitizeSignalTemplate(tmpl)
 
 		var reqHeaders, respHeaders []HARHeader
@@ -421,6 +393,64 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 	}
 
 	return sliceSignalReport(displayHost, scanned, scanTruncated, signals, limit), nil
+}
+
+func canonicalMethod(m string) string {
+	m = strings.ToUpper(strings.TrimSpace(m))
+	if m == "" {
+		return "GET"
+	}
+	return m
+}
+
+func templateOrPath(tmpl, rawURL string) string {
+	tmpl = strings.TrimSpace(tmpl)
+	if tmpl == "" {
+		if u, perr := url.Parse(rawURL); perr == nil && u.Path != "" {
+			return u.Path
+		}
+		return "/"
+	}
+	return tmpl
+}
+
+func (t *Traffic) reportHost(host string, limit, defaultLimit, maxLimit int) (string, string, int, error) {
+	if strings.TrimSpace(host) == "" {
+		return "", "", 0, errors.New("host is required: pass a bare host, host:port, or URL")
+	}
+	if t == nil || t.db == nil {
+		return "", "", 0, errors.New("traffic store is not initialized")
+	}
+	hostName, port, err := normalizeSearchHost(host)
+	if err != nil {
+		return "", "", 0, err
+	}
+	if limit <= 0 {
+		limit = defaultLimit
+	}
+	if limit > maxLimit {
+		limit = maxLimit
+	}
+	return hostName, port, limit, nil
+}
+
+// Match exact host and subdomains for bare DNS hosts; constrain exact
+// host and authority-anchored port when a port is given (matching Signals).
+func hostTaskWhere(hostName, port string, taskIDs []int64) (string, []any) {
+	includeSub := net.ParseIP(hostName) == nil && port == ""
+	whereSQL, whereArgs := buildSignalWhere(hostName, port, includeSub)
+	if cond, taskArgs := taskFilterSQL("e.task_id", taskIDs); cond != "" {
+		whereSQL += cond
+		whereArgs = append(whereArgs, taskArgs...)
+	}
+	return whereSQL, whereArgs
+}
+
+func bodyScanArgs(bodyCap int, whereArgs []any, scanLimit int) []any {
+	args := make([]any, 0, 2+len(whereArgs)+1)
+	args = append(args, bodyCap, bodyCap)
+	args = append(args, whereArgs...)
+	return append(args, scanLimit)
 }
 
 func buildSignalWhere(hostName, port string, includeSub bool) (string, []any) {
