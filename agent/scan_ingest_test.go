@@ -664,3 +664,22 @@ func TestScanIngestNoInventedStatus(t *testing.T) {
 		}
 	}
 }
+
+// The task-proxy shim reports a port it could not decide as inconclusive with its
+// own reason. Those ports are filtered evidence: they must not vanish from the
+// fact, and a ruleset denial must count as a target that was not reached.
+func TestScanIngestNmapProxyReasons(t *testing.T) {
+	const xml = `<?xml version="1.0" encoding="UTF-8"?><nmaprun>
+<host><status state="up" reason="conn-refused"/><address addr="198.51.100.40" addrtype="ipv4"/>
+<ports>
+<port protocol="tcp" portid="80"><state state="closed" reason="conn-refused"/><service name="http"/></port>
+<port protocol="tcp" portid="443"><state state="inconclusive" reason="proxy-timeout"/><service name="https"/></port>
+<port protocol="tcp" portid="8080"><state state="inconclusive" reason="proxy-denied"/><service name="http-proxy"/></port>
+</ports></host></nmaprun>`
+	s := parseScan(t, "nmap-xml", xml)
+	checkScanFacts(t, s)
+	d := decodeScanDetail(t, s.Facts[0])
+	if d["filtered_ports"] != float64(2) {
+		t.Fatalf("detail = %+v, want 2 filtered ports", d)
+	}
+}

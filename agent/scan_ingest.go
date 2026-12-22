@@ -251,6 +251,7 @@ var nmapUnreachReasons = map[string]string{
 	"comm-prohibiteds":  "comm-prohibited",
 	"no-route":          "no-route",
 	"no-routes":         "no-route",
+	"proxy-denied":      "proxy-denied",
 }
 
 // nmapFilteredReasons maps other known nmap filtered reasons (not proof of
@@ -260,10 +261,18 @@ var nmapFilteredReasons = map[string]string{
 	"no-responses":  "no-response",
 	"ttl-exceeded":  "ttl-exceeded",
 	"ttl-exceededs": "ttl-exceeded",
+	// The task-proxy shim's own reasons for a port it could not decide. A
+	// timeout and a general failure prove nothing about the port; a ruleset
+	// denial proves the target was not reached, so it is an unreachable reason.
+	"proxy-timeout": "proxy-timeout",
+	"proxy-error":   "proxy-error",
 }
 
 func isFilteredNmapState(state string) bool {
-	return state == "filtered" || state == "open|filtered"
+	// "inconclusive" is the task-proxy shim's state for a port that got no
+	// answer: the reply code proves nothing about the port, which is exactly
+	// what a filtered port means here.
+	return state == "filtered" || state == "open|filtered" || state == "inconclusive"
 }
 
 func isReachedNmapState(state string) bool {
