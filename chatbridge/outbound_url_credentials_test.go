@@ -205,3 +205,56 @@ func TestSafeTextMasksANestedURLWithoutEatingItsHost(t *testing.T) {
 		t.Errorf("SafeText(%q) = %q, want %q", in, got, want)
 	}
 }
+
+// TestSafeTextBareSchemeAndBracketedCredentials covers the second review: a
+// scheme at the very end of the text (nothing follows it), a bracketed
+// credential with text between the bracket and the '@', and an IPv6 authority
+// that must stay readable.
+func TestSafeTextBareSchemeAndBracketedCredentials(t *testing.T) {
+	for _, in := range []string{
+		"see https://",
+		"http://",
+		"http:// foo",
+		"a https:// b",
+	} {
+		if got := SafeText(in, nil, 0); got != in {
+			t.Errorf("SafeText(%q) = %q, want it unchanged", in, got)
+		}
+	}
+	for _, in := range []string{
+		"see https://[u:pw]extra@example.com/x",
+		"see https://[u:pw]:secret@example.com/x",
+		"see https://[u:pw]@example.com/x",
+	} {
+		got := SafeText(in, nil, 0)
+		if !strings.Contains(got, Redacted+"@") {
+			t.Errorf("SafeText(%q) = %q, want the bracketed credential masked", in, got)
+		}
+		if strings.Contains(got, "u:pw") {
+			t.Errorf("SafeText(%q) = %q leaks the bracketed credential", in, got)
+		}
+	}
+	for _, in := range []string{
+		"see http://[::1]:8080/x",
+		"see http://[2001:db8::5]/x",
+	} {
+		if got := SafeText(in, nil, 0); got != in {
+			t.Errorf("SafeText(%q) = %q, want it unchanged", in, got)
+		}
+	}
+}
+
+// TestSafeTextUnclosedBracketStaysLinear pins the scan bound: the bracket
+// search is limited by the next scheme, so a long token that never closes its
+// bracket is not rescanned from every position.
+func TestSafeTextUnclosedBracketStaysLinear(t *testing.T) {
+	in := "https://[a@b" + strings.Repeat("x", 100_000)
+	start := time.Now()
+	got := SafeText(in, nil, 0)
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("SafeText on a 100 KB token took %s; the bracket scan is unbounded", elapsed)
+	}
+	if !strings.Contains(got, Redacted) {
+		t.Errorf("SafeText did not mask the credential of an unclosed bracket token")
+	}
+}

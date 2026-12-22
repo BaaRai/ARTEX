@@ -58,13 +58,15 @@ func maskTokenCredentials(token string) string {
 		// scheme: a nested URL carries its own credential and its own host.
 		// Bounding the search by the next scheme also keeps the scan linear.
 		limit := len(body)
-		if next := urlSchemeRe.FindStringIndex(body[1:]); next != nil {
-			limit = 1 + next[0]
+		if len(body) > 1 {
+			if next := urlSchemeRe.FindStringIndex(body[1:]); next != nil {
+				limit = 1 + next[0]
+			}
 		}
 		end := strings.LastIndexByte(body[:limit], '@')
 		userinfo, ok := "", false
 		if end >= 0 {
-			userinfo, ok = urlCredentialAt(body, end)
+			userinfo, ok = urlCredentialAt(body, end, limit)
 		}
 		if !ok {
 			token = body
@@ -79,20 +81,37 @@ func maskTokenCredentials(token string) string {
 // urlCredential returns what follows the credential of a URL token and whether
 // there was one (see maskURLUserinfo).
 func urlCredential(token string) (string, bool) {
-	return urlCredentialAt(token, lastCredentialAt(token))
+	return urlCredentialAt(token, lastCredentialAt(token), len(token))
 }
 
-// urlCredentialAt is urlCredential with the credential-end offset already known.
-func urlCredentialAt(token string, end int) (string, bool) {
+// urlCredentialAt is urlCredential with the credential-end offset already known,
+// and with the scan bounded by limit: the '@' it was found at ends this URL's
+// credential and the next scheme starts the next one. Bounding the bracket
+// search by the same limit keeps a token that never closes its bracket linear.
+func urlCredentialAt(token string, end, limit int) (string, bool) {
+	if limit <= 0 || limit > len(token) {
+		limit = len(token)
+	}
 	if strings.HasPrefix(token, "[") {
-		if close := strings.IndexByte(token, ']'); close > 0 {
+		if close := strings.IndexByte(token[:limit], ']'); close > 0 {
 			inner := token[:close]
 			// An address has a ':' and no '@', and the authority ends there: a
-			// port, a path or the end of the token follows. An '@' after the
-			// bracket makes it a credential, not an address.
+			// port, a path or the end of the token follows. An '@' anywhere
+			// after the bracket makes it a credential, not an address, however
+			// much text stands between the bracket and the '@'
+			// ("[u:pw]extra@host", "[u:pw]:secret@host").
 			address := strings.IndexByte(inner, ':') > 0 && strings.IndexByte(inner, '@') < 0
-			if address && (close+1 >= len(token) || token[close+1] != '@') {
-				return "", false
+			if address {
+				// The authority ends at the bracket; only what follows before a
+				// path, query or fragment can still be a credential, so an '@'
+				// in the path ("[::1]/a@b") does not turn an address into one.
+				after := token[close+1 : limit]
+				if cut := strings.IndexAny(after, "/?#"); cut >= 0 {
+					after = after[:cut]
+				}
+				if strings.IndexByte(after, '@') < 0 {
+					return "", false
+				}
 			}
 		}
 	}
