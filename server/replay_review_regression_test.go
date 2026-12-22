@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
 )
@@ -45,7 +46,8 @@ func TestTrafficReplayRefreshesCookiesAfterQueueWait(t *testing.T) {
 	const taskID = 82
 	owner := replayOwner{TaskID: taskID}
 	registry := f.server.m.replaySessions()
-	if err := registry.reserve(owner, "alice", "s"); err != nil {
+	generation, err := registry.reserve(owner, "alice", "s")
+	if err != nil {
 		t.Fatal(err)
 	}
 	u, err := url.Parse(srv.URL)
@@ -53,7 +55,9 @@ func TestTrafficReplayRefreshesCookiesAfterQueueWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	selected := map[string]bool{"session": true}
-	registry.storeCookies(owner, "alice", "s", u, selected, []*http.Cookie{{Name: "session", Value: "queued-old", Path: "/"}}, time.Now())
+	if _, _, err := registry.storeCookies(owner, "alice", "s", generation, u, selected, []*http.Cookie{{Name: "session", Value: "queued-old", Path: "/"}}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
 
 	releases := make([]func(), 0, maxReplayInFlight)
 	for len(releases) < maxReplayInFlight {
@@ -95,7 +99,9 @@ func TestTrafficReplayRefreshesCookiesAfterQueueWait(t *testing.T) {
 	// Keep the call queued while the selected value is replaced. Sampling after
 	// acquisition must observe the replacement, not the value from call entry.
 	time.Sleep(75 * time.Millisecond)
-	registry.storeCookies(owner, "alice", "s", u, selected, []*http.Cookie{{Name: "session", Value: "queue-fresh", Path: "/"}}, time.Now())
+	if _, _, err := registry.storeCookies(owner, "alice", "s", generation, u, selected, []*http.Cookie{{Name: "session", Value: "queue-fresh", Path: "/"}}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	releaseAll()
 
 	var result callResult
@@ -259,5 +265,186 @@ func TestTrafficReplayEvidenceIncludesEgressUserAgent(t *testing.T) {
 	}
 	if !strings.Contains(rawRequest, "User-Agent: "+marker) {
 		t.Fatalf("effective governor User-Agent missing from request evidence:\n%s", rawRequest)
+	}
+}
+
+func TestReplayRegistryRejectsCompletionFromReplacedReservation(t *testing.T) {
+	registry := newReplayRegistry()
+	owner := replayOwner{TaskID: 87}
+	stale, err := registry.reserve(owner, "alice", "s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry.dropOwner(owner)
+	current, err := registry.reserve(owner, "alice", "s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stale == current {
+		t.Fatal("owner cleanup and reservation reused its generation token")
+	}
+	u, _ := url.Parse("https://example.test/app")
+	selected := map[string]bool{"session": true}
+	if _, _, err := registry.storeCookies(owner, "alice", "s", current, u, selected, []*http.Cookie{{Name: "session", Value: "fresh", Path: "/"}}, time.Now()); err != nil {
+		t.Fatalf("current reservation cookie control failed: %v", err)
+	}
+	if err := registry.storeTemplate("current", owner, "alice", "s", current, replayRequest{Method: "GET", URL: u.String()}); err != nil {
+		t.Fatalf("current reservation template control failed: %v", err)
+	}
+	if err := registry.storeTemplate("stale", owner, "alice", "s", stale, replayRequest{Method: "POST", URL: u.String()}); err == nil {
+		t.Fatal("stale reservation stored a template in the replacement owner")
+	}
+	if _, _, err := registry.storeCookies(owner, "alice", "s", stale, u, selected, []*http.Cookie{{Name: "session", Value: "stale", Path: "/"}}, time.Now()); err == nil {
+		t.Fatal("stale reservation stored a cookie in the replacement owner")
+	}
+	if got := registry.cookiesFor(owner, "alice", "s", u, selected, time.Now())["session"].Value; got != "fresh" {
+		t.Fatalf("stale completion changed replacement cookie to %q", got)
+	}
+	if _, ok := registry.template(owner, "alice", "s", "stale"); ok {
+		t.Fatal("stale completion left a template in replacement owner")
+	}
+	if req, ok := registry.template(owner, "alice", "s", "current"); !ok || req.Method != http.MethodGet {
+		t.Fatalf("current reservation template was damaged: %+v present=%v", req, ok)
+	}
+}
+
+func TestTrafficReplayManualStopDropsBusyAndIdleConversationState(t *testing.T) {
+	s := &Server{m: &Manager{replays: newReplayRegistry()}, chatCancel: map[string]context.CancelCauseFunc{}}
+	registry := s.m.replaySessions()
+	owners := map[string]replayOwner{}
+	conversationIDs := map[string]int64{"busy": 71, "idle": 72, "control": 73}
+	for kind, id := range conversationIDs {
+		owner := replayOwner{ConversationID: fmt.Sprint(id)}
+		owners[kind] = owner
+		generation, err := registry.reserve(owner, "alice", "s")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := registry.storeTemplate("stop-"+kind, owner, "alice", "s", generation, replayRequest{Method: "GET", URL: "https://example.test/"}); err != nil {
+			t.Fatal(err)
+		}
+		u, _ := url.Parse("https://example.test/")
+		if _, _, err := registry.storeCookies(owner, "alice", "s", generation, u, map[string]bool{"session": true}, []*http.Cookie{{Name: "session", Value: kind, Path: "/"}}, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cancelled := make(chan error, 1)
+	s.chatCancel[s.convBusyKey(conversationIDs["busy"])] = func(err error) { cancelled <- err }
+	for _, tc := range []struct {
+		kind string
+		busy bool
+	}{{kind: "busy", busy: true}, {kind: "idle", busy: false}} {
+		if got := s.stopConversation(conversationIDs[tc.kind]); got != tc.busy {
+			t.Fatalf("%s stop reported running=%v, want %v", tc.kind, got, tc.busy)
+		}
+		if _, ok := registry.template(owners[tc.kind], "alice", "s", "stop-"+tc.kind); ok {
+			t.Fatalf("%s stop retained its replay template", tc.kind)
+		}
+		registry.mu.Lock()
+		_, ownerPresent := registry.owners[owners[tc.kind].key()]
+		registry.mu.Unlock()
+		if ownerPresent {
+			t.Fatalf("%s stop retained its replay owner slot", tc.kind)
+		}
+	}
+	select {
+	case cause := <-cancelled:
+		if cause != agent.AbortChatStoppedByUser {
+			t.Fatalf("busy stop cancellation cause = %v", cause)
+		}
+	default:
+		t.Fatal("busy stop did not cancel its active conversation")
+	}
+	if _, ok := registry.template(owners["control"], "alice", "s", "stop-control"); !ok {
+		t.Fatal("manual stops removed another conversation's replay state")
+	}
+	u, _ := url.Parse("https://example.test/")
+	if got := registry.cookiesFor(owners["control"], "alice", "s", u, map[string]bool{"session": true}, time.Now())["session"].Value; got != "control" {
+		t.Fatalf("manual stops changed control conversation cookie to %q", got)
+	}
+}
+
+func TestTrafficReplayReturnsOutOfScopeRedirectWithoutFollowing(t *testing.T) {
+	sandboxRequired(t)
+	target, targetHits := canaryServer(t, "127.0.0.1", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "http://outside.example/final")
+		w.Header().Add("Set-Cookie", "session=redirect-selected; Path=/")
+		w.WriteHeader(http.StatusFound)
+		_, _ = io.WriteString(w, "redirect-proof")
+	})
+	_, port, err := net.SplitHostPort(target.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin := "http://redirect.allowed.example:" + port
+	ctx := agent.WithRunInfo(proxyDNSCtx(map[string][]string{"redirect.allowed.example": {"127.0.0.1"}}), agent.RunInfo{TaskID: 88})
+	f := newReplayTestFixture(t)
+	out, isErr := f.call(t, ctx, map[string]any{
+		"actor": "alice", "session": "s", "url": origin + "/login",
+		"cookie_continuity": true, "cookie_names": []string{"session"},
+	})
+	if isErr || !strings.Contains(out, `"status":302`) {
+		t.Fatalf("out-of-scope redirect was not returned: error=%v out=%q", isErr, out)
+	}
+	if got := targetHits.Load(); got != 1 {
+		t.Fatalf("redirect handling contacted the approved origin %d times", got)
+	}
+	_, response, err := f.store.Get(replayResultID(t, out))
+	if err != nil || !strings.Contains(response, "redirect-proof") {
+		t.Fatalf("original redirect evidence = %q, err=%v", response, err)
+	}
+	u, _ := url.Parse(origin + "/login")
+	cookies := f.server.m.replaySessions().cookiesFor(replayOwner{TaskID: 88}, "alice", "s", u, map[string]bool{"session": true}, time.Now())
+	if got := cookies["session"].Value; got != "redirect-selected" {
+		t.Fatalf("selected redirect cookie = %q, want redirect-selected", got)
+	}
+}
+
+func TestTrafficReplayEvidenceMatchesSerializedHeaders(t *testing.T) {
+	previous := egress.CurrentProfile()
+	t.Cleanup(func() { egress.SetProfile(previous) })
+	egress.SetProfile(egress.Profile{Name: "off"})
+	f := newReplayTestFixture(t)
+	srv, requests := observeReplayRequests(t, "ok")
+	ctx := replayTaskContext(89)
+	out, isErr := f.call(t, ctx, map[string]any{
+		"actor": "alice", "session": "s", "url": srv.URL,
+		"headers": []map[string]string{
+			{"name": "User-Agent", "value": " \tfirst-agent/1 \t"},
+			{"name": "User-Agent", "value": "second-agent-must-not-be-recorded"},
+			{"name": "X-Dup", "value": "  first  "},
+			{"name": "X-Dup", "value": "\tsecond\t"},
+		},
+	})
+	if isErr {
+		t.Fatal(out)
+	}
+	baseID := replayResultID(t, out)
+	rawRequest, _, err := f.store.Get(baseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(rawRequest, "User-Agent:") != 1 || !strings.Contains(rawRequest, "User-Agent: first-agent/1\n") || strings.Contains(rawRequest, "second-agent-must-not-be-recorded") {
+		t.Fatalf("User-Agent evidence does not match Request.Write:\n%s", rawRequest)
+	}
+	if strings.Count(rawRequest, "X-Dup:") != 2 || !strings.Contains(rawRequest, "X-Dup: first\n") || !strings.Contains(rawRequest, "X-Dup: second\n") {
+		t.Fatalf("ordinary duplicate or whitespace evidence changed:\n%s", rawRequest)
+	}
+
+	out, isErr = f.call(t, ctx, map[string]any{"base_exchange_id": baseID, "actor": "alice", "session": "s", "remove_headers": []string{"User-Agent"}})
+	if isErr {
+		t.Fatal(out)
+	}
+	emptyRequest, _, err := f.store.Get(replayResultID(t, out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(emptyRequest, "User-Agent:") {
+		t.Fatalf("explicitly empty User-Agent was invented in evidence:\n%s", emptyRequest)
+	}
+	got := requests()
+	if len(got) != 2 || len(got[0].Header.Values("User-Agent")) != 1 || got[0].Header.Get("User-Agent") != "first-agent/1" || len(got[1].Header.Values("User-Agent")) != 0 {
+		t.Fatalf("origin header control = %+v", got)
 	}
 }

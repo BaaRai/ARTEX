@@ -340,11 +340,12 @@ func TestTrafficReplayCleanupLifecycle(t *testing.T) {
 func TestReplayRegistryBounds(t *testing.T) {
 	registry := newReplayRegistry()
 	owner := replayOwner{TaskID: 1}
-	if err := registry.reserve(owner, "actor", "s"); err != nil {
+	generation, err := registry.reserve(owner, "actor", "s")
+	if err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < maxReplayTemplatesOwner+3; i++ {
-		if err := registry.storeTemplate(fmt.Sprintf("id-%02d", i), owner, "actor", "s", replayRequest{Method: "GET", URL: "http://example.test/"}); err != nil {
+		if err := registry.storeTemplate(fmt.Sprintf("id-%02d", i), owner, "actor", "s", generation, replayRequest{Method: "GET", URL: "http://example.test/"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -361,11 +362,11 @@ func TestReplayRegistryBounds(t *testing.T) {
 		t.Fatalf("bounded templates = %d, want %d", templateCount, maxReplayTemplatesOwner)
 	}
 	for i := 1; i < maxReplaySessionsPerActor; i++ {
-		if err := registry.reserve(owner, "actor", fmt.Sprintf("s-%d", i)); err != nil {
+		if _, err := registry.reserve(owner, "actor", fmt.Sprintf("s-%d", i)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := registry.reserve(owner, "actor", "over-cap"); err == nil {
+	if _, err := registry.reserve(owner, "actor", "over-cap"); err == nil {
 		t.Fatal("per-actor session cap was not enforced")
 	}
 	registry.dropOwner(owner)
@@ -380,15 +381,16 @@ func TestReplayRegistryBounds(t *testing.T) {
 func TestTrafficReplaySubstitutionBodyCap(t *testing.T) {
 	f := newReplayTestFixture(t)
 	owner := replayOwner{TaskID: 51}
-	if err := f.server.m.replaySessions().reserve(owner, "alice", "s"); err != nil {
+	generation, err := f.server.m.replaySessions().reserve(owner, "alice", "s")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.server.m.replaySessions().storeTemplate("body-cap", owner, "alice", "s", replayRequest{
+	if err := f.server.m.replaySessions().storeTemplate("body-cap", owner, "alice", "s", generation, replayRequest{
 		Method: "POST", URL: "http://example.test/", Body: bytes.Repeat([]byte("a"), maxReplayBodyBytes/2+1),
 	}); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err := f.server.replayRequest(owner, replayInput{
+	_, _, err = f.server.replayRequest(owner, replayInput{
 		BaseExchangeID: "body-cap", Actor: "alice", Session: "s",
 		BodySubstitutions: []replaySubstitution{{Old: "a", New: "bb", ReplaceAll: true}},
 	})
@@ -401,20 +403,21 @@ func TestReplayRegistryCookieScope(t *testing.T) {
 	registry := newReplayRegistry()
 	owner := replayOwner{TaskID: 1}
 	actor, session := "alice", "s"
-	if err := registry.reserve(owner, actor, session); err != nil {
+	generation, err := registry.reserve(owner, actor, session)
+	if err != nil {
 		t.Fatal(err)
 	}
 	login, _ := url.Parse("https://example.test/app/login")
 	now := time.Now()
-	stored, dropped := registry.storeCookies(owner, actor, session, login, map[string]bool{"session": true, "secure": true, "short": true}, []*http.Cookie{
+	stored, dropped, err := registry.storeCookies(owner, actor, session, generation, login, map[string]bool{"session": true, "secure": true, "short": true}, []*http.Cookie{
 		{Name: "session", Value: "root", Path: "/"},
 		{Name: "session", Value: "specific", Path: "/app"},
 		{Name: "session", Value: "default", Raw: "default-path"},
 		{Name: "secure", Value: "tls-only", Path: "/", Secure: true},
 		{Name: "short", Value: "brief", Path: "/", MaxAge: 1},
 	}, now)
-	if dropped != 0 || len(stored) != 3 {
-		t.Fatalf("cookie store accounting: stored=%q dropped=%d", stored, dropped)
+	if err != nil || dropped != 0 || len(stored) != 3 {
+		t.Fatalf("cookie store accounting: stored=%q dropped=%d err=%v", stored, dropped, err)
 	}
 	selected := map[string]bool{"session": true, "secure": true, "short": true}
 	app, _ := url.Parse("https://example.test/app/next")
@@ -423,7 +426,9 @@ func TestReplayRegistryCookieScope(t *testing.T) {
 		t.Fatalf("default path/specific cookie selection = %+v", cookies)
 	}
 	// Replace the exact default-path cookie, leaving the unrelated root cookie alone.
-	registry.storeCookies(owner, actor, session, login, selected, []*http.Cookie{{Name: "session", Value: "specific"}}, now)
+	if _, _, err := registry.storeCookies(owner, actor, session, generation, login, selected, []*http.Cookie{{Name: "session", Value: "specific"}}, now); err != nil {
+		t.Fatal(err)
+	}
 	cookies = registry.cookiesFor(owner, actor, session, app, selected, now)
 	if cookies["session"].Value != "specific" {
 		t.Fatalf("most specific path value = %q", cookies["session"].Value)

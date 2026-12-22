@@ -249,6 +249,12 @@ type conversationDeleteItem struct {
 }
 
 func (s *Server) cancelConversation(id int64) {
+	s.stopConversation(id)
+}
+
+// stopConversation drops the conversation's replay continuity and cancels its
+// active run, if any. Replay cleanup is unconditional, including the idle case.
+func (s *Server) stopConversation(id int64) bool {
 	if s.m != nil {
 		s.m.dropReplayConversation(id)
 	}
@@ -256,9 +262,11 @@ func (s *Server) cancelConversation(id int64) {
 	s.chatMu.Lock()
 	cancel := s.chatCancel[busyKey]
 	s.chatMu.Unlock()
-	if cancel != nil {
-		cancel(agent.AbortChatStoppedByUser)
+	if cancel == nil {
+		return false
 	}
+	cancel(agent.AbortChatStoppedByUser)
+	return true
 }
 
 // pgDeleteConversationsBatch deletes up to 100 selected conversations in one
@@ -403,15 +411,10 @@ func (s *Server) pgStopConversation(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	busyKey := s.convBusyKey(c.ID)
-	s.chatMu.Lock()
-	cancel := s.chatCancel[busyKey]
-	s.chatMu.Unlock()
-	if cancel == nil {
+	if !s.stopConversation(c.ID) {
 		writeJSON(w, 200, map[string]any{"status": "idle"}) // nothing running
 		return
 	}
-	cancel(agent.AbortChatStoppedByUser)
 	writeJSON(w, 200, map[string]any{"status": "stopping"})
 }
 

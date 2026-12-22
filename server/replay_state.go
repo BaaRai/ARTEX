@@ -73,17 +73,19 @@ type replayActorState struct {
 }
 
 type replayOwnerState struct {
-	actors map[string]map[string]*replayActorState // actor -> session -> state
+	actors     map[string]map[string]*replayActorState // actor -> session -> state
+	generation uint64
 }
 
 type replayRegistry struct {
-	mu           sync.Mutex
-	owners       map[string]*replayOwnerState
-	slots        chan struct{}
-	sessions     int
-	cookies      int
-	templates    map[string]*replayTemplate
-	nextTemplate uint64
+	mu             sync.Mutex
+	owners         map[string]*replayOwnerState
+	slots          chan struct{}
+	sessions       int
+	cookies        int
+	templates      map[string]*replayTemplate
+	nextTemplate   uint64
+	nextGeneration uint64
 }
 
 func newReplayRegistry() *replayRegistry {
@@ -103,11 +105,16 @@ func (r *replayRegistry) acquire(ctx context.Context) (func(), error) {
 	}
 }
 
-func (r *replayRegistry) reserve(owner replayOwner, actor, session string) error {
+// reserve returns the owner generation that admitted a replay. Completion
+// writes must present the same token so a cleanup and new reservation cannot
+// accept writes from the older request.
+func (r *replayRegistry) reserve(owner replayOwner, actor, session string) (uint64, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	_, err := r.stateLocked(owner, actor, session, true)
-	return err
+	if _, err := r.stateLocked(owner, actor, session, true); err != nil {
+		return 0, err
+	}
+	return r.owners[owner.key()].generation, nil
 }
 
 func (r *replayRegistry) stateLocked(owner replayOwner, actor, session string, create bool) (*replayActorState, error) {
@@ -120,7 +127,8 @@ func (r *replayRegistry) stateLocked(owner replayOwner, actor, session string, c
 		if len(r.owners) >= maxReplayOwners {
 			return nil, fmt.Errorf("replay owner capacity reached; clean up completed tasks/conversations")
 		}
-		os = &replayOwnerState{actors: map[string]map[string]*replayActorState{}}
+		r.nextGeneration++
+		os = &replayOwnerState{actors: map[string]map[string]*replayActorState{}, generation: r.nextGeneration}
 		r.owners[key] = os
 	}
 	sessions := os.actors[actor]
@@ -145,6 +153,21 @@ func (r *replayRegistry) stateLocked(owner replayOwner, actor, session string, c
 		st = &replayActorState{cookies: map[string]replayCookie{}}
 		sessions[session] = st
 		r.sessions++
+	}
+	return st, nil
+}
+
+func (r *replayRegistry) reservationStateLocked(owner replayOwner, actor, session string, generation uint64) (*replayActorState, error) {
+	os := r.owners[owner.key()]
+	if os == nil || os.generation != generation {
+		return nil, fmt.Errorf("replay reservation was cleaned up or replaced while the request was running")
+	}
+	st, err := r.stateLocked(owner, actor, session, false)
+	if err != nil {
+		return nil, err
+	}
+	if st == nil {
+		return nil, fmt.Errorf("replay actor/session state was cleaned up while the request was running")
 	}
 	return st, nil
 }
@@ -175,14 +198,11 @@ func (r *replayRegistry) template(owner replayOwner, actor, session, id string) 
 	return cloneReplayRequest(t.request), true
 }
 
-func (r *replayRegistry) storeTemplate(id string, owner replayOwner, actor, session string, req replayRequest) error {
+func (r *replayRegistry) storeTemplate(id string, owner replayOwner, actor, session string, generation uint64, req replayRequest) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, err := r.stateLocked(owner, actor, session, false); err != nil {
+	if _, err := r.reservationStateLocked(owner, actor, session, generation); err != nil {
 		return err
-	}
-	if r.owners[owner.key()] == nil {
-		return fmt.Errorf("replay state was cleaned up while the request was running")
 	}
 	if _, exists := r.templates[id]; exists {
 		return fmt.Errorf("replay exchange ID collision")
@@ -262,12 +282,15 @@ func (r *replayRegistry) cookiesFor(owner replayOwner, actor, session string, u 
 // storeCookies consumes only the selected response Cookie objects produced by
 // net/http from Set-Cookie. A Domain attribute cannot widen scope: it must name
 // the response host exactly, otherwise the cookie is dropped.
-func (r *replayRegistry) storeCookies(owner replayOwner, actor, session string, u *url.URL, selected map[string]bool, cookies []*http.Cookie, now time.Time) (stored []string, dropped int) {
+func (r *replayRegistry) storeCookies(owner replayOwner, actor, session string, generation uint64, u *url.URL, selected map[string]bool, cookies []*http.Cookie, now time.Time) (stored []string, dropped int, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	st, _ := r.stateLocked(owner, actor, session, false)
-	if st == nil || u == nil {
-		return nil, len(cookies)
+	if u == nil {
+		return nil, len(cookies), nil
+	}
+	st, err := r.reservationStateLocked(owner, actor, session, generation)
+	if err != nil {
+		return nil, len(cookies), err
 	}
 	host := cookieHost(u)
 	seen := map[string]bool{}
@@ -315,7 +338,7 @@ func (r *replayRegistry) storeCookies(owner replayOwner, actor, session string, 
 		}
 	}
 	sort.Strings(stored)
-	return stored, dropped
+	return stored, dropped, nil
 }
 
 func defaultCookiePath(p string) string {

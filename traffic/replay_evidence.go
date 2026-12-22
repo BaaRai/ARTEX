@@ -11,8 +11,8 @@ import (
 )
 
 // ReplayExchange is one deliberately recorded exploit-replay exchange. Unlike
-// ExternalExchange, request and response heads retain every header occurrence,
-// including repeated Cookie, Set-Cookie and challenge headers. TaskID comes from
+// ExternalExchange, request and response heads retain every serialized header
+// occurrence, including repeated Cookie, Set-Cookie and challenge headers. TaskID comes from
 // the server-derived run context, never from replay input. Actor/session/template
 // ownership remains process-local in the replay registry.
 type ReplayExchange struct {

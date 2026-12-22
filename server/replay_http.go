@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"regexp"
 	"sort"
@@ -38,7 +39,10 @@ const (
 	maxReplayTimeoutMS     = 120000
 )
 
-var replayAliasPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$`)
+var (
+	replayAliasPattern         = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$`)
+	replayHeaderNewlineToSpace = strings.NewReplacer("\r", " ", "\n", " ")
+)
 
 type replaySubstitution struct {
 	Old        string `json:"old"`
@@ -201,7 +205,8 @@ func (s *Server) runTrafficReplay(ctx context.Context, raw json.RawMessage, tc *
 		return actool.Errorf(err.Error())
 	}
 	registry := s.m.replaySessions()
-	if err := registry.reserve(owner, in.Actor, in.Session); err != nil {
+	reservation, err := registry.reserve(owner, in.Actor, in.Session)
+	if err != nil {
 		return actool.Errorf(err.Error())
 	}
 	timeout := in.TimeoutMS
@@ -246,12 +251,13 @@ func (s *Server) runTrafficReplay(ctx context.Context, raw json.RawMessage, tc *
 			httpReq.Header["User-Agent"] = []string{""}
 		}
 	}
+	// Replay never follows a redirect. Return the original response directly,
+	// without authorizing an unused Location that is often deliberately outside
+	// scope (for example SSO or an open-redirect proof). Initial URL and dial
+	// policy checks above and below still govern every connection actually made.
 	client := &http.Client{Timeout: time.Duration(timeout) * time.Millisecond, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
-	if policyFn != nil {
-		client.CheckRedirect = sandboxRedirectCheck(policyFn, client.CheckRedirect)
-	}
 	tr, _ := s.httpToolTransport(ctx, replayToolName, toolProxy)
 	if httpToolTransportHook != nil {
 		httpToolTransportHook()
@@ -315,13 +321,17 @@ func (s *Server) runTrafficReplay(ctx context.Context, raw json.RawMessage, tc *
 		exchangeID = registry.newEphemeralTemplateID()
 		recording = "ephemeral_conversation"
 	}
-	if err := registry.storeTemplate(exchangeID, owner, in.Actor, in.Session, recorded); err != nil {
+	if err := registry.storeTemplate(exchangeID, owner, in.Actor, in.Session, reservation, recorded); err != nil {
 		return actool.Errorf("replay was recorded, but its ephemeral template could not be retained: " + err.Error())
 	}
 	var updated []string
 	dropped := 0
 	if in.CookieContinuity {
-		updated, dropped = registry.storeCookies(owner, in.Actor, in.Session, u, selected, resp.Cookies(), time.Now())
+		var err error
+		updated, dropped, err = registry.storeCookies(owner, in.Actor, in.Session, reservation, u, selected, resp.Cookies(), time.Now())
+		if err != nil {
+			return actool.Errorf("replay was recorded, but its selected cookies could not be retained: " + err.Error())
+		}
 	}
 	redaction := "Response bodies, credential values and cookie values are omitted. Use traffic_get with exchange_id for the ordinary evidence view."
 	if owner.TaskID == 0 {
@@ -711,13 +721,21 @@ func replayRequestHead(req *http.Request, bodyLen int) string {
 	}
 	sort.Strings(keys)
 	for _, key := range keys {
-		for _, value := range req.Header.Values(key) {
-			// An empty User-Agent suppresses net/http's synthetic default and is
-			// not serialized on the wire, so do not invent it in evidence either.
-			if strings.EqualFold(key, "User-Agent") && value == "" {
+		values := req.Header.Values(key)
+		if strings.EqualFold(key, "User-Agent") {
+			// Request.Write handles User-Agent separately from the general header
+			// map: Header.Get selects only its first value, and a present empty
+			// value suppresses the synthetic default without emitting a field.
+			if len(values) == 0 || values[0] == "" {
 				continue
 			}
-			fmt.Fprintf(&b, "%s: %s\n", key, value)
+			values = values[:1]
+		}
+		for _, value := range values {
+			// Match net/http's field-value serialization. Replay validation already
+			// rejects newlines; the replacements also cover configured identity values.
+			value = replayHeaderNewlineToSpace.Replace(value)
+			fmt.Fprintf(&b, "%s: %s\n", key, textproto.TrimString(value))
 		}
 	}
 	fmt.Fprintf(&b, "Content-Length: %s\n", strconv.Itoa(bodyLen))
