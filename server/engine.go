@@ -816,15 +816,107 @@ func (e *Engine) drainWarn(intentID int64) (string, bool) {
 	return msg, true
 }
 
+// drainWarnForTool pops the first queued warning that applies to the tool call
+// (name, input), leaving non-matching warnings queued for later probe calls.
+func (e *Engine) drainWarnForTool(intentID int64, name string, input []byte) (string, bool) {
+	e.steerMu.Lock()
+	defer e.steerMu.Unlock()
+	q := e.warnBox[intentID]
+	for i, msg := range q {
+		if !warningAppliesToTool(msg, name, input) {
+			continue
+		}
+		if len(q) == 1 {
+			delete(e.warnBox, intentID)
+		} else {
+			e.warnBox[intentID] = append(q[:i], q[i+1:]...)
+		}
+		return msg, true
+	}
+	return "", false
+}
+
+// warningAppliesToTool reports whether an automatic stagnation or target-health
+// warning should intercept the tool call (name, input). Write-back, inspection,
+// and coordination tools are never blocked so workers can always persist
+// conclusions or inspect traffic. Stagnation warnings also exempt compiled
+// protocol/concurrency tools (RaceHTTP, oob_probe, and RawHTTP desync_probe /
+// waf_differential) because switching to them is itself an angle pivot.
+func warningAppliesToTool(msg, name string, input []byte) bool {
+	switch name {
+	case "record_fact", "report_finding", "update_finding_report", "record_coverage",
+		"insert_assets", "node_detail", "lease_status", "wait_for_lease",
+		"SearchExtraTools":
+		return false
+	}
+	if strings.HasPrefix(name, "traffic_") || strings.HasPrefix(name, "list_") ||
+		strings.HasPrefix(name, "get_") || strings.HasPrefix(name, "search_") {
+		return false
+	}
+	if strings.HasPrefix(msg, "[Target health]") {
+		return true
+	}
+	switch name {
+	case "RaceHTTP", "oob_probe":
+		return false
+	case "RawHTTP":
+		if rawHTTPUsesStructuredCompiler(input) {
+			return false
+		}
+	}
+	return true
+}
+
+// rawHTTPUsesStructuredCompiler reports whether a RawHTTP tool input invokes
+// the compiled desync_probe or waf_differential mode with a non-empty object.
+func rawHTTPUsesStructuredCompiler(input []byte) bool {
+	if len(input) == 0 {
+		return false
+	}
+	var payload struct {
+		DesyncProbe     map[string]any `json:"desync_probe"`
+		WAFDifferential map[string]any `json:"waf_differential"`
+	}
+	if json.Unmarshal(input, &payload) != nil {
+		return false
+	}
+	hasValue := func(m map[string]any) bool {
+		for _, v := range m {
+			if v == nil {
+				continue
+			}
+			switch x := v.(type) {
+			case string:
+				if strings.TrimSpace(x) != "" {
+					return true
+				}
+			case []any:
+				if len(x) > 0 {
+					return true
+				}
+			case map[string]any:
+				if len(x) > 0 {
+					return true
+				}
+			default:
+				return true
+			}
+		}
+		return false
+	}
+	return hasValue(payload.DesyncProbe) || hasValue(payload.WAFDifferential)
+}
+
 // steerHooks wraps the guard's hook runner so the planner can steer a running work:
 // before each tool call it drains a queued course-correction (if any) and blocks the
 // call, handing the message back to the model — which re-plans its next step instead
 // of running the tool. No queued message → the guard behaves exactly as before.
 // It also handles rerunning "idle turns"; see Stop.
 type steerHooks struct {
-	inner harness.HookRunner
-	drain func() (string, bool)
-	warn  func() (string, bool)
+	inner   harness.HookRunner
+	drain   func() (string, bool)
+	warn    func() (string, bool)
+	warnFor func(name string, input []byte) (string, bool)
 	// nudges counts the idle-turn reruns already injected for this intent, capped by
 	// limit. It is a pointer: the harness holds a copy of steerHooks, and the count must be shared.
 	nudges *atomic.Int64
@@ -878,15 +970,20 @@ func (h steerHooks) PreToolUse(ctx context.Context, name string, input []byte) (
 				"\n(This is the planner's immediate instruction for this intent; the tool call was not executed — adjust your next step accordingly. If it conflicts with your current plan, this takes precedence.)", nil
 		}
 	}
-	if h.warn != nil {
-		if msg, ok := h.warn(); ok {
-			if strings.HasPrefix(msg, "[Target health]") {
-				return true, msg +
-					"\n(This is an automatic target-health warning for this intent; the tool call was not executed — verify the target is reachable before continuing.)", nil
-			}
-			return true, "[Stagnation detector] " + msg +
-				"\n(This is an automatic warning for this intent; the tool call was not executed — vary the probe or record the negative result before continuing.)", nil
+	var warnMsg string
+	var hasWarn bool
+	if h.warnFor != nil {
+		warnMsg, hasWarn = h.warnFor(name, input)
+	} else if h.warn != nil {
+		warnMsg, hasWarn = h.warn()
+	}
+	if hasWarn {
+		if strings.HasPrefix(warnMsg, "[Target health]") {
+			return true, warnMsg +
+				"\n(This is an automatic target-health warning for this intent; the tool call was not executed - verify the target is reachable before continuing.)", nil
 		}
+		return true, "[Stagnation detector] " + warnMsg +
+			"\n(This is an automatic warning for this intent; the tool call was not executed - vary the probe or record the negative result before continuing.)", nil
 	}
 	if h.budget != nil && agent.BudgetWrapupBlocks(name) && h.budget.Exhausted() {
 		return true, agent.WorkerBudgetWrapup, nil
@@ -1747,13 +1844,13 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	// nudges deliberately sits outside the model_error rerun loop: the idle-turn rerun
 	// cap is a per-intent total, and one rerun round must not reset it back to zero.
 	hooks := steerHooks{
-		inner:  t.Guard.Hooks(),
-		drain:  func() (string, bool) { return e.drainSteer(iid) },
-		warn:   func() (string, bool) { return e.drainWarn(iid) },
-		nudges: &atomic.Int64{},
-		limit:  e.emptyTurnNudgeLimit(),
-		label:  label,
-		budget: meter,
+		inner:   t.Guard.Hooks(),
+		drain:   func() (string, bool) { return e.drainSteer(iid) },
+		warnFor: func(name string, input []byte) (string, bool) { return e.drainWarnForTool(iid, name, input) },
+		nudges:  &atomic.Int64{},
+		limit:   e.emptyTurnNudgeLimit(),
+		label:   label,
+		budget:  meter,
 	}
 	wTaskID, _ := strconv.ParseInt(t.ID, 10, 64)
 	if wTaskID > 0 && e.m != nil && e.m.assets != nil {
