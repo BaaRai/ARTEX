@@ -10,7 +10,7 @@
 //
 // To translate the UI into another language, add locales/<code>.json and register it below.
 
-export type Locale = "tr" | "en" | "es" | "fr" | "id" | "pt-BR" | "zh-CN" | "zh-TW" | "vi";
+export type Locale = "tr" | "en" | "es" | "fr" | "id" | "pt-BR" | "zh-CN" | "zh-TW" | "vi" | "th";
 
 // Used when nothing is saved and the browser language is not one of LOCALES,
 // and for the static prerender, which has no browser.
@@ -26,6 +26,7 @@ export const LOCALES: { code: Locale; label: string }[] = [
   { code: "zh-CN", label: "简体中文" },
   { code: "zh-TW", label: "繁體中文（台灣）" },
   { code: "vi", label: "Tiếng Việt" },
+  { code: "th", label: "ไทย" },
 ];
 
 const STORAGE_KEY = "artex.locale";
@@ -41,6 +42,7 @@ const DICTIONARIES: Record<Exclude<Locale, "en">, () => Promise<{ default: Dicti
   "zh-CN": () => import("./locales/zh-CN.json"),
   "zh-TW": () => import("./locales/zh-TW.json"),
   vi: () => import("./locales/vi.json"),
+  th: () => import("./locales/th.json"),
 };
 
 const INTL_LOCALES: Record<Locale, string> = {
@@ -53,6 +55,7 @@ const INTL_LOCALES: Record<Locale, string> = {
   "zh-CN": "zh-CN",
   "zh-TW": "zh-TW",
   vi: "vi-VN",
+  th: "th-TH",
 };
 
 function detectLocale(): Locale {
