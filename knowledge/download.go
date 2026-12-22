@@ -39,10 +39,7 @@ func CatalogDownload(ctx context.Context, spec SourceSpec) (string, func(), erro
 	}}
 	// THE FRAMEWORK's guarded source client uses this stable crawler identity.
 	userAgent := "the-framework-kb/0.1"
-	ext := filepath.Ext(start.Path)
-	if strings.HasSuffix(strings.ToLower(start.Path), ".tar.gz") {
-		ext = ".tar.gz"
-	}
+	ext := catalogDownloadExtension(start.Path)
 	if spec.Name == "intel-sdm" {
 		ext = ".pdf"
 	}
@@ -118,6 +115,14 @@ func CatalogDownload(ctx context.Context, spec SourceSpec) (string, func(), erro
 		return path, cleanup, nil
 	}
 	return "", nil, lastErr
+}
+
+func catalogDownloadExtension(sourcePath string) string {
+	lower := strings.ToLower(sourcePath)
+	if strings.HasSuffix(lower, ".tar.gz") || strings.Contains(lower, "/tar.gz/") {
+		return ".tar.gz"
+	}
+	return filepath.Ext(sourcePath)
 }
 
 // DownloadGitHubTree is a fallback for fixed GitHub catalog archives when

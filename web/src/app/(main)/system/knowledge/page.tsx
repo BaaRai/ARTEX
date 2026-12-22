@@ -61,8 +61,16 @@ function sourceStateLabel(kind: string): string {
 
 function graphPosition(index: number) {
   const angle = index * 2.39996;
-  const radius = 55 + 26 * Math.sqrt(index);
+  const radius = 125 + 42 * Math.sqrt(index);
   return { x: 530 + Math.cos(angle) * radius, y: 390 + Math.sin(angle) * radius };
+}
+
+function mergeKnowledgeGraphs(base: KnowledgeGraph, additions: KnowledgeGraph): KnowledgeGraph {
+  const nodes = new Map(base.nodes.map((node) => [node.id, node]));
+  for (const node of additions.nodes) nodes.set(node.id, node);
+  const edges = new Map(base.edges.map((edge) => [edge.id, edge]));
+  for (const edge of additions.edges) edges.set(edge.id, edge);
+  return { nodes: [...nodes.values()].slice(0, 400), edges: [...edges.values()].slice(0, 800) };
 }
 
 type KnowledgeFlowNode = Node<{ label: string; color: string }, "knowledge">;
@@ -70,7 +78,7 @@ type KnowledgeFlowNode = Node<{ label: string; color: string }, "knowledge">;
 function KnowledgeCircleNode({ data, selected }: NodeProps<KnowledgeFlowNode>) {
   return (
     <div
-      className="relative size-4 rounded-full border-2 border-background shadow-sm"
+      className="fade-in zoom-in-75 relative size-4 animate-in rounded-full border-2 border-background shadow-sm transition-shadow duration-200 ease-out"
       style={{ background: data.color }}
     >
       <Handle type="target" position={Position.Top} className="!size-1 !border-0 !bg-transparent" />
@@ -80,7 +88,9 @@ function KnowledgeCircleNode({ data, selected }: NodeProps<KnowledgeFlowNode>) {
       >
         {data.label}
       </span>
-      {selected && <span className="pointer-events-none absolute -inset-1 rounded-full border border-primary" />}
+      <span
+        className={`pointer-events-none absolute -inset-1 rounded-full border border-primary transition-opacity duration-200 ease-out ${selected ? "opacity-100" : "opacity-0"}`}
+      />
     </div>
   );
 }
@@ -92,6 +102,10 @@ export default function KnowledgePage() {
   const [graph, setGraph] = React.useState<KnowledgeGraph>(EMPTY_GRAPH);
   const [focusedGraph, setFocusedGraph] = React.useState<KnowledgeGraph | null>(null);
   const [flowNodes, setFlowNodes] = React.useState<KnowledgeFlowNode[]>([]);
+  const positionsRef = React.useRef(new Map<string, { x: number; y: number }>());
+  const dragSampleRef = React.useRef<{ id: string; x: number; y: number } | null>(null);
+  const driftRef = React.useRef(new Map<string, { x: number; y: number }>());
+  const driftFrameRef = React.useRef<number | null>(null);
   const [query, setQuery] = React.useState("");
   const [searchQuery, setSearchQuery] = React.useState("");
   const [results, setResults] = React.useState<KnowledgeSearchResult[]>([]);
@@ -193,7 +207,7 @@ export default function KnowledgePage() {
         return {
           id: n.id,
           type: "knowledge",
-          position: graphPosition(i),
+          position: positionsRef.current.get(n.id) ?? graphPosition(i),
           data: { label, color: COLORS[n.kind] || "#475569" },
           title: `${n.kind}: ${n.key}\n${n.label}`,
         };
@@ -204,16 +218,17 @@ export default function KnowledgePage() {
   React.useEffect(() => {
     setFlowNodes(graphNodes);
   }, [graphNodes]);
+  React.useEffect(() => {
+    positionsRef.current = new Map(flowNodes.map((node) => [node.id, node.position]));
+  }, [flowNodes]);
   const edges = React.useMemo<Edge[]>(
     () =>
       graphView.edges.map((e) => ({
         id: e.id,
         source: e.source,
         target: e.target,
-        label: e.relation,
-        style: { stroke: "#64748b", strokeWidth: 1.5 },
-        labelStyle: { fill: "#334155", fontSize: 10, fontWeight: 600 },
-        labelBgStyle: { fill: "#f8fafc", fillOpacity: 0.9 },
+        type: "bezier",
+        style: { stroke: "#7b8492", strokeWidth: 1.2, opacity: 0.7 },
       })),
     [graphView.edges],
   );
@@ -221,6 +236,72 @@ export default function KnowledgePage() {
   const onNodesChange = React.useCallback((changes: NodeChangeset) => {
     setFlowNodes((current) => changes.applyTo(current) as KnowledgeFlowNode[]);
   }, []);
+
+  const onNodeDragStart = React.useCallback((_: MouseEvent | TouchEvent, node: KnowledgeFlowNode) => {
+    if (driftFrameRef.current !== null) window.cancelAnimationFrame(driftFrameRef.current);
+    driftFrameRef.current = null;
+    driftRef.current.clear();
+    dragSampleRef.current = { id: node.id, x: node.position.x, y: node.position.y };
+  }, []);
+
+  const onNodeDrag = React.useCallback((_: MouseEvent | TouchEvent, node: KnowledgeFlowNode) => {
+    const last = dragSampleRef.current;
+    dragSampleRef.current = { id: node.id, x: node.position.x, y: node.position.y };
+    if (!last || last.id !== node.id || (last.x === node.position.x && last.y === node.position.y)) return;
+    const dx = node.position.x - last.x;
+    const dy = node.position.y - last.y;
+    setFlowNodes((current) =>
+      current.map((other) => {
+        if (other.id === node.id) return other;
+        const distance = Math.hypot(other.position.x - node.position.x, other.position.y - node.position.y);
+        const falloff = Math.max(0, 1 - distance / 300);
+        if (falloff < 0.03) return other;
+        const push = { x: dx * 0.07 * falloff, y: dy * 0.07 * falloff };
+        const prior = driftRef.current.get(other.id) ?? { x: 0, y: 0 };
+        driftRef.current.set(other.id, { x: prior.x * 0.35 + push.x, y: prior.y * 0.35 + push.y });
+        return { ...other, position: { x: other.position.x + push.x, y: other.position.y + push.y } };
+      }),
+    );
+  }, []);
+
+  const onNodeDragStop = React.useCallback(() => {
+    dragSampleRef.current = null;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      driftRef.current.clear();
+      return;
+    }
+    const drift = () => {
+      const pushes = new Map<string, { x: number; y: number }>();
+      for (const [id, velocity] of driftRef.current) {
+        const x = velocity.x * 0.88;
+        const y = velocity.y * 0.88;
+        if (Math.hypot(x, y) < 0.08) {
+          driftRef.current.delete(id);
+          continue;
+        }
+        driftRef.current.set(id, { x, y });
+        pushes.set(id, { x, y });
+      }
+      setFlowNodes((current) =>
+        current.map((node) => {
+          const velocity = pushes.get(node.id);
+          if (!velocity) return node;
+          const { x, y } = velocity;
+          return { ...node, position: { x: node.position.x + x, y: node.position.y + y } };
+        }),
+      );
+      if (driftRef.current.size > 0) driftFrameRef.current = window.requestAnimationFrame(drift);
+      else driftFrameRef.current = null;
+    };
+    if (driftRef.current.size > 0) driftFrameRef.current = window.requestAnimationFrame(drift);
+  }, []);
+
+  React.useEffect(
+    () => () => {
+      if (driftFrameRef.current !== null) window.cancelAnimationFrame(driftFrameRef.current);
+    },
+    [],
+  );
 
   let storageDescription = "PostgreSQL full-text and exact identifier search; no vectors are stored.";
   if (embeddingSettings?.enabled && embeddingSettings.vector_available) {
@@ -235,7 +316,34 @@ export default function KnowledgePage() {
     setSelected(node);
     try {
       const focused = await api.knowledgeGraph(node.key, graphLimit);
-      setFocusedGraph(focused);
+      const existing = new Set(graphView.nodes.map((item) => item.id));
+      const neighbors = new Set(
+        focused.edges.flatMap((edge) => {
+          if (edge.source === node.id) return [edge.target];
+          if (edge.target === node.id) return [edge.source];
+          return [];
+        }),
+      );
+      const center =
+        positionsRef.current.get(node.id) ??
+        graphPosition(
+          Math.max(
+            0,
+            graphView.nodes.findIndex((item) => item.id === node.id),
+          ),
+        );
+      let placed = 0;
+      for (const neighbor of neighbors) {
+        if (existing.has(neighbor)) continue;
+        const angle = placed * 2.39996 - Math.PI / 2;
+        const radius = 150 + 76 * Math.floor(placed / 14);
+        positionsRef.current.set(neighbor, {
+          x: center.x + Math.cos(angle) * radius,
+          y: center.y + Math.sin(angle) * radius,
+        });
+        placed += 1;
+      }
+      setFocusedGraph(mergeKnowledgeGraphs(graphView, focused));
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Could not load node relationships");
     }
@@ -558,6 +666,9 @@ export default function KnowledgePage() {
                     edges={edges}
                     nodeTypes={KNOWLEDGE_NODE_TYPES}
                     onNodesChange={onNodesChange}
+                    onNodeDragStart={onNodeDragStart}
+                    onNodeDrag={onNodeDrag}
+                    onNodeDragStop={onNodeDragStop}
                     onNodeClick={(_, node) => void selectGraphNode(node.id)}
                     fitView
                     minZoom={0.06}

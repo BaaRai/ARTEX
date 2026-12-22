@@ -60,3 +60,14 @@ func TestGitHubTreeFallbackUsesOnlyFixedCatalogURLs(t *testing.T) {
 		t.Fatal("insecure GitHub source URL should be rejected")
 	}
 }
+
+func TestCatalogDownloadExtensionRecognizesGitHubTarPaths(t *testing.T) {
+	for _, path := range []string{
+		"/CVEProject/cvelistV5/tar.gz/refs/heads/main",
+		"/OWASP/wstg/archive/refs/heads/master.tar.gz",
+	} {
+		if got := catalogDownloadExtension(path); got != ".tar.gz" {
+			t.Errorf("catalogDownloadExtension(%q) = %q, want .tar.gz", path, got)
+		}
+	}
+}
