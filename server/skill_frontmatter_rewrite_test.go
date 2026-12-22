@@ -122,3 +122,17 @@ func TestRewriteSkillFrontmatterNoChange(t *testing.T) {
 		}
 	}
 }
+
+// The closing delimiter is the one the skill loader uses: a line that starts
+// with ---. An indented --- is content of a block scalar.
+func TestRewriteSkillFrontmatterIndentedDelimiter(t *testing.T) {
+	in := "---\nname: demo\ndescription: |\n  Report layout:\n  ---\n  one section per host\nlicense: MIT\n---\nbody\n"
+	license := "Apache-2.0"
+	out, err := rewriteSkillFrontmatter([]byte(in), nil, nil, &license, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := strings.Replace(in, "license: MIT", "license: Apache-2.0", 1); string(out) != want {
+		t.Errorf("rewrite = %q, want %q", out, want)
+	}
+}

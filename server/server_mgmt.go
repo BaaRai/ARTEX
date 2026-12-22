@@ -1545,9 +1545,10 @@ func rewriteSkillFrontmatter(content []byte, mcps *[]string, description, licens
 	if len(lines) < 2 || strings.TrimSpace(lines[0]) != "---" {
 		return nil, fmt.Errorf("SKILL.md has no YAML frontmatter")
 	}
+	// Close where the skill loader does: an indented --- is block scalar content.
 	fmEnd := -1
 	for i := 1; i < len(lines); i++ {
-		if strings.TrimSpace(lines[i]) == "---" {
+		if strings.HasPrefix(lines[i], "---") {
 			fmEnd = i
 			break
 		}
