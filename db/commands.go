@@ -162,7 +162,10 @@ func (d *DB) EnsureLLMRecordsTable() error {
 	return d.execEmbeddedMigration(llmRecordsMigration)
 }
 
-// InsertLLMRecord stores one LLM call record.
+// InsertLLMRecord stores one LLM call record. The raw bodies are the bytes of
+// the wire, which may not be valid text (a capture cut inside a character, a
+// gateway page in another charset, a NUL), so they are cleaned first: PostgreSQL
+// would otherwise reject the whole row.
 func (d *DB) InsertLLMRecord(r *LLMRecord) error {
 	_, err := d.Exec(`
 INSERT INTO llm_records(model, profile_name, session_id, task_id, worker, latency_ms, input_tokens, output_tokens, cache_read, cache_write, status, error, request_body, response_body, raw_request, raw_response)
@@ -170,7 +173,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
 		r.Model, nullIfEmpty(r.ProfileName), r.SessionID, nullIfEmpty(r.TaskID), nullIfEmpty(r.Worker),
 		r.LatencyMs, r.InputTokens, r.OutputTokens, r.CacheRead, r.CacheWrite,
 		r.Status, nullIfEmpty(r.Error), nullIfEmpty(r.RequestBody), nullIfEmpty(r.ResponseBody),
-		nullIfEmpty(r.RawRequest), nullIfEmpty(r.RawResponse))
+		nullIfEmpty(utf8Clean(r.RawRequest)), nullIfEmpty(utf8Clean(r.RawResponse)))
 	return err
 }
 
