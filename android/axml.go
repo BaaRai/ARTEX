@@ -15,8 +15,6 @@ import (
 const (
 	resChunkStringPool  = 0x0001
 	resChunkXML         = 0x0003
-	resChunkStartNS     = 0x0100
-	resChunkEndNS       = 0x0101
 	resChunkStartElem   = 0x0102
 	resChunkEndElem     = 0x0103
 	resChunkCDATA       = 0x0104
