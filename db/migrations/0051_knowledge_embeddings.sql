@@ -5,7 +5,7 @@ DO $$
 BEGIN
     CREATE EXTENSION IF NOT EXISTS vector;
 EXCEPTION
-    WHEN undefined_file OR insufficient_privilege THEN
+    WHEN undefined_file OR insufficient_privilege OR feature_not_supported THEN
         RAISE NOTICE 'pgvector unavailable; knowledge vector search remains disabled';
 END $$;
 
