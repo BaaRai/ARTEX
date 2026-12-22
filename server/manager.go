@@ -725,29 +725,11 @@ func (m *Manager) LLMRecordEnabled() bool {
 	return m.llmRecOn
 }
 
-// SetLLMRecordEnabled persists and applies the LLM-record toggle. Effective at
-// once — no applyLLM needed, since the recorder reads the flag on every call.
-func (m *Manager) SetLLMRecordEnabled(on bool) error {
-	if err := m.pg.SetBool(settingLLMRecord, on); err != nil {
-		return err
-	}
-	m.mu.Lock()
-	m.llmRecOn = on
-	m.mu.Unlock()
-	return nil
-}
-
 // NoaCompactionEnabled reports whether the experimental noa context-compression
 // mechanism is on (off by default; settings.noa_compaction). Read per agent run via the
 // injected resolver, so a toggle takes effect on the next run without rebuild.
 func (m *Manager) NoaCompactionEnabled() bool {
 	return m.pg.GetBool(settingNoaCompaction, false)
-}
-
-// SetNoaCompaction persists the noa toggle. Effective on the next agent run —
-// the resolver reads it per run, so no rebuild is needed.
-func (m *Manager) SetNoaCompaction(on bool) error {
-	return m.pg.SetBool(settingNoaCompaction, on)
 }
 
 // LLMPoolEnabled reports whether LLM failover ("round-robin") is on (off by default;
@@ -772,12 +754,6 @@ func (m *Manager) LLMPoolBindFallback() bool {
 		return false
 	}
 	return m.pg.GetBool(settingLLMPoolBindFallback, false)
-}
-
-// SetLLMPoolBindFallback persists the bound-profile fallback toggle. Callers
-// rebuild agents (applyLLM) afterwards.
-func (m *Manager) SetLLMPoolBindFallback(on bool) error {
-	return m.pg.SetBool(settingLLMPoolBindFallback, on)
 }
 
 // WebSearch returns the current web-search config: whether it is enabled, the
