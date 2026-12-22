@@ -151,8 +151,8 @@ func assertEmbeddedApplied(t *testing.T, d *DB) []appliedMigration {
 
 // The embedded migrations are numbered in order without unexpected gaps. Open
 // applies them in version order, so a missing number is normally a migration
-// left out of the tree. Version 0050 is temporarily reserved by open pull
-// requests; this branch deliberately starts its Bedrock migration at 0051.
+// left out of the tree. Versions 0050-0055 are temporarily reserved by open pull
+// requests; this branch deliberately starts its Bedrock migration at 0056.
 func TestEmbeddedMigrationsContiguous(t *testing.T) {
 	ms, err := loadMigrations(migrationsFS())
 	if err != nil {
@@ -167,8 +167,8 @@ func TestEmbeddedMigrationsContiguous(t *testing.T) {
 	}
 	want := 1
 	for i, m := range ms {
-		if want == 50 && m.version == 51 {
-			want++
+		if want == 50 && m.version == 56 {
+			want = 56
 		}
 		if m.version != want {
 			t.Fatalf("embedded migration versions %v have an unexpected gap: %s is at position %d, want version %d", versions, m.name, i+1, want)
