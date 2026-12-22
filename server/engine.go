@@ -1964,6 +1964,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 				log.Printf("[worker %s] task %s intent #%d failed to exhaust after sweep loop: %v", name, t.ID, intent.ID, perr)
 				return true
 			}
+			e.checkpointExhausted(t, worker, name, intent.ID, "a loop sweeping values was detected")
 			e.emitActivity(t, db.Activity{
 				NodeID:  &intent.ID,
 				Worker:  name,
@@ -1993,6 +1994,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 				log.Printf("[worker %s] task %s intent #%d failed to exhaust after poll loop: %v", name, t.ID, intent.ID, perr)
 				return true
 			}
+			e.checkpointExhausted(t, worker, name, intent.ID, "a loop polling the same answer was detected")
 			e.emitActivity(t, db.Activity{
 				NodeID:  &intent.ID,
 				Worker:  name,
@@ -2024,6 +2026,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 				log.Printf("[worker %s] task %s intent #%d failed to exhaust after failure loop: %v", name, t.ID, intent.ID, perr)
 				return true
 			}
+			e.checkpointExhausted(t, worker, name, intent.ID, "the same tool failure kept repeating")
 			subject := "a repeated tool failure"
 			if ferr != nil && strings.TrimSpace(ferr.Tool) != "" {
 				subject = ferr.Tool
@@ -2067,6 +2070,8 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	if ectx.Err() != nil && (e.isSettling(t.ID) || errors.Is(context.Cause(ectx), agent.AbortSettleDrainTimeout)) {
 		if err := t.Store.SettleIntentClaim(intent.ID, token, "exhausted"); err != nil {
 			log.Printf("[worker %s] task %s intent #%d failed to persist the timeout-settlement state: %v", name, t.ID, intent.ID, err)
+		} else {
+			e.checkpointExhausted(t, worker, name, intent.ID, "the task was ending and this run was cancelled")
 		}
 		log.Printf("[worker %s] task %s intent #%d ended by task-timeout settlement (exhausted), wrote back %s", name, t.ID, intent.ID, wrote)
 		e.touch(t.ID)
@@ -2104,18 +2109,18 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	}
 	// Terminal routing: errors are blocked; interrupted or incomplete work is
 	// exhausted; only a normal completion that persisted output is done.
-	state := "done"
+	state, stop := "done", ""
 	switch {
 	case err != nil:
 		state = "blocked"
 	case reason == harness.ReasonMaxTurns:
-		state = "exhausted"
+		state, stop = "exhausted", "the turn limit of the run was reached"
 		log.Printf("[worker %s] intent %d hit the turn cap (exhausted), wrote back %s", name, intent.ID, wrote)
 	case reason == harness.ReasonTimeout:
-		state = "exhausted"
+		state, stop = "exhausted", "the time limit of the run was reached"
 		log.Printf("[worker %s] intent %d ran out of time (exhausted), wrote back %s after settling", name, intent.ID, wrote)
 	case reason == harness.ReasonCompleted && wrote.Total() == 0 && !hasChatMessage:
-		state = "exhausted"
+		state, stop = "exhausted", "the run ended without recording any result"
 		log.Printf("[worker %s] intent %d completed without persisted output (exhausted)", name, intent.ID)
 	}
 	var stateErr error
@@ -2129,6 +2134,8 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		if errors.Is(stateErr, db.ErrIntentClaimLost) {
 			return true // taken over: the intent is not finished, its new claimer reports the result
 		}
+	} else if state == "exhausted" {
+		e.checkpointExhausted(t, worker, name, intent.ID, stop)
 	}
 	log.Printf("[worker %s] task %s intent #%d finished: %s (wrote back %s)", name, t.ID, intent.ID, state, wrote)
 	e.touch(t.ID)
@@ -2138,6 +2145,21 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	}
 	t.NotifyDoneWithResult(intent.ID, resultID) // results changed the graph -> wake the planner (with the just-finished intent + exact result)
 	return true
+}
+
+// checkpointExhausted keeps what an intent left when it ended exhausted without a
+// checkpoint of its own. Call it once the exhausted state is written, which proves
+// the claim was still this run's, and before the planner is woken.
+func (e *Engine) checkpointExhausted(t *Task, worker *agent.Worker, name string, intentID int64, stop string) {
+	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	id, err := worker.CheckpointExhausted(t.Store, taskID, intentID, stop)
+	if err != nil {
+		log.Printf("[worker %s] task %s intent #%d automatic checkpoint failed: %v", name, t.ID, intentID, err)
+		return
+	}
+	if id > 0 {
+		log.Printf("[worker %s] task %s intent #%d left no checkpoint, recorded fact #%d for it", name, t.ID, intentID, id)
+	}
 }
 
 // runDetachedIntent runs one paused intent OUTSIDE the worker pool in its own
