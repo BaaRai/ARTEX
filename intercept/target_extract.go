@@ -133,6 +133,10 @@ type declaredInput struct {
 	Hex     []string `json:"hex"`
 }
 
+// DecodeShellHex returns the bytes that the hex field of a shell_send call
+// types into the session, skipping the tokens that do not parse.
+func DecodeShellHex(hexArgs []string) string { return decodeDeclaredHex(hexArgs) }
+
 func decodeDeclaredHex(hexArgs []string) string {
 	if len(hexArgs) == 0 {
 		return ""
