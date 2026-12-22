@@ -191,6 +191,27 @@ func TestBedrockIAMFailsClosed(t *testing.T) {
 	}
 }
 
+func TestConnectionTimeoutCoversBedrockCredentialResolution(t *testing.T) {
+	isolateBedrockAWSCredentials(t)
+	config := "[default]\nregion = us-east-1\ncredential_process = exec sleep 2\n"
+	if err := os.WriteFile(os.Getenv("AWS_CONFIG_FILE"), []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AWS_SDK_LOAD_CONFIG", "1")
+	cfg := ConfigFrom("bedrock", "model", "http://localhost:1", "", "")
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	_, _, err := TestConnection(ctx, cfg)
+	if err == nil {
+		t.Fatal("connection test unexpectedly succeeded")
+	}
+	if elapsed := time.Since(start); elapsed >= 1500*time.Millisecond {
+		t.Fatalf("credential resolution ignored the connection-test deadline: elapsed %s", elapsed)
+	}
+}
+
 func TestBedrockRuntimeEndpointUsesAWSPartitionSuffix(t *testing.T) {
 	for _, tc := range []struct {
 		region string

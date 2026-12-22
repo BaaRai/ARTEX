@@ -443,6 +443,12 @@ func sameOriginRedirect(req *http.Request, via []*http.Request) error {
 // limiter lives on the single provider instance — so planner + all workers +
 // main agent (which share this provider) are bounded by one shared rate limit.
 func (c Config) NewProvider() (llm.Provider, error) {
+	return c.NewProviderWithContext(context.Background())
+}
+
+// NewProviderWithContext builds an llm.Provider while allowing provider
+// initialization, including AWS credential resolution, to be canceled.
+func (c Config) NewProviderWithContext(ctx context.Context) (llm.Provider, error) {
 	sessionHeader := c.SessionHeaderKey
 	if c.Options != (llmpolicy.Options{}) {
 		sessionHeader = "" // Affinity owns the header only after explicit opt-in.
@@ -499,7 +505,7 @@ func (c Config) NewProvider() (llm.Provider, error) {
 		if c.awsHTTPClient != nil {
 			loadOptions = append(loadOptions, awsconfig.WithHTTPClient(c.awsHTTPClient))
 		}
-		awsCfg, err := awsconfig.LoadDefaultConfig(context.Background(), loadOptions...)
+		awsCfg, err := awsconfig.LoadDefaultConfig(ctx, loadOptions...)
 		if err != nil {
 			return nil, bedrockAWSError("load AWS configuration for Bedrock", "", err)
 		}
@@ -521,7 +527,7 @@ func (c Config) NewProvider() (llm.Provider, error) {
 		// Resolve once during construction so an incomplete chain fails closed
 		// instead of producing a provider that fails only after work starts. The
 		// provider remains refreshable for STS, IRSA, ECS and EC2 credentials.
-		if _, err := awsCfg.Credentials.Retrieve(context.Background()); err != nil {
+		if _, err := awsCfg.Credentials.Retrieve(ctx); err != nil {
 			return nil, bedrockAWSError("resolve AWS credentials for Bedrock", awsCfg.Region, err)
 		}
 		wireFormat = llm.FormatAnthropic
@@ -877,12 +883,12 @@ func clipBody(s string) string {
 // endpoint/key actually work. Returns the round-trip latency and the model's
 // reply text.
 func TestConnection(ctx context.Context, c Config) (time.Duration, string, error) {
-	prov, err := c.NewProvider()
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	prov, err := c.NewProviderWithContext(ctx)
 	if err != nil {
 		return 0, "", err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
 	// Capture the raw wire messages: what a connection test most needs to see is
 	// exactly what the gateway returned (status code + response body), which is gone
 	// once norma decodes the response into StreamEvents. quotaAwareTransport finds

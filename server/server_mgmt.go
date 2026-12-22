@@ -2306,16 +2306,17 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "extra arguments require the OpenAI Responses format")
 		return
 	}
-	// A blank api_key keeps the stored key (db.SaveProfile). That key may only
-	// stay with the provider, endpoint and proxy it was saved for, whatever the
-	// format: a changed route needs the key entered again.
+	// A blank api_key keeps the stored key (db.SaveProfile). Except for direct
+	// Bedrock, whose database update clears keys, that key may only stay with the
+	// provider, endpoint and proxy it was saved for: a changed route needs the key
+	// entered again.
 	if stored != nil && !sameRoute {
 		if strings.TrimSpace(p.APIKey) == "" {
 			if p.Format == "bedrock-gateway" {
 				writeErr(w, 400, "enter the bearer token when changing the Bedrock gateway endpoint or proxy")
 				return
 			}
-			if stored.APIKey != "" && agent.ConfigFrom(p.Format, p.Model, p.BaseURL, "", p.Proxy).NeedsAPIKey() {
+			if stored.APIKey != "" && p.Format != "bedrock" {
 				writeErr(w, 400, "enter the API key when changing the provider, base URL or proxy; the saved key is only sent over the route it was saved for")
 				return
 			}

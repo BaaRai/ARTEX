@@ -35,7 +35,7 @@ func TestProfileRouteChangeNeedsKeyForEveryFormat(t *testing.T) {
 
 	const oldKey = "synthetic-old-key"
 	const header = "X-Example-Route: synthetic-route"
-	for _, format := range []string{"openai", "anthropic", "bedrock-gateway"} {
+	for _, format := range []string{"openai", "anthropic", "ollama", "bedrock-gateway"} {
 		t.Run(format, func(t *testing.T) {
 			name := fmt.Sprintf("t-rekey-%s-%d", format, time.Now().UnixNano())
 			oldBase, newBase := "http://127.0.0.1:40121/old", "http://127.0.0.1:40122/new"
