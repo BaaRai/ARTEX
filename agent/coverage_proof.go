@@ -80,9 +80,6 @@ func urlPort(u *url.URL) string {
 
 // coveragePath folds a path so that two requests of one route compare equal.
 func coveragePath(p string) string {
-	if i := strings.IndexAny(p, "?#"); i >= 0 {
-		p = p[:i]
-	}
 	segs := strings.Split(db.TemplatePath("/"+strings.Trim(p, "/")), "/")
 	for i, s := range segs {
 		if strings.HasPrefix(s, "{") || strings.HasPrefix(s, ":") {
@@ -141,6 +138,9 @@ func factScopeFromNode(n *db.Node, info plannerFactSurfaceInfo) factScopeTarget 
 			obs := p.ObservationScope
 			h, port := splitScopeHostPort(obs.Host)
 			route := strings.TrimSpace(obs.Path)
+			if i := strings.IndexAny(route, "?#"); i >= 0 {
+				route = route[:i]
+			}
 			method := strings.ToUpper(strings.TrimSpace(obs.Method))
 			if h != "" || route != "" || method != "" {
 				if route == "" {

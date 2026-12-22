@@ -21,6 +21,7 @@ func TestCoverageSurfaceMatchesRequests(t *testing.T) {
 		{"https://a.test/orders/{orderId}", "", "https://a.test/orders/12", false, true},
 		{"https://a.test/orders/:id", "", "https://a.test/orders/12/", false, true},
 		{"https://a.test/orders", "", "https://a.test/orders/12", false, false},
+		{"https://a.test/orders", "", "https://a.test/orders%3Fadmin", false, false},
 		{"https://a.test/orders", "", "https://a.test/orders/12", true, true},
 		{"https://a.test/orders", "", "https://a.test/orders-old", true, false},
 		{"https://a.test/orders", "", "https://b.test/orders", false, false},
