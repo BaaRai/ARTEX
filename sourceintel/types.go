@@ -315,6 +315,7 @@ func redactUnquotedAssignments(s string) string {
 		return s
 	}
 	var b strings.Builder
+	var authLines authLineCache
 	pos := 0
 	for pos < len(s) {
 		loc := reSecretAssignPrefix.FindStringSubmatchIndex(s[pos:])
@@ -350,7 +351,7 @@ func redactUnquotedAssignments(s string) string {
 		// separates parameters in a structured Authorization list. Reading it as
 		// a boundary everywhere cut `?password=abc,def1234567890` down to `abc`,
 		// which is too short to look like a credential, so the password stayed.
-		commaInValue := !inAuthorizationParameterList(s, valStart)
+		commaInValue := !inAuthorizationParameterList(s, valStart, &authLines)
 		for end < len(s) && !isAssignValueStop(s[end], commaInValue) {
 			end++
 		}
@@ -398,27 +399,86 @@ func isAssignValueStop(c byte, commaInValue bool) bool {
 // inAuthorizationParameterList reports whether the assignment at pos sits in the
 // parameter list of a structured Authorization header on the same line, where a
 // comma separates parameters. Everywhere else a comma is ordinary value text.
-func inAuthorizationParameterList(s string, pos int) bool {
-	start := strings.LastIndexByte(s[:pos], '\n') + 1
-	prefix := s[start:pos]
-	loc := reAuthorizationHeaderName.FindStringIndex(prefix)
-	if loc == nil {
+func inAuthorizationParameterList(s string, pos int, cache *authLineCache) bool {
+	_, _, beforeDQ, beforeSQ, afterDQ, afterSQ, ok := cache.at(s, pos)
+	if !ok {
 		return false
 	}
 	// The header's own value is what counts. An earlier header on the line does
 	// not make a later query parameter part of its parameter list: in
 	// `curl -H "Authorization: Bearer x" "https://h/p?password=ab,cd1"` the
-	// closing quote ends the header before the password starts. An unterminated
-	// quote after the name means the assignment is outside that value; a
-	// balanced one means it sits between parameters of a Digest-style list.
-	rest := prefix[loc[1]:]
-	// A header name inside a quote (a curl -H argument, a JSON key) is followed
-	// by the closing quote before anything else on the line, so its value ends
-	// there: an assignment after it is not part of that list.
-	if strings.Count(prefix[:loc[0]], `"`)%2 == 1 || strings.Count(prefix[:loc[0]], "'")%2 == 1 {
-		return !strings.ContainsAny(rest, `"'`)
+	// closing quote ends the header before the password starts. A header name
+	// inside a quote (a curl -H argument, a JSON key) is followed by the closing
+	// quote, so its value ends there; an unquoted list keeps its quotes balanced.
+	if beforeDQ%2 == 1 || beforeSQ%2 == 1 {
+		return afterDQ == 0 && afterSQ == 0
 	}
-	return strings.Count(rest, `"`)%2 == 0 && strings.Count(rest, "'")%2 == 0
+	return afterDQ%2 == 0 && afterSQ%2 == 0
+}
+
+// authLineCache remembers, per line, the first Authorization header name on it
+// and the quote counts up to the position being classified. Without it every
+// assignment on a line rescanned the line prefix, which is quadratic for a line
+// of thousands of `password=...&` pairs.
+type authLineCache struct {
+	line      int
+	start     int
+	nameEnd   int
+	beforeDQ  int
+	beforeSQ  int
+	afterDQ   int
+	afterSQ   int
+	cursor    int
+	hasLine   bool
+	hasScan   bool
+	lineStart int
+	scannedTo int
+}
+
+// at reports where the line's Authorization name is and the quote parity before
+// it and between it and pos, so the assignment at pos can be placed inside that
+// header's value. The scan advances with pos, so the work is linear in the line.
+func (c *authLineCache) at(s string, pos int) (start, nameEnd int, beforeDQ, beforeSQ, afterDQ, afterSQ int, ok bool) {
+	// The line start advances with pos: searching backwards from pos on every
+	// call is what kept the classifier quadratic after the per-line cache.
+	if !c.hasScan {
+		c.hasScan, c.lineStart, c.scannedTo = true, 0, 0
+	}
+	if pos > c.scannedTo {
+		if i := strings.LastIndexByte(s[c.scannedTo:pos], '\n'); i >= 0 {
+			c.lineStart = c.scannedTo + i + 1
+			c.hasLine = false
+		}
+		c.scannedTo = pos
+	}
+	lineStart := c.lineStart
+	if !c.hasLine || c.line != lineStart {
+		c.line, c.hasLine = lineStart, true
+		c.start, c.nameEnd = -1, -1
+		lineEnd := len(s)
+		if i := strings.IndexByte(s[lineStart:], '\n'); i >= 0 {
+			lineEnd = lineStart + i
+		}
+		if loc := reAuthorizationHeaderName.FindStringIndex(s[lineStart:lineEnd]); loc != nil {
+			c.start, c.nameEnd = lineStart+loc[0], lineStart+loc[1]
+		}
+		c.afterDQ, c.afterSQ = 0, 0
+		c.beforeDQ, c.beforeSQ = 0, 0
+		c.cursor = lineStart
+		if c.start >= 0 {
+			c.beforeDQ, c.beforeSQ = strings.Count(s[lineStart:c.start], `"`), strings.Count(s[lineStart:c.start], "'")
+			c.cursor = c.nameEnd
+		}
+	}
+	if pos > c.cursor {
+		c.afterDQ += strings.Count(s[c.cursor:pos], `"`)
+		c.afterSQ += strings.Count(s[c.cursor:pos], "'")
+		c.cursor = pos
+	}
+	if c.start < 0 || c.nameEnd > pos {
+		return 0, 0, 0, 0, 0, 0, false
+	}
+	return c.start, c.nameEnd, c.beforeDQ, c.beforeSQ, c.afterDQ, c.afterSQ, true
 }
 
 // credentialShaped reports whether an unquoted value is a credential rather

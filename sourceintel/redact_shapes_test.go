@@ -255,3 +255,23 @@ func TestRedactSecretsTokenKeyMustEndWithTheWord(t *testing.T) {
 		}
 	}
 }
+
+// The Authorization context is per line: a header on one line does not make a
+// password on the next line a header parameter, and a line carrying thousands
+// of assignments is classified from a cache rather than by rescanning its
+// prefix for each one.
+func TestRedactSecretsAuthorizationContextIsPerLine(t *testing.T) {
+	in := "Authorization: Bearer abcd1234\nGET /?password=ab,cd12345 HTTP/1.1"
+	if got := RedactSecrets(in); strings.Contains(got, "ab,cd12345") {
+		t.Errorf("a password on the next line was treated as a header parameter: %q", got)
+	}
+	if got := RedactSecrets("Authorization: Digest username=\"bob\", nonce=\"n0nc3val\", response=\"0123456789abcdef\""); strings.Contains(got, "0123456789abcdef") {
+		t.Errorf("Digest response survived: %q", got)
+	}
+	// A long line of assignments still redacts every value that looks like one.
+	long := strings.Repeat("password=abcd1234&", 500)
+	got := RedactSecrets(long)
+	if strings.Contains(got, "abcd1234") {
+		t.Error("a value in a long line survived redaction")
+	}
+}
