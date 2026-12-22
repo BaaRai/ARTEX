@@ -650,14 +650,19 @@ var (
 	// other fields, not a cookie value.
 	reSigCookieField       = regexp.MustCompile(`(?im)^[ \t]*(cookie|set-cookie)[ \t]*:[ \t]*[^\s][^\r\n]*`)
 	reSigCookieInlineStart = regexp.MustCompile(`(?i)[;\s](cookie|set-cookie)[ \t]*:[ \t]*[^\s]`)
-	// The value must carry something other than digits: "token:8080" is a host
-	// and port, not an assignment.
-	reSigKVRedact = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|api[-_]?key|access_?key|auth_?token|refresh_?token|access_?token|session(?:_?id)?|token|credential|cookie|jwt|csrf(?:_?token)?|xsrf(?:_?token)?)[ \t]*[:=][ \t]*([^\s&;|,"')]*[^\s&;|,"')\d][^\s&;|,"')]*|\d{6,})`)
+	// A label carries a prefix in the names services use: OAuth's
+	// "client_secret", a "session_token", an "app_secret", and more than one
+	// component in "google_client_secret" or "aws_session_token". Each component
+	// needs a separator, so a word that merely ends in a label ("monkey") is not
+	// one.
+	// A short run of digits after "=" is a value; only a ":" pair can be the
+	// host and port of a URL authority, which redactKeyValueAssignments decides.
+	reSigKVRedact = regexp.MustCompile(`(?i)\b(?:[a-z0-9]+[_-])*(password|passwd|pwd|secret|api[-_]?key|access[-_]?key|auth[-_]?token|refresh[-_]?token|access[-_]?token|session(?:[-_]?id)?|token|credential|cookie|jwt|csrf(?:[-_]?token)?|xsrf(?:[-_]?token)?)[ \t]*[:=][ \t]*([^\s&;|,"')]*[^\s&;|,"')\d][^\s&;|,"')]*|\d+)`)
 	// A quoted value may sit on the line below its label. Only a quote can follow,
 	// so this cannot swallow the next field. The value is a capture group of its
 	// own so that redactQuotedAssignments can tell a value from a quoted fragment.
-	reSigQuotedKV  = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|api[-_]?key|access_?key|auth_?token|refresh_?token|access_?token|session(?:_?id)?|token|credential|cookie|jwt|csrf(?:_?token)?|xsrf(?:_?token)?)[ \t]*[:=][ \t]*(?:\r?\n[ \t]*)?("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')`)
-	reSigJSONField = regexp.MustCompile(`(?i)"([a-z0-9_-]*(?:password|passwd|pwd|secret|api[-_]?key|access_?key|auth_?token|refresh_?token|access_?token|session(?:_?id)?|token|credential|authorization|cookie|jwt|csrf|xsrf)[a-z0-9_-]*)"\s*:\s*"(?:[^"\\]|\\.)*"`)
+	reSigQuotedKV  = regexp.MustCompile(`(?i)\b(?:[a-z0-9]+[_-])*(password|passwd|pwd|secret|api[-_]?key|access[-_]?key|auth[-_]?token|refresh[-_]?token|access[-_]?token|session(?:[-_]?id)?|token|credential|cookie|jwt|csrf(?:[-_]?token)?|xsrf(?:[-_]?token)?)[ \t]*[:=][ \t]*(?:\r?\n[ \t]*)?("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')`)
+	reSigJSONField = regexp.MustCompile(`(?i)"([a-z0-9_-]*(?:password|passwd|pwd|secret|api[-_]?key|access[-_]?key|auth[-_]?token|refresh[-_]?token|access[-_]?token|session(?:[-_]?id)?|token|credential|authorization|cookie|jwt|csrf|xsrf)[a-z0-9_-]*)"\s*:\s*"(?:[^"\\]|\\.)*"`)
 )
 
 var sensitiveSegmentKeywords = []string{
@@ -1084,14 +1089,25 @@ func isCookieKeyByte(c byte) bool {
 
 // portThenPath reports whether value is a port with an optional path, the shape
 // a URL authority leaves behind ("8080/api"). A secret that merely contains a
-// slash, such as "abc/def", is not that shape and is still redacted.
+// slash, such as "abc/def", is not that shape and is still redacted, and
+// neither is a doubled slash: an authority leaves one, and "1//0g..." is the
+// prefix Google's OAuth refresh tokens carry.
 func portThenPath(value string) bool {
 	i := 0
 	for i < len(value) && value[i] >= '0' && value[i] <= '9' {
 		i++
 	}
 	// A port has at most five digits; a longer run of digits is a secret.
-	return i > 0 && i <= 5 && (i == len(value) || value[i] == '/')
+	if i == 0 || i > 5 {
+		return false
+	}
+	if i == len(value) {
+		return true
+	}
+	if value[i] != '/' {
+		return false
+	}
+	return i+1 >= len(value) || value[i+1] != '/'
 }
 
 // redactKeyValueAssignments redacts "key=value" and "key: value" pairs, and
@@ -1099,19 +1115,32 @@ func portThenPath(value string) bool {
 // a URL authority ("http://token:8080/api"), a value that carries a path, and a
 // diagnostic that quotes a fragment ("unrecognized token: \"'foo"). Those are
 // context a reader needs, and none of them is an assignment.
+//
+// A URL authority is written "host:port/path", so only a ":" pair can be one. A
+// value after "=" is an assignment: "password=8080/api" and "pwd=1234" are
+// credentials, not a host and a port.
 func redactKeyValueAssignments(s string) string {
 	var b strings.Builder
 	last := 0
 	for _, m := range reSigKVRedact.FindAllStringSubmatchIndex(s, -1) {
-		key, value := s[m[2]:m[3]], s[m[4]:m[5]]
-		if m[0] > 0 && s[m[0]-1] == '/' {
+		keyEnd, valueStart := m[3], m[4]
+		value := s[valueStart:m[5]]
+		// A URL authority is written "host:port/path", so only a ":" pair behind a
+		// slash can be one. A slash-prefixed "=" pair is an assignment that
+		// happens to follow a path separator ("/api-token=..."), and skipping it
+		// left the value in the clear.
+		if m[0] > 0 && s[m[0]-1] == '/' && strings.TrimSpace(s[keyEnd:valueStart]) == ":" {
 			continue
 		}
-		if portThenPath(value) || strings.ContainsAny(value, "\"'") {
+		if strings.TrimSpace(s[keyEnd:valueStart]) == ":" && portThenPath(value) {
+			continue
+		}
+		if strings.ContainsAny(value, "\"'") {
 			continue
 		}
 		b.WriteString(s[last:m[0]])
-		b.WriteString(key)
+		// The key as written, so a prefixed label keeps its prefix.
+		b.WriteString(s[m[0]:keyEnd])
 		b.WriteString("=[REDACTED]")
 		last = m[1]
 	}
