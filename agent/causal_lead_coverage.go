@@ -541,18 +541,7 @@ func wireURLAuthority(u *url.URL) string {
 	if host == "" {
 		return ""
 	}
-	port := strings.TrimSpace(u.Port())
-	if port == "" {
-		switch strings.ToLower(strings.TrimSpace(u.Scheme)) {
-		case "https":
-			port = "443"
-		case "http":
-			port = "80"
-		default:
-			return ""
-		}
-	}
-	port = normalizeWirePort(port)
+	port := normalizeWirePort(urlPort(u))
 	if port == "" {
 		return ""
 	}
