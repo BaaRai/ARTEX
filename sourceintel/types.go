@@ -126,16 +126,27 @@ type ExtractStats struct {
 }
 
 var (
-	rePrivateKeyBlock      = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)`)
-	reAWSAccessKey         = regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`)
-	reGitHubToken          = regexp.MustCompile(`\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b`)
-	reStripeKey            = regexp.MustCompile(`\b[rs]k_(?:live|test)_[A-Za-z0-9]{16,}\b`)
-	reSlackToken           = regexp.MustCompile(`\bxox[baprs]-[A-Za-z0-9-]{10,}\b`)
-	reGoogleAPIKey         = regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}\b`)
-	reJWTToken             = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`)
-	reAuthHeaderVal        = regexp.MustCompile(`(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}`)
+	rePrivateKeyBlock = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)`)
+	reAWSAccessKey    = regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`)
+	reGitHubToken     = regexp.MustCompile(`\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b`)
+	reStripeKey       = regexp.MustCompile(`\b[rs]k_(?:live|test)_[A-Za-z0-9]{16,}\b`)
+	reSlackToken      = regexp.MustCompile(`\bxox[baprs]-[A-Za-z0-9-]{10,}\b`)
+	reGoogleAPIKey    = regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}\b`)
+	reJWTToken        = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`)
+	// The scheme list is the set a captured Authorization header actually
+	// carries: Token and ApiKey are as common as Bearer, and a SigV4 header
+	// keeps its credential inside the value rather than behind a fixed prefix.
+	reAuthHeaderVal = regexp.MustCompile(`(?i)\b(Bearer|Basic|Token|Digest|Negotiate|ApiKey|AWS4-HMAC-SHA256)\s+[A-Za-z0-9._~+/=:,\-]{8,}`)
+	// Header values that are a credential by name, whatever their shape. The
+	// colon is required, so prose that merely names the header is left alone.
+	reSensitiveHeader = regexp.MustCompile(`(?i)\b((?:set-)?cookie|x-api-key|api-key|x-auth-token|x-amz-security-token|proxy-authorization)\s*:\s*([^\r\n]+)`)
+	// Vendor token shapes that are recognizable on their own, with no key and
+	// no scheme in front of them: they arrive inside a URL, a log line or a
+	// body, where an assignment rule never fires.
+	reVendorToken          = regexp.MustCompile(`\b(?:sk-ant-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9_-]{20,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{20,}|ya29\.[A-Za-z0-9._-]{20,}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}|dop_v1_[A-Za-z0-9]{64}|shpat_[A-Za-z0-9]{20,})`)
+	reTelegramBotToken     = regexp.MustCompile(`\d{8,10}:AA[A-Za-z0-9_-]{30,}\b`)
 	reURLCreds             = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:)([^/\s@]+)(@)`)
-	reSecretAssignPrefix   = regexp.MustCompile(`(?i)\b([a-z0-9_.-]*(?:secret|password|passwd|pwd|api[_-]?key|apikey|access[_-]?token|auth[_-]?token|private[_-]?key|client[_-]?secret|signing[_-]?key|jwt[_-]?secret|db[_-]?pass(?:word)?|token)[a-z0-9_.-]*)\b["']?\s*(?::=|=|:)\s*`)
+	reSecretAssignPrefix   = regexp.MustCompile(`(?i)\b([a-z0-9_.-]*(?:secret|password|passwd|pwd|api[_-]?key|apikey|access[_-]?token|auth[_-]?token|private[_-]?key|client[_-]?secret|signing[_-]?key|jwt[_-]?secret|db[_-]?pass(?:word)?|signature|token)[a-z0-9_.-]*)\b["']?\s*(?::=|=|:)\s*`)
 	reSecretDetectKeyMatch = regexp.MustCompile(`(?i)\b([a-z0-9_.-]*(?:secret|password|passwd|pwd|api[_-]?key|apikey|access[_-]?token|auth[_-]?token|private[_-]?key|client[_-]?secret|signing[_-]?key|jwt[_-]?secret|db[_-]?pass(?:word)?)[a-z0-9_.-]*)\b["']?\s*(?::=|=|:)\s*`)
 )
 
@@ -263,10 +274,96 @@ func RedactSecrets(s string) string {
 	out = reSlackToken.ReplaceAllString(out, "[REDACTED]")
 	out = reGoogleAPIKey.ReplaceAllString(out, "[REDACTED]")
 	out = reJWTToken.ReplaceAllString(out, "[REDACTED]")
+	out = reVendorToken.ReplaceAllString(out, "[REDACTED]")
+	out = reTelegramBotToken.ReplaceAllString(out, "[REDACTED]")
 	out = reAuthHeaderVal.ReplaceAllString(out, "$1 [REDACTED]")
+	out = reSensitiveHeader.ReplaceAllString(out, "$1: [REDACTED]")
 	out = reURLCreds.ReplaceAllString(out, "${1}[REDACTED]${3}")
 	out = redactSecretAssignments(out)
+	out = redactUnquotedAssignments(out)
 	return out
+}
+
+// redactUnquotedAssignments redacts the value of a secret-like assignment that
+// is not quoted: a query parameter, a form body, an env line, a SigV4
+// Signature= field. redactSecretAssignments only knows quoted literals, so
+// without this pass `?access_token=...` and `password=...` pass through whole.
+//
+// A value is only treated as a credential when it looks like one (six bytes or
+// more, and carrying a digit or a symbol, or long enough that prose is
+// unlikely). That bound is what keeps ordinary sentences that name a secret —
+// "the password policy is documented" — from being rewritten.
+func redactUnquotedAssignments(s string) string {
+	if s == "" {
+		return s
+	}
+	var b strings.Builder
+	pos := 0
+	for pos < len(s) {
+		loc := reSecretAssignPrefix.FindStringSubmatchIndex(s[pos:])
+		if loc == nil {
+			if b.Len() == 0 {
+				return s
+			}
+			b.WriteString(s[pos:])
+			break
+		}
+		valStart := pos + loc[1]
+		b.WriteString(s[pos:valStart])
+		if valStart >= len(s) {
+			pos = valStart
+			break
+		}
+		switch s[valStart] {
+		case '"', '\'', '`':
+			// Quoted literals are redactSecretAssignments' job.
+			pos = valStart
+			continue
+		}
+		end := valStart
+		for end < len(s) && !isAssignValueStop(s[end]) {
+			end++
+		}
+		val := s[valStart:end]
+		if credentialShaped(val) {
+			b.WriteString("[REDACTED]")
+		} else {
+			b.WriteString(val)
+		}
+		pos = end
+	}
+	return b.String()
+}
+
+// isAssignValueStop reports the bytes that end an unquoted assignment value.
+func isAssignValueStop(c byte) bool {
+	switch c {
+	case ' ', '\t', '\r', '\n', '&', ',', ';', '"', '\'', '<', '>', ')', ']', '}', '[', '`':
+		return true
+	}
+	return false
+}
+
+// credentialShaped reports whether an unquoted value is a credential rather
+// than a word that happens to follow a secret-like key.
+func credentialShaped(val string) bool {
+	if len(val) < 6 {
+		return false
+	}
+	if len(val) >= 12 {
+		return true
+	}
+	for i := 0; i < len(val); i++ {
+		c := val[i]
+		if c >= '0' && c <= '9' {
+			return true
+		}
+		switch c {
+		case '-', '_', '.', '+', '/', '=', ':':
+			return true
+		}
+	}
+	return false
 }
 
 func normalizeSnippet(s string, maxRunes int) string {
