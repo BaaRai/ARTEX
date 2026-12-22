@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -993,6 +994,48 @@ func importedBodyHits(t *testing.T, raw []byte, text string) int {
 		t.Fatal(err)
 	}
 	return total
+}
+
+// A short raw deflate stream can be valid UTF-8, which the export writes as
+// text, not base64.
+func TestHARRoundTripKeepsTextLikeDeflateSearchable(t *testing.T) {
+	body, err := hex.DecodeString("730c0e7477c48201")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, enc := encodeHARBody(body); enc != "" {
+		t.Fatalf("export encoding = %q, want text", enc)
+	}
+	src, _ := openTraffic(t)
+	f := newFlow("api.example.com", "GET", "/body", nil, body)
+	f.Response.Header.Set("Content-Type", "text/plain")
+	f.Response.Header.Set("Content-Encoding", "deflate")
+	src.record(f)
+	doc, _, err := src.ExportHAR(PageQuery{RespMin: -1, RespMax: -1}, HARExportOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := importedBodyHits(t, raw, "ASQGASQGASQG"); n != 1 {
+		t.Errorf("body search after import: %d hits, want 1", n)
+	}
+}
+
+// Plain text can start with a complete raw deflate stream: the first bytes of
+// this one inflate to other text.
+func TestHARImportKeepsTextThatInflates(t *testing.T) {
+	const text = "[]byte(`{\"command\":\"cat"
+	headers := []HARHeader{{Name: "Content-Encoding", Value: "deflate"}}
+	if _, ok := indexBody(harHeadersToHTTP(headers), []byte(text)); !ok {
+		t.Fatal("the text does not inflate")
+	}
+	raw := harWithResponseBody(t, headers, HARContent{MimeType: "text/plain", Text: text})
+	if n := importedBodyHits(t, raw, "command"); n != 1 {
+		t.Errorf("body search: %d hits, want 1", n)
+	}
 }
 
 func TestHARImportBinaryMimeTypeWithoutHeader(t *testing.T) {

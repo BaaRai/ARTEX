@@ -1,6 +1,7 @@
 package traffic
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"database/sql"
@@ -627,14 +628,37 @@ func sanitizeHARProto(v string) string {
 
 // indexHARBody is indexBody for an imported body of the given MIME type.
 // Browsers export the decoded text next to the original Content-Encoding
-// header, so a body that is already text is not decoded again.
+// header, so a body that is already text is decoded only when all of it is one
+// deflate stream of text.
 func indexHARBody(headers []HARHeader, contentType string, body []byte) (text string, ok bool) {
-	if _, enc := encodeHARBody(body); enc == "" {
-		return "", false
-	}
 	header := harHeadersToHTTP(headers)
 	header.Set("Content-Type", contentType)
-	return indexBody(header, body)
+	if _, enc := encodeHARBody(body); enc != "" {
+		return indexBody(header, body)
+	}
+	if !strings.EqualFold(strings.TrimSpace(header.Get("Content-Encoding")), "deflate") || isBinaryBody(contentType, nil) {
+		return "", false
+	}
+	return inflateWholeText(body)
+}
+
+// inflateWholeText inflates body when it is exactly one complete stream that
+// holds text.
+func inflateWholeText(body []byte) (text string, ok bool) {
+	br := bufio.NewReader(bytes.NewReader(body))
+	zr, err := newDeflateReader(br)
+	if err != nil {
+		return "", false
+	}
+	out, err := io.ReadAll(io.LimitReader(zr, maxIndexBody+1))
+	if err != nil || len(out) == 0 || len(out) > maxIndexBody {
+		return "", false
+	}
+	if _, err := br.Peek(1); err != io.EOF {
+		return "", false
+	}
+	text, enc := encodeHARBody(out)
+	return text, enc == ""
 }
 
 // insertHARExchange inserts one HAR exchange idempotently (INSERT OR IGNORE)
