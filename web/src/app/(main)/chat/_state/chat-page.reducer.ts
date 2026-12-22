@@ -14,7 +14,8 @@ export const CONVERSATION_LIST_PAGE = 100;
 
 export type ChatPageRequest = "bulkDelete";
 
-export type PendingHandoff = { input?: string; attachments?: ChatAttachment[] };
+/** Unsent composer content of one conversation. */
+export type ComposerDraft = { input?: string; attachments?: ChatAttachment[] };
 
 export type ChatCatalog = {
   agents: Agent[];
@@ -46,11 +47,8 @@ export type ChatPageState = {
   selection: Set<number>;
   bulkDeleteOpen: boolean;
   requests: Requests<ChatPageRequest>;
-  /**
-   * Handoffs keyed by the new conversation id, consumed once by ChatView on mount
-   * (ids never repeat, so leftover entries are harmless).
-   */
-  pendingByConv: Record<number, PendingHandoff>;
+  /** Unsent composer content by conversation id; an empty composer has no entry. */
+  draftByConv: Record<number, ComposerDraft>;
 };
 
 export type ChatPageAction =
@@ -59,7 +57,8 @@ export type ChatPageAction =
   | RequestAction<ChatPageRequest>
   | { type: "catalogChanged"; patch: Partial<ChatCatalog> }
   // The selected conversation lives in the URL (?c=); these keep the list in step with it.
-  | { type: "conversationStarted"; conversation: Conversation; pending?: PendingHandoff }
+  | { type: "conversationStarted"; conversation: Conversation; pending?: ComposerDraft }
+  | { type: "draftChanged"; id: number; draft: ComposerDraft }
   | { type: "conversationDeleted"; id: number }
   // sidebar
   | { type: "agentFilterChanged"; agentFilter: string | null }
@@ -85,12 +84,22 @@ export function initChatPageState(): ChatPageState {
     selection: new Set(),
     bulkDeleteOpen: false,
     requests: createRequests<ChatPageRequest>(["bulkDelete"]),
-    pendingByConv: {},
+    draftByConv: {},
   };
 }
 
 export function conversationIsPinned(conversation: Conversation): boolean {
   return conversation.pinned ?? Boolean(conversation.pinned_at);
+}
+
+function withoutDrafts(drafts: Record<number, ComposerDraft>, ids: Iterable<number>): Record<number, ComposerDraft> {
+  let next = drafts;
+  for (const id of ids) {
+    if (!(id in next)) continue;
+    if (next === drafts) next = { ...drafts };
+    delete next[id];
+  }
+  return next;
 }
 
 function withoutIds(selection: Set<number>, ids: Iterable<number>): Set<number> {
@@ -143,11 +152,24 @@ export function chatPageReducer(state: ChatPageState, action: ChatPageAction): C
       return {
         ...next,
         list,
-        pendingByConv: action.pending ? { ...next.pendingByConv, [c.id]: action.pending } : next.pendingByConv,
+        draftByConv: action.pending ? { ...next.draftByConv, [c.id]: action.pending } : next.draftByConv,
       };
     }
-    case "conversationDeleted":
-      return setSlice(state, "selection", withoutIds(state.selection, [action.id]));
+    case "draftChanged": {
+      const { input, attachments } = action.draft;
+      if (!input && !attachments?.length) {
+        return setSlice(state, "draftByConv", withoutDrafts(state.draftByConv, [action.id]));
+      }
+      const current = state.draftByConv[action.id];
+      if (current && current.input === input && current.attachments === attachments) return state;
+      return { ...state, draftByConv: { ...state.draftByConv, [action.id]: action.draft } };
+    }
+    case "conversationDeleted": {
+      const selection = withoutIds(state.selection, [action.id]);
+      const draftByConv = withoutDrafts(state.draftByConv, [action.id]);
+      if (selection === state.selection && draftByConv === state.draftByConv) return state;
+      return { ...state, selection, draftByConv };
+    }
 
     case "agentFilterChanged":
       return changeAgentFilter(state, action.agentFilter);
@@ -186,6 +208,7 @@ export function chatPageReducer(state: ChatPageState, action: ChatPageAction): C
       return {
         ...state,
         selection: withoutIds(state.selection, action.deleted),
+        draftByConv: withoutDrafts(state.draftByConv, action.deleted),
         bulkDeleteOpen: false,
         selectionMode: action.allSucceeded ? false : state.selectionMode,
       };

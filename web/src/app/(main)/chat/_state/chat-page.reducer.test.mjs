@@ -15,7 +15,43 @@ test("a started conversation is inserted above the first unpinned row", () => {
     s.list.items.map((c) => c.id),
     [1, 9, 2, 3],
   );
-  assert.deepEqual(s.pendingByConv[9], { input: "hi" });
+  assert.deepEqual(s.draftByConv[9], { input: "hi" });
+});
+
+test("a draft follows the composer: kept while unsent, dropped once sent or cleared", () => {
+  const file = [{ path: "a.txt" }];
+  const started = reduce([
+    ...loaded([conv(1)]),
+    { type: "conversationStarted", conversation: conv(9), pending: { input: "hi", attachments: file } },
+  ]);
+  assert.equal(
+    chatPageReducer(started, { type: "draftChanged", id: 9, draft: { input: "hi", attachments: file } }),
+    started,
+  );
+
+  const typed = chatPageReducer(started, { type: "draftChanged", id: 1, draft: { input: "later", attachments: [] } });
+  assert.deepEqual(typed.draftByConv[1], { input: "later", attachments: [] });
+  assert.deepEqual(typed.draftByConv[9], { input: "hi", attachments: file });
+
+  const textRemoved = chatPageReducer(typed, { type: "draftChanged", id: 9, draft: { input: "", attachments: file } });
+  assert.deepEqual(textRemoved.draftByConv[9], { input: "", attachments: file });
+
+  const sent = chatPageReducer(textRemoved, { type: "draftChanged", id: 9, draft: { input: "", attachments: [] } });
+  assert.equal(9 in sent.draftByConv, false);
+  assert.deepEqual(sent.draftByConv[1], { input: "later", attachments: [] });
+  assert.equal(chatPageReducer(sent, { type: "draftChanged", id: 9, draft: { input: "", attachments: [] } }), sent);
+});
+
+test("deleting conversations drops their drafts", () => {
+  const drafts = reduce([
+    { type: "draftChanged", id: 1, draft: { input: "one" } },
+    { type: "draftChanged", id: 2, draft: { input: "two" } },
+    { type: "draftChanged", id: 3, draft: { input: "three" } },
+  ]);
+  const single = chatPageReducer(drafts, { type: "conversationDeleted", id: 1 });
+  assert.deepEqual(Object.keys(single.draftByConv), ["2", "3"]);
+  const bulk = chatPageReducer(single, { type: "bulkDeleteSettled", deleted: [2, 7], allSucceeded: true });
+  assert.deepEqual(Object.keys(bulk.draftByConv), ["3"]);
 });
 
 test("a started conversation clears a filter that would hide it", () => {
