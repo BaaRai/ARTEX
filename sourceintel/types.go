@@ -133,10 +133,13 @@ var (
 	reSlackToken      = regexp.MustCompile(`\bxox[baprs]-[A-Za-z0-9-]{10,}\b`)
 	reGoogleAPIKey    = regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}\b`)
 	reJWTToken        = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`)
-	// The scheme list is the set a captured Authorization header actually
-	// carries: Token and ApiKey are as common as Bearer, and a SigV4 header
-	// keeps its credential inside the value rather than behind a fixed prefix.
-	reAuthHeaderVal = regexp.MustCompile(`(?i)\b(Bearer|Basic|Token|Digest|Negotiate|ApiKey|AWS4-HMAC-SHA256)\s+[A-Za-z0-9._~+/=:,\-]{8,}`)
+	reAuthHeaderVal   = regexp.MustCompile(`(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=:,\-]{8,}`)
+	// The remaining schemes mean nothing outside an Authorization header: Token,
+	// Digest, Negotiate and ApiKey are ordinary words in diagnostics ("token
+	// validation failed"), so they are matched only behind the header name.
+	// A SigV4 header keeps its credential inside the value rather than behind a
+	// fixed prefix.
+	reAuthHeaderScheme = regexp.MustCompile(`(?i)\b((?:proxy-)?authorization\s*:\s*)(Bearer|Basic|Token|Digest|Negotiate|ApiKey|AWS4-HMAC-SHA256)\s+[A-Za-z0-9._~+/=:,\-]{8,}`)
 	// Header values that are a credential by name, whatever their shape. The
 	// colon is required, so prose that merely names the header is left alone.
 	reSensitiveHeader = regexp.MustCompile(`(?i)\b((?:set-)?cookie|x-api-key|api-key|x-auth-token|x-amz-security-token|proxy-authorization)\s*:\s*([^\r\n]+)`)
@@ -276,6 +279,7 @@ func RedactSecrets(s string) string {
 	out = reJWTToken.ReplaceAllString(out, "[REDACTED]")
 	out = reVendorToken.ReplaceAllString(out, "[REDACTED]")
 	out = reTelegramBotToken.ReplaceAllString(out, "[REDACTED]")
+	out = reAuthHeaderScheme.ReplaceAllString(out, "$1$2 [REDACTED]")
 	out = reAuthHeaderVal.ReplaceAllString(out, "$1 [REDACTED]")
 	out = reSensitiveHeader.ReplaceAllString(out, "$1: [REDACTED]")
 	out = reURLCreds.ReplaceAllString(out, "${1}[REDACTED]${3}")

@@ -51,6 +51,39 @@ func TestSanitizeKeepsCredentialsOutOfRenderedChannels(t *testing.T) {
 	}
 }
 
+// Severity is free text from the model and an unknown value is echoed as the
+// label, so it reaches both the Markdown title and the webhook payload as
+// written. A credential there has to be scrubbed like any other finding text.
+func TestSanitizeKeepsCredentialsOutOfTheSeverityLabel(t *testing.T) {
+	session := strings.Repeat("9f2a", 8)
+	msg := Message{Items: []Item{{
+		FindingID: 21,
+		Name:      "Verbose error page",
+		VulnClass: "info_disclosure",
+		Severity:  "high Bearer " + session,
+		Summary:   "the stack trace is returned",
+	}}}
+	title, _ := markdownBody(msg, 0)
+	if !strings.Contains(title, session) {
+		t.Fatalf("the raw severity no longer reaches the markdown body; the scrub below is not covering a real leak: %s", title)
+	}
+	clean := Sanitize(msg)
+	if strings.Contains(clean.Items[0].Severity, session) {
+		t.Fatalf("Sanitize left the credential in Severity: %q", clean.Items[0].Severity)
+	}
+	cleanMD, _ := markdownBody(clean, 0)
+	if strings.Contains(cleanMD, session) {
+		t.Fatalf("markdown body still carries the severity credential: %s", cleanMD)
+	}
+	body, err := renderWebhookBody("", clean)
+	if err != nil {
+		t.Fatalf("render webhook body: %v", err)
+	}
+	if strings.Contains(body, session) {
+		t.Fatalf("webhook payload still carries the severity credential: %s", body)
+	}
+}
+
 // The scrub must not touch the parts of a message that carry no target text.
 func TestSanitizeKeepsTheMessageShape(t *testing.T) {
 	msg := Message{Items: []Item{{

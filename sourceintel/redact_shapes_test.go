@@ -119,6 +119,10 @@ func TestRedactSecretsLeavesOrdinaryTextAlone(t *testing.T) {
 		"GET /api/v1/items?page=2&limit=50 HTTP/1.1",
 		"Set-Cookie is documented in RFC 6265",
 		"token bucket rate limiter",
+		// A scheme name is an ordinary word outside an Authorization header.
+		"token validation failed",
+		"digest and negotiate are header schemes",
+		"apikey rotation is scheduled nightly",
 	}
 	for _, in := range inputs {
 		if out := RedactSecrets(in); out != in {

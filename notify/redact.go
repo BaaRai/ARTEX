@@ -19,6 +19,10 @@ func Sanitize(m Message) Message {
 			it.Name = sourceintel.RedactSecrets(it.Name)
 			it.VulnClass = sourceintel.RedactSecrets(it.VulnClass)
 			it.Summary = sourceintel.RedactSecrets(it.Summary)
+			// Severity is free text from the model and an unknown value is echoed
+			// as the label, so it reaches both the Markdown title and the webhook
+			// payload as written.
+			it.Severity = sourceintel.RedactSecrets(it.Severity)
 			if len(it.Assets) > 0 {
 				assets := make([]string, len(it.Assets))
 				for j, a := range it.Assets {
