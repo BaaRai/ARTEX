@@ -1982,7 +1982,7 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
                     <TableCell className="text-xs tabular-nums">
                       {archiveDataTotal(archive).toLocaleString(intlLocale)}
                     </TableCell>
-                    <TableCell>
+                    <TableCell className="min-w-48 whitespace-normal">
                       <div className="flex min-w-0 flex-col gap-1.5">
                         <ArchiveStateBadge state={archive.state} />
                         {processing && <Progress value={archive.progress} />}
