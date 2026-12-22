@@ -1,0 +1,124 @@
+package server
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+const multilineSkill = `---
+name: demo
+description: |
+  Scans a target: finds things.
+
+  Use when: the operator asks.
+# pinned by legal
+license: MIT   # SPDX: id
+metadata:
+  author: someone
+  tags:
+    - one
+    - two: 2
+allowed-tools:
+- Bash
+- Read
+mcps:
+  - rea
+  # second: server
+  - nmap
+compatibility:  any
+---
+# Body
+
+key:value stays   
+---
+  indented
+`
+
+// frontmatterMap parses the frontmatter of md with a real YAML parser.
+func frontmatterMap(t *testing.T, md string) map[string]any {
+	t.Helper()
+	head, _, ok := strings.Cut(strings.TrimPrefix(md, "---"), "\n---")
+	if !ok {
+		t.Fatalf("no frontmatter in %q", md)
+	}
+	m := map[string]any{}
+	if err := yaml.Unmarshal([]byte(head), &m); err != nil {
+		t.Fatalf("invalid frontmatter: %v\n%s", err, head)
+	}
+	return m
+}
+
+// checkRewrite asserts that the fields in want hold their new value (nil means
+// removed), every other field is unchanged and the body is byte for byte.
+func checkRewrite(t *testing.T, in, out string, want map[string]any) {
+	t.Helper()
+	expect := frontmatterMap(t, in)
+	for k, v := range want {
+		if v == nil {
+			delete(expect, k)
+		} else {
+			expect[k] = v
+		}
+	}
+	if got := frontmatterMap(t, out); !reflect.DeepEqual(got, expect) {
+		t.Errorf("frontmatter = %#v\nwant %#v\n%s", got, expect, out)
+	}
+	_, wantBody, _ := strings.Cut(in[3:], "\n---")
+	if _, body, _ := strings.Cut(out[3:], "\n---"); body != wantBody {
+		t.Errorf("body = %q, want %q", body, wantBody)
+	}
+}
+
+func TestRewriteSkillFrontmatterMultiline(t *testing.T) {
+	str := func(s string) *string { return &s }
+	list := func(s ...string) *[]string { return &s }
+	cases := []struct {
+		name                                string
+		mcps                                *[]string
+		description, license, compatibility *string
+		want                                map[string]any
+	}{
+		{name: "license only", license: str("Apache-2.0"), want: map[string]any{"license": "Apache-2.0"}},
+		{name: "block description", description: str("Short: one line"), want: map[string]any{"description": "Short: one line"}},
+		{name: "list mcps", mcps: list("burp", "zap"), want: map[string]any{"mcps": "burp, zap"}},
+		{name: "remove mcps", mcps: list(), want: map[string]any{"mcps": nil}},
+		{name: "last entry", compatibility: str("linux"), want: map[string]any{"compatibility": "linux"}},
+	}
+	for _, crlf := range []bool{false, true} {
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				in := multilineSkill
+				if crlf {
+					in = strings.ReplaceAll(in, "\n", "\r\n")
+				}
+				out, err := rewriteSkillFrontmatter([]byte(in), c.mcps, c.description, c.license, c.compatibility)
+				if err != nil {
+					t.Fatal(err)
+				}
+				checkRewrite(t, in, string(out), c.want)
+				if !strings.Contains(string(out), "# pinned by legal") {
+					t.Errorf("comment lost:\n%s", out)
+				}
+				if crlf && strings.Count(string(out), "\n") != strings.Count(string(out), "\r\n") {
+					t.Errorf("mixed line endings: %q", out)
+				}
+			})
+		}
+	}
+}
+
+// Without any update the file must come back unchanged.
+func TestRewriteSkillFrontmatterNoChange(t *testing.T) {
+	for _, in := range []string{multilineSkill, "---\nname:demo\n---", "---\r\nname: demo\r\n---\r\nbody"} {
+		out, err := rewriteSkillFrontmatter([]byte(in), nil, nil, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(out) != in {
+			t.Errorf("rewrite = %q, want %q", out, in)
+		}
+	}
+}
