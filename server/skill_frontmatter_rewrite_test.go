@@ -1,6 +1,8 @@
 package server
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -231,7 +233,7 @@ func TestRewriteSkillFrontmatterRefusesUnsafeLayouts(t *testing.T) {
 // Values that are not plain text in YAML are quoted, so they read back as sent.
 func TestRewriteSkillFrontmatterQuotesValues(t *testing.T) {
 	in := "---\nname: demo\nlicense: MIT\n---\nbody\n"
-	for _, v := range []string{"- item", "-", "? x", "null", "~", "a: b", "---", "123", "true", "plain text", "Scans.\n\nUse when: \"asked\" <b>.", "a\r\nb"} {
+	for _, v := range []string{"- item", "-", "? x", "null", "~", "a: b", "---", "123", "true", "plain text", "Scans.\n\nUse when: \"asked\" <b>.", "a\r\nb", "a\u0085b: c\nd", "a\u2028b"} {
 		out, err := rewriteSkillFrontmatter([]byte(in), &[]string{"a:b", "c"}, &v, nil, nil)
 		if err != nil {
 			t.Errorf("%q: %v", v, err)
@@ -239,7 +241,7 @@ func TestRewriteSkillFrontmatterQuotesValues(t *testing.T) {
 		}
 		head, _, _ := strings.Cut(strings.TrimPrefix(string(out), "---\n"), "\n---\n")
 		var m map[string]any
-		if err := yaml.Unmarshal([]byte(head), &m); err != nil || m["description"] != v || m["mcps"] != "a:b, c" {
+		if err := yaml.Unmarshal([]byte(head), &m); err != nil || m["description"] != v || !reflect.DeepEqual(m["mcps"], []any{"a:b", "c"}) {
 			t.Errorf("%q: got %q, err %v\n%s", v, m, err, out)
 		}
 	}
@@ -255,5 +257,26 @@ func TestRewriteSkillFrontmatterAcceptsEmptyHeaderAndNaN(t *testing.T) {
 	out, err = rewriteSkillFrontmatter([]byte(in), nil, nil, &license, nil)
 	if err != nil || string(out) != strings.Replace(in, "MIT", license, 1) {
 		t.Errorf("NaN field: %q, %v", out, err)
+	}
+}
+
+// The skill loader must read back the names that were sent.
+func TestRewriteSkillFrontmatterMCPNamesSurviveTheLoader(t *testing.T) {
+	for _, names := range [][]string{{"rea"}, {"rea", "nmap"}, {"[rea]", "nmap"}, {"null", "a, b"}, {"it's", "a:b"}, {"[x]"}} {
+		out, err := rewriteSkillFrontmatter([]byte("---\nname: demo\ndescription: d\n---\nbody\n"), &names, nil, nil, nil)
+		if err != nil {
+			t.Errorf("%q: %v", names, err)
+			continue
+		}
+		dir := filepath.Join(t.TempDir(), "demo")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), out, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := verifySkillFile(dir, "demo", names); err != nil {
+			t.Errorf("%q: %v\n%s", names, err, out)
+		}
 	}
 }

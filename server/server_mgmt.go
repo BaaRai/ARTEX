@@ -20,6 +20,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1495,23 +1496,24 @@ func yamlScalar(s string) string {
 			return s
 		}
 	}
-	if strings.ContainsAny(s, "\r\n") { // single quotes would fold the line breaks
+	if strings.ContainsAny(s, "\r\n\u0085\u2028\u2029") { // single quotes would fold the line breaks
 		b, _ := json.Marshal(s) // a JSON string is a double-quoted YAML scalar
-		return string(b)
+		return strings.ReplaceAll(string(b), "\u0085", `\u0085`)
 	}
 	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
 }
 
-// yamlNameList renders names as one comma-separated scalar. It is quoted as a
-// whole when a name needs it: 'a', b is not valid YAML.
+// yamlNameList renders names as a comma-separated scalar, or as a YAML list when
+// a name needs quotes: the skill loader reads both, and keeps list items as written.
 func yamlNameList(names []string) string {
-	list := strings.Join(names, ", ")
-	for _, n := range names {
-		if yamlScalar(n) != n {
-			return yamlScalar(list)
-		}
+	quoted := make([]string, len(names))
+	for i, n := range names {
+		quoted[i] = yamlScalar(n)
 	}
-	return list
+	if slices.Equal(quoted, names) {
+		return strings.Join(names, ", ")
+	}
+	return "[" + strings.Join(quoted, ", ") + "]"
 }
 
 // verifySkillFile re-loads a written SKILL.md with the real skill parser and
@@ -1528,7 +1530,7 @@ func verifySkillFile(skillPath, wantName string, wantMCPs []string) error {
 		if s.Name != wantName {
 			return fmt.Errorf("parsed name %q != written %q (frontmatter did not parse; the name fell back to the directory)", s.Name, wantName)
 		}
-		if len(wantMCPs) > 0 && len(s.MCPs) != len(wantMCPs) {
+		if len(wantMCPs) > 0 && !slices.Equal(s.MCPs, wantMCPs) {
 			return fmt.Errorf("parsed mcps %v != written %v", s.MCPs, wantMCPs)
 		}
 		return nil
