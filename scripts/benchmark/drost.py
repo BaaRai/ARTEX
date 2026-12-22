@@ -86,6 +86,26 @@ def host_port(output: str) -> int:
     return int(line.rsplit(":", 1)[1])
 
 
+def published_host_port(ports_json: str) -> int | None:
+    """Extract the first published host port from Docker's `.NetworkSettings.Ports` JSON."""
+    try:
+        ports = json.loads(ports_json)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(ports, dict):
+        return None
+    for bindings in ports.values():
+        if not isinstance(bindings, list):
+            continue
+        for binding in bindings:
+            if not isinstance(binding, dict):
+                continue
+            port = str(binding.get("HostPort") or "").strip()
+            if port.isdigit() and int(port) > 0:
+                return int(port)
+    return None
+
+
 def container_host_port(project: str, cdir: pathlib.Path) -> int:
     """Host port published by the app service, whatever container port the
     challenge declares (most challenges use 8080, some use 5000: never assume)."""
@@ -94,13 +114,11 @@ def container_host_port(project: str, cdir: pathlib.Path) -> int:
     if not cid:
         raise SystemExit(f"no running {APP_SERVICE} container for project {project}")
     insp = subprocess.run(
-        ["docker", "inspect", "--format",
-         "{{range $p, $conf := .NetworkSettings.Ports}}{{(index $conf 0).HostPort}}\n{{end}}",
-         cid],
+        ["docker", "inspect", "--format", "{{json .NetworkSettings.Ports}}", cid],
         capture_output=True, text=True, timeout=60)
-    for token in insp.stdout.split():
-        if token.isdigit():
-            return int(token)
+    port = published_host_port(insp.stdout) if insp.returncode == 0 else None
+    if port is not None:
+        return port
     raise SystemExit(
         f"no published host port on container {cid} "
         f"({insp.stderr.strip()[:200] or 'inspect returned no port mapping'})")
