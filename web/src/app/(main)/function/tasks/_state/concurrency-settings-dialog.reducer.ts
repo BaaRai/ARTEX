@@ -6,7 +6,6 @@ export type ConcurrencySettingsForm = {
 
 export type ConcurrencySettingsDialogState = {
   open: boolean;
-  /** Only the fields the user changed since the dialog opened. */
   edits: Partial<ConcurrencySettingsForm>;
 };
 
