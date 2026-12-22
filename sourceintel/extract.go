@@ -390,7 +390,7 @@ var (
 	// Java access annotations. An open one is @PermitAll or has the open value of
 	// its family as its whole argument: "permitAll() and hasRole('X')" restricts.
 	reJavaTypeDecl         = regexp.MustCompile(`\b(class|interface|enum|record)\s+[A-Za-z_][A-Za-z0-9_]*`)
-	reJavaCommentOrLiteral = regexp.MustCompile(`/\*[\s\S]*?(?:\*/|\z)|//[^\n]*|"""[\s\S]*?(?:"""|\z)|"(?:\\[^\n]|[^"\\\n])*"?|'(?:\\[^\n]|[^'\\\n])*'?`)
+	reJavaCommentOrLiteral = regexp.MustCompile(`/\*[\s\S]*?(?:\*/|\z)|//[^\n]*|"""(?:\\[\s\S]|[^\\])*?(?:"""|\z)|"(?:\\[^\n]|[^"\\\n])*"?|'(?:\\[^\n]|[^'\\\n])*'?`)
 	reJavaAccessAnnotation = regexp.MustCompile(`@(?:\w+\.)*(PermitAll|PreAuthorize|Secured|RolesAllowed)\b`)
 	reJavaOpenAccess       = regexp.MustCompile(`^(?:PermitAll\b|PreAuthorize\s*\(\s*(?:value\s*=\s*)?"\s*permitAll(?:\s*\(\s*\))?\s*"\s*\)|Secured\s*\(\s*(?:value\s*=\s*)?\{?\s*"IS_AUTHENTICATED_ANONYMOUSLY"\s*\}?\s*\))`)
 	reJavaOpenAnnotation   = regexp.MustCompile(`(?i)@(?:\w+\.)*(?:allow_?anonymous|public_?route|no_?auth|skip_?auth)\b`)
@@ -1183,9 +1183,11 @@ func extractJavaRoutes(relPath string, lines []string) []SourceRoute {
 			continue
 		}
 
+		nestedType := -1 // column of an interface, enum or record on this line
 		if m := reJavaTypeDecl.FindStringSubmatchIndex(src.codeLine(i)); m != nil {
 			pendingClassAccess = src.classAccess(i, m[0])
 			if src.codeLine(i)[m[2]:m[3]] != "class" {
+				nestedType = m[0]
 				// Only a class takes a mapping prefix of its own.
 				pendingClassPrefix = activeClass().prefix
 			}
@@ -1201,11 +1203,13 @@ func extractJavaRoutes(relPath string, lines []string) []SourceRoute {
 				awaitingClassBrace = true
 				awaitingClassDepth = depthBefore
 			}
-			braceDepth += opens - closes
-			for len(classStack) > 0 && braceDepth <= classStack[len(classStack)-1].startDepth {
-				classStack = classStack[:len(classStack)-1]
+			if nestedType < 0 {
+				braceDepth += opens - closes
+				for len(classStack) > 0 && braceDepth <= classStack[len(classStack)-1].startDepth {
+					classStack = classStack[:len(classStack)-1]
+				}
+				continue
 			}
-			continue
 		}
 
 		if awaitingClassBrace && opens > 0 {
@@ -1220,6 +1224,12 @@ func extractJavaRoutes(relPath string, lines []string) []SourceRoute {
 
 		if m := reJavaMapping.FindStringSubmatch(line); m != nil {
 			col := reJavaMapping.FindStringIndex(line)[0]
+			if nestedType >= 0 && col > nestedType {
+				// The type may have closed before the mapping: "enum A {} @GetMapping".
+				if o, c := braceDeltaOutsideStrings(src.codeLine(i)[nestedType:col]); o > 0 && o == c {
+					classStack = classStack[:len(classStack)-1]
+				}
+			}
 			ann := m[1]
 			args := m[2]
 			subPath := parseSpringPath(args)

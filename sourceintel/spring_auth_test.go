@@ -446,6 +446,45 @@ public class OuterController {
 		},
 	},
 	{
+		name: "nested types on one line",
+		source: `@Secured("ROLE_ADMIN")
+public class OneLineController {
+    interface Marker {} @GetMapping("/after")
+    public void after() {}
+
+    interface Api { @GetMapping("/inside") String inside(); }
+
+    @GetMapping("/own")
+    public void own() {}
+}
+`,
+		want: map[string]string{
+			"GET /after":  AuthHintProtected,
+			"GET /inside": AuthHintUnknown,
+			"GET /own":    AuthHintProtected,
+		},
+	},
+	{
+		name: "escaped quotes in a text block",
+		source: `public class TextBlockController {
+    @Operation(description = """
+        Quote \"""
+        @Secured("ROLE_ADMIN")
+        """)
+    @GetMapping("/a")
+    public String a() { return ""; }
+
+    @Secured("ROLE_ADMIN")
+    @GetMapping("/b")
+    public String b() { return ""; }
+}
+`,
+		want: map[string]string{
+			"GET /a": AuthHintUnknown,
+			"GET /b": AuthHintProtected,
+		},
+	},
+	{
 		name:   "annotation names in JavaScript",
 		file:   "routes.js",
 		source: "app.get(\"/a\", describe(\"uses @Secured\"), handler);\n",

@@ -143,7 +143,7 @@ RE_JAVA_TYPE_DECL = re.compile(
     r"\b(class|interface|enum|record)\s+[A-Za-z_][A-Za-z0-9_]*"
 )
 RE_JAVA_COMMENT_OR_LITERAL = re.compile(
-    r"/\*[\s\S]*?(?:\*/|\Z)|//[^\n]*|\"\"\"[\s\S]*?(?:\"\"\"|\Z)|"
+    r"/\*[\s\S]*?(?:\*/|\Z)|//[^\n]*|\"\"\"(?:\\[\s\S]|[^\\])*?(?:\"\"\"|\Z)|"
     r"\"(?:\\[^\n]|[^\"\\\n])*\"?|'(?:\\[^\n]|[^'\\\n])*'?"
 )
 RE_JAVA_ACCESS_ANNOTATION = re.compile(
@@ -975,10 +975,12 @@ def extract_routes(lang: str, rel_path: str, lines: list[str]) -> list[dict[str,
             opens, closes = brace_delta_outside_strings(code_lines[i])
             depth_before = brace_depth
 
+            nested_type = -1  # column of an interface, enum or record on this line
             cm = RE_JAVA_TYPE_DECL.search(code_lines[i])
             if cm:
                 pending_class_access = src.class_access(i, cm.start())
                 if cm.group(1) != "class":
+                    nested_type = cm.start()
                     # Only a class takes a mapping prefix of its own.
                     pending_class_prefix = class_stack[-1][1] if class_stack else ""
                 if opens > 0:
@@ -988,10 +990,11 @@ def extract_routes(lang: str, rel_path: str, lines: list[str]) -> list[dict[str,
                 else:
                     awaiting_class_brace = True
                     awaiting_class_depth = depth_before
-                brace_depth = max(0, brace_depth + opens - closes)
-                while class_stack and brace_depth <= class_stack[-1][0]:
-                    class_stack.pop()
-                continue
+                if nested_type < 0:
+                    brace_depth = max(0, brace_depth + opens - closes)
+                    while class_stack and brace_depth <= class_stack[-1][0]:
+                        class_stack.pop()
+                    continue
 
             if awaiting_class_brace and opens > 0:
                 class_stack.append(
@@ -1002,6 +1005,12 @@ def extract_routes(lang: str, rel_path: str, lines: list[str]) -> list[dict[str,
 
             m = RE_JAVA_MAPPING.search(line)
             if m:
+                if 0 <= nested_type < m.start():
+                    # The type may have closed before the mapping:
+                    # "enum A {} @GetMapping".
+                    o, c = brace_delta_outside_strings(code_lines[i][nested_type : m.start()])
+                    if o > 0 and o == c:
+                        class_stack.pop()
                 ann, args = m.group(1), m.group(2) or ""
                 pa = RE_JAVA_PATH_ATTR.search(args)
                 qm = RE_JAVA_QUOTED.search(args)
