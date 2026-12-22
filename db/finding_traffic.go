@@ -74,6 +74,20 @@ func ValidTrafficRole(role string) bool {
 	return role == "baseline" || role == "proof" || role == "verification" || role == "supporting"
 }
 
+// proofBearingTrafficRole reports whether a binding role can prove a finding.
+// Baseline is the normal control exchange: it shows ordinary behaviour, so it
+// never proves the claimed vulnerability on its own. Supporting stays
+// proof-bearing because it is the default role for bindings recorded without
+// one. Unknown roles fail closed.
+func proofBearingTrafficRole(role string) bool {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "proof", "verification", "supporting":
+		return true
+	default:
+		return false
+	}
+}
+
 // ResponseStatus returns the captured HTTP status. A zero column falls back to
 // the status line in respHead, which is how older captures stored it.
 func ResponseStatus(status int, respHead string) int {
@@ -575,8 +589,10 @@ type FindingProofCheck struct {
 
 // VerifyFindingProofForNode recomputes from current finding_traffic_bindings
 // whether the finding for nodeID has at least one real bound traffic_ref whose
-// host matches the finding's linked assets. A finding without linked assets (or
-// whose assets carry no host) is never proven.
+// host matches the finding's linked assets. Only proof-bearing roles count:
+// a baseline (normal control) binding never proves a finding on its own, and
+// it is never reported among the matched proof traffic. A finding without
+// linked assets (or whose assets carry no host) is never proven.
 // Each bound traffic_ref's source_traffic_id must also exist in the live
 // capture store according to exchangeExists. A nil exchangeExists or any
 // lookup error fails closed by returning an error.
@@ -606,7 +622,7 @@ func (s *ExplorationStore) VerifyFindingProofForNode(
 	_ = json.Unmarshal(assetRaw, &assetIDs)
 
 	rows, err := s.db.QueryContext(ctx, `
-SELECT COALESCE(s.source_traffic_id,''), COALESCE(s.url,'')
+SELECT COALESCE(s.source_traffic_id,''), COALESCE(s.url,''), COALESCE(b.role,'')
 FROM finding_traffic_bindings b
 JOIN traffic_evidence_snapshots s ON s.id = b.snapshot_id
 WHERE b.finding_id = $1
@@ -618,11 +634,12 @@ ORDER BY b.position, b.id`, findingID)
 	type boundSnap struct {
 		trafficID string
 		rawURL    string
+		role      string
 	}
 	var snaps []boundSnap
 	for rows.Next() {
 		var bs boundSnap
-		if err := rows.Scan(&bs.trafficID, &bs.rawURL); err != nil {
+		if err := rows.Scan(&bs.trafficID, &bs.rawURL, &bs.role); err != nil {
 			return nil, err
 		}
 		snaps = append(snaps, bs)
@@ -700,7 +717,12 @@ ORDER BY b.position, b.id`, findingID)
 	var matched []string
 	missingInCapture := false
 	hostMismatch := false
+	sawProofBearing := false
 	for _, sn := range snaps {
+		if !proofBearingTrafficRole(sn.role) {
+			continue
+		}
+		sawProofBearing = true
 		tid := strings.TrimSpace(sn.trafficID)
 		if tid == "" {
 			missingInCapture = true
@@ -738,7 +760,9 @@ ORDER BY b.position, b.id`, findingID)
 		}, nil
 	}
 	reason := "finding has no verified bound traffic_ref"
-	if hostMismatch && !missingInCapture {
+	if !sawProofBearing {
+		reason = "finding has only baseline or non-proof traffic bound (baseline is the normal control exchange); bind proof, verification or supporting traffic to prove it"
+	} else if hostMismatch && !missingInCapture {
 		reason = "bound traffic host does not match any asset of the finding"
 	} else if missingInCapture {
 		reason = "bound traffic_ref does not exist in this task's capture"
