@@ -2,9 +2,11 @@ package traffic
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"strconv"
 	"strings"
 	"testing"
@@ -897,5 +899,45 @@ func TestRedactURLUserinfoUnparseablePassword(t *testing.T) {
 		if got := redactURLUserinfo(tc.in); got != tc.want {
 			t.Fatalf("redactURLUserinfo(%q) = %q, want %q", tc.in, got, tc.want)
 		}
+	}
+}
+
+// A capture keeps a compressed body as it crossed the wire, and the export
+// carries those bytes, so the import must index the decoded text as the
+// recorder does.
+func TestHARRoundTripKeepsCompressedBodySearchable(t *testing.T) {
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	if _, err := io.WriteString(zw, compressedPage); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	src, _ := openTraffic(t)
+	f := newFlow("api.example.com", "GET", "/passwd", nil, gz.Bytes())
+	f.Response.Header.Set("Content-Type", "text/html")
+	f.Response.Header.Set("Content-Encoding", "gzip")
+	src.record(f)
+	search := PageQuery{Body: "root:x:0", RespMin: -1, RespMax: -1}
+	if _, total, err := src.Page(search, 0, 10); err != nil || total != 1 {
+		t.Fatalf("body search before export: total=%d err=%v, want 1", total, err)
+	}
+
+	doc, _, err := src.ExportHAR(PageQuery{RespMin: -1, RespMax: -1}, HARExportOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst, _ := openTraffic(t)
+	if res, err := dst.ImportHAR(raw, HARImportOptions{}); err != nil || res.Imported != 1 {
+		t.Fatalf("ImportHAR = %+v, %v; want 1 imported", res, err)
+	}
+	if _, total, err := dst.Page(search, 0, 10); err != nil || total != 1 {
+		t.Fatalf("body search after import: total=%d err=%v, want 1", total, err)
 	}
 }
