@@ -328,7 +328,11 @@ func validateWireRequests(ctx context.Context, toolName string, reqs []wire.RawH
 			return fmt.Errorf("request %d: url is required", i)
 		}
 		if res := intercept.GateRenderedURL(ctx, toolName, req.URL); res.Code != "" {
-			return errors.New(guard.TargetBlockMessage(res))
+			msg := guard.TargetBlockMessage(res)
+			if toolName == "RawHTTP" && res.Code == intercept.TargetResolveFailed {
+				msg += "\nHint: if this hostname is an internal vhost behind a reverse proxy, keep url pinned to the external target origin and pass the internal hostname via desync_probe.smuggled_host or a Host header in raw_wire."
+			}
+			return errors.New(msg)
 		}
 		pol := SandboxEgressPolicy(ctx)
 		if pol == nil {
@@ -384,6 +388,17 @@ func wireErrString(err error) string {
 		return ""
 	}
 	return err.Error()
+}
+
+func rawHTTPHostMismatchHint(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "does not match URL host") {
+		msg += "\nHint: for vhost or smuggling probes with a different Host header, use raw_wire or desync_probe (keep url pinned to the external target origin and pass the vhost in smuggled_host or raw_wire)."
+	}
+	return msg
 }
 
 func rawWireMethodFromHead(head []byte) string {
@@ -555,7 +570,7 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 					return actool.Errorf("RawHTTP requires task traffic recording"), nil
 				}
 				if err := wire.ValidateRawSequence(reqs); err != nil {
-					return actool.Errorf(err.Error()), nil
+					return actool.Errorf(rawHTTPHostMismatchHint(err)), nil
 				}
 				// Lease acquisition happens only after input, shape, target,
 				// egress and wire-sequence validation, so a rejected sequence
@@ -664,7 +679,7 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 				return actool.Errorf("RawHTTP requires task traffic recording"), nil
 			}
 			if err := wire.ValidateRawSequence([]wire.RawHTTPRequest{req}); err != nil {
-				return actool.Errorf(err.Error()), nil
+				return actool.Errorf(rawHTTPHostMismatchHint(err)), nil
 			}
 			// Lease acquisition happens only after input, target and egress
 			// validation, so a rejected call never holds the host mutex lease.
