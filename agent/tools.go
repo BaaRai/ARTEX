@@ -2944,7 +2944,17 @@ func (t *ToolSet) steerWorkTool() actool.CoreTool {
 			if err := t.steerWork(id, a.Message); err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
-			return actool.Text(fmt.Sprintf("course-correction instruction injected into the work of intent %d (takes effect at its next step)", id)), nil
+			out := fmt.Sprintf("course-correction instruction injected into the work of intent %d (takes effect at its next step)", id)
+			// The intent now follows these chains too: without this they would be
+			// offered again while it runs, and never close if it ends negative.
+			for _, chain := range chainIDsIn(a.Message) {
+				if err := t.ts.AddSteeredChain(id, chain); err != nil {
+					out += fmt.Sprintf("; chain %s could not be attached to it: %v", chain, err)
+					continue
+				}
+				out += fmt.Sprintf("; it now carries chain %s", chain)
+			}
+			return actool.Text(out), nil
 		})
 }
 
