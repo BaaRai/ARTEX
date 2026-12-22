@@ -17,6 +17,7 @@ import (
 )
 
 var knowledgeSyncLocks sync.Map
+var knowledgeSyncQueue sync.Mutex
 
 type knowledgeSink struct {
 	store       *db.KnowledgeStore
@@ -278,15 +279,22 @@ func catalogSource(name string) (knowledge.SourceSpec, bool) {
 	return knowledge.SourceSpec{}, false
 }
 
-// syncKnowledgeSources runs enabled sources one at a time. Several catalog
-// archives are multi-gigabyte downloads, so parallel imports would compete for
-// disk bandwidth, database connections and memory.
-func (s *Server) syncKnowledgeSources(ctx context.Context, names []string) {
-	for _, name := range names {
-		if err := s.syncKnowledge(ctx, name); err != nil {
-			log.Printf("[knowledge] sync %s: %v", name, err)
-		}
+// syncKnowledgeSources queues one serialized source batch. Several catalog
+// archives are multi-gigabyte downloads, so overlapping queues would compete
+// for disk bandwidth, database connections and memory.
+func (s *Server) syncKnowledgeSources(ctx context.Context, names []string) bool {
+	if !knowledgeSyncQueue.TryLock() {
+		return false
 	}
+	go func() {
+		defer knowledgeSyncQueue.Unlock()
+		for _, name := range names {
+			if err := s.syncKnowledge(ctx, name); err != nil {
+				log.Printf("[knowledge] sync %s: %v", name, err)
+			}
+		}
+	}()
+	return true
 }
 
 func (s *Server) runKnowledgeSync(ctx context.Context) {
@@ -325,7 +333,9 @@ func (s *Server) refreshKnowledgeFeeds(ctx context.Context) {
 		}
 	}
 	if len(due) > 0 {
-		go s.syncKnowledgeSources(ctx, due)
+		if !s.syncKnowledgeSources(ctx, due) {
+			log.Printf("[knowledge] scheduled sync skipped because another source batch is running")
+		}
 	}
 }
 
@@ -388,18 +398,10 @@ func (s *Server) knowledgeSyncNow(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, "knowledge source is disabled or unavailable")
 		return
 	}
-	value, _ := knowledgeSyncLocks.LoadOrStore(name, &sync.Mutex{})
-	lock := value.(*sync.Mutex)
-	if !lock.TryLock() {
-		writeErr(w, http.StatusConflict, "knowledge source sync is already running")
+	if !s.syncKnowledgeSources(s.ctx, []string{name}) {
+		writeErr(w, http.StatusConflict, "another knowledge sync batch is already running")
 		return
 	}
-	go func() {
-		defer lock.Unlock()
-		if err := s.syncKnowledgeLocked(s.ctx, name); err != nil {
-			log.Printf("[knowledge] manual %s sync: %v", name, err)
-		}
-	}()
 	writeJSON(w, 202, map[string]string{"status": "queued", "source": name})
 }
 
@@ -425,7 +427,10 @@ func (s *Server) knowledgeSyncAll(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusAccepted, map[string]any{"status": "complete", "sources": 0})
 		return
 	}
-	go s.syncKnowledgeSources(s.ctx, names)
+	if !s.syncKnowledgeSources(s.ctx, names) {
+		writeErr(w, http.StatusConflict, "another knowledge sync batch is already running")
+		return
+	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"status": "queued", "sources": len(names)})
 }
 func (s *Server) knowledgeSearch(w http.ResponseWriter, r *http.Request) {
