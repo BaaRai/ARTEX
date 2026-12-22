@@ -88,6 +88,37 @@ def llm(base: str, key: str, model: str, user: str, max_tokens: int = 3000) -> s
         _untrusted(f"reviewer call failed: {exc}")
 
 
+def _find_prose_bracket_close(raw: str, start: int) -> int | None:
+    """Return index of matching ']' for balanced bracketed prose, or None if unclosed/nested."""
+    in_str = False
+    escaped = False
+    for i in range(start + 1, len(raw)):
+        ch = raw[i]
+        if in_str:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "[":
+            return None
+        elif ch == "]":
+            return i
+    return None
+
+
+def _contains_dict(value: object) -> bool:
+    if isinstance(value, dict):
+        return True
+    if isinstance(value, list):
+        return any(_contains_dict(item) for item in value)
+    return False
+
+
 def _extract_json_array(raw: str) -> list:
     decoder = json.JSONDecoder()
     candidates: list[list] = []
@@ -102,10 +133,15 @@ def _extract_json_array(raw: str) -> list:
         except RecursionError as exc:
             raise ValueError("deeply nested JSON in reviewer output") from exc
         except ValueError:
-            pos = idx + 1
+            close = _find_prose_bracket_close(raw, idx)
+            if close is None:
+                raise ValueError("malformed JSON array in reviewer output")
+            pos = close + 1
             continue
         if isinstance(value, list):
             if value and all(isinstance(x, dict) for x in value):
+                candidates.append(value)
+            elif _contains_dict(value):
                 candidates.append(value)
             elif fallback is None:
                 fallback = value
@@ -194,7 +230,7 @@ def main() -> None:
     else:
         try:
             report = pathlib.Path(args.report).read_text(encoding="utf-8")
-        except OSError as exc:
+        except (OSError, UnicodeDecodeError) as exc:
             raise SystemExit(f"failed to read report {args.report}: {exc}")
     if not report.strip():
         raise SystemExit("empty report")

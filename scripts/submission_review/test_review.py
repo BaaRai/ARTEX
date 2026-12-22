@@ -202,6 +202,32 @@ class ReviewValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "multiple JSON verdict arrays"):
             review.parse_verdicts(raw, require_all_checks=True)
 
+    def test_rejects_verdict_array_inside_unclosed_outer_array(self) -> None:
+        inner = json.dumps(_all_verdicts())
+        truncated = f'[ {{"check": "eligibility", "pass": false, "reason": "a]b"}}, {inner}'
+        with self.assertRaisesRegex(ValueError, "malformed JSON array"):
+            review.parse_verdicts(truncated, require_all_checks=True)
+
+    def test_rejects_nested_verdict_container_alongside_standalone_verdicts(self) -> None:
+        inner = _all_verdicts()
+        payload = json.dumps([{"check": "eligibility", "pass": False}, inner]) + "\n" + json.dumps(inner)
+        with self.assertRaisesRegex(ValueError, "multiple JSON verdict arrays"):
+            review.parse_verdicts(payload, require_all_checks=True)
+
+    def test_unreadable_non_utf8_report_exits_cleanly(self) -> None:
+        bad_report = self.tmp / "bad.md"
+        bad_report.write_bytes(b"\xff\xfe\x00invalid")
+        argv = ["review.py", "--report", str(bad_report), "--rules", str(self.rules_path)]
+        env = {
+            "REVIEW_API": "https://api.example.test",
+            "REVIEW_API_KEY": "test-key",
+            "REVIEW_MODEL": "reviewer-model",
+        }
+        with mock.patch.object(review.sys, "argv", argv), mock.patch.dict(review.os.environ, env, clear=True):
+            with self.assertRaises(SystemExit) as cm:
+                review.main()
+        self.assertIn("failed to read report", str(cm.exception))
+
     def test_deeply_nested_unclosed_brackets_raises_value_error(self) -> None:
         with mock.patch.object(
             review.json.JSONDecoder,
