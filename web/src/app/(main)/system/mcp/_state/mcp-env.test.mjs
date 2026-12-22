@@ -1,4 +1,4 @@
-import { parseMcpEnv } from "./mcp-env.ts";
+import { envToText, parseMcpEnv } from "./mcp-env.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -36,4 +36,22 @@ test("a header value the server cannot send is reported", () => {
 test("a key named __proto__ reaches the request body", () => {
   const parsed = parseMcpEnv("__proto__=a\nFOO=b", "stdio");
   assert.equal(JSON.stringify(parsed), '{"ok":true,"env":{"__proto__":"a","FOO":"b"}}');
+});
+
+test("stored values load as one KEY=VALUE per line and parse back", () => {
+  const env = { API_KEY: "xxxx", FOO: "a=b", EMPTY: "" };
+  assert.equal(envToText(env), "API_KEY=xxxx\nFOO=a=b\nEMPTY=");
+  assert.deepEqual(parseMcpEnv(envToText(env), "stdio"), { ok: true, env });
+  assert.equal(envToText(undefined), "");
+});
+
+test("a stored value with a line break is reported, not split into two entries", () => {
+  for (const lineBreak of ["\n", "\r\n", "\r"]) {
+    const text = envToText({ FIRST: "1", FOO: `a${lineBreak}BAR=b`, LAST: "2" });
+    for (const transport of ["stdio", "http"]) {
+      assert.deepEqual(parseMcpEnv(text, transport), { ok: false, line: 3 });
+      assert.deepEqual(parseMcpEnv(`${text}\nNEW=3`, transport), { ok: false, line: 3 });
+    }
+  }
+  assert.deepEqual(parseMcpEnv(envToText({ FOO: "a\n" }), "stdio"), { ok: false, line: 2 });
 });
