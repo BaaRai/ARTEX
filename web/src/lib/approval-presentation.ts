@@ -10,7 +10,7 @@ const titlePrefix = "Title: ";
 export function approvalTitle(row: ApprovalPresentationRow | null | undefined, fallbackTool = ""): string {
   const first = row?.reason?.split("\n", 1)[0]?.trim();
   if (first?.startsWith(titlePrefix) && first.length > titlePrefix.length) return first.slice(titlePrefix.length);
-  const tool = row?.tool_name || fallbackTool;
+  const tool = (row?.tool_name ? row.tool_name : undefined) ?? fallbackTool;
   switch (tool) {
     case "Bash":
     case "shell_open":

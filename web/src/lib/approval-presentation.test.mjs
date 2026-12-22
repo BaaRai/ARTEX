@@ -1,6 +1,6 @@
+import { approvalReason, approvalTitle } from "./approval-presentation.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { approvalReason, approvalTitle } from "./approval-presentation.ts";
 
 test("promotes a structured title and removes it from the reason body", () => {
   const reason = "Title: Review HTTP request to api.example.test:443\nAction: Send an HTTP request.\nReason: Approval is required.";
