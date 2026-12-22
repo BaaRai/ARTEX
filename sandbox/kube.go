@@ -513,8 +513,6 @@ func (b *KubernetesBackend) Recover(ctx context.Context) (int, error) {
 			cp := *cur
 			kt = &cp
 		}
-		kt.generation = rand.Text()
-		b.tasks[tid] = kt
 		switch p.Metadata.Labels[LabelComponent] {
 		case ComponentWorker:
 			kt.workerPod, kt.workerUID = p.Metadata.Name, p.Metadata.UID
@@ -523,6 +521,8 @@ func (b *KubernetesBackend) Recover(ctx context.Context) (int, error) {
 			kt.proxyPod, kt.proxyUID = p.Metadata.Name, p.Metadata.UID
 			kt.scopeHash = p.Metadata.Annotations[AnnotationScope]
 		}
+		kt.generation = workerGeneration("kube", kt.workerUID)
+		b.tasks[tid] = kt
 	}
 	return len(b.tasks), nil
 }
@@ -1050,7 +1050,7 @@ func (b *KubernetesBackend) setTask(taskID string, kt *kubeTask) {
 	if kt == nil {
 		delete(b.tasks, taskID)
 	} else {
-		kt.generation = rand.Text()
+		kt.generation = workerGeneration("kube", kt.workerUID)
 		b.tasks[taskID] = kt
 	}
 }

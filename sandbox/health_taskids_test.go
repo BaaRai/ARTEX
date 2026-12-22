@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -143,5 +144,48 @@ func TestIdleReapDelayedDelete(t *testing.T) {
 		f, srv := newFakeKubeAPI(t)
 		b := newTestKubeBackend(t, f, srv)
 		check(t, b, func(worker string) { b.setTask("42", &kubeTask{taskID: "42", workerPod: worker}) })
+	})
+}
+
+func TestIdleReapGenerationSurvivesRecovery(t *testing.T) {
+	check := func(t *testing.T, recoverGeneration func(string) string) {
+		t.Helper()
+		first := recoverGeneration("original")
+		if !strings.HasPrefix(first, "worker-") || strings.Contains(first, "original") || recoverGeneration("original") != first {
+			t.Error("re-adopting the same worker must retain its opaque identity")
+		}
+		if recoverGeneration("replacement") == first {
+			t.Error("different workers shared an identity")
+		}
+	}
+	t.Run("docker", func(t *testing.T) {
+		check(t, func(id string) string {
+			b := newFakeDockerBackend(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_ = json.NewEncoder(w).Encode([]any{map[string]any{"Id": id, "Labels": map[string]string{
+					LabelManagedBy: ManagedByRunner, LabelTask: "42", LabelComponent: ComponentWorker,
+				}}})
+			}))
+			if n, err := b.Recover(t.Context()); err != nil || n != 1 {
+				t.Fatalf("recovery: n=%d err=%v", n, err)
+			}
+			_, generations := b.taskInventory()
+			return generations["42"]
+		})
+	})
+	t.Run("kubernetes", func(t *testing.T) {
+		check(t, func(uid string) string {
+			f, srv := newFakeKubeAPI(t)
+			name := "artex-w-" + kubeTaskHash("42") + "-0a0b0c"
+			f.objs["pods"][name] = map[string]any{"metadata": map[string]any{
+				"name": name, "uid": uid, "annotations": map[string]any{AnnotationTaskID: "42"},
+				"labels": map[string]any{LabelManagedBy: ManagedByRunner, LabelComponent: ComponentWorker, LabelTaskHash: kubeTaskHash("42")},
+			}}
+			b := newTestKubeBackend(t, f, srv)
+			if n, err := b.Recover(t.Context()); err != nil || n != 1 {
+				t.Fatalf("recovery: n=%d err=%v", n, err)
+			}
+			_, generations := b.taskInventory()
+			return generations["42"]
+		})
 	})
 }

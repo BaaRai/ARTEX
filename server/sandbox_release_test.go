@@ -870,7 +870,7 @@ func TestIdleReapPanelRestart(t *testing.T) {
 	}
 	// A new runner generation also confirms that the old request can no longer
 	// touch this task, even though its ID is still present after a restart.
-	client.health.TaskGenerations[task.ID] = "replacement"
+	client.health.TaskGenerations[task.ID] = "worker-replacement"
 	if err := replacement.checkSandboxCleanup(task.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -935,13 +935,80 @@ func TestIdleReapReplacementGetsNewGrace(t *testing.T) {
 			client.deleteErr = nil
 		}
 		before := len(client.deletedIDs())
-		client.health.TaskGenerations["44"] = "replacement"
+		client.health.TaskGenerations["44"] = "worker-replacement"
 		s.reapStaleSandboxes(s.ctx)
 		if len(client.deletedIDs()) != before {
 			t.Errorf("lost=%t: replacement inherited a cleanup", lost)
 		}
 		if _, pending := s.pendingReaps.Load("44"); pending {
 			t.Error("replacement still gated by old cleanup")
+		}
+	}
+}
+
+func TestIdleReapDoesNotRepeatTerminalDelete(t *testing.T) {
+	s, client := pausedReapFixture(t, "45")
+	s.m.tasks["46"] = newTestTaskHandle("46", "done")
+	client.health.TaskIDs = append(client.health.TaskIDs, "46")
+	client.health.TaskGenerations["46"] = "worker"
+	client.health.Workers = 2
+	client.deleteErr = io.EOF
+	s.reapStaleSandboxes(s.ctx)
+	client.deleteErr = nil
+	s.pausedSandboxSeen.Store("45", sandboxIdleWindow{"first", time.Now().Add(-2 * time.Hour)})
+	s.reapStaleSandboxes(s.ctx)
+	if got := client.deletedIDs(); len(got) != 2 || got[0] != "46" || got[1] != "45" {
+		t.Fatalf("expected one startup terminal delete and one periodic paused delete, got %v", got)
+	}
+}
+
+func TestIdleReapConflictKeepsMarker(t *testing.T) {
+	s, client := pausedReapFixture(t, "47")
+	client.deleteErr = sandbox.ErrDockerUnavailable // HTTP 409 after partial removal
+	s.pausedSandboxSeen.Store("47", sandboxIdleWindow{"first", time.Now().Add(-2 * time.Hour)})
+	s.reapStaleSandboxes(s.ctx)
+	if err := s.checkSandboxCleanup("47"); !errors.Is(err, errSandboxCleanupPending) {
+		t.Fatalf("backend conflict allowed admission: %v", err)
+	}
+	// Recovery may find only a proxy. Its new token does not prove that
+	// the failed removal finished.
+	client.health.TaskGenerations["47"] = "residual"
+	if err := s.checkSandboxCleanup("47"); !errors.Is(err, errSandboxCleanupPending) {
+		t.Fatal("residual resources cleared the marker")
+	}
+	client.deleteErr = nil
+	s.reapStaleSandboxes(s.ctx)
+	if len(client.deletedIDs()) != 2 || s.checkSandboxCleanup("47") != nil {
+		t.Fatal("successful cleanup did not settle the pending marker")
+	}
+}
+
+func TestIdleReapIntentConflictPreservesHistory(t *testing.T) {
+	s, task, _, _ := newArchiveSandboxFixture(t)
+	task.updateLifecycle(func(st *taskLifecycleState) { st.Paused = true })
+	s.sandboxClient = &recordingSandboxClient{health: sandbox.HealthResponse{OK: true, Docker: true, Workers: 1, TaskIDs: []string{task.ID}}}
+	s.pendingReaps.Store(task.ID, "pending")
+	id, err := task.Store.AddIntent(map[string]any{"summary": "history"}, 1, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, handler := range []http.HandlerFunc{s.rerunIntent, s.rerunBlocked} {
+		if _, err := s.m.pg.Exec(`UPDATE exploration_nodes SET state='blocked', blocked_reason='unavailable',
+			completed_at='2020-01-01T00:00:00Z' WHERE id=$1`, id); err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/", nil)
+		req.SetPathValue("id", task.ID)
+		req.SetPathValue("iid", i64s(id))
+		rec := httptest.NewRecorder()
+		handler(rec, req)
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "sandbox cleanup") || s.engine.inflightCount(task.ID) != 0 {
+			t.Errorf("expected cleanup conflict without a pending operation, got HTTP %d", rec.Code)
+		}
+		var unchanged bool
+		if err := s.m.pg.QueryRow(`SELECT state='blocked' AND blocked_reason='unavailable'
+			AND completed_at='2020-01-01T00:00:00Z' FROM exploration_nodes WHERE id=$1`, id).Scan(&unchanged); err != nil || !unchanged {
+			t.Errorf("rejected request rewrote intent history: %v", err)
 		}
 	}
 }

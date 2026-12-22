@@ -311,11 +311,11 @@ func (s *Server) reapPausedSandboxIfIdle(ctx context.Context, taskID, generation
 }
 
 // Only clear a fresh marker when we know the request could not have started
-// cleanup. EOF, resets and canceled requests can leave the runner working.
+// cleanup. Even HTTP 409 can follow a partial backend removal.
 func reapRejected(err error) bool {
 	var op *net.OpError
 	return errors.Is(err, sandbox.ErrBadRequest) || errors.Is(err, sandbox.ErrUnauthorized) ||
-		errors.Is(err, sandbox.ErrDockerUnavailable) || (errors.As(err, &op) && op.Op == "dial")
+		(errors.As(err, &op) && op.Op == "dial")
 }
 
 const reapKeyPrefix = "sandbox-reap:"
@@ -371,7 +371,7 @@ func (s *Server) finishPendingReap(ctx context.Context, taskID string, token any
 // Legacy markers and runners without a generation still need confirmed absence.
 func replacedSandbox(token any, current string) bool {
 	_, target, _ := strings.Cut(token.(string), ":")
-	return target != "" && current != "" && target != current
+	return target != "" && target != current && sandbox.IsWorkerGeneration(current)
 }
 
 // Check the runner outside shared locks, while the task is protected by
@@ -465,6 +465,10 @@ func (s *Server) startStaleSandboxReap() {
 }
 
 func (s *Server) reapStaleSandboxes(ctx context.Context) {
+	// Only the startup sweep handles terminal tasks and orphans. A periodic
+	// pass must never repeat their unconditional delete after a lost reply.
+	startup := false
+	s.startupSandboxSweep.Do(func() { startup = true })
 	if err := s.restorePendingReaps(ctx); err != nil {
 		log.Printf("[sandbox] skip sweep: cannot restore pending cleanups: %v", err)
 		return
@@ -499,16 +503,13 @@ func (s *Server) reapStaleSandboxes(ctx context.Context) {
 	}
 
 	candidates := health.TaskIDs
-	// Older runners only report a worker count. Preserve the one-time
-	// terminal sweep without probing every historical task on each tick.
-	if !hasSandboxInventory(health) && s.m != nil {
-		s.legacySandboxSweep.Do(func() {
-			for _, t := range s.m.List() {
-				if isTerminalStatus(t.lifecycleSnapshot().Status) {
-					candidates = append(candidates, t.ID)
-				}
+	// Older runners only report a worker count.
+	if startup && !hasSandboxInventory(health) && s.m != nil {
+		for _, t := range s.m.List() {
+			if isTerminalStatus(t.lifecycleSnapshot().Status) {
+				candidates = append(candidates, t.ID)
 			}
-		})
+		}
 	}
 	for _, tid := range candidates {
 		if ctx.Err() != nil {
@@ -517,7 +518,7 @@ func (s *Server) reapStaleSandboxes(ctx context.Context) {
 		// Re-check live task state right before each Delete so a task revived
 		// while earlier candidates were deleting keeps its sandbox. The final
 		// check and Delete run under the task's sandbox lifecycle lock.
-		if s.canReapTaskSandbox(tid) {
+		if startup && s.canReapTaskSandbox(tid) {
 			s.clearPausedSandboxSeen(tid)
 			s.reapSandboxIfEligible(ctx, tid, s.canReapTaskSandbox)
 			continue

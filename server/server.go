@@ -158,11 +158,11 @@ type Server struct {
 	// pausedSandboxSeen records when the sandbox reaper first observed a paused
 	// task's sandbox as idle (taskID -> sandboxIdleWindow), so it can be released after a
 	// grace period while keeping recently paused tasks warm.
-	pausedSandboxSeen  sync.Map
-	legacySandboxSweep sync.Once
-	pendingReaps       sync.Map // task ID -> cleanup token in scheduler_state
-	reapRestoreMu      sync.Mutex
-	reapsRestored      bool
+	pausedSandboxSeen   sync.Map
+	startupSandboxSweep sync.Once
+	pendingReaps        sync.Map // task ID -> cleanup token in scheduler_state
+	reapRestoreMu       sync.Mutex
+	reapsRestored       bool
 
 	// triggerQ buffers P3 trigger fires PER AGENT. A per-agent "pump" launches runs up
 	// to a concurrency limit derived from the agent's policy: serial → limit 1 (+ optional
@@ -1725,6 +1725,10 @@ func (s *Server) rerunIntent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.engine.decInflight(t.ID)
+	if err := s.checkSandboxCleanup(t.ID); err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
 	before, err := t.Store.GetNode(iid)
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -1764,6 +1768,10 @@ func (s *Server) rerunBlocked(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.engine.decInflight(t.ID)
+	if err := s.checkSandboxCleanup(t.ID); err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
 	intents, err := t.Store.ListByKind(db.KindIntent, 1000000)
 	if err != nil {
 		writeErr(w, 500, err.Error())

@@ -106,7 +106,7 @@ const captureCAFile = "ca.pem"
 var captureEnvNames = []string{"SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS"}
 
 type taskContainers struct {
-	generation string                   // protected by b.mu, assigned on the first inventory
+	generation string                   // protected by b.mu
 	mcps       map[string]*mcpContainer // protected by cleanupMu
 	mcpEpoch   uint64                   // protected by mu; invalidates calls arriving before pause/delete
 	taskID     string
@@ -440,7 +440,7 @@ func (b *DockerBackend) taskInventory() ([]string, map[string]string) {
 	generations := make(map[string]string, len(b.tasks))
 	for id, task := range b.tasks {
 		if task.generation == "" {
-			task.generation = rand.Text()
+			task.generation = workerGeneration("docker", "")
 		}
 		ids = append(ids, id)
 		generations[id] = task.generation
@@ -490,6 +490,7 @@ func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
 		switch c.Labels[LabelComponent] {
 		case ComponentWorker:
 			tc.workerID = c.ID
+			tc.generation = workerGeneration("docker", c.ID)
 			tc.workerCapture = c.Labels[labelCaptureCA] == "1"
 			tc.workerRecovered = true
 			tc.workerLandlock = c.Labels[LabelLandlock]
@@ -1886,7 +1887,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 		}
 		b.mu.Lock()
 		tc.workerID = wid
-		tc.generation = "" // a replacement must not inherit an outstanding cleanup
+		tc.generation = workerGeneration("docker", wid)
 		b.mu.Unlock()
 		tc.workerCapture = withCapture
 		tc.workerExtraHosts = extraHostsHash
