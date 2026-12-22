@@ -110,30 +110,28 @@ func sameSiteHost(targetHost, linkHost string) bool {
 // canonicalLinkHref returns the href of the first <link rel=canonical> of an HTML
 // body, or "". Markup inside comments and scripts does not count.
 func canonicalLinkHref(body string) string {
-	z := html.NewTokenizer(strings.NewReader(body))
-	for {
-		switch z.Next() {
-		case html.ErrorToken:
-			return ""
-		case html.StartTagToken, html.SelfClosingTagToken:
-			tok := z.Token()
-			if tok.Data != "link" {
-				continue
-			}
-			var rel, href string
-			for _, a := range tok.Attr {
-				switch a.Key {
-				case "rel":
-					rel = a.Val
-				case "href":
-					href = strings.TrimSpace(a.Val)
-				}
-			}
-			if href != "" && slices.ContainsFunc(strings.Fields(rel), func(r string) bool { return strings.EqualFold(r, "canonical") }) {
-				return href
+	doc, err := html.Parse(strings.NewReader(body))
+	if err != nil {
+		return ""
+	}
+	for n := range doc.Descendants() {
+		if n.Type != html.ElementNode || n.Data != "link" {
+			continue
+		}
+		var rel, href string
+		for _, a := range n.Attr {
+			switch a.Key {
+			case "rel":
+				rel = a.Val
+			case "href":
+				href = strings.TrimSpace(a.Val)
 			}
 		}
+		if href != "" && slices.ContainsFunc(strings.Fields(rel), func(r string) bool { return strings.EqualFold(r, "canonical") }) {
+			return href
+		}
 	}
+	return ""
 }
 
 // scanFingerprintLinks collects the links of a response body and picks the

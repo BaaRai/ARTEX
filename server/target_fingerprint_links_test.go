@@ -106,6 +106,19 @@ func TestScanFingerprintLinksAlternateHost(t *testing.T) {
 			wantLink: "https://main.example.test/",
 		},
 		{
+			name:     "canonical_link_after_a_self_closing_svg_title",
+			rootHost: "edge.example.com",
+			body:     `<svg><title/></svg><link rel="canonical" href="https://main.example.test/">`,
+			wantHost: "main.example.test",
+			wantLink: "https://main.example.test/",
+		},
+		{
+			name:     "canonical_link_in_a_script",
+			rootHost: "edge.example.com",
+			body:     `<script>var s = '<link rel="canonical" href="https://main.example.test/">'</script>`,
+			wantLink: "https://main.example.test/",
+		},
+		{
 			name:     "canonical_among_rel_values",
 			rootHost: "edge.example.com",
 			body:     `<LINK REL="shortlink Canonical" HREF="https://main.example.test/" />`,
