@@ -983,6 +983,18 @@ func isCookieKeyByte(c byte) bool {
 	return c == '_' || c == '-' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 }
 
+// portThenPath reports whether value is a port with an optional path, the shape
+// a URL authority leaves behind ("8080/api"). A secret that merely contains a
+// slash, such as "abc/def", is not that shape and is still redacted.
+func portThenPath(value string) bool {
+	i := 0
+	for i < len(value) && value[i] >= '0' && value[i] <= '9' {
+		i++
+	}
+	// A port has at most five digits; a longer run of digits is a secret.
+	return i > 0 && i <= 5 && (i == len(value) || value[i] == '/')
+}
+
 // redactKeyValueAssignments redacts "key=value" and "key: value" pairs, and
 // leaves alone the shapes where the key is only a word that happens to appear:
 // a URL authority ("http://token:8080/api"), a value that carries a path, and a
@@ -996,7 +1008,7 @@ func redactKeyValueAssignments(s string) string {
 		if m[0] > 0 && s[m[0]-1] == '/' {
 			continue
 		}
-		if strings.ContainsAny(value, "/") || strings.ContainsAny(value, "\"'") {
+		if portThenPath(value) || strings.ContainsAny(value, "\"'") {
 			continue
 		}
 		b.WriteString(s[last:m[0]])

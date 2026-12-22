@@ -1181,6 +1181,10 @@ func TestRedactSignalTextFieldBoundaries(t *testing.T) {
 		// A URL authority and a diagnostic are not assignments.
 		{in: "http://token:8080/api", want: "http://token:8080/api"},
 		{in: `unrecognized token: "'foo`, want: `unrecognized token: "'foo`},
+		// A secret that merely contains a slash is still an assignment; only a
+		// port with an optional path is left alone.
+		{in: "token=abc/def", want: "token=[REDACTED]"},
+		{in: "token:8080/api", want: "token:8080/api"},
 		// A purely numeric secret is still redacted.
 		{in: "session_id=482910", want: "session_id=[REDACTED]"},
 		// A hyphenated JSON key is the same key.
