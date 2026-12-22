@@ -556,8 +556,9 @@ var (
 	// and port, not an assignment.
 	reSigKVRedact = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|api[-_]?key|access_?key|auth_?token|refresh_?token|access_?token|session(?:_?id)?|token|credential|cookie|jwt|csrf(?:_?token)?|xsrf(?:_?token)?)[ \t]*[:=][ \t]*([^\s&;|,"')]*[^\s&;|,"')\d][^\s&;|,"')]*|\d{6,})`)
 	// A quoted value may sit on the line below its label. Only a quote can follow,
-	// so this cannot swallow the next field.
-	reSigQuotedKV  = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|api[-_]?key|access_?key|auth_?token|refresh_?token|access_?token|session(?:_?id)?|token|credential|cookie|jwt|csrf(?:_?token)?|xsrf(?:_?token)?)[ \t]*[:=][ \t]*(?:\r?\n[ \t]*)?(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')`)
+	// so this cannot swallow the next field. The value is a capture group of its
+	// own so that redactQuotedAssignments can tell a value from a quoted fragment.
+	reSigQuotedKV  = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|api[-_]?key|access_?key|auth_?token|refresh_?token|access_?token|session(?:_?id)?|token|credential|cookie|jwt|csrf(?:_?token)?|xsrf(?:_?token)?)[ \t]*[:=][ \t]*(?:\r?\n[ \t]*)?("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')`)
 	reSigJSONField = regexp.MustCompile(`(?i)"([a-z0-9_-]*(?:password|passwd|pwd|secret|api[-_]?key|access_?key|auth_?token|refresh_?token|access_?token|session(?:_?id)?|token|credential|authorization|cookie|jwt|csrf|xsrf)[a-z0-9_-]*)"\s*:\s*"(?:[^"\\]|\\.)*"`)
 )
 
@@ -1023,6 +1024,30 @@ func redactKeyValueAssignments(s string) string {
 	return b.String()
 }
 
+// redactQuotedAssignments redacts a quoted value that follows a secret label.
+// A quoted span whose own text opens with a quote is a quoted fragment, the
+// shape an SQL error leaves behind ("unrecognized token: \"'foo\""), not a
+// value: it names the offending token, so it stays readable.
+func redactQuotedAssignments(s string) string {
+	var b strings.Builder
+	last := 0
+	for _, m := range reSigQuotedKV.FindAllStringSubmatchIndex(s, -1) {
+		value := s[m[4]:m[5]]
+		if len(value) > 2 && (value[1] == '\'' || value[1] == '"') {
+			continue
+		}
+		b.WriteString(s[last:m[2]])
+		b.WriteString(s[m[2]:m[3]])
+		b.WriteString("=[REDACTED]")
+		last = m[1]
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
 func redactSignalText(s string) string {
 	if s == "" {
 		return ""
@@ -1041,7 +1066,7 @@ func redactSignalText(s string) string {
 	s = reSigJSONField.ReplaceAllString(s, `"$1":"[REDACTED]"`)
 	s = reSigCookieField.ReplaceAllString(s, "$1=[REDACTED]")
 	s = redactInlineCookieFields(s)
-	s = reSigQuotedKV.ReplaceAllString(s, "$1=[REDACTED]")
+	s = redactQuotedAssignments(s)
 	if strings.Contains(s, "eyJ") {
 		s = reSigJWTInline.ReplaceAllString(s, "[REDACTED]")
 	}

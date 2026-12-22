@@ -1180,7 +1180,12 @@ func TestRedactSignalTextFieldBoundaries(t *testing.T) {
 		{in: "Set-Cookie: sid=secret123; Expires=Wed, 21 Oct 2026 07:28:00 GMT; Path=/", want: "Set-Cookie=[REDACTED]"},
 		// A URL authority and a diagnostic are not assignments.
 		{in: "http://token:8080/api", want: "http://token:8080/api"},
-		{in: `unrecognized token: "'foo`, want: `unrecognized token: "'foo`},
+		{in: `unrecognized token: "'foo"`, want: `unrecognized token: "'foo"`},
+		{in: `sqlite3.OperationalError: unrecognized token: "'foo"`, want: `sqlite3.OperationalError: unrecognized token: "'foo"`},
+		{in: "upstream http://token:8080/api failed", want: "upstream http://token:8080/api failed"},
+		{in: "https://token:8443/api", want: "https://token:8443/api"},
+		// The same labels in a header block are assignments and still go.
+		{in: `token: "abcdef123456"`, want: "token=[REDACTED]"},
 		// A secret that merely contains a slash is still an assignment; only a
 		// port with an optional path is left alone.
 		{in: "token=abc/def", want: "token=[REDACTED]"},
