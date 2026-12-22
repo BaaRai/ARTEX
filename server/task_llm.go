@@ -272,6 +272,12 @@ func (r *taskLLMRuntime) currentFor(ctx context.Context) (taskLLMSelection, erro
 // the caller. If failover switches profiles, the change takes effect on the next
 // agent run (a fresh Session is built per run in captureRun).
 func (r *taskLLMRuntime) activeCfg() (agent.Config, bool) {
+	return r.activeCfgFor(context.Background())
+}
+
+// activeCfgFor is activeCfg for a run whose ctx may pin a chain profile; it
+// honors the pin under the same condition as currentFor.
+func (r *taskLLMRuntime) activeCfgFor(ctx context.Context) (agent.Config, bool) {
 	taskNum, err := parseTaskID(r.taskID)
 	if err != nil {
 		return agent.Config{}, false
@@ -284,7 +290,11 @@ func (r *taskLLMRuntime) activeCfg() (agent.Config, bool) {
 		return cfg, true
 	}
 	if len(pt.LLMProfileIDs) > 0 && pt.ActiveLLMProfileID != nil {
-		if _, cfg, ok := r.s.providerForProfile(*pt.ActiveLLMProfileID); ok {
+		id := *pt.ActiveLLMProfileID
+		if pin, ok := llmProfilePinFrom(ctx); ok && slices.Contains(pt.ReadyLLMProfileIDs, pin) {
+			id = pin
+		}
+		if _, cfg, ok := r.s.providerForProfile(id); ok {
 			return cfg, true
 		}
 	}

@@ -12,6 +12,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/llmpool"
 )
 
 type goalSpec struct {
@@ -441,17 +442,21 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
 	s.engine.BeginLLMCall(t.ID)
 	goalRuntime := s.agentsForTask(t).runtime
-	decomposed, err := agent.DecomposeGoalsWithProvider(ctx, goalRuntime, s.m.dir, t.Goal, t.Description, as, t.Store, taskID, goalRuntime.nonStreaming(), goalRuntime.maxTokens(), ssrfVerificationGuidance(s.m.pg), emit)
-	if errors.Is(err, agent.ErrGoalDecompositionRefused) && ctx.Err() == nil {
-		// The provider declined the request and produced nothing, so no tool
-		// ran. Rerun the decomposition once on the next provider, if any.
+	decompose := func(ctx context.Context, rt *taskLLMRuntime) ([]agent.GoalSpec, error) {
+		cfg, ok := rt.activeCfgFor(ctx) // the same profile currentFor(ctx) sends the request to
+		return agent.DecomposeGoalsWithProvider(ctx, rt, s.m.dir, t.Goal, t.Description, as, t.Store, taskID, ok && !cfg.Stream, cfg.MaxTokens, ssrfVerificationGuidance(s.m.pg), emit)
+	}
+	decomposed, err := decompose(ctx, goalRuntime)
+	// Rerun a refused decomposition once on a different profile, unless the
+	// refused attempt already called tools: a fresh run would repeat their writes.
+	if errors.Is(err, agent.ErrGoalDecompositionRefused) && !errors.Is(err, agent.ErrGoalDecompositionRefusedAfterTools) && ctx.Err() == nil {
 		if fbCtx, fbRuntime, from, to, ok := s.goalRefusalFallback(ctx, t, goalRuntime); ok {
 			log.Printf("[goals] task %s: %s refused goal decomposition; retrying once on %s", t.ID, from, to)
 			if emit != nil {
 				emit(db.Activity{Worker: "planner", Kind: "text",
 					Summary: fmt.Sprintf("Goal decomposition was refused by %s (%v); retrying once on %s", from, err, to)})
 			}
-			decomposed, err = agent.DecomposeGoalsWithProvider(fbCtx, fbRuntime, s.m.dir, t.Goal, t.Description, as, t.Store, taskID, fbRuntime.nonStreaming(), fbRuntime.maxTokens(), ssrfVerificationGuidance(s.m.pg), emit)
+			decomposed, err = decompose(fbCtx, fbRuntime)
 		}
 	}
 	s.engine.EndLLMCall(t.ID)
@@ -488,8 +493,9 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 }
 
 // goalRefusalFallback picks the provider the goal decomposer retries on after
-// the current one refused the request. A role bound to a profile falls back to
-// what the role would use without the binding (the task chain head, else the
+// the current one refused the request. A role bound to a profile stays on it
+// unless bound-profile fallback is on (as in poolForBinding); then it falls back
+// to what the role would use without the binding (the task chain head, else the
 // global profile). A task chain falls back to its next ready profile. ok is
 // false when there is no different provider to try. from and to name the
 // profiles for the log and the task activity.
@@ -498,6 +504,9 @@ func (s *Server) goalRefusalFallback(ctx context.Context, t *Task, current *task
 		return ctx, nil, "", "", false
 	}
 	if _, _, boundID, bound := current.binding(); bound {
+		if !s.m.LLMPoolEnabled() || !s.m.LLMPoolBindFallback() {
+			return ctx, nil, "", "", false
+		}
 		fb := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: current.agentKey, skipBinding: true}
 		sel, err := fb.currentFor(ctx)
 		if err != nil || sel.provider == nil {
@@ -506,6 +515,11 @@ func (s *Server) goalRefusalFallback(ctx context.Context, t *Task, current *task
 		toID := sel.profileID
 		if toID == 0 {
 			toID = sel.healthProfileID
+		}
+		// A Pool has no health id of its own, and it does not fail over on a
+		// refusal: the request goes to its head.
+		if pool, ok := sel.provider.(*llmpool.Pool); ok {
+			toID = pool.Head().ID
 		}
 		if toID != 0 && toID == boundID {
 			return ctx, nil, "", "", false
