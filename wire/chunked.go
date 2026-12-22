@@ -358,45 +358,131 @@ func chunkLinePrefixError(partial []byte) error {
 	}
 }
 
-// chunkExtPrefixError checks the bytes after a ";" that has arrived. The name
-// has to start with a tchar, and every byte so far has to be one the extension
-// grammar can hold: tchars, BWS, "=", ";" outside a quoted value, and qdtext or
-// a quoted-pair inside one. A byte outside that set can never be repaired, so
-// the line is malformed now rather than at the deadline. Positional mistakes
-// inside the extension (a second "=" outside a value, say) still fail when the
-// line is whole.
+// chunkExtPrefixError checks the bytes after a ";" that has arrived, against
+// the extension grammar rather than a set of permitted bytes: BWS, then a
+// token name, then optionally BWS "=" BWS and a token or quoted-string value,
+// then BWS and either a ";" that starts the next extension or the CR of the
+// line ending. A prefix that has already left that grammar can never be
+// repaired, so the line is malformed now instead of at the deadline.
 func chunkExtPrefixError(rest []byte) error {
-	j := 0
-	for j < len(rest) && (rest[j] == ' ' || rest[j] == '\t') {
-		j++
-	}
-	if j == len(rest) {
-		return nil // the name may still arrive
-	}
-	if !isTChar(rest[j]) {
-		return fmt.Errorf("%w: %q", errChunkExt, string(rest))
-	}
-	inQuotes := false
-	for i := j; i < len(rest); i++ {
+	const (
+		wantName = iota
+		inName
+		afterName
+		afterEquals
+		inTokenValue
+		afterTokenValue
+		inQuoted
+		afterQuoted
+	)
+	state := wantName
+	for i := 0; i < len(rest); {
 		c := rest[i]
-		switch {
-		case inQuotes && c == '\\':
+		switch state {
+		case wantName:
+			if c == ' ' || c == '\t' {
+				i++
+				continue
+			}
+			if !isTChar(c) {
+				return fmt.Errorf("%w: %q", errChunkExt, string(rest))
+			}
+			state = inName
 			i++
-			if i < len(rest) && rest[i] != '\t' && (rest[i] < 0x20 || rest[i] == 0x7f) {
+		case inName:
+			if isTChar(c) {
+				i++
+				continue
+			}
+			state = afterName
+		case afterName:
+			switch {
+			case c == ' ' || c == '\t':
+				i++
+			case c == '=':
+				state = afterEquals
+				i++
+			case c == ';':
+				state = wantName
+				i++
+			case c == '\r':
+				return prefixLineEnd(rest, i)
+			default:
 				return fmt.Errorf("%w: %q", errChunkExt, string(rest))
 			}
-		case inQuotes && c == '"':
-			inQuotes = false
-		case inQuotes:
-			if c != '\t' && (c < 0x20 || c == 0x7f) {
+		case afterEquals:
+			if c == ' ' || c == '\t' {
+				i++
+				continue
+			}
+			if c == '"' {
+				state = inQuoted
+				i++
+				continue
+			}
+			if !isTChar(c) {
 				return fmt.Errorf("%w: %q", errChunkExt, string(rest))
 			}
-		case c == '"':
-			inQuotes = true
-		case c == ' ' || c == '\t' || c == '=' || c == ';' || isTChar(c):
-		default:
-			return fmt.Errorf("%w: %q", errChunkExt, string(rest))
+			state = inTokenValue
+			i++
+		case inTokenValue:
+			if isTChar(c) {
+				i++
+				continue
+			}
+			state = afterTokenValue
+		case afterTokenValue:
+			switch {
+			case c == ' ' || c == '\t':
+				i++
+			case c == ';':
+				state = wantName
+				i++
+			case c == '\r':
+				return prefixLineEnd(rest, i)
+			default:
+				return fmt.Errorf("%w: %q", errChunkExt, string(rest))
+			}
+		case inQuoted:
+			switch {
+			case c == '\\':
+				i++
+				if i < len(rest) {
+					if e := rest[i]; e != '\t' && (e < 0x20 || e == 0x7f) {
+						return fmt.Errorf("%w: %q", errChunkExt, string(rest))
+					}
+					i++
+				}
+			case c == '"':
+				state = afterQuoted
+				i++
+			case c != '\t' && (c < 0x20 || c == 0x7f):
+				return fmt.Errorf("%w: %q", errChunkExt, string(rest))
+			default:
+				i++
+			}
+		case afterQuoted:
+			switch {
+			case c == ' ' || c == '\t':
+				i++
+			case c == ';':
+				state = wantName
+				i++
+			case c == '\r':
+				return prefixLineEnd(rest, i)
+			default:
+				return fmt.Errorf("%w: %q", errChunkExt, string(rest))
+			}
 		}
+	}
+	return nil
+}
+
+// prefixLineEnd checks the CR that has arrived: it is the line ending, so the LF
+// is all that may follow, and an extension that ended before it is complete.
+func prefixLineEnd(rest []byte, at int) error {
+	if at+1 != len(rest) {
+		return fmt.Errorf("%w: %q", errChunkExt, string(rest))
 	}
 	return nil
 }
@@ -420,7 +506,14 @@ func hexValue(c byte) uint64 {
 // tchar field name, then a colon, then a field value that may still arrive. A
 // trailing CR is the line ending whose LF is pending, so it is allowed.
 func trailerPrefixError(partial []byte) error {
-	partial = bytes.TrimSuffix(partial, []byte("\r"))
+	if trimmed := bytes.TrimSuffix(partial, []byte("\r")); len(trimmed) != len(partial) {
+		// The CR has arrived, so only the LF is left: the line is settled, and
+		// a colonless name or a bad value can no longer be repaired.
+		if len(trimmed) == 0 {
+			return nil // the empty line that ends the trailer section
+		}
+		return validTrailerFieldLine(string(trimmed))
+	}
 	name, value, hasColon := bytes.Cut(partial, []byte(":"))
 	for _, c := range name {
 		if !isTChar(c) {
