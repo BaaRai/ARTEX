@@ -255,6 +255,9 @@ func TestDoRawHTTPHeadLimitErrorIsLocal(t *testing.T) {
 			return
 		}
 		defer conn.Close()
+		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		tmp := make([]byte, 4096)
+		_, _ = conn.Read(tmp)
 		_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nX-Pad: "+strings.Repeat("a", maxRawHeadBytes)+"\r\n")
 	}()
 	req := RawHTTPRequest{URL: "http://" + ln.Addr().String() + "/", TimeoutMS: 3000}
