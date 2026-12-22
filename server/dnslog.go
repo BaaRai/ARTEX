@@ -497,13 +497,22 @@ func (s *dnslogService) PollBackground(ctx context.Context, owner, id string, cf
 	if !dnslogTaskOwnerMatches(x.owner, x.attr.TaskID) {
 		return dnslogSessionHandle{}, nil, errors.New("DNSLog owner does not match task attribution")
 	}
-	remote, err := s.pollRemote(ctx, x, cfg)
-	if err != nil {
-		return dnslogSessionHandle{}, nil, err
-	}
 	handle := dnslogSessionHandle{ID: x.id, Owner: x.owner, Domain: x.domain, Attr: x.attr}
+	// Keep pending events queued until AcknowledgeBackground confirms their
+	// database commit. Another poller sees only this in-flight retry and cannot
+	// fetch a different batch whose eventual rollback could change its identity.
 	retry := x.retry
-	x.retry = nil
+	var remote []json.RawMessage
+	if len(retry) == 0 {
+		// A retained batch must reach the database even while the provider is
+		// unavailable. Processing it before another provider request also preserves
+		// its exact membership, which is the durable idempotency identity used by
+		// callback recording after an ambiguous commit.
+		remote, err = s.pollRemote(ctx, x, cfg)
+		if err != nil {
+			return dnslogSessionHandle{}, nil, err
+		}
+	}
 	if len(remote) == 0 && len(retry) == 0 {
 		return handle, nil, nil
 	}
@@ -536,9 +545,45 @@ func (s *dnslogService) PollBackground(ctx context.Context, owner, id string, cf
 		x.notified[key] = true
 		novel = append(novel, ev)
 	}
+	if len(retry) == 0 && len(novel) > 0 {
+		// Retain this exact returned batch while its database write is in flight.
+		// A concurrent poller therefore drains no more provider events and cannot
+		// merge a different batch into an ambiguous-commit retry.
+		x.retry = append([]json.RawMessage(nil), novel...)
+	}
 	handle.UnreadDropped = x.unreadDropped
 	handle.NotifiedCapped = x.notifiedCapped
 	return handle, novel, nil
+}
+
+// AcknowledgeBackground removes only the committed events from the bounded
+// pending-record queue. Their notified marks remain set, preventing the provider
+// or a later poller from recording the same interaction again.
+func (s *dnslogService) AcknowledgeBackground(owner, id string, events []json.RawMessage) {
+	if len(events) == 0 {
+		return
+	}
+	s.mu.Lock()
+	x := s.sessions[id]
+	s.mu.Unlock()
+	if x == nil || x.owner != owner || !dnslogTaskOwnerMatches(x.owner, x.attr.TaskID) {
+		return
+	}
+	if err := x.acquire(context.Background()); err != nil {
+		return
+	}
+	defer func() { <-x.gate }()
+	committed := make(map[string]bool, len(events))
+	for _, event := range events {
+		committed[dnslogInteractionDedupeKey(event)] = true
+	}
+	pending := x.retry
+	x.retry = nil
+	for _, event := range pending {
+		if !committed[dnslogInteractionDedupeKey(event)] {
+			x.retry = append(x.retry, event)
+		}
+	}
 }
 
 // RetryBackground releases asynchronous dedupe marks after recording failed and
@@ -562,9 +607,23 @@ func (s *dnslogService) RetryBackground(owner, id string, events []json.RawMessa
 		return
 	}
 	defer func() { <-x.gate }()
-	x.retry = append(x.retry, events...)
-	for _, ev := range events {
-		delete(x.notified, dnslogInteractionDedupeKey(ev))
+	pending := x.retry
+	x.retry = nil
+	seen := make(map[string]bool, len(pending)+len(events))
+	for _, batch := range [][]json.RawMessage{pending, events} {
+		for _, ev := range batch {
+			key := dnslogInteractionDedupeKey(ev)
+			delete(x.notified, key)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			if len(x.retry) >= dnslogMaxNotified {
+				x.notifiedCapped = true
+				continue
+			}
+			x.retry = append(x.retry, ev)
+		}
 	}
 }
 

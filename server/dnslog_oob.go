@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -206,7 +208,9 @@ func (s *Server) pollDNSLogOnce(ctx context.Context) int {
 			continue
 		}
 		committed, wake := s.recordDNSLogOOBHitsWithResult(ctx, target.task, handle, novel)
-		if !committed {
+		if committed {
+			s.dnslogService.AcknowledgeBackground(target.sess.Owner, target.sess.ID, novel)
+		} else {
 			s.dnslogService.RetryBackground(target.sess.Owner, target.sess.ID, novel)
 		}
 		if wake {
@@ -261,6 +265,23 @@ func dnslogInteractionDedupeKey(raw json.RawMessage) string {
 		proto = "unknown"
 	}
 	return proto + "|" + ev.RemoteAddress + "|" + ev.FullID + "|" + ev.UniqueID + "|" + ev.QType
+}
+
+// dnslogOOBActivityIdentity identifies the exact retained recording batch.
+// PollBackground never mixes a retry with new provider events, so this identity
+// remains stable even when the first database commit acknowledgement is lost.
+func dnslogOOBActivityIdentity(handle dnslogSessionHandle, events []json.RawMessage) string {
+	keys := make([]string, 0, len(events))
+	for _, event := range events {
+		keys = append(keys, dnslogInteractionDedupeKey(event))
+	}
+	raw, _ := json.Marshal(struct {
+		AllocationID string
+		Domain       string
+		EventKeys    []string
+	}{AllocationID: handle.ID, Domain: handle.Domain, EventKeys: keys})
+	sum := sha256.Sum256(raw)
+	return "dnslog-oob:v1:" + hex.EncodeToString(sum[:])
 }
 
 func formatDNSLogAttribution(handle dnslogSessionHandle) string {
@@ -375,12 +396,13 @@ func (s *Server) recordDNSLogOOBHitsWithResult(ctx context.Context, task *Task, 
 		PayloadClass: handle.Attr.PayloadClass,
 	})
 	act := db.Activity{
-		Worker:   db.OOBCallbackToolDNSLog,
-		Kind:     db.ActivityKindOOBCallback,
-		Tool:     db.OOBCallbackToolDNSLog,
-		Summary:  summary,
-		Detail:   detail,
-		Metadata: metadata,
+		Worker:    db.OOBCallbackToolDNSLog,
+		Kind:      db.ActivityKindOOBCallback,
+		Tool:      db.OOBCallbackToolDNSLog,
+		ToolUseID: dnslogOOBActivityIdentity(handle, events),
+		Summary:   summary,
+		Detail:    detail,
+		Metadata:  metadata,
 	}
 	if handle.Attr.IntentID > 0 {
 		iid := handle.Attr.IntentID

@@ -12,8 +12,10 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/netip"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -47,6 +49,43 @@ type findingVerificationEvidence struct {
 	Kind         string `json:"kind"`
 	ActivityID   int64  `json:"activity_id"`
 	AllocationID string `json:"allocation_id"`
+	ActivityRef  string `json:"-"` // built-in oob interaction ID, whose native form is "oob-N"
+}
+
+func validBuiltinOOBInteractionID(ref string) bool {
+	digits, ok := strings.CutPrefix(ref, "oob-")
+	if !ok || digits == "" {
+		return false
+	}
+	n, err := strconv.ParseUint(digits, 10, 64)
+	return err == nil && n > 0 && "oob-"+strconv.FormatUint(n, 10) == ref
+}
+
+// UnmarshalJSON preserves the numeric DNSLog activity contract while accepting
+// the built-in oob package's actual string interaction identity on the same
+// activity_id wire field. No callback or allocation content is inferred here.
+func (e *findingVerificationEvidence) UnmarshalJSON(data []byte) error {
+	var wire struct {
+		Kind         string          `json:"kind"`
+		ActivityID   json.RawMessage `json:"activity_id"`
+		AllocationID string          `json:"allocation_id"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	*e = findingVerificationEvidence{Kind: wire.Kind, AllocationID: wire.AllocationID}
+	if len(wire.ActivityID) == 0 || string(wire.ActivityID) == "null" {
+		return nil
+	}
+	var ref string
+	if err := json.Unmarshal(wire.ActivityID, &ref); err == nil {
+		if !validBuiltinOOBInteractionID(ref) {
+			return fmt.Errorf("invalid built-in OOB interaction ID")
+		}
+		e.ActivityRef = ref
+		return nil
+	}
+	return json.Unmarshal(wire.ActivityID, &e.ActivityID)
 }
 
 type findingVerificationInput struct {
@@ -347,10 +386,23 @@ func normalizedOOBVulnerabilityClass(class string) string {
 	}
 }
 
+func normalizedBareOOBIP(raw string) (string, bool) {
+	ip, err := netip.ParseAddr(strings.TrimSpace(raw))
+	if err != nil || ip.Zone() != "" {
+		return "", false
+	}
+	return ip.Unmap().String(), true
+}
+
 func normalizedOOBTargetHost(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return ""
+	}
+	// A bare IPv6 literal is not a URL authority: its last hextet is part of
+	// the address, never a port. Canonicalize it before entering url.Parse.
+	if ip, ok := normalizedBareOOBIP(raw); ok {
+		return db.DomainKey(ip)
 	}
 	candidate := raw
 	if !strings.Contains(candidate, "://") {
@@ -360,7 +412,11 @@ func normalizedOOBTargetHost(raw string) string {
 	if err != nil || u.User != nil || u.Hostname() == "" {
 		return ""
 	}
-	return db.DomainKey(u.Hostname())
+	hostname := db.DomainKey(u.Hostname())
+	if ip, ok := normalizedBareOOBIP(hostname); ok {
+		hostname = ip
+	}
+	return hostname
 }
 
 func normalizedOOBTargetURL(raw string) (origin, endpoint string, ok bool) {
@@ -372,6 +428,10 @@ func normalizedOOBTargetURL(raw string) (origin, endpoint string, ok bool) {
 	u.Host = strings.ToLower(u.Host)
 	u.User = nil
 	u.Fragment = ""
+	hostname := db.DomainKey(u.Hostname())
+	if ip, ok := normalizedBareOOBIP(hostname); ok {
+		hostname = ip
+	}
 	port := u.Port()
 	if port == "" {
 		switch u.Scheme {
@@ -382,7 +442,7 @@ func normalizedOOBTargetURL(raw string) (origin, endpoint string, ok bool) {
 		}
 	}
 	if port != "" {
-		u.Host = net.JoinHostPort(strings.ToLower(u.Hostname()), port)
+		u.Host = net.JoinHostPort(hostname, port)
 	}
 	origin = u.Scheme + "://" + u.Host
 	if u.Path == "/" && u.RawQuery == "" {
@@ -432,17 +492,110 @@ func (s *Server) assessOOBCallbackVerification(findingID int64, evidence *findin
 	unverified := func(note string) findingVerificationAssessment {
 		return findingVerificationAssessment{status: db.VerificationUnverified, note: note}
 	}
-	if evidence == nil || evidence.ActivityID <= 0 || strings.TrimSpace(evidence.AllocationID) == "" {
+	if evidence == nil || (evidence.ActivityID <= 0 && evidence.ActivityRef == "") || strings.TrimSpace(evidence.AllocationID) == "" {
 		return unverified("oob_callback evidence requires positive activity_id and non-empty allocation_id")
+	}
+	if evidence.ActivityRef != "" || strings.HasPrefix(strings.TrimSpace(evidence.AllocationID), "oob_") {
+		return s.assessBuiltInOOBCallbackVerification(findingID, evidence)
 	}
 	activity, findingTaskID, err := s.m.pg.FindingRecordedActivity(findingID, evidence.ActivityID)
 	if err != nil {
 		return findingVerificationAssessment{status: db.VerificationNotAssessed, note: "recorded activity read error: " + err.Error()}
 	}
+	return s.assessRecordedOOBCallbackVerification(findingID, evidence, activity, findingTaskID)
+}
+
+// assessBuiltInOOBCallbackVerification resolves the actual Interaction fields
+// recorded by the merged built-in oob package. A numeric activity_id denotes the
+// suffix of its native "oob-N" ID; the wire form also accepts that full string.
+// The durable projection participates in the ordinary one-finding claim without
+// creating facts or execution work.
+func (s *Server) assessBuiltInOOBCallbackVerification(findingID int64, evidence *findingVerificationEvidence) findingVerificationAssessment {
+	unverified := func(note string) findingVerificationAssessment {
+		return findingVerificationAssessment{status: db.VerificationUnverified, note: note}
+	}
+	if s == nil || s.m == nil || s.m.pg == nil || s.m.oob == nil || s.m.oob.store == nil {
+		return unverified("built-in OOB callback store is unavailable")
+	}
+	finding, err := s.m.pg.GetFinding(findingID)
+	if err != nil {
+		return findingVerificationAssessment{status: db.VerificationNotAssessed, note: "finding read error: " + err.Error()}
+	}
+	if finding == nil || finding.TaskID == nil || *finding.TaskID <= 0 {
+		return unverified("finding not found")
+	}
+	taskID := *finding.TaskID
+	taskKey := strconv.FormatInt(taskID, 10)
+	interactionID := evidence.ActivityRef
+	if interactionID == "" {
+		interactionID = "oob-" + strconv.FormatInt(evidence.ActivityID, 10)
+	}
+	if !validBuiltinOOBInteractionID(interactionID) {
+		return unverified("invalid built-in OOB interaction ID")
+	}
+	interactions := s.m.oob.store.Interactions(taskKey)
+	selected := -1
+	for i := range interactions {
+		if interactions[i].ID == interactionID && interactions[i].TaskID == taskKey && interactions[i].Token == evidence.AllocationID {
+			selected = i
+			break
+		}
+	}
+	if selected < 0 {
+		return unverified("built-in OOB callback interaction not found in the finding task and allocation")
+	}
+	interaction := interactions[selected]
+	if interaction.IntentID <= 0 || interaction.ProbeLabel == "" || interaction.OriginHost == "" ||
+		interaction.OriginExchangeID == "" || interaction.OriginAmbiguous {
+		return unverified("built-in OOB callback lacks exact, unambiguous origin and class correlation")
+	}
+	metadata := db.OOBCallbackActivityMetadata{
+		Source: db.OOBCallbackSourceTarget, OOBCallback: true, TaskID: taskID, AllocationID: interaction.Token,
+		IntentID: interaction.IntentID, Target: interaction.OriginHost, PayloadClass: interaction.ProbeLabel,
+		InteractionID: interaction.ID, OriginExchangeID: interaction.OriginExchangeID, OriginHost: interaction.OriginHost,
+		OriginMethod: interaction.OriginMethod, OriginTemplate: interaction.OriginTemplate, OriginAmbiguous: interaction.OriginAmbiguous,
+	}
+	metadataRaw, _ := json.Marshal(metadata)
+	act := db.Activity{
+		Worker: db.OOBCallbackToolBuiltin, Tool: db.OOBCallbackToolBuiltin, Kind: db.ActivityKindOOBCallback,
+		ToolUseID: "builtin-oob:v1:" + taskKey + ":" + interaction.Token + ":" + interaction.ID,
+		Summary:   "Built-in OOB callback observed", Metadata: metadataRaw,
+	}
+	act.NodeID = new(int64)
+	*act.NodeID = interaction.IntentID
+	activity, findingTaskID, err := s.m.pg.EnsureBuiltInOOBCallbackActivity(context.Background(), findingID, act)
+	if err != nil {
+		return findingVerificationAssessment{status: db.VerificationNotAssessed, note: "built-in OOB activity recording error: " + err.Error()}
+	}
+	assessment := s.assessRecordedOOBCallbackVerification(findingID, evidence, activity, findingTaskID)
+	if assessment.status != db.VerificationVerified {
+		return assessment
+	}
+	if assessment.oobExpectation.CallbackMetadata != metadata {
+		return unverified(db.ErrOOBCallbackCorrelationChanged.Error())
+	}
+	store := s.m.oob.store
+	assessment.oobExpectation.SourceGuard = func() bool {
+		for _, current := range store.Interactions(taskKey) {
+			if current.ID == interaction.ID && current.TaskID == taskKey && current.Token == interaction.Token {
+				return current == interaction
+			}
+		}
+		return false
+	}
+	assessment.verifiedReference = "recorded built-in OOB callback interaction " + interaction.ID
+	return assessment
+}
+
+func (s *Server) assessRecordedOOBCallbackVerification(findingID int64, evidence *findingVerificationEvidence, activity *db.Activity, findingTaskID int64) findingVerificationAssessment {
+	unverified := func(note string) findingVerificationAssessment {
+		return findingVerificationAssessment{status: db.VerificationUnverified, note: note}
+	}
 	if activity == nil {
 		return unverified("OOB callback activity not found in the finding task or authorized linked scope")
 	}
-	if activity.IsError || activity.Worker != db.OOBCallbackToolDNSLog || activity.Tool != db.OOBCallbackToolDNSLog {
+	if activity.IsError || activity.Worker != activity.Tool ||
+		(activity.Tool != db.OOBCallbackToolDNSLog && activity.Tool != db.OOBCallbackToolBuiltin) {
 		return unverified("referenced activity is not an observed DNSLog OOB callback")
 	}
 	var metadata db.OOBCallbackActivityMetadata
@@ -521,6 +674,7 @@ func (s *Server) assessOOBCallbackVerification(findingID int64, evidence *findin
 		status:        db.VerificationVerified,
 		oobActivityID: activity.ID,
 		oobExpectation: db.FindingOOBVerificationExpectation{
+			CallbackTool:       activity.Tool,
 			FindingVulnClass:   finding.VulnClass,
 			FindingAssetIDs:    append([]int64(nil), finding.AssetIDs...),
 			ProducingIntentIDs: append([]int64(nil), correlation.IntentIDs...),

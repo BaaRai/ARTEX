@@ -310,6 +310,222 @@ func TestDNSLogOOBMissingTaskRowLeavesNoOrphanActivityPG(t *testing.T) {
 	}
 }
 
+func TestDNSLogOOBRetriedAmbiguousCommitReusesActivityAndFactPG(t *testing.T) {
+	s, _, _ := trafficEvidenceServer(t)
+	task, err := s.m.CreateTask("oob ambiguous commit", "retry one durable callback identity", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskID, _ := strconv.ParseInt(task.ID, 10, 64)
+	t.Cleanup(func() {
+		s.engine.StopTask(task.ID)
+		_ = s.m.pg.DeleteTask(taskID)
+	})
+	handle := dnslogSessionHandle{ID: "ambiguous-allocation", Owner: "task:" + task.ID, Domain: "ambiguous.callbacks.example",
+		Attr: dnslogAttribution{TaskID: taskID, IntentID: 0, Target: "app.example.test", PayloadClass: "ssrf"}}
+	event, _ := json.Marshal(map[string]any{
+		"protocol": "dns", "unique-id": "ambiguous-hit", "full-id": "ambiguous-hit",
+		"remote-address": "198.51.100.202", "q-type": "A",
+	})
+	events := []json.RawMessage{event}
+	metadata, _ := json.Marshal(db.OOBCallbackActivityMetadata{
+		Source: db.OOBCallbackSourceTarget, OOBCallback: true, TaskID: taskID, AllocationID: handle.ID,
+		Target: handle.Attr.Target, PayloadClass: handle.Attr.PayloadClass,
+	})
+	act := db.Activity{
+		Worker: db.OOBCallbackToolDNSLog, Tool: db.OOBCallbackToolDNSLog, Kind: db.ActivityKindOOBCallback,
+		ToolUseID: dnslogOOBActivityIdentity(handle, events), Summary: "ambiguous callback", Metadata: metadata,
+	}
+	payload := map[string]any{"source": db.OOBCallbackSourceTarget, "allocation_id": handle.ID, "interactions": []dnslogParsedEvent{parseDNSLogEvent(event)}}
+	ambiguous := true
+	record := func() (int64, int64, bool, error) {
+		return task.Store.RecordDNSLogOOBTx(t.Context(), taskID, act, payload, 0, false,
+			func(recorded db.Activity, factID int64, late bool, txCommit func() error) (bool, error) {
+				if late || recorded.ToolUseID != act.ToolUseID || factID <= 0 {
+					t.Fatalf("unexpected committed callback state: recorded=%+v fact=%d late=%v", recorded, factID, late)
+				}
+				if err := txCommit(); err != nil {
+					return false, err
+				}
+				if ambiguous {
+					return false, fmt.Errorf("simulated lost commit acknowledgement")
+				}
+				return true, nil
+			})
+	}
+
+	_, _, committed, err := record()
+	if err == nil || committed {
+		t.Fatalf("ambiguous first commit = committed=%v err=%v, want false with error", committed, err)
+	}
+	ambiguous = false
+	var storedActID, storedFactID int64
+	if err := s.m.pg.QueryRow(`SELECT id FROM activity WHERE exploration_id=$1 AND tool_use_id=$2`, task.Store.ID(), act.ToolUseID).Scan(&storedActID); err != nil {
+		t.Fatalf("ambiguous commit did not leave its durable activity: %v", err)
+	}
+	if err := s.m.pg.QueryRow(`SELECT id FROM exploration_nodes WHERE exploration_id=$1 AND kind=$2 AND origin='dnslog'`,
+		task.Store.ID(), db.KindFact).Scan(&storedFactID); err != nil {
+		t.Fatalf("ambiguous commit did not leave its durable fact: %v", err)
+	}
+
+	retryActID, retryFactID, committed, err := record()
+	if err != nil || !committed || retryActID != storedActID || retryFactID != storedFactID {
+		t.Fatalf("ambiguous retry = act %d/%d fact %d/%d committed=%v err=%v",
+			retryActID, storedActID, retryFactID, storedFactID, committed, err)
+	}
+	var activityCount, factCount int
+	if err := s.m.pg.QueryRow(`SELECT count(*) FROM activity WHERE exploration_id=$1 AND tool_use_id=$2`, task.Store.ID(), act.ToolUseID).Scan(&activityCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.m.pg.QueryRow(`SELECT count(*) FROM exploration_nodes WHERE exploration_id=$1 AND kind=$2 AND origin='dnslog'`,
+		task.Store.ID(), db.KindFact).Scan(&factCount); err != nil {
+		t.Fatal(err)
+	}
+	if activityCount != 1 || factCount != 1 {
+		t.Fatalf("blind duplicate retry left %d activities and %d facts, want one each", activityCount, factCount)
+	}
+}
+
+func TestDNSLogOOBOverlappingPollerCannotMergeAmbiguousRetryPG(t *testing.T) {
+	stub, cfg := newEncryptedDNSLogStub(t)
+	s, _, _ := trafficEvidenceServer(t)
+	s.dnslogCfgFn = func() (dnslogConfigValue, error) { return cfg, nil }
+	task, err := s.m.CreateTask("oob overlapping pollers", "preserve retry batch identity", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskID, _ := strconv.ParseInt(task.ID, 10, 64)
+	t.Cleanup(func() {
+		s.engine.StopTask(task.ID)
+		_ = s.m.pg.DeleteTask(taskID)
+	})
+	alloc, err := s.dnslogService.CreateWithAttribution(t.Context(), "task:"+task.ID, cfg, dnslogAttribution{
+		TaskID: taskID, Target: "app.overlap.example.test", PayloadClass: "ssrf",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	uid := strings.SplitN(alloc.Domain, ".", 2)[0]
+	interaction := func(label string) map[string]any {
+		return map[string]any{
+			"protocol": "dns", "unique-id": uid, "full-id": label + "." + uid,
+			"remote-address": "198.51.100.203", "q-type": "A",
+		}
+	}
+	stub.enqueue(alloc.ID, interaction("overlap-a"))
+	eventB, _ := json.Marshal(interaction("overlap-b"))
+	stub.onPoll = func(id string) {
+		// The second provider hit is available only after the first response has
+		// drained event A, reproducing two distinct concurrent recording batches.
+		if stub.polls.Load() == 1 {
+			stub.enqueue(id, interaction("overlap-b"))
+		}
+	}
+	handle, first, err := s.dnslogService.PollBackground(t.Context(), "task:"+task.ID, alloc.ID, cfg)
+	if err != nil || len(first) != 1 {
+		t.Fatalf("first poll = %d events, err=%v; want event A", len(first), err)
+	}
+
+	// A second watcher enters before A has a durable commit acknowledgement.
+	type pollResult struct {
+		events []json.RawMessage
+		err    error
+	}
+	secondResult := make(chan pollResult, 1)
+	go func() {
+		_, events, err := s.dnslogService.PollBackground(t.Context(), "task:"+task.ID, alloc.ID, cfg)
+		secondResult <- pollResult{events: events, err: err}
+	}()
+	second := <-secondResult
+	if second.err != nil {
+		t.Fatal(second.err)
+	}
+
+	record := func(events []json.RawMessage, ambiguous bool) (bool, error) {
+		parsed := make([]dnslogParsedEvent, 0, len(events))
+		for _, event := range events {
+			parsed = append(parsed, parseDNSLogEvent(event))
+		}
+		metadata, _ := json.Marshal(db.OOBCallbackActivityMetadata{
+			Source: db.OOBCallbackSourceTarget, OOBCallback: true, TaskID: taskID, AllocationID: handle.ID,
+			Target: handle.Attr.Target, PayloadClass: handle.Attr.PayloadClass,
+		})
+		act := db.Activity{
+			Worker: db.OOBCallbackToolDNSLog, Tool: db.OOBCallbackToolDNSLog, Kind: db.ActivityKindOOBCallback,
+			ToolUseID: dnslogOOBActivityIdentity(handle, events), Summary: "overlapping callback", Metadata: metadata,
+		}
+		payload := map[string]any{"source": db.OOBCallbackSourceTarget, "allocation_id": handle.ID, "interactions": parsed}
+		_, _, committed, err := task.Store.RecordDNSLogOOBTx(t.Context(), taskID, act, payload, 0, false,
+			func(_ db.Activity, factID int64, late bool, txCommit func() error) (bool, error) {
+				if late || factID <= 0 {
+					return false, fmt.Errorf("unexpected overlapping callback state: late=%v fact=%d", late, factID)
+				}
+				if err := txCommit(); err != nil {
+					return false, err
+				}
+				if ambiguous {
+					return false, fmt.Errorf("simulated lost commit acknowledgement")
+				}
+				task.NotifyOOB(handle.Attr.IntentID, fmt.Sprintf("fact #%d", factID))
+				return true, nil
+			})
+		return committed, err
+	}
+	retryBatch := func(events []json.RawMessage) {
+		committed, err := record(events, true)
+		if err == nil || committed {
+			t.Fatalf("ambiguous commit = committed=%v err=%v, want lost acknowledgement", committed, err)
+		}
+		s.dnslogService.RetryBackground("task:"+task.ID, alloc.ID, events)
+	}
+	retryBatch(first)
+	if len(second.events) > 0 {
+		// This is the unsafe pre-fix path: B has been fetched while A is in flight,
+		// so two lost acknowledgements would merge their retry identities.
+		retryBatch(second.events)
+	}
+
+	_, retry, err := s.dnslogService.PollBackground(t.Context(), "task:"+task.ID, alloc.ID, cfg)
+	if err != nil || len(retry) == 0 {
+		t.Fatalf("retained retry = %d events, err=%v", len(retry), err)
+	}
+	stableIdentity := dnslogOOBActivityIdentity(handle, retry) == dnslogOOBActivityIdentity(handle, first)
+	if committed, err := record(retry, false); err != nil || !committed {
+		t.Fatalf("retry recording = committed=%v err=%v", committed, err)
+	}
+	s.dnslogService.AcknowledgeBackground("task:"+task.ID, alloc.ID, retry)
+
+	// Only after A is reconciled may the watcher fetch and record B.
+	_, next, err := s.dnslogService.PollBackground(t.Context(), "task:"+task.ID, alloc.ID, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(next) > 0 {
+		if committed, err := record(next, false); err != nil || !committed {
+			t.Fatalf("post-acknowledgement recording = committed=%v err=%v", committed, err)
+		}
+		s.dnslogService.AcknowledgeBackground("task:"+task.ID, alloc.ID, next)
+	}
+	if len(second.events) != 0 {
+		t.Errorf("in-flight A allowed a second recording batch of %d events", len(second.events))
+	}
+	if !stableIdentity {
+		t.Errorf("ambiguous retry identity changed from exact batch A")
+	}
+	if len(next) != 1 || dnslogInteractionDedupeKey(next[0]) != dnslogInteractionDedupeKey(eventB) {
+		t.Errorf("post-acknowledgement batch = %d events, want only event B", len(next))
+	}
+	if got := stub.polls.Load(); got != 2 {
+		t.Errorf("provider polls = %d, want one poll before A acknowledgement and one after", got)
+	}
+	if activities, facts := dnslogActivities(t, task), dnslogFacts(t, task); len(activities) != 2 || len(facts) != 2 {
+		t.Errorf("overlapping ambiguous retries left %d activities and %d facts, want two each", len(activities), len(facts))
+	}
+	if triggers := task.drainTriggers(); len(triggers) != 2 {
+		t.Errorf("reconciled callbacks produced %d wakeups, want exactly two", len(triggers))
+	}
+}
+
 func TestDNSLogActiveToLateDedupePG(t *testing.T) {
 	stub, cfg := newEncryptedDNSLogStub(t)
 	s, _, _ := trafficEvidenceServer(t)

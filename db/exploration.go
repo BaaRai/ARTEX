@@ -1621,6 +1621,53 @@ func (s *ExplorationStore) RecordDNSLogOOBTx(
 		return 0, 0, false, err
 	}
 
+	if strings.HasPrefix(act.ToolUseID, "dnslog-oob:v1:") {
+		// A lost commit acknowledgement cannot reveal whether this batch reached
+		// PostgreSQL. Serialize its stable identity and reconcile an existing row
+		// before deciding to append anything; never blindly insert a second fact.
+		identityLock := strconv.FormatInt(s.expID, 10) + "|" + act.ToolUseID
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, identityLock); err != nil {
+			return 0, 0, false, err
+		}
+		existing, err := recordedOOBActivityByIdentity(ctx, tx, s.expID, OOBCallbackToolDNSLog, act.ToolUseID)
+		if err != nil {
+			return 0, 0, false, err
+		}
+		if existing != nil {
+			act = *existing
+			actID = act.ID
+			alive, active, err := s.taskStateForOOBTx(ctx, tx, taskID, true)
+			if err != nil || !alive {
+				return 0, 0, false, err
+			}
+			late := lateOnly || act.Kind == ActivityKindOOBCallbackReview || !active
+			if act.Kind != ActivityKindOOBCallbackReview {
+				err = tx.QueryRowContext(ctx, `SELECT id FROM exploration_nodes
+					WHERE exploration_id=$1 AND kind=$2 AND origin='dnslog'
+					AND payload->>'provenance_activity_id'=$3 ORDER BY id LIMIT 1`,
+					s.expID, KindFact, strconv.FormatInt(actID, 10)).Scan(&factID)
+				if errors.Is(err, sql.ErrNoRows) {
+					return 0, 0, false, fmt.Errorf("recorded OOB callback %d has no observed fact", actID)
+				}
+				if err != nil {
+					return 0, 0, false, err
+				}
+			}
+			if err := ctx.Err(); err != nil {
+				return 0, 0, false, err
+			}
+			if commitFn != nil {
+				ok, err := commitFn(act, factID, late, tx.Commit)
+				if err != nil || !ok {
+					return 0, 0, false, err
+				}
+			} else if err := tx.Commit(); err != nil {
+				return 0, 0, false, err
+			}
+			return actID, factID, true, nil
+		}
+	}
+
 	linkIntent := false
 	if intentID > 0 {
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM exploration_nodes WHERE id=$1 AND exploration_id=$2)`, intentID, s.expID).Scan(&linkIntent); err != nil {

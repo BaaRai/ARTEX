@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 )
 
 // Machine-checked verification state of a finding (S1). Kept apart from
@@ -26,6 +27,7 @@ const (
 	ActivityKindOOBCallback       = "oob_callback"
 	ActivityKindOOBCallbackReview = "oob_callback_review"
 	OOBCallbackToolDNSLog         = "dnslog"
+	OOBCallbackToolBuiltin        = "oob_probe"
 	OOBCallbackSourceTarget       = "target_response"
 )
 
@@ -44,6 +46,12 @@ type OOBCallbackActivityMetadata struct {
 	ReviewStatus           string `json:"review_status,omitempty"`
 	RecordedEventRef       string `json:"recorded_event_ref,omitempty"`
 	FindingVerificationRef string `json:"finding_verification_ref,omitempty"`
+	InteractionID          string `json:"interaction_id,omitempty"`
+	OriginExchangeID       string `json:"origin_exchange_id,omitempty"`
+	OriginHost             string `json:"origin_host,omitempty"`
+	OriginMethod           string `json:"origin_method,omitempty"`
+	OriginTemplate         string `json:"origin_template,omitempty"`
+	OriginAmbiguous        bool   `json:"origin_ambiguous,omitempty"`
 }
 
 var (
@@ -79,6 +87,11 @@ type FindingOOBVerificationExpectation struct {
 	ProducingIntentIDs []int64
 	CallbackMetadata   OOBCallbackActivityMetadata
 	AssetIdentities    []FindingOOBVerificationAssetIdentity // ordered by asset ID
+	CallbackTool       string
+	// SourceGuard revalidates a built-in OOB interaction while the durable
+	// finding/activity correlation is locked. DNSLog rows are already immutable
+	// server-owned records and leave this nil.
+	SourceGuard func() bool
 }
 
 // FindingOOBVerificationScope reads the finding's producing-intent edges and
@@ -161,6 +174,102 @@ func (d *DB) FindingRecordedActivity(findingID, activityID int64) (*Activity, in
 	return &activities[0], taskID, nil
 }
 
+type recordedActivityScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanRecordedOOBActivity(scanner recordedActivityScanner) (*Activity, error) {
+	var act Activity
+	var nodeID sql.NullInt64
+	var metadata []byte
+	if err := scanner.Scan(&act.ID, &nodeID, &act.Worker, &act.Kind, &act.Tool, &act.ToolUseID,
+		&act.IsError, &act.Summary, &act.Detail, &metadata, &act.CreatedAt); err != nil {
+		return nil, err
+	}
+	if nodeID.Valid {
+		act.NodeID = new(int64)
+		*act.NodeID = nodeID.Int64
+	}
+	act.Metadata = metadata
+	return &act, nil
+}
+
+// recordedOOBActivityByIdentity reuses the earliest durable record for a stable
+// callback identity. The advisory lock in each writer prevents new duplicates;
+// choosing the earliest row also makes pre-existing duplicate data readable.
+func recordedOOBActivityByIdentity(ctx context.Context, tx *sql.Tx, explorationID int64, tool, identity string) (*Activity, error) {
+	act, err := scanRecordedOOBActivity(tx.QueryRowContext(ctx, `SELECT a.id, a.node_id,
+		COALESCE(a.worker,''), COALESCE(a.kind,''), COALESCE(a.tool,''), COALESCE(a.tool_use_id,''),
+		a.is_error, COALESCE(a.summary,''), COALESCE(a.detail,''), a.metadata, a.created_at
+		FROM activity a
+		WHERE a.exploration_id=$1 AND a.tool_use_id=$2 AND a.kind IN ($3,$4) AND a.worker=$5 AND a.tool=$5
+		ORDER BY a.id LIMIT 1`, explorationID, identity, ActivityKindOOBCallback, ActivityKindOOBCallbackReview, tool))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return act, err
+}
+
+// EnsureBuiltInOOBCallbackActivity durably projects one authentic interaction
+// from the built-in oob store into the same claim boundary used by DNSLog. It
+// creates no fact, edge, execution notification or task state change. The
+// process-local interaction supplies the evidence; tool_use_id supplies a stable
+// identity for safe retries after an ambiguous projection commit.
+func (d *DB) EnsureBuiltInOOBCallbackActivity(ctx context.Context, findingID int64, act Activity) (*Activity, int64, error) {
+	if findingID <= 0 || !strings.HasPrefix(act.ToolUseID, "builtin-oob:v1:") {
+		return nil, 0, fmt.Errorf("built-in OOB callback requires a finding and stable interaction identity")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	act.Worker = OOBCallbackToolBuiltin
+	act.Tool = OOBCallbackToolBuiltin
+	act.Kind = ActivityKindOOBCallback
+	act.IsError = false
+	var out *Activity
+	var findingTaskID int64
+	err := d.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
+		var explorationID int64
+		err := tx.QueryRowContext(ctx, `SELECT t.id, t.exploration_id
+			FROM findings f JOIN tasks t ON t.id=f.task_id AND t.deleted_at IS NULL
+			WHERE f.id=$1`, findingID).Scan(&findingTaskID, &explorationID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		existing, err := recordedOOBActivityByIdentity(ctx, tx, explorationID, OOBCallbackToolBuiltin, act.ToolUseID)
+		if err != nil {
+			return err
+		}
+		if existing != nil {
+			out = existing
+			return nil
+		}
+		if act.NodeID != nil {
+			var exists bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM exploration_nodes WHERE id=$1 AND exploration_id=$2)`,
+				*act.NodeID, explorationID).Scan(&exists); err != nil {
+				return err
+			}
+			if !exists {
+				act.NodeID = nil
+			}
+		}
+		actID, createdAt, err := d.Exploration(explorationID).appendActivityCtx(ctx, tx, act)
+		if err != nil {
+			return err
+		}
+		act.ID = actID
+		act.CreatedAt = createdAt
+		copy := act
+		out = &copy
+		return nil
+	})
+	return out, findingTaskID, err
+}
+
 // VerifyFindingWithRecordedOOBCallback atomically claims one recorded callback
 // for findingID and marks that finding verified. Repeating the same binding is
 // idempotent; claiming it for another finding fails. Only the scalar claim and
@@ -169,6 +278,12 @@ func (d *DB) FindingRecordedActivity(findingID, activityID int64) (*Activity, in
 func (d *DB) VerifyFindingWithRecordedOOBCallback(ctx context.Context, findingID, activityID int64, expected FindingOOBVerificationExpectation) error {
 	if findingID <= 0 || activityID <= 0 {
 		return fmt.Errorf("finding and activity IDs must be positive")
+	}
+	if expected.CallbackTool != OOBCallbackToolDNSLog && expected.CallbackTool != OOBCallbackToolBuiltin {
+		return fmt.Errorf("unsupported recorded OOB callback tool %q", expected.CallbackTool)
+	}
+	if expected.CallbackTool == OOBCallbackToolBuiltin && expected.SourceGuard == nil {
+		return fmt.Errorf("built-in OOB callback requires a live source correlation guard")
 	}
 	return d.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
 		var boundFindingID, activityNodeID, findingNodeID sql.NullInt64
@@ -183,7 +298,7 @@ func (d *DB) VerifyFindingWithRecordedOOBCallback(ctx context.Context, findingID
 			JOIN findings f ON f.id=$2 AND f.task_id=t.id
 			JOIN exploration_nodes fn ON fn.id=f.node_id AND fn.exploration_id=t.exploration_id AND fn.kind='finding'
 			WHERE a.id=$1 AND a.kind IN ($3,$4) AND a.worker=$5 AND a.tool=$5 AND NOT a.is_error
-			FOR UPDATE OF a, f, fn`, activityID, findingID, ActivityKindOOBCallback, ActivityKindOOBCallbackReview, OOBCallbackToolDNSLog).
+			FOR UPDATE OF a, f, fn`, activityID, findingID, ActivityKindOOBCallback, ActivityKindOOBCallbackReview, expected.CallbackTool).
 			Scan(&boundFindingID, &findingVulnClass, &findingAssetRaw, &activityMetadataRaw, &activityNodeID, &explorationID, &findingNodeID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrOOBCallbackNotFound
@@ -193,6 +308,9 @@ func (d *DB) VerifyFindingWithRecordedOOBCallback(ctx context.Context, findingID
 		}
 		if boundFindingID.Valid && boundFindingID.Int64 != findingID {
 			return ErrOOBCallbackAlreadyBound
+		}
+		if expected.SourceGuard != nil && !expected.SourceGuard() {
+			return ErrOOBCallbackCorrelationChanged
 		}
 
 		// The destination-node lock also serializes foreign-key checks for a new
@@ -264,6 +382,11 @@ func (d *DB) VerifyFindingWithRecordedOOBCallback(ctx context.Context, findingID
 			rows.Close()
 		}
 		if !slices.Equal(assetIdentities, expected.AssetIdentities) {
+			return ErrOOBCallbackCorrelationChanged
+		}
+		// Recheck after all relational lock waits as well: an origin can become
+		// ambiguous while assessment is waiting on the durable correlation rows.
+		if expected.SourceGuard != nil && !expected.SourceGuard() {
 			return ErrOOBCallbackCorrelationChanged
 		}
 

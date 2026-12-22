@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -363,8 +364,9 @@ func TestDNSLogOOBFailedLateReviewPersistenceAllowsDrainedRetry(t *testing.T) {
 		t.Fatalf("late review emitted execution triggers: %+v", trigs)
 	}
 
-	// The provider queue is now empty. A retry must nevertheless surface the
-	// callback again instead of leaving it consumed by the stale Notified mark.
+	// The provider queue is now empty and unavailable. A retained retry must
+	// nevertheless reach recording instead of waiting for provider recovery.
+	stub.failPoll.Store(true)
 	_, retry, err := s.dnslogService.PollBackground(t.Context(), "task:79", alloc.ID, cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -372,8 +374,63 @@ func TestDNSLogOOBFailedLateReviewPersistenceAllowsDrainedRetry(t *testing.T) {
 	if len(retry) != 1 {
 		t.Fatalf("drained callback retry returned %d events, want 1", len(retry))
 	}
+	if got := stub.polls.Load(); got != 1 {
+		t.Fatalf("retained retry made %d provider polls, want only the original poll", got)
+	}
 	if trigs := task.drainTriggers(); len(trigs) != 0 {
 		t.Fatalf("retry emitted execution triggers: %+v", trigs)
+	}
+}
+
+func TestDNSLogRetryBackgroundQueueStaysBoundedAndDeduplicated(t *testing.T) {
+	stub, cfg := newEncryptedDNSLogStub(t)
+	var svc dnslogService
+	alloc, err := svc.CreateWithAttribution(t.Context(), "task:80", cfg, dnslogAttribution{TaskID: 80})
+	if err != nil {
+		t.Fatal(err)
+	}
+	uid := strings.SplitN(alloc.Domain, ".", 2)[0]
+	events := make([]json.RawMessage, 0, dnslogMaxNotified+8)
+	for i := 0; i < dnslogMaxNotified+8; i++ {
+		raw, _ := json.Marshal(map[string]any{
+			"protocol": "dns", "unique-id": uid, "full-id": fmt.Sprintf("pending-%d.%s", i, uid),
+			"remote-address": "198.51.100.80", "q-type": "A",
+		})
+		events = append(events, raw)
+	}
+	svc.RetryBackground("task:80", alloc.ID, events)
+	svc.RetryBackground("task:80", alloc.ID, events)
+	svc.mu.Lock()
+	x := svc.sessions[alloc.ID]
+	svc.mu.Unlock()
+	if len(x.retry) != dnslogMaxNotified || !x.notifiedCapped {
+		t.Fatalf("pending retry queue = %d, capped=%v; want %d,true", len(x.retry), x.notifiedCapped, dnslogMaxNotified)
+	}
+	seen := map[string]bool{}
+	for _, event := range x.retry {
+		key := dnslogInteractionDedupeKey(event)
+		if seen[key] {
+			t.Fatalf("duplicate pending retry identity %q", key)
+		}
+		seen[key] = true
+	}
+	stub.failPoll.Store(true)
+	_, pending, err := svc.PollBackground(t.Context(), "task:80", alloc.ID, cfg)
+	if err != nil || len(pending) != dnslogMaxNotified {
+		t.Fatalf("bounded pending drain = %d events, err=%v", len(pending), err)
+	}
+	if len(x.retry) != dnslogMaxNotified {
+		t.Fatalf("unacknowledged batch was removed before commit: %d events remain", len(x.retry))
+	}
+	// A second poll sees the in-flight notified marks, not a duplicate recording
+	// batch. Only the durable-commit acknowledgement releases the queue.
+	_, duplicated, err := svc.PollBackground(t.Context(), "task:80", alloc.ID, cfg)
+	if err != nil || len(duplicated) != 0 {
+		t.Fatalf("in-flight pending batch returned %d duplicate events, err=%v", len(duplicated), err)
+	}
+	svc.AcknowledgeBackground("task:80", alloc.ID, pending)
+	if len(x.retry) != 0 {
+		t.Fatalf("committed batch left %d pending events, want 0", len(x.retry))
 	}
 }
 
