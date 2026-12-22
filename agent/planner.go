@@ -444,13 +444,6 @@ func intentSummary(ts *db.ExplorationStore, id int64) string {
 	return "?"
 }
 
-// workerOutput returns the finished worker's conclusion for an intent — the last
-// 'result' (else 'text') activity's full detail, truncated. Same source get_worker_output uses.
-func workerOutput(ts *db.ExplorationStore, id int64) string {
-	out, _ := workerOutputAndDebrief(ts, id)
-	return out
-}
-
 // workerOutputAndDebrief returns the worker conclusion and formatted debrief
 // from one selected result activity, so both always describe the same result.
 func workerOutputAndDebrief(ts *db.ExplorationStore, id int64) (string, string) {
@@ -867,24 +860,12 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 		DeferredTools:   def.Deferred,
 		UnlockSet:       def.Unlock,
 		PermissionMode:  permission.ModeBypass,
-		// Web search (optional). ddgs needs no key; brave-free needs BraveKey; tavily needs TavilyKey.
-		// WebSearchProxy is a dedicated egress proxy (http/https/socks5), unrelated to the traffic-recording MITM proxy; empty = direct.
-		EnableWebSearch:       p.webSearch.Enabled,
-		WebSearchBackend:      p.webSearch.Backend,
-		BraveSearchAPIKey:     p.webSearch.BraveKey,
-		TavilySearchAPIKey:    p.webSearch.TavilyKey,
-		KeenableSearchAPIKey:  p.webSearch.KeenableKey,
-		KeenableSearchTitle:   KeenableSearchTitle,
-		DeepSeekSearchBaseURL: p.webSearch.DeepSeekBaseURL,
-		DeepSeekSearchAPIKey:  p.webSearch.DeepSeekAPIKey,
-		DeepSeekSearchModel:   p.webSearch.DeepSeekModel,
-		WebSearchProxy:        p.webSearch.Proxy,
-		BashEnv:               append(proxyEnvForTask(p.proxyAddr, p.proxyCACert, taskID), taskEnv(taskID)), // Bash subcommands go through the proxy + trust its CA by default
-		WorkingDir:            taskDir,                                                                      // the main run directory <workDir>/tasks/<taskID>/main
-		ToolOutputDir:         TaskToolOutputDir(p.workDir, taskID, taskDir),
-		MaxTurns:              p.turnCap(ctx), // 0 = unlimited; clamped by task turn budget and forced wrap-up cap
-		MaxDuration:           maxDur,         // 0=unlimited; with a deadline = time remaining until it
-		Compaction:            compactionConfig(p.compactionWindow()),
+		BashEnv:         append(proxyEnvForTask(p.proxyAddr, p.proxyCACert, taskID), taskEnv(taskID)), // Bash subcommands go through the proxy + trust its CA by default
+		WorkingDir:      taskDir,                                                                      // the main run directory <workDir>/tasks/<taskID>/main
+		ToolOutputDir:   TaskToolOutputDir(p.workDir, taskID, taskDir),
+		MaxTurns:        p.turnCap(ctx), // 0 = unlimited; clamped by task turn budget and forced wrap-up cap
+		MaxDuration:     maxDur,         // 0=unlimited; with a deadline = time remaining until it
+		Compaction:      compactionConfig(p.compactionWindow()),
 		// Planning todos shared across wake-ups: keep the serial chain across rounds (the session is new; the store isn't).
 		Todos: p.todoFor(ts.ID()),
 		// Hitting [this round's] turn budget → the SDK runs wrap-up: land what this round
@@ -899,6 +880,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 		// On by default; ARTEX_UNTRUSTED_BOUNDARY=0 opts out: nonce-frame tool output as untrusted data.
 		UntrustedOutputBoundary: untrustedBoundaryEnabled(),
 	}
+	p.webSearch.applyTo(&opts)
 	if hooks != nil { // typed-nil guard: only set when concrete (avoids harness panic)
 		opts.Hooks = hooks
 	}
