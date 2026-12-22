@@ -66,8 +66,9 @@ var (
 	plannerSummaryStatusRe = regexp.MustCompile(`\b([1-5][0-9]{2})\b`)
 	// Request targets (URL, host, port, path), removed before the status is read. A path stops at ':',
 	// ',' and non-ASCII text that no '/' follows, so "/admin:403" and "/admin返回403" keep it.
-	plannerSummaryTargetURLRe  = regexp.MustCompile(`(?i)[a-z][a-z0-9+.\-]*://(?:\[[0-9a-f:.]*\]|[a-z0-9._~%@:\-])*(?:/` + plannerSummaryPathChars + `)?([?#][^\s"'<>]*)?`)
-	plannerSummaryTargetHostRe = regexp.MustCompile(`(?i)(\b\d{1,3}(\.\d{1,3}){3}(:\d+)?|\[[0-9a-f.]*:[0-9a-f:.]*\](:\d+)?|\b([a-z0-9\-]+(\.[a-z0-9\-]+)+|localhost):\d+|\b[a-z0-9\-]+(\.[a-z0-9\-]+)+/|\bport\s+\d+)`)
+	// Non-ASCII text after "://" is part of the host only if a letter, '.', '-', port or path follows.
+	plannerSummaryTargetURLRe  = regexp.MustCompile(`(?i)[a-z][a-z0-9+.\-]*://(?:[^\x00-\x7F]*\.[^\x00-\x7F]+:\d+|\[[0-9a-f:.]*(?:%[a-z0-9._~%\-]+)?\]|[a-z0-9._~%@:\-]|[^\x00-\x7F]+[a-z.\-])*(?:[^\x00-\x7F]*(?::\d+)?/` + plannerSummaryPathChars + `)?([?#][^\s"'<>]*)?`)
+	plannerSummaryTargetHostRe = regexp.MustCompile(`(?i)(\b\d{1,3}(\.\d{1,3}){3}(:\d+)?|\[[0-9a-f.]*:[0-9a-f:.]*(%[a-z0-9._~%\-]+)?\](:\d+)?|\b([a-z0-9\-]+(\.[a-z0-9\-]+)+|localhost):\d+|\b[a-z0-9\-]+(\.[a-z0-9\-]+)+/|\bport\s+\d+)`)
 	plannerSummaryTargetPathRe = regexp.MustCompile(`(^|[\s"'` + "`" + `(\[=:])/` + plannerSummaryPathChars + `([?#][^\s"'<>]*)?`)
 )
 

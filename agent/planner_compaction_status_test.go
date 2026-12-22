@@ -51,6 +51,16 @@ func TestCompactHeaderRouteFromTextStatus(t *testing.T) {
 		{"GET https://a.test/users;v=1/500 returned 200", 200},
 		{"GET /用户/500 returned 200", 200},
 		{"GET https://a.test/用户/500 was not probed", 0},
+		{"GET https://例子.测试:443/x returned 200", 200},
+		{"GET https://例子.测试:443 returned 200", 200},
+		{"GET https://例子.测试/users/500 returned 200", 200},
+		{"GET https://bücher.example:443/x returned 200", 200},
+		{"GET https://münchen:500/x returned 200", 200},
+		{"GET https://例子.测试返回403", 403},
+		{"GET https://a.test返回:403", 403},
+		{"GET https://a.test：403", 403},
+		{"GET https://[fe80::1%25eth0]:500/x returned 200", 200},
+		{"[fe80::1%eth0]:500 returned 404", 404},
 	}
 	for _, tt := range tests {
 		if _, _, _, got := compactHeaderRouteFromText(tt.text); got != tt.want {
