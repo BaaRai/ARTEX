@@ -317,13 +317,26 @@ func TestFindingStatusReopensProvedGoals(t *testing.T) {
 		}
 	})
 
+	insertActivity := func(t *testing.T, es *ExplorationStore, worker, kind, detail string) int64 {
+		t.Helper()
+		var id int64
+		if err := d.QueryRow(`INSERT INTO activity(exploration_id, worker, kind, summary, detail, metadata)
+			VALUES ($1,$2,$3,'',$4,'{}') RETURNING id`, es.ID(), worker, kind, detail).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+
 	t.Run("stays_met_when_observed_tool_output_fact_proves_goal", func(t *testing.T) {
 		_, es, fidA, fnidA, gid := newTaskWithProvedGoal(t, "finding-and-fact")
+		actID := insertActivity(t, es, "worker-1", "tool_result", "uid=0(root) gid=0(root) groups=0(root)")
 		factID, err := es.AddNode(KindFact, map[string]any{
-			"summary":    "admin shell confirmed",
-			"confidence": "observed",
-			"source":     "tool_output",
-			"provenance": "activity_verified",
+			"summary":                "admin shell confirmed",
+			"confidence":             "observed",
+			"source":                 "tool_output",
+			"provenance":             "recorded_activity",
+			"provenance_activity_id": actID,
+			"evidence":               "uid=0(root) gid=0(root) groups=0(root)",
 		}, 0, "confirmed", "worker-1", nil)
 		if err != nil {
 			t.Fatal(err)
@@ -340,19 +353,64 @@ func TestFindingStatusReopensProvedGoals(t *testing.T) {
 		assertProvesEdgeKept(t, factID, gid)
 	})
 
+	t.Run("stays_met_when_operator_input_fact_proves_goal", func(t *testing.T) {
+		_, es, fidA, _, gid := newTaskWithProvedGoal(t, "finding-and-operator-fact")
+		actID := insertActivity(t, es, "user", "user", "Confirmed: the admin account is ours to use")
+		factID, err := es.AddNode(KindFact, map[string]any{
+			"summary":                "admin account is ours",
+			"confidence":             "observed",
+			"source":                 "operator_input",
+			"provenance":             "operator_input",
+			"provenance_activity_id": actID,
+			"evidence":               "Confirmed: the admin account is ours to use",
+		}, 0, "confirmed", "worker-1", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := es.Link(factID, RelProves, gid); err != nil {
+			t.Fatal(err)
+		}
+		if _, found, _, err := d.SetFindingStatusWithNotify(ctx, fidA, FindingFalsePositive); err != nil || !found {
+			t.Fatalf("invalidate finding A: found=%v err=%v", found, err)
+		}
+		assertGoalState(t, es, gid, "met")
+	})
+
+	// The fallback fact check must apply the same provenance bar as a
+	// fresh prove_goal: stored labels alone never keep a goal met. A fact
+	// the Agent would refuse today (legacy or missing provenance, no
+	// matching recorded activity, evidence text the activity does not
+	// contain, an operator summary the quote does not support) cannot
+	// substitute for a withdrawn qualifying finding.
 	t.Run("reopens_when_remaining_fact_fails_prove_goal_gate", func(t *testing.T) {
 		cases := []struct {
-			name    string
-			payload map[string]any
+			name     string
+			payload  map[string]any
+			activity *[3]string // worker, kind, detail; provenance_activity_id is filled in
 		}{
-			{"inferred_fact", map[string]any{"summary": "guess", "confidence": "inferred", "source": "tool_output"}},
-			{"target_response_fact", map[string]any{"summary": "banner", "confidence": "observed", "source": "target_response"}},
-			{"unverified_fact", map[string]any{"summary": "paraphrase", "confidence": "observed", "source": "tool_output", "provenance": "unverified"}},
+			{"inferred_fact", map[string]any{"summary": "guess", "confidence": "inferred", "source": "tool_output"}, nil},
+			{"target_response_fact", map[string]any{"summary": "banner", "confidence": "observed", "source": "target_response"}, nil},
+			{"unverified_fact", map[string]any{"summary": "paraphrase", "confidence": "observed", "source": "tool_output", "provenance": "unverified"}, nil},
+			{"legacy_provenance_fact", map[string]any{"summary": "admin shell", "confidence": "observed", "source": "tool_output", "provenance": "activity_verified"}, nil},
+			{"recorded_without_activity", map[string]any{"summary": "admin shell", "confidence": "observed", "source": "tool_output", "provenance": "recorded_activity", "evidence": "uid=0(root) gid=0(root)"}, nil},
+			{"recorded_evidence_not_in_result", map[string]any{"summary": "admin shell", "confidence": "observed", "source": "tool_output", "provenance": "recorded_activity", "evidence": "uid=0(root) gid=0(root)"},
+				&[3]string{"worker-1", "tool_result", "connection refused by the target host"}},
+			{"recorded_wrong_activity_kind", map[string]any{"summary": "admin shell", "confidence": "observed", "source": "tool_output", "provenance": "recorded_activity", "evidence": "uid=0(root) gid=0(root)"},
+				&[3]string{"planner", "text", "uid=0(root) gid=0(root)"}},
+			{"operator_summary_not_in_evidence", map[string]any{"summary": "admin access granted", "confidence": "observed", "source": "operator_input", "provenance": "operator_input", "evidence": "please check the login page"},
+				&[3]string{"user", "user", "please check the login page"}},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
 				_, es, fidA, fnidA, gid := newTaskWithProvedGoal(t, "invalid-fact-"+tc.name)
-				factID, err := es.AddNode(KindFact, tc.payload, 0, "confirmed", "worker-1", nil)
+				payload := map[string]any{}
+				for k, v := range tc.payload {
+					payload[k] = v
+				}
+				if tc.activity != nil {
+					payload["provenance_activity_id"] = insertActivity(t, es, tc.activity[0], tc.activity[1], tc.activity[2])
+				}
+				factID, err := es.AddNode(KindFact, payload, 0, "confirmed", "worker-1", nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -528,6 +586,54 @@ func TestGoalReopenCapabilityAndHostFallback(t *testing.T) {
 		proveViaCapability(t, fx, []int64{fnidA, fnidB})
 
 		correctToBaseline(t, fidA, bindingA)
+		assertGoal(t, fx, "met")
+	})
+
+	// Capability support is not exempt from the fact provenance bar: a
+	// label-only fact in proving_ids (never accepted by prove_goal) cannot
+	// keep the goal met once the qualifying finding is withdrawn.
+	t.Run("capability_goal_reopens_when_only_label_only_fact_remains", func(t *testing.T) {
+		fx := newFixture(t, "cap-label-fact")
+		fid, fnid := addFinding(t, fx, "capability finding")
+		bindingID := bind(t, fid, "proof", "https://"+fx.host+"/admin")
+		factID, err := fx.es.AddNode(KindFact, map[string]any{
+			"summary":    "admin shell confirmed",
+			"confidence": "observed",
+			"source":     "tool_output",
+			"provenance": "recorded_activity",
+			"evidence":   "uid=0(root) gid=0(root)",
+		}, 0, "confirmed", "worker-1", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		proveViaCapability(t, fx, []int64{fnid, factID})
+
+		correctToBaseline(t, fid, bindingID)
+		assertGoal(t, fx, "open")
+	})
+
+	// A surviving proof whose URL carries the trailing DNS dot before an
+	// explicit port is the same host fresh verification accepts, so
+	// withdrawing the other proof must not reopen the goal.
+	t.Run("triage_fallback_trailing_dot_host_with_port_holds_goal", func(t *testing.T) {
+		fx := newFixture(t, "trailing-dot")
+		fidA, fnidA := addFinding(t, fx, "qualifying finding")
+		bind(t, fidA, "proof", "https://"+fx.host+"/admin")
+		if err := fx.es.Link(fnidA, RelProves, fx.goalID); err != nil {
+			t.Fatal(err)
+		}
+		if err := fx.es.SetNodeState(fx.goalID, "met"); err != nil {
+			t.Fatal(err)
+		}
+		fidB, fnidB := addFinding(t, fx, "surviving finding")
+		bind(t, fidB, "proof", "https://"+fx.host+".:8443/admin")
+		if err := fx.es.Link(fnidB, RelProves, fx.goalID); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, found, _, err := d.SetFindingStatusWithNotify(ctx, fidA, FindingFalsePositive); err != nil || !found {
+			t.Fatalf("invalidate finding A: found=%v err=%v", found, err)
+		}
 		assertGoal(t, fx, "met")
 	})
 
@@ -727,5 +833,49 @@ func TestLinkAndMarkGoalMetSerializesWithEvidenceEdits(t *testing.T) {
 	n, err := es.GetNode(goalID)
 	if err != nil || n == nil || n.State != "met" {
 		t.Fatalf("goal after prove: %+v err=%v", n, err)
+	}
+}
+
+// A goal inserted while task completion holds the task row must wait for
+// that transaction: otherwise the insert can commit after the completion
+// scan and the task persists as done with the new goal open.
+func TestAddGoalSerializesWithTaskCompletion(t *testing.T) {
+	d := notifyTestDB(t)
+	ctx := context.Background()
+	task, err := d.CreateTaskWithOptions("goal-insert-fence", "goal", TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	es := d.Exploration(task.ExplorationID)
+
+	tx, err := d.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `SELECT id FROM tasks WHERE id=$1 FOR UPDATE`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := es.AddGoal(map[string]any{"text": "late goal"}, "human")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("AddGoal returned while the task row was locked for completion: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("AddGoal after lock release: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("AddGoal did not finish after the task lock was released")
 	}
 }

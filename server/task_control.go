@@ -118,9 +118,24 @@ func (s *Server) lockTaskControl(t *Task, action string) (func(), error) {
 	return unlock, nil
 }
 
+// doneWithOpenGoal reports whether a completed task has open work again,
+// for example a goal reopened when its sole proof was withdrawn after the
+// completion committed. The completion is not undone automatically, but
+// the operator Resume controls revive such a task through admission
+// instead of refusing the terminal state. Other terminal states and a
+// done task with every goal settled still refuse.
+func (s *Server) doneWithOpenGoal(t *Task) bool {
+	if t == nil || t.Store == nil || t.lifecycleSnapshot().Status != "done" {
+		return false
+	}
+	open, err := t.Store.HasOpenGoal()
+	return err == nil && open
+}
+
 // applyTaskControl is shared by the single and batch endpoints. Task resume is
-// deliberately limited to paused tasks; reruns and finding follow-ups use
-// admitTask directly when they need to revive a terminal task.
+// deliberately limited to paused tasks, plus a done task whose goal was
+// reopened after completion; reruns and finding follow-ups use admitTask
+// directly when they need to revive a terminal task.
 func (s *Server) applyTaskControl(t *Task, action string) (taskControlResult, error) {
 	return s.applyTaskControlWithCause(t, action, agent.AbortPausedByUser)
 }
@@ -194,8 +209,13 @@ func (s *Server) applyTaskControlWithCauseCheck(t *Task, action string, pauseCau
 	case "resume":
 		// Admission lifts the pause through Engine.Resume, or keeps it as the
 		// queue barrier until the task is dequeued. Then the operator's resume
-		// also clears the planner recovery state.
-		queued, err := s.admitPausedTask(t)
+		// also clears the planner recovery state. A done task with a goal
+		// reopened after completion revives through the same admission.
+		admit := s.admitPausedTask
+		if s.doneWithOpenGoal(t) {
+			admit = func(t *Task) (bool, error) { return s.admitTask(t, "resume") }
+		}
+		queued, err := admit(t)
 		if err != nil {
 			return out, err
 		}
@@ -207,8 +227,9 @@ func (s *Server) applyTaskControlWithCauseCheck(t *Task, action string, pauseCau
 		out.Status = map[bool]string{true: "queued", false: "running"}[queued]
 	case "resume_planning":
 		// A paused task takes the full resume, which clears the planner
-		// recovery state as well. Otherwise only planning is resumed.
-		if t.lifecycleSnapshot().Paused {
+		// recovery state as well. A done task with a reopened goal takes
+		// the same revival. Otherwise only planning is resumed.
+		if t.lifecycleSnapshot().Paused || s.doneWithOpenGoal(t) {
 			return s.applyTaskControlWithCause(t, "resume", pauseCause)
 		}
 		unlock, err := s.lockTaskControl(t, action)

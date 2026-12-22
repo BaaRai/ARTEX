@@ -186,6 +186,38 @@ func TestResumePlanningTerminalTaskConflict(t *testing.T) {
 	}
 }
 
+// A done task whose goal was reopened after completion (its sole proof
+// withdrawn) has open work again: the operator Resume and Resume Planning
+// controls revive it through admission instead of refusing the terminal
+// state. A done task with no open goal still refuses (above). Needs
+// PostgreSQL (ARTEX_PG_DSN); skipped without it.
+func TestResumeDoneTaskWithReopenedGoal(t *testing.T) {
+	for _, action := range []string{"resume", "resume_planning"} {
+		t.Run(action, func(t *testing.T) {
+			g := newGateServer(t)
+			task := g.newTask(t, db.TaskCreateOptions{})
+			if _, err := task.Store.AddGoal(map[string]any{"text": "reopened goal"}, "human"); err != nil {
+				t.Fatal(err)
+			}
+			if err := g.m.SetTaskStatus(task.ID, "done"); err != nil {
+				t.Fatal(err)
+			}
+			seedNeedsAttention(t, g, task)
+
+			code, body := g.do(t, "POST", "/api/tasks/"+task.ID+"/control", `{"action":"`+action+`"}`)
+			if code != 200 || (body["status"] != "running" && body["status"] != "queued") {
+				t.Fatalf("%s on a done task with an open goal: %d %v, want 200 running or queued", action, code, body)
+			}
+			if n := planningRows(t, g, task); n != 0 {
+				t.Fatalf("planner_progress rows=%d after %s, want 0", n, action)
+			}
+			if lifecycle := task.lifecycleSnapshot(); lifecycle.Status == "done" {
+				t.Fatalf("lifecycle=%+v, want revived out of done", lifecycle)
+			}
+		})
+	}
+}
+
 // A pause whose persistent write fails is compensated with Engine.Resume. That
 // automatic resume lifts the Engine pause but must keep needs_attention: only
 // an operator resume clears it. Needs PostgreSQL (ARTEX_PG_DSN); skipped

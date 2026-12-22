@@ -1312,6 +1312,16 @@ func resetPlannerTimer(timer *time.Timer, d time.Duration) {
 	timer.Reset(d)
 }
 
+// queueCompletionRetry queues the planning round that must follow a refused
+// completion (a goal reopened after the planner judged every goal met).
+// It runs after the post-round fingerprint store and invalidates that
+// fingerprint, so quiet mode cannot suppress the retry as an unchanged
+// edge while work is still in flight.
+func (e *Engine) queueCompletionRetry(t *Task) {
+	e.goalFP.Delete(t.ID)
+	t.Notify()
+}
+
 // quietSkipEdge reports whether an edge-triggered planning round should be
 // dropped (#79): the open-goal set is unchanged since the last completed round
 // AND active work exists (open or running intents). Fails open (false) on any
@@ -1514,6 +1524,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			}
 			t.Notify()
 		}
+		completionRetry := false
 		switch {
 		case err != nil && ectx.Err() == nil:
 			log.Printf("[planner] task %s planning error: %v", t.ID, err)
@@ -1532,7 +1543,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			}
 			if !won {
 				log.Printf("[planner] task %s completion refused: a goal reopened after the planner judged completion, planning another round", t.ID)
-				t.Notify()
+				completionRetry = true
 				break
 			}
 			// Task judged complete → cancel the running workers at once: whatever their
@@ -1547,6 +1558,9 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		// tell "nothing changed" apart from "the plan input changed".
 		if fp, err := t.Store.OpenGoalFingerprint(); err == nil {
 			e.goalFP.Store(t.ID, fp)
+		}
+		if completionRetry {
+			e.queueCompletionRetry(t)
 		}
 		if ledger != nil && !ledger.State().Plan {
 			t.Notify() // this round crossed the budget: settle on the next round, not at the next heartbeat

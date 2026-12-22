@@ -858,7 +858,9 @@ UPDATE tasks
 }
 
 // CompleteTaskIfGoalsSettled persists the task as done only if every goal
-// is still settled (none open) at write time. The goal rows are locked for
+// is still settled (none open) at write time. Goal insertion takes a share
+// lock on the task row (see AddNodeContext), so a goal created during the
+// scan cannot slip past it and commit under a done task. The goal rows are locked for
 // the transaction, so a concurrent proof withdrawal that reopens a goal
 // either commits first (this call then sees the open goal and refuses,
 // leaving the task running for another planning round) or waits until the

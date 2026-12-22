@@ -607,63 +607,106 @@ func FindingStatusInvalidatesGoal(status string) bool {
 // bound domains, service URL host, or a root_domain asset covering the
 // host). A role-only check would let a historical edge hold a goal met on
 // a baseline host-matching exchange plus proof traffic for another host,
-// which fresh verification refuses. A fact counts when it is observed,
-// non-target_response and non-unverified, except capability facts, which
-// count only when held and verified with at least one eligible proving
-// finding or fact, never on their own observed confidence. The withdrawn
+// which fresh verification refuses. A fact counts only under the same
+// provenance bar prove_goal applies: observed, with source and provenance
+// paired (tool_output with recorded_activity, operator_input with
+// operator_input), tied to a matching recorded activity of the same task,
+// and with its evidence text verified against that activity (every quoted
+// line in the tool result, or the summary contained in the operator
+// quote). Stored labels alone never keep a goal met, so a fact the Agent
+// never accepted as proof cannot substitute for a withdrawn finding.
+// Capability facts count only when held and verified with at least one
+// eligible proving finding or fact, never on their own observed
+// confidence. The withdrawn
 // node itself is rechecked the same way, so a finding that still has a
 // second host-matching proof keeps its goal met. All proves edges are
 // preserved for history; only the goal state changes.
 func reopenGoalsProvedByNodeTx(ctx context.Context, tx *sql.Tx, nodeID int64) error {
-	_, err := tx.ExecContext(ctx, `
-		WITH candidates AS (
-			SELECT DISTINCT g.id
-			FROM exploration_nodes g
-			JOIN exploration_edges e ON e.dst_id = g.id AND e.rel = $2
+	// Lock the candidate goals in ascending id order first, the same order
+	// CompleteTaskIfGoalsSettled locks goal rows, so a finding proving two
+	// goals cannot deadlock completion against this reopen.
+	rows, err := tx.QueryContext(ctx, `
+		SELECT g.id
+		FROM exploration_nodes g
+		WHERE g.id IN (
+			SELECT DISTINCT gg.id
+			FROM exploration_nodes gg
+			JOIN exploration_edges e ON e.dst_id = gg.id AND e.rel = $2
 			JOIN exploration_nodes src ON src.id = e.src_id
-			WHERE g.kind = $3
-			  AND g.state = 'met'
+			WHERE gg.kind = $3
+			  AND gg.state = 'met'
 			  AND (src.id = $1
-			    OR (src.kind = $5
-			        AND src.payload->>'subtype' = $7
+			    OR (src.kind = $4
+			        AND src.payload->>'subtype' = $5
 			        AND jsonb_typeof(src.payload->'proving_ids') = 'array'
-			        AND src.payload->'proving_ids' @> to_jsonb($1)))
+			        AND src.payload->'proving_ids' @> to_jsonb($1))))
+		ORDER BY g.id
+		FOR UPDATE`, nodeID, RelProves, KindGoal, KindFact, FactSubtypeCapability)
+	if err != nil {
+		return err
+	}
+	var candidateIDs []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		candidateIDs = append(candidateIDs, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	if len(candidateIDs) == 0 {
+		return nil
+	}
+	_, err = tx.ExecContext(ctx, `
+		WITH candidates AS (
+			SELECT id, exploration_id
+			FROM exploration_nodes
+			WHERE id = ANY($1::bigint[])
+			  AND kind = $3
+			  AND state = 'met'
 		),
 		proof_srcs AS (
-			SELECT pe.dst_id AS goal_id, src.id, src.kind, src.payload
+			SELECT pe.dst_id AS goal_id, c.exploration_id, src.id, src.kind, src.payload
 			FROM exploration_edges pe
+			JOIN candidates c ON c.id = pe.dst_id
 			JOIN exploration_nodes src ON src.id = pe.src_id
+				AND src.exploration_id = c.exploration_id
 			WHERE pe.rel = $2
-			  AND pe.dst_id IN (SELECT id FROM candidates)
 		),
 		universe AS (
-			SELECT id, kind, payload FROM proof_srcs
+			SELECT goal_id, exploration_id, id, kind, payload, true AS direct FROM proof_srcs
 			UNION
-			SELECT pn.id, pn.kind, pn.payload
+			SELECT cap.goal_id, cap.exploration_id, pn.id, pn.kind, pn.payload, false
 			FROM proof_srcs cap
 			JOIN exploration_nodes pn ON pn.id IN (
 				SELECT elem::bigint
 				FROM jsonb_array_elements_text(cap.payload->'proving_ids') elem
 				WHERE elem ~ '^[0-9]+$')
+				AND pn.exploration_id = cap.exploration_id
 			WHERE cap.kind = $5
 			  AND cap.payload->>'subtype' = $7
 			  AND jsonb_typeof(cap.payload->'proving_ids') = 'array'
 		),
 		eligible_base AS (
-			SELECT u.id
+			SELECT u.goal_id, u.id
 			FROM universe u
 			WHERE (u.kind = $4 AND EXISTS (
 					SELECT 1
 					FROM findings f
 					JOIN finding_traffic_bindings b ON b.finding_id = f.id
 					JOIN traffic_evidence_snapshots s ON s.id = b.snapshot_id
-					CROSS JOIN LATERAL (SELECT LOWER(RTRIM(BTRIM(REGEXP_REPLACE(
+					CROSS JOIN LATERAL (SELECT LOWER(BTRIM(REGEXP_REPLACE(
 						SPLIT_PART(SPLIT_PART(SPLIT_PART(REGEXP_REPLACE(COALESCE(s.url, ''),
 							'^[A-Za-z][A-Za-z0-9+.-]*://', ''), '/', 1), '?', 1), '#', 1),
-						'^.*@', '')), '.')) AS hostport) hp
-					CROSS JOIN LATERAL (SELECT CASE WHEN LEFT(hp.hostport, 1) = '['
+						'^.*@', ''))) AS hostport) hp
+					CROSS JOIN LATERAL (SELECT RTRIM(CASE WHEN LEFT(hp.hostport, 1) = '['
 						THEN SPLIT_PART(SUBSTRING(hp.hostport FROM 2), ']', 1)
-						ELSE SPLIT_PART(hp.hostport, ':', 1) END AS snap_host) sh
+						ELSE SPLIT_PART(hp.hostport, ':', 1) END, '.') AS snap_host) sh
 					WHERE f.node_id = u.id
 					  AND NOT (LOWER(BTRIM(COALESCE(f.status, ''))) = ANY($6::text[]))
 					  AND LOWER(BTRIM(b.role)) IN ('proof', 'verification', 'supporting')
@@ -672,13 +715,13 @@ func reopenGoalsProvedByNodeTx(ctx context.Context, tx *sql.Tx, nodeID int64) er
 					  AND EXISTS (
 						SELECT 1
 						FROM assets a
-						CROSS JOIN LATERAL (SELECT LOWER(RTRIM(BTRIM(REGEXP_REPLACE(
+						CROSS JOIN LATERAL (SELECT LOWER(BTRIM(REGEXP_REPLACE(
 							SPLIT_PART(SPLIT_PART(SPLIT_PART(REGEXP_REPLACE(COALESCE(a.url, ''),
 								'^[A-Za-z][A-Za-z0-9+.-]*://', ''), '/', 1), '?', 1), '#', 1),
-							'^.*@', '')), '.')) AS hostport) ahp
-						CROSS JOIN LATERAL (SELECT CASE WHEN LEFT(ahp.hostport, 1) = '['
+							'^.*@', ''))) AS hostport) ahp
+						CROSS JOIN LATERAL (SELECT RTRIM(CASE WHEN LEFT(ahp.hostport, 1) = '['
 							THEN SPLIT_PART(SUBSTRING(ahp.hostport FROM 2), ']', 1)
-							ELSE SPLIT_PART(ahp.hostport, ':', 1) END AS asset_host) ah
+							ELSE SPLIT_PART(ahp.hostport, ':', 1) END, '.') AS asset_host) ah
 						WHERE a.id IN (
 							SELECT elem::bigint
 							FROM jsonb_array_elements_text(
@@ -700,15 +743,61 @@ func reopenGoalsProvedByNodeTx(ctx context.Context, tx *sql.Tx, nodeID int64) er
 			   OR (u.kind = $5
 			       AND COALESCE(u.payload->>'subtype', '') <> $7
 			       AND LOWER(BTRIM(COALESCE(u.payload->>'confidence', ''))) = 'observed'
-			       AND LOWER(BTRIM(COALESCE(u.payload->>'source', ''))) <> 'target_response'
-			       AND LOWER(BTRIM(COALESCE(u.payload->>'provenance', ''))) <> 'unverified')
+			       AND EXISTS (
+					SELECT 1
+					FROM activity act
+					WHERE act.exploration_id = u.exploration_id
+					  AND COALESCE(u.payload->>'provenance_activity_id', '') ~ '^[0-9]{1,18}$'
+					  AND act.id = (u.payload->>'provenance_activity_id')::bigint
+					  AND (
+						(LOWER(BTRIM(COALESCE(u.payload->>'source', ''))) = 'tool_output'
+						 AND LOWER(BTRIM(COALESCE(u.payload->>'provenance', ''))) = 'recorded_activity'
+						 AND jsonb_typeof(u.payload->'evidence') = 'string'
+						 AND act.kind = 'tool_result'
+						 AND COALESCE(act.worker, '') <> 'dnslog'
+						 AND COALESCE(act.metadata->>'source', '') <> 'target_response'
+						 AND COALESCE(act.metadata->>'oob_callback', '') <> 'true'
+						 AND COALESCE(act.metadata->>'kind', '') NOT IN ('oob_callback', 'dnslog_oob_callback')
+						 AND NOT (COALESCE(act.tool, '') = 'dnslog'
+							AND (COALESCE(act.summary, '') LIKE 'OOB DNSLog callback %'
+							     OR strpos(COALESCE(act.detail, ''), 'dnslog_oob ') > 0
+							     OR strpos(COALESCE(act.detail, ''), 'dnslog_oob_callback') > 0))
+						 AND EXISTS (
+							SELECT 1
+							FROM (SELECT DISTINCT BTRIM(line, E' \t\r\f\v') AS line
+							      FROM unnest(string_to_array(COALESCE(u.payload->>'evidence', ''), E'\n')) AS line) lines
+							WHERE lines.line <> ''
+							HAVING COUNT(*) BETWEEN 1 AND 20
+							   AND (bool_and((char_length(lines.line) >= 12
+							                  AND strpos(COALESCE(act.detail, ''), lines.line) > 0)
+							                 OR (char_length(lines.line) < 12
+							                     AND lines.line IN (SELECT BTRIM(dl, E' \t\r\f\v')
+							                                        FROM unnest(string_to_array(COALESCE(act.detail, ''), E'\n')) AS dl)))
+							        OR bool_and((char_length(lines.line) >= 12
+							                     AND strpos(COALESCE(act.summary, ''), lines.line) > 0)
+							                    OR (char_length(lines.line) < 12
+							                        AND lines.line IN (SELECT BTRIM(sl, E' \t\r\f\v')
+							                                           FROM unnest(string_to_array(COALESCE(act.summary, ''), E'\n')) AS sl))))))
+						OR
+						(LOWER(BTRIM(COALESCE(u.payload->>'source', ''))) = 'operator_input'
+						 AND LOWER(BTRIM(COALESCE(u.payload->>'provenance', ''))) = 'operator_input'
+						 AND jsonb_typeof(u.payload->'summary') = 'string'
+						 AND jsonb_typeof(u.payload->'evidence') = 'string'
+						 AND act.worker = 'user'
+						 AND act.kind = 'user'
+						 AND BTRIM(REGEXP_REPLACE(LOWER(COALESCE(u.payload->>'summary', '')), '\s+', ' ', 'g')) <> ''
+						 AND strpos(BTRIM(REGEXP_REPLACE(LOWER(COALESCE(u.payload->>'evidence', '')), '\s+', ' ', 'g')),
+						            BTRIM(REGEXP_REPLACE(LOWER(COALESCE(u.payload->>'summary', '')), '\s+', ' ', 'g'))) > 0)
+					  )
+			       ))
 		),
 		eligible AS (
-			SELECT id FROM eligible_base
+			SELECT goal_id, id FROM eligible_base
 			UNION
-			SELECT u.id
+			SELECT u.goal_id, u.id
 			FROM universe u
-			WHERE u.kind = $5
+			WHERE u.direct
+			  AND u.kind = $5
 			  AND u.payload->>'subtype' = $7
 			  AND COALESCE(u.payload->>'status', '') IN ('', 'held')
 			  AND u.payload->'verified' = 'true'::jsonb
@@ -716,7 +805,7 @@ func reopenGoalsProvedByNodeTx(ctx context.Context, tx *sql.Tx, nodeID int64) er
 			  AND EXISTS (
 				SELECT 1
 				FROM jsonb_array_elements_text(u.payload->'proving_ids') elem
-				JOIN eligible_base eb ON eb.id = elem::bigint
+				JOIN eligible_base eb ON eb.goal_id = u.goal_id AND eb.id = elem::bigint
 				WHERE elem ~ '^[0-9]+$')
 		)
 		UPDATE exploration_nodes g
@@ -724,13 +813,14 @@ func reopenGoalsProvedByNodeTx(ctx context.Context, tx *sql.Tx, nodeID int64) er
 		    blocked_reason = NULL,
 		    content_version = content_version + 1
 		WHERE g.id IN (SELECT id FROM candidates)
+		  AND g.state = 'met'
 		  AND NOT EXISTS (
 			SELECT 1
 			FROM proof_srcs ps
-			JOIN eligible e ON e.id = ps.id
+			JOIN eligible e ON e.goal_id = ps.goal_id AND e.id = ps.id
 			WHERE ps.goal_id = g.id
 		  )`,
-		nodeID, RelProves, KindGoal, KindFinding, KindFact, GoalInvalidatingFindingStatuses, FactSubtypeCapability)
+		candidateIDs, RelProves, KindGoal, KindFinding, KindFact, GoalInvalidatingFindingStatuses, FactSubtypeCapability)
 	return err
 }
 
