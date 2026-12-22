@@ -565,8 +565,12 @@ func socksReplyCode(err error) byte {
 	}
 	// A dialer that reports the refusal as plain text (a test seam, or a
 	// platform error without the errno in the chain) still proves the
-	// target refused; no other text is guessed at.
-	if strings.Contains(strings.ToLower(err.Error()), "connection refused") {
+	// target refused; no other text is guessed at. The second phrase is
+	// the Windows Winsock wording (WSAECONNREFUSED, which is not
+	// syscall.ECONNREFUSED there): "No connection could be made because
+	// the target machine actively refused it."
+	msg := strings.ToLower(err.Error())
+	if strings.Contains(msg, "connection refused") || strings.Contains(msg, "actively refused") {
 		return 0x05
 	}
 	return 0x01

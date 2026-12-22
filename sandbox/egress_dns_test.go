@@ -163,6 +163,8 @@ func TestEgressErrorClassification(t *testing.T) {
 		{"refused", fmt.Errorf("egress: %w to 203.0.113.10:81: %w", ErrEgressUpstream,
 			&net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}), 0x05},
 		{"refused text", fmt.Errorf("egress: %w: %w", ErrEgressUpstream, errors.New("connection refused")), 0x05},
+		{"refused windows text", fmt.Errorf("egress: %w: %w", ErrEgressUpstream,
+			errors.New("connectex: No connection could be made because the target machine actively refused it.")), 0x05},
 		{"timeout", fmt.Errorf("egress: %w: %w", ErrEgressUpstream, context.DeadlineExceeded), 0x06},
 		{"host unreachable", fmt.Errorf("egress: %w: %w", ErrEgressUpstream, syscall.EHOSTUNREACH), 0x04},
 		{"network unreachable", fmt.Errorf("egress: %w: %w", ErrEgressUpstream, syscall.ENETUNREACH), 0x03},
