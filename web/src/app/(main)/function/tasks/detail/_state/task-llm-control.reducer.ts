@@ -15,7 +15,6 @@ export type TaskLLMControlState = {
 export type TaskLLMControlAction =
   | { type: "openChanged"; open: boolean }
   | { type: "draftReset"; draft: TaskLLMDraft }
-  /** The task changed while the editor is open: unsaved edits stay, the rest is updated. */
   | { type: "draftRebased"; base: TaskLLMDraft; next: TaskLLMDraft }
   | { type: "profileIDsChanged"; profileIDs: string[] }
   | { type: "rotateChanged"; rotate: boolean }
