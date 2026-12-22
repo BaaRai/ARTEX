@@ -36,6 +36,7 @@ import (
 	"github.com/Autumn-27/artex/notify"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/skill"
+	"gopkg.in/yaml.v3"
 )
 
 // validSkillName checks the agentskills.io name constraints, widened so a skill can
@@ -1631,18 +1632,30 @@ const (
 func skillNameFromFrontmatter(md []byte) string {
 	lines := strings.Split(string(md), "\n")
 	inFM := false
+	var block []string
 	for _, ln := range lines {
-		t := strings.TrimSpace(ln)
-		if t == "---" {
+		if strings.TrimSpace(ln) == "---" {
 			if !inFM {
 				inFM = true
 				continue
 			}
 			break // end of frontmatter
 		}
-		if inFM && strings.HasPrefix(t, "name:") {
-			v := strings.TrimSpace(strings.TrimPrefix(t, "name:"))
-			return strings.Trim(v, `"'`) // a quoted Chinese name is accepted too
+		if inFM {
+			block = append(block, ln)
+		}
+	}
+	// Read it as YAML, like the skill parser does.
+	var fm struct {
+		Name string `yaml:"name"`
+	}
+	if err := yaml.Unmarshal([]byte(strings.Join(block, "\n")), &fm); err == nil {
+		return strings.TrimSpace(fm.Name)
+	}
+	// Invalid YAML (an unquoted ": " in the description, say): take the name line.
+	for _, ln := range block {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(ln), "name:"); ok {
+			return strings.Trim(strings.TrimSpace(v), `"'`)
 		}
 	}
 	return ""
