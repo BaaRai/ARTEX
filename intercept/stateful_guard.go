@@ -2027,17 +2027,19 @@ func classifyWireHTTPAction(toolName string, input json.RawMessage) (statefulAct
 	}
 	if toolName == "RawHTTP" {
 		var raw struct {
-			Method      string          `json:"method"`
-			URL         string          `json:"url"`
-			RawWire     string          `json:"raw_wire"`
-			Requests    json.RawMessage `json:"requests"`
-			DesyncProbe json.RawMessage `json:"desync_probe"`
+			Method          string          `json:"method"`
+			URL             string          `json:"url"`
+			RawWire         string          `json:"raw_wire"`
+			Requests        json.RawMessage `json:"requests"`
+			DesyncProbe     json.RawMessage `json:"desync_probe"`
+			WAFDifferential json.RawMessage `json:"waf_differential"`
 		}
 		if err := json.Unmarshal(input, &raw); err != nil {
 			return action, fmt.Errorf("invalid RawHTTP input: %w", err)
 		}
 		if len(raw.DesyncProbe) > 0 && string(raw.DesyncProbe) != "null" {
-			if len(raw.Requests) > 0 || raw.URL != "" || raw.Method != "" || raw.RawWire != "" {
+			if len(raw.Requests) > 0 || raw.URL != "" || raw.Method != "" || raw.RawWire != "" ||
+				(len(raw.WAFDifferential) > 0 && string(raw.WAFDifferential) != "null") {
 				return action, fmt.Errorf("RawHTTP must pass either desync_probe or the top-level single/sequence fields, not both")
 			}
 			var dp struct {
@@ -2061,6 +2063,40 @@ func classifyWireHTTPAction(toolName string, input json.RawMessage) (statefulAct
 			// A compiled probe embeds arbitrary smuggled request bytes on the
 			// carrier connection; treat it as an ambiguous mutation on carrier.
 			if err := addRequest("AMBIGUOUS", dp.Carrier.URL); err != nil {
+				return action, err
+			}
+			return action, nil
+		}
+		if len(raw.WAFDifferential) > 0 && string(raw.WAFDifferential) != "null" {
+			if len(raw.Requests) > 0 || raw.URL != "" || raw.Method != "" || raw.RawWire != "" {
+				return action, fmt.Errorf("RawHTTP must pass either waf_differential or the top-level single/sequence fields, not both")
+			}
+			var wd struct {
+				BenignBaseline *wireRequestShape `json:"benign_baseline"`
+				BlockedProbe   *wireRequestShape `json:"blocked_probe"`
+				Variants       []string          `json:"variants"`
+			}
+			if err := json.Unmarshal(raw.WAFDifferential, &wd); err != nil {
+				return action, fmt.Errorf("invalid RawHTTP waf_differential: %w", err)
+			}
+			if wd.BenignBaseline == nil || wd.BlockedProbe == nil {
+				return action, fmt.Errorf("RawHTTP waf_differential requires benign_baseline and blocked_probe")
+			}
+			if strings.TrimSpace(wd.BenignBaseline.URL) == "" || strings.TrimSpace(wd.BlockedProbe.URL) == "" {
+				return action, fmt.Errorf("RawHTTP waf_differential baseline/probe URL is missing")
+			}
+			if len(wd.Variants) > 24 {
+				return action, fmt.Errorf("RawHTTP waf_differential has too many variants")
+			}
+			if err := addShape(*wd.BenignBaseline); err != nil {
+				return action, err
+			}
+			if err := addShape(*wd.BlockedProbe); err != nil {
+				return action, err
+			}
+			// Compiled variants can carry bodies and chunked framing; require the
+			// mutation lease on the pinned blocked_probe authority.
+			if err := addRequest("AMBIGUOUS", wd.BlockedProbe.URL); err != nil {
 				return action, err
 			}
 			return action, nil
