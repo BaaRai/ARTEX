@@ -3016,5 +3016,8 @@
   "{host}: no address was shown": "{host}：未顯示位址",
   "{host}: {addresses}": "{host}：{addresses}",
   "Checking this writes the exact host and the addresses already shown. Those rows stay until you withdraw them. The proxy may later connect to a new address for that name. The grant is not limited to the pin's port, and an address looked up after you click is not included.": "勾選後會寫入精確主機和要求裡已經顯示的位址。這些紀錄會保留到你撤回它們。代理之後可以用該名稱的新位址連線。授權不限於 pin 的連接埠，點擊之後查到的位址不會寫入。",
-  "Exact host": "精確主機"
+  "Exact host": "精確主機",
+  "Session": "會話",
+  "View session logs": "查看會話日誌",
+  "This session is unavailable.": "此會話無法使用。"
 }

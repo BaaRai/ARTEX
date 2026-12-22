@@ -3016,5 +3016,8 @@
   "{host}: no address was shown": "{host}：未显示地址",
   "{host}: {addresses}": "{host}：{addresses}",
   "Checking this writes the exact host and the addresses already shown. Those rows stay until you withdraw them. The proxy may later connect to a new address for that name. The grant is not limited to the pin's port, and an address looked up after you click is not included.": "勾选后会写入精确主机和请求里已经显示的地址。这些记录会保留到你撤回它们。代理之后可以用该名称的新地址连接。授权不限于 pin 的端口，点击之后查到的地址不会写入。",
-  "Exact host": "精确主机"
+  "Exact host": "精确主机",
+  "Session": "会话",
+  "View session logs": "查看会话日志",
+  "This session is unavailable.": "此会话不可用。"
 }

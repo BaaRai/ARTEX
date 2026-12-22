@@ -3016,5 +3016,8 @@
   "{host}: no address was shown": "{host}: không có địa chỉ nào được hiển thị",
   "{host}: {addresses}": "{host}: {addresses}",
   "Checking this writes the exact host and the addresses already shown. Those rows stay until you withdraw them. The proxy may later connect to a new address for that name. The grant is not limited to the pin's port, and an address looked up after you click is not included.": "Chọn mục này ghi máy chủ chính xác và các địa chỉ đã hiển thị. Các dòng đó giữ đến khi bạn rút lại. Proxy sau đó có thể kết nối tới địa chỉ mới của tên đó. Quyền không giới hạn ở cổng của pin, và địa chỉ tra sau khi bấm không được ghi.",
-  "Exact host": "Máy chủ chính xác"
+  "Exact host": "Máy chủ chính xác",
+  "Session": "Phiên",
+  "View session logs": "Xem nhật ký phiên",
+  "This session is unavailable.": "Phiên này không khả dụng."
 }
