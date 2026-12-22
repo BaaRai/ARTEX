@@ -977,7 +977,10 @@ func (p *EgressPolicy) CheckURL(ctx context.Context, rawURL string) error {
 	}
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return deniedf("invalid URL %q: %w", rawURL, err)
+		// deniedf formats with Sprintf, so the parse error has to be wrapped
+		// here: "%w" inside deniedf's own format would print a diagnostic
+		// instead of keeping the *url.Error.
+		return fmt.Errorf("%w: %w", deniedf("invalid URL %q", rawURL), err)
 	}
 	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
 	switch scheme {
