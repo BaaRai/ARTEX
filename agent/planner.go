@@ -86,6 +86,9 @@ func NewPlanner(prov llm.Provider, model, workDir string, tx *transcript.Store, 
 
 func (p *Planner) SetRunTimeout(run time.Duration) { p.runTimeout = run }
 
+// RunTimeout returns the configured per-round wall-clock budget (0 = unlimited).
+func (p *Planner) RunTimeout() time.Duration { return p.runTimeout }
+
 func (p *Planner) SetCompactionWindowResolver(fn func() int) { p.windowFn = fn }
 
 // SetCompactor wires the cold-node compactor (cold-digest §7). Called each
