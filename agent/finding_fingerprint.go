@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"log/slog"
+	"net"
 	"net/url"
 	"regexp"
 	"slices"
@@ -99,10 +100,41 @@ func canonicalFindingAssetKey(assetIDs []int64, corpus string) (key string, host
 		if err != nil || strings.TrimSpace(u.Host) == "" {
 			continue
 		}
-		host = strings.ToLower(strings.TrimSuffix(u.Host, "."))
+		host = canonicalURLHost(u)
+		if host == "" {
+			return "", ""
+		}
 		return "host:" + host, host
 	}
 	return "", ""
+}
+
+// canonicalURLHost returns the lower-case host of u without a trailing dot or
+// the default port of its scheme. An IPv6 host keeps its brackets and a dot that
+// ends its zone.
+func canonicalURLHost(u *url.URL) string {
+	host := strings.ToLower(u.Hostname())
+	ipv6 := strings.Contains(host, ":")
+	if !ipv6 {
+		host = strings.TrimSuffix(host, ".")
+	}
+	if host == "" {
+		return ""
+	}
+	scheme, port := strings.ToLower(u.Scheme), u.Port()
+	if n, err := strconv.Atoi(port); err == nil {
+		port = strconv.Itoa(n)
+	}
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		port = ""
+	}
+	if port != "" {
+		return net.JoinHostPort(host, port)
+	}
+	if ipv6 {
+		return "[" + host + "]"
+	}
+	return host
 }
 
 // canonicalFindingEndpointKey returns the endpoint axis. host, when not empty,
@@ -120,7 +152,7 @@ func canonicalFindingEndpointKey(corpus string, host string) string {
 		if err != nil {
 			continue
 		}
-		if host != "" && strings.ToLower(strings.TrimSuffix(u.Host, ".")) != host {
+		if host != "" && canonicalURLHost(u) != host {
 			continue
 		}
 		p := normalizeEndpointPath(u.Path)
