@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"maps"
@@ -313,7 +314,22 @@ func TestPutSettingsConcurrentPartialUpdates(t *testing.T) {
 			t.Errorf("reset the concurrency settings: %v", err)
 		}
 	}
-	t.Cleanup(reset)
+	prior := map[string]string{}
+	for _, key := range []string{settingConcurrencyOn, settingConcurrencyLimit} {
+		v, ok, err := pg.GetSetting(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ok {
+			prior[key] = v
+		}
+	}
+	t.Cleanup(func() {
+		reset()
+		if err := pg.SetSettingsAtomic(context.Background(), prior); err != nil {
+			t.Errorf("restore the concurrency settings: %v", err)
+		}
+	})
 	bodies := []string{`{"task_concurrency_enabled":true}`, `{"task_concurrency_limit":7}`}
 	for round := range 10 {
 		reset()
