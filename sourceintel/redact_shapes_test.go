@@ -216,3 +216,42 @@ func TestRedactSecretsSymbolOnlyPassword(t *testing.T) {
 		t.Fatalf("prose was rewritten: %q", out)
 	}
 }
+
+// A header earlier on the line does not make a later query parameter part of
+// its parameter list: the password after a curl -H argument is ordinary query
+// text, where a comma belongs to the value.
+func TestRedactSecretsAuthorizationContextStopsAtTheHeaderValue(t *testing.T) {
+	const secret = "ab,cd12345"
+	for _, in := range []string{
+		`curl -H "Authorization: Bearer abc" "https://h/p?password=` + secret + `"`,
+		`curl -H 'Authorization: Bearer abc' 'https://h/p?password=` + secret + `'`,
+	} {
+		if got := RedactSecrets(in); strings.Contains(got, secret) {
+			t.Errorf("RedactSecrets(%q) = %q, still carries the password", in, got)
+		}
+	}
+	// The parameter list of a structured header still separates its parameters.
+	if got := RedactSecrets(`Authorization: Digest username="bob", nonce="n0nc3val", response="0123456789abcdef"`); strings.Contains(got, "0123456789abcdef") {
+		t.Errorf("Digest response survived: %q", got)
+	}
+	if got := RedactSecrets(`GET /?password=abc,def1234567890 HTTP/1.1`); strings.Contains(got, "def1234567890") {
+		t.Errorf("query password with a comma survived: %q", got)
+	}
+}
+
+// A key has to end with the credential word: tokenizer is an ordinary query
+// key, while token and access_token are not.
+func TestRedactSecretsTokenKeyMustEndWithTheWord(t *testing.T) {
+	if got := RedactSecrets(`GET /?tokenizer=cl100k_base HTTP/1.1`); got != `GET /?tokenizer=cl100k_base HTTP/1.1` {
+		t.Errorf("ordinary tokenizer key rewritten: %q", got)
+	}
+	for _, in := range []string{
+		`GET /?token=abcd1234 HTTP/1.1`,
+		`GET /?access_token=abcd1234 HTTP/1.1`,
+		`GET /?my_auth_token=abcd1234 HTTP/1.1`,
+	} {
+		if got := RedactSecrets(in); strings.Contains(got, "abcd1234") {
+			t.Errorf("RedactSecrets(%q) = %q, still carries the value", in, got)
+		}
+	}
+}

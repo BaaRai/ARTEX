@@ -325,6 +325,14 @@ func redactUnquotedAssignments(s string) string {
 			b.WriteString(s[pos:])
 			break
 		}
+		// A key that merely starts with a credential word is an ordinary key:
+		// `?tokenizer=cl100k_base` is not a credential, while `token`,
+		// `access_token` and `my_auth_token` are.
+		if key := s[pos+loc[2] : pos+loc[3]]; nonCredentialAssignKey(key) {
+			b.WriteString(s[pos : pos+loc[1]])
+			pos = pos + loc[1]
+			continue
+		}
 		valStart := pos + loc[1]
 		b.WriteString(s[pos:valStart])
 		if valStart >= len(s) {
@@ -357,6 +365,23 @@ func redactUnquotedAssignments(s string) string {
 	return b.String()
 }
 
+// nonCredentialAssignKey reports a key that starts with a credential word but
+// only continues it into an ordinary word: tokenizer, tokens, tokenizing. The
+// word has to end the key, or continue behind a separator, to name a credential.
+func nonCredentialAssignKey(key string) bool {
+	lower := strings.ToLower(key)
+	for _, word := range []string{"token", "signature", "secret", "password"} {
+		if !strings.HasPrefix(lower, word) || len(lower) == len(word) {
+			continue
+		}
+		rest := lower[len(word):]
+		if rest[0] != '_' && rest[0] != '-' && rest[0] != '.' {
+			return true
+		}
+	}
+	return false
+}
+
 // isAssignValueStop reports the bytes that end an unquoted assignment value. A
 // comma ends one only when the value is not in a query or form carrier, where it
 // is part of the value (see inAuthorizationParameterList).
@@ -377,7 +402,23 @@ func inAuthorizationParameterList(s string, pos int) bool {
 	start := strings.LastIndexByte(s[:pos], '\n') + 1
 	prefix := s[start:pos]
 	loc := reAuthorizationHeaderName.FindStringIndex(prefix)
-	return loc != nil
+	if loc == nil {
+		return false
+	}
+	// The header's own value is what counts. An earlier header on the line does
+	// not make a later query parameter part of its parameter list: in
+	// `curl -H "Authorization: Bearer x" "https://h/p?password=ab,cd1"` the
+	// closing quote ends the header before the password starts. An unterminated
+	// quote after the name means the assignment is outside that value; a
+	// balanced one means it sits between parameters of a Digest-style list.
+	rest := prefix[loc[1]:]
+	// A header name inside a quote (a curl -H argument, a JSON key) is followed
+	// by the closing quote before anything else on the line, so its value ends
+	// there: an assignment after it is not part of that list.
+	if strings.Count(prefix[:loc[0]], `"`)%2 == 1 || strings.Count(prefix[:loc[0]], "'")%2 == 1 {
+		return !strings.ContainsAny(rest, `"'`)
+	}
+	return strings.Count(rest, `"`)%2 == 0 && strings.Count(rest, "'")%2 == 0
 }
 
 // credentialShaped reports whether an unquoted value is a credential rather
