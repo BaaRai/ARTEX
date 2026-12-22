@@ -21,6 +21,12 @@ var neverCIDRs = func() []string {
 		bits := 128
 		if addr.Is4() {
 			bits = 32
+			// A 6to4 address (2002::/16) carries an IPv4 address in its next 32
+			// bits, so 2002:a9fe:a9fe:: reaches 169.254.169.254 without ever
+			// naming it. NAT64 forms come per denied IPv4 range from
+			// withNAT64Never; the 6to4 forms of the metadata addresses are added
+			// here, since those are never reachable whatever a scope says.
+			cidrs = append(cidrs, sixToFour(addr).String())
 		}
 		cidrs = append(cidrs, netip.PrefixFrom(addr, bits).String())
 	}
@@ -29,6 +35,16 @@ var neverCIDRs = func() []string {
 	}
 	return cidrs
 }()
+
+// sixToFour returns the 2002::/16 prefix that carries v4: a 6to4 relay
+// connects 2002:<v4>::/48 to the IPv4 address v4.
+func sixToFour(v4 netip.Addr) netip.Prefix {
+	b := v4.As4()
+	var addr [16]byte
+	addr[0], addr[1] = 0x20, 0x02
+	copy(addr[2:6], b[:])
+	return netip.PrefixFrom(netip.AddrFrom16(addr), 48)
+}
 
 // nat64WKP is the NAT64 well-known prefix (RFC 6052): a NAT64 gateway connects
 // 64:ff9b::a.b.c.d to the IPv4 address a.b.c.d.
