@@ -351,7 +351,7 @@ func (t *sandboxBashTool) Call(ctx context.Context, input json.RawMessage, tc *a
 		})
 	}
 
-	session := hooks.Begin(taskID, onPreempt)
+	session := hooks.Begin(taskID, RunInfoFrom(ctx).IntentID, onPreempt)
 	var finishOnce sync.Once
 	finish := func() string {
 		var digest string
