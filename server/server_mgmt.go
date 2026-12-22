@@ -1441,8 +1441,7 @@ func (s *Server) fsCreateSkill(w http.ResponseWriter, r *http.Request) {
 // fsUpdateSkillMeta rewrites the SKILL.md frontmatter fields that are safe to
 // change without touching the instruction body: mcps, license, compatibility,
 // description. Only fields present in the request body are updated; omitted
-// fields are left as-is (the whole frontmatter is reconstructed from the
-// parsed values, so the write is a clean replace, not a line-patch).
+// fields are left as-is, byte for byte.
 func (s *Server) fsUpdateSkillMeta(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if !validSkillName(name) {
@@ -1537,9 +1536,10 @@ func warnBrokenSkills(dir string) {
 	}
 }
 
-// rewriteSkillFrontmatter parses the SKILL.md YAML frontmatter and replaces the
-// fields given as non-nil pointers. The instruction body (after the closing ---) is
-// preserved verbatim. Returns an error if the file has no recognisable frontmatter.
+// rewriteSkillFrontmatter replaces the SKILL.md frontmatter fields given as
+// non-nil pointers. Every other line, including the instruction body after the
+// closing ---, is preserved verbatim. Returns an error if the file has no
+// recognisable frontmatter.
 func rewriteSkillFrontmatter(content []byte, mcps *[]string, description, license, compatibility *string) ([]byte, error) {
 	lines := strings.Split(string(content), "\n")
 	if len(lines) < 2 || strings.TrimSpace(lines[0]) != "---" {
@@ -1555,67 +1555,78 @@ func rewriteSkillFrontmatter(content []byte, mcps *[]string, description, licens
 	if fmEnd < 0 {
 		return nil, fmt.Errorf("SKILL.md frontmatter is not closed")
 	}
-	// Collect existing key → value from frontmatter (preserve unknown keys)
-	type kv struct{ k, v string }
-	var pairs []kv
+	// Group the lines into entries: an unindented "key:" line plus everything up
+	// to the next one (block scalars, nested maps and lists, comments).
+	type entry struct {
+		key   string
+		lines []string
+	}
+	var entries []entry
 	for _, l := range lines[1:fmEnd] {
-		if before, after, ok := strings.Cut(l, ":"); ok {
-			pairs = append(pairs, kv{strings.TrimSpace(before), strings.TrimSpace(after)})
-		} else if strings.TrimSpace(l) != "" {
-			pairs = append(pairs, kv{"", l}) // preserve non-key lines verbatim
+		key, _, ok := strings.Cut(l, ":")
+		if ok && !strings.ContainsAny(l[:1], " \t#-") {
+			entries = append(entries, entry{key: strings.TrimSpace(key)})
+		} else if len(entries) == 0 {
+			entries = append(entries, entry{})
 		}
+		last := &entries[len(entries)-1]
+		last.lines = append(last.lines, l)
+	}
+	eol := ""
+	if strings.HasSuffix(lines[0], "\r") {
+		eol = "\r"
+	}
+	// trailing returns the blank and unindented comment lines that close an
+	// entry. They introduce what follows, so replacing the entry keeps them.
+	trailing := func(ls []string) []string {
+		i := len(ls)
+		for i > 0 && (strings.TrimSpace(ls[i-1]) == "" || strings.HasPrefix(ls[i-1], "#")) {
+			i--
+		}
+		return ls[i:]
+	}
+	add := func(key, val string) {
+		entries = append(entries, entry{key, []string{key + ": " + val + eol}})
 	}
 	// Apply updates (nil pointer = no change)
 	applyStr := func(key string, val *string) {
 		if val == nil {
 			return
 		}
-		for i, p := range pairs {
-			if p.k == key {
-				pairs[i].v = yamlScalar(strings.TrimSpace(*val))
+		v := yamlScalar(strings.TrimSpace(*val))
+		for i, e := range entries {
+			if e.key == key {
+				entries[i].lines = append([]string{key + ": " + v + eol}, trailing(e.lines)...)
 				return
 			}
 		}
-		pairs = append(pairs, kv{key, yamlScalar(strings.TrimSpace(*val))})
+		add(key, v)
 	}
 	applyStr("description", description)
 	applyStr("license", license)
 	applyStr("compatibility", compatibility)
 	if mcps != nil {
-		cleaned := cleanStrs(*mcps)
-		// Remove existing mcps line
-		filtered := pairs[:0]
-		for _, p := range pairs {
-			if p.k != "mcps" {
-				filtered = append(filtered, p)
+		// Remove the existing mcps entry
+		for i, e := range entries {
+			if e.key == "mcps" {
+				entries[i] = entry{lines: trailing(e.lines)}
 			}
 		}
-		pairs = filtered
-		if len(cleaned) > 0 {
+		if cleaned := cleanStrs(*mcps); len(cleaned) > 0 {
 			quoted := make([]string, len(cleaned))
 			for i, m := range cleaned {
 				quoted[i] = yamlScalar(m)
 			}
-			pairs = append(pairs, kv{"mcps", strings.Join(quoted, ", ")})
+			add("mcps", strings.Join(quoted, ", "))
 		}
 	}
-	// Reconstruct
-	var sb strings.Builder
-	sb.WriteString("---\n")
-	for _, p := range pairs {
-		if p.k == "" {
-			sb.WriteString(p.v)
-		} else {
-			fmt.Fprintf(&sb, "%s: %s", p.k, p.v)
-		}
-		sb.WriteByte('\n')
+	// Reconstruct: opening line, entries, then the closing line and body
+	out := []string{lines[0]}
+	for _, e := range entries {
+		out = append(out, e.lines...)
 	}
-	sb.WriteString("---\n")
-	// Body (lines after closing ---)
-	if fmEnd+1 < len(lines) {
-		sb.WriteString(strings.Join(lines[fmEnd+1:], "\n"))
-	}
-	return []byte(sb.String()), nil
+	out = append(out, lines[fmEnd:]...)
+	return []byte(strings.Join(out, "\n")), nil
 }
 
 // zip-upload safety caps (defeat zip bombs / runaway archives).
