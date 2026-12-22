@@ -26,7 +26,7 @@ import { useQueryErrorToast } from "@/lib/query/use-query-error-toast";
 import type { MCPServer } from "@/lib/types";
 
 import { formatMcpArgs, parseMcpArgs } from "./_state/mcp-args";
-import { parseMcpEnv } from "./_state/mcp-env";
+import { envToText, parseMcpEnv } from "./_state/mcp-env";
 import { type FormState, initialMCPPageState, type MCPEditorTab, mcpPageReducer } from "./_state/mcp-page.reducer";
 
 const VISIBILITY_TOAST = "mcp-visibility-failed";
@@ -118,12 +118,6 @@ export default function MCPPage() {
   function setF(patch: Partial<FormState>) {
     if (!editing) draft.current = { ...form, ...patch };
     dispatch({ type: "formFieldChanged", patch });
-  }
-
-  function envToText(env: Record<string, string> | undefined): string {
-    return Object.entries(env ?? {})
-      .map(([k, v]) => `${k}=${v}`)
-      .join("\n");
   }
 
   function openAdd() {

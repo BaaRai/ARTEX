@@ -23,3 +23,13 @@ export function parseMcpEnv(text: string, transport: Transport): ParseMcpEnvResu
   }
   return { ok: true, env: Object.fromEntries(env) };
 }
+
+/**
+ * Fills the field from stored values. The rest of a value after a line break
+ * gets a leading "=", so parseMcpEnv reports it instead of reading a new entry.
+ */
+export function envToText(env: Record<string, string> | undefined): string {
+  return Object.entries(env ?? {})
+    .map(([k, v]) => `${k}=${v}`.replace(/\r\n|\r|\n/g, "\n="))
+    .join("\n");
+}
