@@ -140,7 +140,7 @@ func TestLineDropsLinkTailThatWouldStarveBody(t *testing.T) {
 	// A link longer than the whole budget must not reduce the body to an empty
 	// stub that the caller would then mark as delivered.
 	tail := "\n\nView details: https://x/" + strings.Repeat("a", lineTextLimit)
-	got := lineFit(body, tail)
+	got := lineFit(body, utf16Size(body), tail)
 	if !strings.Contains(got, "SQL injection") {
 		t.Errorf("body was starved by an oversized tail: %q", got)
 	}

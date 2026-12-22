@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -31,9 +32,11 @@ const lineReservedRunes = 160
 //     OneLine so a newline cannot forge a second digest entry. The LINE client
 //     auto-links a bare URL, so link-backs are written as plain text.
 //   - Business errors are returned as non-2xx with a JSON {"message": ...} body,
-//     which doJSON already classifies as retryable (429) or permanent (other
-//     4xx). The error body carries no credential, so its snippet is safe to
-//     surface in the delivery history.
+//     which doJSONQuiet classifies as retryable (429) or permanent (other 4xx).
+//     The body itself is not kept: a reverse proxy could reflect the bearer
+//     token into it, so only the HTTP status reaches the delivery history.
+//   - The token is in a header, so redirects are followed only within the same
+//     scheme, host and port (sameOriginClient).
 type lineChannel struct{}
 
 func (lineChannel) Kind() string { return KindLine }
@@ -60,32 +63,59 @@ func (lineChannel) Validate(cfg map[string]any) error {
 		return errors.New("missing recipient ID (to): a LINE userId, groupId, or roomId")
 	}
 	if base := cfgString(cfg, "base_url"); base != "" {
+		// The LINE-specific checks run first so a base_url with embedded
+		// credentials is refused with a fixed message before anything else
+		// parses or dials it.
+		if err := lineCheckBaseURL(base); err != nil {
+			return err
+		}
 		if err := validateHTTPURL(base); err != nil {
 			return fmt.Errorf("invalid API URL: %w", err)
-		}
-		if err := lineRequireTLS(base); err != nil {
-			return err
 		}
 	}
 	return nil
 }
 
-// lineRequireTLS checks the base_url hygiene that lineEndpoint relies on: it
-// rejects an http:// base for any non-loopback host, and any base carrying a
-// query or fragment.
+// lineCheckBaseURL checks the base_url hygiene the LINE channel relies on. It
+// rejects:
 //
-// The channel access token travels in the Authorization header, so a cleartext
-// endpoint would expose it to a network observer (CWE-319); http is allowed
-// only for loopback hosts (localhost, 127.0.0.1, ::1) — e.g. a local reverse
-// proxy. A query or fragment is rejected because lineEndpoint appends the push
-// path to the raw base: with "https://p/?k=v" the appended path would be parsed
-// as part of the query and the request would target "/" instead of the push
-// endpoint. A plain path prefix ("https://p/prefix") stays valid.
-// validateHTTPURL has already confirmed the scheme is http or https.
-func lineRequireTLS(base string) error {
+//   - embedded credentials (https://user:pass@host). base_url is not a secret
+//     field, so MaskConfig returns it verbatim to the UI and the delivery
+//     history; a password in it would be shown in clear text. The token has its
+//     own secret field, so there is no reason to put a credential here.
+//   - an empty host name (https://:443). validateHTTPURL only checks that the
+//     authority is non-empty, and ":443" is not.
+//   - a port outside 1–65535, or an empty one after the colon. url.Parse accepts
+//     any run of digits, including 0 and 65536.
+//   - an http:// base for any non-loopback host. The channel access token
+//     travels in the Authorization header, so a cleartext endpoint would expose
+//     it to a network observer (CWE-319); http is allowed only for loopback
+//     hosts (localhost, 127.0.0.1, ::1), e.g. a local reverse proxy.
+//   - a query or fragment. lineEndpoint appends the push path to the base: with
+//     "https://p/?k=v" the appended path would be parsed as part of the query
+//     and the request would target "/" instead of the push endpoint. A plain
+//     path prefix ("https://p/prefix") stays valid.
+//
+// Error messages never echo the URL, so a rejected credential is not repeated
+// back into an API response or a log.
+func lineCheckBaseURL(base string) error {
 	u, err := url.Parse(base)
 	if err != nil {
 		return fmt.Errorf("invalid API URL (%s)", redactRequestTarget(base))
+	}
+	if u.User != nil {
+		return errors.New("invalid API URL: it must not contain a user name or password")
+	}
+	if u.Hostname() == "" {
+		return errors.New("invalid API URL: missing host name")
+	}
+	if strings.HasSuffix(u.Host, ":") {
+		return errors.New("invalid API URL: the port must be between 1 and 65535")
+	}
+	if p := u.Port(); p != "" {
+		if n, err := strconv.Atoi(p); err != nil || n < 1 || n > 65535 {
+			return errors.New("invalid API URL: the port must be between 1 and 65535")
+		}
 	}
 	if u.RawQuery != "" || u.ForceQuery || strings.Contains(base, "#") {
 		// strings.Contains catches a bare "#" too: url.Parse reports an empty
@@ -132,7 +162,12 @@ func (c lineChannel) Send(ctx context.Context, cfg map[string]any, m Message) (i
 	// retryable, other 4xx permanent). The "quiet" variant drops the peer's
 	// response body from the error: a reflecting proxy must not be able to echo
 	// the bearer token (or request content) into last_error.
-	if _, err := doJSONQuiet(ctx, "POST", endpoint, headers, payload); err != nil {
+	//
+	// sameOriginClient follows a redirect only within the same scheme, host and
+	// port. Go resends the Authorization header on a same-host redirect, so the
+	// shared client's host-only check would let https://h redirect to http://h
+	// and put the bearer token on the wire in clear text.
+	if _, err := doJSONQuiet(ctx, sameOriginClient, "POST", endpoint, headers, payload); err != nil {
 		return 0, err
 	}
 	return kept, nil
@@ -168,6 +203,7 @@ func lineEndpoint(cfg map[string]any) (string, error) {
 // markup and no escaping.
 func lineText(m Message) (string, int) {
 	lim := m.limits()
+	keep := 0 // UTF-16 size of the head lineFit must not cut for the link
 	if m.Batch {
 		footer := ""
 		if m.HomeURL != "" {
@@ -183,8 +219,12 @@ func lineText(m Message) (string, int) {
 		b.WriteString(lineBatchTitle(m, items, len(m.Items)))
 		for i, it := range items {
 			b.WriteString("\n" + lineBatchLine(it, i+1, lim))
+			if i == 0 {
+				// The title and the first entry must survive a long footer link.
+				keep = utf16Size(b.String())
+			}
 		}
-		return lineFit(b.String(), footer), kept
+		return lineFit(b.String(), keep, footer), kept
 	}
 	var b strings.Builder
 	b.WriteString(markdownTitle(m))
@@ -195,6 +235,9 @@ func lineText(m Message) (string, int) {
 	if it.IsStatusChange() {
 		b.WriteString("\nStatus change: " + StatusLabel(it.FromStatus) + " → " + StatusLabel(it.ToStatus))
 	}
+	// The title names the finding, and a status line says what changed. Both
+	// must survive a long detail link.
+	keep = utf16Size(b.String())
 	if it.VulnClass != "" && it.VulnClass != it.Title() {
 		b.WriteString("\nType: " + OneLine(it.VulnClass, 0))
 	}
@@ -208,18 +251,27 @@ func lineText(m Message) (string, int) {
 	if it.DetailURL != "" {
 		link = "\n\nView details: " + it.DetailURL
 	}
-	return lineFit(b.String(), link), 1
+	return lineFit(b.String(), keep, link), 1
 }
 
-// lineFit cuts body so that body+tail fits lineTextLimit — measured in UTF-16
-// code units, the way the LINE Messaging API counts a text message — then
-// appends tail. The tail (a detail or "view all" link) is normally kept whole;
-// but when the tail alone would use the entire budget it is dropped rather than
-// starving the body to an empty stub, so the message still identifies the
-// finding that the caller will mark as delivered.
-func lineFit(body, tail string) string {
+// lineFit cuts body so that body+tail fits lineTextLimit, measured in UTF-16
+// code units the way the LINE Messaging API counts a text message, then appends
+// tail.
+//
+// keep is the UTF-16 size of the leading part of body that must be delivered:
+// the title, plus the first digest entry or the status line. The tail (a detail
+// or "view all" link) gets only the space left after keep. If the tail does not
+// fit beside keep it is dropped, not shortened (a cut URL would point somewhere
+// else), and body gets the whole limit. Without the reservation a link of a few
+// thousand units would cut the body down to a fragment of the title, and the
+// caller would still record the message as sent.
+//
+// A keep larger than the limit (an oversized title) is capped at the limit, so
+// the title is cut to the limit and no tail is added.
+func lineFit(body string, keep int, tail string) string {
+	keep = min(max(keep, 0), lineTextLimit)
 	budget := lineTextLimit - utf16Size(tail)
-	if budget <= 0 {
+	if budget < keep {
 		return truncateUTF16(body, lineTextLimit)
 	}
 	return truncateUTF16(body, budget) + tail
