@@ -793,6 +793,7 @@ context_tasks AS (
   JOIN tasks source ON source.id=relation.source_task_id AND source.deleted_at IS NULL
   WHERE relation.task_id=$1
 ),
+` + contextDomainRowsDeclaredCTE + `,
 scope_rows AS (
   SELECT ts.*
   FROM task_scope ts

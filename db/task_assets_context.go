@@ -21,18 +21,37 @@ context_tasks AS (
   WHERE relation.task_id=$1
 )`
 
+// context_domain_rows is the domain-bearing scope active in the current task
+// context (current task plus direct source tasks). Shared-IP matching uses it
+// only to corroborate that a named host already belongs to declared scope;
+// IP/CIDR network grants remain scoped by each query's own scope_rows.
+const contextDomainRowsDeclaredCTE = `context_domain_rows AS (
+  SELECT ts.*
+  FROM task_scope ts
+  JOIN context_tasks ctx ON ctx.task_id=ts.task_id
+  WHERE ` + declaredScopeFilter + `
+)`
+
+// contextDomainRowsApprovedCTE is the operator-approved variant used by the
+// read paths whose scope_rows only include approved rows.
+const contextDomainRowsApprovedCTE = `context_domain_rows AS (
+  SELECT ts.*
+  FROM task_scope ts
+  JOIN context_tasks ctx ON ctx.task_id=ts.task_id
+  WHERE ts.approved_by_operator=true AND ` + declaredScopeFilter + `
+)`
+
 // ipScopeAssetBelongsToContext keeps an ip/cidr scope match from pulling
 // unrelated global assets that merely share a CDN/edge IP with the task's
 // target. Assets that are IP-literal, associated with the task context, or
-// covered by a domain scope row still match; named services from another
-// target on the same shared IP do not.
+// covered by a declared domain scope row in context_domain_rows still match;
+// named services from another target on the same shared IP do not.
 const ipScopeAssetBelongsToContext = `(
   a.domain IS NULL OR try_inet(a.domain) IS NOT NULL
   OR EXISTS (SELECT 1 FROM context_tasks ctx WHERE ctx.task_id = ANY(a.task_ids))
   OR EXISTS (
-    SELECT 1 FROM scope_rows ds
+    SELECT 1 FROM context_domain_rows ds
     WHERE COALESCE(ds.domain,'') <> ''
-      AND (ds.approved_by_operator = true OR ds.source <> 'auto')
       AND (
         (ds.kind = 'exact_host' AND a.domain = ds.domain)
         OR (
@@ -61,6 +80,7 @@ scope_rows AS (
   JOIN context_tasks ctx ON ctx.task_id=ts.task_id
   WHERE ` + declaredScopeFilter + `
 ),
+` + contextDomainRowsDeclaredCTE + `,
 ` + coverageScopeMatches + `,
 target AS (
   SELECT a.id, a.type, a.label
@@ -123,6 +143,7 @@ task_companies AS (
   JOIN context_tasks ctx ON ctx.task_id=ts.task_id
   WHERE ts.kind='company' AND ts.company_id IS NOT NULL AND ts.approved_by_operator=true
 ),
+` + contextDomainRowsApprovedCTE + `,
 scope_rows AS (
   SELECT ts.*
   FROM task_scope ts
@@ -281,6 +302,7 @@ scope_rows AS (
   FROM task_scope ts
   JOIN context_tasks ctx ON ctx.task_id=ts.task_id
 ),
+`+contextDomainRowsDeclaredCTE+`,
 context_assets AS (
   SELECT DISTINCT a.id
   FROM assets a
