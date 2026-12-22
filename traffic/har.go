@@ -625,14 +625,16 @@ func sanitizeHARProto(v string) string {
 	return v
 }
 
-// indexHARBody is indexBody for an imported body. Browsers export the decoded
-// text next to the original Content-Encoding header, so a body that is already
-// text is not decoded again.
-func indexHARBody(headers []HARHeader, body []byte) (text string, ok bool) {
+// indexHARBody is indexBody for an imported body of the given MIME type.
+// Browsers export the decoded text next to the original Content-Encoding
+// header, so a body that is already text is not decoded again.
+func indexHARBody(headers []HARHeader, contentType string, body []byte) (text string, ok bool) {
 	if _, enc := encodeHARBody(body); enc == "" {
 		return "", false
 	}
-	return indexBody(harHeadersToHTTP(headers), body)
+	header := harHeadersToHTTP(headers)
+	header.Set("Content-Type", contentType)
+	return indexBody(header, body)
 }
 
 // insertHARExchange inserts one HAR exchange idempotently (INSERT OR IGNORE)
@@ -641,8 +643,8 @@ func indexHARBody(headers []HARHeader, body []byte) (text string, ok bool) {
 func (t *Traffic) insertHARExchange(ex parsedHARExchange) (bool, error) {
 	_, reqHeaders := parseStoredRequestHead(ex.reqHead)
 	_, _, respHeaders := parseStoredResponseHead(ex.respHead)
-	reqIdx, reqDecoded := indexHARBody(reqHeaders, ex.reqBody)
-	respIdx, respDecoded := indexHARBody(respHeaders, ex.respBody)
+	reqIdx, reqDecoded := indexHARBody(reqHeaders, ex.reqCT, ex.reqBody)
+	respIdx, respDecoded := indexHARBody(respHeaders, ex.respCT, ex.respBody)
 
 	t.wmu.Lock()
 	defer t.wmu.Unlock()

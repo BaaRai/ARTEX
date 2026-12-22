@@ -968,3 +968,61 @@ func TestHARImportIndexesTextUnderContentEncoding(t *testing.T) {
 		})
 	}
 }
+
+func harWithResponseBody(t *testing.T, headers []HARHeader, content HARContent) []byte {
+	t.Helper()
+	raw, err := json.Marshal(HAR{Log: &HARLog{Version: HARVersion, Entries: []HAREntry{{
+		StartedDateTime: "2026-05-01T10:00:00Z",
+		Request:         HARRequest{Method: "GET", URL: "https://api.example.com/body"},
+		Response:        HARResponse{Status: 200, Headers: headers, Content: content},
+	}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func importedBodyHits(t *testing.T, raw []byte, text string) int {
+	t.Helper()
+	tr, _ := openTraffic(t)
+	if res, err := tr.ImportHAR(raw, HARImportOptions{}); err != nil || res.Imported != 1 {
+		t.Fatalf("ImportHAR = %+v, %v; want 1 imported", res, err)
+	}
+	_, total, err := tr.Page(PageQuery{Body: text, RespMin: -1, RespMax: -1}, 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return total
+}
+
+func TestHARImportBinaryMimeTypeWithoutHeader(t *testing.T) {
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	if _, err := io.WriteString(zw, "%PDF-1.4 marker-in-pdf"); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	body := base64.StdEncoding.EncodeToString(gz.Bytes())
+	headers := []HARHeader{{Name: "Content-Encoding", Value: "gzip"}}
+	for mime, want := range map[string]int{"application/pdf": 0, "text/plain": 1} {
+		raw := harWithResponseBody(t, headers, HARContent{MimeType: mime, Text: body, Encoding: "base64"})
+		if n := importedBodyHits(t, raw, "marker-in-pdf"); n != want {
+			t.Errorf("response %s: %d hits, want %d", mime, n, want)
+		}
+
+		raw, err := json.Marshal(HAR{Log: &HARLog{Version: HARVersion, Entries: []HAREntry{{
+			StartedDateTime: "2026-05-01T10:00:00Z",
+			Request: HARRequest{Method: "POST", URL: "https://api.example.com/body", Headers: headers,
+				PostData: &HARPostData{MimeType: mime, Text: body, Encoding: "base64"}},
+			Response: HARResponse{Status: 200},
+		}}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := importedBodyHits(t, raw, "marker-in-pdf"); n != want {
+			t.Errorf("request %s: %d hits, want %d", mime, n, want)
+		}
+	}
+}
