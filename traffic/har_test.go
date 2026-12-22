@@ -483,6 +483,15 @@ func TestHARImportWebSocketExchanges(t *testing.T) {
 	if url != "wss://ws.example/socket?room=1" {
 		t.Fatalf("url = %q", url)
 	}
+
+	other := `{"log":{"version":"1.2","entries":[
+		{"startedDateTime":"2026-05-01T12:00:02Z",
+		 "request":{"method":"GET","url":"ftp://ws.example/file","headers":[]},
+		 "response":{"status":200,"headers":[],"content":{}}}
+	]}}`
+	if res, err = src.ImportHAR([]byte(other), HARImportOptions{}); err != nil || res.Imported != 0 || res.Failed != 1 {
+		t.Fatalf("ftp ImportHAR = %+v err=%v, want failed=1", res, err)
+	}
 }
 
 func TestHARExportFiltersAndTruncationCaps(t *testing.T) {
