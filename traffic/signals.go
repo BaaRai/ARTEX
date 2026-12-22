@@ -1125,11 +1125,12 @@ func redactKeyValueAssignments(s string) string {
 	for _, m := range reSigKVRedact.FindAllStringSubmatchIndex(s, -1) {
 		keyEnd, valueStart := m[3], m[4]
 		value := s[valueStart:m[5]]
-		// A URL authority is written "host:port/path", so only a ":" pair behind a
-		// slash can be one. A slash-prefixed "=" pair is an assignment that
-		// happens to follow a path separator ("/api-token=..."), and skipping it
-		// left the value in the clear.
-		if m[0] > 0 && s[m[0]-1] == '/' && strings.TrimSpace(s[keyEnd:valueStart]) == ":" {
+		// A URL authority is written "host:port/path", so a pair behind a slash
+		// is one only when the value is a port with an optional path. A
+		// slash-prefixed "=" pair, and a ":" pair whose value is a credential
+		// ("/my-app-token:abcd1234"), are assignments that happen to follow a
+		// path separator, and skipping them left the value in the clear.
+		if m[0] > 0 && s[m[0]-1] == '/' && strings.TrimSpace(s[keyEnd:valueStart]) == ":" && portThenPath(value) {
 			continue
 		}
 		if strings.TrimSpace(s[keyEnd:valueStart]) == ":" && portThenPath(value) {

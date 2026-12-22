@@ -98,6 +98,10 @@ func TestRedactSignalTextSlashPrefixedAssignment(t *testing.T) {
 		"/api-token=abcd1234",
 		"/password=abcd1234",
 		"GET /api-token=abcd1234 HTTP/1.1",
+		// A ":" pair behind a slash is an authority only when its value is a
+		// port; this value is a credential.
+		"/my-app-token:abcd1234",
+		"/v1/client_secret:abcd1234",
 	} {
 		if got := redactSignalText(in); strings.Contains(got, "abcd1234") {
 			t.Errorf("redactSignalText(%q) = %q, still carries the value", in, got)
