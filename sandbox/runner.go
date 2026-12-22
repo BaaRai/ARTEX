@@ -106,13 +106,18 @@ func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 			taskIDs = lister.TaskIDs()
 		}
 	}
+	captureReturnProxy := false
+	if backend, ok := rs.backend.(*DockerBackend); ok && dockerOK {
+		captureReturnProxy = backend.captureReturnProxySupported(r.Context()) == nil
+	}
 	resp := HealthResponse{
-		OK:          dockerOK,
-		Docker:      dockerOK,
-		Workers:     workers,
-		TaskIDs:     taskIDs,
-		Version:     rs.version,
-		LandlockABI: landlock.ABI(),
+		CaptureReturnProxy: captureReturnProxy,
+		OK:                 dockerOK,
+		Docker:             dockerOK,
+		Workers:            workers,
+		TaskIDs:            taskIDs,
+		Version:            rs.version,
+		LandlockABI:        landlock.ABI(),
 	}
 	// Older panels render the full 409 body as a task error.
 	if dockerOK || r.URL.Query().Get("details") == "1" {

@@ -104,6 +104,9 @@ type MCPRunner interface {
 }
 
 func (c *Client) MCP(ctx context.Context, taskID string, req MCPRequest) (MCPResponse, error) {
+	if err := c.requireCaptureReturnProxySupport(ctx, req.Capture); err != nil {
+		return MCPResponse{}, err
+	}
 	var out MCPResponse
 	err := c.doJSON(ctx, http.MethodPost, "/v1/tasks/"+url.PathEscape(taskID)+"/mcp", req, &out)
 	return out, err

@@ -91,8 +91,10 @@ type DockerConfig struct {
 
 // captureRequest is the capture state one exec request asks for.
 type captureRequest struct {
-	on    bool
-	token string // ExecCapture.Token
+	on                       bool
+	token                    string // ExecCapture.Token
+	upstreamProxy            string // ExecCapture.UpstreamProxy, for the direct leg only
+	insecureUpstreamProxyTLS bool   // ExecCapture.InsecureUpstreamProxyTLS
 }
 
 // labelCaptureCA marks a worker created with the capture CA mount.
@@ -128,11 +130,13 @@ type taskContainers struct {
 	// mount. workerExtraHosts is the canonical ExtraHosts fingerprint, and
 	// workerRecovered says its actual HostConfig still needs verification.
 	// These fields are protected by cleanupMu.
-	capture          bool
-	captureToken     string
-	workerCapture    bool
-	workerExtraHosts string
-	workerRecovered  bool
+	capture                    bool
+	captureToken               string
+	captureUpstreamProxy       string
+	captureUpstreamInsecureTLS bool
+	workerCapture              bool
+	workerExtraHosts           string
+	workerRecovered            bool
 	// cleanupMu serializes creation, recovery on exec, and cleanup for this task.
 	// Commands may execute concurrently, but lifecycle changes share this lock.
 	cleanupMu sync.Mutex
@@ -341,6 +345,33 @@ func (s *stopOnCloseBody) Close() error {
 func drainClose(resp *http.Response) {
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	_ = resp.Body.Close()
+}
+
+// captureReturnProxySupported proves that the configured proxy image contains
+// the return-routing implementation. A current runner paired with an older
+// proxy must fail closed rather than advertising a route the image ignores.
+func (b *DockerBackend) captureReturnProxySupported(ctx context.Context) error {
+	resp, err := b.dockerDo(ctx, http.MethodGet, "/images/"+url.PathEscape(b.cfg.ProxyImage)+"/json", nil)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		return fmt.Errorf("%w: cannot inspect capture return proxy image", ErrDockerUnavailable)
+	}
+	var image struct {
+		Config struct {
+			Labels map[string]string `json:"Labels"`
+		} `json:"Config"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&image); err != nil {
+		return fmt.Errorf("%w: invalid capture return proxy image metadata", ErrDockerUnavailable)
+	}
+	if image.Config.Labels[LabelCaptureReturnProxy] != "1" {
+		return fmt.Errorf("%w: configured proxy image lacks %s=1", ErrDockerUnavailable, LabelCaptureReturnProxy)
+	}
+	return nil
 }
 
 // Ping verifies the Docker daemon is reachable.
@@ -1390,6 +1421,11 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 	if !current {
 		return nil, fmt.Errorf("%w: task %s was stopped or deleted", ErrNotFound, tc.taskID)
 	}
+	if capture != nil && capture.on && capture.upstreamProxy != "" && b.cfg.CaptureUpstream != "" {
+		if err := b.captureReturnProxySupported(ctx); err != nil {
+			return nil, err
+		}
+	}
 
 	taskID := tc.taskID
 	netName := b.cfg.TaskNetPrefix + taskID
@@ -1399,6 +1435,8 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 	if capture != nil {
 		tc.capture = capture.on && b.cfg.CaptureUpstream != ""
 		tc.captureToken = capture.token
+		tc.captureUpstreamProxy = capture.upstreamProxy
+		tc.captureUpstreamInsecureTLS = capture.insecureUpstreamProxyTLS
 	}
 	// Capture off keeps the fingerprint of before, so the proxy of a task
 	// that never turns capture on is not recreated. A new capture token (the
@@ -1406,7 +1444,8 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 	sh := scopeFingerprint(scopeDomains, scopeCIDRs, denyRules)
 	extraHostsHash := extraHostsFingerprint(b.cfg.TaskExtraHosts)
 	if tc.capture {
-		sh += "|capture=" + b.cfg.CaptureUpstream + "|" + b.cfg.CaptureNet + "|" + tc.captureToken
+		sh += "|capture=" + b.cfg.CaptureUpstream + "|" + b.cfg.CaptureNet + "|" + tc.captureToken + "|" + strconv.Quote(tc.captureUpstreamProxy)
+		sh += "|insecure-upstream-proxy-tls=" + strconv.FormatBool(tc.captureUpstreamInsecureTLS)
 	}
 	// A worker without the capture CA mount (created before the runner had a
 	// capture upstream) cannot trust the recording CA: replace it.
@@ -1523,7 +1562,11 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			proxyEnv = append(proxyEnv,
 				EnvCaptureUpstream+"="+b.cfg.CaptureUpstream,
 				EnvCaptureToken+"="+tc.captureToken,
+				EnvCaptureReturnProxy+"="+tc.captureUpstreamProxy,
 				fmt.Sprintf("ARTEX_CAPTURE_DIRECT_PORT=%d", DefaultCaptureDirectPort))
+			if tc.captureUpstreamInsecureTLS {
+				proxyEnv = append(proxyEnv, EnvCaptureReturnInsecureTLS+"=1")
+			}
 		}
 		proxySpec := map[string]any{
 			"Image": b.cfg.ProxyImage,
@@ -1772,6 +1815,8 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 	state := &captureRequest{on: capture}
 	if capture {
 		state.token = req.Capture.Token
+		state.upstreamProxy = req.Capture.UpstreamProxy
+		state.insecureUpstreamProxyTLS = req.Capture.InsecureUpstreamProxyTLS
 	}
 	tc, err := b.ensureTaskCapture(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, state)
 	if err != nil {

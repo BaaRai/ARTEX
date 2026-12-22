@@ -65,6 +65,12 @@ const (
 	// EnvCaptureToken carries the recording proxy's capture token to a
 	// chained egress proxy (ExecCapture.Token).
 	EnvCaptureToken = "ARTEX_CAPTURE_TOKEN"
+	// EnvCaptureReturnProxy is the panel-approved global proxy for the direct
+	// leg only. Its destination remains subject to the exact task scope and pin.
+	EnvCaptureReturnProxy = "ARTEX_CAPTURE_RETURN_PROXY"
+	// EnvCaptureReturnInsecureTLS forwards only the panel's explicit global
+	// HTTPS-proxy TLS opt-out into the task proxy, never its target tools.
+	EnvCaptureReturnInsecureTLS = "ARTEX_CAPTURE_RETURN_INSECURE_TLS"
 	// DefaultCaptureDirectPort is the egress proxy's direct leg: the recording
 	// proxy sends a chained connection back here, and it is checked, pinned
 	// and dialled like any other connection of the proxy.
@@ -102,6 +108,9 @@ const (
 	LabelTask      = "artex.task"
 	LabelComponent = "artex.component"
 	LabelManagedBy = "artex.managed_by"
+	// LabelCaptureReturnProxy certifies that the configured proxy image implements
+	// EnvCaptureReturnProxy. A new runner must not route through a legacy image.
+	LabelCaptureReturnProxy = "artex.capture_return_proxy"
 	// LabelLandlock records the filesystem policy mode a worker was created
 	// with, so a runner started with a different mode replaces the worker (and
 	// the interactive sessions it holds) instead of reusing a weaker one.
@@ -230,6 +239,13 @@ type ExecCapture struct {
 	// presents it in its capture marker; the recording proxy opens the
 	// capture chain for no other client.
 	Token string `json:"token"`
+	// UpstreamProxy is the panel's configured global egress proxy. Only the
+	// policy-checking direct leg uses it, after resolving and approving the
+	// target; empty keeps the direct leg's ordinary direct dial.
+	UpstreamProxy string `json:"upstream_proxy,omitempty"`
+	// InsecureUpstreamProxyTLS preserves the panel's explicit private-CA /
+	// self-signed HTTPS-proxy opt-out. It never disables target TLS verification.
+	InsecureUpstreamProxyTLS bool `json:"insecure_upstream_proxy_tls,omitempty"`
 	// CallToken optionally attributes this exec's HTTP(S) traffic to one active
 	// Bash call at the recording proxy (16 to 64 lowercase hex characters).
 	CallToken string `json:"call_token,omitempty"`
@@ -265,6 +281,9 @@ type DeleteResponse struct {
 
 // HealthResponse is the response body for GET /v1/health.
 type HealthResponse struct {
+	// CaptureReturnProxy advertises support for ExecCapture.UpstreamProxy.
+	// Older runners omit it and decode as false, so a routed exec fails closed.
+	CaptureReturnProxy bool `json:"capture_return_proxy"`
 	// Configured mode only. An empty value means the backend did not report it.
 	LandlockMode string `json:"landlock_mode"`
 

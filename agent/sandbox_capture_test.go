@@ -33,7 +33,8 @@ func TestExecInSandboxCarriesCaptureCA(t *testing.T) {
 			return caPath
 		}
 		return ""
-	}, CaptureToken: func() string { return token }})
+	}, CaptureToken: func() string { return token }, CaptureUpstreamProxy: func() string { return "http://target-gateway:3128" },
+		CaptureUpstreamProxyInsecureTLS: func() bool { return true }})
 	t.Cleanup(func() { SetSandboxExecutor(nil) })
 	ctx := WithSandboxRunInfo(context.Background(), SandboxRunInfo{TaskID: "cap-exec"})
 
@@ -53,8 +54,8 @@ func TestExecInSandboxCarriesCaptureCA(t *testing.T) {
 	if len(runner.got) != 3 {
 		t.Fatalf("%d exec requests", len(runner.got))
 	}
-	if c := runner.got[0].Capture; c == nil || c.CACertPEM != pem || c.Token != "capture-token" {
-		t.Fatalf("capture on: Capture = %+v, want the CA and the token", c)
+	if c := runner.got[0].Capture; c == nil || c.CACertPEM != pem || c.Token != "capture-token" || c.UpstreamProxy != "http://target-gateway:3128" || !c.InsecureUpstreamProxyTLS {
+		t.Fatalf("capture on: Capture = %+v, want the CA, token and global route", c)
 	}
 	if c := runner.got[1].Capture; c != nil {
 		t.Fatalf("capture off: Capture = %+v, want none", c)

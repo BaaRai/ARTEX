@@ -143,11 +143,11 @@ type bufferedConn struct {
 
 func (c *bufferedConn) Read(p []byte) (int, error) { return c.r.Read(p) }
 
-// CloseWrite half-closes the underlying TCP connection, as relayBidirectional
-// does for a direct upstream.
+// CloseWrite half-closes the underlying stream, as relayBidirectional does for
+// a direct upstream. This includes TCP and the TLS wrapper of an HTTPS proxy.
 func (c *bufferedConn) CloseWrite() error {
-	if tc, ok := c.Conn.(*net.TCPConn); ok {
-		return tc.CloseWrite()
+	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
 	}
 	return nil
 }

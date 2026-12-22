@@ -261,11 +261,15 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.engine.SetSandbox(s.sandboxClient, s.sandboxMode, dataDir)
 	if s.sandboxMode != "" {
 		agent.SetSandboxExecutor(&agent.SandboxExecutor{
-			Mode:          s.sandboxMode,
-			Runner:        s.sandboxClient,
-			OnUnavailable: s.pauseTaskForSandboxFailure,
-			CaptureCACert: m.ProxyCACert,
-			CaptureToken:  m.ProxyCaptureToken,
+			Mode:                 s.sandboxMode,
+			Runner:               s.sandboxClient,
+			OnUnavailable:        s.pauseTaskForSandboxFailure,
+			CaptureCACert:        m.ProxyCACert,
+			CaptureToken:         m.ProxyCaptureToken,
+			CaptureUpstreamProxy: m.GlobalProxy,
+			CaptureUpstreamProxyInsecureTLS: func() bool {
+				return os.Getenv("ARTEX_GLOBAL_EGRESS_PROXY_INSECURE_TLS") == "1"
+			},
 		})
 	}
 	s.initSetupToken()

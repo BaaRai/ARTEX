@@ -304,7 +304,13 @@ traffic of a sandboxed worker's commands lands in the traffic store, as a local 
    a request in the intercepted tunnel that names another host, a WebSocket) goes back to the same
    egress proxy's direct leg on `:3129`, at the peer address of the marked connection. The direct
    leg is the same policy without the chain: it checks, pins and dials the target and logs
-   `capture-http` / `capture-https-connect` entries (denials included).
+   `capture-http` / `capture-https-connect` entries (denials included). When `global_proxy` is set,
+   the panel passes it with the authenticated capture state and this leg opens the approved target
+   address through that global HTTP(S) or SOCKS5 proxy (`ARTEX_CAPTURE_RETURN_PROXY` in the proxy
+   container only). HTTPS proxy certificates use the system roots unless the existing explicit
+   `ARTEX_GLOBAL_EGRESS_PROXY_INSECURE_TLS=1` private-CA opt-out is set; this never disables target
+   TLS verification. An unavailable or invalid global proxy fails closed; it never falls back to a
+   direct target dial. The public task leg still connects directly to the recording proxy.
 
 Every connection to a target is therefore still opened by the task's egress proxy under its policy;
 a redirect is a new proxy request and is checked again, and a name that rebinds between the two legs
@@ -330,8 +336,12 @@ With capture off, or `ARTEX_CAPTURE_UPSTREAM` empty, the proxy dials targets dir
 
 Limits: SOCKS5 (`ALL_PROXY`, the `nmap` wrapper) is not recorded, so a connect scan still reports a
 port open only when the egress proxy made the connection; a command that bypasses `HTTP(S)_PROXY`,
-or uses the direct leg itself, is enforced but not recorded. Chained traffic does not use the
-global egress proxy (the egress proxy dials targets, as it always did in sandbox mode). Exchanges
+or uses the direct leg itself, is enforced but not recorded. Exec and MCP clients require the
+runner's `capture_return_proxy` health capability before sending a routed capture request, so an
+older runner cannot ignore the route and dial directly. The runner advertises that capability only
+when the configured proxy image carries `artex.capture_return_proxy=1`, and checks the image again
+before routed Exec/MCP setup so a new runner with a legacy proxy also fails closed. A changed global egress proxy replaces
+the task's egress proxy on its next captured execution, as a changed capture token does. Exchanges
 are stored by host like every other capture. This is the Docker backend; the Kubernetes backend
 ignores the capture state.
 

@@ -381,6 +381,11 @@ func validateCapture(c *ExecCapture) error {
 	if c.CallToken != "" && !isValidHexToken(c.CallToken) {
 		return fmt.Errorf("%w: capture call_token must be 16 to 64 lowercase hex characters", ErrBadRequest)
 	}
+	if strings.TrimSpace(c.UpstreamProxy) != "" {
+		if _, err := parseCaptureUpstreamProxy(strings.TrimSpace(c.UpstreamProxy)); err != nil {
+			return fmt.Errorf("%w: capture upstream_proxy is invalid", ErrBadRequest)
+		}
+	}
 	if len(c.CACertPEM) > MaxCaptureCAPEMBytes {
 		return fmt.Errorf("%w: capture CA exceeds %d bytes", ErrBadRequest, MaxCaptureCAPEMBytes)
 	}

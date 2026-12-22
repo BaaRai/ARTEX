@@ -91,7 +91,16 @@ func main() {
 			log.Fatalf("[egress-proxy] %s is set without %s", sandbox.EnvCaptureUpstream, sandbox.EnvCaptureToken)
 		}
 		proxy.Capture = &sandbox.CaptureChain{Upstream: upstream, DirectPort: directPort, Token: token, TaskID: taskID}
-		direct := sandbox.NewEgressProxy(policy)
+		// Keep the public leg's dial direct to the recording proxy. Only the
+		// policy-checking return leg may use the panel's global proxy.
+		returnPolicy := *policy
+		if returnProxy := strings.TrimSpace(os.Getenv(sandbox.EnvCaptureReturnProxy)); returnProxy != "" {
+			insecureTLS := os.Getenv(sandbox.EnvCaptureReturnInsecureTLS) == "1"
+			if err := sandbox.SetCaptureUpstreamProxyTLS(&returnPolicy, returnProxy, insecureTLS); err != nil {
+				log.Fatal("[egress-proxy] invalid capture return proxy")
+			}
+		}
+		direct := sandbox.NewEgressProxy(&returnPolicy)
 		direct.LogPrefix = "capture-"
 		directAddr := fmt.Sprintf(":%d", directPort)
 		go func() {
