@@ -218,7 +218,10 @@ func pausedReapFixture(t *testing.T, id string) (*Server, *recordingSandboxClien
 		st.FirstRunAt = 1
 	})
 	m := &Manager{tasks: map[string]*Task{id: task}}
-	client := &recordingSandboxClient{health: sandbox.HealthResponse{OK: true, Docker: true, Workers: 1, TaskIDs: []string{id}, TaskGenerations: map[string]string{id: "first"}}}
+	client := &recordingSandboxClient{health: sandbox.HealthResponse{
+		OK: true, Docker: true, Workers: 1, TaskIDs: []string{id},
+		InventoryStatus: sandbox.InventoryComplete, TaskGenerations: map[string]string{id: "first"},
+	}}
 	s := &Server{
 		ctx: t.Context(), m: m, engine: NewEngine(m),
 		sandboxMode: sandbox.ModeRequired, sandboxClient: client,
@@ -257,8 +260,9 @@ func TestReapIdlePausedSandboxSkipsBusyQueuedRevivedAndNonNumeric(t *testing.T) 
 		"21": pausedTask, "22": queuedTask, "23": chatTask, "24": runningTask, "25": revivedTask,
 	}}
 	client := &recordingSandboxClient{health: sandbox.HealthResponse{
-		OK: true, Docker: true,
+		OK: true, Docker: true, Workers: 6,
 		TaskIDs:         []string{"21", "22", "23", "24", "25", "retest-9"},
+		InventoryStatus: sandbox.InventoryComplete,
 		TaskGenerations: map[string]string{"21": "first", "22": "first", "23": "first", "24": "first", "25": "first", "retest-9": "first"},
 	}}
 	s := &Server{
@@ -742,7 +746,8 @@ func TestIdleReapTimeoutNeedsConfirmation(t *testing.T) {
 	s.pausedSandboxSeen.Store(task.ID, sandboxIdleWindow{"first", time.Now().Add(-2 * time.Hour)})
 	s.reapStaleSandboxes(s.ctx)
 	for _, health := range []sandbox.HealthResponse{
-		client.health, {}, {OK: true, Docker: true, Workers: 1},
+		client.health, {}, {OK: true, Docker: true}, {OK: true, Docker: true, Workers: 1},
+		{OK: true, Docker: true, InventoryStatus: sandbox.InventoryComplete, Workers: 2, TaskIDs: []string{"36"}},
 	} {
 		client.health = health
 		if _, err := s.admitPausedTask(task); !errors.Is(err, errSandboxCleanupPending) {
@@ -760,7 +765,7 @@ func TestIdleReapTimeoutNeedsConfirmation(t *testing.T) {
 		t.Fatal("pause waited for runner confirmation")
 	}
 	// Once the runner confirms removal, the ordinary lifecycle checks apply.
-	client.health = sandbox.HealthResponse{OK: true, Docker: true, Workers: 1, TaskIDs: []string{"36"}}
+	client.health = sandbox.HealthResponse{OK: true, Docker: true, InventoryStatus: sandbox.InventoryComplete, Workers: 1, TaskIDs: []string{"36"}}
 	if _, err := s.admitPausedTask(task); err == nil || !strings.Contains(err.Error(), "settling") {
 		t.Fatalf("confirmed cleanup still blocked resume: %v", err)
 	}
@@ -779,7 +784,7 @@ func TestIdleReapLostResponse(t *testing.T) {
 			if err := s.checkSandboxCleanup("41"); !errors.Is(err, errSandboxCleanupPending) {
 				t.Fatalf("lost response did not gate admission: %v", err)
 			}
-			client.health = sandbox.HealthResponse{OK: true, Docker: true}
+			client.health = sandbox.HealthResponse{OK: true, Docker: true, InventoryStatus: sandbox.InventoryComplete}
 			if err := s.checkSandboxCleanup("41"); err != nil {
 				t.Fatal(err)
 			}
@@ -793,7 +798,7 @@ func TestIdleReapUnconfirmedHTTPDelete(t *testing.T) {
 		runner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case "/v1/health":
-				io.WriteString(w, `{"ok":true,"docker":true,"workers":1,"task_ids":["42"],"task_generations":{"42":"first"}}`)
+				io.WriteString(w, `{"ok":true,"docker":true,"workers":1,"task_ids":["42"],"inventory_status":"complete","task_generations":{"42":"first"}}`)
 			case "/v1/tasks/42/idle":
 				if r.Method != "DELETE" || r.URL.Query().Get("generation") != "first" {
 					t.Error("wrong conditional cleanup request")
@@ -823,7 +828,10 @@ func TestIdleReapPanelRestart(t *testing.T) {
 	s, task, _, _ := newArchiveSandboxFixture(t)
 	task.updateLifecycle(func(st *taskLifecycleState) { st.Paused = true })
 	t.Setenv("ARTEX_PAUSED_SANDBOX_IDLE_WAIT", "30m")
-	client := &recordingSandboxClient{health: sandbox.HealthResponse{OK: true, Docker: true, Workers: 1, TaskIDs: []string{task.ID}, TaskGenerations: map[string]string{task.ID: "first"}}, deleteErr: io.EOF}
+	client := &recordingSandboxClient{health: sandbox.HealthResponse{
+		OK: true, Docker: true, Workers: 1, TaskIDs: []string{task.ID},
+		InventoryStatus: sandbox.InventoryComplete, TaskGenerations: map[string]string{task.ID: "first"},
+	}, deleteErr: io.EOF}
 	s.sandboxClient = client
 	restart := func() *Server {
 		m := &Manager{pg: s.m.pg, tasks: map[string]*Task{task.ID: task}}
@@ -1010,5 +1018,102 @@ func TestIdleReapIntentConflictPreservesHistory(t *testing.T) {
 			AND completed_at='2020-01-01T00:00:00Z' FROM exploration_nodes WHERE id=$1`, id).Scan(&unchanged); err != nil || !unchanged {
 			t.Errorf("rejected request rewrote intent history: %v", err)
 		}
+	}
+}
+
+func TestIdleReapStartupWaitsForHealth(t *testing.T) {
+	old := staleSandboxHealthAttempts
+	staleSandboxHealthAttempts = 1
+	t.Cleanup(func() { staleSandboxHealthAttempts = old })
+	for _, legacy := range []bool{false, true} {
+		s, client := pausedReapFixture(t, "48")
+		s.m.tasks["48"] = newTestTaskHandle("48", "done")
+		client.health.OK = false
+		if legacy {
+			client.health.TaskIDs, client.health.TaskGenerations, client.health.InventoryStatus = nil, nil, ""
+		}
+		s.reapStaleSandboxes(s.ctx)
+		client.health.OK = true
+		if !legacy {
+			client.health.InventoryStatus = sandbox.InventoryIncomplete
+			s.reapStaleSandboxes(s.ctx)
+			if len(client.deletedIDs()) != 0 {
+				t.Fatal("terminal cleanup used an incomplete inventory")
+			}
+			client.health.InventoryStatus = sandbox.InventoryComplete
+		}
+		client.deleteErr = io.EOF
+		s.reapStaleSandboxes(s.ctx)
+		s.reapStaleSandboxes(s.ctx)
+		if ids := client.deletedIDs(); len(ids) != 1 || ids[0] != "48" {
+			t.Fatalf("legacy=%t, expected exactly one terminal attempt after recovery, got %v", legacy, ids)
+		}
+	}
+}
+
+func TestIdleReapColdAdmissionOnlyReadsOwnMarker(t *testing.T) {
+	s, task, _, _ := newArchiveSandboxFixture(t)
+	const other = "9000000000000000000"
+	if _, err := s.m.pg.Exec(`INSERT INTO scheduler_state(key,value) VALUES ($1,'other')`, reapKeyPrefix+other); err != nil {
+		t.Fatal(err)
+	}
+	defer s.m.pg.Exec(`DELETE FROM scheduler_state WHERE key=$1`, reapKeyPrefix+other)
+	if err := s.checkSandboxCleanup(task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, loaded := s.pendingReaps.Load(other); loaded {
+		t.Fatal("unrelated admission loaded all cleanup markers")
+	}
+	canceled, cancel := context.WithCancel(s.ctx)
+	cancel()
+	s.reapStaleSandboxes(canceled)
+	s.ctx = canceled
+	unlock, err := s.lockTaskControl(task, "bootstrap")
+	if err != nil {
+		t.Fatalf("fresh task depended on marker storage: %v", err)
+	}
+	unlock()
+	s.pendingReaps.Store(task.ID, "local")
+	if unlock, err := s.lockTaskControl(task, "bootstrap"); err == nil {
+		unlock()
+		t.Fatal("bootstrap ignored a local cleanup")
+	}
+	s.pendingReaps.Delete(task.ID)
+	s.ctx = t.Context()
+	client := &recordingSandboxClient{health: sandbox.HealthResponse{
+		OK: true, Docker: true, Workers: 1, TaskIDs: []string{other}, InventoryStatus: sandbox.InventoryComplete,
+	}}
+	s.sandboxClient = client
+	s.reapStaleSandboxes(t.Context())
+	if ids := client.deletedIDs(); len(ids) != 1 || ids[0] != other {
+		t.Fatalf("failed database read consumed startup orphan sweep: %v", ids)
+	}
+}
+
+func TestIdleReapIncompleteInventoryRetainsMarker(t *testing.T) {
+	runner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"ok":true,"docker":true,"workers":0,"inventory_status":"incomplete"}`)
+	}))
+	defer runner.Close()
+	s, _ := pausedReapFixture(t, "49")
+	s.sandboxClient = sandbox.NewClient(runner.URL, "")
+	s.pendingReaps.Store("49", "original:worker-a")
+	if err := s.checkSandboxCleanup("49"); !errors.Is(err, errSandboxCleanupPending) {
+		t.Error("healthy ping after failed adoption released admission")
+	}
+	s.reapStaleSandboxes(s.ctx)
+	if _, ok := s.pendingReaps.Load("49"); !ok {
+		t.Error("incomplete inventory retired a pending cleanup")
+	}
+}
+
+func TestIdleReapTerminalNotFoundRetainsMarker(t *testing.T) {
+	s, client := pausedReapFixture(t, "50")
+	s.m.tasks["50"] = newTestTaskHandle("50", "done")
+	s.pendingReaps.Store("50", "original:worker-a")
+	client.deleteErr = sandbox.ErrNotFound
+	s.releaseTaskSandboxWhenQuiet(s.ctx, "50")
+	if _, ok := s.pendingReaps.Load("50"); !ok || len(client.deletedIDs()) != 1 {
+		t.Fatal("terminal 404 cannot confirm removal after failed discovery")
 	}
 }

@@ -138,9 +138,10 @@ type kubeTaskLock struct {
 // comes from pod security settings and per-task NetworkPolicies.
 type KubernetesBackend struct {
 	*kubeClient
-	cfg   KubeConfig
-	mu    sync.Mutex
-	tasks map[string]*kubeTask
+	cfg            KubeConfig
+	mu             sync.Mutex
+	tasks          map[string]*kubeTask
+	inventoryReady bool // protected by mu
 	// locks serialises ensureTask, Kill and Delete per task so they never race to
 	// delete and recreate each other's pods. Entries are reference counted and
 	// removed when unused.
@@ -448,11 +449,11 @@ func (b *KubernetesBackend) WorkerCount() int {
 
 // TaskIDs returns a sorted snapshot of task IDs currently tracked by the backend.
 func (b *KubernetesBackend) TaskIDs() []string {
-	ids, _ := b.taskInventory()
+	ids, _, _ := b.taskInventory()
 	return ids
 }
 
-func (b *KubernetesBackend) taskInventory() ([]string, map[string]string) {
+func (b *KubernetesBackend) taskInventory() ([]string, map[string]string, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	ids := make([]string, 0, len(b.tasks))
@@ -462,14 +463,18 @@ func (b *KubernetesBackend) taskInventory() ([]string, map[string]string) {
 		generations[id] = task.generation
 	}
 	sort.Strings(ids)
-	return ids, generations
+	return ids, generations, b.inventoryReady
 }
 
 // Recover rebuilds task state from pods carrying artex.managed_by=artex-runner.
 // Only pods named by kubePodName, a valid task annotation whose hash matches
-// their label, and services with a real ClusterIP are adopted. Adopted tasks are
-// unverified: their first exec re-applies the policies and re-runs the probes.
+// their label, and services with a real ClusterIP are adopted. Other managed
+// resources can be tracked for cleanup alone. Adopted tasks are unverified:
+// their first exec re-applies the policies and re-runs the probes.
 func (b *KubernetesBackend) Recover(ctx context.Context) (int, error) {
+	b.mu.Lock()
+	b.inventoryReady = false
+	b.mu.Unlock()
 	var list struct {
 		Items []kubePod `json:"items"`
 	}
@@ -488,6 +493,10 @@ func (b *KubernetesBackend) Recover(ctx context.Context) (int, error) {
 	if err := b.do(ctx, http.MethodGet, b.nsPath("services")+"?labelSelector="+sel, nil, &svcs); err != nil {
 		return 0, err
 	}
+	var policies struct {
+		Items []struct{ Metadata kubeObjectMeta } `json:"items"`
+	}
+	policyErr := b.do(ctx, http.MethodGet, b.nsPath("networkpolicies")+"?labelSelector="+sel, nil, &policies)
 	svcIP := map[string]string{}
 	svcCreated := map[string]int64{}
 	for _, s := range svcs.Items {
@@ -499,7 +508,7 @@ func (b *KubernetesBackend) Recover(ctx context.Context) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, p := range list.Items {
-		if p.Metadata.Deletion != nil || p.Metadata.Labels[LabelManagedBy] != ManagedByRunner {
+		if p.Metadata.Labels[LabelManagedBy] != ManagedByRunner {
 			continue
 		}
 		tid := p.Metadata.Annotations[AnnotationTaskID]
@@ -513,6 +522,14 @@ func (b *KubernetesBackend) Recover(ctx context.Context) (int, error) {
 			cp := *cur
 			kt = &cp
 		}
+		// A terminating pod is still present, but must never be reused.
+		if p.Metadata.Deletion != nil {
+			if b.tasks[tid] == nil {
+				kt.generation = workerGeneration("kube", "")
+				b.tasks[tid] = kt
+			}
+			continue
+		}
 		switch p.Metadata.Labels[LabelComponent] {
 		case ComponentWorker:
 			kt.workerPod, kt.workerUID = p.Metadata.Name, p.Metadata.UID
@@ -524,6 +541,30 @@ func (b *KubernetesBackend) Recover(ctx context.Context) (int, error) {
 		kt.generation = workerGeneration("kube", kt.workerUID)
 		b.tasks[tid] = kt
 	}
+	// Pods are deleted first. A service or policy may be the only resource
+	// left when the runner restarts during cleanup.
+	trackResidual := func(m kubeObjectMeta, policy bool) {
+		id := m.Annotations[AnnotationTaskID]
+		hash := kubeTaskHash(id)
+		if kubeTaskID(id) != nil || !owned(m, hash) || b.tasks[id] != nil {
+			return
+		}
+		component := m.Labels[LabelComponent]
+		if (component == ComponentProxy && m.Name == "artex-p-"+hash) ||
+			(policy && component == ComponentWorker && m.Name == "artex-w-"+hash) {
+			b.tasks[id] = &kubeTask{taskID: id, hash: hash, generation: workerGeneration("kube", "")}
+		}
+	}
+	for _, svc := range svcs.Items {
+		trackResidual(svc.Metadata, false)
+	}
+	if policyErr != nil {
+		return len(b.tasks), policyErr
+	}
+	for _, policy := range policies.Items {
+		trackResidual(policy.Metadata, true)
+	}
+	b.inventoryReady = true
 	return len(b.tasks), nil
 }
 

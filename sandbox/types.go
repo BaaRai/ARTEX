@@ -288,6 +288,13 @@ func IsWorkerGeneration(generation string) bool {
 	return strings.HasPrefix(generation, "worker-")
 }
 
+// An older runner omits inventory_status. A healthy ping alone cannot
+// confirm that all resources from a previous process have been recovered.
+const (
+	InventoryComplete   = "complete"
+	InventoryIncomplete = "incomplete"
+)
+
 // HealthResponse is the response body for GET /v1/health.
 type HealthResponse struct {
 	// Configured mode only. An empty value means the backend did not report it.
@@ -299,6 +306,7 @@ type HealthResponse struct {
 	TaskIDs []string `json:"task_ids,omitempty"`
 	// Opaque identities for conditional idle cleanup.
 	TaskGenerations map[string]string `json:"task_generations,omitempty"`
+	InventoryStatus string            `json:"inventory_status,omitempty"`
 	Version         string            `json:"version"`
 	// LandlockABI is the ABI visible to this runner. A worker may run on
 	// a different node or under a different runtime.

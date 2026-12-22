@@ -199,6 +199,7 @@ type DockerBackend struct {
 	http           *http.Client
 	mu             sync.Mutex
 	tasks          map[string]*taskContainers
+	inventoryReady bool // protected by mu
 	runtimeChecked bool
 	runtimeGVisor  bool
 	// hostRootMu guards cfg.HostWorkspaceRoot, cfg.HostAuditRoot and
@@ -429,11 +430,11 @@ func (b *DockerBackend) WorkerCount() int {
 
 // TaskIDs returns a sorted snapshot of task IDs currently tracked by the backend.
 func (b *DockerBackend) TaskIDs() []string {
-	ids, _ := b.taskInventory()
+	ids, _, _ := b.taskInventory()
 	return ids
 }
 
-func (b *DockerBackend) taskInventory() ([]string, map[string]string) {
+func (b *DockerBackend) taskInventory() ([]string, map[string]string, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	ids := make([]string, 0, len(b.tasks))
@@ -446,12 +447,15 @@ func (b *DockerBackend) taskInventory() ([]string, map[string]string) {
 		generations[id] = task.generation
 	}
 	sort.Strings(ids)
-	return ids, generations
+	return ids, generations, b.inventoryReady
 }
 
 // Recover discovers existing runner-created containers by label on startup.
 // It strictly filters by artex.managed_by=artex-runner so it never adopts foreign containers.
 func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
+	b.mu.Lock()
+	b.inventoryReady = false
+	b.mu.Unlock()
 	filters, _ := json.Marshal(map[string][]string{
 		"label": {LabelManagedBy + "=" + ManagedByRunner},
 	})
@@ -518,7 +522,35 @@ func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
 			log.Printf("[runner] recover: %v", err)
 		}
 	}
-	return n, nil
+	// A failed delete can leave just the network. Keep its immutable ID so
+	// cleanup cannot remove a network that later takes the same name.
+	nets, err := b.dockerDo(ctx, http.MethodGet, "/networks?filters="+url.QueryEscape(string(filters)), nil)
+	if err != nil {
+		return n, err
+	}
+	defer nets.Body.Close()
+	if nets.StatusCode != http.StatusOK {
+		return n, fmt.Errorf("list task networks: HTTP %d", nets.StatusCode)
+	}
+	var networks []struct {
+		ID     string `json:"Id"`
+		Name   string
+		Labels map[string]string
+	}
+	if err := json.NewDecoder(nets.Body).Decode(&networks); err != nil {
+		return n, err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, network := range networks {
+		id := network.Labels[LabelTask]
+		if network.Labels[LabelManagedBy] == ManagedByRunner && ValidateTaskID(id) == nil &&
+			network.Name == b.cfg.TaskNetPrefix+id && network.ID != "" && b.tasks[id] == nil {
+			b.tasks[id] = &taskContainers{taskID: id, netName: network.ID}
+		}
+	}
+	b.inventoryReady = true
+	return len(b.tasks), nil
 }
 
 const (

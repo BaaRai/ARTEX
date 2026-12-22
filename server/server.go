@@ -162,7 +162,7 @@ type Server struct {
 	startupSandboxSweep sync.Once
 	pendingReaps        sync.Map // task ID -> cleanup token in scheduler_state
 	reapRestoreMu       sync.Mutex
-	reapsRestored       bool
+	reapsRestored       atomic.Bool
 
 	// triggerQ buffers P3 trigger fires PER AGENT. A per-agent "pump" launches runs up
 	// to a concurrency limit derived from the agent's policy: serial → limit 1 (+ optional

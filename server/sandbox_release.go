@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"errors"
 	"log"
 	"net"
@@ -322,15 +323,14 @@ const reapKeyPrefix = "sandbox-reap:"
 
 var errSandboxCleanupPending = errors.New("sandbox cleanup not yet confirmed, try again shortly")
 
-// Admission can beat the startup sweep. Both must restore pending work before
-// proceeding. A failed read remains retryable and does not open the gate.
+// Only sweeps need all markers. Publish the snapshot once the scan succeeds.
 func (s *Server) restorePendingReaps(ctx context.Context) error {
 	if s.m == nil || s.m.pg == nil || s.sandboxMode != sandbox.ModeRequired {
 		return nil
 	}
 	s.reapRestoreMu.Lock()
 	defer s.reapRestoreMu.Unlock()
-	if s.reapsRestored {
+	if s.reapsRestored.Load() {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -340,22 +340,31 @@ func (s *Server) restorePendingReaps(ctx context.Context) error {
 		return err
 	}
 	defer rows.Close()
+	restored := make(map[string]string)
 	for rows.Next() {
 		var key, token string
 		if err := rows.Scan(&key, &token); err != nil {
 			return err
 		}
-		s.pendingReaps.Store(strings.TrimPrefix(key, reapKeyPrefix), token)
+		restored[strings.TrimPrefix(key, reapKeyPrefix)] = token
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	s.reapsRestored = true
+	for id, token := range restored {
+		s.pendingReaps.Store(id, token)
+	}
+	s.reapsRestored.Store(true)
 	return nil
 }
 
 // A delayed response from a previous panel must not clear a newer attempt.
 func (s *Server) finishPendingReap(ctx context.Context, taskID string, token any) error {
+	// Do not let a concurrent startup scan republish a retired marker.
+	if !s.reapsRestored.Load() {
+		s.reapRestoreMu.Lock()
+		defer s.reapRestoreMu.Unlock()
+	}
 	if s.m != nil && s.m.pg != nil {
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
@@ -381,12 +390,25 @@ func (s *Server) checkSandboxCleanup(taskID string) error {
 	if base == nil {
 		base = context.Background()
 	}
-	if err := s.restorePendingReaps(base); err != nil {
-		return errSandboxCleanupPending
-	}
+	// Admission may precede the first successful sweep. Only this task's
+	// marker matters, even if a bulk scan is still running or has failed.
+	restored := s.reapsRestored.Load()
 	token, pending := s.pendingReaps.Load(taskID)
 	if !pending {
-		return nil
+		if restored || s.m == nil || s.m.pg == nil || s.sandboxMode != sandbox.ModeRequired {
+			return nil
+		}
+		var value string
+		ctx, cancel := context.WithTimeout(base, 5*time.Second)
+		err := s.m.pg.QueryRowContext(ctx, `SELECT value FROM scheduler_state WHERE key=$1`, reapKeyPrefix+taskID).Scan(&value)
+		cancel()
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return errSandboxCleanupPending
+		}
+		token = value
 	}
 	if s.sandboxClient == nil {
 		return errSandboxCleanupPending
@@ -394,7 +416,7 @@ func (s *Server) checkSandboxCleanup(taskID string) error {
 	ctx, cancel := context.WithTimeout(base, 5*time.Second)
 	defer cancel()
 	h, err := s.sandboxClient.Health(ctx)
-	if err != nil || !h.OK || !h.Docker || !hasSandboxInventory(h) {
+	if err != nil || !h.OK || !h.Docker || !completeSandboxInventory(h) {
 		return errSandboxCleanupPending
 	}
 	if slices.Contains(h.TaskIDs, taskID) && !replacedSandbox(token, h.TaskGenerations[taskID]) {
@@ -406,9 +428,9 @@ func (s *Server) checkSandboxCleanup(taskID string) error {
 	return nil
 }
 
-// A positive count without IDs is an old runner, not evidence of removal.
-func hasSandboxInventory(h sandbox.HealthResponse) bool {
-	return h.Workers == 0 || len(h.TaskIDs) > 0
+// Only an explicit, consistent snapshot can confirm a worker's absence.
+func completeSandboxInventory(h sandbox.HealthResponse) bool {
+	return h.InventoryStatus == sandbox.InventoryComplete && h.Workers == len(h.TaskIDs)
 }
 
 func (s *Server) deleteReapableSandbox(ctx context.Context, taskID string) {
@@ -418,7 +440,11 @@ func (s *Server) deleteReapableSandbox(ctx context.Context, taskID string) {
 	if err == nil && !resp.Deleted {
 		err = errSandboxCleanupPending
 	}
-	if err != nil && !errors.Is(err, sandbox.ErrNotFound) {
+	// A 404 after failed discovery cannot settle an earlier paused cleanup.
+	if errors.Is(err, sandbox.ErrNotFound) {
+		return
+	}
+	if err != nil {
 		log.Printf("[sandbox] reap task %s failed: %v", taskID, err)
 		return
 	}
@@ -465,10 +491,6 @@ func (s *Server) startStaleSandboxReap() {
 }
 
 func (s *Server) reapStaleSandboxes(ctx context.Context) {
-	// Only the startup sweep handles terminal tasks and orphans. A periodic
-	// pass must never repeat their unconditional delete after a lost reply.
-	startup := false
-	s.startupSandboxSweep.Do(func() { startup = true })
 	if err := s.restorePendingReaps(ctx); err != nil {
 		log.Printf("[sandbox] skip sweep: cannot restore pending cleanups: %v", err)
 		return
@@ -502,9 +524,17 @@ func (s *Server) reapStaleSandboxes(ctx context.Context) {
 		return
 	}
 
+	complete := completeSandboxInventory(health)
+	if ctx.Err() != nil || (health.InventoryStatus != "" && !complete) {
+		return
+	}
+	// Only the startup sweep handles terminal tasks and orphans. A periodic
+	// pass must never repeat their unconditional delete after a lost reply.
+	startup := false
+	s.startupSandboxSweep.Do(func() { startup = true })
 	candidates := health.TaskIDs
 	// Older runners only report a worker count.
-	if startup && !hasSandboxInventory(health) && s.m != nil {
+	if startup && health.Workers > 0 && len(candidates) == 0 && s.m != nil {
 		for _, t := range s.m.List() {
 			if isTerminalStatus(t.lifecycleSnapshot().Status) {
 				candidates = append(candidates, t.ID)
@@ -523,7 +553,7 @@ func (s *Server) reapStaleSandboxes(ctx context.Context) {
 			s.reapSandboxIfEligible(ctx, tid, s.canReapTaskSandbox)
 			continue
 		}
-		if s.canReapPausedTaskSandbox(tid) {
+		if complete && s.canReapPausedTaskSandbox(tid) {
 			s.reapPausedSandboxIfIdle(ctx, tid, health.TaskGenerations[tid])
 			continue
 		}
@@ -543,7 +573,7 @@ func (s *Server) reapStaleSandboxes(ctx context.Context) {
 	for _, tid := range candidates {
 		active[tid] = true
 	}
-	if hasSandboxInventory(health) {
+	if complete {
 		s.pendingReaps.Range(func(key, token any) bool {
 			if id := key.(string); !active[id] {
 				s.finishPendingReap(ctx, id, token)

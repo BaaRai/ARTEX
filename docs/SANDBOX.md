@@ -255,10 +255,17 @@ rerunning one or more intents return HTTP 409 before writing while cleanup
 is pending. Retry the request once cleanup is confirmed. The next sweep
 can retry the same cleanup without another grace period.
 
-Upgrade both runner and panel to enable paused cleanup. Runners without
-`task_generations` skip it. Periodic sweeps handle paused tasks only.
-Terminal and orphan cleanup retains the existing startup and task-finish
-paths. These use task IDs and do not create paused-cleanup records.
+Upgrade both runner and panel to enable paused cleanup. The panel requires
+`task_generations` and `inventory_status: complete` from runner health. If
+startup discovery fails, health can report a reachable backend with
+`inventory_status: incomplete`. Fix backend access and restart the runner
+to repeat discovery. An incomplete inventory cannot clear pending records.
+
+The panel retries its one-time startup sweep until it can read the cleanup
+records and obtain a healthy inventory. Until then, existing tasks check
+only their own record. Later sweeps handle paused tasks only. Terminal and
+orphan cleanup retain the startup and task-finish paths, which use task IDs
+and do not create paused-cleanup records.
 
 ### Rolling back paused cleanup
 

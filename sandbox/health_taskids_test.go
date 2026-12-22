@@ -161,6 +161,10 @@ func TestIdleReapGenerationSurvivesRecovery(t *testing.T) {
 	t.Run("docker", func(t *testing.T) {
 		check(t, func(id string) string {
 			b := newFakeDockerBackend(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/networks" {
+					w.Write([]byte("[]"))
+					return
+				}
 				_ = json.NewEncoder(w).Encode([]any{map[string]any{"Id": id, "Labels": map[string]string{
 					LabelManagedBy: ManagedByRunner, LabelTask: "42", LabelComponent: ComponentWorker,
 				}}})
@@ -168,7 +172,7 @@ func TestIdleReapGenerationSurvivesRecovery(t *testing.T) {
 			if n, err := b.Recover(t.Context()); err != nil || n != 1 {
 				t.Fatalf("recovery: n=%d err=%v", n, err)
 			}
-			_, generations := b.taskInventory()
+			_, generations, _ := b.taskInventory()
 			return generations["42"]
 		})
 	})
@@ -184,8 +188,96 @@ func TestIdleReapGenerationSurvivesRecovery(t *testing.T) {
 			if n, err := b.Recover(t.Context()); err != nil || n != 1 {
 				t.Fatalf("recovery: n=%d err=%v", n, err)
 			}
-			_, generations := b.taskInventory()
+			_, generations, _ := b.taskInventory()
 			return generations["42"]
 		})
 	})
+}
+
+func TestIdleReapRecoverResidualResources(t *testing.T) {
+	t.Run("docker", func(t *testing.T) {
+		f := &fakeDocker{}
+		b := newFakeDockerBackendWithConfig(t, DockerConfig{AuditRoot: t.TempDir()}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/containers/json":
+				w.Write([]byte("[]"))
+			case "/networks":
+				w.Write([]byte(`[{"Id":"net-old","Name":"artex-task-42","Labels":{"artex.managed_by":"artex-runner","artex.task":"42"}},
+					{"Id":"foreign","Name":"artex-task-43","Labels":{"artex.task":"43"}}]`))
+			default:
+				f.ServeHTTP(w, r)
+			}
+		}))
+		if n, err := b.Recover(t.Context()); err != nil || n != 1 {
+			t.Fatalf("network-only recovery: n=%d err=%v", n, err)
+		}
+		_, generations, _ := b.taskInventory()
+		if g := generations["42"]; g == "" || IsWorkerGeneration(g) || b.deleteTask(t.Context(), "42", g) != nil || !f.seen("DELETE /networks/net-old") {
+			t.Fatal("did not clean up the original network by ID")
+		}
+	})
+	for _, kind := range []string{"pods", "services", "networkpolicies"} {
+		t.Run(kind, func(t *testing.T) {
+			f, srv := newFakeKubeAPI(t)
+			hash := kubeTaskHash("42")
+			name := "artex-p-" + hash
+			meta := map[string]any{
+				"uid": "residual", "annotations": map[string]any{AnnotationTaskID: "42"},
+				"labels": map[string]any{LabelManagedBy: ManagedByRunner, LabelComponent: ComponentProxy, LabelTaskHash: hash},
+			}
+			if kind == "pods" {
+				name += "-0a0b0c"
+				meta["deletionTimestamp"] = "2026-01-01T00:00:00Z"
+			}
+			meta["name"] = name
+			f.objs[kind][name] = map[string]any{"metadata": meta}
+			b := newTestKubeBackend(t, f, srv)
+			if n, err := b.Recover(t.Context()); err != nil || n != 1 {
+				t.Fatalf("residual recovery: n=%d err=%v", n, err)
+			}
+			_, generations, _ := b.taskInventory()
+			if g := generations["42"]; g == "" || IsWorkerGeneration(g) || b.deleteTask(t.Context(), "42", g) != nil || f.count(kind) != 0 {
+				t.Fatalf("left a managed %s entry", kind)
+			}
+		})
+	}
+}
+
+func TestIdleReapFailedRecoveryNotAuthoritative(t *testing.T) {
+	b := newFakeDockerBackend(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/_ping":
+			w.Write([]byte("OK"))
+		case "/containers/json":
+			w.Write([]byte("[]"))
+		default:
+			http.Error(w, "network scan failed", http.StatusServiceUnavailable)
+		}
+	}))
+	if _, err := b.Recover(t.Context()); err == nil {
+		t.Fatal("recovery succeeded without a network inventory")
+	}
+	f, srv := newFakeKubeAPI(t)
+	k := newTestKubeBackend(t, f, srv)
+	f.failPing.Store(true)
+	if _, err := k.Recover(t.Context()); err == nil {
+		t.Fatal("recovery succeeded without a pod inventory")
+	}
+	f.failPing.Store(false)
+	check := func(backend Backend, want string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		rs := &RunnerServer{backend: backend}
+		rs.handleHealth(rec, httptest.NewRequest(http.MethodGet, "/v1/health", nil))
+		var h map[string]any
+		if json.Unmarshal(rec.Body.Bytes(), &h) != nil || h["docker"] != true || h["inventory_status"] != want {
+			t.Fatalf("expected %s inventory: %s", want, rec.Body)
+		}
+	}
+	check(b, "incomplete")
+	check(k, "incomplete")
+	if _, err := k.Recover(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	check(k, "complete")
 }

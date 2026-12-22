@@ -85,7 +85,7 @@ func (rs *RunnerServer) withAuth(next http.HandlerFunc) http.HandlerFunc {
 // Advertise generations only for backends that check them under the same
 // lifecycle lock used for deletion.
 type idleReaper interface {
-	taskInventory() ([]string, map[string]string)
+	taskInventory() ([]string, map[string]string, bool)
 	deleteTask(ctx context.Context, taskID, generation string) error
 }
 
@@ -109,8 +109,14 @@ func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 	workers := 0
 	var taskIDs []string
 	var generations map[string]string
+	var inventoryStatus string
 	if b, ok := rs.backend.(idleReaper); ok {
-		taskIDs, generations = b.taskInventory()
+		var recovered bool
+		taskIDs, generations, recovered = b.taskInventory()
+		inventoryStatus = InventoryIncomplete
+		if recovered {
+			inventoryStatus = InventoryComplete
+		}
 		workers = len(taskIDs)
 	} else if rs.backend != nil {
 		workers = rs.backend.WorkerCount()
@@ -124,6 +130,7 @@ func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 		Workers:         workers,
 		TaskIDs:         taskIDs,
 		TaskGenerations: generations,
+		InventoryStatus: inventoryStatus,
 		Version:         rs.version,
 		LandlockABI:     landlock.ABI(),
 	}

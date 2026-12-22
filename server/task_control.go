@@ -97,7 +97,10 @@ func (s *Server) lockTaskControl(t *Task, action string) (func(), error) {
 		return nil, errors.New("task is being deleted")
 	}
 	// A pause must remain available even if the runner cannot report health.
-	if action != "pause" {
+	// Only freshly created IDs enter as bootstrap. They cannot have a
+	// previous panel's marker, but still honor any local cleanup.
+	_, pending := s.pendingReaps.Load(t.ID)
+	if action != "pause" && (action != "bootstrap" || pending) {
 		if err := s.checkSandboxCleanup(t.ID); err != nil {
 			s.engine.decInflight(t.ID)
 			return nil, err
