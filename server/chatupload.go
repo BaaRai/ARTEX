@@ -56,7 +56,7 @@ type chatAttachment struct {
 //	scope=task    → <workDir>/tasks/<id>/main/uploads/   (the main agent's run directory)
 //	scope=session → <workDir>/sessions/<id>/uploads/
 //	scope=staging → <workDir>/drafts/<id>/uploads/   (pre-task staging: the task has no ID yet;
-//	                files land here first and the frontend writes their abs paths into the task description)
+//	                createTask moves the files into the task and rewrites the description paths)
 func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 	var sub string
 	taskScoped := false

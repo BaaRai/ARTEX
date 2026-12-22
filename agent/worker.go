@@ -769,6 +769,11 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// This intent's dedicated work dir <workDir>/tasks/<taskID>/i<intentID> is created
 	// by the engine first.
 	runDir := ensureRunDir(w.workDir, taskID, intent.ID)
+	// Attachments live in main/uploads. Each intent reads only its own directory,
+	// so the worker gets its own copy before the file tools start.
+	if err := copyTaskUploadsToIntent(w.workDir, taskID, intent.ID); err != nil {
+		slog.Warn("[agent] copy task uploads", "task", taskID, "intent", intent.ID, "err", err)
+	}
 	// The run-wide intent is not the current tool action. Do not forward it or
 	// inherit a parent run's background into the action reviewer.
 	ctx = intercept.WithReviewContext(ctx, runDir, intercept.ReviewBackground{})

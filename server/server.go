@@ -2187,6 +2187,9 @@ type createTaskReq struct {
 	// Credentials: test accounts declared at creation (#3). An empty password means
 	// "agent generates": the agent registers that account and records it back.
 	Credentials []taskCredentialReq `json:"credentials,omitempty"`
+	// DraftID names the staging directory of files uploaded before the task
+	// existed. Empty when the create form attached nothing.
+	DraftID string `json:"draft_id,omitempty"`
 }
 
 type taskCredentialReq struct {
@@ -2266,6 +2269,13 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel = context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 	}
+	draftID := strings.TrimSpace(req.DraftID)
+	if draftID != "" {
+		if err := draftUploadsPresent(s.m.dir, draftID); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+	}
 	t, err := s.m.createTaskWithContext(ctx, req.Description, req.Goal, db.TaskCreateOptions{
 		Name: strings.TrimSpace(req.Name), CategoryID: req.CategoryID,
 		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, LLMProfileIDs: req.LLMProfileIDs,
@@ -2298,6 +2308,31 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("[task] created task #%s description=%q goal=%q", t.ID, req.Description, req.Goal)
+	if draftID != "" {
+		taskID, err := strconv.ParseInt(t.ID, 10, 64)
+		if err != nil {
+			writeErr(w, 500, "invalid task id")
+			return
+		}
+		desc, err := adoptDraftUploads(s.m.dir, draftID, taskID, req.Description)
+		if err != nil {
+			writeErr(w, 500, "could not move the staged uploads into the task: "+err.Error())
+			return
+		}
+		if desc != req.Description {
+			if err := s.m.pg.SetTaskDescription(taskID, desc); err != nil {
+				writeErr(w, 500, "could not store the task description: "+err.Error())
+				return
+			}
+			s.m.mu.Lock()
+			t.Description = desc
+			s.m.mu.Unlock()
+			req.Description = desc
+		}
+		if err := removeDraftUploads(s.m.dir, draftID); err != nil {
+			log.Printf("[task] remove draft %s: %v", draftID, err)
+		}
+	}
 	// Seed exact-host operator scope from the operator-typed Goal before launchTask
 	// starts workers, when no company or manual scope was supplied.
 	s.seedInitialOperatorScope(t, req.Goal, len(req.CompanyIDs) > 0)

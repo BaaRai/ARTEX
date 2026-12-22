@@ -3205,7 +3205,7 @@ function CreateTaskSheet({
   } = form;
   const { profiles, companies } = state.options;
   const { pending: creating } = state.requests.create;
-  // Method 1, file upload: files are staged under drafts/<draftId>/uploads/ before the task is created, and their absolute paths are appended to the description.
+  // Method 1, file upload: files are staged under drafts/<draftId>/uploads/ before the task is created. The create request sends that draft id so the server can move the files into the task.
   const { pending: uploading } = state.requests.upload;
   const { count: uploadCount } = state.upload;
   const draftIdRef = React.useRef<string>("");
@@ -3227,7 +3227,7 @@ function CreateTaskSheet({
   }, []);
 
   // pickFiles uploads the chosen files into this draft's staging dir and appends their
-  // absolute paths to the description; the task's agents open them by path via Read/Bash.
+  // absolute paths to the description. Creating the task moves the files and rewrites those paths.
   async function pickFiles(files: FileList | null) {
     if (!files || files.length === 0) return;
     // crypto.randomUUID is only available in secure contexts (https/localhost); degrade when accessed via IP+http.
@@ -3268,6 +3268,7 @@ function CreateTaskSheet({
         categoryId: categoryID,
         description: description.trim(),
         goal: goal.trim(),
+        draftId: uploadCount > 0 ? draftIdRef.current || undefined : undefined,
         llmProfileIds: llmProfileIDs.map(Number),
         llmRotate,
         sourceTaskIds: sourceTaskIDs,
@@ -3382,7 +3383,7 @@ function CreateTaskSheet({
                 value={description}
                 onChange={(e) => dispatch({ type: "formFieldChanged", patch: { description: e.target.value } })}
               />
-              {/* Upload files (multi-select): staged under drafts/, with absolute paths appended to the description above so the worker can open them with Read/Bash. */}
+              {/* Upload files (multi-select): staged under drafts/ until the task is created, then moved into the task so Read and Bash can open them. */}
               <div className="flex flex-wrap items-center gap-2">
                 <input
                   ref={fileInputRef}

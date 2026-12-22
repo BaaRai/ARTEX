@@ -857,6 +857,13 @@ UPDATE tasks
 	return n > 0, nil
 }
 
+// SetTaskDescription replaces the stored description. Task creation uses it
+// after staged uploads move into the task directory and their paths change.
+func (d *DB) SetTaskDescription(id int64, description string) error {
+	_, err := d.Exec(`UPDATE tasks SET description=$1 WHERE id=$2 AND deleted_at IS NULL`, description, id)
+	return err
+}
+
 // ClearRunEndReason drops the end_reason of a task that is running again (a
 // revived run). A terminal task keeps its reason.
 func (d *DB) ClearRunEndReason(id int64) error {
