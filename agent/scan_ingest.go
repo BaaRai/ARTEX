@@ -636,7 +636,13 @@ func (s *scanIngest) addHttpx(line []byte) {
 	}
 	s.Assets = append(s.Assets, item)
 	s.note("urls", fmt.Sprintf("%s %d", u, r.StatusCode))
-	s.fact(fmt.Sprintf("httpx: %s responded with status %d", u, r.StatusCode),
+	summary := fmt.Sprintf("httpx: %s responded with status %d", u, r.StatusCode)
+	if r.StatusCode <= 0 {
+		// httpx writes no status when the request produced no response. Saying
+		// "status 0" would read as a measured answer it never gave.
+		summary = fmt.Sprintf("httpx: %s was reported without a response status", u)
+	}
+	s.fact(summary,
 		map[string]any{"title": r.Title, "tech": r.Tech, "webserver": r.Webserver, "content_length": r.ContentLength,
 			"host": stripUserinfo(r.Host), "ip": r.IP, "tls": r.TLS})
 }
@@ -723,6 +729,10 @@ func (s *scanIngest) addFfuf(raw json.RawMessage) {
 	}
 	s.Assets = append(s.Assets, item)
 	s.note("urls", fmt.Sprintf("%s %d", u, r.Status))
-	s.fact(fmt.Sprintf("ffuf: %s returned status %d, %d bytes, %d words, %d lines", u, r.Status, r.Length, r.Words, r.Lines),
+	summary := fmt.Sprintf("ffuf: %s returned status %d, %d bytes, %d words, %d lines", u, r.Status, r.Length, r.Words, r.Lines)
+	if r.Status <= 0 {
+		summary = fmt.Sprintf("ffuf: %s matched without a response status (%d bytes, %d words, %d lines)", u, r.Length, r.Words, r.Lines)
+	}
+	s.fact(summary,
 		map[string]any{"input": r.Input, "redirectlocation": stripUserinfo(r.Redirect)})
 }
