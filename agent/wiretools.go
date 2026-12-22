@@ -153,8 +153,7 @@ type wafDifferentialInput struct {
 func (in rawHTTPInput) isPlaceholder() bool {
 	if strings.TrimSpace(in.URL) != "" || strings.TrimSpace(in.RawWire) != "" ||
 		in.Body != "" || len(in.Headers) > 0 || strings.TrimSpace(in.TLSServerName) != "" ||
-		(in.TimeoutMS > 0 && in.TimeoutMS != 5000) ||
-		(in.AllowAmbiguousFraming != nil && !*in.AllowAmbiguousFraming) {
+		(in.TimeoutMS > 0 && in.TimeoutMS != 5000) {
 		return false
 	}
 	method := strings.ToUpper(strings.TrimSpace(in.Method))

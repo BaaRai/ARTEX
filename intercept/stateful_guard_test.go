@@ -972,10 +972,10 @@ func TestWireStatefulClassificationUsesOnlyDeclaredURLsAndToolShapes(t *testing.
 		t.Fatalf("baselines a=%v b=%v", g.HasBaseline("task-wire-shape", "a.example.test"), g.HasBaseline("task-wire-shape", "b.example.test"))
 	}
 	// A GET with a non-empty body is mutating and must not create a baseline for any host.
-	getWithBody := json.RawMessage(`{"method":"GET","url":"http://a.example.test/","body":"http://b.example.test/"}`)
+	getWithBody := json.RawMessage(`{"method":"GET","url":"http://a2.example.test/","body":"http://b.example.test/"}`)
 	RecordStatefulReadOnly(ctx, "RawHTTP", getWithBody, "", "")
-	if g.HasBaseline("task-wire-shape", "b.example.test") {
-		t.Fatalf("body host unexpectedly got baseline credit")
+	if g.HasBaseline("task-wire-shape", "a2.example.test") || g.HasBaseline("task-wire-shape", "b.example.test") {
+		t.Fatalf("body GET unexpectedly got baseline credit: a2=%v b=%v", g.HasBaseline("task-wire-shape", "a2.example.test"), g.HasBaseline("task-wire-shape", "b.example.test"))
 	}
 	postB := json.RawMessage(`{"method":"POST","url":"http://b.example.test/change"}`)
 	if err := CheckStatefulTool(ctx, "RawHTTP", postB, "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required for host b.example.test") {

@@ -2051,8 +2051,7 @@ func classifyWireHTTPAction(toolName string, input json.RawMessage) (statefulAct
 		isPlaceholderItem := func(r wireRequestShape) bool {
 			if strings.TrimSpace(r.URL) != "" || strings.TrimSpace(r.RawWire) != "" ||
 				r.Body != "" || len(r.Headers) > 0 || strings.TrimSpace(r.TLSServerName) != "" ||
-				(r.TimeoutMS > 0 && r.TimeoutMS != 5000) ||
-				(r.AllowAmbiguousFraming != nil && !*r.AllowAmbiguousFraming) {
+				(r.TimeoutMS > 0 && r.TimeoutMS != 5000) {
 				return false
 			}
 			m := strings.ToUpper(strings.TrimSpace(r.Method))
