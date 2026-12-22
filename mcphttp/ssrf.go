@@ -6,6 +6,7 @@ import (
 	"github.com/Autumn-27/artex/internal/managementnet"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"strings"
 	"syscall"
@@ -70,11 +71,11 @@ func isBlockedDialIP(ip net.IP) bool {
 	}
 	// The shared canonical list is the source of truth for the cloud metadata
 	// destinations: it is the list notify refuses, so the two transports cannot
-	// drift apart. The local list above stays as the transport's own record.
-	for _, m := range managementnet.MetadataEndpoints() {
-		if ip.Equal(net.IP(m.AsSlice())) {
-			return true
-		}
+	// drift apart, and it reads the embedded forms of those addresses (NAT64 and
+	// 6to4) that an equality check misses. The local list below stays as the
+	// transport's own record.
+	if addr, ok := netip.AddrFromSlice(ip); ok && managementnet.IsMetadata(addr) {
+		return true
 	}
 	for _, m := range metadataIPs {
 		if ip.Equal(m) {
