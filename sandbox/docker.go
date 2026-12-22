@@ -1372,20 +1372,24 @@ func (b *DockerBackend) writeTaskResolverFile() error {
 // writeCaptureCA replaces the task's capture CA when it changed. The PEM was
 // validated (certificates only) by ValidateExecRequest.
 func (b *DockerBackend) writeCaptureCA(taskID, pem string) error {
+	return b.writeCaptureFile(taskID, captureCAFile, ".ca-*.pem", []byte(pem))
+}
+
+func (b *DockerBackend) writeCaptureFile(taskID, name, tmpPattern string, data []byte) error {
 	dir := b.localCaptureDir(taskID)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	path := filepath.Join(dir, captureCAFile)
-	if cur, err := os.ReadFile(path); err == nil && string(cur) == pem {
+	path := filepath.Join(dir, name)
+	if cur, err := os.ReadFile(path); err == nil && string(cur) == string(data) {
 		return nil
 	}
-	tmp, err := os.CreateTemp(dir, ".ca-*.pem")
+	tmp, err := os.CreateTemp(dir, tmpPattern)
 	if err != nil {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	if _, err := tmp.WriteString(pem); err != nil {
+	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
 		return err
 	}
