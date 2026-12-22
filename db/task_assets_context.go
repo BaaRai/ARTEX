@@ -31,13 +31,18 @@ const ipScopeAssetBelongsToContext = `(
   OR EXISTS (SELECT 1 FROM context_tasks ctx WHERE ctx.task_id = ANY(a.task_ids))
   OR EXISTS (
     SELECT 1 FROM scope_rows ds
-    WHERE ds.kind IN ('root_domain','subdomain')
-      AND COALESCE(ds.domain,'') <> ''
+    WHERE COALESCE(ds.domain,'') <> ''
       AND (
-        a.domain = ds.domain
-        OR a.root_domain = ds.domain
-        OR (a.domain IS NOT NULL AND right(a.domain, length(ds.domain)+1) = '.' || ds.domain)
-        OR (a.root_domain IS NOT NULL AND right(a.root_domain, length(ds.domain)+1) = '.' || ds.domain)
+        (ds.kind = 'exact_host' AND a.domain = ds.domain)
+        OR (
+          ds.kind IN ('root_domain','subdomain')
+          AND (
+            a.domain = ds.domain
+            OR a.root_domain = ds.domain
+            OR (a.domain IS NOT NULL AND right(a.domain, length(ds.domain)+1) = '.' || ds.domain)
+            OR (a.root_domain IS NOT NULL AND right(a.root_domain, length(ds.domain)+1) = '.' || ds.domain)
+          )
+        )
       )
   )
 )`

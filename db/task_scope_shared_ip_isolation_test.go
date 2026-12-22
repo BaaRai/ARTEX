@@ -19,6 +19,8 @@ func TestSharedIPScopeDoesNotExposeOtherTaskAssets(t *testing.T) {
 	ip := fmt.Sprintf("198.18.%d.%d", (stamp>>8)%254+1, stamp%254+1)
 	targetRoot := fmt.Sprintf("divar-scope-%d.invalid", stamp)
 	otherRoot := fmt.Sprintf("other-scope-%d.invalid", stamp)
+	exactHost := fmt.Sprintf("exact-scope-%d.invalid", stamp)
+	exactSibling := "sibling." + exactHost
 
 	targetTask, err := d.CreateTask("divar scope isolation", "goal", nil, 0, 0)
 	if err != nil {
@@ -38,6 +40,8 @@ func TestSharedIPScopeDoesNotExposeOtherTaskAssets(t *testing.T) {
 		{typ: "service", domain: "seller." + otherRoot, rootDom: otherRoot, url: "https://seller." + otherRoot + "/", ip: ip, taskIDs: fmt.Sprintf("{%d}", otherTask.ID)},
 		{typ: "subdomain", domain: "api." + targetRoot + ".other", rootDom: targetRoot + ".other", ip: ip, taskIDs: "{}"},
 		{typ: "service", domain: "198.51.100.9", rootDom: "198.51.100.9", url: "http://198.51.100.9/", taskIDs: "{}"},
+		{typ: "service", domain: exactHost, rootDom: exactHost, url: "https://" + exactHost + "/", ip: ip, taskIDs: "{}"},
+		{typ: "service", domain: exactSibling, rootDom: exactHost, url: "https://" + exactSibling + "/", ip: ip, taskIDs: "{}"},
 	}
 	var assetIDs []int64
 	for _, s := range specs {
@@ -58,6 +62,9 @@ func TestSharedIPScopeDoesNotExposeOtherTaskAssets(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := assets.upsertTaskScope(TaskScope{TaskID: targetTask.ID, Kind: "ip", Net: ip + "/32", Source: "manual", ApprovedByOperator: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := assets.upsertTaskScope(TaskScope{TaskID: targetTask.ID, Kind: "exact_host", Domain: exactHost, Source: "manual", ApprovedByOperator: true}); err != nil {
 		t.Fatal(err)
 	}
 	if err := assets.upsertTaskScope(TaskScope{TaskID: otherTask.ID, Kind: "root_domain", Domain: otherRoot, Source: "manual", ApprovedByOperator: true}); err != nil {
@@ -82,6 +89,12 @@ func TestSharedIPScopeDoesNotExposeOtherTaskAssets(t *testing.T) {
 	}
 	if gotIDs[assetIDs[2]] {
 		t.Fatalf("unrelated suffix-similar asset %d leaked into target task scope", assetIDs[2])
+	}
+	if !gotIDs[assetIDs[4]] {
+		t.Fatalf("exact_host-approved shared-IP asset %d missing from scoped query", assetIDs[4])
+	}
+	if gotIDs[assetIDs[5]] {
+		t.Fatalf("sibling of exact_host approval on shared IP leaked into target task scope: %d", assetIDs[5])
 	}
 
 	// The task-scoped untested backlog and host candidate list must not expose
