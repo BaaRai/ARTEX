@@ -23,12 +23,12 @@ import (
 	"github.com/Autumn-27/artex/traffic"
 )
 
+// In rawHTTPLinkRe, "]" ends a link except where it closes an IPv6 host right
+// after "://" or after the userinfo.
 var (
-	htmlTitleRe         = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
-	htmlCanonicalLinkRe = regexp.MustCompile(`(?is)<link[^>]+rel=["']?canonical["']?[^>]+href=["']([^"'>\s]+)["']`)
-	htmlLinkHrefRe      = regexp.MustCompile(`(?is)(?:href|src|action)=["']([^"'>\s]+)["']`)
-	// "]" ends a link, except where it closes an IPv6 host right after "://"
-	// or after the userinfo.
+	htmlTitleRe             = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
+	htmlCanonicalLinkRe     = regexp.MustCompile(`(?is)<link[^>]+rel=["']?canonical["']?[^>]+href=["']([^"'>\s]+)["']`)
+	htmlLinkHrefRe          = regexp.MustCompile(`(?is)(?:href|src|action)=["']([^"'>\s]+)["']`)
 	rawHTTPLinkRe           = regexp.MustCompile(`(?i)https?://(?:(?:[^\s"'<>\\()\[\]/?#]*@)?\[[0-9a-f:.]+\][^\s"'<>\\)\]]*|[^\s"'<>\\)\]]+)`)
 	fingerprintCTFConsoleRe = regexp.MustCompile(`(?i)\b(ctf|capture\s+(?:the\s+)?flag|flag\s*[1-9#]|flags\b|gablewrick|bb\s+arena|console|control\s+plane)\b`)
 )
@@ -87,10 +87,13 @@ type TargetFingerprint struct {
 	Warnings      []string        `json:"warnings,omitempty"`
 }
 
+// firstGoalURL returns the first http(s) URL of a task text, without its
+// credentials: the URL goes to the server log and to the target gate.
 func firstGoalURL(text string) string {
 	for _, raw := range rawHTTPLinkRe.FindAllString(text, 4) {
 		trimmed := strings.TrimRight(raw, `.,;:'")`)
 		if u, err := url.Parse(trimmed); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" {
+			u.User = nil
 			return u.String()
 		}
 	}
