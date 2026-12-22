@@ -277,21 +277,6 @@ func lineFit(body string, keep int, tail string) string {
 	return truncateUTF16(body, budget) + tail
 }
 
-// utf16Size returns the number of UTF-16 code units in s, which is how the LINE
-// Messaging API measures a text message. A rune outside the Basic Multilingual
-// Plane (e.g. an emoji) is two units, so this can exceed the rune count.
-func utf16Size(s string) int {
-	n := 0
-	for _, r := range s {
-		if r > 0xFFFF {
-			n += 2
-		} else {
-			n++
-		}
-	}
-	return n
-}
-
 // truncateUTF16 returns the longest prefix of s, cut at a rune boundary, whose
 // UTF-16 size is at most max. Unlike TruncateRunes, a nonpositive max yields ""
 // (not the whole string), so an oversized tail cannot leave the body untrimmed.
