@@ -286,12 +286,12 @@ public class GuardedController {
 	},
 	{
 		name: "CRLF line endings and non-ASCII text",
-		source: "// Relatório de usuários\r\n@Secured(\"ROLE_GESTÃO\")\r\npublic class RelatorioController {\r\n" +
-			"    @Operation(summary = \"Página pública; ação\")\r\n    @GetMapping(\"/crlf\")\r\n    public String crlf() { return \"\"; }\r\n\r\n" +
-			"    @PreAuthorize(\"permitAll()\")\r\n    @GetMapping(\"/aberta\")\r\n    public String aberta() { return \"é\"; }\r\n}\r\n",
+		source: "// Café menu – naïve résumé export\r\n@Secured(\"ROLE_CAFÉ\")\r\npublic class CafeController {\r\n" +
+			"    @Operation(summary = \"Café menu – read; inspect\")\r\n    @GetMapping(\"/crlf\")\r\n    public String crlf() { return \"\"; }\r\n\r\n" +
+			"    @PreAuthorize(\"permitAll()\")\r\n    @GetMapping(\"/open\")\r\n    public String open() { return \"café\"; }\r\n}\r\n",
 		want: map[string]string{
-			"GET /crlf":   AuthHintProtected,
-			"GET /aberta": AuthHintPublic,
+			"GET /crlf": AuthHintProtected,
+			"GET /open": AuthHintPublic,
 		},
 	},
 }
