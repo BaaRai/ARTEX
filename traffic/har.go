@@ -625,10 +625,25 @@ func sanitizeHARProto(v string) string {
 	return v
 }
 
+// indexHARBody is indexBody for an imported body. Browsers export the decoded
+// text next to the original Content-Encoding header, so a body that is already
+// text is not decoded again.
+func indexHARBody(headers []HARHeader, body []byte) (text string, ok bool) {
+	if _, enc := encodeHARBody(body); enc == "" {
+		return "", false
+	}
+	return indexBody(harHeadersToHTTP(headers), body)
+}
+
 // insertHARExchange inserts one HAR exchange idempotently (INSERT OR IGNORE)
 // through the same spill/blob_refs/FTS path as the recorder and ImportArchive.
 // It never writes to exchange_rewrites.
 func (t *Traffic) insertHARExchange(ex parsedHARExchange) (bool, error) {
+	_, reqHeaders := parseStoredRequestHead(ex.reqHead)
+	_, _, respHeaders := parseStoredResponseHead(ex.respHead)
+	reqIdx, reqDecoded := indexHARBody(reqHeaders, ex.reqBody)
+	respIdx, respDecoded := indexHARBody(respHeaders, ex.respBody)
+
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
 
@@ -641,6 +656,12 @@ func (t *Traffic) insertHARExchange(ex parsedHARExchange) (bool, error) {
 
 	reqB := t.spill(ex.reqBody, ex.reqCT)
 	respB := t.spill(ex.respBody, ex.respCT)
+	if reqDecoded {
+		reqB.index = reqIdx
+	}
+	if respDecoded {
+		respB.index = respIdx
+	}
 
 	tx, err := t.db.Begin()
 	if err != nil {
