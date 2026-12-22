@@ -2271,8 +2271,21 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	draftID := strings.TrimSpace(req.DraftID)
 	if draftID != "" {
+		p, ok := requestPrincipal(r)
+		if !ok {
+			writeErr(w, 401, "authentication required")
+			return
+		}
 		if err := draftUploadsPresent(s.m.dir, draftID); err != nil {
 			writeErr(w, 400, err.Error())
+			return
+		}
+		if err := draftOwnedBy(s.m.dir, draftID, p.UserID); err != nil {
+			writeErr(w, 403, err.Error())
+			return
+		}
+		if err := lockDraftUploads(s.m.dir, draftID); err != nil {
+			writeErr(w, 409, err.Error())
 			return
 		}
 	}
@@ -2292,6 +2305,9 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		TurboChangedBy:      s.approver(r), TurboClientIP: clientIP(r, s.trustedProxies),
 	})
 	if err != nil {
+		if draftID != "" {
+			_ = unlockDraftUploads(s.m.dir, draftID)
+		}
 		if errors.Is(err, db.ErrTaskCategoryInvalid) || errors.Is(err, db.ErrTaskCategoryNotFound) {
 			writeErr(w, 400, "task category not found or invalid")
 			return
@@ -2311,16 +2327,19 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	if draftID != "" {
 		taskID, err := strconv.ParseInt(t.ID, 10, 64)
 		if err != nil {
+			s.abortCreatedTask(t, draftID)
 			writeErr(w, 500, "invalid task id")
 			return
 		}
 		desc, err := adoptDraftUploads(s.m.dir, draftID, taskID, req.Description)
 		if err != nil {
+			s.abortCreatedTask(t, draftID)
 			writeErr(w, 500, "could not move the staged uploads into the task: "+err.Error())
 			return
 		}
 		if desc != req.Description {
 			if err := s.m.pg.SetTaskDescription(taskID, desc); err != nil {
+				s.abortCreatedTask(t, draftID)
 				writeErr(w, 500, "could not store the task description: "+err.Error())
 				return
 			}
@@ -2340,6 +2359,21 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	// launchTask is async internally and never blocks the UI — goal decomposition visibly proceeds in the background.
 	s.launchTask(t, req.Description+" "+req.Goal, req.SeedFirstIntent != nil && *req.SeedFirstIntent)
 	writeJSON(w, 201, taskDTO(t, s.resolvedTaskStatus(t)))
+}
+
+// abortCreatedTask removes a task that was stored before its staged uploads
+// could be attached. The draft stays in place so the form can retry.
+func (s *Server) abortCreatedTask(t *Task, draftID string) {
+	if t != nil {
+		if _, err := s.m.DeleteTask(t.ID, DeleteTaskOptions{DeleteFiles: true}); err != nil {
+			log.Printf("[task] roll back task %s after upload attach failed: %v", t.ID, err)
+		}
+	}
+	if draftID != "" {
+		if err := unlockDraftUploads(s.m.dir, draftID); err != nil {
+			log.Printf("[task] unlock draft %s: %v", draftID, err)
+		}
+	}
 }
 
 func (s *Server) validateTaskProfileIDs(ids []int64) error {

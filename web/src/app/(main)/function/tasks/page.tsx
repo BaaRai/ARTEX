@@ -3338,6 +3338,7 @@ function CreateTaskSheet({
                 dispatch({ type: "formFieldChanged", patch: { selectedTemplateID: id } })
               }
               onApply={(template) => {
+                draftIdRef.current = "";
                 dispatch({
                   type: "templateApplied",
                   template: {

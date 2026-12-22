@@ -83,6 +83,46 @@ func TestAdoptDraftUploadsSkipsASymlink(t *testing.T) {
 	}
 }
 
+func TestAdoptDraftUploadsCopiesOnlyNamedFiles(t *testing.T) {
+	dir := t.TempDir()
+	draft := filepath.Join(dir, "drafts", "draft-4", "uploads")
+	if err := os.MkdirAll(draft, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(draft, "keep.txt"), []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(draft, "drop.txt"), []byte("drop"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	named := filepath.Join(dir, "drafts", "draft-4", "uploads", "keep.txt")
+	if _, err := adoptDraftUploads(dir, "draft-4", 3, "see "+named); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "tasks", "3", "main", "uploads", "keep.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "tasks", "3", "main", "uploads", "drop.txt")); !os.IsNotExist(err) {
+		t.Fatal("an unnamed draft file was copied")
+	}
+}
+
+func TestClaimDraftOwnerRejectsAnotherUser(t *testing.T) {
+	dir := t.TempDir()
+	if err := claimDraftOwner(dir, "draft-5", 11); err != nil {
+		t.Fatal(err)
+	}
+	if err := claimDraftOwner(dir, "draft-5", 11); err != nil {
+		t.Fatal(err)
+	}
+	if err := claimDraftOwner(dir, "draft-5", 12); err == nil {
+		t.Fatal("expected another user to be rejected")
+	}
+	if err := draftOwnedBy(dir, "draft-5", 12); err == nil {
+		t.Fatal("expected adoption by another user to be rejected")
+	}
+}
+
 func TestDraftUploadsPresentRejectsAMissingDraft(t *testing.T) {
 	if err := draftUploadsPresent(t.TempDir(), "missing"); err == nil {
 		t.Fatal("expected a missing draft to be rejected")

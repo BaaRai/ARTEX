@@ -772,7 +772,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// Attachments live in main/uploads. Each intent reads only its own directory,
 	// so the worker gets its own copy before the file tools start.
 	if err := copyTaskUploadsToIntent(w.workDir, taskID, intent.ID); err != nil {
-		slog.Warn("[agent] copy task uploads", "task", taskID, "intent", intent.ID, "err", err)
+		return "", WriteCounts{}, fmt.Errorf("copy task uploads: %w", err)
 	}
 	// The run-wide intent is not the current tool action. Do not forward it or
 	// inherit a parent run's background into the action reviewer.

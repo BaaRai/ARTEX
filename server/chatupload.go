@@ -77,6 +77,12 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid id")
 		return
 	}
+	if sub == "drafts" {
+		if code, msg := s.guardStagingDraft(r, id); code != 0 {
+			writeErr(w, code, msg)
+			return
+		}
+	}
 	base := filepath.Join(s.m.dir, sub, id) // the directory uploads/ goes in
 	if taskScoped {
 		t := s.m.ResolveTask(id)
