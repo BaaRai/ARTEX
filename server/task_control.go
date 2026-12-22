@@ -159,6 +159,8 @@ func (s *Server) applyTaskControlWithCauseCheck(t *Task, action string, pauseCau
 		}
 		// The pause is persisted. Cancel the independent chat turn as well.
 		s.cancelTaskChat(t.ID, agent.AbortChatPausedWithTask)
+		// A new pause starts a fresh idle-paused grace timer.
+		s.clearPausedSandboxSeen(t.ID)
 		out.Paused, out.Status = true, "paused"
 		if cleanupErr != nil {
 			return out, fmt.Errorf("task paused; retry pause to finish local process cleanup: %w", cleanupErr)

@@ -155,6 +155,10 @@ type Server struct {
 	chatCancel map[string]context.CancelCauseFunc
 	// Includes retest sandbox cleanup before shutdown.
 	conversationWG sync.WaitGroup
+	// pausedSandboxSeen records when the sandbox reaper first observed a paused
+	// task's sandbox as idle (taskID -> time.Time), so it can be released after a
+	// grace period while keeping recently paused tasks warm.
+	pausedSandboxSeen sync.Map
 
 	// triggerQ buffers P3 trigger fires PER AGENT. A per-agent "pump" launches runs up
 	// to a concurrency limit derived from the agent's policy: serial → limit 1 (+ optional
@@ -245,6 +249,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		provByProfile:  map[int64]*provEntry{},
 		taskAgents:     map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
 		loginLimit: newLoginLimiter(time.Now), pwdLimit: newLoginLimiter(time.Now)}
+	s.engine.SetActivityHook(func(taskID string) { s.clearPausedSandboxSeen(taskID) })
 	if m != nil && m.stagnation != nil {
 		m.stagnation.setUnreachableHandler(func(ev traffic.TargetHealthEvent) {
 			s.pauseTaskForTargetHealth(ev)
@@ -5356,23 +5361,32 @@ func (s *Server) startTaskChat(t *Task, turn taskChatTurn) (mode, reply string, 
 	if agentMessage == "" {
 		agentMessage = turn.Message
 	}
+	// Chat admission shares the per-task sandbox lifecycle lock with the idle
+	// sandbox reaper so a chat cannot start while its paused sandbox is being
+	// deleted (and a delete cannot race a just-admitted chat). Hold the lock
+	// only through admission; the admitted chatBusy flag blocks later reaps.
+	unlockSandbox := s.lockTaskSandbox(t.ID)
 	// Admission is serialized with deletion's chat cancellation. Mark every chat
 	// turn busy before its first activity/file write, including rule-mode turns.
 	// If deletion wins the race, the second barrier check rejects this request.
 	s.chatMu.Lock()
 	if s.engine.IsDeleting(t.ID) {
 		s.chatMu.Unlock()
+		unlockSandbox()
 		return "", "", errTaskChatDeleting
 	}
 	if s.chatBusy[t.ID] {
 		s.chatMu.Unlock()
+		unlockSandbox()
 		return "", "", errTaskChatBusy
 	}
 	ctx, cancel := context.WithCancelCause(s.ctx)
 	ctx = intercept.WithReviewContext(ctx, "", intercept.ReviewBackground{Source: intercept.BackgroundUserMessage, Text: turn.Message})
 	s.chatBusy[t.ID] = true
 	s.chatCancel[t.ID] = cancel
+	s.clearPausedSandboxSeen(t.ID)
 	s.chatMu.Unlock()
+	unlockSandbox()
 
 	// The turn belongs to whichever main-agent segment the user is chatting in (any
 	// segment is interactive, like the top-level chat conversations). Stamp every
@@ -5471,6 +5485,10 @@ func (s *Server) finishTaskChat(taskID string, cancel context.CancelCauseFunc) {
 	s.chatMu.Lock()
 	delete(s.chatBusy, taskID)
 	delete(s.chatCancel, taskID)
+	// End of chat counts as activity: restart the idle-paused grace timer while
+	// still holding chatMu so the reaper cannot observe chatBusy=false with the
+	// old timestamp.
+	s.clearPausedSandboxSeen(taskID)
 	s.chatMu.Unlock()
 	if s.m != nil {
 		if t, ok := s.m.Task(taskID); ok && isTerminalStatus(t.lifecycleSnapshot().Status) {

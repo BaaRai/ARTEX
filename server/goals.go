@@ -189,6 +189,7 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 		if err := s.m.ApplyTaskAdmission(t.ID, lifecycle.Status, lifecycle.Status, false, "resume", false); err != nil {
 			return false, err
 		}
+		s.clearPausedSandboxSeen(t.ID)
 		s.startAdmittedTask(t, "resume")
 		return false, nil
 	}
@@ -226,6 +227,7 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 		}
 		return false, err
 	}
+	s.clearPausedSandboxSeen(t.ID)
 	if wasPaused {
 		// Leaving a pause credits the paused interval onto deadline_at; the
 		// engine's cached deadline must follow or it still fires at the old one.

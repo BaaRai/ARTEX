@@ -313,11 +313,17 @@ type Manager struct {
 	// their in-memory mirrors. lifecycleMu makes snapshots race-free, but without
 	// this outer write lock an older request could commit first and publish last.
 	taskStateMu sync.Mutex
-	mu          sync.RWMutex
-	tasks       map[string]*Task
-	active      string
-	trafficOn   bool // traffic capture switch (defaultTrafficCapture; settings.traffic_capture)
-	llmRecOn    bool // LLM recording switch (off by default; settings.llm_record)
+	// sandboxLockMu guards sandboxLocks, a per-task lock registry shared by the
+	// sandbox reaper, chat/engine admission, and task lifecycle operations. Keyed
+	// by task id (not Task pointer) so DB-only/orphan tasks use the same lock as
+	// loaded tasks.
+	sandboxLockMu sync.Mutex
+	sandboxLocks  map[string]*taskSandboxLock
+	mu            sync.RWMutex
+	tasks         map[string]*Task
+	active        string
+	trafficOn     bool // traffic capture switch (defaultTrafficCapture; settings.traffic_capture)
+	llmRecOn      bool // LLM recording switch (off by default; settings.llm_record)
 	// Web search switch and source (off by default; settings.web_search_*). brave-free needs braveKey; tavily needs tavilyKey;
 	// keenable works keyless or with keenableKey.
 	// webSearchProxy is a separate egress proxy (http/https/socks5), unrelated to the MITM proxy that records traffic.

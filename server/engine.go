@@ -107,9 +107,13 @@ type Engine struct {
 
 	bc *Broadcaster // live activity pub/sub (SSE)
 
-	started  sync.Map // taskID -> bool, so Run is idempotent per task
-	lastAct  sync.Map // taskID -> int64 unix, last planner/worker activity (heartbeat)
-	llmCalls sync.Map // taskID -> *int64, actual planner/worker/main-agent LLM calls
+	started sync.Map // taskID -> bool, so Run is idempotent per task
+	lastAct sync.Map // taskID -> int64 unix, last planner/worker activity (heartbeat)
+	// activityHook is called when task-owned engine work starts; the server uses
+	// it to reset the idle-paused sandbox grace timer.
+	activityHookMu sync.RWMutex
+	activityHook   func(string)
+	llmCalls       sync.Map // taskID -> *int64, actual planner/worker/main-agent LLM calls
 	// quiet-mode (#79): open-goal fingerprint recorded at the end of the last
 	// completed planning round, per task. Edge-triggered rounds are skipped
 	// while it is unchanged and work is still in flight.
@@ -590,11 +594,15 @@ func (e *Engine) LastActivity(taskID string) int64 {
 // scheduler's task-operation counter. A task can have live loops while all of
 // them are waiting for a trigger; that state must remain idle in the UI.
 func (e *Engine) BeginLLMCall(taskID string) {
+	unlock := e.lockTaskSandbox(taskID)
+	defer unlock()
+	e.notifyActivity(taskID)
 	v, _ := e.llmCalls.LoadOrStore(taskID, new(int64))
 	atomic.AddInt64(v.(*int64), 1)
 }
 
 func (e *Engine) EndLLMCall(taskID string) {
+	e.notifyActivity(taskID)
 	if v, ok := e.llmCalls.Load(taskID); ok {
 		p := v.(*int64)
 		if atomic.AddInt64(p, -1) <= 0 {
@@ -610,7 +618,36 @@ func (e *Engine) ActiveLLMCalls(taskID string) int64 {
 	return 0
 }
 
-func (e *Engine) touch(taskID string) { e.lastAct.Store(taskID, time.Now().Unix()) }
+func (e *Engine) touch(taskID string) {
+	e.lastAct.Store(taskID, time.Now().Unix())
+	e.notifyActivity(taskID)
+}
+
+func (e *Engine) lockTaskSandbox(taskID string) func() {
+	if e == nil || e.m == nil {
+		return func() {}
+	}
+	return e.m.lockTaskSandbox(taskID)
+}
+
+// SetActivityHook registers a callback invoked when task-owned engine work starts.
+func (e *Engine) SetActivityHook(fn func(string)) {
+	e.activityHookMu.Lock()
+	e.activityHook = fn
+	e.activityHookMu.Unlock()
+}
+
+func (e *Engine) notifyActivity(taskID string) {
+	if e == nil || taskID == "" {
+		return
+	}
+	e.activityHookMu.RLock()
+	fn := e.activityHook
+	e.activityHookMu.RUnlock()
+	if fn != nil {
+		fn(taskID)
+	}
+}
 
 func NewEngine(m *Manager) *Engine {
 	enableLocalKillSubreaper()
