@@ -394,13 +394,16 @@ function DraftChat({
     const msg = input.trim();
     if (!msg || !agentKey || sending) return;
     dispatch({ type: "request/started", key: "send" });
+    let created: Conversation | undefined;
     try {
-      const c = await api.createConversation(agentKey, "", llmProfileId);
-      await api.sendConversationMessage(c.id, msg);
-      onStarted(c);
+      created = await api.createConversation(agentKey, "", llmProfileId);
+      await api.sendConversationMessage(created.id, msg);
+      onStarted(created);
     } catch (e) {
       toast.error(t("Send failed: {error}", { error: (e as Error).message }));
       dispatch({ type: "request/finished", key: "send" });
+      // The conversation already exists: open it with the text kept, so a retry reuses it.
+      if (created) onStarted(created, { input: msg });
     }
   }
 
@@ -412,13 +415,16 @@ function DraftChat({
   async function pickFiles(files: File[]) {
     if (files.length === 0 || !agentKey || uploading || sending) return;
     dispatch({ type: "request/started", key: "upload" });
+    let created: Conversation | undefined;
     try {
-      const c = await api.createConversation(agentKey, "", llmProfileId);
-      const r = await api.chatUpload("session", `conv-${c.id}`, files);
-      onStarted(c, { input, attachments: r.attachments });
+      created = await api.createConversation(agentKey, "", llmProfileId);
+      const r = await api.chatUpload("session", `conv-${created.id}`, files);
+      onStarted(created, { input, attachments: r.attachments });
     } catch (e) {
       toast.error(t("Upload failed: {error}", { error: (e as Error).message }));
       dispatch({ type: "request/finished", key: "upload" });
+      // Same as a failed send: open the conversation that was created, text kept.
+      if (created) onStarted(created, { input });
     }
   }
 
