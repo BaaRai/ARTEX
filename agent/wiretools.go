@@ -485,6 +485,7 @@ func recordWireExchange(ctx context.Context, req wire.RawHTTPRequest, res wire.R
 	incomplete := res.Truncated || wireErr != ""
 	return rec.RecordWireExchange(traffic.WireExchange{
 		TaskID:       wireTaskID(ctx),
+		IntentID:     RunInfoFrom(ctx).IntentID,
 		Method:       method,
 		URL:          recordingWireURL(req, head),
 		Status:       res.StatusCode,
