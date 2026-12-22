@@ -13,8 +13,17 @@ import (
 // reach the proxy's own host, and IPv4-mapped IPv6. Each backend adds its own
 // networks and the NAT64 forms of the denied IPv4 ranges (withNAT64Never).
 var neverCIDRs = func() []string {
-	cidrs := []string{"0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "168.63.129.16/32", "100.100.100.200/32",
-		"::/128", "::1/128", "::ffff:0:0/96", "fe80::/10", "fd00:ec2::254/128", "fd20:ce::254/128"}
+	cidrs := []string{"0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16",
+		"::/128", "::1/128", "::ffff:0:0/96", "fe80::/10"}
+	// Every cloud metadata destination, from the one list the other guards read:
+	// the list was missed here one address at a time, so it is enumerated.
+	for _, addr := range managementnet.MetadataEndpoints() {
+		bits := 128
+		if addr.Is4() {
+			bits = 32
+		}
+		cidrs = append(cidrs, netip.PrefixFrom(addr, bits).String())
+	}
 	for _, p := range managementnet.Prefixes() {
 		cidrs = append(cidrs, p.String())
 	}
