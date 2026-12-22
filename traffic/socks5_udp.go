@@ -253,6 +253,7 @@ func (s *socks5Server) handleUDPAssociate(client net.Conn, reqAtyp byte, reqHost
 		allowedPeers  = map[string]string{} // resolved "ip:port" -> logical dst host
 		datagramCount int
 		byteCount     int64
+		sendMu        sync.Mutex // one upstream send at a time; taken before assocMu
 	)
 
 	// consumeBudget reserves one datagram + payload length against the
@@ -293,17 +294,21 @@ func (s *socks5Server) handleUDPAssociate(client net.Conn, reqAtyp byte, reqHost
 			return assocCtx.Err() == nil
 		}
 
+		// Budget, reply label and write go under one lock: a destination that runs
+		// out of budget must not close the socket under a datagram already admitted,
+		// and another name for the same address must not take its label. assocMu is
+		// not held while writing, so a blocked write does not stop the replies.
+		sendMu.Lock()
 		if !consumeBudget(len(payload)) {
+			sendMu.Unlock()
 			closeAssoc()
 			return false
 		}
-
-		// Under one lock: another name for the same address must not take the
-		// label of the replies before this datagram has left.
 		assocMu.Lock()
 		allowedPeers[dstUDPAddr.String()] = dstHost
-		_, err = upstreamConn.WriteToUDP(payload, dstUDPAddr)
 		assocMu.Unlock()
+		_, err = upstreamConn.WriteToUDP(payload, dstUDPAddr)
+		sendMu.Unlock()
 		if err != nil {
 			return assocCtx.Err() == nil
 		}
@@ -341,6 +346,7 @@ func (s *socks5Server) handleUDPAssociate(client net.Conn, reqAtyp byte, reqHost
 				return
 			}
 			payload := queue[0]
+			queue[0] = nil // the backing array must not keep it in memory
 			pending[dst] = queue[1:]
 			pendingMu.Unlock()
 			if !forward(dst.host, dst.port, payload) {
@@ -357,10 +363,10 @@ func (s *socks5Server) handleUDPAssociate(client net.Conn, reqAtyp byte, reqHost
 		defer pendingMu.Unlock()
 		queue, active := pending[dst]
 		if (!active && len(pending) >= socks5UDPMaxPendingDests) || len(queue) >= socks5UDPMaxPendingPerDest ||
-			pendingBytes >= s.cfg.UDPMaxBytes {
+			(pendingBytes > 0 && pendingBytes+int64(len(payload)) > s.cfg.UDPMaxBytes) {
 			return
 		}
-		// The datagram that passes UDPMaxBytes goes on, and closes the association.
+		// A datagram over UDPMaxBytes by itself goes on, and closes the association.
 		// Copy the payload: the caller reuses its buffer.
 		pending[dst] = append(queue, append([]byte(nil), payload...))
 		pendingBytes += int64(len(payload))
