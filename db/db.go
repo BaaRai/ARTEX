@@ -437,15 +437,42 @@ ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 // builtinSkillVisibility maps a shipped skill's directory name → the built-in
 // agent keys that should see it by default. The skill FILES themselves live on the
 // filesystem (SkillDir, loaded by norma at runtime); DB only carries this visibility
-// binding. Skills omitted here (e.g. playwright-cli, scopesentry) ship invisible by
-// default — the user turns them on per-agent when needed. scopesentry additionally
-// declares `mcps: ScopeSentry`, which only takes effect once it's made visible and
-// that MCP is enabled/configured.
+// binding. Skills omitted here (playwright-cli, scopesentry) ship invisible by
+// default — the user turns them on per-agent when needed. Both gate on
+// infrastructure that is off until the operator opts in: playwright-cli's
+// `browser` MCP is seeded disabled (migrateStockBrowserMCP/syncBrowserMCPProxy),
+// and scopesentry declares `mcps: ScopeSentry`, which needs an external
+// ScopeSentry deployment + API key configured by hand (its own SKILL.md §1)
+// before the MCP is even enabled — showing the skill earlier would just be
+// dead-end noise for installs that haven't set either up.
+//
+// Every other shipped skill defaults to {"pentest", "worker"}: those are the
+// two agent keys that actually execute recon/exploitation/analysis work
+// (pentest solo, worker per-intent); this mirrors the pattern api-recon /
+// android-surface / android-device already established. finding-evidence is
+// the one exception that reaches beyond those two — see its own comment below.
 var builtinSkillVisibility = map[string][]string{
 	"api-recon":       {"pentest", "worker"},
 	"android-surface": {"pentest", "worker"},
 	"android-device":  {"pentest", "worker"},
 	"greybox-source":  {"pentest", "worker"},
+	"ai-app-security": {"pentest", "worker"},
+	"api-security":    {"pentest", "worker"},
+	"bbot-recon":      {"pentest", "worker"},
+	"codeaudit":       {"pentest", "worker"},
+	"edr-bypass-re":   {"pentest", "worker"},
+	// finding-evidence also goes to planner and mainagent: planner is the one
+	// that judges whether a goal is already covered before adding more intents,
+	// and mainagent is the human-machine interface that reports progress/findings
+	// to the operator — both need the facts-vs-findings/prove_goal discipline this
+	// skill documents, not just the worker that produces the evidence.
+	"finding-evidence":        {"pentest", "worker", "planner", "mainagent"},
+	"ghidra":                  {"pentest", "worker"},
+	"gsc-sast":                {"pentest", "worker"},
+	"nuclei-scan":             {"pentest", "worker"},
+	"patch-diff":              {"pentest", "worker"},
+	"rea":                     {"pentest", "worker"},
+	"third-party-code-review": {"pentest", "worker"},
 }
 
 // seedBuiltinSkillVisibility binds the shipped built-in skills to their default
