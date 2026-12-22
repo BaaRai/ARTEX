@@ -27,6 +27,7 @@ import (
 
 var (
 	htmlTitleRe             = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
+	htmlBodyTagRe           = regexp.MustCompile(`(?i)<body[\s/>]`)
 	htmlLinkHrefRe          = regexp.MustCompile(`(?is)(?:href|src|action)=["']([^"'>\s]+)["']`)
 	rawHTTPLinkRe           = regexp.MustCompile(`(?i)https?://[^\s"'<>\\)\]]+`)
 	fingerprintCTFConsoleRe = regexp.MustCompile(`(?i)\b(ctf|capture\s+(?:the\s+)?flag|flag\s*[1-9#]|flags\b|gablewrick|bb\s+arena|console|control\s+plane)\b`)
@@ -109,42 +110,25 @@ func sameSiteHost(targetHost, linkHost string) bool {
 
 // canonicalLinkHref returns the href of the first <link rel=canonical> of an HTML
 // body, or "". Markup inside comments, scripts, templates, SVG and MathML does
-// not count. It reads tokens because html.Parse rejects deeply nested pages.
+// not count.
 func canonicalLinkHref(body string) string {
-	z := html.NewTokenizer(strings.NewReader(body))
-	foreign, template := 0, 0 // open <svg> or <math>, and <template>
-	for {
-		tt := z.Next()
-		if tt == html.ErrorToken {
+	doc, err := html.Parse(strings.NewReader(body))
+	if err != nil {
+		// The parser rejects deeply nested pages: read what comes before <body>.
+		loc := htmlBodyTagRe.FindStringIndex(body)
+		if loc == nil {
 			return ""
 		}
-		if tt != html.StartTagToken && tt != html.SelfClosingTagToken && tt != html.EndTagToken {
-			continue
+		if doc, err = html.Parse(strings.NewReader(body[:loc[0]])); err != nil {
+			return ""
 		}
-		tok := z.Token()
-		step := 1
-		if tt == html.EndTagToken {
-			step = -1
-		}
-		switch tok.Data {
-		case "svg", "math":
-			if tt != html.SelfClosingTagToken {
-				foreign = max(foreign+step, 0)
-			}
-		case "template":
-			if foreign == 0 {
-				template = max(template+step, 0)
-			}
-		}
-		if foreign > 0 {
-			z.NextIsNotRawText() // an SVG <title/> does not hide what follows it
-			continue
-		}
-		if tok.Data != "link" || tt == html.EndTagToken || template > 0 {
+	}
+	for n := range doc.Descendants() {
+		if n.Type != html.ElementNode || n.Data != "link" || n.Namespace != "" || inTemplate(n) {
 			continue
 		}
 		var rel, href string
-		for _, a := range tok.Attr {
+		for _, a := range n.Attr {
 			switch a.Key {
 			case "rel":
 				rel = a.Val
@@ -156,6 +140,16 @@ func canonicalLinkHref(body string) string {
 			return href
 		}
 	}
+	return ""
+}
+
+func inTemplate(n *html.Node) bool {
+	for p := range n.Ancestors() {
+		if p.Data == "template" && p.Namespace == "" {
+			return true
+		}
+	}
+	return false
 }
 
 // scanFingerprintLinks collects the links of a response body and picks the
