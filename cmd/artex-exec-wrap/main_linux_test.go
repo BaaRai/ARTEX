@@ -281,7 +281,7 @@ func TestInvalidDirectoryGrantFailsClosed(t *testing.T) {
 	if err := os.Symlink("/proc", link); err != nil {
 		t.Fatal(err)
 	}
-	paths := []string{file, filepath.Join(file, "child"), filepath.Join(dir, "missing"), link, filepath.Join(link, "sys")}
+	paths := []string{file, filepath.Join(file, "child"), link, filepath.Join(link, "sys")}
 	for _, mode := range []string{"enforce", "required"} {
 		for _, path := range paths {
 			out, code := runWrappedRaw(t, []string{"--landlock=" + mode, "--allow-read=" + path, "5000", "--", "true"})
@@ -289,6 +289,33 @@ func TestInvalidDirectoryGrantFailsClosed(t *testing.T) {
 				t.Errorf("%s with %s: exit %d\n%s", mode, path, code, out)
 			}
 		}
+	}
+}
+
+func TestAbsentGrantPreservesConfinement(t *testing.T) {
+	requireLandlock(t)
+	dir, err := os.MkdirTemp("/var/tmp", "grant-fixture-")
+	if err != nil {
+		skipOrFail(t, "cannot create private fixture: %v", err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	allowed := filepath.Join(dir, "allowed")
+	if err := os.Mkdir(allowed, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(dir, "absent")
+	for _, mode := range []string{"enforce", "required"} {
+		t.Run(mode, func(t *testing.T) {
+			// An absent child must never result in a grant on its parent.
+			flags := []string{"--landlock=" + mode, "--allow-write=" + missing, "--allow-write=" + allowed}
+			out := runWrappedArgs(t, flags, 5000, `printf ok > "$DIR/allowed/check" && ! printf no > "$DIR/denied"`, map[string]string{"DIR": dir})
+			if !strings.Contains(out, `skipping absent directory grant "`+missing+`"`) {
+				t.Fatalf("missing grant diagnostic: %s", out)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "denied")); !os.IsNotExist(err) {
+				t.Fatalf("parent should remain read-only: %v", err)
+			}
+		})
 	}
 }
 
@@ -320,5 +347,75 @@ func TestExecModeGrantOpensAPath(t *testing.T) {
 	out, code := runWrappedRaw(t, []string{"--landlock=" + landlockEnforce, "--allow-read=/data/panel", "30000", "--", "true"})
 	if code != 2 || !strings.Contains(out, "may not be granted") {
 		t.Fatalf("refused grant: exit %d\n%s", code, out)
+	}
+}
+
+func TestKillExecStopsOnlyTargetCommandAndLeavesSiblingAlive(t *testing.T) {
+	self := copyWrapper(t)
+	const idA = "11111111111111112222222222222222"
+	const idB = "33333333333333334444444444444444"
+	markerA := writableTmpCanary(t)
+	markerB := writableTmpCanary(t)
+
+	cmdA := exec.Command(self, "--landlock=off", "--exec-id="+idA, "30000", "--", "bash", "-c", `echo partialA; trap '' TERM; touch "$M"; sleep 30`)
+	cmdA.Dir = "/tmp"
+	cmdA.Env = append(os.Environ(), testMainEnv+"=1", "M="+markerA)
+	var outA strings.Builder
+	cmdA.Stdout = &outA
+	cmdA.Stderr = &outA
+	if err := cmdA.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	cmdB := exec.Command(self, "--landlock=off", "--exec-id="+idB, "30000", "--", "bash", "-c", `touch "$M"; sleep 2.5; echo sibling_ok`)
+	cmdB.Dir = "/tmp"
+	cmdB.Env = append(os.Environ(), testMainEnv+"=1", "M="+markerB)
+	var outB strings.Builder
+	cmdB.Stdout = &outB
+	cmdB.Stderr = &outB
+	if err := cmdB.Start(); err != nil {
+		_ = cmdA.Process.Kill()
+		t.Fatal(err)
+	}
+
+	// Wait until both commands have started.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		_, errA := os.Stat(markerA)
+		_, errB := os.Stat(markerB)
+		if errA == nil && errB == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			_ = cmdA.Process.Kill()
+			_ = cmdB.Process.Kill()
+			t.Fatal("timed out waiting for wrapped commands to start")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	killCmd := exec.Command(self, "--kill-exec", idA)
+	killCmd.Dir = "/tmp"
+	killCmd.Env = append(os.Environ(), testMainEnv+"=1")
+	if kout, err := killCmd.CombinedOutput(); err != nil {
+		_ = cmdA.Process.Kill()
+		_ = cmdB.Process.Kill()
+		t.Fatalf("--kill-exec failed: %v\n%s", err, kout)
+	}
+
+	errA := cmdA.Wait()
+	var exitA *exec.ExitError
+	if !errors.As(errA, &exitA) || exitA.ExitCode() != 143 {
+		t.Fatalf("command A wait = %v, want exit 143; out=%q", errA, outA.String())
+	}
+	if !strings.Contains(outA.String(), "partialA") {
+		t.Fatalf("command A lost partial output: %q", outA.String())
+	}
+
+	if errB := cmdB.Wait(); errB != nil {
+		t.Fatalf("sibling command B failed: %v; out=%q", errB, outB.String())
+	}
+	if !strings.Contains(outB.String(), "sibling_ok") {
+		t.Fatalf("sibling command B output = %q, want sibling_ok", outB.String())
 	}
 }

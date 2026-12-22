@@ -120,6 +120,7 @@ type kubeTask struct {
 	proxyPod       string
 	proxyUID       string
 	proxyIP        string // ClusterIP of the per-task proxy Service
+	proxyCreated   int64  // the Service's creation time, which orders its ClusterIPs
 	// verified is set once this process has applied the task's policies and
 	// probed its network; adopted tasks (Recover) are re-checked on first use.
 	verified bool
@@ -480,9 +481,11 @@ func (b *KubernetesBackend) Recover(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	svcIP := map[string]string{}
+	svcCreated := map[string]int64{}
 	for _, s := range svcs.Items {
 		if h := s.Metadata.Labels[LabelTaskHash]; s.Metadata.Name == "artex-p-"+h && net.ParseIP(s.Spec.ClusterIP) != nil {
 			svcIP[h] = s.Spec.ClusterIP
+			svcCreated[h] = s.Metadata.createdNano()
 		}
 	}
 	b.mu.Lock()
@@ -497,7 +500,7 @@ func (b *KubernetesBackend) Recover(ctx context.Context) (int, error) {
 			map[string]string{"w": ComponentWorker, "p": ComponentProxy}[m[1]] != p.Metadata.Labels[LabelComponent] {
 			continue
 		}
-		kt := &kubeTask{taskID: tid, hash: kubeTaskHash(tid), proxyIP: svcIP[kubeTaskHash(tid)]}
+		kt := &kubeTask{taskID: tid, hash: kubeTaskHash(tid), proxyIP: svcIP[kubeTaskHash(tid)], proxyCreated: svcCreated[kubeTaskHash(tid)]}
 		if cur := b.tasks[tid]; cur != nil {
 			cp := *cur
 			kt = &cp
@@ -658,7 +661,15 @@ func (b *KubernetesBackend) proxyPodObj(name string, kt *kubeTask, scopeDomains,
 // workerBaseEnv is the environment every worker command runs with, matching the
 // DockerBackend worker container.
 func workerBaseEnv(proxyIP string) [][2]string {
-	proxyURL := "http://" + net.JoinHostPort(proxyIP, strconv.Itoa(DefaultProxyPort))
+	return workerBaseEnvWithCallToken(proxyIP, "")
+}
+
+func workerBaseEnvWithCallToken(proxyIP, callToken string) [][2]string {
+	proxyHostPort := net.JoinHostPort(proxyIP, strconv.Itoa(DefaultProxyPort))
+	proxyURL := "http://" + proxyHostPort
+	if isValidHexToken(callToken) {
+		proxyURL = fmt.Sprintf("http://%s:%s@%s", CallTokenUser, callToken, proxyHostPort)
+	}
 	socksURL := "socks5h://" + net.JoinHostPort(proxyIP, strconv.Itoa(DefaultSocksPort))
 	return [][2]string{
 		{"PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"},
@@ -1158,6 +1169,7 @@ func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh stri
 			return fmt.Errorf("proxy service %s has no ClusterIP", svcName)
 		}
 		kt.proxyIP = svc.Spec.ClusterIP
+		kt.proxyCreated = svc.Metadata.createdNano()
 	}
 
 	// Every task pod except the kept ones goes first (found by label, deleted
@@ -1344,11 +1356,18 @@ func kubeExecArgv(req ExecRequest, proxyIP, landlockMode string) []string {
 		workdir = "/workspace"
 	}
 	out := append([]string{"/usr/bin/env", "-i", "-C", workdir}, envList...)
-	for _, kv := range workerBaseEnv(proxyIP) {
+	callToken := ""
+	if req.Capture != nil {
+		callToken = req.Capture.CallToken
+	}
+	for _, kv := range workerBaseEnvWithCallToken(proxyIP, callToken) {
 		out = append(out, kv[0]+"="+kv[1])
 	}
 	out = append(out, "/usr/local/bin/artex-exec-wrap", landlockExecFlag(landlockMode))
 	out = append(out, pathGrantArgs(req.PathGrants)...)
+	if req.ExecID != "" {
+		out = append(out, "--exec-id="+req.ExecID)
+	}
 	out = append(out, strconv.Itoa(req.TimeoutMS), "--")
 	return append(out, req.Argv...)
 }
@@ -1394,14 +1413,40 @@ func (b *KubernetesBackend) Exec(ctx context.Context, taskID string, req ExecReq
 		}
 	}
 	return ApplyLandlockHint(ExecResponse{
-		ExitCode:   code,
-		Stdout:     stdout,
-		Stderr:     stderr,
-		Truncated:  truncated,
-		TimedOut:   timedOut,
-		DurationMS: time.Since(start).Milliseconds(),
-		ProxyHosts: []string{kt.proxyIP},
+		ExitCode:      code,
+		Stdout:        stdout,
+		Stderr:        stderr,
+		Truncated:     truncated,
+		TimedOut:      timedOut,
+		DurationMS:    time.Since(start).Milliseconds(),
+		ProxyHosts:    []string{kt.proxyIP},
+		ProxyRevision: kt.proxyCreated,
 	}, b.LandlockMode()), nil
+}
+
+// CancelExec stops only the single command matching execID inside the task's
+// existing worker pod without calling --kill-uid or deleting the pod.
+func (b *KubernetesBackend) CancelExec(ctx context.Context, taskID, execID string) error {
+	if err := kubeTaskID(taskID); err != nil {
+		return err
+	}
+	if err := ValidateExecID(execID); err != nil {
+		return err
+	}
+	kt := b.getTask(taskID)
+	if kt == nil || kt.workerPod == "" {
+		return fmt.Errorf("%w: task %s", ErrNotFound, taskID)
+	}
+	kctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	_, stderr, _, code, err := b.podExec(kctx, kt.workerPod, []string{"/usr/local/bin/artex-exec-wrap", "--kill-exec", execID}, 4096)
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		return fmt.Errorf("kill-exec exited %d: %s", code, strings.TrimSpace(stderr))
+	}
+	return nil
 }
 
 // Kill terminates every worker-uid process in the task's worker pod (PID 1 excluded)

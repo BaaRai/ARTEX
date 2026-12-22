@@ -37,3 +37,62 @@ func TestWirePromptsRequireRaceHTTPWithExample(t *testing.T) {
 		}
 	}
 }
+
+func TestCausalSignalsAndWireBridgePrompts(t *testing.T) {
+	seeds := BuiltinPromptSeeds()
+	planner := seeds["planner"]
+	for _, want := range []string{
+		"passive_traffic_signals",
+		"DIRTY_STATE_MUTATION",
+		"TIMING_ANOMALY",
+		"passive_topology",
+		"ProxyStack",
+		"candidate_vhosts",
+		"rounds",
+		"between_rounds",
+		"desync_probe",
+		"carrier",
+		"smuggled",
+		"follower",
+		"variants",
+		"carrier.url",
+	} {
+		if !strings.Contains(planner, want) {
+			t.Errorf("planner prompt missing causal/wire bridge term %q", want)
+		}
+	}
+
+	worker := seeds["worker"]
+	for _, want := range []string{
+		"rounds",
+		"between_rounds",
+		"buckets",
+		"exchange_ids",
+		"desync_probe",
+		"carrier",
+		"smuggled",
+		"follower",
+		"cl_te",
+		"te_cl",
+		"te_obf_vtab",
+		"te_obf_tab",
+		"te_obf_space_colon",
+		"dual_cl",
+		"carrier.url",
+		"baseline",
+	} {
+		if !strings.Contains(worker, want) {
+			t.Errorf("worker prompt missing wire capability term %q", want)
+		}
+	}
+
+	trafficBlk := workerTrafficBlock(true)
+	for _, want := range []string{"traffic_signals", "DIRTY_STATE_MUTATION", "TIMING_ANOMALY", "PROXY_STACK"} {
+		if !strings.Contains(trafficBlk, want) {
+			t.Errorf("workerTrafficBlock(true) missing %q", want)
+		}
+	}
+	if workerTrafficBlock(false) != "" {
+		t.Errorf("workerTrafficBlock(false) should be empty")
+	}
+}

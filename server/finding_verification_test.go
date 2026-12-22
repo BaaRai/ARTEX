@@ -43,7 +43,7 @@ func TestShortQuoteCapsAtSixtyRunes(t *testing.T) {
 func verificationFixture(t *testing.T, role string) (*Server, *db.RecordedFinding, func(string, string, string) *httptest.ResponseRecorder) {
 	t.Helper()
 	s, f, req := trafficEvidenceServer(t)
-	seedServerEvidenceFlow(t, s, "a", []byte(verificationBody))
+	seedServerEvidenceFlow(t, s, findingTaskID(t, s, f.FindingID), "a", []byte(verificationBody))
 	if role != "" {
 		base := fmt.Sprintf("/api/exploration/findings/%d/traffic", f.FindingID)
 		w := req("POST", base, fmt.Sprintf(`{"traffic_refs":[{"traffic_id":"a","role":%q}]}`, role))
@@ -295,8 +295,8 @@ func TestVerificationProofPOE3BrotliQuoteVerified(t *testing.T) {
 	s, f, req := trafficEvidenceServer(t)
 	compressed := brotliBody(t, []byte(verificationBody))
 	if _, err := s.m.traffic.DB().Exec(
-		`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path) VALUES('br1',1,'evidence.local','GET','/','http://evidence.local/',200,'text/plain',0,?,'')`,
-		len(compressed),
+		`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id) VALUES('br1',1,'evidence.local','GET','/','http://evidence.local/',200,'text/plain',0,?,'',?)`,
+		len(compressed), strconv.FormatInt(findingTaskID(t, s, f.FindingID), 10),
 	); err != nil {
 		t.Fatal(err)
 	}

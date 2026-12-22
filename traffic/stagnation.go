@@ -208,7 +208,8 @@ func (t *StagnationTracker) Observe(s StagnationSample) StagnationEvent {
 		return ev
 	}
 
-	if s.StatusCode == 200 && ep.lastStatus == 200 && ep.current.Skeleton == s.Skeleton {
+	oracleStatus := (s.StatusCode >= 200 && s.StatusCode < 300) || (s.StatusCode >= 400 && s.StatusCode < 600)
+	if oracleStatus && s.StatusCode == ep.lastStatus && ep.current.Skeleton == s.Skeleton {
 		delta := CompactOKValues(ep.lastBody, s.Body, s.ContentType)
 		delta.PreviousExchangeID = ep.lastExchangeID
 		ev.Delta = delta
@@ -219,8 +220,8 @@ func (t *StagnationTracker) Observe(s StagnationSample) StagnationEvent {
 			delta.Truncated = true
 		}
 		if len(delta.ChangedFields) > 0 || delta.Truncated {
-			// A changing or incompletely comparable 200 value is a live oracle:
-			// reset the streak and let the worker continue instead of blocking it.
+			// A changing or incompletely comparable 2xx/4xx/5xx value is a live
+			// oracle: reset the streak and let the worker continue instead of blocking it.
 			t.nextGen++
 			ep.gen = t.nextGen
 			ev.OracleChanged = true
