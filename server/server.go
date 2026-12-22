@@ -447,7 +447,11 @@ func (s *Server) restoreTaskRuntimes() {
 		} else if n > 0 {
 			log.Printf("[engine] task %s reset %d leftover running intents to open", t.ID, n)
 		}
-		if n, err := t.Store.FlushActivityOutbox(); err != nil {
+		// A slow or contended replay must not block startup indefinitely.
+		replayCtx, cancelReplay := context.WithTimeout(s.ctx, 5*time.Second)
+		n, err := t.Store.FlushActivityOutboxContext(replayCtx)
+		cancelReplay()
+		if err != nil {
 			log.Printf("[activity] task %s outbox: %v", t.ID, err)
 		} else if n > 0 {
 			log.Printf("[activity] task %s stored %d activities recovered from the outbox", t.ID, n)

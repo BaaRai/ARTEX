@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -52,10 +53,17 @@ func (s *ExplorationStore) EnqueueActivity(a Activity, cause string) error {
 // or through the attempt update if the insert fails. Another replay waiting on
 // the same row then sees the updated attempt count or finds nothing to do.
 func (s *ExplorationStore) FlushActivityOutbox() (int, error) {
+	return s.FlushActivityOutboxContext(context.Background())
+}
+
+// FlushActivityOutboxContext stops replay if ctx expires. Already committed
+// rows stay stored; a canceled insert leaves its queue entry and attempt count
+// unchanged for the next replay.
+func (s *ExplorationStore) FlushActivityOutboxContext(ctx context.Context) (int, error) {
 	if s == nil || s.db == nil {
 		return 0, fmt.Errorf("activity outbox: no store")
 	}
-	rows, err := s.db.Query(`SELECT id FROM activity_outbox WHERE exploration_id=$1 ORDER BY id`, s.expID)
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM activity_outbox WHERE exploration_id=$1 ORDER BY id`, s.expID)
 	if err != nil {
 		return 0, err
 	}
@@ -73,7 +81,7 @@ func (s *ExplorationStore) FlushActivityOutbox() (int, error) {
 	}
 	stored := 0
 	for _, id := range ids {
-		inserted, err := s.replayActivityOutboxRow(id)
+		inserted, err := s.replayActivityOutboxRow(ctx, id)
 		if err != nil {
 			return stored, err
 		}
@@ -84,8 +92,8 @@ func (s *ExplorationStore) FlushActivityOutbox() (int, error) {
 	return stored, nil
 }
 
-func (s *ExplorationStore) replayActivityOutboxRow(id int64) (bool, error) {
-	tx, err := s.db.Begin()
+func (s *ExplorationStore) replayActivityOutboxRow(ctx context.Context, id int64) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
@@ -93,7 +101,7 @@ func (s *ExplorationStore) replayActivityOutboxRow(id int64) (bool, error) {
 
 	var payload []byte
 	var attempts int
-	err = tx.QueryRow(`SELECT payload, attempts FROM activity_outbox WHERE id=$1 AND exploration_id=$2 FOR UPDATE`, id, s.expID).Scan(&payload, &attempts)
+	err = tx.QueryRowContext(ctx, `SELECT payload, attempts FROM activity_outbox WHERE id=$1 AND exploration_id=$2 FOR UPDATE`, id, s.expID).Scan(&payload, &attempts)
 	if err == sql.ErrNoRows {
 		return false, nil // already handled by another replay
 	}
@@ -106,16 +114,19 @@ func (s *ExplorationStore) replayActivityOutboxRow(id int64) (bool, error) {
 	if decodeErr == nil {
 		// PostgreSQL aborts a transaction on a failed insert. Roll back only
 		// the insert so we can record the attempt without releasing the lock.
-		if _, err := tx.Exec(`SAVEPOINT activity_outbox_insert`); err != nil {
+		if _, err := tx.ExecContext(ctx, `SAVEPOINT activity_outbox_insert`); err != nil {
 			return false, err
 		}
-		if _, insertErr = s.appendActivity(tx, a); insertErr != nil {
-			if _, err := tx.Exec(`ROLLBACK TO SAVEPOINT activity_outbox_insert`); err != nil {
+		if _, insertErr = s.appendActivityCtx(ctx, tx, a); insertErr != nil {
+			if err := ctx.Err(); err != nil {
+				return false, err
+			}
+			if _, err := tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT activity_outbox_insert`); err != nil {
 				return false, fmt.Errorf("activity outbox: record failed insert (%v): %w", insertErr, err)
 			}
 			attempts++
 			if attempts < activityOutboxMaxAttempts {
-				if _, err := tx.Exec(`UPDATE activity_outbox SET attempts=$2, last_error=$3 WHERE id=$1`, id, attempts, insertErr.Error()); err != nil {
+				if _, err := tx.ExecContext(ctx, `UPDATE activity_outbox SET attempts=$2, last_error=$3 WHERE id=$1`, id, attempts, insertErr.Error()); err != nil {
 					return false, err
 				}
 				return false, tx.Commit()
@@ -124,7 +135,7 @@ func (s *ExplorationStore) replayActivityOutboxRow(id int64) (bool, error) {
 	}
 	// A stored, malformed, or exhausted row is no longer needed. In the
 	// success case, deleting it and publishing its activity commit together.
-	if _, err := tx.Exec(`DELETE FROM activity_outbox WHERE id=$1`, id); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM activity_outbox WHERE id=$1`, id); err != nil {
 		return false, err
 	}
 	if err := tx.Commit(); err != nil {

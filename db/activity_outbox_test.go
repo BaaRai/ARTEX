@@ -1,7 +1,9 @@
 package db
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"net/url"
 	"testing"
 	"time"
@@ -220,5 +222,65 @@ func testConcurrentOutboxReplay(t *testing.T, unavailableNode bool) {
 	}
 	if total != wantTotal || activities != wantTotal || queued != wantQueued || attempts != wantAttempts {
 		t.Fatalf("flushes reported %d, stored %d copies, left %d queued with %d attempts; want %d, %d, %d, %d", total, activities, queued, attempts, wantTotal, wantTotal, wantQueued, wantAttempts)
+	}
+}
+
+func TestFlushActivityOutboxDeadlineLeavesContendedRowQueued(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+	expID, err := d.CreateExploration("outbox", "contended replay")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Exec(`DELETE FROM explorations WHERE id=$1`, expID)
+	defer d.Exec(`DELETE FROM activity_outbox WHERE exploration_id=$1`, expID)
+	es := d.Exploration(expID)
+	if err := es.EnqueueActivity(Activity{Kind: "text", Summary: "pending activity"}, "write failed"); err != nil {
+		t.Fatal(err)
+	}
+	gate, err := d.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Rollback()
+	var id int64
+	if err := gate.QueryRow(`SELECT id FROM activity_outbox WHERE exploration_id=$1 FOR UPDATE`, expID).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+	defer cancel()
+	type result struct {
+		count int
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		n, err := es.FlushActivityOutboxContext(ctx)
+		done <- result{n, err}
+	}()
+	select {
+	case r := <-done:
+		if r.count != 0 || !errors.Is(r.err, context.DeadlineExceeded) {
+			t.Fatalf("replay returned %d, %v; want no insert and deadline exceeded", r.count, r.err)
+		}
+	case <-time.After(2 * time.Second):
+		// Unblock the goroutine before cleaning up even on an old head.
+		_ = gate.Rollback()
+		<-done
+		t.Fatal("replay stayed blocked after its deadline")
+	}
+	if err := gate.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	var attempts int
+	if err := d.QueryRow(`SELECT attempts FROM activity_outbox WHERE id=$1`, id).Scan(&attempts); err != nil || attempts != 0 {
+		t.Fatalf("queued attempts = %d, err=%v; want unchanged row", attempts, err)
+	}
+	if n, err := es.FlushActivityOutboxContext(t.Context()); err != nil || n != 1 {
+		t.Fatalf("replay after contention returned %d, %v; want 1, nil", n, err)
 	}
 }
