@@ -15,3 +15,19 @@ func TestSkillNameFromFrontmatterYAML(t *testing.T) {
 		}
 	}
 }
+
+// A frontmatter that is not valid YAML still gives its name line, and one with
+// no name leaves the caller to fall back to the folder or zip name.
+func TestSkillNameFromFrontmatterFallback(t *testing.T) {
+	cases := []struct{ md, want string }{
+		{"---\nname: web-recon\ndescription: scope: all hosts\n---\n", "web-recon"},
+		{"---\r\nname: 'web-recon'\r\ndescription: x\r\n---\r\n", "web-recon"},
+		{"---\nmetadata:\n  name: Jane Doe\n---\n", ""},
+		{"# no frontmatter\n", ""},
+	}
+	for _, c := range cases {
+		if got := skillNameFromFrontmatter([]byte(c.md)); got != c.want {
+			t.Errorf("skillNameFromFrontmatter(%q) = %q, want %q", c.md, got, c.want)
+		}
+	}
+}
