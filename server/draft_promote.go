@@ -81,18 +81,19 @@ func (s *Server) promoteStagedUploads(taskID int64, description string) (string,
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
 		return description, fmt.Errorf("create uploads directory: %w", err)
 	}
-	type rewrite struct{ from, to string }
-	var rewrites []rewrite
-	destOf := map[string]string{} // staged source -> destination name
-	owner := map[string]string{}  // destination name -> staged source
-	var failures []string
-	done := map[string]bool{}
+	type stagedRef struct {
+		start, end int
+		src        string
+		name       string
+	}
+	// Only a file the description actually names is promoted, and only where the
+	// name is complete. Both come from the listing plus what the writer put after
+	// the name, never from a character class: a name may contain spaces, commas,
+	// brackets and quotes, and the text after it may end the sentence with a full
+	// stop.
+	var refs []stagedRef
 	for _, m := range dirs {
 		draftID := description[m[2]:m[3]]
-		if done[draftID] {
-			continue
-		}
-		done[draftID] = true
 		dirRef := description[m[0]:m[1]]
 		staged := filepath.Join("drafts", draftID, "uploads")
 		names, err := stagedUploadNames(root, staged)
@@ -100,41 +101,69 @@ func (s *Server) promoteStagedUploads(taskID int64, description string) (string,
 			continue
 		}
 		for _, name := range names {
-			src := filepath.Join(staged, name)
-			dest, copied := destOf[src]
-			if !copied {
-				dest = name
-				if prev, taken := owner[dest]; taken && prev != src {
-					dest = draftID + "-" + name
-					for n := 2; owner[dest] != "" && owner[dest] != src; n++ {
-						dest = fmt.Sprintf("%s-%d-%s", draftID, n, name)
-					}
+			ref := dirRef + name
+			for off := 0; off < len(description); {
+				i := strings.Index(description[off:], ref)
+				if i < 0 {
+					break
 				}
-				if err := copyStagedUpload(root, src, filepath.Join(destDir, dest)); err != nil {
-					failures = append(failures, fmt.Sprintf("%s: %v", name, err))
-					continue
+				start := off + i
+				off = start + len(ref)
+				if referenceEnds(description, off) {
+					refs = append(refs, stagedRef{start: start, end: off, src: filepath.Join(staged, name), name: name})
 				}
-				owner[dest] = src
-				destOf[src] = dest
 			}
-			rewrites = append(rewrites, rewrite{from: dirRef + name, to: workerUploadPath(destDir, dest)})
 		}
 	}
-	// Longest reference first, so a name that is a prefix of another cannot claim
-	// the other's reference.
-	sort.Slice(rewrites, func(i, j int) bool {
-		if len(rewrites[i].from) != len(rewrites[j].from) {
-			return len(rewrites[i].from) > len(rewrites[j].from)
+	// Walk the references left to right and drop any that overlaps one already
+	// taken, longest first at the same start, so a shorter name cannot rewrite
+	// part of a longer reference.
+	sort.Slice(refs, func(i, j int) bool {
+		if refs[i].start != refs[j].start {
+			return refs[i].start < refs[j].start
 		}
-		return rewrites[i].from < rewrites[j].from
+		return refs[i].end > refs[j].end
 	})
-	out := description
-	for _, r := range rewrites {
-		out = strings.ReplaceAll(out, r.from, r.to)
+	kept := make([]stagedRef, 0, len(refs))
+	last := -1
+	for _, r := range refs {
+		if r.start < last {
+			continue
+		}
+		kept = append(kept, r)
+		last = r.end
 	}
+	destOf := map[string]string{} // staged source -> destination name
+	owner := map[string]string{}  // destination name -> staged source
+	var failures []string
+	var b strings.Builder
+	prev := 0
+	for _, r := range kept {
+		dest, copied := destOf[r.src]
+		if !copied {
+			dest = r.name
+			if prevSrc, taken := owner[dest]; taken && prevSrc != r.src {
+				dest = filepath.Base(filepath.Dir(filepath.Dir(r.src))) + "-" + r.name
+				for n := 2; owner[dest] != "" && owner[dest] != r.src; n++ {
+					dest = fmt.Sprintf("%s-%d-%s", filepath.Base(filepath.Dir(filepath.Dir(r.src))), n, r.name)
+				}
+			}
+			if err := copyStagedUpload(root, r.src, filepath.Join(destDir, dest)); err != nil {
+				failures = append(failures, fmt.Sprintf("%s: %v", r.name, err))
+				continue
+			}
+			owner[dest] = r.src
+			destOf[r.src] = dest
+		}
+		b.WriteString(description[prev:r.start])
+		b.WriteString(workerUploadPath(destDir, dest))
+		prev = r.end
+	}
+	b.WriteString(description[prev:])
+	out := b.String()
 	// Whatever is still a staging reference was not promoted. Report it, so a
-	// file that is gone or that the workspace root refused does not pass as a
-	// working attachment.
+	// file that is gone, is not a regular file, or that the workspace root
+	// refused does not pass as a working attachment.
 	for _, m := range stagedUploadRef(s.m.dir).FindAllStringSubmatch(out, -1) {
 		failures = append(failures, fmt.Sprintf("%s: %s", m[2], stagedUploadFailure(root, filepath.Join("drafts", m[1], "uploads", m[2]))))
 	}
@@ -256,4 +285,21 @@ func (s *Server) promoteTaskUploads(taskID int64, description string) string {
 		}
 	}
 	return rewritten
+}
+
+// referenceEnds reports whether the text at i ends a staged reference instead of
+// continuing it: a separator, a quote, a closing bracket, a comma, or a full
+// stop that ends the sentence. The name itself is free-form, so what the writer
+// put after it is the only boundary that can be trusted.
+func referenceEnds(s string, i int) bool {
+	if i >= len(s) {
+		return true
+	}
+	switch s[i] {
+	case ' ', '\t', '\r', '\n', '"', '\'', '`', ',', ')', ']', '}', '>', ';', ':', '!', '?':
+		return true
+	case '.':
+		return i+1 >= len(s) || strings.ContainsRune(" \t\r\n\"'`,)]}>;:!?", rune(s[i+1]))
+	}
+	return false
 }

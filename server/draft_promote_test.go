@@ -298,7 +298,7 @@ func TestCreateTaskPromotesBeforePublishingPG(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = d.Close() })
 	dir := t.TempDir()
-	s := &Server{m: &Manager{pg: d, dir: dir}}
+	s := &Server{m: &Manager{pg: d, dir: dir, tasks: map[string]*Task{}}}
 	staged := filepath.Join(dir, "drafts", "dr_ord", "uploads", "brief.txt")
 	if err := os.MkdirAll(filepath.Dir(staged), 0o755); err != nil {
 		t.Fatal(err)
@@ -335,5 +335,66 @@ func TestCreateTaskPromotesBeforePublishingPG(t *testing.T) {
 	}
 	if strings.Contains(published.Description, "drafts") || !strings.Contains(published.Description, "/workspace/main/uploads/brief.txt") {
 		t.Fatalf("published task description = %q", published.Description)
+	}
+}
+
+// Only a file the description names is promoted: a file staged in the draft and
+// then removed from the text before creation must not appear in the run
+// directory the worker owns.
+func TestPromoteStagedUploadsCopiesOnlyReferencedFiles(t *testing.T) {
+	sandboxModeForTest(t)
+	s, dir := newStagedServer(t)
+	uploads := filepath.Join(dir, "drafts", "dr_two2", "uploads")
+	if err := os.MkdirAll(uploads, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"kept.txt", "dropped.txt"} {
+		if err := os.WriteFile(filepath.Join(uploads, name), []byte(name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := s.promoteStagedUploads(15, "Read "+filepath.Join(uploads, "kept.txt")+".")
+	if err != nil {
+		t.Fatalf("promote: %v", err)
+	}
+	if strings.Contains(out, "dropped.txt") {
+		t.Fatalf("an unreferenced file was rewritten into the description: %s", out)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "tasks", "15", "main", "uploads", "kept.txt")); err != nil {
+		t.Fatalf("the referenced file was not promoted: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "tasks", "15", "main", "uploads", "dropped.txt")); !os.IsNotExist(err) {
+		t.Fatalf("an unreferenced file was copied into the run directory")
+	}
+}
+
+// A name that is a prefix of another must not rewrite the longer reference: with
+// report.txt promoted and report.txt.bak missing, the missing one keeps its
+// staging path and is reported, so the worker is not handed a path that does not
+// exist.
+func TestPromoteStagedUploadsDoesNotRewriteInsideAMissingReference(t *testing.T) {
+	sandboxModeForTest(t)
+	s, dir := newStagedServer(t)
+	uploads := filepath.Join(dir, "drafts", "dr_pfx", "uploads")
+	if err := os.MkdirAll(uploads, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(uploads, "report.txt"), []byte("rows"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	present := filepath.Join(uploads, "report.txt")
+	missing := present + ".bak"
+	out, err := s.promoteStagedUploads(16, "Compare "+present+" with "+missing+".")
+	if err == nil {
+		t.Fatal("the missing reference was reported as promoted")
+	}
+	if !strings.Contains(out, "/workspace/main/uploads/report.txt") {
+		t.Fatalf("the present file was not rewritten: %s", out)
+	}
+	if !strings.Contains(out, missing) {
+		t.Fatalf("the missing reference was rewritten anyway: %s", out)
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, "tasks", "16", "main", "uploads", "report.txt.bak")); !os.IsNotExist(statErr) {
+		t.Fatal("a path was rewritten to a copy that does not exist")
 	}
 }

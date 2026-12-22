@@ -302,6 +302,14 @@ type Manager struct {
 	hookSet      atomic.Pointer[traffic.HookSet]
 	hookLoadErrs map[int64]string
 
+	// createMu serializes task creation against LoadExisting. A creation writes
+	// its description while finalizing, after the row is committed and before the
+	// task is published; a reload that snapshots the table inside that window
+	// would publish a handle carrying the pre-finalization description and keep
+	// returning it. Both take this lock around the snapshot and the publication,
+	// in the same order, so the window cannot be observed.
+	createMu sync.Mutex
+
 	// companyMu is a one-slot gate (not a sync.Mutex) serializing task/company-scope
 	// commits with live handle registration. A channel lets acquisition honor a
 	// request's context deadline (lockCompanyCtx) so a slow company deletion cannot
@@ -1447,6 +1455,8 @@ func (m *Manager) createTaskWithContext(ctx context.Context, description, goal s
 		}
 		defer m.unlockCompany()
 	}
+	m.createMu.Lock()
+	defer m.createMu.Unlock()
 	pt, err := m.pg.CreateTaskWithContext(ctx, description, goal, opts)
 	if err != nil {
 		return nil, err
@@ -1668,6 +1678,8 @@ func (m *Manager) ReplaceTaskLLMProfiles(id string, profileIDs []int64, activePr
 
 // LoadExisting rebuilds in-memory task handles from the PG task registry.
 func (m *Manager) LoadExisting() []*Task {
+	m.createMu.Lock()
+	defer m.createMu.Unlock()
 	pts, err := m.pg.ListTasks()
 	if err != nil {
 		log.Printf("[manager] reload: %v", err)
