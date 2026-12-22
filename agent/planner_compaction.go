@@ -60,9 +60,10 @@ var (
 	plannerSummaryPathRe   = regexp.MustCompile(`(?:^|[\s"'` + "`" + `(])(/[A-Za-z0-9._~/{}\-]+)`)
 	plannerSummaryMethodRe = regexp.MustCompile(`\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b`)
 	plannerSummaryStatusRe = regexp.MustCompile(`\b([1-5][0-9]{2})\b`)
-	// Request targets, removed before the status is read. A path stops at ':',
+	// Request targets (URL, host, port, path), removed before the status is read. A path stops at ':',
 	// ',' and non-ASCII text, so "/admin:403" and "/admin返回403" keep it.
 	plannerSummaryTargetURLRe  = regexp.MustCompile(`(?i)[a-z][a-z0-9+.\-]*://[^\s"'<>/?#]*(/[A-Za-z0-9._~/{}%@+\-!$&*=\[\]]*)?([?#][^\s"'<>]*)?`)
+	plannerSummaryTargetHostRe = regexp.MustCompile(`(?i)(\b\d{1,3}(\.\d{1,3}){3}(:\d+)?|\[[0-9a-f.]*:[0-9a-f:.]*\](:\d+)?|\b([a-z0-9\-]+(\.[a-z0-9\-]+)+|localhost):\d+|\b[a-z0-9\-]+(\.[a-z0-9\-]+)+/|\bport\s+\d+)`)
 	plannerSummaryTargetPathRe = regexp.MustCompile(`(^|[\s"'` + "`" + `(\[=:])/[A-Za-z0-9._~/{}%@+\-!$&*=\[\]]*([?#][^\s"'<>]*)?`)
 )
 
@@ -138,6 +139,13 @@ func compactHeaderRouteFromText(summary string) (host, route, method string, sta
 		method = strings.ToUpper(m[1])
 	}
 	rest := plannerSummaryTargetURLRe.ReplaceAllString(text, " ")
+	// A host before a path leaves its "/" for the path pattern.
+	rest = plannerSummaryTargetHostRe.ReplaceAllStringFunc(rest, func(m string) string {
+		if strings.HasSuffix(m, "/") {
+			return " /"
+		}
+		return " "
+	})
 	rest = plannerSummaryTargetPathRe.ReplaceAllString(rest, "$1 ")
 	if m := plannerSummaryStatusRe.FindStringSubmatch(rest); len(m) == 2 {
 		status, _ = strconv.Atoi(m[1])

@@ -18,6 +18,14 @@ func TestCompactHeaderRouteFromTextStatus(t *testing.T) {
 		{`path="/users/500" returned 200`, 200},
 		{"GET /users/123 was not probed", 0},
 		{"GET https://a.test/orders/500", 0},
+		{"probed 10.0.0.200 GET /x -> 401", 401},
+		{"10.0.0.200:500/x answered 401", 401},
+		{"connected to a.test:443, got 404", 404},
+		{"localhost:500 refused GET /x with 404", 404},
+		{"[::1]:500 returned 404", 404},
+		{"a.test/users/500 returned 200", 200},
+		{"port 443: GET /x returned 404", 404},
+		{"10.0.0.200 is up", 0},
 
 		{"403 on GET /admin", 403},
 		{"HTTP/1.1 200", 200},
@@ -29,6 +37,8 @@ func TestCompactHeaderRouteFromTextStatus(t *testing.T) {
 		{"GET /admin:403", 403},
 		{"GET https://a.test/admin:403", 403},
 		{"GET /admin, 403", 403},
+		{"GET /admin returned 403.Next step", 403},
+		{"status:403", 403},
 		{"GET /admin returned 200/403", 200},
 		{"GET /admin返回403", 403},
 	}
