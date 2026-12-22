@@ -1,5 +1,6 @@
 // Command artex-migration-overlap reads "label<TAB>path" lines and exits
 // non-zero when two of those files take the same migration version.
+// path may be a JSON string, which is how a filename keeps an embedded newline.
 package main
 
 import (

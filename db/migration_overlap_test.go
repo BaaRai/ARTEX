@@ -1,6 +1,7 @@
 package db
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -60,13 +61,36 @@ func TestMigrationOverlap(t *testing.T) {
 		t.Fatalf("invalid name is not a claim: %v", err)
 	}
 
-	// A subdirectory is still db/migrations, and the base name is the migration.
-	err = MigrationOverlap(MigrationOverlapFocus, []string{
+	// The loader never reads a nested file, so it cannot collide with a real one.
+	if err := MigrationOverlap(MigrationOverlapFocus, []string{
 		"this pull request\tdb/migrations/sub/0043_ok.sql",
 		"#9\tdb/migrations/0043_other.sql",
+	}); err != nil {
+		t.Fatalf("nested path is not a migration: %v", err)
+	}
+
+	// A JSON path is one record even when the name itself contains a newline.
+	// Decoding it in the shell and splitting on newlines would invent 0043_fake.sql.
+	fake, err := json.Marshal("readme\ndb/migrations/0043_fake.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := MigrationOverlap(MigrationOverlapFocus, []string{
+		"this pull request\t" + string(fake),
+		"#2\tdb/migrations/0043_other.sql",
+	}); err != nil {
+		t.Fatalf("a newline inside a filename is not a second migration: %v", err)
+	}
+	ok, err := json.Marshal("db/migrations/0043_ok.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = MigrationOverlap(MigrationOverlapFocus, []string{
+		"this pull request\t" + string(ok),
+		"#9\tdb/migrations/0043_other.sql",
 	})
-	if err == nil || !strings.Contains(err.Error(), "this pull request (0043_ok.sql)") || !strings.Contains(err.Error(), "#9 (0043_other.sql)") {
-		t.Fatalf("nested migration path: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "this pull request (0043_ok.sql)") {
+		t.Fatalf("JSON path of a root migration: %v", err)
 	}
 
 	// Another pair can collide on 0049 without failing the request that added 0050.

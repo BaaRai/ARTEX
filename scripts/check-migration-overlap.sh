@@ -3,10 +3,10 @@
 # migration version. Each request is contiguous on its own; the collision
 # appears only after the two files are merged.
 #
-# Every added or renamed file under db/migrations/ is forwarded. The label
-# "this pull request" must stay equal to db.MigrationOverlapFocus: the Go
-# check decides which names are migrations and which collisions involve this
-# pull request. Filtering that here dropped valid files and kept invalid ones.
+# Every added or renamed file under db/migrations/ is forwarded as a JSON
+# string, so a newline inside a filename stays inside that record. The label
+# "this pull request" must stay equal to db.MigrationOverlapFocus. The Go
+# check decides which of those paths the loader would actually read.
 set -euo pipefail
 cd "$(dirname "$0")/.." || exit 1
 
@@ -21,10 +21,10 @@ collect() {
   number="$1"
   label="$2"
   files="$(gh api --paginate "/repos/${repo}/pulls/${number}/files?per_page=100" \
-    --jq '.[] | select(.status == "added" or .status == "renamed") | .filename')"
+    --jq '.[] | select(.status == "added" or .status == "renamed") | .filename | @json')"
   while IFS= read -r file; do
     case "$file" in
-      db/migrations/*) printf '%s\t%s\n' "$label" "$file" >>"$claims" ;;
+      '"db/migrations/'*) printf '%s\t%s\n' "$label" "$file" >>"$claims" ;;
     esac
   done <<EOF
 $files
@@ -33,7 +33,7 @@ EOF
 
 collect "$pr" "this pull request"
 # No migration path from this pull request: nothing of ours can collide.
-grep -q $'^this pull request\t' "$claims" || exit 0
+grep -q $'^this pull request\t"db/migrations/' "$claims" || exit 0
 
 numbers="$(gh api --paginate "/repos/${repo}/pulls?state=open&per_page=100" --jq '.[].number')"
 while IFS= read -r number; do
