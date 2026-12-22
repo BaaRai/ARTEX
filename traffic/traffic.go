@@ -2436,12 +2436,13 @@ func (t *Traffic) stageTreesForArchive(dirs, hosts []string, archiveID, taskID i
 		}
 		planned = append(planned, stagedTrafficPath{source: source})
 	}
-	// The archive path must leave a journal behind even when there is not a single legacy host directory (a fresh install's traffic lands only in SQLite + _blobs):
-	// if the crash lands between the PostgreSQL commit and the SQLite commit, the SQLite transaction is rolled back on restart,
-	// and only this journal lets recovery finish deleting the host rows. Without it,
-	// traffic exclusively owned by already-cold tasks would stay in the hot store forever.
+	// The archive path must leave a journal even when every exchange is in SQLite
+	// + _blobs and there are no asset hosts. If the crash lands between PostgreSQL
+	// commit and SQLite commit, SQLite rolls back on restart. Only this journal lets
+	// recovery finish deleting host and task-owned replay rows; without it, traffic
+	// exclusively owned by already-cold tasks would stay in the hot store forever.
 	uniqueHosts := uniqueArchiveHosts(hosts)
-	if len(planned) == 0 && len(uniqueHosts) == 0 {
+	if len(planned) == 0 && len(uniqueHosts) == 0 && archiveID == 0 {
 		return "", nil, nil
 	}
 	parent := filepath.Join(t.dir, hostDeleteStageParent)
@@ -2619,7 +2620,21 @@ func (t *Traffic) StageDeleteHostsExactForArchive(hosts []string, archiveID, tas
 	if archiveID <= 0 || taskID <= 0 {
 		return nil, errors.New("archive and task ids must be positive")
 	}
-	return t.stageDeleteHostsExact(hosts, archiveID, taskID, taskID)
+	stage, err := t.stageDeleteHostsExact(hosts, archiveID, taskID, taskID)
+	if err != nil {
+		return nil, err
+	}
+	// Replays can predate any asset for their host. They were exported by task,
+	// so compact them by the same owner rather than leaving them in the hot store.
+	n, err := t.deleteWhere(stage.tx, `task_id=?`, strconv.FormatInt(taskID, 10))
+	if err != nil {
+		if rollbackErr := stage.Rollback(); rollbackErr != nil {
+			return nil, errors.Join(err, rollbackErr)
+		}
+		return nil, err
+	}
+	stage.deleted += n
+	return stage, nil
 }
 
 // ownerTaskID scopes task/archive cleanup without changing archive journal metadata;
@@ -2844,6 +2859,13 @@ func (t *Traffic) deleteArchivedHosts(hosts []string, taskID int64) error {
 			args = append(args, owner)
 		}
 		if _, err := t.deleteWhere(tx, where, args...); err != nil {
+			return err
+		}
+	}
+	if taskID > 0 {
+		// Match the staged task/archive operation: owned replay evidence can
+		// exist without an asset host and must follow the same commit outcome.
+		if _, err := t.deleteWhere(tx, `task_id=?`, owner); err != nil {
 			return err
 		}
 	}

@@ -53,7 +53,7 @@ func (t *Traffic) recoverableMoves(stage *os.Root, stageDir string, journal host
 	if journal.ArchiveID < 0 || journal.TaskID < 0 || (journal.ArchiveID == 0) != (journal.TaskID == 0) {
 		return nil, errors.New("invalid archive and task IDs")
 	}
-	if !slices.Equal(journal.Hosts, uniqueArchiveHosts(journal.Hosts)) || (journal.ArchiveID != 0 && len(journal.Hosts) == 0) {
+	if !slices.Equal(journal.Hosts, uniqueArchiveHosts(journal.Hosts)) {
 		return nil, errors.New("invalid archive hosts")
 	}
 	hosts := make(map[string]bool, len(journal.Hosts))
