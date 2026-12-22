@@ -167,8 +167,11 @@ func (s *Server) promoteStagedUploads(taskID int64, description string) (string,
 		if start >= len(out) || isReferenceSpace(out[start]) {
 			continue
 		}
+		// An uploaded basename cannot contain a slash, so the name stops at one:
+		// without that a description of repeated prefixes made every reference
+		// rescan the rest of the text.
 		end := start + 1
-		for end < len(out) && !referenceEnds(out, end) {
+		for end < len(out) && out[end] != '/' && !referenceEnds(out, end) {
 			end++
 		}
 		name := out[start:end]
@@ -212,6 +215,11 @@ func stagedUploadNames(root *os.Root, staged string) ([]string, error) {
 
 // stagedUploadFailure says why one staged reference was left in place.
 func stagedUploadFailure(root *os.Root, staged string) string {
+	// Stat before open: a FIFO with no writer makes Open block, and this runs
+	// while task creation holds the promotion gate.
+	if fi, err := root.Stat(staged); err == nil && !fi.Mode().IsRegular() {
+		return "not a regular file"
+	}
 	f, err := root.Open(staged)
 	if err != nil {
 		return err.Error()
