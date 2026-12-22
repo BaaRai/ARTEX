@@ -58,12 +58,12 @@ func TestChatBridgeApprovalLifecycle(t *testing.T) {
 		t.Fatalf("to push = %+v %v", got, err)
 	}
 
-	id, attempts, created, err := d.CreateChatBridgeApproval(ctx, kind, "100", pending, "hash-1", "Approval needed", time.Now().Add(time.Hour))
+	id, attempts, created, err := d.CreateChatBridgeApproval(ctx, kind, "100", pending, "hash-1", "Approval needed", time.Now().Add(time.Hour), br.ConfigVersion)
 	if err != nil || !created {
 		t.Fatalf("create = %v %v", created, err)
 	}
 	// The same request is pushed to the same chat once.
-	if _, _, created, err := d.CreateChatBridgeApproval(ctx, kind, "100", pending, "hash-2", "again", time.Now().Add(time.Hour)); err != nil || created {
+	if _, _, created, err := d.CreateChatBridgeApproval(ctx, kind, "100", pending, "hash-2", "again", time.Now().Add(time.Hour), br.ConfigVersion); err != nil || created {
 		t.Fatalf("second create = %v %v", created, err)
 	}
 	if got, _ := d.ChatBridgeApprovalsToPush(ctx, kind, []string{"100"}, false, 10); len(got) != 0 {
@@ -123,7 +123,7 @@ func TestChatBridgeApprovalsToClose(t *testing.T) {
 	open, decided, expired := newPending(), newPending(), newPending()
 	push := func(pending int64, hash string, expires time.Time) int64 {
 		t.Helper()
-		id, attempts, _, err := d.CreateChatBridgeApproval(ctx, kind, "100", pending, hash, "text", expires)
+		id, attempts, _, err := d.CreateChatBridgeApproval(ctx, kind, "100", pending, hash, "text", expires, br.ConfigVersion)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -179,7 +179,7 @@ func TestChatBridgeApprovalStaleConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM intercept_pending WHERE id=$1`, pending) })
-	id, attempts, created, err := d.CreateChatBridgeApproval(ctx, kind, "-100", pending, "hash-stale", "text", time.Now().Add(time.Hour))
+	id, attempts, created, err := d.CreateChatBridgeApproval(ctx, kind, "-100", pending, "hash-stale", "text", time.Now().Add(time.Hour), br.ConfigVersion)
 	if err != nil || !created {
 		t.Fatalf("create = %v %v", created, err)
 	}
