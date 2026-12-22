@@ -1011,11 +1011,15 @@ func (p *EgressPolicy) CheckURL(ctx context.Context, rawURL string) error {
 		return deniedf("domain %q is not in task scope%s", host, egressScopeHint)
 	}
 	addrs, err := p.resolve(ctx, host)
-	if err != nil {
-		return deniedf("dns lookup failed for %q: %v", host, err)
-	}
-	if len(addrs) == 0 {
-		return deniedf("dns lookup for %q returned no addresses", host)
+	if err != nil || len(addrs) == 0 {
+		if err == nil {
+			err = errors.New("no addresses")
+		}
+		// A resolver failure is not a policy refusal: the name is in scope, it
+		// just has no address to connect to. ResolveAndCheck classifies it the
+		// same way, and a caller that reports a proxy failure instead of a
+		// denial depends on the two being different.
+		return fmt.Errorf("TARGET_RESOLVE_FAILED: %q is in task scope but %w (%v); the host has no address to connect to, which is not a scope refusal", host, ErrEgressDNS, err)
 	}
 	for _, rawAddr := range addrs {
 		addr := rawAddr.Unmap()
