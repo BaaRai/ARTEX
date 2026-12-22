@@ -101,12 +101,16 @@ func TestDashboardCountsStayConstantDuringArchiveTransitions(t *testing.T) {
 		// that adds a few input tokens would still pass.
 		{"daily", liveTokens, func(d *DB) (int, error) {
 			rows, err := d.UsageDaily(3)
+			// Every bucket for this profile, not the first one: the rows are
+			// sorted by date, so a regression that adds usage on a later day
+			// would otherwise be read as the earlier bucket's total.
+			total := 0
 			for _, r := range rows {
 				if r.ProfileName == key {
-					return r.InputTokens, err
+					total += r.InputTokens
 				}
 			}
-			return 0, err
+			return total, err
 		}},
 		{"skills", 1, func(d *DB) (int, error) {
 			rows, err := d.SkillStats()
@@ -150,7 +154,9 @@ func TestDashboardCountsStayConstantDuringArchiveTransitions(t *testing.T) {
 	// accounting, so drop the reader instead of failing on it.
 	if rows, err := d.MissingSkillStats(200); err != nil {
 		t.Fatal(err)
-	} else if !slices.ContainsFunc(rows, func(r SkillStat) bool { return r.Skill == key }) {
+	} else if len(rows) >= 200 && !slices.ContainsFunc(rows, func(r SkillStat) bool { return r.Skill == key }) {
+		// Only the limit can explain an absence: below 200 rows every matching
+		// skill is returned, so a missing fixture is a real regression.
 		kept := readers[:0]
 		for _, r := range readers {
 			if r.name != "missing-skills" {
