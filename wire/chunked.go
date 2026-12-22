@@ -650,67 +650,55 @@ func chunkResumeOffset(body []byte, start int) int {
 	}
 }
 
-// scanChunkedLenient delimits a chunked body the way a lenient peer reads it:
-// the size line is trimmed, a bare LF ends a line, the extension is ignored and
-// the trailer section ends at the first empty line. It returns the offset just
-// past the body and the payload decoded so far, so the bytes a lenient target
-// sent survive a strict peer's verdict: the reader reports the anomaly and keeps
-// the body instead of dropping the rest of the stream.
+// chunkedLenientEnd returns the end of a chunked body as a lenient peer frames
+// it: the size line is trimmed, a bare LF ends a line, the extension is ignored
+// and the trailer section ends at the first empty line. This is the boundary
+// parser the reader has always used, and it alone decides where a body ends;
+// scanChunked supplies the strict verdict, which is reported as an anomaly.
 //
-// This is the only tolerant reading in the package. The shape view dechunks
-// through it too, so the two cannot disagree about where a body ends.
-func scanChunkedLenient(body []byte, start int) (end int, payload []byte, ok bool) {
-	if start < 0 || start > len(body) {
-		start = 0
-	}
-	i := start
+// A body that runs straight into the next response on a pipelined connection
+// ends before that response: a target that leaves out the final blank line must
+// not have its follower swallowed into this body.
+func chunkedLenientEnd(body []byte) (int, bool) {
+	i := 0
 	for {
 		nl := bytes.IndexByte(body[i:], '\n')
 		if nl < 0 {
-			return 0, payload, false
+			return 0, false
 		}
 		line := bytes.TrimSuffix(body[i:i+nl], []byte("\r"))
 		i += nl + 1
 		size, err := parseChunkSizeLenient(string(line))
 		if err != nil {
-			return 0, payload, false
+			return 0, false
 		}
 		if size == 0 {
-			for {
-				tnl := bytes.IndexByte(body[i:], '\n')
-				if tnl < 0 {
-					return 0, payload, false
-				}
-				tline := bytes.TrimSuffix(body[i:i+tnl], []byte("\r"))
-				i += tnl + 1
-				if len(tline) == 0 {
-					return i, payload, true
-				}
+			switch {
+			case bytes.HasPrefix(body[i:], []byte("\r\n")):
+				return i + 2, true
+			case bytes.HasPrefix(body[i:], []byte("\n")):
+				return i + 1, true
+			case bytes.HasPrefix(body[i:], []byte("HTTP/")):
+				return i, true
 			}
+			if he, sep := findHeadEnd(body[i:]); he >= 0 {
+				return i + he + sep, true
+			}
+			return 0, false
 		}
 		if size > int64(len(body)-i) {
-			// An unfinished chunk: keep the bytes that did arrive, as the
-			// shape view did before this reader existed.
-			return 0, append(payload, body[i:]...), false
+			return 0, false
 		}
-		payload = append(payload, body[i:i+int(size)]...)
 		i += int(size)
-		if i < len(body) && body[i] == '\r' {
+		switch {
+		case bytes.HasPrefix(body[i:], []byte("\r\n")):
+			i += 2
+		case bytes.HasPrefix(body[i:], []byte("\n")):
 			i++
+		default:
+			return 0, false
 		}
-		if i >= len(body) || body[i] != '\n' {
-			return 0, payload, false
-		}
-		i++
 	}
-}
-
-// chunkedCompleteLenient reports whether the body is complete in the tolerant
-// reading: the bytes a lenient peer delimits, whether or not a strict peer would
-// accept the framing.
-func chunkedCompleteLenient(body []byte) bool {
-	_, _, ok := scanChunkedLenient(body, 0)
-	return ok
 }
 
 // parseChunkSizeLenient is the shape view's parser: it trims surrounding

@@ -129,10 +129,38 @@ func wireBodyForShape(r RawHTTPResult) []byte {
 	if !chunked {
 		return body
 	}
-	// The same tolerant reading the reader uses to delimit a lenient target's
-	// body: one lenient reading in the package, so the shape view and the
-	// reader cannot disagree about where a body ends or what it carries.
-	_, out, _ := scanChunkedLenient(body, 0)
+	out := make([]byte, 0, len(body))
+	for len(body) > 0 && len(out) < maxShapeBodyBytes {
+		nl := bytes.IndexByte(body, '\n')
+		if nl < 0 {
+			break
+		}
+		lineBytes := body[:nl]
+		if len(lineBytes) > 0 && lineBytes[len(lineBytes)-1] == '\r' {
+			lineBytes = lineBytes[:len(lineBytes)-1]
+		}
+		n, err := parseChunkSize(string(lineBytes))
+		if err != nil || n < 0 {
+			break
+		}
+		body = body[nl+1:]
+		if n == 0 {
+			break
+		}
+		if int64(len(body)) < n {
+			out = append(out, body...)
+			break
+		}
+		out = append(out, body[:n]...)
+		body = body[n:]
+		if bytes.HasPrefix(body, []byte("\r\n")) {
+			body = body[2:]
+		} else if bytes.HasPrefix(body, []byte("\n")) {
+			body = body[1:]
+		} else {
+			break
+		}
+	}
 	if len(out) > maxShapeBodyBytes {
 		out = out[:maxShapeBodyBytes]
 	}

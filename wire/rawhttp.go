@@ -883,6 +883,10 @@ func (r *rawResponseReader) take(off, consumed int, method string) (RawHTTPResul
 	}
 	respBytes := append([]byte(nil), r.buf[off:consumed]...)
 	res, err := parseRawResponse(respBytes, method)
+	// The reader found this body's boundary on the wire, so the capture is
+	// complete by construction, even when the framing a strict peer expects is
+	// missing from it.
+	res.Truncated = false
 	res.FramingAnomaly = r.anomaly
 	r.anomaly = ""
 	r.consume(consumed)
@@ -920,10 +924,18 @@ func (r *rawResponseReader) next(method string) (RawHTTPResult, error) {
 					return r.take(headOff, bodyStart+int(fr.length), method)
 				}
 			case framingChunked:
-				end, state, ferr := scanChunked(r.buf, bodyStart)
+				// The tolerant reading decides the boundary, always: a target
+				// that frames its body leniently is still a target whose bytes
+				// and follower responses belong in the capture. The strict
+				// reading is the verdict, reported on the result.
+				if lend, ok := chunkedLenientEnd(r.buf[bodyStart:]); ok {
+					if _, state, ferr := scanChunked(r.buf, bodyStart); state == chunkMalformed && ferr != nil {
+						r.anomaly = ferr.Error()
+					}
+					return r.take(headOff, bodyStart+lend, method)
+				}
+				_, state, ferr := scanChunked(r.buf, bodyStart)
 				switch state {
-				case chunkComplete:
-					return r.take(headOff, end, method)
 				case chunkMalformed:
 					// A strict peer rejects this body, but the target may be one
 					// of the lenient peers this tool exists to describe: its bytes
@@ -935,12 +947,9 @@ func (r *rawResponseReader) next(method string) (RawHTTPResult, error) {
 					if ferr != nil && r.anomaly == "" {
 						r.anomaly = ferr.Error()
 					}
-					if lend, _, ok := scanChunkedLenient(r.buf, bodyStart); ok {
-						return r.take(headOff, lend, method)
-					}
-					// Nothing delimits the body yet: a lenient peer may still
-					// finish it, so keep reading. The truncation paths below
-					// report the anomaly if it never does.
+					// Nothing delimits the body yet: the target may still finish
+					// it, so keep reading. The truncation paths below report the
+					// anomaly if it never does.
 				}
 			case framingEOF:
 				if r.eof {
@@ -1178,8 +1187,10 @@ func parseRawResponse(buf []byte, method string) (RawHTTPResult, error) {
 		// peer would reject its framing: the anomaly is reported separately and
 		// the bytes are the evidence. Only a body no reading can finish is
 		// truncated.
-		if !chunkedComplete(res.Body) && !chunkedCompleteLenient(res.Body) {
-			res.Truncated = true
+		if !chunkedComplete(res.Body) {
+			if _, ok := chunkedLenientEnd(res.Body); !ok {
+				res.Truncated = true
+			}
 		}
 	case framingLength:
 		if int64(len(res.Body)) < fr.length {
