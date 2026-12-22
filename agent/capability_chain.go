@@ -95,6 +95,8 @@ func capabilityHost(c capabilityPayload) string {
 	return extractFirstHost(c.Object + " " + c.Evidence)
 }
 
+func (r capRef) hostName() string { return cmp.Or(r.host, capabilityHost(r.cap)) }
+
 // capabilityPathID names one hop taken toward a required capability.
 func capabilityPathID(required int64, hop capabilityHop) string {
 	return fmt.Sprintf("capability_path#%d:%s-to-%s", required, hop.from, hop.to)
@@ -124,7 +126,7 @@ func capabilityPath(r capRef, held []capRef, closed func(id string, evidence []i
 		}
 		// A power over one host says nothing of another, except for those that
 		// reach out by themselves.
-		if from := capabilityHost(h.cap); from != "" && host != "" && from != host &&
+		if from := h.hostName(); from != "" && host != "" && from != host &&
 			kind != "know_credential" && kind != "request_internal" && kind != "execute_command" {
 			continue
 		}
@@ -168,7 +170,7 @@ func capabilityPathChain(r, start capRef, path []capabilityHop) UnlockedChain {
 		ID:       capabilityPathID(r.id, path[0]),
 		RuleID:   "capability_path",
 		Priority: 96,
-		Host:     cmp.Or(capabilityHost(r.cap), capabilityHost(start.cap)),
+		Host:     cmp.Or(capabilityHost(r.cap), start.hostName()),
 		Preconditions: []string{
 			fmt.Sprintf("held_verified(%s:%s:%s)", start.cap.Holder, start.cap.Verb, start.cap.Object),
 			fmt.Sprintf("required(%s:%s:%s)", r.cap.Holder, r.cap.Verb, r.cap.Object),
