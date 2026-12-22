@@ -154,3 +154,32 @@ test("switching to French persists the locale and reloads once", () => {
   assert.deepEqual(state.writes, [["artex.locale", "fr"]]);
   assert.equal(state.reloads(), 1);
 });
+
+test("saved Korean preference wins and sets the document and Intl locale", () => {
+  const { api, document } = load({ saved: "ko", languages: ["tr-TR"] });
+  assert.equal(api.locale, "ko");
+  assert.equal(api.intlLocale, "ko-KR");
+  assert.equal(document.documentElement.lang, "ko");
+  assert.equal(api.t("Language"), "언어");
+  assert.equal(api.t("{count} tasks", { count: 3 }), "작업 3개");
+  assert.equal(api.t("Task #{id}", { id: 7 }), "작업 #7");
+  assert.equal(api.t("constructor"), "constructor");
+  assert.equal(api.t("__proto__"), "__proto__");
+});
+
+test("Korean browser tags, fallback languages and blocked storage", () => {
+  for (const tag of ["ko", "ko-KR", "ko-KP", "KO-kr"]) {
+    assert.equal(load({ languages: [tag] }).api.locale, "ko");
+  }
+  assert.equal(load({ saved: "invalid", languages: ["de-DE", "ko-KR"] }).api.locale, "ko");
+  assert.equal(load({ blocked: true, languages: ["ko-KR"] }).api.locale, "ko");
+  assert.equal(load({ languages: null, language: "ko-KR" }).api.locale, "ko");
+  assert.equal(load({ languages: [], language: "ko-KR" }).api.locale, "en");
+});
+
+test("switching to Korean persists the locale and reloads once", () => {
+  const state = load();
+  state.api.setLocale("ko");
+  assert.deepEqual(state.writes, [["artex.locale", "ko"]]);
+  assert.equal(state.reloads(), 1);
+});
