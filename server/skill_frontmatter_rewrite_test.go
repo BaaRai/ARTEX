@@ -199,3 +199,35 @@ func TestRewriteSkillFrontmatterEntryBoundaries(t *testing.T) {
 	}
 	checkRewrite(t, in, string(out), map[string]any{"mcps": nil})
 }
+
+// A comment at column zero stays when the fields around it are indented.
+func TestRewriteSkillFrontmatterUnindentedComment(t *testing.T) {
+	in := "---\n  name: demo\n  description: old\n# pinned by legal\n  license: MIT\n---\nbody\n"
+	description := "new"
+	out, err := rewriteSkillFrontmatter([]byte(in), nil, &description, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := strings.Replace(in, "old", "new", 1); string(out) != want {
+		t.Errorf("rewrite = %q, want %q", out, want)
+	}
+}
+
+// A valid header that a line edit would damage, or leave as it was, is refused.
+func TestRewriteSkillFrontmatterRefusesUnsafeLayouts(t *testing.T) {
+	license, none := "Apache-2.0", []string{}
+	for name, header := range map[string]string{
+		"flow mapping":          "{\nname: demo,\nlicense: MIT,\nmcps: rea\n}\n",
+		"standalone key mark":   "name: demo\nmcps: rea\nlicense: MIT\n?\n  description\n: old\n",
+		"explicit first key":    "? name\n: demo\nmcps: rea\n",
+		"document end":          "name: demo\nmcps: rea\nmetadata: {a: 1}\n...\n",
+		"anchor used elsewhere": "name: demo\nmcps: rea\nlicense: &l MIT\nnotice: *l\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := "---\n" + header + "---\nbody\n"
+			if out, err := rewriteSkillFrontmatter([]byte(in), &none, nil, &license, nil); err == nil {
+				t.Errorf("not refused:\n%s", out)
+			}
+		})
+	}
+}

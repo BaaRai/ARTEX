@@ -19,6 +19,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -1566,7 +1567,7 @@ func frontmatterKeys(lines []string) (keys map[int]string, indent string) {
 // rewriteSkillFrontmatter replaces the SKILL.md frontmatter fields given as
 // non-nil pointers. Every other line, including the instruction body after the
 // closing ---, is preserved verbatim. Returns an error if the file has no
-// recognisable frontmatter.
+// recognisable frontmatter, or has valid YAML that a line edit would damage.
 func rewriteSkillFrontmatter(content []byte, mcps *[]string, description, license, compatibility *string) ([]byte, error) {
 	lines := strings.Split(string(content), "\n")
 	if len(lines) < 2 || strings.TrimSpace(lines[0]) != "---" {
@@ -1604,13 +1605,22 @@ func rewriteSkillFrontmatter(content []byte, mcps *[]string, description, licens
 	if strings.HasSuffix(lines[0], "\r") {
 		eol = "\r"
 	}
+	// want is what the edited header must parse to.
+	var want map[any]any
+	valid := yaml.Unmarshal([]byte(strings.Join(lines[1:fmEnd], "\n")), &want) == nil && want != nil
+	expect := func(key, val string) {
+		if valid {
+			delete(want, key)
+			valid = yaml.Unmarshal([]byte(key+": "+val), &want) == nil
+		}
+	}
 	// trailing returns the blank and top-level comment lines that close an entry.
 	// They introduce what follows, so replacing the entry keeps them. A quoted
 	// value can also end on a line that starts with #: without it, the entry no
 	// longer parses, and nothing is kept.
 	trailing := func(ls []string) []string {
 		i, comment := len(ls), false
-		for i > 1 && (strings.TrimSpace(ls[i-1]) == "" || strings.HasPrefix(ls[i-1], indent+"#")) {
+		for i > 1 && (strings.TrimSpace(ls[i-1]) == "" || strings.HasPrefix(ls[i-1], "#") || strings.HasPrefix(ls[i-1], indent+"#")) {
 			i--
 			comment = comment || strings.TrimSpace(ls[i]) != ""
 		}
@@ -1632,6 +1642,7 @@ func rewriteSkillFrontmatter(content []byte, mcps *[]string, description, licens
 			return
 		}
 		v := yamlScalar(strings.TrimSpace(*val))
+		expect(key, v)
 		for i, e := range entries {
 			if e.key == key {
 				entries[i].lines = append([]string{indent + key + ": " + v + eol}, trailing(e.lines)...)
@@ -1645,6 +1656,7 @@ func rewriteSkillFrontmatter(content []byte, mcps *[]string, description, licens
 	applyStr("compatibility", compatibility)
 	if mcps != nil {
 		// Remove the existing mcps entry
+		delete(want, "mcps")
 		for i, e := range entries {
 			if e.key == "mcps" {
 				entries[i] = entry{lines: trailing(e.lines)}
@@ -1655,13 +1667,23 @@ func rewriteSkillFrontmatter(content []byte, mcps *[]string, description, licens
 			for i, m := range cleaned {
 				quoted[i] = yamlScalar(m)
 			}
-			add("mcps", strings.Join(quoted, ", "))
+			v := strings.Join(quoted, ", ")
+			expect("mcps", v)
+			add("mcps", v)
 		}
 	}
 	// Reconstruct: opening line, entries, then the closing line and body
 	out := []string{lines[0]}
 	for _, e := range entries {
 		out = append(out, e.lines...)
+	}
+	// Some valid layouts cannot be edited line by line: a {...} header, "? key"
+	// entries, a "..." marker, an anchor used by another field. Refuse them.
+	if valid {
+		var got map[any]any
+		if err := yaml.Unmarshal([]byte(strings.Join(out[1:], "\n")), &got); err != nil || !reflect.DeepEqual(got, want) {
+			return nil, fmt.Errorf("SKILL.md frontmatter has a layout that cannot be edited here; edit the file directly")
+		}
 	}
 	out = append(out, lines[fmEnd:]...)
 	return []byte(strings.Join(out, "\n")), nil
