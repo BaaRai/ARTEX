@@ -136,3 +136,33 @@ func TestRewriteSkillFrontmatterIndentedDelimiter(t *testing.T) {
 		t.Errorf("rewrite = %q, want %q", out, want)
 	}
 }
+
+// A quoted or flow value may continue on unindented lines that look like keys,
+// which is how a description with line breaks is written.
+func TestRewriteSkillFrontmatterUnindentedContinuation(t *testing.T) {
+	description, license, multi := "new text", "MIT", "Scans.\n\nUse when: asked."
+	first, err := rewriteSkillFrontmatter([]byte("---\nname: demo\n---\nbody\n"), nil, &multi, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, in := range []string{
+		string(first),
+		"---\nname: demo\ndescription: {a: 1,\nb: 2}\nlicense: GPL\n---\nbody\n",
+	} {
+		out, err := rewriteSkillFrontmatter([]byte(in), nil, &description, &license, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkRewrite(t, in, string(out), map[string]any{"description": description, "license": license})
+	}
+
+	// Invalid YAML still splits on every key line, so an update can repair it.
+	in := "---\nname: demo\ndescription: \"unterminated\nlicense: GPL\n---\nbody\n"
+	out, err := rewriteSkillFrontmatter([]byte(in), nil, &description, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "---\nname: demo\ndescription: new text\nlicense: GPL\n---\nbody\n"; string(out) != want {
+		t.Errorf("rewrite = %q, want %q", out, want)
+	}
+}

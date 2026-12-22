@@ -36,6 +36,7 @@ import (
 	"github.com/Autumn-27/artex/notify"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/skill"
+	"gopkg.in/yaml.v3"
 )
 
 // validSkillName checks the agentskills.io name constraints, widened so a skill can
@@ -1562,10 +1563,23 @@ func rewriteSkillFrontmatter(content []byte, mcps *[]string, description, licens
 		key   string
 		lines []string
 	}
+	// A quoted or flow value may go on in unindented lines that look like keys.
+	// In valid YAML, an entry that does not parse on its own is still open.
+	// Invalid YAML splits on every key line, so an update can repair it.
+	parses := func(ls []string) bool {
+		var v any
+		return yaml.Unmarshal([]byte(strings.Join(ls, "\n")), &v) == nil
+	}
+	valid := parses(lines[1:fmEnd])
+	open := func(e entry) bool {
+		_, val, _ := strings.Cut(e.lines[0], ":")
+		val = strings.TrimSpace(val)
+		return val != "" && strings.ContainsAny(val[:1], `"'[{`) && !parses(e.lines)
+	}
 	var entries []entry
 	for _, l := range lines[1:fmEnd] {
 		key, _, ok := strings.Cut(l, ":")
-		if ok && !strings.ContainsAny(l[:1], " \t#-") {
+		if ok && !strings.ContainsAny(l[:1], " \t#-") && !(valid && len(entries) > 0 && open(entries[len(entries)-1])) {
 			entries = append(entries, entry{key: strings.TrimSpace(key)})
 		} else if len(entries) == 0 {
 			entries = append(entries, entry{})
