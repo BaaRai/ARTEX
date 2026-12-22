@@ -10,8 +10,10 @@ import {
 export function createQueryClient() {
   return new QueryClient({
     queryCache: new QueryCache({
-      onError: (error, query) =>
-        console.error(`Failed to load ${query.queryKey[0]}:`, "status" in error ? error.status : error.name),
+      onError: (error, query) => {
+        console.error(`Failed to load ${query.queryKey[0]}:`, "status" in error ? error.status : error.name);
+        if (query.meta?.dropDataOn404 && "status" in error && error.status === 404) query.setState({ data: undefined });
+      },
     }),
     defaultOptions: {
       queries: {
@@ -30,6 +32,8 @@ export function createQueryClient() {
 
 export const POLL = { refetchOnWindowFocus: true } as const;
 
+export const OPENED_RECORD = { meta: { dropDataOn404: true } } as const;
+
 export type WriteOptions = { restart?: boolean };
 
 export async function writeQueryData<T>(
@@ -41,7 +45,7 @@ export async function writeQueryData<T>(
   await writeQueriesData(client, { queryKey, exact: true }, updater, options);
 }
 
-async function writeQueriesData<T>(
+export async function writeQueriesData<T>(
   client: QueryClient,
   filters: QueryFilters,
   updater: Updater<T | undefined, T | undefined>,

@@ -187,8 +187,23 @@ interface DslSuggestion {
   insertText: string;
 }
 
-function getDslSuggestions(text: string, cursor: number): DslSuggestion[] {
+// Field names the query parser accepts: the suggested ones and their aliases.
+const DSL_FIELD_NAMES = [...DSL_FIELDS.map((f) => f.name), "title", "technologies", "tech", "status"];
+
+// One query token: a quoted value or an unquoted run, either one after an optional
+// field and operator. As in tokenize (db/asset_dsl.go), a quote opens a value only at
+// the start of a token or after a known field; elsewhere it is literal. Group 1 is the
+// closing quote, empty while the value is still open.
+const DSL_TOKEN = new RegExp(`(?:(?:${DSL_FIELD_NAMES.join("|")})(?:[=!<>]=|[=<>]))?(?:"[^"]*("?)|[^\\s()]+)`, "gi");
+
+function endsInsideQuotedValue(before: string): boolean {
+  return [...before.matchAll(DSL_TOKEN)].some((token) => token[1] === "");
+}
+
+export function getDslSuggestions(text: string, cursor: number): DslSuggestion[] {
   const before = text.slice(0, cursor);
+  if (endsInsideQuotedValue(before)) return [];
+
   // Current token: non-whitespace, non-paren run ending at cursor
   const tokenMatch = before.match(/([^\s()]*$)/);
   const currentToken = tokenMatch?.[1] ?? "";
@@ -250,7 +265,7 @@ function getDslSuggestions(text: string, cursor: number): DslSuggestion[] {
   }));
 }
 
-function applyDslSuggestion(text: string, s: DslSuggestion): { text: string; cursor: number } {
+export function applyDslSuggestion(text: string, s: DslSuggestion): { text: string; cursor: number } {
   const newText = text.slice(0, s.replaceStart) + s.insertText + text.slice(s.replaceEnd);
   return { text: newText, cursor: s.replaceStart + s.insertText.length };
 }
@@ -278,11 +293,13 @@ export function AssetDslSearch({
   count?: number;
 }) {
   const inputRef = React.useRef<HTMLInputElement>(null);
+  const suggestedAt = React.useRef<number | null>(null); // caret position of the current suggestions
   const [suggestions, setSuggestions] = React.useState<DslSuggestion[]>([]);
   const [selIdx, setSelIdx] = React.useState(0);
   const [open, setOpen] = React.useState(false);
 
   const refresh = React.useCallback((val: string, pos: number) => {
+    suggestedAt.current = pos;
     const suggs = getDslSuggestions(val, pos);
     setSuggestions(suggs);
     setSelIdx(0);
@@ -348,6 +365,10 @@ export function AssetDslSearch({
           onKeyDown={handleKeyDown}
           onFocus={() => refresh(query, cursorPos())}
           onClick={() => refresh(query, cursorPos())}
+          // Arrow keys, Home and End move the caret without a change or click event.
+          onSelect={() => {
+            if (cursorPos() !== suggestedAt.current) refresh(query, cursorPos());
+          }}
           onBlur={() => setTimeout(() => setOpen(false), 120)}
           className="h-8 ps-8 font-mono text-xs"
         />

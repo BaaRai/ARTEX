@@ -701,6 +701,7 @@ export default function TrafficPage() {
                 className="size-8"
                 disabled={page <= 0}
                 onClick={() => dispatch({ type: "previousPageRequested" })}
+                aria-label={t("Previous page")}
               >
                 <ChevronLeftIcon />
               </Button>
@@ -713,6 +714,7 @@ export default function TrafficPage() {
                 className="size-8"
                 disabled={page + 1 >= pageCount}
                 onClick={() => dispatch({ type: "nextPageRequested", pageCount })}
+                aria-label={t("Next page")}
               >
                 <ChevronRightIcon />
               </Button>
