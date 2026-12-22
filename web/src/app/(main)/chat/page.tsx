@@ -369,7 +369,7 @@ function DraftChat({
   agents: Agent[];
   profiles: LLMProfile[];
   defaultAgentKey?: string | null;
-  onStarted: (c: Conversation, pending?: { input?: string; attachments?: ChatAttachment[] }) => void;
+  onStarted: (c: Conversation, pending?: { input?: string; attachments?: ChatAttachment[] }, select?: boolean) => void;
 }) {
   const [state, dispatch] = React.useReducer(draftChatReducer, null, () => ({
     ...initialDraftChatState,
@@ -379,6 +379,14 @@ function DraftChat({
   const sending = state.requests.send.pending;
   const uploading = state.requests.upload.pending;
   const prevDefaultAgentKey = React.useRef<string | null>(defaultAgentKey);
+  // False once the user has left this draft while a request was still pending.
+  const mounted = React.useRef(true);
+  React.useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   // Default to the active agent filter (falling back to Auto) on load and
   // whenever the sidebar agent filter changes.
@@ -402,8 +410,8 @@ function DraftChat({
     } catch (e) {
       toast.error(t("Send failed: {error}", { error: (e as Error).message }));
       dispatch({ type: "request/finished", key: "send" });
-      // The conversation already exists: open it with the text kept, so a retry reuses it.
-      if (created) onStarted(created, { input: msg });
+      // The conversation already exists: keep the text in it, and open it unless the user has moved on.
+      if (created) onStarted(created, { input: msg }, mounted.current);
     }
   }
 
@@ -423,8 +431,7 @@ function DraftChat({
     } catch (e) {
       toast.error(t("Upload failed: {error}", { error: (e as Error).message }));
       dispatch({ type: "request/finished", key: "upload" });
-      // Same as a failed send: open the conversation that was created, text kept.
-      if (created) onStarted(created, { input });
+      if (created) onStarted(created, { input }, mounted.current);
     }
   }
 
@@ -1588,12 +1595,12 @@ export default function ChatPage() {
               agents={chatAgents}
               profiles={profiles}
               defaultAgentKey={agentFilter}
-              onStarted={(c, pending) => {
+              onStarted={(c, pending, select = true) => {
                 // Insert the new conversation immediately so `selected` resolves to
                 // it on this render (switching to ChatView right away, before the
                 // async reloadConvs lands); reloadConvs then reconciles titles etc.
                 dispatch({ type: "conversationStarted", conversation: c, pending });
-                setSelectedId(c.id);
+                if (select) setSelectedId(c.id);
                 void reloadConvs();
               }}
             />
