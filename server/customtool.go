@@ -593,9 +593,15 @@ func (s *Server) runCommandTool(ctx context.Context, key string, execRaw json.Ra
 	return res, err
 }
 
-// commandToolBashInput is the Bash input a command tool runs on the host.
+// commandToolBashInput is the Bash input a command tool runs on the host. Bash
+// applies its own 120s default when timeout_ms is absent, which would cut a
+// longer tool timeout short.
 func commandToolBashInput(cmd string, timeoutMs int) json.RawMessage {
-	in, _ := json.Marshal(map[string]any{"command": cmd})
+	args := map[string]any{"command": cmd}
+	if timeoutMs > 0 {
+		args["timeout_ms"] = timeoutMs
+	}
+	in, _ := json.Marshal(args)
 	return in
 }
 
