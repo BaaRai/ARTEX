@@ -787,6 +787,11 @@ context_tasks AS (
   SELECT t.id AS task_id
   FROM tasks t
   WHERE t.id=$1 AND t.deleted_at IS NULL
+  UNION ALL
+  SELECT source.id
+  FROM task_relations relation
+  JOIN tasks source ON source.id=relation.source_task_id AND source.deleted_at IS NULL
+  WHERE relation.task_id=$1
 ),
 scope_rows AS (
   SELECT ts.*

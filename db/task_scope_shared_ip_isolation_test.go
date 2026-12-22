@@ -22,12 +22,18 @@ func TestSharedIPScopeDoesNotExposeOtherTaskAssets(t *testing.T) {
 	exactHost := fmt.Sprintf("exact-scope-%d.invalid", stamp)
 	exactSibling := "sibling." + exactHost
 	autoHost := fmt.Sprintf("auto-scope-%d.invalid", stamp)
+	autoChildHost := "child." + autoHost
+	sourceHost := fmt.Sprintf("source-scope-%d.invalid", stamp)
 
 	targetTask, err := d.CreateTask("divar scope isolation", "goal", nil, 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	otherTask, err := d.CreateTask("other scope isolation", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sourceTask, err := d.CreateTask("source scope isolation", "goal", nil, 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +49,8 @@ func TestSharedIPScopeDoesNotExposeOtherTaskAssets(t *testing.T) {
 		{typ: "service", domain: "198.51.100.9", rootDom: "198.51.100.9", url: "http://198.51.100.9/", taskIDs: "{}"},
 		{typ: "service", domain: exactHost, rootDom: exactHost, url: "https://" + exactHost + "/", ip: ip, taskIDs: "{}"},
 		{typ: "service", domain: exactSibling, rootDom: exactHost, url: "https://" + exactSibling + "/", ip: ip, taskIDs: "{}"},
-		{typ: "service", domain: autoHost, rootDom: autoHost, url: "https://" + autoHost + "/", ip: ip, taskIDs: "{}"},
+		{typ: "service", domain: autoChildHost, rootDom: autoHost, url: "https://" + autoChildHost + "/", ip: ip, taskIDs: "{}"},
+		{typ: "service", domain: sourceHost, rootDom: sourceHost, url: "https://" + sourceHost + "/", ip: ip, taskIDs: fmt.Sprintf("{%d}", sourceTask.ID)},
 	}
 	var assetIDs []int64
 	for _, s := range specs {
@@ -57,7 +64,7 @@ func TestSharedIPScopeDoesNotExposeOtherTaskAssets(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		cleanupExec(t, d, `DELETE FROM assets WHERE id=ANY($1::bigint[])`, assetIDs)
-		cleanupExec(t, d, `DELETE FROM tasks WHERE id=ANY($1::bigint[])`, []int64{targetTask.ID, otherTask.ID})
+		cleanupExec(t, d, `DELETE FROM tasks WHERE id=ANY($1::bigint[])`, []int64{targetTask.ID, otherTask.ID, sourceTask.ID})
 	})
 
 	if err := assets.upsertTaskScope(TaskScope{TaskID: targetTask.ID, Kind: "root_domain", Domain: targetRoot, Source: "manual", ApprovedByOperator: true}); err != nil {
@@ -73,6 +80,9 @@ func TestSharedIPScopeDoesNotExposeOtherTaskAssets(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := assets.upsertTaskScope(TaskScope{TaskID: otherTask.ID, Kind: "root_domain", Domain: otherRoot, Source: "manual", ApprovedByOperator: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO task_relations(task_id, source_task_id) VALUES ($1,$2)`, targetTask.ID, sourceTask.ID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -129,10 +139,37 @@ func TestSharedIPScopeDoesNotExposeOtherTaskAssets(t *testing.T) {
 	if slices.Contains(hosts, "seller."+otherRoot) {
 		t.Fatalf("other task's host leaked into target task host list: %v", hosts)
 	}
-	if slices.Contains(hosts, autoHost) {
+	if slices.Contains(hosts, autoChildHost) {
 		t.Fatalf("unapproved auto-scope host leaked into target task host list: %v", hosts)
 	}
 	if !slices.Contains(hosts, "api."+targetRoot) {
 		t.Fatalf("target task host missing from task host list: %v", hosts)
+	}
+
+	// The frontier selector (covTargetCTE) still associates an asset tagged
+	// only to a direct source with the current task's own IP scope, without
+	// inheriting any of the source task's network grants.
+	frontierRows, err := d.Query(`WITH `+covTargetCTE+`
+SELECT id FROM target WHERE id=ANY($3::bigint[])`, targetTask.ID, targetTask.ExplorationID, []int64{assetIDs[7], assetIDs[1]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer frontierRows.Close()
+	seenFrontier := map[int64]bool{}
+	for frontierRows.Next() {
+		var id int64
+		if err := frontierRows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		seenFrontier[id] = true
+	}
+	if err := frontierRows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !seenFrontier[assetIDs[7]] {
+		t.Fatalf("direct-source associated asset %d missing from frontier selector", assetIDs[7])
+	}
+	if seenFrontier[assetIDs[1]] {
+		t.Fatalf("unrelated shared-IP asset %d leaked into frontier selector", assetIDs[1])
 	}
 }
