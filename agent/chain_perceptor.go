@@ -16,10 +16,15 @@ import (
 )
 
 const (
-	maxUnlockedChains    = 6
-	maxBridgeHeld        = 3 // held capabilities one capability_bridge entry names
-	hostZeroGainMinRuns  = 8
-	stagnationMaxEntries = 5
+	maxUnlockedChains = 10
+	// maxUnlockedChainPaths is the most of the window capability_path may take
+	// when another rule also has an entry, so a finding-derived chain keeps a
+	// place.
+	maxUnlockedChainPaths   = 6
+	chainRuleCapabilityPath = "capability_path"
+	maxBridgeHeld           = 3 // held capabilities one capability_bridge entry names
+	hostZeroGainMinRuns     = 8
+	stagnationMaxEntries    = 5
 )
 
 const rceMentionTermPattern = `(?:(?:remote|arbitrary|os|system|server[- ]side|direct|confirmed)\s+)*(?:rce|rces|cmdi|cmdis|command[\s_-]+injection|command[\s_-]+execution|code[\s_-]+execution)`
@@ -91,7 +96,8 @@ var nonHostFileExtensions = map[string]bool{
 // from observed facts, findings, verified capabilities, and credential metadata
 // (never passwords). Keeping preconditions and next steps outside the model is
 // the idea of CHECKMATE (arXiv:2512.11143); that system runs a classical
-// planner, while this is a fixed list of eight rules and plans nothing.
+// planner, while this is a fixed list of rules and tables (capabilityHops,
+// findingPowers, findingPairs) that plans nothing.
 type UnlockedChain struct {
 	// ID names the chain across rounds. The planner copies it into the summary of
 	// the intent it dispatches (plannerUnlockedChainsRule), which is how
@@ -104,6 +110,9 @@ type UnlockedChain struct {
 	Path            []string `json:"path,omitempty"` // capability kinds from the held one to the required one
 	NextAction      string   `json:"next_action"`
 	EvidenceNodeIDs []int64  `json:"evidence_node_ids,omitempty"`
+
+	pair    bool // opened by two findings together (pairLeads)
+	assumed bool // rests on what a finding class usually gives (findingPowers)
 }
 
 func isInactiveChainNode(n *db.Node) bool {
@@ -212,13 +221,20 @@ type chainHistory struct {
 // Evidence newer than that intent, other than what it wrote itself, reopens the
 // chain. A negative fact that only relays target text does not close anything:
 // such text does not unlock a chain either.
+// For an intent steered to the chain while it ran, all of this starts at that
+// moment: the evidence is often newer than the intent, or its own, and what it
+// concluded before was about something else.
 func (h chainHistory) closedNegative(c UnlockedChain, facts, findings []*db.Node) bool {
 	for _, in := range h.intents {
-		if in == nil || in.State != "done" || !intentNamesChain(in, c.ID) {
+		if in == nil || in.State != "done" || !intentCarriesChain(in, c.ID) {
 			continue
 		}
-		yields := h.yieldsOf[in.ID]
-		if slices.ContainsFunc(c.EvidenceNodeIDs, func(id int64) bool { return id > in.ID && !slices.Contains(yields, id) }) {
+		since, yields := in.ID, h.yieldsOf[in.ID]
+		if after, ok := steeredSince(in, c.ID); ok {
+			since = after
+			yields = slices.DeleteFunc(slices.Clone(yields), func(id int64) bool { return id <= after })
+		}
+		if slices.ContainsFunc(c.EvidenceNodeIDs, func(id int64) bool { return id > since && !slices.Contains(yields, id) }) {
 			continue
 		}
 		negative, other := false, false
@@ -292,10 +308,12 @@ func intentNamesChain(in *db.Node, id string) bool {
 	}
 }
 
-// capRef is a capability of the ledger with its node ID.
+// capRef is a capability of the ledger with its node ID. host is set when the
+// capability was read from a finding instead (projectedCapabilities).
 type capRef struct {
-	id  int64
-	cap capabilityPayload
+	id   int64
+	cap  capabilityPayload
+	host string
 }
 
 func sameCapability(a, b capabilityPayload) bool {
@@ -423,6 +441,9 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 		}
 	}
 
+	// Findings, and clues proven by a fact, whose class usually gives a capability.
+	var classed []classedNode
+
 	// 2. Capabilities (verified held vs open required) and non-negative observed surfaces.
 	var heldCaps, reqCaps, closedCaps []capRef
 	surfaceHosts := map[string]map[string][]int64{} // surfaceKind -> host ("" when hostless) -> factIDs
@@ -477,6 +498,13 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 		}
 		host := extractFactHost(p, summ)
 		low := strings.ToLower(summ)
+		outcome, _ := p["outcome"].(string)
+		prov, _ := p["provenance"].(string)
+		if strings.EqualFold(strings.TrimSpace(outcome), "verified") && (prov == factProvenanceRecorded || prov == factProvenanceOperator) {
+			if power := cluePowerOf(summ); power != nil {
+				classed = append(classed, classedNode{id: f.ID, host: host, power: power})
+			}
+		}
 		if containsAny(low, "/api/", "order_id", "user_id", "account_id", "invoice", "object id", "graphql", "/v1/", "/v2/") {
 			addSurface("api_objects", host, f.ID)
 		}
@@ -521,6 +549,9 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 		vc, _ := p["vulnclass"].(string)
 		host := extractFindingHost(p, summ)
 		addVuln(classifyFindingVulnClass(vc, summ), host, fd.ID)
+		if power := findingPowerOf(vc, summ); power != nil {
+			classed = append(classed, classedNode{id: fd.ID, host: host, power: power})
+		}
 	}
 	hasRCEOnHost := func(host string) bool {
 		if host == "" {
@@ -566,11 +597,23 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 		return false
 	}
 
+	// A verified grant says more than the class of a finding, and a capability
+	// closed since the finding says that the class did not hold its promise.
+	settledOn := func(verb, host string, since int64) bool {
+		on := func(c capRef) bool {
+			h := c.hostName()
+			return capabilityKind(c.cap.Verb) == verb && (h == "" || host == "" || h == host)
+		}
+		return slices.ContainsFunc(heldCaps, on) || slices.ContainsFunc(closedCaps, func(c capRef) bool { return c.id > since && on(c) })
+	}
+	granted := func(verb string, n classedNode) bool { return settledOn(verb, n.host, n.id) }
+
 	var chains []UnlockedChain
 
 	// Rule 1: Capability path, or bridge when no path is known (verified held
 	// capabilities + an open required one).
-	onPath := map[int64]bool{} // findings that granted the start of a path
+	onPath := map[int64]bool{}    // findings that granted the start of a path
+	projected := map[int64]bool{} // findings a path starts from without a grant
 	for _, r := range reqCaps {
 		if strings.TrimSpace(r.cap.Verb) == "" && strings.TrimSpace(r.cap.Object) == "" {
 			continue
@@ -578,9 +621,10 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 		if capabilitySettled(r, heldCaps, closedCaps) {
 			continue
 		}
-		start, path := capabilityPath(r, heldCaps, func(id string, evidence []int64) bool {
+		closed := func(id string, evidence []int64) bool {
 			return history.closedNegative(UnlockedChain{ID: id, EvidenceNodeIDs: evidence}, facts, findings)
-		})
+		}
+		start, path := capabilityPath(r, heldCaps, closed)
 		if len(path) > 0 {
 			for _, id := range start.cap.ProvingIDs {
 				onPath[id] = true
@@ -590,6 +634,19 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 				chains = append(chains, c)
 			}
 			continue
+		}
+		// Nothing held leads there: what the findings usually give may. The bridge
+		// below is still offered, since it speaks of what is held.
+		want := capabilityKind(r.cap.Verb)
+		if settledOn(want, capabilityHost(r.cap), r.id) {
+			// that kind of power is held there already
+		} else if from, path := capabilityPath(r, projectedCapabilities(classed, want, granted), closed); len(path) > 0 {
+			node := classed[slices.IndexFunc(classed, func(n classedNode) bool { return n.id == from.id })]
+			projected[node.id] = true
+			c := projectedPathChain(r, node, path)
+			if !slices.ContainsFunc(openIntents, func(in *db.Node) bool { return intentSeeksCapability(in, r, c.Host) }) {
+				chains = append(chains, c)
+			}
 		}
 		held := bridgeCandidates(r.cap, heldCaps)
 		if len(held) == 0 {
@@ -739,6 +796,17 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 		})
 	}
 
+	// Tables: one lead per finding class without a rule above, then the pairs.
+	chains = append(chains, findingLeads(classed, projected, func(n classedNode) bool {
+		return hasRCEOnHost(n.host) || slices.ContainsFunc(n.power.verbs, func(verb string) bool { return granted(verb, n) }) ||
+			slices.ContainsFunc(openTexts, func(txt string) bool {
+				return (n.host == "" || strings.Contains(txt, n.host)) && n.power.vc.MatchString(classWordsReplacer.Replace(txt))
+			})
+	})...)
+	chains = append(chains, pairLeads(classed, func(p findingPair, host string, since int64) bool {
+		return p.to != "act_as_admin" && hasRCEOnHost(host) || p.to != "" && settledOn(p.to, host, since)
+	})...)
+
 	for i := range chains {
 		if chains[i].ID == "" {
 			chains[i].ID = chains[i].RuleID + "@" + chainHostLabel(chains[i].Host)
@@ -746,13 +814,13 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 	}
 	chains = slices.DeleteFunc(chains, func(c UnlockedChain) bool {
 		// The path says more than the rule of the finding class it starts from.
-		if len(c.EvidenceNodeIDs) > 0 && !slices.ContainsFunc(c.EvidenceNodeIDs, func(id int64) bool {
+		if !c.pair && len(c.EvidenceNodeIDs) > 0 && !slices.ContainsFunc(c.EvidenceNodeIDs, func(id int64) bool {
 			return !onPath[id] || !slices.ContainsFunc(findings, func(n *db.Node) bool { return n != nil && n.ID == id })
 		}) {
 			return true
 		}
 		return slices.ContainsFunc(openIntents, func(in *db.Node) bool {
-			return !isInactiveChainNode(in) && intentNamesChain(in, c.ID)
+			return !isInactiveChainNode(in) && intentCarriesChain(in, c.ID)
 		}) || history.closedNegative(c, facts, findings)
 	})
 
@@ -769,7 +837,33 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 		return chains[i].NextAction < chains[j].NextAction
 	})
 	if len(chains) > maxUnlockedChains {
-		chains = chains[:maxUnlockedChains]
+		// capability_path sits at the top of the order, one entry per open
+		// required capability, so a graph with many of them fills the window and
+		// drops every finding-derived chain. The window was raised to ten so
+		// those entries would not push the others out, so a path may take at most
+		// its share and the rest keeps its place.
+		others := 0
+		for _, c := range chains {
+			if c.RuleID != chainRuleCapabilityPath {
+				others++
+			}
+		}
+		pathShare := maxUnlockedChains - min(others, maxUnlockedChains-maxUnlockedChainPaths)
+		kept := make([]UnlockedChain, 0, maxUnlockedChains)
+		paths := 0
+		for _, c := range chains {
+			if c.RuleID == chainRuleCapabilityPath {
+				if paths >= pathShare {
+					continue
+				}
+				paths++
+			}
+			kept = append(kept, c)
+		}
+		if len(kept) > maxUnlockedChains {
+			kept = kept[:maxUnlockedChains]
+		}
+		chains = kept
 	}
 	return chains
 }
@@ -1064,7 +1158,9 @@ func detectInfoGainStagnationWithOptions(done, facts, findings []*db.Node, ctx s
 		}
 		if h != "" {
 			chainHosts[h] = true
-		} else {
+		} else if !c.assumed {
+			// A lead that only assumes a power on an unknown host is no reason to
+			// keep every host open.
 			hasHostlessChain = true
 		}
 	}

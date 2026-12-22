@@ -623,7 +623,7 @@ export default function SystemSettingsPage() {
               <br />
               {rich(
                 t(
-                  "Sources: <b>DuckDuckGo (ddgs)</b> (no key needed), <b>Brave (free tier)</b> (requires a Brave API Key), <b>Tavily</b> (requires a Tavily API Key) or <b>DeepSeek</b> (reuses the current LLM config). When the master switch is off, the per-agent web search switches are unavailable.",
+                  "Sources: <b>DuckDuckGo (ddgs)</b> (no key needed), <b>Brave</b> (requires a Brave API Key), <b>Tavily</b> (requires a Tavily API Key), <b>Keenable</b> (no key needed; a key raises the limit) or <b>DeepSeek</b> (reuses the current LLM config). When the master switch is off, the per-agent web search switches are unavailable.",
                 ),
               )}
             </CardDescription>
@@ -662,7 +662,7 @@ export default function SystemSettingsPage() {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="ddgs">{t("DuckDuckGo (ddgs · free, no key)")}</SelectItem>
-                    <SelectItem value="brave-free">{t("Brave (free tier · requires key)")}</SelectItem>
+                    <SelectItem value="brave-free">{t("Brave (requires key)")}</SelectItem>
                     <SelectItem value="tavily">{t("Tavily (requires key)")}</SelectItem>
                     <SelectItem value="keenable">{t("Keenable (keyless, optional key)")}</SelectItem>
                     <SelectItem value="deepseek">{t("DeepSeek (official)")}</SelectItem>
@@ -728,7 +728,9 @@ export default function SystemSettingsPage() {
                   </p>
                 )}
                 <p className="text-muted-foreground text-xs">
-                  {t("The free tier allows about 2,000 queries/month. Get a key at https://brave.com/search/api/.")}
+                  {t(
+                    "Brave's Search API is paid: a card is required, and a monthly credit covers light use. Get a key at https://brave.com/search/api/.",
+                  )}
                 </p>
               </div>
             )}

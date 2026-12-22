@@ -115,6 +115,7 @@ func WithSandboxRunInfo(ctx context.Context, info SandboxRunInfo) context.Contex
 	if SandboxRequired() && info.TaskID != "" {
 		ctx = intercept.WithRuntimeEgress(ctx)
 		recordSandboxProxyName(info.TaskID, sandbox.ProxyName(info.TaskID))
+		ctx = intercept.WithOwnProxyHosts(ctx, sandboxProxyHosts)
 	}
 	return context.WithValue(ctx, sandboxCtxKey{}, info)
 }
@@ -244,7 +245,7 @@ func execInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 	}
 	resp, err := ex.Runner.Exec(ctx, info.TaskID, req)
 	if err == nil {
-		recordSandboxProxy(info.TaskID, resp.ProxyHosts...)
+		recordSandboxProxy(info.TaskID, resp.ProxyRevision, resp.ProxyHosts...)
 	}
 	// A run deadline or task cancellation says nothing about runner health.
 	// Keep this guard even for runner implementations that wrap cancellation.
@@ -350,7 +351,7 @@ func (t *sandboxBashTool) Call(ctx context.Context, input json.RawMessage, tc *a
 		})
 	}
 
-	session := hooks.Begin(taskID, onPreempt)
+	session := hooks.Begin(taskID, RunInfoFrom(ctx).IntentID, onPreempt)
 	var finishOnce sync.Once
 	finish := func() string {
 		var digest string

@@ -89,6 +89,35 @@ func (s *Server) resumeAdmissionMode(t *Task) string {
 	return "resume"
 }
 
+// Wait for an ongoing reap before taking the scheduler lock. The in-flight
+// operation prevents a new reap while we wait for concMu. Deletion may have
+// completed during either wait, so recheck both the handle and the barrier.
+func (s *Server) lockTaskControl(t *Task, action string) (func(), error) {
+	if !s.engine.beginTaskOperation(t.ID) {
+		return nil, errors.New("task is being deleted")
+	}
+	// A pause must remain available even if the runner cannot report health.
+	// Only freshly created IDs enter as bootstrap. They cannot have a
+	// previous panel's marker, but still honor any local cleanup.
+	_, pending := s.pendingReaps.Load(t.ID)
+	if action != "pause" && (action != "bootstrap" || pending) {
+		if err := s.checkSandboxCleanup(t.ID); err != nil {
+			s.engine.decInflight(t.ID)
+			return nil, err
+		}
+	}
+	s.concMu.Lock()
+	unlock := func() {
+		s.engine.decInflight(t.ID)
+		s.concMu.Unlock()
+	}
+	if current, ok := s.m.Task(t.ID); !ok || current != t || s.engine.IsDeleting(t.ID) {
+		unlock()
+		return nil, errors.New("task is being deleted")
+	}
+	return unlock, nil
+}
+
 // applyTaskControl is shared by the single and batch endpoints. Task resume is
 // deliberately limited to paused tasks; reruns and finding follow-ups use
 // admitTask directly when they need to revive a terminal task.
@@ -111,21 +140,16 @@ func (s *Server) applyTaskControlWithCauseCheck(t *Task, action string, pauseCau
 	out := taskControlResult{ID: t.ID}
 	switch action {
 	case "pause":
-		s.concMu.Lock()
-		defer s.concMu.Unlock()
+		unlock, err := s.lockTaskControl(t, action)
+		if err != nil {
+			return out, err
+		}
+		defer unlock()
 		if check != nil {
 			if err := check(); err != nil {
 				return out, err
 			}
 		}
-		current, exists := s.m.Task(t.ID)
-		if !exists || current != t || s.engine.IsDeleting(t.ID) {
-			return out, fmt.Errorf("task is being deleted, control unavailable")
-		}
-		if !s.engine.beginTaskOperation(t.ID) {
-			return out, fmt.Errorf("task is being deleted, control unavailable")
-		}
-		defer s.engine.decInflight(t.ID)
 		lifecycle := t.lifecycleSnapshot()
 		if isTerminalStatus(lifecycle.Status) {
 			return out, fmt.Errorf("cannot pause a task in a terminal state")
@@ -159,6 +183,8 @@ func (s *Server) applyTaskControlWithCauseCheck(t *Task, action string, pauseCau
 		}
 		// The pause is persisted. Cancel the independent chat turn as well.
 		s.cancelTaskChat(t.ID, agent.AbortChatPausedWithTask)
+		// A new pause starts a fresh idle-paused grace timer.
+		s.clearPausedSandboxSeen(t.ID)
 		out.Paused, out.Status = true, "paused"
 		if cleanupErr != nil {
 			return out, fmt.Errorf("task paused; retry pause to finish local process cleanup: %w", cleanupErr)
@@ -185,16 +211,11 @@ func (s *Server) applyTaskControlWithCauseCheck(t *Task, action string, pauseCau
 		if t.lifecycleSnapshot().Paused {
 			return s.applyTaskControlWithCause(t, "resume", pauseCause)
 		}
-		s.concMu.Lock()
-		defer s.concMu.Unlock()
-		current, exists := s.m.Task(t.ID)
-		if !exists || current != t || s.engine.IsDeleting(t.ID) {
-			return out, fmt.Errorf("task is being deleted, control unavailable")
+		unlock, err := s.lockTaskControl(t, action)
+		if err != nil {
+			return out, err
 		}
-		if !s.engine.beginTaskOperation(t.ID) {
-			return out, fmt.Errorf("task is being deleted, control unavailable")
-		}
-		defer s.engine.decInflight(t.ID)
+		defer unlock()
 		lifecycle := t.lifecycleSnapshot()
 		if isTerminalStatus(lifecycle.Status) {
 			return out, fmt.Errorf("a terminal task cannot resume planning")

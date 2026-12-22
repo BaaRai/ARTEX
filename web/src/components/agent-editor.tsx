@@ -1189,7 +1189,9 @@ function AgentTriggersTab({
         </Label>
         <div className="flex flex-wrap items-center gap-4">
           <div className="grid gap-1">
-            <Label className="text-xs">{t("Run mode")}</Label>
+            <Label htmlFor="tr-run-mode" className="text-xs">
+              {t("Run mode")}
+            </Label>
             <Select
               value={runMode}
               disabled={!agentReady}
@@ -1197,7 +1199,7 @@ function AgentTriggersTab({
                 if (agentReady) savePolicy.mutate({ trigger_run_mode: v as "serial" | "parallel" });
               }}
             >
-              <SelectTrigger size="sm" className="h-8 w-40">
+              <SelectTrigger id="tr-run-mode" size="sm" className="h-8 w-40">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent position="popper">
@@ -1208,7 +1210,9 @@ function AgentTriggersTab({
           </div>
 
           <div className="grid gap-1">
-            <Label className="text-xs">{t("Merge mode")}</Label>
+            <Label htmlFor="tr-merge-mode" className="text-xs">
+              {t("Merge mode")}
+            </Label>
             <Select
               value={mergeMode}
               disabled={!agentReady || runMode === "parallel"}
@@ -1216,7 +1220,7 @@ function AgentTriggersTab({
                 if (agentReady) savePolicy.mutate({ trigger_merge_mode: v as "by_task" | "all" | "none" });
               }}
             >
-              <SelectTrigger size="sm" className="h-8 w-44">
+              <SelectTrigger id="tr-merge-mode" size="sm" className="h-8 w-44">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent position="popper">

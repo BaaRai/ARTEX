@@ -279,3 +279,34 @@ func TestStagnationWarningExemptsStructuredWireAndWritebackTools(t *testing.T) {
 	}
 	e.detachWork(42)
 }
+
+func TestSteerWorkDoesNotCancelWritebackAndTargetHealthEvictsStagnation(t *testing.T) {
+	e := NewEngine(nil)
+	e.registerWorkForTask("7", 42, func(error) {})
+	if err := e.SteerWork(42, "pivot to /admin after recording current findings"); err != nil {
+		t.Fatalf("SteerWork: %v", err)
+	}
+	h := steerHooks{
+		drain:   func() (string, bool) { return e.drainSteer(42) },
+		warnFor: func(name string, input []byte) (string, bool) { return e.drainWarnForTool(42, name, input) },
+	}
+	for _, tool := range []string{"report_finding", "record_fact", "update_finding_report", "record_coverage", "insert_assets"} {
+		if blocked, msg, _ := h.PreToolUse(context.Background(), tool, nil); blocked {
+			t.Fatalf("steer_work must not cancel %s, got: %q", tool, msg)
+		}
+	}
+	// The steer message stays queued and is delivered on the very next probe call.
+	if blocked, msg, _ := h.PreToolUse(context.Background(), "Bash", nil); !blocked || !strings.HasPrefix(msg, "[Planner real-time steering] ") {
+		t.Fatalf("expected steer_work on Bash after write-back calls, got blocked=%v msg=%q", blocked, msg)
+	}
+
+	// Fill warnBox to capacity (8) with stagnation warnings, then queue a target-health warning.
+	for i := 0; i < 8; i++ {
+		e.WarnTask("7", fmt.Sprintf("Endpoint GET /a repeated %d times", 25+i))
+	}
+	e.WarnTask("7", "[Target health] Target host 10.0.0.1:80 returned 15 consecutive gateway/failure responses.")
+	if blocked, msg, _ := h.PreToolUse(context.Background(), "RaceHTTP", nil); !blocked || !strings.HasPrefix(msg, "[Target health] ") {
+		t.Fatalf("target-health warning evicted by full stagnation queue: blocked=%v msg=%q", blocked, msg)
+	}
+	e.detachWork(42)
+}
