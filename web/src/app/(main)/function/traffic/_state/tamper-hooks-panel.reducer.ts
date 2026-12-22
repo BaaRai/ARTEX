@@ -26,7 +26,6 @@ export interface EditorState {
   respHeaders: string;
   respBodyRegex: string;
   source: string;
-  /** Phase, matchers or source were changed since the dialog opened. */
   definitionEdited?: boolean;
 }
 
@@ -86,7 +85,6 @@ export type TamperHooksPanelState = {
 export type TamperHooksPanelAction =
   | { type: "editorOpened"; form: EditorState }
   | { type: "editorFieldsChanged"; patch: Partial<EditorState> }
-  /** The edited hook was read again: unsaved edits stay, the rest is updated. */
   | { type: "editorRebased"; base: EditorState; next: EditorState }
   | { type: "editorClosed" }
   | { type: "deleteRequested"; hook: TamperHook }
@@ -144,7 +142,6 @@ const HOOK_DEFINITION = [
   "source",
 ] as const;
 
-/** What a hook does and which traffic it matches stay together: one edited field keeps the whole definition. */
 function rebaseEditor(draft: EditorState, base: EditorState, next: EditorState): EditorState {
   const definition = Object.fromEntries(HOOK_DEFINITION.map((key) => [key, draft[key]]));
   return { ...rebaseDraft(draft, base, next), ...(draft.definitionEdited && definition) };
