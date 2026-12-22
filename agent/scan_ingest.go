@@ -454,7 +454,10 @@ func (s *scanIngest) addNmapHost(h nmapHost) {
 		if len(shown) > 50 {
 			shown = shown[:50]
 		}
-		summary = fmt.Sprintf("nmap: host %s has %d open ports: %s", ip, len(list), strings.Join(shown, ", "))
+		summary = fmt.Sprintf("nmap: host %s has %d open ports", ip, len(list))
+		if len(shown) > 0 {
+			summary += ": " + strings.Join(shown, ", ")
+		}
 		if len(list) > len(shown) {
 			summary += fmt.Sprintf(" and %d more", len(list)-len(shown))
 		}
