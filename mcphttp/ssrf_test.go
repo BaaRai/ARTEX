@@ -76,6 +76,12 @@ func TestIsBlockedDialIPMetadataAndNAT64(t *testing.T) {
 		{"64:ff9b:1::a9fe:a9fe", true},
 		{"64:ff9b:1:ffff:ffff:ffff:ffff:ffff", true},
 		{"64:ff9b:2::1", false},
+		// 6to4 (2002::/16) carries the IPv4 address in bits 16-48, so a
+		// metadata endpoint is reachable without ever naming it.
+		{"2002:a9fe:a9fe::1", true},
+		{"2002:a83f:8110::1", true},
+		{"2002:6464:64c8::1", true},
+		{"2002:808:808::1", false},
 	}
 	for _, tc := range cases {
 		ip := net.ParseIP(tc.ip)

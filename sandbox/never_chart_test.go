@@ -38,29 +38,24 @@ func chartNeverLiterals(t *testing.T) []netip.Prefix {
 }
 
 // TestChartNeverListMatchesTheProxy keeps the two copies of the never list in
-// step. Admission refuses a proxy pod unless ARTEX_NEVER_CIDRS equals the
-// chart's string, so an address added to one side only is an outage on a
-// Kubernetes install, and a missing one is a bypass.
+// step, position by position. Admission refuses a proxy pod unless
+// ARTEX_NEVER_CIDRS equals the chart's string after masking, as one ordered
+// comma-joined value, so a set comparison would pass while the string differs:
+// an address added to one side only is an outage on a Kubernetes install, and a
+// reordered or duplicated entry is one too.
 func TestChartNeverListMatchesTheProxy(t *testing.T) {
 	chart := chartNeverLiterals(t)
-	inChart := map[netip.Prefix]bool{}
-	for _, p := range chart {
-		inChart[p] = true
+	if len(chart) != len(neverCIDRs) {
+		t.Fatalf("the chart lists %d never ranges and the proxy %d; admission compares one exact string", len(chart), len(neverCIDRs))
 	}
-	inGo := map[netip.Prefix]bool{}
-	for _, c := range neverCIDRs {
-		p, err := netip.ParsePrefix(c)
+	for i, raw := range neverCIDRs {
+		want, err := netip.ParsePrefix(raw)
 		if err != nil {
-			t.Fatalf("never list holds %q: %v", c, err)
+			t.Fatalf("never list holds %q: %v", raw, err)
 		}
-		inGo[p.Masked()] = true
-		if !inChart[p.Masked()] {
-			t.Errorf("%s is in the proxy's never list but not in the chart's", p.Masked())
-		}
-	}
-	for _, p := range chart {
-		if !inGo[p] {
-			t.Errorf("%s is in the chart's never list but not in the proxy's", p)
+		if got := chart[i].Masked(); got != want.Masked() {
+			t.Errorf("position %d: the chart has %s, the proxy has %s; the order is part of the string admission compares",
+				i, got, want.Masked())
 		}
 	}
 }
