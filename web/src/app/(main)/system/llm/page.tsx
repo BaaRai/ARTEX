@@ -116,7 +116,7 @@ function cooldownText(secs: number) {
 // records (with polling off no new records appear, so "healthy" = no known failure).
 type Health = { label: string; cls: string; hint?: string };
 function healthOf(p: LLMProfile, m?: LLMPoolMember): Health {
-  if (!p.api_key_hint && p.format !== "ollama") {
+  if (!p.api_key_hint && p.format !== "ollama" && p.format !== "bedrock") {
     return {
       label: t("No Key configured"),
       cls: "border-muted-foreground/40 text-muted-foreground",
@@ -363,6 +363,7 @@ function profileFormOf(profile: LLMProfile | null): ProfileForm {
       profile?.format === "openai" ||
       profile?.format === "openai-responses" ||
       profile?.format === "ollama" ||
+      profile?.format === "bedrock" ||
       profile?.format === "bedrock-gateway"
         ? profile.format
         : "anthropic",
@@ -542,7 +543,7 @@ function ProfileSheet({
   const loadingModels = modelsRequest.isPending && modelsRequest.variables?.revision === route.id;
 
   function loadModels(silent = false) {
-    if (!route.open || loadingModels || format === "bedrock-gateway") return;
+    if (!route.open || loadingModels || format === "bedrock-gateway" || format === "bedrock") return;
     if (missingBaseUrl) {
       if (!silent) toast.error(t("A custom endpoint needs a base URL"));
       return;
@@ -699,7 +700,7 @@ function ProfileSheet({
       model: model.trim(),
       base_url: baseUrl.trim(),
       proxy: proxy.trim(),
-      api_key: apiKey,
+      api_key: format === "bedrock" ? "" : apiKey,
       rate_per_second: Number(rps) || 0,
       rate_per_minute: Number(rpm) || 0,
       context_window_k: Number(cw) || 0,
@@ -738,10 +739,15 @@ function ProfileSheet({
     keyLabel = t("API Key (optional for Ollama)");
     basePlaceholder = OLLAMA_DEFAULT_BASE_URL;
   } else if (format === "bedrock-gateway") {
-    keyLabel = "Bearer token";
-    baseLabel = "Gateway base URL (required)";
+    keyLabel = t("Bearer token");
+    baseLabel = t("Gateway base URL (required)");
     basePlaceholder = "https://gateway.example.com/bedrock";
     if (keyHint) keyPlaceholder = t("Set ({hint}); leave empty to keep it", { hint: keyHint });
+  } else if (format === "bedrock") {
+    keyLabel = t("AWS credentials");
+    keyPlaceholder = t("Resolved from the AWS SDK default credential chain");
+    baseLabel = t("Bedrock Runtime endpoint (optional)");
+    basePlaceholder = "https://bedrock-runtime.us-east-1.amazonaws.com";
   } else if (keyHint) {
     keyPlaceholder = t("Set ({hint}); leave empty to keep it", { hint: keyHint });
   }
@@ -883,7 +889,10 @@ function ProfileSheet({
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="auto">{t("Automatic")}</SelectItem>
-                <SelectItem value="session" disabled={format === "anthropic" || format === "bedrock-gateway"}>
+                <SelectItem
+                  value="session"
+                  disabled={format === "anthropic" || format === "bedrock-gateway" || format === "bedrock"}
+                >
                   {t("Use session key")}
                 </SelectItem>
                 <SelectItem value="off">{t("Off")}</SelectItem>
@@ -1238,7 +1247,8 @@ function ProfileSheet({
                   <SelectItem value="openai-responses">OpenAI (Responses API)</SelectItem>
                   <SelectItem value={OPENAI_COMPATIBLE_PRESET}>Custom OpenAI-compatible</SelectItem>
                   <SelectItem value="ollama">{t("Ollama (local, no key needed)")}</SelectItem>
-                  <SelectItem value="bedrock-gateway">Bedrock gateway</SelectItem>
+                  <SelectItem value="bedrock">{t("Amazon Bedrock (AWS IAM)")}</SelectItem>
+                  <SelectItem value="bedrock-gateway">{t("Bedrock gateway")}</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -1263,7 +1273,7 @@ function ProfileSheet({
                     variant="outline"
                     size="icon"
                     className="shrink-0"
-                    disabled={loadingModels || format === "bedrock-gateway"}
+                    disabled={loadingModels || format === "bedrock-gateway" || format === "bedrock"}
                     onClick={() => loadModels()}
                     title={t("Load available models from the API")}
                   >
@@ -1361,7 +1371,15 @@ function ProfileSheet({
               spellCheck={false}
               data-1p-ignore="true"
               data-lpignore="true"
+              disabled={format === "bedrock"}
             />
+            {format === "bedrock" && (
+              <p className="text-muted-foreground text-xs">
+                {t(
+                  "Uses AWS_REGION/AWS_PROFILE and the standard environment, shared-config, ECS, EC2, or IRSA credential chain. Role profiles and IRSA obtain temporary credentials through STS.",
+                )}
+              </p>
+            )}
           </div>
 
           {advancedSettings}

@@ -263,6 +263,7 @@ func TestProviderName(t *testing.T) {
 		"anthropic":        "anthropic",
 		"openai":           "openai",
 		"openai-responses": "openai",
+		"bedrock":          "aws.bedrock",
 		"bedrock-gateway":  "aws.bedrock",
 		"ollama":           "ollama",
 	}

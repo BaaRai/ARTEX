@@ -36,6 +36,17 @@ func TestFromEnvProviderIsCaseInsensitive(t *testing.T) {
 	}
 }
 
+func TestFromEnvBedrockIAMDoesNotRequireBearerToken(t *testing.T) {
+	t.Setenv("ARTEX_LLM_PROVIDER", " Bedrock ")
+	t.Setenv("ARTEX_LLM_MODEL", "anthropic.claude-test")
+	t.Setenv("ARTEX_LLM_BASE_URL", "")
+	t.Setenv("ARTEX_LLM_API_KEY", "must-not-be-used")
+	c, ok := FromEnv()
+	if !ok || c.Format != FormatBedrock || c.APIKey != "" || c.NeedsAPIKey() {
+		t.Fatalf("config=%+v ok=%v", c, ok)
+	}
+}
+
 // FromEnv and ConfigFrom normalize an Ollama base URL the same way. A pasted
 // full endpoint with a trailing slash was tolerated by the profile path but
 // not by the environment path.

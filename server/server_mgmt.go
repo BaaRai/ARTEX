@@ -2257,6 +2257,10 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	p := body.LLMProfile
 	p.APIKey = body.APIKey
+	if p.Format == "bedrock" && strings.TrimSpace(p.APIKey) != "" {
+		writeErr(w, http.StatusBadRequest, "direct Bedrock IAM authentication does not accept bearer tokens or API keys")
+		return
+	}
 	var stored *db.LLMProfile
 	if p.ID != 0 {
 		var err error
@@ -2311,7 +2315,7 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, 400, "enter the bearer token when changing the Bedrock gateway endpoint or proxy")
 				return
 			}
-			if stored.APIKey != "" {
+			if stored.APIKey != "" && agent.ConfigFrom(p.Format, p.Model, p.BaseURL, "", p.Proxy).NeedsAPIKey() {
 				writeErr(w, 400, "enter the API key when changing the provider, base URL or proxy; the saved key is only sent over the route it was saved for")
 				return
 			}
@@ -2392,6 +2396,15 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		if _, err := validate.NewProvider(); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+	} else if p.Format == "bedrock" {
+		// Preserve a submitted key through validation. NewProvider rejects bearer
+		// credentials for direct IAM authentication before the database's
+		// defense-in-depth storage normalization can discard them.
+		validate := agent.ConfigFrom(p.Format, p.Model, p.BaseURL, p.APIKey, p.Proxy)
 		if _, err := validate.NewProvider(); err != nil {
 			writeErr(w, 400, err.Error())
 			return
@@ -3024,8 +3037,8 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	if strings.TrimSpace(req.Provider) == "bedrock-gateway" {
-		writeJSON(w, 200, map[string]any{"ok": false, "error": "enter the Bedrock model ID manually; this gateway has no model-list endpoint"})
+	if provider := strings.TrimSpace(req.Provider); provider == "bedrock-gateway" || provider == "bedrock" {
+		writeJSON(w, 200, map[string]any{"ok": false, "error": "enter the Bedrock model ID manually; this provider has no model-list operation"})
 		return
 	}
 	var storedProfile *db.LLMProfile

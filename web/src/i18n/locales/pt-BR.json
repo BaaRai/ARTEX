@@ -3016,5 +3016,13 @@
   "{host}: no address was shown": "{host}: nenhum endereço foi mostrado",
   "{host}: {addresses}": "{host}: {addresses}",
   "Checking this writes the exact host and the addresses already shown. Those rows stay until you withdraw them. The proxy may later connect to a new address for that name. The grant is not limited to the pin's port, and an address looked up after you click is not included.": "Marcar isto grava o host exato e os endereços já mostrados. Essas linhas ficam até serem retiradas. O proxy pode depois ligar a um endereço novo desse nome. A permissão não se limita à porta do pin, e um endereço consultado depois do clique não entra.",
-  "Exact host": "Host exato"
+  "Exact host": "Host exato",
+  "Amazon Bedrock (AWS IAM)": "Amazon Bedrock (AWS IAM)",
+  "AWS credentials": "Credenciais da AWS",
+  "Bearer token": "Token bearer",
+  "Bedrock gateway": "Gateway do Bedrock",
+  "Gateway base URL (required)": "URL base do gateway (obrigatória)",
+  "Resolved from the AWS SDK default credential chain": "Resolvidas pela cadeia de credenciais padrão do AWS SDK",
+  "Bedrock Runtime endpoint (optional)": "Endpoint do Bedrock Runtime (opcional)",
+  "Uses AWS_REGION/AWS_PROFILE and the standard environment, shared-config, ECS, EC2, or IRSA credential chain. Role profiles and IRSA obtain temporary credentials through STS.": "Usa AWS_REGION/AWS_PROFILE e a cadeia de credenciais padrão do ambiente, da configuração compartilhada, do ECS, do EC2 ou do IRSA. Perfis de função e o IRSA obtêm credenciais temporárias por meio do STS."
 }

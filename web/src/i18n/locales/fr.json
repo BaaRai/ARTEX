@@ -3016,5 +3016,13 @@
   "{host}: no address was shown": "{host} : aucune adresse n'était affichée",
   "{host}: {addresses}": "{host} : {addresses}",
   "Checking this writes the exact host and the addresses already shown. Those rows stay until you withdraw them. The proxy may later connect to a new address for that name. The grant is not limited to the pin's port, and an address looked up after you click is not included.": "Cocher ceci enregistre l'hôte exact et les adresses déjà affichées. Ces lignes restent jusqu'à ce que vous les retiriez. Le proxy peut ensuite se connecter à une nouvelle adresse de ce nom. L'autorisation n'est pas limitée au port de l'épingle, et une adresse résolue après le clic n'est pas incluse.",
-  "Exact host": "Hôte exact"
+  "Exact host": "Hôte exact",
+  "Amazon Bedrock (AWS IAM)": "Amazon Bedrock (IAM AWS)",
+  "AWS credentials": "Identifiants AWS",
+  "Bearer token": "Jeton Bearer",
+  "Bedrock gateway": "Passerelle Bedrock",
+  "Gateway base URL (required)": "URL de base de la passerelle (obligatoire)",
+  "Resolved from the AWS SDK default credential chain": "Résolus à partir de la chaîne d'identifiants par défaut du SDK AWS",
+  "Bedrock Runtime endpoint (optional)": "Point de terminaison Bedrock Runtime (facultatif)",
+  "Uses AWS_REGION/AWS_PROFILE and the standard environment, shared-config, ECS, EC2, or IRSA credential chain. Role profiles and IRSA obtain temporary credentials through STS.": "Utilise AWS_REGION/AWS_PROFILE et la chaîne d'identifiants standard de l'environnement, de la configuration partagée, d'ECS, d'EC2 ou d'IRSA. Les profils de rôle et IRSA obtiennent des identifiants temporaires via STS."
 }

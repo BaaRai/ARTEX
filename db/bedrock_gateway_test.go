@@ -69,3 +69,28 @@ func TestBedrockGatewayHeadersEncryptedAndWriteOnly(t *testing.T) {
 		t.Fatal("direct endpoint edit retained gateway credentials")
 	}
 }
+
+func TestBedrockIAMProfileNeverStoresAPIKeyOrGatewayHeaders(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+	p := &LLMProfile{
+		Name: fmt.Sprintf("t-bedrock-iam-%d", time.Now().UnixNano()), Format: "bedrock",
+		Model: "anthropic.claude-test", APIKey: "must-not-be-stored", APIKeyHint: "…ored",
+		CustomHeaders: "X-Secret: must-not-be-stored",
+	}
+	id, err := d.SaveProfile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer deleteTestProfile(t, d, id)
+	var key, hint, headers string
+	if err := d.QueryRow(`SELECT COALESCE(api_key,''),COALESCE(api_key_hint,''),COALESCE(custom_headers,'') FROM llm_profiles WHERE id=$1`, id).Scan(&key, &hint, &headers); err != nil {
+		t.Fatal(err)
+	}
+	if key != "" || hint != "" || headers != "" {
+		t.Fatalf("IAM profile retained profile credentials: key=%q hint=%q headers=%q", key, hint, headers)
+	}
+}

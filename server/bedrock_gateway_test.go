@@ -13,6 +13,28 @@ import (
 	"github.com/Autumn-27/artex/db"
 )
 
+func TestBedrockProfileRejectsAPIKey(t *testing.T) {
+	skipWithoutDSN(t)
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { m.Close() })
+	if m.pg == nil {
+		db.SkipNoPG(t)
+	}
+	s := New(t.Context(), m, t.TempDir(), t.TempDir(), t.TempDir())
+	body, _ := json.Marshal(map[string]any{
+		"name": "t-bedrock-direct-rejected", "format": "bedrock", "model": "test.model",
+		"base_url": "", "api_key": "synthetic-direct-token",
+	})
+	rec := httptest.NewRecorder()
+	s.pgSaveProfile(rec, httptest.NewRequest(http.MethodPost, "/api/llm/profiles", bytes.NewReader(body)))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "does not accept bearer tokens or API keys") || strings.Contains(rec.Body.String(), "synthetic-direct-token") {
+		t.Fatalf("direct Bedrock profile key was not rejected safely: HTTP %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestBedrockGatewaySavedProfileAndConnection(t *testing.T) {
 	skipWithoutDSN(t)
 	m, err := NewManager(t.TempDir(), "")

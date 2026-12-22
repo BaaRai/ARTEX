@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -13,8 +14,11 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream"
+	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	"golang.org/x/net/http/httpguts"
 )
 
@@ -65,27 +69,106 @@ func validHeaderValue(s string) bool {
 }
 
 func validateBedrockGateway(baseURL, token, model, headers string) (http.Header, error) {
-	u, err := url.Parse(baseURL)
-	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1"))) {
-		return nil, errors.New("Bedrock gateway requires an HTTPS base URL (HTTP only for localhost)")
+	if _, err := validateBedrockBaseURL(baseURL, model); err != nil {
+		return nil, err
 	}
 	if !validHeaderValue(strings.TrimSpace(token)) {
 		return nil, errors.New("Bedrock gateway requires a bearer token")
 	}
-	if strings.TrimSpace(model) == "" || strings.ContainsAny(model, "?#\r\n") {
-		return nil, errors.New("Bedrock gateway requires a valid model ID")
-	}
 	return ParseBedrockGatewayHeaders(headers)
+}
+
+func normalizeBedrockBaseURL(raw string) string {
+	return strings.TrimRight(strings.TrimSuffix(strings.TrimSuffix(strings.TrimRight(strings.TrimSpace(raw), "/"), "/invoke-with-response-stream"), "/invoke"), "/")
+}
+
+func validateBedrockBaseURL(baseURL, model string) (*url.URL, error) {
+	u, err := url.Parse(baseURL)
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1"))) {
+		return nil, errors.New("Bedrock requires an HTTPS base URL (HTTP only for localhost)")
+	}
+	if strings.TrimSpace(model) == "" || strings.ContainsAny(model, "?#\r\n") {
+		return nil, errors.New("Bedrock requires a valid model ID")
+	}
+	return u, nil
+}
+
+func validAWSRegion(region string) bool {
+	if len(region) < 3 || len(region) > 64 || region[0] == '-' || region[len(region)-1] == '-' {
+		return false
+	}
+	for _, r := range region {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func bedrockRuntimeEndpoint(region string) string {
+	suffix := "amazonaws.com"
+	switch {
+	case strings.HasPrefix(region, "cn-"):
+		suffix = "amazonaws.com.cn"
+	case strings.HasPrefix(region, "us-iso-"):
+		suffix = "c2s.ic.gov"
+	case strings.HasPrefix(region, "us-isob-"):
+		suffix = "sc2s.sgov.gov"
+	case strings.HasPrefix(region, "eu-isoe-"):
+		suffix = "cloud.adc-e.uk"
+	case strings.HasPrefix(region, "us-isof-"):
+		suffix = "csp.hci.ic.gov"
+	case strings.HasPrefix(region, "eusc-"):
+		suffix = "amazonaws.eu"
+	}
+	return "https://bedrock-runtime." + region + "." + suffix
+}
+
+// bedrockAWSError is the boundary for failures originating in the AWS SDK
+// configuration and credential chain. Provider errors may contain STS/ECS/
+// IRSA response bodies, token paths or other credential-controlled text, so
+// callers receive only the operation and the already-validated region.
+func bedrockAWSError(operation, region string, _ error) error {
+	if region == "" {
+		return fmt.Errorf("%s failed", operation)
+	}
+	return fmt.Errorf("%s in region %q failed", operation, region)
+}
+
+func validateBedrockEndpointRegion(baseURL, region string) error {
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		return err
+	}
+	host := strings.ToLower(u.Hostname())
+	const prefix = "bedrock-runtime."
+	if !strings.HasPrefix(host, prefix) {
+		return nil // custom gateways and VPC endpoints cannot be inferred safely
+	}
+	endpointRegion := strings.TrimPrefix(host, prefix)
+	for _, suffix := range []string{".amazonaws.com", ".amazonaws.com.cn", ".c2s.ic.gov", ".sc2s.sgov.gov", ".cloud.adc-e.uk", ".csp.hci.ic.gov", ".amazonaws.eu"} {
+		if strings.HasSuffix(endpointRegion, suffix) {
+			endpointRegion = strings.TrimSuffix(endpointRegion, suffix)
+			if endpointRegion != region {
+				return errors.New("Bedrock Runtime endpoint region does not match the AWS configuration region")
+			}
+			return nil
+		}
+	}
+	return nil
 }
 
 // bedrockGatewayTransport adapts Norma's Anthropic Messages request/response
 // to Bedrock InvokeModel. It never changes the destination host.
 type bedrockGatewayTransport struct {
-	base    http.RoundTripper
-	baseURL string
-	token   string
-	model   string
-	headers http.Header
+	base        http.RoundTripper
+	baseURL     string
+	token       string
+	model       string
+	headers     http.Header
+	credentials aws.CredentialsProvider
+	region      string
+	signer      *v4.Signer
 
 	mu          sync.Mutex
 	chatRequest bool // endpoint rejected the Anthropic body; send chat completions
@@ -320,7 +403,9 @@ func (t *bedrockGatewayTransport) invoke(req *http.Request, u *url.URL, raw []by
 	q.Header = req.Header.Clone()
 	q.Header.Del("x-api-key")
 	q.Header.Del("anthropic-version")
-	q.Header.Set("Authorization", "Bearer "+t.token)
+	q.Header.Del("Authorization")
+	q.Header.Del("X-Amz-Date")
+	q.Header.Del("X-Amz-Security-Token")
 	q.Header.Set("Content-Type", "application/json")
 	q.Header.Set("X-Amzn-Bedrock-Accept", "application/json")
 	q.Header.Set("Accept", "application/json")
@@ -329,6 +414,24 @@ func (t *bedrockGatewayTransport) invoke(req *http.Request, u *url.URL, raw []by
 	}
 	for name, values := range t.headers {
 		q.Header[name] = append([]string(nil), values...)
+	}
+	if t.credentials != nil {
+		creds, err := t.credentials.Retrieve(q.Context())
+		if err != nil {
+			return nil, bedrockAWSError("resolve AWS credentials for Bedrock request", t.region, err)
+		}
+		hash := sha256.Sum256(raw)
+		payloadHash := fmt.Sprintf("%x", hash[:])
+		q.Header.Set("X-Amz-Content-Sha256", payloadHash)
+		signer := t.signer
+		if signer == nil {
+			signer = v4.NewSigner()
+		}
+		if err := signer.SignHTTP(q.Context(), creds, q, payloadHash, "bedrock", t.region, time.Now()); err != nil {
+			return nil, fmt.Errorf("sign Bedrock request: %w", err)
+		}
+	} else {
+		q.Header.Set("Authorization", "Bearer "+t.token)
 	}
 	return t.base.RoundTrip(q)
 }

@@ -674,7 +674,7 @@ runtime supports it.
 **LLM**: `export ANTHROPIC_API_KEY=sk-...` (or `OPENAI_API_KEY`), or configure it in the UI's
 "LLM Configuration" page, which can also add a local Ollama server as a keyless provider (format
 "Ollama", default base URL `http://127.0.0.1:11434/v1`). Optional:
-`ARTEX_LLM_PROVIDER` (`anthropic | openai | openai-responses | ollama | bedrock-gateway`), `ARTEX_LLM_MODEL`,
+`ARTEX_LLM_PROVIDER` (`anthropic | openai | openai-responses | ollama | bedrock | bedrock-gateway`), `ARTEX_LLM_MODEL`,
 `ARTEX_LLM_BASE_URL`, `ARTEX_LLM_PROXY`. The model list and the connection test only reach public addresses; to test a local server, add its exact `host:port` to `ARTEX_LLM_PRIVATE_ENDPOINTS` (comma-separated, for example `host.docker.internal:11434`). On a self-hosted model, see [docs/local-models.md](docs/local-models.md) for the four settings that decide whether a task can finish by proof.
 
 **Base URL gotcha**: for the Anthropic format, enter the host **without** `/v1` (for example
@@ -698,6 +698,18 @@ catalog (`GET /v1/models`) and pick a model; models the provider adds later appe
 next refresh. For example, a gateway at `https://api.example.com/v1` uses an API key from its
 console.
 
+**Amazon Bedrock (AWS IAM)**: select **Amazon Bedrock (AWS IAM)** in System → LLM,
+enter the Bedrock model ID, and set `AWS_REGION` (or a region in the selected shared
+AWS profile) in the ARTEX server environment. The endpoint is normally derived as
+`https://bedrock-runtime.<region>.amazonaws.com`; Base URL is only needed for a compatible
+custom endpoint. ARTEX uses the AWS SDK default credential chain and SigV4 signing. This
+supports environment and shared-config credentials, ECS/EC2 roles, shared-config
+`role_arn` profiles through STS, and Kubernetes IRSA through
+`AWS_ROLE_ARN`/`AWS_WEB_IDENTITY_TOKEN_FILE`. Temporary credentials remain refreshable;
+AWS secrets are never stored in an LLM profile. For environment setup use
+`ARTEX_LLM_PROVIDER=bedrock`, `ARTEX_LLM_MODEL`, and the standard AWS variables. Do not set
+`ARTEX_LLM_API_KEY` or custom gateway headers for this provider.
+
 **Bedrock gateway**: select **Bedrock gateway** in System → LLM for a gateway that
 exposes the Bedrock `InvokeModel` and `InvokeModelWithResponseStream` paths and accepts
 bearer-token authentication. Enter the gateway's base URL (for example,
@@ -716,7 +728,7 @@ gateway format does not have a model-list operation. The token and custom header
 values are encrypted in the database and are write-only in the UI. Editing the
 gateway URL requires re-entering the token, so saved credentials cannot be sent
 to a different host by changing the URL. This format is for bearer-authenticated
-gateways; direct AWS Bedrock with SigV4 credentials is not supported.
+gateways; use the separate Amazon Bedrock provider for direct AWS SigV4 authentication.
 
 For environment-based setup, set `ARTEX_LLM_PROVIDER=bedrock-gateway`,
 `ARTEX_LLM_BASE_URL`, `ARTEX_LLM_MODEL`, and `ARTEX_LLM_API_KEY`. Optional
