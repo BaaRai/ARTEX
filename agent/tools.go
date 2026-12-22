@@ -1740,106 +1740,40 @@ func (t *ToolSet) proveGoal() actool.CoreTool {
 			// server-verified task-scoped provenance (#124, F5, #602): missing,
 			// unverified, or retired provenance fails closed and keeps the goal open.
 			cp, isCap := isCapabilityNode(evidenceNode)
-			if isCap && !cp.Verified {
-				return actool.Errorf(fmt.Sprintf("prove_goal refused: capability #%d is unverified (requires a proving finding, fact, or traffic reference)", ev)), nil
-			}
-			if evidenceNode.Kind == db.KindFact && !isCap {
-				var fp map[string]any
-				_ = json.Unmarshal(evidenceNode.Payload, &fp)
-				provRaw, _ := fp["provenance"].(string)
-				prov := strings.ToLower(strings.TrimSpace(provRaw))
-				switch prov {
-				case factProvenanceOperator, factProvenanceRecorded:
-					// Allowed provenances; validated against source and task activity below.
-				case factProvenanceUnverified:
-					note, _ := fp["provenance_note"].(string)
-					if note == "" {
-						note = "its evidence is not tied to a recorded activity"
+			if isCap {
+				if !cp.Verified || cp.Status != "held" {
+					return actool.Errorf(fmt.Sprintf("prove_goal refused: capability #%d is unverified (requires a proving finding, fact, or traffic reference)", ev)), nil
+				}
+				// Capabilities remain verified for chain planning, but closing a
+				// goal requires at least one underlying task-local proving fact or
+				// finding to pass prove_goal's own verification gates.
+				proven := false
+				var lastReason string
+				for _, pidv := range cp.ProvingIDs {
+					pn, perr := t.ts.GetNode(pidv)
+					if perr != nil || pn == nil || (pn.Kind != db.KindFact && pn.Kind != db.KindFinding) {
+						lastReason = fmt.Sprintf("proving node %d is not a fact or finding of this task", pidv)
+						continue
 					}
-					return actool.Errorf(fmt.Sprintf("prove_goal refused: fact %d is unverified (%s). Goal %d stays open: use a verified finding, a task-scoped observed tool_output fact tied to recorded tool_result activity, or a fact backed by a recorded operator message.", ev, note, goal)), nil
-				default:
-					return actool.Errorf(fmt.Sprintf("prove_goal refused (fail-closed): fact %d has missing or unverified provenance %q. Goal %d stays open: prove it with a verified finding, a task-scoped observed tool_output fact tied to recorded tool_result activity, or an operator_input fact.", ev, provRaw, goal)), nil
-				}
-				confidence, _ := fp["confidence"].(string)
-				if strings.ToLower(strings.TrimSpace(confidence)) != "observed" {
-					if confidence == "" {
-						confidence = "none"
+					if _, nestedCap := isCapabilityNode(pn); nestedCap {
+						lastReason = fmt.Sprintf("proving node %d is another capability, not a direct fact or finding", pidv)
+						continue
 					}
-					return actool.Errorf(fmt.Sprintf("prove_goal refused: fact %d has confidence %q, and a fact proves a goal only when its confidence is \"observed\". Goal %d stays open: prove it with a finding backed by verified bound traffic, a task-scoped observed tool_output fact, or an operator_input fact.", ev, confidence, goal)), nil
-				}
-				sourceRaw, _ := fp["source"].(string)
-				source := strings.ToLower(strings.TrimSpace(sourceRaw))
-				// A fact whose declared source is the target's own response is not
-				// authoritative (#124, F4): the target could have planted it.
-				if source == factSourceTargetResponse {
-					return actool.Errorf(fmt.Sprintf("prove_goal refused: fact %d has source \"target_response\" (its content comes from the target, which could have planted it), and such a fact never proves a goal. Goal %d stays open: prove it with a finding backed by verified bound traffic or with a verified task-scoped tool_output/operator_input fact.", ev, goal)), nil
-				}
-				// Verify source matches provenance and references an actual activity of THIS task.
-				var wantOperator bool
-				switch {
-				case source == factSourceOperatorInput && prov == factProvenanceOperator:
-					wantOperator = true
-				case source == factSourceToolOutput && prov == factProvenanceRecorded:
-					wantOperator = false
-				default:
-					return actool.Errorf(fmt.Sprintf("prove_goal refused (fail-closed): fact %d source %q with provenance %q cannot prove a goal. Goal %d stays open: use a verified finding, a task-scoped recorded tool_output fact, or an operator_input fact.", ev, sourceRaw, provRaw, goal)), nil
-				}
-				var actID int64
-				if rawID, ok := fp["provenance_activity_id"].(float64); ok && rawID > 0 {
-					actID = int64(rawID)
-				}
-				okAct, err := t.ts.ActivityMatchesProvenance(actID, wantOperator)
-				if err != nil {
-					return actool.Errorf(fmt.Sprintf("prove_goal refused (fail-closed): fact %d activity verification unavailable (%v). Goal %d stays open.", ev, err, goal)), nil
-				}
-				if !okAct {
-					return actool.Errorf(fmt.Sprintf("prove_goal refused (fail-closed): fact %d is not backed by a matching recorded activity in this task. Goal %d stays open.", ev, goal)), nil
-				}
-				// Every evidence line of a tool_output fact must be in the tool
-				// result it is tied to, checked again here so a fact stored
-				// before that rule, or by any other path, cannot carry free text.
-				if !wantOperator {
-					evidenceRaw, _ := fp["evidence"].(string)
-					quoted, fits := factQuotedLines(evidenceRaw)
-					holds, err := t.ts.ToolResultContainsQuotedLines(actID, quoted)
-					if err != nil {
-						return actool.Errorf(fmt.Sprintf("prove_goal refused (fail-closed): fact %d evidence verification unavailable (%v). Goal %d stays open.", ev, err, goal)), nil
+					if reason := t.validateGoalEvidenceNode(ctx, goal, pn); reason != "" {
+						lastReason = reason
+						continue
 					}
-					if !fits || len(quoted) == 0 || !holds {
-						return actool.Errorf(fmt.Sprintf("prove_goal refused (fail-closed): a line of fact %d's evidence is not in the tool result it is tied to. Goal %d stays open: record a fact whose every evidence line quotes that tool output verbatim.", ev, goal)), nil
+					proven = true
+					break
+				}
+				if !proven {
+					if lastReason == "" {
+						lastReason = "capability has no proving finding or fact of this task"
 					}
+					return actool.Errorf(fmt.Sprintf("prove_goal refused: capability #%d cannot close goal %d (%s). Goal %d stays open: prove it with a verified finding backed by bound traffic, or a task-scoped observed tool_output/operator_input fact.", ev, goal, lastReason, goal)), nil
 				}
-				// For operator_input facts, prevent a benign real operator quote in
-				// evidence from smuggling an unrelated summary claim (e.g. "admin access
-				// granted"): the normalized summary must appear inside the verified
-				// operator evidence quote. tool_output paths stay unchanged.
-				if source == factSourceOperatorInput {
-					summaryRaw, _ := fp["summary"].(string)
-					evidenceRaw, _ := fp["evidence"].(string)
-					normSummary := normalizeOperatorMatchText(summaryRaw)
-					normEvidence := normalizeOperatorMatchText(evidenceRaw)
-					if normSummary == "" || normEvidence == "" || !strings.Contains(normEvidence, normSummary) {
-						return actool.Errorf(fmt.Sprintf("prove_goal refused (fail-closed): operator_input fact %d summary %q is not contained in its verified operator evidence quote. Goal %d stays open: quote the operator's actual statement in summary without extrapolating.", ev, summaryRaw, goal)), nil
-					}
-				}
-			}
-			if evidenceNode.Kind == db.KindFinding {
-				triage := findingPayloadStatus(evidenceNode)
-				if findingTriageBlocksGoal(triage) {
-					return actool.Errorf(fmt.Sprintf("prove_goal refused: finding %d has status %q, and a false_positive, duplicate, or ignored finding never proves a goal. Goal %d stays open: prove it with a confirmed finding or with an observed fact.", ev, triage, goal)), nil
-				}
-			}
-			// A finding closes a goal only when server-side verification confirms at least
-			// one bound traffic_ref matching the finding's asset host (#124, P4.3).
-			// Lookup errors fail closed; unbound findings remain saved and visible.
-			if evidenceNode.Kind == db.KindFinding {
-				check, err := t.ts.VerifyFindingProofForNode(ctx, evidenceNode.ID, t.trafficProofChecker)
-				if err != nil {
-					return actool.Errorf(fmt.Sprintf("prove_goal refused (fail-closed): finding %d proof verification unavailable (%v). Goal %d stays open.", ev, err, goal)), nil
-				}
-				if !check.Proven {
-					return actool.Errorf(fmt.Sprintf("prove_goal refused: finding %d cannot close goal %d (%s). The finding remains recorded and visible; bind at least one verified traffic_ref matching the finding's asset via bind_finding_traffic, or for non-HTTP goals prove with an observed tool_output fact tied to a recorded tool_result or an operator_input fact backed by a recorded operator message. Goal %d stays open.", ev, goal, check.Reason, goal)), nil
-				}
+			} else if reason := t.validateGoalEvidenceNode(ctx, goal, evidenceNode); reason != "" {
+				return actool.Errorf(reason), nil
 			}
 			_ = t.ts.Link(ev, db.RelProves, goal)
 			_ = t.ts.SetNodeState(goal, "met")
@@ -1871,6 +1805,111 @@ func (t *ToolSet) proveGoal() actool.CoreTool {
 			}
 			return actool.Text(fmt.Sprintf("goal %d marked met", goal)), nil
 		})
+}
+
+// validateGoalEvidenceNode enforces prove_goal's fail-closed provenance and
+// traffic-binding checks on a direct fact or finding node. Returning "" means
+// the node independently proves the goal; otherwise the refusal message is
+// returned.
+func (t *ToolSet) validateGoalEvidenceNode(ctx context.Context, goal int64, evidenceNode *db.Node) string {
+	ev := evidenceNode.ID
+	if evidenceNode.Kind == db.KindFact {
+		var fp map[string]any
+		_ = json.Unmarshal(evidenceNode.Payload, &fp)
+		provRaw, _ := fp["provenance"].(string)
+		prov := strings.ToLower(strings.TrimSpace(provRaw))
+		switch prov {
+		case factProvenanceOperator, factProvenanceRecorded:
+			// Allowed provenances; validated against source and task activity below.
+		case factProvenanceUnverified:
+			note, _ := fp["provenance_note"].(string)
+			if note == "" {
+				note = "its evidence is not tied to a recorded activity"
+			}
+			return fmt.Sprintf("prove_goal refused: fact %d is unverified (%s). Goal %d stays open: use a verified finding, a task-scoped observed tool_output fact tied to recorded tool_result activity, or a fact backed by a recorded operator message.", ev, note, goal)
+		default:
+			return fmt.Sprintf("prove_goal refused (fail-closed): fact %d has missing or unverified provenance %q. Goal %d stays open: prove it with a verified finding, a task-scoped observed tool_output fact tied to recorded tool_result activity, or an operator_input fact.", ev, provRaw, goal)
+		}
+		confidence, _ := fp["confidence"].(string)
+		if strings.ToLower(strings.TrimSpace(confidence)) != "observed" {
+			if confidence == "" {
+				confidence = "none"
+			}
+			return fmt.Sprintf("prove_goal refused: fact %d has confidence %q, and a fact proves a goal only when its confidence is \"observed\". Goal %d stays open: prove it with a finding backed by verified bound traffic, a task-scoped observed tool_output fact, or an operator_input fact.", ev, confidence, goal)
+		}
+		sourceRaw, _ := fp["source"].(string)
+		source := strings.ToLower(strings.TrimSpace(sourceRaw))
+		// A fact whose declared source is the target's own response is not
+		// authoritative (#124, F4): the target could have planted it.
+		if source == factSourceTargetResponse {
+			return fmt.Sprintf("prove_goal refused: fact %d has source \"target_response\" (its content comes from the target, which could have planted it), and such a fact never proves a goal. Goal %d stays open: prove it with a finding backed by verified bound traffic or with a verified task-scoped tool_output/operator_input fact.", ev, goal)
+		}
+		// Verify source matches provenance and references an actual activity of THIS task.
+		var wantOperator bool
+		switch {
+		case source == factSourceOperatorInput && prov == factProvenanceOperator:
+			wantOperator = true
+		case source == factSourceToolOutput && prov == factProvenanceRecorded:
+			wantOperator = false
+		default:
+			return fmt.Sprintf("prove_goal refused (fail-closed): fact %d source %q with provenance %q cannot prove a goal. Goal %d stays open: use a verified finding, a task-scoped recorded tool_output fact, or an operator_input fact.", ev, sourceRaw, provRaw, goal)
+		}
+		var actID int64
+		if rawID, ok := fp["provenance_activity_id"].(float64); ok && rawID > 0 {
+			actID = int64(rawID)
+		}
+		okAct, err := t.ts.ActivityMatchesProvenance(actID, wantOperator)
+		if err != nil {
+			return fmt.Sprintf("prove_goal refused (fail-closed): fact %d activity verification unavailable (%v). Goal %d stays open.", ev, err, goal)
+		}
+		if !okAct {
+			return fmt.Sprintf("prove_goal refused (fail-closed): fact %d is not backed by a matching recorded activity in this task. Goal %d stays open.", ev, goal)
+		}
+		// Every evidence line of a tool_output fact must be in the tool
+		// result it is tied to, checked again here so a fact stored
+		// before that rule, or by any other path, cannot carry free text.
+		if !wantOperator {
+			evidenceRaw, _ := fp["evidence"].(string)
+			quoted, fits := factQuotedLines(evidenceRaw)
+			holds, err := t.ts.ToolResultContainsQuotedLines(actID, quoted)
+			if err != nil {
+				return fmt.Sprintf("prove_goal refused (fail-closed): fact %d evidence verification unavailable (%v). Goal %d stays open.", ev, err, goal)
+			}
+			if !fits || len(quoted) == 0 || !holds {
+				return fmt.Sprintf("prove_goal refused (fail-closed): a line of fact %d's evidence is not in the tool result it is tied to. Goal %d stays open: record a fact whose every evidence line quotes that tool output verbatim.", ev, goal)
+			}
+		}
+		// For operator_input facts, prevent a benign real operator quote in
+		// evidence from smuggling an unrelated summary claim (e.g. "admin access
+		// granted"): the normalized summary must appear inside the verified
+		// operator evidence quote. tool_output paths stay unchanged.
+		if source == factSourceOperatorInput {
+			summaryRaw, _ := fp["summary"].(string)
+			evidenceRaw, _ := fp["evidence"].(string)
+			normSummary := normalizeOperatorMatchText(summaryRaw)
+			normEvidence := normalizeOperatorMatchText(evidenceRaw)
+			if normSummary == "" || normEvidence == "" || !strings.Contains(normEvidence, normSummary) {
+				return fmt.Sprintf("prove_goal refused (fail-closed): operator_input fact %d summary %q is not contained in its verified operator evidence quote. Goal %d stays open: quote the operator's actual statement in summary without extrapolating.", ev, summaryRaw, goal)
+			}
+		}
+	}
+	if evidenceNode.Kind == db.KindFinding {
+		triage := findingPayloadStatus(evidenceNode)
+		if findingTriageBlocksGoal(triage) {
+			return fmt.Sprintf("prove_goal refused: finding %d has status %q, and a false_positive, duplicate, or ignored finding never proves a goal. Goal %d stays open: prove it with a confirmed finding or with an observed fact.", ev, triage, goal)
+		}
+		// A finding closes a goal only when server-side verification confirms at least
+		// one bound traffic_ref matching the finding's asset host (#124, P4.3).
+		// Lookup errors fail closed; unbound findings remain saved and visible.
+		check, err := t.ts.VerifyFindingProofForNode(ctx, evidenceNode.ID, t.trafficProofChecker)
+		if err != nil {
+			return fmt.Sprintf("prove_goal refused (fail-closed): finding %d proof verification unavailable (%v). Goal %d stays open.", ev, err, goal)
+		}
+		if !check.Proven {
+			return fmt.Sprintf("prove_goal refused: finding %d cannot close goal %d (%s). The finding remains recorded and visible; bind at least one verified traffic_ref matching the finding's asset via bind_finding_traffic, or for non-HTTP goals prove with an observed tool_output fact tied to a recorded tool_result or an operator_input fact backed by a recorded operator message. Goal %d stays open.", ev, goal, check.Reason, goal)
+		}
+	}
+	return ""
 }
 
 func (t *ToolSet) goalMet() actool.CoreTool {
@@ -1925,6 +1964,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			"items": obj(map[string]any{"traffic_id": str("a real traffic ID returned by traffic_search"), "role": map[string]any{"type": "string", "enum": []string{"baseline", "proof", "verification", "supporting"}}, "note": str("how this traffic supports the finding's conclusion")}, "traffic_id")},
 		"counterevidence":      str("optional: what you tested that did not work (variants, paths, or bypasses that were blocked or came back negative). Fill it when your confidence is not high; omitting it never blocks reporting."),
 		"confidence_rationale": str("optional: why the conclusion holds (which observation rules out the benign explanation). Fill it when your confidence is not high; omitting it never blocks reporting."),
+		"grants":               capabilityGrantsSchema(),
 		"force_register":       map[string]any{"type": "boolean", "description": "optional: register even though the advisory duplicate check would suppress this finding. Use it only after a suppression when the new evidence is in fact a distinct defect (different endpoint, parameter or root cause); the suppression answer says so and names the finding it matched."},
 	}, "vulnclass", "name", "severity", "summary"), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 		var a struct {
@@ -1932,6 +1972,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			Counterevidence                                     string            `json:"counterevidence"`
 			ConfidenceRationale                                 string            `json:"confidence_rationale"`
 			ForceRegister                                       bool              `json:"force_register"`
+			Grants                                              []capabilityGrant `json:"grants"`
 			IntentID                                            json.RawMessage   `json:"intent_id"`
 			AssetIDs                                            []json.RawMessage `json:"asset_ids"`
 			TrafficRefs                                         []db.TrafficRef   `json:"traffic_refs"`
@@ -1978,6 +2019,22 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 				return actool.Errorf(err.Error()), nil
 			}
 		}
+		// Call it before anything wakes the planner, whose next round is computed
+		// from the grants. A duplicate proves the same powers as the finding it
+		// repeats, which must be in this task's graph to prove anything here.
+		grantOn := func(node int64) []map[string]any {
+			if len(a.Grants) == 0 {
+				return nil
+			}
+			if n, err := t.ts.GetNode(node); err != nil || n == nil || n.Kind != db.KindFinding {
+				return nil
+			}
+			iid := pid(a.IntentID)
+			if iid <= 0 {
+				iid = t.runningIntent()
+			}
+			return t.grantCapabilities(a.Grants, node, iid, true, a.Summary, pidList(a.AssetIDs))
+		}
 		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, AssetIDs: pidList(a.AssetIDs), Counterevidence: a.Counterevidence, ConfidenceRationale: a.ConfidenceRationale}
 		// Advisory dedup (agent/triage.go): a decision model answers "same defect as
 		// an already registered finding?" in one small request instead of a
@@ -2003,6 +2060,9 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 					"If the new evidence is in fact a distinct defect (different endpoint, parameter or root cause), call report_finding again with force_register=true.",
 					dup.Fingerprint, dup.FindingID, dup.NodeID, dup.NodeID),
 			}
+			if granted := grantOn(dup.NodeID); len(granted) > 0 {
+				res["capability_grants"] = granted
+			}
 			t.bindDuplicateTraffic(ctx, res, dup.FindingID, input.IntentID, a.Summary, refs)
 			raw, _ := json.Marshal(res)
 			return actool.Text(fmt.Sprintf("finding matched existing finding_id %d (node %d, fingerprint %s) — not registered again\n%s", dup.FindingID, dup.NodeID, dup.Fingerprint, raw)), nil
@@ -2016,6 +2076,9 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 					"To extend that finding, call update_finding_report with finding_id=%d (it addresses the NODE id, not the findings-table id). "+
 					"If the new evidence is in fact a distinct defect (different endpoint, parameter or root cause), call report_finding again with force_register=true.",
 					ans.DuplicateOf, ans.DuplicateOfNode, ans.DuplicateOfNode),
+			}
+			if granted := grantOn(ans.DuplicateOfNode); len(granted) > 0 {
+				res["capability_grants"] = granted
 			}
 			t.bindDuplicateTraffic(ctx, res, ans.DuplicateOf, input.IntentID, a.Summary, refs)
 			raw, _ := json.Marshal(res)
@@ -2032,6 +2095,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		if err != nil {
 			return actool.Errorf(err.Error()), nil
 		}
+		granted := grantOn(recorded.NodeID)
 		if t.notifyFinding != nil {
 			iid := input.IntentID
 			if iid <= 0 {
@@ -2052,7 +2116,9 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			*db.RecordedFinding
 			EvidenceStatus string `json:"evidence_status"`
 			EvidenceNote   string `json:"evidence_note,omitempty"`
-		}{RecordedFinding: recorded, EvidenceStatus: "bound"}
+
+			CapabilityGrants []map[string]any `json:"capability_grants,omitempty"`
+		}{RecordedFinding: recorded, EvidenceStatus: "bound", CapabilityGrants: granted}
 		if len(recorded.Traffic.Bindings) == 0 {
 			result.EvidenceStatus = "not_bound"
 			result.EvidenceNote = "Finding saved without bound traffic (recorded and visible, but cannot close a goal via prove_goal until verified traffic matching its asset is bound). Bind verified HTTP traffic via bind_finding_traffic or the findings page; for non-HTTP goals, prove the goal with an observed tool_output fact tied to a recorded tool_result or an operator_input fact backed by a recorded operator message. Do not create the finding again."
@@ -2127,6 +2193,7 @@ type factItem struct {
 	IntentID         json.RawMessage       `json:"intent_id"`
 	AssetIDs         []json.RawMessage     `json:"asset_ids"`
 	TestedAssetIDs   []json.RawMessage     `json:"tested_asset_ids"`
+	Grants           []capabilityGrant     `json:"grants"` // see grantFromFact
 }
 
 // Fact sources (#124, F4): where a fact's content came from, as declared by the
@@ -2492,6 +2559,7 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 			errs := map[string]string{}
 			var scopeWarnings []string
 			maxOpenCells := 0
+			var granted []map[string]any
 			for i, it := range items {
 				if isRouteExhaustionClaim(it.Summary + " " + it.Detail) {
 					claimTxt := it.Summary + " " + it.Detail + " " + it.Evidence
@@ -2506,6 +2574,11 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 					continue
 				}
 				ids[i] = id
+				intent := pid(it.IntentID)
+				if intent <= 0 {
+					intent = defaultIntent
+				}
+				granted = append(granted, t.grantFromFact(it.Grants, id, intent)...)
 				if negAudit.Warning != "" {
 					scopeWarnings = append(scopeWarnings, negAudit.Warning)
 					if negAudit.OpenCellsForClass > maxOpenCells {
@@ -2514,7 +2587,14 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 				}
 			}
 
-			return formatRecordFactResult(batch, ids, errs, scopeWarnings, maxOpenCells)
+			res, err := formatRecordFactResult(batch, ids, errs, scopeWarnings, maxOpenCells)
+			if err == nil && len(granted) > 0 {
+				raw, _ := json.Marshal(granted)
+				isError := res.IsError
+				res = actool.Text(res.Flatten() + "\ncapability grants: " + string(raw))
+				res.IsError = isError
+			}
+			return res, err
 		})
 }
 
