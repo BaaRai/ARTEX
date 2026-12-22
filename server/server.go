@@ -1045,6 +1045,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/knowledge/sources", perm.Authenticated, s.knowledgeSources)
 	s.handle(mux, "PATCH /api/knowledge/sources/{name}", perm.Authenticated, s.knowledgeSourceEnable)
 	s.handle(mux, "POST /api/knowledge/sources/{name}/sync", perm.Authenticated, s.knowledgeSyncNow)
+	s.handle(mux, "POST /api/knowledge/sync", perm.Authenticated, s.knowledgeSyncAll)
 	s.handle(mux, "GET /api/knowledge/search", perm.Authenticated, s.knowledgeSearch)
 	s.handle(mux, "GET /api/knowledge/graph", perm.Authenticated, s.knowledgeGraph)
 	s.handle(mux, "GET /api/knowledge/assets/{id}", perm.Authenticated, s.knowledgeAssetMatches)

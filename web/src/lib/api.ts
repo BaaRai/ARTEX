@@ -435,6 +435,7 @@ export const api = {
     patch<{ enabled: boolean }>(`/knowledge/sources/${encodeURIComponent(name)}`, { enabled }),
   knowledgeSync: (name: string) =>
     post<{ status: string; source: string }>(`/knowledge/sources/${encodeURIComponent(name)}/sync`, {}),
+  knowledgeSyncAll: () => post<{ status: string; sources: number }>("/knowledge/sync", {}),
   knowledgeSearch: (query: string, source = "") =>
     get<{ results: KnowledgeSearchResult[]; mode: string }>(
       `/knowledge/search?q=${encodeURIComponent(query)}&source=${encodeURIComponent(source)}`,

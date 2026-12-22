@@ -1,6 +1,6 @@
 # ARTEX Knowledge Intelligence
 
-ARTEX's knowledge base is part of its Go/PostgreSQL application. Large corpus work runs through the standalone `artex-ingest` binary, so startup and live agent runs do not download or parse multi-gigabyte archives.
+ARTEX's knowledge base is part of its Go/PostgreSQL application. The knowledge worker syncs the enabled Framework corpus sources sequentially at startup and refreshes them daily. The Knowledge page also has a **Sync all sources** action that enables and queues every registered source. Large archives run one at a time so they do not compete with each other for memory, disk bandwidth or database connections.
 
 ## Storage and retrieval
 
@@ -12,13 +12,13 @@ Search combines exact IDs and PostgreSQL full-text ranking with optional recipro
 - 8D Poincare coordinates represent known CWE parent paths. Hyperbolic distance ranks taxonomy neighbors when a CWE ID is supplied.
 - Optional 384-dimensional local embeddings are stored as pgvector `halfvec` and queried with cosine distance. They are an accelerator, not a requirement. Without a configured endpoint, exact-ID, full-text, Hilbert and available taxonomy search still work.
 
-Ollama or another OpenAI-compatible embeddings endpoint can be configured with `ARTEX_KNOWLEDGE_EMBEDDING_URL`, `ARTEX_KNOWLEDGE_EMBEDDING_MODEL`, and optional `ARTEX_KNOWLEDGE_EMBEDDING_API_KEY`. The model must emit 384 dimensions; Ollama's `all-minilm` is one fitting option. For a Compose deployment, use `http://host.docker.internal:11434/v1` when Ollama runs on the host. The offline importer backfills embeddings in bounded batches after an import; the server only embeds small live-feed updates and user queries. Query embedding failure falls back to the other retrieval channels.
+Ollama or another OpenAI-compatible embeddings endpoint can be configured with `ARTEX_KNOWLEDGE_EMBEDDING_URL`, `ARTEX_KNOWLEDGE_EMBEDDING_MODEL`, and optional `ARTEX_KNOWLEDGE_EMBEDDING_API_KEY`. The model must emit 384 dimensions; Ollama's `all-minilm` is one fitting option. For a Compose deployment, use `http://host.docker.internal:11434/v1` when Ollama runs on the host. Imports backfill embeddings in bounded batches when configured; the no-embedding path remains fully searchable. Query embedding failure falls back to the other retrieval channels.
 
 The Compose PostgreSQL image includes pgvector. A separate PostgreSQL installation without the extension still supports the no-model search paths; vector columns and indexes are created only when pgvector is available.
 
 ## Sources and ingestion
 
-ARTEX registers the Framework corpus sources: OSV, CWE, CVE List V5, Nuclei templates, ExploitDB, Phrack, OWASP Cheat Sheets, WSTG, ASVS, Top 10, MASTG, CISA advisories, Intel SDM, SSLBL, Feodo C2 and ESET malware IOCs. Embedded ATT&CK/WSTG/CWE and live KEV/EPSS feeds remain available as well. Large sources stay disabled for live sync and are imported explicitly by the operator.
+ARTEX registers the Framework corpus sources: OSV, CWE, CVE List V5, Nuclei templates, ExploitDB, Phrack, OWASP Cheat Sheets, WSTG, ASVS, Top 10, MASTG, CISA advisories, Intel SDM, SSLBL, Feodo C2 and ESET malware IOCs. Embedded ATT&CK/WSTG/CWE and live KEV/EPSS feeds remain available as well. Fresh installations enable and sync these sources automatically. Existing installations can use **Sync all sources** to enable and import the full catalog. The first pass can download multiple gigabytes and may take a while; progress and errors are shown per source.
 
 Build the importer:
 
@@ -30,7 +30,7 @@ Import a staged source directory or supported archive:
 
 ```powershell
 ./artex-ingest.exe -source cvelist -path C:/data/cvelistV5/cves
-./artex-ingest.exe -source cwe -path C:/data/cwec_latest.xml.zip
+./artex-ingest.exe -source cwe-latest -path C:/data/cwec_latest.xml.zip
 ./artex-ingest.exe -source exploitdb -path C:/data/exploitdb-main.tar.gz
 ./artex-ingest.exe -source cvelist -fetch
 ./artex-ingest.exe -source intel-sdm -fetch
@@ -52,7 +52,7 @@ docker compose exec artex /app/artex-ingest -source cvelist -path /tmp/cvelistV5
 
 For a host-installed importer, set `ARTEX_PG_HOST`, `ARTEX_PG_PORT`, `ARTEX_PG_USER`, `ARTEX_PG_PASSWORD`, `ARTEX_PG_DBNAME`, and `ARTEX_PG_SSLMODE` to the PostgreSQL connection values before running it. A Compose deployment requires a deliberate host port mapping to use the host-installed command; otherwise use `docker compose exec` above.
 
-`-fetch` downloads only the registered HTTPS URL, follows only source-specific HTTPS redirects, and enforces the catalog byte limit. The same command stages one downloaded corpus at a time and removes the temporary archive afterward. OSV's multi-million-entry ZIP must be expanded first and imported with `-path` to avoid retaining its ZIP directory in memory. Phrack exposes an index of tarballs, so download those tarballs to a directory and pass that directory with `-path`. CISA `-fetch` imports the RSS items and follows up to 40 advisory pages at one request per second; staged RSS imports only index the feed records.
+`-fetch` downloads only the registered HTTPS URL, follows only source-specific HTTPS redirects, and enforces the catalog byte limit. The Knowledge page worker stages one downloaded corpus at a time and removes temporary data afterward. OSV's multi-million-entry ZIP is expanded to disk before import to avoid retaining its ZIP directory in memory. Phrack's index is followed to fetch each issue archive. CISA sync imports the RSS items and follows up to 40 advisory pages at one request per second; staged RSS imports only index the feed records.
 
 Supported inputs include CVE JSON 5, OSV JSON, CWE XML, ExploitDB CSV and inert artifact references, Nuclei YAML, OWASP-style Markdown, Phrack text, generic text/HTML, IOC CSV, ESET MISP/IOC files, CISA RSS/HTML and Intel SDM PDF. PDF text extraction uses Poppler's `pdftotext`; the Docker image includes `poppler-utils`, and host installs need Poppler on PATH. Source files are stored as provenance-bearing documents, and exploit/template artifacts are not executed.
 
@@ -64,4 +64,4 @@ Passive recon creates low-confidence, source-backed CVE suggestions when a recog
 
 ## Current limits
 
-The corpus is not pre-populated in a fresh ARTEX database. Operators choose which sources to import and need sufficient disk space for the selected data. Source refresh uses a new generation and only promotes it after a complete import. The importer records exploit and template provenance; it does not automatically adapt or execute those artifacts. Vector retrieval is optional and requires an OpenAI-compatible 384-dimensional local embedding endpoint; the non-vector retrieval paths work without one.
+The first full corpus sync needs sufficient disk space for the selected sources, including the expanded OSV archive. Source refresh uses a new generation and only promotes it after a complete import. The importer records exploit and template provenance; it does not automatically adapt or execute those artifacts. Vector retrieval is optional and requires an OpenAI-compatible 384-dimensional local embedding endpoint; the non-vector retrieval paths work without one.

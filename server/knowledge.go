@@ -122,7 +122,7 @@ func (s *Server) seedKnowledge(ctx context.Context) error {
 		if embeddedNames[spec.Name] {
 			continue
 		}
-		if err = store.EnsureSource(ctx, db.KnowledgeSource{Name: spec.Name, Kind: spec.Kind, URL: spec.URL, LicenseNote: spec.License, Enabled: false}); err != nil {
+		if err = store.EnsureSource(ctx, db.KnowledgeSource{Name: spec.Name, Kind: spec.Kind, URL: spec.URL, LicenseNote: spec.License, Enabled: spec.Enabled}); err != nil {
 			return err
 		}
 	}
@@ -202,6 +202,15 @@ func (s *Server) syncKnowledgeLocked(ctx context.Context, name string) error {
 		}
 	}
 	if spec == nil {
+		for _, v := range knowledge.CatalogSources() {
+			if v.Name == name {
+				x := v
+				spec = &x
+				break
+			}
+		}
+	}
+	if spec == nil {
 		return fmt.Errorf("source %q cannot be synced", name)
 	}
 	enabled := false
@@ -214,9 +223,28 @@ func (s *Server) syncKnowledgeLocked(ctx context.Context, name string) error {
 	if !enabled {
 		return fmt.Errorf("source %q is disabled", name)
 	}
+	if spec.Kind == "embedded" {
+		return fmt.Errorf("embedded source %q is already stored locally", name)
+	}
 	gen, err := store.BeginSync(ctx, name)
 	if err != nil {
 		return err
+	}
+	if _, catalog := catalogSource(name); catalog {
+		sink := knowledgeSink{store: store, generation: gen, embedder: s.knowledgeEmbedder}
+		if _, err = knowledge.ImportCatalog(ctx, *spec, &sink); err != nil {
+			_ = store.FailSync(context.Background(), name, gen, err.Error(), false)
+			return err
+		}
+		if err = sink.Flush(ctx); err != nil {
+			_ = store.FailSync(context.Background(), name, gen, err.Error(), false)
+			return err
+		}
+		if err = store.CompleteSync(ctx, name, gen, ""); err != nil {
+			_ = store.FailSync(context.Background(), name, gen, err.Error(), false)
+			return err
+		}
+		return nil
 	}
 	fetch := knowledge.NewSourceFetcher()
 	sink := knowledgeSink{store: store, generation: gen, embedder: s.knowledgeEmbedder}
@@ -239,6 +267,26 @@ func (s *Server) syncKnowledgeLocked(ctx context.Context, name string) error {
 		return err
 	}
 	return nil
+}
+
+func catalogSource(name string) (knowledge.SourceSpec, bool) {
+	for _, spec := range knowledge.CatalogSources() {
+		if spec.Name == name {
+			return spec, true
+		}
+	}
+	return knowledge.SourceSpec{}, false
+}
+
+// syncKnowledgeSources runs enabled sources one at a time. Several catalog
+// archives are multi-gigabyte downloads, so parallel imports would compete for
+// disk bandwidth, database connections and memory.
+func (s *Server) syncKnowledgeSources(ctx context.Context, names []string) {
+	for _, name := range names {
+		if err := s.syncKnowledge(ctx, name); err != nil {
+			log.Printf("[knowledge] sync %s: %v", name, err)
+		}
+	}
 }
 
 func (s *Server) runKnowledgeSync(ctx context.Context) {
@@ -267,21 +315,17 @@ func (s *Server) refreshKnowledgeFeeds(ctx context.Context) {
 		return
 	}
 	now := time.Now().UTC()
-	for _, name := range []string{"kev", "epss"} {
-		due := false
-		for _, src := range sources {
-			if src.Name == name && src.Enabled && (src.LastSyncState != "complete" || src.LastSyncAt == nil || now.Sub(*src.LastSyncAt) >= 23*time.Hour) {
-				due = true
-				break
-			}
+	var due []string
+	for _, src := range sources {
+		if !src.Enabled || src.Kind == "embedded" || src.LastSyncState == "running" {
+			continue
 		}
-		if due {
-			go func(n string) {
-				if err := s.syncKnowledge(ctx, n); err != nil {
-					log.Printf("[knowledge] scheduled %s sync: %v", n, err)
-				}
-			}(name)
+		if src.LastSyncState != "complete" || src.LastSyncAt == nil || now.Sub(*src.LastSyncAt) >= 23*time.Hour {
+			due = append(due, src.Name)
 		}
+	}
+	if len(due) > 0 {
+		go s.syncKnowledgeSources(ctx, due)
 	}
 }
 
@@ -321,8 +365,11 @@ func (s *Server) knowledgeSyncNow(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
+	if _, ok := catalogSource(name); ok {
+		known = true
+	}
 	if !known {
-		writeErr(w, http.StatusConflict, "this source is imported offline with artex-ingest")
+		writeErr(w, http.StatusConflict, "unknown or embedded knowledge source")
 		return
 	}
 	sources, err := s.m.pg.Knowledge().ListSources(r.Context())
@@ -354,6 +401,32 @@ func (s *Server) knowledgeSyncNow(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	writeJSON(w, 202, map[string]string{"status": "queued", "source": name})
+}
+
+func (s *Server) knowledgeSyncAll(w http.ResponseWriter, r *http.Request) {
+	store := s.m.pg.Knowledge()
+	sources, err := store.ListSources(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	names := make([]string, 0, len(sources))
+	for _, source := range sources {
+		if source.Kind == "embedded" {
+			continue
+		}
+		if _, err := store.SetSourceEnabled(r.Context(), source.Name, true); err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		names = append(names, source.Name)
+	}
+	if len(names) == 0 {
+		writeJSON(w, http.StatusAccepted, map[string]any{"status": "complete", "sources": 0})
+		return
+	}
+	go s.syncKnowledgeSources(s.ctx, names)
+	writeJSON(w, http.StatusAccepted, map[string]any{"status": "queued", "sources": len(names)})
 }
 func (s *Server) knowledgeSearch(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query().Get("q")

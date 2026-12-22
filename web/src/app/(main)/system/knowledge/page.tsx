@@ -153,6 +153,16 @@ export default function KnowledgePage() {
     }
   }
 
+  async function syncAll() {
+    try {
+      const result = await api.knowledgeSyncAll();
+      toast.success(`Queued all ${result.sources} downloadable knowledge sources`);
+      window.setTimeout(() => void refresh(), 1500);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Could not start full knowledge sync");
+    }
+  }
+
   async function toggle(source: KnowledgeSource, enabled: boolean) {
     try {
       await api.knowledgeSetSourceEnabled(source.name, enabled);
@@ -172,10 +182,16 @@ export default function KnowledgePage() {
             text with structural neighbors and optional local embeddings.
           </p>
         </div>
-        <Button variant="outline" onClick={() => void refresh()} disabled={busy}>
-          <RefreshCw className={`me-2 size-4 ${busy ? "animate-spin" : ""}`} />
-          Refresh
-        </Button>
+        <div className="flex gap-2">
+          <Button onClick={() => void syncAll()} disabled={busy}>
+            <RefreshCw className="me-2 size-4" />
+            Sync all sources
+          </Button>
+          <Button variant="outline" onClick={() => void refresh()} disabled={busy}>
+            <RefreshCw className={`me-2 size-4 ${busy ? "animate-spin" : ""}`} />
+            Refresh
+          </Button>
+        </div>
       </div>
       <form onSubmit={(e) => void search(e)} className="flex gap-2">
         <div className="relative max-w-2xl flex-1">
@@ -236,7 +252,8 @@ export default function KnowledgePage() {
           <CardHeader>
             <CardTitle className="text-base">Sources</CardTitle>
             <CardDescription>
-              Embedded taxonomies, live feeds and the larger sources imported with artex-ingest.
+              Sync all enables and imports the registered vulnerability, exploit, IOC and guidance sources. Large
+              archives run one at a time and can take a while.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-2">
@@ -248,7 +265,7 @@ export default function KnowledgePage() {
                     <span className="font-medium">{s.name}</span>
                   </div>
                   <Badge variant={s.active_generation ? "secondary" : "outline"}>
-                    {s.active_generation ? s.last_sync_state || "ready" : sourceStateLabel(s.kind)}
+                    {s.last_sync_state || (s.active_generation ? "ready" : sourceStateLabel(s.kind))}
                   </Badge>
                   <Switch
                     checked={s.enabled}
@@ -262,9 +279,9 @@ export default function KnowledgePage() {
                 </div>
                 <div className="mt-3 flex items-center justify-between">
                   <span className="truncate pe-2 text-muted-foreground text-xs">
-                    {s.schedule || (s.kind === "embedded" ? "Embedded" : "Offline import: artex-ingest")}
+                    {s.schedule || (s.kind === "embedded" ? "Bundled taxonomy" : "Manual or full sync")}
                   </span>
-                  {(s.kind === "kev-json" || s.kind === "epss-csv") && (
+                  {s.kind !== "embedded" && (
                     <Button size="sm" variant="outline" disabled={!s.enabled} onClick={() => void sync(s.name)}>
                       <RefreshCw className="me-1.5 size-3.5" />
                       Sync

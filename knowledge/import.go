@@ -29,6 +29,43 @@ import (
 const importFileLimit = 16 << 20
 const maxPDFBytes = 64 << 20
 
+// ImportCatalog downloads and imports one fixed, registered Framework-style
+// source. Large OSV archives are expanded to disk first so millions of ZIP
+// entries are not retained in memory while records are streamed to the store.
+func ImportCatalog(ctx context.Context, spec SourceSpec, sink RecordSink) (int64, error) {
+	if spec.Name == "phrack" {
+		path, cleanup, err := DownloadPhrackArchives(ctx, spec)
+		if err != nil {
+			return 0, err
+		}
+		defer cleanup()
+		return ImportPath(ctx, spec, path, sink)
+	}
+	archive, cleanup, err := CatalogDownload(ctx, spec)
+	if err != nil {
+		return 0, err
+	}
+	defer cleanup()
+	if spec.Name == "cisa-advisories" {
+		return ImportCISAAdvisories(ctx, archive, sink)
+	}
+	if spec.Name != "osv" {
+		return ImportPath(ctx, spec, archive, sink)
+	}
+	// unzip streams each entry to disk; zip.OpenReader would allocate a central
+	// directory entry for every one of OSV's millions of records.
+	dir, err := os.MkdirTemp("", "artex-osv-*")
+	if err != nil {
+		return 0, err
+	}
+	defer os.RemoveAll(dir)
+	cmd := exec.CommandContext(ctx, "unzip", "-q", "-o", archive, "-d", dir)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		return 0, fmt.Errorf("expand OSV archive: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+	return ImportPath(ctx, spec, dir, sink)
+}
+
 // ImportPath streams an operator-staged archive or extracted repository into a
 // versioned RecordSink. It indexes source text and metadata only; it never runs
 // an exploit, template, script, or payload.
@@ -675,6 +712,7 @@ func ImportCISAAdvisories(ctx context.Context, feedPath string, sink RecordSink)
 		if reqErr != nil {
 			continue
 		}
+		req.Header.Set("User-Agent", "the-framework-kb/0.1")
 		resp, reqErr := client.Do(req)
 		if reqErr != nil {
 			continue

@@ -8,9 +8,12 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"golang.org/x/net/html"
 )
 
 // CatalogDownload fetches one fixed, registered corpus URL to a bounded temp
@@ -35,7 +38,13 @@ func CatalogDownload(ctx context.Context, spec SourceSpec) (string, func(), erro
 	if err != nil {
 		return "", nil, err
 	}
-	req.Header.Set("User-Agent", "ARTEX-Knowledge-Ingest/1.0")
+	userAgent := "ARTEX-Knowledge-Ingest/1.0"
+	if spec.Name == "cisa-advisories" {
+		// CISA's feed rejects generic client identifiers; use the same crawler
+		// identity as THE FRAMEWORK's source worker.
+		userAgent = "the-framework-kb/0.1"
+	}
+	req.Header.Set("User-Agent", userAgent)
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", nil, fmt.Errorf("download %s: %w", spec.Name, err)
@@ -82,7 +91,7 @@ func CatalogDownload(ctx context.Context, spec SourceSpec) (string, func(), erro
 
 var catalogHosts = map[string]map[string]bool{
 	"osv":               {"storage.googleapis.com": true},
-	"cwe":               {"cwe.mitre.org": true},
+	"cwe-latest":        {"cwe.mitre.org": true},
 	"cvelist":           {"github.com": true, "codeload.github.com": true},
 	"nuclei-templates":  {"github.com": true, "codeload.github.com": true},
 	"exploitdb":         {"gitlab.com": true},
@@ -96,4 +105,93 @@ var catalogHosts = map[string]map[string]bool{
 	"sslbl":             {"sslbl.abuse.ch": true},
 	"feodo-c2":          {"feodotracker.abuse.ch": true},
 	"eset-malware-ioc":  {"github.com": true, "codeload.github.com": true},
+	"phrack":            {"archives.phrack.org": true},
+}
+
+// DownloadPhrackArchives follows the archive index used by THE FRAMEWORK and
+// stages every linked issue archive under a single bounded temporary directory.
+func DownloadPhrackArchives(ctx context.Context, spec SourceSpec) (string, func(), error) {
+	indexPath, removeIndex, err := CatalogDownload(ctx, spec)
+	if err != nil {
+		return "", nil, err
+	}
+	defer removeIndex()
+	raw, err := os.ReadFile(indexPath)
+	if err != nil {
+		return "", nil, err
+	}
+	root, err := html.Parse(strings.NewReader(string(raw)))
+	if err != nil {
+		return "", nil, fmt.Errorf("parse Phrack archive index: %w", err)
+	}
+	base, _ := url.Parse(spec.URL)
+	seen := map[string]bool{}
+	var urls []*url.URL
+	var walk func(*html.Node)
+	walk = func(node *html.Node) {
+		if node.Type == html.ElementNode && node.Data == "a" {
+			for _, attr := range node.Attr {
+				if attr.Key != "href" {
+					continue
+				}
+				candidate, parseErr := url.Parse(strings.TrimSpace(attr.Val))
+				if parseErr != nil {
+					continue
+				}
+				candidate = base.ResolveReference(candidate)
+				name := strings.ToLower(path.Base(candidate.Path))
+				if candidate.Scheme != "https" || candidate.Hostname() != "archives.phrack.org" || !strings.HasPrefix(name, "phrack") || !(strings.HasSuffix(name, ".tar.gz") || strings.HasSuffix(name, ".tgz")) || seen[candidate.String()] {
+					continue
+				}
+				seen[candidate.String()] = true
+				urls = append(urls, candidate)
+			}
+		}
+		for child := node.FirstChild; child != nil; child = child.NextSibling {
+			walk(child)
+		}
+	}
+	walk(root)
+	if len(urls) == 0 {
+		return "", nil, errors.New("Phrack archive index contained no issue archives")
+	}
+	dir, err := os.MkdirTemp("", "artex-phrack-*")
+	if err != nil {
+		return "", nil, err
+	}
+	cleanup := func() { _ = os.RemoveAll(dir) }
+	var total int64
+	for _, archiveURL := range urls {
+		if err := ctx.Err(); err != nil {
+			cleanup()
+			return "", nil, err
+		}
+		remaining := spec.MaxBytes - total
+		if remaining <= 0 {
+			cleanup()
+			return "", nil, errors.New("Phrack archives exceed the total byte limit")
+		}
+		archiveSpec := spec
+		archiveSpec.URL = archiveURL.String()
+		archiveSpec.MaxBytes = remaining
+		archivePath, removeArchive, downloadErr := CatalogDownload(ctx, archiveSpec)
+		if downloadErr != nil {
+			cleanup()
+			return "", nil, downloadErr
+		}
+		info, statErr := os.Stat(archivePath)
+		if statErr != nil {
+			removeArchive()
+			cleanup()
+			return "", nil, statErr
+		}
+		total += info.Size()
+		destination := filepath.Join(dir, filepath.Base(archiveURL.Path))
+		if renameErr := os.Rename(archivePath, destination); renameErr != nil {
+			removeArchive()
+			cleanup()
+			return "", nil, renameErr
+		}
+	}
+	return dir, cleanup, nil
 }

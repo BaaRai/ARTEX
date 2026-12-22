@@ -46,27 +46,26 @@ func DefaultDynamicSources() []SourceSpec {
 	}
 }
 
-// CatalogSources mirrors the large curated corpus used by THE FRAMEWORK. Large
-// archives and repositories are operator-staged and imported with artex-ingest;
-// they are deliberately not downloaded by ARTEX's live agent server.
+// CatalogSources mirrors THE FRAMEWORK's curated security corpus. Large
+// sources are streamed through the same sequential sync worker as live feeds.
 func CatalogSources() []SourceSpec {
 	return []SourceSpec{
-		{Name: "osv", Kind: "osv-json", URL: "https://storage.googleapis.com/osv-vulnerabilities/all.zip", Enabled: false, MaxBytes: 6 << 30},
-		{Name: "cwe", Kind: "cwe-xml", URL: "https://cwe.mitre.org/data/xml/cwec_latest.xml.zip", Enabled: false, MaxBytes: 128 << 20},
-		{Name: "cvelist", Kind: "cve-json5", URL: "https://github.com/CVEProject/cvelistV5/archive/refs/heads/main.tar.gz", Enabled: false, MaxBytes: 4 << 30},
-		{Name: "nuclei-templates", Kind: "yaml-tree", URL: "https://github.com/projectdiscovery/nuclei-templates/archive/refs/heads/main.tar.gz", Enabled: false, MaxBytes: 2 << 30},
-		{Name: "exploitdb", Kind: "exploitdb-csv", URL: "https://gitlab.com/exploit-database/exploitdb/-/archive/main/exploitdb-main.tar.gz", Enabled: false, MaxBytes: 2 << 30},
-		{Name: "phrack", Kind: "text-tree", URL: "https://archives.phrack.org/tgz/", Enabled: false, MaxBytes: 2 << 30},
-		{Name: "owasp-cheatsheets", Kind: "markdown-tree", URL: "https://github.com/OWASP/CheatSheetSeries/archive/refs/heads/master.tar.gz", License: "CC-BY-SA-4.0", Enabled: false, MaxBytes: 512 << 20},
-		{Name: "owasp-wstg", Kind: "markdown-tree", URL: "https://github.com/OWASP/wstg/archive/refs/heads/master.tar.gz", License: "CC-BY-SA-4.0", Enabled: false, MaxBytes: 512 << 20},
-		{Name: "owasp-asvs", Kind: "markdown-tree", URL: "https://github.com/OWASP/ASVS/archive/refs/heads/master.tar.gz", License: "CC-BY-SA-4.0", Enabled: false, MaxBytes: 512 << 20},
-		{Name: "owasp-top10", Kind: "markdown-tree", URL: "https://github.com/OWASP/Top10/archive/refs/heads/master.tar.gz", License: "CC-BY-SA-4.0", Enabled: false, MaxBytes: 512 << 20},
-		{Name: "owasp-mastg", Kind: "markdown-tree", URL: "https://github.com/OWASP/mastg/archive/refs/heads/master.tar.gz", License: "CC-BY-SA-4.0", Enabled: false, MaxBytes: 512 << 20},
-		{Name: "cisa-advisories", Kind: "cisa-rss", URL: "https://www.cisa.gov/cybersecurity-advisories/all.xml", Enabled: false, MaxBytes: 8 << 20},
-		{Name: "intel-sdm", Kind: "pdf-text", URL: "https://cdrdv2.intel.com/v1/dl/getContent/671200", Enabled: false, MaxBytes: 64 << 20},
-		{Name: "sslbl", Kind: "ioc-csv", URL: "https://sslbl.abuse.ch/blacklist/sslblacklist.csv", License: "CC0-1.0", Enabled: false, MaxBytes: 512 << 20},
-		{Name: "feodo-c2", Kind: "ioc-csv", URL: "https://feodotracker.abuse.ch/downloads/ipblocklist_aggressive.csv", License: "CC0-1.0", Enabled: false, MaxBytes: 64 << 20},
-		{Name: "eset-malware-ioc", Kind: "misp-tree", URL: "https://github.com/eset/malware-ioc/archive/refs/heads/master.tar.gz", License: "BSD-2-Clause", Enabled: false, MaxBytes: 2 << 30},
+		{Name: "osv", Kind: "osv-json", URL: "https://storage.googleapis.com/osv-vulnerabilities/all.zip", Enabled: true, MaxBytes: 6 << 30},
+		{Name: "cwe-latest", Kind: "cwe-xml", URL: "https://cwe.mitre.org/data/xml/cwec_latest.xml.zip", Enabled: true, MaxBytes: 128 << 20},
+		{Name: "cvelist", Kind: "cve-json5", URL: "https://github.com/CVEProject/cvelistV5/archive/refs/heads/main.tar.gz", Enabled: true, MaxBytes: 4 << 30},
+		{Name: "nuclei-templates", Kind: "yaml-tree", URL: "https://github.com/projectdiscovery/nuclei-templates/archive/refs/heads/main.tar.gz", Enabled: true, MaxBytes: 2 << 30},
+		{Name: "exploitdb", Kind: "exploitdb-csv", URL: "https://gitlab.com/exploit-database/exploitdb/-/archive/main/exploitdb-main.tar.gz", Enabled: true, MaxBytes: 2 << 30},
+		{Name: "phrack", Kind: "text-tree", URL: "https://archives.phrack.org/tgz/", Enabled: true, MaxBytes: 2 << 30},
+		{Name: "owasp-cheatsheets", Kind: "markdown-tree", URL: "https://github.com/OWASP/CheatSheetSeries/archive/refs/heads/master.tar.gz", License: "CC-BY-SA-4.0", Enabled: true, MaxBytes: 512 << 20},
+		{Name: "owasp-wstg", Kind: "markdown-tree", URL: "https://github.com/OWASP/wstg/archive/refs/heads/master.tar.gz", License: "CC-BY-SA-4.0", Enabled: true, MaxBytes: 512 << 20},
+		{Name: "owasp-asvs", Kind: "markdown-tree", URL: "https://github.com/OWASP/ASVS/archive/refs/heads/master.tar.gz", License: "CC-BY-SA-4.0", Enabled: true, MaxBytes: 512 << 20},
+		{Name: "owasp-top10", Kind: "markdown-tree", URL: "https://github.com/OWASP/Top10/archive/refs/heads/master.tar.gz", License: "CC-BY-SA-4.0", Enabled: true, MaxBytes: 512 << 20},
+		{Name: "owasp-mastg", Kind: "markdown-tree", URL: "https://github.com/OWASP/mastg/archive/refs/heads/master.tar.gz", License: "CC-BY-SA-4.0", Enabled: true, MaxBytes: 512 << 20},
+		{Name: "cisa-advisories", Kind: "cisa-rss", URL: "https://www.cisa.gov/cybersecurity-advisories/all.xml", Enabled: true, MaxBytes: 8 << 20},
+		{Name: "intel-sdm", Kind: "pdf-text", URL: "https://cdrdv2.intel.com/v1/dl/getContent/671200", Enabled: true, MaxBytes: 64 << 20},
+		{Name: "sslbl", Kind: "ioc-csv", URL: "https://sslbl.abuse.ch/blacklist/sslblacklist.csv", License: "CC0-1.0", Enabled: true, MaxBytes: 512 << 20},
+		{Name: "feodo-c2", Kind: "ioc-csv", URL: "https://feodotracker.abuse.ch/downloads/ipblocklist_aggressive.csv", License: "CC0-1.0", Enabled: true, MaxBytes: 64 << 20},
+		{Name: "eset-malware-ioc", Kind: "misp-tree", URL: "https://github.com/eset/malware-ioc/archive/refs/heads/master.tar.gz", License: "BSD-2-Clause", Enabled: true, MaxBytes: 2 << 30},
 	}
 }
 
