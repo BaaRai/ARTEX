@@ -568,10 +568,16 @@ func factOnlyBlock(ts *db.ExplorationStore, env dataEnvelope) string {
 	if ts == nil {
 		return ""
 	}
-	rows, err := ts.FactOnlyIntents(0)
-	if err != nil || len(rows) == 0 {
+	// More rows than shown, so that dropping some does not hide older ones.
+	rows, err := ts.FactOnlyIntents(50)
+	if err != nil {
 		return ""
 	}
+	rows = withoutCheckpointOnly(ts, rows)
+	if len(rows) == 0 {
+		return ""
+	}
+	rows = rows[:min(len(rows), 10)]
 	var b strings.Builder
 	var list strings.Builder
 	b.WriteString("\n\n[Proved but not registered: ")
@@ -690,7 +696,7 @@ func plannerSystem(goal, dataDir, workDir string) string {
 
 func plannerSystemWithMode(goal, dataDir, workDir string, compact bool) string {
 	body := renderSystem("planner", plannerDefaultTmpl, PlannerVars{Goal: goal, DataDir: dataDir, Now: nowStr()})
-	return body + plannerCompactSystemNote(compact) + untrustedDataRules + plannerPlatformVoiceRule + artifactSpec(workDir) + noiseProfileBlock()
+	return body + plannerCompactSystemNote(compact) + untrustedDataRules + plannerPlatformVoiceRule + plannerUnlockedChainsRule + artifactSpec(workDir) + noiseProfileBlock()
 }
 
 // Plan runs one planning round. emit, if non-nil, receives the planner's execution

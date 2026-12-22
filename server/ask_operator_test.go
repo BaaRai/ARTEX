@@ -535,3 +535,44 @@ func TestAskOperatorEnvHandoffGuidance(t *testing.T) {
 		}
 	}
 }
+
+// On a task in Turbo mode nobody answers a question: ask_operator says so and
+// leaves the intent and the task as they are, instead of pausing an intent that
+// only the planner's next heartbeat would look at again.
+func TestAskOperatorDoesNotPauseATurboTask(t *testing.T) {
+	_, s, task := newSandboxPauseTestTask(t)
+	ctx := agent.WithRunInfo(context.Background(), agent.RunInfo{TaskID: mustTaskID(t, task.ID), IntentID: 4242})
+	tool := s.toolAskOperator()
+	input := json.RawMessage(`{"question":"run: curl -sI https://target.test and paste the status line","image_path":"missing.png"}`)
+
+	task.turbo.Store(true)
+	res, err := tool.Call(ctx, input, nil)
+	if err != nil || res.IsError {
+		t.Fatalf("ask_operator on a Turbo task: err=%v result=%q", err, res.Flatten())
+	}
+	if got := res.Flatten(); got != askOperatorTurboReply {
+		t.Fatalf("ask_operator on a Turbo task answered %q, want the Turbo reply", got)
+	}
+	if task.lifecycleSnapshot().Paused || s.engine.IsPaused(task.ID) {
+		t.Fatal("ask_operator paused a Turbo task")
+	}
+
+	// Without Turbo the same call takes the operator path: it reads the image
+	// first, which this run directory does not hold.
+	task.turbo.Store(false)
+	res, err = tool.Call(ctx, input, nil)
+	if err != nil || !res.IsError || res.Flatten() == askOperatorTurboReply {
+		t.Fatalf("ask_operator without Turbo: err=%v isError=%v result=%q, want the image error of the operator path", err, res.IsError, res.Flatten())
+	}
+}
+
+func TestAskOperatorTurboReplyAsksForABlockedFact(t *testing.T) {
+	for _, want := range []string{"Turbo", "not paused", "do not try to work around", "record_fact", "outcome blocked", "revisit_condition"} {
+		if !strings.Contains(askOperatorTurboReply, want) {
+			t.Errorf("Turbo reply does not say %q: %s", want, askOperatorTurboReply)
+		}
+	}
+	if desc := (&Server{}).toolAskOperator().Description(); !strings.Contains(desc, "Turbo") {
+		t.Errorf("ask_operator description does not mention Turbo: %s", desc)
+	}
+}

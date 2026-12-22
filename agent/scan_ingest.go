@@ -367,6 +367,8 @@ func (s *scanIngest) addNmapHost(h nmapHost) {
 		port  int
 	}]bool{}
 	filteredCount, reachedCount, unreachCount := 0, 0, 0
+	closedCount := 0
+	var closed []string
 	reasonSet := map[string]struct{}{}
 	rawReasonSet := map[string]struct{}{}
 	recordFilteredReason := func(raw string, count int) {
@@ -404,6 +406,12 @@ func (s *scanIngest) addNmapHost(h nmapHost) {
 		seenPorts[pk] = true
 		if isReachedNmapState(p.State.State) {
 			reachedCount = clampNmapAdd(reachedCount, 1)
+			if p.State.State == "closed" {
+				closedCount = clampNmapAdd(closedCount, 1)
+				if len(closed) < 50 {
+					closed = append(closed, fmt.Sprintf("%d/%s", port, p.Proto))
+				}
+			}
 			continue
 		}
 		if isFilteredNmapState(p.State.State) {
@@ -438,6 +446,9 @@ func (s *scanIngest) addNmapHost(h nmapHost) {
 		}
 		if isReachedNmapState(ep.State) {
 			reachedCount = clampNmapAdd(reachedCount, ep.Count)
+			if ep.State == "closed" {
+				closedCount = clampNmapAdd(closedCount, ep.Count)
+			}
 			continue
 		}
 		if !isFilteredNmapState(ep.State) {
@@ -470,6 +481,15 @@ func (s *scanIngest) addNmapHost(h nmapHost) {
 			detail["raw_filtered_reasons"] = rawReasons
 		}
 	}
+	if closedCount > 0 {
+		// Keep the refusal evidence in the fact: without it a scan that
+		// proved ports closed collapses into the same "0 open ports"
+		// fact as one that proved nothing.
+		detail["closed_ports"] = closedCount
+		if len(closed) > 0 {
+			detail["closed_port_list"] = closed
+		}
+	}
 	inconclusive := len(list) == 0 && reachedCount == 0 && unreachCount > 0
 	// A host yields its IP asset, one service asset per open port and its
 	// fact (or just the inconclusive fact); reserve them together so a host
@@ -498,14 +518,34 @@ func (s *scanIngest) addNmapHost(h nmapHost) {
 		summary = fmt.Sprintf("nmap: host %s scan inconclusive (0 open ports; %d filtered%s)", ip, filteredCount, reasonSuffix)
 	} else {
 		s.Assets = append(s.Assets, assetInputItem{Type: "ip", IP: ip, BoundDomains: bound, OpenPorts: open})
-		s.note("hosts", fmt.Sprintf("%s (%d open ports)", ip, len(list)))
+		if closedCount > 0 {
+			s.note("hosts", fmt.Sprintf("%s (%d open ports, %d closed)", ip, len(list), closedCount))
+		} else {
+			s.note("hosts", fmt.Sprintf("%s (%d open ports)", ip, len(list)))
+		}
 		shown := list
 		if len(shown) > 50 {
 			shown = shown[:50]
 		}
-		summary = fmt.Sprintf("nmap: host %s has %d open ports: %s", ip, len(list), strings.Join(shown, ", "))
+		summary = fmt.Sprintf("nmap: host %s has %d open ports", ip, len(list))
+		if len(shown) > 0 {
+			summary += ": " + strings.Join(shown, ", ")
+		}
 		if len(list) > len(shown) {
 			summary += fmt.Sprintf(" and %d more", len(list)-len(shown))
+		}
+		if closedCount > 0 {
+			summary += fmt.Sprintf("; %d closed", closedCount)
+			shownClosed := closed
+			if len(shownClosed) > 10 {
+				shownClosed = shownClosed[:10]
+			}
+			if len(shownClosed) > 0 {
+				summary += ": " + strings.Join(shownClosed, ", ")
+			}
+			if closedCount > len(shownClosed) && len(shownClosed) > 0 {
+				summary += fmt.Sprintf(" and %d more", closedCount-len(shownClosed))
+			}
 		}
 	}
 	detail["ports"] = ports

@@ -129,6 +129,7 @@ func handleMCPToolsListError(
 
 type taskMCPClient struct {
 	runner        sandbox.MCPRunner
+	executor      *agent.SandboxExecutor
 	taskID        string
 	name          string
 	timeout       int
@@ -156,7 +157,7 @@ func connectTaskMCP(ctx context.Context, m *db.MCPServer) (mcpClient, error) {
 	if timeout > sandbox.MaxTimeoutMS-10000 {
 		timeout = sandbox.MaxTimeoutMS - 10000
 	}
-	return &taskMCPClient{runner: r, taskID: info.TaskID, name: m.Name, timeout: timeout, onUnavailable: ex.OnUnavailable}, nil
+	return &taskMCPClient{runner: r, executor: ex, taskID: info.TaskID, name: m.Name, timeout: timeout, onUnavailable: ex.OnUnavailable}, nil
 }
 
 // The runner owns the persistent container; an individual agent run cannot
@@ -185,6 +186,9 @@ func (c *taskMCPClient) request(ctx context.Context, req sandbox.MCPRequest) (sa
 	}
 	req.Server, req.TimeoutMS = c.name, c.timeout
 	req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, req.PolicyRevision = info.ScopeDomains, info.ScopeCIDRs, info.DenyRules, info.PolicyRevision
+	if c.executor != nil {
+		req.Capture = c.executor.CaptureState()
+	}
 	out, err := c.runner.MCP(ctx, c.taskID, req)
 	if ctx.Err() != nil {
 		return out, ctx.Err()

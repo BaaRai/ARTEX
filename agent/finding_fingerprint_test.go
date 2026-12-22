@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -286,5 +287,120 @@ func TestFindingFingerprintHostAndPathFromOneURL(t *testing.T) {
 	}
 	if got := canonicalFindingEndpointKey("GET https://origin.lab.local/ then GET /admin/users", "origin.lab.local"); got != "path:/admin/users" {
 		t.Fatalf("host-free method paths stay eligible: got %q", got)
+	}
+}
+
+// duplicateBindRecorder is a finding recorder that only knows how to add
+// traffic to a finding that exists: a duplicate report must never reach Record.
+type duplicateBindRecorder struct {
+	bindErr error
+	tasks   []int64
+	ids     []int64
+	refs    [][]db.TrafficRef
+}
+
+func (r *duplicateBindRecorder) Record(context.Context, db.RecordFindingInput, []db.TrafficRef) (*db.RecordedFinding, error) {
+	return nil, errors.New("a duplicate report reached Record")
+}
+
+func (r *duplicateBindRecorder) BindForTask(_ context.Context, taskID, findingID int64, refs []db.TrafficRef) (*db.FindingTraffic, error) {
+	r.tasks, r.ids, r.refs = append(r.tasks, taskID), append(r.ids, findingID), append(r.refs, refs)
+	if r.bindErr != nil {
+		return nil, r.bindErr
+	}
+	return &db.FindingTraffic{FindingID: findingID, Bindings: make([]db.FindingTrafficBinding, len(refs))}, nil
+}
+
+// A report refused as a duplicate hands its verified traffic to the finding it
+// duplicates instead of dropping it, and wakes the planner: that finding may
+// only now be able to prove a goal.
+func TestDuplicateReportBindsItsTrafficToTheExistingFinding(t *testing.T) {
+	d := testDB(t)
+	t.Cleanup(func() { _ = d.Close() })
+	task, err := d.CreateTaskWithOptions("duplicate traffic", "keep the traffic of a duplicate report", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = d.DeleteFindingsByTask(task.ID)
+		_ = d.DeleteTask(task.ID)
+	})
+	previous := FindingTrafficBindingEnabled()
+	SetFindingTrafficBindingEnabled(func() bool { return true })
+	t.Cleanup(func() { SetFindingTrafficBindingEnabled(previous) })
+
+	ts := NewToolSet(d.Exploration(task.ExplorationID), "worker-1")
+	ts.SetTaskID(task.ID)
+	notified := 0
+	ts.SetNotifyFinding(func(int64, string) { notified++ })
+
+	// The first report has no traffic: it is recorded, and cannot prove a goal yet.
+	first := `{"vulnclass":"SQLi","severity":"high","name":"Login SQLi","summary":"POST https://target.lab.local/api/login?user=admin vulnerable to boolean SQLi"}`
+	if res := callGuardTool(t, ts.addFinding(), first); res.IsError {
+		t.Fatalf("first report_finding failed: %s", res.Flatten())
+	}
+	nodes := findingNodes(t, ts)
+	if len(nodes) != 1 || notified != 1 {
+		t.Fatalf("after the first report: %d findings, %d planner wakes, want 1 and 1", len(nodes), notified)
+	}
+	origFID := nodes[0].FindingID
+
+	rec := &duplicateBindRecorder{}
+	ts.SetFindingRecorder(rec)
+	dup := func(refs string) string {
+		return `{"vulnclass":"sqli","severity":"high","name":"Re-verified login SQLi","summary":"Re-confirmed SQL injection on https://TARGET.LAB.LOCAL/api/login/?user=test"` + refs + `}`
+	}
+
+	// The second report is the same defect, with the proving exchange.
+	text := callGuardTool(t, ts.addFinding(), dup(`,"traffic_refs":[{"traffic_id":" x-1 ","role":"proof"},{"traffic_id":"x-1"}]`)).Flatten()
+	if !strings.Contains(text, "duplicate_not_registered") || !strings.Contains(text, `"traffic_refs_status":"bound_to_existing_finding"`) || !strings.Contains(text, `"existing_finding_bound_traffic":1`) {
+		t.Fatalf("duplicate with traffic: %s", text)
+	}
+	if len(rec.ids) != 1 || rec.tasks[0] != task.ID || rec.ids[0] != origFID || len(rec.refs[0]) != 1 || rec.refs[0][0].TrafficID != "x-1" || rec.refs[0][0].Role != "proof" {
+		t.Fatalf("bind calls: tasks=%v findings=%v refs=%v, want one call for task %d, finding %d and the normalized ref x-1", rec.tasks, rec.ids, rec.refs, task.ID, origFID)
+	}
+	if notified != 2 {
+		t.Fatalf("planner wakes = %d, want 2: the existing finding gained traffic", notified)
+	}
+
+	// The store refuses (another task's finding, an exchange that is not this
+	// task's): the report stays a duplicate and says why nothing was bound.
+	rec.bindErr = errors.New("the finding belongs to another task")
+	text = callGuardTool(t, ts.addFinding(), dup(`,"traffic_refs":[{"traffic_id":"x-2","role":"proof"}]`)).Flatten()
+	if !strings.Contains(text, "duplicate_not_registered") || !strings.Contains(text, `"traffic_refs_status":"not_bound"`) || !strings.Contains(text, "the finding belongs to another task") {
+		t.Fatalf("duplicate with refused traffic: %s", text)
+	}
+	if len(rec.ids) != 2 || notified != 2 {
+		t.Fatalf("after a refused bind: %d bind calls, %d planner wakes, want 2 and 2", len(rec.ids), notified)
+	}
+
+	// A report the fingerprint does not recognise (no URL, so no fingerprint)
+	// but the triage model does hands its traffic over the same way.
+	rec.bindErr = nil
+	ts.SetTriageClient(dupTriageClient{target: origFID})
+	reworded := `{"vulnclass":"sqli","severity":"high","name":"Sign-in SQL injection","summary":"The sign-in form is injectable, seen again","traffic_refs":[{"traffic_id":"x-4","role":"proof"}]}`
+	text = callGuardTool(t, ts.addFinding(), reworded).Flatten()
+	if !strings.Contains(text, "triage_confidence") || !strings.Contains(text, `"traffic_refs_status":"bound_to_existing_finding"`) {
+		t.Fatalf("triage duplicate with traffic: %s", text)
+	}
+	if len(rec.ids) != 3 || rec.ids[2] != origFID || rec.refs[2][0].TrafficID != "x-4" || notified != 3 {
+		t.Fatalf("after a triage duplicate: bind calls for findings %v, %d planner wakes, want a third call for finding %d and 3 wakes", rec.ids, notified, origFID)
+	}
+	ts.SetTriageClient(nil)
+
+	// No traffic, nothing to bind and nothing said about it.
+	text = callGuardTool(t, ts.addFinding(), dup("")).Flatten()
+	if !strings.Contains(text, "duplicate_not_registered") || strings.Contains(text, "traffic_refs_status") || len(rec.ids) != 3 {
+		t.Fatalf("duplicate without traffic: %d bind calls, %s", len(rec.ids), text)
+	}
+
+	// No evidence store at all: said, not hidden.
+	ts.SetFindingRecorder(nil)
+	text = callGuardTool(t, ts.addFinding(), dup(`,"traffic_refs":[{"traffic_id":"x-3","role":"proof"}]`)).Flatten()
+	if !strings.Contains(text, `"traffic_refs_status":"not_bound"`) || !strings.Contains(text, "no traffic evidence store") {
+		t.Fatalf("duplicate with traffic and no store: %s", text)
+	}
+	if got := len(findingNodes(t, ts)); got != 1 {
+		t.Fatalf("expected still 1 finding, got %d", got)
 	}
 }

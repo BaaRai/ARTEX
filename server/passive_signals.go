@@ -175,18 +175,49 @@ func (s *Server) taskPassiveTrafficSignals(taskID int64) []agent.PassiveSignalSu
 	})
 	var wireCalls []agent.WireCallCoverage
 	wireLoaded, wireComplete := false, false
+	oobCtx, oobCancel := context.WithTimeout(context.Background(), passiveSignalWireQueryTimeout)
+	defer oobCancel()
 	for i := range collected {
-		if !strings.EqualFold(strings.TrimSpace(collected[i].Kind), "DIRTY_STATE_MUTATION") ||
-			!strings.EqualFold(strings.TrimSpace(collected[i].Severity), "high") {
+		kind := strings.TrimSpace(collected[i].Kind)
+		if !strings.EqualFold(collected[i].Severity, "high") {
 			continue
 		}
-		if !wireLoaded {
-			wireCalls, wireComplete = s.taskWireCallCoverage(taskID)
-			wireLoaded = true
+		switch {
+		case strings.EqualFold(kind, "DIRTY_STATE_MUTATION"):
+			if !wireLoaded {
+				wireCalls, wireComplete = s.taskWireCallCoverage(taskID)
+				wireLoaded = true
+			}
+			applyDirtyCoverageStatus(&collected[i], wireCalls, wireComplete)
+		case strings.EqualFold(kind, "OOB_INTERACTION_CONFIRMED"):
+			if s.oobSignalConsumed(oobCtx, taskID, collected[i].SampleID) {
+				collected[i].Consumed = true
+				collected[i].CoverageUnknown = false
+			}
 		}
-		applyDirtyCoverageStatus(&collected[i], wireCalls, wireComplete)
 	}
 	return collected
+}
+
+// oobSignalConsumed reports whether a finding of taskID already binds the
+// emitting exchange as traffic evidence, ending the unconsumed causal lead.
+func (s *Server) oobSignalConsumed(ctx context.Context, taskID int64, originExchangeID string) bool {
+	if s == nil || s.m == nil || s.m.pg == nil || taskID <= 0 || strings.TrimSpace(originExchangeID) == "" {
+		return false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var exists bool
+	err := s.m.pg.QueryRowContext(ctx, `
+SELECT EXISTS(
+  SELECT 1
+  FROM finding_traffic_bindings b
+  JOIN traffic_evidence_snapshots s ON s.id = b.snapshot_id
+  JOIN findings f ON f.id = b.finding_id
+  WHERE f.task_id = $1 AND s.source_traffic_id = $2
+)`, taskID, strings.TrimSpace(originExchangeID)).Scan(&exists)
+	return err == nil && exists
 }
 
 // applyDirtyCoverageStatus keeps positive execution evidence as consumed even

@@ -38,6 +38,10 @@ func (s *Server) taskEgressDenials(taskID int64) []agent.EgressDeniedHost {
 	var blockedByCurrentRules func(host string) bool
 	if info, err := taskSandboxRunInfoChecked(s.m.pg, s.m.dir, id); err == nil {
 		for _, d := range info.ScopeDomains {
+			if host, ok := strings.CutPrefix(d, "="); ok && host != "" {
+				grants = append(grants, db.ScopeEgress{Kind: "exact_host", Value: host})
+				continue
+			}
 			grants = append(grants, db.ScopeEgress{Kind: "domain", Value: d})
 		}
 		for _, c := range info.ScopeCIDRs {
@@ -133,6 +137,11 @@ func egressGranted(host string, grants []db.ScopeEgress) bool {
 	}
 	for _, g := range grants {
 		switch g.Kind {
+		case "exact_host":
+			d := strings.TrimSuffix(strings.ToLower(g.Value), ".")
+			if d != "" && ipErr != nil && host == d {
+				return true
+			}
 		case "domain":
 			d := strings.TrimSuffix(strings.ToLower(g.Value), ".")
 			if d != "" && ipErr != nil && (host == d || strings.HasSuffix(host, "."+d)) {
