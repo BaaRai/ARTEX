@@ -572,14 +572,21 @@ export const api = {
       id: number;
       state: "paused" | "open" | "deleted" | "";
       deleted?: { intents: number; facts: number; findings: number; activities: number };
-    }>(`/tasks/${taskId}/intents/${intentId}/control`, { action, reason: reason ?? "", mode: mode ?? "soft" }),
+    }>(`/tasks/${encodeURIComponent(taskId)}/intents/${encodeURIComponent(intentId)}/control`, {
+      action,
+      reason: reason ?? "",
+      mode: mode ?? "soft",
+    }),
   sendWorkerMessage: (taskId: string, intentId: string, message: string, requestId: string) =>
     post<{
       id: number;
       state: "running";
       accepted: true;
       request_id: string;
-    }>(`/tasks/${taskId}/intents/${intentId}/messages`, { message, request_id: requestId }),
+    }>(`/tasks/${encodeURIComponent(taskId)}/intents/${encodeURIComponent(intentId)}/messages`, {
+      message,
+      request_id: requestId,
+    }),
   taskLLMResolution: (id: string) => get<TaskLLMResolutions>(`/tasks/${id}/llm/resolution`),
   // Rerun an intent that did not succeed (blocked/exhausted/stopped): set back to open, and a worker re-claims and reruns it from scratch.
   rerunIntent: (taskId: string, intentId: string) =>

@@ -3,8 +3,10 @@ package mcphttp
 import (
 	"crypto/tls"
 	"fmt"
+	"github.com/Autumn-27/artex/internal/managementnet"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"strings"
 	"syscall"
@@ -65,6 +67,14 @@ func isBlockedDialIP(ip net.IP) bool {
 		return isBlockedDialIP(net.IPv4(ip[12], ip[13], ip[14], ip[15]))
 	}
 	if nat64LocalPrefix != nil && nat64LocalPrefix.Contains(ip) {
+		return true
+	}
+	// The shared canonical list is the source of truth for the cloud metadata
+	// destinations: it is the list notify refuses, so the two transports cannot
+	// drift apart, and it reads the embedded forms of those addresses (NAT64 and
+	// 6to4) that an equality check misses. The local list below stays as the
+	// transport's own record.
+	if addr, ok := netip.AddrFromSlice(ip); ok && managementnet.IsMetadata(addr) {
 		return true
 	}
 	for _, m := range metadataIPs {
