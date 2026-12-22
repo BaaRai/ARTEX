@@ -3,7 +3,7 @@
 import * as React from "react";
 
 import { Background, Controls, type Edge, type Node, type NodeChangeset, ReactFlow } from "@xyflow/react";
-import { Database, ExternalLink, FileText, Network, RefreshCw, Search, Settings2 } from "lucide-react";
+import { Database, ExternalLink, Network, RefreshCw, Search, Settings2 } from "lucide-react";
 import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
@@ -13,7 +13,6 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { api, type KnowledgeGraph, type KnowledgeSearchResult, type KnowledgeSource } from "@/lib/api";
-import type { LogLine } from "@/lib/types";
 
 import "@xyflow/react/dist/style.css";
 
@@ -48,12 +47,6 @@ function graphPosition(index: number) {
   return { x: 530 + Math.cos(angle) * radius, y: 390 + Math.sin(angle) * radius };
 }
 
-function logLevelClass(level: LogLine["level"]): string {
-  if (level === "error") return "text-destructive";
-  if (level === "warn") return "text-amber-600";
-  return "text-muted-foreground";
-}
-
 export default function KnowledgePage() {
   const [sources, setSources] = React.useState<KnowledgeSource[]>([]);
   const [graph, setGraph] = React.useState<KnowledgeGraph>(EMPTY_GRAPH);
@@ -70,8 +63,6 @@ export default function KnowledgePage() {
   const [graphLimit, setGraphLimit] = React.useState(120);
   const [labelMode, setLabelMode] = React.useState<"name" | "key" | "both">("both");
   const [sourceFilter, setSourceFilter] = React.useState("all");
-  const [knowledgeLogs, setKnowledgeLogs] = React.useState<LogLine[]>([]);
-  const logsCursor = React.useRef(0);
 
   React.useEffect(() => {
     const savedLimit = Number(window.localStorage.getItem(GRAPH_LIMIT_KEY));
@@ -246,28 +237,6 @@ export default function KnowledgePage() {
     }
   }
 
-  const refreshKnowledgeLogs = React.useCallback(async () => {
-    try {
-      const response = await api.knowledgeLogs(logsCursor.current);
-      logsCursor.current = response.cursor;
-      const matching = (response.items ?? []).filter((line) => line.tag.toLowerCase() === "knowledge");
-      if (matching.length) {
-        setKnowledgeLogs((current) => [...current, ...matching].slice(-500));
-      }
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Could not load Knowledge logs");
-    }
-  }, []);
-
-  React.useEffect(() => {
-    if (tab !== "logs") return;
-    logsCursor.current = 0;
-    setKnowledgeLogs([]);
-    void refreshKnowledgeLogs();
-    const timer = window.setInterval(() => void refreshKnowledgeLogs(), 2000);
-    return () => window.clearInterval(timer);
-  }, [refreshKnowledgeLogs, tab]);
-
   function saveGraphLimit(value: number) {
     setGraphLimit(value);
     window.localStorage.setItem(GRAPH_LIMIT_KEY, String(value));
@@ -320,9 +289,6 @@ export default function KnowledgePage() {
           </TabsTrigger>
           <TabsTrigger value="settings">
             <Settings2 className="size-4" /> Settings
-          </TabsTrigger>
-          <TabsTrigger value="logs">
-            <FileText className="size-4" /> Logs
           </TabsTrigger>
         </TabsList>
 
@@ -639,36 +605,6 @@ export default function KnowledgePage() {
                 Configure an OpenAI-compatible endpoint with <code>ARTEX_KNOWLEDGE_EMBEDDING_URL</code> and{" "}
                 <code>ARTEX_KNOWLEDGE_EMBEDDING_MODEL</code>.
               </p>
-            </CardContent>
-          </Card>
-        </TabsContent>
-
-        <TabsContent value="logs" className="mt-4">
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between gap-4">
-              <div>
-                <CardTitle className="text-base">Knowledge logs</CardTitle>
-                <CardDescription>Live source sync starts, retries, completions and failures.</CardDescription>
-              </div>
-              <Button size="sm" variant="outline" onClick={() => void refreshKnowledgeLogs()}>
-                <RefreshCw className="me-2 size-3.5" /> Refresh logs
-              </Button>
-            </CardHeader>
-            <CardContent className="max-h-[680px] space-y-1 overflow-y-auto rounded-md bg-muted/30 p-3 font-mono text-xs">
-              {knowledgeLogs.length ? (
-                knowledgeLogs.map((line) => (
-                  <div
-                    key={line.seq}
-                    className="grid grid-cols-[150px_48px_1fr] gap-2 border-border/50 border-b py-1 last:border-0"
-                  >
-                    <span className="text-muted-foreground">{new Date(line.ts).toLocaleString()}</span>
-                    <span className={logLevelClass(line.level)}>{line.level}</span>
-                    <span className="break-words">{line.text}</span>
-                  </div>
-                ))
-              ) : (
-                <p className="py-8 text-center text-muted-foreground">Waiting for Knowledge log entries.</p>
-              )}
             </CardContent>
           </Card>
         </TabsContent>
