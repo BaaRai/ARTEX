@@ -72,7 +72,7 @@ export type CreateTaskOptions = {
   companies: Company[];
 };
 
-/** File upload (method 1): files are staged under drafts/<draftId>/uploads/ before the task is created. */
+/** File upload (method 1): files are staged under drafts/<draftId>/uploads/ until the task is created. */
 export type CreateTaskUpload = {
   count: number;
 };

@@ -260,6 +260,12 @@ func (s *Server) chunkUploadInit(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, errCode, errMsg)
 			return
 		}
+		if req.Scope == "staging" {
+			if code, msg := s.guardStagingDraft(r, resolvedID); code != 0 {
+				writeErr(w, code, msg)
+				return
+			}
+		}
 		root, err := os.OpenRoot(s.m.dir)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, "failed to open workspace root: "+err.Error())
@@ -691,6 +697,13 @@ func (s *Server) chunkUploadComplete(w http.ResponseWriter, r *http.Request) {
 			cleanupFailure()
 			writeErr(w, errCode, errMsg)
 			return
+		}
+		if sess.scope == "staging" {
+			if code, msg := s.guardStagingDraft(r, sess.scopeID); code != 0 {
+				cleanupFailure()
+				writeErr(w, code, msg)
+				return
+			}
 		}
 		relUploads := filepath.Join(relBase, "uploads")
 		if err := ensureRootRealDir(root, relUploads, 0o755); err != nil {

@@ -857,6 +857,52 @@ UPDATE tasks
 	return n > 0, nil
 }
 
+// SetTaskDescription replaces the stored description. Task creation uses it
+// after staged uploads move into the task directory and their paths change.
+// The exploration root and the origin fact keep the same text, because the
+// planner reads those copies rather than tasks.description.
+func (d *DB) SetTaskDescription(id int64, description string) error {
+	tx, err := d.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var expID int64
+	var goal string
+	err = tx.QueryRow(`UPDATE tasks SET description=$1 WHERE id=$2 AND deleted_at IS NULL RETURNING exploration_id, goal`, description, id).Scan(&expID, &goal)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE explorations SET description=$1 WHERE id=$2`, description, expID); err != nil {
+		return err
+	}
+	var nodeID int64
+	var payload []byte
+	err = tx.QueryRow(`SELECT id, payload FROM exploration_nodes WHERE exploration_id=$1 AND kind='fact' AND state='origin' ORDER BY id LIMIT 1`, expID).Scan(&nodeID, &payload)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err == nil {
+		var obj map[string]any
+		if err := json.Unmarshal(payload, &obj); err != nil {
+			return err
+		}
+		if obj == nil {
+			obj = map[string]any{}
+		}
+		obj["description"] = description
+		obj["summary"] = "Task origin: " + description + "; Goal: " + goal
+		raw, err := json.Marshal(obj)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE exploration_nodes SET payload=$1 WHERE id=$2`, raw, nodeID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 // ClearRunEndReason drops the end_reason of a task that is running again (a
 // revived run). A terminal task keeps its reason.
 func (d *DB) ClearRunEndReason(id int64) error {
