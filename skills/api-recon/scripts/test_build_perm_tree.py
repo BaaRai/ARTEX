@@ -42,5 +42,16 @@ class TestBuildPermTree(unittest.TestCase):
         self.assertEqual(entries, {})
 
 
+    def test_monitor_balanced_braces_and_single_quoted_urls(self):
+        src = (
+            't.userRouteAuth={MONITOR:{url:"/m?q=}},"},'
+            "DASHBOARD:{url:'/dash?a=1,b=2',control:[EDIT]}};"
+        )
+        obj_src, entries = bpt.parse_user_route_auth(src, {})
+        self.assertIsNotNone(obj_src)
+        self.assertEqual(entries["MONITOR"]["url"], "/m?q=}},")
+        self.assertEqual(entries["DASHBOARD"]["url"], "/dash?a=1,b=2")
+
+
 if __name__ == "__main__":
     unittest.main()

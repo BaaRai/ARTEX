@@ -20,7 +20,7 @@ This script:
 
 Adjust ROOTS / PREFIX_PARENT / EXTRA_PARENT per target if heuristics miss nodes.
 """
-import re, json, os, sys, glob, argparse
+import ast, re, json, os, sys, glob, argparse
 
 DEFAULT_ROOTS = [
     'MONITOR', 'THREAT', 'ASSETS_RISK', 'INVESTIGATION', 'MANAGEMENT',
@@ -67,6 +67,8 @@ def resolve_ref(token, aliases, route_map):
     token = token.strip()
     if token.startswith('"'):
         return json.loads(token)
+    if token.startswith("'") and token.endswith("'"):
+        return ast.literal_eval(token)
     if token in aliases:
         key = aliases[token]
         return route_map.get(key, {}).get('link', key)
@@ -101,16 +103,14 @@ def extract_balanced_object(txt, start_idx):
 
 
 def parse_user_route_auth(txt, route_map):
-    m = re.search(r'(?:t\.)?userRouteAuth=(\{MONITOR:.*?\})\},', txt, re.S)
+    m = re.search(r'(?:t\.)?userRouteAuth=(\{MONITOR:)', txt)
     if not m:
         m = re.search(r'(?:t\.)?userRouteAuth=(\{[A-Z_0-9]+:\{url:)', txt)
-        if not m:
-            return None, {}
-        obj_src = extract_balanced_object(txt, m.start(1))
-        if not obj_src:
-            return None, {}
-    else:
-        obj_src = m.group(1)
+    if not m:
+        return None, {}
+    obj_src = extract_balanced_object(txt, m.start(1))
+    if not obj_src:
+        return None, {}
 
     chunk_start = txt.find('userRouteAuth')
     chunk = txt[chunk_start:chunk_start + 35000]
