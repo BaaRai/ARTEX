@@ -96,6 +96,16 @@ func (d *DB) Assets() *AssetStore {
 	return &AssetStore{db: d, company: d.Companies()}
 }
 
+// WithTx returns a store that writes on tx and does not commit it.
+func (s *AssetStore) WithTx(tx *sql.Tx) *AssetStore {
+	if s == nil {
+		return nil
+	}
+	cp := *s
+	cp.tx = tx
+	return &cp
+}
+
 // Companies returns the company store associated with this asset store.
 func (s *AssetStore) Companies() *CompanyStore { return s.company }
 

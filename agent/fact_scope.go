@@ -1072,6 +1072,45 @@ func scopesFromWireCall(tool, input, result string) []sessionScopeObservation {
 			}
 			return out
 		}
+		if root.WAFDifferential != nil {
+			var rr struct {
+				Baseline struct {
+					Status     int    `json:"status"`
+					ExchangeID string `json:"exchange_id"`
+				} `json:"baseline"`
+				BlockedProbe struct {
+					Status     int    `json:"status"`
+					ExchangeID string `json:"exchange_id"`
+				} `json:"blocked_probe"`
+				Variants []struct {
+					Variant    string `json:"variant"`
+					Status     int    `json:"status"`
+					ExchangeID string `json:"exchange_id"`
+				} `json:"variants"`
+			}
+			if json.Unmarshal([]byte(result), &rr) != nil {
+				return nil
+			}
+			w := root.WAFDifferential
+			base := strings.TrimSpace(root.URL)
+			if w.BlockedProbe != nil && strings.TrimSpace(w.BlockedProbe.URL) != "" {
+				base = strings.TrimSpace(w.BlockedProbe.URL)
+			}
+			var out []sessionScopeObservation
+			if strings.TrimSpace(rr.Baseline.ExchangeID) != "" && w.BenignBaseline != nil {
+				out = append(out, sessionScopeObservation{ExchangeID: rr.Baseline.ExchangeID, Scope: scopeFromWirePart(w.BenignBaseline, VerifiedModeSequential, rr.Baseline.Status, base, "")})
+			}
+			if strings.TrimSpace(rr.BlockedProbe.ExchangeID) != "" && w.BlockedProbe != nil {
+				out = append(out, sessionScopeObservation{ExchangeID: rr.BlockedProbe.ExchangeID, Scope: scopeFromWirePart(w.BlockedProbe, VerifiedModeRawDesync, rr.BlockedProbe.Status, base, "")})
+			}
+			for _, v := range rr.Variants {
+				if strings.TrimSpace(v.ExchangeID) == "" || w.BlockedProbe == nil {
+					continue
+				}
+				out = append(out, sessionScopeObservation{ExchangeID: v.ExchangeID, Scope: scopeFromWirePart(w.BlockedProbe, VerifiedModeRawDesync, v.Status, base, "")})
+			}
+			return out
+		}
 		if len(root.Requests) > 0 {
 			var rr struct {
 				Responses []struct {

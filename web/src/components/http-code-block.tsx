@@ -108,23 +108,33 @@ function HighlightedBody({ body, format }: { body: string; format: BodyFormat })
 
 export function HttpCodeBlock({ raw }: { raw: string }) {
   const [wrapLines, setWrapLines] = React.useState(true);
-  const [copied, setCopied] = React.useState(false);
+  const [copiedValue, setCopiedValue] = React.useState<string | null>(null);
+  const attempt = React.useRef(0);
+  const timer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const value = raw || t("(empty)");
+  const copied = copiedValue !== null && copiedValue === value;
   const lines = value.replaceAll("\r\n", "\n").split("\n");
   const separator = lines.indexOf("");
   const body = separator >= 0 ? lines.slice(separator + 1).join("\n") : "";
   const bodyFormat = detectBodyFormat(body);
 
   React.useEffect(() => {
-    if (!copied) return;
-    const timer = window.setTimeout(() => setCopied(false), 1500);
-    return () => window.clearTimeout(timer);
-  }, [copied]);
+    return () => {
+      attempt.current++;
+      if (timer.current) clearTimeout(timer.current);
+    };
+  }, []);
 
   const copyPacket = async () => {
-    const ok = await copyText(value);
+    const id = ++attempt.current;
+    const text = value;
+    const ok = await copyText(text);
+    // A slower clipboard write must not replace feedback from a newer click.
+    if (id !== attempt.current) return;
+    if (timer.current) clearTimeout(timer.current);
+    setCopiedValue(ok ? text : null);
     if (ok) {
-      setCopied(true);
+      timer.current = setTimeout(() => setCopiedValue(null), 1500);
       return;
     }
     toast.error(t("Copy failed; use Ctrl/Cmd+A then copy"));

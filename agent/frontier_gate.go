@@ -394,6 +394,17 @@ func ComputeUncoveredBlindSpots(in FrontierGateInput) []FrontierBlindSpot {
 		if r == "" {
 			r = "/"
 		}
+		if strings.EqualFold(strings.TrimSpace(sig.Kind), "OOB_INTERACTION_CONFIRMED") {
+			addSpot(FrontierBlindSpot{
+				Key:           "causal|" + h + "|" + r + "|oob",
+				Kind:          "unconsumed_causal_lead",
+				Host:          h,
+				Route:         r,
+				MissingVector: "worker verification of OOB_INTERACTION_CONFIRMED / origin_exchange_id (UNCONSUMED_CAUSAL_LEAD)",
+				Priority:      3,
+			})
+			continue
+		}
 		addSpot(FrontierBlindSpot{
 			Key:           "causal|" + h + "|" + r + "|race",
 			Kind:          "unconsumed_causal_lead",
