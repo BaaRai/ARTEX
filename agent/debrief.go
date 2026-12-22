@@ -34,10 +34,12 @@ type Debrief struct {
 
 // DebriefClaim is one falsified hypothesis.
 type DebriefClaim struct {
-	Claim       string   `json:"claim"`
-	Evidence    string   `json:"evidence,omitempty"`
-	ExchangeIDs []string `json:"exchange_ids,omitempty"`
-	invalid     bool
+	Claim          string          `json:"claim"`
+	Evidence       string          `json:"evidence,omitempty"`
+	ExchangeIDs    []string        `json:"exchange_ids,omitempty"`
+	ScopeWarning   string          `json:"scope_warning,omitempty"`
+	VerifiedScopes []VerifiedScope `json:"verified_scopes,omitempty"`
+	invalid        bool
 }
 
 // DebriefDelta is one observed state change on an endpoint or parameter.
@@ -75,21 +77,31 @@ ADJACENT_PIVOTS:
 Write [] after a section name, or - none, when that section is empty (for example an immediate resolution or a mission with no HTTP traffic).`
 }
 
+const (
+	debriefHeaderValue = `(?:(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\\[\s\S]|[^\s"'\\|;&<>])*|(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\\[\s\S]|[^|\n])+)`
+	debriefSchemeValue = `(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\\[\s\S]|&[^\s&|;'"><]|[^\s;|&"'<>])+`
+)
+
 var (
-	debriefHeaderRe     = regexp.MustCompile(`(?i)^(FALSIFIED_CLAIMS|OBSERVED_DELTAS|ADJACENT_PIVOTS)(?:\s*:\s*(.*))?$`)
-	debriefMarkerRe     = regexp.MustCompile(`(?i)^DEBRIEF\s*:?\s*$`)
-	debriefBulletRe     = regexp.MustCompile(`^\s*(?:[-*•]|\d+[.)])\s+(.*)$`)
-	debriefKeyRe        = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9 _-]{0,30}):\s*(.*)$`)
-	debriefExchangeIDRe = regexp.MustCompile(`\b[0-9]{10}-[0-9]{4}\b`)
-	debriefIDTokenRe    = regexp.MustCompile(`^[0-9]{10}-[0-9]{4}$`)
-	debriefPrivKeyRe    = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)
-	debriefJWTRe        = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}(?:\.[A-Za-z0-9_-]*)?`)
-	debriefAPIKeyRe     = regexp.MustCompile(`\b(?:(?:AKIA|ASIA|AIDA|AROA)[0-9A-Z]{16}|(?:sk|pk|rk|ak|ek)[_-][A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|glpat-[A-Za-z0-9_-]{8,}|xox[abposr]-[A-Za-z0-9-]{8,}|AIza[0-9A-Za-z_-]{8,}|npm_[A-Za-z0-9]{8,}|pypi-[A-Za-z0-9_-]{8,}|SG\.[A-Za-z0-9_-]{8,}|artex_[A-Za-z0-9_-]{8,})\b`)
-	debriefAuthRe       = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])["']?(?:authorization|proxy-authorization|(?:set-)?cookie|x-(?:api-key|auth-token|access-token|session-token|csrf-token|secret|token))["']?\s*[:=]\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^|\n]+)`)
-	debriefKVRe         = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])["']?[a-z0-9_.-]*(?:password|passwd|passphrase|pwd|secret|token|api[_-]?key|credential|session[_-]?id|sessid|jwt|bearer|auth|cookie)["']?\s*[:=]\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s|]+)`)
-	debriefBearerRe     = regexp.MustCompile(`(?i)\b(?:bearer|basic|digest)\s+[A-Za-z0-9._~+/=-]{8,}`)
-	debriefUserinfoRe   = regexp.MustCompile(`[^\s/?#@:]+:[^\s/?#@]+@`)
-	debriefLongHexRe    = regexp.MustCompile(`\b[0-9a-fA-F]{32,}\b`)
+	debriefHeaderRe           = regexp.MustCompile(`(?i)^(FALSIFIED_CLAIMS|OBSERVED_DELTAS|ADJACENT_PIVOTS)(?:\s*:\s*(.*))?$`)
+	debriefMarkerRe           = regexp.MustCompile(`(?i)^DEBRIEF\s*:?\s*$`)
+	debriefBulletRe           = regexp.MustCompile(`^\s*(?:[-*•]|\d+[.)])\s+(.*)$`)
+	debriefKeyRe              = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9 _-]{0,30}):\s*(.*)$`)
+	debriefExchangeIDRe       = regexp.MustCompile(`\b[0-9]{10}-[0-9]{4}\b`)
+	debriefIDTokenRe          = regexp.MustCompile(`^[0-9]{10}-[0-9]{4}$`)
+	debriefPrivKeyRe          = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)
+	debriefJWTRe              = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}(?:\.[A-Za-z0-9_-]*)?`)
+	debriefAPIKeyRe           = regexp.MustCompile(`\b(?:(?:AKIA|ASIA|AIDA|AROA)[0-9A-Z]{16}|(?:sk|pk|rk|ak|ek)[_-][A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|glpat-[A-Za-z0-9_-]{8,}|xox[abposr]-[A-Za-z0-9-]{8,}|AIza[0-9A-Za-z_-]{8,}|npm_[A-Za-z0-9]{8,}|pypi-[A-Za-z0-9_-]{8,}|SG\.[A-Za-z0-9_-]{8,}|artex_[A-Za-z0-9_-]{8,})\b`)
+	debriefQuotedAuthSingleRe = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])'(?:authorization|proxy-authorization|(?:set-)?cookie|x-(?:api-key|auth-token|access-token|session-token|csrf-token|secret|token))\s*[:=]\s*(?:[^'\n\\]|\\.)*'(?:"(?:[^"\n\\]|\\.)*"|'(?:[^'\n\\]|\\.)*'|\\[\s\S]|[^\s"'\\|;&<>])*`)
+	debriefQuotedAuthDoubleRe = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])"(?:authorization|proxy-authorization|(?:set-)?cookie|x-(?:api-key|auth-token|access-token|session-token|csrf-token|secret|token))\s*[:=]\s*(?:[^"\n\\]|\\.)*"(?:"(?:[^"\n\\]|\\.)*"|'(?:[^'\n\\]|\\.)*'|\\[\s\S]|[^\s"'\\|;&<>])*`)
+	debriefDigestAuthRe       = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])["']?(?:authorization|proxy-authorization|x-(?:api-key|auth-token|access-token|session-token|csrf-token|secret|token))["']?\s*[:=]\s*digest\s+(?:[a-z0-9_-]+\s*=\s*(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|[^\s,;|]+)\s*(?:,\s*)?)+`)
+	debriefAuthSchemeRe       = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])["']?(?:authorization|proxy-authorization|x-(?:api-key|auth-token|access-token|session-token|csrf-token|secret|token))["']?\s*[:=]\s*(?:bearer|basic|digest)\s+` + debriefSchemeValue)
+	debriefAuthRe             = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])["']?(?:authorization|proxy-authorization|x-(?:api-key|auth-token|access-token|session-token|csrf-token|secret|token))["']?\s*[:=]\s*` + debriefHeaderValue)
+	debriefCookieRe           = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])["']?(?:set-)?cookie["']?\s*[:=]\s*` + debriefHeaderValue)
+	debriefKVRe               = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])["']?[a-z0-9_.-]*(?:password|passwd|passphrase|pwd|secret|token|api[_-]?key|credential|session[_-]?id|sessid|jwt|bearer|auth|cookie)["']?\s*[:=]\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s|]+)`)
+	debriefBearerRe           = regexp.MustCompile(`(?i)\b(?:bearer|basic|digest)\s+[A-Za-z0-9._~+/=-]{8,}`)
+	debriefUserinfoRe         = regexp.MustCompile(`[^\s/?#@:]+:[^\s/?#@]+@`)
+	debriefLongHexRe          = regexp.MustCompile(`\b[0-9a-fA-F]{32,}\b`)
 )
 
 func isDebriefEmptyMarker(s string) bool {
@@ -133,11 +145,146 @@ func cleanDebriefText(s string, max int) string {
 	return strings.TrimSpace(s)
 }
 
+var debriefJSONHeaderKeyRe = regexp.MustCompile(`(?i)([{,])(\s*)["'](?:authorization|proxy-authorization|x-(?:api-key|auth-token|access-token|session-token|csrf-token|secret|token)|(?:set-)?cookie)["']\s*:\s*`)
+
+// redactJSONHeaderFields masks header values that appear as fields of a JSON
+// object, including array and object values, while keeping the fields after
+// them intact.
+func redactJSONHeaderFields(s string) string {
+	var b strings.Builder
+	last := 0
+	for _, m := range debriefJSONHeaderKeyRe.FindAllStringSubmatchIndex(s, -1) {
+		if m[0] < last {
+			continue
+		}
+		keyStart, valueStart := m[5], m[1]
+		valueEnd := debriefJSONValueEnd(s, valueStart)
+		if valueEnd <= valueStart {
+			continue
+		}
+		b.WriteString(s[last:keyStart])
+		b.WriteString("[redacted]")
+		last = valueEnd
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+func debriefJSONValueEnd(s string, i int) int {
+	if i >= len(s) {
+		return i
+	}
+	switch s[i] {
+	case '"', '\'':
+		quote := s[i]
+		for j := i + 1; j < len(s); j++ {
+			if s[j] == '\\' {
+				j++
+				continue
+			}
+			if s[j] == quote {
+				return j + 1
+			}
+		}
+		return len(s)
+	case '[', '{':
+		var stack []byte
+		var quote byte
+		escaped := false
+		for j := i; j < len(s); j++ {
+			c := s[j]
+			if quote != 0 {
+				if escaped {
+					escaped = false
+					continue
+				}
+				if c == '\\' {
+					escaped = true
+					continue
+				}
+				if c == quote {
+					quote = 0
+				}
+				continue
+			}
+			switch c {
+			case '"', '\'':
+				quote = c
+			case '[':
+				stack = append(stack, ']')
+			case '{':
+				stack = append(stack, '}')
+			case ']', '}':
+				if len(stack) > 0 && c == stack[len(stack)-1] {
+					stack = stack[:len(stack)-1]
+					if len(stack) == 0 {
+						return j + 1
+					}
+				}
+			}
+		}
+		return len(s)
+	default:
+		j := i
+		for j < len(s) && s[j] != '}' && s[j] != ']' && s[j] != '\n' {
+			if s[j] == '"' || s[j] == '\'' {
+				j = debriefQuotedEnd(s, j)
+				continue
+			}
+			if s[j] == ',' && !debriefParamFollows(s, j+1) {
+				break
+			}
+			j++
+		}
+		for j > i && (s[j-1] == ' ' || s[j-1] == '\t' || s[j-1] == '\r') {
+			j--
+		}
+		return j
+	}
+}
+
+func debriefQuotedEnd(s string, i int) int {
+	quote := s[i]
+	for j := i + 1; j < len(s); j++ {
+		if s[j] == '\\' {
+			j++
+			continue
+		}
+		if s[j] == quote {
+			return j + 1
+		}
+	}
+	return i + 1
+}
+
+func debriefParamFollows(s string, i int) bool {
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r') {
+		i++
+	}
+	start := i
+	for i < len(s) && ((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= '0' && s[i] <= '9') || s[i] == '_' || s[i] == '-') {
+		i++
+	}
+	if i == start {
+		return false
+	}
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r') {
+		i++
+	}
+	return i < len(s) && s[i] == '='
+}
+
 func redactDebriefText(s string) string {
 	if strings.Contains(s, "PRIVATE KEY") && debriefPrivKeyRe.MatchString(s) {
 		return "[redacted]"
 	}
-	for _, re := range []*regexp.Regexp{debriefAuthRe, debriefKVRe} {
+	s = redactJSONHeaderFields(s)
+	s = debriefQuotedAuthSingleRe.ReplaceAllString(s, "${1}'[redacted]'")
+	s = debriefQuotedAuthDoubleRe.ReplaceAllString(s, `${1}"[redacted]"`)
+	for _, re := range []*regexp.Regexp{debriefDigestAuthRe, debriefAuthSchemeRe, debriefAuthRe, debriefCookieRe, debriefKVRe} {
 		s = re.ReplaceAllString(s, "${1}[redacted]")
 	}
 	for _, re := range []*regexp.Regexp{
@@ -320,7 +467,15 @@ func parseDebriefLine(d *Debrief, section, raw string) {
 		if len(d.FalsifiedClaims) >= debriefMaxItems {
 			return
 		}
-		d.FalsifiedClaims = append(d.FalsifiedClaims, DebriefClaim{Claim: text, Evidence: evidence, ExchangeIDs: ids, invalid: invalid})
+		claim := DebriefClaim{Claim: text, Evidence: evidence, ExchangeIDs: ids, invalid: invalid}
+		audit := AuditNegationClaim(claim.Claim)
+		if !audit.Overbroad && claim.Evidence != "" {
+			audit = AuditNegationClaim(claim.Evidence)
+		}
+		if audit.Overbroad {
+			claim.ScopeWarning = audit.ScopeNote
+		}
+		d.FalsifiedClaims = append(d.FalsifiedClaims, claim)
 	case "observed_deltas":
 		if len(d.ObservedDeltas) >= debriefMaxItems {
 			return
@@ -390,7 +545,7 @@ func ParseDebrief(text string) (Debrief, bool) {
 	return d, true
 }
 
-func attachDebriefMetadata(ctx context.Context, taskID int64, recorder FindingRecorder, a db.Activity) db.Activity {
+func attachDebriefMetadata(ctx context.Context, taskID int64, recorder FindingRecorder, a db.Activity, session ...*db.ExplorationStore) db.Activity {
 	if a.Kind != "result" {
 		return a
 	}
@@ -407,15 +562,35 @@ func attachDebriefMetadata(ctx context.Context, taskID int64, recorder FindingRe
 	}
 	checkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
-	d = verifyDebriefTraffic(checkCtx, taskID, recorder, d)
+	var intentID int64
+	if a.NodeID != nil && *a.NodeID > 0 {
+		intentID = *a.NodeID
+	}
+	d = verifyDebriefTrafficForIntent(checkCtx, taskID, intentID, recorder, d, session...)
 	a.Metadata = mergeDebriefMetadata(a.Metadata, d)
 	return a
 }
 
-func verifyDebriefTraffic(ctx context.Context, taskID int64, recorder FindingRecorder, d Debrief) Debrief {
+func verifyDebriefTraffic(ctx context.Context, taskID int64, recorder FindingRecorder, d Debrief, session ...*db.ExplorationStore) Debrief {
+	return verifyDebriefTrafficForIntent(ctx, taskID, 0, recorder, d, session...)
+}
+
+func verifyDebriefTrafficForIntent(ctx context.Context, taskID, intentID int64, recorder FindingRecorder, d Debrief, session ...*db.ExplorationStore) Debrief {
 	var checker TaskTrafficCaptureChecker
+	var scopeLookup TaskTrafficScopeLookup
 	if recorder != nil {
 		checker, _ = recorder.(TaskTrafficCaptureChecker)
+		scopeLookup, _ = recorder.(TaskTrafficScopeLookup)
+	}
+	var ts *db.ExplorationStore
+	if len(session) > 0 && session[0] != nil {
+		ts = session[0]
+	}
+	scopeByExchange := map[string]VerifiedScope{}
+	if ts != nil {
+		for id, scope := range sessionScopesFromStore(ts, 600) {
+			scopeByExchange[id] = scope
+		}
 	}
 	verified := map[string]bool{}
 	rejectedIDs := map[string]struct{}{}
@@ -428,6 +603,13 @@ func verifyDebriefTraffic(ctx context.Context, taskID int64, recorder FindingRec
 			exists, err := checker.TrafficExistsForTask(ctx, taskID, id)
 			if err == nil {
 				ok = exists
+			}
+		}
+		if ok && scopeLookup != nil && taskID > 0 {
+			if _, exists := scopeByExchange[id]; !exists {
+				if scope, found, err := scopeLookup.TrafficScopeForTask(ctx, taskID, id); err == nil && found {
+					scopeByExchange[id] = scope
+				}
 			}
 		}
 		verified[id] = ok
@@ -454,14 +636,15 @@ func verifyDebriefTraffic(ctx context.Context, taskID int64, recorder FindingRec
 		ObservedDeltas:  []DebriefDelta{},
 		AdjacentPivots:  []DebriefPivot{},
 	}
-	for _, c := range d.FalsifiedClaims {
-		ids, drop := verify(c.ExchangeIDs, c.invalid)
-		if drop {
-			out.ExcludedEntries++
-			continue
+	// Verify deltas and pivots first so all verified exchange IDs cited anywhere
+	// in this debrief are resolved into scopeByExchange before scoping claims.
+	var debriefScopes []VerifiedScope
+	collectVerified := func(ids []string) {
+		for _, id := range ids {
+			if sc, ok := scopeByExchange[id]; ok {
+				debriefScopes = append(debriefScopes, sc)
+			}
 		}
-		c.ExchangeIDs = ids
-		out.FalsifiedClaims = append(out.FalsifiedClaims, c)
 	}
 	for _, delta := range d.ObservedDeltas {
 		ids, drop := verify(delta.ExchangeIDs, delta.invalid)
@@ -470,6 +653,7 @@ func verifyDebriefTraffic(ctx context.Context, taskID int64, recorder FindingRec
 			continue
 		}
 		delta.ExchangeIDs = ids
+		collectVerified(ids)
 		out.ObservedDeltas = append(out.ObservedDeltas, delta)
 	}
 	for _, p := range d.AdjacentPivots {
@@ -479,7 +663,48 @@ func verifyDebriefTraffic(ctx context.Context, taskID int64, recorder FindingRec
 			continue
 		}
 		p.ExchangeIDs = ids
+		collectVerified(ids)
 		out.AdjacentPivots = append(out.AdjacentPivots, p)
+	}
+	survivingClaims := make([]DebriefClaim, 0, len(d.FalsifiedClaims))
+	for _, c := range d.FalsifiedClaims {
+		ids, drop := verify(c.ExchangeIDs, c.invalid)
+		if drop {
+			out.ExcludedEntries++
+			continue
+		}
+		c.ExchangeIDs = ids
+		collectVerified(ids)
+		survivingClaims = append(survivingClaims, c)
+	}
+
+	var intentCandidates []VerifiedScope
+	if ts != nil && intentID > 0 {
+		// Use only exchange-backed executed wire observations for this intent
+		// (never observation-only fallbacks from unverified facts), and avoid
+		// truncating before the uniqueness check.
+		for _, ob := range sessionScopeObservationsForFact(ts, intentID, 0) {
+			intentCandidates = append(intentCandidates, ob.Scope)
+		}
+		intentCandidates = dedupeVerifiedScopes(intentCandidates, 0)
+	}
+
+	for _, c := range survivingClaims {
+		var scopes []VerifiedScope
+		for _, id := range c.ExchangeIDs {
+			if scope, ok := scopeByExchange[id]; ok {
+				scopes = append(scopes, scope)
+			}
+		}
+		scopes = dedupeVerifiedScopes(scopes, 4)
+		if len(scopes) == 0 && len(debriefScopes) > 0 {
+			scopes = matchDebriefClaimScopes(c.Claim, c.Evidence, debriefScopes, intentID == 0 && len(c.ExchangeIDs) == 0)
+		}
+		if len(scopes) == 0 && len(intentCandidates) > 0 {
+			scopes = matchDebriefClaimScopes(c.Claim, c.Evidence, intentCandidates, true)
+		}
+		c.VerifiedScopes = scopes
+		out.FalsifiedClaims = append(out.FalsifiedClaims, c)
 	}
 	out.ExcludedExchangeIDs = len(rejectedIDs)
 	return out
@@ -540,6 +765,14 @@ func formatDebriefSummary(d *Debrief) string {
 				b.WriteString(c.Evidence)
 			}
 			writeIDs(c.ExchangeIDs)
+			if len(c.VerifiedScopes) > 0 {
+				b.WriteString(" ")
+				b.WriteString(formatVerifiedScopes(c.VerifiedScopes))
+			}
+			if c.ScopeWarning != "" {
+				b.WriteString(" ")
+				b.WriteString(debriefLocalOnlyTag)
+			}
 		}
 	}
 	b.WriteString("\nOBSERVED_DELTAS:")

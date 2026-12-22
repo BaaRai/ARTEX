@@ -70,8 +70,12 @@ const (
 	// and dialled like any other connection of the proxy.
 	DefaultCaptureDirectPort = 3129
 	// CaptureMarkerUser is the Proxy-Authorization user the egress proxy sends
-	// to the recording proxy; the password is "<direct leg port>:<token>".
+	// to the recording proxy; the password is "<direct leg port>:<token>[:<task id>[:<call token>]]".
 	CaptureMarkerUser = "artex-capture"
+	// CallTokenUser is the Proxy-Authorization user injected into per-exec
+	// worker HTTP(S)_PROXY URLs so the egress proxy can forward a per-Bash-call
+	// attribution token to the recording proxy.
+	CallTokenUser = "artex-call"
 	// WorkerCaptureDir holds the recording proxy CA in the worker (read-only).
 	WorkerCaptureDir = "/etc/artex-capture"
 	// MaxCaptureCAPEMBytes bounds ExecCapture.CACertPEM.
@@ -138,6 +142,13 @@ var (
 	// context error too, through errors.Is(err, context.DeadlineExceeded) or
 	// context.Canceled.
 	ErrRunnerCanceled = errors.New("sandbox runner request canceled")
+	// ErrWorkerReplaced marks a command that ended because the worker container
+	// of its task was removed under it: another command of the task timed out or
+	// was canceled, and that removes the worker with everything running in it.
+	// The runner is healthy and the next command gets a new worker, so
+	// IsUnavailable is false for it: the caller sees a failed command, and the
+	// task is not paused as for a runner outage.
+	ErrWorkerReplaced = errors.New("sandbox worker was replaced while the command ran")
 	// ErrWorkerPolicy marks a worker command that cannot start under the
 	// configured policy (required mode on a host that cannot enforce it). The
 	// Docker backend reports the same situation as an ordinary exit-126 result,
@@ -187,6 +198,9 @@ func (g PathGrant) LandlockRule() (landlock.Rule, error) {
 // ExecRequest is the request body for POST /v1/tasks/{id}/exec.
 type ExecRequest struct {
 	Argv []string `json:"argv"`
+	// ExecID optionally identifies this exec call so CancelExec can stop only
+	// this command's process tree inside the shared worker container/pod.
+	ExecID string `json:"exec_id,omitempty"`
 	// PathGrants are the operator-approved extra directories for this task. They
 	// come from the panel, never from the agent's command or environment.
 	PathGrants   []PathGrant       `json:"path_grants,omitempty"`
@@ -216,6 +230,9 @@ type ExecCapture struct {
 	// presents it in its capture marker; the recording proxy opens the
 	// capture chain for no other client.
 	Token string `json:"token"`
+	// CallToken optionally attributes this exec's HTTP(S) traffic to one active
+	// Bash call at the recording proxy (16 to 64 lowercase hex characters).
+	CallToken string `json:"call_token,omitempty"`
 }
 
 // ExecResponse is the response body for POST /v1/tasks/{id}/exec.
@@ -234,6 +251,11 @@ type ExecResponse struct {
 // KillResponse is the response body for POST /v1/tasks/{id}/kill.
 type KillResponse struct {
 	Killed bool `json:"killed"`
+}
+
+// CancelExecResponse is the response body for POST /v1/tasks/{id}/exec/{exec_id}/cancel.
+type CancelExecResponse struct {
+	Canceled bool `json:"canceled"`
 }
 
 // DeleteResponse is the response body for DELETE /v1/tasks/{id}.
