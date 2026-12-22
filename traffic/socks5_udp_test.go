@@ -812,28 +812,37 @@ func TestSOCKS5UDPPacedDestinationDoesNotBlockOthers(t *testing.T) {
 }
 
 // A block that starts while a datagram waits for its pace must stop it: the
-// target gate decides after the wait, as for TCP.
-func TestSOCKS5UDPGateDecidesAfterPacing(t *testing.T) {
+// target gate decides again after the wait. A destination denied before the wait
+// takes no pace and leaves no trace in the governor.
+func TestSOCKS5UDPGateDecidesAroundPacing(t *testing.T) {
 	prev := egress.CurrentProfile()
 	t.Cleanup(func() { egress.SetProfile(prev) })
-	egress.SetProfile(egress.Profile{Name: "tight", RPS: 2, Burst: 1, MaxPerHost: 1, MaxGlobal: 1})
+	egress.SetProfile(egress.Profile{Name: "tight", RPS: 100, Burst: 1, MaxPerHost: 1, MaxGlobal: 1})
 
-	var blocked atomic.Bool
+	errGate := errors.New("blocked by target gate")
+	calls, allowed := 0, 1
 	s := &socks5Server{cfg: SOCKS5Config{
 		DialTimeout: time.Second,
 		PaceTimeout: 5 * time.Second,
 		ResolveUDP4: func(_ context.Context, addr string) (*net.UDPAddr, error) {
-			if blocked.Load() {
-				return nil, errors.New("blocked by target gate")
+			if calls++; calls > allowed {
+				return nil, errGate
 			}
 			return net.ResolveUDPAddr("udp4", addr)
 		},
 	}}
-	if _, err := s.resolveAndPaceUDP4(context.Background(), "127.0.0.1:9"); err != nil {
-		t.Fatalf("first datagram: %v", err)
+	if addr, err := s.resolveAndPaceUDP4(context.Background(), "127.0.0.1:9"); !errors.Is(err, errGate) || calls != 2 {
+		t.Fatalf("blocked during its wait: addr=%v err=%v after %d gate checks", addr, err, calls)
 	}
-	time.AfterFunc(100*time.Millisecond, func() { blocked.Store(true) })
-	if addr, err := s.resolveAndPaceUDP4(context.Background(), "127.0.0.1:9"); err == nil {
-		t.Fatalf("datagram blocked during its wait was allowed to %v", addr)
+	if n := len(egress.Current().Snapshot()); n != 1 {
+		t.Fatalf("governor knows %d hosts, want the paced one", n)
+	}
+
+	calls, allowed = 0, 0
+	if addr, err := s.resolveAndPaceUDP4(context.Background(), "127.0.0.2:9"); !errors.Is(err, errGate) || calls != 1 {
+		t.Fatalf("denied before its wait: addr=%v err=%v after %d gate checks", addr, err, calls)
+	}
+	if n := len(egress.Current().Snapshot()); n != 1 {
+		t.Fatalf("governor knows %d hosts after a denied destination, want 1", n)
 	}
 }

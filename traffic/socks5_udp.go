@@ -298,11 +298,13 @@ func (s *socks5Server) handleUDPAssociate(client net.Conn, reqAtyp byte, reqHost
 			return false
 		}
 
+		// Under one lock: another name for the same address must not take the
+		// label of the replies before this datagram has left.
 		assocMu.Lock()
 		allowedPeers[dstUDPAddr.String()] = dstHost
+		_, err = upstreamConn.WriteToUDP(payload, dstUDPAddr)
 		assocMu.Unlock()
-
-		if _, err := upstreamConn.WriteToUDP(payload, dstUDPAddr); err != nil {
+		if err != nil {
 			return assocCtx.Err() == nil
 		}
 		touchIdle()
@@ -340,11 +342,14 @@ func (s *socks5Server) handleUDPAssociate(client net.Conn, reqAtyp byte, reqHost
 			}
 			payload := queue[0]
 			pending[dst] = queue[1:]
-			pendingBytes -= int64(len(payload))
 			pendingMu.Unlock()
 			if !forward(dst.host, dst.port, payload) {
 				return // the association is over: nothing else is queued
 			}
+			// It is held in memory, and so counts, until its wait is over.
+			pendingMu.Lock()
+			pendingBytes -= int64(len(payload))
+			pendingMu.Unlock()
 		}
 	}
 	enqueue := func(dst udpDest, payload []byte) {
@@ -352,10 +357,10 @@ func (s *socks5Server) handleUDPAssociate(client net.Conn, reqAtyp byte, reqHost
 		defer pendingMu.Unlock()
 		queue, active := pending[dst]
 		if (!active && len(pending) >= socks5UDPMaxPendingDests) || len(queue) >= socks5UDPMaxPendingPerDest ||
-			(pendingBytes > 0 && pendingBytes+int64(len(payload)) > s.cfg.UDPMaxBytes) {
+			pendingBytes >= s.cfg.UDPMaxBytes {
 			return
 		}
-		// A datagram that alone is over UDPMaxBytes goes on, and closes the association.
+		// The datagram that passes UDPMaxBytes goes on, and closes the association.
 		// Copy the payload: the caller reuses its buffer.
 		pending[dst] = append(queue, append([]byte(nil), payload...))
 		pendingBytes += int64(len(payload))
@@ -460,25 +465,36 @@ func (s *socks5Server) acceptClientUDPSource(from *net.UDPAddr, expectedIP net.I
 	return (*pinned).IP.Equal(fromIP4) && (*pinned).Port == from.Port
 }
 
-// resolveAndPaceUDP4 waits for the egress governor (same egress.Do path as HTTP /
-// SOCKS5 TCP / transparent TCP) and then runs the target gate with a fresh DNS
-// resolution (IPv4), so a block that starts during the wait still applies.
+// resolveAndPaceUDP4 runs the target gate with a fresh DNS resolution (IPv4) on
+// both sides of the wait for the egress governor: before it, so a denied
+// destination takes no pace, and after it, so a block that starts during the
+// wait still applies. No egress slot is held while a name resolves.
 func (s *socks5Server) resolveAndPaceUDP4(assocCtx context.Context, targetAddr string) (*net.UDPAddr, error) {
+	if _, err := s.resolveUDP4(assocCtx, targetAddr); err != nil {
+		return nil, err
+	}
 	govCtx, govCancel := context.WithTimeout(assocCtx, s.cfg.PaceTimeout)
 	defer govCancel()
 	targetURL := &url.URL{Scheme: "udp", Host: targetAddr}
-	return egress.Do(egress.Current(), govCtx, targetURL, func() (*net.UDPAddr, error) {
-		resCtx, resCancel := context.WithTimeout(assocCtx, s.cfg.DialTimeout)
-		defer resCancel()
-		dstAddr, err := s.cfg.ResolveUDP4(resCtx, targetAddr)
-		if err != nil {
-			return nil, err
-		}
-		if dstAddr == nil || dstAddr.IP == nil || dstAddr.IP.To4() == nil || dstAddr.Port <= 0 {
-			return nil, errSOCKS5UDPBadDestination
-		}
-		return dstAddr, nil
-	})
+	if _, err := egress.Do(egress.Current(), govCtx, targetURL, func() (struct{}, error) {
+		return struct{}{}, nil
+	}); err != nil {
+		return nil, err
+	}
+	return s.resolveUDP4(assocCtx, targetAddr)
+}
+
+func (s *socks5Server) resolveUDP4(ctx context.Context, targetAddr string) (*net.UDPAddr, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.cfg.DialTimeout)
+	defer cancel()
+	dstAddr, err := s.cfg.ResolveUDP4(ctx, targetAddr)
+	if err != nil {
+		return nil, err
+	}
+	if dstAddr == nil || dstAddr.IP == nil || dstAddr.IP.To4() == nil || dstAddr.Port <= 0 {
+		return nil, errSOCKS5UDPBadDestination
+	}
+	return dstAddr, nil
 }
 
 func (s *socks5Server) recordUDPCapture(rec RawUDPCapture) {
