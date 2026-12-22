@@ -550,8 +550,8 @@ var (
 	// names above, so the whole field value goes. The field starts a line or
 	// follows a ';' separator: inside an object literal the rest of the line is
 	// other fields, not a cookie value.
-	reSigCookieField  = regexp.MustCompile(`(?im)^[ \t]*(cookie|set-cookie)[ \t]*:[ \t]*[^\r\n]+`)
-	reSigCookieInline = regexp.MustCompile(`(?i)([;\s])(cookie|set-cookie)[ \t]*:[ \t]*[^\r\n]+`)
+	reSigCookieField       = regexp.MustCompile(`(?im)^[ \t]*(cookie|set-cookie)[ \t]*:[ \t]*[^\s][^\r\n]*`)
+	reSigCookieInlineStart = regexp.MustCompile(`(?i)[;\s](cookie|set-cookie)[ \t]*:[ \t]*[^\s]`)
 	// The value must carry something other than digits: "token:8080" is a host
 	// and port, not an assignment.
 	reSigKVRedact = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|api[-_]?key|access_?key|auth_?token|refresh_?token|access_?token|session(?:_?id)?|token|credential|cookie|jwt|csrf(?:_?token)?|xsrf(?:_?token)?)[ \t]*[:=][ \t]*([^\s&;|,"')]*[^\s&;|,"')\d][^\s&;|,"')]*|\d{6,})`)
@@ -929,6 +929,60 @@ func sanitizeSourceMapTarget(raw string) string {
 	return target
 }
 
+// redactInlineCookieFields redacts a cookie field that starts mid-line. The
+// value ends at the line end, at '}', or at a ',' that begins another key, so an
+// object literal's later fields survive while a Set-Cookie value keeps its
+// "Expires=Wed, 21 Oct ..." date. A field with no value on its own line is left
+// alone, so the quoted pass can redact a value on the line below.
+func redactInlineCookieFields(s string) string {
+	var b strings.Builder
+	for {
+		loc := reSigCookieInlineStart.FindStringSubmatchIndex(s)
+		if loc == nil {
+			b.WriteString(s)
+			return b.String()
+		}
+		name := s[loc[2]:loc[3]]
+		valueStart := loc[1] - 1
+		end := cookieFieldEnd(s, valueStart)
+		b.WriteString(s[:loc[0]+1])
+		b.WriteString(name)
+		b.WriteString("=[REDACTED]")
+		s = s[end:]
+	}
+}
+
+// cookieFieldEnd returns the index just past the cookie value that starts at
+// valueStart.
+func cookieFieldEnd(s string, valueStart int) int {
+	for j := valueStart; j < len(s); j++ {
+		switch s[j] {
+		case '\r', '\n', '}':
+			return j
+		case ',':
+			k := j + 1
+			for k < len(s) && (s[k] == ' ' || s[k] == '\t') {
+				k++
+			}
+			m := k
+			for m < len(s) && isCookieKeyByte(s[m]) {
+				m++
+			}
+			for m < len(s) && (s[m] == ' ' || s[m] == '\t') {
+				m++
+			}
+			if m > k && m < len(s) && (s[m] == ':' || s[m] == '=') {
+				return j
+			}
+		}
+	}
+	return len(s)
+}
+
+func isCookieKeyByte(c byte) bool {
+	return c == '_' || c == '-' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
 func redactSignalText(s string) string {
 	if s == "" {
 		return ""
@@ -946,7 +1000,7 @@ func redactSignalText(s string) string {
 	}
 	s = reSigJSONField.ReplaceAllString(s, `"$1":"[REDACTED]"`)
 	s = reSigCookieField.ReplaceAllString(s, "$1=[REDACTED]")
-	s = reSigCookieInline.ReplaceAllString(s, "$1$2=[REDACTED]")
+	s = redactInlineCookieFields(s)
 	s = reSigQuotedKV.ReplaceAllString(s, "$1=[REDACTED]")
 	if strings.Contains(s, "eyJ") {
 		s = reSigJWTInline.ReplaceAllString(s, "[REDACTED]")

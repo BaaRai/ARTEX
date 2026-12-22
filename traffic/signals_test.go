@@ -1172,6 +1172,12 @@ func TestRedactSignalTextFieldBoundaries(t *testing.T) {
 		// the next line.
 		{in: "GET / Cookie: theme=dark; sid=qwerty123", want: "GET / Cookie=[REDACTED]"},
 		{in: "cookie:\n\"https://cookie-secret.internal\"", want: "cookie=[REDACTED]"},
+		// The same object literal with a space after the brace keeps its URL.
+		{in: `{ cookie: true, upstream: "http://upstream.internal:8080/api"}`, leakFree: "http://upstream.internal:8080/api"},
+		// A cookie field whose value is on the next line still redacts it.
+		{in: "cookie: \n\"https://cookie-secret.internal\"", want: "cookie=[REDACTED]"},
+		// A Set-Cookie value keeps its Expires date and loses the session.
+		{in: "Set-Cookie: sid=secret123; Expires=Wed, 21 Oct 2026 07:28:00 GMT; Path=/", want: "Set-Cookie=[REDACTED]"},
 		// A hyphenated JSON key is the same key.
 		{in: `{"api-key":"s3cr3t-value"}`, want: `{"api-key":"[REDACTED]"}`},
 	} {
