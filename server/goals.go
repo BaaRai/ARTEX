@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -31,8 +32,8 @@ func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent bool) {
 		return
 	}
 	if target, ok := s.permittedSeedTarget(t, seedText); ok {
-		s.seedRoot(t, target)
-		if target.url != "" {
+		// Only a URL the text itself names is fetched, not one from an allow rule.
+		if s.seedRoot(t, target) && target.url != "" && strings.Contains(seedText, target.url) {
 			s.fingerprintTaskAsync(t, target.url)
 		}
 	}
@@ -72,16 +73,19 @@ func (s *Server) permittedSeedTarget(t *Task, text string) (seedTarget, bool) {
 
 func firstPermittedTarget(candidates []seedTarget, block, allow []db.AssetInterceptRule) (seedTarget, bool) {
 	for _, c := range append(candidates, exactAllowTargets(allow)...) {
-		var domains, ips, urls []string
+		var domains, ips []string
 		if _, isIP := db.CanonicalInterceptIP(c.host); isIP {
 			ips = []string{c.host}
 		} else {
 			domains = []string{c.host}
 		}
-		if c.url != "" {
-			urls = []string{c.url}
+		// Block rules also see the root URL that would be stored; an allow rule
+		// has to match the URL as named.
+		named := cmp.Or(c.url, c.rootURL())
+		if _, _, denied := db.MatchAssetInterceptRules(block, domains, ips, []string{named, c.rootURL()}); denied {
+			continue
 		}
-		if db.EvaluateAssetGate(block, allow, domains, ips, urls).Allowed {
+		if db.EvaluateAssetGate(nil, allow, domains, ips, []string{named}).Allowed {
 			return c, true
 		}
 	}

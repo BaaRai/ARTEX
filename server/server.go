@@ -2446,7 +2446,7 @@ func isExcludedDomainCandidate(text string, hostStart, hostEnd int, host, portSt
 	if appScopes[host] {
 		return true
 	}
-	before := text[:hostStart]
+	before := text[max(0, hostStart-contextWindow):hostStart]
 	after := text[hostEnd:]
 	if strings.HasSuffix(before, "://") || strings.HasSuffix(before, "/") || strings.HasSuffix(before, `\`) {
 		return true
@@ -2522,9 +2522,14 @@ var (
 	reLocatedAt = regexp.MustCompile(`(?i)^(?:\s+\w+)?\s+(?:at|on)\s+$`)
 )
 
+// contextWindow bounds how far back the parser looks for what introduces a name,
+// so a long text with many names stays cheap.
+const contextWindow = 200
+
 // lastClause returns the end of text that belongs to the same sentence or list
 // item as what follows it.
 func lastClause(text string) string {
+	text = text[max(0, len(text)-contextWindow):]
 	for _, sep := range []string{". ", ";", "\n"} {
 		if i := strings.LastIndex(text, sep); i >= 0 {
 			text = text[i+len(sep):]
@@ -2538,15 +2543,14 @@ func lastClause(text string) string {
 // the URLs only when the text calls it the target ("Full pentest of
 // *.example.com. Resolve names with DoH at https://dns.google"), and then a URL
 // on that name still goes first. Any other name before a URL (a path, a file, a
-// product) is not a candidate. The names after the first are alternatives for a
-// caller that may not use it, so one the text excludes is left out. Declared
-// Android app scopes, Android package identifiers and file names are never
-// candidates.
+// product) is not a candidate. A name the text excludes ("do not test ...") is
+// one only when there is no other. Declared Android app scopes, Android package
+// identifiers and file names are never candidates.
 func targetCandidates(text string, appScopes map[string]bool, androidTask bool) []seedTarget {
 	text = strings.TrimSpace(text)
 	var urls, ips, domains []seedTarget
 	excluded := func(start int) bool { return reNegation.MatchString(lastClause(text[:start])) }
-	var named *seedTarget
+	var named, excludedURL, excludedName *seedTarget
 	namedAt, firstURL := len(text), len(text)
 	masked := []byte(text) // text without its URLs, so their parts are not read as bare names
 	for _, loc := range reURL.FindAllStringIndex(text, -1) {
@@ -2556,20 +2560,26 @@ func targetCandidates(text string, appScopes map[string]bool, androidTask bool) 
 			continue
 		}
 		firstURL = min(firstURL, loc[0])
-		if len(urls) == 0 || !excluded(loc[0]) {
-			scheme := strings.ToLower(u.Scheme)
-			urls = append(urls, seedTarget{scheme, strings.ToLower(u.Hostname()), portOr(u.Port(), defaultPort(scheme)), raw})
+		scheme := strings.ToLower(u.Scheme)
+		c := seedTarget{scheme, strings.ToLower(u.Hostname()), portOr(u.Port(), defaultPort(scheme)), raw}
+		if !excluded(loc[0]) {
+			urls = append(urls, c)
+		} else if excludedURL == nil {
+			excludedURL = &c
 		}
 		for i := loc[0]; i < loc[0]+len(raw); i++ {
 			masked[i] = ' '
 		}
 	}
 	add := func(list *[]seedTarget, c seedTarget, start, end int) {
-		if excluded(start) && len(ips)+len(domains) > 0 {
+		if excluded(start) {
+			if excludedName == nil {
+				excludedName = &c
+			}
 			return
 		}
 		*list = append(*list, c)
-		if start < min(namedAt, firstURL) && !excluded(start) && reNamedTarget.MatchString(lastClause(text[:start])) &&
+		if start < min(namedAt, firstURL) && reNamedTarget.MatchString(lastClause(text[:start])) &&
 			!reLocatedAt.MatchString(text[end:firstURL]) {
 			named, namedAt = &c, start
 		}
@@ -2595,7 +2605,7 @@ func targetCandidates(text string, appScopes map[string]bool, androidTask bool) 
 		add(&domains, c, m[0], m[1])
 	}
 	out := urls
-	if len(urls) == 0 {
+	if firstURL == len(text) {
 		out = append(ips, domains...)
 	}
 	if named != nil {
@@ -2607,6 +2617,14 @@ func targetCandidates(text string, appScopes map[string]bool, androidTask bool) 
 			}
 		}
 		out = append([]seedTarget{first}, out...)
+	}
+	if len(out) == 0 {
+		if excludedURL != nil {
+			return []seedTarget{*excludedURL}
+		}
+		if excludedName != nil {
+			return []seedTarget{*excludedName}
+		}
 	}
 	return out
 }
@@ -2678,18 +2696,25 @@ func (s *Server) seedCandidates(t *Task, text string) []seedTarget {
 	return targetCandidates(text, appScopes, androidTask)
 }
 
-func (s *Server) seedRoot(t *Task, target seedTarget) {
-	scheme, host, port := target.scheme, target.host, target.port
+// rootURL is the URL of the root asset that seedRoot creates for t.
+func (t seedTarget) rootURL() string {
+	u := t.scheme + "://" + t.host
+	if t.port != defaultPort(t.scheme) {
+		u += ":" + strconv.Itoa(t.port)
+	}
+	return u
+}
+
+// seedRoot creates the root asset of t. It reports whether it accepted target.
+func (s *Server) seedRoot(t *Task, target seedTarget) bool {
+	scheme, host := target.scheme, target.host
 	// P0-1 guard: never treat the configured LLM gateway as a target.
 	if gw := s.llmHost(); gw != "" && host == gw {
 		log.Printf("[seed] task %s: target %q is the LLM gateway; refusing it as a penetration-testing target", t.ID, host)
-		return
+		return false
 	}
 
-	u := scheme + "://" + host
-	if !(scheme == "https" && port == 443) && !(scheme == "http" && port == 80) {
-		u += ":" + strconv.Itoa(port)
-	}
+	u := target.rootURL()
 	var rootID int64
 	if as := s.m.Assets(); as != nil {
 		taskID, _ := strconv.ParseInt(t.ID, 10, 64)
@@ -2715,6 +2740,7 @@ func (s *Server) seedRoot(t *Task, target seedTarget) {
 	// No Notify here: whether the first round fires is decided solely by engine.Run's HasActiveIntent (seed-intent tasks
 	// skip the first round). seed runs before Run; a Notify here would buffer into the channel and be consumed when plannerLoop
 	// starts, bypassing Run's gate → seed tasks would wrongly fire a first round.
+	return true
 }
 
 // seedFirstIntent writes ONE open intent (summary = description + goal) into the task's
