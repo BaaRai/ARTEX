@@ -153,8 +153,26 @@ func TestDNSLogProtocolRegisterPollClosePrivateProvider(t *testing.T) {
 	if err != nil || len(rows) != 1 || !strings.Contains(string(rows[0]), label) {
 		t.Fatalf("poll: %s %v", rows, err)
 	}
+	// Interactsh providers return the allocated full domain in unique-id.
+	// Keep accepting only that exact domain or its exact allocated label.
+	f.mu.Lock()
+	f.label = x.Domain
+	f.mu.Unlock()
+	rows, err = service.Poll(context.Background(), "task:1", x.ID, cfg)
+	if err != nil || len(rows) != 1 || !strings.Contains(string(rows[0]), x.Domain) {
+		t.Fatalf("full-domain poll: %s %v", rows, err)
+	}
 	if strings.Contains(string(rows[0]), "private-token") {
 		t.Fatal("credential leaked")
+	}
+	for _, unrelated := range []string{"probe." + x.Domain, x.Domain + ".other.example"} {
+		f.mu.Lock()
+		f.label = unrelated
+		f.mu.Unlock()
+		rows, err = service.Poll(context.Background(), "task:1", x.ID, cfg)
+		if err != nil || len(rows) != 0 {
+			t.Fatalf("unrelated full-domain identifier accepted: %q, rows=%s err=%v", unrelated, rows, err)
+		}
 	}
 	if err := service.Close(context.Background(), "task:1", x.ID, cfg); err != nil {
 		t.Fatal(err)

@@ -416,7 +416,7 @@ func (s *dnslogService) pollRemote(ctx context.Context, x *dnslogSession, cfg dn
 		if json.Unmarshal(plain, &item) != nil {
 			return nil, errors.New("invalid DNSLog interaction")
 		}
-		if item.UniqueID == strings.SplitN(x.domain, ".", 2)[0] {
+		if item.UniqueID == strings.SplitN(x.domain, ".", 2)[0] || item.UniqueID == x.domain {
 			result = append(result, json.RawMessage(plain))
 		}
 	}
