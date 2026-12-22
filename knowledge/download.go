@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"strings"
@@ -117,6 +118,81 @@ func CatalogDownload(ctx context.Context, spec SourceSpec) (string, func(), erro
 		return path, cleanup, nil
 	}
 	return "", nil, lastErr
+}
+
+// DownloadGitHubTree is a fallback for fixed GitHub catalog archives when
+// codeload is throttling archive requests. It performs a shallow checkout of
+// the branch encoded in the allowlisted catalog URL, then strips .git data.
+func DownloadGitHubTree(ctx context.Context, spec SourceSpec) (string, func(), error) {
+	cloneURL, branch, ok := githubCloneSource(spec)
+	if !ok {
+		return "", nil, errors.New("source is not an allowlisted GitHub tree")
+	}
+	parent, err := os.MkdirTemp("", "artex-git-source-*")
+	if err != nil {
+		return "", nil, err
+	}
+	cleanup := func() { _ = os.RemoveAll(parent) }
+	repo := filepath.Join(parent, "repo")
+	cloneCtx, cancel := context.WithTimeout(ctx, 45*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(cloneCtx, "git", "clone", "--quiet", "--depth=1", "--single-branch", "--branch", branch, cloneURL, repo)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		cleanup()
+		return "", nil, fmt.Errorf("clone %s: %w: %s", spec.Name, err, strings.TrimSpace(string(output)))
+	}
+	if err := os.RemoveAll(filepath.Join(repo, ".git")); err != nil {
+		cleanup()
+		return "", nil, err
+	}
+	if spec.MaxBytes > 0 {
+		var total int64
+		err = filepath.WalkDir(repo, func(file string, entry os.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if entry.Type().IsRegular() {
+				info, err := entry.Info()
+				if err != nil {
+					return err
+				}
+				total += info.Size()
+				if total > spec.MaxBytes {
+					return fmt.Errorf("%s checkout exceeds %d byte limit", spec.Name, spec.MaxBytes)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			cleanup()
+			return "", nil, err
+		}
+	}
+	return repo, cleanup, nil
+}
+
+func githubCloneSource(spec SourceSpec) (string, string, bool) {
+	allowed := catalogHosts[spec.Name]
+	u, err := url.Parse(spec.URL)
+	if err != nil || u.Scheme != "https" || !allowed[strings.ToLower(u.Hostname())] {
+		return "", "", false
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	if len(parts) < 6 || parts[0] == "" || parts[1] == "" || parts[3] != "refs" || parts[4] != "heads" {
+		return "", "", false
+	}
+	var branch string
+	if strings.EqualFold(u.Hostname(), "codeload.github.com") && parts[2] == "tar.gz" {
+		branch = strings.Join(parts[5:], "/")
+	} else if strings.EqualFold(u.Hostname(), "github.com") && parts[2] == "archive" {
+		branch = strings.TrimSuffix(strings.Join(parts[5:], "/"), ".tar.gz")
+	} else {
+		return "", "", false
+	}
+	if branch == "" || strings.Contains(branch, "..") {
+		return "", "", false
+	}
+	return "https://github.com/" + parts[0] + "/" + parts[1] + ".git", branch, true
 }
 
 func retryableDownloadError(err error) bool {

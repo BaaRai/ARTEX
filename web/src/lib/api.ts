@@ -401,6 +401,7 @@ export type KnowledgeSource = {
   enabled: boolean;
   active_generation?: string;
   last_sync_state?: string;
+  last_sync_error?: string;
   last_sync_at?: string;
   document_count: number;
   chunk_count: number;
@@ -418,6 +419,15 @@ export type KnowledgeSearchResult = {
 export type KnowledgeGraph = {
   nodes: { id: string; kind: string; key: string; label: string; source: string; url?: string }[];
   edges: { id: string; source: string; target: string; relation: string }[];
+};
+export type KnowledgeEmbeddingSettings = {
+  enabled: boolean;
+  url: string;
+  model: string;
+  api_key_configured: boolean;
+  vector_available: boolean;
+  storage_backend: string;
+  dimensions: number;
 };
 export type KnowledgeAssetMatch = {
   document_id: string;
@@ -440,10 +450,21 @@ export const api = {
     get<{ results: KnowledgeSearchResult[]; mode: string }>(
       `/knowledge/search?q=${encodeURIComponent(query)}&source=${encodeURIComponent(source)}`,
     ),
-  knowledgeGraph: (center = "", limit = 120) =>
+  knowledgeGraph: (center = "", limit = 120, kind = "") =>
     get<KnowledgeGraph>(
-      `/knowledge/graph?center=${encodeURIComponent(center)}&limit=${encodeURIComponent(String(limit))}`,
+      `/knowledge/graph?center=${encodeURIComponent(center)}&limit=${encodeURIComponent(String(limit))}&kind=${encodeURIComponent(kind)}`,
     ),
+  knowledgeEmbeddingSettings: () => get<KnowledgeEmbeddingSettings>("/knowledge/embedding"),
+  saveKnowledgeEmbeddingSettings: (input: {
+    enabled: boolean;
+    url: string;
+    model: string;
+    api_key?: string;
+    clear_api_key?: boolean;
+  }) => patch<KnowledgeEmbeddingSettings>("/knowledge/embedding", input),
+  testKnowledgeEmbedding: (input: { url: string; model: string; api_key?: string }) =>
+    post<{ ok: boolean; model: string; dimensions: number }>("/knowledge/embedding/test", input),
+  backfillKnowledgeEmbeddings: () => post<{ status: string }>("/knowledge/embedding/backfill", {}),
   knowledgeAssetMatches: (assetId: number) => get<{ matches: KnowledgeAssetMatch[] }>(`/knowledge/assets/${assetId}`),
   previewLLMPolicy: (input: LLMPolicyInput) => post<LLMCachePolicy>("/llm/policy", input),
   // Backend application version (injected via ldflags at release, default "dev").

@@ -2,6 +2,7 @@ package knowledge
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"compress/gzip"
 	"context"
 	"os"
@@ -9,10 +10,14 @@ import (
 	"testing"
 )
 
-type importTestSink struct{ ids []string }
+type importTestSink struct {
+	ids   []string
+	links []EntityLink
+}
 
-func (s *importTestSink) Document(_ context.Context, _ string, d Document, _ DerivedDocument) error {
+func (s *importTestSink) Document(_ context.Context, _ string, d Document, derived DerivedDocument) error {
 	s.ids = append(s.ids, d.ExternalID)
+	s.links = append(s.links, derived.Links...)
 	return nil
 }
 func (*importTestSink) Enrichment(context.Context, string, EntityEnrichment) error { return nil }
@@ -67,5 +72,39 @@ func TestImportCVEIdentityUsesMetadataNotDescriptionOrder(t *testing.T) {
 	}
 	if len(sink.ids) != 1 || sink.ids[0] != "CVE-2025-2222" {
 		t.Fatalf("external ids = %v", sink.ids)
+	}
+}
+
+func TestImportCWEXMLZipImportsRecordsAndRelationships(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cwe.zip")
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive := zip.NewWriter(file)
+	member, err := archive.Create("cwec_v4.18.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = member.Write([]byte(`<Weakness_Catalog><Weaknesses><Weakness ID="79" Name="Cross-site Scripting"><Description>Improper neutralization.</Description><Related_Weaknesses><Related_Weakness Nature="ChildOf" CWE_ID="74"/></Related_Weaknesses></Weakness></Weaknesses></Weakness_Catalog>`))
+	if err == nil {
+		err = archive.Close()
+	}
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	sink := &importTestSink{}
+	count, err := importCWEXMLZip(context.Background(), path, "cwe-latest", sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 || len(sink.ids) != 1 || sink.ids[0] != "CWE-79" {
+		t.Fatalf("imported count=%d ids=%v", count, sink.ids)
+	}
+	if len(sink.links) != 1 || sink.links[0].Relation != "child_of" || sink.links[0].ToKey != "CWE-74" {
+		t.Fatalf("CWE relationships = %+v", sink.links)
 	}
 }

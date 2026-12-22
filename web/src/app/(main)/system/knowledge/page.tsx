@@ -2,7 +2,17 @@
 
 import * as React from "react";
 
-import { Background, Controls, type Edge, type Node, type NodeChangeset, ReactFlow } from "@xyflow/react";
+import {
+  Background,
+  Controls,
+  type Edge,
+  Handle,
+  type Node,
+  type NodeChangeset,
+  type NodeProps,
+  Position,
+  ReactFlow,
+} from "@xyflow/react";
 import { Database, ExternalLink, Network, RefreshCw, Search, Settings2 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -14,7 +24,13 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { api, type KnowledgeGraph, type KnowledgeSearchResult, type KnowledgeSource } from "@/lib/api";
+import {
+  api,
+  type KnowledgeEmbeddingSettings,
+  type KnowledgeGraph,
+  type KnowledgeSearchResult,
+  type KnowledgeSource,
+} from "@/lib/api";
 
 import "@xyflow/react/dist/style.css";
 
@@ -36,7 +52,7 @@ const MATCH_LABELS: Record<KnowledgeSearchResult["match"], string> = {
   hybrid: "Hybrid",
 };
 const GRAPH_LIMIT_KEY = "artex-knowledge-graph-limit";
-const GRAPH_LABEL_KEY = "artex-knowledge-graph-label";
+const GRAPH_LABEL_KEY = "artex-knowledge-graph-label-v2";
 const SOURCE_FILTER_KEY = "artex-knowledge-source-filter";
 
 function sourceStateLabel(kind: string): string {
@@ -49,11 +65,33 @@ function graphPosition(index: number) {
   return { x: 530 + Math.cos(angle) * radius, y: 390 + Math.sin(angle) * radius };
 }
 
+type KnowledgeFlowNode = Node<{ label: string; color: string }, "knowledge">;
+
+function KnowledgeCircleNode({ data, selected }: NodeProps<KnowledgeFlowNode>) {
+  return (
+    <div
+      className="relative size-4 rounded-full border-2 border-background shadow-sm"
+      style={{ background: data.color }}
+    >
+      <Handle type="target" position={Position.Top} className="!size-1 !border-0 !bg-transparent" />
+      <Handle type="source" position={Position.Bottom} className="!size-1 !border-0 !bg-transparent" />
+      <span
+        className={`pointer-events-none absolute bottom-[calc(100%+5px)] left-1/2 w-max max-w-48 -translate-x-1/2 truncate rounded-sm bg-background/90 px-1 text-[10px] text-foreground leading-4 ${selected ? "font-semibold" : ""}`}
+      >
+        {data.label}
+      </span>
+      {selected && <span className="pointer-events-none absolute -inset-1 rounded-full border border-primary" />}
+    </div>
+  );
+}
+
+const KNOWLEDGE_NODE_TYPES = { knowledge: KnowledgeCircleNode };
+
 export default function KnowledgePage() {
   const [sources, setSources] = React.useState<KnowledgeSource[]>([]);
   const [graph, setGraph] = React.useState<KnowledgeGraph>(EMPTY_GRAPH);
   const [focusedGraph, setFocusedGraph] = React.useState<KnowledgeGraph | null>(null);
-  const [positions, setPositions] = React.useState<Record<string, { x: number; y: number }>>({});
+  const [flowNodes, setFlowNodes] = React.useState<KnowledgeFlowNode[]>([]);
   const [query, setQuery] = React.useState("");
   const [searchQuery, setSearchQuery] = React.useState("");
   const [results, setResults] = React.useState<KnowledgeSearchResult[]>([]);
@@ -63,8 +101,15 @@ export default function KnowledgePage() {
   const [tab, setTab] = React.useState("sources");
   const [selected, setSelected] = React.useState<KnowledgeGraph["nodes"][number] | null>(null);
   const [graphLimit, setGraphLimit] = React.useState(120);
-  const [labelMode, setLabelMode] = React.useState<"name" | "key" | "both">("both");
+  const [labelMode, setLabelMode] = React.useState<"name" | "key" | "both">("key");
   const [sourceFilter, setSourceFilter] = React.useState("all");
+  const [embeddingSettings, setEmbeddingSettings] = React.useState<KnowledgeEmbeddingSettings | null>(null);
+  const [embeddingSettingsError, setEmbeddingSettingsError] = React.useState("");
+  const [embeddingURL, setEmbeddingURL] = React.useState("");
+  const [embeddingModel, setEmbeddingModel] = React.useState("");
+  const [embeddingAPIKey, setEmbeddingAPIKey] = React.useState("");
+  const [clearEmbeddingAPIKey, setClearEmbeddingAPIKey] = React.useState(false);
+  const [embeddingBusy, setEmbeddingBusy] = React.useState(false);
 
   React.useEffect(() => {
     const savedLimit = Number(window.localStorage.getItem(GRAPH_LIMIT_KEY));
@@ -78,10 +123,29 @@ export default function KnowledgePage() {
   const refresh = React.useCallback(async () => {
     setBusy(true);
     try {
-      const [s, g] = await Promise.all([api.knowledgeSources(), api.knowledgeGraph("", graphLimit)]);
+      const [sourcesResult, graphResult, embeddingResult] = await Promise.allSettled([
+        api.knowledgeSources(),
+        api.knowledgeGraph("", graphLimit, "cwe"),
+        api.knowledgeEmbeddingSettings(),
+      ]);
+      if (sourcesResult.status === "rejected") throw sourcesResult.reason;
+      if (graphResult.status === "rejected") throw graphResult.reason;
+      const s = sourcesResult.value;
+      const g = graphResult.value;
       setSources(s.sources ?? []);
       setGraph(g ?? EMPTY_GRAPH);
       setFocusedGraph(null);
+      if (embeddingResult.status === "fulfilled") {
+        setEmbeddingSettings(embeddingResult.value);
+        setEmbeddingSettingsError("");
+        setEmbeddingURL(embeddingResult.value.url);
+        setEmbeddingModel(embeddingResult.value.model);
+      } else {
+        setEmbeddingSettings(null);
+        setEmbeddingSettingsError(
+          "Embedding settings need the current ARTEX backend. Sources and graph remain available.",
+        );
+      }
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Could not load knowledge");
     } finally {
@@ -92,6 +156,15 @@ export default function KnowledgePage() {
   React.useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  const refreshSources = React.useCallback(async () => {
+    try {
+      const result = await api.knowledgeSources();
+      setSources(result.sources ?? []);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Could not refresh knowledge sources");
+    }
+  }, []);
 
   React.useEffect(() => {
     const pending =
@@ -105,44 +178,32 @@ export default function KnowledgePage() {
             s.last_sync_state !== "partial"),
       );
     if (!pending) return;
-    const timer = window.setInterval(() => void refresh(), 3000);
+    const timer = window.setInterval(() => void refreshSources(), 3000);
     return () => window.clearInterval(timer);
-  }, [refresh, sources]);
+  }, [refreshSources, sources]);
 
   const graphView = focusedGraph ?? graph;
-  const nodes = React.useMemo<Node[]>(
+  const graphNodes = React.useMemo<KnowledgeFlowNode[]>(
     () =>
       graphView.nodes.map((n, i) => {
         const title = n.label || n.key;
         let label = `${title}\n${n.key}`;
         if (labelMode === "key") label = n.key;
         if (labelMode === "name") label = title;
-        const selectedNode = selected?.id === n.id;
         return {
           id: n.id,
-          position: positions[n.id] ?? graphPosition(i),
-          data: { label },
-          style: {
-            width: 230,
-            minHeight: 62,
-            padding: "9px 12px",
-            borderRadius: 14,
-            background: COLORS[n.kind] || "#475569",
-            border: selectedNode ? "3px solid #f59e0b" : "2px solid rgba(255,255,255,.9)",
-            color: "#fff",
-            fontSize: 12,
-            fontWeight: 600,
-            lineHeight: 1.35,
-            textAlign: "center",
-            whiteSpace: "pre-wrap",
-            boxShadow: "0 4px 14px rgba(15,23,42,.2)",
-            cursor: "grab",
-          },
+          type: "knowledge",
+          position: graphPosition(i),
+          data: { label, color: COLORS[n.kind] || "#475569" },
           title: `${n.kind}: ${n.key}\n${n.label}`,
         };
       }),
-    [graphView.nodes, labelMode, positions, selected?.id],
+    [graphView.nodes, labelMode],
   );
+
+  React.useEffect(() => {
+    setFlowNodes(graphNodes);
+  }, [graphNodes]);
   const edges = React.useMemo<Edge[]>(
     () =>
       graphView.edges.map((e) => ({
@@ -158,16 +219,15 @@ export default function KnowledgePage() {
   );
 
   const onNodesChange = React.useCallback((changes: NodeChangeset) => {
-    setPositions((current) => {
-      let next = current;
-      for (const change of changes) {
-        if (change.type !== "position" || !change.position) continue;
-        if (next === current) next = { ...current };
-        next[change.id] = change.position;
-      }
-      return next;
-    });
+    setFlowNodes((current) => changes.applyTo(current) as KnowledgeFlowNode[]);
   }, []);
+
+  let storageDescription = "PostgreSQL full-text and exact identifier search; no vectors are stored.";
+  if (embeddingSettings?.enabled && embeddingSettings.vector_available) {
+    storageDescription = `pgvector halfvec · ${embeddingSettings.dimensions} dimensions · combined with PostgreSQL full-text search`;
+  } else if (embeddingSettings?.enabled) {
+    storageDescription = "Embeddings are configured, but pgvector is unavailable. Full-text search is still active.";
+  }
 
   async function selectGraphNode(id: string) {
     const node = graphView.nodes.find((item) => item.id === id);
@@ -176,7 +236,6 @@ export default function KnowledgePage() {
     try {
       const focused = await api.knowledgeGraph(node.key, graphLimit);
       setFocusedGraph(focused);
-      setPositions({});
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Could not load node relationships");
     }
@@ -239,12 +298,83 @@ export default function KnowledgePage() {
     }
   }
 
+  async function testEmbedding() {
+    setEmbeddingBusy(true);
+    try {
+      const result = await api.testKnowledgeEmbedding({
+        url: embeddingURL.trim(),
+        model: embeddingModel.trim(),
+        ...(embeddingAPIKey ? { api_key: embeddingAPIKey } : {}),
+      });
+      toast.success(`Embedding endpoint works (${result.dimensions} dimensions)`);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Embedding endpoint test failed");
+    } finally {
+      setEmbeddingBusy(false);
+    }
+  }
+
+  async function saveEmbeddingSettings() {
+    setEmbeddingBusy(true);
+    try {
+      const next = await api.saveKnowledgeEmbeddingSettings({
+        enabled: embeddingSettings?.enabled ?? false,
+        url: embeddingURL.trim(),
+        model: embeddingModel.trim(),
+        ...(embeddingAPIKey ? { api_key: embeddingAPIKey } : {}),
+        ...(clearEmbeddingAPIKey ? { clear_api_key: true } : {}),
+      });
+      setEmbeddingSettings(next);
+      setEmbeddingURL(next.url);
+      setEmbeddingModel(next.model);
+      setEmbeddingAPIKey("");
+      setClearEmbeddingAPIKey(false);
+      toast.success("Embedding settings saved");
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Could not save embedding settings");
+    } finally {
+      setEmbeddingBusy(false);
+    }
+  }
+
+  async function setEmbeddingEnabled(enabled: boolean) {
+    setEmbeddingBusy(true);
+    try {
+      const next = await api.saveKnowledgeEmbeddingSettings({
+        enabled,
+        url: embeddingURL.trim(),
+        model: embeddingModel.trim(),
+        ...(embeddingAPIKey ? { api_key: embeddingAPIKey } : {}),
+        ...(clearEmbeddingAPIKey ? { clear_api_key: true } : {}),
+      });
+      setEmbeddingSettings(next);
+      setEmbeddingAPIKey("");
+      setClearEmbeddingAPIKey(false);
+      toast.success(enabled ? "Vector search enabled" : "Vector search disabled; full-text search remains active");
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Could not update embedding mode");
+    } finally {
+      setEmbeddingBusy(false);
+    }
+  }
+
+  async function backfillEmbeddings() {
+    setEmbeddingBusy(true);
+    try {
+      await api.backfillKnowledgeEmbeddings();
+      toast.success("Vector backfill queued; progress is recorded in Logs");
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Could not queue vector backfill");
+    } finally {
+      setEmbeddingBusy(false);
+    }
+  }
+
   function saveGraphLimit(value: number) {
     setGraphLimit(value);
     window.localStorage.setItem(GRAPH_LIMIT_KEY, String(value));
     setSelected(null);
     setFocusedGraph(null);
-    setPositions({});
   }
 
   function saveLabelMode(value: "name" | "key" | "both") {
@@ -325,6 +455,14 @@ export default function KnowledgePage() {
                     {(source.document_count + source.enrichment_count).toLocaleString()} records ·{" "}
                     {source.enrichment_count.toLocaleString()} scores · {source.chunk_count.toLocaleString()} chunks
                   </div>
+                  {source.last_sync_error && (
+                    <p
+                      className="line-clamp-3 rounded-md bg-destructive/10 p-2 text-destructive text-xs"
+                      title={source.last_sync_error}
+                    >
+                      {source.last_sync_error}
+                    </p>
+                  )}
                   <div className="flex items-center justify-between gap-2">
                     <span className="truncate text-muted-foreground text-xs">
                       {source.schedule || (source.kind === "embedded" ? "Bundled taxonomy" : "Full corpus")}
@@ -378,7 +516,6 @@ export default function KnowledgePage() {
                 onClick={() => {
                   setSelected(null);
                   setFocusedGraph(null);
-                  setPositions({});
                 }}
               >
                 Clear focus
@@ -417,8 +554,9 @@ export default function KnowledgePage() {
               <CardContent className="p-0">
                 <div className="h-[min(68vh,650px)] min-h-[420px] bg-muted/20">
                   <ReactFlow
-                    nodes={nodes}
+                    nodes={flowNodes}
                     edges={edges}
+                    nodeTypes={KNOWLEDGE_NODE_TYPES}
                     onNodesChange={onNodesChange}
                     onNodeClick={(_, node) => void selectGraphNode(node.id)}
                     fitView
@@ -601,19 +739,95 @@ export default function KnowledgePage() {
               </p>
             </CardContent>
           </Card>
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-base">Embeddings</CardTitle>
+          <Card className="lg:col-span-2">
+            <CardHeader className="flex flex-row items-start justify-between gap-4">
+              <div>
+                <CardTitle className="text-base">Embedding and vector storage</CardTitle>
+                <CardDescription>
+                  Optional OpenAI compatible embeddings improve semantic matches. IDs, full text and graph search work
+                  without an embedding service.
+                </CardDescription>
+                {embeddingSettingsError && <p className="mt-2 text-destructive text-xs">{embeddingSettingsError}</p>}
+              </div>
+              <Switch
+                checked={embeddingSettings?.enabled ?? false}
+                disabled={!embeddingSettings || embeddingBusy}
+                aria-label="Enable vector search"
+                onCheckedChange={(checked) => void setEmbeddingEnabled(checked)}
+              />
             </CardHeader>
-            <CardContent className="space-y-2 text-muted-foreground text-sm">
-              <p>
-                Embeddings are optional. Without a local embedding endpoint, exact IDs, full text and structural
-                knowledge lookups remain available.
-              </p>
-              <p>
-                Configure an OpenAI-compatible endpoint with <code>ARTEX_KNOWLEDGE_EMBEDDING_URL</code> and{" "}
-                <code>ARTEX_KNOWLEDGE_EMBEDDING_MODEL</code>.
-              </p>
+            <CardContent className="grid gap-4 lg:grid-cols-2">
+              <div className="space-y-3">
+                <div className="grid gap-1.5">
+                  <Label htmlFor="knowledge-embedding-url">Embedding endpoint</Label>
+                  <Input
+                    id="knowledge-embedding-url"
+                    value={embeddingURL}
+                    onChange={(event) => setEmbeddingURL(event.target.value)}
+                    placeholder="http://localhost:11434/v1"
+                    autoComplete="url"
+                  />
+                </div>
+                <div className="grid gap-1.5">
+                  <Label htmlFor="knowledge-embedding-model">Model name</Label>
+                  <Input
+                    id="knowledge-embedding-model"
+                    value={embeddingModel}
+                    onChange={(event) => setEmbeddingModel(event.target.value)}
+                    placeholder="nomic-embed-text"
+                    autoComplete="off"
+                  />
+                </div>
+                <div className="grid gap-1.5">
+                  <Label htmlFor="knowledge-embedding-key">API key</Label>
+                  <Input
+                    id="knowledge-embedding-key"
+                    type="password"
+                    value={embeddingAPIKey}
+                    onChange={(event) => setEmbeddingAPIKey(event.target.value)}
+                    placeholder={embeddingSettings?.api_key_configured ? "Saved key; leave blank to keep" : "Optional"}
+                    autoComplete="new-password"
+                  />
+                  {embeddingSettings?.api_key_configured && (
+                    <label className="flex items-center gap-2 text-muted-foreground text-xs">
+                      <input
+                        type="checkbox"
+                        checked={clearEmbeddingAPIKey}
+                        onChange={(event) => setClearEmbeddingAPIKey(event.target.checked)}
+                      />
+                      Clear the saved API key when saving
+                    </label>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <Button size="sm" variant="outline" onClick={() => void testEmbedding()} disabled={embeddingBusy}>
+                    Test endpoint
+                  </Button>
+                  <Button size="sm" onClick={() => void saveEmbeddingSettings()} disabled={embeddingBusy}>
+                    Save settings
+                  </Button>
+                </div>
+              </div>
+              <div className="space-y-3 rounded-lg border bg-muted/20 p-4 text-sm">
+                <div>
+                  <p className="font-medium">Storage mode</p>
+                  <p className="mt-1 text-muted-foreground">{storageDescription}</p>
+                </div>
+                {embeddingSettings?.enabled && embeddingSettings.vector_available && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => void backfillEmbeddings()}
+                    disabled={embeddingBusy}
+                  >
+                    Backfill vectors for imported sources
+                  </Button>
+                )}
+                <p className="text-muted-foreground text-xs">
+                  The model must return {embeddingSettings?.dimensions ?? 384} values per text. Endpoint credentials are
+                  stored encrypted by ARTEX and are never returned to the browser.
+                </p>
+              </div>
             </CardContent>
           </Card>
         </TabsContent>

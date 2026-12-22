@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -21,6 +22,16 @@ const EmbeddingDimensions = 384
 type Embedder struct {
 	URL, Model, APIKey string
 	Client             *http.Client
+	configMu           sync.RWMutex
+}
+
+func NewEmbedder(url, model, apiKey string) *Embedder {
+	return &Embedder{
+		URL:    strings.TrimRight(strings.TrimSpace(url), "/"),
+		Model:  strings.TrimSpace(model),
+		APIKey: strings.TrimSpace(apiKey),
+		Client: &http.Client{Timeout: 45 * time.Second},
+	}
 }
 
 func NewEmbedderFromEnv() *Embedder {
@@ -29,27 +40,60 @@ func NewEmbedderFromEnv() *Embedder {
 	if url == "" || model == "" {
 		return nil
 	}
-	return &Embedder{URL: url, Model: model, APIKey: strings.TrimSpace(os.Getenv("ARTEX_KNOWLEDGE_EMBEDDING_API_KEY")), Client: &http.Client{Timeout: 45 * time.Second}}
+	return NewEmbedder(url, model, strings.TrimSpace(os.Getenv("ARTEX_KNOWLEDGE_EMBEDDING_API_KEY")))
+}
+
+func (e *Embedder) Configure(url, model, apiKey string) {
+	if e == nil {
+		return
+	}
+	e.configMu.Lock()
+	e.URL = strings.TrimRight(strings.TrimSpace(url), "/")
+	e.Model = strings.TrimSpace(model)
+	e.APIKey = strings.TrimSpace(apiKey)
+	e.configMu.Unlock()
+}
+
+func (e *Embedder) config() (string, string, string) {
+	if e == nil {
+		return "", "", ""
+	}
+	e.configMu.RLock()
+	defer e.configMu.RUnlock()
+	return e.URL, e.Model, e.APIKey
+}
+
+func (e *Embedder) ConfigValues() (string, string, string) { return e.config() }
+
+func (e *Embedder) Configured() bool {
+	url, model, _ := e.config()
+	return url != "" && model != ""
+}
+
+func (e *Embedder) ModelName() string {
+	_, model, _ := e.config()
+	return model
 }
 
 func (e *Embedder) Embed(ctx context.Context, texts []string) ([][]float32, error) {
-	if e == nil || e.URL == "" || e.Model == "" {
+	url, model, apiKey := e.config()
+	if url == "" || model == "" {
 		return nil, errors.New("embedding endpoint is not configured")
 	}
 	if len(texts) == 0 || len(texts) > 128 {
 		return nil, errors.New("embedding batch must contain 1 to 128 texts")
 	}
-	body, err := json.Marshal(map[string]any{"model": e.Model, "input": texts})
+	body, err := json.Marshal(map[string]any{"model": model, "input": texts})
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.URL+"/embeddings", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url+"/embeddings", bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if e.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+e.APIKey)
+	if apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
 	client := e.Client
 	if client == nil {

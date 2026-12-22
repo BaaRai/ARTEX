@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -28,6 +29,7 @@ import (
 
 const importFileLimit = 16 << 20
 const maxPDFBytes = 64 << 20
+const maxCWEXMLBytes = 64 << 20
 
 // ImportCatalog downloads and imports one fixed, registered Framework-style
 // source. Large OSV archives are expanded to disk first so millions of ZIP
@@ -43,11 +45,25 @@ func ImportCatalog(ctx context.Context, spec SourceSpec, sink RecordSink) (int64
 	}
 	archive, cleanup, err := CatalogDownload(ctx, spec)
 	if err != nil {
+		if len(catalogHosts[spec.Name]) > 0 {
+			if _, allowed := catalogHosts[spec.Name]["codeload.github.com"]; allowed {
+				log.Printf("[knowledge] source %s switching to shallow GitHub checkout after archive download failed", spec.Name)
+				tree, removeTree, cloneErr := DownloadGitHubTree(ctx, spec)
+				if cloneErr != nil {
+					return 0, errors.Join(err, cloneErr)
+				}
+				defer removeTree()
+				return ImportPath(ctx, spec, tree, sink)
+			}
+		}
 		return 0, err
 	}
 	defer cleanup()
 	if spec.Name == "cisa-advisories" {
 		return ImportCISAAdvisories(ctx, archive, sink)
+	}
+	if spec.Name == "cwe-latest" {
+		return importCWEXMLZip(ctx, archive, spec.Name, sink)
 	}
 	if spec.Name != "osv" {
 		return ImportPath(ctx, spec, archive, sink)
@@ -64,6 +80,46 @@ func ImportCatalog(ctx context.Context, spec SourceSpec, sink RecordSink) (int64
 		return 0, fmt.Errorf("expand OSV archive: %w: %s", err, strings.TrimSpace(string(output)))
 	}
 	return ImportPath(ctx, spec, dir, sink)
+}
+
+func importCWEXMLZip(ctx context.Context, archivePath, source string, sink RecordSink) (int64, error) {
+	archive, err := zip.OpenReader(archivePath)
+	if err != nil {
+		return 0, fmt.Errorf("open CWE XML archive: %w", err)
+	}
+	defer archive.Close()
+	var total int64
+	var xmlFiles int
+	for _, entry := range archive.File {
+		if entry.FileInfo().IsDir() || !strings.HasSuffix(strings.ToLower(entry.Name), ".xml") {
+			continue
+		}
+		xmlFiles++
+		if entry.UncompressedSize64 > maxCWEXMLBytes {
+			return total, fmt.Errorf("CWE XML member %q exceeds %d byte limit", filepath.Base(entry.Name), maxCWEXMLBytes)
+		}
+		file, err := entry.Open()
+		if err != nil {
+			return total, fmt.Errorf("open CWE XML member %q: %w", filepath.Base(entry.Name), err)
+		}
+		raw, readErr := io.ReadAll(io.LimitReader(file, maxCWEXMLBytes+1))
+		closeErr := file.Close()
+		if readErr != nil || closeErr != nil {
+			return total, errors.Join(readErr, closeErr)
+		}
+		if int64(len(raw)) > maxCWEXMLBytes {
+			return total, fmt.Errorf("CWE XML member %q exceeds %d byte limit", filepath.Base(entry.Name), maxCWEXMLBytes)
+		}
+		count, err := importCWEXML(ctx, source, filepath.Base(entry.Name), raw, sink)
+		if err != nil {
+			return total, err
+		}
+		total += count
+	}
+	if xmlFiles == 0 || total == 0 {
+		return total, errors.New("CWE archive contains no supported XML records")
+	}
+	return total, nil
 }
 
 // ImportPath streams an operator-staged archive or extracted repository into a

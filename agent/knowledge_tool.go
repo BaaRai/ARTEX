@@ -92,13 +92,13 @@ func (t *ToolSet) knowledgeSearch() actool.CoreTool {
 				search.HilbertRadius = 1 << 20
 			}
 		}
-		if embedder := t.knowledgeEmbedder; embedder != nil {
+		if embedder := t.knowledgeEmbedder; embedder != nil && embedder.Configured() {
 			embedCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			vectors, embedErr := embedder.Embed(embedCtx, []string{a.Query})
 			cancel()
 			if embedErr == nil && len(vectors) == 1 {
 				search.Embedding = vectors[0]
-				search.Model = embedder.Model
+				search.Model = embedder.ModelName()
 			}
 		}
 		rows, err := t.knowledge.Search(ctx, search)

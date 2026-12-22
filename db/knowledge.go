@@ -28,6 +28,7 @@ type KnowledgeSource struct {
 	Enabled          bool       `json:"enabled"`
 	ActiveGeneration *string    `json:"active_generation,omitempty"`
 	LastSyncState    string     `json:"last_sync_state,omitempty"`
+	LastSyncError    string     `json:"last_sync_error,omitempty"`
 	LastSyncAt       *time.Time `json:"last_sync_at,omitempty"`
 	DocumentCount    int64      `json:"document_count"`
 	ChunkCount       int64      `json:"chunk_count"`
@@ -672,7 +673,7 @@ func (s *KnowledgeStore) exactEnrichments(ctx context.Context, key, source strin
 }
 
 // Graph returns a bounded current-generation graph, optionally centered on an exact ID.
-func (s *KnowledgeStore) Graph(ctx context.Context, center string, limit int) (KnowledgeGraph, error) {
+func (s *KnowledgeStore) Graph(ctx context.Context, center string, limit int, kinds ...string) (KnowledgeGraph, error) {
 	if limit < 1 {
 		limit = 120
 	}
@@ -680,17 +681,24 @@ func (s *KnowledgeStore) Graph(ctx context.Context, center string, limit int) (K
 		limit = 250
 	}
 	center = strings.TrimSpace(center)
+	kind := ""
+	if len(kinds) > 0 {
+		kind = strings.ToLower(strings.TrimSpace(kinds[0]))
+	}
 	rows, err := s.db.QueryContext(ctx, `WITH current AS (
  SELECT DISTINCT ON (e.source_name,e.kind,e.entity_key) e.source_name,e.kind,e.entity_key,e.label,coalesce(d.url,'') AS url,e.kind||':'||e.entity_key AS id
  FROM knowledge_entities e JOIN knowledge_sources s ON s.name=e.source_name AND s.active_generation=e.generation
 	 LEFT JOIN knowledge_entity_documents ed ON ed.source_name=e.source_name AND ed.generation=e.generation AND ed.kind=e.kind AND ed.entity_key=e.entity_key
 	 LEFT JOIN knowledge_documents d ON d.id=ed.document_id AND d.generation=e.generation
+ WHERE ($3='' OR e.kind=$3)
  ORDER BY e.source_name,e.kind,e.entity_key,d.id
 ), live_links AS (
  SELECT l.from_kind||':'||l.from_key AS src,l.to_kind||':'||l.to_key AS dst,l.relation
  FROM knowledge_entity_links l JOIN knowledge_sources s ON s.name=l.source_name AND s.active_generation=l.generation
 ), picked_ids AS (
- SELECT id FROM current WHERE ($1='' AND id IN (SELECT id FROM current ORDER BY md5(id) LIMIT $2))
+ SELECT id FROM current WHERE ($1='' AND id IN (
+   SELECT c.id FROM current c LEFT JOIN live_links l ON c.id=l.src OR c.id=l.dst
+   GROUP BY c.id ORDER BY count(l.src) DESC,md5(c.id) LIMIT $2))
  UNION SELECT c.id FROM current c WHERE $1<>'' AND (upper(c.entity_key)=upper($1) OR upper(c.id)=upper($1))
  UNION SELECT c.id FROM current c JOIN live_links l ON c.id=l.src OR c.id=l.dst
    WHERE $1<>'' AND (upper(l.src)=upper($1) OR upper(l.dst)=upper($1) OR upper(split_part(l.src,':',2))=upper($1) OR upper(split_part(l.dst,':',2))=upper($1)) LIMIT $2
@@ -699,7 +707,7 @@ func (s *KnowledgeStore) Graph(ctx context.Context, center string, limit int) (K
 )
 SELECT 'n',p.source_name,p.kind,p.entity_key,p.label,p.url,'','','' FROM picked p
 UNION ALL SELECT 'e','','','','','',e.src,e.dst,e.relation FROM edges e
-`, center, limit)
+`, center, limit, kind)
 	if err != nil {
 		return KnowledgeGraph{}, err
 	}
@@ -735,6 +743,15 @@ func (s *ExplorationStore) Knowledge() *KnowledgeStore {
 	return s.db.Knowledge()
 }
 
+func (s *KnowledgeStore) VectorAvailable(ctx context.Context) (bool, error) {
+	if s == nil || s.db == nil {
+		return false, errors.New("knowledge store is not configured")
+	}
+	var available bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname='vector') AND to_regclass('knowledge_embeddings') IS NOT NULL`).Scan(&available)
+	return available, err
+}
+
 func (s *KnowledgeStore) EnsureSource(ctx context.Context, source KnowledgeSource) error {
 	if s == nil || s.db == nil {
 		return errors.New("knowledge store is not configured")
@@ -763,13 +780,13 @@ func (s *KnowledgeStore) SetSourceEnabled(ctx context.Context, name string, enab
 
 func (s *KnowledgeStore) ListSources(ctx context.Context) ([]KnowledgeSource, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT s.name,s.kind,s.url,s.license_note,s.schedule,s.enabled,
-		s.active_generation,latest.state,latest.finished_at,
+		 s.active_generation,latest.state,latest.finished_at,coalesce(latest.error,''),
 		(SELECT count(*) FROM knowledge_documents d WHERE d.source_name=s.name AND d.generation=s.active_generation),
 		(SELECT count(*) FROM knowledge_chunks c JOIN knowledge_documents d ON d.id=c.document_id
 		 WHERE d.source_name=s.name AND d.generation=s.active_generation),
 		(SELECT count(*) FROM knowledge_entity_enrichments e WHERE e.source_name=s.name AND e.generation=s.active_generation)
 		FROM knowledge_sources s LEFT JOIN LATERAL (
-			SELECT r.state,r.finished_at FROM knowledge_sync_runs r WHERE r.source_name=s.name ORDER BY r.started_at DESC LIMIT 1
+			SELECT r.state,r.finished_at,r.error FROM knowledge_sync_runs r WHERE r.source_name=s.name ORDER BY r.started_at DESC LIMIT 1
 		) latest ON true ORDER BY s.name`)
 	if err != nil {
 		return nil, err
@@ -781,7 +798,7 @@ func (s *KnowledgeStore) ListSources(ctx context.Context) ([]KnowledgeSource, er
 		var generation, state sql.NullString
 		var lastSync sql.NullTime
 		if err := rows.Scan(&item.Name, &item.Kind, &item.URL, &item.LicenseNote, &item.Schedule, &item.Enabled,
-			&generation, &state, &lastSync, &item.DocumentCount, &item.ChunkCount, &item.EnrichmentCount); err != nil {
+			&generation, &state, &lastSync, &item.LastSyncError, &item.DocumentCount, &item.ChunkCount, &item.EnrichmentCount); err != nil {
 			return nil, err
 		}
 		if generation.Valid {
@@ -812,6 +829,21 @@ func (s *KnowledgeStore) BeginSync(ctx context.Context, sourceName string) (stri
 	return generation, err
 }
 
+// RecoverInterruptedSyncs marks old in-progress runs failed after a backend
+// restart so the scheduled sync worker can retry them.
+func (s *KnowledgeStore) RecoverInterruptedSyncs(ctx context.Context, staleAfter time.Duration) (int64, error) {
+	if staleAfter <= 0 {
+		return 0, errors.New("knowledge sync stale duration must be positive")
+	}
+	result, err := s.db.ExecContext(ctx, `UPDATE knowledge_sync_runs
+		SET state='failed',error='sync interrupted by ARTEX restart',finished_at=now()
+		WHERE state='running' AND started_at < now()-($1 * interval '1 second')`, staleAfter.Seconds())
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 func (s *KnowledgeStore) PutDocument(ctx context.Context, generation string, doc KnowledgeDocument, chunks []KnowledgeChunk, entities []KnowledgeEntity, links []KnowledgeLink) error {
 	if s == nil || s.db == nil {
 		return errors.New("knowledge store is not configured")
@@ -819,6 +851,10 @@ func (s *KnowledgeStore) PutDocument(ctx context.Context, generation string, doc
 	if doc.SourceName == "" || doc.ExternalID == "" || len(doc.Content) > 16*1024*1024 || len(chunks) > 4096 {
 		return errors.New("knowledge document exceeds bounds or lacks identity")
 	}
+	doc.ExternalID = boundedKnowledgeText(doc.ExternalID, 512)
+	doc.Title = boundedKnowledgeText(doc.Title, 512)
+	doc.URL = boundedKnowledgeText(doc.URL, 2048)
+	doc.ContentType = boundedKnowledgeText(doc.ContentType, 128)
 	for _, chunk := range chunks {
 		if chunk.Ordinal < 0 || len(chunk.Text) == 0 || len(chunk.Text) > 16*1024 {
 			return errors.New("knowledge chunk exceeds bounds")
@@ -868,6 +904,15 @@ func (s *KnowledgeStore) PutDocument(ctx context.Context, generation string, doc
 			return err
 		}
 	}
+	entityKeys := make(map[string]string, len(entities))
+	for i := range entities {
+		entity := &entities[i]
+		entity.Kind = boundedKnowledgeText(entity.Kind, 32)
+		entityKey := boundedKnowledgeKey(entity.Key, 256)
+		entityKeys[entity.Kind+"\x00"+entity.Key] = entityKey
+		entity.Key = entityKey
+		entity.Label = boundedKnowledgeText(entity.Label, 512)
+	}
 	for _, entity := range entities {
 		data := entity.Data
 		if len(data) == 0 {
@@ -883,6 +928,22 @@ func (s *KnowledgeStore) PutDocument(ctx context.Context, generation string, doc
 			return err
 		}
 	}
+	for i := range links {
+		link := &links[i]
+		link.FromKind = boundedKnowledgeText(link.FromKind, 32)
+		link.ToKind = boundedKnowledgeText(link.ToKind, 32)
+		link.Relation = boundedKnowledgeText(link.Relation, 64)
+		if key, ok := entityKeys[link.FromKind+"\x00"+link.FromKey]; ok {
+			link.FromKey = key
+		} else {
+			link.FromKey = boundedKnowledgeKey(link.FromKey, 256)
+		}
+		if key, ok := entityKeys[link.ToKind+"\x00"+link.ToKey]; ok {
+			link.ToKey = key
+		} else {
+			link.ToKey = boundedKnowledgeKey(link.ToKey, 256)
+		}
+	}
 	for _, link := range links {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO knowledge_entity_links(source_name,generation,document_id,from_kind,from_key,relation,to_kind,to_key)
 			SELECT source_name,generation,$2,$3,$4,$5,$6,$7 FROM knowledge_sync_runs WHERE generation=$1::uuid
@@ -895,6 +956,32 @@ func (s *KnowledgeStore) PutDocument(ctx context.Context, generation string, doc
 		return err
 	}
 	return tx.Commit()
+}
+
+// boundedKnowledgeKey keeps oversized identifiers unique and stable while
+// preserving a readable prefix. The full upstream value remains in document data.
+func boundedKnowledgeKey(value string, maxRunes int) string {
+	value = strings.ToValidUTF8(value, "�")
+	if utf8.RuneCountInString(value) <= maxRunes {
+		return value
+	}
+	digest := sha256.Sum256([]byte(value))
+	suffix := fmt.Sprintf("~%x", digest[:12])
+	prefixRunes := maxRunes - utf8.RuneCountInString(suffix)
+	if prefixRunes < 1 {
+		return suffix[1:]
+	}
+	runes := []rune(value)
+	return string(runes[:prefixRunes]) + suffix
+}
+
+func boundedKnowledgeText(value string, maxRunes int) string {
+	value = strings.ToValidUTF8(value, "�")
+	runes := []rune(value)
+	if len(runes) > maxRunes {
+		return string(runes[:maxRunes])
+	}
+	return value
 }
 
 func (s *KnowledgeStore) PutEnrichment(ctx context.Context, generation, sourceName string, item KnowledgeEnrichment) error {

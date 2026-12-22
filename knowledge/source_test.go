@@ -43,3 +43,20 @@ func TestCatalogSourcesCoverFrameworkCorpusAndEnableInitialSync(t *testing.T) {
 		}
 	}
 }
+
+func TestGitHubTreeFallbackUsesOnlyFixedCatalogURLs(t *testing.T) {
+	for _, source := range []struct {
+		name, url, wantURL, wantBranch string
+	}{
+		{"cvelist", "https://codeload.github.com/CVEProject/cvelistV5/tar.gz/refs/heads/main", "https://github.com/CVEProject/cvelistV5.git", "main"},
+		{"owasp-wstg", "https://github.com/OWASP/wstg/archive/refs/heads/master.tar.gz", "https://github.com/OWASP/wstg.git", "master"},
+	} {
+		gotURL, gotBranch, ok := githubCloneSource(SourceSpec{Name: source.name, URL: source.url})
+		if !ok || gotURL != source.wantURL || gotBranch != source.wantBranch {
+			t.Errorf("githubCloneSource(%s) = (%q, %q, %v)", source.name, gotURL, gotBranch, ok)
+		}
+	}
+	if _, _, ok := githubCloneSource(SourceSpec{Name: "cvelist", URL: "http://codeload.github.com/CVEProject/cvelistV5/tar.gz/refs/heads/main"}); ok {
+		t.Fatal("insecure GitHub source URL should be rejected")
+	}
+}

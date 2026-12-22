@@ -248,7 +248,11 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	if err != nil {
 		log.Fatalf("[auth] JWT key: %v", err)
 	}
-	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, skillDir: skillDir, jwtKey: key, chatBusy: map[string]bool{}, knowledgeEmbedder: knowledge.NewEmbedderFromEnv(),
+	embedder := knowledge.NewEmbedderFromEnv()
+	if embedder == nil {
+		embedder = knowledge.NewEmbedder("", "", "")
+	}
+	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, skillDir: skillDir, jwtKey: key, chatBusy: map[string]bool{}, knowledgeEmbedder: embedder,
 		chatCancel: map[string]context.CancelCauseFunc{}, triggerQ: map[string][]triggeredRun{},
 		triggerActive: map[string]int{}, triggerCfg: map[string]triggerBehavior{},
 		profChatAgents: map[int64]*agent.ChatAgent{},
@@ -261,6 +265,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			s.pauseTaskForTargetHealth(ev)
 		})
 	}
+	s.loadKnowledgeEmbeddingConfig()
 	s.llmHealth, s.llmHealthSync = newLLMHealthRegistry(ctx, m.pg)
 	for _, o := range opts {
 		o(s)
@@ -1048,6 +1053,10 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/knowledge/sync", perm.Authenticated, s.knowledgeSyncAll)
 	s.handle(mux, "GET /api/knowledge/search", perm.Authenticated, s.knowledgeSearch)
 	s.handle(mux, "GET /api/knowledge/graph", perm.Authenticated, s.knowledgeGraph)
+	s.handle(mux, "GET /api/knowledge/embedding", perm.Authenticated, s.knowledgeEmbeddingSettings)
+	s.handle(mux, "PATCH /api/knowledge/embedding", perm.Authenticated, s.updateKnowledgeEmbeddingSettings)
+	s.handle(mux, "POST /api/knowledge/embedding/test", perm.Authenticated, s.testKnowledgeEmbedding)
+	s.handle(mux, "POST /api/knowledge/embedding/backfill", perm.Authenticated, s.backfillKnowledgeEmbeddings)
 	s.handle(mux, "GET /api/knowledge/assets/{id}", perm.Authenticated, s.knowledgeAssetMatches)
 	s.handle(mux, "GET /api/ready", perm.Public, s.ready)
 	s.handle(mux, "GET /api/stats", perm.Authenticated, s.stats)

@@ -52,8 +52,8 @@ func CatalogSources() []SourceSpec {
 	return []SourceSpec{
 		{Name: "osv", Kind: "osv-json", URL: "https://storage.googleapis.com/osv-vulnerabilities/all.zip", Enabled: true, MaxBytes: 6 << 30},
 		{Name: "cwe-latest", Kind: "cwe-xml", URL: "https://cwe.mitre.org/data/xml/cwec_latest.xml.zip", Enabled: true, MaxBytes: 128 << 20},
-		{Name: "cvelist", Kind: "cve-json5", URL: "https://github.com/CVEProject/cvelistV5/archive/refs/heads/main.tar.gz", Enabled: true, MaxBytes: 4 << 30},
-		{Name: "nuclei-templates", Kind: "yaml-tree", URL: "https://github.com/projectdiscovery/nuclei-templates/archive/refs/heads/main.tar.gz", Enabled: true, MaxBytes: 2 << 30},
+		{Name: "cvelist", Kind: "cve-json5", URL: "https://codeload.github.com/CVEProject/cvelistV5/tar.gz/refs/heads/main", Enabled: true, MaxBytes: 4 << 30},
+		{Name: "nuclei-templates", Kind: "yaml-tree", URL: "https://codeload.github.com/projectdiscovery/nuclei-templates/tar.gz/refs/heads/main", Enabled: true, MaxBytes: 2 << 30},
 		{Name: "exploitdb", Kind: "exploitdb-csv", URL: "https://gitlab.com/exploit-database/exploitdb/-/archive/main/exploitdb-main.tar.gz", Enabled: true, MaxBytes: 2 << 30},
 		{Name: "phrack", Kind: "text-tree", URL: "https://archives.phrack.org/tgz/", Enabled: true, MaxBytes: 2 << 30},
 		{Name: "owasp-cheatsheets", Kind: "markdown-tree", URL: "https://github.com/OWASP/CheatSheetSeries/archive/refs/heads/master.tar.gz", License: "CC-BY-SA-4.0", Enabled: true, MaxBytes: 512 << 20},

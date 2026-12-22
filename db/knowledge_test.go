@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -98,6 +100,82 @@ func TestKnowledgeGenerationPromotionKeepsLastCompleteSnapshot(t *testing.T) {
 	}
 	if got, err := store.CurrentDocument(ctx, "osv", "OSV-3"); err != nil || got == nil {
 		t.Fatalf("new document = %#v, %v; want OSV-3", got, err)
+	}
+}
+
+func TestKnowledgeBoundsLongIdentifiersAndFiltersGraphKind(t *testing.T) {
+	_, d := openScratch(t, "knowledge_bounds")
+	ctx := context.Background()
+	store := d.Knowledge()
+	if err := store.EnsureSource(ctx, KnowledgeSource{Name: "cvelist", Kind: "archive", URL: "https://example.test/cvelist.tar.gz", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	generation, err := store.BeginSync(ctx, "cvelist")
+	if err != nil {
+		t.Fatal(err)
+	}
+	longKey := "vendor:" + strings.Repeat("product-name-", 40)
+	doc := KnowledgeDocument{SourceName: "cvelist", ExternalID: "CVE-2025-99999", Title: "bounded identifiers", Content: "record"}
+	entities := []KnowledgeEntity{
+		{Kind: "product", Key: longKey, Label: "long product"},
+		{Kind: "cwe", Key: "CWE-79", Label: "Cross-site Scripting"},
+		{Kind: "cwe", Key: "CWE-74", Label: "Injection"},
+	}
+	links := []KnowledgeLink{
+		{FromKind: "cve", FromKey: "CVE-2025-99999", Relation: "affects", ToKind: "product", ToKey: longKey},
+		{FromKind: "cwe", FromKey: "CWE-79", Relation: "child_of", ToKind: "cwe", ToKey: "CWE-74"},
+	}
+	if err := store.PutDocument(ctx, generation, doc, []KnowledgeChunk{{Ordinal: 0, Text: "record"}}, entities, links); err != nil {
+		t.Fatalf("PutDocument with oversized upstream product key: %v", err)
+	}
+	if got := boundedKnowledgeKey(longKey, 256); utf8.RuneCountInString(got) > 256 || got != boundedKnowledgeKey(longKey, 256) {
+		t.Fatalf("bounded key is not stable and within limit: %d runes", utf8.RuneCountInString(got))
+	}
+	if err := store.CompleteSync(ctx, "cvelist", generation, ""); err != nil {
+		t.Fatal(err)
+	}
+	graph, err := store.Graph(ctx, "", 20, "cwe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(graph.Nodes) != 2 || graph.Nodes[0].Kind != "cwe" || len(graph.Edges) != 1 || graph.Edges[0].Relation != "child_of" {
+		t.Fatalf("CWE-filtered graph = %#v", graph)
+	}
+}
+
+func TestKnowledgeStartupRecoversOnlyStaleSyncRuns(t *testing.T) {
+	_, d := openScratch(t, "knowledge_recover_sync")
+	ctx := context.Background()
+	store := d.Knowledge()
+	for _, name := range []string{"stale", "fresh"} {
+		if err := store.EnsureSource(ctx, KnowledgeSource{Name: name, Kind: "archive", URL: "https://example.test/" + name, Enabled: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	staleGeneration, err := store.BeginSync(ctx, "stale")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`UPDATE knowledge_sync_runs SET started_at=now()-interval '3 minutes' WHERE source_name='stale' AND generation=$1::uuid`, staleGeneration); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.BeginSync(ctx, "fresh"); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := store.RecoverInterruptedSyncs(ctx, 2*time.Minute)
+	if err != nil || recovered != 1 {
+		t.Fatalf("recovered = %d, err = %v; want one stale run", recovered, err)
+	}
+	sources, err := store.ListSources(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	states := map[string]string{}
+	for _, source := range sources {
+		states[source.Name] = source.LastSyncState
+	}
+	if states["stale"] != "failed" || states["fresh"] != "running" {
+		t.Fatalf("sync states after recovery = %#v", states)
 	}
 }
 

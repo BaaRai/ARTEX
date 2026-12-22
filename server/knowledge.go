@@ -3,9 +3,13 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
+	"net/netip"
+	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +22,31 @@ import (
 
 var knowledgeSyncLocks sync.Map
 var knowledgeSyncQueue sync.Mutex
+
+const (
+	settingKnowledgeEmbeddingEnabled = "knowledge_embedding_enabled"
+	settingKnowledgeEmbeddingURL     = "knowledge_embedding_url"
+	settingKnowledgeEmbeddingModel   = "knowledge_embedding_model"
+	settingKnowledgeEmbeddingAPIKey  = "knowledge_embedding_api_key"
+)
+
+type knowledgeEmbeddingConfig struct {
+	Enabled          bool   `json:"enabled"`
+	URL              string `json:"url"`
+	Model            string `json:"model"`
+	APIKeyConfigured bool   `json:"api_key_configured"`
+	VectorAvailable  bool   `json:"vector_available"`
+	StorageBackend   string `json:"storage_backend"`
+	Dimensions       int    `json:"dimensions"`
+}
+
+type knowledgeEmbeddingUpdate struct {
+	Enabled     bool   `json:"enabled"`
+	URL         string `json:"url"`
+	Model       string `json:"model"`
+	APIKey      string `json:"api_key,omitempty"`
+	ClearAPIKey bool   `json:"clear_api_key,omitempty"`
+}
 
 type knowledgeSink struct {
 	store       *db.KnowledgeStore
@@ -47,7 +76,7 @@ func (s *knowledgeSink) Document(ctx context.Context, source string, doc knowled
 	if err := s.store.PutDocument(ctx, s.generation, db.KnowledgeDocument{SourceName: source, ExternalID: doc.ExternalID, Title: d.Title, URL: doc.URL, ContentType: doc.ContentType, Content: d.Content, ModifiedAt: modified}, chunks, entities, links); err != nil {
 		return err
 	}
-	if s.embedder != nil && len(chunks) > 0 {
+	if s.embedder != nil && s.embedder.Configured() && len(chunks) > 0 {
 		for start := 0; start < len(chunks); start += 128 {
 			end := start + 128
 			if end > len(chunks) {
@@ -64,7 +93,7 @@ func (s *knowledgeSink) Document(ctx context.Context, source string, doc knowled
 				log.Printf("[knowledge] embeddings skipped for %s/%s: %v", source, doc.ExternalID, err)
 				break
 			}
-			if err = s.store.PutEmbeddings(ctx, s.generation, source, doc.ExternalID, s.embedder.Model, ordinals, vectors); err != nil {
+			if err = s.store.PutEmbeddings(ctx, s.generation, source, doc.ExternalID, s.embedder.ModelName(), ordinals, vectors); err != nil {
 				log.Printf("[knowledge] vector storage skipped for %s/%s: %v", source, doc.ExternalID, err)
 				break
 			}
@@ -304,6 +333,11 @@ func (s *Server) syncKnowledgeSources(ctx context.Context, names []string) bool 
 }
 
 func (s *Server) runKnowledgeSync(ctx context.Context) {
+	if recovered, err := s.m.pg.Knowledge().RecoverInterruptedSyncs(ctx, 2*time.Minute); err != nil {
+		log.Printf("[knowledge] recover interrupted syncs: %v", err)
+	} else if recovered > 0 {
+		log.Printf("[knowledge] recovered interrupted source syncs count=%d; they will retry", recovered)
+	}
 	if err := s.seedKnowledge(ctx); err != nil {
 		log.Printf("[knowledge] seed: %v", err)
 		return
@@ -439,6 +473,236 @@ func (s *Server) knowledgeSyncAll(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"status": "queued", "sources": len(names)})
 }
+
+func (s *Server) loadKnowledgeEmbeddingConfig() {
+	if s.knowledgeEmbedder == nil {
+		s.knowledgeEmbedder = knowledge.NewEmbedder("", "", "")
+	}
+	urlValue := strings.TrimSpace(os.Getenv("ARTEX_KNOWLEDGE_EMBEDDING_URL"))
+	model := strings.TrimSpace(os.Getenv("ARTEX_KNOWLEDGE_EMBEDDING_MODEL"))
+	apiKey := strings.TrimSpace(os.Getenv("ARTEX_KNOWLEDGE_EMBEDDING_API_KEY"))
+	enabled := urlValue != "" && model != ""
+	if s.m != nil && s.m.pg != nil {
+		if value, ok, err := s.m.pg.GetSetting(settingKnowledgeEmbeddingURL); err == nil && ok {
+			urlValue = value
+		}
+		if value, ok, err := s.m.pg.GetSetting(settingKnowledgeEmbeddingModel); err == nil && ok {
+			model = value
+		}
+		if value, ok, err := s.m.pg.GetSetting(settingKnowledgeEmbeddingAPIKey); err == nil && ok {
+			apiKey = value
+		}
+		if value, ok, err := s.m.pg.GetSetting(settingKnowledgeEmbeddingEnabled); err == nil && ok {
+			enabled = value == "true"
+		}
+	}
+	if !enabled {
+		urlValue, model = "", ""
+	}
+	s.knowledgeEmbedder.Configure(urlValue, model, apiKey)
+}
+
+func (s *Server) currentKnowledgeEmbeddingConfig(ctx context.Context) (knowledgeEmbeddingConfig, error) {
+	urlValue, model, apiKey := "", "", ""
+	enabled := false
+	if s.knowledgeEmbedder != nil {
+		urlValue, model, apiKey = s.knowledgeEmbedder.ConfigValues()
+		enabled = s.knowledgeEmbedder.Configured()
+	}
+	config := knowledgeEmbeddingConfig{Enabled: enabled, URL: urlValue, Model: model, APIKeyConfigured: apiKey != "", Dimensions: knowledge.EmbeddingDimensions, StorageBackend: "full_text_only"}
+	if s.m == nil || s.m.pg == nil {
+		return config, nil
+	}
+	available, err := s.m.pg.Knowledge().VectorAvailable(ctx)
+	if err != nil {
+		return knowledgeEmbeddingConfig{}, err
+	}
+	config.VectorAvailable = available
+	if enabled && available {
+		config.StorageBackend = "pgvector_halfvec"
+	} else if enabled {
+		config.StorageBackend = "unavailable"
+	}
+	return config, nil
+}
+
+func (s *Server) knowledgeEmbeddingSettings(w http.ResponseWriter, r *http.Request) {
+	config, err := s.currentKnowledgeEmbeddingConfig(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not read knowledge embedding settings")
+		return
+	}
+	writeJSON(w, http.StatusOK, config)
+}
+
+func (s *Server) updateKnowledgeEmbeddingSettings(w http.ResponseWriter, r *http.Request) {
+	if s.m == nil || s.m.pg == nil {
+		writeErr(w, http.StatusServiceUnavailable, "knowledge settings database is unavailable")
+		return
+	}
+	var update knowledgeEmbeddingUpdate
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&update); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid embedding settings")
+		return
+	}
+	update.URL = strings.TrimSpace(update.URL)
+	update.Model = strings.TrimSpace(update.Model)
+	if len(update.URL) > 2048 || len(update.Model) > 128 || len(update.APIKey) > 4096 {
+		writeErr(w, http.StatusBadRequest, "embedding settings exceed size limits")
+		return
+	}
+	if update.Enabled {
+		if update.URL == "" || update.Model == "" {
+			writeErr(w, http.StatusBadRequest, "enabled embeddings need an endpoint and model name")
+			return
+		}
+		if err := validateKnowledgeEmbeddingURL(update.URL); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	values := map[string]string{
+		settingKnowledgeEmbeddingEnabled: strconv.FormatBool(update.Enabled),
+		settingKnowledgeEmbeddingURL:     update.URL,
+		settingKnowledgeEmbeddingModel:   update.Model,
+	}
+	if update.ClearAPIKey {
+		values[settingKnowledgeEmbeddingAPIKey] = ""
+	} else if update.APIKey != "" {
+		values[settingKnowledgeEmbeddingAPIKey] = update.APIKey
+	}
+	if err := s.m.pg.SetSettingsAtomic(r.Context(), values); err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not save knowledge embedding settings")
+		return
+	}
+	apiKey := strings.TrimSpace(os.Getenv("ARTEX_KNOWLEDGE_EMBEDDING_API_KEY"))
+	if saved, ok, err := s.m.pg.GetSetting(settingKnowledgeEmbeddingAPIKey); err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not load knowledge embedding credentials")
+		return
+	} else if ok {
+		apiKey = saved
+	}
+	if update.Enabled {
+		s.knowledgeEmbedder.Configure(update.URL, update.Model, apiKey)
+	} else {
+		s.knowledgeEmbedder.Configure("", "", apiKey)
+	}
+	config, err := s.currentKnowledgeEmbeddingConfig(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "settings saved but vector storage status could not be read")
+		return
+	}
+	writeJSON(w, http.StatusOK, config)
+}
+
+func validateKnowledgeEmbeddingURL(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return errors.New("embedding endpoint must be a base URL without credentials, query, or fragment")
+	}
+	if u.Scheme == "https" {
+		return nil
+	}
+	if u.Scheme != "http" {
+		return errors.New("embedding endpoint must use HTTPS or local HTTP")
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "localhost" || host == "host.docker.internal" {
+		return nil
+	}
+	if ip, parseErr := netip.ParseAddr(host); parseErr == nil && ip.IsLoopback() {
+		return nil
+	}
+	return errors.New("plain HTTP embedding endpoints are allowed only on localhost")
+}
+
+func (s *Server) testKnowledgeEmbedding(w http.ResponseWriter, r *http.Request) {
+	var update knowledgeEmbeddingUpdate
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&update); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid embedding test request")
+		return
+	}
+	if update.URL == "" || update.Model == "" || len(update.URL) > 2048 || len(update.Model) > 128 || len(update.APIKey) > 4096 {
+		writeErr(w, http.StatusBadRequest, "provide an endpoint and model name within the supported limits")
+		return
+	}
+	if err := validateKnowledgeEmbeddingURL(update.URL); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	embedder := knowledge.NewEmbedder(update.URL, update.Model, update.APIKey)
+	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+	defer cancel()
+	if _, err := embedder.Embed(ctx, []string{"ARTEX knowledge embedding connectivity check"}); err != nil {
+		log.Printf("[knowledge] embedding endpoint test failed model=%s error=%v", update.Model, err)
+		writeErr(w, http.StatusBadGateway, "embedding endpoint test failed; see the Logs page for details")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "model": update.Model, "dimensions": knowledge.EmbeddingDimensions})
+}
+
+func (s *Server) backfillKnowledgeEmbeddings(w http.ResponseWriter, r *http.Request) {
+	if s.knowledgeEmbedder == nil || !s.knowledgeEmbedder.Configured() {
+		writeErr(w, http.StatusConflict, "enable and configure an embedding endpoint first")
+		return
+	}
+	available, err := s.m.pg.Knowledge().VectorAvailable(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not check vector storage")
+		return
+	}
+	if !available {
+		writeErr(w, http.StatusConflict, "pgvector is not installed; lexical search remains available")
+		return
+	}
+	if !s.queueKnowledgeEmbeddingBackfill() {
+		writeErr(w, http.StatusConflict, "another Knowledge source sync or embedding backfill is already running")
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "queued"})
+}
+
+func (s *Server) queueKnowledgeEmbeddingBackfill() bool {
+	if !knowledgeSyncQueue.TryLock() {
+		return false
+	}
+	go func() {
+		defer knowledgeSyncQueue.Unlock()
+		model := s.knowledgeEmbedder.ModelName()
+		store := s.m.pg.Knowledge()
+		log.Printf("[knowledge] embedding backfill started model=%s", model)
+		var total int64
+		for {
+			chunks, err := store.PendingEmbeddingChunks(s.ctx, model, "", 128)
+			if err != nil {
+				log.Printf("[knowledge] embedding backfill failed model=%s after=%d chunks error=%v", model, total, err)
+				return
+			}
+			if len(chunks) == 0 {
+				log.Printf("[knowledge] embedding backfill complete model=%s chunks=%d", model, total)
+				return
+			}
+			texts := make([]string, len(chunks))
+			for i := range chunks {
+				texts[i] = chunks[i].Text
+			}
+			vectors, err := s.knowledgeEmbedder.Embed(s.ctx, texts)
+			if err == nil {
+				err = store.PutChunkEmbeddings(s.ctx, model, chunks, vectors)
+			}
+			if err != nil {
+				log.Printf("[knowledge] embedding backfill failed model=%s after=%d chunks error=%v", model, total, err)
+				return
+			}
+			total += int64(len(chunks))
+			if total%1024 == 0 || len(chunks) < 128 {
+				log.Printf("[knowledge] embedding backfill progress model=%s chunks=%d", model, total)
+			}
+		}
+	}()
+	return true
+}
+
 func (s *Server) knowledgeSearch(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query().Get("q")
 	source := r.URL.Query().Get("source")
@@ -447,13 +711,13 @@ func (s *Server) knowledgeSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	search := db.KnowledgeSearchQuery{Text: query, Source: source, Limit: 8}
-	if embedder := s.knowledgeEmbedder; embedder != nil {
+	if embedder := s.knowledgeEmbedder; embedder != nil && embedder.Configured() {
 		embedCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		vectors, embedErr := embedder.Embed(embedCtx, []string{query})
 		cancel()
 		if embedErr == nil && len(vectors) == 1 {
 			search.Embedding = vectors[0]
-			search.Model = embedder.Model
+			search.Model = embedder.ModelName()
 		}
 	}
 	rows, err := s.m.pg.Knowledge().Search(r.Context(), search)
@@ -480,7 +744,12 @@ func (s *Server) knowledgeGraph(w http.ResponseWriter, r *http.Request) {
 	if limit > 250 {
 		limit = 250
 	}
-	g, err := s.m.pg.Knowledge().Graph(r.Context(), r.URL.Query().Get("center"), limit)
+	kind := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("kind")))
+	if len(kind) > 32 {
+		writeErr(w, http.StatusBadRequest, "knowledge graph kind is too long")
+		return
+	}
+	g, err := s.m.pg.Knowledge().Graph(r.Context(), r.URL.Query().Get("center"), limit, kind)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
