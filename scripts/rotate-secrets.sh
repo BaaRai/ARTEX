@@ -98,6 +98,10 @@ run_rotate_db() {
     artex -rotate-secrets -rotate-old-secret-file "$OLD_SECRET_FOR_DB" -rotate-new-secret-file "$TMP_SECRET"
   else
     REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+    if [ -f "${ARTEX_CONFIG:-}" ]; then
+      ARTEX_CONFIG="$(CDPATH='' cd -- "$(dirname -- "$ARTEX_CONFIG")" && pwd)/$(basename -- "$ARTEX_CONFIG")"
+      export ARTEX_CONFIG
+    fi
     (cd "$REPO_ROOT" && go run ./cmd/artex -rotate-secrets -rotate-old-secret-file "$OLD_SECRET_FOR_DB" -rotate-new-secret-file "$TMP_SECRET")
   fi
 }
