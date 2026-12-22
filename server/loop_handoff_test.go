@@ -78,7 +78,7 @@ func (f *targetScopeFixture) runLoopingIntent(t *testing.T, task *Task, commands
 	if err != nil {
 		t.Fatal(err)
 	}
-	token, err := task.Store.ClaimIntentToken(intentID, "work#1")
+	token, claimGen, err := task.Store.ClaimIntentToken(intentID, "work#1")
 	if err != nil || token == "" {
 		t.Fatalf("claim: token=%q err=%v", token, err)
 	}
@@ -93,7 +93,7 @@ func (f *targetScopeFixture) runLoopingIntent(t *testing.T, task *Task, commands
 	if !f.e.beginTaskOperation(task.ID) {
 		t.Fatal("beginTaskOperation failed")
 	}
-	f.e.runIntent(context.Background(), task, "work#1", worker, intent, token, time.Now(), "", "")
+	f.e.runIntent(context.Background(), task, "work#1", worker, intent, token, claimGen, time.Now(), "", "")
 	f.e.decInflight(task.ID)
 
 	if intent, err = task.Store.GetNode(intentID); err != nil || intent == nil {

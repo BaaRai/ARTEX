@@ -209,6 +209,42 @@ ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS cold_since_round BIGINT;
 -- columns existed, which counts as expired.
 ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS last_heartbeat_at TIMESTAMPTZ;
 ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS unclaim_token     TEXT;
+-- claim_generation counts the claims this intent has gone through: every claim
+-- and every operator rerun bump it and return the new value. It is the claim's
+-- identity: SettleIntentUnclaimed fences a completed run's settle on the
+-- generation its own claim bumped, so a newer claim — even one under the same
+-- reusable owner label from another engine on the same database — takes the row
+-- past the swept-state CAS. Rows predating this column keep 0; their first
+-- claim bumps them to 1 like any other.
+ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS claim_generation BIGINT NOT NULL DEFAULT 0;
+-- The bump lives in a BEFORE UPDATE trigger, not in the individual statements,
+-- for two kinds of write:
+--   * a claim — any write that gives the row a fresh unclaim_token (open->running,
+--     paused->running, or a takeover); and
+--   * a rerun — an operator reopen that returns a blocked/exhausted/stopped
+--     intent to 'open' without a claim (ReopenIntent and its batch counterparts).
+-- The trigger increments claim_generation exactly when a new token appears or an
+-- intent re-enters the frontier, and never for heartbeats, settlements or the
+-- expiry sweep (running->open, token -> NULL). Owning the bump at the database
+-- boundary keeps the identity guarantee for writers that predate this column: an
+-- old panel still running the base binary during a rolling upgrade or rollback
+-- writes a fresh token — or reopens a stopped intent — without touching
+-- claim_generation, and would otherwise leave a swept row indistinguishable from
+-- one its own claim never released, letting the original run's late settle close
+-- a row a successor (or the requested rerun) should own.
+CREATE OR REPLACE FUNCTION bump_claim_generation() RETURNS trigger AS $$
+BEGIN
+    IF NEW.unclaim_token IS NOT NULL AND OLD.unclaim_token IS DISTINCT FROM NEW.unclaim_token THEN
+        NEW.claim_generation := OLD.claim_generation + 1;
+    ELSIF OLD.state IN ('blocked','exhausted','stopped') AND NEW.state = 'open' THEN
+        NEW.claim_generation := OLD.claim_generation + 1;
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS trg_expnodes_claim_generation ON exploration_nodes;
+CREATE TRIGGER trg_expnodes_claim_generation BEFORE UPDATE ON exploration_nodes
+    FOR EACH ROW EXECUTE FUNCTION bump_claim_generation();
 -- ck_node_kind: existing installs predate the 'digest' kind — recreate to allow it.
 DO $$
 BEGIN

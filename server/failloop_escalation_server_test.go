@@ -108,7 +108,7 @@ func TestRunIntentFailLoopEmitsAskOperatorActivityAndPausesWithHandoffCause(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	token, err := task.Store.ClaimIntentToken(intentID, "work#1")
+	token, claimGen, err := task.Store.ClaimIntentToken(intentID, "work#1")
 	if err != nil {
 		t.Fatalf("ClaimIntentToken: %v", err)
 	}
@@ -125,7 +125,7 @@ func TestRunIntentFailLoopEmitsAskOperatorActivityAndPausesWithHandoffCause(t *t
 	if !s.engine.beginTaskOperation(task.ID) {
 		t.Fatal("beginTaskOperation failed")
 	}
-	ok := s.engine.runIntent(ctx, task, "work#1", worker, intent, token, time.Now(), "", "")
+	ok := s.engine.runIntent(ctx, task, "work#1", worker, intent, token, claimGen, time.Now(), "", "")
 	s.engine.decInflight(task.ID)
 	if !ok {
 		t.Fatal("runIntent returned false")

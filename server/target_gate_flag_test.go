@@ -736,7 +736,7 @@ func TestClaimLostEndsGateWait(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	token, err := store.ClaimIntentToken(intent, "work#1")
+	token, _, err := store.ClaimIntentToken(intent, "work#1")
 	if err != nil || token == "" {
 		t.Fatalf("claim: token=%q err=%v", token, err)
 	}
@@ -789,7 +789,7 @@ func TestClaimLostEndsGateWait(t *testing.T) {
 	if reclaimed != 1 {
 		t.Fatalf("could not take the claim over: reclaimed=%d", reclaimed)
 	}
-	if other, err := store.ClaimIntentToken(intent, "work#2"); err != nil || other == "" {
+	if other, _, err := store.ClaimIntentToken(intent, "work#2"); err != nil || other == "" {
 		t.Fatalf("re-claim: token=%q err=%v", other, err)
 	}
 

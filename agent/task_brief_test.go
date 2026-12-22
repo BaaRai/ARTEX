@@ -34,7 +34,7 @@ func TestTaskBriefAndCompetingMutatingIntentRejection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.ClaimIntentToken(runningID, "work#1"); err != nil {
+	if _, _, err := store.ClaimIntentToken(runningID, "work#1"); err != nil {
 		t.Fatal(err)
 	}
 	for i := 1; i <= 7; i++ {
