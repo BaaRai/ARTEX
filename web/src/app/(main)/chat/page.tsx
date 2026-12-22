@@ -490,6 +490,7 @@ function ChatView({
   initial,
   onDraftChanged,
   onSendFailed,
+  onAttachmentsUploaded,
   onTitleMaybeChanged,
   onConvUpdated,
 }: {
@@ -500,6 +501,7 @@ function ChatView({
   initial?: ComposerDraft;
   onDraftChanged: (id: number, draft: ComposerDraft) => void;
   onSendFailed: (id: number, draft: ComposerDraft) => void;
+  onAttachmentsUploaded: (id: number, attachments: ChatAttachment[]) => void;
   onTitleMaybeChanged: () => void;
   onConvUpdated: () => void;
 }) {
@@ -732,6 +734,8 @@ function ChatView({
     try {
       const r = await api.chatUpload("session", `conv-${conv.id}`, files);
       dispatch({ type: "attachmentsUploaded", attachments: r.attachments });
+      // also in the page's draft, in case this conversation was left meanwhile
+      onAttachmentsUploaded(conv.id, r.attachments);
     } catch (e) {
       toast.error(t("Upload failed: {error}", { error: (e as Error).message }));
     } finally {
@@ -1141,6 +1145,10 @@ export default function ChatPage() {
 
   const keepRejectedDraft = React.useCallback((id: number, draft: ComposerDraft) => {
     dispatch({ type: "sendFailed", id, draft });
+  }, []);
+
+  const keepUploadedAttachments = React.useCallback((id: number, attachments: ChatAttachment[]) => {
+    dispatch({ type: "attachmentsUploaded", id, attachments });
   }, []);
 
   const conversationListSeq = React.useRef(0);
@@ -1559,6 +1567,7 @@ export default function ChatPage() {
               initial={draftByConv[selected.id]}
               onDraftChanged={saveDraft}
               onSendFailed={keepRejectedDraft}
+              onAttachmentsUploaded={keepUploadedAttachments}
               onTitleMaybeChanged={reloadConvs}
               onConvUpdated={reloadConvs}
             />

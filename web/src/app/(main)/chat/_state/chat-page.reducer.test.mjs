@@ -55,6 +55,22 @@ test("a failed send keeps the rejected content unless the conversation is gone o
   assert.equal(chatPageReducer(base, { type: "sendFailed", id: 7, draft: rejected }), base);
 });
 
+test("a finished upload joins the conversation's draft without duplicates", () => {
+  const a = { path: "a.txt" };
+  const b = { path: "b.txt" };
+  const base = reduce([...loaded([conv(1), conv(2)]), { type: "draftChanged", id: 1, draft: { input: "typed" } }]);
+
+  const first = chatPageReducer(base, { type: "attachmentsUploaded", id: 1, attachments: [a] });
+  assert.deepEqual(first.draftByConv[1], { input: "typed", attachments: [a] });
+  const second = chatPageReducer(first, { type: "attachmentsUploaded", id: 1, attachments: [a, b] });
+  assert.deepEqual(second.draftByConv[1], { input: "typed", attachments: [a, b] });
+  assert.equal(chatPageReducer(second, { type: "attachmentsUploaded", id: 1, attachments: [b] }), second);
+
+  const fresh = chatPageReducer(base, { type: "attachmentsUploaded", id: 2, attachments: [a] });
+  assert.deepEqual(fresh.draftByConv[2], { attachments: [a] });
+  assert.equal(chatPageReducer(base, { type: "attachmentsUploaded", id: 7, attachments: [a] }), base);
+});
+
 test("deleting conversations drops their drafts", () => {
   const drafts = reduce([
     { type: "draftChanged", id: 1, draft: { input: "one" } },

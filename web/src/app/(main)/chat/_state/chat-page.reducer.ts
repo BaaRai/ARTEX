@@ -60,6 +60,7 @@ export type ChatPageAction =
   | { type: "conversationStarted"; conversation: Conversation; pending?: ComposerDraft }
   | { type: "draftChanged"; id: number; draft: ComposerDraft }
   | { type: "sendFailed"; id: number; draft: ComposerDraft }
+  | { type: "attachmentsUploaded"; id: number; attachments: ChatAttachment[] }
   | { type: "conversationDeleted"; id: number }
   // sidebar
   | { type: "agentFilterChanged"; agentFilter: string | null }
@@ -169,6 +170,16 @@ export function chatPageReducer(state: ChatPageState, action: ChatPageAction): C
       // The sending view may be gone: keep the content unless deleted or redrafted.
       if (action.id in state.draftByConv || !state.list.items.some((c) => c.id === action.id)) return state;
       return { ...state, draftByConv: { ...state.draftByConv, [action.id]: action.draft } };
+    case "attachmentsUploaded": {
+      // The uploading view may be gone: add the files to the draft it left behind.
+      if (!state.list.items.some((c) => c.id === action.id)) return state;
+      const current = state.draftByConv[action.id];
+      const kept = current?.attachments ?? [];
+      const added = action.attachments.filter((a) => !kept.some((k) => k.path === a.path));
+      if (!added.length) return state;
+      const draft = { ...current, attachments: [...kept, ...added] };
+      return { ...state, draftByConv: { ...state.draftByConv, [action.id]: draft } };
+    }
     case "conversationDeleted": {
       const selection = withoutIds(state.selection, [action.id]);
       const draftByConv = withoutDrafts(state.draftByConv, [action.id]);
