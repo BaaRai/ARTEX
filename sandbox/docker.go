@@ -1974,6 +1974,13 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 		return ExecResponse{}, fmt.Errorf("%w: task %s worker was removed", ErrNotFound, taskID)
 	}
 
+	// Create the exec's working directory before we chdir into it. The container
+	// starts with only the task root (/workspace) mounted, so the per-intent run
+	// directory /workspace/i<intentID> is otherwise missing and the exec fails
+	// its chdir before the command ever runs. Created from inside the worker so
+	// it lands on the real mount.
+	b.ensureExecWorkdir(ctx, workerID, req.Workdir)
+
 	// The worker always asks for a policy; MCP containers below pass "" instead,
 	// which keeps the argv an administrator's older MCP image was built for.
 	replaced := false
@@ -1997,6 +2004,96 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 		err = fmt.Errorf("%w: %w", ErrWorkerReplaced, err)
 	}
 	return resp, err
+}
+
+// ensureExecWorkdir makes the exec's per-intent working directory exist before
+// the real exec runs. Each worker intent chdirs into its own run directory
+// (/workspace/i<intentID>); only the task root (/workspace) exists when the
+// container starts, so without this the exec fails its chdir with
+// "no such file or directory" and every Bash/Write/Read/LS call in the worker
+// dies before it runs. The directory is created from INSIDE the worker (with
+// cwd=/workspace, which always exists) as the worker user, so it lands on the
+// real /workspace bind mount regardless of how the runner's own filesystem
+// maps to the daemon's bind source — a host-side mkdir on the runner can miss
+// when those differ. Best-effort: on any error we fall through and let the real
+// exec surface the problem. A traversal or empty segment is refused so nothing
+// is ever created outside the workspace mount, but that is a text check, and a
+// task's /workspace is writable by the worker UID, so it can hold a symlink.
+// Run the mkdir through the same artex-exec-wrap / Landlock policy as the real
+// command, not a bare docker exec: Landlock resolves the real path at the
+// kernel level, so a rule for /workspace does not follow a symlink out of it,
+// and a target the policy denies (e.g. shared memory) stays denied here too.
+// Bounded on its own short deadline (matching the other auxiliary Docker calls
+// in this file) so a stalled prepare step cannot itself run past the real
+// exec's own timeout.
+func (b *DockerBackend) ensureExecWorkdir(ctx context.Context, workerID, workdir string) {
+	rel, ok := strings.CutPrefix(workdir, "/workspace/")
+	if !ok || rel == "" {
+		return // "/workspace" itself always exists
+	}
+	for _, part := range strings.Split(rel, "/") {
+		if part == "" || part == "." || part == ".." {
+			return // never step outside the workspace mount
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	// "--" stops mkdir from reading a leading-dash directory name (e.g. "-x")
+	// as an option. TimeoutMS is the wrapper's own enforced kill, well under
+	// the 5s context above; no ExecID (nothing can target this by it) and no
+	// PathGrants (it gets exactly the baseline worker policy, same as the real
+	// command would for an unapproved path).
+	wrappedArgv := wrappedExecArgv(ExecRequest{
+		Argv:      []string{"mkdir", "-p", "--", rel},
+		TimeoutMS: 3000,
+	}, b.LandlockMode())
+	createResp, err := b.dockerDo(ctx, http.MethodPost, "/containers/"+url.PathEscape(workerID)+"/exec", map[string]any{
+		"AttachStdout": true,
+		"AttachStderr": true,
+		"Tty":          false,
+		"User":         fmt.Sprintf("%d:%d", WorkerUID, WorkerGID),
+		"WorkingDir":   "/workspace",
+		"Cmd":          wrappedArgv,
+	})
+	if err != nil {
+		log.Printf("[runner] ensure workdir %q: %v", workdir, err)
+		return
+	}
+	status := createResp.StatusCode
+	var created struct {
+		ID string `json:"Id"`
+	}
+	decodeErr := json.NewDecoder(createResp.Body).Decode(&created)
+	drainClose(createResp)
+	if status >= 300 || decodeErr != nil || created.ID == "" {
+		log.Printf("[runner] ensure workdir %q: create exec failed (HTTP %d)", workdir, status)
+		return
+	}
+	startResp, err := b.dockerExecStart(ctx, created.ID)
+	if err != nil {
+		log.Printf("[runner] ensure workdir %q: start exec: %v", workdir, err)
+		return
+	}
+	// Drain the hijacked stream so the mkdir runs to completion, then close it.
+	_, _, _, _ = demuxDockerStream(startResp.Body, 4096)
+	_ = startResp.Body.Close()
+	// Log-only: a failed mkdir still falls through to the real exec, which
+	// surfaces its own chdir error either way, but without this the root
+	// cause never reaches the runner's own logs.
+	insResp, err := b.dockerDo(ctx, http.MethodGet, "/exec/"+url.PathEscape(created.ID)+"/json", nil)
+	if err != nil {
+		return
+	}
+	defer drainClose(insResp)
+	if insResp.StatusCode != http.StatusOK {
+		return
+	}
+	var ins struct {
+		ExitCode *int `json:"ExitCode"`
+	}
+	if json.NewDecoder(insResp.Body).Decode(&ins) == nil && ins.ExitCode != nil && *ins.ExitCode != 0 {
+		log.Printf("[runner] ensure workdir %q: mkdir exited %d", workdir, *ins.ExitCode)
+	}
 }
 
 // containerAddr returns the container's address on netName and its start time
