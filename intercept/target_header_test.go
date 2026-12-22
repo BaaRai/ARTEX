@@ -57,6 +57,11 @@ func TestExtractTargetsSkipsNonRoutingHeaderValues(t *testing.T) {
 			[]Target{api},
 		},
 		{
+			"curl remote time and long get",
+			`curl -R --get -H 'Referer: https://referer.example.com/' https://api.example.com/`,
+			[]Target{api},
+		},
+		{
 			"host header stays a target",
 			`curl -H 'X-Forwarded-For: 127.0.0.1' -H 'Host: 192.168.1.1' https://api.example.com/`,
 			[]Target{api, {TargetIP, "192.168.1.1", 0}},
