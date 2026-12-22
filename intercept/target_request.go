@@ -358,7 +358,7 @@ func (i *Interceptor) openTargetRequest(ctx context.Context, ref db.TargetScopeR
 	if ask != nil {
 		dec = *ask
 	}
-	dec.Message = targetReason(scope, t, ask, nameOnly)
+	dec.Message = targetReasonForCall(scope, toolName, input, t, ask, nameOnly)
 	audit := auditFor(ctx, dec, input, "pending")
 	audit.MergedAsk = ask != nil
 	target := db.InterceptTarget{
@@ -564,15 +564,27 @@ func targetName(t TargetRequest) string {
 
 // targetReason is the text a human reads before deciding: host, port, the
 // addresses an approval pins, and what the approval is bound to.
+// targetReason keeps the focused formatter used by older internal callers and
+// tests. Requests use targetReasonForCall so their action and argument location
+// are available to the operator.
 func targetReason(scope TargetScope, t TargetRequest, ask *Decision, nameOnly bool) string {
+	return targetReasonForCall(scope, "tool", nil, t, ask, nameOnly)
+}
+
+func targetReasonForCall(scope TargetScope, toolName string, input []byte, t TargetRequest, ask *Decision, nameOnly bool) string {
 	var b strings.Builder
+	prompt := targetPromptFor(toolName, input, t)
+	fmt.Fprintf(&b, "Title: %s\nAction: %s\nDestination: %s\nFlagged value: %s\nLocation: %s\n",
+		prompt.title, prompt.action, prompt.destination, prompt.flagged, prompt.location)
 	if ask != nil && ask.Message != "" {
-		b.WriteString(ask.Message)
-		b.WriteString("\nThis call also names a target that needs approval. ")
+		fmt.Fprintf(&b, "Reason: %s This call also names a target that needs approval.\n", ask.Message)
+	} else {
+		b.WriteString("Reason: The target gate requires approval because no current pin or exemption covers the flagged value.\n")
 	}
 	if t.RedirectFrom != "" {
-		fmt.Fprintf(&b, "A redirect from %s leads to this target; the redirect was not followed. ", t.RedirectFrom)
+		fmt.Fprintf(&b, "Redirect: A redirect from %s leads to this target; the redirect was not followed.\n", t.RedirectFrom)
 	}
+	fmt.Fprintf(&b, "Risk: %s\nPermission scope: ", prompt.risk)
 	name, bound := targetName(t), scope.scopeName()
 	if t.Port == 0 {
 		name += " (port not declared: every port)"
@@ -596,5 +608,10 @@ func targetReason(scope TargetScope, t TargetRequest, ask *Decision, nameOnly bo
 			" the platform does not bind that connection to these addresses." +
 			" A connection the platform opens itself, without a proxy, still goes only to the addresses listed.")
 	}
+	if t.Port == 0 {
+		b.WriteString(" No port was associated with the flagged value, so the pin covers every port; this permission scope is not evidence that the command will connect on every port.")
+	}
+	b.WriteString("\nRemaining restrictions: Approval satisfies the target gate only; sandbox network policy, asset block rules, and other controls still apply.\n")
+	b.WriteString("Technical details: The resolution and pinning details above describe enforcement; inspect the full tool arguments before deciding.")
 	return b.String()
 }

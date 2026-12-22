@@ -1,0 +1,202 @@
+package intercept
+
+import (
+	"strings"
+	"testing"
+)
+
+func promptRequest(host string, port int) TargetRequest {
+	kind := TargetDomain
+	if host == "127.0.0.1" {
+		kind = TargetIP
+	}
+	return TargetRequest{Host: host, Port: port, Kind: kind, ResolvedIPs: []string{host}, Resolver: "literal"}
+}
+
+func requirePromptLines(t *testing.T, got string, lines ...string) {
+	t.Helper()
+	for _, line := range lines {
+		if !strings.Contains(got, line) {
+			t.Errorf("prompt does not contain %q:\n%s", line, got)
+		}
+	}
+}
+
+func requirePromptOmits(t *testing.T, got string, fragments ...string) {
+	t.Helper()
+	for _, fragment := range fragments {
+		if strings.Contains(got, fragment) {
+			t.Errorf("prompt unexpectedly contains %q:\n%s", fragment, got)
+		}
+	}
+}
+
+func TestTargetReasonDescribesDirectActionsAndLocations(t *testing.T) {
+	scope := TargetScope{TaskID: "42"}
+	cases := []struct {
+		name   string
+		tool   string
+		input  string
+		target TargetRequest
+		want   []string
+	}{
+		{
+			name: "WebFetch URL",
+			tool: "WebFetch", input: `{"url":"https://app.example.test/login"}`,
+			target: promptRequest("app.example.test", 443),
+			want: []string{
+				"Title: Review HTTP request to app.example.test:443",
+				"Action: Send an HTTP request to the URL in the url argument.",
+				"Destination: app.example.test:443 (the WebFetch url argument).",
+				"Location: the url argument, where it is the request destination",
+			},
+		},
+		{
+			name: "shell HTTP destination",
+			tool: "Bash", input: `{"command":"curl -s https://api.example.test/v1"}`,
+			target: promptRequest("api.example.test", 443),
+			want: []string{
+				"Title: Review shell command access to api.example.test:443",
+				"Action: Run a shell command that may connect to the flagged target.",
+				"Destination: api.example.test:443 (identified from a network-client destination argument).",
+				"Location: a request URL or network argument in the shell command",
+			},
+		},
+		{
+			name: "unrelated URL in later command is not destination",
+			tool: "Bash", input: `{"command":"curl https://flagged.test; echo https://other.test"}`,
+			target: promptRequest("flagged.test", 443),
+			want: []string{
+				"Title: Review shell command access to flagged.test:443",
+				"Destination: flagged.test:443 (identified from a network-client destination argument).",
+			},
+		},
+		{
+			name: "non-client URL has unknown destination",
+			tool: "Bash", input: `{"command":"curl https://flagged.test; echo https://other.test"}`,
+			target: promptRequest("other.test", 443),
+			want: []string{
+				"Title: Review shell command access to other.test:443",
+				"Destination: Unknown; the connection destination could not be determined from network-client arguments.",
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := targetReasonForCall(scope, tc.tool, []byte(tc.input), tc.target, nil, false)
+			requirePromptLines(t, got, tc.want...)
+			if tc.name == "unrelated URL in later command is not destination" {
+				requirePromptOmits(t, got, "Destination: other.test")
+			}
+			requirePromptLines(t, got,
+				"Reason: The target gate requires approval because no current pin or exemption covers the flagged value.",
+				"Permission scope: Target ",
+				"Remaining restrictions: Approval satisfies the target gate only",
+				"Technical details:")
+		})
+	}
+}
+
+func TestTargetReasonDistinguishesDataFromDestinations(t *testing.T) {
+	scope := TargetScope{TaskID: "42"}
+	cases := []struct {
+		name   string
+		input  string
+		target TargetRequest
+		want   []string
+	}{
+		{
+			name:   "forwarded IP header",
+			input:  `{"command":"curl -sk -H 'X-Forwarded-For: 127.0.0.1' https://app.example.test/auth/login/"}`,
+			target: promptRequest("127.0.0.1", 0),
+			want: []string{
+				"Title: Review X-Forwarded-For header test against app.example.test:443",
+				"Destination: app.example.test:443 (the command's request URL).",
+				"Flagged value: 127.0.0.1",
+				"Location: X-Forwarded-For request header; this is request data, not an explicit connection destination",
+				"Static inspection does not show a direct connection to 127.0.0.1",
+				"this permission scope is not evidence that the command will connect on every port",
+			},
+		},
+		{
+			name:   "same target in header and destination",
+			input:  `{"command":"curl -H \"Host: flagged.test\" https://flagged.test"}`,
+			target: promptRequest("flagged.test", 443),
+			want: []string{
+				"Title: Review shell command access to flagged.test:443",
+				"Destination: flagged.test:443 (identified from a network-client destination argument).",
+				"Location: a network-client destination argument and the Host request header; the flagged target appears multiple times",
+				"same value is also sent as request data",
+			},
+		},
+		{
+			name:   "same target in query parameter and destination",
+			input:  `{"command":"curl 'https://flagged.test/?next=https://flagged.test/'"}`,
+			target: promptRequest("flagged.test", 443),
+			want: []string{
+				"Title: Review shell command access to flagged.test:443",
+				"Action: Run a shell command that connects to the flagged target and also supplies it in the next query parameter.",
+				"Destination: flagged.test:443 (identified from a network-client destination argument).",
+				"Location: a network-client destination argument and the next query-parameter value; the flagged target appears multiple times",
+				"same value is also sent as request data",
+			},
+		},
+		{
+			name:   "host substring in header is not target occurrence",
+			input:  `{"command":"curl -H 'X-Test: notflagged.test' https://flagged.test"}`,
+			target: promptRequest("flagged.test", 443),
+			want: []string{
+				"Title: Review shell command access to flagged.test:443",
+				"Action: Run a shell command that may connect to the flagged target.",
+				"Destination: flagged.test:443 (identified from a network-client destination argument).",
+				"Location: a request URL or network argument in the shell command",
+			},
+		},
+		{
+			name:   "nested redirect URL",
+			input:  `{"command":"BASE=https://app.example.test; curl --max-redirs 0 '$BASE/login?next=https://canary.invalid/'"}`,
+			target: TargetRequest{Host: "canary.invalid", Port: 443, Kind: TargetDomain},
+			want: []string{
+				"Title: Review redirect/test-value request",
+				"Action: Send an HTTP request whose next query parameter contains the flagged URL-like value.",
+				"Destination: Unknown from static argument inspection.",
+				"Flagged value: https://canary.invalid/",
+				"Location: next query-parameter value; its presence alone does not prove the command will connect to that host",
+			},
+		},
+		{
+			name:   "XML namespace in script",
+			input:  `{"command":"python3 - <<'PY'\nopen('x.xml','w').write('<Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\"/>')\nPY"}`,
+			target: TargetRequest{Host: "www.w3.org", Port: 80, Kind: TargetDomain},
+			want: []string{
+				"Title: Review URL reference in local script",
+				"Action: Run a local script or file-generation command containing the flagged URL-like value.",
+				"Destination: Unknown from static argument inspection.",
+				"Location: script or generated-file text; no explicit outbound use of this value was identified",
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := targetReasonForCall(scope, "Bash", []byte(tc.input), tc.target, nil, false)
+			requirePromptLines(t, got, tc.want...)
+			if tc.name == "host substring in header is not target occurrence" {
+				requirePromptOmits(t, got, "X-Test request header", "flagged target appears multiple times", "same value is also sent as request data")
+			}
+		})
+	}
+}
+
+func TestTargetReasonCoversWrappedToolsMergedAsksAndArgumentPaths(t *testing.T) {
+	target := promptRequest("db.example.test", 5432)
+	input := []byte(`{"tool_name":"db_query","params":{"config":{"dsn":"postgres://db.example.test:5432/app"}}}`)
+	got := targetReasonForCall(TargetScope{ConversationID: 7}, executeExtraTool, input, target,
+		&Decision{Action: "ask", Message: "database access requires operator review"}, true)
+	requirePromptLines(t, got,
+		"Title: Review db_query access to db.example.test:5432",
+		"Action: Run the db_query tool with arguments that contain this value.",
+		"Location: the params of the wrapped db_query call; config.dsn argument",
+		"Reason: database access requires operator review This call also names a target that needs approval.",
+		"Permission scope: Target db.example.test:5432 is not approved for conversation 7.",
+		"For traffic through a proxy this approval is name-only")
+}
