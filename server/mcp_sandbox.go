@@ -5,8 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
+	"reflect"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
@@ -34,28 +35,65 @@ func isMCPUnconfiguredErr(errStr string) bool {
 		strings.Contains(s, "has no administrator runtime profile")
 }
 
-// syncMCPToolCache persists discovered tool names/descriptions to mcp_tools_cache
-// when the live tool set differs from the cached list, so task-scoped stdio MCPs
+// syncMCPToolCache persists discovered tool metadata to mcp_tools_cache when
+// the live tool set differs from the cached rows, so task-scoped stdio MCPs
 // (which cannot be discovered on the panel under ARTEX_SANDBOX=required) report
-// their real tool count in mcp_status and the UI.
-func syncMCPToolCache(save func(int64, []db.MCPTool) error, m *db.MCPServer, ts []actool.CoreTool) bool {
-	if save == nil || m == nil || m.ID <= 0 {
+// their real tool count in mcp_status and the UI. Names alone are not enough to
+// compare: older rows hold names only, and a changed schema or description must
+// be written too.
+func syncMCPToolCache(save func(int64, []db.MCPTool) error, serverID int64, cached []db.MCPTool, ts []actool.CoreTool) bool {
+	if save == nil || serverID <= 0 {
 		return false
 	}
 	tools := make([]db.MCPTool, 0, len(ts))
-	liveNames := make([]string, 0, len(ts))
 	for _, t := range ts {
-		tools = append(tools, db.MCPTool{Name: t.Name(), Description: t.Description()})
-		liveNames = append(liveNames, t.Name())
+		entry := db.MCPTool{Name: t.Name(), Description: t.Description()}
+		if schema := t.InputSchema(); len(schema) > 0 {
+			if raw, err := json.Marshal(schema); err == nil {
+				entry.Schema = raw
+			}
+		}
+		if len(entry.Schema) == 0 {
+			entry.Schema = json.RawMessage(`{}`)
+		}
+		tools = append(tools, entry)
 	}
-	slices.Sort(liveNames)
-	cachedNames := append([]string(nil), m.Tools...)
-	slices.Sort(cachedNames)
-	if slices.Equal(cachedNames, liveNames) {
+	if sameMCPToolMetadata(cached, tools) {
 		return false
 	}
-	_ = save(m.ID, tools)
+	_ = save(serverID, tools)
 	return true
+}
+
+// sameMCPToolMetadata compares the complete cached metadata, by name. The
+// schema column is JSONB, whose text form differs from json.Marshal output, so
+// schemas compare as decoded JSON.
+func sameMCPToolMetadata(cached, live []db.MCPTool) bool {
+	if len(cached) != len(live) {
+		return false
+	}
+	byName := make(map[string]db.MCPTool, len(cached))
+	for _, t := range cached {
+		byName[t.Name] = t
+	}
+	for _, t := range live {
+		o, ok := byName[t.Name]
+		if !ok || o.Description != t.Description || !sameMCPToolSchema(o.Schema, t.Schema) {
+			return false
+		}
+	}
+	return true
+}
+
+func sameMCPToolSchema(a, b json.RawMessage) bool {
+	if len(a) == 0 || len(b) == 0 {
+		return len(a) == 0 && len(b) == 0
+	}
+	var av, bv any
+	if json.Unmarshal(a, &av) != nil || json.Unmarshal(b, &bv) != nil {
+		return false
+	}
+	return reflect.DeepEqual(av, bv)
 }
 
 // handleMCPToolsListError records a tools/list error without spamming repeated
@@ -96,6 +134,7 @@ type taskMCPClient struct {
 	name          string
 	timeout       int
 	onUnavailable func(string, error)
+	revoked       atomic.Bool
 }
 
 func connectTaskMCP(ctx context.Context, m *db.MCPServer) (mcpClient, error) {
@@ -125,7 +164,17 @@ func connectTaskMCP(ctx context.Context, m *db.MCPServer) (mcpClient, error) {
 // close a session still used by another agent in the same task.
 func (c *taskMCPClient) Close() error { return nil }
 
+// Revoke stops retained tool closures from invoking the runner after the MCP
+// server entry has been disabled, deleted, or superseded.
+func (c *taskMCPClient) Revoke() error {
+	c.revoked.Store(true)
+	return nil
+}
+
 func (c *taskMCPClient) request(ctx context.Context, req sandbox.MCPRequest) (sandbox.MCPResponse, error) {
+	if c.revoked.Load() {
+		return sandbox.MCPResponse{}, errors.New("MCP client has been revoked")
+	}
 	info, ok := agent.ResolveSandboxRunInfo(ctx)
 	if !ok || info.TaskID != c.taskID {
 		return sandbox.MCPResponse{}, fmt.Errorf("MCP client cannot cross task boundary")
@@ -136,7 +185,7 @@ func (c *taskMCPClient) request(ctx context.Context, req sandbox.MCPRequest) (sa
 		return sandbox.MCPResponse{}, err
 	}
 	req.Server, req.TimeoutMS = c.name, c.timeout
-	req.ScopeDomains, req.ScopeCIDRs, req.DenyRules = info.ScopeDomains, info.ScopeCIDRs, info.DenyRules
+	req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, req.PolicyRevision = info.ScopeDomains, info.ScopeCIDRs, info.DenyRules, info.PolicyRevision
 	if c.executor != nil {
 		req.Capture = c.executor.CaptureState()
 	}

@@ -104,12 +104,20 @@ Starting with this release, `ARTEX_SANDBOX` defaults to **`required`**. If
 `artex-runner` is unavailable, ARTEX refuses to start new tasks and pauses
 running tasks rather than falling back to local execution on the panel.
 
-To opt out explicitly in development (degraded mode — logs a prominent startup
+To opt out explicitly in development (degraded mode - logs a prominent startup
 warning banner and records `sandbox=off` in every task event log):
 
 ```bash
 ARTEX_SANDBOX=off
 ```
+
+The mode is also a setting on the **Settings** page (System → Settings →
+Sandbox isolation), which is where operators normally switch it. A stored
+setting takes precedence over `ARTEX_SANDBOX` at startup; the change is
+persisted immediately and applies after ARTEX restarts, because the mode is
+fixed for a running process. `ARTEX_SANDBOX` remains the bootstrap value for a
+fresh installation (no stored setting yet). Turning isolation off requires an
+explicit confirmation and logs a prominent warning.
 
 ### Tool availability in required mode
 

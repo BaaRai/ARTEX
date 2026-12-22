@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -12,6 +13,8 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 )
+
+var errTaskTerminal = errors.New("task is terminal and cannot be revived automatically")
 
 type goalSpec struct {
 	Text      string
@@ -63,7 +66,9 @@ func (s *Server) startTaskEngine(t *Task) {
 			Summary: "Goal decomposition failed: " + err.Error(),
 			Detail:  err.Error(),
 		})
-		if won, ferr := s.m.SetTaskStatusGuarded(t.ID, "failed", ""); ferr != nil {
+		// The stop runs inside the guarded terminal write: doing it after the
+		// call returned could cancel loops a revive has just admitted.
+		if won, ferr := s.m.SetTaskStatusGuarded(t.ID, "failed", "", func() { s.engine.StopTaskLoops(t.ID) }); ferr != nil {
 			log.Printf("[goals] task %s failed to persist failed status: %v", t.ID, ferr)
 		} else if won {
 			go s.reconcileConcurrency()
@@ -89,6 +94,9 @@ func (s *Server) occupiesConcurrencySlot(t *Task) bool {
 	}
 	lifecycle := t.lifecycleSnapshot()
 	if lifecycle.Queued || lifecycle.Paused || isTerminalStatus(lifecycle.Status) {
+		return false
+	}
+	if _, pending := s.restorePending.Load(t.ID); pending {
 		return false
 	}
 	// Deletion temporarily pauses the Engine but has not committed yet. Preserve
@@ -163,10 +171,10 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 	}
 	wasTerminal := isTerminalStatus(lifecycle.Status)
 	if s.engine.isSettling(t.ID) {
-		return false, fmt.Errorf("task %s is settling and cannot be admitted", t.ID)
+		return false, fmt.Errorf("%w: task %s", errTaskSettling, t.ID)
 	}
 	if blockTimeoutRevive && lifecycle.Status == "timeout" {
-		return false, fmt.Errorf("task %s is timed out and cannot be revived automatically", t.ID)
+		return false, fmt.Errorf("%w: task %s is timed out and cannot be revived automatically", errTaskTerminal, t.ID)
 	}
 	if wasTerminal {
 		if err := s.engine.checkPlanBudget(t.ID); err != nil {
@@ -240,6 +248,17 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 	if wasTerminal && status == "running" {
 		// done/failed -> running: the previous run's settle state must not gate the new one.
 		s.engine.resetSettledRun(t.ID)
+		// An egress approval committed while the task was terminal could not
+		// reopen its blocked intents then (nobody would run them). Now that
+		// this revive has committed the running state, hand them back to the
+		// frontier so the promised wakeup is not lost.
+		if t.Store != nil {
+			if n, reopenErr := t.Store.ReopenIntentsByBlockedReason(db.IntentBlockedEgressScope); reopenErr != nil {
+				log.Printf("[scope] task %s: reopen egress-blocked intents on revive failed: %v", t.ID, reopenErr)
+			} else if n > 0 {
+				log.Printf("[scope] task %s: reopened %d egress-blocked intent(s) on revive", t.ID, n)
+			}
+		}
 	}
 	if shouldQueue {
 		if !wasQueued {
@@ -284,6 +303,7 @@ func (s *Server) startAdmittedTask(t *Task, mode string) {
 			defer s.engine.decInflight(t.ID)
 			s.startTaskEngine(t)
 		}()
+		s.replayQueuedIntentMessages(t)
 		return
 	}
 	s.engine.Run(s.ctx, t)
@@ -292,6 +312,9 @@ func (s *Server) startAdmittedTask(t *Task, mode string) {
 	// coordinator exists after resume; resetTimeoutRevival cleared the completed
 	// coordinator's marker and the next real call will stamp a fresh deadline.
 	s.engine.startDeadlineCoordinator(s.ctx, t)
+	// Messages persisted while the task was paused or queued wait for this
+	// admission; delivery starts detached runs, so it does not depend on the pool.
+	s.replayQueuedIntentMessages(t)
 }
 
 func (s *Server) reconcileConcurrency() {
@@ -443,24 +466,47 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 	decomposed, err := agent.DecomposeGoalsWithProvider(ctx, goalRuntime, s.m.dir, t.Goal, t.Description, as, t.Store, taskID, goalRuntime.nonStreaming(), goalRuntime.maxTokens(), ssrfVerificationGuidance(s.m.pg), emit)
 	s.engine.EndLLMCall(t.ID)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, err // cancelled/paused run: not a contract miss to paper over
+		}
 		if errors.Is(err, agent.ErrGoalDecompositionNoProvider) {
 			// No LLM provider is configured yet: preserve the pre-existing fallback
 			// so the task gets a single raw goal node linked to its origin fact and
-			// stays alive until an LLM is configured. Structured contract failures
-			// from an actual model remain strict and fail the task.
-			g := strings.TrimSpace(t.Goal)
+			// stays alive until an LLM is configured.
 			log.Printf("[goals] task %s: no LLM provider configured, seeding raw goal as a single goal", t.ID)
-			origin, _ := t.Store.OriginFactID()
-			id, addErr := t.Store.AddNode(db.KindGoal, map[string]any{"text": g}, 0, "open", "system", nil)
-			if addErr != nil {
-				return nil, fmt.Errorf("seed raw goal: %w", addErr)
+		} else {
+			// A contract miss (or any other decomposition failure) must not kill the
+			// task: if the run already committed goals via set_goals, preserve them
+			// instead of duplicating or mixing in the raw goal. Do not treat a read
+			// failure as "no goals committed" or seedRawGoal would duplicate them.
+			existing, lerr := t.Store.ListByKind(db.KindGoal, 100)
+			if lerr != nil {
+				return nil, fmt.Errorf("goal decomposition failed (%w) and checking committed goals failed: %w", err, lerr)
 			}
-			if origin > 0 && id > 0 {
-				_ = t.Store.Link(origin, db.RelSpawns, id) // goal descends from the task root (origin fact)
+			if len(existing) > 0 {
+				var specs []goalSpec
+				for _, g := range existing {
+					if g.State == "retired" {
+						continue
+					}
+					var p map[string]any
+					_ = json.Unmarshal(g.Payload, &p)
+					text, _ := p["text"].(string)
+					text = strings.TrimSpace(text)
+					if text == "" {
+						continue
+					}
+					vc, _ := p["vulnclass"].(string)
+					specs = append(specs, goalSpec{Text: text, VulnClass: strings.TrimSpace(vc)})
+				}
+				if len(specs) > 0 {
+					log.Printf("[goals] task %s: goal decomposition failed (%v), keeping %d committed goal(s)", t.ID, err, len(specs))
+					return specs, nil
+				}
 			}
-			return []goalSpec{{Text: g}}, nil
+			log.Printf("[goals] task %s: goal decomposition failed (%v), falling back to the raw goal", t.ID, err)
 		}
-		return nil, err
+		return s.seedRawGoal(t)
 	}
 	var specs []goalSpec
 	for _, g := range decomposed {
@@ -469,7 +515,24 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 		}
 	}
 	if len(specs) == 0 {
-		return nil, fmt.Errorf("goal decomposition produced no valid goals")
+		log.Printf("[goals] task %s: goal decomposition produced no valid goals, falling back to the raw goal", t.ID)
+		return s.seedRawGoal(t)
 	}
 	return specs, nil
+}
+
+// seedRawGoal records the operator's raw goal as the single open goal (linked
+// to the task origin fact) and returns it as a spec. It is the fallback when
+// decomposition is unavailable or misses the structured contract.
+func (s *Server) seedRawGoal(t *Task) ([]goalSpec, error) {
+	g := strings.TrimSpace(t.Goal)
+	origin, _ := t.Store.OriginFactID()
+	id, err := t.Store.AddNode(db.KindGoal, map[string]any{"text": g}, 0, "open", "system", nil)
+	if err != nil {
+		return nil, fmt.Errorf("seed raw goal: %w", err)
+	}
+	if origin > 0 && id > 0 {
+		_ = t.Store.Link(origin, db.RelSpawns, id) // goal descends from the task root (origin fact)
+	}
+	return []goalSpec{{Text: g}}, nil
 }

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -88,7 +89,11 @@ func TestStreamLogsCatchesUpAfterBurst(t *testing.T) {
 				}
 				for i, frame := range frames {
 					var line LogLine
-					if err := json.Unmarshal([]byte(strings.TrimPrefix(frame, "data: ")), &line); err != nil {
+					data := frame
+					if idx := strings.Index(frame, "data: "); idx >= 0 {
+						data = frame[idx:]
+					}
+					if err := json.Unmarshal([]byte(strings.TrimPrefix(data, "data: ")), &line); err != nil {
 						t.Fatal(err)
 					}
 					if line.Seq != first+int64(i) || line.Text != "entry" {
@@ -305,5 +310,52 @@ func BenchmarkLogSinkRecentOne(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		s.recent(0, 1)
+	}
+}
+
+// A resume cursor older than the ring produces an explicit gap line, and lost
+// lines are counted instead of vanishing (H1).
+func TestLogSinkGapAndDropCounters(t *testing.T) {
+	s := &logSinkT{cap: 2, subs: map[chan struct{}]struct{}{}, out: io.Discard}
+	for i := 0; i < 5; i++ {
+		s.add(LogLine{Text: fmt.Sprintf("line %d", i)})
+	}
+	first := s.ring[s.first].Seq
+	gap, ok := s.gap(first - 2)
+	if !ok || gap.Tag != "logsink" || gap.Seq != first-1 {
+		t.Fatalf("gap not reported: %+v ok=%v", gap, ok)
+	}
+	if _, subs := s.drops(); subs != 1 {
+		t.Fatalf("ring-overrun subscriber loss = %d, want 1", subs)
+	}
+	if _, ok := s.gap(first); ok {
+		t.Fatal("no gap expected inside the ring")
+	}
+
+	// A slow subscriber is not a loss: its one-slot buffer holds a coalesced
+	// wake-up and the stream catches up from the ring.
+	_, subsBefore := s.drops()
+	wake, unsub := s.subscribe()
+	for i := 0; i < 300; i++ {
+		s.add(LogLine{})
+	}
+	select {
+	case <-wake:
+	default:
+		t.Fatal("subscriber was not woken")
+	}
+	unsub()
+	if _, subs := s.drops(); subs != subsBefore {
+		t.Fatalf("subscriber wake-ups were counted as drops: got %d want %d", subs, subsBefore)
+	}
+	// A full persistence queue loses lines; the loss is counted.
+	s.mu.Lock()
+	s.dbCh = make(chan LogLine, 1)
+	s.mu.Unlock()
+	for i := 0; i < 5; i++ {
+		s.add(LogLine{})
+	}
+	if q, _ := s.drops(); q == 0 {
+		t.Fatal("persistence-queue drops were not counted")
 	}
 }

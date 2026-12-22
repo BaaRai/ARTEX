@@ -57,3 +57,24 @@ func TestPlannerEgressDenialsBlockOffWithoutSource(t *testing.T) {
 		t.Fatalf("block = %q", got)
 	}
 }
+
+// The worker gets the same egress context as the planner: a refusal that
+// predates an approval must not be read as an unreachable target.
+func TestToolSetEgressDenialsBlock(t *testing.T) {
+	tsx := NewToolSet(nil, "worker")
+	if got := tsx.egressDenialsBlock(41, newDataEnvelope()); got != "" {
+		t.Fatalf("no source should render nothing, got %q", got)
+	}
+	tsx.SetEgressDenials(func(id int64) []EgressDeniedHost {
+		if id != 41 {
+			t.Fatalf("source called with task %d", id)
+		}
+		return []EgressDeniedHost{{Host: "x.example", LastDeny: "2026-12-11T02:11:00Z", Approved: true}}
+	})
+	if got := tsx.egressDenialsBlock(41, newDataEnvelope()); !strings.Contains(got, "approved_now x.example") {
+		t.Fatalf("worker egress block = %q", got)
+	}
+	if got := tsx.egressDenialsBlock(0, newDataEnvelope()); got != "" {
+		t.Fatalf("task 0 should render nothing, got %q", got)
+	}
+}

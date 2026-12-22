@@ -929,8 +929,11 @@ func TestDetectInfoGainStagnationIgnoresUntrustedProvenance(t *testing.T) {
 func TestDetectInfoGainStagnationUpdatesHostForEarlierIntent(t *testing.T) {
 	// Pass done intents newest-first where the newest intent names other.test
 	// while the oldest intent (ID 1) targets app.test under the same summary.
+	// The app.test group needs stagnationMinRepeats intents: repeat counts are
+	// scoped per host, so a run on another host no longer inflates them.
 	doneNewestFirst := []*db.Node{
-		makeTestNode(t, 3, db.KindIntent, "done", map[string]any{"summary": "Fuzz login SQLi", "host": "other.test"}),
+		makeTestNode(t, 4, db.KindIntent, "done", map[string]any{"summary": "Fuzz login SQLi", "host": "other.test"}),
+		makeTestNode(t, 3, db.KindIntent, "done", map[string]any{"summary": "Fuzz login SQLi", "host": "app.test"}),
 		makeTestNode(t, 2, db.KindIntent, "done", map[string]any{"summary": "Fuzz login SQLi", "host": "app.test"}),
 		makeTestNode(t, 1, db.KindIntent, "done", map[string]any{"summary": "Fuzz login SQLi", "host": "app.test"}),
 	}

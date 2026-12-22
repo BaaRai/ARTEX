@@ -892,6 +892,18 @@ func (t *Traffic) stopping() bool {
 }
 func (t *Traffic) DB() *sql.DB { return t.db }
 
+// ExchangeCount returns the number of recorded exchanges (metrics endpoint).
+// The caller's context bounds the count so a disconnected scraper does not
+// leave the aggregate running.
+func (t *Traffic) ExchangeCount(ctx context.Context) (int64, error) {
+	if t == nil || t.db == nil {
+		return 0, nil
+	}
+	var n int64
+	err := t.db.QueryRowContext(ctx, `SELECT count(*) FROM exchanges`).Scan(&n)
+	return n, err
+}
+
 // sink is the go-mitmproxy addon that records completed exchanges, and paces
 // the requests of client connections marked for pacing (see pace.go).
 type sink struct {

@@ -112,8 +112,14 @@ type kubeTask struct {
 	taskID    string
 	hash      string
 	scopeHash string
-	workerPod string // pod names are unique per generation (kubePodName)
-	workerUID string
+	// scopePolicy is the canonical scope fingerprint applied to the proxy
+	// (empty when recovered from a pod without it), scopeAppliedAt when it was
+	// applied. Read by TaskState.
+	scopePolicy    string
+	scopeAppliedAt string
+	policyRev      uint64
+	workerPod      string // pod names are unique per generation (kubePodName)
+	workerUID      string
 	// workerLandlock is the policy mode the worker pod was created with, from
 	// its annotation (empty for a pod created before the annotation existed).
 	workerLandlock string
@@ -604,6 +610,18 @@ func (b *KubernetesBackend) basePodSpec() map[string]any {
 
 func (b *KubernetesBackend) neverList() string { return joinPrefixes(b.never) }
 
+// NeverCIDRs returns the runner's hard-deny prefixes for panel diagnostics.
+func (b *KubernetesBackend) NeverCIDRs() []string {
+	if len(b.never) == 0 {
+		return nil
+	}
+	out := make([]string, len(b.never))
+	for i, p := range b.never {
+		out[i] = p.String()
+	}
+	return out
+}
+
 func (b *KubernetesBackend) proxyPodObj(name string, kt *kubeTask, scopeDomains, scopeCIDRs []string, denyRules []DenyRule) (map[string]any, error) {
 	raw, err := json.Marshal(denyRules)
 	if err != nil {
@@ -876,20 +894,22 @@ func scopePrefixes(cidrs []string) []netip.Prefix {
 // own pods, services or nodes. Like the invalid entries ValidateExecRequest
 // (sandbox/validate.go) drops, they are dropped rather than failing every
 // command: the narrower scope fails closed.
-func (b *KubernetesBackend) scopeForCluster(cidrs []string) []string {
+func (b *KubernetesBackend) scopeForCluster(cidrs []string) (kept, dropped []string) {
 	if len(b.cfg.ClusterCIDRs) > 0 {
-		return cidrs
+		return cidrs, nil
 	}
 	out := cidrs[:0:0]
 	for _, c := range cidrs {
 		if ps := scopePrefixes([]string{c}); len(ps) == 1 && !slices.ContainsFunc(defaultDeniedPrefixes, ps[0].Overlaps) {
 			out = append(out, c)
+		} else {
+			dropped = append(dropped, c)
 		}
 	}
-	if n := len(cidrs) - len(out); n > 0 {
+	if n := len(dropped); n > 0 {
 		log.Printf("[runner] dropped %d scope CIDRs overlapping private ranges (set ARTEX_KUBE_CLUSTER_CIDRS to allow them)", n)
 	}
-	return out
+	return out, dropped
 }
 
 // applyPolicy creates a NetworkPolicy or replaces an existing one carrying the
@@ -1079,10 +1099,15 @@ func (b *KubernetesBackend) cleanupTask(ctx context.Context, hash string) (found
 }
 
 func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule) (*kubeTask, error) {
+	kt, _, err := b.ensureTaskRev(ctx, taskID, scopeDomains, scopeCIDRs, denyRules, 0)
+	return kt, err
+}
+
+func (b *KubernetesBackend) ensureTaskRev(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, policyRev uint64) (*kubeTask, bool, error) {
 	unlock, deleted := b.lockTask(taskID)
 	defer unlock()
 	if deleted {
-		return nil, fmt.Errorf("%w: task %s was deleted", ErrNotFound, taskID)
+		return nil, false, fmt.Errorf("%w: task %s was deleted", ErrNotFound, taskID)
 	}
 
 	kt := &kubeTask{taskID: taskID, hash: kubeTaskHash(taskID)}
@@ -1097,10 +1122,20 @@ func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scope
 		workerOK, err = b.podAlive(ctx, kt.workerPod, kt.workerUID)
 	}
 	if err != nil {
-		return nil, err // the pods may be fine: fail this exec only
+		return nil, false, err // the pods may be fine: fail this exec only
+	}
+	if policyRev > 0 && policyRev < kt.policyRev {
+		if kt.verified && kt.proxyIP != "" && proxyOK && workerOK {
+			return kt, true, nil
+		}
+		return nil, true, fmt.Errorf("%w: refusing to apply stale policy revision %d (current %d)", ErrBadRequest, policyRev, kt.policyRev)
 	}
 	if kt.verified && kt.scopeHash == sh && kt.proxyIP != "" && proxyOK && workerOK && kt.workerLandlock == b.LandlockMode() {
-		return kt, nil
+		if policyRev > kt.policyRev {
+			kt.policyRev = policyRev
+			b.setTask(taskID, kt)
+		}
+		return kt, false, nil
 	}
 	kt.verified = false
 	// A scope change replaces both pods, so the probes run in a worker no command
@@ -1127,12 +1162,15 @@ func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scope
 			err = fmt.Errorf("worker setup failed: %v; cleanup failed: %w", err, cerr)
 		}
 		b.setTask(taskID, nil)
-		return nil, err
+		return nil, false, err
 	}
 	kt.verified = true
 	kt.workerLandlock = b.LandlockMode()
+	if policyRev > kt.policyRev {
+		kt.policyRev = policyRev
+	}
 	b.setTask(taskID, kt)
-	return kt, nil
+	return kt, false, nil
 }
 
 func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh string, keepProxy, keepWorker bool, scopeDomains, scopeCIDRs []string, denyRules []DenyRule) error {
@@ -1191,6 +1229,8 @@ func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh stri
 	var created kubePod
 	if !keepProxy {
 		kt.scopeHash = sh
+		kt.scopePolicy = scopeFingerprint(scopeDomains, scopeCIDRs, denyRules)
+		kt.scopeAppliedAt = time.Now().UTC().Format(time.RFC3339)
 		n := kubePodName("artex-p-", kt.hash, kt.proxyPod)
 		obj, err := b.proxyPodObj(n, kt, scopeDomains, scopeCIDRs, denyRules)
 		if err != nil {
@@ -1380,16 +1420,17 @@ func (b *KubernetesBackend) Exec(ctx context.Context, taskID string, req ExecReq
 	if err := ValidateExecRequest(&req); err != nil {
 		return ExecResponse{}, err
 	}
-	req.ScopeCIDRs = b.scopeForCluster(req.ScopeCIDRs)
+	keptCIDRs, clusterDrops := b.scopeForCluster(req.ScopeCIDRs)
+	req.ScopeCIDRs = keptCIDRs
 	start := time.Now()
-	kt, err := b.ensureTask(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules)
+	kt, policyStale, err := b.ensureTaskRev(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, req.PolicyRevision)
 	if err != nil {
 		if errors.Is(err, ErrWorkerPolicy) {
 			// The wrapper refused to start the command because the node cannot
 			// enforce the policy in required mode. That is the same contract as
 			// the Docker backend's exit 126: a failed command the agent can act
 			// on, not a runner outage that pauses the task.
-			return ExecResponse{ExitCode: 126, Stderr: err.Error(), DurationMS: time.Since(start).Milliseconds()}, nil
+			return ExecResponse{ExitCode: 126, Stderr: err.Error(), DurationMS: time.Since(start).Milliseconds(), DroppedScope: clusterDrops, PolicyStale: policyStale}, nil
 		}
 		return ExecResponse{}, err
 	}
@@ -1421,6 +1462,8 @@ func (b *KubernetesBackend) Exec(ctx context.Context, taskID string, req ExecReq
 		DurationMS:    time.Since(start).Milliseconds(),
 		ProxyHosts:    []string{kt.proxyIP},
 		ProxyRevision: kt.proxyCreated,
+		DroppedScope:  clusterDrops,
+		PolicyStale:   policyStale,
 	}, b.LandlockMode()), nil
 }
 
@@ -1452,6 +1495,32 @@ func (b *KubernetesBackend) CancelExec(ctx context.Context, taskID, execID strin
 // Kill terminates every worker-uid process in the task's worker pod (PID 1 excluded)
 // with artex-exec-wrap --kill-uid. If that fails, the worker pod is deleted so no
 // process survives; /workspace stays on the volume for the next exec.
+// TaskState reports the egress policy the task's pods are running, for the
+// panel's applied-vs-approved view. It never creates or changes anything.
+func (b *KubernetesBackend) TaskState(taskID string) (TaskStateResponse, bool) {
+	kt := b.getTask(taskID)
+	if kt == nil {
+		return TaskStateResponse{}, false
+	}
+	// Confirm liveness read-only (bounded): a tracked pod name whose pod
+	// exited, was replaced, or cannot be inspected does not report running,
+	// and its policy metadata is not presented as applied.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	proxyRunning, _ := b.podAlive(ctx, kt.proxyPod, kt.proxyUID)
+	workerRunning, _ := b.podAlive(ctx, kt.workerPod, kt.workerUID)
+	state := TaskStateResponse{
+		TaskID:        taskID,
+		ProxyRunning:  proxyRunning,
+		WorkerRunning: workerRunning,
+	}
+	if proxyRunning {
+		state.ScopePolicy = kt.scopePolicy
+		state.ScopeAppliedAt = kt.scopeAppliedAt
+	}
+	return state, true
+}
+
 func (b *KubernetesBackend) Kill(ctx context.Context, taskID string) error {
 	if err := kubeTaskID(taskID); err != nil {
 		return err

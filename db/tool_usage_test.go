@@ -42,3 +42,42 @@ func TestToolUsageLedger(t *testing.T) {
 		t.Errorf("%s calls: want 1, got %d", toolB, got)
 	}
 }
+
+// Latency percentiles and outcomes come from the usage ledger, scoped to a
+// task, and rows without a recorded duration are excluded rather than zeroed.
+func TestToolLatencyStats(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+	const tool = "zz_test_tool_latency"
+	cleanup := func() { _, _ = d.Exec(`DELETE FROM tool_usage WHERE tool_key = $1`, tool) }
+	cleanup()
+	defer cleanup()
+	for _, row := range []*ToolUsage{
+		{ToolKey: tool, ExplorationID: 5, DurationMs: 10},
+		{ToolKey: tool, ExplorationID: 5, DurationMs: 20},
+		{ToolKey: tool, ExplorationID: 5, DurationMs: 30, IsError: true},
+		{ToolKey: tool, ExplorationID: 6, DurationMs: 1000},
+	} {
+		if err := d.InsertToolUsage(row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exp := int64(5)
+	stats, err := d.ToolLatencyStats(&exp, tool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stats) != 1 {
+		t.Fatalf("stats = %+v", stats)
+	}
+	got := stats[0]
+	if got.ToolKey != tool || got.Calls != 3 || got.Errors != 1 || got.P50Ms != 20 || got.P95Ms != 29 || got.MaxMs != 30 {
+		t.Fatalf("stat = %+v, want calls=3 errors=1 p50=20 p95=29 max=30", got)
+	}
+	if all, err := d.ToolLatencyStats(nil, tool); err != nil || len(all) != 1 || all[0].Calls != 4 {
+		t.Fatalf("unscoped stat = %+v err=%v", all, err)
+	}
+}

@@ -8,12 +8,49 @@ import (
 	"log"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
 )
+
+// logGeneration identifies this process's sequence space. Sequence ids restart
+// low on every start, so event ids carry the generation and a Last-Event-ID
+// from an earlier process is not mistaken for a position in this one.
+var logGeneration = strconv.FormatInt(time.Now().UnixNano(), 36)
+
+// logEventID is the SSE id of one line: generation plus sequence.
+func logEventID(seq int64) string { return logGeneration + "-" + strconv.FormatInt(seq, 10) }
+
+// logResumeCursor returns the position to replay the log from: an explicit
+// positive ?since= wins, else EventSource's Last-Event-ID (sent on reconnect).
+// A header id from another process generation resets to zero. since=0 (the
+// shipped logs page) falls through to the header, so a reconnect still resumes
+// instead of replaying the whole ring.
+func logResumeCursor(since, lastEventID string) int64 {
+	if v := strings.TrimSpace(since); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			return 0
+		}
+		if n > 0 {
+			return n
+		}
+	}
+	id := strings.TrimSpace(lastEventID)
+	if gen, num, ok := strings.Cut(id, "-"); ok {
+		if gen != logGeneration {
+			return 0 // another process's sequence space
+		}
+		id = num
+	}
+	if n, err := strconv.ParseInt(id, 10, 64); err == nil && n > 0 {
+		return n
+	}
+	return 0
+}
 
 // LogLine is one captured backend log entry exposed by the /api/logs endpoints.
 type LogLine struct {
@@ -23,6 +60,11 @@ type LogLine struct {
 	Level string `json:"level"` // info | warn | error
 	Tag   string `json:"tag"`   // the leading [tag] (pg / planner / activity / …), if any
 	Text  string `json:"text"`
+	// Correlation ids parsed from the line itself (live ring only: the persisted
+	// server_logs row keeps level/tag/text).
+	TaskID    string `json:"task_id,omitempty"`
+	SessionID string `json:"session_id,omitempty"`
+	TraceID   string `json:"trace_id,omitempty"`
 }
 
 // Keep the first sequence numbers available for history, even when startup
@@ -33,13 +75,23 @@ const logRestoreLimit = 100
 const logDatabaseTimeout = 5 * time.Second
 
 func logLineFromDB(row *db.DBLog) LogLine {
-	return LogLine{
+	text := maskURLCredentials(row.Text) // Older rows may predate masking.
+	l := LogLine{
 		DBID:  row.ID,
 		TS:    row.CreatedAt.Format(time.RFC3339),
 		Level: row.Level,
 		Tag:   row.Tag,
-		Text:  maskURLCredentials(row.Text), // Older rows may predate masking.
+		Text:  text,
 	}
+	// The persisted row has no id columns and stores the leading [tag] separately,
+	// so reconstruct it before re-parsing correlation ids: a restored or paged line
+	// must match the same task filter as a live one.
+	corrText := text
+	if row.Tag != "" {
+		corrText = "[" + row.Tag + "] " + text
+	}
+	l.TaskID, l.SessionID, l.TraceID = correlationIDs(corrText)
+	return l
 }
 
 // logSinkT tees the standard logger into an in-memory ring buffer and fans new
@@ -53,6 +105,10 @@ type logSinkT struct {
 	seq   int64
 	subs  map[chan struct{}]struct{}
 	out   io.Writer // passthrough (stderr)
+	// Loss accounting: lines dropped because the persistence queue or a
+	// subscriber buffer was full. Reported by /api/logs instead of vanishing.
+	dropQueue int64
+	dropSubs  int64
 
 	dbOnce sync.Once
 	dbCh   chan LogLine // buffered async channel; nil until SetDB is called
@@ -209,6 +265,8 @@ func (s *logSinkT) add(l LogLine) {
 	}
 	// One pending wake-up covers all lines added before the next snapshot.
 	// Keep sends under mu so they cannot race with unsubscribe closing a channel.
+	// A full buffer only coalesces wake-ups: the lines stay in the ring and the
+	// stream catches up from it, so nothing is counted as dropped here.
 	for sub := range s.subs {
 		select {
 		case sub <- struct{}{}:
@@ -220,7 +278,18 @@ func (s *logSinkT) add(l LogLine) {
 	select {
 	case s.dbCh <- l:
 	default:
+		if s.dbCh != nil {
+			s.dropQueue++
+		}
 	}
+}
+
+// drops returns the lines lost to a full persistence queue or a slow
+// subscriber, so the API can report the loss instead of hiding it.
+func (s *logSinkT) drops() (queue, subscribers int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.dropQueue, s.dropSubs
 }
 
 // recent returns ring lines with Seq > since (capped to limit), and the latest seq.
@@ -255,6 +324,132 @@ func (s *logSinkT) readWindow(since int64, tail, batch int) (lines []LogLine, cu
 	return lines, s.seq
 }
 
+// recentFiltered returns ring lines with Seq > since that match f, at most
+// limit (0 = every match), and the cursor to resume from: the ring's latest
+// seq when the whole span was examined, otherwise the seq just before the
+// first unexamined line. Filtered-out lines never advance the caller past a
+// matching one.
+func (s *logSinkT) recentFiltered(since int64, limit int, f logFilter) (lines []LogLine, cursor int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.ring) == 0 || since >= s.seq {
+		return nil, s.seq
+	}
+	start := 0
+	if first := s.ring[s.first].Seq; since >= first {
+		start = int(since-first) + 1
+	}
+	cursor = s.seq
+	for i := start; i < len(s.ring); i++ {
+		l := s.ring[s.slot(i)]
+		if limit > 0 && len(lines) >= limit {
+			cursor = l.Seq - 1 // resume exactly at this unexamined line
+			break
+		}
+		if f.matches(l) {
+			lines = append(lines, l)
+		}
+	}
+	return lines, cursor
+}
+
+// recentWithGap reads the ring window (filtered when !f.empty()) and checks
+// whether since predates the ring under the same lock, so a line included in
+// the returned window can never be simultaneously reported as lost.
+func (s *logSinkT) recentWithGap(since int64, tail, batch int, f logFilter) (lines []LogLine, cursor int64, gap LogLine, hasGap bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.ring) == 0 {
+		return nil, s.seq, LogLine{}, false
+	}
+	first := s.ring[s.first].Seq
+	if since > 0 && since < first-1 {
+		missed := first - since - 1
+		s.dropSubs += missed
+		gap = LogLine{
+			Seq:   first - 1,
+			TS:    time.Now().Format(time.RFC3339),
+			Level: "warn",
+			Tag:   "logsink",
+			Text: fmt.Sprintf("%d log line(s) between seq %d and %d fell out of the in-memory ring; older history is in the database",
+				missed, since, first),
+		}
+		hasGap = true
+	}
+	if since >= s.seq {
+		return nil, s.seq, gap, hasGap
+	}
+	start := 0
+	if since >= first {
+		start = int(since-first) + 1
+	}
+	if f.empty() {
+		// tail bounds the initial replay snapshot; batch bounds one catch-up
+		// read so a slow reader resumes from cursor instead of skipping ahead.
+		if tail > 0 {
+			start = max(start, len(s.ring)-tail)
+		}
+		count := len(s.ring) - start
+		if batch > 0 {
+			count = min(count, batch)
+		}
+		lines = make([]LogLine, count)
+		n := copy(lines, s.ring[s.slot(start):])
+		copy(lines[n:], s.ring)
+		return lines, s.seq, gap, hasGap
+	}
+	cursor = s.seq
+	for i := start; i < len(s.ring); i++ {
+		l := s.ring[s.slot(i)]
+		if batch > 0 && len(lines) >= batch {
+			cursor = l.Seq - 1
+			break
+		}
+		if f.matches(l) {
+			lines = append(lines, l)
+		}
+	}
+	return lines, cursor, gap, hasGap
+}
+
+// gap returns a synthetic warning line when since predates the ring, so a
+// reconnecting client knows lines were lost instead of believing it has
+// everything; false when nothing is missing.
+func (s *logSinkT) gap(since int64) (LogLine, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if since <= 0 || len(s.ring) == 0 {
+		return LogLine{}, false
+	}
+	first := s.ring[s.first].Seq
+	if since >= first-1 {
+		return LogLine{}, false
+	}
+	missed := first - since - 1
+	s.dropSubs += missed
+	return LogLine{
+		Seq:   first - 1,
+		TS:    time.Now().Format(time.RFC3339),
+		Level: "warn",
+		Tag:   "logsink",
+		Text: fmt.Sprintf("%d log line(s) between seq %d and %d fell out of the in-memory ring; older history is in the database",
+			missed, since, first),
+	}, true
+}
+
+// normalizeCursor maps a resume cursor that exceeds this sink's sequence (it
+// came from an earlier server process, whose ids restarted low) back to zero,
+// so the replay still delivers the retained startup lines instead of skipping
+// them. A cursor within this sink is returned unchanged.
+func (s *logSinkT) normalizeCursor(since int64) int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if since > s.seq {
+		return 0
+	}
+	return since
+}
+
 func (s *logSinkT) subscribe() (<-chan struct{}, func()) {
 	ch := make(chan struct{}, 1)
 	s.mu.Lock()
@@ -274,25 +469,74 @@ func (s *logSinkT) subscribe() (<-chan struct{}, func()) {
 	}
 }
 
+// Correlation ids a log line already carries in its text. The sink is an
+// io.Writer for the standard logger, so there is no context to read them from;
+// parsing the stable forms call sites print is the honest source.
+var (
+	reLogTaskID    = regexp.MustCompile(`(?i)\btasks?/([0-9]{1,18})\b|\btask(?:_id)?[\] =#:]+([0-9]{1,18})\b`)
+	reLogSessionID = regexp.MustCompile(`(?i)\bsession(?:_id)?[=: ]+([A-Za-z0-9._:-]{1,64})`)
+	reLogTraceID   = regexp.MustCompile(`(?i)\btrace(?:_id)?[=: ]+([0-9a-f]{16,32})\b`)
+)
+
+// correlationIDs extracts task/session/trace ids from one log line.
+func correlationIDs(line string) (taskID, sessionID, traceID string) {
+	if m := reLogTaskID.FindStringSubmatch(line); m != nil {
+		taskID = m[1]
+		if taskID == "" {
+			taskID = m[2]
+		}
+	}
+	if m := reLogSessionID.FindStringSubmatch(line); m != nil {
+		sessionID = m[1]
+	}
+	if m := reLogTraceID.FindStringSubmatch(line); m != nil {
+		traceID = strings.ToLower(m[1])
+	}
+	return
+}
+
 // parseLog pulls a level + [tag] out of a standard-logger line; the timestamp is
 // the capture time (RFC3339). Lines written by the slog text handler carry the level
-// word right after the LstdFlags timestamp ("WARN [traffic] ..."): that word is the
-// level, and the tag after it is the tag. Lines without a level word keep the
-// keyword guess and the leading-tag rule.
+// word as level=INFO (or right after the LstdFlags timestamp, "WARN [traffic] ..."):
+// that word is the level, and the tag after it is the tag. Lines without a level
+// word keep the keyword guess and the leading-tag rule.
 func parseLog(line string) LogLine {
+	withIDs := func(l LogLine) LogLine {
+		l.TaskID, l.SessionID, l.TraceID = correlationIDs(line)
+		return l
+	}
 	msg := line
+	// slog's text handler: time=... level=INFO msg=...
+	if strings.HasPrefix(msg, "time=") {
+		if i := strings.IndexByte(msg, ' '); i > 0 {
+			msg = strings.TrimSpace(msg[i+1:])
+		}
+	}
+	// Only the structured prefix counts: in a standard-logger line a URL or
+	// message may contain "level=INFO", and that must not override the leading
+	// level and tag.
+	if strings.HasPrefix(msg, "level=") {
+		word := msg[len("level="):]
+		if j := strings.IndexByte(word, ' '); j >= 0 {
+			word = word[:j]
+		}
+		if level := slogLevel(strings.ToUpper(strings.TrimSpace(word))); level != "" {
+			// A real level always wins over the keyword classifier.
+			return withIDs(LogLine{TS: time.Now().Format(time.RFC3339), Level: level, Text: msg})
+		}
+	}
 	// strip the "2006/01/02 15:04:05" LstdFlags prefix if present
 	if len(msg) >= 20 && msg[4] == '/' && msg[7] == '/' && msg[10] == ' ' {
 		msg = strings.TrimSpace(msg[19:])
 	}
 	if word, rest, ok := strings.Cut(msg, " "); ok {
-		if level := slogLevel(word); level != "" {
+		if level := slogLevel(strings.ToUpper(word)); level != "" {
 			tag, text := splitTag(rest)
-			return LogLine{TS: time.Now().Format(time.RFC3339), Level: level, Tag: tag, Text: text}
+			return withIDs(LogLine{TS: time.Now().Format(time.RFC3339), Level: level, Tag: tag, Text: text})
 		}
 	}
 	tag, _ := splitTag(msg)
-	return LogLine{TS: time.Now().Format(time.RFC3339), Level: levelOf(msg), Tag: tag, Text: msg}
+	return withIDs(LogLine{TS: time.Now().Format(time.RFC3339), Level: levelOf(msg), Tag: tag, Text: msg})
 }
 
 // slogLevel maps the slog level word to the sink's level, "" when word is not one.

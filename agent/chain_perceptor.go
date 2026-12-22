@@ -185,6 +185,8 @@ func classifyVulnText(low string) string {
 		return "sqli"
 	case containsWord(low, "xss") || containsAny(low, "cross-site scripting", "cross_site_scripting"):
 		return "xss"
+	case containsWord(low, "csrf", "xsrf") || containsAny(low, "cross-site request forgery", "cross_site_request_forgery"):
+		return "csrf"
 	case containsWord(low, "bola", "idor") || containsAny(low, "broken object", "broken_object"):
 		return "bola"
 	case containsAny(low, "upload", "unrestricted file", "unrestricted_file"):
@@ -490,6 +492,12 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 		}
 		// Avoid unverified target-planted text (target_response / dnslog) triggering surface chains.
 		if isUntrustedFactProvenance(f, p) {
+			continue
+		}
+		// Runtime observations describe the platform (egress proxy, sandbox, MCP),
+		// not the target: a refusal reported for a host must not recommend an
+		// attack surface for it.
+		if src, _ := p["source"].(string); strings.EqualFold(strings.TrimSpace(src), factSourcePlatformEnv) {
 			continue
 		}
 		summ, _ := p["summary"].(string)
@@ -1105,9 +1113,12 @@ func detectInfoGainStagnationWithOptions(done, facts, findings []*db.Node, ctx s
 		}
 		h := extractIntentHost(p, summ)
 		doneChrono = append(doneChrono, doneEntry{id: n.ID, summary: summ, host: h})
-		fp := normalizeDirection(summ)
+		fp := directionGroupKey(summ)
 		if fp == "" {
 			continue
+		}
+		if hostKey := strings.ToLower(strings.TrimSpace(h)); hostKey != "" {
+			fp = hostKey + "\x00" + fp
 		}
 		d, ok := dirs[fp]
 		if !ok {

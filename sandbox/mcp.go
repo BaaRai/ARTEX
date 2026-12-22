@@ -81,6 +81,9 @@ type MCPRequest struct {
 	// DenyRules are the task's block rules, as an exec request carries them:
 	// both build the same proxy policy, so neither may leave them out.
 	DenyRules []DenyRule `json:"deny_rules,omitempty"`
+	// PolicyRevision orders concurrent policy applications from exec, reconcile,
+	// and task-scoped stdio MCP against the runner's applied proxy revision.
+	PolicyRevision uint64 `json:"policy_revision,omitempty"`
 	// Capture carries the recording proxy CA/token while traffic capture is on,
 	// matching ExecRequest, so a task's MCP browser trusts the MITM CA.
 	Capture *ExecCapture `json:"capture,omitempty"`

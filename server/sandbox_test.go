@@ -20,15 +20,17 @@ import (
 )
 
 type stubSandboxClient struct {
-	mu       sync.Mutex
-	health   sandbox.HealthResponse
-	healthEr error
-	execResp sandbox.ExecResponse
-	execErr  error
-	execFn   func(context.Context, string, sandbox.ExecRequest) (sandbox.ExecResponse, error)
-	execs    []sandbox.ExecRequest
-	kills    []string
-	deletes  []string
+	mu        sync.Mutex
+	health    sandbox.HealthResponse
+	healthEr  error
+	execResp  sandbox.ExecResponse
+	execErr   error
+	execFn    func(context.Context, string, sandbox.ExecRequest) (sandbox.ExecResponse, error)
+	execs     []sandbox.ExecRequest
+	kills     []string
+	deletes   []string
+	taskState sandbox.TaskStateResponse
+	stateErr  error
 }
 
 func (c *stubSandboxClient) Health(context.Context) (sandbox.HealthResponse, error) {
@@ -59,6 +61,15 @@ func (c *stubSandboxClient) Delete(_ context.Context, taskID string) (sandbox.De
 	defer c.mu.Unlock()
 	c.deletes = append(c.deletes, taskID)
 	return sandbox.DeleteResponse{Deleted: true}, nil
+}
+
+// TaskState is the optional applied-scope view the egress card reads.
+func (c *stubSandboxClient) TaskState(_ context.Context, taskID string) (sandbox.TaskStateResponse, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	st := c.taskState
+	st.TaskID = taskID
+	return st, c.stateErr
 }
 
 func TestSandboxRequiredRoutesBashAndPausesWhenRunnerDown(t *testing.T) {

@@ -19,6 +19,7 @@ import (
 type scriptedDecomposerProvider struct {
 	mu    sync.Mutex
 	turns [][]llm.StreamEvent
+	errs  map[int]error // request index -> provider error
 	reqs  []llm.CompletionRequest
 }
 
@@ -32,8 +33,13 @@ func (p *scriptedDecomposerProvider) Stream(_ context.Context, req llm.Completio
 	} else if len(p.turns) > 0 {
 		evs = p.turns[len(p.turns)-1]
 	}
+	err := p.errs[idx]
 	p.mu.Unlock()
 	return func(yield func(llm.StreamEvent, error) bool) {
+		if err != nil {
+			yield(llm.StreamEvent{}, err)
+			return
+		}
 		for _, ev := range evs {
 			if !yield(ev, nil) {
 				return
@@ -113,6 +119,24 @@ func TestDecomposeGoalsPlainTextToolCallFailsAfterSingleRetry(t *testing.T) {
 	}
 	if len(nodes) != 0 {
 		t.Fatalf("expected 0 materialized goal nodes in DB, got %d", len(nodes))
+	}
+}
+
+func TestDecomposeGoalsKeepsGoalsCommittedBeforeProviderError(t *testing.T) {
+	ts := guardTaskStore(t)
+	prov := &scriptedDecomposerProvider{
+		turns: [][]llm.StreamEvent{
+			toolCallTurn("tc_1", "set_goals", `{"goals":[{"text":"Audit auth on lab.local","vulnclass":"AuthBypass"}]}`),
+		},
+		errs: map[int]error{1: errors.New("provider exploded")},
+	}
+
+	got, err := DecomposeGoals(t.Context(), prov, t.TempDir(), "Audit auth on lab.local", "", nil, ts, 0, nil)
+	if err != nil {
+		t.Fatalf("committed goals were lost to a later provider error: %v", err)
+	}
+	if len(got) != 1 || got[0].Text != "Audit auth on lab.local" || got[0].VulnClass != "AuthBypass" {
+		t.Fatalf("goals = %+v", got)
 	}
 }
 

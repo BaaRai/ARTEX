@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/netip"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -43,6 +44,58 @@ func (s *Server) pauseTaskForSandboxFailure(taskID string, runnerErr error) {
 	if _, err := s.applyTaskControlWithCause(task, "pause", agent.AbortSandboxUnavailable); err != nil {
 		log.Printf("[sandbox] task %s pause: %v", taskID, err)
 	}
+}
+
+// SettingSandboxMode is the persisted sandbox execution mode ("required" or
+// "off"). An operator sets it from the settings page instead of the deployment
+// env file; it takes precedence over ARTEX_SANDBOX at startup. The running
+// process keeps its mode until it restarts, because the mode is read
+// unsynchronized throughout a task's lifetime.
+const SettingSandboxMode = "sandbox_mode"
+
+// SandboxModeFromSetting returns the stored mode when it is valid. A read
+// error is returned as such, never folded into "not set": a saved required mode
+// must not silently fall back to ARTEX_SANDBOX=off because the read failed.
+func SandboxModeFromSetting(pg *db.DB) (string, bool, error) {
+	if pg == nil {
+		return "", false, nil
+	}
+	v, ok, err := pg.GetSetting(SettingSandboxMode)
+	if err != nil {
+		return "", false, err
+	}
+	if !ok {
+		return "", false, nil
+	}
+	v = strings.ToLower(strings.TrimSpace(v))
+	if v != sandbox.ModeRequired && v != sandbox.ModeOff {
+		return "", false, nil
+	}
+	return v, true, nil
+}
+
+// sandboxModeSettingValue is the stored sandbox mode for the settings payload
+// ("" when never set, so the UI can show the effective env/default value). A
+// read error degrades to "" here: the settings page is a display, not the
+// startup decision.
+func sandboxModeSettingValue(pg *db.DB) string {
+	v, _, _ := SandboxModeFromSetting(pg)
+	return v
+}
+
+// EffectiveSandboxMode resolves the startup mode: the persisted setting, else
+// the environment (ARTEX_SANDBOX, unset = required), else the secure default.
+func EffectiveSandboxMode(envMode, stored string, hasStored bool) string {
+	if hasStored {
+		switch stored {
+		case sandbox.ModeRequired, sandbox.ModeOff:
+			return stored
+		}
+	}
+	if envMode == sandbox.ModeOff {
+		return sandbox.ModeOff
+	}
+	return sandbox.ModeRequired
 }
 
 // WithSandbox configures the panel's sandbox execution mode ("required" or "off")
@@ -111,6 +164,12 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 	// A policy error clears the initial grants. Refreshes also return the
 	// error so callers can distinguish an unavailable policy from an empty one.
 	info, _ := taskSandboxRunInfoChecked(pg, dataDir, taskID)
+	info.RefreshPolicy = func(ctx context.Context) (agent.SandboxRunInfo, error) {
+		if err := ctx.Err(); err != nil {
+			return agent.SandboxRunInfo{}, err
+		}
+		return taskSandboxRunInfoChecked(pg, dataDir, taskID)
+	}
 	info.RefreshScope = func(ctx context.Context) ([]string, []string, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
@@ -162,6 +221,17 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 		}
 		return append(rules, block...), nil
 	}
+	info.NetworkAllowRules = func(ctx context.Context) ([]db.AssetInterceptRule, error) {
+		if pg == nil {
+			return nil, errors.New("no database")
+		}
+		tid, err := strconv.ParseInt(taskID, 10, 64)
+		if err != nil || tid <= 0 {
+			return nil, fmt.Errorf("invalid task id %q", taskID)
+		}
+		_, allow, err := pg.Assets().TaskInterceptRulesSplit(tid)
+		return allow, err
+	}
 	return info
 }
 
@@ -180,6 +250,9 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 	if err != nil || tid <= 0 {
 		return info, fmt.Errorf("invalid task id %q", taskID)
 	}
+	unlockPolicy := db.RLockEgressPolicy()
+	defer unlockPolicy()
+	info.PolicyRevision = db.CurrentEgressPolicyRev()
 	var errs []error
 	seenDom := map[string]bool{}
 	seenCIDR := map[string]bool{}
@@ -344,6 +417,13 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 		// Never expose partial grants if reading or validating the policy failed.
 		info.ScopeDomains = nil
 		info.ScopeCIDRs = nil
+	} else {
+		// De-duplicate domains by containment: the egress policy matches
+		// domain suffixes, so api.example.com adds nothing next to example.com.
+		// Keep narrow CIDRs intact until backend filtering (e.g. Kubernetes
+		// scopeForCluster) runs, so dropping a wide covering prefix cannot
+		// discard a valid narrower CIDR. The DB rows stay for audit.
+		info.ScopeDomains = dedupeDomainsByContainment(info.ScopeDomains)
 	}
 	if ignoredDenyKinds > 0 {
 		log.Printf("[sandbox] task %s: %d block rule(s) have no network-layer equivalent; target gate still enforces them", taskID, ignoredDenyKinds)
@@ -355,6 +435,71 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 		return info.DenyRules[i].Pattern < info.DenyRules[j].Pattern
 	})
 	return info, errors.Join(errs...)
+}
+
+// dedupeDomainsByContainment drops a domain already covered by an ancestor in
+// the list (api.example.com next to example.com), keeping the original order.
+// Normalization (lowercase, leading dot/*.) happened in addDom.
+func dedupeDomainsByContainment(domains []string) []string {
+	out := make([]string, 0, len(domains))
+	for i, d := range domains {
+		covered := false
+		for j, other := range domains {
+			if i == j || other == "" || other == d {
+				continue
+			}
+			if strings.HasSuffix(d, "."+other) {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// dedupeCIDRsByContainment drops a prefix already covered by a wider prefix in
+// the list. Unparseable values are kept: the policy validator reports them.
+func dedupeCIDRsByContainment(cidrs []string) []string {
+	parsed := make([]netip.Prefix, len(cidrs))
+	for i, c := range cidrs {
+		if p, err := netip.ParsePrefix(strings.TrimSpace(c)); err == nil {
+			// An IPv4-mapped IPv6 prefix is the same host space as IPv4: judge
+			// containment in the unmapped form (the original string is kept).
+			if p.Addr().Is4In6() && p.Bits() >= 96 {
+				p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+			}
+			parsed[i] = p.Masked()
+		}
+	}
+	out := make([]string, 0, len(cidrs))
+	for i, c := range cidrs {
+		covered := false
+		if parsed[i].IsValid() {
+			for j := range cidrs {
+				if i == j || !parsed[j].IsValid() {
+					continue
+				}
+				if parsed[j] == parsed[i] {
+					if j < i { // same network spelled differently: keep the first
+						covered = true
+						break
+					}
+					continue
+				}
+				if parsed[j].Bits() < parsed[i].Bits() && parsed[j].Contains(parsed[i].Addr()) {
+					covered = true
+					break
+				}
+			}
+		}
+		if !covered {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // emptyEgressScopeWarning describes the chat-spawn scope trap (#830): the task

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/sandbox"
@@ -55,6 +56,49 @@ func TestMCPHealthStateTransitions(t *testing.T) {
 	}
 }
 
+// The attempt timestamp must advance on every probe, even when the outcome is
+// unchanged, and the latency must be recorded (F5).
+func TestMCPHealthAttemptAlwaysAdvancesAndRecordsLatency(t *testing.T) {
+	s, _, _ := trafficEvidenceServer(t)
+	pg := s.m.pg
+	row := &db.MCPServer{Name: "health-timed", Transport: "http", URL: "http://127.0.0.1:1/mcp", Enabled: true}
+	id, err := pg.SaveMCP(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pg.DeleteMCP(id) })
+	if err := pg.UpdateMCPHealthTimed(id, false, "connect: refused", 150*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	first := listMCPByName(t, pg, "health-timed")
+	time.Sleep(5 * time.Millisecond) // keep the two now() values strictly ordered
+	if err := pg.UpdateMCPHealthTimed(id, false, "connect: refused", 250*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	second := listMCPByName(t, pg, "health-timed")
+	if first.LastConnectAt == nil || second.LastConnectAt == nil || !second.LastConnectAt.After(*first.LastConnectAt) {
+		t.Fatalf("attempt timestamp did not advance: first=%v second=%v", first.LastConnectAt, second.LastConnectAt)
+	}
+	if second.LastConnectMs == nil || *second.LastConnectMs != 250 {
+		t.Fatalf("latency not recorded: %+v", second.LastConnectMs)
+	}
+}
+
+func TestMCPHealthStaleDecision(t *testing.T) {
+	now := time.Now()
+	if !mcpHealthStale(&db.MCPServer{}, now) {
+		t.Fatal("a server never attempted must be stale")
+	}
+	recent := now.Add(-time.Minute)
+	if mcpHealthStale(&db.MCPServer{LastConnectAt: &recent}, now) {
+		t.Fatal("a recent attempt must not be stale")
+	}
+	old := now.Add(-mcpHealthTTL - time.Second)
+	if !mcpHealthStale(&db.MCPServer{LastConnectAt: &old}, now) {
+		t.Fatal("an old attempt must be stale")
+	}
+}
+
 func listMCPByName(t *testing.T, pg *db.DB, name string) *db.MCPServer {
 	t.Helper()
 	rows, err := pg.ListMCP()
@@ -90,35 +134,60 @@ func TestSyncMCPToolCacheUpdatesWhenChanged(t *testing.T) {
 		return nil
 	}
 
-	m := &db.MCPServer{ID: 9, Name: "rea", Transport: "stdio", Enabled: true}
 	live := []actool.CoreTool{
 		stubCoreTool("mcp__rea__decompile", "decompile class"),
 		stubCoreTool("mcp__rea__strings", "extract strings"),
 	}
 
 	// First connect populates an empty cache (0 -> 2).
-	if !syncMCPToolCache(save, m, live) {
+	if !syncMCPToolCache(save, 9, nil, live) {
 		t.Fatal("expected first sync to persist discovered tools")
 	}
 	if saveCalls != 1 || savedID != 9 || len(savedTools) != 2 {
 		t.Fatalf("saveCalls=%d id=%d tools=%+v", saveCalls, savedID, savedTools)
 	}
 
-	// Subsequent connects with matching cached names skip redundant DB writes.
-	m.Tools = []string{"mcp__rea__decompile", "mcp__rea__strings"}
-	if syncMCPToolCache(save, m, live) {
+	// Subsequent connects with matching metadata skip redundant DB writes.
+	cached := []db.MCPTool{
+		{Name: "mcp__rea__strings", Description: "extract strings", Schema: json.RawMessage(`{}`)},
+		{Name: "mcp__rea__decompile", Description: "decompile class", Schema: json.RawMessage(`{}`)},
+	}
+	if syncMCPToolCache(save, 9, cached, live) {
 		t.Fatal("expected matching tool cache to skip write")
 	}
 	if saveCalls != 1 {
 		t.Fatalf("saveCalls=%d, want 1", saveCalls)
 	}
 
+	// A cached names-only row is refreshed even when the names match, so older
+	// installations gain the schema.
+	namesOnly := []db.MCPTool{
+		{Name: "mcp__rea__strings", Description: "extract strings"},
+		{Name: "mcp__rea__decompile", Description: "decompile class"},
+	}
+	withSchema := []actool.CoreTool{
+		actool.Build(actool.Spec{
+			Name: "mcp__rea__decompile", Description: "decompile class",
+			Schema: map[string]any{"type": "object"},
+			Run: func(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error) {
+				return actool.Text("ok"), nil
+			},
+		}),
+		stubCoreTool("mcp__rea__strings", "extract strings"),
+	}
+	if !syncMCPToolCache(save, 9, namesOnly, withSchema) {
+		t.Fatal("expected a schema difference to update the cache")
+	}
+	if saveCalls != 2 {
+		t.Fatalf("saveCalls=%d, want 2", saveCalls)
+	}
+
 	// When tool set changes, cache updates again.
 	live = append(live, stubCoreTool("mcp__rea__manifest", "inspect manifest"))
-	if !syncMCPToolCache(save, m, live) {
+	if !syncMCPToolCache(save, 9, cached, live) {
 		t.Fatal("expected changed tool set to update cache")
 	}
-	if saveCalls != 2 || len(savedTools) != 3 {
+	if saveCalls != 3 || len(savedTools) != 3 {
 		t.Fatalf("saveCalls=%d tools=%+v", saveCalls, savedTools)
 	}
 }

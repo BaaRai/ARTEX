@@ -109,24 +109,38 @@ func TestConstraintBlockReachesPlannerAndWorker(t *testing.T) {
 					provider := &progressProbeProvider{response: func(_ int, req llm.CompletionRequest) (llm.Message, string, error) {
 						requests++
 						system := strings.Join(req.System, "\n\n")
+						anchor := ""
+						for _, m := range req.Messages {
+							for _, b := range m.Content {
+								if strings.Contains(b.Text, strings.TrimSpace(block)) {
+									anchor = b.Text
+								}
+							}
+						}
 						for _, r := range rules {
+							if role == "planner" {
+								// The planner carries the constraints by the round's
+								// goal anchor in the user message AND a non-compacted
+								// copy in the system prompt (compaction rewrites user
+								// messages, never the system prompt), and neither when
+								// the task's injection switch is off.
+								if strings.Contains(system, r.Text) != inject {
+									t.Fatalf("planner constraint injection=%v in system prompt, rule=%q", inject, r.Text)
+								}
+								if inject != (anchor != "") {
+									t.Fatalf("planner constraint injection=%v, rule=%q in anchor=%v", inject, r.Text, anchor != "")
+								}
+								continue
+							}
 							if strings.Contains(system, r.Text) != inject {
 								t.Fatalf("%s constraint injection=%v, rule=%q", role, inject, r.Text)
 							}
 						}
-						if inject && !strings.Contains(system, block) {
+						if role == "worker" && inject && !strings.Contains(system, block) {
 							t.Fatal("the shared constraint contract was not injected intact")
 						}
-						if role == "planner" && inject {
-							found := false
-							for _, m := range req.Messages {
-								for _, b := range m.Content {
-									found = found || strings.Contains(b.Text, strings.TrimSpace(block))
-								}
-							}
-							if !found {
-								t.Fatal("planner goal anchor lost operation constraints")
-							}
+						if role == "planner" && inject && anchor == "" {
+							t.Fatal("planner goal anchor lost operation constraints")
 						}
 						return progressText("No tools executed in this request-assembly fixture."), "end_turn", nil
 					}}

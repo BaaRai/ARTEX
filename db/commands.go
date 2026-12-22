@@ -1,8 +1,11 @@
 package db
 
 import (
+	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
+	"sort"
 	"time"
 )
 
@@ -45,6 +48,11 @@ type ToolStat struct {
 	Tool   string `json:"tool"`
 	Total  int    `json:"total"`
 	Errors int    `json:"errors"`
+	// Latency percentiles (ms) from the tool_usage ledger, when recorded.
+	// Pointers preserve legitimate 0 ms measurements while omitting absent ones.
+	P50Ms *int `json:"p50_ms,omitempty"`
+	P95Ms *int `json:"p95_ms,omitempty"`
+	MaxMs *int `json:"max_ms,omitempty"`
 }
 
 // ToolStats counts executions grouped by tool under the same filters
@@ -53,28 +61,59 @@ type ToolStat struct {
 func (d *DB) ToolStats(expID *int64, q string) ([]ToolStat, error) {
 	where, args, _ := commandFilter(expID, q)
 
+	// Group in Go for ExecuteExtraTool so we decode only the top-level
+	// tool_name JSON key (a regex can match a nested params.tool_name instead).
 	rows, err := d.Query(`
-SELECT COALESCE(NULLIF(u.tool,''),'-') AS tool, COUNT(*) AS total,
-       COUNT(*) FILTER (WHERE COALESCE(r.is_error,false)) AS errors
+SELECT COALESCE(NULLIF(u.tool,''),'-') AS tool,
+       CASE WHEN u.tool = 'ExecuteExtraTool' THEN COALESCE(u.detail,'') ELSE '' END AS detail,
+       COALESCE(r.is_error, false) AS is_error
 FROM activity u
 LEFT JOIN activity r ON r.tool_use_id = u.tool_use_id AND r.kind = 'tool_result'
-`+where+`
-GROUP BY 1
-ORDER BY total DESC, tool ASC`, args...)
+`+where, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	out := []ToolStat{}
+	byTool := map[string]*ToolStat{}
 	for rows.Next() {
-		var s ToolStat
-		if err := rows.Scan(&s.Tool, &s.Total, &s.Errors); err != nil {
+		var tool, detail string
+		var isErr bool
+		if err := rows.Scan(&tool, &detail, &isErr); err != nil {
 			return nil, err
 		}
-		out = append(out, s)
+		if tool == "ExecuteExtraTool" && detail != "" {
+			var wrap struct {
+				ToolName string `json:"tool_name"`
+			}
+			if json.Unmarshal([]byte(detail), &wrap) == nil && wrap.ToolName != "" {
+				tool = wrap.ToolName
+			}
+		}
+		st, ok := byTool[tool]
+		if !ok {
+			st = &ToolStat{Tool: tool}
+			byTool[tool] = st
+		}
+		st.Total++
+		if isErr {
+			st.Errors++
+		}
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]ToolStat, 0, len(byTool))
+	for _, st := range byTool {
+		out = append(out, *st)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Total != out[j].Total {
+			return out[i].Total > out[j].Total
+		}
+		return out[i].Tool < out[j].Tool
+	})
+	return out, nil
 }
 
 // ListCommands returns tool executions (tool_use + paired tool_result) across all
@@ -151,6 +190,35 @@ type LLMRecord struct {
 	// records written before this was added, or when the call never reached HTTP.
 	RawRequest  string `json:"raw_request,omitempty"`
 	RawResponse string `json:"raw_response,omitempty"`
+}
+
+// LLMCallMetrics is the global LLM call outcome aggregate for the metrics endpoint.
+type LLMCallMetrics struct {
+	Calls  int64 `json:"calls"`
+	Errors int64 `json:"errors"`
+	P50Ms  int   `json:"p50_ms"`
+	P95Ms  int   `json:"p95_ms"`
+}
+
+// LLMCallMetrics aggregates the metered LLM calls from the always-on usage
+// ledger: total, errors (a non-ok status), and p50/p95 latency in milliseconds.
+// llm_usage is written for every call whether or not record-body debugging
+// (llm_records, gated by llm_record) is enabled, so the metrics endpoint never
+// reports zero while calls happen.
+func (d *DB) LLMCallMetrics() (LLMCallMetrics, error) {
+	return d.LLMCallMetricsContext(context.Background())
+}
+
+// LLMCallMetricsContext is LLMCallMetrics bounded by ctx.
+func (d *DB) LLMCallMetricsContext(ctx context.Context) (LLMCallMetrics, error) {
+	var m LLMCallMetrics
+	err := d.QueryRowContext(ctx, `SELECT
+       count(*) + COALESCE((SELECT value::bigint FROM settings WHERE key='archived_llm_calls_total' AND value ~ '^\d+$'), 0),
+       count(*) FILTER (WHERE COALESCE(status,'') NOT IN ('', 'ok')) + COALESCE((SELECT value::bigint FROM settings WHERE key='archived_llm_errors_total' AND value ~ '^\d+$'), 0),
+       COALESCE(percentile_cont(0.5) WITHIN GROUP (ORDER BY latency_ms), 0)::int,
+       COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms), 0)::int
+FROM llm_usage`).Scan(&m.Calls, &m.Errors, &m.P50Ms, &m.P95Ms)
+	return m, err
 }
 
 // EnsureLLMRecordsTable creates the llm_records table if it does not exist, by

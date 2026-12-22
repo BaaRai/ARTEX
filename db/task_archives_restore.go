@@ -131,6 +131,34 @@ WHERE relation.source_task_id=$1 LIMIT 1`, taskID).Scan(&dependent)
 	if _, err := tx.Exec(`DELETE FROM llm_records WHERE COALESCE(task_id,'')=$1`, strconv.FormatInt(taskID, 10)); err != nil {
 		return err
 	}
+	var archivedCalls, archivedErrors int64
+	if err := tx.QueryRow(`SELECT count(*), count(*) FILTER (WHERE COALESCE(status,'') NOT IN ('', 'ok'))
+FROM llm_usage WHERE COALESCE(task_id,'')=$1 OR exploration_id=$2`, strconv.FormatInt(taskID, 10), expID).Scan(&archivedCalls, &archivedErrors); err != nil {
+		return err
+	}
+	if archivedCalls > 0 || archivedErrors > 0 {
+		creditKey := "archived_llm_credit:" + strconv.FormatInt(taskID, 10)
+		creditVal := strconv.FormatInt(archivedCalls, 10) + "," + strconv.FormatInt(archivedErrors, 10)
+		if _, err := tx.Exec(`INSERT INTO settings(key, value) VALUES ($1, $2)
+ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, creditKey, creditVal); err != nil {
+			return err
+		}
+	}
+	for _, kv := range []struct {
+		key string
+		n   int64
+	}{
+		{"archived_llm_calls_total", archivedCalls},
+		{"archived_llm_errors_total", archivedErrors},
+	} {
+		if kv.n <= 0 {
+			continue
+		}
+		if _, err := tx.Exec(`INSERT INTO settings(key, value) VALUES ($1, $2::text)
+ON CONFLICT (key) DO UPDATE SET value = ((CASE WHEN settings.value ~ '^\d+$' THEN settings.value::bigint ELSE 0 END) + EXCLUDED.value::bigint)::text`, kv.key, strconv.FormatInt(kv.n, 10)); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.Exec(`DELETE FROM llm_usage WHERE COALESCE(task_id,'')=$1 OR exploration_id=$2`, strconv.FormatInt(taskID, 10), expID); err != nil {
 		return err
 	}
@@ -414,6 +442,32 @@ FROM task_archives a WHERE a.id=$1 AND a.task_id=s.task_id AND a.aggregate_stats
 			return nil, fmt.Errorf("restore %s: %w", table, err)
 		}
 	}
+	// Remove this archive's credited contribution once its llm_usage rows are
+	// back in the live table, so repeated archive/restore cycles never double-count.
+	creditKey := "archived_llm_credit:" + strconv.FormatInt(taskID, 10)
+	var creditVal string
+	if cerr := tx.QueryRow(`DELETE FROM settings WHERE key=$1 RETURNING value`, creditKey).Scan(&creditVal); cerr == nil {
+		if parts := strings.SplitN(creditVal, ",", 2); len(parts) == 2 {
+			calls, _ := strconv.ParseInt(parts[0], 10, 64)
+			errs, _ := strconv.ParseInt(parts[1], 10, 64)
+			for _, kv := range []struct {
+				key string
+				n   int64
+			}{
+				{"archived_llm_calls_total", calls},
+				{"archived_llm_errors_total", errs},
+			} {
+				if kv.n <= 0 {
+					continue
+				}
+				if _, err := tx.Exec(`UPDATE settings SET value = GREATEST(0, (CASE WHEN value ~ '^\d+$' THEN value::bigint ELSE 0 END) - $2::bigint)::text WHERE key=$1`, kv.key, strconv.FormatInt(kv.n, 10)); err != nil {
+					return nil, err
+				}
+			}
+		}
+	} else if !errors.Is(cerr, sql.ErrNoRows) {
+		return nil, cerr
+	}
 	if warning, err := restoreInterceptRows(tx, remappedTables["intercept_pending"]); err != nil {
 		return nil, err
 	} else {
@@ -493,6 +547,7 @@ var archiveDefaults = map[string]map[string]string{
 	"side_question_sessions": {"memory": `{}`},
 	"side_question_requests": {"context_info": `{}`},
 	"findings":               {"report_state": `"none"`},
+	"tool_usage":             {"is_error": `false`},
 }
 
 // fillArchiveDefaults restores the default of a column an older archive

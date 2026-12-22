@@ -214,6 +214,9 @@ type ExecRequest struct {
 	ScopeDomains []string          `json:"scope_domains,omitempty"`
 	ScopeCIDRs   []string          `json:"scope_cidrs,omitempty"`
 	DenyRules    []DenyRule        `json:"deny_rules,omitempty"`
+	// PolicyRevision is the panel's monotonic revision for this scope/deny
+	// snapshot so the runner refuses to overwrite a newer applied policy.
+	PolicyRevision uint64 `json:"policy_revision,omitempty"`
 	// Capture is set while traffic capture is on. A runner configured with a
 	// capture upstream then records the task's proxied HTTP(S) traffic and the
 	// worker trusts the recording CA; otherwise it only drops the panel's CA
@@ -247,6 +250,17 @@ type ExecResponse struct {
 	Truncated  bool   `json:"truncated"`
 	TimedOut   bool   `json:"timed_out"`
 	DurationMS int64  `json:"duration_ms"`
+	// PolicyAcknowledged reports that this runner returned the complete scope
+	// filtering result. An older runner leaves it false, so the panel treats
+	// an absent drop list as unknown rather than fully applied.
+	PolicyAcknowledged bool `json:"policy_acknowledged,omitempty"`
+	// PolicyStale reports that the runner kept a newer policy revision instead
+	// of applying this request's older scope/deny snapshot.
+	PolicyStale bool `json:"policy_stale,omitempty"`
+	// DroppedScope lists configured scope entries the runner refused as
+	// invalid, so the panel can tell the operator instead of silently
+	// narrowing the egress policy.
+	DroppedScope []string `json:"dropped_scope,omitempty"`
 	// ProxyHosts are the name and address the task's egress proxy answers on
 	// inside the task network: platform infrastructure, never a target.
 	ProxyHosts []string `json:"proxy_hosts,omitempty"`
@@ -272,6 +286,19 @@ type DeleteResponse struct {
 	Deleted bool `json:"deleted"`
 }
 
+// TaskStateResponse is the response body for GET /v1/tasks/{id}/state: the
+// egress policy the task's containers are actually running, for the panel's
+// applied-vs-approved view. ScopePolicy is the canonical fingerprint text
+// (empty when unknown, e.g. recovered containers), ScopeAppliedAt is when it
+// was last reconciled.
+type TaskStateResponse struct {
+	TaskID         string `json:"task_id"`
+	ScopePolicy    string `json:"scope_policy,omitempty"`
+	ScopeAppliedAt string `json:"scope_applied_at,omitempty"`
+	ProxyRunning   bool   `json:"proxy_running"`
+	WorkerRunning  bool   `json:"worker_running"`
+}
+
 // HealthResponse is the response body for GET /v1/health.
 type HealthResponse struct {
 	// Configured mode only. An empty value means the backend did not report it.
@@ -288,6 +315,9 @@ type HealthResponse struct {
 	// LandlockPaths lists base grants including inherited policy rights.
 	// Neither this table nor the ABI probe confirms per-worker enforcement.
 	LandlockPaths []PolicyPath `json:"landlock_paths,omitempty"`
+	// NeverCIDRs lists runner-enforced hard-deny prefixes when the backend
+	// exposes them so panel diagnostics can classify them as denied_hard.
+	NeverCIDRs []string `json:"never_cidrs,omitempty"`
 }
 
 // PolicyPath is one row of the admin-visible filesystem manifest.

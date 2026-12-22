@@ -40,10 +40,12 @@ export type SystemSettingsPageState = {
   trafficRetention: string;
   /** True while the retention input holds an edit not yet saved. */
   retentionDirty: boolean;
+  /** Sandbox mode as saved ("required" | "off"); applies after a restart. */
+  sandboxMode: string;
 };
 
 export type SystemSettingsPageAction =
-  | { type: "settingsLoaded"; settings: Settings }
+  | { type: "settingsLoaded"; settings: Settings; preserveSandboxMode?: boolean }
   | { type: "switchChanged"; key: SettingsSwitch; value: boolean }
   | { type: "webSearchChanged"; patch: Partial<WebSearchSettings> }
   | { type: "apiKeyInputChanged"; provider: ApiKeyProvider; input: string }
@@ -51,6 +53,7 @@ export type SystemSettingsPageAction =
   | { type: "globalProxyChanged"; value: string }
   | { type: "retentionChanged"; value: string }
   | { type: "retentionSaved"; days: number }
+  | { type: "sandboxModeChanged"; mode: string }
   | { type: "runtimeChanged"; patch: Partial<RuntimeSettings> };
 
 export const initialSystemSettingsPageState: SystemSettingsPageState = {
@@ -71,6 +74,7 @@ export const initialSystemSettingsPageState: SystemSettingsPageState = {
   runtime: { pythonInterpreter: "", workers: "3" },
   trafficRetention: "0",
   retentionDirty: false,
+  sandboxMode: "required",
 };
 
 function setApiKey(state: SystemSettingsPageState, provider: ApiKeyProvider, patch: Partial<ApiKeyField>) {
@@ -78,8 +82,32 @@ function setApiKey(state: SystemSettingsPageState, provider: ApiKeyProvider, pat
   return next === state.apiKeys[provider] ? state : { ...state, apiKeys: { ...state.apiKeys, [provider]: next } };
 }
 
+/**
+ * savedSandboxMode is the mode the operator chose (stored), falling back to
+ * what this process runs. An empty string means "never set".
+ */
+export function savedSandboxMode(s: Pick<Settings, "sandbox_mode" | "sandbox_mode_effective">): string {
+  if (s.sandbox_mode) return s.sandbox_mode;
+  if (s.sandbox_mode_effective) return s.sandbox_mode_effective;
+  return "required";
+}
+
+/**
+ * runningSandboxMode is the mode this process actually runs now (the stored
+ * choice only applies after a restart), falling back to the stored choice.
+ */
+export function runningSandboxMode(s: Pick<Settings, "sandbox_mode" | "sandbox_mode_effective">): string {
+  if (s.sandbox_mode_effective) return s.sandbox_mode_effective;
+  if (s.sandbox_mode) return s.sandbox_mode;
+  return "required";
+}
+
 /** Copies server settings into the form. Typed API keys are left alone (the server never returns them). */
-function applySettings(state: SystemSettingsPageState, s: Settings): SystemSettingsPageState {
+function applySettings(
+  state: SystemSettingsPageState,
+  s: Settings,
+  preserveSandboxMode = false,
+): SystemSettingsPageState {
   let next = setSlice(
     state,
     "switches",
@@ -107,6 +135,11 @@ function applySettings(state: SystemSettingsPageState, s: Settings): SystemSetti
   if (!state.retentionDirty) {
     next = setSlice(next, "trafficRetention", String(s.traffic_retention_days ?? 0));
   }
+  // The stored choice wins; "" means never set, so show what the process runs.
+  // Unrelated mutation responses must not revert a newer saved sandbox mode.
+  if (!preserveSandboxMode) {
+    next = setSlice(next, "sandboxMode", savedSandboxMode(s));
+  }
   return setSlice(
     next,
     "runtime",
@@ -120,7 +153,7 @@ export function systemSettingsPageReducer(
 ): SystemSettingsPageState {
   switch (action.type) {
     case "settingsLoaded":
-      return applySettings(state, action.settings);
+      return applySettings(state, action.settings, action.preserveSandboxMode);
     case "switchChanged":
       return setSlice(state, "switches", mergePatch(state.switches, { [action.key]: action.value }));
     case "webSearchChanged":
@@ -133,10 +166,12 @@ export function systemSettingsPageReducer(
       const next = setSlice(state, "trafficRetention", String(action.days));
       return setSlice(next, "retentionDirty", false);
     }
+    case "sandboxModeChanged":
+      return setSlice(state, "sandboxMode", action.mode);
     case "apiKeyInputChanged":
       return setApiKey(state, action.provider, { input: action.input });
     case "apiKeySaved":
-      return setApiKey(applySettings(state, action.settings), action.provider, { input: "" });
+      return setApiKey(applySettings(state, action.settings, true), action.provider, { input: "" });
     case "globalProxyChanged":
       return setSlice(state, "globalProxy", action.value);
     case "runtimeChanged":

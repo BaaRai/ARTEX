@@ -250,6 +250,21 @@ END $$;
 CREATE INDEX IF NOT EXISTS idx_expnodes_part     ON exploration_nodes(exploration_id, kind);
 CREATE INDEX IF NOT EXISTS idx_expnodes_frontier ON exploration_nodes(exploration_id, priority DESC)
     WHERE kind='intent' AND state='open';
+-- Fact de-duplication for ingest (H7): match a re-ingested fact by its
+-- (summary, detail) pair without paging the whole graph. The indexed key is a
+-- bounded digest: a B-tree entry is limited to about a third of a page, and a
+-- long fact detail would otherwise make the INSERT fail. The query compares the
+-- digest AND the exact text, so a digest collision cannot match another fact.
+CREATE OR REPLACE FUNCTION artex_fact_digest(val text)
+RETURNS text
+LANGUAGE sql
+IMMUTABLE
+PARALLEL SAFE
+AS $$ SELECT encode(sha256(convert_to(COALESCE(val, ''), 'UTF8')), 'hex') $$;
+
+CREATE INDEX IF NOT EXISTS idx_exploration_nodes_fact_dedup
+    ON exploration_nodes (exploration_id, artex_fact_digest(payload->>'summary'), artex_fact_digest(COALESCE(payload->>'detail','')))
+    WHERE kind = 'fact';
 DROP TRIGGER IF EXISTS trg_expnodes_upd ON exploration_nodes;
 CREATE TRIGGER trg_expnodes_upd BEFORE UPDATE ON exploration_nodes
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
@@ -802,6 +817,10 @@ CREATE TABLE IF NOT EXISTS task_scope (
 );
 ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS expanded BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS approved_by_operator BOOLEAN NOT NULL DEFAULT FALSE;
+-- Approval provenance (G6): who promoted the row, when, and what promoted it.
+ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS approved_by TEXT;
+ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS approved_at TIMESTAMPTZ;
+ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS promoted_from TEXT;
 -- Old database upgrade: expand task scope to match the company scope's single-textbox recognition capability.
 ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS value TEXT;
 ALTER TABLE task_scope DROP CONSTRAINT IF EXISTS task_scope_kind_check;
@@ -942,9 +961,33 @@ ALTER TABLE mcp_servers ADD COLUMN IF NOT EXISTS timeout_seconds INT NOT NULL DE
 ALTER TABLE mcp_servers ADD COLUMN IF NOT EXISTS last_connect_at TIMESTAMPTZ;
 ALTER TABLE mcp_servers ADD COLUMN IF NOT EXISTS last_connect_ok BOOLEAN;
 ALTER TABLE mcp_servers ADD COLUMN IF NOT EXISTS last_connect_err TEXT;
+ALTER TABLE mcp_servers ADD COLUMN IF NOT EXISTS last_connect_ms INTEGER;
+ALTER TABLE mcp_servers ADD COLUMN IF NOT EXISTS ca_cert TEXT;
+ALTER TABLE mcp_servers ADD COLUMN IF NOT EXISTS eager_schema BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE mcp_servers ADD COLUMN IF NOT EXISTS auth_scheme TEXT;
+ALTER TABLE mcp_servers ADD COLUMN IF NOT EXISTS auth_header TEXT;
+-- updated_at is the configuration revision the discovery and probe fences
+-- compare, so a health-only update (last_connect_*) must not advance it: a
+-- discovery that succeeded during a health probe would otherwise be discarded
+-- as stale. Any configuration change still bumps it.
+CREATE OR REPLACE FUNCTION set_mcp_config_updated_at() RETURNS trigger AS $$
+BEGIN
+    IF (NEW.name, NEW.transport, NEW.command, NEW.args, NEW.env, NEW.url,
+        NEW.enabled, NEW.insecure, NEW.timeout_seconds, NEW.ca_cert, NEW.eager_schema,
+        NEW.auth_scheme, NEW.auth_header)
+       IS DISTINCT FROM
+       (OLD.name, OLD.transport, OLD.command, OLD.args, OLD.env, OLD.url,
+        OLD.enabled, OLD.insecure, OLD.timeout_seconds, OLD.ca_cert, OLD.eager_schema,
+        OLD.auth_scheme, OLD.auth_header) THEN
+        NEW.updated_at = now();
+    ELSE
+        NEW.updated_at = OLD.updated_at;
+    END IF;
+    RETURN NEW;
+END $$ LANGUAGE plpgsql;
 DROP TRIGGER IF EXISTS trg_mcp_upd ON mcp_servers;
 CREATE TRIGGER trg_mcp_upd BEFORE UPDATE ON mcp_servers
-    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+    FOR EACH ROW EXECUTE FUNCTION set_mcp_config_updated_at();
 
 -- Default data-source placeholder: the ScopeSentry asset sync MCP (address and auth left empty, disabled).
 -- Lets the "Asset Sync" page detect whether a data source is configured; the user fills in url and X-API-Key on the page before enabling it.
@@ -952,6 +995,8 @@ CREATE TRIGGER trg_mcp_upd BEFORE UPDATE ON mcp_servers
 INSERT INTO mcp_servers (name, transport, url, env, enabled)
 VALUES ('ScopeSentry', 'http', NULL, '{"X-API-Key":""}', false)
 ON CONFLICT (name) DO NOTHING;
+
+
 
 CREATE TABLE IF NOT EXISTS mcp_tools_cache (
     id            BIGSERIAL PRIMARY KEY,
@@ -1019,6 +1064,10 @@ CREATE TABLE IF NOT EXISTS tool_usage (
     session_id     TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_tool_usage_task ON tool_usage(task_id);
+-- Outcome and latency of the call (F10/H3). Existing installs get them here.
+ALTER TABLE tool_usage ADD COLUMN IF NOT EXISTS is_error BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE tool_usage ADD COLUMN IF NOT EXISTS duration_ms INTEGER;
+ALTER TABLE tool_usage ADD COLUMN IF NOT EXISTS error_class TEXT;
 
 -- =====================================================================
 -- H. Built-in tool catalog

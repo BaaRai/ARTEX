@@ -49,6 +49,28 @@ func (s *networkScopeRecorder) AddAgentScope(id int64, kind, value, reason, sour
 	return r, s.err
 }
 
+// An enabled operator allow rule widens egress, so network_access reports it as
+// in scope instead of asking for another approval (G8).
+func TestNetworkAccessAllowRuleCountsAsScope(t *testing.T) {
+	previous := CurrentSandboxExecutor()
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired})
+	t.Cleanup(func() { SetSandboxExecutor(previous) })
+	allow := []db.AssetInterceptRule{{Enabled: true, Kind: "exact_domain", Pattern: "allowed.invalid"}}
+	ctx := WithSandboxRunInfo(t.Context(), SandboxRunInfo{
+		TaskID:             "7",
+		NetworkAccessRules: func(context.Context) ([]db.AssetInterceptRule, error) { return nil, nil },
+		NetworkAllowRules:  func(context.Context) ([]db.AssetInterceptRule, error) { return allow, nil },
+	})
+	store := &networkScopeRecorder{}
+	res, err := declareNetworkAccess(ctx, 7, store, []byte(`{"host":"allowed.invalid","reason":"operator task"}`))
+	if err != nil || res.IsError || !strings.Contains(res.Flatten(), `"status":"in_scope"`) || !strings.Contains(res.Flatten(), `"granted_by":"allow_rule"`) {
+		t.Fatalf("allow rule not honored: %v %s", err, res.Flatten())
+	}
+	if len(store.rows) != 0 {
+		t.Fatal("an allow-rule destination created an approval request")
+	}
+}
+
 func TestNetworkAccessIntentAndAuthority(t *testing.T) {
 	previous := CurrentSandboxExecutor()
 	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired})

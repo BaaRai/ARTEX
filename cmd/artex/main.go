@@ -325,10 +325,42 @@ func run() int {
 	}
 	server.LogSecurityStartupWarnings(postureCheck)
 
-	sandboxCfg, err := sandbox.PanelConfigFromEnv()
-	if err != nil {
-		slog.Error("[sandbox] invalid configuration", "err", err)
+	// The settings page owns the mode: a stored value wins over ARTEX_SANDBOX so
+	// an operator can switch it without editing the deployment env file. Resolve
+	// the stored mode before validating ARTEX_SANDBOX so a valid saved mode takes
+	// precedence even if the env var holds an obsolete/unsupported value.
+	stored, hasStored, storedErr := server.SandboxModeFromSetting(mgr.PG())
+	if storedErr != nil {
+		// Falling back to ARTEX_SANDBOX here could start in off mode while a
+		// required mode is saved: refuse rather than silently downgrade.
+		slog.Error("[sandbox] cannot read the persisted sandbox mode", "setting", server.SettingSandboxMode, "err", storedErr)
 		return 1
+	}
+	var sandboxCfg sandbox.PanelConfig
+	if hasStored {
+		runnerURL := strings.TrimSpace(os.Getenv(sandbox.EnvRunnerURL))
+		if runnerURL == "" {
+			runnerURL = sandbox.DefaultRunnerURL
+		}
+		runnerToken := strings.TrimSpace(os.Getenv(sandbox.EnvRunnerToken))
+		if err := sandbox.CheckRunnerToken(runnerToken); err != nil {
+			slog.Error("[sandbox] invalid configuration", "err", err)
+			return 1
+		}
+		sandboxCfg = sandbox.PanelConfig{
+			Mode:        server.EffectiveSandboxMode("", stored, true),
+			RunnerURL:   strings.TrimRight(runnerURL, "/"),
+			RunnerToken: runnerToken,
+		}
+		slog.Info("[sandbox] mode from the persisted setting", "mode", sandboxCfg.Mode, "setting", server.SettingSandboxMode)
+	} else {
+		var err error
+		sandboxCfg, err = sandbox.PanelConfigFromEnv()
+		if err != nil {
+			slog.Error("[sandbox] invalid configuration", "err", err)
+			return 1
+		}
+		sandboxCfg.Mode = server.EffectiveSandboxMode(sandboxCfg.Mode, "", false)
 	}
 	var sandboxClient server.SandboxClient
 	if sandboxCfg.Mode == sandbox.ModeRequired {

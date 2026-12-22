@@ -23,13 +23,32 @@ import (
 )
 
 const (
-	protocolVersion  = "2024-11-05"
+	// protocolVersion is the newest MCP revision this server speaks; a client
+	// asking for an older supported one gets its own version echoed back.
+	protocolVersion  = "2025-06-18"
 	serverName       = "artex-mcp-server"
 	serverVersion    = "0.1.0"
 	maxRPCRequest    = 1 << 20 // 1 MiB
 	maxHTTPBodyBytes = 512 << 10
 	defaultTimeout   = 30 * time.Second
 )
+
+// supportedProtocolVersions are the MCP revisions this server can speak, newest
+// first: the Streamable HTTP era (2025-03-26 and later) and the original stdio
+// revision.
+var supportedProtocolVersions = []string{"2025-06-18", "2025-03-26", "2024-11-05"}
+
+// negotiateProtocol echoes the client's requested revision when supported and
+// offers the latest one otherwise, as the MCP lifecycle requires.
+func negotiateProtocol(requested string) string {
+	requested = strings.TrimSpace(requested)
+	for _, v := range supportedProtocolVersions {
+		if requested == v {
+			return v
+		}
+	}
+	return protocolVersion
+}
 
 type apiClient struct {
 	baseURL string
@@ -414,8 +433,12 @@ func (s *mcpServer) handleRequest(ctx context.Context, req rpcRequest) *rpcRespo
 
 	switch req.Method {
 	case "initialize":
+		var p struct {
+			ProtocolVersion string `json:"protocolVersion"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
 		return reply(map[string]any{
-			"protocolVersion": protocolVersion,
+			"protocolVersion": negotiateProtocol(p.ProtocolVersion),
 			"capabilities": map[string]any{
 				"tools": map[string]any{},
 			},
@@ -423,6 +446,7 @@ func (s *mcpServer) handleRequest(ctx context.Context, req rpcRequest) *rpcRespo
 				"name":    serverName,
 				"version": serverVersion,
 			},
+			"instructions": "ARTEX platform tools: inspect and operate authorized penetration-testing tasks. Read-only tools are safe; creation and retest tools act on the platform.",
 		}, nil)
 	case "notifications/initialized", "notifications/cancelled":
 		return nil
@@ -457,19 +481,76 @@ func (s *mcpServer) serve(ctx context.Context, in io.Reader, out io.Writer) erro
 	scanner := bufio.NewScanner(in)
 	scanner.Buffer(make([]byte, 64*1024), maxRPCRequest)
 	enc := json.NewEncoder(out)
+	writeParseError := func() error {
+		return enc.Encode(rpcResponse{
+			JSONRPC: "2.0",
+			ID:      json.RawMessage("null"),
+			Error:   &rpcError{Code: -32700, Message: "parse error"},
+		})
+	}
+	writeInvalidRequest := func() error {
+		return enc.Encode(rpcResponse{
+			JSONRPC: "2.0",
+			ID:      json.RawMessage("null"),
+			Error:   &rpcError{Code: -32600, Message: "invalid request"},
+		})
+	}
 	for scanner.Scan() {
 		line := bytes.TrimSpace(scanner.Bytes())
 		if len(line) == 0 {
 			continue
 		}
-		var req rpcRequest
-		if err := json.Unmarshal(line, &req); err != nil {
-			if writeErr := enc.Encode(rpcResponse{
-				JSONRPC: "2.0",
-				ID:      json.RawMessage("null"),
-				Error:   &rpcError{Code: -32700, Message: "parse error"},
-			}); writeErr != nil {
+		// JSON-RPC batch: the 2025-03-26 revision requires receiving arrays.
+		// Notifications produce no response and are dropped from the batch reply.
+		// Cap batch size before dispatch so aggregate responses cannot exhaust memory.
+		const maxJSONRPCBatchSize = 64
+		if line[0] == '[' {
+			var batch []json.RawMessage
+			if err := json.Unmarshal(line, &batch); err != nil {
+				if writeErr := writeParseError(); writeErr != nil {
+					return writeErr
+				}
+				continue
+			}
+			if len(batch) == 0 || len(batch) > maxJSONRPCBatchSize {
+				if writeErr := writeInvalidRequest(); writeErr != nil {
+					return writeErr
+				}
+				continue
+			}
+			responses := make([]rpcResponse, 0, len(batch))
+			for _, raw := range batch {
+				req, ok := validateRequestObject(raw)
+				if !ok {
+					responses = append(responses, rpcResponse{
+						JSONRPC: "2.0",
+						ID:      json.RawMessage("null"),
+						Error:   &rpcError{Code: -32600, Message: "invalid request"},
+					})
+					continue
+				}
+				if resp := s.handleRequest(ctx, req); resp != nil {
+					responses = append(responses, *resp)
+				}
+			}
+			if len(responses) == 0 {
+				continue
+			}
+			if writeErr := enc.Encode(responses); writeErr != nil {
 				return writeErr
+			}
+			continue
+		}
+		req, ok := validateRequestObject(line)
+		if !ok {
+			var werr error
+			if json.Valid(line) {
+				werr = writeInvalidRequest()
+			} else {
+				werr = writeParseError()
+			}
+			if werr != nil {
+				return werr
 			}
 			continue
 		}
@@ -480,6 +561,40 @@ func (s *mcpServer) serve(ctx context.Context, in io.Reader, out io.Writer) erro
 		}
 	}
 	return scanner.Err()
+}
+
+// validateRequestObject reports whether raw is a JSON-RPC request object
+// (jsonrpc "2.0" with a method). Anything else — null, a scalar, an object
+// without a method — is an Invalid Request (-32600), not a parse error.
+func validateRequestObject(raw []byte) (rpcRequest, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return rpcRequest{}, false
+	}
+	var probe struct {
+		JSONRPC string          `json:"jsonrpc"`
+		Method  string          `json:"method"`
+		ID      json.RawMessage `json:"id"`
+	}
+	if err := json.Unmarshal(trimmed, &probe); err != nil || probe.JSONRPC != "2.0" || probe.Method == "" {
+		return rpcRequest{}, false
+	}
+	if idRaw := bytes.TrimSpace(probe.ID); len(idRaw) > 0 {
+		switch idRaw[0] {
+		case '"', 'n', '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+			if idRaw[0] == 'n' && !bytes.Equal(idRaw, []byte("null")) {
+				return rpcRequest{}, false
+			}
+		default:
+			// Reject array, object, and boolean IDs per JSON-RPC 2.0.
+			return rpcRequest{}, false
+		}
+	}
+	var req rpcRequest
+	if err := json.Unmarshal(trimmed, &req); err != nil {
+		return rpcRequest{}, false
+	}
+	return req, true
 }
 
 func main() {

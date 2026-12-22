@@ -20,6 +20,7 @@ import {
   Trash2Icon,
   XIcon,
 } from "lucide-react";
+import { toast } from "sonner";
 
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
@@ -42,7 +43,7 @@ import {
 import { formatBytes, formatShortDateTime, formatTokens } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
 import { queryKeys } from "@/lib/query/keys";
-import { scopeAddTarget } from "@/lib/scope-approval";
+import { scopeAddTarget, scopeApprovalTarget } from "@/lib/scope-approval";
 import { taskAssetTypeLabel } from "@/lib/task-assets";
 import {
   egressEntryKey,
@@ -148,6 +149,12 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   const { text: conText, kind: conKind } = state.constraints.form;
   const { id: editingConId, text: editConText, kind: editConKind } = state.constraints.editor;
 
+  // Switching tasks keeps this tab mounted: a scope read or approval that
+  // started for the previous task must not dispatch its rows onto the task
+  // now shown.
+  const taskIdRef = React.useRef(taskId);
+  taskIdRef.current = taskId;
+
   const loadTokens = React.useCallback(async () => {
     try {
       const resp = await api.tokensByModel(taskId);
@@ -157,9 +164,21 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     }
   }, [taskId]);
 
+  const scopeReqSeq = React.useRef(0);
+  const deletingScopeCounts = React.useRef<Map<string, number>>(new Map());
   const loadScope = React.useCallback(async () => {
+    if (taskIdRef.current !== taskId) return;
+    if ((deletingScopeCounts.current.get(taskId) ?? 0) > 0) return;
+    const seq = ++scopeReqSeq.current;
     try {
       const resp = await api.taskScope(taskId);
+      if (
+        taskIdRef.current !== taskId ||
+        seq !== scopeReqSeq.current ||
+        (deletingScopeCounts.current.get(taskId) ?? 0) > 0
+      ) {
+        return;
+      }
       dispatch({ type: "scopeLoaded", rows: resp.scope });
     } catch {
       // Ignore: without an asset store the endpoint 503s and the scope card stays empty
@@ -310,11 +329,54 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   };
 
   const removeScope = async (row: TaskScopeRow) => {
+    // Fence scope reads until DELETE finishes so an overlapping approval
+    // refresh cannot capture pre-delete state and restore the row.
+    deletingScopeCounts.current.set(taskId, (deletingScopeCounts.current.get(taskId) ?? 0) + 1);
+    scopeReqSeq.current++;
     dispatch({ type: "scopeRemoved", id: row.id });
     try {
       await api.deleteTaskScope(taskId, row.id);
     } catch {
-      await loadScope(); // delete failed: re-fetch to restore
+      // Reload below restores authoritative server state if DELETE failed.
+    } finally {
+      const next = (deletingScopeCounts.current.get(taskId) ?? 1) - 1;
+      if (next <= 0) {
+        deletingScopeCounts.current.delete(taskId);
+      } else {
+        deletingScopeCounts.current.set(taskId, next);
+      }
+      if (taskIdRef.current === taskId) {
+        scopeReqSeq.current++;
+        if (next <= 0) {
+          await loadScope();
+        }
+      }
+    }
+  };
+
+  const approveScopeRow = async (row: TaskScopeRow) => {
+    dispatch({ type: "request/started", key: "scope" });
+    try {
+      const result = await api.approveTaskScopeBulk(taskId, [row.id]);
+      if (taskIdRef.current !== taskId) return;
+      if (result.approved === 0) {
+        throw new Error(result.failed[0]?.error ?? t("Scope is no longer pending"));
+      }
+      if (result.warning) {
+        toast.warning(result.warning);
+      }
+      await loadScope();
+    } catch (e) {
+      if (taskIdRef.current !== taskId) return;
+      dispatch({
+        type: "request/failed",
+        key: "scope",
+        error: e instanceof Error ? e.message : t("Failed to approve"),
+      });
+    } finally {
+      if (taskIdRef.current === taskId) {
+        dispatch({ type: "request/finished", key: "scope" });
+      }
     }
   };
 
@@ -345,6 +407,9 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   };
 
   React.useEffect(() => {
+    // Reset task-owned pending scope state on navigation so an in-flight
+    // approval from the previous task cannot leave this task's controls stuck.
+    dispatch({ type: "request/finished", key: "scope" });
     let cancelled = false;
     let loading = false;
 
@@ -1084,7 +1149,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
         </CardHeader>
         <CardContent className="flex flex-col gap-3">
           {/* Add form */}
-          <div className="flex flex-wrap items-center gap-2">
+          <div id="test-scope-add" className="flex flex-wrap items-center gap-2">
             <NativeSelect
               size="sm"
               value={scopeKind}
@@ -1140,6 +1205,21 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                   </span>
                   <span className="min-w-0 flex-1 truncate font-mono text-xs">{scopeValue(row)}</span>
                   <span className="text-muted-foreground shrink-0 text-xs">{SCOPE_SOURCE_LABELS[row.source]}</span>
+                  {row.approved_by_operator && !row.expanded ? (
+                    <Badge variant="secondary" className="shrink-0">
+                      {t("Approved")}
+                    </Badge>
+                  ) : row.task_id.toString() === taskId && scopeApprovalTarget(row) ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-6 shrink-0 px-1.5"
+                      disabled={scopeBusy}
+                      onClick={() => void approveScopeRow(row)}
+                    >
+                      {t("Approve")}
+                    </Button>
+                  ) : null}
                   {row.task_id.toString() === taskId ? (
                     <Button
                       size="sm"
@@ -1369,10 +1449,36 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
     }
   }, [taskId]);
 
+  // Reconcile is destructive to in-flight connections when the policy changed,
+  // so the first click only arms the button and the second one executes it.
+  const [confirmReconcile, setConfirmReconcile] = React.useState(false);
+
   React.useEffect(() => {
     setView(null);
+    // A confirmation armed for the previous task must not execute against this one.
+    setConfirmReconcile(false);
     void load();
   }, [load]);
+
+  const reconcile = async () => {
+    if (!confirmReconcile) {
+      setConfirmReconcile(true);
+      return;
+    }
+    setConfirmReconcile(false);
+    setBusy(true);
+    setErr("");
+    try {
+      await api.taskEgressReconcile(taskId);
+      // The card may now show another task: its completion must not touch it.
+      if (taskIdRef.current !== taskId) return;
+      await load();
+    } catch (e) {
+      if (taskIdRef.current !== taskId) return;
+      setErr((e as Error).message);
+      setBusy(false);
+    }
+  };
 
   // Until the first answer arrives, every field is unknown: rendering defaults here would warn about an
   // empty allowlist and a missing audit file that the response has not denied yet.
@@ -1402,6 +1508,33 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
       <CardContent className="flex flex-col gap-3">
         {err ? <p className="text-xs text-red-500">{err}</p> : null}
         {view?.scope_error ? <p className="text-xs text-amber-600 dark:text-amber-400">{view.scope_error}</p> : null}
+
+        <div className="flex flex-col gap-1.5">
+          <div className="text-muted-foreground flex flex-wrap items-center gap-2 text-xs">
+            {t("Applied policy")}
+            {view?.scope_in_sync === true ? <Badge variant="secondary">{t("in sync")}</Badge> : null}
+            {view?.scope_in_sync === false ? <Badge variant="destructive">{t("out of sync")}</Badge> : null}
+            {view?.applied_scope_fingerprint && view?.scope_in_sync == null ? (
+              <Badge variant="outline">{t("not comparable")}</Badge>
+            ) : null}
+            {!view?.applied_scope_fingerprint && !view?.applied_scope_error ? (
+              <Badge variant="outline">{t("not reported")}</Badge>
+            ) : null}
+          </div>
+          {view?.applied_scope_at ? (
+            <span className="text-muted-foreground text-xs">
+              {t("Applied at {time}", { time: new Date(view.applied_scope_at).toLocaleString(intlLocale) })}
+            </span>
+          ) : null}
+          {view?.applied_scope_error ? (
+            <span className="text-xs text-amber-600 dark:text-amber-400">{view.applied_scope_error}</span>
+          ) : null}
+          {view?.scope_in_sync === false ? (
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => void reconcile()}>
+              {confirmReconcile ? t("Confirm reconcile (cuts in-flight connections)") : t("Reconcile now")}
+            </Button>
+          ) : null}
+        </div>
 
         <div className="flex flex-col gap-1.5">
           <div className="text-muted-foreground text-xs">{t("Enforced allowlist")}</div>
@@ -1447,7 +1580,10 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
                 <span className="min-w-0 flex-1 truncate font-mono">
                   {entry.host}:{entry.port}
                 </span>
-                <Badge variant={egressDecisionVariant(entry.decision)}>{entry.decision}</Badge>
+                <Badge variant={egressDecisionVariant(entry.decision)} title={entry.reason}>
+                  {entry.decision}
+                  {entry.reason ? `: ${entry.reason}` : ""}
+                </Badge>
                 <span className="text-muted-foreground truncate font-mono">{entry.resolved_ip}</span>
                 <span className="text-muted-foreground shrink-0">{formatShortDateTime(entry.ts)}</span>
               </div>

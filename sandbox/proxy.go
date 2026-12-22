@@ -213,17 +213,20 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	pol, err := p.Policy.current(r.Context())
 	if err != nil {
-		p.Policy.logDecision(host, port, "", p.proto("https-connect"), "deny", 0)
-		http.Error(w, err.Error(), http.StatusForbidden)
+		p.Policy.logDecision(host, port, "", p.proto("https-connect"), "deny", 0, EgressReasonPolicyUnavailable)
+		writeEgressError(w, err.Error(), err)
 		return
 	}
 	addr, err := pol.Check(r.Context(), host, port, p.proto("https-connect"))
 	if err != nil {
-		http.Error(w, err.Error(), egressErrorStatus(err))
+		writeEgressError(w, err.Error(), err)
 		return
 	}
 	if pol.IsADBEndpoint(addr, port) {
-		pol.logDecision(host, port, addr.String(), p.proto("https-connect"), "deny_adb", 0)
+		// The endpoint is configured, but only the filtered SOCKS5 path may
+		// reach it: this is a protocol refusal, not a missing ADB setup.
+		pol.logDecision(host, port, addr.String(), p.proto("https-connect"), "deny_adb", 0, EgressReasonADBSOCKS5Only)
+		w.Header().Set(EgressRefusalHeader, "deny")
 		http.Error(w, "egress denied: ADB endpoints are only reachable over filtered SOCKS5", http.StatusForbidden)
 		return
 	}
@@ -239,12 +242,17 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 			case errors.Is(err, errCaptureHop):
 				decision = EgressDecisionCaptureError
 			}
-			pol.logDecision(host, port, addr.String(), p.proto("https-connect"), decision, 0)
+			reason := ""
+			if decision == EgressDecisionError {
+				reason = EgressReasonUpstream
+			}
+			pol.logDecision(host, port, addr.String(), p.proto("https-connect"), decision, 0, reason)
+			w.Header().Set(EgressRefusalHeader, "upstream-failed")
 			http.Error(w, "traffic capture upstream unavailable: "+err.Error(), http.StatusBadGateway)
 			return
 		}
 	} else if up, err = pol.dialPinnedAddr(r.Context(), host, port, addr, p.proto("https-connect")); err != nil {
-		http.Error(w, err.Error(), egressErrorStatus(err))
+		writeEgressError(w, err.Error(), err)
 		return
 	}
 	defer up.Close()
@@ -292,7 +300,7 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 		// The policy decides first; an allowed request goes to the recording
 		// proxy, which sends it back through the direct leg.
 		if addr, err = p.Policy.Check(r.Context(), host, port, p.proto("http")); err != nil {
-			http.Error(w, err.Error(), egressErrorStatus(err))
+			writeEgressError(w, err.Error(), err)
 			return
 		}
 		tr = &http.Transport{
@@ -303,7 +311,7 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 	} else {
 		var up net.Conn
 		if up, addr, err = p.Policy.DialPinned(r.Context(), host, port, p.proto("http")); err != nil {
-			http.Error(w, err.Error(), egressErrorStatus(err))
+			writeEgressError(w, err.Error(), err)
 			return
 		}
 		defer up.Close()
@@ -323,12 +331,23 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 		case viaCapture:
 			decision = EgressDecisionCaptureError
 		}
-		p.Policy.logDecision(host, port, addr.String(), p.proto("http"), decision, 0)
+		reason := ""
+		if decision == EgressDecisionError {
+			reason = EgressReasonUpstream
+		}
+		p.Policy.logDecision(host, port, addr.String(), p.proto("http"), decision, 0, reason)
+		w.Header().Set(EgressRefusalHeader, "upstream-failed")
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
 	defer resp.Body.Close()
 	for k, vals := range resp.Header {
+		if strings.EqualFold(k, EgressRefusalHeader) {
+			// Proxy-generated only: never forward target-supplied values even
+			// on captured responses, while preserving the markers written
+			// directly by this proxy on refusal/error paths.
+			continue
+		}
 		for _, v := range vals {
 			w.Header().Add(k, v)
 		}
@@ -423,7 +442,7 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 
 	pol, err := p.Policy.current(ctx)
 	if err != nil {
-		p.Policy.logDecision(host, port, "", p.proto("socks5"), "deny", 0)
+		p.Policy.logDecision(host, port, "", p.proto("socks5"), "deny", 0, EgressReasonPolicyUnavailable)
 		_, _ = c.Write([]byte{0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		return
 	}
@@ -445,6 +464,8 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 		decision := "allow_adb"
 		if refused {
 			decision = "deny_adb"
+			pol.logDecision(host, port, addr.String(), p.proto("socks5"), decision, n, EgressReasonADBRefused)
+			return
 		}
 		pol.logDecision(host, port, addr.String(), p.proto("socks5"), decision, n)
 		return
@@ -523,6 +544,24 @@ func (p *EgressProxy) Close() error {
 		_ = p.socksLn.Close()
 	}
 	return nil
+}
+
+// EgressRefusalHeader marks a proxy-generated refusal so a client, or an
+// operator reading a bare CONNECT dump, can tell an ARTEX egress decision from
+// a target error. Values: deny, resolve-failed, upstream-failed.
+const EgressRefusalHeader = "X-ARTEX-Egress"
+
+// writeEgressError writes a proxy refusal with its status and reason class.
+func writeEgressError(w http.ResponseWriter, msg string, err error) {
+	kind := "deny"
+	switch {
+	case errors.Is(err, ErrEgressDNS):
+		kind = "resolve-failed"
+	case errors.Is(err, ErrEgressUpstream):
+		kind = "upstream-failed"
+	}
+	w.Header().Set(EgressRefusalHeader, kind)
+	http.Error(w, msg, egressErrorStatus(err))
 }
 
 // egressErrorStatus maps a Check or DialPinned error to the proxy's HTTP status:

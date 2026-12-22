@@ -589,10 +589,15 @@ func (s *AssetStore) shouldTurboPromote(taskID int64, ts TaskScope) (bool, error
 }
 
 func promoteSingleHostIP(ex egressExecer, taskID int64, netStr, src string) (bool, error) {
+	exists, _, err := promoteSingleHostIPDetailed(ex, taskID, netStr, src)
+	return exists, err
+}
+
+func promoteSingleHostIPDetailed(ex egressExecer, taskID int64, netStr, src string) (bool, bool, error) {
 	// Before deleting a legacy single-host cidr twin when an ip row already exists,
 	// carry the operator's approval, its manual provenance and its reason over to
 	// the surviving ip row. Only a twin the operator approved carries them.
-	if _, err := ex.Exec(`UPDATE task_scope i
+	twinRes, err := ex.Exec(`UPDATE task_scope i
 		SET source = 'manual',
 		    approved_by_operator = TRUE,
 		    expanded = FALSE,
@@ -603,25 +608,45 @@ func promoteSingleHostIP(ex egressExecer, taskID int64, netStr, src string) (boo
 		FROM task_scope c
 		WHERE i.task_id=$1 AND i.net=$2::cidr AND i.kind='ip'
 		  AND c.task_id=$1 AND c.net=$2::cidr AND c.kind='cidr'
-		  AND c.source = 'manual' AND c.approved_by_operator AND NOT COALESCE(c.expanded, false)`, taskID, netStr); err != nil {
-		return false, err
+		  AND c.source = 'manual' AND c.approved_by_operator AND NOT COALESCE(c.expanded, false)`, taskID, netStr)
+	if err != nil {
+		return false, false, err
 	}
+	twinN, _ := twinRes.RowsAffected()
 	if _, err := ex.Exec(`DELETE FROM task_scope c
 		WHERE c.task_id=$1 AND c.net=$2::cidr AND c.kind='cidr'
 		  AND EXISTS (SELECT 1 FROM task_scope i
 		              WHERE i.task_id=$1 AND i.net=$2::cidr AND i.kind='ip')`, taskID, netStr); err != nil {
-		return false, err
+		return false, false, err
 	}
-	var (
-		res sql.Result
-		err error
-	)
+	alreadyEffective := false
+	if qr, ok := ex.(interface {
+		QueryRow(string, ...any) *sql.Row
+	}); ok {
+		if err := qr.QueryRow(`SELECT EXISTS (
+			SELECT 1 FROM task_scope
+			WHERE task_id=$1 AND net=$2::cidr AND kind IN ('ip','cidr')
+			  AND approved_by_operator AND NOT COALESCE(expanded, false)
+		)`, taskID, netStr).Scan(&alreadyEffective); err != nil {
+			return false, false, err
+		}
+	}
+	var res sql.Result
 	if src == DecidedByTurbo {
+		// Provenance records an actual promotion: an already-effective manual
+		// grant (kind ip, approved, not expanded) keeps its existing, possibly
+		// empty, provenance instead of being relabeled as a Turbo promotion.
 		res, err = ex.Exec(`UPDATE task_scope
 			SET kind = 'ip',
 			    approved_by_operator = TRUE,
 			    source = `+turboPromotedSourceSQL("source", "approved_by_operator", "expanded")+`,
-			    expanded = FALSE
+			    expanded = FALSE,
+			    approved_by = CASE WHEN NOT approved_by_operator OR expanded
+			        THEN COALESCE(NULLIF(approved_by,''), 'turbo') ELSE approved_by END,
+			    approved_at = CASE WHEN NOT approved_by_operator OR expanded
+			        THEN COALESCE(approved_at, now()) ELSE approved_at END,
+			    promoted_from = CASE WHEN NOT approved_by_operator OR expanded
+			        THEN COALESCE(NULLIF(promoted_from,''), 'turbo') ELSE promoted_from END
 			WHERE task_id=$1 AND net=$2::cidr AND kind IN ('ip','cidr')`, taskID, netStr)
 	} else {
 		res, err = ex.Exec(`UPDATE task_scope
@@ -629,10 +654,16 @@ func promoteSingleHostIP(ex egressExecer, taskID int64, netStr, src string) (boo
 			WHERE task_id=$1 AND net=$2::cidr AND kind IN ('ip','cidr')`, taskID, netStr)
 	}
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	n, err := res.RowsAffected()
-	return n > 0, err
+	if err != nil {
+		return false, false, err
+	}
+	if n == 0 {
+		return false, false, nil
+	}
+	return true, twinN > 0 || !alreadyEffective, nil
 }
 
 // promoteTargetForTurboTx records an approved Turbo target in task_scope so
@@ -773,7 +804,10 @@ ORDER BY id FOR UPDATE`, taskID)
 		if _, err := tx.Exec(`UPDATE task_scope
 			SET approved_by_operator = TRUE,
 			    source = `+turboPromotedSourceSQL("source", "approved_by_operator", "expanded")+`,
-			    expanded = FALSE
+			    expanded = FALSE,
+			    approved_by = COALESCE(NULLIF(approved_by,''), 'turbo'),
+			    approved_at = COALESCE(approved_at, now()),
+			    promoted_from = COALESCE(NULLIF(promoted_from,''), 'turbo')
 			WHERE id=$1`, r.id); err != nil {
 			return err
 		}

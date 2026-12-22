@@ -64,21 +64,24 @@ type Worker struct {
 	findingRecorder FindingRecorder
 	// triage is the advisory decision-model client for closed-list judgements,
 	// handed to the per-run ToolSet (see agent/triage.go). nil = off.
-	triage       TriageClient
-	prov         llm.Provider
-	model        string
-	workDir      string
-	proxyAddr    string
-	proxyCACert  string            // recording proxy's CA cert path (for WebFetch HTTPS verify)
-	gateTraffic  GateTrafficLookup // optional traffic lookup for constant-gate detector
-	wireRecorder WireRecorder      // raw HTTP exchange recorder (nil = unavailable)
-	wireRuntime  WireRuntime       // live recorder/proxy resolver for wire tools (overrides static)
-	wireProxy    string            // operator global egress proxy for wire tools (empty = direct)
-	webSearch    WebSearchOpts     // web_search tool backend selection (off by default)
-	tx           *transcript.Store // raw LLM conversation persistence (nil = off)
-	window       int               // context window in tokens (for compaction)
-	windowFn     func() int        // optional dynamic task-chain minimum
-	maxTurns     int               // max agent turns per run (0 = unlimited)
+	triage TriageClient
+	// egressDenials renders the sandbox proxy's recent refusals into the launch
+	// message, with the planner's source. nil = no block.
+	egressDenials func(int64) []EgressDeniedHost
+	prov          llm.Provider
+	model         string
+	workDir       string
+	proxyAddr     string
+	proxyCACert   string            // recording proxy's CA cert path (for WebFetch HTTPS verify)
+	gateTraffic   GateTrafficLookup // optional traffic lookup for constant-gate detector
+	wireRecorder  WireRecorder      // raw HTTP exchange recorder (nil = unavailable)
+	wireRuntime   WireRuntime       // live recorder/proxy resolver for wire tools (overrides static)
+	wireProxy     string            // operator global egress proxy for wire tools (empty = direct)
+	webSearch     WebSearchOpts     // web_search tool backend selection (off by default)
+	tx            *transcript.Store // raw LLM conversation persistence (nil = off)
+	window        int               // context window in tokens (for compaction)
+	windowFn      func() int        // optional dynamic task-chain minimum
+	maxTurns      int               // max agent turns per run (0 = unlimited)
 	// runTimeout is the wall-clock budget for the main exploration of one intent
 	// (0 = unlimited). When it fires, the run is cut and a settlement round is
 	// forced so already-identified facts get written back instead of being lost.
@@ -115,20 +118,219 @@ func WorkerSessionID(explorationID, intentID int64) string {
 	return fmt.Sprintf("exp%d-worker-i%d", explorationID, intentID)
 }
 
-const workerChatMarkerPrefix = "<!-- ARTEX_WORKER_CHAT:"
+const (
+	workerChatMarkerPrefix = "<!-- ARTEX_WORKER_CHAT:"
+	// WorkerChatBatchHeader marks a structured JSON batch emitted by
+	// mergePendingIntoRun so operator text containing marker-like lines can
+	// never be confused with batch boundaries.
+	WorkerChatBatchHeader      = "<!-- ARTEX_WORKER_CHAT_BATCH:1 -->"
+	workerChatIntentLabel      = "[New intent entered via human conversation]\n"
+	workerChatBatchIntentLabel = "[New batched intent entered via human conversation]\n"
+)
 
 func workerChatMarker(requestID string) string {
 	return workerChatMarkerPrefix + requestID + " -->"
 }
 
+// WorkerChatPart is one member of a merged operator-message batch.
+type WorkerChatPart struct {
+	ID   string `json:"id"`
+	Text string `json:"text"`
+}
+
+// EncodeWorkerChatBatch serializes a merged batch of operator messages as a
+// JSON array after WorkerChatBatchHeader so member text and identity are
+// unambiguously separated.
+func EncodeWorkerChatBatch(parts []WorkerChatPart) string {
+	raw, _ := json.Marshal(parts)
+	return WorkerChatBatchHeader + "\n" + string(raw)
+}
+
+// validWorkerChatMarkerID matches the request-id alphabet accepted by the
+// Worker message API, so marker-looking operator text is not mistaken for a
+// batch member boundary.
+func validWorkerChatMarkerID(id string) bool {
+	if id == "" || len(id) > 128 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == ':' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+type workerChatBatchCtxKey struct{}
+
+// WithWorkerChatBatch marks ctx as carrying an internal merged operator batch
+// emitted by mergePendingIntoRun so batch filtering never runs on a caller's
+// single message that happens to use a "batch-" request id.
+func WithWorkerChatBatch(ctx context.Context) context.Context {
+	return context.WithValue(ctx, workerChatBatchCtxKey{}, true)
+}
+
+// IsWorkerChatBatch reports whether ctx carries an internal merged batch.
+func IsWorkerChatBatch(ctx context.Context) bool {
+	v, _ := ctx.Value(workerChatBatchCtxKey{}).(bool)
+	return v
+}
+
+// splitWorkerChatBatch decodes a batch encoded by EncodeWorkerChatBatch.
+// Plain text (even text containing marker-like lines) returns ok=false.
+func splitWorkerChatBatch(message string) ([]WorkerChatPart, bool) {
+	if !strings.HasPrefix(message, WorkerChatBatchHeader+"\n") {
+		return nil, false
+	}
+	payload := message[len(WorkerChatBatchHeader)+1:]
+	if i := strings.Index(payload, "\n\n"); i >= 0 {
+		// Trim trailing execution instructions appended after the batch body.
+		payload = payload[:i]
+	}
+	var parts []WorkerChatPart
+	if err := json.Unmarshal([]byte(payload), &parts); err != nil || len(parts) == 0 {
+		return nil, false
+	}
+	for _, p := range parts {
+		if p.ID != "" && !validWorkerChatMarkerID(p.ID) {
+			return nil, false
+		}
+	}
+	return parts, true
+}
+
+// filterWorkerChatBatch drops the members of a merged batch that this
+// transcript already recorded, so retrying a batch with fresh input does not
+// replay an old instruction with side effects. ok is false when message is not
+// a structured batch; callers then keep their single-message handling.
+func filterWorkerChatBatch(messages []llm.Message, message string) (fresh string, ok bool) {
+	parts, ok := splitWorkerChatBatch(message)
+	if !ok {
+		return message, false
+	}
+	kept := make([]WorkerChatPart, 0, len(parts))
+	for _, part := range parts {
+		if part.ID != "" && hasWorkerChatMessage(messages, part.ID) {
+			continue
+		}
+		kept = append(kept, part)
+	}
+	if len(kept) == 0 {
+		return "", true
+	}
+	return EncodeWorkerChatBatch(kept), true
+}
+
+// workerChatTurnFrame extracts the code-owned marker ID and optional batch
+// body from the enclosing frame of a persisted user turn. Embedded marker text
+// inside an operator message body never produces a match.
+func workerChatTurnFrame(msgIdx int, text string) (markerID string, batchBody string, ok bool) {
+	rest := ""
+	switch {
+	case strings.HasPrefix(text, workerChatMarkerPrefix):
+		rest = text
+	case msgIdx == 0:
+		if idx := strings.Index(text, "\n\n"+workerChatMarkerPrefix); idx >= 0 {
+			rest = text[idx+len("\n\n"):]
+		}
+	}
+	if rest == "" {
+		return "", "", false
+	}
+	const markerSuffix = " -->"
+	nl := strings.IndexByte(rest, '\n')
+	if nl < 0 {
+		line := rest
+		if strings.HasPrefix(line, workerChatMarkerPrefix) && strings.HasSuffix(line, markerSuffix) {
+			id := line[len(workerChatMarkerPrefix) : len(line)-len(markerSuffix)]
+			return id, "", id != ""
+		}
+		return "", "", false
+	}
+	line := rest[:nl]
+	if !strings.HasPrefix(line, workerChatMarkerPrefix) || !strings.HasSuffix(line, markerSuffix) {
+		return "", "", false
+	}
+	id := line[len(workerChatMarkerPrefix) : len(line)-len(markerSuffix)]
+	if id == "" {
+		return "", "", false
+	}
+	after := rest[nl+1:]
+	switch {
+	case strings.HasPrefix(after, workerChatBatchIntentLabel):
+		return id, after[len(workerChatBatchIntentLabel):], true
+	case strings.HasPrefix(after, workerChatIntentLabel):
+		return id, "", true
+	case strings.HasPrefix(text, workerChatMarkerPrefix):
+		// Legacy/direct line-0 turn marker without a label still identifies its own turn.
+		return id, "", true
+	default:
+		return "", "", false
+	}
+}
+
+// hasWorkerChatMessage reports whether requestID was durably recorded as the
+// enclosing marker of a persisted user turn or as a member of a structured
+// batch turn. Substrings inside operator message text never match.
 func hasWorkerChatMessage(messages []llm.Message, requestID string) bool {
-	marker := workerChatMarker(requestID)
-	for _, message := range messages {
-		if message.Role == llm.RoleUser && strings.Contains(message.Text(), marker) {
+	if requestID == "" {
+		return false
+	}
+	for i, message := range messages {
+		if message.Role != llm.RoleUser {
+			continue
+		}
+		frameID, batchBody, ok := workerChatTurnFrame(i, message.Text())
+		if !ok {
+			continue
+		}
+		if batchBody != "" {
+			if parts, ok := splitWorkerChatBatch(batchBody); ok {
+				for _, p := range parts {
+					if p.ID == requestID {
+						return true
+					}
+				}
+			}
+			continue
+		}
+		if frameID == requestID {
 			return true
 		}
 	}
 	return false
+}
+
+// HasTranscript reports whether this Worker persists a resumable transcript.
+// Without one there is no durable recording to wait for before acknowledging
+// queued operator input.
+func (w *Worker) HasTranscript() bool {
+	return w != nil && w.tx != nil
+}
+
+// RecordedChatRequestIDs returns the subset of request ids whose transcript
+// marker is durably present in the intent's persisted conversation. A missing
+// transcript file is a fresh session and records none; a corrupt or unreadable
+// file is returned as an error so the caller leaves the queue pending.
+func (w *Worker) RecordedChatRequestIDs(explorationID, intentID int64, requestIDs []string) ([]string, error) {
+	if !w.HasTranscript() || len(requestIDs) == 0 {
+		return nil, nil
+	}
+	recs, err := w.tx.Load(w.tx.MainPath(WorkerSessionID(explorationID, intentID)))
+	if err != nil {
+		return nil, err
+	}
+	messages, _ := transcript.Messages(recs)
+	out := make([]string, 0, len(requestIDs))
+	for _, id := range requestIDs {
+		if id != "" && hasWorkerChatMessage(messages, id) {
+			out = append(out, id)
+		}
+	}
+	return out, nil
 }
 
 // SetNonStreaming wires a resolver deciding whether runs use the non-streaming
@@ -310,6 +512,27 @@ const ExecTaskEnv = "ARTEX_EXEC_TASK"
 // taskEnv returns the ExecTaskEnv entry for taskID.
 func taskEnv(taskID int64) string { return ExecTaskEnv + "=" + strconv.FormatInt(taskID, 10) }
 
+// WorkerBlockedRule is the blocked/incomplete conclusion paragraph of the
+// worker prompt. It is a separate constant so the one-time reseed
+// (server/orchestration.go) can append exactly this text to an installation
+// whose stored prompt predates it, and WorkerBlockedRuleMarker detects it.
+// It is embedded in workerDefaultTmpl below, so a fresh install has it too.
+const WorkerBlockedRule = `**Concluding blocked / incomplete work**: when the intent cannot be finished (a missing external prerequisite, an exhausted budget, an environmental block that needs the operator), do not just stop: record ONE fact with outcome="blocked" (or "incomplete" when usable steps remain), a checkpoint of what already ran and what is left, and a revisit_condition naming the concrete prerequisite that would make it worth revisiting (an approved host, a credential, a raised budget, an operator action). That fact is how the planner reuses your work and reopens the direction later; a bare summary or silence loses it. Never record blocked work as verified or as a negative result.`
+
+// WorkerBlockedRuleMarker is a stable phrase of WorkerBlockedRule used to
+// detect that a stored prompt already carries it (idempotent reseed).
+const WorkerBlockedRuleMarker = "Concluding blocked / incomplete work"
+
+// WorkerEgressRule is the egress-verification paragraph of the worker prompt.
+// It is a separate constant so the one-time reseed (server/orchestration.go)
+// can append exactly this text to an installation whose stored prompt predates
+// it. It is embedded in workerDefaultTmpl below, so a fresh install has it too.
+const WorkerEgressRule = `- Before concluding that the platform is down, verify the cause. An egress 403 or "egress denied" is a scope decision, not an outage: call network_access for the host once. An outage claim needs failures across in-scope hosts plus a control probe, never a single refusal (hosts outside the scope are always denied and prove nothing). Record platform observations with source=platform_environment, never as target_response, and never state a platform-wide outage that this evidence does not show.`
+
+// WorkerEgressRuleMarker is a stable phrase of WorkerEgressRule, used to detect
+// that a stored prompt already carries it (idempotent reseed).
+const WorkerEgressRuleMarker = "Before concluding that the platform is down"
+
 // workerDefaultTmpl is the built-in EDITABLE body (section [A]) of the worker
 // system prompt, seeded into agent_prompts. The trafficTool block and the
 // intermediate artifact output rules are NOT here — they are code-owned and
@@ -324,7 +547,7 @@ const workerDefaultTmpl = `You are an "executor" (work agent) of a network-secur
 
 **Write back as you discover** (only what's written into the graph counts; what's in your head/text doesn't; write every result immediately — don't save it for the end and lose it when the step budget runs out). Three kinds of write-back, don't cross the graphs:
 - **New asset/resource → insert_assets (asset graph)**: subdomains / services / endpoints / fingerprints / credentials and any asset [itself]. **Only assets are registered here; exploration conclusions/judgments don't go here — use record_fact.**
-- **Exploration conclusion/fact → record_fact (exploration graph, pass intent_id)**: use it for all of those. **Consolidate multiple observations into [ONE] fact** (summary = one summarizing sentence + detail = the expansion of the summary, based on the real execution process); not one fact per attribute; one intent usually produces only one fact, and splitting finely bloats the graph endlessly; **write one fact by default, merging everything mergeable into detail**; only use the facts array to split when there are genuinely [mutually independent, unmergeable] conclusions; that's a rare exception, not the norm. **Write only the delta**: record only what is [newly obtained] this time; don't re-record existing facts in different words (if it merely corroborates an existing one with nothing new, don't record it). **Write only what you actually saw**: give evidence (one line: the most proving one or two output lines, copied verbatim from one tool output; brief; the command and other details go in detail), and mark confidence (observed = seen directly / inferred = inferred from phenomena). **Declare the source** of every fact: target_response (content the target itself returned: page bodies, headers, error messages, banners, even when a tool fetched it), tool_output (a tool's own result about the target: port states, scanner verdicts, status codes and timings you measured), third_party_intel (OSINT, CVE databases, public reports), operator_input (given by the human operator), or inference (your own reasoning; the default). **Scope negative conclusions**: when recording a negative/denied result (e.g. 403/404 or not-injectable), set outcome="negative" and fill observation_scope (host, path, method, actor, status_code, untested_dimensions) so other identities or methods on that endpoint are not prematurely pruned.
+- **Exploration conclusion/fact → record_fact (exploration graph, pass intent_id)**: use it for all of those. **Consolidate multiple observations into [ONE] fact** (summary = one summarizing sentence + detail = the expansion of the summary, based on the real execution process); not one fact per attribute; one intent usually produces only one fact, and splitting finely bloats the graph endlessly; **write one fact by default, merging everything mergeable into detail**; only use the facts array to split when there are genuinely [mutually independent, unmergeable] conclusions; that's a rare exception, not the norm. **Write only the delta**: record only what is [newly obtained] this time; don't re-record existing facts in different words (if it merely corroborates an existing one with nothing new, don't record it). **Write only what you actually saw**: give evidence (one line: the most proving one or two output lines, copied verbatim from one tool output; brief; the command and other details go in detail), and mark confidence (observed = seen directly / inferred = inferred from phenomena). **Declare the source** of every fact: target_response (content the target itself returned: page bodies, headers, error messages, banners, even when a tool fetched it), tool_output (a tool's own result about the target: port states, scanner verdicts, status codes and timings you measured), third_party_intel (OSINT, CVE databases, public reports), platform_environment (the ARTEX runtime itself: sandbox, egress proxy or MCP state - e.g. a proxy refusal or a missing binary; never the target), operator_input (given by the human operator), or inference (your own reasoning; the default). **Scope negative conclusions**: when recording a negative/denied result (e.g. 403/404 or not-injectable), set outcome="negative" and fill observation_scope (host, path, method, actor, status_code, untested_dimensions) so other identities or methods on that endpoint are not prematurely pruned.
 - **Confirmed vulnerability → report_finding (exploration graph, with PoC, pass intent_id)**: **use it only when you actually triggered it this time and obtained reproducible evidence (request/response or command output)**. It is strictly forbidden to treat "version/fingerprint matching a CVE", "the parameter looks injectable", or "inference from external vulnerability databases/changelogs/code diffs" as confirmed, and don't substitute querying a CVE database or comparing patch versions for actually triggering it. Can't trigger it but suspicion remains → record an inferred fact with record_fact (the suspicion point + why it couldn't be triggered) for the planner; don't force it into a finding. Before registering, check list_findings / list_task_findings for an existing finding with the same root cause, endpoint, and parameter: the same defect again means extending that finding's evidence, not registering a duplicate (duplicates burn reviewer trust); a genuinely distinct entry point, parameter, or privilege level remains its own finding per the adversarial gate. When your confidence is not high, also fill report_finding's optional fields: counterevidence = what you tested that did not work; confidence_rationale = why the conclusion holds. Both are optional and never block reporting.
 
 
@@ -341,6 +564,8 @@ const workerDefaultTmpl = `You are an "executor" (work agent) of a network-secur
 - **Mutation budget**: after 3 consecutive mutations of the same hypothesis with no observable state change (status, structure, headers, cookies, redirect, or field delta), stop syntactic variants on that axis, record the falsified constraint, and pivot. Check whether an intermediate client or proxy normalizes the HTTP framing, or whether the condition requires concurrent requests.
 - **Wire tools for framing and concurrency**: use RawHTTP (raw_wire for exact bytes, or a 1..4 request requests sequence sent on one TCP/TLS connection) when a hypothesis depends on a parsing difference between proxies/servers, ambiguous Content-Length/Transfer-Encoding framing, duplicate Content-Length, obfuscated headers/line endings, or pipelining — curl and standard clients normalize those bytes. For response-queue desync or internal vhost routing, send a multi-request sequence on one keep-alive connection: an ambiguous/obfuscated framing carrier followed by a normal witness request on the same socket, so it does not depend on other clients' traffic. RawHTTP also supports compiled desync_probe (carrier, smuggled, follower, variants: cl_te, te_cl, te_obf_vtab, te_obf_tab, te_obf_space_colon, dual_cl; arbitrary Host allowed on all parts while carrier.url remains egress-pinned), comparing variants deviations against baseline. When the hypothesis is a race/TOCTOU or any session, authentication, balance or authorization state read and written concurrently, use **RaceHTTP** — never emulate the race with Bash/Python threads or sequential curl; threads start at different times and miss the window. If RaceHTTP is unavailable in your tool list (traffic capture off), record the race hypothesis as blocked instead of emulating it. Put every request on one barrier: "requests" for distinct endpoints, or "single" + "count"; for a short asymmetric read/write race, use an asymmetric fan-out in one "requests" call (e.g. 1–3 mutating requests plus 10–20 concurrent reads on the same barrier, up to 32); when a write alters session state, re-establish or verify a valid session between bursts. RaceHTTP supports rounds (1..25, 256 total wire-request cap) plus optional between_rounds (single clean-connection request between barriers to reset or switch state) and returns buckets (minority buckets first) and exchange_ids. Mode "last_byte_h1" (or "h2_single_packet"): last_byte_h1 may target different endpoints/origins and carry different Cookie/Authorization headers; h2_single_packet requires one scheme://host:port and equal timeout_ms. Example (same-session illustrative): {"requests":[{"method":"GET","url":"http://host:port/state","headers":[{"name":"Cookie","value":"session=..."}]},{"method":"POST","url":"http://host:port/action","headers":[{"name":"Cookie","value":"session=..."}],"body":"..."}],"mode":"last_byte_h1"}
 - **Mandatory oracle and structured identifiers**: never run a loop of more than 20 requests against the same endpoint without first stating the measurable oracle you expect. Decompose structured identifiers (timestamp, random, or hex counter segments) and prefer direct calculation or binary search when an ordering or distance clue exists. When an endpoint expects a strongly typed observed identifier (UUID, 24-char hex, signed integer), test structural/arithmetic variations that keep the format first (confirm the oracle step with a second observation) before sending an incompatible scalar type that can trigger a fatal exception on a fragile server.
+
+` + WorkerBlockedRule + `
 
 After completing this intent, summarize in one sentence what you did and which facts you wrote back.
 
@@ -359,6 +584,7 @@ Finding quality gates (proof standard, measured impact, testing bounds):
 
 Operator handoff on environmental blocks:
 - When a command or tool fails for an environmental reason (a sandboxed or filtered network path, a missing binary or key, TLS or proxy interception, a permission this runtime lacks), stop after the first failure: do not retry with different flags, do not switch tools hunting for a bypass, and do not fall through to an equivalent command.
+` + WorkerEgressRule + `
 - Call ask_operator with the exact single command the operator should run in their own terminal: one line, copy-pastable, followed by what to paste back. One command per request; never batch. Wait for the reply instead of burning turns.`
 
 // workerTrafficBlock is section [B]: the traffic-tool note, code-injected only when
@@ -714,6 +940,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		tsx.SetTaskTrafficChecker(c.TrafficExistsForTask)
 	}
 	tsx.SetTriageClient(w.triage)
+	tsx.SetEgressDenials(w.egressDenials)
 	tsx.SetTaskID(taskID)
 	tsx.SetStatefulGuard(intercept.StatefulGuardFromContext(ctx))
 	coverageEnabled := coverageOn(as, taskID)
@@ -932,6 +1159,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	noaSession := WorkerSessionID(ts.ID(), intent.ID)
 	enableNoa(&opts, w.noaEnabledFn, w.workDir, noaSession, noaWarn(noaSession))
 	ctx = attachSideCapture(ctx, &opts)
+	withEmittingCompactor(&opts, emitWrap) // report context compaction with before/after sizes
 	s := newSession(opts)
 	defer s.Close() // release the session's background-task manager (temp dir + processes)
 
@@ -947,7 +1175,20 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		if err := resumeSession(s, opts.SessionID); err != nil {
 			return "", tsx.Writes(), err
 		}
-		alreadyRecorded = requestID != "" && hasWorkerChatMessage(s.Messages(), requestID)
+		if message != "" && IsWorkerChatBatch(ctx) {
+			if fresh, ok := filterWorkerChatBatch(s.Messages(), message); ok {
+				if fresh == "" {
+					alreadyRecorded = true
+				} else {
+					alreadyRecorded = false
+					message = fresh
+				}
+			} else {
+				alreadyRecorded = requestID != "" && hasWorkerChatMessage(s.Messages(), requestID)
+			}
+		} else {
+			alreadyRecorded = requestID != "" && hasWorkerChatMessage(s.Messages(), requestID)
+		}
 		if len(s.Messages()) > 0 && message == "" {
 			seedUnlockFromHistory(s.Messages(), def.UnlockSkill)
 			input = "Continue."
@@ -956,15 +1197,27 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		}
 	}
 	if message != "" {
+		label := workerChatIntentLabel
+		if IsWorkerChatBatch(ctx) {
+			label = workerChatBatchIntentLabel
+		}
 		if alreadyRecorded {
 			input = "Continue executing the new intent entered in the previous human conversation. Do not repeat actions already completed."
 		} else if len(s.Messages()) > 0 {
-			input = workerChatMarker(requestID) + "\n[New intent entered via human conversation]\n" + message +
+			input = workerChatMarker(requestID) + "\n" + label + message +
 				"\n\nExecute this human input immediately; after completing it, decide from the context whether the original task needs to continue."
 		} else {
-			input += "\n\n" + workerChatMarker(requestID) + "\n[New intent entered via human conversation]\n" + message +
+			input += "\n\n" + workerChatMarker(requestID) + "\n" + label + message +
 				"\n\nExecute this human input first."
 		}
+	}
+
+	// Appended last so every branch above that replaces input (a resumed
+	// transcript, an operator message) still carries it: a host approved
+	// mid-run must reach the worker automatically, not only through an explicit
+	// egress_status call.
+	if block := tsx.egressDenialsBlock(taskID, workerEnv); block != "" {
+		input += "\n\n" + block
 	}
 
 	// Budgets + settlement are owned by the SDK (MaxTurns/MaxDuration + Settlement):

@@ -65,7 +65,11 @@ type EgressLogEntry struct {
 	ResolvedIP string `json:"resolved_ip"`
 	Protocol   string `json:"protocol"`
 	Decision   string `json:"decision"`
-	Bytes      int64  `json:"bytes"`
+	// Reason is the machine-readable cause of a non-allow decision
+	// (deny_rule, not_in_scope, never_allowed, management_network, dns_failure,
+	// upstream_error, adb_not_configured, invalid_port, denied). Empty = allowed.
+	Reason string `json:"reason,omitempty"`
+	Bytes  int64  `json:"bytes"`
 }
 
 // EgressLogger writes JSONL connection records to stdout and optionally a per-task file.
@@ -159,6 +163,7 @@ type EgressPolicy struct {
 	ADBSerial string
 
 	domainSet    map[string]struct{}
+	denyMappedV4 bool
 	domainSetLen int
 	// exactSet is hosts approved as that name only. A suffix entry in Domains
 	// still allows its children; an exact entry does not.
@@ -293,6 +298,12 @@ func NewEgressPolicy(taskID string, domains, cidrs []string, logger *EgressLogge
 			pfx, err := netip.ParsePrefix(raw)
 			if err != nil {
 				return nil, fmt.Errorf("invalid scope CIDR %q: %w", raw, err)
+			}
+			// A mapped IPv4 prefix is stored and checked as native IPv4:
+			// addresses are unmapped before the containment check, and a
+			// 4-in-6 prefix never contains a plain IPv4 address.
+			if pfx.Addr().Is4In6() && pfx.Bits() >= 96 {
+				pfx = netip.PrefixFrom(pfx.Addr().Unmap(), pfx.Bits()-96)
 			}
 			p.CIDRs = append(p.CIDRs, pfx.Masked())
 		} else {
@@ -600,10 +611,62 @@ func (p *EgressPolicy) current(ctx context.Context) (*EgressPolicy, error) {
 	return &current, nil
 }
 
+// DeniedByNever reports whether addr (or its embedded NAT64 IPv4 address) is
+// blocked by the runner's hard-deny list (managementnet + p.Never).
+func (p *EgressPolicy) DeniedByNever(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return false
+	}
+	if p.inNever(addr) {
+		return true
+	}
+	addr = addr.Unmap()
+	if nat64WKP.Contains(addr) {
+		b := addr.As16()
+		if v4 := netip.AddrFrom4([4]byte(b[12:])); p.inNever(v4) {
+			return true
+		}
+	}
+	return false
+}
+
+// SetNever adds runner-supplied hard-deny prefixes (e.g., cluster or Docker
+// internal CIDRs) to p.Never.
+func (p *EgressPolicy) SetNever(cidrs []string) error {
+	for _, raw := range cidrs {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		pfx, err := netip.ParsePrefix(raw)
+		if err != nil {
+			return fmt.Errorf("invalid never CIDR %q: %w", raw, err)
+		}
+		// Keep ::ffff:0:0/96 as an encoding-only guard against IPv4-mapped IPv6
+		// addresses rather than unmapping it to 0.0.0.0/0 (which would deny all
+		// native IPv4 destinations). Specific mapped prefixes (bits > 96) still
+		// normalize to their IPv4 CIDR.
+		if pfx.Addr().Is4In6() {
+			if pfx.Bits() == 96 {
+				p.denyMappedV4 = true
+				continue
+			}
+			if pfx.Bits() > 96 {
+				pfx = netip.PrefixFrom(pfx.Addr().Unmap(), pfx.Bits()-96)
+			}
+		}
+		p.Never = append(p.Never, pfx.Masked())
+	}
+	return nil
+}
+
 func (p *EgressPolicy) inNever(addr netip.Addr) bool {
 	// Apply to panel tools too, without a runner-supplied Never list. Scope and
 	// service-specific endpoint allowances cannot open management networks.
 	if managementnet.Contains(addr) {
+		return true
+	}
+	if p.denyMappedV4 && addr.Is4In6() {
 		return true
 	}
 	addr = addr.Unmap()
@@ -621,10 +684,10 @@ func (p *EgressPolicy) inNever(addr netip.Addr) bool {
 // that prefix for non-global IPv4, and the Kubernetes backend's never-list
 // holds the same forms.
 func (p *EgressPolicy) ipInScopeCIDR(addr netip.Addr) bool {
-	addr = addr.Unmap()
 	if p.inNever(addr) {
 		return false
 	}
+	addr = addr.Unmap()
 	if nat64WKP.Contains(addr) {
 		b := addr.As16()
 		if v4 := netip.AddrFrom4([4]byte(b[12:])); p.inNever(v4) || isDefaultDeniedAddr(v4) {
@@ -713,6 +776,65 @@ const (
 	EgressDecisionCaptureError = "capture_error"
 )
 
+// Egress audit reason codes (EgressLogEntry.Reason): the machine-readable
+// cause of a non-allow decision, so the panel and an agent can tell a scope
+// refusal from a DNS failure or an upstream outage without parsing prose.
+const (
+	EgressReasonDenyRule          = "deny_rule"
+	EgressReasonNotInScope        = "not_in_scope"
+	EgressReasonNeverAllowed      = "never_allowed"
+	EgressReasonManagement        = "management_network"
+	EgressReasonDNS               = "dns_failure"
+	EgressReasonUpstream          = "upstream_error"
+	EgressReasonADB               = "adb_not_configured"
+	EgressReasonADBSOCKS5Only     = "adb_socks5_only"
+	EgressReasonADBRefused        = "adb_command_refused"
+	EgressReasonPolicyUnavailable = "policy_unavailable"
+	EgressReasonInvalidPort       = "invalid_port"
+	EgressReasonDenied            = "denied"
+)
+
+// errADBNotConfigured is the shared refusal for an ADB endpoint when the task
+// has no valid serial: both checkTarget paths return it, so the audit reason is
+// adb_not_configured instead of a generic deny.
+var errADBNotConfigured = errors.New("egress denied: ARTEX_ADB_SERIAL is not configured for this task")
+
+var (
+	errEgressNeverAllowed = errors.New("hard-denied by runner policy")
+	errEgressDenyRule     = errors.New("blocked by deny rule")
+	errEgressNotInScope   = errors.New("not in task scope")
+)
+
+// EgressReasonCode classifies a policy error into an audit reason code.
+func EgressReasonCode(err error) string {
+	if err == nil {
+		return ""
+	}
+	switch {
+	case errors.Is(err, ErrEgressDNS):
+		return EgressReasonDNS
+	case errors.Is(err, ErrEgressUpstream):
+		return EgressReasonUpstream
+	case errors.Is(err, errManagementNetwork):
+		return EgressReasonManagement
+	case errors.Is(err, errADBNotConfigured):
+		return EgressReasonADB
+	case errors.Is(err, errEgressNeverAllowed):
+		return EgressReasonNeverAllowed
+	case errors.Is(err, errEgressDenyRule):
+		return EgressReasonDenyRule
+	case errors.Is(err, errEgressNotInScope):
+		return EgressReasonNotInScope
+	}
+	msg := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(msg, "invalid port"):
+		return EgressReasonInvalidPort
+	default:
+		return EgressReasonDenied
+	}
+}
+
 func (p *EgressPolicy) resolve(ctx context.Context, host string) ([]netip.Addr, error) {
 	if p.Resolver != nil {
 		return p.Resolver(ctx, host)
@@ -757,20 +879,23 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 			return addr, errManagementNetwork
 		}
 		if r, hit := p.deniedAddr(addr); hit {
-			return addr, fmt.Errorf("egress denied: IP %s is %s", addr, denyReason(r))
+			return addr, fmt.Errorf("egress denied: IP %s is %w (%s)", addr, errEgressDenyRule, denyReason(r))
+		}
+		if p.inNever(addr) {
+			return addr, fmt.Errorf("egress denied: IP %s is %w (never allowed)", addr, errEgressNeverAllowed)
 		}
 		if !p.ipInScopeCIDR(addr) {
-			return addr, fmt.Errorf("egress denied: IP %s is not in task scope CIDRs%s", addr, egressScopeHint)
+			return addr, fmt.Errorf("egress denied: IP %s is %w CIDRs%s", addr, errEgressNotInScope, egressScopeHint)
 		}
 		return addr, nil
 	}
 
 	// Domain target: a block rule wins over any allowlist entry.
 	if r, hit := p.deniedDomain(h); hit {
-		return netip.Addr{}, fmt.Errorf("egress denied: domain %q is %s", h, denyReason(r))
+		return netip.Addr{}, fmt.Errorf("egress denied: domain %q is %w (%s)", h, errEgressDenyRule, denyReason(r))
 	}
 	if !p.domainAllowed(h) {
-		return netip.Addr{}, fmt.Errorf("egress denied: domain %q is not in task scope%s", h, egressScopeHint)
+		return netip.Addr{}, fmt.Errorf("egress denied: domain %q is %w%s", h, errEgressNotInScope, egressScopeHint)
 	}
 
 	addrs, err := p.resolve(ctx, h)
@@ -784,7 +909,7 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 	// same order the target gate applies to a resolved target.
 	for _, addr := range addrs {
 		if r, hit := p.deniedAddr(addr.Unmap()); hit {
-			return addr.Unmap(), fmt.Errorf("egress denied: %q resolves to %s, %s", h, addr.Unmap(), denyReason(r))
+			return addr.Unmap(), fmt.Errorf("egress denied: %q resolves to %s, %w (%s)", h, addr.Unmap(), errEgressDenyRule, denyReason(r))
 		}
 	}
 
@@ -792,14 +917,19 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 	// IPv4-only Docker/Kubernetes egress networks where DialPinned dials once.
 	var fallbackV6 netip.Addr
 	managementBlocked := false
+	neverBlocked := false
 	for _, rawAddr := range addrs {
 		addr := rawAddr.Unmap()
 		if managementnet.Contains(addr) {
 			managementBlocked = true
 			continue
 		}
-		allowed := (rawAddr.Zone() == "" && p.ipInScopeCIDR(addr)) || (!isDefaultDeniedAddr(rawAddr) && !p.inNever(addr))
+		inNever := p.inNever(addr)
+		allowed := (rawAddr.Zone() == "" && p.ipInScopeCIDR(addr)) || (!isDefaultDeniedAddr(rawAddr) && !inNever)
 		if !allowed {
+			if inNever {
+				neverBlocked = true
+			}
 			continue
 		}
 		if addr.Is4() {
@@ -815,14 +945,17 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 	if managementBlocked {
 		return netip.Addr{}, errManagementNetwork
 	}
-	return addrs[0].Unmap(), fmt.Errorf("egress denied: %q resolved only to disallowed/private/non-public address %s", h, addrs[0].Unmap())
+	if neverBlocked {
+		return addrs[0].Unmap(), fmt.Errorf("egress denied: %q resolved only to %w address %s", h, errEgressNeverAllowed, addrs[0].Unmap())
+	}
+	return addrs[0].Unmap(), fmt.Errorf("egress denied: %q resolved only to disallowed/private/non-public address %s (%w)", h, addrs[0].Unmap(), errEgressNotInScope)
 }
 
 // Check enforces the policy on host:port without dialling: it logs a denial or
 // resolve failure as DialPinned does and returns the address DialPinned would dial.
 func (p *EgressPolicy) Check(ctx context.Context, host string, port int, protocol string) (netip.Addr, error) {
 	if port <= 0 || port > 65535 {
-		p.logDecision(host, port, "", protocol, "deny", 0)
+		p.logDecision(host, port, "", protocol, "deny", 0, EgressReasonInvalidPort)
 		return netip.Addr{}, fmt.Errorf("egress denied: invalid port %d", port)
 	}
 	addr, err := p.checkTarget(ctx, host, port, protocol)
@@ -835,7 +968,7 @@ func (p *EgressPolicy) Check(ctx context.Context, host string, port int, protoco
 		if errors.Is(err, ErrEgressDNS) {
 			decision = EgressDecisionResolveFailed
 		}
-		p.logDecision(host, port, ipStr, protocol, decision, 0)
+		p.logDecision(host, port, ipStr, protocol, decision, 0, EgressReasonCode(err))
 		return addr, err
 	}
 	return addr, nil
@@ -866,7 +999,7 @@ func (p *EgressPolicy) checkTarget(ctx context.Context, host string, port int, p
 			}
 			if p.IsADBEndpoint(addr, port) {
 				if !ValidADBSerial(p.ADBSerial) {
-					return addr, errors.New("egress denied: ARTEX_ADB_SERIAL is not configured for this task")
+					return addr, errADBNotConfigured
 				}
 				return addr, nil
 			}
@@ -874,7 +1007,7 @@ func (p *EgressPolicy) checkTarget(ctx context.Context, host string, port int, p
 	}
 	addr, err := p.ResolveAndCheck(ctx, host)
 	if err == nil && strings.HasSuffix(protocol, "socks5") && p.IsADBEndpoint(addr, port) && !ValidADBSerial(p.ADBSerial) {
-		return addr, errors.New("egress denied: ARTEX_ADB_SERIAL is not configured for this task")
+		return addr, errADBNotConfigured
 	}
 	return addr, err
 }
@@ -905,13 +1038,17 @@ func (p *EgressPolicy) dialPinnedAddr(ctx context.Context, host string, port int
 		if errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) {
 			decision = EgressDecisionCancelled
 		}
-		p.logDecision(host, port, addr.String(), protocol, decision, 0)
+		reason := ""
+		if decision == EgressDecisionError {
+			reason = EgressReasonUpstream
+		}
+		p.logDecision(host, port, addr.String(), protocol, decision, 0, reason)
 		return nil, fmt.Errorf("egress: %w to %s: %w", ErrEgressUpstream, target, err)
 	}
 	return conn, nil
 }
 
-func (p *EgressPolicy) logDecision(host string, port int, ip, protocol, decision string, n int64) {
+func (p *EgressPolicy) logDecision(host string, port int, ip, protocol, decision string, n int64, reason ...string) {
 	if p.Logger != nil {
 		p.Logger.Log(EgressLogEntry{
 			TaskID:     p.TaskID,
@@ -920,6 +1057,7 @@ func (p *EgressPolicy) logDecision(host string, port int, ip, protocol, decision
 			ResolvedIP: ip,
 			Protocol:   protocol,
 			Decision:   decision,
+			Reason:     strings.Join(reason, ","),
 			Bytes:      n,
 		})
 	}

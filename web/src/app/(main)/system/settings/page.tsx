@@ -11,6 +11,7 @@ import {
   RadioTowerIcon,
   SearchIcon,
   ShieldAlertIcon,
+  ShieldCheckIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -53,6 +54,7 @@ export default function SystemSettingsPage() {
     globalProxy: globalProxyInput,
     runtime,
     trafficRetention,
+    sandboxMode,
   } = state;
   const { trafficCapture, agentTrafficBinding, injectPlanner, injectWorker, noaCompaction } = switches;
   const { enabled: webSearch, backend, proxy: proxyInput } = webSearchState;
@@ -74,9 +76,9 @@ export default function SystemSettingsPage() {
     dispatch({ type: "settingsLoaded", settings: s });
   }, [loaded, settingsQuery.data]);
 
-  const apply = (s: Settings) => {
+  const apply = (s: Settings, preserveSandboxMode = true) => {
     reseed.current = false;
-    dispatch({ type: "settingsLoaded", settings: s });
+    dispatch({ type: "settingsLoaded", settings: s, preserveSandboxMode });
     void writeQueryData(queryClient, queryKeys.settings(), s);
   };
   const saveFailed = (e: Error) => toast.error(t("Save failed: {error}", { error: e.message }));
@@ -128,6 +130,32 @@ export default function SystemSettingsPage() {
       return;
     }
     retentionSave.mutate(days);
+  };
+
+  // Sandbox mode: persisted now, applied when the server restarts (the mode is
+  // fixed for a process). Disabling isolation asks for an explicit confirmation.
+  const sandboxSave = useMutation({
+    mutationFn: (mode: string) => api.setSettings({ sandbox_mode: mode }),
+    onSuccess: (s) => {
+      apply(s, false);
+      toast.success(t("Saved the sandbox mode; restart ARTEX to apply it"));
+    },
+    onError: saveFailed,
+  });
+  const [confirmSandboxOff, setConfirmSandboxOff] = React.useState(false);
+  const sandboxOn = sandboxMode !== "off";
+  const sandboxEffective = settingsQuery.data?.sandbox_mode_effective ?? sandboxMode;
+  const toggleSandbox = (on: boolean) => {
+    if (!on) {
+      setConfirmSandboxOff(true);
+      return;
+    }
+    setConfirmSandboxOff(false);
+    sandboxSave.mutate("required");
+  };
+  const disableSandbox = () => {
+    setConfirmSandboxOff(false);
+    sandboxSave.mutate("off");
   };
 
   const prune = useMutation({
@@ -354,6 +382,55 @@ export default function SystemSettingsPage() {
           balance-fill by content height. Card spacing uses mb rather than gap — in a multi-column layout
           column-gap only covers the gaps between columns; row spacing must come from the children. */}
       <div className="columns-1 gap-4 md:gap-6 lg:columns-2">
+        <Card className="mb-4 break-inside-avoid md:mb-6">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              {sandboxOn ? <ShieldCheckIcon className="size-4" /> : <ShieldAlertIcon className="size-4" />}
+              {t("Sandbox isolation")}
+            </CardTitle>
+            <CardDescription>
+              {t(
+                "When on, agent commands run in isolated per-task sandbox containers through artex-runner, and the task's egress proxy enforces the approved scope. When off, they run directly on the panel: a degraded mode for trusted targets only.",
+              )}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-2.5">
+            <div className="flex items-center justify-between gap-4">
+              <Label htmlFor="sandbox-mode" className="text-sm font-normal text-muted-foreground">
+                {sandboxOn ? t("On · isolated per-task sandbox") : t("Off · commands run on the panel")}
+              </Label>
+              <Switch
+                id="sandbox-mode"
+                checked={sandboxOn}
+                disabled={!loaded || sandboxSave.isPending}
+                onCheckedChange={toggleSandbox}
+              />
+            </div>
+            {sandboxMode !== sandboxEffective && (
+              <p className="text-xs text-amber-600 dark:text-amber-400">
+                {t("Saved; restart ARTEX to apply it (currently running: {mode}).", { mode: sandboxEffective })}
+              </p>
+            )}
+            {confirmSandboxOff && (
+              <div className="space-y-2 rounded-md border border-destructive/40 bg-destructive/5 p-3 text-xs">
+                <p className="text-destructive">
+                  {t(
+                    "Disabling isolation lets agent commands run directly on the panel, with access to its keys, config and database credentials. Only do this for trusted targets.",
+                  )}
+                </p>
+                <div className="flex gap-2">
+                  <Button size="sm" variant="destructive" onClick={disableSandbox}>
+                    {t("Disable isolation")}
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={() => setConfirmSandboxOff(false)}>
+                    {t("Cancel")}
+                  </Button>
+                </div>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
         <Card className="mb-4 break-inside-avoid md:mb-6">
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">

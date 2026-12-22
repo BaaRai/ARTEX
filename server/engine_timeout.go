@@ -103,6 +103,23 @@ func (e *Engine) beginTaskOperation(taskID string) bool {
 	return true
 }
 
+// beginRunningTaskOperation is beginTaskOperation additionally rejecting a
+// paused task under the same lock pair so pause and admission cannot interleave.
+func (e *Engine) beginRunningTaskOperation(taskID string) bool {
+	e.deleteMu.RLock()
+	defer e.deleteMu.RUnlock()
+	if e.IsDeleting(taskID) || e.IsPaused(taskID) {
+		return false
+	}
+	e.runtimeMu.Lock()
+	defer e.runtimeMu.Unlock()
+	if e.draining || e.IsPaused(taskID) {
+		return false
+	}
+	atomic.AddInt64(e.inflightCounter(taskID), 1)
+	return true
+}
+
 func (e *Engine) decInflight(taskID string) { atomic.AddInt64(e.inflightCounter(taskID), -1) }
 func (e *Engine) inflightCount(taskID string) int64 {
 	return atomic.LoadInt64(e.inflightCounter(taskID))
@@ -168,6 +185,9 @@ func (e *Engine) resetTimeoutRevival(taskID string) {
 // resetSettledRun clears the settle state of a finished run (settling and the
 // budget ledger) so a revived task can plan and claim again. The next ledger
 // is seeded from llm_usage, so the spend already recorded still counts.
+// coordStarted is cleared too: a terminal stop cancelled the deadline
+// coordinator that owned it, and a revive must register a fresh one (otherwise
+// the revived task runs without deadline supervision until a process restart).
 // It also clears the persisted end_reason of the previous run (ApplyTaskAdmission
 // already did in the same UPDATE as the revive; this is idempotent and never
 // touches a task that is terminal again).
@@ -176,6 +196,7 @@ func (e *Engine) resetSettledRun(taskID string) {
 	mu.Lock()
 	e.settling.Delete(taskID)
 	e.budgets.Delete(taskID)
+	e.coordStarted.Delete(taskID)
 	e.clearPendingCost(taskID)
 	e.clearUnpricedWarnings(taskID)
 	mu.Unlock()
@@ -444,7 +465,10 @@ func (e *Engine) settleTaskMarked(ctx context.Context, t *Task, budget bool, own
 		log.Printf("[deadline] task %s settlement superseded before terminal write", t.ID)
 		return
 	}
-	won, err := e.m.SetTaskStatusGuarded(t.ID, status, endReason)
+	// The stop runs while the terminal write lock is still held: releasing it
+	// first lets a revive commit running and then be cancelled by this stop,
+	// leaving the revived task running with no planner or worker routines.
+	won, err := e.m.SetTaskStatusGuarded(t.ID, status, endReason, func() { e.StopTaskLoops(t.ID) })
 	switch {
 	case err != nil:
 		log.Printf("[deadline] task %s failed to settle the terminal state: %v", t.ID, err)

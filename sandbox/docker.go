@@ -120,6 +120,12 @@ type taskContainers struct {
 	proxyID         string
 	netName         string
 	scopeHash       string
+	// scopePolicy is the canonical scope fingerprint text applied to the proxy
+	// (empty when recovered from a container without it), scopeAppliedAt when it
+	// was applied. Read by TaskState.
+	scopePolicy     string
+	scopeAppliedAt  string
+	policyRev       uint64
 	proxyExtraHosts string
 	// capture is the traffic capture state the last exec request asked for,
 	// when the runner has a capture upstream, and captureToken the capture
@@ -1436,13 +1442,36 @@ func captureExecEnv(env map[string]string, capture, chained, mounted bool, proxy
 	return out
 }
 
+// ScopeFingerprint is the canonical text of an egress scope policy: the runner
+// reports the applied value and the panel compares it with the approved scope.
+func ScopeFingerprint(domains, cidrs []string, deny []DenyRule) string {
+	return scopeFingerprint(domains, cidrs, deny)
+}
+
 // scopeFingerprint identifies the egress policy a proxy was built for. Fields
 // are length-prefixed: joining with "," and "|" let two different policies
 // (["a,b"] and ["a","b"], or a pattern containing the separator) hash the same,
 // so a changed scope could keep the old proxy and the change would not apply.
 func scopeFingerprint(domains, cidrs []string, deny []DenyRule) string {
-	d := append([]string(nil), domains...)
-	c := append([]string(nil), cidrs...)
+	// Canonicalize exactly as the runner validates a scope before applying it:
+	// the approved side comes from stored rows (which may hold a mapped prefix
+	// or a mixed-case domain) while the applied side is post-validation, so
+	// without this the endpoint would report "out of sync" forever. Invalid
+	// entries are kept verbatim: they are not applied either way.
+	d := make([]string, 0, len(domains))
+	for _, dom := range domains {
+		if canon, ok := canonScopeDomain(dom); ok {
+			dom = canon
+		}
+		d = append(d, dom)
+	}
+	c := make([]string, 0, len(cidrs))
+	for _, cidr := range cidrs {
+		if canon, ok := canonScopeCIDR(cidr); ok {
+			cidr = canon
+		}
+		c = append(c, cidr)
+	}
 	sort.Strings(d)
 	sort.Strings(c)
 	r := append([]DenyRule(nil), deny...)
@@ -1486,6 +1515,11 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 // ensureTaskCapture is ensureTask that also sets the task's capture state;
 // nil keeps the state of the last request that set it.
 func (b *DockerBackend) ensureTaskCapture(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, capture *captureRequest) (*taskContainers, error) {
+	tc, _, err := b.ensureTaskCaptureRev(ctx, taskID, scopeDomains, scopeCIDRs, denyRules, capture, 0)
+	return tc, err
+}
+
+func (b *DockerBackend) ensureTaskCaptureRev(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, capture *captureRequest, policyRev uint64) (*taskContainers, bool, error) {
 	b.mu.Lock()
 	tc := b.tasks[taskID]
 	if tc == nil {
@@ -1493,12 +1527,17 @@ func (b *DockerBackend) ensureTaskCapture(ctx context.Context, taskID string, sc
 		b.tasks[taskID] = tc
 	}
 	b.mu.Unlock()
-	return b.ensureTaskStateCapture(ctx, tc, scopeDomains, scopeCIDRs, denyRules, nil, capture)
+	return b.ensureTaskStateCaptureRev(ctx, tc, scopeDomains, scopeCIDRs, denyRules, nil, capture, policyRev)
 }
 
 // MCP callers pin a lifecycle epoch so a pause/delete cannot revive task resources.
 func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, epoch *uint64) (*taskContainers, error) {
-	return b.ensureTaskStateCapture(ctx, tc, scopeDomains, scopeCIDRs, denyRules, epoch, nil)
+	return b.ensureTaskStateRev(ctx, tc, scopeDomains, scopeCIDRs, denyRules, epoch, 0)
+}
+
+func (b *DockerBackend) ensureTaskStateRev(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, epoch *uint64, policyRev uint64) (*taskContainers, error) {
+	tc, _, err := b.ensureTaskStateCaptureRev(ctx, tc, scopeDomains, scopeCIDRs, denyRules, epoch, nil, policyRev)
+	return tc, err
 }
 
 func canonicalExtraHost(mapping string) string {
@@ -1551,6 +1590,11 @@ func workerKVMSpec(gid int) (devices []map[string]string, groups []string) {
 }
 
 func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, epoch *uint64, capture *captureRequest) (*taskContainers, error) {
+	tc, _, err := b.ensureTaskStateCaptureRev(ctx, tc, scopeDomains, scopeCIDRs, denyRules, epoch, capture, 0)
+	return tc, err
+}
+
+func (b *DockerBackend) ensureTaskStateCaptureRev(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, epoch *uint64, capture *captureRequest, policyRev uint64) (*taskContainers, bool, error) {
 	tc.cleanupMu.Lock()
 	defer tc.cleanupMu.Unlock()
 	// Delete may have completed while this request waited for the lifecycle lock.
@@ -1558,7 +1602,16 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 	current := b.tasks[tc.taskID] == tc && (epoch == nil || tc.mcpEpoch == *epoch)
 	b.mu.Unlock()
 	if !current {
-		return nil, fmt.Errorf("%w: task %s was stopped or deleted", ErrNotFound, tc.taskID)
+		return nil, false, fmt.Errorf("%w: task %s was stopped or deleted", ErrNotFound, tc.taskID)
+	}
+	if policyRev > 0 && policyRev < tc.policyRev {
+		if tc.proxyID != "" {
+			if err := b.ensureWorkerStarted(ctx, tc); err != nil {
+				return nil, true, err
+			}
+			return tc, true, nil
+		}
+		return nil, true, fmt.Errorf("%w: refusing to apply stale policy revision %d (current %d)", ErrBadRequest, policyRev, tc.policyRev)
 	}
 
 	taskID := tc.taskID
@@ -1582,7 +1635,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 	// capture upstream) cannot trust the recording CA: replace it.
 	if tc.capture && tc.workerID != "" && !tc.workerCapture {
 		if err := b.removeContainer(ctx, tc.workerID); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		tc.workerID = ""
 		tc.workerExtraHosts = ""
@@ -1596,7 +1649,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 	if tc.workerID != "" && tc.workerModeKnown && tc.workerLandlock != b.LandlockMode() {
 		log.Printf("[runner] task %s: replacing worker %s created with landlock=%q for configured %q", taskID, tc.workerID, tc.workerLandlock, b.LandlockMode())
 		if err := b.removeContainer(ctx, tc.workerID); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		tc.workerID = ""
 		tc.workerExtraHosts = ""
@@ -1627,13 +1680,18 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			b.removeContainer(ctx, tc.proxyID)
 			tc.proxyID = ""
 			tc.proxyExtraHosts = ""
+			// The applied-policy metadata belonged to the removed proxy.
+			tc.scopePolicy, tc.scopeAppliedAt = "", ""
 		}
 		if proxyOK {
 			if err := b.ensureWorkerStarted(ctx, tc); err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			if tc.workerID != "" {
-				return tc, nil
+				if policyRev > tc.policyRev {
+					tc.policyRev = policyRev
+				}
+				return tc, false, nil
 			}
 		}
 	}
@@ -1655,10 +1713,10 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 
 	// Ensure per-task internal network (no direct egress) and shared egress-net for the proxy.
 	if err := b.ensureNetwork(ctx, netName, true, taskID); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := b.ensureNetwork(ctx, b.cfg.EgressNet, false, ""); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	// Recreate the proxy if it is missing or its scope/mappings changed.
@@ -1668,20 +1726,23 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 		b.removeContainer(ctx, proxyName)
 		tc.proxyID = ""
 		tc.proxyExtraHosts = ""
+		// Drop the removed proxy's applied policy now; a successful replacement
+		// assigns the new fingerprint below, a failed one must report unknown.
+		tc.scopePolicy, tc.scopeAppliedAt = "", ""
 		if tc.capture {
 			if err := b.ensureNetwork(ctx, b.cfg.CaptureNet, true, ""); err != nil {
-				return nil, err
+				return nil, false, err
 			}
 		}
 		never, err := b.proxyNeverList(ctx, netName, tc.capture)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		denyJSON := "[]"
 		if len(denyRules) > 0 {
 			raw, err := json.Marshal(denyRules)
 			if err != nil {
-				return nil, fmt.Errorf("marshal deny rules: %w", err)
+				return nil, false, fmt.Errorf("marshal deny rules: %w", err)
 			}
 			denyJSON = string(raw)
 		}
@@ -1738,41 +1799,48 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			// so only gVisor gets the direct /etc/resolv.conf bind mount.
 			if b.usesGVisorRuntime(ctx) {
 				if err := b.writeTaskResolverFile(); err != nil {
-					return nil, fmt.Errorf("write task resolver file: %w", err)
+					return nil, false, fmt.Errorf("write task resolver file: %w", err)
 				}
 				hostCfg["Binds"] = append(hostCfg["Binds"].([]string), filepath.Join(b.resolveHostAuditRoot(ctx), resolverDirName, resolverFileName)+":/etc/resolv.conf:ro")
 			}
 		}
 		pid, err := b.createContainer(ctx, proxyName, proxySpec)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if err := b.connectNetwork(ctx, b.cfg.EgressNet, pid); err != nil {
 			b.removeContainer(ctx, pid)
-			return nil, err
+			return nil, false, err
 		}
 		if tc.capture {
 			// The recording proxy is on the capture network only.
 			if err := b.connectNetwork(ctx, b.cfg.CaptureNet, pid); err != nil {
 				b.removeContainer(ctx, pid)
-				return nil, err
+				return nil, false, err
 			}
 		}
 		if err := b.startContainer(ctx, pid); err != nil {
 			b.removeContainer(ctx, pid)
-			return nil, err
+			return nil, false, err
 		}
 		tc.proxyID = pid
 		tc.setProxyAddr(b.containerAddr(ctx, pid, netName))
 		tc.scopeHash = sh
+		tc.scopePolicy = scopeFingerprint(scopeDomains, scopeCIDRs, denyRules)
+		tc.scopeAppliedAt = time.Now().UTC().Format(time.RFC3339)
 		tc.proxyExtraHosts = extraHostsHash
+	}
+	// Advance policyRev as soon as the proxy has the supplied policy applied,
+	// before worker creation/start can fail, so older revisions remain rejected.
+	if policyRev > tc.policyRev {
+		tc.policyRev = policyRev
 	}
 
 	// Recover does not know the proxy's scope. After reconciling the proxy,
 	// start any tracked worker before reusing it, including workers found stopped
 	// after a Docker restart.
 	if err := b.ensureWorkerStarted(ctx, tc); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	// Create worker container strictly matching CONTRACT.md §4.
@@ -1849,7 +1917,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			// The capture CA directory exists, empty while capture is off, so
 			// turning capture on needs no new worker.
 			if err := os.MkdirAll(b.localCaptureDir(taskID), 0o755); err != nil {
-				return nil, fmt.Errorf("create capture CA directory: %w", err)
+				return nil, false, fmt.Errorf("create capture CA directory: %w", err)
 			}
 			hc := workerSpec["HostConfig"].(map[string]any)
 			hc["Binds"] = append(hc["Binds"].([]string), b.hostCaptureDir(ctx, taskID)+":"+WorkerCaptureDir+":ro")
@@ -1865,13 +1933,13 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 		}
 		wid, err := b.createContainer(ctx, workerName, workerSpec)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if err := b.startContainer(ctx, wid); err != nil {
 			if rmErr := b.removeContainer(ctx, wid); rmErr != nil {
 				log.Printf("[runner] remove failed worker %s after start error: %v", wid, rmErr)
 			}
-			return nil, err
+			return nil, false, err
 		}
 		tc.workerID = wid
 		tc.workerCapture = withCapture
@@ -1881,7 +1949,10 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 		tc.workerModeKnown = true
 	}
 
-	return tc, nil
+	if policyRev > tc.policyRev {
+		tc.policyRev = policyRev
+	}
+	return tc, false, nil
 }
 
 func (b *DockerBackend) inspectContainerExtraHosts(ctx context.Context, id string) ([]string, error) {
@@ -1957,7 +2028,7 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 	if capture {
 		state.token = req.Capture.Token
 	}
-	tc, err := b.ensureTaskCapture(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, state)
+	tc, policyStale, err := b.ensureTaskCaptureRev(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, state, req.PolicyRevision)
 	if err != nil {
 		return ExecResponse{}, err
 	}
@@ -1982,6 +2053,7 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 		replaced = replaced || gone
 		return err
 	}, b.LandlockMode())
+	resp.PolicyStale = policyStale
 	// Read the address after the command: another exec may have recreated the
 	// proxy meanwhile, and the panel keeps the address of the last response.
 	tc.proxyMu.Lock()
@@ -2285,6 +2357,68 @@ func (b *DockerBackend) Kill(ctx context.Context, taskID string) error {
 	return errors.Join(mcpErr, b.killCaptured(ctx, tc))
 }
 
+// TaskState reports the egress policy the task's containers are running, for
+// the panel's applied-vs-approved view. It never creates or changes anything.
+// Running state is confirmed by a bounded read-only inspect: a tracked id
+// whose container exited (or cannot be inspected) does not report running,
+// and its stale policy metadata is not presented as applied.
+func (b *DockerBackend) TaskState(taskID string) (TaskStateResponse, bool) {
+	b.mu.Lock()
+	tc := b.tasks[taskID]
+	b.mu.Unlock()
+	if tc == nil {
+		return TaskStateResponse{}, false
+	}
+	// Docker setup or cleanup can hold cleanupMu for a long time, and the
+	// runner handler has no request context to cancel: report an unknown
+	// state instead of blocking it behind the lifecycle lock.
+	if !tc.cleanupMu.TryLock() {
+		return TaskStateResponse{TaskID: taskID}, true
+	}
+	proxyID, workerID := tc.proxyID, tc.workerID
+	policy, appliedAt := tc.scopePolicy, tc.scopeAppliedAt
+	tc.cleanupMu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	proxyRunning := b.containerRunning(ctx, proxyID)
+	state := TaskStateResponse{
+		TaskID:        taskID,
+		ProxyRunning:  proxyRunning,
+		WorkerRunning: b.containerRunning(ctx, workerID),
+	}
+	if proxyRunning {
+		state.ScopePolicy = policy
+		state.ScopeAppliedAt = appliedAt
+	}
+	return state, true
+}
+
+// containerRunning reports whether the named container exists and is running,
+// by read-only inspect. Any failure reads as not running.
+func (b *DockerBackend) containerRunning(ctx context.Context, id string) bool {
+	if id == "" {
+		return false
+	}
+	resp, err := b.dockerDo(ctx, http.MethodGet, "/containers/"+url.PathEscape(id)+"/json", nil)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+	var v struct {
+		State struct {
+			Running bool `json:"Running"`
+		} `json:"State"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&v); err != nil {
+		return false
+	}
+	return v.State.Running
+}
+
 // killCaptured runs the kill sequence for the worker recorded in tc. It must be
 // called with tc.cleanupMu held. tc.workerID is mutated under b.mu so a
 // concurrent ensureTask cannot resurrect a half-removed container.
@@ -2470,6 +2604,7 @@ func (b *DockerBackend) Delete(ctx context.Context, taskID string) error {
 		errs = append(errs, err)
 	} else {
 		tc.proxyID = ""
+		tc.scopePolicy, tc.scopeAppliedAt = "", ""
 	}
 	if err := b.removeNetwork(cctx, tc.netName); err != nil {
 		errs = append(errs, err)

@@ -943,16 +943,53 @@ func (m *Manager) syncBrowserMCPProxy() (synced bool, err error) {
 	}
 	srv.Args = encodeJSON(args)
 	srv.Env = encodeJSON(env)
-	if _, err := m.pg.SaveMCP(srv); err != nil {
-		log.Printf("[mcp] browser proxy sync failed: %v", err)
-		return false, err
+	targetID := srv.ID
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt > 0 {
+			all, lerr := m.pg.ListMCP()
+			if lerr != nil {
+				log.Printf("[mcp] browser proxy sync retry read failed: %v", lerr)
+				return false, lerr
+			}
+			srv = nil
+			for _, candidate := range all {
+				if candidate.ID == targetID {
+					srv = candidate
+					break
+				}
+			}
+			if srv == nil || !isSharedBrowserMCP(srv) {
+				log.Printf("[mcp] browser proxy sync skipped: browser MCP server was deleted or replaced")
+				return false, nil
+			}
+			args = stripProxyArgs(decodeStrSlice(srv.Args))
+			env = decodeStrMap(srv.Env)
+			delete(env, "NODE_EXTRA_CA_CERTS")
+			if proxy != "" {
+				args = append(args, "--proxy-server", proxy)
+				if cert != "" {
+					env["NODE_EXTRA_CA_CERTS"] = cert
+				}
+			}
+			srv.Args = encodeJSON(args)
+			srv.Env = encodeJSON(env)
+		}
+		applied, err := m.pg.SaveMCPAt(srv, srv.UpdatedAt)
+		if err != nil {
+			log.Printf("[mcp] browser proxy sync failed: %v", err)
+			return false, err
+		}
+		if applied {
+			if proxy != "" {
+				log.Printf("[mcp] browser MCP now has the capture proxy %s attached (CA %s)", proxy, cert)
+			} else {
+				log.Printf("[mcp] browser MCP capture proxy configuration removed")
+			}
+			return true, nil
+		}
 	}
-	if proxy != "" {
-		log.Printf("[mcp] browser MCP now has the capture proxy %s attached (CA %s)", proxy, cert)
-	} else {
-		log.Printf("[mcp] browser MCP capture proxy configuration removed")
-	}
-	return true, nil
+	log.Printf("[mcp] browser proxy sync skipped: MCP server changed concurrently")
+	return false, nil
 }
 
 // browserSyncResult turns a syncBrowserMCPProxy outcome into an apply step.
@@ -1857,6 +1894,48 @@ func (m *Manager) ApplyTaskPause(id string) error {
 	return nil
 }
 
+// EnqueueTaskIfNonTerminal is EnqueueTask gated on a non-terminal persisted
+// status so a task that settled as done/failed/timeout concurrently cannot be
+// left with queued=true. Returns queued=false, err=nil when already terminal.
+func (m *Manager) EnqueueTaskIfNonTerminal(id, mode string) (bool, error) {
+	m.taskStateMu.Lock()
+	defer m.taskStateMu.Unlock()
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		return false, err
+	}
+	if mode != "bootstrap" && mode != "resume" {
+		return false, fmt.Errorf("invalid queue mode %q", mode)
+	}
+	var queuedAt time.Time
+	var committedMode string
+	err = m.pg.QueryRow(`UPDATE tasks
+		SET queued=true,
+		    queued_at=CASE WHEN queued THEN COALESCE(queued_at, now()) ELSE now() END,
+		    queue_mode=CASE
+		        WHEN queue_mode='bootstrap' OR $2='bootstrap' THEN 'bootstrap'
+		        ELSE 'resume'
+		    END
+		WHERE id=$1 AND deleted_at IS NULL AND status NOT IN ('done','failed','timeout')
+		RETURNING queued_at, queue_mode`, n, mode).Scan(&queuedAt, &committedMode)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	m.mu.Lock()
+	if t := m.tasks[id]; t != nil {
+		t.updateLifecycle(func(state *taskLifecycleState) {
+			state.QueuedAt = queuedAt.UnixNano()
+			state.Queued = true
+			state.QueueMode = committedMode
+		})
+	}
+	m.mu.Unlock()
+	return true, nil
+}
+
 // EnqueueTask persists the concurrency hold and syncs the in-memory handle.
 func (m *Manager) EnqueueTask(id, mode string) error {
 	m.taskStateMu.Lock()
@@ -1973,7 +2052,11 @@ func (m *Manager) StampTaskFirstRun(id string) (int64, error) {
 // (resolves the completed↔timeout race — first terminal writer wins). Reflects the
 // won status on the live handle. won=false means another terminal already stuck.
 // endReason is persisted with the status (empty or db.EndReasonBudget).
-func (m *Manager) SetTaskStatusGuarded(id, status, endReason string) (won bool, err error) {
+// onTerminal, when given, runs while taskStateMu is still held, so work tied to
+// the terminal state (stopping the task loops) cannot interleave with a revive
+// that commits a new running state. It runs on both outcomes: the task is
+// terminal either way.
+func (m *Manager) SetTaskStatusGuarded(id, status, endReason string, onTerminal ...func()) (won bool, err error) {
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
 	n, err := strconv.ParseInt(id, 10, 64)
@@ -1981,13 +2064,22 @@ func (m *Manager) SetTaskStatusGuarded(id, status, endReason string) (won bool, 
 		return false, err
 	}
 	won, err = m.pg.SetTerminalStatusGuarded(n, status, endReason)
-	if err != nil || !won {
-		return won, err
+	if err != nil {
+		return false, err
+	}
+	if !won {
+		if len(onTerminal) > 0 && onTerminal[0] != nil {
+			onTerminal[0]()
+		}
+		return false, nil
 	}
 	m.mu.Lock()
 	if t := m.tasks[id]; t != nil {
 		t.updateLifecycle(func(state *taskLifecycleState) {
 			state.Status = status
+			state.Queued = false
+			state.QueuedAt = 0
+			state.QueueMode = ""
 			if state.CompletedAt == 0 {
 				state.CompletedAt = time.Now().Unix()
 			}
@@ -1996,6 +2088,9 @@ func (m *Manager) SetTaskStatusGuarded(id, status, endReason string) (won bool, 
 	m.mu.Unlock()
 	m.extractLessons(n)
 	m.notifyTerminal(id)
+	if len(onTerminal) > 0 && onTerminal[0] != nil {
+		onTerminal[0]()
+	}
 	return true, nil
 }
 
@@ -2496,6 +2591,43 @@ func (t *Task) Notify() {
 	}
 }
 
+// maxPendingTriggers bounds the trigger queue. Rounds can be skipped for a long
+// time (quiet mode, pause, held planning, a terminal task), and triggers are
+// only hints for the next round, so the oldest are dropped rather than growing
+// without bound.
+const maxPendingTriggers = 200
+
+// appendTrigger queues one event under trigMu, keeping the newest
+// maxPendingTriggers. When over the cap, the oldest non-urgent events are
+// dropped first: an OOB callback, a target health warning or a finding must
+// survive a flood of routine triggers. The caller holds trigMu.
+func (t *Task) appendTrigger(ev agent.TriggerEvent) {
+	t.pendingTriggers = append(t.pendingTriggers, ev)
+	t.trimTriggersLocked()
+}
+
+// trimTriggersLocked enforces maxPendingTriggers, dropping the oldest
+// non-urgent events first. The caller holds trigMu.
+func (t *Task) trimTriggersLocked() {
+	over := len(t.pendingTriggers) - maxPendingTriggers
+	if over <= 0 {
+		return
+	}
+	kept := make([]agent.TriggerEvent, 0, maxPendingTriggers)
+	for _, queued := range t.pendingTriggers {
+		if over > 0 && !triggerIsUrgent(queued) {
+			over--
+			continue
+		}
+		kept = append(kept, queued)
+	}
+	// A flood of urgent events alone still has to stay bounded.
+	if len(kept) > maxPendingTriggers {
+		kept = kept[len(kept)-maxPendingTriggers:]
+	}
+	t.pendingTriggers = kept
+}
+
 // NotifyDone is Notify plus a hint: a worker just finished intentID and that is
 // what triggered this wake-up. The planner reads the accumulated triggers next
 // round so it can spell out which intent finished (+ its output). Events pile up
@@ -2510,7 +2642,7 @@ func (t *Task) NotifyDone(intentID int64) {
 func (t *Task) NotifyDoneWithResult(intentID, resultActivityID int64) {
 	if intentID > 0 {
 		t.trigMu.Lock()
-		t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "done", IntentID: intentID, ResultActivityID: resultActivityID})
+		t.appendTrigger(agent.TriggerEvent{Kind: "done", IntentID: intentID, ResultActivityID: resultActivityID})
 		t.trigMu.Unlock()
 	}
 	t.Notify()
@@ -2520,7 +2652,7 @@ func (t *Task) NotifyDoneWithResult(intentID, resultActivityID int64) {
 // then wakes the planner — so the round spells out which intent found what.
 func (t *Task) NotifyFinding(intentID int64, summary string) {
 	t.trigMu.Lock()
-	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "finding", IntentID: intentID, Detail: summary})
+	t.appendTrigger(agent.TriggerEvent{Kind: "finding", IntentID: intentID, Detail: summary})
 	t.trigMu.Unlock()
 	t.Notify()
 }
@@ -2533,7 +2665,7 @@ func (t *Task) NotifyOOB(intentID int64, detail string) {
 		return
 	}
 	t.trigMu.Lock()
-	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "oob_callback", IntentID: intentID, Detail: detail})
+	t.appendTrigger(agent.TriggerEvent{Kind: "oob_callback", IntentID: intentID, Detail: detail})
 	t.trigMu.Unlock()
 	t.Notify()
 }
@@ -2549,6 +2681,41 @@ func (t *Task) hasPendingOOB() bool {
 		}
 	}
 	return false
+}
+
+// triggerIsUrgent reports whether a queued trigger is one a quiet-mode skip
+// must never discard: an asynchronous OOB callback, a target-health warning,
+// or a confirmed finding.
+func triggerIsUrgent(ev agent.TriggerEvent) bool {
+	return ev.Kind == "oob_callback" || ev.Kind == "finding" ||
+		(ev.Kind == "hint" && ev.HintOrigin == "target_health")
+}
+
+// hasPendingUrgent reports whether an urgent trigger is queued.
+func (t *Task) hasPendingUrgent() bool {
+	t.trigMu.Lock()
+	defer t.trigMu.Unlock()
+	for _, ev := range t.pendingTriggers {
+		if triggerIsUrgent(ev) {
+			return true
+		}
+	}
+	return false
+}
+
+// drainTriggersIfNoUrgent atomically clears pending triggers and returns true
+// unless an urgent trigger is queued, in which case all pending triggers are
+// preserved and it returns false.
+func (t *Task) drainTriggersIfNoUrgent() bool {
+	t.trigMu.Lock()
+	defer t.trigMu.Unlock()
+	for _, ev := range t.pendingTriggers {
+		if triggerIsUrgent(ev) {
+			return false
+		}
+	}
+	t.pendingTriggers = nil
+	return true
 }
 
 // drainTriggersIfNoOOB atomically clears pending triggers and returns true
@@ -2577,7 +2744,7 @@ func (t *Task) NotifyGoal(texts []string) {
 		return
 	}
 	t.trigMu.Lock()
-	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "goal", Goals: texts})
+	t.appendTrigger(agent.TriggerEvent{Kind: "goal", Goals: texts})
 	t.trigMu.Unlock()
 	t.Notify()
 }
@@ -2601,7 +2768,7 @@ func (t *Task) NotifyTransientHealthHint(origin string, texts []string, taskID, 
 		return
 	}
 	t.trigMu.Lock()
-	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{
+	t.appendTrigger(agent.TriggerEvent{
 		Kind: "hint", Hints: texts, HintOrigin: origin, HintTransient: true,
 		HealthTaskID: taskID, HealthHost: host, HealthOutage: outage,
 	})
@@ -2614,7 +2781,7 @@ func (t *Task) notifyHint(origin string, texts []string, transient bool) {
 		return
 	}
 	t.trigMu.Lock()
-	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "hint", Hints: texts, HintOrigin: origin, HintTransient: transient})
+	t.appendTrigger(agent.TriggerEvent{Kind: "hint", Hints: texts, HintOrigin: origin, HintTransient: transient})
 	t.trigMu.Unlock()
 	t.Notify()
 }
@@ -2636,6 +2803,7 @@ func (t *Task) RequeueTransientHints(evs []agent.TriggerEvent) {
 	}
 	t.trigMu.Lock()
 	t.pendingTriggers = append(keep, t.pendingTriggers...)
+	t.trimTriggersLocked() // restored events obey the same cap and urgency policy
 	t.trigMu.Unlock()
 }
 
@@ -2648,7 +2816,7 @@ func (t *Task) NotifyGoalDeleted(text string) {
 		return
 	}
 	t.trigMu.Lock()
-	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "goal_deleted", Detail: text})
+	t.appendTrigger(agent.TriggerEvent{Kind: "goal_deleted", Detail: text})
 	t.trigMu.Unlock()
 	t.Notify()
 }
@@ -2662,7 +2830,7 @@ func (t *Task) NotifyGoalEdited(oldText, newText string) {
 		return
 	}
 	t.trigMu.Lock()
-	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "goal_edited", OldGoal: oldText, NewGoal: newText})
+	t.appendTrigger(agent.TriggerEvent{Kind: "goal_edited", OldGoal: oldText, NewGoal: newText})
 	t.trigMu.Unlock()
 	t.Notify()
 }
@@ -2681,7 +2849,7 @@ func (t *Task) NotifyGoalWaived(text, reason string) {
 		reason = "no reason recorded"
 	}
 	t.trigMu.Lock()
-	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "goal_waived", Detail: text + " — operator sign-off reason: " + reason})
+	t.appendTrigger(agent.TriggerEvent{Kind: "goal_waived", Detail: text + " — operator sign-off reason: " + reason})
 	t.trigMu.Unlock()
 	t.Notify()
 }
@@ -2694,7 +2862,7 @@ func (t *Task) NotifyGoalWaived(text, reason string) {
 func (t *Task) NotifyCancelled(intentID int64, summary, reason string) {
 	if intentID > 0 {
 		t.trigMu.Lock()
-		t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "cancelled", IntentID: intentID, Summary: summary, Detail: reason})
+		t.appendTrigger(agent.TriggerEvent{Kind: "cancelled", IntentID: intentID, Summary: summary, Detail: reason})
 		t.trigMu.Unlock()
 	}
 	t.Notify()

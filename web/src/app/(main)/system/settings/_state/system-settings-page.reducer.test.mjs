@@ -57,3 +57,30 @@ test("a dirty retention draft survives unrelated settings saves and syncs after 
   const reload = reduce([{ type: "settingsLoaded", settings: { ...settings, traffic_retention_days: 9 } }], saved);
   assert.equal(reload.trafficRetention, "9");
 });
+
+test("sandbox mode loads the stored choice, else the effective mode, and follows saves", () => {
+  const load = (s) => reduce([{ type: "settingsLoaded", settings: s }]);
+  // The stored operator choice wins over what the process currently runs.
+  assert.equal(load({ ...settings, sandbox_mode: "off", sandbox_mode_effective: "required" }).sandboxMode, "off");
+  // Never stored: show the running mode instead of a made-up default.
+  assert.equal(load({ ...settings, sandbox_mode_effective: "off" }).sandboxMode, "off");
+  // Nothing known: the secure default.
+  assert.equal(load(settings).sandboxMode, "required");
+  // A save echoes the server value; an explicit change is kept until then.
+  const typed = reduce([{ type: "sandboxModeChanged", mode: "off" }], load(settings));
+  assert.equal(typed.sandboxMode, "off");
+  assert.equal(load({ ...settings, sandbox_mode: "off" }).sandboxMode, "off");
+  // Stale API-key save responses must not overwrite a newly saved sandboxMode.
+  const afterKey = reduce(
+    [
+      {
+        type: "apiKeySaved",
+        provider: "brave",
+        settings: { ...settings, sandbox_mode: "required", brave_key_set: true },
+      },
+    ],
+    typed,
+  );
+  assert.equal(afterKey.sandboxMode, "off");
+  assert.equal(afterKey.apiKeys.brave.set, true);
+});

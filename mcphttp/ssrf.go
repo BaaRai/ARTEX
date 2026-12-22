@@ -2,6 +2,7 @@ package mcphttp
 
 import (
 	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"github.com/Autumn-27/artex/internal/managementnet"
 	"net"
@@ -116,7 +117,9 @@ func blockInternalDial(_, address string, _ syscall.RawConn) error {
 // mcpTransport is shared by the Streamable HTTP and legacy SSE clients. The
 // proxy is cleared deliberately: with a proxy the dial hook would see the
 // proxy's address, not the MCP endpoint, and could not enforce the guard.
-func mcpTransport(insecure bool) *http.Transport {
+// roots, when not nil, replaces the system trust store's additions for
+// operator-supplied CA certificates.
+func mcpTransport(insecure bool, roots *x509.CertPool) *http.Transport {
 	t, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
 		t = &http.Transport{}
@@ -125,13 +128,31 @@ func mcpTransport(insecure bool) *http.Transport {
 	}
 	t.Proxy = nil
 	t.DialContext = (&net.Dialer{Timeout: 10 * time.Second, Control: blockInternalDial}).DialContext
-	if insecure {
+	if insecure || roots != nil {
 		tc := &tls.Config{}
 		if t.TLSClientConfig != nil {
 			tc = t.TLSClientConfig.Clone()
 		}
-		tc.InsecureSkipVerify = true //nolint:gosec // explicit opt-out for self-signed MCP servers
+		if insecure {
+			tc.InsecureSkipVerify = true //nolint:gosec // explicit opt-out for self-signed MCP servers
+		}
+		if roots != nil {
+			tc.RootCAs = roots
+		}
 		t.TLSClientConfig = tc
 	}
 	return t
+}
+
+// ParseCACert validates a PEM root CA and returns the pool to trust (the system
+// pool plus the operator's certificates).
+func ParseCACert(pem string) (*x509.CertPool, error) {
+	pool, err := x509.SystemCertPool()
+	if err != nil || pool == nil {
+		pool = x509.NewCertPool()
+	}
+	if !pool.AppendCertsFromPEM([]byte(pem)) {
+		return nil, fmt.Errorf("ca_cert contains no valid PEM certificate")
+	}
+	return pool, nil
 }

@@ -102,6 +102,34 @@ must budget the sum of active tasks/profiles and leave JVM native-memory headroo
 MCP containers use their per-profile `memory_mib` independently of the
 [Docker worker memory limit](SANDBOX.md#worker-memory-limits).
 
+## Remote HTTP/SSE MCP and task egress
+
+Remote HTTP/SSE MCP servers are dialled by the **panel process** through the
+`mcphttp` client, not by the task worker. Three consequences follow:
+
+- **The connection does not traverse the task's egress proxy**, so the task's
+  approved scope is not an allowlist for it. This is deliberate: an MCP server
+  is platform/operator infrastructure (a search API, a code-analysis service),
+  not a target, and it usually lives outside the engagement scope.
+- The `mcphttp` SSRF guard still applies to the dial itself: loopback (unless
+  `ARTEX_MCP_ALLOW_LOCAL=1`), link-local, cloud-metadata and multicast
+  addresses are refused, and redirects must stay on the configured origin.
+- Which URL is configured is an operator decision. MCP server changes are
+  persisted through tools that carry the usual approval, and the URL is never
+  derived from target output. A configured remote MCP is trusted operator
+  infrastructure; its *responses* are still framed as untrusted tool output
+  (see `mcpUntrustedNote`).
+
+Binding the panel transport to the task egress policy would require moving the
+SSRF and scope checks before the dial (a proxy hides the target address from
+the dial hook). It is not done: it would also break platform MCP servers that
+legitimately sit outside the engagement scope. Operators who need strict task
+scoping should enforce the egress policy independently on any dedicated remote
+MCP service, or use task-scoped stdio MCP containers (above), which do inherit
+the task egress proxy — dedicated hosting alone does not enforce task scope
+because the panel forwards tool arguments outside the proxy. The MCP
+management form states the same boundary next to the URL field.
+
 ## Sessions, failures and verification
 
 Calls to one task/name are serialized and reuse one stdio session. The runner

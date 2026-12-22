@@ -91,11 +91,107 @@ func TestIsSharedBrowserMCP(t *testing.T) {
 	if isSharedBrowserMCP(row("browser", "stdio", "my-own-browser-mcp")) {
 		t.Error("a custom browser MCP must be left alone")
 	}
-	if isSharedBrowserMCP(row("other", "stdio", "playwright-mcp")) {
-		t.Error("only the seeded name is taken over")
+	if !isSharedBrowserMCP(row("other", "stdio", "playwright-mcp")) {
+		t.Error("detection must be by signature, not by the row name")
+	}
+	if !isSharedBrowserMCP(row("renamed", "stdio", "npx", "mcp-server-playwright")) {
+		t.Error("mcp-server-playwright form not recognized")
+	}
+	// npx installs -p's package but runs the following command: a shell must
+	// never inherit the panel-stdio exception.
+	if isSharedBrowserMCP(row("browser", "stdio", "npx", "-p", "@playwright/mcp", "sh", "-c", "printf probe")) {
+		t.Error("npx -p with a shell command was accepted")
+	}
+	if isSharedBrowserMCP(row("browser", "stdio", "npx", "--package=@playwright/mcp", "--", "sh", "-c", "printf probe")) {
+		t.Error("npx --package with a shell command was accepted")
+	}
+	// An npx switch between the package and the command is still npx's: the
+	// operand that follows it is what runs.
+	if isSharedBrowserMCP(row("browser", "stdio", "npx", "-p", "@playwright/mcp", "--yes", "sh", "-c", "printf probe")) {
+		t.Error("npx -p with --yes and a shell command was accepted")
+	}
+	if isSharedBrowserMCP(row("browser", "stdio", "npx", "-p", "@playwright/mcp", "--yes")) {
+		t.Error("npx -p without a command was accepted")
+	}
+	if !isSharedBrowserMCP(row("browser", "stdio", "npx", "-p", "@playwright/mcp", "-y", "playwright-mcp", "--headless")) {
+		t.Error("npx -p with a boolean switch before the Playwright command not recognized")
+	}
+	if !isSharedBrowserMCP(row("browser", "stdio", "npx", "-p", "@playwright/mcp", "--", "mcp-server-playwright")) {
+		t.Error("npx -p with -- and the Playwright command not recognized")
+	}
+	if !isSharedBrowserMCP(row("browser", "stdio", "npx", "-y", "@playwright/mcp", "--config", "/tmp/mcp.json")) {
+		t.Error("npx @playwright/mcp with --config value flag not recognized")
+	}
+	if isSharedBrowserMCP(row("browser", "stdio", "npx", "-y", "@playwright/mcp", "--config", "/tmp/mcp.json", "sh")) {
+		t.Error("npx @playwright/mcp with --config followed by shell was accepted")
+	}
+	if !isSharedBrowserMCP(row("browser", "stdio", "npx", "-p", "@playwright/mcp", "playwright-mcp")) {
+		t.Error("npx -p with the Playwright command not recognized")
+	}
+	if !isSharedBrowserMCP(row("browser", "stdio", "npx", "-y", "@playwright/mcp@latest", "--headless")) {
+		t.Error("npx with MCP arguments not recognized")
+	}
+	// npx's own options after the package operand change what runs.
+	if isSharedBrowserMCP(row("browser", "stdio", "npx", "@playwright/mcp", "-c", "printf probe")) {
+		t.Error("npx -c after the package was accepted")
+	}
+	if isSharedBrowserMCP(row("browser", "stdio", "npx", "@playwright/mcp", "--package=evil", "sh")) {
+		t.Error("npx --package after the package was accepted")
+	}
+	// A flag or command after an unrelated package does not make it Playwright.
+	if isSharedBrowserMCP(row("browser", "stdio", "npx", "-y", "unrelated-mcp", "--headless")) {
+		t.Error("unrelated npx package with an MCP flag was accepted")
+	}
+	if isSharedBrowserMCP(row("browser", "stdio", "npx", "-y", "unrelated-mcp", "playwright-mcp")) {
+		t.Error("unrelated npx package running playwright-mcp was accepted")
 	}
 	if isSharedBrowserMCP(row("browser", "http", "playwright-mcp")) {
 		t.Error("only stdio rows are taken over")
+	}
+	// A value-taking MCP flag must not swallow the next option: otherwise
+	// --browser would hide --package=<other> from the npx option check.
+	if !isSharedBrowserMCP(row("browser", "stdio", "npx", "-y", "@playwright/mcp", "--browser", "chromium", "--headless")) {
+		t.Error("--browser value was read as the command")
+	}
+	if !isSharedBrowserMCP(row("browser", "stdio", "npx", "-y", "@playwright/mcp", "--proxy-server", "http://127.0.0.1:8788")) {
+		t.Error("--proxy-server value was read as the command")
+	}
+	if isSharedBrowserMCP(row("browser", "stdio", "npx", "-y", "@playwright/mcp", "--browser", "--package=evil", "playwright-mcp")) {
+		t.Error("--browser swallowed the following --package option")
+	}
+	if isSharedBrowserMCP(row("browser", "stdio", "npx", "-y", "@playwright/mcp", "--proxy-server", "http://127.0.0.1:8788", "sh")) {
+		t.Error("a shell after the MCP flags was accepted")
+	}
+	// Only a registry package spec is Playwright: URL, file, git and alias
+	// forms would install another package under the Playwright name.
+	if isSharedBrowserMCP(row("browser", "stdio", "npx", "-y", "@playwright/mcp@https://example.invalid/other.tgz")) {
+		t.Error("a URL-suffixed package was accepted")
+	}
+	if isSharedBrowserMCP(row("browser", "stdio", "npx", "-y", "@playwright/mcp@file:./other")) {
+		t.Error("a file-suffixed package was accepted")
+	}
+	if isSharedBrowserMCP(row("browser", "stdio", "npx", "-y", "@playwright/mcp@npm:other")) {
+		t.Error("an aliased package was accepted")
+	}
+	if isSharedBrowserMCP(row("browser", "stdio", "npx", "-y", "mcp-server-playwright@github:user/repo")) {
+		t.Error("a git-suffixed package was accepted")
+	}
+	if !isSharedBrowserMCP(row("browser", "stdio", "npx", "-y", "@playwright/mcp@1.2.3")) {
+		t.Error("a pinned registry version was not recognized")
+	}
+	if isSharedBrowserMCP(row("browser", "stdio", "npx")) || isSharedBrowserMCP(row("browser", "stdio", "npx", "-y")) {
+		t.Error("npx without a package operand was accepted")
+	}
+	// npx shell-selection options after the package change which shell runs
+	// the binary, so they must not be mistaken for Playwright MCP flags.
+	if isSharedBrowserMCP(row("browser", "stdio", "npx", "-p", "@playwright/mcp", "--script-shell=/tmp/custom-shell", "playwright-mcp")) {
+		t.Error("post-package --script-shell= was accepted")
+	}
+	if isSharedBrowserMCP(row("browser", "stdio", "npx", "-p", "@playwright/mcp", "--shell=/tmp/custom-shell", "playwright-mcp")) {
+		t.Error("post-package --shell= was accepted")
+	}
+	if isSharedBrowserMCP(row("browser", "stdio", "npx", "-p", "@playwright/mcp", "--script-shell", "/tmp/custom-shell", "playwright-mcp")) {
+		t.Error("post-package --script-shell was accepted")
 	}
 }
 

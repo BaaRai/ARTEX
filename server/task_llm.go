@@ -719,38 +719,45 @@ func isRetryableStreamError(err error) bool {
 }
 
 // CompactionWindow mirrors current()'s precedence so the context window always
-// matches the provider the role will actually stream on.
+// matches the provider the role will actually stream on: the agent binding, else
+// the task chain's ACTIVE profile, else global. It deliberately does not take the
+// minimum across the whole chain - a small fallback member must not force
+// premature compaction on a large-window active profile.
+//
+// Worker rotation is the exception: each intent pins its own profile, so the
+// active profile's window can be far larger than the pinned provider's. With
+// rotation on, the worker window is the minimum across the ready profiles, so
+// a pinned small-window provider never receives a large profile's threshold.
 func (r *taskLLMRuntime) CompactionWindow() int {
-	if _, cfg, _, ok := r.s.agentBindingProvider(r.agentKey); ok {
-		return cfg.CompactionWindow()
+	cfg, ok := r.activeCfg()
+	window := (agent.Config{}).CompactionWindow()
+	if ok {
+		window = cfg.CompactionWindow()
+	}
+	if !ok || r.agentKey != "worker" {
+		return window
+	}
+	// An explicit worker binding wins over the rotating task chain in
+	// currentFor, so keep the binding's own context window.
+	if _, _, _, bound := r.s.agentBindingProvider(r.agentKey); bound {
+		return window
 	}
 	taskNum, err := parseTaskID(r.taskID)
-	if err != nil {
-		return (agent.Config{}).CompactionWindow()
+	if err != nil || r.s == nil || r.s.m == nil || r.s.m.pg == nil {
+		return window
 	}
-	chain, err := r.s.m.pg.TaskLLMProfiles(taskNum)
-	if err != nil {
-		return (agent.Config{}).CompactionWindow()
+	pt, err := r.s.m.pg.GetTask(taskNum)
+	if err != nil || pt == nil || !pt.LLMRotate || len(pt.ReadyLLMProfileIDs) == 0 {
+		return window
 	}
-	if len(chain) == 0 {
-		if _, cfg, ok := r.s.globalProvider(); ok {
-			return cfg.CompactionWindow()
-		}
-		return (agent.Config{}).CompactionWindow()
-	}
-	minimum := 0
-	for _, entry := range chain {
-		if cfg, ok := r.s.loadProfileConfig(entry.ProfileID); ok {
-			window := cfg.CompactionWindow()
-			if minimum == 0 || window < minimum {
-				minimum = window
+	for _, id := range pt.ReadyLLMProfileIDs {
+		if _, pcfg, pok := r.s.providerForProfile(id); pok {
+			if w := pcfg.CompactionWindow(); w < window {
+				window = w
 			}
 		}
 	}
-	if minimum == 0 {
-		return (agent.Config{}).CompactionWindow()
-	}
-	return minimum
+	return window
 }
 
 // agentBindingProvider resolves the profile a role is explicitly bound to
@@ -886,6 +893,17 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	pl.SetNoaEnabled(s.m.NoaCompactionEnabled) // experimental: noa context compaction (platform-level switch, read every run)
 	pl.SetKillWork(s.engine.KillWork)
 	pl.SetEgressDenials(s.taskEgressDenials)          // hosts the sandbox proxy refused, and which are approved since
+	wk.SetEgressDenials(s.taskEgressDenials)          // the worker needs the same context, not only the planner
+	pl.SetStagnationEntries(func() []map[string]any { // add_intent refuses re-dispatch of a flagged direction/host
+		if t.Store == nil {
+			return nil
+		}
+		taskID, err := parseTaskID(t.ID)
+		if err != nil {
+			return nil
+		}
+		return agent.PlannerStagnationEntries(context.Background(), t.Store, taskID)
+	})
 	pl.SetPassiveSignals(s.taskPassiveTrafficSignals) // zero-token passive leads from recorded traffic on declared scope hosts
 	pl.SetProxyStacks(s.taskProxyStacks)              // field-aware passive proxy-stack topology on declared scope assets
 	pl.SetSteerWork(s.engine.SteerWork)
@@ -909,7 +927,8 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	main.SetNoaEnabled(s.m.NoaCompactionEnabled) // experimental: noa context compaction (platform-level switch, read every run)
 	main.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
 	main.SetWebSearch(s.webSearchFor("mainagent"))
-	main.SetSteerWork(s.engine.SteerWork) // steer_work: real-time course correction on running work by a human
+	main.SetSteerWork(s.engine.SteerWork)      // steer_work: real-time course correction on running work by a human
+	main.SetEgressDenials(s.taskEgressDenials) // egress_status reports recent refusals for the current task
 	bundle := &taskAgentBundle{
 		runtime: goalRuntime, plannerRuntime: plannerRuntime, workerRuntime: workerRuntime,
 		mainRuntime: mainRuntime, pl: pl, wk: wk, main: main,

@@ -85,7 +85,7 @@ func TestRecordFactSourceSchemaUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	itemProps := got.Properties.Facts.Items.Properties
-	wantEnum := "[target_response tool_output third_party_intel operator_input inference]"
+	wantEnum := "[target_response tool_output third_party_intel platform_environment operator_input inference]"
 	if src := itemProps["source"]; src == nil || fmt.Sprint(src["enum"]) != wantEnum {
 		t.Fatalf("upgrade did not add the source enum: %s", tool.Schema)
 	}

@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -40,6 +41,8 @@ const (
 	workerProjectionDebriefIntentScanCap = 40
 	workerProjectionFactPageSize         = 200
 	workerProjectionMaxFactScanPages     = 10
+	workerProjectionMaxPriorIntents      = 8
+	workerProjectionMaxYieldsPerIntent   = 16
 )
 
 // ProjectedDebriefClaim is one bounded, redacted falsified hypothesis from a
@@ -72,11 +75,12 @@ type WorkerIntentProjection struct {
 	TargetFindings       []map[string]any        `json:"target_findings"`
 	HeldCapabilities     []map[string]any        `json:"held_capabilities,omitempty"`
 	FrontierCells        []db.FrontierCell       `json:"frontier_cells,omitempty"`
-	PriorFalsifiedClaims []ProjectedDebriefClaim `json:"prior_falsified_claims,omitempty"`
-	PriorObservedDeltas  []ProjectedDebriefDelta `json:"prior_observed_deltas,omitempty"`
+	PriorIntents         []map[string]any        `json:"prior_intents,omitempty"`
 	OmittedFacts         int                     `json:"omitted_facts,omitempty"`
 	OmittedFindings      int                     `json:"omitted_findings,omitempty"`
 	OmittedFrontierCells int                     `json:"omitted_frontier_cells,omitempty"`
+	PriorFalsifiedClaims []ProjectedDebriefClaim `json:"prior_falsified_claims,omitempty"`
+	PriorObservedDeltas  []ProjectedDebriefDelta `json:"prior_observed_deltas,omitempty"`
 	// TaskFields are the graph_overview fields that do not depend on the intent's
 	// host (see overviewTaskFields). They are not part of the projection frame:
 	// renderOverviewSections renders them, which keeps what the operator wrote
@@ -123,14 +127,48 @@ func containsStr(slice []string, want string) bool {
 	return false
 }
 
+// hostMatchesText reports whether text names one of hosts as a host identity:
+// the occurrence must not be glued to label characters on either side, so
+// "api.alpha.test" does not match inside "notapi.alpha.test" or
+// "api.alpha.test.evil". A subdomain occurrence ("x.api.alpha.test") and a
+// trailing dot still count.
 func hostMatchesText(hosts []string, text string) bool {
 	if len(hosts) == 0 || text == "" {
 		return false
 	}
 	lower := strings.ToLower(text)
-	for _, h := range hosts {
-		if h != "" && strings.Contains(lower, h) {
-			return true
+	labelChar := func(b byte) bool {
+		return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-'
+	}
+	for _, rawHost := range hosts {
+		h := strings.Trim(strings.ToLower(strings.TrimSpace(rawHost)), "[]")
+		if h == "" {
+			continue
+		}
+		if targetAddr, err := netip.ParseAddr(h); err == nil && targetAddr.Is6() {
+			if ipv6AddrMatchesText(targetAddr, lower) {
+				return true
+			}
+			continue
+		}
+		for idx := 0; idx < len(lower); {
+			pos := strings.Index(lower[idx:], h)
+			if pos < 0 {
+				break
+			}
+			start := idx + pos
+			end := start + len(h)
+			leftOK := start == 0 || !labelChar(lower[start-1])
+			rightOK := end == len(lower) || (!labelChar(lower[end]) && lower[end] != '.')
+			if end < len(lower) && lower[end] == '.' {
+				// A trailing dot is fine; a dot into more labels means a
+				// longer domain that merely starts with this host.
+				rightOK = end+1 >= len(lower) || !isHostTokenChar(lower[end+1])
+			}
+			if leftOK && rightOK {
+				return true
+			}
+			idx = start + 1
 		}
 	}
 	return false
@@ -851,6 +889,11 @@ func (t *ToolSet) buildWorkerIntentProjection(ctx context.Context, intent *db.No
 		}
 	}
 
+	// 4. Prior intents on these hosts: bounded list of finished work on the
+	// same targets with its outcome and the fact/finding ids it yielded, so a
+	// worker does not redo a direction that already ran (and knows where its
+	// results live).
+	proj.PriorIntents = t.priorIntentsOnTargets(proj.TargetHosts, targetAssetSet)
 	// 4. Host- and asset-scoped debriefs from prior completed intents in this
 	// task, so subsequent workers do not re-test already-falsified hypotheses
 	// or miss prior observed state deltas.
@@ -864,6 +907,73 @@ func (t *ToolSet) buildWorkerIntentProjection(ctx context.Context, intent *db.No
 	proj.TaskFields = t.overviewTaskFields(ctx)
 
 	return proj
+}
+
+// priorIntentsOnTargets returns up to workerProjectionMaxPriorIntents finished
+// intents whose assets or text touch the targets, oldest first (id ASC), each
+// with its terminal state, blocked reason, persisted write counts and the ids
+// it yielded. Bounded by construction: it reads at most 300 intents and emits
+// short summaries.
+func (t *ToolSet) priorIntentsOnTargets(hosts []string, targetAssets map[int64]struct{}) []map[string]any {
+	if t.ts == nil || (len(hosts) == 0 && len(targetAssets) == 0) {
+		return nil
+	}
+	intents, err := t.ts.ListByKind(db.KindIntent, 300)
+	if err != nil {
+		return nil
+	}
+	selected := make([]*db.Node, 0, workerProjectionMaxPriorIntents)
+	for _, n := range intents {
+		switch n.State {
+		case "done", "blocked", "exhausted", "stopped":
+		default:
+			continue
+		}
+		if assetIDsOverlap(intentAssetIDs(n), targetAssets) || hostMatchesText(hosts, string(n.Payload)) {
+			selected = append(selected, n)
+		}
+	}
+	if len(selected) == 0 {
+		return nil
+	}
+	// ListByKind is newest first; show the latest window in chronological order.
+	if len(selected) > workerProjectionMaxPriorIntents {
+		selected = selected[:workerProjectionMaxPriorIntents]
+	}
+	slices.Reverse(selected)
+	yields := map[int64][]int64{}
+	yieldOmitted := map[int64]int{}
+	ids := make([]int64, 0, len(selected))
+	for _, n := range selected {
+		ids = append(ids, n.ID)
+	}
+	if bounded, omitted, err := t.ts.YieldedNodeIDsBounded(ids, workerProjectionMaxYieldsPerIntent); err == nil {
+		yields, yieldOmitted = bounded, omitted
+	}
+	out := make([]map[string]any, 0, len(selected))
+	for _, n := range selected {
+		var p map[string]any
+		_ = json.Unmarshal(n.Payload, &p)
+		summary, _ := p["summary"].(string)
+		if len([]rune(summary)) > 200 {
+			summary = string([]rune(summary)[:200]) + "…"
+		}
+		m := map[string]any{"id": n.ID, "state": n.State, "summary": summary}
+		if n.BlockedReason != "" {
+			m["blocked_reason"] = n.BlockedReason
+		}
+		if wc, ok := p["write_counts"]; ok && wc != nil {
+			m["write_counts"] = wc
+		}
+		if ys := yields[n.ID]; len(ys) > 0 {
+			m["yielded_ids"] = ys
+		}
+		if om := yieldOmitted[n.ID]; om > 0 {
+			m["yielded_omitted"] = om
+		}
+		out = append(out, m)
+	}
+	return out
 }
 
 // renderWorkerIntentProjection formats the intent-scoped subgraph projection

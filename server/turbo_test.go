@@ -323,8 +323,18 @@ func TestTurboAutoApprovesInScopeTargetsWhileBlockingNeverCIDRsAndBlockRules(t *
 	plainInfo := taskSandboxRunInfo(g.m.pg, t.TempDir(), plain.ID)
 	gotDomains := append([]string(nil), plainInfo.ScopeDomains...)
 	sort.Strings(gotDomains)
-	if strings.Join(gotDomains, ",") != "example.com,pending.example.com" {
-		t.Fatalf("after PATCH turbo=true, sandbox scope domains = %v; want example.com and pending.example.com", plainInfo.ScopeDomains)
+	// pending.example.com is promoted but deduped from the effective scope: the
+	// proxy matches domain suffixes, so example.com already covers it. The
+	// promotion itself is asserted directly below.
+	if strings.Join(gotDomains, ",") != "example.com" {
+		t.Fatalf("after PATCH turbo=true, sandbox scope domains = %v; want example.com (pending.example.com is covered)", plainInfo.ScopeDomains)
+	}
+	var pendingApproved bool
+	if err := g.m.pg.QueryRow(`SELECT COALESCE(bool_or(approved_by_operator), false) FROM task_scope WHERE task_id=$1 AND domain='pending.example.com'`, plainID).Scan(&pendingApproved); err != nil {
+		t.Fatal(err)
+	}
+	if !pendingApproved {
+		t.Fatal("after PATCH turbo=true, pending.example.com was not promoted in task_scope")
 	}
 	gotCIDRs := append([]string(nil), plainInfo.ScopeCIDRs...)
 	sort.Strings(gotCIDRs)

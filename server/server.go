@@ -35,6 +35,7 @@ import (
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/artex/report"
+	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/server/perm"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/llm"
@@ -118,6 +119,16 @@ type Server struct {
 	// scheduler tick and an HTTP settings change / task creation can't both count
 	// free slots off the same snapshot and over-promote past the limit.
 	concMu sync.Mutex
+	// restorePending holds task IDs awaiting restore admission so not-yet-admitted
+	// candidates are excluded from occupiesConcurrencySlot without pausing or
+	// killing processes before admission.
+	restorePending sync.Map
+	// activeMCP tracks live MCP clients opened by assembled runs so disabling,
+	// deleting, or reconfiguring an MCP server immediately revokes them.
+	activeMCP *activeMCPRegistry
+	// egressReconcileMu serializes per-task egress reconciliation requests from
+	// scope read through runner apply.
+	egressReconcileMu sync.Map
 
 	uploadMgrOnce     sync.Once
 	uploadMgrInst     *chunkUploadManager
@@ -244,7 +255,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		profChatAgents: map[int64]*agent.ChatAgent{},
 		provByProfile:  map[int64]*provEntry{},
 		taskAgents:     map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
-		loginLimit: newLoginLimiter(time.Now), pwdLimit: newLoginLimiter(time.Now)}
+		loginLimit: newLoginLimiter(time.Now), pwdLimit: newLoginLimiter(time.Now),
+		activeMCP: newActiveMCPRegistry()}
 	if m != nil && m.stagnation != nil {
 		m.stagnation.setUnreachableHandler(func(ev traffic.TargetHealthEvent) {
 			s.pauseTaskForTargetHealth(ev)
@@ -346,7 +358,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 				TaskProxy:           s.browserProxyForTask,
 			})
 		}
-		wireAgentAugment(m.pg, s.skillDir, s.hostTools, s.execPriv, s.browser, s.browserProxyForTask) // wire visible skills/MCP + traffic/orchestration host tools into the agent toolset
+		wireAgentAugmentWithRegistry(m.pg, s.skillDir, s.hostTools, s.execPriv, s.browser, s.activeMCP, s.browserProxyForTask) // wire visible skills/MCP + traffic/orchestration host tools into the agent toolset
 		domainReg := s.buildDomainReg()
 		wireTools(m.pg, domainReg, m.TrafficEnabled) // built-in tools table: filter per agent + override description/schema + inject defaults
 		seedPrompts(m.pg)                            // seed built-in agent default prompt bodies into agent_prompts (only when empty)
@@ -365,6 +377,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		}
 		go s.evidenceStore().RunGC(s.ctx)
 		go s.runTrafficRetention(s.ctx)
+		go s.runServerLogRetention(s.ctx)
 		s.seedPythonInterpreter()     // custom script tool: detect the python interpreter at boot and store it (only when empty)
 		go newScheduler(s).Run(s.ctx) // P3 trigger scheduling (scheduled/finding/goal events), custom agents only
 		// Vulnerability IM push delivery engine. Sits beside the Scheduler but independent: push latency demands (3s)
@@ -413,6 +426,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.startStaleSandboxReap()
 	go s.reconcileConcurrency()
 	s.startTaskArchiveWorker()
+	go s.mcpHealthProbe(s.ctx) // keep the MCP health columns a recent signal (TTL probe)
 	s.startDreamer()
 	s.startDNSLogWatcher()
 	s.wireInterceptReviewer() // LLM fallback approval: commands that hit no interception rule go to the model for judgment
@@ -451,15 +465,59 @@ func (s *Server) restoreTaskRuntimes() {
 			s.engine.startDeadlineCoordinator(s.ctx, t)
 		}
 	}
-	// Restore every task that had already been admitted before shutdown. Starting
-	// only the active UI task left other non-queued tasks counted as concurrency
-	// occupants without live loops, which could permanently block the persistent
-	// FIFO. Paused loops remain idle; queued tasks are admitted below as slots allow.
+	// Restore every task that had already been admitted before shutdown through
+	// the same concurrency scheduler as new work: a restart with more running
+	// tasks than the current cap must queue the excess instead of starting every
+	// loop. Paused tasks keep idle loops (only the operator resumes them); queued
+	// tasks are promoted by reconcileConcurrency as slots allow.
+	// Track restore candidates in restorePending before admission so not-yet-admitted
+	// tasks do not count against each other in runningTaskCount without triggering
+	// pause/process-kill overhead. Paused tasks keep idle loops (only the operator
+	// resumes them); queued tasks are promoted by reconcileConcurrency as slots allow.
+	var candidates []*Task
 	for _, t := range m.List() {
 		lifecycle := t.lifecycleSnapshot()
-		if !lifecycle.Queued && !isTerminalStatus(lifecycle.Status) {
+		switch {
+		case lifecycle.Queued || isTerminalStatus(lifecycle.Status):
+			continue
+		case lifecycle.Paused || s.engine.IsPaused(t.ID):
 			s.engine.Run(s.ctx, t)
+		default:
+			s.restorePending.Store(t.ID, struct{}{})
+			candidates = append(candidates, t)
 		}
+	}
+	defer func() {
+		for _, t := range candidates {
+			s.restorePending.Delete(t.ID)
+		}
+	}()
+	for _, t := range candidates {
+		// blockTimeoutRevive: a task the deadline coordinator timed out after
+		// the snapshot above must not be revived automatically by restore.
+		if _, err := s.admitTaskWhen(t, "resume", false, true); err != nil {
+			log.Printf("[engine] task %s failed to re-admit after restore: %v", t.ID, err)
+			// Do not enqueue a task whose terminal settlement already started
+			// or committed: the scheduler ignores terminal tasks, leaving queued=true stuck.
+			if !errors.Is(err, errTaskSettling) && !errors.Is(err, errTaskTerminal) {
+				// Do not leave it running with no loops while still holding a
+				// concurrency slot: park it in the queue only if still non-terminal.
+				if _, qerr := m.EnqueueTaskIfNonTerminal(t.ID, "resume"); qerr != nil {
+					log.Printf("[engine] task %s failed to queue after restore admission failure: %v", t.ID, qerr)
+				}
+			}
+		}
+		s.restorePending.Delete(t.ID)
+	}
+	// Operator messages accepted before the restart are replayed once their
+	// task is admitted again; paused/queued tasks keep them until the operator
+	// acts (see replayQueuedIntentMessages).
+	for _, t := range m.List() {
+		lifecycle := t.lifecycleSnapshot()
+		if lifecycle.Paused || lifecycle.Queued || isTerminalStatus(lifecycle.Status) || s.engine.IsPaused(t.ID) {
+			continue
+		}
+		s.replayQueuedIntentMessages(t)
 	}
 }
 
@@ -1034,6 +1092,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/logs", perm.Authenticated, s.getLogs)
 	s.handle(mux, "GET /api/logs/history", perm.Authenticated, s.getLogsHistory)
 	s.handle(mux, "GET /api/logs/stream", perm.Authenticated, s.streamLogs)
+	s.handle(mux, "GET /api/metrics", perm.Authenticated, s.getMetrics)
 
 	s.handle(mux, "GET /api/tasks", perm.Authenticated, s.listTasks)
 	s.handle(mux, "POST /api/tasks", perm.Authenticated, s.createTask)
@@ -1050,6 +1109,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/tasks/{id}", perm.Authenticated, s.getTask)
 	s.handle(mux, "GET /api/tasks/{id}/outcome", perm.Authenticated, s.taskOutcome)
 	s.handle(mux, "GET /api/tasks/{id}/egress", perm.Authenticated, s.taskEgress)
+	s.handle(mux, "POST /api/tasks/{id}/egress/reconcile", perm.Authenticated, s.taskEgressReconcile)
 	s.handle(mux, "GET /api/tasks/{id}/jepa", perm.Authenticated, s.taskJepa)
 	s.handle(mux, "GET /api/jepa/status", perm.Authenticated, s.jepaStatus)
 	s.handle(mux, "GET /api/tasks/{id}/lessons", perm.Authenticated, s.taskLessons)
@@ -1098,6 +1158,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/workspace/upload", perm.Authenticated, s.wsUpload)
 	s.handle(mux, "GET /api/tasks/{id}/scope", perm.Authenticated, s.taskScopeList)
 	s.handle(mux, "POST /api/tasks/{id}/scope", perm.Authenticated, s.taskScopeAdd)
+	s.handle(mux, "POST /api/tasks/{id}/scope/approve", perm.Authenticated, s.taskScopeApproveBulk)
 	s.handle(mux, "GET /api/tasks/{id}/path-scope", perm.Authenticated, s.taskPathScopeList)
 	s.handle(mux, "POST /api/tasks/{id}/path-scope", perm.Authenticated, s.taskPathScopeAdd)
 	s.handle(mux, "DELETE /api/tasks/{id}/path-scope/{row}", perm.Authenticated, s.taskPathScopeDelete)
@@ -1180,6 +1241,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "DELETE /api/traffic/hosts", perm.Authenticated, s.deleteTrafficHosts)
 	s.handle(mux, "DELETE /api/traffic/all", perm.Authenticated, s.deleteAllTraffic)
 	s.handle(mux, "POST /api/traffic/retention/run", perm.Authenticated, s.pruneTrafficRetention)
+	s.handle(mux, "POST /api/logs/prune", perm.Authenticated, s.pruneServerLogRetention)
 	s.handle(mux, "GET /api/traffic/exchange", perm.Authenticated, s.getTrafficExchange)
 	s.handle(mux, "GET /api/traffic/stream", perm.Authenticated, s.getTrafficStream)
 	s.handle(mux, "GET /api/traffic/blob", perm.Authenticated, s.getTrafficBlob)
@@ -1285,6 +1347,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "DELETE /api/mcp/{id}", perm.Authenticated, s.pgDeleteMCP)
 	s.handle(mux, "GET /api/mcp/{id}/tools", perm.Authenticated, s.pgMCPTools)
 	s.handle(mux, "POST /api/mcp/{id}/refresh", perm.Authenticated, s.pgRefreshMCP)
+	s.handle(mux, "POST /api/mcp/{id}/test", perm.Authenticated, s.pgTestMCP)
 	// asset sync — ScopeSentry data source
 	s.handle(mux, "GET /api/sync/scopesentry/status", perm.Authenticated, s.syncSSStatus)
 	s.handle(mux, "POST /api/sync/scopesentry/datasource", perm.Authenticated, s.syncSSDatasource)
@@ -2872,16 +2935,151 @@ func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
-	ts, err := as.AddOperatorScope(taskID, body.Kind, body.Value, body.Reason)
+	approver := ""
+	if p, ok := requestPrincipal(r); ok {
+		approver = p.Username
+	}
+	ts, err := as.AddOperatorScopeBy(taskID, body.Kind, body.Value, body.Reason, approver)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
+	}
+	db.BumpEgressPolicyRev()
+	if s.engine != nil {
+		s.engine.bumpScopeApprovalGen(t.ID)
+	}
+	// An approved scope entry may unblock intents that settled on an egress
+	// refusal: reopen them so the planner can retry under the new grant.
+	wakeupFailed := false
+	if !isTerminalStatus(t.lifecycleSnapshot().Status) {
+		if !s.taskRuntimeAvailable(t, "planner", "worker") {
+			wakeupFailed = true
+			log.Printf("[scope] task %s: approved scope while planner/worker runtime is unavailable; egress-blocked intents remain pending", t.ID)
+		} else if n, reopenErr := t.Store.ReopenIntentsByBlockedReason(db.IntentBlockedEgressScope); reopenErr != nil {
+			wakeupFailed = true
+			log.Printf("[scope] task %s: reopen egress-blocked intents failed: %v", t.ID, reopenErr)
+		} else if n > 0 {
+			log.Printf("[scope] task %s: reopened %d egress-blocked intent(s) after scope approval", t.ID, n)
+			t.Notify()
+		}
 	}
 	// The edit is committed, so a failed refresh only leaves the filter stale.
 	if err := s.m.refreshTaskCompanies(t); err != nil {
 		log.Printf("[tasks] refresh companies of task %s: %v", t.ID, err)
 	}
+	if wakeupFailed {
+		// The grant is saved; say so honestly instead of reporting a clean
+		// approval whose promised wakeup did not happen.
+		var out map[string]any
+		if raw, merr := json.Marshal(ts); merr == nil && json.Unmarshal(raw, &out) == nil {
+			out["wakeup_failed"] = true
+			out["warning"] = "grant saved, but blocked intents could not be reopened; they may need a rerun"
+			writeJSON(w, 200, out)
+			return
+		}
+	}
 	writeJSON(w, 200, ts)
+}
+
+// taskScopeApproveBulk approves pending scope rows by id in one request. The
+// server re-reads every row and re-derives its target from the stored value
+// (never from the client), then runs the same validated write path as a manual
+// add. Rows that no longer exist or cannot grant egress are reported, not
+// approved.
+func (s *Server) taskScopeApproveBulk(w http.ResponseWriter, r *http.Request) {
+	t, ok := s.m.Task(r.PathValue("id"))
+	if !ok {
+		writeErr(w, 404, "task not found")
+		return
+	}
+	as := s.m.Assets()
+	if as == nil {
+		writeErr(w, 503, "asset store not enabled")
+		return
+	}
+	var body struct {
+		IDs []int64 `json:"ids"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, 400, "invalid JSON")
+		return
+	}
+	if len(body.IDs) == 0 || len(body.IDs) > 200 {
+		writeErr(w, 400, "ids must contain 1-200 scope row ids")
+		return
+	}
+	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	rows, err := as.ListTaskScope(taskID)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	byID := make(map[int64]db.TaskScope, len(rows))
+	for _, row := range rows {
+		byID[row.ID] = row
+	}
+	approver := ""
+	if p, ok := requestPrincipal(r); ok {
+		approver = p.Username
+	}
+	approved := make([]int64, 0, len(body.IDs))
+	failed := []map[string]any{}
+	for _, sid := range body.IDs {
+		row, exists := byID[sid]
+		if !exists {
+			failed = append(failed, map[string]any{"id": sid, "error": "scope row not found in this task"})
+			continue
+		}
+		kind, value, grantable := db.OperatorScopeTarget(row)
+		if !grantable {
+			failed = append(failed, map[string]any{"id": sid, "error": "this scope kind does not grant egress"})
+			continue
+		}
+		if row.ApprovedByOperator && !row.Expanded {
+			approved = append(approved, sid) // idempotent: already an effective grant
+			continue
+		}
+		// The stored row must be the grant: approving a root_domain row that
+		// holds a hostname (AddAutoScope keeps it) would reduce the target to
+		// its apex, approving a different row and widening egress beyond the
+		// selected one. Refuse instead of reporting this id as approved.
+		if row.Kind == "root_domain" && row.Domain != "" {
+			if root, _ := db.RootDomain(row.Domain); root != "" && !strings.EqualFold(root, row.Domain) {
+				failed = append(failed, map[string]any{"id": sid, "error": "this row stores " + row.Domain + " but approval would grant " + root + "; add that scope explicitly"})
+				continue
+			}
+		}
+		if _, err := as.AddOperatorScopeBy(taskID, kind, value, "bulk scope approval", approver); err != nil {
+			failed = append(failed, map[string]any{"id": sid, "error": err.Error()})
+			continue
+		}
+		approved = append(approved, sid)
+	}
+	wakeupFailed := false
+	if len(approved) > 0 {
+		db.BumpEgressPolicyRev()
+		if s.engine != nil {
+			s.engine.bumpScopeApprovalGen(t.ID)
+		}
+	}
+	if len(approved) > 0 && !isTerminalStatus(t.lifecycleSnapshot().Status) {
+		if !s.taskRuntimeAvailable(t, "planner", "worker") {
+			wakeupFailed = true
+			log.Printf("[scope] task %s: bulk-approved scope while planner/worker runtime is unavailable; egress-blocked intents remain pending", t.ID)
+		} else if n, reopenErr := t.Store.ReopenIntentsByBlockedReason(db.IntentBlockedEgressScope); reopenErr != nil {
+			wakeupFailed = true
+			log.Printf("[scope] task %s: reopen egress-blocked intents failed: %v", t.ID, reopenErr)
+		} else if n > 0 {
+			log.Printf("[scope] task %s: reopened %d egress-blocked intent(s) after bulk scope approval", t.ID, n)
+			t.Notify()
+		}
+	}
+	resp := map[string]any{"approved": len(approved), "ids": approved, "failed": failed}
+	if wakeupFailed {
+		resp["wakeup_failed"] = true
+		resp["warning"] = "grants saved, but blocked intents could not be reopened; they may need a rerun"
+	}
+	writeJSON(w, 200, resp)
 }
 
 // taskPathScopeList returns the task's filesystem grant requests and approvals.
@@ -3006,6 +3204,7 @@ func (s *Server) taskScopeDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "scope row not found")
 		return
 	}
+	db.BumpEgressPolicyRev()
 	if err := s.m.refreshTaskCompanies(t); err != nil {
 		log.Printf("[tasks] refresh companies of task %s: %v", t.ID, err)
 	}
@@ -4078,11 +4277,31 @@ func (s *Server) conversationTokens(w http.ResponseWriter, r *http.Request) {
 // live join gap-free; on reconnect the client passes its last seq to catch any
 // dropped events. Optional ?intent=<id> scopes the stream to one worker session.
 // getLogs returns recent backend log lines (Seq > since), newest-last.
+// Optional ?level=<info|warn|error>&tag=<tag>&task=<id> filter both the ring
+// read and (for the SSE variant) live delivery; without them nothing changes.
 func (s *Server) getLogs(w http.ResponseWriter, r *http.Request) {
 	since := int64(atoiDefault(r.URL.Query().Get("since"), 0))
 	limit := atoiDefault(r.URL.Query().Get("limit"), 500)
-	lines, cursor := logSink.recent(since, limit)
-	writeJSON(w, 200, map[string]any{"items": lines, "cursor": cursor})
+	filter, ferr := parseLogFilters(r.URL.Query())
+	if ferr != nil {
+		writeErr(w, 400, ferr.Error())
+		return
+	}
+	tail, batch := 0, limit
+	if filter.empty() {
+		tail, batch = limit, 0
+	}
+	lines, cursor, gap, hasGap := logSink.recentWithGap(since, tail, batch, filter)
+	if hasGap {
+		lines = append([]LogLine{gap}, lines...)
+	}
+	queueDrops, subDrops := logSink.drops()
+	writeJSON(w, 200, map[string]any{
+		"items":  lines,
+		"cursor": cursor,
+		// Loss accounting: lines the sink could not persist or fan out.
+		"dropped": map[string]any{"persistence_queue": queueDrops, "subscribers": subDrops},
+	})
 }
 
 // getLogsHistory returns older log lines from the DB (before a given db_id).
@@ -4102,17 +4321,19 @@ func (s *Server) getLogsHistory(w http.ResponseWriter, r *http.Request) {
 	if limit <= 0 {
 		limit = 200
 	}
+	filter, ferr := parseLogFilters(query)
+	if ferr != nil {
+		writeErr(w, 400, ferr.Error())
+		return
+	}
 	// Fetch one extra row to distinguish a full final page from one with more
 	// history. IDs can have gaps, so the oldest ID alone cannot tell us.
 	ctx, cancel := context.WithTimeout(r.Context(), logDatabaseTimeout)
 	defer cancel()
-	var rows []*db.DBLog
-	if before <= 0 {
-		rows, err = s.m.pg.RecentLogsContext(ctx, limit+1)
-	} else {
-		rows, err = s.m.pg.ListLogsBeforeContext(ctx, before, limit+1)
-	}
-	if err != nil {
+	// Level and tag are filtered in SQL. The task id is a correlation id parsed
+	// from the text (server_logs stores no task column), so it is applied below.
+	qf := db.LogQueryFilter{Level: filter.level, Tag: filter.tag}
+	writeHistoryErr := func(err error) {
 		switch {
 		case r.Context().Err() == context.Canceled:
 			return // The client has gone away.
@@ -4123,15 +4344,87 @@ func (s *Server) getLogsHistory(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprintln(os.Stderr, "[logsink] history read: failed")
 			writeErr(w, http.StatusInternalServerError, "log history unavailable")
 		}
+	}
+	if filter.task != "" {
+		// The task predicate runs in memory after the SQL level/tag filter, so
+		// a single limited query could return a page whose rows all belong to
+		// other tasks: empty items with has_more=true and no row id to page
+		// from. Scan batches newest-first until the page is full (one extra
+		// match proves has_more) or the table is exhausted.
+		const scanBatch = 500
+		var matched []LogLine
+		hasMore := false
+		cursor := before
+		for {
+			var batch []*db.DBLog
+			if cursor <= 0 {
+				batch, err = s.m.pg.RecentLogsFilteredContext(ctx, scanBatch, qf)
+			} else {
+				batch, err = s.m.pg.ListLogsBeforeFilteredContext(ctx, cursor, scanBatch, qf)
+			}
+			if err != nil {
+				writeHistoryErr(err)
+				return
+			}
+			if len(batch) == 0 {
+				break
+			}
+			for i := len(batch) - 1; i >= 0 && !hasMore; i-- {
+				item := logLineFromDB(batch[i])
+				if item.TaskID == "" {
+					item.TaskID, _, _ = correlationIDs(batch[i].Text)
+				}
+				if filter.matches(item) {
+					matched = append(matched, item)
+					if len(matched) > limit {
+						hasMore = true
+					}
+				}
+			}
+			if hasMore || len(batch) < scanBatch {
+				break
+			}
+			cursor = batch[0].ID // oldest row of this batch (rows are oldest first)
+			if cursor <= 0 {
+				break
+			}
+		}
+		if len(matched) > limit {
+			matched = matched[:limit]
+		}
+		// matched is newest-first; the page format is oldest first.
+		for i, j := 0, len(matched)-1; i < j; i, j = i+1, j-1 {
+			matched[i], matched[j] = matched[j], matched[i]
+		}
+		if matched == nil {
+			matched = []LogLine{}
+		}
+		writeJSON(w, 200, map[string]any{"items": matched, "has_more": hasMore})
+		return
+	}
+	var rows []*db.DBLog
+	if before <= 0 {
+		rows, err = s.m.pg.RecentLogsFilteredContext(ctx, limit+1, qf)
+	} else {
+		rows, err = s.m.pg.ListLogsBeforeFilteredContext(ctx, before, limit+1, qf)
+	}
+	if err != nil {
+		writeHistoryErr(err)
 		return
 	}
 	hasMore := len(rows) > limit
 	if hasMore {
 		rows = rows[1:] // Both queries return oldest first.
 	}
-	items := make([]LogLine, len(rows))
-	for i, row := range rows {
-		items[i] = logLineFromDB(row)
+	items := make([]LogLine, 0, len(rows))
+	for _, row := range rows {
+		item := logLineFromDB(row)
+		if filter.task != "" && item.TaskID == "" {
+			item.TaskID, _, _ = correlationIDs(row.Text)
+		}
+		if filter.matches(item) {
+			items = append(items, item)
+		}
 	}
 	writeJSON(w, 200, map[string]any{"items": items, "has_more": hasMore})
 }
@@ -4153,7 +4446,16 @@ func (s *Server) streamLogsFrom(w http.ResponseWriter, r *http.Request, sink *lo
 		return
 	}
 	tok := extractToken(r) // checked again on every line and keep-alive
-	since := int64(atoiDefault(r.URL.Query().Get("since"), 0))
+	since := logResumeCursor(r.URL.Query().Get("since"), r.Header.Get("Last-Event-ID"))
+	// A cursor from an earlier server process can exceed this sink's sequence
+	// (ids restart low): normalize it before selecting the replay, or the
+	// retained startup lines would be skipped as already seen.
+	since = sink.normalizeCursor(since)
+	filter, ferr := parseLogFilters(r.URL.Query())
+	if ferr != nil {
+		writeErr(w, 400, ferr.Error())
+		return
+	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -4164,9 +4466,35 @@ func (s *Server) streamLogsFrom(w http.ResponseWriter, r *http.Request, sink *lo
 	ch, unsub := sink.subscribe()
 	defer unsub()
 	ctx := r.Context()
+	send := func(l LogLine) bool {
+		b, _ := json.Marshal(l)
+		// id: lets EventSource resume with Last-Event-ID after a reconnect
+		// instead of replaying the whole ring from zero. It carries the process
+		// generation so a cursor from an earlier run is not reused.
+		if _, err := fmt.Fprintf(w, "id: %s\ndata: %s\n\n", logEventID(l.Seq), b); err != nil {
+			return false
+		}
+		flusher.Flush()
+		return true
+	}
 	sendRecent := func(tail, batch int) bool {
 		for {
-			lines, cursor := sink.readWindow(since, tail, batch)
+			replay := 0
+			if since == 0 {
+				replay = tail
+			}
+			lines, cursor, gap, hasGap := sink.recentWithGap(since, replay, batch, logFilter{})
+			if hasGap {
+				if ctx.Err() != nil || !s.sessionOK(tok) {
+					return false
+				}
+				if !send(gap) {
+					return false
+				}
+				if gap.Seq > since {
+					since = gap.Seq
+				}
+			}
 			if len(lines) == 0 {
 				// A wake-up already covered by replay still checks for logout.
 				return s.sessionOK(tok)
@@ -4175,11 +4503,9 @@ func (s *Server) streamLogsFrom(w http.ResponseWriter, r *http.Request, sink *lo
 				if ctx.Err() != nil || !s.sessionOK(tok) {
 					return false
 				}
-				b, _ := json.Marshal(l)
-				if _, err := fmt.Fprintf(w, "data: %s\n\n", b); err != nil {
+				if !send(l) {
 					return false
 				}
-				flusher.Flush()
 				since = l.Seq
 			}
 			if since >= cursor {
@@ -4187,7 +4513,39 @@ func (s *Server) streamLogsFrom(w http.ResponseWriter, r *http.Request, sink *lo
 			}
 		}
 	}
-	if !sendRecent(1000, 0) {
+	// sendFiltered is sendRecent for a filtered stream: every match is sent and
+	// the cursor advances over examined non-matches too, so a reconnect cannot
+	// miss a match behind a filtered-out line.
+	sendFiltered := func(batch int) bool {
+		for {
+			lines, cursor, gap, hasGap := sink.recentWithGap(since, 0, batch, filter)
+			if hasGap {
+				if ctx.Err() != nil || !s.sessionOK(tok) {
+					return false
+				}
+				if !send(gap) {
+					return false
+				}
+			}
+			for _, l := range lines {
+				if ctx.Err() != nil || !s.sessionOK(tok) {
+					return false
+				}
+				if !send(l) {
+					return false
+				}
+			}
+			since = cursor
+			if len(lines) == 0 {
+				return s.sessionOK(tok)
+			}
+		}
+	}
+	if filter.empty() {
+		if !sendRecent(1000, 0) {
+			return
+		}
+	} else if !sendFiltered(0) {
 		return
 	}
 	flusher.Flush()
@@ -4201,7 +4559,14 @@ func (s *Server) streamLogsFrom(w http.ResponseWriter, r *http.Request, sink *lo
 		case _, ok := <-ch:
 			// Bound the live snapshot held across a slow flush to the
 			// former per-subscriber queue size, even for a full ring.
-			if !ok || !sendRecent(0, 256) {
+			if !ok {
+				return
+			}
+			if filter.empty() {
+				if !sendRecent(0, 256) {
+					return
+				}
+			} else if !sendFiltered(256) {
 				return
 			}
 		case <-ping.C:
@@ -4666,10 +5031,14 @@ func (s *Server) getTrafficBlob(w http.ResponseWriter, r *http.Request) {
 // is returned as a boolean presence flag (brave_key_set), never the value itself,
 // so the UI can show "configured" without echoing the secret back.
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, s.settingsPayload())
+	writeJSON(w, 200, s.settingsPayloadContext(r.Context()))
 }
 
 func (s *Server) settingsPayload() map[string]any {
+	return s.settingsPayloadContext(context.Background())
+}
+
+func (s *Server) settingsPayloadContext(ctx context.Context) map[string]any {
 	on, backend, braveKey, tavilyKey, keenableKey, proxy := s.m.WebSearch()
 	globalProxy, poolEntry := s.globalProxyView()
 	pyStored, _, _ := s.m.pg.GetSetting(settingPythonInterp)
@@ -4680,8 +5049,14 @@ func (s *Server) settingsPayload() map[string]any {
 	}
 	limits := notifyLimits(s.m.pg)
 	return map[string]any{
-		"traffic_capture":          s.m.TrafficEnabled(),
-		"traffic_retention_days":   trafficRetentionDays(s.m.pg),
+		"traffic_capture":            s.m.TrafficEnabled(),
+		"traffic_retention_days":     trafficRetentionDays(s.m.pg),
+		"server_logs_retention_days": serverLogRetentionDays(ctx, s.m.pg),
+		// sandbox_mode is the stored operator choice ("" = unset, env/default
+		// applies); sandbox_mode_effective is what this process runs until a
+		// restart applies a change.
+		"sandbox_mode":             sandboxModeSettingValue(s.m.pg),
+		"sandbox_mode_effective":   s.sandboxMode,
 		"agent_traffic_binding":    boolSettingOrFailClosed(s.m.pg, settingAgentTrafficBinding, defaultAgentTrafficBinding),
 		"triage_profile_id":        s.triageProfileID(),
 		"triage_min_confidence":    s.triageMinConfidence(),
@@ -4767,8 +5142,13 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		TrafficCapture      *bool `json:"traffic_capture"`
 		AgentTrafficBinding *bool `json:"agent_traffic_binding"`
 		// Traffic retention window in days; 0 keeps recorded traffic forever.
-		TrafficRetentionDays *int  `json:"traffic_retention_days"`
-		LLMRecord            *bool `json:"llm_record"` // LLM recording switch (default off); takes effect immediately, no agent rebuild needed
+		TrafficRetentionDays *int `json:"traffic_retention_days"`
+		// Server-log retention window in days; 0 keeps logs forever.
+		ServerLogsRetentionDays *int `json:"server_logs_retention_days"`
+		// Sandbox execution mode ("required" or "off"). Persisted and applied on
+		// the next restart; the running process keeps its mode.
+		SandboxMode *string `json:"sandbox_mode"`
+		LLMRecord   *bool   `json:"llm_record"` // LLM recording switch (default off); takes effect immediately, no agent rebuild needed
 		// Web search. WebSearchEnabled/Backend toggle the tool + backend; BraveKey/TavilyKey/KeenableKey
 		// are optional — omit (null) to leave a stored key untouched, send "" to clear. The Keenable
 		// key is optional even when its backend is selected: empty uses the keyless public endpoint.
@@ -4874,6 +5254,34 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		if err := s.m.pg.SetSetting(settingTrafficRetentionDays, strconv.Itoa(*req.TrafficRetentionDays)); err != nil {
 			writeErr(w, 500, err.Error())
 			return
+		}
+	}
+	if req.ServerLogsRetentionDays != nil {
+		if *req.ServerLogsRetentionDays < 0 || *req.ServerLogsRetentionDays > maxServerLogRetentionDays {
+			writeErr(w, 400, fmt.Sprintf("server_logs_retention_days must be between 0 and %d", maxServerLogRetentionDays))
+			return
+		}
+		if err := s.m.pg.SetSetting(settingServerLogRetentionDays, strconv.Itoa(*req.ServerLogsRetentionDays)); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	if req.SandboxMode != nil {
+		mode := strings.ToLower(strings.TrimSpace(*req.SandboxMode))
+		if mode != sandbox.ModeRequired && mode != sandbox.ModeOff {
+			writeErr(w, 400, "sandbox_mode must be required or off")
+			return
+		}
+		if err := s.m.pg.SetSetting(SettingSandboxMode, mode); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		// The running process keeps its mode (it is read unsynchronized all over
+		// a task's lifetime); be explicit about that and about a downgrade.
+		if mode == sandbox.ModeOff {
+			log.Printf("[sandbox] !! sandbox_mode set to off from the settings page: agent commands will run on the panel after the next restart")
+		} else {
+			log.Printf("[sandbox] sandbox_mode set to required: it applies to tasks after the next restart")
 		}
 	}
 	if req.ConstraintsInjectPlanner != nil {
@@ -5035,7 +5443,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	out := s.settingsPayload()
+	out := s.settingsPayloadContext(r.Context())
 	if browserSync != "" {
 		out["browser_sync"] = browserSync
 	}
@@ -5573,10 +5981,98 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Provenance appendix (H5): what the run cost and touched. Every read is
+	// best-effort; a failed source is omitted rather than turning the report
+	// into an error or a false zero.
+	prov := &report.Provenance{}
+	if t.CreatedAt > 0 {
+		end := time.Now()
+		if lifecycle := t.lifecycleSnapshot(); lifecycle.CompletedAt > 0 {
+			end = time.Unix(lifecycle.CompletedAt, 0)
+		}
+		prov.WallTime = end.Sub(time.Unix(t.CreatedAt, 0))
+	}
+	if total, terr := t.Store.TokenTotal(); terr == nil {
+		prov.InputTokens, prov.OutputTokens = total.InputTokens, total.OutputTokens
+		prov.CacheReadTokens, prov.CacheWriteTokens = total.CacheReadTokens, total.CacheWriteTokens
+	} else {
+		prov.TokensUnavailable = true
+	}
+	prov.ToolStatsUnavailable = true
+	if s.m.pg != nil {
+		if models, merr := s.m.pg.TokenByModel(t.ID); merr == nil {
+			for _, m := range models {
+				prov.Models = append(prov.Models, m.Model)
+			}
+		}
+		if latency, lerr := s.m.pg.ToolLatencyStats(&t.ExpID, ""); lerr == nil {
+			prov.ToolStatsUnavailable = false
+			for _, l := range latency {
+				prov.ToolCalls += l.Calls
+				prov.ToolErrors += l.Errors
+			}
+		}
+		if servers, serr := s.m.pg.ListMCP(); serr == nil {
+			for _, m := range servers {
+				if !m.Enabled {
+					continue
+				}
+				state := "never connected"
+				switch {
+				case m.LastConnectOK != nil && *m.LastConnectOK:
+					state = "ok"
+				case m.LastConnectOK != nil && !*m.LastConnectOK:
+					state = "down"
+					if m.LastConnectErr != nil && strings.TrimSpace(*m.LastConnectErr) != "" {
+						state += " (" + firstLine(*m.LastConnectErr, 120) + ")"
+					}
+				}
+				prov.MCPHealth = append(prov.MCPHealth, m.Name+": "+state)
+			}
+		}
+	}
+	for _, d := range s.taskEgressDenials(taskID) {
+		prov.EgressDeniedHosts = append(prov.EgressDeniedHosts, d.Host)
+	}
+	if err := t.Store.PopulateFindingTrafficIDs(findings); err == nil && s.m.pg != nil {
+		for _, n := range findings {
+			// Bound evidence follows the same exclusion as the findings
+			// section: a finding triaged false-positive/duplicate/ignored
+			// (effective status, with the Quality row overriding the node
+			// snapshot) is not listed anywhere in the deliverable.
+			var payload struct {
+				Status string `json:"status"`
+			}
+			_ = json.Unmarshal(n.Payload, &payload)
+			status := payload.Status
+			if row, ok := quality[n.ID]; ok && strings.TrimSpace(row.Status) != "" {
+				status = row.Status
+			}
+			if db.FindingStatusInvalidatesGoal(status) {
+				continue
+			}
+			if n.TrafficCount == 0 {
+				continue
+			}
+			ft, ferr := s.m.pg.GetFindingTraffic(r.Context(), n.FindingID)
+			if ferr != nil {
+				continue
+			}
+			var ids []string
+			for _, b := range ft.Bindings {
+				if id := strings.TrimSpace(b.Snapshot.SourceTrafficID); id != "" {
+					ids = append(ids, id)
+				}
+			}
+			if len(ids) > 0 {
+				prov.BoundEvidence = append(prov.BoundEvidence, fmt.Sprintf("finding #%d: %s", n.ID, strings.Join(ids, ", ")))
+			}
+		}
+	}
 	md := report.Markdown(report.Input{
 		Title: t.Description, Goal: t.Goal, GeneratedAt: time.Now(),
 		AssetCounts: counts, Findings: findings, Coverage: ledger,
-		Quality: quality,
+		Quality: quality, Provenance: prov,
 	})
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 	w.WriteHeader(200)

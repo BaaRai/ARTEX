@@ -1,8 +1,10 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -19,20 +21,26 @@ func TestCreateGoalsNilTask(t *testing.T) {
 	}
 }
 
-// TestStartTaskEngineFailsTaskOnPlainTextDecomposer verifies end-to-end that
-// when the Goal Decomposer returns set_goals as plain text instead of a
-// structured tool call, startTaskEngine retries once, never materializes empty
-// or fallback goals, never starts the planner, and explicitly fails the task.
-func TestStartTaskEngineFailsTaskOnPlainTextDecomposer(t *testing.T) {
+// TestStartTaskEngineFallsBackToRawGoalOnPlainTextDecomposer verifies
+// end-to-end that when the Goal Decomposer returns set_goals as plain text
+// instead of a structured tool call, startTaskEngine retries once, then seeds
+// the operator's raw goal as the single goal instead of failing the task.
+func TestStartTaskEngineFallsBackToRawGoalOnPlainTextDecomposer(t *testing.T) {
 	skipWithoutDSN(t)
 	var (
 		mu    sync.Mutex
 		calls int
 	)
 	mockOpenAI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		calls++
-		mu.Unlock()
+		var bodyBytes []byte
+		if r.Body != nil {
+			bodyBytes, _ = io.ReadAll(r.Body)
+		}
+		if bytes.Contains(bodyBytes, []byte("set_goals")) {
+			mu.Lock()
+			calls++
+			mu.Unlock()
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"id":     "chatcmpl-test",
@@ -97,38 +105,38 @@ func TestStartTaskEngineFailsTaskOnPlainTextDecomposer(t *testing.T) {
 		t.Fatalf("expected exactly 2 decomposer calls (initial + 1 retry), got %d", gotCalls)
 	}
 
-	if st := task.lifecycleSnapshot().Status; st != "failed" {
-		t.Fatalf("expected in-memory task status failed, got %q", st)
+	if st := task.lifecycleSnapshot().Status; st == "failed" {
+		t.Fatalf("a contract miss must not fail the task, got %q", st)
 	}
 	stored, err := m.pg.GetTask(mustTaskID(t, task.ID))
 	if err != nil || stored == nil {
 		t.Fatalf("GetTask: %v %v", stored, err)
 	}
-	if stored.Status != "failed" {
-		t.Fatalf("expected persisted task status failed, got %q", stored.Status)
+	if stored.Status == "failed" {
+		t.Fatalf("a contract miss must not persist failed, got %q", stored.Status)
 	}
 
 	goals, err := task.Store.ListByKind(db.KindGoal, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(goals) != 0 {
-		t.Fatalf("expected 0 goal nodes materialized after contract failure, got %d", len(goals))
+	if len(goals) != 1 {
+		t.Fatalf("expected exactly the raw goal node after contract failure, got %d", len(goals))
+	}
+	var gp map[string]any
+	_ = json.Unmarshal(goals[0].Payload, &gp)
+	if txt, _ := gp["text"].(string); txt != task.Goal {
+		t.Fatalf("seeded goal = %q, want the raw goal %q", txt, task.Goal)
 	}
 
 	acts, _, err := task.Store.ActivityList(nil, 0, 200)
 	if err != nil {
 		t.Fatal(err)
 	}
-	foundErrAct := false
 	for _, a := range acts {
 		if a.Kind == "result" && a.IsError && strings.Contains(a.Summary, "Goal decomposition failed") {
-			foundErrAct = true
-			break
+			t.Fatalf("a contract miss must fall back to the raw goal, not emit a failure activity: %+v", a)
 		}
-	}
-	if !foundErrAct {
-		t.Fatalf("expected error activity describing goal decomposition failure, got %+v", acts)
 	}
 }
 

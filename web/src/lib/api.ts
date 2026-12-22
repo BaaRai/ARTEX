@@ -82,6 +82,7 @@ import type {
   LLMTask,
   MCPServer,
   MCPTool,
+  MCPToolOverride,
   MissingSkill,
   ModelTokenStat,
   NotificationChannel,
@@ -316,6 +317,7 @@ export type TaskEgressEntry = {
   resolved_ip: string;
   protocol: string;
   decision: string;
+  reason?: string;
   bytes: number;
 };
 
@@ -325,6 +327,13 @@ export type TaskEgressView = {
   cidrs: string[] | null;
   allow_rule_count: number;
   scope_error: string;
+  // Applied-vs-approved: fingerprints of the policy the runner is enforcing and
+  // of the scope the panel would hand it; in_sync is null when either is unknown.
+  approved_scope_fingerprint?: string;
+  applied_scope_fingerprint?: string;
+  applied_scope_at?: string;
+  scope_in_sync?: boolean | null;
+  applied_scope_error?: string;
   audit_written: boolean;
   audit_size: number;
   audit_mtime: string;
@@ -671,6 +680,7 @@ export const api = {
   taskScope: (id: string) => get<{ scope: TaskScopeRow[]; egress: TaskEgressGrant[] }>(`/tasks/${id}/scope`),
   // Enforced sandbox egress allowlist + recent proxy decisions of this task (degraded reads stay 200).
   taskEgress: (id: string) => get<TaskEgressView>(`/tasks/${id}/egress`),
+  taskEgressReconcile: (id: string) => post<{ ok: boolean }>(`/tasks/${id}/egress/reconcile`, { confirm: true }),
   // World model status, counters, calibration and latest surprises of this task (read-only, always 200).
   taskJepa: (id: string) => get<TaskJepaView>(`/tasks/${id}/jepa`),
   // Manually add one test scope row (kind=company/root_domain/subdomain/ip/cidr).
@@ -678,6 +688,17 @@ export const api = {
     post<TaskScopeRow>(`/tasks/${id}/scope`, { kind, value, reason }),
   // Delete one test scope row of this task.
   deleteTaskScope: (id: string, scopeId: number) => del<{ ok: boolean }>(`/tasks/${id}/scope/${scopeId}`),
+  // Approve pending scope rows in one request; the server revalidates each id.
+  approveTaskScopeBulk: (id: string, ids: number[]) =>
+    post<{
+      approved: number;
+      ids: number[];
+      failed: { id: number; error: string }[];
+      wakeup_failed?: boolean;
+      warning?: string;
+    }>(`/tasks/${id}/scope/approve`, {
+      ids,
+    }),
   // Intents / facts / findings of an asset within this task (for the coverage graph node drawer).
   taskAssetRefs: (id: string, assetId: number) => get<CoverageAssetRefs>(`/tasks/${id}/asset-refs?asset_id=${assetId}`),
 
@@ -1610,6 +1631,7 @@ export const api = {
   deleteMcpServer: (id: number) => del<{ deleted: number }>(`/mcp/${id}`),
   mcpTools: (id: number) => get<{ tools: MCPTool[] }>(`/mcp/${id}/tools`).then((r) => arr(r.tools)),
   refreshMcpServer: (id: number) => post<{ tools: MCPTool[] }>(`/mcp/${id}/refresh`, {}).then((r) => arr(r.tools)),
+  testMcpServer: (id: number) => post<{ ok: boolean; latency_ms: number; tools: MCPTool[] }>(`/mcp/${id}/test`, {}),
 
   // ---- asset sync (ScopeSentry data source) ----
   ssStatus: () =>
@@ -1683,9 +1705,23 @@ export const api = {
 
   // ---- visibility (MCP resource side) ---- (agent ids are strings per spec)
   resourceVisibility: (kind: string, id: number) =>
-    get<{ agents: string[] }>(`/visibility/${kind}/${id}`).then((r) => arr(r.agents)),
+    get<{ agents: string[]; tool_visibility?: MCPToolOverride[] }>(`/visibility/${kind}/${id}`).then((r) => ({
+      agents: arr(r.agents),
+      // Absent means the override read failed on the server; [] means there are
+      // no overrides. Keep the difference so the UI does not treat unknown as
+      // "everything allowed".
+      toolVisibility: r.tool_visibility === undefined ? null : arr(r.tool_visibility),
+    })),
   toggleVisibility: (agentId: string, kind: string, resourceId: number, visible: boolean) =>
     post<{ ok: boolean }>("/visibility/toggle", { agent_id: agentId, kind, resource_id: resourceId, visible }),
+  toggleMCPToolVisibility: (agentId: string, serverId: number, toolName: string, visible: boolean) =>
+    post<{ ok: boolean }>("/visibility/toggle", {
+      agent_id: agentId,
+      kind: "mcp",
+      resource_id: serverId,
+      tool_name: toolName,
+      visible,
+    }),
 
   // ---- visibility (Skill, by name) ----
   skillVisibility: (name: string) => get<{ agents: string[] }>(`/visibility/skill/${name}`).then((r) => arr(r.agents)),

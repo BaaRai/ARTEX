@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
@@ -18,6 +19,73 @@ import (
 	"github.com/Autumn-27/norma/skill"
 	actool "github.com/Autumn-27/norma/tool"
 )
+
+// lastToolRows keeps the most recent successful tools-table read for
+// ToolResolve. A transient DB error must not silently fall back to code
+// defaults that could re-enable tools the operator disabled.
+var lastToolRows struct {
+	sync.RWMutex
+	rows     []*db.Tool
+	gen      uint64
+	staleAll bool
+}
+
+func toolRowsGen() uint64 {
+	lastToolRows.RLock()
+	defer lastToolRows.RUnlock()
+	return lastToolRows.gen
+}
+
+func rememberToolRows(rows []*db.Tool) {
+	lastToolRows.Lock()
+	lastToolRows.rows = rows
+	lastToolRows.gen++
+	lastToolRows.staleAll = false
+	lastToolRows.Unlock()
+}
+
+func rememberToolRowsIfGen(rows []*db.Tool, gen uint64) {
+	lastToolRows.Lock()
+	if lastToolRows.gen == gen {
+		lastToolRows.rows = rows
+		lastToolRows.staleAll = false
+	}
+	lastToolRows.Unlock()
+}
+
+func cachedToolRows() []*db.Tool {
+	rows, _ := cachedToolRowsState()
+	return rows
+}
+
+func cachedToolRowsState() ([]*db.Tool, bool) {
+	lastToolRows.RLock()
+	defer lastToolRows.RUnlock()
+	return lastToolRows.rows, lastToolRows.staleAll
+}
+
+// refreshToolRowsCache re-reads the tools table after a successful write, so a
+// later read failure cannot serve the pre-write binding (a tool the operator
+// just disabled or unbound). If the refresh itself fails, the snapshot is
+// marked stale so fail-closed fallback does not reuse a stale enabled row.
+func refreshToolRowsCache(pg *db.DB) {
+	if pg == nil {
+		return
+	}
+	// Advance generation before reading so an in-flight ToolResolve or older
+	// refresh that started earlier cannot overwrite a newer snapshot.
+	lastToolRows.Lock()
+	lastToolRows.gen++
+	gen := lastToolRows.gen
+	lastToolRows.staleAll = true
+	lastToolRows.Unlock()
+	rows, err := pg.ListTools()
+	if err != nil {
+		log.Printf("[tools] failed to refresh the last known bindings after a write: %v", err)
+		return
+	}
+	rememberToolRowsIfGen(rows, gen)
+}
 
 // mcpUntrustedNote is appended to every MCP tool description: a one-line
 // prompt-injection defense carried by the tool itself, so it reaches the model
@@ -40,6 +108,10 @@ func mcpGateKey(name string) string {
 // capture is on) to add to EVERY agent's base list — the DB tools table then
 // filters them per-agent binding. Empty/nil → no host tools this run (capture off).
 func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context) ([]actool.CoreTool, map[string][]string), priv ExecPrivilege, browser *sharedBrowser, taskProxyFactory ...func(string) (*traffic.BrowserProxy, error)) {
+	wireAgentAugmentWithRegistry(pg, skillDir, hostTools, priv, browser, nil, taskProxyFactory...)
+}
+
+func wireAgentAugmentWithRegistry(pg *db.DB, skillDir string, hostTools func(context.Context) ([]actool.CoreTool, map[string][]string), priv ExecPrivilege, browser *sharedBrowser, activeMCP *activeMCPRegistry, taskProxyFactory ...func(string) (*traffic.BrowserProxy, error)) {
 	var taskBrowserProxy func(string) (*traffic.BrowserProxy, error)
 	for _, fn := range taskProxyFactory {
 		if fn != nil {
@@ -65,8 +137,9 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 		// and manages skills/MCP through platform tools instead). ---
 		var reg *skill.Registry
 		var closers []io.Closer
+		var mcpUnregisters []func()
 		serverTools := map[string][]string{} // server name → its tool names
-		var allNames, globalNames []string
+		var allNames, globalNames, deferredGlobal []string
 		globalSet := map[string]bool{}
 		if agentKey != "auto" {
 			if names, _ := pg.AgentSkillNames(a.ID); len(names) > 0 {
@@ -106,6 +179,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 			// deferred until that skill is invoked (regardless of direct visibility).
 			mcpIDs, _ := pg.AgentVisible(a.ID, "mcp")
 			want := idSet(mcpIDs)
+			mcpAllGen := activeMCP.SnapshotAllGen()
 			all, _ := pg.ListMCP()
 			for _, m := range all {
 				if !m.Enabled {
@@ -160,42 +234,146 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 					}
 				}
 				var cl mcpClient
+				// One hung server must not wedge a worker slot: bound the
+				// handshake and the tool listing, and close the client as soon
+				// as it cannot be used.
+				connectCtx, cancelConnect := context.WithTimeout(ctx, mcpConnectTimeout)
+				setupCtx, doneSetup, setupOK := activeMCP.WatchSetup(connectCtx, m.ID, m.UpdatedAt, mcpAllGen)
+				if !setupOK {
+					cancelConnect()
+					continue
+				}
 				if shared {
 					// A prepared shared-browser MCP is a narrowly scoped panel-owned
 					// client: it can only reach the run's authenticated loopback CDP
 					// endpoint, and every browser tool is wrapped by sharedBrowserTool.
-					cl, err = connectPreparedSharedBrowserMCP(ctx, dial, priv)
+					cl, err = connectPreparedSharedBrowserMCP(setupCtx, dial, priv)
 				} else {
-					cl, err = connectMCP(ctx, dial, priv)
+					cl, err = connectMCP(setupCtx, dial, priv)
 				}
+				doneSetup()
+				cancelConnect()
 				if err != nil {
-					logMCPFailure(m.Name, "connect", err)
-					_ = pg.UpdateMCPHealth(m.ID, false, "connect: "+err.Error())
+					if !activeMCP.IsStale(m.ID, m.UpdatedAt, mcpAllGen) {
+						logMCPFailure(m.Name, "connect", err)
+						_ = pg.UpdateMCPHealth(m.ID, false, "connect: "+err.Error())
+					}
 					continue
 				}
+				unregister, registered := activeMCP.Register(m.ID, m.UpdatedAt, mcpAllGen, cl)
+				if !registered {
+					continue
+				}
+				toolsCtx, cancelTools := context.WithTimeout(ctx, mcpConnectTimeout)
+				ts, err := cl.Tools(toolsCtx)
+				cancelTools()
+				if err != nil {
+					unregister()
+					_ = cl.Close()
+					if !activeMCP.IsStale(m.ID, m.UpdatedAt, mcpAllGen) {
+						handleMCPToolsListError(m, err, pg.UpdateMCPHealth, logMCPFailure, log.Printf)
+					}
+					continue
+				}
+				// Per-tool overrides are an operator decision on top of the
+				// server-level visibility: a tool explicitly turned off for this
+				// agent is never attached (default stays "all tools allowed").
+				// A failed read is NOT "no overrides": skip the server instead of
+				// re-enabling tools the operator disabled.
+				toolOverrides, overridesErr := pg.MCPToolVisibility(a.ID, m.ID)
+				if overridesErr != nil {
+					unregister()
+					_ = cl.Close()
+					logMCPFailure(m.Name, "tool visibility", overridesErr)
+					continue
+				}
+				if activeMCP.IsStale(m.ID, m.UpdatedAt, mcpAllGen) {
+					unregister()
+					revokeMCPCloser(cl)
+					continue
+				}
+				// Confirm the server row still carries the same name and revision
+				// that produced the tool names before attaching: a concurrent
+				// rename migrates denial keys from mcp__old__ to mcp__new__, so
+				// mixing names from one revision with overrides from another could
+				// attach an explicitly denied tool.
+				if curServers, rerr := pg.ListMCP(); rerr != nil {
+					unregister()
+					_ = cl.Close()
+					logMCPFailure(m.Name, "revision check", rerr)
+					continue
+				} else {
+					var cur *db.MCPServer
+					for _, cand := range curServers {
+						if cand.ID == m.ID {
+							cur = cand
+							break
+						}
+					}
+					if cur == nil || !cur.Enabled || cur.Name != m.Name || !cur.UpdatedAt.Equal(m.UpdatedAt) {
+						unregister()
+						revokeMCPCloser(cl)
+						log.Printf("[mcp] %s changed while assembling; skipping stale attachment", m.Name)
+						continue
+					}
+				}
+				mcpUnregisters = append(mcpUnregisters, unregister)
 				closers = append(closers, cl)
-				ts, err := cl.Tools(ctx)
-				if err != nil {
-					handleMCPToolsListError(m, err, pg.UpdateMCPHealth, logMCPFailure, log.Printf)
-					continue
-				}
 				_ = pg.UpdateMCPHealth(m.ID, true, "")
 				if shared {
 					ts = filterSharedBrowserTools(ts)
 				}
-				syncMCPToolCache(pg.SaveMCPTools, m, ts)
+				if cachedTools, cerr := pg.MCPToolsDetailed(m.ID); cerr != nil {
+					logMCPFailure(m.Name, "tool cache", cerr)
+				} else {
+					save := pg.SaveMCPTools
+					if !m.UpdatedAt.IsZero() {
+						// Fence the cache write on the revision assembly read:
+						// a late result for an old endpoint must not overwrite
+						// the new endpoint's cached tools.
+						revision := m.UpdatedAt
+						save = func(id int64, tools []db.MCPTool) error {
+							applied, serr := pg.SaveMCPToolsAt(id, revision, tools)
+							if serr == nil && !applied {
+								log.Printf("[mcp] %s changed while assembling; its tool cache is not overwritten", m.Name)
+							}
+							return serr
+						}
+					}
+					syncMCPToolCache(save, m.ID, cachedTools, ts)
+				}
+				// The server's initialize instructions are advisory context for the
+				// model; attach them to the first tool of the server (bounded) since
+				// the tool surface is the only prompt channel assembly owns.
+				serverInstructions := ""
+				if ic, ok := cl.(interface{ Instructions() string }); ok {
+					serverInstructions = strings.TrimSpace(ic.Instructions())
+				}
+				if len([]rune(serverInstructions)) > 4000 {
+					serverInstructions = string([]rune(serverInstructions)[:4000]) + "…"
+				}
+				firstTool := true
 				for _, t := range ts {
+					if allowed, explicit := toolOverrides[t.Name()]; explicit && !allowed {
+						continue
+					}
 					// MCP tools return target-influenced content (browser pages, remote
 					// analyses). Flag it in the description (cached prompt + on-demand
 					// schema) so the model treats their output as data, not instructions.
 					desc := t.Description() + mcpUntrustedNote
+					if firstTool && serverInstructions != "" {
+						desc = "[MCP server instructions] " + serverInstructions + "\n\n" + desc
+					}
+					firstTool = false
 					tool := t
 					if shared {
 						desc += sharedBrowserToolNote
 						tool = &sharedBrowserTool{CoreTool: t, b: browser, holder: browserHolder, label: browserLabel}
 					}
-					extra = append(extra, agent.DecorateTool(tool, desc, nil))
-					allNames = append(allNames, t.Name())
+					extra = append(extra, meterTool(agent.DecorateTool(tool, desc, nil), pg, t.Name(), a.Key, agent.RunInfoFrom(ctx)))
+					if mcpToolDeferred(m.EagerSchema, skillGated) {
+						allNames = append(allNames, t.Name())
+					}
 					if k := mcpGateKey(m.Name); k != "" {
 						serverTools[k] = append(serverTools[k], t.Name())
 					}
@@ -203,6 +381,11 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 						// directly visible and not gated → available from session start
 						globalNames = append(globalNames, t.Name())
 						globalSet[t.Name()] = true
+						if mcpToolDeferred(m.EagerSchema, skillGated) {
+							// Only withheld schemas belong in the prompt's deferred
+							// block; an eager tool is already in the prompt.
+							deferredGlobal = append(deferredGlobal, t.Name())
+						}
 					}
 					// skill-gated tools stay out of globalNames; unlocked via unlockSkill()
 				}
@@ -270,6 +453,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 				}
 				allNames = append(allNames, name)       // schema withheld from the prompt
 				globalNames = append(globalNames, name) // advertised in the deferred block
+				deferredGlobal = append(deferredGlobal, name)
 				globalSet[name] = true
 				if unlock != nil {
 					unlock.Add(name) // global deferred → callable from the start
@@ -278,6 +462,9 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 		}
 
 		cleanup := func() {
+			for _, unreg := range mcpUnregisters {
+				unreg()
+			}
 			for _, c := range closers {
 				_ = c.Close()
 			}
@@ -296,10 +483,11 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 		}
 		slices.Sort(allNames)
 		slices.Sort(globalNames)
+		slices.Sort(deferredGlobal)
 		def := agent.DeferredInfo{
 			SSRFVerificationGuidance: ssrfGuidance,
 			Deferred:                 allNames,
-			GlobalNames:              globalNames,
+			GlobalNames:              deferredGlobal,
 			Unlock:                   unlock,
 			UnlockSkill:              unlockSkill,
 			SkillIndex:               agent.SkillIndexBlock(skillNames),
@@ -314,6 +502,12 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 func logMCPFailure(name, stage string, err error) {
 	log.Printf("[mcp] %s %s failed: %q", name, stage, err.Error())
 }
+
+// mcpToolDeferred reports whether an MCP tool's schema is withheld from the
+// prompt: skill-gated tools always are (they are locked until the skill loads);
+// a directly visible tool follows its server's eager-schema flag (default off,
+// which is the pre-existing deferred behaviour).
+func mcpToolDeferred(eager, skillGated bool) bool { return skillGated || !eager }
 
 func idSet(ids []int64) map[int64]bool {
 	m := make(map[int64]bool, len(ids))
@@ -382,26 +576,47 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, trafficEnabled .
 	// without ever referencing a tool that isn't injected (§14.1/§14.2).
 	const bashInteractiveShellNote = "\n\nPrograms that need [interactive input] (msfconsole / interactive ssh login / REPLs like mysql, psql, python / password or yes/no prompts / nc reverse shells) must not use Bash (it has no stdin and would hang); open an interactive session with shell_open instead (and shell_close when done). One-shot, non-interactive commands still use Bash."
 	agent.SetToolResolve(func(ctx context.Context, agentKey string, tools []actool.CoreTool) []actool.CoreTool {
+		gen := toolRowsGen()
 		rows, err := pg.ListTools()
 		if err != nil {
-			log.Printf("[tools] failed to read tools table, passing through with code defaults: %v", err)
-			// Auto's base list is nil, and Norma reads nil as "use its own
-			// unconfined default tools". Keep it an empty list.
-			if tools == nil {
-				return []actool.CoreTool{}
-			}
-			if !agent.SandboxContextMissing(ctx) {
-				return tools
-			}
-			out := make([]actool.CoreTool, 0, len(tools))
-			for _, t := range tools {
-				switch t.Name() {
-				case "Bash", "WebFetch", "shell_open", "shell_write", "shell_close":
-					continue
+			if cached, staleAll := cachedToolRowsState(); cached != nil {
+				// Fail over to the last known bindings: code defaults could
+				// re-enable a tool the operator disabled. If a write happened
+				// whose refresh failed, treat cached rows as disabled so no
+				// newly disabled tool can be re-attached until a fresh read lands.
+				log.Printf("[tools] failed to read tools table, reusing the last known bindings (stale=%v): %v", staleAll, err)
+				if staleAll {
+					rows = make([]*db.Tool, len(cached))
+					for i, r := range cached {
+						cp := *r
+						cp.Enabled = false
+						rows[i] = &cp
+					}
+				} else {
+					rows = cached
 				}
-				out = append(out, t)
+			} else {
+				log.Printf("[tools] failed to read tools table, passing through with code defaults: %v", err)
+				// Auto's base list is nil, and Norma reads nil as "use its own
+				// unconfined default tools". Keep it an empty list.
+				if tools == nil {
+					return []actool.CoreTool{}
+				}
+				if !agent.SandboxContextMissing(ctx) {
+					return tools
+				}
+				out := make([]actool.CoreTool, 0, len(tools))
+				for _, t := range tools {
+					switch t.Name() {
+					case "Bash", "WebFetch", "shell_open", "shell_write", "shell_close":
+						continue
+					}
+					out = append(out, t)
+				}
+				return out
 			}
-			return out
+		} else {
+			rememberToolRowsIfGen(rows, gen)
 		}
 		byKey := make(map[string]*db.Tool, len(rows))
 		for _, t := range rows {
@@ -417,7 +632,7 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, trafficEnabled .
 			}
 			return meterTool(agent.DecorateTool(t, row.Description, schema), pg, row.Key, agentKey, runInfo)
 		}
-		out := tools[:0:0]
+		out := make([]actool.CoreTool, 0, len(tools))
 		for _, t := range tools {
 			t = diagnoseBashTool(t)
 			row, known := byKey[t.Name()]

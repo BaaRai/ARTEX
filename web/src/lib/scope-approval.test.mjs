@@ -311,6 +311,68 @@ test("malformed networks never cover or become covered", () => {
   );
 });
 
+test("one representative stays when two spellings cover each other", () => {
+  // A root and its wildcard each pass domainCovered against the other; without
+  // a representative both rows disappeared and nothing could be approved.
+  const rootFirst = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "root_domain", domain: "example.com" }),
+      row({ id: 2, kind: "subdomain", domain: "*.example.com" }),
+    ],
+    "7",
+  );
+  assert.deepEqual(
+    rootFirst.map((p) => p.value),
+    ["example.com"],
+  );
+  const subFirst = pendingScopeApprovals(
+    [
+      row({ id: 3, kind: "subdomain", domain: "*.example.com" }),
+      row({ id: 4, kind: "root_domain", domain: "example.com" }),
+    ],
+    "7",
+  );
+  assert.deepEqual(
+    subFirst.map((p) => p.value),
+    ["example.com"],
+  );
+  const subOnly = pendingScopeApprovals([row({ id: 5, kind: "subdomain", domain: "*.example.com" })], "7");
+  assert.deepEqual(
+    subOnly.map((p) => p.value),
+    ["*.example.com"],
+  );
+});
+
+test("an inherited broader domain does not hide an own-task pending row", () => {
+  const pending = pendingScopeApprovals(
+    [
+      row({ id: 1, task_id: 3, kind: "root_domain", domain: "example.com" }),
+      row({ id: 2, task_id: 7, kind: "subdomain", domain: "api.example.com" }),
+    ],
+    "7",
+  );
+  assert.deepEqual(
+    pending.map((p) => ({ value: p.value, inherited: p.inherited, ids: p.ids })),
+    [
+      { value: "example.com", inherited: true, ids: [] },
+      { value: "api.example.com", inherited: false, ids: [2] },
+    ],
+  );
+  // Equivalent grant spellings: the own-task row is the representative even
+  // when the inherited row is the broader root spelling.
+  const swapped = pendingScopeApprovals(
+    [
+      row({ id: 3, task_id: 7, kind: "subdomain", domain: "*.example.com" }),
+      row({ id: 4, task_id: 3, kind: "root_domain", domain: "example.com" }),
+    ],
+    "7",
+  );
+  assert.deepEqual(
+    swapped.map((p) => ({ value: p.value, inherited: p.inherited })),
+    [{ value: "*.example.com", inherited: false }],
+  );
+});
+
 test("host bits are masked consistently with scopeGrantCover", () => {
   const pending = pendingScopeApprovals(
     [
@@ -405,7 +467,7 @@ test("an approved trailing-dot root domain exact key clears an inherited copy", 
   assert.deepEqual(pending, []);
 });
 
-test("an approved root domain does not hide a pending subdomain", () => {
+test("an approved root domain covers a pending subdomain", () => {
   const pending = pendingScopeApprovals(
     [
       row({ id: 1, kind: "root_domain", domain: "example.com", approved_by_operator: true }),
@@ -413,10 +475,7 @@ test("an approved root domain does not hide a pending subdomain", () => {
     ],
     "7",
   );
-  assert.deepEqual(
-    pending.map((p) => p.value),
-    ["api.example.com"],
-  );
+  assert.deepEqual(pending, []);
 });
 
 test("default-denied overlap prevents a grant from covering other rows", () => {
@@ -680,4 +739,33 @@ test("an equivalent mapped IPv6 spelling is one cidr host", () => {
     kind: "cidr",
     value: "::ffff:192.0.2.1/128",
   });
+});
+
+test("domain containment de-duplicates the approval banner", () => {
+  const pending = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "root_domain", domain: "acme.test", approved_by_operator: true }),
+      row({ id: 2, kind: "subdomain", domain: "api.acme.test" }),
+      row({ id: 3, kind: "subdomain", domain: "deep.globex.test" }),
+      row({ id: 4, kind: "root_domain", domain: "globex.test" }),
+    ],
+    "7",
+  );
+  assert.deepEqual(
+    pending.map((p) => p.value),
+    ["globex.test"],
+  );
+});
+
+test("pending entries carry the own-task row ids for bulk approval", () => {
+  const pending = pendingScopeApprovals(
+    [
+      row({ id: 11, kind: "subdomain", domain: "api.acme.test" }),
+      row({ id: 12, kind: "subdomain", domain: "api.acme.test" }),
+      row({ id: 13, task_id: 3, kind: "subdomain", domain: "api.acme.test" }),
+    ],
+    "7",
+  );
+  assert.equal(pending.length, 1);
+  assert.deepEqual(pending[0].ids, [11, 12]);
 });

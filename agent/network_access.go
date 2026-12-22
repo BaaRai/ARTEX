@@ -19,6 +19,50 @@ import (
 // NetworkAccessRuleReader loads current block rules for a declaration, without DNS.
 type NetworkAccessRuleReader func(context.Context) ([]db.AssetInterceptRule, error)
 
+// allowRuleCovers reports whether an enabled grantable allow rule covers host
+// under the runtime export semantics: an exact_domain rule also covers its
+// subdomains once exported into the sandbox scope, so provenance must use
+// suffix matching for domain rules. IP hosts keep exact/CIDR matching.
+func allowRuleCovers(rules []db.AssetInterceptRule, host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if ip, err := netip.ParseAddr(h); err == nil {
+		for _, rule := range rules {
+			if !rule.Enabled {
+				continue
+			}
+			switch rule.Kind {
+			case "exact_ip":
+				if v, verr := netip.ParseAddr(strings.TrimSpace(rule.Pattern)); verr == nil && v.Unmap() == ip.Unmap() {
+					return true
+				}
+			case "cidr":
+				if p, perr := netip.ParsePrefix(strings.TrimSpace(rule.Pattern)); perr == nil {
+					if p.Addr().Is4In6() && p.Bits() >= 96 {
+						p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+					}
+					if p.Masked().Contains(ip.Unmap()) {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}
+	for _, rule := range rules {
+		if !rule.Enabled {
+			continue
+		}
+		if rule.Kind != "exact_domain" && rule.Kind != "domain_suffix" {
+			continue
+		}
+		v := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(rule.Pattern), "."))
+		if v != "" && (h == v || strings.HasSuffix(h, "."+v)) {
+			return true
+		}
+	}
+	return false
+}
+
 type networkScopeStore interface {
 	AddAgentScope(int64, string, string, string, string) (db.TaskScope, error)
 }
@@ -118,9 +162,41 @@ func declareNetworkAccess(ctx context.Context, taskID int64, store networkScopeS
 		result["next_action"] = "operator block rule applies; stop accessing this destination. Do not retry or resubmit network_access unless the operator explicitly changes the policy; changing the reason, address, tool, or proxy cannot override this denial. This is not a network fault"
 		return jsonResult(result)
 	}
-	if policy.HostInScope(target.Host) {
+	// An enabled operator allow rule widens the effective egress policy exactly
+	// like an approved scope row - but only the rule kinds the sandbox exports
+	// to the runtime policy. fuzzy_domain/fuzzy_ip are enforced by the target
+	// gate for HTTP tools, not at the socket layer, so they must not
+	// short-circuit the approval request.
+	allowRuleHit := false
+	allowRuleKnown := true
+	if info.NetworkAllowRules != nil {
+		allowRules, aerr := info.NetworkAllowRules(ctx)
+		if aerr != nil {
+			// The runtime scope may already include an allow rule, so a
+			// successful HostInScope below cannot be attributed to task scope.
+			allowRuleKnown = false
+		} else {
+			allowRuleHit = allowRuleCovers(allowRules, target.Host)
+		}
+	}
+	inScope := policy.HostInScope(target.Host)
+	if inScope || allowRuleHit {
 		result["status"] = "in_scope"
-		result["next_action"] = "execute task work; runtime IP checks still apply; this is not a connectivity test"
+		switch {
+		case allowRuleHit:
+			// Checked first: an allow rule can be folded into the policy's scope,
+			// so HostInScope alone cannot tell the two grants apart.
+			result["granted_by"] = "allow_rule"
+			result["next_action"] = "an operator allow rule grants this destination; execute task work - runtime IP checks still apply; this is not a connectivity test"
+		case allowRuleKnown:
+			result["granted_by"] = "task_scope"
+			result["next_action"] = "execute task work; runtime IP checks still apply; this is not a connectivity test"
+		default:
+			// Operator-approved grant, possibly opened by an allow rule that
+			// could not be read: do not claim a source that is not established.
+			result["granted_by"] = "operator_grant"
+			result["next_action"] = "an operator grant covers this destination; execute task work - runtime IP checks still apply; this is not a connectivity test"
+		}
 		return jsonResult(result)
 	}
 	if isSandboxProxy(taskID, target.Host) {

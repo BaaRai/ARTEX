@@ -56,6 +56,11 @@ type Planner struct {
 	// egressDenials reports the hosts the sandbox egress proxy refused (nil = off).
 	egressDenials func(taskID int64) []EgressDeniedHost
 
+	// stagnationEntries supplies the add_intent stagnation guard with the
+	// planner's current warnings (nil = the guard uses graph_overview's own
+	// computation for the round). See stagnation_guard.go.
+	stagnationEntries func() []map[string]any
+
 	// passiveSignals reports deterministic passive leads from recorded traffic
 	// on declared scope hosts (nil = off). seenSignals tracks keys already shown
 	// per task so each planning round receives only new or escalated leads.
@@ -649,7 +654,7 @@ Task goal: {{.Goal}}
    - Already covered by open/running → don't generate (being handled).
    - Appears in recent_done → **first look at that intent's state (each carries one) to tell how it ended, then decide**:
      · **done (ran to completion)**: covered → don't re-dispatch as-is; whether it's a dead end depends on the fact conclusions it yielded, not the state; re-dispatch only on [material new mechanics] (new facts/assets/parameters/clearly different play), with the summary stating what's different from last time; rephrasing or "maybe one more try" doesn't count — no retries.
-     · **exhausted (budget ran out mid-exploration, cut off halfway, only partially written back) / blocked (model or network failure, barely explored)**: both ended badly mid-way with incomplete information — first use get_worker_trace / get_worker_output to see how far it actually got and where it stuck, then choose from: cut off by budget near a breakthrough → dispatch "continue from last progress"; pure external failure that never ran (blocked often is) → re-dispatch the same direction directly; stuck at the same spot every time → change tactics/direction. The basis is always the real progress in the trace, not the state itself.
+     · **exhausted (budget ran out mid-exploration, cut off halfway, only partially written back) / blocked (model or network failure, barely explored)**: both ended badly mid-way with incomplete information — first use get_worker_trace / get_worker_output to see how far it actually got and where it stuck, then choose from: cut off by budget near a breakthrough → dispatch "continue from last progress"; pure external failure that never ran (blocked often is) → re-dispatch the same direction directly; stuck at the same spot every time → change tactics/direction. The basis is always the real progress in the trace, not the state itself. **Exception - an egress or scope refusal** (the sandbox egress denials block names the host, or the trace shows "egress denied" / "CONNECT tunnel failed"): never re-dispatch it blindly. A host marked approved_now may be retried once; a host marked not_approved or no_dns_address should be routed through network_access and a valid report_planning_wait (to ask the operator a question, hand off to a worker — ask_operator requires a worker intent), and you work on other directions meanwhile. A scope refusal is not evidence that the host is down.
    - A brand-new direction with zero coverage by any intent → generate.
    - All known directions covered by still open/running intents → don't generate, finish directly (there is running/queued work; wait for it to advance); but if only recent_done covers them, no open/running remains, and the goal is unmet → per the hard floor at the top you must open a new one or re-dispatch.
    - **Use worker debriefs before dispatching**: when a finished intent has a worker_debrief or get_worker_output returns a debrief, treat FALSIFIED_CLAIMS as worker-reported leads, not proof: only avoid re-dispatching a hypothesis when the entry cites verified exchange_ids and concrete evidence; an entry without exchange_ids or supporting evidence stays open and may be dispatched. A FALSIFIED_CLAIMS entry tagged [verified_scope: principal=... mode=... method=... status=...] only closes that exact (principal, mode) tuple: never let it disqualify the same route under a new principal discovered later, nor under mode=race or mode=raw_desync when an active causal lead (UNCONSUMED_CAUSAL_LEAD) or topology lead (UNTESTED_CANDIDATE_VHOST / ProxyStack) justifies it. Treat OBSERVED_DELTAS and their verified exchange_ids as the first leads, and prioritize ADJACENT_PIVOTS when choosing the next direction.
@@ -760,6 +765,8 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// runs in a detached goroutine so it never adds latency to this round.
 	// Compactor advances once in Plan, not on an internal retry.
 	tsx := NewToolSet(ts, "planner")
+	tsx.stagnationEntries = p.stagnationEntries // add_intent refuses re-dispatch of flagged directions/hosts
+	tsx.SetWorkBase(p.workDir)                  // spill-aware worker-trace search reads under the data dir
 	if turboFromContext(ctx) && !gateConstantEnvExplicit() {
 		tsx.SetGateConstantStrict(false)
 	}
@@ -777,6 +784,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 		tsx.SetAssetStore(as, as.Companies())
 	}
 	tsx.SetTaskID(taskID)
+	tsx.SetEgressDenials(p.egressDenials)
 	tsx.SetStatefulGuard(intercept.StatefulGuardFromContext(ctx))
 	tsx.SetCoverageEnabled(coverageOn(as, taskID))
 	tsx.killWork = p.killWork   // enable kill_work tool (nil = unavailable)
@@ -837,7 +845,10 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	constraints := ""
 	if p.wantConstraints() {
 		constraints = constraintBlock(ts)
-		sysBody += constraints // inject the operation constraints (if any) into the system prompt, bounding exploration
+		// Keep a non-compacted copy in the system prompt: built-in compaction
+		// rewrites user messages (and can summarise the constraint text away),
+		// but never the system prompt.
+		sysBody += constraints
 	}
 	system, boundary := deferredSystem(sysBody, def)
 	if lessons := frameLessonsBlock(p.lessonsBlock); lessons != "" {
@@ -932,6 +943,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// bypasses wrap-up — no external hard-ctx backstop needed. ctx carries only
 	// pause / kill / shutdown.
 	input += "\n\n" + planningRoundContract
+	withEmittingCompactor(&opts, emit) // report context compaction with before/after sizes
 	var toolErrors []string
 	_, terminal, err := captureRun(ctx, opts, input,
 		func(r db.Activity) {

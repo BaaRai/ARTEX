@@ -9,6 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -363,6 +366,22 @@ ON CONFLICT (exploration_id, src_id, rel, dst_id) DO NOTHING`, s.expID, from, re
 func (s *ExplorationStore) SetNodeState(id int64, state string) error {
 	_, err := s.db.Exec(`UPDATE exploration_nodes SET state=$1, blocked_reason=NULL, content_version=content_version+1 WHERE id=$2 AND exploration_id=$3`, state, id, s.expID)
 	return err
+}
+
+// RetireHint marks an active strategic hint as addressed (state 'consumed'), so
+// the planner stops listing it while the node stays in the graph for audit.
+// Returns false when the id is not an active hint of this exploration. The
+// reason is stored on the payload.
+func (s *ExplorationStore) RetireHint(id int64, reason string) (bool, error) {
+	res, err := s.db.Exec(`UPDATE exploration_nodes
+SET state='consumed', content_version=content_version+1,
+    payload = payload || jsonb_build_object('consumed_at', now()::text, 'consumed_reason', $2::text)
+WHERE id=$1 AND exploration_id=$3 AND kind='hint' AND state='active'`, id, reason, s.expID)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
 }
 
 // UpdateGoalPayload rewrites a goal node's payload text (and optional vulnclass);
@@ -915,6 +934,24 @@ WHERE exploration_id=$1 AND kind=$2 ORDER BY id DESC LIMIT $3`, s.expID, kind, l
 	return scanNodes(rows)
 }
 
+// ListByKindActive lists nodes of a kind that are still active (newest first):
+// the state filter runs before the limit so retired rows cannot crowd out older
+// active ones. An empty state counts as active, matching the readers that treat
+// only an explicit non-active state as retired.
+func (s *ExplorationStore) ListByKindActive(kind string, limit int) ([]*Node, error) {
+	if limit <= 0 {
+		limit = 500
+	}
+	rows, err := s.db.Query(`SELECT `+nodeCols+` FROM exploration_nodes
+WHERE exploration_id=$1 AND kind=$2 AND COALESCE(state,'') IN ('','active')
+ORDER BY id DESC LIMIT $3`, s.expID, kind, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanNodes(rows)
+}
+
 // ListByKindPage returns one newest-first page of nodes of a kind for reverse
 // pagination: up to `limit` nodes with id < `before` (before<=0 = the newest page).
 // hasMore reports whether still-older nodes exist, so a client (e.g. the worker
@@ -1006,14 +1043,14 @@ func (s *ExplorationStore) countByKindFiltered(kind, q string) (int, error) {
 }
 
 // CountFinishedIntents counts this exploration's intents in a terminal explored
-// state (done/blocked/exhausted) — graph_overview's done_intents_total, so the planner
-// knows recent_done_intents (capped at a recent window) is a truncated view and
-// stays cautious about "already tried" dedup. Excludes 'stopped' (killed/deleted),
-// matching exactly what recent_done_intents surfaces.
+// state (done/blocked/exhausted/stopped) — graph_overview's done_intents_total,
+// so the planner knows recent_done_intents (capped at a recent window) is a
+// truncated view and stays cautious about "already tried" dedup. Matches the
+// states recent_done_intents surfaces.
 func (s *ExplorationStore) CountFinishedIntents() (int, error) {
 	var n int
 	err := s.db.QueryRow(`SELECT COUNT(*) FROM exploration_nodes
-WHERE exploration_id=$1 AND kind='intent' AND state IN ('done','blocked','exhausted')`, s.expID).Scan(&n)
+WHERE exploration_id=$1 AND kind='intent' AND state IN ('done','blocked','exhausted','stopped')`, s.expID).Scan(&n)
 	return n, err
 }
 
@@ -1160,6 +1197,47 @@ func (s *ExplorationStore) EdgesTouching(ids []int64) ([]Edge, error) {
 	list, args := inListArgs(s.expID, ids)
 	return queryList(s.db, scanEdge, `SELECT src_id, rel, dst_id FROM exploration_edges
 WHERE exploration_id=$1 AND (src_id IN (`+list+`) OR dst_id IN (`+list+`))`, args...)
+}
+
+// YieldedNodeIDsBounded returns at most perIntent yielded destination IDs per
+// source intent plus the count of omitted IDs per intent, bounding both the SQL
+// result set and downstream serialization.
+func (s *ExplorationStore) YieldedNodeIDsBounded(fromIDs []int64, perIntent int) (map[int64][]int64, map[int64]int, error) {
+	if len(fromIDs) == 0 || perIntent <= 0 {
+		return nil, nil, nil
+	}
+	list, args := inListArgs(s.expID, fromIDs)
+	args = append(args, RelYields, perIntent)
+	relArg := len(args) - 1
+	capArg := len(args)
+	rows, err := s.db.Query(`
+WITH ranked AS (
+	SELECT src_id, dst_id,
+	       ROW_NUMBER() OVER (PARTITION BY src_id ORDER BY dst_id) AS rn,
+	       COUNT(*) OVER (PARTITION BY src_id) AS total
+	FROM exploration_edges
+	WHERE exploration_id=$1 AND rel=$`+strconv.Itoa(relArg)+` AND src_id IN (`+list+`)
+)
+SELECT src_id, dst_id, total FROM ranked WHERE rn <= $`+strconv.Itoa(capArg)+`
+ORDER BY src_id, dst_id`, args...)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	yields := map[int64][]int64{}
+	omitted := map[int64]int{}
+	for rows.Next() {
+		var srcID, dstID int64
+		var total int
+		if err := rows.Scan(&srcID, &dstID, &total); err != nil {
+			return nil, nil, err
+		}
+		yields[srcID] = append(yields[srcID], dstID)
+		if total > perIntent {
+			omitted[srcID] = total - perIntent
+		}
+	}
+	return yields, omitted, rows.Err()
 }
 
 func scanEdge(rows *sql.Rows) (Edge, error) {
@@ -1454,21 +1532,245 @@ WHERE id=$1 AND exploration_id=$2 AND kind='intent' AND state='running' AND uncl
 // gets ErrIntentClaimLost and nothing is written. ErrIntentStateConflict means
 // the claim is still the caller's but the intent left 'running' concurrently.
 func (s *ExplorationStore) SettleIntentClaim(id int64, token, state string) error {
+	return s.settleIntentClaimCounts(id, token, state, "", nil)
+}
+
+// settleIntentClaimCounts is SettleIntentClaim optionally merging write counts
+// into the payload in the same token-fenced update, so a stale count write can
+// never land on a newer run's settlement.
+func (s *ExplorationStore) settleIntentClaimCounts(id int64, token, state, blockedReason string, counts map[string]any) error {
 	terminal := state == "done" || state == "blocked" || state == "exhausted" || state == "stopped"
+	var countsJSON any
+	if counts != nil {
+		raw, err := json.Marshal(map[string]any{"write_counts": counts})
+		if err != nil {
+			return err
+		}
+		countsJSON = string(raw)
+	}
 	res, err := s.db.Exec(`UPDATE exploration_nodes
-SET state=$1, blocked_reason=NULL, content_version=content_version+1, completed_at = CASE WHEN $5 THEN now() ELSE NULL END, unclaim_token=NULL
-WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state='running' AND unclaim_token=$4`, state, id, s.expID, token, terminal)
+SET state=$1, blocked_reason=NULLIF($6,''), content_version=content_version+1, completed_at = CASE WHEN $5 THEN now() ELSE NULL END, unclaim_token=NULL,
+    payload = CASE WHEN $7::jsonb IS NULL THEN payload ELSE payload || $7::jsonb END
+WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state='running' AND unclaim_token=$4`, state, id, s.expID, token, terminal, blockedReason, countsJSON)
 	return s.settleIntentClaimResult(id, token, res, err)
+}
+
+// SettleIntentClaimWithCounts is SettleIntentClaim persisting the run's write
+// counts in the same fenced update.
+func (s *ExplorationStore) SettleIntentClaimWithCounts(id int64, token, state string, counts map[string]any) error {
+	return s.settleIntentClaimCounts(id, token, state, "", counts)
 }
 
 // SettleIntentClaimBlocked is the fenced counterpart of SetIntentBlockedReason:
 // it settles the running intent as blocked with reason under the same token
 // check as SettleIntentClaim.
 func (s *ExplorationStore) SettleIntentClaimBlocked(id int64, token, reason string) error {
+	return s.settleIntentClaimCounts(id, token, "blocked", reason, nil)
+}
+
+// SettleIntentClaimBlockedWithCounts is SettleIntentClaimBlocked persisting
+// the run's write counts in the same fenced update.
+func (s *ExplorationStore) SettleIntentClaimBlockedWithCounts(id int64, token, reason string, counts map[string]any) error {
+	return s.settleIntentClaimCounts(id, token, "blocked", reason, counts)
+}
+
+// IntentMessage is one operator message queued for an intent. It is stored in
+// the intent's payload so a process restart does not lose it. Messages stay
+// queued until the run that delivered them confirms their input is durably in
+// the intent transcript (AckIntentMessages), so a crash before that point
+// redelivers them after the claim lease expires; the transcript marker keeps
+// the redelivered instruction from being executed twice.
+type IntentMessage struct {
+	RequestID    string `json:"request_id"`
+	Message      string `json:"message"`
+	AgentMessage string `json:"agent_message,omitempty"`
+	QueuedAt     string `json:"queued_at,omitempty"`
+}
+
+// QueueIntentMessage appends an operator message to the intent's pending queue
+// (payload.pending_operator_messages). A message with the same request_id is
+// queued once: the request id is the client's idempotency token.
+func (s *ExplorationStore) QueueIntentMessage(id int64, msg IntentMessage) error {
+	raw, err := json.Marshal([]IntentMessage{msg})
+	if err != nil {
+		return err
+	}
 	res, err := s.db.Exec(`UPDATE exploration_nodes
-SET state='blocked', blocked_reason=NULLIF($1,''), completed_at=now(), unclaim_token=NULL
-WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state='running' AND unclaim_token=$4`, reason, id, s.expID, token)
-	return s.settleIntentClaimResult(id, token, res, err)
+SET payload = jsonb_set(payload, '{pending_operator_messages}',
+  COALESCE(payload->'pending_operator_messages','[]'::jsonb) || $3::jsonb)
+WHERE id=$1 AND exploration_id=$2 AND kind='intent' AND state='paused'
+  AND NOT EXISTS (
+    SELECT 1 FROM jsonb_array_elements(COALESCE(payload->'pending_operator_messages','[]'::jsonb)) m
+    WHERE m->>'request_id' = $4)`, id, s.expID, string(raw), msg.RequestID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		return nil
+	}
+	// Either the request_id was already queued (idempotent retry) or the intent
+	// is no longer paused and cannot accept a new message.
+	var alreadyQueued bool
+	if qerr := s.db.QueryRow(`SELECT EXISTS (
+  SELECT 1 FROM exploration_nodes n,
+    jsonb_array_elements(COALESCE(n.payload->'pending_operator_messages','[]'::jsonb)) m
+  WHERE n.id=$1 AND n.exploration_id=$2 AND n.kind='intent'
+    AND m->>'request_id' = $3
+)`, id, s.expID, msg.RequestID).Scan(&alreadyQueued); qerr != nil {
+		return qerr
+	}
+	if alreadyQueued {
+		return nil
+	}
+	return ErrIntentStateConflict
+}
+
+// IntentsWithPendingMessages lists every intent that still has queued
+// operator messages: paused intents (continued through the message path) and
+// open ones (a claim recovered from an expired running lease, whose next claim
+// folds the messages into its run). A replay must find all of them, not just the
+// newest page of paused intents.
+func (s *ExplorationStore) IntentsWithPendingMessages() ([]int64, error) {
+	rows, err := s.db.Query(`SELECT id FROM exploration_nodes
+WHERE exploration_id=$1 AND kind='intent' AND state IN ('paused','open')
+  AND jsonb_array_length(COALESCE(payload->'pending_operator_messages','[]'::jsonb)) > 0
+ORDER BY id`, s.expID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// PendingIntentMessages lists the intent's queued operator messages without
+// consuming them.
+func (s *ExplorationStore) PendingIntentMessages(id int64) ([]IntentMessage, error) {
+	var raw []byte
+	err := s.db.QueryRow(`SELECT COALESCE(payload->'pending_operator_messages','[]'::jsonb)
+FROM exploration_nodes WHERE id=$1 AND exploration_id=$2 AND kind='intent'`, id, s.expID).Scan(&raw)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []IntentMessage
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// AckIntentMessages removes delivered request ids from the intent's queued
+// operator messages, fenced on the running claim that owns the delivery. Only
+// the named ids are removed, so messages queued concurrently or left for a
+// later run stay pending. The caller invokes it only after the Worker's input
+// (with the matching transcript markers) is durably recorded; an expired claim
+// therefore redelivers the queue to the next run, whose transcript marker
+// suppresses input that was already recorded.
+func (s *ExplorationStore) AckIntentMessages(id int64, token string, requestIDs []string) error {
+	if len(requestIDs) == 0 {
+		return nil
+	}
+	res, err := s.db.Exec(`UPDATE exploration_nodes
+SET payload = CASE
+  WHEN payload ? 'pending_operator_messages' THEN jsonb_set(payload, '{pending_operator_messages}', COALESCE((
+    SELECT jsonb_agg(m ORDER BY ord)
+    FROM jsonb_array_elements(payload->'pending_operator_messages') WITH ORDINALITY AS x(m, ord)
+    WHERE NOT (COALESCE(m->>'request_id','') = ANY($3::text[]))
+  ), '[]'::jsonb))
+  ELSE payload
+END
+WHERE id=$1 AND exploration_id=$2 AND kind='intent'
+  AND state='running' AND unclaim_token=$4`, id, s.expID, requestIDs, token)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return fmt.Errorf("%w: acknowledge for intent %d rejected", ErrIntentClaimLost, id)
+	}
+	return nil
+}
+
+// FactDedupKey identifies one fact by the stable fields ingest compares.
+type FactDedupKey struct {
+	Summary string
+	Detail  string
+}
+
+// String is the set key callers use to dedupe (the same shape as the ingest key).
+func (k FactDedupKey) String() string { return k.Summary + "\x00" + k.Detail }
+
+// ExistingFactKeys returns which of the given facts already exist in this
+// exploration, using the (summary, detail) expression index instead of paging
+// the whole fact graph. Only keys that match a stored fact appear in the result.
+func (s *ExplorationStore) ExistingFactKeys(keys []FactDedupKey) (map[string]bool, error) {
+	out := map[string]bool{}
+	if len(keys) == 0 {
+		return out, nil
+	}
+	// Each key binds two parameters; stay well below PostgreSQL's 65535
+	// bind-parameter limit for large fact-only imports.
+	const existingFactBatchSize = 30000
+	for start := 0; start < len(keys); start += existingFactBatchSize {
+		batch := keys[start:min(start+existingFactBatchSize, len(keys))]
+		vals := make([]string, 0, len(batch))
+		args := make([]any, 0, 1+2*len(batch))
+		args = append(args, s.expID)
+		for _, k := range batch {
+			vals = append(vals, fmt.Sprintf("($%d,$%d)", len(args)+1, len(args)+2))
+			args = append(args, k.Summary, k.Detail)
+		}
+		rows, err := s.db.Query(`SELECT k.summary, k.detail
+FROM (VALUES `+strings.Join(vals, ",")+`) AS k(summary, detail)
+JOIN exploration_nodes n
+  ON n.exploration_id=$1 AND n.kind='fact'
+ AND artex_fact_digest(n.payload->>'summary') = artex_fact_digest(k.summary)
+ AND artex_fact_digest(COALESCE(n.payload->>'detail','')) = artex_fact_digest(k.detail)
+ AND n.payload->>'summary' = k.summary
+ AND COALESCE(n.payload->>'detail','') = k.detail`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var summary, detail string
+			if err := rows.Scan(&summary, &detail); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[FactDedupKey{Summary: summary, Detail: detail}.String()] = true
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+	}
+	return out, nil
+}
+
+// MergeIntentPayload merges fields into an intent's payload in one statement.
+// The engine uses it to persist per-run metadata (write counts) after the
+// claim has settled, without rewriting the payload the worker built.
+func (s *ExplorationStore) MergeIntentPayload(id int64, fields map[string]any) error {
+	if len(fields) == 0 {
+		return nil
+	}
+	raw, err := json.Marshal(fields)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`UPDATE exploration_nodes SET payload = payload || $3::jsonb
+WHERE id=$1 AND exploration_id=$2 AND kind='intent'`, id, s.expID, string(raw))
+	return err
 }
 
 // settleIntentClaimResult turns a fenced settle that matched no row into the
@@ -1524,17 +1826,23 @@ func (s *ExplorationStore) AppendActivity(a Activity) (int64, error) {
 }
 
 func (s *ExplorationStore) appendActivity(q queryRower, a Activity) (int64, error) {
+	id, _, err := s.appendActivityWithTime(q, a)
+	return id, err
+}
+
+func (s *ExplorationStore) appendActivityWithTime(q queryRower, a Activity) (int64, time.Time, error) {
 	metadata := a.Metadata
 	if len(metadata) == 0 {
 		metadata = json.RawMessage(`{}`)
 	}
 	var id int64
+	var createdAt time.Time
 	err := q.QueryRow(`
 INSERT INTO activity(exploration_id, node_id, worker, kind, tool, tool_use_id, is_error, summary, detail, metadata, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, main_seg)
 VALUES ($1,$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),NULLIF($6,''),$7,NULLIF($8,''),NULLIF($9,''),$10,$11,$12,$13,$14,$15)
-RETURNING id`, s.expID, a.NodeID, utf8Clean(a.Worker), utf8Clean(a.Kind), utf8Clean(a.Tool), utf8Clean(a.ToolUseID), a.IsError, utf8Clean(a.Summary), utf8Clean(a.Detail),
-		jsonbClean(metadata), a.InputTokens, a.OutputTokens, a.CacheReadTokens, a.CacheWriteTokens, a.MainSeg).Scan(&id)
-	return id, err
+RETURNING id, created_at`, s.expID, a.NodeID, utf8Clean(a.Worker), utf8Clean(a.Kind), utf8Clean(a.Tool), utf8Clean(a.ToolUseID), a.IsError, utf8Clean(a.Summary), utf8Clean(a.Detail),
+		jsonbClean(metadata), a.InputTokens, a.OutputTokens, a.CacheReadTokens, a.CacheWriteTokens, a.MainSeg).Scan(&id, &createdAt)
+	return id, createdAt, err
 }
 
 func (s *ExplorationStore) appendActivityCtx(ctx context.Context, tx *sql.Tx, a Activity) (int64, error) {
@@ -2640,6 +2948,175 @@ func scanTrace(rows *sql.Rows) ([]Activity, error) {
 
 const traceCols = `id, node_id, COALESCE(worker,''), COALESCE(kind,''), COALESCE(tool,''), is_error, COALESCE(summary,'')`
 
+// traceSearchCols adds the detail column: the keyword search must inspect how a
+// spilled tool output is referenced there.
+const traceSearchCols = traceCols + `, COALESCE(detail,'')`
+
+// Spilled-output search. An oversized tool output is stored in a spill file and
+// the activity detail keeps a head plus a "<persisted-output>...Full output
+// saved to  <absolute path> </persisted-output>" pointer. Searching only the
+// detail therefore misses matches that live in the spilled part. The pointer
+// text is derived from tool output (untrusted), so a file is read only when its
+// path is inside one of the caller-supplied spill roots, and the total bytes
+// read per search are bounded.
+const (
+	spillPointerClose        = " </persisted-output>"
+	spillPointerSavedMarker  = "Full output saved to  "
+	spillSearchCandidateMul  = 4
+	spillSearchMaxCandidates = 400
+	spillSearchMaxFileBytes  = 8 << 20
+	spillSearchByteBudget    = 64 << 20
+)
+
+// traceSearchBounds returns the SQL row cap, the extra spill-pointer predicate
+// and the order clause for a search. Without spill roots nothing changes. With
+// spill roots, inline keyword matches sort before pointer-only rows, then by
+// pointer presence and id: otherwise earlier spill candidates that turn out to
+// hold no keyword could fill the row cap and hide a later inline match.
+// qParam is the placeholder holding the ILIKE pattern in the search query.
+func traceSearchBounds(limit int, spill bool, alias, qParam string) (int, string, string) {
+	if !spill {
+		return limit, "", " ORDER BY " + alias + "id"
+	}
+	extra := limit * (spillSearchCandidateMul - 1)
+	if extra > spillSearchMaxCandidates {
+		extra = spillSearchMaxCandidates
+	}
+	n := limit + extra
+	ptr := alias + "detail LIKE '%<persisted-output>%'"
+	inline := "(" + alias + "summary ILIKE " + qParam + ` ESCAPE '\' OR ` + alias + "detail ILIKE " + qParam + ` ESCAPE '\')`
+	return n, ` OR ` + ptr, ` ORDER BY (CASE WHEN ` + inline + ` THEN 0 ELSE 1 END), (` + ptr + `), ` + alias + `id`
+}
+
+// spillPointerPath extracts the spill file path from a persisted-output notice.
+func spillPointerPath(detail string) string {
+	i := strings.Index(detail, "<persisted-output>")
+	if i < 0 {
+		return ""
+	}
+	rest := detail[i:]
+	j := strings.Index(rest, spillPointerSavedMarker)
+	if j < 0 {
+		return ""
+	}
+	rest = rest[j+len(spillPointerSavedMarker):]
+	if k := strings.Index(rest, spillPointerClose); k >= 0 {
+		return strings.TrimSpace(rest[:k])
+	}
+	return ""
+}
+
+// spillRootFor returns the trusted root containing path (the spill / run
+// directories of this task family), or "" when no root contains it. It is a
+// lexical check only; the caller must open the file through the returned root.
+func spillRootFor(path string, roots []string) string {
+	if path == "" || !filepath.IsAbs(path) {
+		return ""
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return ""
+	}
+	for _, root := range roots {
+		if strings.TrimSpace(root) == "" {
+			continue
+		}
+		r, err := filepath.Abs(root)
+		if err != nil {
+			continue
+		}
+		rel, err := filepath.Rel(r, abs)
+		if err != nil || rel == "." || filepath.IsAbs(rel) {
+			continue
+		}
+		if rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return r
+		}
+	}
+	return ""
+}
+
+// spillFileContains reports whether the bounded content of path contains
+// needle (already lower-cased), consuming the shared byte budget. The file is
+// opened through an os.Root anchored at the trusted root, so a symlink a worker
+// wrote inside its run directory cannot redirect the read outside the root.
+func spillFileContains(root, path, needle string, budget *int64) bool {
+	if budget == nil || *budget <= 0 || needle == "" || root == "" {
+		return false
+	}
+	rel, err := filepath.Rel(root, path)
+	if err != nil || rel == "." || filepath.IsAbs(rel) || rel == ".." ||
+		strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	anchored, err := os.OpenRoot(root)
+	if err != nil {
+		return false
+	}
+	defer anchored.Close()
+	// Open without blocking on a FIFO: a worker can swap a regular file for
+	// one between a stat and the open, and opening a FIFO with no writer
+	// would block past the budget (and past any caller cancellation). The
+	// opened handle must then be a regular file, which rejects the swapped
+	// entry without ever having blocked.
+	f, err := openSpillFile(anchored, rel)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	if info, serr := f.Stat(); serr != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	max := *budget
+	if max > spillSearchMaxFileBytes {
+		max = spillSearchMaxFileBytes
+	}
+	data, _ := io.ReadAll(io.LimitReader(f, max))
+	*budget -= int64(len(data))
+	return strings.Contains(strings.ToLower(string(data)), needle)
+}
+
+// scanTraceSearch reads search candidates (summary + detail) and keeps the
+// matches: summary/detail hits, plus, when spill roots are given, rows whose
+// spilled full output contains q. Order is preserved and at most limit rows
+// are returned.
+func scanTraceSearch(rows *sql.Rows, q string, limit int, spillRoots []string) ([]Activity, error) {
+	return scanTraceSearchBudget(rows, q, limit, spillRoots, nil)
+}
+
+// scanTraceSearchBudget is scanTraceSearch sharing a caller-owned remaining
+// byte budget across several searches, so one aggregate request stays within
+// spillSearchByteBudget in total. A nil budget gets a fresh one.
+func scanTraceSearchBudget(rows *sql.Rows, q string, limit int, spillRoots []string, budget *int64) ([]Activity, error) {
+	out := []Activity{}
+	if budget == nil {
+		b0 := int64(spillSearchByteBudget)
+		budget = &b0
+	}
+	lowerQ := strings.ToLower(q)
+	for rows.Next() {
+		var a Activity
+		var detail string
+		if err := rows.Scan(&a.ID, &a.NodeID, &a.Worker, &a.Kind, &a.Tool, &a.IsError, &a.Summary, &detail); err != nil {
+			return nil, err
+		}
+		switch {
+		case strings.Contains(strings.ToLower(a.Summary), lowerQ) || strings.Contains(strings.ToLower(detail), lowerQ):
+			out = append(out, a)
+		case len(spillRoots) > 0:
+			if path := spillPointerPath(detail); path != "" {
+				if root := spillRootFor(path, spillRoots); root != "" && spillFileContains(root, path, lowerQ, budget) {
+					out = append(out, a)
+				}
+			}
+		}
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out, rows.Err()
+}
+
 // ActivityTrace lists one work's steps (by intent/node id) for the trace tools:
 // summaries only (detail is lazy — fetch via ActivityByIDs). thinking/usage rows
 // are dropped so the caller sees the work's actions + observations, not the
@@ -2683,46 +3160,49 @@ func (s *ExplorationStore) ActivityTraceForTerminalIntent(nodeID int64, limit in
 // opt-in because detail is large (TOAST) and its trigram matches are expensive.
 func traceSearchWhere(alias string, includeDetail bool, placeholder string) string {
 	if includeDetail {
-		return fmt.Sprintf("(%ssummary ILIKE %s OR %sdetail ILIKE %s)", alias, placeholder, alias, placeholder)
+		return fmt.Sprintf("(%ssummary ILIKE %s ESCAPE '\\' OR %sdetail ILIKE %s ESCAPE '\\')", alias, placeholder, alias, placeholder)
 	}
-	return fmt.Sprintf("%ssummary ILIKE %s", alias, placeholder)
+	return fmt.Sprintf("%ssummary ILIKE %s ESCAPE '\\'", alias, placeholder)
 }
 
 // ActivityTraceSearch finds steps whose summary OR detail matches q
 // (case-insensitive), returning summaries only. nodeID != nil scopes to one work;
 // nil searches across ALL works (node_id IS NOT NULL — planner/main steps have no
 // node_id, so this cleanly means "worker traces"). thinking/usage rows dropped.
-func (s *ExplorationStore) ActivityTraceSearch(nodeID *int64, q string, limit int) ([]Activity, error) {
-	return s.ActivityTraceSearchContext(context.Background(), nodeID, q, limit)
+func (s *ExplorationStore) ActivityTraceSearch(nodeID *int64, q string, limit int, spillRoots ...string) ([]Activity, error) {
+	return s.ActivityTraceSearchContext(context.Background(), nodeID, q, limit, spillRoots...)
 }
 
 // ActivityTraceSearchContext is ActivityTraceSearch with a caller-controlled
 // context deadline for bounded tool searches.
-func (s *ExplorationStore) ActivityTraceSearchContext(ctx context.Context, nodeID *int64, q string, limit int) ([]Activity, error) {
-	return s.activityTraceSearch(ctx, nodeID, q, limit, true)
+func (s *ExplorationStore) ActivityTraceSearchContext(ctx context.Context, nodeID *int64, q string, limit int, spillRoots ...string) ([]Activity, error) {
+	return s.activityTraceSearch(ctx, nodeID, q, limit, true, spillRoots, nil)
 }
 
-func (s *ExplorationStore) activityTraceSearch(ctx context.Context, nodeID *int64, q string, limit int, includeDetail bool) ([]Activity, error) {
+func (s *ExplorationStore) activityTraceSearch(ctx context.Context, nodeID *int64, q string, limit int, includeDetail bool, spillRoots []string, budget *int64) ([]Activity, error) {
 	if limit <= 0 {
 		limit = 100
 	}
 	like := likeContains(q)
+	spill := len(spillRoots) > 0
 	var rows *sql.Rows
 	var err error
 	if nodeID != nil {
-		rows, err = s.db.QueryContext(ctx, `SELECT `+traceCols+`
+		sqlLimit, spillCond, orderBy := traceSearchBounds(limit, spill, "", "$3")
+		rows, err = s.db.QueryContext(ctx, `SELECT `+traceSearchCols+`
 FROM activity WHERE exploration_id=$1 AND node_id=$2 AND kind NOT IN ('thinking','usage')
-AND `+traceSearchWhere("", includeDetail, "$3")+` ORDER BY id LIMIT $4`, s.expID, *nodeID, like, limit)
+AND (`+traceSearchWhere("", includeDetail, "$3")+spillCond+`)`+orderBy+` LIMIT $4`, s.expID, *nodeID, like, sqlLimit)
 	} else {
-		rows, err = s.db.QueryContext(ctx, `SELECT `+traceCols+`
+		sqlLimit, spillCond, orderBy := traceSearchBounds(limit, spill, "", "$2")
+		rows, err = s.db.QueryContext(ctx, `SELECT `+traceSearchCols+`
 FROM activity WHERE exploration_id=$1 AND node_id IS NOT NULL AND kind NOT IN ('thinking','usage')
-AND `+traceSearchWhere("", includeDetail, "$2")+` ORDER BY id LIMIT $3`, s.expID, like, limit)
+AND (`+traceSearchWhere("", includeDetail, "$2")+spillCond+`)`+orderBy+` LIMIT $3`, s.expID, like, sqlLimit)
 	}
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	return scanTrace(rows)
+	return scanTraceSearchBudget(rows, q, limit, spillRoots, budget)
 }
 
 // ActivityTraceSearchForTerminalIntent is the scoped inherited search variant;
@@ -2759,30 +3239,34 @@ func (s *ExplorationStore) activityTraceSearchForTerminalIntent(ctx context.Cont
 
 // ActivityTraceSearchTerminalIntents searches inherited worker history without
 // exposing planner/main rows or work that is still open/running in the source.
-func (s *ExplorationStore) ActivityTraceSearchTerminalIntents(q string, limit int) ([]Activity, error) {
-	return s.ActivityTraceSearchTerminalIntentsContext(context.Background(), q, limit, true)
+func (s *ExplorationStore) ActivityTraceSearchTerminalIntents(q string, limit int, spillRoots ...string) ([]Activity, error) {
+	return s.ActivityTraceSearchTerminalIntentsContext(context.Background(), q, limit, true, spillRoots...)
 }
 
 // ActivityTraceSearchTerminalIntentsContext is ActivityTraceSearchTerminalIntents
 // with a caller-controlled context deadline and summary-only option.
-func (s *ExplorationStore) ActivityTraceSearchTerminalIntentsContext(ctx context.Context, q string, limit int, includeDetail bool) ([]Activity, error) {
+func (s *ExplorationStore) ActivityTraceSearchTerminalIntentsContext(ctx context.Context, q string, limit int, includeDetail bool, spillRoots ...string) ([]Activity, error) {
+	return s.activityTraceSearchTerminalIntents(ctx, q, limit, includeDetail, spillRoots, nil)
+}
+
+func (s *ExplorationStore) activityTraceSearchTerminalIntents(ctx context.Context, q string, limit int, includeDetail bool, spillRoots []string, budget *int64) ([]Activity, error) {
 	if limit <= 0 {
 		limit = 100
 	}
 	like := likeContains(q)
-	rows, err := s.db.QueryContext(ctx, `SELECT a.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''), COALESCE(a.tool,''), a.is_error, COALESCE(a.summary,'')
+	sqlLimit, spillCond, orderBy := traceSearchBounds(limit, len(spillRoots) > 0, "a.", "$2")
+	rows, err := s.db.QueryContext(ctx, `SELECT a.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''), COALESCE(a.tool,''), a.is_error, COALESCE(a.summary,''), COALESCE(a.detail,'')
 	FROM activity a
 	JOIN exploration_nodes n ON n.id=a.node_id AND n.exploration_id=a.exploration_id
 	WHERE a.exploration_id=$1 AND n.kind='intent'
 	  AND n.state IN ('done','blocked','exhausted','stopped')
 	  AND a.kind NOT IN ('thinking','usage')
-	  AND `+traceSearchWhere("a.", includeDetail, "$2")+`
-	ORDER BY a.id LIMIT $3`, s.expID, like, limit)
+	  AND (`+traceSearchWhere("a.", includeDetail, "$2")+spillCond+`)`+orderBy+` LIMIT $3`, s.expID, like, sqlLimit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	return scanTrace(rows)
+	return scanTraceSearchBudget(rows, q, limit, spillRoots, budget)
 }
 
 // AssetRef is a compact exploration node (intent/fact/finding) that references an
@@ -2872,29 +3356,34 @@ WHERE ea.asset_id = ANY($1::bigint[]) AND en.exploration_id = $2 AND en.kind IN 
 // exploration EXCEPT one node's own (excludeNodeID) — so a worker's
 // search_all_worker_traces doesn't return its own in-progress trace (which is
 // already in its context). excludeNodeID<=0 → no exclusion (searches all nodes).
-func (s *ExplorationStore) ActivityTraceSearchExcluding(excludeNodeID int64, q string, limit int) ([]Activity, error) {
-	return s.ActivityTraceSearchExcludingContext(context.Background(), excludeNodeID, q, limit, true)
+func (s *ExplorationStore) ActivityTraceSearchExcluding(excludeNodeID int64, q string, limit int, spillRoots ...string) ([]Activity, error) {
+	return s.ActivityTraceSearchExcludingContext(context.Background(), excludeNodeID, q, limit, true, spillRoots...)
 }
 
 // ActivityTraceSearchExcludingContext is ActivityTraceSearchExcluding with a
 // caller-controlled context deadline and summary-only option.
-func (s *ExplorationStore) ActivityTraceSearchExcludingContext(ctx context.Context, excludeNodeID int64, q string, limit int, includeDetail bool) ([]Activity, error) {
+func (s *ExplorationStore) ActivityTraceSearchExcludingContext(ctx context.Context, excludeNodeID int64, q string, limit int, includeDetail bool, spillRoots ...string) ([]Activity, error) {
+	return s.activityTraceSearchExcluding(ctx, excludeNodeID, q, limit, includeDetail, spillRoots, nil)
+}
+
+func (s *ExplorationStore) activityTraceSearchExcluding(ctx context.Context, excludeNodeID int64, q string, limit int, includeDetail bool, spillRoots []string, budget *int64) ([]Activity, error) {
 	if excludeNodeID <= 0 {
-		return s.activityTraceSearch(ctx, nil, q, limit, includeDetail)
+		return s.activityTraceSearch(ctx, nil, q, limit, includeDetail, spillRoots, budget)
 	}
 	if limit <= 0 {
 		limit = 100
 	}
 	like := likeContains(q)
-	rows, err := s.db.QueryContext(ctx, `SELECT `+traceCols+`
+	sqlLimit, spillCond, orderBy := traceSearchBounds(limit, len(spillRoots) > 0, "", "$3")
+	rows, err := s.db.QueryContext(ctx, `SELECT `+traceSearchCols+`
 FROM activity WHERE exploration_id=$1 AND node_id IS NOT NULL AND node_id <> $2
 AND kind NOT IN ('thinking','usage')
-AND `+traceSearchWhere("", includeDetail, "$3")+` ORDER BY id LIMIT $4`, s.expID, excludeNodeID, like, limit)
+AND (`+traceSearchWhere("", includeDetail, "$3")+spillCond+`)`+orderBy+` LIMIT $4`, s.expID, excludeNodeID, like, sqlLimit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	return scanTrace(rows)
+	return scanTraceSearchBudget(rows, q, limit, spillRoots, budget)
 }
 
 // ActivityByIDs loads full detail for specific step ids (the trace drill-down),

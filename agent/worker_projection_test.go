@@ -134,6 +134,57 @@ func TestWorkerIntentProjectionFiltersUnrelatedHostsAndShrinksContext(t *testing
 	}
 }
 
+func TestWorkerIntentProjectionPriorIntents(t *testing.T) {
+	ts := guardTaskStore(t)
+	tools := NewToolSet(ts, "worker")
+
+	priorID, err := ts.AddNode(db.KindIntent, map[string]any{"summary": "Probe the old upload route on https://api.alpha.test/upload"}, 5, "done", "planner", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	factID, err := ts.AddNode(db.KindFact, map[string]any{"summary": "old upload route leaked its version banner"}, 5, "confirmed", "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ts.Link(priorID, db.RelYields, factID); err != nil {
+		t.Fatal(err)
+	}
+	if err := ts.MergeIntentPayload(priorID, map[string]any{
+		"write_counts": map[string]any{"facts": 1, "assets": 0, "findings": 0, "total": 1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Finished work on another host stays out of the projection.
+	if _, err := ts.AddNode(db.KindIntent, map[string]any{"summary": "Probe /x on https://other.beta.test"}, 5, "blocked", "planner", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	intentID, err := ts.AddNode(db.KindIntent, map[string]any{"summary": "Test auth bypass on https://api.alpha.test/admin"}, 8, "running", "planner", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent, err := ts.GetNode(intentID)
+	if err != nil || intent == nil {
+		t.Fatalf("GetNode intent: %v", err)
+	}
+
+	proj := tools.buildWorkerIntentProjection(context.Background(), intent)
+	if len(proj.PriorIntents) != 1 {
+		t.Fatalf("expected one prior intent on the target host, got %+v", proj.PriorIntents)
+	}
+	prior := proj.PriorIntents[0]
+	if prior["id"] != priorID || prior["state"] != "done" {
+		t.Fatalf("unexpected prior intent entry: %+v", prior)
+	}
+	ys, _ := prior["yielded_ids"].([]int64)
+	if len(ys) != 1 || ys[0] != factID {
+		t.Fatalf("yielded ids not projected: %+v", prior)
+	}
+	if _, ok := prior["write_counts"]; !ok {
+		t.Fatalf("write counts not projected: %+v", prior)
+	}
+}
+
 func TestWorkerIntentProjectionFallbackWithoutHost(t *testing.T) {
 	ts := guardTaskStore(t)
 	tools := NewToolSet(ts, "worker")

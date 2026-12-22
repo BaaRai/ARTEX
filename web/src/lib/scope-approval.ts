@@ -8,6 +8,9 @@ export type ScopeApproval = {
   value: string;
   label: string;
   inherited: boolean;
+  // ids are the own-task scope rows this entry stands for (bulk approval takes
+  // them server-side and revalidates each). Empty for inherited-only entries.
+  ids: number[];
 };
 
 // hostMask returns the bare address of a single-host CIDR: IPv4 /32 or IPv6 /128.
@@ -350,6 +353,22 @@ function scopeGrantCovers(grants: ScopeNetwork[], pending: TaskScopeRow): boolea
   return pendingNet !== null && grants.some((grant) => networkContains(grant, pendingNet));
 }
 
+// domainCovered reports whether host is the same as, or a subdomain of, one of
+// domains: the egress allowlist matches suffixes, so the narrower row adds no
+// egress and must not clutter the approval banner.
+function domainCovered(host: string, domains: string[]): boolean {
+  const h = host.trim().toLowerCase().replace(/\.$/, "");
+  if (!h) return false;
+  return domains.some((d) => {
+    const grant = d
+      .trim()
+      .toLowerCase()
+      .replace(/^(\*\.|\.)/, "")
+      .replace(/\.$/, "");
+    return grant !== "" && (h === grant || h.endsWith(`.${grant}`));
+  });
+}
+
 // Egress is granted only by an approved, unexpanded row of THIS task (db/task_scope_egress.go),
 // or by a CIDR frozen there from an approved company grant (egress, as db.TaskEgressGrants
 // reports it); an approved row inherited from a source task grants nothing, so it must not
@@ -360,38 +379,118 @@ export function pendingScopeApprovals(
   egress: TaskEgressGrant[] = [],
 ): ScopeApproval[] {
   const ownTaskID = Number(taskId);
+  const grantOf = (value: string) =>
+    value
+      .trim()
+      .toLowerCase()
+      .replace(/^(\*\.|\.)/, "")
+      .replace(/\.$/, "");
   const approved = new Set<string>();
+  const approvedDomains = new Set<string>();
   const grants: ScopeNetwork[] = [];
   for (const row of rows) {
     if (row.task_id !== ownTaskID || row.approved_by_operator !== true || row.expanded === true) continue;
     const target = scopeApprovalTarget(row);
     if (!target) continue;
     approved.add(`${target.kind}:${target.value}`);
+    if (target.kind === "root_domain" || target.kind === "subdomain") {
+      approvedDomains.add(grantOf(target.value));
+    }
     if (row.kind !== "ip" && row.kind !== "cidr") continue;
     const grant = enforceableGrant(row.net ?? "");
     if (grant !== null) grants.push(grant);
   }
+  const approvedDomainCovers = (value: string) => {
+    let v = grantOf(value);
+    for (;;) {
+      if (approvedDomains.has(v)) return true;
+      const dot = v.indexOf(".");
+      if (dot < 0) return false;
+      v = v.slice(dot + 1);
+    }
+  };
   for (const entry of egress) {
     if (entry.kind !== "cidr") continue;
     const grant = enforceableGrant(entry.value);
     if (grant !== null) grants.push(grant);
   }
-  const seen = new Set<string>();
+  const byKey = new Map<string, ScopeApproval>();
   const pending: ScopeApproval[] = [];
   for (const row of rows) {
     if (row.approved_by_operator === true) continue;
     const target = scopeApprovalTarget(row);
     if (!target) continue;
     const key = `${target.kind}:${target.value}`;
-    if (approved.has(key) || scopeGrantCovers(grants, row) || seen.has(key)) continue;
-    seen.add(key);
-    pending.push({
+    const existing = byKey.get(key);
+    if (existing) {
+      if (row.task_id === ownTaskID) existing.ids.push(row.id);
+      continue;
+    }
+    if (approved.has(key) || scopeGrantCovers(grants, row)) continue;
+    if ((target.kind === "root_domain" || target.kind === "subdomain") && approvedDomainCovers(target.value)) continue;
+    const entry: ScopeApproval = {
       key,
       kind: target.kind,
       value: target.value,
       label: [row.domain, row.net, row.value, row.company_name].find(Boolean) ?? target.value,
       inherited: row.task_id !== ownTaskID,
-    });
+      ids: row.task_id === ownTaskID ? [row.id] : [],
+    };
+    byKey.set(key, entry);
+    pending.push(entry);
   }
-  return pending;
+  // Keep only the widest pending domain grant: a narrower row adds no egress
+  // once a broader one is in the banner, whichever order they arrived in.
+  // Two spellings of the same grant ("example.com" and "*.example.com") cover
+  // each other, so first keep one representative per canonical grant, the root
+  // row when both exist: otherwise both would be dropped and nothing shown.
+  const isApprovableRoot = (entry: ScopeApproval) =>
+    entry.kind === "root_domain" && grantOf(entry.value).split(".").length <= 2;
+  const representatives = new Map<string, ScopeApproval>();
+  for (const p of pending) {
+    if (p.kind !== "root_domain" && p.kind !== "subdomain") continue;
+    const grant = grantOf(p.value);
+    const current = representatives.get(grant);
+    if (
+      !current ||
+      (current.inherited && !p.inherited) ||
+      (current.inherited === p.inherited && current.kind === "subdomain" && isApprovableRoot(p)) ||
+      (current.inherited === p.inherited &&
+        current.kind === "root_domain" &&
+        !isApprovableRoot(current) &&
+        p.kind === "subdomain")
+    )
+      representatives.set(grant, p);
+  }
+  const kept = new Set(representatives.values());
+  const reps = [...representatives.values()];
+  // Index the representatives by canonical grant so coverage is a suffix walk
+  // (O(labels)) instead of comparing every pair: a banner with thousands of
+  // sibling domains would otherwise cost millions of comparisons per render.
+  // Own-task reps are indexed separately: an own-task entry is only covered by
+  // another own-task entry, since approving an inherited entry grants nothing.
+  const repByGrant = new Map<string, ScopeApproval>();
+  const ownRepByGrant = new Map<string, ScopeApproval>();
+  for (const rep of reps) {
+    if (rep.kind === "root_domain" && !isApprovableRoot(rep)) continue;
+    repByGrant.set(grantOf(rep.value), rep);
+    if (!rep.inherited) ownRepByGrant.set(grantOf(rep.value), rep);
+  }
+  const coveredBy = (value: string, index: Map<string, ScopeApproval>, self: ScopeApproval) => {
+    let v = grantOf(value);
+    for (;;) {
+      const other = index.get(v);
+      if (other && other !== self) return true;
+      const dot = v.indexOf(".");
+      if (dot < 0) return false;
+      v = v.slice(dot + 1);
+    }
+  };
+  return pending.filter((p) => {
+    if (p.kind !== "root_domain" && p.kind !== "subdomain") return true;
+    if (!kept.has(p)) return false;
+    // An own-task entry stays even when an inherited-only broader domain
+    // would cover it: approving the inherited entry grants nothing here.
+    return !coveredBy(p.value, p.inherited ? repByGrant : ownRepByGrant, p);
+  });
 }

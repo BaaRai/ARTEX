@@ -472,6 +472,13 @@ SELECT count(*) FROM inserted`, taskID, companyIDs, src, approvedByOperator, gra
 	if inserted != len(companyIDs) {
 		return fmt.Errorf("%w: one or more companies do not exist", ErrTaskCompanyNotFound)
 	}
+	// The rows promoted at creation carry the same provenance an operator
+	// approval records; without it the approval history reads as anonymous.
+	if _, err := tx.Exec(`
+UPDATE task_scope SET approved_by='task_create', approved_at=now(), promoted_from='task_create'
+WHERE task_id=$1 AND kind='company' AND approved_by_operator AND COALESCE(approved_by,'')=''`, taskID); err != nil {
+		return err
+	}
 
 	// Updating task_ids fires sync_task_asset_links, which first creates generic
 	// source rows. The provenance upsert must therefore run afterwards so the
@@ -848,7 +855,10 @@ func (d *DB) SetTerminalStatusGuarded(id int64, status, endReason string) (won b
 UPDATE tasks
    SET status = $1,
        completed_at = COALESCE(completed_at, now()),
-       end_reason = $3
+       end_reason = $3,
+       queued = false,
+       queued_at = NULL,
+       queue_mode = ''
  WHERE id = $2 AND status NOT IN ('done','failed','timeout')`, status, id, endReason)
 	if err != nil {
 		return false, err

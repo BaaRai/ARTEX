@@ -66,7 +66,7 @@ func factItemSchema() map[string]any {
 		"detail":            str("Details of this fact, including all related observations."),
 		"evidence":          str("One line of key evidence: the most proving output lines, copied verbatim from one tool output. Put the command and longer output in detail."),
 		"confidence":        str("observed (seen directly in output) | inferred (inferred from phenomena). Label negative conclusions honestly."),
-		"source":            map[string]any{"type": "string", "enum": factSources, "description": "where the content came from: target_response | tool_output | third_party_intel | operator_input | inference (default when omitted)"},
+		"source":            map[string]any{"type": "string", "enum": factSources, "description": "where the content came from: target_response | tool_output | third_party_intel | platform_environment | operator_input | inference (default when omitted)"},
 		"asset_ids":         map[string]any{"type": "array", "items": factAssetIDSchema(), "description": "Asset IDs explicitly involved in this fact. Use asset_ids as the canonical field; tested_asset_ids is accepted as an alias. If both are provided, they must name the same set. Do not infer IDs from the intent."},
 		"tested_asset_ids":  map[string]any{"type": "array", "items": factAssetIDSchema(), "description": "Compatibility alias for asset_ids, not an additional list. When both are provided their sets must match. Only include assets actually involved in this conclusion."},
 	}, "summary")

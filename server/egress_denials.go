@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/netip"
 	"sort"
 	"strconv"
@@ -34,6 +35,7 @@ func (s *Server) taskEgressDenials(taskID int64) []agent.EgressDeniedHost {
 	// approved now when that scope covers it, whichever of the two opened it.
 	// A read error marks nothing approved.
 	var grants []db.ScopeEgress
+	var blockedByCurrentRules func(host string) bool
 	if info, err := taskSandboxRunInfoChecked(s.m.pg, s.m.dir, id); err == nil {
 		for _, d := range info.ScopeDomains {
 			if host, ok := strings.CutPrefix(d, "="); ok && host != "" {
@@ -45,15 +47,52 @@ func (s *Server) taskEgressDenials(taskID int64) []agent.EgressDeniedHost {
 		for _, c := range info.ScopeCIDRs {
 			grants = append(grants, db.ScopeEgress{Kind: "cidr", Value: c})
 		}
+		// Approval feedback must reflect the block policy as it stands now, not
+		// the reason recorded when the refusal happened: a block the operator
+		// has since disabled must stop holding the host unapproved, and a
+		// newly enabled block must hold it back. When the current rules cannot
+		// be read, egressDenials keeps its historical-reason fallback.
+		readRules := info.NetworkAccessRules
+		if readRules == nil {
+			readRules = func(context.Context) ([]db.AssetInterceptRule, error) {
+				global, rerr := s.m.pg.ListAssetInterceptRules()
+				if rerr != nil {
+					return nil, rerr
+				}
+				block, _, rerr := s.m.pg.Assets().TaskInterceptRulesSplit(taskID)
+				if rerr != nil {
+					return nil, rerr
+				}
+				return append(global, block...), nil
+			}
+		}
+		if rules, rerr := readRules(context.Background()); rerr == nil {
+			blockedByCurrentRules = func(host string) bool {
+				var domains, ips []string
+				if _, perr := netip.ParseAddr(strings.Trim(host, "[]")); perr == nil {
+					ips = []string{host}
+				} else {
+					domains = []string{host}
+				}
+				_, _, hit := db.MatchAssetInterceptRules(rules, domains, ips, nil)
+				return hit
+			}
+		}
 	}
-	return egressDenials(entries, grants)
+	out := egressDenials(entries, grants)
+	if blockedByCurrentRules != nil {
+		for i := range out {
+			out[i].Approved = egressGranted(out[i].Host, grants) && !blockedByCurrentRules(out[i].Host)
+		}
+	}
+	return out
 }
 
 // egressDenials reduces the audit entries (oldest first) to the hosts whose
 // last decision is a deny or a resolve_failed and marks the ones the grants cover.
 func egressDenials(entries []sandbox.EgressLogEntry, grants []db.ScopeEgress) []agent.EgressDeniedHost {
 	type last struct {
-		decision, ts string
+		decision, reason, ts string
 	}
 	latest := map[string]last{}
 	for _, e := range entries {
@@ -63,15 +102,18 @@ func egressDenials(entries []sandbox.EgressLogEntry, grants []db.ScopeEgress) []
 		if !ok {
 			continue
 		}
-		latest[h] = last{decision: e.Decision, ts: e.TS}
+		latest[h] = last{decision: e.Decision, reason: e.Reason, ts: e.TS}
 	}
 	var out []agent.EgressDeniedHost
 	for h, l := range latest {
+		// An operator block rule outranks a scope grant: the host would be
+		// refused again, so it must not be advertised as approved_now.
+		approved := !strings.Contains(l.reason, sandbox.EgressReasonDenyRule) && egressGranted(h, grants)
 		switch l.decision {
 		case "deny":
-			out = append(out, agent.EgressDeniedHost{Host: h, LastDeny: l.ts, Approved: egressGranted(h, grants)})
+			out = append(out, agent.EgressDeniedHost{Host: h, LastDeny: l.ts, Approved: approved})
 		case sandbox.EgressDecisionResolveFailed:
-			out = append(out, agent.EgressDeniedHost{Host: h, LastDeny: l.ts, Approved: egressGranted(h, grants), Unresolved: true})
+			out = append(out, agent.EgressDeniedHost{Host: h, LastDeny: l.ts, Approved: approved, Unresolved: true})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -116,6 +158,11 @@ func egressGranted(host string, grants []db.ScopeEgress) bool {
 				} else {
 					continue
 				}
+			}
+			// A mapped prefix (::ffff:192.0.2.0/120) covers the native address
+			// it encodes; the runtime policy unmaps it the same way.
+			if p.Addr().Is4In6() && p.Bits() >= 96 {
+				p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
 			}
 			if p.Contains(ip.Unmap()) {
 				return true

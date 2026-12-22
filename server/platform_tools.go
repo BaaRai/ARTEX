@@ -416,7 +416,11 @@ func formatMCPStatus(servers []*db.MCPServer) string {
 		}
 		fmt.Fprintf(&b, "- %s [%s, %s, %d cached tools]: %s", m.Name, m.Transport, enabledWord(m.Enabled), len(m.Tools), status)
 		if m.LastConnectAt != nil {
-			fmt.Fprintf(&b, " (last attempt %s)", m.LastConnectAt.UTC().Format(time.RFC3339))
+			fmt.Fprintf(&b, " (last attempt %s", m.LastConnectAt.UTC().Format(time.RFC3339))
+			if m.LastConnectMs != nil {
+				fmt.Fprintf(&b, ", %dms", *m.LastConnectMs)
+			}
+			b.WriteString(")")
 		}
 		b.WriteByte('\n')
 	}
@@ -441,27 +445,33 @@ func enabledWord(b bool) string {
 // ---- MCP ----
 
 type mcpToolInput struct {
-	ID        int64           `json:"id"`
-	Name      string          `json:"name"`
-	Transport string          `json:"transport"`
-	Command   string          `json:"command"`
-	Args      json.RawMessage `json:"args"`
-	Env       json.RawMessage `json:"env"`
-	URL       string          `json:"url"`
-	Enabled   *bool           `json:"enabled"`
-	Insecure  *bool           `json:"insecure"`
+	ID             int64           `json:"id"`
+	Name           string          `json:"name"`
+	Transport      string          `json:"transport"`
+	Command        string          `json:"command"`
+	Args           json.RawMessage `json:"args"`
+	Env            json.RawMessage `json:"env"`
+	URL            string          `json:"url"`
+	Enabled        *bool           `json:"enabled"`
+	Insecure       *bool           `json:"insecure"`
+	TimeoutSeconds int             `json:"timeout_seconds"`
+	CACert         string          `json:"ca_cert"`
+	EagerSchema    *bool           `json:"eager_schema"`
 }
 
 func mcpSchema(withID bool) map[string]any {
 	props := map[string]any{
-		"name":      strParam("MCP server name"),
-		"transport": strParam("stdio | http / sse"),
-		"command":   strParam("launch command for stdio (e.g. npx)"),
-		"args":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "array of command arguments"},
-		"env":       map[string]any{"type": "object", "description": "environment variables {KEY:VALUE}"},
-		"url":       strParam("URL for http/sse"),
-		"enabled":   map[string]any{"type": "boolean", "description": "whether enabled (default true)"},
-		"insecure":  map[string]any{"type": "boolean", "description": "http: skip TLS certificate verification (set true for self-signed certificates, default false)"},
+		"name":            strParam("MCP server name"),
+		"transport":       strParam("stdio | http / sse"),
+		"command":         strParam("launch command for stdio (e.g. npx)"),
+		"args":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "array of command arguments"},
+		"env":             map[string]any{"type": "object", "description": "environment variables {KEY:VALUE}"},
+		"url":             strParam("URL for http/sse"),
+		"enabled":         map[string]any{"type": "boolean", "description": "whether enabled (default true)"},
+		"insecure":        map[string]any{"type": "boolean", "description": "http: skip TLS certificate verification (set true for self-signed certificates, default false)"},
+		"timeout_seconds": map[string]any{"type": "integer", "description": "call timeout in seconds (http/sse; default 120; on update 0 keeps the current value)"},
+		"ca_cert":         strParam("http/sse: PEM root CA to trust for an operator-owned endpoint (on update empty keeps the current value)"),
+		"eager_schema":    map[string]any{"type": "boolean", "description": "include this server's tool schemas in the prompt from the start (default false = deferred; on update omitted keeps the current value)"},
 	}
 	required := []string{"name", "transport"}
 	if withID {
@@ -480,10 +490,15 @@ func (a mcpToolInput) toDB() *db.MCPServer {
 	if a.Insecure != nil {
 		insecure = *a.Insecure
 	}
-	return &db.MCPServer{
+	m := &db.MCPServer{
 		ID: a.ID, Name: a.Name, Transport: a.Transport, Command: a.Command,
 		Args: a.Args, Env: a.Env, URL: a.URL, Enabled: enabled, Insecure: insecure,
+		TimeoutSeconds: a.TimeoutSeconds, CACert: a.CACert,
 	}
+	if a.EagerSchema != nil {
+		m.EagerSchema = *a.EagerSchema
+	}
+	return m
 }
 
 func (s *Server) toolCreateMCP() actool.CoreTool {
@@ -519,8 +534,73 @@ func (s *Server) toolUpdateMCP() actool.CoreTool {
 			if sandboxBlocksStdioMCP(a.toDB()) {
 				return actool.Errorf("stdio MCP runtime profiles must be configured by an administrator while ARTEX_SANDBOX=required; use the MCP management page to register the profile name"), nil
 			}
-			if _, err := s.m.pg.SaveMCP(a.toDB()); err != nil {
+			// Omitted values keep the stored configuration instead of clearing
+			// it: a timeout update must not drop an operator CA, disable eager
+			// schemas or reset the timeout to 120.
+			servers, err := s.m.pg.ListMCP()
+			if err != nil {
+				// Saving blind would write the defaults for every omitted field
+				// (timeout 120, no CA, deferred schemas) over the stored ones.
+				return actool.Errorf("cannot read the stored MCP configuration, so the update was not saved: " + err.Error()), nil
+			}
+			var stored *db.MCPServer
+			envOmitted := len(a.Env) == 0
+			for _, m := range servers {
+				if m.ID != a.ID {
+					continue
+				}
+				stored = m
+				if a.TimeoutSeconds <= 0 {
+					a.TimeoutSeconds = m.TimeoutSeconds
+				}
+				if strings.TrimSpace(a.CACert) == "" {
+					a.CACert = m.CACert
+				}
+				if a.EagerSchema == nil {
+					eager := m.EagerSchema
+					a.EagerSchema = &eager
+				}
+				break
+			}
+			if stored == nil {
+				return actool.Errorf(fmt.Sprintf("mcp does not exist: id=%d", a.ID)), nil
+			}
+			updated := a.toDB()
+			var configChanged bool
+			if envOmitted {
+				// Compare with stored Env carried over so an omitted env alone
+				// does not look like a destination change during a rename or
+				// timeout update. Only a real connection change requires
+				// explicit env so stored credentials are never sent elsewhere.
+				candidate := a.toDB()
+				candidate.Env = stored.Env
+				candidate.TimeoutSeconds = stored.TimeoutSeconds
+				destChanged := !sameMCPConnectionConfig(stored, candidate)
+				if destChanged && len(stored.Env) > 0 && string(stored.Env) != "{}" && string(stored.Env) != "null" {
+					return actool.Errorf("changing MCP connection settings (transport, url, command, or args) requires explicit env values so stored credentials are not sent to a new destination"), nil
+				}
+				a.Env = stored.Env
+				updated = a.toDB()
+				updated.AuthScheme = stored.AuthScheme
+				updated.AuthHeader = stored.AuthHeader
+				configChanged = !sameMCPConnectionConfig(stored, updated)
+			} else {
+				configChanged = !sameMCPConnectionConfig(stored, updated)
+			}
+			// Write only against the revision just read: preserved fields came
+			// from it, and writing them over a concurrent operator edit would
+			// silently undo that edit (an old CA or timeout).
+			applied, err := s.m.pg.SaveMCPAtResetting(updated, stored.UpdatedAt, configChanged)
+			if err != nil {
 				return actool.Errorf(err.Error()), nil
+			}
+			if !applied {
+				return actool.Errorf(fmt.Sprintf("mcp %d changed while it was being updated (another editor saved it); read it again and retry", a.ID)), nil
+			}
+			if !updated.Enabled {
+				s.activeMCP.RevokeThrough(a.ID, stored.UpdatedAt)
+			} else if configChanged {
+				s.activeMCP.RevokeThrough(a.ID, stored.UpdatedAt)
 			}
 			return actool.Text(fmt.Sprintf("mcp updated: id=%d", a.ID)), nil
 		})

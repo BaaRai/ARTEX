@@ -7,9 +7,13 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
+
+	"golang.org/x/net/idna"
 )
 
 // TaskScope is one row of a task's test scope — coverage scope, not enforced: it is
@@ -35,17 +39,55 @@ type TaskScope struct {
 	Reason             string `json:"reason,omitempty"`
 	Expanded           bool   `json:"expanded,omitempty"`
 	ApprovedByOperator bool   `json:"approved_by_operator"`
+	// Approval provenance: who promoted the row and when, and what promoted it
+	// (operator, turbo, task_create). Empty on rows never approved.
+	ApprovedBy   string     `json:"approved_by,omitempty"`
+	ApprovedAt   *time.Time `json:"approved_at,omitempty"`
+	PromotedFrom string     `json:"promoted_from,omitempty"`
 }
 
-// stripHostPort drops a trailing :port from a host:port / ip:port / [ipv6]:port
-// value, returning the bare host. Bare hosts, bare IPs (v4 or v6, whose colons make
-// them ambiguous), and anything not in host:port form are returned unchanged. Scope
-// is host/net based, so the port from a target like "10.0.188.136:3000" or
-// "api.example.com:8080" is simply discarded rather than baked into the key.
+// canonicalScopeDomain lowercases a scope host and converts it to its IDNA
+// A-label form, so a scope typed as "münchen.example" matches the ASCII asset a
+// scanner records. IP literals and invalid names are returned lowercased as-is.
+func canonicalScopeDomain(d string) string {
+	d = DomainKey(d)
+	if d == "" || net.ParseIP(d) != nil {
+		return d
+	}
+	if ascii, err := idna.Lookup.ToASCII(d); err == nil && ascii != "" {
+		return strings.ToLower(ascii)
+	}
+	return d
+}
+
+// stripHostPort drops a URL scheme/path or a trailing :port from a host value,
+// returning the bare host. Bare hosts, bare IPs (v4 or v6, whose colons make
+// them ambiguous), and anything not in host:port form are returned unchanged.
+// Scope is host/net based, so the port from a target like "10.0.188.136:3000"
+// or "api.example.com:8080" is simply discarded rather than baked into the key.
 func stripHostPort(v string) string {
 	v = strings.TrimSpace(v)
+	// A pasted URL is not host:port form: SplitHostPort would read "https" as
+	// the host and "//www.example.com:443/path" as the port.
+	if i := strings.Index(v, "://"); i > 0 {
+		if u, err := url.Parse(v); err == nil && u.Hostname() != "" {
+			return u.Hostname()
+		}
+	}
 	if host, _, err := net.SplitHostPort(v); err == nil {
 		return host
+	}
+	return v
+}
+
+// domainScopeHost normalizes a domain scope value typed by an operator: it
+// accepts a URL ("https://www.example.com/path"), a host:port or a bare host
+// and returns the bare host. Only domain rows use it: a CIDR value
+// legitimately contains "/".
+func domainScopeHost(v string) string {
+	v = stripHostPort(v)
+	if i := strings.IndexAny(v, "/?#"); i >= 0 {
+		v = v[:i]
 	}
 	return v
 }
@@ -122,13 +164,16 @@ DO UPDATE SET approved_by_operator = TRUE, source = 'manual', expanded = FALSE
 WHERE NOT task_scope.approved_by_operator OR task_scope.source <> 'manual' OR task_scope.expanded`
 		} else {
 			query = `
-INSERT INTO task_scope(task_id, kind, company_id, domain, net, value, source, reason, expanded, approved_by_operator)
-VALUES ($1,$2,$3,$4,$5::cidr,$6,$7,NULLIF($8,''),false,true)
+INSERT INTO task_scope(task_id, kind, company_id, domain, net, value, source, reason, expanded, approved_by_operator, approved_by, approved_at, promoted_from)
+VALUES ($1,$2,$3,$4,$5::cidr,$6,$7,NULLIF($8,''),false,true,'turbo',now(),'turbo')
 ON CONFLICT (task_id, kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(company_id,0), COALESCE(value,''))
 DO UPDATE SET
 	approved_by_operator = TRUE,
 	source = ` + turboPromotedSourceSQL("task_scope.source", "task_scope.approved_by_operator", "task_scope.expanded") + `,
-	expanded = FALSE
+	expanded = FALSE,
+	approved_by = COALESCE(NULLIF(task_scope.approved_by,''), 'turbo'),
+	approved_at = COALESCE(task_scope.approved_at, now()),
+	promoted_from = COALESCE(NULLIF(task_scope.promoted_from,''), 'turbo')
 WHERE NOT task_scope.approved_by_operator OR task_scope.expanded`
 		}
 	}
@@ -237,26 +282,119 @@ func (s *AssetStore) AddAutoScope(taskID int64, assetType, domain, rawURL, ip st
 // at task creation). AddAgentScope and AddAutoScope always leave it false.
 // The task_scope row and a company grant's egress snapshot commit together.
 func (s *AssetStore) AddOperatorScope(taskID int64, kind, value, reason string) (TaskScope, error) {
+	return s.AddOperatorScopeBy(taskID, kind, value, reason, "")
+}
+
+// AddOperatorScopeBy is AddOperatorScope recording who approved the row (the
+// authenticated operator), when, and that an operator promoted it. An empty
+// approver keeps the legacy behavior. The grant and its provenance commit in
+// one transaction, so a crash cannot leave an approved grant with no approver.
+func (s *AssetStore) AddOperatorScopeBy(taskID int64, kind, value, reason, approver string) (TaskScope, error) {
+	if strings.TrimSpace(approver) == "" {
+		return s.addOperatorScope(taskID, kind, value, reason)
+	}
 	if s.tx != nil {
-		if err := lockTaskRowForScopeWrite(s.tx, taskID); err != nil {
-			return TaskScope{TaskID: taskID, Kind: kind, Source: "manual", Reason: reason, ApprovedByOperator: true}, err
+		ts, changed, err := s.addOperatorScopeChanged(taskID, kind, value, reason)
+		if err != nil {
+			return ts, err
 		}
-		return s.addScopeInternal(taskID, kind, value, reason, "manual", true, false)
+		return s.recordScopeApprover(s.tx, taskID, ts, approver, changed)
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return TaskScope{TaskID: taskID, Kind: kind, Source: "manual", Reason: reason, ApprovedByOperator: true}, err
 	}
 	defer tx.Rollback() //nolint:errcheck
-	if err := lockTaskRowForScopeWrite(tx, taskID); err != nil {
-		return TaskScope{TaskID: taskID, Kind: kind, Source: "manual", Reason: reason, ApprovedByOperator: true}, err
-	}
 	scoped := &AssetStore{db: s.db, company: s.company, tx: tx}
-	ts, err := scoped.addScopeInternal(taskID, kind, value, reason, "manual", true, false)
+	ts, changed, err := scoped.addOperatorScopeChanged(taskID, kind, value, reason)
+	if err != nil {
+		return ts, err
+	}
+	ts, err = scoped.recordScopeApprover(tx, taskID, ts, approver, changed)
 	if err != nil {
 		return ts, err
 	}
 	return ts, tx.Commit()
+}
+
+// scopeRowQuerier is satisfied by *DB and *sql.Tx.
+type scopeRowQuerier interface {
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+// recordScopeApprover stamps the approver provenance on the just-upserted row
+// only when the write actually created or promoted it (changed=true). On a
+// no-op re-approval, return the stored nullable provenance as-is so legacy
+// unknown history is never backfilled with the repeating operator's identity.
+func (s *AssetStore) recordScopeApprover(q scopeRowQuerier, taskID int64, ts TaskScope, approver string, changed bool) (TaskScope, error) {
+	storedKind := hostPrefixKind(ts.Kind, ts.Net)
+	companyVal := int64(0)
+	if ts.CompanyID != nil {
+		companyVal = *ts.CompanyID
+	}
+	var id int64
+	var approvedAt sql.NullTime
+	var approvedBy, promotedFrom sql.NullString
+	var err error
+	if changed {
+		err = q.QueryRow(`UPDATE task_scope SET
+  approved_by=COALESCE(NULLIF(approved_by,''), $2),
+  approved_at=COALESCE(approved_at, now()),
+  promoted_from=COALESCE(NULLIF(promoted_from,''), 'operator')
+WHERE task_id=$1 AND kind=$3
+  AND COALESCE(domain,'')=COALESCE($4,'')
+  AND COALESCE(net::text,'')=COALESCE((NULLIF($5,'')::cidr)::text,'')
+  AND COALESCE(company_id,0)=$6
+  AND COALESCE(value,'')=COALESCE($7,'')
+RETURNING id, approved_at, approved_by, promoted_from`, taskID, approver, storedKind, ts.Domain, ts.Net, companyVal, ts.Value).Scan(&id, &approvedAt, &approvedBy, &promotedFrom)
+	} else {
+		err = q.QueryRow(`SELECT id, approved_at, approved_by, promoted_from
+FROM task_scope
+WHERE task_id=$1 AND kind=$2
+  AND COALESCE(domain,'')=COALESCE($3,'')
+  AND COALESCE(net::text,'')=COALESCE((NULLIF($4,'')::cidr)::text,'')
+  AND COALESCE(company_id,0)=$5
+  AND COALESCE(value,'')=COALESCE($6,'')`, taskID, storedKind, ts.Domain, ts.Net, companyVal, ts.Value).Scan(&id, &approvedAt, &approvedBy, &promotedFrom)
+	}
+	if err != nil {
+		return ts, err
+	}
+	ts.ID = id
+	if approvedAt.Valid {
+		t := approvedAt.Time
+		ts.ApprovedAt = &t
+	}
+	ts.ApprovedBy = approvedBy.String
+	ts.PromotedFrom = promotedFrom.String
+	return ts, nil
+}
+
+func (s *AssetStore) addOperatorScope(taskID int64, kind, value, reason string) (TaskScope, error) {
+	ts, _, err := s.addOperatorScopeChanged(taskID, kind, value, reason)
+	return ts, err
+}
+
+func (s *AssetStore) addOperatorScopeChanged(taskID int64, kind, value, reason string) (TaskScope, bool, error) {
+	if s.tx != nil {
+		if err := lockTaskRowForScopeWrite(s.tx, taskID); err != nil {
+			return TaskScope{TaskID: taskID, Kind: kind, Source: "manual", Reason: reason, ApprovedByOperator: true}, false, err
+		}
+		return s.addScopeInternalChanged(taskID, kind, value, reason, "manual", true, false)
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return TaskScope{TaskID: taskID, Kind: kind, Source: "manual", Reason: reason, ApprovedByOperator: true}, false, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if err := lockTaskRowForScopeWrite(tx, taskID); err != nil {
+		return TaskScope{TaskID: taskID, Kind: kind, Source: "manual", Reason: reason, ApprovedByOperator: true}, false, err
+	}
+	scoped := &AssetStore{db: s.db, company: s.company, tx: tx}
+	ts, changed, err := scoped.addScopeInternalChanged(taskID, kind, value, reason, "manual", true, false)
+	if err != nil {
+		return ts, false, err
+	}
+	return ts, changed, tx.Commit()
 }
 
 // lockTaskRowForScopeWrite takes the tasks row FOR KEY SHARE before an operator
@@ -323,21 +461,26 @@ WHERE task_id=$1
 }
 
 func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source string, approvedByOperator, allowTurbo bool) (TaskScope, error) {
+	ts, _, err := s.addScopeInternalChanged(taskID, kind, value, reason, source, approvedByOperator, allowTurbo)
+	return ts, err
+}
+
+func (s *AssetStore) addScopeInternalChanged(taskID int64, kind, value, reason, source string, approvedByOperator, allowTurbo bool) (TaskScope, bool, error) {
 	if source == "" {
 		source = "agent"
 	}
 	ts := TaskScope{TaskID: taskID, Kind: kind, Source: source, Reason: reason, ApprovedByOperator: approvedByOperator}
 	if taskID <= 0 {
-		return ts, fmt.Errorf("task_id is required")
+		return ts, false, fmt.Errorf("task_id is required")
 	}
 	value = strings.TrimSpace(value)
 	if value == "" {
-		return ts, fmt.Errorf("value must not be empty")
+		return ts, false, fmt.Errorf("value must not be empty")
 	}
 	switch kind {
 	case "company":
 		if s.company == nil {
-			return ts, fmt.Errorf("company store is not enabled")
+			return ts, false, fmt.Errorf("company store is not enabled")
 		}
 		var comp *Company
 		var err error
@@ -347,35 +490,35 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 			comp, err = s.company.GetCompanyByName(value)
 		}
 		if err != nil {
-			return ts, err
+			return ts, false, err
 		}
 		if comp == nil {
-			return ts, fmt.Errorf("company does not exist: %s (confirm with list_companies first, or create the company)", value)
+			return ts, false, fmt.Errorf("company does not exist: %s (confirm with list_companies first, or create the company)", value)
 		}
 		ts.CompanyID = &comp.ID
 	case "root_domain":
-		d := DomainKey(stripHostPort(value))
+		d := canonicalScopeDomain(domainScopeHost(value))
 		if strings.Contains(d, "=") {
-			return ts, fmt.Errorf("invalid root domain: %s", value)
+			return ts, false, fmt.Errorf("invalid root domain: %s", value)
 		}
 		root, _ := RootDomain(d)
 		if root == "" {
 			root = d
 		}
 		if root == "" {
-			return ts, fmt.Errorf("invalid root domain: %s", value)
+			return ts, false, fmt.Errorf("invalid root domain: %s", value)
 		}
 		ts.Domain = root
 	case "subdomain":
-		d := DomainKey(stripHostPort(value))
+		d := canonicalScopeDomain(domainScopeHost(value))
 		if d == "" || strings.Contains(d, "=") {
-			return ts, fmt.Errorf("invalid subdomain: %s", value)
+			return ts, false, fmt.Errorf("invalid subdomain: %s", value)
 		}
 		ts.Domain = d
 	case "exact_host":
 		d := DomainKey(stripHostPort(value))
 		if d == "" || net.ParseIP(d) != nil || strings.ContainsAny(d, "*= \t") || strings.HasPrefix(d, ".") || strings.Contains(d, "..") {
-			return ts, fmt.Errorf("invalid exact host: %s", value)
+			return ts, false, fmt.Errorf("invalid exact host: %s", value)
 		}
 		ts.Domain = d
 		ts.Kind = "exact_host"
@@ -384,12 +527,18 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 		if !strings.Contains(v, "/") {
 			v = ipToHostCIDR(stripHostPort(v))
 		}
+		// An IPv4-mapped IPv6 prefix is the same host space as IPv4: store the
+		// unmapped form so the operator grant and the scanner's IPv4 asset share
+		// one key.
+		if p, perr := netip.ParsePrefix(v); perr == nil && p.Addr().Is4In6() && p.Bits() >= 96 {
+			v = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96).String()
+		}
 		if v == "" {
-			return ts, fmt.Errorf("invalid ip/cidr: %s", value)
+			return ts, false, fmt.Errorf("invalid ip/cidr: %s", value)
 		}
 		_, ipnet, err := net.ParseCIDR(v)
 		if err != nil {
-			return ts, fmt.Errorf("invalid ip/cidr: %s", value)
+			return ts, false, fmt.Errorf("invalid ip/cidr: %s", value)
 		}
 		// Store the network, not the value as typed: the cidr cast rejects
 		// host bits right of the mask (192.168.1.10/24), as company scope
@@ -407,17 +556,17 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 	case "icp", "keyword":
 		parsed, err := ParseScopeInput(ScopeInput{Kind: kind, Value: value})
 		if err != nil {
-			return ts, err
+			return ts, false, err
 		}
 		ts.Value = parsed.Value
 	case "app":
 		pkg, err := NormalizeAndroidPackage(value)
 		if err != nil {
-			return ts, err
+			return ts, false, err
 		}
 		ts.Value = pkg
 	default:
-		return ts, fmt.Errorf("unsupported kind: %s (company/root_domain/subdomain/exact_host/ip/cidr/icp/keyword/app)", kind)
+		return ts, false, fmt.Errorf("unsupported kind: %s (company/root_domain/subdomain/exact_host/ip/cidr/icp/keyword/app)", kind)
 	}
 	operatorApproved := approvedByOperator
 	turboPromoted := false
@@ -425,7 +574,7 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 	if !approvedByOperator && allowTurbo {
 		var err error
 		if promote, err = s.shouldTurboPromote(taskID, ts); err != nil {
-			return ts, err
+			return ts, false, err
 		}
 	}
 	if promote {
@@ -438,7 +587,7 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 	if source == "agent" && !ts.ApprovedByOperator {
 		expanded, err := s.scopeExpansionTolerant(taskID, ts)
 		if err != nil {
-			return ts, err
+			return ts, false, err
 		}
 		ts.Expanded = expanded
 	}
@@ -450,29 +599,29 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 		// asking for the same host after every refresh (#1268). Drop a legacy
 		// cidr twin when an ip row already exists, and normalize the row that
 		// remains so later lookups see one approved single-host grant.
-		promoted, err := promoteSingleHostIP(s.execer(), taskID, ts.Net, ts.Source)
+		promoted, changed, err := promoteSingleHostIPDetailed(s.execer(), taskID, ts.Net, ts.Source)
 		if err != nil {
-			return ts, err
+			return ts, false, err
 		}
 		if promoted {
 			ts.Kind = "ip"
 			if turboPromoted {
 				if found, persistedSrc, persistedApproved, persistedExpanded, err := s.lookupTaskScope(ts, false); err != nil {
-					return ts, err
+					return ts, false, err
 				} else if found {
 					ts.Source = persistedSrc
 					ts.ApprovedByOperator = persistedApproved
 					ts.Expanded = persistedExpanded
 				}
 			}
-			return ts, nil
+			return ts, changed, nil
 		}
 	}
 	shouldSnapshotCompany := operatorApproved && ts.Kind == "company" && ts.CompanyID != nil
 	if turboPromoted && ts.Kind == "company" && ts.CompanyID != nil {
 		found, _, existingApproved, _, err := s.lookupTaskScope(ts, true)
 		if err != nil {
-			return ts, err
+			return ts, false, err
 		}
 		// Only snapshot when creating or newly promoting an eligible company link;
 		// do not refresh/expand an already-approved grant when the agent repeats it.
@@ -480,7 +629,7 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 	}
 	wrote, err := s.upsertTaskScopeResult(ts)
 	if err != nil {
-		return ts, err
+		return ts, false, err
 	}
 	// Read the row back after a Turbo write, and when the write changed nothing:
 	// a repeat of an entry that is already stored reports its stored state
@@ -488,7 +637,7 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 	// pending state of the insert that conflicted.
 	if turboPromoted || !wrote {
 		if found, persistedSrc, persistedApproved, persistedExpanded, err := s.lookupTaskScope(ts, false); err != nil {
-			return ts, err
+			return ts, false, err
 		} else if found {
 			ts.Source = persistedSrc
 			ts.ApprovedByOperator = persistedApproved
@@ -504,10 +653,10 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 			ex = s.tx
 		}
 		if err := snapshotCompanyEgress(ex, taskID, []int64{*ts.CompanyID}); err != nil {
-			return ts, fmt.Errorf("record company egress snapshot: %w", err)
+			return ts, wrote, fmt.Errorf("record company egress snapshot: %w", err)
 		}
 	}
-	return ts, nil
+	return ts, wrote, nil
 }
 
 // scopeExpansionTolerant classifies candidate with isScopeExpansion. When the
@@ -653,12 +802,34 @@ func (s *AssetStore) DeleteTaskScope(taskID, scopeID int64) (bool, error) {
 	return true, nil
 }
 
+// OperatorScopeTarget returns the (kind, value) an operator approval writes for
+// a scope row, or ok=false for kinds that never grant egress (icp, keyword,
+// app) or rows missing their key. The server derives it from the stored row, so
+// a bulk approval never trusts a client-supplied value.
+func OperatorScopeTarget(row TaskScope) (kind, value string, ok bool) {
+	switch row.Kind {
+	case "company":
+		if row.CompanyID != nil && *row.CompanyID > 0 {
+			return row.Kind, strconv.FormatInt(*row.CompanyID, 10), true
+		}
+	case "root_domain", "subdomain":
+		if row.Domain != "" {
+			return row.Kind, row.Domain, true
+		}
+	case "ip", "cidr":
+		if row.Net != "" {
+			return row.Kind, row.Net, true
+		}
+	}
+	return "", "", false
+}
+
 // ListTaskScope returns all scope rows for a task.
 func (s *AssetStore) ListTaskScope(taskID int64) ([]TaskScope, error) {
 	rows, err := s.scopeQuerier().Query(`
 SELECT ts.id, ts.kind, COALESCE(ts.company_id,0), COALESCE(c.name,''), COALESCE(ts.domain,''),
        COALESCE(ts.net::text,''), COALESCE(ts.value,''), ts.source, COALESCE(ts.reason,''), COALESCE(ts.expanded,false),
-       COALESCE(ts.approved_by_operator,false)
+       COALESCE(ts.approved_by_operator,false), COALESCE(ts.approved_by,''), ts.approved_at, COALESCE(ts.promoted_from,'')
 FROM task_scope ts
 LEFT JOIN companies c ON c.id=ts.company_id
 WHERE ts.task_id=$1 ORDER BY ts.id`, taskID)
@@ -670,7 +841,7 @@ WHERE ts.task_id=$1 ORDER BY ts.id`, taskID)
 	for rows.Next() {
 		var t TaskScope
 		var cid int64
-		if err := rows.Scan(&t.ID, &t.Kind, &cid, &t.CompanyName, &t.Domain, &t.Net, &t.Value, &t.Source, &t.Reason, &t.Expanded, &t.ApprovedByOperator); err != nil {
+		if err := rows.Scan(&t.ID, &t.Kind, &cid, &t.CompanyName, &t.Domain, &t.Net, &t.Value, &t.Source, &t.Reason, &t.Expanded, &t.ApprovedByOperator, &t.ApprovedBy, &t.ApprovedAt, &t.PromotedFrom); err != nil {
 			return nil, err
 		}
 		t.TaskID = taskID

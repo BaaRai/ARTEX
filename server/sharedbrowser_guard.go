@@ -7,12 +7,12 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/sandbox"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/google/uuid"
 )
@@ -24,14 +24,180 @@ const sharedBrowserToolNote = "\nThis browser is shared with the human operator,
 	"At a CAPTCHA, a \"verify you are human\" page, an email/SMS code or a 2FA prompt: do not try to solve or bypass it; " +
 	"call ask_operator (attach a screenshot) and the operator completes it in this same browser, then continue after their reply."
 
-// isSharedBrowserMCP reports whether an MCP row is the browser MCP the shared
-// browser takes over: the seeded "browser" server running Playwright MCP.
-func isSharedBrowserMCP(m *db.MCPServer) bool {
-	if m == nil || m.Name != browserMCPName || m.Transport != "stdio" {
+// playwrightMCPBinaries are the executable names the Playwright MCP is
+// installed as. Detection is by the executable, not by the row name (the name
+// is cosmetic and operators rename it), and never by a substring of the whole
+// command line: a shell or interpreter whose arguments merely mention
+// Playwright must not inherit the shared browser's exception to the
+// required-mode panel-stdio ban. The prepared-endpoint check below stays the
+// narrow gate for what the shared browser may actually connect to.
+var playwrightMCPBinaries = map[string]bool{
+	"playwright-mcp":        true,
+	"mcp-server-playwright": true,
+}
+
+// npxBooleanFlags are the npx switches that take no value. Any other flag seen
+// before the package operand may consume the next argument, so it is refused
+// instead of guessed.
+var npxBooleanFlags = map[string]bool{
+	"-y": true, "--yes": true, "-q": true, "--quiet": true,
+	"--no-install": true, "--ignore-existing": true,
+	"--prefer-offline": true, "--prefer-online": true, "--offline": true,
+	"-g": true, "--global": true, "--no": true, "--no-fund": true, "--no-audit": true,
+}
+
+// npxCommandFlags are npx's own options that change WHAT it executes. Once a
+// package operand was seen they must not be mistaken for the MCP's flags.
+var npxCommandFlags = map[string]bool{
+	"-c": true, "--call": true, "-p": true, "--package": true,
+	"--shell": true, "--shell-auto-fallback": true, "--script-shell": true,
+}
+
+// playwrightMCPValueFlags are Playwright MCP flags that take a separate value
+// token: the value must not be read as the executed command.
+var playwrightMCPValueFlags = map[string]bool{
+	"--browser": true, "--proxy-server": true, "--proxy-bypass": true,
+	"--cdp-endpoint": true, "--user-data-dir": true, "--executable-path": true,
+	"--storage-state": true, "--device": true, "--user-agent": true, "--caps": true,
+	"--config": true, "--allowed-origins": true, "--blocked-origins": true,
+	"--output-dir": true, "--secrets": true, "--init-script": true,
+	"--viewport-size": true, "--cdp-header": true,
+	"--timeout-action": true, "--timeout-navigation": true,
+	"--host": true, "--port": true,
+}
+
+// isPlaywrightMCPInvocation reports whether command is the Playwright MCP
+// executable, directly or through npx.
+func isPlaywrightMCPInvocation(command string, args []string) bool {
+	base := strings.ToLower(strings.TrimSuffix(filepath.Base(strings.TrimSpace(command)), ".exe"))
+	if playwrightMCPBinaries[base] {
+		return true
+	}
+	if base != "npx" {
 		return false
 	}
-	line := m.Command + " " + strings.Join(jsonStrSlice(m.Args), " ")
-	return strings.Contains(line, "playwright-mcp") || strings.Contains(line, "@playwright/mcp")
+	// npx installs the package operand (or the -p value) and then runs a
+	// command from it: `npx -p @playwright/mcp sh -c ...` installs Playwright
+	// but runs sh. Both the package and the executed command must be
+	// Playwright, or the panel-stdio exception would cover a shell.
+	pkg := ""
+	explicitPkg := false // came from -p/--package: npx needs a command operand
+	for i := 0; i < len(args); i++ {
+		a := strings.TrimSpace(args[i])
+		if pkg == "" {
+			switch {
+			case a == "-p" || a == "--package":
+				if i+1 >= len(args) {
+					return false
+				}
+				pkg = args[i+1]
+				explicitPkg = true
+				i++
+			case strings.HasPrefix(a, "--package="):
+				pkg = strings.TrimPrefix(a, "--package=")
+				explicitPkg = true
+			case strings.HasPrefix(a, "-"):
+				if !npxBooleanFlags[a] {
+					return false
+				}
+			case a != "":
+				pkg = a
+			}
+			continue
+		}
+		switch {
+		case a == "":
+		case a == "--":
+			// Everything after -- is what npx runs.
+			for _, rest := range args[i+1:] {
+				c := strings.ToLower(strings.TrimSuffix(filepath.Base(strings.TrimSpace(rest)), ".exe"))
+				if c == "" || strings.HasPrefix(c, "-") {
+					continue
+				}
+				return isPlaywrightPackageSpec(pkg) && playwrightMCPBinaries[c]
+			}
+			return false
+		case npxBooleanFlags[a]:
+			// An npx switch, not the command: keep looking for the operand.
+		case npxCommandFlags[a] || strings.HasPrefix(a, "--package=") || strings.HasPrefix(a, "--call=") ||
+			strings.HasPrefix(a, "--shell=") || strings.HasPrefix(a, "--script-shell="):
+			// An npx option after the package operand changes the
+			// executed command, so the package no longer proves it.
+			return false
+		case strings.HasPrefix(a, "-"):
+			// A flag passed to the MCP binary: the command is the
+			// package's own binary, so the package must be Playwright's.
+			if !isPlaywrightPackageSpec(pkg) {
+				return false
+			}
+			if playwrightMCPValueFlags[a] {
+				// Only a value token may be consumed: a following option
+				// (--package=evil) is npx's, and skipping it would hide it
+				// from the npx option check above.
+				if i+1 >= len(args) || strings.HasPrefix(strings.TrimSpace(args[i+1]), "-") {
+					return false
+				}
+				i++ // the value belongs to the MCP flag, not to npx
+			}
+		default:
+			// The first command operand is what npx actually runs.
+			return isPlaywrightPackageSpec(pkg) && playwrightMCPBinaries[strings.ToLower(a)]
+		}
+	}
+	if explicitPkg {
+		// `npx -p pkg` without a command runs nothing we can identify.
+		return false
+	}
+	return isPlaywrightPackageSpec(pkg)
+}
+
+// isPlaywrightPackageSpec matches @playwright/mcp or mcp-server-playwright,
+// optionally pinned to a registry version or dist-tag. URL, file, git and
+// alias specs are rejected before a suffix is stripped: they make npx install
+// something other than the Playwright package under that name.
+func isPlaywrightPackageSpec(spec string) bool {
+	name := strings.ToLower(strings.TrimSpace(spec))
+	if name == "" {
+		return false
+	}
+	base, version := name, ""
+	// For a scoped name the leading @ belongs to the name; the next @ starts
+	// the version or dist-tag.
+	if i := strings.Index(name[1:], "@"); i >= 0 {
+		base, version = name[:i+1], name[i+2:]
+		if !isRegistryVersionOrTag(version) {
+			return false
+		}
+	}
+	return base == "@playwright/mcp" || base == "mcp-server-playwright"
+}
+
+// isRegistryVersionOrTag accepts a registry version, semver range or dist-tag
+// token. URL/path/alias characters (":", "/", "\", whitespace, ...) are not
+// in the set, so "https://", "file:", "git+https:", "npm:" and "user/repo"
+// suffixes are refused.
+func isRegistryVersionOrTag(v string) bool {
+	if v == "" {
+		return false
+	}
+	for _, r := range v {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+		case strings.ContainsRune(".*^~<>=+_|-", r):
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// isSharedBrowserMCP reports whether an MCP row runs the Playwright browser MCP
+// the shared browser can take over (stdio only, whatever the row is named).
+func isSharedBrowserMCP(m *db.MCPServer) bool {
+	if m == nil || m.Transport != "stdio" {
+		return false
+	}
+	return isPlaywrightMCPInvocation(m.Command, jsonStrSlice(m.Args))
 }
 
 // browserMCPProxy reads the proxy that syncBrowserMCPProxy put on the row, and
@@ -351,11 +517,10 @@ func sharedBrowserArgNonEmpty(v any) bool {
 // blocks non-scope IPs, IMDS, loopback, RFC1918, non-scope domains, and
 // dangerous schemes like file:// or chrome://).
 func sandboxCheckBrowserInput(ctx context.Context, toolName string, raw json.RawMessage) error {
-	info, _ := agent.ResolveSandboxRunInfo(ctx)
-	policy, err := sandbox.NewEgressPolicy(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, nil)
-	if err != nil {
-		return fmt.Errorf("invalid task egress policy: %w", err)
-	}
+	// The same policy WebFetch enforces: block rules, mid-task scope refresh
+	// and fail-closed parsing. Building it from the raw run info used to drop
+	// the deny rules and the reload.
+	policy := agent.SandboxEgressPolicy(ctx)
 	urls := extractBrowserInputURLs(toolName, raw)
 	for _, u := range urls {
 		if err := policy.CheckURL(ctx, u); err != nil {
