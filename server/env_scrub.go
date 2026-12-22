@@ -10,6 +10,8 @@ import "os"
 // can carry credentials in their userinfo (http://user:pass@proxy:3128). The archive
 // store also captures ARTEX_ARCHIVE_S3_* credentials during New, before the scrub,
 // so the client can use them without passing them to agent child processes.
+// The optional knowledge embedder reads ARTEX_KNOWLEDGE_EMBEDDING_API_KEY and
+// ARTEX_KNOWLEDGE_EMBEDDING_URL at startup; the URL may carry userinfo.
 // NewManager also reads ARTEX_JEPA_TOKEN, the bearer token of the world model
 // service (jepa.FromEnv). telemetry.Init reads OTEL_EXPORTER_OTLP_HEADERS and
 // OTEL_EXPORTER_OTLP_TRACES_HEADERS, which usually carry the collector's

@@ -58,6 +58,9 @@ func TestSealedEnvironmentHandoff(t *testing.T) {
 		// The Bedrock gateway reads a bearer token and supports multiline headers.
 		"ARTEX_LLM_API_KEY":        "synthetic-gateway-token",
 		"ARTEX_LLM_CUSTOM_HEADERS": "X-Example-Secret: synthetic-header-value\nX-Example-Route: demo",
+		// The optional local embedding provider can also use a credentialed URL.
+		"ARTEX_KNOWLEDGE_EMBEDDING_API_KEY": "synthetic-embedding-token",
+		"ARTEX_KNOWLEDGE_EMBEDDING_URL":     "https://embeduser:embedpass@embedding.internal/v1",
 		// Proxy and endpoint URLs can carry credentials in their userinfo.
 		"ARTEX_LLM_PROXY":                    "http://proxyuser:proxypass@proxy.internal:3128",
 		"ARTEX_LLM_BASE_URL":                 "https://apiuser:apipass@llm.internal/v1",
