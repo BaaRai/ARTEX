@@ -28,3 +28,11 @@ func TestFeishuRateLimitIsRetryable(t *testing.T) {
 		t.Errorf("want a retryable error, got %v", err)
 	}
 }
+
+func TestFeishuOtherErrorCodesStayPermanent(t *testing.T) {
+	srv := capturePost(t, `{"code":19021,"msg":"sign match fail"}`, nil)
+	_, err := (feishuChannel{}).Send(context.Background(), map[string]any{"webhook": srv.URL}, singleMsg())
+	if err == nil || !IsPermanent(err) {
+		t.Errorf("a bad signature needs a config change, want a permanent error, got %v", err)
+	}
+}
