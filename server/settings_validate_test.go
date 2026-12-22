@@ -238,13 +238,32 @@ func TestPutSettingsStoreFailureKeepsGlobalProxy(t *testing.T) {
 	}
 	reset()
 	workers := s.m.Workers()
+	proxy, stored, err := pg.GetSetting(settingGlobalProxy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	active, err := pg.ActiveProxyPoolEntry()
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() {
 		reset()
 		if err := s.m.SetWorkers(workers); err != nil {
 			t.Errorf("restore workers: %v", err)
 		}
-		if err := s.m.SetGlobalProxy(""); err != nil {
-			t.Errorf("clear the global proxy: %v", err)
+		if active != nil {
+			if _, _, err := s.m.ActivateProxyPoolEntry(active.ID); err != nil {
+				t.Errorf("restore the active pool entry: %v", err)
+			}
+			return
+		}
+		if err := s.m.SetGlobalProxy(proxy); err != nil {
+			t.Errorf("restore the global proxy: %v", err)
+		}
+		if !stored {
+			if _, err := pg.Exec(`DELETE FROM settings WHERE key=$1`, settingGlobalProxy); err != nil {
+				t.Errorf("remove the global proxy setting: %v", err)
+			}
 		}
 	})
 	e, err := pg.CreateProxyPoolEntry("t-settings-atomic", "http://pool.example:3128", true)
