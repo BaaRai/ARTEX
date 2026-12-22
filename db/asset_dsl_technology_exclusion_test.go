@@ -27,14 +27,17 @@ func TestQueryDSLTechnologyExclusionIsFuzzy(t *testing.T) {
 	}
 	nginx := insert("nginx", []string{"PHP", "Nginx:1.18.0"})
 	apache := insert("apache", []string{"Apache HTTP Server:2.4.57"})
+	unknown := insert("unknown", []string{})
 
 	for _, c := range []struct {
 		clause string
 		want   []int64
 	}{
 		{"technology=nginx", []int64{nginx}},
-		{"technology!=nginx", []int64{apache}},
-		{"tech!=Nginx:1.18.0", []int64{apache}},
+		{"technology!=nginx", []int64{apache, unknown}},
+		{"technology!=nginx AND technology!=apache", []int64{unknown}},
+		{"technology==nginx", []int64{}},
+		{"tech!=Nginx:1.18.0", []int64{apache, unknown}},
 	} {
 		got, err := assets.QueryDSL("domain="+marker+" AND "+c.clause, "service", 0, 50, 0)
 		if err != nil {
