@@ -170,13 +170,13 @@ export default function NotifyPage() {
     return out;
   }
 
-  function buildFilter(): NotificationFilter {
+  function buildFilter(taskIDs: number[], assetIDs: number[]): NotificationFilter {
     return {
       min_severity: form.minSeverity || undefined,
       vulnclass_include: parseKeywords(form.includeText),
       vulnclass_exclude: parseKeywords(form.excludeText),
-      task_ids: parseIDs(form.taskIDsText),
-      asset_ids: parseIDs(form.assetIDsText),
+      task_ids: taskIDs,
+      asset_ids: assetIDs,
       on_status_change: form.onStatusChange,
     };
   }
@@ -211,6 +211,12 @@ export default function NotifyPage() {
       toast.error(t("Please fill in a channel name"));
       return;
     }
+    const taskIDs = parseIDs(form.taskIDsText);
+    const assetIDs = parseIDs(form.assetIDsText);
+    if (!taskIDs || !assetIDs) {
+      toast.error(t("Task and asset IDs must be whole numbers separated by commas or spaces"));
+      return;
+    }
     save.mutate({
       id: editing ? editing.id : null,
       payload: {
@@ -219,7 +225,7 @@ export default function NotifyPage() {
         mode: form.mode,
         enabled: form.enabled,
         config: buildConfig(),
-        filter: buildFilter(),
+        filter: buildFilter(taskIDs, assetIDs),
         rate_per_min: form.ratePerMin.trim() === "" ? undefined : Number(form.ratePerMin),
       },
     });

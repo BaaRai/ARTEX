@@ -2298,6 +2298,7 @@
   "Target noise": "Noise target",
   "Target URL": "URL target",
   "Task": "Tugas",
+  "Task and asset IDs must be whole numbers separated by commas or spaces": "ID tugas dan aset harus berupa bilangan bulat yang dipisahkan koma atau spasi",
   "Task {id}": "Tugas {id}",
   "Task {id} was deleted, archived, or does not exist": "Tugas {id} telah dihapus, diarsipkan, atau tidak ada",
   "Task #{id}": "Tugas #{id}",

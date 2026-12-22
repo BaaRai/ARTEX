@@ -2298,6 +2298,7 @@
   "Target noise": "目標請求強度",
   "Target URL": "目標 URL",
   "Task": "任務",
+  "Task and asset IDs must be whole numbers separated by commas or spaces": "任務 ID 和資產 ID 必須是整數，以逗號或空格分隔",
   "Task {id}": "任務 {id}",
   "Task {id} was deleted, archived, or does not exist": "任務 {id} 已刪除、已歸檔或不存在",
   "Task #{id}": "任務 #{id}",

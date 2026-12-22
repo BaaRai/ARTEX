@@ -2298,6 +2298,7 @@
   "Target noise": "Ruído de destino",
   "Target URL": "URL de destino",
   "Task": "Tarefa",
+  "Task and asset IDs must be whole numbers separated by commas or spaces": "Os IDs de tarefas e ativos devem ser números inteiros separados por vírgulas ou espaços",
   "Task {id}": "Tarefa {id}",
   "Task {id} was deleted, archived, or does not exist": "A tarefa {id} foi excluída, arquivada ou não existe",
   "Task #{id}": "Tarefa #{id}",
