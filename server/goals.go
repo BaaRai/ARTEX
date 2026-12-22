@@ -132,22 +132,14 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 	if mode != "bootstrap" {
 		mode = "resume"
 	}
-	s.concMu.Lock()
-	defer s.concMu.Unlock()
-	// Delete installs its barrier under concMu as well. Re-resolve after acquiring
-	// the lock so a request that captured a task pointer before successful deletion
-	// cannot revive that stale handle after StopTask clears its Engine maps.
-	current, exists := s.m.Task(t.ID)
-	if !exists || current != t || s.engine.IsDeleting(t.ID) {
-		return false, fmt.Errorf("task is being deleted")
+	unlock, err := s.lockTaskControl(t, mode)
+	if err != nil {
+		return false, err
 	}
+	defer unlock()
 	if t.localPauseIncomplete {
 		return false, errLocalPauseIncomplete
 	}
-	if !s.engine.beginTaskOperation(t.ID) {
-		return false, fmt.Errorf("task is being deleted")
-	}
-	defer s.engine.decInflight(t.ID)
 	lifecycle := t.lifecycleSnapshot()
 	if requirePaused {
 		if isTerminalStatus(lifecycle.Status) {
@@ -189,6 +181,7 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 		if err := s.m.ApplyTaskAdmission(t.ID, lifecycle.Status, lifecycle.Status, false, "resume", false); err != nil {
 			return false, err
 		}
+		s.clearPausedSandboxSeen(t.ID)
 		s.startAdmittedTask(t, "resume")
 		return false, nil
 	}
@@ -226,6 +219,7 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 		}
 		return false, err
 	}
+	s.clearPausedSandboxSeen(t.ID)
 	if wasPaused {
 		// Leaving a pause credits the paused interval onto deadline_at; the
 		// engine's cached deadline must follow or it still fires at the old one.

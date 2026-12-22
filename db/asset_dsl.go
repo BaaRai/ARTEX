@@ -385,7 +385,8 @@ func (b *whereBuilder) buildLeaf(e Expr) (string, error) {
 		case "==":
 			return b.next(e.Value) + " = ANY(" + col + ")", nil
 		case "!=":
-			return "NOT (" + b.next(e.Value) + " = ANY(" + col + "))", nil
+			p := b.next("%" + e.Value + "%")
+			return "NOT EXISTS (SELECT 1 FROM unnest(" + col + ") t(v) WHERE v ILIKE " + p + ")", nil
 		case "=":
 			p := b.next("%" + e.Value + "%")
 			return "EXISTS (SELECT 1 FROM unnest(" + col + ") t(v) WHERE v ILIKE " + p + ")", nil

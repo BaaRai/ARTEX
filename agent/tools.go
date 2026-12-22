@@ -1408,16 +1408,22 @@ func compactFact(n *db.Node) map[string]any {
 }
 
 func (t *ToolSet) nodeDetail() actool.CoreTool {
-	return t.readExpTool("node_detail", "Fetch the full content of an [exploration graph node] by id from this task or a directly related task. Inherited nodes carry source_task_id/inherited=true and are read-only. Only for exploration node ids returned by list_facts/list_findings/graph_overview; for assets use list_assets.",
-		obj(map[string]any{"id": idp("exploration graph node id (not an asset id)")}, "id"),
+	return t.readExpTool("node_detail", nodeDetailDescription, nodeDetailSchema(),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
-				ID json.RawMessage `json:"id"`
+				ID  json.RawMessage   `json:"id"`
+				IDs []json.RawMessage `json:"ids"`
 			}
 			_ = json.Unmarshal(in, &a)
 			id := pid(a.ID)
+			if ids := pidList(a.IDs); len(ids) > 0 {
+				if id > 0 {
+					ids = append([]int64{id}, ids...)
+				}
+				return t.nodeDetails(ids)
+			}
 			if id <= 0 {
-				return actool.Errorf("id is required"), nil
+				return actool.Errorf("id is required (or ids for several nodes)"), nil
 			}
 			n, err := t.ts.GetNodeWithSources(id)
 			if err != nil {
@@ -3031,14 +3037,14 @@ func traceKeywordError(ctx context.Context, err error) actool.Result {
 func (t *ToolSet) getWorkerTrace() actool.CoreTool {
 	return t.readExpTool("get_worker_trace",
 		"View an intent (work)'s [execution process] (unlike get_worker_output, which gives only the final conclusion). Three usages:\n"+
-			"① intent_id only → returns a summary stream of the work's steps (summary≤100 chars, with step_id; just an action outline, no full output);\n"+
-			"② intent_id + q → returns only the summaries of steps matching the keyword (searches both summaries and full output; still gives only summary — use ③ for content);\n"+
-			"③ intent_id + step_ids → returns the full content (detail) of those steps; at most 5 per call — extras are dropped after the first 5 and reported in notice/omitted_step_ids.\n"+
-			"Typical flow: locate suspicious steps' step_ids with ①/②, then fetch their full output with ③. Thinking steps are excluded. Historical traces of directly related tasks are supported; their results carry source_task_id/inherited=true and are read-only. Prefer this node-scoped lookup when the intent_id is known; use search_all_worker_traces only when the intent is unknown.",
+			"(1) intent_id only: returns a summary stream of the work's steps (summary up to 100 chars, with step_id; just an action outline, no full output);\n"+
+			"(2) intent_id + q: returns only the summaries of steps matching the keyword (searches both summaries and full output; still gives only the summary, use (3) for content);\n"+
+			fmt.Sprintf("(3) intent_id + step_ids: returns the content (detail) of those steps, at most %d per call; extras are listed in omitted_step_ids. When the steps are too long together, the longest are shortened and marked detail_cut; ask for such a step alone to get it in full.\n", maxTraceStepIDs)+
+			"Typical flow: locate the step_ids that matter with (1)/(2), then fetch them together with (3). Thinking steps are excluded. Historical traces of directly related tasks are supported; their results carry source_task_id/inherited=true and are read-only. Prefer this node-scoped lookup when the intent_id is known; use search_all_worker_traces only when the intent is unknown.",
 		obj(map[string]any{
 			"intent_id": idp("intent id (= the work handle)"),
 			"q":         str("keyword: return only steps whose summary/full output matches it (optional; mutually exclusive with step_ids)"),
-			"step_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "step_ids to fetch full content for (from ①/② returns; at most 5 per call — extras beyond the first 5 are listed in omitted_step_ids)"},
+			"step_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": fmt.Sprintf("step_ids to fetch the content of, together in one call (from (1)/(2); at most %d per call, extras are listed in omitted_step_ids)", maxTraceStepIDs)},
 			"limit":     intp("return cap for the summary stream/search (optional)"),
 		}, "intent_id"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
@@ -3077,25 +3083,9 @@ func (t *ToolSet) getWorkerTrace() actool.CoreTool {
 			}
 			// ③ detail drill-down by step ids, thinking excluded by the store.
 			if len(a.StepIDs) > 0 {
-				// Dedup + drop invalid ids first so garbage/duplicates don't eat into
-				// the per-call cap. detail is returned in full (untruncated), so the
-				// cap bounds one tool result; over the cap we serve the first N and
-				// tell the model exactly which ids were deferred, instead of erroring
-				// and forcing it to re-plan the call.
-				const maxStepIDs = 5
-				var ids []int64
-				seen := make(map[int64]bool)
-				for _, raw := range a.StepIDs {
-					if v := pid(raw); v > 0 && !seen[v] {
-						seen[v] = true
-						ids = append(ids, v)
-					}
-				}
-				var omitted []int64
-				if len(ids) > maxStepIDs {
-					omitted = append(omitted, ids[maxStepIDs:]...)
-					ids = ids[:maxStepIDs]
-				}
+				// Over the cap we serve the first N and tell the model exactly which
+				// ids were deferred, instead of erroring and forcing it to re-plan.
+				ids, omitted := batchIDs(pidList(a.StepIDs), maxTraceStepIDs)
 				acts, err := t.ts.ActivityByIDsWithSources(ids)
 				if err != nil {
 					return actool.Errorf(err.Error()), nil
@@ -3116,14 +3106,21 @@ func (t *ToolSet) getWorkerTrace() actool.CoreTool {
 					steps = append(steps, step)
 				}
 				result := map[string]any{"intent_id": id, "steps": steps, "returned_step_ids": ids}
+				var notice []string
+				if cut := shortenStepDetails(steps); len(cut) > 0 {
+					notice = append(notice, fmt.Sprintf("These steps are too long together: only the beginning of the detail of %v is shown (detail_cut). If you need the rest of one, fetch that step alone.", cut))
+				}
 				if len(omitted) > 0 {
 					// returned_step_ids/omitted_step_ids let the model decide programmatically
 					// whether another call is worth it; the notice states the same in prose.
 					result["omitted_step_ids"] = omitted
-					result["notice"] = fmt.Sprintf(
-						"At most %d steps' full content per call; this call returned the first %d (%v); the %d not fetched are %v."+
+					notice = append(notice, fmt.Sprintf(
+						"At most %d steps per call; the %d not fetched are %v. "+
 							"If these are enough to locate the issue, no need to fetch the rest; if you really need to continue, call again with those step_ids.",
-						maxStepIDs, len(ids), ids, len(omitted), omitted)
+						maxTraceStepIDs, len(omitted), omitted))
+				}
+				if len(notice) > 0 {
+					result["notice"] = strings.Join(notice, " ")
 				}
 				if intentNode.Inherited {
 					inheritedMap(result, intentNode.SourceTaskID)

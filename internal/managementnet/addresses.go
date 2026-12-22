@@ -23,6 +23,57 @@ func Contains(addr netip.Addr) bool {
 	return slices.ContainsFunc(prefixes, func(p netip.Prefix) bool { return p.Contains(addr) })
 }
 
+// translatedPrefixes are the transition prefixes whose IPv4 layout is fixed by
+// the mechanism itself: the NAT64 well-known prefix (RFC 6052) carries the IPv4
+// address in the last four bytes, and 6to4 (RFC 3056) carries it in bytes 2-5.
+// The RFC 8215 local-use prefix is deliberately absent: the operator chooses
+// where the IPv4 address sits inside it, so no address can be extracted and a
+// guard has to refuse the whole prefix (LocalUseNAT64Prefix).
+var (
+	translatedPrefixes = []netip.Prefix{
+		netip.MustParsePrefix("64:ff9b::/96"),
+		netip.MustParsePrefix("2002::/16"),
+	}
+	// LocalUseNAT64Prefix is the RFC 8215 local-use NAT64 prefix.
+	LocalUseNAT64Prefix = netip.MustParsePrefix("64:ff9b:1::/48")
+)
+
+// TranslatedIPv4 returns the IPv4 address that an IPv4-translating form carries.
+// A guard that classifies only the literal address lets a translated loopback,
+// link-local or metadata destination through: 64:ff9b::7f00:1 is 127.0.0.1 and
+// 2002:a9fe:a9fe:: is 169.254.169.254, but neither is loopback or link-local as
+// an IPv6 address. The zone is dropped for classification.
+func TranslatedIPv4(addr netip.Addr) (netip.Addr, bool) {
+	addr = addr.WithZone("")
+	if !addr.IsValid() {
+		return netip.Addr{}, false
+	}
+	if addr.Is4In6() {
+		return addr.Unmap(), true
+	}
+	if !addr.Is6() {
+		return netip.Addr{}, false
+	}
+	b := addr.As16()
+	for _, p := range translatedPrefixes {
+		if !p.Contains(addr) {
+			continue
+		}
+		if p.Bits() == 96 {
+			return netip.AddrFrom4([4]byte(b[12:16])), true
+		}
+		return netip.AddrFrom4([4]byte(b[2:6])), true
+	}
+	return netip.Addr{}, false
+}
+
+// IsLocalUseNAT64 reports whether addr is inside the RFC 8215 local-use NAT64
+// prefix, where the IPv4 address cannot be extracted and the whole prefix has to
+// be refused.
+func IsLocalUseNAT64(addr netip.Addr) bool {
+	return addr.Unmap().WithZone("").IsValid() && LocalUseNAT64Prefix.Contains(addr.Unmap().WithZone(""))
+}
+
 // metadataAddrs is the canonical list of cloud metadata destinations a workload
 // reads its instance credentials from. It is shared so that every guard refuses
 // the same set: only the CGNAT one is inside the overlay space above, the rest
@@ -50,13 +101,8 @@ func IsMetadata(addr netip.Addr) bool {
 	if !addr.IsValid() {
 		return false
 	}
-	if addr.Is6() {
-		b := addr.As16()
-		if netip.MustParsePrefix("64:ff9b::/96").Contains(addr) {
-			addr = netip.AddrFrom4([4]byte(b[12:]))
-		} else if b[0] == 0x20 && b[1] == 0x02 {
-			addr = netip.AddrFrom4([4]byte(b[2:6]))
-		}
+	if v4, ok := TranslatedIPv4(addr); ok {
+		addr = v4
 	}
 	return slices.Contains(metadataAddrs, addr)
 }
