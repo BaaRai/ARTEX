@@ -166,7 +166,7 @@ func (s *Server) applyTaskControlWithCauseCheck(t *Task, action string, pauseCau
 			}
 		}
 		lifecycle := t.lifecycleSnapshot()
-		if isTerminalStatus(lifecycle.Status) {
+		if isTerminalStatus(lifecycle.Status) && !t.localPauseIncomplete {
 			return out, fmt.Errorf("cannot pause a task in a terminal state")
 		}
 		if lifecycle.Paused && !t.localPauseIncomplete {
@@ -180,6 +180,18 @@ func (s *Server) applyTaskControlWithCauseCheck(t *Task, action string, pauseCau
 		cleanupErr := s.engine.pause(t.ID, pauseCause)
 		if cleanupErr != nil {
 			t.localPauseIncomplete = true
+		}
+		if isTerminalStatus(lifecycle.Status) {
+			// Only reachable as a cleanup retry after admission recorded
+			// an incomplete local cleanup on a terminal task. There is
+			// no pause state to persist; clearing the record is what
+			// unblocks Resume.
+			if cleanupErr != nil {
+				return out, fmt.Errorf("retry pause to finish local process cleanup: %w", cleanupErr)
+			}
+			t.localPauseIncomplete = false
+			out.Status = lifecycle.Status
+			return out, nil
 		}
 		var persistErr error
 		if !lifecycle.Paused {
@@ -213,7 +225,7 @@ func (s *Server) applyTaskControlWithCauseCheck(t *Task, action string, pauseCau
 		// reopened after completion revives through the same admission.
 		admit := s.admitPausedTask
 		if s.doneWithOpenGoal(t) {
-			admit = func(t *Task) (bool, error) { return s.admitTask(t, "resume") }
+			admit = s.admitDoneTaskWithOpenGoal
 		}
 		queued, err := admit(t)
 		if err != nil {

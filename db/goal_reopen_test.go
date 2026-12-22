@@ -353,6 +353,63 @@ func TestFindingStatusReopensProvedGoals(t *testing.T) {
 		assertProvesEdgeKept(t, factID, gid)
 	})
 
+	// The fallback fact check must normalize quoted lines the way the Go
+	// record_fact and prove_goal paths do (strings.TrimSpace, Unicode
+	// whitespace), or a fact fresh verification accepts fails to keep the
+	// goal met when another proof is withdrawn.
+	t.Run("stays_met_when_fact_evidence_line_has_unicode_padding", func(t *testing.T) {
+		_, es, fidA, _, gid := newTaskWithProvedGoal(t, "fact-unicode-pad")
+		actID := insertActivity(t, es, "worker-1", "tool_result",
+			"header line from the tool\nuid=0(root) gid=0(root) groups=0(root)\nshortv\nfooter line from the tool")
+		factID, err := es.AddNode(KindFact, map[string]any{
+			"summary":                "admin shell confirmed",
+			"confidence":             "observed",
+			"source":                 "tool_output",
+			"provenance":             "recorded_activity",
+			"provenance_activity_id": actID,
+			"evidence": "header line from the tool\n" +
+				"\u2003uid=0(root) gid=0(root) groups=0(root)\u00a0\n" +
+				"\u3000shortv\u2003\n" +
+				"footer line from the tool",
+		}, 0, "confirmed", "worker-1", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := es.Link(factID, RelProves, gid); err != nil {
+			t.Fatal(err)
+		}
+		if _, found, _, err := d.SetFindingStatusWithNotify(ctx, fidA, FindingFalsePositive); err != nil || !found {
+			t.Fatalf("invalidate finding A: found=%v err=%v", found, err)
+		}
+		assertGoalState(t, es, gid, "met")
+	})
+
+	// The letter v is not whitespace: a short quoted line ending in v
+	// must not match a detail line without it.
+	t.Run("reopens_when_fact_short_line_only_matches_after_v_trim", func(t *testing.T) {
+		_, es, fidA, _, gid := newTaskWithProvedGoal(t, "fact-v-trim")
+		actID := insertActivity(t, es, "worker-1", "tool_result",
+			"uid=0(root) gid=0(root) groups=0(root)\nabcd")
+		factID, err := es.AddNode(KindFact, map[string]any{
+			"summary":                "admin shell confirmed",
+			"confidence":             "observed",
+			"source":                 "tool_output",
+			"provenance":             "recorded_activity",
+			"provenance_activity_id": actID,
+			"evidence":               "uid=0(root) gid=0(root) groups=0(root)\nabcdv",
+		}, 0, "confirmed", "worker-1", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := es.Link(factID, RelProves, gid); err != nil {
+			t.Fatal(err)
+		}
+		if _, found, _, err := d.SetFindingStatusWithNotify(ctx, fidA, FindingFalsePositive); err != nil || !found {
+			t.Fatalf("invalidate finding A: found=%v err=%v", found, err)
+		}
+		assertGoalState(t, es, gid, "open")
+	})
+
 	t.Run("stays_met_when_operator_input_fact_proves_goal", func(t *testing.T) {
 		_, es, fidA, _, gid := newTaskWithProvedGoal(t, "finding-and-operator-fact")
 		actID := insertActivity(t, es, "user", "user", "Confirmed: the admin account is ours to use")
@@ -363,6 +420,33 @@ func TestFindingStatusReopensProvedGoals(t *testing.T) {
 			"provenance":             "operator_input",
 			"provenance_activity_id": actID,
 			"evidence":               "Confirmed: the admin account is ours to use",
+		}, 0, "confirmed", "worker-1", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := es.Link(factID, RelProves, gid); err != nil {
+			t.Fatal(err)
+		}
+		if _, found, _, err := d.SetFindingStatusWithNotify(ctx, fidA, FindingFalsePositive); err != nil || !found {
+			t.Fatalf("invalidate finding A: found=%v err=%v", found, err)
+		}
+		assertGoalState(t, es, gid, "met")
+	})
+
+	// Operator text normalization must collapse the same Unicode
+	// whitespace Go's strings.Fields does, including a nonbreaking
+	// space, not the locale-dependent PostgreSQL whitespace class.
+	t.Run("stays_met_when_operator_fact_uses_unicode_whitespace", func(t *testing.T) {
+		_, es, fidA, _, gid := newTaskWithProvedGoal(t, "finding-and-operator-nbsp-fact")
+		evidence := "Confirmed: the admin\u00a0account is ours to use"
+		actID := insertActivity(t, es, "user", "user", evidence)
+		factID, err := es.AddNode(KindFact, map[string]any{
+			"summary":                "admin account\u2003is ours",
+			"confidence":             "observed",
+			"source":                 "operator_input",
+			"provenance":             "operator_input",
+			"provenance_activity_id": actID,
+			"evidence":               evidence,
 		}, 0, "confirmed", "worker-1", nil)
 		if err != nil {
 			t.Fatal(err)
@@ -679,6 +763,58 @@ func TestGoalReopenCapabilityAndHostFallback(t *testing.T) {
 		assertGoal(t, fx, "open")
 	})
 
+	// Capability recording can store inherited (other-task) finding ids in
+	// proving_ids, but Agent proof requires a task-local proving node, so
+	// an inherited id never qualified in this task and triaging it must
+	// not reopen this task's goal. The local legacy proof in the same
+	// capability still reconciles: withdrawing it reopens the goal.
+	t.Run("inherited_proving_id_triage_does_not_reopen_goal", func(t *testing.T) {
+		fx := newFixture(t, "inherited")
+		localFID, localFNID := addFinding(t, fx, "legacy local finding")
+		bind(t, localFID, "baseline", "https://"+fx.host+"/login")
+		other := newFixture(t, "inherited-other")
+		otherFID, otherFNID := addFinding(t, other, "inherited finding")
+		bind(t, otherFID, "proof", "https://"+other.host+"/admin")
+		proveViaCapability(t, fx, []int64{localFNID, otherFNID})
+
+		if _, found, _, err := d.SetFindingStatusWithNotify(ctx, otherFID, FindingFalsePositive); err != nil || !found {
+			t.Fatalf("invalidate inherited finding: found=%v err=%v", found, err)
+		}
+		assertGoal(t, fx, "met")
+
+		if _, found, _, err := d.SetFindingStatusWithNotify(ctx, localFID, FindingFalsePositive); err != nil || !found {
+			t.Fatalf("invalidate local finding: found=%v err=%v", found, err)
+		}
+		assertGoal(t, fx, "open")
+	})
+
+	// A bound snapshot is the copied evidence record: capture retention
+	// and deletion preserve it on purpose, so it stays authoritative for
+	// keeping a goal met even when its source exchange is no longer in
+	// the live capture. Fresh prove_goal still requires the live
+	// exchange, which stops unbound references from entering as proof.
+	t.Run("bound_snapshot_holds_goal_without_live_capture", func(t *testing.T) {
+		fx := newFixture(t, "snapshot-only")
+		fidA, fnidA := addFinding(t, fx, "withdrawn finding")
+		bind(t, fidA, "proof", "https://"+fx.host+"/admin")
+		if err := fx.es.Link(fnidA, RelProves, fx.goalID); err != nil {
+			t.Fatal(err)
+		}
+		if err := fx.es.SetNodeState(fx.goalID, "met"); err != nil {
+			t.Fatal(err)
+		}
+		fidB, fnidB := addFinding(t, fx, "snapshot finding")
+		bind(t, fidB, "proof", "https://"+fx.host+"/admin2")
+		if err := fx.es.Link(fnidB, RelProves, fx.goalID); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, found, _, err := d.SetFindingStatusWithNotify(ctx, fidA, FindingFalsePositive); err != nil || !found {
+			t.Fatalf("invalidate finding A: found=%v err=%v", found, err)
+		}
+		assertGoal(t, fx, "met")
+	})
+
 	t.Run("edit_keeps_goal_met_when_second_host_matching_proof_remains", func(t *testing.T) {
 		fx := newFixture(t, "edit-keep")
 		fid, fnid := addFinding(t, fx, "two proofs finding")
@@ -878,4 +1014,80 @@ func TestAddGoalSerializesWithTaskCompletion(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("AddGoal did not finish after the task lock was released")
 	}
+}
+
+// Deadline and budget settlement keep the resource stop and its end
+// reason, but the successful done classification is conditioned on the
+// goal state at write time: a goal reopened after the final planner
+// judged completion settles as timeout, never done. First terminal
+// writer still wins.
+func TestSettleTaskTerminalConditionsDoneOnGoalState(t *testing.T) {
+	d := notifyTestDB(t)
+	ctx := context.Background()
+
+	newTask := func(t *testing.T, label, goalState string) (int64, *ExplorationStore) {
+		t.Helper()
+		task, err := d.CreateTaskWithOptions("settle-"+label, "goal", TaskCreateOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+		es := d.Exploration(task.ExplorationID)
+		if _, err := es.AddNode(KindGoal, map[string]any{"text": "prove " + label}, 0, goalState, "goals", nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.SetStatus(task.ID, "running"); err != nil {
+			t.Fatal(err)
+		}
+		return task.ID, es
+	}
+	statusAndReason := func(t *testing.T, taskID int64) (string, string) {
+		t.Helper()
+		var status, reason string
+		if err := d.QueryRow(`SELECT status, COALESCE(end_reason,'') FROM tasks WHERE id=$1`, taskID).Scan(&status, &reason); err != nil {
+			t.Fatal(err)
+		}
+		return status, reason
+	}
+
+	t.Run("met_with_open_goal_settles_timeout_with_budget_reason", func(t *testing.T) {
+		taskID, _ := newTask(t, "open-goal", "open")
+		status, won, err := d.SettleTaskTerminal(ctx, taskID, true, EndReasonBudget)
+		if err != nil || !won || status != "timeout" {
+			t.Fatalf("settle: status=%q won=%v err=%v, want timeout won", status, won, err)
+		}
+		if st, reason := statusAndReason(t, taskID); st != "timeout" || reason != EndReasonBudget {
+			t.Fatalf("persisted status=%q reason=%q, want timeout/%q", st, reason, EndReasonBudget)
+		}
+	})
+
+	t.Run("met_with_settled_goals_settles_done", func(t *testing.T) {
+		taskID, _ := newTask(t, "settled", "met")
+		status, won, err := d.SettleTaskTerminal(ctx, taskID, true, "")
+		if err != nil || !won || status != "done" {
+			t.Fatalf("settle: status=%q won=%v err=%v, want done won", status, won, err)
+		}
+	})
+
+	t.Run("not_met_settles_timeout", func(t *testing.T) {
+		taskID, _ := newTask(t, "not-met", "met")
+		status, won, err := d.SettleTaskTerminal(ctx, taskID, false, "")
+		if err != nil || !won || status != "timeout" {
+			t.Fatalf("settle: status=%q won=%v err=%v, want timeout won", status, won, err)
+		}
+	})
+
+	t.Run("already_terminal_keeps_first_writer", func(t *testing.T) {
+		taskID, _ := newTask(t, "already-done", "open")
+		if err := d.SetStatus(taskID, "done"); err != nil {
+			t.Fatal(err)
+		}
+		status, won, err := d.SettleTaskTerminal(ctx, taskID, true, EndReasonBudget)
+		if err != nil || won || status != "done" {
+			t.Fatalf("settle: status=%q won=%v err=%v, want done not won", status, won, err)
+		}
+		if st, reason := statusAndReason(t, taskID); st != "done" || reason != "" {
+			t.Fatalf("persisted status=%q reason=%q, want done with no reason", st, reason)
+		}
+	})
 }

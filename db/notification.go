@@ -613,11 +613,24 @@ func FindingStatusInvalidatesGoal(status string) bool {
 // operator_input), tied to a matching recorded activity of the same task,
 // and with its evidence text verified against that activity (every quoted
 // line in the tool result, or the summary contained in the operator
-// quote). Stored labels alone never keep a goal met, so a fact the Agent
+// quote). Quoted lines are trimmed and operator text is collapsed with
+// the same Unicode whitespace set Go's strings.TrimSpace and
+// strings.Fields use (spelled out explicitly, never the locale-dependent
+// PostgreSQL whitespace class), so the fallback and fresh verification
+// normalize identically. Stored labels alone never keep a goal met, so a fact the Agent
 // never accepted as proof cannot substitute for a withdrawn finding.
 // Capability facts count only when held and verified with at least one
 // eligible proving finding or fact, never on their own observed
-// confidence. The withdrawn
+// confidence. Candidates are scoped to the goal's own exploration: a
+// capability can record inherited (other-task) proving ids, but Agent
+// proof requires a task-local proving node, so an inherited id never
+// qualified here and withdrawing it must not reopen this goal; a local
+// legacy proof in the same capability still reconciles. A bound traffic
+// snapshot is the copied evidence record and stays authoritative for
+// keeping a goal met after capture retention or deletion removes its
+// source exchange (that preservation is deliberate); fresh prove_goal
+// additionally requires the live exchange so unbound references cannot
+// enter as proof. The withdrawn
 // node itself is rechecked the same way, so a finding that still has a
 // second host-matching proof keeps its goal met. All proves edges are
 // preserved for history; only the goal state changes.
@@ -635,6 +648,10 @@ func reopenGoalsProvedByNodeTx(ctx context.Context, tx *sql.Tx, nodeID int64) er
 			JOIN exploration_nodes src ON src.id = e.src_id
 			WHERE gg.kind = $3
 			  AND gg.state = 'met'
+			  AND src.exploration_id = gg.exploration_id
+			  AND EXISTS (SELECT 1 FROM exploration_nodes withdrawn
+			              WHERE withdrawn.id = $1
+			                AND withdrawn.exploration_id = gg.exploration_id)
 			  AND (src.id = $1
 			    OR (src.kind = $4
 			        AND src.payload->>'subtype' = $5
@@ -764,19 +781,19 @@ func reopenGoalsProvedByNodeTx(ctx context.Context, tx *sql.Tx, nodeID int64) er
 							     OR strpos(COALESCE(act.detail, ''), 'dnslog_oob_callback') > 0))
 						 AND EXISTS (
 							SELECT 1
-							FROM (SELECT DISTINCT BTRIM(line, E' \t\r\f\v') AS line
+							FROM (SELECT DISTINCT BTRIM(line, E' \t\r\f\x0b\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000') AS line
 							      FROM unnest(string_to_array(COALESCE(u.payload->>'evidence', ''), E'\n')) AS line) lines
 							WHERE lines.line <> ''
 							HAVING COUNT(*) BETWEEN 1 AND 20
 							   AND (bool_and((char_length(lines.line) >= 12
 							                  AND strpos(COALESCE(act.detail, ''), lines.line) > 0)
 							                 OR (char_length(lines.line) < 12
-							                     AND lines.line IN (SELECT BTRIM(dl, E' \t\r\f\v')
+							                     AND lines.line IN (SELECT BTRIM(dl, E' \t\r\f\x0b\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000')
 							                                        FROM unnest(string_to_array(COALESCE(act.detail, ''), E'\n')) AS dl)))
 							        OR bool_and((char_length(lines.line) >= 12
 							                     AND strpos(COALESCE(act.summary, ''), lines.line) > 0)
 							                    OR (char_length(lines.line) < 12
-							                        AND lines.line IN (SELECT BTRIM(sl, E' \t\r\f\v')
+							                        AND lines.line IN (SELECT BTRIM(sl, E' \t\r\f\x0b\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000')
 							                                           FROM unnest(string_to_array(COALESCE(act.summary, ''), E'\n')) AS sl))))))
 						OR
 						(LOWER(BTRIM(COALESCE(u.payload->>'source', ''))) = 'operator_input'
@@ -785,9 +802,9 @@ func reopenGoalsProvedByNodeTx(ctx context.Context, tx *sql.Tx, nodeID int64) er
 						 AND jsonb_typeof(u.payload->'evidence') = 'string'
 						 AND act.worker = 'user'
 						 AND act.kind = 'user'
-						 AND BTRIM(REGEXP_REPLACE(LOWER(COALESCE(u.payload->>'summary', '')), '\s+', ' ', 'g')) <> ''
-						 AND strpos(BTRIM(REGEXP_REPLACE(LOWER(COALESCE(u.payload->>'evidence', '')), '\s+', ' ', 'g')),
-						            BTRIM(REGEXP_REPLACE(LOWER(COALESCE(u.payload->>'summary', '')), '\s+', ' ', 'g'))) > 0)
+						 AND BTRIM(REGEXP_REPLACE(LOWER(COALESCE(u.payload->>'summary', '')), E'[ \t\n\r\f\x0b\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+', ' ', 'g')) <> ''
+						 AND strpos(BTRIM(REGEXP_REPLACE(LOWER(COALESCE(u.payload->>'evidence', '')), E'[ \t\n\r\f\x0b\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+', ' ', 'g')),
+						            BTRIM(REGEXP_REPLACE(LOWER(COALESCE(u.payload->>'summary', '')), E'[ \t\n\r\f\x0b\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+', ' ', 'g'))) > 0)
 					  )
 			       ))
 		),

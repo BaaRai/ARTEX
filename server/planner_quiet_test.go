@@ -1,8 +1,10 @@
 package server
 
 import (
+	"context"
 	"testing"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 )
 
@@ -173,5 +175,28 @@ func TestPlannerQuietModeToggleMidRun(t *testing.T) {
 	live, _ = m.Task(created.ID)
 	if !live.PlanQuietMode {
 		t.Fatal("toggle back on failed")
+	}
+}
+
+// The completion cancellation is bound to the completing execution: if a
+// goal reopened after completion committed and a Resume admitted a
+// successor run with a fresh exec context, the old planner round must
+// not cancel the successor. Cancelling the still-current context works.
+func TestCancelExecIfCurrentSparesSuccessorRun(t *testing.T) {
+	e := NewEngine(nil)
+	parent := context.Background()
+	oldCtx := e.execContextFor(parent, "7")
+	e.cancelExec("7", agent.AbortGoalMet)
+	successorCtx := e.execContextFor(parent, "7")
+	if successorCtx == oldCtx {
+		t.Fatal("successor run must hold a fresh exec context")
+	}
+	e.cancelExecIfCurrent("7", oldCtx, agent.AbortGoalMet)
+	if successorCtx.Err() != nil {
+		t.Fatal("old planner round cancelled the successor run")
+	}
+	e.cancelExecIfCurrent("7", successorCtx, agent.AbortGoalMet)
+	if successorCtx.Err() == nil {
+		t.Fatal("cancelling the current exec context must take effect")
 	}
 }

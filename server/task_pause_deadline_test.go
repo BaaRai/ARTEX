@@ -118,7 +118,7 @@ func TestPauseShiftsTaskDeadlineOnResume(t *testing.T) {
 	time.Sleep(paused)
 
 	// Admission out of the paused state (a paused task keeps its lifecycle status).
-	if err := m.ApplyTaskAdmission(task.ID, "running", "running", false, "resume", false); err != nil {
+	if err := m.ApplyTaskAdmission(task.ID, "running", "running", false, "resume", false, false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -319,5 +319,56 @@ func TestResumedTaskSettlesAtCreditedDeadline(t *testing.T) {
 	}
 	if now := time.Now().Unix(); now < credited.Unix() {
 		t.Fatalf("settled at %d, before the credited deadline %d", now, credited.Unix())
+	}
+}
+
+// A finite-timeout task that stays done until its coordinator observes the
+// terminal status must still get deadline coordination when an operator
+// revives it: the exited coordinator clears its own marker, revival reset
+// invalidates any predecessor token, and a stale exit cannot clear the
+// replacement marker.
+func TestDeadlineCoordinatorRearmedAfterDoneRevival(t *testing.T) {
+	task := newTestTaskHandle("41", "done")
+	task.updateLifecycle(func(s *taskLifecycleState) {
+		s.TimeoutSeconds = 600
+		s.DeadlineAt = time.Now().Add(10 * time.Minute).Unix()
+	})
+	m := &Manager{tasks: map[string]*Task{"41": task}}
+	e := NewEngine(m)
+
+	// The coordinator observes done and exits, clearing its marker.
+	e.deadlineCoordinator(context.Background(), task)
+	if _, ok := e.coordStarted.Load(task.ID); ok {
+		t.Fatal("exited coordinator left its marker behind")
+	}
+
+	// A predecessor token still recorded at revival time is invalidated by
+	// the settled-run reset, so the restart is not a no-op.
+	stale := new(int)
+	e.coordStarted.Store(task.ID, stale)
+	task.updateLifecycle(func(s *taskLifecycleState) { s.Status = "running" })
+	e.resetSettledRun(task.ID)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	e.startDeadlineCoordinator(ctx, task)
+	owner, ok := e.coordStarted.Load(task.ID)
+	if !ok || owner == stale {
+		t.Fatal("revival did not re-arm deadline coordination under a new owner")
+	}
+	e.clearCoordStarted(task.ID, stale)
+	if current, ok := e.coordStarted.Load(task.ID); !ok || current != owner {
+		t.Fatal("stale coordinator exit cleared the replacement marker")
+	}
+
+	cancel()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if _, ok := e.coordStarted.Load(task.ID); !ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("replacement coordinator did not clear its marker on exit")
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
