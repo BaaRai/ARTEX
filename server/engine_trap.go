@@ -156,7 +156,8 @@ func (e *Engine) trapTask(t *Task, r agent.TrapReport, reportedBy string, selfAd
 	} else {
 		cleanupErr = e.killLocalTask(t.ID)
 	}
-	if !e.markSettling(t.ID) {
+	settleOwner, marked := e.markSettling(t.ID)
+	if !marked {
 		// Already settling (e.g. a concurrent timeout/budget settle). The trap
 		// and, when this call won the status, the terminal row are committed.
 		if cleanupErr != nil {
@@ -164,6 +165,11 @@ func (e *Engine) trapTask(t *Task, r agent.TrapReport, reportedBy string, selfAd
 		}
 		return nil
 	}
+	defer func() {
+		if e.m != nil && isTerminalStatus(e.m.TaskStatus(t.ID)) {
+			e.clearSettling(t.ID, settleOwner)
+		}
+	}()
 	hardStop := time.Now().Add(settleDrainGrace)
 	otherInflight := func() int64 { return e.trapDrainCount(t.ID, selfAdmitted) }
 	for otherInflight() > 0 {
