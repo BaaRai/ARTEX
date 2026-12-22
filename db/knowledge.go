@@ -154,7 +154,7 @@ func (s *KnowledgeStore) SuggestAssetMatches(ctx context.Context, assetID int64,
 		AND EXISTS (SELECT 1 FROM knowledge_entities e WHERE e.document_id=d.id AND e.source_name=d.source_name AND e.generation=d.generation AND e.kind='cve')
 		ORDER BY d.id LIMIT 20
 	) INSERT INTO knowledge_asset_matches(asset_id,document_id,source_name,generation,match_kind,matched_value,confidence,status)
-	SELECT $3,c.id,c.source_name,d.generation,'product_version',$4,0.45,'suggested'
+	SELECT $2,c.id,c.source_name,d.generation,'product_version',$3,0.45,'suggested'
 	FROM candidates c JOIN knowledge_documents d ON d.id=c.id
 	ON CONFLICT(asset_id,document_id,match_kind,matched_value) DO UPDATE SET observed_at=now()
 		RETURNING document_id,source_name,matched_value,confidence,status`, aliases, assetID, needle)
@@ -286,7 +286,7 @@ func (s *KnowledgeStore) Search(ctx context.Context, q KnowledgeSearchQuery) ([]
 		if err := rows.Scan(&v.DocumentID, &v.Title, &v.Source, &v.URL, &v.UpdatedAt, &score, &v.Snippet); err != nil {
 			return nil, err
 		}
-		if score == 0 {
+		if score >= 1_000_000 {
 			v.Match = "exact_id"
 		} else {
 			v.Match = "full_text"
