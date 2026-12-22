@@ -647,4 +647,20 @@ func TestScanIngestNoInventedStatus(t *testing.T) {
 	if strings.Contains(s2.Facts[0].Summary, "status 0") {
 		t.Fatalf("ffuf summary invents a status: %q", s2.Facts[0].Summary)
 	}
+
+	// The notable-URL line carries the status as a suffix, so it must not carry
+	// one the scanner never gave: "url 0" reads as a measured answer.
+	for _, s := range []*scanIngest{s, s2} {
+		for _, entry := range s.Notable["urls"] {
+			if strings.HasSuffix(entry, " 0") {
+				t.Fatalf("notable URL invents a status: %q", entry)
+			}
+			if !strings.HasPrefix(entry, "https://") {
+				t.Fatalf("notable URL is not a URL: %q", entry)
+			}
+		}
+		if len(s.Notable["urls"]) == 0 {
+			t.Fatal("no notable URL recorded for the input")
+		}
+	}
 }
