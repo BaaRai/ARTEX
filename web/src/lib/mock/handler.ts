@@ -1210,7 +1210,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     sortMockTasks();
     return { tasks: mockTasks.map(publicMockTask), active: mockActiveTask };
   }
-  if (path === "/tasks" && m === "POST") {
+  if ((path === "/tasks" || path === "/tasks/with-budget") && m === "POST") {
     let suffix = 1;
     while (mockTasks.some((item) => item.id === `t-new-${suffix}`)) suffix++;
     const id = `t-new-${suffix}`;
