@@ -1475,33 +1475,23 @@ func scanAssets(rows *sql.Rows) ([]*Asset, error) {
 			a.ContentLength = &cl
 		}
 		// parse arrays
-		if len(taskIDsRaw) > 0 {
-			_ = json.Unmarshal(taskIDsRaw, &a.TaskIDs)
-		}
-		if len(boundDomainsRaw) > 0 {
-			_ = json.Unmarshal(boundDomainsRaw, &a.BoundDomains)
-		}
-		if len(openPortsRaw) > 0 {
-			_ = json.Unmarshal(openPortsRaw, &a.OpenPorts)
-		}
-		if len(recordValueRaw) > 0 {
-			_ = json.Unmarshal(recordValueRaw, &a.RecordValue)
-		}
-		if len(techsRaw) > 0 {
-			_ = json.Unmarshal(techsRaw, &a.Technologies)
-		}
-		if len(authRaw) > 0 {
-			_ = json.Unmarshal(authRaw, &a.Auth)
-		}
-		if len(paramsRaw) > 0 {
-			_ = json.Unmarshal(paramsRaw, &a.Params)
-		}
-		if len(extraRaw) > 0 {
-			_ = json.Unmarshal(extraRaw, &a.Extra)
-		}
+		unmarshalIfPresent(taskIDsRaw, &a.TaskIDs)
+		unmarshalIfPresent(boundDomainsRaw, &a.BoundDomains)
+		unmarshalIfPresent(openPortsRaw, &a.OpenPorts)
+		unmarshalIfPresent(recordValueRaw, &a.RecordValue)
+		unmarshalIfPresent(techsRaw, &a.Technologies)
+		unmarshalIfPresent(authRaw, &a.Auth)
+		unmarshalIfPresent(paramsRaw, &a.Params)
+		unmarshalIfPresent(extraRaw, &a.Extra)
 		out = append(out, a)
 	}
 	return out, rows.Err()
+}
+
+func unmarshalIfPresent(raw []byte, dst any) {
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, dst)
+	}
 }
 
 const upsertOwnerChanged = `(assets.company_source <> 'explicit' AND assets.company_id IS NOT NULL AND EXCLUDED.company_id IS NOT NULL AND assets.company_id <> EXCLUDED.company_id)`
