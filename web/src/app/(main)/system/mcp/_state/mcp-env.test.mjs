@@ -26,6 +26,13 @@ test("an environment line without a key or an equals sign is reported", () => {
   assert.deepEqual(parseMcpEnv("FOO=bar\n=baz", "stdio"), { ok: false, line: 2 });
 });
 
+test("a header value the server cannot send is reported", () => {
+  for (const char of ["\r", "\0", "\x1b", "\x7f"]) {
+    assert.deepEqual(parseMcpEnv(`X-Team=red\nX-Id=foo${char}bar`, "http"), { ok: false, line: 2 });
+  }
+  assert.deepEqual(parseMcpEnv("X-Id=foo\tbar é\r\n", "sse"), { ok: true, env: { "X-Id": "foo\tbar é" } });
+});
+
 test("a key named __proto__ reaches the request body", () => {
   const parsed = parseMcpEnv("__proto__=a\nFOO=b", "stdio");
   assert.equal(JSON.stringify(parsed), '{"ok":true,"env":{"__proto__":"a","FOO":"b"}}');
