@@ -3016,5 +3016,8 @@
   "{host}: no address was shown": "{host}: no se mostró ninguna dirección",
   "{host}: {addresses}": "{host}: {addresses}",
   "Checking this writes the exact host and the addresses already shown. Those rows stay until you withdraw them. The proxy may later connect to a new address for that name. The grant is not limited to the pin's port, and an address looked up after you click is not included.": "Marcar esto graba el host exacto y las direcciones ya mostradas. Esas filas permanecen hasta que las retires. El proxy puede conectarse después a una dirección nueva de ese nombre. El permiso no se limita al puerto del pin, y una dirección consultada después del clic no se incluye.",
-  "Exact host": "Host exacto"
+  "Exact host": "Host exacto",
+  "Session": "Sesión",
+  "View session logs": "Ver registros de sesión",
+  "This session is unavailable.": "Esta sesión no está disponible."
 }
