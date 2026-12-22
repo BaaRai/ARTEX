@@ -489,6 +489,7 @@ function ChatView({
   profiles,
   initial,
   onDraftChanged,
+  onSendFailed,
   onTitleMaybeChanged,
   onConvUpdated,
 }: {
@@ -498,6 +499,7 @@ function ChatView({
   // Unsent text + already-uploaded attachments to start from (read once, on mount).
   initial?: ComposerDraft;
   onDraftChanged: (id: number, draft: ComposerDraft) => void;
+  onSendFailed: (id: number, draft: ComposerDraft) => void;
   onTitleMaybeChanged: () => void;
   onConvUpdated: () => void;
 }) {
@@ -750,8 +752,10 @@ function ChatView({
       dispatch({ type: "transcriptChanged", patch: { running: true } });
     } catch (e) {
       toast.error(t("Send failed: {error}", { error: (e as Error).message }));
-      // restore so the user doesn't lose their text and attachments
+      // restore so the user doesn't lose their text and attachments, here and in
+      // the page's draft in case this conversation was left meanwhile
       dispatch({ type: "messageSendFailed", input: msg, attachments: atts });
+      onSendFailed(conv.id, { input: msg, attachments: atts });
     } finally {
       dispatch({ type: "request/finished", key: "send" });
     }
@@ -1133,6 +1137,10 @@ export default function ChatPage() {
 
   const saveDraft = React.useCallback((id: number, draft: ComposerDraft) => {
     dispatch({ type: "draftChanged", id, draft });
+  }, []);
+
+  const keepRejectedDraft = React.useCallback((id: number, draft: ComposerDraft) => {
+    dispatch({ type: "sendFailed", id, draft });
   }, []);
 
   const conversationListSeq = React.useRef(0);
@@ -1550,6 +1558,7 @@ export default function ChatPage() {
               profiles={profiles}
               initial={draftByConv[selected.id]}
               onDraftChanged={saveDraft}
+              onSendFailed={keepRejectedDraft}
               onTitleMaybeChanged={reloadConvs}
               onConvUpdated={reloadConvs}
             />

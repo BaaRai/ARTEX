@@ -42,6 +42,19 @@ test("a draft follows the composer: kept while unsent, dropped once sent or clea
   assert.equal(chatPageReducer(sent, { type: "draftChanged", id: 9, draft: { input: "", attachments: [] } }), sent);
 });
 
+test("a failed send keeps the rejected content unless the conversation is gone or has a newer draft", () => {
+  const rejected = { input: "sent", attachments: [{ path: "a.txt" }] };
+  const base = reduce(loaded([conv(1), conv(2)]));
+  const restored = chatPageReducer(base, { type: "sendFailed", id: 1, draft: rejected });
+  assert.equal(restored.draftByConv[1], rejected);
+  assert.equal(chatPageReducer(restored, { type: "draftChanged", id: 1, draft: { ...rejected } }), restored);
+
+  const newer = chatPageReducer(base, { type: "draftChanged", id: 2, draft: { input: "newer" } });
+  assert.equal(chatPageReducer(newer, { type: "sendFailed", id: 2, draft: rejected }), newer);
+
+  assert.equal(chatPageReducer(base, { type: "sendFailed", id: 7, draft: rejected }), base);
+});
+
 test("deleting conversations drops their drafts", () => {
   const drafts = reduce([
     { type: "draftChanged", id: 1, draft: { input: "one" } },

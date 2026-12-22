@@ -59,6 +59,7 @@ export type ChatPageAction =
   // The selected conversation lives in the URL (?c=); these keep the list in step with it.
   | { type: "conversationStarted"; conversation: Conversation; pending?: ComposerDraft }
   | { type: "draftChanged"; id: number; draft: ComposerDraft }
+  | { type: "sendFailed"; id: number; draft: ComposerDraft }
   | { type: "conversationDeleted"; id: number }
   // sidebar
   | { type: "agentFilterChanged"; agentFilter: string | null }
@@ -164,6 +165,10 @@ export function chatPageReducer(state: ChatPageState, action: ChatPageAction): C
       if (current && current.input === input && current.attachments === attachments) return state;
       return { ...state, draftByConv: { ...state.draftByConv, [action.id]: action.draft } };
     }
+    case "sendFailed":
+      // The sending view may be gone: keep the content unless deleted or redrafted.
+      if (action.id in state.draftByConv || !state.list.items.some((c) => c.id === action.id)) return state;
+      return { ...state, draftByConv: { ...state.draftByConv, [action.id]: action.draft } };
     case "conversationDeleted": {
       const selection = withoutIds(state.selection, [action.id]);
       const draftByConv = withoutDrafts(state.draftByConv, [action.id]);
