@@ -1,6 +1,11 @@
 package db
 
-import "testing"
+import (
+	"database/sql"
+	"net/url"
+	"testing"
+	"time"
+)
 
 func TestActivityOutboxKeepsDetail(t *testing.T) {
 	in := Activity{Worker: "worker", Kind: "tool_result", Summary: "done", Detail: "full body", IsError: true}
@@ -95,5 +100,125 @@ func TestFlushActivityOutboxDropsStuckRow(t *testing.T) {
 	}
 	if queued != 0 {
 		t.Fatalf("outbox rows=%d, want the stuck row dropped", queued)
+	}
+}
+
+func TestFlushActivityOutboxConcurrentReplay(t *testing.T) {
+	t.Run("stores one copy", func(t *testing.T) { testConcurrentOutboxReplay(t, false) })
+	t.Run("counts both failed attempts", func(t *testing.T) { testConcurrentOutboxReplay(t, true) })
+}
+
+func testConcurrentOutboxReplay(t *testing.T, unavailableNode bool) {
+	t.Helper()
+	dsn := testDSN(t)
+	d, err := Open(dsn)
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	expID, err := d.CreateExploration("outbox", "concurrent replay")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM activity_outbox WHERE exploration_id=$1`, expID)
+		_, _ = d.Exec(`DELETE FROM explorations WHERE id=$1`, expID)
+	})
+	a := Activity{Kind: "text", Summary: "one event", Detail: "original detail"}
+	if unavailableNode {
+		missing := int64(-1)
+		a.NodeID = &missing
+	}
+	if err := d.Exploration(expID).EnqueueActivity(a, "write failed"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Hold the destination table just long enough for both flushes to reach
+	// their first disputed write. This makes the race independent of timing.
+	gate, err := d.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Rollback()
+	if _, err := gate.Exec(`LOCK TABLE activity IN SHARE MODE`); err != nil {
+		t.Fatal(err)
+	}
+
+	type result struct {
+		n   int
+		err error
+	}
+	start := func(name string) <-chan result {
+		t.Helper()
+		u, err := url.Parse(dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		params := u.Query()
+		params.Set("application_name", name)
+		params.Set("statement_timeout", "15000")
+		u.RawQuery = params.Encode()
+		conn, err := sql.Open("pgx", u.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		done := make(chan result, 1)
+		go func() {
+			n, err := (&DB{conn}).Exploration(expID).FlushActivityOutbox()
+			done <- result{n, err}
+		}()
+		return done
+	}
+	waitBlocked := func(name string) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			var blocked bool
+			err := d.QueryRow(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                 WHERE datname = current_database() AND application_name = $1 AND wait_event_type = 'Lock')`, name).Scan(&blocked)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if blocked {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("%s did not reach a blocked database statement", name)
+	}
+	first := start("outbox-test-first")
+	waitBlocked("outbox-test-first")
+	second := start("outbox-test-second")
+	waitBlocked("outbox-test-second")
+	if err := gate.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	total := 0
+	for _, done := range []<-chan result{first, second} {
+		select {
+		case r := <-done:
+			if r.err != nil {
+				t.Fatal(r.err)
+			}
+			total += r.n
+		case <-time.After(5 * time.Second):
+			t.Fatal("flush did not finish after releasing activity table")
+		}
+	}
+	var activities, queued, attempts int
+	if err := d.QueryRow(`SELECT count(*) FROM activity WHERE exploration_id=$1 AND detail='original detail'`, expID).Scan(&activities); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.QueryRow(`SELECT count(*), coalesce(sum(attempts), 0) FROM activity_outbox WHERE exploration_id=$1`, expID).Scan(&queued, &attempts); err != nil {
+		t.Fatal(err)
+	}
+	wantTotal, wantQueued, wantAttempts := 1, 0, 0
+	if unavailableNode {
+		wantTotal, wantQueued, wantAttempts = 0, 1, 2
+	}
+	if total != wantTotal || activities != wantTotal || queued != wantQueued || attempts != wantAttempts {
+		t.Fatalf("flushes reported %d, stored %d copies, left %d queued with %d attempts; want %d, %d, %d, %d", total, activities, queued, attempts, wantTotal, wantTotal, wantQueued, wantAttempts)
 	}
 }
