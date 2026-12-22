@@ -231,3 +231,33 @@ func TestRewriteSkillFrontmatterRefusesUnsafeLayouts(t *testing.T) {
 		})
 	}
 }
+
+// Values that are not plain text in YAML are quoted, so they read back as sent.
+func TestRewriteSkillFrontmatterQuotesValues(t *testing.T) {
+	in := "---\nname: demo\nlicense: MIT\n---\nbody\n"
+	for _, v := range []string{"- item", "-", "? x", "null", "~", "a: b", "---", "123", "true", "plain text"} {
+		out, err := rewriteSkillFrontmatter([]byte(in), &[]string{"a:b", "c"}, &v, nil, nil)
+		if err != nil {
+			t.Errorf("%q: %v", v, err)
+			continue
+		}
+		head, _, _ := strings.Cut(strings.TrimPrefix(string(out), "---\n"), "\n---\n")
+		var m map[string]string
+		if err := yaml.Unmarshal([]byte(head), &m); err != nil || m["description"] != v || m["mcps"] != "a:b, c" {
+			t.Errorf("%q: got %q, err %v\n%s", v, m, err, out)
+		}
+	}
+}
+
+func TestRewriteSkillFrontmatterAcceptsEmptyHeaderAndNaN(t *testing.T) {
+	license, none := "Apache-2.0", []string{}
+	out, err := rewriteSkillFrontmatter([]byte("---\nmcps: rea\n---\nbody\n"), &none, nil, nil, nil)
+	if err != nil || string(out) != "---\n---\nbody\n" {
+		t.Errorf("last entry removed: %q, %v", out, err)
+	}
+	in := "---\nname: demo\nextra: .nan\nlicense: MIT\n---\nbody\n"
+	out, err = rewriteSkillFrontmatter([]byte(in), nil, nil, &license, nil)
+	if err != nil || string(out) != strings.Replace(in, "MIT", license, 1) {
+		t.Errorf("NaN field: %q, %v", out, err)
+	}
+}

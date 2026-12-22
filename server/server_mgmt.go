@@ -19,7 +19,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -1491,11 +1490,14 @@ func (s *Server) fsUpdateSkillMeta(w http.ResponseWriter, r *http.Request) {
 }
 
 // yamlScalar renders one frontmatter scalar so the emitted YAML is valid by
-// construction: plain-safe tokens stay bare, everything else is single-quoted
+// construction: tokens that read back as written stay bare, everything else is single-quoted
 // with internal quotes doubled (YAML single-quote escaping).
 func yamlScalar(s string) string {
 	if s != "" && !strings.ContainsAny(s, ":#{}[]&*!|>'\"%@`,\n") && !strings.HasPrefix(s, " ") && !strings.HasSuffix(s, " ") {
-		return s
+		var m map[string]string // "- x" would start a list, and "null" is no text
+		if yaml.Unmarshal([]byte("k: "+s), &m) == nil && m["k"] == s {
+			return s
+		}
 	}
 	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
 }
@@ -1611,7 +1613,7 @@ func rewriteSkillFrontmatter(content []byte, mcps *[]string, description, licens
 	expect := func(key, val string) {
 		if valid {
 			delete(want, key)
-			valid = yaml.Unmarshal([]byte(key+": "+val), &want) == nil
+			_ = yaml.Unmarshal([]byte(key+": "+val), &want)
 		}
 	}
 	// trailing returns the blank and top-level comment lines that close an entry.
@@ -1663,11 +1665,13 @@ func rewriteSkillFrontmatter(content []byte, mcps *[]string, description, licens
 			}
 		}
 		if cleaned := cleanStrs(*mcps); len(cleaned) > 0 {
-			quoted := make([]string, len(cleaned))
-			for i, m := range cleaned {
-				quoted[i] = yamlScalar(m)
+			v := strings.Join(cleaned, ", ")
+			for _, m := range cleaned {
+				if yamlScalar(m) != m {
+					v = yamlScalar(v) // one string: 'a', b is not valid YAML
+					break
+				}
 			}
-			v := strings.Join(quoted, ", ")
 			expect("mcps", v)
 			add("mcps", v)
 		}
@@ -1680,8 +1684,9 @@ func rewriteSkillFrontmatter(content []byte, mcps *[]string, description, licens
 	// Some valid layouts cannot be edited line by line: a {...} header, "? key"
 	// entries, a "..." marker, an anchor used by another field. Refuse them.
 	if valid {
-		var got map[any]any
-		if err := yaml.Unmarshal([]byte(strings.Join(out[1:], "\n")), &got); err != nil || !reflect.DeepEqual(got, want) {
+		got := map[any]any{}
+		// Compared as text, where a NaN equals itself.
+		if err := yaml.Unmarshal([]byte(strings.Join(out[1:], "\n")), &got); err != nil || fmt.Sprintf("%#v", got) != fmt.Sprintf("%#v", want) {
 			return nil, fmt.Errorf("SKILL.md frontmatter has a layout that cannot be edited here; edit the file directly")
 		}
 	}
