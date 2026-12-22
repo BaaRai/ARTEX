@@ -376,6 +376,10 @@ func chunkExtPrefixError(rest []byte) error {
 		afterQuoted
 	)
 	state := wantName
+	// Whether the whitespace just consumed sits at the end of the extension:
+	// BWS belongs before a separator, so whitespace immediately before the CR
+	// of the line ending cannot be completed into anything valid.
+	trailingBWS := false
 	for i := 0; i < len(rest); {
 		c := rest[i]
 		switch state {
@@ -398,14 +402,20 @@ func chunkExtPrefixError(rest []byte) error {
 		case afterName:
 			switch {
 			case c == ' ' || c == '\t':
+				trailingBWS = true
 				i++
 			case c == '=':
+				trailingBWS = false
 				state = afterEquals
 				i++
 			case c == ';':
+				trailingBWS = false
 				state = wantName
 				i++
 			case c == '\r':
+				if trailingBWS {
+					return fmt.Errorf("%w: %q", errChunkExt, string(rest))
+				}
 				return prefixLineEnd(rest, i)
 			default:
 				return fmt.Errorf("%w: %q", errChunkExt, string(rest))
@@ -434,11 +444,16 @@ func chunkExtPrefixError(rest []byte) error {
 		case afterTokenValue:
 			switch {
 			case c == ' ' || c == '\t':
+				trailingBWS = true
 				i++
 			case c == ';':
+				trailingBWS = false
 				state = wantName
 				i++
 			case c == '\r':
+				if trailingBWS {
+					return fmt.Errorf("%w: %q", errChunkExt, string(rest))
+				}
 				return prefixLineEnd(rest, i)
 			default:
 				return fmt.Errorf("%w: %q", errChunkExt, string(rest))
@@ -464,11 +479,16 @@ func chunkExtPrefixError(rest []byte) error {
 		case afterQuoted:
 			switch {
 			case c == ' ' || c == '\t':
+				trailingBWS = true
 				i++
 			case c == ';':
+				trailingBWS = false
 				state = wantName
 				i++
 			case c == '\r':
+				if trailingBWS {
+					return fmt.Errorf("%w: %q", errChunkExt, string(rest))
+				}
 				return prefixLineEnd(rest, i)
 			default:
 				return fmt.Errorf("%w: %q", errChunkExt, string(rest))
