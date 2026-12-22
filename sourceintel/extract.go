@@ -389,6 +389,7 @@ var (
 
 	// Java access annotations. An open one is @PermitAll or has the open value of
 	// its family as its whole argument: "permitAll() and hasRole('X')" restricts.
+	reJavaTypeDecl         = regexp.MustCompile(`\b(class|interface|enum|record)\s+[A-Za-z_][A-Za-z0-9_]*`)
 	reJavaCommentOrLiteral = regexp.MustCompile(`/\*[\s\S]*?(?:\*/|\z)|//[^\n]*|"""[\s\S]*?(?:"""|\z)|"(?:\\[^\n]|[^"\\\n])*"?|'(?:\\[^\n]|[^'\\\n])*'?`)
 	reJavaAccessAnnotation = regexp.MustCompile(`@(?:\w+\.)*(PermitAll|PreAuthorize|Secured|RolesAllowed)\b`)
 	reJavaOpenAccess       = regexp.MustCompile(`^(?:PermitAll\b|PreAuthorize\s*\(\s*(?:value\s*=\s*)?"\s*permitAll(?:\s*\(\s*\))?\s*"\s*\)|Secured\s*\(\s*(?:value\s*=\s*)?\{?\s*"IS_AUTHENTICATED_ANONYMOUSLY"\s*\}?\s*\))`)
@@ -1182,8 +1183,12 @@ func extractJavaRoutes(relPath string, lines []string) []SourceRoute {
 			continue
 		}
 
-		if loc := reJavaClassDecl.FindStringIndex(src.codeLine(i)); loc != nil {
-			pendingClassAccess = src.classAccess(i, loc[0])
+		if m := reJavaTypeDecl.FindStringSubmatchIndex(src.codeLine(i)); m != nil {
+			pendingClassAccess = src.classAccess(i, m[0])
+			if src.codeLine(i)[m[2]:m[3]] != "class" {
+				// Only a class takes a mapping prefix of its own.
+				pendingClassPrefix = activeClass().prefix
+			}
 			if opens > 0 {
 				classStack = append(classStack, javaClassScope{
 					startDepth: depthBefore,

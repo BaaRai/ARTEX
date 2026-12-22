@@ -139,6 +139,9 @@ RE_JAVA_METHOD = re.compile(
 )
 # Java access annotations. An open one is @PermitAll or has the open value of its
 # family as its whole argument: "permitAll() and hasRole('X')" restricts.
+RE_JAVA_TYPE_DECL = re.compile(
+    r"\b(class|interface|enum|record)\s+[A-Za-z_][A-Za-z0-9_]*"
+)
 RE_JAVA_COMMENT_OR_LITERAL = re.compile(
     r"/\*[\s\S]*?(?:\*/|\Z)|//[^\n]*|\"\"\"[\s\S]*?(?:\"\"\"|\Z)|"
     r"\"(?:\\[^\n]|[^\"\\\n])*\"?|'(?:\\[^\n]|[^'\\\n])*'?"
@@ -972,9 +975,12 @@ def extract_routes(lang: str, rel_path: str, lines: list[str]) -> list[dict[str,
             opens, closes = brace_delta_outside_strings(code_lines[i])
             depth_before = brace_depth
 
-            cm = RE_JAVA_CLASS.search(code_lines[i])
+            cm = RE_JAVA_TYPE_DECL.search(code_lines[i])
             if cm:
                 pending_class_access = src.class_access(i, cm.start())
+                if cm.group(1) != "class":
+                    # Only a class takes a mapping prefix of its own.
+                    pending_class_prefix = class_stack[-1][1] if class_stack else ""
                 if opens > 0:
                     class_stack.append((depth_before, pending_class_prefix, pending_class_access))
                     pending_class_prefix = ""

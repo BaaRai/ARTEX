@@ -414,6 +414,38 @@ public class LabelController {
 		want: map[string]string{"POST /a": AuthHintProtected},
 	},
 	{
+		name: "nested types do not inherit access",
+		source: `@RestController
+@RequestMapping("/outer")
+@PreAuthorize("hasRole('ADMIN')")
+public class OuterController {
+    interface Api {
+        @GetMapping("/api")
+        String api();
+    }
+
+    enum Kind { A, B }
+
+    record Item(String name) {}
+
+    @Secured("ROLE_ADMIN")
+    interface GuardedApi
+    {
+        @GetMapping("/guarded")
+        String guarded();
+    }
+
+    @GetMapping("/own")
+    public String own() { return ""; }
+}
+`,
+		want: map[string]string{
+			"GET /outer/api":     AuthHintUnknown,
+			"GET /outer/guarded": AuthHintProtected,
+			"GET /outer/own":     AuthHintProtected,
+		},
+	},
+	{
 		name:   "annotation names in JavaScript",
 		file:   "routes.js",
 		source: "app.get(\"/a\", describe(\"uses @Secured\"), handler);\n",
