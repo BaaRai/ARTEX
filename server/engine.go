@@ -1430,9 +1430,11 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		if err == nil && !open {
 			t.drainTriggers() // discard accumulated done/finding triggers to avoid unbounded growth in long goalless sessions
 			if active, err := t.Store.HasActiveIntent(); err == nil && !active {
-				// Frontier drained and no running or paused intents → settle. Use the Guarded variant for
-				// the CAS, to avoid stepping on concurrent pause/delete/timeout-settlement state transitions.
-				if won, err := e.m.SetTaskStatusGuarded(t.ID, "done", ""); err != nil {
+				// Frontier drained and no running or paused intents → settle. The completion
+				// write rechecks the goals under lock, so a goal reopened after the
+				// HasOpenGoal read above (proof withdrawn) refuses the settle instead of
+				// landing done under an open goal; it also keeps first-terminal-wins.
+				if won, err := e.m.CompleteTaskIfGoalsSettled(t.ID); err != nil {
 					log.Printf("[goalless] task %s failed to settle into done: %v", t.ID, err)
 				} else if won {
 					summary := "All goals have been met, the direct-injected intents have finished executing, and the task is over"
@@ -1519,8 +1521,19 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		case met:
 			log.Printf("[planner] task %s judged all goals met: %q", t.ID, reason)
 			// All goals met → persist the task state as done (the frontend DTO shows this terminal state first).
-			if err := e.m.SetTaskStatus(t.ID, "done"); err != nil {
+			// The write is fenced on the goals still being settled: a goal
+			// reopened after the planner read them as settled (for example
+			// its sole proof binding corrected to baseline) refuses the
+			// completion, and the workers must keep running for another
+			// planning round instead of being cancelled under an open goal.
+			won, err := e.m.CompleteTaskIfGoalsSettled(t.ID)
+			if err != nil {
 				log.Printf("[planner] task %s failed to persist completion: %v", t.ID, err)
+			}
+			if !won {
+				log.Printf("[planner] task %s completion refused: a goal reopened after the planner judged completion, planning another round", t.ID)
+				t.Notify()
+				break
 			}
 			// Task judged complete → cancel the running workers at once: whatever their
 			// in-flight intents produce no longer matters. The next worker-loop pass claims

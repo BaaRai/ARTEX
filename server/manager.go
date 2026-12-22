@@ -2040,6 +2040,38 @@ func (m *Manager) SetTaskStatus(id, status string) error {
 	return nil
 }
 
+// CompleteTaskIfGoalsSettled persists the task as done only if every goal
+// is still settled at write time (see db.CompleteTaskIfGoalsSettled). A goal
+// reopened after the planner judged completion (for example its sole proof
+// binding corrected to baseline) makes this refuse, so the caller must not
+// cancel workers and should plan another round instead. On success the
+// in-memory handle and terminal side effects mirror SetTaskStatus.
+func (m *Manager) CompleteTaskIfGoalsSettled(id string) (bool, error) {
+	m.taskStateMu.Lock()
+	defer m.taskStateMu.Unlock()
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		return false, err
+	}
+	won, err := m.pg.CompleteTaskIfGoalsSettled(context.Background(), n)
+	if err != nil || !won {
+		return won, err
+	}
+	m.mu.Lock()
+	if t := m.tasks[id]; t != nil {
+		t.updateLifecycle(func(state *taskLifecycleState) {
+			state.Status = "done"
+			if state.CompletedAt == 0 {
+				state.CompletedAt = time.Now().Unix()
+			}
+		})
+	}
+	m.mu.Unlock()
+	m.extractLessons(n)
+	m.notifyTerminal(id)
+	return true, nil
+}
+
 // extractLessons derives RSI candidate lessons from a task that just reached a
 // terminal status. It is best-effort: a lesson failure must never fail a status
 // update. The extraction is idempotent (evidence unique key), so a restart or a

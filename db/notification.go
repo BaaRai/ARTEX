@@ -592,56 +592,145 @@ func FindingStatusInvalidatesGoal(status string) bool {
 	return slices.Contains(GoalInvalidatingFindingStatuses, s)
 }
 
-// reopenGoalsProvedByNodeTx resets any goal node proved by nodeID back to open
-// inside the caller's transaction, unless another valid proof still exists for
-// that goal (a finding whose status is not in GoalInvalidatingFindingStatuses
-// AND that still carries a proof-bearing traffic binding, or an observed
-// non-target_response non-unverified fact matching prove_goal's gate). A
-// historical proves edge from a finding with only baseline or unknown-role
-// traffic bound, or nothing bound, is not eligible evidence: baseline is the
-// normal control exchange and never proves a finding, so such an edge must
-// not keep a goal met once the qualifying proof is gone. All proves edges
-// are preserved for history; only the goal state changes.
+// reopenGoalsProvedByNodeTx resets any goal node proved by nodeID back to
+// open inside the caller's transaction, unless an eligible proof still
+// holds that goal. Candidates include goals closed through a capability:
+// prove_goal records only the capability's proves edge, and the validated
+// finding sits in the capability's proving_ids, so withdrawal of that
+// finding must resolve through the capability to reach the goal.
+//
+// Eligibility mirrors prove_goal's fresh verification as closely as stored
+// state allows. A finding counts only when its status is not in
+// GoalInvalidatingFindingStatuses AND it still carries a proof-bearing
+// binding (baseline is the normal control exchange and never proves) whose
+// snapshot host matches one of the finding's linked assets (domain, IP,
+// bound domains, service URL host, or a root_domain asset covering the
+// host). A role-only check would let a historical edge hold a goal met on
+// a baseline host-matching exchange plus proof traffic for another host,
+// which fresh verification refuses. A fact counts when it is observed,
+// non-target_response and non-unverified, except capability facts, which
+// count only when held and verified with at least one eligible proving
+// finding or fact, never on their own observed confidence. The withdrawn
+// node itself is rechecked the same way, so a finding that still has a
+// second host-matching proof keeps its goal met. All proves edges are
+// preserved for history; only the goal state changes.
 func reopenGoalsProvedByNodeTx(ctx context.Context, tx *sql.Tx, nodeID int64) error {
 	_, err := tx.ExecContext(ctx, `
+		WITH candidates AS (
+			SELECT DISTINCT g.id
+			FROM exploration_nodes g
+			JOIN exploration_edges e ON e.dst_id = g.id AND e.rel = $2
+			JOIN exploration_nodes src ON src.id = e.src_id
+			WHERE g.kind = $3
+			  AND g.state = 'met'
+			  AND (src.id = $1
+			    OR (src.kind = $5
+			        AND src.payload->>'subtype' = $7
+			        AND jsonb_typeof(src.payload->'proving_ids') = 'array'
+			        AND src.payload->'proving_ids' @> to_jsonb($1)))
+		),
+		proof_srcs AS (
+			SELECT pe.dst_id AS goal_id, src.id, src.kind, src.payload
+			FROM exploration_edges pe
+			JOIN exploration_nodes src ON src.id = pe.src_id
+			WHERE pe.rel = $2
+			  AND pe.dst_id IN (SELECT id FROM candidates)
+		),
+		universe AS (
+			SELECT id, kind, payload FROM proof_srcs
+			UNION
+			SELECT pn.id, pn.kind, pn.payload
+			FROM proof_srcs cap
+			JOIN exploration_nodes pn ON pn.id IN (
+				SELECT elem::bigint
+				FROM jsonb_array_elements_text(cap.payload->'proving_ids') elem
+				WHERE elem ~ '^[0-9]+$')
+			WHERE cap.kind = $5
+			  AND cap.payload->>'subtype' = $7
+			  AND jsonb_typeof(cap.payload->'proving_ids') = 'array'
+		),
+		eligible_base AS (
+			SELECT u.id
+			FROM universe u
+			WHERE (u.kind = $4 AND EXISTS (
+					SELECT 1
+					FROM findings f
+					JOIN finding_traffic_bindings b ON b.finding_id = f.id
+					JOIN traffic_evidence_snapshots s ON s.id = b.snapshot_id
+					CROSS JOIN LATERAL (SELECT LOWER(RTRIM(BTRIM(REGEXP_REPLACE(
+						SPLIT_PART(SPLIT_PART(SPLIT_PART(REGEXP_REPLACE(COALESCE(s.url, ''),
+							'^[A-Za-z][A-Za-z0-9+.-]*://', ''), '/', 1), '?', 1), '#', 1),
+						'^.*@', '')), '.')) AS hostport) hp
+					CROSS JOIN LATERAL (SELECT CASE WHEN LEFT(hp.hostport, 1) = '['
+						THEN SPLIT_PART(SUBSTRING(hp.hostport FROM 2), ']', 1)
+						ELSE SPLIT_PART(hp.hostport, ':', 1) END AS snap_host) sh
+					WHERE f.node_id = u.id
+					  AND NOT (LOWER(BTRIM(COALESCE(f.status, ''))) = ANY($6::text[]))
+					  AND LOWER(BTRIM(b.role)) IN ('proof', 'verification', 'supporting')
+					  AND BTRIM(COALESCE(s.source_traffic_id, '')) <> ''
+					  AND sh.snap_host <> ''
+					  AND EXISTS (
+						SELECT 1
+						FROM assets a
+						CROSS JOIN LATERAL (SELECT LOWER(RTRIM(BTRIM(REGEXP_REPLACE(
+							SPLIT_PART(SPLIT_PART(SPLIT_PART(REGEXP_REPLACE(COALESCE(a.url, ''),
+								'^[A-Za-z][A-Za-z0-9+.-]*://', ''), '/', 1), '?', 1), '#', 1),
+							'^.*@', '')), '.')) AS hostport) ahp
+						CROSS JOIN LATERAL (SELECT CASE WHEN LEFT(ahp.hostport, 1) = '['
+							THEN SPLIT_PART(SUBSTRING(ahp.hostport FROM 2), ']', 1)
+							ELSE SPLIT_PART(ahp.hostport, ':', 1) END AS asset_host) ah
+						WHERE a.id IN (
+							SELECT elem::bigint
+							FROM jsonb_array_elements_text(
+								CASE WHEN jsonb_typeof(f.asset_ids) = 'array'
+								     THEN f.asset_ids ELSE '[]'::jsonb END) elem
+							WHERE elem ~ '^[0-9]+$')
+						  AND (sh.snap_host = LOWER(RTRIM(BTRIM(COALESCE(a.domain, '')), '.'))
+						    OR sh.snap_host = LOWER(RTRIM(BTRIM(COALESCE(a.ip, '')), '.'))
+						    OR sh.snap_host = ANY (SELECT LOWER(RTRIM(BTRIM(bd), '.'))
+						                            FROM unnest(COALESCE(a.bound_domains, '{}'::text[])) bd)
+						    OR sh.snap_host = ah.asset_host
+						    OR (a.type = 'root_domain'
+						        AND LOWER(RTRIM(BTRIM(COALESCE(a.domain, '')), '.')) <> ''
+						        AND RIGHT(sh.snap_host,
+						              LENGTH(LOWER(RTRIM(BTRIM(COALESCE(a.domain, '')), '.'))) + 1)
+						            = '.' || LOWER(RTRIM(BTRIM(COALESCE(a.domain, '')), '.'))))
+					  )
+				))
+			   OR (u.kind = $5
+			       AND COALESCE(u.payload->>'subtype', '') <> $7
+			       AND LOWER(BTRIM(COALESCE(u.payload->>'confidence', ''))) = 'observed'
+			       AND LOWER(BTRIM(COALESCE(u.payload->>'source', ''))) <> 'target_response'
+			       AND LOWER(BTRIM(COALESCE(u.payload->>'provenance', ''))) <> 'unverified')
+		),
+		eligible AS (
+			SELECT id FROM eligible_base
+			UNION
+			SELECT u.id
+			FROM universe u
+			WHERE u.kind = $5
+			  AND u.payload->>'subtype' = $7
+			  AND COALESCE(u.payload->>'status', '') IN ('', 'held')
+			  AND u.payload->'verified' = 'true'::jsonb
+			  AND jsonb_typeof(u.payload->'proving_ids') = 'array'
+			  AND EXISTS (
+				SELECT 1
+				FROM jsonb_array_elements_text(u.payload->'proving_ids') elem
+				JOIN eligible_base eb ON eb.id = elem::bigint
+				WHERE elem ~ '^[0-9]+$')
+		)
 		UPDATE exploration_nodes g
 		SET state = 'open',
 		    blocked_reason = NULL,
 		    content_version = content_version + 1
-		FROM exploration_edges e
-		WHERE e.src_id = $1
-		  AND e.rel = $2
-		  AND g.id = e.dst_id
-		  AND g.kind = $3
-		  AND g.state = 'met'
+		WHERE g.id IN (SELECT id FROM candidates)
 		  AND NOT EXISTS (
 			SELECT 1
-			FROM exploration_edges pe
-			JOIN exploration_nodes src ON src.id = pe.src_id
-			WHERE pe.dst_id = g.id
-			  AND pe.rel = $2
-			  AND src.id <> $1
-			  AND (
-				(src.kind = $4 AND EXISTS (
-					SELECT 1
-					FROM findings f
-					WHERE f.node_id = src.id
-					  AND NOT (LOWER(BTRIM(f.status)) = ANY($6::text[]))
-					  AND EXISTS (
-						SELECT 1
-						FROM finding_traffic_bindings b
-						WHERE b.finding_id = f.id
-						  AND LOWER(BTRIM(b.role)) IN ('proof', 'verification', 'supporting')
-					  )
-				))
-				OR
-				(src.kind = $5
-				 AND LOWER(BTRIM(COALESCE(src.payload->>'confidence', ''))) = 'observed'
-				 AND LOWER(BTRIM(COALESCE(src.payload->>'source', ''))) <> 'target_response'
-				 AND LOWER(BTRIM(COALESCE(src.payload->>'provenance', ''))) <> 'unverified')
-			  )
+			FROM proof_srcs ps
+			JOIN eligible e ON e.id = ps.id
+			WHERE ps.goal_id = g.id
 		  )`,
-		nodeID, RelProves, KindGoal, KindFinding, KindFact, GoalInvalidatingFindingStatuses)
+		nodeID, RelProves, KindGoal, KindFinding, KindFact, GoalInvalidatingFindingStatuses, FactSubtypeCapability)
 	return err
 }
 

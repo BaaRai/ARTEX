@@ -857,6 +857,74 @@ UPDATE tasks
 	return n > 0, nil
 }
 
+// CompleteTaskIfGoalsSettled persists the task as done only if every goal
+// is still settled (none open) at write time. The goal rows are locked for
+// the transaction, so a concurrent proof withdrawal that reopens a goal
+// either commits first (this call then sees the open goal and refuses,
+// leaving the task running for another planning round) or waits until the
+// completion has committed. Without the fence, a goal reopened after the
+// planner read all goals as settled would still see the task persisted as
+// done and its workers cancelled. Returns false, writing nothing, when a
+// goal is open, the task is missing, or another terminal status already
+// stuck; a task already done with settled goals reports true.
+func (d *DB) CompleteTaskIfGoalsSettled(ctx context.Context, id int64) (bool, error) {
+	tx, err := d.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	var expID int64
+	var status string
+	err = tx.QueryRowContext(ctx, `SELECT exploration_id, status FROM tasks WHERE id=$1 FOR UPDATE`, id).Scan(&expID, &status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT state FROM exploration_nodes
+		WHERE exploration_id=$1 AND kind=$2 ORDER BY id FOR UPDATE`, expID, KindGoal)
+	if err != nil {
+		return false, err
+	}
+	open := false
+	for rows.Next() {
+		var state string
+		if err := rows.Scan(&state); err != nil {
+			rows.Close()
+			return false, err
+		}
+		if state == "open" {
+			open = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return false, err
+	}
+	rows.Close()
+	if open {
+		return false, nil
+	}
+	if status == "done" {
+		return true, tx.Commit()
+	}
+	if IsTerminal(status) {
+		return false, nil
+	}
+	if _, err := tx.ExecContext(ctx, `
+UPDATE tasks
+   SET status = 'done',
+       completed_at = COALESCE(completed_at, now())
+ WHERE id = $1`, id); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // ClearRunEndReason drops the end_reason of a task that is running again (a
 // revived run). A terminal task keeps its reason.
 func (d *DB) ClearRunEndReason(id int64) error {

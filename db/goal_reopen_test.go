@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 )
 
 func TestFindingStatusReopensProvedGoals(t *testing.T) {
@@ -203,6 +204,24 @@ func TestFindingStatusReopensProvedGoals(t *testing.T) {
 		}
 	}
 
+	// linkAsset makes target.example the finding's linked asset, so a
+	// proof-bearing binding on that host is eligible the way prove_goal's
+	// fresh verification requires.
+	linkAsset := func(t *testing.T, taskID, findingID int64) {
+		t.Helper()
+		assetID, err := d.Assets().UpsertHTTPService(UpsertHTTPServiceReq{
+			URL:    "https://target.example/login",
+			TaskID: taskID,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM assets WHERE id=$1`, assetID) })
+		if _, err := d.Exec(`UPDATE findings SET asset_ids=jsonb_build_array($1::bigint) WHERE id=$2`, assetID, findingID); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	t.Run("stays_met_when_another_valid_finding_proves_goal", func(t *testing.T) {
 		taskID, es, fidA, fnidA, gid := newTaskWithProvedGoal(t, "multi-finding-A")
 		recB, err := es.RecordFinding(ctx, RecordFindingInput{
@@ -227,7 +246,9 @@ func TestFindingStatusReopensProvedGoals(t *testing.T) {
 			t.Fatal(err)
 		}
 		// B is eligible proof, not just a historical edge: it carries a
-		// proof-bearing binding, as prove_goal requires today.
+		// proof-bearing binding on its linked asset's host, as prove_goal
+		// requires today.
+		linkAsset(t, taskID, recB.FindingID)
 		bindRole(t, recB.FindingID, "proof")
 
 		// Invalidating A while confirmed B still proves the goal must keep the goal met.
@@ -347,4 +368,364 @@ func TestFindingStatusReopensProvedGoals(t *testing.T) {
 			})
 		}
 	})
+}
+
+// A goal closed through a capability records only the capability's proves
+// edge; the validated finding sits in the capability's proving_ids.
+// Withdrawing that finding's proof (role correction or triage) must still
+// reopen the goal when no eligible alternative remains, and a historical
+// fallback finding counts only when its proof-bearing traffic matches its
+// linked asset host, the same bar fresh verification applies.
+func TestGoalReopenCapabilityAndHostFallback(t *testing.T) {
+	d := notifyTestDB(t)
+	ctx := context.Background()
+
+	type fixture struct {
+		taskID int64
+		es     *ExplorationStore
+		goalID int64
+		host   string
+	}
+	newFixture := func(t *testing.T, label string) fixture {
+		t.Helper()
+		task, err := d.CreateTaskWithOptions("reopen-cap-"+label, "goal "+label, TaskCreateOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+		es := d.Exploration(task.ExplorationID)
+		goalID, err := es.AddNode(KindGoal, map[string]any{"text": "prove " + label}, 0, "open", "goals", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fixture{taskID: task.ID, es: es, goalID: goalID, host: "target." + label + ".example.test"}
+	}
+	// addFinding records a confirmed finding linked to an asset on the
+	// fixture host.
+	addFinding := func(t *testing.T, fx fixture, name string) (findingID, nodeID int64) {
+		t.Helper()
+		assetID, err := d.Assets().UpsertHTTPService(UpsertHTTPServiceReq{
+			URL:    "https://" + fx.host + "/login",
+			TaskID: fx.taskID,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM assets WHERE id=$1`, assetID) })
+		rec, err := fx.es.RecordFinding(ctx, RecordFindingInput{
+			TaskID:        fx.taskID,
+			ExplorationID: fx.es.ID(),
+			VulnClass:     "sqli",
+			Name:          name,
+			Severity:      "high",
+			Summary:       "summary " + name,
+			Worker:        "worker-1",
+			AssetIDs:      []int64{assetID},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_, _ = d.Exec(`DELETE FROM rsi_lessons WHERE id IN (SELECT lesson_id FROM rsi_lesson_evidence WHERE source_kind='finding' AND source_id=$1)`, rec.FindingID)
+		})
+		if _, found, _, err := d.SetFindingStatusWithNotify(ctx, rec.FindingID, FindingConfirmed); err != nil || !found {
+			t.Fatalf("confirm %s: found=%v err=%v", name, found, err)
+		}
+		return rec.FindingID, rec.NodeID
+	}
+	bindSeq := 0
+	bind := func(t *testing.T, findingID int64, role, rawURL string) int64 {
+		t.Helper()
+		bindSeq++
+		snapshotID := fmt.Sprintf("reopen-cap-%d-%d", findingID, bindSeq)
+		if _, err := d.Exec(`INSERT INTO traffic_evidence_snapshots
+			(id,source_traffic_id,captured_at,url,method,status,req_head,resp_head,req_hash,resp_hash,req_len,resp_len)
+			VALUES ($1,$1,0,$2,'GET',200,'','','','',0,0)`, snapshotID, rawURL); err != nil {
+			t.Fatal(err)
+		}
+		var bindingID int64
+		if err := d.QueryRow(`INSERT INTO finding_traffic_bindings(finding_id,snapshot_id,role,position)
+			VALUES ($1,$2,$3,$4) RETURNING id`, findingID, snapshotID, role, bindSeq).Scan(&bindingID); err != nil {
+			t.Fatal(err)
+		}
+		return bindingID
+	}
+	assertGoal := func(t *testing.T, fx fixture, want string) {
+		t.Helper()
+		n, err := fx.es.GetNode(fx.goalID)
+		if err != nil || n == nil {
+			t.Fatalf("GetNode(%d): %v", fx.goalID, err)
+		}
+		if n.State != want {
+			t.Fatalf("goal %d state = %q, want %q", fx.goalID, n.State, want)
+		}
+	}
+	correctToBaseline := func(t *testing.T, findingID, bindingID int64) {
+		t.Helper()
+		traffic, err := d.GetFindingTraffic(ctx, findingID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		baseline := "baseline"
+		if err := d.EditFindingTraffic(ctx, findingID, bindingID, traffic.Version, &baseline, nil, false, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// proveViaCapability records the goal the way prove_goal does for a
+	// capability: only the capability node gets the proves edge.
+	proveViaCapability := func(t *testing.T, fx fixture, provingIDs []int64) int64 {
+		t.Helper()
+		capID, err := fx.es.AddNode(KindFact, map[string]any{
+			"subtype":     FactSubtypeCapability,
+			"status":      "held",
+			"holder":      "attacker",
+			"verb":        "read",
+			"object":      "admin data on " + fx.host,
+			"confidence":  "observed",
+			"verified":    true,
+			"proving_ids": provingIDs,
+		}, 0, "confirmed", "worker-1", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := fx.es.Link(capID, RelProves, fx.goalID); err != nil {
+			t.Fatal(err)
+		}
+		if err := fx.es.SetNodeState(fx.goalID, "met"); err != nil {
+			t.Fatal(err)
+		}
+		return capID
+	}
+
+	t.Run("capability_goal_reopens_when_sole_finding_proof_corrected_to_baseline", func(t *testing.T) {
+		fx := newFixture(t, "cap-edit")
+		fid, fnid := addFinding(t, fx, "capability finding")
+		bindingID := bind(t, fid, "proof", "https://"+fx.host+"/admin")
+		proveViaCapability(t, fx, []int64{fnid})
+
+		correctToBaseline(t, fid, bindingID)
+		assertGoal(t, fx, "open")
+	})
+
+	t.Run("capability_goal_reopens_when_sole_finding_triaged_invalid", func(t *testing.T) {
+		fx := newFixture(t, "cap-triage")
+		fid, fnid := addFinding(t, fx, "capability finding")
+		bind(t, fid, "proof", "https://"+fx.host+"/admin")
+		proveViaCapability(t, fx, []int64{fnid})
+
+		if _, found, _, err := d.SetFindingStatusWithNotify(ctx, fid, FindingFalsePositive); err != nil || !found {
+			t.Fatalf("invalidate finding: found=%v err=%v", found, err)
+		}
+		assertGoal(t, fx, "open")
+	})
+
+	t.Run("capability_goal_stays_met_on_second_eligible_proving_finding", func(t *testing.T) {
+		fx := newFixture(t, "cap-alt")
+		fidA, fnidA := addFinding(t, fx, "finding A")
+		bindingA := bind(t, fidA, "proof", "https://"+fx.host+"/admin")
+		fidB, fnidB := addFinding(t, fx, "finding B")
+		bind(t, fidB, "proof", "https://"+fx.host+"/admin2")
+		proveViaCapability(t, fx, []int64{fnidA, fnidB})
+
+		correctToBaseline(t, fidA, bindingA)
+		assertGoal(t, fx, "met")
+	})
+
+	t.Run("triage_fallback_other_host_proof_does_not_hold_goal", func(t *testing.T) {
+		fx := newFixture(t, "other-host")
+		fidA, fnidA := addFinding(t, fx, "qualifying finding")
+		bind(t, fidA, "proof", "https://"+fx.host+"/admin")
+		if err := fx.es.Link(fnidA, RelProves, fx.goalID); err != nil {
+			t.Fatal(err)
+		}
+		if err := fx.es.SetNodeState(fx.goalID, "met"); err != nil {
+			t.Fatal(err)
+		}
+		// Historical fallback: the host-matching exchange is baseline and
+		// the only proof-bearing exchange is for a different host, so
+		// fresh verification would refuse this finding.
+		fidB, fnidB := addFinding(t, fx, "historical finding")
+		bind(t, fidB, "baseline", "https://"+fx.host+"/login")
+		bind(t, fidB, "proof", "https://other.example.test/admin")
+		if err := fx.es.Link(fnidB, RelProves, fx.goalID); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, found, _, err := d.SetFindingStatusWithNotify(ctx, fidA, FindingFalsePositive); err != nil || !found {
+			t.Fatalf("invalidate finding A: found=%v err=%v", found, err)
+		}
+		assertGoal(t, fx, "open")
+	})
+
+	t.Run("edit_withdraws_only_host_matching_proof_reopens_despite_other_host_proof", func(t *testing.T) {
+		fx := newFixture(t, "edit-host")
+		fid, fnid := addFinding(t, fx, "mixed host finding")
+		matching := bind(t, fid, "proof", "https://"+fx.host+"/admin")
+		bind(t, fid, "proof", "https://other.example.test/admin")
+		if err := fx.es.Link(fnid, RelProves, fx.goalID); err != nil {
+			t.Fatal(err)
+		}
+		if err := fx.es.SetNodeState(fx.goalID, "met"); err != nil {
+			t.Fatal(err)
+		}
+
+		correctToBaseline(t, fid, matching)
+		assertGoal(t, fx, "open")
+	})
+
+	t.Run("edit_keeps_goal_met_when_second_host_matching_proof_remains", func(t *testing.T) {
+		fx := newFixture(t, "edit-keep")
+		fid, fnid := addFinding(t, fx, "two proofs finding")
+		first := bind(t, fid, "proof", "https://"+fx.host+"/admin")
+		bind(t, fid, "verification", "https://"+fx.host+"/admin2")
+		if err := fx.es.Link(fnid, RelProves, fx.goalID); err != nil {
+			t.Fatal(err)
+		}
+		if err := fx.es.SetNodeState(fx.goalID, "met"); err != nil {
+			t.Fatal(err)
+		}
+
+		correctToBaseline(t, fid, first)
+		assertGoal(t, fx, "met")
+	})
+}
+
+// Task completion must be fenced on the goals still being settled at write
+// time: a goal reopened after the planner read every goal as settled (for
+// example by correcting its sole proof binding to baseline) must stop the
+// engine from persisting the task as done.
+func TestCompleteTaskIfGoalsSettled(t *testing.T) {
+	d := notifyTestDB(t)
+	ctx := context.Background()
+	task, err := d.CreateTaskWithOptions("completion-fence", "goal", TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	es := d.Exploration(task.ExplorationID)
+	goalID, err := es.AddNode(KindGoal, map[string]any{"text": "prove it"}, 0, "met", "goals", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskStatus := func(t *testing.T) string {
+		t.Helper()
+		got, err := d.GetTask(task.ID)
+		if err != nil || got == nil {
+			t.Fatalf("GetTask: %v", err)
+		}
+		return got.Status
+	}
+
+	// A reopen transaction that has not committed yet must block the
+	// completion write, and once it commits the completion must refuse.
+	tx, err := d.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE exploration_nodes SET state='open' WHERE id=$1`, goalID); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		won, err := d.CompleteTaskIfGoalsSettled(ctx, task.ID)
+		if err == nil && won {
+			err = fmt.Errorf("completion won despite the reopened goal")
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("completion returned before the reopen transaction settled: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if st := taskStatus(t); st == "done" {
+		t.Fatalf("task status = %q after refused completion, want not done", st)
+	}
+
+	// With the goal open, completion refuses outright.
+	if won, err := d.CompleteTaskIfGoalsSettled(ctx, task.ID); err != nil || won {
+		t.Fatalf("open goal: won=%v err=%v, want refused", won, err)
+	}
+
+	// Settled again, completion persists done.
+	if err := es.SetNodeState(goalID, "met"); err != nil {
+		t.Fatal(err)
+	}
+	if won, err := d.CompleteTaskIfGoalsSettled(ctx, task.ID); err != nil || !won {
+		t.Fatalf("settled goal: won=%v err=%v, want completed", won, err)
+	}
+	if st := taskStatus(t); st != "done" {
+		t.Fatalf("task status = %q, want done", st)
+	}
+}
+
+// The prove_goal write and evidence edits (which can reopen the goal) must
+// serialize on the same evidence lock, so a reopen can never evaluate its
+// alternative-proof check against a snapshot that misses a proof edge
+// another transaction is in the middle of committing.
+func TestLinkAndMarkGoalMetSerializesWithEvidenceEdits(t *testing.T) {
+	d := notifyTestDB(t)
+	ctx := context.Background()
+	task, err := d.CreateTaskWithOptions("prove-serialize", "goal", TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	es := d.Exploration(task.ExplorationID)
+	goalID, err := es.AddNode(KindGoal, map[string]any{"text": "prove it"}, 0, "open", "goals", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	factID, err := es.AddNode(KindFact, map[string]any{
+		"summary":    "observed",
+		"confidence": "observed",
+		"source":     "tool_output",
+		"provenance": "activity_verified",
+	}, 0, "confirmed", "worker-1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tx, err := d.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, findingEvidenceLockKey); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		marked bool
+		err    error
+	}
+	done := make(chan result, 1)
+	go func() {
+		marked, err := es.LinkAndMarkGoalMet(ctx, factID, goalID, nil)
+		done <- result{marked, err}
+	}()
+	select {
+	case r := <-done:
+		t.Fatalf("LinkAndMarkGoalMet returned while the evidence lock was held: %+v", r)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case r := <-done:
+		if r.err != nil || !r.marked {
+			t.Fatalf("after lock release: marked=%v err=%v", r.marked, r.err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("LinkAndMarkGoalMet did not finish after the evidence lock was released")
+	}
+	n, err := es.GetNode(goalID)
+	if err != nil || n == nil || n.State != "met" {
+		t.Fatalf("goal after prove: %+v err=%v", n, err)
+	}
 }

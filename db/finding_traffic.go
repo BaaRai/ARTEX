@@ -390,6 +390,7 @@ func (d *DB) EditFindingTraffic(ctx context.Context, findingID, bindingID, versi
 		if err := LockFindingEvidenceTx(tx, findingID, &version); err != nil {
 			return err
 		}
+		withdrawsProof := false
 		if order != nil {
 			current, err := FindingTrafficTx(tx, findingID)
 			if err != nil {
@@ -412,8 +413,21 @@ func (d *DB) EditFindingTraffic(ctx context.Context, findingID, bindingID, versi
 				}
 			}
 		} else {
+			// A binding leaving the proof-bearing roles (corrected to
+			// baseline or removed) can withdraw the evidence a met goal
+			// rests on, even when other proof-bearing bindings remain:
+			// they may be for a different host than the finding's asset.
+			var oldRole string
+			err := tx.QueryRow(`SELECT role FROM finding_traffic_bindings WHERE finding_id=$1 AND id=$2`, findingID, bindingID).Scan(&oldRole)
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrEvidenceNotFound
+			}
+			if err != nil {
+				return err
+			}
+			withdrawsProof = proofBearingTrafficRole(oldRole) &&
+				(remove || (role != nil && !proofBearingTrafficRole(*role)))
 			var res sql.Result
-			var err error
 			if remove {
 				res, err = tx.Exec(`DELETE FROM finding_traffic_bindings WHERE finding_id=$1 AND id=$2`, findingID, bindingID)
 			} else {
@@ -433,21 +447,15 @@ func (d *DB) EditFindingTraffic(ctx context.Context, findingID, bindingID, versi
 		if err := bumpEvidenceVersionTx(tx, findingID); err != nil {
 			return err
 		}
-		if order != nil {
+		if order != nil || !withdrawsProof {
 			return nil
 		}
-		// Correcting or removing the last proof-bearing binding withdraws
-		// the evidence a met goal rests on: reopen goals this finding
-		// proved, unless another eligible proof still holds them, in the
-		// same transaction as the edit.
-		var proofBearing bool
-		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM finding_traffic_bindings
-			WHERE finding_id=$1 AND LOWER(BTRIM(role)) IN ('proof','verification','supporting'))`, findingID).Scan(&proofBearing); err != nil {
-			return err
-		}
-		if proofBearing {
-			return nil
-		}
+		// Reopen goals this finding proved (directly or through a
+		// capability), unless an eligible proof still holds them, in the
+		// same transaction as the edit. The recheck includes this finding
+		// itself, so a second host-matching proof keeps the goal met.
+		// Note-only edits and role changes within the proof-bearing roles
+		// never reach here.
 		var nodeID sql.NullInt64
 		if err := tx.QueryRow(`SELECT node_id FROM findings WHERE id=$1`, findingID).Scan(&nodeID); err != nil {
 			return err
@@ -624,7 +632,13 @@ type FindingProofFence struct {
 }
 
 // LinkAndMarkGoalMet records the proves edge and marks the goal met in one
-// transaction. When fence is set, the finding row is locked first (the same
+// transaction, under the same evidence advisory lock that evidence edits
+// and triage status changes hold while they reopen goals. That serializes
+// the two directions: a reopen either commits before this write starts (and
+// this write then marks the goal met on current evidence) or waits for it
+// (and its alternative-proof check then sees this proves edge), never
+// evaluating against a snapshot that misses an in-flight proof. When fence
+// is set, the finding row is locked first (the same
 // row evidence edits and triage status changes lock) and the write only
 // proceeds if the evidence version still matches the verified one and the
 // finding has not been triaged invalid in the meantime. It reports false,
@@ -638,6 +652,9 @@ func (s *ExplorationStore) LinkAndMarkGoalMet(ctx context.Context, evidenceID, g
 			return err
 		}
 		defer tx.Rollback()
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, findingEvidenceLockKey); err != nil {
+			return err
+		}
 		if fence != nil {
 			var version int64
 			var status string
