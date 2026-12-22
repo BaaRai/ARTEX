@@ -89,10 +89,14 @@ type RawHTTPRequest struct {
 	// the colon) instead of rejecting or rewriting them. Content-Length and
 	// Transfer-Encoding may be duplicated or disagree with len(Body) in either
 	// mode; RawWire is required for custom line endings.
-	AllowAmbiguousFraming bool              `json:"allow_ambiguous_framing,omitempty"`
-	TLSRootCAs            *x509.CertPool    `json:"-"`
-	TLSCertificates       []tls.Certificate `json:"-"`
-	TLSInsecure           bool              `json:"-"` // tests only; the tool never sets it
+	AllowAmbiguousFraming bool `json:"allow_ambiguous_framing,omitempty"`
+	// AllowArbitraryHost accepts a Host header that differs from URL's host:port.
+	// The connected target stays URL's host:port; used by compiled desync probes
+	// and raw_wire where a Host header names an internal virtual host.
+	AllowArbitraryHost bool              `json:"-"`
+	TLSRootCAs         *x509.CertPool    `json:"-"`
+	TLSCertificates    []tls.Certificate `json:"-"`
+	TLSInsecure        bool              `json:"-"` // tests only; the tool never sets it
 	// SendCheck, when set, revalidates authorization immediately before the
 	// request bytes cross the network (stateful lease ownership, etc.).
 	SendCheck func() error `json:"-"`
@@ -285,8 +289,10 @@ func (r RawHTTPRequest) BuildRequest() (head, body []byte, ti targetInfo, err er
 			return nil, nil, targetInfo{}, fmt.Errorf("header %s contains a line break", name)
 		}
 		if strings.EqualFold(name, "host") {
-			if err := validateHostHeaderValue(h.Value, ti); err != nil {
-				return nil, nil, targetInfo{}, err
+			if !r.AllowArbitraryHost {
+				if err := validateHostHeaderValue(h.Value, ti); err != nil {
+					return nil, nil, targetInfo{}, err
+				}
 			}
 			hasHost = true
 		}
@@ -817,15 +823,27 @@ func framingForResponse(method string, status int, headers []Header) responseFra
 // Bytes read past the current response boundary stay buffered for the next
 // call, so pipelined responses on a shared socket are parsed in order.
 type rawResponseReader struct {
-	conn    net.Conn
-	buf     []byte
-	tmp     []byte
-	eof     bool
-	readErr error
+	conn        net.Conn
+	buf         []byte
+	tmp         []byte
+	maxBuffered int
+	eof         bool
+	readErr     error
 }
 
 func newRawResponseReader(conn net.Conn) *rawResponseReader {
-	return &rawResponseReader{conn: conn, tmp: make([]byte, 32*1024)}
+	return newRawResponseReaderWithLimit(conn, maxRawBodyBytes)
+}
+
+func newRawResponseReaderWithLimit(conn net.Conn, maxBodyBytes int) *rawResponseReader {
+	if maxBodyBytes <= 0 || maxBodyBytes > maxRawBodyBytes {
+		maxBodyBytes = maxRawBodyBytes
+	}
+	return &rawResponseReader{
+		conn:        conn,
+		tmp:         make([]byte, 32*1024),
+		maxBuffered: maxRawHeadBytes + maxBodyBytes,
+	}
 }
 
 func (r *rawResponseReader) consume(n int) {
@@ -935,7 +953,7 @@ func (r *rawResponseReader) next(method string) (RawHTTPResult, error) {
 				return res, nil
 			}
 		}
-		if len(r.buf) >= maxRawBuffered {
+		if len(r.buf) >= r.maxBuffered {
 			if hasHead {
 				if fr := framingForResponse(method, status, headers); fr.err == nil && fr.kind == framingEOF && !r.eof {
 					// A close-delimited body can end exactly at the cap; probe
@@ -960,7 +978,7 @@ func (r *rawResponseReader) next(method string) (RawHTTPResult, error) {
 			}
 			return RawHTTPResult{}, WrapLocalError(fmt.Errorf("response head or body exceeds buffer limits"))
 		}
-		space := maxRawBuffered - len(r.buf)
+		space := r.maxBuffered - len(r.buf)
 		readBuf := r.tmp
 		if space < len(readBuf) {
 			readBuf = r.tmp[:space]
@@ -983,6 +1001,10 @@ func (r *rawResponseReader) next(method string) (RawHTTPResult, error) {
 
 func readRawResponse(conn net.Conn, method string) (RawHTTPResult, error) {
 	return newRawResponseReader(conn).next(method)
+}
+
+func readRawResponseWithLimit(conn net.Conn, method string, maxBodyBytes int) (RawHTTPResult, error) {
+	return newRawResponseReaderWithLimit(conn, maxBodyBytes).next(method)
 }
 
 func readErrOr(parseErr, readErr error) error {
