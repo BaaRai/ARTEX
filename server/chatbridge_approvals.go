@@ -75,7 +75,7 @@ func (s *Server) chatBridgeApprovalTick(ctx context.Context, kind string) {
 
 // approvalCooldownKey identifies the bridge configuration a rate limit
 // belongs to: the kind plus the configuration identity, a hash of the
-// canonical configuration, which carries the bot token. Replacing a
+// credential and destination fields, which carries the bot token. Replacing a
 // rate-limited bot with a working one changes the key, so the old bot's
 // deadline does not hold back the new bot, which the service may limit
 // independently. The hash keeps the token itself out of the map. The
@@ -85,7 +85,7 @@ func approvalCooldownKey(kind string, cfg map[string]any) string {
 	if err != nil {
 		return kind
 	}
-	identity, err := db.ChatBridgeConfigIdentity(raw)
+	identity, err := db.ChatBridgeConfigIdentity(kind, raw)
 	if err != nil {
 		return kind
 	}
@@ -153,7 +153,7 @@ func (s *Server) pushChatBridgeApprovals(ctx context.Context, kind string, tr ch
 	// a wait hit before a restart or by another server, so read it back
 	// too. A replaced bot token clears the recorded waits on save and
 	// changes the in-memory key, so neither gate holds the new bot back.
-	identity, err := db.ChatBridgeConfigIdentity(b.Config)
+	identity, err := db.ChatBridgeConfigIdentity(kind, b.Config)
 	if err != nil {
 		log.Printf("%s approval cooldown identity: %v", tag, err)
 		return
@@ -198,10 +198,13 @@ func (s *Server) pushChatBridgeApprovals(ctx context.Context, kind string, tr ch
 		// the version right before sending and abandon the attempt as
 		// send-failed when it moved, so the pair is retried under the
 		// current configuration instead of disclosed under the old one.
+		// Nothing was sent, so the abandoned claim is refunded: even a
+		// harmless save that only bumped the version must not spend the
+		// pair's final attempt.
 		if fresh, err := s.m.PG().ChatBridgeByKind(ctx, kind); err != nil || !fresh.Enabled || fresh.ConfigVersion != b.ConfigVersion {
 			log.Printf("%s approval request %d not sent: bridge configuration changed after the claim", tag, p.PendingID)
 			if _, err := closeSendFailedApproval(func() (bool, error) {
-				return s.m.PG().CloseChatBridgeApproval(ctx, id, attempts, "send-failed", 0)
+				return s.m.PG().CloseChatBridgeApproval(ctx, id, attempts, "send-failed", 0, identity, true)
 			}); err != nil {
 				log.Printf("%s record abandoned approval push of request %d: %v", tag, p.PendingID, err)
 			}
@@ -232,24 +235,31 @@ func (s *Server) pushChatBridgeApprovals(ctx context.Context, kind string, tr ch
 				// survives an interrupted close and a replacement
 				// server can recover the bridge-wide deadline. Retry
 				// once, like the close: a dropped write would leave
-				// only this process's in-memory deadline. When the
-				// record reports the bot was replaced mid-send, the
-				// wait belongs to the old bot: drop it from the close
-				// too, so neither write restores it for the new bot.
-				recorded, err := closeSendFailedApproval(func() (bool, error) {
+				// only this process's in-memory deadline. Once the
+				// record lands, the row wait is already correct, the
+				// stored wait or the NULL a replacement save wrote
+				// after it, so the close carries no wait of its own:
+				// passing the positive delay again would restore the
+				// old bot's wait for its replacement. When the record
+				// itself failed, the close still carries the wait,
+				// fenced by the identity inside the close, so a
+				// replacement in between drops it there instead.
+				_, err := closeSendFailedApproval(func() (bool, error) {
 					return s.m.PG().RecordChatBridgeApprovalRetryAfter(ctx, kind, identity, id, attempts, retryAfter)
 				})
 				if err != nil {
 					log.Printf("%s record rate-limit wait of request %d: %v", tag, p.PendingID, err)
-				} else if !recorded {
+				} else {
 					retryAfter = 0
 				}
 			}
-			// The close records retryAfter on the row; retry it once
-			// rather than dropping the wait to the stale-send sweep's
-			// zero-delay close, and log if it still fails.
+			// The close records retryAfter on the row when the record
+			// above could not, and refunds a refused claim so the wait
+			// does not spend an attempt; retry it once rather than
+			// dropping either to the stale-send sweep, and log if it
+			// still fails.
 			if _, err := closeSendFailedApproval(func() (bool, error) {
-				return s.m.PG().CloseChatBridgeApproval(ctx, id, attempts, "send-failed", retryAfter)
+				return s.m.PG().CloseChatBridgeApproval(ctx, id, attempts, "send-failed", retryAfter, identity, ra != nil)
 			}); err != nil {
 				log.Printf("%s record failed approval push of request %d: %v", tag, p.PendingID, err)
 			}
@@ -289,7 +299,7 @@ func (s *Server) closeChatBridgeApprovals(ctx context.Context, kind string, tr c
 		case a.PendingStatus != "pending":
 			reason, outcome = "decided", "Decided in ARTEX: "+approvalStatusWord(a.PendingStatus)+"."
 		}
-		closed, err := s.m.PG().CloseChatBridgeApproval(ctx, a.ID, a.SendAttempts, reason, 0)
+		closed, err := s.m.PG().CloseChatBridgeApproval(ctx, a.ID, a.SendAttempts, reason, 0, "", false)
 		if err != nil || !closed || outcome == "" {
 			continue // a press was first, or there is no message to edit
 		}

@@ -16,7 +16,12 @@ const (
 	// chatBridgeApprovalMaxSendAttempts bounds the sends of one push. A
 	// send that fails is retried until this many attempts, then the pair
 	// is left alone, so a chat that can never be reached is not retried
-	// on every tick forever.
+	// on every tick forever. Claims the service refused with a requested
+	// wait, and claims abandoned before anything was sent, are refunded
+	// (send_attempts_refunded) and do not count against the bound: the
+	// cap compares send_attempts minus the refunded claims, while
+	// send_attempts itself only grows, so attempt fencing never reuses
+	// a number a stale caller could close against.
 	chatBridgeApprovalMaxSendAttempts = 5
 	// chatBridgeApprovalSendRetryBackoff is the pause before a failed
 	// send is retried.
@@ -64,7 +69,7 @@ WHERE p.status='pending'
   AND (c.chat_type='private' OR $4)
   AND NOT EXISTS (SELECT 1 FROM chat_bridge_approvals a WHERE a.kind=c.kind AND a.chat_id=c.chat_id AND a.pending_id=p.id
     AND NOT (a.closed_by='send-failed' AND a.message_id='' AND a.closed_at IS NOT NULL
-             AND a.send_attempts < $5 AND a.closed_at < NOW() - ($6 * INTERVAL '1 second')
+             AND a.send_attempts - a.send_attempts_refunded < $5 AND a.closed_at < NOW() - ($6 * INTERVAL '1 second')
              AND (a.send_retry_at IS NULL OR a.send_retry_at <= NOW())))
 ORDER BY p.id, c.chat_id
 LIMIT $2`, kind, limit, string(chats), groups, chatBridgeApprovalMaxSendAttempts, chatBridgeApprovalSendRetryBackoff.Seconds())
@@ -152,7 +157,7 @@ ON CONFLICT (kind, chat_id, pending_id) DO UPDATE SET
 WHERE chat_bridge_approvals.closed_by='send-failed'
   AND chat_bridge_approvals.message_id=''
   AND chat_bridge_approvals.closed_at IS NOT NULL
-  AND chat_bridge_approvals.send_attempts < $7
+  AND chat_bridge_approvals.send_attempts - chat_bridge_approvals.send_attempts_refunded < $7
   AND chat_bridge_approvals.closed_at < NOW() - ($8 * INTERVAL '1 second')
   AND (chat_bridge_approvals.send_retry_at IS NULL OR chat_bridge_approvals.send_retry_at <= NOW())
   AND EXISTS (SELECT 1 FROM intercept_pending p WHERE p.id=chat_bridge_approvals.pending_id AND p.status='pending')
@@ -255,14 +260,69 @@ LIMIT $2`, kind, limit)
 // (decided, expired) still apply to delivered rows. A positive retryAfter
 // (the chat service asked for a wait, e.g. Telegram's retry_after) is
 // recorded with a send-failed close, so the retry is not released before
-// the wait ends and the attempt budget is not burned while the service is
-// still refusing sends. A close without a wait keeps any wait already
-// recorded on the row, so the stale-send sweep closing a row whose
-// rate-limit close was interrupted does not drop the wait to zero. It
-// reports whether this call closed the buttons; false means a press,
-// another closer, a re-arm, or a stored message was first.
-func (d *DB) CloseChatBridgeApproval(ctx context.Context, id int64, attempts int, by string, retryAfter time.Duration) (bool, error) {
-	res, err := d.ExecContext(ctx, `UPDATE chat_bridge_approvals SET closed_at=NOW(), closed_by=$2,
+// the wait ends, but only while identity is still the stored connection:
+// the bridge row is locked before the close is decided, the same lock
+// order as the save and the record, so a bot replaced between the record
+// and this close, or while the record was failing, does not get the old
+// bot's wait written back onto the row its save just cleared. A close
+// without a wait keeps any wait already recorded on the row, so the
+// stale-send sweep closing a row whose rate-limit close was interrupted
+// does not drop the wait to zero. refundAttempt marks a claim that must
+// not spend one of the five attempts, a send the service refused with a
+// requested wait or a claim abandoned before anything was sent because
+// the configuration changed: the refund is recorded once per attempt,
+// whether or not this call is the one that closes the row, so a retried
+// close and a close that loses to the stale-send sweep neither refund
+// twice nor lose the refund. It reports whether this call closed the
+// buttons; false means a press, another closer, a re-arm, or a stored
+// message was first.
+func (d *DB) CloseChatBridgeApproval(ctx context.Context, id int64, attempts int, by string, retryAfter time.Duration, identity string, refundAttempt bool) (bool, error) {
+	if identity == "" && !refundAttempt {
+		res, err := d.ExecContext(ctx, `UPDATE chat_bridge_approvals SET closed_at=NOW(), closed_by=$2,
+  send_retry_at=CASE WHEN $4 > 0 THEN NOW() + ($4 * INTERVAL '1 second') ELSE send_retry_at END
+WHERE id=$1 AND closed_at IS NULL AND send_attempts=$3
+  AND NOT ($2 = 'send-failed' AND message_id <> '')`, id, by, attempts, retryAfter.Seconds())
+		if err != nil {
+			return false, err
+		}
+		n, _ := res.RowsAffected()
+		return n > 0, nil
+	}
+	tx, err := d.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	if retryAfter > 0 {
+		// Fence the wait write against a replacement save. The kind is
+		// read without a lock first so the bridge row can be locked
+		// before the approval row, the lock order the save, the claim
+		// and the record already use.
+		var kind string
+		err := tx.QueryRowContext(ctx, `SELECT kind FROM chat_bridge_approvals WHERE id=$1`, id).Scan(&kind)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		var stored string
+		err = tx.QueryRowContext(ctx, `SELECT config_identity FROM chat_bridges WHERE kind=$1 FOR UPDATE`, kind).Scan(&stored)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return false, err
+		}
+		if stored != "" && stored != identity {
+			retryAfter = 0 // the bot was replaced: its wait is not the replacement's
+		}
+	}
+	if refundAttempt {
+		if _, err := tx.ExecContext(ctx, `UPDATE chat_bridge_approvals
+SET send_attempts_refunded=send_attempts_refunded+1, send_attempt_refunded=$2
+WHERE id=$1 AND send_attempts=$2 AND send_attempt_refunded <> $2`, id, attempts); err != nil {
+			return false, err
+		}
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE chat_bridge_approvals SET closed_at=NOW(), closed_by=$2,
   send_retry_at=CASE WHEN $4 > 0 THEN NOW() + ($4 * INTERVAL '1 second') ELSE send_retry_at END
 WHERE id=$1 AND closed_at IS NULL AND send_attempts=$3
   AND NOT ($2 = 'send-failed' AND message_id <> '')`, id, by, attempts, retryAfter.Seconds())
@@ -270,6 +330,9 @@ WHERE id=$1 AND closed_at IS NULL AND send_attempts=$3
 		return false, err
 	}
 	n, _ := res.RowsAffected()
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
 	return n > 0, nil
 }
 
@@ -288,7 +351,10 @@ WHERE id=$1 AND closed_at IS NULL AND send_attempts=$3
 // refused row also keeps its own wait, scoped to the observed attempt
 // only: the stale-send sweep may already have closed that attempt as
 // send-failed during the send, and dropping the wait then would release
-// the pair early. A later deadline wins. The bridge row is written
+// the pair early. The refused claim is refunded in the same write, once
+// per attempt, so waiting out the limit does not spend one of the five
+// attempts and a refusal on the fifth claim is still re-armed after the
+// wait. A later deadline wins. The bridge row is written
 // before the approval row, the same lock order as the claim and the
 // save, so the three cannot deadlock each other. It reports whether the
 // wait was recorded: false means the bot was replaced while the send was
@@ -314,7 +380,9 @@ WHERE kind=$1 AND config_identity IN ('', $2)`, kind, identity, wait.Seconds())
 		return false, nil // the bot was replaced while the send was in flight
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE chat_bridge_approvals
-SET send_retry_at=GREATEST(COALESCE(send_retry_at, NOW()), NOW() + ($3 * INTERVAL '1 second'))
+SET send_retry_at=GREATEST(COALESCE(send_retry_at, NOW()), NOW() + ($3 * INTERVAL '1 second')),
+    send_attempts_refunded=send_attempts_refunded + CASE WHEN send_attempt_refunded <> $2 THEN 1 ELSE 0 END,
+    send_attempt_refunded=$2
 WHERE id=$1 AND send_attempts=$2`, id, attempts, wait.Seconds()); err != nil {
 		return false, err
 	}

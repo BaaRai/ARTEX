@@ -9,6 +9,8 @@ import (
 	"errors"
 	"strconv"
 	"time"
+
+	"github.com/Autumn-27/artex/chatbridge"
 )
 
 // ChatBridge is the stored configuration of one inbound chat bridge
@@ -74,13 +76,19 @@ func (d *DB) ChatBridgeByKind(ctx context.Context, kind string) (*ChatBridge, er
 	return b, err
 }
 
-// ChatBridgeConfigIdentity identifies one bridge configuration, bot token
-// included, without exposing it: a hash of the canonical JSON. The approval
-// rate-limit deadline is scoped to this identity, so a wait one bot
-// received is never applied to its replacement, and a save that keeps the
-// configuration keeps the wait. Canonicalizing through a map makes the
-// identity independent of key order and spacing in the stored JSON.
-func ChatBridgeConfigIdentity(config json.RawMessage) (string, error) {
+// ChatBridgeConfigIdentity identifies the connection one bridge
+// configuration sends through, bot token included, without exposing it:
+// a hash of the canonical JSON of the transport's credential and
+// destination fields only. The approval rate-limit deadline is scoped
+// to this identity, so a wait one bot received is never applied to its
+// replacement, and a save that keeps the connection keeps the wait,
+// even when it changes a stored field the transport never reads: such a
+// field must not clear a committed cooldown while Telegram still sees
+// the same credential at the same address. An unregistered kind has no
+// declared fields, so its whole configuration is hashed.
+// Canonicalizing through a map makes the identity independent of key
+// order and spacing in the stored JSON.
+func ChatBridgeConfigIdentity(kind string, config json.RawMessage) (string, error) {
 	if len(config) == 0 {
 		config = json.RawMessage(`{}`)
 	}
@@ -90,6 +98,15 @@ func ChatBridgeConfigIdentity(config json.RawMessage) (string, error) {
 	}
 	if decoded == nil {
 		decoded = map[string]any{}
+	}
+	if tr, ok := chatbridge.Get(kind); ok {
+		scoped := map[string]any{}
+		for _, key := range append(tr.SecretKeys(), tr.DestinationKeys()...) {
+			if value, present := decoded[key]; present {
+				scoped[key] = value
+			}
+		}
+		decoded = scoped
 	}
 	canonical, err := json.Marshal(decoded)
 	if err != nil {
@@ -131,20 +148,36 @@ func (d *DB) SaveChatBridge(ctx context.Context, b *ChatBridge, resetOffset bool
 	if err != nil {
 		return nil, err
 	}
-	identity, err := ChatBridgeConfigIdentity(b.Config)
+	identity, err := ChatBridgeConfigIdentity(b.Kind, b.Config)
 	if err != nil {
 		return nil, err
 	}
-	// The per-row waits of refused sends are cleared in the same statement
-	// when the configuration actually changes, for the same reason as the
-	// bridge-wide deadline: the replacement bot is not held back by the
-	// old bot's limit. The comparison is against the identity stored
-	// before this save, read under the row lock so overlapping saves
-	// serialize: a save of the already-current configuration, however
-	// stale its reset flag, clears nothing.
-	row := d.QueryRowContext(ctx, `WITH previous AS (
-    SELECT config_identity FROM chat_bridges WHERE kind=$1 FOR UPDATE
-), saved AS (
+	// The per-row waits of refused sends are cleared in the same
+	// transaction when the connection actually changes, for the same
+	// reason as the bridge-wide deadline: the replacement bot is not
+	// held back by the old bot's limit. The previous identity is read
+	// and locked before the upsert, in its own statement: as CTEs of one
+	// statement the upsert may execute first, and the locking read then
+	// skips the row the same statement modified, so the clear silently
+	// does nothing. Separate statements also give the clear a fresh
+	// snapshot after the lock wait, so a wait the old bot's record
+	// transaction committed while this save waited on the bridge lock
+	// is seen and cleared instead of surviving on its approval row.
+	// Overlapping saves serialize on the row lock: a save of the
+	// already-current connection, however stale its reset flag, clears
+	// nothing.
+	tx, err := d.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var previous string
+	err = tx.QueryRowContext(ctx, `SELECT config_identity FROM chat_bridges WHERE kind=$1 FOR UPDATE`, b.Kind).Scan(&previous)
+	found := err == nil
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	saved, err := scanChatBridge(tx.QueryRowContext(ctx, `
 INSERT INTO chat_bridges(kind, enabled, config, allowed_chats, allowed_users, share_text, config_identity)
 VALUES($1, $2, $3::jsonb, $4::jsonb, $6::jsonb, $7, $8)
 ON CONFLICT (kind) DO UPDATE SET
@@ -157,15 +190,20 @@ ON CONFLICT (kind) DO UPDATE SET
     approval_cooldown_identity=CASE WHEN chat_bridges.approval_cooldown_identity <> EXCLUDED.config_identity
         THEN '' ELSE chat_bridges.approval_cooldown_identity END,
     config_version=chat_bridges.config_version+1, updated_at=NOW()
-RETURNING `+chatBridgeCols+`
-), cleared AS (
-UPDATE chat_bridge_approvals SET send_retry_at=NULL
-WHERE kind=$1 AND send_retry_at IS NOT NULL
-  AND EXISTS (SELECT 1 FROM previous WHERE config_identity <> $8)
-RETURNING 1
-)
-SELECT `+chatBridgeCols+` FROM saved`, b.Kind, b.Enabled, cfg, string(allowed), resetOffset, string(users), b.ShareText, identity)
-	return scanChatBridge(row)
+RETURNING `+chatBridgeCols, b.Kind, b.Enabled, cfg, string(allowed), resetOffset, string(users), b.ShareText, identity))
+	if err != nil {
+		return nil, err
+	}
+	if found && previous != identity {
+		if _, err := tx.ExecContext(ctx, `UPDATE chat_bridge_approvals SET send_retry_at=NULL
+WHERE kind=$1 AND send_retry_at IS NOT NULL`, b.Kind); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return saved, nil
 }
 
 // SetChatBridgeOffset records the transport cursor for the configuration
