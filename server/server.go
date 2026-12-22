@@ -2377,7 +2377,10 @@ var (
 	reIPPort            = regexp.MustCompile(`\b((?:\d{1,3}\.){3}\d{1,3})(?::(\d{1,5}))?`)
 	reDomain            = regexp.MustCompile(`\b((?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,})(?::(\d{1,5}))?`)
 	androidPkgContextRe = regexp.MustCompile("(?i)(?:^|[\\s(\"'`/,;])(?:android|package(?:\\s+(?:id|name))?|application(?:\\s*id)?|apk|app|bundle)\\s*[:=]?\\s*[\"'`]?$")
-	privateLabTLDs      = map[string]bool{
+	// fileNameRe matches the common file names whose extension is also a TLD
+	// (notes.md, run.sh); hasWebDomainTLD already refuses .txt, .pdf and the like.
+	fileNameRe     = regexp.MustCompile(`^[^.]+\.(?:md|py|sh|zip)$`)
+	privateLabTLDs = map[string]bool{
 		"local":     true,
 		"localhost": true,
 		"internal":  true,
@@ -2456,7 +2459,7 @@ func isExcludedDomainCandidate(text string, hostStart, hostEnd int, host, portSt
 		return true
 	}
 	if portStr == "" {
-		if !hasWebDomainTLD(host) {
+		if fileNameRe.MatchString(host) || !hasWebDomainTLD(host) {
 			return true
 		}
 		if looksLikeReverseDNSPackage(host) && (androidTask || androidPkgContextRe.MatchString(before)) {
@@ -2493,42 +2496,119 @@ func parseTarget(text string) (scheme, host string, port int, ok bool) {
 	return parseTargetForTask(text, nil, false)
 }
 
-// parseTargetForTask extracts a web/network target from free text while
-// skipping declared Android app scopes and Android package identifiers so they
-// are never seeded as bogus web service/domain assets.
+// parseTargetForTask is the first of targetCandidates.
 func parseTargetForTask(text string, appScopes map[string]bool, androidTask bool) (scheme, host string, port int, ok bool) {
+	c := targetCandidates(text, appScopes, androidTask)
+	if len(c) == 0 {
+		return "", "", 0, false
+	}
+	return c[0].scheme, c[0].host, c[0].port, true
+}
+
+// seedTarget is one possible root target of a task.
+type seedTarget struct {
+	scheme, host string
+	port         int
+	url          string // the URL as written; "" when only a host was named
+}
+
+var (
+	// reNamedTarget matches text that ends by introducing the next name as the
+	// target: "*.", "target: ", "pentest of the domain ".
+	reNamedTarget = regexp.MustCompile("(?i)(?:\\*\\.|\\b(?:targets?|(?:pentest|penetration test|assessment|audit) of)(?:\\s+(?:is|are|the|domain|host|ip|site))*\\s*[:=]?\\s*)$")
+	reNegation    = regexp.MustCompile(`(?i)\b(?:not|never|no|don't|except|exclud\w*|avoid|skip|without|out[ -]of[ -]scope)\b`)
+	// reLocatedAt matches the text between a name and the URL it is served from:
+	// "login.do at http://...", "acme.com staging on https://...".
+	reLocatedAt = regexp.MustCompile(`(?i)^(?:\s+\w+)?\s+(?:at|on)\s+$`)
+)
+
+// lastClause returns the end of text that belongs to the same sentence or list
+// item as what follows it.
+func lastClause(text string) string {
+	for _, sep := range []string{". ", ";", "\n"} {
+		if i := strings.LastIndex(text, sep); i >= 0 {
+			text = text[i+len(sep):]
+		}
+	}
+	return text
+}
+
+// targetCandidates extracts the web/network targets of a free text, best first:
+// its URLs, or without any its IPs, then its domains. A bare name before the first URL goes ahead of
+// the URLs only when the text calls it the target ("Full pentest of
+// *.example.com. Resolve names with DoH at https://dns.google"), and then a URL
+// on that name still goes first. Any other name before a URL (a path, a file, a
+// product) is not a candidate. The names after the first are alternatives for a
+// caller that may not use it, so one the text excludes is left out. Declared
+// Android app scopes, Android package identifiers and file names are never
+// candidates.
+func targetCandidates(text string, appScopes map[string]bool, androidTask bool) []seedTarget {
 	text = strings.TrimSpace(text)
-	if m := reURL.FindString(text); m != "" {
-		m = trimURLTail(m)
-		if u, err := url.Parse(m); err == nil && u.Hostname() != "" {
-			scheme = strings.ToLower(u.Scheme)
-			host = strings.ToLower(u.Hostname())
-			port = portOr(u.Port(), defaultPort(scheme))
-			return scheme, host, port, true
-		}
-	}
-	if m := reIPPort.FindStringSubmatch(text); m != nil {
-		host = m[1]
-		port = portOr(m[2], 80)
-		return schemeForPort(port), host, port, true
-	}
-	for _, idx := range reDomain.FindAllStringSubmatchIndex(text, -1) {
-		hostStart, hostEnd := idx[2], idx[3]
-		host = strings.ToLower(text[hostStart:hostEnd])
-		portStr := ""
-		if idx[4] >= 0 && idx[5] >= 0 {
-			portStr = text[idx[4]:idx[5]]
-		}
-		if isExcludedDomainCandidate(text, hostStart, hostEnd, host, portStr, appScopes, androidTask) {
+	var urls, ips, domains []seedTarget
+	excluded := func(start int) bool { return reNegation.MatchString(lastClause(text[:start])) }
+	var named *seedTarget
+	namedAt, firstURL := len(text), len(text)
+	masked := []byte(text) // text without its URLs, so their parts are not read as bare names
+	for _, loc := range reURL.FindAllStringIndex(text, -1) {
+		raw := trimURLTail(text[loc[0]:loc[1]])
+		u, err := url.Parse(raw)
+		if err != nil || u.Hostname() == "" {
 			continue
 		}
-		if portStr == "" {
-			return "https", host, 443, true
+		firstURL = min(firstURL, loc[0])
+		if len(urls) == 0 || !excluded(loc[0]) {
+			scheme := strings.ToLower(u.Scheme)
+			urls = append(urls, seedTarget{scheme, strings.ToLower(u.Hostname()), portOr(u.Port(), defaultPort(scheme)), raw})
 		}
-		port = portOr(portStr, 443)
-		return schemeForPort(port), host, port, true
+		for i := loc[0]; i < loc[0]+len(raw); i++ {
+			masked[i] = ' '
+		}
 	}
-	return "", "", 0, false
+	add := func(list *[]seedTarget, c seedTarget, start, end int) {
+		if excluded(start) && len(ips)+len(domains) > 0 {
+			return
+		}
+		*list = append(*list, c)
+		if start < min(namedAt, firstURL) && !excluded(start) && reNamedTarget.MatchString(lastClause(text[:start])) &&
+			!reLocatedAt.MatchString(text[end:firstURL]) {
+			named, namedAt = &c, start
+		}
+	}
+	for _, m := range reIPPort.FindAllSubmatchIndex(masked, -1) {
+		port := 80
+		if m[4] >= 0 {
+			port = portOr(text[m[4]:m[5]], 80)
+		}
+		add(&ips, seedTarget{schemeForPort(port), text[m[2]:m[3]], port, ""}, m[0], m[1])
+	}
+	for _, m := range reDomain.FindAllSubmatchIndex(masked, -1) {
+		c := seedTarget{"https", strings.ToLower(text[m[2]:m[3]]), 443, ""}
+		portStr := ""
+		if m[4] >= 0 {
+			portStr = text[m[4]:m[5]]
+			c.port = portOr(portStr, 443)
+			c.scheme = schemeForPort(c.port)
+		}
+		if isExcludedDomainCandidate(text, m[2], m[3], c.host, portStr, appScopes, androidTask) {
+			continue
+		}
+		add(&domains, c, m[0], m[1])
+	}
+	out := urls
+	if len(urls) == 0 {
+		out = append(ips, domains...)
+	}
+	if named != nil {
+		first := *named
+		for _, u := range urls {
+			if u.host == named.host || strings.HasSuffix(u.host, "."+named.host) {
+				first = u
+				break
+			}
+		}
+		out = append([]seedTarget{first}, out...)
+	}
+	return out
 }
 
 func portOr(s string, d int) int {
@@ -2564,7 +2644,18 @@ func (s *Server) llmHost() string {
 	return ""
 }
 
+// seed creates the root asset of t from the first target named in text.
 func (s *Server) seed(t *Task, text string) {
+	c := s.seedCandidates(t, text)
+	if len(c) == 0 {
+		log.Printf("[seed] task %s: could not parse a target host/IP from %q; no site created (configure scope manually)", t.ID, text)
+		return
+	}
+	s.seedRoot(t, c[0])
+}
+
+// seedCandidates is targetCandidates with the task's Android app scopes.
+func (s *Server) seedCandidates(t *Task, text string) []seedTarget {
 	var appScopes map[string]bool
 	androidTask := t != nil && strings.EqualFold(t.CoverageProfile, "android_apk")
 	if t != nil && s != nil && s.m != nil {
@@ -2584,11 +2675,11 @@ func (s *Server) seed(t *Task, text string) {
 			}
 		}
 	}
-	scheme, host, port, ok := parseTargetForTask(text, appScopes, androidTask)
-	if !ok {
-		log.Printf("[seed] task %s: could not parse a target host/IP from %q; no site created (configure scope manually)", t.ID, text)
-		return
-	}
+	return targetCandidates(text, appScopes, androidTask)
+}
+
+func (s *Server) seedRoot(t *Task, target seedTarget) {
+	scheme, host, port := target.scheme, target.host, target.port
 	// P0-1 guard: never treat the configured LLM gateway as a target.
 	if gw := s.llmHost(); gw != "" && host == gw {
 		log.Printf("[seed] task %s: target %q is the LLM gateway; refusing it as a penetration-testing target", t.ID, host)

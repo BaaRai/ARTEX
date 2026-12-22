@@ -1,6 +1,10 @@
 package server
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/Autumn-27/artex/db"
+)
 
 func TestParseTargetURLFollowedByPunctuation(t *testing.T) {
 	cases := []struct {
@@ -110,5 +114,104 @@ func TestParseTargetForTaskRespectsAppScopeAndAndroidProfile(t *testing.T) {
 	}
 	if scheme, host, port, ok := parseTargetForTask("Assess com.example.shop backend api.target.io", appScopes, true); !ok || scheme != "https" || host != "api.target.io" || port != 443 {
 		t.Errorf("parseTargetForTask bare backend = (%q, %q, %d, %v); want (https, api.target.io, 443, true)", scheme, host, port, ok)
+	}
+}
+
+func TestParseTargetPrefersURLOverIncidentalNames(t *testing.T) {
+	cases := []struct {
+		text   string
+		scheme string
+		host   string
+		port   int
+	}{
+		// A path, a file or a product before the URL is not the target.
+		{"Test SQLi on /login.php at http://juiceshop:3000", "http", "juiceshop", 3000},
+		{"Test SQLi on login.php at http://juiceshop:3000", "http", "juiceshop", 3000},
+		{"Target login.do at http://juiceshop:3000", "http", "juiceshop", 3000},
+		{"Test admin/login.do at https://shop.example.com", "https", "shop.example.com", 443},
+		{"Follow notes.md, then test http://juiceshop:3000", "http", "juiceshop", 3000},
+		{"Test the ASP.NET login at https://shop.example.com", "https", "shop.example.com", 443},
+		{"Mail admin@example.org, then test https://shop.example.com", "https", "shop.example.com", 443},
+		{"Assess http://juiceshop:3000 and compare with example.com", "http", "juiceshop", 3000},
+		// A URL on the named target is more precise than the bare name.
+		{"Target example.com, start at https://app.example.com:8443/login", "https", "app.example.com", 8443},
+		// An excluded name is not the target.
+		{"Do not target example.org; test https://shop.example.com", "https", "shop.example.com", 443},
+		{"Exclude *.example.org and test https://shop.example.com", "https", "shop.example.com", 443},
+		// A name the text calls the target wins over a later reference URL.
+		{"Full pentest of *.example.co.th. Resolve names with DoH at https://dns.google/resolve.", "https", "example.co.th", 443},
+		{"Target example.com; use https://crt.sh for OSINT", "https", "example.com", 443},
+		{"Target 10.0.0.5:8080, check https://example.org later", "http", "10.0.0.5", 8080},
+		// File names are skipped, longer names under the same TLDs are not.
+		{"Read notes.md and report.pdf, then test example.com", "https", "example.com", 443},
+		{"Test www.example.com.py", "https", "www.example.com.py", 443},
+	}
+	for _, c := range cases {
+		scheme, host, port, ok := parseTarget(c.text)
+		if !ok || scheme != c.scheme || host != c.host || port != c.port {
+			t.Errorf("parseTarget(%q) = %q, %q, %d, %v; want %q, %q, %d, true",
+				c.text, scheme, host, port, ok, c.scheme, c.host, c.port)
+		}
+	}
+	if _, h, _, ok := parseTarget("Summarise README.md and config.yml"); ok {
+		t.Errorf("file names only: got target %q", h)
+	}
+}
+
+func TestFirstPermittedTarget(t *testing.T) {
+	rule := func(kind, pattern string) db.AssetInterceptRule {
+		return db.AssetInterceptRule{Enabled: true, Kind: kind, Pattern: pattern}
+	}
+	type rules = []db.AssetInterceptRule
+	disabled := rule("exact_domain", "disabled.example")
+	disabled.Enabled = false
+	cases := []struct {
+		name         string
+		text         string
+		block, allow rules
+		want         string // host, "" for none
+	}{
+		{"denied name is skipped for the URL", "Target denied.example.com; see https://shop.example.org", rules{rule("exact_domain", "denied.example.com")}, nil, "shop.example.org"},
+		{"denied URL is skipped for the next one", "Test https://denied.example.com:8443/a and https://shop.example.org", rules{rule("domain_suffix", "denied.example.com")}, nil, "shop.example.org"},
+		{"denied only", "Test https://denied.example.com", rules{rule("exact_domain", "denied.example.com")}, nil, ""},
+		{"block wins over an exact allow rule", "Test the shop", rules{rule("exact_domain", "denied.example.com")}, rules{rule("exact_domain", "denied.example.com"), rule("exact_domain", "shop.example.org")}, "shop.example.org"},
+		{"denied URL does not promote an incidental name", "Test the ASP.NET app at https://denied.example.com, not https://shop.example.org", rules{rule("exact_domain", "denied.example.com")}, nil, ""},
+		{"denied name does not promote an excluded one", "Test denied.example.com but never shop.example.org", rules{rule("exact_domain", "denied.example.com")}, nil, ""},
+		{"outside the allow rules", "Use https://dns.google; assess https://example.com", nil, rules{rule("domain_suffix", "example.com")}, "example.com"},
+		{"text choice among exact allow rules", "Test https://b.example.com", nil, rules{rule("exact_domain", "a.example.com"), rule("exact_domain", "b.example.com")}, "b.example.com"},
+		{"exact rule when the text names no permitted target", "See https://dns.google", nil, rules{disabled, rule("cidr", "10.0.0.0/24"), rule("exact_ip", "2001:DB8::7")}, "2001:db8::7"},
+		{"exact URL rule", "Test the login", nil, rules{rule("exact_url", "http://app.local:8080/login")}, "app.local"},
+	}
+	for _, c := range cases {
+		got, ok := firstPermittedTarget(targetCandidates(c.text, nil, false), c.block, c.allow)
+		if got.host != c.want || ok != (c.want != "") {
+			t.Errorf("%s: got %+v, %v; want host %q", c.name, got, ok, c.want)
+		}
+	}
+}
+
+// A new task never takes a denied domain as its root target.
+func TestPermittedSeedTargetReadsTaskRules(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	if m.pg == nil {
+		db.SkipNoPG(t)
+	}
+	task, err := m.CreateTaskWithOptions("", "Target denied.example.com; see https://shop.example.org", db.TaskCreateOptions{
+		InterceptRules: []db.TaskInterceptRuleInput{{Enabled: true, Action: "block", Kind: "exact_domain", Pattern: "denied.example.com"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) })
+	s := &Server{m: m}
+	if got, ok := s.permittedSeedTarget(task, task.Goal); !ok || got.host != "shop.example.org" {
+		t.Fatalf("got %+v, %v; want shop.example.org", got, ok)
+	}
+	if got, ok := s.permittedSeedTarget(task, "Target denied.example.com"); ok {
+		t.Fatalf("a denied domain was chosen: %+v", got)
 	}
 }

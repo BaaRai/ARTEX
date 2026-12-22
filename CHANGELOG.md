@@ -48,7 +48,7 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
-- The root target of a new task is now the earliest target in its description and goal (a resolver or OSINT URL later in the goal no longer wins over the scope domain), file names such as notes.md are no longer taken for hosts, and an enabled task allow rule naming one exact domain, IP or URL is used as the seed when there is one.
+- **A new task seeds the target its text names, not a reference URL, and never a denied one.** A goal such as "Full pentest of *.example.com. Resolve names with DoH at https://dns.google" seeded `dns.google`. A URL still comes first, except when an earlier domain or IP is called the target (`*.`, "target", "pentest of"); paths, file names and product names before a URL do not count. The global and task intercept rules now decide before a target is seeded: a refused one is skipped, and when the text names no permitted target, an exact domain, IP or URL allow rule of the task is used. The start-up fingerprint follows the seeded URL, and file names such as `notes.md` are no longer taken for hosts.
 
 - **Checkpoints whose work was finished are no longer offered to the planner as work to continue.** `planning_continuations` and `list_planning_continuations` kept every incomplete checkpoint for the whole task, also after an intent derived from it had ended `done`. The latest finished intent derived from a checkpoint now decides: `done` hides it, while `exhausted`, `blocked` or `stopped` leaves it listed. A blocker that waits for its `revisit_condition` is always listed. The total and the pages count what is left, and the facts themselves are unchanged.
 
