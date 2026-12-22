@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -146,9 +147,19 @@ func TestEgressErrorClassification(t *testing.T) {
 	if egressErrorStatus(dns) != http.StatusBadGateway || socksReplyCode(dns) != 0x04 {
 		t.Fatal("dns failure must be 502 / 0x04")
 	}
-	up := errors.Join(errors.New("ctx"), ErrEgressUpstream)
-	if egressErrorStatus(up) != http.StatusBadGateway || socksReplyCode(up) != 0x05 {
-		t.Fatal("upstream failure must be 502 / 0x05")
+	// An upstream failure keeps its reason: refused means the port is closed,
+	// a timeout means filtered, and anything else is a general failure.
+	refused := fmt.Errorf("egress: %w to host: %w", ErrEgressUpstream, syscall.ECONNREFUSED)
+	if egressErrorStatus(refused) != http.StatusBadGateway || socksReplyCode(refused) != 0x05 {
+		t.Fatal("refused upstream must be 502 / 0x05")
+	}
+	timedOut := fmt.Errorf("egress: %w to host: %w", ErrEgressUpstream, timeoutError{})
+	if socksReplyCode(timedOut) != 0x06 {
+		t.Fatalf("timed out upstream socks = %x, want 0x06", socksReplyCode(timedOut))
+	}
+	other := errors.Join(errors.New("ctx"), ErrEgressUpstream)
+	if egressErrorStatus(other) != http.StatusBadGateway || socksReplyCode(other) != 0x01 {
+		t.Fatal("unclassified upstream failure must be 502 / 0x01")
 	}
 }
 
@@ -247,3 +258,11 @@ func itoa(n int) string {
 	b, _ := json.Marshal(n)
 	return string(b)
 }
+
+// timeoutError is a net.Error that reports a timeout, the shape a dial returns
+// when the destination filters the port.
+type timeoutError struct{}
+
+func (timeoutError) Error() string   { return "i/o timeout" }
+func (timeoutError) Timeout() bool   { return true }
+func (timeoutError) Temporary() bool { return true }

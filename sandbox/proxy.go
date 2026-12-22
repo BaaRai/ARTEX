@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -543,7 +544,33 @@ func socksReplyCode(err error) byte {
 	case errors.Is(err, ErrEgressDNS):
 		return 0x04
 	case errors.Is(err, ErrEgressUpstream):
-		return 0x05
+		return upstreamReplyCode(err)
 	}
 	return 0x02
 }
+
+// upstreamReplyCode keeps the reason an allowed destination could not be
+// reached, so a client can tell a closed port from a filtered one. Only a
+// refused connection means the port is closed; a timeout is what a client reads
+// as filtered, and the remaining dial failures keep their own codes.
+func upstreamReplyCode(err error) byte {
+	switch {
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return socksReplyRefused
+	case errors.Is(err, syscall.EHOSTUNREACH):
+		return 0x04
+	case errors.Is(err, syscall.ENETUNREACH):
+		return 0x03
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return socksReplyTTLExpired
+	}
+	return 0x01
+}
+
+// SOCKS5 reply codes (RFC 1928 section 6) the egress proxy uses.
+const (
+	socksReplyRefused    = 0x05 // connection refused: the port is closed
+	socksReplyTTLExpired = 0x06 // TTL expired: the client reads this as filtered
+)
