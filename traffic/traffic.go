@@ -2398,8 +2398,10 @@ type hostDeleteStageMove struct {
 }
 
 const (
-	hostDeleteStageParent      = "_delete_staging"
-	hostDeleteStageJournalName = "journal.json"
+	hostDeleteStageParent                 = "_delete_staging"
+	hostDeleteStageJournalName            = "journal.json"
+	hostDeleteStageJournalVersionHostOnly = 1
+	hostDeleteStageJournalVersionTaskWide = 2
 )
 
 func stagedTreeName(index int, hostTree string) string {
@@ -2455,7 +2457,13 @@ func (t *Traffic) stageTreesForArchive(dirs, hosts []string, archiveID, taskID i
 	if stageDir, err = os.MkdirTemp(parent, "hosts-"); err != nil {
 		return "", nil, fmt.Errorf("create traffic staging directory: %w", err)
 	}
-	journal := hostDeleteStageJournal{Version: 1, ArchiveID: archiveID, TaskID: taskID, Hosts: uniqueHosts}
+	journalVersion := hostDeleteStageJournalVersionHostOnly
+	if archiveID > 0 {
+		// v2 archives contain task-owned replay evidence beyond their asset hosts.
+		// A v1 journal must retain its historical host-only deletion contract.
+		journalVersion = hostDeleteStageJournalVersionTaskWide
+	}
+	journal := hostDeleteStageJournal{Version: journalVersion, ArchiveID: archiveID, TaskID: taskID, Hosts: uniqueHosts}
 	for i := range planned {
 		planned[i].staged = filepath.Join(stageDir, stagedTreeName(i, filepath.Base(planned[i].source)))
 		journal.Moves = append(journal.Moves, hostDeleteStageMove{Source: planned[i].source, Staged: planned[i].staged})
@@ -2812,7 +2820,7 @@ func (t *Traffic) RecoverHostDeleteStages(archiveCommitted func(int64, int64) (b
 			}
 			continue
 		}
-		if err := t.deleteArchivedHosts(journal.Hosts, journal.TaskID); err != nil {
+		if err := t.deleteArchivedHosts(journal.Hosts, journal.TaskID, journal.Version >= hostDeleteStageJournalVersionTaskWide); err != nil {
 			errs = append(errs, err)
 			continue
 		}
@@ -2844,7 +2852,7 @@ func (t *Traffic) hostsHaveNoExchanges(hosts []string) (bool, error) {
 	return true, nil
 }
 
-func (t *Traffic) deleteArchivedHosts(hosts []string, taskID int64) error {
+func (t *Traffic) deleteArchivedHosts(hosts []string, taskID int64, taskWide bool) error {
 	tx, err := t.db.Begin()
 	if err != nil {
 		return err
@@ -2862,9 +2870,10 @@ func (t *Traffic) deleteArchivedHosts(hosts []string, taskID int64) error {
 			return err
 		}
 	}
-	if taskID > 0 {
-		// Match the staged task/archive operation: owned replay evidence can
-		// exist without an asset host and must follow the same commit outcome.
+	if taskWide && taskID > 0 {
+		// Match a v2 staged archive: owned replay evidence can exist without an
+		// asset host and must follow the same commit outcome. Base v1 journals did
+		// not archive that evidence and deliberately never enter this branch.
 		if _, err := t.deleteWhere(tx, `task_id=?`, owner); err != nil {
 			return err
 		}

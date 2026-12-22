@@ -421,32 +421,38 @@ func TestReplayRegistryCookieScope(t *testing.T) {
 	}
 	selected := map[string]bool{"session": true, "secure": true, "short": true}
 	app, _ := url.Parse("https://example.test/app/next")
-	cookies := registry.cookiesFor(owner, actor, session, app, selected, now)
-	if cookies["session"].Value != "default" || cookies["secure"].Value != "tls-only" || cookies["short"].Value != "brief" {
-		t.Fatalf("default path/specific cookie selection = %+v", cookies)
+	cookies, err := registry.cookiesFor(owner, actor, session, generation, app, selected, now)
+	if err != nil || cookies["session"].Value != "default" || cookies["secure"].Value != "tls-only" || cookies["short"].Value != "brief" {
+		t.Fatalf("default path/specific cookie selection = %+v err=%v", cookies, err)
 	}
 	// Replace the exact default-path cookie, leaving the unrelated root cookie alone.
 	if _, _, err := registry.storeCookies(owner, actor, session, generation, login, selected, []*http.Cookie{{Name: "session", Value: "specific"}}, now); err != nil {
 		t.Fatal(err)
 	}
-	cookies = registry.cookiesFor(owner, actor, session, app, selected, now)
-	if cookies["session"].Value != "specific" {
-		t.Fatalf("most specific path value = %q", cookies["session"].Value)
+	cookies, err = registry.cookiesFor(owner, actor, session, generation, app, selected, now)
+	if err != nil || cookies["session"].Value != "specific" {
+		t.Fatalf("most specific path value = %q err=%v", cookies["session"].Value, err)
 	}
 	root, _ := url.Parse("https://example.test/other")
-	if got := registry.cookiesFor(owner, actor, session, root, selected, now)["session"].Value; got != "root" {
-		t.Fatalf("root path value = %q", got)
+	if got, err := registry.cookiesFor(owner, actor, session, generation, root, selected, now); err != nil || got["session"].Value != "root" {
+		t.Fatalf("root path value = %q err=%v", got["session"].Value, err)
 	}
 	insecure, _ := url.Parse("http://example.test/app/next")
-	cookies = registry.cookiesFor(owner, actor, session, insecure, selected, now)
+	cookies, err = registry.cookiesFor(owner, actor, session, generation, insecure, selected, now)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, ok := cookies["secure"]; ok {
 		t.Fatal("secure cookie was sent over HTTP")
 	}
 	otherHost, _ := url.Parse("https://other.test/app/next")
-	if got := registry.cookiesFor(owner, actor, session, otherHost, selected, now); len(got) != 0 {
-		t.Fatalf("host scope widened: %+v", got)
+	if got, err := registry.cookiesFor(owner, actor, session, generation, otherHost, selected, now); err != nil || len(got) != 0 {
+		t.Fatalf("host scope widened: %+v err=%v", got, err)
 	}
-	expired := registry.cookiesFor(owner, actor, session, app, selected, now.Add(2*time.Second))
+	expired, err := registry.cookiesFor(owner, actor, session, generation, app, selected, now.Add(2*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, ok := expired["short"]; ok {
 		t.Fatal("expired cookie remained eligible")
 	}

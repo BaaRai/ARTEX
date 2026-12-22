@@ -11,6 +11,57 @@ import (
 	"testing"
 )
 
+func TestRecoverBaseV1ArchiveDoesNotDeleteNonAssetReplay(t *testing.T) {
+	tr, root := openTraffic(t)
+	base := ReplayExchange{
+		Method: "POST", Status: 200, ContentType: "text/plain",
+		ReqHead: "POST /proof HTTP/1.1\n", RespHead: "HTTP/1.1 200 OK\n",
+		Request: []byte("request"), Response: []byte("response"),
+	}
+	record := func(taskID int64, host string) string {
+		t.Helper()
+		exchange := base
+		exchange.TaskID = taskID
+		exchange.URL = "https://" + host + "/proof"
+		id, err := tr.RecordReplay(exchange)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	assetID := record(42, "shared.example.test")
+	nonAssetID := record(42, "replay-only.example.test")
+	otherID := record(43, "other-replay-only.example.test")
+
+	// This exact v1 representation was written by the base implementation. Its
+	// archive contained host-selected traffic only, never non-asset task replays.
+	stageDir := filepath.Join(root, hostDeleteStageParent, "base-v1")
+	if err := os.MkdirAll(stageDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	journal := hostDeleteStageJournal{
+		Version: 1, ArchiveID: 19, TaskID: 42,
+		Hosts: []string{"shared.example.test"}, Moves: []hostDeleteStageMove{},
+	}
+	if err := writeHostDeleteStageJournal(filepath.Join(stageDir, hostDeleteStageJournalName), journal); err != nil {
+		t.Fatal(err)
+	}
+	if err := tr.RecoverHostDeleteStages(func(id, taskID int64) (bool, error) {
+		return id == 19 && taskID == 42, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := tr.ExchangeExistsForTask(context.Background(), 42, assetID); err != nil || ok {
+		t.Fatalf("base archive asset replay remains: ok=%v err=%v", ok, err)
+	}
+	if ok, err := tr.ExchangeExistsForTask(context.Background(), 42, nonAssetID); err != nil || !ok {
+		t.Fatalf("base v1 recovery deleted replay absent from its archive: ok=%v err=%v", ok, err)
+	}
+	if ok, err := tr.ExchangeExistsForTask(context.Background(), 43, otherID); err != nil || !ok {
+		t.Fatalf("base v1 recovery changed another task's replay: ok=%v err=%v", ok, err)
+	}
+}
+
 func TestExportTaskArchiveIsolatesOwnedReplayAndLegacyHosts(t *testing.T) {
 	tr, _ := openTraffic(t)
 	base := ReplayExchange{

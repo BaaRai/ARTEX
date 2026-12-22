@@ -223,7 +223,10 @@ func (s *Server) runTrafficReplay(ctx context.Context, raw json.RawMessage, tc *
 	if in.CookieContinuity {
 		// Eligibility is sampled at send time: a queue wait may expire or replace
 		// a selected cookie after the request template has been authorized.
-		storedCookies := registry.cookiesFor(owner, in.Actor, in.Session, u, selected, time.Now())
+		storedCookies, err := registry.cookiesFor(owner, in.Actor, in.Session, reservation, u, selected, time.Now())
+		if err != nil {
+			return actool.Errorf("replay cookie selection ended before send: " + err.Error())
+		}
 		req.Headers = applyReplayCookies(req.Headers, storedCookies)
 		if err := validateReplayRequest(req); err != nil {
 			return actool.Errorf(err.Error())
@@ -306,6 +309,9 @@ func (s *Server) runTrafficReplay(ctx context.Context, raw json.RawMessage, tc *
 	exchangeID := ""
 	recording := "task"
 	if owner.TaskID > 0 {
+		// The authorized request has already completed. Retain its task-scoped
+		// evidence even if the process-local owner was cleaned while it ran; the
+		// generation checks below still reject stale template/cookie writes.
 		exchangeID, err = s.m.traffic.RecordReplay(traffic.ReplayExchange{
 			TaskID: owner.TaskID, Method: req.Method, URL: u.String(), Status: resp.StatusCode, ContentType: resp.Header.Get("Content-Type"),
 			ReqHead: replayRequestHead(evidenceReq, len(req.Body)), RespHead: replayResponseHead(resp),

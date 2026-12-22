@@ -247,15 +247,18 @@ func replayCookieKey(host, name, path string) string {
 }
 
 // cookiesFor returns only explicitly selected, unexpired cookies for this exact
-// host and request path/scheme. It never consults URL userinfo, Authorization or
-// response history to synthesize actor state.
-func (r *replayRegistry) cookiesFor(owner replayOwner, actor, session string, u *url.URL, selected map[string]bool, now time.Time) map[string]replayCookie {
+// host and request path/scheme under the admitted owner generation. It never
+// consults URL userinfo, Authorization or response history to synthesize state.
+func (r *replayRegistry) cookiesFor(owner replayOwner, actor, session string, generation uint64, u *url.URL, selected map[string]bool, now time.Time) (map[string]replayCookie, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	st, _ := r.stateLocked(owner, actor, session, false)
 	out := map[string]replayCookie{}
-	if st == nil || u == nil {
-		return out
+	st, err := r.reservationStateLocked(owner, actor, session, generation)
+	if err != nil {
+		return out, err
+	}
+	if u == nil {
+		return out, nil
 	}
 	host := cookieHost(u)
 	for key, c := range st.cookies {
@@ -276,7 +279,7 @@ func (r *replayRegistry) cookiesFor(owner replayOwner, actor, session string, u 
 			out[c.Name] = c
 		}
 	}
-	return out
+	return out, nil
 }
 
 // storeCookies consumes only the selected response Cookie objects produced by

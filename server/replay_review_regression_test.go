@@ -123,6 +123,102 @@ func TestTrafficReplayRefreshesCookiesAfterQueueWait(t *testing.T) {
 	}
 }
 
+func TestTrafficReplayRejectsCookieReadFromReplacedReservation(t *testing.T) {
+	f := newReplayTestFixture(t)
+	seen := make(chan string, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen <- r.Header.Get("Cookie")
+		_, _ = io.WriteString(w, "must-not-be-sent")
+	}))
+	defer srv.Close()
+
+	const taskID = 90
+	owner := replayOwner{TaskID: taskID}
+	registry := f.server.m.replaySessions()
+	releases := make([]func(), 0, maxReplayInFlight)
+	for len(releases) < maxReplayInFlight {
+		release, err := registry.acquire(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		releases = append(releases, release)
+	}
+	releaseAll := func() {
+		for i, release := range releases {
+			if release != nil {
+				release()
+				releases[i] = nil
+			}
+		}
+	}
+	defer releaseAll()
+
+	type callResult struct {
+		out   string
+		isErr bool
+		err   error
+	}
+	done := make(chan callResult, 1)
+	input := execJSON(t, map[string]any{
+		"actor": "alice", "session": "s", "url": srv.URL,
+		"cookie_continuity": true, "cookie_names": []string{"session"},
+	})
+	go func() {
+		result, callErr := f.tool.Call(replayTaskContext(taskID), input, nil)
+		if callErr != nil {
+			done <- callResult{err: callErr}
+			return
+		}
+		done <- callResult{out: result.Flatten(), isErr: result.IsError}
+	}()
+
+	// Owner creation proves this request has reserved its generation and is now
+	// blocked behind the full execution slots. Replace that owner before release.
+	var stale uint64
+	deadline := time.Now().Add(5 * time.Second)
+	for stale == 0 {
+		registry.mu.Lock()
+		if state := registry.owners[owner.key()]; state != nil {
+			stale = state.generation
+		}
+		registry.mu.Unlock()
+		if stale == 0 {
+			if time.Now().After(deadline) {
+				t.Fatal("queued replay did not reserve its owner generation")
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	registry.dropOwner(owner)
+	current, err := registry.reserve(owner, "alice", "s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current == stale {
+		t.Fatal("replacement owner reused the stale generation")
+	}
+	u, _ := url.Parse(srv.URL)
+	if _, _, err := registry.storeCookies(owner, "alice", "s", current, u, map[string]bool{"session": true}, []*http.Cookie{{Name: "session", Value: "replacement-secret", Path: "/"}}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	releaseAll()
+
+	var result callResult
+	select {
+	case result = <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("stale queued replay did not finish after queue slots were released")
+	}
+	if result.err != nil || !result.isErr || !strings.Contains(result.out, "cleaned up or replaced") {
+		t.Fatalf("stale replay was not rejected before cookie selection: err=%v isErr=%v out=%q", result.err, result.isErr, result.out)
+	}
+	select {
+	case cookie := <-seen:
+		t.Fatalf("stale replay sent replacement-generation cookie %q", cookie)
+	default:
+	}
+}
+
 func TestTrafficReplayClosesClonedTransportIdleConnections(t *testing.T) {
 	previous := egress.CurrentProfile()
 	t.Cleanup(func() { egress.SetProfile(previous) })
@@ -297,8 +393,11 @@ func TestReplayRegistryRejectsCompletionFromReplacedReservation(t *testing.T) {
 	if _, _, err := registry.storeCookies(owner, "alice", "s", stale, u, selected, []*http.Cookie{{Name: "session", Value: "stale", Path: "/"}}, time.Now()); err == nil {
 		t.Fatal("stale reservation stored a cookie in the replacement owner")
 	}
-	if got := registry.cookiesFor(owner, "alice", "s", u, selected, time.Now())["session"].Value; got != "fresh" {
-		t.Fatalf("stale completion changed replacement cookie to %q", got)
+	if cookies, err := registry.cookiesFor(owner, "alice", "s", stale, u, selected, time.Now()); err == nil {
+		t.Fatalf("stale reservation read replacement-generation cookies: %+v", cookies)
+	}
+	if got, err := registry.cookiesFor(owner, "alice", "s", current, u, selected, time.Now()); err != nil || got["session"].Value != "fresh" {
+		t.Fatalf("stale completion changed replacement cookie to %q err=%v", got["session"].Value, err)
 	}
 	if _, ok := registry.template(owner, "alice", "s", "stale"); ok {
 		t.Fatal("stale completion left a template in replacement owner")
@@ -312,6 +411,7 @@ func TestTrafficReplayManualStopDropsBusyAndIdleConversationState(t *testing.T) 
 	s := &Server{m: &Manager{replays: newReplayRegistry()}, chatCancel: map[string]context.CancelCauseFunc{}}
 	registry := s.m.replaySessions()
 	owners := map[string]replayOwner{}
+	generations := map[string]uint64{}
 	conversationIDs := map[string]int64{"busy": 71, "idle": 72, "control": 73}
 	for kind, id := range conversationIDs {
 		owner := replayOwner{ConversationID: fmt.Sprint(id)}
@@ -320,6 +420,7 @@ func TestTrafficReplayManualStopDropsBusyAndIdleConversationState(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
+		generations[kind] = generation
 		if err := registry.storeTemplate("stop-"+kind, owner, "alice", "s", generation, replayRequest{Method: "GET", URL: "https://example.test/"}); err != nil {
 			t.Fatal(err)
 		}
@@ -360,8 +461,8 @@ func TestTrafficReplayManualStopDropsBusyAndIdleConversationState(t *testing.T) 
 		t.Fatal("manual stops removed another conversation's replay state")
 	}
 	u, _ := url.Parse("https://example.test/")
-	if got := registry.cookiesFor(owners["control"], "alice", "s", u, map[string]bool{"session": true}, time.Now())["session"].Value; got != "control" {
-		t.Fatalf("manual stops changed control conversation cookie to %q", got)
+	if got, err := registry.cookiesFor(owners["control"], "alice", "s", generations["control"], u, map[string]bool{"session": true}, time.Now()); err != nil || got["session"].Value != "control" {
+		t.Fatalf("manual stops changed control conversation cookie to %q err=%v", got["session"].Value, err)
 	}
 }
 
@@ -395,7 +496,15 @@ func TestTrafficReplayReturnsOutOfScopeRedirectWithoutFollowing(t *testing.T) {
 		t.Fatalf("original redirect evidence = %q, err=%v", response, err)
 	}
 	u, _ := url.Parse(origin + "/login")
-	cookies := f.server.m.replaySessions().cookiesFor(replayOwner{TaskID: 88}, "alice", "s", u, map[string]bool{"session": true}, time.Now())
+	registry := f.server.m.replaySessions()
+	generation, err := registry.reserve(replayOwner{TaskID: 88}, "alice", "s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookies, err := registry.cookiesFor(replayOwner{TaskID: 88}, "alice", "s", generation, u, map[string]bool{"session": true}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got := cookies["session"].Value; got != "redirect-selected" {
 		t.Fatalf("selected redirect cookie = %q, want redirect-selected", got)
 	}
