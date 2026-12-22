@@ -49,6 +49,9 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
     ARTEX_BUILD_VERSION="${ARTEX_VERSION}" \
     ARTEX_REVISION="${ARTEX_REVISION}" \
     bash ./build.sh --target "${TARGETOS:-linux}/${TARGETARCH:-amd64}"
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS="${TARGETOS:-linux}" GOARCH="${TARGETARCH:-amd64}" \
+    go build -trimpath -o /out/artex-ingest ./cmd/artex-ingest
 
 # ------------------------------------------------------- third-party tools ---
 # Web-recon toolbox (drost-community take 1, #100): pinned release binaries, staged
@@ -170,7 +173,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates ripgrep curl wget vim git jq unzip xz-utils \
       dnsutils iputils-ping netcat-openbsd inetutils-telnet whois nmap \
       arp-scan arping fping iproute2 netdiscover net-tools nfs-common \
-      python3-impacket python3-paramiko python3-scapy rpcbind sqlite3 xxd \
+      python3-impacket python3-paramiko python3-scapy rpcbind sqlite3 xxd poppler-utils \
       hashcat hydra john ncrack openssh-client ssh-audit sshpass \
     && rm -rf /var/lib/apt/lists/*
 # Python packages needed by agent-generated scripts
@@ -324,12 +327,13 @@ RUN groupadd --gid 10001 artex-exec \
        --shell /usr/sbin/nologin artex-exec
 # Binary compiled from source in the build stage above.
 COPY --from=build /out/artex /app/artex
+COPY --from=build /out/artex-ingest /app/artex-ingest
 # Daemon startup script: relaunches the process after a crash and forwards SIGTERM
 # to artex — docker stop only signals PID 1; without forwarding, artex never receives it,
 # cannot shut down gracefully, and is hard-killed by SIGKILL after 10 seconds.
 COPY start.sh /app/start.sh
 RUN chmod 0711 /app \
-    && chmod +x /app/artex /app/start.sh \
+    && chmod +x /app/artex /app/artex-ingest /app/start.sh \
     && mkdir -p -m 0700 /app/keys \
     && chmod 0711 /root
 # No setuid or setgid programs (su, passwd, mount, bbot's chrome_sandbox, ...): an

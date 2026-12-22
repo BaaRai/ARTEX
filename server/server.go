@@ -31,6 +31,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/knowledge"
 	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
@@ -51,13 +52,14 @@ var BuildVersion = "dev"
 // Server exposes the ARTEX backend over a JSON HTTP API for the shadcn/ui
 // frontend.
 type Server struct {
-	dreamer       *dreamerService
-	dnslogService dnslogService
-	dnslogWG      sync.WaitGroup
-	dnslogCfgFn   func() (dnslogConfigValue, error) // optional test seam; nil reads DB setting
-	m             *Manager
-	engine        *Engine
-	ctx           context.Context
+	knowledgeEmbedder *knowledge.Embedder
+	dreamer           *dreamerService
+	dnslogService     dnslogService
+	dnslogWG          sync.WaitGroup
+	dnslogCfgFn       func() (dnslogConfigValue, error) // optional test seam; nil reads DB setting
+	m                 *Manager
+	engine            *Engine
+	ctx               context.Context
 
 	proxyChecks sync.Map // ids of the proxy pool entries being checked
 
@@ -246,7 +248,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	if err != nil {
 		log.Fatalf("[auth] JWT key: %v", err)
 	}
-	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, skillDir: skillDir, jwtKey: key, chatBusy: map[string]bool{},
+	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, skillDir: skillDir, jwtKey: key, chatBusy: map[string]bool{}, knowledgeEmbedder: knowledge.NewEmbedderFromEnv(),
 		chatCancel: map[string]context.CancelCauseFunc{}, triggerQ: map[string][]triggeredRun{},
 		triggerActive: map[string]int{}, triggerCfg: map[string]triggerBehavior{},
 		profChatAgents: map[int64]*agent.ChatAgent{},
@@ -304,6 +306,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	// Wire DB-stored prompt templates into the agents (new design plan §3.3 / §5a). With no
 	// override row, agents keep their built-in defaults — behavior is unchanged.
 	if m.pg != nil {
+		go s.runKnowledgeSync(ctx)
 		agent.SetPromptOverride(func(key string) (string, bool) {
 			a, err := m.pg.GetAgentByKey(key)
 			if err != nil || a == nil {
@@ -1039,6 +1042,12 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/me", perm.Authenticated, s.me)
 
 	s.handle(mux, "GET /api/health", perm.Public, s.health)
+	s.handle(mux, "GET /api/knowledge/sources", perm.Authenticated, s.knowledgeSources)
+	s.handle(mux, "PATCH /api/knowledge/sources/{name}", perm.Authenticated, s.knowledgeSourceEnable)
+	s.handle(mux, "POST /api/knowledge/sources/{name}/sync", perm.Authenticated, s.knowledgeSyncNow)
+	s.handle(mux, "GET /api/knowledge/search", perm.Authenticated, s.knowledgeSearch)
+	s.handle(mux, "GET /api/knowledge/graph", perm.Authenticated, s.knowledgeGraph)
+	s.handle(mux, "GET /api/knowledge/assets/{id}", perm.Authenticated, s.knowledgeAssetMatches)
 	s.handle(mux, "GET /api/ready", perm.Public, s.ready)
 	s.handle(mux, "GET /api/stats", perm.Authenticated, s.stats)
 	s.handle(mux, "GET /api/logs", perm.Authenticated, s.getLogs)

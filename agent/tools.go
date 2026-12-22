@@ -12,6 +12,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/knowledge"
 	acperm "github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -155,7 +156,9 @@ type ToolSet struct {
 	// exists in the live capture store and is owned by taskID (rejecting
 	// unowned and cross-task exchanges).
 	taskTrafficChecker func(ctx context.Context, taskID int64, trafficID string) (bool, error)
-	as                 *db.AssetStore   // asset store (optional; nil = asset tools not available)
+	as                 *db.AssetStore // asset store (optional; nil = asset tools not available)
+	knowledge          *db.KnowledgeStore
+	knowledgeEmbedder  *knowledge.Embedder
 	cs                 *db.CompanyStore // company store (optional)
 	ts                 *db.ExplorationStore
 	statefulGuard      *intercept.StatefulTargetGuard
@@ -274,8 +277,15 @@ func (w WriteCounts) String() string {
 func (t *ToolSet) Writes() WriteCounts { return t.writes }
 
 func NewToolSet(ts *db.ExplorationStore, worker string) *ToolSet {
-	return &ToolSet{ts: ts, worker: worker}
+	t := &ToolSet{ts: ts, worker: worker}
+	if ts != nil {
+		t.knowledge = ts.Knowledge()
+	}
+	return t
 }
+
+func (t *ToolSet) SetKnowledgeStore(store *db.KnowledgeStore)        { t.knowledge = store }
+func (t *ToolSet) SetKnowledgeEmbedder(embedder *knowledge.Embedder) { t.knowledgeEmbedder = embedder }
 
 // Deprecated: shared proxy captures cannot establish the source of a task fact.
 func (t *ToolSet) SetFactTraffic(FactTrafficLookup) {}
@@ -3288,7 +3298,7 @@ func (t *ToolSet) listWorkerTraces() actool.CoreTool {
 // PlannerTools is the read + intent-generation + goal-judgement tool set.
 func (t *ToolSet) PlannerTools() []actool.CoreTool {
 	return []actool.CoreTool{
-		t.networkAccess(), t.pathAccess(), t.graphOverview(), t.leaseStatus(), t.waitForLease(), t.listFindings(), t.listFacts(), t.nodeDetail(), t.knowledgeLookup(),
+		t.networkAccess(), t.pathAccess(), t.graphOverview(), t.leaseStatus(), t.waitForLease(), t.listFindings(), t.listFacts(), t.nodeDetail(), t.knowledgeLookup(), t.knowledgeSearch(),
 		// cold-digest §6.1: restore folded cold nodes (digest body → members → detail).
 		t.expandDigest(),
 		t.getWorkerOutput(), t.getWorkerTrace(), t.searchAllWorkerTraces(), t.listGoals(), t.upsertHypothesis(), t.recordCapability(), t.addIntent(), t.reportPlanningWait(), t.listPlanningContinuations(), t.proveGoal(), t.goalMet(),

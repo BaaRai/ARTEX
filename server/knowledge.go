@@ -1,0 +1,389 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/knowledge"
+)
+
+var knowledgeSyncLocks sync.Map
+
+type knowledgeSink struct {
+	store       *db.KnowledgeStore
+	generation  string
+	source      string
+	embedder    *knowledge.Embedder
+	enrichments []db.KnowledgeEnrichment
+}
+
+func (s *knowledgeSink) Document(ctx context.Context, source string, doc knowledge.Document, d knowledge.DerivedDocument) error {
+	chunks := make([]db.KnowledgeChunk, 0, len(d.Chunks))
+	for _, c := range d.Chunks {
+		chunks = append(chunks, db.KnowledgeChunk{Ordinal: c.Ordinal, Text: c.Text})
+	}
+	entities := make([]db.KnowledgeEntity, 0, len(d.Entities))
+	for _, e := range d.Entities {
+		entities = append(entities, db.KnowledgeEntity{Kind: e.Kind, Key: e.Key, Label: e.Label, Data: e.Data, HilbertIndex: e.HilbertIndex, HyperbolicCoords: e.HyperbolicCoords})
+	}
+	links := make([]db.KnowledgeLink, 0, len(d.Links))
+	for _, e := range d.Links {
+		links = append(links, db.KnowledgeLink{FromKind: e.FromKind, FromKey: e.FromKey, Relation: e.Relation, ToKind: e.ToKind, ToKey: e.ToKey})
+	}
+	var modified *time.Time
+	if parsed, err := time.Parse(time.RFC3339, doc.ModifiedAt); err == nil {
+		modified = &parsed
+	}
+	if err := s.store.PutDocument(ctx, s.generation, db.KnowledgeDocument{SourceName: source, ExternalID: doc.ExternalID, Title: d.Title, URL: doc.URL, ContentType: doc.ContentType, Content: d.Content, ModifiedAt: modified}, chunks, entities, links); err != nil {
+		return err
+	}
+	if s.embedder != nil && len(chunks) > 0 {
+		for start := 0; start < len(chunks); start += 128 {
+			end := start + 128
+			if end > len(chunks) {
+				end = len(chunks)
+			}
+			texts := make([]string, end-start)
+			ordinals := make([]int, end-start)
+			for i := start; i < end; i++ {
+				texts[i-start] = chunks[i].Text
+				ordinals[i-start] = chunks[i].Ordinal
+			}
+			vectors, err := s.embedder.Embed(ctx, texts)
+			if err != nil {
+				log.Printf("[knowledge] embeddings skipped for %s/%s: %v", source, doc.ExternalID, err)
+				break
+			}
+			if err = s.store.PutEmbeddings(ctx, s.generation, source, doc.ExternalID, s.embedder.Model, ordinals, vectors); err != nil {
+				log.Printf("[knowledge] vector storage skipped for %s/%s: %v", source, doc.ExternalID, err)
+				break
+			}
+		}
+	}
+	for _, e := range d.Enrichments {
+		if err := s.Enrichment(ctx, source, e); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+func (s *knowledgeSink) Enrichment(ctx context.Context, source string, e knowledge.EntityEnrichment) error {
+	s.source = source
+	var observed time.Time
+	if parsed, err := time.Parse(time.RFC3339, e.ObservedAt); err == nil {
+		observed = parsed
+	}
+	s.enrichments = append(s.enrichments, db.KnowledgeEnrichment{Kind: e.Kind, Key: e.Key, ValueKind: e.ValueKind, Data: e.Data, ObservedAt: observed})
+	if len(s.enrichments) >= 5000 {
+		return s.Flush(ctx)
+	}
+	return nil
+}
+func (s *knowledgeSink) Flush(ctx context.Context) error {
+	if len(s.enrichments) == 0 {
+		return nil
+	}
+	err := s.store.PutEnrichments(ctx, s.generation, s.source, s.enrichments)
+	if err == nil {
+		s.enrichments = nil
+	}
+	return err
+}
+
+func (s *Server) seedKnowledge(ctx context.Context) error {
+	if s.m == nil || s.m.pg == nil {
+		return nil
+	}
+	pack, err := knowledge.Default()
+	if err != nil {
+		return err
+	}
+	store := s.m.pg.Knowledge()
+	for _, spec := range knowledge.DefaultDynamicSources() {
+		if err = store.EnsureSource(ctx, db.KnowledgeSource{Name: spec.Name, Kind: spec.Kind, URL: spec.URL, Schedule: spec.Schedule, Enabled: spec.Enabled}); err != nil {
+			return err
+		}
+	}
+	for _, spec := range knowledge.CatalogSources() {
+		if err = store.EnsureSource(ctx, db.KnowledgeSource{Name: spec.Name, Kind: spec.Kind, URL: spec.URL, LicenseNote: spec.License, Enabled: false}); err != nil {
+			return err
+		}
+	}
+	catalogNames := make(map[string]struct{})
+	for _, spec := range knowledge.CatalogSources() { catalogNames[spec.Name] = struct{}{} }
+	for _, spec := range knowledge.EmbeddedSourceSpecs(pack) {
+		if _, hasOfflineCatalog := catalogNames[spec.Name]; hasOfflineCatalog { continue }
+		if err = store.EnsureSource(ctx, db.KnowledgeSource{Name: spec.Name, Kind: spec.Kind, URL: spec.URL, LicenseNote: spec.License, Enabled: true}); err != nil {
+			return err
+		}
+	}
+	for _, spec := range knowledge.EmbeddedSourceSpecs(pack) {
+		items, e := store.ListSources(ctx)
+		if e != nil {
+			return e
+		}
+		var active bool
+		for _, x := range items {
+			if x.Name == spec.Name && x.ActiveGeneration != nil {
+				active = true
+				break
+			}
+		}
+		if active {
+			continue
+		}
+		gen, e := store.BeginSync(ctx, spec.Name)
+		if e != nil {
+			return e
+		}
+		sink := knowledgeSink{store: store, generation: gen}
+		if e = knowledge.EmitEmbeddedSource(ctx, pack, spec.Name, &sink); e != nil {
+			_ = store.FailSync(ctx, spec.Name, gen, e.Error(), false)
+			return e
+		}
+		if e = store.CompleteSync(ctx, spec.Name, gen, ""); e != nil {
+			return e
+		}
+	}
+	return nil
+}
+
+func (s *Server) syncKnowledge(ctx context.Context, name string) error {
+	name = strings.TrimSpace(name)
+	value, _ := knowledgeSyncLocks.LoadOrStore(name, &sync.Mutex{})
+	lock := value.(*sync.Mutex)
+	if !lock.TryLock() {
+		return fmt.Errorf("sync already running for %s", name)
+	}
+	defer lock.Unlock()
+	return s.syncKnowledgeLocked(ctx, name)
+}
+
+func (s *Server) syncKnowledgeLocked(ctx context.Context, name string) error {
+	if s.m == nil || s.m.pg == nil {
+		return fmt.Errorf("knowledge database unavailable")
+	}
+	name = strings.TrimSpace(name)
+	store := s.m.pg.Knowledge()
+	sources, err := store.ListSources(ctx)
+	if err != nil {
+		return err
+	}
+	var spec *knowledge.SourceSpec
+	for _, v := range knowledge.DefaultDynamicSources() {
+		if v.Name == name {
+			x := v
+			spec = &x
+			break
+		}
+	}
+	if spec == nil {
+		return fmt.Errorf("source %q cannot be synced", name)
+	}
+	enabled := false
+	for _, x := range sources {
+		if x.Name == name {
+			enabled = x.Enabled
+			break
+		}
+	}
+	if !enabled {
+		return fmt.Errorf("source %q is disabled", name)
+	}
+	gen, err := store.BeginSync(ctx, name)
+	if err != nil {
+		return err
+	}
+	fetch := knowledge.SourceFetcher{}
+	sink := knowledgeSink{store: store, generation: gen, embedder: s.knowledgeEmbedder}
+	_, complete, err := fetch.Fetch(ctx, *spec, knowledge.Cursor{}, &sink)
+	if err != nil {
+		_ = store.FailSync(context.Background(), name, gen, err.Error(), false)
+		return err
+	}
+	if err = sink.Flush(ctx); err != nil {
+		_ = store.FailSync(context.Background(), name, gen, err.Error(), false)
+		return err
+	}
+	if !complete {
+		err = fmt.Errorf("source %q returned an incomplete snapshot", name)
+		_ = store.FailSync(context.Background(), name, gen, err.Error(), true)
+		return err
+	}
+	return store.CompleteSync(ctx, name, gen, "")
+}
+
+func (s *Server) runKnowledgeSync(ctx context.Context) {
+	if err := s.seedKnowledge(ctx); err != nil {
+		log.Printf("[knowledge] seed: %v", err)
+		return
+	}
+	// Populate missing sources immediately, then refresh feeds on a daily cadence.
+	s.refreshKnowledgeFeeds(ctx)
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.refreshKnowledgeFeeds(ctx)
+		}
+	}
+}
+
+func (s *Server) refreshKnowledgeFeeds(ctx context.Context) {
+	sources, err := s.m.pg.Knowledge().ListSources(ctx)
+	if err != nil {
+		log.Printf("[knowledge] list sources: %v", err)
+		return
+	}
+	now := time.Now().UTC()
+	for _, name := range []string{"kev", "epss"} {
+		due := false
+		for _, src := range sources {
+			if src.Name == name && src.Enabled && (src.LastSyncState != "complete" || src.LastSyncAt == nil || now.Sub(*src.LastSyncAt) >= 23*time.Hour) {
+				due = true
+				break
+			}
+		}
+		if due {
+			go func(n string) {
+				if err := s.syncKnowledge(ctx, n); err != nil {
+					log.Printf("[knowledge] scheduled %s sync: %v", n, err)
+				}
+			}(name)
+		}
+	}
+}
+
+func (s *Server) knowledgeSources(w http.ResponseWriter, r *http.Request) {
+	items, err := s.m.pg.Knowledge().ListSources(r.Context())
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"sources": items})
+}
+func (s *Server) knowledgeSourceEnable(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&in) != nil || in.Enabled == nil {
+		writeErr(w, 400, "enabled is required")
+		return
+	}
+	ok, err := s.m.pg.Knowledge().SetSourceEnabled(r.Context(), r.PathValue("name"), *in.Enabled)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if !ok {
+		writeErr(w, 404, "source not found")
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"enabled": *in.Enabled})
+}
+func (s *Server) knowledgeSyncNow(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	known := false
+	for _, spec := range knowledge.DefaultDynamicSources() {
+		if spec.Name == name {
+			known = true
+			break
+		}
+	}
+	if !known {
+		writeErr(w, http.StatusConflict, "this source is imported offline with artex-ingest")
+		return
+	}
+	sources, err := s.m.pg.Knowledge().ListSources(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	enabled := false
+	for _, source := range sources {
+		if source.Name == name {
+			enabled = source.Enabled
+			break
+		}
+	}
+	if !enabled {
+		writeErr(w, http.StatusConflict, "knowledge source is disabled or unavailable")
+		return
+	}
+	value, _ := knowledgeSyncLocks.LoadOrStore(name, &sync.Mutex{})
+	lock := value.(*sync.Mutex)
+	if !lock.TryLock() {
+		writeErr(w, http.StatusConflict, "knowledge source sync is already running")
+		return
+	}
+	go func() {
+		defer lock.Unlock()
+		if err := s.syncKnowledgeLocked(s.ctx, name); err != nil {
+			log.Printf("[knowledge] manual %s sync: %v", name, err)
+		}
+	}()
+	writeJSON(w, 202, map[string]string{"status": "queued", "source": name})
+}
+func (s *Server) knowledgeSearch(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query().Get("q")
+	source := r.URL.Query().Get("source")
+	if utf8.RuneCountInString(query) > 1000 || len(source) > 63 {
+		writeErr(w, 400, "query or source exceeds limits")
+		return
+	}
+	search := db.KnowledgeSearchQuery{Text: query, Source: source, Limit: 8}
+	if embedder := s.knowledgeEmbedder; embedder != nil {
+		embedCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		vectors, embedErr := embedder.Embed(embedCtx, []string{query})
+		cancel()
+		if embedErr == nil && len(vectors) == 1 {
+			search.Embedding = vectors[0]
+			search.Model = embedder.Model
+		}
+	}
+	rows, err := s.m.pg.Knowledge().Search(r.Context(), search)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	mode := "exact_id+postgres_full_text"
+	if search.Model != "" {
+		mode += "+cosine_vector"
+	}
+	writeJSON(w, 200, map[string]any{"results": rows, "mode": mode})
+}
+func (s *Server) knowledgeGraph(w http.ResponseWriter, r *http.Request) {
+	limit := 120
+	g, err := s.m.pg.Knowledge().Graph(r.Context(), r.URL.Query().Get("center"), limit)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, g)
+}
+
+func (s *Server) knowledgeAssetMatches(w http.ResponseWriter, r *http.Request) {
+	assetID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || assetID <= 0 {
+		writeErr(w, http.StatusBadRequest, "invalid asset id")
+		return
+	}
+	matches, err := s.m.pg.Knowledge().AssetMatches(r.Context(), assetID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"matches": matches})
+}

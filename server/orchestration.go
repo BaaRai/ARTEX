@@ -193,6 +193,10 @@ func (s *Server) buildDomainReg() map[string]actool.CoreTool {
 		reg = make(map[string]actool.CoreTool)
 	}
 	ts := agent.NewToolSet(nil, "")
+	ts.SetKnowledgeStore(s.m.PG().Knowledge())
+	ts.SetKnowledgeEmbedder(s.knowledgeEmbedder)
+	ks := ts.KnowledgeSearchTool()
+	reg[ks.Name()] = ks
 	sg := ts.SetGoalsTool()
 	reg["set_goals"] = wrTool("set_goals", sg.Description(), sg.InputSchema(), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 		return s.delegateToTask(ctx, in, (*agent.ToolSet).SetGoalsTool)

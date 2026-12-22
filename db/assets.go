@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"time"
 )
 
 // =====================================================================
@@ -744,9 +745,16 @@ func (s *AssetStore) UpsertHTTPService(req UpsertHTTPServiceReq) (int64, error) 
 	}
 	req.IP = canonicalAssetIP(req.IP)
 	if s.tx == nil {
-		return s.withCompanyScopeMutation(func(scoped *AssetStore) (int64, error) {
+		id, err := s.withCompanyScopeMutation(func(scoped *AssetStore) (int64, error) {
 			return scoped.UpsertHTTPService(req)
 		})
+		if err == nil && !req.ObservationOnly {
+			ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+			details := append(append([]string{}, req.Technologies...), req.PageTitle)
+			_, _ = s.db.Knowledge().SuggestAssetMatches(ctx, id, strings.Join(details, " "))
+			cancel()
+		}
+		return id, err
 	}
 	normURL := normalizeURL(req.URL)
 	domain, port, serviceName := parseURL(normURL)
@@ -882,9 +890,15 @@ func (s *AssetStore) UpsertOtherService(req UpsertOtherServiceReq) (int64, error
 		return 0, fmt.Errorf("service_name is required")
 	}
 	if s.tx == nil {
-		return s.withCompanyScopeMutation(func(scoped *AssetStore) (int64, error) {
+		id, err := s.withCompanyScopeMutation(func(scoped *AssetStore) (int64, error) {
 			return scoped.UpsertOtherService(req)
 		})
+		if err == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+			_, _ = s.db.Knowledge().SuggestAssetMatches(ctx, id, req.ServiceName)
+			cancel()
+		}
+		return id, err
 	}
 	// normalize service_name (lowercase) so the (domain,ip,port,service_name)
 	// dedup key doesn't split "SSH" and "ssh" into separate rows.
