@@ -99,16 +99,6 @@ func firstGoalURL(text string) string {
 	return ""
 }
 
-// goalURLForLog returns a goal URL without its credentials.
-func goalURLForLog(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return ""
-	}
-	u.User = nil
-	return u.String()
-}
-
 // FingerprintTarget fetches goalURL (GET/HEAD only, respecting task scope),
 // probes /login, /signup, /app, /docs, checks for JSON-vs-console and canonical
 // vhost mismatches, and records a target_fingerprint fact on t.Store.
@@ -578,6 +568,16 @@ func probeHeadThenGet(ctx context.Context, client *http.Client, target string, p
 	}
 	closeBody()
 	return respGet.StatusCode
+}
+
+// goalURLForLog returns a goal URL without its credentials.
+func goalURLForLog(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	u.User = nil
+	return u.String()
 }
 
 func (s *Server) fingerprintTaskAsync(t *Task, seedText string) {
