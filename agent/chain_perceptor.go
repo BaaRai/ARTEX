@@ -101,6 +101,7 @@ type UnlockedChain struct {
 	Priority        int      `json:"priority"`
 	Host            string   `json:"host,omitempty"`
 	Preconditions   []string `json:"preconditions"`
+	Path            []string `json:"path,omitempty"` // capability kinds from the held one to the required one
 	NextAction      string   `json:"next_action"`
 	EvidenceNodeIDs []int64  `json:"evidence_node_ids,omitempty"`
 }
@@ -223,6 +224,12 @@ func (h chainHistory) closedNegative(c UnlockedChain, facts, findings []*db.Node
 		negative, other := false, false
 		for _, n := range facts {
 			if n == nil || !slices.Contains(yields, n.ID) || isInactiveChainNode(n) {
+				continue
+			}
+			if capP, ok := isCapabilityNode(n); ok {
+				if capP.Status == "held" && capP.Verified {
+					other = true // it gained something verified
+				}
 				continue
 			}
 			var p map[string]any
@@ -561,12 +568,27 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 
 	var chains []UnlockedChain
 
-	// Rule 1: Capability bridge (verified held capabilities + an open required one).
+	// Rule 1: Capability path, or bridge when no path is known (verified held
+	// capabilities + an open required one).
+	onPath := map[int64]bool{} // findings that granted the start of a path
 	for _, r := range reqCaps {
 		if strings.TrimSpace(r.cap.Verb) == "" && strings.TrimSpace(r.cap.Object) == "" {
 			continue
 		}
 		if capabilitySettled(r, heldCaps, closedCaps) {
+			continue
+		}
+		start, path := capabilityPath(r, heldCaps, func(id string, evidence []int64) bool {
+			return history.closedNegative(UnlockedChain{ID: id, EvidenceNodeIDs: evidence}, facts, findings)
+		})
+		if len(path) > 0 {
+			for _, id := range start.cap.ProvingIDs {
+				onPath[id] = true
+			}
+			c := capabilityPathChain(r, start, path)
+			if !slices.ContainsFunc(openIntents, func(in *db.Node) bool { return intentSeeksCapability(in, r, c.Host) }) {
+				chains = append(chains, c)
+			}
 			continue
 		}
 		held := bridgeCandidates(r.cap, heldCaps)
@@ -723,6 +745,12 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 		}
 	}
 	chains = slices.DeleteFunc(chains, func(c UnlockedChain) bool {
+		// The path says more than the rule of the finding class it starts from.
+		if len(c.EvidenceNodeIDs) > 0 && !slices.ContainsFunc(c.EvidenceNodeIDs, func(id int64) bool {
+			return !onPath[id] || !slices.ContainsFunc(findings, func(n *db.Node) bool { return n != nil && n.ID == id })
+		}) {
+			return true
+		}
 		return slices.ContainsFunc(openIntents, func(in *db.Node) bool {
 			return !isInactiveChainNode(in) && intentNamesChain(in, c.ID)
 		}) || history.closedNegative(c, facts, findings)
