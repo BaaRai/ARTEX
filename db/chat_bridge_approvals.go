@@ -149,12 +149,31 @@ RETURNING id, send_attempts`, kind, chatID, pendingID, nonceHash, text, expires,
 	return id, attempts, err == nil, err
 }
 
+// ErrChatBridgeApprovalNotStored reports that a sent message id was not
+// stored because the row was no longer open on that attempt: it was closed
+// (for example as send-failed by the stale-send sweep) or re-armed for a
+// retry while the send was in flight.
+var ErrChatBridgeApprovalNotStored = errors.New("chat bridge approval message not stored: row closed or re-armed")
+
 // SetChatBridgeApprovalMessage stores the chat app's id of the sent message,
-// scoped to the attempt that sent it: a send that only returns after the row
-// was re-armed for a retry must not overwrite the retry's message id.
+// scoped to the attempt that sent it and to a row that is still open: a send
+// that only returns after the row was re-armed for a retry must not
+// overwrite the retry's message id, and a store that lands after the
+// stale-send sweep closed the row as send-failed must not write the id into
+// the closed row, which would leave delivered buttons that refuse every
+// press and a push that is never retried because message_id is set. Leaving
+// message_id empty keeps the send-failed retry path in charge: the re-arm
+// rotates the nonce, so the late message's buttons stay dead and a fresh
+// push replaces it.
 func (d *DB) SetChatBridgeApprovalMessage(ctx context.Context, id int64, attempts int, messageID string) error {
-	_, err := d.ExecContext(ctx, `UPDATE chat_bridge_approvals SET message_id=$3 WHERE id=$1 AND send_attempts=$2`, id, attempts, messageID)
-	return err
+	res, err := d.ExecContext(ctx, `UPDATE chat_bridge_approvals SET message_id=$3 WHERE id=$1 AND send_attempts=$2 AND closed_at IS NULL`, id, attempts, messageID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrChatBridgeApprovalNotStored
+	}
+	return nil
 }
 
 // UseChatBridgeApproval spends the nonce of a button press. It succeeds once,
@@ -215,15 +234,22 @@ LIMIT $2`, kind, limit)
 // attempt the caller observed: a stale listing cannot close a row that was
 // re-armed for a retry after the listing was read, which would mark the
 // retry send-failed with its message stored and lose it for good. A
-// positive retryAfter (the chat service asked for a wait, e.g. Telegram's
-// retry_after) is recorded with a send-failed close, so the retry is not
-// released before the wait ends and the attempt budget is not burned while
-// the service is still refusing sends. It reports whether this call closed
-// the buttons; false means a press, another closer, or a re-arm was first.
+// send-failed close additionally requires that no message id is stored: the
+// stale-send sweep lists rows by age, and a send whose store landed after
+// the listing was read must not be closed as send-failed, which would leave
+// delivered buttons that refuse every press and never retry. Other closes
+// (decided, expired) still apply to delivered rows. A positive retryAfter
+// (the chat service asked for a wait, e.g. Telegram's retry_after) is
+// recorded with a send-failed close, so the retry is not released before
+// the wait ends and the attempt budget is not burned while the service is
+// still refusing sends. It reports whether this call closed the buttons;
+// false means a press, another closer, a re-arm, or a stored message was
+// first.
 func (d *DB) CloseChatBridgeApproval(ctx context.Context, id int64, attempts int, by string, retryAfter time.Duration) (bool, error) {
 	res, err := d.ExecContext(ctx, `UPDATE chat_bridge_approvals SET closed_at=NOW(), closed_by=$2,
   send_retry_at=CASE WHEN $4 > 0 THEN NOW() + ($4 * INTERVAL '1 second') ELSE NULL END
-WHERE id=$1 AND closed_at IS NULL AND send_attempts=$3`, id, by, attempts, retryAfter.Seconds())
+WHERE id=$1 AND closed_at IS NULL AND send_attempts=$3
+  AND NOT ($2 = 'send-failed' AND message_id <> '')`, id, by, attempts, retryAfter.Seconds())
 	if err != nil {
 		return false, err
 	}

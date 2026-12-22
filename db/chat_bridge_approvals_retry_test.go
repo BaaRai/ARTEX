@@ -74,10 +74,13 @@ func TestChatBridgeApprovalRetrySQLShape(t *testing.T) {
 	if _, err := d.CloseChatBridgeApproval(ctx, 1, 1, "send-failed", time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	if len(queries) != 4 {
-		t.Fatalf("captured %d queries, want 4", len(queries))
+	if err := d.SetChatBridgeApprovalMessage(ctx, 1, 1, "m1"); err != nil {
+		t.Fatal(err)
 	}
-	toPush, create, toClose, closeQ := queries[0], queries[1], queries[2], queries[3]
+	if len(queries) != 5 {
+		t.Fatalf("captured %d queries, want 5", len(queries))
+	}
+	toPush, create, toClose, closeQ, setQ := queries[0], queries[1], queries[2], queries[3], queries[4]
 	for _, want := range []string{"closed_by='send-failed'", "message_id=''", "send_attempts <", "closed_at <", "a.send_retry_at IS NULL OR a.send_retry_at <= NOW()"} {
 		if !strings.Contains(toPush, want) {
 			t.Errorf("ToPush query missing %q:\n%s", want, toPush)
@@ -91,9 +94,18 @@ func TestChatBridgeApprovalRetrySQLShape(t *testing.T) {
 	if !strings.Contains(toClose, "a.send_attempts") {
 		t.Errorf("ToClose query missing %q:\n%s", "a.send_attempts", toClose)
 	}
-	for _, want := range []string{"send_attempts=$3", "send_retry_at=CASE WHEN $4 > 0"} {
+	// A send-failed close must not land on a row whose message id is
+	// already stored, and storing a message id must not land on a closed
+	// row: either order of the store and the stale-send sweep leaves the
+	// delivered buttons usable or the push retryable, never dead.
+	for _, want := range []string{"send_attempts=$3", "send_retry_at=CASE WHEN $4 > 0", "NOT ($2 = 'send-failed' AND message_id <> '')"} {
 		if !strings.Contains(closeQ, want) {
 			t.Errorf("Close query missing %q:\n%s", want, closeQ)
+		}
+	}
+	for _, want := range []string{"send_attempts=$2", "closed_at IS NULL"} {
+		if !strings.Contains(setQ, want) {
+			t.Errorf("SetMessage query missing %q:\n%s", want, setQ)
 		}
 	}
 }
@@ -295,6 +307,43 @@ func TestChatBridgeApprovalSendFailedRetry(t *testing.T) {
 		if _, _, created := create(pending, "hash-again-"+strings.Fields(c.name)[0]); created {
 			t.Errorf("%s row resurrected by create", c.name)
 		}
+	}
+
+	// The stale-send sweep lists by age, so it can hold a row whose send
+	// landed and whose message id was stored after the listing was read.
+	// A send-failed close must refuse that row and leave the delivered
+	// buttons pressable.
+	delivered := newPending()
+	deliveredID, deliveredAttempts, _ := create(delivered, "delivered-hash-1")
+	if err := d.SetChatBridgeApprovalMessage(ctx, deliveredID, deliveredAttempts, "m-delivered-late"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := d.CloseChatBridgeApproval(ctx, deliveredID, deliveredAttempts, "send-failed", 0); err != nil || ok {
+		t.Fatalf("send-failed close of delivered row = %v %v, want false", ok, err)
+	}
+	if a, err := d.UseChatBridgeApproval(ctx, kind, "100", "m-delivered-late", "delivered-hash-1", "u", br.ConfigVersion); err != nil || a == nil {
+		t.Fatalf("press after refused send-failed close = %+v %v", a, err)
+	}
+
+	// The other order: the sweep closes the row as send-failed before a
+	// stalled store lands. The store must refuse the closed row and leave
+	// message_id empty, so the retry path re-pushes instead of the
+	// delivered buttons sitting dead on a closed row.
+	lateStore := newPending()
+	lateID, lateAttempts, _ := create(lateStore, "late-store-hash-1")
+	if ok, err := d.CloseChatBridgeApproval(ctx, lateID, lateAttempts, "send-failed", 0); err != nil || !ok {
+		t.Fatalf("close before late store = %v %v", ok, err)
+	}
+	if err := d.SetChatBridgeApprovalMessage(ctx, lateID, lateAttempts, "m-late-store"); !errors.Is(err, ErrChatBridgeApprovalNotStored) {
+		t.Fatalf("store into closed row = %v, want ErrChatBridgeApprovalNotStored", err)
+	}
+	var storedID string
+	if err := d.QueryRow(`SELECT message_id FROM chat_bridge_approvals WHERE id=$1`, lateID).Scan(&storedID); err != nil || storedID != "" {
+		t.Fatalf("message_id after refused store = %q %v, want empty", storedID, err)
+	}
+	age(lateID)
+	if !toPushHas(lateStore) {
+		t.Fatal("late-store pair not offered again for retry")
 	}
 
 	// A send refused with a requested wait (Telegram retry_after) is not

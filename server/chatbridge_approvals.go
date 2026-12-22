@@ -72,8 +72,63 @@ func (s *Server) chatBridgeApprovalTick(ctx context.Context, kind string) {
 	s.pushChatBridgeApprovals(ctx, kind, tr, cfg, b)
 }
 
+// approvalSendCoolingDown reports whether a bridge-wide rate limit is
+// still in force for kind. The deadline lives on the Server, not in one
+// tick, so a wait the service asked for is honoured by later ticks too:
+// send_retry_at alone protects only the row that was refused, and the next
+// tick would otherwise claim another row's attempt during the same limit.
+func (s *Server) approvalSendCoolingDown(kind string) bool {
+	s.approvalCooldownMu.Lock()
+	defer s.approvalCooldownMu.Unlock()
+	until, ok := s.approvalCooldown[kind]
+	if !ok {
+		return false
+	}
+	if !time.Now().Before(until) {
+		delete(s.approvalCooldown, kind)
+		return false
+	}
+	return true
+}
+
+// noteApprovalRateLimit records a bridge-wide not-before deadline from a
+// rate-limited send, keeping the later deadline when one is already set.
+func (s *Server) noteApprovalRateLimit(kind string, wait time.Duration) {
+	if wait <= 0 {
+		return
+	}
+	until := time.Now().Add(wait)
+	s.approvalCooldownMu.Lock()
+	defer s.approvalCooldownMu.Unlock()
+	if s.approvalCooldown == nil {
+		s.approvalCooldown = map[string]time.Time{}
+	}
+	if until.After(s.approvalCooldown[kind]) {
+		s.approvalCooldown[kind] = until
+	}
+}
+
+// closeSendFailedApproval records a failed send, retrying the close once on
+// error. The close carries the wait the service asked for (retry_after);
+// if it is dropped, the row stays open and the stale-send sweep later
+// closes it with no wait, shortening a long rate limit. A close that
+// reports false without an error (a press, another closer, or a stored
+// message was first) is final and is not retried.
+func closeSendFailedApproval(closeFn func() (bool, error)) (bool, error) {
+	closed, err := closeFn()
+	if err == nil {
+		return closed, nil
+	}
+	return closeFn()
+}
+
 func (s *Server) pushChatBridgeApprovals(ctx context.Context, kind string, tr chatbridge.Transport, cfg map[string]any, b *db.ChatBridge) {
 	tag := chatBridgeLogTag(kind)
+	// A bridge-wide rate limit outlives the tick that hit it: claim no new
+	// attempt until the wait the service asked for has passed.
+	if s.approvalSendCoolingDown(kind) {
+		return
+	}
 	// Push only where someone can press: an allowed chat, and for a group
 	// (or a chat of unknown type) only when at least one user is allowed.
 	pushes, err := s.m.PG().ChatBridgeApprovalsToPush(ctx, kind, b.AllowedChats, len(b.AllowedUsers) > 0, chatBridgeApprovalBatch)
@@ -114,15 +169,33 @@ func (s *Server) pushChatBridgeApprovals(ctx context.Context, kind string, tr ch
 			var retryAfter time.Duration
 			if errors.As(err, &ra) {
 				retryAfter = min(max(ra.After, 0), chatBridgeApprovalTTL)
+				// The limit is bridge-wide, so remember it past this
+				// tick: later ticks claim nothing until it passes.
+				s.noteApprovalRateLimit(kind, retryAfter)
 			}
-			_, _ = s.m.PG().CloseChatBridgeApproval(ctx, id, attempts, "send-failed", retryAfter)
+			// The close records retryAfter on the row; retry it once
+			// rather than dropping the wait to the stale-send sweep's
+			// zero-delay close, and log if it still fails.
+			if _, err := closeSendFailedApproval(func() (bool, error) {
+				return s.m.PG().CloseChatBridgeApproval(ctx, id, attempts, "send-failed", retryAfter)
+			}); err != nil {
+				log.Printf("%s record failed approval push of request %d: %v", tag, p.PendingID, err)
+			}
 			if ra != nil {
 				return
 			}
 			continue
 		}
 		if err := s.m.PG().SetChatBridgeApprovalMessage(ctx, id, attempts, msgID); err != nil {
-			log.Printf("%s store message of approval request %d: %v", tag, p.PendingID, err)
+			if errors.Is(err, db.ErrChatBridgeApprovalNotStored) {
+				// The row was closed or re-armed while the send was in
+				// flight. The message id stays unstored on purpose, so
+				// the send-failed retry re-pushes with a rotated nonce
+				// instead of leaving dead buttons on this message.
+				log.Printf("%s approval request %d message not stored, row closed or re-armed during send", tag, p.PendingID)
+			} else {
+				log.Printf("%s store message of approval request %d: %v", tag, p.PendingID, err)
+			}
 			continue
 		}
 		log.Printf("%s approval request %d of task %s sent to chat %s", tag, p.PendingID, p.TaskID, p.ChatID)
