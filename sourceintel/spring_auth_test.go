@@ -1,6 +1,7 @@
 package sourceintel
 
 import (
+	"cmp"
 	"encoding/json"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 // over them.
 var springAuthCases = []struct {
 	name, source string
+	file         string            // Controller.java when empty
 	want         map[string]string // "METHOD /path" -> auth hint
 }{
 	{
@@ -395,6 +397,28 @@ public class GuardedController {
 			"GET /open": AuthHintPublic,
 		},
 	},
+	{
+		name:   "guard call on a last line without a newline",
+		source: "public class LastLineController {\n    @GetMapping(\"/a\")\n    public void a() { authenticate(); }}",
+		want:   map[string]string{"GET /a": AuthHintProtected},
+	},
+	{
+		name: "class keyword in a string",
+		source: `@Secured("ROLE_ADMIN")
+public class LabelController {
+    private static final String LABEL = "class labels";
+    @PostMapping(path = "/a", consumes = {"application/json"})
+    public void a() {}
+}
+`,
+		want: map[string]string{"POST /a": AuthHintProtected},
+	},
+	{
+		name:   "annotation names in JavaScript",
+		file:   "routes.js",
+		source: "app.get(\"/a\", describe(\"uses @Secured\"), handler);\n",
+		want:   map[string]string{"GET /a": AuthHintUnknown},
+	},
 }
 
 func checkSpringAuth(t *testing.T, routes []SourceRoute, want map[string]string) {
@@ -417,7 +441,7 @@ func TestSpringAuthHints(t *testing.T) {
 	for _, tc := range springAuthCases {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
-			writeFixture(t, root, "Controller.java", tc.source)
+			writeFixture(t, root, cmp.Or(tc.file, "Controller.java"), tc.source)
 			surf, err := ExtractDir(root, ExtractOptions{})
 			if err != nil {
 				t.Fatalf("ExtractDir: %v", err)
@@ -438,7 +462,7 @@ func TestSpringAuthHintsSkillScript(t *testing.T) {
 	for _, tc := range springAuthCases {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
-			writeFixture(t, root, "Controller.java", tc.source)
+			writeFixture(t, root, cmp.Or(tc.file, "Controller.java"), tc.source)
 			out, err := exec.Command(python, script, root).Output()
 			if err != nil {
 				t.Fatalf("run %s: %v", script, err)

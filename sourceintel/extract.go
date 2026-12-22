@@ -405,7 +405,7 @@ var (
 	reParamNamedRe  = regexp.MustCompile(`\(\?P<([A-Za-z_][A-Za-z0-9_]*)>`)
 
 	// Auth classification heuristics.
-	reAuthProtected = regexp.MustCompile(`(?i)(?:\b(?:require_?auth|auth_?required|login_?required|jwt_?required|permission_?required|authmiddleware|authenticate|isauthenticated|is_authenticated|isadmin|is_admin|preauthorize|verify_?token|verify_?jwt|getserversession|getsession|get_current_user|current_user|currentuser|securitycontextholder|passport\.authenticate|auth:sanctum|auth:api|middleware\(['"]auth|protect|checkrole|authorize)|@(?:secured|rolesallowed))\b`)
+	reAuthProtected = regexp.MustCompile(`(?i)\b(require_?auth|auth_?required|login_?required|jwt_?required|permission_?required|authmiddleware|authenticate|isauthenticated|is_authenticated|isadmin|is_admin|preauthorize|verify_?token|verify_?jwt|getserversession|getsession|get_current_user|current_user|currentuser|securitycontextholder|passport\.authenticate|auth:sanctum|auth:api|middleware\(['"]auth|protect|checkrole|authorize)\b`)
 	reAuthPublic    = regexp.MustCompile(`(?i)\b(allow_?anonymous|allowany|permitall|public_?route|no_?auth|skip_?auth)\b`)
 	rePublicPath    = regexp.MustCompile(`(?i)^(?:/api(?:/v\d+)?)?/(?:healthz?|readyz?|ping|status|login|signin|register|signup|forgot[-_]?password|reset[-_]?password|public|docs|openapi|swagger)(?:/|$)`)
 	reSensitivePath = regexp.MustCompile(`(?i)/(?:admin|auth|login|token|session|role|permission|user|account|profile|order|invoice|payment|billing|transfer|checkout|refund|coupon|credit|internal|settings|secret|key)(?:/|$)`)
@@ -687,9 +687,9 @@ func (s javaSource) routeAuthHint(line, col int, routePath string, class javaAcc
 		}
 	}
 	// A guard call may share the line that opens the method body.
-	bodyLine := end
+	bodyLine := len(s.code)
 	if n := strings.IndexByte(s.code[end:], '\n'); n >= 0 {
-		bodyLine += n
+		bodyLine = end + n
 	}
 	switch {
 	case effective.has(AuthHintProtected):
@@ -1182,7 +1182,7 @@ func extractJavaRoutes(relPath string, lines []string) []SourceRoute {
 			continue
 		}
 
-		if loc := reJavaClassDecl.FindStringIndex(line); loc != nil {
+		if loc := reJavaClassDecl.FindStringIndex(src.codeLine(i)); loc != nil {
 			pendingClassAccess = src.classAccess(i, loc[0])
 			if opens > 0 {
 				classStack = append(classStack, javaClassScope{

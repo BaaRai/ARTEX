@@ -181,12 +181,11 @@ RE_PARAM_BRACKETS = re.compile(
 RE_PARAM_NAMED = re.compile(r"\(\?P<([A-Za-z_][A-Za-z0-9_]*)>")
 
 RE_AUTH_PROTECTED = re.compile(
-    r"(?:\b(?:require_?auth|auth_?required|login_?required|jwt_?required|permission_?required|"
+    r"\b(require_?auth|auth_?required|login_?required|jwt_?required|permission_?required|"
     r"authmiddleware|authenticate|isauthenticated|is_authenticated|isadmin|is_admin|"
     r"preauthorize|verify_?token|verify_?jwt|getserversession|"
     r"getsession|get_current_user|current_user|currentuser|securitycontextholder|"
-    r"passport\.authenticate|auth:sanctum|auth:api|middleware\(['\"]auth|protect|checkrole|authorize)|"
-    r"@(?:secured|rolesallowed))\b",
+    r"passport\.authenticate|auth:sanctum|auth:api|middleware\(['\"]auth|protect|checkrole|authorize)\b",
     re.IGNORECASE,
 )
 RE_AUTH_PUBLIC = re.compile(
@@ -973,7 +972,7 @@ def extract_routes(lang: str, rel_path: str, lines: list[str]) -> list[dict[str,
             opens, closes = brace_delta_outside_strings(code_lines[i])
             depth_before = brace_depth
 
-            cm = RE_JAVA_CLASS.search(line)
+            cm = RE_JAVA_CLASS.search(code_lines[i])
             if cm:
                 pending_class_access = src.class_access(i, cm.start())
                 if opens > 0:
