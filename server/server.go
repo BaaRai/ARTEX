@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"encoding/base64"
@@ -4806,9 +4807,40 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		// Target noise profile: off|quiet|balanced|aggressive; null = unchanged. Applies to the next request, no agent rebuild.
 		NoiseProfile *string `json:"noise_profile"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
+	}
+	// The decoder replaces invalid UTF-8 instead of refusing it.
+	if !utf8.Valid(raw) {
+		writeErr(w, 400, "the request body is not valid UTF-8")
+		return
+	}
+	if err := json.NewDecoder(bytes.NewReader(raw)).Decode(&req); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	// PostgreSQL cannot store a NUL byte in a text column.
+	for _, f := range []struct {
+		name  string
+		value *string
+	}{
+		{"web_search_backend", req.WebSearchBackend},
+		{"brave_search_api_key", req.BraveKey},
+		{"tavily_search_api_key", req.TavilyKey},
+		{"keenable_search_api_key", req.KeenableKey},
+		{"web_search_proxy", req.WebSearchProxy},
+		{"global_proxy", req.GlobalProxy},
+		{"proxy_check_url", req.ProxyCheckURL},
+		{"python_interpreter", req.PythonInterp},
+		{"notify_public_base_url", req.PublicBaseURL},
+		{"noise_profile", req.NoiseProfile},
+	} {
+		if f.value != nil && strings.ContainsRune(*f.value, 0) {
+			writeErr(w, 400, f.name+" must not contain a NUL character")
+			return
+		}
 	}
 	// The echo URL is masked in GET: echoing the placeholder keeps it. It is
 	// validated before any field is written, so a bad value changes nothing.
