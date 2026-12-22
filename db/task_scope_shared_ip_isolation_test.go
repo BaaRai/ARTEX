@@ -21,6 +21,7 @@ func TestSharedIPScopeDoesNotExposeOtherTaskAssets(t *testing.T) {
 	otherRoot := fmt.Sprintf("other-scope-%d.invalid", stamp)
 	exactHost := fmt.Sprintf("exact-scope-%d.invalid", stamp)
 	exactSibling := "sibling." + exactHost
+	autoHost := fmt.Sprintf("auto-scope-%d.invalid", stamp)
 
 	targetTask, err := d.CreateTask("divar scope isolation", "goal", nil, 0, 0)
 	if err != nil {
@@ -42,6 +43,7 @@ func TestSharedIPScopeDoesNotExposeOtherTaskAssets(t *testing.T) {
 		{typ: "service", domain: "198.51.100.9", rootDom: "198.51.100.9", url: "http://198.51.100.9/", taskIDs: "{}"},
 		{typ: "service", domain: exactHost, rootDom: exactHost, url: "https://" + exactHost + "/", ip: ip, taskIDs: "{}"},
 		{typ: "service", domain: exactSibling, rootDom: exactHost, url: "https://" + exactSibling + "/", ip: ip, taskIDs: "{}"},
+		{typ: "service", domain: autoHost, rootDom: autoHost, url: "https://" + autoHost + "/", ip: ip, taskIDs: "{}"},
 	}
 	var assetIDs []int64
 	for _, s := range specs {
@@ -65,6 +67,9 @@ func TestSharedIPScopeDoesNotExposeOtherTaskAssets(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := assets.upsertTaskScope(TaskScope{TaskID: targetTask.ID, Kind: "exact_host", Domain: exactHost, Source: "manual", ApprovedByOperator: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := assets.upsertTaskScope(TaskScope{TaskID: targetTask.ID, Kind: "subdomain", Domain: autoHost, Source: "auto"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := assets.upsertTaskScope(TaskScope{TaskID: otherTask.ID, Kind: "root_domain", Domain: otherRoot, Source: "manual", ApprovedByOperator: true}); err != nil {
@@ -96,6 +101,9 @@ func TestSharedIPScopeDoesNotExposeOtherTaskAssets(t *testing.T) {
 	if gotIDs[assetIDs[5]] {
 		t.Fatalf("sibling of exact_host approval on shared IP leaked into target task scope: %d", assetIDs[5])
 	}
+	if gotIDs[assetIDs[6]] {
+		t.Fatalf("unapproved auto-scope domain on shared IP leaked into target task scope: %d", assetIDs[6])
+	}
 
 	// The task-scoped untested backlog and host candidate list must not expose
 	// the other task's named service either.
@@ -120,6 +128,9 @@ func TestSharedIPScopeDoesNotExposeOtherTaskAssets(t *testing.T) {
 	}
 	if slices.Contains(hosts, "seller."+otherRoot) {
 		t.Fatalf("other task's host leaked into target task host list: %v", hosts)
+	}
+	if slices.Contains(hosts, autoHost) {
+		t.Fatalf("unapproved auto-scope host leaked into target task host list: %v", hosts)
 	}
 	if !slices.Contains(hosts, "api."+targetRoot) {
 		t.Fatalf("target task host missing from task host list: %v", hosts)

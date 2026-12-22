@@ -32,6 +32,7 @@ const ipScopeAssetBelongsToContext = `(
   OR EXISTS (
     SELECT 1 FROM scope_rows ds
     WHERE COALESCE(ds.domain,'') <> ''
+      AND (ds.approved_by_operator = true OR ds.source <> 'auto')
       AND (
         (ds.kind = 'exact_host' AND a.domain = ds.domain)
         OR (
