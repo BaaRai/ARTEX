@@ -20,8 +20,9 @@ func TestTaskBriefFramesLeaseHolderSummaries(t *testing.T) {
 		ActiveGoals: []map[string]any{},
 		LeaseStatus: []intercept.LeaseStatus{{
 			Host:                "edge.lab.local",
-			HolderIntentID:      1688,
+			HolderIntentID:      9007199254740993,
 			HolderIntentSummary: hostile,
+			AgeSeconds:          3,
 		}},
 	}
 	out := renderWorkerTaskBrief(brief, env)
@@ -32,8 +33,11 @@ func TestTaskBriefFramesLeaseHolderSummaries(t *testing.T) {
 	if !strings.Contains(inside, "SENTINEL_LEASE_SUMMARY") || strings.Contains(outside, "SENTINEL_LEASE_SUMMARY") {
 		t.Fatalf("lease holder summary escaped task_brief frame: inside=%q outside=%q", inside, outside)
 	}
-	if !strings.Contains(outside, "edge.lab.local") || !strings.Contains(outside, `"holder_intent_id":1688`) {
+	if !strings.Contains(outside, "edge.lab.local") || !strings.Contains(outside, `"holder_intent_id":9007199254740993`) || !strings.Contains(outside, `"age_seconds":3`) {
 		t.Fatalf("structured lease fields missing from plain task_brief header: %q", outside)
+	}
+	if !strings.Contains(inside, `"holder_intent_id":9007199254740993`) {
+		t.Fatalf("framed lease ID lost precision: %q", inside)
 	}
 	if strings.Contains(outside, "holder_intent_summary") {
 		t.Fatalf("holder summary field leaked outside task_brief frame: %q", outside)
@@ -64,7 +68,7 @@ func TestOverviewFramesMutationLeaseHolderSummaries(t *testing.T) {
 	if !strings.Contains(inside, `"mutation_leases"`) {
 		t.Fatalf("mutation_leases summary frame missing: %q", inside)
 	}
-	if !strings.Contains(outside, "edge.lab.local") || !strings.Contains(outside, `"holder_intent_id":9007199254740993`) {
+	if !strings.Contains(outside, "edge.lab.local") || !strings.Contains(outside, `"holder_intent_id":9007199254740993`) || !strings.Contains(outside, `"age_seconds":3`) {
 		t.Fatalf("structured lease fields missing from plain overview: %q", outside)
 	}
 	if !strings.Contains(inside, `"holder_intent_id":9007199254740993`) {
