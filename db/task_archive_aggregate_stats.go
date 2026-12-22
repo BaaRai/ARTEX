@@ -13,11 +13,20 @@ import (
 type taskArchiveAggregate struct {
 	TokenProfiles     []profileUsageBucket `json:"token_profiles"`
 	TokenDaily        []ProfileDayUsage    `json:"token_daily"`
+	JudgeDaily        []archiveJudgeDay    `json:"judge_daily"`
 	Skills            map[string]int       `json:"skills"`
 	SkillStats        []SkillStat          `json:"skill_stats"`
 	MissingSkillStats []SkillStat          `json:"missing_skill_stats"`
 	Tools             map[string]int       `json:"tools"`
 	FindingStats      FindingStats         `json:"finding_stats"`
+}
+
+// archiveJudgeDay retains the per-day judge rollup and the cache counts needed
+// for lifetime totals. Summaries written before this field existed still load.
+type archiveJudgeDay struct {
+	JudgeDayUsage
+	CacheReadTokens  int `json:"cache_read_tokens"`
+	CacheWriteTokens int `json:"cache_write_tokens"`
 }
 
 // readArchiveDashboard gives all parts of an aggregate one MVCC snapshot.

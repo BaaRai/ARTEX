@@ -302,8 +302,18 @@ type ProfileDayUsage struct {
 	CacheReadTokens int    `json:"cache_read_tokens"`
 }
 
-// UsageDaily returns per-(profile, day) token buckets for the past `days` days
-// (default 365 when days<=0), so the dashboard can slice by profile + range.
+// usageDayCutoff consistently selects the first of days UTC calendar days,
+// including today. Use the database transaction's clock for live and cold reads.
+func usageDayCutoff(tx *sql.Tx, days int) (time.Time, error) {
+	var now time.Time
+	if err := tx.QueryRow(`SELECT now()`).Scan(&now); err != nil {
+		return time.Time{}, err
+	}
+	return now.UTC().Truncate(24*time.Hour).AddDate(0, 0, 1-days), nil
+}
+
+// UsageDaily returns per-(profile, day) token buckets for the last days UTC
+// calendar days, including today (default 365 when days <= 0).
 func (d *DB) UsageDaily(days int) ([]ProfileDayUsage, error) {
 	return readArchiveDashboard(d, func(tx *sql.Tx) ([]ProfileDayUsage, error) {
 		return usageDaily(tx, days)
@@ -314,6 +324,10 @@ func usageDaily(tx *sql.Tx, days int) ([]ProfileDayUsage, error) {
 	if days <= 0 {
 		days = 365
 	}
+	start, err := usageDayCutoff(tx, days)
+	if err != nil {
+		return nil, err
+	}
 	out, err := queryList(tx, func(rows *sql.Rows) (ProfileDayUsage, error) {
 		var p ProfileDayUsage
 		err := rows.Scan(&p.ProfileName, &p.Date, &p.InputTokens, &p.OutputTokens, &p.CacheReadTokens)
@@ -323,9 +337,9 @@ SELECT COALESCE(profile_name,'') AS profile_name,
        to_char(ts AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
        COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(cache_read),0)
 FROM llm_usage
-WHERE ts >= now() - ($1 * interval '1 day')
+WHERE ts >= $1
 GROUP BY profile_name, day
-ORDER BY day`, days)
+ORDER BY day`, start)
 	if err != nil {
 		return nil, err
 	}
@@ -333,7 +347,7 @@ ORDER BY day`, days)
 	if err != nil {
 		return nil, err
 	}
-	cutoff := time.Now().UTC().AddDate(0, 0, -days).Format("2006-01-02")
+	cutoff := start.Format(time.DateOnly)
 	byKey := make(map[string]ProfileDayUsage, len(out))
 	for _, current := range out {
 		byKey[current.ProfileName+"\x00"+current.Date] = current
@@ -386,17 +400,25 @@ type JudgeUsage struct {
 	Daily            []JudgeDayUsage `json:"daily"`
 }
 
-// JudgeUsageStats returns the fallback judge's all-time token totals and a
-// per-day series over the past `days` days (default 30). Sourced from the
-// always-on llm_usage ledger, so it is accurate across pool rotation and
-// interrupted/failed judge calls. days only bounds the daily series; totals are
-// all-time.
+// JudgeUsageStats returns lifetime fallback-judge usage and buckets for the
+// most recent days UTC dates, including today (default 30). Live ledger rows
+// and archived summaries are combined under one database snapshot.
 func (d *DB) JudgeUsageStats(days int) (JudgeUsage, error) {
+	return readArchiveDashboard(d, func(tx *sql.Tx) (JudgeUsage, error) {
+		return judgeUsageStats(tx, days)
+	})
+}
+
+func judgeUsageStats(tx *sql.Tx, days int) (JudgeUsage, error) {
 	if days <= 0 {
 		days = 30
 	}
+	start, err := usageDayCutoff(tx, days)
+	if err != nil {
+		return JudgeUsage{}, err
+	}
 	var u JudgeUsage
-	err := d.QueryRow(`
+	err = tx.QueryRow(`
 SELECT COUNT(*), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0),
        COALESCE(SUM(cache_read),0), COALESCE(SUM(cache_write),0)
 FROM llm_usage
@@ -405,7 +427,7 @@ WHERE worker = 'judge'`).Scan(&u.Calls, &u.InputTokens, &u.OutputTokens,
 	if err != nil {
 		return JudgeUsage{}, err
 	}
-	u.Daily, err = queryList(d, func(rows *sql.Rows) (JudgeDayUsage, error) {
+	live, err := queryList(tx, func(rows *sql.Rows) (JudgeDayUsage, error) {
 		var day JudgeDayUsage
 		err := rows.Scan(&day.Date, &day.Calls, &day.InputTokens, &day.OutputTokens)
 		return day, err
@@ -413,12 +435,42 @@ WHERE worker = 'judge'`).Scan(&u.Calls, &u.InputTokens, &u.OutputTokens,
 SELECT to_char(ts AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
        COUNT(*), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0)
 FROM llm_usage
-WHERE worker = 'judge' AND ts >= now() - ($1 * interval '1 day')
-GROUP BY day
-ORDER BY day`, days)
+WHERE worker = 'judge' AND ts >= $1
+GROUP BY day`, start)
 	if err != nil {
 		return JudgeUsage{}, err
 	}
+	archived, err := archivedTaskAggregates(tx)
+	if err != nil {
+		return JudgeUsage{}, err
+	}
+	byDate := make(map[string]JudgeDayUsage, len(live))
+	for _, day := range live {
+		byDate[day.Date] = day
+	}
+	cutoff := start.Format(time.DateOnly)
+	for _, aggregate := range archived {
+		for _, cold := range aggregate.JudgeDaily {
+			u.Calls += cold.Calls
+			u.InputTokens += cold.InputTokens
+			u.OutputTokens += cold.OutputTokens
+			u.CacheReadTokens += cold.CacheReadTokens
+			u.CacheWriteTokens += cold.CacheWriteTokens
+			if cold.Date >= cutoff {
+				day := byDate[cold.Date]
+				day.Date = cold.Date
+				day.Calls += cold.Calls
+				day.InputTokens += cold.InputTokens
+				day.OutputTokens += cold.OutputTokens
+				byDate[cold.Date] = day
+			}
+		}
+	}
+	u.Daily = make([]JudgeDayUsage, 0, len(byDate))
+	for _, day := range byDate {
+		u.Daily = append(u.Daily, day)
+	}
+	sort.Slice(u.Daily, func(i, j int) bool { return u.Daily[i].Date < u.Daily[j].Date })
 	return u, nil
 }
 
