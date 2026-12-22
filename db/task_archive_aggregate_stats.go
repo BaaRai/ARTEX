@@ -1,6 +1,8 @@
 package db
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"sort"
 )
@@ -18,8 +20,28 @@ type taskArchiveAggregate struct {
 	FindingStats      FindingStats         `json:"finding_stats"`
 }
 
-func (d *DB) archivedTaskAggregates() ([]taskArchiveAggregate, error) {
-	rawItems, err := d.ArchivedAggregateStats()
+// readArchiveDashboard gives all parts of an aggregate one MVCC snapshot.
+// Archive and restore move records between live tables and summaries in one
+// commit, so neither query should see a newer database state than the other.
+func readArchiveDashboard[T any](d *DB, read func(*sql.Tx) (T, error)) (T, error) {
+	var zero T
+	tx, err := d.BeginTx(context.Background(), &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return zero, err
+	}
+	defer tx.Rollback()
+	result, err := read(tx)
+	if err != nil {
+		return zero, err
+	}
+	if err := tx.Commit(); err != nil {
+		return zero, err
+	}
+	return result, nil
+}
+
+func archivedTaskAggregates(tx *sql.Tx) ([]taskArchiveAggregate, error) {
+	rawItems, err := archivedAggregateStats(tx)
 	if err != nil {
 		return nil, err
 	}

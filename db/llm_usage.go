@@ -226,7 +226,11 @@ func (p profileUsageBucket) freshInput() int {
 // UsageByProfile returns global token spend grouped by profile name, most-used
 // first. profile_name may be empty for calls made on env/non-persisted configs.
 func (d *DB) UsageByProfile() ([]ProfileUsage, error) {
-	live, err := queryList(d, func(rows *sql.Rows) (profileUsageBucket, error) {
+	return readArchiveDashboard(d, usageByProfile)
+}
+
+func usageByProfile(tx *sql.Tx) ([]ProfileUsage, error) {
+	live, err := queryList(tx, func(rows *sql.Rows) (profileUsageBucket, error) {
 		var p profileUsageBucket
 		err := rows.Scan(&p.ProfileName, &p.Calls, &p.Tasks, &p.InputTokens, &p.OutputTokens,
 			&p.CacheReadTokens, &p.CacheWriteTokens, &p.FreshInputTokens)
@@ -242,7 +246,7 @@ ORDER BY SUM(input_tokens) + SUM(output_tokens) DESC`)
 	if err != nil {
 		return nil, err
 	}
-	archived, err := d.archivedTaskAggregates()
+	archived, err := archivedTaskAggregates(tx)
 	if err != nil {
 		return nil, err
 	}
@@ -269,7 +273,7 @@ ORDER BY SUM(input_tokens) + SUM(output_tokens) DESC`)
 	for _, current := range byName {
 		buckets = append(buckets, current)
 	}
-	if err := applyCostEur(d, buckets); err != nil {
+	if err := applyCostEur(tx, buckets); err != nil {
 		return nil, err
 	}
 	out := make([]ProfileUsage, len(buckets))
@@ -301,10 +305,16 @@ type ProfileDayUsage struct {
 // UsageDaily returns per-(profile, day) token buckets for the past `days` days
 // (default 365 when days<=0), so the dashboard can slice by profile + range.
 func (d *DB) UsageDaily(days int) ([]ProfileDayUsage, error) {
+	return readArchiveDashboard(d, func(tx *sql.Tx) ([]ProfileDayUsage, error) {
+		return usageDaily(tx, days)
+	})
+}
+
+func usageDaily(tx *sql.Tx, days int) ([]ProfileDayUsage, error) {
 	if days <= 0 {
 		days = 365
 	}
-	out, err := queryList(d, func(rows *sql.Rows) (ProfileDayUsage, error) {
+	out, err := queryList(tx, func(rows *sql.Rows) (ProfileDayUsage, error) {
 		var p ProfileDayUsage
 		err := rows.Scan(&p.ProfileName, &p.Date, &p.InputTokens, &p.OutputTokens, &p.CacheReadTokens)
 		return p, err
@@ -319,7 +329,7 @@ ORDER BY day`, days)
 	if err != nil {
 		return nil, err
 	}
-	archived, err := d.archivedTaskAggregates()
+	archived, err := archivedTaskAggregates(tx)
 	if err != nil {
 		return nil, err
 	}
@@ -427,7 +437,7 @@ func ParseExpID(s string) int64 {
 // join is by profile name (llm_usage records the name, not the id); the first
 // matching profile wins, and duplicate names are a configuration error the
 // operator sees as a weird number, not a crash.
-func applyCostEur(d *DB, out []profileUsageBucket) error {
+func applyCostEur(d rowsQuerier, out []profileUsageBucket) error {
 	rows, err := d.Query(`SELECT name, COALESCE(price_input_per_m,0), COALESCE(price_output_per_m,0), COALESCE(price_cache_read_per_m,0), COALESCE(price_cache_write_per_m,0) FROM llm_profiles`)
 	if err != nil {
 		return err
