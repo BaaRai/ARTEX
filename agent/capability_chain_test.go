@@ -498,3 +498,38 @@ func TestClosedNegativeIgnoresUnverifiedCapabilityGrant(t *testing.T) {
 		t.Fatalf("expected fallback hop read_file->know_credential, got: %+v", chains)
 	}
 }
+
+func TestFindDuplicateHeldCapability(t *testing.T) {
+	workerGrant := makeTestNode(t, 8402, db.KindFact, "confirmed", map[string]any{
+		"subtype": db.FactSubtypeCapability, "status": "held", "verified": true,
+		"holder": "attacker", "verb": "read_database", "object": "payroll_db via blind SQLi",
+		"proving_ids": []int64{8401},
+	})
+	unverifiedHeld := makeTestNode(t, 8403, db.KindFact, "confirmed", map[string]any{
+		"subtype": db.FactSubtypeCapability, "status": "held", "verified": false,
+		"holder": "attacker", "verb": "run_script_in_browser", "object": "http://example.test/page",
+	})
+	namedPrincipal := makeTestNode(t, 8404, db.KindFact, "confirmed", map[string]any{
+		"subtype": db.FactSubtypeCapability, "status": "held", "verified": true,
+		"holder": "user_a", "verb": "act_as_user", "object": "portal",
+		"proving_ids": []int64{8410},
+	})
+	nodes := []*db.Node{workerGrant, unverifiedHeld, namedPrincipal}
+
+	// Planner re-recording worker's grant with same proving finding or capability ID returns existing 8402.
+	if dup, ok := findDuplicateHeldCapability(nodes, capabilityPayload{Holder: "anonymous", Verb: "read_database", Object: "users table"}, []int64{8401, 8402}, true); !ok || dup.id != 8402 {
+		t.Fatalf("expected duplicate of worker grant 8402, got ok=%v dup=%+v", ok, dup)
+	}
+	// Exact same holder/verb/object deduplicates even without overlapping proving_ids.
+	if dup, ok := findDuplicateHeldCapability(nodes, capabilityPayload{Holder: "attacker", Verb: "read_database", Object: "payroll_db via blind SQLi"}, nil, true); !ok || dup.id != 8402 {
+		t.Fatalf("expected exact duplicate 8402, got ok=%v dup=%+v", ok, dup)
+	}
+	// A newly verified record must NOT deduplicate against an earlier unverified claim.
+	if dup, ok := findDuplicateHeldCapability(nodes, capabilityPayload{Holder: "attacker", Verb: "run_script_in_browser", Object: "http://example.test/page"}, []int64{8420}, true); ok {
+		t.Fatalf("verified capability must not deduplicate against unverified node, got %+v", dup)
+	}
+	// Distinct named principals on the same proving finding remain separate capabilities.
+	if dup, ok := findDuplicateHeldCapability(nodes, capabilityPayload{Holder: "user_b", Verb: "act_as_user", Object: "portal"}, []int64{8410}, true); ok {
+		t.Fatalf("distinct named principals must not merge, got %+v", dup)
+	}
+}

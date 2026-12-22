@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -132,13 +133,33 @@ func (t *ToolSet) recordCapability() actool.CoreTool {
 			if status != "held" {
 				verified = false
 			}
+			candidate := capabilityPayload{
+				Holder: strings.TrimSpace(a.Holder),
+				Verb:   strings.TrimSpace(a.Verb),
+				Object: strings.TrimSpace(a.Object),
+			}
+			if status == "held" && t.ts != nil {
+				if nodes, err := t.ts.ListByKind(db.KindFact, 500); err == nil {
+					if existing, ok := findDuplicateHeldCapability(nodes, candidate, validProving, verified); ok {
+						return jsonResult(map[string]any{
+							"id":           existing.id,
+							"already_held": true,
+							"status":       "held",
+							"verified":     existing.cap.Verified,
+							"holder":       existing.cap.Holder,
+							"verb":         existing.cap.Verb,
+							"object":       existing.cap.Object,
+						})
+					}
+				}
+			}
 
 			p := map[string]any{
 				"subtype":      db.FactSubtypeCapability,
 				"status":       status,
-				"holder":       strings.TrimSpace(a.Holder),
-				"verb":         strings.TrimSpace(a.Verb),
-				"object":       strings.TrimSpace(a.Object),
+				"holder":       candidate.Holder,
+				"verb":         candidate.Verb,
+				"object":       candidate.Object,
 				"precondition": strings.TrimSpace(a.Precondition),
 				"evidence":     strings.TrimSpace(a.Evidence),
 				"confidence":   strings.TrimSpace(a.Confidence),
@@ -241,4 +262,43 @@ func (t *ToolSet) capabilityOverview() (held, required, closed []map[string]any)
 		}
 	}
 	return held, required, closed
+}
+
+// findDuplicateHeldCapability returns an existing active held capability that
+// already represents candidate, so planner record_capability(status="held")
+// calls do not duplicate grants recorded by workers. An existing unverified
+// capability never suppresses a newly verified record.
+func findDuplicateHeldCapability(nodes []*db.Node, candidate capabilityPayload, provingIDs []int64, verified bool) (capRef, bool) {
+	normVerb := func(v string) string {
+		if k := capabilityKind(v); k != "" {
+			return k
+		}
+		return strings.ToLower(strings.TrimSpace(v))
+	}
+	wantVerb := normVerb(candidate.Verb)
+	compatibleHolder := func(a, b string) bool {
+		a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+		return strings.EqualFold(a, b) || strings.EqualFold(a, "attacker") || strings.EqualFold(b, "attacker")
+	}
+	for _, n := range nodes {
+		if n == nil || isInactiveChainNode(n) {
+			continue
+		}
+		existing, ok := isCapabilityNode(n)
+		if !ok || existing.Status != "held" {
+			continue
+		}
+		if verified && !existing.Verified {
+			continue
+		}
+		if sameCapability(existing, candidate) {
+			return capRef{id: n.ID, cap: existing}, true
+		}
+		if len(provingIDs) > 0 && wantVerb != "" && normVerb(existing.Verb) == wantVerb && compatibleHolder(existing.Holder, candidate.Holder) {
+			if slices.Contains(provingIDs, n.ID) || (len(existing.ProvingIDs) > 0 && sharesAny(existing.ProvingIDs, provingIDs)) {
+				return capRef{id: n.ID, cap: existing}, true
+			}
+		}
+	}
+	return capRef{}, false
 }
