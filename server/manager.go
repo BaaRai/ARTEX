@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -335,7 +336,8 @@ type Manager struct {
 	// globalProxyMu serializes each global proxy write from its store write
 	// through its apply (in memory, recorder, browser MCP), so the stored
 	// value, the active pool entry and what is applied all come from the same
-	// write. Never held with mu by the caller: apply takes mu itself.
+	// write. saveSettings holds it for every settings save, for the same reason.
+	// Never held with mu by the caller: apply takes mu itself.
 	globalProxyMu sync.Mutex
 
 	// onTerminal is notified after a task transitions into a terminal status
@@ -441,13 +443,14 @@ func (m *Manager) ConcurrencyLimit() (enabled bool, limit int) {
 
 // SetConcurrency persists the running-task concurrency cap. limit<1 is clamped to 1.
 func (m *Manager) SetConcurrency(enabled bool, limit int) error {
+	return m.pg.SetSettingsAtomic(context.Background(), concurrencySettings(enabled, limit))
+}
+
+func concurrencySettings(enabled bool, limit int) map[string]string {
 	if limit < 1 {
 		limit = defaultConcurrencyLimit
 	}
-	if err := m.pg.SetSetting(settingConcurrencyLimit, strconv.Itoa(limit)); err != nil {
-		return err
-	}
-	return m.pg.SetSetting(settingConcurrencyOn, strconv.FormatBool(enabled))
+	return map[string]string{settingConcurrencyLimit: strconv.Itoa(limit), settingConcurrencyOn: strconv.FormatBool(enabled)}
 }
 
 // Workers returns the configured concurrent work-agent count (default 3). Read
@@ -710,24 +713,7 @@ func (m *Manager) TrafficEnabled() bool {
 // browserSync reports the browser MCP step as globalProxyApply does; the flag
 // is saved even when that step failed.
 func (m *Manager) SetTrafficEnabled(on bool) (browserSync string, err error) {
-	// The browser MCP's proxy depends on both the capture flag and the global
-	// proxy: one sync at a time, so a stale one never lands last.
-	m.globalProxyMu.Lock()
-	defer m.globalProxyMu.Unlock()
-	if err := m.pg.SetBool(settingTrafficCapture, on); err != nil {
-		return "", err
-	}
-	m.mu.Lock()
-	m.trafficOn = on
-	if m.traffic != nil {
-		m.traffic.BashLoopGuard().SetCaptureEnabled(on)
-	}
-	m.mu.Unlock()
-	// Inject (on) or strip (off) the recording proxy + CA on the browser MCP so
-	// Playwright routes through the MITM. Must run after the flag flip above, since
-	// ProxyAddr/ProxyCACert honor it. putSettings rebuilds agents next (applyLLM),
-	// which re-spawns the MCP with the new args/env.
-	return browserSyncResult(m.syncBrowserMCPProxy()), nil
+	return m.saveSettings(context.Background(), settingsUpdate{trafficCapture: &on})
 }
 
 // LLMRecordEnabled reports whether LLM request/response recording is on
@@ -847,54 +833,107 @@ func (m *Manager) deepSeekSearchCreds() (baseURL, apiKey, model string) {
 // doesn't wipe a saved key/proxy; pass a pointer to "" to clear). Callers must
 // rebuild agents (applyLLM) afterwards so the settings take effect.
 func (m *Manager) SetWebSearch(on bool, backend string, braveKey, tavilyKey, keenableKey, proxy *string) error {
-	backend = strings.TrimSpace(backend)
-	if backend == "" {
-		backend = defaultWebSearchBackend
+	_, err := m.saveSettings(context.Background(), settingsUpdate{
+		webSearchOn: &on, webSearchBackend: &backend,
+		braveKey: braveKey, tavilyKey: tavilyKey, keenableKey: keenableKey, webSearchProxy: proxy,
+	})
+	return err
+}
+
+// settingsUpdate is one settings save. values are the rows without an
+// in-memory copy; each other field is saved and then applied, nil = unchanged.
+type settingsUpdate struct {
+	values           map[string]string
+	noise            *egress.Profile
+	llmRecord        *bool
+	trafficCapture   *bool
+	globalProxy      *string // validated by the caller, see SetGlobalProxy
+	webSearchOn      *bool
+	webSearchBackend *string
+	braveKey         *string
+	tavilyKey        *string
+	keenableKey      *string
+	webSearchProxy   *string
+}
+
+// saveSettings writes u in one transaction and applies it in memory only once
+// that is committed: a failed write changes neither. browserSync is the
+// browser MCP step of a capture or global proxy change, "" without one.
+func (m *Manager) saveSettings(ctx context.Context, u settingsUpdate) (browserSync string, err error) {
+	values := map[string]string{}
+	maps.Copy(values, u.values)
+	if u.noise != nil {
+		values[settingNoiseProfile] = u.noise.Name
 	}
-	if err := m.pg.SetBool(settingWebSearchOn, on); err != nil {
-		return err
+	for key, v := range map[string]*bool{
+		settingLLMRecord: u.llmRecord, settingTrafficCapture: u.trafficCapture, settingWebSearchOn: u.webSearchOn,
+	} {
+		if v != nil {
+			values[key] = strconv.FormatBool(*v)
+		}
 	}
-	if err := m.pg.SetSetting(settingWebSearchBackend, backend); err != nil {
-		return err
+	if u.webSearchBackend != nil {
+		backend := strings.TrimSpace(*u.webSearchBackend)
+		if backend == "" {
+			backend = defaultWebSearchBackend
+		}
+		u.webSearchBackend = &backend
+	}
+	if u.webSearchProxy != nil {
+		proxy := strings.TrimSpace(*u.webSearchProxy)
+		u.webSearchProxy = &proxy
+	}
+	for key, v := range map[string]*string{
+		settingWebSearchBackend: u.webSearchBackend, settingBraveKey: u.braveKey, settingTavilyKey: u.tavilyKey,
+		settingKeenableKey: u.keenableKey, settingWebSearchProxy: u.webSearchProxy,
+	} {
+		if v != nil {
+			values[key] = *v
+		}
+	}
+
+	m.globalProxyMu.Lock()
+	defer m.globalProxyMu.Unlock()
+	// A client that goes away must not leave a committed write unapplied.
+	if err := m.pg.SaveSettings(context.WithoutCancel(ctx), values, u.globalProxy); err != nil {
+		return "", err
+	}
+	if u.noise != nil {
+		egress.SetProfile(*u.noise)
 	}
 	m.mu.Lock()
-	m.webSearchOn = on
-	m.webSearchBackend = backend
+	setIfPresent(&m.llmRecOn, u.llmRecord)
+	setIfPresent(&m.trafficOn, u.trafficCapture)
+	if u.trafficCapture != nil && m.traffic != nil {
+		m.traffic.BashLoopGuard().SetCaptureEnabled(*u.trafficCapture)
+	}
+	setIfPresent(&m.webSearchOn, u.webSearchOn)
+	setIfPresent(&m.webSearchBackend, u.webSearchBackend)
+	setIfPresent(&m.braveKey, u.braveKey)
+	setIfPresent(&m.tavilyKey, u.tavilyKey)
+	setIfPresent(&m.keenableKey, u.keenableKey)
+	setIfPresent(&m.webSearchProxy, u.webSearchProxy)
 	m.mu.Unlock()
-	if braveKey != nil {
-		if err := m.pg.SetSetting(settingBraveKey, *braveKey); err != nil {
-			return err
+	// The browser MCP sync must run after the capture flag flip above, since
+	// ProxyAddr/ProxyCACert honor it. putSettings rebuilds agents next (applyLLM),
+	// which re-spawns the MCP with the new args/env.
+	if u.globalProxy != nil {
+		st := m.applyGlobalProxy(*u.globalProxy)
+		if st.Recorder == applyFailed {
+			return st.BrowserSync, errors.New("the global proxy was saved but the recording proxy did not take it")
 		}
-		m.mu.Lock()
-		m.braveKey = *braveKey
-		m.mu.Unlock()
+		return st.BrowserSync, nil
 	}
-	if tavilyKey != nil {
-		if err := m.pg.SetSetting(settingTavilyKey, *tavilyKey); err != nil {
-			return err
-		}
-		m.mu.Lock()
-		m.tavilyKey = *tavilyKey
-		m.mu.Unlock()
+	if u.trafficCapture != nil {
+		return browserSyncResult(m.syncBrowserMCPProxy()), nil
 	}
-	if keenableKey != nil {
-		if err := m.pg.SetSetting(settingKeenableKey, *keenableKey); err != nil {
-			return err
-		}
-		m.mu.Lock()
-		m.keenableKey = *keenableKey
-		m.mu.Unlock()
+	return "", nil
+}
+
+func setIfPresent[T any](dst, v *T) {
+	if v != nil {
+		*dst = *v
 	}
-	if proxy != nil {
-		p := strings.TrimSpace(*proxy)
-		if err := m.pg.SetSetting(settingWebSearchProxy, p); err != nil {
-			return err
-		}
-		m.mu.Lock()
-		m.webSearchProxy = p
-		m.mu.Unlock()
-	}
-	return nil
 }
 
 // browserMCPName is the seeded Playwright MCP whose proxy args + CA env are kept
@@ -1156,15 +1195,8 @@ func (m *Manager) SetGlobalProxy(raw string) error {
 			return err
 		}
 	}
-	m.globalProxyMu.Lock()
-	defer m.globalProxyMu.Unlock()
-	if err := m.pg.SetManualGlobalProxy(raw); err != nil {
-		return err
-	}
-	if st := m.applyGlobalProxy(raw); st.Recorder == applyFailed {
-		return errors.New("the global proxy was saved but the recording proxy did not take it")
-	}
-	return nil
+	_, err := m.saveSettings(context.Background(), settingsUpdate{globalProxy: &raw})
+	return err
 }
 
 // Apply outcomes of one step of a global proxy change.
