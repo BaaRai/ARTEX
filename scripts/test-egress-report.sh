@@ -11,21 +11,22 @@ cp "$report" "$tmp/guard/report.sh"
 echo 'allowed.example' > "$tmp/guard/lists/base-domains.txt"
 : > "$tmp/guard/lists/scope-domains.txt"
 
-# Prints $KLOG. Like the real one, it exits 1 when it can open no journal, when
-# --since is not a date, and when -g matches nothing. A user who can open only
-# their own journal gets exit 0 and a hint, which -q hides.
+# Prints $KLOG. Like the real one, it exits 1 when --since is not a date, when it
+# can open no journal, and when -g matches nothing, checked in that order. A user
+# who can open only their own journal gets exit 0 and a hint, which -q hides.
 cat > "$tmp/bin/journalctl" <<'EOS'
 #!/usr/bin/env bash
-if [ ! -r "$KLOG" ]; then echo "No journal files were opened due to insufficient permissions." >&2; exit 1; fi
 pattern="" quiet=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -q) quiet=1; shift ;;
     -g) pattern="$2"; shift 2 ;;
     --since) [ "$2" != nonsense ] || { echo "Failed to parse timestamp: $2" >&2; exit 1; }; shift 2 ;;
+    --version) echo "systemd 257"; exit 0 ;;
     *) shift ;;
   esac
 done
+if [ ! -r "$KLOG" ]; then echo "No journal files were opened due to insufficient permissions." >&2; exit 1; fi
 if [ "${KLOG##*/}" = own.log ] && [ -z "$quiet" ]; then echo "Hint: You are currently not seeing messages from other users and the system." >&2; fi
 if [ -n "$pattern" ]; then grep -e "$pattern" "$KLOG"; else cat "$KLOG"; fi
 EOS
@@ -64,6 +65,10 @@ run missing.log
 expect "unreadable log" 0 'cannot read kernel log' '(none)'
 run quiet.log nonsense
 expect "invalid since" 1 'Failed to parse timestamp: nonsense' '(none)'
+run missing.log nonsense
+expect "invalid since with an unreadable log" 1 'Failed to parse timestamp: nonsense' 'cannot read kernel log'
+run own.log nonsense
+expect "invalid since with only the user's own journal" 1 'Failed to parse timestamp: nonsense' 'cannot read kernel log'
 
 cat > "$tmp/guard/logs/dnsmasq.log" <<'EOS'
 Dec 22 10:00:00 dnsmasq[1]: query[A] www.blocked.example from 172.30.0.2
