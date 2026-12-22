@@ -64,7 +64,8 @@ WHERE p.status='pending'
   AND (c.chat_type='private' OR $4)
   AND NOT EXISTS (SELECT 1 FROM chat_bridge_approvals a WHERE a.kind=c.kind AND a.chat_id=c.chat_id AND a.pending_id=p.id
     AND NOT (a.closed_by='send-failed' AND a.message_id='' AND a.closed_at IS NOT NULL
-             AND a.send_attempts < $5 AND a.closed_at < NOW() - ($6 * INTERVAL '1 second')))
+             AND a.send_attempts < $5 AND a.closed_at < NOW() - ($6 * INTERVAL '1 second')
+             AND (a.send_retry_at IS NULL OR a.send_retry_at <= NOW())))
 ORDER BY p.id, c.chat_id
 LIMIT $2`, kind, limit, string(chats), groups, chatBridgeApprovalMaxSendAttempts, chatBridgeApprovalSendRetryBackoff.Seconds())
 	if err != nil {
@@ -93,6 +94,10 @@ type ChatBridgeApproval struct {
 	MessageID   string
 	MessageText string
 	ExpiresAt   time.Time
+	// SendAttempts is the attempt this row is on. Closes are scoped to it,
+	// so a caller holding a stale listing cannot close a row another
+	// instance re-armed for a retry in the meantime.
+	SendAttempts int
 	// PendingStatus and DecidedBy are filled by ChatBridgeApprovalsToClose.
 	PendingStatus string
 	DecidedBy     string
@@ -112,8 +117,11 @@ type ChatBridgeApproval struct {
 // remain. A caller holding a stale listing therefore cannot re-claim a row
 // that was decided, re-closed inside its backoff, or spent its last attempt
 // after the listing was read. Any other existing row (open, sent, spent,
-// decided or expired) is left untouched and created is false.
-func (d *DB) CreateChatBridgeApproval(ctx context.Context, kind, chatID string, pendingID int64, nonceHash, text string, expires time.Time) (id int64, created bool, err error) {
+// decided or expired) is left untouched and created is false. attempts is
+// the send attempt the claim is for; the caller passes it back when it
+// stores the sent message or closes the row, so a stale caller cannot act
+// on a later attempt of the same row.
+func (d *DB) CreateChatBridgeApproval(ctx context.Context, kind, chatID string, pendingID int64, nonceHash, text string, expires time.Time) (id int64, attempts int, created bool, err error) {
 	err = d.QueryRowContext(ctx, `
 INSERT INTO chat_bridge_approvals(kind, chat_id, pending_id, nonce_hash, message_text, expires_at)
 SELECT $1, $2, $3, $4, $5, $6
@@ -124,6 +132,7 @@ ON CONFLICT (kind, chat_id, pending_id) DO UPDATE SET
   expires_at=EXCLUDED.expires_at,
   closed_at=NULL,
   closed_by='',
+  send_retry_at=NULL,
   created_at=NOW(),
   send_attempts=chat_bridge_approvals.send_attempts+1
 WHERE chat_bridge_approvals.closed_by='send-failed'
@@ -131,17 +140,20 @@ WHERE chat_bridge_approvals.closed_by='send-failed'
   AND chat_bridge_approvals.closed_at IS NOT NULL
   AND chat_bridge_approvals.send_attempts < $7
   AND chat_bridge_approvals.closed_at < NOW() - ($8 * INTERVAL '1 second')
+  AND (chat_bridge_approvals.send_retry_at IS NULL OR chat_bridge_approvals.send_retry_at <= NOW())
   AND EXISTS (SELECT 1 FROM intercept_pending p WHERE p.id=chat_bridge_approvals.pending_id AND p.status='pending')
-RETURNING id`, kind, chatID, pendingID, nonceHash, text, expires, chatBridgeApprovalMaxSendAttempts, chatBridgeApprovalSendRetryBackoff.Seconds()).Scan(&id)
+RETURNING id, send_attempts`, kind, chatID, pendingID, nonceHash, text, expires, chatBridgeApprovalMaxSendAttempts, chatBridgeApprovalSendRetryBackoff.Seconds()).Scan(&id, &attempts)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, false, nil
+		return 0, 0, false, nil
 	}
-	return id, err == nil, err
+	return id, attempts, err == nil, err
 }
 
-// SetChatBridgeApprovalMessage stores the chat app's id of the sent message.
-func (d *DB) SetChatBridgeApprovalMessage(ctx context.Context, id int64, messageID string) error {
-	_, err := d.ExecContext(ctx, `UPDATE chat_bridge_approvals SET message_id=$2 WHERE id=$1`, id, messageID)
+// SetChatBridgeApprovalMessage stores the chat app's id of the sent message,
+// scoped to the attempt that sent it: a send that only returns after the row
+// was re-armed for a retry must not overwrite the retry's message id.
+func (d *DB) SetChatBridgeApprovalMessage(ctx context.Context, id int64, attempts int, messageID string) error {
+	_, err := d.ExecContext(ctx, `UPDATE chat_bridge_approvals SET message_id=$3 WHERE id=$1 AND send_attempts=$2`, id, attempts, messageID)
 	return err
 }
 
@@ -176,7 +188,7 @@ RETURNING a.id, a.kind, a.chat_id, a.pending_id, a.message_id, a.message_text, a
 // in another chat), the buttons expired, or the send never completed.
 func (d *DB) ChatBridgeApprovalsToClose(ctx context.Context, kind string, limit int) ([]ChatBridgeApproval, error) {
 	rows, err := d.QueryContext(ctx, `
-SELECT a.id, a.kind, a.chat_id, a.pending_id, a.message_id, a.message_text, a.expires_at, p.status, COALESCE(p.decided_by,'')
+SELECT a.id, a.kind, a.chat_id, a.pending_id, a.message_id, a.message_text, a.expires_at, a.send_attempts, p.status, COALESCE(p.decided_by,'')
 FROM chat_bridge_approvals a
 JOIN intercept_pending p ON p.id = a.pending_id
 WHERE a.kind=$1 AND a.closed_at IS NULL
@@ -191,7 +203,7 @@ LIMIT $2`, kind, limit)
 	var out []ChatBridgeApproval
 	for rows.Next() {
 		var a ChatBridgeApproval
-		if err := rows.Scan(&a.ID, &a.Kind, &a.ChatID, &a.PendingID, &a.MessageID, &a.MessageText, &a.ExpiresAt, &a.PendingStatus, &a.DecidedBy); err != nil {
+		if err := rows.Scan(&a.ID, &a.Kind, &a.ChatID, &a.PendingID, &a.MessageID, &a.MessageText, &a.ExpiresAt, &a.SendAttempts, &a.PendingStatus, &a.DecidedBy); err != nil {
 			return nil, err
 		}
 		out = append(out, a)
@@ -199,10 +211,19 @@ LIMIT $2`, kind, limit)
 	return out, rows.Err()
 }
 
-// CloseChatBridgeApproval closes the buttons of a push. It reports whether
-// this call closed them; false means a press or another closer was first.
-func (d *DB) CloseChatBridgeApproval(ctx context.Context, id int64, by string) (bool, error) {
-	res, err := d.ExecContext(ctx, `UPDATE chat_bridge_approvals SET closed_at=NOW(), closed_by=$2 WHERE id=$1 AND closed_at IS NULL`, id, by)
+// CloseChatBridgeApproval closes the buttons of a push, scoped to the send
+// attempt the caller observed: a stale listing cannot close a row that was
+// re-armed for a retry after the listing was read, which would mark the
+// retry send-failed with its message stored and lose it for good. A
+// positive retryAfter (the chat service asked for a wait, e.g. Telegram's
+// retry_after) is recorded with a send-failed close, so the retry is not
+// released before the wait ends and the attempt budget is not burned while
+// the service is still refusing sends. It reports whether this call closed
+// the buttons; false means a press, another closer, or a re-arm was first.
+func (d *DB) CloseChatBridgeApproval(ctx context.Context, id int64, attempts int, by string, retryAfter time.Duration) (bool, error) {
+	res, err := d.ExecContext(ctx, `UPDATE chat_bridge_approvals SET closed_at=NOW(), closed_by=$2,
+  send_retry_at=CASE WHEN $4 > 0 THEN NOW() + ($4 * INTERVAL '1 second') ELSE NULL END
+WHERE id=$1 AND closed_at IS NULL AND send_attempts=$3`, id, by, attempts, retryAfter.Seconds())
 	if err != nil {
 		return false, err
 	}

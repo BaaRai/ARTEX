@@ -88,7 +88,7 @@ func (s *Server) pushChatBridgeApprovals(ctx context.Context, kind string, tr ch
 			return
 		}
 		text := s.approvalMessage(p, b.ShareText)
-		id, created, err := s.m.PG().CreateChatBridgeApproval(ctx, kind, p.ChatID, p.PendingID, approvalNonceHash(nonce), text, time.Now().Add(chatBridgeApprovalTTL))
+		id, attempts, created, err := s.m.PG().CreateChatBridgeApproval(ctx, kind, p.ChatID, p.PendingID, approvalNonceHash(nonce), text, time.Now().Add(chatBridgeApprovalTTL))
 		if err != nil {
 			log.Printf("%s record approval push of request %d: %v", tag, p.PendingID, err)
 			continue
@@ -104,10 +104,24 @@ func (s *Server) pushChatBridgeApprovals(ctx context.Context, kind string, tr ch
 		cancel()
 		if err != nil {
 			log.Printf("%s approval request %d to chat %s not sent: %v", tag, p.PendingID, p.ChatID, err)
-			_, _ = s.m.PG().CloseChatBridgeApproval(ctx, id, "send-failed")
+			// A rate limit carries the wait the service asked for. Record
+			// it with the failure so the retry is not released early and
+			// the attempt budget is not burned while sends are refused;
+			// waiting past the buttons' lifetime is pointless, so cap it
+			// there. The limit is not specific to this chat, so stop the
+			// batch instead of spending the other pushes' attempts too.
+			var ra *chatbridge.RetryAfterError
+			var retryAfter time.Duration
+			if errors.As(err, &ra) {
+				retryAfter = min(max(ra.After, 0), chatBridgeApprovalTTL)
+			}
+			_, _ = s.m.PG().CloseChatBridgeApproval(ctx, id, attempts, "send-failed", retryAfter)
+			if ra != nil {
+				return
+			}
 			continue
 		}
-		if err := s.m.PG().SetChatBridgeApprovalMessage(ctx, id, msgID); err != nil {
+		if err := s.m.PG().SetChatBridgeApprovalMessage(ctx, id, attempts, msgID); err != nil {
 			log.Printf("%s store message of approval request %d: %v", tag, p.PendingID, err)
 			continue
 		}
@@ -130,7 +144,7 @@ func (s *Server) closeChatBridgeApprovals(ctx context.Context, kind string, tr c
 		case a.PendingStatus != "pending":
 			reason, outcome = "decided", "Decided in ARTEX: "+approvalStatusWord(a.PendingStatus)+"."
 		}
-		closed, err := s.m.PG().CloseChatBridgeApproval(ctx, a.ID, reason)
+		closed, err := s.m.PG().CloseChatBridgeApproval(ctx, a.ID, a.SendAttempts, reason, 0)
 		if err != nil || !closed || outcome == "" {
 			continue // a press was first, or there is no message to edit
 		}
