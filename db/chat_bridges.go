@@ -75,7 +75,11 @@ func (d *DB) ChatBridgeByKind(ctx context.Context, kind string) (*ChatBridge, er
 // SaveChatBridge creates or replaces the configuration of b.Kind and bumps its
 // config version. resetOffset clears the update cursor in the same statement;
 // the caller sets it when the bot token changed, because update ids are per
-// bot and the old cursor means nothing to the new one.
+// bot and the old cursor means nothing to the new one. A token change also
+// clears the recorded approval send waits in the same statement: a rate
+// limit the old bot hit says nothing about the replacement bot, which the
+// service may limit independently, so delivery resumes on the next tick
+// instead of waiting out the old bot's deadline.
 func (d *DB) SaveChatBridge(ctx context.Context, b *ChatBridge, resetOffset bool) (*ChatBridge, error) {
 	if b.Config == nil {
 		b.Config = json.RawMessage(`{}`)
@@ -98,14 +102,21 @@ func (d *DB) SaveChatBridge(ctx context.Context, b *ChatBridge, resetOffset bool
 	if err != nil {
 		return nil, err
 	}
-	row := d.QueryRowContext(ctx, `INSERT INTO chat_bridges(kind, enabled, config, allowed_chats, allowed_users, share_text)
+	row := d.QueryRowContext(ctx, `WITH saved AS (
+INSERT INTO chat_bridges(kind, enabled, config, allowed_chats, allowed_users, share_text)
 VALUES($1, $2, $3::jsonb, $4::jsonb, $6::jsonb, $7)
 ON CONFLICT (kind) DO UPDATE SET
     enabled=EXCLUDED.enabled, config=EXCLUDED.config, allowed_chats=EXCLUDED.allowed_chats,
     allowed_users=EXCLUDED.allowed_users, share_text=EXCLUDED.share_text,
     poll_offset=CASE WHEN $5 THEN 0 ELSE chat_bridges.poll_offset END,
     config_version=chat_bridges.config_version+1, updated_at=NOW()
-RETURNING `+chatBridgeCols, b.Kind, b.Enabled, cfg, string(allowed), resetOffset, string(users), b.ShareText)
+RETURNING `+chatBridgeCols+`
+), cleared AS (
+UPDATE chat_bridge_approvals SET send_retry_at=NULL
+WHERE kind=$1 AND $5 AND send_retry_at IS NOT NULL
+RETURNING 1
+)
+SELECT `+chatBridgeCols+` FROM saved`, b.Kind, b.Enabled, cfg, string(allowed), resetOffset, string(users), b.ShareText)
 	return scanChatBridge(row)
 }
 

@@ -116,16 +116,24 @@ type ChatBridgeApproval struct {
 // the request is still pending, the retry backoff has passed and attempts
 // remain. A caller holding a stale listing therefore cannot re-claim a row
 // that was decided, re-closed inside its backoff, or spent its last attempt
-// after the listing was read. Any other existing row (open, sent, spent,
-// decided or expired) is left untouched and created is false. attempts is
+// after the listing was read. The claim also requires the exact
+// config_version the caller read and an enabled bridge, like the press
+// path: a save that removed the chat, disabled the bridge or turned off
+// share_text after the tick read its snapshot must not let the worker send
+// under the old configuration, least of all on a retry of a pair the old
+// configuration already failed to deliver. Any other existing row (open,
+// sent, spent, decided or expired) is left untouched and created is false.
+// attempts is
 // the send attempt the claim is for; the caller passes it back when it
 // stores the sent message or closes the row, so a stale caller cannot act
 // on a later attempt of the same row.
-func (d *DB) CreateChatBridgeApproval(ctx context.Context, kind, chatID string, pendingID int64, nonceHash, text string, expires time.Time) (id int64, attempts int, created bool, err error) {
+func (d *DB) CreateChatBridgeApproval(ctx context.Context, kind, chatID string, pendingID int64, nonceHash, text string, expires time.Time, configVersion int64) (id int64, attempts int, created bool, err error) {
 	err = d.QueryRowContext(ctx, `
 INSERT INTO chat_bridge_approvals(kind, chat_id, pending_id, nonce_hash, message_text, expires_at)
 SELECT $1, $2, $3, $4, $5, $6
-FROM intercept_pending p WHERE p.id=$3 AND p.status='pending' FOR SHARE OF p
+FROM intercept_pending p
+JOIN chat_bridges b ON b.kind=$1 AND b.enabled AND b.config_version=$9
+WHERE p.id=$3 AND p.status='pending' FOR SHARE OF p
 ON CONFLICT (kind, chat_id, pending_id) DO UPDATE SET
   nonce_hash=EXCLUDED.nonce_hash,
   message_text=EXCLUDED.message_text,
@@ -142,7 +150,7 @@ WHERE chat_bridge_approvals.closed_by='send-failed'
   AND chat_bridge_approvals.closed_at < NOW() - ($8 * INTERVAL '1 second')
   AND (chat_bridge_approvals.send_retry_at IS NULL OR chat_bridge_approvals.send_retry_at <= NOW())
   AND EXISTS (SELECT 1 FROM intercept_pending p WHERE p.id=chat_bridge_approvals.pending_id AND p.status='pending')
-RETURNING id, send_attempts`, kind, chatID, pendingID, nonceHash, text, expires, chatBridgeApprovalMaxSendAttempts, chatBridgeApprovalSendRetryBackoff.Seconds()).Scan(&id, &attempts)
+RETURNING id, send_attempts`, kind, chatID, pendingID, nonceHash, text, expires, chatBridgeApprovalMaxSendAttempts, chatBridgeApprovalSendRetryBackoff.Seconds(), configVersion).Scan(&id, &attempts)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, 0, false, nil
 	}
@@ -242,12 +250,14 @@ LIMIT $2`, kind, limit)
 // (the chat service asked for a wait, e.g. Telegram's retry_after) is
 // recorded with a send-failed close, so the retry is not released before
 // the wait ends and the attempt budget is not burned while the service is
-// still refusing sends. It reports whether this call closed the buttons;
-// false means a press, another closer, a re-arm, or a stored message was
-// first.
+// still refusing sends. A close without a wait keeps any wait already
+// recorded on the row, so the stale-send sweep closing a row whose
+// rate-limit close was interrupted does not drop the wait to zero. It
+// reports whether this call closed the buttons; false means a press,
+// another closer, a re-arm, or a stored message was first.
 func (d *DB) CloseChatBridgeApproval(ctx context.Context, id int64, attempts int, by string, retryAfter time.Duration) (bool, error) {
 	res, err := d.ExecContext(ctx, `UPDATE chat_bridge_approvals SET closed_at=NOW(), closed_by=$2,
-  send_retry_at=CASE WHEN $4 > 0 THEN NOW() + ($4 * INTERVAL '1 second') ELSE NULL END
+  send_retry_at=CASE WHEN $4 > 0 THEN NOW() + ($4 * INTERVAL '1 second') ELSE send_retry_at END
 WHERE id=$1 AND closed_at IS NULL AND send_attempts=$3
   AND NOT ($2 = 'send-failed' AND message_id <> '')`, id, by, attempts, retryAfter.Seconds())
 	if err != nil {
@@ -255,4 +265,38 @@ WHERE id=$1 AND closed_at IS NULL AND send_attempts=$3
 	}
 	n, _ := res.RowsAffected()
 	return n > 0, nil
+}
+
+// RecordChatBridgeApprovalRetryAfter stores the wait a rate-limited send
+// asked for on the still-open row, before the send-failed close. Writing
+// the wait first means it survives even when the close is interrupted
+// (shutdown, a dropped connection): the stale-send sweep later closes the
+// row keeping the recorded wait, and ChatBridgeApprovalCooldown reads it
+// back, so a replacement server does not claim other deliveries during a
+// bridge-wide limit it never saw. Scoped to the observed attempt and an
+// open row, like the close. A later deadline wins.
+func (d *DB) RecordChatBridgeApprovalRetryAfter(ctx context.Context, id int64, attempts int, wait time.Duration) error {
+	if wait <= 0 {
+		return nil
+	}
+	_, err := d.ExecContext(ctx, `UPDATE chat_bridge_approvals
+SET send_retry_at=GREATEST(COALESCE(send_retry_at, NOW()), NOW() + ($3 * INTERVAL '1 second'))
+WHERE id=$1 AND send_attempts=$2 AND closed_at IS NULL`, id, attempts, wait.Seconds())
+	return err
+}
+
+// ChatBridgeApprovalCooldown returns the latest not-before deadline a
+// rate-limited approval send of kind recorded, or the zero time when none
+// is in force. The deadline lives on the refused row, so it is recovered
+// after a restart and by a replacement server; the in-memory deadline of
+// one process alone would let the next process claim attempts during the
+// wait the service asked for.
+func (d *DB) ChatBridgeApprovalCooldown(ctx context.Context, kind string) (time.Time, error) {
+	var until sql.NullTime
+	err := d.QueryRowContext(ctx, `SELECT MAX(send_retry_at) FROM chat_bridge_approvals
+WHERE kind=$1 AND send_retry_at > NOW()`, kind).Scan(&until)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return until.Time, nil
 }

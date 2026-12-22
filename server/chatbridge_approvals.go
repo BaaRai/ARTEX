@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -72,20 +73,38 @@ func (s *Server) chatBridgeApprovalTick(ctx context.Context, kind string) {
 	s.pushChatBridgeApprovals(ctx, kind, tr, cfg, b)
 }
 
+// approvalCooldownKey identifies the bridge configuration a rate limit
+// belongs to: the kind plus a hash of the canonical configuration, which
+// carries the bot token. Replacing a rate-limited bot with a working one
+// changes the key, so the old bot's deadline does not hold back the new
+// bot, which the service may limit independently. The hash keeps the
+// token itself out of the map.
+func approvalCooldownKey(kind string, cfg map[string]any) string {
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		return kind
+	}
+	sum := sha256.Sum256(raw)
+	return kind + ":" + hex.EncodeToString(sum[:])
+}
+
 // approvalSendCoolingDown reports whether a bridge-wide rate limit is
-// still in force for kind. The deadline lives on the Server, not in one
+// still in force for key. The deadline lives on the Server, not in one
 // tick, so a wait the service asked for is honoured by later ticks too:
 // send_retry_at alone protects only the row that was refused, and the next
 // tick would otherwise claim another row's attempt during the same limit.
-func (s *Server) approvalSendCoolingDown(kind string) bool {
+// The recorded deadline is also read back from the database each tick
+// (ChatBridgeApprovalCooldown), so a replacement server recovers a wait
+// this process never saw.
+func (s *Server) approvalSendCoolingDown(key string) bool {
 	s.approvalCooldownMu.Lock()
 	defer s.approvalCooldownMu.Unlock()
-	until, ok := s.approvalCooldown[kind]
+	until, ok := s.approvalCooldown[key]
 	if !ok {
 		return false
 	}
 	if !time.Now().Before(until) {
-		delete(s.approvalCooldown, kind)
+		delete(s.approvalCooldown, key)
 		return false
 	}
 	return true
@@ -93,7 +112,7 @@ func (s *Server) approvalSendCoolingDown(kind string) bool {
 
 // noteApprovalRateLimit records a bridge-wide not-before deadline from a
 // rate-limited send, keeping the later deadline when one is already set.
-func (s *Server) noteApprovalRateLimit(kind string, wait time.Duration) {
+func (s *Server) noteApprovalRateLimit(key string, wait time.Duration) {
 	if wait <= 0 {
 		return
 	}
@@ -103,8 +122,8 @@ func (s *Server) noteApprovalRateLimit(kind string, wait time.Duration) {
 	if s.approvalCooldown == nil {
 		s.approvalCooldown = map[string]time.Time{}
 	}
-	if until.After(s.approvalCooldown[kind]) {
-		s.approvalCooldown[kind] = until
+	if until.After(s.approvalCooldown[key]) {
+		s.approvalCooldown[key] = until
 	}
 }
 
@@ -125,8 +144,20 @@ func closeSendFailedApproval(closeFn func() (bool, error)) (bool, error) {
 func (s *Server) pushChatBridgeApprovals(ctx context.Context, kind string, tr chatbridge.Transport, cfg map[string]any, b *db.ChatBridge) {
 	tag := chatBridgeLogTag(kind)
 	// A bridge-wide rate limit outlives the tick that hit it: claim no new
-	// attempt until the wait the service asked for has passed.
-	if s.approvalSendCoolingDown(kind) {
+	// attempt until the wait the service asked for has passed. The
+	// in-memory deadline covers this process; the recorded deadline covers
+	// a wait hit before a restart or by another server, so read it back
+	// too. A replaced bot token clears the recorded waits on save and
+	// changes the in-memory key, so neither gate holds the new bot back.
+	cooldownKey := approvalCooldownKey(kind, cfg)
+	if s.approvalSendCoolingDown(cooldownKey) {
+		return
+	}
+	if until, err := s.m.PG().ChatBridgeApprovalCooldown(ctx, kind); err != nil {
+		log.Printf("%s read approval rate-limit deadline: %v", tag, err)
+		return
+	} else if time.Now().Before(until) {
+		s.noteApprovalRateLimit(cooldownKey, time.Until(until))
 		return
 	}
 	// Push only where someone can press: an allowed chat, and for a group
@@ -143,7 +174,7 @@ func (s *Server) pushChatBridgeApprovals(ctx context.Context, kind string, tr ch
 			return
 		}
 		text := s.approvalMessage(p, b.ShareText)
-		id, attempts, created, err := s.m.PG().CreateChatBridgeApproval(ctx, kind, p.ChatID, p.PendingID, approvalNonceHash(nonce), text, time.Now().Add(chatBridgeApprovalTTL))
+		id, attempts, created, err := s.m.PG().CreateChatBridgeApproval(ctx, kind, p.ChatID, p.PendingID, approvalNonceHash(nonce), text, time.Now().Add(chatBridgeApprovalTTL), b.ConfigVersion)
 		if err != nil {
 			log.Printf("%s record approval push of request %d: %v", tag, p.PendingID, err)
 			continue
@@ -171,7 +202,13 @@ func (s *Server) pushChatBridgeApprovals(ctx context.Context, kind string, tr ch
 				retryAfter = min(max(ra.After, 0), chatBridgeApprovalTTL)
 				// The limit is bridge-wide, so remember it past this
 				// tick: later ticks claim nothing until it passes.
-				s.noteApprovalRateLimit(kind, retryAfter)
+				s.noteApprovalRateLimit(cooldownKey, retryAfter)
+				// Record the wait on the row before closing it, so it
+				// survives an interrupted close and a replacement
+				// server can recover the bridge-wide deadline.
+				if err := s.m.PG().RecordChatBridgeApprovalRetryAfter(ctx, id, attempts, retryAfter); err != nil {
+					log.Printf("%s record rate-limit wait of request %d: %v", tag, p.PendingID, err)
+				}
 			}
 			// The close records retryAfter on the row; retry it once
 			// rather than dropping the wait to the stale-send sweep's

@@ -73,11 +73,13 @@ type Server struct {
 
 	chatBridges *chatBridgeRunner // inbound chat bridges (issue #5); nil without PostgreSQL
 
-	// approvalCooldownMu guards approvalCooldown: per bridge kind, the
-	// not-before deadline of a bridge-wide send rate limit (Telegram
-	// retry_after). Approval pushes claim no new attempt before it, across
-	// ticks, so other rows do not burn their attempt budget while the
-	// service is still refusing sends.
+	// approvalCooldownMu guards approvalCooldown: per bridge configuration
+	// (approvalCooldownKey), the not-before deadline of a bridge-wide send
+	// rate limit (Telegram retry_after). Approval pushes claim no new
+	// attempt before it, across ticks, so other rows do not burn their
+	// attempt budget while the service is still refusing sends. The same
+	// deadline is recorded on the refused row, so a replacement server
+	// recovers it from the database.
 	approvalCooldownMu sync.Mutex
 	approvalCooldown   map[string]time.Time
 

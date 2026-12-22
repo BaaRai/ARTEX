@@ -65,7 +65,7 @@ func TestChatBridgeApprovalRetrySQLShape(t *testing.T) {
 	if _, err := d.ChatBridgeApprovalsToPush(ctx, "telegram", []string{"100"}, false, 10); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := d.CreateChatBridgeApproval(ctx, "telegram", "100", 1, "hash", "text", time.Now().Add(time.Hour)); err != nil {
+	if _, _, _, err := d.CreateChatBridgeApproval(ctx, "telegram", "100", 1, "hash", "text", time.Now().Add(time.Hour), 1); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := d.ChatBridgeApprovalsToClose(ctx, "telegram", 10); err != nil {
@@ -77,16 +77,24 @@ func TestChatBridgeApprovalRetrySQLShape(t *testing.T) {
 	if err := d.SetChatBridgeApprovalMessage(ctx, 1, 1, "m1"); err != nil {
 		t.Fatal(err)
 	}
-	if len(queries) != 5 {
-		t.Fatalf("captured %d queries, want 5", len(queries))
+	if err := d.RecordChatBridgeApprovalRetryAfter(ctx, 1, 1, time.Minute); err != nil {
+		t.Fatal(err)
 	}
-	toPush, create, toClose, closeQ, setQ := queries[0], queries[1], queries[2], queries[3], queries[4]
+	// The capture driver answers no rows, so the cooldown read reports
+	// ErrNoRows; only its SQL shape is pinned here.
+	if _, err := d.ChatBridgeApprovalCooldown(ctx, "telegram"); err == nil {
+		t.Fatal("cooldown read against capture driver: want ErrNoRows")
+	}
+	if len(queries) != 7 {
+		t.Fatalf("captured %d queries, want 7", len(queries))
+	}
+	toPush, create, toClose, closeQ, setQ, recordQ, cooldownQ := queries[0], queries[1], queries[2], queries[3], queries[4], queries[5], queries[6]
 	for _, want := range []string{"closed_by='send-failed'", "message_id=''", "send_attempts <", "closed_at <", "a.send_retry_at IS NULL OR a.send_retry_at <= NOW()"} {
 		if !strings.Contains(toPush, want) {
 			t.Errorf("ToPush query missing %q:\n%s", want, toPush)
 		}
 	}
-	for _, want := range []string{"DO UPDATE", "nonce_hash=EXCLUDED.nonce_hash", "closed_at=NULL", "closed_by=''", "send_retry_at=NULL", "send_attempts=chat_bridge_approvals.send_attempts+1", "closed_by='send-failed'", "message_id=''", "chat_bridge_approvals.send_attempts < $7", "chat_bridge_approvals.closed_at < NOW() - ($8 * INTERVAL '1 second')", "chat_bridge_approvals.send_retry_at IS NULL OR chat_bridge_approvals.send_retry_at <= NOW()", "EXISTS (SELECT 1 FROM intercept_pending p WHERE p.id=chat_bridge_approvals.pending_id AND p.status='pending')", "FROM intercept_pending p WHERE p.id=$3 AND p.status='pending' FOR SHARE OF p", "RETURNING id, send_attempts"} {
+	for _, want := range []string{"DO UPDATE", "nonce_hash=EXCLUDED.nonce_hash", "closed_at=NULL", "closed_by=''", "send_retry_at=NULL", "send_attempts=chat_bridge_approvals.send_attempts+1", "closed_by='send-failed'", "message_id=''", "chat_bridge_approvals.send_attempts < $7", "chat_bridge_approvals.closed_at < NOW() - ($8 * INTERVAL '1 second')", "chat_bridge_approvals.send_retry_at IS NULL OR chat_bridge_approvals.send_retry_at <= NOW()", "EXISTS (SELECT 1 FROM intercept_pending p WHERE p.id=chat_bridge_approvals.pending_id AND p.status='pending')", "JOIN chat_bridges b ON b.kind=$1 AND b.enabled AND b.config_version=$9", "WHERE p.id=$3 AND p.status='pending' FOR SHARE OF p", "RETURNING id, send_attempts"} {
 		if !strings.Contains(create, want) {
 			t.Errorf("Create query missing %q:\n%s", want, create)
 		}
@@ -98,7 +106,7 @@ func TestChatBridgeApprovalRetrySQLShape(t *testing.T) {
 	// already stored, and storing a message id must not land on a closed
 	// row: either order of the store and the stale-send sweep leaves the
 	// delivered buttons usable or the push retryable, never dead.
-	for _, want := range []string{"send_attempts=$3", "send_retry_at=CASE WHEN $4 > 0", "NOT ($2 = 'send-failed' AND message_id <> '')"} {
+	for _, want := range []string{"send_attempts=$3", "send_retry_at=CASE WHEN $4 > 0", "ELSE send_retry_at END", "NOT ($2 = 'send-failed' AND message_id <> '')"} {
 		if !strings.Contains(closeQ, want) {
 			t.Errorf("Close query missing %q:\n%s", want, closeQ)
 		}
@@ -106,6 +114,20 @@ func TestChatBridgeApprovalRetrySQLShape(t *testing.T) {
 	for _, want := range []string{"send_attempts=$2", "closed_at IS NULL"} {
 		if !strings.Contains(setQ, want) {
 			t.Errorf("SetMessage query missing %q:\n%s", want, setQ)
+		}
+	}
+	// The rate-limit wait is recorded on the open row before the close, so
+	// an interrupted close cannot lose it, and the bridge-wide deadline is
+	// read back from the recorded waits, so a replacement server recovers
+	// it. A close without a wait keeps the recorded one (pinned above).
+	for _, want := range []string{"send_retry_at=GREATEST", "send_attempts=$2", "closed_at IS NULL"} {
+		if !strings.Contains(recordQ, want) {
+			t.Errorf("RecordRetryAfter query missing %q:\n%s", want, recordQ)
+		}
+	}
+	for _, want := range []string{"MAX(send_retry_at)", "kind=$1", "send_retry_at > NOW()"} {
+		if !strings.Contains(cooldownQ, want) {
+			t.Errorf("Cooldown query missing %q:\n%s", want, cooldownQ)
 		}
 	}
 }
@@ -167,7 +189,7 @@ func TestChatBridgeApprovalSendFailedRetry(t *testing.T) {
 	}
 	create := func(pending int64, hash string) (int64, int, bool) {
 		t.Helper()
-		id, attempts, created, err := d.CreateChatBridgeApproval(ctx, kind, "100", pending, hash, "text", time.Now().Add(time.Hour))
+		id, attempts, created, err := d.CreateChatBridgeApproval(ctx, kind, "100", pending, hash, "text", time.Now().Add(time.Hour), br.ConfigVersion)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -386,7 +408,8 @@ func TestChatBridgeApprovalFirstClaimAfterDecision(t *testing.T) {
 	ctx := context.Background()
 	const kind = "t-bridge-approvals-first-claim"
 	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM chat_bridges WHERE kind=$1`, kind) })
-	if _, err := d.SaveChatBridge(ctx, &ChatBridge{Kind: kind, Enabled: true, AllowedChats: []string{"100"}}, false); err != nil {
+	br, err := d.SaveChatBridge(ctx, &ChatBridge{Kind: kind, Enabled: true, AllowedChats: []string{"100"}}, false)
+	if err != nil {
 		t.Fatal(err)
 	}
 	task, err := d.CreateTask("chat bridge approval first claim", "", nil, 0, 0)
@@ -413,7 +436,7 @@ func TestChatBridgeApprovalFirstClaimAfterDecision(t *testing.T) {
 		if err := d.DecideInterceptPending(pending, decision); err != nil {
 			t.Fatal(err)
 		}
-		id, _, created, err := d.CreateChatBridgeApproval(ctx, kind, "100", pending, "hash-"+decision, "text", time.Now().Add(time.Hour))
+		id, _, created, err := d.CreateChatBridgeApproval(ctx, kind, "100", pending, "hash-"+decision, "text", time.Now().Add(time.Hour), br.ConfigVersion)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -431,7 +454,81 @@ func TestChatBridgeApprovalFirstClaimAfterDecision(t *testing.T) {
 
 	// A request that is still pending is claimed as before.
 	pending := newPending()
-	if _, _, created, err := d.CreateChatBridgeApproval(ctx, kind, "100", pending, "hash-pending", "text", time.Now().Add(time.Hour)); err != nil || !created {
+	if _, _, created, err := d.CreateChatBridgeApproval(ctx, kind, "100", pending, "hash-pending", "text", time.Now().Add(time.Hour), br.ConfigVersion); err != nil || !created {
 		t.Fatalf("first claim of pending request = created %v err %v, want created true", created, err)
+	}
+}
+
+// TestChatBridgeApprovalStaleConfigClaim covers the claim-side config
+// guard and the recorded rate-limit wait: a claim under a superseded
+// config_version (chat removed, bridge disabled, share_text turned off
+// after the tick read its snapshot) creates and re-arms nothing, a wait
+// recorded before an interrupted close survives the stale-send sweep and
+// is read back as the bridge-wide cooldown, and replacing the bot token
+// clears the recorded wait so the new bot is not held back by the old
+// bot's rate limit.
+func TestChatBridgeApprovalStaleConfigClaim(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	ctx := context.Background()
+	const kind = "t-bridge-approvals-stale-config"
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM chat_bridges WHERE kind=$1`, kind) })
+	br, err := d.SaveChatBridge(ctx, &ChatBridge{Kind: kind, Enabled: true, AllowedChats: []string{"100"}, ShareText: true}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := d.CreateTask("chat bridge approval stale config", "", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	if err := d.SetChatBridgeTask(ctx, kind, "100", "private", task.ID); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := d.CreateInterceptPending(0, 0, strconv.FormatInt(task.ID, 10), "worker-1", "bash", []byte(`{}`), "ask")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM intercept_pending WHERE id=$1`, pending) })
+
+	// The operator turns share_text off after the tick read br: the claim
+	// under the old version must not send under the old configuration.
+	next, err := d.SaveChatBridge(ctx, &ChatBridge{Kind: kind, Enabled: true, AllowedChats: []string{"100"}, ShareText: false}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, created, err := d.CreateChatBridgeApproval(ctx, kind, "100", pending, "hash-stale-cfg", "text", time.Now().Add(time.Hour), br.ConfigVersion); err != nil || created {
+		t.Fatalf("stale-config claim = created %v err %v, want no claim", created, err)
+	}
+	id, attempts, created, err := d.CreateChatBridgeApproval(ctx, kind, "100", pending, "hash-current-cfg", "text", time.Now().Add(time.Hour), next.ConfigVersion)
+	if err != nil || !created {
+		t.Fatalf("current-config claim = created %v err %v", created, err)
+	}
+
+	// A rate-limited send records its wait before the close; the close is
+	// then interrupted, so the stale-send sweep closes the row with no
+	// wait of its own. The recorded wait must survive and read back as
+	// the bridge-wide cooldown a replacement server recovers.
+	if err := d.RecordChatBridgeApprovalRetryAfter(ctx, id, attempts, 10*time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := d.CloseChatBridgeApproval(ctx, id, attempts, "send-failed", 0); err != nil || !ok {
+		t.Fatalf("sweep close = %v %v", ok, err)
+	}
+	until, err := d.ChatBridgeApprovalCooldown(ctx, kind)
+	if err != nil || time.Until(until) < 9*time.Minute {
+		t.Fatalf("recovered cooldown = %v %v, want about 10 minutes out", until, err)
+	}
+
+	// Replacing the bot token clears the recorded wait in the same save.
+	if _, err := d.SaveChatBridge(ctx, &ChatBridge{Kind: kind, Enabled: true, AllowedChats: []string{"100"}}, true); err != nil {
+		t.Fatal(err)
+	}
+	until, err = d.ChatBridgeApprovalCooldown(ctx, kind)
+	if err != nil || !until.IsZero() {
+		t.Fatalf("cooldown after token replacement = %v %v, want none", until, err)
 	}
 }
