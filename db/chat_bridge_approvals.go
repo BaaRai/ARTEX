@@ -100,6 +100,9 @@ type ChatBridgeApproval struct {
 
 // CreateChatBridgeApproval records a push before it is sent, so a second
 // pusher (or a restart) cannot send the same request to the same chat twice.
+// The request must still be pending, verified under a share lock in the
+// statement itself, so a first claim cannot land after a decision was
+// recorded and a concurrent decision waits until the claim is recorded.
 // A row whose send failed before any message was stored is re-armed for the
 // retry: the nonce rotates, so buttons of an earlier attempt that did land
 // stop working, and created_at restarts, so the close loop does not treat
@@ -113,7 +116,8 @@ type ChatBridgeApproval struct {
 func (d *DB) CreateChatBridgeApproval(ctx context.Context, kind, chatID string, pendingID int64, nonceHash, text string, expires time.Time) (id int64, created bool, err error) {
 	err = d.QueryRowContext(ctx, `
 INSERT INTO chat_bridge_approvals(kind, chat_id, pending_id, nonce_hash, message_text, expires_at)
-VALUES($1, $2, $3, $4, $5, $6)
+SELECT $1, $2, $3, $4, $5, $6
+FROM intercept_pending p WHERE p.id=$3 AND p.status='pending' FOR SHARE OF p
 ON CONFLICT (kind, chat_id, pending_id) DO UPDATE SET
   nonce_hash=EXCLUDED.nonce_hash,
   message_text=EXCLUDED.message_text,

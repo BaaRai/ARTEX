@@ -70,7 +70,7 @@ func TestChatBridgeApprovalRetrySQLShape(t *testing.T) {
 			t.Errorf("ToPush query missing %q:\n%s", want, toPush)
 		}
 	}
-	for _, want := range []string{"DO UPDATE", "nonce_hash=EXCLUDED.nonce_hash", "closed_at=NULL", "closed_by=''", "send_attempts=chat_bridge_approvals.send_attempts+1", "closed_by='send-failed'", "message_id=''", "chat_bridge_approvals.send_attempts < $7", "chat_bridge_approvals.closed_at < NOW() - ($8 * INTERVAL '1 second')", "EXISTS (SELECT 1 FROM intercept_pending p WHERE p.id=chat_bridge_approvals.pending_id AND p.status='pending')"} {
+	for _, want := range []string{"DO UPDATE", "nonce_hash=EXCLUDED.nonce_hash", "closed_at=NULL", "closed_by=''", "send_attempts=chat_bridge_approvals.send_attempts+1", "closed_by='send-failed'", "message_id=''", "chat_bridge_approvals.send_attempts < $7", "chat_bridge_approvals.closed_at < NOW() - ($8 * INTERVAL '1 second')", "EXISTS (SELECT 1 FROM intercept_pending p WHERE p.id=chat_bridge_approvals.pending_id AND p.status='pending')", "FROM intercept_pending p WHERE p.id=$3 AND p.status='pending' FOR SHARE OF p"} {
 		if !strings.Contains(create, want) {
 			t.Errorf("Create query missing %q:\n%s", want, create)
 		}
@@ -267,5 +267,69 @@ func TestChatBridgeApprovalSendFailedRetry(t *testing.T) {
 		if _, created := create(pending, "hash-again-"+strings.Fields(c.name)[0]); created {
 			t.Errorf("%s row resurrected by create", c.name)
 		}
+	}
+}
+
+// TestChatBridgeApprovalFirstClaimAfterDecision covers the initial claim
+// path: a request that already has a recorded decision before any push row
+// exists must not be claimed, so no approval buttons are sent for a request
+// that was already denied or allowed elsewhere. A request that is still
+// pending stays claimable.
+func TestChatBridgeApprovalFirstClaimAfterDecision(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	ctx := context.Background()
+	const kind = "t-bridge-approvals-first-claim"
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM chat_bridges WHERE kind=$1`, kind) })
+	if _, err := d.SaveChatBridge(ctx, &ChatBridge{Kind: kind, Enabled: true, AllowedChats: []string{"100"}}, false); err != nil {
+		t.Fatal(err)
+	}
+	task, err := d.CreateTask("chat bridge approval first claim", "", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	if err := d.SetChatBridgeTask(ctx, kind, "100", "private", task.ID); err != nil {
+		t.Fatal(err)
+	}
+	taskID := strconv.FormatInt(task.ID, 10)
+	newPending := func() int64 {
+		t.Helper()
+		id, err := d.CreateInterceptPending(0, 0, taskID, "worker-1", "bash", []byte(`{}`), "ask")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM intercept_pending WHERE id=$1`, id) })
+		return id
+	}
+
+	for _, decision := range []string{"denied", "allowed"} {
+		pending := newPending()
+		if err := d.DecideInterceptPending(pending, decision); err != nil {
+			t.Fatal(err)
+		}
+		id, created, err := d.CreateChatBridgeApproval(ctx, kind, "100", pending, "hash-"+decision, "text", time.Now().Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if created {
+			t.Errorf("first claim after %s decision created row %d, want no claim", decision, id)
+		}
+		var rows int
+		if err := d.QueryRow(`SELECT count(*) FROM chat_bridge_approvals WHERE kind=$1 AND pending_id=$2`, kind, pending).Scan(&rows); err != nil {
+			t.Fatal(err)
+		}
+		if rows != 0 {
+			t.Errorf("first claim after %s decision left %d approval rows, want 0", decision, rows)
+		}
+	}
+
+	// A request that is still pending is claimed as before.
+	pending := newPending()
+	if _, created, err := d.CreateChatBridgeApproval(ctx, kind, "100", pending, "hash-pending", "text", time.Now().Add(time.Hour)); err != nil || !created {
+		t.Fatalf("first claim of pending request = created %v err %v, want created true", created, err)
 	}
 }
