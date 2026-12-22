@@ -30,6 +30,7 @@ var (
 	htmlCanonicalLinkRe     = regexp.MustCompile(`(?is)<link[^>]+rel=["']?canonical["']?[^>]+href=["']([^"'>\s]+)["']`)
 	htmlLinkHrefRe          = regexp.MustCompile(`(?is)(?:href|src|action)=["']([^"'>\s]+)["']`)
 	rawHTTPLinkRe           = regexp.MustCompile(`(?i)https?://(?:(?:[^\s"'<>\\()\[\]/?#]*@)?\[[0-9a-f:.]+\][^\s"'<>\\)\]]*|[^\s"'<>\\)\]]+)`)
+	urlUserinfoRe           = regexp.MustCompile(`(?i)(https?://)[^\s/?#]*@`)
 	fingerprintCTFConsoleRe = regexp.MustCompile(`(?i)\b(ctf|capture\s+(?:the\s+)?flag|flag\s*[1-9#]|flags\b|gablewrick|bb\s+arena|console|control\s+plane)\b`)
 )
 
@@ -88,7 +89,7 @@ type TargetFingerprint struct {
 }
 
 // firstGoalURL returns the first http(s) URL of a task text. It keeps the
-// credentials, so that target gate URL rules see the URL as written.
+// credentials, so that target gate URL rules can match them.
 func firstGoalURL(text string) string {
 	for _, raw := range rawHTTPLinkRe.FindAllString(text, 4) {
 		trimmed := strings.TrimRight(raw, `.,;:'")`)
@@ -570,14 +571,10 @@ func probeHeadThenGet(ctx context.Context, client *http.Client, target string, p
 	return respGet.StatusCode
 }
 
-// goalURLForLog returns a goal URL without its credentials.
-func goalURLForLog(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return ""
-	}
-	u.User = nil
-	return u.String()
+// logFingerprintError logs a failed fingerprint without the credentials of its
+// URLs: a target gate denial repeats the goal URL in the error.
+func logFingerprintError(taskID, goalURL string, err error) {
+	log.Print(urlUserinfoRe.ReplaceAllString(fmt.Sprintf("[fingerprint] task %s (%q): %v", taskID, goalURL, err), "$1"))
 }
 
 func (s *Server) fingerprintTaskAsync(t *Task, seedText string) {
@@ -594,7 +591,7 @@ func (s *Server) fingerprintTaskAsync(t *Task, seedText string) {
 	if s.engine == nil {
 		go func() {
 			if _, _, err := s.FingerprintTarget(s.ctx, t, urlStr); err != nil {
-				log.Printf("[fingerprint] task %s (%q): %v", t.ID, goalURLForLog(urlStr), err)
+				logFingerprintError(t.ID, urlStr, err)
 			}
 		}()
 		return
@@ -605,7 +602,7 @@ func (s *Server) fingerprintTaskAsync(t *Task, seedText string) {
 	go func() {
 		defer s.engine.decInflight(t.ID)
 		if _, _, err := s.FingerprintTarget(s.ctx, t, urlStr); err != nil {
-			log.Printf("[fingerprint] task %s (%q): %v", t.ID, goalURLForLog(urlStr), err)
+			logFingerprintError(t.ID, urlStr, err)
 		}
 	}()
 }

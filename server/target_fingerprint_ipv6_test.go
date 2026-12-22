@@ -1,11 +1,15 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/Autumn-27/artex/db"
@@ -45,15 +49,22 @@ func TestFirstGoalURL(t *testing.T) {
 	}
 }
 
-func TestGoalURLForLogDropsCredentials(t *testing.T) {
+// The error of a URL block rule repeats the goal URL, so both are redacted.
+func TestFingerprintErrorLogDropsCredentials(t *testing.T) {
+	var buf bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(prev)
 	for in, want := range map[string]string{
-		"http://user:pw@a.test/x":       "http://a.test/x",
-		"http://token@[::1]:8080/x?q=1": "http://[::1]:8080/x?q=1",
-		"http://a.test/@x":              "http://a.test/@x",
-		"http://user:pw@[::1":           "",
+		"http://user:pw@a.test/x":     "http://a.test/x",
+		"HTTPS://pw@[::1]:8080/x?q=1": "HTTPS://[::1]:8080/x?q=1",
+		"http://user:p@pw@a.test":     "http://a.test",
+		"http://a.test/@x":            "http://a.test/@x",
 	} {
-		if got := goalURLForLog(in); got != want {
-			t.Errorf("goalURLForLog(%q) = %q, want %q", in, got, want)
+		buf.Reset()
+		logFingerprintError("7", in, fmt.Errorf("gated: the URL %s matches the rule %q", in, in))
+		if got := buf.String(); strings.Contains(got, "pw") || strings.Count(got, want) != 3 {
+			t.Errorf("log for %q = %q, want %q three times", in, got, want)
 		}
 	}
 }
