@@ -1113,7 +1113,7 @@ func (t *Traffic) recordViewsWithCall(rq requestView, rs responseView, lines []r
 			g.observeRecorded(id, taskID, callToken, rq, rs, durationMs)
 		}
 	}
-	t.observeWithGen(id, taskID, rq, rs, lines, durationMs, causalGen)
+	t.observeForIntent(id, taskID, t.bashLoopGuardIfSet().IntentOf(taskID, callToken), rq, rs, lines, durationMs, causalGen)
 }
 
 // writeViews returns the full-text job of the exchange, nil when there is

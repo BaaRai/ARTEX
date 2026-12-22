@@ -230,26 +230,10 @@ func (e *Engine) withBashLoopHooks(ctx context.Context) context.Context {
 		return ctx
 	}
 	tr := e.m.traffic
-	guard := tr.BashLoopGuard()
-	if guard == nil {
+	if tr.BashLoopGuard() == nil {
 		return ctx
 	}
-	return agent.WithBashLoopHooks(ctx, agent.BashLoopHooks{
-		Begin: func(taskID string, cancel func()) agent.BashLoopSession {
-			call := guard.BeginBashCall(taskID, cancel)
-			if call == nil {
-				return agent.BashLoopSession{}
-			}
-			tok := call.Token()
-			return agent.BashLoopSession{
-				CallToken: tok,
-				ProxyURL: func(rawURL string) string {
-					return tr.BashCallProxyURL(rawURL, taskID, tok)
-				},
-				Finish: call.Finish,
-			}
-		},
-	})
+	return agent.WithBashLoopHooks(ctx, bashLoopHooks(tr))
 }
 
 func (e *Engine) withTaskSandbox(ctx context.Context, taskID string) context.Context {
@@ -633,8 +617,17 @@ func (e *Engine) registerWork(intentID int64, cancel context.CancelCauseFunc) {
 // intentID.
 func (e *Engine) registerWorkForTask(taskID string, intentID int64, cancel context.CancelCauseFunc) {
 	e.workMu.Lock()
+	alone := true
+	for id, run := range e.work {
+		if id != intentID && run.taskID == taskID {
+			alone = false
+		}
+	}
 	e.work[intentID] = &workExecution{taskID: taskID, cancel: cancel, done: make(chan error, 1)}
 	e.workMu.Unlock()
+	if e.m != nil {
+		e.m.stagnation.intentStarted(taskID, intentID, alone)
+	}
 }
 
 // detachWork removes the live control handle once Execute has returned. complete
@@ -655,6 +648,9 @@ func (e *Engine) detachWork(intentID int64) (action string, complete func(error)
 	e.workMu.Unlock()
 	if run == nil {
 		return action, func(error) {}
+	}
+	if e.m != nil {
+		e.m.stagnation.intentEnded(run.taskID, intentID)
 	}
 	return action, func(err error) { run.done <- err }
 }
@@ -793,7 +789,8 @@ func (e *Engine) WarnWork(intentID int64, msg string) error {
 	return nil
 }
 
-// WarnTask queues a stagnation warning for every running work of the task.
+// WarnTask queues a warning for every running work of the task: an outage of the
+// target, or a stagnant endpoint that no intent could be found for.
 func (e *Engine) WarnTask(taskID string, msg string) {
 	if strings.TrimSpace(taskID) == "" || strings.TrimSpace(msg) == "" {
 		return
@@ -861,9 +858,10 @@ func isWritebackTool(name string) bool {
 // warningAppliesToTool reports whether an automatic stagnation or target-health
 // warning should intercept the tool call (name, input). Write-back, inspection,
 // and coordination tools are never blocked so workers can always persist
-// conclusions or inspect traffic. Stagnation warnings also exempt compiled
-// protocol/concurrency tools (RaceHTTP, oob_probe, and RawHTTP desync_probe /
-// waf_differential) because switching to them is itself an angle pivot.
+// conclusions or inspect traffic. Stagnation warnings also exempt the file tools,
+// which send no request, and compiled protocol/concurrency tools (RaceHTTP,
+// oob_probe, and RawHTTP desync_probe / waf_differential) because switching to
+// them is itself an angle pivot. An exempted call leaves the warning queued.
 func warningAppliesToTool(msg, name string, input []byte) bool {
 	if isWritebackTool(name) {
 		return false
@@ -880,7 +878,7 @@ func warningAppliesToTool(msg, name string, input []byte) bool {
 		return true
 	}
 	switch name {
-	case "RaceHTTP", "oob_probe":
+	case "RaceHTTP", "oob_probe", "Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep":
 		return false
 	case "RawHTTP":
 		if rawHTTPUsesStructuredCompiler(input) {
