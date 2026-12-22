@@ -95,6 +95,51 @@ func firstGoalURL(text string) string {
 	return ""
 }
 
+// scanFingerprintLinks collects the links of a response body and picks the
+// alternate host it points at. canonicalHost carries the host of a cross-host
+// redirect, if any: a <link rel=canonical> replaces it, other links do not.
+func scanFingerprintLinks(body, rootHost, canonicalHost string) ([]string, string) {
+	seenLinks := map[string]bool{}
+	var links []string
+	addLink := func(l string) {
+		l = strings.TrimSpace(l)
+		if l == "" || seenLinks[l] || len(links) >= 30 {
+			return
+		}
+		seenLinks[l] = true
+		links = append(links, l)
+	}
+	if m := htmlCanonicalLinkRe.FindStringSubmatch(body); len(m) == 2 {
+		addLink(m[1])
+		if cu, cerr := url.Parse(m[1]); cerr == nil && cu.Hostname() != "" {
+			ch := strings.ToLower(cu.Hostname())
+			if ch != rootHost {
+				canonicalHost = ch
+			}
+		}
+	}
+	for _, m := range htmlLinkHrefRe.FindAllStringSubmatch(body, 30) {
+		if len(m) == 2 {
+			addLink(m[1])
+			if cu, cerr := url.Parse(m[1]); cerr == nil && (cu.Scheme == "http" || cu.Scheme == "https") && cu.Hostname() != "" {
+				ch := strings.ToLower(cu.Hostname())
+				if canonicalHost == "" && ch != rootHost {
+					canonicalHost = ch
+				}
+			}
+		}
+	}
+	for _, raw := range rawHTTPLinkRe.FindAllString(body, 20) {
+		addLink(raw)
+		if canonicalHost == "" {
+			if cu, cerr := url.Parse(raw); cerr == nil && cu.Hostname() != "" && strings.ToLower(cu.Hostname()) != rootHost {
+				canonicalHost = strings.ToLower(cu.Hostname())
+			}
+		}
+	}
+	return links, canonicalHost
+}
+
 // FingerprintTarget fetches goalURL (GET/HEAD only, respecting task scope),
 // probes /login, /signup, /app, /docs, checks for JSON-vs-console and canonical
 // vhost mismatches, and records a target_fingerprint fact on t.Store.
@@ -218,45 +263,7 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 		finalURL = fu.String()
 	}
 
-	seenLinks := map[string]bool{}
-	var links []string
-	addLink := func(l string) {
-		l = strings.TrimSpace(l)
-		if l == "" || seenLinks[l] || len(links) >= 30 {
-			return
-		}
-		seenLinks[l] = true
-		links = append(links, l)
-	}
-	canonicalHost := crossHostRedirect
-	if m := htmlCanonicalLinkRe.FindStringSubmatch(bodyStr); len(m) == 2 {
-		addLink(m[1])
-		if cu, cerr := url.Parse(m[1]); cerr == nil && cu.Hostname() != "" {
-			ch := strings.ToLower(cu.Hostname())
-			if ch != rootHost {
-				canonicalHost = ch
-			}
-		}
-	}
-	for _, m := range htmlLinkHrefRe.FindAllStringSubmatch(bodyStr, 30) {
-		if len(m) == 2 {
-			addLink(m[1])
-			if cu, cerr := url.Parse(m[1]); cerr == nil && (cu.Scheme == "http" || cu.Scheme == "https") && cu.Hostname() != "" {
-				ch := strings.ToLower(cu.Hostname())
-				if canonicalHost == "" && ch != rootHost {
-					canonicalHost = ch
-				}
-			}
-		}
-	}
-	for _, raw := range rawHTTPLinkRe.FindAllString(bodyStr, 20) {
-		addLink(raw)
-		if canonicalHost == "" {
-			if cu, cerr := url.Parse(raw); cerr == nil && cu.Hostname() != "" && strings.ToLower(cu.Hostname()) != rootHost {
-				canonicalHost = strings.ToLower(cu.Hostname())
-			}
-		}
-	}
+	links, canonicalHost := scanFingerprintLinks(bodyStr, rootHost, crossHostRedirect)
 	if canonicalHost == "" && resp.Request != nil && resp.Request.URL != nil {
 		if fh := strings.ToLower(resp.Request.URL.Hostname()); fh != "" && fh != rootHost {
 			canonicalHost = fh
