@@ -275,3 +275,21 @@ func TestRedactSecretsAuthorizationContextIsPerLine(t *testing.T) {
 		t.Error("a value in a long line survived redaction")
 	}
 }
+
+// A camelCase or numbered credential name is still a credential name: only the
+// few ordinary keys that begin with a credential word are left alone.
+func TestRedactSecretsCamelCaseCredentialNames(t *testing.T) {
+	for _, in := range []string{
+		"secretKey=abcd1234",
+		"secretAccessKey=abcd1234",
+		"tokenSecret=abcd1234",
+		"password1=abcd1234",
+	} {
+		if got := RedactSecrets(in); strings.Contains(got, "abcd1234") {
+			t.Errorf("RedactSecrets(%q) = %q, still carries the value", in, got)
+		}
+	}
+	if got := RedactSecrets("GET /?tokenizer=cl100k_base HTTP/1.1"); got != "GET /?tokenizer=cl100k_base HTTP/1.1" {
+		t.Errorf("ordinary tokenizer key rewritten: %q", got)
+	}
+}

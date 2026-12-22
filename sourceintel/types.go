@@ -366,21 +366,18 @@ func redactUnquotedAssignments(s string) string {
 	return b.String()
 }
 
-// nonCredentialAssignKey reports a key that starts with a credential word but
-// only continues it into an ordinary word: tokenizer, tokens, tokenizing. The
-// word has to end the key, or continue behind a separator, to name a credential.
+// ordinaryCredentialPrefixKeys are the ordinary keys that merely begin with a
+// credential word: a tokenizer names a tokenizer, not a token. The list is short
+// and explicit on purpose. Every other key that carries a credential word is
+// redacted, so camelCase names (secretKey, tokenSecret) and numbered fields
+// (password1) keep their value masked.
+var ordinaryCredentialPrefixKeys = map[string]bool{
+	"tokenizer": true, "tokenizers": true, "tokenize": true, "tokenizing": true,
+}
+
+// nonCredentialAssignKey reports an ordinary key from that list.
 func nonCredentialAssignKey(key string) bool {
-	lower := strings.ToLower(key)
-	for _, word := range []string{"token", "signature", "secret", "password"} {
-		if !strings.HasPrefix(lower, word) || len(lower) == len(word) {
-			continue
-		}
-		rest := lower[len(word):]
-		if rest[0] != '_' && rest[0] != '-' && rest[0] != '.' {
-			return true
-		}
-	}
-	return false
+	return ordinaryCredentialPrefixKeys[strings.ToLower(key)]
 }
 
 // isAssignValueStop reports the bytes that end an unquoted assignment value. A
