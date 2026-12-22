@@ -2213,12 +2213,38 @@ func normalizeFactSource(s string) (string, error) {
 	return "", fmt.Errorf("source %q is not valid: use one of %s (omit it for inference)", s, strings.Join(factSources, ", "))
 }
 
+// missingBlockedWaitFields reports which of revisit_condition and evidence a
+// blocked-outcome fact is missing, in that order; nil for an outcome other
+// than "blocked" or one that carries both. The planner's stricter validator
+// (db/planner_progress.go) only accepts a confirmed blocked fact to justify
+// report_planning_wait when both are set, and only discovers a missing one
+// rounds later when it tries to cite the fact -- burning retries on a wait
+// that was never going to be accepted. recordOneFact calls this before
+// touching the DB, at the one point the worker that hit the blocker can
+// still fix it, instead of letting an unusable fact sit in the graph.
+func missingBlockedWaitFields(it factItem) []string {
+	if strings.TrimSpace(it.Outcome) != "blocked" {
+		return nil
+	}
+	var missing []string
+	if strings.TrimSpace(it.RevisitCondition) == "" {
+		missing = append(missing, "revisit_condition")
+	}
+	if strings.TrimSpace(it.Evidence) == "" {
+		missing = append(missing, "evidence")
+	}
+	return missing
+}
+
 // recordOneFact writes one fact node and links it to the intent (intent→yields→fact).
 // defaultIntent is the default intent for batch mode (used when this item gives no
 // intent_id).
 func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error) {
 	if strings.TrimSpace(it.Summary) == "" {
 		return 0, fmt.Errorf("summary must not be empty: every fact, including each batch item, requires its own one-sentence summary")
+	}
+	if missing := missingBlockedWaitFields(it); len(missing) > 0 {
+		return 0, fmt.Errorf("outcome \"blocked\" requires both revisit_condition and evidence (missing: %s): a blocked fact missing either field cannot later justify report_planning_wait, so record it with both filled in, or record a different outcome", strings.Join(missing, ", "))
 	}
 	source, err := normalizeFactSource(it.Source)
 	if err != nil {

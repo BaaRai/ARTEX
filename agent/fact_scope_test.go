@@ -221,3 +221,47 @@ func TestObservationScopeDecodeNormalizeAndWarningNoDB(t *testing.T) {
 		t.Fatalf("expected actor+method warning for unscoped negative, got %q", w)
 	}
 }
+
+// TestMissingBlockedWaitFieldsNoDB covers missingBlockedWaitFields, the pure
+// check recordOneFact runs before any DB access: a confirmed-blocked fact
+// missing revisit_condition or evidence (or both) cannot later justify
+// report_planning_wait (db/planner_progress.go's validator), and would
+// otherwise only be discovered unusable rounds later when the planner tries
+// to cite it -- burning retries on a wait that was never going to be
+// accepted. The positive twin confirms a complete blocked fact, and every
+// non-blocked outcome, clears this check.
+func TestMissingBlockedWaitFieldsNoDB(t *testing.T) {
+	cases := []struct {
+		name string
+		it   factItem
+		want []string
+	}{
+		{"missing both", factItem{Outcome: "blocked", Summary: "waiting on credentials"}, []string{"revisit_condition", "evidence"}},
+		{"missing evidence", factItem{Outcome: "blocked", Summary: "waiting on creds", RevisitCondition: "operator provides creds"}, []string{"evidence"}},
+		{"missing revisit_condition", factItem{Outcome: "blocked", Summary: "waiting on creds", Evidence: "login form returned 401"}, []string{"revisit_condition"}},
+		{"both present", factItem{Outcome: "blocked", Summary: "waiting on creds", RevisitCondition: "operator provides creds", Evidence: "login form returned 401 with no anonymous path"}, nil},
+		{"non-blocked outcome, nothing else set", factItem{Outcome: "negative", Summary: "port closed"}, nil},
+		{"empty outcome, nothing else set", factItem{Summary: "port closed"}, nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := missingBlockedWaitFields(c.it)
+			if strings.Join(got, ",") != strings.Join(c.want, ",") {
+				t.Fatalf("missingBlockedWaitFields(%+v) = %v, want %v", c.it, got, c.want)
+			}
+		})
+	}
+}
+
+// TestRecordFactBlockedRequiresRevisitAndEvidenceNoDB confirms recordOneFact
+// itself surfaces missingBlockedWaitFields's result as a clear error before
+// ever reaching the DB, so a ToolSet with a nil store exercises it directly
+// (same convention as the existing NoDB tests in this file).
+func TestRecordFactBlockedRequiresRevisitAndEvidenceNoDB(t *testing.T) {
+	tools := NewToolSet(nil, "worker")
+
+	_, err := tools.recordOneFact(factItem{Outcome: "blocked", Summary: "waiting on credentials"}, 0)
+	if err == nil || !strings.Contains(err.Error(), "revisit_condition") || !strings.Contains(err.Error(), "evidence") {
+		t.Fatalf("expected a revisit_condition+evidence error, got: %v", err)
+	}
+}

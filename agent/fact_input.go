@@ -45,15 +45,15 @@ func factAssetIDSchema() map[string]any {
 // which the handler still accepts but the published schema no longer shows.
 func factItemSchema() map[string]any {
 	schema := obj(map[string]any{
-		"outcome":           str("Optional: verified, negative, blocked or incomplete. A checkpoint or blocker is not goal completion."),
+		"outcome":           str("Optional: verified, negative, blocked or incomplete. A checkpoint or blocker is not goal completion. outcome=blocked requires revisit_condition and evidence to also be set, or record_fact refuses it: a blocked fact missing either cannot later justify report_planning_wait."),
 		"checkpoint":        str("Remaining steps and already-observed progress for incomplete work."),
-		"revisit_condition": str("Concrete external prerequisite needed to revisit blocked work."),
+		"revisit_condition": str("Concrete external prerequisite needed to revisit blocked work. Required together with evidence whenever outcome=blocked."),
 		"test_dimension":    str("Specific dimension actually tested."),
 		"observation_scope": factObservationScopeSchema(),
 		"summary":           str("Required: a non-empty one-sentence summary of this conclusion."),
 		"intent_id":         idp("The intent that produced this fact. Omit it to link the fact to the intent this worker is running; a batch may name a different intent per item."),
 		"detail":            str("Details of this fact, including all related observations."),
-		"evidence":          str("One line of key evidence: the most proving output lines, copied verbatim from one tool output. Put the command and longer output in detail."),
+		"evidence":          str("One line of key evidence: the most proving output lines, copied verbatim from one tool output. Put the command and longer output in detail. Required together with revisit_condition whenever outcome=blocked."),
 		"confidence":        str("observed (seen directly in output) | inferred (inferred from phenomena). Label negative conclusions honestly."),
 		"source":            map[string]any{"type": "string", "enum": factSources, "description": "where the content came from: target_response | tool_output | third_party_intel | operator_input | inference (default when omitted)"},
 		"asset_ids":         map[string]any{"type": "array", "items": factAssetIDSchema(), "description": "Asset IDs explicitly involved in this fact. Use asset_ids as the canonical field; tested_asset_ids is accepted as an alias. If both are provided, they must name the same set. Do not infer IDs from the intent."},
