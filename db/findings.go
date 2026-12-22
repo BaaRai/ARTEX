@@ -345,8 +345,7 @@ func (f FindingFilter) where() (string, []any) {
 			)))`, anchored, len(args)))
 	}
 	if query := strings.TrimSpace(f.Query); query != "" {
-		escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(query)
-		args = append(args, "%"+escaped+"%")
+		args = append(args, likeContains(query))
 		placeholder := fmt.Sprintf("$%d", len(args))
 		conds = append(conds, fmt.Sprintf(`(
 			COALESCE(f.name, '') ILIKE %s ESCAPE '\' OR
