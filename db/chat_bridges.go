@@ -2,7 +2,9 @@ package db
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strconv"
@@ -72,14 +74,41 @@ func (d *DB) ChatBridgeByKind(ctx context.Context, kind string) (*ChatBridge, er
 	return b, err
 }
 
+// ChatBridgeConfigIdentity identifies one bridge configuration, bot token
+// included, without exposing it: a hash of the canonical JSON. The approval
+// rate-limit deadline is scoped to this identity, so a wait one bot
+// received is never applied to its replacement, and a save that keeps the
+// configuration keeps the wait. Canonicalizing through a map makes the
+// identity independent of key order and spacing in the stored JSON.
+func ChatBridgeConfigIdentity(config json.RawMessage) (string, error) {
+	if len(config) == 0 {
+		config = json.RawMessage(`{}`)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(config, &decoded); err != nil {
+		return "", err
+	}
+	if decoded == nil {
+		decoded = map[string]any{}
+	}
+	canonical, err := json.Marshal(decoded)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(canonical)
+	return hex.EncodeToString(sum[:]), nil
+}
+
 // SaveChatBridge creates or replaces the configuration of b.Kind and bumps its
 // config version. resetOffset clears the update cursor in the same statement;
 // the caller sets it when the bot token changed, because update ids are per
-// bot and the old cursor means nothing to the new one. A token change also
-// clears the recorded approval send waits in the same statement: a rate
-// limit the old bot hit says nothing about the replacement bot, which the
-// service may limit independently, so delivery resumes on the next tick
-// instead of waiting out the old bot's deadline.
+// bot and the old cursor means nothing to the new one. The recorded approval
+// rate-limit deadline is cleared only when the saved configuration is not
+// the one the deadline belongs to, decided in the statement from the stored
+// identity rather than the caller's reset flag: a rate limit the old bot
+// hit says nothing about the replacement bot, which the service may limit
+// independently, but an overlapping save whose reset flag was derived from
+// a superseded token must not erase the current bot's wait.
 func (d *DB) SaveChatBridge(ctx context.Context, b *ChatBridge, resetOffset bool) (*ChatBridge, error) {
 	if b.Config == nil {
 		b.Config = json.RawMessage(`{}`)
@@ -102,21 +131,40 @@ func (d *DB) SaveChatBridge(ctx context.Context, b *ChatBridge, resetOffset bool
 	if err != nil {
 		return nil, err
 	}
-	row := d.QueryRowContext(ctx, `WITH saved AS (
-INSERT INTO chat_bridges(kind, enabled, config, allowed_chats, allowed_users, share_text)
-VALUES($1, $2, $3::jsonb, $4::jsonb, $6::jsonb, $7)
+	identity, err := ChatBridgeConfigIdentity(b.Config)
+	if err != nil {
+		return nil, err
+	}
+	// The per-row waits of refused sends are cleared in the same statement
+	// when the configuration actually changes, for the same reason as the
+	// bridge-wide deadline: the replacement bot is not held back by the
+	// old bot's limit. The comparison is against the identity stored
+	// before this save, read under the row lock so overlapping saves
+	// serialize: a save of the already-current configuration, however
+	// stale its reset flag, clears nothing.
+	row := d.QueryRowContext(ctx, `WITH previous AS (
+    SELECT config_identity FROM chat_bridges WHERE kind=$1 FOR UPDATE
+), saved AS (
+INSERT INTO chat_bridges(kind, enabled, config, allowed_chats, allowed_users, share_text, config_identity)
+VALUES($1, $2, $3::jsonb, $4::jsonb, $6::jsonb, $7, $8)
 ON CONFLICT (kind) DO UPDATE SET
     enabled=EXCLUDED.enabled, config=EXCLUDED.config, allowed_chats=EXCLUDED.allowed_chats,
     allowed_users=EXCLUDED.allowed_users, share_text=EXCLUDED.share_text,
     poll_offset=CASE WHEN $5 THEN 0 ELSE chat_bridges.poll_offset END,
+    config_identity=EXCLUDED.config_identity,
+    approval_cooldown_until=CASE WHEN chat_bridges.approval_cooldown_identity <> EXCLUDED.config_identity
+        THEN NULL ELSE chat_bridges.approval_cooldown_until END,
+    approval_cooldown_identity=CASE WHEN chat_bridges.approval_cooldown_identity <> EXCLUDED.config_identity
+        THEN '' ELSE chat_bridges.approval_cooldown_identity END,
     config_version=chat_bridges.config_version+1, updated_at=NOW()
 RETURNING `+chatBridgeCols+`
 ), cleared AS (
 UPDATE chat_bridge_approvals SET send_retry_at=NULL
-WHERE kind=$1 AND $5 AND send_retry_at IS NOT NULL
+WHERE kind=$1 AND send_retry_at IS NOT NULL
+  AND EXISTS (SELECT 1 FROM previous WHERE config_identity <> $8)
 RETURNING 1
 )
-SELECT `+chatBridgeCols+` FROM saved`, b.Kind, b.Enabled, cfg, string(allowed), resetOffset, string(users), b.ShareText)
+SELECT `+chatBridgeCols+` FROM saved`, b.Kind, b.Enabled, cfg, string(allowed), resetOffset, string(users), b.ShareText, identity)
 	return scanChatBridge(row)
 }
 
