@@ -71,9 +71,9 @@ var (
 	// Request targets (URL, host, port, path), removed before the status is read. A path stops at ':',
 	// ',' and non-ASCII text that no '/' follows, so "/admin:403" and "/admin返回403" keep it.
 	// Non-ASCII letters and digits after "://" are part of the host only if a letter, '.', '-', port or path follows.
-	plannerSummaryTargetURLRe  = regexp.MustCompile(`(?i)[a-z][a-z0-9+.\-]*://(?:` + plannerSummaryHostRune + `*\.` + plannerSummaryHostRune + `+:\d+|\[[0-9a-f:.]*(?:%[a-z0-9._~%\-]+)?\]|[a-z0-9._~%@:\-]|` + plannerSummaryHostRune + `+[a-z.\-])*(?:` + plannerSummaryHostRune + `*(?::\d+)?/` + plannerSummaryPathChars + `)?([?#][^\s"'<>]*)?`)
+	plannerSummaryTargetURLRe  = regexp.MustCompile(`(?i)[a-z][a-z0-9+.\-]*://(?:` + plannerSummaryHostRune + `*\.` + plannerSummaryHostRune + `+:\d+|\[[0-9a-f:.]*(?:%[a-z0-9._~%\-]+)?\]|[a-z0-9._~%@:\-]|` + plannerSummaryHostRune + `+[a-z.\-])*(?:` + plannerSummaryHostRune + `*(?::\d+)?/` + plannerSummaryPathChars + `)?([?#][^\s"'<>|]*)?`)
 	plannerSummaryTargetHostRe = regexp.MustCompile(`(?i)(\b\d{1,3}(\.\d{1,3}){3}(:\d+)?|\[[0-9a-f.]*:[0-9a-f:.]*(%[a-z0-9._~%\-]+)?\](:\d+)?|\b([a-z0-9\-]+(\.[a-z0-9\-]+)+|localhost):\d+|\b[a-z0-9\-]+(\.[a-z0-9\-]+)+/|\bport\s+\d+)`)
-	plannerSummaryTargetPathRe = regexp.MustCompile(`(^|[\s"'` + "`" + `(\[=:])/` + plannerSummaryPathChars + `([?#][^\s"'<>]*)?`)
+	plannerSummaryTargetPathRe = regexp.MustCompile(`(^|[\s"'` + "`" + `(\[=:])/` + plannerSummaryPathChars + `([?#][^\s"'<>|]*)?`)
 )
 
 func plannerMapSlice(v any) ([]map[string]any, bool) {
