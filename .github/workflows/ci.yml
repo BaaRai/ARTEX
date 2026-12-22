@@ -48,6 +48,7 @@ jobs:
               - '!*.md'
             web:
               - 'web/**'
+              - 'extension/**'
               - '.github/**'
             python:
               - '**/*.py'
@@ -414,6 +415,9 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: web/package-lock.json
+      - name: extension tests
+        working-directory: .
+        run: node --test "extension/test/*.test.mjs"
       - run: npm ci
       - run: npx biome ci .
       - run: npx tsc --noEmit
@@ -426,6 +430,7 @@ jobs:
       - run: npm run test:tamper-hooks
       - run: npm run test:i18n
       - run: npm run test:theme-colors
+      - run: npm run test:progress
       - run: npm run test:navigation
       - run: npm run test:chat-filter
       - run: npm run test:bash
@@ -441,6 +446,7 @@ jobs:
       - run: npm run test:markdown
       - run: npm run test:scroll-to-bottom
       - run: npm run test:query
+      - run: npm run test:rtl
       - run: npm run build:static
 
   python:

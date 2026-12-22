@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Expr is one leaf DSL clause.
@@ -88,8 +89,12 @@ func tokenize(s string) ([]tok, error) {
 	var tokens []tok
 	i := 0
 	for i < len(s) {
-		for i < len(s) && unicode.IsSpace(rune(s[i])) {
-			i++
+		for i < len(s) {
+			r, size := utf8.DecodeRuneInString(s[i:])
+			if !unicode.IsSpace(r) {
+				break
+			}
+			i += size
 		}
 		if i >= len(s) {
 			break
@@ -232,6 +237,9 @@ func (p *dslParser) parseAtom() (*astNode, error) {
 func ParseDSL(s string) (*astNode, error) {
 	if strings.TrimSpace(s) == "" {
 		return nil, nil
+	}
+	if !utf8.ValidString(s) {
+		return nil, fmt.Errorf("DSL syntax error: invalid UTF-8")
 	}
 	if len(s) > dslMaxLen {
 		return nil, fmt.Errorf("DSL query is too long")
@@ -477,8 +485,12 @@ func readToken(s string, pos int) (string, int) {
 		return val, i
 	}
 	i := pos
-	for i < len(s) && !unicode.IsSpace(rune(s[i])) && s[i] != '(' && s[i] != ')' {
-		i++
+	for i < len(s) {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if unicode.IsSpace(r) || r == '(' || r == ')' {
+			break
+		}
+		i += size
 	}
 	return s[pos:i], i
 }

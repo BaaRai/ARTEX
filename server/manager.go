@@ -287,6 +287,7 @@ type Manager struct {
 	interceptor *intercept.Interceptor // user-configured tool-call interception rules
 	jepa        *jepaLink              // world model, nil while it is off (jepa.go); set once by NewManager
 	stagnation  *stagnationLink        // traffic stagnation detector (stagnation.go); set once by NewManager
+	oob         *oobLink               // opt-in task-scoped OOB callback listener (oob.go); nil while off
 	engine      atomic.Pointer[Engine] // running engine, set by NewEngine
 
 	taskUserAgents config.TaskUserAgents // existing tasks verified at startup
@@ -301,7 +302,13 @@ type Manager struct {
 	hookSet      atomic.Pointer[traffic.HookSet]
 	hookLoadErrs map[int64]string
 
-	companyMu sync.Mutex // serializes task/company-scope commits with live handle registration
+	// companyMu is a one-slot gate (not a sync.Mutex) serializing task/company-scope
+	// commits with live handle registration. A channel lets acquisition honor a
+	// request's context deadline (lockCompanyCtx) so a slow company deletion cannot
+	// hang task creation past its timeout. companyMuOnce builds it lazily so a
+	// zero-value Manager (tests) still works.
+	companyMu     chan struct{}
+	companyMuOnce sync.Once
 	// taskStateMu preserves commit order between PostgreSQL lifecycle writes and
 	// their in-memory mirrors. lifecycleMu makes snapshots race-free, but without
 	// this outer write lock an older request could commit first and publish last.
@@ -649,6 +656,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	if m.traffic != nil {
 		m.traffic.BashLoopGuard().SetCaptureEnabled(m.trafficOn)
 	}
+	m.initOOB()
 	// LLM recording switch (off by default). The recorder reads this flag on every call.
 	m.llmRecOn = pg.GetBool(settingLLMRecord, false)
 	// Load persisted web-search config (default: off, ddgs).
@@ -1235,6 +1243,9 @@ func (m *Manager) Close() error {
 	if m.stagnation != nil {
 		m.stagnation.stop()
 	}
+	if m.oob != nil && m.oob.listener != nil {
+		_ = m.oob.listener.Close()
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.traffic != nil {
@@ -1398,11 +1409,41 @@ func (m *Manager) CreateTask(description, goal string, llmProfileID *int64, time
 }
 
 func (m *Manager) CreateTaskWithOptions(description, goal string, opts pgdb.TaskCreateOptions) (*Task, error) {
-	if len(opts.CompanyIDs) > 0 {
-		m.companyMu.Lock()
-		defer m.companyMu.Unlock()
+	return m.createTaskWithContext(context.Background(), description, goal, opts)
+}
+
+// companyGate lazily builds the one-slot companyMu gate so a zero-value Manager
+// still works, and returns it.
+func (m *Manager) companyGate() chan struct{} {
+	m.companyMuOnce.Do(func() { m.companyMu = make(chan struct{}, 1) })
+	return m.companyMu
+}
+
+// lockCompanyCtx acquires the company gate, honoring ctx cancellation so a
+// blocked company deletion cannot hold task creation past its deadline.
+func (m *Manager) lockCompanyCtx(ctx context.Context) error {
+	gate := m.companyGate()
+	select {
+	case gate <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
-	pt, err := m.pg.CreateTaskWithOptions(description, goal, opts)
+}
+
+// lockCompany acquires the company gate, blocking until it is free. Use it where
+// there is no request deadline to honor.
+func (m *Manager) lockCompany()   { m.companyGate() <- struct{}{} }
+func (m *Manager) unlockCompany() { <-m.companyGate() }
+
+func (m *Manager) createTaskWithContext(ctx context.Context, description, goal string, opts pgdb.TaskCreateOptions) (*Task, error) {
+	if len(opts.CompanyIDs) > 0 {
+		if err := m.lockCompanyCtx(ctx); err != nil {
+			return nil, err
+		}
+		defer m.unlockCompany()
+	}
+	pt, err := m.pg.CreateTaskWithContext(ctx, description, goal, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -1531,8 +1572,8 @@ func (m *Manager) SetTasksCategory(taskIDs []string, categoryID *int64) (map[str
 // commit its company scope immediately before registration and miss the
 // post-delete in-memory sweep.
 func (m *Manager) DeleteCompanyWithAssets(id int64, deleteAssets bool) (int64, error) {
-	m.companyMu.Lock()
-	defer m.companyMu.Unlock()
+	m.lockCompany()
+	defer m.unlockCompany()
 	assetsDeleted, err := m.pg.Companies().DeleteCompanyWithAssets(id, deleteAssets)
 	if err != nil {
 		return 0, err
@@ -1563,8 +1604,8 @@ func (m *Manager) refreshTaskCompanies(task *Task) error {
 	if err != nil {
 		return err
 	}
-	m.companyMu.Lock()
-	defer m.companyMu.Unlock()
+	m.lockCompany()
+	defer m.unlockCompany()
 	rows, err := m.Assets().ListTaskScope(id)
 	if err != nil {
 		return err

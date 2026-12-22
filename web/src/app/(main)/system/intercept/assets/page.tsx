@@ -254,6 +254,8 @@ export default function AssetInterceptPage() {
                           size="icon"
                           variant="ghost"
                           className="h-7 w-7"
+                          aria-label={t("Edit")}
+                          title={t("Edit")}
                           onClick={() => dispatch({ type: "editRuleOpened", rule })}
                           disabled={!rulesFresh}
                         >
@@ -263,6 +265,8 @@ export default function AssetInterceptPage() {
                           size="icon"
                           variant="ghost"
                           className="h-7 w-7 text-destructive hover:text-destructive"
+                          aria-label={t("Delete")}
+                          title={t("Delete")}
                           disabled={!rulesRead.seen}
                           onClick={() => handleDelete(rule)}
                         >
