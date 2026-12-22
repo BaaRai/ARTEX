@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"fmt"
 	"testing"
 )
 
@@ -186,6 +187,22 @@ func TestFindingStatusReopensProvedGoals(t *testing.T) {
 		assertProvesEdgeKept(t, fnid, gid)
 	})
 
+	// bindRole attaches one traffic binding with the given role directly, the
+	// way a historical proves edge would have been recorded.
+	bindRole := func(t *testing.T, findingID int64, role string) {
+		t.Helper()
+		snapshotID := fmt.Sprintf("reopen-%d-%s", findingID, role)
+		if _, err := d.Exec(`INSERT INTO traffic_evidence_snapshots
+			(id,source_traffic_id,captured_at,url,method,status,req_head,resp_head,req_hash,resp_hash,req_len,resp_len)
+			VALUES ($1,$1,0,'https://target.example/admin','GET',200,'','','','',0,0)`, snapshotID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.Exec(`INSERT INTO finding_traffic_bindings(finding_id,snapshot_id,role,position)
+			VALUES ($1,$2,$3,0)`, findingID, snapshotID, role); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	t.Run("stays_met_when_another_valid_finding_proves_goal", func(t *testing.T) {
 		taskID, es, fidA, fnidA, gid := newTaskWithProvedGoal(t, "multi-finding-A")
 		recB, err := es.RecordFinding(ctx, RecordFindingInput{
@@ -209,6 +226,9 @@ func TestFindingStatusReopensProvedGoals(t *testing.T) {
 		if err := es.Link(recB.NodeID, RelProves, gid); err != nil {
 			t.Fatal(err)
 		}
+		// B is eligible proof, not just a historical edge: it carries a
+		// proof-bearing binding, as prove_goal requires today.
+		bindRole(t, recB.FindingID, "proof")
 
 		// Invalidating A while confirmed B still proves the goal must keep the goal met.
 		if _, found, _, err := d.SetFindingStatusWithNotify(ctx, fidA, FindingFalsePositive); err != nil || !found {
@@ -225,6 +245,55 @@ func TestFindingStatusReopensProvedGoals(t *testing.T) {
 		assertGoalState(t, es, gid, "open")
 		assertProvesEdgeKept(t, fnidA, gid)
 		assertProvesEdgeKept(t, recB.NodeID, gid)
+	})
+
+	// A historical proves edge from a finding whose only bound traffic is a
+	// baseline control (or an unknown role, or nothing bound at all) is not
+	// eligible evidence under the proof-role rule. When the independent
+	// qualifying proof is invalidated, the goal must reopen instead of
+	// staying met solely on that old edge.
+	t.Run("reopens_when_remaining_finding_has_no_proof_bearing_binding", func(t *testing.T) {
+		for _, role := range []string{"baseline", "unknown-role", ""} {
+			label := role
+			if label == "" {
+				label = "unbound"
+			}
+			t.Run(label, func(t *testing.T) {
+				taskID, es, fidA, fnidA, gid := newTaskWithProvedGoal(t, "baseline-remains-"+label)
+				bindRole(t, fidA, "proof")
+				recB, err := es.RecordFinding(ctx, RecordFindingInput{
+					TaskID:        taskID,
+					ExplorationID: es.ID(),
+					VulnClass:     "sqli",
+					Name:          "historical finding B",
+					Severity:      "high",
+					Summary:       "proved the goal under the old rule",
+					Worker:        "worker-2",
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					_, _ = d.Exec(`DELETE FROM rsi_lessons WHERE id IN (SELECT lesson_id FROM rsi_lesson_evidence WHERE source_kind='finding' AND source_id=$1)`, recB.FindingID)
+				})
+				if _, found, _, err := d.SetFindingStatusWithNotify(ctx, recB.FindingID, FindingConfirmed); err != nil || !found {
+					t.Fatalf("confirm finding B: found=%v err=%v", found, err)
+				}
+				if err := es.Link(recB.NodeID, RelProves, gid); err != nil {
+					t.Fatal(err)
+				}
+				if role != "" {
+					bindRole(t, recB.FindingID, role)
+				}
+
+				if _, found, _, err := d.SetFindingStatusWithNotify(ctx, fidA, FindingFalsePositive); err != nil || !found {
+					t.Fatalf("invalidate finding A: found=%v err=%v", found, err)
+				}
+				assertGoalState(t, es, gid, "open")
+				assertProvesEdgeKept(t, fnidA, gid)
+				assertProvesEdgeKept(t, recB.NodeID, gid)
+			})
+		}
 	})
 
 	t.Run("stays_met_when_observed_tool_output_fact_proves_goal", func(t *testing.T) {

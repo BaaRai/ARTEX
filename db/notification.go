@@ -594,9 +594,14 @@ func FindingStatusInvalidatesGoal(status string) bool {
 
 // reopenGoalsProvedByNodeTx resets any goal node proved by nodeID back to open
 // inside the caller's transaction, unless another valid proof still exists for
-// that goal (a finding whose status is not in GoalInvalidatingFindingStatuses,
-// or an observed non-target_response non-unverified fact matching prove_goal's
-// gate). All proves edges are preserved for history; only the goal state changes.
+// that goal (a finding whose status is not in GoalInvalidatingFindingStatuses
+// AND that still carries a proof-bearing traffic binding, or an observed
+// non-target_response non-unverified fact matching prove_goal's gate). A
+// historical proves edge from a finding with only baseline or unknown-role
+// traffic bound, or nothing bound, is not eligible evidence: baseline is the
+// normal control exchange and never proves a finding, so such an edge must
+// not keep a goal met once the qualifying proof is gone. All proves edges
+// are preserved for history; only the goal state changes.
 func reopenGoalsProvedByNodeTx(ctx context.Context, tx *sql.Tx, nodeID int64) error {
 	_, err := tx.ExecContext(ctx, `
 		UPDATE exploration_nodes g
@@ -622,6 +627,12 @@ func reopenGoalsProvedByNodeTx(ctx context.Context, tx *sql.Tx, nodeID int64) er
 					FROM findings f
 					WHERE f.node_id = src.id
 					  AND NOT (LOWER(BTRIM(f.status)) = ANY($6::text[]))
+					  AND EXISTS (
+						SELECT 1
+						FROM finding_traffic_bindings b
+						WHERE b.finding_id = f.id
+						  AND LOWER(BTRIM(b.role)) IN ('proof', 'verification', 'supporting')
+					  )
 				))
 				OR
 				(src.kind = $5

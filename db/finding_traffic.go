@@ -430,7 +430,32 @@ func (d *DB) EditFindingTraffic(ctx context.Context, findingID, bindingID, versi
 				return ErrEvidenceNotFound
 			}
 		}
-		return bumpEvidenceVersionTx(tx, findingID)
+		if err := bumpEvidenceVersionTx(tx, findingID); err != nil {
+			return err
+		}
+		if order != nil {
+			return nil
+		}
+		// Correcting or removing the last proof-bearing binding withdraws
+		// the evidence a met goal rests on: reopen goals this finding
+		// proved, unless another eligible proof still holds them, in the
+		// same transaction as the edit.
+		var proofBearing bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM finding_traffic_bindings
+			WHERE finding_id=$1 AND LOWER(BTRIM(role)) IN ('proof','verification','supporting'))`, findingID).Scan(&proofBearing); err != nil {
+			return err
+		}
+		if proofBearing {
+			return nil
+		}
+		var nodeID sql.NullInt64
+		if err := tx.QueryRow(`SELECT node_id FROM findings WHERE id=$1`, findingID).Scan(&nodeID); err != nil {
+			return err
+		}
+		if !nodeID.Valid {
+			return nil
+		}
+		return reopenGoalsProvedByNodeTx(ctx, tx, nodeID.Int64)
 	})
 }
 
@@ -583,8 +608,66 @@ func (s *ExplorationStore) PopulateFindingTrafficIDs(nodes []*Node) error {
 type FindingProofCheck struct {
 	Proven            bool
 	FindingID         int64
+	EvidenceVersion   int64
 	MatchedTrafficIDs []string
 	Reason            string
+}
+
+// FindingProofFence pins a goal write to the evidence version that passed
+// verification. Binding roles are mutable (an editor can correct a proof
+// binding to baseline), and every evidence edit bumps evidence_version, so
+// a goal write that only proceeds while the version is unchanged cannot
+// mark a goal met on evidence that stopped qualifying after the check.
+type FindingProofFence struct {
+	FindingID       int64
+	EvidenceVersion int64
+}
+
+// LinkAndMarkGoalMet records the proves edge and marks the goal met in one
+// transaction. When fence is set, the finding row is locked first (the same
+// row evidence edits and triage status changes lock) and the write only
+// proceeds if the evidence version still matches the verified one and the
+// finding has not been triaged invalid in the meantime. It reports false,
+// writing nothing, when the fence no longer holds; the caller should
+// refuse and let the agent re-verify against current evidence.
+func (s *ExplorationStore) LinkAndMarkGoalMet(ctx context.Context, evidenceID, goalID int64, fence *FindingProofFence) (bool, error) {
+	marked := false
+	err := func() error {
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if fence != nil {
+			var version int64
+			var status string
+			err := tx.QueryRowContext(ctx, `SELECT evidence_version, COALESCE(status,'') FROM findings WHERE id=$1 FOR UPDATE`, fence.FindingID).Scan(&version, &status)
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if version != fence.EvidenceVersion || FindingStatusInvalidatesGoal(status) {
+				return nil
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO exploration_edges(exploration_id, src_id, rel, dst_id) VALUES ($1,$2,$3,$4)
+ON CONFLICT (exploration_id, src_id, rel, dst_id) DO NOTHING`, s.expID, evidenceID, RelProves, goalID); err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE exploration_nodes SET state='met', blocked_reason=NULL, content_version=content_version+1 WHERE id=$1 AND exploration_id=$2 AND kind=$3`, goalID, s.expID, KindGoal)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			return err
+		}
+		marked = true
+		return tx.Commit()
+	}()
+	return marked, err
 }
 
 // VerifyFindingProofForNode recomputes from current finding_traffic_bindings
@@ -605,10 +688,16 @@ func (s *ExplorationStore) VerifyFindingProofForNode(
 		return nil, errors.New("exploration store is unavailable")
 	}
 	var (
-		findingID int64
-		assetRaw  []byte
+		findingID       int64
+		evidenceVersion int64
+		assetRaw        []byte
 	)
-	err := s.db.QueryRowContext(ctx, `SELECT id, COALESCE(asset_ids,'[]'::jsonb) FROM findings WHERE node_id=$1`, nodeID).Scan(&findingID, &assetRaw)
+	// The version is read before the bindings: every evidence edit bumps it
+	// monotonically, so any edit landing after this read (including one
+	// correcting the qualifying binding to baseline) makes the returned
+	// version stale and the fenced goal write refuses instead of marking
+	// the goal met on superseded evidence.
+	err := s.db.QueryRowContext(ctx, `SELECT id, evidence_version, COALESCE(asset_ids,'[]'::jsonb) FROM findings WHERE node_id=$1`, nodeID).Scan(&findingID, &evidenceVersion, &assetRaw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return &FindingProofCheck{
 			Proven: false,
@@ -649,9 +738,10 @@ ORDER BY b.position, b.id`, findingID)
 	}
 	if len(snaps) == 0 {
 		return &FindingProofCheck{
-			Proven:    false,
-			FindingID: findingID,
-			Reason:    "finding has no bound traffic_ref",
+			Proven:          false,
+			FindingID:       findingID,
+			EvidenceVersion: evidenceVersion,
+			Reason:          "finding has no bound traffic_ref",
 		}, nil
 	}
 	// Without a linked asset there is no target to match the bound traffic
@@ -659,9 +749,10 @@ ORDER BY b.position, b.id`, findingID)
 	// stays recorded and visible but cannot close a goal.
 	if len(assetIDs) == 0 {
 		return &FindingProofCheck{
-			Proven:    false,
-			FindingID: findingID,
-			Reason:    "finding has no linked asset (asset_ids is empty), so its bound traffic cannot be matched to a target",
+			Proven:          false,
+			FindingID:       findingID,
+			EvidenceVersion: evidenceVersion,
+			Reason:          "finding has no linked asset (asset_ids is empty), so its bound traffic cannot be matched to a target",
 		}, nil
 	}
 
@@ -696,9 +787,10 @@ ORDER BY b.position, b.id`, findingID)
 	}
 	if len(assetHosts) == 0 && len(assetRootDomains) == 0 {
 		return &FindingProofCheck{
-			Proven:    false,
-			FindingID: findingID,
-			Reason:    "finding's linked assets have no host to match its bound traffic against",
+			Proven:          false,
+			FindingID:       findingID,
+			EvidenceVersion: evidenceVersion,
+			Reason:          "finding's linked assets have no host to match its bound traffic against",
 		}, nil
 	}
 
@@ -756,6 +848,7 @@ ORDER BY b.position, b.id`, findingID)
 		return &FindingProofCheck{
 			Proven:            true,
 			FindingID:         findingID,
+			EvidenceVersion:   evidenceVersion,
 			MatchedTrafficIDs: matched,
 		}, nil
 	}
@@ -768,9 +861,10 @@ ORDER BY b.position, b.id`, findingID)
 		reason = "bound traffic_ref does not exist in this task's capture"
 	}
 	return &FindingProofCheck{
-		Proven:    false,
-		FindingID: findingID,
-		Reason:    reason,
+		Proven:          false,
+		FindingID:       findingID,
+		EvidenceVersion: evidenceVersion,
+		Reason:          reason,
 	}, nil
 }
 
