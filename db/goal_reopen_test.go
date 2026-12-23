@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"fmt"
+	"maps"
 	"testing"
 	"time"
 )
@@ -506,9 +507,7 @@ func TestFindingStatusReopensProvedGoals(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				_, es, fidA, fnidA, gid := newTaskWithProvedGoal(t, "invalid-fact-"+tc.name)
 				payload := map[string]any{}
-				for k, v := range tc.payload {
-					payload[k] = v
-				}
+				maps.Copy(payload, tc.payload)
 				if tc.activity != nil {
 					payload["provenance_activity_id"] = insertActivity(t, es, tc.activity[0], tc.activity[1], tc.activity[2])
 				}

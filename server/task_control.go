@@ -11,7 +11,6 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
-	pgdb "github.com/Autumn-27/artex/db"
 )
 
 const maxBatchControlIDs = 100
@@ -167,7 +166,7 @@ func (s *Server) applyTaskControlWithCauseCheck(t *Task, action string, pauseCau
 			}
 		}
 		lifecycle := t.lifecycleSnapshot()
-		if pgdb.IsTerminal(lifecycle.Status) && !t.localPauseIncomplete {
+		if db.IsTerminal(lifecycle.Status) && !t.localPauseIncomplete {
 			return out, fmt.Errorf("cannot pause a task in a terminal state")
 		}
 		if lifecycle.Paused && !t.localPauseIncomplete {
@@ -182,7 +181,7 @@ func (s *Server) applyTaskControlWithCauseCheck(t *Task, action string, pauseCau
 		if cleanupErr != nil {
 			t.localPauseIncomplete = true
 		}
-		if pgdb.IsTerminal(lifecycle.Status) {
+		if db.IsTerminal(lifecycle.Status) {
 			// Only reachable as a cleanup retry after admission recorded
 			// an incomplete local cleanup on a terminal task. There is
 			// no pause state to persist; clearing the record is what
@@ -251,7 +250,7 @@ func (s *Server) applyTaskControlWithCauseCheck(t *Task, action string, pauseCau
 		}
 		defer unlock()
 		lifecycle := t.lifecycleSnapshot()
-		if pgdb.IsTerminal(lifecycle.Status) {
+		if db.IsTerminal(lifecycle.Status) {
 			return out, fmt.Errorf("a terminal task cannot resume planning")
 		}
 		if t.localPauseIncomplete {

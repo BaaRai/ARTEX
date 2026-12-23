@@ -210,7 +210,7 @@ func TestDeadlineCoordinatorDoesNotSettlePausedTask(t *testing.T) {
 	if n := resolves.Load(); n != 0 {
 		t.Fatalf("paused task ran a final planner round (planner resolved %d times)", n)
 	}
-	if status := taskDBStatus(t, s, id); pgdb.IsTerminal(status) {
+	if status := taskDBStatus(t, s, id); db.IsTerminal(status) {
 		t.Fatalf("paused task settled to %q", status)
 	}
 }
@@ -245,7 +245,7 @@ func TestRestoredPausedTaskPastDeadlineIsNotSettled(t *testing.T) {
 		t.Fatal("restored paused task entered the settle sequence")
 	}
 	stopAll()
-	if status := taskDBStatus(t, s, id); pgdb.IsTerminal(status) {
+	if status := taskDBStatus(t, s, id); db.IsTerminal(status) {
 		t.Fatalf("restored paused task settled to %q", status)
 	}
 }
@@ -390,8 +390,7 @@ func TestQueuedDoneRevivalSettlesAtDeadlineBeforeDequeue(t *testing.T) {
 	// context, so nothing dequeues the revived task during the test.
 	g.s.archiveWG.Wait()
 	<-g.s.side.done
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	g.s.ctx = ctx
 	countPlannerResolves(g.s)
 	if err := g.m.SetConcurrency(true, 1); err != nil {
