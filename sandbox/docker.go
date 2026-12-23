@@ -106,10 +106,11 @@ const captureCAFile = "ca.pem"
 var captureEnvNames = []string{"SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS"}
 
 type taskContainers struct {
-	mcps     map[string]*mcpContainer // protected by cleanupMu
-	mcpEpoch uint64                   // protected by mu; invalidates calls arriving before pause/delete
-	taskID   string
-	workerID string
+	generation string                   // protected by b.mu
+	mcps       map[string]*mcpContainer // protected by cleanupMu
+	mcpEpoch   uint64                   // protected by mu; invalidates calls arriving before pause/delete
+	taskID     string
+	workerID   string
 	// workerLandlock is the policy mode the worker container was created with,
 	// from its label (empty for a worker created before the label existed).
 	// workerModeKnown is false for a task tracked without a container of ours
@@ -198,6 +199,7 @@ type DockerBackend struct {
 	http           *http.Client
 	mu             sync.Mutex
 	tasks          map[string]*taskContainers
+	inventoryReady bool // protected by mu
 	runtimeChecked bool
 	runtimeGVisor  bool
 	// hostRootMu guards cfg.HostWorkspaceRoot, cfg.HostAuditRoot and
@@ -428,19 +430,32 @@ func (b *DockerBackend) WorkerCount() int {
 
 // TaskIDs returns a sorted snapshot of task IDs currently tracked by the backend.
 func (b *DockerBackend) TaskIDs() []string {
+	ids, _, _ := b.taskInventory()
+	return ids
+}
+
+func (b *DockerBackend) taskInventory() ([]string, map[string]string, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	ids := make([]string, 0, len(b.tasks))
-	for id := range b.tasks {
+	generations := make(map[string]string, len(b.tasks))
+	for id, task := range b.tasks {
+		if task.generation == "" {
+			task.generation = workerGeneration("docker", "")
+		}
 		ids = append(ids, id)
+		generations[id] = task.generation
 	}
 	sort.Strings(ids)
-	return ids
+	return ids, generations, b.inventoryReady
 }
 
 // Recover discovers existing runner-created containers by label on startup.
 // It strictly filters by artex.managed_by=artex-runner so it never adopts foreign containers.
 func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
+	b.mu.Lock()
+	b.inventoryReady = false
+	b.mu.Unlock()
 	filters, _ := json.Marshal(map[string][]string{
 		"label": {LabelManagedBy + "=" + ManagedByRunner},
 	})
@@ -479,6 +494,7 @@ func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
 		switch c.Labels[LabelComponent] {
 		case ComponentWorker:
 			tc.workerID = c.ID
+			tc.generation = workerGeneration("docker", c.ID)
 			tc.workerCapture = c.Labels[labelCaptureCA] == "1"
 			tc.workerRecovered = true
 			tc.workerLandlock = c.Labels[LabelLandlock]
@@ -506,7 +522,35 @@ func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
 			log.Printf("[runner] recover: %v", err)
 		}
 	}
-	return n, nil
+	// A failed delete can leave just the network. Keep its immutable ID so
+	// cleanup cannot remove a network that later takes the same name.
+	nets, err := b.dockerDo(ctx, http.MethodGet, "/networks?filters="+url.QueryEscape(string(filters)), nil)
+	if err != nil {
+		return n, err
+	}
+	defer nets.Body.Close()
+	if nets.StatusCode != http.StatusOK {
+		return n, fmt.Errorf("list task networks: HTTP %d", nets.StatusCode)
+	}
+	var networks []struct {
+		ID     string `json:"Id"`
+		Name   string
+		Labels map[string]string
+	}
+	if err := json.NewDecoder(nets.Body).Decode(&networks); err != nil {
+		return n, err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, network := range networks {
+		id := network.Labels[LabelTask]
+		if network.Labels[LabelManagedBy] == ManagedByRunner && ValidateTaskID(id) == nil &&
+			network.Name == b.cfg.TaskNetPrefix+id && network.ID != "" && b.tasks[id] == nil {
+			b.tasks[id] = &taskContainers{taskID: id, netName: network.ID}
+		}
+	}
+	b.inventoryReady = true
+	return len(b.tasks), nil
 }
 
 const (
@@ -1087,29 +1131,22 @@ func (b *DockerBackend) skillsRefusedHostRoots(ctx context.Context) []string {
 }
 
 func (b *DockerBackend) resolveHostWorkspaceRoot(ctx context.Context) string {
-	cur := b.hostRoot(&b.cfg.HostWorkspaceRoot)
-	if filepath.IsAbs(cur) && cur != b.cfg.WorkspaceRoot {
-		return cur
-	}
-	// When running inside Docker (artex-runner container), inspect our own container
-	// mounts via the Docker API to discover the exact host path backing WorkspaceRoot.
-	if h := b.hostPathForDest(ctx, b.cfg.WorkspaceRoot); h != "" {
-		b.setHostRoot(&b.cfg.HostWorkspaceRoot, h)
-		return h
-	}
-	if abs, err := filepath.Abs(cur); err == nil {
-		return abs
-	}
-	return cur
+	return b.resolveHostRoot(ctx, &b.cfg.HostWorkspaceRoot, b.cfg.WorkspaceRoot)
 }
 
 func (b *DockerBackend) resolveHostAuditRoot(ctx context.Context) string {
-	cur := b.hostRoot(&b.cfg.HostAuditRoot)
-	if filepath.IsAbs(cur) && cur != b.cfg.AuditRoot {
+	return b.resolveHostRoot(ctx, &b.cfg.HostAuditRoot, b.cfg.AuditRoot)
+}
+
+func (b *DockerBackend) resolveHostRoot(ctx context.Context, field *string, root string) string {
+	cur := b.hostRoot(field)
+	if filepath.IsAbs(cur) && cur != root {
 		return cur
 	}
-	if h := b.hostPathForDest(ctx, b.cfg.AuditRoot); h != "" {
-		b.setHostRoot(&b.cfg.HostAuditRoot, h)
+	// When running inside Docker (artex-runner container), inspect our own container
+	// mounts via the Docker API to discover the exact host path backing root.
+	if h := b.hostPathForDest(ctx, root); h != "" {
+		b.setHostRoot(field, h)
 		return h
 	}
 	if abs, err := filepath.Abs(cur); err == nil {
@@ -1379,20 +1416,24 @@ func (b *DockerBackend) writeTaskResolverFile() error {
 // writeCaptureCA replaces the task's capture CA when it changed. The PEM was
 // validated (certificates only) by ValidateExecRequest.
 func (b *DockerBackend) writeCaptureCA(taskID, pem string) error {
+	return b.writeCaptureFile(taskID, captureCAFile, ".ca-*.pem", []byte(pem))
+}
+
+func (b *DockerBackend) writeCaptureFile(taskID, name, tmpPattern string, data []byte) error {
 	dir := b.localCaptureDir(taskID)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	path := filepath.Join(dir, captureCAFile)
-	if cur, err := os.ReadFile(path); err == nil && string(cur) == pem {
+	path := filepath.Join(dir, name)
+	if cur, err := os.ReadFile(path); err == nil && string(cur) == string(data) {
 		return nil
 	}
-	tmp, err := os.CreateTemp(dir, ".ca-*.pem")
+	tmp, err := os.CreateTemp(dir, tmpPattern)
 	if err != nil {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	if _, err := tmp.WriteString(pem); err != nil {
+	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
 		return err
 	}
@@ -1873,7 +1914,10 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			}
 			return nil, err
 		}
+		b.mu.Lock()
 		tc.workerID = wid
+		tc.generation = workerGeneration("docker", wid)
+		b.mu.Unlock()
 		tc.workerCapture = withCapture
 		tc.workerExtraHosts = extraHostsHash
 		tc.workerRecovered = false
@@ -2534,6 +2578,10 @@ func (b *DockerBackend) runWorkerWrapCmd(ctx context.Context, workerID string, c
 // absent: a failed cleanup must remain visible and retryable instead of leaving
 // a worker or proxy running while the control plane forgets its identifiers.
 func (b *DockerBackend) Delete(ctx context.Context, taskID string) error {
+	return b.deleteTask(ctx, taskID, "")
+}
+
+func (b *DockerBackend) deleteTask(ctx context.Context, taskID, generation string) error {
 	b.mu.Lock()
 	tc := b.tasks[taskID]
 	b.mu.Unlock()
@@ -2544,6 +2592,11 @@ func (b *DockerBackend) Delete(ctx context.Context, taskID string) error {
 	tc.cleanupMu.Lock()
 	defer tc.cleanupMu.Unlock()
 	b.mu.Lock()
+	// A queued delete may have waited through another delete and recreation.
+	if b.tasks[taskID] != tc || (generation != "" && tc.generation != generation) {
+		b.mu.Unlock()
+		return ErrNotFound
+	}
 	tc.mcpEpoch++
 	b.mu.Unlock()
 
