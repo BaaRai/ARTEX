@@ -818,7 +818,60 @@ func findingStats(tx *sql.Tx, f FindingFilter) (*FindingStats, error) {
 		st.VulnClasses = append(st.VulnClasses, vulnclass)
 	}
 	sort.Strings(st.VulnClasses)
+	// Archived tasks keep their findings only in the archive aggregate, so the
+	// task filter needs them from the archive rows too. Without this, a task
+	// whose findings were all archived is missing from the dropdown.
+	archivedTasks, err := d.archivedFindingTaskOptions()
+	if err != nil {
+		return nil, err
+	}
+	st.Tasks = mergeArchivedFindingTaskOptions(st.Tasks, archivedTasks)
 	return st, nil
+}
+
+// archivedFindingTaskOptions lists archived tasks that have findings, using the
+// archive's task snapshot and its compact finding aggregate.
+func (d *DB) archivedFindingTaskOptions() ([]FindingTaskOption, error) {
+	rows, err := d.Query(`SELECT archive.task_id, COALESCE(archive.task_name, ''), COALESCE(archive.task_description, ''),
+		COALESCE((archive.aggregate_stats->'finding_stats'->>'total')::int, 0)
+FROM task_archives archive
+JOIN tasks task ON task.id=archive.task_id
+WHERE task.archived_at IS NOT NULL
+ORDER BY archive.archived_at DESC, archive.task_id DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []FindingTaskOption
+	for rows.Next() {
+		var opt FindingTaskOption
+		if err := rows.Scan(&opt.ID, &opt.Name, &opt.Description, &opt.Count); err != nil {
+			return nil, err
+		}
+		out = append(out, opt)
+	}
+	return out, rows.Err()
+}
+
+// mergeArchivedFindingTaskOptions appends archived task filter options that
+// have findings and are not already in the live list.
+func mergeArchivedFindingTaskOptions(live, archived []FindingTaskOption) []FindingTaskOption {
+	if len(archived) == 0 {
+		return live
+	}
+	seen := make(map[int64]bool, len(live)+len(archived))
+	for _, opt := range live {
+		seen[opt.ID] = true
+	}
+	out := live
+	for _, opt := range archived {
+		if opt.Count <= 0 || seen[opt.ID] {
+			continue
+		}
+		seen[opt.ID] = true
+		out = append(out, opt)
+	}
+	return out
 }
 
 // GetFinding returns a single finding row (with task_description joined and the
