@@ -34,6 +34,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/oob"
 	"github.com/Autumn-27/artex/traffic/rewrite"
 	"github.com/Autumn-27/norma/permission"
@@ -371,6 +372,9 @@ type Traffic struct {
 	// bashLoop tracks active Bash calls and preempts stagnant proxy loops.
 	bashLoopOnce sync.Once
 	bashLoop     atomic.Pointer[BashLoopGuard]
+	// recon and backoff read the answers of the target (recon.go).
+	recon   *reconTracker
+	backoff *egress.Backoff
 }
 
 // Open initializes the traffic tree, blob store and SQLite index under dir.
@@ -415,6 +419,7 @@ func Open(dir, addr string) (*Traffic, error) {
 		db.Close()
 		return nil, err
 	}
+	t.recon, t.backoff = newReconTracker(NotFoundStorm()), egress.NewBackoff()
 	if t.fts {
 		t.ftsq = newFTSQueue(t)
 		t.ftsq.resume()
@@ -1102,6 +1107,7 @@ func (t *Traffic) recordViews(rq requestView, rs responseView, lines []rewrite.T
 }
 
 func (t *Traffic) recordViewsWithCall(rq requestView, rs responseView, lines []rewrite.TraceLine, taskID, callToken string, durationMs int64) {
+	t.observeLimits(taskID, callToken, rq, rs)
 	job, id, causalGen := t.writeViews(rq, rs, lines, taskID, durationMs)
 	if job != nil {
 		t.ftsq.add(*job)
@@ -1112,6 +1118,9 @@ func (t *Traffic) recordViewsWithCall(rq requestView, rs responseView, lines []r
 		} else {
 			g.observeRecorded(id, taskID, callToken, rq, rs, durationMs)
 		}
+	}
+	if rewritten, _ := appliedRules(lines); id != "" && !rewritten {
+		t.observeRecon(taskID, callToken, rq, rs)
 	}
 	t.observeForIntent(id, taskID, t.bashLoopGuardIfSet().IntentOf(taskID, callToken), rq, rs, lines, durationMs, causalGen)
 }
