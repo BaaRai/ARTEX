@@ -721,18 +721,24 @@ func (d *DB) FindingStats() (*FindingStats, error) {
 // company = whole table. A company view leaves out archived (cold) tasks: their
 // aggregates carry no asset or company attribution.
 func (d *DB) FindingStatsForCompany(company string) (*FindingStats, error) {
-	st := &FindingStats{VulnClasses: []string{}, Tasks: []FindingTaskOption{}}
 	f, err := d.resolveCompany(FindingFilter{Company: company})
 	if err != nil {
 		return nil, err
 	}
+	return readArchiveDashboard(d, func(tx *sql.Tx) (*FindingStats, error) {
+		return findingStats(tx, f)
+	})
+}
+
+func findingStats(tx *sql.Tx, f FindingFilter) (*FindingStats, error) {
+	st := &FindingStats{VulnClasses: []string{}, Tasks: []FindingTaskOption{}}
 	where, args := f.where()
 	and := " WHERE "
 	if where != "" {
 		and = where + " AND "
 	}
 	const from = ` FROM findings f LEFT JOIN tasks t ON f.task_id = t.id`
-	err = d.QueryRow(`SELECT
+	err := tx.QueryRow(`SELECT
 		COUNT(*),
 		COUNT(*) FILTER (WHERE f.status = 'pending'),
 		COUNT(*) FILTER (WHERE f.report_state = 'submitted'),
@@ -744,7 +750,7 @@ func (d *DB) FindingStatsForCompany(company string) (*FindingStats, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := d.Query(`SELECT DISTINCT f.vulnclass`+from+and+`f.vulnclass <> '' ORDER BY f.vulnclass`, args...)
+	rows, err := tx.Query(`SELECT DISTINCT f.vulnclass`+from+and+`f.vulnclass <> '' ORDER BY f.vulnclass`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -763,7 +769,7 @@ func (d *DB) FindingStatsForCompany(company string) (*FindingStats, error) {
 	// Task dropdown: tasks that have findings, with description (empty after the
 	// task is deleted; the frontend falls back to the id) and count, the most
 	// recently found first.
-	trows, err := d.Query(`SELECT f.task_id, COALESCE(t.name, ''), COALESCE(t.description, ''), COUNT(*)`+from+and+`f.task_id IS NOT NULL
+	trows, err := tx.Query(`SELECT f.task_id, COALESCE(t.name, ''), COALESCE(t.description, ''), COUNT(*)`+from+and+`f.task_id IS NOT NULL
 		GROUP BY f.task_id, t.name, t.description
 		ORDER BY MAX(f.created_at) DESC`, args...)
 	if err != nil {
@@ -780,10 +786,10 @@ func (d *DB) FindingStatsForCompany(company string) (*FindingStats, error) {
 	if err := trows.Err(); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(company) != "" {
+	if strings.TrimSpace(f.Company) != "" {
 		return st, nil
 	}
-	archived, err := d.archivedTaskAggregates()
+	archived, err := archivedTaskAggregates(tx)
 	if err != nil {
 		return nil, err
 	}

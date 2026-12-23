@@ -2298,6 +2298,7 @@
   "Target noise": "Hedef sistem gürültüsü",
   "Target URL": "Hedef URL",
   "Task": "Görev",
+  "Task and asset IDs must be whole numbers separated by commas or spaces": "Görev ve varlık kimlikleri virgül veya boşlukla ayrılmış tam sayılar olmalıdır",
   "Task {id}": "Görev {id}",
   "Task {id} was deleted, archived, or does not exist": "Görev {id} silinmiş, arşivlenmiş veya mevcut değil",
   "Task #{id}": "Görev #{id}",
