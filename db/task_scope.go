@@ -810,10 +810,14 @@ tested AS (
 func (s *AssetStore) TaskCoverage(taskID, expID int64) (*Coverage, error) {
 	cov := &Coverage{ByType: []CoverageByType{}}
 	_ = s.db.QueryRow(`SELECT count(*) FROM task_scope WHERE task_id=$1`, taskID).Scan(&cov.ScopeRows)
-	rows, err := s.db.Query(`WITH `+covTargetCTE+`
+	return s.readCoverage(cov, `WITH `+covTargetCTE+`
 SELECT t.type, count(*) AS total,
        count(*) FILTER (WHERE t.id IN (SELECT asset_id FROM tested)) AS tested
 FROM target t GROUP BY t.type ORDER BY t.type`, taskID, expID)
+}
+
+func (s *AssetStore) readCoverage(cov *Coverage, query string, args ...any) (*Coverage, error) {
+	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1150,23 +1154,17 @@ SELECT count(*) FROM target t WHERE t.id NOT IN (SELECT asset_id FROM tested)`+t
 	pageArgs := append(append([]any{}, args...), limit, offset)
 	limPos := strconv.Itoa(len(args) + 1)
 	offPos := strconv.Itoa(len(args) + 2)
-	rows, err := s.db.Query(`WITH `+covTargetCTE+`
+	out, err := queryList(s.db, scanCoverageAsset, `WITH `+covTargetCTE+`
 SELECT t.id, t.type, t.label FROM target t
 WHERE t.id NOT IN (SELECT asset_id FROM tested)`+typeFilter+`
 ORDER BY t.id LIMIT $`+limPos+` OFFSET $`+offPos, pageArgs...)
-	if err != nil {
-		return nil, total, err
-	}
-	defer rows.Close()
-	out := []CoverageAsset{}
-	for rows.Next() {
-		var a CoverageAsset
-		if err := rows.Scan(&a.ID, &a.Type, &a.Label); err != nil {
-			return nil, total, err
-		}
-		out = append(out, a)
-	}
-	return out, total, rows.Err()
+	return out, total, err
+}
+
+func scanCoverageAsset(rows *sql.Rows) (CoverageAsset, error) {
+	var a CoverageAsset
+	err := rows.Scan(&a.ID, &a.Type, &a.Label)
+	return a, err
 }
 
 // NormalizeAndroidPackage validates and folds an Android application package id

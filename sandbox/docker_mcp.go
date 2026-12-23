@@ -67,31 +67,7 @@ func (b *DockerBackend) writeCapturePlaywrightConfig(taskID string, certPEM []by
 	if err != nil {
 		return err
 	}
-	dir := b.localCaptureDir(taskID)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	path := filepath.Join(dir, capturePlaywrightConfigFile)
-	if cur, err := os.ReadFile(path); err == nil && string(cur) == string(data) {
-		return nil
-	}
-	tmp, err := os.CreateTemp(dir, ".playwright-capture-*.json")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(0o644); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
+	return b.writeCaptureFile(taskID, capturePlaywrightConfigFile, ".playwright-capture-*.json", data)
 }
 
 func (b *DockerBackend) MCP(ctx context.Context, taskID string, req MCPRequest) (out MCPResponse, err error) {
