@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -107,6 +108,44 @@ var overviewDerivedFields = []string{"recent_facts", "finding_list", "cold_diges
 // by a planner: the structured fields stay in the plain JSON, every summary goes
 // into one frame (#124, F3).
 var intentSummaryKeys = []string{"open_intents", "running_intents", "recent_done_intents", "paused_intents"}
+
+// splitMutationLeaseSummaries separates holder-written intent summaries from
+// the structured lease fields. It accepts []intercept.LeaseStatus or decoded
+// map entries. plain keeps the structured lease fields; framed keeps only the
+// lease identifier and the holder summary for the data envelope.
+func splitMutationLeaseSummaries(v any) (plain, framed []map[string]any, ok bool) {
+	entries, isMaps := v.([]map[string]any)
+	if !isMaps {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return nil, nil, false
+		}
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		if err := dec.Decode(&entries); err != nil {
+			return nil, nil, false
+		}
+	}
+	plain = make([]map[string]any, 0, len(entries))
+	for _, m := range entries {
+		copied := make(map[string]any, len(m))
+		maps.Copy(copied, m)
+		if sm, hasSummary := copied["holder_intent_summary"]; hasSummary {
+			entry := map[string]any{"holder_intent_summary": sm}
+			for _, extra := range []string{"host", "holder_intent_id"} {
+				if fv, ok := copied[extra]; ok {
+					entry[extra] = fv
+				}
+			}
+			if s, isString := sm.(string); !isString || strings.TrimSpace(s) != "" {
+				framed = append(framed, entry)
+			}
+			delete(copied, "holder_intent_summary")
+		}
+		plain = append(plain, copied)
+	}
+	return plain, framed, true
+}
 
 // renderWorkerIntentAssets formats intent-anchored target assets for the worker's
 // launch user message, framed inside env's data envelope (#124). Target-controlled
@@ -217,6 +256,17 @@ func renderOverviewSections(data map[string]any, env dataEnvelope) string {
 			summaries[k] = framed
 		}
 	}
+	if raw, ok := rest["mutation_leases"]; ok {
+		if plain, framed, parsed := splitMutationLeaseSummaries(raw); parsed {
+			rest["mutation_leases"] = plain
+			if len(framed) > 0 {
+				summaries["mutation_leases"] = framed
+			}
+		} else {
+			derived["mutation_leases"] = raw
+			delete(rest, "mutation_leases")
+		}
+	}
 	var b strings.Builder
 	for _, sec := range []struct {
 		head string
@@ -261,6 +311,9 @@ func renderOverviewSections(data map[string]any, env dataEnvelope) string {
 	}
 	if _, ok := derived["endpoint_state_digests"]; ok {
 		fields = append(fields, "endpoint_state_digests")
+	}
+	if _, ok := derived["mutation_leases"]; ok {
+		fields = append(fields, "mutation_leases")
 	}
 	if len(agentHints) > 0 {
 		derived["agent_hints"] = agentHints
