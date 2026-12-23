@@ -85,10 +85,10 @@ function mergeGraphExpansions(base: KnowledgeGraph, expansions: Map<string, Know
 
 function hierarchyGraphPositions(graph: KnowledgeGraph): Map<string, { x: number; y: number }> {
   const sorted = [...graph.nodes].sort((a, b) => a.key.localeCompare(b.key));
+  const radius = Math.max(180, sorted.length * 6);
   return new Map(
     sorted.map((node, index) => {
-      const angle = index * 2.39996;
-      const radius = 44 + 38 * Math.sqrt(index);
+      const angle = (index * Math.PI * 2) / Math.max(sorted.length, 1) - Math.PI / 2;
       return [node.id, { x: 530 + Math.cos(angle) * radius, y: 390 + Math.sin(angle) * radius }];
     }),
   );
@@ -257,7 +257,6 @@ export default function KnowledgePage() {
     const nodesByID = new Map(graphView.nodes.map((node) => [node.id, node]));
     return graphView.edges
       .filter((edge) => {
-        if (edge.relation.toLowerCase() !== "child_of") return true;
         return nodesByID.get(edge.source)?.kind !== "cwe" || nodesByID.get(edge.target)?.kind !== "cwe";
       })
       .map((e) => ({
@@ -600,7 +599,6 @@ export default function KnowledgePage() {
     ? graphView.edges
         .filter((edge) => {
           if (edge.source !== selected.id && edge.target !== selected.id) return false;
-          if (edge.relation.toLowerCase() !== "child_of") return true;
           const source = graphView.nodes.find((node) => node.id === edge.source);
           const target = graphView.nodes.find((node) => node.id === edge.target);
           return source?.kind !== "cwe" || target?.kind !== "cwe";
@@ -762,8 +760,8 @@ export default function KnowledgePage() {
               <CardHeader className="pb-2">
                 <CardTitle className="text-base">Knowledge graph</CardTitle>
                 <CardDescription>
-                  {graphView.nodes.length.toLocaleString()} nodes · {graphView.edges.length.toLocaleString()}{" "}
-                  relationships · drag a node, then click it to inspect its neighbors
+                  {graphView.nodes.length.toLocaleString()} nodes · {edges.length.toLocaleString()} relationships · CWE
+                  nodes are parent anchors; click a node to reveal children outward
                 </CardDescription>
               </CardHeader>
               <CardContent className="p-0">
