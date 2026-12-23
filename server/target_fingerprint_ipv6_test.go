@@ -23,6 +23,7 @@ func TestFirstGoalURL(t *testing.T) {
 		{"ipv6 without port", "test https://[2001:db8::1]", "https://[2001:db8::1]"},
 		{"ipv6 without port with path", "test http://[::1]/a/b?q=1", "http://[::1]/a/b?q=1"},
 		{"ipv6 with zone", "test http://[fe80::1%25eth0]/app now", "http://[fe80::1%25eth0]/app"},
+		{"parenthesis in userinfo", "test http://u(name:pw@[::1]/a", "http://u%28name:pw@[::1]/a"},
 		{"ipv4 mapped", "test http://[::FFFF:192.0.2.1]/", "http://[::FFFF:192.0.2.1]/"},
 		{"trailing punctuation", "Target is http://[2001:db8::1].", "http://[2001:db8::1]"},
 		{"trailing punctuation after port", "Targets: http://[::1]:80, and more", "http://[::1]:80"},
