@@ -434,25 +434,69 @@ func deriveMISP(event mispEvent, out *DerivedDocument) (string, error) {
 }
 
 func addTextMentions(text string, out *DerivedDocument) {
+	var cves, cwes, ghsas []string
 	for _, raw := range cveMention.FindAllString(text, -1) {
 		if key := normalizeCVE(raw); key != "" {
 			addEntity(out, Entity{Kind: "cve", Key: key, Label: key})
+			cves = appendUnique(cves, key)
 		}
 	}
 	for _, raw := range cweMention.FindAllString(text, -1) {
 		if key := normalizeCWE(raw); key != "" {
 			addEntity(out, Entity{Kind: "cwe", Key: key, Label: key})
+			cwes = appendUnique(cwes, key)
 		}
 	}
 	for _, raw := range ghsaMention.FindAllString(text, -1) {
 		key := strings.ToUpper(raw)
 		addEntity(out, Entity{Kind: "ghsa", Key: key, Label: key})
+		ghsas = appendUnique(ghsas, key)
+	}
+	for _, cve := range cves {
+		for _, cwe := range cwes {
+			appendMentionLink(out, EntityLink{FromKind: "cve", FromKey: cve, Relation: "mentions", ToKind: "cwe", ToKey: cwe})
+		}
+		for _, ghsa := range ghsas {
+			appendMentionLink(out, EntityLink{FromKind: "cve", FromKey: cve, Relation: "mentions", ToKind: "ghsa", ToKey: ghsa})
+		}
+	}
+	if len(out.Entities) > 0 {
+		root := out.Entities[0]
+		if root.Kind != "cve" && root.Kind != "cwe" && root.Kind != "ghsa" {
+			for _, cve := range cves {
+				appendMentionLink(out, EntityLink{FromKind: root.Kind, FromKey: root.Key, Relation: "mentions", ToKind: "cve", ToKey: cve})
+			}
+			for _, cwe := range cwes {
+				appendMentionLink(out, EntityLink{FromKind: root.Kind, FromKey: root.Key, Relation: "mentions", ToKind: "cwe", ToKey: cwe})
+			}
+			for _, ghsa := range ghsas {
+				appendMentionLink(out, EntityLink{FromKind: root.Kind, FromKey: root.Key, Relation: "mentions", ToKind: "ghsa", ToKey: ghsa})
+			}
+		}
 	}
 	if out.Title == "" {
 		if parsed, err := url.Parse(out.Content); err == nil && parsed.IsAbs() {
 			out.Title = parsed.Host
 		}
 	}
+}
+
+func appendUnique(values []string, value string) []string {
+	for _, existing := range values {
+		if existing == value {
+			return values
+		}
+	}
+	return append(values, value)
+}
+
+func appendMentionLink(out *DerivedDocument, link EntityLink) {
+	for _, existing := range out.Links {
+		if existing.FromKind == link.FromKind && existing.FromKey == link.FromKey && existing.ToKind == link.ToKind && existing.ToKey == link.ToKey {
+			return
+		}
+	}
+	out.Links = append(out.Links, link)
 }
 
 func addEntity(out *DerivedDocument, entity Entity) {

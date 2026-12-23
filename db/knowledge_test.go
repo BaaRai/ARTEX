@@ -143,6 +143,37 @@ func TestKnowledgeBoundsLongIdentifiersAndFiltersGraphKind(t *testing.T) {
 	}
 }
 
+func TestKnowledgeGraphFindsCoMentionedCVEFromAnyActiveSource(t *testing.T) {
+	_, d := openScratch(t, "knowledge_graph_mentions")
+	ctx := context.Background()
+	store := d.Knowledge()
+	if err := store.EnsureSource(ctx, KnowledgeSource{Name: "advisories", Kind: "markdown", URL: "https://example.test/advisories", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	generation, err := store.BeginSync(ctx, "advisories")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := KnowledgeDocument{SourceName: "advisories", ExternalID: "advisory-1", Title: "CVE and weakness", Content: "CVE-2025-12345 relates to CWE-79."}
+	entities := []KnowledgeEntity{
+		{Kind: "cve", Key: "CVE-2025-12345", Label: "CVE-2025-12345"},
+		{Kind: "cwe", Key: "CWE-79", Label: "Cross-site scripting"},
+	}
+	if err := store.PutDocument(ctx, generation, doc, []KnowledgeChunk{{Ordinal: 0, Text: doc.Content}}, entities, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CompleteSync(ctx, "advisories", generation, ""); err != nil {
+		t.Fatal(err)
+	}
+	graph, err := store.Graph(ctx, "CWE-79", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(graph.Nodes) != 2 || len(graph.Edges) != 1 || graph.Edges[0].Relation != "mentions" {
+		t.Fatalf("centered co-mention graph = %#v, want CWE, CVE and their mention edge", graph)
+	}
+}
+
 func TestKnowledgeStartupRecoversOnlyStaleSyncRuns(t *testing.T) {
 	_, d := openScratch(t, "knowledge_recover_sync")
 	ctx := context.Background()

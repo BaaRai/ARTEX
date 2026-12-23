@@ -63,6 +63,9 @@ func TestDeriveProseFindsCVEAndCWEAndCapsChunks(t *testing.T) {
 	if !containsEntity(got.Entities, "cve", "CVE-2024-1234") || !containsEntity(got.Entities, "cwe", "CWE-79") {
 		t.Fatalf("identifier entities missing: %+v", got.Entities)
 	}
+	if !containsLink(got.Links, "cve", "CVE-2024-1234", "mentions", "cwe", "CWE-79") {
+		t.Fatalf("co-mentioned CVE/CWE relationship missing: %+v", got.Links)
+	}
 	if len(got.Chunks) < 2 {
 		t.Fatalf("chunks = %d, want at least 2", len(got.Chunks))
 	}

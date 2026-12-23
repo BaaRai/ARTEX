@@ -695,6 +695,22 @@ func (s *KnowledgeStore) Graph(ctx context.Context, center string, limit int, ki
 ), live_links AS (
  SELECT l.from_kind||':'||l.from_key AS src,l.to_kind||':'||l.to_key AS dst,l.relation
  FROM knowledge_entity_links l JOIN knowledge_sources s ON s.name=l.source_name AND s.active_generation=l.generation
+ UNION
+ SELECT DISTINCT 'cve:'||cve.entity_key,'cwe:'||cwe.entity_key,'mentions'
+ FROM knowledge_entity_documents cve
+ JOIN knowledge_entity_documents cwe ON cwe.source_name=cve.source_name AND cwe.generation=cve.generation AND cwe.document_id=cve.document_id
+ JOIN knowledge_sources s ON s.name=cve.source_name AND s.active_generation=cve.generation
+ WHERE $1<>'' AND cve.kind='cve' AND cwe.kind='cwe'
+   AND (upper(cwe.entity_key)=upper($1) OR upper('cwe:'||cwe.entity_key)=upper($1)
+     OR upper(cve.entity_key)=upper($1) OR upper('cve:'||cve.entity_key)=upper($1))
+ UNION
+ SELECT DISTINCT 'cve:'||cve.entity_key,'ghsa:'||ghsa.entity_key,'mentions'
+ FROM knowledge_entity_documents cve
+ JOIN knowledge_entity_documents ghsa ON ghsa.source_name=cve.source_name AND ghsa.generation=cve.generation AND ghsa.document_id=cve.document_id
+ JOIN knowledge_sources s ON s.name=cve.source_name AND s.active_generation=cve.generation
+ WHERE $1<>'' AND cve.kind='cve' AND ghsa.kind='ghsa'
+   AND (upper(ghsa.entity_key)=upper($1) OR upper('ghsa:'||ghsa.entity_key)=upper($1)
+     OR upper(cve.entity_key)=upper($1) OR upper('cve:'||cve.entity_key)=upper($1))
 ), picked_ids AS (
  SELECT id FROM current WHERE ($1='' AND id IN (
    SELECT c.id FROM current c LEFT JOIN live_links l ON c.id=l.src OR c.id=l.dst
