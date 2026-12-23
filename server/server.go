@@ -3702,7 +3702,7 @@ func (s *Server) intents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	limit := min(atoiDefault(q.Get("limit"), 300), 500)
+	limit := findingPaginationParam(q.Get("limit"), 300, 500)
 	// No paging params → preserve the legacy bare-array response so existing callers
 	// (and the poll) keep working unchanged.
 	if q.Get("before") == "" && q.Get("page") == "" {
