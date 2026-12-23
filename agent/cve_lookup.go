@@ -185,20 +185,22 @@ func (c *cveLookupClient) lookupVia(ctx context.Context, rawID, proxy, caCert st
 		}
 		return "", errors.New(message)
 	}
-	requestCtx, cancel := context.WithTimeout(ctx, cveLookupTimeout)
-	defer cancel()
 	if SandboxRequired() {
-		policy := SandboxEgressPolicy(requestCtx)
+		policyCtx, cancel := context.WithTimeout(ctx, cveLookupTimeout)
+		defer cancel()
+		policy := SandboxEgressPolicy(policyCtx)
 		if policy == nil {
 			return "", errors.New("CVE lookup blocked by task sandbox egress policy: missing task policy")
 		}
-		if err := policy.CheckURL(requestCtx, requestURL); err != nil {
+		if err := policy.CheckURL(policyCtx, requestURL); err != nil {
 			if errors.Is(err, sandbox.ErrEgressDNS) {
 				return "", errors.New("CVE lookup could not resolve the CISA Vulnrichment host")
 			}
 			return "", fmt.Errorf("CVE lookup blocked by task sandbox egress policy: %w", err)
 		}
 	}
+	requestCtx, cancel := context.WithTimeout(ctx, cveLookupTimeout)
+	defer cancel()
 	now := c.now()
 	c.mu.Lock()
 	if cached, ok := c.cache[id]; ok {
@@ -219,7 +221,7 @@ func (c *cveLookupClient) lookupVia(ctx context.Context, rawID, proxy, caCert st
 	if proxy != "" && caCert != "" && !SandboxRequired() {
 		proxy = RecordingProxyTaskURLFor(proxy, recordingProxyTaskID(ctx, nil), false)
 	}
-	requestClient, closeTransport, err := c.requestClient(ctx, proxy, caCert)
+	requestClient, closeTransport, err := c.requestClient(requestCtx, proxy, caCert)
 	if err != nil {
 		return "", err
 	}
@@ -241,7 +243,7 @@ func (c *cveLookupClient) lookupVia(ctx context.Context, rawID, proxy, caCert st
 			// response body is hidden by net/http, so re-check current task policy
 			// only for a CONNECT 403 and classify it only when that policy now denies
 			// the fixed origin. Other proxy failures remain ordinary upstream errors.
-			if SandboxRequired() && strings.Contains(err.Error(), "proxyconnect tcp") && strings.Contains(err.Error(), "403 Forbidden") {
+			if SandboxRequired() && strings.Contains(err.Error(), "proxyconnect tcp: Forbidden") {
 				if policy := SandboxEgressPolicy(request.Context()); policy != nil {
 					if policyErr := policy.CheckURL(request.Context(), requestURL); policyErr != nil {
 						if errors.Is(policyErr, sandbox.ErrEgressDNS) {
