@@ -5,6 +5,7 @@ import * as React from "react";
 import { TimerOffIcon } from "lucide-react";
 import { toast } from "sonner";
 
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -77,11 +78,7 @@ export function StagnationPanel({ task, onUpdated }: { task: Task; onUpdated: ()
         <CardTitle className="flex items-center gap-2 text-sm">
           <TimerOffIcon className="size-4" />
           {t("Stagnation stop")}
-          {stoppedByPolicy && (
-            <span className="rounded-md border border-amber-500/20 bg-amber-500/15 px-2 py-0.5 text-xs font-medium text-amber-600 dark:text-amber-400">
-              {t("This task was stopped by this policy")}
-            </span>
-          )}
+          {stoppedByPolicy && <Badge variant="outline">{t("This task was stopped by this policy")}</Badge>}
         </CardTitle>
         <CardDescription>
           {t(
@@ -119,7 +116,7 @@ export function StagnationPanel({ task, onUpdated }: { task: Task; onUpdated: ()
           </div>
         </div>
         {thresholdsMissing && (
-          <p className="text-xs text-destructive">
+          <p className="text-destructive text-xs">
             {t("Set at least one threshold, or turn the switch off; a policy with no threshold does nothing.")}
           </p>
         )}
