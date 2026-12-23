@@ -418,8 +418,11 @@ func redactDeceptionPath(p string) string {
 			continue
 		}
 		if prevLabel != "" && sensitiveParentSegments[prevLabel] && len(seg) >= 6 && !benignSubRouteActions[strings.ToLower(seg)] {
+			// The masked segment keeps announcing a value when its own name is a
+			// label too: /invite/recovery/<value> masks "recovery", and the value
+			// that follows it is still the credential the chain leads to.
 			parts[i] = "[redacted]"
-			prevLabel = ""
+			prevLabel = label
 			continue
 		}
 		prevLabel = label
