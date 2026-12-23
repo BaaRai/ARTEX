@@ -2,6 +2,8 @@ package db
 
 import (
 	"math"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -175,11 +177,10 @@ func TestWithConnectTimeout(t *testing.T) {
 		t.Fatalf("sub-second = %q, want %q", got, want)
 	}
 
-	// Key/value DSN form and an empty timeout are left as they are.
-	for _, d := range []string{"host=db.example port=5432 dbname=artex", ""} {
-		if got := withConnectTimeout(d, time.Minute); got != d {
-			t.Fatalf("withConnectTimeout(%q) = %q, want unchanged", d, got)
-		}
+	// An empty DSN is "everything from the environment": it has no pair to
+	// append and stays as it is. An empty timeout never adds a bound.
+	if got := withConnectTimeout("", time.Minute); got != "" {
+		t.Fatalf("withConnectTimeout(\"\") = %q, want unchanged", got)
 	}
 	if got := withConnectTimeout(dsn, 0); got != dsn {
 		t.Fatalf("zero timeout changed the DSN: %s", got)
@@ -187,5 +188,93 @@ func TestWithConnectTimeout(t *testing.T) {
 	// An overflowing timeout is dropped rather than written as a negative.
 	if got := withConnectTimeout(dsn, time.Duration(math.MaxInt64)); got != dsn {
 		t.Fatalf("max timeout changed the DSN: %s", got)
+	}
+}
+
+// A keyword/value DSN is a form the driver accepts, so it gets the same default
+// bound as the URL form: before this, ConnectTimeout stayed 0 and startup was
+// unbounded (#1874, maintainer review on #1966). An explicit connect_timeout,
+// PGCONNECT_TIMEOUT and a service file all still win.
+func TestWithConnectTimeoutKeywordValue(t *testing.T) {
+	// The ambient environment must not decide these cases.
+	for _, name := range []string{"PGCONNECT_TIMEOUT", "PGSERVICE", "PGSERVICEFILE"} {
+		t.Setenv(name, "")
+	}
+	const kv = "host=db.example port=5432 dbname=artex user=artex"
+	base := pgxConnIdentity{Host: "db.example", Port: 5432, Database: "artex", User: "artex"}
+
+	// Both DSN forms get the default bound.
+	for _, tc := range []struct {
+		name string
+		dsn  string
+		want string
+	}{
+		{"url", "postgres://artex:pw@db.example:5432/artex?sslmode=disable", "postgres://artex:pw@db.example:5432/artex?sslmode=disable&connect_timeout=60"},
+		{"keyword/value", kv, kv + " connect_timeout=60"},
+	} {
+		got := withConnectTimeout(tc.dsn, time.Minute)
+		if got != tc.want {
+			t.Fatalf("%s: withConnectTimeout(%q) = %q, want %q", tc.name, tc.dsn, got, tc.want)
+		}
+	}
+
+	// The space-separated pair is read by the driver as a real setting, and the
+	// pairs already present survive with their values (parsed, not text-matched:
+	// port is a uint16 and dbname becomes Database).
+	got := withConnectTimeout(kv, time.Minute)
+	assertPGXIdentity(t, got, base)
+	if cfg, err := pgx.ParseConfig(got); err != nil || cfg.ConnectTimeout != time.Minute {
+		t.Fatalf("keyword/value connect_timeout = %v (err %v), want 1m", cfg.ConnectTimeout, err)
+	}
+	// A trailing space is a pair boundary already: no second one is added.
+	if got, want := withConnectTimeout(kv+" ", time.Minute), kv+" connect_timeout=60"; got != want {
+		t.Fatalf("trailing-space keyword/value = %q, want %q", got, want)
+	}
+
+	// An explicit connect_timeout keeps its own value, wherever it sits.
+	for _, explicit := range []string{
+		kv + " connect_timeout=7",
+		"connect_timeout=7 " + kv,
+	} {
+		if got := withConnectTimeout(explicit, time.Minute); got != explicit {
+			t.Fatalf("explicit connect_timeout in %q rewritten: %q", explicit, got)
+		}
+		if cfg, err := pgx.ParseConfig(explicit); err != nil || cfg.ConnectTimeout != 7*time.Second {
+			t.Fatalf("explicit connect_timeout in %q = %v (err %v), want 7s", explicit, cfg.ConnectTimeout, err)
+		}
+	}
+
+	// PGCONNECT_TIMEOUT already bounds the connection; do not override it.
+	t.Setenv("PGCONNECT_TIMEOUT", "7")
+	if got := withConnectTimeout(kv, time.Minute); got != kv {
+		t.Fatalf("PGCONNECT_TIMEOUT=7 overridden for keyword/value: %q", got)
+	}
+	t.Setenv("PGCONNECT_TIMEOUT", "")
+
+	// A service file supplies the timeout through service=; that too wins. The
+	// file is a temp one, and PGSERVICEFILE points pgx at it.
+	serviceFile := filepath.Join(t.TempDir(), "pg_service.conf")
+	if err := os.WriteFile(serviceFile, []byte("[artex]\nhost=svc.example\nconnect_timeout=5\n"), 0o600); err != nil {
+		t.Fatalf("write service file: %v", err)
+	}
+	t.Setenv("PGSERVICEFILE", serviceFile)
+	const withService = "service=artex dbname=artex"
+	if got := withConnectTimeout(withService, time.Minute); got != withService {
+		t.Fatalf("service-supplied connect_timeout overridden: %q", got)
+	}
+	if cfg, err := pgx.ParseConfig(withService); err != nil || cfg.ConnectTimeout != 5*time.Second {
+		t.Fatalf("service connect_timeout = %v (err %v), want 5s", cfg.ConnectTimeout, err)
+	}
+	// Without a service the same DSN would be bounded, which is what makes the
+	// case above meaningful.
+	t.Setenv("PGSERVICEFILE", "")
+	if got, want := withConnectTimeout("dbname=artex", time.Minute), "dbname=artex connect_timeout=60"; got != want {
+		t.Fatalf("service-free keyword/value = %q, want %q", got, want)
+	}
+
+	// A string the driver rejects is left for Open to report.
+	const broken = "host=db.example port"
+	if got := withConnectTimeout(broken, time.Minute); got != broken {
+		t.Fatalf("malformed keyword/value rewritten: %q", got)
 	}
 }

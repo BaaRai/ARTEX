@@ -340,24 +340,55 @@ func pgxQueryStart(dsn string) int {
 	return -1
 }
 
-// withConnectTimeout appends connect_timeout to a postgres:// URL DSN when the
-// driver has no connect timeout of its own, so the driver bounds each connect.
+// withConnectTimeout appends connect_timeout to a DSN when the driver has no
+// connect timeout of its own, so the driver bounds each connect. Both DSN forms
+// the driver accepts are covered: a postgres:// URL and a PostgreSQL
+// keyword/value string (host=... port=... dbname=...), which an operator may
+// well use for a local or Unix-socket setup -- and which previously kept
+// ConnectTimeout at 0, leaving startup unbounded (the very hang #1874 fixes).
 //
 // The driver's parser is the source of truth. pgx.ParseConfig decides whether a
-// timeout is already in effect -- from the URL, PGCONNECT_TIMEOUT, or a service
-// file -- and such a DSN is returned unchanged; a DSN pgx rejects is returned
-// unchanged too, so Open reports the operator's own parse error. Only a
-// timeout-less DSN is touched, and then the parameter is appended to the query
-// located by pgxQueryStart: the rest of the string stays byte for byte, because
-// a decode-and-re-encode would reorder parameters (pgx is order-sensitive:
-// sslmode=disable&ssl=true would become ssl=true&sslmode=disable and enable
-// TLS), rewrite escapes (password=p%20w -> p+w), and drop ';' values. A
-// trailing '&' is joined instead of doubled, since pgx rejects the empty pair.
-// A key/value DSN is never touched: there is no URL query to extend.
+// timeout is already in effect -- from an explicit connect_timeout, from
+// PGCONNECT_TIMEOUT, or from a service file named by service= -- and such a DSN
+// is returned unchanged; a DSN pgx rejects is returned unchanged too, so Open
+// reports the operator's own parse error. Only a timeout-less DSN is touched.
+//
+// URL form: the parameter is appended to the query located by pgxQueryStart,
+// and the rest of the string stays byte for byte, because a decode-and-re-encode
+// would reorder parameters (pgx is order-sensitive: sslmode=disable&ssl=true
+// would become ssl=true&sslmode=disable and enable TLS), rewrite escapes
+// (password=p%20w -> p+w), and drop ';' values. A trailing '&' is joined instead
+// of doubled, since pgx rejects the empty pair.
+//
+// Keyword/value form: ' ' is the pair separator, so a single space-separated
+// connect_timeout=N is appended (pgconn's parseKeywordValueSettings trims the
+// whitespace before each pair, and a value runs to the next space, so an
+// appended pair is read exactly like a typed one). No separator is added when
+// the DSN already ends in whitespace, which keeps the pair boundary right and
+// avoids a doubled space.
 func withConnectTimeout(dsn string, timeout time.Duration) string {
 	secs := connectTimeoutSeconds(timeout)
-	if secs <= 0 || !strings.HasPrefix(dsn, "postgres://") && !strings.HasPrefix(dsn, "postgresql://") {
+	if secs <= 0 {
 		return dsn
+	}
+	isURL := strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://")
+	if !isURL && dsn == "" {
+		// An empty DSN is "take everything from the environment"; it is not a
+		// key/value string, and there is nothing to append a pair to.
+		return dsn
+	}
+	if !isURL {
+		// Key/value: no textual guard is needed, because pgx reports a
+		// connect_timeout carried by the string, PGCONNECT_TIMEOUT, or a
+		// service file. A malformed string is left to Open to report.
+		if cfg, err := pgx.ParseConfig(dsn); err != nil || cfg.ConnectTimeout != 0 {
+			return dsn
+		}
+		param := "connect_timeout=" + strconv.FormatInt(secs, 10)
+		if strings.HasSuffix(dsn, " ") || strings.HasSuffix(dsn, "\t") {
+			return dsn + param
+		}
+		return dsn + " " + param
 	}
 	at := pgxQueryStart(dsn)
 	rawQuery := ""
