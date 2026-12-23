@@ -2,6 +2,7 @@ package traffic
 
 import (
 	"bytes"
+	"compress/zlib"
 	"context"
 	"errors"
 	"io"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+
+	"github.com/andybalholm/brotli"
 )
 
 // A response body above maxInlineBody goes to the blob store and keeps only a
@@ -233,6 +236,26 @@ func TestReadSignalBlobPrefixReportsReadErrors(t *testing.T) {
 	gz := []byte(gzipBytes(t, string(plain)))
 	if out, ok := readSignalBlobPrefix(failing(gz[:len(gz)/2]), "gzip", signalMaxBodyParse); ok {
 		t.Errorf("gzip: ok=true after a read error (got %d bytes)", len(out))
+	}
+	var zl, br bytes.Buffer
+	zw := zlib.NewWriter(&zl)
+	if _, err := zw.Write(plain); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	bw := brotli.NewWriter(&br)
+	if _, err := bw.Write(plain); err != nil {
+		t.Fatal(err)
+	}
+	if err := bw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for enc, body := range map[string][]byte{"deflate": zl.Bytes(), "br": br.Bytes()} {
+		if out, ok := readSignalBlobPrefix(failing(body[:len(body)/2]), enc, signalMaxBodyParse); ok {
+			t.Errorf("%s: ok=true after a read error (got %d bytes)", enc, len(out))
+		}
 	}
 	// A healthy blob is still ok, and a truncated gzip body without a storage
 	// error stays ok: that is a property of the data, not of the storage.
