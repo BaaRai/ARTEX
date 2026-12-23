@@ -427,6 +427,21 @@ func (d *DB) AppendTaskArchiveWarning(id int64, warning string) error {
 	return err
 }
 
+// TaskArchiveIDForTask returns the current archive row id for a task, or 0 when
+// the task has none. A re-archive replaces the row in place, so an id that is
+// not the one a staging journal names means a newer archive owns the task.
+func (d *DB) TaskArchiveIDForTask(taskID int64) (int64, error) {
+	var id int64
+	err := d.QueryRow(`SELECT id FROM task_archives WHERE task_id=$1`, taskID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return id, nil
+}
+
 // TaskArchiveOutcome is the durable state used to resolve a lost reply after
 // an archive worker changes metadata and before it removes either file copy.
 type TaskArchiveOutcome struct {
