@@ -392,7 +392,80 @@ export type TaskJepaView = {
 
 type ProfileReload = { active_profile_reload?: "applied" | "inactive" | "failed" };
 
+export type KnowledgeSource = {
+  name: string;
+  kind: string;
+  url: string;
+  license_note?: string;
+  schedule?: string;
+  enabled: boolean;
+  active_generation?: string;
+  last_sync_state?: string;
+  last_sync_error?: string;
+  last_sync_at?: string;
+  document_count: number;
+  chunk_count: number;
+  enrichment_count: number;
+};
+export type KnowledgeSearchResult = {
+  document_id: string;
+  title: string;
+  source: string;
+  url: string;
+  updated_at: string;
+  match: string;
+  snippet: string;
+};
+export type KnowledgeGraph = {
+  nodes: { id: string; kind: string; key: string; label: string; source: string; url?: string }[];
+  edges: { id: string; source: string; target: string; relation: string }[];
+};
+export type KnowledgeEmbeddingSettings = {
+  enabled: boolean;
+  url: string;
+  model: string;
+  api_key_configured: boolean;
+  vector_available: boolean;
+  storage_backend: string;
+  dimensions: number;
+};
+export type KnowledgeAssetMatch = {
+  document_id: string;
+  cve: string;
+  source: string;
+  url: string;
+  matched_value: string;
+  confidence: number;
+  status: "suggested" | "dismissed" | "confirmed";
+};
+
 export const api = {
+  knowledgeSources: () => get<{ sources: KnowledgeSource[] }>("/knowledge/sources"),
+  knowledgeSetSourceEnabled: (name: string, enabled: boolean) =>
+    patch<{ enabled: boolean }>(`/knowledge/sources/${encodeURIComponent(name)}`, { enabled }),
+  knowledgeSync: (name: string) =>
+    post<{ status: string; source: string }>(`/knowledge/sources/${encodeURIComponent(name)}/sync`, {}),
+  knowledgeSyncAll: () => post<{ status: string; sources: number }>("/knowledge/sync", {}),
+  knowledgeSearch: (query: string, source = "") =>
+    get<{ results: KnowledgeSearchResult[]; mode: string }>(
+      `/knowledge/search?q=${encodeURIComponent(query)}&source=${encodeURIComponent(source)}`,
+    ),
+  knowledgeGraph: (center = "", limit = 120, kind = "") =>
+    get<KnowledgeGraph>(
+      `/knowledge/graph?center=${encodeURIComponent(center)}&limit=${encodeURIComponent(String(limit))}&kind=${encodeURIComponent(kind)}`,
+    ),
+  knowledgeEmbeddingSettings: () => get<KnowledgeEmbeddingSettings>("/knowledge/embedding"),
+  saveKnowledgeEmbeddingSettings: (input: {
+    enabled: boolean;
+    url: string;
+    model: string;
+    api_key?: string;
+    clear_api_key?: boolean;
+  }) => patch<KnowledgeEmbeddingSettings>("/knowledge/embedding", input),
+  testKnowledgeEmbedding: (input: { url: string; model: string; api_key?: string }) =>
+    post<{ ok: boolean; model: string; dimensions: number }>("/knowledge/embedding/test", input),
+  backfillKnowledgeEmbeddings: () => post<{ status: string }>("/knowledge/embedding/backfill", {}),
+  knowledgeAssetMatches: (assetId: number) => get<{ matches: KnowledgeAssetMatch[] }>(`/knowledge/assets/${assetId}`),
   previewLLMPolicy: (input: LLMPolicyInput) => post<LLMCachePolicy>("/llm/policy", input),
   // Backend application version (injected via ldflags at release, default "dev").
   // build.commit fills in the source revision for local builds, so the top bar

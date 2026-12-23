@@ -9,7 +9,7 @@ x-logging: &default-logging
 
 services:
   postgres:
-    image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+    image: pgvector/pgvector:0.8.7-pg16-trixie@sha256:c28c0b700f3f1b5eec14082b31ad6e7c8a566d14386323609c615315e7c0ffc8
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-artex}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Please set POSTGRES_PASSWORD in .env}
@@ -92,6 +92,11 @@ services:
       ARTEX_LLM_PROXY: ${ARTEX_LLM_PROXY:-}
       # Exact host:port list the model-list fetch may reach on private addresses (e.g. host.docker.internal:11434 for Ollama).
       ARTEX_LLM_PRIVATE_ENDPOINTS: ${ARTEX_LLM_PRIVATE_ENDPOINTS:-}
+      # Optional OpenAI-compatible embeddings endpoint, e.g. Ollama at
+      # http://host.docker.internal:11434/v1 with all-minilm (384 dimensions).
+      ARTEX_KNOWLEDGE_EMBEDDING_URL: ${ARTEX_KNOWLEDGE_EMBEDDING_URL:-}
+      ARTEX_KNOWLEDGE_EMBEDDING_MODEL: ${ARTEX_KNOWLEDGE_EMBEDDING_MODEL:-}
+      ARTEX_KNOWLEDGE_EMBEDDING_API_KEY: ${ARTEX_KNOWLEDGE_EMBEDDING_API_KEY:-}
       ARTEX_NOTIFY_PRIVATE_ENDPOINTS: ${ARTEX_NOTIFY_PRIVATE_ENDPOINTS:-}
       ARTEX_ADB_ENDPOINTS: ${ARTEX_ADB_ENDPOINTS:-}
       ARTEX_ADB_SERIAL: ${ARTEX_ADB_SERIAL:-}

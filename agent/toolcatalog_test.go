@@ -34,6 +34,19 @@ func TestBuiltinToolSeeds(t *testing.T) {
 	if !ok || !hasWorker {
 		t.Errorf("record_fact agents = %v, want to include worker", rf.Agents)
 	}
+	if ks, ok := byKey["knowledge_search"]; !ok {
+		t.Error("knowledge_search is not seeded")
+	} else {
+		bound := map[string]bool{}
+		for _, agentKey := range ks.Agents {
+			bound[agentKey] = true
+		}
+		for _, agentKey := range []string{"worker", "planner", "pentest"} {
+			if !bound[agentKey] {
+				t.Errorf("knowledge_search bindings = %v, missing %s", ks.Agents, agentKey)
+			}
+		}
+	}
 	// add_task_scope is bound to the planner (deliberate scope widening).
 	if ts, ok := byKey["add_task_scope"]; !ok || len(ts.Agents) == 0 {
 		t.Errorf("add_task_scope not seeded / has no agent binding: %v", ts.Agents)

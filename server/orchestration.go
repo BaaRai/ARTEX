@@ -173,6 +173,10 @@ func (s *Server) delegateToTask(ctx context.Context, in json.RawMessage, pick fu
 	delete(m, "task_id")
 	inner, _ := json.Marshal(m)
 	tsx := agent.NewToolSet(t.Store, "orchestrator")
+	tsx.SetKnowledgeEmbedder(s.knowledgeEmbedder)
+	if taskID, err := parseTaskID(t.ID); err == nil {
+		tsx.SetTaskID(taskID)
+	}
 	if s.m.Assets() != nil {
 		tsx.SetAssetStore(s.m.Assets(), s.m.Assets().Companies())
 	}
@@ -193,6 +197,10 @@ func (s *Server) buildDomainReg() map[string]actool.CoreTool {
 		reg = make(map[string]actool.CoreTool)
 	}
 	ts := agent.NewToolSet(nil, "")
+	ts.SetKnowledgeStore(s.m.PG().Knowledge())
+	ts.SetKnowledgeEmbedder(s.knowledgeEmbedder)
+	ks := ts.KnowledgeSearchTool()
+	reg[ks.Name()] = ks
 	sg := ts.SetGoalsTool()
 	reg["set_goals"] = wrTool("set_goals", sg.Description(), sg.InputSchema(), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 		return s.delegateToTask(ctx, in, (*agent.ToolSet).SetGoalsTool)
@@ -630,6 +638,7 @@ func (s *Server) seedOrchestrationTools() {
 	s.seedWorkerReadToolsUnbind()  // list_facts/list_companies/list_worker_traces unbound from worker's defaults (one-time)
 	s.seedWorkerReadbackRebind()   // repairs an old migration's wrong removal: re-binds search_all_worker_traces/get_worker_trace/node_detail back onto worker (one-time)
 	s.seedTaskCredentialBindings() // save/list_task_credential onto worker + pentest (one-time, #3)
+	s.seedPentestKnowledgeBinding()
 	s.healListTaskCredentialsSchema()
 	s.seedAutoReportFindingBinding()
 	s.unbindGoalMetDefault()
@@ -1171,6 +1180,20 @@ func (s *Server) seedTaskCredentialBindings() {
 			log.Printf("[%s] task-credential default binding failed: %v", agentKey, err)
 			return // flag not set; retried on next startup
 		}
+	}
+	_ = s.m.pg.SetSetting(flag, "true")
+}
+
+// seedPentestKnowledgeBinding brings existing installations in line with the
+// fresh-install pentest defaults while preserving later operator changes.
+func (s *Server) seedPentestKnowledgeBinding() {
+	const flag = "pentest_knowledge_search_binding_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	if err := s.m.pg.AddAgentToToolBinding("pentest", []string{"knowledge_search"}); err != nil {
+		log.Printf("[pentest] knowledge_search default binding failed: %v", err)
+		return
 	}
 	_ = s.m.pg.SetSetting(flag, "true")
 }

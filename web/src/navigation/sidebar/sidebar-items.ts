@@ -103,6 +103,7 @@ export const sidebarItems: NavGroup[] = [
       { id: "agents", title: t("Agent"), url: "/system/agents", icon: Bot },
       { id: "skills", title: t("Skill"), url: "/system/skills", icon: Sparkles },
       { id: "tools", title: t("Tools"), url: "/system/tools", icon: Wrench },
+      { id: "knowledge", title: t("Knowledge"), url: "/system/knowledge", icon: Network },
       { id: "mcp", title: t("MCP"), url: "/system/mcp", icon: Plug },
     ],
   },

@@ -861,6 +861,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	window := workerRuntime.CompactionWindow()
 	wk := agent.NewWorker(workerRuntime, "task-router", s.m.dir, tx, window, s.agentMaxTurns("worker"))
 	wk.SetFindingRecorder(s.taskFindingRecorder())
+	wk.SetKnowledgeEmbedder(s.knowledgeEmbedder)
 	wk.SetTriageClient(s.triageClient()) // advisory dedup on report_finding (nil = off)
 	s.applyTriageThreshold()             // stored suppression threshold (cheap, idempotent)
 	wk.SetCompactionWindowResolver(workerRuntime.CompactionWindow)
@@ -882,6 +883,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	// bounds one intent: Planner.Plan turns it into MaxDuration (plus the round
 	// context deadline), so a stalled provider cannot hang a round forever.
 	pl.SetRunTimeout(time.Duration(s.agentRunSeconds("planner")) * time.Second)
+	pl.SetKnowledgeEmbedder(s.knowledgeEmbedder)
 	pl.SetFindingRecorder(s.taskFindingRecorder())
 	pl.SetTriageClient(s.triageClient()) // the planner registers findings too (wrap-up paths)
 	pl.SetCompactionWindowResolver(plannerRuntime.CompactionWindow)

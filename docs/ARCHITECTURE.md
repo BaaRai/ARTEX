@@ -18,6 +18,12 @@ Anchors tie a finding to the assets that justify it (`db/finding_assets.go`). Tr
 snapshots are archived separately and referenced from findings
 (`db/finding_traffic.go`, `db/finding_traffic_archive.go`, `traffic/archive.go`).
 
+Security knowledge is a third, global reference graph in `knowledge_*` tables. It stores
+versioned ATT&CK, WSTG, CWE, CISA KEV and EPSS records separately from task observations.
+The planner, workers and main agent can use `knowledge_search`, which runs exact-ID and
+PostgreSQL full-text search without an embedding model. Knowledge may guide a test, but
+does not prove that an ARTEX target is vulnerable. The operator page is `/system/knowledge`.
+
 `db.Open` executes the idempotent `schema.sql` on every startup, then applies pending
 numbered migrations from `db/migrations/*.sql`, recording name + SHA-256 in
 `schema_migrations`. A published migration is never edited; fix forward with a new one.

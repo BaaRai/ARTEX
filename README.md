@@ -1185,6 +1185,14 @@ backend (with the Next.js UI embedded) + PostgreSQL. Agent capabilities come fro
 mechanisms: **process-level information exchange between workers** and the **planner's multi-round
 shared todolist**.
 
+ARTEX includes a PostgreSQL security knowledge feature with embedded ATT&CK/WSTG/CWE,
+daily KEV/EPSS, and a sequential sync worker for the larger Framework corpus. The Knowledge
+page can sync every registered source, including multi-gigabyte archives, while `artex-ingest`
+remains available for staged data. Retrieval fuses exact IDs and full text with Hilbert/CWE hierarchy
+neighbors and optional local pgvector embeddings. Embeddings are not required. The Knowledge
+page includes source status and an interactive graph; advisory matches remain research context
+until reproducible target evidence exists. See [the knowledge design and operating notes](docs/KNOWLEDGE_INTELLIGENCE.md).
+
 ```mermaid
 flowchart TB
   subgraph FE["Frontend Next.js (go:embed embedded single binary)"]
