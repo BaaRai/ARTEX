@@ -139,6 +139,82 @@ func TestTrafficSignalsRescanAfterBlobRestored(t *testing.T) {
 	}
 }
 
+// An unavailable blob keeps the report out of the cache even when the
+// exchange has no inline preview to fall back on, so the body is scanned once
+// the blob is back.
+func TestTrafficSignalsRescanAfterBlobRestoredWithoutPreview(t *testing.T) {
+	tr, _ := openTraffic(t)
+	const aws = "AKIAIOSFODNN7NOPREVW"
+	body := `var k="` + aws + `";` + "\n" + strings.Repeat("/* pad */\n", (maxInlineBody/10)+100)
+	if err := tr.RecordExternal(ExternalExchange{
+		Method:          "GET",
+		URL:             "https://nopreview.example.test/static/app.js",
+		Status:          200,
+		ResponseHeaders: map[string]string{"Content-Type": "application/javascript"},
+		ResponseBody:    body,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// An imported exchange may carry a blob reference with no preview.
+	if _, err := tr.db.Exec(`UPDATE exchange_bodies SET resp_body = X'' WHERE resp_blob IS NOT NULL`); err != nil {
+		t.Fatal(err)
+	}
+	blobs := filepath.Join(tr.dir, "_blobs")
+	moved := blobs + ".moved"
+	if err := os.Rename(blobs, moved); err != nil {
+		t.Fatal(err)
+	}
+	hasKey := func() bool {
+		rep, err := tr.Signals(context.Background(), "nopreview.example.test", 50)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range rep.Signals {
+			if s.Kind == "secret_leak" && s.Param == "aws_access_key" {
+				return true
+			}
+		}
+		return false
+	}
+	if hasKey() {
+		t.Fatal("key found with the blob missing and no preview")
+	}
+	if err := os.Rename(moved, blobs); err != nil {
+		t.Fatal(err)
+	}
+	if !hasKey() {
+		t.Error("no aws_access_key secret_leak signal after the blob was restored; the no-preview report was served from the cache")
+	}
+}
+
+// A healthy blob whose Content-Encoding the scanner cannot decode is a
+// permanent condition, not a storage fallback: the report stays cacheable.
+func TestTrafficSignalsCacheUnsupportedEncodingSpill(t *testing.T) {
+	tr, _ := openTraffic(t)
+	if err := tr.RecordExternal(ExternalExchange{
+		Method:          "GET",
+		URL:             "https://zstd.example.test/static/app.js",
+		Status:          200,
+		ResponseHeaders: map[string]string{"Content-Type": "application/javascript", "Content-Encoding": "zstd"},
+		ResponseBody:    pseudoRandomText(maxInlineBody * 2),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var blobs int
+	if err := tr.db.QueryRow(`SELECT COUNT(*) FROM exchange_bodies WHERE resp_blob IS NOT NULL`).Scan(&blobs); err != nil || blobs != 1 {
+		t.Fatalf("fixture not spilled: blobs=%d err=%v", blobs, err)
+	}
+	if _, err := tr.Signals(context.Background(), "zstd.example.test", 50); err != nil {
+		t.Fatal(err)
+	}
+	tr.sigCacheMu.Lock()
+	cached := len(tr.sigCache)
+	tr.sigCacheMu.Unlock()
+	if cached != 1 {
+		t.Errorf("report for a healthy blob with an unsupported encoding was not cached (entries=%d)", cached)
+	}
+}
+
 // pseudoRandomText returns n printable bytes that gzip cannot shrink much.
 func pseudoRandomText(n int) string {
 	const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/"
