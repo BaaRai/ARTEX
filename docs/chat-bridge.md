@@ -102,10 +102,13 @@ to show the outcome and the buttons are removed.
   message is edited and the buttons are removed. After that, decide in ARTEX.
 - In a group or server channel, only allowed users can press; anyone else gets a notice with their
   user ID. A group or server channel with no allowed users gets no approval requests.
-- Requests are looked for every few seconds while the bot is on.
+- Requests are looked for every few seconds while the bot is on. When a send fails before a
+  message id is stored, the request is retried on the same connection.
 
 On Discord, the notice for a refused or expired press is an ephemeral message only the pressing
-user sees. Telegram shows the same notice as a callback toast.
+user sees. Telegram shows the same notice as a callback toast. If a save replaces the
+configuration while a polled batch is in flight, the old batch is dropped instead of routed; a
+Discord user whose acknowledged press was in that batch gets an ephemeral notice to press again.
 
 ### Text excerpts
 

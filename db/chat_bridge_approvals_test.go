@@ -183,6 +183,96 @@ func TestChatBridgeApprovalRepushAfterConnectionChange(t *testing.T) {
 	}
 }
 
+func TestChatBridgeApprovalRetryAfterSendFailure(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	ctx := context.Background()
+	const kind = "t-bridge-approval-retry"
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM chat_bridges WHERE kind=$1`, kind) })
+	if _, err := d.SaveChatBridge(ctx, &ChatBridge{Kind: kind, Enabled: true, AllowedChats: []string{"100"}}, false); err != nil {
+		t.Fatal(err)
+	}
+	task, err := d.CreateTask("chat bridge approval retry", "", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	if err := d.SetChatBridgeTask(ctx, kind, "100", "private", task.ID); err != nil {
+		t.Fatal(err)
+	}
+	newPending := func() int64 {
+		t.Helper()
+		id, err := d.CreateInterceptPending(0, 0, strconv.FormatInt(task.ID, 10), "worker-1", "bash", []byte(`{}`), "ask")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM intercept_pending WHERE id=$1`, id) })
+		return id
+	}
+
+	pending := newPending()
+	expires := time.Now().Add(time.Hour)
+	id, created, err := d.CreateChatBridgeApproval(ctx, kind, "100", pending, "old-hash", "old text", "conn", expires)
+	if err != nil || !created {
+		t.Fatalf("create = id %d created %v err %v", id, created, err)
+	}
+	if ok, err := d.CloseChatBridgeApproval(ctx, id, "send-failed"); err != nil || !ok {
+		t.Fatalf("close failed send = %v %v", ok, err)
+	}
+	// No message id was stored, so the same connection may retry it.
+	got, err := d.ChatBridgeApprovalsToPush(ctx, kind, []string{"100"}, false, "conn", false, 10)
+	if err != nil || len(got) != 1 || got[0].PendingID != pending {
+		t.Fatalf("to push after failed send = %+v %v", got, err)
+	}
+	retryID, retried, err := d.RetryChatBridgeApproval(ctx, kind, "100", pending, "conn", "new-hash", "new text", false, expires)
+	if err != nil || !retried || retryID != id {
+		t.Fatalf("retry = id %d retried %v err %v, want id %d", retryID, retried, err, id)
+	}
+	var nonce, text, messageID string
+	var open bool
+	if err := d.QueryRow(`SELECT nonce_hash, message_text, message_id, closed_at IS NULL FROM chat_bridge_approvals WHERE id=$1`, id).Scan(&nonce, &text, &messageID, &open); err != nil {
+		t.Fatal(err)
+	}
+	if !open || nonce != "new-hash" || text != "new text" || messageID != "" {
+		t.Fatalf("reopened row: open=%v nonce=%q text=%q message=%q", open, nonce, text, messageID)
+	}
+	if got, _ := d.ChatBridgeApprovalsToPush(ctx, kind, []string{"100"}, false, "conn", false, 10); len(got) != 0 {
+		t.Fatalf("open retry did not deduplicate: %+v", got)
+	}
+	// A normal closure remains a tombstone on this connection.
+	if ok, err := d.CloseChatBridgeApproval(ctx, id, "expired"); err != nil || !ok {
+		t.Fatalf("close retry = %v %v", ok, err)
+	}
+	if got, _ := d.ChatBridgeApprovalsToPush(ctx, kind, []string{"100"}, false, "conn", false, 10); len(got) != 0 {
+		t.Fatalf("expired retry was pushed again: %+v", got)
+	}
+
+	// A failed row belongs to its connection; a replacement must not reopen
+	// it, even though the replacement may create its own push.
+	other := newPending()
+	otherID, _, err := d.CreateChatBridgeApproval(ctx, kind, "100", other, "other-hash", "other text", "old-conn", expires)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := d.CloseChatBridgeApproval(ctx, otherID, "send-failed"); err != nil || !ok {
+		t.Fatalf("close other connection = %v %v", ok, err)
+	}
+	if retryID, retried, err := d.RetryChatBridgeApproval(ctx, kind, "100", other, "new-conn", "replacement-hash", "replacement", false, expires); err != nil || retried || retryID != 0 {
+		t.Fatalf("cross-connection retry = id %d retried %v err %v", retryID, retried, err)
+	}
+	got, err = d.ChatBridgeApprovalsToPush(ctx, kind, []string{"100"}, false, "new-conn", false, 10)
+	foundOther := false
+	for _, p := range got {
+		foundOther = foundOther || p.PendingID == other
+	}
+	if err != nil || !foundOther {
+		t.Fatalf("replacement push after failed old connection = %+v %v", got, err)
+	}
+}
+
 func TestChatBridgeApprovalsToClose(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {

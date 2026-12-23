@@ -25,9 +25,15 @@ type fakeBridgeTransport struct {
 	identity int
 	// buttons are the messages sent with buttons, edits the edited texts by
 	// message id, toasts the answers to button presses.
-	buttons []fakeButtonMessage
-	edits   map[string]string
-	toasts  []string
+	buttons       []fakeButtonMessage
+	edits         map[string]string
+	toasts        []string
+	sendButtonErr error
+	// callbackIDs and answerTokens record discarded-press notifications;
+	// calls records their order relative to pending-batch disposal.
+	callbackIDs  []string
+	answerTokens []string
+	calls        []string
 	// pendingDiscards counts PendingDiscarder calls after a config-version race.
 	pendingDiscards int
 }
@@ -75,6 +81,9 @@ func (f *fakeBridgeTransport) Send(_ context.Context, _ map[string]any, chatID, 
 func (f *fakeBridgeTransport) SendButtons(_ context.Context, _ map[string]any, chatID, text string, rows [][]chatbridge.Button) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.sendButtonErr != nil {
+		return "", f.sendButtonErr
+	}
 	id := strconv.Itoa(1000 + len(f.buttons))
 	f.buttons = append(f.buttons, fakeButtonMessage{chatID: chatID, messageID: id, text: text, rows: rows})
 	return id, nil
@@ -88,16 +97,21 @@ func (f *fakeBridgeTransport) EditText(_ context.Context, _ map[string]any, _, m
 	f.edits[messageID] = text
 	return nil
 }
-func (f *fakeBridgeTransport) AnswerCallback(_ context.Context, _ map[string]any, _, text string) error {
+func (f *fakeBridgeTransport) AnswerCallback(_ context.Context, cfg map[string]any, callbackID, text string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.toasts = append(f.toasts, text)
+	f.callbackIDs = append(f.callbackIDs, callbackID)
+	token, _ := cfg["bot_token"].(string)
+	f.answerTokens = append(f.answerTokens, token)
+	f.calls = append(f.calls, "answer")
 	return nil
 }
 func (f *fakeBridgeTransport) DiscardPending() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.pendingDiscards++
+	f.calls = append(f.calls, "discard")
 }
 
 func bridgeTestDB(t *testing.T) *db.DB {
@@ -241,16 +255,66 @@ func TestChatBridgeRunnerStep(t *testing.T) {
 // saveDuringPoll saves the row while the poll is "in flight".
 type saveDuringPoll struct {
 	*fakeBridgeTransport
-	pg    *db.DB
-	saved *db.ChatBridge
+	pg          *db.DB
+	saved       *db.ChatBridge
+	replacement json.RawMessage
 }
 
 func (s *saveDuringPoll) Poll(ctx context.Context, cfg map[string]any, offset int64) ([]chatbridge.Update, error) {
 	out, err := s.fakeBridgeTransport.Poll(ctx, cfg, offset)
-	if _, serr := s.pg.SaveChatBridge(ctx, &db.ChatBridge{Kind: fakeBridgeKind, Enabled: true, Config: s.saved.Config, AllowedChats: s.saved.AllowedChats}, false); serr != nil {
+	replacement := s.saved.Config
+	if s.replacement != nil {
+		replacement = s.replacement
+	}
+	if _, serr := s.pg.SaveChatBridge(ctx, &db.ChatBridge{Kind: fakeBridgeKind, Enabled: true, Config: replacement, AllowedChats: s.saved.AllowedChats}, false); serr != nil {
 		return nil, serr
 	}
 	return out, err
+}
+
+func TestChatBridgeRunnerNotifiesDiscardedCallback(t *testing.T) {
+	pg := bridgeTestDB(t)
+	ctx := context.Background()
+	fake := &fakeBridgeTransport{}
+	r := newChatBridgeRunner(pg)
+	saved, err := pg.SaveChatBridge(ctx, &db.ChatBridge{
+		Kind: fakeBridgeKind, Enabled: true,
+		Config:       json.RawMessage(`{"bot_token":"old"}`),
+		AllowedChats: []string{"100"},
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake.updates = []chatbridge.Update{
+		{ID: 40, ChatType: chatbridge.ChatTypePrivate, ChatID: "100", UserID: "7", CallbackID: "deferred-press"},
+		{ID: 41, ChatType: chatbridge.ChatTypePrivate, ChatID: "100", UserID: "7", Text: "/whoami", Date: time.Now()},
+	}
+	r.transport = func(kind string) (chatbridge.Transport, bool) {
+		return &saveDuringPoll{
+			fakeBridgeTransport: fake,
+			pg:                  pg,
+			saved:               saved,
+			replacement:         json.RawMessage(`{"bot_token":"new"}`),
+		}, true
+	}
+	if wait := r.step(ctx, fakeBridgeKind); wait != 0 {
+		t.Fatalf("wait = %v, status %+v", wait, r.Status(fakeBridgeKind))
+	}
+	if len(fake.callbackIDs) != 1 || fake.callbackIDs[0] != "deferred-press" {
+		t.Fatalf("discarded callback notices = %v", fake.callbackIDs)
+	}
+	if len(fake.answerTokens) != 1 || fake.answerTokens[0] != "old" {
+		t.Fatalf("notification used config tokens %v, want the poll's old token", fake.answerTokens)
+	}
+	if len(fake.toasts) != 1 || !strings.Contains(fake.toasts[0], "reconfigured") {
+		t.Fatalf("discarded callback notice = %q", fake.toasts)
+	}
+	if len(fake.calls) != 2 || fake.calls[0] != "answer" || fake.calls[1] != "discard" {
+		t.Fatalf("notification/discard order = %v", fake.calls)
+	}
+	if len(fake.sent["100"]) != 0 {
+		t.Fatalf("discarded batch was routed: %q", fake.sent["100"])
+	}
 }
 
 func TestChatBridgeRunnerStopsSessionsOnExit(t *testing.T) {

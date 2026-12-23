@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 	"sync"
@@ -381,6 +382,66 @@ func TestChatBridgeApprovalCleanupAfterConnectionChange(t *testing.T) {
 	}
 }
 
+func TestChatBridgeApprovalRetriesFailedSendOnSameConnection(t *testing.T) {
+	s, task, fake := bridgeCommandServer(t)
+	ctx := context.Background()
+	pg := s.m.PG()
+	tid, _ := strconv.ParseInt(task.ID, 10, 64)
+	if _, err := pg.SaveChatBridge(ctx, &db.ChatBridge{
+		Kind: fakeBridgeKind, Enabled: true,
+		Config:       json.RawMessage(`{"bot_token":"x"}`),
+		AllowedChats: []string{"100"},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := pg.SetChatBridgeTask(ctx, fakeBridgeKind, "100", chatbridge.ChatTypePrivate, tid); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := pg.CreateInterceptPending(0, 0, task.ID, "worker-1", "bash", []byte(`{"command":"id"}`), "rule says ask")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = pg.Exec(`DELETE FROM intercept_pending WHERE id=$1`, pending) })
+
+	fake.sendButtonErr = errors.New("chat unavailable")
+	s.chatBridgeApprovalTick(ctx, fakeBridgeKind)
+	if len(fake.buttons) != 0 {
+		t.Fatalf("failed send delivered buttons: %+v", fake.buttons)
+	}
+	var id int64
+	var closedBy, messageID, nonceHash string
+	if err := pg.QueryRow(`SELECT id, closed_by, message_id, nonce_hash FROM chat_bridge_approvals WHERE pending_id=$1`, pending).Scan(&id, &closedBy, &messageID, &nonceHash); err != nil {
+		t.Fatal(err)
+	}
+	if closedBy != "send-failed" || messageID != "" {
+		t.Fatalf("failed send row: closed_by=%q message_id=%q", closedBy, messageID)
+	}
+
+	// Restoring the same connection must make the still-pending request
+	// deliverable, reusing the failed row rather than adding one per tick.
+	fake.sendButtonErr = nil
+	s.chatBridgeApprovalTick(ctx, fakeBridgeKind)
+	if len(fake.buttons) != 1 || fake.buttons[0].chatID != "100" {
+		t.Fatalf("pushes after recovery = %+v, want one to chat 100", fake.buttons)
+	}
+	var retryID int64
+	var retryNonce, storedMessageID string
+	var open bool
+	if err := pg.QueryRow(`SELECT id, nonce_hash, message_id, closed_at IS NULL FROM chat_bridge_approvals WHERE pending_id=$1`, pending).Scan(&retryID, &retryNonce, &storedMessageID, &open); err != nil {
+		t.Fatal(err)
+	}
+	if retryID != id || !open || storedMessageID != fake.buttons[0].messageID {
+		t.Fatalf("retry row id=%d open=%v message=%q, want reused id=%d with message %q", retryID, open, storedMessageID, id, fake.buttons[0].messageID)
+	}
+	if retryNonce == nonceHash {
+		t.Fatal("retry reused the nonce of the failed send")
+	}
+	var rows int
+	if err := pg.QueryRow(`SELECT COUNT(*) FROM chat_bridge_approvals WHERE pending_id=$1`, pending).Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("approval rows = %d, err=%v; want the failed row reused", rows, err)
+	}
+}
+
 func TestChatBridgeApprovalMessageStoreFailureRemovesButtons(t *testing.T) {
 	s, task, fake := bridgeCommandServer(t)
 	ctx := context.Background()
@@ -422,6 +483,23 @@ func TestChatBridgeApprovalMessageStoreFailureRemovesButtons(t *testing.T) {
 	var closedBy string
 	if err := pg.QueryRow(`SELECT closed_by FROM chat_bridge_approvals WHERE pending_id=$1`, pending).Scan(&closedBy); err != nil || closedBy != "send-failed" {
 		t.Fatalf("closed_by = %q err=%v, want send-failed", closedBy, err)
+	}
+	// Once the database recovers, the failed row is reused on the next tick,
+	// so the request is delivered again instead of remaining a tombstone.
+	if _, err := pg.Exec(`DROP TRIGGER IF EXISTS ` + trigger + ` ON chat_bridge_approvals`); err != nil {
+		t.Fatal(err)
+	}
+	s.chatBridgeApprovalTick(ctx, fakeBridgeKind)
+	if len(fake.buttons) != 2 {
+		t.Fatalf("pushes after message-id store recovery = %d, want a retry", len(fake.buttons))
+	}
+	var open bool
+	var storedMessageID string
+	if err := pg.QueryRow(`SELECT closed_at IS NULL, message_id FROM chat_bridge_approvals WHERE pending_id=$1`, pending).Scan(&open, &storedMessageID); err != nil {
+		t.Fatal(err)
+	}
+	if !open || storedMessageID != fake.buttons[1].messageID {
+		t.Fatalf("retry row open=%v message=%q, want message %q", open, storedMessageID, fake.buttons[1].messageID)
 	}
 }
 

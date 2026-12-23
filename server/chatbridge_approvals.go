@@ -133,13 +133,26 @@ func (s *Server) pushChatBridgeApprovals(ctx context.Context, kind string, tr ch
 			return
 		}
 		text := s.approvalMessage(p, b.ShareText)
-		id, created, err := s.m.PG().CreateChatBridgeApproval(ctx, kind, p.ChatID, p.PendingID, approvalNonceHash(nonce), text, connection, time.Now().Add(chatBridgeApprovalTTL))
+		nonceHash := approvalNonceHash(nonce)
+		expires := time.Now().Add(chatBridgeApprovalTTL)
+		// A previous send may have failed before Discord returned a message
+		// id. Reopen that row so a restored connection can deliver the same
+		// request without accumulating a new row on every tick.
+		id, retried, err := s.m.PG().RetryChatBridgeApproval(ctx, kind, p.ChatID, p.PendingID, connection, nonceHash, text, kind == chatbridge.KindTelegram, expires)
 		if err != nil {
-			log.Printf("%s record approval push of request %d: %v", tag, p.PendingID, err)
+			log.Printf("%s retry approval push of request %d: %v", tag, p.PendingID, err)
 			continue
 		}
-		if !created {
-			continue // pushed by someone else in the meantime
+		if !retried {
+			var created bool
+			id, created, err = s.m.PG().CreateChatBridgeApproval(ctx, kind, p.ChatID, p.PendingID, nonceHash, text, connection, expires)
+			if err != nil {
+				log.Printf("%s record approval push of request %d: %v", tag, p.PendingID, err)
+				continue
+			}
+			if !created {
+				continue // pushed by someone else in the meantime
+			}
 		}
 		sendCtx, cancel := context.WithTimeout(ctx, chatBridgeSendWait)
 		msgID, err := tr.SendButtons(sendCtx, cfg, p.ChatID, text, [][]chatbridge.Button{{

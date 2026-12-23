@@ -447,6 +447,9 @@ func TestDiscordAnswerCallback(t *testing.T) {
 func TestDiscordDeferredAnswerCallback(t *testing.T) {
 	f, cfg := newFakeDiscord(t)
 	tr := discordTransport{}
+	// A follow-up is authorized by the interaction token in the path, so it
+	// still works when the poll's bot token has since been replaced.
+	cfg["bot_token"] = "rotated-token"
 	deferred := "77|interaction-token|42|" + discordDeferredMarker
 	before := f.callCount()
 	if err := tr.AnswerCallback(context.Background(), cfg, deferred, ""); err != nil {

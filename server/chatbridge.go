@@ -333,9 +333,9 @@ func (r *chatBridgeRunner) step(ctx context.Context, kind string) time.Duration 
 		// The configuration was saved while this poll ran (a new token, a
 		// new allowlist, or the bridge was disabled). The batch belongs to
 		// the old configuration: drop it and start over from the saved row.
-		if d, ok := tr.(chatbridge.PendingDiscarder); ok {
-			d.DiscardPending()
-		}
+		// Discord presses were already acknowledged, so tell their users
+		// before discarding them; routing would use the old access snapshot.
+		r.discardPending(ctx, tr, cfg, updates, tag)
 		log.Printf("%s configuration changed during a poll, %d update(s) dropped", tag, len(updates))
 		return 0
 	}
@@ -369,6 +369,30 @@ func (r *chatBridgeRunner) step(ctx context.Context, kind string) time.Duration 
 		cancelSend()
 	}
 	return 0
+}
+
+const discardedCallbackNotice = "ARTEX was reconfigured while this button press was being processed. Press the button again."
+
+// discardPending notifies users whose already-acknowledged button presses
+// belong to a superseded configuration, then releases the transport's pending
+// batch. The old cfg is deliberate: Discord's interaction follow-up is
+// authorized by the interaction token, not the bot token, so it still works
+// after a token replacement. The press itself is not routed or requeued.
+func (r *chatBridgeRunner) discardPending(ctx context.Context, tr chatbridge.Transport, cfg map[string]any, updates []chatbridge.Update, tag string) {
+	for _, u := range updates {
+		if u.CallbackID == "" {
+			continue
+		}
+		sendCtx, cancel := context.WithTimeout(ctx, chatBridgeSendWait)
+		err := tr.AnswerCallback(sendCtx, cfg, u.CallbackID, discardedCallbackNotice)
+		cancel()
+		if err != nil {
+			log.Printf("%s notify discarded button press in chat %s: %v", tag, u.ChatID, err)
+		}
+	}
+	if d, ok := tr.(chatbridge.PendingDiscarder); ok {
+		d.DiscardPending()
+	}
 }
 
 // errChatBridgeGone reports that a message has nowhere to go any more.

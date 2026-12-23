@@ -32,10 +32,12 @@ type ChatBridgePush struct {
 // selected that have no live push in that chat yet, oldest first. A row from a
 // replaced connection does not block a fresh push to the current one, even if
 // that old row was closed as expired or send-failed. Rows closed on the
-// current connection remain deduplication tombstones. allowLegacy keeps
-// Telegram's pre-connection rows blocking. Only chats in allowedChats are
-// considered, and shared chats (any type but private) only when groups is set,
-// so chats that cannot act on a push never fill the batch.
+// current connection remain deduplication tombstones, except a send-failed row
+// with no stored message id: delivery cannot be confirmed, so the same
+// connection may retry it. allowLegacy keeps Telegram's
+// pre-connection rows blocking. Only chats in allowedChats are considered, and
+// shared chats (any type but private) only when groups is set, so chats that
+// cannot act on a push never fill the batch.
 func (d *DB) ChatBridgeApprovalsToPush(ctx context.Context, kind string, allowedChats []string, groups bool, connection string, allowLegacy bool, limit int) ([]ChatBridgePush, error) {
 	if len(allowedChats) == 0 {
 		return nil, nil
@@ -57,7 +59,8 @@ WHERE p.status='pending'
       WHERE a.kind=c.kind AND a.chat_id=c.chat_id AND a.pending_id=p.id
         AND (a.closed_at IS NULL
              OR (a.closed_by <> 'connection-changed'
-                 AND (a.connection = $5 OR ($6 AND a.connection = ''))))
+                 AND (a.connection = $5 OR ($6 AND a.connection = ''))
+                 AND NOT (a.closed_by = 'send-failed' AND a.message_id = '')))
   )
 ORDER BY p.id, c.chat_id
 LIMIT $2`, kind, limit, string(chats), groups, connection, allowLegacy)
@@ -107,6 +110,38 @@ INSERT INTO chat_bridge_approvals(kind, chat_id, pending_id, nonce_hash, message
 VALUES($1, $2, $3, $4, $5, $6, $7)
 ON CONFLICT DO NOTHING
 RETURNING id`, kind, chatID, pendingID, nonceHash, text, connection, expires).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	return id, err == nil, err
+}
+
+// RetryChatBridgeApproval reopens the latest same-connection push whose send
+// failed before a message id was stored, replacing its nonce, text and expiry.
+// Reusing the row lets a restored connection deliver the same request without
+// accumulating a new closed row on every retry. It returns retried=false when
+// there is no such row, or another pusher already reopened it. An open row is
+// never replaced.
+func (d *DB) RetryChatBridgeApproval(ctx context.Context, kind, chatID string, pendingID int64, connection, nonceHash, text string, allowLegacy bool, expires time.Time) (id int64, retried bool, err error) {
+	err = d.QueryRowContext(ctx, `
+UPDATE chat_bridge_approvals AS a
+SET nonce_hash=$5, message_text=$6, connection=$4, expires_at=$7,
+    message_id='', closed_at=NULL, closed_by='', created_at=NOW()
+WHERE a.id = (
+    SELECT id FROM chat_bridge_approvals
+    WHERE kind=$1 AND chat_id=$2 AND pending_id=$3
+      AND closed_at IS NOT NULL AND closed_by='send-failed' AND message_id=''
+      AND (connection=$4 OR ($8 AND connection=''))
+    ORDER BY id DESC
+    LIMIT 1
+)
+  AND a.closed_at IS NOT NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM chat_bridge_approvals open
+      WHERE open.kind=$1 AND open.chat_id=$2 AND open.pending_id=$3
+        AND open.closed_at IS NULL
+  )
+RETURNING a.id`, kind, chatID, pendingID, connection, nonceHash, text, expires, allowLegacy).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, false, nil
 	}
