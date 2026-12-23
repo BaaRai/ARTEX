@@ -3019,5 +3019,8 @@
   "Exact host": "精确主机",
   "Session": "会话",
   "View session logs": "查看会话日志",
-  "This session is unavailable.": "此会话不可用。"
+  "This session is unavailable.": "此会话不可用。",
+  "User-Agent (empty = browser default)": "User-Agent（留空 = 浏览器默认值）",
+  "Set User-Agent": "设置 User-Agent",
+  "Use default": "使用默认值"
 }

@@ -52,8 +52,9 @@ import (
 //     --ignore-certificate-errors.
 //   - Policy: ARTEX does not apply anti-bot stealth flags
 //     (--disable-blink-features=AutomationControlled or HeadlessChrome UA
-//     rewriting). Human verification challenges are detected and handed off to
-//     the operator via ask_operator.
+//     rewriting) by itself. Human verification challenges are detected and
+//     handed off to the operator via ask_operator. The operator may set a
+//     User-Agent explicitly (sharedbrowser_useragent.go); none is set by default.
 
 const (
 	sharedBrowserWidth  = 1280
@@ -126,6 +127,7 @@ func (l sbLease) activeLocked(now time.Time) bool {
 type SharedBrowserStatus struct {
 	Enabled      bool       `json:"enabled"`
 	Headed       bool       `json:"headed"`
+	UserAgent    string     `json:"user_agent"` // operator override, "" for the default
 	Running      bool       `json:"running"`
 	Error        string     `json:"error,omitempty"`
 	ProfileScope string     `json:"profile_scope,omitempty"`
@@ -174,6 +176,10 @@ type sharedBrowser struct {
 	lease         sbLease
 	acks          map[string]time.Time // holder → time of its last ask_operator call
 	captcha       map[string]sbCaptcha // target id → detected human check
+
+	userAgent  string          // operator override, "" for the default
+	uaRoot     string          // browser session that auto-attaches to apply it
+	uaSessions map[string]bool // sessions attached under uaRoot
 }
 
 func newSharedBrowser(parent context.Context, cfg sharedBrowserConfig) *sharedBrowser {
@@ -556,11 +562,16 @@ func (b *sharedBrowser) launch(ctx context.Context, scope, proxy, caSPKI string)
 	b.sessions = map[string]string{}
 	b.captcha = map[string]sbCaptcha{}
 	b.viewed, b.castSess, b.pinned = "", "", false
+	b.uaRoot, b.uaSessions = "", nil
 	b.mu.Unlock()
 
 	if _, err := conn.Call(ctx, "", "Target.setDiscoverTargets", map[string]any{"discover": true}); err != nil {
 		b.stopLocked()
 		return fmt.Errorf("watch browser tabs: %w", err)
+	}
+	if err := b.applyUserAgent(ctx); err != nil {
+		b.stopLocked()
+		return err
 	}
 	go b.watch(cmd, conn, exited)
 	go b.captchaLoop(conn)
@@ -748,6 +759,8 @@ func (b *sharedBrowser) onEvent(method, sessionID string, params json.RawMessage
 			go b.refreshScreencast()
 			b.broadcastStatus()
 		}
+	case "Target.attachedToTarget":
+		b.onUserAgentAttach(sessionID, params)
 	case "Target.detachedFromTarget":
 		var p struct {
 			SessionID string `json:"sessionId"`
@@ -756,6 +769,7 @@ func (b *sharedBrowser) onEvent(method, sessionID string, params json.RawMessage
 			return
 		}
 		b.mu.Lock()
+		delete(b.uaSessions, p.SessionID)
 		for id, s := range b.sessions {
 			if s == p.SessionID {
 				delete(b.sessions, id)
@@ -934,7 +948,7 @@ func (b *sharedBrowser) Status() SharedBrowserStatus {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := b.now()
-	st := SharedBrowserStatus{Enabled: true, Headed: b.cfg.Headed, Running: b.conn != nil, Error: b.lastErr, ProfileScope: b.profileScope, Viewed: b.viewed,
+	st := SharedBrowserStatus{Enabled: true, Headed: b.cfg.Headed, UserAgent: b.userAgent, Running: b.conn != nil, Error: b.lastErr, ProfileScope: b.profileScope, Viewed: b.viewed,
 		Operator: b.operatorActiveLocked(now), Width: sharedBrowserWidth, Height: sharedBrowserHeight, Tabs: []sbPage{}}
 	for _, p := range b.pages {
 		st.Tabs = append(st.Tabs, *p)
@@ -1133,7 +1147,7 @@ func (b *sharedBrowser) Navigate(ctx context.Context, action, target string) err
 		if u == "" {
 			u = "about:blank"
 		}
-		raw, err := conn.Call(ctx, "", "Target.createTarget", map[string]any{"url": u})
+		raw, err := conn.Call(ctx, "", "Target.createTarget", map[string]any{"url": "about:blank"})
 		if err != nil {
 			return err
 		}
@@ -1147,7 +1161,15 @@ func (b *sharedBrowser) Navigate(ctx context.Context, action, target string) err
 			b.mu.Unlock()
 			go b.refreshScreencast()
 		}
-		return nil
+		if u == "about:blank" {
+			return nil
+		}
+		sid, _, err := b.session(ctx, r.TargetID)
+		if err != nil {
+			return err
+		}
+		_, err = conn.Call(ctx, sid, "Page.navigate", map[string]any{"url": u})
+		return err
 	case "close_tab":
 		if viewed == "" {
 			return nil

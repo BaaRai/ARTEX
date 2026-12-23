@@ -2033,6 +2033,8 @@ export interface SharedBrowserStatus {
   running: boolean;
   // True when the shared browser runs headed (ARTEX_BROWSER_HEADED plus DISPLAY).
   headed: boolean;
+  // Operator User-Agent override, empty for the browser's own.
+  user_agent?: string;
   error?: string;
   tabs: SharedBrowserTab[];
   viewed: string;
@@ -2047,6 +2049,7 @@ export interface SharedBrowserStatus {
 }
 
 export type SharedBrowserAction =
+  | "set_user_agent"
   | "take"
   | "release"
   | "select_tab"

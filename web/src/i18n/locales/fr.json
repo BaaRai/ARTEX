@@ -3019,5 +3019,8 @@
   "Exact host": "Hôte exact",
   "Session": "Session",
   "View session logs": "Voir les journaux de session",
-  "This session is unavailable.": "Cette session n'est pas disponible."
+  "This session is unavailable.": "Cette session n'est pas disponible.",
+  "User-Agent (empty = browser default)": "User-Agent (vide = valeur par défaut du navigateur)",
+  "Set User-Agent": "Définir le User-Agent",
+  "Use default": "Valeur par défaut"
 }
