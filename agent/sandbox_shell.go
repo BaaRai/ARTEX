@@ -8,13 +8,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/Autumn-27/artex/landlock"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
@@ -139,6 +142,10 @@ func sandboxShellContext(ctx context.Context) (SandboxRunInfo, string, error) {
 	return info, sandboxShellSocket(info.TaskID), nil
 }
 
+// One tool call can span several worker responses. Keep the warning local
+// to this call and separate from both the pane and untrusted stderr text.
+type shellDegradedKey struct{}
+
 func sandboxShellExec(ctx context.Context, argv []string, tc *actool.ToolContext, timeoutMS int) (sandbox.ExecResponse, error) {
 	workDir := ""
 	var env []string
@@ -149,7 +156,71 @@ func sandboxShellExec(ctx context.Context, argv []string, tc *actool.ToolContext
 	if timeoutMS <= 0 {
 		timeoutMS = 10000
 	}
-	return ExecInSandbox(ctx, argv, workDir, timeoutMS, env)
+	// tmux can outlive the request. Its server, panes and cleanup must
+	// never inherit or require temporary task directory approvals.
+	if info, ok := SandboxRunInfoFromContext(ctx); ok {
+		info.PinPathGrants = nil
+		ctx = context.WithValue(ctx, sandboxCtxKey{}, info)
+	}
+	resp, err := ExecInSandbox(ctx, argv, workDir, timeoutMS, env)
+	if err == nil && strings.Contains(resp.Stderr, landlock.DegradedNotice) {
+		if flag, ok := ctx.Value(shellDegradedKey{}).(*atomic.Bool); ok {
+			flag.Store(true)
+		}
+		noteWorkerDegradation(ctx)
+	}
+	return resp, err
+}
+
+// sandboxRefusal reports the worker wrapper's own refusal when the command never
+// ran, so a stricter mode on a host that cannot enforce it is not reported as a
+// missing tmux session. It returns nil for an ordinary tmux result.
+func sandboxRefusal(resp sandbox.ExecResponse) error {
+	if !strings.Contains(resp.Stderr, landlock.RefusedNotice) {
+		return nil
+	}
+	line := strings.TrimSpace(resp.Stderr)
+	if i := strings.IndexByte(line, '\n'); i >= 0 {
+		line = strings.TrimSpace(line[:i])
+	}
+	if line == "" {
+		line = "the worker refused to run the command"
+	}
+	return errors.New(line)
+}
+
+// degradedNoticeLog keeps the per-task warning to one line. Interactive tmux
+// results drop stderr (the pane is the payload), so without this the operator
+// would never learn that a worker on an incapable host runs unconfined; the
+// warning goes to the panel log, never into the terminal contents. The set is
+// bounded so a long runner lifetime cannot grow it without limit.
+var degradedNoticeLog = struct {
+	mu    sync.Mutex
+	seen  map[string]bool
+	order []string
+}{seen: map[string]bool{}}
+
+const degradedNoticeLimit = 512
+
+func noteWorkerDegradation(ctx context.Context) {
+	info, ok := SandboxRunInfoFromContext(ctx)
+	if !ok {
+		return
+	}
+	l := &degradedNoticeLog
+	l.mu.Lock()
+	if l.seen[info.TaskID] {
+		l.mu.Unlock()
+		return
+	}
+	l.seen[info.TaskID] = true
+	l.order = append(l.order, info.TaskID)
+	if len(l.order) > degradedNoticeLimit {
+		delete(l.seen, l.order[0])
+		l.order = l.order[1:]
+	}
+	l.mu.Unlock()
+	log.Printf("[sandbox] task %s: the worker cannot enforce the filesystem policy; its commands run without confinement (set ARTEX_LANDLOCK=required to fail closed)", info.TaskID)
 }
 
 func sandboxShellTool(name, desc string, schema map[string]any, readOnly bool, run func(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error)) actool.CoreTool {
@@ -160,11 +231,16 @@ func sandboxShellTool(name, desc string, schema map[string]any, readOnly bool, r
 		Permissions: func(context.Context, json.RawMessage, permission.Context) permission.Decision {
 			return permission.Allowed()
 		},
-		Run: run,
+		Run: func(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+			return run(context.WithValue(ctx, shellDegradedKey{}, new(atomic.Bool)), input, tc)
+		},
 	})
 }
 
-func sandboxShellJSON(v any) (actool.Result, error) {
+func sandboxShellJSON(ctx context.Context, v map[string]any) (actool.Result, error) {
+	if flag, ok := ctx.Value(shellDegradedKey{}).(*atomic.Bool); ok && flag.Load() {
+		v["landlock_warning"] = "Worker reported that Landlock was not applied. Filesystem confinement may be unavailable."
+	}
 	b, err := json.Marshal(v)
 	if err != nil {
 		return actool.Errorf("marshal: " + err.Error()), nil
@@ -239,6 +315,9 @@ func hasSandboxTmuxSession(ctx context.Context, sock, sid string, tc *actool.Too
 	if err != nil {
 		return false, err
 	}
+	if refusal := sandboxRefusal(resp); refusal != nil {
+		return false, refusal
+	}
 	return resp.ExitCode == 0, nil
 }
 
@@ -294,6 +373,9 @@ func captureSandboxTmuxPane(ctx context.Context, sock, sid string, tc *actool.To
 	}, tc, 5000)
 	if err != nil {
 		return "", false, nil, false, err
+	}
+	if refusal := sandboxRefusal(stResp); refusal != nil {
+		return "", false, nil, false, refusal
 	}
 	if stResp.ExitCode != 0 || strings.TrimSpace(stResp.Stdout) == "" {
 		return "", false, nil, false, fmt.Errorf("session not found: %s", sid)
@@ -474,7 +556,7 @@ func newSandboxShellOpen() actool.CoreTool {
 					res["exit_code"] = *ec
 				}
 			}
-			return sandboxShellJSON(res)
+			return sandboxShellJSON(ctx, res)
 		}
 		quietMS := clampInt(a.QuietMs, sandboxShellDefQuietMS, 250, sandboxShellMaxQuietMS)
 		waitCapMS := clampInt(a.StartupGraceMs, sandboxShellDefTimeoutMS, 500, sandboxShellMaxTimeoutMS)
@@ -496,7 +578,7 @@ func newSandboxShellOpen() actool.CoreTool {
 				res["exit_code"] = *ec
 			}
 		}
-		return sandboxShellJSON(res)
+		return sandboxShellJSON(ctx, res)
 	})
 }
 
@@ -615,7 +697,7 @@ func newSandboxShellSend() actool.CoreTool {
 
 		wait := a.Wait == nil || *a.Wait
 		if !wait {
-			return sandboxShellJSON(map[string]any{"session_id": a.SessionID, "sent": true, "running": true})
+			return sandboxShellJSON(ctx, map[string]any{"session_id": a.SessionID, "sent": true, "running": true})
 		}
 		quietMS := clampInt(a.QuietMs, sandboxShellDefQuietMS, 250, sandboxShellMaxQuietMS)
 		timeoutMS := clampInt(a.TimeoutMs, sandboxShellDefTimeoutMS, 500, sandboxShellMaxTimeoutMS)
@@ -633,7 +715,7 @@ func newSandboxShellSend() actool.CoreTool {
 		if exitC != nil {
 			res["exit_code"] = *exitC
 		}
-		return sandboxShellJSON(res)
+		return sandboxShellJSON(ctx, res)
 	})
 }
 
@@ -685,7 +767,7 @@ func newSandboxShellRead() actool.CoreTool {
 		if ec != nil {
 			res["exit_code"] = *ec
 		}
-		return sandboxShellJSON(res)
+		return sandboxShellJSON(ctx, res)
 	})
 }
 
@@ -716,10 +798,13 @@ func newSandboxShellClose() actool.CoreTool {
 		if err != nil {
 			return actool.Errorf("failed to close session: " + err.Error()), nil
 		}
+		if refusal := sandboxRefusal(resp); refusal != nil {
+			return actool.Errorf("failed to close session: " + refusal.Error()), nil
+		}
 		if resp.ExitCode != 0 {
 			return actool.Errorf("session not found: " + a.SessionID), nil
 		}
-		return sandboxShellJSON(map[string]any{"session_id": a.SessionID, "closed": true})
+		return sandboxShellJSON(ctx, map[string]any{"session_id": a.SessionID, "closed": true})
 	})
 }
 
@@ -737,6 +822,6 @@ func newSandboxShellList() actool.CoreTool {
 		if sessions == nil {
 			sessions = []sandboxTmuxSession{}
 		}
-		return sandboxShellJSON(map[string]any{"sessions": sessions})
+		return sandboxShellJSON(ctx, map[string]any{"sessions": sessions})
 	})
 }

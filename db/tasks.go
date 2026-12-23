@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -190,6 +191,7 @@ type TaskCreateOptions struct {
 	CoverageRiskClasses []string
 	// InterceptRules are task-level asset interception rules, written into task_intercept_rules in the same transaction as the task at creation.
 	InterceptRules []TaskInterceptRuleInput
+	Credentials    []TaskCredentialInput
 	// LLMRotate enables per-intent round-robin rotation of the task's LLM chain
 	// heads (#85): each claimed worker intent runs on the next profile in the
 	// chain instead of the single active head. nil = off (default), preserving
@@ -233,6 +235,10 @@ type TaskCreateOptions struct {
 // CreateTaskWithOptions creates an exploration, task, direct source relations,
 // and the ordered task LLM chain in one transaction.
 func (d *DB) CreateTaskWithOptions(description, goal string, opts TaskCreateOptions) (*Task, error) {
+	return d.CreateTaskWithContext(context.Background(), description, goal, opts)
+}
+
+func (d *DB) CreateTaskWithContext(ctx context.Context, description, goal string, opts TaskCreateOptions) (*Task, error) {
 	if len(opts.SourceTaskIDs) > MaxTaskSourceCount {
 		return nil, fmt.Errorf("too many source tasks: got %d, maximum is %d", len(opts.SourceTaskIDs), MaxTaskSourceCount)
 	}
@@ -241,11 +247,12 @@ func (d *DB) CreateTaskWithOptions(description, goal string, opts TaskCreateOpti
 		return nil, err
 	}
 	opts.CompanyIDs = companyIDs
-	tx, err := d.Begin()
+	raw, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	defer raw.Rollback()
+	tx := taskCreationTx{Tx: raw, ctx: ctx}
 	var expID int64
 	if err := tx.QueryRow(`INSERT INTO explorations(description, goal) VALUES ($1,$2) RETURNING id`, description, goal).Scan(&expID); err != nil {
 		return nil, err
@@ -372,6 +379,36 @@ RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, descripti
 	if err := insertTaskInterceptRules(tx, t.ID, opts.InterceptRules); err != nil {
 		return nil, err
 	}
+	if t.Turbo {
+		if err := promoteTaskScopeForTurboTx(tx, t.ID); err != nil {
+			return nil, err
+		}
+	}
+	if len(opts.Credentials) > 0 {
+		// upsertTaskCredential seals passwords with the active secret box before
+		// inserting. A key rotation locks task_credentials, reseals the visible
+		// rows, and only then publishes the new box (RotateSecretKey). Hold the
+		// rotation mutex shared through commit so this transaction never seals
+		// under a box the rotation is about to retire — the same guard proxyPoolTx
+		// uses, which keeps creation-time ciphertext readable by later openSecret
+		// and re-rotatable. Take ROW EXCLUSIVE before sealing so a rotation (which
+		// takes the conflicting SHARE ROW EXCLUSIVE) still orders against these
+		// inserts, without blocking unrelated tasks' credential writes that already
+		// hold ROW EXCLUSIVE.
+		secretKeyMu.RLock()
+		defer secretKeyMu.RUnlock()
+		if _, err := tx.Exec(`LOCK TABLE task_credentials IN ROW EXCLUSIVE MODE`); err != nil {
+			return nil, fmt.Errorf("lock task_credentials: %w", err)
+		}
+	}
+	for _, credential := range opts.Credentials {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if _, err := upsertTaskCredential(ctx, tx, t.ID, credential); err != nil {
+			return nil, fmt.Errorf("create task credential: %w", err)
+		}
+	}
 	if len(opts.LLMProfileIDs) == 0 {
 		t.LLMFailoverState = "default"
 	} else {
@@ -380,7 +417,26 @@ RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, descripti
 	return t, tx.Commit()
 }
 
-func insertTaskCompanies(tx *sql.Tx, taskID int64, companyIDs []int64, approvedByOperator bool, callerTaskID int64) error {
+// taskCreationTx binds the request deadline to each statement, including
+// advisory lock waits inside shared scope and Turbo helpers.
+type taskCreationTx struct {
+	*sql.Tx
+	ctx context.Context
+}
+
+func (q taskCreationTx) Exec(query string, args ...any) (sql.Result, error) {
+	return q.ExecContext(q.ctx, query, args...)
+}
+
+func (q taskCreationTx) Query(query string, args ...any) (*sql.Rows, error) {
+	return q.QueryContext(q.ctx, query, args...)
+}
+
+func (q taskCreationTx) QueryRow(query string, args ...any) *sql.Row {
+	return q.QueryRowContext(q.ctx, query, args...)
+}
+
+func insertTaskCompanies(tx scopeQuerier, taskID int64, companyIDs []int64, approvedByOperator bool, callerTaskID int64) error {
 	if len(companyIDs) == 0 {
 		return nil
 	}
@@ -494,7 +550,7 @@ SET source=EXCLUDED.source,
 // are excluded - promoting those would let the agent widen its own sandbox. A
 // callerTaskID of 0 (chat session, direct API) inherits nothing: the child
 // starts coverage-only until the operator confirms the link on the task scope.
-func companiesInheritableByCallerTx(tx *sql.Tx, companyIDs []int64, callerTaskID int64) ([]int64, error) {
+func companiesInheritableByCallerTx(tx scopeQuerier, companyIDs []int64, callerTaskID int64) ([]int64, error) {
 	if len(companyIDs) == 0 || callerTaskID <= 0 {
 		return nil, nil
 	}
@@ -509,7 +565,8 @@ WHERE EXISTS (SELECT 1 FROM company_scope cs WHERE cs.company_id = ids.id)
               WHERE ts.task_id = $2
                 AND ts.kind = 'company'
                 AND ts.company_id = ids.id
-                AND ts.approved_by_operator IS TRUE)
+                AND ts.approved_by_operator IS TRUE
+                AND ts.source = 'manual')
 ORDER BY ids.id`, companyIDs, callerTaskID)
 	if err != nil {
 		return nil, err
@@ -526,7 +583,7 @@ ORDER BY ids.id`, companyIDs, callerTaskID)
 	return out, rows.Err()
 }
 
-func insertTaskRelations(tx *sql.Tx, taskID int64, sourceIDs []int64) error {
+func insertTaskRelations(tx scopeQuerier, taskID int64, sourceIDs []int64) error {
 	seen := map[int64]bool{}
 	for _, sourceID := range sourceIDs {
 		if sourceID <= 0 || sourceID == taskID || seen[sourceID] {
@@ -545,7 +602,7 @@ SELECT $1, id FROM tasks WHERE id=$2 AND deleted_at IS NULL`, taskID, sourceID)
 	return nil
 }
 
-func insertTaskLLMProfiles(tx *sql.Tx, taskID int64, profileIDs []int64) error {
+func insertTaskLLMProfiles(tx scopeQuerier, taskID int64, profileIDs []int64) error {
 	seen := map[int64]bool{}
 	for position, profileID := range profileIDs {
 		if profileID <= 0 || seen[profileID] {
@@ -654,6 +711,14 @@ func (d *DB) UpdateTask(id int64, patch TaskPatch) (*Task, error) {
 	if driver == DriverExternal && (patch.TargetGate != nil && !*patch.TargetGate || patch.Turbo != nil && *patch.Turbo) {
 		return nil, ErrTaskDriverLocked
 	}
+	if patch.Turbo != nil {
+		// A Turbo switch also orders itself after in-flight Turbo scope
+		// decisions on this task (turboCovers); the row lock above comes first,
+		// as on every path that takes both.
+		if err := lockTaskScopeDecisions(context.Background(), tx, id); err != nil {
+			return nil, err
+		}
+	}
 	task, err := updateTask(tx, id, patch)
 	if err != nil || task == nil {
 		return nil, err
@@ -680,6 +745,11 @@ func (d *DB) UpdateTask(id int64, patch TaskPatch) (*Task, error) {
 			return nil, err
 		}
 	}
+	if patch.Turbo != nil && *patch.Turbo {
+		if err := promoteTaskScopeForTurboTx(tx, id); err != nil {
+			return nil, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
@@ -688,7 +758,7 @@ func (d *DB) UpdateTask(id int64, patch TaskPatch) (*Task, error) {
 
 // recordTurboChange appends the task activity of a Turbo mode switch: who
 // switched it and from where, in the transaction that commits the switch.
-func recordTurboChange(d *DB, tx *sql.Tx, explorationID, taskID int64, before, after bool, changedBy, clientIP string) error {
+func recordTurboChange(d *DB, tx queryRower, explorationID, taskID int64, before, after bool, changedBy, clientIP string) error {
 	metadata, err := json.Marshal(map[string]any{
 		"task_id": taskID, "changed_by": changedBy, "client_ip": clientIP,
 		"before": before, "after": after,
@@ -984,8 +1054,15 @@ DELETE FROM assets a USING deletable d WHERE a.id=d.id`, id, expID)
 	return result, tx.Commit()
 }
 
+var (
+	ErrTaskNotFound         = errors.New("task not found")
+	ErrTaskTerminal         = errors.New("task is terminal")
+	ErrTaskTimeoutUnbounded = errors.New("task has no timeout configured")
+)
+
 // ExtendTaskTimeout increases timeout_seconds and pushes deadline_at forward by
-// addSeconds (or sets deadline_at to now + addSeconds if the task already started).
+// addSeconds (or sets deadline_at to now + addSeconds if the task already started)
+// for a non-terminal, bounded task.
 func (d *DB) ExtendTaskTimeout(id int64, addSeconds int) (int, *time.Time, error) {
 	if addSeconds <= 0 {
 		return 0, nil, fmt.Errorf("seconds must be positive")
@@ -994,14 +1071,70 @@ func (d *DB) ExtendTaskTimeout(id int64, addSeconds int) (int, *time.Time, error
 	var deadline *time.Time
 	err := d.QueryRow(`
 UPDATE tasks
-   SET timeout_seconds = CASE
-           WHEN timeout_seconds > 0 THEN timeout_seconds + $2
-           ELSE $2 END,
+   SET timeout_seconds = timeout_seconds + $2,
        deadline_at = CASE
            WHEN deadline_at IS NOT NULL THEN GREATEST(deadline_at, now()) + make_interval(secs => $2)
            WHEN first_run_at IS NOT NULL THEN now() + make_interval(secs => $2)
            ELSE NULL END
- WHERE id = $1 AND deleted_at IS NULL
+ WHERE id = $1
+   AND deleted_at IS NULL
+   AND status NOT IN ('done','failed','timeout')
+   AND timeout_seconds > 0
  RETURNING timeout_seconds, deadline_at`, id, addSeconds).Scan(&timeoutSeconds, &deadline)
+	if errors.Is(err, sql.ErrNoRows) {
+		var status string
+		var currentTimeout int
+		qErr := d.QueryRow(`SELECT status, timeout_seconds FROM tasks WHERE id = $1 AND deleted_at IS NULL`, id).Scan(&status, &currentTimeout)
+		if errors.Is(qErr, sql.ErrNoRows) {
+			return 0, nil, ErrTaskNotFound
+		}
+		if qErr != nil {
+			return 0, nil, qErr
+		}
+		if IsTerminal(status) {
+			return 0, nil, ErrTaskTerminal
+		}
+		if currentTimeout <= 0 {
+			return 0, nil, ErrTaskTimeoutUnbounded
+		}
+		return 0, nil, ErrTaskTerminal
+	}
 	return timeoutSeconds, deadline, err
+}
+
+// ClearTaskTimeout removes the configured timeout and its absolute deadline for
+// a non-terminal task so it becomes unlimited immediately. It returns
+// changed=true only when the row transitioned from having a timeout or deadline
+// to unlimited; calling it on an already unlimited non-terminal task returns
+// changed=false, nil.
+func (d *DB) ClearTaskTimeout(id int64) (bool, error) {
+	res, err := d.Exec(`
+UPDATE tasks
+   SET timeout_seconds = 0,
+       deadline_at = NULL
+ WHERE id = $1
+   AND deleted_at IS NULL
+   AND status NOT IN ('done','failed','timeout')
+   AND (timeout_seconds > 0 OR deadline_at IS NOT NULL)`, id)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if n > 0 {
+		return true, nil
+	}
+	var status string
+	if err := d.QueryRow(`SELECT status FROM tasks WHERE id = $1 AND deleted_at IS NULL`, id).Scan(&status); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, ErrTaskNotFound
+		}
+		return false, err
+	}
+	if IsTerminal(status) {
+		return false, ErrTaskTerminal
+	}
+	return false, nil
 }

@@ -21,7 +21,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"regexp"
 	"strings"
 	"time"
 
@@ -73,6 +72,9 @@ type Config struct {
 	// losing live progress / live token counts during the run. Mapped to
 	// agentcore.Options.NonStreaming = !Stream.
 	Stream bool
+	// RequestTimeout overrides both LLM stall timers. Zero inherits the
+	// separate server defaults. A negative value disables both timers.
+	RequestTimeout time.Duration
 	// MaxTokens is the per-reply output cap (tokens). 0 = don't send the field and let
 	// the server default decide (historical behavior). Unlike ContextWindowK, which is
 	// the model's total capacity used only locally to size compaction thresholds and
@@ -173,13 +175,13 @@ const DefaultOllamaBaseURL = "http://127.0.0.1:11434/v1"
 const ollamaPlaceholderKey = "ollama"
 
 // normalizeOllamaBaseURL maps whatever the operator typed onto the /v1 root the
-// OpenAI-compatible provider expects: it strips a pasted "/chat/completions"
-// suffix, an empty value becomes the local default, and a missing "/v1" is
-// appended so the natural "http://host:11434" also works. Shared by the saved
-// profile path (ConfigFrom) and the environment path (FromEnv): both used to
-// differ, and only the profile path normalized.
+// OpenAI-compatible provider expects: it trims trailing slashes, strips a pasted
+// "/chat/completions" suffix, an empty value becomes the local default, and a
+// missing "/v1" is appended so the natural "http://host:11434" also works.
+// Shared by the saved profile path (ConfigFrom) and the environment path
+// (FromEnv): both used to differ, and only the profile path normalized.
 func normalizeOllamaBaseURL(raw string) string {
-	b := strings.TrimRight(strings.TrimSuffix(strings.TrimSpace(raw), "/chat/completions"), "/")
+	b := strings.TrimRight(strings.TrimSuffix(strings.TrimRight(strings.TrimSpace(raw), "/ "), "/chat/completions"), "/")
 	if b == "" {
 		return DefaultOllamaBaseURL
 	}
@@ -422,14 +424,9 @@ func (c Config) NewProvider() (llm.Provider, error) {
 	if c.Options != (llmpolicy.Options{}) {
 		sessionHeader = "" // Affinity owns the header only after explicit opt-in.
 	}
-	client, err := quotaAwareHTTPClient(c.Proxy, sessionHeader, c.UserAgent)
+	client, err := c.quotaAwareHTTPClient(sessionHeader)
 	if err != nil {
 		return nil, err
-	}
-	if c.HTTPTransport != nil {
-		qt := client.Transport.(quotaAwareTransport)
-		qt.base = c.HTTPTransport
-		client.Transport = qt
 	}
 	if c.RedirectPolicy != nil {
 		client.CheckRedirect = c.RedirectPolicy.CheckRedirect
@@ -467,6 +464,11 @@ func (c Config) NewProvider() (llm.Provider, error) {
 		qt.base = &bedrockGatewayTransport{base: qt.base, baseURL: baseURL, token: apiKey, model: c.Model, headers: headers}
 		client.Transport = qt
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
+	if wireFormat == llm.FormatOpenAI {
+		// Keep the compatibility layer outside quotaAwareTransport so the LLM
+		// recorder still captures the provider's raw response body.
+		client.Transport = openAIContentCompatTransport{base: client.Transport}
 	}
 	extraBody, err := ParseExtraBody(c.ExtraBody)
 	if err != nil {
@@ -517,43 +519,10 @@ func (c Config) NewProvider() (llm.Provider, error) {
 	return &affinityProvider{inner: inner}, nil
 }
 
-// IsQuotaExhaustedMessage deliberately recognizes only explicit balance,
-// billing, credit, or quota-exhaustion signals. Generic 429/rate-limit text,
-// authentication failures, network errors, and server failures are excluded.
-var nonFailoverHTTPStatus = regexp.MustCompile(`(?:status(?:\s+code)?|http(?:\s+status)?)\s*[=:]?\s*(?:401|403|5\d\d)\b`)
-var transientQuotaLimit = regexp.MustCompile(`(?i)(?:\b(?:rpm|tpm|rpd|qps)\b|quota[_\s-]*metric|rate[_\s-]*limit|too many requests|(?:requests?|tokens?)\s+(?:per|/)\s*(?:second|minute)|(?:per|/)\s*(?:second|minute)\s+(?:requests?|tokens?)|generate[_\s-]*requests[_\s-]*per[_\s-]*(?:minute|second)|tokens?[_\s-]*per[_\s-]*(?:minute|second))`)
-
+// IsQuotaExhaustedMessage reports explicit balance, billing, credit, or
+// quota-exhaustion signals; see llmpolicy.IsQuotaExhaustedMessage.
 func IsQuotaExhaustedMessage(message string) bool {
-	message = strings.ToLower(message)
-	// Authentication/authorization and provider-side 5xx failures never rotate,
-	// even when a gateway happens to echo a quota-looking phrase in the body.
-	if nonFailoverHTTPStatus.MatchString(message) {
-		return false
-	}
-	// Provider APIs frequently describe an ordinary rate limit as "quota
-	// exceeded", especially Google-style responses containing a quota metric.
-	// These limits recover with time and must stay on the current provider.
-	if transientQuotaLimit.MatchString(message) {
-		return false
-	}
-	markers := []string{
-		"insufficient_quota", "quota_exceeded", "quota exceeded", "quota exhausted", "quota has been exhausted",
-		"exceeded your current quota", "billing_hard_limit_reached",
-		"billing hard limit", "billing_not_active", "credit balance", "insufficient credit",
-		"insufficient balance", "balance is too low", "payment required", "status 402",
-		"insufficient funds", "out of credit", "credit used up", "in arrears",
-	}
-	for _, marker := range markers {
-		if strings.Contains(message, marker) {
-			return true
-		}
-	}
-	// gRPC RESOURCE_EXHAUSTED is overloaded for both account quota and ordinary
-	// request-rate limiting. Preserve it as an explicit exhaustion signal only
-	// when the same error does not identify a transient rate limit.
-	return strings.Contains(message, "resource_exhausted") &&
-		!strings.Contains(message, "rate limit") &&
-		!strings.Contains(message, "too many requests")
+	return llmpolicy.IsQuotaExhaustedMessage(message)
 }
 
 // ParseExtraBody accepts only additional request fields, not fields that ARTEX
@@ -715,9 +684,25 @@ func requestBodySnapshot(req *http.Request) string {
 	return string(b)
 }
 
-func quotaAwareHTTPClient(proxy, sessionHeaderKey, userAgent string) (*http.Client, error) {
+// ResponseTimeouts returns the header and idle limits for this profile.
+// The server also uses the header limit on its own guarded transport.
+// Precedence: the profile's RequestTimeout, then ARTEX_LLM_REQUEST_TIMEOUT
+// (one bound for both), then the separate header and idle settings.
+func (c Config) ResponseTimeouts() (header, idle time.Duration) {
+	if c.RequestTimeout == 0 {
+		if timeout := LLMRequestTimeout(); timeout > 0 {
+			return timeout, timeout
+		}
+		return LLMResponseHeaderTimeout(), LLMStreamIdleTimeout()
+	}
+	timeout := max(c.RequestTimeout, 0)
+	return timeout, timeout
+}
+
+func (c Config) quotaAwareHTTPClient(sessionHeaderKey string) (*http.Client, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	proxy = strings.TrimSpace(proxy)
+	ApplyLLMTransportTimeouts(transport)
+	proxy := strings.TrimSpace(c.Proxy)
 	if proxy == "" {
 		transport.Proxy = nil // empty = direct; no fallback to the HTTP_PROXY/HTTPS_PROXY env vars
 	} else {
@@ -740,7 +725,17 @@ func quotaAwareHTTPClient(proxy, sessionHeaderKey, userAgent string) (*http.Clie
 		}
 		transport.Proxy = http.ProxyURL(proxyURL)
 	}
-	return &http.Client{Transport: quotaAwareTransport{base: transport, sessionHeaderKey: strings.TrimSpace(sessionHeaderKey), userAgent: strings.TrimSpace(userAgent)}}, nil
+	header, idle := c.ResponseTimeouts()
+	base := c.HTTPTransport
+	if base == nil {
+		transport.ResponseHeaderTimeout = header
+		base = transport
+	}
+	return &http.Client{Transport: quotaAwareTransport{
+		base:             newLLMTimeoutTransport(base, header, idle),
+		sessionHeaderKey: strings.TrimSpace(sessionHeaderKey),
+		userAgent:        strings.TrimSpace(c.UserAgent),
+	}}, nil
 }
 
 // MaxUserAgentLen bounds a custom User-Agent value. Generous for real UA strings

@@ -502,22 +502,7 @@ func assetDisplayName(typ, domain, ip, url, appName, bundleID string) string {
 //     notes on RecordNotificationEventTx), so when notified=false the status change has
 //     already succeeded and the caller must not report an error for it.
 func (d *DB) SetFindingStatusWithNotify(ctx context.Context, id int64, status string) (from string, found bool, notified bool, err error) {
-	err = d.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
-		var changed bool
-		var txErr error
-		from, found, changed, notified, txErr = SetFindingStatusTx(ctx, tx, id, status)
-		if txErr != nil {
-			return txErr
-		}
-		if found && changed {
-			return syncLessonsForFindingTx(ctx, tx, id)
-		}
-		return nil
-	})
-	if err != nil {
-		return from, found, false, err
-	}
-	return from, found, notified, nil
+	return d.PatchFinding(ctx, id, FindingPatch{Status: &status})
 }
 
 // FindingStatusBatchResult is one id's outcome in a bulk status update.
@@ -535,10 +520,39 @@ type FindingStatusBatchResult struct {
 // batch back. Notification semantics stay identical to the single-row path: one
 // delivery event per finding whose status actually changed, none for a no-op.
 func (d *DB) SetFindingStatusesWithNotify(ctx context.Context, ids []int64, status string) ([]FindingStatusBatchResult, error) {
+	return d.setFindingStatusesWithNotify(ctx, ids, status, nil)
+}
+
+// SetFindingStatusesWithNotifyForTasks is the task-bound tool path. Every
+// existing finding in the batch must be owned by one of taskIDs; the ownership
+// checks and updates share one transaction, so a foreign id rolls back the
+// whole request. Missing ids retain the ordinary found=false batch result.
+func (d *DB) SetFindingStatusesWithNotifyForTasks(ctx context.Context, ids []int64, status string, taskIDs []int64) ([]FindingStatusBatchResult, error) {
+	if len(taskIDs) == 0 {
+		return nil, errors.New("at least one task scope is required")
+	}
+	return d.setFindingStatusesWithNotify(ctx, ids, status, taskIDs)
+}
+
+func (d *DB) setFindingStatusesWithNotify(ctx context.Context, ids []int64, status string, taskIDs []int64) ([]FindingStatusBatchResult, error) {
 	out := make([]FindingStatusBatchResult, 0, len(ids))
 	err := d.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
 		changedIDs := make([]int64, 0, len(ids))
 		for _, id := range ids {
+			if len(taskIDs) > 0 {
+				var owner sql.NullInt64
+				err := tx.QueryRowContext(ctx, `SELECT task_id FROM findings WHERE id=$1 FOR UPDATE`, id).Scan(&owner)
+				if errors.Is(err, sql.ErrNoRows) {
+					out = append(out, FindingStatusBatchResult{ID: id})
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				if !owner.Valid || !slices.Contains(taskIDs, owner.Int64) {
+					return fmt.Errorf("finding %d belongs to another task", id)
+				}
+			}
 			from, found, changed, notified, err := SetFindingStatusTx(ctx, tx, id, status)
 			if err != nil {
 				return err

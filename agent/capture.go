@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -66,6 +67,8 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 	// Observe each model call's stop reason, so a provider refusal is reported as
 	// one (terminalText) and is not answered with an idle-turn rerun (steerHooks).
 	ctx = WithStopTracker(ctx)
+	hookRefusals := newHookRefusalTracker()
+	ctx = withHookRefusalTracker(ctx, hookRefusals)
 	var reason harness.TerminalReason
 	rec := func(r db.Activity) {
 		if r.Kind == "text" || r.Kind == "tool_result" {
@@ -141,7 +144,18 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			out := blocksText(ev.ToolResult.Content)
 			lastTool.done(ev.ToolResult.ToolUseID)
 			auditTrace.Complete(ev.ToolResult.ToolUseID, out, ev.ToolResult.IsError)
-			rec(toolResultActivity(toolNames[ev.ToolResult.ToolUseID], ev.ToolResult.ToolUseID, out, ev.ToolResult.IsError))
+			toolName := toolNames[ev.ToolResult.ToolUseID]
+			var meta json.RawMessage
+			if ev.ToolResult.IsError {
+				if hookRefusals.consume(toolName, out) {
+					meta = json.RawMessage(`{"hook_refused":true}`)
+				} else if refusal, ok := hookRefusals.consumePlatformRefusal(toolName, out); ok {
+					meta, _ = json.Marshal(map[string]any{"platform_refused": true, "platform_refusal": refusal})
+				}
+			}
+			result := toolResultActivity(toolName, ev.ToolResult.ToolUseID, out, ev.ToolResult.IsError)
+			result.Metadata = meta
+			rec(result)
 			if gRecs, sweepDetected := gateDet.onToolResultMulti(ev.ToolResult.ToolUseID, out, ev.ToolResult.IsError); len(gRecs) > 0 || sweepDetected {
 				if gateHooks.RecordGateConstant != nil {
 					for _, gRec := range gRecs {

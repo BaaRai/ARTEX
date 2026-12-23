@@ -20,16 +20,19 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/transcript"
 )
@@ -206,20 +209,7 @@ func (c *Compactor) maintain(ts *db.ExplorationStore) (round int64, uncompressed
 // (tiered append, §5). Existing digests are untouched. Returns true when every
 // planned block was folded (or nothing needed folding).
 func (c *Compactor) minor(ctx context.Context, ts *db.ExplorationStore) bool {
-	round, err := ts.RoundNo()
-	if err != nil {
-		return false
-	}
-	// Never tag an old payload with a newer version if the two reads race.
-	cvers, err := ts.ContentVersions()
-	if err != nil {
-		return false
-	}
-	g, nodeByID, err := loadColdGraph(ts)
-	if err != nil {
-		return false
-	}
-	stamps, err := ts.ColdStamps()
+	round, cvers, g, nodeByID, stamps, err := loadColdSnapshot(ts)
 	if err != nil {
 		return false
 	}
@@ -244,8 +234,8 @@ func (c *Compactor) minor(ctx context.Context, ts *db.ExplorationStore) bool {
 		if ctx.Err() != nil {
 			return false // run budget spent: leave the rest for the next round instead of logging every block as failed
 		}
-		p, err := c.prepareBlock(ctx, ts, g, b, nodeByID, cvers, 1)
-		if err != nil || !replaceBatch(ctx, ts, nodeByID, nil, []db.PreparedDigest{p}) {
+		p, failure := c.prepareBlock(ctx, ts, g, b, nodeByID, cvers, 1)
+		if failure != nil || !replaceBatch(ctx, ts, nodeByID, nil, []db.PreparedDigest{p}) {
 			complete = false
 		}
 	}
@@ -268,20 +258,7 @@ func (c *Compactor) minor(ctx context.Context, ts *db.ExplorationStore) bool {
 // direction merge and where "later became connected" blocks unify (§5.2).
 // Returns true when every batch was committed (or there was nothing to do).
 func (c *Compactor) major(ctx context.Context, ts *db.ExplorationStore) bool {
-	round, err := ts.RoundNo()
-	if err != nil {
-		return false
-	}
-	// Never tag an old payload with a newer version if the two reads race.
-	cvers, err := ts.ContentVersions()
-	if err != nil {
-		return false
-	}
-	g, nodeByID, err := loadColdGraph(ts)
-	if err != nil {
-		return false
-	}
-	stamps, err := ts.ColdStamps()
+	round, cvers, g, nodeByID, stamps, err := loadColdSnapshot(ts)
 	if err != nil {
 		return false
 	}
@@ -377,22 +354,11 @@ func (c *Compactor) major(ctx context.Context, ts *db.ExplorationStore) bool {
 		if ctx.Err() != nil {
 			return false // run budget spent: remaining batches stay untouched for the next round
 		}
-		prepared := make([]db.PreparedDigest, 0, len(bt.blocks))
-		failed := false
-		for _, blk := range bt.blocks {
+		prepared, err := c.prepareBlocks(ctx, ts, g, bt.blocks, nodeByID, cvers, generation)
+		if err != nil {
 			if ctx.Err() != nil {
-				return false // cut short: leave this whole batch (stale + blocks) untouched
+				return false // run budget spent: leave this whole batch (stale + blocks) untouched
 			}
-			p, err := c.prepareBlock(ctx, ts, g, blk, nodeByID, cvers, generation[blk.Members[0]]+1)
-			if err != nil {
-				// prepareBlock already logged the compression failure; leave
-				// this batch's stale digest active so a later round retries it.
-				failed = true
-				break
-			}
-			prepared = append(prepared, p)
-		}
-		if failed {
 			complete = false
 			continue
 		}
@@ -403,11 +369,128 @@ func (c *Compactor) major(ctx context.Context, ts *db.ExplorationStore) bool {
 	return complete
 }
 
-func (c *Compactor) prepareBlock(ctx context.Context, ts *db.ExplorationStore, g *coldGraph, b block, nodeByID map[int64]*db.Node, cvers map[int64]int, generation int) (db.PreparedDigest, error) {
+// compactionPrepareConcurrency bounds how many blocks of one major batch are
+// compressed at once. A batch can hold the replacement blocks for a large
+// pre-upgrade digest; preparing them sequentially can exceed the whole-pass
+// budget, aborting before replaceBatch and retrying the same batch forever.
+const compactionPrepareConcurrency = 8
+
+// prepareBlocks compresses the blocks of one major batch with bounded
+// concurrency, preserving input order in the result. The first error cancels
+// the remaining calls; the caller then leaves the batch's stale digests
+// untouched so a later round can retry it.
+func (c *Compactor) prepareBlocks(ctx context.Context, ts *db.ExplorationStore, g *coldGraph, blocks []block, nodeByID map[int64]*db.Node, cvers map[int64]int, generation map[int64]int) ([]db.PreparedDigest, error) {
+	if err := ctx.Err(); err != nil {
+		logCompactionBatchAborted(ts, len(blocks), 0, err)
+		return nil, err
+	}
+	prepared := make([]db.PreparedDigest, len(blocks))
+	if len(blocks) == 1 {
+		p, failure := c.prepareBlock(ctx, ts, g, blocks[0], nodeByID, cvers, generation[blocks[0].Members[0]]+1)
+		if failure != nil {
+			logCompactionBatchAborted(ts, len(blocks), 0, failure.ctxErr)
+			return nil, failure.err
+		}
+		if err := ctx.Err(); err != nil {
+			logCompactionBatchAborted(ts, len(blocks), 1, err)
+			return nil, err
+		}
+		prepared[0] = p
+		return prepared, nil
+	}
+	workers := min(compactionPrepareConcurrency, len(blocks))
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	jobs := make(chan int)
+	var wg sync.WaitGroup
+	var firstErr error
+	var once sync.Once
+	var preparedCount atomic.Int32
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				if runCtx.Err() != nil {
+					return
+				}
+				p, failure := c.prepareBlock(runCtx, ts, g, blocks[i], nodeByID, cvers, generation[blocks[i].Members[0]]+1)
+				if failure != nil {
+					// A canceled sibling must not win the race to record the failure.
+					if failure.ctxErr == nil {
+						once.Do(func() {
+							firstErr = failure.err
+							cancel()
+						})
+					}
+					return
+				}
+				prepared[i] = p
+				preparedCount.Add(1)
+			}
+		}()
+	}
+feed:
+	for i := range blocks {
+		select {
+		case jobs <- i:
+		case <-runCtx.Done():
+			break feed
+		}
+	}
+	close(jobs)
+	wg.Wait()
+	if firstErr != nil {
+		logCompactionBatchAborted(ts, len(blocks), int(preparedCount.Load()), nil)
+		return nil, firstErr
+	}
+	if err := ctx.Err(); err != nil {
+		logCompactionBatchAborted(ts, len(blocks), int(preparedCount.Load()), err)
+		return nil, err
+	}
+	return prepared, nil
+}
+
+// Only fixed codes reach the log. Provider errors can contain request or response data.
+func logCompactionBatchAborted(ts *db.ExplorationStore, blocks, prepared int, ctxErr error) {
+	reason, code := "block_error", "compression_failed"
+	switch ctxErr {
+	case context.DeadlineExceeded:
+		reason, code = "run_budget", "deadline_exceeded"
+	case context.Canceled:
+		reason, code = "context_canceled", "canceled"
+	}
+	expID := int64(0)
+	if ts != nil {
+		expID = ts.ID()
+	}
+	slog.Warn("[compaction] batch aborted",
+		"exp", expID,
+		"blocks", blocks,
+		"prepared", prepared,
+		"reason", reason,
+		"err", code)
+}
+
+type compactionBlockFailure struct {
+	err    error
+	ctxErr error // set only when the returned error matches the block context
+}
+
+func (c *Compactor) prepareBlock(ctx context.Context, ts *db.ExplorationStore, g *coldGraph, b block, nodeByID map[int64]*db.Node, cvers map[int64]int, generation int) (db.PreparedDigest, *compactionBlockFailure) {
 	body, err := c.compress(ctx, g, b, nodeByID)
 	if err != nil {
-		slog.Warn("[compaction] compress failed", "exp", ts.ID(), "block", b.Members, "err", err)
-		return db.PreparedDigest{}, err
+		// A concurrent cancellation cannot explain an unrelated provider error.
+		// A provider's own timeout also need not exhaust the run budget.
+		if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, ctxErr) {
+			return db.PreparedDigest{}, &compactionBlockFailure{err: err, ctxErr: ctxErr}
+		}
+		expID := int64(0)
+		if ts != nil {
+			expID = ts.ID()
+		}
+		slog.Warn("[compaction] compress failed", "exp", expID, "block", b.Members)
+		return db.PreparedDigest{}, &compactionBlockFailure{err: err}
 	}
 	payload := digestPayload(body, b, nodeByID, generation, blockSignature(b, cvers))
 	return db.PreparedDigest{Payload: payload, MemberIDs: b.Members}, nil
@@ -466,6 +549,21 @@ func (c *Compactor) finish(expID int64) {
 }
 
 // --- helpers: db ↔ coldgraph ---
+
+func loadColdSnapshot(ts *db.ExplorationStore) (round int64, cvers map[int64]int, g *coldGraph, nodeByID map[int64]*db.Node, stamps map[int64]*int64, err error) {
+	if round, err = ts.RoundNo(); err != nil {
+		return
+	}
+	// Never tag an old payload with a newer version if the two reads race.
+	if cvers, err = ts.ContentVersions(); err != nil {
+		return
+	}
+	if g, nodeByID, err = loadColdGraph(ts); err != nil {
+		return
+	}
+	stamps, err = ts.ColdStamps()
+	return
+}
 
 // loadColdGraph reads the exploration's nodes + edges and builds the cold-graph
 // view plus an id→node index (for summaries/payload during compression).
@@ -747,17 +845,6 @@ func capCompressionInput(s string) string {
 	return truncateTextToBudget(s, maxCompressionInputBytes, compressionCutMarker)
 }
 
-// isThinkingBetweenToolsError reports an Anthropic 400 telling the caller that
-// the model rejects thinking.type="disabled" and requires "between_tools" instead
-// (e.g. Claude Sonnet 5.5, #550).
-func isThinkingBetweenToolsError(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "between_tools") && strings.Contains(msg, "thinking")
-}
-
 // compress runs the §4 body LLM call on one block. Uses the same model the agent
 // runs on without forcing thinking.type="disabled" (models such as Claude Sonnet
 // 5.5 reject {"type":"disabled"} with HTTP 400; inheriting the profile's working
@@ -769,7 +856,7 @@ func (c *Compactor) compress(ctx context.Context, g *coldGraph, b block, nodeByI
 		MaxTokens: c.maxTokens(),
 	}
 	msg, stop, _, err := c.prov.Complete(ctx, req)
-	if err != nil && isThinkingBetweenToolsError(err) {
+	if err != nil && ctx.Err() == nil && llmpolicy.IsThinkingBetweenToolsError(err) && !llmpolicy.IsThinkingCompatibilityRetried(err) {
 		req.Thinking = "between_tools"
 		msg, stop, _, err = c.prov.Complete(ctx, req)
 	}

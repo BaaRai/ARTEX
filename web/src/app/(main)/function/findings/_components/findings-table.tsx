@@ -39,6 +39,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { t } from "@/i18n";
 import { findingReportMarkdown } from "@/lib/finding-report";
 import { formatShortDateTime } from "@/lib/format";
+import { usePendingVariables } from "@/lib/query/use-pending";
 import { statusMeta, type Tone, toneClasses } from "@/lib/status";
 import type {
   ActiveFindingRetest,
@@ -137,7 +138,9 @@ export interface FindingEdit {
   severity: Severity;
 }
 
-export type FindingReport = { status: "loading" | "done" | "error"; text: string };
+export type FindingReport =
+  | { status: "loading" | "error" }
+  | ({ status: "done" } & Pick<Finding, "report" | "traffic_count" | "report_stale">);
 
 // Exploration node ids are only unique inside a task. Prefer the persisted
 // finding id and otherwise namespace the node id by task so editing one group
@@ -151,6 +154,23 @@ export function isSameFinding(left: Finding, right: Finding): boolean {
   return findingRowKey(left) === findingRowKey(right);
 }
 
+export const FINDING_PATCH_KEY = ["patchFinding"] as const;
+
+export type FindingPatch =
+  | { severity: Finding["severity"] }
+  | { status: FindingStatus }
+  | { report_state: FindingReportState };
+
+export function withPendingPatches<T extends Finding>(
+  finding: T,
+  pending: { finding: Finding; patch: FindingPatch }[],
+): T {
+  return pending.reduce(
+    (row, change) => (row.finding_id === change.finding.finding_id ? { ...row, ...change.patch } : row),
+    finding,
+  );
+}
+
 const COLUMN_COUNT = 10;
 
 interface FindingsTableProps {
@@ -162,6 +182,7 @@ interface FindingsTableProps {
   expandedKey: string | null;
   onToggleRow: (finding: Finding) => void;
   reports: Record<string, FindingReport>;
+  onRetryReport: () => void;
   edit: FindingEdit | null;
   onEditChange: React.Dispatch<React.SetStateAction<FindingEdit | null>>;
   saving: boolean;
@@ -179,13 +200,14 @@ interface FindingsTableProps {
 // FindingsTable is the findings list's table body; the flat view and the grouped-by-task view share the same row rendering
 // (selection / inline expand / rename & status change / retest / deepen / delete), differing only in the outer container and pagination.
 export function FindingsTable({
-  items,
+  items: confirmedItems,
   selectedIds,
   onToggleSelected,
   onToggleSelectedPage,
   expandedKey,
   onToggleRow,
   reports,
+  onRetryReport,
   edit,
   onEditChange,
   saving,
@@ -198,6 +220,8 @@ export function FindingsTable({
   onDelete,
   selectAllLabel = t("Select all on this page"),
 }: FindingsTableProps) {
+  const pendingPatches = usePendingVariables<{ finding: Finding; patch: FindingPatch }>(FINDING_PATCH_KEY);
+  const items = confirmedItems.map((finding) => withPendingPatches(finding, pendingPatches));
   const selectableIds = items.map((finding) => finding.finding_id).filter((id): id is string => Boolean(id));
   const selectedCount = selectableIds.filter((id) => selectedIds.has(id)).length;
   let headerChecked: boolean | "indeterminate" = false;
@@ -235,10 +259,7 @@ export function FindingsTable({
           const rowKey = findingRowKey(f);
           const open = expandedKey === rowKey;
           const rep = reports[rowKey];
-          const report =
-            open && rep?.status === "done"
-              ? findingReportMarkdown({ report: rep.text, traffic_count: f.traffic_count })
-              : "";
+          const report = open && rep?.status === "done" ? findingReportMarkdown(rep) : "";
           const retest = f.finding_id ? activeRetests[f.finding_id] : undefined;
           return (
             <React.Fragment key={rowKey}>
@@ -273,18 +294,25 @@ export function FindingsTable({
                 </TableCell>
                 <TableCell className="max-w-md">
                   <div className="flex min-w-0 flex-col gap-0.5">
-                    {f.finding_id ? (
-                      <Link
-                        href={`/function/findings/detail?id=${f.finding_id}`}
-                        onClick={(e) => e.stopPropagation()}
-                        className="truncate font-medium hover:text-primary hover:underline"
-                        title={t("View finding details")}
-                      >
-                        {f.name || f.vulnclass || t("Uncategorized")}
-                      </Link>
-                    ) : (
-                      <span className="truncate font-medium">{f.name || f.vulnclass || t("Uncategorized")}</span>
-                    )}
+                    <div className="flex min-w-0 items-center gap-2">
+                      {f.finding_id && (
+                        <Badge variant="outline" className="shrink-0 font-mono">
+                          #{f.finding_id}
+                        </Badge>
+                      )}
+                      {f.finding_id ? (
+                        <Link
+                          href={`/function/findings/detail?id=${f.finding_id}`}
+                          onClick={(e) => e.stopPropagation()}
+                          className="truncate font-medium hover:text-primary hover:underline"
+                          title={t("View finding details")}
+                        >
+                          {f.name || f.vulnclass || t("Uncategorized")}
+                        </Link>
+                      ) : (
+                        <span className="truncate font-medium">{f.name || f.vulnclass || t("Uncategorized")}</span>
+                      )}
+                    </div>
                     <span className="truncate text-xs text-muted-foreground">{f.summary}</span>
                     <div className="flex flex-wrap items-center gap-1">
                       <Badge variant="outline">{t("Traffic evidence: {count}", { count: f.traffic_count ?? 0 })}</Badge>
@@ -315,7 +343,10 @@ export function FindingsTable({
                 <TableCell onClick={(e) => e.stopPropagation()}>
                   {f.finding_id ? (
                     <Select value={f.status} onValueChange={(v) => onStatusChange(f, v as FindingStatus)}>
-                      <SelectTrigger size="sm" className="h-7 w-full border-none px-1 shadow-none focus-visible:ring-0">
+                      <SelectTrigger
+                        size="sm"
+                        className="h-7 w-full border-none ps-1 pe-1 shadow-none focus-visible:ring-0"
+                      >
                         <StatusBadge domain="finding" value={f.status} dot />
                       </SelectTrigger>
                       <SelectContent position="popper" align="end">
@@ -336,7 +367,10 @@ export function FindingsTable({
                       value={f.report_state ?? "none"}
                       onValueChange={(v) => onReportStateChange(f, v as FindingReportState)}
                     >
-                      <SelectTrigger size="sm" className="h-7 w-full border-none px-1 shadow-none focus-visible:ring-0">
+                      <SelectTrigger
+                        size="sm"
+                        className="h-7 w-full border-none ps-1 pe-1 shadow-none focus-visible:ring-0"
+                      >
                         <ReportStateBadge state={f.report_state} />
                       </SelectTrigger>
                       <SelectContent position="popper" align="end">
@@ -505,10 +539,14 @@ export function FindingsTable({
                       {f.finding_id && (
                         <div className="flex flex-col gap-1.5">
                           <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                            <span className="flex items-center gap-2">
+                            <Link
+                              className="inline-flex items-center gap-2 text-foreground hover:underline"
+                              href={`/function/findings/detail?id=${encodeURIComponent(f.finding_id)}&tab=report`}
+                            >
                               <FileTextIcon className="size-3.5" />
                               {t("Detailed report")}
-                            </span>
+                              <ArrowUpRightIcon className="size-3.5" />
+                            </Link>
                             {report && (
                               <CopyButton
                                 text={report}
@@ -522,7 +560,14 @@ export function FindingsTable({
                             if (!rep || rep.status === "loading")
                               return <p className="text-xs text-muted-foreground">{t("Loading…")}</p>;
                             if (rep.status === "error")
-                              return <p className="text-xs text-muted-foreground">{t("Failed to load the report.")}</p>;
+                              return (
+                                <div className="flex items-center justify-between gap-3 text-destructive text-xs">
+                                  {t("Failed to load the report.")}
+                                  <Button variant="outline" size="sm" onClick={onRetryReport}>
+                                    {t("Retry")}
+                                  </Button>
+                                </div>
+                              );
                             if (!report)
                               return <p className="text-xs text-muted-foreground">{t("No detailed report yet.")}</p>;
                             return (

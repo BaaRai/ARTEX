@@ -147,9 +147,22 @@ type EgressPolicy struct {
 	// Never lists prefixes denied even when a scope CIDR covers them (the
 	// Kubernetes backend passes cluster and metadata ranges here).
 	Never []netip.Prefix
+	// ADBEndpoints are exact ip:port platform endpoints (a worker-only ADB
+	// broker or device). A SOCKS5 CONNECT to one of these exact endpoints is
+	// allowed without a task scope CIDR even when the address is private or
+	// in Never; block rules still win, and HTTP CONNECT/plain HTTP never
+	// take this exception.
+	ADBEndpoints []netip.AddrPort
+	// ADBSerial is the single device serial the egress proxy's ADB protocol
+	// filter exposes for ADBEndpoints. Empty refuses all ADB protocol streams
+	// on those endpoints.
+	ADBSerial string
 
 	domainSet    map[string]struct{}
 	domainSetLen int
+	// exactSet is hosts approved as that name only. A suffix entry in Domains
+	// still allows its children; an exact entry does not.
+	exactSet map[string]struct{}
 	// Reload is panel-owned. The container proxy receives an immutable policy.
 	Reload func(context.Context) (*EgressPolicy, error)
 
@@ -177,6 +190,35 @@ func IsNeverAllowedIP(addr netip.Addr) bool {
 	return false
 }
 
+// IsNeverAllowedPrefix reports whether pfx overlaps any common runner hard-deny
+// prefix (loopback, link-local, metadata, management overlays, or NAT64 forms
+// of default-denied IPv4 ranges). Automatic scope promotion refuses any prefix
+// that matches here so Turbo mode can never widen egress into hard-denied space.
+func IsNeverAllowedPrefix(pfx netip.Prefix) bool {
+	if !pfx.IsValid() {
+		return true
+	}
+	pfx = unmapDenyPrefix(pfx).Masked()
+	for _, raw := range neverCIDRs {
+		if pfx.Overlaps(netip.MustParsePrefix(raw)) {
+			return true
+		}
+	}
+	if pfx.Overlaps(nat64WKP) {
+		if pfx.Bits() < 96 {
+			return true
+		}
+		b := pfx.Addr().As16()
+		v4 := netip.PrefixFrom(netip.AddrFrom4([4]byte(b[12:])), pfx.Bits()-96).Masked()
+		for _, d := range defaultDeniedPrefixes {
+			if d.Addr().Is4() && v4.Overlaps(d) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // HostInScope checks a declaration without DNS. Runtime address checks still apply.
 func (p *EgressPolicy) HostInScope(host string) bool {
 	if addr, err := netip.ParseAddr(host); err == nil {
@@ -200,7 +242,7 @@ type DenyRule struct {
 	Pattern string `json:"pattern"`
 }
 
-// NewEgressPolicy parses comma-separated domain suffixes and IP/CIDR entries.
+// NewEgressPolicy parses domain suffixes, exact hosts (a leading "=") and IP/CIDR entries.
 func NewEgressPolicy(taskID string, domains, cidrs []string, logger *EgressLogger) (*EgressPolicy, error) {
 	p := &EgressPolicy{
 		TaskID: taskID,
@@ -212,13 +254,31 @@ func NewEgressPolicy(taskID string, domains, cidrs []string, logger *EgressLogge
 	}
 	for _, d := range domains {
 		d = strings.ToLower(strings.TrimSpace(d))
+		// A leading "=" is one exact host. It must not join the suffix set:
+		// approving a.example.test would otherwise allow every name under it.
+		exact := false
+		if strings.HasPrefix(d, "=") {
+			exact = true
+			d = strings.TrimPrefix(d, "=")
+			if d == "" || strings.Contains(d, "=") || strings.HasPrefix(d, "*.") || strings.HasPrefix(d, ".") {
+				continue
+			}
+		}
 		d = strings.TrimPrefix(d, "*.")
 		d = strings.TrimPrefix(d, ".")
 		d = strings.TrimSuffix(d, ".")
-		if d != "" {
-			p.Domains = append(p.Domains, d)
-			p.domainSet[d] = struct{}{}
+		if d == "" {
+			continue
 		}
+		if exact {
+			if p.exactSet == nil {
+				p.exactSet = map[string]struct{}{}
+			}
+			p.exactSet[d] = struct{}{}
+			continue
+		}
+		p.Domains = append(p.Domains, d)
+		p.domainSet[d] = struct{}{}
 	}
 	p.domainSetLen = len(p.Domains)
 	if len(cidrs) > 0 {
@@ -470,6 +530,9 @@ func (p *EgressPolicy) domainAllowed(host string) bool {
 	if h == "" {
 		return false
 	}
+	if _, ok := p.exactSet[h]; ok {
+		return true
+	}
 	if p.domainSet != nil && len(p.Domains) == p.domainSetLen {
 		for rem := h; ; {
 			if _, ok := p.domainSet[rem]; ok {
@@ -521,6 +584,10 @@ func (p *EgressPolicy) current(ctx context.Context) (*EgressPolicy, error) {
 	current := *fresh
 	current.Reload = nil
 	current.Never = append(append([]netip.Prefix{}, fresh.Never...), p.Never...)
+	current.ADBEndpoints = append(append([]netip.AddrPort{}, fresh.ADBEndpoints...), p.ADBEndpoints...)
+	if current.ADBSerial == "" {
+		current.ADBSerial = p.ADBSerial
+	}
 	if p.Resolver != nil {
 		current.Resolver = p.Resolver
 	}
@@ -637,6 +704,13 @@ var ErrEgressUpstream = errors.New("upstream connection failed")
 const (
 	EgressDecisionResolveFailed = "resolve_failed"
 	EgressDecisionError         = "error"
+	// EgressDecisionCancelled records a client-side cancellation/timeout of a
+	// request or tunnel, not an upstream target failure. Target health ignores it.
+	EgressDecisionCancelled = "cancelled"
+	// EgressDecisionCaptureError records a failure of the recording-proxy capture
+	// hop (dial or CONNECT handshake), not of the target behind it. The failure
+	// stays visible in the audit log; target health ignores it.
+	EgressDecisionCaptureError = "capture_error"
 )
 
 func (p *EgressPolicy) resolve(ctx context.Context, host string) ([]netip.Addr, error) {
@@ -751,7 +825,7 @@ func (p *EgressPolicy) Check(ctx context.Context, host string, port int, protoco
 		p.logDecision(host, port, "", protocol, "deny", 0)
 		return netip.Addr{}, fmt.Errorf("egress denied: invalid port %d", port)
 	}
-	addr, err := p.ResolveAndCheck(ctx, host)
+	addr, err := p.checkTarget(ctx, host, port, protocol)
 	if err != nil {
 		ipStr := ""
 		if addr.IsValid() {
@@ -767,12 +841,58 @@ func (p *EgressPolicy) Check(ctx context.Context, host string, port int, protoco
 	return addr, nil
 }
 
+// checkTarget adds the SOCKS5-only exact ADB endpoint allowance in front of
+// ResolveAndCheck. Only a literal IP destination over SOCKS5 that matches a
+// configured ip:port is exempted from the scope CIDR and never-list checks;
+// block rules still win, and HTTP CONNECT/plain HTTP never take this path.
+func (p *EgressPolicy) checkTarget(ctx context.Context, host string, port int, protocol string) (netip.Addr, error) {
+	if p.Reload != nil {
+		current, err := p.current(ctx)
+		if err != nil {
+			return netip.Addr{}, err
+		}
+		return current.checkTarget(ctx, host, port, protocol)
+	}
+	if strings.HasSuffix(protocol, "socks5") {
+		h := strings.TrimSpace(host)
+		h = strings.TrimPrefix(strings.TrimSuffix(h, "]"), "[")
+		if rawAddr, err := netip.ParseAddr(h); err == nil && rawAddr.Zone() == "" {
+			addr := rawAddr.Unmap()
+			if managementnet.Contains(addr) {
+				return addr, errManagementNetwork
+			}
+			if r, hit := p.deniedAddr(addr); hit {
+				return addr, fmt.Errorf("egress denied: IP %s is %s", addr, denyReason(r))
+			}
+			if p.IsADBEndpoint(addr, port) {
+				if !ValidADBSerial(p.ADBSerial) {
+					return addr, errors.New("egress denied: ARTEX_ADB_SERIAL is not configured for this task")
+				}
+				return addr, nil
+			}
+		}
+	}
+	addr, err := p.ResolveAndCheck(ctx, host)
+	if err == nil && strings.HasSuffix(protocol, "socks5") && p.IsADBEndpoint(addr, port) && !ValidADBSerial(p.ADBSerial) {
+		return addr, errors.New("egress denied: ARTEX_ADB_SERIAL is not configured for this task")
+	}
+	return addr, err
+}
+
 // DialPinned enforces the policy, pins the resolved IP, and dials directly to that IP.
 func (p *EgressPolicy) DialPinned(ctx context.Context, host string, port int, protocol string) (net.Conn, netip.Addr, error) {
 	addr, err := p.Check(ctx, host, port, protocol)
 	if err != nil {
 		return nil, addr, err
 	}
+	conn, err := p.dialPinnedAddr(ctx, host, port, addr, protocol)
+	if err != nil {
+		return nil, addr, err
+	}
+	return conn, addr, nil
+}
+
+func (p *EgressPolicy) dialPinnedAddr(ctx context.Context, host string, port int, addr netip.Addr, protocol string) (net.Conn, error) {
 	target := net.JoinHostPort(addr.String(), strconv.Itoa(port))
 	dialFn := p.Dialer
 	if dialFn == nil {
@@ -781,10 +901,14 @@ func (p *EgressPolicy) DialPinned(ctx context.Context, host string, port int, pr
 	}
 	conn, err := dialFn(ctx, "tcp", target)
 	if err != nil {
-		p.logDecision(host, port, addr.String(), protocol, EgressDecisionError, 0)
-		return nil, addr, fmt.Errorf("egress: %w to %s: %w", ErrEgressUpstream, target, err)
+		decision := EgressDecisionError
+		if errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) {
+			decision = EgressDecisionCancelled
+		}
+		p.logDecision(host, port, addr.String(), protocol, decision, 0)
+		return nil, fmt.Errorf("egress: %w to %s: %w", ErrEgressUpstream, target, err)
 	}
-	return conn, addr, nil
+	return conn, nil
 }
 
 func (p *EgressPolicy) logDecision(host string, port int, ip, protocol, decision string, n int64) {

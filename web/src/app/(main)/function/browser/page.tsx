@@ -38,6 +38,7 @@ import { initSharedBrowserPageState, sharedBrowserPageReducer } from "./_state/s
 const EMPTY: SharedBrowserStatus = {
   enabled: true,
   running: false,
+  headed: false,
   tabs: [],
   viewed: "",
   operator: false,
@@ -306,6 +307,17 @@ export default function SharedBrowserPage() {
         </div>
       )}
 
+      {status.enabled && !status.headed && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm">
+          <ShieldAlertIcon className="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+          <span>
+            {t(
+              "This shared browser is running headless. Interactive logins that need a real browser (MFA, SSO, WebAuthn, anti-automation checks) may fail. Start ARTEX with -shared-browser-headed (env ARTEX_BROWSER_HEADED=true) and a DISPLAY/X server to use headed mode.",
+            )}
+          </span>
+        </div>
+      )}
+
       {status.enabled && status.captcha && (
         <div className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm">
           <ShieldAlertIcon className="size-4 text-amber-600 dark:text-amber-400" />
@@ -315,7 +327,7 @@ export default function SharedBrowserPage() {
             })}
           </span>
           {!status.operator && (
-            <Button size="sm" className="ml-auto h-7" disabled={busy} onClick={() => void control("take")}>
+            <Button size="sm" className="ms-auto h-7" disabled={busy} onClick={() => void control("take")}>
               <HandIcon className="size-3.5" />
               {t("Take over")}
             </Button>
@@ -329,6 +341,7 @@ export default function SharedBrowserPage() {
             size="icon"
             variant="outline"
             className="size-8"
+            aria-label={t("Back")}
             title={t("Back")}
             disabled={!status.running || busy}
             onClick={() => void control("back")}
@@ -339,6 +352,7 @@ export default function SharedBrowserPage() {
             size="icon"
             variant="outline"
             className="size-8"
+            aria-label={t("Forward")}
             title={t("Forward")}
             disabled={!status.running || busy}
             onClick={() => void control("forward")}
@@ -349,6 +363,7 @@ export default function SharedBrowserPage() {
             size="icon"
             variant="outline"
             className="size-8"
+            aria-label={t("Reload")}
             title={t("Reload")}
             disabled={!status.running || busy}
             onClick={() => void control("reload")}
@@ -359,6 +374,7 @@ export default function SharedBrowserPage() {
             <Input
               className="h-8 font-mono text-xs"
               value={address}
+              aria-label={t("Address")}
               placeholder={t("Address")}
               disabled={!status.running}
               onFocus={() => dispatch({ type: "addressChanged", patch: { editing: true } })}
@@ -368,7 +384,7 @@ export default function SharedBrowserPage() {
           </form>
           {status.tabs.length > 0 && (
             <Select value={status.viewed} onValueChange={(v) => v && void control("select_tab", v)}>
-              <SelectTrigger className="h-8 w-56 text-xs">
+              <SelectTrigger className="h-8 w-56 text-xs" aria-label={t("Tab")}>
                 <SelectValue placeholder={t("Tab")} />
               </SelectTrigger>
               <SelectContent>
@@ -384,6 +400,7 @@ export default function SharedBrowserPage() {
             size="icon"
             variant="outline"
             className="size-8"
+            aria-label={t("New tab")}
             title={t("New tab")}
             disabled={!status.running || busy}
             onClick={() => void control("new_tab", "")}
@@ -394,6 +411,7 @@ export default function SharedBrowserPage() {
             size="icon"
             variant="outline"
             className="size-8"
+            aria-label={t("Close tab")}
             title={t("Close tab")}
             disabled={!status.running || busy || !status.viewed}
             onClick={() => void control("close_tab")}
