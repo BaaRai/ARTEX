@@ -181,6 +181,13 @@ func TestScanFingerprintLinksAlternateHost(t *testing.T) {
 			wantLink: "https://main.example.test/",
 		},
 		{
+			name:     "canonical_link_at_the_end_of_a_deep_page",
+			rootHost: "edge.example.com",
+			body:     strings.Repeat("<div>", 600) + `<!-- <link rel="canonical" href="https://fake.example.test/"> --><template><link rel="canonical" href="https://fake.example.test/"></template><svg><title/><link rel="canonical" href="https://fake.example.test/"></svg><link rel="canonical" href="https://main.example.test/">` + strings.Repeat("</div>", 600),
+			wantHost: "main.example.test",
+			wantLink: "https://main.example.test/",
+		},
+		{
 			name:     "target_host_with_a_final_dot",
 			rootHost: "edge.example.com",
 			body:     `<a href="https://edge.example.com./">Home</a>`,

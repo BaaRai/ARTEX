@@ -118,30 +118,70 @@ func linkHost(u *url.URL) string {
 // not count.
 func canonicalLinkHref(body string) string {
 	doc, err := html.Parse(strings.NewReader(body))
-	for err != nil && body != "" {
-		// The parser rejects deeply nested pages: read a shorter start of the page.
-		body = body[:len(body)/2]
-		doc, err = html.Parse(strings.NewReader(body))
-	}
 	if err != nil {
-		return ""
+		// The parser rejects deeply nested pages.
+		return canonicalLinkToken(body)
 	}
 	for n := range doc.Descendants() {
 		if n.Type != html.ElementNode || n.Data != "link" || n.Namespace != "" || inTemplate(n) {
 			continue
 		}
-		var rel, href string
-		for _, a := range n.Attr {
-			switch a.Key {
-			case "rel":
-				rel = a.Val
-			case "href":
-				href = strings.TrimSpace(a.Val)
-			}
-		}
-		if href != "" && slices.ContainsFunc(strings.Fields(rel), func(r string) bool { return strings.EqualFold(r, "canonical") }) {
+		if href := canonicalHref(n.Attr); href != "" {
 			return href
 		}
+	}
+	return ""
+}
+
+// canonicalLinkToken is canonicalLinkHref in one pass over the tokens, which has
+// no nesting limit. It counts the open templates, SVG and MathML elements in
+// place of a tree.
+func canonicalLinkToken(body string) string {
+	z := html.NewTokenizer(strings.NewReader(body))
+	skipped := 0
+	for {
+		z.AllowCDATA(skipped > 0)
+		tt := z.Next()
+		if tt == html.ErrorToken {
+			return ""
+		}
+		if tt != html.StartTagToken && tt != html.SelfClosingTagToken && tt != html.EndTagToken {
+			continue
+		}
+		t := z.Token()
+		switch {
+		case t.Data == "template" || t.Data == "svg" || t.Data == "math":
+			if tt == html.StartTagToken {
+				skipped++
+			} else if tt == html.EndTagToken && skipped > 0 {
+				skipped--
+			}
+		case skipped > 0:
+			// <title/> or <style/> in SVG has no text that hides the next tags.
+			if tt == html.SelfClosingTagToken {
+				z.NextIsNotRawText()
+			}
+		case t.Data == "link" && tt != html.EndTagToken:
+			if href := canonicalHref(t.Attr); href != "" {
+				return href
+			}
+		}
+	}
+}
+
+// canonicalHref returns the href of a rel=canonical link, or "".
+func canonicalHref(attrs []html.Attribute) string {
+	var rel, href string
+	for _, a := range attrs {
+		switch a.Key {
+		case "rel":
+			rel = a.Val
+		case "href":
+			href = strings.TrimSpace(a.Val)
+		}
+	}
+	if slices.ContainsFunc(strings.Fields(rel), func(r string) bool { return strings.EqualFold(r, "canonical") }) {
+		return href
 	}
 	return ""
 }
