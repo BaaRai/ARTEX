@@ -35,7 +35,7 @@ func TestAdmissionRejectsTrapCommittedAfterTerminalSnapshot(t *testing.T) {
 	if _, _, err := m.pg.RecordTaskTrapAndStop(taskID, strings.Repeat("a", 64), "", "late report", "worker", nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.ApplyTaskAdmission(task.ID, "done", "running", false, "resume", false, false); err == nil {
+	if err := m.ApplyTaskAdmission(task.ID, "done", "running", false, "resume", false, false, false); err == nil {
 		t.Fatal("admission committed running over a pending trap")
 	}
 	stored, err := m.pg.GetTask(taskID)
@@ -324,7 +324,7 @@ func TestArtifactFactPauseRequiresExplicitAdmission(t *testing.T) {
 		t.Fatalf("record fact trap: inserted=%v err=%v", inserted, err)
 	}
 
-	err = m.ApplyTaskAdmission(task.ID, "running", "running", false, "resume", false, false)
+	err = m.ApplyTaskAdmission(task.ID, "running", "running", false, "resume", false, false, false)
 	if err == nil {
 		t.Fatal("automatic admission lifted an artifact-trap pause")
 	}
@@ -334,11 +334,43 @@ func TestArtifactFactPauseRequiresExplicitAdmission(t *testing.T) {
 	if _, err := m.SetTaskStatusGuarded(task.ID, "timeout", db.EndReasonBudget); err == nil {
 		t.Fatal("guarded terminal status overwrote an active artifact-trap pause")
 	}
-	if err := m.ApplyTaskAdmission(task.ID, "running", "running", false, "resume", false, true); err != nil {
+	if err := m.ApplyTaskAdmission(task.ID, "running", "running", false, "resume", false, true, false); err != nil {
 		t.Fatalf("explicit operator admission was refused: %v", err)
 	}
 	if err := m.pg.SetStatus(taskID, "done"); err != nil {
 		t.Fatalf("status update after explicit resume: %v", err)
+	}
+}
+
+func TestAdmitDoneTaskWithOpenGoalKeepsArtifactTrapPause(t *testing.T) {
+	g := newGateServer(t)
+	task := g.newTask(t, db.TaskCreateOptions{})
+	if _, err := task.Store.AddGoal(map[string]any{"text": "reopened goal"}, "human"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.m.SetTaskStatus(task.ID, "done"); err != nil {
+		t.Fatal(err)
+	}
+	if _, inserted, err := task.Store.AddArtifactTrapFact(map[string]any{
+		"summary": "flagged artifact", "trap_sha256": strings.Repeat("a", 64),
+	}, "worker", nil); err != nil || !inserted {
+		t.Fatalf("record fact trap: inserted=%v err=%v", inserted, err)
+	}
+
+	_, err := g.s.admitDoneTaskWithOpenGoal(task)
+	if err == nil || !strings.Contains(err.Error(), "paused by an artifact trap") {
+		t.Fatalf("resume with an open goal returned %v, want artifact pause refusal", err)
+	}
+	if err := g.m.ApplyTaskAdmission(task.ID, "done", "running", false, "resume", false, false, true); err == nil {
+		t.Fatal("admission UPDATE lifted the artifact pause when given an open goal")
+	}
+	var status string
+	var paused bool
+	if err := g.m.pg.QueryRow("SELECT status, paused FROM tasks WHERE id=$1", parseTaskIDForTrap(task.ID)).Scan(&status, &paused); err != nil {
+		t.Fatal(err)
+	}
+	if status != "done" || !paused {
+		t.Fatalf("task status=%q paused=%v, want done and paused", status, paused)
 	}
 }
 
