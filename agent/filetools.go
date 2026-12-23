@@ -670,25 +670,27 @@ func globMatch(pattern, p string) bool {
 	return globSegs(strings.Split(pattern, "/"), strings.Split(p, "/"))
 }
 
+// dp[j] means the pattern so far matches the first j path segments.
+// Only ** consumes a variable number of segments.
 func globSegs(pat, name []string) bool {
-	if len(pat) == 0 {
-		return len(name) == 0
-	}
-	if pat[0] == "**" {
-		for i := 0; i <= len(name); i++ {
-			if globSegs(pat[1:], name[i:]) {
-				return true
+	dp := make([]bool, len(name)+1)
+	dp[0] = true
+	for _, seg := range pat {
+		if seg == "**" {
+			for j := 1; j < len(dp); j++ {
+				dp[j] = dp[j] || dp[j-1]
+			}
+			continue
+		}
+		for j := len(name); j > 0; j-- {
+			dp[j] = dp[j-1]
+			if dp[j] {
+				dp[j], _ = path.Match(seg, name[j-1])
 			}
 		}
-		return false
+		dp[0] = false
 	}
-	if len(name) == 0 {
-		return false
-	}
-	if ok, _ := path.Match(pat[0], name[0]); !ok {
-		return false
-	}
-	return globSegs(pat[1:], name[1:])
+	return dp[len(name)]
 }
 
 // grepFileTypes maps a ripgrep-style file type to its globs (the SDK's subset).
