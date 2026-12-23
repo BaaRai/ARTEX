@@ -622,6 +622,7 @@ func (s *Server) seedOrchestrationTools() {
 		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, bindings)
 	}
 	s.refreshBuiltinToolSchemas()
+	s.refreshCVELookupToolSchema()
 	s.seedAutoDefaultBindings()
 	s.seedAutoGoalConstraintBindings()
 	s.seedPlannerDefaultBindings()
@@ -783,6 +784,30 @@ func (s *Server) refreshBuiltinToolSchemas() {
 	}
 	_ = s.m.pg.SetSetting(flag, "true")
 	log.Printf("[tools] refreshed orchestration/platform tool schemas to code defaults (one-time)")
+}
+
+// refreshCVELookupToolSchema adds the optional asset_id input to existing
+// installations without a database migration. RefreshToolDefaults preserves
+// the operator's enabled state and planner/worker bindings.
+func (s *Server) refreshCVELookupToolSchema() {
+	const flag = "tool_schema_refresh_cve_lookup_asset_scope_v1"
+	if value, _, _ := s.m.pg.GetSetting(flag); value == "true" {
+		return
+	}
+	for _, seed := range agent.BuiltinToolSeeds() {
+		if seed.Key != "cve_lookup" {
+			continue
+		}
+		schema, _ := json.Marshal(seed.Schema)
+		if err := s.m.pg.RefreshToolDefaults(seed.Key, seed.Desc, schema); err != nil {
+			log.Printf("[tools] refresh %s schema failed: %v", seed.Key, err)
+			return
+		}
+		if err := s.m.pg.SetSetting(flag, "true"); err != nil {
+			log.Printf("[tools] mark %s schema refresh failed: %v", seed.Key, err)
+		}
+		return
+	}
 }
 
 // unbindGoalMetDefault removes goal_met's default "planner" binding ONCE (guarded by

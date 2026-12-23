@@ -398,7 +398,9 @@ func (s *scanIngest) addNmapHost(h nmapHost) {
 		s.Ports++
 		pp := fmt.Sprintf("%d/%s", port, p.Proto)
 		list = append(list, pp)
-		open = append(open, db.PortService{Port: port, Service: name})
+		open = append(open, db.PortService{
+			Port: port, Service: name, Product: p.Svc.Product, Version: p.Svc.Version, CPE: p.Svc.CPE,
+		})
 		ports = append(ports, map[string]any{"port": pp, "service": p.Svc.Name, "product": p.Svc.Product,
 			"version": p.Svc.Version, "tunnel": p.Svc.Tunnel, "cpe": p.Svc.CPE})
 		s.note("ports", ip+" "+pp+" "+name)

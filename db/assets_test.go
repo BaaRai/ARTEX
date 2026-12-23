@@ -81,9 +81,12 @@ func TestUpsertIP(t *testing.T) {
 	defer d.Close()
 
 	id1, err := av2.UpsertIP(UpsertIPReq{
-		IP:        "192.168.10.5",
-		OpenPorts: []PortService{{Port: 22, Service: "ssh"}, {Port: 80, Service: "http"}},
-		TaskID:    1,
+		IP: "192.168.10.5",
+		OpenPorts: []PortService{
+			{Port: 22, Service: "ssh", Product: "OpenSSH", Version: "9.6", CPE: []string{"cpe:2.3:a:openbsd:openssh:9.6:*:*:*:*:*:*:*"}},
+			{Port: 80, Service: "http"},
+		},
+		TaskID: 1,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -95,6 +98,10 @@ func TestUpsertIP(t *testing.T) {
 	d.QueryRow(`SELECT c_segment::text FROM assets WHERE id = $1`, id1).Scan(&cseg)
 	if cseg == nil || *cseg != "192.168.10.0/24" {
 		t.Errorf("c_segment: want 192.168.10.0/24, got %v", cseg)
+	}
+	assets, err := av2.GetByIDs([]int64{id1})
+	if err != nil || len(assets) != 1 || len(assets[0].OpenPorts) != 2 || assets[0].OpenPorts[0]["version"] != "9.6" {
+		t.Fatalf("versioned open-port metadata did not round-trip: assets=%#v err=%v", assets, err)
 	}
 
 	// append another port via UpsertIP (merge)
@@ -115,6 +122,15 @@ func TestUpsertIP(t *testing.T) {
 	d.QueryRow(`SELECT cardinality(open_ports) FROM assets WHERE id = $1`, id1).Scan(&cnt)
 	if cnt != 3 {
 		t.Errorf("open_ports merge: want 3 ports, got %d", cnt)
+	}
+	if _, err := av2.UpsertIP(UpsertIPReq{
+		IP: "192.168.10.5", OpenPorts: []PortService{{Port: 22, Service: "ssh", Product: "OpenSSH", Version: "9.7", CPE: []string{"cpe:2.3:a:openbsd:openssh:9.7:*:*:*:*:*:*:*"}}}, TaskID: 3,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assets, err = av2.GetByIDs([]int64{id1})
+	if err != nil || len(assets) != 1 || assets[0].OpenPorts[0]["version"] != "9.7" {
+		t.Fatalf("newer passive product metadata did not replace the old port record: assets=%#v err=%v", assets, err)
 	}
 }
 

@@ -80,8 +80,11 @@ type ParamItem struct {
 
 // PortService is one entry in open_ports: {"port":22,"service":"ssh"}.
 type PortService struct {
-	Port    int    `json:"port"`
-	Service string `json:"service,omitempty"`
+	Port    int      `json:"port"`
+	Service string   `json:"service,omitempty"`
+	Product string   `json:"product,omitempty"`
+	Version string   `json:"version,omitempty"`
+	CPE     []string `json:"cpe,omitempty"`
 }
 
 // AssetStore operates on the assets table.
@@ -453,10 +456,13 @@ ON CONFLICT (ip) WHERE type = 'ip' DO UPDATE SET
         WHEN `+ownerChanged+` THEN EXCLUDED.open_ports
         ELSE (
             SELECT ARRAY(
-                SELECT DISTINCT ON ((elem->>'port')::int) elem
-                FROM unnest(assets.open_ports || EXCLUDED.open_ports) AS elem
-                ORDER BY (elem->>'port')::int,
-                         CASE WHEN elem->>'service' IS NOT NULL AND elem->>'service' <> '' THEN 0 ELSE 1 END
+				SELECT DISTINCT ON ((entry.elem->>'port')::int) entry.elem
+				FROM unnest(assets.open_ports || EXCLUDED.open_ports) WITH ORDINALITY AS entry(elem, ord)
+				ORDER BY (entry.elem->>'port')::int,
+				         CASE WHEN entry.elem->>'service' IS NOT NULL AND entry.elem->>'service' <> '' THEN 0 ELSE 1 END,
+				         CASE WHEN NULLIF(entry.elem->>'version','') IS NOT NULL THEN 0 ELSE 1 END,
+				         CASE WHEN jsonb_typeof(entry.elem->'cpe')='array' AND jsonb_array_length(entry.elem->'cpe') > 0 THEN 0 ELSE 1 END,
+				         entry.ord DESC
             )
         ) END,
     c_segment  = CASE WHEN `+observationStale+` THEN assets.c_segment
