@@ -172,12 +172,17 @@ func (c *cveLookupClient) lookupVia(ctx context.Context, rawID, proxy, caCert st
 		}
 		return "", errors.New(message)
 	}
+	requestCtx, cancel := context.WithTimeout(ctx, cveLookupTimeout)
+	defer cancel()
 	if SandboxRequired() {
-		policy := SandboxEgressPolicy(ctx)
+		policy := SandboxEgressPolicy(requestCtx)
 		if policy == nil {
 			return "", errors.New("CVE lookup blocked by task sandbox egress policy: missing task policy")
 		}
-		if err := policy.CheckURL(ctx, requestURL); err != nil {
+		if err := policy.CheckURL(requestCtx, requestURL); err != nil {
+			if errors.Is(err, sandbox.ErrEgressDNS) {
+				return "", errors.New("CVE lookup could not resolve the CISA Vulnrichment host")
+			}
 			return "", fmt.Errorf("CVE lookup blocked by task sandbox egress policy: %w", err)
 		}
 	}
@@ -192,7 +197,7 @@ func (c *cveLookupClient) lookupVia(ctx context.Context, rawID, proxy, caCert st
 	}
 	c.mu.Unlock()
 
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
+	request, err := http.NewRequestWithContext(requestCtx, http.MethodGet, requestURL, nil)
 	if err != nil {
 		return "", errors.New("CVE lookup request could not be prepared")
 	}
@@ -208,6 +213,12 @@ func (c *cveLookupClient) lookupVia(ctx context.Context, rawID, proxy, caCert st
 	defer closeTransport()
 	response, err := requestClient.Do(request)
 	if err != nil {
+		if errors.Is(err, sandbox.ErrEgressDNS) {
+			return "", errors.New("CVE lookup could not resolve the CISA Vulnrichment host")
+		}
+		if strings.Contains(err.Error(), "sandbox cve_lookup blocked") {
+			return "", fmt.Errorf("CVE lookup blocked by task sandbox egress policy: %s", err.Error())
+		}
 		return "", errors.New("CVE lookup is unavailable (offline or upstream error)")
 	}
 	defer response.Body.Close()
