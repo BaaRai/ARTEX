@@ -7,6 +7,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -107,4 +108,62 @@ func TestImportCWEXMLZipImportsRecordsAndRelationships(t *testing.T) {
 	if len(sink.links) != 1 || sink.links[0].Relation != "child_of" || sink.links[0].ToKey != "CWE-74" {
 		t.Fatalf("CWE relationships = %+v", sink.links)
 	}
+}
+
+func TestImportOSVArchiveStreamsRecordsAndRejectsOversizedMembers(t *testing.T) {
+	t.Run("streams supported JSON records", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "osv.zip")
+		file, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		archive := zip.NewWriter(file)
+		member, err := archive.Create("OSV-2025-123.json")
+		if err == nil {
+			_, err = member.Write([]byte(`{"id":"OSV-2025-123","summary":"Example vulnerability"}`))
+		}
+		if err == nil {
+			err = archive.Close()
+		}
+		if closeErr := file.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		sink := &importTestSink{}
+		count, err := importOSVArchive(context.Background(), path, sink)
+		if err != nil || count != 1 || len(sink.ids) != 1 || sink.ids[0] != "OSV-2025-123" {
+			t.Fatalf("OSV import count=%d ids=%v err=%v", count, sink.ids, err)
+		}
+	})
+
+	t.Run("rejects oversized record before extracting it", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "osv-oversized.zip")
+		file, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		archive := zip.NewWriter(file)
+		member, err := archive.Create("oversized.json")
+		if err == nil {
+			_, err = member.Write([]byte(`{"id":"oversized","padding":"` + strings.Repeat("x", importFileLimit) + `"}`))
+		}
+		if err == nil {
+			err = archive.Close()
+		}
+		if closeErr := file.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		sink := &importTestSink{}
+		if _, err := importOSVArchive(context.Background(), path, sink); err == nil {
+			t.Fatal("accepted an OSV member larger than the per-record bound")
+		}
+		if len(sink.ids) != 0 {
+			t.Fatalf("stored partial oversized archive records: %v", sink.ids)
+		}
+	})
 }

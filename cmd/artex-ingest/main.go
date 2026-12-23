@@ -119,6 +119,14 @@ func run() (err error) {
 	if _, err = store.SetSourceEnabled(ctx, spec.Name, true); err != nil {
 		return err
 	}
+	lease, acquired, err := store.TrySyncLock(ctx, spec.Name)
+	if err != nil {
+		return err
+	}
+	if !acquired {
+		return fmt.Errorf("knowledge source %q is already syncing", spec.Name)
+	}
+	defer lease.Release()
 	generation, err := store.BeginSync(ctx, spec.Name)
 	if err != nil {
 		return err
@@ -140,6 +148,7 @@ func run() (err error) {
 	if err = store.CompleteSync(ctx, spec.Name, generation, ""); err != nil {
 		return err
 	}
+	lease.Release()
 	fmt.Printf("Imported %d records from %s\n", count, spec.Name)
 	if embedder := knowledge.NewEmbedderFromEnv(); embedder != nil {
 		backfill(ctx, store, embedder, *sourceName)
@@ -148,6 +157,7 @@ func run() (err error) {
 }
 
 func backfill(ctx context.Context, store *db.KnowledgeStore, embedder *knowledge.Embedder, sourceName string) {
+	embedder = embedder.Snapshot()
 	for {
 		chunks, err := store.PendingEmbeddingChunks(ctx, embedder.Model, sourceName, 128)
 		if err != nil {

@@ -143,6 +143,18 @@ func TestKnowledgeBoundsLongIdentifiersAndFiltersGraphKind(t *testing.T) {
 	}
 }
 
+func TestBoundedKnowledgeDocumentIDsRemainCollisionResistant(t *testing.T) {
+	prefix := strings.Repeat("x", 512)
+	first := boundedKnowledgeKey(prefix+"-first", 512)
+	second := boundedKnowledgeKey(prefix+"-second", 512)
+	if first == second {
+		t.Fatalf("distinct upstream document IDs collapsed to %q", first)
+	}
+	if boundedKnowledgeKey("ordinary-record.json", 512) != "ordinary-record.json" {
+		t.Fatal("ordinary document ID changed during normalization")
+	}
+}
+
 func TestKnowledgeGraphFindsCoMentionedCVEFromAnyActiveSource(t *testing.T) {
 	_, d := openScratch(t, "knowledge_graph_mentions")
 	ctx := context.Background()
@@ -190,6 +202,11 @@ func TestKnowledgeStartupRecoversOnlyStaleSyncRuns(t *testing.T) {
 	if _, err := d.Exec(`UPDATE knowledge_sync_runs SET started_at=now()-interval '3 minutes' WHERE source_name='stale' AND generation=$1::uuid`, staleGeneration); err != nil {
 		t.Fatal(err)
 	}
+	lease, acquired, err := store.TrySyncLock(ctx, "fresh")
+	if err != nil || !acquired {
+		t.Fatalf("acquire active source lease = %v, %v", acquired, err)
+	}
+	defer lease.Release()
 	if _, err := store.BeginSync(ctx, "fresh"); err != nil {
 		t.Fatal(err)
 	}
@@ -345,5 +362,46 @@ func TestPassiveKnowledgeMatchesAreAttachedToAsset(t *testing.T) {
 	}
 	if !seen["CVE-2025-0007"] || !seen["CVE-2025-0008"] {
 		t.Fatalf("asset suggestions = %s; shared product/version lost a CVE", raw)
+	}
+	if _, err = store.SuggestAssetMatches(ctx, assetID, strings.Repeat("nginx/1.2.3 ", 40)); err != nil {
+		t.Fatalf("repeated product/version suggestions: %v", err)
+	}
+	var maxMatchedValue int
+	if err = d.QueryRow(`SELECT max(length(matched_value)) FROM knowledge_asset_matches WHERE asset_id=$1`, assetID).Scan(&maxMatchedValue); err != nil {
+		t.Fatal(err)
+	}
+	if maxMatchedValue > 512 {
+		t.Fatalf("matched_value length = %d, want at most 512", maxMatchedValue)
+	}
+}
+
+func TestKnowledgeReplacementDeletesUnreferencedSharedEntity(t *testing.T) {
+	_, d := openScratch(t, "knowledge_entity_cleanup")
+	ctx := context.Background()
+	store := d.Knowledge()
+	if err := store.EnsureSource(ctx, KnowledgeSource{Name: "cleanup-test", Kind: "text", URL: "https://example.test/cleanup", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	generation, err := store.BeginSync(ctx, "cleanup-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	put := func(id string, entities []KnowledgeEntity) {
+		t.Helper()
+		if err := store.PutDocument(ctx, generation, KnowledgeDocument{SourceName: "cleanup-test", ExternalID: id, Title: id, Content: "document content"}, []KnowledgeChunk{{Ordinal: 0, Text: "document content"}}, entities, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	shared := []KnowledgeEntity{{Kind: "cve", Key: "CVE-2025-4242", Label: "Shared issue"}}
+	put("A", shared)
+	put("B", shared)
+	put("A", nil)
+	put("B", nil)
+	var count int
+	if err := d.QueryRow(`SELECT count(*) FROM knowledge_entities WHERE source_name='cleanup-test' AND generation=$1::uuid AND kind='cve' AND entity_key='CVE-2025-4242'`, generation).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("unreferenced shared entities = %d, want 0", count)
 	}
 }

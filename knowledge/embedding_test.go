@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -51,5 +52,44 @@ func TestEmbedRejectsMalformedVectorCountAndDimensions(t *testing.T) {
 		if err == nil {
 			t.Fatalf("accepted malformed embedding response %s", body)
 		}
+	}
+}
+
+func TestEmbedRejectsAPIKeyOverHTTPBeforeSending(t *testing.T) {
+	called := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	embedder := NewEmbedder(server.URL, "test", "secret")
+	_, err := embedder.Embed(context.Background(), []string{"query text"})
+	if err == nil || !strings.Contains(err.Error(), "require an HTTPS endpoint") {
+		t.Fatalf("HTTP endpoint error = %v", err)
+	}
+	if called {
+		t.Fatal("sent an embedding request with an API key over HTTP")
+	}
+}
+
+func TestEmbedDoesNotFollowCrossOriginRedirect(t *testing.T) {
+	redirected := false
+	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		redirected = true
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer destination.Close()
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", destination.URL+"/embeddings")
+		w.WriteHeader(http.StatusTemporaryRedirect)
+	}))
+	defer origin.Close()
+	embedder := NewEmbedder(origin.URL, "test", "")
+	_, err := embedder.Embed(context.Background(), []string{"query text"})
+	if err == nil {
+		t.Fatal("expected redirect response to fail")
+	}
+	if redirected {
+		t.Fatal("sent embedding input to a different host after redirect")
 	}
 }

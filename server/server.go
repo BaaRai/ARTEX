@@ -52,14 +52,15 @@ var BuildVersion = "dev"
 // Server exposes the ARTEX backend over a JSON HTTP API for the shadcn/ui
 // frontend.
 type Server struct {
-	knowledgeEmbedder *knowledge.Embedder
-	dreamer           *dreamerService
-	dnslogService     dnslogService
-	dnslogWG          sync.WaitGroup
-	dnslogCfgFn       func() (dnslogConfigValue, error) // optional test seam; nil reads DB setting
-	m                 *Manager
-	engine            *Engine
-	ctx               context.Context
+	knowledgeEmbedder    *knowledge.Embedder
+	knowledgeEmbeddingMu sync.Mutex
+	dreamer              *dreamerService
+	dnslogService        dnslogService
+	dnslogWG             sync.WaitGroup
+	dnslogCfgFn          func() (dnslogConfigValue, error) // optional test seam; nil reads DB setting
+	m                    *Manager
+	engine               *Engine
+	ctx                  context.Context
 
 	proxyChecks sync.Map // ids of the proxy pool entries being checked
 

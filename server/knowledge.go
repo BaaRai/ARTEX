@@ -88,12 +88,12 @@ func (s *knowledgeSink) Document(ctx context.Context, source string, doc knowled
 				texts[i-start] = chunks[i].Text
 				ordinals[i-start] = chunks[i].Ordinal
 			}
-			vectors, err := s.embedder.Embed(ctx, texts)
+			vectors, model, err := s.embedder.EmbedWithModel(ctx, texts)
 			if err != nil {
 				log.Printf("[knowledge] embeddings skipped for %s/%s: %v", source, doc.ExternalID, err)
 				break
 			}
-			if err = s.store.PutEmbeddings(ctx, s.generation, source, doc.ExternalID, s.embedder.ModelName(), ordinals, vectors); err != nil {
+			if err = s.store.PutEmbeddings(ctx, s.generation, source, doc.ExternalID, model, ordinals, vectors); err != nil {
 				log.Printf("[knowledge] vector storage skipped for %s/%s: %v", source, doc.ExternalID, err)
 				break
 			}
@@ -185,17 +185,31 @@ func (s *Server) seedKnowledge(ctx context.Context) error {
 				return e
 			}
 		}
-		gen, e := store.BeginSync(ctx, spec.Name)
+		lease, acquired, e := store.TrySyncLock(ctx, spec.Name)
 		if e != nil {
 			return e
 		}
-		sink := knowledgeSink{store: store, generation: gen}
-		if e = knowledge.EmitEmbeddedSource(ctx, pack, spec.Name, &sink); e != nil {
-			_ = store.FailSync(ctx, spec.Name, gen, e.Error(), false)
-			return e
+		if !acquired {
+			continue
 		}
-		if e = store.CompleteSync(ctx, spec.Name, gen, ""); e != nil {
-			_ = store.FailSync(context.Background(), spec.Name, gen, e.Error(), false)
+		e = func() error {
+			defer lease.Release()
+			gen, err := store.BeginSync(ctx, spec.Name)
+			if err != nil {
+				return err
+			}
+			sink := knowledgeSink{store: store, generation: gen}
+			if err = knowledge.EmitEmbeddedSource(ctx, pack, spec.Name, &sink); err != nil {
+				failKnowledgeSync(ctx, store, spec.Name, gen, err.Error(), false)
+				return err
+			}
+			if err = store.CompleteSync(ctx, spec.Name, gen, ""); err != nil {
+				failKnowledgeSync(ctx, store, spec.Name, gen, err.Error(), false)
+				return err
+			}
+			return nil
+		}()
+		if e != nil {
 			return e
 		}
 	}
@@ -219,6 +233,14 @@ func (s *Server) syncKnowledgeLocked(ctx context.Context, name string) error {
 	}
 	name = strings.TrimSpace(name)
 	store := s.m.pg.Knowledge()
+	lease, acquired, err := store.TrySyncLock(ctx, name)
+	if err != nil {
+		return err
+	}
+	if !acquired {
+		return fmt.Errorf("sync already running for %s", name)
+	}
+	defer lease.Release()
 	sources, err := store.ListSources(ctx)
 	if err != nil {
 		return err
@@ -261,42 +283,48 @@ func (s *Server) syncKnowledgeLocked(ctx context.Context, name string) error {
 		return err
 	}
 	if _, catalog := catalogSource(name); catalog {
-		sink := knowledgeSink{store: store, generation: gen, embedder: s.knowledgeEmbedder}
+		sink := knowledgeSink{store: store, generation: gen, embedder: s.knowledgeEmbedder.Snapshot()}
 		if _, err = knowledge.ImportCatalog(ctx, *spec, &sink); err != nil {
-			_ = store.FailSync(context.Background(), name, gen, err.Error(), false)
+			failKnowledgeSync(ctx, store, name, gen, err.Error(), false)
 			return err
 		}
 		if err = sink.Flush(ctx); err != nil {
-			_ = store.FailSync(context.Background(), name, gen, err.Error(), false)
+			failKnowledgeSync(ctx, store, name, gen, err.Error(), false)
 			return err
 		}
 		if err = store.CompleteSync(ctx, name, gen, ""); err != nil {
-			_ = store.FailSync(context.Background(), name, gen, err.Error(), false)
+			failKnowledgeSync(ctx, store, name, gen, err.Error(), false)
 			return err
 		}
 		return nil
 	}
 	fetch := knowledge.NewSourceFetcher()
-	sink := knowledgeSink{store: store, generation: gen, embedder: s.knowledgeEmbedder}
+	sink := knowledgeSink{store: store, generation: gen, embedder: s.knowledgeEmbedder.Snapshot()}
 	_, complete, err := fetch.Fetch(ctx, *spec, knowledge.Cursor{}, &sink)
 	if err != nil {
-		_ = store.FailSync(context.Background(), name, gen, err.Error(), false)
+		failKnowledgeSync(ctx, store, name, gen, err.Error(), false)
 		return err
 	}
 	if err = sink.Flush(ctx); err != nil {
-		_ = store.FailSync(context.Background(), name, gen, err.Error(), false)
+		failKnowledgeSync(ctx, store, name, gen, err.Error(), false)
 		return err
 	}
 	if !complete {
 		err = fmt.Errorf("source %q returned an incomplete snapshot", name)
-		_ = store.FailSync(context.Background(), name, gen, err.Error(), true)
+		failKnowledgeSync(ctx, store, name, gen, err.Error(), true)
 		return err
 	}
 	if err = store.CompleteSync(ctx, name, gen, ""); err != nil {
-		_ = store.FailSync(context.Background(), name, gen, err.Error(), false)
+		failKnowledgeSync(ctx, store, name, gen, err.Error(), false)
 		return err
 	}
 	return nil
+}
+
+func failKnowledgeSync(parent context.Context, store *db.KnowledgeStore, name, generation, message string, keepSnapshot bool) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 10*time.Second)
+	defer cancel()
+	_ = store.FailSync(ctx, name, generation, message, keepSnapshot)
 }
 
 func catalogSource(name string) (knowledge.SourceSpec, bool) {
@@ -315,6 +343,13 @@ func (s *Server) syncKnowledgeSources(ctx context.Context, names []string) bool 
 	if !knowledgeSyncQueue.TryLock() {
 		return false
 	}
+	s.startKnowledgeSourcesLocked(ctx, names)
+	return true
+}
+
+// startKnowledgeSourcesLocked starts a batch after the caller has reserved the
+// global queue. The batch owns that reservation until all sources finish.
+func (s *Server) startKnowledgeSourcesLocked(ctx context.Context, names []string) {
 	go func() {
 		defer knowledgeSyncQueue.Unlock()
 		log.Printf("[knowledge] source sync batch started sources=%d", len(names))
@@ -329,11 +364,10 @@ func (s *Server) syncKnowledgeSources(ctx context.Context, names []string) bool 
 		}
 		log.Printf("[knowledge] source sync batch complete sources=%d", len(names))
 	}()
-	return true
 }
 
 func (s *Server) runKnowledgeSync(ctx context.Context) {
-	if recovered, err := s.m.pg.Knowledge().RecoverInterruptedSyncs(ctx, 2*time.Minute); err != nil {
+	if recovered, err := s.m.pg.Knowledge().RecoverInterruptedSyncs(ctx, 0); err != nil {
 		log.Printf("[knowledge] recover interrupted syncs: %v", err)
 	} else if recovered > 0 {
 		log.Printf("[knowledge] recovered interrupted source syncs count=%d; they will retry", recovered)
@@ -457,20 +491,22 @@ func (s *Server) knowledgeSyncAll(w http.ResponseWriter, r *http.Request) {
 		if source.Kind == "embedded" {
 			continue
 		}
-		if _, err := store.SetSourceEnabled(r.Context(), source.Name, true); err != nil {
-			writeErr(w, http.StatusInternalServerError, err.Error())
-			return
-		}
 		names = append(names, source.Name)
 	}
 	if len(names) == 0 {
 		writeJSON(w, http.StatusAccepted, map[string]any{"status": "complete", "sources": 0})
 		return
 	}
-	if !s.syncKnowledgeSources(s.ctx, names) {
+	if !knowledgeSyncQueue.TryLock() {
 		writeErr(w, http.StatusConflict, "another knowledge sync batch is already running")
 		return
 	}
+	if err := store.SetSourcesEnabled(r.Context(), names, true); err != nil {
+		knowledgeSyncQueue.Unlock()
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.startKnowledgeSourcesLocked(s.ctx, names)
 	writeJSON(w, http.StatusAccepted, map[string]any{"status": "queued", "sources": len(names)})
 }
 
@@ -513,20 +549,42 @@ func (s *Server) currentKnowledgeEmbeddingConfig(ctx context.Context) (knowledge
 	if s.m == nil || s.m.pg == nil {
 		return config, nil
 	}
+	if value, ok, err := s.m.pg.GetSetting(settingKnowledgeEmbeddingURL); err != nil {
+		return knowledgeEmbeddingConfig{}, err
+	} else if ok {
+		config.URL = value
+	}
+	if value, ok, err := s.m.pg.GetSetting(settingKnowledgeEmbeddingModel); err != nil {
+		return knowledgeEmbeddingConfig{}, err
+	} else if ok {
+		config.Model = value
+	}
+	if value, ok, err := s.m.pg.GetSetting(settingKnowledgeEmbeddingEnabled); err != nil {
+		return knowledgeEmbeddingConfig{}, err
+	} else if ok {
+		config.Enabled = value == "true"
+	}
+	if value, ok, err := s.m.pg.GetSetting(settingKnowledgeEmbeddingAPIKey); err != nil {
+		return knowledgeEmbeddingConfig{}, err
+	} else if ok {
+		config.APIKeyConfigured = value != ""
+	}
 	available, err := s.m.pg.Knowledge().VectorAvailable(ctx)
 	if err != nil {
 		return knowledgeEmbeddingConfig{}, err
 	}
 	config.VectorAvailable = available
-	if enabled && available {
+	if config.Enabled && available {
 		config.StorageBackend = "pgvector_halfvec"
-	} else if enabled {
+	} else if config.Enabled {
 		config.StorageBackend = "unavailable"
 	}
 	return config, nil
 }
 
 func (s *Server) knowledgeEmbeddingSettings(w http.ResponseWriter, r *http.Request) {
+	s.knowledgeEmbeddingMu.Lock()
+	defer s.knowledgeEmbeddingMu.Unlock()
 	config, err := s.currentKnowledgeEmbeddingConfig(r.Context())
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "could not read knowledge embedding settings")
@@ -540,6 +598,8 @@ func (s *Server) updateKnowledgeEmbeddingSettings(w http.ResponseWriter, r *http
 		writeErr(w, http.StatusServiceUnavailable, "knowledge settings database is unavailable")
 		return
 	}
+	s.knowledgeEmbeddingMu.Lock()
+	defer s.knowledgeEmbeddingMu.Unlock()
 	var update knowledgeEmbeddingUpdate
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&update); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid embedding settings")
@@ -566,20 +626,41 @@ func (s *Server) updateKnowledgeEmbeddingSettings(w http.ResponseWriter, r *http
 		settingKnowledgeEmbeddingURL:     update.URL,
 		settingKnowledgeEmbeddingModel:   update.Model,
 	}
+	oldURL, oldRuntimeKey := "", ""
+	if s.knowledgeEmbedder != nil {
+		oldURL, _, oldRuntimeKey = s.knowledgeEmbedder.ConfigValues()
+	}
+	oldStoredURL := oldURL
+	if stored, ok, err := s.m.pg.GetSetting(settingKnowledgeEmbeddingURL); err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not read current embedding settings")
+		return
+	} else if ok {
+		oldStoredURL = stored
+	}
 	if update.ClearAPIKey {
 		values[settingKnowledgeEmbeddingAPIKey] = ""
 	} else if update.APIKey != "" {
-		values[settingKnowledgeEmbeddingAPIKey] = update.APIKey
+		values[settingKnowledgeEmbeddingAPIKey] = strings.TrimSpace(update.APIKey)
+	} else if update.URL != oldStoredURL {
+		// A key provisioned for the previous host must not follow a new endpoint.
+		values[settingKnowledgeEmbeddingAPIKey] = ""
 	}
 	if err := s.m.pg.SetSettingsAtomic(r.Context(), values); err != nil {
 		writeErr(w, http.StatusInternalServerError, "could not save knowledge embedding settings")
 		return
 	}
-	apiKey := strings.TrimSpace(os.Getenv("ARTEX_KNOWLEDGE_EMBEDDING_API_KEY"))
+	apiKey := oldRuntimeKey
+	if update.ClearAPIKey || (update.APIKey == "" && update.URL != oldStoredURL) {
+		apiKey = ""
+	} else if update.APIKey != "" {
+		apiKey = strings.TrimSpace(update.APIKey)
+	} else if envKey := strings.TrimSpace(os.Getenv("ARTEX_KNOWLEDGE_EMBEDDING_API_KEY")); envKey != "" {
+		apiKey = envKey
+	}
 	if saved, ok, err := s.m.pg.GetSetting(settingKnowledgeEmbeddingAPIKey); err != nil {
 		writeErr(w, http.StatusInternalServerError, "could not load knowledge embedding credentials")
 		return
-	} else if ok {
+	} else if ok && (saved != "" || update.ClearAPIKey || update.URL != oldStoredURL) {
 		apiKey = saved
 	}
 	if update.Enabled {
@@ -630,7 +711,20 @@ func (s *Server) testKnowledgeEmbedding(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	embedder := knowledge.NewEmbedder(update.URL, update.Model, update.APIKey)
+	s.knowledgeEmbeddingMu.Lock()
+	apiKey := strings.TrimSpace(update.APIKey)
+	if !update.ClearAPIKey && apiKey == "" && s.knowledgeEmbedder != nil {
+		currentURL, _, currentKey := s.knowledgeEmbedder.ConfigValues()
+		storedURL, _, err := s.m.pg.GetSetting(settingKnowledgeEmbeddingURL)
+		if err == nil && (currentURL == update.URL || storedURL == update.URL) {
+			apiKey = currentKey
+		}
+	}
+	if update.ClearAPIKey {
+		apiKey = ""
+	}
+	s.knowledgeEmbeddingMu.Unlock()
+	embedder := knowledge.NewEmbedder(update.URL, update.Model, apiKey)
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
 	if _, err := embedder.Embed(ctx, []string{"ARTEX knowledge embedding connectivity check"}); err != nil {
@@ -668,7 +762,8 @@ func (s *Server) queueKnowledgeEmbeddingBackfill() bool {
 	}
 	go func() {
 		defer knowledgeSyncQueue.Unlock()
-		model := s.knowledgeEmbedder.ModelName()
+		embedder := s.knowledgeEmbedder.Snapshot()
+		model := embedder.ModelName()
 		store := s.m.pg.Knowledge()
 		log.Printf("[knowledge] embedding backfill started model=%s", model)
 		var total int64
@@ -686,7 +781,10 @@ func (s *Server) queueKnowledgeEmbeddingBackfill() bool {
 			for i := range chunks {
 				texts[i] = chunks[i].Text
 			}
-			vectors, err := s.knowledgeEmbedder.Embed(s.ctx, texts)
+			vectors, embeddedModel, err := embedder.EmbedWithModel(s.ctx, texts)
+			if err == nil && embeddedModel != model {
+				err = fmt.Errorf("embedding model changed during backfill snapshot")
+			}
 			if err == nil {
 				err = store.PutChunkEmbeddings(s.ctx, model, chunks, vectors)
 			}
@@ -711,13 +809,13 @@ func (s *Server) knowledgeSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	search := db.KnowledgeSearchQuery{Text: query, Source: source, Limit: 8}
-	if embedder := s.knowledgeEmbedder; embedder != nil && embedder.Configured() {
+	if embedder := s.knowledgeEmbedder.Snapshot(); embedder != nil && embedder.Configured() {
 		embedCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-		vectors, embedErr := embedder.Embed(embedCtx, []string{query})
+		vectors, model, embedErr := embedder.EmbedWithModel(embedCtx, []string{query})
 		cancel()
 		if embedErr == nil && len(vectors) == 1 {
 			search.Embedding = vectors[0]
-			search.Model = embedder.ModelName()
+			search.Model = model
 		}
 	}
 	rows, err := s.m.pg.Knowledge().Search(r.Context(), search)

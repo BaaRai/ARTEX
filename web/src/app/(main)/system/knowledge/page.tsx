@@ -247,10 +247,14 @@ export default function KnowledgePage() {
     try {
       const result = await api.knowledgeSources();
       setSources(result.sources ?? []);
+      if (!searchQuery.trim()) {
+        const overview = await api.knowledgeGraph("", graphLimit, "cwe");
+        setGraph(normalizeKnowledgeGraph(overview ?? EMPTY_GRAPH));
+      }
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Could not refresh knowledge sources");
     }
-  }, []);
+  }, [graphLimit, searchQuery]);
 
   React.useEffect(() => {
     const pending =

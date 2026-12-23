@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -146,6 +147,7 @@ func (s *KnowledgeStore) SuggestAssetMatches(ctx context.Context, assetID int64,
 	}
 	aliasSet := make(map[string]struct{})
 	needles := make([]string, 0, len(matches))
+	seenNeedles := make(map[string]struct{}, len(matches))
 	for _, match := range matches {
 		if len(match) != 3 {
 			continue
@@ -154,13 +156,17 @@ func (s *KnowledgeStore) SuggestAssetMatches(ctx context.Context, assetID int64,
 		for _, key := range knowledgeProductVersionKeys(product, version) {
 			aliasSet[key] = struct{}{}
 		}
-		needles = append(needles, product+" "+version)
+		needle := product + " " + version
+		if _, exists := seenNeedles[needle]; !exists {
+			seenNeedles[needle] = struct{}{}
+			needles = append(needles, needle)
+		}
 	}
 	aliases := make([]string, 0, len(aliasSet))
 	for key := range aliasSet {
 		aliases = append(aliases, key)
 	}
-	needle := strings.Join(needles, ", ")
+	needle := boundedKnowledgeText(strings.Join(needles, ", "), 512)
 	rows, err := s.db.QueryContext(ctx, `WITH candidates AS (
 		SELECT DISTINCT d.id,d.title,d.source_name,d.url
 		FROM knowledge_documents d JOIN knowledge_sources s ON s.name=d.source_name AND s.active_generation=d.generation
@@ -229,6 +235,47 @@ func (s *KnowledgeStore) AssetMatches(ctx context.Context, assetID int64) ([]Kno
 		out = append(out, v)
 	}
 	return out, rows.Err()
+}
+
+// AssetMatchesForTask checks task scope and reads suggestions in one statement,
+// so a concurrent asset reassignment cannot race authorization and disclosure.
+func (s *KnowledgeStore) AssetMatchesForTask(ctx context.Context, taskID, assetID int64) ([]KnowledgeAssetMatch, bool, error) {
+	if taskID <= 0 {
+		matches, err := s.AssetMatches(ctx, assetID)
+		return matches, err == nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `WITH `+scopeTargetCTE+`, allowed AS (
+		SELECT id FROM assets WHERE id=$2 AND id IN (SELECT id FROM target)
+	) SELECT EXISTS(SELECT 1 FROM allowed),COALESCE(m.document_id::text,''),COALESCE(e.entity_key,''),
+		COALESCE(m.source_name,''),COALESCE(d.url,''),COALESCE(m.matched_value,''),COALESCE(m.confidence,0),COALESCE(m.status,'')
+	FROM (VALUES(1)) seed LEFT JOIN knowledge_asset_matches m ON m.asset_id=$2 AND m.status='suggested'
+		AND EXISTS(SELECT 1 FROM allowed)
+	LEFT JOIN knowledge_documents d ON d.id=m.document_id AND d.generation=m.generation
+	LEFT JOIN knowledge_sources s ON s.name=m.source_name AND s.active_generation=m.generation
+	LEFT JOIN knowledge_entity_documents ed ON ed.document_id=d.id AND ed.source_name=d.source_name AND ed.generation=d.generation AND ed.kind='cve'
+	LEFT JOIN knowledge_entities e ON e.source_name=ed.source_name AND e.generation=ed.generation AND e.kind=ed.kind AND e.entity_key=ed.entity_key
+	WHERE m.document_id IS NULL OR s.name IS NOT NULL ORDER BY m.confidence DESC,m.observed_at DESC LIMIT 20`, taskID, assetID)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	out := []KnowledgeAssetMatch{}
+	inScope := false
+	for rows.Next() {
+		var allowed bool
+		var v KnowledgeAssetMatch
+		if err := rows.Scan(&allowed, &v.DocumentID, &v.CVE, &v.Source, &v.URL, &v.MatchedValue, &v.Confidence, &v.Status); err != nil {
+			return nil, false, err
+		}
+		inScope = allowed
+		if v.DocumentID != "" {
+			out = append(out, v)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	return out, inScope, nil
 }
 
 type KnowledgeGraphNode struct {
@@ -559,16 +606,23 @@ func (s *KnowledgeStore) vectorSearch(ctx context.Context, q KnowledgeSearchQuer
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `WITH ranked AS (
-		SELECT DISTINCT ON (d.id) d.id,d.title,d.source_name,d.url,d.fetched_at,
-		left(c.body,1200) AS snippet,1-(e.embedding <=> $1::halfvec) AS similarity
+	candidateLimit := q.Limit * 8
+	if candidateLimit < 64 {
+		candidateLimit = 64
+	}
+	rows, err := s.db.QueryContext(ctx, `WITH nearest_chunks AS (
+		SELECT d.id,d.title,d.source_name,d.url,d.fetched_at,left(c.body,1200) AS snippet,
+		1-(e.embedding <=> $1::halfvec) AS similarity,e.embedding <=> $1::halfvec AS distance
 		FROM knowledge_embeddings e JOIN knowledge_chunks c ON c.id=e.chunk_id
 		JOIN knowledge_documents d ON d.id=c.document_id
 		JOIN knowledge_sources s ON s.name=d.source_name AND s.active_generation=d.generation
 		WHERE e.model=$2 AND ($3='' OR d.source_name=$3)
-		ORDER BY d.id,e.embedding <=> $1::halfvec
+		ORDER BY e.embedding <=> $1::halfvec LIMIT $5
+	), ranked AS (
+		SELECT DISTINCT ON (id) id,title,source_name,url,fetched_at,snippet,similarity
+		FROM nearest_chunks ORDER BY id,distance
 	) SELECT id,title,source_name,url,fetched_at,snippet,similarity FROM ranked
-	ORDER BY similarity DESC,id LIMIT $4`, literal, q.Model, q.Source, q.Limit)
+	ORDER BY similarity DESC,id LIMIT $4`, literal, q.Model, q.Source, q.Limit, candidateLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -794,6 +848,45 @@ func (s *KnowledgeStore) SetSourceEnabled(ctx context.Context, name string, enab
 	return n != 0, err
 }
 
+// SetSourcesEnabled changes a source batch atomically. The caller can safely
+// reserve background work first without leaving a partial enablement behind if
+// one source update fails.
+func (s *KnowledgeStore) SetSourcesEnabled(ctx context.Context, names []string, enabled bool) error {
+	if s == nil || s.db == nil {
+		return errors.New("knowledge store is not configured")
+	}
+	set := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		if name = strings.TrimSpace(name); name != "" {
+			set[name] = struct{}{}
+		}
+	}
+	if len(set) == 0 {
+		return nil
+	}
+	values := make([]string, 0, len(set))
+	for name := range set {
+		values = append(values, name)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	result, err := tx.ExecContext(ctx, `UPDATE knowledge_sources SET enabled=$2 WHERE name=ANY($1::text[])`, values, enabled)
+	if err != nil {
+		return err
+	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if int(updated) != len(set) {
+		return errors.New("knowledge source set changed during sync setup")
+	}
+	return tx.Commit()
+}
+
 func (s *KnowledgeStore) ListSources(ctx context.Context) ([]KnowledgeSource, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT s.name,s.kind,s.url,s.license_note,s.schedule,s.enabled,
 		 s.active_generation,latest.state,latest.finished_at,coalesce(latest.error,''),
@@ -845,19 +938,100 @@ func (s *KnowledgeStore) BeginSync(ctx context.Context, sourceName string) (stri
 	return generation, err
 }
 
-// RecoverInterruptedSyncs marks old in-progress runs failed after a backend
-// restart so the scheduled sync worker can retry them.
-func (s *KnowledgeStore) RecoverInterruptedSyncs(ctx context.Context, staleAfter time.Duration) (int64, error) {
-	if staleAfter <= 0 {
-		return 0, errors.New("knowledge sync stale duration must be positive")
+// KnowledgeSyncLease holds a PostgreSQL session advisory lock for one source.
+// It coordinates server replicas, CLI imports and restart recovery without a
+// schema migration.
+type KnowledgeSyncLease struct {
+	conn *sql.Conn
+	name string
+	once sync.Once
+}
+
+func (l *KnowledgeSyncLease) Release() {
+	if l == nil || l.conn == nil {
+		return
 	}
-	result, err := s.db.ExecContext(ctx, `UPDATE knowledge_sync_runs
-		SET state='failed',error='sync interrupted by ARTEX restart',finished_at=now()
-		WHERE state='running' AND started_at < now()-($1 * interval '1 second')`, staleAfter.Seconds())
+	l.once.Do(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = l.conn.ExecContext(ctx, `SELECT pg_advisory_unlock(hashtextextended('artex:knowledge-sync:' || $1,0))`, l.name)
+		_ = l.conn.Close()
+	})
+}
+
+func (s *KnowledgeStore) TrySyncLock(ctx context.Context, sourceName string) (*KnowledgeSyncLease, bool, error) {
+	if s == nil || s.db == nil {
+		return nil, false, errors.New("knowledge store is not configured")
+	}
+	name := strings.TrimSpace(sourceName)
+	if name == "" {
+		return nil, false, errors.New("knowledge source name is required")
+	}
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	var acquired bool
+	if err := conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock(hashtextextended('artex:knowledge-sync:' || $1,0))`, name).Scan(&acquired); err != nil {
+		_ = conn.Close()
+		return nil, false, err
+	}
+	if !acquired {
+		_ = conn.Close()
+		return nil, false, nil
+	}
+	return &KnowledgeSyncLease{conn: conn, name: name}, true, nil
+}
+
+// RecoverInterruptedSyncs marks running imports failed only when their source
+// advisory lock is available. A live import in another process keeps its lock;
+// a crashed process releases it when PostgreSQL closes its session.
+func (s *KnowledgeStore) RecoverInterruptedSyncs(ctx context.Context, staleAfter time.Duration) (int64, error) {
+	if staleAfter < 0 {
+		return 0, errors.New("knowledge sync stale duration cannot be negative")
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT source_name FROM knowledge_sync_runs WHERE state='running'
+		AND started_at < now()-($1 * interval '1 second')`, staleAfter.Seconds())
 	if err != nil {
 		return 0, err
 	}
-	return result.RowsAffected()
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		names = append(names, name)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
+	rows.Close()
+	var recovered int64
+	for _, name := range names {
+		lease, acquired, err := s.TrySyncLock(ctx, name)
+		if err != nil {
+			return recovered, err
+		}
+		if !acquired {
+			continue
+		}
+		result, err := lease.conn.ExecContext(ctx, `UPDATE knowledge_sync_runs SET state='failed',
+			error='sync interrupted by ARTEX restart',finished_at=now()
+			WHERE source_name=$1 AND state='running' AND started_at < now()-($2 * interval '1 second')`, name, staleAfter.Seconds())
+		lease.Release()
+		if err != nil {
+			return recovered, err
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return recovered, err
+		}
+		recovered += count
+	}
+	return recovered, nil
 }
 
 func (s *KnowledgeStore) PutDocument(ctx context.Context, generation string, doc KnowledgeDocument, chunks []KnowledgeChunk, entities []KnowledgeEntity, links []KnowledgeLink) error {
@@ -867,7 +1041,7 @@ func (s *KnowledgeStore) PutDocument(ctx context.Context, generation string, doc
 	if doc.SourceName == "" || doc.ExternalID == "" || len(doc.Content) > 16*1024*1024 || len(chunks) > 4096 {
 		return errors.New("knowledge document exceeds bounds or lacks identity")
 	}
-	doc.ExternalID = boundedKnowledgeText(doc.ExternalID, 512)
+	doc.ExternalID = boundedKnowledgeKey(doc.ExternalID, 512)
 	doc.Title = boundedKnowledgeText(doc.Title, 512)
 	doc.URL = boundedKnowledgeText(doc.URL, 2048)
 	doc.ContentType = boundedKnowledgeText(doc.ContentType, 128)
@@ -904,14 +1078,18 @@ func (s *KnowledgeStore) PutDocument(ctx context.Context, generation string, doc
 	if err != nil {
 		return err
 	}
-	for _, table := range []string{"knowledge_chunks", "knowledge_entity_links", "knowledge_entity_documents"} {
+	for _, table := range []string{"knowledge_chunks", "knowledge_entity_links"} {
 		query := "DELETE FROM " + table + " WHERE document_id=$1"
 		if _, err := tx.ExecContext(ctx, query, documentID); err != nil {
 			return err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM knowledge_entities e WHERE e.document_id=$1 AND NOT EXISTS (
-		SELECT 1 FROM knowledge_entity_documents ed WHERE ed.source_name=e.source_name AND ed.generation=e.generation
+	if _, err := tx.ExecContext(ctx, `WITH detached AS (
+		DELETE FROM knowledge_entity_documents WHERE document_id=$1
+		RETURNING source_name,generation,kind,entity_key
+	) DELETE FROM knowledge_entities e USING detached d
+	WHERE e.source_name=d.source_name AND e.generation=d.generation AND e.kind=d.kind AND e.entity_key=d.entity_key
+	AND NOT EXISTS (SELECT 1 FROM knowledge_entity_documents ed WHERE ed.source_name=e.source_name AND ed.generation=e.generation
 		AND ed.kind=e.kind AND ed.entity_key=e.entity_key)`, documentID); err != nil {
 		return err
 	}
@@ -1080,6 +1258,16 @@ func (s *KnowledgeStore) CompleteSync(ctx context.Context, sourceName, generatio
 	}
 	if n, _ := result.RowsAffected(); n == 0 {
 		return fmt.Errorf("unknown knowledge source %q", sourceName)
+	}
+	// Keep a small run history for diagnostics while deleting stale source data
+	// from old generations. Cascades remove their documents, chunks, vectors,
+	// entities, links, artifacts and asset matches together.
+	if _, err = tx.ExecContext(ctx, `DELETE FROM knowledge_sync_runs
+		WHERE source_name=$1 AND generation<>$2::uuid AND generation NOT IN (
+			SELECT generation FROM knowledge_sync_runs WHERE source_name=$1
+			ORDER BY started_at DESC LIMIT 10
+		)`, sourceName, generation); err != nil {
+		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return err

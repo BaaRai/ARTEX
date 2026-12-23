@@ -28,12 +28,13 @@ import (
 )
 
 const importFileLimit = 16 << 20
+const maxOSVArchiveExpandedBytes = 64 << 30
 const maxPDFBytes = 64 << 20
 const maxCWEXMLBytes = 64 << 20
 
 // ImportCatalog downloads and imports one fixed, registered Framework-style
-// source. Large OSV archives are expanded to disk first so millions of ZIP
-// entries are not retained in memory while records are streamed to the store.
+// source. OSV ZIP records are streamed into bounded-sized documents so the
+// expanded corpus does not need temporary disk space.
 func ImportCatalog(ctx context.Context, spec SourceSpec, sink RecordSink) (int64, error) {
 	if spec.Name == "phrack" {
 		path, cleanup, err := DownloadPhrackArchives(ctx, spec)
@@ -68,18 +69,72 @@ func ImportCatalog(ctx context.Context, spec SourceSpec, sink RecordSink) (int64
 	if spec.Name != "osv" {
 		return ImportPath(ctx, spec, archive, sink)
 	}
-	// unzip streams each entry to disk; zip.OpenReader would allocate a central
-	// directory entry for every one of OSV's millions of records.
-	dir, err := os.MkdirTemp("", "artex-osv-*")
+	return importOSVArchive(ctx, archive, sink)
+}
+
+func importOSVArchive(ctx context.Context, archivePath string, sink RecordSink) (int64, error) {
+	archive, err := zip.OpenReader(archivePath)
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("open OSV archive: %w", err)
 	}
-	defer os.RemoveAll(dir)
-	cmd := exec.CommandContext(ctx, "unzip", "-q", "-o", archive, "-d", dir)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		return 0, fmt.Errorf("expand OSV archive: %w: %s", err, strings.TrimSpace(string(output)))
+	defer archive.Close()
+	var expanded, count int64
+	for _, entry := range archive.File {
+		if entry.FileInfo().IsDir() || !strings.HasSuffix(strings.ToLower(entry.Name), ".json") {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return count, err
+		}
+		if entry.UncompressedSize64 > importFileLimit {
+			return count, fmt.Errorf("OSV archive member %q exceeds %d byte record limit", entry.Name, importFileLimit)
+		}
+		if entry.UncompressedSize64 > uint64(maxOSVArchiveExpandedBytes-expanded) {
+			return count, fmt.Errorf("OSV archive exceeds %d byte expanded-data limit", maxOSVArchiveExpandedBytes)
+		}
+		expanded += int64(entry.UncompressedSize64)
+		reader, err := entry.Open()
+		if err != nil {
+			return count, fmt.Errorf("open OSV archive member %q: %w", entry.Name, err)
+		}
+		raw, readErr := io.ReadAll(io.LimitReader(reader, importFileLimit+1))
+		closeErr := reader.Close()
+		if readErr != nil || closeErr != nil {
+			return count, errors.Join(readErr, closeErr)
+		}
+		if int64(len(raw)) > importFileLimit {
+			return count, fmt.Errorf("OSV archive member %q exceeds %d byte record limit", entry.Name, importFileLimit)
+		}
+		if len(raw) == 0 {
+			continue
+		}
+		if err := importOSVRecord(ctx, "osv", entry.Name, raw, sink); err != nil {
+			return count, err
+		}
+		count++
 	}
-	return ImportPath(ctx, spec, dir, sink)
+	if count == 0 {
+		return 0, errors.New("OSV archive contains no supported records")
+	}
+	return count, nil
+}
+
+func importOSVRecord(ctx context.Context, source, name string, raw []byte, sink RecordSink) error {
+	var head struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(raw, &head); err != nil {
+		return fmt.Errorf("parse OSV record %q: %w", name, err)
+	}
+	if head.ID == "" {
+		return fmt.Errorf("OSV record %q has no ID", name)
+	}
+	doc := Document{ExternalID: head.ID, Title: head.ID, ContentType: "application/json", Raw: raw}
+	derived, err := Derive(doc)
+	if err != nil {
+		return fmt.Errorf("derive OSV record %q: %w", name, err)
+	}
+	return sink.Document(ctx, source, doc, derived)
 }
 
 func importCWEXMLZip(ctx context.Context, archivePath, source string, sink RecordSink) (int64, error) {
@@ -502,7 +557,9 @@ func emitCSVRecord(ctx context.Context, source, id, title, rawText string, raw j
 		return nil
 	}
 	d.Entities = []Entity{{Kind: source, Key: id, Label: title, Data: raw}}
-	addTextMentions(rawText, &d)
+	if err := addTextMentions(rawText, &d); err != nil {
+		return err
+	}
 	return sink.Document(ctx, source, doc, d)
 }
 
@@ -658,7 +715,9 @@ func importCWEXML(ctx context.Context, source, name string, raw []byte, sink Rec
 			}
 			break
 		}
-		addTextMentions(text, &derived)
+		if err = addTextMentions(text, &derived); err != nil {
+			return n, err
+		}
 		if err = sink.Document(ctx, source, doc, derived); err != nil {
 			return n, err
 		}
@@ -706,7 +765,9 @@ func importCISARSS(ctx context.Context, source string, raw []byte, sink RecordSi
 		text := item.Title + "\n" + item.Description + "\nAdvisory URL: " + item.Link
 		doc := Document{ExternalID: id, Title: item.Title, URL: item.Link, ContentType: "application/rss+xml", ModifiedAt: item.PubDate, Raw: data}
 		derived := DerivedDocument{Title: item.Title, Content: text, Chunks: splitChunks(text), Entities: []Entity{{Kind: "advisory", Key: id, Label: item.Title, Data: data}}}
-		addTextMentions(text, &derived)
+		if err = addTextMentions(text, &derived); err != nil {
+			return n, err
+		}
 		if err = sink.Document(ctx, source, doc, derived); err != nil {
 			return n, err
 		}
@@ -766,31 +827,37 @@ func ImportCISAAdvisories(ctx context.Context, feedPath string, sink RecordSink)
 		pages++
 		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
 		if reqErr != nil {
-			continue
+			return n, fmt.Errorf("build CISA advisory request %q: %w", parsed.String(), reqErr)
 		}
 		req.Header.Set("User-Agent", "the-framework-kb/0.1")
 		resp, reqErr := client.Do(req)
 		if reqErr != nil {
-			continue
+			return n, fmt.Errorf("fetch CISA advisory %q: %w", parsed.String(), reqErr)
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			resp.Body.Close()
-			continue
+			return n, fmt.Errorf("fetch CISA advisory %q: HTTP %d", parsed.String(), resp.StatusCode)
 		}
 		pageBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, 8<<20+1))
-		resp.Body.Close()
-		if readErr != nil || len(pageBytes) > 8<<20 {
-			continue
+		closeErr := resp.Body.Close()
+		if readErr != nil {
+			return n, fmt.Errorf("read CISA advisory %q: %w", parsed.String(), readErr)
+		}
+		if closeErr != nil {
+			return n, fmt.Errorf("close CISA advisory %q: %w", parsed.String(), closeErr)
+		}
+		if len(pageBytes) > 8<<20 {
+			return n, fmt.Errorf("CISA advisory %q exceeds 8 MiB", parsed.String())
 		}
 		text := htmlText(pageBytes)
 		if len(strings.TrimSpace(text)) == 0 {
-			continue
+			return n, fmt.Errorf("CISA advisory %q contains no readable text", parsed.String())
 		}
 		id := parsed.String()
 		doc := Document{ExternalID: id, Title: strings.TrimSpace(item.Title), URL: id, ContentType: "text/html", ModifiedAt: item.PubDate, Raw: []byte(text)}
 		derived, deriveErr := Derive(doc)
 		if deriveErr != nil {
-			continue
+			return n, fmt.Errorf("derive CISA advisory %q: %w", parsed.String(), deriveErr)
 		}
 		if err = sink.Document(ctx, "cisa-advisories", doc, derived); err != nil {
 			return n, err

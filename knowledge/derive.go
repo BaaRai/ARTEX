@@ -13,6 +13,7 @@ import (
 
 const maxRecordBytes = 16 * 1024 * 1024
 const maxChunkBytes = 16 * 1024
+const maxMentionLinks = 4096
 
 var (
 	cveMention  = regexp.MustCompile(`(?i)\bCVE-[0-9]{4}-[0-9]{4,19}\b`)
@@ -68,6 +69,7 @@ type DerivedDocument struct {
 	entitySet   map[string]struct{}
 	Links       []EntityLink
 	Enrichments []EntityEnrichment
+	linkSet     map[string]struct{}
 }
 
 type ParseRefusal struct{ Reason string }
@@ -138,7 +140,9 @@ func Derive(doc Document) (DerivedDocument, error) {
 		out.Title = doc.ExternalID
 	}
 	out.Content = content
-	addTextMentions(content, &out)
+	if err := addTextMentions(content, &out); err != nil {
+		return DerivedDocument{}, err
+	}
 	out.Chunks = splitChunks(content)
 	if len(out.Chunks) == 0 {
 		return DerivedDocument{}, errors.New("knowledge chunking produced no chunks")
@@ -433,24 +437,36 @@ func deriveMISP(event mispEvent, out *DerivedDocument) (string, error) {
 	return strings.Join(parts, "\n"), nil
 }
 
-func addTextMentions(text string, out *DerivedDocument) {
+func addTextMentions(text string, out *DerivedDocument) error {
 	var cves, cwes, ghsas []string
+	cveSet, cweSet, ghsaSet := map[string]struct{}{}, map[string]struct{}{}, map[string]struct{}{}
 	for _, raw := range cveMention.FindAllString(text, -1) {
 		if key := normalizeCVE(raw); key != "" {
 			addEntity(out, Entity{Kind: "cve", Key: key, Label: key})
-			cves = appendUnique(cves, key)
+			cves = appendUniqueSet(cves, cveSet, key)
 		}
 	}
 	for _, raw := range cweMention.FindAllString(text, -1) {
 		if key := normalizeCWE(raw); key != "" {
 			addEntity(out, Entity{Kind: "cwe", Key: key, Label: key})
-			cwes = appendUnique(cwes, key)
+			cwes = appendUniqueSet(cwes, cweSet, key)
 		}
 	}
 	for _, raw := range ghsaMention.FindAllString(text, -1) {
 		key := strings.ToUpper(raw)
 		addEntity(out, Entity{Kind: "ghsa", Key: key, Label: key})
-		ghsas = appendUnique(ghsas, key)
+		ghsas = appendUniqueSet(ghsas, ghsaSet, key)
+	}
+	pairCount := int64(len(cves))*int64(len(cwes)) + int64(len(cves))*int64(len(ghsas))
+	rootCount := int64(0)
+	if len(out.Entities) > 0 {
+		root := out.Entities[0]
+		if root.Kind != "cve" && root.Kind != "cwe" && root.Kind != "ghsa" {
+			rootCount = int64(len(cves) + len(cwes) + len(ghsas))
+		}
+	}
+	if pairCount+rootCount+int64(len(out.Links)) > maxMentionLinks {
+		return ParseRefusal{Reason: fmt.Sprintf("record relationships exceed the %d-link limit", maxMentionLinks)}
 	}
 	for _, cve := range cves {
 		for _, cwe := range cwes {
@@ -479,6 +495,15 @@ func addTextMentions(text string, out *DerivedDocument) {
 			out.Title = parsed.Host
 		}
 	}
+	return nil
+}
+
+func appendUniqueSet(values []string, seen map[string]struct{}, value string) []string {
+	if _, exists := seen[value]; exists {
+		return values
+	}
+	seen[value] = struct{}{}
+	return append(values, value)
 }
 
 func appendUnique(values []string, value string) []string {
@@ -491,12 +516,22 @@ func appendUnique(values []string, value string) []string {
 }
 
 func appendMentionLink(out *DerivedDocument, link EntityLink) {
-	for _, existing := range out.Links {
-		if existing.FromKind == link.FromKind && existing.FromKey == link.FromKey && existing.ToKind == link.ToKind && existing.ToKey == link.ToKey {
-			return
+	if out.linkSet == nil {
+		out.linkSet = make(map[string]struct{}, len(out.Links)+1)
+		for _, existing := range out.Links {
+			out.linkSet[mentionLinkKey(existing)] = struct{}{}
 		}
 	}
+	key := mentionLinkKey(link)
+	if _, exists := out.linkSet[key]; exists {
+		return
+	}
+	out.linkSet[key] = struct{}{}
 	out.Links = append(out.Links, link)
+}
+
+func mentionLinkKey(link EntityLink) string {
+	return link.FromKind + "\x00" + link.FromKey + "\x00" + link.Relation + "\x00" + link.ToKind + "\x00" + link.ToKey
 }
 
 func addEntity(out *DerivedDocument, entity Entity) {

@@ -9,6 +9,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -54,6 +55,20 @@ func (e *Embedder) Configure(url, model, apiKey string) {
 	e.configMu.Unlock()
 }
 
+// Snapshot returns an immutable copy of one endpoint/model/key configuration.
+// Long-running work should use one snapshot from start to finish so concurrent
+// settings changes cannot relabel vectors generated under another model.
+func (e *Embedder) Snapshot() *Embedder {
+	if e == nil {
+		return nil
+	}
+	urlValue, model, apiKey := e.config()
+	e.configMu.RLock()
+	client := e.Client
+	e.configMu.RUnlock()
+	return &Embedder{URL: urlValue, Model: model, APIKey: apiKey, Client: client}
+}
+
 func (e *Embedder) config() (string, string, string) {
 	if e == nil {
 		return "", "", ""
@@ -76,9 +91,31 @@ func (e *Embedder) ModelName() string {
 }
 
 func (e *Embedder) Embed(ctx context.Context, texts []string) ([][]float32, error) {
-	url, model, apiKey := e.config()
-	if url == "" || model == "" {
+	snapshot := e.Snapshot()
+	return snapshot.embed(ctx, texts)
+}
+
+// EmbedWithModel returns the exact model identity captured with the request.
+func (e *Embedder) EmbedWithModel(ctx context.Context, texts []string) ([][]float32, string, error) {
+	snapshot := e.Snapshot()
+	vectors, err := snapshot.embed(ctx, texts)
+	return vectors, snapshot.ModelName(), err
+}
+
+func (e *Embedder) embed(ctx context.Context, texts []string) ([][]float32, error) {
+	urlValue, model, apiKey := e.config()
+	if urlValue == "" || model == "" {
 		return nil, errors.New("embedding endpoint is not configured")
+	}
+	endpoint, err := url.Parse(urlValue)
+	if err != nil {
+		return nil, fmt.Errorf("invalid embedding endpoint: %w", err)
+	}
+	if (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.Host == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {
+		return nil, errors.New("embedding endpoint must be an HTTP(S) URL without user info, query, or fragment")
+	}
+	if apiKey != "" && endpoint.Scheme != "https" {
+		return nil, errors.New("embedding API keys require an HTTPS endpoint")
 	}
 	if len(texts) == 0 || len(texts) > 128 {
 		return nil, errors.New("embedding batch must contain 1 to 128 texts")
@@ -87,7 +124,7 @@ func (e *Embedder) Embed(ctx context.Context, texts []string) ([][]float32, erro
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url+"/embeddings", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, urlValue+"/embeddings", bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -99,7 +136,16 @@ func (e *Embedder) Embed(ctx context.Context, texts []string) ([][]float32, erro
 	if client == nil {
 		client = &http.Client{Timeout: 45 * time.Second}
 	}
-	resp, err := client.Do(req)
+	// Embedding input can include user queries and corpus text. Even without an
+	// API key, do not forward it to a different host through a redirect.
+	clientCopy := *client
+	clientCopy.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+		if len(via) >= 10 || next.URL.Scheme != endpoint.Scheme || !strings.EqualFold(next.URL.Host, endpoint.Host) {
+			return http.ErrUseLastResponse
+		}
+		return nil
+	}
+	resp, err := clientCopy.Do(req)
 	if err != nil {
 		return nil, err
 	}

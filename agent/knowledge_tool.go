@@ -92,13 +92,13 @@ func (t *ToolSet) knowledgeSearch() actool.CoreTool {
 				search.HilbertRadius = 1 << 20
 			}
 		}
-		if embedder := t.knowledgeEmbedder; embedder != nil && embedder.Configured() {
+		if embedder := t.knowledgeEmbedder.Snapshot(); embedder != nil && embedder.Configured() {
 			embedCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			vectors, embedErr := embedder.Embed(embedCtx, []string{a.Query})
+			vectors, model, embedErr := embedder.EmbedWithModel(embedCtx, []string{a.Query})
 			cancel()
 			if embedErr == nil && len(vectors) == 1 {
 				search.Embedding = vectors[0]
-				search.Model = embedder.ModelName()
+				search.Model = model
 			}
 		}
 		rows, err := t.knowledge.Search(ctx, search)
@@ -117,21 +117,15 @@ func (t *ToolSet) knowledgeSearch() actool.CoreTool {
 		}
 		result := map[string]any{"query": strings.TrimSpace(a.Query), "mode": mode, "results": rows}
 		if a.AssetID > 0 {
-			if t.taskID > 0 {
-				if t.as == nil {
-					return actool.Errorf("asset store is unavailable for task-scoped knowledge lookup"), nil
-				}
-				assets, scopeErr := t.as.GetByIDsInScope(t.taskID, []int64{a.AssetID})
-				if scopeErr != nil {
-					return actool.Errorf("could not verify asset scope: " + scopeErr.Error()), nil
-				}
-				if len(assets) == 0 {
-					return actool.Errorf("asset is not in the current task scope"), nil
-				}
+			if t.taskID > 0 && t.as == nil {
+				return actool.Errorf("asset store is unavailable for task-scoped knowledge lookup"), nil
 			}
-			matches, matchErr := t.knowledge.AssetMatches(ctx, a.AssetID)
+			matches, inScope, matchErr := t.knowledge.AssetMatchesForTask(ctx, t.taskID, a.AssetID)
 			if matchErr != nil {
-				return actool.Errorf(matchErr.Error()), nil
+				return actool.Errorf("could not verify asset scope: " + matchErr.Error()), nil
+			}
+			if !inScope {
+				return actool.Errorf("asset is not in the current task scope"), nil
 			}
 			result["asset_suggestions"] = matches
 		}

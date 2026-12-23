@@ -2,6 +2,8 @@ package knowledge
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -20,6 +22,21 @@ func TestDeriveCVEJSON5ProducesLinkedEvidenceChunks(t *testing.T) {
 	}
 	if !containsEntity(got.Entities, "cve", "CVE-2025-0007") || !containsEntity(got.Entities, "product_version", "widget@1.2") || !containsLink(got.Links, "cve", "CVE-2025-0007", "has_weakness", "cwe", "CWE-79") {
 		t.Fatalf("CVE/CWE relation missing: entities=%+v links=%+v", got.Entities, got.Links)
+	}
+}
+
+func TestDeriveRejectsExcessiveMentionRelationships(t *testing.T) {
+	var text strings.Builder
+	for i := 0; i < 100; i++ {
+		fmt.Fprintf(&text, " CVE-2025-%04d", i)
+	}
+	for i := 1; i <= 100; i++ {
+		fmt.Fprintf(&text, " CWE-%03d", i)
+	}
+	_, err := Derive(Document{ExternalID: "large-relationships", Raw: []byte(text.String())})
+	var refusal ParseRefusal
+	if !errors.As(err, &refusal) || !strings.Contains(refusal.Error(), "link limit") {
+		t.Fatalf("relationship-heavy record error = %v, want link-limit refusal", err)
 	}
 }
 

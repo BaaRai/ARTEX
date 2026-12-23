@@ -1,6 +1,7 @@
 package knowledge
 
 import (
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
@@ -125,9 +126,9 @@ func catalogDownloadExtension(sourcePath string) string {
 	return filepath.Ext(sourcePath)
 }
 
-// DownloadGitHubTree is a fallback for fixed GitHub catalog archives when
-// codeload is throttling archive requests. It performs a shallow checkout of
-// the branch encoded in the allowlisted catalog URL, then strips .git data.
+// DownloadGitHubTree is a bounded fallback for fixed GitHub catalog archives
+// when codeload is throttling archive requests. It fetches Git metadata without
+// blobs, then streams a bounded archive into staging before the importer reads it.
 func DownloadGitHubTree(ctx context.Context, spec SourceSpec) (string, func(), error) {
 	cloneURL, branch, ok := githubCloneSource(spec)
 	if !ok {
@@ -141,39 +142,51 @@ func DownloadGitHubTree(ctx context.Context, spec SourceSpec) (string, func(), e
 	repo := filepath.Join(parent, "repo")
 	cloneCtx, cancel := context.WithTimeout(ctx, 45*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(cloneCtx, "git", "clone", "--quiet", "--depth=1", "--single-branch", "--branch", branch, cloneURL, repo)
+	cmd := exec.CommandContext(cloneCtx, "git", "clone", "--quiet", "--filter=blob:none", "--no-checkout", "--depth=1", "--single-branch", "--branch", branch, cloneURL, repo)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		cleanup()
 		return "", nil, fmt.Errorf("clone %s: %w: %s", spec.Name, err, strings.TrimSpace(string(output)))
 	}
-	if err := os.RemoveAll(filepath.Join(repo, ".git")); err != nil {
+	archivePath := filepath.Join(parent, "github-tree.tar.gz")
+	archive, err := os.Create(archivePath)
+	if err != nil {
 		cleanup()
 		return "", nil, err
 	}
-	if spec.MaxBytes > 0 {
-		var total int64
-		err = filepath.WalkDir(repo, func(file string, entry os.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				return walkErr
-			}
-			if entry.Type().IsRegular() {
-				info, err := entry.Info()
-				if err != nil {
-					return err
-				}
-				total += info.Size()
-				if total > spec.MaxBytes {
-					return fmt.Errorf("%s checkout exceeds %d byte limit", spec.Name, spec.MaxBytes)
-				}
-			}
-			return nil
-		})
-		if err != nil {
-			cleanup()
-			return "", nil, err
-		}
+	archiveCtx, archiveCancel := context.WithTimeout(cloneCtx, 45*time.Minute)
+	archiveCmd := exec.CommandContext(archiveCtx, "git", "-C", repo, "archive", "--format=tar", "FETCH_HEAD")
+	pipe, err := archiveCmd.StdoutPipe()
+	if err != nil {
+		archiveCancel()
+		_ = archive.Close()
+		cleanup()
+		return "", nil, err
 	}
-	return repo, cleanup, nil
+	if err = archiveCmd.Start(); err != nil {
+		archiveCancel()
+		_ = archive.Close()
+		cleanup()
+		return "", nil, fmt.Errorf("archive %s: %w", spec.Name, err)
+	}
+	zipper := gzip.NewWriter(archive)
+	n, copyErr := io.Copy(zipper, io.LimitReader(pipe, spec.MaxBytes+1))
+	if copyErr == nil && n <= spec.MaxBytes {
+		copyErr = zipper.Close()
+	} else {
+		_ = zipper.Close()
+	}
+	if n > spec.MaxBytes {
+		_ = archiveCmd.Process.Kill()
+		copyErr = fmt.Errorf("%s checkout exceeds %d byte limit", spec.Name, spec.MaxBytes)
+	}
+	waitErr := archiveCmd.Wait()
+	archiveCancel()
+	closeErr := archive.Close()
+	if copyErr != nil || waitErr != nil || closeErr != nil {
+		cleanup()
+		return "", nil, fmt.Errorf("stage %s checkout: %w", spec.Name, errors.Join(copyErr, waitErr, closeErr))
+	}
+	return archivePath, cleanup, nil
 }
 
 func githubCloneSource(spec SourceSpec) (string, string, bool) {
