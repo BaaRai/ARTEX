@@ -197,3 +197,50 @@ func TestRenderPassiveSignalsRedactsSensitiveValues(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderPassiveSignalsRedactBeforeTruncateAndDirtyStateDetailBudget(t *testing.T) {
+	env := newDataEnvelope()
+	// Secret crossing the 160-rune truncation boundary must be redacted BEFORE truncation.
+	secret := "sk_live_0123456789abcdefghij"
+	longDetail := strings.Repeat("a", 150) + " " + secret + " cookie=MYCOOKIE99 jwt=MYJWT88 csrf=MYCSRF77 xsrf=MYXSRF66 session=MYSESS55"
+	lowerJWT := "eyjhbgcioijiuzi1niJ9.eyjzdwiioiixmjm0nteyin0.abcdefghij123456"
+	signals := []PassiveSignalSummary{
+		{
+			Host: "app.example.test:443", Severity: "high", Kind: "error_disclosure",
+			Method: "GET", Template: "/leak", Param: "err", Context: "stack_trace",
+			Detail: longDetail, Count: 1, SampleID: "ex-long",
+		},
+		{
+			Host: "app.example.test:443", Severity: "high", Kind: "error_disclosure",
+			Method: "GET", Template: "/jwt", Param: "err", Context: "body",
+			Detail: "cookie=SECRETCOOKIE jwt=" + lowerJWT + " csrf=SECRETCSRF xsrf=SECRETXSRF session=SECRETSESS",
+			Count:  1, SampleID: "ex-kv",
+		},
+		{
+			Host: "app.example.test:443", Severity: "high", Kind: "DIRTY_STATE_MUTATION",
+			Method: "GET", Template: "/api/v1/profile", Context: "read_changed_after_failed_mutation",
+			Detail: "POST /api/v1/admin/promote (403) -> GET /api/v1/profile; changed_fields=$.k:0123456789abcdef0123456789abcdef; before_exchange_id=1700000001-0001 mutator_exchange_id=1700000001-0002 after_exchange_id=1700000001-0003",
+			Count:  1, SampleID: "1700000001-0003",
+		},
+	}
+
+	got := renderPassiveSignals(signals, env)
+	for _, leaked := range []string{
+		"sk_live_", "MYCOOKIE99", "MYJWT88", "MYCSRF77", "MYXSRF66", "MYSESS55",
+		"SECRETCOOKIE", "abcdefghij123456", "SECRETCSRF", "SECRETXSRF", "SECRETSESS",
+	} {
+		if strings.Contains(got, leaked) {
+			t.Fatalf("renderPassiveSignals leaked %q: %s", leaked, got)
+		}
+	}
+	for _, want := range []string{
+		"POST /api/v1/admin/promote (403) -> GET /api/v1/profile",
+		"before_exchange_id=1700000001-0001",
+		"mutator_exchange_id=1700000001-0002",
+		"after_exchange_id=1700000001-0003",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("DIRTY_STATE_MUTATION detail truncated critical field %q: %s", want, got)
+		}
+	}
+}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/traffic"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -25,8 +26,11 @@ type TaskBrief struct {
 	OpenHypotheses        []map[string]any        `json:"open_hypotheses"`
 	CapabilitiesHeld      []map[string]any        `json:"capabilities_held"`
 	CapabilitiesRequired  []map[string]any        `json:"capabilities_required"`
+	LedgerTotals          map[string]int          `json:"ledger_totals"` // size of the lists above shown only in part
 	LastFacts             []map[string]any        `json:"last_facts"`
 	LastFindings          []map[string]any        `json:"last_findings"`
+	// ReconCovered lists the path prefixes this task already swept.
+	ReconCovered []traffic.ReconCoverage `json:"recon_covered,omitempty"`
 }
 
 const taskBriefRecentCap = 5
@@ -39,8 +43,10 @@ func (t *ToolSet) taskBriefData(ctx context.Context) TaskBrief {
 		OpenHypotheses:        []map[string]any{},
 		CapabilitiesHeld:      []map[string]any{},
 		CapabilitiesRequired:  []map[string]any{},
+		LedgerTotals:          map[string]int{},
 		LastFacts:             []map[string]any{},
 		LastFindings:          []map[string]any{},
+		ReconCovered:          t.reconCovered(ctx),
 	}
 
 	sg := t.statefulGuard
@@ -102,17 +108,21 @@ func (t *ToolSet) taskBriefData(ctx context.Context) TaskBrief {
 		}
 	}
 
-	if openHyp, _ := t.hypothesisOverview(); len(openHyp) > 0 {
-		brief.OpenHypotheses = openHyp
-	}
-	if heldCap, reqCap, _ := t.capabilityOverview(); len(heldCap) > 0 || len(reqCap) > 0 {
-		if len(heldCap) > 0 {
-			brief.CapabilitiesHeld = heldCap
+	put := func(key string, dst *[]map[string]any, list []map[string]any) {
+		if len(list) == 0 {
+			return
 		}
-		if len(reqCap) > 0 {
-			brief.CapabilitiesRequired = reqCap
+		shown, total := newestLedger(list)
+		*dst = shown
+		if total > 0 {
+			brief.LedgerTotals[key] = total
 		}
 	}
+	openHyp, _ := t.hypothesisOverview()
+	put("open_hypotheses", &brief.OpenHypotheses, openHyp)
+	heldCap, reqCap, _ := t.capabilityOverview()
+	put("capabilities_held", &brief.CapabilitiesHeld, heldCap)
+	put("capabilities_required", &brief.CapabilitiesRequired, reqCap)
 
 	if facts, err := t.ts.ListByKind(db.KindFact, 100); err == nil {
 		for _, f := range facts {
@@ -174,10 +184,14 @@ func renderWorkerTaskBrief(brief TaskBrief, env dataEnvelope) string {
 		"open_hypotheses":          brief.OpenHypotheses,
 		"capabilities_held":        brief.CapabilitiesHeld,
 		"capabilities_required":    brief.CapabilitiesRequired,
+		"ledger_totals":            brief.LedgerTotals,
 		"last_facts":               brief.LastFacts,
 		"last_findings":            brief.LastFindings,
 	}
 	hb, err1 := json.Marshal(headerData)
+	if len(brief.ReconCovered) > 0 {
+		derivedData["recon_covered"] = brief.ReconCovered
+	}
 	dbBytes, err2 := json.Marshal(derivedData)
 	if err1 != nil || err2 != nil {
 		return ""

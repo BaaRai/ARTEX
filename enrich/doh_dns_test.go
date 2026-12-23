@@ -46,7 +46,7 @@ func TestDoDNSUsesProxyDoHWhenGlobalProxySet(t *testing.T) {
 	t.Setenv(dnsResolversEnv, "")
 
 	e := &Engine{as: deadAssetStore(t)}
-	e.doDNS(1, "example.com")
+	e.doDNS("example.com")
 	if len(hits) == 0 {
 		t.Fatal("DNS enrichment did not query the DoH endpoint through the Global Proxy")
 	}

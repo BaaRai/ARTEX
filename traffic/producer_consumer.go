@@ -6,8 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"regexp"
 	"slices"
@@ -230,38 +230,32 @@ type pcConsumed struct {
 // with identifiers consumed in requests (C-APIs) across observed actors on host.
 // Read-only: sends no network requests and emits no credentials or secrets.
 func (t *Traffic) ObjectFlow(ctx context.Context, host string, limit int) (ObjectFlowReport, error) {
-	if strings.TrimSpace(host) == "" {
-		return ObjectFlowReport{}, errors.New("host is required: pass a bare host, host:port, or URL")
-	}
-	if t == nil || t.db == nil {
-		return ObjectFlowReport{}, errors.New("traffic store is not initialized")
-	}
-	hostName, port, err := normalizeSearchHost(host)
+	return t.objectFlow(ctx, host, limit, nil)
+}
+
+// ObjectFlowForTasks is ObjectFlow restricted to exchanges captured by taskIDs.
+func (t *Traffic) ObjectFlowForTasks(ctx context.Context, host string, limit int, taskIDs []int64) (ObjectFlowReport, error) {
+	return t.objectFlow(ctx, host, limit, taskIDs)
+}
+
+func (t *Traffic) objectFlow(ctx context.Context, host string, limit int, taskIDs []int64) (ObjectFlowReport, error) {
+	hostName, port, limit, err := t.reportHost(host, limit, pcDefaultLimit, pcMaxLimit)
 	if err != nil {
 		return ObjectFlowReport{}, err
 	}
-	if limit <= 0 {
-		limit = pcDefaultLimit
-	}
-	if limit > pcMaxLimit {
-		limit = pcMaxLimit
+
+	whereSQL, whereArgs := hostTaskWhere(hostName, port, taskIDs)
+	displayHost := hostName
+	if port != "" {
+		displayHost = net.JoinHostPort(hostName, port)
 	}
 
-	// Match exact host and subdomains of the requested root host.
 	q := `SELECT e.id, e.method, COALESCE(e.url_template, ''), e.url, e.status, COALESCE(e.content_type, ''),
 COALESCE(b.req_head, ''), substr(b.req_body, 1, ?), COALESCE(b.resp_head, ''), substr(b.resp_body, 1, ?)
 FROM exchanges e
 LEFT JOIN exchange_bodies b ON b.id = e.id
-WHERE (lower(e.host) = ? OR lower(e.host) LIKE ?)`
-	args := []any{pcBodyReadCap, pcBodyReadCap, hostName, "%." + hostName}
-	if port != "" {
-		q += ` AND e.url LIKE ?`
-		args = append(args, "%:"+port+"%")
-	}
-	q += ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
-	args = append(args, pcScanLimit+1)
-
-	rows, err := t.db.QueryContext(ctx, q, args...)
+WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
+	rows, err := t.db.QueryContext(ctx, q, bodyScanArgs(pcBodyReadCap, whereArgs, pcScanLimit+1)...)
 	if err != nil {
 		return ObjectFlowReport{}, err
 	}
@@ -287,10 +281,7 @@ WHERE (lower(e.host) = ? OR lower(e.host) LIKE ?)`
 		if err := rows.Scan(&r.id, &r.method, &tmpl, &r.rawURL, &r.status, &r.ctype, &r.reqHead, &r.reqBody, &r.respHead, &r.respBody); err != nil {
 			return ObjectFlowReport{}, err
 		}
-		r.method = strings.ToUpper(strings.TrimSpace(r.method))
-		if r.method == "" {
-			r.method = "GET"
-		}
+		r.method = canonicalMethod(r.method)
 		tmpl = strings.TrimSpace(tmpl)
 		if tmpl == "" {
 			if u, perr := url.Parse(r.rawURL); perr == nil {
@@ -583,7 +574,7 @@ WHERE (lower(e.host) = ? OR lower(e.host) LIKE ?)`
 	}
 
 	return ObjectFlowReport{
-		Host:             hostName,
+		Host:             displayHost,
 		Scanned:          len(snaps),
 		ScanTruncated:    scanTruncated,
 		ObservedActors:   allActors,
@@ -657,7 +648,7 @@ func sortedStrings(m map[string]bool) []string {
 	return out
 }
 
-func (t *Traffic) objectFlowTool() actool.CoreTool {
+func (t *Traffic) objectFlowTool(scope TaskScope) actool.CoreTool {
 	return actool.Build(actool.Spec{
 		Name: "traffic_object_flow",
 		Description: "Analyze recorded HTTP traffic for Producer -> Consumer (P-API -> C-API) object identifier flows " +
@@ -688,7 +679,11 @@ func (t *Traffic) objectFlowTool() actool.CoreTool {
 			if err := json.Unmarshal(in, &args); err != nil {
 				return actool.Errorf("decode arguments: " + err.Error()), nil
 			}
-			report, err := t.ObjectFlow(ctx, args.Host, args.Limit)
+			taskIDs, err := t.scopeTaskIDs(scope, ctx)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			report, err := t.ObjectFlowForTasks(ctx, args.Host, args.Limit, taskIDs)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}

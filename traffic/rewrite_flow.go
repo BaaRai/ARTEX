@@ -2,10 +2,12 @@ package traffic
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -544,7 +546,8 @@ func (s *sink) Response(f *mproxy.Flow) {
 		Response: rewrite.Response{Status: rs.status, Header: rs.header, Body: rs.body},
 		IsBinary: rulesIsBinary,
 	})
-	s.t.recordViews(rq, rs, append(lines, res.Lines...), s.t.takeFlowTaskID(f), s.t.takeFlowDurationMs(f))
+	attr := s.t.takeFlowAttribution(f)
+	s.t.recordViewsWithCall(rq, rs, append(lines, res.Lines...), attr.taskID, attr.bashCallToken, s.t.takeFlowDurationMs(f))
 	if res.Changed {
 		f.Response.StatusCode, f.Response.Header, f.Response.Body = res.Response.Status, res.Response.Header, res.Response.Body
 	}
@@ -661,25 +664,206 @@ func (s *sink) applyStreamResponse(f *mproxy.Flow, res rewrite.Result) {
 // and the rules, never the URL or the error text.
 func (s *sink) RequestError(f *mproxy.Flow, err error) {
 	fingerprint := false
+	taskID := ""
+	rewritten := false
 	if f != nil {
 		s.bypass.Delete(keyOf(f))
 		if s.t != nil {
+			// Capture the task before forgetFlowTask and before any early return:
+			// this failure counts toward target health even though no exchange is
+			// recorded for it.
+			taskID = s.t.peekFlowTaskID(f)
 			fingerprint = s.t.reportFingerprintOriginFailure(f, err)
-			s.t.forgetFlowTask(f)
-		}
-		if snap := s.t.snaps.take(keyOf(f)); snap != nil && snap.requestRewritten() {
-			ids := snap.appliedRuleIDs()
-			for _, id := range ids {
-				snap.rules.NoteError(id, rewrite.ErrClassTransport)
+			if snap := s.t.snaps.take(keyOf(f)); snap != nil && snap.requestRewritten() {
+				ids := snap.appliedRuleIDs()
+				for _, id := range ids {
+					snap.rules.NoteError(id, rewrite.ErrClassTransport)
+				}
+				slog.Warn("[traffic] rewritten request failed, host stays intercepted", "host", snap.host, "rules", ids, "class", rewrite.ErrClassTransport)
+				rewritten = true
 			}
-			slog.Warn("[traffic] rewritten request failed, host stays intercepted", "host", snap.host, "rules", ids, "class", rewrite.ErrClassTransport)
-			return
 		}
 	}
-	if fingerprint {
+	if s.t != nil && f != nil {
+		if taskID != "" && !rewritten {
+			if status, ok := requestErrorStatus(f, err); ok {
+				s.t.observeFlowTransportFailure(f, taskID, status, "proxy")
+			}
+		}
+		s.t.forgetFlowTask(f)
+	}
+	if rewritten || fingerprint {
 		return
 	}
-	s.t.maybePassthrough(f, err)
+	if s.t != nil {
+		s.t.maybePassthrough(f, err)
+	}
+}
+
+// HTTPConnectError fires when go-mitmproxy fails to establish an upstream
+// CONNECT tunnel and answers the client with its synthetic 502. The flow never
+// reaches Response, so this hook reports the transport failure directly and
+// releases the captured task id.
+func (s *sink) HTTPConnectError(f *mproxy.Flow, err error) {
+	if s == nil || s.t == nil || f == nil {
+		return
+	}
+	taskID := s.t.peekFlowTaskID(f)
+	if taskID != "" && reportableConnectError(f, err) {
+		s.t.observeFlowTransportFailure(f, taskID, http.StatusBadGateway, "proxy")
+	}
+	s.t.forgetFlowTask(f)
+}
+
+// reportableTransportError excludes client-side cancellation/timeout errors,
+// which are not target failures and must not move the target-health counter.
+func reportableTransportError(err error) bool {
+	return err == nil || (!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded))
+}
+
+// clientRequestBodyFailure reports whether err came from reading the client's
+// own request body before any upstream connection was involved. Such a client
+// I/O failure must not count against the target. A read net.OpError is only
+// client-side when its remote address is the client connection; an upstream
+// reset before response headers carries the upstream address and is reported.
+func clientRequestBodyFailure(f *mproxy.Flow, err error) bool {
+	if err == nil {
+		return false
+	}
+	var op *net.OpError
+	if errors.As(err, &op) && op.Op == "read" {
+		return opAddrIsClient(f, op)
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.ErrShortWrite) || errors.Is(err, io.ErrClosedPipe) {
+		return true
+	}
+	return strings.HasPrefix(err.Error(), "http:")
+}
+
+// requestErrorStatus classifies a go-mitmproxy RequestError. Only failures with
+// an identifiable upstream origin are reported; client request-body read
+// failures are ignored. A target response already received (f.Response != nil)
+// makes a later body-read failure an upstream response failure. The status is
+// 407 when the upstream proxy demanded authentication, as go-mitmproxy writes.
+func requestErrorStatus(f *mproxy.Flow, err error) (int, bool) {
+	if !reportableTransportError(err) {
+		return 0, false
+	}
+	if f != nil && f.Response != nil {
+		return requestFailureStatus(err), true
+	}
+	if clientRequestBodyFailure(f, err) {
+		return 0, false
+	}
+	if f != nil && f.ConnContext != nil && f.ConnContext.ServerConn != nil {
+		return requestFailureStatus(err), true
+	}
+	// No upstream connection yet: anything left is the dial/CONNECT failure.
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return 0, false
+	}
+	return requestFailureStatus(err), true
+}
+
+func requestFailureStatus(err error) int {
+	if err != nil && strings.Contains(err.Error(), "Proxy Authentication Required") {
+		return http.StatusProxyAuthRequired
+	}
+	return http.StatusBadGateway
+}
+
+// reportableConnectError keeps client-side CONNECT response write failures out
+// of target health while preserving upstream dial and CONNECT write failures.
+// A net.OpError with Op "write" is client-side only when its destination is the
+// client connection's remote address; a failure writing CONNECT to the egress
+// proxy carries the proxy's address and remains reportable.
+func reportableConnectError(f *mproxy.Flow, err error) bool {
+	if !reportableTransportError(err) {
+		return false
+	}
+	return !clientConnectWriteFailure(f, err)
+}
+
+func clientConnectWriteFailure(f *mproxy.Flow, err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, io.ErrShortWrite) || errors.Is(err, io.ErrClosedPipe) {
+		return true
+	}
+	if strings.Contains(strings.ToLower(err.Error()), "hijack") {
+		return true
+	}
+	var op *net.OpError
+	if !errors.As(err, &op) || op.Op != "write" {
+		return false
+	}
+	return opAddrIsClient(f, op)
+}
+
+func opAddrIsClient(f *mproxy.Flow, op *net.OpError) bool {
+	if f == nil || op == nil || op.Addr == nil || f.ConnContext == nil || f.ConnContext.ClientConn == nil || f.ConnContext.ClientConn.Conn == nil {
+		return false
+	}
+	remote := f.ConnContext.ClientConn.Conn.RemoteAddr()
+	return remote != nil && remote.String() == op.Addr.String()
+}
+
+// observeFlowTransportFailure reports one proxy transport failure attributed to
+// taskID. The flow is still intact: callers invoke this before forgetFlowTask.
+func (t *Traffic) observeFlowTransportFailure(f *mproxy.Flow, taskID string, status int, source string) {
+	if t == nil || f == nil || taskID == "" {
+		return
+	}
+	method, rawURL, ok := flowTransportRequest(f)
+	if !ok {
+		return
+	}
+	id := f.Id.String()
+	t.ObserveTransportFailure(taskID, method, rawURL, status, source, id, time.Now())
+}
+
+// flowTransportRequest builds the URL and method of a failing proxy flow,
+// including a CONNECT flow whose URL carries only the target authority.
+func flowTransportRequest(f *mproxy.Flow) (method, rawURL string, ok bool) {
+	if f == nil || f.Request == nil {
+		return "", "", false
+	}
+	method = strings.TrimSpace(f.Request.Method)
+	if method == "" {
+		method = http.MethodGet
+	}
+	if u := f.Request.URL; u != nil {
+		cp := *u
+		if cp.Host == "" {
+			if raw := f.Request.Raw(); raw != nil {
+				cp.Host = strings.TrimSpace(raw.Host)
+			}
+		}
+		if cp.Host != "" {
+			if cp.Scheme == "" {
+				if strings.EqualFold(method, http.MethodConnect) {
+					cp.Scheme = "https"
+				} else {
+					cp.Scheme = "http"
+				}
+			}
+			if cp.Path == "" {
+				cp.Path = "/"
+			}
+			return method, cp.String(), true
+		}
+	}
+	if raw := f.Request.Raw(); raw != nil {
+		if host := strings.TrimSpace(raw.Host); host != "" {
+			scheme := "http"
+			if strings.EqualFold(method, http.MethodConnect) {
+				scheme = "https"
+			}
+			return method, scheme + "://" + host + "/", true
+		}
+	}
+	return "", "", false
 }
 
 // StreamResponseModifier passes ordinary bodies through as received, nil
@@ -721,6 +905,11 @@ func (s *sink) StreamResponseModifier(f *mproxy.Flow, in io.Reader) (out io.Read
 }
 
 const fingerprintRecordBodyLimit = 256 << 10
+
+// FingerprintRecordBodyLimit is the response recording limit; fingerprint
+// callers must read up to EOF or this many bytes before closing the body so the
+// exchange is recorded.
+const FingerprintRecordBodyLimit = fingerprintRecordBodyLimit
 
 // fingerprintResponseReader keeps a complete or body-capped fingerprint
 // exchange while allowing the caller to stop at its existing bound. It does

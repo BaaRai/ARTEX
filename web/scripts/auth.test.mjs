@@ -19,7 +19,11 @@ test("HTTPS marks the session cookie Secure while local HTTP remains usable", ()
       exports,
       document,
       window: { location: { protocol } },
-      localStorage: { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v), removeItem: (k) => storage.delete(k) },
+      localStorage: {
+        getItem: (k) => storage.get(k) ?? null,
+        setItem: (k, v) => storage.set(k, v),
+        removeItem: (k) => storage.delete(k),
+      },
     });
     exports.auth.setToken("synthetic-session");
     assert.equal(storage.get("console_token"), "synthetic-session");
@@ -36,7 +40,11 @@ test("the route-guard cookie is a marker and never carries the session token", (
     exports,
     document,
     window: { location: { protocol: "https:" } },
-    localStorage: { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v), removeItem: (k) => storage.delete(k) },
+    localStorage: {
+      getItem: (k) => storage.get(k) ?? null,
+      setItem: (k, v) => storage.set(k, v),
+      removeItem: (k) => storage.delete(k),
+    },
   });
   exports.auth.setToken("synthetic.session.token");
   assert.equal(storage.get("console_token"), "synthetic.session.token");
@@ -53,6 +61,7 @@ const transpile = (file) =>
 const sources = {
   "@/lib/auth": output,
   "@/lib/api-fetch": transpile("../src/lib/api-fetch.ts"),
+  "@/lib/chunked-upload": transpile("../src/lib/chunked-upload.ts"),
   "@/lib/api": transpile("../src/lib/api.ts"),
 };
 

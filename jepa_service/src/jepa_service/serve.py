@@ -138,6 +138,9 @@ class App:
         self.checkpoint_path = checkpoint_path
         self.device = device
         self.lock = threading.Lock()
+        # Serialize reloads: two overlapping loads must not let an older
+        # ungated checkpoint overwrite a newer gated one after installation.
+        self.reload_lock = threading.Lock()
         try:
             self.model = load_model(checkpoint_path, device)
         except Exception as err:
@@ -151,10 +154,11 @@ class App:
             return self.model
 
     def reload(self):
-        model = load_model(self.checkpoint_path, self.device)
-        with self.lock:
-            self.model = model
-        return model
+        with self.reload_lock:
+            model = load_model(self.checkpoint_path, self.device)
+            with self.lock:
+                self.model = model
+            return model
 
 
 def _info(model):

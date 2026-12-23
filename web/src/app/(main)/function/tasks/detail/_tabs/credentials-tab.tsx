@@ -100,7 +100,7 @@ export function CredentialsTab({ taskId }: { taskId: string }) {
                 <Badge variant={c.source === "agent" ? "secondary" : "outline"}>
                   {c.source === "agent" ? t("agent-recorded") : t("declared")}
                 </Badge>
-                <div className="ml-auto flex items-center gap-1">
+                <div className="ms-auto flex items-center gap-1">
                   <code className="max-w-40 truncate rounded bg-muted px-2 py-0.5 text-sm">
                     {c.password === "" ? t("— agent generates —") : t("stored, hidden")}
                   </code>

@@ -74,3 +74,32 @@ def test_auto_device_is_cuda_then_mps_then_cpu(monkeypatch, cuda, mps, want):
     # A named device is taken as given, whatever the machine has.
     assert [pick_device(name) for name in ("cpu", "cuda", "mps")] == ["cpu", "cuda", "mps"]
 
+
+
+def test_gated_residual_scales_heads_but_uncertainty_stays_on_raw_heads():
+    torch = pytest.importorskip("torch")
+    from jepa_service.model import LATENT_DIM, WorldModel
+    from jepa_service.features import OBS_DIM, ACT_DIM
+
+    torch.manual_seed(4)
+    gated = WorldModel(gated_residual=True)
+    plain = WorldModel(gated_residual=False)
+    plain.load_state_dict(gated.state_dict())
+    obs = torch.randn(6, OBS_DIM)
+    act = torch.randn(6, ACT_DIM)
+    with torch.no_grad():
+        z_g, preds_g, logits_g = gated(obs, act)
+        _, preds_plain, logits_plain = plain(obs, act)
+        za = torch.cat([z_g, gated.action(act)], dim=-1)
+        raw = torch.stack([head(za) for head in gated.predictor.heads])
+        p_noop = torch.sigmoid(logits_g[:, 1])
+        expected = z_g.unsqueeze(0) + (1.0 - p_noop).view(1, -1, 1) * raw
+        assert torch.allclose(preds_g, expected, atol=1e-6)
+        assert torch.allclose(logits_g, logits_plain)
+        assert not torch.allclose(preds_g, preds_plain)
+        scores_g = gated.raw_scores(obs, act)
+        scores_plain = plain.raw_scores(obs, act)
+        assert torch.allclose(scores_g["uncertainty"], scores_plain["uncertainty"], atol=1e-6)
+        assert torch.allclose(scores_g["uncertainty"], raw.std(0, correction=0).mean(-1), atol=1e-6)
+        assert (scores_g["uncertainty"] > 0).all()
+        assert torch.allclose(scores_g["p_noop"], scores_plain["p_noop"])

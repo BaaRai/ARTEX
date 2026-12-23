@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -99,16 +100,23 @@ type healthResponse struct {
 	ModelInfo
 }
 
-// breaker stops calls to the service after one failure and lets a single
-// probe through once the pause is over.
+// breaker stops calls to the service after breakerFailureThreshold consecutive
+// real failures and lets a single probe through once the pause is over. A
+// success clears the consecutive-failure count.
+const breakerFailureThreshold int64 = 3
+
 type breaker struct {
-	pause    time.Duration
-	openedAt atomic.Int64 // unix nanoseconds of the failure that opened it, 0 when closed
-	probing  atomic.Bool  // a probe is in flight
-	failures atomic.Int64
+	mu          sync.Mutex // serializes allow/succeed/fail/probeAborted/state transitions
+	pause       time.Duration
+	openedAt    atomic.Int64 // unix nanoseconds of the failure that opened it, 0 when closed
+	probing     atomic.Bool  // a probe is in flight
+	failures    atomic.Int64
+	consecutive atomic.Int64
 }
 
 func (b *breaker) allow(now time.Time) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	opened := b.openedAt.Load()
 	if opened == 0 {
 		return true
@@ -120,17 +128,33 @@ func (b *breaker) allow(now time.Time) bool {
 }
 
 func (b *breaker) succeed() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.consecutive.Store(0)
 	b.openedAt.Store(0)
 	b.probing.Store(false)
 }
 
 func (b *breaker) fail(now time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	b.failures.Add(1)
+	if b.consecutive.Add(1) < breakerFailureThreshold {
+		return
+	}
 	b.openedAt.Store(now.UnixNano())
 	b.probing.Store(false)
 }
 
+func (b *breaker) probeAborted() {
+	b.mu.Lock()
+	b.probing.Store(false)
+	b.mu.Unlock()
+}
+
 func (b *breaker) state(now time.Time) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	switch opened := b.openedAt.Load(); {
 	case opened == 0:
 		return "closed"
@@ -143,14 +167,26 @@ func (b *breaker) state(now time.Time) string {
 // client calls the service. Every call carries the bearer token, has its
 // own short deadline and goes through the breaker.
 type client struct {
-	base    string
-	token   string
-	hc      *http.Client
-	timeout time.Duration
-	br      breaker
-	info    atomic.Pointer[ModelInfo]
-	lastErr atomic.Pointer[string]
-	now     func() time.Time
+	base     string
+	token    string
+	hc       *http.Client
+	timeout  time.Duration
+	br       breaker
+	stateMu  sync.Mutex // serializes lastErr with breaker transitions
+	info     atomic.Pointer[ModelInfo]
+	lastErr  atomic.Pointer[string]
+	now      func() time.Time
+	failures atomic.Int64
+	timeouts atomic.Int64
+}
+
+// stats returns actual client-call failures and timeouts, including decode
+// rejections, so dropped observations are never silent.
+func (c *client) stats() (failures, timeouts int64) {
+	if c == nil {
+		return 0, 0
+	}
+	return c.failures.Load(), c.timeouts.Load()
 }
 
 // newClient builds a client for http://host:port, https://host:port or
@@ -218,6 +254,30 @@ func (c *client) close() {
 	c.hc.CloseIdleConnections()
 }
 
+func (c *client) markSuccess() {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	c.br.succeed()
+	c.lastErr.Store(nil)
+}
+
+func (c *client) recordFailure(code string) {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	c.lastErr.Store(&code)
+	c.br.fail(c.now())
+}
+
+func (c *client) snapshot(now time.Time) (service, lastErr string) {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	service = c.br.state(now)
+	if code := c.lastErr.Load(); code != nil {
+		lastErr = *code
+	}
+	return service, lastErr
+}
+
 func (c *client) scoreBatch(ctx context.Context, items []scoreItem) ([]Score, ModelInfo, error) {
 	var out scoreResponse
 	if err := c.call(ctx, http.MethodPost, "/v1/score_batch", scoreRequest{V: WireVersion, Items: items}, &out); err != nil {
@@ -231,6 +291,7 @@ func (c *client) scoreBatch(ctx context.Context, items []scoreItem) ([]Score, Mo
 			return nil, ModelInfo{}, c.reject()
 		}
 	}
+	c.markSuccess()
 	return out.Scores, c.remember(out.ModelInfo), nil
 }
 
@@ -247,6 +308,7 @@ func (c *client) observe(ctx context.Context, items []observeItem) ([]Outcome, M
 			return nil, ModelInfo{}, c.reject()
 		}
 	}
+	c.markSuccess()
 	return out.Results, c.remember(out.ModelInfo), nil
 }
 
@@ -258,6 +320,7 @@ func (c *client) health(ctx context.Context) error {
 	if out.V != WireVersion {
 		return c.reject()
 	}
+	c.markSuccess()
 	c.remember(out.ModelInfo)
 	return nil
 }
@@ -272,9 +335,8 @@ func (c *client) remember(info ModelInfo) ModelInfo {
 
 // reject counts an answer of the wrong shape as a failure of the service.
 func (c *client) reject() error {
-	code := "decode"
-	c.lastErr.Store(&code)
-	c.br.fail(c.now())
+	c.failures.Add(1)
+	c.recordFailure("decode")
 	return errors.New("jepa: unexpected answer")
 }
 
@@ -294,16 +356,20 @@ func (c *client) call(ctx context.Context, method, path string, in, out any) err
 		return errUnavailable
 	}
 	err := c.do(ctx, method, path, in, out)
+	if err != nil && ctx.Err() == nil {
+		c.failures.Add(1)
+		if isTimeoutError(err) {
+			c.timeouts.Add(1)
+		}
+	}
 	switch {
 	case err == nil:
-		c.br.succeed()
+		// The caller records success once it validates the answer shape.
 	case ctx.Err() != nil:
 		// The caller gave up: that says nothing about the service.
-		c.br.probing.Store(false)
+		c.br.probeAborted()
 	default:
-		code := errorCode(err)
-		c.lastErr.Store(&code)
-		c.br.fail(c.now())
+		c.recordFailure(errorCode(err))
 	}
 	return err
 }
@@ -343,6 +409,17 @@ func (c *client) do(ctx context.Context, method, path string, in, out any) error
 		return errTooLarge
 	}
 	return json.Unmarshal(raw, out)
+}
+
+func isTimeoutError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
 }
 
 type statusError int

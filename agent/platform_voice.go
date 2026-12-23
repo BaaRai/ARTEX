@@ -641,16 +641,6 @@ func hookRefusalClaimsFromNorm(norm string) []string {
 	return claims
 }
 
-// standaloneBannerClaims extracts claims starting at bannerRe unless the banner
-// immediately follows a hook refusal prefix (with only horizontal spaces
-// between them, in which case hookRefusalClaims already checks that refusal).
-// Any subsequent banner placed later on the same line after a hook refusal is
-// extracted and checked independently.
-func standaloneBannerClaims(s string, bannerRe *regexp.Regexp) []string {
-	norm := canonicalizeForPlatformVoice(s, false).norm
-	return standaloneBannerClaimsFromNorm(norm, hookRefusalRe.FindAllStringIndex(norm, -1), bannerRe)
-}
-
 func standaloneBannerClaimsFromNorm(norm string, hookLocs [][]int, bannerRe *regexp.Regexp) []string {
 	var claims []string
 	hIdx := 0

@@ -32,6 +32,11 @@
 #   docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp ./skills/. panel:/app/skills
 services:
   panel:
+    # The base file already passes ARTEX_FRAME_ANCESTORS into the panel
+    # service, but the overlay is also used on its own in the desktop flow;
+    # forward it explicitly so the embedding allowlist is never silently lost.
+    environment:
+      ARTEX_FRAME_ANCESTORS: ${ARTEX_FRAME_ANCESTORS:-}
     # Overrides the base panel bind mounts by container path: these three named
     # volumes replace ./data, ./keys and ./skills. pgdata and everything else are
     # inherited from the base file unchanged.
@@ -39,6 +44,11 @@ services:
       - data:/app/data
       - keys:/app/keys
       - skills:/app/skills
+
+  runner:
+    # The runner shares the panel's skills volume read-only into every worker.
+    volumes:
+      - skills:/app/skills:ro
 
 volumes:
   data:

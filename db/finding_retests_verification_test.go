@@ -18,7 +18,7 @@ func runRetest(t *testing.T, d *DB, fid int64, verdict, summary, finish string) 
 		t.Fatalf("start retest: ok=%v err=%v", ok, err)
 	}
 	if verdict != "" {
-		if err := d.RecordFindingRetestResult(ctx, c.ID, verdict, summary, "retest evidence"); err != nil {
+		if err := d.RecordFindingRetestResult(ctx, c.ID, verdict, summary, "retest evidence", "benign control request returned 200"); err != nil {
 			t.Fatal(err)
 		}
 	}

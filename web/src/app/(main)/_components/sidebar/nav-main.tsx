@@ -119,7 +119,8 @@ export function NavMain({ items }: NavMainProps) {
   // Collapsed to icons, the labels are hidden, so every group shows its icons.
   const iconsOnly = state === "collapsed" && !isMobile;
   const { closed, toggle } = useClosedGroups();
-  const rawPath = usePathname();
+  // Static exports append a trailing slash, while sidebar URLs omit it.
+  const rawPath = usePathname().replace(/\/+$/, "") || "/";
   // Route segments contain Chinese, so the pathname may be percent-encoded; decode it before comparing against nav urls so highlighting hits.
   const path = (() => {
     try {
@@ -180,7 +181,7 @@ export function NavMain({ items }: NavMainProps) {
               >
                 <CollapsibleTrigger>
                   {group.label}
-                  <ChevronDown className="ml-auto transition-transform duration-200 group-data-[state=closed]/category:-rotate-90" />
+                  <ChevronDown className="ms-auto transition-transform duration-200 group-data-[state=closed]/category:-rotate-90" />
                 </CollapsibleTrigger>
               </SidebarGroupLabel>
               <CollapsibleContent>{menu}</CollapsibleContent>
@@ -250,6 +251,7 @@ function NavLinkItem({ item, isActive, showIconFallback }: NavLinkItemProps) {
         <Link
           prefetch={false}
           href={item.url}
+          aria-current={isActive ? "page" : undefined}
           target={item.newTab ? "_blank" : undefined}
           rel={item.newTab ? "noreferrer" : undefined}
         >
@@ -327,7 +329,7 @@ function NavCollapsibleItem({ item, isActive, defaultOpen, isSubItemActive }: Na
           <SidebarMenuButton tooltip={item.title} isActive={isActive} disabled={item.disabled}>
             {Icon && <Icon />}
             <span>{item.title}</span>
-            <ChevronRight className="ml-auto transition-transform duration-200 group-data-[state=open]/collapsible:rotate-90" />
+            <ChevronRight className="ms-auto transition-transform duration-200 group-data-[state=open]/collapsible:rotate-90" />
           </SidebarMenuButton>
         </CollapsibleTrigger>
         <NavItemBadge badge={item.badge} />
@@ -347,6 +349,7 @@ function NavCollapsibleItem({ item, isActive, defaultOpen, isSubItemActive }: Na
                     <Link
                       prefetch={false}
                       href={subItem.url}
+                      aria-current={isSubItemActive(subItem.url) ? "page" : undefined}
                       target={subItem.newTab ? "_blank" : undefined}
                       rel={subItem.newTab ? "noreferrer" : undefined}
                     >
