@@ -759,11 +759,13 @@ const (
 
 // resolve looks up the spelling DNS knows: Go's resolver does not map Unicode
 // names. The final dot of an absolute name stays, so that it does not go through
-// the search domains. IDNA also reads the Unicode full stops as that dot.
+// the search domains. That dot is looked for after the IDNA mapping too, which
+// reads the Unicode full stops as dots and drops invisible characters.
 func (p *EgressPolicy) resolve(ctx context.Context, host string) ([]netip.Addr, error) {
-	last, _ := utf8.DecodeLastRuneInString(host)
-	rooted := strings.ContainsRune(".\u3002\uff0e\uff61", last)
-	host = ScopeDomainASCII(toLowerFast(host))
+	host = toLowerFast(host)
+	mapped, _ := idna.Lookup.ToASCII(host)
+	rooted := strings.HasSuffix(host, ".") || strings.HasSuffix(mapped, ".")
+	host = ScopeDomainASCII(host)
 	if rooted && !strings.HasSuffix(host, ".") {
 		host += "."
 	}
