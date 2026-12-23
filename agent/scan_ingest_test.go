@@ -80,6 +80,9 @@ func TestScanIngestNmap(t *testing.T) {
 			if fmt.Sprint(a.BoundDomains) != "[scan-ingest.example.com]" || len(a.OpenPorts) != 3 {
 				t.Fatalf("ip asset %+v", a)
 			}
+			if a.OpenPorts[0].Product != "OpenSSH" || a.OpenPorts[0].Version != "9.6" || len(a.OpenPorts[0].CPE) != 1 {
+				t.Fatalf("passive product/version metadata missing from open port: %+v", a.OpenPorts[0])
+			}
 		case a.Type == "service" && a.URL != "":
 			urls = append(urls, a.URL)
 		case a.Type == "service" && (a.Port != 22 || a.ServiceName != "ssh"):

@@ -3,7 +3,9 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -117,6 +119,114 @@ func TestCVELookupNotFoundOfflineAndByteCap(t *testing.T) {
 	offline := newCVELookupClient(&http.Client{Timeout: 100 * time.Millisecond}, "http://127.0.0.1:1", 1024, time.Minute)
 	if _, err := offline.lookup(context.Background(), "CVE-2025-23296"); err == nil || !strings.Contains(err.Error(), "offline or upstream error") {
 		t.Fatalf("offline lookup() error = %v", err)
+	}
+}
+
+func TestExactVersionCPEValidationAndExtraction(t *testing.T) {
+	valid := "cpe:2.3:a:openbsd:openssh:9.6:*:*:*:*:*:*:*"
+	legacy := "cpe:/a:openbsd:openssh:9.6"
+	for _, tc := range []struct {
+		cpe  string
+		want bool
+	}{
+		{valid, true},
+		{legacy, false}, // the raw validator is CPE 2.3 only; normalization upgrades this below.
+		{"cpe:2.3:a:openbsd:openssh:*:*:*:*:*:*:*:*", false},
+		{"cpe:2.3:a:*:openssh:9.6:*:*:*:*:*:*:*", false},
+		{"cpe:/a:openbsd:openssh:9.6", false},
+	} {
+		if got := isExactVersionCPE23(tc.cpe); got != tc.want {
+			t.Errorf("isExactVersionCPE23(%q)=%v, want %v", tc.cpe, got, tc.want)
+		}
+	}
+	if got, ok := normalizeExactVersionCPE(legacy); !ok || got != valid {
+		t.Fatalf("legacy CPE normalized to %q, valid=%v; want %q", got, ok, valid)
+	}
+	got := exactVersionCPEs([]map[string]any{
+		{"cpe": []any{legacy, valid, "cpe:2.3:a:openbsd:openssh:*:*:*:*:*:*:*:*"}},
+		{"cpe": []string{"cpe:2.3:a:nginx:nginx:1.24.0:*:*:*:*:*:*:*"}},
+	})
+	if len(got) != 2 || got[0] != valid {
+		t.Fatalf("exact asset CPEs = %#v", got)
+	}
+}
+
+func TestCVEProductLookupUsesExactCPEAndCachesCompactLeads(t *testing.T) {
+	var requests atomic.Int32
+	cpe := "cpe:2.3:a:openbsd:openssh:9.6:*:*:*:*:*:*:*"
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.URL.Query().Get("cpeName") != cpe || r.URL.Query().Get("resultsPerPage") != "20" {
+			t.Errorf("NVD query = %s, expected exact CPE and bounded page", r.URL.RawQuery)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"totalResults":1,"vulnerabilities":[{"cve":{"id":"CVE-2025-1234","published":"2025-01-01T00:00:00.000","descriptions":[{"lang":"en","value":"Example issue"}],"metrics":{"cvssMetricV31":[{"cvssData":{"version":"3.1","baseScore":8.1,"baseSeverity":"HIGH"}}]}}}]}`)
+	}))
+	defer server.Close()
+	client := newCVELookupClient(server.Client(), server.URL, 1024, time.Minute)
+	for range 2 {
+		body, err := client.lookupCPEVia(context.Background(), cpe, server.URL, "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, expected := range []string{`"cve_id":"CVE-2025-1234"`, `"score":8.1`, `"unconfirmed_leads":true`} {
+			if !strings.Contains(body, expected) {
+				t.Fatalf("compact lead missing %s: %s", expected, body)
+			}
+		}
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("NVD requests = %d, want cached single request", got)
+	}
+}
+
+func TestCVEProductLookupResponseCapAndNVDRequestSpacing(t *testing.T) {
+	cpeA := "cpe:2.3:a:openbsd:openssh:9.6:*:*:*:*:*:*:*"
+	cpeB := "cpe:2.3:a:openbsd:openssh:9.7:*:*:*:*:*:*:*"
+	var requests atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.URL.Query().Get("cpeName") == cpeB {
+			_, _ = io.WriteString(w, `{"totalResults":1,"vulnerabilities":[{"cve":{"id":"CVE-2025-1234","descriptions":[{"lang":"en","value":"ok"}]}}]}`)
+			return
+		}
+		_, _ = io.WriteString(w, strings.Repeat("x", 200))
+	}))
+	defer server.Close()
+	limited := newCVELookupClient(server.Client(), server.URL, 128, time.Minute)
+	if _, err := limited.lookupCPEVia(context.Background(), cpeA, server.URL, "", ""); err == nil || !strings.Contains(err.Error(), "exceeded") {
+		t.Fatalf("oversized NVD response error = %v, want byte-cap error", err)
+	}
+	client := newCVELookupClient(server.Client(), server.URL, 128, time.Minute)
+	client.nvdDelay = 20 * time.Millisecond
+	if _, err := client.lookupCPEVia(context.Background(), cpeA, server.URL, "", ""); err == nil || !strings.Contains(err.Error(), "exceeded") {
+		t.Fatalf("first NVD response error = %v, want byte-cap error", err)
+	}
+	start := time.Now()
+	if _, err := client.lookupCPEVia(context.Background(), cpeB, server.URL, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(start); elapsed < 15*time.Millisecond {
+		t.Fatalf("NVD requests were not spaced: second request began after %s", elapsed)
+	}
+	if got := requests.Load(); got != 3 {
+		t.Fatalf("NVD requests = %d, want 3", got)
+	}
+}
+
+func TestCVELookupAssetPathUsesOnlyScopedMetadata(t *testing.T) {
+	tool := cveLookupToolVia(newCVELookupClient(nil, cveLookupBaseURL, 1024, time.Minute), "", "", func(_ context.Context, id int64) ([]string, error) {
+		if id != 42 {
+			t.Fatalf("asset id = %d, want 42", id)
+		}
+		return nil, errors.New("asset is not available in this task's scope")
+	})
+	result, err := tool.Call(context.Background(), json.RawMessage(`{"asset_id":42}`), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.IsError || !strings.Contains(result.Flatten(), "not available in this task's scope") {
+		t.Fatalf("out-of-scope asset result = %#v", result)
 	}
 }
 

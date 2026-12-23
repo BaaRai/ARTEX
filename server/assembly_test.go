@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -19,6 +20,41 @@ func hasSkillTool(tools []actool.CoreTool) bool {
 		}
 	}
 	return false
+}
+
+func TestCVELookupAssetSchemaRefreshPreservesBinding(t *testing.T) {
+	skipWithoutDSN(t)
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { m.Close() })
+	const flag = "tool_schema_refresh_cve_lookup_asset_scope_v1"
+	if _, err := m.pg.Exec(`DELETE FROM settings WHERE key=$1`, flag); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.pg.Exec(`DELETE FROM settings WHERE key=$1`, flag) })
+	if err := m.pg.UpsertToolForce("cve_lookup", "old description", json.RawMessage(`{"type":"object","properties":{"cve_id":{"type":"string"}},"required":["cve_id"]}`), json.RawMessage(`["worker"]`)); err != nil {
+		t.Fatal(err)
+	}
+	(&Server{m: m}).refreshCVELookupToolSchema()
+	tool, err := m.pg.GetTool("cve_lookup")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var schema struct {
+		Properties map[string]any `json:"properties"`
+		Required   []string       `json:"required"`
+	}
+	if err := json.Unmarshal(tool.Schema, &schema); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := schema.Properties["asset_id"]; !ok {
+		t.Fatalf("refreshed CVE lookup schema has no asset_id: %s", tool.Schema)
+	}
+	if len(schema.Required) != 0 || len(tool.Agents) != 1 || tool.Agents[0] != "worker" {
+		t.Fatalf("schema refresh changed required inputs or binding: schema=%s agents=%v", tool.Schema, tool.Agents)
+	}
 }
 
 func TestTasklessDomainRegistryOmitsCVELookup(t *testing.T) {
