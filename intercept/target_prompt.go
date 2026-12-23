@@ -129,6 +129,12 @@ func commandText(toolName string, input []byte) string {
 func shellTargetPrompt(command string, t TargetRequest, fallback targetPrompt) targetPrompt {
 	name := targetName(t)
 	connection := shellConnectionDestination(command, t)
+	if connection.indeterminate && !connection.flagged {
+		fallback.title = "Review shell command access to " + name
+		fallback.action = "Run a shell command that may connect to the flagged target."
+		fallback.destination = "Unknown; the connection destination could not be determined from network-client arguments."
+		return fallback
+	}
 	for _, m := range headerValueRE.FindAllStringSubmatch(command, -1) {
 		if len(m) >= 3 && stringNamesTarget(m[2], t) {
 			header := m[1]
@@ -169,14 +175,6 @@ func shellTargetPrompt(command string, t TargetRequest, fallback targetPrompt) t
 		fallback.action = "Send an HTTP request whose " + param + " query parameter contains the flagged URL-like value."
 		fallback.location = param + " query-parameter value; its presence alone does not prove the command will connect to that host"
 		fallback.risk = "The application may redirect to or otherwise act on the supplied value; static inspection cannot prove a follow-up connection."
-		return fallback
-	}
-
-	if scriptLike(command) && !networkClientMentionsTarget(command, t) {
-		fallback.title = "Review URL reference in local script"
-		fallback.action = "Run a local script or file-generation command containing the flagged URL-like value."
-		fallback.location = "script or generated-file text; no explicit outbound use of this value was identified"
-		fallback.risk = "Static inspection does not show a connection to " + name + ", but target extraction cannot prove how the generated or executed code will use the value."
 		return fallback
 	}
 
@@ -250,8 +248,9 @@ func queryParameterLocation(command string, t TargetRequest) string {
 }
 
 type shellConnection struct {
-	flagged bool
-	other   string
+	flagged       bool
+	other         string
+	indeterminate bool
 }
 
 // shellConnectionDestination considers only arguments which a recognized
@@ -270,9 +269,12 @@ func shellConnectionDestination(command string, flagged TargetRequest) shellConn
 			return true
 		}
 		words := make([]argvWord, 0, len(call.Args))
-		for _, arg := range call.Args {
+		for i, arg := range call.Args {
 			word, ok := argvWordOf(arg)
 			if !ok || !word.Literal {
+				if i > 0 && recognizedNetworkClient(words[0].Value) {
+					connection.indeterminate = true
+				}
 				return true
 			}
 			words = append(words, word)
@@ -295,6 +297,15 @@ func shellConnectionDestination(command string, flagged TargetRequest) shellConn
 	return connection
 }
 
+func recognizedNetworkClient(program string) bool {
+	switch strings.ToLower(path.Base(program)) {
+	case "curl", "curl.exe", "wget", "wget.exe", "http", "https", "nc", "ncat", "ssh":
+		return true
+	default:
+		return false
+	}
+}
+
 func normalizeConnectionArg(raw string) (Target, bool) {
 	raw = strings.Trim(raw, `"'(),;[]{}<>`)
 	if loc := urlValueRE.FindStringIndex(raw); loc != nil && loc[0] != 0 {
@@ -303,10 +314,6 @@ func normalizeConnectionArg(raw string) (Target, bool) {
 		return Target{}, false
 	}
 	return NormalizeTarget(raw)
-}
-
-func networkClientMentionsTarget(command string, t TargetRequest) bool {
-	return shellConnectionDestination(command, t).flagged
 }
 
 func networkDestinationArgs(words []argvWord) []string {
@@ -460,12 +467,6 @@ func optionDestinations(words []argvWord, opts commandOptionSet, curlURL bool) [
 		return nil
 	}
 	return destinations
-}
-
-func scriptLike(command string) bool {
-	lower := strings.ToLower(command)
-	return strings.Contains(lower, "python") || strings.Contains(lower, "node ") || strings.Contains(lower, "cat >") ||
-		strings.Contains(lower, "<<") || strings.Contains(lower, ".py") || strings.Contains(lower, ".js")
 }
 
 func targetArgumentLocation(input []byte, t TargetRequest) string {

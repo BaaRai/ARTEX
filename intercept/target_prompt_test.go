@@ -169,10 +169,9 @@ func TestTargetReasonDistinguishesDataFromDestinations(t *testing.T) {
 			input:  `{"command":"python3 - <<'PY'\nopen('x.xml','w').write('<Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\"/>')\nPY"}`,
 			target: TargetRequest{Host: "www.w3.org", Port: 80, Kind: TargetDomain},
 			want: []string{
-				"Title: Review URL reference in local script",
-				"Action: Run a local script or file-generation command containing the flagged URL-like value.",
-				"Destination: Unknown from static argument inspection.",
-				"Location: script or generated-file text; no explicit outbound use of this value was identified",
+				"Title: Review shell command access to www.w3.org:80",
+				"Action: Run a shell command that may connect to the flagged target.",
+				"Destination: Unknown; the connection destination could not be determined from network-client arguments.",
 			},
 		},
 	}
@@ -183,6 +182,50 @@ func TestTargetReasonDistinguishesDataFromDestinations(t *testing.T) {
 			if tc.name == "host substring in header is not target occurrence" {
 				requirePromptOmits(t, got, "X-Test request header", "flagged target appears multiple times", "same value is also sent as request data")
 			}
+		})
+	}
+}
+
+func TestTargetReasonUsesNeutralWordingForIndeterminateConnections(t *testing.T) {
+	scope := TargetScope{TaskID: "42"}
+	cases := []struct {
+		name   string
+		input  string
+		target TargetRequest
+	}{
+		{
+			name:   "curl URL with variable port and matching Host header",
+			input:  `{"command":"curl -s \"http://127.0.0.1:$PORT/admin\" -H \"Host: 127.0.0.1\""}`,
+			target: promptRequest("127.0.0.1", 0),
+		},
+		{
+			name:   "curl URL with variable path and matching forwarded header",
+			input:  `{"command":"curl -s \"http://10.0.0.5/$P\" -H \"X-Forwarded-For: 10.0.0.5\""}`,
+			target: TargetRequest{Host: "10.0.0.5", Kind: TargetIP, ResolvedIPs: []string{"10.0.0.5"}, Resolver: "literal"},
+		},
+		{
+			name:   "Python requests inline script",
+			input:  `{"command":"python3 -c 'import requests; requests.get(\"http://10.0.0.5/\")'"}`,
+			target: TargetRequest{Host: "10.0.0.5", Port: 80, Kind: TargetIP, ResolvedIPs: []string{"10.0.0.5"}, Resolver: "literal"},
+		},
+		{
+			name:   "Node fetch inline script",
+			input:  `{"command":"node -e 'fetch(\"http://10.0.0.5/\")'"}`,
+			target: TargetRequest{Host: "10.0.0.5", Port: 80, Kind: TargetIP, ResolvedIPs: []string{"10.0.0.5"}, Resolver: "literal"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := targetReasonForCall(scope, "Bash", []byte(tc.input), tc.target, nil, false)
+			requirePromptLines(t, got,
+				"Action: Run a shell command that may connect to the flagged target.",
+				"Destination: Unknown; the connection destination could not be determined from network-client arguments.",
+			)
+			requirePromptOmits(t, got,
+				"request data, not an explicit connection destination",
+				"does not show a direct connection",
+				"no explicit outbound use of this value was identified",
+			)
 		})
 	}
 }
