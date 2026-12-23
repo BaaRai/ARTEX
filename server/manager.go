@@ -70,20 +70,28 @@ type Task struct {
 	CompanyIDs        []int64 `json:"company_ids,omitempty"`
 	Status            string  `json:"status"` // persisted lifecycle status (done/failed/timeout are terminal; empty/other is derived from runtime state)
 	// Task-level timeout (see docs/task-timeout-and-settle-design.md). DeadlineAt/FirstRunAt are unix seconds, 0 = unset/not yet run.
-	TimeoutSeconds       int                    `json:"timeout_seconds"`
-	PlanHeartbeatSeconds int                    `json:"plan_heartbeat_seconds"` // planner heartbeat trigger interval (seconds)
-	PlanQuietMode        bool                   `json:"plan_quiet_mode"`        // planner quiet-mode switch (#86), editable mid-run
-	CoverageEnabled      bool                   `json:"coverage_enabled"`       // asset coverage feature switch (fixed at creation, on by default)
-	TaskMode             string                 `json:"task_mode"`              // "goal" (default) or "coverage" (Active-SLAM frontier)
-	CoverageProfile      string                 `json:"coverage_profile,omitempty"`
-	CoverageRiskClasses  []string               `json:"coverage_risk_classes,omitempty"`
-	FirstRunAt           int64                  `json:"first_run_at,omitempty"`
-	DeadlineAt           int64                  `json:"deadline_at,omitempty"`
-	Store                *pgdb.ExplorationStore `json:"-"`
-	Guard                *guard.Guard           `json:"-"`
-	TargetGuard          *guard.Guard           `json:"-"` // planner and main-agent hooks: target gate only
-	notify               chan struct{}
-	lifecycleMu          sync.RWMutex
+	TimeoutSeconds       int      `json:"timeout_seconds"`
+	PlanHeartbeatSeconds int      `json:"plan_heartbeat_seconds"` // planner heartbeat trigger interval (seconds)
+	PlanQuietMode        bool     `json:"plan_quiet_mode"`        // planner quiet-mode switch (#86), editable mid-run
+	CoverageEnabled      bool     `json:"coverage_enabled"`       // asset coverage feature switch (fixed at creation, on by default)
+	TaskMode             string   `json:"task_mode"`              // "goal" (default) or "coverage" (Active-SLAM frontier)
+	CoverageProfile      string   `json:"coverage_profile,omitempty"`
+	CoverageRiskClasses  []string `json:"coverage_risk_classes,omitempty"`
+	// StagnationStop is the per-task brake beside TimeoutSeconds (issue #2055):
+	// stop when no new finding arrived for StagnationQuietMinutes, after
+	// StagnationMaxInputTokens input tokens since the last one, or both. Off by
+	// default; the detector reads these on the live handle.
+	StagnationStop           bool                   `json:"stagnation_stop"`
+	StagnationQuietMinutes   int                    `json:"stagnation_quiet_minutes"`
+	StagnationMaxInputTokens int64                  `json:"stagnation_max_input_tokens"`
+	StagnationStoppedAt      int64                  `json:"stagnation_stopped_at,omitempty"`
+	FirstRunAt               int64                  `json:"first_run_at,omitempty"`
+	DeadlineAt               int64                  `json:"deadline_at,omitempty"`
+	Store                    *pgdb.ExplorationStore `json:"-"`
+	Guard                    *guard.Guard           `json:"-"`
+	TargetGuard              *guard.Guard           `json:"-"` // planner and main-agent hooks: target gate only
+	notify                   chan struct{}
+	lifecycleMu              sync.RWMutex
 	// lifecycleGen counts lifecycle commits (updateLifecycle calls). The
 	// planner gate reads the persisted task row outside taskStateMu, then
 	// re-acquires the lock and compares this generation before applying
@@ -1401,12 +1409,16 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		SourceTaskIDs:  append([]int64(nil), pt.SourceTaskIDs...),
 		CompanyIDs:     append([]int64(nil), pt.CompanyIDs...),
 		TimeoutSeconds: pt.TimeoutSeconds, PlanHeartbeatSeconds: pt.PlanHeartbeatSeconds,
-		PlanQuietMode:       pt.PlanQuietMode,
-		CoverageEnabled:     pt.CoverageEnabled,
-		TaskMode:            pt.TaskMode,
-		CoverageProfile:     pt.CoverageProfile,
-		CoverageRiskClasses: append([]string(nil), pt.CoverageRiskClasses...),
-		FirstRunAt:          unixOrZero(pt.FirstRunAt), DeadlineAt: unixOrZero(pt.DeadlineAt),
+		PlanQuietMode:            pt.PlanQuietMode,
+		CoverageEnabled:          pt.CoverageEnabled,
+		TaskMode:                 pt.TaskMode,
+		CoverageProfile:          pt.CoverageProfile,
+		CoverageRiskClasses:      append([]string(nil), pt.CoverageRiskClasses...),
+		StagnationStop:           pt.StagnationStop,
+		StagnationQuietMinutes:   pt.StagnationQuietMinutes,
+		StagnationMaxInputTokens: pt.StagnationMaxInputTokens,
+		StagnationStoppedAt:      unixOrZero(pt.StagnationStoppedAt),
+		FirstRunAt:               unixOrZero(pt.FirstRunAt), DeadlineAt: unixOrZero(pt.DeadlineAt),
 		Store: store, Guard: guard.NewWithInterceptor(ic), TargetGuard: guard.NewTargetOnly(ic), notify: make(chan struct{}, 1),
 		interceptor: ic,
 	}
@@ -3168,4 +3180,29 @@ func (m *Manager) ClearTaskTimeout(id string) (bool, error) {
 	}
 	m.mu.Unlock()
 	return changed, nil
+}
+
+// SetStagnationPolicy stores a task's stagnation policy and mirrors it on the
+// live handle the detector reads. A finished task refuses it.
+func (m *Manager) SetStagnationPolicy(taskID string, policy pgdb.StagnationPolicy) (*Task, error) {
+	m.taskStateMu.Lock()
+	defer m.taskStateMu.Unlock()
+	id, err := strconv.ParseInt(taskID, 10, 64)
+	if err != nil || id <= 0 {
+		return nil, nil
+	}
+	updated, err := m.pg.SetStagnationPolicy(id, policy)
+	if err != nil || updated == nil {
+		return nil, err
+	}
+	m.mu.RLock()
+	task := m.tasks[taskID]
+	m.mu.RUnlock()
+	if task == nil {
+		return nil, nil
+	}
+	task.StagnationStop = updated.StagnationStop
+	task.StagnationQuietMinutes = updated.StagnationQuietMinutes
+	task.StagnationMaxInputTokens = updated.StagnationMaxInputTokens
+	return task, nil
 }
