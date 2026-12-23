@@ -133,14 +133,27 @@ func canonicalLinkHref(body string) string {
 	return ""
 }
 
+// foreignBreakout lists the HTML start tags that end SVG or MathML content.
+var foreignBreakout = map[string]bool{
+	"b": true, "big": true, "blockquote": true, "body": true, "br": true, "center": true, "code": true, "dd": true,
+	"div": true, "dl": true, "dt": true, "em": true, "embed": true, "h1": true, "h2": true, "h3": true, "h4": true,
+	"h5": true, "h6": true, "head": true, "hr": true, "i": true, "img": true, "li": true, "listing": true,
+	"menu": true, "meta": true, "nobr": true, "ol": true, "p": true, "pre": true, "ruby": true, "s": true,
+	"small": true, "span": true, "strong": true, "strike": true, "sub": true, "sup": true, "table": true,
+	"tt": true, "u": true, "ul": true, "var": true,
+}
+
 // canonicalLinkToken is canonicalLinkHref in one pass over the tokens, which has
-// no nesting limit. It counts the open templates, SVG and MathML elements in
-// place of a tree.
+// no nesting limit. In place of a tree it keeps a stack of the open templates,
+// SVG and MathML elements, and of the elements inside those that hold HTML.
 func canonicalLinkToken(body string) string {
 	z := html.NewTokenizer(strings.NewReader(body))
-	skipped := 0
+	var open []string
+	foreign := func() bool {
+		return len(open) > 0 && (open[len(open)-1] == "svg" || open[len(open)-1] == "math")
+	}
 	for {
-		z.AllowCDATA(skipped > 0)
+		z.AllowCDATA(len(open) > 0 && open[len(open)-1] != "template")
 		tt := z.Next()
 		if tt == html.ErrorToken {
 			return ""
@@ -149,22 +162,65 @@ func canonicalLinkToken(body string) string {
 			continue
 		}
 		t := z.Token()
-		switch {
-		case t.Data == "template" || t.Data == "svg" || t.Data == "math":
-			if tt == html.StartTagToken {
-				skipped++
-			} else if tt == html.EndTagToken && skipped > 0 {
-				skipped--
+		if tt == html.EndTagToken {
+			// </p> and </br> end SVG and MathML like their start tags do.
+			for (t.Data == "p" || t.Data == "br") && foreign() {
+				open = open[:len(open)-1]
 			}
-		case skipped > 0:
+			// An end tag without its start tag closes nothing.
+			for i := len(open) - 1; i >= 0; i-- {
+				if open[i] == t.Data {
+					open = open[:i]
+					break
+				}
+			}
+			continue
+		}
+		for foreignBreakout[t.Data] && foreign() {
+			open = open[:len(open)-1]
+		}
+		selfClosing := tt == html.SelfClosingTagToken
+		if selfClosing && foreign() {
 			// <title/> or <style/> in SVG has no text that hides the next tags.
-			if tt == html.SelfClosingTagToken {
-				z.NextIsNotRawText()
+			z.NextIsNotRawText()
+		}
+		switch t.Data {
+		case "template":
+			// HTML ignores the slash of <template/>.
+			if !selfClosing || !foreign() {
+				open = append(open, t.Data)
 			}
-		case t.Data == "link" && tt != html.EndTagToken:
-			if href := canonicalHref(t.Attr); href != "" {
-				return href
+		case "svg", "math":
+			if !selfClosing {
+				open = append(open, t.Data)
 			}
+		case "foreignobject", "desc", "title":
+			// Only SVG holds HTML in these; MathML does not.
+			if !selfClosing && len(open) > 0 && open[len(open)-1] == "svg" {
+				open = append(open, t.Data)
+			}
+		case "link":
+			if !foreign() && !slices.Contains(open, "template") {
+				if href := canonicalHref(t.Attr); href != "" {
+					return href
+				}
+			}
+		}
+	}
+}
+
+// withoutComments returns body without its HTML comments.
+func withoutComments(body string) string {
+	z := html.NewTokenizer(strings.NewReader(body))
+	var b strings.Builder
+	for {
+		tt := z.Next()
+		if tt == html.ErrorToken {
+			b.Write(z.Raw())
+			return b.String()
+		}
+		if tt != html.CommentToken {
+			b.Write(z.Raw())
 		}
 	}
 }
@@ -199,7 +255,7 @@ func inTemplate(n *html.Node) bool {
 // alternate host it points at. canonicalHost carries the host of a cross-host
 // redirect, if any: a <link rel=canonical> replaces it, other links do not.
 // Other links only count on the target's own site, so that CDN assets and XML
-// namespaces are not reported as alternate hosts.
+// namespaces are not reported as alternate hosts, and outside comments.
 func scanFingerprintLinks(body, rootHost, canonicalHost string) ([]string, string) {
 	rootHost = strings.TrimSuffix(rootHost, ".")
 	seenLinks := map[string]bool{}
@@ -222,25 +278,27 @@ func scanFingerprintLinks(body, rootHost, canonicalHost string) ([]string, strin
 		}
 	}
 	for _, m := range htmlLinkHrefRe.FindAllStringSubmatch(body, 30) {
-		if len(m) == 2 {
-			addLink(m[1])
-			if cu, cerr := url.Parse(m[1]); cerr == nil && (cu.Scheme == "http" || cu.Scheme == "https") && cu.Hostname() != "" {
-				ch := linkHost(cu)
-				if canonicalHost == "" && ch != rootHost && sameSiteHost(rootHost, ch) {
-					canonicalHost = ch
-				}
-			}
-		}
+		addLink(m[1])
 	}
 	for _, raw := range rawHTTPLinkRe.FindAllString(body, 20) {
 		addLink(raw)
-		if canonicalHost == "" {
-			if cu, cerr := url.Parse(raw); cerr == nil && cu.Hostname() != "" {
-				if ch := linkHost(cu); ch != rootHost && sameSiteHost(rootHost, ch) {
-					canonicalHost = ch
-				}
+	}
+	pickHost := func(link string) {
+		if canonicalHost != "" {
+			return
+		}
+		if cu, cerr := url.Parse(link); cerr == nil && (cu.Scheme == "http" || cu.Scheme == "https") && cu.Hostname() != "" {
+			if ch := linkHost(cu); ch != rootHost && sameSiteHost(rootHost, ch) {
+				canonicalHost = ch
 			}
 		}
+	}
+	visible := withoutComments(body)
+	for _, m := range htmlLinkHrefRe.FindAllStringSubmatch(visible, 30) {
+		pickHost(m[1])
+	}
+	for _, raw := range rawHTTPLinkRe.FindAllString(visible, 20) {
+		pickHost(raw)
 	}
 	return links, canonicalHost
 }

@@ -188,6 +188,33 @@ func TestScanFingerprintLinksAlternateHost(t *testing.T) {
 			wantLink: "https://main.example.test/",
 		},
 		{
+			name:     "canonical_link_in_a_self_closing_template",
+			rootHost: "edge.example.com",
+			body:     `<template/><link rel="canonical" href="https://fake.example.test/"></template><link rel="canonical" href="https://main.example.test/">`,
+			wantHost: "main.example.test",
+			wantLink: "https://main.example.test/",
+		},
+		{
+			name:     "stray_end_template_in_svg",
+			rootHost: "edge.example.com",
+			body:     `<svg></template><link rel="canonical" href="https://fake.example.test/"></svg><link rel="canonical" href="https://main.example.test/">`,
+			wantHost: "main.example.test",
+			wantLink: "https://main.example.test/",
+		},
+		{
+			name:     "paragraph_in_foreign_object",
+			rootHost: "edge.example.com",
+			body:     `<svg><foreignObject><p></p></foreignObject><link rel="canonical" href="https://fake.example.test/"></svg><link rel="canonical" href="https://main.example.test/">`,
+			wantHost: "main.example.test",
+			wantLink: "https://main.example.test/",
+		},
+		{
+			name:     "links_in_a_comment",
+			rootHost: "edge.example.com",
+			body:     `<!-- <a href="https://console.example.com/">x</a> https://api.example.com/ -->`,
+			wantLink: "https://console.example.com/",
+		},
+		{
 			name:     "target_host_with_a_final_dot",
 			rootHost: "edge.example.com",
 			body:     `<a href="https://edge.example.com./">Home</a>`,
@@ -215,6 +242,10 @@ func TestScanFingerprintLinksAlternateHost(t *testing.T) {
 			}
 			if !slices.Contains(links, tc.wantLink) {
 				t.Errorf("links = %q, want %q recorded", links, tc.wantLink)
+			}
+			// A page too deep for the parser must give the same host.
+			if _, deep := scanFingerprintLinks(strings.Repeat("<div>", 600)+tc.body, tc.rootHost, ""); deep != tc.wantHost {
+				t.Errorf("alternate host of the deep page = %q, want %q", deep, tc.wantHost)
 			}
 		})
 	}
