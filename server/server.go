@@ -2899,7 +2899,33 @@ func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
 	if err := s.m.refreshTaskCompanies(t); err != nil {
 		log.Printf("[tasks] refresh companies of task %s: %v", t.ID, err)
 	}
+	notifyScopeApproval(t, ts)
 	writeJSON(w, 200, ts)
+}
+
+// notifyScopeApproval tells the planner that the operator approved a task scope
+// row, for example a host an agent requested with network_access. A call that
+// returned approval_pending no longer waits on the row, so without this the
+// planner would not learn that the blocked work can run (#1690).
+func notifyScopeApproval(t *Task, ts db.TaskScope) bool {
+	if t == nil || !ts.ApprovedByOperator {
+		return false
+	}
+	target := ts.Domain
+	if target == "" {
+		target = ts.Net
+	}
+	if target == "" {
+		target = ts.Value
+	}
+	if target == "" {
+		target = ts.CompanyName
+	}
+	if target == "" {
+		target = ts.Kind
+	}
+	t.NotifyApproval(approvalText(fmt.Sprintf("scope request for %s", target), true))
+	return true
 }
 
 // taskPathScopeList returns the task's filesystem grant requests and approvals.
