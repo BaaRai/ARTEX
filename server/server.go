@@ -168,6 +168,10 @@ type Server struct {
 	// that timed out, so shutdown waits for it.
 	startupWG sync.WaitGroup
 
+	// reportStats are the report's reads outside the exploration graph; nil uses
+	// the manager's asset store. Tests swap it to fail one read.
+	reportStats reportStats
+
 	// triggerQ buffers P3 trigger fires PER AGENT. A per-agent "pump" launches runs up
 	// to a concurrency limit derived from the agent's policy: serial → limit 1 (+ optional
 	// merge); parallel → limit = trigger_max_parallel (0=∞), no merge. triggerActive
@@ -5665,15 +5669,36 @@ func (s *Server) fallbackChat(t *Task, msg string) string {
 		_, _ = t.Store.AddNode(db.KindHint, map[string]any{"text": text}, 0, "active", "human", nil)
 		return "Hint recorded; the planner will read it next time: " + text
 	default:
-		assetCounts, _ := s.m.Assets().CountsByType()
+		assetCounts, assetsErr := s.reportStatsStore().CountsByType()
+		fnd, findingsErr := t.Store.ListAllByKind(db.KindFinding, 1000)
+		fr, frontierErr := t.Store.Frontier(1000)
+		// The operator reads this as the deployment's current situation, so a failed
+		// read must not print as zero assets or zero findings.
+		if err := errors.Join(assetsErr, findingsErr, frontierErr); err != nil {
+			log.Printf("[chat] rule-mode situation summary: %v", err)
+			return "(rule mode, no LLM configured) Current situation unavailable: a statistics read failed, retry.\n" +
+				"Available commands: \"intent ...\" injects an intent, \"hint ...\" leaves the planner a hint."
+		}
 		assets := 0
 		for _, c := range assetCounts {
 			assets += c
 		}
-		fnd, _ := t.Store.ListAllByKind(db.KindFinding, 1000)
-		fr, _ := t.Store.Frontier(1000)
 		return fmt.Sprintf("(rule mode, no LLM configured) Current situation: assets %d, open intents %d, confirmed findings %d.\nAvailable commands: \"intent ...\" injects an intent, \"hint ...\" leaves the planner a hint.", assets, len(fr), len(fnd))
 	}
+}
+
+// reportStats are the report's two reads outside the exploration graph.
+type reportStats interface {
+	CountsByType() (map[string]int, error)
+	CountsByTypeForTask(int64) (map[string]int, error)
+	CoverageLedger(int64) (*db.CoverageLedger, error)
+}
+
+func (s *Server) reportStatsStore() reportStats {
+	if s.reportStats != nil {
+		return s.reportStats
+	}
+	return s.m.Assets()
 }
 
 func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
@@ -5689,10 +5714,24 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
-	counts, _ := s.m.Assets().CountsByTypeForTask(taskID)
+	// Same rule as the quality lookup below: a failed read says nothing about the
+	// task, and the deliverable is generated on demand, so a retry is always
+	// available. Rendering zeros would claim the task has no assets, and a missing
+	// ledger would claim it has no coverage gaps.
+	stats := s.reportStatsStore()
+	counts, err := stats.CountsByTypeForTask(taskID)
+	if err != nil {
+		log.Printf("[report] task=%s asset counts: %v", t.ID, err)
+		writeErr(w, 500, "report unavailable: the asset count lookup failed, retry")
+		return
+	}
 	var ledger *db.CoverageLedger
 	if t.CoverageEnabled {
-		ledger, _ = s.m.Assets().CoverageLedger(taskID)
+		if ledger, err = stats.CoverageLedger(taskID); err != nil {
+			log.Printf("[report] task=%s coverage ledger: %v", t.ID, err)
+			writeErr(w, 500, "report unavailable: the coverage ledger lookup failed, retry")
+			return
+		}
 	}
 	// The exploration node payload carries only name/summary/evidence/severity/
 	// vulnclass. Everything the report says about proof strength (poe level,
