@@ -269,6 +269,9 @@ services:
       # at the same path, so skills added or edited on the host or in the panel
       # resolve for sandboxed commands too. Keep its source the same as artex's.
       - ./skills:/app/skills:ro
+      # Runner-administrator MCP profiles (docs/MCP-CONTAINERS.md). Recreate the
+      # runner after editing; a missing or invalid file fails runner startup.
+      - ./mcp/mcp-profiles.json:/etc/artex/mcp-profiles.json:ro
       # The key dir is deliberately NOT mounted here. The runner only needs the key
       # dir's HOST PATH (to refuse an extra bind that resolves into it); it derives
       # that from the data mount above, or from ARTEX_HOST_KEYS_ROOT, so jwt.key and
@@ -280,6 +283,7 @@ services:
     environment:
       DOCKER_SOCK: /var/run/docker.sock
       ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Please set ARTEX_RUNNER_TOKEN in .env}
+      ARTEX_MCP_PROFILES_FILE: /etc/artex/mcp-profiles.json
       ARTEX_WORKER_IMAGE: ${ARTEX_WORKER_IMAGE:-artex-worker:local}
       ARTEX_EGRESS_PROXY_IMAGE: ${ARTEX_EGRESS_PROXY_IMAGE:-artex-egress-proxy:local}
       # Extra operator bind mounts added to every worker (HOST:/mnt/extra/<subpath>[:ro], read-only, strictly under /mnt/extra outside /workspace); see .env.example.

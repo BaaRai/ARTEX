@@ -1,0 +1,16 @@
+{
+  "osv-intel": {
+    "image": "artex-mcp-osv:local",
+    "command": "/usr/bin/python3",
+    "args": ["-I", "/opt/artex-mcp/osv_intel.py"],
+    "env": {},
+    "memory_mib": 256
+  },
+  "passive-recon": {
+    "image": "artex-mcp-recon:local",
+    "command": "/usr/bin/python3",
+    "args": ["-I", "/opt/artex-mcp/passive_recon.py"],
+    "env": {},
+    "memory_mib": 256
+  }
+}
