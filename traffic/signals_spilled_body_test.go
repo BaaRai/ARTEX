@@ -1,11 +1,15 @@
 package traffic
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 )
 
 // A response body above maxInlineBody goes to the blob store and keeps only a
@@ -212,6 +216,31 @@ func TestTrafficSignalsCacheUnsupportedEncodingSpill(t *testing.T) {
 	tr.sigCacheMu.Unlock()
 	if cached != 1 {
 		t.Errorf("report for a healthy blob with an unsupported encoding was not cached (entries=%d)", cached)
+	}
+}
+
+// A blob read that fails part way (a storage error, not EOF) is reported as
+// not ok, for both plain and gzip bodies, so the scan does not cache a report
+// built from a partial prefix.
+func TestReadSignalBlobPrefixReportsReadErrors(t *testing.T) {
+	failing := func(data []byte) io.Reader {
+		return io.MultiReader(bytes.NewReader(data), iotest.ErrReader(errors.New("i/o error")))
+	}
+	plain := []byte(strings.Repeat("var a=1;\n", 100))
+	if out, ok := readSignalBlobPrefix(failing(plain), "", signalMaxBodyParse); ok {
+		t.Errorf("plain: ok=true after a read error (got %d bytes)", len(out))
+	}
+	gz := []byte(gzipBytes(t, string(plain)))
+	if out, ok := readSignalBlobPrefix(failing(gz[:len(gz)/2]), "gzip", signalMaxBodyParse); ok {
+		t.Errorf("gzip: ok=true after a read error (got %d bytes)", len(out))
+	}
+	// A healthy blob is still ok, and a truncated gzip body without a storage
+	// error stays ok: that is a property of the data, not of the storage.
+	if out, ok := readSignalBlobPrefix(bytes.NewReader(plain), "", signalMaxBodyParse); !ok || len(out) != len(plain) {
+		t.Errorf("plain healthy: ok=%v len=%d", ok, len(out))
+	}
+	if _, ok := readSignalBlobPrefix(bytes.NewReader(gz[:len(gz)/2]), "gzip", signalMaxBodyParse); !ok {
+		t.Error("truncated gzip without a read error: ok=false")
 	}
 }
 

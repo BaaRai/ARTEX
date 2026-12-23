@@ -533,14 +533,39 @@ func (t *Traffic) signalBlobPrefix(hash, encoding string, maxBytes int) (out []b
 		return nil, false
 	}
 	defer f.Close()
+	return readSignalBlobPrefix(f, encoding, maxBytes)
+}
+
+// readSignalBlobPrefix decodes at most maxBytes of a blob read from r. ok is
+// false when reading r fails with a storage error, so the caller treats the
+// blob as unavailable: it falls back to the preview and does not cache the
+// report.
+func readSignalBlobPrefix(r io.Reader, encoding string, maxBytes int) (out []byte, ok bool) {
+	src := &signalBlobReader{r: r}
 	enc := strings.ToLower(strings.TrimSpace(encoding))
 	if enc == "" || enc == "identity" {
-		out, _ = io.ReadAll(io.LimitReader(f, int64(maxBytes)))
-		return out, true
+		out, _ = io.ReadAll(io.LimitReader(src, int64(maxBytes)))
+		return out, src.err == nil
 	}
 	// The compressed input is bounded too, so a blob that decodes to nothing
 	// useful is not read to its end.
-	return decodeSignalReaderPrefix(io.LimitReader(f, int64(maxIndexCompressedInput)), enc, maxBytes), true
+	out = decodeSignalReaderPrefix(io.LimitReader(src, int64(maxIndexCompressedInput)), enc, maxBytes)
+	return out, src.err == nil
+}
+
+// signalBlobReader records the first non-EOF error from the underlying blob
+// file, so storage failures can be told apart from a corrupt encoded body.
+type signalBlobReader struct {
+	r   io.Reader
+	err error
+}
+
+func (b *signalBlobReader) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	if err != nil && err != io.EOF && b.err == nil {
+		b.err = err
+	}
+	return n, err
 }
 
 // decodeSignalReaderPrefix decodes at most maxBytes of body under the
