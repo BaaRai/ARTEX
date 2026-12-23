@@ -41,3 +41,53 @@ never assigns a vulnerability verdict, verifies a finding or changes its state.
 The workflow is inspired by FailSafe ARTEX's
 [`diff_identity`](https://github.com/failsafe-security/artex/blob/main/traffic/traffic.go),
 implemented here using ARTEX's existing evidence and tool catalog interfaces.
+
+## Replaying recorded requests under several identities
+
+`diff_identity` compares what is already recorded. `AuthMatrix` records the
+missing side: it sends recorded requests of the owner again without credentials
+(`anon`) and as other accounts, and compares each answer with the owner's.
+Workers have it whenever traffic is recorded. Like `RawHTTP` it is assembled per
+run, so it has no row in System > Tools and needs no migration.
+
+```json
+{
+  "endpoints": ["1700000000-0001", "1700000000-0002"],
+  "identities": [{"label": "user_b", "exchange_id": "1700000000-0009"}]
+}
+```
+
+- `endpoints`: exchange ids of the current task, each sent by the account that
+  owns the resource.
+- `identities`: up to three other accounts, each given by an exchange that
+  carries its credentials, or by credential `headers`.
+- `owner`: fresh credentials of the owner when the recorded session has expired.
+
+Each answer gets one class. A class is a lead: no finding is created, and
+ownership and expected permissions still have to be established.
+
+| Class | Meaning |
+| --- | --- |
+| `access_gap` | Another account got the owner's content while the anonymous request was denied, the anonymous request got content with private fields, or a mutation was accepted. |
+| `denied` | 401, 403, 404, 407, 410, a redirect, or a 200 that holds a refusal or a login form. |
+| `public_identical` | The anonymous request got the same content. |
+| `inconclusive` | Anything else, with its reasons: other values in the same fields, a server error, an owner session that no longer works. |
+
+Limits of one call:
+
+- 24 endpoints, 64 requests in all, sent one at a time. It stops on a rate limit
+  or a bot check, after two transport failures in a row, and after four minutes.
+- One scheme, host and port for the endpoints and the exchanges that give the
+  identities. The target gate and the egress policy of the task apply to every
+  request, redirects are not followed, and the `Host` header comes from the URL.
+- Only `GET`, `HEAD` and `OPTIONS` are sent. `allow_mutations` adds at most four
+  mutating requests, `GET` routes such as `/orders/7/delete` included. The
+  owner's mutation is not repeated, and a row ends at the first identity that is
+  accepted. Mutations take the per-host lease.
+- Logout routes, and requests that hold a credential in their URL or body, are
+  never sent.
+
+Every request is recorded in the traffic of the task, and its exchange id can be
+bound as evidence. The result shows identities as a label and `auth:<8 hex>`,
+path templates, status codes, sizes and names of JSON fields, never a header
+value or a body.
