@@ -514,7 +514,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 			nextStep = "verify resource ownership and run diff_identity between producer-actor and cross-actor consumer exchanges"
 		case len(untested) > 0 && a.sameActor2xx:
 			kind = "cross_actor_untested"
-			nextStep = "replay consumer route with an object ID from producer_sample_id using an untested actor session, then verify with diff_identity"
+			nextStep = "replay consumer route with an object ID from producer_sample_id using an untested actor session (AuthMatrix), then verify with diff_identity"
 		default:
 			kind = "producer_consumer_same_actor"
 			nextStep = "register or authenticate a second actor and test consumer route with producer_sample_id's object identifier"

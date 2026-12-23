@@ -11,6 +11,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/traffic"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -28,6 +29,8 @@ type TaskBrief struct {
 	LedgerTotals          map[string]int          `json:"ledger_totals"` // size of the lists above shown only in part
 	LastFacts             []map[string]any        `json:"last_facts"`
 	LastFindings          []map[string]any        `json:"last_findings"`
+	// ReconCovered lists the path prefixes this task already swept.
+	ReconCovered []traffic.ReconCoverage `json:"recon_covered,omitempty"`
 }
 
 const taskBriefRecentCap = 5
@@ -43,6 +46,7 @@ func (t *ToolSet) taskBriefData(ctx context.Context) TaskBrief {
 		LedgerTotals:          map[string]int{},
 		LastFacts:             []map[string]any{},
 		LastFindings:          []map[string]any{},
+		ReconCovered:          t.reconCovered(ctx),
 	}
 
 	sg := t.statefulGuard
@@ -185,6 +189,9 @@ func renderWorkerTaskBrief(brief TaskBrief, env dataEnvelope) string {
 		"last_findings":            brief.LastFindings,
 	}
 	hb, err1 := json.Marshal(headerData)
+	if len(brief.ReconCovered) > 0 {
+		derivedData["recon_covered"] = brief.ReconCovered
+	}
 	dbBytes, err2 := json.Marshal(derivedData)
 	if err1 != nil || err2 != nil {
 		return ""
