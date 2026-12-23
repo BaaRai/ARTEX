@@ -29,4 +29,23 @@ func TestToolResolveCatalogFailureReturnsEmptyList(t *testing.T) {
 	if got == nil || len(got) != 0 {
 		t.Fatalf("catalogue failure returned %#v, want an empty non-nil list", got)
 	}
+
+	// Unlike ordinary local-only code defaults, cve_lookup makes an outbound
+	// request, so it must remain unavailable until its catalog binding is read.
+	base := agent.NewToolSet(nil, "").WorkerTools()
+	resolved := agent.ToolResolve()(context.Background(), "worker", base)
+	for _, tool := range resolved {
+		if tool.Name() == "cve_lookup" {
+			t.Fatal("catalogue failure exposed cve_lookup without a verified binding")
+		}
+	}
+	if _, ok := names(resolved)["knowledge_lookup"]; !ok {
+		t.Fatal("catalogue failure unexpectedly removed the local knowledge_lookup tool")
+	}
+
+	sandboxRequired(t)
+	required := agent.ToolResolve()(context.Background(), "worker", base)
+	if _, ok := names(required)["cve_lookup"]; ok {
+		t.Fatal("required-sandbox catalogue failure exposed cve_lookup without a task policy")
+	}
 }
