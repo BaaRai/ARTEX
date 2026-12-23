@@ -16,7 +16,10 @@ package chatbridge
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptrace"
 	"sort"
 	"strings"
 	"time"
@@ -117,6 +120,58 @@ type Transport interface {
 // configuration change invalidates a batch it deliberately did not process.
 type PendingDiscarder interface {
 	DiscardPending()
+}
+
+// DeliveryError classifies a failed SendButtons call. Retryable is true only
+// when the transport knows the chat app did not create the message. An
+// ambiguous failure (for example, a response lost after the request was
+// written) must not be retried blindly: the original message may exist with
+// live-looking buttons.
+type DeliveryError struct {
+	Err       error
+	Retryable bool
+}
+
+func (e *DeliveryError) Error() string { return e.Err.Error() }
+func (e *DeliveryError) Unwrap() error { return e.Err }
+
+// DeliveryRetryable reports whether err proves that no message was delivered.
+// Unknown errors are treated as ambiguous so a transport cannot cause a
+// duplicate approval prompt by default.
+func DeliveryRetryable(err error) bool {
+	var de *DeliveryError
+	return errors.As(err, &de) && de.Retryable
+}
+
+// classifySendError preserves a transport's classification. A plain error is
+// considered a definite failure because transports mark their ambiguous
+// network and response paths explicitly.
+func classifySendError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var de *DeliveryError
+	if errors.As(err, &de) {
+		return err
+	}
+	return &DeliveryError{Err: err, Retryable: true}
+}
+
+// trackDelivery records whether any part of the request reached the wire. It
+// lets a transport distinguish a request that never left the client from one
+// whose response was lost after the chat app may have accepted it.
+func trackDelivery(req *http.Request) (*http.Request, *bool) {
+	wrote := false
+	mark := func() { wrote = true }
+	trace := &httptrace.ClientTrace{
+		WroteHeaders: func() { mark() },
+		WroteRequest: func(httptrace.WroteRequestInfo) { mark() },
+	}
+	return req.WithContext(httptrace.WithClientTrace(req.Context(), trace)), &wrote
+}
+
+func transportDeliveryError(err error, wrote bool) error {
+	return &DeliveryError{Err: err, Retryable: !wrote}
 }
 
 var registry = map[string]Transport{

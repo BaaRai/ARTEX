@@ -50,12 +50,13 @@ type chatBridgeStatus struct {
 }
 
 type chatBridgeState struct {
-	wake   chan struct{}
-	cancel context.CancelFunc // cancels the poll in flight; nil when none
-	status chatBridgeStatus
-	router *chatbridge.Router
-	sig    string // hash of the config the router and identity were built for
-	retry  time.Duration
+	wake       chan struct{}
+	cancel     context.CancelFunc // cancels the poll in flight; nil when none
+	status     chatBridgeStatus
+	router     *chatbridge.Router
+	sig        string // hash of the config the router and identity were built for
+	retry      time.Duration
+	generation uint64 // bumped by Reload so stale Identity/poll work can stop
 }
 
 type chatBridgeRunner struct {
@@ -149,6 +150,7 @@ func (r *chatBridgeRunner) Reload(kind string) {
 	}
 	st.sig = "" // rebuild identity and router from the saved row
 	st.retry = 0
+	st.generation++
 	r.mu.Unlock()
 	select {
 	case st.wake <- struct{}{}:
@@ -211,6 +213,10 @@ func (r *chatBridgeRunner) step(ctx context.Context, kind string) time.Duration 
 	if !ok {
 		return chatBridgeIdleWait
 	}
+	st := r.get(kind)
+	r.mu.Lock()
+	generation := st.generation
+	r.mu.Unlock()
 	b, err := r.pg.ChatBridgeByKind(ctx, kind)
 	if errors.Is(err, db.ErrChatBridgeNotFound) || (err == nil && !b.Enabled) {
 		r.setOff(kind)
@@ -219,7 +225,6 @@ func (r *chatBridgeRunner) step(ctx context.Context, kind string) time.Duration 
 	if err != nil {
 		return r.fail(kind, fmt.Errorf("load configuration: %w", err))
 	}
-	st := r.get(kind)
 	sig := configSig(b.Config)
 	r.mu.Lock()
 	known := st.sig == sig && st.router != nil
@@ -259,6 +264,10 @@ func (r *chatBridgeRunner) step(ctx context.Context, kind string) time.Duration 
 			router.KeepRefusals(prev)
 		}
 		r.mu.Lock()
+		if st.generation != generation {
+			r.mu.Unlock()
+			return 0 // a save landed during Identity: read the saved row now
+		}
 		st.sig, st.router = sig, router
 		st.status.Bot = &me
 		r.mu.Unlock()
@@ -268,6 +277,11 @@ func (r *chatBridgeRunner) step(ctx context.Context, kind string) time.Duration 
 	acc := chatbridge.Access{Chats: b.AllowedChats, Users: b.AllowedUsers}
 	pollCtx, cancel := context.WithCancel(chatbridge.WithAccessVersion(ctx, acc, b.ConfigVersion))
 	r.mu.Lock()
+	if st.generation != generation {
+		r.mu.Unlock()
+		cancel()
+		return 0 // a save landed before the poll: do not start the old one
+	}
 	st.cancel = cancel
 	r.mu.Unlock()
 	updates, err := tr.Poll(pollCtx, cfg, b.PollOffset)
@@ -379,14 +393,19 @@ const discardedCallbackNotice = "ARTEX was reconfigured while this button press 
 // authorized by the interaction token, not the bot token, so it still works
 // after a token replacement. The press itself is not routed or requeued.
 func (r *chatBridgeRunner) discardPending(ctx context.Context, tr chatbridge.Transport, cfg map[string]any, updates []chatbridge.Update, tag string) {
+	// One deadline covers the whole phase. A batch can hold hundreds of
+	// presses, and a per-press timeout would let a stalled old endpoint delay
+	// reading the replacement configuration for hours.
+	notifyCtx, cancel := context.WithTimeout(ctx, chatBridgeSendWait)
+	defer cancel()
 	for _, u := range updates {
 		if u.CallbackID == "" {
 			continue
 		}
-		sendCtx, cancel := context.WithTimeout(ctx, chatBridgeSendWait)
-		err := tr.AnswerCallback(sendCtx, cfg, u.CallbackID, discardedCallbackNotice)
-		cancel()
-		if err != nil {
+		if notifyCtx.Err() != nil {
+			break
+		}
+		if err := tr.AnswerCallback(notifyCtx, cfg, u.CallbackID, discardedCallbackNotice); err != nil {
 			log.Printf("%s notify discarded button press in chat %s: %v", tag, u.ChatID, err)
 		}
 	}

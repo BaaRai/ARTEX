@@ -184,7 +184,8 @@ func (t discordTransport) Send(ctx context.Context, cfg map[string]any, chatID, 
 	return t.call(ctx, cfg, "sendMessage", http.MethodPost, "/channels/"+chatID+"/messages", body, nil)
 }
 
-func (t discordTransport) SendButtons(ctx context.Context, cfg map[string]any, chatID, text string, rows [][]Button) (string, error) {
+func (t discordTransport) SendButtons(ctx context.Context, cfg map[string]any, chatID, text string, rows [][]Button) (id string, err error) {
+	defer func() { err = classifySendError(err) }()
 	if err := t.ValidateChatID(chatID); err != nil {
 		return "", err
 	}
@@ -223,7 +224,7 @@ func (t discordTransport) SendButtons(ctx context.Context, cfg map[string]any, c
 		return "", err
 	}
 	if msg.ID == "" {
-		return "", errors.New("discord sendMessage: no message id in the result")
+		return "", &DeliveryError{Err: errors.New("discord sendMessage: no message id in the result")}
 	}
 	return msg.ID, nil
 }
@@ -348,17 +349,24 @@ func discordAPICallWithAuth(ctx context.Context, base, token, action, method, pa
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	req, wroteRequest := trackDelivery(req)
 	resp, err := discordClient.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			err = ctx.Err()
+		} else {
+			err = fmt.Errorf("discord %s: %s", action, notify.RedactTransportError(err))
 		}
-		return fmt.Errorf("discord %s: %s", action, notify.RedactTransportError(err))
+		return transportDeliveryError(err, *wroteRequest)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, discordBodyLimit))
 	if err != nil {
-		return fmt.Errorf("discord %s: read response: %w", action, err)
+		err = fmt.Errorf("discord %s: read response: %w", action, err)
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			return &DeliveryError{Err: err}
+		}
+		return err
 	}
 
 	var apiErr discordErrorBody
@@ -395,7 +403,7 @@ func discordAPICallWithAuth(ctx context.Context, base, token, action, method, pa
 		return nil
 	}
 	if err := json.Unmarshal(raw, result); err != nil {
-		return fmt.Errorf("discord %s: unexpected response: %w", action, err)
+		return &DeliveryError{Err: fmt.Errorf("discord %s: unexpected response: %w", action, err)}
 	}
 	return nil
 }

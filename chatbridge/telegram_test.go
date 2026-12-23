@@ -242,6 +242,36 @@ func TestTelegramErrorsNeverCarryTheToken(t *testing.T) {
 	}
 }
 
+func TestTelegramSendButtonDeliveryClassification(t *testing.T) {
+	f, cfg := newFakeTelegram(t)
+	tr := telegramTransport{}
+	ctx := context.Background()
+	rows := [][]Button{{{Text: "Allow", Data: "ap:n:a"}}}
+
+	f.on("sendMessage", `{"ok":false,"error_code":500,"description":"nope"}`, 500)
+	if _, err := tr.SendButtons(ctx, cfg, "100", "Approve?", rows); err == nil || !DeliveryRetryable(err) {
+		t.Fatalf("rejected send error = %v, want a definite failure", err)
+	}
+
+	f.handle("sendMessage", func(w http.ResponseWriter) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Errorf("hijack: %v", err)
+			return
+		}
+		defer conn.Close()
+		_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{")
+	})
+	if _, err := tr.SendButtons(ctx, cfg, "100", "Approve?", rows); err == nil || DeliveryRetryable(err) {
+		t.Fatalf("lost-response error = %v, want an ambiguous outcome", err)
+	}
+
+	f.on("sendMessage", `{"ok":true,"result":{}}`, 200)
+	if _, err := tr.SendButtons(ctx, cfg, "100", "Approve?", rows); err == nil || DeliveryRetryable(err) {
+		t.Fatalf("missing-id error = %v, want an ambiguous outcome", err)
+	}
+}
+
 func TestTelegramPollHonoursCancel(t *testing.T) {
 	f, cfg := newFakeTelegram(t)
 	ctx, cancel := context.WithCancel(t.Context())

@@ -227,17 +227,20 @@ func TestChatBridgeApprovalRetryAfterSendFailure(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0].PendingID != pending {
 		t.Fatalf("to push after failed send = %+v %v", got, err)
 	}
-	retryID, retried, err := d.RetryChatBridgeApproval(ctx, kind, "100", pending, "conn", "new-hash", "new text", false, expires)
+	retryExpires := expires.Add(time.Hour)
+	retryID, retried, err := d.RetryChatBridgeApproval(ctx, kind, "100", pending, "conn", "new-hash", "new text", false, retryExpires)
 	if err != nil || !retried || retryID != id {
 		t.Fatalf("retry = id %d retried %v err %v, want id %d", retryID, retried, err, id)
 	}
 	var nonce, text, messageID string
+	var storedExpires time.Time
 	var open bool
-	if err := d.QueryRow(`SELECT nonce_hash, message_text, message_id, closed_at IS NULL FROM chat_bridge_approvals WHERE id=$1`, id).Scan(&nonce, &text, &messageID, &open); err != nil {
+	if err := d.QueryRow(`SELECT nonce_hash, message_text, message_id, expires_at, closed_at IS NULL FROM chat_bridge_approvals WHERE id=$1`, id).Scan(&nonce, &text, &messageID, &storedExpires, &open); err != nil {
 		t.Fatal(err)
 	}
-	if !open || nonce != "new-hash" || text != "new text" || messageID != "" {
-		t.Fatalf("reopened row: open=%v nonce=%q text=%q message=%q", open, nonce, text, messageID)
+	expiresOK := storedExpires.Sub(retryExpires) < time.Millisecond && retryExpires.Sub(storedExpires) < time.Millisecond
+	if !open || nonce != "new-hash" || text != "new text" || messageID != "" || !expiresOK {
+		t.Fatalf("reopened row: open=%v nonce=%q text=%q message=%q expires=%v", open, nonce, text, messageID, storedExpires)
 	}
 	if got, _ := d.ChatBridgeApprovalsToPush(ctx, kind, []string{"100"}, false, "conn", false, 10); len(got) != 0 {
 		t.Fatalf("open retry did not deduplicate: %+v", got)
@@ -270,6 +273,111 @@ func TestChatBridgeApprovalRetryAfterSendFailure(t *testing.T) {
 	}
 	if err != nil || !foundOther {
 		t.Fatalf("replacement push after failed old connection = %+v %v", got, err)
+	}
+}
+
+func TestChatBridgeApprovalRetryScheduling(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	ctx := context.Background()
+	const kind = "t-bridge-approval-schedule"
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM chat_bridges WHERE kind=$1`, kind) })
+	if _, err := d.SaveChatBridge(ctx, &ChatBridge{Kind: kind, Enabled: true, AllowedChats: []string{"100", "200"}}, false); err != nil {
+		t.Fatal(err)
+	}
+	taskA, err := d.CreateTask("chat bridge retry schedule A", "", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(taskA.ID) })
+	taskB, err := d.CreateTask("chat bridge retry schedule B", "", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(taskB.ID) })
+	if err := d.SetChatBridgeTask(ctx, kind, "100", "private", taskA.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetChatBridgeTask(ctx, kind, "200", "private", taskB.ID); err != nil {
+		t.Fatal(err)
+	}
+	newPending := func(taskID string) int64 {
+		t.Helper()
+		id, err := d.CreateInterceptPending(0, 0, taskID, "worker-1", "bash", []byte(`{}`), "ask")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM intercept_pending WHERE id=$1`, id) })
+		return id
+	}
+
+	// Twenty-five old requests on chat 100 have a retryable failed push.
+	var pending []int64
+	for i := 0; i < 25; i++ {
+		id := newPending(strconv.FormatInt(taskA.ID, 10))
+		pending = append(pending, id)
+		rowID, created, err := d.CreateChatBridgeApproval(ctx, kind, "100", id, "old-"+strconv.FormatInt(id, 10), "text", "conn", time.Now().Add(time.Hour))
+		if err != nil || !created {
+			t.Fatalf("create failed push %d = %v %v", id, created, err)
+		}
+		if ok, err := d.CloseChatBridgeApproval(ctx, rowID, "send-failed"); err != nil || !ok {
+			t.Fatalf("close failed push %d = %v %v", id, ok, err)
+		}
+	}
+	// A healthy chat has new work that must not sit behind all 25 retries.
+	healthy := newPending(strconv.FormatInt(taskB.ID, 10))
+	got, err := d.ChatBridgeApprovalsToPush(ctx, kind, []string{"100", "200"}, false, "conn", false, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundHealthy := false
+	for _, p := range got {
+		foundHealthy = foundHealthy || p.PendingID == healthy
+	}
+	if !foundHealthy {
+		t.Fatalf("new healthy-chat work was starved by retries: %+v", got)
+	}
+
+	// Retry the first full batch, then verify the next batch rotates in work
+	// that has not had an attempt yet instead of selecting the same rows.
+	got, err = d.ChatBridgeApprovalsToPush(ctx, kind, []string{"100"}, false, "conn", false, 20)
+	if err != nil || len(got) != 20 {
+		t.Fatalf("first retry batch = %d, %v; want 20", len(got), err)
+	}
+	first := map[int64]bool{}
+	for _, p := range got {
+		first[p.PendingID] = true
+		retryID, retried, err := d.RetryChatBridgeApproval(ctx, kind, "100", p.PendingID, "conn", "retry-"+strconv.FormatInt(p.PendingID, 10), "retry", false, time.Now().Add(2*time.Hour))
+		if err != nil || !retried {
+			t.Fatalf("retry %d = %v %v", p.PendingID, retried, err)
+		}
+		// The send fails again, making the row eligible for the next round.
+		if ok, err := d.CloseChatBridgeApproval(ctx, retryID, "send-failed"); err != nil || !ok {
+			t.Fatalf("close retry %d = %v %v", p.PendingID, ok, err)
+		}
+	}
+	got, err = d.ChatBridgeApprovalsToPush(ctx, kind, []string{"100"}, false, "conn", false, 20)
+	if err != nil || len(got) != 20 {
+		t.Fatalf("second retry batch = %d, %v; want 20", len(got), err)
+	}
+	rotatedIn, rotatedOut := false, false
+	for _, p := range got {
+		if !first[p.PendingID] {
+			rotatedIn = true
+		}
+	}
+	for id := range first {
+		found := false
+		for _, p := range got {
+			found = found || p.PendingID == id
+		}
+		rotatedOut = rotatedOut || !found
+	}
+	if !rotatedIn || !rotatedOut {
+		t.Fatalf("retry batch did not rotate: rotatedIn=%v rotatedOut=%v", rotatedIn, rotatedOut)
 	}
 }
 

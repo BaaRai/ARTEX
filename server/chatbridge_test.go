@@ -31,9 +31,10 @@ type fakeBridgeTransport struct {
 	sendButtonErr error
 	// callbackIDs and answerTokens record discarded-press notifications;
 	// calls records their order relative to pending-batch disposal.
-	callbackIDs  []string
-	answerTokens []string
-	calls        []string
+	callbackIDs    []string
+	answerTokens   []string
+	answerDeadline []time.Time
+	calls          []string
 	// pendingDiscards counts PendingDiscarder calls after a config-version race.
 	pendingDiscards int
 }
@@ -97,13 +98,15 @@ func (f *fakeBridgeTransport) EditText(_ context.Context, _ map[string]any, _, m
 	f.edits[messageID] = text
 	return nil
 }
-func (f *fakeBridgeTransport) AnswerCallback(_ context.Context, cfg map[string]any, callbackID, text string) error {
+func (f *fakeBridgeTransport) AnswerCallback(ctx context.Context, cfg map[string]any, callbackID, text string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.toasts = append(f.toasts, text)
 	f.callbackIDs = append(f.callbackIDs, callbackID)
 	token, _ := cfg["bot_token"].(string)
 	f.answerTokens = append(f.answerTokens, token)
+	deadline, _ := ctx.Deadline()
+	f.answerDeadline = append(f.answerDeadline, deadline)
 	f.calls = append(f.calls, "answer")
 	return nil
 }
@@ -286,8 +289,9 @@ func TestChatBridgeRunnerNotifiesDiscardedCallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	fake.updates = []chatbridge.Update{
-		{ID: 40, ChatType: chatbridge.ChatTypePrivate, ChatID: "100", UserID: "7", CallbackID: "deferred-press"},
-		{ID: 41, ChatType: chatbridge.ChatTypePrivate, ChatID: "100", UserID: "7", Text: "/whoami", Date: time.Now()},
+		{ID: 40, ChatType: chatbridge.ChatTypePrivate, ChatID: "100", UserID: "7", CallbackID: "deferred-press-1"},
+		{ID: 41, ChatType: chatbridge.ChatTypePrivate, ChatID: "100", UserID: "7", CallbackID: "deferred-press-2"},
+		{ID: 42, ChatType: chatbridge.ChatTypePrivate, ChatID: "100", UserID: "7", Text: "/whoami", Date: time.Now()},
 	}
 	r.transport = func(kind string) (chatbridge.Transport, bool) {
 		return &saveDuringPoll{
@@ -300,20 +304,71 @@ func TestChatBridgeRunnerNotifiesDiscardedCallback(t *testing.T) {
 	if wait := r.step(ctx, fakeBridgeKind); wait != 0 {
 		t.Fatalf("wait = %v, status %+v", wait, r.Status(fakeBridgeKind))
 	}
-	if len(fake.callbackIDs) != 1 || fake.callbackIDs[0] != "deferred-press" {
+	if len(fake.callbackIDs) != 2 || fake.callbackIDs[0] != "deferred-press-1" || fake.callbackIDs[1] != "deferred-press-2" {
 		t.Fatalf("discarded callback notices = %v", fake.callbackIDs)
 	}
-	if len(fake.answerTokens) != 1 || fake.answerTokens[0] != "old" {
+	if len(fake.answerTokens) != 2 || fake.answerTokens[0] != "old" || fake.answerTokens[1] != "old" {
 		t.Fatalf("notification used config tokens %v, want the poll's old token", fake.answerTokens)
 	}
-	if len(fake.toasts) != 1 || !strings.Contains(fake.toasts[0], "reconfigured") {
-		t.Fatalf("discarded callback notice = %q", fake.toasts)
+	if len(fake.toasts) != 2 || !strings.Contains(fake.toasts[0], "reconfigured") || !strings.Contains(fake.toasts[1], "reconfigured") {
+		t.Fatalf("discarded callback notices = %q", fake.toasts)
 	}
-	if len(fake.calls) != 2 || fake.calls[0] != "answer" || fake.calls[1] != "discard" {
+	if len(fake.answerDeadline) != 2 || !fake.answerDeadline[0].Equal(fake.answerDeadline[1]) {
+		t.Fatalf("notification deadlines = %v, want one shared deadline", fake.answerDeadline)
+	}
+	if len(fake.calls) != 3 || fake.calls[0] != "answer" || fake.calls[1] != "answer" || fake.calls[2] != "discard" {
 		t.Fatalf("notification/discard order = %v", fake.calls)
 	}
 	if len(fake.sent["100"]) != 0 {
 		t.Fatalf("discarded batch was routed: %q", fake.sent["100"])
+	}
+}
+
+type saveDuringIdentity struct {
+	*fakeBridgeTransport
+	onSave func()
+}
+
+func (s *saveDuringIdentity) Identity(ctx context.Context, cfg map[string]any) (chatbridge.Identity, error) {
+	id, err := s.fakeBridgeTransport.Identity(ctx, cfg)
+	if err == nil && s.onSave != nil {
+		s.onSave()
+	}
+	return id, err
+}
+
+func TestChatBridgeRunnerStopsSupersededIdentity(t *testing.T) {
+	pg := bridgeTestDB(t)
+	ctx := context.Background()
+	fake := &fakeBridgeTransport{}
+	r := newChatBridgeRunner(pg)
+	if _, err := pg.SaveChatBridge(ctx, &db.ChatBridge{
+		Kind: fakeBridgeKind, Enabled: true,
+		Config:       json.RawMessage(`{"bot_token":"old"}`),
+		AllowedChats: []string{"100"},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	r.transport = func(kind string) (chatbridge.Transport, bool) {
+		return &saveDuringIdentity{fakeBridgeTransport: fake, onSave: func() {
+			if _, err := pg.SaveChatBridge(ctx, &db.ChatBridge{
+				Kind: fakeBridgeKind, Enabled: true,
+				Config:       json.RawMessage(`{"bot_token":"new"}`),
+				AllowedChats: []string{"100"},
+			}, false); err != nil {
+				t.Fatalf("save during Identity: %v", err)
+			}
+			r.Reload(fakeBridgeKind)
+		}}, true
+	}
+	if wait := r.step(ctx, fakeBridgeKind); wait != 0 {
+		t.Fatalf("wait = %v, want an immediate re-read", wait)
+	}
+	if fake.identity != 1 {
+		t.Fatalf("identity calls = %d, want 1", fake.identity)
+	}
+	if len(fake.offsets) != 0 {
+		t.Fatalf("superseded Identity started poll offsets %v", fake.offsets)
 	}
 }
 

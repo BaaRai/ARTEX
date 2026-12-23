@@ -419,6 +419,65 @@ func TestDiscordSendButtonsAndEdit(t *testing.T) {
 	}
 }
 
+func TestDiscordSendButtonDeliveryClassification(t *testing.T) {
+	t.Setenv(notify.AllowLocalTargetsEnv, "1")
+	tr := discordTransport{}
+	rows := [][]Button{{{Text: "Allow", Data: "ap:n:a"}}}
+	cfgFor := func(base string) map[string]any {
+		return map[string]any{"bot_token": testDiscordToken, "base_url": base + "/api/v10"}
+	}
+
+	t.Run("rejected response is definite", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"message":"no"}`))
+		}))
+		defer srv.Close()
+		_, err := tr.SendButtons(context.Background(), cfgFor(srv.URL), "123", "Approve?", rows)
+		if err == nil || !DeliveryRetryable(err) {
+			t.Fatalf("SendButtons error = %v, want a definite failure", err)
+		}
+	})
+
+	t.Run("lost response is ambiguous", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Errorf("hijack: %v", err)
+				return
+			}
+			defer conn.Close()
+			_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{"))
+		}))
+		defer srv.Close()
+		_, err := tr.SendButtons(context.Background(), cfgFor(srv.URL), "123", "Approve?", rows)
+		if err == nil || DeliveryRetryable(err) {
+			t.Fatalf("SendButtons error = %v, want an ambiguous outcome", err)
+		}
+	})
+
+	t.Run("missing message id is ambiguous", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			writeJSONTest(w, map[string]any{})
+		}))
+		defer srv.Close()
+		_, err := tr.SendButtons(context.Background(), cfgFor(srv.URL), "123", "Approve?", rows)
+		if err == nil || DeliveryRetryable(err) {
+			t.Fatalf("SendButtons error = %v, want an ambiguous outcome", err)
+		}
+	})
+
+	t.Run("request never sent is definite", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+		base := srv.URL
+		srv.Close()
+		_, err := tr.SendButtons(context.Background(), cfgFor(base), "123", "Approve?", rows)
+		if err == nil || !DeliveryRetryable(err) {
+			t.Fatalf("SendButtons error = %v, want a definite failure", err)
+		}
+	})
+}
+
 func TestDiscordAnswerCallback(t *testing.T) {
 	f, cfg := newFakeDiscord(t)
 	tr := discordTransport{}

@@ -102,8 +102,11 @@ to show the outcome and the buttons are removed.
   message is edited and the buttons are removed. After that, decide in ARTEX.
 - In a group or server channel, only allowed users can press; anyone else gets a notice with their
   user ID. A group or server channel with no allowed users gets no approval requests.
-- Requests are looked for every few seconds while the bot is on. When a send fails before a
-  message id is stored, the request is retried on the same connection.
+- Requests are looked for every few seconds while the bot is on. When a send is known not to have
+  delivered a message, the request is retried on the same connection. An ambiguous outcome, such
+  as a response lost after the request reached the chat app, is left closed so the chat does not
+  get a duplicate prompt. New work is scheduled ahead of retries, and retries rotate by
+  least-recent attempt.
 
 On Discord, the notice for a refused or expired press is an ephemeral message only the pressing
 user sees. Telegram shows the same notice as a callback toast. If a save replaces the

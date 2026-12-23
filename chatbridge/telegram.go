@@ -207,7 +207,8 @@ func (t telegramTransport) Send(ctx context.Context, cfg map[string]any, chatID,
 	return err
 }
 
-func (t telegramTransport) SendButtons(ctx context.Context, cfg map[string]any, chatID, text string, rows [][]Button) (string, error) {
+func (t telegramTransport) SendButtons(ctx context.Context, cfg map[string]any, chatID, text string, rows [][]Button) (id string, err error) {
+	defer func() { err = classifySendError(err) }()
 	keyboard := make([][]map[string]string, 0, len(rows))
 	for _, row := range rows {
 		line := make([]map[string]string, 0, len(row))
@@ -243,7 +244,7 @@ func (t telegramTransport) sendMessage(ctx context.Context, cfg map[string]any, 
 		return "", err
 	}
 	if msg.MessageID == 0 {
-		return "", fmt.Errorf("telegram sendMessage: no message id in the result")
+		return "", &DeliveryError{Err: fmt.Errorf("telegram sendMessage: no message id in the result")}
 	}
 	return strconv.FormatInt(msg.MessageID, 10), nil
 }
@@ -305,22 +306,33 @@ func (t telegramTransport) call(ctx context.Context, cfg map[string]any, method 
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	req, wroteRequest := trackDelivery(req)
 	resp, err := telegramClient.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			err = ctx.Err()
+		} else {
+			err = fmt.Errorf("telegram %s: %s", method, notify.RedactTransportError(err))
 		}
-		return fmt.Errorf("telegram %s: %s", method, notify.RedactTransportError(err))
+		return transportDeliveryError(err, *wroteRequest)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, telegramBodyLimit))
 	if err != nil {
-		return fmt.Errorf("telegram %s: read response: %w", method, err)
+		err = fmt.Errorf("telegram %s: read response: %w", method, err)
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			return &DeliveryError{Err: err}
+		}
+		return err
 	}
 
 	var env telegramResponse[json.RawMessage]
 	if err := json.Unmarshal(raw, &env); err != nil {
-		return fmt.Errorf("telegram %s: HTTP %d, response is not Bot API JSON: %s", method, resp.StatusCode, notify.OneLine(string(raw), 120))
+		err := fmt.Errorf("telegram %s: HTTP %d, response is not Bot API JSON: %s", method, resp.StatusCode, notify.OneLine(string(raw), 120))
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			return &DeliveryError{Err: err}
+		}
+		return err
 	}
 	if !env.OK {
 		return telegramError(method, resp.StatusCode, env)
@@ -329,7 +341,7 @@ func (t telegramTransport) call(ctx context.Context, cfg map[string]any, method 
 		return nil
 	}
 	if err := json.Unmarshal(env.Result, result); err != nil {
-		return fmt.Errorf("telegram %s: unexpected result: %w", method, err)
+		return &DeliveryError{Err: fmt.Errorf("telegram %s: unexpected result: %w", method, err)}
 	}
 	return nil
 }
