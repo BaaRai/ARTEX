@@ -153,22 +153,31 @@ def _detect_binary_format(head: bytes, path: str) -> str:
     return "unknown"
 
 
+def _open_regular_file(path: str) -> tuple[Any, os.stat_result]:
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        raise ValueError(f"cannot open file {path}: {exc}") from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"target is not a regular file: {path}")
+        fh = os.fdopen(fd, "rb")
+    except Exception:
+        os.close(fd)
+        raise
+    return fh, st
+
+
 def scan_binary(
     path: str,
     *,
     chunk_size: int = CHUNK_SIZE,
     max_bytes: int = DEFAULT_MAX_BYTES,
 ) -> dict[str, Any]:
-    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    fh_ctx, st = _open_regular_file(path)
     try:
-        fd = os.open(path, flags)
-    except OSError as exc:
-        raise ValueError(f"cannot open binary {path}: {exc}") from exc
-    fh_ctx = os.fdopen(fd, "rb")
-    try:
-        st = os.fstat(fh_ctx.fileno())
-        if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"target is not a regular file: {path}")
         size = st.st_size
         if size > max_bytes:
             raise ValueError(f"binary exceeds max_bytes ({size} > {max_bytes}): {path}")
@@ -348,6 +357,9 @@ def inspect_asar(path: str) -> dict[str, Any]:
 
     with open(path, "rb") as fh:
         preamble = fh.read(16)
+        if len(preamble) != 16:
+            out["error"] = "truncated ASAR pickle header"
+            return out
         size_pickle_len, hdr_buf_size, hdr_obj_size, json_len = struct.unpack(
             "<IIII", preamble
         )
@@ -458,10 +470,15 @@ def _is_candidate_binary(path: str, size: int) -> bool:
     if size < 1024 * 1024:
         return False
     try:
-        with open(path, "rb") as fh:
-            head = fh.read(4)
+        fh, _ = _open_regular_file(path)
+    except (OSError, ValueError):
+        return False
+    try:
+        head = fh.read(4)
     except OSError:
         return False
+    finally:
+        fh.close()
     return head.startswith(b"\x7fELF") or head.startswith(b"MZ") or head in (
         b"\xfe\xed\xfa\xce",
         b"\xce\xfa\xed\xfe",

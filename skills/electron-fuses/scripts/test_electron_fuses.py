@@ -175,13 +175,14 @@ class TestElectronFuses(unittest.TestCase):
             self.assertFalse(rec["valid_header"])
             self.assertIn("max depth", rec.get("error", ""))
 
-            # Integer string exceeding Python's 4300-digit conversion limit raises plain ValueError.
-            big_int_json = b'{"files":{"package.json":{"offset":"0","size":' + (b"9" * 5000) + b"}}}"
+            # Plain ValueError (e.g. >4300-digit integer conversion limit) must not abort the run.
+            big_int_json = b'{"files":{"package.json":{"offset":"0","size":1}}}'
             bi_obj = 4 + len(big_int_json)
             big_int = os.path.join(td, "bigint.asar")
             with open(big_int, "wb") as fh:
                 fh.write(struct.pack("<IIII", 4, bi_obj + 4, bi_obj, len(big_int_json)) + big_int_json)
-            bi_rep = ef.inspect_asar(big_int)
+            with mock.patch("electron_fuses.json.loads", side_effect=ValueError("int string limit")):
+                bi_rep = ef.inspect_asar(big_int)
             self.assertFalse(bi_rep["valid_header"])
             self.assertIn("invalid ASAR header JSON", bi_rep.get("error", ""))
 
