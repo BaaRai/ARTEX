@@ -154,6 +154,10 @@ var (
 	// Header values that are a credential by name, whatever their shape. The
 	// colon is required, so prose that merely names the header is left alone.
 	reSensitiveHeader = regexp.MustCompile(`(?i)\b((?:set-)?cookie|x-api-key|api-key|x-auth-token|x-amz-security-token|proxy-authorization)\s*:\s*([^\r\n]+)`)
+	// A presigned URL carries its signature as a query parameter rather than a
+	// header, so the named-header rule cannot see it and `signature` is no longer
+	// a global key. Both carriers are covered here, header and query form.
+	reAmzSignature = regexp.MustCompile(`(?i)\b(x-amz-signature["']?\s*[:=]\s*)("?)([A-Za-z0-9%._~+/=-]{8,})("?)`)
 	// Vendor token shapes that are recognizable on their own, with no key and
 	// no scheme in front of them: they arrive inside a URL, a log line or a
 	// body, where an assignment rule never fires.
@@ -300,6 +304,7 @@ func RedactSecrets(s string) string {
 	out = reAuthHeaderScheme.ReplaceAllString(out, "$1$2 [REDACTED]")
 	out = reAuthHeaderVal.ReplaceAllString(out, "$1 [REDACTED]")
 	out = reSensitiveHeader.ReplaceAllString(out, "$1: [REDACTED]")
+	out = reAmzSignature.ReplaceAllString(out, "$1$2[REDACTED]$4")
 	out = reURLCreds.ReplaceAllString(out, "${1}[REDACTED]${3}")
 	out = redactUnquotedAssignments(out)
 	return out

@@ -321,3 +321,26 @@ func TestRedactSecretsCollapsesTokenHeaderMarkers(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
+
+// A presigned URL carries its signature as a query parameter rather than a
+// header, so it needs its own carrier now that `signature` is out of the global
+// key pattern. Leaving it in the clear is the same leak this scrubber exists to
+// stop.
+func TestRedactSecretsRedactsPresignedURLSignature(t *testing.T) {
+	sig := assembled(strings.Repeat("a1b2c3d4", 8))
+	for _, in := range []string{
+		"https://bucket.s3.example/key?X-Amz-Credential=AK/2024&X-Amz-Signature=" + sig + "&X-Amz-Expires=60",
+		`{"X-Amz-Signature":"` + sig + `"}`,
+	} {
+		got := RedactSecrets(in)
+		if strings.Contains(got, sig) {
+			t.Errorf("presigned signature survived: %q", got)
+		}
+		if !strings.Contains(got, "[REDACTED]") {
+			t.Errorf("no marker in %q", got)
+		}
+	}
+	if got := RedactSecrets("https://bucket.s3.example/key?X-Amz-Signature=" + sig + "&X-Amz-Expires=60"); !strings.Contains(got, "X-Amz-Expires=60") {
+		t.Errorf("query parameters after the signature were lost: %q", got)
+	}
+}
