@@ -306,7 +306,7 @@ func (t telegramTransport) call(ctx context.Context, cfg map[string]any, method 
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	req, wroteRequest := trackDelivery(req)
+	req, delivery := trackDelivery(req)
 	resp, err := telegramClient.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -314,7 +314,7 @@ func (t telegramTransport) call(ctx context.Context, cfg map[string]any, method 
 		} else {
 			err = fmt.Errorf("telegram %s: %s", method, notify.RedactTransportError(err))
 		}
-		return transportDeliveryError(err, *wroteRequest)
+		return transportDeliveryError(err, delivery.connected)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, telegramBodyLimit))

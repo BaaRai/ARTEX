@@ -456,6 +456,22 @@ func TestDiscordSendButtonDeliveryClassification(t *testing.T) {
 		}
 	})
 
+	t.Run("dropped connection is ambiguous", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Errorf("hijack: %v", err)
+				return
+			}
+			_ = conn.Close()
+		}))
+		defer srv.Close()
+		_, err := tr.SendButtons(context.Background(), cfgFor(srv.URL), "123", "Approve?", rows)
+		if err == nil || DeliveryRetryable(err) {
+			t.Fatalf("SendButtons error = %v, want an ambiguous outcome", err)
+		}
+	})
+
 	t.Run("missing message id is ambiguous", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			writeJSONTest(w, map[string]any{})

@@ -103,9 +103,10 @@ to show the outcome and the buttons are removed.
 - In a group or server channel, only allowed users can press; anyone else gets a notice with their
   user ID. A group or server channel with no allowed users gets no approval requests.
 - Requests are looked for every few seconds while the bot is on. When a send is known not to have
-  delivered a message, the request is retried on the same connection. An ambiguous outcome, such
-  as a response lost after the request reached the chat app, is left closed so the chat does not
-  get a duplicate prompt. New work is scheduled ahead of retries, and retries rotate by
+  delivered a message, the request is retried on the same connection. An ambiguous outcome is left
+  closed so the chat does not get a duplicate prompt: a response lost after the request reached
+  the chat app, a delivered message whose id could not be recorded, or a send interrupted before
+  its outcome was known. New work is scheduled ahead of retries, and retries rotate by
   least-recent attempt.
 
 On Discord, the notice for a refused or expired press is an ephemeral message only the pressing
@@ -209,10 +210,10 @@ the bot must keep it enabled even for DM-only use: until it is, Discord closes t
 code 4013/4014, the status shows an error and the connection retries after a few minutes. The
 intent itself only affects guild message text.
 
-**Upgrade and rollback.** Connection tracking adds migrations 0050 and 0051. An ARTEX image that
-predates them cannot open the migrated database, even with both bridges off. Roll back with an
-image that contains those migrations, or restore a verified pre-upgrade database backup; writes
-made after that backup are not preserved by the restore.
+**Upgrade and rollback.** Connection tracking and approval retry add migrations 0050 through
+0052. An ARTEX image that predates them cannot open the migrated database, even with both bridges
+off. Roll back with an image that contains those migrations, or restore a verified pre-upgrade
+database backup; writes made after that backup are not preserved by the restore.
 
 ## API
 

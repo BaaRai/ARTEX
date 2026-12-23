@@ -157,21 +157,25 @@ func classifySendError(err error) error {
 	return &DeliveryError{Err: err, Retryable: true}
 }
 
-// trackDelivery records whether any part of the request reached the wire. It
-// lets a transport distinguish a request that never left the client from one
-// whose response was lost after the chat app may have accepted it.
-func trackDelivery(req *http.Request) (*http.Request, *bool) {
-	wrote := false
-	mark := func() { wrote = true }
-	trace := &httptrace.ClientTrace{
-		WroteHeaders: func() { mark() },
-		WroteRequest: func(httptrace.WroteRequestInfo) { mark() },
-	}
-	return req.WithContext(httptrace.WithClientTrace(req.Context(), trace)), &wrote
+// deliveryTrace records whether the HTTP transport obtained a connection.
+// Once a connection exists, HTTP/2 may have queued or written headers even if
+// the request is canceled before the trace reports a write. A send that never
+// obtained a connection is the only case we can prove did not reach the chat
+// app.
+type deliveryTrace struct {
+	connected bool
 }
 
-func transportDeliveryError(err error, wrote bool) error {
-	return &DeliveryError{Err: err, Retryable: !wrote}
+func trackDelivery(req *http.Request) (*http.Request, *deliveryTrace) {
+	state := &deliveryTrace{}
+	trace := &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { state.connected = true },
+	}
+	return req.WithContext(httptrace.WithClientTrace(req.Context(), trace)), state
+}
+
+func transportDeliveryError(err error, connected bool) error {
+	return &DeliveryError{Err: err, Retryable: !connected}
 }
 
 var registry = map[string]Transport{

@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// Approval pushes of the chat bridges (migrations 0019, 0050 and 0051). Every function is
+// Approval pushes of the chat bridges (migrations 0019, 0050, 0051 and 0052). Every function is
 // scoped by the bridge kind, and the state changes are single statements, so
 // a button press and the server closing the same message cannot both win.
 

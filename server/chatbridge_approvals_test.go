@@ -485,6 +485,48 @@ func TestChatBridgeApprovalAmbiguousSendIsNotRetried(t *testing.T) {
 	}
 }
 
+func TestChatBridgeApprovalInterruptedSendIsAmbiguous(t *testing.T) {
+	s, task, fake := bridgeCommandServer(t)
+	ctx := context.Background()
+	pg := s.m.PG()
+	tid, _ := strconv.ParseInt(task.ID, 10, 64)
+	if _, err := pg.SaveChatBridge(ctx, &db.ChatBridge{
+		Kind: fakeBridgeKind, Enabled: true,
+		Config:       json.RawMessage(`{"bot_token":"x"}`),
+		AllowedChats: []string{"100"},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := pg.SetChatBridgeTask(ctx, fakeBridgeKind, "100", chatbridge.ChatTypePrivate, tid); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := pg.CreateInterceptPending(0, 0, task.ID, "worker-1", "bash", []byte(`{"command":"id"}`), "rule says ask")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = pg.Exec(`DELETE FROM intercept_pending WHERE id=$1`, pending) })
+
+	// Simulate a process stop after the reservation was written but before
+	// its message id could be stored. The send may or may not have happened.
+	cfg := map[string]any{"bot_token": "x"}
+	connection := chatBridgeConnection(fake, cfg)
+	id, created, err := pg.CreateChatBridgeApproval(ctx, fakeBridgeKind, "100", pending, "interrupted-hash", "text", connection, time.Now().Add(time.Hour))
+	if err != nil || !created {
+		t.Fatalf("create interrupted push = id %d created %v err %v", id, created, err)
+	}
+	if _, err := pg.Exec(`UPDATE chat_bridge_approvals SET created_at=NOW()-INTERVAL '3 minutes' WHERE id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	s.chatBridgeApprovalTick(ctx, fakeBridgeKind)
+	if len(fake.buttons) != 0 {
+		t.Fatalf("interrupted send was retried: %+v", fake.buttons)
+	}
+	var closedBy string
+	if err := pg.QueryRow(`SELECT closed_by FROM chat_bridge_approvals WHERE id=$1`, id).Scan(&closedBy); err != nil || closedBy != "send-ambiguous" {
+		t.Fatalf("closed_by = %q err=%v, want send-ambiguous", closedBy, err)
+	}
+}
+
 func TestChatBridgeApprovalMessageStoreFailureRemovesButtons(t *testing.T) {
 	s, task, fake := bridgeCommandServer(t)
 	ctx := context.Background()
@@ -524,25 +566,17 @@ func TestChatBridgeApprovalMessageStoreFailureRemovesButtons(t *testing.T) {
 		t.Fatalf("delivered message was not edited after the store failure: %q", got)
 	}
 	var closedBy string
-	if err := pg.QueryRow(`SELECT closed_by FROM chat_bridge_approvals WHERE pending_id=$1`, pending).Scan(&closedBy); err != nil || closedBy != "send-failed" {
-		t.Fatalf("closed_by = %q err=%v, want send-failed", closedBy, err)
+	if err := pg.QueryRow(`SELECT closed_by FROM chat_bridge_approvals WHERE pending_id=$1`, pending).Scan(&closedBy); err != nil || closedBy != "send-ambiguous" {
+		t.Fatalf("closed_by = %q err=%v, want send-ambiguous", closedBy, err)
 	}
-	// Once the database recovers, the failed row is reused on the next tick,
-	// so the request is delivered again instead of remaining a tombstone.
+	// Delivery succeeded but its id was not recorded. Even after the database
+	// recovers, the row must not be retried: the first prompt may be visible.
 	if _, err := pg.Exec(`DROP TRIGGER IF EXISTS ` + trigger + ` ON chat_bridge_approvals`); err != nil {
 		t.Fatal(err)
 	}
 	s.chatBridgeApprovalTick(ctx, fakeBridgeKind)
-	if len(fake.buttons) != 2 {
-		t.Fatalf("pushes after message-id store recovery = %d, want a retry", len(fake.buttons))
-	}
-	var open bool
-	var storedMessageID string
-	if err := pg.QueryRow(`SELECT closed_at IS NULL, message_id FROM chat_bridge_approvals WHERE pending_id=$1`, pending).Scan(&open, &storedMessageID); err != nil {
-		t.Fatal(err)
-	}
-	if !open || storedMessageID != fake.buttons[1].messageID {
-		t.Fatalf("retry row open=%v message=%q, want message %q", open, storedMessageID, fake.buttons[1].messageID)
+	if len(fake.buttons) != 1 {
+		t.Fatalf("delivered-but-unrecorded prompt was sent again: %+v", fake.buttons)
 	}
 }
 

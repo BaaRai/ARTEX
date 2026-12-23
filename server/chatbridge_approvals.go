@@ -175,7 +175,7 @@ func (s *Server) pushChatBridgeApprovals(ctx context.Context, kind string, tr ch
 			// the row can never accept a press. Close it and remove the
 			// buttons from the delivered message instead of leaving
 			// live-looking controls that cannot work.
-			_, _ = s.m.PG().CloseChatBridgeApproval(ctx, id, "send-failed")
+			_, _ = s.m.PG().CloseChatBridgeApproval(ctx, id, "send-ambiguous")
 			if msgID != "" {
 				sendCtx, cancel := context.WithTimeout(ctx, chatBridgeSendWait)
 				if editErr := tr.EditText(sendCtx, cfg, p.ChatID, msgID, text+"\n\nThe buttons expired. Decide in ARTEX."); editErr != nil {
@@ -200,7 +200,10 @@ func (s *Server) closeChatBridgeApprovals(ctx context.Context, kind string, tr c
 		reason, outcome := "expired", "The buttons expired. Decide in ARTEX."
 		switch {
 		case a.MessageID == "":
-			reason, outcome = "send-failed", ""
+			// The process may have stopped after the chat app accepted the
+			// message but before its id was stored. Treat it as ambiguous:
+			// resending could show a duplicate prompt.
+			reason, outcome = "send-ambiguous", ""
 		case a.PendingStatus != "pending":
 			reason, outcome = "decided", "Decided in ARTEX: "+approvalStatusWord(a.PendingStatus)+"."
 		}

@@ -222,7 +222,7 @@ func TestChatBridgeApprovalRetryAfterSendFailure(t *testing.T) {
 	if ok, err := d.CloseChatBridgeApproval(ctx, id, "send-failed"); err != nil || !ok {
 		t.Fatalf("close failed send = %v %v", ok, err)
 	}
-	// No message id was stored, so the same connection may retry it.
+	// The transport confirmed non-delivery, so the same connection may retry it.
 	got, err := d.ChatBridgeApprovalsToPush(ctx, kind, []string{"100"}, false, "conn", false, 10)
 	if err != nil || len(got) != 1 || got[0].PendingID != pending {
 		t.Fatalf("to push after failed send = %+v %v", got, err)

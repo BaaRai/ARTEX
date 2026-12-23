@@ -349,7 +349,7 @@ func discordAPICallWithAuth(ctx context.Context, base, token, action, method, pa
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	req, wroteRequest := trackDelivery(req)
+	req, delivery := trackDelivery(req)
 	resp, err := discordClient.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -357,7 +357,7 @@ func discordAPICallWithAuth(ctx context.Context, base, token, action, method, pa
 		} else {
 			err = fmt.Errorf("discord %s: %s", action, notify.RedactTransportError(err))
 		}
-		return transportDeliveryError(err, *wroteRequest)
+		return transportDeliveryError(err, delivery.connected)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, discordBodyLimit))
