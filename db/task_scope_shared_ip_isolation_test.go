@@ -28,6 +28,7 @@ func TestSharedIPScopeDoesNotExposeOtherTaskAssets(t *testing.T) {
 	sourceHost := fmt.Sprintf("source-scope-%d.invalid", stamp)
 	sourceDomainHost := fmt.Sprintf("source-domain-scope-%d.invalid", stamp)
 	sourceOnlyHost := fmt.Sprintf("source-only-scope-%d.invalid", stamp)
+	sourceOwnHost := fmt.Sprintf("source-own-scope-%d.invalid", stamp)
 
 	targetTask, err := d.CreateTask("divar scope isolation", "goal", nil, 0, 0)
 	if err != nil {
@@ -60,8 +61,10 @@ func TestSharedIPScopeDoesNotExposeOtherTaskAssets(t *testing.T) {
 		{typ: "service", domain: sourceOnlyHost, rootDom: sourceOnlyHost, url: "https://" + sourceOnlyHost + "/", ip: sourceOnlyIP, taskIDs: "{}"},
 		{typ: "service", domain: sourceDomainHost, rootDom: sourceDomainHost, url: "https://" + sourceDomainHost + "/", ip: ip, taskIDs: "{}"},
 		{typ: "service", domain: trailingExactHost, rootDom: exactHost, url: "https://" + trailingExactHost + "/", ip: ip, taskIDs: "{}"},
-		{typ: "service", domain: sourceOnlyIP, rootDom: sourceOnlyIP, url: "http://" + sourceOnlyIP + "/", taskIDs: "{}"},
+		{typ: "service", domain: sourceOnlyIP, rootDom: sourceOnlyIP, url: "http://" + sourceOnlyIP + "/", ip: sourceOnlyIP, taskIDs: "{}"},
 		{typ: "service", domain: "", rootDom: "", url: "http://" + sourceOnlyIP + "/", ip: sourceOnlyIP, taskIDs: "{}"},
+		{typ: "ip", domain: "", rootDom: "", url: "", ip: sourceOnlyIP, taskIDs: fmt.Sprintf("{%d}", sourceTask.ID)},
+		{typ: "service", domain: sourceOwnHost, rootDom: sourceOwnHost, url: "https://" + sourceOwnHost + "/", ip: sourceOnlyIP, taskIDs: fmt.Sprintf("{%d}", sourceTask.ID)},
 	}
 	var assetIDs []int64
 	for _, s := range specs {
@@ -103,9 +106,11 @@ func TestSharedIPScopeDoesNotExposeOtherTaskAssets(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// QueryDSLInScope: the target task sees its domain asset, both IP-literal
-	// and unnamed assets on the shared IP, and the source-corroborated host, but
-	// not the other task's named service.
+	// QueryDSLInScope: the target task sees its own in-scope assets, the
+	// source-corroborated host, and assets covered by an approved IP grant
+	// inherited from its direct source task (including assets linked to that
+	// source task), but not another task's named service sharing an IP or an
+	// unlinked named host on the source-granted network.
 	got, err := assets.QueryDSLInScope("", "", targetTask.ID, 500, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -132,12 +137,12 @@ func TestSharedIPScopeDoesNotExposeOtherTaskAssets(t *testing.T) {
 	if gotIDs[assetIDs[6]] {
 		t.Fatalf("unapproved auto-scope domain on shared IP leaked into target task scope: %d", assetIDs[6])
 	}
-	for _, id := range []int64{assetIDs[0], assetIDs[4], assetIDs[7], assetIDs[8], assetIDs[9], assetIDs[11], assetIDs[12]} {
+	for _, id := range []int64{assetIDs[0], assetIDs[4], assetIDs[7], assetIDs[8], assetIDs[9], assetIDs[11], assetIDs[12], assetIDs[13], assetIDs[14], assetIDs[15], assetIDs[16]} {
 		if !gotIDs[id] {
 			t.Fatalf("in-scope shared-IP asset %d missing from scoped query", id)
 		}
 	}
-	for _, id := range []int64{assetIDs[1], assetIDs[5], assetIDs[6], assetIDs[10], assetIDs[13], assetIDs[14]} {
+	for _, id := range []int64{assetIDs[1], assetIDs[5], assetIDs[6], assetIDs[10]} {
 		if gotIDs[id] {
 			t.Fatalf("out-of-scope shared-IP asset %d leaked into scoped query", id)
 		}
@@ -159,12 +164,12 @@ func TestSharedIPScopeDoesNotExposeOtherTaskAssets(t *testing.T) {
 	if untestedIDs[assetIDs[1]] {
 		t.Fatalf("other task's shared-IP asset %d leaked into untested backlog", assetIDs[1])
 	}
-	for _, id := range []int64{assetIDs[0], assetIDs[4], assetIDs[7], assetIDs[8], assetIDs[9], assetIDs[11], assetIDs[12]} {
+	for _, id := range []int64{assetIDs[0], assetIDs[4], assetIDs[7], assetIDs[8], assetIDs[9], assetIDs[11], assetIDs[12], assetIDs[13], assetIDs[14], assetIDs[15], assetIDs[16]} {
 		if !untestedIDs[id] {
 			t.Fatalf("in-scope shared-IP asset %d missing from untested backlog", id)
 		}
 	}
-	for _, id := range []int64{assetIDs[1], assetIDs[5], assetIDs[6], assetIDs[10], assetIDs[13], assetIDs[14]} {
+	for _, id := range []int64{assetIDs[1], assetIDs[5], assetIDs[6], assetIDs[10]} {
 		if untestedIDs[id] {
 			t.Fatalf("out-of-scope shared-IP asset %d leaked into untested backlog", id)
 		}
@@ -180,23 +185,28 @@ func TestSharedIPScopeDoesNotExposeOtherTaskAssets(t *testing.T) {
 	if slices.Contains(hosts, autoChildHost) {
 		t.Fatalf("unapproved auto-scope host leaked into target task host list: %v", hosts)
 	}
-	if slices.Contains(hosts, sourceOnlyHost) || slices.Contains(hosts, sourceOnlyIP) {
-		t.Fatalf("source-only IP grant host leaked into target task host list: %v", hosts)
+	if slices.Contains(hosts, sourceOnlyHost) {
+		t.Fatalf("unlinked named host on the source-granted IP leaked into task host list: %v", hosts)
 	}
-	if !slices.Contains(hosts, "api."+targetRoot) || !slices.Contains(hosts, exactHost) {
-		t.Fatalf("target task host missing from task host list: %v", hosts)
+	for _, want := range []string{"api." + targetRoot, exactHost, sourceOnlyIP, sourceOwnHost} {
+		if !slices.Contains(hosts, want) {
+			t.Fatalf("in-scope host %q missing from task host list: %v", want, hosts)
+		}
 	}
 
 	// The frontier selector (covTargetCTE) still associates an asset tagged
 	// only to a direct source, an IP-literal/unnamed asset on the target IP,
 	// a host with a trailing-dot imported hostname corroborated by exact_host,
 	// and a host corroborated by a source task's declared domain row with the
-	// current task's own IP scope, without inheriting source IP/CIDR grants.
+	// current task's own IP scope. Source-aware asset/backlog/host reads inherit
+	// direct-source IP/CIDR grants, but the frontier's network rule comes only
+	// from the current task's own grants, so source-only IP assets stay out here.
 	frontierRows, err := d.Query(`WITH `+covTargetCTE+`
 SELECT id FROM target WHERE id=ANY($3::bigint[])`, targetTask.ID, targetTask.ExplorationID,
 		[]int64{
 			assetIDs[0], assetIDs[1], assetIDs[5], assetIDs[6], assetIDs[7], assetIDs[8],
 			assetIDs[9], assetIDs[10], assetIDs[11], assetIDs[12], assetIDs[13], assetIDs[14],
+			assetIDs[15], assetIDs[16],
 		})
 	if err != nil {
 		t.Fatal(err)
@@ -218,7 +228,7 @@ SELECT id FROM target WHERE id=ANY($3::bigint[])`, targetTask.ID, targetTask.Exp
 			t.Fatalf("in-scope asset %d missing from frontier selector", id)
 		}
 	}
-	for _, id := range []int64{assetIDs[1], assetIDs[5], assetIDs[6], assetIDs[10], assetIDs[13], assetIDs[14]} {
+	for _, id := range []int64{assetIDs[1], assetIDs[5], assetIDs[6], assetIDs[10], assetIDs[13], assetIDs[14], assetIDs[15], assetIDs[16]} {
 		if seenFrontier[id] {
 			t.Fatalf("out-of-scope asset %d leaked into frontier selector", id)
 		}

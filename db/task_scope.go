@@ -770,7 +770,7 @@ scope_matches AS (
   SELECT a.id, a.company_id, a.type,
          COALESCE(a.url, a.domain, a.ip, a.app_name, a.root_domain, '') AS label
   FROM scope_rows ts JOIN assets a ON ts.net >>= try_inet(a.ip)
-  WHERE ts.kind IN ('ip','cidr') AND ts.task_id = $1 AND ` + ipScopeAssetBelongsToContext + `
+  WHERE ts.kind IN ('ip','cidr') AND ` + ipScopeAssetBelongsToContext + `
   UNION
   SELECT a.id, a.company_id, a.type,
          COALESCE(a.url, a.domain, a.ip, a.app_name, a.root_domain, '') AS label
