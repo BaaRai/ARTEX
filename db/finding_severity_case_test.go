@@ -115,3 +115,10 @@ func TestNormalizeArchivedFindingStatsFoldsLegacyModerateBucket(t *testing.T) {
 		t.Fatalf("normalized archived stats = %+v, want 3 total with 1 high and 2 medium", aggregate.FindingStats)
 	}
 }
+
+func TestWhitespaceOnlySeverityFilterRemainsRestrictive(t *testing.T) {
+	where, args := (FindingFilter{Severity: " \t "}).where()
+	if where != " WHERE FALSE" || len(args) != 0 {
+		t.Fatalf("whitespace-only severity filter = (%q, %#v), want restrictive FALSE", where, args)
+	}
+}

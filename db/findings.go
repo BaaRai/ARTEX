@@ -319,6 +319,10 @@ func (f FindingFilter) where() (string, []any) {
 	if severity := NormalizeSeverity(f.Severity); severity != "" {
 		args = append(args, severity)
 		conds = append(conds, fmt.Sprintf("%s = $%d", normalizedSeveritySQL("f.severity"), len(args)))
+	} else if f.Severity != "" {
+		// A supplied whitespace-only filter is not the same as no filter. Keep
+		// it restrictive across list, group, tree, and export callers.
+		conds = append(conds, "FALSE")
 	}
 	add("status", f.Status)
 	add("report_state", f.ReportState)
