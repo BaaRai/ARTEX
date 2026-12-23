@@ -2,11 +2,15 @@ package agent
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -77,12 +81,36 @@ func newCVELookupClient(client *http.Client, baseURL string, maxBytes int64, ttl
 	}
 }
 
-func (c *cveLookupClient) requestClient(ctx context.Context) (*http.Client, func()) {
+func (c *cveLookupClient) requestClient(ctx context.Context, proxy, caCert string) (*http.Client, func(), error) {
 	if !c.policyAware {
-		return c.httpClient, func() {}
+		return c.httpClient, func() {}, nil
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = nil
+	transport.Proxy = http.ProxyFromEnvironment
+	if proxy != "" {
+		proxyURL, err := url.Parse(proxy)
+		if err != nil || proxyURL.Scheme == "" || proxyURL.Host == "" {
+			transport.CloseIdleConnections()
+			return nil, func() {}, errors.New("configured CVE lookup proxy is invalid")
+		}
+		transport.Proxy = http.ProxyURL(proxyURL)
+	}
+	if caCert != "" {
+		pem, err := os.ReadFile(caCert)
+		if err != nil {
+			transport.CloseIdleConnections()
+			return nil, func() {}, errors.New("configured CVE lookup proxy certificate is unavailable")
+		}
+		roots, err := x509.SystemCertPool()
+		if err != nil || roots == nil {
+			roots = x509.NewCertPool()
+		}
+		if !roots.AppendCertsFromPEM(pem) {
+			transport.CloseIdleConnections()
+			return nil, func() {}, errors.New("configured CVE lookup proxy certificate is invalid")
+		}
+		transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+	}
 	_, scoped := intercept.TargetScopeFromContext(ctx)
 	dial := intercept.PinnedDialer("cve_lookup", scoped)
 	if SandboxRequired() {
@@ -92,12 +120,12 @@ func (c *cveLookupClient) requestClient(ctx context.Context) (*http.Client, func
 			}
 			return SandboxEgressPolicy(ctx)
 		}
-		dial = sandboxScopeDialContextDynamic("cve_lookup", policyFn, "", dial)
+		dial = sandboxScopeDialContextDynamic("cve_lookup", policyFn, SandboxProxyHop(proxy), dial)
 	}
 	transport.DialContext = dial
 	client := *c.httpClient
 	client.Transport = transport
-	return &client, transport.CloseIdleConnections
+	return &client, transport.CloseIdleConnections, nil
 }
 
 func defaultCVELookupClient() *cveLookupClient {
@@ -122,6 +150,10 @@ func normalizeCVELookupID(raw string) (id, path string, err error) {
 }
 
 func (c *cveLookupClient) lookup(ctx context.Context, rawID string) (string, error) {
+	return c.lookupVia(ctx, rawID, "", "")
+}
+
+func (c *cveLookupClient) lookupVia(ctx context.Context, rawID, proxy, caCert string) (string, error) {
 	id, path, err := normalizeCVELookupID(rawID)
 	if err != nil {
 		return "", err
@@ -130,6 +162,14 @@ func (c *cveLookupClient) lookup(ctx context.Context, rawID string) (string, err
 		return "", errors.New("CVE lookup is unavailable while ARTEX is offline")
 	}
 
+	requestURL := c.baseURL + "/" + path
+	if result := intercept.GateRenderedURL(ctx, "cve_lookup", requestURL); result.Code != "" {
+		message := "CVE lookup blocked by task target policy (" + result.Code + ")"
+		if result.Reason != "" {
+			message += ": " + result.Reason
+		}
+		return "", errors.New(message)
+	}
 	now := c.now()
 	c.mu.Lock()
 	if cached, ok := c.cache[id]; ok {
@@ -141,20 +181,25 @@ func (c *cveLookupClient) lookup(ctx context.Context, rawID string) (string, err
 	}
 	c.mu.Unlock()
 
-	requestURL := c.baseURL + "/" + path
-	if result := intercept.GateRenderedURL(ctx, "cve_lookup", requestURL); result.Code != "" {
-		return "", errors.New("CVE lookup is blocked by task target policy")
-	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
 	if err != nil {
 		return "", errors.New("CVE lookup request could not be prepared")
 	}
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("User-Agent", "ARTEX-cve-lookup")
-	requestClient, closeTransport := c.requestClient(ctx)
+	if proxy != "" && caCert != "" && !SandboxRequired() {
+		proxy = RecordingProxyTaskURLFor(proxy, recordingProxyTaskID(ctx, nil), false)
+	}
+	requestClient, closeTransport, err := c.requestClient(ctx, proxy, caCert)
+	if err != nil {
+		return "", err
+	}
 	defer closeTransport()
 	response, err := requestClient.Do(request)
 	if err != nil {
+		if SandboxRequired() && strings.Contains(strings.ToLower(err.Error()), "egress") {
+			return "", errors.New("CVE lookup blocked by task sandbox egress policy; approve the reference host or adjust task scope")
+		}
 		return "", errors.New("CVE lookup is unavailable (offline or upstream error)")
 	}
 	defer response.Body.Close()
@@ -202,10 +247,14 @@ func (c *cveLookupClient) lookup(ctx context.Context, rawID string) (string, err
 }
 
 func (t *ToolSet) cveLookup() actool.CoreTool {
-	return cveLookupTool(defaultCVELookupClient())
+	return cveLookupToolVia(defaultCVELookupClient(), t.proxyAddr, t.proxyCACert)
 }
 
 func cveLookupTool(client *cveLookupClient) actool.CoreTool {
+	return cveLookupToolVia(client, "", "")
+}
+
+func cveLookupToolVia(client *cveLookupClient, proxy, caCert string) actool.CoreTool {
 	return readTool("cve_lookup", "Look up one exact CVE ID in CISA Vulnrichment. Fetches only the requested public CVE record over HTTPS and caches successful results locally for 15 minutes. Outbound access follows the task's target and network policies. It does not send target hosts, URLs, IP addresses, or asset data. Results are reference material, not proof that a target is affected.", obj(map[string]any{
 		"cve_id": str("exact CVE identifier, for example CVE-2025-1234"),
 	}, "cve_id"), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
@@ -215,7 +264,7 @@ func cveLookupTool(client *cveLookupClient) actool.CoreTool {
 		if err := json.Unmarshal(in, &input); err != nil {
 			return framedCVELookupError(errors.New("invalid CVE lookup input")), nil
 		}
-		record, err := client.lookup(ctx, input.CVEID)
+		record, err := client.lookupVia(ctx, input.CVEID, proxy, caCert)
 		if err != nil {
 			return framedCVELookupError(err), nil
 		}

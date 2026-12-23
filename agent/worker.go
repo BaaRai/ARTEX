@@ -730,6 +730,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	}
 	tsx.SetTriageClient(w.triage)
 	tsx.SetTaskID(taskID)
+	tsx.SetProxy(w.proxyAddr, w.proxyCACert)
 	tsx.SetStatefulGuard(intercept.StatefulGuardFromContext(ctx))
 	coverageEnabled := coverageOn(as, taskID)
 	tsx.SetCoverageEnabled(coverageEnabled)

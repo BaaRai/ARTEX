@@ -137,6 +137,25 @@ func TestCVELookupHonorsTaskTargetPolicyBeforeFetching(t *testing.T) {
 	}
 }
 
+func TestCVELookupUsesConfiguredEgressProxy(t *testing.T) {
+	var proxyRequests atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyRequests.Add(1)
+		if r.Method != http.MethodConnect || r.Host != "raw.githubusercontent.com:443" {
+			t.Errorf("proxy request = %s %s, want CONNECT to fixed CVE origin", r.Method, r.Host)
+		}
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer proxy.Close()
+	client := newCVELookupClient(nil, cveLookupBaseURL, 1024, time.Minute)
+	if _, err := client.lookupVia(context.Background(), "CVE-2025-23296", proxy.URL, ""); err == nil {
+		t.Fatal("lookupVia() unexpectedly succeeded through a proxy that returned 502")
+	}
+	if proxyRequests.Load() != 1 {
+		t.Fatalf("configured proxy requests = %d, want 1", proxyRequests.Load())
+	}
+}
+
 func TestCVELookupToolFramesUntrustedRecord(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(lookupRecord)) }))
 	defer server.Close()
