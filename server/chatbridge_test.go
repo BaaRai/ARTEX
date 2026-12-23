@@ -291,6 +291,23 @@ func TestChatBridgeConnectionNormalizesBaseURL(t *testing.T) {
 	}
 }
 
+func TestChatBridgeConnectionNormalizesDefaultBaseURL(t *testing.T) {
+	for _, tc := range []struct{ kind, explicit string }{
+		{chatbridge.KindDiscord, "https://discord.com/api/v10"},
+		{chatbridge.KindTelegram, "https://api.telegram.org"},
+	} {
+		tr, ok := chatbridge.Get(tc.kind)
+		if !ok {
+			t.Fatalf("transport %q is not registered", tc.kind)
+		}
+		blank := chatBridgeConnection(tr, map[string]any{"bot_token": "x"})
+		explicit := chatBridgeConnection(tr, map[string]any{"bot_token": "x", "base_url": tc.explicit})
+		if blank != explicit {
+			t.Fatalf("%s: blank and explicit default base URLs have different connection identities", tc.kind)
+		}
+	}
+}
+
 func TestChatBridgeRunnerBackoff(t *testing.T) {
 	pg := bridgeTestDB(t)
 	ctx := context.Background()
@@ -316,6 +333,17 @@ func TestChatBridgeRunnerBackoff(t *testing.T) {
 	fake.pollErr = &chatbridge.RetryAfterError{After: 3 * time.Hour, Msg: "rate limited"}
 	if wait := r.step(ctx, fakeBridgeKind); wait != chatBridgeMaxRetry {
 		t.Fatalf("huge retry-after wait = %v, want the cap %v", wait, chatBridgeMaxRetry)
+	}
+	// A blocked gateway waits for the save's Reload instead of spinning on
+	// the row while the enable/disable activation completes.
+	fake.pollErr = chatbridge.ErrDiscordSessionBlocked
+	if wait := r.step(ctx, fakeBridgeKind); wait != chatBridgeIdleWait {
+		t.Fatalf("blocked wait = %v, want %v", wait, chatBridgeIdleWait)
+	}
+	// A superseded connection re-reads the saved row immediately.
+	fake.pollErr = chatbridge.ErrDiscordConnectionSuperseded
+	if wait := r.step(ctx, fakeBridgeKind); wait != 0 {
+		t.Fatalf("superseded wait = %v, want 0", wait)
 	}
 	r.Reload(fakeBridgeKind)
 	fake.pollErr = nil

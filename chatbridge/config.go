@@ -3,6 +3,7 @@ package chatbridge
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/Autumn-27/artex/notify"
 )
@@ -57,7 +58,9 @@ func PrepareConfigUpdate(kind string, stored, incoming map[string]any) (map[stri
 		if !present {
 			continue
 		}
-		if fmt.Sprint(in) != fmt.Sprint(stored[k]) && !(in == "" && stored[k] == nil) {
+		inValue, _ := in.(string)
+		storedValue, _ := stored[k].(string)
+		if NormalizeDestination(kind, k, inValue) != NormalizeDestination(kind, k, storedValue) {
 			changed = true
 		}
 	}
@@ -70,4 +73,27 @@ func PrepareConfigUpdate(kind string, stored, incoming map[string]any) (map[stri
 		}
 	}
 	return notify.MergeConfig(stored, incoming), nil
+}
+
+// NormalizeDestination returns the effective value of a destination field.
+// Transports trim surrounding whitespace and trailing slashes and substitute
+// their built-in endpoint when base_url is blank, so equivalent configuration
+// forms must produce the same connection fingerprint.
+func NormalizeDestination(kind, key, value string) string {
+	value = strings.TrimSpace(value)
+	if key != "base_url" {
+		return value
+	}
+	value = strings.TrimRight(value, "/")
+	switch kind {
+	case KindDiscord:
+		if value == "" {
+			return discordDefaultBase
+		}
+	case KindTelegram:
+		if value == "" {
+			return telegramDefaultBase
+		}
+	}
+	return value
 }

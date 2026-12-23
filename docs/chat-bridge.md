@@ -187,7 +187,9 @@ receive what agents write about the target.
 Saving the form takes effect immediately, without a restart: a poll in progress is interrupted and
 the new configuration is read. A new token clears the update cursor, because Telegram update IDs
 are per bot and Discord gateway sessions belong to the previous bot. A batch fetched under a
-configuration that was replaced during the poll is dropped.
+configuration that was replaced during the poll is dropped. Leaving the API URL blank and entering
+the transport's built-in default are the same connection: they keep the same gateway session and
+approval fingerprint.
 
 For Discord, changing the token or API address also replaces the gateway connection. Other saves
 keep the same gateway and its queued events, while switching the bridge off stops it. Approval
@@ -198,6 +200,11 @@ keep the older behavior described above. ARTEX always requests the **Message Con
 the bot must keep it enabled even for DM-only use: until it is, Discord closes the gateway with
 code 4013/4014, the status shows an error and the connection retries after a few minutes. The
 intent itself only affects guild message text.
+
+**Upgrade and rollback.** Connection tracking adds migrations 0050 and 0051. An ARTEX image that
+predates them cannot open the migrated database, even with both bridges off. Roll back with an
+image that contains those migrations, or restore a verified pre-upgrade database backup; writes
+made after that backup are not preserved by the restore.
 
 ## API
 

@@ -381,6 +381,50 @@ func TestChatBridgeApprovalCleanupAfterConnectionChange(t *testing.T) {
 	}
 }
 
+func TestChatBridgeApprovalMessageStoreFailureRemovesButtons(t *testing.T) {
+	s, task, fake := bridgeCommandServer(t)
+	ctx := context.Background()
+	pg := s.m.PG()
+	tid, _ := strconv.ParseInt(task.ID, 10, 64)
+	if err := pg.SetChatBridgeTask(ctx, fakeBridgeKind, "100", chatbridge.ChatTypePrivate, tid); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := pg.CreateInterceptPending(0, 0, task.ID, "worker-1", "bash", []byte(`{"command":"id"}`), "rule says ask")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = pg.Exec(`DELETE FROM intercept_pending WHERE id=$1`, pending) })
+
+	// Force the post-send message-id update to fail. The delivered message
+	// must not keep buttons that the database can never validate.
+	suffix := strconv.FormatInt(time.Now().UnixNano(), 10)
+	fn := "fail_approval_msg_" + suffix
+	trigger := "fail_approval_msg_trg_" + suffix
+	if _, err := pg.Exec(`CREATE FUNCTION ` + fn + `() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'forced message id failure'; END; $$`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = pg.Exec(`DROP TRIGGER IF EXISTS ` + trigger + ` ON chat_bridge_approvals`)
+		_, _ = pg.Exec(`DROP FUNCTION IF EXISTS ` + fn + `()`)
+	})
+	if _, err := pg.Exec(`CREATE TRIGGER ` + trigger + ` BEFORE UPDATE OF message_id ON chat_bridge_approvals FOR EACH ROW EXECUTE FUNCTION ` + fn + `()`); err != nil {
+		t.Fatal(err)
+	}
+
+	s.chatBridgeApprovalTick(ctx, fakeBridgeKind)
+	if len(fake.buttons) != 1 {
+		t.Fatalf("pushes = %d, want 1", len(fake.buttons))
+	}
+	msgID := fake.buttons[0].messageID
+	if got := fake.edits[msgID]; !strings.Contains(got, "The buttons expired. Decide in ARTEX.") {
+		t.Fatalf("delivered message was not edited after the store failure: %q", got)
+	}
+	var closedBy string
+	if err := pg.QueryRow(`SELECT closed_by FROM chat_bridge_approvals WHERE pending_id=$1`, pending).Scan(&closedBy); err != nil || closedBy != "send-failed" {
+		t.Fatalf("closed_by = %q err=%v, want send-failed", closedBy, err)
+	}
+}
+
 func TestChatBridgeApprovalLoopsAreIndependent(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

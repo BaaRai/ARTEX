@@ -108,10 +108,8 @@ func chatBridgeConnection(tr chatbridge.Transport, cfg map[string]any) string {
 			// fingerprint must do the same. A whitespace-only secret edit
 			// keeps the session and cursor; it must keep approvals too.
 			value = strings.TrimSpace(value)
-			if group.name == "destination" && key == "base_url" {
-				// Both transports trim trailing slashes before using the
-				// endpoint, so the fingerprint must do the same.
-				value = strings.TrimRight(value, "/")
+			if group.name == "destination" {
+				value = chatbridge.NormalizeDestination(tr.Kind(), key, value)
 			}
 			fmt.Fprintf(h, "%s:%d:%s=%d:%s\n", group.name, len(key), key, len(value), value)
 		}
@@ -156,6 +154,18 @@ func (s *Server) pushChatBridgeApprovals(ctx context.Context, kind string, tr ch
 		}
 		if err := s.m.PG().SetChatBridgeApprovalMessage(ctx, id, msgID); err != nil {
 			log.Printf("%s store message of approval request %d: %v", tag, p.PendingID, err)
+			// The message was delivered but its id could not be stored, so
+			// the row can never accept a press. Close it and remove the
+			// buttons from the delivered message instead of leaving
+			// live-looking controls that cannot work.
+			_, _ = s.m.PG().CloseChatBridgeApproval(ctx, id, "send-failed")
+			if msgID != "" {
+				sendCtx, cancel := context.WithTimeout(ctx, chatBridgeSendWait)
+				if editErr := tr.EditText(sendCtx, cfg, p.ChatID, msgID, text+"\n\nThe buttons expired. Decide in ARTEX."); editErr != nil {
+					log.Printf("%s remove buttons of unsaved approval message %s in chat %s: %v", tag, msgID, p.ChatID, editErr)
+				}
+				cancel()
+			}
 			continue
 		}
 		log.Printf("%s approval request %d of task %s sent to chat %s", tag, p.PendingID, p.TaskID, p.ChatID)

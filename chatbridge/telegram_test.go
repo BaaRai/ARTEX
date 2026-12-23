@@ -278,6 +278,12 @@ func TestConfigMaskAndPrepare(t *testing.T) {
 	if err != nil || got["bot_token"] != testToken {
 		t.Fatalf("keep: %v %v", got, err)
 	}
+	// A blank base_url and the explicit default are the same destination, so
+	// saving the default does not demand the token again.
+	got, err = PrepareConfigUpdate(KindTelegram, stored, map[string]any{"bot_token": masked["bot_token"], "base_url": "https://api.telegram.org"})
+	if err != nil || got["base_url"] != "https://api.telegram.org" {
+		t.Fatalf("equivalent default destination: %v %v", got, err)
+	}
 	// Changing base_url with a masked token is refused.
 	if _, err := PrepareConfigUpdate(KindTelegram, stored, map[string]any{"bot_token": masked["bot_token"], "base_url": "https://tg.example.com"}); err == nil {
 		t.Fatal("destination change with a masked token must be refused")

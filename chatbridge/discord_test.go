@@ -255,6 +255,8 @@ func stopDiscordSessions(t *testing.T) {
 			delete(discordSessions.sessions, k)
 		}
 		discordSessions.blocked = false
+		discordSessions.activeKey = ""
+		discordSessions.activeVersion = 0
 		discordSessions.mu.Unlock()
 		for _, s := range sessions {
 			s.cancel()
@@ -686,7 +688,7 @@ func TestDiscordPrepareSessionKeepsConnection(t *testing.T) {
 	s.events = []Update{{ChatID: "queued"}}
 	m.sessions[key] = s
 
-	m.prepare(map[string]any{"bot_token": "token", "base_url": "https://discord.example/api/v10", "allowed_chats": []string{}})
+	m.prepare(map[string]any{"bot_token": "token", "base_url": "https://discord.example/api/v10", "allowed_chats": []string{}}, 1)
 	if m.sessions[key] != s {
 		t.Fatal("an unchanged connection replaced its gateway session")
 	}
@@ -699,7 +701,7 @@ func TestDiscordPrepareSessionKeepsConnection(t *testing.T) {
 		t.Fatal("an unchanged connection lost queued events")
 	}
 
-	m.prepare(map[string]any{"bot_token": "new-token", "base_url": "https://discord.example/api/v10"})
+	m.prepare(map[string]any{"bot_token": "new-token", "base_url": "https://discord.example/api/v10"}, 2)
 	if len(m.sessions) != 0 {
 		t.Fatalf("a replaced connection left %d session(s) running", len(m.sessions))
 	}
@@ -741,11 +743,11 @@ func TestDiscordSessionStopBlocksUntilEnable(t *testing.T) {
 	}
 	// A runner may have read the enabled row before the disable save. Its
 	// ordinary reconciliation must not undo the save's block.
-	m.prepare(cfg)
+	m.prepare(cfg, 1)
 	if s := m.get(cfg); s != nil {
 		t.Fatal("a stale runner prepare reopened the disabled gateway")
 	}
-	m.enable(cfg)
+	m.enable(cfg, 1)
 	s := m.get(cfg)
 	if s == nil {
 		t.Fatal("the enable save did not allow a gateway session")
@@ -764,6 +766,65 @@ func TestDiscordSessionStopBlocksUntilEnable(t *testing.T) {
 	s = m.get(cfg)
 	if s == nil {
 		t.Fatal("the enabled gateway did not recover from a stale runner observation")
+	}
+	m.stopAll()
+	select {
+	case <-s.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("gateway session did not stop")
+	}
+}
+
+func TestDiscordSessionRejectsSupersededConnection(t *testing.T) {
+	_, cfgA := newFakeDiscord(t)
+	cfgB := map[string]any{
+		"bot_token": "MTIzNDU2Nzg5MDEy.Gabcde.abcdefghijklmnopqrstuvwxyz012345",
+		"base_url":  cfgA["base_url"],
+	}
+	m := &discordSessionManager{sessions: map[string]*discordSession{}}
+	m.enable(cfgA, 1)
+	m.enable(cfgB, 2)
+
+	// A runner that read A before save B must not reopen A or disturb the
+	// activated B session.
+	m.prepare(cfgA, 1)
+	if m.activeKey != discordSessionKey(cfgB) {
+		t.Fatalf("stale prepare changed the active connection to %q", m.activeKey)
+	}
+	if s := m.get(cfgA); s != nil {
+		t.Fatal("a superseded connection was admitted after the replacement save")
+	}
+	s := m.get(cfgB)
+	if s == nil {
+		t.Fatal("the activated connection was not admitted")
+	}
+	m.prepare(cfgA, 1)
+	select {
+	case <-s.ctx.Done():
+		t.Fatal("a stale prepare stopped the activated connection")
+	default:
+	}
+	m.stopAll()
+	select {
+	case <-s.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("gateway session did not stop")
+	}
+}
+
+func TestDiscordDisableRejectsOlderPrepare(t *testing.T) {
+	_, cfg := newFakeDiscord(t)
+	m := &discordSessionManager{sessions: map[string]*discordSession{}}
+	m.enable(cfg, 1)
+	m.disable(cfg, 2)
+	m.prepare(cfg, 1)
+	if s := m.get(cfg); s != nil {
+		t.Fatal("a runner holding the pre-disable configuration reopened the gateway")
+	}
+	m.enable(cfg, 3)
+	s := m.get(cfg)
+	if s == nil {
+		t.Fatal("the enabled save did not reopen the gateway")
 	}
 	m.stopAll()
 	select {

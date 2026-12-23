@@ -240,7 +240,7 @@ func (r *chatBridgeRunner) step(ctx context.Context, kind string) time.Duration 
 		// A save invalidates the router, but only a token or API address
 		// change replaces the gateway. This runs before identity verification
 		// so a failed replacement cannot leave the old connection behind.
-		chatbridge.PrepareDiscordSession(cfg)
+		chatbridge.PrepareDiscordSession(cfg, b.ConfigVersion)
 	}
 	if err := tr.Validate(cfg); err != nil {
 		return r.fail(kind, err)
@@ -279,8 +279,16 @@ func (r *chatBridgeRunner) step(ctx context.Context, kind string) time.Duration 
 		if ctx.Err() != nil {
 			return 0
 		}
-		if errors.Is(err, context.Canceled) || errors.Is(err, chatbridge.ErrDiscordSessionBlocked) {
+		if errors.Is(err, context.Canceled) {
 			return 0 // Reload or a disable won the race: re-read the row at once
+		}
+		if errors.Is(err, chatbridge.ErrDiscordSessionBlocked) {
+			// A disable or an enable save's activation is in progress. The
+			// save's Reload wakes this wait; do not spin on the row until then.
+			return chatBridgeIdleWait
+		}
+		if errors.Is(err, chatbridge.ErrDiscordConnectionSuperseded) {
+			return 0 // A replacement was saved: re-read the row at once.
 		}
 		var ra *chatbridge.RetryAfterError
 		if errors.As(err, &ra) {

@@ -95,6 +95,11 @@ type discordSessionManager struct {
 	// enabled configuration before the save must not create a fresh Gateway
 	// while the bridge is off.
 	blocked bool
+	// activeKey and activeVersion retain the latest saved or observed
+	// connection. A runner that read an older configuration must not reopen
+	// its Gateway after a replacement save activated a different one.
+	activeKey     string
+	activeVersion int64
 }
 
 var discordSessions = &discordSessionManager{sessions: map[string]*discordSession{}}
@@ -103,28 +108,40 @@ var discordSessions = &discordSessionManager{sessions: map[string]*discordSessio
 // race with a poll that had already read the old enabled configuration.
 var ErrDiscordSessionBlocked = errors.New("discord gateway is stopped")
 
+// ErrDiscordConnectionSuperseded reports that a save activated a different
+// token or API endpoint after the runner read its configuration. The runner
+// re-reads the row immediately instead of waiting for the idle timer.
+var ErrDiscordConnectionSuperseded = errors.New("discord gateway connection was replaced")
+
 func discordSessionKey(cfg map[string]any) string {
 	return cfgString(cfg, "bot_token") + "\x00" + discordBaseURL(cfg)
 }
 
-// get returns the gateway session of a configuration. There is one Discord
-// bridge row, so a different token or API address replaces the previous
-// session instead of leaving its connection behind.
+// get returns the gateway session of a configuration, or nil when the
+// manager is blocked or the configuration was superseded.
 func (m *discordSessionManager) get(cfg map[string]any) *discordSession {
+	s, _ := m.lookup(cfg)
+	return s
+}
+
+func (m *discordSessionManager) lookup(cfg map[string]any) (*discordSession, error) {
 	token := cfgString(cfg, "bot_token")
 	base := discordBaseURL(cfg)
 	key := discordSessionKey(cfg)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.blocked {
-		return nil
+		return nil, ErrDiscordSessionBlocked
+	}
+	if m.activeKey != "" && key != m.activeKey {
+		return nil, ErrDiscordConnectionSuperseded
 	}
 	if s := m.sessions[key]; s != nil {
 		select {
 		case <-s.done:
 			delete(m.sessions, key)
 		default:
-			return s
+			return s, nil
 		}
 	}
 	for k, s := range m.sessions {
@@ -134,7 +151,7 @@ func (m *discordSessionManager) get(cfg map[string]any) *discordSession {
 	s := newDiscordSession(token, base)
 	m.sessions[key] = s
 	go s.run()
-	return s
+	return s, nil
 }
 
 // prepare reconciles the saved connection with the running one. An unchanged
@@ -142,23 +159,57 @@ func (m *discordSessionManager) get(cfg map[string]any) *discordSession {
 // the old intake before the caller verifies the new configuration. It never
 // clears blocked: a runner may have read the enabled row just before a disable
 // save, so only that save's enable counterpart may reopen the manager.
-func (m *discordSessionManager) prepare(cfg map[string]any) {
+//
+// version is the config_version of the row the runner read. A save that already
+// activated a newer connection wins over this preparation, and a different
+// connection at the same version is refused.
+func (m *discordSessionManager) prepare(cfg map[string]any, version int64) {
+	key := discordSessionKey(cfg)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.blocked {
 		return
 	}
+	if version < m.activeVersion {
+		return
+	}
+	if version == m.activeVersion && m.activeKey != "" && key != m.activeKey {
+		return
+	}
+	m.activeVersion, m.activeKey = version, key
 	m.prepareLocked(cfg)
 }
 
 // enable is the activation boundary of an enabled save. It reopens the manager
 // after a disable and reconciles the saved connection in the same critical
 // section, so a stale runner cannot observe the reopened state in between.
-func (m *discordSessionManager) enable(cfg map[string]any) {
+func (m *discordSessionManager) enable(cfg map[string]any, version int64) {
+	key := discordSessionKey(cfg)
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if version < m.activeVersion {
+		return
+	}
+	m.activeVersion, m.activeKey = version, key
 	m.blocked = false
 	m.prepareLocked(cfg)
+}
+
+// disable is the activation boundary of a disabled save. Recording its
+// version keeps a runner that read an older enabled row from preparing or
+// opening that superseded connection.
+func (m *discordSessionManager) disable(cfg map[string]any, version int64) {
+	key := discordSessionKey(cfg)
+	m.mu.Lock()
+	if version < m.activeVersion {
+		m.mu.Unlock()
+		return
+	}
+	m.activeVersion, m.activeKey = version, key
+	m.blocked = true
+	sessions := m.takeAllLocked()
+	m.mu.Unlock()
+	stopDiscordSessionList(sessions)
 }
 
 func (m *discordSessionManager) prepareLocked(cfg map[string]any) {
@@ -231,8 +282,7 @@ func (m *discordSessionManager) discardPending() {
 }
 
 // StopDiscordSessions terminates all Discord gateway intake and blocks new
-// sessions until an enabled save. The server calls it when the bridge is
-// disabled and on runner teardown.
+// sessions until an enabled save. The server calls it on runner teardown.
 func StopDiscordSessions() { discordSessions.stopAll() }
 
 // HaltDiscordSessions terminates current Discord gateway intake without
@@ -243,14 +293,26 @@ func HaltDiscordSessions() { discordSessions.haltAll() }
 // PrepareDiscordSession stops a running gateway only when the saved token or
 // API address changed. Saving an allowlist or another non-connection setting
 // must not drop the events already received by the same gateway. It does not
-// reopen a manager blocked by a disable save or teardown.
-func PrepareDiscordSession(cfg map[string]any) { discordSessions.prepare(cfg) }
+// reopen a manager blocked by a disable save or teardown, and it refuses a
+// configuration older than the one a save already activated.
+func PrepareDiscordSession(cfg map[string]any, version int64) {
+	discordSessions.prepare(cfg, version)
+}
 
 // EnableDiscordSession reopens gateway intake after an enabled save and then
 // reconciles the saved connection. The save handler must call it only after the
 // enabled row is committed; runner-side preparation must use
 // PrepareDiscordSession so it cannot undo a concurrent disable.
-func EnableDiscordSession(cfg map[string]any) { discordSessions.enable(cfg) }
+func EnableDiscordSession(cfg map[string]any, version int64) {
+	discordSessions.enable(cfg, version)
+}
+
+// DisableDiscordSession blocks gateway intake after a disabled save and records
+// the saved configuration version, so a runner holding an older enabled row
+// cannot reopen its connection.
+func DisableDiscordSession(cfg map[string]any, version int64) {
+	discordSessions.disable(cfg, version)
+}
 
 // DiscardPending implements chatbridge.PendingDiscarder.
 func (discordTransport) DiscardPending() { discordSessions.discardPending() }

@@ -185,9 +185,9 @@ func (s *Server) chatBridgeSave(w http.ResponseWriter, r *http.Request) {
 		// A changed token or API address also stops the old intake before the
 		// runner verifies the replacement.
 		if enabled {
-			chatbridge.EnableDiscordSession(cfg)
+			chatbridge.EnableDiscordSession(cfg, saved.ConfigVersion)
 		} else {
-			chatbridge.StopDiscordSessions()
+			chatbridge.DisableDiscordSession(cfg, saved.ConfigVersion)
 		}
 	}
 	s.chatBridges.Reload(kind)
