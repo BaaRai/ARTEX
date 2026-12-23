@@ -27,6 +27,7 @@ const DIRECTIONS: Record<Locale, Direction> = {
   "zh-CN": "ltr",
   "zh-TW": "ltr",
   vi: "ltr",
+  th: "ltr",
 };
 
 // Used when nothing is saved and the browser language is not one of LOCALES,
