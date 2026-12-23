@@ -91,6 +91,17 @@ func TestRemapArchiveAssetReferencesDropsCollapsedDuplicates(t *testing.T) {
 	if got, want := string(out["exploration_nodes"]), `[{"id":7,"payload":{"asset_ids":[500]}}]`; got != want {
 		t.Fatalf("exploration nodes=%s, want %s", got, want)
 	}
+
+	// Same links in the other archive order: the agent link is kept.
+	reversed, err := remapArchiveAssetReferences(map[string]json.RawMessage{
+		"task_asset_links": json.RawMessage(`[{"task_id":3,"asset_id":102,"source":"agent"},{"task_id":3,"asset_id":101,"source":"system"}]`),
+	}, map[int64]int64{101: 500, 102: 500})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(reversed["task_asset_links"]), `[{"asset_id":500,"source":"agent","task_id":3}]`; got != want {
+		t.Fatalf("task links (agent first)=%s, want %s", got, want)
+	}
 }
 
 // A legacy live row whose URL still carries credentials must not be reused by
