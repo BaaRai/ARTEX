@@ -13,12 +13,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/sandbox"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
 const (
 	cveLookupMaxResponseBytes   = 1 << 20
 	cveLookupMaxToolRecordBytes = 16 << 10
+	cveLookupMaxRenderedBytes   = 24 << 10
 	cveLookupCacheTTL           = 15 * time.Minute
 	cveLookupCacheEntries       = 256
 	cveLookupTimeout            = 5 * time.Second
@@ -36,17 +39,19 @@ type cveLookupEntry struct {
 // cveLookupClient fetches one public CVE record by its identifier. It never
 // accepts an asset, host, URL, or other target-controlled value.
 type cveLookupClient struct {
-	httpClient *http.Client
-	baseURL    string
-	maxBytes   int64
-	ttl        time.Duration
-	now        func() time.Time
+	httpClient  *http.Client
+	baseURL     string
+	maxBytes    int64
+	ttl         time.Duration
+	now         func() time.Time
+	policyAware bool
 
 	mu    sync.Mutex
 	cache map[string]cveLookupEntry
 }
 
 func newCVELookupClient(client *http.Client, baseURL string, maxBytes int64, ttl time.Duration) *cveLookupClient {
+	policyAware := client == nil
 	if client == nil {
 		client = &http.Client{
 			Timeout: cveLookupTimeout,
@@ -62,13 +67,37 @@ func newCVELookupClient(client *http.Client, baseURL string, maxBytes int64, ttl
 		ttl = cveLookupCacheTTL
 	}
 	return &cveLookupClient{
-		httpClient: client,
-		baseURL:    strings.TrimRight(baseURL, "/"),
-		maxBytes:   maxBytes,
-		ttl:        ttl,
-		now:        time.Now,
-		cache:      make(map[string]cveLookupEntry),
+		httpClient:  client,
+		baseURL:     strings.TrimRight(baseURL, "/"),
+		maxBytes:    maxBytes,
+		ttl:         ttl,
+		now:         time.Now,
+		policyAware: policyAware,
+		cache:       make(map[string]cveLookupEntry),
 	}
+}
+
+func (c *cveLookupClient) requestClient(ctx context.Context) (*http.Client, func()) {
+	if !c.policyAware {
+		return c.httpClient, func() {}
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	_, scoped := intercept.TargetScopeFromContext(ctx)
+	dial := intercept.PinnedDialer("cve_lookup", scoped)
+	if SandboxRequired() {
+		policyFn := func(callCtx context.Context) *sandbox.EgressPolicy {
+			if _, ok := SandboxRunInfoFromContext(callCtx); ok {
+				return SandboxEgressPolicy(callCtx)
+			}
+			return SandboxEgressPolicy(ctx)
+		}
+		dial = sandboxScopeDialContextDynamic("cve_lookup", policyFn, "", dial)
+	}
+	transport.DialContext = dial
+	client := *c.httpClient
+	client.Transport = transport
+	return &client, transport.CloseIdleConnections
 }
 
 func defaultCVELookupClient() *cveLookupClient {
@@ -112,13 +141,19 @@ func (c *cveLookupClient) lookup(ctx context.Context, rawID string) (string, err
 	}
 	c.mu.Unlock()
 
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/"+path, nil)
+	requestURL := c.baseURL + "/" + path
+	if result := intercept.GateRenderedURL(ctx, "cve_lookup", requestURL); result.Code != "" {
+		return "", errors.New("CVE lookup is blocked by task target policy")
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
 	if err != nil {
 		return "", errors.New("CVE lookup request could not be prepared")
 	}
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("User-Agent", "ARTEX-cve-lookup")
-	response, err := c.httpClient.Do(request)
+	requestClient, closeTransport := c.requestClient(ctx)
+	defer closeTransport()
+	response, err := requestClient.Do(request)
 	if err != nil {
 		return "", errors.New("CVE lookup is unavailable (offline or upstream error)")
 	}
@@ -161,7 +196,7 @@ func (c *cveLookupClient) lookup(ctx context.Context, rawID string) (string, err
 			}
 		}
 	}
-	c.cache[id] = cveLookupEntry{body: string(body), expiresAt: now.Add(c.ttl)}
+	c.cache[id] = cveLookupEntry{body: string(body), expiresAt: c.now().Add(c.ttl)}
 	c.mu.Unlock()
 	return string(body), nil
 }
@@ -171,7 +206,7 @@ func (t *ToolSet) cveLookup() actool.CoreTool {
 }
 
 func cveLookupTool(client *cveLookupClient) actool.CoreTool {
-	return readTool("cve_lookup", "Look up one exact CVE ID in CISA Vulnrichment. Fetches only the requested public CVE record over HTTPS and caches successful results locally for 15 minutes. It does not send target hosts, URLs, IP addresses, or asset data. Results are reference material, not proof that a target is affected.", obj(map[string]any{
+	return readTool("cve_lookup", "Look up one exact CVE ID in CISA Vulnrichment. Fetches only the requested public CVE record over HTTPS and caches successful results locally for 15 minutes. Outbound access follows the task's target and network policies. It does not send target hosts, URLs, IP addresses, or asset data. Results are reference material, not proof that a target is affected.", obj(map[string]any{
 		"cve_id": str("exact CVE identifier, for example CVE-2025-1234"),
 	}, "cve_id"), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 		var input struct {
@@ -184,18 +219,27 @@ func cveLookupTool(client *cveLookupClient) actool.CoreTool {
 		if err != nil {
 			return framedCVELookupError(err), nil
 		}
-		if len(record) > cveLookupMaxToolRecordBytes {
-			summary, _ := json.Marshal(map[string]any{
-				"cve_id":           strings.ToUpper(strings.TrimSpace(input.CVEID)),
-				"record_included":  false,
-				"record_byte_size": len(record),
-				"reason":           "record exceeds the safe agent output size",
-			})
-			record = string(summary)
-		}
 		env := newDataEnvelope()
-		return actool.Text(env.intro() + "\n\n" + env.wrap("cve_lookup", record)), nil
+		return cveLookupResult(env, input.CVEID, record), nil
 	})
+}
+
+func cveLookupResult(env dataEnvelope, cveID, record string) actool.Result {
+	render := func(value string) string {
+		return env.intro() + "\n\n" + env.wrap("cve_lookup", value)
+	}
+	if len(record) <= cveLookupMaxToolRecordBytes {
+		if rendered := render(record); len(rendered) <= cveLookupMaxRenderedBytes {
+			return actool.Text(rendered)
+		}
+	}
+	summary, _ := json.Marshal(map[string]any{
+		"cve_id":           strings.ToUpper(strings.TrimSpace(cveID)),
+		"record_included":  false,
+		"record_byte_size": len(record),
+		"reason":           "record exceeds the safe agent output size",
+	})
+	return actool.Text(render(string(summary)))
 }
 
 func framedCVELookupError(err error) actool.Result {

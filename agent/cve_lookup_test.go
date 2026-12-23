@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/Autumn-27/artex/intercept"
 )
 
 const lookupRecord = `{"dataType":"CVE_RECORD","cveMetadata":{"cveId":"CVE-2025-23296","state":"PUBLISHED"},"containers":{"adp":[{"title":"CISA ADP Vulnrichment"}]}}`
@@ -118,6 +120,23 @@ func TestCVELookupNotFoundOfflineAndByteCap(t *testing.T) {
 	}
 }
 
+func TestCVELookupHonorsTaskTargetPolicyBeforeFetching(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		_, _ = w.Write([]byte(lookupRecord))
+	}))
+	defer server.Close()
+	client := newCVELookupClient(server.Client(), server.URL, 1024, time.Minute)
+	ctx := intercept.WithTargetScope(context.Background(), intercept.TargetScope{Enabled: func() bool { return true }})
+	if _, err := client.lookup(ctx, "CVE-2025-23296"); err == nil || !strings.Contains(err.Error(), "task target policy") {
+		t.Fatalf("lookup() error = %v, want task target policy refusal", err)
+	}
+	if requests.Load() != 0 {
+		t.Fatal("CVE record was fetched before the task target policy allowed the origin")
+	}
+}
+
 func TestCVELookupToolFramesUntrustedRecord(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(lookupRecord)) }))
 	defer server.Close()
@@ -145,5 +164,16 @@ func TestCVELookupToolKeepsEnvelopeWhenRecordIsLarge(t *testing.T) {
 	text := result.Flatten()
 	if !strings.Contains(text, `"record_included":false`) || !strings.Contains(text, "[[END_ARTEX_DATA nonce=") {
 		t.Fatalf("large-result envelope was lost: %q", text)
+	}
+}
+
+func TestCVELookupToolCapsRenderedEnvelopeAfterNeutralization(t *testing.T) {
+	record := `{"cveMetadata":{"cveId":"CVE-2025-23296"},"description":"` + strings.Repeat("ARTEX_DATA ", 1300) + `"}`
+	if len(record) >= cveLookupMaxToolRecordBytes {
+		t.Fatalf("fixture raw record is too large: %d bytes", len(record))
+	}
+	text := cveLookupResult(dataEnvelope{nonce: "fixed"}, "CVE-2025-23296", record).Flatten()
+	if !strings.Contains(text, `"record_included":false`) || !strings.Contains(text, "[[END_ARTEX_DATA nonce=fixed]]") {
+		t.Fatalf("rendered-result cap lost the complete envelope: %q", text)
 	}
 }
