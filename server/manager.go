@@ -313,11 +313,17 @@ type Manager struct {
 	// their in-memory mirrors. lifecycleMu makes snapshots race-free, but without
 	// this outer write lock an older request could commit first and publish last.
 	taskStateMu sync.Mutex
-	mu          sync.RWMutex
-	tasks       map[string]*Task
-	active      string
-	trafficOn   bool // traffic capture switch (defaultTrafficCapture; settings.traffic_capture)
-	llmRecOn    bool // LLM recording switch (off by default; settings.llm_record)
+	// sandboxLockMu guards sandboxLocks, a per-task lock registry shared by the
+	// sandbox reaper, chat/engine admission, and task lifecycle operations. Keyed
+	// by task id (not Task pointer) so DB-only/orphan tasks use the same lock as
+	// loaded tasks.
+	sandboxLockMu sync.Mutex
+	sandboxLocks  map[string]*taskSandboxLock
+	mu            sync.RWMutex
+	tasks         map[string]*Task
+	active        string
+	trafficOn     bool // traffic capture switch (defaultTrafficCapture; settings.traffic_capture)
+	llmRecOn      bool // LLM recording switch (off by default; settings.llm_record)
 	// Web search switch and source (off by default; settings.web_search_*). brave-free needs braveKey; tavily needs tavilyKey;
 	// keenable works keyless or with keenableKey.
 	// webSearchProxy is a separate egress proxy (http/https/socks5), unrelated to the MITM proxy that records traffic.
@@ -1726,8 +1732,10 @@ func (m *Manager) SetTaskPaused(id string, paused bool) error {
 //
 // preservePosition applies only when the row is already queued. A repeated
 // admission keeps its FIFO timestamp; a task that was explicitly paused and is
-// now re-queued receives a fresh tail position.
-func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued bool, mode string, preservePosition bool) error {
+// now re-queued receives a fresh tail position. requireOpenGoal scopes the
+// done-task revival path: the UPDATE only lands while an open goal exists,
+// rechecked in the same statement that flips the status.
+func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued bool, mode string, preservePosition, requireOpenGoal bool) error {
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
 	n, err := strconv.ParseInt(id, 10, 64)
@@ -1781,7 +1789,10 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 	        ELSE end_reason
 	    END
 	WHERE id=$1 AND deleted_at IS NULL AND status=$6
-	RETURNING queued_at, queue_mode, completed_at, first_run_at, deadline_at`, n, status, queued, mode, preservePosition, expectedStatus).
+	  AND (NOT $7 OR EXISTS (SELECT 1 FROM exploration_nodes g
+	                         WHERE g.exploration_id = tasks.exploration_id
+	                           AND g.kind = 'goal' AND g.state = 'open'))
+	RETURNING queued_at, queue_mode, completed_at, first_run_at, deadline_at`, n, status, queued, mode, preservePosition, expectedStatus, requireOpenGoal).
 		Scan(&queuedAt, &committedMode, &completedAt, &firstRunAt, &deadlineAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("task %s lifecycle changed before admission (expected status %q)", id, expectedStatus)
@@ -2032,6 +2043,69 @@ func (m *Manager) SetTaskStatus(id, status string) error {
 		m.notifyTerminal(id)
 	}
 	return nil
+}
+
+// CompleteTaskIfGoalsSettled persists the task as done only if every goal
+// is still settled at write time (see db.CompleteTaskIfGoalsSettled). A goal
+// reopened after the planner judged completion (for example its sole proof
+// binding corrected to baseline) makes this refuse, so the caller must not
+// cancel workers and should plan another round instead. On success the
+// in-memory handle and terminal side effects mirror SetTaskStatus.
+func (m *Manager) CompleteTaskIfGoalsSettled(id string) (bool, error) {
+	m.taskStateMu.Lock()
+	defer m.taskStateMu.Unlock()
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		return false, err
+	}
+	won, err := m.pg.CompleteTaskIfGoalsSettled(context.Background(), n)
+	if err != nil || !won {
+		return won, err
+	}
+	m.mu.Lock()
+	if t := m.tasks[id]; t != nil {
+		t.updateLifecycle(func(state *taskLifecycleState) {
+			state.Status = "done"
+			if state.CompletedAt == 0 {
+				state.CompletedAt = time.Now().Unix()
+			}
+		})
+	}
+	m.mu.Unlock()
+	m.extractLessons(n)
+	m.notifyTerminal(id)
+	return true, nil
+}
+
+// SettleTaskTerminal persists the deadline/budget settlement outcome
+// (see db.SettleTaskTerminal): the stop and its end reason always land,
+// but done is conditioned on the goals still being settled at write
+// time, so a goal reopened after the final planner round settles as
+// timeout. Returns the persisted status and whether this call wrote it.
+func (m *Manager) SettleTaskTerminal(id string, met bool, endReason string) (string, bool, error) {
+	m.taskStateMu.Lock()
+	defer m.taskStateMu.Unlock()
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		return "", false, err
+	}
+	status, won, err := m.pg.SettleTaskTerminal(context.Background(), n, met, endReason)
+	if err != nil || !won {
+		return status, won, err
+	}
+	m.mu.Lock()
+	if t := m.tasks[id]; t != nil {
+		t.updateLifecycle(func(state *taskLifecycleState) {
+			state.Status = status
+			if state.CompletedAt == 0 {
+				state.CompletedAt = time.Now().Unix()
+			}
+		})
+	}
+	m.mu.Unlock()
+	m.extractLessons(n)
+	m.notifyTerminal(id)
+	return status, true, nil
 }
 
 // extractLessons derives RSI candidate lessons from a task that just reached a
@@ -2668,11 +2742,12 @@ func (t *Task) NotifyGoalEdited(oldText, newText string) {
 	t.Notify()
 }
 
-// NotifyApproval tells the planner that the operator decided a target request
-// of the task. A call that returned approval_pending no longer waits on it, so
-// without this the planner would not learn that the blocked work can run
-// again, or that it must not (#1690). A queued approval lets a round past the
-// planner's wait (see hasPendingApproval) and survives a quiet round.
+// NotifyApproval tells the planner that the operator decided an approval
+// request of the task (a target request or a task scope row). A call that
+// returned approval_pending no longer waits on it, so without this the planner
+// would not learn that the blocked work can run again, or that it must not
+// (#1690). A queued approval lets a round past the planner's wait (see
+// hasPendingApproval) and survives a quiet round.
 func (t *Task) NotifyApproval(text string) {
 	t.trigMu.Lock()
 	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "approval", Detail: text})

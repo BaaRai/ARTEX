@@ -519,17 +519,25 @@ func (g *StatefulTargetGuard) Heartbeat(taskID string, intentID int64) {
 	g.mu.Unlock()
 }
 
+func activeStatefulActor(ctx context.Context) (*StatefulTargetGuard, StatefulActor, bool) {
+	if !StatefulGuardEnabled() {
+		return nil, StatefulActor{}, false
+	}
+	g := StatefulGuardFromContext(ctx)
+	actor, ok := StatefulActorFromContext(ctx)
+	if g == nil || !ok {
+		return nil, StatefulActor{}, false
+	}
+	return g, actor, true
+}
+
 // StartStatefulHeartbeat keeps the actor's mutation leases fresh while a long
 // operation is in flight. The returned stop function must be called when the
 // operation finishes; it does nothing when the guard or actor is absent.
 func StartStatefulHeartbeat(ctx context.Context) func() {
 	noop := func() {}
-	if !StatefulGuardEnabled() {
-		return noop
-	}
-	g := StatefulGuardFromContext(ctx)
-	actor, ok := StatefulActorFromContext(ctx)
-	if g == nil || !ok {
+	g, actor, ok := activeStatefulActor(ctx)
+	if !ok {
 		return noop
 	}
 	interval := g.EffectiveTTL() / 3
@@ -568,12 +576,8 @@ func StartStatefulHeartbeat(ctx context.Context) func() {
 // TouchStatefulHeartbeat refreshes the lease heartbeat for the actor on ctx if
 // both guard and actor are present and the stateful guard is enabled.
 func TouchStatefulHeartbeat(ctx context.Context) {
-	if !StatefulGuardEnabled() {
-		return
-	}
-	g := StatefulGuardFromContext(ctx)
-	actor, ok := StatefulActorFromContext(ctx)
-	if g == nil || !ok {
+	g, actor, ok := activeStatefulActor(ctx)
+	if !ok {
 		return
 	}
 	g.Heartbeat(actor.TaskID, actor.IntentID)
@@ -2399,28 +2403,18 @@ func classifyHTTPActionOther(toolName string, input json.RawMessage, renderedTex
 // mutation lease using the StatefulTargetGuard and StatefulActor on ctx. Only
 // hosts with a mutating request need a baseline or a lease.
 func CheckStatefulTool(ctx context.Context, toolName string, input json.RawMessage, renderedText string, explicitMethod string) error {
-	if !StatefulGuardEnabled() {
+	g, actor, ok := activeStatefulActor(ctx)
+	if !ok {
 		return nil
 	}
-	g := StatefulGuardFromContext(ctx)
-	actor, ok := StatefulActorFromContext(ctx)
-	if g == nil || !ok {
-		return nil
-	}
-	g.Heartbeat(actor.TaskID, actor.IntentID)
-	action, err := classifyHTTPActionDetailed(toolName, input, renderedText, explicitMethod)
+	mutationHosts, err := requireStatefulBaselines(g, actor, toolName, input, renderedText, explicitMethod)
 	if err != nil {
-		return fmt.Errorf("cannot verify %s request for stateful execution: %w", toolName, err)
+		return err
 	}
-	if len(action.mutationHosts) == 0 {
+	if len(mutationHosts) == 0 {
 		return nil
 	}
-	for _, h := range action.mutationHosts {
-		if !g.HasBaseline(actor.TaskID, h) {
-			return fmt.Errorf("pre-mutation baseline required for host %s: perform a read-only GET baseline before mutating state", h)
-		}
-	}
-	if acquired, conflictHost, st := g.AcquireMutationLeasesStatus(actor.TaskID, action.mutationHosts, actor.IntentID); !acquired {
+	if acquired, conflictHost, st := g.AcquireMutationLeasesStatus(actor.TaskID, mutationHosts, actor.IntentID); !acquired {
 		return fmt.Errorf(
 			"mutation lease for host %s is held by intent #%d (held %ds, last heartbeat %ds ago, ttl %ds); "+
 				"call lease_status or wait_for_lease (never sleep in Bash), do read-only work on this host, or report blocked if it remains stuck",
@@ -2435,36 +2429,33 @@ func CheckStatefulTool(ctx context.Context, toolName string, input json.RawMessa
 // cannot acquire a host lease before the tool validates batch shape and egress;
 // the tool handler runs CheckStatefulTool after validation and acquires leases.
 func CheckStatefulBaseline(ctx context.Context, toolName string, input json.RawMessage, renderedText string, explicitMethod string) error {
-	if !StatefulGuardEnabled() {
+	g, actor, ok := activeStatefulActor(ctx)
+	if !ok {
 		return nil
 	}
-	g := StatefulGuardFromContext(ctx)
-	actor, ok := StatefulActorFromContext(ctx)
-	if g == nil || !ok {
-		return nil
-	}
+	_, err := requireStatefulBaselines(g, actor, toolName, input, renderedText, explicitMethod)
+	return err
+}
+
+func requireStatefulBaselines(g *StatefulTargetGuard, actor StatefulActor, toolName string, input json.RawMessage, renderedText, explicitMethod string) ([]string, error) {
 	g.Heartbeat(actor.TaskID, actor.IntentID)
 	action, err := classifyHTTPActionDetailed(toolName, input, renderedText, explicitMethod)
 	if err != nil {
-		return fmt.Errorf("cannot verify %s request for stateful execution: %w", toolName, err)
+		return nil, fmt.Errorf("cannot verify %s request for stateful execution: %w", toolName, err)
 	}
 	for _, h := range action.mutationHosts {
 		if !g.HasBaseline(actor.TaskID, h) {
-			return fmt.Errorf("pre-mutation baseline required for host %s: perform a read-only GET baseline before mutating state", h)
+			return nil, fmt.Errorf("pre-mutation baseline required for host %s: perform a read-only GET baseline before mutating state", h)
 		}
 	}
-	return nil
+	return action.mutationHosts, nil
 }
 
 // RecordStatefulReadOnly records a baseline snapshot for each host touched by a
 // completed non-mutating HTTP call, and refreshes the holder's heartbeat.
 func RecordStatefulReadOnly(ctx context.Context, toolName string, input json.RawMessage, renderedText string, explicitMethod string) {
-	if !StatefulGuardEnabled() {
-		return
-	}
-	g := StatefulGuardFromContext(ctx)
-	actor, ok := StatefulActorFromContext(ctx)
-	if g == nil || !ok {
+	g, actor, ok := activeStatefulActor(ctx)
+	if !ok {
 		return
 	}
 	g.Heartbeat(actor.TaskID, actor.IntentID)

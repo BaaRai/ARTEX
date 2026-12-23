@@ -67,7 +67,12 @@ import { isBtwCommand } from "@/lib/side-questions";
 import type { Activity, Agent, ChatAttachment, Conversation, LLMProfile } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-import { chatPageReducer, conversationIsPinned, initChatPageState } from "./_state/chat-page.reducer";
+import {
+  type ComposerDraft,
+  chatPageReducer,
+  conversationIsPinned,
+  initChatPageState,
+} from "./_state/chat-page.reducer";
 import { chatViewReducer, initChatViewState } from "./_state/chat-view.reducer";
 import { draftChatReducer, initialDraftChatState } from "./_state/draft-chat.reducer";
 
@@ -483,15 +488,20 @@ function ChatView({
   agents,
   profiles,
   initial,
+  onDraftChanged,
+  onSendFailed,
+  onAttachmentsUploaded,
   onTitleMaybeChanged,
   onConvUpdated,
 }: {
   conv: Conversation;
   agents: Agent[];
   profiles: LLMProfile[];
-  // pending text + already-uploaded attachments handed off from a draft that
-  // created this conversation via the paperclip (consumed once, on mount).
-  initial?: { input?: string; attachments?: ChatAttachment[] };
+  // Unsent text + already-uploaded attachments to start from (read once, on mount).
+  initial?: ComposerDraft;
+  onDraftChanged: (id: number, draft: ComposerDraft) => void;
+  onSendFailed: (id: number, draft: ComposerDraft) => void;
+  onAttachmentsUploaded: (id: number, attachments: ChatAttachment[]) => void;
   onTitleMaybeChanged: () => void;
   onConvUpdated: () => void;
 }) {
@@ -500,6 +510,10 @@ function ChatView({
   const [state, dispatch] = React.useReducer(chatViewReducer, initial, initChatViewState);
   const { messages, running, historyLoaded, hasMore } = state.transcript;
   const { input, attachments } = state.composer;
+  // Keep the page's draft in step, so reopening restores only what is still unsent.
+  React.useEffect(() => {
+    onDraftChanged(conv.id, { input, attachments });
+  }, [conv.id, input, attachments, onDraftChanged]);
   const sending = state.requests.send.pending;
   const stopping = state.requests.stop.pending;
   const uploading = state.requests.upload.pending;
@@ -720,6 +734,8 @@ function ChatView({
     try {
       const r = await api.chatUpload("session", `conv-${conv.id}`, files);
       dispatch({ type: "attachmentsUploaded", attachments: r.attachments });
+      // also in the page's draft, in case this conversation was left meanwhile
+      onAttachmentsUploaded(conv.id, r.attachments);
     } catch (e) {
       toast.error(t("Upload failed: {error}", { error: (e as Error).message }));
     } finally {
@@ -740,8 +756,10 @@ function ChatView({
       dispatch({ type: "transcriptChanged", patch: { running: true } });
     } catch (e) {
       toast.error(t("Send failed: {error}", { error: (e as Error).message }));
-      // restore so the user doesn't lose their text and attachments
+      // restore so the user doesn't lose their text and attachments, here and in
+      // the page's draft in case this conversation was left meanwhile
       dispatch({ type: "messageSendFailed", input: msg, attachments: atts });
+      onSendFailed(conv.id, { input: msg, attachments: atts });
     } finally {
       dispatch({ type: "request/finished", key: "send" });
     }
@@ -1112,7 +1130,7 @@ export default function ChatPage() {
   // selectionMode gates the multi-select UI: off by default (clean list, no
   // checkboxes); the header "Select" button turns it on, "Done" turns it off and
   // clears the selection.
-  const { selectionMode, selection: selectedConversationIds, bulkDeleteOpen, pendingByConv } = state;
+  const { selectionMode, selection: selectedConversationIds, bulkDeleteOpen, draftByConv } = state;
   const bulkDeleting = state.requests.bulkDelete.pending;
   const selectConversation = React.useCallback(
     (id: number | null) => {
@@ -1120,6 +1138,18 @@ export default function ChatPage() {
     },
     [setSelectedId],
   );
+
+  const saveDraft = React.useCallback((id: number, draft: ComposerDraft) => {
+    dispatch({ type: "draftChanged", id, draft });
+  }, []);
+
+  const keepRejectedDraft = React.useCallback((id: number, draft: ComposerDraft) => {
+    dispatch({ type: "sendFailed", id, draft });
+  }, []);
+
+  const keepUploadedAttachments = React.useCallback((id: number, attachments: ChatAttachment[]) => {
+    dispatch({ type: "attachmentsUploaded", id, attachments });
+  }, []);
 
   const conversationListSeq = React.useRef(0);
   const reloadConvs = React.useCallback(async () => {
@@ -1326,6 +1356,8 @@ export default function ChatPage() {
       void reloadConvs();
     } catch (error) {
       toast.error(t("Bulk delete failed: {error}", { error: (error as Error).message }));
+      // Earlier batches may have succeeded: uncheck those and drop their drafts.
+      for (const id of deleted) dispatch({ type: "conversationDeleted", id });
       void reloadConvs();
     } finally {
       dispatch({ type: "request/finished", key: "bulkDelete" });
@@ -1534,7 +1566,10 @@ export default function ChatPage() {
               conv={selected}
               agents={agents}
               profiles={profiles}
-              initial={pendingByConv[selected.id]}
+              initial={draftByConv[selected.id]}
+              onDraftChanged={saveDraft}
+              onSendFailed={keepRejectedDraft}
+              onAttachmentsUploaded={keepUploadedAttachments}
               onTitleMaybeChanged={reloadConvs}
               onConvUpdated={reloadConvs}
             />

@@ -177,6 +177,16 @@ func DecorateTool(t actool.CoreTool, desc string, schema map[string]any) actool.
 		}
 		schema = repairCoverageSchema(schema)
 	}
+	if t.Name() == "node_detail" {
+		if desc == legacyNodeDetailDescription || desc == legacyNodeDetailDescriptionAssets {
+			desc = t.Description()
+		}
+		schema = repairNodeDetailSchema(schema)
+	}
+	if t.Name() == "get_worker_trace" {
+		desc = traceStepLimit.Replace(desc)
+		schema = repairWorkerTraceSchema(schema)
+	}
 	return &overriddenTool{CoreTool: t, desc: desc, schema: schema}
 }
 

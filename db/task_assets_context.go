@@ -1,11 +1,6 @@
 package db
 
-import (
-	"net/url"
-	"sort"
-	"strconv"
-	"strings"
-)
+import "strconv"
 
 // directTaskContextCTE is the current task plus exactly its explicitly related
 // source tasks. It is deliberately non-recursive.
@@ -173,31 +168,10 @@ func (s *AssetStore) TaskCoverageWithSources(taskID int64) (*Coverage, error) {
 	cov := &Coverage{ByType: []CoverageByType{}}
 	_ = s.db.QueryRow(`WITH `+directTaskContextCTE+`
 SELECT count(*) FROM task_scope ts JOIN context_tasks ctx ON ctx.task_id=ts.task_id`, taskID).Scan(&cov.ScopeRows)
-	rows, err := s.db.Query(`WITH `+contextCoverageCTE+`
+	return s.readCoverage(cov, `WITH `+contextCoverageCTE+`
 SELECT target.type, count(*) AS total,
        count(*) FILTER (WHERE target.id IN (SELECT asset_id FROM tested)) AS tested
 FROM target GROUP BY target.type ORDER BY target.type`, taskID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var byType CoverageByType
-		if err := rows.Scan(&byType.Type, &byType.Total, &byType.Tested); err != nil {
-			return nil, err
-		}
-		cov.ByType = append(cov.ByType, byType)
-		cov.Denominator += byType.Total
-		cov.Tested += byType.Tested
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if cov.Denominator > 0 {
-		pct := float64(cov.Tested) / float64(cov.Denominator)
-		cov.Pct = &pct
-	}
-	return cov, nil
 }
 
 // ListUntestedAssetsWithSources is the direct-source-aware backlog query used
@@ -223,23 +197,11 @@ SELECT count(*) FROM target WHERE target.id NOT IN (SELECT asset_id FROM tested)
 	pageArgs := append(append([]any{}, args...), limit, offset)
 	limitPosition := strconv.Itoa(len(args) + 1)
 	offsetPosition := strconv.Itoa(len(args) + 2)
-	rows, err := s.db.Query(`WITH `+contextCoverageCTE+`
+	out, err := queryList(s.db, scanCoverageAsset, `WITH `+contextCoverageCTE+`
 SELECT target.id, target.type, target.label FROM target
 WHERE target.id NOT IN (SELECT asset_id FROM tested)`+typeFilter+`
 ORDER BY target.id LIMIT $`+limitPosition+` OFFSET $`+offsetPosition, pageArgs...)
-	if err != nil {
-		return nil, total, err
-	}
-	defer rows.Close()
-	out := []CoverageAsset{}
-	for rows.Next() {
-		var asset CoverageAsset
-		if err := rows.Scan(&asset.ID, &asset.Type, &asset.Label); err != nil {
-			return nil, total, err
-		}
-		out = append(out, asset)
-	}
-	return out, total, rows.Err()
+	return out, total, err
 }
 
 // HostsByTaskWithSources resolves exact HTTP host candidates from assets that
@@ -248,7 +210,7 @@ ORDER BY target.id LIMIT $`+limitPosition+` OFFSET $`+offsetPosition, pageArgs..
 // used for destructive task cleanup; HostsByTask intentionally retains that
 // narrower, task-owned behavior.
 func (s *AssetStore) HostsByTaskWithSources(taskID int64) ([]string, error) {
-	rows, err := s.db.Query(`WITH `+directTaskContextCTE+`,
+	return s.queryHosts(`WITH `+directTaskContextCTE+`,
 scope_rows AS (
   SELECT ts.*
   FROM task_scope ts
@@ -300,35 +262,4 @@ WHERE NOT EXISTS (
         JOIN context_tasks tctx ON tctx.task_id=tc.task_id
         WHERE tc.kind='company' AND tc.company_id IS NOT NULL AND tc.approved_by_operator=true
       )`, taskID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	hosts := map[string]struct{}{}
-	add := func(host string) {
-		host = strings.TrimSpace(strings.ToLower(host))
-		if host != "" {
-			hosts[host] = struct{}{}
-		}
-	}
-	for rows.Next() {
-		var domain, ip, rawURL string
-		if err := rows.Scan(&domain, &ip, &rawURL); err != nil {
-			return nil, err
-		}
-		add(domain)
-		add(ip)
-		if parsed, err := url.Parse(rawURL); err == nil {
-			add(parsed.Hostname())
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	out := make([]string, 0, len(hosts))
-	for host := range hosts {
-		out = append(out, host)
-	}
-	sort.Strings(out)
-	return out, nil
 }
