@@ -23,6 +23,9 @@ For context telemetry details, see [LLM context size telemetry](context-telemetr
 - Task activity in PostgreSQL (`activity`) and chat activity
   (`conversation_activities`) can include replies, model reasoning, and tool
   calls and results. Chat activity also stores user messages.
+- The `/btw` side-question feature stores the latest parent context snapshot
+  and any replay summaries in `side_question_sessions`. It stores question and
+  answer text in `side_question_requests`.
 - With experimental noa compression enabled, ARTEX keeps originals under
   `<data-dir>/noa/<session>`. For a standalone chat, the directory is
   `<data-dir>/noa/chat-conv-<id>`.
@@ -59,6 +62,18 @@ records or files.
   remove the chat's `<data-dir>/transcripts/conv-<id>.jsonl` file and matching
   sidechain directory if present. For a task whose files were kept, remove its
   transcript files and directories with the `exp<exploration-id>-` prefix.
+- **Side questions.** Deleting the parent task or standalone chat removes its
+  side-question session and request rows. **Clear history** in the side-question
+  panel removes the question and answer rows and resets the replay summaries.
+  The latest parent context snapshot stays in the session row.
+- **Side-question model-call records.** When recording is enabled, task side
+  questions are included in the task's `llm_records` rows. For standalone chats,
+  the side-question calls use `exp0-btw-<request-id>` as the `session_id` and
+  `0` as the task ID. Before clearing side-question history or deleting the
+  chat, identify its request IDs by joining `side_question_requests` to
+  `side_question_sessions` on `session_key` and filtering by the chat's
+  `conversation_id`. A database operator can then remove `llm_records` rows
+  for those exact session IDs. The `exp0-btw-` prefix is shared by chats.
 - **Noa originals.** Task and chat deletion leave the compression archive on
   disk. Remove the matching session directories under `<data-dir>/noa` to
   remove those copies.
@@ -70,7 +85,8 @@ records or files.
   log rows at startup.
 
 Task archives can include task transcripts, LLM request and response records,
-and usage rows. Previously created archives, database backups, data-directory
-backups, and exported traces can keep their own copies after deletion from the
-live database. See [task archive storage](task-archive-storage.md) and
+usage rows, and both side-question tables. Previously created archives,
+database backups, data-directory backups, and exported traces can keep their
+own copies after deletion from the live database. See
+[task archive storage](task-archive-storage.md) and
 [backup and restore](OPS.md#3-backup-and-restore).
