@@ -280,7 +280,7 @@ test("Arabic browser tags select ar-EG, set the document direction and Intl loca
   for (const tag of ["ar", "ar-EG", "ar-SA", "AR-eg"]) {
     const { api, document } = await load({ languages: [tag] });
     assert.equal(api.locale, "ar-EG");
-    assert.equal(api.intlLocale, "ar-EG");
+    assert.equal(api.intlLocale, "ar-EG-u-nu-latn");
     assert.equal(document.documentElement.lang, "ar-EG");
     assert.equal(document.documentElement.dir, "rtl");
     assert.notEqual(api.t("Language"), "Language");

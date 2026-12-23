@@ -72,7 +72,8 @@ const INTL_LOCALES: Record<Locale, string> = {
   "zh-CN": "zh-CN",
   "zh-TW": "zh-TW",
   vi: "vi-VN",
-  "ar-EG": "ar-EG",
+  // All other numbers in the UI are Latin digits, so dates use them too.
+  "ar-EG": "ar-EG-u-nu-latn",
 };
 
 function detectLocale(): Locale {

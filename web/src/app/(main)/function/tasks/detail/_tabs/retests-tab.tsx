@@ -127,7 +127,7 @@ export function RetestsTab({ taskId }: { taskId: string }) {
                 disabled={page === 1}
                 onClick={() => dispatch({ type: "pagination/pageChanged", page: page - 1 })}
               >
-                <ChevronLeftIcon />
+                <ChevronLeftIcon className="rtl:-scale-x-100" />
               </Button>
               <span className="text-muted-foreground text-xs">
                 {t("Page {page} / {total}", { page, total: Math.ceil(data.total / PAGE_SIZE) })}
@@ -139,7 +139,7 @@ export function RetestsTab({ taskId }: { taskId: string }) {
                 disabled={page * PAGE_SIZE >= data.total}
                 onClick={() => dispatch({ type: "pagination/pageChanged", page: page + 1 })}
               >
-                <ChevronRightIcon />
+                <ChevronRightIcon className="rtl:-scale-x-100" />
               </Button>
             </CardFooter>
           ) : null}
