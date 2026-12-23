@@ -1,6 +1,7 @@
 package intercept
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -226,6 +227,64 @@ func TestTargetReasonUsesNeutralWordingForIndeterminateConnections(t *testing.T)
 				"does not show a direct connection",
 				"no explicit outbound use of this value was identified",
 			)
+		})
+	}
+}
+
+func TestTargetReasonHandlesWrappedNetworkClients(t *testing.T) {
+	target := TargetRequest{Host: "10.0.0.5", Kind: TargetIP, ResolvedIPs: []string{"10.0.0.5"}, Resolver: "literal"}
+	cases := []struct {
+		name     string
+		command  string
+		want     string
+		wantOmit string
+	}{
+		{
+			name:     "timeout dynamic URL",
+			command:  `timeout 10 curl -s "http://10.0.0.5/$P" -H "X-Forwarded-For: 10.0.0.5"`,
+			want:     "Action: Run a shell command that may connect to the flagged target.",
+			wantOmit: "request data, not an explicit connection destination",
+		},
+		{
+			name:     "sudo dynamic URL",
+			command:  `sudo curl -s "http://10.0.0.5/$P" -H "X-Forwarded-For: 10.0.0.5"`,
+			want:     "Action: Run a shell command that may connect to the flagged target.",
+			wantOmit: "request data, not an explicit connection destination",
+		},
+		{
+			name:     "env dynamic URL",
+			command:  `env A=1 curl -s "http://10.0.0.5/$P" -H "X-Forwarded-For: 10.0.0.5"`,
+			want:     "Action: Run a shell command that may connect to the flagged target.",
+			wantOmit: "request data, not an explicit connection destination",
+		},
+		{
+			name:     "ambiguous wrapper option",
+			command:  `sudo --unknown curl -s http://other.test/ -H "X-Forwarded-For: 10.0.0.5"`,
+			want:     "Action: Run a shell command that may connect to the flagged target.",
+			wantOmit: "request data, not an explicit connection destination",
+		},
+		{
+			name:     "literal URL through wrappers",
+			command:  `timeout -k 1 10 sudo -n env -i -u OLD A=1 /usr/bin/time stdbuf -oL nice -n 5 nohup command -p exec curl -s http://10.0.0.5/`,
+			want:     "Destination: 10.0.0.5 (identified from a network-client destination argument).",
+			wantOmit: "Destination: Unknown",
+		},
+		{
+			name:     "wrapped non-network program",
+			command:  `sudo echo -H "X-Forwarded-For: 10.0.0.5"`,
+			want:     "Location: X-Forwarded-For request header; this is request data, not an explicit connection destination",
+			wantOmit: "Action: Run a shell command that may connect to the flagged target.",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			input, err := json.Marshal(map[string]string{"command": tc.command})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := targetReasonForCall(TargetScope{TaskID: "42"}, "Bash", input, target, nil, false)
+			requirePromptLines(t, got, tc.want)
+			requirePromptOmits(t, got, tc.wantOmit)
 		})
 	}
 }

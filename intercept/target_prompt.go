@@ -268,18 +268,14 @@ func shellConnectionDestination(command string, flagged TargetRequest) shellConn
 		if !ok || len(call.Args) == 0 {
 			return true
 		}
-		words := make([]argvWord, 0, len(call.Args))
+		words := make([]callWord, len(call.Args))
 		for i, arg := range call.Args {
-			word, ok := argvWordOf(arg)
-			if !ok || !word.Literal {
-				if i > 0 && recognizedNetworkClient(words[0].Value) {
-					connection.indeterminate = true
-				}
-				return true
-			}
-			words = append(words, word)
+			words[i] = callWordOf(arg)
+			words[i].word = arg
 		}
-		for _, raw := range networkDestinationArgs(words) {
+		destinations, indeterminate := networkDestinationArgs(words)
+		connection.indeterminate = connection.indeterminate || indeterminate
+		for _, raw := range destinations {
 			target, ok := normalizeConnectionArg(raw)
 			if !ok {
 				continue
@@ -316,19 +312,30 @@ func normalizeConnectionArg(raw string) (Target, bool) {
 	return NormalizeTarget(raw)
 }
 
-func networkDestinationArgs(words []argvWord) []string {
-	if len(words) == 0 {
-		return nil
+func networkDestinationArgs(words []callWord) ([]string, bool) {
+	words, indeterminate := unwrapNetworkClient(words)
+	if indeterminate || len(words) == 0 || !words[0].Literal {
+		return nil, indeterminate
 	}
-	program := strings.ToLower(path.Base(words[0].Value))
+	if !recognizedNetworkClient(words[0].Value) {
+		return nil, false
+	}
+	literalWords := make([]argvWord, len(words))
+	for i, word := range words {
+		if !word.Literal {
+			return nil, true
+		}
+		literalWords[i] = argvWord{Value: word.Value, Literal: true}
+	}
+	program := strings.ToLower(path.Base(literalWords[0].Value))
 	switch program {
 	case "curl", "curl.exe":
-		return optionDestinations(words[1:], curlOptions, true)
+		return optionDestinations(literalWords[1:], curlOptions, true), false
 	case "wget", "wget.exe":
-		return optionDestinations(words[1:], wgetOptions, false)
+		return optionDestinations(literalWords[1:], wgetOptions, false), false
 	case "http", "https":
 		methodAllowed := true
-		for _, word := range words[1:] {
+		for _, word := range literalWords[1:] {
 			if strings.HasPrefix(word.Value, "-") {
 				continue
 			}
@@ -341,23 +348,65 @@ func networkDestinationArgs(words []argvWord) []string {
 			// one appears where the URL should be, do not search later data
 			// values for something which merely looks like a destination.
 			if strings.Contains(word.Value, "=") {
-				return nil
+				return nil, false
 			}
 			if strings.Contains(word.Value, ":") && !strings.Contains(word.Value, "://") {
 				if _, ok := normalizeConnectionArg(word.Value); !ok {
-					return nil
+					return nil, false
 				}
 			}
-			return []string{word.Value}
+			return []string{word.Value}, false
 		}
 	case "nc":
-		return firstPositionalAfterShortOptions(words[1:], "iOpPqswXx", "46CDdFhkNnrStUuvZz")
+		return firstPositionalAfterShortOptions(literalWords[1:], "iOpPqswXx", "46CDdFhkNnrStUuvZz"), false
 	case "ncat":
-		return firstPositionalAfterShortOptions(words[1:], "ceimopqswx", "46CdDhkNnrtUuvz")
+		return firstPositionalAfterShortOptions(literalWords[1:], "ceimopqswx", "46CdDhkNnrtUuvz"), false
 	case "ssh":
-		return firstPositionalAfterShortOptions(words[1:], "BbCcDEeFIiJLlmOoPQRSw", "46AaCfGgKkMNnqsTtVvXxYy")
+		return firstPositionalAfterShortOptions(literalWords[1:], "BbCcDEeFIiJLlmOoPQRSw", "46AaCfGgKkMNnqsTtVvXxYy"), false
 	}
-	return nil
+	return nil, false
+}
+
+var networkClientWrappers = map[string]bool{
+	"command": true,
+	"env":     true,
+	"exec":    true,
+	"nice":    true,
+	"nohup":   true,
+	"stdbuf":  true,
+	"sudo":    true,
+	"timeout": true,
+}
+
+// unwrapNetworkClient skips simple command wrappers using the argv matcher's
+// wrapper option tables. More than one possible parse is unsafe for a prompt,
+// so the caller uses neutral connection wording instead of guessing.
+func unwrapNetworkClient(words []callWord) ([]callWord, bool) {
+	wrapped := false
+	for len(words) > 0 {
+		if !words[0].Literal {
+			return words, wrapped
+		}
+		program := strings.ToLower(path.Base(words[0].Value))
+		if program == "time" {
+			if len(words) < 2 || !words[1].Literal || strings.HasPrefix(words[1].Value, "-") {
+				return nil, true
+			}
+			wrapped = true
+			words = words[1:]
+			continue
+		}
+		if !networkClientWrappers[program] {
+			return words, false
+		}
+		wrapped = true
+		candidates, truncated := stripOneWrapperCandidates(program, words[1:])
+		if truncated || len(candidates) != 1 {
+			return nil, true
+		}
+		words = candidates[0]
+	}
+	return nil, wrapped
 }
 
 func isHTTPMethod(value string) bool {
