@@ -55,11 +55,9 @@ func startNaiveWAFServer(t *testing.T, keyword string) *wafTestServer {
 			if err != nil {
 				return
 			}
-			s.wg.Add(1)
-			go func() {
-				defer s.wg.Done()
+			s.wg.Go(func() {
 				s.handle(conn)
-			}()
+			})
 		}
 	}()
 	t.Cleanup(func() {
@@ -77,13 +75,13 @@ func (s *wafTestServer) handle(conn net.Conn) {
 	if err != nil || len(data) == 0 {
 		return
 	}
-	headEnd := bytes.Index(data, []byte("\r\n\r\n"))
-	if headEnd < 0 {
+	before, after, ok := bytes.Cut(data, []byte("\r\n\r\n"))
+	if !ok {
 		_, _ = io.WriteString(conn, wafTestHTTPResponse(400, "Bad Request", "bad request"))
 		return
 	}
-	head := string(data[:headEnd])
-	rawBody := data[headEnd+4:]
+	head := string(before)
+	rawBody := after
 	rec := wafTestRequest{rawBody: append([]byte(nil), rawBody...), headers: map[string]string{}}
 	for i, line := range strings.Split(head, "\r\n") {
 		if i == 0 {

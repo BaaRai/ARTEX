@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"strconv"
 	"strings"
@@ -1632,9 +1633,7 @@ func (s *ExplorationStore) RecordDNSLogOOBTx(
 	}
 
 	payload := make(map[string]any, len(factPayload)+2)
-	for k, v := range factPayload {
-		payload[k] = v
-	}
+	maps.Copy(payload, factPayload)
 	if actID > 0 {
 		payload["provenance"] = "recorded_activity"
 		payload["provenance_activity_id"] = actID

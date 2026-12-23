@@ -53,7 +53,7 @@ func TestTaskPassiveTrafficSignalsReturnsEveryLeadPG(t *testing.T) {
 		t.Fatal(err)
 	}
 	const leads = 14
-	for i := 0; i < leads; i++ {
+	for i := range leads {
 		if err := s.m.traffic.RecordExternal(traffic.ExternalExchange{
 			Method: "GET", URL: fmt.Sprintf("https://app.example.test/export-%c/config.txt", 'a'+i), Status: 200,
 			ResponseHeaders: map[string]string{"Content-Type": "text/plain"},

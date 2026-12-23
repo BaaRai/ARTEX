@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -395,10 +396,7 @@ func jsonValueDiff(prev, curr []byte) ([]string, bool, bool) {
 			if len(la) != len(ra) {
 				addChanged(&out, path+":length")
 			}
-			limit := len(la)
-			if len(ra) < limit {
-				limit = len(ra)
-			}
+			limit := min(len(ra), len(la))
 			if limit > 64 {
 				limit = 64
 				truncated = true
@@ -458,10 +456,8 @@ func addChanged(out *[]string, field string) {
 	if len(field) > 160 {
 		field = field[:160]
 	}
-	for _, existing := range *out {
-		if existing == field {
-			return
-		}
+	if slices.Contains(*out, field) {
+		return
 	}
 	*out = append(*out, field)
 }

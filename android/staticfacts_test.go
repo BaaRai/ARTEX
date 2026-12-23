@@ -409,15 +409,15 @@ func TestMetaDataSecretRule(t *testing.T) {
 func TestStaticFactsCapsAreReported(t *testing.T) {
 	var m strings.Builder
 	m.WriteString(`<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.app">`)
-	for i := 0; i < maxCustomPermissions+3; i++ {
+	for i := range maxCustomPermissions + 3 {
 		fmt.Fprintf(&m, `<permission android:name="com.example.app.P%04d"/>`, i)
 	}
 	m.WriteString(`<application>`)
-	for i := 0; i < maxMetaDataListed+2; i++ {
+	for i := range maxMetaDataListed + 2 {
 		fmt.Fprintf(&m, `<meta-data android:name="com.example.endpoint_%04d" android:value="v"/>`, i)
 	}
 	m.WriteString(`<provider android:name=".Files" android:authorities="com.example.app.files">`)
-	for i := 0; i < maxComponentPathSpecs+1; i++ {
+	for i := range maxComponentPathSpecs + 1 {
 		fmt.Fprintf(&m, `<grant-uri-permission android:path="/p%d"/>`, i)
 	}
 	m.WriteString(`</provider><provider android:name=".Small" android:authorities="com.example.app.small">`)
@@ -425,7 +425,7 @@ func TestStaticFactsCapsAreReported(t *testing.T) {
 
 	var paths strings.Builder
 	paths.WriteString(`<paths>`)
-	for i := 0; i < maxProviderPathItems+1; i++ {
+	for i := range maxProviderPathItems + 1 {
 		fmt.Fprintf(&paths, `<files-path name="n%d" path="d%d/"/>`, i, i)
 	}
 	paths.WriteString(`</paths>`)
@@ -502,14 +502,14 @@ func TestMetaDataRedactsLookalikesAndURLCredentials(t *testing.T) {
 func TestStaticFactsBoundCopiedStrings(t *testing.T) {
 	long := strings.Repeat("a", 30000)
 	paths := &axmlElem{tag: "paths"}
-	for i := 0; i < 120; i++ {
+	for range 120 {
 		paths.kids = append(paths.kids, &axmlElem{tag: "files-path", attrs: []axmlAttr{
 			{name: "name", kind: axmlString, sval: long},
 			{name: "path", kind: axmlString, sval: long},
 		}})
 	}
 	rules := &axmlElem{tag: "full-backup-content"}
-	for i := 0; i < 120; i++ {
+	for range 120 {
 		rules.kids = append(rules.kids, &axmlElem{tag: "exclude", attrs: []axmlAttr{
 			{name: "domain", kind: axmlString, sval: long},
 			{name: "path", kind: axmlString, sval: long},
@@ -520,7 +520,7 @@ func TestStaticFactsBoundCopiedStrings(t *testing.T) {
 		{name: "authorities", kind: axmlString, sval: "com.example.app.files"},
 		{name: "taskAffinity", kind: axmlString, sval: long},
 	}}
-	for i := 0; i < 40; i++ {
+	for range 40 {
 		provider.kids = append(provider.kids, &axmlElem{tag: "grant-uri-permission", attrs: []axmlAttr{
 			{name: "pathPrefix", kind: axmlString, sval: long},
 		}})
@@ -624,17 +624,17 @@ func TestComponentFactsSharedCap(t *testing.T) {
 	var m strings.Builder
 	m.WriteString(`<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.app"><application>`)
 	providers := maxComponentPathSpecsAll/maxComponentPathSpecs + 2
-	for p := 0; p < providers; p++ {
+	for p := range providers {
 		fmt.Fprintf(&m, `<provider android:name=".P%03d" android:authorities="com.example.app.p%03d">`, p, p)
-		for i := 0; i < maxComponentPathSpecs; i++ {
+		for i := range maxComponentPathSpecs {
 			fmt.Fprintf(&m, `<grant-uri-permission android:path="/p%d"/>`, i)
 		}
 		m.WriteString(`</provider>`)
 	}
 	services := maxComponentMetaDataAll/maxComponentMetaData + 2
-	for sv := 0; sv < services; sv++ {
+	for sv := range services {
 		fmt.Fprintf(&m, `<service android:name=".S%03d">`, sv)
-		for i := 0; i < maxComponentMetaData; i++ {
+		for i := range maxComponentMetaData {
 			fmt.Fprintf(&m, `<meta-data android:name="com.example.endpoint_%02d" android:value="v"/>`, i)
 		}
 		m.WriteString(`</service>`)
@@ -1098,7 +1098,7 @@ func TestSigningCertificateCapIsReported(t *testing.T) {
 	plain := zipBytes(t, map[string][]byte{"AndroidManifest.xml": []byte(minimalManifest)})
 	fake := func(n int) [][]byte {
 		var out [][]byte
-		for i := 0; i < n; i++ {
+		for i := range n {
 			out = append(out, []byte(fmt.Sprintf("not a certificate, number %d", i)))
 		}
 		return out
@@ -1149,7 +1149,7 @@ func TestSigningCertificateCapIsReported(t *testing.T) {
 func TestSplitArchiveMergedListsAndMetaData(t *testing.T) {
 	assets := func(prefix string, n int) map[string][]byte {
 		files := map[string][]byte{}
-		for i := 0; i < n; i++ {
+		for i := range n {
 			files[fmt.Sprintf("assets/%s%03d.txt", prefix, i)] = []byte("x")
 		}
 		return files
@@ -1202,7 +1202,7 @@ func TestSplitArchiveMergedListsAndMetaData(t *testing.T) {
 func TestMetaDataWorkBudgetStopsClassification(t *testing.T) {
 	big := strings.Repeat("x", 1<<20)
 	app := &xmlNode{Tag: "application"}
-	for i := 0; i < 2000; i++ {
+	for i := range 2000 {
 		app.Kids = append(app.Kids, &xmlNode{
 			Tag: "meta-data",
 			Attrs: map[string]string{
@@ -1239,7 +1239,7 @@ func TestMetaDataWhitespaceDoesNotBypassBudget(t *testing.T) {
 	hugeName := space + "x"
 	withValue := &xmlNode{Tag: "application"}
 	withName := &xmlNode{Tag: "application"}
-	for i := 0; i < 20; i++ {
+	for i := range 20 {
 		withValue.Kids = append(withValue.Kids, &xmlNode{
 			Tag: "meta-data",
 			Attrs: map[string]string{
@@ -1268,12 +1268,12 @@ func TestMetaDataWhitespaceDoesNotBypassBudget(t *testing.T) {
 func TestSplitMergeEnforcesDocumentCaps(t *testing.T) {
 	member := func(tag string) *Surface {
 		s := &Surface{}
-		for i := 0; i < 30; i++ {
+		for i := range 30 {
 			c := Component{Type: "provider", Name: fmt.Sprintf("%s.P%02d", tag, i)}
-			for j := 0; j < maxComponentPathSpecs; j++ {
+			for j := range maxComponentPathSpecs {
 				c.URIGrantPaths = append(c.URIGrantPaths, PathSpec{Path: fmt.Sprintf("/p%d", j)})
 			}
-			for j := 0; j < maxComponentMetaData; j++ {
+			for j := range maxComponentMetaData {
 				c.MetaData = append(c.MetaData, MetaData{
 					Name:  fmt.Sprintf("com.example.key_%02d_%02d", i, j),
 					Value: "v",
@@ -1281,10 +1281,10 @@ func TestSplitMergeEnforcesDocumentCaps(t *testing.T) {
 			}
 			s.Components = append(s.Components, c)
 		}
-		for i := 0; i < 400; i++ {
+		for i := range 400 {
 			s.CustomPerms = append(s.CustomPerms, CustomPermission{Name: fmt.Sprintf("%s.PERM%03d", tag, i)})
 		}
-		for i := 0; i < 40; i++ {
+		for i := range 40 {
 			s.ProviderPaths = append(s.ProviderPaths, ProviderPathsFile{
 				File: fmt.Sprintf("res/xml/%s_paths_%02d.xml", tag, i),
 			})

@@ -100,10 +100,7 @@ func TestChunkUploadConcurrentOutOfOrderAndRetry(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			start := i * chunkSize
-			end := start + chunkSize
-			if end > len(data) {
-				end = len(data)
-			}
+			end := min(start+chunkSize, len(data))
 			rec := putChunkPart(s, uploadID, i, data[start:end])
 			if rec.Code != http.StatusOK {
 				errs <- fmt.Errorf("chunk %d failed: %d %s", i, rec.Code, rec.Body.String())
@@ -175,7 +172,7 @@ func TestChunkUploadServerConcurrencyBound(t *testing.T) {
 
 	var wg sync.WaitGroup
 	for _, id := range []string{id1, id2} {
-		for i := 0; i < totalChunks; i++ {
+		for i := range totalChunks {
 			wg.Add(1)
 			go func(uid string, idx int) {
 				defer wg.Done()
@@ -411,20 +408,15 @@ func runChunkThroughputBench(t testing.TB, totalBytes, chunkSize, concurrency in
 
 	var next atomic.Int64
 	var wg sync.WaitGroup
-	for w := 0; w < concurrency; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range concurrency {
+		wg.Go(func() {
 			for {
 				idx := int(next.Add(1) - 1)
 				if idx >= initOut.TotalChunks {
 					return
 				}
 				lo := idx * chunkSize
-				hi := lo + chunkSize
-				if hi > len(payload) {
-					hi = len(payload)
-				}
+				hi := min(lo+chunkSize, len(payload))
 				req, _ := http.NewRequest(http.MethodPut, fmt.Sprintf("%s/api/uploads/%s/chunks/%d", ts.URL, initOut.UploadID, idx), bytes.NewReader(payload[lo:hi]))
 				r, err := ts.Client().Do(req)
 				if err != nil {
@@ -438,7 +430,7 @@ func runChunkThroughputBench(t testing.TB, totalBytes, chunkSize, concurrency in
 					return
 				}
 			}
-		}()
+		})
 	}
 	wg.Wait()
 

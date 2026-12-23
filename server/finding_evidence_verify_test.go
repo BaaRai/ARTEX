@@ -232,10 +232,10 @@ func TestExportVerifierSnapshotIdentityMatchesDB(t *testing.T) {
 	}
 	// Every field of the snapshot must be one the verifier knows; otherwise it
 	// would stop recomputing identities for new exports without anyone noticing.
-	typ := reflect.TypeOf(db.TrafficEvidenceSnapshot{})
+	typ := reflect.TypeFor[db.TrafficEvidenceSnapshot]()
 	full := map[string]any{}
-	for i := range typ.NumField() {
-		key, _, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ",")
+	for field := range typ.Fields() {
+		key, _, _ := strings.Cut(field.Tag.Get("json"), ",")
 		full[key] = nil
 	}
 	raw, _ := json.Marshal(full)

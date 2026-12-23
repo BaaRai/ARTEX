@@ -255,8 +255,7 @@ func (r *chatBridgeRunner) step(ctx context.Context, kind string) time.Duration 
 		if errors.Is(err, context.Canceled) {
 			return 0 // Reload interrupted the poll: re-read the row at once
 		}
-		var ra *chatbridge.RetryAfterError
-		if errors.As(err, &ra) {
+		if ra, ok := errors.AsType[*chatbridge.RetryAfterError](err); ok {
 			r.fail(kind, err)
 			// The wait comes from the server. Cap it so a broken or hostile
 			// API address cannot park the bridge for hours; polling early

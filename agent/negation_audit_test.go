@@ -243,11 +243,11 @@ func TestAuditNegationClaimConcurrentSafety(t *testing.T) {
 	}
 
 	var wg sync.WaitGroup
-	for i := 0; i < 16; i++ {
+	for i := range 16 {
 		wg.Add(1)
 		go func(worker int) {
 			defer wg.Done()
-			for j := 0; j < 25; j++ {
+			for j := range 25 {
 				text := inputs[(worker+j)%len(inputs)]
 				res := AuditNegationClaim(text)
 				if (worker+j)%len(inputs) < 4 && !res.Overbroad {

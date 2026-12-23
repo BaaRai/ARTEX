@@ -380,9 +380,7 @@ func TestPrincipalPerRequestConcurrent(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range 200 {
 		id := []int64{f.artex.ID, f.alice.ID}[i%2]
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			if i%50 == 0 {
 				s.sessCache.revokedAll() // forces fresh reads in between
 			}
@@ -392,7 +390,7 @@ func TestPrincipalPerRequestConcurrent(t *testing.T) {
 			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.ID != id {
 				t.Errorf("request %d: status %d body=%s, want user %d", i, w.Code, w.Body.String(), id)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 }

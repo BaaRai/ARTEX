@@ -99,7 +99,7 @@ func CallbackPath(rawURL string) bool {
 	if err != nil {
 		return false
 	}
-	for _, part := range strings.Split(strings.ToLower(u.Path), "/") {
+	for part := range strings.SplitSeq(strings.ToLower(u.Path), "/") {
 		switch part {
 		case "callback", "callbacks", "beacon", "telemetry":
 			return true

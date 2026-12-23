@@ -484,12 +484,12 @@ func redactURLUserinfo(raw string) string {
 	// ends at the first '@' of the authority, and it is one only when the colon
 	// before it is not a port: a colon followed by digits and then '/', '?' or
 	// '@' belongs to the host.
-	if at := strings.IndexByte(rest, '@'); at >= 0 {
-		prefix := rest[:at]
+	if before, after, ok := strings.Cut(rest, "@"); ok {
+		prefix := before
 		if colon := strings.IndexByte(prefix, ':'); colon >= 0 &&
 			!strings.ContainsAny(prefix[:colon], "/?#[") &&
 			!isPortColon(prefix[colon+1:]) {
-			return s[:schemeEnd+3] + stripUserinfo(rest[at+1:])
+			return s[:schemeEnd+3] + stripUserinfo(after)
 		}
 	}
 	return s

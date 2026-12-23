@@ -310,7 +310,7 @@ func NewEgressPolicy(taskID string, domains, cidrs []string, logger *EgressLogge
 // ParseCSV splits a comma-separated environment value into trimmed non-empty items.
 func ParseCSV(raw string) []string {
 	var out []string
-	for _, part := range strings.Split(raw, ",") {
+	for part := range strings.SplitSeq(raw, ",") {
 		part = strings.TrimSpace(part)
 		if part != "" {
 			out = append(out, part)

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -117,7 +118,7 @@ func ExportEgressGuardScope(pg *db.DB, taskIDs []int64) (EgressGuardScope, error
 			}
 		}
 	}
-	sort.Slice(out.TaskIDs, func(i, j int) bool { return out.TaskIDs[i] < out.TaskIDs[j] })
+	slices.Sort(out.TaskIDs)
 	sort.Strings(out.Domains)
 	sort.Strings(out.CIDRs)
 	sort.Strings(out.Skipped)

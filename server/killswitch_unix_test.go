@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -31,7 +32,7 @@ func readRecordedPIDs(path string) []int {
 	}
 	var pids []int
 	seen := map[int]bool{}
-	for _, f := range strings.Fields(string(raw)) {
+	for f := range strings.FieldsSeq(string(raw)) {
 		p, err := strconv.Atoi(f)
 		if err == nil && p > 1 && !seen[p] {
 			seen[p] = true
@@ -74,13 +75,7 @@ func assertAllPIDsDeadWithin(t *testing.T, pids []int, limit time.Duration) time
 	start := time.Now()
 	deadline := start.Add(limit)
 	for time.Now().Before(deadline) {
-		alive := false
-		for _, pid := range pids {
-			if pidAlive(pid) {
-				alive = true
-				break
-			}
-		}
+		alive := slices.ContainsFunc(pids, pidAlive)
 		if !alive {
 			return time.Since(start)
 		}

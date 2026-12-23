@@ -120,7 +120,7 @@ func TestConsoleCSPImgSrc(t *testing.T) {
 		handler.ServeHTTP(res, httptest.NewRequest(http.MethodGet, path, nil))
 		csp := res.Result().Header.Get("Content-Security-Policy")
 		directives := map[string]string{}
-		for _, d := range strings.Split(csp, ";") {
+		for d := range strings.SplitSeq(csp, ";") {
 			d = strings.TrimSpace(d)
 			name, _, _ := strings.Cut(d, " ")
 			directives[name] = d

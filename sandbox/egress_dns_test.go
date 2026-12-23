@@ -51,8 +51,7 @@ func TestEgressProxyReportsDNSFailureApartFromScopeRefusal(t *testing.T) {
 	l.Close()
 
 	ep := NewEgressProxy(pol)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	httpLn, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -117,7 +116,7 @@ func TestEgressProxyReportsDNSFailureApartFromScopeRefusal(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := map[string]string{}
-	for _, line := range bytes.Split(raw, []byte{'\n'}) {
+	for line := range bytes.SplitSeq(raw, []byte{'\n'}) {
 		var e EgressLogEntry
 		if json.Unmarshal(line, &e) == nil && e.Host != "" {
 			got[e.Host] = e.Decision

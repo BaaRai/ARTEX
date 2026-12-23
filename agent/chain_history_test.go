@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -41,9 +42,7 @@ func TestChainClosedNegativeIsNotOfferedAgain(t *testing.T) {
 	fact := func(id int64, p map[string]any) *db.Node { return makeTestNode(t, id, db.KindFact, "confirmed", p) }
 	negative := func(extra map[string]any) *db.Node {
 		p := map[string]any{"summary": "no FILE privilege, no stacked query", "outcome": "negative", "source": factSourceToolOutput}
-		for k, v := range extra {
-			p[k] = v
-		}
+		maps.Copy(p, extra)
 		return fact(30, p)
 	}
 	for name, tc := range map[string]struct {
@@ -85,7 +84,7 @@ func TestClosedChainsDoNotUseUpTheCap(t *testing.T) {
 	var findings, intents []*db.Node
 	facts := []*db.Node{}
 	yields := map[int64][]int64{}
-	for i := int64(0); i < maxUnlockedChains+2; i++ {
+	for i := range int64(maxUnlockedChains + 2) {
 		host := fmt.Sprintf("h%d.example.test", i)
 		findings = append(findings, makeTestNode(t, 10+i, db.KindFinding, "confirmed", map[string]any{"vulnclass": "sqli", "summary": "confirmed on https://" + host + "/"}))
 		if i < maxUnlockedChains {

@@ -23,7 +23,7 @@ func TestRenderPassiveSignalsFramingCapAndDelta(t *testing.T) {
 			Detail: "missing HttpOnly", Count: 1, SampleID: "ex-low",
 		},
 	}
-	for i := 0; i < 12; i++ {
+	for i := range 12 {
 		signals = append(signals, PassiveSignalSummary{
 			Host: "app.example.test", Severity: "medium", Kind: "reflected_param",
 			Method: "GET", Template: fmt.Sprintf("/route/%d", i), Param: "q",

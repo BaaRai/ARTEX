@@ -213,11 +213,9 @@ func (s *Server) releaseFinishedTaskSandbox(taskID string) {
 	if baseCtx == nil {
 		baseCtx = context.Background()
 	}
-	s.conversationWG.Add(1)
-	go func() {
-		defer s.conversationWG.Done()
+	s.conversationWG.Go(func() {
 		s.releaseTaskSandboxWhenQuiet(baseCtx, taskID)
-	}()
+	})
 }
 
 func (s *Server) releaseTaskSandboxWhenQuiet(ctx context.Context, taskID string) {
@@ -466,9 +464,7 @@ func (s *Server) startStaleSandboxReap() {
 	if baseCtx == nil {
 		baseCtx = context.Background()
 	}
-	s.conversationWG.Add(1)
-	go func() {
-		defer s.conversationWG.Done()
+	s.conversationWG.Go(func() {
 		s.reapStaleSandboxes(baseCtx)
 		if baseCtx.Done() == nil {
 			return // A periodic loop without cancellation would block shutdown.
@@ -487,7 +483,7 @@ func (s *Server) startStaleSandboxReap() {
 				s.reapStaleSandboxes(baseCtx)
 			}
 		}
-	}()
+	})
 }
 
 func (s *Server) reapStaleSandboxes(ctx context.Context) {
@@ -497,11 +493,8 @@ func (s *Server) reapStaleSandboxes(ctx context.Context) {
 	}
 	var health sandbox.HealthResponse
 	var herr error
-	attempts := staleSandboxHealthAttempts
-	if attempts < 1 {
-		attempts = 1
-	}
-	for i := 0; i < attempts; i++ {
+	attempts := max(staleSandboxHealthAttempts, 1)
+	for i := range attempts {
 		if ctx.Err() != nil {
 			return
 		}

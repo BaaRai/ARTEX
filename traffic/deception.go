@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -253,7 +254,7 @@ func deceptionWalkHTML(n *html.Node, ctx deceptionHTMLContext, add func(string, 
 }
 
 func deceptionUnrenderedLinkRel(rel string) bool {
-	for _, f := range strings.Fields(strings.ToLower(strings.TrimSpace(rel))) {
+	for f := range strings.FieldsSeq(strings.ToLower(strings.TrimSpace(rel))) {
 		if deceptionUnrenderedLinkRels[f] {
 			return true
 		}
@@ -526,9 +527,7 @@ func analyzeDeception(records []deceptionRecord) deceptionAnalysis {
 				}
 			}
 		}
-		for p, reason := range quar {
-			res.Quarantined[p] = reason
-		}
+		maps.Copy(res.Quarantined, quar)
 		res.Signals = append(res.Signals, sigs...)
 	}
 	sort.SliceStable(res.Signals, func(i, j int) bool {
@@ -699,10 +698,7 @@ func analyzeDeceptionGroup(records []deceptionRecord) (map[string]RouteProvenanc
 	if baseline < 5 {
 		return prov, quar, nil
 	}
-	threshold := (baseline + 1) / 2
-	if threshold < 2 {
-		threshold = 2
-	}
+	threshold := max((baseline+1)/2, 2)
 	var fingerprint []string
 	for _, name := range decoyFingerprintHeaders {
 		if hdrCount[name] >= threshold {

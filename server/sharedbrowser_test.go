@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -236,12 +237,7 @@ func TestSharedBrowserHeadedMode(t *testing.T) {
 	headless := sharedBrowserArgs(profile, "http://127.0.0.1:8788", "spki", "linux", false)
 	headed := sharedBrowserArgs(profile, "http://127.0.0.1:8788", "spki", "linux", true)
 	has := func(args []string, want string) bool {
-		for _, a := range args {
-			if a == want {
-				return true
-			}
-		}
-		return false
+		return slices.Contains(args, want)
 	}
 	if !has(headless, "--headless=new") {
 		t.Fatalf("default mode must stay headless: %v", headless)

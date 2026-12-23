@@ -25,8 +25,7 @@ func TestDecodeCapsBody(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/", body)
 	var v map[string]string
 	err := decode(w, r, &v)
-	var tooLarge *http.MaxBytesError
-	if !errors.As(err, &tooLarge) {
+	if _, ok := errors.AsType[*http.MaxBytesError](err); !ok {
 		t.Fatalf("err=%v, want the body cap", err)
 	}
 }

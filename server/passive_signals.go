@@ -51,10 +51,7 @@ func (s *Server) taskPassiveTrafficSignals(taskID int64) []agent.PassiveSignalSu
 	if len(targets) == 0 {
 		return nil
 	}
-	perHost := passiveSignalTotalBudget / time.Duration(len(targets))
-	if perHost < passiveSignalMinPerHostSlice {
-		perHost = passiveSignalMinPerHostSlice
-	}
+	perHost := max(passiveSignalTotalBudget/time.Duration(len(targets)), passiveSignalMinPerHostSlice)
 	totalDeadline := time.Now().Add(passiveSignalTotalBudget)
 
 	byKey := make(map[string]agent.PassiveSignalSummary)
@@ -63,10 +60,7 @@ func (s *Server) taskPassiveTrafficSignals(taskID int64) []agent.PassiveSignalSu
 		if remaining <= 0 {
 			break
 		}
-		slice := perHost
-		if slice > remaining {
-			slice = remaining
-		}
+		slice := min(perHost, remaining)
 		ctx, cancel := context.WithTimeout(context.Background(), slice)
 		rep, err := s.m.traffic.SignalsForTaskWithUnowned(ctx, traffic.SignalOptions{
 			Host:              tgt.Host,

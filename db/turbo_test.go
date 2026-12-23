@@ -893,7 +893,7 @@ func TestDeleteConversationConcurrentWithResolveTargetRequestTurbo(t *testing.T)
 	}
 	defer d.Close()
 
-	for i := 0; i < 15; i++ {
+	for i := range 15 {
 		conv, err := d.CreateConversation("auto", fmt.Sprintf("race-conv-%d", i), nil)
 		if err != nil {
 			t.Fatal(err)
@@ -1397,7 +1397,7 @@ func TestTurboWritersOnLegacyTwinsDoNotDeadlock(t *testing.T) {
 	}
 	defer d.Close()
 
-	for round := 0; round < 5; round++ {
+	for round := range 5 {
 		task, err := d.CreateTaskWithOptions(fmt.Sprintf("twin pairs %d", round), "goal", TaskCreateOptions{Turbo: true})
 		if err != nil {
 			t.Fatal(err)

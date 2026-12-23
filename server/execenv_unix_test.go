@@ -4,6 +4,7 @@ package server
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -58,12 +59,7 @@ func TestSharedBrowserHeadedEnvKeepsDisplay(t *testing.T) {
 	t.Setenv("XAUTHORITY", "/home/operator/.Xauthority")
 	t.Setenv("ARTEX_ISOLATION_CANARY", "canary")
 	has := func(env []string, want string) bool {
-		for _, kv := range env {
-			if kv == want {
-				return true
-			}
-		}
-		return false
+		return slices.Contains(env, want)
 	}
 	priv := ExecPrivilege{Enabled: true, UID: 10001, GID: 10001}
 	headed := sharedBrowserProcessEnv(priv, true)

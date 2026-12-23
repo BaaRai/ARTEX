@@ -175,7 +175,7 @@ func TestOpenCalibratedCARace(t *testing.T) {
 		aLanded, aLeaked, aRefused := 0, 0, 0
 		for _, ms := range delays {
 			delay := ms * time.Millisecond
-			for i := 0; i < reps; i++ {
+			for range reps {
 				r := runCARace(t, a, delay)
 				total++
 				if r.plantedAt > 0 && r.plantErr == nil && r.plantedAt < r.openTook {

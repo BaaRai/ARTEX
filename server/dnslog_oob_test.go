@@ -163,7 +163,7 @@ func TestDNSLogBackgroundPollBuffersForManualPollAndDedupes(t *testing.T) {
 	if alloc.Target != "https://api.example.com/webhooks" || alloc.Param != "callback_url" || alloc.PayloadClass != "ssrf" {
 		t.Fatalf("unexpected allocation attribution: %+v", alloc)
 	}
-	uid := strings.SplitN(alloc.Domain, ".", 2)[0]
+	uid, _, _ := strings.Cut(alloc.Domain, ".")
 
 	// Two identical DNS A retries + one HTTP hit + one foreign unique-id (must be ignored).
 	stub.enqueue(alloc.ID, map[string]any{
@@ -261,7 +261,7 @@ func TestDNSLogOOBWakesActiveTaskPlannerAndSkipsPausedTasks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	uidActive := strings.SplitN(allocActive.Domain, ".", 2)[0]
+	uidActive, _, _ := strings.Cut(allocActive.Domain, ".")
 	stub.enqueue(allocActive.ID, map[string]any{
 		"protocol":       "http",
 		"unique-id":      uidActive,
@@ -270,7 +270,7 @@ func TestDNSLogOOBWakesActiveTaskPlannerAndSkipsPausedTasks(t *testing.T) {
 		"timestamp":      "2026-12-14T18:05:00Z",
 		"raw-request":    "GET /xxe-probe HTTP/1.1\r\nHost: " + allocActive.Domain,
 	})
-	uidPaused := strings.SplitN(allocPaused.Domain, ".", 2)[0]
+	uidPaused, _, _ := strings.Cut(allocPaused.Domain, ".")
 	stub.enqueue(allocPaused.ID, map[string]any{
 		"protocol":       "dns",
 		"unique-id":      uidPaused,
@@ -327,7 +327,7 @@ func TestDNSLogOOBDedupeUsesFullIDAndStripsNULBytes(t *testing.T) {
 	if strings.Contains(alloc.Target, "\x00") || strings.Contains(alloc.Param, "\x00") {
 		t.Fatalf("attribution retained NUL bytes: %+v", alloc)
 	}
-	uid := strings.SplitN(alloc.Domain, ".", 2)[0]
+	uid, _, _ := strings.Cut(alloc.Domain, ".")
 
 	// Two DNS hits from the SAME resolver with DIFFERENT full-id prefixes must both surface.
 	stub.enqueue(alloc.ID, map[string]any{
@@ -401,7 +401,7 @@ func TestDNSLogOOBRecordsFactAndWakesPlannerPG(t *testing.T) {
 	if err := json.Unmarshal([]byte(res.Flatten()), &alloc); err != nil {
 		t.Fatal(err)
 	}
-	uid := strings.SplitN(alloc.Domain, ".", 2)[0]
+	uid, _, _ := strings.Cut(alloc.Domain, ".")
 	stub.enqueue(alloc.ID, map[string]any{
 		"protocol":       "dns",
 		"unique-id":      uid,
@@ -626,7 +626,7 @@ func TestDNSLogOOBSkipsPausedAndDeletedTasksAfterPoll(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		uid := strings.SplitN(alloc.Domain, ".", 2)[0]
+		uid, _, _ := strings.Cut(alloc.Domain, ".")
 		stub.enqueue(alloc.ID, map[string]any{
 			"protocol": "dns", "unique-id": uid, "remote-address": "198.51.100.12",
 		})
@@ -672,7 +672,7 @@ func TestDNSLogOOBSkipsPausedAndDeletedTasksAfterPoll(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		uid := strings.SplitN(alloc.Domain, ".", 2)[0]
+		uid, _, _ := strings.Cut(alloc.Domain, ".")
 		stub.enqueue(alloc.ID, map[string]any{
 			"protocol": "http", "unique-id": uid, "remote-address": "198.51.100.13",
 		})
@@ -718,7 +718,7 @@ func TestDNSLogOOBSkipsPausedAndDeletedTasksAfterPoll(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		uid := strings.SplitN(alloc.Domain, ".", 2)[0]
+		uid, _, _ := strings.Cut(alloc.Domain, ".")
 		stub.enqueue(alloc.ID, map[string]any{
 			"protocol": "dns", "unique-id": uid, "remote-address": "198.51.100.14",
 		})
@@ -774,7 +774,7 @@ func TestDNSLogOOBMidPollPauseAndDeleteBlockPGWrites(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			uid := strings.SplitN(alloc.Domain, ".", 2)[0]
+			uid, _, _ := strings.Cut(alloc.Domain, ".")
 			stub.enqueue(alloc.ID, map[string]any{
 				"protocol": "dns", "unique-id": uid, "remote-address": "198.51.100.66",
 			})
@@ -1131,7 +1131,7 @@ func TestDNSLogOOBActivityRejectedByAuthoritativeProvenanceChecksPG(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	uid := strings.SplitN(alloc.Domain, ".", 2)[0]
+	uid, _, _ := strings.Cut(alloc.Domain, ".")
 	planted := "FLAG{planted_by_external_oob_callback_1479}"
 	stub.enqueue(alloc.ID, map[string]any{
 		"protocol":       "http",
@@ -1278,7 +1278,7 @@ func TestDNSLogOOBOwnerAttributionMismatchRefusesAllWritesPG(t *testing.T) {
 	stub.mu.Lock()
 	stub.pubKeys[mismatchedID] = &key.PublicKey
 	stub.mu.Unlock()
-	uid := strings.SplitN(mismatchedDomain, ".", 2)[0]
+	uid, _, _ := strings.Cut(mismatchedDomain, ".")
 	rawEv, _ := json.Marshal(map[string]any{
 		"protocol":       "dns",
 		"unique-id":      uid,

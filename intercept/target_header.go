@@ -34,7 +34,7 @@ type headerOptionSet struct {
 
 func nameSetOf(names string) map[string]bool {
 	out := map[string]bool{}
-	for _, name := range strings.Fields(names) {
+	for name := range strings.FieldsSeq(names) {
 		out[name] = true
 	}
 	return out

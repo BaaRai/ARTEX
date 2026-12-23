@@ -55,9 +55,7 @@ func (s *Server) startDNSLogWatcher() {
 		return
 	}
 	serviceCtx := s.ctx
-	s.dnslogWG.Add(1)
-	go func() {
-		defer s.dnslogWG.Done()
+	s.dnslogWG.Go(func() {
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
@@ -68,7 +66,7 @@ func (s *Server) startDNSLogWatcher() {
 				s.pollDNSLogOnce(serviceCtx)
 			}
 		}
-	}()
+	})
 }
 
 func (s *Server) dnslogTaskActive(t *Task) bool {

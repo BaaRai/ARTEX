@@ -499,10 +499,7 @@ WHERE NOT EXISTS (
 	if capacity <= 0 {
 		return 0, true, tx.Commit()
 	}
-	candidateCount := missing
-	if candidateCount > capacity {
-		candidateCount = capacity
-	}
+	candidateCount := min(missing, capacity)
 	res, err := tx.Exec(`
 WITH candidates AS (
     SELECT sf.surface, sf.vector, sf.requires_device, ra.risk_area, sf.asset_id, sf.s_ord, ra.r_ord

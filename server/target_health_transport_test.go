@@ -48,7 +48,7 @@ func TestTargetHealthEgressAuditFeedsTransportHealth(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		entry := sandbox.EgressLogEntry{
 			TaskID: "7", TS: now.Add(time.Duration(i) * time.Second).Format(time.RFC3339Nano),
 			Host: "10.0.0.5", Port: 43300, ResolvedIP: "10.0.0.5",
@@ -96,7 +96,7 @@ func TestTargetHealthEscalationCallsUnreachableHandler(t *testing.T) {
 		URL: "https://10.0.0.5:43300/login", Host: "10.0.0.5:43300", Template: "/login", Status: 200,
 		RespHeader: map[string][]string{"Content-Type": {"text/html"}}, At: base,
 	})
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		l.observedTransport(traffic.Observed{
 			ID: fmt.Sprintf("1700000000-%04d", 720+i), TaskID: "7", Method: "GET",
 			URL: "https://10.0.0.5:43300/login", Host: "10.0.0.5:43300", Template: "/login",
@@ -109,7 +109,7 @@ func TestTargetHealthEscalationCallsUnreachableHandler(t *testing.T) {
 	}
 	// Escalation needs 15s of real clock time after the warning and then 10
 	// failures in a 15s window.
-	for i := 0; i < 10; i++ {
+	for i := range 10 {
 		l.observedTransport(traffic.Observed{
 			ID: fmt.Sprintf("1700000000-%04d", 740+i), TaskID: "7", Method: "GET",
 			URL: "https://10.0.0.5:43300/login", Host: "10.0.0.5:43300", Template: "/login",
@@ -131,7 +131,7 @@ func escalatedTargetHealth(t *testing.T, host string, base time.Time) (*traffic.
 	t.Helper()
 	tr := traffic.NewTargetHealthTracker()
 	tr.Observe(traffic.TargetHealthSample{TaskID: "7", Host: host, StatusCode: 200, At: base})
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		tr.ObserveTransport(traffic.TargetHealthSample{
 			TaskID: "7", Host: host, StatusCode: 502, ExchangeID: fmt.Sprintf("w%d", i),
 			Transport: true, Source: "proxy", At: base.Add(time.Duration(i+1) * time.Second),
@@ -139,7 +139,7 @@ func escalatedTargetHealth(t *testing.T, host string, base time.Time) (*traffic.
 	}
 	var ev traffic.TargetHealthEvent
 	var warn bool
-	for i := 0; i < 10; i++ {
+	for i := range 10 {
 		ev, warn = tr.ObserveTransport(traffic.TargetHealthSample{
 			TaskID: "7", Host: host, StatusCode: 502, ExchangeID: fmt.Sprintf("e%d", i),
 			Transport: true, Source: "proxy", At: base.Add(time.Duration(30+i) * time.Second),
@@ -169,11 +169,11 @@ func TestShouldPauseForTargetHealthUsesProbeAndHealthySibling(t *testing.T) {
 	tr2 := traffic.NewTargetHealthTracker()
 	tr2.Observe(traffic.TargetHealthSample{TaskID: "7", Host: host, StatusCode: 200, At: base})
 	tr2.Observe(traffic.TargetHealthSample{TaskID: "7", Host: "other.example.test:443", StatusCode: 200, At: base})
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		tr2.ObserveTransport(traffic.TargetHealthSample{TaskID: "7", Host: host, StatusCode: 502, ExchangeID: fmt.Sprintf("w%d", i), Transport: true, Source: "proxy", At: base.Add(time.Duration(i+1) * time.Second)})
 	}
 	var ev2 traffic.TargetHealthEvent
-	for i := 0; i < 10; i++ {
+	for i := range 10 {
 		ev2, _ = tr2.ObserveTransport(traffic.TargetHealthSample{TaskID: "7", Host: host, StatusCode: 502, ExchangeID: fmt.Sprintf("e%d", i), Transport: true, Source: "proxy", At: base.Add(time.Duration(30+i) * time.Second)})
 	}
 	s2 := &Server{m: &Manager{stagnation: &stagnationLink{health: tr2}}, targetHealthProbe: func(context.Context, string, string, string) bool { return false }}
@@ -185,7 +185,7 @@ func TestShouldPauseForTargetHealthUsesProbeAndHealthySibling(t *testing.T) {
 	}
 	// Deferring to a healthy sibling re-arms host A's escalation, so ten later
 	// qualifying failures can trigger another pause decision.
-	for i := 0; i < 9; i++ {
+	for i := range 9 {
 		if ev, warn := tr2.ObserveTransport(traffic.TargetHealthSample{TaskID: "7", Host: host, StatusCode: 502, ExchangeID: fmt.Sprintf("again-%d", i), Transport: true, Source: "proxy", At: base.Add(time.Duration(50+i) * time.Second)}); warn {
 			t.Fatalf("sibling-reset escalation fired early: %+v", ev)
 		}
@@ -230,7 +230,7 @@ func TestTargetHealthEgressAuditReadsNewTasksFromZero(t *testing.T) {
 		t.Fatal(err)
 	}
 	base := time.Now().UTC().Add(-10 * time.Second)
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		entry := sandbox.EgressLogEntry{
 			TaskID: "8", TS: base.Add(time.Duration(i) * time.Second).Format(time.RFC3339Nano),
 			Host: "10.0.0.6", Port: 43300, ResolvedIP: "10.0.0.6",

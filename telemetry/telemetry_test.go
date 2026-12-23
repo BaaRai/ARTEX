@@ -148,7 +148,7 @@ func TestInitUnreachableEndpointDoesNotBlock(t *testing.T) {
 		t.Fatalf("Init: %v", err)
 	}
 	start := time.Now()
-	for i := 0; i < 100; i++ {
+	for range 100 {
 		_, span := Tracer().Start(context.Background(), "probe")
 		span.End()
 	}

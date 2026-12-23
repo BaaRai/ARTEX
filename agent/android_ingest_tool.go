@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -50,8 +51,8 @@ func androidValidSHA256(s string) bool {
 func androidComponentSurface(pkg, component string) string {
 	name := strings.TrimSpace(component)
 	rel := name
-	if strings.HasPrefix(name, pkg+".") {
-		rel = "." + strings.TrimPrefix(name, pkg+".")
+	if after, ok := strings.CutPrefix(name, pkg+"."); ok {
+		rel = "." + after
 	}
 	if rel == "" {
 		rel = name
@@ -226,13 +227,7 @@ func androidSurfaceCells(s *android.Surface, pkg string, appAssetID int64, calle
 		}) {
 			break
 		}
-		hasData := false
-		for _, f := range c.IntentFilters {
-			if androidIntentFilterHasData(f) {
-				hasData = true
-				break
-			}
-		}
+		hasData := slices.ContainsFunc(c.IntentFilters, androidIntentFilterHasData)
 		if hasData {
 			if !add(db.AndroidFrontierCell{
 				Surface:        surface,

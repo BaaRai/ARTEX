@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -464,8 +465,7 @@ func (s *Server) chunkUploadPut(w http.ResponseWriter, r *http.Request) {
 	closeErr := out.Close()
 	if copyErr != nil {
 		_ = root.Remove(tmpRel)
-		var maxErr *http.MaxBytesError
-		if errors.As(copyErr, &maxErr) {
+		if _, ok := errors.AsType[*http.MaxBytesError](copyErr); ok {
 			writeErr(w, http.StatusRequestEntityTooLarge, "chunk exceeds expected size")
 			return
 		}
@@ -531,9 +531,7 @@ func (s *Server) chunkUploadStatus(w http.ResponseWriter, r *http.Request) {
 				"completed": rc.completed,
 				"cancelled": rc.cancelled,
 			}
-			for k, v := range rc.payload {
-				resp[k] = v
-			}
+			maps.Copy(resp, rc.payload)
 			writeJSON(w, http.StatusOK, resp)
 			return
 		}
@@ -701,7 +699,7 @@ func (s *Server) chunkUploadComplete(w http.ResponseWriter, r *http.Request) {
 
 		mgr.placeMu.Lock()
 		var relDest, finalName string
-		for attempt := 0; attempt < 16; attempt++ {
+		for range 16 {
 			relDest, finalName, err = uniqueRootUploadPath(root, relUploads, sess.filename)
 			if err != nil {
 				break

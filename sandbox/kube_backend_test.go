@@ -578,15 +578,13 @@ func TestKubeStaleKillSparesNewWorker(t *testing.T) {
 	// Concurrent Kill and Exec on one task (run with -race).
 	var wg sync.WaitGroup
 	for i := range 6 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			if i%2 == 0 {
 				_ = b.Kill(ctx, "t1")
 			} else if _, err := b.Exec(ctx, "t1", execReq("true")); err != nil {
 				t.Error(err)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 }
@@ -908,12 +906,7 @@ func TestKubeProbePolicyRefusalIsACommandFailure(t *testing.T) {
 }
 
 func containsString(list []string, want string) bool {
-	for _, got := range list {
-		if got == want {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(list, want)
 }
 
 // TestKubeProbeFailsFastOnImageIncompatibility pins the image-level permanent

@@ -234,10 +234,10 @@ func TestDNSLogConnectionTestReleasesQuota(t *testing.T) {
 			// Leave only one slot. Leaking a single probe would block the next probe
 			// and real allocations; existing task allocations must remain untouched.
 			s.dnslogService.sessions = make(map[string]*dnslogSession)
-			for i := 0; i < dnslogMaxSessions-1; i++ {
+			for i := range dnslogMaxSessions - 1 {
 				s.dnslogService.sessions[fmt.Sprint(i)] = &dnslogSession{owner: "task:17", expires: time.Now().Add(time.Hour)}
 			}
-			for attempt := 0; attempt < 3; attempt++ {
+			for attempt := range 3 {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				deregistered := 0
@@ -280,7 +280,7 @@ func TestDNSLogConnectionTestReleasesQuota(t *testing.T) {
 				if len(s.dnslogService.sessions) != dnslogMaxSessions-1 {
 					t.Fatalf("probe %d leaked a quota slot", attempt)
 				}
-				for i := 0; i < dnslogMaxSessions-1; i++ {
+				for i := range dnslogMaxSessions - 1 {
 					if s.dnslogService.sessions[fmt.Sprint(i)] == nil {
 						t.Fatal("removed an existing task allocation")
 					}
@@ -342,7 +342,7 @@ func TestDNSLogConfigurationChangeReleasesQuotas(t *testing.T) {
 				t.Fatal(w.Body.String())
 			}
 			owner := "task:1"
-			for i := 0; i < limit; i++ {
+			for i := range limit {
 				if limit == dnslogMaxSessions {
 					owner = fmt.Sprintf("task:%d", i)
 				}

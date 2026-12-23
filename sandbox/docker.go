@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -1458,9 +1459,7 @@ func captureExecEnv(env map[string]string, capture, chained, mounted bool, proxy
 		return env
 	}
 	out := make(map[string]string, len(env)+len(captureEnvNames)+4)
-	for k, v := range env {
-		out[k] = v
-	}
+	maps.Copy(out, env)
 	for _, k := range captureEnvNames {
 		delete(out, k)
 		if chained && mounted {
@@ -2075,7 +2074,7 @@ func (b *DockerBackend) ensureExecWorkdir(ctx context.Context, workerID, workdir
 	if !ok || rel == "" {
 		return // "/workspace" itself always exists
 	}
-	for _, part := range strings.Split(rel, "/") {
+	for part := range strings.SplitSeq(rel, "/") {
 		if part == "" || part == "." || part == ".." {
 			return // never step outside the workspace mount
 		}

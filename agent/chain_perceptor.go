@@ -1210,12 +1210,12 @@ func detectInfoGainStagnationWithOptions(done, facts, findings []*db.Node, ctx s
 		// Count trailing finished intents on host with zero positive info gain since their start.
 		streak := 0
 		var sinceID int64
-		for i := len(entries) - 1; i >= 0; i-- {
-			if hasGainAfter(entries[i].id, h, false) {
+		for _, entry := range slices.Backward(entries) {
+			if hasGainAfter(entry.id, h, false) {
 				break
 			}
 			streak++
-			sinceID = entries[i].id
+			sinceID = entry.id
 		}
 		if streak < hostZeroGainMinRuns {
 			continue

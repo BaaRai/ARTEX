@@ -547,10 +547,10 @@ func TestAXMLUTF16HugeVarLenDoesNotOOM(t *testing.T) {
 
 func TestXMLDeepNestingRejected(t *testing.T) {
 	var b strings.Builder
-	for i := 0; i < maxXMLDepth+5; i++ {
+	for range maxXMLDepth + 5 {
 		b.WriteString("<a>")
 	}
-	for i := 0; i < maxXMLDepth+5; i++ {
+	for range maxXMLDepth + 5 {
 		b.WriteString("</a>")
 	}
 	if _, err := parsePlainXML([]byte(b.String())); err == nil {
@@ -589,7 +589,7 @@ func TestAssetsDeterministicCapAndBinarySkip(t *testing.T) {
 		"AndroidManifest.xml": manifest,
 		"assets/logo.png":     []byte("https://png-noise.example.com/should-not-scan"),
 	}
-	for i := 0; i < maxAssetsListed+25; i++ {
+	for i := range maxAssetsListed + 25 {
 		entries[fmt.Sprintf("assets/item-%03d.txt", i)] = []byte("ok")
 	}
 	apk := buildZip(t, entries)

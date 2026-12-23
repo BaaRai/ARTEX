@@ -650,10 +650,7 @@ func DoRawHTTPSequence(ctx context.Context, reqs []RawHTTPRequest, dial DialCont
 		if remaining <= 0 {
 			break
 		}
-		n := len(prepared[i].full)
-		if n > remaining {
-			n = remaining
-		}
+		n := min(len(prepared[i].full), remaining)
 		prepared[i].bytesSent = n
 		prepared[i].maybeSent = n > 0
 		remaining -= n
@@ -786,7 +783,7 @@ func framingForResponse(method string, status int, headers []Header) responseFra
 		if !strings.EqualFold(h.Name, "transfer-encoding") {
 			continue
 		}
-		for _, token := range strings.Split(h.Value, ",") {
+		for token := range strings.SplitSeq(h.Value, ",") {
 			if v := strings.ToLower(strings.TrimSpace(token)); v != "" {
 				teTokens = append(teTokens, v)
 			}
@@ -803,7 +800,7 @@ func framingForResponse(method string, status int, headers []Header) responseFra
 		if !strings.EqualFold(h.Name, "content-length") {
 			continue
 		}
-		for _, part := range strings.Split(h.Value, ",") {
+		for part := range strings.SplitSeq(h.Value, ",") {
 			part = strings.TrimSpace(part)
 			if part == "" {
 				return responseFraming{err: fmt.Errorf("invalid Content-Length %q", h.Value)}

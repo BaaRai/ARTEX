@@ -332,7 +332,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 		_, _, respHeaders := parseStoredResponseHead(r.respHead)
 		if loc := findHeaderValue(respHeaders, "Location"); loc != "" {
 			if u, perr := url.Parse(loc); perr == nil {
-				for _, seg := range strings.Split(strings.Trim(u.Path, "/"), "/") {
+				for seg := range strings.SplitSeq(strings.Trim(u.Path, "/"), "/") {
 					if val, kind, ok := pcClassifyIDValue(seg, true); ok {
 						recordProd(val, kind, "header.Location")
 					}
@@ -358,7 +358,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 		u, perr := url.Parse(r.rawURL)
 		if perr == nil {
 			// Path segments.
-			for _, seg := range strings.Split(strings.Trim(u.Path, "/"), "/") {
+			for seg := range strings.SplitSeq(strings.Trim(u.Path, "/"), "/") {
 				if val, _, ok := pcClassifyIDValue(seg, true); ok {
 					if _, tracked := producedByVal[val]; tracked {
 						consumed = append(consumed, pcConsumed{

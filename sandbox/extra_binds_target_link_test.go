@@ -19,17 +19,15 @@ func TestBuildExtraBindPolicyConcurrentTasks(t *testing.T) {
 		{Type: "bind", Source: "/opt/artex/keys", Destination: "/app/keys"},
 	}))
 	var wg sync.WaitGroup
-	for i := 0; i < 8; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range 8 {
+		wg.Go(func() {
 			p := b.buildExtraBindPolicy(context.Background())
 			for _, want := range []string{"/opt/artex/data/tasks", "/opt/artex/data/egress-audit", "/opt/artex/keys"} {
 				if !pathInSlice(p.refusedHostRoots, want) {
 					t.Errorf("refused host roots %v miss %s", p.refusedHostRoots, want)
 				}
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	if got := b.resolveHostKeysRoot(context.Background()); got != "/opt/artex/keys" {

@@ -112,7 +112,7 @@ func TestBashToolPreemptionUsesCancelExecPreservesPartialOutputAndDigest(t *test
 		Body:       []byte(`{"ok":true}`),
 		DurationMS: 15,
 	}
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		sample.ExchangeID = "170000000" + string(rune('1'+i)) + "-0001"
 		guard.ObserveResponse(sample)
 	}
@@ -178,7 +178,7 @@ func TestBashToolPreemptionFallsBackCleanlyWhenCancelExecFails(t *testing.T) {
 	}()
 	<-runner.started
 	tok := callToken.Load().(string)
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		guard.ObserveResponse(traffic.BashLoopSample{
 			TaskID: "78", CallToken: tok, ExchangeID: "ex-" + string(rune('1'+i)), Method: "GET", Host: "target.test", Template: "/api/loop",
 			Status: 200, ContentType: "application/json", Body: []byte(`{"ok":true}`), DurationMS: 10,
@@ -305,7 +305,7 @@ func TestLocalBashConcurrentCallsStayIsolatedAndPanicUnregisters(t *testing.T) {
 
 	// Preempt only worker B using its token.
 	tokB := strings.SplitN(proxyB, "?call=", 2)[1]
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		guard.ObserveResponse(traffic.BashLoopSample{
 			TaskID: "55", CallToken: tokB, ExchangeID: "b-" + string(rune('1'+i)), Method: "GET", Host: "target.test", Template: "/api/loop",
 			Status: 200, ContentType: "application/json", Body: []byte(`{"ok":true}`), DurationMS: 10,
@@ -348,7 +348,7 @@ func TestLocalBashConcurrentCallsStayIsolatedAndPanicUnregisters(t *testing.T) {
 	muTok.Lock()
 	panicTok := activeTokens[len(activeTokens)-1]
 	muTok.Unlock()
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		guard.ObserveResponse(traffic.BashLoopSample{
 			TaskID: "55", CallToken: panicTok, ExchangeID: "p-" + string(rune('1'+i)), Method: "GET", Host: "target.test", Template: "/api/loop",
 			Status: 200, ContentType: "application/json", Body: []byte(`{"ok":true}`), DurationMS: 10,

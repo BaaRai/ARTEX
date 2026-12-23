@@ -137,7 +137,7 @@ func TestMarkdownTitleSingleLinesUnknownSeverity(t *testing.T) {
 		t.Fatalf("markdownTitle contains newline: %q", title)
 	}
 	slack, _ := slackText(m)
-	firstLine := strings.SplitN(slack, "\n", 2)[0]
+	firstLine, _, _ := strings.Cut(slack, "\n")
 	if !strings.HasPrefix(firstLine, "*") || !strings.HasSuffix(firstLine, "*") {
 		t.Fatalf("Slack title line is not a single bold span: %q", firstLine)
 	}

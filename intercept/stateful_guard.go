@@ -481,10 +481,7 @@ func (g *StatefulTargetGuard) WaitForMutationLease(ctx context.Context, taskID, 
 		if rem <= 0 {
 			return res
 		}
-		step := pollInterval
-		if rem < step {
-			step = rem
-		}
+		step := min(rem, pollInterval)
 		timer := time.NewTimer(step)
 		select {
 		case <-ctx.Done():
@@ -1011,7 +1008,7 @@ func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int) bool {
 	}
 	// Inspect argv-style literal sequences such as subprocess.run(["curl", "-X", "POST", url])
 	// or concatenated shell strings like "curl " + "-X POST ".
-	for i := 0; i < len(spans); i++ {
+	for i := range spans {
 		first := strings.TrimSpace(spans[i].value)
 		if first == "" {
 			continue
@@ -1798,10 +1795,8 @@ func (a *statefulAction) addHost(host string) {
 	if h == "" {
 		return
 	}
-	for _, existing := range a.hosts {
-		if existing == h {
-			return
-		}
+	if slices.Contains(a.hosts, h) {
+		return
 	}
 	a.hosts = append(a.hosts, h)
 }
@@ -1812,10 +1807,8 @@ func (a *statefulAction) addMutationHost(host string) {
 		return
 	}
 	a.mutating = true
-	for _, existing := range a.mutationHosts {
-		if existing == h {
-			return
-		}
+	if slices.Contains(a.mutationHosts, h) {
+		return
 	}
 	a.mutationHosts = append(a.mutationHosts, h)
 }

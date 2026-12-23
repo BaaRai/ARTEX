@@ -141,10 +141,7 @@ func decodeDeclaredHex(hexArgs []string) string {
 	if len(hexArgs) == 0 {
 		return ""
 	}
-	limit := len(hexArgs)
-	if limit > 4096 {
-		limit = 4096
-	}
+	limit := min(len(hexArgs), 4096)
 	buf := make([]byte, 0, limit)
 	for _, raw := range hexArgs[:limit] {
 		s := strings.TrimSpace(raw)

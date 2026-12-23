@@ -50,7 +50,7 @@ func validateSSRFVerificationURL(raw string) error {
 		if strings.ContainsAny(u.Host, "[]") || strings.Contains(u.Host, ":") && u.Port() == "" {
 			return invalid
 		}
-		for _, label := range strings.Split(strings.TrimSuffix(host, "."), ".") {
+		for label := range strings.SplitSeq(strings.TrimSuffix(host, "."), ".") {
 			if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
 				return invalid
 			}

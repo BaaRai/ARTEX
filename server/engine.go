@@ -33,8 +33,7 @@ func isFKViolation(err error) bool {
 // dropReason classifies why an activity write was dropped, so the log can be
 // grouped/analysed by cause rather than by raw error text.
 func dropReason(err error) string {
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) {
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {
 		switch pgErr.Code {
 		case "23503":
 			return "fk_violation(23503, parent exploration does not exist)"
@@ -1368,10 +1367,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		if err != nil || state.NextCheck == nil {
 			return
 		}
-		delay := time.Until(*state.NextCheck)
-		if delay < time.Second {
-			delay = time.Second
-		}
+		delay := max(time.Until(*state.NextCheck), time.Second)
 		resetPlannerTimer(recovery, delay)
 		recoveryC = recovery.C
 	}

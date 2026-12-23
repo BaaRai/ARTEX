@@ -4623,8 +4623,7 @@ func (s *Server) replayTraffic(w http.ResponseWriter, r *http.Request) {
 		ApplyRules bool                   `json:"apply_rules"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			writeErr(w, 413, "replay request too large")
 			return
 		}
@@ -5765,10 +5764,7 @@ func (s *Server) extendTaskHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	var remS int64
 	if dlUnix > 0 {
-		remS = dlUnix - time.Now().Unix()
-		if remS < 0 {
-			remS = 0
-		}
+		remS = max(dlUnix-time.Now().Unix(), 0)
 	}
 	t.Notify()
 	writeJSON(w, 200, map[string]any{

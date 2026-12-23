@@ -111,7 +111,7 @@ func TestBrowserProxyTaskScopedCaptureIsolationAndNoiseFilter(t *testing.T) {
 	const perTask = 8
 	var wg sync.WaitGroup
 	errCh := make(chan error, perTask*2)
-	for i := 0; i < perTask; i++ {
+	for i := range perTask {
 		for _, tc := range []struct {
 			task string
 			bp   *BrowserProxy
@@ -174,7 +174,7 @@ func TestBrowserProxyTaskScopedCaptureIsolationAndNoiseFilter(t *testing.T) {
 	}))
 	defer plain.Close()
 	plainClient := proxyClient(t, tr, bp101.AuthURL())
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		resp, err := plainClient.Get(fmt.Sprintf("%s/plain/%d", plain.URL, i))
 		if err != nil {
 			t.Fatalf("plain browser request %d: %v", i, err)

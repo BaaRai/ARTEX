@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"maps"
 	"regexp"
 	"sort"
 	"strconv"
@@ -365,14 +366,8 @@ func compactPlannerOverviewHistory(data map[string]any) map[string]any {
 	}
 	recentIntents, _ := plannerMapSlice(data["recent_done_intents"])
 	recentFacts, _ := plannerMapSlice(data["recent_facts"])
-	doneTotal := plannerInt(data["done_intents_total"])
-	if doneTotal < len(recentIntents) {
-		doneTotal = len(recentIntents)
-	}
-	factsTotal := plannerInt(data["facts"])
-	if factsTotal < len(recentFacts) {
-		factsTotal = len(recentFacts)
-	}
+	doneTotal := max(plannerInt(data["done_intents_total"]), len(recentIntents))
+	factsTotal := max(plannerInt(data["facts"]), len(recentFacts))
 	if doneTotal <= plannerCompactionFinishedIntentsThreshold && factsTotal <= plannerCompactionFactsThreshold {
 		return data
 	}
@@ -489,9 +484,7 @@ func compactPlannerOverviewHistory(data map[string]any) map[string]any {
 		digests = append(digests, acc.digest())
 	}
 	out := make(map[string]any, len(data)+3)
-	for k, v := range data {
-		out[k] = v
-	}
+	maps.Copy(out, data)
 	out["recent_done_intents"] = newIntents
 	out["recent_facts"] = newFacts
 	if len(digests) > 0 {

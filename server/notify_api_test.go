@@ -1100,7 +1100,7 @@ func TestNotifyIdleTicksKeepBurstForNextFinding(t *testing.T) {
 	}
 
 	// Ten idle ticks (30 s of a quiet channel): nothing to send.
-	for i := 0; i < 10; i++ {
+	for i := range 10 {
 		tick(i)
 	}
 	if hook.count() != 0 {
@@ -1115,7 +1115,7 @@ func TestNotifyIdleTicksKeepBurstForNextFinding(t *testing.T) {
 	}
 
 	// Sustained load: record more than the bucket holds.
-	for i := 0; i < 6; i++ {
+	for i := range 6 {
 		f.record(t, fmt.Sprintf("idle burst backlog %d", i), "high")
 	}
 	tick(11)

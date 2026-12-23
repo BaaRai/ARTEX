@@ -489,10 +489,10 @@ func parseToolHTTPResponseWithWriteOut(output string, writeOut bool) (status int
 		status, _ = strconv.Atoi(cleaned[last[2]:last[3]])
 		hasHTTP = true
 		rest := cleaned[last[1]:]
-		if idx := strings.Index(rest, "\r\n\r\n"); idx >= 0 {
-			cleaned = rest[idx+4:]
-		} else if idx := strings.Index(rest, "\n\n"); idx >= 0 {
-			cleaned = rest[idx+2:]
+		if _, after, ok := strings.Cut(rest, "\r\n\r\n"); ok {
+			cleaned = after
+		} else if _, after, ok := strings.Cut(rest, "\n\n"); ok {
+			cleaned = after
 		} else {
 			cleaned = rest
 		}
@@ -607,7 +607,7 @@ func splitOutputPerProbe(output string, probes []pendingGateProbe) []string {
 	}
 	if probes[0].hasWriteOut {
 		var lines []string
-		for _, ln := range strings.Split(cleaned, "\n") {
+		for ln := range strings.SplitSeq(cleaned, "\n") {
 			if t := strings.TrimSpace(ln); t != "" {
 				lines = append(lines, t)
 			}

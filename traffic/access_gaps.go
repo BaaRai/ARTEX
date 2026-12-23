@@ -301,7 +301,7 @@ func isClearedSetCookie(raw string, respDate time.Time) bool {
 	maxAgeCleared := false
 	var expires time.Time
 	hasExpires := false
-	for _, part := range strings.Split(attrs, ";") {
+	for part := range strings.SplitSeq(attrs, ";") {
 		k, v, ok := strings.Cut(strings.TrimSpace(part), "=")
 		if !ok {
 			continue
@@ -406,7 +406,7 @@ func (o *accessObserver) observe(host, method, tmpl, id, rawURL string, status i
 				apiKeyRaw = append(apiKeyRaw, f[len(f)-1])
 			}
 		case "cookie":
-			for _, pair := range strings.Split(h.Value, ";") {
+			for pair := range strings.SplitSeq(h.Value, ";") {
 				x.cookies = appendSessionCookie(x.cookies, pair)
 			}
 		}
@@ -528,8 +528,8 @@ func (o *accessObserver) replay() {
 	for pass := range 2 {
 		owner := map[string]string{} // host and session cookie -> identity
 		revoked := map[string]bool{} // host and token key -> explicitly expired
-		for i := len(o.exchanges) - 1; i >= 0; i-- {
-			x := o.exchanges[i]
+		for _, x := range slices.Backward(o.exchanges) {
+
 			ident, byCookie := "anon", false
 			switch {
 			case len(x.authTokens) > 0 || len(x.apiKeyTokens) > 0:

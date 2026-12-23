@@ -44,7 +44,7 @@ func byteSet(chars string) map[byte]bool {
 
 func nameSet(names string) map[string]bool {
 	out := make(map[string]bool)
-	for _, name := range strings.Fields(names) {
+	for name := range strings.FieldsSeq(names) {
 		out[name] = true
 	}
 	return out

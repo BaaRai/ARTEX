@@ -191,7 +191,7 @@ func interpreterPayloads(prog string, words []callWord) []string {
 	if !ok {
 		return nil
 	}
-	for i := 0; i < len(words); i++ {
+	for i := range words {
 		w := words[i]
 		if !w.Literal {
 			continue

@@ -312,7 +312,7 @@ func TestEgressGuardExportFailsClosed(t *testing.T) {
 		if err := got.Render(&buf); err != nil {
 			t.Fatalf("Render: %v", err)
 		}
-		for _, line := range strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n") {
+		for line := range strings.SplitSeq(strings.TrimSuffix(buf.String(), "\n"), "\n") {
 			if !strings.HasPrefix(line, "#") && line != "domain "+okDom {
 				t.Fatalf("unexpected line %q in:\n%s", line, buf.String())
 			}

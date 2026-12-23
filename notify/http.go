@@ -458,8 +458,7 @@ func redactRequestTarget(raw string) string {
 // cope correctly with all the URL-encoded/escaped variants and is easy to get
 // wrong.
 func redactTransportError(err error) string {
-	var uerr *url.Error
-	if errors.As(err, &uerr) {
+	if uerr, ok := errors.AsType[*url.Error](err); ok {
 		host := ""
 		if u, parseErr := url.Parse(uerr.URL); parseErr == nil {
 			host = u.Host

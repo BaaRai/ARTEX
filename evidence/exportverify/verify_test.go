@@ -212,7 +212,7 @@ func TestAlteredAttachmentPassesOrdinaryZipCheck(t *testing.T) {
 			path := writeZip(t, replace(good, c.suffix, c.data))
 			ordinaryZipCheck(t, path) // the rebuilt ZIP has valid CRCs
 			res := VerifyFile(path, "", DefaultLimits())
-			binding := strings.Split(c.suffix, "/")[0]
+			binding, _, _ := strings.Cut(c.suffix, "/")
 			requireFailure(t, res, c.check, binding, c.entry)
 			if res.BindingsChecked != 2 || res.BindingsConsistent != 1 || len(res.Failures) != 1 {
 				t.Fatalf("only binding %s should fail: %+v", binding, res)
@@ -619,7 +619,7 @@ func TestManifestNestingLimit(t *testing.T) {
 
 func TestFailureListIsBounded(t *testing.T) {
 	entries := bundle(nil)
-	for i := 0; i < maxFailures+25; i++ {
+	for i := range maxFailures + 25 {
 		entries = append(entries, entry{fmt.Sprintf("evidence/1/%d/extra.txt", i+1), nil})
 	}
 	res := VerifyFile(writeZip(t, entries), "", DefaultLimits())

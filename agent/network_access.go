@@ -65,7 +65,7 @@ func declareNetworkAccess(ctx context.Context, taskID int64, store networkScopeS
 		canonical = ip.Unmap().String()
 	} else {
 		canonical, hostErr = db.ValidInterceptDomain(args.Host)
-		for _, label := range strings.Split(canonical, ".") {
+		for label := range strings.SplitSeq(canonical, ".") {
 			if len(label) == 0 || len(label) > 63 || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
 				hostErr = fmt.Errorf("invalid DNS label")
 			}

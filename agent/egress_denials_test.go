@@ -30,7 +30,7 @@ func TestRenderEgressDenialsEmptyAndCapped(t *testing.T) {
 		t.Fatalf("no denials must render nothing, got %q", got)
 	}
 	var many []EgressDeniedHost
-	for i := 0; i < plannerMaxEgressDenials+3; i++ {
+	for i := range plannerMaxEgressDenials + 3 {
 		many = append(many, EgressDeniedHost{Host: strings.Repeat("a", i+1) + ".example", LastDeny: "t"})
 	}
 	out := renderEgressDenials(many, env)

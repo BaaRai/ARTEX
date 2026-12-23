@@ -686,19 +686,15 @@ func TestTaskTimeoutClearConcurrentDoubleDelete(t *testing.T) {
 
 	recs := make([]*httptest.ResponseRecorder, 2)
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		recs[0] = doDeleteTimeout(h, tok, task.ID)
-	}()
+	})
 	waitForPGLockWaiter(t, m.pg, "%SET timeout_seconds = 0%")
 
 	// Second DELETE enters while the first holds the row lock (TimeoutSeconds is still 600).
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		recs[1] = doDeleteTimeout(h, tok, task.ID)
-	}()
+	})
 	time.Sleep(50 * time.Millisecond)
 
 	if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {

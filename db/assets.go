@@ -279,7 +279,7 @@ func marshalPortServices(ps []PortService) (string, error) {
 }
 
 // nullableInt64 returns sql.NullInt64.
-func nullableInt(v int) interface{} {
+func nullableInt(v int) any {
 	if v == 0 {
 		return nil
 	}

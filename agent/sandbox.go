@@ -484,7 +484,7 @@ func splitPolicyDiagnostics(stderr string) (diag, rest []string) {
 	if stderr == "" {
 		return nil, nil
 	}
-	for _, line := range strings.Split(stderr, "\n") {
+	for line := range strings.SplitSeq(stderr, "\n") {
 		if strings.Contains(line, landlock.DegradedNotice) || strings.Contains(line, landlock.RefusedNotice) || strings.HasPrefix(line, "[sandbox] ") {
 			diag = append(diag, line)
 			continue

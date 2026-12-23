@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -130,10 +131,8 @@ func (f *companyEgressFixture) egress(taskID, companyID int64) (frozen, proxy []
 
 func egressHasAny(list []string, values ...string) string {
 	for _, v := range list {
-		for _, want := range values {
-			if v == want {
-				return v
-			}
+		if slices.Contains(values, v) {
+			return v
 		}
 	}
 	return ""

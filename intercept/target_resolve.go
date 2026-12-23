@@ -182,8 +182,7 @@ var errNoSuchHost = errors.New("no such host")
 
 // lookupError keeps the part of a resolver error that says what went wrong.
 func lookupError(err error) error {
-	var dns *net.DNSError
-	if errors.As(err, &dns) {
+	if dns, ok := errors.AsType[*net.DNSError](err); ok {
 		if dns.IsTimeout {
 			return fmt.Errorf("lookup timed out after %s", resolveTimeout)
 		}

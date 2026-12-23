@@ -40,7 +40,7 @@ func TestPropertyDefaultDeniedAddrEquivalence(t *testing.T) {
 	}
 
 	// All 256 first octets with key boundary values.
-	for b0 := 0; b0 < 256; b0++ {
+	for b0 := range 256 {
 		for _, b1 := range []int{0, 15, 16, 31, 32, 63, 64, 100, 127, 128, 168, 254, 255} {
 			check(netip.AddrFrom4([4]byte{byte(b0), byte(b1), 0, 0}))
 			check(netip.AddrFrom4([4]byte{byte(b0), byte(b1), 255, 255}))

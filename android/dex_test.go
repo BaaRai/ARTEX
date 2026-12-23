@@ -784,7 +784,7 @@ func TestCodeAnchorsBudgetsAndLimits(t *testing.T) {
 	}
 
 	st = newCodeAnchorScan()
-	for i := 0; i < maxAnchorDexFiles+3; i++ {
+	for i := range maxAnchorDexFiles + 3 {
 		st.scan(fmt.Sprintf("classes%d.dex", i+2), valid)
 	}
 	res := st.result()
@@ -798,7 +798,7 @@ func TestCodeAnchorsBudgetsAndLimits(t *testing.T) {
 	}
 
 	st = newCodeAnchorScan()
-	for i := 0; i < maxAnchorSkipListed+6; i++ {
+	for i := range maxAnchorSkipListed + 6 {
 		st.scan(fmt.Sprintf("classes%d.dex", i+2), []byte("not a dex file"))
 	}
 	if res := st.result(); res == nil || len(res.DexSkipped) != maxAnchorSkipListed || !res.Truncated || res.DexFiles != 0 {
@@ -814,7 +814,7 @@ func TestCodeAnchorsBudgetsAndLimits(t *testing.T) {
 	cipher := b.method("Ljavax/crypto/Cipher;", "getInstance")
 	c := b.class("Lcom/example/app/Many;", "")
 	var body [][]uint16
-	for i := 0; i < maxAnchorStringArgs+5; i++ {
+	for i := range maxAnchorStringArgs + 5 {
 		body = append(body, dexTConstString(0, b.str(fmt.Sprintf("ALG-%02d", i))), dexTInvoke(0x71, cipher, 0))
 	}
 	body = append(body, dexTConstString(0, b.str("ALG-07")), dexTInvoke(0x71, cipher, 0), dexTReturnVoid)
@@ -841,7 +841,7 @@ func TestCodeAnchorsBudgetsAndLimits(t *testing.T) {
 	cipher = b.method("Ljavax/crypto/Cipher;", "getInstance")
 	c = b.class("Lcom/example/app/Few;", "")
 	body = nil
-	for i := 0; i < 15; i++ {
+	for i := range 15 {
 		body = append(body, dexTConstString(0, b.str(fmt.Sprintf("T-%02d", i))), dexTInvoke(0x71, cipher, 0))
 	}
 	c.add(b, "all", append(body, dexTReturnVoid)...)
@@ -1126,7 +1126,7 @@ func TestCodeAnchorsDuplicateDexEntryReported(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.Write([]byte(dexTManifest))
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		w, err = zw.Create("classes.dex")
 		if err != nil {
 			t.Fatal(err)

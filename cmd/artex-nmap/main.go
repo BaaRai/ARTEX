@@ -294,7 +294,7 @@ func checkTarget(t string) error {
 func parsePorts(spec string) ([]int, error) {
 	seen := map[int]bool{}
 	var out []int
-	for _, part := range strings.Split(spec, ",") {
+	for part := range strings.SplitSeq(spec, ",") {
 		part = strings.TrimSpace(part)
 		if p, ok := strings.CutPrefix(part, "T:"); ok {
 			part = p

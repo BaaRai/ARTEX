@@ -212,7 +212,7 @@ func TestSourceSurfaceCellsMappingAndCap(t *testing.T) {
 			{Kind: sourceintel.SinkRCE, File: "exec.go", Line: 9, Symbol: "exec.Command", Snippet: "exec.Command(cmd)"},
 		},
 	}
-	for i := 0; i < db.MaxFrontierCellsPerTask+200; i++ {
+	for i := range db.MaxFrontierCellsPerTask + 200 {
 		huge.Routes = append(huge.Routes, sourceintel.SourceRoute{
 			Method:   "POST",
 			Path:     fmt.Sprintf("/api/r/%d", i),

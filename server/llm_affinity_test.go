@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -159,9 +160,7 @@ func TestProfileAffinityAPICompatibility(t *testing.T) {
 				t.Fatal("load original profile")
 			}
 			body := map[string]any{"id": id, "name": "default", "format": "openai", "model": "test", "base_url": "https://tokenhub.tencentmaas.com/v1", "max_tokens": 24576, "max_tokens_field": "max_completion_tokens"}
-			for k, v := range tc.fields {
-				body[k] = v
-			}
+			maps.Copy(body, tc.fields)
 			raw, err := json.Marshal(body)
 			if err != nil {
 				t.Fatal(err)

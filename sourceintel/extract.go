@@ -59,7 +59,7 @@ func hasSkippedDirComponent(relSlash string, isDir bool) bool {
 			return false
 		}
 	}
-	for _, part := range strings.Split(check, "/") {
+	for part := range strings.SplitSeq(check, "/") {
 		if skippedDirs[part] {
 			return true
 		}
@@ -690,7 +690,7 @@ func extractPythonRoutes(relPath string, lines []string) []SourceRoute {
 			methods := []string{"GET"}
 			if mm := rePyMethods.FindStringSubmatch(m[2]); mm != nil {
 				var parsed []string
-				for _, tok := range strings.Split(mm[1], ",") {
+				for tok := range strings.SplitSeq(mm[1], ",") {
 					v := strings.Trim(strings.TrimSpace(tok), `"'`)
 					if v != "" {
 						parsed = append(parsed, normalizeHTTPMethod(v))
@@ -749,8 +749,8 @@ func extractPythonRoutes(relPath string, lines []string) []SourceRoute {
 
 func nextJSRoutePath(relPath string) (routePath string, isAppRouter bool, ok bool) {
 	p := normalizeRelFile(relPath)
-	if strings.HasPrefix(p, "src/") {
-		p = strings.TrimPrefix(p, "src/")
+	if after, ok0 := strings.CutPrefix(p, "src/"); ok0 {
+		p = after
 	}
 	// Next.js App Router: app/api/**/route.{ts,js,tsx,jsx}
 	if strings.HasPrefix(p, "app/api/") {

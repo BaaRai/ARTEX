@@ -204,7 +204,7 @@ func TestAndroidSurfaceCellsClampAndCap(t *testing.T) {
 		App:        android.AppInfo{Package: "com.example.many", Debuggable: &yes},
 		NativeLibs: []android.FileRef{{Path: "lib/arm64-v8a/libcore.so", Size: 2048}},
 	}
-	for i := 0; i < db.MaxFrontierCellsPerTask+500; i++ {
+	for i := range db.MaxFrontierCellsPerTask + 500 {
 		many.Components = append(many.Components, android.Component{
 			Type: "activity", Name: fmt.Sprintf("com.example.many.C%d", i), ExportedEffective: true,
 		})

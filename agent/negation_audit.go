@@ -3,6 +3,7 @@ package agent
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -431,10 +432,8 @@ func negationClassMatchesFrontierRiskArea(riskClass, frontierRiskArea string) bo
 		if cand == rc {
 			return true
 		}
-		for _, a := range allowed {
-			if cand == a {
-				return true
-			}
+		if slices.Contains(allowed, cand) {
+			return true
 		}
 	}
 	return false

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -19,9 +20,7 @@ func classFinding(t *testing.T, id int64, class, summary string) *db.Node {
 
 func clueFact(t *testing.T, id int64, summary string, over map[string]any) *db.Node {
 	p := map[string]any{"summary": summary + " https://" + chainHost + "/x", "outcome": "verified", "confidence": "observed", "provenance": factProvenanceRecorded}
-	for k, v := range over {
-		p[k] = v
-	}
+	maps.Copy(p, over)
 	return makeTestNode(t, id, db.KindFact, "confirmed", p)
 }
 

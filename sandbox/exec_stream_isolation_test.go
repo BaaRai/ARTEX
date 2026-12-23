@@ -61,7 +61,7 @@ func TestConcurrentExecStreamsStayIsolated(t *testing.T) {
 				fmt.Fprintf(buf, "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.docker.raw-stream\r\n\r\n")
 			}
 			// Interleave small frames so concurrent streams overlap in time.
-			for i := 0; i < 20; i++ {
+			for i := range 20 {
 				payload := fmt.Sprintf("marker-%s-%02d;", id, i)
 				hdr := make([]byte, 8)
 				hdr[0] = 1
@@ -85,7 +85,7 @@ func TestConcurrentExecStreamsStayIsolated(t *testing.T) {
 	var wg sync.WaitGroup
 	errs := make([]error, n)
 	outs := make([]string, n)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
@@ -98,17 +98,17 @@ func TestConcurrentExecStreamsStayIsolated(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
-	for i := 0; i < n; i++ {
+	for i := range n {
 		if errs[i] != nil {
 			t.Fatalf("exec %d: %v", i, errs[i])
 		}
-		for j := 0; j < 20; j++ {
+		for j := range 20 {
 			want := fmt.Sprintf("marker-cmd%d-%02d;", i, j)
 			if !strings.Contains(outs[i], want) {
 				t.Fatalf("exec %d missing %q in %q", i, want, outs[i])
 			}
 		}
-		for k := 0; k < n; k++ {
+		for k := range n {
 			if k != i && strings.Contains(outs[i], fmt.Sprintf("marker-cmd%d-", k)) {
 				t.Fatalf("exec %d output leaked from exec %d: %q", i, k, outs[i])
 			}
@@ -168,7 +168,7 @@ func TestExecStartAsksUpgradeWithoutClose(t *testing.T) {
 	tc.scopeHash = scopeFingerprint(nil, nil, nil)
 
 	const n = 3
-	for i := 0; i < n; i++ {
+	for i := range n {
 		res, err := b.Exec(context.Background(), "t1", ExecRequest{Argv: []string{"true"}, TimeoutMS: 10000})
 		if err != nil {
 			t.Fatalf("exec %d: %v", i, err)
@@ -205,7 +205,7 @@ func TestRunnerClientDoesNotReuseConnections(t *testing.T) {
 	srv.Start()
 	defer srv.Close()
 	client := NewClient(srv.URL, "fixture-token-1191")
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		if _, err := client.Exec(context.Background(), "t1", ExecRequest{Argv: []string{"true"}, TimeoutMS: 1000}); err != nil {
 			t.Fatal(err)
 		}
@@ -240,9 +240,7 @@ func TestExecWorkerCaptureReadIsSynchronized(t *testing.T) {
 
 	stop := make(chan struct{})
 	var writerWG sync.WaitGroup
-	writerWG.Add(1)
-	go func() {
-		defer writerWG.Done()
+	writerWG.Go(func() {
 		for {
 			select {
 			case <-stop:
@@ -253,19 +251,17 @@ func TestExecWorkerCaptureReadIsSynchronized(t *testing.T) {
 			tc.workerCapture = !tc.workerCapture
 			tc.cleanupMu.Unlock()
 		}
-	}()
+	})
 	var wg sync.WaitGroup
-	for i := 0; i < 4; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for j := 0; j < 25; j++ {
+	for range 4 {
+		wg.Go(func() {
+			for range 25 {
 				if _, err := b.Exec(context.Background(), "t1", ExecRequest{Argv: []string{"true"}, TimeoutMS: 10000}); err != nil {
 					t.Error(err)
 					return
 				}
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	close(stop)

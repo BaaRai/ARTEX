@@ -190,7 +190,7 @@ func libMutex(v any) *sync.Mutex {
 		return nil
 	}
 	f := rv.Elem().FieldByName("mu")
-	if !f.IsValid() || f.Type() != reflect.TypeOf(sync.Mutex{}) || !f.CanAddr() {
+	if !f.IsValid() || f.Type() != reflect.TypeFor[sync.Mutex]() || !f.CanAddr() {
 		return nil
 	}
 	return (*sync.Mutex)(unsafe.Pointer(f.UnsafeAddr()))

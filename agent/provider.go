@@ -866,8 +866,7 @@ func TestConnection(ctx context.Context, c Config) (time.Duration, string, error
 			}
 			// Only adapter-generated errors are shown; transport errors may carry
 			// gateway-supplied text.
-			var gwErr *bedrockGatewayError
-			if errors.As(err, &gwErr) {
+			if gwErr, ok := errors.AsType[*bedrockGatewayError](err); ok {
 				return lat, "", gwErr
 			}
 			return lat, "", fmt.Errorf("Bedrock gateway connection failed")

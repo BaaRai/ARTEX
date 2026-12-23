@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"regexp"
 	"sort"
 	"strings"
@@ -90,9 +91,7 @@ func (p *Planner) proxyStacksBlockFrom(taskID int64, stacks []traffic.ProxyStack
 		}
 	}
 	seen := make(map[string]string, len(stored))
-	for asset, sig := range stored {
-		seen[asset] = sig
-	}
+	maps.Copy(seen, stored)
 	p.signalMu.Unlock()
 	selected := make([]traffic.ProxyStack, 0, min(len(stacks), plannerMaxPassiveSignals))
 	shown := make(map[string]string, len(stacks))
@@ -131,9 +130,7 @@ func (p *Planner) markProxyStacksSeen(taskID int64, shown map[string]string) {
 		seen = map[string]string{}
 		p.seenProxyStack[taskID] = seen
 	}
-	for asset, sig := range shown {
-		seen[asset] = sig
-	}
+	maps.Copy(seen, shown)
 }
 
 // passiveSignalsField is the untrusted envelope field for passive traffic leads:

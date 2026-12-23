@@ -2,6 +2,7 @@ package db
 
 import (
 	"fmt"
+	"maps"
 	"time"
 )
 
@@ -9,9 +10,7 @@ import (
 // not_before_unix is derived by the application, never accepted from callers.
 func normalizeIntentSchedule(payload map[string]any) (map[string]any, error) {
 	out := make(map[string]any, len(payload)+1)
-	for k, v := range payload {
-		out[k] = v
-	}
+	maps.Copy(out, payload)
 	delete(out, "not_before_unix")
 	raw, present := payload["not_before"]
 	if !present {

@@ -90,7 +90,7 @@ func TestH2SinglePacketSendsRequestsAStrictServerAccepts(t *testing.T) {
 	}
 
 	requests := map[string]seen{}
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		select {
 		case s := <-got:
 			requests[s.path] = s

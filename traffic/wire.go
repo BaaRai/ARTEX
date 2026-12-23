@@ -59,10 +59,7 @@ func (t *Traffic) RecordWireExchange(w WireExchange) (string, error) {
 	contentType := rawContentType(w.ResponseHead)
 	reqHead := string(w.RequestHead)
 	respHead := string(w.ResponseHead)
-	durationMS := w.DurationMS
-	if durationMS < 0 {
-		durationMS = 0
-	}
+	durationMS := max(w.DurationMS, 0)
 	taskID := strings.TrimSpace(w.TaskID)
 
 	reqHeader := rawHeadHeader(w.RequestHead)
@@ -175,7 +172,7 @@ VALUES(?,?,?,?,?,?,?)`,
 func wireChunked(header http.Header) bool {
 	last := ""
 	for _, value := range header.Values("Transfer-Encoding") {
-		for _, token := range strings.Split(value, ",") {
+		for token := range strings.SplitSeq(value, ",") {
 			if token = strings.ToLower(strings.TrimSpace(token)); token != "" {
 				last = token
 			}
@@ -220,10 +217,7 @@ func dechunkBodyPrefix(body []byte, limit int) []byte {
 			break
 		}
 		remaining := len(body) - i
-		take := int64(size)
-		if take > int64(remaining) {
-			take = int64(remaining)
-		}
+		take := min(int64(size), int64(remaining))
 		room := int64(limit - len(out))
 		if take > room {
 			take = room
@@ -382,8 +376,8 @@ func wireObserverViews(u *url.URL, method, reqHead string, reqBody []byte, respH
 		respHeader.Add(h.Name, h.Value)
 	}
 	return requestView{
-			method: method, url: u, proto: proto, header: reqHeader, rawHost: rawHost, body: reqBody,
-		}, responseView{
-			status: status, header: respHeader, body: respBody,
-		}, true
+		method: method, url: u, proto: proto, header: reqHeader, rawHost: rawHost, body: reqBody,
+	}, responseView{
+		status: status, header: respHeader, body: respBody,
+	}, true
 }

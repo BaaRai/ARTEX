@@ -213,7 +213,7 @@ func resolveResolverList(setting string, readFile func(string) ([]byte, error)) 
 	case "":
 		return systemResolvers(readFile), false, nil
 	}
-	for _, part := range strings.Split(raw, ",") {
+	for part := range strings.SplitSeq(raw, ",") {
 		if strings.TrimSpace(part) == "" {
 			continue
 		}
@@ -236,7 +236,7 @@ func systemResolvers(readFile func(string) ([]byte, error)) []string {
 		return nil
 	}
 	var out []string
-	for _, line := range strings.Split(string(raw), "\n") {
+	for line := range strings.SplitSeq(string(raw), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) < 2 || fields[0] != "nameserver" {
 			continue

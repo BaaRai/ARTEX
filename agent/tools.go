@@ -3399,10 +3399,7 @@ func (t *ToolSet) waitForLease() actool.CoreTool {
 			}
 			maxWait := intercept.DefaultLeaseWait
 			if a.MaxWaitS > 0 {
-				maxWait = time.Duration(a.MaxWaitS) * time.Second
-				if maxWait > intercept.MaxLeaseWait {
-					maxWait = intercept.MaxLeaseWait
-				}
+				maxWait = min(time.Duration(a.MaxWaitS)*time.Second, intercept.MaxLeaseWait)
 			}
 			res := sg.WaitForMutationLease(ctx, taskID, host, intentID, maxWait, 250*time.Millisecond)
 			return jsonResult(res)

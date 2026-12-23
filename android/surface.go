@@ -364,10 +364,7 @@ func parseAPKFile(apkPath string, allowArchive bool) (*Surface, error) {
 				continue
 			}
 			remain := maxTotalAssetScanBytes - totalAssetScanBytes
-			limit := int64(maxAssetBytes)
-			if remain < limit {
-				limit = remain
-			}
+			limit := min(remain, int64(maxAssetBytes))
 			data, err := readZipFile(zf, limit)
 			if err != nil {
 				continue
@@ -500,7 +497,7 @@ func buildComponent(kind string, node *xmlNode, pkg string) Component {
 		c.ReadPermission = attrString(node, "readPermission")
 		c.WritePermission = attrString(node, "writePermission")
 		if raw := attrString(node, "authorities"); raw != "" {
-			for _, part := range strings.Split(raw, ";") {
+			for part := range strings.SplitSeq(raw, ";") {
 				if p := strings.TrimSpace(part); p != "" {
 					c.Authorities = append(c.Authorities, p)
 				}

@@ -261,7 +261,7 @@ func TestDecideRacesTimeoutExactlyOneWins(t *testing.T) {
 	ic := New(d)
 	scope := taskScope(t, d, ic, 0)
 	wins := map[string]int{}
-	for n := 0; n < 20; n++ {
+	for n := range 20 {
 		host := fmt.Sprintf("race%d.example.com", n)
 		id := openNoWaitRequest(t, ic, scope, host)
 		var (

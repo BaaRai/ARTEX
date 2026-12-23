@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -188,7 +189,7 @@ func TestCausalTaskIsolation(t *testing.T) {
 func TestCausalTimingAnomaly(t *testing.T) {
 	a := NewCausalAnalyzer()
 	host, tmpl := "app.example.test", "/status"
-	for i := 0; i < 7; i++ {
+	for i := range 7 {
 		a.Observe(causalSample("3", fmt.Sprintf("warm-%d", i), "GET", host, tmpl, 200, `{"ok":true}`, nil, "sid=x", 50))
 	}
 	a.Observe(causalSample("3", "slow-before-warmup", "GET", host, tmpl, 200, `{"ok":true}`, nil, "sid=x", 700))
@@ -252,7 +253,7 @@ func TestCausalProxyStackAndCandidateVhostBounds(t *testing.T) {
 	if causalTaskContainsString(a.tasks["5"], "SECRET_TOPO_COOKIE") {
 		t.Fatal("topology retained raw cookie")
 	}
-	for i := 0; i < 40; i++ {
+	for i := range 40 {
 		h := http.Header{"Content-Type": {"text/plain"}, "Server": {fmt.Sprintf("srv-%d-%s", i, strings.Repeat("x", 400))}}
 		o := causalSample("5", fmt.Sprintf("cap-%d", i), "GET", host, "/many", 400,
 			fmt.Sprintf("Host: vhost-%d.%s", i, strings.Repeat("a", 300)), h, "sid=x", 10)
@@ -532,7 +533,7 @@ func TestCausalBaselineSurvivesUnchangedReadDuringPendingMutation(t *testing.T) 
 func TestCausalDirtyHostMapBounded(t *testing.T) {
 	const cookie = "sid=SHARED_SESSION"
 	a := NewCausalAnalyzer()
-	for i := 0; i < causalMaxDirtyHostsPerSess+25; i++ {
+	for i := range causalMaxDirtyHostsPerSess + 25 {
 		host := fmt.Sprintf("h%03d.example.test", i)
 		a.Observe(causalSample("1", fmt.Sprintf("fail-%d", i), "POST", host, "/settings", 403, `{"error":"denied"}`, nil, cookie, 10))
 	}
@@ -621,7 +622,7 @@ func TestCausalTopologyRedactsQuotedAndJSONCredentials(t *testing.T) {
 func TestCausalSignalTemplatesSanitizeCredentialPaths(t *testing.T) {
 	const cookie = "sid=SHARED_SESSION"
 	a := NewCausalAnalyzer()
-	for i := 0; i < causalTimingWarmup; i++ {
+	for i := range causalTimingWarmup {
 		a.Observe(causalSample("1", fmt.Sprintf("warm-%d", i), "GET", "app.example.test", "/reset/OneTimeCodeAbc", 200, `{"ok":true}`, nil, cookie, 50))
 	}
 	a.Observe(causalSample("1", "slow", "GET", "app.example.test", "/reset/OneTimeCodeAbc", 200, `{"ok":true}`, nil, cookie, 850))
@@ -737,12 +738,7 @@ func TestCausalVhostExtractionStripsUserinfoAndRejectsSecretsAndNoise(t *testing
 	}
 	vhosts := stacks[0].CandidateVhosts
 	has := func(want string) bool {
-		for _, v := range vhosts {
-			if v == want {
-				return true
-			}
-		}
-		return false
+		return slices.Contains(vhosts, want)
 	}
 	for _, want := range []string{"internal.app", "backend.edge:8443", "upstream.internal:8080", "svc.internal:9443"} {
 		if !has(want) {
@@ -922,7 +918,7 @@ func TestCausalCanonicalHostPortVhostAndGet404Accuracy(t *testing.T) {
 		var b1, b2 strings.Builder
 		b1.WriteString("<html><body>")
 		b2.WriteString("<html><body><!-- comment -->")
-		for i := 0; i < 400; i++ {
+		for i := range 400 {
 			fmt.Fprintf(&b1, "<p>item %d</p>", i)
 			fmt.Fprintf(&b2, "<p>  item   %d </p>", i)
 		}

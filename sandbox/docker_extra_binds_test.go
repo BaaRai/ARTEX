@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -46,12 +47,7 @@ func selfMountsHandlerFunc(mounts []mountPair) http.HandlerFunc {
 }
 
 func pathInSlice(roots []string, p string) bool {
-	for _, r := range roots {
-		if r == p {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(roots, p)
 }
 
 func TestResolveHostKeysRootDerivesFromWorkspace(t *testing.T) {

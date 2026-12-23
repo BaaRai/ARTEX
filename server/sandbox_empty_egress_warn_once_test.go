@@ -58,7 +58,7 @@ func TestEmptyEgressWarningOncePerStart(t *testing.T) {
 	run := func(t *testing.T, e *Engine, task *Task, n int) int {
 		t.Helper()
 		out := captureLog(t, func() {
-			for i := 0; i < n; i++ {
+			for range n {
 				e.Run(context.Background(), task)
 			}
 		})

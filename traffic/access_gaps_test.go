@@ -104,7 +104,7 @@ func TestTrafficSignalsAccessGaps(t *testing.T) {
 
 func TestTrafficSignalsAccessGapsAreBounded(t *testing.T) {
 	tr, _ := openTraffic(t)
-	for i := 0; i < accessGapMaxPerKind+5; i++ {
+	for i := range accessGapMaxPerKind + 5 {
 		if err := tr.RecordExternal(ExternalExchange{
 			Method: "GET", URL: fmt.Sprintf("https://app.example.test/api/kind-%c/1", 'a'+i), Status: 200,
 			RequestHeaders:  map[string]string{"Authorization": "Bearer alice-token"},

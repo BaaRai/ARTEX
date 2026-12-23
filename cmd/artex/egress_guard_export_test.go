@@ -72,7 +72,7 @@ func readEgressList(t *testing.T, listsDir, name string) string {
 func egressListEntries(t *testing.T, listsDir, name string) []string {
 	t.Helper()
 	var out []string
-	for _, line := range strings.Split(readEgressList(t, listsDir, name), "\n") {
+	for line := range strings.SplitSeq(readEgressList(t, listsDir, name), "\n") {
 		if i := strings.Index(line, "#"); i >= 0 {
 			line = line[:i]
 		}

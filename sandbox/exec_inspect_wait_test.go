@@ -23,7 +23,7 @@ func writeExecFrame(w interface{ Write([]byte) (int, error) }, payload string) {
 // hasConnectionToken reports whether any Connection header value has tok.
 func hasConnectionToken(h http.Header, tok string) bool {
 	for _, v := range h.Values("Connection") {
-		for _, part := range strings.Split(v, ",") {
+		for part := range strings.SplitSeq(v, ",") {
 			if strings.EqualFold(strings.TrimSpace(part), tok) {
 				return true
 			}

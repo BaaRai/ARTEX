@@ -515,7 +515,7 @@ var sensitiveScopePathParents = map[string]bool{
 
 func decodeScopeSegmentForCheck(seg string) string {
 	cur := seg
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		next, err := url.PathUnescape(cur)
 		if err != nil || next == cur {
 			break
@@ -1229,10 +1229,7 @@ func sessionScopeObservationsFiltered(ts *db.ExplorationStore, limit int, intent
 	if err != nil || maxID <= 0 {
 		return out
 	}
-	since := maxID - int64(limit)
-	if since < 0 {
-		since = 0
-	}
+	since := max(maxID-int64(limit), 0)
 	acts, _, err := ts.ActivityList(nil, since, limit+200)
 	if err != nil {
 		return out

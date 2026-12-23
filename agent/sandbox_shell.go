@@ -336,7 +336,7 @@ func listSandboxTmuxSessions(ctx context.Context, sock string, tc *actool.ToolCo
 		return nil, fmt.Errorf("tmux list-sessions failed (exit %d): %s", resp.ExitCode, strings.TrimSpace(resp.Stderr))
 	}
 	var out []sandboxTmuxSession
-	for _, line := range strings.Split(strings.TrimSpace(resp.Stdout), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSpace(resp.Stdout), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue

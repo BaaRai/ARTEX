@@ -443,7 +443,7 @@ func badName(name string) string {
 			return "entry name contains a control character"
 		}
 	}
-	for _, s := range strings.Split(strings.TrimSuffix(name, "/"), "/") {
+	for s := range strings.SplitSeq(strings.TrimSuffix(name, "/"), "/") {
 		if s == "" || s == "." || s == ".." {
 			return "entry name has an empty, '.' or '..' path segment"
 		}

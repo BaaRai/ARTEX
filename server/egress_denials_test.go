@@ -80,7 +80,7 @@ func TestTailEgressLogNFeedsDenials(t *testing.T) {
 		t.Fatal(err)
 	}
 	enc := json.NewEncoder(f)
-	for i := 0; i < 150; i++ {
+	for range 150 {
 		_ = enc.Encode(sandbox.EgressLogEntry{TaskID: "41", TS: "2026-12-11T02:00:00Z", Host: "noise.example", Decision: "allow"})
 	}
 	_ = enc.Encode(sandbox.EgressLogEntry{TaskID: "41", TS: "2026-12-11T02:01:00Z", Host: "target.example", Decision: "deny"})

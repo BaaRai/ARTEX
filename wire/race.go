@@ -69,10 +69,7 @@ func applyRaceBodyBudget(attempts []RawHTTPResult, total *int64, limit int64) {
 			*total += n
 			continue
 		}
-		keep := int(limit - *total)
-		if keep < 0 {
-			keep = 0
-		}
+		keep := max(int(limit-*total), 0)
 		*total += int64(keep)
 		if keep == 0 {
 			a.ResponseBody = nil
@@ -217,33 +214,18 @@ func RaceHTTP(ctx context.Context, req RaceHTTPRequest, dial DialContext) (RaceH
 			}
 			break
 		}
-		remainingBudget := int64(maxRaceTotalBodyBytes) - totalBodyBytes
-		if remainingBudget < 0 {
-			remainingBudget = 0
-		}
+		remainingBudget := max(int64(maxRaceTotalBodyBytes)-totalBodyBytes, 0)
 		var r RaceHTTPResult
 		var roundErr error
 		switch mode {
 		case ModeLastByteH1:
-			perAttemptCap := int64(maxRawBodyBytes)
-			if remainingBudget < perAttemptCap {
-				perAttemptCap = remainingBudget
-			}
-			if perAttemptCap < maxShapeBodyBytes {
-				perAttemptCap = maxShapeBodyBytes
-			}
+			perAttemptCap := max(min(remainingBudget, int64(maxRawBodyBytes)), maxShapeBodyBytes)
 			r, roundErr = raceLastByteH1(ctx, requests, dial, sendCheck, int(perAttemptCap))
 		case ModeH2SinglePacket:
 			h2Limit := int64(maxH2BodyPerRace)
 			minShapeBudget := int64(len(requests)) * maxShapeBodyBytes
 			if remainingBudget < h2Limit {
-				h2Limit = remainingBudget
-				if h2Limit < minShapeBudget {
-					h2Limit = minShapeBudget
-				}
-				if h2Limit > maxH2BodyPerRace {
-					h2Limit = maxH2BodyPerRace
-				}
+				h2Limit = min(max(remainingBudget, minShapeBudget), maxH2BodyPerRace)
 			}
 			r, roundErr = raceH2SinglePacket(ctx, requests, dial, sendCheck, h2Limit)
 		}
@@ -630,10 +612,7 @@ func raceH2SinglePacket(ctx context.Context, requests []RawHTTPRequest, dial Dia
 			}
 		}
 		block := append([]byte(nil), hpackBuf.Bytes()...)
-		first := len(block)
-		if first > maxH2FrameSize {
-			first = maxH2FrameSize
-		}
+		first := min(len(block), maxH2FrameSize)
 		if err := requestFramer.WriteHeaders(http2.HeadersFrameParam{
 			StreamID: reqs[i].streamID, BlockFragment: block[:first], EndHeaders: first == len(block),
 		}); err != nil {
@@ -641,10 +620,7 @@ func raceH2SinglePacket(ctx context.Context, requests []RawHTTPRequest, dial Dia
 			return failH2Batch(fmt.Sprintf("h2 headers: %v", err))
 		}
 		for rest := block[first:]; len(rest) > 0; {
-			n := len(rest)
-			if n > maxH2FrameSize {
-				n = maxH2FrameSize
-			}
+			n := min(len(rest), maxH2FrameSize)
 			if err := requestFramer.WriteContinuation(reqs[i].streamID, n == len(rest), rest[:n]); err != nil {
 				graceful = false
 				return failH2Batch(fmt.Sprintf("h2 continuation: %v", err))
@@ -652,10 +628,7 @@ func raceH2SinglePacket(ctx context.Context, requests []RawHTTPRequest, dial Dia
 			rest = rest[n:]
 		}
 		for off := 0; off < len(reqs[i].body); {
-			end := off + maxH2FrameSize
-			if end > len(reqs[i].body) {
-				end = len(reqs[i].body)
-			}
+			end := min(off+maxH2FrameSize, len(reqs[i].body))
 			if err := requestFramer.WriteData(reqs[i].streamID, false, reqs[i].body[off:end]); err != nil {
 				graceful = false
 				return failH2Batch(fmt.Sprintf("h2 request data: %v", err))
@@ -886,10 +859,7 @@ readLoop:
 		if settled.IsZero() {
 			settled = end
 		}
-		res.DurationMS = settled.Sub(sendStart).Milliseconds()
-		if res.DurationMS < 0 {
-			res.DurationMS = 0
-		}
+		res.DurationMS = max(settled.Sub(sendStart).Milliseconds(), 0)
 		if st.gotHead {
 			res.StatusCode = st.status
 			res.StatusLine = fmt.Sprintf("HTTP/2 %d", st.status)

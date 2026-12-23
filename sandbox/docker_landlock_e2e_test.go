@@ -232,8 +232,7 @@ func TestDockerLandlockModesOnUnsupportedKernel(t *testing.T) {
 		var out, errBuf strings.Builder
 		cmd.Stdout, cmd.Stderr = &out, &errBuf
 		err := cmd.Run()
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
+		if exit, ok := errors.AsType[*exec.ExitError](err); ok {
 			code = exit.ExitCode()
 		} else if err != nil {
 			t.Fatalf("docker run (--landlock=%s): %v\n%s", mode, err, errBuf.String())

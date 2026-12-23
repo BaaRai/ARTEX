@@ -96,16 +96,14 @@ func retryableRunnerFailure(err error, method string) bool {
 		errors.Is(err, ErrNotFound) || errors.Is(err, ErrDockerUnavailable) {
 		return false
 	}
-	var dnsErr *net.DNSError
-	if errors.As(err, &dnsErr) {
+	if _, ok := errors.AsType[*net.DNSError](err); ok {
 		return true
 	}
 	var opErr *net.OpError
 	if errors.As(err, &opErr) && opErr.Op == "dial" {
 		return true
 	}
-	var status *runnerStatusError
-	if errors.As(err, &status) {
+	if status, ok := errors.AsType[*runnerStatusError](err); ok {
 		return method == http.MethodGet && status.code >= 500
 	}
 	return false

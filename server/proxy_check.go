@@ -149,8 +149,7 @@ func probeProxy(ctx context.Context, proxy, echo *url.URL) proxyCheckResult {
 	case timedOut(ctx):
 		r.Error = msgProxyCheckTimeout
 	default:
-		var f checkFail
-		if errors.As(err, &f) {
+		if f, ok := errors.AsType[checkFail](err); ok {
 			r.Error = string(f)
 		} else {
 			r.Error = msgProxyCheckThrough

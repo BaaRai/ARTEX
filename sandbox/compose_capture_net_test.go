@@ -17,7 +17,7 @@ func composeServiceNetworks(t *testing.T, file, service string) []string {
 	}
 	var out []string
 	inService, inNetworks := false, false
-	for _, line := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
+	for line := range strings.SplitSeq(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
@@ -43,7 +43,7 @@ func composeNetworkInternal(t *testing.T, file, name string) bool {
 		t.Fatal(err)
 	}
 	inNetworks, inNet := false, false
-	for _, line := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
+	for line := range strings.SplitSeq(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue

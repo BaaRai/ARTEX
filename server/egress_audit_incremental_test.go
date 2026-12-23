@@ -151,7 +151,7 @@ func TestReadNewEgressLogReadsNewFileFromZero(t *testing.T) {
 	}
 	path := filepath.Join(taskDir, "egress.jsonl")
 	var b strings.Builder
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		e := sandbox.EgressLogEntry{TaskID: "7", TS: "2026-12-19T14:56:32Z", Host: "10.0.0.5", Port: 43300, Protocol: "capture-https-connect", Decision: "error"}
 		raw, _ := json.Marshal(e)
 		b.Write(raw)
@@ -192,7 +192,7 @@ func TestReadNewEgressLogDiscardsOversizedLineSuffix(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.Close()
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		got, err := readNewEgressLog(dir, "7", cur)
 		if err != nil {
 			t.Fatal(err)

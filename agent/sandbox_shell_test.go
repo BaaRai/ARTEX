@@ -501,7 +501,7 @@ func TestInteractiveShellRecordsWorkerDegradationOnce(t *testing.T) {
 	t.Cleanup(func() { SetSandboxExecutor(nil) })
 	ctx := WithSandboxRunInfo(context.Background(), SandboxRunInfo{TaskID: taskID, TaskDir: "/app/data/tasks/" + taskID})
 
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		if _, err := sandboxShellExec(ctx, []string{"tmux", "list-sessions"}, nil, 1000); err != nil {
 			t.Fatalf("sandboxShellExec: %v", err)
 		}

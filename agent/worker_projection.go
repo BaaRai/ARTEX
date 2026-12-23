@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -99,7 +100,7 @@ func (t *ToolSet) extractIntentHostsFromNode(intent *db.Node) []string {
 	})
 	if len(hosts) == 0 && payload.Summary != "" {
 		// Also pick up bare host-like tokens from payload.summary (e.g. "api.example.com/v1").
-		for _, tok := range strings.Fields(payload.Summary) {
+		for tok := range strings.FieldsSeq(payload.Summary) {
 			tok = strings.Trim(tok, ".,;:'\"()[]{}")
 			if strings.Contains(tok, "://") {
 				if u, err := url.Parse(tok); err == nil && u.Hostname() != "" {
@@ -115,12 +116,7 @@ func (t *ToolSet) extractIntentHostsFromNode(intent *db.Node) []string {
 }
 
 func containsStr(slice []string, want string) bool {
-	for _, s := range slice {
-		if s == want {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(slice, want)
 }
 
 func hostMatchesText(hosts []string, text string) bool {
@@ -572,19 +568,13 @@ func selectWorkerProjectionFacts(
 		_, extraDrop = appendBounded(stateOverflow, -1, workerProjectionMaxFacts)
 		omitted += extraDrop
 	} else {
-		stateCap := workerProjectionFallbackFacts / 2
-		if stateCap < 1 {
-			stateCap = 1
-		}
+		stateCap := max(workerProjectionFallbackFacts/2, 1)
 		lineageCap := workerProjectionMaxFacts - stateCap
 		var lineageOverflow, stateOverflow []factEntry
 		lineageOverflow, extraDrop = appendBounded(lineage, lineageCap, workerProjectionMaxFacts)
 		omitted += extraDrop
 		beforeState := len(targetFacts)
-		stateLimit := beforeState + workerProjectionFallbackFacts
-		if stateLimit > workerProjectionMaxFacts {
-			stateLimit = workerProjectionMaxFacts
-		}
+		stateLimit := min(beforeState+workerProjectionFallbackFacts, workerProjectionMaxFacts)
 		stateOverflow, extraDrop = appendBounded(stateFacts, stateCap, stateLimit)
 		omitted += extraDrop
 		stateAdded := len(targetFacts) - beforeState
@@ -592,10 +582,7 @@ func selectWorkerProjectionFacts(
 		omitted += extraDrop
 		_, extraDrop = appendBounded(gateConsts, -1, workerProjectionMaxFacts)
 		omitted += extraDrop
-		fallbackLimit := len(targetFacts) + (workerProjectionFallbackFacts - stateAdded)
-		if fallbackLimit > workerProjectionMaxFacts {
-			fallbackLimit = workerProjectionMaxFacts
-		}
+		fallbackLimit := min(len(targetFacts)+(workerProjectionFallbackFacts-stateAdded), workerProjectionMaxFacts)
 		_, extraDrop = appendBounded(fallback, -1, fallbackLimit)
 		omitted += extraDrop
 		_, extraDrop = appendBounded(stateOverflow, -1, fallbackLimit)

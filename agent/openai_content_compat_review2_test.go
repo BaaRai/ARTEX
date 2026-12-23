@@ -148,7 +148,7 @@ func TestOpenAIContentCompatSplitSSEDataLines(t *testing.T) {
 		t.Fatalf("event framing changed unexpectedly: %q", got)
 	}
 	var dataLines []string
-	for _, line := range strings.Split(got, "\n") {
+	for line := range strings.SplitSeq(got, "\n") {
 		if strings.HasPrefix(line, "data: {") {
 			dataLines = append(dataLines, strings.TrimPrefix(line, "data: "))
 		}

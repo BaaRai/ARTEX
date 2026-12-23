@@ -41,7 +41,6 @@ func TestRotationConcurrentProvidersAndPrecedence(t *testing.T) {
 	release := []chan struct{}{make(chan struct{}), make(chan struct{})}
 	ids := []int64{}
 	for i := range 2 {
-		i := i
 		endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			started <- i
 			select {

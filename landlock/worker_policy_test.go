@@ -2,6 +2,7 @@ package landlock
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -142,12 +143,7 @@ func TestWorkerPolicyWritableDirs(t *testing.T) {
 }
 
 func contains(list []string, want string) bool {
-	for _, got := range list {
-		if got == want {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(list, want)
 }
 
 // TestValidateGrantPath pins what an extra grant may name: an absolute, clean

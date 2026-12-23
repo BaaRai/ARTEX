@@ -108,7 +108,7 @@ func decoyMockHeaders() http.Header {
 
 func recordDecoyBaseline(t *testing.T, tr *Traffic, taskID string, extraPageBody string) {
 	t.Helper()
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		body := `<html><body><a href="/visible/page">page</a></body></html>`
 		if i == 0 && extraPageBody != "" {
 			body = extraPageBody
@@ -211,7 +211,7 @@ func TestSuspectedDecoyTrapChainQuarantineAndTaskIsolation(t *testing.T) {
 func TestSuspectedDecoyTrapRequiresBaselineFive(t *testing.T) {
 	tr, _ := openTraffic(t)
 	pageWithCanary := `<html><head><link rel="alternate" href="/internal/build"></head></html>`
-	for i := 0; i < 4; i++ {
+	for i := range 4 {
 		body := `<html><body>page</body></html>`
 		if i == 0 {
 			body = pageWithCanary

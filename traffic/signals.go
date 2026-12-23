@@ -684,7 +684,7 @@ func hasSensitiveKeyName(k string) bool {
 
 func looksLikeSecretKVSegment(s string) bool {
 	// Check matrix parameters (e.g. "page;jsessionid=SECRET") as well as direct k=v.
-	for _, part := range strings.Split(s, ";") {
+	for part := range strings.SplitSeq(s, ";") {
 		if k, v, ok := strings.Cut(part, "="); ok && strings.TrimSpace(v) != "" && hasSensitiveKeyName(k) {
 			return true
 		}
@@ -1122,7 +1122,7 @@ func isBinarySignalMIME(mime string) bool {
 
 func looksBinaryBytes(b []byte) bool {
 	n := min(len(b), 512)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		if b[i] == 0 {
 			return true
 		}
@@ -1643,8 +1643,8 @@ func extractReflectableParams(rawURL, reqCT string, reqBody []byte) []paramPair 
 }
 
 func classifyBodyReflection(mime, body, val string) (ctx string, unescapedMeta bool) {
-	idx := strings.Index(body, val)
-	if idx < 0 {
+	before0, _, ok := strings.Cut(body, val)
+	if !ok {
 		return "", false
 	}
 	unescapedMeta = strings.ContainsAny(val, `<>'"`)
@@ -1654,7 +1654,7 @@ func classifyBodyReflection(mime, body, val string) (ctx string, unescapedMeta b
 	if !strings.Contains(mime, "html") && !strings.Contains(mime, "xml") {
 		return "", false
 	}
-	before := strings.ToLower(body[:idx])
+	before := strings.ToLower(before0)
 	lastScriptOpen := strings.LastIndex(before, "<script")
 	lastScriptClose := strings.LastIndex(before, "</script")
 	if lastScriptOpen > lastScriptClose {
