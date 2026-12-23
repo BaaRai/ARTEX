@@ -242,6 +242,21 @@ ORDER BY is_default DESC, priority DESC, id ASC`)
 
 // SaveProfile inserts (id==0) or updates a profile. Empty apiKey on update keeps existing.
 func (d *DB) SaveProfile(p *LLMProfile) (int64, error) {
+	return d.saveProfile(p, nil)
+}
+
+type llmProfileRoute struct {
+	format, baseURL, proxy string
+}
+
+// SaveProfileIfRouteUnchanged updates a profile only while its credential route
+// still matches the row the caller validated. It is used when a blank credential
+// makes the update depend on secrets from that earlier row.
+func (d *DB) SaveProfileIfRouteUnchanged(p *LLMProfile, format, baseURL, proxy string) (int64, error) {
+	return d.saveProfile(p, &llmProfileRoute{format: format, baseURL: baseURL, proxy: proxy})
+}
+
+func (d *DB) saveProfile(p *LLMProfile, expectedRoute *llmProfileRoute) (int64, error) {
 	{
 		opts, err := p.Options.Normalize(p.SessionHeaderKey)
 		if err != nil {
@@ -298,6 +313,25 @@ func (d *DB) SaveProfile(p *LLMProfile) (int64, error) {
 	defer tx.Rollback()
 	r := p.Retry.Clamped()
 	id := p.ID
+	if id != 0 && expectedRoute != nil {
+		var current llmProfileRoute
+		var sealedProxy string
+		err = tx.QueryRow(`SELECT format,COALESCE(base_url,''),COALESCE(proxy,'') FROM llm_profiles WHERE id=$1 FOR UPDATE`, id).
+			Scan(&current.format, &current.baseURL, &sealedProxy)
+		if err == sql.ErrNoRows {
+			return 0, ErrLLMProfileNotFound
+		}
+		if err != nil {
+			return 0, err
+		}
+		current.proxy, err = openSecret(colLLMProxy, sealedProxy)
+		if err != nil {
+			return 0, err
+		}
+		if current != *expectedRoute {
+			return 0, ErrLLMProfileRouteChanged
+		}
+	}
 	if id == 0 {
 		err = tx.QueryRow(`INSERT INTO llm_profiles(name,format,base_url,proxy,model,api_key,api_key_hint,rate_per_second,rate_per_minute,context_window_k,reasoning_effort,priority,pool_exclude,thinking_type,streaming,max_tokens,max_tokens_field,session_header_key,retry_connect_attempts,retry_connect_interval_ms,retry_empty_attempts,retry_empty_interval_ms,retry_stream_attempts,retry_stream_interval_ms,user_agent,custom_headers,session_header_mode,session_recovery_mode,prompt_cache_key_mode,extra_body)
 VALUES ($1,$2,NULLIF($3,''),NULLIF($4,''),$5,NULLIF($6,''),NULLIF($7,''),$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30) RETURNING id`,
@@ -339,6 +373,7 @@ var (
 	ErrActiveLLMProfileDelete      = errors.New("cannot delete the active LLM profile; activate another profile first")
 	ErrLLMProfileReferencesChanged = errors.New("LLM profile references changed while deleting; retry the request")
 	ErrLLMProfileNotFound          = errors.New("LLM profile not found")
+	ErrLLMProfileRouteChanged      = errors.New("LLM profile credential route changed; reload and retry")
 )
 
 func (d *DB) DeleteProfile(id int64) error {

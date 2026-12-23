@@ -625,6 +625,10 @@ func (s *Server) currentLLMConfig() (agent.Config, bool) {
 }
 
 func (s *Server) reloadLLM(load func() (agent.Config, bool)) (agent.Config, bool, error) {
+	return s.reloadLLMWithContext(context.Background(), load)
+}
+
+func (s *Server) reloadLLMWithContext(ctx context.Context, load func() (agent.Config, bool)) (agent.Config, bool, error) {
 	// Take the snapshot inside the lock. An earlier save can resume after a
 	// later one has committed, so locking only the final assignment is too late.
 	s.llmReloadMu.Lock()
@@ -633,14 +637,18 @@ func (s *Server) reloadLLM(load func() (agent.Config, bool)) (agent.Config, bool
 	if !ok {
 		return cfg, false, nil
 	}
-	return cfg, true, s.applyLLM(cfg)
+	return cfg, true, s.applyLLMWithContext(ctx, cfg)
 }
 
 // Report the reload separately from the committed edit. A deployment with no
 // active DB profile can keep using its environment configuration.
 func (s *Server) reapplyActiveProfile() string {
+	return s.reapplyActiveProfileWithContext(context.Background())
+}
+
+func (s *Server) reapplyActiveProfileWithContext(ctx context.Context) string {
 	status := "failed"
-	cfg, ok, err := s.reloadLLM(func() (agent.Config, bool) {
+	cfg, ok, err := s.reloadLLMWithContext(ctx, func() (agent.Config, bool) {
 		p, err := s.m.pg.ActiveProfile()
 		if err != nil {
 			log.Printf("[engine] read active profile failed: %v", err)
@@ -692,6 +700,10 @@ func maxTokensResolver(cfg agent.Config) func() int {
 // applyLLM (re)builds the planner/worker/main-agent from cfg and installs them on
 // the running engine as the GLOBAL active pair. Safe to call at runtime (UI configures LLM).
 func (s *Server) applyLLM(cfg agent.Config) error {
+	return s.applyLLMWithContext(context.Background(), cfg)
+}
+
+func (s *Server) applyLLMWithContext(ctx context.Context, cfg agent.Config) error {
 	// A configuration write may commit during a reload. Never publish a
 	// provider under a different profile's name or health ID.
 	s.provCacheMu.Lock()
@@ -714,13 +726,13 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 			if err != nil {
 				return err
 			}
-			entry := s.prepareProfileProvider(active, cfg)
+			entry := s.prepareProfileProviderWithContext(ctx, active, cfg)
 			if entry == nil {
 				return errors.New("could not build the active provider")
 			}
 			healthID, profName, direct = active.ID, active.Name, entry.prov
 			next = map[int64]*provEntry{active.ID: entry}
-			prov = s.poolForActive(active, direct, cfg, profs, next)
+			prov = s.poolForActiveWithContext(ctx, active, direct, cfg, profs, next)
 		}
 	}
 	if direct == nil {
@@ -733,7 +745,7 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 			return errors.New("active profile unavailable during reload")
 		}
 		// Environment settings do not have a profile cache key.
-		prov, err = s.guardModelConfig(cfg).NewProvider()
+		prov, err = s.guardModelConfig(cfg).NewProviderWithContext(ctx)
 		if err != nil {
 			return err
 		}
@@ -930,6 +942,10 @@ func (s *Server) providerForProfile(id int64) (llm.Provider, agent.Config, bool)
 // Reuse the limiter for an unchanged profile. Building a replacement must
 // not publish it while the rest of the pool is still being assembled.
 func (s *Server) prepareProfileProvider(p *db.LLMProfile, cfg agent.Config) *provEntry {
+	return s.prepareProfileProviderWithContext(context.Background(), p, cfg)
+}
+
+func (s *Server) prepareProfileProviderWithContext(ctx context.Context, p *db.LLMProfile, cfg agent.Config) *provEntry {
 	s.provCacheMu.Lock()
 	previous := s.provByProfile[p.ID]
 	s.provCacheMu.Unlock()
@@ -938,7 +954,7 @@ func (s *Server) prepareProfileProvider(p *db.LLMProfile, cfg agent.Config) *pro
 	}
 	// Only the client is built from the guarded copy: the cached cfg stays equal
 	// to loadProfileConfig's, which applyLLM compares with the active profile.
-	prov, err := s.guardModelConfig(cfg).NewProvider()
+	prov, err := s.guardModelConfig(cfg).NewProviderWithContext(ctx)
 	if err != nil {
 		log.Printf("[engine] build provider for LLM profile %d failed: %v", p.ID, err)
 		return nil

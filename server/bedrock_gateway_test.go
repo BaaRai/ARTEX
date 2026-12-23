@@ -101,6 +101,61 @@ func TestBedrockProfileSaveBoundsCredentialResolutionByRequest(t *testing.T) {
 	}
 }
 
+func TestBedrockProfileSaveBoundsReloadCredentialResolutionByRequest(t *testing.T) {
+	skipWithoutDSN(t)
+	isolateBedrockProfileAWSCredentials(t)
+	dir := t.TempDir()
+	counter := filepath.Join(dir, "credential-process-ran")
+	process := filepath.Join(dir, "credential-process")
+	script := "#!/bin/sh\nif [ -e \"" + counter + "\" ]; then sleep 10; else : > \"" + counter + "\"; fi\nprintf '%s\\n' '{\"Version\":1,\"AccessKeyId\":\"synthetic-access\",\"SecretAccessKey\":\"synthetic-secret\"}'\n"
+	if err := os.WriteFile(process, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("AWS_CONFIG_FILE"), []byte("[default]\nregion = us-east-1\ncredential_process = "+process+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AWS_SDK_LOAD_CONFIG", "1")
+
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { m.Close() })
+	if m.pg == nil {
+		db.SkipNoPG(t)
+	}
+	id, err := m.pg.SaveProfile(&db.LLMProfile{Name: "t-bedrock-reload-timeout", Format: "openai", Model: "test.model", APIKey: "synthetic-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.pg.Exec(`DELETE FROM llm_profiles WHERE id=$1`, id) })
+	if err := m.pg.SetActiveProfile(id); err != nil {
+		t.Fatal(err)
+	}
+	s := New(t.Context(), m, t.TempDir(), t.TempDir(), t.TempDir())
+	body, _ := json.Marshal(map[string]any{
+		"id": id, "name": "t-bedrock-reload-timeout", "format": "bedrock", "model": "test.model",
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/llm/profiles", bytes.NewReader(body))
+	ctx, cancel := context.WithTimeout(req.Context(), 2*time.Second)
+	defer cancel()
+	req = req.WithContext(ctx)
+	rec := httptest.NewRecorder()
+
+	start := time.Now()
+	s.pgSaveProfile(rec, req)
+	if elapsed := time.Since(start); elapsed >= 6*time.Second {
+		t.Fatalf("profile reload ignored the request deadline: elapsed %s", elapsed)
+	}
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"active_profile_reload":"failed"`) {
+		t.Fatalf("profile save returned HTTP %d %s, want committed save with failed reload", rec.Code, rec.Body.String())
+	}
+	stored, err := m.pg.ProfileByID(id)
+	if err != nil || stored == nil || stored.Format != "bedrock" {
+		t.Fatalf("bounded reload did not preserve committed save: profile=%+v err=%v", stored, err)
+	}
+}
+
 func TestBedrockGatewaySavedProfileAndConnection(t *testing.T) {
 	skipWithoutDSN(t)
 	m, err := NewManager(t.TempDir(), "")

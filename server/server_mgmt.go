@@ -2383,6 +2383,8 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	providerCtx, cancelProvider := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancelProvider()
 	if p.Format == "bedrock-gateway" {
 		validate := agent.ConfigFrom(p.Format, p.Model, p.BaseURL, p.APIKey, p.Proxy)
 		validate.CustomHeaders = p.CustomHeaders
@@ -2406,15 +2408,22 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		// credentials for direct IAM authentication before the database's
 		// defense-in-depth storage normalization can discard them.
 		validate := agent.ConfigFrom(p.Format, p.Model, p.BaseURL, p.APIKey, p.Proxy)
-		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-		defer cancel()
-		if _, err := validate.NewProviderWithContext(ctx); err != nil {
+		if _, err := validate.NewProviderWithContext(providerCtx); err != nil {
 			writeErr(w, 400, err.Error())
 			return
 		}
 	}
-	id, err := pg.SaveProfile(&p)
+	var id int64
+	if stored != nil && p.Format == "bedrock-gateway" && strings.TrimSpace(p.APIKey) == "" && sameRoute {
+		id, err = pg.SaveProfileIfRouteUnchanged(&p, stored.Format, stored.BaseURL, stored.Proxy)
+	} else {
+		id, err = pg.SaveProfile(&p)
+	}
 	if err != nil {
+		if errors.Is(err, db.ErrLLMProfileRouteChanged) {
+			writeErr(w, http.StatusConflict, err.Error())
+			return
+		}
 		writeErr(w, 500, err.Error())
 		return
 	}
@@ -2422,7 +2431,7 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{
 		"id":                      id,
 		"request_timeout_seconds": p.RequestTimeoutSeconds,
-		"active_profile_reload":   s.reapplyActiveProfile(),
+		"active_profile_reload":   s.reapplyActiveProfileWithContext(providerCtx),
 	})
 }
 

@@ -2,6 +2,7 @@ package db
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -67,6 +68,41 @@ func TestBedrockGatewayHeadersEncryptedAndWriteOnly(t *testing.T) {
 	p, err = d.ProfileByID(id)
 	if err != nil || p.APIKey != "" || p.CustomHeaders != "" {
 		t.Fatal("direct endpoint edit retained gateway credentials")
+	}
+}
+
+func TestBedrockGatewayBlankCredentialEditRejectsChangedRoute(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+	original := &LLMProfile{
+		Name: fmt.Sprintf("t-bedrock-stale-%d", time.Now().UnixNano()), Format: "bedrock-gateway",
+		BaseURL: "https://gateway.example.com/bedrock", Proxy: "https://proxy.example.com",
+		Model: "test.model", APIKey: "synthetic-token",
+	}
+	id, err := d.SaveProfile(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer deleteTestProfile(t, d, id)
+	original.ID = id
+
+	native := *original
+	native.Format, native.BaseURL, native.Proxy, native.APIKey = "bedrock", "", "", ""
+	if _, err := d.SaveProfile(&native); err != nil {
+		t.Fatal(err)
+	}
+
+	staleGatewayEdit := *original
+	staleGatewayEdit.APIKey = ""
+	if _, err := d.SaveProfileIfRouteUnchanged(&staleGatewayEdit, original.Format, original.BaseURL, original.Proxy); !errors.Is(err, ErrLLMProfileRouteChanged) {
+		t.Fatalf("stale blank-token gateway edit error = %v, want route conflict", err)
+	}
+	stored, err := d.ProfileByID(id)
+	if err != nil || stored == nil || stored.Format != "bedrock" || stored.APIKey != "" {
+		t.Fatalf("stale gateway edit changed native profile: profile=%+v err=%v", stored, err)
 	}
 }
 
