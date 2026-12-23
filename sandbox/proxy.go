@@ -207,8 +207,10 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	pol, err := p.Policy.current(r.Context())
 	if err != nil {
-		p.Policy.logDecision(host, port, "", p.proto("https-connect"), "deny", 0)
-		http.Error(w, err.Error(), http.StatusForbidden)
+		// A policy that could not be loaded decided nothing about this target:
+		// answering 403 would tell the client it is out of scope.
+		p.Policy.logDecision(host, port, "", p.proto("https-connect"), EgressDecisionError, 0)
+		http.Error(w, err.Error(), egressErrorStatus(err))
 		return
 	}
 	addr, err := pol.Check(r.Context(), host, port, p.proto("https-connect"))
@@ -417,8 +419,10 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 
 	pol, err := p.Policy.current(ctx)
 	if err != nil {
-		p.Policy.logDecision(host, port, "", p.proto("socks5"), "deny", 0)
-		_, _ = c.Write([]byte{0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		// A policy that could not be loaded decided nothing about this target:
+		// 0x02 would read as "not allowed by ruleset".
+		p.Policy.logDecision(host, port, "", p.proto("socks5"), EgressDecisionError, 0)
+		_, _ = c.Write([]byte{0x05, socksReplyCode(err), 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		return
 	}
 	up, addr, err := pol.DialPinned(ctx, host, port, p.proto("socks5"))
@@ -524,10 +528,16 @@ func (p *EgressProxy) Close() error {
 // upstream that cannot be reached, is a 502 so the client does not read it as
 // a missing approval.
 func egressErrorStatus(err error) int {
-	if errors.Is(err, ErrEgressDNS) || errors.Is(err, ErrEgressUpstream) {
+	switch {
+	case errors.Is(err, ErrEgressDNS), errors.Is(err, ErrEgressUpstream):
 		return http.StatusBadGateway
+	case errors.Is(err, ErrEgressDenied):
+		return http.StatusForbidden
 	}
-	return http.StatusForbidden
+	// A failure that is none of those did not refuse the target: the policy
+	// could not be loaded, or the proxy failed before deciding. Answering 403
+	// would tell the client the destination is out of scope.
+	return http.StatusBadGateway
 }
 
 // socksReplyCode is egressErrorStatus for SOCKS5 (RFC 1928): 0x04 host
@@ -542,8 +552,12 @@ func socksReplyCode(err error) byte {
 	switch {
 	case errors.Is(err, ErrEgressDNS):
 		return 0x04
-	case !errors.Is(err, ErrEgressUpstream):
+	case errors.Is(err, ErrEgressDenied):
 		return 0x02
+	case !errors.Is(err, ErrEgressUpstream):
+		// Not a refusal of the target and not a dial result: general failure,
+		// never "not allowed by ruleset".
+		return 0x01
 	case errors.Is(err, syscall.ECONNREFUSED):
 		return 0x05
 	case errors.Is(err, syscall.ENETUNREACH):
