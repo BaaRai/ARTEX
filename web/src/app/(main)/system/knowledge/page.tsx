@@ -131,10 +131,10 @@ function mergeGraphExpansions(base: KnowledgeGraph, expansions: Map<string, Know
 
 function hierarchyGraphPositions(graph: KnowledgeGraph): Map<string, { x: number; y: number }> {
   const sorted = [...graph.nodes].sort((a, b) => a.key.localeCompare(b.key));
-  const radius = Math.max(180, sorted.length * 6);
   return new Map(
     sorted.map((node, index) => {
-      const angle = (index * Math.PI * 2) / Math.max(sorted.length, 1) - Math.PI / 2;
+      const angle = index * 2.39996;
+      const radius = 36 + 13 * Math.sqrt(index);
       return [node.id, { x: 530 + Math.cos(angle) * radius, y: 390 + Math.sin(angle) * radius }];
     }),
   );
@@ -450,20 +450,20 @@ export default function KnowledgePage() {
         )
         .sort((a, b) => a.localeCompare(b));
       const outward = Math.atan2(center.y - 390, center.x - 530);
-      const firstArcCount = Math.min(unseenNeighbors.length, 7);
       for (const [index, neighbor] of unseenNeighbors.entries()) {
-        let angle: number;
-        let radius: number;
-        if (index < firstArcCount) {
-          const spread = Math.min(1.8, Math.max(0, (firstArcCount - 1) * 0.3));
-          const offset = firstArcCount > 1 ? -spread / 2 + (spread * index) / (firstArcCount - 1) : 0;
-          angle = outward + offset;
-          radius = 132;
-        } else {
-          const spiralIndex = index - firstArcCount;
-          angle = outward + spiralIndex * 2.39996;
-          radius = 178 + 30 * Math.sqrt(spiralIndex + 1);
+        let ring = 0;
+        let slot = index;
+        let ringCapacity = 7;
+        while (slot >= ringCapacity) {
+          slot -= ringCapacity;
+          ring += 1;
+          ringCapacity += 6;
         }
+        const span = 1.8;
+        const itemsInRing = Math.min(ringCapacity, unseenNeighbors.length - index + slot);
+        const offset = itemsInRing > 1 ? -span / 2 + (span * slot) / (itemsInRing - 1) : 0;
+        const angle = outward + ring * 0.12 + offset;
+        const radius = 92 + ring * 42;
         positionsRef.current.set(neighbor, {
           x: center.x + Math.cos(angle) * radius,
           y: center.y + Math.sin(angle) * radius,
