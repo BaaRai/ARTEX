@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -97,5 +98,79 @@ func TestNormalizeStagnationPolicyClampsItsThresholds(t *testing.T) {
 	})
 	if p.QuietMinutes != MaxStagnationQuietMinutes || p.MaxInputTokens != MaxStagnationInputTokens {
 		t.Fatalf("thresholds above the cap were not clamped: %+v", p)
+	}
+}
+
+// The policy round-trips through the task row and the stop is guarded, so a task
+// that finished on its own is never relabelled as a stagnation stop.
+func TestStagnationPolicyRoundTripAndGuardedStop(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { d.Close() })
+
+	task, err := d.CreateTaskWithContext(context.Background(), "stagnation policy", "goal", TaskCreateOptions{
+		StagnationPolicy: StagnationPolicy{Enabled: true, QuietMinutes: 120, MaxInputTokens: 250_000},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	stored, err := d.GetTask(task.ID)
+	if err != nil || stored == nil {
+		t.Fatalf("read back: %+v err=%v", stored, err)
+	}
+	if !stored.StagnationStop || stored.StagnationQuietMinutes != 120 || stored.StagnationMaxInputTokens != 250_000 {
+		t.Fatalf("policy did not persist at creation: %+v", stored.StagnationPolicy())
+	}
+
+	updated, err := d.SetStagnationPolicy(task.ID, StagnationPolicy{Enabled: true, QuietMinutes: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated == nil || updated.StagnationQuietMinutes != 30 || updated.StagnationMaxInputTokens != 0 {
+		t.Fatalf("policy update did not persist: %+v", updated)
+	}
+	// An enabled policy with no threshold is stored as off, not as "stop now".
+	cleared, err := d.SetStagnationPolicy(task.ID, StagnationPolicy{Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cleared == nil || cleared.StagnationStop {
+		t.Fatalf("an enabled policy with no threshold must store as off: %+v", cleared)
+	}
+
+	sample, err := d.TaskStagnationSample(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sample.StartedAt.IsZero() {
+		t.Fatal("the sample must carry the task's start")
+	}
+	if sample.LastFindingAt != nil {
+		t.Fatalf("a task with no findings must report none, got %v", sample.LastFindingAt)
+	}
+
+	won, err := d.StopTaskForStagnation(task.ID)
+	if err != nil || !won {
+		t.Fatalf("the first stagnation stop must win: won=%v err=%v", won, err)
+	}
+	again, err := d.StopTaskForStagnation(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again {
+		t.Fatal("a second stagnation stop must not win over the terminal state")
+	}
+	final, err := d.GetTask(task.ID)
+	if err != nil || final == nil {
+		t.Fatalf("read back: %+v err=%v", final, err)
+	}
+	if final.Status != "done" || final.StagnationStoppedAt == nil {
+		t.Fatalf("stop did not record its status and time: %+v", final)
+	}
+	if changed, err := d.SetStagnationPolicy(task.ID, StagnationPolicy{Enabled: true, QuietMinutes: 10}); err != nil || changed != nil {
+		t.Fatalf("a terminal task must not accept a policy change: %+v err=%v", changed, err)
 	}
 }
