@@ -584,15 +584,19 @@ func restoreArchiveAssets(tx *sql.Tx, taskID int64, raw json.RawMessage) (map[in
 			row["company_source"] = "explicit"
 			warnings = append(warnings, fmt.Sprintf("asset %d's company %d has been deleted; restored as unaffiliated", oldID, companyID))
 		}
-		// Archives taken before normalizeURL stripped userinfo can hold
-		// http://user:pass@host URLs. Normalise like the live upserts so the
-		// restore neither stores the credential nor misses the clean row.
+		// Archives taken before normalizeURL stripped userinfo or dropped a
+		// default port can hold http://user:pass@host or http://host:80 URLs.
+		// Normalise like the live upserts so the restore neither stores the
+		// credential nor misses the clean row, but match a live row that still
+		// carries the archived spelling first so a legacy row is reused.
+		archivedURL := ""
 		if typeName, _ := row["type"].(string); typeName == "service" || typeName == "endpoint" {
 			if rawURL, ok := row["url"].(string); ok {
+				archivedURL = rawURL
 				row["url"] = normalizeURL(rawURL)
 			}
 		}
-		if existing, found, err := findArchiveAssetNaturalID(tx, row); err != nil {
+		if existing, found, err := findArchiveAssetByURLs(tx, row, archivedURL); err != nil {
 			return nil, nil, err
 		} else if found {
 			mapping[oldID] = existing
@@ -648,6 +652,23 @@ func mergeJSONTaskID(value any, taskID int64) []int64 {
 	return out
 }
 
+// findArchiveAssetByURLs looks a service or endpoint up by its archived URL
+// before its normalized one. A live row written before a normalizeURL change
+// still holds the old spelling, and the unique index would not stop a second,
+// normalized row from being inserted beside it.
+func findArchiveAssetByURLs(tx *sql.Tx, row map[string]any, archivedURL string) (int64, bool, error) {
+	normalized, _ := row["url"].(string)
+	if archivedURL != "" && archivedURL != normalized {
+		row["url"] = archivedURL
+		id, found, err := findArchiveAssetNaturalID(tx, row)
+		row["url"] = normalized
+		if err != nil || found {
+			return id, found, err
+		}
+	}
+	return findArchiveAssetNaturalID(tx, row)
+}
+
 func findArchiveAssetNaturalID(tx *sql.Tx, row map[string]any) (int64, bool, error) {
 	typeName, _ := row["type"].(string)
 	stringValue := func(key string) string {
@@ -692,19 +713,29 @@ func findArchiveAssetNaturalID(tx *sql.Tx, row map[string]any) (int64, bool, err
 func remapArchiveAssetReferences(tables map[string]json.RawMessage, mapping map[int64]int64) (map[string]json.RawMessage, error) {
 	out := make(map[string]json.RawMessage, len(tables))
 	maps.Copy(out, tables)
-	for _, table := range []string{"exploration_anchors", "task_asset_links"} {
+	// Two archived assets can restore onto one row (URL spellings that now
+	// normalize alike), so drop a remapped row that repeats the primary key.
+	for table, owner := range map[string]string{"exploration_anchors": "node_id", "task_asset_links": "task_id"} {
 		rows, err := decodeArchiveRows(tables[table])
 		if err != nil {
 			return nil, err
 		}
+		kept := rows[:0]
+		seen := map[[2]string]bool{}
 		for _, row := range rows {
 			if old, ok := jsonInt64(row["asset_id"]); ok {
 				if replacement, exists := mapping[old]; exists {
 					row["asset_id"] = replacement
 				}
 			}
+			key := [2]string{fmt.Sprint(row[owner]), fmt.Sprint(row["asset_id"])}
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			kept = append(kept, row)
 		}
-		out[table], _ = json.Marshal(rows)
+		out[table], _ = json.Marshal(kept)
 	}
 	for _, table := range []string{"exploration_nodes", "findings"} {
 		rows, err := decodeArchiveRows(tables[table])
