@@ -92,27 +92,43 @@ When an interception rule or the target gate asks for a human decision on a task
 sent to every chat that selected the task with `/task`, with **Allow** and **Block** buttons. A
 press decides the request as the buttons in ARTEX do, and the approval records name the
 chat user as the approver (`telegram:<user id>` or `discord:<user id>`). The message is then edited
-to show the outcome and the buttons are removed. For a target request in required-sandbox mode,
-**Allow** also writes the exact target to the task's egress scope in the same transaction, as the
-web UI's **Also allow this target for the task's egress** option does. Outside required-sandbox mode
-a chat Allow only clears the target gate and writes no scope. The approval message says when the
-egress grant applies.
+to show the outcome and the buttons are removed.
+
+For a target request in required-sandbox mode, the prompt also has an **Allow + egress** button and
+previews the host and the addresses recorded on the request. **Allow** clears only the target gate
+and writes no scope. **Allow + egress** performs the same transactional grant as the web UI's
+**Also allow this target for the task's egress** option: it writes the exact host and the addresses
+already shown to the task's egress scope. Those scope rows stay until withdrawn, the proxy may later
+connect to a new address for that name, the grant is not limited to the pin's port, and an address
+looked up after the press is not included. See [Target-Gate Approval vs. Worker
+Egress](SANDBOX.md#target-gate-approval-vs-worker-egress-mvp-behavior). Outside required-sandbox
+mode there is no egress choice; Allow only clears the target gate and writes no scope. If an
+**Allow + egress** press fails before the decision commits, ARTEX rolls back the decision and the
+grant, restores the buttons, and tells the chat user to retry or choose **Allow** without egress.
 
 - The message shows the task, the tool, the agent, the target address for a target request and
   the risk score. The request itself and the rule's reason are free-form, so they are shown only
   with **Send text excerpts** on, filtered.
 - The buttons work once, only in the chat and on the message they were sent with, and expire after
   30 minutes. If the request is decided in ARTEX or elsewhere first, or the buttons expire, the
-  message is edited and the buttons are removed. After that, decide in ARTEX.
+  message is edited and the buttons are removed. After that, decide in ARTEX. Open prompts are tied
+  to the bot/API endpoint and sandbox mode they were rendered under. A connection replacement or
+  sandbox mode change closes the old buttons without sending the stored approval text to the new
+  destination, and a still-pending request is re-pushed with the current disclosure. Telegram rows
+  written before connection tracking are accepted only outside required-sandbox mode; in required
+  mode they are closed and replaced by a fresh prompt.
 - In a group or server channel, only allowed users can press; anyone else gets a notice with their
   user ID. A group or server channel with no allowed users gets no approval requests.
 - Requests are looked for every few seconds while the bot is on. When a send is known not to have
   delivered a message, the request is retried on the same connection. An ambiguous outcome is left
   closed so the chat does not get a duplicate prompt: a response lost after the request reached
-  the chat app, an HTTP error response, a delivered message whose id could not be recorded, or a
-  send interrupted before its outcome was known. An HTTP error is ambiguous because a configured
-  API relay may have forwarded the send before returning its own error. New work is scheduled ahead
-  of retries, and retries rotate by least-recent attempt.
+  the chat app, a non-2xx HTTP error response, a delivered message whose id could not be recorded,
+  or a send interrupted before its outcome was known. A non-2xx response is ambiguous because a
+  configured API relay may have forwarded the send before returning its own error. The one
+  delivered exception is a Telegram Bot API envelope with `ok: true` and a message id: the prompt exists, so
+  the row keeps that id and remains usable even when the HTTP status is not 2xx. Discord treats
+  only a 2xx response with a message id as delivered; every other Discord response is ambiguous.
+  New work is scheduled ahead of retries, and retries rotate by least-recent attempt.
 
 On Discord, the notice for a refused or expired press is an ephemeral message only the pressing
 user sees. Telegram shows the same notice as a callback toast. If a save replaces the
@@ -184,12 +200,14 @@ receive what agents write about the target.
   when that opt-in is set. Telegram also permits a remote `http://` API URL with the opt-in; its
   token travels in the URL path, so use HTTPS for every non-loopback Telegram endpoint.
 - **Connection-bound delivery.** Approval buttons and deferred answers belong to the bot and API
-  connection that received the request. Replacing either closes the old buttons without sending
-  their stored text to the new destination, and a late answer is dropped instead of following the
-  replacement. Telegram approval rows written before connection tracking have no fingerprint and
-  are the exception: they remain usable across an API replacement, and their expiry cleanup can
-  send stored text through the replacement endpoint. Review pending Telegram approvals before
-  changing its API endpoint.
+  connection that received the request, and approval prompts also bind the sandbox mode they were
+  rendered under. Replacing the connection or changing the sandbox mode closes the old buttons
+  without sending their stored text to the new destination, and a late answer is dropped instead
+  of following the replacement. Telegram approval rows written before connection tracking have no
+  fingerprint and are accepted only outside required-sandbox mode; in required mode they are closed
+  and replaced by a fresh prompt. Outside required mode such a row remains usable across an API
+  replacement, and its expiry cleanup can send stored text through the replacement endpoint.
+  Review pending Telegram approvals before changing its API endpoint.
 - **No replays.** The update cursor is committed before a batch is acted on, so a crash loses a
   batch rather than running it twice. Messages older than two minutes when they reach ARTEX (for
   example a backlog queued while ARTEX was down) are dropped and logged instead of executed.
@@ -207,21 +225,24 @@ approval fingerprint.
 
 For Discord, changing the token or API address also replaces the gateway connection. Other saves
 keep the same gateway and its queued events, while switching the bridge off stops it. Approval
-messages are bound to the connection that sent them: after a replacement, their buttons are closed
-without sending the stored text to the new destination, and a still-pending request is pushed again
-on the new connection with a fresh nonce. Legacy Telegram rows without a connection fingerprint
-keep the older behavior described above. ARTEX always requests the **Message Content Intent**, so
-the bot must keep it enabled even for DM-only use: until it is, Discord closes the gateway with
-code 4013/4014, the status shows an error and the connection retries after a few minutes. The
-intent itself only affects guild message text.
+messages are bound to the connection and sandbox mode that sent them: after a replacement or mode
+change, their buttons are closed without sending the stored text to the new destination, and a
+still-pending request is pushed again on the new connection with a fresh nonce and current
+disclosure. Legacy Telegram rows without a connection fingerprint are accepted only outside
+required-sandbox mode and keep the older behavior described above. ARTEX always requests the
+**Message Content Intent**, so the bot must keep it enabled even for DM-only use: until it is,
+Discord closes the gateway with code 4013/4014, the status shows an error and the connection
+retries after a few minutes. The intent itself only affects guild message text.
 
 **Upgrade and rollback.** Connection tracking and approval retry add migrations 0050 through
 0052. An ARTEX image that predates them cannot open the migrated database, even with both bridges
 off. Migration 0052 also reclassifies every ID-less `send-failed` approval as `send-ambiguous`,
 including failures that happened before delivery. Those approvals are intentionally not retried on
 the same connection after the upgrade; review the affected pending requests and decide them in
-ARTEX. Roll back with an image that contains those migrations, or restore a verified pre-upgrade
-database backup; writes made after that backup are not preserved by the restore.
+ARTEX. The sandbox-mode approval fingerprint closes open prompts once after the upgrade; a
+still-pending request is re-pushed with the current disclosure. Roll back with an image that
+contains those migrations, or restore a verified pre-upgrade database backup; writes made after
+that backup are not preserved by the restore.
 
 ## API
 

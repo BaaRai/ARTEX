@@ -124,10 +124,13 @@ type PendingDiscarder interface {
 
 // DeliveryError classifies a failed SendButtons call. Retryable is true only
 // when the transport can prove the request never reached an HTTP endpoint,
-// such as a connection failure. Any HTTP response is ambiguous because the
-// configured API address may be a relay that forwarded the send before
-// returning an error. An ambiguous failure must not be retried blindly: the
-// original message may exist with live-looking buttons.
+// such as a connection failure. Any HTTP response that does not yield a usable
+// message id is ambiguous because the configured API address may be a relay
+// that forwarded the send before returning an error. An ambiguous failure must
+// not be retried blindly: the original message may exist with live-looking
+// buttons. A response that yields a message id is delivered: Discord requires a
+// 2xx response, while a Telegram Bot API envelope with ok=true and a message id
+// counts even when the HTTP status is not 2xx.
 type DeliveryError struct {
 	Err       error
 	Retryable bool

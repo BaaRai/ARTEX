@@ -141,11 +141,9 @@ func TestChatBridgeApprovals(t *testing.T) {
 	}
 }
 
-func TestChatBridgeTargetAllowGrantsEgressWithApproval(t *testing.T) {
+func setupTargetApprovalTest(t *testing.T) (*Server, *Task, *fakeBridgeTransport, *db.DB, int64) {
+	t.Helper()
 	s, task, fake := bridgeCommandServer(t)
-	// In required-sandbox mode a chat Allow must commit the same task egress
-	// grant as the web UI, or the worker would stay blocked after the chat
-	// decision closed the request.
 	s.sandboxMode = sandbox.ModeRequired
 	ctx := context.Background()
 	pg := s.m.PG()
@@ -163,34 +161,196 @@ func TestChatBridgeTargetAllowGrantsEgressWithApproval(t *testing.T) {
 	if err := pg.SetChatBridgeTask(ctx, fakeBridgeKind, "100", chatbridge.ChatTypePrivate, tid); err != nil {
 		t.Fatal(err)
 	}
-	pending := openTargetRow(t, pg, taskRef(t, task), "app.example.com", "203.0.113.7")
+	return s, task, fake, pg, tid
+}
+
+func cleanupTargetApproval(t *testing.T, pg *db.DB, tid, pending int64) {
+	t.Helper()
 	t.Cleanup(func() {
 		_, _ = pg.Exec(`DELETE FROM chat_bridge_approvals WHERE pending_id=$1`, pending)
 		_, _ = pg.Exec(`DELETE FROM target_pins WHERE task_id=$1`, tid)
 		_, _ = pg.Exec(`DELETE FROM intercept_pending WHERE id=$1`, pending)
 	})
+}
+
+func TestChatBridgeTargetAllowGrantsEgressWithApproval(t *testing.T) {
+	s, task, fake, pg, tid := setupTargetApprovalTest(t)
+	ctx := context.Background()
+	pending := openTargetRow(t, pg, taskRef(t, task), "app.example.com", "203.0.113.7")
+	cleanupTargetApproval(t, pg, tid, pending)
 
 	s.chatBridgeApprovalTick(ctx, fakeBridgeKind)
 	if len(fake.buttons) != 1 {
 		t.Fatalf("pushes = %d, want the target approval", len(fake.buttons))
 	}
 	msg := fake.buttons[0]
-	if !strings.Contains(msg.text, "Allow also adds this target to the task's egress scope") {
-		t.Fatalf("target approval does not disclose the egress grant: %q", msg.text)
+	if len(msg.rows) != 1 || len(msg.rows[0]) != 3 || msg.rows[0][0].Text != "Allow" || msg.rows[0][1].Text != "Allow + egress" || msg.rows[0][2].Text != "Block" {
+		t.Fatalf("buttons = %+v, want Allow, Allow + egress and Block", msg.rows)
+	}
+	if !strings.Contains(msg.text, "Egress grant: app.example.com: 203.0.113.7") || !strings.Contains(msg.text, "Allow + egress also adds the exact host and the addresses shown") || !strings.Contains(msg.text, "not limited to the pin's port") {
+		t.Fatalf("target approval does not preview the egress grant: %q", msg.text)
 	}
 	reply := s.bridgeApprovalPress(ctx, chatbridge.Request{
 		Kind: fakeBridgeKind, ChatID: "100", ChatType: chatbridge.ChatTypePrivate,
-		UserID: "7", UserName: "op", Args: msg.rows[0][0].Data, MessageID: msg.messageID,
+		UserID: "7", UserName: "op", Args: msg.rows[0][1].Data, MessageID: msg.messageID,
 	})
-	if !strings.Contains(reply.Toast, "Allowed by @op") {
+	if !strings.Contains(reply.Toast, "Allowed with egress by @op") {
 		t.Fatalf("press reply = %+v", reply)
 	}
 	if p, _ := pg.GetInterceptPending(pending); p == nil || p.Status != "allowed" {
-		t.Fatalf("pending after chat Allow = %+v", p)
+		t.Fatalf("pending after chat Allow + egress = %+v", p)
 	}
 	info := taskSandboxRunInfo(pg, t.TempDir(), task.ID)
 	if !scopeHas(info.ScopeDomains, "=app.example.com") || !scopeHas(info.ScopeCIDRs, "203.0.113.7/32") {
 		t.Fatalf("runner scope = domains %v cidrs %v, want the target and its displayed address", info.ScopeDomains, info.ScopeCIDRs)
+	}
+}
+
+func TestChatBridgeTargetAllowWithoutEgressLeavesScopeEmpty(t *testing.T) {
+	s, task, fake, pg, tid := setupTargetApprovalTest(t)
+	ctx := context.Background()
+	pending := openTargetRow(t, pg, taskRef(t, task), "gate-only.example.com", "203.0.113.8")
+	cleanupTargetApproval(t, pg, tid, pending)
+
+	s.chatBridgeApprovalTick(ctx, fakeBridgeKind)
+	if len(fake.buttons) != 1 || len(fake.buttons[0].rows[0]) != 3 {
+		t.Fatalf("target push = %+v, want Allow, Allow + egress and Block", fake.buttons)
+	}
+	msg := fake.buttons[0]
+	reply := s.bridgeApprovalPress(ctx, chatbridge.Request{
+		Kind: fakeBridgeKind, ChatID: "100", ChatType: chatbridge.ChatTypePrivate,
+		UserID: "7", UserName: "op", Args: msg.rows[0][0].Data, MessageID: msg.messageID,
+	})
+	if !strings.Contains(reply.Toast, "Allowed by @op") || strings.Contains(reply.Toast, "egress") {
+		t.Fatalf("gate-only press reply = %+v", reply)
+	}
+	if p, _ := pg.GetInterceptPending(pending); p == nil || p.Status != "allowed" {
+		t.Fatalf("pending after gate-only Allow = %+v", p)
+	}
+	info := taskSandboxRunInfo(pg, t.TempDir(), task.ID)
+	if scopeHas(info.ScopeDomains, "=gate-only.example.com") || scopeHas(info.ScopeCIDRs, "203.0.113.8/32") {
+		t.Fatalf("gate-only Allow wrote runner scope: domains %v cidrs %v", info.ScopeDomains, info.ScopeCIDRs)
+	}
+}
+
+func TestChatBridgeTargetEgressFailureRestoresButton(t *testing.T) {
+	s, task, fake, pg, tid := setupTargetApprovalTest(t)
+	ctx := context.Background()
+	pending := openTargetRow(t, pg, taskRef(t, task), "retry.example.com", "203.0.113.9")
+	cleanupTargetApproval(t, pg, tid, pending)
+
+	s.chatBridgeApprovalTick(ctx, fakeBridgeKind)
+	if len(fake.buttons) != 1 {
+		t.Fatalf("pushes = %d, want the target approval", len(fake.buttons))
+	}
+	msg := fake.buttons[0]
+	press := func() chatbridge.CallbackReply {
+		return s.bridgeApprovalPress(ctx, chatbridge.Request{
+			Kind: fakeBridgeKind, ChatID: "100", ChatType: chatbridge.ChatTypePrivate,
+			UserID: "7", UserName: "op", Args: msg.rows[0][1].Data, MessageID: msg.messageID,
+		})
+	}
+
+	assets := s.m.assets
+	s.m.assets = nil
+	reply := press()
+	s.m.assets = assets
+	if !strings.Contains(reply.Toast, "egress access was not saved") || !strings.Contains(reply.Toast, "press Allow without egress") || reply.Edit != "" {
+		t.Fatalf("failed grant reply = %+v, want a toast that keeps the buttons", reply)
+	}
+	if p, _ := pg.GetInterceptPending(pending); p == nil || p.Status != "pending" {
+		t.Fatalf("failed grant changed the pending request: %+v", p)
+	}
+	var open bool
+	if err := pg.QueryRow(`SELECT closed_at IS NULL FROM chat_bridge_approvals WHERE pending_id=$1`, pending).Scan(&open); err != nil || !open {
+		t.Fatalf("approval row after failed grant: open=%v err=%v", open, err)
+	}
+	if _, edited := fake.edits[msg.messageID]; edited {
+		t.Fatal("failed grant edited the message and removed its buttons")
+	}
+
+	// The restored row accepts the same nonce again, and the explicit grant
+	// commits with its previewed host and address.
+	reply = press()
+	if !strings.Contains(reply.Toast, "Allowed with egress by @op") {
+		t.Fatalf("retry reply = %+v", reply)
+	}
+	if p, _ := pg.GetInterceptPending(pending); p == nil || p.Status != "allowed" {
+		t.Fatalf("pending after retry = %+v", p)
+	}
+	info := taskSandboxRunInfo(pg, t.TempDir(), task.ID)
+	if !scopeHas(info.ScopeDomains, "=retry.example.com") || !scopeHas(info.ScopeCIDRs, "203.0.113.9/32") {
+		t.Fatalf("runner scope = domains %v cidrs %v, want the retried target", info.ScopeDomains, info.ScopeCIDRs)
+	}
+}
+
+func TestChatBridgeSandboxModeChangeRepushesTargetPrompt(t *testing.T) {
+	s, task, fake := bridgeCommandServer(t)
+	s.sandboxMode = sandbox.ModeOff
+	ctx := context.Background()
+	pg := s.m.PG()
+	tid, _ := strconv.ParseInt(task.ID, 10, 64)
+	if _, err := pg.Exec(`UPDATE tasks SET target_gate=true WHERE id=$1`, tid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pg.SaveChatBridge(ctx, &db.ChatBridge{
+		Kind: fakeBridgeKind, Enabled: true,
+		Config:       json.RawMessage(`{"bot_token":"x"}`),
+		AllowedChats: []string{"100"},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := pg.SetChatBridgeTask(ctx, fakeBridgeKind, "100", chatbridge.ChatTypePrivate, tid); err != nil {
+		t.Fatal(err)
+	}
+	pending := openTargetRow(t, pg, taskRef(t, task), "mode.example.com", "203.0.113.10")
+	cleanupTargetApproval(t, pg, tid, pending)
+
+	s.chatBridgeApprovalTick(ctx, fakeBridgeKind)
+	if len(fake.buttons) != 1 || len(fake.buttons[0].rows[0]) != 2 || strings.Contains(fake.buttons[0].text, "Egress grant:") {
+		t.Fatalf("off-mode target push = %+v, want only Allow and Block", fake.buttons)
+	}
+	old := fake.buttons[0]
+
+	// A restart into required mode must not let the gate-only prompt stand
+	// in for the current disclosure. It is closed and replaced by a fresh
+	// prompt with the explicit egress choice.
+	s.sandboxMode = sandbox.ModeRequired
+	s.chatBridgeApprovalTick(ctx, fakeBridgeKind)
+	if len(fake.buttons) != 2 || len(fake.buttons[1].rows[0]) != 3 || !strings.Contains(fake.buttons[1].text, "Egress grant: mode.example.com: 203.0.113.10") {
+		t.Fatalf("required-mode repush = %+v", fake.buttons)
+	}
+	if _, edited := fake.edits[old.messageID]; edited {
+		t.Fatal("mode change sent the old approval text to the current connection")
+	}
+	reply := s.bridgeApprovalPress(ctx, chatbridge.Request{
+		Kind: fakeBridgeKind, ChatID: "100", ChatType: chatbridge.ChatTypePrivate,
+		UserID: "7", UserName: "op", Args: old.rows[0][0].Data, MessageID: old.messageID,
+	})
+	if !strings.Contains(reply.Toast, "no longer works") {
+		t.Fatalf("old-mode press = %+v, want refusal", reply)
+	}
+	if p, _ := pg.GetInterceptPending(pending); p == nil || p.Status != "pending" {
+		t.Fatalf("old-mode press changed the request: %+v", p)
+	}
+	fresh := fake.buttons[1]
+	reply = s.bridgeApprovalPress(ctx, chatbridge.Request{
+		Kind: fakeBridgeKind, ChatID: "100", ChatType: chatbridge.ChatTypePrivate,
+		UserID: "7", UserName: "op", Args: fresh.rows[0][1].Data, MessageID: fresh.messageID,
+	})
+	if !strings.Contains(reply.Toast, "Allowed with egress by @op") {
+		t.Fatalf("fresh required-mode press = %+v", reply)
+	}
+}
+
+func TestChatBridgeApprovalConnectionBindsSandboxMode(t *testing.T) {
+	tr := &fakeBridgeTransport{}
+	cfg := map[string]any{"bot_token": "x"}
+	if chatBridgeApprovalConnection(tr, cfg, sandbox.ModeOff) == chatBridgeApprovalConnection(tr, cfg, sandbox.ModeRequired) {
+		t.Fatal("sandbox modes share an approval connection fingerprint")
+	}
+	if !(&Server{sandboxMode: sandbox.ModeOff}).chatBridgeAllowLegacy(chatbridge.KindTelegram) || (&Server{sandboxMode: sandbox.ModeRequired}).chatBridgeAllowLegacy(chatbridge.KindTelegram) {
+		t.Fatal("legacy Telegram rows must be accepted only outside required-sandbox mode")
 	}
 }
 
@@ -199,10 +359,10 @@ func TestParseApprovalData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, allow := range []bool{true, false} {
-		n, a, ok := parseApprovalData(approvalData(nonce, allow))
-		if !ok || n != nonce || a != allow {
-			t.Fatalf("round trip %v = %q %v %v", allow, n, a, ok)
+	for _, action := range []string{approvalActionAllow, approvalActionAllowEgress, approvalActionBlock} {
+		n, a, ok := parseApprovalData(approvalData(nonce, action))
+		if !ok || n != nonce || a != action {
+			t.Fatalf("round trip %q = %q %q %v", action, n, a, ok)
 		}
 	}
 	for _, bad := range []string{"", "ap", "ap:" + nonce, "ap:" + nonce + ":x", "xx:" + nonce + ":a", "ap:short:a", "ap:" + nonce + ":a:extra"} {
@@ -563,7 +723,7 @@ func TestChatBridgeApprovalInterruptedSendIsAmbiguous(t *testing.T) {
 	// Simulate a process stop after the reservation was written but before
 	// its message id could be stored. The send may or may not have happened.
 	cfg := map[string]any{"bot_token": "x"}
-	connection := chatBridgeConnection(fake, cfg)
+	connection := chatBridgeApprovalConnection(fake, cfg, s.sandboxMode)
 	id, created, err := pg.CreateChatBridgeApproval(ctx, fakeBridgeKind, "100", pending, "interrupted-hash", "text", connection, time.Now().Add(time.Hour))
 	if err != nil || !created {
 		t.Fatalf("create interrupted push = id %d created %v err %v", id, created, err)

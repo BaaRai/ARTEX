@@ -275,6 +275,15 @@ func TestTelegramSendButtonDeliveryClassification(t *testing.T) {
 	if _, err := tr.SendButtons(ctx, cfg, "100", "Approve?", rows); err == nil || DeliveryRetryable(err) {
 		t.Fatalf("missing-id error = %v, want an ambiguous outcome", err)
 	}
+
+	// A Bot API envelope that reports success with a message id is delivered
+	// even when a relay returns a non-2xx status for it. The row keeps the id
+	// and does not retry or duplicate the prompt.
+	f.on("sendMessage", `{"ok":true,"result":{"message_id":123}}`, 500)
+	id, err := tr.SendButtons(ctx, cfg, "100", "Approve?", rows)
+	if err != nil || id != "123" {
+		t.Fatalf("non-2xx ok envelope = id %q err %v, want delivered id 123", id, err)
+	}
 }
 
 func TestTelegramPollHonoursCancel(t *testing.T) {

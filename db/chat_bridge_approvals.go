@@ -25,6 +25,7 @@ type ChatBridgePush struct {
 	Reason         string
 	DecisionSource string
 	TargetKey      string // host:port for a target request, "" otherwise
+	Audit          json.RawMessage
 	CreatedAt      time.Time
 }
 
@@ -49,7 +50,7 @@ func (d *DB) ChatBridgeApprovalsToPush(ctx context.Context, kind string, allowed
 	}
 	rows, err := d.QueryContext(ctx, `
 SELECT c.chat_id, c.chat_type, p.id, p.task_id, p.agent_name, p.tool_name, p.tool_input, p.reason,
-       COALESCE(p.decision_source,''), COALESCE(p.target_key,''), p.created_at
+       COALESCE(p.decision_source,''), COALESCE(p.target_key,''), COALESCE(p.audit,'{}'::jsonb), p.created_at
 FROM intercept_pending p
 JOIN chat_bridge_chats c ON c.kind=$1 AND p.task_id = c.task_id::text
 WHERE p.status='pending'
@@ -84,11 +85,12 @@ LIMIT $2`, kind, limit, string(chats), groups, connection, allowLegacy)
 	var out []ChatBridgePush
 	for rows.Next() {
 		var p ChatBridgePush
-		var input []byte
-		if err := rows.Scan(&p.ChatID, &p.ChatType, &p.PendingID, &p.TaskID, &p.AgentName, &p.ToolName, &input, &p.Reason, &p.DecisionSource, &p.TargetKey, &p.CreatedAt); err != nil {
+		var input, audit []byte
+		if err := rows.Scan(&p.ChatID, &p.ChatType, &p.PendingID, &p.TaskID, &p.AgentName, &p.ToolName, &input, &p.Reason, &p.DecisionSource, &p.TargetKey, &audit, &p.CreatedAt); err != nil {
 			return nil, err
 		}
 		p.ToolInput = json.RawMessage(input)
+		p.Audit = json.RawMessage(audit)
 		out = append(out, p)
 	}
 	return out, rows.Err()
@@ -195,6 +197,25 @@ RETURNING a.id, a.kind, a.chat_id, a.pending_id, a.message_id, a.message_text, a
 		return nil, err
 	}
 	return &a, nil
+}
+
+// ReopenChatBridgeApproval restores the buttons of a press whose decision
+// rolled back before committing, such as a failed egress grant. Only the press
+// that closed this row can restore it, and only while the request is still
+// pending and the button has not expired. Callers never use this after a
+// committed decision.
+func (d *DB) ReopenChatBridgeApproval(ctx context.Context, id int64, by string) (bool, error) {
+	res, err := d.ExecContext(ctx, `
+UPDATE chat_bridge_approvals a
+SET closed_at=NULL, closed_by=''
+FROM intercept_pending p
+WHERE a.id=$1 AND a.closed_by=$2 AND a.closed_at IS NOT NULL
+  AND p.id=a.pending_id AND p.status='pending' AND a.expires_at > NOW()`, id, by)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
 }
 
 // ChatBridgeApprovalsToClose lists open pushes whose buttons should stop
