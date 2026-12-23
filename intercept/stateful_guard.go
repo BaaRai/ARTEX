@@ -652,12 +652,18 @@ var (
 	mutatingDashDBodyRe    = regexp.MustCompile(`(?:^|\s)-d(?:[\s=@'"{\\]|$)`)
 	mutatingDashFBodyRe    = regexp.MustCompile(`(?:^|\s)-F(?:[\s=@'"{\\]|$)`)
 	// curl also takes the value fully attached, with no separator at all
-	// (-dfoo=1, -Tshell.php, -Ffile=@payload). Among curl's short flags only d, F
-	// and T send a body, and each is the only flag with that letter, so the
-	// letter right after the dash is unambiguous; a value that merely contains a
-	// d, F or T (-Dheaders.txt) is not. Only curl parses these as values: wget's
-	// -T is a timeout, so this stays scoped to a curl invocation.
-	curlAttachedBodyRe   = regexp.MustCompile(`\bcurl(?:ie)?\b[^;&|]*\s-[dFT]`)
+	// (-dfoo=1, -Tshell.php, -Ffile=@payload), and bundles no-argument short
+	// flags in one word, so the body flag can sit at the end of a cluster
+	// (-sd a=1, -sF f=@payload, -sT shell.php, -sda=1). Among curl's short
+	// flags only d, F and T send a body, and each is the only flag with that
+	// letter. The letters before it are the same no-argument short-option
+	// class the clustered -X pattern above uses, so a value-taking option
+	// cannot sit mid-cluster: in -sod the d is the output file, and a value
+	// that merely contains a d, F or T (-sDheaders.txt) is not a body flag.
+	// Only curl parses these as values: wget's -T is a timeout and its -d is
+	// debug output, and HTTPie and xh use -d for download and -F for
+	// follow-redirects, so this stays scoped to a curl invocation.
+	curlShortBodyRe      = regexp.MustCompile(`\bcurl(?:ie)?\b[^;&|]*\s-[0-46BGIJLMNORSVZafgijklnpqsv#]*[dFT]`)
 	mutatingScriptCallRe = regexp.MustCompile(`(?i)(?:\.(?:post|put|patch|delete)\s*\(|http\.Post|method\s*[=:]\s*["'](?:POST|PUT|PATCH|DELETE)["']|urlopen\s*\([^)]*data\s*=)`)
 	// The option sequence must consume the values of value-taking options
 	// (--timeout 5, -a user:pass), or the value is read as the first
@@ -1360,10 +1366,11 @@ func commandMatchesMutatingHTTP(prog string, rest []callWord, shallow string, st
 		if dashFBodyClients[p] && mutatingDashFBodyRe.MatchString(shallow) {
 			return true
 		}
-		// Attached values (-dfoo=1) are curl syntax; only apply them when the
-		// parsed program is curl or its wrapper, not when the word curl merely
-		// appears in another client's arguments.
-		if (p == "curl" || p == "curlie") && curlAttachedBodyRe.MatchString(shallow) {
+		// Attached values (-dfoo=1) and clustered body flags (-sd) are curl
+		// syntax; only apply them when the parsed program is curl or its
+		// wrapper, not when the word curl merely appears in another
+		// client's arguments.
+		if (p == "curl" || p == "curlie") && curlShortBodyRe.MatchString(shallow) {
 			return true
 		}
 		return false
@@ -1597,7 +1604,7 @@ func isCommandWrapperName(prog string) bool {
 }
 
 func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int) bool {
-	if mutatingScriptCallRe.MatchString(payload) || oneLinerNamesMutatingCall(payload) || curlAttachedBodyRe.MatchString(payload) {
+	if mutatingScriptCallRe.MatchString(payload) || oneLinerNamesMutatingCall(payload) || curlShortBodyRe.MatchString(payload) {
 		return true
 	}
 	if depth >= 3 {
@@ -1673,7 +1680,7 @@ func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int) bool {
 func textMatchesMutatingHTTP(text string) bool {
 	return mutatingMethodFlagRe.MatchString(text) ||
 		mutatingBodyFlagRe.MatchString(text) ||
-		curlAttachedBodyRe.MatchString(text) ||
+		curlShortBodyRe.MatchString(text) ||
 		mutatingScriptCallRe.MatchString(text) ||
 		oneLinerNamesMutatingCall(text) ||
 		httpieMutatingRe.MatchString(text)

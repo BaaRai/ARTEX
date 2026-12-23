@@ -422,9 +422,11 @@ func TestStatefulGuardAllowsCurlFailFlagWithoutBaseline(t *testing.T) {
 
 // curl accepts a short option's value attached with no separating space, so
 // -dfoo=1, -Tshell.php and -Ffile=@payload are mutations just like their spaced
-// forms. A flag list that only looks for a separator after the flag lets them
-// through as read-only, which skips the baseline gate and records the mutation
-// itself as the baseline.
+// forms. It also bundles no-argument short flags in one word, so -sd, -sF and
+// -sT send a body too, with the value separate or attached. A flag list that
+// only looks for a separator after the flag, or only at the letter right after
+// the dash, lets them through as read-only, which skips the baseline gate and
+// records the mutation itself as the baseline.
 func TestClassifyHTTPActionAttachedShortOptionValues(t *testing.T) {
 	cases := []struct {
 		command  string
@@ -434,6 +436,16 @@ func TestClassifyHTTPActionAttachedShortOptionValues(t *testing.T) {
 		{`curl -Tshell.php https://target.lab.local/upload/`, true},
 		{`curl -Ffile=@payload.txt https://target.lab.local/upload`, true},
 		{`curl -d@payload.json https://target.lab.local/api`, true},
+		// Body flags at the end of a short-option cluster: curl parses
+		// -sd as -s -d, so these are mutating requests.
+		{`curl -sd a=1 https://target.lab.local/api`, true},
+		{`curl -sF f=@payload.txt https://target.lab.local/upload`, true},
+		{`curl -sT shell.php https://target.lab.local/upload/`, true},
+		{`curlie -sd a=1 https://target.lab.local/api`, true},
+		{`curl -fsSLd a=1 https://target.lab.local/api`, true},
+		{`curl -sda=1 https://target.lab.local/api`, true},
+		{`curl -sFfile=@payload.txt https://target.lab.local/upload`, true},
+		{`curl -4sTshell.php https://target.lab.local/upload/`, true},
 		// Read-only short flags whose values are attached or separate stay
 		// read-only, including the read-only -D (headers) and -f (fail) that
 		// share a case-insensitive spelling with -d and -F.
@@ -446,6 +458,15 @@ func TestClassifyHTTPActionAttachedShortOptionValues(t *testing.T) {
 		{`curl -H'Accept: */*' -I https://target.lab.local/`, false},
 		{`curl -f --fail-with-body https://target.lab.local/`, false},
 		{`wget -T 10 --spider https://target.lab.local/`, false},
+		// A value-taking option ends the cluster, so the letters after it
+		// are its value, not body flags: -sod writes the response to a
+		// file named d, and -sDheaders.txt dumps headers to that file.
+		{`curl -sod https://target.lab.local/`, false},
+		{`curl -sDheaders.txt https://target.lab.local/`, false},
+		// Bundled -d and -F send no body for the other clients: wget -d
+		// is debug output, HTTPie -d downloads and -F follows redirects.
+		{`wget -qd https://target.lab.local/`, false},
+		{`http -dF https://target.lab.local/file`, false},
 	}
 	for _, c := range cases {
 		input, _ := json.Marshal(map[string]string{"command": c.command})
@@ -487,6 +508,22 @@ func TestStatefulGuardRefusesClusteredMethodFlagWithoutBaseline(t *testing.T) {
 	RecordStatefulReadOnly(ctx, "Bash", input, "", "")
 	if g.HasBaseline("task-1", "target.lab.local") {
 		t.Fatal("a clustered mutation was recorded as the read-only baseline")
+	}
+}
+
+// A body flag inside a short-option cluster (curl -sd) is refused for a
+// missing baseline instead of being recorded as the read-only baseline for
+// the host, the same double fail-open the clustered method case guards.
+func TestStatefulGuardRefusesClusteredBodyFlagWithoutBaseline(t *testing.T) {
+	g := NewStatefulTargetGuard()
+	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
+	input := json.RawMessage(`{"command":"curl -sd a=1 https://target.lab.local/api"}`)
+	if err := CheckStatefulTool(ctx, "Bash", input, "", ""); err == nil {
+		t.Fatal("a clustered -sd POST was allowed with no baseline")
+	}
+	RecordStatefulReadOnly(ctx, "Bash", input, "", "")
+	if g.HasBaseline("task-1", "target.lab.local") {
+		t.Fatal("a clustered body mutation was recorded as the read-only baseline")
 	}
 }
 
