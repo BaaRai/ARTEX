@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intercept"
 )
 
 // The goal URL of an IPv6 literal carries brackets, and "]" otherwise ends a
@@ -23,7 +24,9 @@ func TestFirstGoalURL(t *testing.T) {
 		{"ipv6 without port", "test https://[2001:db8::1]", "https://[2001:db8::1]"},
 		{"ipv6 without port with path", "test http://[::1]/a/b?q=1", "http://[::1]/a/b?q=1"},
 		{"ipv6 with zone", "test http://[fe80::1%25eth0]/app now", "http://[fe80::1%25eth0]/app"},
-		{"parenthesis in userinfo", "test http://u(name:pw@[::1]/a", "http://u%28name:pw@[::1]/a"},
+		{"parenthesis in userinfo", "test http://u(name:pw@[::1]/a", "http://u(name:pw@[::1]/a"},
+		{"zoned url after a plain one", "test http://[fe80::1%25eth0]/a or http://a.test/x", "http://a.test/x"},
+		{"escapes stay as written", "test HTTP://u:p%77@a.test/x", "HTTP://u:p%77@a.test/x"},
 		{"ipv4 mapped", "test http://[::FFFF:192.0.2.1]/", "http://[::FFFF:192.0.2.1]/"},
 		{"trailing punctuation", "Target is http://[2001:db8::1].", "http://[2001:db8::1]"},
 		{"trailing punctuation after port", "Targets: http://[::1]:80, and more", "http://[::1]:80"},
@@ -68,6 +71,32 @@ func TestFingerprintErrorLogDropsCredentials(t *testing.T) {
 		if got := buf.String(); strings.Contains(got, "pw") || strings.Count(got, want) != 3 {
 			t.Errorf("log for %q = %q, want %q three times", in, got, want)
 		}
+	}
+}
+
+// A URL block rule applies to the goal URL as written and as it is sent, which
+// drops the credentials.
+func TestFingerprintURLRuleMatchesEitherSpelling(t *testing.T) {
+	for _, name := range []string{"as written", "as sent"} {
+		t.Run(name, func(t *testing.T) {
+			g := newGateServer(t)
+			on := true
+			task := g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
+			srv, hits, _, _ := countingServer(t)
+			sent := srv.URL + "/private"
+			goal := strings.Replace(sent, "://", "://u:p%77@", 1)
+			pattern := map[string]string{"as written": goal, "as sent": sent}[name]
+			rule, err := g.m.pg.CreateAssetInterceptRule("exact_url", pattern, "test", true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = g.m.pg.DeleteAssetInterceptRule(rule.ID) })
+
+			fp, _, err := g.s.FingerprintTarget(t.Context(), task, goal)
+			if err == nil || fp != nil || !strings.Contains(err.Error(), intercept.TargetRuleBlocked) || hits.Load() != 0 {
+				t.Fatalf("rule %q: fp=%+v err=%v hits=%d, want a block", pattern, fp, err, hits.Load())
+			}
+		})
 	}
 }
 

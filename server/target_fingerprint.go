@@ -88,16 +88,23 @@ type TargetFingerprint struct {
 	Warnings      []string        `json:"warnings,omitempty"`
 }
 
-// firstGoalURL returns the first http(s) URL of a task text. It keeps the
-// credentials, so that target gate URL rules can match them.
+// firstGoalURL returns the first http(s) URL of a task text, as written, so
+// that target gate URL rules can match it. A URL whose IPv6 address has a zone
+// is only returned when there is no other: the sandbox refuses it.
 func firstGoalURL(text string) string {
+	zoned := ""
 	for _, raw := range rawHTTPLinkRe.FindAllString(text, 4) {
 		trimmed := strings.TrimRight(raw, `.,;:'")`)
 		if u, err := url.Parse(trimmed); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" {
-			return u.String()
+			if !strings.Contains(u.Hostname(), "%") {
+				return trimmed
+			}
+			if zoned == "" {
+				zoned = trimmed
+			}
 		}
 	}
-	return ""
+	return zoned
 }
 
 // FingerprintTarget fetches goalURL (GET/HEAD only, respecting task scope),
@@ -157,7 +164,9 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 		}
 	}
 
-	if res := intercept.GateRenderedURL(reqCtx, "target_fingerprint", rawURL); res.Code != "" {
+	// The URL as written and the URL that is sent can differ (credentials,
+	// encoding): a URL rule may name either.
+	if res := intercept.GateRenderedURL(reqCtx, "target_fingerprint", rawURL, sanitizedURL); res.Code != "" {
 		return nil, 0, fmt.Errorf("target_fingerprint gated (%s): %s", res.Code, res.Reason)
 	}
 
