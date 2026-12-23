@@ -86,9 +86,7 @@ func (s *Server) startTaskEngine(t *Task) {
 	if s.engine.isTaskTrapHeld(t.ID) {
 		return
 	}
-	unlockSandbox := s.lockTaskSandboxLifecycle(t.ID)
 	s.engine.Run(s.ctx, t)
-	unlockSandbox()
 }
 
 func (s *Server) occupiesConcurrencySlot(t *Task) bool {
@@ -144,20 +142,15 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 	if mode != "bootstrap" {
 		mode = "resume"
 	}
-	s.concMu.Lock()
-	defer s.concMu.Unlock()
-	// Delete installs its barrier under concMu as well. Re-resolve after acquiring
-	// the lock so a request that captured a task pointer before successful deletion
-	// cannot revive that stale handle after StopTask clears its Engine maps.
-	current, exists := s.m.Task(t.ID)
-	if !exists || current != t || s.engine.IsDeleting(t.ID) {
-		return false, fmt.Errorf("task is being deleted")
-	}
-	// trapTask holds this lock from before its stop/hold install through its
-	// commit and containment cleanup. Waiting here prevents admission from
-	// releasing a stop owned by a report that has not committed yet.
+	// Wait for containment before registering an in-flight task operation.
+	// A trap report can then drain even while admission is waiting.
 	unlockContainment := s.engine.lockTrapContainment(t.ID)
 	defer unlockContainment()
+	unlock, err := s.lockTaskControl(t, mode)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
 	if s.engine.isTaskTrapHeld(t.ID) {
 		pending, err := s.m.pg.TaskTrapPending(parseTaskIDForTrap(t.ID))
 		if err != nil {
@@ -175,10 +168,6 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 		}
 		t.localPauseIncomplete = false
 	}
-	if !s.engine.beginTaskOperation(t.ID) {
-		return false, fmt.Errorf("task is being deleted")
-	}
-	defer s.engine.decInflight(t.ID)
 	lifecycle := t.lifecycleSnapshot()
 	if requirePaused {
 		if isTerminalStatus(lifecycle.Status) {
@@ -244,6 +233,7 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 		if err := s.m.ApplyTaskAdmission(t.ID, lifecycle.Status, lifecycle.Status, false, "resume", false, allowFactPause); err != nil {
 			return false, err
 		}
+		s.clearPausedSandboxSeen(t.ID)
 		s.startAdmittedTask(t, "resume")
 		return false, nil
 	}
@@ -281,6 +271,7 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 		}
 		return false, err
 	}
+	s.clearPausedSandboxSeen(t.ID)
 	if wasPaused {
 		// Leaving a pause credits the paused interval onto deadline_at; the
 		// engine's cached deadline must follow or it still fires at the old one.
@@ -341,9 +332,7 @@ func (s *Server) startAdmittedTask(t *Task, mode string) {
 		}()
 		return
 	}
-	unlockSandbox := s.lockTaskSandboxLifecycle(t.ID)
 	s.engine.Run(s.ctx, t)
-	unlockSandbox()
 	s.engine.Resume(t)
 	// Run returns early for an already-started task. Explicitly ensure a timeout
 	// coordinator exists after resume; resetTimeoutRevival cleared the completed

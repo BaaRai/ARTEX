@@ -3396,7 +3396,7 @@ function CreateTaskSheet({
                   variant="outline"
                   size="sm"
                   onClick={() => fileInputRef.current?.click()}
-                  disabled={uploading}
+                  disabled={creating || uploading}
                 >
                   {uploading ? <Loader2Icon className="animate-spin" /> : <PaperclipIcon />}
                   {t("Upload files")}

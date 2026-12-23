@@ -156,9 +156,14 @@ type Server struct {
 	chatCancel map[string]context.CancelCauseFunc
 	// Includes retest sandbox cleanup before shutdown.
 	conversationWG sync.WaitGroup
-	// Serializes terminal sandbox recheck+Delete against task/chat startup so an
-	// old deferred release cannot delete resources created for a successor.
-	sandboxReapMu sync.Map
+	// pausedSandboxSeen records when the sandbox reaper first observed a paused
+	// task's sandbox as idle (taskID -> sandboxIdleWindow), so it can be released after a
+	// grace period while keeping recently paused tasks warm.
+	pausedSandboxSeen   sync.Map
+	startupSandboxSweep sync.Once
+	pendingReaps        sync.Map // task ID -> cleanup token in scheduler_state
+	reapRestoreMu       sync.Mutex
+	reapsRestored       atomic.Bool
 
 	// triggerQ buffers P3 trigger fires PER AGENT. A per-agent "pump" launches runs up
 	// to a concurrency limit derived from the agent's policy: serial → limit 1 (+ optional
@@ -253,6 +258,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		s.cancelTaskChat(taskID, cause)
 	}
 	s.engine.artifactTrapPause = s.withArtifactTrapPause
+	s.engine.SetActivityHook(func(taskID string) { s.clearPausedSandboxSeen(taskID) })
 	if m != nil && m.stagnation != nil {
 		m.stagnation.setUnreachableHandler(func(ev traffic.TargetHealthEvent) {
 			s.pauseTaskForTargetHealth(ev)
@@ -476,9 +482,7 @@ func (s *Server) restoreTaskRuntimes() {
 		}
 		lifecycle := t.lifecycleSnapshot()
 		if !lifecycle.Queued && !isTerminalStatus(lifecycle.Status) {
-			unlockSandbox := s.lockTaskSandboxLifecycle(t.ID)
 			s.engine.Run(s.ctx, t)
-			unlockSandbox()
 		}
 	}
 }
@@ -1675,9 +1679,7 @@ func (s *Server) setActive(w http.ResponseWriter, r *http.Request) {
 	// resume the engine for the opened task (idempotent — no-op if already running).
 	// Queued tasks: only set active for viewing; the engine is not started (the concurrency cap holds, reconcile fills freed slots).
 	if t, ok := s.m.Task(req.ID); ok && !t.lifecycleSnapshot().Queued {
-		unlockSandbox := s.lockTaskSandboxLifecycle(t.ID)
 		s.engine.Run(s.ctx, t)
-		unlockSandbox()
 	}
 	writeJSON(w, 200, map[string]any{"active": req.ID})
 }
@@ -1789,6 +1791,10 @@ func (s *Server) rerunIntent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.engine.decInflight(t.ID)
+	if err := s.checkSandboxCleanup(t.ID); err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
 	before, err := t.Store.GetNode(iid)
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -1828,6 +1834,10 @@ func (s *Server) rerunBlocked(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.engine.decInflight(t.ID)
+	if err := s.checkSandboxCleanup(t.ID); err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
 	intents, err := t.Store.ListByKind(db.KindIntent, 1000000)
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -5447,12 +5457,20 @@ func (s *Server) startTaskChat(t *Task, turn taskChatTurn) (mode, reply string, 
 	if agentMessage == "" {
 		agentMessage = turn.Message
 	}
+	// Chat admission shares the per-task sandbox lifecycle lock with the idle
+	// sandbox reaper so a chat cannot start while its paused sandbox is being
+	// deleted (and a delete cannot race a just-admitted chat). Hold the lock
+	// only through admission; the admitted chatBusy flag blocks later reaps.
+	unlockSandbox := s.lockTaskSandbox(t.ID)
+	if err := s.checkSandboxCleanup(t.ID); err != nil {
+		unlockSandbox()
+		return "", "", err
+	}
 	// Admission is serialized with deletion's chat cancellation. Mark every chat
 	// turn busy before its first activity/file write, including rule-mode turns.
-	// If deletion wins the race, the second barrier check rejects this request.
-	unlockSandbox := s.lockTaskSandboxLifecycle(t.ID)
+	// A completed deletion clears its barrier. Reject the old handle too.
 	s.chatMu.Lock()
-	if s.engine.IsDeleting(t.ID) {
+	if s.engine.IsDeleting(t.ID) || s.m.ResolveTask(t.ID) != t {
 		s.chatMu.Unlock()
 		unlockSandbox()
 		return "", "", errTaskChatDeleting
@@ -5466,6 +5484,7 @@ func (s *Server) startTaskChat(t *Task, turn taskChatTurn) (mode, reply string, 
 	ctx = intercept.WithReviewContext(ctx, "", intercept.ReviewBackground{Source: intercept.BackgroundUserMessage, Text: turn.Message})
 	s.chatBusy[t.ID] = true
 	s.chatCancel[t.ID] = cancel
+	s.clearPausedSandboxSeen(t.ID)
 	s.chatMu.Unlock()
 	unlockSandbox()
 
@@ -5567,6 +5586,10 @@ func (s *Server) finishTaskChat(taskID string, cancel context.CancelCauseFunc) {
 	s.chatMu.Lock()
 	delete(s.chatBusy, taskID)
 	delete(s.chatCancel, taskID)
+	// End of chat counts as activity: restart the idle-paused grace timer while
+	// still holding chatMu so the reaper cannot observe chatBusy=false with the
+	// old timestamp.
+	s.clearPausedSandboxSeen(taskID)
 	s.chatMu.Unlock()
 	if s.m != nil {
 		if t, ok := s.m.Task(taskID); ok && isTerminalStatus(t.lifecycleSnapshot().Status) {

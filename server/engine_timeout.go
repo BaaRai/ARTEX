@@ -89,6 +89,8 @@ func (e *Engine) inflightCounter(taskID string) *int64 {
 // The delete handler and Wait can therefore wait for inflight==0 without a
 // check-then-start race admitting work that outlives the drain.
 func (e *Engine) beginTaskOperation(taskID string) bool {
+	unlock := e.lockTaskSandbox(taskID)
+	defer unlock()
 	e.deleteMu.RLock()
 	defer e.deleteMu.RUnlock()
 	if e.IsDeleting(taskID) {

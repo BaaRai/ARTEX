@@ -485,6 +485,7 @@ func recordWireExchange(ctx context.Context, req wire.RawHTTPRequest, res wire.R
 	incomplete := res.Truncated || wireErr != ""
 	return rec.RecordWireExchange(traffic.WireExchange{
 		TaskID:       wireTaskID(ctx),
+		IntentID:     RunInfoFrom(ctx).IntentID,
 		Method:       method,
 		URL:          recordingWireURL(req, head),
 		Status:       res.StatusCode,
@@ -496,6 +497,35 @@ func recordWireExchange(ctx context.Context, req wire.RawHTTPRequest, res wire.R
 		Incomplete:   incomplete,
 		Error:        wireErr,
 	})
+}
+
+func rawHTTPResponseSummary(r wire.RawHTTPResult, id string) map[string]any {
+	m := map[string]any{
+		"status":      r.StatusCode,
+		"status_line": r.StatusLine,
+		"headers":     r.Headers,
+		"body":        string(r.Body),
+		"duration_ms": r.DurationMS,
+		"truncated":   r.Truncated,
+	}
+	if r.RequestBytesSent > 0 {
+		m["request_bytes_sent"] = r.RequestBytesSent
+	}
+	if r.MaybeSent {
+		m["maybe_sent"] = true
+	}
+	if id != "" {
+		m["exchange_id"] = id
+	}
+	return m
+}
+
+func wireJSONResult(out map[string]any, incomplete bool) actool.Result {
+	b, _ := json.Marshal(out)
+	if incomplete {
+		return actool.Errorf(string(b))
+	}
+	return actool.Text(string(b))
 }
 
 func (t *ToolSet) rawHTTPTool() actool.CoreTool {
@@ -629,24 +659,8 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 					if r.Error != "" || r.Truncated || recErr != "" {
 						incomplete = true
 					}
-					sm := map[string]any{
-						"index":       i,
-						"status":      r.StatusCode,
-						"status_line": r.StatusLine,
-						"headers":     r.Headers,
-						"body":        string(r.Body),
-						"duration_ms": r.DurationMS,
-						"truncated":   r.Truncated,
-					}
-					if r.RequestBytesSent > 0 {
-						sm["request_bytes_sent"] = r.RequestBytesSent
-					}
-					if r.MaybeSent {
-						sm["maybe_sent"] = true
-					}
-					if r.ExchangeID != "" {
-						sm["exchange_id"] = r.ExchangeID
-					}
+					sm := rawHTTPResponseSummary(*r, r.ExchangeID)
+					sm["index"] = i
 					if r.Error != "" {
 						sm["error"] = r.Error
 					} else if failure != "" && len(r.ResponseHead) == 0 {
@@ -665,11 +679,7 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 				if err != nil {
 					out["error"] = err.Error()
 				}
-				b, _ := json.Marshal(out)
-				if incomplete {
-					return actool.Errorf(string(b)), nil
-				}
-				return actool.Text(string(b)), nil
+				return wireJSONResult(out, incomplete), nil
 			}
 			req := in.toRequest()
 			if err := validateWireRequests(ctx, "RawHTTP", []wire.RawHTTPRequest{req}); err != nil {
@@ -715,23 +725,7 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 					res.ExchangeID = id
 				}
 			}
-			out := map[string]any{
-				"status":      res.StatusCode,
-				"status_line": res.StatusLine,
-				"headers":     res.Headers,
-				"body":        string(res.Body),
-				"duration_ms": res.DurationMS,
-				"truncated":   res.Truncated,
-			}
-			if res.RequestBytesSent > 0 {
-				out["request_bytes_sent"] = res.RequestBytesSent
-			}
-			if res.MaybeSent {
-				out["maybe_sent"] = true
-			}
-			if id != "" {
-				out["exchange_id"] = id
-			}
+			out := rawHTTPResponseSummary(res, id)
 			if rerr != nil {
 				out["recording_error"] = rerr.Error()
 			}
@@ -742,14 +736,10 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 				}
 				out["error"] = msg
 			}
-			b, _ := json.Marshal(out)
-			if err != nil || res.Truncated || res.Error != "" {
-				// Keep the diagnostic JSON, but mark failed/incomplete reads
-				// as errors so the post-tool baseline hook never credits a
-				// host with a completed read that did not happen.
-				return actool.Errorf(string(b)), nil
-			}
-			return actool.Text(string(b)), nil
+			// Keep the diagnostic JSON, but mark failed/incomplete reads
+			// as errors so the post-tool baseline hook never credits a
+			// host with a completed read that did not happen.
+			return wireJSONResult(out, err != nil || res.Truncated || res.Error != ""), nil
 		},
 	})
 }
@@ -826,19 +816,7 @@ func runRawHTTPWAF(ctx context.Context, input json.RawMessage, wd *wafDifferenti
 		notifyWireTransportError(ctx, req)
 	}
 	summary := func(r wire.RawHTTPResult, id string) map[string]any {
-		m := map[string]any{
-			"status": r.StatusCode, "status_line": r.StatusLine, "headers": r.Headers,
-			"body": string(r.Body), "duration_ms": r.DurationMS, "truncated": r.Truncated,
-		}
-		if r.RequestBytesSent > 0 {
-			m["request_bytes_sent"] = r.RequestBytesSent
-		}
-		if r.MaybeSent {
-			m["maybe_sent"] = true
-		}
-		if id != "" {
-			m["exchange_id"] = id
-		}
+		m := rawHTTPResponseSummary(r, id)
 		if r.Error != "" {
 			m["error"] = r.Error
 		}
@@ -916,11 +894,7 @@ func runRawHTTPWAF(ctx context.Context, input json.RawMessage, wd *wafDifferenti
 		out["recording_errors"] = recordingErrors
 		incomplete = true
 	}
-	b, _ := json.Marshal(out)
-	if incomplete {
-		return actool.Errorf(string(b)), nil
-	}
-	return actool.Text(string(b)), nil
+	return wireJSONResult(out, incomplete), nil
 }
 
 func runRawHTTPDesync(ctx context.Context, input json.RawMessage, dp *desyncProbeInput) (actool.Result, error) {
@@ -1063,11 +1037,7 @@ func runRawHTTPDesync(ctx context.Context, input json.RawMessage, dp *desyncProb
 		out["recording_errors"] = recordingErrors
 		incomplete = true
 	}
-	b, _ := json.Marshal(out)
-	if incomplete {
-		return actool.Errorf(string(b)), nil
-	}
-	return actool.Text(string(b)), nil
+	return wireJSONResult(out, incomplete), nil
 }
 
 func errString(err error) string {
@@ -1328,11 +1298,7 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 			if len(recordingErrors) > 0 {
 				out["recording_errors"] = recordingErrors
 			}
-			b, _ := json.Marshal(out)
-			if incomplete {
-				return actool.Errorf(string(b)), nil
-			}
-			return actool.Text(string(b)), nil
+			return wireJSONResult(out, incomplete), nil
 		},
 	})
 }

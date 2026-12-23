@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -338,5 +339,53 @@ func TestArtifactFactPauseRequiresExplicitAdmission(t *testing.T) {
 	}
 	if err := m.pg.SetStatus(taskID, "done"); err != nil {
 		t.Fatalf("status update after explicit resume: %v", err)
+	}
+}
+
+func TestAdmissionWaitingOnTrapContainmentIsOutsideDrain(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	defer m.Close()
+	task, err := m.CreateTask("admission awaiting containment", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) }()
+	if _, _, err := m.pg.RecordTaskTrapAndStop(parseTaskIDForTrap(task.ID), strings.Repeat("a", 64), "", "pending review", "worker", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	s := newAdmissionTestServer(m, nil)
+	s.engine.holdTaskTrap(task.ID)
+	unlock := sync.OnceFunc(s.engine.lockTrapContainment(task.ID))
+	defer unlock()
+
+	started := make(chan struct{})
+	result := make(chan error, 1)
+	go func() {
+		close(started)
+		_, err := s.admitTask(task, "bootstrap")
+		result <- err
+	}()
+	<-started
+	select {
+	case err := <-result:
+		t.Fatalf("admission returned while containment was held: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if n := s.engine.trapDrainCount(task.ID, false); n != 0 {
+		t.Errorf("admission waiting for containment added %d operation(s) to the drain", n)
+	}
+
+	unlock()
+	select {
+	case err := <-result:
+		if err == nil || !strings.Contains(err.Error(), "pending trap") {
+			t.Fatalf("admission after containment returned %v, want pending trap", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("admission remained blocked after containment finished")
 	}
 }

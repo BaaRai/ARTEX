@@ -99,12 +99,6 @@ func (c *CaptureChain) markerPasswordFor(callToken string) string {
 	return p
 }
 
-// proxyURL is the recording proxy with the marker as its userinfo, which
-// net/http sends as Proxy-Authorization on a plain-HTTP request.
-func (c *CaptureChain) proxyURL() *url.URL {
-	return c.proxyURLFor("")
-}
-
 func (c *CaptureChain) proxyURLFor(callToken string) *url.URL {
 	return &url.URL{Scheme: "http", Host: c.Upstream, User: url.UserPassword(CaptureMarkerUser, c.markerPasswordFor(callToken))}
 }
