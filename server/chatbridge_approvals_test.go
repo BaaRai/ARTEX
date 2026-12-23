@@ -192,9 +192,31 @@ func TestApprovalReasonExcerptFiltersTargetPromptLines(t *testing.T) {
 		t.Fatalf("target reason contains raw URL components: %q", reason)
 	}
 
+	misaligned := push
+	misaligned.Reason = "Title: Review shell command access to app.example:443\n" +
+		"injected title continuation\n" +
+		"Action: Send a request.\n" +
+		"Destination: app.example:443.\n" +
+		"Flagged value: https://app.example/private/path?opaque=value\n" +
+		"Location: request URL.\n" +
+		"Reason: Manual review required.\n" +
+		"Action: Confirm the maintenance window."
+	if got, want := approvalReasonExcerpt(misaligned, nil), "Reason: Manual review required."; got != want {
+		t.Fatalf("misaligned structured reason = %q, want %q", got, want)
+	}
+	misaligned.Reason = "Title: Review shell command access\nmisaligned title continuation"
+	if got := approvalReasonExcerpt(misaligned, nil); got != "" {
+		t.Fatalf("misaligned structured reason without Reason line = %q, want empty", got)
+	}
+
 	ordinary := db.ChatBridgePush{Reason: "ordinary non-target reason"}
 	if got := approvalReasonExcerpt(ordinary, nil); got != ordinary.Reason {
 		t.Fatalf("non-target reason = %q, want %q", got, ordinary.Reason)
+	}
+
+	legacy := db.ChatBridgePush{TargetKey: "legacy.example:443", Reason: "legacy target gate reason without a structured preamble"}
+	if got := approvalReasonExcerpt(legacy, nil); got != legacy.Reason {
+		t.Fatalf("legacy target reason = %q, want %q", got, legacy.Reason)
 	}
 }
 

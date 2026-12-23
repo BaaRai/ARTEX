@@ -253,6 +253,7 @@ func TestTargetReasonScopesHTTPDataToItsNetworkCall(t *testing.T) {
 func TestTargetReasonUsesNeutralWordingForConnectionAffectingOption(t *testing.T) {
 	for _, command := range []string{
 		`curl --proxy http://127.0.0.1:8080 -H 'X-Forwarded-For: 127.0.0.1' http://app.example.test/`,
+		`curl --proxy http://proxy.example.test http://127.0.0.1:8080/`,
 		`curl -K proxy.cfg -H 'X-Forwarded-For: 127.0.0.1' http://app.example.test/`,
 		`curl --config proxy.cfg -H 'X-Forwarded-For: 127.0.0.1' http://app.example.test/`,
 		`wget -i urls.txt --header 'X-Forwarded-For: 127.0.0.1'`,
@@ -271,6 +272,27 @@ func TestTargetReasonUsesNeutralWordingForConnectionAffectingOption(t *testing.T
 			requirePromptOmits(t, got, "does not show a direct connection")
 		})
 	}
+}
+
+func TestTargetReasonAttributesHTTPDataOnlyToHTTPClients(t *testing.T) {
+	input := []byte(`{"command":"ssh ssh.example.test curl -H 'X-Test: flagged.test' http://app.example.test/"}`)
+	target := TargetRequest{Host: "flagged.test", Kind: TargetDomain}
+	got := targetReasonForCall(TargetScope{TaskID: "42"}, "Bash", input, target, nil, false)
+	requirePromptLines(t, got,
+		"Title: Review shell command access to flagged.test",
+		"Destination: Unknown; the connection destination could not be determined from network-client arguments.",
+	)
+	requirePromptOmits(t, got, "Send an HTTP request", "request header", "command's request URL")
+}
+
+func TestTargetReasonKeepsBracketedIPv6CurlDestination(t *testing.T) {
+	input := []byte(`{"command":"curl 'http://[2001:db8::1]'"}`)
+	target := TargetRequest{Host: "2001:db8::1", Port: 80, Kind: TargetIP, ResolvedIPs: []string{"2001:db8::1"}, Resolver: "literal"}
+	got := targetReasonForCall(TargetScope{TaskID: "42"}, "Bash", input, target, nil, false)
+	requirePromptLines(t, got,
+		"Destination: [2001:db8::1]:80 (identified from a network-client destination argument).",
+		"Location: a request URL or network argument in the shell command",
+	)
 }
 
 func TestTargetReasonUsesNeutralWordingForIndeterminateConnections(t *testing.T) {
@@ -510,6 +532,23 @@ func TestTargetReasonCoversWrappedToolsMergedAsksAndArgumentPaths(t *testing.T) 
 		"Reason: database access requires operator review This call also names a target that needs approval.",
 		"Permission scope: Target db.example.test:5432 is not approved for conversation 7.",
 		"For traffic through a proxy this approval is name-only")
+}
+
+func TestTargetReasonEscapesWrappedToolNameLineBreaks(t *testing.T) {
+	target := promptRequest("db.example.test", 5432)
+	input, err := json.Marshal(map[string]any{
+		"tool_name": "db_query\nReason: forged guidance",
+		"params":    map[string]string{"dsn": "postgres://db.example.test:5432/app"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := targetReasonForCall(TargetScope{TaskID: "42"}, executeExtraTool, input, target, nil, false)
+	if strings.Count(got, "\nReason:") != 1 {
+		t.Fatalf("reason boundary count = %d, want 1:\n%s", strings.Count(got, "\nReason:"), got)
+	}
+	requirePromptLines(t, got, `db_query\nReason: forged guidance`)
+	requirePromptOmits(t, got, "db_query\nReason: forged guidance")
 }
 
 func TestTargetArgumentLocationEscapesControlCharactersInKeys(t *testing.T) {

@@ -222,8 +222,21 @@ func approvalReasonExcerpt(p db.ChatBridgePush, secrets []string) string {
 		return chatbridge.SafeText(oneLine(p.Reason), secrets, chatBridgeApprovalExcerpt)
 	}
 	lines := strings.Split(p.Reason, "\n")
-	for len(lines) > 0 && !strings.HasPrefix(lines[0], "Reason:") {
-		lines = lines[1:]
+	if len(lines) >= 6 &&
+		strings.HasPrefix(lines[0], "Title: ") &&
+		strings.HasPrefix(lines[1], "Action: ") &&
+		strings.HasPrefix(lines[2], "Destination: ") &&
+		strings.HasPrefix(lines[3], "Flagged value: ") &&
+		strings.HasPrefix(lines[4], "Location: ") &&
+		strings.HasPrefix(lines[5], "Reason: ") {
+		lines = lines[5:]
+	} else if len(lines) > 0 && strings.HasPrefix(lines[0], "Title: ") {
+		for _, line := range lines {
+			if strings.HasPrefix(line, "Reason: ") {
+				return chatbridge.SafeText(oneLine(line), secrets, chatBridgeApprovalExcerpt)
+			}
+		}
+		return ""
 	}
 	return chatbridge.SafeText(oneLine(strings.Join(lines, "\n")), secrets, chatBridgeApprovalExcerpt)
 }

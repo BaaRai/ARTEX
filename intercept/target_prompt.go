@@ -32,9 +32,10 @@ var (
 
 func targetPromptFor(toolName string, input []byte, t TargetRequest) targetPrompt {
 	name := targetName(t)
+	displayToolName := promptToolName(toolName)
 	p := targetPrompt{
 		title:       "Review network target " + name,
-		action:      fmt.Sprintf("Run %s with arguments that contain a network-like value.", toolName),
+		action:      fmt.Sprintf("Run %s with arguments that contain a network-like value.", displayToolName),
 		destination: "Unknown from static argument inspection.",
 		flagged:     targetLiteral(input, t),
 		location:    targetArgumentLocation(input, t),
@@ -44,7 +45,8 @@ func targetPromptFor(toolName string, input []byte, t TargetRequest) targetPromp
 	inner, innerInput, wrapped := UnwrapExtraTool(toolName, input)
 	if wrapped {
 		toolName, input = inner, innerInput
-		p.location = "the params of the wrapped " + inner + " call; " + targetArgumentLocation(input, t)
+		displayToolName = promptToolName(inner)
+		p.location = "the params of the wrapped " + displayToolName + " call; " + targetArgumentLocation(input, t)
 	}
 
 	switch toolName {
@@ -64,10 +66,14 @@ func targetPromptFor(toolName string, input []byte, t TargetRequest) targetPromp
 		}
 		return shellTargetPrompt(command, t, p)
 	default:
-		p.title = fmt.Sprintf("Review %s access to %s", toolName, name)
-		p.action = fmt.Sprintf("Run the %s tool with arguments that contain this value.", toolName)
+		p.title = fmt.Sprintf("Review %s access to %s", displayToolName, name)
+		p.action = fmt.Sprintf("Run the %s tool with arguments that contain this value.", displayToolName)
 		return p
 	}
+}
+
+func promptToolName(name string) string {
+	return strings.NewReplacer("\r", `\r`, "\n", `\n`).Replace(name)
 }
 
 // targetLiteral returns the value as written when it can be recovered. The
@@ -372,8 +378,13 @@ func shellConnectionDestination(command string, flagged TargetRequest) shellConn
 			words[i] = callWordOf(arg)
 			words[i].word = arg
 		}
-		destinations, indeterminate, networkClient := networkDestinationArgs(words)
+		destinations, indeterminate, networkClient, httpClient := networkDestinationArgs(words)
 		connection.indeterminate = connection.indeterminate || indeterminate
+		if indeterminate {
+			// A connection-affecting or unsupported option means the positional
+			// arguments cannot establish a confirmed destination for this call.
+			destinations = nil
+		}
 		start, end := int(call.Pos().Offset()), int(call.End().Offset())
 		callText := ""
 		if start >= 0 && start <= end && end <= len(command) {
@@ -399,9 +410,11 @@ func shellConnectionDestination(command string, flagged TargetRequest) shellConn
 		}
 		if networkClient && (callHasHTTPData || callFlagged) {
 			connection.networkClientArgument = true
-			connection.networkClientCalls = append(connection.networkClientCalls, networkClientCall{
-				text: callText, destinations: callDestinations,
-			})
+			if httpClient {
+				connection.networkClientCalls = append(connection.networkClientCalls, networkClientCall{
+					text: callText, destinations: callDestinations,
+				})
+			}
 		} else if callHasHTTPData && !indeterminate {
 			connection.nonNetworkArgument = true
 		}
@@ -420,38 +433,42 @@ func recognizedNetworkClient(program string) bool {
 }
 
 func normalizeConnectionArg(raw string) (Target, bool) {
-	raw = strings.Trim(raw, `"'(),;[]{}<>`)
+	raw = strings.Trim(raw, `"'(),;{}<>`)
 	if loc := urlValueRE.FindStringIndex(raw); loc != nil && loc[0] != 0 {
 		// A URL nested inside an otherwise opaque argument (for example,
 		// $BASE/?next=https://example.test) is data, not the outer destination.
 		return Target{}, false
 	}
-	return NormalizeTarget(raw)
+	if target, ok := NormalizeTarget(raw); ok {
+		return target, true
+	}
+	return NormalizeTarget(strings.Trim(raw, `[]`))
 }
 
-func networkDestinationArgs(words []callWord) ([]string, bool, bool) {
+func networkDestinationArgs(words []callWord) ([]string, bool, bool, bool) {
 	words, indeterminate := unwrapNetworkClient(words)
 	if indeterminate || len(words) == 0 || !words[0].Literal {
-		return nil, indeterminate, false
+		return nil, indeterminate, false, false
 	}
 	if !recognizedNetworkClient(words[0].Value) {
-		return nil, false, false
+		return nil, false, false, false
 	}
+	program := strings.ToLower(path.Base(words[0].Value))
+	httpClient := program == "curl" || program == "curl.exe" || program == "wget" || program == "wget.exe" || program == "http" || program == "https"
 	literalWords := make([]argvWord, len(words))
 	for i, word := range words {
 		if !word.Literal {
-			return nil, true, true
+			return nil, true, true, httpClient
 		}
 		literalWords[i] = argvWord{Value: word.Value, Literal: true}
 	}
-	program := strings.ToLower(path.Base(literalWords[0].Value))
 	switch program {
 	case "curl", "curl.exe":
 		destinations, indeterminate := optionDestinations(literalWords[1:], curlOptions, true)
-		return destinations, indeterminate, true
+		return destinations, indeterminate, true, true
 	case "wget", "wget.exe":
 		destinations, indeterminate := optionDestinations(literalWords[1:], wgetOptions, false)
-		return destinations, indeterminate, true
+		return destinations, indeterminate, true, true
 	case "http", "https":
 		methodAllowed := true
 		for _, word := range literalWords[1:] {
@@ -467,23 +484,23 @@ func networkDestinationArgs(words []callWord) ([]string, bool, bool) {
 			// one appears where the URL should be, do not search later data
 			// values for something which merely looks like a destination.
 			if strings.Contains(word.Value, "=") {
-				return nil, false, true
+				return nil, false, true, true
 			}
 			if strings.Contains(word.Value, ":") && !strings.Contains(word.Value, "://") {
 				if _, ok := normalizeConnectionArg(word.Value); !ok {
-					return nil, false, true
+					return nil, false, true, true
 				}
 			}
-			return []string{word.Value}, false, true
+			return []string{word.Value}, false, true, true
 		}
 	case "nc":
-		return firstPositionalAfterShortOptions(literalWords[1:], "iOpPqswXx", "46CDdFhkNnrStUuvZz"), false, true
+		return firstPositionalAfterShortOptions(literalWords[1:], "iOpPqswXx", "46CDdFhkNnrStUuvZz"), false, true, false
 	case "ncat":
-		return firstPositionalAfterShortOptions(literalWords[1:], "ceimopqswx", "46CdDhkNnrtUuvz"), false, true
+		return firstPositionalAfterShortOptions(literalWords[1:], "ceimopqswx", "46CdDhkNnrtUuvz"), false, true, false
 	case "ssh":
-		return firstPositionalAfterShortOptions(literalWords[1:], "BbCcDEeFIiJLlmOoPQRSw", "46AaCfGgKkMNnqsTtVvXxYy"), false, true
+		return firstPositionalAfterShortOptions(literalWords[1:], "BbCcDEeFIiJLlmOoPQRSw", "46AaCfGgKkMNnqsTtVvXxYy"), false, true, false
 	}
-	return nil, false, true
+	return nil, false, true, false
 }
 
 var networkClientWrappers = map[string]bool{
