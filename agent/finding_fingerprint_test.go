@@ -531,3 +531,29 @@ func TestDuplicateReportBindsItsTrafficToTheExistingFinding(t *testing.T) {
 		t.Fatalf("expected still 1 finding, got %d", got)
 	}
 }
+
+// Two findings behind the same login must not share a fingerprint just because
+// both proofs of concept start by signing in.
+func TestFindingFingerprintSeveralPathsAreAmbiguous(t *testing.T) {
+	login := "curl -X POST https://shop.test/api/login -d 'u=a&p=b'\n"
+	for _, tc := range []struct{ name, summary, evidence string }{
+		{"IDOR reads any order", "GET /api/orders/{id} has no owner check", login + "curl https://shop.test/api/orders/2"},
+		{"IDOR reads invoices", "any invoice is readable", login + "curl https://shop.test/api/invoices/9"},
+		{"IDOR reads tickets", "any ticket is readable", "POST /api/login\nGET /api/tickets/9"},
+		{"Path traversal", "the download route reads files", "/download then /etc/passwd"},
+	} {
+		got := FindingFingerprint(db.RecordFindingInput{
+			VulnClass: "IDOR", AssetIDs: []int64{7}, Name: tc.name, Summary: tc.summary, Evidence: tc.evidence,
+		})
+		if got != "" {
+			t.Errorf("%s: fingerprint = %q, want none for several paths", tc.name, got)
+		}
+	}
+	repeated := FindingFingerprint(db.RecordFindingInput{
+		VulnClass: "IDOR", AssetIDs: []int64{7}, Name: "IDOR",
+		Evidence: "curl https://shop.test/api/orders?id=1\ncurl https://shop.test/api/orders?id=2",
+	})
+	if repeated == "" {
+		t.Error("one path requested twice must still have a fingerprint")
+	}
+}

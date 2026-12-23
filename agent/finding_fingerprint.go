@@ -141,12 +141,22 @@ func canonicalURLHost(u *url.URL) string {
 // is the host the asset axis was taken from: only URLs of that host may supply
 // the path, because a path from another host's URL describes another asset.
 // Method and bare-path matches carry no host and stay eligible.
+//
+// A text that names several paths has no unambiguous endpoint and returns "".
+// A proof of concept often starts with a login request, so taking the first
+// path would make every finding behind that login look like the same one.
 func canonicalFindingEndpointKey(corpus string, host string) string {
-	var pathSig string
+	paths := map[string]bool{}
 	var paramNames []string
+	add := func(path string, params []string) {
+		if path != "" {
+			paths[path] = true
+			paramNames = append(paramNames, params...)
+		}
+	}
 
-	// Prefer explicit URLs first so scheme/host are stripped cleanly.
-	for _, raw := range fpURLRe.FindAllString(corpus, 4) {
+	// URLs and "METHOD /path" lines name requests, so they come first.
+	for _, raw := range fpURLRe.FindAllString(corpus, -1) {
 		raw = strings.TrimRight(raw, ".,;:!?)")
 		u, err := url.Parse(raw)
 		if err != nil {
@@ -155,34 +165,27 @@ func canonicalFindingEndpointKey(corpus string, host string) string {
 		if host != "" && canonicalURLHost(u) != host {
 			continue
 		}
-		p := normalizeEndpointPath(u.Path)
-		if p != "" {
-			pathSig = p
-			paramNames = append(paramNames, sortedQueryParamNames(u.RawQuery)...)
-			break
-		}
+		add(normalizeEndpointPath(u.Path), sortedQueryParamNames(u.RawQuery))
 	}
-	if pathSig == "" {
-		if m := fpMethodPathRe.FindStringSubmatch(corpus); len(m) == 2 {
-			pathSig, paramNames = splitPathAndQuery(m[1])
-		}
+	for _, m := range fpMethodPathRe.FindAllStringSubmatch(corpus, -1) {
+		add(splitPathAndQuery(m[1]))
 	}
-	if pathSig == "" {
-		for _, m := range fpBarePathRe.FindAllStringSubmatch(corpus, 8) {
-			if len(m) != 2 {
-				continue
-			}
+	if len(paths) == 0 {
+		for _, m := range fpBarePathRe.FindAllStringSubmatch(corpus, -1) {
 			candidate := strings.TrimRight(m[1], ".,;:!?)")
-			// Ignore common filesystem/OS paths unless nothing else; require
-			// at least one route character after '/'.
+			// Require at least one route character after '/'.
 			if len(candidate) <= 1 || strings.HasPrefix(candidate, "//") {
 				continue
 			}
-			pathSig, paramNames = splitPathAndQuery(candidate)
-			if pathSig != "" {
-				break
-			}
+			add(splitPathAndQuery(candidate))
 		}
+	}
+	if len(paths) > 1 {
+		return ""
+	}
+	var pathSig string
+	for path := range paths {
+		pathSig = path
 	}
 	for _, m := range fpParamRe.FindAllStringSubmatch(corpus, 4) {
 		if len(m) == 2 {
