@@ -101,6 +101,10 @@ func (s *Server) occupiesConcurrencySlot(t *Task) bool {
 	// workers. The cleanup clears the marker and, for a genuine slot
 	// release, triggers a fresh reconcile.
 	lifecycle := t.lifecycleSnapshot()
+	if isDraftStatus(lifecycle.Status) {
+		// A draft never started, so it holds no slot (issue #1590).
+		return false
+	}
 	barrier := s.engine.IsPaused(t.ID)
 	// Deletion temporarily pauses the Engine but has not committed yet. Preserve
 	// the task's slot until PostgreSQL deletion succeeds; otherwise FIFO promotion
@@ -448,7 +452,7 @@ func (s *Server) reconcileConcurrencyLocked() []*Task {
 		for _, task := range s.m.List() {
 			lifecycle := task.lifecycleSnapshot()
 			if lifecycle.Queued || lifecycle.Paused || s.engine.IsPaused(task.ID) || s.engine.IsDeleting(task.ID) ||
-				isTerminalStatus(lifecycle.Status) || s.engine.ReadyFor(task) || s.engine.ActiveLLMCalls(task.ID) > 0 {
+				isTerminalStatus(lifecycle.Status) || isDraftStatus(lifecycle.Status) || s.engine.ReadyFor(task) || s.engine.ActiveLLMCalls(task.ID) > 0 {
 				continue
 			}
 			// A mirrored stop published after the snapshot above is not

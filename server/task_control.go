@@ -153,6 +153,11 @@ func (s *Server) applyTaskControlWithCauseCheck(t *Task, action string, pauseCau
 		return taskControlResult{}, fmt.Errorf("task not found")
 	}
 	out := taskControlResult{ID: t.ID}
+	// A draft has no run to pause, resume or plan: the only lifecycle action it
+	// accepts is starting it (POST /api/tasks/{id}/start).
+	if isDraftStatus(t.lifecycleSnapshot().Status) {
+		return out, fmt.Errorf("task is a draft and has not started; start it instead of pausing or resuming it")
+	}
 	switch action {
 	case "pause":
 		unlock, err := s.lockTaskControl(t, action)

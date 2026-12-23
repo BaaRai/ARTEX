@@ -456,12 +456,14 @@ export const api = {
     credentials?: TaskCredentialInput[];
     targetGate?: boolean; // omitted = backend default (on for scoped tasks); false = explicit opt-out
     turbo?: boolean; // omitted = off
+    draft?: boolean; // create as a draft: saved and editable, nothing runs until startTask
   }) =>
     post<Task>("/tasks", {
       name: input.name ?? "",
       category_id: input.categoryId ?? null,
       description: input.description,
       goal: input.goal,
+      draft: input.draft ?? false,
       llm_profile_ids: input.llmProfileIds ?? [],
       llm_rotate: input.llmRotate ?? false,
       source_task_ids: input.sourceTaskIds ?? [],
@@ -524,6 +526,19 @@ export const api = {
   deleteTask: (id: string, options: DeleteTaskOptions) => del<DeleteTaskResult>(`/tasks/${id}`, options),
   controlTask: (id: string, action: "pause" | "resume" | "resume_planning") =>
     post<{ id: string; paused: boolean; queued: boolean; status: string }>(`/tasks/${id}/control`, { action }),
+  // Draft tasks (issue #1590): a draft is editable through updateTaskDraft and
+  // starts through startTask, which is the only call that lets any of it run.
+  updateTaskDraft: (
+    id: string,
+    input: { name?: string; description?: string; goal?: string; timeoutSeconds?: number },
+  ) =>
+    patch<Task>(`/tasks/${id}/draft`, {
+      name: input.name,
+      description: input.description,
+      goal: input.goal,
+      timeout_seconds: input.timeoutSeconds,
+    }),
+  startTask: (id: string) => post<Task>(`/tasks/${id}/start`),
   extendTask: (id: string, seconds: number) =>
     post<{
       id: string;

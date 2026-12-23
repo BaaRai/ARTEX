@@ -543,6 +543,11 @@ func (s *Server) restoreTaskRuntimes() {
 		if lifecycle.Paused {
 			s.engine.Pause(t.ID, agent.AbortPausedOnReload)
 		}
+		// A draft never started, so it has no run to restore and no deadline to
+		// coordinate. Leave it completely idle until the operator starts it.
+		if isDraftStatus(lifecycle.Status) {
+			continue
+		}
 		// Task-level timeout: start a deadline coordinator for every non-terminal task with a timeout, independent of the planner/worker
 		// loop — inactive tasks also get wrapped up on time after a restart (an already-passed deadline runs the wrap-up sequence immediately).
 		if !isTerminalStatus(lifecycle.Status) {
@@ -556,7 +561,7 @@ func (s *Server) restoreTaskRuntimes() {
 	// FIFO. Paused loops remain idle; queued tasks are admitted below as slots allow.
 	for _, t := range m.List() {
 		lifecycle := t.lifecycleSnapshot()
-		if !lifecycle.Queued && !isTerminalStatus(lifecycle.Status) {
+		if !lifecycle.Queued && !isTerminalStatus(lifecycle.Status) && !isDraftStatus(lifecycle.Status) {
 			s.engine.Run(s.ctx, t)
 		}
 	}
@@ -1136,6 +1141,10 @@ func (s *Server) apiRoutes() *apiMux {
 
 	s.handle(mux, "GET /api/tasks", perm.Authenticated, s.listTasks)
 	s.handle(mux, "POST /api/tasks", perm.Authenticated, s.createTask)
+	// Draft tasks (issue #1590): a task created with draft=true exists but does
+	// not run; these two routes edit it and start it.
+	s.handle(mux, "PATCH /api/tasks/{id}/draft", perm.Authenticated, s.updateTaskDraft)
+	s.handle(mux, "POST /api/tasks/{id}/start", perm.Authenticated, s.startTaskDraft)
 	s.handle(mux, "GET /api/skill-gaps", perm.Authenticated, s.skillGaps)
 	s.handle(mux, "GET /api/task-categories", perm.Authenticated, s.pgListTaskCategories)
 	s.handle(mux, "POST /api/task-categories", perm.Authenticated, s.pgCreateTaskCategory)
@@ -1682,6 +1691,10 @@ func (s *Server) resolvedTaskStatus(t *Task) string {
 	switch {
 	case isTerminalStatus(lifecycle.Status):
 		return lifecycle.Status
+	case isDraftStatus(lifecycle.Status):
+		// A draft exists but has not started: never derive it from runtime state,
+		// which would report a task that is not running as "created".
+		return lifecycle.Status
 	case lifecycle.Queued:
 		return "queued"
 	case lifecycle.Paused || s.engine.IsPaused(t.ID):
@@ -1711,7 +1724,7 @@ func (s *Server) setActive(w http.ResponseWriter, r *http.Request) {
 	}
 	// resume the engine for the opened task (idempotent — no-op if already running).
 	// Queued tasks: only set active for viewing; the engine is not started (the concurrency cap holds, reconcile fills freed slots).
-	if t, ok := s.m.Task(req.ID); ok && !t.lifecycleSnapshot().Queued {
+	if t, ok := s.m.Task(req.ID); ok && !t.lifecycleSnapshot().Queued && !isDraftStatus(t.lifecycleSnapshot().Status) {
 		s.engine.Run(s.ctx, t)
 	}
 	writeJSON(w, 200, map[string]any{"active": req.ID})
@@ -2285,6 +2298,11 @@ type createTaskReq struct {
 	TargetGate           *bool    `json:"target_gate,omitempty"`       // approval gate for asset targets; omitted/null defaults ON for scoped tasks (company_ids or intercept_rules) and OFF otherwise; pass false to explicitly opt out
 	Turbo                *bool    `json:"turbo,omitempty"`             // Turbo mode: approval requests of the task are accepted automatically and recorded as decided by turbo; omitted/null/true = on, false = off. It does not change target_gate, block rules or sandbox egress.
 	SeedFirstIntent      *bool    `json:"seed_first_intent,omitempty"` // issue one seed intent at creation (content = description + goal) so a worker can start right away without waiting for the first planner round; omitted/null = default off, the standard plan-then-execute flow. Pass true explicitly to enable (for CTF tasks often solved in one work, this skips the pre-start planner round).
+	// Draft creates the task in the pre-run 'draft' state (issue #1590): nothing
+	// runs (no seed, decomposition, admission or worker) and description/goal stay
+	// editable until POST /api/tasks/{id}/start. The goal gate and the sandbox
+	// check run at start, not at creation, so a draft can be written incomplete.
+	Draft *bool `json:"draft,omitempty"`
 	CoverageEnabled      *bool    `json:"coverage_enabled,omitempty"`  // asset coverage feature; omitted/null = default on (true). false = disables coverage calculation/display/auto-accumulated scope + hides add_task_scope/list_untested_assets. company links are unaffected.
 	TaskMode             string   `json:"task_mode,omitempty"`         // "goal" (default) or "coverage" (Active-SLAM frontier mode)
 	CoverageProfile      string   `json:"coverage_profile,omitempty"`  // built-in profile: web_api, auth_access, recon_surface
@@ -2315,13 +2333,19 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	if len(req.LLMProfileIDs) == 0 && req.LLMProfileID != nil {
 		req.LLMProfileIDs = []int64{*req.LLMProfileID}
 	}
+	draft := req.Draft != nil && *req.Draft
 	if err := s.validateTaskProfileIDs(req.LLMProfileIDs); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	if err := goalGateCheck(req.Goal); err != nil {
-		writeErr(w, 400, err.Error())
-		return
+	// A draft is written before it is runnable: the goal gate and the sandbox
+	// check belong to POST /api/tasks/{id}/start, so a half-written goal can be
+	// saved and finished later (issue #1590).
+	if !draft {
+		if err := goalGateCheck(req.Goal); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
 	}
 	if req.TimeoutSeconds < 0 {
 		req.TimeoutSeconds = 0

@@ -155,6 +155,11 @@ type taskLifecycleState struct {
 	CompanyIDs     []int64
 	CategoryID     *int64
 	CategoryName   string
+	// Description and Goal are part of the lifecycle state because a draft may
+	// still edit them (issue #1590). Every other task writes them once at
+	// creation, so this only ever changes while the status is 'draft'.
+	Description string
+	Goal        string
 }
 
 // installMirroredStopCleanup records a pending mirrored-stop cleanup and
@@ -218,6 +223,8 @@ func (t *Task) lifecycleSnapshotLocked() taskLifecycleState {
 		CompanyIDs:     append([]int64(nil), t.CompanyIDs...),
 		CategoryID:     cloneInt64Ptr(t.CategoryID),
 		CategoryName:   t.CategoryName,
+		Description:    t.Description,
+		Goal:           t.Goal,
 	}
 }
 
@@ -243,6 +250,8 @@ func (t *Task) updateLifecycle(update func(*taskLifecycleState)) {
 	t.CompanyIDs = append(t.CompanyIDs[:0], state.CompanyIDs...)
 	t.CategoryID = cloneInt64Ptr(state.CategoryID)
 	t.CategoryName = state.CategoryName
+	t.Description = state.Description
+	t.Goal = state.Goal
 	t.lifecycleGen.Add(1)
 	t.lifecycleMu.Unlock()
 }
@@ -1496,6 +1505,63 @@ func (m *Manager) UpdateTaskMetadata(taskID string, patch pgdb.TaskPatch) (*Task
 			log.Printf("[target-gate] close requests for task %s: %v", taskID, err)
 		}
 	}
+	return task, nil
+}
+
+// UpdateTaskDraft applies a draft edit to PostgreSQL and the live handle under
+// one lock, so a task list read never shows half of an edit. It returns
+// (nil, nil) when the task is gone or is no longer a draft: the guarded UPDATE
+// in PostgreSQL is the serialization point against a concurrent start.
+func (m *Manager) UpdateTaskDraft(taskID string, patch pgdb.TaskDraftPatch) (*Task, error) {
+	m.taskStateMu.Lock()
+	defer m.taskStateMu.Unlock()
+	id, err := strconv.ParseInt(taskID, 10, 64)
+	if err != nil || id <= 0 {
+		return nil, nil
+	}
+	updated, err := m.pg.UpdateTaskDraft(id, patch)
+	if err != nil || updated == nil {
+		return nil, err
+	}
+	m.mu.RLock()
+	task := m.tasks[taskID]
+	m.mu.RUnlock()
+	if task == nil {
+		return nil, nil
+	}
+	task.updateLifecycle(func(state *taskLifecycleState) {
+		state.Name = updated.Name
+		state.Description = updated.Description
+		state.Goal = updated.Goal
+		state.TimeoutSeconds = updated.TimeoutSeconds
+	})
+	return task, nil
+}
+
+// StartTaskDraft moves a draft to 'created' in PostgreSQL and, only when that
+// transition won, mirrors it on the live handle. It returns (nil, nil) when the
+// task is gone or was no longer a draft, so the caller never launches a task a
+// concurrent start already owns.
+func (m *Manager) StartTaskDraft(taskID string) (*Task, error) {
+	m.taskStateMu.Lock()
+	defer m.taskStateMu.Unlock()
+	id, err := strconv.ParseInt(taskID, 10, 64)
+	if err != nil || id <= 0 {
+		return nil, nil
+	}
+	started, err := m.pg.StartTaskDraft(id)
+	if err != nil || started == nil {
+		return nil, err
+	}
+	m.mu.RLock()
+	task := m.tasks[taskID]
+	m.mu.RUnlock()
+	if task == nil {
+		return nil, nil
+	}
+	task.updateLifecycle(func(state *taskLifecycleState) {
+		state.Status = started.Status
+	})
 	return task, nil
 }
 

@@ -49,6 +49,8 @@ const intent: Record<string, StatusMeta> = {
 };
 
 const task: Record<string, StatusMeta> = {
+  // draft = saved but never started (issue #1590): nothing of it has run yet.
+  draft: { label: t("Draft"), tone: "violet" },
   created: { label: t("Created"), tone: "slate" },
   queued: { label: t("Queued"), tone: "amber" },
   running: { label: t("Running"), tone: "blue" },
