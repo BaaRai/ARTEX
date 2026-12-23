@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/jepa"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 )
@@ -137,6 +138,9 @@ type BashLoopCall struct {
 	endpoints map[bashEndpointKey]*bashEndpointState
 	preempted map[bashEndpointKey]bashPreemptInfo
 	primary   *bashPreemptInfo
+	notes     []string            // told to the agent with the result of the call
+	noted     map[string]struct{} // keys of these notes
+	stopped   map[string]struct{} // hosts (egress.HostKey) a not-found storm closed to the call
 }
 
 // Token returns the per-call hex attribution token for this Bash call.
@@ -336,10 +340,58 @@ func (c *BashLoopCall) Finish() string {
 			delete(g.calls, c.taskID)
 		}
 	}
-	if c.primary == nil {
-		return ""
+	notes := c.notes
+	if c.primary != nil {
+		notes = append([]string{bashPreemptDigest(*c.primary)}, notes...)
 	}
-	return bashPreemptDigest(*c.primary)
+	return strings.Join(notes, "\n")
+}
+
+// addNote adds text to the result of an active Bash call, once per key.
+func (g *BashLoopGuard) addNote(taskID, callToken, key, text string) {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if call := g.calls[taskID][callToken]; call != nil {
+		call.note(key, text)
+	}
+}
+
+func (c *BashLoopCall) note(key, text string) {
+	if _, ok := c.noted[key]; ok {
+		return
+	}
+	if c.noted == nil {
+		c.noted = map[string]struct{}{}
+	}
+	c.noted[key] = struct{}{}
+	c.notes = append(c.notes, text)
+}
+
+// stopCall stops an active Bash call and answers what it still sends to host.
+func (g *BashLoopGuard) stopCall(taskID, callToken, host, text string) {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	call := g.calls[taskID][callToken]
+	if call == nil {
+		g.mu.Unlock()
+		return
+	}
+	call.note("stop "+host, text)
+	if call.stopped == nil {
+		call.stopped = map[string]struct{}{}
+	}
+	call.stopped[host] = struct{}{}
+	cancel := call.cancel
+	call.cancel = nil
+	g.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 }
 
 func (g *BashLoopGuard) hasActiveCall(taskID, callToken string) bool {
@@ -520,17 +572,24 @@ func (g *BashLoopGuard) PreemptResponse(taskID, callToken, method string, u *url
 		return nil
 	}
 	if info, ok := call.preempted[key]; ok {
-		body := fmt.Sprintf("[ARTEX-PROXY: loop preempted after %d identical responses]", info.Threshold)
-		return &mproxy.Response{
-			StatusCode: http.StatusTooManyRequests,
-			Header: http.Header{
-				"Content-Type":   []string{"text/plain; charset=utf-8"},
-				"Content-Length": []string{strconv.Itoa(len(body))},
-			},
-			Body: []byte(body),
-		}
+		return proxyRefusal(fmt.Sprintf("[ARTEX-PROXY: loop preempted after %d identical responses]", info.Threshold))
+	}
+	if _, ok := call.stopped[egress.HostKey(u)]; ok {
+		return proxyRefusal("[ARTEX-PROXY: command stopped, not-found storm]")
 	}
 	return nil
+}
+
+// proxyRefusal answers a request that is not forwarded to the target.
+func proxyRefusal(body string) *mproxy.Response {
+	return &mproxy.Response{
+		StatusCode: http.StatusTooManyRequests,
+		Header: http.Header{
+			"Content-Type":   []string{"text/plain; charset=utf-8"},
+			"Content-Length": []string{strconv.Itoa(len(body))},
+		},
+		Body: []byte(body),
+	}
 }
 
 // observeRecorded feeds one recorded proxy exchange into the guard.
