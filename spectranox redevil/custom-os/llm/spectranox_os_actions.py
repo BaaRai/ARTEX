@@ -73,6 +73,109 @@ USER_AGENT = (
 )
 API_USER_AGENT = "SpectranoxOS/1.0 (+https://spectranox.local; desktop-customization-assistant)"
 
+# ---------------------------------------------------------------------------
+# What a user may see when something does not work (docs/ERROR-MESSAGES.md)
+# ---------------------------------------------------------------------------
+# Every "error" of a result is one plain sentence: the results are printed by the `spectranox`
+# command and handed to the AI model, which repeats them. The exception's kind and text, a path
+# of the OS and what a helper program printed go to the root-only detail log through _detail().
+# The output of a command or tool the user asked to run (stdout, stderr) is the user's own and
+# stays as it is.
+MSG_BROWSER_NOT_STARTED = "The browser could not be started. It may not be installed."
+MSG_NOT_STARTED = "That program could not be started. It may not be installed."
+MSG_BROWSER_HELPER_NOT_STARTED = "The browser helper could not start on this computer."
+MSG_BROWSER_HELPER_NO_ANSWER = "The browser helper gave no usable answer. Try again."
+MSG_PAGE_PART_NOT_FOUND = "The page was opened, but that field or button was not found on it."
+MSG_PAGE_STEP_FAILED = "That step did not work on this page."
+MSG_NO_STANDARD_WALLPAPER = "The standard Spectranox background picture is missing on this computer."
+MSG_NOT_ON_LOGIN_SCREEN = "The picture was set on the desktop, but not on the login screen."
+MSG_SCREENSHOT_FAILED = "The screenshot could not be taken. Check that a desktop is open and try again."
+MSG_COLLECTION_NOT_INSTALLED = "The extra tool collection is not installed on this computer."
+MSG_COLLECTION_FAILED = "The extra tool collection could not do that because of a problem on this computer."
+MSG_DOWNLOADS_OFF = ("No matching picture was found on this computer, and downloads from the internet are "
+                     "switched off in your safety settings. To change it, type: "
+                     "/guardrails set system_control.allow_internet_media_download true")
+MSG_COMMAND_NOT_RUN = "That command could not be run on this computer."
+_GUARD_FOR_DETAILS: list = []
+
+
+class Said(ValueError):
+    """A sentence written for the user (about their own target or file): shown as it is."""
+
+
+def _detail(code: str, detail: Any = "") -> None:
+    """Keep the detail of a fault for root (the root-only detail log). Never raises, never prints."""
+    try:
+        if not _GUARD_FOR_DETAILS:
+            found = None
+            for folder in ("/usr/local/lib/spectranox", os.path.dirname(os.path.abspath(__file__))):
+                candidate = os.path.join(folder, "spectranox_guard.py")
+                if os.path.isfile(candidate):
+                    spec = importlib.util.spec_from_file_location("spectranox_guard", candidate)
+                    found = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(found)  # type: ignore[union-attr]
+                    break
+            _GUARD_FOR_DETAILS.append(found)
+        if _GUARD_FOR_DETAILS[0] is not None:
+            _GUARD_FOR_DETAILS[0].detail_log("desktop-actions", code, detail)
+    except Exception:
+        pass
+
+
+def _exc_text(exc: BaseException) -> str:
+    """For the detail log only."""
+    return f"{type(exc).__name__}: {exc}"
+
+
+def _why_not(exc: BaseException) -> str:
+    """A few plain words for why a request to a website the user chose did not work. What the
+    site itself answered (its error number) may be said; the wording of Python is not."""
+    if isinstance(exc, Said):
+        return str(exc)
+    reason = getattr(exc, "reason", None)
+    if isinstance(exc, urllib.error.HTTPError):
+        return f"the site answered with error {exc.code}"
+    if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired)) or isinstance(reason, TimeoutError):
+        return "no answer in time"
+    if isinstance(exc, socket.gaierror) or isinstance(reason, socket.gaierror):
+        return "the name was not found"
+    if isinstance(exc, ConnectionRefusedError) or isinstance(reason, ConnectionRefusedError):
+        return "the connection was refused"
+    if type(reason).__name__ in ("SSLCertVerificationError", "SSLError") or \
+            type(exc).__name__ in ("SSLCertVerificationError", "SSLError"):
+        return "a secure connection could not be made"
+    if isinstance(exc, (urllib.error.URLError, OSError)):
+        return "no connection"
+    if isinstance(exc, ValueError):
+        return "the answer could not be read"
+    return "it did not work"
+
+
+def _file_problem(exc: BaseException, path: Any, done: str = "changed") -> str:
+    """One plain sentence for a step with the user's own file or folder that did not work.
+    The path is the user's own and may be shown; the system's wording is not."""
+    if isinstance(exc, Said):
+        return str(exc)
+    _detail("file_problem", f"{path} could not be {done}: {_exc_text(exc)}")
+    number = getattr(exc, "errno", None)
+    if isinstance(exc, FileNotFoundError):
+        return f"'{path}' was not found. Check the name."
+    if isinstance(exc, PermissionError):
+        return f"'{path}' could not be {done}: you do not have the rights for it."
+    if isinstance(exc, IsADirectoryError):
+        return f"'{path}' is a folder, not a file."
+    if isinstance(exc, NotADirectoryError):
+        return f"'{path}' is not inside a folder. Check the name."
+    if isinstance(exc, FileExistsError):
+        return f"'{path}' is already there."
+    if number == 28:
+        return f"'{path}' could not be {done}: there is no free space left."
+    if number == 30:
+        return f"'{path}' could not be {done}: nothing can be changed in that place."
+    if number == 39:
+        return f"'{path}' is a folder that is not empty."
+    return f"'{path}' could not be {done}. Check the name and that you may write there."
+
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 MEDIA_KIND_EXTENSIONS: dict[str, set[str]] = {
     "image": {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".svg"},
@@ -161,7 +264,7 @@ SENSITIVE_WRITE_PATH_PATTERNS: list[str] = [
     "*guardrails.json", "*/.env", "*/.env.*",
 ]
 
-DEFAULT_SPECTRANOX_WALLPAPER = "/usr/share/backgrounds/spectranox/spectranox-wallpaper.png"
+DEFAULT_SPECTRANOX_WALLPAPER = "/usr/share/backgrounds/spectranox/spectranox-wallpaper.jpg"
 
 
 def _noop_log(tag: str, msg: str) -> None:
@@ -528,7 +631,8 @@ def validate_public_http_url(url: str) -> tuple[bool, str]:
     except ValueError:
         return False, f"Invalid IP/host '{host}'"
     except socket.gaierror as exc:
-        return False, f"DNS resolution failed for '{host}': {exc}"
+        _detail("name_not_found", f"looking up {host}: {_exc_text(exc)}")
+        return False, f"The name '{host}' was not found. Check the spelling and the internet connection."
     return True, "ok"
 
 
@@ -555,14 +659,14 @@ def _safe_fetch_bytes(
         if not allow_private_urls:
             ok, reason = validate_public_http_url(cur_url)
             if not ok:
-                raise ValueError(reason)
+                raise Said(reason)
         req = urllib.request.Request(cur_url, headers=req_headers)
         try:
             with opener.open(req, timeout=timeout) as resp:
                 ctype = (resp.headers.get("Content-Type") or "").lower()
                 clen = resp.headers.get("Content-Length")
                 if clen and clen.isdigit() and int(clen) > max_bytes:
-                    raise ValueError(f"File exceeds max size limit ({int(clen)} > {max_bytes} bytes)")
+                    raise Said(f"the file is larger than allowed ({max_bytes // (1024 * 1024)} MB at most)")
                 chunks: list[bytes] = []
                 total = 0
                 while True:
@@ -571,7 +675,7 @@ def _safe_fetch_bytes(
                         break
                     total += len(buf)
                     if total > max_bytes:
-                        raise ValueError(f"Download exceeded max size limit ({max_bytes} bytes)")
+                        raise Said(f"the file is larger than allowed ({max_bytes // (1024 * 1024)} MB at most)")
                     chunks.append(buf)
                 return b"".join(chunks), ctype, cur_url
         except urllib.error.HTTPError as he:
@@ -579,7 +683,7 @@ def _safe_fetch_bytes(
                 cur_url = urllib.parse.urljoin(cur_url, he.headers["Location"])
                 continue
             raise
-    raise ValueError("Too many HTTP redirects")
+    raise Said("the site sent the request on too many times")
 
 
 # ---------------------------------------------------------------------------
@@ -827,7 +931,8 @@ def search_internet_images(
             for murl in re.findall(r'murl&quot;:&quot;(https?://[^&]+?)&quot;', body):
                 _add(murl, "bing_images", title=clean_q)
     except Exception as exc:
-        log_fn("WEB-IMAGE", f"Bing Images query skipped ({exc})")
+        _detail("picture_search", "Bing Images: " + _exc_text(exc))
+        log_fn("WEB-IMAGE", f"The Bing picture search did not work ({_why_not(exc)}); trying the next one.")
 
     # Source 2: Openverse public Creative Commons image API
     try:
@@ -845,7 +950,8 @@ def search_internet_images(
                 height=int(item.get("height") or 0),
             )
     except Exception as exc:
-        log_fn("WEB-IMAGE", f"Openverse query skipped ({exc})")
+        _detail("picture_search", "Openverse: " + _exc_text(exc))
+        log_fn("WEB-IMAGE", f"The Openverse picture search did not work ({_why_not(exc)}); trying the next one.")
 
     # Source 3: Wikipedia + Wikimedia Commons Media API
     try:
@@ -896,11 +1002,12 @@ def download_verified_image(
     )
     ext, w, h = probe_image_bytes(raw)
     if not ext:
-        raise ValueError(f"Downloaded payload from {final_url} is not a supported image (content-type={ctype!r})")
+        _detail("not_a_picture", f"{final_url} is not a supported image (content type {ctype!r})")
+        raise Said("what was downloaded is not a picture this computer can use")
     if prefer_non_webp and ext == ".webp":
-        raise ValueError("Skipping WebP candidate on Windows (preferring JPG/PNG/BMP for native wallpaper API)")
+        raise Said("the picture is in a format that cannot be used as a background here")
     if w > 0 and w < min_width:
-        raise ValueError(f"Image resolution too small ({w}x{h} < {min_width}px wide)")
+        raise Said(f"the picture is too small ({w}x{h}; at least {min_width} wide is needed)")
 
     dest_dir.mkdir(parents=True, exist_ok=True)
     _chown_to_desktop_user(dest_dir)
@@ -1088,7 +1195,8 @@ def apply_wallpaper_file(
                 lightdm_updated = True
                 log_fn("WALLPAPER", f"Updated LightDM lockscreen/greeter background -> {abs_path}")
             except Exception as exc:
-                log_fn("WALLPAPER", f"Could not update LightDM greeter config: {exc}")
+                _detail("login_screen", f"the login screen's settings file {ldm} could not be changed: {_exc_text(exc)}")
+                log_fn("WALLPAPER", MSG_NOT_ON_LOGIN_SCREEN)
 
     return {
         "ok": bool(updated_props or lightdm_updated),
@@ -1102,6 +1210,58 @@ def apply_wallpaper_file(
     }
 
 
+def _normalize_wallpaper_query(query: str) -> str:
+    """Normalizes a wallpaper subject so the same subject maps to one history key."""
+    toks = extract_search_tokens(query or "")
+    return " ".join(toks) if toks else (query or "").strip().lower()
+
+
+def _wallpaper_history_path() -> Path:
+    """Location of the tiny per-subject 'already applied' memory for fresh wallpapers."""
+    return expand_user_path("~/.local/state/spectranox/wallpaper-history.json")
+
+
+def _load_wallpaper_history() -> dict[str, list[str]]:
+    hp = _wallpaper_history_path()
+    try:
+        if hp.is_file():
+            data = json.loads(hp.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return {str(k): [str(x) for x in v] for k, v in data.items() if isinstance(v, list)}
+    except Exception:
+        pass
+    return {}
+
+
+def _save_wallpaper_history(history: dict[str, list[str]]) -> None:
+    hp = _wallpaper_history_path()
+    try:
+        hp.parent.mkdir(parents=True, exist_ok=True)
+        _chown_to_desktop_user(hp.parent)
+        _chown_to_desktop_user(hp.parent.parent)
+        hp.write_text(json.dumps(history, indent=2) + "\n", encoding="utf-8", newline="\n")
+        _chown_to_desktop_user(hp)
+    except Exception:
+        pass
+
+
+def _remember_wallpaper(query: str, *entries: str) -> None:
+    """Appends applied file paths / source URLs for a subject so 'new' never repeats them."""
+    norm = _normalize_wallpaper_query(query)
+    if not norm:
+        return
+    history = _load_wallpaper_history()
+    seen = history.setdefault(norm, [])
+    for e in entries:
+        e = (e or "").strip()
+        if e and e not in seen:
+            seen.append(e)
+    # Keep the list bounded so the file never grows without limit.
+    if len(seen) > 60:
+        history[norm] = seen[-60:]
+    _save_wallpaper_history(history)
+
+
 def set_wallpaper_workflow(
     *,
     query: str = "",
@@ -1113,6 +1273,7 @@ def set_wallpaper_workflow(
     wallpaper_dir: str = "~/Pictures/Spectranox-Wallpapers",
     allow_internet: bool = True,
     max_download_mb: int = 20,
+    avoid_previous: bool = False,
     blocked_patterns: list[str] | None = None,
     log_fn: Callable[[str, str], None] = _noop_log,
 ) -> dict[str, Any]:
@@ -1120,8 +1281,13 @@ def set_wallpaper_workflow(
     Complete intelligent wallpaper workflow:
       1. Reset to Spectranox default if requested.
       2. If explicit local path provided, validate & apply.
-      3. Search local PC first (unless source='internet').
+      3. Search local PC first (unless source='internet' or avoid_previous=True).
       4. If not found on PC -> search public internet images -> verify & download -> apply!
+
+    When `avoid_previous` is True (the user asked for a new/latest/different one), the local-PC
+    step is skipped and an image already applied before for this subject is never re-used: a tiny
+    memory file remembers each applied path/URL per subject so every 'new' request fetches a
+    genuinely different picture.
     """
     q = (query or "").strip()
     p_str = (path or "").strip()
@@ -1132,7 +1298,8 @@ def set_wallpaper_workflow(
         if default_p.exists():
             res = apply_wallpaper_file(default_p, style=style, target=target, log_fn=log_fn)
             return {**res, "origin": "spectranox_default", "query": q or "default"}
-        return {"ok": False, "error": f"Default Spectranox wallpaper not found at {default_p}"}
+        _detail("picture_missing", f"the standard wallpaper was not found at {default_p}")
+        return {"ok": False, "error": MSG_NO_STANDARD_WALLPAPER}
 
     # Direct file path provided (in `path` or `query`)
     cand_path_str = p_str or (q if (q.startswith(("/", "~", "./", "../")) or re.match(r"^[A-Za-z]:[\\/]", q)) else "")
@@ -1152,8 +1319,8 @@ def set_wallpaper_workflow(
     if not q:
         return {"ok": False, "error": "Provide a wallpaper topic/query (e.g. 'Rashmika Mandanna') or local file path."}
 
-    # Step 1: Search local PC first
-    if src_mode != "internet":
+    # Step 1: Search local PC first (skipped when the user asked for a fresh/new one)
+    if src_mode != "internet" and not avoid_previous:
         log_fn("WALLPAPER", f"Step 1/3 — Checking local PC for images matching '{q}'...")
         local_res = find_local_files(q, kind="image", limit=8, blocked_patterns=blocked_patterns, log_fn=log_fn)
         best_local = next((m for m in local_res.get("matches") or [] if m.get("score", 0) >= 65), None)
@@ -1179,7 +1346,7 @@ def set_wallpaper_workflow(
             "ok": False,
             "origin": "blocked_internet",
             "query": q,
-            "error": "No matching local image found and internet media downloads are disabled by guardrails (system_control.allow_internet_media_download=false).",
+            "error": MSG_DOWNLOADS_OFF,
         }
 
     log_fn("WALLPAPER", f"Step 2/3 — Connecting to internet to browse & download HD wallpaper for '{q}'...")
@@ -1195,10 +1362,15 @@ def set_wallpaper_workflow(
     dest = expand_user_path(wallpaper_dir)
     downloaded: dict[str, Any] | None = None
     attempts: list[str] = []
+    # When asked for a new/latest one, never re-pick an image already applied for this subject.
+    seen_before: set[str] = set(_load_wallpaper_history().get(_normalize_wallpaper_query(q), [])) if avoid_previous else set()
+    fallback: dict[str, Any] | None = None
     for cand in candidates[:12]:
+        if avoid_previous and cand["url"] in seen_before:
+            continue
         try:
             log_fn("WALLPAPER", f"Downloading candidate ({cand['source']}): {cand['url'][:95]}")
-            downloaded = download_verified_image(
+            dl = download_verified_image(
                 cand["url"],
                 dest,
                 slug_prefix=q,
@@ -1206,12 +1378,24 @@ def set_wallpaper_workflow(
                 min_width=400,
                 prefer_non_webp=(os.name == "nt"),
             )
-            downloaded["source_engine"] = cand["source"]
-            downloaded["title"] = cand.get("title", "")
-            break
+            dl["source_engine"] = cand["source"]
+            dl["title"] = cand.get("title", "")
         except Exception as exc:
-            attempts.append(f"{cand['url'][:60]} -> {exc}")
+            if not isinstance(exc, Said):
+                _detail("download_failed", f"{cand['url']}: {_exc_text(exc)}")
+            attempts.append(f"{cand['url'][:60]} -> {_why_not(exc)}")
             continue
+        if avoid_previous and dl["path"] in seen_before:
+            # Same image as a previous time (identical content); keep looking for a different one.
+            if fallback is None:
+                fallback = dl
+            continue
+        downloaded = dl
+        break
+
+    if downloaded is None and avoid_previous and fallback is not None:
+        # Every fresh candidate was one we had already applied; use the best we could still fetch.
+        downloaded = fallback
 
     if not downloaded:
         return {
@@ -1225,6 +1409,8 @@ def set_wallpaper_workflow(
     # Step 3: Apply downloaded wallpaper immediately
     log_fn("WALLPAPER", f"Step 3/3 — Applying downloaded wallpaper ({downloaded['width']}x{downloaded['height']}) -> {downloaded['path']}")
     applied = apply_wallpaper_file(Path(downloaded["path"]), style=style, target=target, log_fn=log_fn)
+    if avoid_previous:
+        _remember_wallpaper(q, downloaded.get("path", ""), downloaded.get("url", ""))
     return {
         **applied,
         "origin": "internet_downloaded",
@@ -1436,6 +1622,35 @@ def _update_terminal_configs(
     return changes
 
 
+def _theme_key(name: str) -> str:
+    """A theme name compared without case, spaces, dashes or underscores."""
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+def _pick_theme(asked: str, installed: list[str]) -> str:
+    """The installed GTK theme a name asks for. The themes carry Spectranox names in this OS, so a
+    name from before is read as its Spectranox name: the base system's name in front stands for
+    Spectranox, with or without spaces or dashes between the words, and on its own it stands for
+    the first Spectranox theme (the dark one). A theme installed under the name asked for is used
+    as it is. A name that is installed under neither is set as asked, with the Spectranox name in
+    front of it. (No old theme name is written here: the build rewrites those in this file.)"""
+    asked = asked.strip()
+    exact = next((t for t in installed if t.lower() == asked.lower()), None)
+    if exact:
+        return exact
+    key = _theme_key(asked)
+    keys = list(dict.fromkeys((key, re.sub(r"^kali", "spectranox", key))))
+    for want in keys:
+        hit = next((t for t in installed if _theme_key(t) == want), None)
+        if hit:
+            return hit
+    for want in keys:
+        hit = next((t for t in installed if want and want in _theme_key(t)), None)
+        if hit:
+            return hit
+    return re.sub(r"^(?:(?i:kali)(?![A-Za-z0-9])|Kali(?=[A-Z])|KALI(?=[A-Z]))", "Spectranox", asked)
+
+
 def customize_desktop(
     setting: str,
     value: str = "",
@@ -1447,6 +1662,10 @@ def customize_desktop(
     s = (setting or "").strip().lower().replace("-", "_").replace(" ", "_")
     val = str(value if value is not None else "").strip()
     ex = dict(extra or {})
+    themes = _list_linux_themes() if os.name != "nt" else {"gtk_themes": [], "icon_themes": []}
+    if s in ("theme", "gtk_theme", "window_theme") and val:
+        # What is set, logged and reported is the theme the name stands for (an older name reads as its new one).
+        val = _pick_theme(val, themes["gtk_themes"])
     log_fn("DESKTOP", f"Applying desktop customization: {s} = {val or ex}")
 
     # Windows host parity for dark/light mode
@@ -1464,10 +1683,10 @@ def customize_desktop(
                     winreg.SetValueEx(key, "SystemUsesLightTheme", 0, winreg.REG_DWORD, reg_val)
                 return {"ok": True, "platform": "windows", "setting": s, "mode": "dark" if want_dark else "light"}
             except Exception as exc:
-                return {"ok": False, "platform": "windows", "error": str(exc)}
+                _detail("setting_failed", f"the Windows theme setting could not be changed: {_exc_text(exc)}")
+                return {"ok": False, "platform": "windows", "error": "That setting could not be changed on this computer."}
         return {"ok": False, "platform": "windows", "error": f"Desktop setting '{s}' is designed for Spectranox OS (XFCE4 Linux)."}
 
-    themes = _list_linux_themes()
     applied: list[str] = []
 
     if s == "list_themes":
@@ -1477,7 +1696,7 @@ def customize_desktop(
         is_dark = (s == "dark_mode" and val.lower() not in ("off", "false", "0")) or (
             s == "light_mode" and val.lower() in ("off", "false", "0")
         )
-        preferred_gtk = ("Kali-Dark", "Adwaita-dark", "Greybird-dark") if is_dark else ("Kali-Light", "Adwaita", "Greybird")
+        preferred_gtk = ("Spectranox-Dark", "Adwaita-dark", "Greybird-dark") if is_dark else ("Spectranox-Light", "Adwaita", "Greybird")
         preferred_icons = ("Papirus-Dark", "Flat-Remix-Blue-Dark", "Adwaita") if is_dark else ("Papirus-Light", "Papirus", "Adwaita")
         gtk = next((t for t in preferred_gtk if t in themes["gtk_themes"]), preferred_gtk[0])
         ico = next((i for i in preferred_icons if i in themes["icon_themes"]), preferred_icons[0])
@@ -1490,9 +1709,7 @@ def customize_desktop(
     if s in ("theme", "gtk_theme", "window_theme"):
         if not val:
             return {"ok": False, "error": "Specify a theme name", "available_themes": themes["gtk_themes"]}
-        picked = next((t for t in themes["gtk_themes"] if t.lower() == val.lower()), None) or next(
-            (t for t in themes["gtk_themes"] if val.lower() in t.lower()), val
-        )
+        picked = _pick_theme(val, themes["gtk_themes"])
         _xfconf_set("xsettings", "/Net/ThemeName", "string", picked)
         _xfconf_set("xfwm4", "/general/theme", "string", picked)
         applied.extend([f"GTK={picked}", f"XFWM4={picked}"])
@@ -1645,8 +1862,8 @@ def customize_desktop(
         return {"ok": False, "error": "No screen locker utility found."}
 
     if s == "reset_defaults":
-        _xfconf_set("xsettings", "/Net/ThemeName", "string", "Kali-Dark")
-        _xfconf_set("xfwm4", "/general/theme", "string", "Kali-Dark")
+        _xfconf_set("xsettings", "/Net/ThemeName", "string", "Spectranox-Dark")
+        _xfconf_set("xfwm4", "/general/theme", "string", "Spectranox-Dark")
         _xfconf_set("xsettings", "/Net/IconThemeName", "string", "Papirus-Dark")
         _xfconf_set("xsettings", "/Gtk/FontName", "string", "Sans 10")
         _xfconf_set("xsettings", "/Gtk/MonospaceFontName", "string", "JetBrains Mono 10")
@@ -1987,14 +2204,16 @@ def manage_local_files(
                     for member in zf.namelist():
                         member_dest = (out_resolved / member).resolve()
                         if not str(member_dest).startswith(str(out_resolved)):
-                            raise ValueError(f"Zip-slip traversal blocked: {member}")
+                            raise Said(f"The archive was not unpacked: it holds a file that would land "
+                                       f"outside the chosen folder ({member}).")
                     zf.extractall(out_resolved)
             elif tarfile.is_tarfile(src):
                 with tarfile.open(src, "r:*") as tf:
                     for member in tf.getmembers():
                         member_dest = (out_resolved / member.name).resolve()
                         if not str(member_dest).startswith(str(out_resolved)):
-                            raise ValueError(f"Tar-slip traversal blocked: {member.name}")
+                            raise Said(f"The archive was not unpacked: it holds a file that would land "
+                                       f"outside the chosen folder ({member.name}).")
                     tf.extractall(out_resolved)
             else:
                 return {"ok": False, "error": f"Unsupported archive format: {src.name}"}
@@ -2045,9 +2264,9 @@ def manage_local_files(
                 resolved.unlink()
             return {"ok": True, "action": "delete", "path": str(resolved)}
     except Exception as exc:
-        return {"ok": False, "action": act, "error": str(exc)}
+        return {"ok": False, "action": act, "error": _file_problem(exc, path, "changed")}
 
-    return {"ok": False, "error": "Unhandled file operation"}
+    return {"ok": False, "error": "That file action is not one Spectranox AI can do."}
 
 
 # ---------------------------------------------------------------------------
@@ -2058,11 +2277,37 @@ def manage_os_packages(
     action: str,
     package: str = "",
     *,
+    pack: str = "",
     blocked_apps: list[str] | None = None,
     log_fn: Callable[[str, str], None] = _noop_log,
 ) -> dict[str, Any]:
     act = (action or "search").strip().lower()
     pkg = (package or "").strip()
+
+    # On-demand tool packs (e.g. the BlackArch bridge). A pack ships a manifest
+    # + engine; it is not baked into the ISO. Route to it before the apt path so
+    # pack-specific actions (search/info/install/stats) bypass the apt enum.
+    if (pack or "").strip().lower() == "blackarch":
+        import importlib.util
+        import pathlib
+        engine_files = ("/usr/local/lib/spectranox/spectranox_blackarch.py",
+                        str(pathlib.Path(__file__).with_name("spectranox_blackarch.py")))
+        for cand in engine_files:
+            if os.path.isfile(cand):
+                # Nothing of an error inside the engine is shown or handed to the AI model:
+                # one plain sentence, the rest in the detail log.
+                try:
+                    spec = importlib.util.spec_from_file_location("spectranox_blackarch", cand)
+                    mod = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(mod)  # type: ignore[union-attr]
+                    log_fn("PKG", f"BlackArch pack: {act} {pkg}".strip())
+                    return mod.handle(act, pkg)
+                except Exception as exc:
+                    _detail("collection_failed", f"{cand} ({act} {pkg}): {_exc_text(exc)}")
+                    return {"ok": False, "error": MSG_COLLECTION_FAILED}
+        _detail("collection_missing", "the extra tool collection was not found; looked for: " + ", ".join(engine_files))
+        return {"ok": False, "error": MSG_COLLECTION_NOT_INSTALLED}
+
     if act not in ("search", "install", "remove", "update", "list_installed"):
         return {
             "ok": False,
@@ -2142,7 +2387,8 @@ def check_command_safety(command: str, extra_blocked_patterns: list[str] | None 
     for raw_pat in extra_blocked_patterns or []:
         try:
             if re.search(str(raw_pat), cmd, re.IGNORECASE):
-                return False, f"Matched guardrail system_control.blocked_command_patterns ({raw_pat})"
+                return False, (f"It matches a command your safety settings block ({raw_pat}). "
+                               "To see your safety settings, type: /guardrails")
         except re.error:
             continue
     return True, "ok"
@@ -2267,9 +2513,11 @@ def run_guarded_system_command(
                     )
         return res_cmd
     except subprocess.TimeoutExpired:
-        return {"ok": False, "command": command, "error": f"Command timed out after {timeout}s"}
+        return {"ok": False, "command": command,
+                "error": f"The command did not finish within {timeout} seconds and was stopped."}
     except Exception as exc:
-        return {"ok": False, "command": command, "error": str(exc)}
+        _detail("command_not_run", f"{command}: {_exc_text(exc)}")
+        return {"ok": False, "command": command, "error": MSG_COMMAND_NOT_RUN}
 
 
 # ---------------------------------------------------------------------------
@@ -2314,7 +2562,8 @@ def launch_as_desktop_user_detached(argv: list[str]) -> tuple[bool, str]:
         )
         return True, " ".join(argv)
     except Exception as exc:
-        return False, str(exc)
+        _detail("not_started", f"{' '.join(str(a) for a in argv)} could not be started: {_exc_text(exc)}")
+        return False, MSG_NOT_STARTED
 
 
 def detect_desktop_browsers() -> list[dict[str, str]]:
@@ -2611,7 +2860,8 @@ def fetch_public_page_text(url: str, blocked_domains: list[str] | None = None, m
             status = getattr(resp, "status", 200)
             raw = resp.read(2_000_000).decode("utf-8", errors="ignore")
     except Exception as exc:
-        return {"ok": False, "url": norm_or_err, "error": str(exc)}
+        _detail("page_not_read", f"{norm_or_err}: {_exc_text(exc)}")
+        return {"ok": False, "url": norm_or_err, "error": f"The page could not be read: {_why_not(exc)}."}
 
     title = ""
     headings: list[str] = []
@@ -2795,7 +3045,7 @@ try:
                     drv.find_element(By.CSS_SELECTOR, "button[type='submit'], input[type='submit'], form button, button").click()
                 results.append({"step": idx, "op": op, "target": sel or txt or "submit", "ok": True})
             except Exception as _e:
-                results.append({"step": idx, "op": op, "target": sel or txt or "submit", "error": str(_e)[:160]})
+                results.append({"step": idx, "op": op, "target": sel or txt or "submit", "error": NOT_FOUND})
         elif op == "press":
             sel = str(st.get("selector") or "")
             kname = str(st.get("key") or "Enter")
@@ -2813,7 +3063,7 @@ try:
                 el = drv.find_element(By.CSS_SELECTOR, sel)
                 results.append({"step": idx, "op": op, "text": (el.text or "")[:5000]})
             except Exception as _e:
-                results.append({"step": idx, "op": op, "error": str(_e)[:160]})
+                results.append({"step": idx, "op": op, "error": NOT_FOUND})
         elif op == "extract_links":
             links = drv.execute_script(
                 "return Array.from(document.querySelectorAll('a[href]')).slice(0,25).map(a => ({text:(a.innerText||'').trim().slice(0,100), href:a.href}));"
@@ -2823,7 +3073,7 @@ try:
             try:
                 results.append({"step": idx, "op": "extract_cookies", "cookies": drv.get_cookies()[:40]})
             except Exception as _e:
-                results.append({"step": idx, "op": "extract_cookies", "error": str(_e)[:160]})
+                results.append({"step": idx, "op": "extract_cookies", "error": STEP_FAILED})
         elif op in ("extract_forms", "inspect", "inspect_forms", "list_fields"):
             # Report the page's REAL inputs/buttons with exact selectors, so the model stops
             # guessing #email / .auth-error and fills the fields that actually exist.
@@ -2860,7 +3110,9 @@ try:
             out["text_excerpt"] = ""
 except Exception as exc:
     out["ok"] = False
-    out["error"] = str(exc)
+    # The sentence for the user; why (the library's own text) is for the detail log only.
+    out["error"] = NOT_STARTED if drv is None else NO_ANSWER
+    out["detail"] = (type(exc).__name__ + ": " + str(exc))[:600]
 finally:
     if drv is not None:
         try:
@@ -2869,15 +3121,29 @@ finally:
             pass
 print(json.dumps(out, ensure_ascii=False))
 """
+    runner_code = (f"NOT_FOUND = {MSG_PAGE_PART_NOT_FOUND!r}\nSTEP_FAILED = {MSG_PAGE_STEP_FAILED!r}\n"
+                   f"NOT_STARTED = {MSG_BROWSER_HELPER_NOT_STARTED!r}\nNO_ANSWER = {MSG_BROWSER_HELPER_NO_ANSWER!r}\n"
+                   + runner_code)
     try:
         proc = run_as_desktop_user([sys.executable, "-c", runner_code, json.dumps(payload)], timeout=timeout_secs)
         stdout = (proc.stdout or "").strip()
         if stdout:
             last_line = stdout.splitlines()[-1]
-            return json.loads(last_line)
-        return {"ok": False, "error": (proc.stderr or "Browser automation produced no output").strip()[:600]}
+            try:
+                answer = json.loads(last_line)
+            except ValueError as exc:
+                _detail("browser_helper", f"the helper's last line is not JSON ({_exc_text(exc)}): {last_line[:300]}")
+                return {"ok": False, "error": MSG_BROWSER_HELPER_NO_ANSWER}
+            if isinstance(answer, dict) and "detail" in answer:
+                _detail("browser_helper", "the helper failed: " + str(answer.pop("detail")))
+            return answer
+        # The helper printed nothing: what it wrote as an error is a Python traceback, for the log.
+        _detail("browser_helper", f"the helper ended with code {proc.returncode} and no answer: "
+                                  + (proc.stderr or "").strip()[-1200:])
+        return {"ok": False, "error": MSG_BROWSER_HELPER_NOT_STARTED}
     except Exception as exc:
-        return {"ok": False, "error": str(exc)}
+        _detail("browser_helper", "the helper could not be run: " + _exc_text(exc))
+        return {"ok": False, "error": MSG_BROWSER_HELPER_NOT_STARTED}
 
 
 def _verify_youtube_playback_linux(browser_name: str, wait_secs: float = 6.0) -> dict[str, Any]:
@@ -2944,7 +3210,8 @@ def web_browser_action(
             vids = search_youtube_videos(q, max_results=5)
         except Exception as exc:
             vids = []
-            log_fn("WEB", f"YouTube search fallback ({exc}); opening YouTube search directly...")
+            _detail("video_search", "the YouTube search failed: " + _exc_text(exc))
+            log_fn("WEB", f"The YouTube search did not work ({_why_not(exc)}); opening the YouTube search page instead...")
         if vids:
             top = vids[0]
             watch_url = top["url"]
@@ -3297,7 +3564,9 @@ def desktop_control_action(
                 if proc.returncode == 0 and out_path.exists():
                     _chown_to_desktop_user(out_path)
                     return {"ok": True, "action": "screenshot", "path": str(out_path), "size_bytes": out_path.stat().st_size, "backend": "xfce4-screenshooter"}
-                return {"ok": False, "action": "screenshot", "error": (proc.stderr or "xfce4-screenshooter failed").strip()}
+                _detail("screenshot_failed", f"xfce4-screenshooter ended with code {proc.returncode}: "
+                                             + (proc.stderr or "").strip()[:600])
+                return {"ok": False, "action": "screenshot", "error": MSG_SCREENSHOT_FAILED}
             if shutil.which("scrot"):
                 proc = run_as_desktop_user(["scrot", str(out_path)], timeout=10)
                 if proc.returncode == 0 and out_path.exists():
@@ -3482,6 +3751,10 @@ def control_media_action(
 ) -> dict[str, Any]:
     """Controls desktop audio/media playback across browsers & players (MPRIS D-Bus/pactl/playerctl/xdotool)."""
     act = (action or "status").strip().lower().replace("-", "_")
+    # "change / change the song / different one / skip / new song" all mean: advance the
+    # player that is already open (same MPRIS/playerctl/XF86AudioNext path as "next").
+    if act in ("change", "change_song", "change_video", "different", "skip", "new_song", "new_video"):
+        act = "next"
     if act in ("mute", "unmute", "set_volume", "volume_up", "volume_down"):
         if act == "mute":
             return configure_system("mute", "on", log_fn=log_fn)
@@ -3600,7 +3873,7 @@ def schedule_automation_action(
             }
         ok_safe, reason = check_command_safety(cmd_str, extra_blocked_patterns=extra_blocked_patterns)
         if not ok_safe:
-            return {"ok": False, "blocked": True, "error": f"Cron command blocked by safety policy: {reason}"}
+            return {"ok": False, "blocked": True, "error": f"That scheduled command is not saved. {reason}"}
         # Replace existing job with same name if present
         new_lines: list[str] = []
         skip_next = False

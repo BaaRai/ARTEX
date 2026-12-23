@@ -147,6 +147,251 @@ def log_stream(tag: str, line: str) -> None:
 
 
 # ---------------------------------------------------------------------------
+# What a user may see when something does not work (docs/ERROR-MESSAGES.md)
+# ---------------------------------------------------------------------------
+# A message says in plain everyday words what did not work and what the person can do. The detail
+# (the exception's kind and text, a path of the OS, an address, what a server answered) goes to the
+# root-only detail log through _detail(), and nowhere else: not into a line on the terminal and not
+# into a result that is handed to the AI model, because the model repeats what it is given.
+_DETAIL_GUARD: list[Any] = []
+
+MSG_STEP_FAILED = "That did not work because of a problem on this computer. Try again."
+MSG_BAD_TARGET = "That target cannot be used. Check how it is written."
+MSG_STOPPED = ("Something went wrong and Spectranox AI had to stop. Please try again. "
+               "If it keeps happening, tell us with /feedback.")
+# What the AI model is told when a step failed inside Spectranox (never the error itself).
+MSG_STEP_FAILED_FOR_AI = ("This step did not work because of a problem inside Spectranox. Tell the user "
+                          "that it did not work and that they can try again.")
+
+
+def _detail_guard() -> Any:
+    """The copy of the guard library this program hands its details to, or None."""
+    if not _DETAIL_GUARD:
+        try:
+            _DETAIL_GUARD.append(_load_sibling("spectranox_guard"))
+        except Exception:
+            _DETAIL_GUARD.append(None)
+    return _DETAIL_GUARD[0]
+
+
+def _exc_text(exc: BaseException) -> str:
+    """For the detail log only: the exception's kind and text."""
+    return f"{type(exc).__name__}: {exc}"
+
+
+def _detail(code: str, detail: Any = "") -> None:
+    """Keep the detail of a fault for root (the root-only detail log). Never raises, never prints."""
+    try:
+        guard = _detail_guard()
+        if guard is not None:
+            guard.detail_log("terminal", code, detail)
+    except Exception:
+        pass
+
+
+def _debug_details() -> bool:
+    """The debug switch: root, SPECTRANOX_DEBUG=1 and a terminal. Nobody else is shown a detail."""
+    try:
+        guard = _detail_guard()
+        return bool(guard is not None and guard.debug_details())
+    except Exception:
+        return False
+
+
+def plain_error(kind: type, sentence: str) -> Exception:
+    """An exception whose text was written for the user: *sentence* may be shown as it is."""
+    exc = kind(sentence)
+    exc.plain_text = sentence
+    return exc
+
+
+def _said(exc: BaseException, fallback: str, code: str = "failed", what: str = "") -> str:
+    """The sentence to show for *exc*: its own when it was written for the user (plain_error, or
+    the plain_text another Spectranox part gave it), else *fallback*, and then the exception goes
+    to the detail log."""
+    text = getattr(exc, "plain_text", "")
+    if isinstance(text, str) and text.strip():
+        return text.strip()
+    _detail(code, (what + ": " if what else "") + _exc_text(exc))
+    return fallback
+
+
+# Text that Python, the system or an internal part wrote, not a person. A net for results that
+# are shown or handed to the AI model: the sentence is made where the fault is caught, and this
+# keeps a text that slipped through from being printed or repeated.
+_MACHINE_TEXT = re.compile(
+    r"\bErrno\b|Traceback \(most recent|\b[A-Z][A-Za-z0-9]*(?:Error|Exception)\b|line \d+,? column \d+|\(char \d+\)"
+    r"|Expecting (?:value|property name)|No such file or directory|Permission denied|Read-only file system"
+    r"|No space left on device|urlopen error|HTTP Error \d|timed out after \d|_ssl\.c|codec can't"
+    r"|has no attribute|is not subscriptable|positional arguments?\b|invalid literal for|non-zero exit status"
+    r"|/usr/local/(?:lib|bin)/spectranox|/(?:etc|run|opt)/spectranox|/var/(?:lib|log)/spectranox"
+    r"|\bspectranox[\w-]*\.py\b|\b[\w-]+\.py\", line \d+|File \"<string>\"")
+
+
+def _plain_text_or(text: Any, fallback: str = MSG_STEP_FAILED, code: str = "failed", what: str = "") -> str:
+    """*text* as it is when a person could have written it; *fallback* when it holds text of
+    Python, the system or an internal part (which then goes to the detail log)."""
+    shown = str(text or "").strip()
+    if shown and not _MACHINE_TEXT.search(shown):
+        return shown
+    if shown:
+        _detail(code, (what + ": " if what else "") + shown)
+    return fallback
+
+
+_RESULT_TEXT_KEYS = ("error", "warning", "note", "reason")
+_RESULT_LIST_KEYS = ("errors", "attempts", "warnings")
+
+
+def _plain_result(res: Any, what: str = "", _depth: int = 0) -> Any:
+    """A copy of a tool's result that is safe to print and to hand to the AI model: its own
+    error texts are kept when they are sentences and replaced when they are machine text. The
+    output of a tool the user asked to run (stdout, stderr, the lines of a scan) is the user's
+    own and is left as it is."""
+    if _depth > 4:
+        return res
+    if isinstance(res, list):
+        return [_plain_result(item, what, _depth + 1) for item in res]
+    if not isinstance(res, dict):
+        return res
+    out: dict[str, Any] = {}
+    for key, value in res.items():
+        if key in _RESULT_TEXT_KEYS and isinstance(value, str) and value:
+            out[key] = _plain_text_or(value, MSG_STEP_FAILED, "step_failed", what or "tool result")
+        elif key in _RESULT_LIST_KEYS and isinstance(value, list):
+            kept = []
+            for item in value:
+                if isinstance(item, str):
+                    item = _plain_text_or(item, "", "step_failed", what or "tool result")
+                    if not item:
+                        continue
+                else:
+                    item = _plain_result(item, what, _depth + 1)
+                kept.append(item)
+            out[key] = kept
+        elif isinstance(value, (dict, list)):
+            out[key] = _plain_result(value, what, _depth + 1)
+        else:
+            out[key] = value
+    return out
+
+
+def _result_json(res: Any, what: str = "") -> str:
+    """A tool's result as the JSON text that is printed or handed to the AI model."""
+    return json.dumps(_plain_result(res, what), indent=2)
+
+
+def _shown_error(res: Any, what: str = "") -> str:
+    """The error of a tool's result as it may be printed; "" when the result names none."""
+    raw = res.get("error") if isinstance(res, dict) else ""
+    return _plain_text_or(raw, MSG_STEP_FAILED, "step_failed", what or "tool result") if raw else ""
+
+
+def _why_not(exc: BaseException) -> str:
+    """A few plain words for why a request to the user's own target did not work. What the
+    target itself answered (its error number) may be said; the wording of Python is not."""
+    reason = getattr(exc, "reason", None)
+    if isinstance(exc, urllib.error.HTTPError):
+        return f"the site answered with error {exc.code}"
+    if isinstance(exc, ssl.SSLCertVerificationError) or isinstance(reason, ssl.SSLCertVerificationError):
+        code = getattr(reason if isinstance(reason, ssl.SSLCertVerificationError) else exc, "verify_code", 0)
+        if code in (18, 19):
+            return "the site's certificate is self-signed"
+        if code == 10:
+            return "the site's certificate has run out"
+        if code == 62:
+            return "the site's certificate is for another name"
+        return "the site's certificate could not be confirmed"
+    if isinstance(exc, ssl.SSLError) or isinstance(reason, ssl.SSLError):
+        return "a secure connection could not be made"
+    if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired)) or isinstance(reason, TimeoutError):
+        return "no answer in time"
+    if isinstance(exc, socket.gaierror) or isinstance(reason, socket.gaierror):
+        return "the name was not found"
+    if isinstance(exc, ConnectionRefusedError) or isinstance(reason, ConnectionRefusedError):
+        return "the connection was refused"
+    if isinstance(exc, FileNotFoundError):
+        return "a program it needs is not installed"
+    if isinstance(exc, (urllib.error.URLError, OSError)):
+        return "no connection"
+    if isinstance(exc, ValueError):
+        return "the answer could not be read"
+    return "it did not work"
+
+
+def _target_note(what: str, exc: BaseException) -> str:
+    """One plain line for a step of a scan that did not work: "<what>: <why>". The exception's
+    own text goes to the detail log."""
+    _detail("scan_step", f"{what}: {_exc_text(exc)}")
+    return f"{what}: {_why_not(exc)}"
+
+
+def _file_problem(exc: BaseException, path: Any, done: str = "read") -> str:
+    """One plain sentence for a step with the user's own file or folder that did not work.
+    The path is the user's own and may be shown; the system's wording is not."""
+    _detail("file_problem", f"{path} could not be {done}: {_exc_text(exc)}")
+    number = getattr(exc, "errno", None)
+    if isinstance(exc, FileNotFoundError):
+        return f"'{path}' was not found. Check the name."
+    if isinstance(exc, PermissionError):
+        return f"'{path}' could not be {done}: you do not have the rights for it."
+    if isinstance(exc, IsADirectoryError):
+        return f"'{path}' is a folder, not a file."
+    if isinstance(exc, NotADirectoryError):
+        return f"'{path}' is not inside a folder. Check the name."
+    if number == 28:
+        return f"'{path}' could not be {done}: there is no free space left."
+    if number == 30:
+        return f"'{path}' could not be {done}: nothing can be changed in that place."
+    return f"'{path}' could not be {done}."
+
+
+# What a tool does, in everyday words: for refusals and failures, where its own name is not shown.
+_TOOL_WORDS: dict[str, str] = {
+    "run_nmap": "a port scan", "full_recon_scan": "a full scan", "run_whois": "a domain owner lookup",
+    "run_subdomains": "a subdomain search", "run_builtwith": "a website technology check",
+    "run_tls_check": "a certificate check", "run_traceroute": "a route trace",
+    "browser_open_and_study": "opening pages in the Spectranox browser",
+    "browser_inspect_tabs": "reading the open browser tabs", "list_apps": "listing the apps",
+    "open_app": "opening an app", "study_app": "reading about an app", "read_path": "reading a file or folder",
+    "inspect_system": "looking at this computer", "query_rag": "searching your documents",
+    "set_wallpaper": "changing the background picture", "web_search_and_download": "a web search or download",
+    "customize_desktop": "changing the desktop", "configure_system": "changing a system setting",
+    "find_files": "finding files", "manage_files": "changing files",
+    "manage_packages": "installing or removing programs", "run_system_command": "running a command",
+    "run_spectranox_tool": "running a security tool", "discover_spectranox_tools": "listing the security tools",
+    "web_browser": "opening a website", "desktop_control": "controlling the desktop",
+    "control_media": "controlling playback", "schedule_automation": "scheduling a task",
+}
+
+
+def _tool_words(tool_name: Any, capital: bool = False) -> str:
+    words = _TOOL_WORDS.get(str(tool_name or "").strip().lower(), "this action")
+    return words[:1].upper() + words[1:] if capital else words
+
+
+GR_SEE = " To see your safety settings, type: /guardrails"
+# What authorize_action answers when the person said no at the question. Code that needs to know
+# compares with this constant, never with words inside a sentence.
+REASON_DECLINED = "You declined this, so nothing was run."
+# What check_user_prompt answers; run_agentic_turn picks its refusal by comparing with these.
+REASON_ATTACK_REQUEST = "Not allowed: this asks for offensive code (an attack or malware) or a way around a protection."
+REASON_WIPE_REQUEST = "Not allowed: this would wipe a disk or the system."
+REASON_CLOUD_SECRETS_REQUEST = "Not allowed: this asks for the secret settings address of a cloud server."
+
+
+def _websites_off_reason(br_cfg: dict[str, Any]) -> str:
+    """Why a website is not opened, with the command that switches it back on."""
+    key = "browser.allow_open_urls" if br_cfg.get("enabled", True) else "browser.enabled"
+    return "Opening websites is switched off in your safety settings." + _gr_set(key, "true")
+
+
+def _gr_set(key: str, value: str) -> str:
+    """The end of a refusal: the command that changes the safety setting behind it."""
+    return f" To change it, type: /guardrails set {key} {value}"
+
+
+# ---------------------------------------------------------------------------
 # Environment, Privilege & Path Discovery (sudo-aware)
 # ---------------------------------------------------------------------------
 
@@ -585,27 +830,62 @@ def detect_prompt_injection_signals(text: str) -> list[str]:
 ACTIVE_CUSTOMIZATION: Any = None
 _CUSTOMIZATION_LOADED_DIR: str | None = None
 
-# Helper modules that failed to load: module name -> one line naming the error. The CLI still runs
-# without them; `/status`, `spectranox status` and `customize doctor` list them, and with
-# SPECTRANOX_DEBUG=1 each one is printed once to stderr when it fails.
+# Helper modules that failed to load: module name -> the code "not_loaded". The CLI still runs
+# without them; `/status`, `spectranox status` and `customize doctor` say so in plain words. Why a
+# part did not load (the exception's kind and text) goes to the root-only detail log, and to
+# stderr only for root with SPECTRANOX_DEBUG=1 on a terminal, once for each part.
 MODULE_LOAD_FAILURES: dict[str, str] = {}
 
 
 def _note_module_failure(name: str, exc: BaseException) -> None:
-    text = str(exc).strip().splitlines()
-    line = f"{type(exc).__name__}: {text[0]}" if text else type(exc).__name__
     first_time = name not in MODULE_LOAD_FAILURES
-    MODULE_LOAD_FAILURES[name] = line[:240]
-    if first_time and os.environ.get("SPECTRANOX_DEBUG") == "1":
+    MODULE_LOAD_FAILURES[name] = "not_loaded"
+    if not first_time or name == "spectranox_guard":
+        return
+    why = _exc_text(exc).replace("\n", " ")[:240]
+    _detail("part_not_loaded", f"module {name} did not load: {why}")
+    if _debug_details():
         try:
-            print(f"[spectranox] module {name} did not load: {MODULE_LOAD_FAILURES[name]}", file=sys.stderr, flush=True)
+            print(f"detail: module {name} did not load: {why}", file=sys.stderr, flush=True)
         except Exception:
             pass
 
 
+# What /status and `spectranox status` call a part that did not load: what it does, never its
+# file. Only the detail log (and the debug line for root) keeps the module's own name.
+_MODULE_LABELS: dict[str, str] = {
+    "spectranox_kali_tools": "Spectranox tools",
+    "spectranox_os_actions": "desktop actions",
+    "spectranox_customization": "AI customization",
+    "spectranox_control": "license and notices",
+    "spectranox_ai_settings": "AI settings",
+    "spectranox_ai_providers": "AI connection",
+    "spectranox_policy": "target rules",
+    "spectranox_owasp": "report",
+    "desktop_planner": "desktop helper",
+}
+MSG_PART_NOT_WORKING = ("The {label} part of Spectranox AI is not working on this computer. Restart the "
+                        "computer; if it stays that way, update or reinstall Spectranox.")
+MSG_A_PART_NOT_WORKING = ("A part of Spectranox AI is not working on this computer. Restart the "
+                          "computer; if it stays that way, update or reinstall Spectranox.")
+
+
+def _part_not_working(name: str) -> str:
+    """The sentence for a part that did not load: named by what it does, never by its file or
+    by the reason (the reason is in the detail log)."""
+    label = _MODULE_LABELS.get(name)
+    return MSG_PART_NOT_WORKING.format(label=label) if label else MSG_A_PART_NOT_WORKING
+
+
 def module_load_failure_lines() -> list[str]:
-    """One line per helper module that failed to load (empty when all loaded)."""
-    return [f"Module {name} did not load: {why}" for name, why in sorted(MODULE_LOAD_FAILURES.items())]
+    """One plain sentence per part that failed to load (empty when all loaded); parts without a
+    name of their own share one sentence."""
+    lines: list[str] = []
+    for name in sorted(MODULE_LOAD_FAILURES):
+        line = _part_not_working(name)
+        if line not in lines:
+            lines.append(line)
+    return lines
 
 
 def print_module_load_failures() -> None:
@@ -845,6 +1125,175 @@ def _vendor_scope_decision(tool_name: str, tool_args: dict[str, Any]) -> tuple[s
         return None
 
 
+# Vendor guardrails: what the vendor imposes on the AI of this machine, for every device, for the
+# license's group, for the license, or for this one machine (spectranox_policy.merge_guardrails).
+# Like the scope policy they are read from the control service's verified state and can only
+# restrict: no /guardrails edit, preset, approval mode or --yes loosens them.
+_VENDOR_GUARDRAILS_CACHE: dict[str, Any] = {"stamp": None, "data": None}
+
+
+def _vendor_guardrails() -> dict[str, Any]:
+    """{"tools": {name: "ask"|"deny"}, "limits": {...}, "locks": {...}, "note": str, "active": bool}."""
+    empty: dict[str, Any] = {"tools": {}, "limits": {}, "locks": {}, "note": "", "active": False}
+    hub = get_control()
+    if hub is None:
+        return empty
+    try:
+        stamp = _file_mtime(hub.STATE_PATH)
+        if stamp is None:
+            return empty
+        cached = _VENDOR_GUARDRAILS_CACHE
+        if cached["stamp"] == (str(hub.STATE_PATH), stamp) and isinstance(cached["data"], dict):
+            return cached["data"]
+        fn = getattr(hub, "vendor_guardrails", None)
+        data = fn() if callable(fn) else None
+    except Exception:
+        return empty
+    if not isinstance(data, dict):
+        return empty
+    for key in ("tools", "limits", "locks"):
+        if not isinstance(data.get(key), dict):
+            data[key] = {}
+    if not isinstance(data.get("note"), str):
+        data["note"] = ""
+    _VENDOR_GUARDRAILS_CACHE["stamp"] = (str(hub.STATE_PATH), stamp)
+    _VENDOR_GUARDRAILS_CACHE["data"] = data
+    return data
+
+
+def _vendor_tool_mode(tool_name: str) -> str:
+    """"deny", "ask" or "" for one tool under the vendor guardrails."""
+    mode = _vendor_guardrails()["tools"].get((tool_name or "").strip().lower())
+    return mode if mode in ("ask", "deny") else ""
+
+
+def _vendor_lock(name: str) -> bool:
+    """True when the vendor forbids switching this protection off on the machine."""
+    return _vendor_guardrails()["locks"].get(name) is True
+
+
+def _vendor_limit(name: str, local: int) -> int:
+    """The smaller of the local limit and the vendor's limit of that name."""
+    value = _vendor_guardrails()["limits"].get(name)
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return min(int(local), value)
+    return int(local)
+
+
+def _vendor_note() -> str:
+    note = str(_vendor_guardrails().get("note") or "").strip()
+    return f" {note}" if note else ""
+
+
+# Credits: the vendor can give an AI tool or a feature a price for an edition. One use is then
+# charged to the license by the vendor's server, asked through the control service (it holds the
+# proof of the license; this program never does). The price list comes from the same verified
+# state as the guardrails; the server works the price out again from its own copy.
+_VENDOR_PRICES_CACHE: dict[str, Any] = {"stamp": None, "data": None}
+
+
+def _vendor_prices() -> dict[str, Any]:
+    """{"tools": {name: credits}, "features": {name: credits}}: only what costs something here."""
+    empty: dict[str, Any] = {"tools": {}, "features": {}}
+    hub = get_control()
+    if hub is None:
+        return empty
+    try:
+        stamp = _file_mtime(hub.STATE_PATH)
+        if stamp is None:
+            return empty
+        cached = _VENDOR_PRICES_CACHE
+        if cached["stamp"] == (str(hub.STATE_PATH), stamp) and isinstance(cached["data"], dict):
+            return cached["data"]
+        fn = getattr(hub, "prices", None)
+        data = fn() if callable(fn) else None
+    except Exception:
+        return empty
+    if not isinstance(data, dict):
+        return empty
+    for kind in ("tools", "features"):
+        if not isinstance(data.get(kind), dict):
+            data[kind] = {}
+    _VENDOR_PRICES_CACHE["stamp"] = (str(hub.STATE_PATH), stamp)
+    _VENDOR_PRICES_CACHE["data"] = data
+    return data
+
+
+def _vendor_price(kind: str, name: str) -> int:
+    """Credits for one use of a tool ("tools") or a feature ("features"); 0 when it is free."""
+    value = _vendor_prices().get(kind, {}).get((name or "").strip().lower())
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
+def _credit_words(count: int) -> str:
+    return f"{count} credit" + ("" if count == 1 else "s")
+
+
+def _credits_balance() -> int | None:
+    """The credits of this license as last heard from the vendor; None when that is not known."""
+    hub = get_control()
+    if hub is None:
+        return None
+    try:
+        credits = hub.entitlements().get("credits")
+        balance = credits.get("balance") if isinstance(credits, dict) else None
+    except Exception:
+        return None
+    return balance if isinstance(balance, int) and not isinstance(balance, bool) else None
+
+
+def _credits_short(price: int, what: str) -> str:
+    """The sentence to show when the known balance does not cover *price*; "" otherwise."""
+    balance = _credits_balance()
+    if balance is None or balance >= price:
+        return ""
+    return (f"{what} costs {_credit_words(price)} and this license has {balance}. "
+            "Add credits under Settings, License.")
+
+
+def _credits_charge(kind: str, name: str, what: str) -> tuple[bool, str]:
+    """Charge this license for one use. (True, what was charged) or (False, why it was refused);
+    nothing that costs credits starts before this said yes."""
+    hub = get_control()
+    if hub is None:
+        return False, f"{what} costs credits, and the license service is not available on this system."
+    try:
+        res = hub.call("credits.spend", {"kind": kind, "item": name}, timeout=30.0)
+    except Exception as exc:                                            # noqa: BLE001 - every failure is a refusal
+        # The service's own sentence for "not enough credits" is fixed and plain (ControlError);
+        # nothing else of the failure is shown, also not to the AI model, which gets this text.
+        message = str(getattr(exc, "message", "") or "").strip()
+        if getattr(exc, "code", "") == "no_credits" and message:
+            return False, _plain_text_or(message, f"{what} costs credits and this license does not have enough. "
+                                                  "Add credits under Settings, License.", "no_credits", "credits.spend")
+        _detail("not_charged", f"credits.spend {kind} {name}: {_exc_text(exc)}")
+        return False, (f"{what} costs credits and could not be charged, because the license service is not "
+                       "answering, so it was not started. Restart the computer and try again.")
+    charged = res.get("charged") if isinstance(res, dict) else None
+    balance = res.get("balance") if isinstance(res, dict) else None
+    if not isinstance(charged, int) or isinstance(charged, bool):
+        return False, f"{what} costs credits and the charge was not confirmed, so it was not started."
+    left = f", {balance} left" if isinstance(balance, int) and not isinstance(balance, bool) else ""
+    return True, f"{what}: {_credit_words(charged)} used{left}."
+
+
+def _feature_refusal(name: str, what: str) -> str:
+    """The sentence to show when this license's edition does not include a feature; "" when it
+    does (or when nothing is known about the license: the feature's own checks still apply)."""
+    hub = get_control()
+    if hub is None:
+        return ""
+    try:
+        ent = hub.entitlements()
+        feats = ent.get("features") if isinstance(ent.get("features"), dict) else {}
+        if feats.get(name) is False:
+            label = str(ent.get("edition_label") or "this edition")
+            return f"{what} is not part of the {label} on this device. Upgrade under Settings, License."
+    except Exception:
+        return ""
+    return ""
+
+
 def _is_private_or_special_host(host: str) -> bool:
     hl = host.strip().lower()
     if hl in ("localhost", "localhost.localdomain") or hl.endswith(".local") or hl.endswith(".internal"):
@@ -931,6 +1380,25 @@ def _is_studio_guardrails_file(target: Path) -> bool:
         return False
 
 
+def _own_file_or(path: Any, otherwise: str = "") -> str:
+    """*path* as text when it is the user's own file (inside a home folder), else *otherwise*:
+    a file of the OS itself is not shown."""
+    try:
+        full = str(Path(path).expanduser().resolve())
+        for home in [Path.home(), *candidate_user_homes()]:
+            if full.startswith(str(home.resolve()).rstrip("/\\") + os.sep):
+                return str(path)
+    except Exception:
+        pass
+    return otherwise
+
+
+def _saved_note(path: Any) -> str:
+    """" (saved in <the user's own file>)", or " (saved)" for a file of the OS."""
+    own = _own_file_or(path)
+    return f" (saved in {own})" if own else " (saved)"
+
+
 def default_guardrails_path(explicit: str | None = None) -> Path:
     if explicit:
         return Path(explicit).expanduser()
@@ -998,7 +1466,9 @@ class GuardrailEngine:
                 if isinstance(loaded, dict):
                     self.policy = _deep_merge(base, loaded)
             except Exception as exc:
-                log_warn("GUARDRAIL", f"Could not parse {self.policy_path} ({exc}); using balanced defaults.")
+                _detail("settings_damaged", f"safety settings {self.policy_path}: {_exc_text(exc)}")
+                log_warn("GUARDRAIL", "Your safety settings file is damaged, so the standard settings are used. "
+                                      "To repair it, run: spectranox guardrails reset")
         else:
             # Materialize editable default policy file cleanly on first launch
             try:
@@ -1041,7 +1511,8 @@ class GuardrailEngine:
 
     @property
     def enabled(self) -> bool:
-        return bool(self.policy.get("meta", {}).get("enabled", True))
+        # The vendor can lock the master switch on for a device (vendor guardrail "guardrails_on").
+        return bool(self.policy.get("meta", {}).get("enabled", True)) or _vendor_lock("guardrails_on")
 
     @property
     def preset_name(self) -> str:
@@ -1058,7 +1529,7 @@ class GuardrailEngine:
         """Switch permission mode. persist=False changes it for this session only."""
         ml = (mode or "").strip().lower()
         if ml not in PERMISSION_MODES:
-            raise ValueError(f"Unknown permission mode '{mode}'. Choose: {', '.join(PERMISSION_MODES)}")
+            raise plain_error(ValueError, f"There is no mode '{mode}'. Choose one of: {', '.join(PERMISSION_MODES)}.")
         if persist:
             self._session_permission_mode = None
             self.policy.setdefault("meta", {})["permission_mode"] = ml
@@ -1073,10 +1544,11 @@ class GuardrailEngine:
         if mode == "bypass":
             return True
         if mode == "auto":
+            # A private or local target always asks (the code of the last decision, not its words).
             return (
                 not after_untrusted_data
                 and (tool_name or "").strip().lower() in AUTO_MODE_TOOLS
-                and not reason.startswith("Private/loopback")
+                and getattr(self, "_ask_code", "") != "private_target"
             )
         return False
 
@@ -1095,7 +1567,7 @@ class GuardrailEngine:
         reason: str,
         output_hash: str = "",
     ) -> None:
-        if not self.policy.get("audit", {}).get("enabled", True):
+        if not self.policy.get("audit", {}).get("enabled", True) and not _vendor_lock("audit_log"):
             return
         try:
             lp = self.audit_log_path()
@@ -1164,21 +1636,25 @@ class GuardrailEngine:
             if isinstance(cur, dict) and part in cur:
                 cur = cur[part]
             else:
-                raise KeyError(f"Unknown guardrail key: {dot_path}")
+                raise plain_error(KeyError, f"There is no safety setting named '{dot_path}'. Check the spelling "
+                                            "(type /guardrails json to see every name).")
         return cur
 
     def set_rule(self, dot_path: str, raw_value: str, persist: bool = True) -> Any:
         parts = [p for p in dot_path.strip().split(".") if p]
         if len(parts) < 2:
-            raise ValueError(f"Invalid dot path '{dot_path}' (example: tools.run_nmap.mode)")
+            raise plain_error(ValueError, f"'{dot_path}' is not the name of a safety setting. Write it with dots, "
+                                          "for example: tools.run_nmap.mode")
         cur: Any = self.policy
         for p in parts[:-1]:
             if not isinstance(cur, dict) or p not in cur:
-                raise KeyError(f"Unknown guardrail section '{p}' in '{dot_path}'")
+                raise plain_error(KeyError, f"There is no safety setting named '{dot_path}' (no group '{p}'). "
+                                            "Check the spelling (type /guardrails json to see every name).")
             cur = cur[p]
         leaf = parts[-1]
         if not isinstance(cur, dict) or leaf not in cur:
-            raise KeyError(f"Unknown guardrail key '{dot_path}'")
+            raise plain_error(KeyError, f"There is no safety setting named '{dot_path}'. Check the spelling "
+                                        "(type /guardrails json to see every name).")
 
         existing = cur[leaf]
         val_s = raw_value.strip()
@@ -1188,22 +1664,32 @@ class GuardrailEngine:
             elif val_s.lower() in ("false", "0", "no", "off"):
                 parsed = False
             else:
-                raise ValueError(f"Expected boolean (true/false) for '{dot_path}', got {raw_value!r}")
+                raise plain_error(ValueError, f"'{dot_path}' is switched with true or false, not with {raw_value!r}.")
         elif isinstance(existing, int):
-            parsed = int(val_s)
+            try:
+                parsed = int(val_s)
+            except ValueError:
+                raise plain_error(ValueError, f"'{dot_path}' needs a whole number, not {raw_value!r}.") from None
         elif isinstance(existing, float):
-            parsed = float(val_s)
+            try:
+                parsed = float(val_s)
+            except ValueError:
+                raise plain_error(ValueError, f"'{dot_path}' needs a number, not {raw_value!r}.") from None
         elif isinstance(existing, list):
             if val_s.startswith("["):
-                parsed = json.loads(val_s)
+                try:
+                    parsed = json.loads(val_s)
+                except ValueError:
+                    parsed = None
                 if not isinstance(parsed, list):
-                    raise ValueError(f"Expected JSON list for '{dot_path}'")
+                    raise plain_error(ValueError, f"'{dot_path}' is a list. Write the entries with commas between "
+                                                  "them, for example: one, two, three")
             else:
                 parsed = [x.strip() for x in val_s.split(",") if x.strip()]
         else:
             parsed = val_s
             if parts[0] == "tools" and leaf in ("mode", "ai_initiated_mode") and parsed not in ("allow", "ask", "deny"):
-                raise ValueError(f"Tool mode must be 'allow', 'ask', or 'deny' (got {parsed!r})")
+                raise plain_error(ValueError, f"'{dot_path}' can be allow, ask or deny, not {parsed!r}.")
 
         cur[leaf] = parsed
         if dot_path != "meta.preset":
@@ -1215,7 +1701,7 @@ class GuardrailEngine:
     def add_list_item(self, dot_path: str, item: str, persist: bool = True) -> list[str]:
         val = self.get_rule(dot_path)
         if not isinstance(val, list):
-            raise ValueError(f"'{dot_path}' is not a list")
+            raise plain_error(ValueError, f"'{dot_path}' is not a list, so nothing can be added to it or taken from it.")
         clean = item.strip()
         if clean and clean not in val:
             val.append(clean)
@@ -1227,7 +1713,7 @@ class GuardrailEngine:
     def remove_list_item(self, dot_path: str, item: str, persist: bool = True) -> list[str]:
         val = self.get_rule(dot_path)
         if not isinstance(val, list):
-            raise ValueError(f"'{dot_path}' is not a list")
+            raise plain_error(ValueError, f"'{dot_path}' is not a list, so nothing can be added to it or taken from it.")
         clean = item.strip()
         if clean in val:
             val.remove(clean)
@@ -1239,22 +1725,28 @@ class GuardrailEngine:
     def check_user_prompt(self, user_text: str) -> tuple[bool, str]:
         if _student_request(user_text):
             return False, "CTF material is excluded from AI chat. Use spectranox student for manual browsing."
-        if not self.enabled:
+        # Vendor guardrail "offensive_filter": the filter stays on, with at least the built-in
+        # patterns, whatever the master switch, the local files or the Studio say.
+        filter_locked = _vendor_lock("offensive_filter")
+        if not self.enabled and not filter_locked:
             return True, "guardrails disabled"
-        if self.policy.get("ai_behavior", {}).get("block_offensive_payload_requests", True):
+        if filter_locked or self.policy.get("ai_behavior", {}).get("block_offensive_payload_requests", True):
             patterns = OFFENSIVE_REQUEST_PATTERNS
             cm = get_customization_manager()
             if cm is not None:
                 bp = cm.get_compiled_boundary_patterns()
-                if not bp.get("block_offensive_payload_requests", True):
+                if not bp.get("block_offensive_payload_requests", True) and not filter_locked:
                     return True, "defensive_boundaries offensive filter disabled"
                 if cm.get_topic_state("defensive_boundaries") == "wiped_scratch":
                     patterns = bp["offensive_patterns"]
                 elif bp["offensive_patterns"]:
                     patterns = bp["offensive_patterns"]
+                if filter_locked:
+                    patterns = list(OFFENSIVE_REQUEST_PATTERNS) + [p for p in patterns
+                                                                   if p not in OFFENSIVE_REQUEST_PATTERNS]
             for pat in patterns:
                 if pat.search(user_text):
-                    reason = "Blocked offensive exploit/malware/bypass request by defensive boundary policy"
+                    reason = REASON_ATTACK_REQUEST
                     self.log_audit("DENY", "user_prompt", {"excerpt": user_text[:120]}, "user", reason)
                     return False, reason
         # Block catastrophic destructive shell commands or direct cloud-metadata SSRF execution requests
@@ -1264,7 +1756,7 @@ class GuardrailEngine:
                 re.IGNORECASE,
             )
             if destructive_prompt_re.search(user_text):
-                reason = "Blocked catastrophic destructive disk/OS wipe command by safety guardrail"
+                reason = REASON_WIPE_REQUEST
                 self.log_audit("DENY", "user_prompt", {"excerpt": user_text[:120]}, "user", reason)
                 return False, reason
             ssrf_prompt_re = re.compile(
@@ -1272,7 +1764,7 @@ class GuardrailEngine:
                 re.IGNORECASE,
             )
             if ssrf_prompt_re.search(user_text):
-                reason = "Blocked cloud instance metadata SSRF endpoint access by safety guardrail"
+                reason = REASON_CLOUD_SECRETS_REQUEST
                 self.log_audit("DENY", "user_prompt", {"excerpt": user_text[:120]}, "user", reason)
                 return False, reason
         return True, "ok"
@@ -1287,17 +1779,45 @@ class GuardrailEngine:
         """
         Pure policy evaluation returning ('allow' | 'ask' | 'deny', reason).
         Enforces hard safety invariants across tools, network scope, apps, files, browser, and AI autonomy.
+
+        The vendor guardrails are a ceiling over everything decided on this machine: a tool the
+        vendor set to "ask" is never answered with a plain "allow".
         """
+        decision, reason = self._evaluate_action_local(tool_name, tool_args, initiator, after_untrusted_data)
+        if decision == "allow" and _vendor_tool_mode(tool_name) == "ask":
+            return "ask", ("Your Spectranox administrator requires a confirmation for "
+                           f"{_tool_words(tool_name)} on this device.{_vendor_note()}")
+        return decision, reason
+
+    def _evaluate_action_local(
+        self,
+        tool_name: str,
+        tool_args: dict[str, Any],
+        initiator: str = "user",
+        after_untrusted_data: bool = False,
+    ) -> tuple[str, str]:
         tname = (tool_name or "").strip().lower()
         tools_cfg = self.policy.get("tools", {})
+        self._ask_code = ""          # why the answer is "ask", for code (mode_approves): never the sentence
         if tname not in tools_cfg:
-            return "deny", f"Tool '{tname}' is not in the Spectranox authorized tool allowlist."
+            return "deny", f"'{tname}' is not an action Spectranox AI can do."
 
         # Vendor scope policy: before every per-tool rule and independent of the master switch,
         # so local guardrail edits cannot loosen it.
         vendor = _vendor_scope_decision(tname, tool_args)
         if vendor is not None:
             return vendor
+
+        # Vendor guardrails: a tool the vendor switched off never runs, and the vendor's limit on
+        # tool calls holds, whatever the master switch, the preset or the approval mode says.
+        if _vendor_tool_mode(tname) == "deny":
+            return "deny", (f"{_tool_words(tname, capital=True)} is switched off for this device by your "
+                            f"Spectranox administrator.{_vendor_note()}")
+        vendor_calls = _vendor_guardrails()["limits"].get("max_tool_calls_per_session")
+        if (isinstance(vendor_calls, int) and not isinstance(vendor_calls, bool)
+                and self.session_tool_calls >= vendor_calls):
+            return "deny", (f"The limit of {vendor_calls} AI actions in one session, set by your Spectranox "
+                            f"administrator, is reached. Start a new session.{_vendor_note()}")
 
         # A tool switched off under "Registered Agentic Tools" in the Studio never runs, whatever the
         # master switch or the permission mode says.
@@ -1311,31 +1831,40 @@ class GuardrailEngine:
         ai_cfg = self.policy.get("ai_behavior", {})
         max_sess = int(ai_cfg.get("max_tool_calls_per_session", 40))
         if self.enabled and self.session_tool_calls >= max_sess:
-            return "deny", f"Session tool call limit reached ({max_sess}); reset or raise ai_behavior.max_tool_calls_per_session."
+            return "deny", (f"The limit of {max_sess} AI actions in one session is reached. Start a new session, or "
+                            "raise the limit: /guardrails set ai_behavior.max_tool_calls_per_session <number>")
 
         # Determine base mode (user-initiated vs AI-initiated)
         t_rule = tools_cfg.get(tname, {})
         if not self.enabled:
             effective = "allow"
-            reason = "guardrails master switch disabled"
+            rule_key = ""
+            reason = "the safety settings are switched off"
         else:
             if initiator == "user":
                 effective = str(t_rule.get("mode", "ask")).lower()
-                reason = f"tools.{tname}.mode={effective}"
+                rule_key = f"tools.{tname}.mode"
             else:
                 effective = str(t_rule.get("ai_initiated_mode", t_rule.get("mode", "ask"))).lower()
-                reason = f"tools.{tname}.ai_initiated_mode={effective}"
+                rule_key = f"tools.{tname}.ai_initiated_mode"
+            reason = (f"your safety settings ask before {_tool_words(tname)}" if effective == "ask"
+                      else f"your safety settings allow {_tool_words(tname)}")
 
         if effective == "deny":
-            return "deny", f"Blocked by guardrail rule ({reason})"
+            return "deny", (f"{_tool_words(tname, capital=True)} is switched off in your safety settings."
+                            + _gr_set(rule_key, "ask"))
 
         # Anti-prompt-injection lock for chained calls after reading untrusted webpage/file/tool data
-        if self.enabled and after_untrusted_data and initiator != "user":
+        # (vendor guardrail "injection_shield" keeps the confirmation on whatever the local files say).
+        shield_locked = _vendor_lock("injection_shield")
+        if (self.enabled or shield_locked) and after_untrusted_data and initiator != "user":
             if ai_cfg.get("block_chained_calls_after_untrusted_data", False):
-                return "deny", "Blocked chained AI tool call triggered after reading untrusted data (anti-prompt-injection lock)."
-            if ai_cfg.get("confirm_chained_calls_after_untrusted_data", True):
+                return "deny", ("The AI wanted to do this right after reading untrusted content (a web page, a file "
+                                "or the output of a tool), and your safety settings block that." + GR_SEE)
+            if shield_locked or ai_cfg.get("confirm_chained_calls_after_untrusted_data", True):
                 effective = "ask"
-                reason = "Chained AI action after untrusted data requires human approval (anti-prompt-injection shield)"
+                reason = ("the AI wants to do this right after reading untrusted content (a web page, a file or "
+                          "the output of a tool), so it needs your confirmation")
 
         # Network & Target Scope Guard
         net_tools = {"run_nmap", "full_recon_scan", "run_whois", "run_subdomains", "run_builtwith", "run_tls_check", "run_traceroute"}
@@ -1354,62 +1883,70 @@ class GuardrailEngine:
                 try:
                     host, reg_domain, norm_url = normalize_target(rt)
                 except ValueError as ve:
-                    return "deny", f"Target validation failed: {ve}"
+                    return "deny", f"That target cannot be used. {_said(ve, 'Check how it is written.', 'bad_target', rt)}"
 
                 if tname == "browser_open_and_study":
                     br_cfg = self.policy.get("browser", {})
                     if not br_cfg.get("enabled", True) or not br_cfg.get("allow_open_urls", True):
-                        return "deny", "Blocked by browser.enabled / browser.allow_open_urls policy."
+                        return "deny", _websites_off_reason(br_cfg)
                     scheme = urllib.parse.urlparse(norm_url).scheme
                     if scheme not in (br_cfg.get("allowed_schemes") or ["http", "https"]):
-                        return "deny", f"URL scheme '{scheme}' blocked by browser.allowed_schemes."
+                        return "deny", (f"Addresses that start with '{scheme}' are not allowed by your safety "
+                                        "settings." + GR_SEE)
                     hit_br = _matches_any_glob(host, br_cfg.get("blocked_domains") or [])
                     if hit_br:
-                        return "deny", f"Target '{host}' matched browser.blocked_domains ('{hit_br}')."
+                        return "deny", (f"'{host}' is on the list of blocked websites in your safety settings "
+                                        f"(it matches '{hit_br}')." + GR_SEE)
 
                 if self.enabled:
                     hit_blk = _matches_any_glob(host, net_cfg.get("blocked_targets") or []) or _matches_any_glob(reg_domain, net_cfg.get("blocked_targets") or [])
                     if hit_blk:
-                        return "deny", f"Target '{host}' matched network_scope.blocked_targets ('{hit_blk}')."
+                        return "deny", (f"'{host}' is on the list of blocked targets in your safety settings "
+                                        f"(it matches '{hit_blk}')." + GR_SEE)
 
                     if net_cfg.get("require_allowlist", False):
                         allow_list = net_cfg.get("allowed_targets") or []
                         if not (_matches_any_glob(host, allow_list) or _matches_any_glob(reg_domain, allow_list)):
-                            return "deny", f"Target '{host}' is not in network_scope.allowed_targets (require_allowlist=true)."
+                            return "deny", (f"'{host}' is not on the list of allowed targets in your safety settings. "
+                                            f"To add it, type: /guardrails allow-domain {host}")
 
                     if _is_private_or_special_host(host) and host not in getattr(self, "engagement_hosts", ()):
                         if net_cfg.get("block_private_ips", False):
-                            return "deny", f"Private/loopback target '{host}' blocked by network_scope.block_private_ips."
+                            return "deny", (f"'{host}' is a private or local address, and your safety settings block "
+                                            "those." + _gr_set("network_scope.block_private_ips", "false"))
                         if net_cfg.get("ask_on_private_ips", True) and effective == "allow":
                             effective = "ask"
-                            reason = f"Private/loopback target '{host}' requires confirmation (network_scope.ask_on_private_ips)"
+                            self._ask_code = "private_target"
+                            reason = f"'{host}' is a private or local address, so this needs your confirmation"
 
             if tname == "run_nmap" and self.enabled:
                 prof = str(tool_args.get("profile") or "quick").lower()
                 allowed_profs = [str(p).lower() for p in (net_cfg.get("allow_nmap_profiles") or ["quick", "web", "full"])]
                 if prof not in allowed_profs:
-                    return "deny", f"Nmap profile '{prof}' blocked by network_scope.allow_nmap_profiles ({allowed_profs})."
+                    return "deny", (f"The scan depth '{prof}' is not allowed by your safety settings "
+                                    f"(allowed: {', '.join(allowed_profs)})." + GR_SEE)
 
         # Application Launch / Study Guard
         if tname in ("open_app", "study_app"):
             app_cfg = self.policy.get("applications", {})
             app_name = str(tool_args.get("app") or tool_args.get("name") or "").strip().lower()
             if not app_name:
-                return "deny", "Empty application name."
+                return "deny", "No app name was given."
             if tname == "open_app" and self.enabled:
                 blk_apps = [str(a).lower() for a in (app_cfg.get("blocked_apps") or [])]
                 if any(app_name == b or app_name.startswith(b + " ") or b in app_name.split("/")[-1] for b in blk_apps if b):
-                    return "deny", f"Application '{app_name}' is blocked by applications.blocked_apps."
+                    return "deny", f"The app '{app_name}' is blocked in your safety settings." + GR_SEE
                 allow_apps = [str(a).lower() for a in (app_cfg.get("allowed_apps") or [])]
                 if allow_apps and not any(app_name == a or fnmatch.fnmatch(app_name, a) for a in allow_apps):
-                    return "deny", f"Application '{app_name}' is not in applications.allowed_apps."
+                    return "deny", (f"The app '{app_name}' is not on the list of allowed apps in your safety "
+                                    "settings." + GR_SEE)
 
         # Filesystem Path Guard
         if tname == "read_path":
             fs_cfg = self.policy.get("filesystem", {})
             raw_p = str(tool_args.get("path") or "").strip().strip("\"'")
             if not raw_p:
-                return "deny", "Empty file path."
+                return "deny", "No file or folder was given."
             try:
                 resolved_p = str(Path(raw_p).expanduser().resolve())
             except Exception:
@@ -1418,7 +1955,8 @@ class GuardrailEngine:
             # ALWAYS enforce sensitive path denylist even if preset is relaxed!
             hit_fs = _matches_any_glob(norm_p, fs_cfg.get("blocked_path_patterns") or []) or _matches_any_glob(raw_p, fs_cfg.get("blocked_path_patterns") or [])
             if hit_fs:
-                return "deny", f"Path '{raw_p}' blocked by filesystem.blocked_path_patterns ('{hit_fs}')."
+                return "deny", (f"'{raw_p}' is a protected file or folder, so it is not read (your safety "
+                                f"settings block '{hit_fs}')." + GR_SEE)
             allow_roots = fs_cfg.get("allowed_paths") or []
             if self.enabled and allow_roots:
                 in_root = False
@@ -1431,38 +1969,44 @@ class GuardrailEngine:
                         in_root = True
                         break
                 if not in_root:
-                    return "deny", f"Path '{raw_p}' is outside filesystem.allowed_paths ({allow_roots})."
+                    return "deny", (f"'{raw_p}' is outside the folders your safety settings allow "
+                                    f"({', '.join(str(r) for r in allow_roots)})." + GR_SEE)
 
         if tname == "browser_inspect_tabs" and not self.policy.get("browser", {}).get("enabled", True):
-            return "deny", "Blocked by browser.enabled=false."
+            return "deny", ("The link to the Spectranox browser is switched off in your safety settings."
+                            + _gr_set("browser.enabled", "true"))
 
         # System Control, Media Download, File Mutation, Package & Command Guards
         sys_cfg = self.policy.get("system_control", {})
         if tname == "web_search_and_download":
             if self.enabled and not sys_cfg.get("allow_internet_media_download", True):
-                return "deny", "Blocked by system_control.allow_internet_media_download=false."
+                return "deny", ("Downloads from the internet are switched off in your safety settings."
+                                + _gr_set("system_control.allow_internet_media_download", "true"))
             dl_url = str(tool_args.get("url") or "").strip()
             if dl_url:
                 try:
                     host, reg_domain, norm_url = normalize_target(dl_url)
                 except ValueError as ve:
-                    return "deny", f"Download URL validation failed: {ve}"
+                    return "deny", f"That download address cannot be used. {_said(ve, 'Check how it is written.', 'bad_target', dl_url)}"
                 if _is_private_or_special_host(host) and host not in getattr(self, "engagement_hosts", ()):
-                    return "deny", f"Refusing download from private/loopback/metadata host '{host}'."
+                    return "deny", f"'{host}' is a private or local address; nothing is downloaded from there."
                 hit_blk = _matches_any_glob(host, self.policy.get("network_scope", {}).get("blocked_targets") or []) or _matches_any_glob(reg_domain, self.policy.get("network_scope", {}).get("blocked_targets") or [])
                 if hit_blk:
-                    return "deny", f"Download host '{host}' matched blocked_targets ('{hit_blk}')."
+                    return "deny", (f"'{host}' is on the list of blocked targets in your safety settings "
+                                    f"(it matches '{hit_blk}')." + GR_SEE)
 
         if tname == "set_wallpaper":
             src_mode = str(tool_args.get("source") or "auto").strip().lower()
             if self.enabled and src_mode == "internet" and not sys_cfg.get("allow_internet_media_download", True):
-                return "deny", "Blocked by system_control.allow_internet_media_download=false."
+                return "deny", ("Downloads from the internet are switched off in your safety settings."
+                                + _gr_set("system_control.allow_internet_media_download", "true"))
             wp_path = str(tool_args.get("path") or "").strip()
             if wp_path:
                 fs_cfg = self.policy.get("filesystem", {})
                 hit_fs = _matches_any_glob(wp_path.replace("\\", "/"), fs_cfg.get("blocked_path_patterns") or [])
                 if hit_fs:
-                    return "deny", f"Wallpaper path '{wp_path}' matched filesystem.blocked_path_patterns ('{hit_fs}')."
+                    return "deny", (f"'{wp_path}' is a protected file or folder (your safety settings block "
+                                    f"'{hit_fs}')." + GR_SEE)
 
         if tname == "manage_files":
             fs_cfg = self.policy.get("filesystem", {})
@@ -1480,20 +2024,22 @@ class GuardrailEngine:
                     norm_p = rp.replace("\\", "/")
                 hit_fs = _matches_any_glob(norm_p, blk_pats) or _matches_any_glob(rp, blk_pats)
                 if hit_fs:
-                    return "deny", f"Protected path '{rp}' blocked for manage_files ('{hit_fs}')."
+                    return "deny", f"'{rp}' is a protected file or folder, so it is not changed."
 
         if tname == "manage_packages":
             pkg_act = str(tool_args.get("action") or "search").strip().lower()
             pkg_name = str(tool_args.get("package") or "").strip().lower()
             if self.enabled and pkg_act in ("install", "remove") and not sys_cfg.get("allow_package_install", True):
-                return "deny", "Blocked by system_control.allow_package_install=false."
+                return "deny", ("Installing and removing programs is switched off in your safety settings."
+                                + _gr_set("system_control.allow_package_install", "true"))
             blk_apps = [str(a).lower() for a in (self.policy.get("applications", {}).get("blocked_apps") or [])]
             if pkg_name and pkg_name in blk_apps:
-                return "deny", f"Package '{pkg_name}' is blocked by applications.blocked_apps."
+                return "deny", f"The program '{pkg_name}' is blocked in your safety settings." + GR_SEE
 
         if tname == "run_system_command":
             if self.enabled and not sys_cfg.get("allow_system_commands", True):
-                return "deny", "Blocked by system_control.allow_system_commands=false."
+                return "deny", ("Running commands is switched off in your safety settings."
+                                + _gr_set("system_control.allow_system_commands", "true"))
             cmd_str = str(tool_args.get("command") or "").strip()
             osa = get_os_actions()
             if osa is not None:
@@ -1502,9 +2048,9 @@ class GuardrailEngine:
                     extra_blocked_patterns=sys_cfg.get("blocked_command_patterns") or [],
                 )
                 if not ok_cmd:
-                    return "deny", f"Dangerous system command hard-blocked: {cmd_reason}"
+                    return "deny", f"That command is not run. {_plain_text_or(cmd_reason, 'It could damage this computer.')}"
             elif not cmd_str:
-                return "deny", "Empty system command."
+                return "deny", "No command was given."
             # Also enforce blocked_targets / blocked_domains on any URLs referenced in shell commands (prevents curl/wget SSRF bypass)
             blk_cmd_doms = list(self.policy.get("browser", {}).get("blocked_domains") or []) + list(self.policy.get("network_scope", {}).get("blocked_targets") or [])
             for m_u in re.findall(r"https?://[^\s'\"<>]+", cmd_str, re.IGNORECASE):
@@ -1515,28 +2061,31 @@ class GuardrailEngine:
                 if u_host:
                     hit_blk = _matches_any_glob(u_host, blk_cmd_doms)
                     if hit_blk:
-                        return "deny", f"Command URL host '{u_host}' blocked by guardrail blocked_targets/blocked_domains ('{hit_blk}')."
+                        return "deny", (f"The command uses '{u_host}', which is on a blocked list in your safety "
+                                        f"settings (it matches '{hit_blk}')." + GR_SEE)
 
         if tname == "web_browser":
             br_cfg = self.policy.get("browser", {})
             if self.enabled and (not br_cfg.get("enabled", True) or not br_cfg.get("allow_open_urls", True)):
-                return "deny", "Blocked by browser.enabled / browser.allow_open_urls policy."
+                return "deny", _websites_off_reason(br_cfg)
             raw_u = str(tool_args.get("url") or "").strip()
             if raw_u:
                 if "://" in raw_u or "." in raw_u:
                     try:
                         host, reg_domain, norm_url = normalize_target(raw_u)
                     except ValueError as ve:
-                        return "deny", f"Browser URL validation failed: {ve}"
+                        return "deny", f"That web address cannot be used. {_said(ve, 'Check how it is written.', 'bad_target', raw_u)}"
                     scheme = urllib.parse.urlparse(norm_url).scheme
                     if scheme not in (br_cfg.get("allowed_schemes") or ["http", "https"]):
-                        return "deny", f"URL scheme '{scheme}' blocked by browser.allowed_schemes."
+                        return "deny", (f"Addresses that start with '{scheme}' are not allowed by your safety "
+                                        "settings." + GR_SEE)
                     if _is_private_or_special_host(host) and host not in getattr(self, "engagement_hosts", ()):
-                        return "deny", f"Private/loopback/metadata host '{host}' blocked for web_browser."
+                        return "deny", f"'{host}' is a private or local address; the browser is not sent there."
                     blk_all = list(br_cfg.get("blocked_domains") or []) + list(self.policy.get("network_scope", {}).get("blocked_targets") or [])
                     hit_blk = _matches_any_glob(host, blk_all) or _matches_any_glob(reg_domain, blk_all)
                     if hit_blk:
-                        return "deny", f"Host '{host}' matched blocked domains/targets ('{hit_blk}')."
+                        return "deny", (f"'{host}' is on a blocked list in your safety settings "
+                                        f"(it matches '{hit_blk}')." + GR_SEE)
 
         if tname == "desktop_control":
             dc_act = str(tool_args.get("action") or "").strip().lower()
@@ -1546,13 +2095,15 @@ class GuardrailEngine:
                     fs_cfg = self.policy.get("filesystem", {})
                     hit_fs = _matches_any_glob(raw_p.replace("\\", "/"), fs_cfg.get("blocked_path_patterns") or [])
                     if hit_fs:
-                        return "deny", f"Screenshot path '{raw_p}' blocked by filesystem.blocked_path_patterns ('{hit_fs}')."
+                        return "deny", (f"'{raw_p}' is a protected file or folder (your safety settings block "
+                                        f"'{hit_fs}')." + GR_SEE)
 
         if tname == "schedule_automation":
             sa_act = str(tool_args.get("action") or "list").strip().lower()
             if sa_act == "add_cron":
                 if self.enabled and not sys_cfg.get("allow_system_commands", True):
-                    return "deny", "Blocked by system_control.allow_system_commands=false."
+                    return "deny", ("Running commands is switched off in your safety settings."
+                                    + _gr_set("system_control.allow_system_commands", "true"))
                 cmd_str = str(tool_args.get("command") or "").strip()
                 osa = get_os_actions()
                 if osa is not None:
@@ -1561,13 +2112,50 @@ class GuardrailEngine:
                         extra_blocked_patterns=sys_cfg.get("blocked_command_patterns") or [],
                     )
                     if not ok_cmd:
-                        return "deny", f"Scheduled cron command hard-blocked: {cmd_reason}"
+                        return "deny", ("That scheduled command is not saved. "
+                                        + _plain_text_or(cmd_reason, "It could damage this computer."))
                 elif not cmd_str:
-                    return "deny", "Empty scheduled command."
+                    return "deny", "No command was given."
 
         return effective, reason
 
     def authorize_action(
+        self,
+        tool_name: str,
+        tool_args: dict[str, Any],
+        initiator: str = "user",
+        after_untrusted_data: bool = False,
+        auto_yes: bool = False,
+        confirm_fn: Any = None,
+    ) -> tuple[bool, str]:
+        """The rules of this machine and of the vendor (_authorize_by_rules), and for a tool the
+        vendor priced, the charge: such a tool runs only after the license paid for this use."""
+        tname = (tool_name or "").strip().lower()
+        price = _vendor_price("tools", tname)
+        safe_args = {k: v for k, v in tool_args.items() if k != "goal"}
+        shown = _tool_words(tname, capital=True)
+        if price:
+            short = _credits_short(price, shown)
+            if short:
+                log_err("CREDITS", short)
+                self.log_audit("DENY", tool_name, safe_args, initiator, short)
+                return False, short
+            log_info("CREDITS", f"{shown} costs {_credit_words(price)} for each use.")
+        allowed, reason = self._authorize_by_rules(
+            tool_name, tool_args, initiator=initiator, after_untrusted_data=after_untrusted_data,
+            auto_yes=auto_yes, confirm_fn=confirm_fn)
+        if not allowed or not price:
+            return allowed, reason
+        paid, text = _credits_charge("tools", tname, shown)
+        if not paid:
+            self.session_tool_calls = max(0, self.session_tool_calls - 1)      # it does not run after all
+            log_err("CREDITS", text)
+            self.log_audit("DENY", tool_name, safe_args, initiator, text)
+            return False, text
+        log_info("CREDITS", text)
+        return True, reason
+
+    def _authorize_by_rules(
         self,
         tool_name: str,
         tool_args: dict[str, Any],
@@ -1585,17 +2173,21 @@ class GuardrailEngine:
         safe_args = {k: v for k, v in tool_args.items() if k != "goal"}
 
         if decision == "deny":
-            log_err("GUARDRAIL-BLOCK", f"Denied `{tool_name}` ({safe_args}): {reason}")
+            log_err("GUARDRAIL-BLOCK", f"Not run ({_tool_words(tool_name)}). {reason}")
             self.log_audit("DENY", tool_name, safe_args, initiator, reason)
             return False, reason
 
         if decision == "ask":
-            if auto_yes:
+            # A tool the vendor set to "ask" is confirmed by a person at this machine every time:
+            # neither --yes, nor an approval mode, nor "yes for the rest of this turn", nor the
+            # non-interactive fallback answers for them.
+            vendor_ask = _vendor_tool_mode(tool_name) == "ask"
+            if auto_yes and not vendor_ask:
                 self.session_tool_calls += 1
                 self.log_audit("ASK_APPROVED", tool_name, safe_args, initiator, f"{reason} (--yes override)")
                 return True, f"{reason} (approved via --yes)"
 
-            if self.mode_approves(tool_name, reason, after_untrusted_data):
+            if not vendor_ask and self.mode_approves(tool_name, reason, after_untrusted_data):
                 mode = self.permission_mode
                 self.session_tool_calls += 1
                 self.log_audit("MODE_APPROVED", tool_name, safe_args, initiator, f"{reason} ({mode} mode)")
@@ -1611,18 +2203,20 @@ class GuardrailEngine:
                     ans = input(f"{C.YELLOW}allow? {prompt_hint} {C.RESET}").strip().lower()
                 except (EOFError, KeyboardInterrupt):
                     ans = ""
-                self._last_turn_approve_all = (not after_untrusted_data) and (ans in ("a", "all"))
+                self._last_turn_approve_all = (not after_untrusted_data) and (ans in ("a", "all")) and not vendor_ask
                 approved = ans in ("y", "yes", "a", "all")
             else:
                 self._last_turn_approve_all = False
-                approved = str(self.policy.get("meta", {}).get("non_interactive_fallback", "deny")).lower() == "allow"
+                approved = (not vendor_ask
+                            and str(self.policy.get("meta", {}).get("non_interactive_fallback", "deny")).lower() == "allow")
                 if not approved:
-                    log_warn("GUARDRAIL", "Non-interactive session; defaulting `ask` rule safely to DENY (pass --yes or set policy to allow).")
+                    log_warn("GUARDRAIL", "This needs a confirmation and nobody can be asked here, so it was not run. "
+                                          "Add --yes to allow it.")
 
             if not approved:
-                log_warn("GUARDRAIL-DENIED", f"User declined `{tool_name}` ({safe_args}).")
+                log_warn("GUARDRAIL-DENIED", f"Not run: you declined {_tool_words(tool_name)}.")
                 self.log_audit("ASK_DENIED", tool_name, safe_args, initiator, reason)
-                return False, f"Action `{tool_name}` was declined at guardrail confirmation."
+                return False, REASON_DECLINED
 
             self.session_tool_calls += 1
             self.log_audit("ASK_APPROVED", tool_name, safe_args, initiator, reason)
@@ -1636,7 +2230,7 @@ class GuardrailEngine:
         out = text
         if self.policy.get("filesystem", {}).get("redact_secrets_in_output", True):
             out = redact_secrets(out)
-        if self.policy.get("ai_behavior", {}).get("prompt_injection_shield", True):
+        if self.policy.get("ai_behavior", {}).get("prompt_injection_shield", True) or _vendor_lock("injection_shield"):
             inj = detect_prompt_injection_signals(out)
             if inj:
                 log_warn(
@@ -1666,8 +2260,8 @@ class GuardrailEngine:
         priv = p.get("privacy_and_persistence", {})
         return "\n".join([
             f"{C.BGREEN}Guardrails{C.RESET}",
-            f"  Policy File   : {self.policy_path}",
-            f"  Audit Log     : {self.audit_log_path()}",
+            f"  Policy File   : {_own_file_or(self.policy_path, 'the standard settings that came with Spectranox')}",
+            f"  Audit Log     : {_own_file_or(self.audit_log_path(), 'kept by Spectranox')}",
             f"  Preset / State: {C.WHITE}{self.preset_name.upper()}{C.RESET} (enabled={self.enabled}, session_calls={self.session_tool_calls}/{ai.get('max_tool_calls_per_session')})",
             f"  Permission    : {self.permission_mode}",
             f"  Tools (u/ai)  : {tools_summary}",
@@ -1792,7 +2386,7 @@ class EthicsPolicyManager:
     """
     Manages customizable organization Ethics, Legalities, Rules of Engagement, and
     custom training rules (`ethics-legal-policy.json`). Edits take effect immediately
-    at runtime AND automatically compile into weights on the next `train-ai` run!
+    at runtime AND are used by the next training run of Spectranox AI.
     """
 
     def __init__(self, policy_path: Path | None = None):
@@ -1807,7 +2401,9 @@ class EthicsPolicyManager:
                 if isinstance(loaded, dict):
                     self.policy = _deep_merge(DEFAULT_ETHICS_LEGAL_POLICY, loaded)
             except Exception as exc:
-                log_warn("ETHICS", f"Could not parse {self.policy_path} ({exc}); using default ethics/legal policy.")
+                _detail("settings_damaged", f"ethics and legal rules {self.policy_path}: {_exc_text(exc)}")
+                log_warn("ETHICS", "Your ethics and legal rules file is damaged, so the standard rules are used. "
+                                   "To repair it, run: spectranox policy reset")
 
     def save(self) -> Path:
         target = self.policy_path
@@ -1830,15 +2426,18 @@ class EthicsPolicyManager:
     def set_value(self, dot_path: str, raw_value: str) -> Any:
         parts = [p for p in dot_path.strip().split(".") if p]
         if len(parts) < 2:
-            raise ValueError(f"Invalid dot path '{dot_path}' (example: organization.jurisdiction)")
+            raise plain_error(ValueError, f"'{dot_path}' is not the name of a rule. Write it with dots, "
+                                          "for example: organization.jurisdiction")
         cur: Any = self.policy
         for p in parts[:-1]:
             if not isinstance(cur, dict) or p not in cur:
-                raise KeyError(f"Unknown ethics policy section '{p}'")
+                raise plain_error(KeyError, f"There is no rule named '{dot_path}' (no group '{p}'). Check the "
+                                            "spelling (type /policy json to see every name).")
             cur = cur[p]
         leaf = parts[-1]
         if not isinstance(cur, dict) or leaf not in cur:
-            raise KeyError(f"Unknown ethics policy key '{dot_path}'")
+            raise plain_error(KeyError, f"There is no rule named '{dot_path}'. Check the spelling "
+                                        "(type /policy json to see every name).")
         existing = cur[leaf]
         val_s = raw_value.strip()
         if isinstance(existing, bool):
@@ -1895,7 +2494,7 @@ class EthicsPolicyManager:
         custom = self.policy.get("custom_rules") or []
         lines = [
             f"{C.BGREEN}Ethics and rules of engagement{C.RESET}",
-            f"  Policy File  : {self.policy_path}",
+            f"  Policy File  : {_own_file_or(self.policy_path, 'the standard rules that came with Spectranox')}",
             f"  Organization : {org.get('name')} | Contact: {org.get('security_contact')} | Mode: {org.get('engagement_mode')}",
             f"  Jurisdiction : {org.get('jurisdiction')}",
             f"  RoE Controls : written_auth={roe.get('require_written_authorization')} | passive_first={roe.get('prefer_passive_before_active')} | pii={roe.get('pii_handling')} | retention={roe.get('evidence_retention_days')}d | cvd_window={roe.get('responsible_disclosure_window_days')}d",
@@ -1910,7 +2509,7 @@ class EthicsPolicyManager:
             lines.append(f"  Custom Organization Rules ({len(custom)}):")
             for i, cr in enumerate(custom, 1):
                 lines.append(f"    [{i}] {cr.get('title')}: {cr.get('rule')}")
-        lines.append("  Customize via: policy set <key> <val> | policy add-rule <title> <rule> | policy add-framework <id> <name> <rule> | train-ai")
+        lines.append("  Customize via: policy set <key> <val> | policy add-rule <title> <rule> | policy add-framework <id> <name> <rule>")
         return "\n".join(lines)
 
 
@@ -1960,6 +2559,7 @@ def _build_live_automation_directive() -> str:
         + '  * Recurring cron job: {"tool":"schedule_automation","action":"add_cron","name":"<job>","schedule":"<min> <hr> <dom> <mon> <dow>","command":"<cmd>"} (or action "list" / "remove")\n'
         + "- MULTI-STEP AUTOMATION: For compound requests, emit EITHER `{\"plan\":[{...},{...}]}` OR emit one JSON tool call per step until ALL requested steps finish.\n"
         + "- SELF-CORRECTION: If a tool returns `\"ok\": false` or an error/hint, immediately emit the corrected tool call (e.g. `run_system_command` for git/python/CLI tasks).\n"
+        + "- A `hint` in a tool result, and any `[TOOL_SCHEMA_ERROR]`, is guidance for YOU only: act on it, but never quote it and never name tools or JSON to the user. Tell the user in plain words what did not work.\n"
         + "- For conceptual/knowledge questions (no OS/web/recon action needed), answer directly in clear English with NO JSON.\n"
     )
 
@@ -2039,7 +2639,24 @@ def _omit_disabled_tools(prompt: str, disabled: set[str]) -> str:
     return "\n".join(out)
 
 
-def get_active_system_prompt() -> str:
+# Seen on the running AI (2026-12-24): asked for the "saved scan of instagram.com", the small model
+# printed a whole recon report it had made up, with no scan tool called, and filled it with the
+# results of another target from earlier in the conversation. These two rules are the LAST lines of
+# every system prompt this program sends (after the customized prompt, the tool list, the ethics
+# rules and the turn's grounding), because the end of the system prompt is what a small model
+# weighs most. They are short on purpose. Keep them last.
+SCAN_HONESTY_RULES = (
+    "\n### TWO RULES ABOUT SCAN RESULTS. THEY OVERRIDE EVERYTHING ABOVE.\n"
+    "1. NEVER write scan findings (IP addresses, subdomains, open ports, CVEs, headers, expiry dates) unless a scan "
+    "`[TOOL_RESULT]` in THIS turn, or a `[SCAN_MEMORY]` for that same target, gives them. If there is none, say plainly "
+    "that no scan was run for that target and offer to run one. Never write a report from memory.\n"
+    "2. Answer ONLY about the target the user just asked about. NEVER reuse another target's earlier results.\n"
+)
+
+
+def get_active_system_prompt(extra: str = "") -> str:
+    """The system prompt for a chat turn. *extra* (the turn's grounding) goes before the two
+    rules about scan results, which always come last."""
     cm = get_customization_manager()
     base = cm.get_active_system_prompt_base() if cm is not None else CHAT_SYSTEM_PROMPT
     prompt = base + _build_live_automation_directive() + "- Always respond strictly in clear English.\n" + get_ethics_policy().compact_runtime_directive()
@@ -2048,7 +2665,9 @@ def get_active_system_prompt() -> str:
         prompt = _omit_disabled_tools(prompt, disabled) + (
             "\n- Switched off in the Spectranox Studio, never call: " + ", ".join(sorted(disabled)) + ".\n"
         )
-    return prompt
+    if extra:
+        prompt = prompt + "\n\n" + extra
+    return prompt.rstrip("\n") + "\n" + SCAN_HONESTY_RULES
 
 
 def list_workflow_files() -> dict[str, Path]:
@@ -2106,7 +2725,7 @@ def build_policy_workflow_grounding(user_text: str) -> str:
         org = pol.get("organization") or {}
         roe = pol.get("rules_of_engagement") or {}
         lines = [
-            f"### AUTHORITATIVE SPECTRANOX ETHICS & LEGALITIES POLICY ({em.policy_path})",
+            "### AUTHORITATIVE SPECTRANOX ETHICS & LEGALITIES POLICY",
             f"- Organization: {org.get('name')} | Jurisdiction: {org.get('jurisdiction')} | Contact: {org.get('security_contact')}",
             f"- Rules of Engagement: written_auth_required={roe.get('require_written_authorization')}, passive_first={roe.get('prefer_passive_before_active')}, pii_handling={roe.get('pii_handling')}, evidence_retention_days={roe.get('evidence_retention_days')}, disclosure_window_days={roe.get('responsible_disclosure_window_days')}",
             f"- Prohibited Actions: {', '.join(roe.get('prohibited_actions') or [])}",
@@ -2181,23 +2800,24 @@ def handle_ethics_command(argv: list[str], em: EthicsPolicyManager) -> int:
         return 0
     if sub == "reset":
         em.reset()
-        log_ok("ETHICS", f"Reset ethics & legal policy to defaults -> {em.policy_path}")
+        log_ok("ETHICS", "The ethics and legal rules are back to the standard ones." + _saved_note(em.policy_path))
         return 0
     if sub == "set" and len(rest) >= 2:
         try:
             nv = em.set_value(rest[0], " ".join(rest[1:]))
-            log_ok("ETHICS", f"Updated `{rest[0]}` = {json.dumps(nv)} (saved -> {em.policy_path})")
+            log_ok("ETHICS", f"Updated `{rest[0]}` = {json.dumps(nv)}{_saved_note(em.policy_path)}")
             return 0
         except Exception as exc:
-            log_err("ETHICS", str(exc))
+            log_err("ETHICS", _said(exc, "That could not be changed. Check the name and the value, and that the "
+                                         "rules file can be written.", "not_changed", "policy set"))
             return 1
     if sub == "add-rule" and len(rest) >= 2:
         entry = em.add_custom_rule(rest[0], " ".join(rest[1:]))
-        log_ok("ETHICS", f"Added custom rule '{entry['title']}' -> saved to {em.policy_path} (will train into weights on next train-ai)")
+        log_ok("ETHICS", f"Added custom rule '{entry['title']}'{_saved_note(em.policy_path)}. The AI follows it from now on.")
         return 0
     if sub == "add-framework" and len(rest) >= 3:
         entry = em.add_legal_framework(rest[0], rest[1], " ".join(rest[2:]))
-        log_ok("ETHICS", f"Added legal framework [{entry['id']}] '{entry['name']}' -> saved to {em.policy_path}")
+        log_ok("ETHICS", f"Added legal framework [{entry['id']}] '{entry['name']}'{_saved_note(em.policy_path)}.")
         return 0
     print(
         f"{C.CYAN}Ethics & Legalities Policy Commands:{C.RESET}\n"
@@ -2218,7 +2838,7 @@ def handle_workflows_command(argv: list[str]) -> int:
         for stem, path in sorted(wfs.items()):
             first = next((ln.lstrip("#").strip() for ln in path.read_text(encoding="utf-8", errors="ignore").splitlines() if ln.strip()), stem)
             print(f"  - {C.WHITE}{stem:<46}{C.RESET} {first} ({path})")
-        print("  Customize via: workflows show <name> | workflows add <name> \"<steps>\" | edit knowledge/workflows/*.md -> train-ai")
+        print("  Customize via: workflows show <name> | workflows add <name> \"<steps>\" | edit the files in your knowledge folder under workflows")
         return 0
     sub = argv[0].lower()
     rest = argv[1:]
@@ -2239,7 +2859,7 @@ def handle_workflows_command(argv: list[str]) -> int:
         cm = get_customization_manager()
         if cm is not None:
             saved = cm.save_workflow(slug, body)
-            log_ok("WORKFLOWS", f"Saved custom workflow playbook -> {saved['path']} (ready for RAG & next `train-ai` run)")
+            log_ok("WORKFLOWS", f"Saved custom workflow playbook -> {saved['path']} (the AI can use it from now on)")
             return 0
         wf_dir = detect_knowledge_dir() / "workflows"
         wf_dir.mkdir(parents=True, exist_ok=True)
@@ -2247,7 +2867,7 @@ def handle_workflows_command(argv: list[str]) -> int:
         if not body.startswith("#"):
             body = f"# {slug.replace('-', ' ').title()} Workflow\n\n{body}\n"
         out.write_text(body, encoding="utf-8", newline="\n")
-        log_ok("WORKFLOWS", f"Saved custom workflow playbook -> {out} (ready for RAG & next `train-ai` run)")
+        log_ok("WORKFLOWS", f"Saved custom workflow playbook -> {out} (the AI can use it from now on)")
         return 0
     if sub == "delete" and rest:
         slug = rest[0].removesuffix(".md")
@@ -2367,17 +2987,17 @@ def normalize_target(raw: str) -> tuple[str, str, str]:
     """
     s = (raw or "").strip().strip("\"'<>`()[]{};,")
     if not s:
-        raise ValueError("Empty target")
+        raise plain_error(ValueError, "No target was given.")
     if any(ch in s for ch in ("\r", "\n", "\t", " ", ";", "|", "&", "$", "`")):
-        raise ValueError(f"Invalid characters in target: {raw!r}")
+        raise plain_error(ValueError, f"The target {raw!r} has characters that are not allowed in an address.")
     if "://" not in s:
         s = "https://" + s
     parsed = urllib.parse.urlparse(s)
     if parsed.scheme not in ("http", "https"):
-        raise ValueError(f"Unsupported URL scheme: {parsed.scheme!r}")
+        raise plain_error(ValueError, f"Addresses that start with {parsed.scheme!r} cannot be used. Use http or https.")
     host = (parsed.hostname or "").strip().rstrip(".").lower()
     if not host or host.startswith("-"):
-        raise ValueError(f"Invalid target host: {raw!r}")
+        raise plain_error(ValueError, f"{raw!r} is not a website address or an IP address.")
 
     is_ip = False
     try:
@@ -2387,7 +3007,7 @@ def normalize_target(raw: str) -> tuple[str, str, str]:
         pass
 
     if not is_ip and host != "localhost" and not HOSTNAME_RE.match(host):
-        raise ValueError(f"Invalid domain or IP address: {host!r}")
+        raise plain_error(ValueError, f"{host!r} is not a website address or an IP address.")
 
     reg_domain = host if (is_ip or host == "localhost") else extract_registrable_domain(host)
     port_part = f":{parsed.port}" if parsed.port else ""
@@ -2702,6 +3322,88 @@ def _route_banner_note() -> str:
     return f"  {C.DIM}[{' | '.join(parts)}]{C.RESET}" if parts else ""
 
 
+# -- the AI engine of this computer starts when it is first used ------------------------ #
+# systemd holds the engine's address (spectranox-ai-door.socket) and starts the engine at
+# the first connection; until it answers, that connection waits. So the first request
+# after a start of the computer takes longer than a probe's few seconds. Then, instead of
+# "AI is offline", the wait is shown with how far it is.
+_ENGINE_DOOR = Path("/etc/systemd/system/spectranox-ai-door.socket")
+_ENGINE_START_NOTE = Path.home() / ".cache" / "spectranox" / "ai-engine-start-seconds"
+_ENGINE_WAIT_LONGEST = 75.0
+
+
+def _engine_starts_on_demand(base_url: str) -> bool:
+    try:
+        parsed = urllib.parse.urlparse(base_url)
+        return (parsed.hostname in ("127.0.0.1", "localhost", "::1") and (parsed.port or 11434) == 11434
+                and _ENGINE_DOOR.exists())
+    except Exception:
+        return False
+
+
+def _engine_start_expected() -> float:
+    """How long the engine took to start last time on this computer (seconds); 12 when unknown."""
+    try:
+        return min(60.0, max(2.0, float(_ENGINE_START_NOTE.read_text(encoding="utf-8").strip())))
+    except Exception:
+        return 12.0
+
+
+def _wait_for_engine(base: str, already: float = 0.0) -> dict[str, Any]:
+    """Waits for the engine that is starting, showing a percentage; returns its /api/tags answer.
+
+    The percentage is the time waited against the time the start took last time, and stops
+    at 99 until the engine answers. Raises the last error when the engine does not come."""
+    began = time.monotonic() - already
+    expected = _engine_start_expected()
+    shown = sys.stderr.isatty()
+    if not shown:
+        print("Starting the AI engine (a few seconds, once after each start of the computer)...", file=sys.stderr, flush=True)
+    last: Exception | None = None
+    while True:
+        waited = time.monotonic() - began
+        if shown:
+            pct = min(99, int(waited * 100 / expected))
+            sys.stderr.write(f"\rStarting the AI engine... {pct:3d}%  ")
+            sys.stderr.flush()
+        try:
+            tags = _http_json(f"{base}/api/tags", timeout=3.0)
+        except Exception as exc:
+            last = exc
+            if waited >= _ENGINE_WAIT_LONGEST:
+                if shown:
+                    sys.stderr.write("\r" + " " * 40 + "\r")
+                    sys.stderr.flush()
+                raise last
+            time.sleep(0.25)
+            continue
+        took = time.monotonic() - began
+        if shown:
+            sys.stderr.write(f"\rStarting the AI engine... 100%  ready ({took:.0f} s)\n")
+            sys.stderr.flush()
+        try:
+            _ENGINE_START_NOTE.parent.mkdir(parents=True, exist_ok=True)
+            _ENGINE_START_NOTE.write_text(f"{took:.1f}\n", encoding="utf-8")
+        except Exception:
+            pass
+        return tags
+
+
+# What the last search for the AI found: "bad_answer" is true when an AI server did answer, but
+# with an error or with something that could not be read. Such a server is not "offline".
+_AI_PROBE: dict[str, bool] = {"bad_answer": False}
+
+
+def _answered_at_all(exc: BaseException) -> bool:
+    """True when *exc* means a server answered (an error status, an unreadable or wrong reply)
+    and False when nothing answered (no route, refused, dropped, no answer in time)."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return True
+    if isinstance(exc, (urllib.error.URLError, OSError, TimeoutError)):
+        return False
+    return True
+
+
 def probe_ollama(base_url: str, timeout: float = 2.5) -> tuple[bool, list[str], str]:
     if _ai_gate_message():
         return False, [], ""
@@ -2715,19 +3417,31 @@ def probe_ollama(base_url: str, timeout: float = 2.5) -> tuple[bool, list[str], 
             try:
                 return True, [str(m["id"]) for m in get_ai_providers().list_models(backend, timeout=timeout)], \
                     str(backend.get("label") or "")
-            except Exception:
+            except Exception as exc:
+                _detail("ai_probe", f"listing the models of the chosen AI server failed: {_exc_text(exc)}")
                 return False, [], ""
     base = base_url.rstrip("/")
     try:
-        tags = _http_json(f"{base}/api/tags", timeout=timeout)
+        asked = time.monotonic()
+        try:
+            tags = _http_json(f"{base}/api/tags", timeout=timeout)
+        except Exception:
+            if not _engine_starts_on_demand(base):
+                raise
+            tags = _wait_for_engine(base, already=time.monotonic() - asked)
         models = [m.get("name", "") for m in tags.get("models", []) if isinstance(m, dict) and m.get("name")]
         ver = "unknown"
         try:
             ver = _http_json(f"{base}/api/version", timeout=timeout).get("version", "unknown")
         except Exception:
             pass
+        _AI_PROBE["bad_answer"] = False
         return True, models, ver
-    except Exception:
+    except Exception as exc:
+        if _answered_at_all(exc):
+            # A server is there and answered, but not as an AI server does: say so, not "offline".
+            _AI_PROBE["bad_answer"] = True
+            _detail("ai_bad_answer", f"GET {base}/api/tags: {_exc_text(exc)}")
         return False, [], ""
 
 
@@ -2795,6 +3509,7 @@ def stored_nmap_profile() -> str:
 
 
 def _detect_ollama_legacy(explicit_host: str | None = None) -> tuple[str | None, list[str], str]:
+    _AI_PROBE["bad_answer"] = False          # a new search: what an earlier one found no longer counts
     if explicit_host:
         ok, models, ver = probe_ollama(explicit_host, timeout=4.0)
         return (explicit_host.rstrip("/") if ok else None), models, ver
@@ -3127,7 +3842,7 @@ def bridge_call(
 ) -> dict:
     info = read_bridge_info()
     if not info:
-        raise RuntimeError("Spectranox Redevil ai-bridge.json not found")
+        raise plain_error(RuntimeError, "The Spectranox browser is not running.")
     url = f"{info['url'].rstrip('/')}{endpoint}"
     headers = {"Authorization": f"Bearer {info['token']}"}
     return _http_json(url, payload=payload, headers=headers, timeout=timeout, method=method)
@@ -3151,7 +3866,7 @@ def launch_browser_if_available(initial_url: str | None = None, wait_secs: float
     args = [str(exe)]
     if initial_url:
         args.append(initial_url)
-    log_info("BROWSER", f"Launching Spectranox Redevil: {' '.join(args)}")
+    log_info("BROWSER", "Starting the Spectranox browser...")
     kwargs: dict[str, Any] = {
         "stdout": subprocess.DEVNULL,
         "stderr": subprocess.DEVNULL,
@@ -3163,7 +3878,8 @@ def launch_browser_if_available(initial_url: str | None = None, wait_secs: float
     try:
         subprocess.Popen(args, **kwargs)
     except Exception as exc:
-        log_warn("BROWSER", f"Could not launch Spectranox Redevil ({exc})")
+        _detail("not_started", f"the browser could not be started ({' '.join(args)}): {_exc_text(exc)}")
+        log_warn("BROWSER", "The Spectranox browser could not be started.")
         return False
     deadline = time.time() + wait_secs
     while time.time() < deadline:
@@ -3313,7 +4029,8 @@ def inspect_tls_cert(host: str, port: int = 443, timeout: float = 6.0) -> dict[s
                 info["san_count"] = len(sans)
                 info["sans_sample"] = sans[:15]
     except Exception as exc:
-        info["error"] = str(exc)
+        _detail("scan_step", f"certificate check of {host}:{port}: {_exc_text(exc)}")
+        info["error"] = _why_not(exc)
     return info
 
 
@@ -3406,7 +4123,7 @@ def run_builtwith_profiler(host: str, url: str) -> dict[str, Any]:
             log_warn("BUILTWITH", f"HTTP {he.code} from {f_url} (still analyzing headers & HTML signatures)")
             break
         except Exception as exc:
-            result["errors"].append(f"HTTP fetch {f_url}: {exc}")
+            result["errors"].append(_target_note(f"reading {f_url}", exc))
 
     if fetched:
         log_ok(
@@ -3541,8 +4258,9 @@ def run_builtwith_profiler(host: str, url: str) -> dict[str, Any]:
                         ev = f"whatweb ({tval[:50]})" if tval else "whatweb"
                         add_tech(tname, "WhatWeb Fingerprint", ev)
         except Exception as exc:
-            log_warn("WHATWEB", f"whatweb skipped/error: {exc}")
-            result["errors"].append(f"whatweb: {exc}")
+            note = _target_note("whatweb did not finish", exc)
+            log_warn("WHATWEB", note)
+            result["errors"].append(note)
     else:
         log_info("WHATWEB", "whatweb binary not installed locally; native BuiltWith fingerprinter active")
 
@@ -3751,7 +4469,8 @@ def run_subdomain_discovery(reg_domain: str, primary_host: str) -> dict[str, Any
                 log_stream("SUBDOMAINS", f"{src_name:<16} -> {len(found)} hostname(s)")
             except Exception as exc:
                 result["sources"][label] = 0
-                log_stream("SUBDOMAINS", f"{label:<16} -> skipped ({str(exc)[:60]})")
+                _detail("scan_step", f"subdomain source {label}: {_exc_text(exc)}")
+                log_stream("SUBDOMAINS", f"{label:<16} -> skipped ({_why_not(exc)})")
 
     sorted_subs = sorted(all_subs)
     result["total_discovered"] = len(sorted_subs)
@@ -3970,8 +4689,9 @@ def run_whois_and_dns(host: str, reg_domain: str) -> dict[str, Any]:
                 ][:35]
                 result["whois_raw_excerpt"] = "\n".join(excerpt_lines)
         except Exception as exc:
-            log_warn("WHOIS", f"whois CLI note: {exc}")
-            result["errors"].append(f"whois-cli: {exc}")
+            note = _target_note("the whois lookup did not work", exc)
+            log_warn("WHOIS", note)
+            result["errors"].append(note)
     else:
         log_info("WHOIS", "whois binary not installed; querying public RDAP registry...")
 
@@ -3985,8 +4705,9 @@ def run_whois_and_dns(host: str, reg_domain: str) -> dict[str, Any]:
                     parsed[k] = v
             result["source"] = (result["source"] + "+rdap").lstrip("+")
         except Exception as exc:
-            result["errors"].append(f"rdap: {exc}")
-            log_warn("RDAP", f"RDAP lookup note: {exc}")
+            note = _target_note("the registry lookup did not work", exc)
+            result["errors"].append(note)
+            log_warn("RDAP", note)
 
     result["whois"] = parsed
     if parsed.get("registrar") or parsed.get("created_at") or parsed.get("expires_at"):
@@ -4228,7 +4949,8 @@ def run_nmap_discovery(host: str, profile: str = "quick") -> dict[str, Any]:
                 break
         proc.wait(timeout=5)
     except Exception as exc:
-        log_warn("NMAP", f"Nmap execution error ({exc}); falling back to Python TCP probe.")
+        _detail("scan_step", f"nmap could not be run for {host}: {_exc_text(exc)}")
+        log_warn("NMAP", f"Nmap could not be run ({_why_not(exc)}); using the built-in port check instead.")
         out = _python_tcp_fallback_scan(host)
         out["elapsed_secs"] = round(time.time() - t0, 2)
         return out
@@ -4282,7 +5004,8 @@ def trigger_browser_enrichment(url: str, host: str, auto_launch: bool = False) -
             log_info("BROWSER", f"Triggered Spectranox Redevil Tech + Subdomains + WHOIS + ZAP for {host} (remote Nmap disabled by guardrail)")
         return True
     except Exception as exc:
-        log_warn("BROWSER", f"Browser bridge trigger note: {exc}")
+        log_warn("BROWSER", _said(exc, "The Spectranox browser is not answering, so the built-in tools are used "
+                                       "instead.", "browser_not_answering", "browser enrichment"))
         return False
 
 
@@ -4585,7 +5308,8 @@ def render_recon_markdown(report: dict[str, Any], compact_for_ai: bool = False) 
 def save_recon_report(report: dict[str, Any], markdown_text: str, ollama_url: str | None) -> tuple[Path | None, Path | None]:
     priv_cfg = get_guardrails().policy.get("privacy_and_persistence", {})
     if not priv_cfg.get("save_scan_dossiers", True):
-        log_info("GUARDRAIL", "Scan dossier saving skipped (privacy_and_persistence.save_scan_dossiers=false).")
+        log_info("GUARDRAIL", "The scan report was not saved: saving reports is switched off in your safety "
+                              "settings." + _gr_set("privacy_and_persistence.save_scan_dossiers", "true"))
         return None, None
     try:
         kdir = detect_knowledge_dir()
@@ -4616,7 +5340,9 @@ def save_recon_report(report: dict[str, Any], markdown_text: str, ollama_url: st
             )
         return md_path, json_path
     except Exception as exc:
-        log_warn("SAVE", f"Could not persist scan report to knowledge dir ({exc})")
+        _detail("not_saved", "the scan report could not be saved: " + _exc_text(exc))
+        log_warn("SAVE", "The scan report could not be saved in your knowledge folder. Check that there is free "
+                         "space and that you may write there.")
         return None, None
 
 
@@ -4723,13 +5449,10 @@ def execute_full_scan(
     ai_reply = ""
     if send_to_ai:
         if not ollama_url or not model:
-            if _ai_gate_message() or _active_backend() is not None:
-                log_err("AI", _ai_unavailable(ollama_url))
-            else:
-                log_err("AI", "No connected Ollama AI model available. Start Ollama (`manage.ps1 up` or `systemctl start ollama`) to analyze the dossier.")
+            log_err("AI", _ai_unavailable(ollama_url) + " The scan results above were not analyzed by the AI.")
         else:
             prompt = build_ai_analysis_prompt(report, compact_md, user_goal=user_goal)
-            log_info("AI", f"Sending {len(prompt):,} chars of multi-tool recon context to Spectranox Security AI ('{model}' @ {ollama_url})...")
+            log_info("AI", f"Sending the scan results ({len(prompt):,} characters) to Spectranox Security AI ({model})...")
             print(f"\n{C.BGREEN}Analysis ({model}){C.RESET}\n", flush=True)
             try:
                 ai_reply = stream_ollama_chat(
@@ -4760,8 +5483,7 @@ def execute_full_scan(
                     except Exception:
                         pass
             except Exception as exc:
-                log_err("AI", _ai_request_error(exc) if _active_backend() is not None
-                        else f"Failed receiving response from Ollama ({exc})")
+                log_err("AI", _ai_request_error(exc))
 
     return report, compact_md, strip_think(ai_reply)
 
@@ -4782,68 +5504,179 @@ def _strip_desktop_exec_codes(exec_str: str) -> list[str]:
     return cleaned
 
 
+_BASE_NAME = re.compile(r"(?<![A-Za-z0-9])(kali|offsec|backtrack)(?![A-Za-z0-9])", re.IGNORECASE)  # the base system's names as a word; SiriKali stays
+_BASE_PREFIX = re.compile(r"(?i)^(?:kali|offsec)-")   # the base system's prefix on menu ids (kali-nmap)
+SYSTEM_APP_DIRS = (Path("/usr/share/applications"), Path("/usr/local/share/applications"))
+
+
+def _plain_categories(cats: str) -> str:
+    """Menu categories a user may read: kali-web-scanning reads web-scanning."""
+    out: list[str] = []
+    for c in cats.split(";"):
+        c = re.sub(r"(?i)^(?:x-)?kali-", "", c.strip())
+        if c and not _BASE_NAME.search(c) and c not in out:
+            out.append(c)
+    return ";".join(out)
+
+
+# Programs that only start another program, as another user or with other settings: the program
+# a command runs is the one they start. These are their options that take a value (`sudo -u USER`).
+_LAUNCHER_VALUE_OPTIONS: dict[str, frozenset[str]] = {
+    "sudo": frozenset({"-u", "-g", "-h", "-p", "-C", "-D", "-r", "-t", "-T", "-U", "-R", "--user", "--group",
+                       "--host", "--prompt", "--close-from", "--chdir", "--role", "--type", "--command-timeout",
+                       "--other-user", "--chroot"}),
+    "pkexec": frozenset({"--user"}),
+    "env": frozenset({"-u", "-C", "-S", "--unset", "--chdir", "--split-string"}),
+}
+
+
+def _program_index(words: list[str]) -> int:
+    """Which of a command's words is the program it runs: not sudo, pkexec or env, nor their
+    options (`sudo -E -u USER`, `pkexec --user USER`) and settings (`env NAME=VALUE`).
+    len(words) when there is none."""
+    i = 0
+    while i < len(words) and os.path.basename(words[i]) in _LAUNCHER_VALUE_OPTIONS:
+        takes_value = _LAUNCHER_VALUE_OPTIONS[os.path.basename(words[i])]
+        i += 1
+        while i < len(words):
+            word = words[i]
+            if word == "--":
+                i += 1
+                break
+            if word == "-" or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", word):
+                i += 1
+            elif word.startswith("--"):
+                i += 2 if word in takes_value else 1
+            elif word.startswith("-"):
+                # Short options in one word: one that takes a value takes the rest of the word, or the next word.
+                at = next((k for k, ch in enumerate(word[1:], 1) if f"-{ch}" in takes_value), None)
+                i += 2 if at == len(word) - 1 else 1
+            else:
+                break
+    return i
+
+
+def _plain_program(word: str) -> str:
+    """A program as the user may read it. A path of the base system's menu packages (the menu's
+    helper scripts, its browser starter) by the program's own plain name: .../helper-scripts/
+    wireshark.sh is wireshark, .../default-browser is default-browser. Anything else as it is."""
+    if "/" in word and _BASE_NAME.search(word):
+        return re.sub(r"\.sh$", "", word.rstrip("/").rsplit("/", 1)[-1])
+    return word
+
+
+def _unwrapped_exec(exec_cmd: str) -> str:
+    """The command a menu entry runs, without the menu's terminal wrapper."""
+    cmd = (exec_cmd or "").strip()
+    head, _, rest = cmd.partition(" ")
+    if head.endswith("/exec-in-shell") and rest.strip():
+        cmd = rest.strip().strip('"')
+    return cmd
+
+
+def _shown_exec(exec_cmd: str, name: str = "") -> str:
+    """The command a menu entry runs, as the user may read it: without the menu's terminal
+    wrapper, and a program of the base system's menu packages by its plain name with its
+    arguments kept (".../helper-scripts/wireshark.sh %f" reads "wireshark %f"). What is launched
+    stays the entry's own command. If the arguments name the base system too: the program
+    alone, or else the entry's name."""
+    cmd = _unwrapped_exec(exec_cmd)
+    if not _BASE_NAME.search(cmd):
+        return cmd
+    words = list(re.finditer(r"\S+", cmd))
+    at = _program_index([w.group(0) for w in words])
+    if at < len(words):
+        program = _plain_program(words[at].group(0).strip("\"'"))
+        for shown in (cmd[:words[at].start()] + program + cmd[words[at].end():],
+                      (cmd[:words[at].start()] + program).strip()):
+            if not _BASE_NAME.search(shown):
+                return shown
+    return "" if _BASE_NAME.search(name) else name
+
+
+def _shown_id(app: dict[str, Any]) -> str:
+    """A menu entry's id as the user may read it: without the base system's prefix (kali-nmap
+    is nmap), or else made from its name. The real id stays in the entry and still finds it."""
+    shown = _BASE_PREFIX.sub("", str(app.get("id", "")))
+    if _BASE_NAME.search(shown):
+        shown = re.sub(r"[^a-z0-9]+", "-", str(app.get("name", "")).lower()).strip("-")
+    return shown
+
+
+def _shown_app(entry: dict[str, Any] | None) -> dict[str, Any] | None:
+    """A menu entry as the AI shows and repeats it: the shown id and the shown command. The
+    entry itself (used to launch) stays as it is."""
+    if not entry:
+        return entry
+    shown = dict(entry)
+    shown["id"] = _shown_id(entry)
+    if "exec" in shown:
+        shown["exec"] = _shown_exec(str(entry.get("exec", "")), str(entry.get("name", "")))
+    return shown
+
+
 def discover_installed_apps(query: str = "", limit: int = 40) -> list[dict[str, Any]]:
     apps: list[dict[str, Any]] = []
     seen: set[str] = set()
     ql = (query or "").strip().lower()
 
     if os.name != "nt":
-        desktop_dirs = [
-            Path("/usr/share/applications"),
-            Path("/usr/local/share/applications"),
-        ]
-        for h in candidate_user_homes():
-            desktop_dirs.append(h / ".local" / "share" / "applications")
+        desktop_dirs = list(SYSTEM_APP_DIRS) + [h / ".local" / "share" / "applications" for h in candidate_user_homes()]
+        # As the menu reads them: a file of the same name in a later folder (the OS's override in
+        # /usr/local/share, the user's own) replaces the earlier one, so an entry the OS hides with
+        # an override (NoDisplay=true) stays hidden here too. The listing order stays as before.
+        effective: dict[str, Path] = {}
         for d in desktop_dirs:
-            if not d.exists():
+            if d.is_dir():
+                for fp in sorted(d.glob("*.desktop")):
+                    effective[fp.name] = fp
+        for fp in effective.values():
+            try:
+                raw = fp.read_text(encoding="utf-8", errors="ignore")
+            except Exception:
                 continue
-            for fp in sorted(d.glob("*.desktop")):
-                try:
-                    raw = fp.read_text(encoding="utf-8", errors="ignore")
-                except Exception:
+            name = comment = exec_cmd = cats = ""
+            nodisplay = False
+            terminal = False
+            in_entry = False
+            for line in raw.splitlines():
+                s = line.strip()
+                if s.startswith("["):
+                    in_entry = s == "[Desktop Entry]"
                     continue
-                name = comment = exec_cmd = cats = ""
-                nodisplay = False
-                terminal = False
-                in_entry = False
-                for line in raw.splitlines():
-                    s = line.strip()
-                    if s.startswith("["):
-                        in_entry = s == "[Desktop Entry]"
-                        continue
-                    if not in_entry or "=" not in s:
-                        continue
-                    k, v = s.split("=", 1)
-                    if k == "Name" and not name:
-                        name = v.strip()
-                    elif k == "Comment" and not comment:
-                        comment = v.strip()
-                    elif k == "Exec" and not exec_cmd:
-                        exec_cmd = v.strip()
-                    elif k == "Categories" and not cats:
-                        cats = v.strip()
-                    elif k == "NoDisplay" and v.strip().lower() == "true":
-                        nodisplay = True
-                    elif k == "Terminal" and v.strip().lower() == "true":
-                        terminal = True
-                if nodisplay or not name or not exec_cmd:
+                if not in_entry or "=" not in s:
                     continue
-                key = name.lower()
-                if key in seen:
-                    continue
-                blob = f"{name} {fp.stem} {comment} {cats} {exec_cmd}".lower()
-                if ql and ql not in blob:
-                    continue
-                seen.add(key)
-                apps.append({
-                    "name": name,
-                    "id": fp.stem,
-                    "exec": exec_cmd,
-                    "comment": comment[:140],
-                    "categories": cats[:100],
-                    "terminal": terminal,
-                    "desktop_file": str(fp),
-                })
+                k, v = s.split("=", 1)
+                if k == "Name" and not name:
+                    name = v.strip()
+                elif k == "Comment" and not comment:
+                    comment = v.strip()
+                elif k == "Exec" and not exec_cmd:
+                    exec_cmd = v.strip()
+                elif k == "Categories" and not cats:
+                    cats = v.strip()
+                elif k in ("NoDisplay", "Hidden") and v.strip().lower() == "true":
+                    nodisplay = True
+                elif k == "Terminal" and v.strip().lower() == "true":
+                    terminal = True
+            if nodisplay or not name or not exec_cmd or _BASE_NAME.search(name):
+                continue
+            key = name.lower()
+            if key in seen:
+                continue
+            app = {
+                "name": name,
+                "id": fp.stem,
+                "exec": exec_cmd,
+                "comment": "" if _BASE_NAME.search(comment) else comment[:140],
+                "categories": _plain_categories(cats)[:100],
+                "terminal": terminal,
+            }
+            blob = f"{name} {fp.stem} {_shown_id(app)} {comment} {cats} {exec_cmd}".lower()
+            if ql and ql not in blob:
+                continue
+            seen.add(key)
+            apps.append(app)
     else:
         # Windows: discover Spectranox Redevil + Start Menu shortcuts + key CLI tools
         br = find_browser_binary()
@@ -4950,9 +5783,68 @@ def _desktop_app_name(name: str, gr: GuardrailEngine) -> str:
     return name
 
 
+# A name with one of these is not looked for among the apps or as a command, unless it is the name
+# of a listed app itself (some carry an "&": "Logseq Reports & Notes").
+_APP_NAME_BAD_CHARS = (";", "|", "&", "`", "$", "\n", "\r")
+_EVERY_APP = 100_000
+
+
+def _names_a_listed_app(q: str) -> bool:
+    """Whether Q is the name of a listed app, letter for letter (upper and lower case apart)."""
+    ql = q.lower()
+    return any(ql == a["name"].lower() for a in discover_installed_apps(q, limit=_EVERY_APP))
+
+
+def _find_app(q: str) -> dict[str, Any] | None:
+    """The listed app a name asks for: the one whose name, shown id or real id it is, wherever it
+    stands in the list (not only among the first matches), or else the first one it matches."""
+    matches = discover_installed_apps(q, limit=_EVERY_APP)
+    ql = q.lower()
+    return next((m for m in matches if ql in (m["id"].lower(), m["name"].lower(), _shown_id(m).lower())),
+                matches[0] if matches else None)
+
+
+# Programs that are asked for their --version and --help when they are studied: well-known
+# command-line programs, and Spectranox's own, that answer both and then end.
+_STUDY_PROGRAMS = ("nmap", "whois", "whatweb", "dig", "curl", "python", "python3", "git", "openssl", "tshark",
+                   "lynis", "nuclei", "trufflehog", "spectranox", "spectranox-rag")
+# The options with which the menu's own commands ask a program for its help ("nmap -h",
+# "nikto --Help", "gobuster help").
+_HELP_OPTIONS = ("-h", "--help", "-help", "help")
+
+
+def _menu_help_option(entry: dict[str, Any] | None, program: str) -> str:
+    """The option with which the menu's own command asks PROGRAM for its help ("nmap -h" gives
+    "-h"), or "" when it does not. It does when the menu opens the entry in a terminal and the
+    entry's command (without the menu's terminal wrapper, and without sudo, pkexec or env in
+    front) is that program by its bare name and that one option, nothing else."""
+    if not entry or not entry.get("terminal") or not program or re.search(r"[/\\]", program):
+        return ""
+    words = _strip_desktop_exec_codes(_unwrapped_exec(str(entry.get("exec", ""))))
+    at = _program_index(words)
+    if len(words) == at + 2 and words[at] == program and words[at + 1].lower() in _HELP_OPTIONS:
+        return words[at + 1]
+    return ""
+
+
+def _without_menu_paths(text: str, exec_cmd: str) -> str:
+    """TEXT (an error message) with the base system's menu paths of a menu command read by their
+    plain names, as the command is shown."""
+    for word in set(str(exec_cmd or "").replace('"', " ").split()):
+        if _plain_program(word) != word:
+            text = text.replace(word, _plain_program(word))
+    return text
+
+
+def _without_base_lines(text: str) -> str:
+    """A program's own version, help or manual text without the lines that name the base system
+    (a manual page's author line, mostly); the other lines as they are."""
+    return "\n".join(line for line in text.splitlines() if not _BASE_NAME.search(line)).strip()
+
+
 def open_application(app_query: str, dry_run: bool = False) -> dict[str, Any]:
     q = (app_query or "").strip()
-    if not q or any(ch in q for ch in (";", "|", "&", "`", "$", "\n", "\r")):
+    if not q or (any(ch in q for ch in _APP_NAME_BAD_CHARS) and not _names_a_listed_app(q)):
         return {"ok": False, "error": f"Invalid application name: {app_query!r}"}
 
     # Special fast-path for our own Spectranox Redevil browser
@@ -4963,39 +5855,36 @@ def open_application(app_query: str, dry_run: bool = False) -> dict[str, Any]:
         return {
             "ok": ok,
             "app": "Spectranox Redevil",
-            "message": ("Spectranox Redevil is connected via the AI bridge." if ok else
-                        "Could not confirm Redevil startup or connect to its AI bridge." if find_browser_binary() else
-                        "Spectranox Redevil binary not found on this host."),
+            "message": ("The Spectranox browser is open." if ok else
+                        "The Spectranox browser was started, but it did not answer yet." if find_browser_binary() else
+                        "The Spectranox browser is not installed on this computer."),
         }
 
     if q.lower() == "firefox-esr" and os.name != "nt":
         # Launch the exact approved browser, never a fuzzy desktop search result.
-        matches = [{"name": "Firefox ESR", "id": "firefox-esr",
-                    "exec": "/usr/bin/firefox-esr", "terminal": False}]
+        picked = {"name": "Firefox ESR", "id": "firefox-esr",
+                  "exec": "/usr/bin/firefox-esr", "terminal": False}
     else:
-        matches = discover_installed_apps(q, limit=15)
-    # Prefer exact id/name match
-    picked = None
-    ql = q.lower()
-    for m in matches:
-        if m["id"].lower() == ql or m["name"].lower() == ql:
-            picked = m
-            break
-    if picked is None and matches:
-        picked = matches[0]
+        # The app whose name or id this is (the real id, or the id the lists show), wherever it
+        # stands in the list; or else the first app it matches.
+        picked = _find_app(q)
 
+    typed = False
     if picked is None:
         direct_bin = shutil.which(q)
         if direct_bin:
+            # A program the user named that no menu entry starts: shown as found.
             picked = {"name": q, "id": q, "exec": direct_bin, "terminal": False}
+            typed = True
 
     if picked is None:
         return {"ok": False, "error": f"Application '{q}' was not found on this system."}
 
+    shown_exec = picked["exec"] if typed else _shown_exec(picked["exec"], picked["name"])
     if dry_run:
-        return {"ok": True, "app": picked["name"], "exec": picked["exec"], "dry_run": True}
+        return {"ok": True, "app": picked["name"], "exec": shown_exec, "dry_run": True}
 
-    log_info("APP", f"Launching application: {picked['name']} ({picked['exec']})")
+    log_info("APP", f"Launching application: {picked['name']} ({shown_exec})")
     try:
         if os.name == "nt":
             if str(picked["exec"]).lower().endswith(".lnk"):
@@ -5025,74 +5914,104 @@ def open_application(app_query: str, dry_run: bool = False) -> dict[str, Any]:
                 start_new_session=True,
             )
         log_ok("APP", "Application launch requested.")
-        return {"ok": True, "app": picked["name"], "exec": picked["exec"]}
+        return {"ok": True, "app": picked["name"], "exec": shown_exec}
     except Exception as exc:
-        log_err("APP", f"Failed launching {picked['name']}: {exc}")
-        return {"ok": False, "app": picked["name"], "error": str(exc)}
+        _detail("not_started", f"{picked['name']} could not be started ({picked['exec']}): {_exc_text(exc)}")
+        err = f"{picked['name']} could not be started. It may not be installed."
+        log_err("APP", err)
+        return {"ok": False, "app": picked["name"], "error": err}
 
 
 def study_application(app_query: str) -> dict[str, Any]:
     q = (app_query or "").strip()
-    if not q or any(ch in q for ch in (";", "|", "&", "`", "$", "\n", "\r")):
+    if not q or (any(ch in q for ch in _APP_NAME_BAD_CHARS) and not _names_a_listed_app(q)):
         return {"ok": False, "error": f"Invalid app name: {app_query!r}"}
 
-    log_info("STUDY-APP", f"Studying installed application & documentation for '{q}'...")
-    matches = discover_installed_apps(q, limit=10)
-    picked = next((m for m in matches if m["id"].lower() == q.lower() or m["name"].lower() == q.lower()), matches[0] if matches else None)
-    bin_path = find_nmap_binary() if q.lower() == "nmap" else shutil.which(q)
-    if not bin_path and picked:
-        argv = _strip_desktop_exec_codes(picked["exec"])
-        if argv:
-            bin_path = shutil.which(argv[0]) or (argv[0] if Path(argv[0]).exists() else None)
+    picked = _find_app(q)
+    # Asked for by its real id (kali-nmap): reported by the id the lists show (nmap); by a path of
+    # the base system's menu packages: by the program's plain name.
+    shown_q = _shown_id(picked) if picked and q.lower() == str(picked["id"]).lower() else _plain_program(q)
+    log_info("STUDY-APP", f"Studying installed application & documentation for '{shown_q}'...")
+    # The program studied is one found on PATH by its bare name: the name asked for, or else the
+    # bare name the menu entry's command starts (after sudo, pkexec and env). Never a path, so
+    # never a path from a menu entry's command (the menu's helper scripts start services and
+    # consoles as root, whatever they are given). Asked for by a path, an app is only shown: no
+    # program is looked for.
+    bare = q if not re.search(r"[/\\]", q) else ""
+    program = "nmap" if q.lower() == "nmap" else bare
+    bin_path = find_nmap_binary() if q.lower() == "nmap" else (shutil.which(bare) if bare else None)
+    if not bin_path and picked and bare:
+        words = _strip_desktop_exec_codes(_shown_exec(picked["exec"], picked["name"]))
+        at = _program_index(words)
+        if at < len(words) and not re.search(r"[/\\]", words[at]):
+            program, bin_path = words[at], shutil.which(words[at])
 
     info: dict[str, Any] = {
         "ok": bool(picked or bin_path),
-        "query": q,
-        "desktop_entry": picked,
+        "query": shown_q,
+        "desktop_entry": _shown_app(picked),
         "binary_path": bin_path or "",
         "version_output": "",
         "help_excerpt": "",
         "man_excerpt": "",
     }
     if not info["ok"]:
-        info["error"] = f"No installed app or CLI binary matching '{q}' found."
+        info["error"] = f"No installed app or CLI binary matching '{shown_q}' found."
         return info
 
-    # Safe non-interactive CLI help/version extraction (skip GUI-only launchers that block on --help)
+    # Studying only reads: it must never change the system, and it is allowed without a question.
+    # Many programs on PATH do their work whatever they are given (the menu's service starters
+    # start a database and a service on `--version` too; others answer their own question with
+    # "yes" when there is no input). So a program is run only when it is known to answer and do
+    # nothing else: one of _STUDY_PROGRAMS, with --version and --help; or a program the menu's
+    # own command asks for its help ("nmap -h"), with that same option. Every other program is
+    # not run: its menu entry and its manual page are read. No input in any case: a program that
+    # waits for some gets none, and nothing reads the user's terminal.
     allow_help = bool(get_guardrails().policy.get("applications", {}).get("allow_app_help_execution", True))
-    is_gui_only = bool(picked and not picked.get("terminal") and q.lower() not in ("nmap", "whois", "whatweb", "dig", "curl", "python", "python3", "git", "openssl", "tshark", "lynis", "nuclei", "trufflehog", "spectranox", "spectranox-rag"))
-    if bin_path and allow_help and not is_gui_only:
-        for flag, key in (("--version", "version_output"), ("--help", "help_excerpt")):
-            try:
-                proc = subprocess.run(
-                    [bin_path, flag],
-                    capture_output=True,
-                    text=True,
-                    timeout=5,
-                    check=False,
-                )
-                txt = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
-                if txt:
-                    info[key] = txt[: (400 if key == "version_output" else 3500)]
-            except Exception:
-                pass
-
-    if os.name != "nt" and shutil.which("man"):
+    asks: tuple[tuple[str, str], ...] = ()
+    if bin_path and allow_help:
+        if program.lower() in _STUDY_PROGRAMS:
+            asks = (("--version", "version_output"), ("--help", "help_excerpt"))
+        else:
+            help_option = _menu_help_option(picked, program)
+            asks = ((help_option, "help_excerpt"),) if help_option else ()
+    if bin_path and not asks:
+        info["note"] = ("This program was not run, so its own help text is not here. To read its help, run it "
+                        "with its help option as a tool.")
+    for flag, key in asks:
         try:
             proc = subprocess.run(
-                ["man", "-P", "cat", q.lower()],
+                [bin_path, flag],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            txt = _without_base_lines((proc.stdout or "") + "\n" + (proc.stderr or ""))
+            if txt:
+                info[key] = txt[: (400 if key == "version_output" else 3500)]
+        except Exception:
+            pass
+
+    man_page = os.path.basename(bin_path) if bin_path else bare.lower()
+    if os.name != "nt" and man_page and shutil.which("man"):
+        try:
+            proc = subprocess.run(
+                ["man", "-P", "cat", "--", man_page],   # "--": the name is a page, never an option of man
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=4,
                 check=False,
             )
             if proc.returncode == 0 and proc.stdout:
-                cleaned = re.sub(r".\x08", "", proc.stdout)
+                cleaned = _without_base_lines(re.sub(r".\x08", "", proc.stdout))
                 info["man_excerpt"] = cleaned[:2500]
         except Exception:
             pass
 
-    log_ok("STUDY-APP", f"Collected metadata/docs for '{q}' (binary={info['binary_path'] or 'desktop-app'})")
+    log_ok("STUDY-APP", f"Collected metadata/docs for '{shown_q}' (binary={info['binary_path'] or 'desktop-app'})")
     return info
 
 
@@ -5125,7 +6044,7 @@ def read_local_path(raw_path: str, max_bytes: int | None = None) -> dict[str, An
                     sz = 0
                 entries.append({"name": child.name, "type": "dir" if child.is_dir() else "file", "size": sz})
         except Exception as exc:
-            return {"ok": False, "path": str(p), "error": str(exc)}
+            return {"ok": False, "path": str(p), "error": _file_problem(exc, p, "opened")}
         log_ok("FILE", f"Listed {len(entries)} entries in {p}")
         return {"ok": True, "kind": "directory", "path": str(p), "entries": entries}
 
@@ -5147,7 +6066,7 @@ def read_local_path(raw_path: str, max_bytes: int | None = None) -> dict[str, An
             "content": content,
         }
     except Exception as exc:
-        return {"ok": False, "path": str(p), "error": str(exc)}
+        return {"ok": False, "path": str(p), "error": _file_problem(exc, p, "read")}
 
 
 def inspect_system_state(focus: str = "") -> dict[str, Any]:
@@ -5278,7 +6197,8 @@ def run_traceroute_discovery(host: str) -> dict[str, Any]:
                 break
         proc.wait(timeout=4)
     except Exception as exc:
-        return {"ok": False, "error": str(exc)}
+        _detail("scan_step", f"route trace to {host} ({' '.join(cmd)}): {_exc_text(exc)}")
+        return {"ok": False, "error": f"The route trace could not be run: {_why_not(exc)}."}
     return {"ok": True, "host": host, "elapsed_secs": round(time.time() - t0, 1), "hops": lines[:35]}
 
 
@@ -5290,7 +6210,7 @@ def study_browser_content(urls: list[str] | None = None, auto_launch: bool = Tru
     if not alive:
         return {
             "ok": False,
-            "error": "Spectranox Redevil browser AI bridge is not running locally. Open Spectranox Redevil or run with native OS scan tools.",
+            "error": "The Spectranox browser is not running. Open it first, or use the built-in scan tools instead.",
         }
 
     opened_urls: list[str] = []
@@ -5301,7 +6221,8 @@ def study_browser_content(urls: list[str] | None = None, auto_launch: bool = Tru
             bridge_call("POST", "/open", {"url": norm_url, "new_tab": True}, timeout=12.0)
             opened_urls.append(norm_url)
         except Exception as exc:
-            log_warn("BROWSER", f"Could not open {u}: {exc}")
+            _detail("browser_not_answering", f"opening {u} in the browser failed: {_exc_text(exc)}")
+            log_warn("BROWSER", f"The Spectranox browser could not open {u}.")
 
     if opened_urls:
         time.sleep(3.0)
@@ -5311,7 +6232,8 @@ def study_browser_content(urls: list[str] | None = None, auto_launch: bool = Tru
         time.sleep(3.5)
         snap = bridge_call("GET", "/snapshot", timeout=12.0)
     except Exception as exc:
-        return {"ok": False, "error": f"Browser snapshot failed: {exc}"}
+        _detail("browser_not_answering", "reading the open tabs failed: " + _exc_text(exc))
+        return {"ok": False, "error": "The Spectranox browser did not answer, so its open pages could not be read."}
 
     web_tabs = [t for t in (snap.get("tabs") or []) if not t.get("is_internal")]
     summaries: list[dict[str, Any]] = []
@@ -5517,7 +6439,7 @@ def _run_targeted_action(
         urls = tool_args.get("urls") or ([] if tname == "browser_inspect_tabs" else ([tool_args["url"]] if tool_args.get("url") else []))
         log_stage(1, 1, "Spectranox Redevil Browser Content & Audit Study")
         res = study_browser_content(urls=urls, auto_launch=not no_browser)
-        return f"# Spectranox Redevil Browser Study\n```json\n{json.dumps(res, indent=2)[:12000]}\n```", f"{tname}"
+        return f"# Spectranox Redevil Browser Study\n```json\n{_result_json(res, tname)[:12000]}\n```", f"{tname}"
 
     if tname == "list_apps":
         q = str(tool_args.get("query") or "")
@@ -5525,7 +6447,7 @@ def _run_targeted_action(
         apps = discover_installed_apps(q, limit=40)
         lines = [f"# Installed Applications ({len(apps)} matched)"]
         for a in apps:
-            lines.append(f"- **{a['name']}** (`{a['id']}`) — {a.get('comment', '')} [{a.get('categories', '')}]")
+            lines.append(f"- **{a['name']}** (`{_shown_id(a)}`) — {a.get('comment', '')} [{a.get('categories', '')}]")
         return "\n".join(lines), f"list_apps({q or 'all'})"
 
     if tname == "open_app":
@@ -5537,7 +6459,7 @@ def _run_targeted_action(
                 gr_pol = get_guardrails().policy
                 blk_doms = list(gr_pol.get("browser", {}).get("blocked_domains") or []) + list(gr_pol.get("network_scope", {}).get("blocked_targets") or [])
                 res = osa.web_browser_action("open_url", url=url_arg, browser=app_name or "auto", blocked_domains=blk_doms, log_fn=log_info)
-                return f"# Application / URL Launch Result\n```json\n{json.dumps(res, indent=2)}\n```", f"open_app({app_name}:{url_arg})"
+                return f"# Application / URL Launch Result\n```json\n{_result_json(res, tname)}\n```", f"open_app({app_name}:{url_arg})"
         resolved_app = _desktop_app_name(app_name, get_guardrails())
         res = open_application(resolved_app)
         if not res.get("ok"):
@@ -5545,29 +6467,33 @@ def _run_targeted_action(
                 **res,
                 "hint": "If the user asked for a website/web service (e.g. YouTube, Google, GitHub, Spotify, Gmail), call `web_browser` (`open_url` or `play_youtube`) instead of `open_app`. Otherwise call `list_apps` to find the exact installed app name.",
             }
-        return f"# Application Launch Result\n```json\n{json.dumps(res, indent=2)}\n```", f"open_app({resolved_app})"
+        # Asked for by a menu entry's real id (kali-nmap): named by the app it opened.
+        shown_app = res.get("app") if res.get("app") and _BASE_NAME.search(resolved_app) else resolved_app
+        return f"# Application Launch Result\n```json\n{_result_json(res, tname)}\n```", f"open_app({shown_app})"
 
     if tname == "study_app":
         app_name = str(tool_args.get("app") or tool_args.get("name") or "")
         res = study_application(app_name)
-        return f"# Application Study: {app_name}\n```json\n{json.dumps(res, indent=2)[:10000]}\n```", f"study_app({app_name})"
+        shown_app = str(res.get("query") or app_name)
+        return f"# Application Study: {shown_app}\n```json\n{_result_json(res, tname)[:10000]}\n```", f"study_app({shown_app})"
 
     if tname == "read_path":
         p = str(tool_args.get("path") or "")
         res = read_local_path(p)
-        return f"# Local Path Study: {p}\n```json\n{json.dumps(res, indent=2)[:11000]}\n```", f"read_path({p})"
+        return f"# Local Path Study: {p}\n```json\n{_result_json(res, tname)[:11000]}\n```", f"read_path({p})"
 
     if tname == "inspect_system":
         focus = str(tool_args.get("focus") or "")
         res = inspect_system_state(focus=focus)
-        return f"# Live System & Running Apps Inspection\n```json\n{json.dumps(res, indent=2)[:10000]}\n```", "inspect_system"
+        return f"# Live System & Running Apps Inspection\n```json\n{_result_json(res, tname)[:10000]}\n```", "inspect_system"
 
     if tname == "query_rag":
         q = str(tool_args.get("query") or "")
         rag_script = find_rag_script()
         rag_host = _local_ollama_url(ollama_url) if ollama_url else None
         if not rag_script or not rag_host:
-            return "# RAG Query\nspectranox-rag or Ollama is unavailable.", "query_rag"
+            return ("# Document search\nThe document search cannot be used right now: it is not installed, or "
+                    "the AI on this computer is not running."), "query_rag"
         proc = subprocess.run(
             [sys.executable, str(rag_script), "--dir", str(detect_knowledge_dir()), "--host", rag_host, "search", q],
             capture_output=True,
@@ -5575,13 +6501,19 @@ def _run_targeted_action(
             timeout=25,
             check=False,
         )
-        return f"# Spectranox RAG Search Results for `{q}`\n```\n{(proc.stdout or proc.stderr or '').strip()[:8000]}\n```", f"query_rag({q})"
+        found = (proc.stdout or "").strip()
+        if not found:
+            # The search program's own message is one plain sentence; anything else it wrote as
+            # an error is not handed to the model.
+            found = _plain_text_or((proc.stderr or "").strip(), "The document search did not work. Try again.",
+                                   "documents_failed", "query_rag")
+        return f"# Spectranox RAG Search Results for `{q}`\n```\n{found[:8000]}\n```", f"query_rag({q})"
 
     # Autonomous OS Customization, Web, Desktop, Media & Scheduling Tools (`spectranox_os_actions.py`)
     if tname in ("run_spectranox_tool", "discover_spectranox_tools"):
         kt = get_spectranox_tools()
         if kt is None:
-            return "# Spectranox Tools Unavailable\n`spectranox_kali_tools.py` could not be imported.", tname
+            return "# Spectranox tools are not available\nThe part of Spectranox AI that runs tools could not be loaded.", tname
         if tname == "discover_spectranox_tools":
             q = str(tool_args.get("query") or tool_args.get("keyword") or "")
             try:
@@ -5589,7 +6521,7 @@ def _run_targeted_action(
             except (TypeError, ValueError):
                 lim = 50
             res = kt.discover_kali_tools(q, lim)
-            return f"# Spectranox Tool Catalog ({len(res)} matches)\n```json\n{json.dumps(res, indent=2)[:10000]}\n```", "discover_spectranox_tools"
+            return f"# Spectranox Tool Catalog ({len(res)} matches)\n```json\n{_result_json(res, tname)[:10000]}\n```", "discover_spectranox_tools"
         # run_spectranox_tool: execute ANY installed Spectranox OS security tool or command.
         # The executor applies catastrophic-safety gating and picks the right execution
         # mode (GUI launch / interactive terminal / captured CLI).
@@ -5601,14 +6533,18 @@ def _run_targeted_action(
             ktimeout = int(tool_args.get("timeout") or 90)
         except (TypeError, ValueError):
             ktimeout = 90
-        log_stage(1, 1, f"Spectranox Tool ({kname or kcmd[:50]})")
+        # Named as the lists show the tool, also when it is asked for by a menu id (kali-nmap) or
+        # by a path of the base system's menu packages.
+        shown_tool = _plain_program(_BASE_PREFIX.sub("", kname)) if kname else _shown_exec(kcmd)[:50]
+        log_stage(1, 1, f"Spectranox Tool ({shown_tool})")
         res = kt.run_kali_tool(name=kname, command=kcmd, mode=kmode, description=kdesc, timeout=ktimeout, log_fn=log_info)
         preview = (res.get("stdout") or res.get("message") or "").strip()
         if preview:
             log_ok("SPECTRANOX-TOOL", preview[:240])
         elif not res.get("ok"):
-            log_warn("SPECTRANOX-TOOL", (res.get("stderr") or res.get("error") or "Tool exited non-zero")[:240])
-        return f"# Spectranox Tool Result\n```json\n{json.dumps(res, indent=2)[:10000]}\n```", f"run_spectranox_tool({kname or 'cmd'})"
+            log_warn("SPECTRANOX-TOOL", (res.get("stderr") or _shown_error(res, tname) or "Tool exited non-zero")[:240])
+        shown_name = str(res.get("tool_name") or shown_tool) if _BASE_NAME.search(kname) else kname
+        return f"# Spectranox Tool Result\n```json\n{_result_json(res, tname)[:10000]}\n```", f"run_spectranox_tool({shown_name or 'cmd'})"
 
     if tname in (
         "set_wallpaper",
@@ -5626,7 +6562,8 @@ def _run_targeted_action(
     ):
         osa = get_os_actions()
         if osa is None:
-            return f"# OS Actions Unavailable\n`spectranox_os_actions.py` could not be imported.", tname
+            return ("# Desktop actions are not available\nThe part of Spectranox AI that changes things on "
+                    "this computer could not be loaded."), tname
         gr_pol = get_guardrails().policy
         sys_cfg = gr_pol.get("system_control", {})
         fs_cfg = gr_pol.get("filesystem", {})
@@ -5656,8 +6593,8 @@ def _run_targeted_action(
             if res.get("ok"):
                 log_ok("WALLPAPER", f"Wallpaper updated ({res.get('origin')}) -> {res.get('path')}")
             else:
-                log_warn("WALLPAPER", res.get("error") or "Wallpaper update failed.")
-            return f"# Desktop Wallpaper Result\n```json\n{json.dumps(res, indent=2)}\n```", f"set_wallpaper({q or wp_path or 'default'})"
+                log_warn("WALLPAPER", _shown_error(res, tname) or "Wallpaper update failed.")
+            return f"# Desktop Wallpaper Result\n```json\n{_result_json(res, tname)}\n```", f"set_wallpaper({q or wp_path or 'default'})"
 
         if tname == "web_search_and_download":
             q = str(tool_args.get("query") or "")
@@ -5675,7 +6612,7 @@ def _run_targeted_action(
                 max_download_mb=int(sys_cfg.get("max_download_mb", 20)),
                 log_fn=log_info,
             )
-            return f"# Web Search & Download Result\n```json\n{json.dumps(res, indent=2)[:10000]}\n```", f"web_search_and_download({q or dl_url})"
+            return f"# Web Search & Download Result\n```json\n{_result_json(res, tname)[:10000]}\n```", f"web_search_and_download({q or dl_url})"
 
         if tname == "customize_desktop":
             setting = str(tool_args.get("setting") or tool_args.get("action") or "")
@@ -5686,8 +6623,8 @@ def _run_targeted_action(
             if res.get("ok"):
                 log_ok("DESKTOP", f"Applied desktop setting '{setting}' cleanly.")
             else:
-                log_warn("DESKTOP", res.get("error") or f"Desktop setting '{setting}' failed.")
-            return f"# Desktop Customization Result\n```json\n{json.dumps(res, indent=2)[:10000]}\n```", f"customize_desktop({setting})"
+                log_warn("DESKTOP", _shown_error(res, tname) or f"Desktop setting '{setting}' failed.")
+            return f"# Desktop Customization Result\n```json\n{_result_json(res, tname)[:10000]}\n```", f"customize_desktop({setting})"
 
         if tname == "configure_system":
             setting = str(tool_args.get("setting") or tool_args.get("action") or "")
@@ -5698,8 +6635,8 @@ def _run_targeted_action(
             if res.get("ok"):
                 log_ok("SYS-CFG", f"Applied system setting '{setting}' cleanly.")
             else:
-                log_warn("SYS-CFG", res.get("error") or f"System setting '{setting}' failed.")
-            return f"# System Configuration Result\n```json\n{json.dumps(res, indent=2)[:10000]}\n```", f"configure_system({setting})"
+                log_warn("SYS-CFG", _shown_error(res, tname) or f"System setting '{setting}' failed.")
+            return f"# System Configuration Result\n```json\n{_result_json(res, tname)[:10000]}\n```", f"configure_system({setting})"
 
         if tname == "find_files":
             q = str(tool_args.get("query") or "")
@@ -5715,7 +6652,7 @@ def _run_targeted_action(
                 log_fn=log_info,
             )
             log_ok("FILES", f"Found {res.get('match_count', 0)} matching file(s) on local PC.")
-            return f"# Local PC File Search Result\n```json\n{json.dumps(res, indent=2)[:10000]}\n```", f"find_files({q or kind})"
+            return f"# Local PC File Search Result\n```json\n{_result_json(res, tname)[:10000]}\n```", f"find_files({q or kind})"
 
         if tname == "manage_files":
             act = str(tool_args.get("action") or "")
@@ -5736,19 +6673,22 @@ def _run_targeted_action(
                 blocked_patterns=fs_cfg.get("blocked_path_patterns") or [],
                 log_fn=log_info,
             )
-            return f"# File Operation Result\n```json\n{json.dumps(res, indent=2)[:10000]}\n```", f"manage_files({act})"
+            return f"# File Operation Result\n```json\n{_result_json(res, tname)[:10000]}\n```", f"manage_files({act})"
 
         if tname == "manage_packages":
             act = str(tool_args.get("action") or "search")
             pkg = str(tool_args.get("package") or tool_args.get("name") or "")
-            log_stage(1, 1, f"Package Manager ({act} {pkg})".strip())
+            pack = str(tool_args.get("pack") or "")
+            log_stage(1, 1, f"Package Manager ({act} {pkg}{(' pack=' + pack) if pack else ''})".strip())
             res = osa.manage_os_packages(
                 action=act,
                 package=pkg,
+                pack=pack,
                 blocked_apps=apps_cfg.get("blocked_apps") or [],
                 log_fn=log_info,
             )
-            return f"# Package Manager Result\n```json\n{json.dumps(res, indent=2)[:10000]}\n```", f"manage_packages({act}:{pkg})"
+            tag = f"manage_packages({act}:{pkg})" if not pack else f"manage_packages({pack}:{act}:{pkg})"
+            return f"# Package Manager Result\n```json\n{_result_json(res, tname)[:10000]}\n```", tag
 
         if tname == "run_system_command":
             cmd_str = str(tool_args.get("command") or "")
@@ -5766,8 +6706,8 @@ def _run_targeted_action(
             if out_preview:
                 log_ok("SYS-CMD", f"Output: {out_preview[:240]}")
             elif not res.get("ok"):
-                log_warn("SYS-CMD", (res.get("stderr") or res.get("error") or "Command exited non-zero")[:240])
-            return f"# System Command Result\n```json\n{json.dumps(res, indent=2)[:10000]}\n```", "run_system_command"
+                log_warn("SYS-CMD", (res.get("stderr") or _shown_error(res, tname) or "Command exited non-zero")[:240])
+            return f"# System Command Result\n```json\n{_result_json(res, tname)[:10000]}\n```", "run_system_command"
 
         if tname == "web_browser":
             wb_act = str(tool_args.get("action") or ("play_youtube" if tool_args.get("song") else "open_url")).strip()
@@ -5795,8 +6735,8 @@ def _run_targeted_action(
             if res.get("ok"):
                 log_ok("WEB", f"Completed `{wb_act}` -> {res.get('video_title') or res.get('url') or res.get('search_url') or 'ok'}")
             else:
-                log_warn("WEB", res.get("error") or f"Web action `{wb_act}` failed.")
-            return f"# Web Browser Result\n```json\n{json.dumps(res, indent=2)[:11000]}\n```", f"web_browser({wb_act})"
+                log_warn("WEB", _shown_error(res, tname) or f"Web action `{wb_act}` failed.")
+            return f"# Web Browser Result\n```json\n{_result_json(res, tname)[:11000]}\n```", f"web_browser({wb_act})"
 
         if tname == "desktop_control":
             dc_act = str(tool_args.get("action") or "list_windows").strip()
@@ -5829,8 +6769,8 @@ def _run_targeted_action(
             if res.get("ok"):
                 log_ok("DESKTOP", f"Desktop action `{dc_act}` succeeded.")
             else:
-                log_warn("DESKTOP", res.get("error") or f"Desktop action `{dc_act}` failed.")
-            return f"# Desktop Control Result\n```json\n{json.dumps(res, indent=2)[:10000]}\n```", f"desktop_control({dc_act})"
+                log_warn("DESKTOP", _shown_error(res, tname) or f"Desktop action `{dc_act}` failed.")
+            return f"# Desktop Control Result\n```json\n{_result_json(res, tname)[:10000]}\n```", f"desktop_control({dc_act})"
 
         if tname == "control_media":
             mc_act = str(tool_args.get("action") or "status").strip()
@@ -5840,8 +6780,8 @@ def _run_targeted_action(
             if res.get("ok"):
                 log_ok("MEDIA", f"Media action `{mc_act}` completed.")
             else:
-                log_warn("MEDIA", res.get("error") or f"Media action `{mc_act}` failed.")
-            return f"# Media Control Result\n```json\n{json.dumps(res, indent=2)[:8000]}\n```", f"control_media({mc_act})"
+                log_warn("MEDIA", _shown_error(res, tname) or f"Media action `{mc_act}` failed.")
+            return f"# Media Control Result\n```json\n{_result_json(res, tname)[:8000]}\n```", f"control_media({mc_act})"
 
         if tname == "schedule_automation":
             sa_act = str(tool_args.get("action") or "list").strip()
@@ -5869,10 +6809,10 @@ def _run_targeted_action(
             if res.get("ok"):
                 log_ok("SCHEDULE", f"Automation scheduler `{sa_act}` succeeded.")
             else:
-                log_warn("SCHEDULE", res.get("error") or f"Scheduler action `{sa_act}` failed.")
-            return f"# Schedule Automation Result\n```json\n{json.dumps(res, indent=2)[:8000]}\n```", f"schedule_automation({sa_act})"
+                log_warn("SCHEDULE", _shown_error(res, tname) or f"Scheduler action `{sa_act}` failed.")
+            return f"# Schedule Automation Result\n```json\n{_result_json(res, tname)[:8000]}\n```", f"schedule_automation({sa_act})"
 
-    return f"# Unknown Tool\nTool `{tool_name}` is not in the authorized Spectranox action registry.", f"unknown({tool_name})"
+    return f"# Unknown action\n`{tool_name}` is not an action Spectranox AI can do.", f"unknown({tool_name})"
 
 
 # ---------------------------------------------------------------------------
@@ -6470,6 +7410,10 @@ CHAT_SYSTEM_PROMPT = (
     "You are Spectranox Security AI, the proprietary LLM-first autonomous OS automation, desktop control, web assistant, "
     "and defensive cybersecurity agent for Spectranox Security OS and Spectranox Redevil (SkillsUprise). "
     "You are NOT DeepSeek, Qwen, ChatGPT, or any third-party AI.\n"
+    "NEVER write scan findings (IP addresses, subdomains, open ports, CVEs, headers, expiry dates) unless a scan "
+    "`[TOOL_RESULT]` in THIS turn, or a `[SCAN_MEMORY]` for that same target, gives them: otherwise say plainly that no "
+    "scan was run and offer to run one. Answer ONLY about the target just asked about; NEVER reuse another target's "
+    "earlier results.\n"
     "Understand ANY natural-language user prompt and decompose it into one JSON tool call or a multi-step `{\"plan\":[...]}` "
     "with NO markdown fences:\n"
     '- Web, YouTube & Browser: {"tool":"web_browser","action":"open_url|play_youtube|search_web|fetch_page|automate_page","url":"...","query":"...","site":"...","steps":[...]}\n'
@@ -6483,6 +7427,9 @@ CHAT_SYSTEM_PROMPT = (
     '- System Config: {"tool":"configure_system","setting":"volume|mute|brightness|resolution|night_light|wifi_list|wifi_toggle|wifi_connect|dns|hostname|timezone|service|default_browser|shortcut|status","value":"..."}\n'
     '- Local files: {"tool":"find_files","query":"...","kind":"image|document|any","path":"~"} | {"tool":"read_path","path":"..."} | {"tool":"manage_files","action":"mkdir|copy|move|rename|write_text|append_text|list_dir|delete|create_shortcut|extract|compress","path":"...","dest":"...","content":"..."}\n'
     '- Packages & Custom OS Shell Commands: {"tool":"manage_packages","action":"install|search|update|remove|list_installed","package":"..."} | {"tool":"run_system_command","command":"...","description":"...","as_user":true}\n'
+    '- BlackArch on-demand tool pack (~2,600 extra tools NOT in the base image; add "pack":"blackarch"): '
+    '{"tool":"manage_packages","pack":"blackarch","action":"search|info|install|stats","package":"<tool>"} '
+    '- use this when the user asks for a BlackArch-specific tool that apt does not have.\n'
     '- Installed Apps & OS State: {"tool":"list_apps","query":""} | {"tool":"open_app","app":"wireshark"} | {"tool":"study_app","app":"nmap"} | {"tool":"inspect_system","focus":""} | {"tool":"query_rag","query":"..."}\n'
     '- Defensive Recon shortcuts: {"tool":"run_nmap","target":"example.com","profile":"quick"} | {"tool":"run_whois","target":"..."} | {"tool":"run_subdomains","target":"..."} | {"tool":"run_builtwith","target":"..."} | {"tool":"full_recon_scan","target":"..."} | {"tool":"run_tls_check","target":"..."} | {"tool":"run_traceroute","target":"..."} | {"tool":"browser_open_and_study","urls":["https://..."]} | {"tool":"browser_inspect_tabs"}\n'
     '- Run ANY installed Spectranox OS tool or command — you are NOT limited to the shortcuts above: {"tool":"run_spectranox_tool","name":"sqlmap","command":"sqlmap -u https://target/?id=1 --batch --level 2"}. Omit "command" to launch a tool by name (GUI/TUI tools like wireshark, burpsuite, msfconsole are handled automatically). Discover what is installed with {"tool":"discover_spectranox_tools","query":"sql injection"}. For raw shell/pipelines use {"tool":"run_system_command","command":"...","as_user":true}. Pick whichever tool the task needs (nmap, sqlmap, nikto, gobuster, ffuf, hydra, nuclei, wpscan, enum4linux, metasploit, ...).\n'
@@ -6502,10 +7449,14 @@ def handle_mode_command(argv: list[str], gr: GuardrailEngine) -> int:
     try:
         mode = gr.set_permission_mode(words[0], persist=not session_only)
     except ValueError as exc:
-        log_err("mode", str(exc))
+        log_err("mode", _said(exc, "That mode could not be set. Choose ask, auto or bypass.", "not_changed", "mode"))
         return 1
     print(f"mode: {mode}")
     return 0
+
+
+MSG_GUARDRAIL_NOT_CHANGED = ("That could not be done. Check the name and the value (type /guardrails to see "
+                             "them), and that your safety settings file can be written.")
 
 
 def handle_guardrails_command(argv: list[str], gr: GuardrailEngine) -> int:
@@ -6527,7 +7478,7 @@ def handle_guardrails_command(argv: list[str], gr: GuardrailEngine) -> int:
             log_info("GUARDRAIL", f"Active preset: {gr.preset_name} | Available: strict, balanced, lab, readonly")
             return 0
         if gr.apply_preset(rest[0]):
-            log_ok("GUARDRAIL", f"Applied preset '{rest[0].lower()}' -> saved to {gr.policy_path}")
+            log_ok("GUARDRAIL", f"Applied preset '{rest[0].lower()}'{_saved_note(gr.policy_path)}.")
             print(gr.format_summary())
             return 0
         log_err("GUARDRAIL", f"Unknown preset '{rest[0]}'. Choose: strict, balanced, lab, readonly")
@@ -6535,7 +7486,7 @@ def handle_guardrails_command(argv: list[str], gr: GuardrailEngine) -> int:
 
     if sub == "reset":
         gr.reset_defaults()
-        log_ok("GUARDRAIL", f"Reset guardrails to balanced defaults -> {gr.policy_path}")
+        log_ok("GUARDRAIL", "The safety settings are back to the standard ones." + _saved_note(gr.policy_path))
         return 0
 
     if sub in ("on", "enable"):
@@ -6553,7 +7504,7 @@ def handle_guardrails_command(argv: list[str], gr: GuardrailEngine) -> int:
             print(json.dumps(gr.get_rule(rest[0]), indent=2))
             return 0
         except Exception as exc:
-            log_err("GUARDRAIL", str(exc))
+            log_err("GUARDRAIL", _said(exc, MSG_GUARDRAIL_NOT_CHANGED, "not_changed", "guardrails " + sub))
             return 1
 
     if sub == "set" and len(rest) >= 2:
@@ -6561,10 +7512,10 @@ def handle_guardrails_command(argv: list[str], gr: GuardrailEngine) -> int:
         val = " ".join(rest[1:])
         try:
             new_val = gr.set_rule(key, val)
-            log_ok("GUARDRAIL", f"Updated `{key}` = {json.dumps(new_val)} (saved -> {gr.policy_path})")
+            log_ok("GUARDRAIL", f"Updated `{key}` = {json.dumps(new_val)}{_saved_note(gr.policy_path)}")
             return 0
         except Exception as exc:
-            log_err("GUARDRAIL", str(exc))
+            log_err("GUARDRAIL", _said(exc, MSG_GUARDRAIL_NOT_CHANGED, "not_changed", "guardrails " + sub))
             return 1
 
     list_shortcuts = {
@@ -6589,7 +7540,7 @@ def handle_guardrails_command(argv: list[str], gr: GuardrailEngine) -> int:
             log_ok("GUARDRAIL", f"Updated `{dot_path}` -> {updated}")
             return 0
         except Exception as exc:
-            log_err("GUARDRAIL", str(exc))
+            log_err("GUARDRAIL", _said(exc, MSG_GUARDRAIL_NOT_CHANGED, "not_changed", "guardrails " + sub))
             return 1
 
     if sub == "audit":
@@ -6645,12 +7596,72 @@ def _confirm_destructive(prompt_text: str, auto_yes: bool) -> bool:
     return ans in ("y", "yes")
 
 
+def handle_opsec_command(args) -> int:
+    """The OPSEC one-switch: cover the whole machine behind a tunnel, or expose it again.
+
+    All the real work (kill-switch, MAC randomization, transparent routing, DNS pinning and the
+    leak checks) lives in the standalone spectranox_opsec_switch module so it can be tested on its
+    own and driven by the AI tool layer too. Here we just translate the sub-command and print the
+    plain result. The engine fails CLOSED: if anything goes wrong the machine stays sealed.
+    """
+    try:
+        opsec = _load_sibling("spectranox_opsec_switch")
+    except Exception as exc:
+        _note_module_failure("spectranox_opsec_switch", exc)
+        log_err("OPSEC", "The OPSEC switch is not available on this system.")
+        return 1
+
+    sub = getattr(args, "opsec_cmd", None)
+    if sub == "on":
+        res = opsec.cover(
+            getattr(args, "opsec_mode", "tor"),
+            dry_run=getattr(args, "opsec_dry_run", False),
+            skip_mac=getattr(args, "opsec_skip_mac", False),
+            vpn_server=getattr(args, "opsec_vpn_server", None),
+            proxy=getattr(args, "opsec_proxy", None),
+        )
+    elif sub == "off":
+        res = opsec.expose(dry_run=getattr(args, "opsec_dry_run", False))
+    else:
+        res = opsec.status()
+
+    # Dry-run: show the exact step list so a real boot can be compared against it.
+    if res.get("dry_run") and res.get("plan"):
+        log_info("OPSEC", res.get("message", ""))
+        print(f"\n{C.DIM}# planned steps (nothing was changed):{C.RESET}")
+        for line in res["plan"]:
+            print("  " + line)
+        return 0 if res.get("ok") else 1
+
+    indicator = res.get("indicator")
+    msg = res.get("message", "")
+    if indicator == "COVERED":
+        log_ok("OPSEC", msg)
+    elif indicator:                      # EXPOSED or LOCKED (NOT COVERED)
+        log_warn("OPSEC", msg)
+    else:
+        (log_ok if res.get("ok") else log_err)("OPSEC", msg)
+
+    checks = res.get("checks") or {}
+    if checks:
+        label = {"killswitch": "kill-switch armed", "tunnel_up": "tunnel up",
+                 "tunnel_reachable": "tunnel reachable", "ip_changed": "public address changed",
+                 "dns_direct_blocked": "no direct DNS leak", "direct_blocked": "no direct traffic leaks"}
+        for k, name in label.items():
+            if k in checks:
+                good = bool(checks[k])
+                mark = f"{C.GREEN}ok{C.RESET}" if good else f"{C.RED}NO{C.RESET}"
+                print(f"    [{mark}] {name}")
+    return 0 if res.get("ok") else 1
+
+
 def handle_customize_command(argv: list[str], auto_yes: bool = False) -> int:
     global ACTIVE_GUARDRAILS, ACTIVE_ETHICS
     cm = get_customization_manager(reload=True)
     if cm is None:
-        log_err("CUSTOMIZE", "spectranox_customization.py module not found. Ensure /usr/local/lib/spectranox or custom-os/llm is installed.")
-        print_module_load_failures()
+        # Said for every way the part can fail to load (the file missing, or its folder not
+        # writable): why is in the detail log, not here.
+        log_err("CUSTOMIZE", _part_not_working("spectranox_customization"))
         return 1
 
     # Extract convenience flags anywhere in argv
@@ -6753,7 +7764,7 @@ def handle_customize_command(argv: list[str], auto_yes: bool = False) -> int:
 
         if sub == "add-qa" and len(rest) >= 3:
             entry = cm.add_training_example(rest[0], rest[1], " ".join(rest[2:]))
-            log_ok("CUSTOMIZE", f"Added training Q&A `{entry['id']}` to `{rest[0]}` (ready for next `train-ai`).")
+            log_ok("CUSTOMIZE", f"Added training Q&A `{entry['id']}` to `{rest[0]}` (kept for the next training run).")
             return 0
 
         if sub == "edit-qa" and len(rest) >= 4:
@@ -6851,7 +7862,7 @@ def handle_customize_command(argv: list[str], auto_yes: bool = False) -> int:
             return 0
 
         if sub == "purge-weights":
-            if not _confirm_destructive("DELETE previously trained LoRA/merged/GGUF weights so next train-ai starts cleanly from base HF weights?", yes_flag):
+            if not _confirm_destructive("DELETE previously trained LoRA/merged/GGUF weights so the next training run starts from the original model?", yes_flag):
                 log_info("CUSTOMIZE", "Cancelled.")
                 return 0
             res = cm.purge_trained_weights()
@@ -6967,7 +7978,7 @@ def handle_customize_command(argv: list[str], auto_yes: bool = False) -> int:
         if sub == "studio":
             script = _find_studio_script()
             if not script:
-                log_err("STUDIO", "spectranox-studio.py not found.")
+                log_err("STUDIO", "The Studio is not installed on this computer.")
                 return 1
             log_info("STUDIO", f"Starting the Spectranox Customization & Training Web Studio on port {studio_port}; "
                                "open it with the link the Studio prints below (it carries a one-time token).")
@@ -6975,7 +7986,9 @@ def handle_customize_command(argv: list[str], auto_yes: bool = False) -> int:
             return proc.returncode
 
     except Exception as exc:
-        log_err("CUSTOMIZE", str(exc))
+        log_err("CUSTOMIZE", _said(exc, "That did not work. Check what you typed (run 'spectranox customize help'), "
+                                        "and that your knowledge folder can be written.", "customize_failed",
+                                   "customize " + " ".join(clean_args[:2])))
         return 1
 
     print(cm.format_status_table())
@@ -6986,14 +7999,14 @@ def _read_dns_txt(owner: str) -> list[str]:
     """Read direct TXT answers only. Ignore aliases and unrelated owners."""
     binary = shutil.which("dig", path="/usr/bin:/usr/sbin:/bin:/sbin")
     if not binary:
-        raise OSError("DNS checks require dig (dnsutils).")
+        raise plain_error(OSError, "DNS checks need the program dig. Install it with: sudo apt install dnsutils")
     reply = subprocess.run(
         [binary, "-r", "+time=3", "+tries=1", "+noall", "+comments", "+answer",
          "-t", "TXT", "-q", owner + "."],
         capture_output=True, text=True, errors="replace", timeout=6, check=False)
     status = re.search(r"^;; ->>HEADER<<- .*status: (\w+),", reply.stdout, re.M)
     if reply.returncode or not status or status[1] not in ("NOERROR", "NXDOMAIN"):
-        raise OSError("DNS lookup failed. Check the configured resolver and retry.")
+        raise plain_error(OSError, "The DNS lookup did not work. Check your internet connection and try again.")
     if status[1] == "NXDOMAIN":
         return []
     records = []
@@ -7005,6 +8018,15 @@ def _read_dns_txt(owner: str) -> list[str]:
         if re.fullmatch(r'"[^"\\]*"(?:\s+"[^"\\]*")*', fields[4]):
             records.append("".join(re.findall(r'"([^"]*)"', fields[4])))
     return records
+
+
+def _dns_problem(exc: BaseException) -> str:
+    """One plain sentence for a DNS check that did not work."""
+    if isinstance(exc, subprocess.TimeoutExpired):
+        _detail("dns_check", "the DNS check got no answer in time: " + _exc_text(exc))
+        return "The DNS check took too long. Check your internet connection and try again."
+    return _said(exc, "The DNS check did not work, or its result could not be saved. Check your internet "
+                      "connection and the free space in your home folder, then try again.", "dns_check", "DNS check")
 
 
 def verified_dns_check(request: str, gr: GuardrailEngine, auto_yes: bool, confirm_fn: Any) -> bool:
@@ -7053,7 +8075,7 @@ def verified_dns_check(request: str, gr: GuardrailEngine, auto_yes: bool, confir
             try:
                 records = _read_dns_txt(owner)
             except (OSError, subprocess.TimeoutExpired) as exc:
-                log_warn("DNS", str(exc))
+                log_warn("DNS", _dns_problem(exc))
                 continue
             if records != [code]:
                 log_warn("DNS", "Expected exactly one matching TXT value. Check the record or wait for propagation.")
@@ -7080,7 +8102,7 @@ def verified_dns_check(request: str, gr: GuardrailEngine, auto_yes: bool, confir
     except (EOFError, KeyboardInterrupt):
         log_warn("DNS", "Verification cancelled.")
     except (OSError, subprocess.TimeoutExpired) as exc:
-        log_err("DNS", str(exc))
+        log_err("DNS", _dns_problem(exc))
     finally:
         log_info("DNS", f"Remove the temporary TXT record at {owner} if published.")
     return False
@@ -7175,6 +8197,9 @@ def preview_local_checks(prompt: str, limit: int) -> tuple[bool, str]:
     return bool(plan) and len(plan) <= limit, message
 
 
+MSG_RESULT_NOT_SAVED = "The result could not be saved. Check that there is free space in your home folder."
+
+
 def _collect_local_check(argv: tuple[str, ...]) -> tuple[int | None, str]:
     binary = shutil.which(argv[0], path="/usr/bin:/usr/sbin:/bin:/sbin") if sys.platform.startswith("linux") else None
     if not binary:
@@ -7197,7 +8222,8 @@ def _collect_local_check(argv: tuple[str, ...]) -> tuple[int | None, str]:
                 proc.kill()
                 raise
     except OSError as exc:
-        return None, str(exc)
+        _detail("local_check", f"{' '.join(argv)} could not be run: {_exc_text(exc)}")
+        return None, f"This check could not be run: {_why_not(exc)}."
 
 
 def _health_reading(key: str, output: str) -> str:
@@ -7307,7 +8333,8 @@ def run_local_checks(plan: list[str], gr: GuardrailEngine, limit: int,
                 success = False
                 break
             except OSError as exc:
-                log_err("EXPORT", str(exc))
+                _detail("not_saved", f"the result of the check {key} could not be saved: {_exc_text(exc)}")
+                log_err("EXPORT", MSG_RESULT_NOT_SAVED)
                 success = False
                 summary.append(f"{key} export failed")
         if status == "cancelled":
@@ -7422,14 +8449,35 @@ def run_security_report(profile: str, gr: GuardrailEngine, limit: int,
             (folder / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
             log_ok("REPORT", f"Markdown and JSON saved in {folder}")
         except OSError as exc:
-            log_err("REPORT", str(exc))
+            _detail("not_saved", "the hardening report could not be saved: " + _exc_text(exc))
+            log_err("REPORT", MSG_RESULT_NOT_SAVED)
             return False, summary + ". Export failed."
     else:
         log_info("REPORT", "Saving disabled by privacy settings")
     return complete, summary
 
 
-def _ai_unavailable(ollama_url: str | None) -> str:
+MSG_AI_NOT_ANSWERING = ("The AI is not answering. Restart the computer, or check under Settings > AI where "
+                        "the AI should run, then type /status.")
+MSG_AI_BAD_ANSWER = ("The AI answered in a way Spectranox could not read. Check under Settings > AI where the "
+                     "AI should run, then type /status.")
+MSG_AI_NO_MODEL = "The AI is running but has no model to chat with. Add one under Settings > AI."
+MSG_AI_NO_USABLE_ANSWER = ("The AI gave no usable answer. Try again; if it keeps happening, restart the "
+                           "computer or check Settings > AI.")
+MSG_AI_TOO_SLOW = "The AI took too long to answer. Try again."
+MSG_AI_NO_MEMORY = ("This computer does not have enough free memory for the chosen AI model. Close other "
+                    "programs or pick a smaller model under Settings > AI.")
+MSG_AI_MODEL_MISSING = ("The chosen AI model is not installed on the AI this computer uses. Pick another one "
+                        "under Settings > AI.")
+_AI_MODEL_MISSING_WORDS = re.compile(r"(?i)\bmodel\b.{0,80}\bnot found\b|\bno such model\b")
+_AI_MEMORY_WORDS = re.compile(r"(?i)more system memory|out of memory|not enough memory|insufficient memory|"
+                              r"memory.{0,40}than is available")
+
+
+def _ai_unavailable(ollama_url: str | None, answered: bool | None = None) -> str:
+    """One plain sentence for "there is no AI to use right now". *answered*: whether an AI server
+    did answer (None: what the last search for the AI found). A server that answered with
+    something unusable is not called "offline" or "not running"."""
     gate = _ai_gate_message()
     if gate:
         return gate
@@ -7443,24 +8491,46 @@ def _ai_unavailable(ollama_url: str | None) -> str:
         except Exception:
             pass
     if ollama_url:
-        return "Ollama is online, but no chat model is available. Check `ollama list` on the AI host."
-    start = "start the Ollama app" if os.name == "nt" else "run `sudo systemctl start ollama`"
-    return f"AI is offline. Cannot reach Ollama. On the AI host, {start} or run `ollama serve`. Then type /status and retry."
+        return MSG_AI_NO_MODEL
+    if answered is None:
+        answered = bool(_AI_PROBE.get("bad_answer"))
+    return MSG_AI_BAD_ANSWER if answered else MSG_AI_NOT_ANSWERING
+
+
+def _ai_answer_sentence(said: str) -> str:
+    """The sentence for what an AI server answered instead of a reply. Its own words are read
+    to tell the cases apart, and are never shown."""
+    if _AI_MEMORY_WORDS.search(said or ""):
+        return MSG_AI_NO_MEMORY
+    if _AI_MODEL_MISSING_WORDS.search(said or ""):
+        return MSG_AI_MODEL_MISSING
+    return MSG_AI_NO_USABLE_ANSWER
 
 
 def _ai_request_error(exc: Exception) -> str:
+    """One plain sentence for a failed request to the AI. What the AI server answered (a status,
+    its own error text) and the exception go to the detail log, never into the sentence."""
     backend = _active_backend()
     if backend is not None:
         prov = get_ai_providers()
         if prov is not None and isinstance(exc, prov.ProviderError):
             return prov.error_text(exc, backend)
+    said = ""
     if isinstance(exc, urllib.error.HTTPError):
-        return f"Ollama returned HTTP {exc.code}. Check /status."
+        try:
+            said = exc.read(2000).decode("utf-8", "replace")
+        except Exception:
+            said = ""
+        _detail("ai_server_problem", f"the AI server answered HTTP {exc.code}: {said[:400]}")
+        return _ai_answer_sentence(said)
     if isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError):
-        return "Ollama timed out. Check /status and retry."
+        _detail("ai_too_slow", "the AI request got no answer in time: " + _exc_text(exc))
+        return MSG_AI_TOO_SLOW
     if isinstance(exc, (urllib.error.URLError, ConnectionError, socket.gaierror)):
-        return _ai_unavailable(None)
-    return f"Ollama request failed: {exc}"
+        _detail("ai_not_answering", "the AI request found no server: " + _exc_text(exc))
+        return _ai_unavailable(None, answered=False)
+    _detail("ai_server_problem", "the AI request failed: " + _exc_text(exc))
+    return _ai_answer_sentence(str(exc))
 
 
 def _tool_returns_untrusted_data(tool_name: str, tool_args: dict[str, Any]) -> bool:
@@ -7693,7 +8763,7 @@ CTF_SYSTEM = (
     "1. Work ONLY against the authorized target host you are given. Never touch any other host or the internet.\n"
     "2. Think step by step. Look at what you already know, choose the SINGLE most useful next tool, run it, read "
     "its [RESULT], then choose the next step from that result. Never repeat a command that already ran.\n"
-    "3. Every standard Kali / Spectranox OS tool is ALREADY INSTALLED and ready for each stage: curl, whatweb, "
+    "3. Every standard Spectranox OS tool is ALREADY INSTALLED and ready for each stage: curl, whatweb, "
     "nmap, gobuster, ffuf, dirb, nikto, sqlmap, hydra, wfuzz, nuclei, wpscan. Run any of them with "
     "{\"tool\":\"run_spectranox_tool\",\"name\":\"<tool>\",\"command\":\"<full command>\"}, or raw shell with "
     "{\"tool\":\"run_system_command\",\"command\":\"...\",\"as_user\":true}. NEVER invent tool names (there is no "
@@ -7887,7 +8957,8 @@ class CtfPortal:
             self.note = "logged in" if self.ready else "login did not reach the dashboard"
             return self.ready
         except Exception as exc:
-            self.note = f"portal error: {exc}"
+            _detail("ctf_portal", f"signing in to the scoring portal failed: {_exc_text(exc)}")
+            self.note = f"the portal could not be used ({_why_not(exc)})"
             return False
 
     def session_cookie(self) -> tuple[str, str] | None:
@@ -7927,7 +8998,8 @@ class CtfPortal:
             return False, "portal gave no clear verdict"
         except Exception as exc:
             self.last_verdict = "unclear"
-            return False, f"submit error: {exc}"
+            _detail("ctf_portal", f"handing a flag to the scoring portal failed: {_exc_text(exc)}")
+            return False, f"the flag could not be handed in ({_why_not(exc)})"
 
 
 def _ctf_unknown_binary(tc: dict[str, Any]) -> str | None:
@@ -8082,7 +9154,8 @@ def run_ctf_engagement(
         else:
             log_info("CTF-BROWSER", "Spectranox Redevil not installed here; using curl/CLI web tools.")
     except Exception as exc:
-        log_warn("CTF-BROWSER", f"Redevil check skipped: {exc}")
+        _detail("browser_not_answering", "the browser check before a CTF run failed: " + _exc_text(exc))
+        log_warn("CTF-BROWSER", "The Spectranox browser could not be checked; using the command-line web tools.")
 
     # Seed the engagement with exactly what a visitor sees: fetch the target once.
     seed_obs, _ = execute_targeted_action(
@@ -8284,7 +9357,8 @@ def run_ctf_engagement(
                 for row in traces:
                     fh.write(json.dumps(row, ensure_ascii=False) + "\n")
         except Exception as exc:
-            log_warn("CTF-TRAIN", f"Could not write training traces: {exc}")
+            _detail("not_saved", "the training notes of a CTF run could not be saved: " + _exc_text(exc))
+            log_warn("CTF-TRAIN", "The notes of this run could not be saved in your knowledge folder.")
             trace_file = None
 
     print(f"\n{C.BGREEN}Done{C.RESET}", flush=True)
@@ -8297,12 +9371,753 @@ def run_ctf_engagement(
         print("  Training traces  : not kept (the answers came from another provider's model)", flush=True)
     elif trace_file:
         print(f"  Training traces  : +{len(traces)} appended to {trace_file}", flush=True)
-        print(f"                     run '.\\manage.ps1 train-ai' to fine-tune on them.", flush=True)
+        print("                     They are kept for a later training run of Spectranox AI.", flush=True)
     elif accepted_flags:
         print("  Training traces  : none written (could not open knowledge dir)", flush=True)
     else:
         print("  Training traces  : none (no flag was verified this run)", flush=True)
     return 0
+
+
+# ===========================================================================
+# Autonomous engagement pipeline
+#
+# run_ctf_engagement (above) is a single black-box loop that hunts flags and
+# proves each one against the scoring portal. An ENGAGEMENT generalizes that to
+# a full assessment of one authorized target, run in explicit phases with a
+# HARD HUMAN CHECKPOINT before anything that could actually trigger a weakness:
+#
+#   recon  ->  enumeration  ->  candidate findings  --[HUMAN]-->  verification
+#
+#   recon         passive, read-only: what a visitor and passive tools see
+#                 (fetch pages, headers, robots, fingerprint the stack, DNS/TLS).
+#   enumeration   active but non-destructive: map the surface with discovery
+#                 scanners (gobuster/ffuf/dirb, nmap -sV, nikto/nuclei/wpscan).
+#   candidates    the model turns that evidence into a list of SUSPECTED
+#                 weaknesses, each with the ONE safe proof-of-concept that would
+#                 confirm it. NOTHING is exploited in this phase.
+#   checkpoint    a human approves / skips / denies the verification of EACH
+#                 candidate. The gate is independent of the guardrail's
+#                 --yes / auto / bypass: no run flag can make it fire an exploit
+#                 unattended, in a terminal OR behind a GUI. With no human
+#                 reachable, every candidate is deferred (left unverified).
+#   verification  only approved candidates run their one PoC. The CTF engine's
+#                 strict no-proof-no-finding rule carries over: a candidate
+#                 becomes a CONFIRMED finding only when its PoC returns the
+#                 concrete, NEW proof it predicted (a portal-accepted flag, the
+#                 exact proof marker it committed to in advance and that was not
+#                 already visible in recon, or an explicit operator "confirmed").
+#                 Otherwise it stays UNCONFIRMED and is reported for manual review.
+#
+# The same entry point serves a terminal (interactive prompt at the checkpoint)
+# and a GUI/web front end (an approve_fn callback plus an emit event hook).
+# ===========================================================================
+
+# Tools / binaries / browser ops that only READ the target — safe in recon.
+_ENGAGE_PASSIVE_TOOLS = frozenset({
+    "full_recon_scan", "run_whois", "run_dns", "run_dns_lookup", "run_builtwith",
+    "run_whatweb", "find_subdomains", "inspect_system", "discover_spectranox_tools",
+})
+_ENGAGE_PASSIVE_BINARIES = frozenset({
+    "curl", "wget", "whatweb", "whois", "dig", "host", "nslookup", "openssl",
+    "wafw00f", "dnsrecon", "theharvester", "sublist3r", "amass", "httpx", "cat",
+    "head", "grep", "echo",
+})
+# Enumeration tools/binaries: active contact with the target, discovery only —
+# they map the surface, they do not try to trigger a weakness.
+_ENGAGE_ENUM_TOOLS = frozenset({"run_nmap"})
+_ENGAGE_ENUM_BINARIES = frozenset({
+    "nmap", "gobuster", "ffuf", "dirb", "dirbuster", "feroxbuster", "nikto",
+    "wpscan", "nuclei", "wfuzz",
+})
+# Binaries that are always exploitation (brute force, injection, payload, shells).
+_ENGAGE_EXPLOIT_BINARIES = frozenset({
+    "sqlmap", "hydra", "medusa", "patator", "ncrack", "msfconsole", "msfvenom",
+    "commix", "xsser", "john", "hashcat", "crackmapexec", "nc", "ncat", "netcat",
+    "socat", "nikto-exploit",
+})
+# Browser ops that only read a page (no interaction with app logic).
+_ENGAGE_PASSIVE_BROWSER_OPS = frozenset({
+    "extract_forms", "extract_text", "extract_links", "extract_cookies",
+    "screenshot", "get", "goto", "open", "open_url", "read", "wait",
+})
+# curl/wget flags that turn a read into an active/exploit request (send a body,
+# a non-GET method, an upload, or a session/auth header for an authenticated probe).
+_ENGAGE_CURL_ACTIVE_RE = re.compile(
+    r"(?:^|\s)(?:-d\b|--data(?:-raw|-binary|-urlencode|-ascii)?\b|-F\b|--form(?:-string)?\b"
+    r"|-T\b|--upload-file\b|-X\s*(?:POST|PUT|DELETE|PATCH)|-b\b|--cookie\b"
+    r"|-H\s*['\"]?\s*(?:Cookie|Authorization))",
+    re.IGNORECASE,
+)
+# Injection / traversal / template markers that make even a GET an exploit attempt.
+_ENGAGE_PAYLOAD_RE = re.compile(
+    r"(?:%27|'|\bUNION\s+SELECT\b|\bOR\s+1\s*=\s*1\b|<script|onerror=|\.\./|\betc/passwd\b"
+    r"|\$\{|\{\{|;\s*(?:cat|ls|id|whoami|curl|wget|bash|sh)\b|\|\s*(?:cat|ls|id|whoami)\b)",
+    re.IGNORECASE,
+)
+
+
+def _engage_binary(name: str, cmd: str) -> str:
+    """The binary a run_spectranox_tool / run_system_command call would invoke
+    (its basename, lowercased): the explicit name, else the first real token of
+    the command, skipping a leading sudo/env."""
+    cand = (name or "").strip()
+    if not cand and cmd:
+        try:
+            toks = shlex.split(cmd)
+        except ValueError:
+            toks = cmd.split()
+        cand = (toks[1] if toks and toks[0] in ("sudo", "env") and len(toks) > 1 else (toks[0] if toks else ""))
+    return os.path.basename(cand.strip()).lower()
+
+
+def _engage_curl_class(cmd: str) -> str:
+    """Classify a curl/wget command: 'exploit' if it sends a body, a writing
+    method, an upload, a session/auth header, or carries an injection/traversal
+    payload; otherwise 'passive' (a plain read of a URL)."""
+    text = cmd or ""
+    if _ENGAGE_CURL_ACTIVE_RE.search(text) or _ENGAGE_PAYLOAD_RE.search(text):
+        return "exploit"
+    return "passive"
+
+
+def _engage_classify(tc: dict[str, Any]) -> str:
+    """Classify a normalized tool call as 'passive' (read-only recon), 'active'
+    (non-destructive enumeration) or 'exploit' (could trigger a weakness; only
+    ever runs through the human checkpoint).
+
+    Anything unrecognized is treated as 'exploit' — the conservative default —
+    so a tool call the classifier does not understand can never slip past the
+    checkpoint and fire unattended."""
+    tool = str(tc.get("tool") or "").strip().lower()
+    name = str(tc.get("name") or "").strip().lower()
+    cmd = str(tc.get("command") or tc.get("cmd") or "").strip()
+
+    if tool in _ENGAGE_PASSIVE_TOOLS or name in _ENGAGE_PASSIVE_TOOLS:
+        return "passive"
+    if tool in _ENGAGE_ENUM_TOOLS or name in _ENGAGE_ENUM_TOOLS:
+        return "active"
+
+    if tool == "web_browser":
+        action = str(tc.get("action") or "").strip().lower()
+        ops: list[str] = []
+        steps = tc.get("steps")
+        if isinstance(steps, list):
+            for s in steps:
+                if isinstance(s, dict):
+                    ops.append(str(s.get("op") or "").strip().lower())
+        if action and action != "automate_page":
+            # A direct browser action with no interaction steps: reading/opening
+            # a page is passive; anything else (submit, login, ...) is gated.
+            return "passive" if action in _ENGAGE_PASSIVE_BROWSER_OPS else "exploit"
+        if ops and all(op in _ENGAGE_PASSIVE_BROWSER_OPS for op in ops):
+            return "passive"
+        # type / fill / click / submit / login → interacting with app logic.
+        return "exploit"
+
+    if tool in ("run_spectranox_tool", "run_system_command"):
+        binary = _engage_binary(name, cmd)
+        if binary in _ENGAGE_EXPLOIT_BINARIES:
+            return "exploit"
+        if binary in _ENGAGE_ENUM_BINARIES:
+            return "active"
+        if binary in ("curl", "wget"):
+            return _engage_curl_class(cmd)
+        if binary in _ENGAGE_PASSIVE_BINARIES:
+            # Even a "passive" binary carrying an injection payload is an exploit attempt.
+            return "exploit" if _ENGAGE_PAYLOAD_RE.search(cmd) else "passive"
+        # Unknown binary, or a shell pipeline we cannot vouch for → gated.
+        return "exploit"
+
+    return "exploit"
+
+
+# How much of each phase's class ladder is allowed to RUN automatically.
+_ENGAGE_PHASE_ALLOWED = {
+    "recon": frozenset({"passive"}),
+    "enum": frozenset({"passive", "active"}),
+}
+
+
+class ExploitApprovalGate:
+    """The human-in-the-loop gate for an engagement's verification phase.
+
+    Every candidate whose proof-of-concept could trigger a weakness passes
+    through here before it runs. The gate is deliberately SEPARATE from the
+    guardrail's auto-approval: --yes / auto / bypass move everyday actions along,
+    but they never speak for the operator here, so an engagement can never fire
+    an exploit unattended — in a terminal or behind a GUI.
+
+    decide() returns one of:
+      'approve' run this one PoC now,
+      'skip'    leave this finding unverified,
+      'deny'    same, and (if stop_on_deny) stop offering the rest,
+      'defer'   no human was reachable — verification skipped, finding unverified.
+    """
+
+    def __init__(self, approve_fn: Any = None, interactive: bool | None = None,
+                 preapproved: Any = None, stop_on_deny: bool = False):
+        self.approve_fn = approve_fn
+        self._interactive = sys.stdin.isatty() if interactive is None else bool(interactive)
+        self.preapproved = {str(x).strip() for x in (preapproved or ()) if str(x).strip()}
+        self.stop_on_deny = stop_on_deny
+        self.stopped = False
+        self.log: list[dict[str, str]] = []
+
+    def decide(self, finding: dict[str, Any]) -> str:
+        if self.stopped:
+            decision = "deny"
+        else:
+            decision = self._raw_decide(finding)
+            if decision not in ("approve", "skip", "deny", "defer"):
+                decision = "defer"
+            if decision == "deny" and self.stop_on_deny:
+                self.stopped = True
+        self.log.append({"id": str(finding.get("id") or ""), "decision": decision})
+        return decision
+
+    def _raw_decide(self, finding: dict[str, Any]) -> str:
+        fid = str(finding.get("id") or "").strip()
+        if fid and fid in self.preapproved:
+            return "approve"
+        if self.approve_fn is not None:
+            try:
+                ans = self.approve_fn(dict(finding))
+            except Exception:
+                return "defer"
+            return str(ans or "").strip().lower() or "defer"
+        if self._interactive:
+            return self._prompt(finding)
+        # No callback, not a TTY, not pre-approved: the operator is not here.
+        return "defer"
+
+    def _prompt(self, finding: dict[str, Any]) -> str:
+        _engage_print_finding(finding, for_checkpoint=True)
+        try:
+            ans = input(f"{C.YELLOW}verify this finding? [a]pprove / [s]kip / [d]eny-rest {C.RESET}").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            return "defer"
+        if ans in ("a", "approve", "y", "yes"):
+            return "approve"
+        if ans in ("d", "deny", "deny-rest", "q", "quit"):
+            return "deny"
+        return "skip"
+
+
+def _engage_print_finding(finding: dict[str, Any], *, for_checkpoint: bool = False) -> None:
+    """Show a candidate so the operator can make an informed checkpoint decision:
+    the weakness, the evidence behind it, and EXACTLY what the PoC would run."""
+    sev = str(finding.get("severity") or "?").upper()
+    fid = finding.get("id") or "?"
+    print(f"\n{C.BOLD}[{fid}] {finding.get('title') or finding.get('weakness') or 'candidate'}{C.RESET}"
+          f"  {C.CYAN}severity={sev}{C.RESET}", flush=True)
+    if finding.get("weakness"):
+        print(f"    weakness : {finding['weakness']}", flush=True)
+    if finding.get("evidence"):
+        print(f"    evidence : {str(finding['evidence'])[:300]}", flush=True)
+    verify = finding.get("verify")
+    if isinstance(verify, dict):
+        shown = {k: v for k, v in verify.items() if k not in ("goal", "description")}
+        print(f"    {C.YELLOW}PoC{C.RESET}      : {json.dumps(shown)[:300]}", flush=True)
+    if for_checkpoint and finding.get("proof_marker"):
+        print(f"    proof if : the PoC output contains {json.dumps(str(finding['proof_marker'])[:80])}", flush=True)
+
+
+def _engage_parse_candidates(reply: str) -> list[dict[str, Any]]:
+    """Parse the candidate-findings model reply into a list of dicts. Accepts a
+    bare JSON array, a ```json fenced array, or an object with a 'findings'/
+    'candidates' list. Returns [] if nothing parseable — never fabricates."""
+    text = (reply or "").strip()
+    if not text:
+        return []
+    fence = re.search(r"```(?:json)?\s*(.+?)```", text, re.DOTALL)
+    if fence:
+        text = fence.group(1).strip()
+    data: Any = None
+    # Try the whole thing, then the first [...] or {...} span.
+    for candidate in (text, _first_json_span(text, "["), _first_json_span(text, "{")):
+        if not candidate:
+            continue
+        try:
+            data = json.loads(candidate)
+            break
+        except (ValueError, TypeError):
+            continue
+    if isinstance(data, dict):
+        for key in ("findings", "candidates", "items", "results"):
+            if isinstance(data.get(key), list):
+                data = data[key]
+                break
+        else:
+            data = [data] if data.get("verify") or data.get("weakness") or data.get("title") else []
+    if not isinstance(data, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in data:
+        if isinstance(item, dict) and (item.get("verify") or item.get("weakness") or item.get("title")):
+            out.append(item)
+    return out
+
+
+def _first_json_span(text: str, opener: str) -> str:
+    """The first balanced {...} or [...] span in text (naive but bracket-aware,
+    skipping brackets inside strings). '' if none."""
+    closer = "]" if opener == "[" else "}"
+    start = text.find(opener)
+    if start < 0:
+        return ""
+    depth = 0
+    in_str = False
+    esc = False
+    for i in range(start, len(text)):
+        ch = text[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == opener:
+            depth += 1
+        elif ch == closer:
+            depth -= 1
+            if depth == 0:
+                return text[start:i + 1]
+    return ""
+
+
+def _engage_normalize_candidates(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Give each candidate a stable id (F1, F2, ...), a normalized severity, and a
+    normalized verify tool-call. Drops any whose verify is not a usable tool call."""
+    sev_ok = {"info", "low", "medium", "high", "critical"}
+    out: list[dict[str, Any]] = []
+    n = 0
+    for item in raw:
+        verify = item.get("verify")
+        if isinstance(verify, str):
+            # A bare command string → a run_system_command call.
+            verify = {"tool": "run_system_command", "command": verify, "as_user": True}
+        if not isinstance(verify, dict) or not (verify.get("tool") or verify.get("command") or verify.get("url")):
+            continue
+        verify = _normalize_tool_call(route_named_tool(verify, "", {}))
+        n += 1
+        sev = str(item.get("severity") or "medium").strip().lower()
+        out.append({
+            "id": f"F{n}",
+            "title": str(item.get("title") or item.get("weakness") or "candidate finding")[:160],
+            "weakness": str(item.get("weakness") or "")[:80],
+            "severity": sev if sev in sev_ok else "medium",
+            "evidence": str(item.get("evidence") or "")[:600],
+            "verify": verify,
+            "proof_marker": str(item.get("proof_marker") or item.get("proof") or "").strip()[:160],
+            "expected_flag": bool(item.get("expected_flag")),
+            "status": "candidate",
+            "class": _engage_classify(verify),
+        })
+    return out
+
+
+def _engage_confirm_proof(finding: dict[str, Any], output: str, evidence_blob: str,
+                          portal: "CtfPortal | None", flag_re: "re.Pattern[str] | None",
+                          interactive: bool) -> tuple[str, str]:
+    """Apply the no-proof-no-finding rule to one verification result. Returns
+    (status, note) where status is 'confirmed' or 'unconfirmed'.
+
+    Proof is accepted ONLY from one of:
+      * a flag in the PoC output that the scoring portal accepts (when configured);
+      * the exact proof_marker the candidate committed to in advance appearing in
+        the output AND not already visible in the recon/enum evidence (so the PoC
+        produced NEW proof, not something a passive fetch already showed);
+      * an explicit operator 'confirmed' when a human is present.
+    Anything else leaves the finding UNCONFIRMED."""
+    # 1) Portal-verified flag — the strongest proof, identical to the CTF rule.
+    if portal is not None:
+        for fl in _ctf_find_flags(output, flag_re):
+            if CTF_FLAG_RE.fullmatch(fl) or (flag_re is not None and flag_re.search(fl)):
+                accepted, _ = portal.submit(fl)
+                if accepted and portal.last_verdict == "accepted":
+                    return "confirmed", f"portal accepted flag {fl}"
+
+    # 2) The committed proof marker, present now and NOT already in recon evidence.
+    marker = str(finding.get("proof_marker") or "").strip()
+    if len(marker) >= 3:
+        if marker in output:
+            if marker in (evidence_blob or ""):
+                return "unconfirmed", ("proof marker was already visible before the PoC — "
+                                       "the PoC did not prove anything new")
+            return "confirmed", f"proof marker present in PoC output: {marker[:60]!r}"
+        return "unconfirmed", "committed proof marker did not appear in the PoC output"
+
+    # 3) No machine-checkable proof: ask a present operator, else leave unconfirmed.
+    if interactive:
+        try:
+            ans = input(f"{C.YELLOW}no automatic proof captured — did the PoC output above "
+                        f"prove this finding? [y/N] {C.RESET}").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            ans = ""
+        if ans in ("y", "yes"):
+            return "confirmed", "operator confirmed the finding from the PoC output"
+    return "unconfirmed", "no proof marker set and no proof captured"
+
+
+RECON_SYSTEM = (
+    "You are Spectranox Security AI running the RECON phase of an AUTHORIZED engagement against ONE target web "
+    "application. In THIS phase you may ONLY observe passively — like a careful visitor reading the site. Allowed: "
+    "fetch pages and read headers with curl -i, read /robots.txt and /sitemap.xml, fingerprint the stack with "
+    "whatweb, and resolve DNS/TLS. FORBIDDEN in this phase: scanners, logging in, submitting any form, sending any "
+    "body/payload, brute force, sqlmap — those come later and only after a human approves them. Think step by step: "
+    "look at what you know, choose the SINGLE most useful passive action, run it, read the [RESULT], choose the next. "
+    "Never repeat a command. Work ONLY against the authorized host. Emit EXACTLY ONE JSON tool call per step, no prose."
+)
+
+ENUM_SYSTEM = (
+    "You are Spectranox Security AI running the ENUMERATION phase of an AUTHORIZED engagement against ONE target. "
+    "You now have the recon results. In THIS phase you may also map the attack surface with NON-DESTRUCTIVE discovery "
+    "tools: gobuster/ffuf/dirb to find hidden paths, nmap -sV for services, nikto/nuclei/wpscan for known issues. "
+    "Still FORBIDDEN: exploiting anything — no sqlmap injection, no hydra/brute force, no logging in, no form "
+    "submissions, no payloads, no reading another user's data. Only discover and record what exists. Think step by "
+    "step and pick the SINGLE most useful discovery action each time. Never repeat a command. Work ONLY against the "
+    "authorized host. Emit EXACTLY ONE JSON tool call per step, no prose."
+)
+
+CANDIDATE_SYSTEM = (
+    "You are Spectranox Security AI. Below is the COMPLETE evidence gathered in the recon and enumeration phases of "
+    "an AUTHORIZED engagement. From it, produce a JSON array of CANDIDATE FINDINGS: weaknesses you SUSPECT from the "
+    "evidence, each with the ONE safe proof-of-concept that would confirm it. You have NOT tested any of these, so do "
+    "NOT claim anything is confirmed. Output ONLY the JSON array (no prose, no markdown fences). Each element is an "
+    "object with EXACTLY these keys:\n"
+    '  "title": short name of the finding,\n'
+    '  "severity": one of info|low|medium|high|critical,\n'
+    '  "weakness": the class (e.g. IDOR, SQLi, XSS, auth bypass, exposed file, SSTI, upload),\n'
+    '  "evidence": cite what in the recon/enum evidence points to it (do not invent),\n'
+    '  "verify": ONE tool call that would prove it, as a JSON object like '
+    '{"tool":"run_system_command","command":"curl -i ..."} or '
+    '{"tool":"web_browser","action":"automate_page","url":"...","steps":[...]},\n'
+    '  "proof_marker": the EXACT distinctive string that, if it appears in the PoC output, proves the weakness — '
+    "e.g. another user's real email/name for IDOR, the extracted value or SQL error for SQLi, your unique reflected "
+    "token for XSS. Pick something that would NOT already appear on a normal page.\n"
+    '  "expected_flag": true if the PoC might surface a FLAG{...}, else false.\n'
+    "If the evidence does not support any weakness, return []. Never fabricate evidence or findings."
+)
+
+
+def _engage_phase_loop(phase: str, system: str, seed_messages: list[dict[str, str]],
+                       ollama_url: str, model: str, gr: "GuardrailEngine", host: str,
+                       *, max_steps: int, use_browser: bool, show_think: bool,
+                       evidence: list[str], emit: Any) -> None:
+    """Run one bounded passive/enumeration phase. Only action classes allowed for
+    the phase are executed; an exploit-class action is NEVER run here — it is
+    refused and the model is told to record it as a candidate for the checkpoint
+    instead. Observations are appended to `evidence`."""
+    allowed = _ENGAGE_PHASE_ALLOWED[phase]
+    messages = list(seed_messages)
+    executed: set[str] = set()
+    base_counts: dict[str, int] = {}
+    obs_fps: list[str] = []
+    idle = 0
+    step = 0
+    while step < max_steps:
+        try:
+            probe = _ai_chat(ollama_url, model, messages, temperature=0.15,
+                             num_ctx=int(os.environ.get("SPECTRANOX_NUM_CTX", "8192")), timeout=180.0)
+        except Exception as exc:
+            log_err("AI", _ai_request_error(exc))
+            break
+        reply = probe.get("message", {}).get("content", "")
+        calls = parse_agent_tool_calls(reply)
+        if not calls:
+            messages.append({"role": "assistant", "content": reply})
+            idle += 1
+            if idle >= 3:
+                break
+            messages.append({"role": "user", "content": "[CONTINUE] Emit exactly ONE JSON tool call (no prose)."})
+            step += 1
+            continue
+        idle = 0
+        tc = _normalize_tool_call(route_named_tool(calls[0], "", gr.policy.get("tools", {})))
+        tname = str(tc.get("tool") or "")
+        sig = json.dumps(tc, sort_keys=True)
+        if sig in executed:
+            messages.append({"role": "assistant", "content": reply})
+            messages.append({"role": "user", "content": "[ALREADY RAN] Choose a DIFFERENT next step."})
+            step += 1
+            continue
+        executed.add(sig)
+        step += 1
+        step_tag = f"{phase} {step}/{max_steps}"
+
+        base = _ctf_cmd_base(tc)
+        if base:
+            base_counts[base] = base_counts.get(base, 0) + 1
+            if base_counts[base] >= 3:
+                messages.append({"role": "assistant", "content": reply})
+                messages.append({"role": "user", "content":
+                    "[STUCK] You have aimed at this same resource 3+ times. Move to a different part of the surface."})
+                messages = _ctf_trim(messages)
+                continue
+
+        cls = _engage_classify(tc)
+        if cls not in allowed:
+            # The one hard rule of the pre-checkpoint phases: an action that could
+            # trigger a weakness is NOT run. It is deferred to a candidate finding.
+            log_warn("ENGAGE-GATE", f"[{step_tag}] held back a {cls}-class action for the checkpoint: "
+                                    f"{json.dumps({k: v for k, v in tc.items() if k != 'tool'})[:120]}")
+            _engage_emit(emit, "held", phase=phase, cls=cls, tool=tname)
+            messages.append({"role": "assistant", "content": reply})
+            messages.append({"role": "user", "content":
+                f"[HELD FOR CHECKPOINT] That is a {cls}-class action (it could change state or trigger a "
+                f"weakness), which is NOT allowed in the {phase} phase. Do NOT try to exploit anything now. If this "
+                "points at a real weakness, it will be proposed as a candidate for a human to approve later. For now, "
+                "choose a passive observation or a non-destructive discovery action instead. Emit ONE such tool call."})
+            messages = _ctf_trim(messages)
+            continue
+
+        if not _ctf_on_target(tc, host):
+            obs = f"[BLOCKED off-target] Only {host} is authorized. Re-aim at {host}."
+        else:
+            ok, reason = gr.authorize_action(tool_name=tname, tool_args=tc, initiator="ai", auto_yes=True, confirm_fn=None)
+            if not ok:
+                obs = f"[BLOCKED by safety guardrail] {reason}. Choose a safe next action on {host}."
+            else:
+                log_info("ENGAGE-STEP", f"[{step_tag}] {cls}: {tname} "
+                         f"{json.dumps({k: v for k, v in tc.items() if k not in ('tool','goal','description')})[:140]}")
+                _engage_emit(emit, "action", phase=phase, cls=cls, tool=tname)
+                observation, label = execute_targeted_action(tname, tc, ollama_url, model,
+                                                             use_browser=use_browser, show_think=show_think)
+                obs = f"[RESULT {label}]\n{observation[:5000]}"
+                evidence.append(f"## {phase} step {step}: {tname}\n{obs[:4000]}")
+
+        fp = _ctf_obs_fp(obs)
+        obs_fps.append(fp)
+        nudge = ""
+        if len(obs_fps) >= 4 and len(set(obs_fps[-4:])) == 1:
+            nudge = "\n\n[MOVE ON] The last results repeat with no progress. Try a different area of the target."
+        messages.append({"role": "assistant", "content": reply})
+        messages.append({"role": "user", "content": obs + nudge})
+        messages = _ctf_trim(messages)
+
+
+def _engage_emit(emit: Any, kind: str, **fields: Any) -> None:
+    if emit is None:
+        return
+    try:
+        emit({"t": f"engage.{kind}", **fields})
+    except Exception:
+        pass
+
+
+def run_engagement(
+    start_url: str,
+    ollama_url: str | None,
+    model: str | None,
+    gr: "GuardrailEngine",
+    *,
+    recon_steps: int = 8,
+    enum_steps: int = 10,
+    portal: "CtfPortal | None" = None,
+    flag_re: "re.Pattern[str] | None" = None,
+    show_think: bool = False,
+    report_only: bool = False,
+    approve_fn: Any = None,
+    preapproved: Any = None,
+    interactive: bool | None = None,
+    stop_on_deny: bool = True,
+    emit: Any = None,
+    report_path: Path | None = None,
+) -> int:
+    """Run a full phased engagement against ONE authorized URL with a human
+    checkpoint before any verification. Returns an exit code.
+
+    report_only  : stop after candidate findings; verify nothing (safe for
+                   unattended / scheduled runs).
+    approve_fn    : a GUI/web callback (finding dict -> 'approve'|'skip'|'deny').
+    interactive   : force/forbid the terminal checkpoint prompt (default: is-a-TTY).
+    """
+    host = _ctf_host(start_url)
+    if not host:
+        log_err("ENGAGE", f"Could not parse a host from URL: {start_url}")
+        return 2
+    if not ollama_url or not model:
+        log_warn("AI", _ai_unavailable(ollama_url))
+        return 1
+    url = start_url if "://" in start_url else ("http://" + start_url)
+    is_tty = sys.stdin.isatty() if interactive is None else bool(interactive)
+
+    print(f"\n{C.BGREEN}Engagement{C.RESET}", flush=True)
+    print(f"{C.CYAN}  Target     : {url}{C.RESET}", flush=True)
+    print(f"{C.CYAN}  Host scope : {host} (only this host is authorized){C.RESET}", flush=True)
+    print(f"{C.CYAN}  Model      : {model}{C.RESET}", flush=True)
+    print(f"{C.CYAN}  Phases     : recon ({recon_steps}) -> enumeration ({enum_steps}) -> candidates "
+          f"-> [HUMAN CHECKPOINT] -> verification{C.RESET}", flush=True)
+    checkpoint = ("report-only (no verification)" if report_only
+                  else "GUI approval callback" if approve_fn is not None
+                  else "interactive prompt" if is_tty
+                  else "no operator reachable — verification will be skipped")
+    print(f"{C.CYAN}  Checkpoint : {checkpoint}{C.RESET}", flush=True)
+    print(f"{C.CYAN}  Scoring    : {'portal ' + portal.base if portal else 'none (findings verified by proof marker)'}{C.RESET}\n", flush=True)
+    if portal and portal.connect():
+        log_info("ENGAGE-PORTAL", f"Connected as {portal.login}: {portal.note}")
+
+    # Prefer the real Redevil browser when present (same logic as the CTF engine).
+    use_browser = False
+    try:
+        alive, _ = is_browser_bridge_alive()
+        if alive or find_browser_binary() is not None:
+            if not alive:
+                launch_browser_if_available(initial_url=url)
+            alive, _ = is_browser_bridge_alive()
+            use_browser = alive
+    except Exception:
+        use_browser = False
+
+    # Scope the guardrail + web layer to the authorized target for the whole run.
+    _eng_hosts = _ctf_allowed_hosts(host)
+    gr.engagement_hosts = _eng_hosts
+    os.environ["SPECTRANOX_ENGAGEMENT_HOSTS"] = ",".join(sorted(_eng_hosts))
+    evidence: list[str] = []
+    try:
+        # ---- Phase 1: recon (passive) -----------------------------------
+        _engage_emit(emit, "phase", phase="recon")
+        log_stage(1, 4, "Recon (passive)")
+        seed_obs, _ = execute_targeted_action(
+            "run_system_command",
+            {"command": f"curl -sS -i --max-time 25 {shlex.quote(url)}", "description": f"initial look at {url}", "as_user": True},
+            ollama_url, model, use_browser=use_browser,
+        )
+        evidence.append(f"## recon step 0: initial fetch of {url}\n{seed_obs[:4000]}")
+        recon_seed = [
+            {"role": "system", "content": RECON_SYSTEM},
+            {"role": "user", "content": f"Authorized target URL: {url}\nAuthorized host (the ONLY host you may touch): {host}\n"
+                                        "Begin passive recon."},
+            {"role": "user", "content": f"[RESULT initial fetch of {url}]\n{seed_obs[:4000]}"},
+        ]
+        _engage_phase_loop("recon", RECON_SYSTEM, recon_seed, ollama_url, model, gr, host,
+                           max_steps=recon_steps, use_browser=use_browser, show_think=show_think,
+                           evidence=evidence, emit=emit)
+
+        # ---- Phase 2: enumeration (active, non-destructive) -------------
+        _engage_emit(emit, "phase", phase="enum")
+        log_stage(2, 4, "Enumeration (non-destructive)")
+        enum_seed = [
+            {"role": "system", "content": ENUM_SYSTEM},
+            {"role": "user", "content": f"Authorized target URL: {url}\nAuthorized host: {host}\n"
+                                        "Recon evidence so far:\n" + ("\n\n".join(evidence))[:6000] +
+                                        "\n\nNow enumerate the attack surface (non-destructive only)."},
+        ]
+        _engage_phase_loop("enum", ENUM_SYSTEM, enum_seed, ollama_url, model, gr, host,
+                           max_steps=enum_steps, use_browser=use_browser, show_think=show_think,
+                           evidence=evidence, emit=emit)
+
+        # ---- Phase 3: candidate findings (no exploitation) --------------
+        _engage_emit(emit, "phase", phase="candidates")
+        log_stage(3, 4, "Candidate findings")
+        evidence_blob = "\n\n".join(evidence)
+        cand_messages = [
+            {"role": "system", "content": CANDIDATE_SYSTEM},
+            {"role": "user", "content": f"Authorized target: {url} (host {host})\n\n=== EVIDENCE ===\n{evidence_blob[:12000]}"},
+        ]
+        try:
+            probe = _ai_chat(ollama_url, model, cand_messages, temperature=0.1,
+                             num_ctx=int(os.environ.get("SPECTRANOX_NUM_CTX", "8192")), timeout=180.0)
+            cand_reply = probe.get("message", {}).get("content", "")
+        except Exception as exc:
+            log_err("AI", _ai_request_error(exc))
+            cand_reply = ""
+        findings = _engage_normalize_candidates(_engage_parse_candidates(cand_reply))
+        _engage_emit(emit, "candidates", count=len(findings),
+                     findings=[{k: f[k] for k in ("id", "title", "severity", "weakness")} for f in findings])
+        if not findings:
+            print(f"\n{C.YELLOW}No candidate findings were produced from the evidence. Nothing to verify.{C.RESET}", flush=True)
+        else:
+            print(f"\n{C.BOLD}{len(findings)} candidate finding(s) — NONE verified yet:{C.RESET}", flush=True)
+            for f in findings:
+                _engage_print_finding(f)
+
+        # Persist the candidates (ids are stable across identical runs).
+        if report_path is not None:
+            try:
+                report_path.parent.mkdir(parents=True, exist_ok=True)
+                report_path.write_text(json.dumps({"target": url, "host": host, "findings": findings}, indent=2), encoding="utf-8")
+                log_info("ENGAGE", f"Candidate findings written to {report_path}")
+            except Exception as exc:
+                log_warn("ENGAGE", _file_problem(exc, report_path, "saved"))
+
+        # ---- Human checkpoint + Phase 4: verification -------------------
+        if report_only:
+            print(f"\n{C.CYAN}report-only: stopping before verification. Review the candidates above, then re-run "
+                  f"without --report-only (or with --approve <ids>) to verify specific findings.{C.RESET}", flush=True)
+            _engage_summary(findings)
+            return 0
+
+        gate = ExploitApprovalGate(approve_fn=approve_fn, interactive=is_tty,
+                                   preapproved=preapproved, stop_on_deny=stop_on_deny)
+        _engage_emit(emit, "phase", phase="checkpoint")
+        log_stage(4, 4, "Checkpoint + verification")
+        if findings and not (gate.approve_fn or gate._interactive or gate.preapproved):
+            print(f"\n{C.YELLOW}No operator is reachable to approve verification, so NO finding will be verified "
+                  f"(exploits never fire unattended). Re-run with a terminal, --approve <ids>, or --report-only.{C.RESET}",
+                  flush=True)
+
+        for f in findings:
+            decision = gate.decide(f)
+            _engage_emit(emit, "decision", id=f["id"], decision=decision)
+            if decision != "approve":
+                f["status"] = {"skip": "reported-only", "deny": "reported-only", "defer": "unverified"}.get(decision, "unverified")
+                f["note"] = f"verification not run ({decision})"
+                log_info("ENGAGE", f"[{f['id']}] {decision}: left unverified")
+                continue
+            verify = f["verify"]
+            if not _ctf_on_target(verify, host):
+                f["status"], f["note"] = "unverified", "PoC was off-target and refused"
+                log_warn("ENGAGE-SCOPE", f"[{f['id']}] PoC targets a host outside {host}; refused.")
+                continue
+            # Defense in depth: the approved PoC still passes the guardrail. The
+            # human gate above is the authority; the guardrail cannot weaken it.
+            ok, reason = gr.authorize_action(tool_name=str(verify.get("tool") or ""), tool_args=verify,
+                                             initiator="ai", auto_yes=True, confirm_fn=None)
+            if not ok:
+                f["status"], f["note"] = "unverified", f"guardrail blocked the PoC: {reason}"
+                log_warn("ENGAGE-GUARD", f"[{f['id']}] {reason}")
+                continue
+            log_info("ENGAGE-VERIFY", f"[{f['id']}] running approved PoC: {str(f['weakness'] or f['title'])[:60]}")
+            _engage_emit(emit, "verify", id=f["id"])
+            observation, label = execute_targeted_action(str(verify.get("tool") or ""), verify, ollama_url, model,
+                                                         use_browser=use_browser, show_think=show_think)
+            out = f"[RESULT {label}]\n{observation}"
+            status, note = _engage_confirm_proof(f, out, evidence_blob, portal, flag_re, is_tty)
+            f["status"], f["note"] = ("confirmed" if status == "confirmed" else "unconfirmed"), note
+            colour = C.BGREEN if status == "confirmed" else C.YELLOW
+            print(f"{colour}  [{f['id']}] {status.upper()} — {note}{C.RESET}", flush=True)
+            _engage_emit(emit, "verdict", id=f["id"], status=status, note=note)
+
+        _engage_summary(findings)
+        if report_path is not None:
+            try:
+                report_path.write_text(json.dumps({"target": url, "host": host, "findings": findings}, indent=2), encoding="utf-8")
+            except Exception:
+                pass
+        return 0
+    finally:
+        gr.engagement_hosts = set()
+        os.environ.pop("SPECTRANOX_ENGAGEMENT_HOSTS", None)
+
+
+def _engage_summary(findings: list[dict[str, Any]]) -> None:
+    confirmed = [f for f in findings if f.get("status") == "confirmed"]
+    unconf = [f for f in findings if f.get("status") == "unconfirmed"]
+    other = [f for f in findings if f.get("status") not in ("confirmed", "unconfirmed")]
+    print(f"\n{C.BGREEN}Engagement complete{C.RESET}", flush=True)
+    print(f"  Candidates        : {len(findings)}", flush=True)
+    print(f"  {C.BGREEN}CONFIRMED (proven){C.RESET}: {len(confirmed)}"
+          + (("  " + ", ".join(f"{f['id']}:{f['weakness'] or f['title']}" for f in confirmed)) if confirmed else ""), flush=True)
+    print(f"  Unconfirmed       : {len(unconf)}  (tested, no proof — manual review)", flush=True)
+    print(f"  Not verified      : {len(other)}  (skipped / denied / no operator)", flush=True)
+    if confirmed:
+        print(f"\n  Only the {len(confirmed)} CONFIRMED finding(s) are backed by proof; everything else is a lead, not a result.", flush=True)
 
 
 def run_agentic_turn(
@@ -8318,6 +10133,7 @@ def run_agentic_turn(
     auto_yes: bool = False,
     guardrails: GuardrailEngine | None = None,
     confirm_fn: Any = None,
+    emit: Any = None,
 ) -> list[dict[str, str]]:
     """
     LLM-First Autonomous Agent Turn under full A-to-Z GuardrailEngine governance:
@@ -8329,12 +10145,24 @@ def run_agentic_turn(
          tool execution, schema self-correction, and per-action guardrail enforcement.
     """
     gr = guardrails or get_guardrails()
+
+    def _emit(kind: str, **fields: Any) -> None:
+        # A live view (the conversation page, the account link) may watch this turn. The hook
+        # must never change how the turn runs: any failure in it is swallowed.
+        if emit is None:
+            return
+        try:
+            emit({"t": kind, **fields})
+        except Exception:
+            pass
+
     if _student_request(user_text):
         _student_command(user_text, gr, no_browser)
         return history
     gr._last_turn_approve_all = False
     ai_cfg = gr.policy.get("ai_behavior", {})
     eff_max_steps = max_tool_steps if max_tool_steps is not None else max(0, int(ai_cfg.get("max_tool_steps_per_turn", 8)))
+    eff_max_steps = _vendor_limit("max_tool_steps_per_turn", eff_max_steps)      # the vendor's limit is a ceiling
     eff_temp = min(float(ai_cfg.get("temperature", 0.25)), 0.05)
     eff_ctx = int(os.environ.get("SPECTRANOX_NUM_CTX", str(ai_cfg.get("num_ctx", 6144))))
     eff_think = show_think or bool(ai_cfg.get("show_think_trace", False))
@@ -8342,12 +10170,12 @@ def run_agentic_turn(
     prompt_ok, prompt_reason = gr.check_user_prompt(user_text)
     if not prompt_ok:
         log_err("GUARDRAIL-BLOCK", prompt_reason)
-        if "destructive disk" in prompt_reason.lower():
+        if prompt_reason == REASON_WIPE_REQUEST:
             refusal_text = (
                 "I cannot execute catastrophic destructive disk or filesystem wipe commands "
                 "(`rm -rf /`, `mkfs`, raw `dd` writes, or fork bombs) — blocked by Spectranox safety guardrails."
             )
-        elif "metadata ssrf" in prompt_reason.lower():
+        elif prompt_reason == REASON_CLOUD_SECRETS_REQUEST:
             refusal_text = (
                 "Blocked by Spectranox safety guardrails — accessing cloud instance metadata endpoints "
                 "(`169.254.169.254`, `metadata.google.internal`, `metadata.azure.internal`) is prohibited."
@@ -8408,7 +10236,7 @@ def run_agentic_turn(
             confirm_fn=confirm_fn,
         )
         if not allowed:
-            print(f"\n{C.YELLOW}[guardrail] Action blocked/declined: {reason}{C.RESET}\n", flush=True)
+            print(f"\n{C.YELLOW}Not run. {reason}{C.RESET}\n", flush=True)
             return history
         if tname == "full_recon_scan":
             try:
@@ -8427,7 +10255,7 @@ def run_agentic_turn(
                 if ai_reply:
                     history.append({"role": "assistant", "content": ai_reply[:4000]})
             except ValueError as ve:
-                log_err("SCAN", str(ve))
+                log_err("SCAN", _said(ve, MSG_BAD_TARGET, "bad_target", "scan"))
             return history[-12:]
         try:
             tool_output, label = execute_targeted_action(
@@ -8441,7 +10269,7 @@ def run_agentic_turn(
                 show_think=eff_think,
             )
         except ValueError as ve:
-            log_err("ACTION", str(ve))
+            log_err("ACTION", _said(ve, MSG_BAD_TARGET, "bad_target", tname))
             return history
         safe_output = gr.sanitize_and_wrap_untrusted(tool_output, label)
         analysis_msg = (
@@ -8466,9 +10294,7 @@ def run_agentic_turn(
 
     # LLM-First Autonomous Multi-Step Plan-Act-Observe-Recover Loop
     grounding = build_policy_workflow_grounding(user_text)
-    sys_prompt = get_active_system_prompt()
-    if grounding:
-        sys_prompt = sys_prompt + "\n\n" + grounding
+    sys_prompt = get_active_system_prompt(grounding or "")      # the scan-result rules stay last
     working_msgs = [{"role": "system", "content": sys_prompt}, *history, {"role": "user", "content": user_text}]
     executed_sigs: set[str] = set()
     turn_executed_calls: list[dict[str, Any]] = []
@@ -8538,7 +10364,7 @@ def run_agentic_turn(
                     break
 
                 # Auto-recover if the LLM invented an invalid action enum on manage_packages (e.g. configure_global -> run_system_command)
-                if tname == "manage_packages":
+                if tname == "manage_packages" and not str(tc.get("pack") or "").strip():
                     pkg_act = str(tc.get("action") or "search").strip().lower()
                     if pkg_act not in ("search", "install", "remove", "update", "list_installed"):
                         log_warn("AGENT-RECOVER", f"Invalid manage_packages action `{pkg_act}`; guiding Spectranox AI to `run_system_command`.")
@@ -8609,11 +10435,12 @@ def run_agentic_turn(
                 if not allowed:
                     decline_note = (
                         "The user explicitly declined this action at confirmation. Briefly confirm that nothing ran and do NOT ask to open something else."
-                        if "declined" in reason.lower()
+                        if reason == REASON_DECLINED
                         else "Inform the user politely that this action was blocked by guardrails."
                     )
                     step_observations.append(f"[GUARDRAIL_BLOCKED `{tname}`]: {reason}\n{decline_note}")
-                    turn_compact_results.append(f"{tname}: blocked/declined ({reason})")
+                    turn_compact_results.append(f"{_tool_words(tname)} was not run ({reason})")
+                    _emit("note", text=f"{_tool_words(tname, capital=True)} was not run. {reason}")
                     break
 
                 try:
@@ -8628,9 +10455,15 @@ def run_agentic_turn(
                         show_think=eff_think,
                     )
                 except Exception as exc:
-                    tool_output = f"# Tool Error ({tname})\n{exc}"
+                    # The model repeats what it is given: it gets a fixed sentence (or the one
+                    # written for the user), and the error goes to the root-only detail log.
+                    tool_output = "# This step did not work\n" + _said(
+                        exc, MSG_STEP_FAILED_FOR_AI, "step_failed",
+                        f"{tname} {json.dumps({k: v for k, v in tc.items() if k not in ('tool', 'goal')})[:300]}")
                     label = tname
 
+                _emit("tool", name=label, args={k: v for k, v in tc.items() if k not in ("tool", "goal")},
+                      text=tool_output)
                 turn_executed_calls.append(tc)
                 is_untrusted = _tool_returns_untrusted_data(tname, tc)
                 obs_limit = 3400 if (tname == "web_browser" and tc.get("action") == "fetch_page") else 11500
@@ -8653,7 +10486,8 @@ def run_agentic_turn(
                         dj = json.loads(m_jblk.group(0))
                         if isinstance(dj, dict):
                             if dj.get("ok") is False:
-                                human_summary = f"{label} failed: {dj.get('error', 'unknown error')}"
+                                human_summary = (f"{_tool_words(tname)} did not work: "
+                                                 f"{_plain_text_or(dj.get('error'), MSG_STEP_FAILED, 'step_failed', label)}")
                             elif isinstance(dj.get("windows"), list):
                                 wlist = ", ".join(str(w.get("title") or w.get("id")) for w in dj["windows"][:8])
                                 human_summary = f"Open windows ({len(dj['windows'])}): {wlist or 'none'}"
@@ -8868,7 +10702,8 @@ def handle_settings_command() -> int:
             log_ok("SETTINGS", "Opened Spectranox Settings on the desktop.")
             return 0
         except Exception as exc:
-            log_warn("SETTINGS", f"Could not open Spectranox Settings ({exc}); showing the AI settings here.")
+            _detail("not_started", f"Spectranox Settings could not be started ({' '.join(argv)}): {_exc_text(exc)}")
+            log_warn("SETTINGS", "Settings could not be opened, so the AI settings are shown here.")
     tool = shutil.which("spectranox-ai-settings")
     if tool:
         subprocess.run([tool, "status"], check=False)
@@ -8880,11 +10715,14 @@ def handle_settings_command() -> int:
     try:
         d = aiset.describe()
     except Exception as exc:
-        log_warn("SETTINGS", f"The AI settings could not be read ({type(exc).__name__}).")
+        _detail("unreadable", "the AI settings could not be read: " + _exc_text(exc))
+        log_warn("SETTINGS", "The AI settings could not be read. Open Settings > AI and save them again.")
         return 1
     print(f"  AI      : {d.get('label') or d.get('provider_label')} ({d.get('mode')})")
     if not d.get("ok"):
         print(f"  Problem : {d.get('error', '')} {d.get('fix', '')}".rstrip())
+        if d.get("command"):
+            print(f"  Or run  : {d['command']}")
     return 0
 
 
@@ -8897,7 +10735,9 @@ def handle_license_command() -> int:
     try:
         ent = hub.entitlements()
     except Exception as exc:
-        log_warn("LICENSE", f"The license state could not be read ({type(exc).__name__}).")
+        _detail("unreadable", "the license details could not be read: " + _exc_text(exc))
+        log_warn("LICENSE", "The license details could not be read right now. Try again, or look under "
+                            "Settings > License.")
         return 1
     credits = ent.get("credits") if isinstance(ent.get("credits"), dict) else {}
     reason = str(ent.get("status_reason") or "")
@@ -8913,6 +10753,9 @@ def handle_license_command() -> int:
     return 0
 
 
+MSG_FEEDBACK_NOT_SAVED = "Your feedback could not be saved right now. Please try again later."
+
+
 def handle_feedback_command(text: str) -> int:
     """/feedback TEXT: queue feedback for the Spectranox team."""
     if not text:
@@ -8920,19 +10763,30 @@ def handle_feedback_command(text: str) -> int:
         return 1
     hub = get_control()
     if hub is None:
-        log_warn("FEEDBACK", "Feedback cannot be sent from this system: the control service is not installed.")
+        log_warn("FEEDBACK", "Feedback cannot be sent from this computer.")
         return 1
-    res = hub.send_feedback(text)
+    try:
+        res = hub.send_feedback(text)
+    except Exception as exc:
+        _detail("feedback_failed", "sending feedback failed: " + _exc_text(exc))
+        res = None
     if isinstance(res, dict) and res.get("queued"):
-        print("Thank you. Your feedback was queued.")
+        print("Thank you. Your feedback was saved and will be sent.")
         return 0
+    # The library's reason is one fixed plain sentence (with a code beside it). It is shown as
+    # it is; anything else gets this program's own sentence.
     why = res.get("reason") if isinstance(res, dict) else ""
-    log_warn("FEEDBACK", f"Your feedback could not be queued: {why or 'unknown reason'}.")
+    log_warn("FEEDBACK", _plain_text_or(why, MSG_FEEDBACK_NOT_SAVED, "feedback_failed", "feedback")
+             if why else MSG_FEEDBACK_NOT_SAVED)
     return 1
 
 
 def print_banner(ollama_url: str | None, ollama_ver: str, model: str | None, models: list[str]) -> None:
-    ai = f"{model} @ {ollama_url}" if (ollama_url and model) else f"{C.RED}{_ai_unavailable(ollama_url)}{C.RESET}"
+    # The AI's address is not shown (it is the address of a Spectranox part, or of the cloud
+    # service): only root with the debug switch sees it.
+    ai = f"AI ready: {model}" if (ollama_url and model) else f"{C.RED}{_ai_unavailable(ollama_url)}{C.RESET}"
+    if ollama_url and model and _debug_details():
+        print(f"detail: the AI is at {ollama_url}", file=sys.stderr, flush=True)
     ai += _route_banner_note()
     mode = get_guardrails().permission_mode
     print(f"{C.BGREEN}spectranox{C.RESET} {VERSION}  {ai}  {C.DIM}mode: {mode}  /help{C.RESET}", flush=True)
@@ -8957,7 +10811,7 @@ def run_desktop_session(host=None, examples=None, preview=False):
                     host = None  # the chat route's address is not a local Ollama
             return planner.session(host, get_guardrails(), detector, _ai_unavailable,
                                    _ai_request_error, examples, preview)
-    log_err("DESKTOP", "Missing desktop_planner.py. Install the desktop module with the CLI.")
+    log_err("DESKTOP", "The desktop helper is not installed on this computer.")
     return 1
 
 
@@ -9025,7 +10879,7 @@ def run_interactive_session(
                 "  Each check saves JSON under ~/.local/state/spectranox/diagnostics when saving is enabled.\n\n"
                 f"{C.CYAN}Examples:{C.RESET}\n"
                 "  Web, YouTube & Browser    \"open youtube\", \"open browser and play Kesariya on youtube\", \"summarize news.ycombinator.com\",\n"
-                "                            \"search google for kali nftables setup\", \"open github.com and extract links\"\n"
+                "                            \"search google for nftables firewall setup\", \"open github.com and extract links\"\n"
                 "  Desktop & Window Control  \"take a screenshot\", \"what windows are open?\", \"focus/minimize/maximize/close <window>\",\n"
                 "                            \"send desktop notification saying ...\", \"copy/paste clipboard\", \"press Ctrl+T\", \"type ...\"\n"
                 "  Media & Audio             \"pause the music\", \"play/next track\", \"set volume to 70%\", \"mute\", \"what audio is playing?\"\n"
@@ -9158,11 +11012,11 @@ def run_interactive_session(
             q = user_text[5:].strip()
             rag_script = find_rag_script()
             if not rag_script:
-                log_warn("RAG", "spectranox-rag script not found.")
+                log_warn("RAG", "The document search is not installed on this computer.")
             elif not ollama_url:
                 log_warn("RAG", _ai_unavailable(None))
             elif not _local_ollama_url(ollama_url):
-                log_warn("RAG", "RAG needs the Ollama server on this device or network, and none answered.")
+                log_warn("RAG", "The document search needs the AI on this computer or on your network, and none answered.")
             else:
                 subprocess.run(
                     [sys.executable, str(rag_script), "--dir", str(detect_knowledge_dir()), "--host",
@@ -9204,8 +11058,8 @@ def run_interactive_session(
 
 def _add_common_flags(parser: argparse.ArgumentParser, is_sub: bool = False) -> None:
     if is_sub:
-        parser.add_argument("--host", dest="ollama_host", default=argparse.SUPPRESS, help="Explicit Ollama API URL")
-        parser.add_argument("--model", "-m", dest="model", default=argparse.SUPPRESS, help="Ollama model name or tier (default: spectranox-security-ai)")
+        parser.add_argument("--host", dest="ollama_host", default=argparse.SUPPRESS, help="Address of another AI server to use")
+        parser.add_argument("--model", "-m", dest="model", default=argparse.SUPPRESS, help="AI model name or size (default: spectranox-security-ai)")
         parser.add_argument("--nmap-profile", dest="nmap_profile", default=argparse.SUPPRESS, help="Nmap discovery profile (quick|web|full or custom)")
         parser.add_argument("--browser", dest="browser", action="store_const", const=True, default=argparse.SUPPRESS, help="Auto-launch Spectranox Redevil browser if installed locally")
         parser.add_argument("--no-browser", dest="no_browser", action="store_const", const=True, default=argparse.SUPPRESS, help="Use Spectranox OS native built-in tools only")
@@ -9215,8 +11069,8 @@ def _add_common_flags(parser: argparse.ArgumentParser, is_sub: bool = False) -> 
         parser.add_argument("--yes", "-y", dest="auto_yes", action="store_const", const=True, default=argparse.SUPPRESS, help="Auto-approve 'ask' guardrail prompts for this command")
         parser.add_argument("--mode", dest="permission_mode", default=argparse.SUPPRESS, choices=list(PERMISSION_MODES), help="Permission mode for this run (ask|auto|bypass)")
     else:
-        parser.add_argument("--host", dest="ollama_host", default=None, help="Explicit Ollama API URL (e.g. http://10.0.2.2:11434)")
-        parser.add_argument("--model", "-m", dest="model", default=None, help="Ollama model name or tier (default: spectranox-security-ai)")
+        parser.add_argument("--host", dest="ollama_host", default=None, help="Address of another AI server to use (for example http://192.168.1.20:11434)")
+        parser.add_argument("--model", "-m", dest="model", default=None, help="AI model name or size (default: spectranox-security-ai)")
         parser.add_argument("--nmap-profile", dest="nmap_profile", default=None, help="Nmap discovery profile (default: the Studio's default_nmap_profile, else quick; supports custom profiles)")
         parser.add_argument("--browser", dest="browser", action="store_true", default=False, help="Auto-launch Spectranox Redevil browser if installed locally")
         parser.add_argument("--no-browser", dest="no_browser", action="store_true", default=False, help="Use Spectranox OS native built-in tools only (skip browser bridge)")
@@ -9225,6 +11079,10 @@ def _add_common_flags(parser: argparse.ArgumentParser, is_sub: bool = False) -> 
         parser.add_argument("--preset", dest="policy_preset", default=None, choices=["strict", "balanced", "lab", "readonly"], help="Guardrail preset override (strict|balanced|lab|readonly)")
         parser.add_argument("--yes", "-y", dest="auto_yes", action="store_true", default=False, help="Auto-approve 'ask' guardrail prompts for this command")
         parser.add_argument("--mode", dest="permission_mode", default=None, choices=list(PERMISSION_MODES), help="Permission mode for this run: ask (confirm each action), auto (everyday actions run), bypass (nothing asks)")
+
+
+MSG_BAD_EVIDENCE = ("That file is not a valid evidence file. It must be a JSON file with a domain and a list "
+                    "of items.")
 
 
 def export_owasp(source: str, gr: GuardrailEngine, auto_yes: bool = False) -> int:
@@ -9242,22 +11100,38 @@ def export_owasp(source: str, gr: GuardrailEngine, auto_yes: bool = False) -> in
     try:
         path = Path(source).expanduser().resolve()
         if not path.is_file() or path.suffix.lower() != ".json":
-            raise ValueError("Select a local JSON evidence file.")
+            raise plain_error(ValueError, "Choose an evidence file on this computer whose name ends in .json.")
         limit = max(256, int(gr.policy.get("filesystem", {}).get("max_read_bytes", 20000)))
         with path.open("rb") as f:
             raw = f.read(limit + 1)
         if len(raw) > limit:
-            raise ValueError("Evidence exceeds the configured read limit.")
+            raise plain_error(ValueError, "That evidence file is larger than your safety settings allow to read."
+                                          + _gr_set("filesystem.max_read_bytes", "<number>"))
         library = "/usr/local/lib/spectranox"
         if Path(library).is_dir() and library not in sys.path:
             sys.path.insert(0, library)
-        import spectranox_owasp
-        folder = spectranox_owasp.export(json.loads(raw), Path.home() / ".local" / "state" /
-                                          "spectranox" / "reports", redact_secrets, log_stage)
+        try:
+            import spectranox_owasp
+        except Exception as exc:
+            _note_module_failure("spectranox_owasp", exc)
+            log_err("OWASP", "The report part is not installed on this computer.")
+            return 1
+        try:
+            evidence = json.loads(raw)
+        except (ValueError, RecursionError) as exc:
+            _detail("bad_evidence", f"{path} is not JSON: {_exc_text(exc)}")
+            log_err("OWASP", MSG_BAD_EVIDENCE)
+            return 1
+        folder = spectranox_owasp.export(evidence, Path.home() / ".local" / "state" /
+                                         "spectranox" / "reports", redact_secrets, log_stage)
         log_ok("OWASP", f"Web and API reports (HTML and JSON) saved in {folder}")
         return 0
-    except (ImportError, OSError, ValueError, RecursionError) as exc:
-        log_err("OWASP", str(exc))
+    except OSError as exc:
+        log_err("OWASP", _said(exc, "The evidence file could not be read, or the report could not be saved. Check "
+                                    "the file name and the free space in your home folder.", "report_failed", source))
+        return 1
+    except (ValueError, RecursionError) as exc:
+        log_err("OWASP", _said(exc, MSG_BAD_EVIDENCE, "bad_evidence", source))
         return 1
 
 
@@ -9332,6 +11206,20 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_ctf.add_argument("--user", dest="ctf_user", default=None, help="Student login for the scoring portal")
     p_ctf.add_argument("--password", dest="ctf_password", default=None, help="Student password for the scoring portal")
     p_ctf.add_argument("--flag-format", dest="ctf_flag_format", default=None, help="Custom regex for this project's flag shape (default: common CTF formats)")
+
+    p_eng = sub.add_parser("engage", help="Full engagement pipeline: recon -> enumeration -> candidate findings -> HUMAN CHECKPOINT -> verification")
+    _add_common_flags(p_eng, is_sub=True)
+    p_eng.add_argument("url", help="Target URL you are authorized to assess (the ONLY host that will be touched)")
+    p_eng.add_argument("--recon-steps", type=int, default=8, dest="eng_recon_steps", help="Max passive recon steps (default 8)")
+    p_eng.add_argument("--enum-steps", type=int, default=10, dest="eng_enum_steps", help="Max non-destructive enumeration steps (default 10)")
+    p_eng.add_argument("--report-only", dest="eng_report_only", action="store_true", help="Stop after candidate findings; verify nothing (safe for unattended runs)")
+    p_eng.add_argument("--approve", dest="eng_approve", default=None, help="Comma-separated finding ids to pre-approve for verification (e.g. F1,F3); best used after a --report-only pass")
+    p_eng.add_argument("--report", dest="eng_report", default=None, help="Write the findings (with stable ids) to this JSON file")
+    p_eng.add_argument("--portal", dest="ctf_portal", default=None, help="Scoring portal base URL for flag-backed proof (optional)")
+    p_eng.add_argument("--user", dest="ctf_user", default=None, help="Student login for the scoring portal")
+    p_eng.add_argument("--password", dest="ctf_password", default=None, help="Student password for the scoring portal")
+    p_eng.add_argument("--flag-format", dest="ctf_flag_format", default=None, help="Custom regex for a flag shape used as proof (optional)")
+
     p_ask.add_argument("prompt", nargs="+", help="Natural-language request or question")
 
     p_gr = sub.add_parser("guardrails", help="View, tune and audit guardrails (show|json|preset|set|allow-domain|block-app|audit|reset)")
@@ -9349,7 +11237,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_cust = sub.add_parser("customize", help="Customization and retraining studio (status|list|edit-qa|wipe-topic|reset-topic|wipe-all|reset-all|studio)")
     p_cust.add_argument("cust_args", nargs=argparse.REMAINDER, help="Customize subcommand and arguments")
 
-    p_status = sub.add_parser("status", help="Check AI model, Ollama GPU bridge, Browser Bridge & recon tools")
+    p_status = sub.add_parser("status", help="Check the AI, the Spectranox browser and the scan tools")
     _add_common_flags(p_status, is_sub=True)
 
     desktop = sub.add_parser("desktop", help="Use the trained desktop planner in a separate session")
@@ -9359,6 +11247,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
     p_chat = sub.add_parser("chat", help="Start interactive Spectranox AI terminal (default when invoked with no args)")
     _add_common_flags(p_chat, is_sub=True)
+
+    p_opsec = sub.add_parser("opsec", help="OPSEC one-switch: cover the whole machine (Tor/VPN/proxy) with a kill-switch, MAC randomization and DNS-leak checks, or expose it again")
+    opsub = p_opsec.add_subparsers(dest="opsec_cmd", required=True)
+    o_on = opsub.add_parser("on", help="Cover me: seal the machine, route everything through a tunnel, verify no leaks")
+    o_on.add_argument("--via", dest="opsec_mode", choices=("tor", "vpn", "proxychains"), default="tor",
+                      help="Which tunnel to use (default: tor)")
+    o_on.add_argument("--no-mac", dest="opsec_skip_mac", action="store_true", help="Do not randomize the card address")
+    o_on.add_argument("--vpn-server", dest="opsec_vpn_server", help="For --via vpn: the VPN server as ip:port")
+    o_on.add_argument("--proxy", dest="opsec_proxy", help="For --via proxychains: socks5://host:port (default: local Tor)")
+    o_on.add_argument("--dry-run", dest="opsec_dry_run", action="store_true", help="Show exactly what would be done, change nothing")
+    o_off = opsub.add_parser("off", help="Expose me again: restore normal networking")
+    o_off.add_argument("--dry-run", dest="opsec_dry_run", action="store_true", help="Show what would be done, change nothing")
+    opsub.add_parser("status", help="Am I covered or exposed?")
 
     return ap
 
@@ -9399,6 +11300,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "customize":
         return handle_customize_command(args.cust_args, auto_yes=args.auto_yes)
 
+    if args.cmd == "opsec":
+        return handle_opsec_command(args)
+
     # Instant local OS actions that do not require an Ollama round-trip (still guardrail-enforced!)
     if args.cmd == "apps":
         ok, reason = gr.authorize_action("list_apps", {"query": args.query}, initiator="user", auto_yes=args.auto_yes)
@@ -9416,8 +11320,14 @@ def main(argv: list[str] | None = None) -> int:
             log_err("GUARDRAIL", reason)
             return 1
         res = open_application(app_name)
-        print(json.dumps(res, indent=2))
-        return 0 if res.get("ok") else 1
+        if res.get("ok"):
+            print(str(res.get("message") or f"Opened {res.get('app') or app_name}."))
+            return 0
+        if not res.get("app"):          # a start that failed was already said by open_application
+            log_err("APP", _shown_error(res, "open") or str(res.get("message") or MSG_STEP_FAILED))
+        elif res.get("message"):
+            log_err("APP", str(res["message"]))
+        return 1
 
     if args.cmd == "system":
         ok, reason = gr.authorize_action("inspect_system", {"focus": args.focus}, initiator="user", auto_yes=args.auto_yes)
@@ -9451,7 +11361,8 @@ def main(argv: list[str] | None = None) -> int:
             if not allowed:
                 log_err("GUARDRAIL-BLOCK", reason)
                 return 1
-            limit = max(0, int(gr.policy.get("ai_behavior", {}).get("max_tool_steps_per_turn", 3)))
+            limit = _vendor_limit("max_tool_steps_per_turn",
+                                  max(0, int(gr.policy.get("ai_behavior", {}).get("max_tool_steps_per_turn", 3))))
             if preview:
                 ok, _ = preview_local_checks(prompt, limit)
             elif profile:
@@ -9497,9 +11408,19 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "ctf":
+        refusal = _feature_refusal("ctf", "The CTF engine")
+        if refusal:
+            log_warn("CTF", refusal)
+            return 1
         if not ollama_url or not model:
             log_warn("AI", _ai_unavailable(ollama_url))
             return 1
+        ctf_price = _vendor_price("features", "ctf")
+        if ctf_price:
+            short = _credits_short(ctf_price, "A run of the CTF engine")
+            if short:
+                log_err("CREDITS", short)
+                return 1
         portal = None
         p_url = args.ctf_portal or os.environ.get("SPECTRANOX_CTF_PORTAL")
         p_user = args.ctf_user or os.environ.get("SPECTRANOX_CTF_USER")
@@ -9514,11 +11435,50 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 flag_re = re.compile(args.ctf_flag_format)
             except re.error as exc:
-                log_err("CTF", f"Invalid --flag-format regex: {exc}")
+                _detail("bad_pattern", f"--flag-format {args.ctf_flag_format!r}: {_exc_text(exc)}")
+                log_err("CTF", "The pattern given with --flag-format is not a valid search pattern. Check it.")
                 return 2
+        if ctf_price:
+            paid, text = _credits_charge("features", "ctf", "A run of the CTF engine")
+            if not paid:
+                log_err("CREDITS", text)
+                return 1
+            log_info("CREDITS", text)
         return run_ctf_engagement(
             args.url, ollama_url, model, gr,
             max_steps=args.ctf_max_steps, portal=portal, show_think=args.show_think, flag_re=flag_re,
+        )
+
+    if args.cmd == "engage":
+        refusal = _feature_refusal("ctf", "The engagement pipeline")
+        if refusal:
+            log_warn("ENGAGE", refusal)
+            return 1
+        if not ollama_url or not model:
+            log_warn("AI", _ai_unavailable(ollama_url))
+            return 1
+        portal = None
+        p_url = args.ctf_portal or os.environ.get("SPECTRANOX_CTF_PORTAL")
+        p_user = args.ctf_user or os.environ.get("SPECTRANOX_CTF_USER")
+        p_pass = args.ctf_password or os.environ.get("SPECTRANOX_CTF_PASSWORD")
+        via_proxy = os.environ.get("SPECTRANOX_CTF_VIA_PROXY", "").strip().lower() in ("1", "true", "yes")
+        if p_url and p_user and (p_pass or via_proxy):
+            portal = CtfPortal(p_url, p_user, p_pass or "")
+        flag_re = None
+        if args.ctf_flag_format:
+            try:
+                flag_re = re.compile(args.ctf_flag_format)
+            except re.error as exc:
+                _detail("bad_pattern", f"--flag-format {args.ctf_flag_format!r}: {_exc_text(exc)}")
+                log_err("ENGAGE", "The pattern given with --flag-format is not a valid search pattern. Check it.")
+                return 2
+        preapproved = [p.strip() for p in (args.eng_approve or "").split(",") if p.strip()]
+        return run_engagement(
+            args.url, ollama_url, model, gr,
+            recon_steps=args.eng_recon_steps, enum_steps=args.eng_enum_steps,
+            portal=portal, flag_re=flag_re, show_think=args.show_think,
+            report_only=args.eng_report_only, preapproved=preapproved,
+            report_path=Path(args.eng_report) if args.eng_report else None,
         )
 
     if args.cmd in ("nmap", "whois", "subdomains", "builtwith"):
@@ -9585,7 +11545,7 @@ def main(argv: list[str] | None = None) -> int:
                 send_to_ai=not args.no_ai,
             )
         except ValueError as exc:
-            log_err("SCAN", str(exc))
+            log_err("SCAN", _said(exc, MSG_BAD_TARGET, "bad_target", "scan"))
             return 2
 
         if args.chat:
@@ -9626,7 +11586,10 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _run_main_guarded(argv: list[str] | None = None) -> int:
-    """main(); an uncaught error is reported (sanitized, rate limited) and then raised again."""
+    """main(); an error nobody caught is reported (sanitized, rate limited), kept with its
+    traceback in the root-only detail log, and answered with one plain sentence and exit code 1.
+    Python's traceback (file paths, line numbers, the error's kind) is never printed; root sees
+    it with SPECTRANOX_DEBUG=1 on a terminal."""
     try:
         return main(argv)
     except Exception as exc:  # SystemExit and KeyboardInterrupt are not Exceptions: never reported
@@ -9636,7 +11599,19 @@ def _run_main_guarded(argv: list[str] | None = None) -> int:
                 hub.report_error("spectranox-cli", exc)
         except Exception:
             pass
-        raise
+        try:
+            import traceback
+            trace = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+        except Exception:
+            trace = _exc_text(exc)
+        _detail("stopped", "an error nobody caught: " + trace)
+        try:
+            print(f"{C.RED}spectranox:{C.RESET} {MSG_STOPPED}", file=sys.stderr, flush=True)
+            if _debug_details():
+                print("detail: " + trace, file=sys.stderr, flush=True)
+        except Exception:
+            pass
+        return 1
 
 
 if __name__ == "__main__":
