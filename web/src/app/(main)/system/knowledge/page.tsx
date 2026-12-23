@@ -82,172 +82,15 @@ function mergeGraphExpansions(base: KnowledgeGraph, expansions: Map<string, Know
   return result;
 }
 
-function forceGraphPositions(graph: KnowledgeGraph): Map<string, { x: number; y: number }> {
-  const count = graph.nodes.length;
-  const positions = graph.nodes.map((_, i) => {
-    const angle = i * 2.39996;
-    const radius = 90 + 31 * Math.sqrt(i);
-    return { x: 530 + Math.cos(angle) * radius, y: 390 + Math.sin(angle) * radius };
-  });
-  const velocity = graph.nodes.map(() => ({ x: 0, y: 0 }));
-  const index = new Map(graph.nodes.map((node, i) => [node.id, i]));
-  const links = graph.edges.flatMap((edge) => {
-    const source = index.get(edge.source);
-    const target = index.get(edge.target);
-    return source === undefined || target === undefined || source === target ? [] : [[source, target] as const];
-  });
-  for (let tick = 0; tick < 130; tick += 1) {
-    const forces = graph.nodes.map(() => ({ x: 0, y: 0 }));
-    for (const [source, target] of links) {
-      const a = positions[source];
-      const b = positions[target];
-      const sourceForce = forces[source];
-      const targetForce = forces[target];
-      if (!a || !b || !sourceForce || !targetForce) continue;
-      let dx = b.x - a.x;
-      let dy = b.y - a.y;
-      const distance = Math.hypot(dx, dy) || 0.01;
-      const pull = (distance - 185) * 0.0018;
-      dx = (dx / distance) * pull;
-      dy = (dy / distance) * pull;
-      sourceForce.x += dx;
-      sourceForce.y += dy;
-      targetForce.x -= dx;
-      targetForce.y -= dy;
-    }
-    for (let a = 0; a < count; a += 1) {
-      for (let b = a + 1; b < count; b += 1) {
-        const left = positions[a];
-        const right = positions[b];
-        const leftForce = forces[a];
-        const rightForce = forces[b];
-        if (!left || !right || !leftForce || !rightForce) continue;
-        const dx = right.x - left.x;
-        const dy = right.y - left.y;
-        const distance = Math.hypot(dx, dy) || 0.01;
-        if (distance >= 175) continue;
-        const push = ((175 - distance) * 0.022) / distance;
-        leftForce.x -= dx * push;
-        leftForce.y -= dy * push;
-        rightForce.x += dx * push;
-        rightForce.y += dy * push;
-      }
-    }
-    for (let i = 0; i < count; i += 1) {
-      const point = positions[i];
-      const force = forces[i];
-      const speed = velocity[i];
-      if (!point || !force || !speed) continue;
-      speed.x = (speed.x + force.x + (530 - point.x) * 0.0008) * 0.78;
-      speed.y = (speed.y + force.y + (390 - point.y) * 0.0008) * 0.78;
-      point.x += speed.x;
-      point.y += speed.y;
-    }
-  }
-  return new Map(graph.nodes.map((node, i) => [node.id, positions[i] ?? graphPosition(i)]));
-}
-
 function hierarchyGraphPositions(graph: KnowledgeGraph): Map<string, { x: number; y: number }> {
-  const byID = new Map(graph.nodes.map((node) => [node.id, node]));
-  const children = new Map<string, string[]>();
-  const parentByChild = new Map<string, string>();
-  for (const edge of graph.edges) {
-    if (edge.relation.toLowerCase() !== "child_of" || !byID.has(edge.source) || !byID.has(edge.target)) continue;
-    const siblings = children.get(edge.target) ?? [];
-    siblings.push(edge.source);
-    children.set(edge.target, siblings);
-    parentByChild.set(edge.source, edge.target);
-  }
-
-  if (parentByChild.size === 0) return forceGraphPositions(graph);
-
-  const positions = new Map<string, { x: number; y: number }>();
-  const center = { x: 530, y: 390 };
-  const roots = graph.nodes.filter((node) => !parentByChild.has(node.id));
-  const orderedRoots = roots.length > 0 ? roots : graph.nodes.slice(0, 1);
-  const visited = new Set<string>();
-  const weights = new Map<string, number>();
-  const subtreeWeight = (id: string, visiting = new Set<string>()): number => {
-    const cached = weights.get(id);
-    if (cached !== undefined) return cached;
-    if (visiting.has(id)) return 1;
-    visiting.add(id);
-    const weight = 1 + (children.get(id) ?? []).reduce((sum, child) => sum + subtreeWeight(child, visiting), 0);
-    visiting.delete(id);
-    weights.set(id, weight);
-    return weight;
-  };
-  const placeTree = (
-    id: string,
-    sectorStart: number,
-    sectorSize: number,
-    position: { x: number; y: number },
-    depth: number,
-  ) => {
-    if (visited.has(id)) return;
-    visited.add(id);
-    positions.set(id, position);
-    const next = (children.get(id) ?? []).filter((child) => !visited.has(child));
-    next.sort((a, b) => (byID.get(a)?.key ?? a).localeCompare(byID.get(b)?.key ?? b));
-    if (next.length === 0) return;
-
-    const childWeights = next.map((child) => subtreeWeight(child));
-    const totalWeight = childWeights.reduce((sum, weight) => sum + weight, 0);
-    let childSectorStart = sectorStart;
-    next.forEach((child, index) => {
-      const childSectorSize = sectorSize * ((childWeights[index] ?? 1) / totalWeight);
-      const childAngle = childSectorStart + childSectorSize / 2;
-      const radius = 112 + Math.min(42, Math.sqrt(next.length) * 12) + Math.max(0, depth - 1) * 8;
-      placeTree(
-        child,
-        childSectorStart,
-        childSectorSize,
-        {
-          x: position.x + Math.cos(childAngle) * radius,
-          y: position.y + Math.sin(childAngle) * radius,
-        },
-        depth + 1,
-      );
-      childSectorStart += childSectorSize;
-    });
-  };
-
-  const rootWeights = orderedRoots.map((root) => subtreeWeight(root.id));
-  const totalRootWeight = rootWeights.reduce((sum, weight) => sum + weight, 0);
-  let rootSectorStart = -Math.PI / 2;
-  orderedRoots.forEach((root, index) => {
-    const rootSectorSize = (Math.PI * 2 * (rootWeights[index] ?? 1)) / totalRootWeight;
-    const angle = rootSectorStart + rootSectorSize / 2;
-    const radius = orderedRoots.length < 5 ? 52 : 82 + Math.sqrt(orderedRoots.length) * 7;
-    placeTree(
-      root.id,
-      rootSectorStart,
-      rootSectorSize,
-      {
-        x: center.x + Math.cos(angle) * radius,
-        y: center.y + Math.sin(angle) * radius,
-      },
-      0,
-    );
-    rootSectorStart += rootSectorSize;
-  });
-
-  for (const node of graph.nodes) {
-    if (visited.has(node.id)) continue;
-    const angle = (Math.PI * 2 * visited.size) / Math.max(graph.nodes.length, 1) - Math.PI / 2;
-    const radius = 170 + 34 * Math.sqrt(visited.size);
-    placeTree(
-      node.id,
-      angle - Math.PI / 12,
-      Math.PI / 6,
-      {
-        x: center.x + Math.cos(angle) * radius,
-        y: center.y + Math.sin(angle) * radius,
-      },
-      0,
-    );
-  }
-  return positions;
+  const sorted = [...graph.nodes].sort((a, b) => a.key.localeCompare(b.key));
+  return new Map(
+    sorted.map((node, index) => {
+      const angle = index * 2.39996;
+      const radius = 44 + 38 * Math.sqrt(index);
+      return [node.id, { x: 530 + Math.cos(angle) * radius, y: 390 + Math.sin(angle) * radius }];
+    }),
+  );
 }
 
 type KnowledgeFlowNode = Node<{ label: string; color: string }, "knowledge">;
@@ -409,17 +252,21 @@ export default function KnowledgePage() {
   React.useEffect(() => {
     positionsRef.current = new Map(flowNodes.map((node) => [node.id, node.position]));
   }, [flowNodes]);
-  const edges = React.useMemo<Edge[]>(
-    () =>
-      graphView.edges.map((e) => ({
+  const edges = React.useMemo<Edge[]>(() => {
+    const nodesByID = new Map(graphView.nodes.map((node) => [node.id, node]));
+    return graphView.edges
+      .filter((edge) => {
+        if (edge.relation.toLowerCase() !== "child_of") return true;
+        return nodesByID.get(edge.source)?.kind !== "cwe" || nodesByID.get(edge.target)?.kind !== "cwe";
+      })
+      .map((e) => ({
         id: e.id,
         source: e.source,
         target: e.target,
         type: "bezier",
         style: { stroke: "#7b8492", strokeWidth: 1.2, opacity: 0.7 },
-      })),
-    [graphView.edges],
-  );
+      }));
+  }, [graphView.edges, graphView.nodes]);
 
   const onNodesChange = React.useCallback((changes: NodeChangeset) => {
     setFlowNodes((current) => changes.applyTo(current) as KnowledgeFlowNode[]);
@@ -549,23 +396,17 @@ export default function KnowledgePage() {
           ),
         );
       const unseenNeighbors = [...neighbors]
-        .filter((neighbor) => !existing.has(neighbor))
+        .filter(
+          (neighbor) => !existing.has(neighbor) && focused.nodes.find((item) => item.id === neighbor)?.kind !== "cwe",
+        )
         .sort((a, b) => a.localeCompare(b));
       const outward = Math.atan2(center.y - 390, center.x - 530);
       const spiralIndexes = new Map<string, number>();
       for (const neighbor of unseenNeighbors) {
-        const relationship = focused.edges.find(
-          (edge) =>
-            (edge.source === node.id && edge.target === neighbor) ||
-            (edge.target === node.id && edge.source === neighbor),
-        );
-        const isParent = relationship?.relation.toLowerCase() === "child_of" && relationship.source === node.id;
-        let direction = outward;
-        if (isParent) direction += Math.PI;
-        const directionKey = direction.toFixed(3);
+        const directionKey = outward.toFixed(3);
         const spiralIndex = spiralIndexes.get(directionKey) ?? 0;
         spiralIndexes.set(directionKey, spiralIndex + 1);
-        const angle = direction + spiralIndex * 2.39996;
+        const angle = outward + spiralIndex * 2.39996;
         const radius = 82 + 27 * Math.sqrt(spiralIndex + 1);
         positionsRef.current.set(neighbor, {
           x: center.x + Math.cos(angle) * radius,
@@ -746,7 +587,13 @@ export default function KnowledgePage() {
 
   const selectedRelationships = selected
     ? graphView.edges
-        .filter((edge) => edge.source === selected.id || edge.target === selected.id)
+        .filter((edge) => {
+          if (edge.source !== selected.id && edge.target !== selected.id) return false;
+          if (edge.relation.toLowerCase() !== "child_of") return true;
+          const source = graphView.nodes.find((node) => node.id === edge.source);
+          const target = graphView.nodes.find((node) => node.id === edge.target);
+          return source?.kind !== "cwe" || target?.kind !== "cwe";
+        })
         .map((edge) => {
           const neighborID = edge.source === selected.id ? edge.target : edge.source;
           return { edge, neighbor: graphView.nodes.find((node) => node.id === neighborID) };
