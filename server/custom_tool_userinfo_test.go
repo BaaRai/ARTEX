@@ -82,3 +82,53 @@ func TestMaskToolExecHidesTheURLPassword(t *testing.T) {
 		t.Errorf("maskToolExec changed a plain url: %s", got)
 	}
 }
+
+// A legacy row can carry a host template, which url.Parse rejects, and a path
+// parameter, which a parsed url would re-encode. Both used to defeat the mask:
+// the password stayed readable in the tools list, and the url the editor handed
+// back no longer substituted {id}.
+func TestMaskURLUserinfoPasswordKeepsTheTemplateIntact(t *testing.T) {
+	const secret = "S3CRETVALUE9"
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "host template that does not parse",
+			in:   "https://svc:" + secret + "@{host}/v1",
+			want: "https://svc:" + maskedSecret("url") + "@{host}/v1",
+		},
+		{
+			name: "path parameter stays a parameter",
+			in:   "https://svc:" + secret + "@api.example.com/v1/{id}",
+			want: "https://svc:" + maskedSecret("url") + "@api.example.com/v1/{id}",
+		},
+		{
+			name: "query and fragment survive",
+			in:   "https://svc:" + secret + "@api.example.com/v1?x=1#f",
+			want: "https://svc:" + maskedSecret("url") + "@api.example.com/v1?x=1#f",
+		},
+		{
+			name: "a user name without a password is left alone",
+			in:   "https://svc@api.example.com/v1",
+			want: "https://svc@api.example.com/v1",
+		},
+		{
+			name: "no userinfo at all",
+			in:   "https://api.example.com/v1",
+			want: "https://api.example.com/v1",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := maskURLUserinfoPassword(tc.in)
+			if strings.Contains(got, secret) {
+				t.Fatalf("maskURLUserinfoPassword(%q) = %q, still carries the password", tc.in, got)
+			}
+			if got != tc.want {
+				t.Fatalf("maskURLUserinfoPassword(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}

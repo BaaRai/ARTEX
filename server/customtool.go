@@ -918,16 +918,32 @@ func urlCarriesUserinfo(raw string) bool {
 // maskURLUserinfoPassword replaces the password of a tool url's userinfo, so a
 // row stored before the save-time refusal does not show it in the console. The
 // user name stays: it names the account the tool used.
+//
+// The authority is read as text, not through url.Parse: a legacy row may carry a
+// host template ("https://svc:pw@{host}/v1"), which does not parse, and a parsed
+// url would also re-encode a path parameter ("/v1/{id}" becomes "/v1/%7Bid%7D")
+// in the value the editor hands back to the operator. Only the password changes.
 func maskURLUserinfoPassword(raw string) string {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.User == nil {
+	s := strings.TrimSpace(raw)
+	schemeEnd := strings.Index(s, "://")
+	if schemeEnd < 0 {
 		return raw
 	}
-	if _, hasPassword := u.User.Password(); !hasPassword {
+	rest := s[schemeEnd+3:]
+	authority, tail := rest, ""
+	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
+		authority, tail = rest[:end], rest[end:]
+	}
+	at := strings.LastIndex(authority, "@")
+	if at < 0 {
 		return raw
 	}
-	u.User = url.UserPassword(u.User.Username(), maskedSecret("url"))
-	return u.String()
+	userinfo := authority[:at]
+	colon := strings.Index(userinfo, ":")
+	if colon < 0 {
+		return raw // a user name without a password
+	}
+	return s[:schemeEnd+3] + userinfo[:colon] + ":" + maskedSecret("url") + "@" + authority[at+1:] + tail
 }
 
 // validateHTTPToolExec refuses a secret-bearing HTTP tool whose url authority is
