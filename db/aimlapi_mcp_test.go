@@ -1,8 +1,11 @@
 package db
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -11,8 +14,11 @@ func readAimlapiMCP(t *testing.T, d *DB) (transport, rawURL string, env map[stri
 	var envRaw []byte
 	err := d.QueryRow(`SELECT transport, COALESCE(url,''), env, enabled FROM mcp_servers WHERE name=$1`, aimlapiMCPName).
 		Scan(&transport, &rawURL, &envRaw, &enabled)
-	if err != nil {
+	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", nil, false, false
+	}
+	if err != nil {
+		t.Fatal(err)
 	}
 	if err := json.Unmarshal(envRaw, &env); err != nil {
 		t.Fatal(err)
@@ -29,10 +35,27 @@ func TestSeedAimlapiMCP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Snapshot the row as stored (id, encrypted env, timestamps) and its tool
+	// cache, so a run against a configured database gives back exactly what was
+	// there, including the row's absence.
+	var origRow, origTools sql.NullString
+	if err := d.QueryRow(`SELECT row_to_json(m)::text FROM mcp_servers m WHERE name=$1`, aimlapiMCPName).Scan(&origRow); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal(err)
+	}
+	if origRow.Valid {
+		if err := d.QueryRow(`SELECT json_agg(c)::text FROM mcp_tools_cache c
+JOIN mcp_servers m ON m.id = c.server_id WHERE m.name=$1`, aimlapiMCPName).Scan(&origTools); err != nil {
+			t.Fatal(err)
+		}
+	}
 	t.Cleanup(func() {
 		cleanupExec(t, d, `DELETE FROM mcp_servers WHERE name=$1`, aimlapiMCPName)
-		cleanupExec(t, d, `INSERT INTO mcp_servers(name, transport, url, env, enabled)
-VALUES ($1, 'http', $2, '{"Authorization":""}', false) ON CONFLICT (name) DO NOTHING`, aimlapiMCPName, aimlapiMCPURL)
+		if origRow.Valid {
+			cleanupExec(t, d, `INSERT INTO mcp_servers SELECT * FROM json_populate_record(NULL::mcp_servers, $1::json)`, origRow.String)
+		}
+		if origTools.Valid {
+			cleanupExec(t, d, `INSERT INTO mcp_tools_cache SELECT * FROM json_populate_recordset(NULL::mcp_tools_cache, $1::json)`, origTools.String)
+		}
 		if origHad {
 			cleanupErr(t, "restore setting", d.SetSetting(aimlapiMCPSeededSetting, origSetting))
 		} else {
@@ -102,4 +125,16 @@ VALUES ($1, 'sse', 'https://example.test/sse', '{"X":"y"}', true)`, aimlapiMCPNa
 			t.Fatal("deleted aimlapi mcp row came back")
 		}
 	})
+}
+
+func TestSeedAimlapiMCPMarkerReadError(t *testing.T) {
+	sqlDB, err := sql.Open("pgx", "postgres://127.0.0.1:1/unused")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB.Close()
+	err = (&DB{sqlDB}).seedAimlapiMCP()
+	if err == nil || !strings.Contains(err.Error(), "read marker") {
+		t.Fatalf("err=%v, want the marker read error before any insert", err)
+	}
 }

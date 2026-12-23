@@ -18,7 +18,11 @@ const (
 // URL, empty Authorization header (no key is stored), disabled. An existing row
 // with the same name is never touched.
 func (d *DB) seedAimlapiMCP() error {
-	if v, _, _ := d.GetSetting(aimlapiMCPSeededSetting); v == "true" {
+	v, _, err := d.GetSetting(aimlapiMCPSeededSetting)
+	if err != nil {
+		return fmt.Errorf("seed aimlapi mcp: read marker: %w", err)
+	}
+	if v == "true" {
 		return nil
 	}
 	if _, err := d.Exec(`
