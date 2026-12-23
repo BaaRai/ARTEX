@@ -390,6 +390,10 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, trafficEnabled .
 			if tools == nil {
 				return []actool.CoreTool{}
 			}
+			// Keep worker Grep unavailable until its catalog binding can be verified.
+			if agentKey == "worker" {
+				tools = slices.DeleteFunc(slices.Clone(tools), func(t actool.CoreTool) bool { return t.Name() == "Grep" })
+			}
 			if !agent.SandboxContextMissing(ctx) {
 				return withoutCatalogControlledExternalTools(tools)
 			}
