@@ -48,6 +48,7 @@ jobs:
               - '!*.md'
             web:
               - 'web/**'
+              - 'extension/**'
               - '.github/**'
             python:
               - '**/*.py'
@@ -77,24 +78,39 @@ jobs:
               - '.github/**'
               - added: '**'
 
+  # Two open pull requests can each add the next migration number and pass
+  # their own contiguous-version test. The duplicate is only visible once both
+  # files are in one tree, which is too late: startup refuses to run.
+  # The result is the set of open pull requests at the time this job runs.
+  # GitHub does not re-run it when a later request takes the same number;
+  # that later request fails its own check, and this one is rechecked on its
+  # next push. The required check is "go", which fails when this job finds a
+  # shared version. A failure to list files is not that, and a pull request
+  # with no migration the loader would read does not list the others.
+  migration-overlap:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Compare new migration numbers with other open pull requests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: bash scripts/check-migration-overlap.sh
+
   go-checks:
     needs: changes
     if: &run-go ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.go != 'false') }}
     runs-on: ubuntu-latest
-    services: &go-services
-      postgres:
-        image: public.ecr.aws/docker/library/postgres:16-alpine
-        env:
-          POSTGRES_USER: artex
-          POSTGRES_PASSWORD: testpass
-          POSTGRES_DB: artextest
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U artex"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
     env: &go-env
       ARTEX_PG_DSN: postgres://artex:testpass@localhost:5432/artextest?sslmode=disable
     steps:
@@ -102,6 +118,40 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      - &start-postgres
+        name: Start PostgreSQL
+        # Use the runner's preinstalled PostgreSQL service instead of pulling a
+        # container image, which hits anonymous registry data limits under
+        # concurrent CI runs.
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo systemctl start postgresql
+          for _ in $(seq 1 30); do
+            if pg_isready -h localhost -p 5432 >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          pg_isready -h localhost -p 5432
+          (
+            cd /tmp
+            sudo -u postgres psql -X -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$
+          BEGIN
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'artex') THEN
+              CREATE ROLE artex WITH LOGIN SUPERUSER PASSWORD 'testpass';
+            ELSE
+              ALTER ROLE artex WITH LOGIN SUPERUSER PASSWORD 'testpass';
+            END IF;
+          END
+          $$;
+          SQL
+            if ! sudo -u postgres psql -X -tAc "SELECT 1 FROM pg_database WHERE datname = 'artextest'" | grep -qx 1; then
+              sudo -u postgres createdb -O artex artextest
+            fi
+          )
+          psql "$ARTEX_PG_DSN" -X -v ON_ERROR_STOP=1 -c 'SELECT version()'
       - name: gofmt
         run: |
           files=$(gofmt -l $(git ls-files '*.go'))
@@ -153,15 +203,16 @@ jobs:
       fail-fast: false
       matrix:
         shard: [server, traffic-db, other]
-    # Each runner gets a fresh PostgreSQL service. Packages on the same runner
-    # still run serially so that one suite cannot clear another suite's data.
-    services: *go-services
+    # Each runner gets a fresh local PostgreSQL instance. Packages on the same
+    # runner still run serially so that one suite cannot clear another suite's
+    # data.
     env: *go-env
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      - *start-postgres
       - name: go test -race
         shell: bash
         env:
@@ -190,7 +241,7 @@ jobs:
   # Branch protection requires the exact check name "go". Evaluate it even if
   # a dependency fails or is unexpectedly skipped.
   go:
-    needs: [changes, go-checks, go-test]
+    needs: [changes, go-checks, go-test, migration-overlap]
     if: ${{ always() && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.go != 'false') }}
     runs-on: ubuntu-latest
     permissions: {}
@@ -199,9 +250,17 @@ jobs:
         env:
           CHECKS: ${{ needs.go-checks.result }}
           TESTS: ${{ needs.go-test.result }}
+          OVERLAP: ${{ needs.migration-overlap.result }}
+          EVENT: ${{ github.event_name }}
         run: |
-          echo "Go checks: $CHECKS, test shards: $TESTS"
-          [[ "$CHECKS" == success && "$TESTS" == success ]]
+          echo "Go checks: $CHECKS, test shards: $TESTS, migration overlap: $OVERLAP"
+          [[ "$CHECKS" == success && "$TESTS" == success ]] || exit 1
+          # migration-overlap runs only on pull_request. A skip on that event
+          # would leave this required check green without the comparison.
+          if [[ "$EVENT" == pull_request && "$OVERLAP" != success ]]; then
+            echo "migration overlap on a pull request must succeed, got $OVERLAP"
+            exit 1
+          fi
 
   # The jobs above test the version go.mod pins. A newer Go can break the
   # suite without any change to this repository: Go 1.27's compress/flate
@@ -219,13 +278,13 @@ jobs:
     if: *run-go
     runs-on: ubuntu-latest
     continue-on-error: true
-    services: *go-services
     env: *go-env
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
+      - *start-postgres
       - name: toolchain in use
         run: go version
       - run: go build ./...
@@ -257,7 +316,7 @@ jobs:
       # shellcheck is preinstalled on the ubuntu runners. -S warning: the scripts
       # currently have only info-level notes (intentional A && B || C chains in
       # update.sh, an unquoted glob in backup.sh's prune), so fail on warnings.
-      - run: shellcheck -S warning install.sh update.sh start.sh build.sh scripts/backup.sh scripts/rotate-secrets.sh scripts/test-rotate-secrets.sh scripts/verify.sh reset-password.sh scripts/extract-changelog-section.sh scripts/test-extract-changelog-section.sh .github/scripts/bot.sh scripts/test-bot-context.sh scripts/test-bot-mention.sh scripts/test-start-sh.sh scripts/test-docker-sock.sh scripts/test-runner-token.sh scripts/test-verify.sh scripts/test-build-packaging.sh deploy/helm/test/check.sh deploy/helm/test/e2e-k3d.sh
+      - run: shellcheck -S warning install.sh update.sh start.sh build.sh scripts/backup.sh scripts/check-migration-overlap.sh scripts/rotate-secrets.sh scripts/test-rotate-secrets.sh scripts/verify.sh reset-password.sh scripts/extract-changelog-section.sh scripts/test-extract-changelog-section.sh .github/scripts/bot.sh scripts/test-bot-context.sh scripts/test-bot-mention.sh scripts/test-start-sh.sh scripts/test-docker-sock.sh scripts/test-runner-token.sh scripts/test-verify.sh scripts/test-build-packaging.sh deploy/helm/test/check.sh deploy/helm/test/e2e-k3d.sh
       - run: bash scripts/test-verify.sh
       - run: bash scripts/test-rotate-secrets.sh
       - run: bash scripts/test-extract-changelog-section.sh
@@ -393,6 +452,9 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: web/package-lock.json
+      - name: extension tests
+        working-directory: .
+        run: node --test "extension/test/*.test.mjs"
       - run: npm ci
       - run: npx biome ci .
       - run: npx tsc --noEmit
@@ -405,6 +467,7 @@ jobs:
       - run: npm run test:tamper-hooks
       - run: npm run test:i18n
       - run: npm run test:theme-colors
+      - run: npm run test:progress
       - run: npm run test:navigation
       - run: npm run test:chat-filter
       - run: npm run test:bash
@@ -420,6 +483,7 @@ jobs:
       - run: npm run test:markdown
       - run: npm run test:scroll-to-bottom
       - run: npm run test:query
+      - run: npm run test:rtl
       - run: npm run build:static
 
   python:
@@ -435,4 +499,5 @@ jobs:
       - run: python3 scripts/test_xbow_bench.py
       - run: python3 -m unittest discover -s scripts -p 'test_assessment_waf_check.py' -v
       - run: python3 -m unittest discover -s scripts/benchmark -p 'test_*.py' -v
+      - run: python3 -m unittest discover -s skills/api-recon/scripts -p 'test_*.py' -v
       - run: python3 -m unittest discover -s scripts/submission_review -p 'test_*.py' -v

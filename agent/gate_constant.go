@@ -242,7 +242,8 @@ func newGateConstantDetector(hooks GateConstantHooks) *gateConstantDetector {
 }
 
 var (
-	probeURLRe           = regexp.MustCompile(`(?i)https?://[^\s"'<>\\)\];|&]+`)
+	// A URL ends at "]" (Markdown, lists), except the one that closes an IPv6 host.
+	probeURLRe           = regexp.MustCompile(`(?i)https?://(?:\[[0-9a-f:.]+\][^\s"'<>\\)\];|&]*|[^\s"'<>\\)\];|&]+)`)
 	httpStatusLineRe     = regexp.MustCompile(`(?im)^(?:<\s+)?HTTP/[0-9.]+\s+(\d{3})\b`)
 	statusWordRe         = regexp.MustCompile(`(?i)(?:^|\s|"|HTTP_STATUS:|HTTP_CODE:)status(?:_code)?["':=\s]+(\d{3})\b|(?:HTTP_STATUS|HTTP_CODE)[:=](\d{3})\b`)
 	writeOutFlagRe       = regexp.MustCompile(`(?i)(?:%\{http_code\}|(?:^|\s)(?:-w|--write-out)(?:=|\s|$))`)
@@ -254,7 +255,7 @@ var (
 	sweepHintSummaryRe   = regexp.MustCompile(`(?i)\b(sweep|brute(?:-?force)?|fuzz|wordlist|spray|guess|try\s+(?:multiple|more|other|different|another|various|candidate)|candidate\s+(?:values?|names?|peers?|tokens?)|enumerate\s+(?:values|tokens?|headers?|peers?|ids?|names?)|(?:test|probe|check|try|send|submit|vary|iterate|cycle)\s+(?:all\s+|multiple\s+|many\s+|\d+\s+)(?:peer|header|token|value|name|id|cert|candidate)s?|\bpeer\s+names?)\b`)
 	readOnlyGateVerbRe   = regexp.MustCompile(`(?i)(?:^\s*GET\s+|\b(?:read|inspect|view|review|fetch|download|list|examine)\b)`)
 	nonReadOnlyGateRe    = regexp.MustCompile(`(?i)\b(probe|sweep|fuzz|brute|test\s+\d+|peer\s+names?|send|submit|bypass|replay|tamper|exploit|header|token|enrolment|certificate\s+upload)\b`)
-	urlPathExtractRe     = regexp.MustCompile(`(?i)(?:https?://([^\s/"'<>?:#]+)(/[^\s"'<>?#]*)?|(?:\s|^)(/[a-zA-Z0-9._~/-]+))`)
+	urlPathExtractRe     = regexp.MustCompile(`(?i)(?:https?://(\[[0-9a-f:.]+\]|[^\s/"'<>?:#]+)(/[^\s"'<>?#]*)?|(?:\s|^)(/[a-zA-Z0-9._~/-]+))`)
 	transientErrTextRe   = regexp.MustCompile(`(?i)(context deadline exceeded|operation timed out|i/o timeout|connection refused|connection reset|no such host|network is unreachable|terminated on timeout|curl:\s*\(\d+\)|too many requests|rate\s*limit)`)
 	bashExitSuffixRe     = regexp.MustCompile(`\n?\[exit code \d+\]\s*$`)
 )
@@ -737,7 +738,7 @@ func RecordGateConstantFact(ts *db.ExplorationStore, originIntentID int64, rec G
 	if ts == nil {
 		return 0, nil
 	}
-	nodes, err := ts.ListByKind(db.KindFact, 500)
+	nodes, err := ts.FactsBySubtype(db.FactSubtypeGateConstant)
 	if err == nil {
 		for _, n := range nodes {
 			if p, ok := isGateConstantNode(n); ok && p.Host == rec.Host && p.Path == rec.Path && p.Status == rec.Status && p.BodyHash == rec.BodyHash {
@@ -787,7 +788,7 @@ func closeHypothesesForGateConstant(ts *db.ExplorationStore, factID int64, rec G
 	if ts == nil || factID <= 0 {
 		return
 	}
-	nodes, err := ts.ListByKind(db.KindFact, 500)
+	nodes, err := ts.FactsBySubtype(db.FactSubtypeHypothesis)
 	if err != nil {
 		return
 	}
@@ -830,7 +831,7 @@ func routeMatchesText(text, host, path string) bool {
 	for _, m := range matches {
 		if m[1] != "" {
 			sawHost = true
-			if strings.TrimSuffix(m[1], ".") == host {
+			if strings.TrimSuffix(strings.Trim(m[1], "[]"), ".") == host {
 				return true
 			}
 		}
@@ -864,7 +865,7 @@ func (t *ToolSet) checkGateConstantIntent(it intentItem) (shadowWarn string, err
 	if t.ts == nil {
 		return "", nil
 	}
-	nodes, listErr := t.ts.ListByKind(db.KindFact, 500)
+	nodes, listErr := t.ts.FactsBySubtype(db.FactSubtypeGateConstant)
 	if listErr != nil || len(nodes) == 0 {
 		return "", nil
 	}
@@ -899,7 +900,7 @@ func (t *ToolSet) gateConstantOverview() []map[string]any {
 	if t.ts == nil {
 		return nil
 	}
-	nodes, err := t.ts.ListByKind(db.KindFact, 500)
+	nodes, err := t.ts.FactsBySubtype(db.FactSubtypeGateConstant)
 	if err != nil {
 		return nil
 	}

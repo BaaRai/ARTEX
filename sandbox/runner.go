@@ -21,6 +21,7 @@ type Backend interface {
 	Recover(ctx context.Context) (int, error)
 	WorkerCount() int
 	Exec(ctx context.Context, taskID string, req ExecRequest) (ExecResponse, error)
+	CancelExec(ctx context.Context, taskID, execID string) error
 	Kill(ctx context.Context, taskID string) error
 	Delete(ctx context.Context, taskID string) error
 }
@@ -55,8 +56,10 @@ func NewRunnerServer(token, version string, backend Backend) (*RunnerServer, err
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/mcp", rs.withAuth(rs.handleMCP))
 	rs.mux.HandleFunc("GET /v1/health", rs.withAuth(rs.handleHealth))
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/exec", rs.withAuth(rs.handleExec))
+	rs.mux.HandleFunc("POST /v1/tasks/{id}/exec/{exec_id}/cancel", rs.withAuth(rs.handleCancelExec))
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/kill", rs.withAuth(rs.handleKill))
 	rs.mux.HandleFunc("DELETE /v1/tasks/{id}", rs.withAuth(rs.handleDelete))
+	rs.mux.HandleFunc("DELETE /v1/tasks/{id}/idle", rs.withAuth(rs.handleDeleteIdle))
 	return rs, nil
 }
 
@@ -79,6 +82,13 @@ func (rs *RunnerServer) withAuth(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// Advertise generations only for backends that check them under the same
+// lifecycle lock used for deletion.
+type idleReaper interface {
+	taskInventory() ([]string, map[string]string, bool)
+	deleteTask(ctx context.Context, taskID, generation string) error
+}
+
 type taskIDLister interface {
 	TaskIDs() []string
 }
@@ -98,19 +108,31 @@ func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 	dockerOK := rs.backend != nil && rs.backend.Ping(r.Context()) == nil
 	workers := 0
 	var taskIDs []string
-	if rs.backend != nil {
+	var generations map[string]string
+	var inventoryStatus string
+	if b, ok := rs.backend.(idleReaper); ok {
+		var recovered bool
+		taskIDs, generations, recovered = b.taskInventory()
+		inventoryStatus = InventoryIncomplete
+		if recovered {
+			inventoryStatus = InventoryComplete
+		}
+		workers = len(taskIDs)
+	} else if rs.backend != nil {
 		workers = rs.backend.WorkerCount()
 		if lister, ok := rs.backend.(taskIDLister); ok {
 			taskIDs = lister.TaskIDs()
 		}
 	}
 	resp := HealthResponse{
-		OK:          dockerOK,
-		Docker:      dockerOK,
-		Workers:     workers,
-		TaskIDs:     taskIDs,
-		Version:     rs.version,
-		LandlockABI: landlock.ABI(),
+		OK:              dockerOK,
+		Docker:          dockerOK,
+		Workers:         workers,
+		TaskIDs:         taskIDs,
+		TaskGenerations: generations,
+		InventoryStatus: inventoryStatus,
+		Version:         rs.version,
+		LandlockABI:     landlock.ABI(),
 	}
 	// Older panels render the full 409 body as a task error.
 	if dockerOK || r.URL.Query().Get("details") == "1" {
@@ -156,6 +178,24 @@ func (rs *RunnerServer) handleExec(w http.ResponseWriter, r *http.Request) {
 	writeRunnerJSON(w, http.StatusOK, res)
 }
 
+func (rs *RunnerServer) handleCancelExec(w http.ResponseWriter, r *http.Request) {
+	taskID := r.PathValue("id")
+	if err := ValidateTaskID(taskID); err != nil {
+		writeRunnerErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	execID := r.PathValue("exec_id")
+	if err := ValidateExecID(execID); err != nil {
+		writeRunnerErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := rs.backend.CancelExec(r.Context(), taskID, execID); err != nil {
+		rs.writeBackendErr(w, err)
+		return
+	}
+	writeRunnerJSON(w, http.StatusOK, CancelExecResponse{Canceled: true})
+}
+
 func (rs *RunnerServer) handleKill(w http.ResponseWriter, r *http.Request) {
 	taskID := r.PathValue("id")
 	if err := ValidateTaskID(taskID); err != nil {
@@ -167,6 +207,22 @@ func (rs *RunnerServer) handleKill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeRunnerJSON(w, http.StatusOK, KillResponse{Killed: true})
+}
+
+// A distinct route prevents an older runner from ignoring the precondition
+// and falling back to an unconditional task delete.
+func (rs *RunnerServer) handleDeleteIdle(w http.ResponseWriter, r *http.Request) {
+	id, generation := r.PathValue("id"), r.URL.Query().Get("generation")
+	b, ok := rs.backend.(idleReaper)
+	if !ok || generation == "" || ValidateTaskID(id) != nil {
+		writeRunnerErr(w, http.StatusBadRequest, "idle cleanup requires a task and generation")
+		return
+	}
+	if err := b.deleteTask(r.Context(), id, generation); err != nil {
+		rs.writeBackendErr(w, err)
+		return
+	}
+	writeRunnerJSON(w, http.StatusOK, DeleteResponse{Deleted: true})
 }
 
 func (rs *RunnerServer) handleDelete(w http.ResponseWriter, r *http.Request) {
@@ -184,6 +240,10 @@ func (rs *RunnerServer) handleDelete(w http.ResponseWriter, r *http.Request) {
 
 func (rs *RunnerServer) writeBackendErr(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, ErrWorkerReplaced):
+		// Its own status, so that the panel does not read a healthy runner's
+		// answer as an outage. A panel that does not know it reads it as before.
+		writeRunnerErr(w, http.StatusGone, err.Error())
 	case errors.Is(err, ErrBadRequest):
 		writeRunnerErr(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, ErrNotFound):

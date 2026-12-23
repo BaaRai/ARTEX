@@ -10,17 +10,24 @@
 //
 // To translate the UI into another language, add locales/<code>.json and register it below.
 
-import arEG from "./locales/ar-EG.json";
-import es from "./locales/es.json";
-import fr from "./locales/fr.json";
-import id from "./locales/id.json";
-import ptBR from "./locales/pt-BR.json";
-import tr from "./locales/tr.json";
-import vi from "./locales/vi.json";
-import zhCN from "./locales/zh-CN.json";
-import zhTW from "./locales/zh-TW.json";
-
 export type Locale = "tr" | "en" | "es" | "fr" | "id" | "pt-BR" | "zh-CN" | "zh-TW" | "vi" | "ar-EG";
+
+export type Direction = "ltr" | "rtl";
+
+// Writing direction of each locale. Arabic is right-to-left; every other locale
+// shipped today is left-to-right. The document and Radix primitives follow it.
+const DIRECTIONS: Record<Locale, Direction> = {
+  tr: "ltr",
+  en: "ltr",
+  es: "ltr",
+  fr: "ltr",
+  id: "ltr",
+  "pt-BR": "ltr",
+  "zh-CN": "ltr",
+  "zh-TW": "ltr",
+  vi: "ltr",
+  "ar-EG": "rtl",
+};
 
 // Used when nothing is saved and the browser language is not one of LOCALES,
 // and for the static prerender, which has no browser.
@@ -39,22 +46,20 @@ export const LOCALES: { code: Locale; label: string }[] = [
   { code: "ar-EG", label: "العربية" },
 ];
 
-// Locales written right to left: <html dir> follows the selected locale.
-const RTL_LOCALES: ReadonlySet<Locale> = new Set<Locale>(["ar-EG"]);
-
 const STORAGE_KEY = "artex.locale";
 
-const DICTIONARIES: Record<Locale, Record<string, string>> = {
-  tr: tr as Record<string, string>,
-  en: {},
-  es: es as Record<string, string>,
-  fr: fr as Record<string, string>,
-  id: id as Record<string, string>,
-  "pt-BR": ptBR as Record<string, string>,
-  "zh-CN": zhCN as Record<string, string>,
-  "zh-TW": zhTW as Record<string, string>,
-  vi: vi as Record<string, string>,
-  "ar-EG": arEG as Record<string, string>,
+type Dictionary = Record<string, string>;
+
+const DICTIONARIES: Record<Exclude<Locale, "en">, () => Promise<{ default: Dictionary }>> = {
+  tr: () => import("./locales/tr.json"),
+  es: () => import("./locales/es.json"),
+  fr: () => import("./locales/fr.json"),
+  id: () => import("./locales/id.json"),
+  "pt-BR": () => import("./locales/pt-BR.json"),
+  "zh-CN": () => import("./locales/zh-CN.json"),
+  "zh-TW": () => import("./locales/zh-TW.json"),
+  vi: () => import("./locales/vi.json"),
+  "ar-EG": () => import("./locales/ar-EG.json"),
 };
 
 const INTL_LOCALES: Record<Locale, string> = {
@@ -98,18 +103,28 @@ function detectLocale(): Locale {
 
 export const locale: Locale = detectLocale();
 
-/** Text direction of the active locale; also set on <html dir>. Pass it to Radix primitives that take a `dir` prop. */
-export const direction: "ltr" | "rtl" = RTL_LOCALES.has(locale) ? "rtl" : "ltr";
-
-if (typeof document !== "undefined") {
-  document.documentElement.lang = locale;
-  document.documentElement.dir = direction;
-}
-
 /** BCP 47 tag for Intl / toLocaleString calls, e.g. date.toLocaleString(intlLocale). */
 export const intlLocale = INTL_LOCALES[locale];
 
-const dict = DICTIONARIES[locale];
+async function loadDictionary(): Promise<Dictionary | null> {
+  if (locale === "en") return {};
+  try {
+    return (await DICTIONARIES[locale]()).default;
+  } catch {
+    return null;
+  }
+}
+
+const loaded = await loadDictionary();
+const dict = loaded ?? {};
+
+/** Active writing direction; Radix primitives read it through DirectionProvider. */
+export const direction: Direction = loaded ? DIRECTIONS[locale] : "ltr";
+
+if (typeof document !== "undefined") {
+  document.documentElement.lang = loaded ? locale : "en";
+  document.documentElement.dir = direction;
+}
 
 export type TVars = Record<string, string | number>;
 

@@ -390,6 +390,9 @@ ON CONFLICT (name) DO NOTHING`,
 	if err := d.seedDefaultInterceptRulesV7(); err != nil {
 		return fmt.Errorf("seed intercept rules v7: %w", err)
 	}
+	if err := d.seedDefaultInterceptRulesInstallV8(); err != nil {
+		return fmt.Errorf("seed install intercept rules v8: %w", err)
+	}
 	if err := d.seedDefaultInterceptRulesV8(); err != nil {
 		return fmt.Errorf("seed intercept rules v8: %w", err)
 	}
@@ -442,6 +445,7 @@ var builtinSkillVisibility = map[string][]string{
 	"api-recon":       {"pentest", "worker"},
 	"android-surface": {"pentest", "worker"},
 	"android-device":  {"pentest", "worker"},
+	"greybox-source":  {"pentest", "worker"},
 }
 
 // seedBuiltinSkillVisibility binds the shipped built-in skills to their default

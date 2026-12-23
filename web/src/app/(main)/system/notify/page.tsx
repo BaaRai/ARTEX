@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { SelectItem } from "@/components/ui/select";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -34,7 +34,7 @@ import {
   parseKV,
   SEVERITY_OPTIONS,
 } from "./_components/channel-fields";
-import { ConfigField, FilterSummary } from "./_components/channel-form";
+import { ChannelSelect, ConfigField, FilterSummary } from "./_components/channel-form";
 import { DeliveryList } from "./_components/delivery-list";
 import { formatBacklog, StatTile } from "./_components/stat-tile";
 import { initNotifyPageState, notifyPageReducer } from "./_state/notify-page.reducer";
@@ -474,7 +474,7 @@ export default function NotifyPage() {
                         otherwise toggling/deleting would also trigger editing. stopPropagation hangs off the controls themselves
                         rather than a wrapping div: a div wrapper would create a static element that "looks interactive but has no
                         role", tripping a11y warnings and making no semantic sense either. */}
-                    <div className="ml-auto flex items-center gap-2">
+                    <div className="ms-auto flex items-center gap-2">
                       <Switch
                         checked={ch.enabled}
                         onCheckedChange={() => toggleEnabled(ch)}
@@ -530,8 +530,9 @@ export default function NotifyPage() {
           <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4">
             <div className="grid gap-4 py-4">
               <div className="grid gap-2">
-                <Label>{t("Channel type")}</Label>
-                <Select
+                <ChannelSelect
+                  id="n-kind"
+                  label={t("Channel type")}
                   value={form.kind}
                   onValueChange={(v) => {
                     // Switching type means switching to a different set of credential fields; the old config cannot be merged in.
@@ -539,17 +540,12 @@ export default function NotifyPage() {
                   }}
                   disabled={!!editing}
                 >
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {(meta?.kinds ?? []).map((k) => (
-                      <SelectItem key={k.kind} value={k.kind}>
-                        {KIND_LABEL[k.kind] ?? k.kind}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                  {(meta?.kinds ?? []).map((k) => (
+                    <SelectItem key={k.kind} value={k.kind}>
+                      {KIND_LABEL[k.kind] ?? k.kind}
+                    </SelectItem>
+                  ))}
+                </ChannelSelect>
                 {editing && (
                   <p className="text-muted-foreground text-xs">
                     {t(
@@ -588,16 +584,15 @@ export default function NotifyPage() {
               )}
 
               <div className="grid gap-2">
-                <Label>{t("Delivery timing")}</Label>
-                <Select value={form.mode} onValueChange={(v) => setF({ mode: v as "realtime" | "digest" })}>
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="realtime">{t("Realtime · one message per finding")}</SelectItem>
-                    <SelectItem value="digest">{t("Digest · merged into one message per interval")}</SelectItem>
-                  </SelectContent>
-                </Select>
+                <ChannelSelect
+                  id="n-mode"
+                  label={t("Delivery timing")}
+                  value={form.mode}
+                  onValueChange={(v) => setF({ mode: v as "realtime" | "digest" })}
+                >
+                  <SelectItem value="realtime">{t("Realtime · one message per finding")}</SelectItem>
+                  <SelectItem value="digest">{t("Digest · merged into one message per interval")}</SelectItem>
+                </ChannelSelect>
                 <p className="text-muted-foreground text-xs">
                   {t(
                     'For "realtime for High, digest for the rest", create two channels: one realtime with a High threshold, one digest with no severity limit.',
@@ -626,22 +621,18 @@ export default function NotifyPage() {
                 <p className="mb-3 text-sm font-medium">{t("Filter rules (empty = no filtering)")}</p>
                 <div className="grid gap-4">
                   <div className="grid gap-2">
-                    <Label>{t("Minimum severity")}</Label>
-                    <Select
+                    <ChannelSelect
+                      id="n-min-severity"
+                      label={t("Minimum severity")}
                       value={form.minSeverity || "all"}
                       onValueChange={(v) => setF({ minSeverity: v === "all" ? "" : v })}
                     >
-                      <SelectTrigger>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {SEVERITY_OPTIONS.map((o) => (
-                          <SelectItem key={o.value || "all"} value={o.value || "all"}>
-                            {o.label}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
+                      {SEVERITY_OPTIONS.map((o) => (
+                        <SelectItem key={o.value || "all"} value={o.value || "all"}>
+                          {o.label}
+                        </SelectItem>
+                      ))}
+                    </ChannelSelect>
                   </div>
                   <div className="grid gap-2">
                     <Label htmlFor="n-inc">{t("Only these vulnerability types")}</Label>

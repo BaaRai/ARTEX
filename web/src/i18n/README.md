@@ -19,9 +19,10 @@ with the Traditional script or the Taiwan, Hong Kong or Macao locale use
 and unsupported languages retain the English default. Switching language saves
 the preference and reloads the page, following the existing module-level design.
 
-Right-to-left locales are listed in `RTL_LOCALES` in `index.ts`: the selected locale
-sets `<html dir>` (`rtl` for Arabic, `ltr` otherwise). Page layout that uses physical
-CSS sides (`ml-*`, `pr-*`, `text-left`, ...) is not converted yet.
+Each dictionary is a separate file, and the browser downloads only the active one.
+`index.ts` waits for it before any module that calls `t()` runs, so module
+constants are translated too. English needs no dictionary. If the download fails,
+the UI stays in English until the next page load.
 
 To add a locale, add `locales/<code>.json` and register it in `Locale`, `LOCALES`,
 `DICTIONARIES` and `INTL_LOCALES` in `index.ts`. Date/number formatting uses

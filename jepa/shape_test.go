@@ -202,3 +202,26 @@ func TestBlockOf(t *testing.T) {
 		}
 	}
 }
+
+// StateSignal reports the headers that announce a state change, whatever the
+// body says.
+func TestShapeReportsStateSignalHeaders(t *testing.T) {
+	cases := []struct {
+		name    string
+		headers []Header
+		want    bool
+	}{
+		{"no state header", hdr("Content-Type", "application/json", "Server", "nginx"), false},
+		{"set-cookie", hdr("Set-Cookie", "sid=1; Path=/"), true},
+		{"set-cookie with case and spaces", hdr("  SET-COOKIE ", "sid=1"), true},
+		{"location", hdr("Location", "/login"), true},
+		{"www-authenticate", hdr("WWW-Authenticate", `Basic realm="admin"`), true},
+		{"other header", hdr("X-Request-Id", "abc"), false},
+	}
+	for _, tc := range cases {
+		sh := ShapeOf(404, "application/json", tc.headers, []byte(`{"error":"not found"}`), nil)
+		if sh.StateSignal != tc.want {
+			t.Fatalf("%s: StateSignal = %v, want %v", tc.name, sh.StateSignal, tc.want)
+		}
+	}
+}

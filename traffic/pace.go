@@ -46,13 +46,23 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 		return
 	}
 	if s.t != nil {
+		var r *upstreamRoute
 		if route, ok := s.t.routes.Load(id); ok {
-			if err := route.(*upstreamRoute).tlsVerificationError(); err != nil {
+			r = route.(*upstreamRoute)
+			if err := r.tlsVerificationError(); err != nil {
 				// The recorder authenticated fingerprint TLS after its upstream
 				// handshake. Refuse before forwarding any HTTP bytes; the caller's
 				// synchronized error slot restores err instead of storing this 502.
 				f.Response = &mproxy.Response{StatusCode: http.StatusBadGateway, Header: make(http.Header)}
 				return
+			}
+		}
+		if r != nil && !r.bypassRewrites && r.taskID != "" && r.bashCallToken != "" {
+			if g := s.t.bashLoopGuardIfSet(); g != nil {
+				if resp := g.PreemptResponse(r.taskID, r.bashCallToken, f.Request.Method, f.Request.URL); resp != nil {
+					f.Response = resp
+					return
+				}
 			}
 		}
 		s.t.rememberFingerprintFlow(f)
@@ -96,6 +106,14 @@ func otherUpstream(f *mproxy.Flow) bool {
 func (s *sink) ClientConnected(c *mproxy.ClientConn) {
 	if s.t != nil {
 		s.t.connOpened(c)
+	}
+}
+
+// ServerDisconnected notes an upstream connection that closed under a live
+// fingerprint request (capture.go).
+func (s *sink) ServerDisconnected(c *mproxy.ConnContext) {
+	if s.t != nil {
+		s.t.upstreamClosed(c)
 	}
 }
 
