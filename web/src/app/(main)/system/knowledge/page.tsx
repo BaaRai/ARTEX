@@ -73,6 +73,71 @@ function mergeKnowledgeGraphs(base: KnowledgeGraph, additions: KnowledgeGraph): 
   return { nodes: [...nodes.values()].slice(0, 400), edges: [...edges.values()].slice(0, 800) };
 }
 
+function forceGraphPositions(graph: KnowledgeGraph): Map<string, { x: number; y: number }> {
+  const count = graph.nodes.length;
+  const positions = graph.nodes.map((_, i) => {
+    const angle = i * 2.39996;
+    const radius = 90 + 31 * Math.sqrt(i);
+    return { x: 530 + Math.cos(angle) * radius, y: 390 + Math.sin(angle) * radius };
+  });
+  const velocity = graph.nodes.map(() => ({ x: 0, y: 0 }));
+  const index = new Map(graph.nodes.map((node, i) => [node.id, i]));
+  const links = graph.edges.flatMap((edge) => {
+    const source = index.get(edge.source);
+    const target = index.get(edge.target);
+    return source === undefined || target === undefined || source === target ? [] : [[source, target] as const];
+  });
+  for (let tick = 0; tick < 130; tick += 1) {
+    const forces = graph.nodes.map(() => ({ x: 0, y: 0 }));
+    for (const [source, target] of links) {
+      const a = positions[source];
+      const b = positions[target];
+      const sourceForce = forces[source];
+      const targetForce = forces[target];
+      if (!a || !b || !sourceForce || !targetForce) continue;
+      let dx = b.x - a.x;
+      let dy = b.y - a.y;
+      const distance = Math.hypot(dx, dy) || 0.01;
+      const pull = (distance - 185) * 0.0018;
+      dx = (dx / distance) * pull;
+      dy = (dy / distance) * pull;
+      sourceForce.x += dx;
+      sourceForce.y += dy;
+      targetForce.x -= dx;
+      targetForce.y -= dy;
+    }
+    for (let a = 0; a < count; a += 1) {
+      for (let b = a + 1; b < count; b += 1) {
+        const left = positions[a];
+        const right = positions[b];
+        const leftForce = forces[a];
+        const rightForce = forces[b];
+        if (!left || !right || !leftForce || !rightForce) continue;
+        const dx = right.x - left.x;
+        const dy = right.y - left.y;
+        const distance = Math.hypot(dx, dy) || 0.01;
+        if (distance >= 175) continue;
+        const push = ((175 - distance) * 0.022) / distance;
+        leftForce.x -= dx * push;
+        leftForce.y -= dy * push;
+        rightForce.x += dx * push;
+        rightForce.y += dy * push;
+      }
+    }
+    for (let i = 0; i < count; i += 1) {
+      const point = positions[i];
+      const force = forces[i];
+      const speed = velocity[i];
+      if (!point || !force || !speed) continue;
+      speed.x = (speed.x + force.x + (530 - point.x) * 0.0008) * 0.78;
+      speed.y = (speed.y + force.y + (390 - point.y) * 0.0008) * 0.78;
+      point.x += speed.x;
+      point.y += speed.y;
+    }
+  }
+  return new Map(graph.nodes.map((node, i) => [node.id, positions[i] ?? graphPosition(i)]));
+}
+
 type KnowledgeFlowNode = Node<{ label: string; color: string }, "knowledge">;
 
 function KnowledgeCircleNode({ data, selected }: NodeProps<KnowledgeFlowNode>) {
@@ -197,23 +262,26 @@ export default function KnowledgePage() {
   }, [refreshSources, sources]);
 
   const graphView = focusedGraph ?? graph;
-  const graphNodes = React.useMemo<KnowledgeFlowNode[]>(
-    () =>
-      graphView.nodes.map((n, i) => {
-        const title = n.label || n.key;
-        let label = `${title}\n${n.key}`;
-        if (labelMode === "key") label = n.key;
-        if (labelMode === "name") label = title;
-        return {
-          id: n.id,
-          type: "knowledge",
-          position: positionsRef.current.get(n.id) ?? graphPosition(i),
-          data: { label, color: COLORS[n.kind] || "#475569" },
-          title: `${n.kind}: ${n.key}\n${n.label}`,
-        };
-      }),
-    [graphView.nodes, labelMode],
-  );
+  const graphNodes = React.useMemo<KnowledgeFlowNode[]>(() => {
+    const seededPositions = positionsRef.current;
+    const layoutPositions = seededPositions.size
+      ? new Map(graphView.nodes.map((node, i) => [node.id, seededPositions.get(node.id) ?? graphPosition(i)]))
+      : forceGraphPositions(graphView);
+    return graphView.nodes.map((n, i) => {
+      const position = layoutPositions.get(n.id) ?? graphPosition(i);
+      const title = n.label || n.key;
+      let label = `${title}\n${n.key}`;
+      if (labelMode === "key") label = n.key;
+      if (labelMode === "name") label = title;
+      return {
+        id: n.id,
+        type: "knowledge",
+        position,
+        data: { label, color: COLORS[n.kind] || "#475569" },
+        title: `${n.kind}: ${n.key}\n${n.label}`,
+      };
+    });
+  }, [graphView, labelMode]);
 
   React.useEffect(() => {
     setFlowNodes(graphNodes);
@@ -711,13 +779,11 @@ export default function KnowledgePage() {
                           <button
                             key={edge.id}
                             type="button"
-                            className="block w-full rounded-md border p-2 text-start hover:bg-muted/50"
+                            className="flex w-full items-baseline gap-2 py-1 text-start text-xs hover:text-primary"
                             onClick={() => neighbor && void selectGraphNode(neighbor.id)}
                           >
-                            <span className="block font-semibold text-primary text-xs">{edge.relation}</span>
-                            <span className="block truncate text-sm">
-                              {neighbor?.label || neighbor?.key || edge.target}
-                            </span>
+                            <span className="shrink-0 text-muted-foreground">{edge.relation}</span>
+                            <span className="truncate text-sm">{neighbor?.label || neighbor?.key || edge.target}</span>
                           </button>
                         ))
                       ) : (
