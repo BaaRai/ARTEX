@@ -1123,6 +1123,13 @@ export interface Settings {
   brave_search_api_key?: string;
   tavily_search_api_key?: string;
   keenable_search_api_key?: string;
+  web_search_searxng_url?: string;
+  web_search_searxng_format?: string;
+  web_search_searxng_categories?: string;
+  web_search_searxng_language?: string;
+  web_search_searxng_time_range?: string;
+  web_search_searxng_safesearch?: string;
+  web_search_searxng_engines?: string;
   // Dedicated egress proxy (http/https/socks5) for reaching search endpoints; unrelated to the MITM proxy that records traffic. Empty = direct.
   web_search_proxy?: string;
   // Global egress proxy (http/https/socks5, may carry user:pass) that all target traffic goes

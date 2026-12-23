@@ -4715,29 +4715,37 @@ func (s *Server) settingsPayload() map[string]any {
 		concLimit = defaultConcurrencyLimit // when off, still echo a sane default to the UI
 	}
 	limits := notifyLimits(s.m.pg)
+	su, sf, sc, sl, st, ss, se := s.m.SearXNG()
 	return map[string]any{
-		"traffic_capture":          s.m.TrafficEnabled(),
-		"traffic_retention_days":   trafficRetentionDays(s.m.pg),
-		"agent_traffic_binding":    boolSettingOrFailClosed(s.m.pg, settingAgentTrafficBinding, defaultAgentTrafficBinding),
-		"triage_profile_id":        s.triageProfileID(),
-		"triage_min_confidence":    s.triageMinConfidence(),
-		"llm_record":               s.m.LLMRecordEnabled(),
-		"web_search_enabled":       on,
-		"web_search_backend":       backend,
-		"brave_key_set":            strings.TrimSpace(braveKey) != "",
-		"tavily_key_set":           strings.TrimSpace(tavilyKey) != "",
-		"keenable_key_set":         strings.TrimSpace(keenableKey) != "",
-		"web_search_proxy":         maskedSecret(proxy), // proxies may carry user:pass: masked when set, "" = direct
-		"web_search_proxy_set":     proxy != "",
-		"global_proxy":             maskedSecret(globalProxy), // global egress proxy, masked when set, "" = direct
-		"global_proxy_set":         globalProxy != "",
-		"global_proxy_pool_entry":  poolEntry,                   // {id,label} of the active pool entry, null when set by hand or direct
-		"proxy_check_url":          maskedSecret(proxyCheckURL), // echo URL for the pool health check, masked when set (a path or query can hold a token), "" = reachability only
-		"proxy_check_url_set":      proxyCheckURL != "",
-		"python_interpreter":       strings.TrimSpace(pyStored), // user/auto-set value (empty = use runtime detection)
-		"workers":                  s.m.Workers(),               // number of concurrent worker agents (default 3); applies to tasks started afterwards
-		"task_concurrency_enabled": concOn,                      // task concurrency cap switch (default off)
-		"task_concurrency_limit":   concLimit,                   // max simultaneously running tasks (default 5 when enabled)
+		"traffic_capture":               s.m.TrafficEnabled(),
+		"traffic_retention_days":        trafficRetentionDays(s.m.pg),
+		"agent_traffic_binding":         boolSettingOrFailClosed(s.m.pg, settingAgentTrafficBinding, defaultAgentTrafficBinding),
+		"triage_profile_id":             s.triageProfileID(),
+		"triage_min_confidence":         s.triageMinConfidence(),
+		"llm_record":                    s.m.LLMRecordEnabled(),
+		"web_search_enabled":            on,
+		"web_search_backend":            backend,
+		"brave_key_set":                 strings.TrimSpace(braveKey) != "",
+		"tavily_key_set":                strings.TrimSpace(tavilyKey) != "",
+		"keenable_key_set":              strings.TrimSpace(keenableKey) != "",
+		"web_search_proxy":              maskedSecret(proxy), // proxies may carry user:pass: masked when set, "" = direct
+		"web_search_proxy_set":          proxy != "",
+		"web_search_searxng_url":        su,
+		"web_search_searxng_format":     sf,
+		"web_search_searxng_categories": sc,
+		"web_search_searxng_language":   sl,
+		"web_search_searxng_time_range": st,
+		"web_search_searxng_safesearch": ss,
+		"web_search_searxng_engines":    se,
+		"global_proxy":                  maskedSecret(globalProxy), // global egress proxy, masked when set, "" = direct
+		"global_proxy_set":              globalProxy != "",
+		"global_proxy_pool_entry":       poolEntry,                   // {id,label} of the active pool entry, null when set by hand or direct
+		"proxy_check_url":               maskedSecret(proxyCheckURL), // echo URL for the pool health check, masked when set (a path or query can hold a token), "" = reachability only
+		"proxy_check_url_set":           proxyCheckURL != "",
+		"python_interpreter":            strings.TrimSpace(pyStored), // user/auto-set value (empty = use runtime detection)
+		"workers":                       s.m.Workers(),               // number of concurrent worker agents (default 3); applies to tasks started afterwards
+		"task_concurrency_enabled":      concOn,                      // task concurrency cap switch (default off)
+		"task_concurrency_limit":        concLimit,                   // max simultaneously running tasks (default 5 when enabled)
 		// LLM failover pool. Default off; when on, agents on the global active profile automatically
 		// switch to the next profile when the current one is unavailable. bind_fallback only matters when the pool is on (default off).
 		"llm_pool_enabled":       s.m.LLMPoolEnabled(),
@@ -4808,16 +4816,23 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		// Web search. WebSearchEnabled/Backend toggle the tool + backend; BraveKey/TavilyKey/KeenableKey
 		// are optional — omit (null) to leave a stored key untouched, send "" to clear. The Keenable
 		// key is optional even when its backend is selected: empty uses the keyless public endpoint.
-		WebSearchEnabled *bool   `json:"web_search_enabled"`
-		WebSearchBackend *string `json:"web_search_backend"`
-		BraveKey         *string `json:"brave_search_api_key"`
-		TavilyKey        *string `json:"tavily_search_api_key"`
-		KeenableKey      *string `json:"keenable_search_api_key"`
-		WebSearchProxy   *string `json:"web_search_proxy"`   // dedicated egress proxy (http/https/socks5); null = keep, "" = clear
-		GlobalProxy      *string `json:"global_proxy"`       // global egress proxy (http/https/socks5); null = keep, "" = clear (direct)
-		ProxyCheckURL    *string `json:"proxy_check_url"`    // echo URL for the pool health check (http/https); null or masked = keep, "" = clear
-		PythonInterp     *string `json:"python_interpreter"` // python interpreter path for the custom script tool
-		Workers          *int    `json:"workers"`            // number of concurrent worker agents (>0); applies to tasks started afterwards
+		WebSearchEnabled  *bool   `json:"web_search_enabled"`
+		WebSearchBackend  *string `json:"web_search_backend"`
+		BraveKey          *string `json:"brave_search_api_key"`
+		TavilyKey         *string `json:"tavily_search_api_key"`
+		KeenableKey       *string `json:"keenable_search_api_key"`
+		WebSearchProxy    *string `json:"web_search_proxy"` // dedicated egress proxy (http/https/socks5); null = keep, "" = clear
+		SearXNGURL        *string `json:"web_search_searxng_url"`
+		SearXNGFormat     *string `json:"web_search_searxng_format"`
+		SearXNGCategories *string `json:"web_search_searxng_categories"`
+		SearXNGLanguage   *string `json:"web_search_searxng_language"`
+		SearXNGTimeRange  *string `json:"web_search_searxng_time_range"`
+		SearXNGSafeSearch *string `json:"web_search_searxng_safesearch"`
+		SearXNGEngines    *string `json:"web_search_searxng_engines"`
+		GlobalProxy       *string `json:"global_proxy"`       // global egress proxy (http/https/socks5); null = keep, "" = clear (direct)
+		ProxyCheckURL     *string `json:"proxy_check_url"`    // echo URL for the pool health check (http/https); null or masked = keep, "" = clear
+		PythonInterp      *string `json:"python_interpreter"` // python interpreter path for the custom script tool
+		Workers           *int    `json:"workers"`            // number of concurrent worker agents (>0); applies to tasks started afterwards
 		// task concurrency cap: max simultaneously "running" tasks. Off = unlimited; on, new tasks beyond the cap queue and start automatically as slots free up.
 		ConcurrencyEnabled *bool `json:"task_concurrency_enabled"`
 		ConcurrencyLimit   *int  `json:"task_concurrency_limit"`
@@ -5045,6 +5060,12 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		changed = true // capture-off egress is baked into agents at build time → rebuild
 	}
+	if req.SearXNGURL != nil || req.SearXNGFormat != nil || req.SearXNGCategories != nil || req.SearXNGLanguage != nil || req.SearXNGTimeRange != nil || req.SearXNGSafeSearch != nil || req.SearXNGEngines != nil {
+		if err := s.m.SetSearXNG(req.SearXNGURL, req.SearXNGFormat, req.SearXNGCategories, req.SearXNGLanguage, req.SearXNGTimeRange, req.SearXNGSafeSearch, req.SearXNGEngines); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
 	if req.WebSearchEnabled != nil || req.WebSearchBackend != nil || req.BraveKey != nil || req.TavilyKey != nil || req.KeenableKey != nil || req.WebSearchProxy != nil {
 		// Fill unspecified fields from current state so a partial PUT doesn't reset them.
 		on, backend, _, _, _, _ := s.m.WebSearch()
@@ -5123,6 +5144,8 @@ func (s *Server) testWebSearch(w http.ResponseWriter, r *http.Request) {
 	case "keenable":
 		endpoint.Host = "api.keenable.ai"
 		supplied, stored, key = req.KeenableKey, keenableKey, &cfg.KeenableAPIKey
+	case "searxng":
+		// instance URL is free-form; the provider builds /search from it.
 	case deepSeekWebSearchBackend:
 		if !sameRoute {
 			fail("the saved profile requires its configured search route")
@@ -5836,4 +5859,11 @@ func (s *Server) clearTaskTimeoutHandler(w http.ResponseWriter, r *http.Request)
 		"deadline_at":       0,
 		"remaining_seconds": 0,
 	})
+}
+
+func derefS(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }

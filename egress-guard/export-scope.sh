@@ -111,6 +111,19 @@ if [ $((domains + cidrs)) -eq 0 ] && [ "$ALLOW_EMPTY" -ne 1 ]; then
   die "the export has no entry. With EGRESS_MODE unset, empty scope lists make egress-guard fall back to monitor (no blocking). Set EGRESS_MODE=enforce in .env and re-run with --allow-empty to write empty lists"
 fi
 
+# Persistent extra CIDRs (e.g. the local LLM endpoint) that the task scope never
+# contains but egress must always allow. Kept out of the DB-derived lists so they
+# survive every export.
+if [ -f "$LISTS/extra-cidrs.txt" ]; then
+  while IFS= read -r xline || [ -n "$xline" ]; do
+    xline="${xline%$'\r'}"
+    case "$xline" in ''|'#'*) continue ;; esac
+    [[ "$xline" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$ ]] || die "malformed extra cidr: $xline"
+    printf '%s\n' "$xline" >> "$NEW_CIDRS"
+    cidrs=$((cidrs + 1))
+  done < "$LISTS/extra-cidrs.txt"
+fi
+
 mv -f "$NEW_DOMAINS" "$LISTS/scope-domains.txt" \
   || die "could not replace $LISTS/scope-domains.txt"
 if ! mv -f "$NEW_CIDRS" "$LISTS/scope-cidrs.txt"; then
