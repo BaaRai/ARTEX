@@ -1370,6 +1370,53 @@ func (e *Engine) plannerGateContext(ctx context.Context, t *Task, wait time.Dura
 	return intercept.WithTargetScope(ctx, t.targetScope(wait))
 }
 
+// planningBlocked reports whether autonomous planning must not run for the
+// task right now. The in-memory checks (engine pause barrier, lifecycle
+// snapshot) cover stops this process made itself; the persisted check covers
+// stops recorded only in the database, such as an operator emergency pause
+// (tasks.paused=true) or a terminal status written while this process kept
+// running with stale in-memory state (#2035). A persisted stop is mirrored
+// into the in-memory copies so the worker loops and the DTO see it too, and
+// a database read error blocks the round: when in doubt, do not spend tokens.
+func (e *Engine) planningBlocked(ctx context.Context, t *Task) bool {
+	lifecycle := t.lifecycleSnapshot()
+	if e.IsPaused(t.ID) || lifecycle.Paused || lifecycle.Queued || isTerminalStatus(lifecycle.Status) {
+		return true
+	}
+	if t.Store == nil {
+		return false
+	}
+	persisted, err := t.Store.PersistedTaskRunState(ctx)
+	if err != nil {
+		log.Printf("[planner] task %s cannot verify persisted state, not planning: %v", t.ID, err)
+		return true
+	}
+	if persisted.Runnable() {
+		return false
+	}
+	t.updateLifecycle(func(state *taskLifecycleState) {
+		if persisted.Paused || persisted.Status == "paused" {
+			state.Paused = true
+		}
+		if persisted.Queued {
+			state.Queued = true
+		}
+		if isTerminalStatus(persisted.Status) {
+			state.Status = persisted.Status
+		}
+	})
+	if persisted.Paused || persisted.Status == "paused" {
+		// Install the engine barrier as well, so worker loops stop claiming
+		// intents for a task the database says is paused. It is only ever
+		// installed here, never cleared: lifting a pause stays with the
+		// resume and admission paths.
+		e.paused.Store(t.ID, true)
+	}
+	log.Printf("[planner] task %s not planning: persisted state status=%s paused=%v queued=%v deleted=%v",
+		t.ID, persisted.Status, persisted.Paused, persisted.Queued, persisted.Deleted)
+	return true
+}
+
 func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 	interval := plannerHeartbeatInterval(t)
 	// Heartbeat deadlines are independent of edge traffic. Quiet-mode skips
@@ -1387,7 +1434,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 	armRecovery := func() {
 		recovery.Stop()
 		recoveryC = nil
-		if e.IsPaused(t.ID) || e.IsDeleting(t.ID) || isTerminalStatus(t.lifecycleSnapshot().Status) {
+		if e.IsDeleting(t.ID) || e.planningBlocked(ctx, t) {
 			return
 		}
 		state, err := t.Store.PlanningProgress(ctx)
@@ -1422,16 +1469,15 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		if planner == nil {
 			return // idle until LLM configured
 		}
-		if e.IsPaused(t.ID) {
-			return // user-paused: don't plan
-		}
 		if e.IsDeleting(t.ID) {
 			return
 		}
-		// terminal task (goals all met → done, or failed): the run is over. A
-		// resume/nudge — e.g. auto-resume of the active task on restart — must NOT
-		// re-plan (it would burn an LLM round and re-confirm a settled result).
-		if isTerminalStatus(t.lifecycleSnapshot().Status) {
+		// Paused, queued or terminal task: do not plan. Covers the engine
+		// pause barrier and lifecycle snapshot, and a stop recorded only in
+		// the persisted task row (#2035). A resume/nudge on a terminal task,
+		// e.g. auto-resume of the active task on restart, must NOT re-plan
+		// (it would burn an LLM round and re-confirm a settled result).
+		if e.planningBlocked(ctx, t) {
 			return
 		}
 		// Task-level timeout settlement in progress: drop ordinary wake-ups — neither
@@ -1514,6 +1560,12 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		execCtx := e.execContextFor(ctx, t.ID)
 		ectx := e.clockCtx(execCtx, t, false) // cancellable by Pause; carries the task deadline
 		if ectx.Err() != nil || e.IsDeleting(t.ID) {
+			return
+		}
+		// Re-check at the last moment before spending tokens: a pause
+		// recorded in the database while this round was being set up does
+		// not cancel ectx the way an in-process Pause does.
+		if e.planningBlocked(ctx, t) {
 			return
 		}
 		log.Printf("[planner] task %s planning… (trigger: %s)", t.ID, src)
