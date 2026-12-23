@@ -134,12 +134,30 @@ func (m *discordSessionManager) get(cfg map[string]any) *discordSession {
 
 // prepare reconciles the saved connection with the running one. An unchanged
 // token and API address keeps the session and its queue; a replacement stops
-// the old intake before the caller verifies the new configuration.
+// the old intake before the caller verifies the new configuration. It never
+// clears blocked: a runner may have read the enabled row just before a disable
+// save, so only that save's enable counterpart may reopen the manager.
 func (m *discordSessionManager) prepare(cfg map[string]any) {
-	key := discordSessionKey(cfg)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.blocked {
+		return
+	}
+	m.prepareLocked(cfg)
+}
+
+// enable is the activation boundary of an enabled save. It reopens the manager
+// after a disable and reconciles the saved connection in the same critical
+// section, so a stale runner cannot observe the reopened state in between.
+func (m *discordSessionManager) enable(cfg map[string]any) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.blocked = false
+	m.prepareLocked(cfg)
+}
+
+func (m *discordSessionManager) prepareLocked(cfg map[string]any) {
+	key := discordSessionKey(cfg)
 	if s := m.sessions[key]; s != nil {
 		select {
 		case <-s.done:
@@ -154,18 +172,38 @@ func (m *discordSessionManager) prepare(cfg map[string]any) {
 	}
 }
 
-// stopAll removes every session, clears its queued work and cancels its
-// connection. It is used when the bridge is switched off or its credential or
-// endpoint changes, so an old gateway cannot keep receiving events.
+// stopAll blocks new sessions, removes every running one and clears its queued
+// work. It is used when the bridge is switched off and on runner teardown, so
+// an old gateway cannot keep receiving events.
 func (m *discordSessionManager) stopAll() {
 	m.mu.Lock()
 	m.blocked = true
+	sessions := m.takeAllLocked()
+	m.mu.Unlock()
+	stopDiscordSessionList(sessions)
+}
+
+// haltAll removes every running session without changing blocked. The runner
+// uses it after reading a disabled or unreadable row. That read may be stale
+// by the time it runs: an enabled save may have reopened the manager already,
+// and blocking here would leave the following enabled poll unable to recover.
+func (m *discordSessionManager) haltAll() {
+	m.mu.Lock()
+	sessions := m.takeAllLocked()
+	m.mu.Unlock()
+	stopDiscordSessionList(sessions)
+}
+
+func (m *discordSessionManager) takeAllLocked() []*discordSession {
 	sessions := make([]*discordSession, 0, len(m.sessions))
 	for k, s := range m.sessions {
 		sessions = append(sessions, s)
 		delete(m.sessions, k)
 	}
-	m.mu.Unlock()
+	return sessions
+}
+
+func stopDiscordSessionList(sessions []*discordSession) {
 	for _, s := range sessions {
 		s.stop()
 	}
@@ -187,14 +225,27 @@ func (m *discordSessionManager) discardPending() {
 	}
 }
 
-// StopDiscordSessions terminates all Discord gateway intake. The server calls
-// it when the bridge is disabled or its connection settings are replaced.
+// StopDiscordSessions terminates all Discord gateway intake and blocks new
+// sessions until an enabled save. The server calls it when the bridge is
+// disabled and on runner teardown.
 func StopDiscordSessions() { discordSessions.stopAll() }
+
+// HaltDiscordSessions terminates current Discord gateway intake without
+// changing whether the manager is blocked. Runner observations of a disabled
+// or unreadable row use it so a stale read cannot undo a concurrent enable.
+func HaltDiscordSessions() { discordSessions.haltAll() }
 
 // PrepareDiscordSession stops a running gateway only when the saved token or
 // API address changed. Saving an allowlist or another non-connection setting
-// must not drop the events already received by the same gateway.
+// must not drop the events already received by the same gateway. It does not
+// reopen a manager blocked by a disable save or teardown.
 func PrepareDiscordSession(cfg map[string]any) { discordSessions.prepare(cfg) }
+
+// EnableDiscordSession reopens gateway intake after an enabled save and then
+// reconciles the saved connection. The save handler must call it only after the
+// enabled row is committed; runner-side preparation must use
+// PrepareDiscordSession so it cannot undo a concurrent disable.
+func EnableDiscordSession(cfg map[string]any) { discordSessions.enable(cfg) }
 
 // DiscardPending implements chatbridge.PendingDiscarder.
 func (discordTransport) DiscardPending() { discordSessions.discardPending() }

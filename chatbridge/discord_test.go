@@ -697,21 +697,42 @@ func TestDiscordSessionStopAll(t *testing.T) {
 	}
 }
 
-func TestDiscordSessionStopBlocksUntilPrepare(t *testing.T) {
+func TestDiscordSessionStopBlocksUntilEnable(t *testing.T) {
+	_, cfg := newFakeDiscord(t)
 	m := &discordSessionManager{sessions: map[string]*discordSession{}}
-	cfg := map[string]any{"bot_token": "token", "base_url": "https://discord.example/api/v10"}
 	m.stopAll()
 	if s := m.get(cfg); s != nil {
 		t.Fatal("a stale poll created a gateway session while the bridge was off")
 	}
+	// A runner may have read the enabled row before the disable save. Its
+	// ordinary reconciliation must not undo the save's block.
 	m.prepare(cfg)
+	if s := m.get(cfg); s != nil {
+		t.Fatal("a stale runner prepare reopened the disabled gateway")
+	}
+	m.enable(cfg)
 	s := m.get(cfg)
 	if s == nil {
-		t.Fatal("prepare did not allow a gateway session for an enabled bridge")
+		t.Fatal("the enable save did not allow a gateway session")
+	}
+	// A runner that read the old disabled row can observe it after the
+	// enable save. Its cleanup must not block the next enabled poll.
+	m.haltAll()
+	if m.blocked {
+		t.Fatal("a stale runner observation re-blocked the enabled gateway")
+	}
+	select {
+	case <-s.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("halted gateway session did not stop")
+	}
+	s = m.get(cfg)
+	if s == nil {
+		t.Fatal("the enabled gateway did not recover from a stale runner observation")
 	}
 	m.stopAll()
 	select {
-	case <-s.ctx.Done():
+	case <-s.done:
 	case <-time.After(3 * time.Second):
 		t.Fatal("gateway session did not stop")
 	}

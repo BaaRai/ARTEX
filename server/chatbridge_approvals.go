@@ -108,6 +108,11 @@ func chatBridgeConnection(tr chatbridge.Transport, cfg map[string]any) string {
 			// fingerprint must do the same. A whitespace-only secret edit
 			// keeps the session and cursor; it must keep approvals too.
 			value = strings.TrimSpace(value)
+			if group.name == "destination" && key == "base_url" {
+				// Both transports trim trailing slashes before using the
+				// endpoint, so the fingerprint must do the same.
+				value = strings.TrimRight(value, "/")
+			}
 			fmt.Fprintf(h, "%s:%d:%s=%d:%s\n", group.name, len(key), key, len(value), value)
 		}
 	}
@@ -159,7 +164,7 @@ func (s *Server) pushChatBridgeApprovals(ctx context.Context, kind string, tr ch
 
 func (s *Server) closeChatBridgeApprovals(ctx context.Context, kind string, tr chatbridge.Transport, cfg map[string]any, b *db.ChatBridge, connection string) {
 	tag := chatBridgeLogTag(kind)
-	rows, err := s.m.PG().ChatBridgeApprovalsToClose(ctx, kind, connection, chatBridgeApprovalBatch)
+	rows, err := s.m.PG().ChatBridgeApprovalsToClose(ctx, kind, connection, kind == chatbridge.KindTelegram, chatBridgeApprovalBatch)
 	if err != nil {
 		log.Printf("%s list approval messages to close: %v", tag, err)
 		return

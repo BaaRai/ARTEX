@@ -139,7 +139,7 @@ func TestChatBridgeApprovalsToClose(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := d.ChatBridgeApprovalsToClose(ctx, kind, "", 10)
+	got, err := d.ChatBridgeApprovalsToClose(ctx, kind, "", true, 10)
 	if err != nil || len(got) != 2 || got[0].ID != decidedRow || got[0].PendingStatus != "allowed" || got[1].ID != expiredRow || got[1].PendingStatus != "pending" {
 		t.Fatalf("to close = %+v %v", got, err)
 	}
@@ -152,7 +152,7 @@ func TestChatBridgeApprovalsToClose(t *testing.T) {
 			t.Fatalf("close %d = %v %v", a.ID, ok, err)
 		}
 	}
-	if got, _ := d.ChatBridgeApprovalsToClose(ctx, kind, "", 10); len(got) != 0 {
+	if got, _ := d.ChatBridgeApprovalsToClose(ctx, kind, "", true, 10); len(got) != 0 {
 		t.Fatalf("after close: %+v", got)
 	}
 }
@@ -218,7 +218,7 @@ func TestChatBridgeApprovalConnection(t *testing.T) {
 	mismatchID := push(mismatchPending, "mismatch", "old-connection")
 	currentPending := newPending()
 	push(currentPending, "current", "current-connection")
-	rows, err := d.ChatBridgeApprovalsToClose(ctx, kind, "current-connection", 10)
+	rows, err := d.ChatBridgeApprovalsToClose(ctx, kind, "current-connection", false, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,6 +231,32 @@ func TestChatBridgeApprovalConnection(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("a replaced connection was not selected for closure")
+	}
+
+	// Non-Telegram rows without a connection predate connection tracking and
+	// cannot be proven to belong to the current destination. They must be
+	// selected even while otherwise live, unless legacy rows are allowed.
+	unboundPending := newPending()
+	unboundID := push(unboundPending, "unbound", "")
+	rows, err = d.ChatBridgeApprovalsToClose(ctx, kind, "current-connection", false, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found = false
+	for _, a := range rows {
+		found = found || a.ID == unboundID
+	}
+	if !found {
+		t.Fatal("an unbound non-Telegram approval was not selected for closure")
+	}
+	rows, err = d.ChatBridgeApprovalsToClose(ctx, kind, "current-connection", true, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range rows {
+		if a.ID == unboundID {
+			t.Fatal("an allowed legacy approval was selected for closure")
+		}
 	}
 }
 

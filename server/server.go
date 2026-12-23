@@ -72,6 +72,10 @@ type Server struct {
 	sandboxClient SandboxClient // result of the startup isolation self-test (isolation.go); zero when not run
 
 	chatBridges *chatBridgeRunner // inbound chat bridges (issue #5); nil without PostgreSQL
+	// chatBridgeSaveMu keeps each save's merge, commit and transport activation
+	// in one order. Without it, an older disable could publish its block after
+	// a newer enable and leave the runner unable to reopen the gateway.
+	chatBridgeSaveMu sync.Mutex
 
 	// browser is the shared Chromium the operator can watch and take over
 	// (sharedbrowser.go); nil when turned off (-shared-browser=false).

@@ -143,7 +143,12 @@ RETURNING a.id, a.kind, a.chat_id, a.pending_id, a.message_id, a.message_text, a
 // in another chat), the buttons expired, the send never completed, or the
 // transport connection was replaced. The last group is closed without an
 // edit so the stored message never reaches the replacement destination.
-func (d *DB) ChatBridgeApprovalsToClose(ctx context.Context, kind, connection string, limit int) ([]ChatBridgeApproval, error) {
+//
+// allowLegacy keeps rows written before connection tracking (empty connection)
+// open when they are otherwise live. It is for Telegram only: such a row on
+// any other transport cannot be proven to belong to the current destination,
+// so it is selected for closure too.
+func (d *DB) ChatBridgeApprovalsToClose(ctx context.Context, kind, connection string, allowLegacy bool, limit int) ([]ChatBridgeApproval, error) {
 	rows, err := d.QueryContext(ctx, `
 SELECT a.id, a.kind, a.chat_id, a.pending_id, a.message_id, a.message_text, a.connection, a.expires_at, p.status, COALESCE(p.decided_by,'')
 FROM chat_bridge_approvals a
@@ -151,9 +156,10 @@ JOIN intercept_pending p ON p.id = a.pending_id
 WHERE a.kind=$1 AND a.closed_at IS NULL
   AND (p.status <> 'pending' OR a.expires_at <= NOW()
        OR (a.message_id='' AND a.created_at < NOW() - INTERVAL '2 minutes')
-       OR (a.connection <> '' AND a.connection <> $3))
+       OR (a.connection <> '' AND a.connection <> $3)
+       OR (NOT $4 AND a.connection = ''))
 ORDER BY a.id
-LIMIT $2`, kind, limit, connection)
+LIMIT $2`, kind, limit, connection, allowLegacy)
 	if err != nil {
 		return nil, err
 	}

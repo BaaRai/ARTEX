@@ -230,8 +230,9 @@ func (r *chatBridgeRunner) step(ctx context.Context, kind string) time.Duration 
 	if err := json.Unmarshal(b.Config, &cfg); err != nil {
 		if kind == chatbridge.KindDiscord {
 			// The old connection cannot be matched to an unreadable
-			// configuration; do not leave its intake running.
-			chatbridge.StopDiscordSessions()
+			// configuration; do not leave its intake running. This read may
+			// be stale, so it must not block a concurrent enabled save.
+			chatbridge.HaltDiscordSessions()
 		}
 		return r.fail(kind, fmt.Errorf("configuration is not valid JSON: %w", err))
 	}
@@ -459,8 +460,10 @@ func (r *chatBridgeRunner) handleCallback(ctx context.Context, tr chatbridge.Tra
 func (r *chatBridgeRunner) setOff(kind string) {
 	if kind == chatbridge.KindDiscord {
 		// Discord owns a long-lived gateway independent of the poll loop.
-		// Stop it so a disabled bridge cannot keep receiving events.
-		chatbridge.StopDiscordSessions()
+		// Stop it so a disabled bridge cannot keep receiving events. The
+		// disabled row may have been read before a concurrent enable save,
+		// so this observation must not block the next enabled poll.
+		chatbridge.HaltDiscordSessions()
 	}
 	st := r.get(kind)
 	r.mu.Lock()

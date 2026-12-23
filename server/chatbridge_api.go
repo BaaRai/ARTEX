@@ -110,6 +110,12 @@ func (s *Server) chatBridgeSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The transport activation below must follow the commit order. Two
+	// concurrent saves could otherwise commit enabled then disabled but apply
+	// the in-memory block/unblock operations in the opposite order.
+	s.chatBridgeSaveMu.Lock()
+	defer s.chatBridgeSaveMu.Unlock()
+
 	stored, err := pg.ChatBridgeByKind(r.Context(), kind)
 	if err != nil && !errors.Is(err, db.ErrChatBridgeNotFound) {
 		writeErr(w, 500, err.Error())
@@ -179,7 +185,7 @@ func (s *Server) chatBridgeSave(w http.ResponseWriter, r *http.Request) {
 		// A changed token or API address also stops the old intake before the
 		// runner verifies the replacement.
 		if enabled {
-			chatbridge.PrepareDiscordSession(cfg)
+			chatbridge.EnableDiscordSession(cfg)
 		} else {
 			chatbridge.StopDiscordSessions()
 		}

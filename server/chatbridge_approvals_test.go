@@ -359,6 +359,26 @@ func TestChatBridgeApprovalCleanupAfterConnectionChange(t *testing.T) {
 	if _, edited := fake.edits[fourthMsg.messageID]; edited {
 		t.Fatal("cleanup sent the old approval text to the replacement connection")
 	}
+
+	// A non-Telegram row written before connection tracking cannot be proven
+	// to belong to the current destination. It is closed even while pending,
+	// and its stored text is not sent to the current endpoint.
+	unbound := newPending()
+	unboundID, _, err := pg.CreateChatBridgeApproval(ctx, fakeBridgeKind, "100", unbound, "unbound-hash", "secret text", "", time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pg.SetChatBridgeApprovalMessage(ctx, unboundID, "m-unbound"); err != nil {
+		t.Fatal(err)
+	}
+	s.chatBridgeApprovalTick(ctx, fakeBridgeKind)
+	var unboundClosed bool
+	if err := pg.QueryRow(`SELECT closed_at IS NOT NULL FROM chat_bridge_approvals WHERE id=$1`, unboundID).Scan(&unboundClosed); err != nil || !unboundClosed {
+		t.Fatalf("unbound approval closed=%v err=%v", unboundClosed, err)
+	}
+	if _, edited := fake.edits["m-unbound"]; edited {
+		t.Fatal("cleanup sent an unbound approval to the current connection")
+	}
 }
 
 func TestChatBridgeApprovalLoopsAreIndependent(t *testing.T) {

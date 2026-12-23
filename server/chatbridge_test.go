@@ -282,6 +282,15 @@ func TestChatBridgeConnectionTrimsSecrets(t *testing.T) {
 	}
 }
 
+func TestChatBridgeConnectionNormalizesBaseURL(t *testing.T) {
+	tr := &fakeBridgeTransport{}
+	before := chatBridgeConnection(tr, map[string]any{"bot_token": "x", "base_url": "https://chat.example/api/"})
+	after := chatBridgeConnection(tr, map[string]any{"bot_token": "x", "base_url": "https://chat.example/api"})
+	if before != after {
+		t.Fatal("a trailing-slash-only API URL edit changed the connection identity")
+	}
+}
+
 func TestChatBridgeRunnerBackoff(t *testing.T) {
 	pg := bridgeTestDB(t)
 	ctx := context.Background()
