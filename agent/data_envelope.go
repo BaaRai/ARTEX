@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"maps"
+	"regexp"
 	"strings"
 )
 
@@ -32,6 +33,28 @@ const (
 // neither open nor close a frame, whatever nonce it guesses.
 var dataMarkerNeutraliser = strings.NewReplacer(dataMarkerStem, "artex-data-marker-removed")
 
+var (
+	// smuggledRunesRe matches the Unicode tag characters, which carry text a
+	// reader does not see, and the bidirectional overrides, which show text in
+	// another order than the model reads it. Other format characters (joiners,
+	// direction marks) are part of normal text in many scripts and stay, which is
+	// why isPlatformVoiceInvisible, made for comparing text, is not used here.
+	smuggledRunesRe = regexp.MustCompile(`[\x{E0000}-\x{E007F}\x{202A}-\x{202E}\x{2066}-\x{2069}]`)
+	// chatTokenRe matches the control tokens of common chat templates, as text or
+	// as json.Marshal writes them.
+	chatTokenRe = regexp.MustCompile(`(?i)(<|\\u003c)(\|(?:im_start|im_end|endoftext|system|user|assistant)\||/tool_output)(>|\\u003e)`)
+)
+
+// neutraliseData makes text from an agent or a target safe to frame. Hidden
+// characters go first, since one inside a marker or a token would hide it from
+// the next steps. A chat token keeps its text and gets a space after its "<": it
+// stays readable in a payload and is no longer a token.
+func neutraliseData(content string) string {
+	content = smuggledRunesRe.ReplaceAllString(content, "")
+	content = chatTokenRe.ReplaceAllString(content, "$1 $2$3")
+	return quoteHookRefusals(dataMarkerNeutraliser.Replace(content))
+}
+
 // dataEnvelope frames derived fields for one user message. Build one per
 // message with newDataEnvelope; every frame in that message shares its nonce.
 type dataEnvelope struct{ nonce string }
@@ -53,7 +76,7 @@ func (e dataEnvelope) intro() string {
 // wrap frames content as the derived field named field.
 func (e dataEnvelope) wrap(field, content string) string {
 	return dataOpenPrefix + e.nonce + " field=" + field + "]]\n" +
-		quoteHookRefusals(dataMarkerNeutraliser.Replace(content)) + "\n" +
+		neutraliseData(content) + "\n" +
 		dataClosePrefix + e.nonce + "]]"
 }
 
