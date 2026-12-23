@@ -215,4 +215,8 @@ func TestBashLoopSessionNamesTheIntent(t *testing.T) {
 	if got := tr.BashLoopGuard().IntentOf("7", session.CallToken); got != 41 {
 		t.Fatalf("the call belongs to intent %d, want 41", got)
 	}
+	session.Command(`printf 'Content-Length: 6\r\nTransfer-Encoding: chunked\r\n' | nc app.test 80`)
+	if text := session.Finish(); !strings.Contains(text, "[ARTEX tool hint]") {
+		t.Fatalf("the proxy does not read the command: %q", text)
+	}
 }
