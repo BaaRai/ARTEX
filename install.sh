@@ -367,12 +367,15 @@ install_local(){
       pw="$(ask 'Postgres password (press Enter for random)' "$(rand)")"
       port="$(ask 'Host port for PostgreSQL (pick another if 5432 is taken)' 5432)"
       check_port "$port"
-      if ! docker run -d --name artex-pg -p "127.0.0.1:${port}:5432" \
+      local pg_id
+      pg_id="$(docker create --name artex-pg -p "127.0.0.1:${port}:5432" \
         -e POSTGRES_USER=artex -e POSTGRES_PASSWORD="$pw" -e POSTGRES_DB=artex \
-        -v artex-pg:/var/lib/postgresql/data postgres:16-alpine; then
-        # A failed start (port in use) leaves a created container that blocks the rerun.
-        [ "$(docker inspect -f '{{.State.Status}}' artex-pg 2>/dev/null)" = created ] && docker rm artex-pg >/dev/null
-        die "could not start PostgreSQL; if port ${port} is in use, rerun and pick another, or remove an existing artex-pg container"
+        -v artex-pg:/var/lib/postgresql/data postgres:16-alpine)" \
+        || die "could not create PostgreSQL; if an artex-pg container already exists, remove it or reuse it via option 1"
+      if ! docker start "$pg_id" >/dev/null; then
+        # Remove by ID: only the container this run created, which would block the rerun.
+        docker rm "$pg_id" >/dev/null
+        die "could not start PostgreSQL; if port ${port} is in use, rerun and pick another"
       fi
       DB_HOST=127.0.0.1 DB_PORT="$port" DB_USER=artex DB_PASS="$pw" DB_NAME=artex DB_SSL=disable ;;
     *)
