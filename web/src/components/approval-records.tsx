@@ -167,7 +167,7 @@ function RiskBadge({ risk }: { risk?: InterceptRisk }) {
 }
 
 function MatchCell({ row, showReason = true }: { row: InterceptApprovalRow; showReason?: boolean }) {
-  const reason = row.reason?.replace(/^\[model\]\s*/, "");
+  const reason = approvalReason(row.reason).replace(/^\[model\]\s*/, "");
   return (
     <div className="flex min-w-0 flex-col gap-1">
       {source(row) === "model" ? (

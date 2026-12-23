@@ -11,10 +11,16 @@ test("promotes a structured title and removes it from the reason body", () => {
 
 test("uses action-specific titles for legacy rows without changing their reasons", () => {
   assert.equal(approvalTitle({ tool_name: "Bash", reason: "rule requires approval" }), "Review shell command");
+  assert.equal(approvalTitle({ tool_name: "bash", reason: "rule requires approval" }), "Review shell command");
   assert.equal(approvalTitle({ tool_name: "WebFetch", reason: "manual review" }), "Review HTTP request");
   assert.equal(
     approvalTitle({ tool_name: "mcp__db__query", reason: "manual review" }),
     "Review mcp__db__query request",
   );
   assert.equal(approvalReason("rule requires approval"), "rule requires approval");
+});
+
+test("removes a promoted title before stripping the model preview prefix", () => {
+  const reason = "Title: Review shell command\n[model] Approval is required.";
+  assert.equal(approvalReason(reason).replace(/^\[model\]\s*/, ""), "Approval is required.");
 });

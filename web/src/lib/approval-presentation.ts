@@ -13,6 +13,7 @@ export function approvalTitle(row: ApprovalPresentationRow | null | undefined, f
   const tool = (row?.tool_name ? row.tool_name : undefined) ?? fallbackTool;
   switch (tool) {
     case "Bash":
+    case "bash":
     case "shell_open":
     case "shell_send":
     case "Monitor":
