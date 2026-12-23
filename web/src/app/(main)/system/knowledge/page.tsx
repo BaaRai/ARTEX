@@ -7,6 +7,7 @@ import {
   Controls,
   type Edge,
   Handle,
+  MarkerType,
   type Node,
   type NodeChangeset,
   type NodeProps,
@@ -261,9 +262,12 @@ export default function KnowledgePage() {
       })
       .map((e) => ({
         id: e.id,
-        source: e.source,
-        target: e.target,
+        source:
+          nodesByID.get(e.target)?.kind === "cwe" && nodesByID.get(e.source)?.kind !== "cwe" ? e.target : e.source,
+        target:
+          nodesByID.get(e.target)?.kind === "cwe" && nodesByID.get(e.source)?.kind !== "cwe" ? e.source : e.target,
         type: "bezier",
+        markerEnd: { type: MarkerType.ArrowClosed, color: "#7b8492" },
         style: { stroke: "#7b8492", strokeWidth: 1.2, opacity: 0.7 },
       }));
   }, [graphView.edges, graphView.nodes]);
