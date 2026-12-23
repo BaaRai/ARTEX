@@ -214,9 +214,11 @@ func (d *DB) ListTaskArchives(search, state string, page, size int) (TaskArchive
 	if size <= 0 || size > 100 {
 		size = 20
 	}
-	search = strings.TrimSpace(search)
+	if search = strings.TrimSpace(search); search != "" {
+		search = likeContains(search)
+	}
 	state = strings.TrimSpace(state)
-	where := `WHERE ($1='' OR task_id::text ILIKE '%'||$1||'%' OR task_name ILIKE '%'||$1||'%' OR task_description ILIKE '%'||$1||'%')
+	where := `WHERE ($1='' OR task_id::text ILIKE $1 OR task_name ILIKE $1 OR task_description ILIKE $1)
 AND ($2='' OR state=$2)`
 	var out TaskArchivePage
 	out.Page, out.Size = page, size
@@ -282,30 +284,9 @@ LIMIT 1`, taskID).Scan(&dependent)
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	var sources []int64
-	rows, err := tx.Query(`SELECT source_task_id FROM task_relations WHERE task_id=$1 ORDER BY created_at, source_task_id`, taskID)
+	sources, err := queryList(tx, scanInt64, taskSourceIDsSQL, taskID)
 	if err != nil {
 		return nil, err
-	}
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		sources = append(sources, id)
-	}
-	// Next closes rows on an error, after which Close returns nil: only Err
-	// reports a failure partway through the result set.
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return nil, err
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if sources == nil {
-		sources = []int64{}
 	}
 	remaining := int64(0)
 	if paused && deadline != nil {
@@ -669,26 +650,8 @@ func (d *DB) snapshotTaskArchive(taskID int64, llmRecords io.Writer) (*TaskArchi
 		return nil, err
 	}
 	_ = assetIDs // retained in the assets table payload; only exclusive ids need a side channel.
-	var sources []int64
-	rows, err := tx.Query(`SELECT source_task_id FROM task_relations WHERE task_id=$1 ORDER BY created_at,source_task_id`, taskID)
+	sources, err := queryList(tx, scanInt64, taskSourceIDsSQL, taskID)
 	if err != nil {
-		return nil, err
-	}
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		sources = append(sources, id)
-	}
-	// Next closes rows on an error, after which Close returns nil: only Err
-	// reports a failure partway through the result set.
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return nil, err
-	}
-	if err := rows.Close(); err != nil {
 		return nil, err
 	}
 	stats, err := taskArchiveAggregates(tx, taskID, expID)

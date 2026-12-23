@@ -519,17 +519,25 @@ func (g *StatefulTargetGuard) Heartbeat(taskID string, intentID int64) {
 	g.mu.Unlock()
 }
 
+func activeStatefulActor(ctx context.Context) (*StatefulTargetGuard, StatefulActor, bool) {
+	if !StatefulGuardEnabled() {
+		return nil, StatefulActor{}, false
+	}
+	g := StatefulGuardFromContext(ctx)
+	actor, ok := StatefulActorFromContext(ctx)
+	if g == nil || !ok {
+		return nil, StatefulActor{}, false
+	}
+	return g, actor, true
+}
+
 // StartStatefulHeartbeat keeps the actor's mutation leases fresh while a long
 // operation is in flight. The returned stop function must be called when the
 // operation finishes; it does nothing when the guard or actor is absent.
 func StartStatefulHeartbeat(ctx context.Context) func() {
 	noop := func() {}
-	if !StatefulGuardEnabled() {
-		return noop
-	}
-	g := StatefulGuardFromContext(ctx)
-	actor, ok := StatefulActorFromContext(ctx)
-	if g == nil || !ok {
+	g, actor, ok := activeStatefulActor(ctx)
+	if !ok {
 		return noop
 	}
 	interval := g.EffectiveTTL() / 3
@@ -568,12 +576,8 @@ func StartStatefulHeartbeat(ctx context.Context) func() {
 // TouchStatefulHeartbeat refreshes the lease heartbeat for the actor on ctx if
 // both guard and actor are present and the stateful guard is enabled.
 func TouchStatefulHeartbeat(ctx context.Context) {
-	if !StatefulGuardEnabled() {
-		return
-	}
-	g := StatefulGuardFromContext(ctx)
-	actor, ok := StatefulActorFromContext(ctx)
-	if g == nil || !ok {
+	g, actor, ok := activeStatefulActor(ctx)
+	if !ok {
 		return
 	}
 	g.Heartbeat(actor.TaskID, actor.IntentID)
@@ -1822,11 +1826,17 @@ type wireHeaderShape struct {
 }
 
 type wireRequestShape struct {
-	Method  string            `json:"method"`
-	URL     string            `json:"url"`
-	RawWire string            `json:"raw_wire"`
-	Headers []wireHeaderShape `json:"headers"`
-	Body    string            `json:"body"`
+	Method                string            `json:"method"`
+	URL                   string            `json:"url"`
+	RawWire               string            `json:"raw_wire"`
+	Headers               []wireHeaderShape `json:"headers"`
+	Body                  string            `json:"body"`
+	TLSServerName         string            `json:"tls_server_name"`
+	TimeoutMS             int               `json:"timeout_ms"`
+	AllowAmbiguousFraming *bool             `json:"allow_ambiguous_framing"`
+	Requests              json.RawMessage   `json:"requests"`
+	DesyncProbe           json.RawMessage   `json:"desync_probe"`
+	WAFDifferential       json.RawMessage   `json:"waf_differential"`
 }
 
 // wireRawRequestLineRe finds request-line shaped runs anywhere in raw bytes,
@@ -2027,57 +2037,151 @@ func classifyWireHTTPAction(toolName string, input json.RawMessage) (statefulAct
 	}
 	if toolName == "RawHTTP" {
 		var raw struct {
-			Method          string          `json:"method"`
-			URL             string          `json:"url"`
-			RawWire         string          `json:"raw_wire"`
-			Requests        json.RawMessage `json:"requests"`
-			DesyncProbe     json.RawMessage `json:"desync_probe"`
-			WAFDifferential json.RawMessage `json:"waf_differential"`
+			Method                string            `json:"method"`
+			URL                   string            `json:"url"`
+			RawWire               string            `json:"raw_wire"`
+			Headers               []wireHeaderShape `json:"headers"`
+			Body                  string            `json:"body"`
+			TLSServerName         string            `json:"tls_server_name"`
+			TimeoutMS             int               `json:"timeout_ms"`
+			AllowAmbiguousFraming *bool             `json:"allow_ambiguous_framing"`
+			Requests              json.RawMessage   `json:"requests"`
+			DesyncProbe           json.RawMessage   `json:"desync_probe"`
+			WAFDifferential       json.RawMessage   `json:"waf_differential"`
 		}
 		if err := json.Unmarshal(input, &raw); err != nil {
 			return action, fmt.Errorf("invalid RawHTTP input: %w", err)
 		}
-		if len(raw.DesyncProbe) > 0 && string(raw.DesyncProbe) != "null" {
-			if len(raw.Requests) > 0 || raw.URL != "" || raw.Method != "" || raw.RawWire != "" ||
-				(len(raw.WAFDifferential) > 0 && string(raw.WAFDifferential) != "null") {
-				return action, fmt.Errorf("RawHTTP must pass either desync_probe or the top-level single/sequence fields, not both")
+		isPlaceholderItem := func(r wireRequestShape) bool {
+			if strings.TrimSpace(r.URL) != "" || strings.TrimSpace(r.RawWire) != "" ||
+				r.Body != "" || len(r.Headers) > 0 || strings.TrimSpace(r.TLSServerName) != "" ||
+				(r.TimeoutMS > 0 && r.TimeoutMS != 5000) {
+				return false
 			}
+			m := strings.ToUpper(strings.TrimSpace(r.Method))
+			return m == "" || m == "GET"
+		}
+		var hasNestedModes func(wireRequestShape) bool
+		hasNestedModes = func(r wireRequestShape) bool {
+			if len(r.Requests) > 0 && strings.TrimSpace(string(r.Requests)) != "null" {
+				var nestedReqs []wireRequestShape
+				if err := json.Unmarshal(r.Requests, &nestedReqs); err == nil {
+					for _, nr := range nestedReqs {
+						if !isPlaceholderItem(nr) || hasNestedModes(nr) {
+							return true
+						}
+					}
+				}
+			}
+			if len(r.DesyncProbe) > 0 && strings.TrimSpace(string(r.DesyncProbe)) != "null" {
+				var ndp struct {
+					Carrier      wireRequestShape  `json:"carrier"`
+					Smuggled     *wireRequestShape `json:"smuggled"`
+					Follower     *wireRequestShape `json:"follower"`
+					SmuggledHost string            `json:"smuggled_host"`
+					Variants     []string          `json:"variants"`
+				}
+				if err := json.Unmarshal(r.DesyncProbe, &ndp); err != nil ||
+					!(isPlaceholderItem(ndp.Carrier) && !hasNestedModes(ndp.Carrier) &&
+						(ndp.Smuggled == nil || (isPlaceholderItem(*ndp.Smuggled) && !hasNestedModes(*ndp.Smuggled))) &&
+						(ndp.Follower == nil || (isPlaceholderItem(*ndp.Follower) && !hasNestedModes(*ndp.Follower))) &&
+						strings.TrimSpace(ndp.SmuggledHost) == "" && len(ndp.Variants) == 0) {
+					return true
+				}
+			}
+			if len(r.WAFDifferential) > 0 && strings.TrimSpace(string(r.WAFDifferential)) != "null" {
+				var nwd struct {
+					BenignBaseline *wireRequestShape `json:"benign_baseline"`
+					BlockedProbe   *wireRequestShape `json:"blocked_probe"`
+					Variants       []string          `json:"variants"`
+				}
+				if err := json.Unmarshal(r.WAFDifferential, &nwd); err != nil ||
+					!((nwd.BenignBaseline == nil || (isPlaceholderItem(*nwd.BenignBaseline) && !hasNestedModes(*nwd.BenignBaseline))) &&
+						(nwd.BlockedProbe == nil || (isPlaceholderItem(*nwd.BlockedProbe) && !hasNestedModes(*nwd.BlockedProbe))) &&
+						len(nwd.Variants) == 0) {
+					return true
+				}
+			}
+			return false
+		}
+		topLevel := wireRequestShape{
+			Method:                raw.Method,
+			URL:                   raw.URL,
+			RawWire:               raw.RawWire,
+			Headers:               raw.Headers,
+			Body:                  raw.Body,
+			TLSServerName:         raw.TLSServerName,
+			TimeoutMS:             raw.TimeoutMS,
+			AllowAmbiguousFraming: raw.AllowAmbiguousFraming,
+		}
+		hasTopLevel := !isPlaceholderItem(topLevel)
+		var reqList []wireRequestShape
+		hasRequests := false
+		if len(raw.Requests) > 0 && string(raw.Requests) != "null" {
+			if err := json.Unmarshal(raw.Requests, &reqList); err == nil {
+				for _, r := range reqList {
+					if !isPlaceholderItem(r) || hasNestedModes(r) {
+						hasRequests = true
+						break
+					}
+				}
+			}
+		}
+		var wd struct {
+			BenignBaseline *wireRequestShape `json:"benign_baseline"`
+			BlockedProbe   *wireRequestShape `json:"blocked_probe"`
+			Variants       []string          `json:"variants"`
+		}
+		hasWAF := false
+		if len(raw.WAFDifferential) > 0 && string(raw.WAFDifferential) != "null" {
+			if err := json.Unmarshal(raw.WAFDifferential, &wd); err != nil {
+				return action, fmt.Errorf("invalid RawHTTP waf_differential: %w", err)
+			}
+			wdPlaceholder := (wd.BenignBaseline == nil || (isPlaceholderItem(*wd.BenignBaseline) && !hasNestedModes(*wd.BenignBaseline))) &&
+				(wd.BlockedProbe == nil || (isPlaceholderItem(*wd.BlockedProbe) && !hasNestedModes(*wd.BlockedProbe))) &&
+				len(wd.Variants) == 0
+			hasWAF = !wdPlaceholder
+		}
+		if len(raw.DesyncProbe) > 0 && string(raw.DesyncProbe) != "null" {
 			var dp struct {
-				Carrier  wireRequestShape  `json:"carrier"`
-				Smuggled *wireRequestShape `json:"smuggled"`
-				Follower *wireRequestShape `json:"follower"`
-				Variants []string          `json:"variants"`
+				Carrier      wireRequestShape  `json:"carrier"`
+				Smuggled     *wireRequestShape `json:"smuggled"`
+				Follower     *wireRequestShape `json:"follower"`
+				SmuggledHost string            `json:"smuggled_host"`
+				Variants     []string          `json:"variants"`
 			}
 			if err := json.Unmarshal(raw.DesyncProbe, &dp); err != nil {
 				return action, fmt.Errorf("invalid RawHTTP desync_probe: %w", err)
 			}
-			if strings.TrimSpace(dp.Carrier.URL) == "" {
-				return action, fmt.Errorf("RawHTTP desync_probe carrier URL is missing")
+			dpPlaceholder := isPlaceholderItem(dp.Carrier) && !hasNestedModes(dp.Carrier) &&
+				(dp.Smuggled == nil || (isPlaceholderItem(*dp.Smuggled) && !hasNestedModes(*dp.Smuggled))) &&
+				(dp.Follower == nil || (isPlaceholderItem(*dp.Follower) && !hasNestedModes(*dp.Follower))) &&
+				strings.TrimSpace(dp.SmuggledHost) == "" &&
+				len(dp.Variants) == 0
+			if !dpPlaceholder {
+				if hasRequests || hasWAF || hasTopLevel {
+					return action, fmt.Errorf("RawHTTP must pass either desync_probe or the top-level single/sequence fields, not both")
+				}
+				if strings.TrimSpace(dp.Carrier.URL) == "" {
+					return action, fmt.Errorf("RawHTTP desync_probe carrier URL is missing")
+				}
+				if dp.Smuggled == nil || dp.Follower == nil {
+					return action, fmt.Errorf("RawHTTP desync_probe requires carrier, smuggled and follower")
+				}
+				if len(dp.Variants) > 6 {
+					return action, fmt.Errorf("RawHTTP desync_probe has too many variants")
+				}
+				// A compiled probe embeds arbitrary smuggled request bytes on the
+				// carrier connection; treat it as an ambiguous mutation on carrier.
+				if err := addRequest("AMBIGUOUS", dp.Carrier.URL); err != nil {
+					return action, err
+				}
+				return action, nil
 			}
-			if dp.Smuggled == nil || dp.Follower == nil {
-				return action, fmt.Errorf("RawHTTP desync_probe requires carrier, smuggled and follower")
-			}
-			if len(dp.Variants) > 6 {
-				return action, fmt.Errorf("RawHTTP desync_probe has too many variants")
-			}
-			// A compiled probe embeds arbitrary smuggled request bytes on the
-			// carrier connection; treat it as an ambiguous mutation on carrier.
-			if err := addRequest("AMBIGUOUS", dp.Carrier.URL); err != nil {
-				return action, err
-			}
-			return action, nil
 		}
-		if len(raw.WAFDifferential) > 0 && string(raw.WAFDifferential) != "null" {
-			if len(raw.Requests) > 0 || raw.URL != "" || raw.Method != "" || raw.RawWire != "" {
+		if hasWAF {
+			if hasRequests || hasTopLevel {
 				return action, fmt.Errorf("RawHTTP must pass either waf_differential or the top-level single/sequence fields, not both")
-			}
-			var wd struct {
-				BenignBaseline *wireRequestShape `json:"benign_baseline"`
-				BlockedProbe   *wireRequestShape `json:"blocked_probe"`
-				Variants       []string          `json:"variants"`
-			}
-			if err := json.Unmarshal(raw.WAFDifferential, &wd); err != nil {
-				return action, fmt.Errorf("invalid RawHTTP waf_differential: %w", err)
 			}
 			if wd.BenignBaseline == nil || wd.BlockedProbe == nil {
 				return action, fmt.Errorf("RawHTTP waf_differential requires benign_baseline and blocked_probe")
@@ -2101,21 +2205,21 @@ func classifyWireHTTPAction(toolName string, input json.RawMessage) (statefulAct
 			}
 			return action, nil
 		}
-		if len(raw.Requests) > 0 {
-			var list []wireRequestShape
-			if err := json.Unmarshal(raw.Requests, &list); err == nil && len(list) > 0 {
-				if len(list) > 4 {
-					return action, fmt.Errorf("RawHTTP requests must contain 1..4 requests, got %d", len(list))
-				}
-				for _, r := range list {
-					if err := addShape(r); err != nil {
-						return action, err
-					}
-				}
-				return action, nil
+		if hasRequests {
+			if hasTopLevel {
+				return action, fmt.Errorf("RawHTTP must pass either requests or the top-level single-request fields, not both")
 			}
+			if len(reqList) > 4 {
+				return action, fmt.Errorf("RawHTTP requests must contain 1..4 requests, got %d", len(reqList))
+			}
+			for _, r := range reqList {
+				if err := addShape(r); err != nil {
+					return action, err
+				}
+			}
+			return action, nil
 		}
-		if err := addShape(wireRequestShape{Method: raw.Method, URL: raw.URL, RawWire: raw.RawWire}); err != nil {
+		if err := addShape(topLevel); err != nil {
 			return action, err
 		}
 		return action, nil
@@ -2299,28 +2403,18 @@ func classifyHTTPActionOther(toolName string, input json.RawMessage, renderedTex
 // mutation lease using the StatefulTargetGuard and StatefulActor on ctx. Only
 // hosts with a mutating request need a baseline or a lease.
 func CheckStatefulTool(ctx context.Context, toolName string, input json.RawMessage, renderedText string, explicitMethod string) error {
-	if !StatefulGuardEnabled() {
+	g, actor, ok := activeStatefulActor(ctx)
+	if !ok {
 		return nil
 	}
-	g := StatefulGuardFromContext(ctx)
-	actor, ok := StatefulActorFromContext(ctx)
-	if g == nil || !ok {
-		return nil
-	}
-	g.Heartbeat(actor.TaskID, actor.IntentID)
-	action, err := classifyHTTPActionDetailed(toolName, input, renderedText, explicitMethod)
+	mutationHosts, err := requireStatefulBaselines(g, actor, toolName, input, renderedText, explicitMethod)
 	if err != nil {
-		return fmt.Errorf("cannot verify %s request for stateful execution: %w", toolName, err)
+		return err
 	}
-	if len(action.mutationHosts) == 0 {
+	if len(mutationHosts) == 0 {
 		return nil
 	}
-	for _, h := range action.mutationHosts {
-		if !g.HasBaseline(actor.TaskID, h) {
-			return fmt.Errorf("pre-mutation baseline required for host %s: perform a read-only GET baseline before mutating state", h)
-		}
-	}
-	if acquired, conflictHost, st := g.AcquireMutationLeasesStatus(actor.TaskID, action.mutationHosts, actor.IntentID); !acquired {
+	if acquired, conflictHost, st := g.AcquireMutationLeasesStatus(actor.TaskID, mutationHosts, actor.IntentID); !acquired {
 		return fmt.Errorf(
 			"mutation lease for host %s is held by intent #%d (held %ds, last heartbeat %ds ago, ttl %ds); "+
 				"call lease_status or wait_for_lease (never sleep in Bash), do read-only work on this host, or report blocked if it remains stuck",
@@ -2335,36 +2429,33 @@ func CheckStatefulTool(ctx context.Context, toolName string, input json.RawMessa
 // cannot acquire a host lease before the tool validates batch shape and egress;
 // the tool handler runs CheckStatefulTool after validation and acquires leases.
 func CheckStatefulBaseline(ctx context.Context, toolName string, input json.RawMessage, renderedText string, explicitMethod string) error {
-	if !StatefulGuardEnabled() {
+	g, actor, ok := activeStatefulActor(ctx)
+	if !ok {
 		return nil
 	}
-	g := StatefulGuardFromContext(ctx)
-	actor, ok := StatefulActorFromContext(ctx)
-	if g == nil || !ok {
-		return nil
-	}
+	_, err := requireStatefulBaselines(g, actor, toolName, input, renderedText, explicitMethod)
+	return err
+}
+
+func requireStatefulBaselines(g *StatefulTargetGuard, actor StatefulActor, toolName string, input json.RawMessage, renderedText, explicitMethod string) ([]string, error) {
 	g.Heartbeat(actor.TaskID, actor.IntentID)
 	action, err := classifyHTTPActionDetailed(toolName, input, renderedText, explicitMethod)
 	if err != nil {
-		return fmt.Errorf("cannot verify %s request for stateful execution: %w", toolName, err)
+		return nil, fmt.Errorf("cannot verify %s request for stateful execution: %w", toolName, err)
 	}
 	for _, h := range action.mutationHosts {
 		if !g.HasBaseline(actor.TaskID, h) {
-			return fmt.Errorf("pre-mutation baseline required for host %s: perform a read-only GET baseline before mutating state", h)
+			return nil, fmt.Errorf("pre-mutation baseline required for host %s: perform a read-only GET baseline before mutating state", h)
 		}
 	}
-	return nil
+	return action.mutationHosts, nil
 }
 
 // RecordStatefulReadOnly records a baseline snapshot for each host touched by a
 // completed non-mutating HTTP call, and refreshes the holder's heartbeat.
 func RecordStatefulReadOnly(ctx context.Context, toolName string, input json.RawMessage, renderedText string, explicitMethod string) {
-	if !StatefulGuardEnabled() {
-		return
-	}
-	g := StatefulGuardFromContext(ctx)
-	actor, ok := StatefulActorFromContext(ctx)
-	if g == nil || !ok {
+	g, actor, ok := activeStatefulActor(ctx)
+	if !ok {
 		return
 	}
 	g.Heartbeat(actor.TaskID, actor.IntentID)

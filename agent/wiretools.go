@@ -150,8 +150,47 @@ type wafDifferentialInput struct {
 	Variants       []string      `json:"variants"`
 }
 
+func (in rawHTTPInput) isPlaceholder() bool {
+	if strings.TrimSpace(in.URL) != "" || strings.TrimSpace(in.RawWire) != "" ||
+		in.Body != "" || len(in.Headers) > 0 || strings.TrimSpace(in.TLSServerName) != "" ||
+		(in.TimeoutMS > 0 && in.TimeoutMS != 5000) {
+		return false
+	}
+	method := strings.ToUpper(strings.TrimSpace(in.Method))
+	return method == "" || method == "GET"
+}
+
+func (dp *desyncProbeInput) isPlaceholder() bool {
+	if dp == nil {
+		return true
+	}
+	return (dp.Carrier == nil || (dp.Carrier.isPlaceholder() && !rawHTTPInputHasNestedModes(dp.Carrier))) &&
+		(dp.Smuggled == nil || (dp.Smuggled.isPlaceholder() && !rawHTTPInputHasNestedModes(dp.Smuggled))) &&
+		(dp.Follower == nil || (dp.Follower.isPlaceholder() && !rawHTTPInputHasNestedModes(dp.Follower))) &&
+		strings.TrimSpace(dp.SmuggledHost) == "" &&
+		len(dp.Variants) == 0
+}
+
+func (wd *wafDifferentialInput) isPlaceholder() bool {
+	if wd == nil {
+		return true
+	}
+	return (wd.BenignBaseline == nil || (wd.BenignBaseline.isPlaceholder() && !rawHTTPInputHasNestedModes(wd.BenignBaseline))) &&
+		(wd.BlockedProbe == nil || (wd.BlockedProbe.isPlaceholder() && !rawHTTPInputHasNestedModes(wd.BlockedProbe))) &&
+		len(wd.Variants) == 0
+}
+
+func rawHTTPRequestsActive(reqs []rawHTTPInput) bool {
+	for _, r := range reqs {
+		if !r.isPlaceholder() || rawHTTPInputHasNestedModes(&r) {
+			return true
+		}
+	}
+	return false
+}
+
 func rawHTTPInputHasNestedModes(in *rawHTTPInput) bool {
-	return in != nil && (len(in.Requests) > 0 || in.DesyncProbe != nil || in.WAFDifferential != nil)
+	return in != nil && (rawHTTPRequestsActive(in.Requests) || !in.DesyncProbe.isPlaceholder() || !in.WAFDifferential.isPlaceholder())
 }
 
 func (in rawHTTPInput) toRequest() wire.RawHTTPRequest {
@@ -289,7 +328,11 @@ func validateWireRequests(ctx context.Context, toolName string, reqs []wire.RawH
 			return fmt.Errorf("request %d: url is required", i)
 		}
 		if res := intercept.GateRenderedURL(ctx, toolName, req.URL); res.Code != "" {
-			return errors.New(guard.TargetBlockMessage(res))
+			msg := guard.TargetBlockMessage(res)
+			if toolName == "RawHTTP" && res.Code == intercept.TargetResolveFailed {
+				msg += "\nHint: if this hostname is an internal vhost behind a reverse proxy, keep url pinned to the external target origin and pass the internal hostname via desync_probe.smuggled_host or a Host header in raw_wire."
+			}
+			return errors.New(msg)
 		}
 		pol := SandboxEgressPolicy(ctx)
 		if pol == nil {
@@ -345,6 +388,17 @@ func wireErrString(err error) string {
 		return ""
 	}
 	return err.Error()
+}
+
+func rawHTTPHostMismatchHint(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "does not match URL host") {
+		msg += "\nHint: for vhost or smuggling probes with a different Host header, use raw_wire or desync_probe (keep url pinned to the external target origin and pass the vhost in smuggled_host or raw_wire)."
+	}
+	return msg
 }
 
 func rawWireMethodFromHead(head []byte) string {
@@ -431,6 +485,7 @@ func recordWireExchange(ctx context.Context, req wire.RawHTTPRequest, res wire.R
 	incomplete := res.Truncated || wireErr != ""
 	return rec.RecordWireExchange(traffic.WireExchange{
 		TaskID:       wireTaskID(ctx),
+		IntentID:     RunInfoFrom(ctx).IntentID,
 		Method:       method,
 		URL:          recordingWireURL(req, head),
 		Status:       res.StatusCode,
@@ -442,6 +497,35 @@ func recordWireExchange(ctx context.Context, req wire.RawHTTPRequest, res wire.R
 		Incomplete:   incomplete,
 		Error:        wireErr,
 	})
+}
+
+func rawHTTPResponseSummary(r wire.RawHTTPResult, id string) map[string]any {
+	m := map[string]any{
+		"status":      r.StatusCode,
+		"status_line": r.StatusLine,
+		"headers":     r.Headers,
+		"body":        string(r.Body),
+		"duration_ms": r.DurationMS,
+		"truncated":   r.Truncated,
+	}
+	if r.RequestBytesSent > 0 {
+		m["request_bytes_sent"] = r.RequestBytesSent
+	}
+	if r.MaybeSent {
+		m["maybe_sent"] = true
+	}
+	if id != "" {
+		m["exchange_id"] = id
+	}
+	return m
+}
+
+func wireJSONResult(out map[string]any, incomplete bool) actool.Result {
+	b, _ := json.Marshal(out)
+	if incomplete {
+		return actool.Errorf(string(b))
+	}
+	return actool.Text(string(b))
 }
 
 func (t *ToolSet) rawHTTPTool() actool.CoreTool {
@@ -462,7 +546,7 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 		Schema: func() map[string]any {
 			props := rawHTTPInputProperties()
 			props["requests"] = map[string]any{
-				"type": "array", "minItems": 1, "maxItems": wire.MaxRawSequence,
+				"type": "array", "maxItems": wire.MaxRawSequence,
 				"description": "1..4 raw requests sent back-to-back on one TCP/TLS connection (all must share scheme://host:port); responses are read in order from that socket. Alternative to the top-level single-request fields.",
 				"items":       rawHTTPInputSchema(),
 			}
@@ -479,23 +563,24 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 			if err := json.Unmarshal(input, &in); err != nil {
 				return actool.Errorf("invalid RawHTTP input: " + err.Error()), nil
 			}
-			if in.DesyncProbe != nil {
-				if len(in.Requests) > 0 || strings.TrimSpace(in.URL) != "" || in.Method != "" || len(in.Headers) > 0 ||
-					in.Body != "" || in.RawWire != "" || in.TimeoutMS != 0 || in.TLSServerName != "" || in.AllowAmbiguousFraming != nil || in.WAFDifferential != nil {
+			desyncActive := !in.DesyncProbe.isPlaceholder()
+			wafActive := !in.WAFDifferential.isPlaceholder()
+			requestsActive := rawHTTPRequestsActive(in.Requests)
+			topLevelActive := !in.isPlaceholder()
+			if desyncActive {
+				if requestsActive || wafActive || topLevelActive {
 					return actool.Errorf("RawHTTP: pass either desync_probe or the top-level single/sequence fields, not both"), nil
 				}
 				return runRawHTTPDesync(ctx, input, in.DesyncProbe)
 			}
-			if in.WAFDifferential != nil {
-				if len(in.Requests) > 0 || strings.TrimSpace(in.URL) != "" || in.Method != "" || len(in.Headers) > 0 ||
-					in.Body != "" || in.RawWire != "" || in.TimeoutMS != 0 || in.TLSServerName != "" || in.AllowAmbiguousFraming != nil {
+			if wafActive {
+				if requestsActive || topLevelActive {
 					return actool.Errorf("RawHTTP: pass either waf_differential or the top-level single/sequence fields, not both"), nil
 				}
 				return runRawHTTPWAF(ctx, input, in.WAFDifferential)
 			}
-			if len(in.Requests) > 0 {
-				if strings.TrimSpace(in.URL) != "" || in.Method != "" || len(in.Headers) > 0 || in.Body != "" || in.RawWire != "" ||
-					in.TimeoutMS != 0 || in.TLSServerName != "" || in.AllowAmbiguousFraming != nil {
+			if requestsActive {
+				if topLevelActive {
 					return actool.Errorf("RawHTTP: pass either requests or the top-level single-request fields, not both"), nil
 				}
 				if len(in.Requests) > wire.MaxRawSequence {
@@ -515,7 +600,7 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 					return actool.Errorf("RawHTTP requires task traffic recording"), nil
 				}
 				if err := wire.ValidateRawSequence(reqs); err != nil {
-					return actool.Errorf(err.Error()), nil
+					return actool.Errorf(rawHTTPHostMismatchHint(err)), nil
 				}
 				// Lease acquisition happens only after input, shape, target,
 				// egress and wire-sequence validation, so a rejected sequence
@@ -574,24 +659,8 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 					if r.Error != "" || r.Truncated || recErr != "" {
 						incomplete = true
 					}
-					sm := map[string]any{
-						"index":       i,
-						"status":      r.StatusCode,
-						"status_line": r.StatusLine,
-						"headers":     r.Headers,
-						"body":        string(r.Body),
-						"duration_ms": r.DurationMS,
-						"truncated":   r.Truncated,
-					}
-					if r.RequestBytesSent > 0 {
-						sm["request_bytes_sent"] = r.RequestBytesSent
-					}
-					if r.MaybeSent {
-						sm["maybe_sent"] = true
-					}
-					if r.ExchangeID != "" {
-						sm["exchange_id"] = r.ExchangeID
-					}
+					sm := rawHTTPResponseSummary(*r, r.ExchangeID)
+					sm["index"] = i
 					if r.Error != "" {
 						sm["error"] = r.Error
 					} else if failure != "" && len(r.ResponseHead) == 0 {
@@ -610,11 +679,7 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 				if err != nil {
 					out["error"] = err.Error()
 				}
-				b, _ := json.Marshal(out)
-				if incomplete {
-					return actool.Errorf(string(b)), nil
-				}
-				return actool.Text(string(b)), nil
+				return wireJSONResult(out, incomplete), nil
 			}
 			req := in.toRequest()
 			if err := validateWireRequests(ctx, "RawHTTP", []wire.RawHTTPRequest{req}); err != nil {
@@ -624,7 +689,7 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 				return actool.Errorf("RawHTTP requires task traffic recording"), nil
 			}
 			if err := wire.ValidateRawSequence([]wire.RawHTTPRequest{req}); err != nil {
-				return actool.Errorf(err.Error()), nil
+				return actool.Errorf(rawHTTPHostMismatchHint(err)), nil
 			}
 			// Lease acquisition happens only after input, target and egress
 			// validation, so a rejected call never holds the host mutex lease.
@@ -660,23 +725,7 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 					res.ExchangeID = id
 				}
 			}
-			out := map[string]any{
-				"status":      res.StatusCode,
-				"status_line": res.StatusLine,
-				"headers":     res.Headers,
-				"body":        string(res.Body),
-				"duration_ms": res.DurationMS,
-				"truncated":   res.Truncated,
-			}
-			if res.RequestBytesSent > 0 {
-				out["request_bytes_sent"] = res.RequestBytesSent
-			}
-			if res.MaybeSent {
-				out["maybe_sent"] = true
-			}
-			if id != "" {
-				out["exchange_id"] = id
-			}
+			out := rawHTTPResponseSummary(res, id)
 			if rerr != nil {
 				out["recording_error"] = rerr.Error()
 			}
@@ -687,14 +736,10 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 				}
 				out["error"] = msg
 			}
-			b, _ := json.Marshal(out)
-			if err != nil || res.Truncated || res.Error != "" {
-				// Keep the diagnostic JSON, but mark failed/incomplete reads
-				// as errors so the post-tool baseline hook never credits a
-				// host with a completed read that did not happen.
-				return actool.Errorf(string(b)), nil
-			}
-			return actool.Text(string(b)), nil
+			// Keep the diagnostic JSON, but mark failed/incomplete reads
+			// as errors so the post-tool baseline hook never credits a
+			// host with a completed read that did not happen.
+			return wireJSONResult(out, err != nil || res.Truncated || res.Error != ""), nil
 		},
 	})
 }
@@ -771,19 +816,7 @@ func runRawHTTPWAF(ctx context.Context, input json.RawMessage, wd *wafDifferenti
 		notifyWireTransportError(ctx, req)
 	}
 	summary := func(r wire.RawHTTPResult, id string) map[string]any {
-		m := map[string]any{
-			"status": r.StatusCode, "status_line": r.StatusLine, "headers": r.Headers,
-			"body": string(r.Body), "duration_ms": r.DurationMS, "truncated": r.Truncated,
-		}
-		if r.RequestBytesSent > 0 {
-			m["request_bytes_sent"] = r.RequestBytesSent
-		}
-		if r.MaybeSent {
-			m["maybe_sent"] = true
-		}
-		if id != "" {
-			m["exchange_id"] = id
-		}
+		m := rawHTTPResponseSummary(r, id)
 		if r.Error != "" {
 			m["error"] = r.Error
 		}
@@ -861,11 +894,7 @@ func runRawHTTPWAF(ctx context.Context, input json.RawMessage, wd *wafDifferenti
 		out["recording_errors"] = recordingErrors
 		incomplete = true
 	}
-	b, _ := json.Marshal(out)
-	if incomplete {
-		return actool.Errorf(string(b)), nil
-	}
-	return actool.Text(string(b)), nil
+	return wireJSONResult(out, incomplete), nil
 }
 
 func runRawHTTPDesync(ctx context.Context, input json.RawMessage, dp *desyncProbeInput) (actool.Result, error) {
@@ -1008,11 +1037,7 @@ func runRawHTTPDesync(ctx context.Context, input json.RawMessage, dp *desyncProb
 		out["recording_errors"] = recordingErrors
 		incomplete = true
 	}
-	b, _ := json.Marshal(out)
-	if incomplete {
-		return actool.Errorf(string(b)), nil
-	}
-	return actool.Text(string(b)), nil
+	return wireJSONResult(out, incomplete), nil
 }
 
 func errString(err error) string {
@@ -1273,11 +1298,7 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 			if len(recordingErrors) > 0 {
 				out["recording_errors"] = recordingErrors
 			}
-			b, _ := json.Marshal(out)
-			if incomplete {
-				return actool.Errorf(string(b)), nil
-			}
-			return actool.Text(string(b)), nil
+			return wireJSONResult(out, incomplete), nil
 		},
 	})
 }

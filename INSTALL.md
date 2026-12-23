@@ -177,14 +177,29 @@ Windows or 9p mount.
 ### SELinux denies access to `./data`, `./keys` or `./skills`
 
 On Fedora, RHEL, Rocky or Alma with SELinux enforcing, a bind mount needs a label. Layer the opt-in
-overlay, which applies private `:Z` labels so only the ARTEX container can read the keys:
+overlay, which applies private `:Z` labels to `./data` and `./keys` so only the ARTEX container can
+read the keys, and a shared `:z` label to `./skills`, which the sandbox workers read too:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.selinux.yml up -d
 ```
 
-Do not add `:z` to the base file: a shared label lets other containers on the host read the
-encryption keys.
+Do not add `:z` to `./data` or `./keys`: a shared label lets other containers on the host read the
+encryption keys. Keep secrets out of `./skills` for the same reason. The shared label also lets
+processes in other containers write `./skills` where its file permissions allow.
+
+A file in `./skills` can still end up with a label the sandbox workers cannot read. A skill created
+in the panel (a new skill, or a new file in one) may get the panel container's private label, and a
+file moved into `./skills` on the host keeps the label it had before (`mv` and `cp -a` keep it,
+and so does copying over an existing file; only a new file created or copied there gets the shared
+label). Restarting a container does not reliably fix this: Podman skips relabeling a volume it has
+already relabeled. Relabel the tree on the host (`-H` follows `./skills` if it is a symlink), then
+check that the files show `container_file_t:s0`:
+
+```bash
+sudo chcon -R -H -t container_file_t -l s0 ./skills
+ls -RZ ./skills/
+```
 
 ### `docker buildx version` fails
 

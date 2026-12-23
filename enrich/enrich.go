@@ -144,9 +144,10 @@ type Engine struct {
 }
 
 const (
-	cooldown    = 5 * time.Minute
-	httpTimeout = 12 * time.Second
-	queueSize   = 1024
+	cooldown     = 5 * time.Minute
+	httpTimeout  = 12 * time.Second
+	queueSize    = 1024
+	maxProbeBody = 1 << 20 // bytes of a response body the HTTP probe reads
 )
 
 // New builds the engine. proxy() returns the recording-proxy address to route HTTP
@@ -429,10 +430,10 @@ func (e *Engine) worker() {
 				if err := e.lookupAllowed(j.ctx, j.arg); err != nil {
 					slog.Info("[enrich] DNS lookup refused", "host", j.arg, "err", err)
 				} else {
-					e.doDNSContext(j.ctx, j.id, j.arg)
+					e.doDNSContext(j.ctx, j.arg)
 				}
 			case jobHTTP:
-				e.doHTTP(j.ctx, j.id, j.arg)
+				e.doHTTP(j.ctx, j.arg)
 			}
 		}
 	}
@@ -478,11 +479,11 @@ func (e *Engine) lookupAllowed(ctx context.Context, host string) error {
 	return nil
 }
 
-func (e *Engine) doDNS(id int64, host string) {
-	e.doDNSContext(context.Background(), id, host)
+func (e *Engine) doDNS(host string) {
+	e.doDNSContext(context.Background(), host)
 }
 
-func (e *Engine) doDNSContext(ctx context.Context, id int64, host string) {
+func (e *Engine) doDNSContext(ctx context.Context, host string) {
 	if e.resolv == nil {
 		return
 	}
@@ -540,7 +541,7 @@ func (e *Engine) doDNSContext(ctx context.Context, id int64, host string) {
 
 var reTitle = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
 
-func (e *Engine) doHTTP(ctx context.Context, id int64, rawURL string) {
+func (e *Engine) doHTTP(ctx context.Context, rawURL string) {
 	host := hostOf(rawURL)
 	if host == "" {
 		return
@@ -565,20 +566,33 @@ func (e *Engine) doHTTP(ctx context.Context, id int64, rawURL string) {
 		return
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20)) // cap 1 MiB
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxProbeBody))
 	statusCode := resp.StatusCode
-	bodyLen := int64(len(body))
 	title := extractTitle(body)
 	_, _ = e.as.UpsertHTTPService(db.UpsertHTTPServiceReq{
 		URL:             rawURL,
 		StatusCode:      &statusCode,
-		ContentLength:   &bodyLen,
+		ContentLength:   probedLength(resp.ContentLength, len(body), readErr),
 		PageTitle:       title,
 		IP:              attributionIPFromContext(ctx),
 		TaskID:          taskIDFromContext(ctx),
 		ObservationOnly: true,
 		OriginCompanyID: originCompanyFromContext(ctx),
 	})
+}
+
+// probedLength returns the size of a probed body: the declared length when there
+// is one, else the bytes read when they are the whole body. A body cut by the
+// read cap or by an error has no known size, so it returns nil.
+func probedLength(declared int64, read int, readErr error) *int64 {
+	if declared >= 0 {
+		return &declared
+	}
+	if readErr != nil || read >= maxProbeBody {
+		return nil
+	}
+	n := int64(read)
+	return &n
 }
 
 func extractTitle(body []byte) string {

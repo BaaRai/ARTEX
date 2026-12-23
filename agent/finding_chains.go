@@ -206,6 +206,7 @@ func projectedCapabilities(nodes []classedNode, want string, granted func(verb s
 func projectedPathChain(r capRef, start classedNode, path []capabilityHop) UnlockedChain {
 	c := capabilityPathChain(r, capRef{id: start.id, host: start.host}, path)
 	c.Priority = 94 // after what is really held
+	c.assumed = true
 	c.Preconditions[0] = fmt.Sprintf("vuln_confirmed(%s, %s)", start.power.class, chainHostLabel(start.host))
 	c.NextAction = fmt.Sprintf("step 1 of %d toward %q on %q: node #%d (%s) usually gives %s, which no grant shows yet: show it and grant it, then %s; expected grant: %s",
 		len(path), r.cap.Verb, r.cap.Object, start.id, start.power.class, path[0].from, path[0].how, path[0].to)
@@ -235,6 +236,7 @@ func findingLeads(nodes []classedNode, onPath map[int64]bool, skip func(n classe
 			Preconditions:   []string{fmt.Sprintf("vuln_confirmed(%s, %s)", n.power.class, chainHostLabel(n.host))},
 			NextAction:      n.power.action + "; expected grant: " + strings.Join(n.power.verbs, " or "),
 			EvidenceNodeIDs: []int64{n.id},
+			assumed:         true,
 		})
 	}
 	return out

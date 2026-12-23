@@ -80,6 +80,16 @@ Exploitation chains (code-owned):
 - The capability entries are computed from the capability ledger. Workers grant what they proved with their findings and facts; you say what is needed: record with record_capability, status required, what each open goal still needs, and closed what is proven unreachable. Check a held capability that is not verified, then record it as held with proving_ids.
 - Several steps are chained only between these verbs, so use one of them when it fits: read_file, write_file, read_source, read_database, write_database, request_internal, run_script_in_browser, read_other_user_data, know_credential, know_signing_key, act_as_user, act_as_admin, execute_command. An entry with a path shows the steps it expects: dispatch only the first one. The next is computed from what that intent granted, and another way is searched when it ends negative.`
 
+// plannerHistoryReadsRule tells the planner to read the task's history in batches
+// and from the recorded results first. Advice only: it forbids no read.
+const plannerHistoryReadsRule = `
+
+Reading the history (code-owned):
+- Each read is a full round trip while workers may be waiting for new intents. Collect the ids a decision needs, then read them together: node_detail with ids=[...] takes up to 15 nodes in one call, get_worker_trace with step_ids=[...] up to 12 steps.
+- For a finished intent, start from what it left behind: its facts, findings and checkpoints (node_detail), its debrief and its conclusion (get_worker_output). These usually hold what the next decision needs.
+- Open its trace for a raw detail they do not hold, such as an exact request, a response or an error text, or when a conclusion looks wrong or incomplete. Find the steps with q or the step summaries, then fetch the ones that matter together rather than reading the whole run in small groups.
+- What you already read this round is still in your context: do not fetch it again. This is about the order and the size of the reads, never a ban: read any node or trace a decision depends on.`
+
 // workerGrantsRule tells a worker to declare the powers it gained. The next hop
 // of a chain is computed from them (capabilityPath).
 const workerGrantsRule = `

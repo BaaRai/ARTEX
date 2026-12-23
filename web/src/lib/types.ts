@@ -956,6 +956,9 @@ export interface Session {
   intent_id?: string;
   source_task_id?: string;
   inherited?: boolean;
+  // A placeholder session for a deep-linked worker not yet resolved from the
+  // intent list: its real status is unknown, so it stays read-only (no controls).
+  synthetic?: boolean;
   seg?: number; // main-agent session: which conversation segment (0 = original)
 }
 

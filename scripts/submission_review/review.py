@@ -88,11 +88,78 @@ def llm(base: str, key: str, model: str, user: str, max_tokens: int = 3000) -> s
         _untrusted(f"reviewer call failed: {exc}")
 
 
+def _find_prose_bracket_close(raw: str, start: int) -> int | None:
+    """Return index of matching ']' for balanced bracketed prose, or None if unclosed/nested."""
+    in_str = False
+    escaped = False
+    for i in range(start + 1, len(raw)):
+        ch = raw[i]
+        if in_str:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch in "[{}":
+            return None
+        elif ch == "]":
+            return i
+    return None
+
+
+def _contains_dict(value: object) -> bool:
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            return True
+        if isinstance(item, list):
+            stack.extend(item)
+    return False
+
+
+def _extract_json_array(raw: str) -> list:
+    decoder = json.JSONDecoder()
+    candidates: list[list] = []
+    fallback: list | None = None
+    pos = 0
+    while True:
+        idx = raw.find("[", pos)
+        if idx == -1:
+            break
+        try:
+            value, end = decoder.raw_decode(raw, idx)
+        except RecursionError as exc:
+            raise ValueError("deeply nested JSON in reviewer output") from exc
+        except ValueError:
+            close = _find_prose_bracket_close(raw, idx)
+            if close is None:
+                raise ValueError("malformed JSON array in reviewer output")
+            pos = close + 1
+            continue
+        if isinstance(value, list):
+            if value and all(isinstance(x, dict) for x in value):
+                candidates.append(value)
+            elif _contains_dict(value):
+                candidates.append(value)
+            elif fallback is None:
+                fallback = value
+        pos = end
+    if len(candidates) > 1:
+        raise ValueError("ambiguous reviewer output: multiple JSON verdict arrays")
+    if len(candidates) == 1:
+        return candidates[0]
+    if fallback is not None:
+        return fallback
+    raise ValueError("no JSON array in reviewer output")
+
+
 def parse_verdicts(raw: str, *, require_all_checks: bool = False) -> list[dict]:
-    start, end = raw.find("["), raw.rfind("]")
-    if start == -1 or end <= start:
-        raise ValueError("no JSON array in reviewer output")
-    verdicts = json.loads(raw[start:end + 1])
+    verdicts = _extract_json_array(raw)
     if not isinstance(verdicts, list) or not verdicts:
         raise ValueError("empty verdicts")
     seen: set[str] = set()
@@ -161,7 +228,13 @@ def main() -> None:
         _untrusted(f"failed to load rules {args.rules}: {exc}")
     if not isinstance(rules, dict):
         _untrusted(f"rules file {args.rules} must contain a JSON object")
-    report = sys.stdin.read() if args.report == "-" else pathlib.Path(args.report).read_text(encoding="utf-8")
+    if args.report == "-":
+        report = sys.stdin.read()
+    else:
+        try:
+            report = pathlib.Path(args.report).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise SystemExit(f"failed to read report {args.report}: {exc}")
     if not report.strip():
         raise SystemExit("empty report")
 
@@ -185,8 +258,12 @@ def main() -> None:
         "failed_checks": failed,
         "verdicts": verdicts,
     }
-    out = pathlib.Path(args.out) if args.out else pathlib.Path(args.report).with_suffix(".review.json")
-    out.write_text(json.dumps(doc, indent=2))
+    out = (
+        pathlib.Path(args.out)
+        if args.out
+        else (pathlib.Path("review.json") if args.report == "-" else pathlib.Path(args.report).with_suffix(".review.json"))
+    )
+    out.write_text(json.dumps(doc, indent=2), encoding="utf-8")
 
     print(f"\n{'SUBMIT-READY' if not failed else 'GAPS FOUND'} ({len(verdicts) - len(failed)}/{len(verdicts)} checks pass)")
     for v in failed:
