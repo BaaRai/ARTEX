@@ -133,7 +133,7 @@ func TestDomainAllowedASCIIHostDoesNotAllocate(t *testing.T) {
 // DNS only knows the punycode name, so that is what must be resolved.
 func TestIDNHostIsResolvedAsPunycode(t *testing.T) {
 	for _, scope := range []string{"bücher.example", "xn--bcher-kva.example"} {
-		for _, host := range []string{"bücher.example", "BÜCHER.example", "xn--bcher-kva.example", "bücher.example.", "xn--bcher-kva.example."} {
+		for _, host := range []string{"bücher.example", "BÜCHER.example", "xn--bcher-kva.example", "bücher.example.", "xn--bcher-kva.example.", "bücher.example\u3002", "bücher.example\uff0e", "bücher.example\uff61"} {
 			p, err := NewEgressPolicy("1", []string{scope}, nil, nil)
 			if err != nil {
 				t.Fatal(err)
@@ -147,7 +147,7 @@ func TestIDNHostIsResolvedAsPunycode(t *testing.T) {
 				t.Errorf("scope %q, host %q: %v", scope, host, err)
 			}
 			want := "xn--bcher-kva.example"
-			if strings.HasSuffix(host, ".") {
+			if strings.HasSuffix(host, ".") || strings.HasSuffix(host, "\u3002") || strings.HasSuffix(host, "\uff0e") || strings.HasSuffix(host, "\uff61") {
 				want += "."
 			}
 			if asked != want {
