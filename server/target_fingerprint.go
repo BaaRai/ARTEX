@@ -209,18 +209,25 @@ func canonicalLinkToken(body string) string {
 	}
 }
 
-// withoutComments returns body without its HTML comments.
-func withoutComments(body string) string {
+// visibleMarkup returns body without its HTML comments and script text.
+func visibleMarkup(body string) string {
 	z := html.NewTokenizer(strings.NewReader(body))
 	var b strings.Builder
+	script := false
 	for {
 		tt := z.Next()
 		if tt == html.ErrorToken {
 			b.Write(z.Raw())
 			return b.String()
 		}
-		if tt != html.CommentToken {
+		if tt != html.CommentToken && !(script && tt == html.TextToken) {
 			b.Write(z.Raw())
+		}
+		// TagName rewrites the buffer of Raw, so it is read after the write.
+		script = false
+		if tt == html.StartTagToken {
+			name, _ := z.TagName()
+			script = string(name) == "script"
 		}
 	}
 }
@@ -255,7 +262,7 @@ func inTemplate(n *html.Node) bool {
 // alternate host it points at. canonicalHost carries the host of a cross-host
 // redirect, if any: a <link rel=canonical> replaces it, other links do not.
 // Other links only count on the target's own site, so that CDN assets and XML
-// namespaces are not reported as alternate hosts, and outside comments.
+// namespaces are not reported as alternate hosts, outside comments and script text.
 func scanFingerprintLinks(body, rootHost, canonicalHost string) ([]string, string) {
 	rootHost = strings.TrimSuffix(rootHost, ".")
 	seenLinks := map[string]bool{}
@@ -293,7 +300,7 @@ func scanFingerprintLinks(body, rootHost, canonicalHost string) ([]string, strin
 			}
 		}
 	}
-	visible := withoutComments(body)
+	visible := visibleMarkup(body)
 	for _, m := range htmlLinkHrefRe.FindAllStringSubmatch(visible, 30) {
 		pickHost(m[1])
 	}

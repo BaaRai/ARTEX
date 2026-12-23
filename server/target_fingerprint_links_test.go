@@ -215,6 +215,19 @@ func TestScanFingerprintLinksAlternateHost(t *testing.T) {
 			wantLink: "https://console.example.com/",
 		},
 		{
+			name:     "links_in_script_text",
+			rootHost: "edge.example.com",
+			body:     `<script>var a = "https://api.example.com/", b = '<a href="https://console.example.com/">'</script>`,
+			wantLink: "https://api.example.com/",
+		},
+		{
+			name:     "script_source_on_a_sibling_host",
+			rootHost: "edge.example.com",
+			body:     `<script src="https://static.example.com/app.js"></script>`,
+			wantHost: "static.example.com",
+			wantLink: "https://static.example.com/app.js",
+		},
+		{
 			name:     "target_host_with_a_final_dot",
 			rootHost: "edge.example.com",
 			body:     `<a href="https://edge.example.com./">Home</a>`,
