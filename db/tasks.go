@@ -73,6 +73,23 @@ type Task struct {
 	TaskMode            string   `json:"task_mode"`
 	CoverageProfile     string   `json:"coverage_profile,omitempty"`
 	CoverageRiskClasses []string `json:"coverage_risk_classes,omitempty"`
+	// StagnationStop is the per-task brake beside TimeoutSeconds (issue #2055):
+	// stop the task when it has produced no new finding for StagnationQuietMinutes,
+	// after StagnationMaxInputTokens input tokens since the last one, or both.
+	// Off by default; a zero threshold means that half of the policy is unused.
+	StagnationStop           bool       `json:"stagnation_stop"`
+	StagnationQuietMinutes   int        `json:"stagnation_quiet_minutes"`
+	StagnationMaxInputTokens int64      `json:"stagnation_max_input_tokens"`
+	StagnationStoppedAt      *time.Time `json:"stagnation_stopped_at,omitempty"`
+}
+
+// StagnationPolicy returns the task's stagnation brake as one value.
+func (t *Task) StagnationPolicy() StagnationPolicy {
+	return NormalizeStagnationPolicy(StagnationPolicy{
+		Enabled:        t.StagnationStop,
+		QuietMinutes:   t.StagnationQuietMinutes,
+		MaxInputTokens: t.StagnationMaxInputTokens,
+	})
 }
 
 // TaskDeleteResult reports optional related-data cleanup performed in the same
@@ -197,6 +214,9 @@ type TaskCreateOptions struct {
 	// defaults ON for any task with a scope (CompanyIDs or InterceptRules) and
 	// OFF for unscoped tasks; pass an explicit false pointer to opt out.
 	TargetGate *bool
+	// StagnationPolicy is the task's stagnation brake (issue #2055); the zero
+	// value leaves it off, which is the only default this repo ships.
+	StagnationPolicy StagnationPolicy
 	// Draft creates the task in the pre-run 'draft' state (issue #1590): the row
 	// and its relations are written exactly as a normal create, but nothing runs
 	// until StartTaskDraft moves it to 'created'. A draft is never seeded,
@@ -338,10 +358,11 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 	if opts.Draft {
 		status = "draft"
 	}
+	stagnation := NormalizeStagnationPolicy(opts.StagnationPolicy)
 	if err := tx.QueryRow(`
-INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out, task_mode, coverage_profile, coverage_risk_classes, turbo, status)
-VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
-RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, quietMode, coverageEnabled, rotate, t.TargetGate, targetGateOptOut, taskMode, coverageProfile, string(riskClassesJSON), opts.Turbo, status).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
+INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out, task_mode, coverage_profile, coverage_risk_classes, turbo, status, stagnation_stop, stagnation_quiet_minutes, stagnation_max_input_tokens)
+VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
+RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, quietMode, coverageEnabled, rotate, t.TargetGate, targetGateOptOut, taskMode, coverageProfile, string(riskClassesJSON), opts.Turbo, status, stagnation.Enabled, stagnation.QuietMinutes, stagnation.MaxInputTokens).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
 		return nil, err
 	}
 	t.Turbo = opts.Turbo
@@ -603,12 +624,12 @@ func insertTaskLLMProfiles(tx scopeQuerier, taskID int64, profileIDs []int64) er
 
 const taskCols = `id, COALESCE(name,''), category_id,
 COALESCE((SELECT category.name FROM task_categories category WHERE category.id=tasks.category_id),''),
-description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(plan_quiet_mode,true), COALESCE(coverage_enabled,true), COALESCE(llm_rotate,false), first_run_at, deadline_at, target_gate, COALESCE(task_mode,'goal'), COALESCE(coverage_profile,''), COALESCE(coverage_risk_classes,'[]'::jsonb), turbo`
+description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(plan_quiet_mode,true), COALESCE(coverage_enabled,true), COALESCE(llm_rotate,false), first_run_at, deadline_at, target_gate, COALESCE(task_mode,'goal'), COALESCE(coverage_profile,''), COALESCE(coverage_risk_classes,'[]'::jsonb), turbo, COALESCE(stagnation_stop,false), COALESCE(stagnation_quiet_minutes,0), COALESCE(stagnation_max_input_tokens,0), stagnation_stopped_at`
 
 func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 	var t Task
 	var rawRiskClasses []byte
-	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.TargetGate, &t.TaskMode, &t.CoverageProfile, &rawRiskClasses, &t.Turbo); err != nil {
+	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.TargetGate, &t.TaskMode, &t.CoverageProfile, &rawRiskClasses, &t.Turbo, &t.StagnationStop, &t.StagnationQuietMinutes, &t.StagnationMaxInputTokens, &t.StagnationStoppedAt); err != nil {
 		return nil, err
 	}
 	if len(rawRiskClasses) > 0 {

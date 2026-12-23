@@ -1,6 +1,7 @@
 package db
 
 import (
+	"database/sql"
 	"fmt"
 	"time"
 )
@@ -130,4 +131,75 @@ func formatTokens(n int64) string {
 	default:
 		return fmt.Sprintf("%d", n)
 	}
+}
+
+// SetStagnationPolicy stores a task's policy. A terminal task cannot change it:
+// there is no run left for the brake to stop. Returns (nil, nil) when no row
+// matched, so the caller can answer 404/409 without a second read.
+func (d *DB) SetStagnationPolicy(id int64, policy StagnationPolicy) (*Task, error) {
+	policy = NormalizeStagnationPolicy(policy)
+	task, err := scanTask(d.QueryRow(`UPDATE tasks
+SET stagnation_stop=$2, stagnation_quiet_minutes=$3, stagnation_max_input_tokens=$4
+WHERE id=$1 AND deleted_at IS NULL AND status NOT IN ('done','failed','timeout')
+RETURNING `+taskCols, id, policy.Enabled, policy.QuietMinutes, policy.MaxInputTokens))
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := d.hydrateTaskContext(task); err != nil {
+		return nil, err
+	}
+	return task, nil
+}
+
+// TaskStagnationSample reads what the policy is judged against: when the task
+// first ran (or was created, before it ran), its newest finding, and the input
+// tokens spent since that finding. Both aggregates come from the tables that own
+// the facts, so a restart or a second server cannot produce a different answer.
+func (d *DB) TaskStagnationSample(id int64) (StagnationSample, error) {
+	var sample StagnationSample
+	var lastFinding sql.NullTime
+	var tokens sql.NullInt64
+	err := d.QueryRow(`
+SELECT COALESCE(first_run_at, created_at),
+       (SELECT max(created_at) FROM findings WHERE task_id=$1),
+       (SELECT COALESCE(sum(input_tokens),0) FROM llm_usage
+         WHERE task_id=$1::text
+           AND ts > COALESCE((SELECT max(created_at) FROM findings WHERE task_id=$1), to_timestamp(0)))
+  FROM tasks WHERE id=$1`, id).Scan(&sample.StartedAt, &lastFinding, &tokens)
+	if err == sql.ErrNoRows {
+		return sample, fmt.Errorf("task %d not found", id)
+	}
+	if err != nil {
+		return sample, err
+	}
+	if lastFinding.Valid {
+		at := lastFinding.Time
+		sample.LastFindingAt = &at
+	}
+	sample.InputTokensSinceFinding = tokens.Int64
+	return sample, nil
+}
+
+// StopTaskForStagnation ends a task on its own policy. It is guarded on the
+// non-terminal status, so a task that finished, failed or hit its timeout in the
+// meantime is left alone and this reports won=false. The end reason and the stop
+// timestamp are written with the status in one statement, so the record of why
+// it stopped cannot be lost or attributed to a later run.
+func (d *DB) StopTaskForStagnation(id int64) (won bool, err error) {
+	res, err := d.Exec(`
+UPDATE tasks
+   SET status='done',
+       completed_at=COALESCE(completed_at, now()),
+       end_reason=$2,
+       stagnation_stopped_at=now()
+ WHERE id=$1 AND deleted_at IS NULL AND status NOT IN ('done','failed','timeout')`,
+		id, EndReasonStagnation)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
 }
