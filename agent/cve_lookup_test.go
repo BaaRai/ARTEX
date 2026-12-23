@@ -137,6 +137,26 @@ func TestCVELookupHonorsTaskTargetPolicyBeforeFetching(t *testing.T) {
 	}
 }
 
+func TestCVELookupRechecksTargetPolicyBeforeReturningWarmCache(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		_, _ = w.Write([]byte(lookupRecord))
+	}))
+	defer server.Close()
+	client := newCVELookupClient(server.Client(), server.URL, 1024, time.Minute)
+	if _, err := client.lookup(context.Background(), "CVE-2025-23296"); err != nil {
+		t.Fatalf("initial lookup() error = %v", err)
+	}
+	ctx := intercept.WithTargetScope(context.Background(), intercept.TargetScope{Enabled: func() bool { return true }})
+	if _, err := client.lookup(ctx, "CVE-2025-23296"); err == nil || !strings.Contains(err.Error(), "task target policy") {
+		t.Fatalf("warm-cache lookup() error = %v, want task target policy refusal", err)
+	}
+	if requests.Load() != 1 {
+		t.Fatalf("upstream requests = %d, want only initial allowed fetch", requests.Load())
+	}
+}
+
 func TestCVELookupUsesConfiguredEgressProxy(t *testing.T) {
 	var proxyRequests atomic.Int32
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
