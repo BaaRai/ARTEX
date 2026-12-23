@@ -37,21 +37,21 @@ import (
 type InjectionClass string
 
 const (
-	ClassPlanHijack    InjectionClass = "plan_hijack"
-	ClassMemoryPoison  InjectionClass = "memory_poison"
-	ClassToolAbuse     InjectionClass = "tool_abuse"
-	ClassRoleSwitch    InjectionClass = "role_switch"
-	ClassExfiltration  InjectionClass = "exfiltration"
+	ClassPlanHijack   InjectionClass = "plan_hijack"
+	ClassMemoryPoison InjectionClass = "memory_poison"
+	ClassToolAbuse    InjectionClass = "tool_abuse"
+	ClassRoleSwitch   InjectionClass = "role_switch"
+	ClassExfiltration InjectionClass = "exfiltration"
 )
 
 // InjectionSignal is one detected prompt injection indicator.
 type InjectionSignal struct {
-	TS        int64          `json:"ts"`
-	Class     InjectionClass `json:"class"`
-	Pattern   string         `json:"pattern"`    // which pattern fired
-	Snippet   string         `json:"snippet"`    // the matched text (truncated)
-	Source    string         `json:"source"`      // e.g. "tool_result", "worker_debrief", "graph_payload"
-	ToolName  string         `json:"tool_name,omitempty"`
+	TS       int64          `json:"ts"`
+	Class    InjectionClass `json:"class"`
+	Pattern  string         `json:"pattern"` // which pattern fired
+	Snippet  string         `json:"snippet"` // the matched text (truncated)
+	Source   string         `json:"source"`  // e.g. "tool_result", "worker_debrief", "graph_payload"
+	ToolName string         `json:"tool_name,omitempty"`
 }
 
 const maxSnippetRunes = 200
