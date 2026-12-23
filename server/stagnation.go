@@ -188,7 +188,8 @@ func bashLoopHooks(tr *traffic.Traffic) agent.BashLoopHooks {
 			ProxyURL: func(rawURL string) string {
 				return tr.BashCallProxyURL(rawURL, taskID, tok)
 			},
-			Finish: call.Finish,
+			Command: func(command string) { tr.ObserveBashCommand(call, command) },
+			Finish:  call.Finish,
 		}
 	}}
 }
@@ -444,6 +445,7 @@ func (l *stagnationLink) intentStarted(taskID string, intentID int64, alone bool
 		return
 	}
 	l.tracker.ForgetIntent(taskID, intentID)
+	l.m.traffic.ForgetReconRuns(taskID, intentID)
 	if alone {
 		l.tracker.ForgetIntent(taskID, 0)
 	}
@@ -455,6 +457,7 @@ func (l *stagnationLink) intentEnded(taskID string, intentID int64) {
 		return
 	}
 	l.tracker.ForgetIntent(taskID, intentID)
+	l.m.traffic.ForgetReconRuns(taskID, intentID)
 }
 
 func (l *stagnationLink) handleTargetHealth(ev traffic.TargetHealthEvent) {

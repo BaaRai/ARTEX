@@ -1765,7 +1765,10 @@ func (t *Traffic) signalsTool(scope TaskScope) actool.CoreTool {
 			if len(rep.Signals) == 0 {
 				return actool.Text(fmt.Sprintf("No passive signals detected in recorded traffic for host %s (%d exchange(s) scanned).", rep.Host, rep.Scanned)), nil
 			}
-			raw, _ := json.Marshal(rep)
+			raw, _ := json.Marshal(struct {
+				SignalReport
+				NextSteps []string `json:"next_steps,omitempty"`
+			}{rep, signalNextSteps(rep.Signals)})
 			return actool.Text(string(raw)), nil
 		},
 	})

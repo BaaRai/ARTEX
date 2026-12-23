@@ -163,6 +163,9 @@ type Server struct {
 	pendingReaps        sync.Map // task ID -> cleanup token in scheduler_state
 	reapRestoreMu       sync.Mutex
 	reapsRestored       atomic.Bool
+	// startupWG tracks the bounded background retry of a startup activity replay
+	// that timed out, so shutdown waits for it.
+	startupWG sync.WaitGroup
 
 	// triggerQ buffers P3 trigger fires PER AGENT. A per-agent "pump" launches runs up
 	// to a concurrency limit derived from the agent's policy: serial → limit 1 (+ optional
@@ -431,8 +434,62 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 
 // Restored deadline and worker loops must inherit the same context as new tasks,
 // including the side-question checkpoint publisher installed during startup.
+// Bounds for the background retry of a startup activity replay that timed out.
+// A contended row is expected to clear in seconds; anything longer is left for
+// the next start rather than retried forever.
+const (
+	activityReplayRetryAttempts = 5
+	activityReplayRetryDelay    = 3 * time.Second
+	activityReplayRetryTimeout  = 10 * time.Second
+)
+
+// scheduleActivityReplayRetry retries the outbox replay of the tasks whose
+// startup replay failed. It is bounded three ways: a fixed number of attempts, a
+// fixed delay between them, and a timeout per attempt; it also stops as soon as
+// the server context is cancelled. A task that still cannot replay is logged
+// once and left queued for the next start.
+func (s *Server) scheduleActivityReplayRetry(tasks []*Task) {
+	s.scheduleActivityReplayRetryWith(tasks, activityReplayRetryAttempts, activityReplayRetryDelay, activityReplayRetryTimeout)
+}
+
+func (s *Server) scheduleActivityReplayRetryWith(tasks []*Task, attempts int, delay, timeout time.Duration) {
+	if len(tasks) == 0 || attempts <= 0 {
+		return
+	}
+	s.startupWG.Add(1)
+	go func() {
+		defer s.startupWG.Done()
+		pending := append([]*Task(nil), tasks...)
+		for attempt := 1; attempt <= attempts && len(pending) > 0; attempt++ {
+			select {
+			case <-s.ctx.Done():
+				return
+			case <-time.After(delay):
+			}
+			var failed []*Task
+			for _, t := range pending {
+				ctx, cancel := context.WithTimeout(s.ctx, timeout)
+				n, err := t.Store.FlushActivityOutboxContext(ctx)
+				cancel()
+				if err != nil {
+					failed = append(failed, t)
+					continue
+				}
+				if n > 0 {
+					log.Printf("[activity] task %s stored %d activities recovered from the outbox (background retry %d)", t.ID, n, attempt)
+				}
+			}
+			pending = failed
+		}
+		if len(pending) > 0 {
+			log.Printf("[activity] %d task outboxes still queued after %d background retries; they replay on the next start", len(pending), attempts)
+		}
+	}()
+}
+
 func (s *Server) restoreTaskRuntimes() {
 	m := s.m
+	var replayRetry []*Task
 	// reload tasks persisted on disk so the task list survives a restart, and
 	// restore persisted paused state (so a task paused before restart stays paused).
 	for _, t := range m.LoadExisting() {
@@ -447,8 +504,15 @@ func (s *Server) restoreTaskRuntimes() {
 		} else if n > 0 {
 			log.Printf("[engine] task %s reset %d leftover running intents to open", t.ID, n)
 		}
-		if n, err := t.Store.FlushActivityOutbox(); err != nil {
+		// A slow or contended replay must not block startup indefinitely. A task
+		// whose replay timed out is retried in the background below, bounded, so a
+		// contended row does not stay queued until the next restart.
+		replayCtx, cancelReplay := context.WithTimeout(s.ctx, 5*time.Second)
+		n, err := t.Store.FlushActivityOutboxContext(replayCtx)
+		cancelReplay()
+		if err != nil {
 			log.Printf("[activity] task %s outbox: %v", t.ID, err)
+			replayRetry = append(replayRetry, t)
 		} else if n > 0 {
 			log.Printf("[activity] task %s stored %d activities recovered from the outbox", t.ID, n)
 		}
@@ -461,6 +525,7 @@ func (s *Server) restoreTaskRuntimes() {
 			s.engine.startDeadlineCoordinator(s.ctx, t)
 		}
 	}
+	s.scheduleActivityReplayRetry(replayRetry)
 	// Restore every task that had already been admitted before shutdown. Starting
 	// only the active UI task left other non-queued tasks counted as concurrency
 	// occupants without live loops, which could permanently block the persistent
@@ -2899,7 +2964,33 @@ func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
 	if err := s.m.refreshTaskCompanies(t); err != nil {
 		log.Printf("[tasks] refresh companies of task %s: %v", t.ID, err)
 	}
+	notifyScopeApproval(t, ts)
 	writeJSON(w, 200, ts)
+}
+
+// notifyScopeApproval tells the planner that the operator approved a task scope
+// row, for example a host an agent requested with network_access. A call that
+// returned approval_pending no longer waits on the row, so without this the
+// planner would not learn that the blocked work can run (#1690).
+func notifyScopeApproval(t *Task, ts db.TaskScope) bool {
+	if t == nil || !ts.ApprovedByOperator {
+		return false
+	}
+	t.NotifyApproval(approvalText(fmt.Sprintf("scope request for %s", scopeApprovalTarget(ts)), true))
+	return true
+}
+
+// scopeApprovalTarget names a task scope row in an approval trigger.
+func scopeApprovalTarget(ts db.TaskScope) string {
+	for _, label := range []string{ts.Domain, ts.Net, ts.Value, ts.CompanyName} {
+		if label != "" {
+			return label
+		}
+	}
+	if ts.CompanyID != nil && *ts.CompanyID > 0 {
+		return fmt.Sprintf("company #%d", *ts.CompanyID)
+	}
+	return ts.Kind
 }
 
 // taskPathScopeList returns the task's filesystem grant requests and approvals.
@@ -4397,8 +4488,14 @@ func (s *Server) getTraffic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	page := atoiDefault(q.Get("page"), 0)
-	size := atoiDefault(q.Get("size"), 100)
+	// page and size are read like every other filter: a value that is not a
+	// non-negative integer is refused, not quietly replaced by the default, so a
+	// client asking for page 3 never receives page 1 and reads it as the result.
+	page, size, err := parseTrafficPaging(q)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	// company narrows the list to the hosts that company owns, so the page
 	// follows the sidebar switcher like every other asset-backed view.
 	hosts, err := s.companyHosts(int64(atoiDefault(q.Get("company"), 0)))
@@ -4413,8 +4510,18 @@ func (s *Server) getTraffic(w http.ResponseWriter, r *http.Request) {
 	}
 	pq.Hosts = hosts
 	pq.MatchNone = q.Get("company") != "" && len(hosts) == 0 // a company owning no host matches nothing
-	ex, matched, _ := tr.Page(pq, page, size)
-	count, _ := tr.Count() // global total, for the stat card
+	ex, matched, err := tr.Page(pq, int(page), size)
+	if err != nil {
+		// A failed query is not an empty result: answering 200 with no exchanges
+		// would read as "this filter matched nothing".
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	count, err := tr.Count() // global total, for the stat card
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	enabled := s.m.TrafficEnabled()
 	// The proxy agents use: the local recording proxy with capture on, else
 	// the global egress proxy, which may carry user:pass and is masked as in
