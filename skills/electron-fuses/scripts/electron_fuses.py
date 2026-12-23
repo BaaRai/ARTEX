@@ -333,10 +333,10 @@ def _safe_nonneg_int(val: Any) -> int | None:
 
 
 def inspect_asar(path: str) -> dict[str, Any]:
-    file_size = os.path.getsize(path)
+    sibling_app = os.path.join(os.path.dirname(path), "app")
     out: dict[str, Any] = {
         "path": path,
-        "size_bytes": file_size,
+        "size_bytes": 0,
         "valid_header": False,
         "entry_count": 0,
         "traversal_entries": [],
@@ -346,16 +346,24 @@ def inspect_asar(path: str) -> dict[str, Any]:
         "unpacked_sibling_dir": False,
         "unpacked_sibling_is_symlink": False,
     }
-    sibling_app = os.path.join(os.path.dirname(path), "app")
     if os.path.isdir(sibling_app):
         out["unpacked_sibling_dir"] = True
         out["unpacked_sibling_is_symlink"] = os.path.islink(sibling_app)
 
-    if file_size < 16:
-        out["error"] = "file smaller than ASAR pickle header (16 bytes)"
+    try:
+        fh_ctx, st = _open_regular_file(path)
+    except (OSError, ValueError) as exc:
+        out["error"] = str(exc)
         return out
 
-    with open(path, "rb") as fh:
+    file_size = st.st_size
+    out["size_bytes"] = file_size
+
+    with fh_ctx as fh:
+        if file_size < 16:
+            out["error"] = "file smaller than ASAR pickle header (16 bytes)"
+            return out
+
         preamble = fh.read(16)
         if len(preamble) != 16:
             out["error"] = "truncated ASAR pickle header"
@@ -734,7 +742,28 @@ def scan_target(target: str, *, max_bytes: int = DEFAULT_MAX_BYTES) -> dict[str,
         if os.path.isdir(target) and rep.get("found"):
             seen_bundles.add(dedup_key)
 
-    asar_reports = [inspect_asar(apath) for apath in asars]
+    asar_reports: list[dict[str, Any]] = []
+    for apath in asars:
+        try:
+            asar_reports.append(inspect_asar(apath))
+        except (OSError, ValueError) as exc:
+            sibling_app = os.path.join(os.path.dirname(apath), "app")
+            has_sibling = os.path.isdir(sibling_app)
+            asar_reports.append(
+                {
+                    "path": apath,
+                    "size_bytes": 0,
+                    "valid_header": False,
+                    "entry_count": 0,
+                    "traversal_entries": [],
+                    "main_entry": "",
+                    "app_name": "",
+                    "app_version": "",
+                    "unpacked_sibling_dir": has_sibling,
+                    "unpacked_sibling_is_symlink": has_sibling and os.path.islink(sibling_app),
+                    "error": str(exc),
+                }
+            )
     checks = evaluate_checks(binary_reports, asar_reports)
     return {
         "offline_static_analysis": True,

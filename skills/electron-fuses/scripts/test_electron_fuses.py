@@ -278,6 +278,31 @@ class TestElectronFuses(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ef.scan_binary(p, max_bytes=16)
 
+    def test_unreadable_asar_preserves_binary_report_and_uses_regular_open(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as td:
+            bin_path = os.path.join(td, "MyApp.exe")
+            with open(bin_path, "wb") as fh:
+                fh.write(b"MZ" + build_wire("01001100") + b"\x00" * (1024 * 1024))
+            asar_path = os.path.join(td, "app.asar")
+            with open(asar_path, "wb") as fh:
+                fh.write(b"\x00" * 16)
+            real_open = ef._open_regular_file
+
+            def fake_open(path):
+                if path.endswith("app.asar"):
+                    raise ValueError("cannot open file: permission denied")
+                return real_open(path)
+
+            with mock.patch.object(ef, "_open_regular_file", side_effect=fake_open):
+                rep = ef.scan_target(td)
+            self.assertEqual(len(rep["binaries"]), 1)
+            self.assertTrue(rep["binaries"][0]["found"])
+            self.assertEqual(len(rep["asars"]), 1)
+            self.assertFalse(rep["asars"][0]["valid_header"])
+            self.assertIn("permission denied", rep["asars"][0]["error"])
+
 
 if __name__ == "__main__":
     unittest.main()
