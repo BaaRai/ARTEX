@@ -118,6 +118,7 @@ import type {
   TaskCredential,
   TaskCredentialInput,
   TaskEgressGrant,
+  TaskCompanyLink,
   TaskGoal,
   TaskLLMResolutions,
   TaskNode,
@@ -547,9 +548,13 @@ export const api = {
       company_id: companyId,
       approved_by_operator: approvedByOperator,
     }).then((r) => arr(r.companies)),
-  unlinkTaskCompany: (id: string, companyId: number) => del<{ deleted: boolean }>(`/tasks/${id}/companies/${companyId}`),
+  unlinkTaskCompany: (id: string, companyId: number) =>
+    del<{ deleted: boolean }>(`/tasks/${id}/companies/${companyId}`),
   // #2055: the per-task stagnation brake, off unless the operator turns it on.
-  setStagnationPolicy: (id: string, input: { enabled: boolean; quietMinutes: number; maxInputTokens: number }) =>
+  setStagnationPolicy: (
+    id: string,
+    input: { enabled: boolean; quietMinutes: number; maxInputTokens: number },
+  ) =>
     put<Task>(`/tasks/${id}/stagnation`, {
       enabled: input.enabled,
       quiet_minutes: input.quietMinutes,
