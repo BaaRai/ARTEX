@@ -498,22 +498,25 @@ func codedMessage(reason string) string {
 	const advisory = "[ARTEX platform advisory, not target defense] "
 	switch {
 	case strings.HasPrefix(reason, control):
-		if hasTypedBlockCode(reason) {
+		rest := strings.TrimLeft(strings.TrimPrefix(reason, control), " 	")
+		if hasTypedBlockCode(rest) {
 			return reason
 		}
-		return control + blockCode(reason) + " " + strings.TrimPrefix(reason, control)
+		return control + blockCode(reason) + " " + rest
 	case strings.HasPrefix(reason, advisory):
-		if hasTypedBlockCode(reason) {
+		rest := strings.TrimLeft(strings.TrimPrefix(reason, advisory), " 	")
+		if hasTypedBlockCode(rest) {
 			return reason
 		}
-		return advisory + blockCode(reason) + " " + strings.TrimPrefix(reason, advisory)
+		return advisory + blockCode(reason) + " " + rest
 	default:
 		return blockCode(reason) + " " + reason
 	}
 }
 
-// hasTypedBlockCode reports whether a block message already carries one of
-// the typed codes, in bracketed or bare form.
+// hasTypedBlockCode reports whether the text right after the platform
+// banner already carries one of the typed codes, in bracketed or bare
+// form. A code mentioned later inside the explanation does not count.
 func hasTypedBlockCode(msg string) bool {
 	for _, c := range []string{
 		"[LEASE_BLOCKED]", "[APPROVAL_PENDING]", "[TARGET_DENIED]",
@@ -521,7 +524,7 @@ func hasTypedBlockCode(msg string) bool {
 		"TARGET_DENIED:", "TARGET_RULE_BLOCKED:", "TARGET_RESOLVE_FAILED:",
 		"TARGET_GATE_UNAVAILABLE:", "TARGET_TOO_MANY:",
 	} {
-		if strings.Contains(msg, c) {
+		if strings.HasPrefix(msg, c) {
 			return true
 		}
 	}
