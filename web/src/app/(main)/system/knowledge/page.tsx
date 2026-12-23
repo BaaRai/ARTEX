@@ -401,13 +401,20 @@ export default function KnowledgePage() {
         )
         .sort((a, b) => a.localeCompare(b));
       const outward = Math.atan2(center.y - 390, center.x - 530);
-      const spiralIndexes = new Map<string, number>();
-      for (const neighbor of unseenNeighbors) {
-        const directionKey = outward.toFixed(3);
-        const spiralIndex = spiralIndexes.get(directionKey) ?? 0;
-        spiralIndexes.set(directionKey, spiralIndex + 1);
-        const angle = outward + spiralIndex * 2.39996;
-        const radius = 82 + 27 * Math.sqrt(spiralIndex + 1);
+      const firstArcCount = Math.min(unseenNeighbors.length, 7);
+      for (const [index, neighbor] of unseenNeighbors.entries()) {
+        let angle: number;
+        let radius: number;
+        if (index < firstArcCount) {
+          const spread = Math.min(1.8, Math.max(0, (firstArcCount - 1) * 0.3));
+          const offset = firstArcCount > 1 ? -spread / 2 + (spread * index) / (firstArcCount - 1) : 0;
+          angle = outward + offset;
+          radius = 132;
+        } else {
+          const spiralIndex = index - firstArcCount;
+          angle = outward + spiralIndex * 2.39996;
+          radius = 178 + 30 * Math.sqrt(spiralIndex + 1);
+        }
         positionsRef.current.set(neighbor, {
           x: center.x + Math.cos(angle) * radius,
           y: center.y + Math.sin(angle) * radius,
