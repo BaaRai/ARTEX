@@ -2298,6 +2298,7 @@
   "Target noise": "Nhiễu mục tiêu",
   "Target URL": "URL mục tiêu",
   "Task": "Tác vụ",
+  "Task and asset IDs must be whole numbers separated by commas or spaces": "ID tác vụ và tài sản phải là số nguyên, phân tách bằng dấu phẩy hoặc dấu cách",
   "Task {id}": "Tác vụ {id}",
   "Task {id} was deleted, archived, or does not exist": "Tác vụ {id} đã bị xóa, đã lưu trữ, hoặc không tồn tại",
   "Task #{id}": "Tác vụ #{id}",

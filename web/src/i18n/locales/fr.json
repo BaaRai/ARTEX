@@ -2298,6 +2298,7 @@
   "Target noise": "Bruit sur la cible",
   "Target URL": "URL cible",
   "Task": "Tâche",
+  "Task and asset IDs must be whole numbers separated by commas or spaces": "Les ID de tâches et d'actifs doivent être des nombres entiers séparés par des virgules ou des espaces",
   "Task {id}": "Tâche {id}",
   "Task {id} was deleted, archived, or does not exist": "La tâche {id} a été supprimée, archivée ou n'existe pas",
   "Task #{id}": "Tâche #{id}",

@@ -229,14 +229,12 @@ export function parseKV(text: string): Record<string, string> {
   }
   return out;
 }
-// parseIDs parses a comma/whitespace-separated id list.
-export function parseIDs(text: string): number[] {
-  return text
-    .split(/[\s,]+/)
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .map((s) => Number(s))
-    .filter((n) => Number.isFinite(n) && n > 0);
+// parseIDs parses a comma/whitespace-separated id list, or returns null when an entry is not an id.
+// Dropping that entry instead could leave the list empty, which the backend reads as "no restriction".
+export function parseIDs(text: string): number[] | null {
+  const parts = text.split(/[\s,]+/).filter(Boolean);
+  const ids = parts.map(Number);
+  return parts.every((s, i) => /^\d+$/.test(s) && ids[i] > 0 && Number.isSafeInteger(ids[i])) ? ids : null;
 }
 // parseKeywords parses a line/comma-separated keyword list (vulnerability type names may contain spaces, hence splitting on lines or commas).
 export function parseKeywords(text: string): string[] {
