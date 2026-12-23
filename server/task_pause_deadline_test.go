@@ -383,8 +383,13 @@ func TestQueuedDoneRevivalSettlesAtDeadlineBeforeDequeue(t *testing.T) {
 	g := newGateServer(t)
 	defer restoreConcurrencySetting(t, g.m)()
 	// The gate fixture cancels the server context; coordination needs a live
-	// one. The background reconcile loop died with the cancelled context, so
-	// nothing dequeues the revived task during the test.
+	// one. Join the workers New started on the cancelled context before
+	// replacing it: the archive worker and the side-question writer read
+	// s.ctx from their goroutines, so swapping it while they still run is a
+	// data race. The background reconcile loop died with the cancelled
+	// context, so nothing dequeues the revived task during the test.
+	g.s.archiveWG.Wait()
+	<-g.s.side.done
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	g.s.ctx = ctx
