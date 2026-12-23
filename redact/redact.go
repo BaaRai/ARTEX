@@ -32,6 +32,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -45,8 +46,9 @@ const RecordLimit = 64 * 1024
 // stringLimit bounds one string inside a recorded JSON input.
 const stringLimit = 16 * 1024
 
-// minKnown is the shortest known secret that is masked: shorter values
-// ("admin", a PIN) would mask ordinary words.
+// minKnown is the shortest known secret that is masked wherever it appears. A
+// shorter one ("admin", a PIN) is masked where it stands as a word of its own:
+// inside a longer word it would mask ordinary text.
 const minKnown = 6
 
 const secretKey = `[a-z0-9_.-]*(?:password|passwd|passphrase|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|private[_-]?key|client[_-]?secret|credential|sessid|session[_-]?id|auth)[a-z0-9_.-]*`
@@ -78,14 +80,15 @@ var (
 // only; New adds values known to be secret.
 type Masker struct {
 	known []string
-	// unmaskable are known values a record cannot mask: shorter than 6
-	// characters, or part of Mark. Log refuses a text that holds one.
-	unmaskable []string
+	// short are known values of fewer than 6 characters, and those Mark
+	// contains. A record masks them as whole words; Log refuses a text that
+	// holds one at all.
+	short []string
 }
 
 // New returns a Masker that also replaces each known value (a task's stored
-// passwords) wherever it appears. Values shorter than 6 characters are not
-// replaced in records: they would mask ordinary words. Log still knows them.
+// passwords) wherever it appears, and a value shorter than 6 characters where it
+// stands as a word of its own.
 func New(known ...string) *Masker {
 	m := &Masker{}
 	for _, k := range known {
@@ -94,7 +97,7 @@ func New(known ...string) *Masker {
 		case utf8.RuneCountInString(k) >= minKnown && !strings.Contains(Mark, k):
 			m.known = append(m.known, k)
 		default:
-			m.unmaskable = append(m.unmaskable, k)
+			m.short = append(m.short, k)
 		}
 	}
 	// Longest first, so a value that contains another is replaced whole.
@@ -111,6 +114,52 @@ func Text(s string) string { return (*Masker)(nil).Text(s) }
 
 // Text masks the credential shapes and the known values in s.
 func (m *Masker) Text(s string) string {
+	out := m.shapes(s)
+	if m != nil {
+		// After the shapes: a short value can be a word they key on ("token").
+		for _, k := range m.short {
+			out = maskWord(out, k)
+		}
+	}
+	return out
+}
+
+// maskWord replaces k in s where it is not part of a longer word. Text that
+// already is Mark stays.
+func maskWord(s, k string) string {
+	if !strings.Contains(s, k) {
+		return s
+	}
+	first, _ := utf8.DecodeRuneInString(k)
+	last, _ := utf8.DecodeLastRuneInString(k)
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		if strings.HasPrefix(s[i:], Mark) {
+			b.WriteString(Mark)
+			i += len(Mark)
+			continue
+		}
+		if strings.HasPrefix(s[i:], k) {
+			before, _ := utf8.DecodeLastRuneInString(s[:i])
+			after, _ := utf8.DecodeRuneInString(s[i+len(k):])
+			if (i == 0 || !wordRune(first) || !wordRune(before)) && (i+len(k) == len(s) || !wordRune(last) || !wordRune(after)) {
+				b.WriteString(Mark)
+				i += len(k)
+				continue
+			}
+		}
+		_, n := utf8.DecodeRuneInString(s[i:])
+		b.WriteString(s[i : i+n])
+		i += n
+	}
+	return b.String()
+}
+
+func wordRune(r rune) bool { return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) }
+
+// shapes masks the credential shapes and the known values long enough to be
+// masked anywhere.
+func (m *Masker) shapes(s string) string {
 	if s == "" {
 		return s
 	}
@@ -150,15 +199,15 @@ func (m *Masker) Text(s string) string {
 // Log masks the text of an internal error for the server log: the credential
 // shapes and m's known values. It reports false when the text must not be
 // logged at all: m is nil (the caller has no known values to mask with), or
-// the masked text still holds a known value too short to mask, which could
-// pass for an ordinary word. The caller then logs a category of the error,
+// the masked text still holds a short known value, alone or inside a longer
+// word. The caller then logs a category of the error,
 // never its text.
 func (m *Masker) Log(s string) (string, bool) {
 	if m == nil {
 		return "", false
 	}
-	out := m.Text(s)
-	for _, k := range m.unmaskable {
+	out := m.shapes(s)
+	for _, k := range m.short {
 		if strings.Contains(out, k) {
 			return "", false
 		}
@@ -224,8 +273,10 @@ func JSON(raw []byte) []byte { return (*Masker)(nil).JSON(raw) }
 // JSON masks a JSON document for a record: a string or number whose key names a
 // secret is replaced whole, and so is every string and number nested under
 // such a key, in objects and arrays at any depth ("token": {"value": ...},
-// "passwords": [...]); their keys, booleans and nulls are kept. Every other
-// string is masked as text and cut to 16 KiB. Keys keep their order.
+// "passwords": [...]); booleans and nulls are kept. Every other string is
+// masked as text and cut to 16 KiB, and so is every key; a masked key gets a
+// number when the document already has one. A number that is a known value is
+// replaced. Keys keep their order.
 // Input that is not valid JSON is masked as text and returned as a JSON
 // string. A result larger than RecordLimit is replaced by a JSON object that
 // says so and holds the start of the masked text.
@@ -298,6 +349,7 @@ func (m *Masker) walk(raw []byte) ([]byte, error) {
 	}
 	var stack []frame
 	secretNext := false
+	maskedKeys := 0
 	for {
 		tok, err := d.Token()
 		if err == io.EOF {
@@ -327,7 +379,13 @@ func (m *Masker) walk(raw []byte) ([]byte, error) {
 			if top.wrote {
 				b.WriteByte(',')
 			}
-			kb, err := marshalString(k)
+			shown := Cap(m.Text(k), stringLimit)
+			if shown != k {
+				if maskedKeys++; maskedKeys > 1 {
+					shown += "#" + strconv.Itoa(maskedKeys)
+				}
+			}
+			kb, err := marshalString(shown)
 			if err != nil {
 				return nil, err
 			}
@@ -364,7 +422,7 @@ func (m *Masker) walk(raw []byte) ([]byte, error) {
 			}
 			b.Write(sb)
 		case json.Number:
-			if secret {
+			if secret || m.Text(v.String()) != v.String() {
 				b.WriteString(`"` + Mark + `"`)
 			} else {
 				b.WriteString(v.String())

@@ -65,8 +65,8 @@ func TestTextKeepsOrdinaryText(t *testing.T) {
 
 func TestKnownValues(t *testing.T) {
 	m := New("Summer2026!x", "abc", "  ")
-	out := m.Text("login with Summer2026!x and abc")
-	if strings.Contains(out, "Summer2026!x") || !strings.Contains(out, "and abc") {
+	out := m.Text("login with Summer2026!x and abc, not abcd")
+	if out != "login with "+Mark+" and "+Mark+", not abcd" {
 		t.Fatalf("known values: %q", out)
 	}
 }
@@ -144,8 +144,35 @@ func TestLog(t *testing.T) {
 	if _, ok := New("redacted").Log("token=abcdefgh1"); ok {
 		t.Fatal("a value inside the mark was vouched for")
 	}
-	if out := m.Text("login qZjw"); out != "login qZjw" {
-		t.Fatalf("a short value was masked in a record: %q", out)
+}
+
+// A short known value is masked as a word of its own and kept inside a longer
+// one, and masking it never hides a word the credential shapes key on.
+func TestShortKnownValues(t *testing.T) {
+	m := New("qZjw", "token", "!x1", "redacted")
+	for in, want := range map[string]string{
+		"login qZjw":            "login [redacted]",
+		"-p'qZjw' x:qZjw@h":     "-p'[redacted]' x:[redacted]@h",
+		"aqZjw qZjw2 qZjw_":     "aqZjw qZjw2 qZjw_",
+		"é qZjwé":               "é qZjwé",
+		"token=abcdefgh1":       "[redacted]=[redacted]",
+		"pw !x1, !x12":          "pw [redacted], !x12",
+		"password=abcdefgh1 ok": "password=[redacted] ok",
+	} {
+		if got := m.Text(in); got != want {
+			t.Errorf("%q -> %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Known values are masked as JSON keys and numbers too. The key as sent still
+// decides whether its value is a secret, and two masked keys stay apart.
+func TestJSONKnownKeysAndNumbers(t *testing.T) {
+	m := New("correct horse", "48291375", "4711")
+	in := `{"correct horse":1,"n":48291375,"pin":4711,"port":4712,"correct horse x":{"password":"abc"},"password":"hunter2"}`
+	want := `{"[redacted]":1,"n":"[redacted]","pin":"[redacted]","port":4712,"[redacted] x#2":{"password":"[redacted]"},"password":"[redacted]"}`
+	if got := string(m.JSON([]byte(in))); got != want {
+		t.Fatalf("got  %s\nwant %s", got, want)
 	}
 }
 
