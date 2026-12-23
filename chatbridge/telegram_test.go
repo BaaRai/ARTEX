@@ -249,8 +249,13 @@ func TestTelegramSendButtonDeliveryClassification(t *testing.T) {
 	rows := [][]Button{{{Text: "Allow", Data: "ap:n:a"}}}
 
 	f.on("sendMessage", `{"ok":false,"error_code":500,"description":"nope"}`, 500)
-	if _, err := tr.SendButtons(ctx, cfg, "100", "Approve?", rows); err == nil || !DeliveryRetryable(err) {
-		t.Fatalf("rejected send error = %v, want a definite failure", err)
+	if _, err := tr.SendButtons(ctx, cfg, "100", "Approve?", rows); err == nil || DeliveryRetryable(err) {
+		t.Fatalf("HTTP error response = %v, want an ambiguous outcome", err)
+	}
+
+	f.on("sendMessage", `bad gateway`, 502)
+	if _, err := tr.SendButtons(ctx, cfg, "100", "Approve?", rows); err == nil || DeliveryRetryable(err) {
+		t.Fatalf("non-JSON error response = %v, want an ambiguous outcome", err)
 	}
 
 	f.handle("sendMessage", func(w http.ResponseWriter) {

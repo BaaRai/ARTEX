@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -18,13 +19,17 @@ import (
 	"github.com/Autumn-27/artex/chatbridge"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 // Remote approvals of the chat bridges (issue #5, part 3). A pending
 // interception request of a task is pushed to every chat that selected the
 // task, with Allow and Block buttons. A press goes through the same
-// Interceptor.Decide as the web UI's buttons, with the chat user recorded as
-// the approver.
+// Interceptor.DecideBeforeRelease path as the web UI's buttons, with the chat
+// user recorded as the approver. In required-sandbox mode a target Allow also
+// writes the task's egress scope in the decision transaction, so a chat
+// approver cannot win the race against a panel operator's combined approval
+// and leave the worker blocked on a decision that is already closed.
 //
 // The buttons carry a one-time nonce: 16 random bytes, of which only the
 // SHA-256 is stored (chat_bridge_approvals). A press counts once, from the
@@ -291,11 +296,23 @@ func (s *Server) bridgeApprovalPress(ctx context.Context, req chatbridge.Request
 	}
 	verb := map[bool]string{true: "Allowed", false: "Blocked"}[allow]
 	var outcome string
-	err = s.m.interceptor.Decide(a.PendingID, allow, by, "chat "+req.Kind+":"+req.ChatID)
+	grantFailed := false
+	err = s.m.interceptor.DecideBeforeRelease(a.PendingID, allow, by, "chat "+req.Kind+":"+req.ChatID, func(tx *sql.Tx, taskID int64, target db.InterceptTarget) error {
+		if !allow || taskID <= 0 || s.sandboxMode != sandbox.ModeRequired {
+			return nil
+		}
+		if _, err := s.grantPinnedTarget(tx, taskID, target); err != nil {
+			grantFailed = true
+			return fmt.Errorf("%s", egressGrantErrorLabel)
+		}
+		return nil
+	})
 	switch {
 	case err == nil:
 		outcome = verb + " by " + bridgeUserLabel(req) + "."
 		log.Printf("%s user %s in chat %s %s approval request %d", tag, req.UserID, req.ChatID, strings.ToLower(verb), a.PendingID)
+	case grantFailed:
+		outcome = "Could not allow: the task's egress access was not saved. Decide in ARTEX."
 	case errors.Is(err, intercept.ErrAlreadyDecided):
 		outcome = "Already decided in ARTEX."
 	case errors.Is(err, db.ErrTargetPinEmpty):
@@ -318,6 +335,9 @@ func (s *Server) approvalMessage(p db.ChatBridgePush, share bool) string {
 	}
 	if p.TargetKey != "" {
 		fmt.Fprintf(&b, "\nTarget: %s", oneLine(p.TargetKey))
+		if s.sandboxMode == sandbox.ModeRequired {
+			b.WriteString("\nAllow also adds this target to the task's egress scope.")
+		}
 	}
 	risk := intercept.ScoreRisk(p.ToolName, p.ToolInput)
 	fmt.Fprintf(&b, "\nRisk: %s (%d)", risk.Level, risk.Score)

@@ -319,29 +319,22 @@ func (t telegramTransport) call(ctx context.Context, cfg map[string]any, method 
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, telegramBodyLimit))
 	if err != nil {
-		err = fmt.Errorf("telegram %s: read response: %w", method, err)
-		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			return &DeliveryError{Err: err}
-		}
-		return err
+		// A response arrived, so the request may already have been forwarded.
+		return ambiguousDelivery(fmt.Errorf("telegram %s: read response: %w", method, err))
 	}
 
 	var env telegramResponse[json.RawMessage]
 	if err := json.Unmarshal(raw, &env); err != nil {
-		err := fmt.Errorf("telegram %s: HTTP %d, response is not Bot API JSON: %s", method, resp.StatusCode, notify.OneLine(string(raw), 120))
-		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			return &DeliveryError{Err: err}
-		}
-		return err
+		return ambiguousDelivery(fmt.Errorf("telegram %s: HTTP %d, response is not Bot API JSON: %s", method, resp.StatusCode, notify.OneLine(string(raw), 120)))
 	}
 	if !env.OK {
-		return telegramError(method, resp.StatusCode, env)
+		return ambiguousDelivery(telegramError(method, resp.StatusCode, env))
 	}
 	if result == nil {
 		return nil
 	}
 	if err := json.Unmarshal(env.Result, result); err != nil {
-		return &DeliveryError{Err: fmt.Errorf("telegram %s: unexpected result: %w", method, err)}
+		return ambiguousDelivery(fmt.Errorf("telegram %s: unexpected result: %w", method, err))
 	}
 	return nil
 }

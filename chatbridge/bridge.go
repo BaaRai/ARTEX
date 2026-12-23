@@ -123,10 +123,11 @@ type PendingDiscarder interface {
 }
 
 // DeliveryError classifies a failed SendButtons call. Retryable is true only
-// when the transport knows the chat app did not create the message. An
-// ambiguous failure (for example, a response lost after the request was
-// written) must not be retried blindly: the original message may exist with
-// live-looking buttons.
+// when the transport can prove the request never reached an HTTP endpoint,
+// such as a connection failure. Any HTTP response is ambiguous because the
+// configured API address may be a relay that forwarded the send before
+// returning an error. An ambiguous failure must not be retried blindly: the
+// original message may exist with live-looking buttons.
 type DeliveryError struct {
 	Err       error
 	Retryable bool
@@ -176,6 +177,14 @@ func trackDelivery(req *http.Request) (*http.Request, *deliveryTrace) {
 
 func transportDeliveryError(err error, connected bool) error {
 	return &DeliveryError{Err: err, Retryable: !connected}
+}
+
+// ambiguousDelivery marks a failed send whose outcome an HTTP response could
+// not establish. A direct API could reject a request before creating a
+// message, but a configured relay may forward the send and then answer with an
+// error of its own, so the response is not proof of non-delivery.
+func ambiguousDelivery(err error) error {
+	return &DeliveryError{Err: err}
 }
 
 var registry = map[string]Transport{

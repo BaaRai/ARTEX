@@ -427,15 +427,19 @@ func TestDiscordSendButtonDeliveryClassification(t *testing.T) {
 		return map[string]any{"bot_token": testDiscordToken, "base_url": base + "/api/v10"}
 	}
 
-	t.Run("rejected response is definite", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusInternalServerError)
-			_, _ = w.Write([]byte(`{"message":"no"}`))
-		}))
-		defer srv.Close()
-		_, err := tr.SendButtons(context.Background(), cfgFor(srv.URL), "123", "Approve?", rows)
-		if err == nil || !DeliveryRetryable(err) {
-			t.Fatalf("SendButtons error = %v, want a definite failure", err)
+	t.Run("HTTP error responses are ambiguous", func(t *testing.T) {
+		for _, status := range []int{400, 401, 403, 429, 500, 502} {
+			t.Run(http.StatusText(status), func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.WriteHeader(status)
+					_, _ = w.Write([]byte(`{"message":"no"}`))
+				}))
+				defer srv.Close()
+				_, err := tr.SendButtons(context.Background(), cfgFor(srv.URL), "123", "Approve?", rows)
+				if err == nil || DeliveryRetryable(err) {
+					t.Fatalf("SendButtons error = %v, want an ambiguous outcome", err)
+				}
+			})
 		}
 	})
 

@@ -362,11 +362,8 @@ func discordAPICallWithAuth(ctx context.Context, base, token, action, method, pa
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, discordBodyLimit))
 	if err != nil {
-		err = fmt.Errorf("discord %s: read response: %w", action, err)
-		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			return &DeliveryError{Err: err}
-		}
-		return err
+		// A response arrived, so the request may already have been forwarded.
+		return ambiguousDelivery(fmt.Errorf("discord %s: read response: %w", action, err))
 	}
 
 	var apiErr discordErrorBody
@@ -390,20 +387,20 @@ func discordAPICallWithAuth(ctx context.Context, base, token, action, method, pa
 		if after <= 0 {
 			after = time.Second
 		}
-		return &RetryAfterError{After: after, Msg: fmt.Sprintf("discord %s: rate limited, retry after %s", action, after)}
+		return ambiguousDelivery(&RetryAfterError{After: after, Msg: fmt.Sprintf("discord %s: rate limited, retry after %s", action, after)})
 	case resp.StatusCode == http.StatusUnauthorized:
-		return &discordAuthError{action: action, detail: detail}
+		return ambiguousDelivery(&discordAuthError{action: action, detail: detail})
 	case resp.StatusCode < 200 || resp.StatusCode >= 300:
 		if resp.StatusCode == http.StatusForbidden {
-			return fmt.Errorf("discord %s: missing access (403 %s); check the bot's permissions in this channel", action, detail)
+			return ambiguousDelivery(fmt.Errorf("discord %s: missing access (403 %s); check the bot's permissions in this channel", action, detail))
 		}
-		return fmt.Errorf("discord %s: HTTP %d %s", action, resp.StatusCode, detail)
+		return ambiguousDelivery(fmt.Errorf("discord %s: HTTP %d %s", action, resp.StatusCode, detail))
 	}
 	if result == nil || len(raw) == 0 {
 		return nil
 	}
 	if err := json.Unmarshal(raw, result); err != nil {
-		return &DeliveryError{Err: fmt.Errorf("discord %s: unexpected response: %w", action, err)}
+		return ambiguousDelivery(fmt.Errorf("discord %s: unexpected response: %w", action, err))
 	}
 	return nil
 }

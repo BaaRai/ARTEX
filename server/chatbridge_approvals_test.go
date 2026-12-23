@@ -12,6 +12,7 @@ import (
 
 	"github.com/Autumn-27/artex/chatbridge"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 func TestChatBridgeApprovals(t *testing.T) {
@@ -137,6 +138,59 @@ func TestChatBridgeApprovals(t *testing.T) {
 	text := fake.buttons[len(fake.buttons)-1].text
 	if !strings.Contains(text, "Request: ") || !strings.Contains(text, "cat /etc/shadow") || strings.Contains(text, "Demo-Secret-4242") || !strings.Contains(text, "Reason: rule says ask") {
 		t.Fatalf("push with excerpts = %q", text)
+	}
+}
+
+func TestChatBridgeTargetAllowGrantsEgressWithApproval(t *testing.T) {
+	s, task, fake := bridgeCommandServer(t)
+	// In required-sandbox mode a chat Allow must commit the same task egress
+	// grant as the web UI, or the worker would stay blocked after the chat
+	// decision closed the request.
+	s.sandboxMode = sandbox.ModeRequired
+	ctx := context.Background()
+	pg := s.m.PG()
+	tid, _ := strconv.ParseInt(task.ID, 10, 64)
+	if _, err := pg.Exec(`UPDATE tasks SET target_gate=true WHERE id=$1`, tid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pg.SaveChatBridge(ctx, &db.ChatBridge{
+		Kind: fakeBridgeKind, Enabled: true,
+		Config:       json.RawMessage(`{"bot_token":"x"}`),
+		AllowedChats: []string{"100"},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := pg.SetChatBridgeTask(ctx, fakeBridgeKind, "100", chatbridge.ChatTypePrivate, tid); err != nil {
+		t.Fatal(err)
+	}
+	pending := openTargetRow(t, pg, taskRef(t, task), "app.example.com", "203.0.113.7")
+	t.Cleanup(func() {
+		_, _ = pg.Exec(`DELETE FROM chat_bridge_approvals WHERE pending_id=$1`, pending)
+		_, _ = pg.Exec(`DELETE FROM target_pins WHERE task_id=$1`, tid)
+		_, _ = pg.Exec(`DELETE FROM intercept_pending WHERE id=$1`, pending)
+	})
+
+	s.chatBridgeApprovalTick(ctx, fakeBridgeKind)
+	if len(fake.buttons) != 1 {
+		t.Fatalf("pushes = %d, want the target approval", len(fake.buttons))
+	}
+	msg := fake.buttons[0]
+	if !strings.Contains(msg.text, "Allow also adds this target to the task's egress scope") {
+		t.Fatalf("target approval does not disclose the egress grant: %q", msg.text)
+	}
+	reply := s.bridgeApprovalPress(ctx, chatbridge.Request{
+		Kind: fakeBridgeKind, ChatID: "100", ChatType: chatbridge.ChatTypePrivate,
+		UserID: "7", UserName: "op", Args: msg.rows[0][0].Data, MessageID: msg.messageID,
+	})
+	if !strings.Contains(reply.Toast, "Allowed by @op") {
+		t.Fatalf("press reply = %+v", reply)
+	}
+	if p, _ := pg.GetInterceptPending(pending); p == nil || p.Status != "allowed" {
+		t.Fatalf("pending after chat Allow = %+v", p)
+	}
+	info := taskSandboxRunInfo(pg, t.TempDir(), task.ID)
+	if !scopeHas(info.ScopeDomains, "=app.example.com") || !scopeHas(info.ScopeCIDRs, "203.0.113.7/32") {
+		t.Fatalf("runner scope = domains %v cidrs %v, want the target and its displayed address", info.ScopeDomains, info.ScopeCIDRs)
 	}
 }
 
