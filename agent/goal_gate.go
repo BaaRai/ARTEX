@@ -29,6 +29,15 @@ var (
 		`|(?:capture|retrieve|get|find|read|obtain|recover|steal|extract|submit) (?:\S+ ){0,3}(?:\S*\b)?(?:flags?|secrets?|credentials?|passwords?|(?:api|private|signing) keys?|tokens?)` +
 		`|account takeover|tak(?:e|ing) over (?:\S+ ){0,3}accounts?` +
 		`)\b`)
+	// goalTargetTokenRe strips URLs, hostnames and paths before checking
+	// existenceGoalRe so target names like audit.example.com or /audit/login do
+	// not turn a capability goal into a question-style audit goal.
+	goalTargetTokenRe = regexp.MustCompile(`(?i)https?://\S+|\b[a-z0-9-]+(?:\.[a-z0-9-]+)+\S*|/\S+`)
+	// rootGoalRe matches goals that specifically demand root privilege, where
+	// non-root shell output (e.g. uid=33(www-data)) must not override a negative
+	// summary.
+	rootGoalRe = regexp.MustCompile(`(?i)\b(?:root (?:access|privileges?|rights|user|account)|(?:get|gain|obtain|become|achieve|escalat\w+ to) root)\b`)
+
 	// existenceGoalRe recognises a goal that asks a question: "no" is an answer.
 	existenceGoalRe = regexp.MustCompile(`(?i)\b(?:` +
 		`whether|(?:check|test|see|determine|verify|confirm|evaluate|investigate|find out) if` +
@@ -50,10 +59,11 @@ var (
 	// for what was obtained: "payloads executed" or "page retrieved" is no result.
 	successStatementRe = regexp.MustCompile(`(?i)` + capabilityOutput +
 		`|\b(?:obtained|gained|achieved|captured|retrieved|recovered|extracted|leaked|dumped|exfiltrated|read|got|found|gave|gives|yield(?:s|ed)) (?:\S+ ){0,4}(?:` + obtainedNoun + `)\b` +
-		`|\b(?:` + obtainedNoun + `) (?:\w+ ){0,2}(?:obtained|gained|achieved|captured|retrieved|recovered|extracted|leaked|dumped|exfiltrated|confirmed|works|worked|succeeded|successful)\b` +
+		`|\b(?:` + obtainedNoun + `) (?:\w+ ){0,2}(?:obtained|gained|achieved|captured|retrieved|recovered|extracted|leaked|dumped|exfiltrated|confirmed|granted|works|worked|succeeded|successful)\b` +
 		`|\b(?:escalated to|logged in as|took over|(?:runs?|ran|running|executed|executes) (?:\S+ ){0,4}as (?:root|admin\w*))\b`)
 	negationWordRe     = regexp.MustCompile(`(?i)\b(?:no|not|none|nothing|never|unable|failed|cannot)\b|n't\b`)
 	capabilityOutputRe = regexp.MustCompile(`(?i)` + capabilityOutput)
+	rootOutputRe       = regexp.MustCompile(`(?i)\buid=0\(`)
 	statementSplitRe   = regexp.MustCompile(`(?i)[,;\n]|[.!:](?:\s|$)|\b(?:and|but|however|although|though|yet|instead|then|while)\b`)
 )
 
@@ -101,7 +111,11 @@ func capabilityGoalRefusal(goal, evidence *db.Node) string {
 		}
 	case db.KindFact:
 		quote, _ := e.Evidence.(string)
-		if strings.EqualFold(strings.TrimSpace(e.Outcome), "negative") || isNegativeStatement(e.Summary) && !capabilityOutputRe.MatchString(quote) {
+		outputOK := capabilityOutputRe.MatchString(quote)
+		if rootGoalRe.MatchString(flattenGoal(g.Text)) {
+			outputOK = rootOutputRe.MatchString(quote)
+		}
+		if strings.EqualFold(strings.TrimSpace(e.Outcome), "negative") || isNegativeStatement(e.Summary) && !outputOK {
 			why = fmt.Sprintf("fact %d says that nothing was obtained", evidence.ID)
 		}
 	}
@@ -112,8 +126,12 @@ func capabilityGoalRefusal(goal, evidence *db.Node) string {
 }
 
 func isCapabilityGoal(text string) bool {
-	text = flattenGoal(text)
-	return capabilityGoalRe.MatchString(text) && !existenceGoalRe.MatchString(text)
+	flat := flattenGoal(text)
+	if !capabilityGoalRe.MatchString(flat) {
+		return false
+	}
+	requestOnly := flattenGoal(goalTargetTokenRe.ReplaceAllString(text, " "))
+	return !existenceGoalRe.MatchString(requestOnly)
 }
 
 // flattenGoal writes "account-takeover" and "account  takeover" the same way.
@@ -129,8 +147,10 @@ func isNegativeStatement(text string) bool {
 		switch {
 		case negativeStatementRe.MatchString(part):
 			negative = true
-		case successStatementRe.MatchString(part) && !negationWordRe.MatchString(part):
-			return false
+		default:
+			if loc := successStatementRe.FindStringIndex(part); loc != nil && !negationWordRe.MatchString(part[:loc[0]]) {
+				return false
+			}
 		}
 	}
 	return negative

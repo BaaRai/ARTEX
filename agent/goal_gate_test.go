@@ -17,6 +17,7 @@ func TestIsCapabilityGoal(t *testing.T) {
 		"dump the users", "Extract the customer database", "Retrieve flag", "Read the contents of /flag.txt",
 		"Capture the flag at https://ctf.test/", "Recover the API key", "Account takeover of another user",
 		"Take over the victim's account", "Steal the  session\ntoken",
+		"Get a shell on audit.example.com", "Get a shell on https://app.example.com/audit/login",
 	} {
 		if !isCapabilityGoal(text) {
 			t.Errorf("%q: want a capability goal", text)
@@ -58,6 +59,8 @@ func TestIsNegativeStatement(t *testing.T) {
 		"Could not get root and the output was uid=33(www-data)",
 		"Not vulnerable to SQL injection, RCE confirmed",
 		"No vulnerability in the parser, commands ran as root",
+		"No vulnerability found in upload; admin access granted via default credentials",
+		"No vulnerability found in upload; logged in as admin with no password",
 	} {
 		if isNegativeStatement(text) {
 			t.Errorf("%q: want no negative statement", text)
@@ -84,6 +87,9 @@ func TestCapabilityGoalRefusal(t *testing.T) {
 		{"negative fact", shell, fact(map[string]any{"summary": "No vulnerability found"}), "fact 8 says that nothing was obtained"},
 		{"negative outcome", shell, fact(map[string]any{"summary": "upload returns 403", "outcome": " Negative "}), "fact 8 says that nothing was obtained"},
 		{"negative fact with output", shell, fact(map[string]any{"summary": "not vulnerable to the first payload", "evidence": "uid=33(www-data) gid=33"}), ""},
+		{"root goal refuses non-root uid", "Get root access", fact(map[string]any{"summary": "Could not get root", "evidence": "uid=33(www-data) gid=33"}), "nothing was obtained"},
+		{"root goal accepts uid 0", "Get root access", fact(map[string]any{"summary": "Could not get root initially", "evidence": "uid=0(root) gid=0(root)"}), ""},
+		{"audit hostname is still capability goal", "Get a shell on audit.example.com", fact(map[string]any{"summary": "No vulnerability found"}), "nothing was obtained"},
 		{"negative fact with other output", shell, fact(map[string]any{"summary": "not vulnerable", "evidence": "HTTP/1.1 403"}), "nothing was obtained"},
 		{"positive fact", shell, fact(map[string]any{"summary": "shell obtained as www-data"}), ""},
 		{"low finding", shell, finding("Low"), `finding 9 has severity "low"`},
