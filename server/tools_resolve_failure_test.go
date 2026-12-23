@@ -42,4 +42,10 @@ func TestToolResolveCatalogFailureReturnsEmptyList(t *testing.T) {
 	if _, ok := names(resolved)["knowledge_lookup"]; !ok {
 		t.Fatal("catalogue failure unexpectedly removed the local knowledge_lookup tool")
 	}
+
+	sandboxRequired(t)
+	required := agent.ToolResolve()(context.Background(), "worker", base)
+	if _, ok := names(required)["cve_lookup"]; ok {
+		t.Fatal("required-sandbox catalogue failure exposed cve_lookup without a task policy")
+	}
 }

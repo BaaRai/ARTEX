@@ -123,6 +123,18 @@ func (c *cveLookupClient) requestClient(ctx context.Context, proxy, caCert strin
 			}
 			return SandboxEgressPolicy(ctx)
 		}
+		if proxyFor := transport.Proxy; proxyFor != nil {
+			transport.Proxy = func(request *http.Request) (*url.URL, error) {
+				policy := policyFn(request.Context())
+				if policy == nil {
+					return nil, errors.New("sandbox cve_lookup blocked: missing task egress policy")
+				}
+				if _, err := policy.ResolveAndCheck(request.Context(), request.URL.Hostname()); err != nil {
+					return nil, fmt.Errorf("sandbox cve_lookup blocked: %w", err)
+				}
+				return proxyFor(request)
+			}
+		}
 		dial = sandboxScopeDialContextDynamic("cve_lookup", policyFn, SandboxProxyHop(proxy), dial)
 	}
 	transport.DialContext = dial
