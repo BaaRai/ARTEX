@@ -286,10 +286,14 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 		// only its preview (or, for a compressed body, a binary tag), so the
 		// prefix is read from the blob instead.
 		var decodedResp []byte
+		// If the blob cannot be opened, fall back to the inline preview so the
+		// exchange is scanned no worse than before.
 		if !isBinarySignalMIME(mime) {
+			blobRead := false
 			if respBlob != "" {
-				decodedResp = t.signalBlobPrefix(respBlob, respEncoding, signalMaxBodyParse)
-			} else if len(respBody) > 0 {
+				decodedResp, blobRead = t.signalBlobPrefix(respBlob, respEncoding, signalMaxBodyParse)
+			}
+			if !blobRead && len(respBody) > 0 {
 				decodedResp = decodeSignalBodyPrefix(respBody, respEncoding, signalMaxBodyParse)
 			}
 		}
@@ -509,22 +513,22 @@ func decodeSignalBodyPrefix(body []byte, encoding string, maxBytes int) []byte {
 }
 
 // signalBlobPrefix returns at most maxBytes of the decoded body held in the
-// blob store under hash. A missing or unreadable blob yields nil, as an empty
-// inline body does.
-func (t *Traffic) signalBlobPrefix(hash, encoding string, maxBytes int) []byte {
+// blob store under hash. ok is false when the blob cannot be opened, so the
+// caller can fall back to the inline preview.
+func (t *Traffic) signalBlobPrefix(hash, encoding string, maxBytes int) (out []byte, ok bool) {
 	f, _, err := t.Blob(hash)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	defer f.Close()
 	enc := strings.ToLower(strings.TrimSpace(encoding))
 	if enc == "" || enc == "identity" {
-		out, _ := io.ReadAll(io.LimitReader(f, int64(maxBytes)))
-		return out
+		out, _ = io.ReadAll(io.LimitReader(f, int64(maxBytes)))
+		return out, true
 	}
 	// The compressed input is bounded too, so a blob that decodes to nothing
 	// useful is not read to its end.
-	return decodeSignalReaderPrefix(io.LimitReader(f, int64(maxIndexCompressedInput)), enc, maxBytes)
+	return decodeSignalReaderPrefix(io.LimitReader(f, int64(maxIndexCompressedInput)), enc, maxBytes), true
 }
 
 // decodeSignalReaderPrefix decodes at most maxBytes of body under the

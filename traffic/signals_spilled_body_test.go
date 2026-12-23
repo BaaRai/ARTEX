@@ -2,6 +2,8 @@ package traffic
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -59,6 +61,37 @@ func TestTrafficSignalsReadSpilledResponseBody(t *testing.T) {
 			t.Errorf("%s: no aws_access_key secret_leak signal for a spilled response body; got %+v", host, rep.Signals)
 		}
 	}
+}
+
+// When the blob of a spilled body cannot be opened, the detectors still scan
+// the inline preview, as they did before spilled bodies were read.
+func TestTrafficSignalsFallBackToPreviewWhenBlobMissing(t *testing.T) {
+	tr, _ := openTraffic(t)
+	const aws = "AKIAIOSFODNN7PREVIEW"
+	// The key sits inside the inline preview; the padding spills the body.
+	body := `var k="` + aws + `";` + "\n" + strings.Repeat("/* pad */\n", (maxInlineBody/10)+100)
+	if err := tr.RecordExternal(ExternalExchange{
+		Method:          "GET",
+		URL:             "https://noblob.example.test/static/app.js",
+		Status:          200,
+		ResponseHeaders: map[string]string{"Content-Type": "application/javascript"},
+		ResponseBody:    body,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(tr.dir, "_blobs")); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := tr.Signals(context.Background(), "noblob.example.test", 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range rep.Signals {
+		if s.Kind == "secret_leak" && s.Param == "aws_access_key" {
+			return
+		}
+	}
+	t.Errorf("no aws_access_key secret_leak signal from the inline preview with the blob missing; got %+v", rep.Signals)
 }
 
 // pseudoRandomText returns n printable bytes that gzip cannot shrink much.
