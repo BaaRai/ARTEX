@@ -1763,3 +1763,29 @@ func TestStatefulGuardTemporaryAndConditionalAssignmentsKeepParentHost(t *testin
 		assertBlocked(command)
 	}
 }
+
+func TestADBShellTrailingValueFlagsDoNotPanic(t *testing.T) {
+	cases := []string{
+		`adb shell -e`,
+		`adb exec-out -e`,
+		`adb shell run-as com.example.app --user`,
+	}
+	for _, cmd := range cases {
+		input, _ := json.Marshal(map[string]string{"command": cmd})
+		hosts, mutating := ClassifyHTTPAction("Bash", input, "", "")
+		if mutating || len(hosts) != 0 {
+			t.Fatalf("%q: hosts=%v mutating=%v, want empty non-mutating", cmd, hosts, mutating)
+		}
+	}
+	// Valid value-taking flags still unwrap and classify the remote command.
+	for _, cmd := range []string{
+		`adb shell -e none curl -X POST https://example.com/api`,
+		`adb shell run-as com.example.app --user 0 curl -X POST https://example.com/api`,
+	} {
+		input, _ := json.Marshal(map[string]string{"command": cmd})
+		hosts, mutating := ClassifyHTTPAction("Bash", input, "", "")
+		if !mutating || len(hosts) != 1 || hosts[0] != "example.com" {
+			t.Fatalf("%q: hosts=%v mutating=%v, want [example.com] mutating", cmd, hosts, mutating)
+		}
+	}
+}
