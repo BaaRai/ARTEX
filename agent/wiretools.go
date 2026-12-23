@@ -57,7 +57,12 @@ func notifyWireTransportError(ctx context.Context, req wire.RawHTTPRequest) {
 	obs.ObserveTransportError(wireTaskID(ctx), wireRequestMethod(req), rawURL)
 }
 
-// withWireTools adds RawHTTP and RaceHTTP to an agent's tool list when a task
+// wireToolsRule is code-owned and sent only while traffic is recorded, when the
+// two tools exist, whatever the stored worker prompt says.
+const wireToolsRule = "\n- Race conditions (a coupon, a transfer, a vote, a balance checked and then changed): use RaceHTTP, never parallel curl, xargs -P or threads, which miss the window." +
+	"\n- Request smuggling and framing differences (Transfer-Encoding against Content-Length, a proxy in front of the server): use RawHTTP desync_probe, or raw_wire for exact bytes, never nc, a socket or curl. An [ARTEX tool hint] in a Bash result names the tool that fits what you just did; it blocks nothing."
+
+// withWireTools adds RawHTTP, RaceHTTP and AuthMatrix to an agent's tool list when a task
 // traffic recorder is attached to the run. Like WebFetch they are execution
 // tools, not domain tools, so they are assembled per run instead of living in
 // the domain tool catalog.
@@ -65,7 +70,7 @@ func withWireTools(ctx context.Context, tsx *ToolSet, tools []actool.CoreTool) [
 	if WireRecorderFrom(ctx) == nil {
 		return tools
 	}
-	return append(tools, tsx.rawHTTPTool(), tsx.raceHTTPTool())
+	return append(tools, tsx.rawHTTPTool(), tsx.raceHTTPTool(), tsx.authMatrixTool())
 }
 
 type wireRecorderKey struct{}

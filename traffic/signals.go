@@ -165,8 +165,13 @@ func (t *Traffic) signalsWithOptions(ctx context.Context, opts SignalOptions, ta
 		}
 	}
 
+	// blobFallback records that a spilled body's blob was unavailable (the
+	// body was scanned from its preview, if any); such a report is not
+	// cached, so the next scan reads the blob once it is back.
+	blobFallback := false
+
 	q := `SELECT e.id, COALESCE(e.task_id, ''), lower(e.host), e.method, COALESCE(e.url_template, ''), e.url, e.status, COALESCE(e.content_type, ''),
-COALESCE(b.req_head, ''), substr(b.req_body, 1, ?), COALESCE(b.resp_head, ''), substr(b.resp_body, 1, ?)
+COALESCE(b.req_head, ''), substr(b.req_body, 1, ?), COALESCE(b.resp_head, ''), substr(b.resp_body, 1, ?), COALESCE(b.resp_blob, '')
 FROM exchanges e
 LEFT JOIN exchange_bodies b ON b.id = e.id
 WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
@@ -212,11 +217,11 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 			break
 		}
 		var (
-			id, taskID, rowHost, method, tmpl, rawURL, ctype, reqHead, respHead string
-			status                                                              int
-			reqBody, respBody                                                   []byte
+			id, taskID, rowHost, method, tmpl, rawURL, ctype, reqHead, respHead, respBlob string
+			status                                                                        int
+			reqBody, respBody                                                             []byte
 		)
-		if err := rows.Scan(&id, &taskID, &rowHost, &method, &tmpl, &rawURL, &status, &ctype, &reqHead, &reqBody, &respHead, &respBody); err != nil {
+		if err := rows.Scan(&id, &taskID, &rowHost, &method, &tmpl, &rawURL, &status, &ctype, &reqHead, &reqBody, &respHead, &respBody, &respBlob); err != nil {
 			if ctx.Err() != nil {
 				scanTruncated = true
 				timedOut = true
@@ -282,9 +287,27 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 
 		// Inspect the first signalMaxBodyParse bytes of response bodies (never
 		// dropping bodies > 128 KiB outright; skip binary MIME types).
+		// A body above maxInlineBody lives in the blob store and resp_body holds
+		// only its preview (or, for a compressed body, a binary tag), so the
+		// prefix is read from the blob instead.
 		var decodedResp []byte
-		if len(respBody) > 0 && !isBinarySignalMIME(mime) {
-			decodedResp = decodeSignalBodyPrefix(respBody, respEncoding, signalMaxBodyParse)
+		// If the blob cannot be opened or yields nothing, fall back to the
+		// inline preview so the exchange is scanned no worse than before.
+		// Only an unavailable blob (a storage condition that can clear) keeps
+		// the report out of the cache; a blob that opens but decodes to
+		// nothing (e.g. an unsupported Content-Encoding) is deterministic and
+		// stays cacheable.
+		if !isBinarySignalMIME(mime) {
+			blobRead := false
+			if respBlob != "" {
+				decodedResp, blobRead = t.signalBlobPrefix(respBlob, respEncoding, signalMaxBodyParse)
+				if !blobRead {
+					blobFallback = true
+				}
+			}
+			if (!blobRead || len(decodedResp) == 0) && len(respBody) > 0 {
+				decodedResp = decodeSignalBodyPrefix(respBody, respEncoding, signalMaxBodyParse)
+			}
 		}
 
 		respText := ""
@@ -372,7 +395,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 		hook()
 	}
 
-	if !timedOut {
+	if !timedOut && !blobFallback {
 		t.sigCacheMu.Lock()
 		if t.sigCacheGen == cacheGen {
 			if t.sigCache == nil {
@@ -498,17 +521,68 @@ func decodeSignalBodyPrefix(body []byte, encoding string, maxBytes int) []byte {
 		}
 		return body
 	}
+	return decodeSignalReaderPrefix(bytes.NewReader(body), enc, maxBytes)
+}
+
+// signalBlobPrefix returns at most maxBytes of the decoded body held in the
+// blob store under hash. ok is false when the blob cannot be opened, so the
+// caller can fall back to the inline preview.
+func (t *Traffic) signalBlobPrefix(hash, encoding string, maxBytes int) (out []byte, ok bool) {
+	f, _, err := t.Blob(hash)
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	return readSignalBlobPrefix(f, encoding, maxBytes)
+}
+
+// readSignalBlobPrefix decodes at most maxBytes of a blob read from r. ok is
+// false when reading r fails with a storage error, so the caller treats the
+// blob as unavailable: it falls back to the preview and does not cache the
+// report.
+func readSignalBlobPrefix(r io.Reader, encoding string, maxBytes int) (out []byte, ok bool) {
+	src := &signalBlobReader{r: r}
+	enc := strings.ToLower(strings.TrimSpace(encoding))
+	if enc == "" || enc == "identity" {
+		out, _ = io.ReadAll(io.LimitReader(src, int64(maxBytes)))
+		return out, src.err == nil
+	}
+	// The compressed input is bounded too, so a blob that decodes to nothing
+	// useful is not read to its end.
+	out = decodeSignalReaderPrefix(io.LimitReader(src, int64(maxIndexCompressedInput)), enc, maxBytes)
+	return out, src.err == nil
+}
+
+// signalBlobReader records the first non-EOF error from the underlying blob
+// file, so storage failures can be told apart from a corrupt encoded body.
+type signalBlobReader struct {
+	r   io.Reader
+	err error
+}
+
+func (b *signalBlobReader) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	if err != nil && err != io.EOF && b.err == nil {
+		b.err = err
+	}
+	return n, err
+}
+
+// decodeSignalReaderPrefix decodes at most maxBytes of body under the
+// lower-cased Content-Encoding enc, keeping what decoded before a truncated or
+// corrupt tail.
+func decodeSignalReaderPrefix(body io.Reader, enc string, maxBytes int) []byte {
 	var r io.Reader
 	switch enc {
 	case "gzip", "x-gzip":
-		gr, err := gzip.NewReader(bytes.NewReader(body))
+		gr, err := gzip.NewReader(body)
 		if err != nil {
 			return nil
 		}
 		defer gr.Close()
 		r = gr
 	case "deflate":
-		dr, err := newDeflateReader(bytes.NewReader(body))
+		dr, err := newDeflateReader(body)
 		if err != nil {
 			return nil
 		}
@@ -517,7 +591,7 @@ func decodeSignalBodyPrefix(body []byte, encoding string, maxBytes int) []byte {
 		}
 		r = dr
 	case "br":
-		r = brotli.NewReader(bytes.NewReader(body))
+		r = brotli.NewReader(body)
 	default:
 		return nil
 	}
@@ -1765,7 +1839,10 @@ func (t *Traffic) signalsTool(scope TaskScope) actool.CoreTool {
 			if len(rep.Signals) == 0 {
 				return actool.Text(fmt.Sprintf("No passive signals detected in recorded traffic for host %s (%d exchange(s) scanned).", rep.Host, rep.Scanned)), nil
 			}
-			raw, _ := json.Marshal(rep)
+			raw, _ := json.Marshal(struct {
+				SignalReport
+				NextSteps []string `json:"next_steps,omitempty"`
+			}{rep, signalNextSteps(rep.Signals)})
 			return actool.Text(string(raw)), nil
 		},
 	})

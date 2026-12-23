@@ -188,7 +188,8 @@ func bashLoopHooks(tr *traffic.Traffic) agent.BashLoopHooks {
 			ProxyURL: func(rawURL string) string {
 				return tr.BashCallProxyURL(rawURL, taskID, tok)
 			},
-			Finish: call.Finish,
+			Command: func(command string) { tr.ObserveBashCommand(call, command) },
+			Finish:  call.Finish,
 		}
 	}}
 }

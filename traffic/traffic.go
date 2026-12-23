@@ -376,6 +376,8 @@ type Traffic struct {
 	// recon and backoff read the answers of the target (recon.go).
 	recon   *reconTracker
 	backoff *egress.Backoff
+	// hints points an intent to RawHTTP and RaceHTTP (wire_hints.go).
+	hints *hintTracker
 }
 
 // Open initializes the traffic tree, blob store and SQLite index under dir.
@@ -421,6 +423,7 @@ func Open(dir, addr string) (*Traffic, error) {
 		return nil, err
 	}
 	t.recon, t.backoff = newReconTracker(NotFoundStorm()), egress.NewBackoff()
+	t.hints = newHintTracker()
 	if t.fts {
 		t.ftsq = newFTSQueue(t)
 		t.ftsq.resume()
@@ -1122,6 +1125,7 @@ func (t *Traffic) recordViewsWithCall(rq requestView, rs responseView, lines []r
 	}
 	if rewritten, _ := appliedRules(lines); id != "" && !rewritten {
 		t.observeRecon(taskID, callToken, rq, rs)
+		t.observeHints(id, taskID, callToken, rq, rs)
 	}
 	t.observeForIntent(id, taskID, t.bashLoopGuardIfSet().IntentOf(taskID, callToken), rq, rs, lines, durationMs, causalGen)
 }
