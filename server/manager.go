@@ -1808,6 +1808,20 @@ func (m *Manager) SetTaskPaused(id string, paused bool) error {
 // now re-queued receives a fresh tail position. requireOpenGoal scopes the
 // done-task revival path: the UPDATE only lands while an open goal exists,
 // rechecked in the same statement that flips the status.
+// taskHasUnresolvedArchive reports whether the task's archive job is still in
+// flight. Such a task has no hot workspace, so it must not be admitted.
+func (m *Manager) taskHasUnresolvedArchive(id int64) (bool, error) {
+	var one int
+	err := m.pg.QueryRow(`SELECT 1 FROM task_archives WHERE task_id=$1 AND state=$2 LIMIT 1`, id, pgdb.Archiving).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued bool, mode string, preservePosition, requireOpenGoal bool) error {
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
@@ -1865,9 +1879,17 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 	  AND (NOT $7 OR EXISTS (SELECT 1 FROM exploration_nodes g
 	                         WHERE g.exploration_id = tasks.exploration_id
 	                           AND g.kind = 'goal' AND g.state = 'open'))
+	  -- An archive worker that could not read its own outcome leaves the job
+	  -- archiving with the workspace staged. Admitting the task then would run
+	  -- it without its files, so the fence keeps the row untouched until the
+	  -- archive is recovered or restored.
+	  AND NOT EXISTS (SELECT 1 FROM task_archives a WHERE a.task_id=tasks.id AND a.state='archiving')
 	RETURNING queued_at, queue_mode, completed_at, first_run_at, deadline_at`, n, status, queued, mode, preservePosition, expectedStatus, requireOpenGoal).
 		Scan(&queuedAt, &committedMode, &completedAt, &firstRunAt, &deadlineAt)
 	if errors.Is(err, sql.ErrNoRows) {
+		if fenced, fenceErr := m.taskHasUnresolvedArchive(n); fenceErr == nil && fenced {
+			return fmt.Errorf("task %s has an unresolved archive operation and cannot run until it is recovered", id)
+		}
 		return fmt.Errorf("task %s lifecycle changed before admission (expected status %q)", id, expectedStatus)
 	}
 	if err != nil {

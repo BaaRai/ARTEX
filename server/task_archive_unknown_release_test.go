@@ -3,6 +3,7 @@ package server
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -75,4 +76,38 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?)`, "1-0001", 1, host, "GET", "/", "https://"+host+"
 		t.Fatalf("exclusive traffic was discarded by the unresolved archive: count=%d err=%v", n, err)
 	}
 	_ = task
+}
+
+// Releasing the delete barrier must not let an operator resume a task whose
+// archive job is still in flight: its workspace is staged, so admitting it
+// would run the task with no files. The fence lifts once the archive resolves.
+func TestAdmissionRefusesATaskWhoseArchiveIsUnresolved(t *testing.T) {
+	s, task, id, _ := newArchiveSandboxFixture(t)
+	s.sandboxMode = ""
+	job, err := s.m.pg.QueueTaskArchive(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.m.pg.Exec(`UPDATE task_archives SET state=$2 WHERE id=$1`, job.ID, pgdb.Archiving); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := s.m.pg.GetTask(id)
+	if err != nil || stored == nil {
+		t.Fatalf("read back: %+v err=%v", stored, err)
+	}
+	if err := s.m.ApplyTaskAdmission(task.ID, stored.Status, "running", false, "resume", false, false); err == nil {
+		t.Fatal("a task whose archive is still in flight was admitted")
+	} else if !strings.Contains(err.Error(), "unresolved archive") {
+		t.Fatalf("admission refused for the wrong reason: %v", err)
+	}
+	if again, err := s.m.pg.GetTask(id); err != nil || again.Paused != true || again.Status != stored.Status {
+		t.Fatalf("a refused admission changed the task row: %+v err=%v", again, err)
+	}
+	// Once the archive resolves, the same admission succeeds.
+	if _, err := s.m.pg.Exec(`UPDATE task_archives SET state=$2 WHERE id=$1`, job.ID, pgdb.ArchiveReady); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.m.ApplyTaskAdmission(task.ID, stored.Status, "running", false, "resume", false, false); err != nil {
+		t.Fatalf("admission after the archive resolved: %v", err)
+	}
 }
