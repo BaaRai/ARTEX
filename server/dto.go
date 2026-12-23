@@ -45,6 +45,7 @@ type TaskDTO struct {
 	Goal                string             `json:"goal"`
 	Status              string             `json:"status"` // created | running | paused | done | failed
 	CreatedAt           string             `json:"created_at"`
+	TimeoutSeconds      int                `json:"timeout_seconds"`    // 0 = no wall-clock limit
 	CreatedUnix         int64              `json:"created_unix"`       // created_at as unix seconds (for run-duration calc)
 	CompletedAt         string             `json:"completed_at"`       // RFC3339 finish time (done/failed); "" if unfinished
 	CompletedUnix       int64              `json:"completed_unix"`     // completed_at as unix seconds (0 if unfinished)
@@ -163,6 +164,7 @@ func taskDTO(t *Task, status string) TaskDTO {
 		Goal:                lifecycle.Goal,
 		Status:              status,
 		CreatedAt:           rfc3339(time.Unix(t.CreatedAt, 0)),
+		TimeoutSeconds:      lifecycle.TimeoutSeconds,
 		CreatedUnix:         t.CreatedAt,
 		CompletedAt:         completedRFC(lifecycle.CompletedAt),
 		CompletedUnix:       lifecycle.CompletedAt,

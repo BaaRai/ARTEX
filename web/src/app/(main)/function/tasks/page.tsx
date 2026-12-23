@@ -3301,9 +3301,7 @@ function CreateTaskSheet({
 
   async function createTask(draft: boolean) {
     if (!description.trim() || (!draft && !goal.trim())) {
-      toast.error(
-        draft ? t("Please fill in the description") : t("Please fill in the description and goal"),
-      );
+      toast.error(draft ? t("Please fill in the description") : t("Please fill in the description and goal"));
       return;
     }
     if (sourceTaskIDs.length > MAX_SOURCE_TASKS) {

@@ -2302,11 +2302,11 @@ type createTaskReq struct {
 	// runs (no seed, decomposition, admission or worker) and description/goal stay
 	// editable until POST /api/tasks/{id}/start. The goal gate and the sandbox
 	// check run at start, not at creation, so a draft can be written incomplete.
-	Draft *bool `json:"draft,omitempty"`
-	CoverageEnabled      *bool    `json:"coverage_enabled,omitempty"`  // asset coverage feature; omitted/null = default on (true). false = disables coverage calculation/display/auto-accumulated scope + hides add_task_scope/list_untested_assets. company links are unaffected.
-	TaskMode             string   `json:"task_mode,omitempty"`         // "goal" (default) or "coverage" (Active-SLAM frontier mode)
-	CoverageProfile      string   `json:"coverage_profile,omitempty"`  // built-in profile: web_api, auth_access, recon_surface
-	CoverageRiskClasses  []string `json:"coverage_risk_classes,omitempty"`
+	Draft               *bool    `json:"draft,omitempty"`
+	CoverageEnabled     *bool    `json:"coverage_enabled,omitempty"` // asset coverage feature; omitted/null = default on (true). false = disables coverage calculation/display/auto-accumulated scope + hides add_task_scope/list_untested_assets. company links are unaffected.
+	TaskMode            string   `json:"task_mode,omitempty"`        // "goal" (default) or "coverage" (Active-SLAM frontier mode)
+	CoverageProfile     string   `json:"coverage_profile,omitempty"` // built-in profile: web_api, auth_access, recon_surface
+	CoverageRiskClasses []string `json:"coverage_risk_classes,omitempty"`
 	// InterceptRules: task-level asset interception/allow rules (entered at creation, stored in task_intercept_rules, never the global table).
 	InterceptRules []taskInterceptRuleReq `json:"intercept_rules,omitempty"`
 	// Credentials: test accounts declared at creation (#3). An empty password means
