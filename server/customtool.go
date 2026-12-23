@@ -918,6 +918,11 @@ func urlCarriesUserinfo(raw string) bool {
 // digits, '+', '-' or '.'. A "://" that sits inside a path, query or fragment
 // ("{base}/v1?next=https://...") belongs to that text, not to a scheme.
 func isURLScheme(s string) bool {
+	// A template may stand in for the scheme itself: "{scheme}://svc:pw@host" is a
+	// url with an authority, and the credential in it has to be seen.
+	if len(s) > 1 && s[0] == '{' && s[len(s)-1] == '}' {
+		return true
+	}
 	if s == "" || !((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z')) {
 		return false
 	}

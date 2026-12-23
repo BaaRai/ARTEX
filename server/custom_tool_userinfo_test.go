@@ -22,6 +22,7 @@ func TestCustomHTTPToolRefusesCredentialInURL(t *testing.T) {
 		{exec: map[string]any{"url": "https://user@api.example.com/x"}, saysHeader: true},
 		// A network-path reference has an authority too, and the same credential.
 		{exec: map[string]any{"url": "//svc:S3CRETVALUE9@api.example.com/v1"}, saysHeader: true},
+		{exec: map[string]any{"url": "{scheme}://svc:S3CRETVALUE9@api.example.com/v1"}, saysHeader: true},
 		// A host parameter makes the url unparseable: refused as a URL, which
 		// it has to be, since nothing downstream can render it.
 		{exec: map[string]any{"url": "https://user:S3CRETVALUE9@{host}/x"}},
@@ -121,6 +122,11 @@ func TestMaskURLUserinfoPasswordKeepsTheTemplateIntact(t *testing.T) {
 			name: "a user name without a password is left alone",
 			in:   "https://svc@api.example.com/v1",
 			want: "https://svc@api.example.com/v1",
+		},
+		{
+			name: "a scheme template still has an authority",
+			in:   "{scheme}://svc:" + secret + "@api.example.com/v1",
+			want: "{scheme}://svc:" + maskedSecret("url") + "@api.example.com/v1",
 		},
 		{
 			name: "a network-path reference still has an authority",
