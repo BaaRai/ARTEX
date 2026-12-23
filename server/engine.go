@@ -237,7 +237,7 @@ func (e *Engine) withBashLoopHooks(ctx context.Context) context.Context {
 	if tr.BashLoopGuard() == nil {
 		return ctx
 	}
-	return agent.WithBashLoopHooks(ctx, bashLoopHooks(tr))
+	return agent.WithReconCoverage(agent.WithBashLoopHooks(ctx, bashLoopHooks(tr)), tr.ReconCoverage)
 }
 
 func (e *Engine) withTaskSandbox(ctx context.Context, taskID string) context.Context {
