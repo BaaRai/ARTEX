@@ -6,6 +6,7 @@ import (
 	"errors"
 	"iter"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,9 +24,10 @@ import (
 // no database.
 
 type proofTurn struct {
-	calls []string // tools the model calls; none = closing text
-	stop  string   // "" = tool_use, or end_turn without calls
-	err   error    // the model call fails after the content
+	calls     []string // tools the model calls; none = closing text
+	stop      string   // "" = tool_use, or end_turn without calls
+	beforeErr func()   // optional synchronization before yielding err in Stream
+	err       error    // the model call fails after the content
 }
 
 // proofModel plays the turns and counts the compaction summaries it is asked for.
@@ -35,10 +37,10 @@ type proofModel struct {
 	summaries int
 }
 
-func (m *proofModel) next(req llm.CompletionRequest) (llm.Message, string, error) {
+func (m *proofModel) next(req llm.CompletionRequest) (llm.Message, string, func(), error) {
 	if strings.Contains(strings.Join(req.System, " "), "summarizing conversations") {
 		m.summaries++
-		return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock("<summary>short</summary>")}}, "end_turn", nil
+		return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock("<summary>short</summary>")}}, "end_turn", nil, nil
 	}
 	turn := proofTurn{}
 	if m.calls < len(m.turns) {
@@ -57,20 +59,20 @@ func (m *proofModel) next(req llm.CompletionRequest) (llm.Message, string, error
 	if turn.stop != "" {
 		stop = turn.stop
 	}
-	return msg, stop, turn.err
+	return msg, stop, turn.beforeErr, turn.err
 }
 
 // proofUsage makes every turn look full, so the compactor wants a summary.
 var proofUsage = llm.Usage{InputTokens: 1_000_000, OutputTokens: 1}
 
 func (m *proofModel) Complete(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
-	msg, stop, err := m.next(req)
+	msg, stop, _, err := m.next(req)
 	return msg, stop, proofUsage, err
 }
 
 func (m *proofModel) Stream(_ context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
 	return func(yield func(llm.StreamEvent, error) bool) {
-		msg, stop, err := m.next(req)
+		msg, stop, beforeErr, err := m.next(req)
 		for _, b := range msg.Content {
 			evs := []llm.StreamEvent{{Type: llm.SETextDelta, Text: b.Text}}
 			if b.Type == llm.BlockToolUse {
@@ -83,6 +85,14 @@ func (m *proofModel) Stream(_ context.Context, req llm.CompletionRequest) iter.S
 			}
 		}
 		if err != nil {
+			if beforeErr != nil {
+				// Trigger finalizeTool() on the preceding tool_use block so the
+				// streamed tool runs to completion before the stream fails.
+				if !yield(llm.StreamEvent{Type: llm.SETextDelta}, nil) {
+					return
+				}
+				beforeErr()
+			}
 			yield(llm.StreamEvent{}, err)
 			return
 		}
@@ -115,9 +125,12 @@ func runProof(t *testing.T, nonStreaming bool, tools map[string]func(context.Con
 		MaxTokens:      1000,
 		Compaction:     &compaction.Config{ContextWindow: 60000, KeepRecent: 1},
 	}
+	var ranMu sync.Mutex
 	for name, body := range tools {
 		opts.Tools = append(opts.Tools, writeTool(name, name, obj(map[string]any{}), func(ctx context.Context, _ json.RawMessage) (actool.Result, error) {
+			ranMu.Lock()
 			run.ran[name]++
+			ranMu.Unlock()
 			return body(ctx, tsx), nil
 		}))
 	}
@@ -229,11 +242,53 @@ func TestTerminalProofAfterACutTurn(t *testing.T) {
 // A streamed tool can run before the model call fails. The failed turn is not in
 // the conversation, so the retry goes to the model; its own proof ends the run.
 func TestTerminalProofOfAFailedModelCallDoesNotCount(t *testing.T) {
-	failed := proofTurn{calls: []string{"goal_met"}, err: errors.New("prompt is too long")}
+	goalMetDone := make(chan struct{}, 2)
+	settleSignal := func(ctx context.Context, tsx *ToolSet) actool.Result {
+		res := settles(ctx, tsx)
+		select {
+		case goalMetDone <- struct{}{}:
+		default:
+		}
+		return res
+	}
+	failed := proofTurn{
+		calls:     []string{"goal_met"},
+		beforeErr: func() { <-goalMetDone },
+		err:       errors.New("prompt is too long"),
+	}
 	retries := &retryCompactor{}
-	run := runProof(t, false, proofTools{"goal_met": settles, "note": answers("ok")}, func(o *agentcore.Options) { o.Compaction, o.Compactor = nil, retries },
+	run := runProof(t, false, proofTools{"goal_met": settleSignal, "note": answers("ok")}, func(o *agentcore.Options) { o.Compaction, o.Compactor = nil, retries },
 		proofTurn{calls: []string{"note"}}, failed, proofTurn{calls: []string{"note"}}, proofTurn{calls: []string{"goal_met"}})
 	if run.ran["goal_met"] != 2 || run.ran["note"] != 2 || run.model.calls != 4 || retries.reactive != 1 {
+		t.Fatalf("ran = %v, model calls = %d, reactive = %d; want the retried call answered by the model", run.ran, run.model.calls, retries.reactive)
+	}
+}
+
+// Even when an earlier turn had a partial prove_goal retained in history, a
+// failed later model call that flipped GoalMet must not suppress the retry.
+func TestTerminalProofOfAFailedModelCallAfterPartialProofDoesNotCount(t *testing.T) {
+	var calls atomic.Int32
+	settled := make(chan struct{}, 2)
+	prove := func(ctx context.Context, tsx *ToolSet) actool.Result {
+		if calls.Add(1) == 1 {
+			return actool.Text("goal 1 marked met")
+		}
+		res := settles(ctx, tsx)
+		select {
+		case settled <- struct{}{}:
+		default:
+		}
+		return res
+	}
+	failed := proofTurn{
+		calls:     []string{"prove_goal"},
+		beforeErr: func() { <-settled },
+		err:       errors.New("prompt is too long"),
+	}
+	retries := &retryCompactor{}
+	run := runProof(t, false, proofTools{"prove_goal": prove, "note": answers("ok")}, func(o *agentcore.Options) { o.Compaction, o.Compactor = nil, retries },
+		proofTurn{calls: []string{"prove_goal"}}, failed, proofTurn{calls: []string{"note"}}, proofTurn{calls: []string{"prove_goal"}})
+	if run.ran["prove_goal"] != 3 || run.ran["note"] != 1 || run.model.calls != 4 || retries.reactive != 1 {
 		t.Fatalf("ran = %v, model calls = %d, reactive = %d; want the retried call answered by the model", run.ran, run.model.calls, retries.reactive)
 	}
 }

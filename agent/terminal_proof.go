@@ -112,6 +112,9 @@ func (p *terminalProof) Complete(ctx context.Context, req llm.CompletionRequest)
 	}
 	p.cutShort.Store(false)
 	m, stop, usage, err := p.Provider.Complete(ctx, req)
+	if err != nil {
+		p.cutShort.Store(true)
+	}
 	p.observe(stop)
 	return m, stop, usage, err
 }
@@ -126,6 +129,9 @@ func (p *terminalProof) Stream(ctx context.Context, req llm.CompletionRequest) i
 		}
 		p.cutShort.Store(false)
 		for ev, err := range p.Provider.Stream(ctx, req) {
+			if err != nil {
+				p.cutShort.Store(true)
+			}
 			p.observe(ev.StopReason)
 			if !yield(ev, err) {
 				return

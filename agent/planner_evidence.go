@@ -96,7 +96,10 @@ func renderTriggerNodes(nodes []*db.Node, env dataEnvelope) string {
 		return ""
 	}
 	if len(whole) == 0 {
-		return ""
+		if len(omitted) == 0 {
+			return ""
+		}
+		return fmt.Sprintf("\n\nToo large to attach, read them with node_detail if a decision needs them: %s", strings.Trim(fmt.Sprint(omitted), "[]"))
 	}
 	raw, err := json.Marshal(map[string]any{"nodes": whole})
 	if err != nil {
