@@ -268,17 +268,32 @@ func TestHintDesync(t *testing.T) {
 		command string
 		want    string
 	}{
-		"nc":          {`printf 'POST / HTTP/1.1\r\nContent-Length: 6\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\nG' | nc other.test 80`, "ambiguous HTTP framing"},
-		"tls":         {`printf 'Content-Length: 6\r\nTransfer-Encoding : chunked\r\n' | openssl s_client -connect other.test:443`, "ambiguous HTTP framing"},
-		"python":      {"python3 -c 's = socket.create_connection(a); s.send(b\"Transfer-Encoding: x\\r\\nTransfer-Encoding: chunked\")'", "ambiguous HTTP framing"},
-		"curl":        {`curl -H 'Transfer-Encoding: chunked' -H "Content-Length: 4" -d x http://other.test/`, "curl may change them"},
-		"curl upload": {`curl -H 'Transfer-Encoding: chunked' -d @f http://other.test/`, ""},
-		"filter":      {`curl -si http://other.test/ | grep -iE 'transfer-encoding:|content-length:'`, ""},
-		"raw filter":  {`openssl s_client -connect other.test:443 < req | grep -iE 'transfer-encoding:|content-length:'`, ""},
-		"one length":  {`printf 'POST / HTTP/1.1\r\nContent-Length: 6\r\n\r\nabcdef' | nc other.test 80`, ""},
-		"notes":       {`echo 'Transfer-Encoding: chunked with Content-Length: 4' >> notes.md`, ""},
-		"port scan":   {`nc -zv app.test 80`, ""},
-		"no proxy":    {get, ""},
+		"nc":                  {`printf 'POST / HTTP/1.1\r\nContent-Length: 6\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\nG' | nc other.test 80`, "ambiguous HTTP framing"},
+		"tls":                 {`printf 'Content-Length: 6\r\nTransfer-Encoding : chunked\r\n' | openssl s_client -connect other.test:443`, "ambiguous HTTP framing"},
+		"python":              {"python3 -c 's = socket.create_connection(a); s.send(b\"Transfer-Encoding: x\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n\")'", "ambiguous HTTP framing"},
+		"two lengths":         {`printf 'POST / HTTP/1.1\r\nContent-Length: 6\r\nContent-Length: 0\r\n\r\nabcdef' | nc other.test 80`, "ambiguous HTTP framing"},
+		"obfuscated":          {`printf 'POST / HTTP/1.1\r\nContent-Length: 4\r\nTransfer-Encoding:\tchunked\r\n\r\n' | nc other.test 80`, "ambiguous HTTP framing"},
+		"heredoc":             {"nc other.test 80 <<EOF\nPOST / HTTP/1.1\nHost: other.test\nContent-Length: 6\nTransfer-Encoding: chunked\n\n0\nEOF", "ambiguous HTTP framing"},
+		"list":                {`python3 -c 's = socket.create_connection(a); s.send("\r\n".join(["POST / HTTP/1.1", "Content-Length: 4", "Transfer-Encoding: chunked", "", "0"]).encode())'`, "ambiguous HTTP framing"},
+		"added value":         {`python3 -c 's = socket.create_connection(a); s.send(b"POST / HTTP/1.1\r\nContent-Length: " + n + b"\r\nTransfer-Encoding: chunked\r\n\r\n0")'`, "ambiguous HTTP framing"},
+		"curl":                {`curl -H 'Transfer-Encoding: chunked' -H "Content-Length: 4" -d x http://other.test/`, "curl may change them"},
+		"curl lengths":        {`curl -H 'Content-Length: 4' -H 'Content-Length: 6' -d x http://other.test/`, "curl may change them"},
+		"two curls":           {`curl -H 'Transfer-Encoding: chunked' -d @f http://other.test/; curl -H 'Content-Length: 4' -d x http://other.test/`, ""},
+		"curl upload":         {`curl -H 'Transfer-Encoding: chunked' -d @f http://other.test/`, ""},
+		"filter":              {`curl -si http://other.test/ | grep -iE 'transfer-encoding:|content-length:'`, ""},
+		"raw filter":          {`openssl s_client -connect other.test:443 < req | grep -iE 'transfer-encoding:|content-length:'`, ""},
+		"one length":          {`printf 'POST / HTTP/1.1\r\nContent-Length: 6\r\n\r\nabcdef' | nc other.test 80`, ""},
+		"two requests":        {`printf 'POST /a HTTP/1.1\r\nContent-Length: 1\r\n\r\naPOST /b HTTP/1.1\r\nContent-Length: 1\r\n\r\nb' | nc other.test 80`, ""},
+		"chunked then length": {`printf 'POST /a HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\nPOST /b HTTP/1.1\r\nContent-Length: 1\r\n\r\nb' | nc other.test 80`, ""},
+		"answer parser":       {"python3 - <<'EOF'\ns = socket.create_connection(a)\ns.send(b\"POST / HTTP/1.1\\r\\nContent-Length: 1\\r\\n\\r\\na\")\nif b\"transfer-encoding: chunked\" in head.lower():\n    pass\nelif b\"content-length:\" in head.lower():\n    n = int(head.lower().split(b\"content-length:\")[1].split(b\"\\r\\n\")[0])\nm = re.search(rb\"Content-Length: (\\d+)\", head)\nEOF", ""},
+		"two lists":           {`python3 -c 's = socket.create_connection(a); s.send("\r\n".join(["POST /a HTTP/1.1", "Content-Length: 1", "", "a"]).encode()); s.send("\r\n".join(["POST /b HTTP/1.1", "Content-Length: 1", "", "b"]).encode())'`, ""},
+		"two header blocks":   {"nc other.test 80 <<EOF\nContent-Length: 1\n\na\nContent-Length: 1\n\nb\nEOF", ""},
+		"escaped blocks":      {`printf 'Content-Length: 1\r\n\r\naContent-Length: 1\n\nbContent-Length: 1\r\n\r\nc' | nc other.test 80`, ""},
+		"answer patterns":     {`python3 -c 's = socket.create_connection(a); m = re.search(rb"Content-Length: (\d+)", h) or re.search(rb"content-length: (\d+)", h)'`, ""},
+		"saved request":       {`printf 'POST / HTTP/1.1\r\nContent-Length: 6\r\nTransfer-Encoding: chunked\r\n\r\n' > req.txt`, ""},
+		"notes":               {`echo 'Transfer-Encoding: chunked with Content-Length: 4' >> notes.md`, ""},
+		"port scan":           {`nc -zv app.test 80`, ""},
+		"no proxy":            {get, ""},
 	} {
 		r.intent++
 		text := r.bash(c.command, nil)
@@ -294,18 +309,11 @@ func TestHintDesync(t *testing.T) {
 		t.Fatal("no proxy stack is known")
 	}
 	r.intent++
-	if text := r.bash(get, nil); !strings.Contains(text, "raw HTTP by hand to app.test, for which traffic_signals reports PROXY_STACK") {
-		t.Errorf("raw HTTP to a proxied host adds %q", text)
-	}
-	r.intent++
-	if text := r.bash(strings.ReplaceAll(get, "app.test", "other.test"), nil); text != "" {
-		t.Errorf("raw HTTP to another host adds %q", text)
-	}
-	if text := r.bash("nc -zv app.test 80", nil); text != "" {
-		t.Errorf("a port check of a proxied host adds %q", text)
-	}
-	if text := r.bash("curl http://app.test/", nil); text != "" {
-		t.Errorf("curl to a proxied host adds %q", text)
+	// A proxy in front of the host is no reason: only conflicting framing is.
+	for _, command := range []string{get, strings.Replace(get, "GET / HTTP/1.1", `POST / HTTP/1.1\r\nContent-Length: 0`, 1), "nc -zv app.test 80", "curl http://app.test/"} {
+		if text := r.bash(command, nil); text != "" {
+			t.Errorf("%s to a proxied host adds %q", command, text)
+		}
 	}
 }
 

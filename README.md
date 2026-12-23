@@ -801,8 +801,8 @@ and `off` turns the detection off.
 compiled tool does exactly, the result of the command names the tool. Three different requests that
 a WAF refuses on one endpoint (403/406) point to RawHTTP `waf_differential`; parallel copies of one
 changing request, or three changing requests to a route such as `/redeem` or `/transfer`, point to
-RaceHTTP; conflicting `Transfer-Encoding` and `Content-Length` written by hand, or raw HTTP written
-to a host with a `PROXY_STACK` signal, point to RawHTTP `desync_probe`. Each hint is given once per
+RaceHTTP; conflicting framing written by hand in one request (`Transfer-Encoding` with
+`Content-Length`, or either of them twice) points to RawHTTP `desync_probe`. Each hint is given once per
 intent (per endpoint for the WAF) and never stops a command. `ARTEX_BASH_PREEMPT_REPEAT=off` turns
 the hints off with the loop detection.
 
