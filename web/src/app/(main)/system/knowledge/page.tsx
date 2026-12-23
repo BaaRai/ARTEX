@@ -138,6 +138,109 @@ function forceGraphPositions(graph: KnowledgeGraph): Map<string, { x: number; y:
   return new Map(graph.nodes.map((node, i) => [node.id, positions[i] ?? graphPosition(i)]));
 }
 
+function hierarchyGraphPositions(graph: KnowledgeGraph): Map<string, { x: number; y: number }> {
+  const byID = new Map(graph.nodes.map((node) => [node.id, node]));
+  const children = new Map<string, string[]>();
+  const parentByChild = new Map<string, string>();
+  for (const edge of graph.edges) {
+    if (edge.relation.toLowerCase() !== "child_of" || !byID.has(edge.source) || !byID.has(edge.target)) continue;
+    const siblings = children.get(edge.target) ?? [];
+    siblings.push(edge.source);
+    children.set(edge.target, siblings);
+    parentByChild.set(edge.source, edge.target);
+  }
+
+  if (parentByChild.size === 0) return forceGraphPositions(graph);
+
+  const positions = new Map<string, { x: number; y: number }>();
+  const center = { x: 530, y: 390 };
+  const roots = graph.nodes.filter((node) => !parentByChild.has(node.id));
+  const orderedRoots = roots.length > 0 ? roots : graph.nodes.slice(0, 1);
+  const visited = new Set<string>();
+  const weights = new Map<string, number>();
+  const subtreeWeight = (id: string, visiting = new Set<string>()): number => {
+    const cached = weights.get(id);
+    if (cached !== undefined) return cached;
+    if (visiting.has(id)) return 1;
+    visiting.add(id);
+    const weight = 1 + (children.get(id) ?? []).reduce((sum, child) => sum + subtreeWeight(child, visiting), 0);
+    visiting.delete(id);
+    weights.set(id, weight);
+    return weight;
+  };
+  const placeTree = (
+    id: string,
+    sectorStart: number,
+    sectorSize: number,
+    position: { x: number; y: number },
+    depth: number,
+  ) => {
+    if (visited.has(id)) return;
+    visited.add(id);
+    positions.set(id, position);
+    const next = (children.get(id) ?? []).filter((child) => !visited.has(child));
+    next.sort((a, b) => (byID.get(a)?.key ?? a).localeCompare(byID.get(b)?.key ?? b));
+    if (next.length === 0) return;
+
+    const childWeights = next.map((child) => subtreeWeight(child));
+    const totalWeight = childWeights.reduce((sum, weight) => sum + weight, 0);
+    let childSectorStart = sectorStart;
+    next.forEach((child, index) => {
+      const childSectorSize = sectorSize * ((childWeights[index] ?? 1) / totalWeight);
+      const childAngle = childSectorStart + childSectorSize / 2;
+      const radius = 112 + Math.min(42, Math.sqrt(next.length) * 12) + Math.max(0, depth - 1) * 8;
+      placeTree(
+        child,
+        childSectorStart,
+        childSectorSize,
+        {
+          x: position.x + Math.cos(childAngle) * radius,
+          y: position.y + Math.sin(childAngle) * radius,
+        },
+        depth + 1,
+      );
+      childSectorStart += childSectorSize;
+    });
+  };
+
+  const rootWeights = orderedRoots.map((root) => subtreeWeight(root.id));
+  const totalRootWeight = rootWeights.reduce((sum, weight) => sum + weight, 0);
+  let rootSectorStart = -Math.PI / 2;
+  orderedRoots.forEach((root, index) => {
+    const rootSectorSize = (Math.PI * 2 * (rootWeights[index] ?? 1)) / totalRootWeight;
+    const angle = rootSectorStart + rootSectorSize / 2;
+    const radius = orderedRoots.length < 5 ? 52 : 82 + Math.sqrt(orderedRoots.length) * 7;
+    placeTree(
+      root.id,
+      rootSectorStart,
+      rootSectorSize,
+      {
+        x: center.x + Math.cos(angle) * radius,
+        y: center.y + Math.sin(angle) * radius,
+      },
+      0,
+    );
+    rootSectorStart += rootSectorSize;
+  });
+
+  for (const node of graph.nodes) {
+    if (visited.has(node.id)) continue;
+    const angle = (Math.PI * 2 * visited.size) / Math.max(graph.nodes.length, 1) - Math.PI / 2;
+    const radius = 170 + 34 * Math.sqrt(visited.size);
+    placeTree(
+      node.id,
+      angle - Math.PI / 12,
+      Math.PI / 6,
+      {
+        x: center.x + Math.cos(angle) * radius,
+        y: center.y + Math.sin(angle) * radius,
+      },
+      0,
+    );
+  }
+  return positions;
+}
+
 type KnowledgeFlowNode = Node<{ label: string; color: string }, "knowledge">;
 
 function KnowledgeCircleNode({ data, selected }: NodeProps<KnowledgeFlowNode>) {
@@ -266,7 +369,7 @@ export default function KnowledgePage() {
     const seededPositions = positionsRef.current;
     const layoutPositions = seededPositions.size
       ? new Map(graphView.nodes.map((node, i) => [node.id, seededPositions.get(node.id) ?? graphPosition(i)]))
-      : forceGraphPositions(graphView);
+      : hierarchyGraphPositions(graphView);
     return graphView.nodes.map((n, i) => {
       const position = layoutPositions.get(n.id) ?? graphPosition(i);
       const title = n.label || n.key;
@@ -400,11 +503,31 @@ export default function KnowledgePage() {
             graphView.nodes.findIndex((item) => item.id === node.id),
           ),
         );
+      const unseenNeighbors = [...neighbors]
+        .filter((neighbor) => !existing.has(neighbor))
+        .sort((a, b) => {
+          const edgeFor = (id: string) =>
+            focused.edges.find(
+              (edge) =>
+                (edge.source === node.id && edge.target === id) || (edge.target === node.id && edge.source === id),
+            );
+          return (edgeFor(a)?.relation ?? "").localeCompare(edgeFor(b)?.relation ?? "") || a.localeCompare(b);
+        });
+      const outward = Math.atan2(center.y - 390, center.x - 530);
       let placed = 0;
-      for (const neighbor of neighbors) {
-        if (existing.has(neighbor)) continue;
-        const angle = placed * 2.39996 - Math.PI / 2;
-        const radius = 150 + 76 * Math.floor(placed / 14);
+      for (const neighbor of unseenNeighbors) {
+        const relationship = focused.edges.find(
+          (edge) =>
+            (edge.source === node.id && edge.target === neighbor) ||
+            (edge.target === node.id && edge.source === neighbor),
+        );
+        const neighborIsChild = relationship?.relation.toLowerCase() === "child_of" && relationship.target === node.id;
+        const direction = neighborIsChild ? outward : outward + Math.PI;
+        const count = unseenNeighbors.length;
+        const spread = Math.min(Math.PI * 1.5, Math.max(0.5, (count - 1) * 0.46));
+        const offset = count > 1 ? -spread / 2 + (spread * placed) / (count - 1) : 0;
+        const angle = direction + offset;
+        const radius = 112 + Math.min(36, Math.sqrt(count) * 10) + 10 * Math.floor(placed / 8);
         positionsRef.current.set(neighbor, {
           x: center.x + Math.cos(angle) * radius,
           y: center.y + Math.sin(angle) * radius,
