@@ -336,6 +336,10 @@ WHERE NOT fanned_out ORDER BY id FOR UPDATE SKIP LOCKED LIMIT $1`, limit)
 		// kind follows the row value: the copy inside the snapshot is for rendering and may
 		// have been written by an old version.
 		snap.Kind = ev.Kind
+		// Pending events can outlive the version that wrote them. Normalize their
+		// severity before filter matching so legacy "moderate" snapshots follow
+		// the same canonical medium thresholds as newly created findings.
+		snap.Severity = NormalizeSeverity(snap.Severity)
 		events = append(events, ev)
 		parsedSnaps = append(parsedSnaps, snap)
 	}
