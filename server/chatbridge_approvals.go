@@ -206,7 +206,7 @@ func (s *Server) approvalMessage(p db.ChatBridgePush, share bool) string {
 		if input := chatbridge.SafeText(oneLine(string(p.ToolInput)), secrets, chatBridgeApprovalExcerpt); input != "" && input != "{}" {
 			fmt.Fprintf(&b, "\nRequest: %s", input)
 		}
-		if reason := chatbridge.SafeText(oneLine(p.Reason), secrets, chatBridgeApprovalExcerpt); reason != "" {
+		if reason := approvalReasonExcerpt(p, secrets); reason != "" {
 			fmt.Fprintf(&b, "\nReason: %s", reason)
 		}
 	}
@@ -215,6 +215,25 @@ func (s *Server) approvalMessage(p db.ChatBridgePush, share bool) string {
 	}
 	fmt.Fprintf(&b, "\nThe buttons work once and expire in %d minutes.", int(chatBridgeApprovalTTL/time.Minute))
 	return b.String()
+}
+
+func approvalReasonExcerpt(p db.ChatBridgePush, secrets []string) string {
+	if p.TargetKey == "" {
+		return chatbridge.SafeText(oneLine(p.Reason), secrets, chatBridgeApprovalExcerpt)
+	}
+	lines := strings.Split(p.Reason, "\n")
+	kept := lines[:0]
+	for _, line := range lines {
+		if strings.HasPrefix(line, "Title:") ||
+			strings.HasPrefix(line, "Action:") ||
+			strings.HasPrefix(line, "Destination:") ||
+			strings.HasPrefix(line, "Flagged value:") ||
+			strings.HasPrefix(line, "Location:") {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return chatbridge.SafeText(oneLine(strings.Join(kept, "\n")), secrets, chatBridgeApprovalExcerpt)
 }
 
 func (s *Server) bridgeApprovalsLink() string {

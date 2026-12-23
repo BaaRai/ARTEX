@@ -156,6 +156,46 @@ func TestParseApprovalData(t *testing.T) {
 	}
 }
 
+func TestApprovalReasonExcerptFiltersTargetPromptLines(t *testing.T) {
+	push := db.ChatBridgePush{
+		TaskID:    "task-42",
+		ToolName:  "Bash",
+		ToolInput: json.RawMessage(`{"command":"curl 'https://app.example/private/path?opaque=value'"}`),
+		TargetKey: "app.example:443",
+		Reason: "Title: Review shell command access to app.example:443\n" +
+			"Action: Send a request.\n" +
+			"Destination: app.example:443.\n" +
+			"Flagged value: https://app.example/private/path?opaque=value\n" +
+			"Location: request URL.\n" +
+			"Reason: merged rule warning; operator review required.\n" +
+			"Redirect: A redirect from origin.example leads to this target.\n" +
+			"Risk: The request may disclose data.\n" +
+			"Permission scope: Target app.example:443 is not approved for task 42.",
+	}
+	reason := approvalReasonExcerpt(push, nil)
+	for _, want := range []string{
+		"Reason: merged rule warning; operator review required.",
+		"Redirect: A redirect from origin.example leads to this target.",
+		"Risk: The request may disclose data.",
+		"Permission scope: Target app.example:443 is not approved for task 42.",
+	} {
+		if !strings.Contains(reason, want) {
+			t.Errorf("target reason does not contain %q: %q", want, reason)
+		}
+	}
+	if !strings.HasPrefix(reason, "Reason:") {
+		t.Errorf("target reason = %q, want Reason line first", reason)
+	}
+	if strings.Contains(reason, "private/path?opaque=value") {
+		t.Fatalf("target reason contains raw URL components: %q", reason)
+	}
+
+	ordinary := db.ChatBridgePush{Reason: "ordinary non-target reason"}
+	if got := approvalReasonExcerpt(ordinary, nil); got != ordinary.Reason {
+		t.Fatalf("non-target reason = %q, want %q", got, ordinary.Reason)
+	}
+}
+
 // TestChatBridgeApprovalRechecksAccess covers the batch-dispatch race: the
 // poller authorized the button with the allowlist it loaded, and the sender is
 // removed before the queued press is handled. The handler must re-read the

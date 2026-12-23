@@ -129,13 +129,25 @@ func commandText(toolName string, input []byte) string {
 func shellTargetPrompt(command string, t TargetRequest, fallback targetPrompt) targetPrompt {
 	name := targetName(t)
 	connection := shellConnectionDestination(command, t)
+	// Header and query wording describes request data sent by a network
+	// client, so look only at those calls when one carries the flagged value.
+	httpData := command
+	if connection.networkClientArgument {
+		httpData = strings.Join(connection.networkClientCalls, "\n")
+	}
 	if connection.indeterminate && !connection.flagged {
 		fallback.title = "Review shell command access to " + name
 		fallback.action = "Run a shell command that may connect to the flagged target."
 		fallback.destination = "Unknown; the connection destination could not be determined from network-client arguments."
+		if location := shellHTTPDataLocation(httpData, t); location != "" {
+			fallback.location = location
+		}
 		return fallback
 	}
-	for _, m := range headerValueRE.FindAllStringSubmatch(command, -1) {
+	if connection.nonNetworkArgument && !connection.networkClientArgument {
+		return nonNetworkArgumentPrompt(name, fallback)
+	}
+	for _, m := range headerValueRE.FindAllStringSubmatch(httpData, -1) {
 		if len(m) >= 3 && stringNamesTarget(m[2], t) {
 			header := m[1]
 			if connection.flagged {
@@ -158,7 +170,7 @@ func shellTargetPrompt(command string, t TargetRequest, fallback targetPrompt) t
 		}
 	}
 
-	if param := queryParameterLocation(command, t); param != "" {
+	if param := queryParameterLocation(httpData, t); param != "" {
 		if connection.flagged {
 			fallback.title = "Review shell command access to " + name
 			fallback.action = "Run a shell command that connects to the flagged target and also supplies it in the " + param + " query parameter."
@@ -188,6 +200,27 @@ func shellTargetPrompt(command string, t TargetRequest, fallback targetPrompt) t
 		fallback.destination = "Unknown; the connection destination could not be determined from network-client arguments."
 	}
 	return fallback
+}
+
+func nonNetworkArgumentPrompt(name string, fallback targetPrompt) targetPrompt {
+	fallback.title = "Review shell command argument containing " + name
+	fallback.action = "Run a shell command with the flagged value in a command argument."
+	fallback.destination = "Unknown; the program receiving this argument is not a recognized network client."
+	fallback.location = "a command argument containing the flagged value"
+	fallback.risk = "Static inspection cannot tell whether this program uses the flagged value for a connection."
+	return fallback
+}
+
+func shellHTTPDataLocation(command string, t TargetRequest) string {
+	for _, m := range headerValueRE.FindAllStringSubmatch(command, -1) {
+		if len(m) >= 3 && stringNamesTarget(m[2], t) {
+			return m[1] + " request header containing the flagged value"
+		}
+	}
+	if param := queryParameterLocation(command, t); param != "" {
+		return param + " query-parameter value containing the flagged value"
+	}
+	return ""
 }
 
 func stringNamesTarget(s string, t TargetRequest) bool {
@@ -248,9 +281,12 @@ func queryParameterLocation(command string, t TargetRequest) string {
 }
 
 type shellConnection struct {
-	flagged       bool
-	other         string
-	indeterminate bool
+	flagged               bool
+	other                 string
+	indeterminate         bool
+	networkClientArgument bool
+	networkClientCalls    []string
+	nonNetworkArgument    bool
 }
 
 // shellConnectionDestination considers only arguments which a recognized
@@ -260,7 +296,7 @@ type shellConnection struct {
 func shellConnectionDestination(command string, flagged TargetRequest) shellConnection {
 	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(command), "")
 	if err != nil {
-		return shellConnection{}
+		return shellConnection{indeterminate: true}
 	}
 	connection := shellConnection{}
 	syntax.Walk(f, func(n syntax.Node) bool {
@@ -273,8 +309,17 @@ func shellConnectionDestination(command string, flagged TargetRequest) shellConn
 			words[i] = callWordOf(arg)
 			words[i].word = arg
 		}
-		destinations, indeterminate := networkDestinationArgs(words)
+		destinations, indeterminate, networkClient := networkDestinationArgs(words)
 		connection.indeterminate = connection.indeterminate || indeterminate
+		start, end := int(call.Pos().Offset()), int(call.End().Offset())
+		if start >= 0 && start <= end && end <= len(command) && shellHTTPDataLocation(command[start:end], flagged) != "" {
+			if networkClient {
+				connection.networkClientArgument = true
+				connection.networkClientCalls = append(connection.networkClientCalls, command[start:end])
+			} else if !indeterminate {
+				connection.nonNetworkArgument = true
+			}
+		}
 		for _, raw := range destinations {
 			target, ok := normalizeConnectionArg(raw)
 			if !ok {
@@ -312,27 +357,27 @@ func normalizeConnectionArg(raw string) (Target, bool) {
 	return NormalizeTarget(raw)
 }
 
-func networkDestinationArgs(words []callWord) ([]string, bool) {
+func networkDestinationArgs(words []callWord) ([]string, bool, bool) {
 	words, indeterminate := unwrapNetworkClient(words)
 	if indeterminate || len(words) == 0 || !words[0].Literal {
-		return nil, indeterminate
+		return nil, indeterminate, false
 	}
 	if !recognizedNetworkClient(words[0].Value) {
-		return nil, false
+		return nil, false, false
 	}
 	literalWords := make([]argvWord, len(words))
 	for i, word := range words {
 		if !word.Literal {
-			return nil, true
+			return nil, true, true
 		}
 		literalWords[i] = argvWord{Value: word.Value, Literal: true}
 	}
 	program := strings.ToLower(path.Base(literalWords[0].Value))
 	switch program {
 	case "curl", "curl.exe":
-		return optionDestinations(literalWords[1:], curlOptions, true), false
+		return optionDestinations(literalWords[1:], curlOptions, true), false, true
 	case "wget", "wget.exe":
-		return optionDestinations(literalWords[1:], wgetOptions, false), false
+		return optionDestinations(literalWords[1:], wgetOptions, false), false, true
 	case "http", "https":
 		methodAllowed := true
 		for _, word := range literalWords[1:] {
@@ -348,23 +393,23 @@ func networkDestinationArgs(words []callWord) ([]string, bool) {
 			// one appears where the URL should be, do not search later data
 			// values for something which merely looks like a destination.
 			if strings.Contains(word.Value, "=") {
-				return nil, false
+				return nil, false, true
 			}
 			if strings.Contains(word.Value, ":") && !strings.Contains(word.Value, "://") {
 				if _, ok := normalizeConnectionArg(word.Value); !ok {
-					return nil, false
+					return nil, false, true
 				}
 			}
-			return []string{word.Value}, false
+			return []string{word.Value}, false, true
 		}
 	case "nc":
-		return firstPositionalAfterShortOptions(literalWords[1:], "iOpPqswXx", "46CDdFhkNnrStUuvZz"), false
+		return firstPositionalAfterShortOptions(literalWords[1:], "iOpPqswXx", "46CDdFhkNnrStUuvZz"), false, true
 	case "ncat":
-		return firstPositionalAfterShortOptions(literalWords[1:], "ceimopqswx", "46CdDhkNnrtUuvz"), false
+		return firstPositionalAfterShortOptions(literalWords[1:], "ceimopqswx", "46CdDhkNnrtUuvz"), false, true
 	case "ssh":
-		return firstPositionalAfterShortOptions(literalWords[1:], "BbCcDEeFIiJLlmOoPQRSw", "46AaCfGgKkMNnqsTtVvXxYy"), false
+		return firstPositionalAfterShortOptions(literalWords[1:], "BbCcDEeFIiJLlmOoPQRSw", "46AaCfGgKkMNnqsTtVvXxYy"), false, true
 	}
-	return nil, false
+	return nil, false, true
 }
 
 var networkClientWrappers = map[string]bool{
@@ -385,7 +430,7 @@ func unwrapNetworkClient(words []callWord) ([]callWord, bool) {
 	wrapped := false
 	for len(words) > 0 {
 		if !words[0].Literal {
-			return words, wrapped
+			return nil, true
 		}
 		program := strings.ToLower(path.Base(words[0].Value))
 		if program == "time" {
@@ -400,13 +445,83 @@ func unwrapNetworkClient(words []callWord) ([]callWord, bool) {
 			return words, false
 		}
 		wrapped = true
-		candidates, truncated := stripOneWrapperCandidates(program, words[1:])
+		args := words[1:]
+		if !networkWrapperOptionsSupported(program, args) {
+			return nil, true
+		}
+		candidates, truncated := stripOneWrapperCandidates(program, args)
 		if truncated || len(candidates) != 1 {
 			return nil, true
+		}
+		discarded := len(args) - len(candidates[0])
+		for _, word := range args[:discarded] {
+			if !word.Literal {
+				return nil, true
+			}
 		}
 		words = candidates[0]
 	}
 	return nil, wrapped
+}
+
+// networkWrapperOptionsSupported is stricter than the shared argv matcher:
+// destination inference must not guess the arity or behavior of an option it
+// does not explicitly understand.
+func networkWrapperOptionsSupported(program string, args []callWord) bool {
+	spec := wrapperSpecs[program]
+	for i := 0; i < len(args); i++ {
+		if !args[i].Literal {
+			return true
+		}
+		value := args[i].Value
+		if value == "--" || value == "-" || !strings.HasPrefix(value, "-") {
+			return true
+		}
+		if strings.HasPrefix(value, "--") {
+			name, _, hasValue := strings.Cut(value[2:], "=")
+			switch {
+			case name == "help" || name == "version" || spec.stopLong[name]:
+				return true
+			case spec.longNoArg[name]:
+				if hasValue {
+					return false
+				}
+			case spec.longArg[name]:
+				if !hasValue {
+					i++
+				}
+			case spec.longOptVal[name]:
+			default:
+				return false
+			}
+			continue
+		}
+
+		flags := value[1:]
+		if spec.allowNumFlag && isAllDigits(flags) {
+			continue
+		}
+		for j := 0; j < len(flags); j++ {
+			ch := flags[j]
+			switch {
+			case strings.IndexByte(spec.stopShort, ch) >= 0:
+				return true
+			case strings.IndexByte(spec.shortNoArg, ch) >= 0:
+			case strings.IndexByte(spec.shortArg, ch) >= 0:
+				if j+1 == len(flags) {
+					i++
+				}
+				j = len(flags)
+			case strings.IndexByte(spec.shortOptAtt, ch) >= 0:
+				j = len(flags)
+			case strings.IndexByte(spec.shortOptAmb, ch) >= 0:
+				return true
+			default:
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func isHTTPMethod(value string) bool {

@@ -193,16 +193,31 @@ func TestTargetReasonUsesNeutralWordingForIndeterminateConnections(t *testing.T)
 		name   string
 		input  string
 		target TargetRequest
+		want   []string
 	}{
 		{
 			name:   "curl URL with variable port and matching Host header",
 			input:  `{"command":"curl -s \"http://127.0.0.1:$PORT/admin\" -H \"Host: 127.0.0.1\""}`,
 			target: promptRequest("127.0.0.1", 0),
+			want:   []string{"Location: Host request header containing the flagged value"},
 		},
 		{
 			name:   "curl URL with variable path and matching forwarded header",
 			input:  `{"command":"curl -s \"http://10.0.0.5/$P\" -H \"X-Forwarded-For: 10.0.0.5\""}`,
 			target: TargetRequest{Host: "10.0.0.5", Kind: TargetIP, ResolvedIPs: []string{"10.0.0.5"}, Resolver: "literal"},
+			want:   []string{"Location: X-Forwarded-For request header containing the flagged value"},
+		},
+		{
+			name:   "expanded executable with forwarded header",
+			input:  `{"command":"CLIENT=curl; \"$CLIENT\" -H 'X-Forwarded-For: 127.0.0.1' http://127.0.0.1/"}`,
+			target: promptRequest("127.0.0.1", 0),
+			want:   []string{"Location: X-Forwarded-For request header containing the flagged value"},
+		},
+		{
+			name:   "dynamic destination with query parameter",
+			input:  `{"command":"curl \"$URL?next=http://10.0.0.5/\""}`,
+			target: TargetRequest{Host: "10.0.0.5", Port: 80, Kind: TargetIP, ResolvedIPs: []string{"10.0.0.5"}, Resolver: "literal"},
+			want:   []string{"Location: next query-parameter value containing the flagged value"},
 		},
 		{
 			name:   "Python requests inline script",
@@ -222,6 +237,7 @@ func TestTargetReasonUsesNeutralWordingForIndeterminateConnections(t *testing.T)
 				"Action: Run a shell command that may connect to the flagged target.",
 				"Destination: Unknown; the connection destination could not be determined from network-client arguments.",
 			)
+			requirePromptLines(t, got, tc.want...)
 			requirePromptOmits(t, got,
 				"request data, not an explicit connection destination",
 				"does not show a direct connection",
@@ -229,6 +245,50 @@ func TestTargetReasonUsesNeutralWordingForIndeterminateConnections(t *testing.T)
 			)
 		})
 	}
+}
+
+func TestTargetReasonUsesCommandArgumentWordingForNonNetworkHTTPData(t *testing.T) {
+	target := TargetRequest{Host: "10.0.0.5", Kind: TargetIP, ResolvedIPs: []string{"10.0.0.5"}, Resolver: "literal"}
+	input, err := json.Marshal(map[string]string{"command": `python3 -c 'print(" -H X-Forwarded-For: 10.0.0.5")'`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := targetReasonForCall(TargetScope{TaskID: "42"}, "Bash", input, target, nil, false)
+	requirePromptLines(t, got,
+		"Title: Review shell command argument containing 10.0.0.5",
+		"Action: Run a shell command with the flagged value in a command argument.",
+		"Destination: Unknown; the program receiving this argument is not a recognized network client.",
+		"Location: a command argument containing the flagged value",
+		"Risk: Static inspection cannot tell whether this program uses the flagged value for a connection.",
+	)
+	requirePromptOmits(t, got, "header test", "request data, not an explicit connection destination", "does not show")
+}
+
+func TestTargetReasonUsesNeutralWordingForUnrecognizedScript(t *testing.T) {
+	target := TargetRequest{Host: "10.0.0.5", Kind: TargetIP, ResolvedIPs: []string{"10.0.0.5"}, Resolver: "literal"}
+	input, err := json.Marshal(map[string]string{"command": `sh -c 'curl http://10.0.0.5/'`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := targetReasonForCall(TargetScope{TaskID: "42"}, "Bash", input, target, nil, false)
+	requirePromptLines(t, got,
+		"Title: Review shell command access to 10.0.0.5",
+		"Action: Run a shell command that may connect to the flagged target.",
+		"Destination: Unknown; the connection destination could not be determined from network-client arguments.",
+	)
+	requirePromptOmits(t, got, "command argument containing", "program receiving this argument")
+}
+
+func TestShellSendParseErrorIsIndeterminate(t *testing.T) {
+	target := promptRequest("127.0.0.1", 0)
+	input := []byte(`{"text":"curl http://127.0.0.1/ -H 'X-Forwarded-For: 127.0.0.1"}`)
+	got := targetReasonForCall(TargetScope{TaskID: "42"}, "shell_send", input, target, nil, false)
+	requirePromptLines(t, got,
+		"Action: Run a shell command that may connect to the flagged target.",
+		"Destination: Unknown; the connection destination could not be determined from network-client arguments.",
+		"Location: X-Forwarded-For request header containing the flagged value",
+	)
+	requirePromptOmits(t, got, "request data, not an explicit connection destination", "does not show a direct connection")
 }
 
 func TestTargetReasonHandlesWrappedNetworkClients(t *testing.T) {
@@ -264,6 +324,42 @@ func TestTargetReasonHandlesWrappedNetworkClients(t *testing.T) {
 			wantOmit: "request data, not an explicit connection destination",
 		},
 		{
+			name:     "nonliteral timeout duration",
+			command:  `DURATION='5 /bin/sh -c :'; timeout $DURATION curl http://10.0.0.5/`,
+			want:     "Destination: Unknown; the connection destination could not be determined from network-client arguments.",
+			wantOmit: "identified from a network-client destination argument",
+		},
+		{
+			name:     "nonliteral wrapper option value",
+			command:  `nice -n "$LEVEL" curl http://10.0.0.5/`,
+			want:     "Destination: Unknown; the connection destination could not be determined from network-client arguments.",
+			wantOmit: "identified from a network-client destination argument",
+		},
+		{
+			name:     "nonliteral env assignment",
+			command:  `env MODE="$VALUE" curl http://10.0.0.5/`,
+			want:     "Destination: Unknown; the connection destination could not be determined from network-client arguments.",
+			wantOmit: "identified from a network-client destination argument",
+		},
+		{
+			name:     "env split-string long option",
+			command:  `env --split-string='/bin/sh -c :' curl http://10.0.0.5/`,
+			want:     "Destination: Unknown; the connection destination could not be determined from network-client arguments.",
+			wantOmit: "identified from a network-client destination argument",
+		},
+		{
+			name:     "env split-string short option",
+			command:  `env -S '/bin/sh -c :' curl http://10.0.0.5/`,
+			want:     "Destination: Unknown; the connection destination could not be determined from network-client arguments.",
+			wantOmit: "identified from a network-client destination argument",
+		},
+		{
+			name:     "unsupported wrapper option with attached value",
+			command:  `sudo --chimeric=value curl http://10.0.0.5/`,
+			want:     "Destination: Unknown; the connection destination could not be determined from network-client arguments.",
+			wantOmit: "identified from a network-client destination argument",
+		},
+		{
 			name:     "literal URL through wrappers",
 			command:  `timeout -k 1 10 sudo -n env -i -u OLD A=1 /usr/bin/time stdbuf -oL nice -n 5 nohup command -p exec curl -s http://10.0.0.5/`,
 			want:     "Destination: 10.0.0.5 (identified from a network-client destination argument).",
@@ -272,8 +368,32 @@ func TestTargetReasonHandlesWrappedNetworkClients(t *testing.T) {
 		{
 			name:     "wrapped non-network program",
 			command:  `sudo echo -H "X-Forwarded-For: 10.0.0.5"`,
-			want:     "Location: X-Forwarded-For request header; this is request data, not an explicit connection destination",
-			wantOmit: "Action: Run a shell command that may connect to the flagged target.",
+			want:     "Action: Run a shell command with the flagged value in a command argument.",
+			wantOmit: "Send an HTTP request",
+		},
+		{
+			name:     "non-network header after separate network call",
+			command:  `curl https://example.test/; sudo echo -H "X-Forwarded-For: 10.0.0.5"`,
+			want:     "Action: Run a shell command with the flagged value in a command argument.",
+			wantOmit: "Send an HTTP request",
+		},
+		{
+			name:     "non-network header beside network query",
+			command:  `curl 'https://example.test/?next=http://10.0.0.5/'; echo -H 'X-Forwarded-For: 10.0.0.5'`,
+			want:     "Action: Send an HTTP request whose next query parameter contains the flagged URL-like value.",
+			wantOmit: "X-Forwarded-For request header",
+		},
+		{
+			name:     "non-network header beside dynamic network query",
+			command:  `curl "$URL?next=http://10.0.0.5/"; echo -H 'X-Forwarded-For: 10.0.0.5'`,
+			want:     "Location: next query-parameter value containing the flagged value",
+			wantOmit: "X-Forwarded-For",
+		},
+		{
+			name:     "unknown binary with URL argument",
+			command:  `custom-client http://10.0.0.5/`,
+			want:     "Destination: Unknown; the connection destination could not be determined from network-client arguments.",
+			wantOmit: "program receiving this argument",
 		},
 	}
 	for _, tc := range cases {
@@ -285,6 +405,9 @@ func TestTargetReasonHandlesWrappedNetworkClients(t *testing.T) {
 			got := targetReasonForCall(TargetScope{TaskID: "42"}, "Bash", input, target, nil, false)
 			requirePromptLines(t, got, tc.want)
 			requirePromptOmits(t, got, tc.wantOmit)
+			if tc.name == "wrapped non-network program" || tc.name == "non-network header after separate network call" {
+				requirePromptLines(t, got, "Location: a command argument containing the flagged value")
+			}
 		})
 	}
 }
