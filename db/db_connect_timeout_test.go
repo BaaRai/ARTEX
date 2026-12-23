@@ -400,9 +400,10 @@ func TestKVNamesConnectTimeout(t *testing.T) {
 	}
 }
 
-// A failed maintenance ping normally defers to Open's own error, except when it
-// was the startup deadline: then the database was never created, and Open would
-// report it as missing instead of as slow.
+// A failed maintenance ping is a diagnostic, not a startup error: a target
+// database that already exists is usable either way, and it is only reported
+// when the target ping fails too, so a missing database is not mistaken for a
+// provisioning fault.
 func TestMaintenanceCreateFailure(t *testing.T) {
 	if err := maintenanceCreateFailure("artex", errors.New("connection refused")); err != nil {
 		t.Fatalf("a non-timeout ping error was surfaced: %v", err)
@@ -417,5 +418,32 @@ func TestMaintenanceCreateFailure(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), `"artex"`) {
 		t.Fatalf("database name missing from %q", err)
+	}
+
+	// A healthy target is not gated by the diagnostic: with no provisioning
+	// error the report is the ping failure alone.
+	const dsn = "postgres://artex:pw@db.example:5432/artex"
+	pingErr := errors.New(`database "artex" does not exist`)
+	plain := targetPingError(dsn, pingErr, nil)
+	if !strings.Contains(plain.Error(), "does not exist") {
+		t.Fatalf("ping error lost: %v", plain)
+	}
+	if strings.Contains(plain.Error(), "automatic database creation") {
+		t.Fatalf("provisioning mentioned without a diagnostic: %v", plain)
+	}
+	if strings.Contains(plain.Error(), "pw@") {
+		t.Fatalf("password not redacted: %v", plain)
+	}
+
+	// When both routes failed, the provisioning text explains the target ping
+	// instead of replacing it.
+	both := targetPingError(dsn, pingErr, err)
+	for _, want := range []string{"does not exist", "automatic database creation", "maintenance database", `"artex"`} {
+		if !strings.Contains(both.Error(), want) {
+			t.Fatalf("%q missing from %v", want, both)
+		}
+	}
+	if strings.Contains(both.Error(), "pw@") {
+		t.Fatalf("password not redacted: %v", both)
 	}
 }

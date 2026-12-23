@@ -145,6 +145,18 @@ type DB struct{ *sql.DB }
 
 // ensureDatabase connects to the postgres system database and creates the target
 // database if it does not exist. dsn must be a postgres:// URL.
+//
+// Automatic creation is optional: a target database that already exists is
+// usable whether or not this succeeds, so a failure to reach the maintenance
+// database is returned as a diagnostic rather than as a startup error. A
+// deadline on that route does not establish that the target is unusable --
+// PostgreSQL selects the database by name, so the same server can answer for
+// one and not the other -- and the caller continues to the target either way.
+// The diagnostic explains a target ping that then fails, where "database does
+// not exist" would otherwise read as a provisioning problem.
+//
+// Only a failure after the maintenance connection succeeded is fatal, because
+// that is a real provisioning error with no target-side equivalent.
 func ensureDatabase(dsn string) error {
 	u, err := url.Parse(dsn)
 	if err != nil {
@@ -175,17 +187,27 @@ func ensureDatabase(dsn string) error {
 	return nil
 }
 
-// maintenanceCreateFailure decides what a failed maintenance ping means for the
-// automatic database creation. Creation is best-effort, so Open's own error is
-// normally the better report -- but when the ping hit the startup deadline, the
-// target database simply was not created, and Open would then report it as
-// missing. That reads as a provisioning problem rather than as a slow or
-// unreachable server, so the timeout is kept and named instead.
+// maintenanceCreateFailure describes a failed maintenance ping. Creation is
+// best-effort, so an ordinary failure is reported only through Open's own
+// error; when the ping hit the startup deadline, the target database was never
+// created, and the caller keeps this text so a missing database is not mistaken
+// for a provisioning fault.
 func maintenanceCreateFailure(dbName string, pingErr error) error {
 	if errors.Is(pingErr, context.DeadlineExceeded) {
 		return fmt.Errorf("connect to the postgres maintenance database to create %q: %w", dbName, pingErr)
 	}
 	return nil
+}
+
+// targetPingError reports a failed target ping, naming the provisioning
+// diagnostic when there is one: the operator then learns that the maintenance
+// route timed out, instead of reading "database does not exist" as the cause.
+func targetPingError(dsn string, pingErr, provisioningErr error) error {
+	err := fmt.Errorf("ping postgres (%s): %w", config.Redact(dsn), redactDriverError(pingErr))
+	if provisioningErr == nil {
+		return err
+	}
+	return fmt.Errorf("%w (automatic database creation did not complete: %v)", err, provisioningErr)
 }
 
 // createDatabaseSQL builds the CREATE DATABASE statement for a DSN-supplied
@@ -552,9 +574,10 @@ func openWithMigrations(dsn string, migrations fs.FS) (*DB, error) {
 	// below compare it, and error/redaction paths report what the operator
 	// configured. Only the connection string handed to pgx carries the bound.
 	startupDSN := withConnectTimeout(dsn, StartupConnectTimeout())
-	if err := ensureDatabase(startupDSN); err != nil {
-		return nil, err
-	}
+	// Provisioning is optional: a diagnostic from it is kept, but only reported
+	// if the target itself cannot be opened, so an already provisioned database
+	// still starts when the maintenance route is slow.
+	provisioningErr := ensureDatabase(startupDSN)
 	sqlDB, err := sql.Open("pgx", startupDSN)
 	if err != nil {
 		return nil, err
@@ -574,7 +597,7 @@ func openWithMigrations(dsn string, migrations fs.FS) (*DB, error) {
 	sqlDB.SetConnMaxIdleTime(5 * time.Minute)
 	if err := sqlDB.Ping(); err != nil {
 		sqlDB.Close()
-		return nil, fmt.Errorf("ping postgres (%s): %w", config.Redact(dsn), redactDriverError(err))
+		return nil, targetPingError(dsn, err, provisioningErr)
 	}
 	d := &DB{sqlDB}
 	if dsn == suffixedTestDSN && testSchemaReady.Load() {
