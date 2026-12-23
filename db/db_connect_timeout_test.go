@@ -1,9 +1,13 @@
 package db
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -80,6 +84,7 @@ type pgxConnIdentity struct {
 // it, so the rest of the DSN reaches pgx byte for byte, and the result still
 // parses to the same connection identity.
 func TestWithConnectTimeout(t *testing.T) {
+	clearPGXEnv(t)
 	const dsn = "postgres://artex:pw@db.example:5432/artex?sslmode=disable"
 	got := withConnectTimeout(dsn, 30*time.Second)
 	if want := dsn + "&connect_timeout=30"; got != want {
@@ -163,7 +168,18 @@ func TestWithConnectTimeout(t *testing.T) {
 	if d := "postgres://artex:pw@db.example:5432/artex"; withConnectTimeout(d, time.Minute) != d {
 		t.Fatalf("PGCONNECT_TIMEOUT=7 overridden")
 	}
+	// A zero is the driver's "no timeout", and it means the same in the query
+	// as in the environment, so neither is filled in.
+	t.Setenv("PGCONNECT_TIMEOUT", "0")
+	if d := "postgres://artex:pw@db.example:5432/artex"; withConnectTimeout(d, time.Minute) != d {
+		t.Fatalf("PGCONNECT_TIMEOUT=0 overridden")
+	}
 	t.Setenv("PGCONNECT_TIMEOUT", "")
+	const zero = "postgres://artex:pw@db.example:5432/artex?connect_timeout=0"
+	if got := withConnectTimeout(zero, time.Minute); got != zero {
+		t.Fatalf("explicit connect_timeout=0 rewritten: %q", got)
+	}
+	assertConnectTimeout(t, zero, 0)
 
 	// The multi-host form is parsed by pgx (host list), not net/url.
 	const multi = "postgres://artex:pw@h1:5432,h2:5432/artex?sslmode=disable"
@@ -191,26 +207,50 @@ func TestWithConnectTimeout(t *testing.T) {
 	}
 }
 
+// clearPGXEnv removes the ambient PostgreSQL settings that would otherwise
+// decide what pgx parses, so a test asserts the DSN and nothing else.
+func clearPGXEnv(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{
+		"PGCONNECT_TIMEOUT", "PGSERVICE", "PGSERVICEFILE", "PGPASSWORD", "PGAPPNAME",
+	} {
+		t.Setenv(name, "")
+	}
+}
+
+// assertConnectTimeout checks the driver reports want as the connection bound.
+func assertConnectTimeout(t *testing.T, dsn string, want time.Duration) {
+	t.Helper()
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatalf("pgx.ParseConfig(%q): %v", dsn, err)
+	}
+	if cfg.ConnectTimeout != want {
+		t.Fatalf("pgx parsed %q with connect_timeout %v, want %v", dsn, cfg.ConnectTimeout, want)
+	}
+}
+
 // A keyword/value DSN is a form the driver accepts, so it gets the same default
 // bound as the URL form: before this, ConnectTimeout stayed 0 and startup was
 // unbounded (#1874, maintainer review on #1966). An explicit connect_timeout,
 // PGCONNECT_TIMEOUT and a service file all still win.
 func TestWithConnectTimeoutKeywordValue(t *testing.T) {
 	// The ambient environment must not decide these cases.
-	for _, name := range []string{"PGCONNECT_TIMEOUT", "PGSERVICE", "PGSERVICEFILE"} {
-		t.Setenv(name, "")
-	}
+	clearPGXEnv(t)
 	const kv = "host=db.example port=5432 dbname=artex user=artex"
 	base := pgxConnIdentity{Host: "db.example", Port: 5432, Database: "artex", User: "artex"}
 
-	// Both DSN forms get the default bound.
+	// Both DSN forms get the default bound. The keyword/value pair goes at the
+	// start: appending it would let it join the last value (see the comment on
+	// withConnectTimeout), so the bound is prepended and the original bytes stay
+	// exactly where they were.
 	for _, tc := range []struct {
 		name string
 		dsn  string
 		want string
 	}{
 		{"url", "postgres://artex:pw@db.example:5432/artex?sslmode=disable", "postgres://artex:pw@db.example:5432/artex?sslmode=disable&connect_timeout=60"},
-		{"keyword/value", kv, kv + " connect_timeout=60"},
+		{"keyword/value", kv, "connect_timeout=60 " + kv},
 	} {
 		got := withConnectTimeout(tc.dsn, time.Minute)
 		if got != tc.want {
@@ -223,12 +263,44 @@ func TestWithConnectTimeoutKeywordValue(t *testing.T) {
 	// port is a uint16 and dbname becomes Database).
 	got := withConnectTimeout(kv, time.Minute)
 	assertPGXIdentity(t, got, base)
-	if cfg, err := pgx.ParseConfig(got); err != nil || cfg.ConnectTimeout != time.Minute {
-		t.Fatalf("keyword/value connect_timeout = %v (err %v), want 1m", cfg.ConnectTimeout, err)
-	}
-	// A trailing space is a pair boundary already: no second one is added.
-	if got, want := withConnectTimeout(kv+" ", time.Minute), kv+" connect_timeout=60"; got != want {
+	assertConnectTimeout(t, got, time.Minute)
+	// A trailing space is a pair boundary already, and the bound is still put
+	// at the start rather than appended.
+	if got, want := withConnectTimeout(kv+" ", time.Minute), "connect_timeout=60 "+kv+" "; got != want {
 		t.Fatalf("trailing-space keyword/value = %q, want %q", got, want)
+	}
+	assertPGXIdentity(t, withConnectTimeout(kv+" ", time.Minute), base)
+
+	// The prepended pair cannot be swallowed by the value before it, which is
+	// what an appended one would be: pgx ends an unquoted value at a space
+	// unless a backslash escapes it, and reads the text after a terminal '='
+	// as that key's value.
+	for _, tc := range []struct {
+		name string
+		dsn  string
+		want pgxConnIdentity
+	}{
+		{
+			// password=abc\ + " connect_timeout=60" would parse as
+			// password "abc connect_timeout=60" with no timeout at all.
+			"trailing backslash",
+			kv + ` password=abc\`,
+			pgxConnIdentity{Host: "db.example", Port: 5432, Database: "artex", User: "artex", Password: "abc"},
+		},
+		{
+			// password= + " connect_timeout=60" would parse as
+			// password "connect_timeout=60", leaving the connection unbounded.
+			"terminal empty assignment",
+			kv + " password=",
+			base,
+		},
+	} {
+		got := withConnectTimeout(tc.dsn, time.Minute)
+		if want := "connect_timeout=60 " + tc.dsn; got != want {
+			t.Fatalf("%s: withConnectTimeout(%q) = %q, want %q", tc.name, tc.dsn, got, want)
+		}
+		assertPGXIdentity(t, got, tc.want)
+		assertConnectTimeout(t, got, time.Minute)
 	}
 
 	// An explicit connect_timeout keeps its own value, wherever it sits.
@@ -239,15 +311,31 @@ func TestWithConnectTimeoutKeywordValue(t *testing.T) {
 		if got := withConnectTimeout(explicit, time.Minute); got != explicit {
 			t.Fatalf("explicit connect_timeout in %q rewritten: %q", explicit, got)
 		}
-		if cfg, err := pgx.ParseConfig(explicit); err != nil || cfg.ConnectTimeout != 7*time.Second {
-			t.Fatalf("explicit connect_timeout in %q = %v (err %v), want 7s", explicit, cfg.ConnectTimeout, err)
+		assertConnectTimeout(t, explicit, 7*time.Second)
+	}
+
+	// An explicit zero is the driver's "no timeout", not a missing bound: it is
+	// kept, in both DSN forms, so the setting does not depend on how it is
+	// supplied.
+	for _, zero := range []string{
+		kv + " connect_timeout=0",
+		"connect_timeout=0 " + kv,
+	} {
+		if got := withConnectTimeout(zero, time.Minute); got != zero {
+			t.Fatalf("explicit connect_timeout=0 in %q rewritten: %q", zero, got)
 		}
+		assertConnectTimeout(t, zero, 0)
 	}
 
 	// PGCONNECT_TIMEOUT already bounds the connection; do not override it.
 	t.Setenv("PGCONNECT_TIMEOUT", "7")
 	if got := withConnectTimeout(kv, time.Minute); got != kv {
 		t.Fatalf("PGCONNECT_TIMEOUT=7 overridden for keyword/value: %q", got)
+	}
+	// A zero there is "no timeout" too, so it is left as the operator set it.
+	t.Setenv("PGCONNECT_TIMEOUT", "0")
+	if got := withConnectTimeout(kv, time.Minute); got != kv {
+		t.Fatalf("PGCONNECT_TIMEOUT=0 overridden for keyword/value: %q", got)
 	}
 	t.Setenv("PGCONNECT_TIMEOUT", "")
 
@@ -262,13 +350,11 @@ func TestWithConnectTimeoutKeywordValue(t *testing.T) {
 	if got := withConnectTimeout(withService, time.Minute); got != withService {
 		t.Fatalf("service-supplied connect_timeout overridden: %q", got)
 	}
-	if cfg, err := pgx.ParseConfig(withService); err != nil || cfg.ConnectTimeout != 5*time.Second {
-		t.Fatalf("service connect_timeout = %v (err %v), want 5s", cfg.ConnectTimeout, err)
-	}
+	assertConnectTimeout(t, withService, 5*time.Second)
 	// Without a service the same DSN would be bounded, which is what makes the
 	// case above meaningful.
 	t.Setenv("PGSERVICEFILE", "")
-	if got, want := withConnectTimeout("dbname=artex", time.Minute), "dbname=artex connect_timeout=60"; got != want {
+	if got, want := withConnectTimeout("dbname=artex", time.Minute), "connect_timeout=60 dbname=artex"; got != want {
 		t.Fatalf("service-free keyword/value = %q, want %q", got, want)
 	}
 
@@ -276,5 +362,60 @@ func TestWithConnectTimeoutKeywordValue(t *testing.T) {
 	const broken = "host=db.example port"
 	if got := withConnectTimeout(broken, time.Minute); got != broken {
 		t.Fatalf("malformed keyword/value rewritten: %q", got)
+	}
+}
+
+// The DSN's own connect_timeout is recognised by name, so an explicit zero is
+// kept (the driver reports it exactly like an absent key), and a value that only
+// looks like the key -- inside a quoted value, or with an escaped space -- does
+// not count.
+func TestKVNamesConnectTimeout(t *testing.T) {
+	clearPGXEnv(t)
+	for _, tc := range []struct {
+		dsn  string
+		want bool
+	}{
+		{"host=h dbname=d connect_timeout=0", true},
+		{"connect_timeout=0 host=h dbname=d", true},
+		{"connect_timeout=7 host=h", true},
+		{"host=h\tconnect_timeout=0\tdbname=d", true},
+		// The key inside a quoted value is data, not a key.
+		{"host=h options='connect_timeout=0'", false},
+		{"host=h password='a connect_timeout=0'", false},
+		// An escaped space keeps the key in the previous value.
+		{`host=h password=a\ connect_timeout=0`, false},
+		// A quoted key is the same key; pgconn trims and unquotes nothing here,
+		// but a key with surrounding spaces is trimmed the same way.
+		{"host=h  connect_timeout =0", true},
+		{"host=h dbname=d", false},
+		// A value ending in a backslash is still one value, so the key after it
+		// is part of that value rather than a key.
+		{`host=h password=abc\`, false},
+		// Malformed strings are not ours to classify.
+		{"host=db.example port", false},
+	} {
+		if got := kvNamesConnectTimeout(tc.dsn); got != tc.want {
+			t.Fatalf("kvNamesConnectTimeout(%q) = %v, want %v", tc.dsn, got, tc.want)
+		}
+	}
+}
+
+// A failed maintenance ping normally defers to Open's own error, except when it
+// was the startup deadline: then the database was never created, and Open would
+// report it as missing instead of as slow.
+func TestMaintenanceCreateFailure(t *testing.T) {
+	if err := maintenanceCreateFailure("artex", errors.New("connection refused")); err != nil {
+		t.Fatalf("a non-timeout ping error was surfaced: %v", err)
+	}
+	wrapped := fmt.Errorf("failed to connect: %w", context.DeadlineExceeded)
+	err := maintenanceCreateFailure("artex", wrapped)
+	if err == nil {
+		t.Fatal("a deadline-exceeded ping was swallowed")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("deadline lost: %v", err)
+	}
+	if !strings.Contains(err.Error(), `"artex"`) {
+		t.Fatalf("database name missing from %q", err)
 	}
 }

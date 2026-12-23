@@ -162,8 +162,8 @@ func ensureDatabase(dsn string) error {
 		return nil // best-effort; let Open surface the real error
 	}
 	defer admin.Close()
-	if err := admin.Ping(); err != nil {
-		return nil
+	if pingErr := admin.Ping(); pingErr != nil {
+		return maintenanceCreateFailure(dbName, pingErr)
 	}
 	var exists bool
 	_ = admin.QueryRow(`SELECT true FROM pg_database WHERE datname=$1`, dbName).Scan(&exists)
@@ -171,6 +171,19 @@ func ensureDatabase(dsn string) error {
 		if _, err := admin.Exec(createDatabaseSQL(dbName)); err != nil {
 			return fmt.Errorf("create database %q: %w", dbName, err)
 		}
+	}
+	return nil
+}
+
+// maintenanceCreateFailure decides what a failed maintenance ping means for the
+// automatic database creation. Creation is best-effort, so Open's own error is
+// normally the better report -- but when the ping hit the startup deadline, the
+// target database simply was not created, and Open would then report it as
+// missing. That reads as a provisioning problem rather than as a slow or
+// unreachable server, so the timeout is kept and named instead.
+func maintenanceCreateFailure(dbName string, pingErr error) error {
+	if errors.Is(pingErr, context.DeadlineExceeded) {
+		return fmt.Errorf("connect to the postgres maintenance database to create %q: %w", dbName, pingErr)
 	}
 	return nil
 }
@@ -360,12 +373,28 @@ func pgxQueryStart(dsn string) int {
 // (password=p%20w -> p+w), and drop ';' values. A trailing '&' is joined instead
 // of doubled, since pgx rejects the empty pair.
 //
-// Keyword/value form: ' ' is the pair separator, so a single space-separated
-// connect_timeout=N is appended (pgconn's parseKeywordValueSettings trims the
-// whitespace before each pair, and a value runs to the next space, so an
-// appended pair is read exactly like a typed one). No separator is added when
-// the DSN already ends in whitespace, which keeps the pair boundary right and
-// avoids a doubled space.
+// Keyword/value form: ' ' is the pair separator, so the bound is added as one
+// more space-separated pair -- but at the start, not the end. Appending would
+// let the new pair join the last value whenever that value runs to the end of
+// the string: pgconn's parseKeywordValueSettings stops an unquoted value at a
+// space unless a backslash escapes it, so "password=abc\" + " connect_timeout=N"
+// parses as password "abc connect_timeout=N" (verified against pgx.ParseConfig),
+// and a terminal empty assignment such as "password=" swallows the pair the
+// same way, since the parser trims the whitespace after '=' and then reads the
+// next token as the value. Prepending leaves the original bytes and their parsed
+// boundaries untouched -- pgx accepts pairs in any order and trims leading
+// whitespace -- so the identity is preserved and the bound still applies.
+//
+// Policy for a timeout that is already in effect: any source that names
+// connect_timeout wins, including an explicit zero, which the driver reads as
+// "no timeout" rather than as absence. That covers the key in the DSN (any
+// position, keyed by name so a zero is not mistaken for absence), PGCONNECT_TIMEOUT
+// in the environment (any value, including 0), and a service file that supplies
+// a positive timeout. One corner is not distinguished: a service file that sets
+// connect_timeout=0 while the DSN names none gets the default bound, because the
+// driver reports a service-supplied zero exactly like an absent setting; such an
+// operator can set the key in the DSN or in PGCONNECT_TIMEOUT, both of which are
+// honoured as written.
 func withConnectTimeout(dsn string, timeout time.Duration) string {
 	secs := connectTimeoutSeconds(timeout)
 	if secs <= 0 {
@@ -374,21 +403,25 @@ func withConnectTimeout(dsn string, timeout time.Duration) string {
 	isURL := strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://")
 	if !isURL && dsn == "" {
 		// An empty DSN is "take everything from the environment"; it is not a
-		// key/value string, and there is nothing to append a pair to.
+		// key/value string, and there is nothing to prepend a pair to.
 		return dsn
 	}
+	param := "connect_timeout=" + strconv.FormatInt(secs, 10)
 	if !isURL {
-		// Key/value: no textual guard is needed, because pgx reports a
-		// connect_timeout carried by the string, PGCONNECT_TIMEOUT, or a
-		// service file. A malformed string is left to Open to report.
+		// Key/value: the string's own key is checked by name, because the
+		// driver reports an explicit zero and an absent key identically.
+		if kvNamesConnectTimeout(dsn) || envNamesConnectTimeout() {
+			return dsn
+		}
+		// A positive timeout from a service file is visible in the parse. A
+		// string pgx rejects is left for Open to report.
 		if cfg, err := pgx.ParseConfig(dsn); err != nil || cfg.ConnectTimeout != 0 {
 			return dsn
 		}
-		param := "connect_timeout=" + strconv.FormatInt(secs, 10)
-		if strings.HasSuffix(dsn, " ") || strings.HasSuffix(dsn, "\t") {
-			return dsn + param
-		}
-		return dsn + " " + param
+		return param + " " + dsn
+	}
+	if envNamesConnectTimeout() {
+		return dsn
 	}
 	at := pgxQueryStart(dsn)
 	rawQuery := ""
@@ -398,13 +431,12 @@ func withConnectTimeout(dsn string, timeout time.Duration) string {
 	if hasConnectTimeout(rawQuery) {
 		return dsn
 	}
-	// An existing bound from the environment or a service file wins; parsing
+	// An existing bound from a service file wins; parsing
 	// also rejects a malformed DSN, which is left for Open to report.
 	cfg, err := pgx.ParseConfig(dsn)
 	if err != nil || cfg.ConnectTimeout != 0 {
 		return dsn
 	}
-	param := "connect_timeout=" + strconv.FormatInt(secs, 10)
 	if at < 0 {
 		return dsn + "?" + param
 	}
@@ -413,6 +445,85 @@ func withConnectTimeout(dsn string, timeout time.Duration) string {
 	}
 	return dsn + "&" + param
 }
+
+// envNamesConnectTimeout reports whether PGCONNECT_TIMEOUT supplies a value,
+// including "0": the driver reads a zero there as "no timeout", which is a
+// choice to preserve rather than a missing bound to fill in. pgx ignores an
+// empty PGCONNECT_TIMEOUT, so an empty value counts as absent.
+func envNamesConnectTimeout() bool {
+	return os.Getenv("PGCONNECT_TIMEOUT") != ""
+}
+
+// kvNamesConnectTimeout reports whether a keyword/value DSN carries a
+// connect_timeout key in any position. pgx reports an explicit zero exactly as
+// it reports an absent key, so the string is scanned by name -- following
+// pgconn's token rules (a value runs to unescaped whitespace, or to the closing
+// quote of a quoted value) -- and the result is accepted only if the driver
+// agrees the string parses, so a malformed string is still left to Open.
+func kvNamesConnectTimeout(dsn string) bool {
+	named := false
+	s := dsn
+	for len(s) > 0 {
+		s = strings.TrimLeft(s, kvSpace)
+		eq := strings.IndexByte(s, '=')
+		if eq < 0 {
+			break // malformed; pgx will report it
+		}
+		key := strings.Trim(s[:eq], kvSpace)
+		s = strings.TrimLeft(s[eq+1:], kvSpace)
+		switch {
+		case strings.HasPrefix(s, "'"):
+			// Quoted value: skip to the closing quote, honouring backslash
+			// escapes, then let the next loop trim what follows.
+			i := 1
+			for ; i < len(s); i++ {
+				if s[i] == '\\' {
+					i++
+					continue
+				}
+				if s[i] == '\'' {
+					break
+				}
+			}
+			if i >= len(s) {
+				return false // unterminated; malformed
+			}
+			s = s[i+1:]
+		default:
+			// Unquoted value: runs to unescaped whitespace, so a backslash at
+			// the end of the string keeps it part of the value (pgconn drops
+			// it and ends the value there).
+			i := 0
+			for ; i < len(s); i++ {
+				if strings.IndexByte(kvSpace, s[i]) >= 0 {
+					break
+				}
+				if s[i] == '\\' {
+					i++
+					if i == len(s) {
+						break
+					}
+				}
+			}
+			if i > len(s) {
+				i = len(s)
+			}
+			s = s[i:]
+		}
+		if key == "connect_timeout" {
+			named = true
+		}
+	}
+	if !named {
+		return false
+	}
+	_, err := pgx.ParseConfig(dsn)
+	return err == nil
+}
+
+// kvSpace is the whitespace pgconn's keyword/value parser treats as a
+// separator or as trivia.
+const kvSpace = " \t\n\r\v\f"
 
 // redactDriverError is config.Redact applied to a driver error's text. pgx
 // masks recognizable passwords on a best-effort basis, but a malformed DSN can
