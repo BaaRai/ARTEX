@@ -891,9 +891,13 @@ func TestTurboDecidesEveryRequestOfACall(t *testing.T) {
 }
 
 // failingBlockRules is a store whose asset rules cannot be read.
-type failingBlockRules struct{ targetStore }
+type failingBlockRules struct {
+	targetStore
+	calls *atomic.Int32
+}
 
-func (failingBlockRules) BlockRules(db.TargetScopeRef) ([]db.AssetInterceptRule, error) {
+func (s failingBlockRules) BlockRules(db.TargetScopeRef) ([]db.AssetInterceptRule, error) {
+	s.calls.Add(1)
 	return nil, errors.New("rules offline")
 }
 
@@ -914,10 +918,14 @@ func TestTurboKeepsTheFirstRefusalOverALaterError(t *testing.T) {
 	if out.Code != "" || len(reqs) != 2 {
 		t.Fatalf("check: %+v %+v, want two requests", reqs, out)
 	}
-	ic.targets = failingBlockRules{ic.targets}
+	var calls atomic.Int32
+	ic.targets = failingBlockRules{ic.targets, &calls}
 	ch := make(chan TargetResult, 1)
 	go func() { ch <- ic.RequestTargets(ctx, scope, "Bash", input, reqs, nil) }()
 	if got := promptResult(t, ch); got.Code != TargetResolveFailed || got.Host != "first.example.com" {
 		t.Fatalf("call: %+v, want %s for first.example.com", got, TargetResolveFailed)
+	}
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("the asset rules were read %d times, want once, for the second request", n)
 	}
 }
