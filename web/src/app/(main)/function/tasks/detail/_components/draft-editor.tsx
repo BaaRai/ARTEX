@@ -5,6 +5,7 @@ import * as React from "react";
 import { AlertTriangleIcon, PlayIcon, SaveIcon } from "lucide-react";
 import { toast } from "sonner";
 
+import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -109,9 +110,7 @@ export function DraftEditor({ task, onStarted }: { task: Task; onStarted: () => 
     <Card className="mx-4 mt-4 lg:mx-6">
       <CardHeader>
         <CardTitle className="flex items-center gap-2 text-sm">
-          <span className="rounded-md border border-violet-500/20 bg-violet-500/15 px-2 py-0.5 text-xs font-medium text-violet-600 dark:text-violet-400">
-            {t("Draft task")}
-          </span>
+          <StatusBadge domain="task" value="draft" />
           {t("Nothing has run yet")}
         </CardTitle>
         <CardDescription>
@@ -130,7 +129,7 @@ export function DraftEditor({ task, onStarted }: { task: Task; onStarted: () => 
             placeholder={t("Optional")}
             onChange={(event) => setField("name", event.target.value)}
           />
-          {errors.name && <p className="text-xs text-destructive">{errorText[errors.name]}</p>}
+          {errors.name && <p className="text-destructive text-xs">{errorText[errors.name]}</p>}
         </div>
         <div className="grid gap-2">
           <Label htmlFor="draft-description">{t("Description")}</Label>
@@ -140,7 +139,7 @@ export function DraftEditor({ task, onStarted }: { task: Task; onStarted: () => 
             rows={4}
             onChange={(event) => setField("description", event.target.value)}
           />
-          {errors.description && <p className="text-xs text-destructive">{errorText[errors.description]}</p>}
+          {errors.description && <p className="text-destructive text-xs">{errorText[errors.description]}</p>}
         </div>
         <div className="grid gap-2">
           <Label htmlFor="draft-goal">{t("Goal")}</Label>
@@ -164,7 +163,7 @@ export function DraftEditor({ task, onStarted }: { task: Task; onStarted: () => 
             className="w-40"
             onChange={(event) => setField("timeoutMin", event.target.value)}
           />
-          {errors.timeout && <p className="text-xs text-destructive">{errorText[errors.timeout]}</p>}
+          {errors.timeout && <p className="text-destructive text-xs">{errorText[errors.timeout]}</p>}
         </div>
         {startError && (
           <div className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm">
