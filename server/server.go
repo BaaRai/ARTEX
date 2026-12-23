@@ -2970,11 +2970,13 @@ func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
 }
 
 // notifyScopeApproval tells the planner that the operator approved a task scope
-// row, for example a host an agent requested with network_access. A call that
-// returned approval_pending no longer waits on the row, so without this the
-// planner would not learn that the blocked work can run (#1690).
+// row an agent requested, for example a host asked for with network_access. A
+// call that returned approval_pending no longer waits on the row, so without
+// this the planner would not learn that the blocked work can run (#1690). A
+// scope row the operator adds or re-adds without a pending request is not an
+// approval and leaves the planner alone.
 func notifyScopeApproval(t *Task, ts db.TaskScope) bool {
-	if t == nil || !ts.ApprovedByOperator {
+	if t == nil || !ts.ApprovedRequest {
 		return false
 	}
 	t.NotifyApproval(approvalText(fmt.Sprintf("scope request for %s", scopeApprovalTarget(ts)), true))
