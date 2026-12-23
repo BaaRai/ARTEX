@@ -1121,29 +1121,42 @@ func portThenPath(value string) bool {
 // credentials, not a host and a port.
 func redactKeyValueAssignments(s string) string {
 	var b strings.Builder
-	last := 0
-	for _, m := range reSigKVRedact.FindAllStringSubmatchIndex(s, -1) {
-		keyEnd, valueStart := m[3], m[4]
-		value := s[valueStart:m[5]]
-		// A URL authority is written "host:port/path", so a pair behind a slash
-		// is one only when the value is a port with an optional path. A
-		// slash-prefixed "=" pair, and a ":" pair whose value is a credential
-		// ("/my-app-token:abcd1234"), are assignments that happen to follow a
-		// path separator, and skipping them left the value in the clear.
-		if m[0] > 0 && s[m[0]-1] == '/' && strings.TrimSpace(s[keyEnd:valueStart]) == ":" && portThenPath(value) {
-			continue
+	pos, last := 0, 0
+	for pos < len(s) {
+		m := reSigKVRedact.FindStringSubmatchIndex(s[pos:])
+		if m == nil {
+			break
 		}
+		start, keyEnd, valueStart, valueEnd := pos+m[0], pos+m[3], pos+m[4], pos+m[5]
+		value := s[valueStart:valueEnd]
+		// A URL authority is written "host:port/path", so a ":" pair whose value
+		// is a port with an optional path is one, and the label in it is a host
+		// name rather than an assignment. A slash-prefixed ":" pair is the same
+		// shape after a path separator; a slash-prefixed "=" pair, and a ":"
+		// pair whose value is a credential ("/my-app-token:abcd1234"), are
+		// assignments that happen to follow a path separator, and skipping them
+		// left the value in the clear.
 		if strings.TrimSpace(s[keyEnd:valueStart]) == ":" && portThenPath(value) {
+			// The authority is preserved, but a query behind it is not part of
+			// it: resume at the "?" so an assignment in the query is judged on
+			// its own instead of being swallowed by the authority match.
+			if q := strings.IndexByte(value, '?'); q >= 0 {
+				pos = valueStart + q + 1
+				continue
+			}
+			pos = valueEnd
 			continue
 		}
 		if strings.ContainsAny(value, "\"'") {
+			pos = valueEnd
 			continue
 		}
-		b.WriteString(s[last:m[0]])
+		b.WriteString(s[last:start])
 		// The key as written, so a prefixed label keeps its prefix.
-		b.WriteString(s[m[0]:keyEnd])
+		b.WriteString(s[start:keyEnd])
 		b.WriteString("=[REDACTED]")
-		last = m[1]
+		last = valueEnd
+		pos = valueEnd
 	}
 	if last == 0 {
 		return s

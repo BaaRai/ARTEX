@@ -114,3 +114,31 @@ func TestRedactSignalTextSlashPrefixedAssignment(t *testing.T) {
 		}
 	}
 }
+
+// A URL authority is preserved because the label in it is a host name, but the
+// query behind it is not part of the authority: an assignment there is an
+// assignment. The authority match used to run to the end of the query, and
+// non-overlapping matching never came back for the value.
+func TestRedactSignalTextAssignmentBehindAuthority(t *testing.T) {
+	const secret = "abcd1234"
+	for _, in := range []string{
+		"https://client_secret:8443/api?password=" + secret,
+		"https://client_secret:8443/api?token=" + secret + "&x=1",
+		"https://user:pass@host/x?api_key=" + secret,
+		"http://token:8080/api?client_secret=" + secret,
+	} {
+		if got := redactSignalText(in); strings.Contains(got, secret) {
+			t.Errorf("redactSignalText(%q) = %q, still carries the secret", in, got)
+		}
+	}
+	// The authority controls are the reason the exception exists, and they stay.
+	for _, in := range []string{
+		"http://token:8080/api",
+		"token:8080/api",
+		"connect to token:8443/api",
+	} {
+		if got := redactSignalText(in); got != in {
+			t.Errorf("redactSignalText(%q) = %q, want the authority preserved", in, got)
+		}
+	}
+}
