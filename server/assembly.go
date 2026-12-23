@@ -262,7 +262,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 			extra = append(extra, ht...)
 			noSandbox := agent.SandboxContextMissing(ctx)
 			for name, boundAgents := range deferredBinds {
-				if !contains(boundAgents, a.Key) {
+				if !slices.Contains(boundAgents, a.Key) {
 					continue // only defer names this agent is actually bound to
 				}
 				if noSandbox {
@@ -425,7 +425,7 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, trafficEnabled .
 				out = append(out, t)
 				continue
 			}
-			if !row.Enabled || !contains(row.Agents, agentKey) {
+			if !row.Enabled || !slices.Contains(row.Agents, agentKey) {
 				continue // disabled globally or not bound to this agent → drop
 			}
 			if noSandbox && (row.Kind == "command" || row.Kind == "script" || row.Kind == "http") {
@@ -444,7 +444,7 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, trafficEnabled .
 				inList[t.Name()] = true
 			}
 			for _, row := range rows {
-				if row.Kind == "shell" || !row.Enabled || !contains(row.Agents, agentKey) || inList[row.Key] {
+				if row.Kind == "shell" || !row.Enabled || !slices.Contains(row.Agents, agentKey) || inList[row.Key] {
 					continue
 				}
 				inst, ok := domainReg[row.Key]
@@ -459,7 +459,7 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, trafficEnabled .
 		// installed. Collect the ones bound to this agent and append to Bash's description.
 		var shellHints []string
 		for _, row := range rows {
-			if row.Kind == "shell" && row.Enabled && contains(row.Agents, agentKey) {
+			if row.Kind == "shell" && row.Enabled && slices.Contains(row.Agents, agentKey) {
 				shellHints = append(shellHints, "- "+row.Key+": "+row.Description)
 			}
 		}
@@ -503,10 +503,6 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, trafficEnabled .
 		}
 		return out
 	})
-}
-
-func contains(ss []string, v string) bool {
-	return slices.Contains(ss, v)
 }
 
 // buildDomainReg builds a name→CoreTool registry from a server-level ToolSet

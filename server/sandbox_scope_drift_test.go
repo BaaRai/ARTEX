@@ -356,7 +356,7 @@ func TestSandboxScopeDriftBlockedAcrossProxyWebFetchAndBrowser(t *testing.T) {
 		t.Fatalf("CreateTaskWithOptions agent-spawn: %v", err)
 	}
 	info5, proxy5, wf5, _ := buildEnforcers(t, tAgentSpawn.ID)
-	if !containsStr(info5.ScopeDomains, opCompDom) || !containsStr(info5.ScopeCIDRs, canaryHost+"/32") {
+	if !slices.Contains(info5.ScopeDomains, opCompDom) || !slices.Contains(info5.ScopeCIDRs, canaryHost+"/32") {
 		t.Fatalf("agent-spawned task must inherit the fully approved company: domains=%v cidrs=%v", info5.ScopeDomains, info5.ScopeCIDRs)
 	}
 	if code, err := proxy5("http://api." + opCompDom + "/v1"); err != nil || code != http.StatusOK {
@@ -442,8 +442,4 @@ VALUES ($1, 'domain', $2, $2, false)`, halfID, "agent-row-"+suffix+".test"); err
 		t.Fatalf("spawn without a task caller must stay coverage-only: domains=%v cidrs=%v", info8.ScopeDomains, info8.ScopeCIDRs)
 	}
 	assertAllDenied(t, "no-caller-spawn", "http://api."+opCompDom+"/v1", proxy8, wf8, br8)
-}
-
-func containsStr(list []string, want string) bool {
-	return slices.Contains(list, want)
 }

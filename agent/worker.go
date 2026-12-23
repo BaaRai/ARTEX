@@ -414,7 +414,7 @@ func artifactSpec(dir string) string {
 }
 
 // workerArtifactSpec is the worker's section [C]: its per-intent run dir is
-// pre-created by the engine (ensureRunDir), so it just writes relative paths there
+// pre-created by the engine (EnsureRunDir), so it just writes relative paths there
 // — no manual mkdir, no cross-worker name collisions.
 func workerArtifactSpec(runDir string) string {
 	dir := promptWorkDir(runDir)
@@ -449,13 +449,13 @@ func makeRunDir(base, leaf string) {
 	}
 }
 
-// ensureRunDir builds and creates an agent's working directory under base:
+// EnsureRunDir builds and creates an agent's working directory under base:
 // <base>/tasks/<taskID>/main for planner/main (intentID<=0);
 // <base>/tasks/<taskID>/i<intentID> for a worker. No run directory is an ancestor of
 // another: the task directory holds the leaves and is no agent's working directory.
 // The "tasks/" segment groups per-task dirs symmetrically with the chat agent's
 // "sessions/<sessionID>".
-func ensureRunDir(base string, taskID, intentID int64) string {
+func EnsureRunDir(base string, taskID, intentID int64) string {
 	leaf := mainRunDirName
 	if intentID > 0 {
 		leaf = "i" + strconv.FormatInt(intentID, 10)
@@ -465,14 +465,8 @@ func ensureRunDir(base string, taskID, intentID int64) string {
 	return dir
 }
 
-// EnsureRunDir is ensureRunDir for the server, which places the main agent's
-// uploads in its run directory.
-func EnsureRunDir(base string, taskID, intentID int64) string {
-	return ensureRunDir(base, taskID, intentID)
-}
-
 // EnsureSessionDir creates the chat run directory <base>/sessions/<sessionID> the
-// way ensureRunDir creates a task one, and returns it.
+// way EnsureRunDir creates a task one, and returns it.
 func EnsureSessionDir(base, sessionID string) string {
 	dir := filepath.Join(base, "sessions", sessionID)
 	makeRunDir(base, dir)
@@ -783,7 +777,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// staleness, so compacting it away is harmless.
 	// This intent's dedicated work dir <workDir>/tasks/<taskID>/i<intentID> is created
 	// by the engine first.
-	runDir := ensureRunDir(w.workDir, taskID, intent.ID)
+	runDir := EnsureRunDir(w.workDir, taskID, intent.ID)
 	// The run-wide intent is not the current tool action. Do not forward it or
 	// inherit a parent run's background into the action reviewer.
 	ctx = intercept.WithReviewContext(ctx, runDir, intercept.ReviewBackground{})

@@ -108,10 +108,10 @@ func TestRequestActions(t *testing.T) {
 		"1:set_method:method:applied:", "1:set_path_query:url:applied:", "1:replace_url:url:applied:",
 		"1:delete_header:header:X-Drop:applied:", "1:set_header:header:X-New:applied:", "1:replace_header:header:Cookie:applied:",
 		"1:set_body:body:applied:", "1:replace_body:body:applied:")
-	if l := res.Lines[2]; string(l.After) != "/new/path?q=20" || l.BeforeHash != sha256Hex([]byte("/new/path?q=2")) || l.AfterHash != sha256Hex(l.After) {
+	if l := res.Lines[2]; string(l.After) != "/new/path?q=20" || l.BeforeHash != SHA256Hex([]byte("/new/path?q=2")) || l.AfterHash != SHA256Hex(l.After) {
 		t.Fatalf("replace_url line = %+v", l)
 	}
-	if l := res.Lines[3]; l.After != nil || l.AfterHash != "" || l.BeforeHash != sha256Hex([]byte("a\nb")) {
+	if l := res.Lines[3]; l.After != nil || l.AfterHash != "" || l.BeforeHash != SHA256Hex([]byte("a\nb")) {
 		t.Fatalf("delete_header line = %+v", l)
 	}
 }
@@ -514,7 +514,7 @@ func TestSensitiveValueNeverTraced(t *testing.T) {
 	const secret = "tok-SECRET-0001"
 	leak := func(t *testing.T, res Result) {
 		t.Helper()
-		plain := sha256Hex([]byte(secret))
+		plain := SHA256Hex([]byte(secret))
 		for _, l := range res.Lines {
 			blob, _ := json.Marshal(l)
 			if strings.Contains(string(blob)+string(l.After), secret) || l.AfterHash == plain || l.BeforeHash == plain {
@@ -547,7 +547,7 @@ func TestSensitiveValueNeverTraced(t *testing.T) {
 	// The sensitive action: the original value is hashed in clear (it is in
 	// the exchange), the new one is fingerprinted with the key.
 	auth := byField["header:Authorization"]
-	if auth[0].BeforeHash != sha256Hex([]byte("old")) || auth[0].AfterHash != s.fingerprint([]byte(secret)) || auth[0].After != nil {
+	if auth[0].BeforeHash != SHA256Hex([]byte("old")) || auth[0].AfterHash != s.fingerprint([]byte(secret)) || auth[0].After != nil {
 		t.Fatalf("sensitive line = %+v", auth[0])
 	}
 	// Taint by field: the later, non-sensitive action on the same field.
@@ -558,7 +558,7 @@ func TestSensitiveValueNeverTraced(t *testing.T) {
 		t.Fatalf("a tainted body is in the trace: %+v", body)
 	}
 	// A field no sensitive action wrote is traced in full.
-	if plain := byField["header:X-Plain"]; string(plain[0].After) != "visible" || string(plain[1].After) != "visible!" || plain[1].AfterHash != sha256Hex([]byte("visible!")) {
+	if plain := byField["header:X-Plain"]; string(plain[0].After) != "visible" || string(plain[1].After) != "visible!" || plain[1].AfterHash != SHA256Hex([]byte("visible!")) {
 		t.Fatalf("untainted lines = %+v", plain)
 	}
 	// The rule snapshot carries the matchers and the action, not the value.
@@ -633,7 +633,7 @@ func TestRuleSnapshot(t *testing.T) {
 		t.Fatalf("snapshot = %+v", snap)
 	}
 	// A value over 4 KiB is summarized by its length and hash; 4 KiB exactly is kept.
-	if a := snap.Actions[0]; a.Value != nil || a.ValueLen != len(long) || a.ValueSHA256 != sha256Hex([]byte(long)) {
+	if a := snap.Actions[0]; a.Value != nil || a.ValueLen != len(long) || a.ValueSHA256 != SHA256Hex([]byte(long)) {
 		t.Fatalf("long action = %+v", a)
 	}
 	if a := snap.Actions[1]; a.Value == nil || *a.Value != short || a.ValueLen != 0 {
@@ -665,7 +665,7 @@ func TestBodyTraceOnLastBodyActionOnly(t *testing.T) {
 		}
 	}
 	// The intermediate steps keep their hashes.
-	if l := res.Lines[2]; l.BeforeHash != sha256Hex([]byte("one")) || l.AfterHash != sha256Hex([]byte("two")) {
+	if l := res.Lines[2]; l.BeforeHash != SHA256Hex([]byte("one")) || l.AfterHash != SHA256Hex([]byte("two")) {
 		t.Fatalf("intermediate body line = %+v", l)
 	}
 	// When the last body action is sensitive, no body is kept at all.
@@ -692,7 +692,7 @@ func TestSensitiveFingerprint(t *testing.T) {
 		return res.Lines[0]
 	}
 	keyed := apply(testKey)
-	plain := sha256Hex([]byte(secret))
+	plain := SHA256Hex([]byte(secret))
 	if len(keyed.AfterHash) != 32 || keyed.AfterHash == plain[:32] || strings.Contains(plain, keyed.AfterHash) {
 		t.Fatalf("fingerprint %q: want 128 bits, unrelated to the plain SHA-256", keyed.AfterHash)
 	}
@@ -702,7 +702,7 @@ func TestSensitiveFingerprint(t *testing.T) {
 	if other := apply([]byte("another-key-another-key-another-k")); other.AfterHash == keyed.AfterHash || other.AfterHash == "" {
 		t.Fatal("the fingerprint must depend on the key")
 	}
-	if none := apply(nil); none.AfterHash != "" || none.BeforeHash != sha256Hex([]byte("old")) || none.After != nil {
+	if none := apply(nil); none.AfterHash != "" || none.BeforeHash != SHA256Hex([]byte("old")) || none.After != nil {
 		t.Fatalf("without a key the fingerprint must be absent: %+v", none)
 	}
 }

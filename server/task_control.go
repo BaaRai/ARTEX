@@ -11,6 +11,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	pgdb "github.com/Autumn-27/artex/db"
 )
 
 const maxBatchControlIDs = 100
@@ -151,7 +152,7 @@ func (s *Server) applyTaskControlWithCauseCheck(t *Task, action string, pauseCau
 			}
 		}
 		lifecycle := t.lifecycleSnapshot()
-		if isTerminalStatus(lifecycle.Status) {
+		if pgdb.IsTerminal(lifecycle.Status) {
 			return out, fmt.Errorf("cannot pause a task in a terminal state")
 		}
 		if lifecycle.Paused && !t.localPauseIncomplete {
@@ -217,7 +218,7 @@ func (s *Server) applyTaskControlWithCauseCheck(t *Task, action string, pauseCau
 		}
 		defer unlock()
 		lifecycle := t.lifecycleSnapshot()
-		if isTerminalStatus(lifecycle.Status) {
+		if pgdb.IsTerminal(lifecycle.Status) {
 			return out, fmt.Errorf("a terminal task cannot resume planning")
 		}
 		if t.localPauseIncomplete {

@@ -273,7 +273,7 @@ var sameOriginClient = &http.Client{
 // sameOriginRedirect is sameOriginClient's CheckRedirect. Every hop is compared
 // with the first request, so a chain cannot step away from the original origin
 // one hop at a time. The error names only scheme://host (never userinfo, path or
-// query), and redactTransportError strips the full URL that the client wraps it
+// query), and RedactTransportError strips the full URL that the client wraps it
 // with.
 func sameOriginRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= 5 {
@@ -384,7 +384,7 @@ func doRequest(ctx context.Context, client *http.Client, method, url string, hea
 		// notification_deliveries (stored in plaintext), the delivery history
 		// API response (**bypassing the channel config masking**), server logs,
 		// and the 502 text the test-send API returns to the frontend.
-		return nil, fmt.Errorf("request failed: %s", redactTransportError(err))
+		return nil, fmt.Errorf("request failed: %s", RedactTransportError(err))
 	}
 	defer resp.Body.Close()
 	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, respBodyLimit))
@@ -449,7 +449,7 @@ func redactRequestTarget(raw string) string {
 	return u.Scheme + "://" + u.Host + "/…"
 }
 
-// redactTransportError strips the address from a transport-layer error, keeping
+// RedactTransportError strips the address from a transport-layer error, keeping
 // only the underlying cause.
 //
 // A *url.Error is structured as {Op, URL, Err}, and Error() prints the URL along
@@ -457,7 +457,7 @@ func redactRequestTarget(raw string) string {
 // reliable than string replacement after the fact, because replacement has to
 // cope correctly with all the URL-encoded/escaped variants and is easy to get
 // wrong.
-func redactTransportError(err error) string {
+func RedactTransportError(err error) string {
 	if uerr, ok := errors.AsType[*url.Error](err); ok {
 		host := ""
 		if u, parseErr := url.Parse(uerr.URL); parseErr == nil {
@@ -514,15 +514,6 @@ func NewGuardedClient(timeout time.Duration) *http.Client {
 		CheckRedirect: httpClient.CheckRedirect,
 	}
 }
-
-// RedactTransportError returns the text of a transport error with any URL
-// reduced to scheme and host, so a credential carried in the URL never
-// reaches a log line or an API response.
-func RedactTransportError(err error) string { return redactTransportError(err) }
-
-// ValidateEndpointURL checks a configured platform address the way the
-// channels do: http(s) only, a host, and no loopback or link-local literal.
-func ValidateEndpointURL(raw string) error { return validateHTTPURL(raw) }
 
 // AllowLocalTargets reports whether ARTEX_NOTIFY_ALLOW_LOCAL is set, the
 // explicit opt-in for local and test endpoints.

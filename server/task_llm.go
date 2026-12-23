@@ -86,7 +86,7 @@ func isTaskLLMChainExhausted(err error) bool {
 // network failure, or 5xx does not rotate providers; the response must explicitly
 // identify quota, credits, billing balance, or payment exhaustion.
 func isQuotaExhaustedError(err error) bool {
-	return err != nil && agent.IsQuotaExhaustedMessage(err.Error())
+	return err != nil && llmpolicy.IsQuotaExhaustedMessage(err.Error())
 }
 
 // Consecutive-failure escalation (ouroboros cost-tier take, #99): quota

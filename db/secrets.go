@@ -157,7 +157,7 @@ func deriveSubKey(key []byte, domain string) []byte {
 	return m.Sum(nil)
 }
 
-func newSecretBox(key []byte) (*secretBox, error) { // key: 32 bytes, see parseSecretKey
+func newSecretBox(key []byte) (*secretBox, error) { // key: 32 bytes, see ParseSecretKey
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, err
@@ -273,8 +273,8 @@ func openSecret(c secretColumn, v string) (string, error) {
 	return "", errNoSecretKey
 }
 
-// parseSecretKey accepts 32 bytes encoded as base64 or hex.
-func parseSecretKey(s string) ([]byte, error) {
+// ParseSecretKey accepts 32 bytes encoded as base64 or hex.
+func ParseSecretKey(s string) ([]byte, error) {
 	s = strings.TrimSpace(s)
 	if k, err := base64.StdEncoding.DecodeString(s); err == nil && len(k) == 32 {
 		return k, nil
@@ -348,7 +348,7 @@ func checkSecretColumn(ctx context.Context, conn *sql.Conn, box *secretBox, c se
 
 func loadSecretKey(ctx context.Context, conn *sql.Conn, keyDir string) ([]byte, error) {
 	if v := strings.TrimSpace(os.Getenv(secretKeyEnv)); v != "" {
-		k, err := parseSecretKey(v)
+		k, err := ParseSecretKey(v)
 		if err != nil {
 			return nil, fmt.Errorf("%s %w", secretKeyEnv, err)
 		}
@@ -368,7 +368,7 @@ func loadSecretKey(ctx context.Context, conn *sql.Conn, keyDir string) ([]byte, 
 				return nil, fmt.Errorf("chmod secret key: %w", err)
 			}
 		}
-		k, err := parseSecretKey(string(data))
+		k, err := ParseSecretKey(string(data))
 		if err != nil {
 			return nil, fmt.Errorf("secret key %s %w", path, err)
 		}
@@ -465,11 +465,6 @@ func backfillSecrets(ctx context.Context, conn *sql.Conn, box *secretBox) (int, 
 		}
 	}
 	return total, nil
-}
-
-// ParseSecretKey parses a 32-byte base64- or hex-encoded secret key.
-func ParseSecretKey(s string) ([]byte, error) {
-	return parseSecretKey(s)
 }
 
 // RotateSecretKey decrypts every sealed secret across all secretColumns with

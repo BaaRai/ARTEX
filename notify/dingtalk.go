@@ -45,7 +45,7 @@ func (dingTalkChannel) Validate(cfg map[string]any) error {
 	if hook == "" {
 		return errors.New("missing Webhook address")
 	}
-	if err := validateHTTPURL(hook); err != nil {
+	if err := ValidateEndpointURL(hook); err != nil {
 		return fmt.Errorf("invalid Webhook address: %w", err)
 	}
 	return nil
@@ -135,7 +135,7 @@ func dingTalkSignedURL(hook, secret string, now time.Time) (string, error) {
 	return u.String(), nil
 }
 
-// validateHTTPURL checks that the address is usable and the scheme is supported,
+// ValidateEndpointURL checks that the address is usable and the scheme is supported,
 // and applies an internal-network check to literal-IP targets.
 //
 // Two subtleties:
@@ -156,7 +156,7 @@ func dingTalkSignedURL(hook, secret string, now time.Time) (string, error) {
 // Restricting schemes is defensive: file:///gopher:// and friends would make
 // http.Client behave unexpectedly (already blocked by the scheme check, but
 // there is no reason to leave that surface open).
-func validateHTTPURL(raw string) error {
+func ValidateEndpointURL(raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return fmt.Errorf("address cannot be parsed (%s)", redactRequestTarget(raw))

@@ -115,7 +115,7 @@ func extractDeclared(toolName string, input []byte) targetList {
 		f := declaredFields(input)
 		out.scanCommand(f.Text)
 		out.scanCommand(f.Paste)
-		if decoded := decodeDeclaredHex(f.Hex); decoded != "" {
+		if decoded := DecodeShellHex(f.Hex); decoded != "" {
 			out.scanCommand(decoded)
 		}
 	default:
@@ -135,9 +135,7 @@ type declaredInput struct {
 
 // DecodeShellHex returns the bytes that the hex field of a shell_send call
 // types into the session, skipping the tokens that do not parse.
-func DecodeShellHex(hexArgs []string) string { return decodeDeclaredHex(hexArgs) }
-
-func decodeDeclaredHex(hexArgs []string) string {
+func DecodeShellHex(hexArgs []string) string {
 	if len(hexArgs) == 0 {
 		return ""
 	}

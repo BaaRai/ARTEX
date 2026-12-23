@@ -307,7 +307,7 @@ func (m *splitMerge) finish(dst *Surface) {
 	}
 	dst.Hosts = make([]HostRef, 0, len(m.hosts))
 	for host, srcs := range m.hosts {
-		dst.Hosts = append(dst.Hosts, HostRef{Host: host, ThirdParty: isThirdPartySDKHost(host), Sources: sortedKeys(srcs)})
+		dst.Hosts = append(dst.Hosts, HostRef{Host: host, ThirdParty: IsThirdPartySDKHost(host), Sources: sortedKeys(srcs)})
 	}
 	sort.Slice(dst.Hosts, func(i, j int) bool { return dst.Hosts[i].Host < dst.Hosts[j].Host })
 	dst.Secrets = make([]SecretRef, 0, len(m.secrets))

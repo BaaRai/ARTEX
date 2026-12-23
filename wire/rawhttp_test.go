@@ -169,13 +169,9 @@ func TestRaceHTTPLastByteMixedPOSTAndGET(t *testing.T) {
 	for range 2 {
 		seen = append(seen, string(<-got))
 	}
-	if !(contains(seen, wantPost) && contains(seen, wantGet)) {
+	if !(slices.Contains(seen, wantPost) && slices.Contains(seen, wantGet)) {
 		t.Fatalf("server received %q, want POST %q and GET %q", seen, wantPost, wantGet)
 	}
-}
-
-func contains(list []string, want string) bool {
-	return slices.Contains(list, want)
 }
 
 func TestRaceHTTPH2SinglePacket(t *testing.T) {

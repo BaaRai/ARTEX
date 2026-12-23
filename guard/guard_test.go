@@ -240,7 +240,7 @@ func TestDenyRuleReasonIsCapped(t *testing.T) {
 	if !block {
 		t.Fatal("the deny rule did not block")
 	}
-	limit := maxBlockReasonRunes + utf8.RuneCountInString(systemBlockMessage("")+" …(truncated)")
+	limit := maxBlockReasonRunes + utf8.RuneCountInString(BlockMessage("")+" …(truncated)")
 	if n := utf8.RuneCountInString(msg); n > limit {
 		t.Fatalf("message has %d runes, want at most %d", n, limit)
 	}
@@ -277,9 +277,9 @@ func TestShortBlockReasonUnchanged(t *testing.T) {
 			t.Errorf("capBlockReason changed a reason of %d runes", utf8.RuneCountInString(s))
 		}
 	}
-	if got, want := systemBlockMessage("Destructive command rejected"),
+	if got, want := BlockMessage("Destructive command rejected"),
 		"[ARTEX platform control, not target defense] This call was intercepted by the platform. Reason: Destructive command rejected. This operation is forbidden."; got != want {
-		t.Errorf("systemBlockMessage = %q, want %q", got, want)
+		t.Errorf("BlockMessage = %q, want %q", got, want)
 	}
 	res := intercept.TargetResult{Code: intercept.TargetDenied, Host: "app.example.com", Port: 443, Reason: "the request was denied"}
 	if got, want := TargetBlockMessage(res),

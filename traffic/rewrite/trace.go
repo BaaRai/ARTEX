@@ -65,7 +65,8 @@ type TraceLine struct {
 	After []byte
 }
 
-func sha256Hex(b []byte) string {
+// SHA256Hex returns the lowercase hex SHA-256 digest of b.
+func SHA256Hex(b []byte) string {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
@@ -98,7 +99,7 @@ func ruleSnapshot(r Rule) string {
 		switch {
 		case a.Sensitive:
 		case len(a.Value) > snapshotValueMax:
-			sa.ValueLen, sa.ValueSHA256 = len(a.Value), sha256Hex([]byte(a.Value))
+			sa.ValueLen, sa.ValueSHA256 = len(a.Value), SHA256Hex([]byte(a.Value))
 		default:
 			v := a.Value
 			sa.Value = &v

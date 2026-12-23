@@ -25,7 +25,7 @@ func TestManagementNetworkDefaultRefusal(t *testing.T) {
 	for _, local := range []string{"", "1"} {
 		t.Setenv(AllowLocalTargetsEnv, local)
 		for _, host := range []string{"100.64.0.42", "fd7a:115c:a1e0::42", "::ffff:100.64.0.42", "64:ff9b::6440:2a", "2002:6440:2a::1"} {
-			if err := validateHTTPURL("https://" + net.JoinHostPort(host, "443") + "/hook"); err == nil {
+			if err := ValidateEndpointURL("https://" + net.JoinHostPort(host, "443") + "/hook"); err == nil {
 				t.Errorf("local=%q allowed protected URL %s", local, host)
 			}
 			if err := blockInternalDial("tcp", net.JoinHostPort(host, "443"), nil); err == nil {
@@ -115,22 +115,22 @@ func TestManagementNetworkEndpointValidation(t *testing.T) {
 	t.Setenv(AllowLocalTargetsEnv, "")
 	t.Setenv("ARTEX_NOTIFY_PRIVATE_ENDPOINTS", "100.64.0.42:443,[fd7a:115c:a1e0::42]:8443,100.100.100.200:443,127.0.0.1:443,169.254.169.254:443")
 	for _, raw := range []string{"https://100.64.0.42/hook", "https://[::ffff:100.64.0.42]:443/hook", "https://[fd7a:115c:a1e0::42]:8443/hook"} {
-		if err := validateHTTPURL(raw); err != nil {
+		if err := ValidateEndpointURL(raw); err != nil {
 			t.Errorf("explicit endpoint %s refused: %v", raw, err)
 		}
 	}
 	for _, raw := range []string{"http://100.64.0.42/hook", "https://100.64.0.42:8443/hook", "https://100.64.0.43/hook", "https://[fd7a:115c:a1e0::42]/hook", "https://100.100.100.200/hook", "https://127.0.0.1/hook", "https://169.254.169.254/hook"} {
-		if err := validateHTTPURL(raw); err == nil {
+		if err := ValidateEndpointURL(raw); err == nil {
 			t.Errorf("endpoint %s unexpectedly allowed", raw)
 		}
 	}
 	for _, raw := range []string{"https://10.1.2.3/hook", "https://[fd00:1::42]/hook", "https://203.0.113.42/hook"} {
-		if err := validateHTTPURL(raw); err != nil {
+		if err := ValidateEndpointURL(raw); err != nil {
 			t.Errorf("unrelated endpoint refused: %v", err)
 		}
 	}
 	t.Setenv("ARTEX_NOTIFY_PRIVATE_ENDPOINTS", "100.64.0.42:443")
-	if err := validateHTTPURL("https://100.64.0.43/hook?token=fixture-secret"); err == nil || strings.Contains(err.Error(), "fixture-secret") {
+	if err := ValidateEndpointURL("https://100.64.0.43/hook?token=fixture-secret"); err == nil || strings.Contains(err.Error(), "fixture-secret") {
 		t.Fatalf("refusal should not expose credentials: %v", err)
 	}
 }
@@ -157,7 +157,7 @@ func TestManagementNetworkZonedDial(t *testing.T) {
 			}
 			// URL validation must classify the same literal before delivery.
 			raw := "http://[" + strings.ReplaceAll(tc.host, "%", "%25") + "]:25/"
-			if err := validateHTTPURL(raw); (err == nil) != tc.allowed {
+			if err := ValidateEndpointURL(raw); (err == nil) != tc.allowed {
 				t.Errorf("local=%q URL=%s: %v, want allowed %v", local, raw, err, tc.allowed)
 			}
 		}
@@ -188,7 +188,7 @@ func TestManagementNetworkZonedExceptions(t *testing.T) {
 			t.Errorf("exception %q, endpoint %q: %v, want allowed %v", tc.entry, endpoint, err, tc.allowed)
 		}
 		raw := "https://" + strings.ReplaceAll(endpoint, "%", "%25") + "/hook"
-		if err := validateHTTPURL(raw); (err == nil) != tc.allowed {
+		if err := ValidateEndpointURL(raw); (err == nil) != tc.allowed {
 			t.Errorf("exception %q, URL %q: %v, want allowed %v", tc.entry, raw, err, tc.allowed)
 		}
 	}

@@ -1085,7 +1085,7 @@ func extractShellCommandText(toolName string, input json.RawMessage, renderedTex
 		if f.Paste != "" {
 			parts = append(parts, f.Paste)
 		}
-		if decoded := decodeDeclaredHex(f.Hex); decoded != "" {
+		if decoded := DecodeShellHex(f.Hex); decoded != "" {
 			parts = append(parts, decoded)
 		}
 		if len(parts) > 0 {

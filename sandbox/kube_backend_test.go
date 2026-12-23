@@ -900,13 +900,9 @@ func TestKubeProbePolicyRefusalIsACommandFailure(t *testing.T) {
 	if execs != 1 {
 		t.Fatalf("probe ran %d times, want exactly one", execs)
 	}
-	if !containsString(first, "--landlock=required") {
+	if !slices.Contains(first, "--landlock=required") {
 		t.Fatalf("probe argv %q does not carry the configured mode", first)
 	}
-}
-
-func containsString(list []string, want string) bool {
-	return slices.Contains(list, want)
 }
 
 // TestKubeProbeFailsFastOnImageIncompatibility pins the image-level permanent

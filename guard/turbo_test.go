@@ -67,7 +67,7 @@ func TestTurboDenyRuleStillDenies(t *testing.T) {
 	ctx := g.turboCtx(time.Minute)
 
 	block, msg := pre(guard, ctx, "Bash", `{"command":"curl https://app.example.com/ # `+m+`-deny"}`)
-	if !block || msg != systemBlockMessage("deny by the guard test") {
+	if !block || msg != BlockMessage("deny by the guard test") {
 		t.Fatalf("deny under turbo: block=%v msg=%q", block, msg)
 	}
 	rows := g.rows()

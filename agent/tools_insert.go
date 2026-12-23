@@ -12,6 +12,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/enrich"
+	"github.com/Autumn-27/artex/intercept"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -596,7 +597,7 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 					errs[strconv.Itoa(i)] = e.Value + " is this task's own sandbox egress proxy, not a target"
 					continue
 				}
-				if isADBEndpoint(e.Value) {
+				if intercept.IsADBEndpoint(e.Value) {
 					errs[strconv.Itoa(i)] = e.Value + " is a configured ADB platform endpoint, not a target"
 					continue
 				}

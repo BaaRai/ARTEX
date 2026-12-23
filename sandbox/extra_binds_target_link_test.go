@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"testing"
 )
@@ -23,7 +24,7 @@ func TestBuildExtraBindPolicyConcurrentTasks(t *testing.T) {
 		wg.Go(func() {
 			p := b.buildExtraBindPolicy(context.Background())
 			for _, want := range []string{"/opt/artex/data/tasks", "/opt/artex/data/egress-audit", "/opt/artex/keys"} {
-				if !pathInSlice(p.refusedHostRoots, want) {
+				if !slices.Contains(p.refusedHostRoots, want) {
 					t.Errorf("refused host roots %v miss %s", p.refusedHostRoots, want)
 				}
 			}

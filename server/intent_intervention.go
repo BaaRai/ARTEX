@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
+	pgdb "github.com/Autumn-27/artex/db"
 )
 
 const maxWorkerMessageBytes = 64 << 10
@@ -89,7 +90,7 @@ func (s *Server) sendWorkerMessage(w http.ResponseWriter, r *http.Request) {
 	case lifecycle.Queued:
 		writeErr(w, http.StatusConflict, "A queued task cannot receive Worker messages")
 		return
-	case isTerminalStatus(lifecycle.Status):
+	case pgdb.IsTerminal(lifecycle.Status):
 		writeErr(w, http.StatusConflict, "A terminal task cannot receive Worker messages")
 		return
 	case s.engine.isSettling(t.ID):

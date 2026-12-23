@@ -757,7 +757,7 @@ func checkExecutorEnv(t *testing.T, path, out, home string, want ...string) {
 	t.Helper()
 	got := envNames(out)
 	for k := range got {
-		if !executorEnvAllowed(k) && !strings.HasPrefix(k, "TOOL_") && k != "PWD" && k != "SHLVL" && k != "_" && k != "OLDPWD" && !slicesContains(want, k) {
+		if !executorEnvAllowed(k) && !strings.HasPrefix(k, "TOOL_") && k != "PWD" && k != "SHLVL" && k != "_" && k != "OLDPWD" && !slices.Contains(want, k) {
 			t.Errorf("%s: %s crossed to the executor", path, k)
 		}
 	}
@@ -774,10 +774,6 @@ func checkExecutorEnv(t *testing.T, path, out, home string, want ...string) {
 			t.Errorf("%s: %s missing from the executor environment:\n%s", path, k, out)
 		}
 	}
-}
-
-func slicesContains(s []string, v string) bool {
-	return slices.Contains(s, v)
 }
 
 // Each executor path starts its process with the allowlisted environment: a

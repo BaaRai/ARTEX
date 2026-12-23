@@ -49,7 +49,7 @@ func TestTitleWithoutSeverityHasNoEmptyBrackets(t *testing.T) {
 		if got := markdownTitle(single); got != c.wantTitle {
 			t.Errorf("sev %q: markdownTitle = %q, want %q", c.sev, got, c.wantTitle)
 		}
-		if got := htmlTitle(single); got != c.wantTitle {
+		if got := markdownTitle(single); got != c.wantTitle {
 			t.Errorf("sev %q: email subject = %q, want %q", c.sev, got, c.wantTitle)
 		}
 

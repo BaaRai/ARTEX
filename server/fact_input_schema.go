@@ -57,7 +57,7 @@ func (s *Server) refreshRecordFactContract() {
 	desc := row.Description
 	switch {
 	case desc == seed.Desc:
-	case sliceHas(legacyTool, desc):
+	case slices.Contains(legacyTool, desc):
 		desc = seed.Desc
 	default:
 		log.Printf("[facts] record_fact description does not match a known default (operator edit or an older release); the facts-only schema is published anyway, review the text in the tool catalog")
@@ -70,7 +70,7 @@ func (s *Server) refreshRecordFactContract() {
 	repaired := agent.RepairRecordFactSchema(schema)
 	facts := repaired["properties"].(map[string]any)["facts"].(map[string]any)
 	canonFacts := seed.Schema["properties"].(map[string]any)["facts"].(map[string]any)
-	if d, ok := facts["description"].(string); ok && sliceHas(legacyFacts, d) {
+	if d, ok := facts["description"].(string); ok && slices.Contains(legacyFacts, d) {
 		facts["description"] = canonFacts["description"]
 	}
 	items := facts["items"].(map[string]any)["properties"].(map[string]any)
@@ -94,10 +94,6 @@ WHERE key='record_fact' AND system AND kind='builtin'
 	}
 	done()
 	log.Printf("[facts] record_fact now publishes the current contract texts (one-time)")
-}
-
-func sliceHas(list []string, s string) bool {
-	return slices.Contains(list, s)
 }
 
 func (s *Server) seedFactInputSchema() {

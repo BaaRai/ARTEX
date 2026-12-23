@@ -412,7 +412,7 @@ func parseAPKFile(apkPath string, allowArchive bool) (*Surface, error) {
 	for host, srcs := range hostSources {
 		s.Hosts = append(s.Hosts, HostRef{
 			Host:       host,
-			ThirdParty: isThirdPartySDKHost(host),
+			ThirdParty: IsThirdPartySDKHost(host),
 			Sources:    sortedKeys(srcs),
 		})
 	}
@@ -706,10 +706,6 @@ var thirdPartySDKSuffixes = []string{
 // IsThirdPartySDKHost reports whether host belongs to a known third-party SDK
 // or telemetry domain that should be kept as intel rather than an owned asset.
 func IsThirdPartySDKHost(host string) bool {
-	return isThirdPartySDKHost(host)
-}
-
-func isThirdPartySDKHost(host string) bool {
 	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
 	for _, sfx := range thirdPartySDKSuffixes {
 		if h == sfx || strings.HasSuffix(h, "."+sfx) {

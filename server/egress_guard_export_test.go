@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -181,7 +182,7 @@ func TestEgressGuardExportMatchesSandboxPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExportEgressGuardScope after revoke: %v", err)
 	}
-	if scopeHas(got.Domains, opDom) {
+	if slices.Contains(got.Domains, opDom) {
 		t.Fatalf("revoked scope still exported: %v", got.Domains)
 	}
 }
@@ -211,10 +212,10 @@ func TestEgressGuardExportDefaultsToNonTerminalTasks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExportEgressGuardScope: %v", err)
 	}
-	if !scopeHas(got.Domains, liveDom) {
+	if !slices.Contains(got.Domains, liveDom) {
 		t.Fatalf("running task scope missing: %v", got.Domains)
 	}
-	if scopeHas(got.Domains, doneDom) {
+	if slices.Contains(got.Domains, doneDom) {
 		t.Fatalf("finished task scope exported by default: %v", got.Domains)
 	}
 

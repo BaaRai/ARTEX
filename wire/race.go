@@ -128,10 +128,6 @@ type RaceHTTPResult struct {
 // ExpandRaceRequests resolves the requests/single shortcut into the exact
 // 2..32 requests RaceHTTP will send.
 func ExpandRaceRequests(req RaceHTTPRequest) ([]RawHTTPRequest, error) {
-	return expandRaceRequests(req)
-}
-
-func expandRaceRequests(req RaceHTTPRequest) ([]RawHTTPRequest, error) {
 	if len(req.Requests) > 0 && req.Single != nil {
 		return nil, errors.New("race requests: pass either requests or single, not both")
 	}
@@ -164,7 +160,7 @@ func expandRaceRequests(req RaceHTTPRequest) ([]RawHTTPRequest, error) {
 // h2_single_packet all requests share one TLS/HTTP2 connection; initial frames
 // carry no END_STREAM and all final END_STREAM frames are written in one Write.
 func RaceHTTP(ctx context.Context, req RaceHTTPRequest, dial DialContext) (RaceHTTPResult, error) {
-	requests, err := expandRaceRequests(req)
+	requests, err := ExpandRaceRequests(req)
 	if err != nil {
 		return RaceHTTPResult{}, err
 	}

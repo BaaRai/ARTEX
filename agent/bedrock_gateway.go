@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream"
 	"golang.org/x/net/http/httpguts"
 )
@@ -159,7 +160,7 @@ func (t *bedrockGatewayTransport) RoundTrip(req *http.Request) (*http.Response, 
 		quotaExhausted := false
 		if resp.StatusCode == http.StatusTooManyRequests {
 			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-			quotaExhausted = IsQuotaExhaustedMessage(string(raw))
+			quotaExhausted = llmpolicy.IsQuotaExhaustedMessage(string(raw))
 		}
 		_ = resp.Body.Close()
 		message := fmt.Sprintf("Bedrock gateway returned HTTP %d", resp.StatusCode)

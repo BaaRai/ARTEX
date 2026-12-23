@@ -203,7 +203,7 @@ func (x *run) hash(b []byte, secret bool) string {
 	if secret {
 		return x.set.fingerprint(b)
 	}
-	return sha256Hex(b)
+	return SHA256Hex(b)
 }
 
 func (x *run) ineligible(r *compiledRule) string {
@@ -211,7 +211,7 @@ func (x *run) ineligible(r *compiledRule) string {
 		if x.in.Stream {
 			return ReasonStream
 		}
-		if x.st.req.Method == http.MethodHead || !bodyAllowedForStatus(x.st.resp.Status) {
+		if x.st.req.Method == http.MethodHead || !BodyAllowedForStatus(x.st.resp.Status) {
 			return ReasonNoBodyAllowed
 		}
 		if reason := x.bodyIneligible(x.st.resp.Header, x.st.resp.Body); reason != "" {
@@ -342,7 +342,7 @@ func (w *work) exec(a *compiledAction) string {
 		if after == before {
 			return ""
 		}
-		pq, ok := parsePathQuery(after) // checked again here: the result depends on the request
+		pq, ok := ParsePathQuery(after) // checked again here: the result depends on the request
 		if !ok {
 			return ErrClassInvalidURL
 		}

@@ -18,6 +18,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	pgdb "github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/jackc/pgx/v5"
 )
@@ -206,7 +207,7 @@ func TestClearTaskTimeoutHTTPHandler(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("deadline coordinator did not exit after timeout removal")
 	}
-	if got := m.TaskStatus(task.ID); isTerminalStatus(got) {
+	if got := m.TaskStatus(task.ID); pgdb.IsTerminal(got) {
 		t.Fatalf("task settled as %q after timeout removal", got)
 	}
 
@@ -436,7 +437,7 @@ func TestTaskTimeoutClearDuringSettle(t *testing.T) {
 		if s.engine.isSettling(task.ID) {
 			t.Fatal("task entered settling after DELETE won")
 		}
-		if got := m.TaskStatus(task.ID); isTerminalStatus(got) {
+		if got := m.TaskStatus(task.ID); pgdb.IsTerminal(got) {
 			t.Fatalf("task became terminal (%q) after DELETE won", got)
 		}
 		taskIDNum, _ := strconv.ParseInt(task.ID, 10, 64)
