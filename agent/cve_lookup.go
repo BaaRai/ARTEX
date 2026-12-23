@@ -237,6 +237,20 @@ func (c *cveLookupClient) lookupVia(ctx context.Context, rawID, proxy, caCert st
 			if code, blocked := intercept.IsTargetBlocked(err); blocked {
 				return nil, fmt.Errorf("CVE lookup blocked by task target policy (%s): %s", code, err.Error())
 			}
+			// An egress proxy can reject CONNECT after the Proxy hook ran. Its
+			// response body is hidden by net/http, so re-check current task policy
+			// only for a CONNECT 403 and classify it only when that policy now denies
+			// the fixed origin. Other proxy failures remain ordinary upstream errors.
+			if SandboxRequired() && strings.Contains(err.Error(), "proxyconnect tcp") && strings.Contains(err.Error(), "403 Forbidden") {
+				if policy := SandboxEgressPolicy(request.Context()); policy != nil {
+					if policyErr := policy.CheckURL(request.Context(), requestURL); policyErr != nil {
+						if errors.Is(policyErr, sandbox.ErrEgressDNS) {
+							return nil, errors.New("CVE lookup could not resolve the CISA Vulnrichment host")
+						}
+						return nil, fmt.Errorf("CVE lookup blocked by task sandbox egress policy: %w", policyErr)
+					}
+				}
+			}
 			if strings.Contains(err.Error(), "sandbox cve_lookup blocked") {
 				return nil, fmt.Errorf("CVE lookup blocked by task sandbox egress policy: %s", err.Error())
 			}
@@ -300,7 +314,7 @@ func cveLookupTool(client *cveLookupClient) actool.CoreTool {
 }
 
 func cveLookupToolVia(client *cveLookupClient, proxy, caCert string) actool.CoreTool {
-	return readTool("cve_lookup", "Look up one exact CVE ID in CISA Vulnrichment. Fetches only the requested public CVE record over HTTPS and caches successful results locally for 15 minutes. Outbound access follows the task's target and network policies. It does not send target hosts, URLs, IP addresses, or asset data. Results are reference material, not proof that a target is affected.", obj(map[string]any{
+	return readTool("cve_lookup", "Look up one exact CVE ID in CISA Vulnrichment. Fetches only the requested public CVE record over HTTPS and caches successful results locally for 15 minutes. The upstream HTTP request has a five-second timeout after task target and sandbox authorization checks; approval waits use their task policy bounds. Outbound access follows the task's target and network policies. It does not send target hosts, URLs, IP addresses, or asset data. Results are reference material, not proof that a target is affected.", obj(map[string]any{
 		"cve_id": str("exact CVE identifier, for example CVE-2025-1234"),
 	}, "cve_id"), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 		var input struct {
