@@ -351,6 +351,10 @@ func (a *Asset) interceptCandidates() (domains, ips, urls []string) {
 	}
 	add(&ips, a.IP)
 	add(&urls, a.URL)
+	// Stored URLs drop an explicit default port (:80 for http, :443 for
+	// https), but exact-URL rules may still spell it out, and legacy rows may
+	// still carry it. Offer the other spelling too, so a rule matches either.
+	add(&urls, defaultPortURLVariant(a.URL))
 	if a.URL != "" {
 		if u, err := url.Parse(a.URL); err == nil {
 			if h := u.Hostname(); h != "" {
@@ -475,4 +479,42 @@ func (s *AssetStore) CheckAssetsIntercept(taskID int64, ids []int64) ([]AssetInt
 		}
 	}
 	return hits, nil
+}
+
+// defaultPortURLVariant returns raw with its default port toggled: an http or
+// https URL without a port gets the scheme's default port added, and one with
+// the default port gets it removed. It returns "" for anything else.
+func defaultPortURLVariant(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	def := ""
+	switch strings.ToLower(u.Scheme) {
+	case "http":
+		def = "80"
+	case "https":
+		def = "443"
+	default:
+		return ""
+	}
+	host := u.Hostname()
+	switch u.Port() {
+	case "":
+		u.Host = net.JoinHostPort(host, def)
+	case def:
+		if strings.Contains(host, ":") {
+			u.Host = "[" + host + "]"
+		} else {
+			u.Host = host
+		}
+	default:
+		return ""
+	}
+	u.User = nil
+	return u.String()
 }
