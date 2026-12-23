@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
+import stat
 import struct
 import sys
 from typing import Any
@@ -32,6 +34,8 @@ STATE_MAP = {
     ord("i"): "INHERIT",
 }
 
+MAX_WIRE_SLOTS = 64
+MAX_WIRE_BYTES = 2 + MAX_WIRE_SLOTS
 CHUNK_SIZE = 4 * 1024 * 1024
 CHUNK_OVERLAP = 128
 DEFAULT_MAX_BYTES = 1024 * 1024 * 1024  # 1 GiB
@@ -44,9 +48,11 @@ MAX_WALK_DEPTH = 6
 MIN_BIN_FALLBACK_BYTES = 20 * 1024 * 1024
 
 RE_ELECTRON_UA = re.compile(
-    rb"Chrome/\d{1,3}\.\d+\.\d+\.\d+\s+Electron/(\d{1,3}\.\d{1,3}\.\d{1,3})"
+    rb"Chrome/\d{1,3}\.\d+\.\d+\.\d+\s+Electron/(\d{1,3}\.\d{1,3}\.\d{1,3})(?![0-9A-Za-z.\-+])"
 )
-RE_ELECTRON_VER = re.compile(rb"Electron/(\d{1,3}\.\d{1,3}\.\d{1,3})")
+RE_ELECTRON_VER = re.compile(
+    rb"Electron/(\d{1,3}\.\d{1,3}\.\d{1,3})(?![0-9A-Za-z.\-+])"
+)
 
 CVE_2026_70597_FIXED = {
     39: (39, 8, 8),
@@ -72,13 +78,17 @@ def parse_semver(version: str) -> tuple[int, int, int] | None:
     return (maj, minor, patch)
 
 
-def detect_electron_version(buf: bytes) -> tuple[str, bool]:
-    m = RE_ELECTRON_UA.search(buf)
-    if m:
+def detect_electron_version(buf: bytes, *, is_eof: bool = True) -> tuple[str, bool]:
+    """Return (version, from_ua). Defers matches touching an unfinished chunk boundary."""
+    for m in RE_ELECTRON_UA.finditer(buf):
+        if not is_eof and m.end() == len(buf):
+            continue
         ver = m.group(1).decode("ascii", errors="ignore")
         if parse_semver(ver) is not None:
             return ver, True
     for m in RE_ELECTRON_VER.finditer(buf):
+        if not is_eof and m.end() == len(buf):
+            continue
         ver = m.group(1).decode("ascii", errors="ignore")
         if parse_semver(ver) is not None:
             return ver, False
@@ -90,15 +100,18 @@ def decode_wire(after: bytes) -> dict[str, Any] | None:
         return None
     wire_version = after[0]
     wire_len = after[1]
-    if wire_version != 1 or wire_len <= 0 or wire_len > 64:
+    if wire_version != 1 or wire_len <= 0 or wire_len > MAX_WIRE_SLOTS:
         return None
     if len(after) < 2 + wire_len:
         return None
     fuses: list[dict[str, Any]] = []
     by_name: dict[str, str] = {}
+    all_known = True
     for idx in range(wire_len):
         raw = after[2 + idx]
         state = STATE_MAP.get(raw, "UNKNOWN")
+        if state == "UNKNOWN":
+            all_known = False
         name = FUSE_V1_NAMES[idx] if idx < len(FUSE_V1_NAMES) else f"Fuse_{idx}"
         fuses.append(
             {
@@ -114,6 +127,7 @@ def decode_wire(after: bytes) -> dict[str, Any] | None:
         "wire_length": wire_len,
         "fuses": fuses,
         "by_name": by_name,
+        "all_states_known": all_known,
     }
 
 
@@ -132,7 +146,9 @@ def _detect_binary_format(head: bytes, path: str) -> str:
     ):
         return "macho"
     norm = path.replace("\\", "/")
-    if norm.endswith(".app/Contents/Frameworks/Electron Framework.framework/Electron Framework"):
+    if norm.endswith(
+        ".app/Contents/Frameworks/Electron Framework.framework/Electron Framework"
+    ):
         return "macho"
     return "unknown"
 
@@ -143,13 +159,18 @@ def scan_binary(
     chunk_size: int = CHUNK_SIZE,
     max_bytes: int = DEFAULT_MAX_BYTES,
 ) -> dict[str, Any]:
-    size = os.path.getsize(path)
+    st = os.stat(path)
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"target is not a regular file: {path}")
+    size = st.st_size
     if size > max_bytes:
         raise ValueError(f"binary exceeds max_bytes ({size} > {max_bytes}): {path}")
 
-    found = False
+    found_valid = False
     offset = 0
     decoded: dict[str, Any] | None = None
+    fallback_offset = 0
+    fallback_decoded: dict[str, Any] | None = None
     electron_version = ""
     ver_from_ua = False
     bin_format = "unknown"
@@ -157,44 +178,53 @@ def scan_binary(
     carry = b""
 
     with open(path, "rb") as fh:
-        while True:
-            chunk = fh.read(chunk_size)
-            if not chunk:
-                break
+        pending = fh.read(chunk_size)
+        while pending:
+            nxt = fh.read(chunk_size)
+            is_eof = len(nxt) == 0
+            chunk = pending
+            pending = nxt
+
             if base_offset == 0 and not carry:
                 bin_format = _detect_binary_format(chunk[:8], path)
             window = carry + chunk
             window_start = base_offset - len(carry)
 
-            if not found:
+            if not found_valid:
                 pos = 0
                 while True:
                     idx = window.find(SENTINEL, pos)
                     if idx < 0:
                         break
-                    after = window[idx + len(SENTINEL) :]
-                    cand = decode_wire(after)
+                    start = idx + len(SENTINEL)
+                    cand_slice = window[start : start + MAX_WIRE_BYTES]
+                    cand = decode_wire(cand_slice)
                     if cand is not None:
-                        found = True
-                        offset = window_start + idx
-                        decoded = cand
-                        break
+                        if cand["all_states_known"]:
+                            found_valid = True
+                            offset = window_start + idx
+                            decoded = cand
+                            break
+                        if fallback_decoded is None:
+                            fallback_offset = window_start + idx
+                            fallback_decoded = cand
                     pos = idx + 1
 
             if not ver_from_ua:
-                ver, is_ua = detect_electron_version(window)
+                ver, is_ua = detect_electron_version(window, is_eof=is_eof)
                 if ver and (is_ua or not electron_version):
                     electron_version = ver
                     ver_from_ua = is_ua
 
-            if found and ver_from_ua:
+            if found_valid and ver_from_ua:
                 break
 
             base_offset += len(chunk)
-            if len(window) > CHUNK_OVERLAP:
-                carry = window[-CHUNK_OVERLAP:]
-            else:
-                carry = window
+            carry = window[-CHUNK_OVERLAP:] if len(window) > CHUNK_OVERLAP else window
+
+    final_decoded = decoded if found_valid else fallback_decoded
+    final_offset = offset if found_valid else fallback_offset
+    found = final_decoded is not None
 
     result: dict[str, Any] = {
         "path": path,
@@ -204,14 +234,13 @@ def scan_binary(
         "electron_version": electron_version,
         "version_from_ua": ver_from_ua,
     }
-    if found and decoded is not None:
-        result["offset"] = offset
-        result.update(decoded)
+    if found and final_decoded is not None:
+        result["offset"] = final_offset
+        result.update(final_decoded)
     return result
 
 
 def is_cve_2026_70597_affected(version: str, bin_format: str) -> bool | None:
-    """Return True/False for macOS Mach-O binaries with a parsed version, else None."""
     if bin_format != "macho" or not version:
         return None
     parsed = parse_semver(version)
@@ -222,8 +251,7 @@ def is_cve_2026_70597_affected(version: str, bin_format: str) -> bool | None:
         return False
     if maj < 39:
         return True
-    fixed = CVE_2026_70597_FIXED[maj]
-    return parsed < fixed
+    return parsed < CVE_2026_70597_FIXED[maj]
 
 
 def _walk_asar_files(
@@ -264,6 +292,18 @@ def _walk_asar_files(
     return pkg_meta
 
 
+def _safe_nonneg_int(val: Any) -> int | None:
+    if isinstance(val, bool):
+        return None
+    if isinstance(val, float) and not math.isfinite(val):
+        return None
+    try:
+        n = int(val) if isinstance(val, (int, float)) else int(str(val))
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return n if n >= 0 else None
+
+
 def inspect_asar(path: str) -> dict[str, Any]:
     file_size = os.path.getsize(path)
     out: dict[str, Any] = {
@@ -276,10 +316,12 @@ def inspect_asar(path: str) -> dict[str, Any]:
         "app_name": "",
         "app_version": "",
         "unpacked_sibling_dir": False,
+        "unpacked_sibling_is_symlink": False,
     }
     sibling_app = os.path.join(os.path.dirname(path), "app")
-    if os.path.isdir(sibling_app) and not os.path.islink(sibling_app):
+    if os.path.isdir(sibling_app):
         out["unpacked_sibling_dir"] = True
+        out["unpacked_sibling_is_symlink"] = os.path.islink(sibling_app)
 
     if file_size < 16:
         out["error"] = "file smaller than ASAR pickle header (16 bytes)"
@@ -296,7 +338,11 @@ def inspect_asar(path: str) -> dict[str, Any]:
         if hdr_buf_size > MAX_ASAR_HEADER_BYTES or json_len > MAX_ASAR_HEADER_BYTES:
             out["error"] = f"ASAR header exceeds cap ({MAX_ASAR_HEADER_BYTES} bytes)"
             return out
-        if hdr_obj_size < 4 or json_len > hdr_obj_size - 4 or hdr_obj_size > hdr_buf_size:
+        if (
+            hdr_obj_size < 4
+            or json_len > hdr_obj_size - 4
+            or hdr_obj_size + 4 > hdr_buf_size
+        ):
             out["error"] = "inconsistent ASAR pickle header sizes"
             return out
         data_offset = 8 + hdr_buf_size
@@ -311,7 +357,7 @@ def inspect_asar(path: str) -> dict[str, Any]:
 
         try:
             header = json.loads(raw_json.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
             out["error"] = f"invalid ASAR header JSON: {exc}"
             return out
 
@@ -338,13 +384,13 @@ def inspect_asar(path: str) -> dict[str, Any]:
         out["sample_entries"] = sample_entries
 
         if pkg_meta is not None and not pkg_meta.get("unpacked"):
-            try:
-                rel_off = int(str(pkg_meta["offset"]))
-                pkg_size = int(pkg_meta["size"])
-            except (TypeError, ValueError):
-                rel_off = -1
-                pkg_size = -1
-            if 0 <= rel_off and 0 <= pkg_size <= MAX_PACKAGE_JSON_BYTES:
+            rel_off = _safe_nonneg_int(pkg_meta.get("offset"))
+            pkg_size = _safe_nonneg_int(pkg_meta.get("size"))
+            if (
+                rel_off is not None
+                and pkg_size is not None
+                and pkg_size <= MAX_PACKAGE_JSON_BYTES
+            ):
                 abs_off = data_offset + rel_off
                 if abs_off + pkg_size <= file_size:
                     fh.seek(abs_off)
@@ -360,13 +406,20 @@ def inspect_asar(path: str) -> dict[str, Any]:
                                 val = pkg.get(src)
                                 if isinstance(val, str):
                                     out[dst] = val[:256]
-                    except (UnicodeDecodeError, json.JSONDecodeError):
+                    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
                         pass
 
     return out
 
 
 def _is_candidate_binary(path: str, size: int) -> bool:
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if not stat.S_ISREG(st.st_mode):
+        return False
+
     norm = path.replace("\\", "/")
     base = os.path.basename(norm)
     lower = base.lower()
@@ -382,8 +435,6 @@ def _is_candidate_binary(path: str, size: int) -> bool:
     if lower.endswith(".bin") and size >= MIN_BIN_FALLBACK_BYTES:
         return True
     if "." in base and not base.startswith("com.") and not lower.endswith(".bin"):
-        # Skip .so/.dll/.js/.json/.pak/.dat etc. while allowing reverse-DNS binaries
-        # like com.Mattermost.Desktop.
         return False
     if size < 1024 * 1024:
         return False
@@ -400,6 +451,15 @@ def _is_candidate_binary(path: str, size: int) -> bool:
         b"\xca\xfe\xba\xbe",
         b"\xbe\xba\xfe\xca",
     )
+
+
+def _bundle_root(path: str) -> str | None:
+    norm = os.path.normpath(path)
+    parts = norm.split(os.sep)
+    for idx, part in enumerate(parts):
+        if part.endswith(".app"):
+            return os.sep.join(parts[: idx + 1]) or os.sep
+    return None
 
 
 def discover_targets(root: str) -> tuple[list[str], list[str]]:
@@ -438,13 +498,14 @@ def discover_targets(root: str) -> tuple[list[str], list[str]]:
             if len(binaries) >= MAX_DISCOVERED_BINARIES:
                 continue
             try:
-                size = os.path.getsize(fpath)
+                st = os.lstat(fpath)
             except OSError:
                 continue
-            if _is_candidate_binary(fpath, size):
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            if _is_candidate_binary(fpath, st.st_size):
                 binaries.append(fpath)
 
-    # Prefer framework binaries on macOS over stub executables when present.
     frameworks = [
         b
         for b in binaries
@@ -457,15 +518,66 @@ def discover_targets(root: str) -> tuple[list[str], list[str]]:
     return binaries, asars
 
 
+def _append_cve_check(checks: list[dict[str, str]], rep: dict[str, Any]) -> None:
+    affected = is_cve_2026_70597_affected(
+        rep.get("electron_version", ""), rep.get("format", "")
+    )
+    target = rep["path"]
+    if affected is True:
+        checks.append(
+            {
+                "id": "runtime.CVE-2026-70597",
+                "status": "WARN",
+                "target": target,
+                "detail": (
+                    f"Extracted macOS Electron string {rep['electron_version']} is below "
+                    "patched 39.8.8 / 40.9.0 / 41.2.1 (CVE-2026-70597)."
+                ),
+            }
+        )
+    elif affected is False:
+        checks.append(
+            {
+                "id": "runtime.CVE-2026-70597",
+                "status": "INFO",
+                "target": target,
+                "detail": (
+                    f"Extracted macOS Electron string {rep['electron_version']} meets or "
+                    "exceeds CVE-2026-70597 patched thresholds; verify actual build metadata."
+                ),
+            }
+        )
+
+
 def evaluate_checks(
     binary_reports: list[dict[str, Any]], asar_reports: list[dict[str, Any]]
 ) -> list[dict[str, str]]:
     checks: list[dict[str, str]] = []
     for rep in binary_reports:
-        if not rep.get("found"):
-            continue
-        by_name = rep.get("by_name", {})
         target = rep["path"]
+        _append_cve_check(checks, rep)
+        if not rep.get("found"):
+            if rep.get("electron_version"):
+                checks.append(
+                    {
+                        "id": "fuse.wire",
+                        "status": "INFO",
+                        "target": target,
+                        "detail": "V1 fuse wire not decoded; fuse checks were not evaluated.",
+                    }
+                )
+            continue
+
+        by_name = rep.get("by_name", {})
+        if not rep.get("all_states_known", True):
+            checks.append(
+                {
+                    "id": "fuse.wire_unknown_states",
+                    "status": "INFO",
+                    "target": target,
+                    "detail": "Decoded fuse wire contains unrecognized state bytes.",
+                }
+            )
 
         for fuse_name, sev, reason in (
             (
@@ -530,36 +642,18 @@ def evaluate_checks(
                 }
             )
 
-        affected = is_cve_2026_70597_affected(
-            rep.get("electron_version", ""), rep.get("format", "")
-        )
-        if affected is True:
-            checks.append(
-                {
-                    "id": "runtime.CVE-2026-70597",
-                    "status": "WARN",
-                    "target": target,
-                    "detail": (
-                        f"macOS Electron {rep['electron_version']} is below patched "
-                        "39.8.8 / 40.9.0 / 41.2.1 (CVE-2026-70597)."
-                    ),
-                }
-            )
-        elif affected is False:
-            checks.append(
-                {
-                    "id": "runtime.CVE-2026-70597",
-                    "status": "PASS",
-                    "target": target,
-                    "detail": (
-                        f"macOS Electron {rep['electron_version']} meets or exceeds "
-                        "CVE-2026-70597 patched versions."
-                    ),
-                }
-            )
-
     for arep in asar_reports:
         target = arep["path"]
+        if arep.get("unpacked_sibling_dir"):
+            sym_note = " (via symlink)" if arep.get("unpacked_sibling_is_symlink") else ""
+            checks.append(
+                {
+                    "id": "asar.unpacked_sibling_app_dir",
+                    "status": "WARN",
+                    "target": target,
+                    "detail": f"An unpacked sibling app/ directory sits beside app.asar{sym_note}.",
+                }
+            )
         if not arep.get("valid_header"):
             checks.append(
                 {
@@ -582,15 +676,6 @@ def evaluate_checks(
                     ),
                 }
             )
-        if arep.get("unpacked_sibling_dir"):
-            checks.append(
-                {
-                    "id": "asar.unpacked_sibling_app_dir",
-                    "status": "WARN",
-                    "target": target,
-                    "detail": "An unpacked sibling app/ directory sits beside app.asar.",
-                }
-            )
     return checks
 
 
@@ -599,16 +684,19 @@ def scan_target(target: str, *, max_bytes: int = DEFAULT_MAX_BYTES) -> dict[str,
         raise FileNotFoundError(f"target not found: {target}")
     binaries, asars = discover_targets(target)
     binary_reports: list[dict[str, Any]] = []
+    seen_bundles: set[str] = set()
     for bpath in binaries:
+        broot = _bundle_root(bpath)
+        dedup_key = broot if broot is not None else os.path.dirname(os.path.normpath(bpath))
+        if os.path.isdir(target) and dedup_key in seen_bundles:
+            continue
         try:
             rep = scan_binary(bpath, max_bytes=max_bytes)
         except (OSError, ValueError) as exc:
             rep = {"path": bpath, "found": False, "error": str(exc)}
         binary_reports.append(rep)
-        # Stop after the first binary carrying a fuse wire inside a directory scan
-        # to avoid double-reporting duplicate stubs in the same app bundle.
         if os.path.isdir(target) and rep.get("found"):
-            break
+            seen_bundles.add(dedup_key)
 
     asar_reports = [inspect_asar(apath) for apath in asars]
     checks = evaluate_checks(binary_reports, asar_reports)
@@ -631,7 +719,7 @@ def main(argv: list[str] | None = None) -> int:
         "--max-bytes",
         type=int,
         default=DEFAULT_MAX_BYTES,
-        help="Maximum binary size to scan in bytes (default: 1 GiB)",
+        help="Maximum binary size to scan in bytes (default: 1 GiB; does not limit ASAR size)",
     )
     args = parser.parse_args(argv)
     if args.max_bytes <= 0:
