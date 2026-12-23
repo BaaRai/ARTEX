@@ -302,6 +302,7 @@ VALUES ($1,$2,'queued',0,'','[]',$3,$4,$5,$6,$7,$8,$9,$10,$11,now())
 	 phase=CASE WHEN task_archives.state IN ('archive_failed') THEN 'queued' ELSE task_archives.phase END,
 	 progress=CASE WHEN task_archives.state IN ('archive_failed') THEN 0 ELSE task_archives.progress END,
 	 error=CASE WHEN task_archives.state IN ('archive_failed') THEN '' ELSE task_archives.error END,
+	 warnings=CASE WHEN task_archives.state IN ('archive_failed') THEN '[]'::jsonb ELSE task_archives.warnings END,
 	 format_version=CASE WHEN task_archives.state IN ('archive_failed') THEN EXCLUDED.format_version ELSE task_archives.format_version END,
 	 requested_at=CASE WHEN task_archives.state IN ('archive_failed') THEN now() ELSE task_archives.requested_at END`,
 		taskID, ArchiveQueued, TaskArchiveFormatVersion, name, description, goal, status,
@@ -321,7 +322,7 @@ VALUES ($1,$2,'queued',0,'','[]',$3,$4,$5,$6,$7,$8,$9,$10,$11,now())
 
 func (d *DB) QueueTaskArchiveRestore(id int64) (*TaskArchive, error) {
 	item, err := scanTaskArchive(d.QueryRow(`UPDATE task_archives
-SET state=$2, phase='queued', progress=0, error='', requested_at=now()
+SET state=$2, phase='queued', progress=0, error='', warnings='[]'::jsonb, requested_at=now()
 WHERE id=$1 AND state IN ('ready','restore_failed') RETURNING `+taskArchiveCols, id, RestoreQueued))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrTaskArchiveState
@@ -352,7 +353,7 @@ WHERE id<>$1 AND $2=ANY(source_task_ids) AND state NOT IN ('delete_queued','dele
 		return nil, err
 	}
 	item, err := scanTaskArchive(tx.QueryRow(`UPDATE task_archives
-SET state=$2, phase='queued', progress=0, error='', requested_at=now()
+SET state=$2, phase='queued', progress=0, error='', warnings='[]'::jsonb, requested_at=now()
 WHERE id=$1 RETURNING `+taskArchiveCols, id, DeleteQueued))
 	if err != nil {
 		return nil, err
@@ -395,7 +396,7 @@ ORDER BY requested_at,id FOR UPDATE SKIP LOCKED LIMIT 1`).Scan(&id, &queuedState
 	}
 	active := map[string]string{ArchiveQueued: Archiving, RestoreQueued: Restoring, DeleteQueued: Deleting}[queuedState]
 	item, err := scanTaskArchive(tx.QueryRowContext(ctx, `UPDATE task_archives
-SET state=$2,phase='starting',progress=1,error='' WHERE id=$1 RETURNING `+taskArchiveCols, id, active))
+SET state=$2,phase='starting',progress=1,error='',warnings='[]'::jsonb WHERE id=$1 RETURNING `+taskArchiveCols, id, active))
 	if err != nil {
 		return nil, err
 	}
@@ -409,7 +410,12 @@ func (d *DB) UpdateTaskArchiveProgress(id int64, phase string, progress int) err
 	if progress > 100 {
 		progress = 100
 	}
-	_, err := d.Exec(`UPDATE task_archives SET phase=$2,progress=$3 WHERE id=$1`, id, phase, progress)
+	// A worker can reach a progress step after the job already finished, for
+	// example when a slow cleanup follows the commit or the failure. Writing then
+	// would relabel a failed or ready job with a running phase, so the update only
+	// lands while the job is still active.
+	_, err := d.Exec(`UPDATE task_archives SET phase=$2,progress=$3
+WHERE id=$1 AND state IN ('archiving','restoring','deleting')`, id, phase, progress)
 	return err
 }
 
