@@ -224,10 +224,12 @@ SELECT u.tool,
        r.is_error,
        COALESCE(NULLIF(r.detail,''), r.summary, '')
 FROM activity u
-JOIN activity r
-  ON r.exploration_id=u.exploration_id
- AND r.kind='tool_result'
- AND r.tool_use_id=u.tool_use_id
+JOIN LATERAL (
+ SELECT detail, summary, is_error FROM activity
+ WHERE exploration_id=u.exploration_id AND tool_use_id=u.tool_use_id AND kind='tool_result'
+   AND worker IS NOT DISTINCT FROM u.worker AND id>u.id
+ ORDER BY id LIMIT 1
+) r ON true
 WHERE u.exploration_id=$1 AND u.kind='tool_use'
   AND LOWER(COALESCE(u.tool,'')) IN ('rawhttp','racehttp')
   AND COALESCE(u.tool_use_id,'') <> ''
