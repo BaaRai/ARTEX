@@ -462,8 +462,8 @@ export default function KnowledgePage() {
         const span = 1.8;
         const itemsInRing = Math.min(ringCapacity, unseenNeighbors.length - index + slot);
         const offset = itemsInRing > 1 ? -span / 2 + (span * slot) / (itemsInRing - 1) : 0;
-        const angle = outward + ring * 0.12 + offset;
-        const radius = 92 + ring * 42;
+        const angle = outward + offset;
+        const radius = 70 + ring * 34;
         positionsRef.current.set(neighbor, {
           x: center.x + Math.cos(angle) * radius,
           y: center.y + Math.sin(angle) * radius,
