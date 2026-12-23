@@ -156,11 +156,31 @@ func ValidSeverity(s string) bool {
 	return false
 }
 
+// NormalizeSeverity canonicalizes ARTEX's four public severities and common
+// aliases. Unknown values are preserved so legacy findings remain visible and
+// exports can keep their existing "Other" handling without overstating them.
+func NormalizeSeverity(s string) string {
+	normalized := strings.ToLower(strings.TrimSpace(s))
+	switch normalized {
+	case SeverityCritical:
+		return SeverityCritical
+	case SeverityHigh:
+		return SeverityHigh
+	case SeverityMedium, "moderate":
+		return SeverityMedium
+	case SeverityLow:
+		return SeverityLow
+	default:
+		return normalized
+	}
+}
+
 // AddFinding inserts a finding into the standalone findings table. taskID and
 // nodeID may be 0 (stored as NULL). name may be "" (frontend falls back to
 // vulnclass). Returns the new finding id.
 func (d *DB) AddFinding(taskID, nodeID int64, vulnclass, name, severity, summary, evidence, worker string, assetIDs []int64) (int64, error) {
 	name = ResolveFindingName(name, summary, vulnclass)
+	severity = NormalizeSeverity(severity)
 	aidsJSON, _ := json.Marshal(assetIDs)
 	if assetIDs == nil {
 		aidsJSON = []byte("[]")

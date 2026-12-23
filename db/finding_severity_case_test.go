@@ -50,4 +50,19 @@ WHERE dl.channel_id=$1 AND ev.finding_id=$2`, ch.ID, f.FindingID).Scan(&deliveri
 	if deliveries != 1 {
 		t.Fatalf("a high finding must reach the min_severity=high channel, got %d deliveries", deliveries)
 	}
+
+	moderate, err := d.Exploration(tk.ExplorationID).RecordFinding(ctx, RecordFindingInput{
+		TaskID: tk.ID, Worker: "test", VulnClass: "SQL injection", Name: "moderate severity",
+		Severity: " Moderate ", Summary: "summary",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var moderateSeverity string
+	if err := d.QueryRow(`SELECT severity FROM findings WHERE id=$1`, moderate.FindingID).Scan(&moderateSeverity); err != nil {
+		t.Fatal(err)
+	}
+	if moderateSeverity != SeverityMedium {
+		t.Fatalf("stored moderate severity = %q, want %q", moderateSeverity, SeverityMedium)
+	}
 }

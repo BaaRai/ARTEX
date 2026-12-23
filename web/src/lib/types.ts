@@ -584,6 +584,7 @@ export interface Finding {
   id: string;
   finding_id?: string; // row id in the standalone findings table, the handle for status updates (may be missing for old in-task nodes)
   vulnclass: string;
+  cwe?: string; // canonical CWE ID when vulnclass matches the embedded CWE catalog
   name?: string; // vulnerability name; display falls back to vulnclass when empty
   severity: Severity;
   status: FindingStatus;
