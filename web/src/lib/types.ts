@@ -6,6 +6,14 @@ export type EngineMode = "exploring" | "paused" | "stalled" | "idle";
 export type TaskMode = "goal" | "coverage";
 export type CoverageProfile = "web_api" | "auth_access" | "recon_surface" | "android_apk";
 
+/** One company attached to a task (issue #1679). */
+export interface TaskCompanyLink {
+  company_id: number;
+  name: string;
+  approved_by_operator: boolean;
+  source: string;
+}
+
 export interface Task {
   id: string;
   name?: string; // optional task name; empty/absent = untitled, display falls back to the description

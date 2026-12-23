@@ -3108,5 +3108,20 @@
   "Set at least one threshold, or turn the switch off; a policy with no threshold does nothing.": "Tetapkan setidaknya satu ambang atau matikan sakelar; kebijakan tanpa ambang tidak melakukan apa pun.",
   "Save policy": "Simpan kebijakan",
   "Policy saved": "Kebijakan disimpan",
-  "Saving failed: {error}": "Gagal menyimpan: {error}"
+  "Saving failed: {error}": "Gagal menyimpan: {error}",
+  "Company scope": "Cakupan perusahaan",
+  "The companies attached to this task. Only an approved link filters the task list and attributes the task's assets to that company.": "Perusahaan yang tertaut ke tugas ini. Hanya tautan yang disetujui yang menyaring daftar tugas dan mengatribusikan aset tugas ke perusahaan itu.",
+  "No company is attached yet.": "Belum ada perusahaan yang tertaut.",
+  "Approved": "Disetujui",
+  "Not approved": "Belum disetujui",
+  "Remove company link": "Hapus tautan perusahaan",
+  "Company to attach": "Perusahaan untuk ditautkan",
+  "Choose a company": "Pilih perusahaan",
+  "Attach company": "Tautkan perusahaan",
+  "Company attached": "Perusahaan tertaut",
+  "Company link removed": "Tautan perusahaan dihapus",
+  "Reading the company scope failed: {error}": "Gagal membaca cakupan perusahaan: {error}",
+  "Attaching the company failed: {error}": "Gagal menautkan perusahaan: {error}",
+  "Approving the company link failed: {error}": "Gagal menyetujui tautan perusahaan: {error}",
+  "Removing the company link failed: {error}": "Gagal menghapus tautan perusahaan: {error}"
 }

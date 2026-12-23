@@ -3108,5 +3108,20 @@
   "Set at least one threshold, or turn the switch off; a policy with no threshold does nothing.": "Définissez au moins un seuil ou désactivez l'interrupteur ; une règle sans seuil ne fait rien.",
   "Save policy": "Enregistrer la règle",
   "Policy saved": "Règle enregistrée",
-  "Saving failed: {error}": "L'enregistrement a échoué : {error}"
+  "Saving failed: {error}": "L'enregistrement a échoué : {error}",
+  "Company scope": "Périmètre de l'entreprise",
+  "The companies attached to this task. Only an approved link filters the task list and attributes the task's assets to that company.": "Les entreprises liées à cette tâche. Seul un lien approuvé filtre la liste des tâches et attribue les actifs de la tâche à cette entreprise.",
+  "No company is attached yet.": "Aucune entreprise n'est encore liée.",
+  "Approved": "Approuvé",
+  "Not approved": "Non approuvé",
+  "Remove company link": "Retirer le lien de l'entreprise",
+  "Company to attach": "Entreprise à lier",
+  "Choose a company": "Choisissez une entreprise",
+  "Attach company": "Lier l'entreprise",
+  "Company attached": "Entreprise liée",
+  "Company link removed": "Lien de l'entreprise retiré",
+  "Reading the company scope failed: {error}": "La lecture du périmètre de l'entreprise a échoué : {error}",
+  "Attaching the company failed: {error}": "La liaison de l'entreprise a échoué : {error}",
+  "Approving the company link failed: {error}": "L'approbation du lien a échoué : {error}",
+  "Removing the company link failed: {error}": "La suppression du lien a échoué : {error}"
 }

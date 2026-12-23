@@ -3108,5 +3108,20 @@
   "Set at least one threshold, or turn the switch off; a policy with no threshold does nothing.": "Đặt ít nhất một ngưỡng hoặc tắt công tắc; chính sách không có ngưỡng sẽ không làm gì.",
   "Save policy": "Lưu chính sách",
   "Policy saved": "Đã lưu chính sách",
-  "Saving failed: {error}": "Lưu thất bại: {error}"
+  "Saving failed: {error}": "Lưu thất bại: {error}",
+  "Company scope": "Phạm vi công ty",
+  "The companies attached to this task. Only an approved link filters the task list and attributes the task's assets to that company.": "Các công ty được gắn với nhiệm vụ này. Chỉ liên kết đã duyệt mới lọc danh sách nhiệm vụ và gán tài sản của nhiệm vụ cho công ty đó.",
+  "No company is attached yet.": "Chưa có công ty nào được gắn.",
+  "Approved": "Đã duyệt",
+  "Not approved": "Chưa duyệt",
+  "Remove company link": "Bỏ liên kết công ty",
+  "Company to attach": "Công ty để gắn",
+  "Choose a company": "Chọn công ty",
+  "Attach company": "Gắn công ty",
+  "Company attached": "Đã gắn công ty",
+  "Company link removed": "Đã bỏ liên kết công ty",
+  "Reading the company scope failed: {error}": "Đọc phạm vi công ty thất bại: {error}",
+  "Attaching the company failed: {error}": "Gắn công ty thất bại: {error}",
+  "Approving the company link failed: {error}": "Duyệt liên kết công ty thất bại: {error}",
+  "Removing the company link failed: {error}": "Bỏ liên kết công ty thất bại: {error}"
 }

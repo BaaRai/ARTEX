@@ -3108,5 +3108,20 @@
   "Set at least one threshold, or turn the switch off; a policy with no threshold does nothing.": "至少设置一个阈值，或关闭开关；没有阈值的策略不会生效。",
   "Save policy": "保存策略",
   "Policy saved": "策略已保存",
-  "Saving failed: {error}": "保存失败：{error}"
+  "Saving failed: {error}": "保存失败：{error}",
+  "Company scope": "公司范围",
+  "The companies attached to this task. Only an approved link filters the task list and attributes the task's assets to that company.": "关联到此任务的公司。只有已批准的关联才会过滤任务列表，并把任务资产归属到该公司。",
+  "No company is attached yet.": "尚未关联公司。",
+  "Approved": "已批准",
+  "Not approved": "未批准",
+  "Remove company link": "移除公司关联",
+  "Company to attach": "要关联的公司",
+  "Choose a company": "选择公司",
+  "Attach company": "关联公司",
+  "Company attached": "已关联公司",
+  "Company link removed": "公司关联已移除",
+  "Reading the company scope failed: {error}": "读取公司范围失败：{error}",
+  "Attaching the company failed: {error}": "关联公司失败：{error}",
+  "Approving the company link failed: {error}": "批准公司关联失败：{error}",
+  "Removing the company link failed: {error}": "移除公司关联失败：{error}"
 }

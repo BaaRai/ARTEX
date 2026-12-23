@@ -3108,5 +3108,20 @@
   "Set at least one threshold, or turn the switch off; a policy with no threshold does nothing.": "至少設定一個門檻，或關閉開關；沒有門檻的策略不會生效。",
   "Save policy": "儲存策略",
   "Policy saved": "策略已儲存",
-  "Saving failed: {error}": "儲存失敗：{error}"
+  "Saving failed: {error}": "儲存失敗：{error}",
+  "Company scope": "公司範圍",
+  "The companies attached to this task. Only an approved link filters the task list and attributes the task's assets to that company.": "關聯到此任務的公司。只有已核准的關聯才會篩選任務列表，並把任務資產歸屬到該公司。",
+  "No company is attached yet.": "尚未關聯公司。",
+  "Approved": "已核准",
+  "Not approved": "未核准",
+  "Remove company link": "移除公司關聯",
+  "Company to attach": "要關聯的公司",
+  "Choose a company": "選擇公司",
+  "Attach company": "關聯公司",
+  "Company attached": "已關聯公司",
+  "Company link removed": "公司關聯已移除",
+  "Reading the company scope failed: {error}": "讀取公司範圍失敗：{error}",
+  "Attaching the company failed: {error}": "關聯公司失敗：{error}",
+  "Approving the company link failed: {error}": "核准公司關聯失敗：{error}",
+  "Removing the company link failed: {error}": "移除公司關聯失敗：{error}"
 }

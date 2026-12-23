@@ -3108,5 +3108,20 @@
   "Set at least one threshold, or turn the switch off; a policy with no threshold does nothing.": "Define al menos un umbral o desactiva el interruptor; una política sin umbral no hace nada.",
   "Save policy": "Guardar política",
   "Policy saved": "Política guardada",
-  "Saving failed: {error}": "No se pudo guardar: {error}"
+  "Saving failed: {error}": "No se pudo guardar: {error}",
+  "Company scope": "Alcance de empresa",
+  "The companies attached to this task. Only an approved link filters the task list and attributes the task's assets to that company.": "Las empresas vinculadas a esta tarea. Solo un vínculo aprobado filtra la lista de tareas y atribuye los activos de la tarea a esa empresa.",
+  "No company is attached yet.": "Todavía no hay ninguna empresa vinculada.",
+  "Approved": "Aprobado",
+  "Not approved": "Sin aprobar",
+  "Remove company link": "Quitar vínculo de empresa",
+  "Company to attach": "Empresa para vincular",
+  "Choose a company": "Elige una empresa",
+  "Attach company": "Vincular empresa",
+  "Company attached": "Empresa vinculada",
+  "Company link removed": "Vínculo de empresa eliminado",
+  "Reading the company scope failed: {error}": "No se pudo leer el alcance de empresa: {error}",
+  "Attaching the company failed: {error}": "No se pudo vincular la empresa: {error}",
+  "Approving the company link failed: {error}": "No se pudo aprobar el vínculo de empresa: {error}",
+  "Removing the company link failed: {error}": "No se pudo quitar el vínculo de empresa: {error}"
 }
