@@ -404,9 +404,9 @@ func (b *DockerBackend) Ping(ctx context.Context) error {
 // Podman rejects Docker's uid=/gid= tmpfs options ("unknown mount option");
 // its U option chowns the tmpfs to the container user (WorkerUID:WorkerGID).
 func (b *DockerBackend) tmpfsOwner(ctx context.Context) string {
-	if !b.engineKnown.Load() {
-		_ = b.Ping(ctx) // unreachable engine: the create right after reports the real error
-	}
+	// Always ping: the podman detection (Libpod-Api-Version header) must not
+	// rely on engineKnown, which a health-check may have set without the header.
+	_ = b.Ping(ctx)
 	if b.podman.Load() {
 		return "U"
 	}
@@ -559,6 +559,15 @@ const (
 	bridgeInhibitIPv4 = "com.docker.network.bridge.inhibit_ipv4"
 )
 
+// isPodman reports whether the daemon behind this backend is Podman (via the
+// Libpod-Api-Version ping header). It pings on every call so the detection
+// never relies on engineKnown, which a health-check may have set without ever
+// seeing the header (the same race tmpfsOwner guards against).
+func (b *DockerBackend) isPodman(ctx context.Context) bool {
+	_ = b.Ping(ctx)
+	return b.podman.Load()
+}
+
 func (b *DockerBackend) checkNetwork(ctx context.Context, name string, internal bool, taskID string) error {
 	resp, err := b.dockerDo(ctx, http.MethodGet, "/networks/"+url.PathEscape(name), nil)
 	if err != nil {
@@ -586,7 +595,15 @@ func (b *DockerBackend) checkNetwork(ctx context.Context, name string, internal 
 		if existing.Labels[LabelManagedBy] != ManagedByRunner || existing.Labels[LabelTask] != taskID {
 			return fmt.Errorf("existing task network %s has untrusted labels %v (refusing to attach worker)", name, existing.Labels)
 		}
-		if internal && (existing.Driver != "bridge" || existing.Options[bridgeIPv4Mode] != "isolated" || existing.Options[bridgeInhibitIPv4] != "true" || (existing.EnableIPv6 && existing.Options[bridgeIPv6Mode] != "isolated")) {
+		// Podman accepts-but-ignores Docker's bridge isolation options
+		// (com.docker.network.bridge.*), so a network it created deliberately
+		// carries none of them. The driver + internal check is the real
+		// isolation boundary there; the isolated-gateway check applies only to
+		// Docker, which both sets and enforces those options.
+		if internal && existing.Driver != "bridge" {
+			return fmt.Errorf("existing task network %s is not a bridge network", name)
+		}
+		if internal && !b.isPodman(ctx) && (existing.Options[bridgeIPv4Mode] != "isolated" || existing.Options[bridgeInhibitIPv4] != "true" || (existing.EnableIPv6 && existing.Options[bridgeIPv6Mode] != "isolated")) {
 			return fmt.Errorf("existing task network %s lacks isolated bridge gateways", name)
 		}
 	}
@@ -608,7 +625,10 @@ func (b *DockerBackend) ensureNetwork(ctx context.Context, name string, internal
 		"Internal":       internal,
 		"Labels":         labels,
 	}
-	if internal && taskID != "" {
+	// Docker's bridge isolation options are meaningless to Podman and would only
+	// trip the checkNetwork isolated-gateway check on the next reconciliation
+	// (Podman accepts them without applying them). Omit them under Podman.
+	if internal && taskID != "" && !b.isPodman(ctx) {
 		payload["Options"] = map[string]string{bridgeIPv4Mode: "isolated", bridgeIPv6Mode: "isolated", bridgeInhibitIPv4: "true"}
 	}
 	cresp, err := b.dockerDo(ctx, http.MethodPost, "/networks/create", payload)
