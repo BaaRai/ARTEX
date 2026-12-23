@@ -35,10 +35,12 @@ func TestCustomHTTPToolRefusesCredentialInURL(t *testing.T) {
 			t.Errorf("validateHTTPToolExec(%v) = %q, want it to say where the credential belongs", tc.exec["url"], err)
 		}
 	}
-	// An ordinary tool, with and without stored headers, is unchanged.
+	// An ordinary tool, with and without stored headers, is unchanged. A "://"
+	// inside a query is not an authority, so it is not a credential either.
 	for _, exec := range []map[string]any{
 		{"url": "https://api.example.com/v1/items"},
 		{"url": "https://api.example.com/v1/{id}", "headers": map[string]any{"X-Api-Key": "k"}},
+		{"url": "{base}/v1?next=https://user@other.example"},
 	} {
 		if err := validateHTTPToolExec(exec); err != nil {
 			t.Errorf("validateHTTPToolExec(%v) = %v, want nil", exec["url"], err)
@@ -95,6 +97,10 @@ func TestMaskURLUserinfoPasswordKeepsTheTemplateIntact(t *testing.T) {
 		name string
 		in   string
 		want string
+		// keepSecret marks a case whose text is deliberately left alone: a "://"
+		// inside a query is template text, not an authority, so the mask does not
+		// touch it.
+		keepSecret bool
 	}{
 		{
 			name: "host template that does not parse",
@@ -127,6 +133,12 @@ func TestMaskURLUserinfoPasswordKeepsTheTemplateIntact(t *testing.T) {
 			want: "//svc:" + maskedSecret("url") + "@api.example.com/v1?next=https://other.example",
 		},
 		{
+			name:       "a :// inside a query is not an authority",
+			in:         "{base}/v1?next=https://svc:" + secret + "@other.example",
+			want:       "{base}/v1?next=https://svc:" + secret + "@other.example",
+			keepSecret: true,
+		},
+		{
 			name: "no userinfo at all",
 			in:   "https://api.example.com/v1",
 			want: "https://api.example.com/v1",
@@ -135,7 +147,7 @@ func TestMaskURLUserinfoPasswordKeepsTheTemplateIntact(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got := maskURLUserinfoPassword(tc.in)
-			if strings.Contains(got, secret) {
+			if strings.Contains(got, secret) && !tc.keepSecret {
 				t.Fatalf("maskURLUserinfoPassword(%q) = %q, still carries the password", tc.in, got)
 			}
 			if got != tc.want {

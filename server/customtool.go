@@ -914,6 +914,24 @@ func urlCarriesUserinfo(raw string) bool {
 	return strings.Contains(authority, "@")
 }
 
+// isURLScheme reports whether s is a url scheme: a letter followed by letters,
+// digits, '+', '-' or '.'. A "://" that sits inside a path, query or fragment
+// ("{base}/v1?next=https://...") belongs to that text, not to a scheme.
+func isURLScheme(s string) bool {
+	if s == "" || !((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z')) {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '+' || c == '-' || c == '.' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 // urlAuthoritySplit splits a url into the text before its authority and the
 // authority with everything after it. A network-path reference ("//host/path")
 // has no scheme and still carries an authority, which url.Parse also recognized.
@@ -924,7 +942,7 @@ func urlAuthoritySplit(s string) (head, rest string, ok bool) {
 	if strings.HasPrefix(s, "//") {
 		return "//", s[2:], true
 	}
-	if i := strings.Index(s, "://"); i >= 0 {
+	if i := strings.Index(s, "://"); i >= 0 && isURLScheme(s[:i]) {
 		return s[:i+3], s[i+3:], true
 	}
 	return "", "", false
