@@ -159,28 +159,45 @@ def scan_binary(
     chunk_size: int = CHUNK_SIZE,
     max_bytes: int = DEFAULT_MAX_BYTES,
 ) -> dict[str, Any]:
-    st = os.stat(path)
-    if not stat.S_ISREG(st.st_mode):
-        raise ValueError(f"target is not a regular file: {path}")
-    size = st.st_size
-    if size > max_bytes:
-        raise ValueError(f"binary exceeds max_bytes ({size} > {max_bytes}): {path}")
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        raise ValueError(f"cannot open binary {path}: {exc}") from exc
+    fh_ctx = os.fdopen(fd, "rb")
+    try:
+        st = os.fstat(fh_ctx.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"target is not a regular file: {path}")
+        size = st.st_size
+        if size > max_bytes:
+            raise ValueError(f"binary exceeds max_bytes ({size} > {max_bytes}): {path}")
 
-    found_valid = False
-    offset = 0
-    decoded: dict[str, Any] | None = None
-    fallback_offset = 0
-    fallback_decoded: dict[str, Any] | None = None
-    electron_version = ""
-    ver_from_ua = False
-    bin_format = "unknown"
-    base_offset = 0
-    carry = b""
+        found_valid = False
+        offset = 0
+        decoded: dict[str, Any] | None = None
+        fallback_offset = 0
+        fallback_decoded: dict[str, Any] | None = None
+        electron_version = ""
+        ver_from_ua = False
+        bin_format = "unknown"
+        base_offset = 0
+        bytes_read = 0
+        carry = b""
 
-    with open(path, "rb") as fh:
-        pending = fh.read(chunk_size)
+        def read_bounded(n: int) -> bytes:
+            nonlocal bytes_read
+            chunk_data = fh_ctx.read(n)
+            bytes_read += len(chunk_data)
+            if bytes_read > max_bytes:
+                raise ValueError(
+                    f"binary grew past max_bytes while reading ({bytes_read} > {max_bytes}): {path}"
+                )
+            return chunk_data
+
+        pending = read_bounded(chunk_size)
         while pending:
-            nxt = fh.read(chunk_size)
+            nxt = read_bounded(chunk_size)
             is_eof = len(nxt) == 0
             chunk = pending
             pending = nxt
@@ -221,6 +238,8 @@ def scan_binary(
 
             base_offset += len(chunk)
             carry = window[-CHUNK_OVERLAP:] if len(window) > CHUNK_OVERLAP else window
+    finally:
+        fh_ctx.close()
 
     final_decoded = decoded if found_valid else fallback_decoded
     final_offset = offset if found_valid else fallback_offset
@@ -357,7 +376,7 @@ def inspect_asar(path: str) -> dict[str, Any]:
 
         try:
             header = json.loads(raw_json.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
+        except (ValueError, RecursionError) as exc:
             out["error"] = f"invalid ASAR header JSON: {exc}"
             return out
 
@@ -406,7 +425,7 @@ def inspect_asar(path: str) -> dict[str, Any]:
                                 val = pkg.get(src)
                                 if isinstance(val, str):
                                     out[dst] = val[:256]
-                    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+                    except (ValueError, RecursionError):
                         pass
 
     return out
