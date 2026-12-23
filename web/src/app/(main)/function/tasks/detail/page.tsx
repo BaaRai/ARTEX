@@ -52,6 +52,7 @@ import { api } from "@/lib/api";
 import { setVisibleInterval } from "@/lib/polling";
 import type { LLMProfile, Task } from "@/lib/types";
 
+import { CompanyScopePanel } from "./_components/company-scope-panel";
 import { DraftEditor } from "./_components/draft-editor";
 import { StagnationPanel } from "./_components/stagnation-panel";
 import { ScopeApprovalBanner } from "./_components/scope-approval-banner";
@@ -561,6 +562,7 @@ function TaskDetailInner() {
 
       {draft && <DraftEditor task={task} onStarted={load} />}
       <StagnationPanel task={task} onUpdated={load} />
+      <CompanyScopePanel task={task} />
 
       {/* Tab content */}
       <div className="flex-1 p-4 lg:p-6">

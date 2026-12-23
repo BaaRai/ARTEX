@@ -3108,5 +3108,20 @@
   "Set at least one threshold, or turn the switch off; a policy with no threshold does nothing.": "En az bir eşik girin ya da anahtarı kapatın; eşiksiz bir ilke hiçbir şey yapmaz.",
   "Save policy": "İlkeyi kaydet",
   "Policy saved": "İlke kaydedildi",
-  "Saving failed: {error}": "Kaydetme başarısız: {error}"
+  "Saving failed: {error}": "Kaydetme başarısız: {error}",
+  "Company scope": "Şirket kapsamı",
+  "The companies attached to this task. Only an approved link filters the task list and attributes the task's assets to that company.": "Bu göreve bağlı şirketler. Yalnızca onaylı bir bağ, görev listesini filtreler ve görevin varlıklarını o şirkete atar.",
+  "No company is attached yet.": "Henüz bağlı şirket yok.",
+  "Approved": "Onaylandı",
+  "Not approved": "Onaylanmadı",
+  "Remove company link": "Şirket bağını kaldır",
+  "Company to attach": "Bağlanacak şirket",
+  "Choose a company": "Bir şirket seçin",
+  "Attach company": "Şirketi bağla",
+  "Company attached": "Şirket bağlandı",
+  "Company link removed": "Şirket bağı kaldırıldı",
+  "Reading the company scope failed: {error}": "Şirket kapsamı okunamadı: {error}",
+  "Attaching the company failed: {error}": "Şirket bağlanamadı: {error}",
+  "Approving the company link failed: {error}": "Şirket bağı onaylanamadı: {error}",
+  "Removing the company link failed: {error}": "Şirket bağı kaldırılamadı: {error}"
 }
