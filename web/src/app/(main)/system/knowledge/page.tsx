@@ -66,11 +66,57 @@ function graphPosition(index: number) {
   return { x: 530 + Math.cos(angle) * radius, y: 390 + Math.sin(angle) * radius };
 }
 
+function canonicalKnowledgeNodeID(kind: string, key: string): string {
+  const normalizedKind = kind.trim().toLowerCase();
+  const normalizedKey = ["cve", "cwe", "ghsa", "attack"].includes(normalizedKind)
+    ? key.trim().toUpperCase()
+    : key.trim();
+  return `${normalizedKind}:${normalizedKey}`;
+}
+
+function canonicalKnowledgeEndpoint(value: string): string {
+  const separator = value.indexOf(":");
+  return separator < 0 ? value : canonicalKnowledgeNodeID(value.slice(0, separator), value.slice(separator + 1));
+}
+
+function normalizeKnowledgeGraph(graph: KnowledgeGraph): KnowledgeGraph {
+  const idMap = new Map<string, string>();
+  const nodes = new Map<string, KnowledgeGraph["nodes"][number]>();
+  for (const node of graph.nodes) {
+    const kind = node.kind.trim().toLowerCase();
+    const id = canonicalKnowledgeNodeID(kind, node.key);
+    idMap.set(node.id, id);
+    const normalized = { ...node, id, kind, key: id.slice(kind.length + 1) };
+    const prior = nodes.get(id);
+    nodes.set(
+      id,
+      prior
+        ? { ...prior, ...normalized, label: normalized.label || prior.label, url: normalized.url || prior.url }
+        : normalized,
+    );
+  }
+
+  const edges = new Map<string, KnowledgeGraph["edges"][number]>();
+  for (const edge of graph.edges) {
+    const source = idMap.get(edge.source) ?? canonicalKnowledgeEndpoint(edge.source);
+    const target = idMap.get(edge.target) ?? canonicalKnowledgeEndpoint(edge.target);
+    const relation = edge.relation.trim().toLowerCase();
+    const id = `${source}\u0000${relation}\u0000${target}`;
+    edges.set(id, { id, source, target, relation });
+  }
+  return { nodes: [...nodes.values()], edges: [...edges.values()] };
+}
+
 function mergeKnowledgeGraphs(base: KnowledgeGraph, additions: KnowledgeGraph): KnowledgeGraph {
-  const nodes = new Map(base.nodes.map((node) => [node.id, node]));
-  for (const node of additions.nodes) nodes.set(node.id, node);
-  const edges = new Map(base.edges.map((edge) => [edge.id, edge]));
-  for (const edge of additions.edges) edges.set(edge.id, edge);
+  const left = normalizeKnowledgeGraph(base);
+  const right = normalizeKnowledgeGraph(additions);
+  const nodes = new Map(left.nodes.map((node) => [node.id, node]));
+  for (const node of right.nodes) {
+    const prior = nodes.get(node.id);
+    if (!prior || (!prior.label && node.label) || (!prior.url && node.url)) nodes.set(node.id, { ...prior, ...node });
+  }
+  const edges = new Map(left.edges.map((edge) => [edge.id, edge]));
+  for (const edge of right.edges) edges.set(edge.id, edge);
   return { nodes: [...nodes.values()].slice(0, 400), edges: [...edges.values()].slice(0, 800) };
 }
 
@@ -170,7 +216,7 @@ export default function KnowledgePage() {
       const s = sourcesResult.value;
       const g = graphResult.value;
       setSources(s.sources ?? []);
-      setGraph(g ?? EMPTY_GRAPH);
+      setGraph(normalizeKnowledgeGraph(g ?? EMPTY_GRAPH));
       setGraphExpansions(new Map());
       setExpandedNodeIDs(new Set());
       revealedByRef.current.clear();
@@ -381,7 +427,7 @@ export default function KnowledgePage() {
     }
 
     try {
-      const focused = await api.knowledgeGraph(node.key, graphLimit);
+      const focused = normalizeKnowledgeGraph(await api.knowledgeGraph(node.key, graphLimit));
       const existing = new Set(graphView.nodes.map((item) => item.id));
       const neighbors = new Set(
         focused.edges.flatMap((edge) => {
@@ -457,7 +503,7 @@ export default function KnowledgePage() {
       setHasSearched(true);
       const g = await api.knowledgeGraph(q, graphLimit);
       if (operation === searchOperation.current) {
-        setGraph(g);
+        setGraph(normalizeKnowledgeGraph(g));
         setGraphExpansions(new Map());
         setExpandedNodeIDs(new Set());
         revealedByRef.current.clear();
