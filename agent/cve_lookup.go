@@ -17,14 +17,15 @@ import (
 )
 
 const (
-	cveLookupMaxResponseBytes = 1 << 20
-	cveLookupCacheTTL         = 15 * time.Minute
-	cveLookupCacheEntries     = 256
-	cveLookupTimeout          = 5 * time.Second
-	cveLookupBaseURL          = "https://raw.githubusercontent.com/cisagov/vulnrichment/develop"
+	cveLookupMaxResponseBytes   = 1 << 20
+	cveLookupMaxToolRecordBytes = 16 << 10
+	cveLookupCacheTTL           = 15 * time.Minute
+	cveLookupCacheEntries       = 256
+	cveLookupTimeout            = 5 * time.Second
+	cveLookupBaseURL            = "https://raw.githubusercontent.com/cisagov/vulnrichment/develop"
 )
 
-var cveLookupIDPattern = regexp.MustCompile(`(?i)^CVE-([0-9]{4})-([0-9]{4,19})$`)
+var cveLookupIDPattern = regexp.MustCompile(`(?i)^CVE-([0-9]{4})-(0[0-9]{3}|[1-9][0-9]{3,18})$`)
 var processCVELookup = newCVELookupClient(nil, cveLookupBaseURL, cveLookupMaxResponseBytes, cveLookupCacheTTL)
 
 type cveLookupEntry struct {
@@ -47,7 +48,12 @@ type cveLookupClient struct {
 
 func newCVELookupClient(client *http.Client, baseURL string, maxBytes int64, ttl time.Duration) *cveLookupClient {
 	if client == nil {
-		client = &http.Client{Timeout: cveLookupTimeout}
+		client = &http.Client{
+			Timeout: cveLookupTimeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
 	}
 	if maxBytes <= 0 {
 		maxBytes = cveLookupMaxResponseBytes
@@ -108,13 +114,13 @@ func (c *cveLookupClient) lookup(ctx context.Context, rawID string) (string, err
 
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/"+path, nil)
 	if err != nil {
-		return "", fmt.Errorf("CVE lookup request failed: %w", err)
+		return "", errors.New("CVE lookup request could not be prepared")
 	}
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("User-Agent", "ARTEX-cve-lookup")
 	response, err := c.httpClient.Do(request)
 	if err != nil {
-		return "", fmt.Errorf("CVE lookup is unavailable (offline or upstream error): %w", err)
+		return "", errors.New("CVE lookup is unavailable (offline or upstream error)")
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusNotFound {
@@ -127,7 +133,7 @@ func (c *cveLookupClient) lookup(ctx context.Context, rawID string) (string, err
 	limited := io.LimitReader(response.Body, c.maxBytes+1)
 	body, err := io.ReadAll(limited)
 	if err != nil {
-		return "", fmt.Errorf("CVE lookup response could not be read: %w", err)
+		return "", errors.New("CVE lookup response could not be read")
 	}
 	if int64(len(body)) > c.maxBytes {
 		return "", fmt.Errorf("CVE lookup response exceeded the %d byte limit", c.maxBytes)
@@ -172,13 +178,27 @@ func cveLookupTool(client *cveLookupClient) actool.CoreTool {
 			CVEID string `json:"cve_id"`
 		}
 		if err := json.Unmarshal(in, &input); err != nil {
-			return actool.Errorf("invalid input: " + err.Error()), nil
+			return framedCVELookupError(errors.New("invalid CVE lookup input")), nil
 		}
 		record, err := client.lookup(ctx, input.CVEID)
 		if err != nil {
-			return actool.Errorf(err.Error()), nil
+			return framedCVELookupError(err), nil
+		}
+		if len(record) > cveLookupMaxToolRecordBytes {
+			summary, _ := json.Marshal(map[string]any{
+				"cve_id":           strings.ToUpper(strings.TrimSpace(input.CVEID)),
+				"record_included":  false,
+				"record_byte_size": len(record),
+				"reason":           "record exceeds the safe agent output size",
+			})
+			record = string(summary)
 		}
 		env := newDataEnvelope()
 		return actool.Text(env.intro() + "\n\n" + env.wrap("cve_lookup", record)), nil
 	})
+}
+
+func framedCVELookupError(err error) actool.Result {
+	env := newDataEnvelope()
+	return actool.Errorf(env.intro() + "\n\n" + env.wrap("cve_lookup_status", err.Error()))
 }

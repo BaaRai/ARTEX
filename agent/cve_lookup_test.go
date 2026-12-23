@@ -26,10 +26,32 @@ func TestNormalizeCVELookupID(t *testing.T) {
 			t.Fatalf("normalizeCVELookupID(%q) = %q, %q, %v", tc.input, id, path, err)
 		}
 	}
-	for _, input := range []string{"", "CVE-2025-12", "CVE-2025-0000", "CVE-1998-1234", "https://example.test/CVE-2025-1234"} {
+	for _, input := range []string{"", "CVE-2025-12", "CVE-2025-0000", "CVE-2025-00023296", "CVE-1998-1234", "https://example.test/CVE-2025-1234"} {
 		if _, _, err := normalizeCVELookupID(input); err == nil {
 			t.Errorf("normalizeCVELookupID(%q) unexpectedly succeeded", input)
 		}
+	}
+}
+
+func TestCVELookupDoesNotFollowRedirects(t *testing.T) {
+	var redirected atomic.Bool
+	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		redirected.Store(true)
+		_, _ = w.Write([]byte(lookupRecord))
+	}))
+	defer destination.Close()
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", destination.URL)
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer origin.Close()
+
+	client := newCVELookupClient(nil, origin.URL, 1024, time.Minute)
+	if _, err := client.lookup(context.Background(), "CVE-2025-23296"); err == nil || !strings.Contains(err.Error(), "HTTP 302") {
+		t.Fatalf("lookup() error = %v, want rejected redirect", err)
+	}
+	if redirected.Load() {
+		t.Fatal("CVE lookup followed a redirect to another destination")
 	}
 }
 
@@ -108,5 +130,20 @@ func TestCVELookupToolFramesUntrustedRecord(t *testing.T) {
 	text := result.Flatten()
 	if !strings.Contains(text, "field=cve_lookup") || !strings.Contains(text, lookupRecord) || !strings.Contains(text, "[[END_ARTEX_DATA nonce=") {
 		t.Fatalf("CVE data is not fully framed: %q", text)
+	}
+}
+
+func TestCVELookupToolKeepsEnvelopeWhenRecordIsLarge(t *testing.T) {
+	largeRecord := `{"cveMetadata":{"cveId":"CVE-2025-23296"},"description":"` + strings.Repeat("x", cveLookupMaxToolRecordBytes+1) + `"}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(largeRecord)) }))
+	defer server.Close()
+	client := newCVELookupClient(server.Client(), server.URL, int64(len(largeRecord)+1), time.Minute)
+	result, err := cveLookupTool(client).Call(context.Background(), json.RawMessage(`{"cve_id":"CVE-2025-23296"}`), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := result.Flatten()
+	if !strings.Contains(text, `"record_included":false`) || !strings.Contains(text, "[[END_ARTEX_DATA nonce=") {
+		t.Fatalf("large-result envelope was lost: %q", text)
 	}
 }

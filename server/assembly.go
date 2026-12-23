@@ -391,12 +391,12 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, trafficEnabled .
 				return []actool.CoreTool{}
 			}
 			if !agent.SandboxContextMissing(ctx) {
-				return tools
+				return withoutCatalogControlledExternalTools(tools)
 			}
 			out := make([]actool.CoreTool, 0, len(tools))
 			for _, t := range tools {
 				switch t.Name() {
-				case "Bash", "WebFetch", "shell_open", "shell_write", "shell_close":
+				case "Bash", "WebFetch", "shell_open", "shell_write", "shell_close", "cve_lookup":
 					continue
 				}
 				out = append(out, t)
@@ -422,6 +422,9 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, trafficEnabled .
 			t = diagnoseBashTool(t)
 			row, known := byKey[t.Name()]
 			if !known { // MCP/skill/host tool: no row → untouched
+				if t.Name() == "cve_lookup" {
+					continue // external CVE lookups require a readable, seeded binding row
+				}
 				out = append(out, t)
 				continue
 			}
@@ -507,6 +510,21 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, trafficEnabled .
 
 func contains(ss []string, v string) bool {
 	return slices.Contains(ss, v)
+}
+
+// withoutCatalogControlledExternalTools fails closed for built-ins that cause
+// an outbound request when the tool catalog cannot be read. Most code defaults
+// remain available during a catalog outage; an unverified cve_lookup binding
+// must not make the selected identifier leave ARTEX.
+func withoutCatalogControlledExternalTools(tools []actool.CoreTool) []actool.CoreTool {
+	out := make([]actool.CoreTool, 0, len(tools))
+	for _, tool := range tools {
+		if tool.Name() == "cve_lookup" {
+			continue
+		}
+		out = append(out, tool)
+	}
+	return out
 }
 
 // buildDomainReg builds a name→CoreTool registry from a server-level ToolSet
