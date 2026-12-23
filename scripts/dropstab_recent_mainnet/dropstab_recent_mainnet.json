@@ -1,0 +1,601 @@
+[
+  {
+    "name": "Saturn",
+    "symbol": "STRN",
+    "slug": "saturn-credit",
+    "funding_date_ms": 1786579200000,
+    "funds_raised_usd": 0,
+    "stages": [
+      "Strategic Round"
+    ],
+    "lead_investors": [
+      "Ondo Finance"
+    ],
+    "rounds_count": 1,
+    "launch_date_ms": 1796814300000,
+    "contracts": [
+      {
+        "chain": "BSC",
+        "network": "Binance Smart Chain",
+        "chain_id": 56,
+        "address": "0x9b0189b80c7041c98ce354531e039b8f0fa7258d",
+        "explorer": "https://bsctrace.com/token/0x9b0189b80c7041c98ce354531e039b8f0fa7258d"
+      },
+      {
+        "chain": "ETH",
+        "network": "Ethereum",
+        "chain_id": 1,
+        "address": "0x72934cd27c70f69c55371ee5c744b27a758882e2",
+        "explorer": "https://etherscan.io/token/0x72934cd27c70f69c55371ee5c744b27a758882e2"
+      },
+      {
+        "chain": "MON",
+        "network": "Monad",
+        "chain_id": 143,
+        "address": "0x9b0189b80c7041c98ce354531e039b8f0fa7258d",
+        "explorer": "https://monadscan.com/token/0x9b0189b80c7041c98ce354531e039b8f0fa7258d"
+      }
+    ],
+    "funding_date": "2026-08-13",
+    "launch_date": "2026-12-09"
+  },
+  {
+    "name": "Antseed",
+    "symbol": "ANTS",
+    "slug": "antseed",
+    "funding_date_ms": 1796083200000,
+    "funds_raised_usd": 5700000,
+    "stages": [
+      "Founding Round",
+      "Private Token Sale"
+    ],
+    "lead_investors": [
+      "1confirmation",
+      "Collider Ventures",
+      "North Island Ventures",
+      "Reciprocal Ventures",
+      "Relayer Capital",
+      "Spark Capital",
+      "Tommy Shaughnessy",
+      "Yan Liberman"
+    ],
+    "rounds_count": 2,
+    "launch_date_ms": 1796301300000,
+    "contracts": [
+      {
+        "chain": "BASE",
+        "network": "Base",
+        "chain_id": 8453,
+        "address": "0xa87ee81b2c0bc659307ca2d9ffdc38514dd85263",
+        "explorer": "https://basescan.org/token/0xa87ee81b2c0bc659307ca2d9ffdc38514dd85263"
+      }
+    ],
+    "funding_date": "2026-12-01",
+    "launch_date": "2026-12-03"
+  },
+  {
+    "name": "InfiniFi",
+    "symbol": "INFI",
+    "slug": "infinifi",
+    "funding_date_ms": 1790121600000,
+    "funds_raised_usd": 3000000,
+    "stages": [
+      "Seed Round"
+    ],
+    "lead_investors": [
+      "Electric Capital"
+    ],
+    "rounds_count": 1,
+    "launch_date_ms": 1794947101000,
+    "contracts": [
+      {
+        "chain": "BASE",
+        "network": "Base",
+        "chain_id": 8453,
+        "address": "0x9f4c76f421f47b3c234f841f477897f1d895177d",
+        "explorer": "https://basescan.org/token/0x9f4c76f421f47b3c234f841f477897f1d895177d"
+      },
+      {
+        "chain": "ETH",
+        "network": "Ethereum",
+        "chain_id": 1,
+        "address": "0xf40c07d7cd45f291b93ca674db66a15c8a98957e",
+        "explorer": "https://etherscan.io/token/0xf40c07d7cd45f291b93ca674db66a15c8a98957e"
+      }
+    ],
+    "funding_date": "2026-09-23",
+    "launch_date": "2026-11-17"
+  },
+  {
+    "name": "KOR Protocol",
+    "symbol": "KOR",
+    "slug": "kor-protocol",
+    "funding_date_ms": 1783382400000,
+    "funds_raised_usd": 7500000,
+    "stages": [
+      "Incentivized Activities",
+      "Series A"
+    ],
+    "lead_investors": [
+      "1kx",
+      "Alumni Ventures",
+      "Blockchain Capital",
+      "Republic",
+      "SevenX Ventures",
+      "Sfermion"
+    ],
+    "rounds_count": 2,
+    "launch_date_ms": 1793801100000,
+    "contracts": [
+      {
+        "chain": "BASE",
+        "network": "Base",
+        "chain_id": 8453,
+        "address": "0xd3679306360705ba3580bc4130b56460fb4e6926",
+        "explorer": "https://basescan.org/token/0xd3679306360705ba3580bc4130b56460fb4e6926"
+      }
+    ],
+    "funding_date": "2026-07-07",
+    "launch_date": "2026-11-04"
+  },
+  {
+    "name": "1win Token",
+    "symbol": "1win",
+    "slug": "onewin-token",
+    "funding_date_ms": 1792076400000,
+    "funds_raised_usd": 3900000,
+    "stages": [
+      "Token Sale"
+    ],
+    "lead_investors": [],
+    "rounds_count": 1,
+    "launch_date_ms": 1793463000000,
+    "contracts": [
+      {
+        "chain": "SOL",
+        "network": "Solana",
+        "chain_id": null,
+        "address": "FjPKUGnF5zBpdEv18gT8FJCtxh3MKrFkoeYekgYr1win",
+        "explorer": "https://solscan.io/address/FjPKUGnF5zBpdEv18gT8FJCtxh3MKrFkoeYekgYr1win"
+      }
+    ],
+    "funding_date": "2026-10-15",
+    "launch_date": "2026-10-31"
+  },
+  {
+    "name": "predict.fun",
+    "symbol": "PREDICT",
+    "slug": "predict-fun",
+    "funding_date_ms": 1793260800000,
+    "funds_raised_usd": 0,
+    "stages": [
+      "Binance Prime Sale"
+    ],
+    "lead_investors": [],
+    "rounds_count": 1,
+    "launch_date_ms": 1793010300000,
+    "contracts": [
+      {
+        "chain": "BSC",
+        "network": "Binance Smart Chain",
+        "chain_id": 56,
+        "address": "0x8888cef3923385c7f90ade66d09f41fb16668888",
+        "explorer": "https://bsctrace.com/token/0x8888cef3923385c7f90ade66d09f41fb16668888"
+      }
+    ],
+    "funding_date": "2026-10-29",
+    "launch_date": "2026-10-26"
+  },
+  {
+    "name": "Axis Robotics",
+    "symbol": "AXIS",
+    "slug": "axis-robotics",
+    "funding_date_ms": 1789948800000,
+    "funds_raised_usd": 13000000,
+    "stages": [
+      "Public Sale",
+      "Seed Round"
+    ],
+    "lead_investors": [
+      "Hack VC"
+    ],
+    "rounds_count": 2,
+    "launch_date_ms": 1792580700000,
+    "contracts": [
+      {
+        "chain": "BASE",
+        "network": "Base",
+        "chain_id": 8453,
+        "address": "0x5be75e3b0aff5d1a042a5363ae36acb1d6d755ea",
+        "explorer": "https://basescan.org/token/0x5be75e3b0aff5d1a042a5363ae36acb1d6d755ea"
+      }
+    ],
+    "funding_date": "2026-09-21",
+    "launch_date": "2026-10-21"
+  },
+  {
+    "name": "NeoSoul",
+    "symbol": "DNA",
+    "slug": "neosoul",
+    "funding_date_ms": 1787184000000,
+    "funds_raised_usd": 11000000,
+    "stages": [
+      "pre-Series A"
+    ],
+    "lead_investors": [
+      "0G Foundation",
+      "Amber Group",
+      "ArkStream Capital",
+      "CatcherVC",
+      "Kirin Capital",
+      "MH Ventures"
+    ],
+    "rounds_count": 1,
+    "launch_date_ms": 1792142400000,
+    "contracts": [
+      {
+        "chain": "BSC",
+        "network": "Binance Smart Chain",
+        "chain_id": 56,
+        "address": "0xa991f61940095aea0724ef54077223b048c5cf7b",
+        "explorer": "https://bsctrace.com/token/0xa991f61940095aea0724ef54077223b048c5cf7b"
+      }
+    ],
+    "funding_date": "2026-08-20",
+    "launch_date": "2026-10-16"
+  },
+  {
+    "name": "Lighthouse",
+    "symbol": "LLL",
+    "slug": "lighthouse",
+    "funding_date_ms": 1792440000000,
+    "funds_raised_usd": 1580000,
+    "stages": [
+      "Strategic Round"
+    ],
+    "lead_investors": [
+      "Balaji Srinivasan",
+      "Big Brain Holdings",
+      "CSP DAO",
+      "Fenbushi Capital",
+      "Formless Capital",
+      "HASH CIB (HASH#CIB)",
+      "LongHash Ventures",
+      "Mask Network",
+      "NGC Ventures",
+      "Protocol Labs",
+      "Smape Capital",
+      "Walrus"
+    ],
+    "rounds_count": 1,
+    "launch_date_ms": 1792002900000,
+    "contracts": [
+      {
+        "chain": "ROBINHOOD",
+        "network": "Robinhood Chain",
+        "chain_id": 4663,
+        "address": "0xfc5a5c521c80d8e1d6b5aee6454b8c9483c91bff",
+        "explorer": "https://robinhoodchain.blockscout.com/address/0xfc5a5c521c80d8e1d6b5aee6454b8c9483c91bff"
+      }
+    ],
+    "funding_date": "2026-10-19",
+    "launch_date": "2026-10-14"
+  },
+  {
+    "name": "Ethos Network (Whuffie)",
+    "symbol": "WHUF",
+    "slug": "ethos-network",
+    "funding_date_ms": 1788267600000,
+    "funds_raised_usd": 0,
+    "stages": [
+      "ICM on Sonar"
+    ],
+    "lead_investors": [],
+    "rounds_count": 1,
+    "launch_date_ms": 1791534600000,
+    "contracts": [
+      {
+        "chain": "BASE",
+        "network": "Base",
+        "chain_id": 8453,
+        "address": "0xeeee77bc7e82c0d4166d52f58239d4c5bf41eeee",
+        "explorer": "https://basescan.org/token/0xeeee77bc7e82c0d4166d52f58239d4c5bf41eeee"
+      }
+    ],
+    "funding_date": "2026-09-01",
+    "launch_date": "2026-10-09"
+  },
+  {
+    "name": "Concrete Protocol",
+    "symbol": "CT",
+    "slug": "concrete-protocol",
+    "funding_date_ms": 1787097600000,
+    "funds_raised_usd": 0,
+    "stages": [
+      "Strategic Round"
+    ],
+    "lead_investors": [
+      "Polychain Capital"
+    ],
+    "rounds_count": 1,
+    "launch_date_ms": 1790766300000,
+    "contracts": [
+      {
+        "chain": "BSC",
+        "network": "Binance Smart Chain",
+        "chain_id": 56,
+        "address": "0x0a092e544da31150b439a1aaa1a3a2214a867f46",
+        "explorer": "https://bsctrace.com/token/0x0a092e544da31150b439a1aaa1a3a2214a867f46"
+      },
+      {
+        "chain": "ETH",
+        "network": "Ethereum",
+        "chain_id": 1,
+        "address": "0x0a092e544da31150b439a1aaa1a3a2214a867f46",
+        "explorer": "https://etherscan.io/token/0x0a092e544da31150b439a1aaa1a3a2214a867f46"
+      }
+    ],
+    "funding_date": "2026-08-19",
+    "launch_date": "2026-09-30"
+  },
+  {
+    "name": "Magne.AI",
+    "symbol": "MHA",
+    "slug": "magne-ai",
+    "funding_date_ms": 1784678400000,
+    "funds_raised_usd": 2640000,
+    "stages": [
+      "Strategic Round"
+    ],
+    "lead_investors": [
+      "Gaea Ventures",
+      "Go2Mars Labs",
+      "Titans Ventures"
+    ],
+    "rounds_count": 1,
+    "launch_date_ms": 1789653000000,
+    "contracts": [
+      {
+        "chain": "BSC",
+        "network": "Binance Smart Chain",
+        "chain_id": 56,
+        "address": "0x37c563cdf4606d4302abb395cdb94e79d31233ed",
+        "explorer": "https://bsctrace.com/token/0x37c563cdf4606d4302abb395cdb94e79d31233ed"
+      }
+    ],
+    "funding_date": "2026-07-22",
+    "launch_date": "2026-09-17"
+  },
+  {
+    "name": "TINA",
+    "symbol": "TINA",
+    "slug": "tina",
+    "funding_date_ms": 1789084800000,
+    "funds_raised_usd": 3000000,
+    "stages": [
+      "Funding Round"
+    ],
+    "lead_investors": [
+      "Archer Capital",
+      "Astra Capital",
+      "Gemhead Capital",
+      "Mayer Venture",
+      "THINKWARE"
+    ],
+    "rounds_count": 1,
+    "launch_date_ms": 1789653000000,
+    "contracts": [
+      {
+        "chain": "SOL",
+        "network": "Solana",
+        "chain_id": null,
+        "address": "BJUP7hZoN8GFunH3ucrdBjuphyz2Ryg1R8pt3D4tm6wZ",
+        "explorer": "https://solscan.io/address/BJUP7hZoN8GFunH3ucrdBjuphyz2Ryg1R8pt3D4tm6wZ"
+      }
+    ],
+    "funding_date": "2026-09-11",
+    "launch_date": "2026-09-17"
+  },
+  {
+    "name": "Orbio.so",
+    "symbol": "ORBIO",
+    "slug": "orbio-so",
+    "funding_date_ms": 1791590400000,
+    "funds_raised_usd": 1200000,
+    "stages": [
+      "Seed Round"
+    ],
+    "lead_investors": [],
+    "rounds_count": 1,
+    "launch_date_ms": 1788456900000,
+    "contracts": [
+      {
+        "chain": "ROBINHOOD",
+        "network": "Robinhood Chain",
+        "chain_id": 4663,
+        "address": "0xaa07a0e9209e16ac99708c3ec70159c6ef3128a3",
+        "explorer": "https://robinhoodchain.blockscout.com/address/0xaa07a0e9209e16ac99708c3ec70159c6ef3128a3"
+      }
+    ],
+    "funding_date": "2026-10-10",
+    "launch_date": "2026-09-03"
+  },
+  {
+    "name": "Umia",
+    "symbol": "UMIA",
+    "slug": "umia",
+    "funding_date_ms": 1788134400000,
+    "funds_raised_usd": 6110000,
+    "stages": [
+      "Auction"
+    ],
+    "lead_investors": [
+      "Digital Currency Group (DCG)",
+      "Draper Associates",
+      "Galaxy",
+      "Maven 11",
+      "RenGen.io"
+    ],
+    "rounds_count": 1,
+    "launch_date_ms": 1788364802000,
+    "contracts": [
+      {
+        "chain": "BASE",
+        "network": "Base",
+        "chain_id": 8453,
+        "address": "0x56ab53b77f07da3af732150e8aec4783eb5bba7d",
+        "explorer": "https://basescan.org/token/0x56ab53b77f07da3af732150e8aec4783eb5bba7d"
+      }
+    ],
+    "funding_date": "2026-08-31",
+    "launch_date": "2026-09-02"
+  },
+  {
+    "name": "TermMax",
+    "symbol": "TMX",
+    "slug": "termmax",
+    "funding_date_ms": 1787702400000,
+    "funds_raised_usd": 0,
+    "stages": [
+      "Strategic Round"
+    ],
+    "lead_investors": [
+      "YZi Labs (prev Binance Labs)"
+    ],
+    "rounds_count": 1,
+    "launch_date_ms": 1787657400000,
+    "contracts": [
+      {
+        "chain": "BSC",
+        "network": "Binance Smart Chain",
+        "chain_id": 56,
+        "address": "0x3c2f61f2e27c865981d2e7aaf6b2cdf823030039",
+        "explorer": "https://bsctrace.com/token/0x3c2f61f2e27c865981d2e7aaf6b2cdf823030039"
+      },
+      {
+        "chain": "ETH",
+        "network": "Ethereum",
+        "chain_id": 1,
+        "address": "0x3c2f61f2e27c865981d2e7aaf6b2cdf823030039",
+        "explorer": "https://etherscan.io/token/0x3c2f61f2e27c865981d2e7aaf6b2cdf823030039"
+      }
+    ],
+    "funding_date": "2026-08-26",
+    "launch_date": "2026-08-25"
+  },
+  {
+    "name": "DGrid AI",
+    "symbol": "DGAI",
+    "slug": "dgrid",
+    "funding_date_ms": 1784246400000,
+    "funds_raised_usd": 5000000,
+    "stages": [
+      "Seed Round"
+    ],
+    "lead_investors": [
+      "IoTeX",
+      "Paramita Venture",
+      "Waterdrip Capital",
+      "Zenith Capital VC"
+    ],
+    "rounds_count": 1,
+    "launch_date_ms": 1787560500000,
+    "contracts": [
+      {
+        "chain": "BSC",
+        "network": "Binance Smart Chain",
+        "chain_id": 56,
+        "address": "0x10d4183389e99233db3cc981c43443ebd28ebd5e",
+        "explorer": "https://bsctrace.com/token/0x10d4183389e99233db3cc981c43443ebd28ebd5e"
+      }
+    ],
+    "funding_date": "2026-07-17",
+    "launch_date": "2026-08-24"
+  },
+  {
+    "name": "Rip Cars",
+    "symbol": "CARS",
+    "slug": "rip-cars",
+    "funding_date_ms": 1790895600000,
+    "funds_raised_usd": 725000,
+    "stages": [
+      "ICM on MetaDAO",
+      "OTC Deal"
+    ],
+    "lead_investors": [
+      "Anas Khader",
+      "DBA",
+      "Novora"
+    ],
+    "rounds_count": 2,
+    "launch_date_ms": 1785084300000,
+    "contracts": [
+      {
+        "chain": "SOL",
+        "network": "Solana",
+        "chain_id": null,
+        "address": "CARSsxWPkpQWvfyRBwfGMGvysJBHdHGfE46X5MNgmeta",
+        "explorer": "https://solscan.io/address/CARSsxWPkpQWvfyRBwfGMGvysJBHdHGfE46X5MNgmeta"
+      }
+    ],
+    "funding_date": "2026-10-01",
+    "launch_date": "2026-07-26"
+  },
+  {
+    "name": "Pons",
+    "symbol": "PONS",
+    "slug": "pons",
+    "funding_date_ms": 1788480000000,
+    "funds_raised_usd": 0,
+    "stages": [
+      "Strategic Round"
+    ],
+    "lead_investors": [
+      "Uniswap"
+    ],
+    "rounds_count": 1,
+    "launch_date_ms": 1784136604000,
+    "contracts": [
+      {
+        "chain": "ROBINHOOD",
+        "network": "Robinhood Chain",
+        "chain_id": 4663,
+        "address": "0x39dbed3a2bd333467115de45665cc57f813c4571",
+        "explorer": "https://robinhoodchain.blockscout.com/address/0x39dbed3a2bd333467115de45665cc57f813c4571"
+      }
+    ],
+    "funding_date": "2026-09-04",
+    "launch_date": "2026-07-15"
+  },
+  {
+    "name": "Securitize",
+    "symbol": "SECZ",
+    "slug": "securitize",
+    "funding_date_ms": 1782777600000,
+    "funds_raised_usd": 400000000,
+    "stages": [
+      "Funding Round"
+    ],
+    "lead_investors": [],
+    "rounds_count": 1,
+    "launch_date_ms": 1783356900000,
+    "contracts": [
+      {
+        "chain": "AVAX",
+        "network": "Avalanche C-chain",
+        "chain_id": 43114,
+        "address": "0x5954ff4099ac47c4d6d098a9216f3278bb8c9506",
+        "explorer": "https://snowtrace.io/token/0x5954ff4099ac47c4d6d098a9216f3278bb8c9506"
+      },
+      {
+        "chain": "SOL",
+        "network": "Solana",
+        "chain_id": null,
+        "address": "5VzwKkvynPJzcgwhBe7ESEyNgqMbo15yBu7Sehssd9ED",
+        "explorer": "https://solscan.io/address/5VzwKkvynPJzcgwhBe7ESEyNgqMbo15yBu7Sehssd9ED"
+      }
+    ],
+    "funding_date": "2026-06-30",
+    "launch_date": "2026-07-06"
+  }
+]
