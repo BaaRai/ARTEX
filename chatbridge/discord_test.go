@@ -448,6 +448,39 @@ func TestDiscordErrorRedactsToken(t *testing.T) {
 	}
 }
 
+func TestDiscordErrorRedactsTokenBeforeTruncating(t *testing.T) {
+	t.Setenv(notify.AllowLocalTargetsEnv, "1")
+	// The token begins inside OneLine's 200-rune window but ends outside it.
+	// Redacting after truncation would leave the visible token prefix behind.
+	prefix := "echo " + strings.Repeat("x", 180) + " "
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]any{"message": prefix + testDiscordToken})
+	}))
+	t.Cleanup(srv.Close)
+	err := discordAPICall(context.Background(), srv.URL, testDiscordToken, "test", http.MethodGet, "/echo", nil, nil)
+	if err == nil {
+		t.Fatal("expected an API error")
+	}
+	if strings.Contains(err.Error(), testDiscordToken[:16]) || !strings.Contains(err.Error(), "[redacted]") {
+		t.Fatalf("error retained a truncated token fragment: %v", err)
+	}
+
+	// The raw-body fallback must redact before truncating as well.
+	raw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(prefix + testDiscordToken))
+	}))
+	t.Cleanup(raw.Close)
+	err = discordAPICall(context.Background(), raw.URL, testDiscordToken, "test", http.MethodGet, "/echo", nil, nil)
+	if err == nil {
+		t.Fatal("expected a raw-body API error")
+	}
+	if strings.Contains(err.Error(), testDiscordToken[:16]) || !strings.Contains(err.Error(), "[redacted]") {
+		t.Fatalf("raw-body error retained a truncated token fragment: %v", err)
+	}
+}
+
 func TestRedactDiscordSecretsEscapedForms(t *testing.T) {
 	secret := "token/with space"
 	for _, echoed := range []string{secret, "token%2Fwith%20space", "token%2Fwith+space"} {
@@ -482,6 +515,105 @@ func TestDiscordPollRetainsPendingUntilAcknowledged(t *testing.T) {
 	}
 	if len(third) != 1 || third[0].ChatID != "three" || third[0].ID <= first[1].ID {
 		t.Fatalf("batch after acknowledgement = %+v", third)
+	}
+}
+
+func TestDiscordQueueProtectsAcknowledgedPresses(t *testing.T) {
+	s := newDiscordSession("token", "base")
+	for i := 0; i < discordEventBuffer; i++ {
+		s.enqueue(Update{ChatID: "spam"})
+	}
+	s.enqueue(Update{ChatID: "approval", CallbackID: "press"})
+	if len(s.events) != discordEventBuffer {
+		t.Fatalf("queue length = %d, want %d", len(s.events), discordEventBuffer)
+	}
+	if last := s.events[len(s.events)-1]; last.ChatID != "approval" || last.CallbackID == "" {
+		t.Fatalf("press was not queued: %+v", last)
+	}
+	// A later message flood must not evict the acknowledged press.
+	for i := 0; i < discordEventBuffer; i++ {
+		s.enqueue(Update{ChatID: "more-spam"})
+	}
+	found := false
+	for _, u := range s.events {
+		found = found || u.CallbackID == "press"
+	}
+	if !found {
+		t.Fatal("ordinary messages evicted an acknowledged press")
+	}
+
+	onlyPresses := newDiscordSession("token", "base")
+	for i := 0; i < discordEventBuffer; i++ {
+		onlyPresses.enqueue(Update{ChatID: "approval", CallbackID: "press"})
+	}
+	onlyPresses.enqueue(Update{ChatID: "spam"})
+	for _, u := range onlyPresses.events {
+		if u.CallbackID == "" {
+			t.Fatal("an ordinary message displaced a press in a full press queue")
+		}
+	}
+}
+
+func TestDiscordResumeFallbackAfterBoundedFailures(t *testing.T) {
+	s := newDiscordSession("token", "base")
+	s.session, s.resume, s.sequence = "session-1", "wss://gateway.discord.gg/resume", 7
+	s.events = []Update{{ChatID: "queued"}}
+	s.pending = []Update{{ID: 1}}
+	for i := 0; i < discordResumeAttempts; i++ {
+		s.beginConnect()
+		s.mu.Lock()
+		s.resumeAttempt = true // gatewayURL selected the resume URL
+		s.mu.Unlock()
+		s.finishConnect()
+	}
+	if s.session != "" || s.resume != "" || s.sequence != 0 {
+		t.Fatalf("resume state survived %d failed attempts: session=%q resume=%q sequence=%d", discordResumeAttempts, s.session, s.resume, s.sequence)
+	}
+	if len(s.events) != 1 || len(s.pending) != 1 {
+		t.Fatalf("fallback dropped queued work: events=%d pending=%d", len(s.events), len(s.pending))
+	}
+
+	s.session, s.resume, s.sequence = "session-2", "wss://gateway.discord.gg/resume", 9
+	s.resumeFailures = discordResumeAttempts - 1
+	s.beginConnect()
+	s.mu.Lock()
+	s.resumeAttempt, s.resumeOK = true, true
+	s.mu.Unlock()
+	s.finishConnect()
+	if s.session != "session-2" || s.resumeFailures != 0 {
+		t.Fatalf("successful resume did not reset fallback: session=%q failures=%d", s.session, s.resumeFailures)
+	}
+}
+
+func TestDiscordPrepareSessionKeepsConnection(t *testing.T) {
+	m := &discordSessionManager{sessions: map[string]*discordSession{}}
+	cfg := map[string]any{"bot_token": "token", "base_url": "https://discord.example/api/v10"}
+	key := discordSessionKey(cfg)
+	s := newDiscordSession("token", discordBaseURL(cfg))
+	s.events = []Update{{ChatID: "queued"}}
+	m.sessions[key] = s
+
+	m.prepare(map[string]any{"bot_token": "token", "base_url": "https://discord.example/api/v10", "allowed_chats": []string{}})
+	if m.sessions[key] != s {
+		t.Fatal("an unchanged connection replaced its gateway session")
+	}
+	select {
+	case <-s.ctx.Done():
+		t.Fatal("an unchanged connection stopped its gateway session")
+	default:
+	}
+	if len(s.events) != 1 {
+		t.Fatal("an unchanged connection lost queued events")
+	}
+
+	m.prepare(map[string]any{"bot_token": "new-token", "base_url": "https://discord.example/api/v10"})
+	if len(m.sessions) != 0 {
+		t.Fatalf("a replaced connection left %d session(s) running", len(m.sessions))
+	}
+	select {
+	case <-s.ctx.Done():
+	default:
+		t.Fatal("a replaced connection did not stop the old gateway")
 	}
 }
 

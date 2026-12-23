@@ -33,6 +33,10 @@ const (
 	// discordInteractionAckWindow bounds the immediate interaction ack. Discord
 	// invalidates the interaction token if the initial response takes >3s.
 	discordInteractionAckWindow = 2 * time.Second
+	// discordResumeAttempts bounds consecutive failed connections to the
+	// resume Gateway. After it, the session is discarded and the Gateway is
+	// discovered again for a fresh Identify.
+	discordResumeAttempts = 3
 )
 
 var discordGatewayDialer = &websocket.Dialer{
@@ -57,6 +61,12 @@ type discordSession struct {
 	session  string
 	resume   string
 	sequence int64
+
+	// Resume fallback is tracked per connection attempt. A resume URL that
+	// cannot be reached must not be retried forever.
+	resumeAttempt  bool
+	resumeOK       bool
+	resumeFailures int
 }
 
 func newDiscordSession(token, base string) *discordSession {
@@ -78,13 +88,17 @@ type discordSessionManager struct {
 
 var discordSessions = &discordSessionManager{sessions: map[string]*discordSession{}}
 
+func discordSessionKey(cfg map[string]any) string {
+	return cfgString(cfg, "bot_token") + "\x00" + discordBaseURL(cfg)
+}
+
 // get returns the gateway session of a configuration. There is one Discord
 // bridge row, so a different token or API address replaces the previous
 // session instead of leaving its connection behind.
 func (m *discordSessionManager) get(cfg map[string]any) *discordSession {
 	token := cfgString(cfg, "bot_token")
 	base := discordBaseURL(cfg)
-	key := token + "\x00" + base
+	key := discordSessionKey(cfg)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if s := m.sessions[key]; s != nil {
@@ -103,6 +117,27 @@ func (m *discordSessionManager) get(cfg map[string]any) *discordSession {
 	m.sessions[key] = s
 	go s.run()
 	return s
+}
+
+// prepare reconciles the saved connection with the running one. An unchanged
+// token and API address keeps the session and its queue; a replacement stops
+// the old intake before the caller verifies the new configuration.
+func (m *discordSessionManager) prepare(cfg map[string]any) {
+	key := discordSessionKey(cfg)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if s := m.sessions[key]; s != nil {
+		select {
+		case <-s.done:
+			delete(m.sessions, key)
+		default:
+			return
+		}
+	}
+	for k, s := range m.sessions {
+		s.stop()
+		delete(m.sessions, k)
+	}
 }
 
 // stopAll removes every session, clears its queued work and cancels its
@@ -140,6 +175,11 @@ func (m *discordSessionManager) discardPending() {
 // StopDiscordSessions terminates all Discord gateway intake. The server calls
 // it when the bridge is disabled or its connection settings are replaced.
 func StopDiscordSessions() { discordSessions.stopAll() }
+
+// PrepareDiscordSession stops a running gateway only when the saved token or
+// API address changed. Saving an allowlist or another non-connection setting
+// must not drop the events already received by the same gateway.
+func PrepareDiscordSession(cfg map[string]any) { discordSessions.prepare(cfg) }
 
 // DiscardPending implements chatbridge.PendingDiscarder.
 func (discordTransport) DiscardPending() { discordSessions.discardPending() }
@@ -180,7 +220,26 @@ func (s *discordSession) redact(text string) string {
 func (s *discordSession) enqueue(u Update) {
 	s.mu.Lock()
 	if len(s.events) >= discordEventBuffer {
-		s.events = s.events[1:]
+		// A press is acknowledged before it is queued, so ordinary traffic
+		// must never evict one. Messages may displace older messages; when
+		// the queue is all presses, only a press may displace a press.
+		drop := -1
+		for i := range s.events {
+			if s.events[i].CallbackID == "" {
+				drop = i
+				break
+			}
+		}
+		if drop < 0 && u.CallbackID == "" {
+			s.mu.Unlock()
+			return
+		}
+		if drop < 0 {
+			drop = 0
+		}
+		copy(s.events[drop:], s.events[drop+1:])
+		s.events[len(s.events)-1] = Update{}
+		s.events = s.events[:len(s.events)-1]
 	}
 	s.events = append(s.events, u)
 	s.mu.Unlock()
@@ -269,12 +328,41 @@ type discordFatalError struct{ err error }
 func (e *discordFatalError) Error() string { return e.err.Error() }
 func (e *discordFatalError) Unwrap() error { return e.err }
 
+func (s *discordSession) beginConnect() {
+	s.mu.Lock()
+	s.resumeAttempt, s.resumeOK = false, false
+	s.mu.Unlock()
+}
+
+// finishConnect records a failed resume attempt. After a bounded number of
+// them the resume session is discarded, so the next attempt discovers a fresh
+// Gateway and identifies instead of retrying a dead resume URL forever.
+func (s *discordSession) finishConnect() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.resumeOK {
+		s.resumeFailures = 0
+		return
+	}
+	if !s.resumeAttempt {
+		return
+	}
+	s.resumeFailures++
+	if s.resumeFailures < discordResumeAttempts {
+		return
+	}
+	s.session, s.resume, s.sequence = "", "", 0
+	s.resumeFailures = 0
+}
+
 func (s *discordSession) run() {
 	defer close(s.done)
 	backoff := time.Second
 	for s.ctx.Err() == nil {
 		started := time.Now()
+		s.beginConnect()
 		err := s.connectAndServe()
+		s.finishConnect()
 		if s.ctx.Err() != nil {
 			return
 		}
@@ -308,6 +396,9 @@ func (s *discordSession) gatewayURL() (string, error) {
 	s.mu.Unlock()
 	if session != "" && resume != "" {
 		if gateway, err := normalizeDiscordGatewayURL(resume); err == nil {
+			s.mu.Lock()
+			s.resumeAttempt = true
+			s.mu.Unlock()
 			return gateway, nil
 		}
 	}
@@ -565,10 +656,14 @@ func (s *discordSession) dispatch(event string, raw json.RawMessage) {
 		if json.Unmarshal(raw, &ready) == nil && ready.SessionID != "" {
 			s.mu.Lock()
 			s.session, s.resume = ready.SessionID, ready.ResumeGatewayURL
+			s.resumeOK, s.resumeFailures = true, 0
 			s.mu.Unlock()
 			s.setReady()
 		}
 	case "RESUMED":
+		s.mu.Lock()
+		s.resumeOK, s.resumeFailures = true, 0
+		s.mu.Unlock()
 		s.setReady()
 	case "MESSAGE_CREATE":
 		s.messageCreated(raw)

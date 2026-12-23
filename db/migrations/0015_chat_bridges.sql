@@ -1,5 +1,5 @@
 -- Inbound chat bridges (issue #5): an operator drives ARTEX from a chat app.
--- One row per transport kind ('telegram', 'discord'). Global configuration: not
+-- One row per transport kind ('telegram' first). Global configuration: not
 -- part of a task archive.
 --
 -- config is sealed at rest by db/secrets.go (it holds the bot token) and

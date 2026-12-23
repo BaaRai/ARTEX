@@ -66,6 +66,9 @@ type chatBridgeRunner struct {
 	// text and button presses. server.New installs the task commands and
 	// approvals; without them the bridge knows only /help and /whoami.
 	handlers func(kind string) chatBridgeHandlerSet
+	// stopSessions tears down transport-owned connections on shutdown; tests
+	// substitute a probe.
+	stopSessions func()
 
 	mu    sync.Mutex
 	state map[string]*chatBridgeState
@@ -73,10 +76,11 @@ type chatBridgeRunner struct {
 
 func newChatBridgeRunner(pg *db.DB) *chatBridgeRunner {
 	return &chatBridgeRunner{
-		pg:        pg,
-		transport: chatbridge.Get,
-		handlers:  defaultChatBridgeHandlers,
-		state:     map[string]*chatBridgeState{},
+		pg:           pg,
+		transport:    chatbridge.Get,
+		handlers:     defaultChatBridgeHandlers,
+		stopSessions: chatbridge.StopDiscordSessions,
+		state:        map[string]*chatBridgeState{},
 	}
 }
 
@@ -154,7 +158,18 @@ func (r *chatBridgeRunner) Reload(kind string) {
 
 // Run starts one loop per registered transport and returns when ctx ends.
 func (r *chatBridgeRunner) Run(ctx context.Context) {
-	if r == nil || r.pg == nil {
+	if r == nil {
+		return
+	}
+	// Discord gateway sessions outlive individual Poll calls. They must not
+	// outlive the runner, or they would keep acknowledging events that no
+	// worker remains to process.
+	stopSessions := r.stopSessions
+	if stopSessions == nil {
+		stopSessions = chatbridge.StopDiscordSessions
+	}
+	defer stopSessions()
+	if r.pg == nil {
 		return
 	}
 	var wg sync.WaitGroup
@@ -211,16 +226,20 @@ func (r *chatBridgeRunner) step(ctx context.Context, kind string) time.Duration 
 	router := st.router
 	prevBot := st.status.Bot
 	r.mu.Unlock()
-	// A new token or API address replaces the old gateway even when the new
-	// configuration cannot be parsed, validated or identified. Otherwise the
-	// old session would keep receiving events under a configuration the
-	// operator has already replaced.
-	if !known && kind == chatbridge.KindDiscord {
-		chatbridge.StopDiscordSessions()
-	}
 	var cfg map[string]any
 	if err := json.Unmarshal(b.Config, &cfg); err != nil {
+		if kind == chatbridge.KindDiscord {
+			// The old connection cannot be matched to an unreadable
+			// configuration; do not leave its intake running.
+			chatbridge.StopDiscordSessions()
+		}
 		return r.fail(kind, fmt.Errorf("configuration is not valid JSON: %w", err))
+	}
+	if kind == chatbridge.KindDiscord {
+		// A save invalidates the router, but only a token or API address
+		// change replaces the gateway. This runs before identity verification
+		// so a failed replacement cannot leave the old connection behind.
+		chatbridge.PrepareDiscordSession(cfg)
 	}
 	if err := tr.Validate(cfg); err != nil {
 		return r.fail(kind, err)

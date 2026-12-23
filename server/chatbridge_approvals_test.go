@@ -233,6 +233,96 @@ func TestChatBridgeApprovalRechecksAccess(t *testing.T) {
 // TestChatBridgeApprovalLoopsAreIndependent checks that one bridge's slow
 // delivery cannot delay another bridge's approval ticks, and that cancelling
 // the context still waits for a tick already in flight.
+func TestChatBridgeApprovalCleanupAfterConnectionChange(t *testing.T) {
+	s, task, fake := bridgeCommandServer(t)
+	ctx := context.Background()
+	pg := s.m.PG()
+	tid, _ := strconv.ParseInt(task.ID, 10, 64)
+	oldCfg := json.RawMessage(`{"bot_token":"x","base_url":"https://old.example"}`)
+	if _, err := pg.SaveChatBridge(ctx, &db.ChatBridge{
+		Kind: fakeBridgeKind, Enabled: true, Config: oldCfg, AllowedChats: []string{"100"},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := pg.SetChatBridgeTask(ctx, fakeBridgeKind, "100", chatbridge.ChatTypePrivate, tid); err != nil {
+		t.Fatal(err)
+	}
+	newPending := func() int64 {
+		t.Helper()
+		id, err := pg.CreateInterceptPending(0, 0, task.ID, "worker-1", "bash", []byte(`{"command":"id"}`), "rule says ask")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = pg.Exec(`DELETE FROM intercept_pending WHERE id=$1`, id) })
+		return id
+	}
+
+	// A push decided under the same connection is edited normally.
+	first := newPending()
+	s.chatBridgeApprovalTick(ctx, fakeBridgeKind)
+	if len(fake.buttons) != 1 {
+		t.Fatalf("pushes = %d, want 1", len(fake.buttons))
+	}
+	firstMsg := fake.buttons[0]
+	if err := s.m.interceptor.Decide(first, false, "admin", "test"); err != nil {
+		t.Fatal(err)
+	}
+	s.chatBridgeApprovalTick(ctx, fakeBridgeKind)
+	if fake.edits[firstMsg.messageID] == "" {
+		t.Fatal("same-connection cleanup did not edit the approval")
+	}
+
+	// A push left open across a bot/API replacement is closed in the database
+	// but its stored text is not sent to the new destination.
+	second := newPending()
+	s.chatBridgeApprovalTick(ctx, fakeBridgeKind)
+	if len(fake.buttons) != 2 {
+		t.Fatalf("pushes = %d, want 2", len(fake.buttons))
+	}
+	secondMsg := fake.buttons[1]
+	if err := s.m.interceptor.Decide(second, false, "admin", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pg.SaveChatBridge(ctx, &db.ChatBridge{
+		Kind: fakeBridgeKind, Enabled: true,
+		Config:       json.RawMessage(`{"bot_token":"x","base_url":"https://new.example"}`),
+		AllowedChats: []string{"100"},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	s.chatBridgeApprovalTick(ctx, fakeBridgeKind)
+	if _, edited := fake.edits[secondMsg.messageID]; edited {
+		t.Fatal("cleanup sent the old approval text to the replacement connection")
+	}
+	var closed bool
+	if err := pg.QueryRow(`SELECT closed_at IS NOT NULL FROM chat_bridge_approvals WHERE pending_id=$1`, second).Scan(&closed); err != nil || !closed {
+		t.Fatalf("replaced-connection approval closed=%v err=%v", closed, err)
+	}
+
+	// The same protection applies when the chat itself is removed while the
+	// connection stays unchanged.
+	third := newPending()
+	s.chatBridgeApprovalTick(ctx, fakeBridgeKind)
+	if len(fake.buttons) != 3 {
+		t.Fatalf("pushes = %d, want 3", len(fake.buttons))
+	}
+	thirdMsg := fake.buttons[2]
+	if err := s.m.interceptor.Decide(third, false, "admin", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pg.SaveChatBridge(ctx, &db.ChatBridge{
+		Kind: fakeBridgeKind, Enabled: true,
+		Config:       json.RawMessage(`{"bot_token":"x","base_url":"https://new.example"}`),
+		AllowedChats: nil,
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	s.chatBridgeApprovalTick(ctx, fakeBridgeKind)
+	if _, edited := fake.edits[thirdMsg.messageID]; edited {
+		t.Fatal("cleanup sent the old approval text to a chat that is no longer allowed")
+	}
+}
+
 func TestChatBridgeApprovalLoopsAreIndependent(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -266,6 +356,16 @@ func TestChatBridgeApprovalLoopsAreIndependent(t *testing.T) {
 	case <-slowStarted:
 	case <-time.After(5 * time.Second):
 		t.Fatal("slow kind never ticked")
+	}
+	// Discard notifications that were already queued when the slow tick began;
+	// only ticks produced while it is blocked prove the loops are independent.
+	for {
+		select {
+		case <-fastTicks:
+			continue
+		default:
+		}
+		break
 	}
 	// The slow kind is stuck in its tick; the fast kind must keep ticking.
 	for i := 0; i < 2; i++ {

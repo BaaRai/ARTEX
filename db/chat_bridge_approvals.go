@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// Approval pushes of the chat bridges (migration 0019). Every function is
+// Approval pushes of the chat bridges (migrations 0019 and 0050). Every function is
 // scoped by the bridge kind, and the state changes are single statements, so
 // a button press and the server closing the same message cannot both win.
 
@@ -77,7 +77,10 @@ type ChatBridgeApproval struct {
 	PendingID   int64
 	MessageID   string
 	MessageText string
-	ExpiresAt   time.Time
+	// Connection is the fingerprint of the bot and API endpoint this message
+	// was sent through. Empty for rows written before it was recorded.
+	Connection string
+	ExpiresAt  time.Time
 	// PendingStatus and DecidedBy are filled by ChatBridgeApprovalsToClose.
 	PendingStatus string
 	DecidedBy     string
@@ -85,13 +88,14 @@ type ChatBridgeApproval struct {
 
 // CreateChatBridgeApproval records a push before it is sent, so a second
 // pusher (or a restart) cannot send the same request to the same chat twice.
+// connection binds the row to the bot and API endpoint that received it.
 // created is false when the row already exists.
-func (d *DB) CreateChatBridgeApproval(ctx context.Context, kind, chatID string, pendingID int64, nonceHash, text string, expires time.Time) (id int64, created bool, err error) {
+func (d *DB) CreateChatBridgeApproval(ctx context.Context, kind, chatID string, pendingID int64, nonceHash, text, connection string, expires time.Time) (id int64, created bool, err error) {
 	err = d.QueryRowContext(ctx, `
-INSERT INTO chat_bridge_approvals(kind, chat_id, pending_id, nonce_hash, message_text, expires_at)
-VALUES($1, $2, $3, $4, $5, $6)
+INSERT INTO chat_bridge_approvals(kind, chat_id, pending_id, nonce_hash, message_text, connection, expires_at)
+VALUES($1, $2, $3, $4, $5, $6, $7)
 ON CONFLICT (kind, chat_id, pending_id) DO NOTHING
-RETURNING id`, kind, chatID, pendingID, nonceHash, text, expires).Scan(&id)
+RETURNING id`, kind, chatID, pendingID, nonceHash, text, connection, expires).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, false, nil
 	}
@@ -135,7 +139,7 @@ RETURNING a.id, a.kind, a.chat_id, a.pending_id, a.message_id, a.message_text, a
 // in another chat), the buttons expired, or the send never completed.
 func (d *DB) ChatBridgeApprovalsToClose(ctx context.Context, kind string, limit int) ([]ChatBridgeApproval, error) {
 	rows, err := d.QueryContext(ctx, `
-SELECT a.id, a.kind, a.chat_id, a.pending_id, a.message_id, a.message_text, a.expires_at, p.status, COALESCE(p.decided_by,'')
+SELECT a.id, a.kind, a.chat_id, a.pending_id, a.message_id, a.message_text, a.connection, a.expires_at, p.status, COALESCE(p.decided_by,'')
 FROM chat_bridge_approvals a
 JOIN intercept_pending p ON p.id = a.pending_id
 WHERE a.kind=$1 AND a.closed_at IS NULL
@@ -150,7 +154,7 @@ LIMIT $2`, kind, limit)
 	var out []ChatBridgeApproval
 	for rows.Next() {
 		var a ChatBridgeApproval
-		if err := rows.Scan(&a.ID, &a.Kind, &a.ChatID, &a.PendingID, &a.MessageID, &a.MessageText, &a.ExpiresAt, &a.PendingStatus, &a.DecidedBy); err != nil {
+		if err := rows.Scan(&a.ID, &a.Kind, &a.ChatID, &a.PendingID, &a.MessageID, &a.MessageText, &a.Connection, &a.ExpiresAt, &a.PendingStatus, &a.DecidedBy); err != nil {
 			return nil, err
 		}
 		out = append(out, a)

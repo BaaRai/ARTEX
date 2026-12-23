@@ -42,7 +42,7 @@ const fakeBridgeKind = "t-fake-bridge"
 func (f *fakeBridgeTransport) Kind() string                  { return fakeBridgeKind }
 func (f *fakeBridgeTransport) Validate(map[string]any) error { return nil }
 func (f *fakeBridgeTransport) SecretKeys() []string          { return []string{"bot_token"} }
-func (f *fakeBridgeTransport) DestinationKeys() []string     { return nil }
+func (f *fakeBridgeTransport) DestinationKeys() []string     { return []string{"base_url"} }
 func (f *fakeBridgeTransport) ValidateChatID(string) error   { return nil }
 func (f *fakeBridgeTransport) ValidateUserID(string) error   { return nil }
 func (f *fakeBridgeTransport) Identity(context.Context, map[string]any) (chatbridge.Identity, error) {
@@ -251,6 +251,16 @@ func (s *saveDuringPoll) Poll(ctx context.Context, cfg map[string]any, offset in
 		return nil, serr
 	}
 	return out, err
+}
+
+func TestChatBridgeRunnerStopsSessionsOnExit(t *testing.T) {
+	called := false
+	r := newChatBridgeRunner(nil)
+	r.stopSessions = func() { called = true }
+	r.Run(context.Background())
+	if !called {
+		t.Fatal("runner exited without stopping transport-owned sessions")
+	}
 }
 
 func TestChatBridgeRunnerBackoff(t *testing.T) {

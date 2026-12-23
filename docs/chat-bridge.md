@@ -37,8 +37,10 @@ run at the same time; each has its own row, allowlists and status.
    **Message Content Intent**: ARTEX always requests it, so until it is enabled Discord closes the
    gateway with code 4013/4014 and the bot cannot connect, even for DM-only use. The intent itself
    only affects guild message text; DM text is not subject to it.
-2. Invite the bot to your server with the `bot` scope and the **View Channels**, **Send Messages**
-   and **Read Message History** permissions. Buttons on approval messages need no extra permission.
+2. Invite the bot to your server with the `bot` scope and the **View Channels**, **Send Messages**,
+   **Send Messages in Threads** and **Read Message History** permissions. Replies in a thread need
+   **Send Messages in Threads**; Discord ignores **Send Messages** there. Buttons on approval
+   messages need no permission beyond the one that lets the bot post in that channel or thread.
 3. Open **System → Chat bot**, select **Discord**, paste the token, switch the bot on and save.
    **Test connection** asks Discord which bot the token belongs to; it sends no message. The status
    card shows **Online** once the gateway connection is ready.
@@ -171,10 +173,13 @@ the new configuration is read. A new token clears the update cursor, because Tel
 are per bot and Discord gateway sessions belong to the previous bot. A batch fetched under a
 configuration that was replaced during the poll is dropped.
 
-For Discord, changing the token or API address also replaces the gateway connection. ARTEX always
-requests the **Message Content Intent**, so the bot must keep it enabled even for DM-only use:
-until it is, Discord closes the gateway with code 4013/4014, the status shows an error and the
-connection retries after a few minutes. The intent itself only affects guild message text.
+For Discord, changing the token or API address also replaces the gateway connection. Other saves
+keep the same gateway and its queued events, while switching the bridge off stops it. Approval
+messages are bound to the connection that sent them: after a replacement, their buttons are closed
+without sending the stored text to the new destination. ARTEX always requests the **Message
+Content Intent**, so the bot must keep it enabled even for DM-only use: until it is, Discord closes
+the gateway with code 4013/4014, the status shows an error and the connection retries after a few
+minutes. The intent itself only affects guild message text.
 
 ## API
 

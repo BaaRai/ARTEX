@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -85,11 +86,30 @@ func (s *Server) chatBridgeApprovalTick(ctx context.Context, kind string) {
 	if err != nil {
 		return // off, not configured, or unreadable: the poller reports it
 	}
-	s.closeChatBridgeApprovals(ctx, kind, tr, cfg)
-	s.pushChatBridgeApprovals(ctx, kind, tr, cfg, b)
+	connection := chatBridgeConnection(tr, cfg)
+	s.closeChatBridgeApprovals(ctx, kind, tr, cfg, b, connection)
+	s.pushChatBridgeApprovals(ctx, kind, tr, cfg, b, connection)
 }
 
-func (s *Server) pushChatBridgeApprovals(ctx context.Context, kind string, tr chatbridge.Transport, cfg map[string]any, b *db.ChatBridge) {
+// chatBridgeConnection fingerprints the credential and destination of a
+// transport. Approval rows keep it so a later cleanup cannot send text to a
+// replacement bot or API endpoint. It is a one-way hash; the token is not
+// stored in the approval row.
+func chatBridgeConnection(tr chatbridge.Transport, cfg map[string]any) string {
+	h := sha256.New()
+	for _, group := range []struct {
+		name string
+		keys []string
+	}{{"destination", tr.DestinationKeys()}, {"secret", tr.SecretKeys()}} {
+		for _, key := range group.keys {
+			value, _ := cfg[key].(string)
+			fmt.Fprintf(h, "%s:%d:%s=%d:%s\n", group.name, len(key), key, len(value), value)
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func (s *Server) pushChatBridgeApprovals(ctx context.Context, kind string, tr chatbridge.Transport, cfg map[string]any, b *db.ChatBridge, connection string) {
 	tag := chatBridgeLogTag(kind)
 	// Push only where someone can press: an allowed chat, and for a group
 	// (or a chat of unknown type) only when at least one user is allowed.
@@ -105,7 +125,7 @@ func (s *Server) pushChatBridgeApprovals(ctx context.Context, kind string, tr ch
 			return
 		}
 		text := s.approvalMessage(p, b.ShareText)
-		id, created, err := s.m.PG().CreateChatBridgeApproval(ctx, kind, p.ChatID, p.PendingID, approvalNonceHash(nonce), text, time.Now().Add(chatBridgeApprovalTTL))
+		id, created, err := s.m.PG().CreateChatBridgeApproval(ctx, kind, p.ChatID, p.PendingID, approvalNonceHash(nonce), text, connection, time.Now().Add(chatBridgeApprovalTTL))
 		if err != nil {
 			log.Printf("%s record approval push of request %d: %v", tag, p.PendingID, err)
 			continue
@@ -132,7 +152,7 @@ func (s *Server) pushChatBridgeApprovals(ctx context.Context, kind string, tr ch
 	}
 }
 
-func (s *Server) closeChatBridgeApprovals(ctx context.Context, kind string, tr chatbridge.Transport, cfg map[string]any) {
+func (s *Server) closeChatBridgeApprovals(ctx context.Context, kind string, tr chatbridge.Transport, cfg map[string]any, b *db.ChatBridge, connection string) {
 	tag := chatBridgeLogTag(kind)
 	rows, err := s.m.PG().ChatBridgeApprovalsToClose(ctx, kind, chatBridgeApprovalBatch)
 	if err != nil {
@@ -150,6 +170,19 @@ func (s *Server) closeChatBridgeApprovals(ctx context.Context, kind string, tr c
 		closed, err := s.m.PG().CloseChatBridgeApproval(ctx, a.ID, reason)
 		if err != nil || !closed || outcome == "" {
 			continue // a press was first, or there is no message to edit
+		}
+		if a.Connection == "" || a.Connection != connection {
+			// The row predates connection tracking, or its bot/API endpoint
+			// was replaced. Do not disclose the stored message to a different
+			// destination; the closed row also makes its buttons unusable.
+			log.Printf("%s approval message %s in chat %s closed without edit: connection changed", tag, a.MessageID, a.ChatID)
+			continue
+		}
+		if !slices.Contains(b.AllowedChats, a.ChatID) {
+			// The chat was removed after the push. Do not send its stored
+			// message there again; the closed row disables the buttons.
+			log.Printf("%s approval message %s in chat %s closed without edit: chat is no longer allowed", tag, a.MessageID, a.ChatID)
+			continue
 		}
 		sendCtx, cancel := context.WithTimeout(ctx, chatBridgeSendWait)
 		if err := tr.EditText(sendCtx, cfg, a.ChatID, a.MessageID, a.MessageText+"\n\n"+outcome); err != nil {

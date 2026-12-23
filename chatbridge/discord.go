@@ -337,9 +337,11 @@ func discordAPICallWithAuth(ctx context.Context, base, token, action, method, pa
 
 	var apiErr discordErrorBody
 	_ = json.Unmarshal(raw, &apiErr)
-	detail := redactDiscordSecrets(notify.OneLine(apiErr.Message, 200), secrets...)
+	// Redact before truncating: a token cut in half by OneLine would no longer
+	// match its complete form and its prefix would reach errors and logs.
+	detail := notify.OneLine(redactDiscordSecrets(apiErr.Message, secrets...), 200)
 	if detail == "" {
-		detail = redactDiscordSecrets(notify.OneLine(string(raw), 200), secrets...)
+		detail = notify.OneLine(redactDiscordSecrets(string(raw), secrets...), 200)
 	}
 	switch {
 	case resp.StatusCode == http.StatusTooManyRequests:
