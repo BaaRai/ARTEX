@@ -3098,5 +3098,15 @@
   "The goal can stay empty while the draft is being written; it is checked when you start the task.": "L'objectif peut rester vide pendant la rédaction du brouillon ; il est vérifié au démarrage de la tâche.",
   "Timeout (minutes, empty = no limit)": "Délai (minutes, vide = aucune limite)",
   "The task did not start": "La tâche n'a pas démarré",
-  "Fix the fields marked below before starting.": "Corrigez les champs signalés ci-dessous avant de démarrer."
+  "Fix the fields marked below before starting.": "Corrigez les champs signalés ci-dessous avant de démarrer.",
+  "Stagnation stop": "Arrêt sur stagnation",
+  "This task was stopped by this policy": "Cette tâche a été arrêtée par cette règle",
+  "Stop the task when it stops producing findings instead of waiting for the timeout. Off by default: a long silence is sometimes followed by real findings, so each task decides. The activity log records what was measured and what the limit was when it fires.": "Arrêtez la tâche lorsqu'elle ne produit plus de résultats au lieu d'attendre le délai. Désactivé par défaut : un long silence précède parfois de vrais résultats, donc chaque tâche décide. Le journal d'activité note ce qui a été mesuré et la limite appliquée.",
+  "Stop when the task stops producing findings": "Arrêter quand la tâche ne produit plus de résultats",
+  "Quiet hours since the last finding (empty = off)": "Heures de silence depuis le dernier résultat (vide = désactivé)",
+  "Input tokens since the last finding (empty = off)": "Jetons d'entrée depuis le dernier résultat (vide = désactivé)",
+  "Set at least one threshold, or turn the switch off; a policy with no threshold does nothing.": "Définissez au moins un seuil ou désactivez l'interrupteur ; une règle sans seuil ne fait rien.",
+  "Save policy": "Enregistrer la règle",
+  "Policy saved": "Règle enregistrée",
+  "Saving failed: {error}": "L'enregistrement a échoué : {error}"
 }

@@ -53,6 +53,7 @@ import { setVisibleInterval } from "@/lib/polling";
 import type { LLMProfile, Task } from "@/lib/types";
 
 import { DraftEditor } from "./_components/draft-editor";
+import { StagnationPanel } from "./_components/stagnation-panel";
 import { ScopeApprovalBanner } from "./_components/scope-approval-banner";
 import { initialTaskDetailState, taskDetailReducer } from "./_state/task-detail.reducer";
 import { initTaskLLMControlState, type TaskLLMDraft, taskLLMControlReducer } from "./_state/task-llm-control.reducer";
@@ -559,6 +560,7 @@ function TaskDetailInner() {
       </header>
 
       {draft && <DraftEditor task={task} onStarted={load} />}
+      <StagnationPanel task={task} onUpdated={load} />
 
       {/* Tab content */}
       <div className="flex-1 p-4 lg:p-6">

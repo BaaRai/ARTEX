@@ -3098,5 +3098,15 @@
   "The goal can stay empty while the draft is being written; it is checked when you start the task.": "Mục tiêu có thể để trống trong khi viết bản nháp; nó được kiểm tra khi bạn bắt đầu nhiệm vụ.",
   "Timeout (minutes, empty = no limit)": "Thời gian chờ (phút, trống = không giới hạn)",
   "The task did not start": "Nhiệm vụ không khởi chạy",
-  "Fix the fields marked below before starting.": "Sửa các trường được đánh dấu bên dưới trước khi bắt đầu."
+  "Fix the fields marked below before starting.": "Sửa các trường được đánh dấu bên dưới trước khi bắt đầu.",
+  "Stagnation stop": "Dừng khi trì trệ",
+  "This task was stopped by this policy": "Nhiệm vụ này đã bị dừng bởi chính sách này",
+  "Stop the task when it stops producing findings instead of waiting for the timeout. Off by default: a long silence is sometimes followed by real findings, so each task decides. The activity log records what was measured and what the limit was when it fires.": "Dừng nhiệm vụ khi nó không còn tạo ra phát hiện thay vì chờ hết thời gian. Mặc định tắt: khoảng lặng dài đôi khi vẫn có phát hiện thật, nên mỗi nhiệm vụ tự quyết. Nhật ký hoạt động ghi lại giá trị đo và giới hạn.",
+  "Stop when the task stops producing findings": "Dừng khi nhiệm vụ không còn tạo phát hiện",
+  "Quiet hours since the last finding (empty = off)": "Số giờ im lặng kể từ phát hiện cuối (trống = tắt)",
+  "Input tokens since the last finding (empty = off)": "Token đầu vào kể từ phát hiện cuối (trống = tắt)",
+  "Set at least one threshold, or turn the switch off; a policy with no threshold does nothing.": "Đặt ít nhất một ngưỡng hoặc tắt công tắc; chính sách không có ngưỡng sẽ không làm gì.",
+  "Save policy": "Lưu chính sách",
+  "Policy saved": "Đã lưu chính sách",
+  "Saving failed: {error}": "Lưu thất bại: {error}"
 }

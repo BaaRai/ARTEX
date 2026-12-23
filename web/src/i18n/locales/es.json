@@ -3098,5 +3098,15 @@
   "The goal can stay empty while the draft is being written; it is checked when you start the task.": "El objetivo puede quedar vacío mientras escribes el borrador; se comprueba al iniciar la tarea.",
   "Timeout (minutes, empty = no limit)": "Tiempo límite (minutos, vacío = sin límite)",
   "The task did not start": "La tarea no se inició",
-  "Fix the fields marked below before starting.": "Corrige los campos marcados abajo antes de iniciar."
+  "Fix the fields marked below before starting.": "Corrige los campos marcados abajo antes de iniciar.",
+  "Stagnation stop": "Parada por estancamiento",
+  "This task was stopped by this policy": "Esta tarea se detuvo con esta política",
+  "Stop the task when it stops producing findings instead of waiting for the timeout. Off by default: a long silence is sometimes followed by real findings, so each task decides. The activity log records what was measured and what the limit was when it fires.": "Detén la tarea cuando deje de producir hallazgos en vez de esperar al tiempo límite. Está desactivado por defecto: un silencio largo a veces precede a hallazgos reales, así que lo decide cada tarea. El registro de actividad anota qué se midió y cuál era el límite cuando se activa.",
+  "Stop when the task stops producing findings": "Detener cuando la tarea deje de producir hallazgos",
+  "Quiet hours since the last finding (empty = off)": "Horas de silencio desde el último hallazgo (vacío = desactivado)",
+  "Input tokens since the last finding (empty = off)": "Tokens de entrada desde el último hallazgo (vacío = desactivado)",
+  "Set at least one threshold, or turn the switch off; a policy with no threshold does nothing.": "Define al menos un umbral o desactiva el interruptor; una política sin umbral no hace nada.",
+  "Save policy": "Guardar política",
+  "Policy saved": "Política guardada",
+  "Saving failed: {error}": "No se pudo guardar: {error}"
 }

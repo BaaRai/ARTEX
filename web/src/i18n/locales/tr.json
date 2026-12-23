@@ -3098,5 +3098,15 @@
   "The goal can stay empty while the draft is being written; it is checked when you start the task.": "Taslak yazılırken hedef boş kalabilir; görevi başlattığınızda denetlenir.",
   "Timeout (minutes, empty = no limit)": "Zaman aşımı (dakika, boş = sınır yok)",
   "The task did not start": "Görev başlamadı",
-  "Fix the fields marked below before starting.": "Başlatmadan önce aşağıda işaretli alanları düzeltin."
+  "Fix the fields marked below before starting.": "Başlatmadan önce aşağıda işaretli alanları düzeltin.",
+  "Stagnation stop": "Durgunlukta durdurma",
+  "This task was stopped by this policy": "Bu görev bu ilkeyle durduruldu",
+  "Stop the task when it stops producing findings instead of waiting for the timeout. Off by default: a long silence is sometimes followed by real findings, so each task decides. The activity log records what was measured and what the limit was when it fires.": "Görevi zaman aşımını beklemek yerine yeni bulgu üretmeyi bıraktığında durdurun. Varsayılan olarak kapalıdır: uzun sessizlikler bazen gerçek bulgularla biter, bu yüzden her görev kendi karar verir. Etkinlik günlüğü neyin ölçüldüğünü ve sınırın ne olduğunu kaydeder.",
+  "Stop when the task stops producing findings": "Görev yeni bulgu üretmeyi bıraktığında durdur",
+  "Quiet hours since the last finding (empty = off)": "Son bulgudan bu yana sessiz saat (boş = kapalı)",
+  "Input tokens since the last finding (empty = off)": "Son bulgudan bu yana giriş tokenı (boş = kapalı)",
+  "Set at least one threshold, or turn the switch off; a policy with no threshold does nothing.": "En az bir eşik girin ya da anahtarı kapatın; eşiksiz bir ilke hiçbir şey yapmaz.",
+  "Save policy": "İlkeyi kaydet",
+  "Policy saved": "İlke kaydedildi",
+  "Saving failed: {error}": "Kaydetme başarısız: {error}"
 }

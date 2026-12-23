@@ -539,6 +539,13 @@ export const api = {
       timeout_seconds: input.timeoutSeconds,
     }),
   startTask: (id: string) => post<Task>(`/tasks/${id}/start`),
+  // #2055: the per-task stagnation brake, off unless the operator turns it on.
+  setStagnationPolicy: (id: string, input: { enabled: boolean; quietMinutes: number; maxInputTokens: number }) =>
+    put<Task>(`/tasks/${id}/stagnation`, {
+      enabled: input.enabled,
+      quiet_minutes: input.quietMinutes,
+      max_input_tokens: input.maxInputTokens,
+    }),
   extendTask: (id: string, seconds: number) =>
     post<{
       id: string;
