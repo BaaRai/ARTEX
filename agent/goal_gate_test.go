@@ -30,6 +30,7 @@ func TestIsCapabilityGoal(t *testing.T) {
 		"Determine whether RCE is possible", "Check if an attacker can get a shell", "Assess account takeover risk",
 		"Audit the login for privilege escalation", "Test if the flag can be read", "Test for command execution",
 		"Confirm that there is no privilege escalation", "Show that account takeover is not possible",
+		"Check/assess RCE on the host",
 	} {
 		if isCapabilityGoal(text) {
 			t.Errorf("%q: want no capability goal", text)
@@ -45,6 +46,7 @@ func TestIsNegativeStatement(t *testing.T) {
 		"No shell obtained", "RCE was not achieved", "no evidence of code execution",
 		"All payloads executed, no vulnerability found", "Homepage retrieved; not vulnerable",
 		"Unable to exploit the upload and no shell obtained", "Not vulnerable: could not get root", "Not vulnerable, never got a shell",
+		"No vulnerability found; admin access was not granted",
 	} {
 		if !isNegativeStatement(text) {
 			t.Errorf("%q: want a negative statement", text)
@@ -88,7 +90,10 @@ func TestCapabilityGoalRefusal(t *testing.T) {
 		{"negative outcome", shell, fact(map[string]any{"summary": "upload returns 403", "outcome": " Negative "}), "fact 8 says that nothing was obtained"},
 		{"negative fact with output", shell, fact(map[string]any{"summary": "not vulnerable to the first payload", "evidence": "uid=33(www-data) gid=33"}), ""},
 		{"root goal refuses non-root uid", "Get root access", fact(map[string]any{"summary": "Could not get root", "evidence": "uid=33(www-data) gid=33"}), "nothing was obtained"},
+		{"root goal refuses non-root uid in summary too", "Get root access", fact(map[string]any{"summary": "Could not get root and the output was uid=33(www-data)", "evidence": "uid=33(www-data) gid=33"}), "nothing was obtained"},
 		{"root goal accepts uid 0", "Get root access", fact(map[string]any{"summary": "Could not get root initially", "evidence": "uid=0(root) gid=0(root)"}), ""},
+		{"root flag goal accepts flag output", "Get root flag", fact(map[string]any{"summary": "No vulnerability found in upload", "evidence": "flag{root_capture_123}"}), ""},
+		{"shell goal on root hostname accepts www-data", "Get a shell on root.example.com", fact(map[string]any{"summary": "not vulnerable to the first payload", "evidence": "uid=33(www-data) gid=33"}), ""},
 		{"audit hostname is still capability goal", "Get a shell on audit.example.com", fact(map[string]any{"summary": "No vulnerability found"}), "nothing was obtained"},
 		{"negative fact with other output", shell, fact(map[string]any{"summary": "not vulnerable", "evidence": "HTTP/1.1 403"}), "nothing was obtained"},
 		{"positive fact", shell, fact(map[string]any{"summary": "shell obtained as www-data"}), ""},
