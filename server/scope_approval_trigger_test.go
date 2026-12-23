@@ -44,3 +44,24 @@ func TestScopeApprovalIgnoresUnapprovedRow(t *testing.T) {
 		t.Fatal("a nil task must not report a notification")
 	}
 }
+
+// The trigger names an address for an IP row and a company id for a company row.
+func TestScopeApprovalTargetLabel(t *testing.T) {
+	id := int64(42)
+	cases := []struct {
+		name string
+		ts   db.TaskScope
+		want string
+	}{
+		{"subdomain", db.TaskScope{Kind: "subdomain", Domain: "api.example.test"}, "api.example.test"},
+		{"ip", db.TaskScope{Kind: "ip", Net: "203.0.113.9/32"}, "203.0.113.9/32"},
+		{"keyword", db.TaskScope{Kind: "keyword", Value: "acme"}, "acme"},
+		{"company", db.TaskScope{Kind: "company", CompanyID: &id}, "company #42"},
+		{"fallback", db.TaskScope{Kind: "app"}, "app"},
+	}
+	for _, c := range cases {
+		if got := scopeApprovalTarget(c.ts); got != c.want {
+			t.Errorf("%s: scopeApprovalTarget = %q, want %q", c.name, got, c.want)
+		}
+	}
+}

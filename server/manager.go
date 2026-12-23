@@ -2674,11 +2674,12 @@ func (t *Task) NotifyGoalEdited(oldText, newText string) {
 	t.Notify()
 }
 
-// NotifyApproval tells the planner that the operator decided a target request
-// of the task. A call that returned approval_pending no longer waits on it, so
-// without this the planner would not learn that the blocked work can run
-// again, or that it must not (#1690). A queued approval lets a round past the
-// planner's wait (see hasPendingApproval) and survives a quiet round.
+// NotifyApproval tells the planner that the operator decided an approval
+// request of the task (a target request or a task scope row). A call that
+// returned approval_pending no longer waits on it, so without this the planner
+// would not learn that the blocked work can run again, or that it must not
+// (#1690). A queued approval lets a round past the planner's wait (see
+// hasPendingApproval) and survives a quiet round.
 func (t *Task) NotifyApproval(text string) {
 	t.trigMu.Lock()
 	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "approval", Detail: text})

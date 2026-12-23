@@ -2911,21 +2911,21 @@ func notifyScopeApproval(t *Task, ts db.TaskScope) bool {
 	if t == nil || !ts.ApprovedByOperator {
 		return false
 	}
-	target := ts.Domain
-	if target == "" {
-		target = ts.Net
-	}
-	if target == "" {
-		target = ts.Value
-	}
-	if target == "" {
-		target = ts.CompanyName
-	}
-	if target == "" {
-		target = ts.Kind
-	}
-	t.NotifyApproval(approvalText(fmt.Sprintf("scope request for %s", target), true))
+	t.NotifyApproval(approvalText(fmt.Sprintf("scope request for %s", scopeApprovalTarget(ts)), true))
 	return true
+}
+
+// scopeApprovalTarget names a task scope row in an approval trigger.
+func scopeApprovalTarget(ts db.TaskScope) string {
+	for _, label := range []string{ts.Domain, ts.Net, ts.Value, ts.CompanyName} {
+		if label != "" {
+			return label
+		}
+	}
+	if ts.CompanyID != nil && *ts.CompanyID > 0 {
+		return fmt.Sprintf("company #%d", *ts.CompanyID)
+	}
+	return ts.Kind
 }
 
 // taskPathScopeList returns the task's filesystem grant requests and approvals.
