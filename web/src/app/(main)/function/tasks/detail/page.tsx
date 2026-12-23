@@ -54,8 +54,8 @@ import type { LLMProfile, Task } from "@/lib/types";
 
 import { CompanyScopePanel } from "./_components/company-scope-panel";
 import { DraftEditor } from "./_components/draft-editor";
-import { StagnationPanel } from "./_components/stagnation-panel";
 import { ScopeApprovalBanner } from "./_components/scope-approval-banner";
+import { StagnationPanel } from "./_components/stagnation-panel";
 import { initialTaskDetailState, taskDetailReducer } from "./_state/task-detail.reducer";
 import { initTaskLLMControlState, type TaskLLMDraft, taskLLMControlReducer } from "./_state/task-llm-control.reducer";
 import { AssetsTab } from "./_tabs/assets-tab";
