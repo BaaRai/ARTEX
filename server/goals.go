@@ -115,17 +115,26 @@ func (s *Server) runningTaskCount(excludeID string) int {
 // work. It atomically either starts the task or appends it to the persistent FIFO
 // queue. mode is bootstrap for a freshly-created task and resume otherwise.
 func (s *Server) admitTask(t *Task, mode string) (queued bool, err error) {
-	return s.admitTaskWhen(t, mode, false, false)
+	return s.admitTaskWhen(t, mode, false, false, false)
+}
+
+// admitDoneTaskWithOpenGoal is the operator Resume path for a done task
+// whose goal reopened after completion. The open-goal precondition is
+// rechecked inside the admission UPDATE, so a goal that becomes met
+// again before admission commits refuses the revive instead of
+// producing a done to running to done flap.
+func (s *Server) admitDoneTaskWithOpenGoal(t *Task) (queued bool, err error) {
+	return s.admitTaskWhen(t, "resume", false, false, true)
 }
 
 // admitPausedTask is the task-control resume path. The paused precondition is
 // checked under the same scheduler lock as admission so a concurrent pause,
 // dequeue or FIFO promotion cannot leave database and Engine state divergent.
 func (s *Server) admitPausedTask(t *Task) (queued bool, err error) {
-	return s.admitTaskWhen(t, "resume", true, false)
+	return s.admitTaskWhen(t, "resume", true, false, false)
 }
 
-func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeoutRevive bool) (queued bool, err error) {
+func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeoutRevive, requireOpenGoal bool) (queued bool, err error) {
 	if t == nil {
 		return false, fmt.Errorf("task not found")
 	}
@@ -141,6 +150,12 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 		return false, errLocalPauseIncomplete
 	}
 	lifecycle := t.lifecycleSnapshot()
+	if requireOpenGoal && lifecycle.Status != "done" {
+		// The done check in doneWithOpenGoal ran before concMu. A delayed
+		// Resume must not revive a task that has since reached timeout or
+		// failed: those terminal states still refuse operator resume.
+		return false, fmt.Errorf("task %s is no longer done; refresh and retry", t.ID)
+	}
 	if requirePaused {
 		if isTerminalStatus(lifecycle.Status) {
 			return false, fmt.Errorf("a terminal task cannot be resumed")
@@ -178,7 +193,7 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 	// status: a concurrent terminal transition must win instead of being silently
 	// reported as a successful follow-up admission.
 	if !wasTerminal && !wasPaused && !wasQueued && s.engine.Started(t.ID) && (!enabled || ready) {
-		if err := s.m.ApplyTaskAdmission(t.ID, lifecycle.Status, lifecycle.Status, false, "resume", false); err != nil {
+		if err := s.m.ApplyTaskAdmission(t.ID, lifecycle.Status, lifecycle.Status, false, "resume", false, false); err != nil {
 			return false, err
 		}
 		s.clearPausedSandboxSeen(t.ID)
@@ -205,15 +220,23 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 	// this ordering, its already-running worker loops can claim the newly-opened
 	// intent in the gap between status=running and queued=true.
 	if shouldQueue || wasTerminal || wasPaused || wasQueued {
-		s.engine.Pause(t.ID, agent.Causef("queued_for_admission", "task waiting for admission to run",
-			"the task is waiting on the concurrency queue or for its admission status to commit; this execution has stopped, and intents are claimed again only once it holds a run slot"))
+		if err := s.engine.pause(t.ID, agent.Causef("queued_for_admission", "task waiting for admission to run",
+			"the task is waiting on the concurrency queue or for its admission status to commit; this execution has stopped, and intents are claimed again only once it holds a run slot")); err != nil {
+			// Local cleanup could not confirm the predecessor run's
+			// processes stopped. Record it like an explicit Pause does
+			// and refuse admission: persisting running and lifting the
+			// barrier would let a successor overlap those processes.
+			// The operator retries Pause to finish cleanup, then Resume.
+			t.localPauseIncomplete = true
+			return false, fmt.Errorf("local process cleanup incomplete; retry pause before resuming: %w", err)
+		}
 	}
 
 	status := lifecycle.Status
 	if wasTerminal {
 		status = "running"
 	}
-	if err := s.m.ApplyTaskAdmission(t.ID, lifecycle.Status, status, shouldQueue, mode, wasQueued); err != nil {
+	if err := s.m.ApplyTaskAdmission(t.ID, lifecycle.Status, status, shouldQueue, mode, wasQueued, requireOpenGoal); err != nil {
 		if !engineWasPaused && !wasPaused && !wasQueued {
 			s.engine.Resume(t)
 		}
@@ -236,6 +259,13 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 		s.engine.resetSettledRun(t.ID)
 	}
 	if shouldQueue {
+		// A queued task never reaches startAdmittedTask, and the queue
+		// barrier does not freeze the budget: re-arm deadline coordination
+		// here so a deadline that expires before dequeue still settles.
+		// This matters most for terminal revivals, whose reset above
+		// invalidated the predecessor coordinator. Idempotent when a
+		// coordinator is already running.
+		s.engine.startDeadlineCoordinator(s.ctx, t)
 		if !wasQueued {
 			summary := fmt.Sprintf("Queued: concurrency limit %d reached; starts automatically once a slot frees up", limit)
 			switch {
@@ -374,7 +404,7 @@ func (s *Server) reconcileConcurrency() {
 		if !s.engine.beginTaskOperation(task.ID) {
 			continue
 		}
-		if err := s.m.ApplyTaskAdmission(task.ID, lifecycle.Status, lifecycle.Status, false, mode, false); err != nil {
+		if err := s.m.ApplyTaskAdmission(task.ID, lifecycle.Status, lifecycle.Status, false, mode, false, false); err != nil {
 			s.engine.decInflight(task.ID)
 			continue
 		}
@@ -407,7 +437,7 @@ func (s *Server) reviveTaskFromAgent(t *Task) {
 	if t == nil {
 		return
 	}
-	if _, err := s.admitTaskWhen(t, "resume", false, true); err != nil {
+	if _, err := s.admitTaskWhen(t, "resume", false, true, false); err != nil {
 		log.Printf("[revive] task %s skipped automatic agent revival: %v", t.ID, err)
 	}
 }
