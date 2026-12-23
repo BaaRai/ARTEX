@@ -687,7 +687,9 @@ type LLMProfileDTO struct {
 	ContextWindowK  int     `json:"context_window_k"`
 	ThinkingType    string  `json:"thinking_type"`
 	ReasoningEffort string  `json:"reasoning_effort"`
-	IsDefault       bool    `json:"is_default"`
+	// Strip reasoning_content from outgoing chat history: "on"=strip | ""/"off"=keep (default).
+	StripReasoningContent string `json:"strip_reasoning_content"`
+	IsDefault             bool   `json:"is_default"`
 	// Pooling (failover) parameters: higher priority is picked first (the active
 	// profile is always the chain head); pool_exclude=true excludes it as a failover target, though agents/tasks can still bind it explicitly.
 	Priority    int  `json:"priority"`
@@ -735,6 +737,7 @@ func llmProfileDTO(p *db.LLMProfile) LLMProfileDTO {
 		ContextWindowK:        p.ContextWindowK,
 		ThinkingType:          p.ThinkingType,
 		ReasoningEffort:       p.ReasoningEffort,
+		StripReasoningContent: p.StripReasoningContent,
 		IsDefault:             p.IsDefault,
 		Priority:              p.Priority,
 		PoolExclude:           p.PoolExclude,

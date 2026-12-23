@@ -42,7 +42,13 @@ type sideQuestionState struct {
 }
 
 func sideModel(cfg agent.Config, id int64, name string) sidequestion.Model {
-	b, _ := json.Marshal([]any{cfg.Format, cfg.BaseURL, cfg.Model, cfg.ThinkingType, cfg.ReasoningEffort, cfg.Stream, cfg.MaxTokensField, cfg.ExtraBody, cfg.SessionHeaderKey, cfg.Options, cfg.UserAgent})
+	fields := []any{cfg.Format, cfg.BaseURL, cfg.Model, cfg.ThinkingType, cfg.ReasoningEffort, cfg.Stream, cfg.MaxTokensField, cfg.ExtraBody, cfg.SessionHeaderKey, cfg.Options, cfg.UserAgent}
+	// Only the strip policy changes the wire body; the default keep policy must
+	// hash exactly as before so pre-upgrade snapshots stay valid.
+	if cfg.StripsReasoningContent() {
+		fields = append(fields, "strip_reasoning_content")
+	}
+	b, _ := json.Marshal(fields)
 	h := sha256.Sum256(b)
 	return sidequestion.Model{ProfileID: id, Name: name, Format: string(cfg.Format), Model: cfg.Model, Identity: hex.EncodeToString(h[:]), Streaming: cfg.Stream, WindowTokens: cfg.ContextWindowTokens()}
 }

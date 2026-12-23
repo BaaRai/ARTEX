@@ -65,6 +65,14 @@ type Config struct {
 	//   Mapped to top-level reasoning_effort for OpenAI, and to output_config.effort
 	//   for Anthropic.
 	ReasoningEffort string
+	// StripReasoningContent controls whether reasoning_content is removed from
+	// assistant messages in outgoing Chat Completions bodies (format=openai only):
+	//   "on"/"true"/"1"/"yes" = strip it — required by gateways that reject the
+	//        field on input with 422 extra_forbidden (Mistral, including behind
+	//        a proxy under a different host);
+	//   anything else ("", "off", ...) = keep the field — DeepSeek-style endpoints
+	//        require it echoed back verbatim. Empty is the default (no strip).
+	StripReasoningContent string
 	// Stream controls whether this profile uses the streaming (SSE) API. true (default)
 	// = streaming; false = true non-streaming (send stream:false, get the full JSON in
 	// one shot, via Provider.Complete). Non-streaming bypasses some gateways' broken
@@ -480,6 +488,14 @@ func (c Config) NewProvider() (llm.Provider, error) {
 		}
 		client.Transport = extraBodyTransport{base: client.Transport, extraBody: extraBody}
 	}
+	// Some gateways (Mistral, including behind a proxy under a different host)
+	// reject a reasoning_content field on input assistant messages with 422
+	// extra_forbidden, while reasoning models emit it on output and the SDK
+	// replays it in history. StripReasoningContent=on removes it from the wire
+	// body; DeepSeek-style providers keep it (default).
+	if wireFormat == llm.FormatOpenAI && c.StripsReasoningContent() {
+		client.Transport = reasoningStripTransport{base: client.Transport}
+	}
 	lc := llm.Config{
 		Format:     wireFormat,
 		BaseURL:    baseURL,
@@ -517,6 +533,58 @@ func (c Config) NewProvider() (llm.Provider, error) {
 		return nil, err
 	}
 	return &affinityProvider{inner: inner}, nil
+}
+
+// reasoningStripTransport removes reasoning_content from assistant messages in
+// Chat Completions request bodies before they hit the wire. Norma's unified
+// model carries thinking blocks, and its OpenAI adapter serializes them as
+// reasoning_content on replay; gateways like Mistral reject that field on input
+// (422 extra_forbidden). The body is rewritten generically so every other
+// field — including tool_calls and the thinking-mode placeholder — survives
+// untouched. Installed only when the profile sets StripReasoningContent=on.
+type reasoningStripTransport struct{ base http.RoundTripper }
+
+func (t reasoningStripTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Body != nil && req.Body != http.NoBody && strings.Contains(req.URL.Path, "/chat/completions") {
+		body, err := io.ReadAll(req.Body)
+		req.Body.Close()
+		if err == nil {
+			var payload map[string]any
+			if json.Unmarshal(body, &payload) == nil {
+				changed := false
+				if msgs, ok := payload["messages"].([]any); ok {
+					for _, m := range msgs {
+						if msg, ok := m.(map[string]any); ok {
+							if _, present := msg["reasoning_content"]; present {
+								delete(msg, "reasoning_content")
+								changed = true
+							}
+						}
+					}
+				}
+				if changed {
+					if nb, merr := json.Marshal(payload); merr == nil {
+						body = nb
+					}
+				}
+			}
+			req.Body = io.NopCloser(bytes.NewReader(body))
+			req.ContentLength = int64(len(body))
+			req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
+		}
+	}
+	return t.base.RoundTrip(req)
+}
+
+// StripsReasoningContent reports whether outgoing Chat Completions bodies
+// get reasoning_content stripped from assistant messages, per the profile's
+// StripReasoningContent setting: on/true/1/yes strips; anything else keeps it.
+func (c Config) StripsReasoningContent() bool {
+	switch strings.ToLower(strings.TrimSpace(c.StripReasoningContent)) {
+	case "on", "true", "1", "yes":
+		return true
+	}
+	return false
 }
 
 // IsQuotaExhaustedMessage reports explicit balance, billing, credit, or

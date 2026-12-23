@@ -384,6 +384,8 @@ CREATE TABLE IF NOT EXISTS llm_profiles (
     -- reasoning_effort=thinking effort (''/low/medium/high/xhigh/max); the two are independent.
     reasoning_effort TEXT NOT NULL DEFAULT '',
     thinking_type    TEXT NOT NULL DEFAULT '',
+    -- Strip reasoning_content from outgoing chat history (openai format): ''/'off'=keep (default) | 'on'=strip (Mistral & co. reject the field on input).
+    strip_reasoning_content TEXT NOT NULL DEFAULT '',
     is_default       BOOLEAN NOT NULL DEFAULT false,
     -- Rotation (failover) parameters, see the LLM rotation design doc:
     --   priority     ordering; larger values are picked earlier; the active profile (is_default) always leads the chain, regardless of this value.
@@ -431,6 +433,8 @@ ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS priority     INTEGER NOT NULL 
 ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS pool_exclude BOOLEAN NOT NULL DEFAULT false;
 -- Streaming toggle; backfills old databases. Default true = keep existing streaming behavior; old configs upgrade transparently.
 ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS streaming    BOOLEAN NOT NULL DEFAULT true;
+-- reasoning_content strip toggle; backfills old databases. Default '' = keep the field (historical behavior).
+ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS strip_reasoning_content TEXT NOT NULL DEFAULT '';
 -- Relax the format constraint to allow openai-responses (OpenAI Responses API) and
 -- ollama (local Ollama server, keyless OpenAI-compatible endpoint); backfills old databases.
 -- Runs at every startup, idempotent: drop the old CHECK first, then create the current format CHECK.

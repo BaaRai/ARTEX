@@ -3019,5 +3019,7 @@
   "Exact host": "Máy chủ chính xác",
   "Session": "Phiên",
   "View session logs": "Xem nhật ký phiên",
-  "This session is unavailable.": "Phiên này không khả dụng."
+  "This session is unavailable.": "Phiên này không khả dụng.",
+  "Removes the reasoning_content field from assistant messages replayed in chat history (openai format). Enable it for gateways that reject the field on input with 422 extra_forbidden (Mistral, including behind a proxy under a different host); leave it off for DeepSeek-style endpoints, which require the field echoed back verbatim.": "Xóa trường reasoning_content khỏi các message của assistant được phát lại trong lịch sử chat (định dạng openai). Bật cho các gateway từ chối trường này ở đầu vào với 422 extra_forbidden (Mistral, kể cả sau một proxy dưới host khác); để tắt cho các endpoint kiểu DeepSeek, vốn yêu cầu trường được gửi lại nguyên văn.",
+  "Strip reasoning on replay · reasoning_content": "Xóa reasoning khỏi đầu ra · reasoning_content"
 }

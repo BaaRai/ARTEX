@@ -1460,6 +1460,7 @@ export const api = {
     price_cache_write_per_m?: number;
     thinking_type?: string; // ""(not sent)|"disabled"|"enabled"
     reasoning_effort?: string; // ""(not sent)|"low"|"medium"|"high"|"xhigh"|"max"
+    strip_reasoning_content?: string; // "on"=strip | ""/"off"=keep — strip reasoning_content from outgoing chat history
     priority?: number; // pool order position; higher is used first
     pool_exclude?: boolean; // true = not a failover target
     streaming?: boolean; // true (default) = streaming | false = non-streaming
