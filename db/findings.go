@@ -156,11 +156,42 @@ func ValidSeverity(s string) bool {
 	return false
 }
 
+// NormalizeSeverity canonicalizes ARTEX's four public severities and common
+// aliases. Unknown values are preserved so legacy findings remain visible and
+// exports can keep their existing "Other" handling without overstating them.
+func NormalizeSeverity(s string) string {
+	normalized := strings.ToLower(strings.TrimSpace(s))
+	switch normalized {
+	case SeverityCritical:
+		return SeverityCritical
+	case SeverityHigh:
+		return SeverityHigh
+	case SeverityMedium, "moderate":
+		return SeverityMedium
+	case SeverityLow:
+		return SeverityLow
+	default:
+		return normalized
+	}
+}
+
+// normalizedSeveritySQL maps persisted severity values to the same canonical
+// form as NormalizeSeverity. column is an internal, constant SQL identifier.
+func normalizedSeveritySQL(column string) string {
+	trimmed := "lower(regexp_replace(" + column + ", '^[[:space:]]+|[[:space:]]+$', '', 'g'))"
+	return "CASE " + trimmed + " WHEN 'moderate' THEN 'medium' ELSE " + trimmed + " END"
+}
+
+func severityRankSQL(column string) string {
+	return "CASE " + normalizedSeveritySQL(column) + " WHEN 'critical' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 WHEN 'low' THEN 1 ELSE 0 END"
+}
+
 // AddFinding inserts a finding into the standalone findings table. taskID and
 // nodeID may be 0 (stored as NULL). name may be "" (frontend falls back to
 // vulnclass). Returns the new finding id.
 func (d *DB) AddFinding(taskID, nodeID int64, vulnclass, name, severity, summary, evidence, worker string, assetIDs []int64) (int64, error) {
 	name = ResolveFindingName(name, summary, vulnclass)
+	severity = NormalizeSeverity(severity)
 	aidsJSON, _ := json.Marshal(assetIDs)
 	if assetIDs == nil {
 		aidsJSON = []byte("[]")
@@ -285,7 +316,14 @@ func (f FindingFilter) where() (string, []any) {
 		args = append(args, val)
 		conds = append(conds, fmt.Sprintf("f.%s = $%d", col, len(args)))
 	}
-	add("severity", f.Severity)
+	if severity := NormalizeSeverity(f.Severity); severity != "" {
+		args = append(args, severity)
+		conds = append(conds, fmt.Sprintf("%s = $%d", normalizedSeveritySQL("f.severity"), len(args)))
+	} else if f.Severity != "" {
+		// A supplied whitespace-only filter is not the same as no filter. Keep
+		// it restrictive across list, group, tree, and export callers.
+		conds = append(conds, "FALSE")
+	}
 	add("status", f.Status)
 	add("report_state", f.ReportState)
 	add("verification_status", f.VerificationStatus)
@@ -432,7 +470,7 @@ func (d *DB) ListFindingsFiltered(f FindingFilter, limit int) ([]*DBFinding, err
 func (f FindingFilter) orderBy() string {
 	if f.Sort == "severity" {
 		// critical > high > medium > low > others, then newest first.
-		return `CASE f.severity WHEN 'critical' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 WHEN 'low' THEN 1 ELSE 0 END DESC, f.created_at DESC, f.id DESC`
+		return severityRankSQL("f.severity") + ` DESC, f.created_at DESC, f.id DESC`
 	}
 	return "f.created_at DESC, f.id DESC"
 }
@@ -483,7 +521,7 @@ func (d *DB) ListFindingGroups(f FindingFilter, page, pageSize int) ([]FindingGr
 
 	order := "MAX(f.created_at) DESC, t.id DESC NULLS LAST"
 	if f.Sort == "severity" {
-		order = `MAX(CASE f.severity WHEN 'critical' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 WHEN 'low' THEN 1 ELSE 0 END) DESC, MAX(f.created_at) DESC, t.id DESC NULLS LAST`
+		order = `MAX(` + severityRankSQL("f.severity") + `) DESC, MAX(f.created_at) DESC, t.id DESC NULLS LAST`
 	}
 	pageArgs := append(append([]any{}, args...), pageSize, (page-1)*pageSize)
 	query := fmt.Sprintf(`SELECT t.id, COALESCE(t.name,''), COALESCE(t.description,''), COALESCE(
@@ -494,10 +532,10 @@ func (d *DB) ListFindingGroups(f FindingFilter, page, pageSize int) ([]FindingGr
 			ELSE t.status
 		END, ''),
 		COUNT(*),
-		COUNT(*) FILTER (WHERE f.severity='critical'),
-		COUNT(*) FILTER (WHERE f.severity='high'),
-		COUNT(*) FILTER (WHERE f.severity='medium'),
-		COUNT(*) FILTER (WHERE f.severity='low'),
+		COUNT(*) FILTER (WHERE `+normalizedSeveritySQL("f.severity")+`='critical'),
+		COUNT(*) FILTER (WHERE `+normalizedSeveritySQL("f.severity")+`='high'),
+		COUNT(*) FILTER (WHERE `+normalizedSeveritySQL("f.severity")+`='medium'),
+		COUNT(*) FILTER (WHERE `+normalizedSeveritySQL("f.severity")+`='low'),
 		MAX(f.created_at)%s
 		ORDER BY %s LIMIT $%d OFFSET $%d`, grouped, order, len(args)+1, len(args)+2)
 	rows, err := d.Query(query, pageArgs...)
@@ -632,7 +670,7 @@ RETURNING id, created_at`, s.expID, audit.NodeID, utf8Clean(audit.Worker), utf8C
 // filter/everything). The result is ordered by severity descending, then time
 // descending, matching the grouping order of the "export summary report".
 func (d *DB) ListFindingsForExport(f FindingFilter, ids []int64) ([]*DBFinding, error) {
-	const order = `ORDER BY CASE f.severity WHEN 'critical' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 WHEN 'low' THEN 1 ELSE 0 END DESC, f.created_at DESC`
+	order := `ORDER BY ` + severityRankSQL("f.severity") + ` DESC, f.created_at DESC`
 	cols := findingSelectCols + `, COALESCE(f.report, '')`
 
 	var q string
@@ -743,10 +781,10 @@ func findingStats(tx *sql.Tx, f FindingFilter) (*FindingStats, error) {
 		COUNT(*) FILTER (WHERE f.status = 'pending'),
 		COUNT(*) FILTER (WHERE f.report_state = 'submitted'),
 		COUNT(*) FILTER (WHERE f.report_state = 'accepted'),
-		COUNT(*) FILTER (WHERE f.severity = 'critical'),
-		COUNT(*) FILTER (WHERE f.severity = 'high'),
-		COUNT(*) FILTER (WHERE f.severity = 'medium'),
-		COUNT(*) FILTER (WHERE f.severity = 'low')`+from+where, args...).Scan(&st.Total, &st.Pending, &st.Submitted, &st.Accepted, &st.Critical, &st.High, &st.Medium, &st.Low)
+		COUNT(*) FILTER (WHERE `+normalizedSeveritySQL("f.severity")+` = 'critical'),
+		COUNT(*) FILTER (WHERE `+normalizedSeveritySQL("f.severity")+` = 'high'),
+		COUNT(*) FILTER (WHERE `+normalizedSeveritySQL("f.severity")+` = 'medium'),
+		COUNT(*) FILTER (WHERE `+normalizedSeveritySQL("f.severity")+` = 'low')`+from+where, args...).Scan(&st.Total, &st.Pending, &st.Submitted, &st.Accepted, &st.Critical, &st.High, &st.Medium, &st.Low)
 	if err != nil {
 		return nil, err
 	}
@@ -1020,6 +1058,10 @@ type FindingPatch struct {
 // exists. notified is false when the status did not change or its event could
 // not be registered; the latter does not affect the update.
 func (d *DB) PatchFinding(ctx context.Context, id int64, p FindingPatch) (from string, found bool, notified bool, err error) {
+	if p.Severity != nil {
+		normalized := NormalizeSeverity(*p.Severity)
+		p.Severity = &normalized
+	}
 	inTx := d.withTx
 	if p.Status != nil {
 		// Only the status side effects need the evidence lock. A slow archive

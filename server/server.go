@@ -3386,6 +3386,10 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 	case "all":
 		// empty filter = no conditions added.
 	case "filtered", "":
+		if severity, ok := q["severity"]; ok && len(severity) > 0 && severity[0] != "" && strings.TrimSpace(severity[0]) == "" {
+			writeErr(w, 400, "severity filter must not be whitespace only")
+			return
+		}
 		filter = findingFilterFromQuery(q)
 	default:
 		writeErr(w, 400, "bad scope: "+scope)
