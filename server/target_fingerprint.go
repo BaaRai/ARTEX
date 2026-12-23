@@ -25,10 +25,13 @@ import (
 	"golang.org/x/net/html"
 )
 
+// In rawHTTPLinkRe, "]" ends a link except where it closes an IPv6 host right
+// after "://" or after the userinfo.
 var (
 	htmlTitleRe             = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
 	htmlLinkHrefRe          = regexp.MustCompile(`(?is)(?:href|src|action)=["']([^"'>\s]+)["']`)
-	rawHTTPLinkRe           = regexp.MustCompile(`(?i)https?://[^\s"'<>\\)\]]+`)
+	rawHTTPLinkRe           = regexp.MustCompile(`(?i)https?://(?:(?:[^\s"'<>\\)\[\]/?#]*@)?\[[0-9a-f:.]+(?:%25[0-9a-z._~%-]+)?\][^\s"'<>\\)\]]*|[^\s"'<>\\)\]]+)`)
+	urlUserinfoRe           = regexp.MustCompile(`(?i)(https?://)[^\s/?#]*@`)
 	fingerprintCTFConsoleRe = regexp.MustCompile(`(?i)\b(ctf|capture\s+(?:the\s+)?flag|flag\s*[1-9#]|flags\b|gablewrick|bb\s+arena|console|control\s+plane)\b`)
 )
 
@@ -86,14 +89,23 @@ type TargetFingerprint struct {
 	Warnings      []string        `json:"warnings,omitempty"`
 }
 
+// firstGoalURL returns the first http(s) URL of a task text, as written, so
+// that target gate URL rules can match it. A URL whose IPv6 address has a zone
+// is only returned when there is no other: the sandbox refuses it.
 func firstGoalURL(text string) string {
+	zoned := ""
 	for _, raw := range rawHTTPLinkRe.FindAllString(text, 4) {
 		trimmed := strings.TrimRight(raw, `.,;:'")`)
 		if u, err := url.Parse(trimmed); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" {
-			return u.String()
+			if !strings.Contains(u.Hostname(), "%") {
+				return trimmed
+			}
+			if zoned == "" {
+				zoned = trimmed
+			}
 		}
 	}
-	return ""
+	return zoned
 }
 
 // sameSiteHost reports whether a link host shares the registrable domain of the
@@ -367,7 +379,9 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 		}
 	}
 
-	if res := intercept.GateRenderedURL(reqCtx, "target_fingerprint", rawURL); res.Code != "" {
+	// The URL as written and the URL that is sent can differ (credentials,
+	// encoding): a URL rule may name either.
+	if res := intercept.GateRenderedURL(reqCtx, "target_fingerprint", rawURL, sanitizedURL); res.Code != "" {
 		return nil, 0, fmt.Errorf("target_fingerprint gated (%s): %s", res.Code, res.Reason)
 	}
 
@@ -743,6 +757,12 @@ func probeHeadThenGet(ctx context.Context, client *http.Client, target string, p
 	return respGet.StatusCode
 }
 
+// logFingerprintError logs a failed fingerprint without the credentials of its
+// URLs: a target gate denial repeats the goal URL in the error.
+func logFingerprintError(taskID, goalURL string, err error) {
+	log.Print(urlUserinfoRe.ReplaceAllString(fmt.Sprintf("[fingerprint] task %s (%q): %v", taskID, goalURL, err), "$1"))
+}
+
 func (s *Server) fingerprintTaskAsync(t *Task, seedText string) {
 	if s == nil || t == nil || s.ctx.Err() != nil {
 		return
@@ -757,7 +777,7 @@ func (s *Server) fingerprintTaskAsync(t *Task, seedText string) {
 	if s.engine == nil {
 		go func() {
 			if _, _, err := s.FingerprintTarget(s.ctx, t, urlStr); err != nil {
-				log.Printf("[fingerprint] task %s (%q): %v", t.ID, urlStr, err)
+				logFingerprintError(t.ID, urlStr, err)
 			}
 		}()
 		return
@@ -768,7 +788,7 @@ func (s *Server) fingerprintTaskAsync(t *Task, seedText string) {
 	go func() {
 		defer s.engine.decInflight(t.ID)
 		if _, _, err := s.FingerprintTarget(s.ctx, t, urlStr); err != nil {
-			log.Printf("[fingerprint] task %s (%q): %v", t.ID, urlStr, err)
+			logFingerprintError(t.ID, urlStr, err)
 		}
 	}()
 }
