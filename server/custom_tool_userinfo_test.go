@@ -122,6 +122,11 @@ func TestMaskURLUserinfoPasswordKeepsTheTemplateIntact(t *testing.T) {
 			want: "//svc:" + maskedSecret("url") + "@api.example.com/v1",
 		},
 		{
+			name: "a network-path url with a scheme inside its query",
+			in:   "//svc:" + secret + "@api.example.com/v1?next=https://other.example",
+			want: "//svc:" + maskedSecret("url") + "@api.example.com/v1?next=https://other.example",
+		},
+		{
 			name: "no userinfo at all",
 			in:   "https://api.example.com/v1",
 			want: "https://api.example.com/v1",

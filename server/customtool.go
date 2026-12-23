@@ -918,11 +918,14 @@ func urlCarriesUserinfo(raw string) bool {
 // authority with everything after it. A network-path reference ("//host/path")
 // has no scheme and still carries an authority, which url.Parse also recognized.
 func urlAuthoritySplit(s string) (head, rest string, ok bool) {
-	if i := strings.Index(s, "://"); i >= 0 {
-		return s[:i+3], s[i+3:], true
-	}
+	// The leading "//" is checked first: a network-path url can carry a "://" of
+	// its own inside its query ("//svc:pw@host/v1?next=https://other"), and
+	// finding that one first would put the authority in the wrong place.
 	if strings.HasPrefix(s, "//") {
 		return "//", s[2:], true
+	}
+	if i := strings.Index(s, "://"); i >= 0 {
+		return s[:i+3], s[i+3:], true
 	}
 	return "", "", false
 }
