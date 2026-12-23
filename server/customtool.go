@@ -903,16 +903,28 @@ func httpToolHasSecrets(spec httpExec) bool {
 // url.Parse refuses, and such a template is allowed for a tool without stored
 // secrets.
 func urlCarriesUserinfo(raw string) bool {
-	s := strings.TrimSpace(raw)
-	schemeEnd := strings.Index(s, "://")
-	if schemeEnd < 0 {
+	_, rest, ok := urlAuthoritySplit(strings.TrimSpace(raw))
+	if !ok {
 		return false
 	}
-	authority := s[schemeEnd+3:]
-	if end := strings.IndexAny(authority, "/?#"); end >= 0 {
-		authority = authority[:end]
+	authority := rest
+	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
+		authority = rest[:end]
 	}
 	return strings.Contains(authority, "@")
+}
+
+// urlAuthoritySplit splits a url into the text before its authority and the
+// authority with everything after it. A network-path reference ("//host/path")
+// has no scheme and still carries an authority, which url.Parse also recognized.
+func urlAuthoritySplit(s string) (head, rest string, ok bool) {
+	if i := strings.Index(s, "://"); i >= 0 {
+		return s[:i+3], s[i+3:], true
+	}
+	if strings.HasPrefix(s, "//") {
+		return "//", s[2:], true
+	}
+	return "", "", false
 }
 
 // maskURLUserinfoPassword replaces the password of a tool url's userinfo, so a
@@ -925,11 +937,10 @@ func urlCarriesUserinfo(raw string) bool {
 // in the value the editor hands back to the operator. Only the password changes.
 func maskURLUserinfoPassword(raw string) string {
 	s := strings.TrimSpace(raw)
-	schemeEnd := strings.Index(s, "://")
-	if schemeEnd < 0 {
+	head, rest, ok := urlAuthoritySplit(s)
+	if !ok {
 		return raw
 	}
-	rest := s[schemeEnd+3:]
 	authority, tail := rest, ""
 	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
 		authority, tail = rest[:end], rest[end:]
@@ -943,7 +954,7 @@ func maskURLUserinfoPassword(raw string) string {
 	if colon < 0 {
 		return raw // a user name without a password
 	}
-	return s[:schemeEnd+3] + userinfo[:colon] + ":" + maskedSecret("url") + "@" + authority[at+1:] + tail
+	return head + userinfo[:colon] + ":" + maskedSecret("url") + "@" + authority[at+1:] + tail
 }
 
 // validateHTTPToolExec refuses a secret-bearing HTTP tool whose url authority is
