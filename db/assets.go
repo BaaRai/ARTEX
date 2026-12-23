@@ -189,6 +189,16 @@ func calcCSegment(ipStr string) string {
 // same origin as no port, and assets.url is the dedup key, so
 // https://h:443 and https://h must not become two assets.
 func normalizeURL(raw string) string {
+	return normalizeURLPort(raw, true)
+}
+
+// normalizeURLKeepPort is normalizeURL without the default-port drop: the
+// spelling stored before that change, used to find legacy rows on restore.
+func normalizeURLKeepPort(raw string) string {
+	return normalizeURLPort(raw, false)
+}
+
+func normalizeURLPort(raw string, dropDefaultPort bool) string {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return stripURLUserinfo(raw)
@@ -196,7 +206,7 @@ func normalizeURL(raw string) string {
 	u.Scheme = strings.ToLower(u.Scheme)
 	u.Host = strings.ToLower(u.Host)
 	u.User = nil
-	if p := u.Port(); (u.Scheme == "http" && p == "80") || (u.Scheme == "https" && p == "443") {
+	if p := u.Port(); dropDefaultPort && ((u.Scheme == "http" && p == "80") || (u.Scheme == "https" && p == "443")) {
 		u.Host = strings.TrimSuffix(u.Host, ":"+p)
 	}
 	s := u.String()

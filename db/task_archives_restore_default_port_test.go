@@ -2,6 +2,7 @@ package db
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -69,6 +70,8 @@ func TestRemapArchiveAssetReferencesDropsCollapsedDuplicates(t *testing.T) {
 	tables := map[string]json.RawMessage{
 		"exploration_anchors": json.RawMessage(`[{"node_id":7,"asset_id":101},{"node_id":7,"asset_id":102},{"node_id":8,"asset_id":102}]`),
 		"task_asset_links":    json.RawMessage(`[{"task_id":3,"asset_id":101,"source":"system"},{"task_id":3,"asset_id":102,"source":"agent"}]`),
+		"findings":            json.RawMessage(`[{"id":1,"asset_ids":[101,102,9]}]`),
+		"exploration_nodes":   json.RawMessage(`[{"id":7,"payload":{"asset_ids":[102,101]}}]`),
 	}
 	out, err := remapArchiveAssetReferences(tables, map[int64]int64{101: 500, 102: 500})
 	if err != nil {
@@ -77,7 +80,50 @@ func TestRemapArchiveAssetReferencesDropsCollapsedDuplicates(t *testing.T) {
 	if got, want := string(out["exploration_anchors"]), `[{"asset_id":500,"node_id":7},{"asset_id":500,"node_id":8}]`; got != want {
 		t.Fatalf("anchors=%s, want %s", got, want)
 	}
-	if got, want := string(out["task_asset_links"]), `[{"asset_id":500,"source":"system","task_id":3}]`; got != want {
+	// The agent link's provenance wins over the generic system link,
+	// whatever their archive order.
+	if got, want := string(out["task_asset_links"]), `[{"asset_id":500,"source":"agent","task_id":3}]`; got != want {
 		t.Fatalf("task links=%s, want %s", got, want)
+	}
+	if got, want := string(out["findings"]), `[{"asset_ids":[500,9],"id":1}]`; got != want {
+		t.Fatalf("findings=%s, want %s", got, want)
+	}
+	if got, want := string(out["exploration_nodes"]), `[{"id":7,"payload":{"asset_ids":[500]}}]`; got != want {
+		t.Fatalf("exploration nodes=%s, want %s", got, want)
+	}
+}
+
+// A legacy live row whose URL still carries credentials must not be reused by
+// the archived-spelling lookup; restore lands on a credential-free row.
+func TestRestoreArchiveAssetsSkipsLegacyRowWithUserinfo(t *testing.T) {
+	d, av2, _ := testSetup(t)
+	defer d.Close()
+	restoreDefaultPortCleanup(d)
+	defer restoreDefaultPortCleanup(d)
+	const liveTaskID, archivedTaskID = int64(880000013), int64(880000014)
+
+	credURL := "http://user:secret@" + restoreDefaultPortHost + ":80/cred"
+	svcID, err := av2.UpsertHTTPService(UpsertHTTPServiceReq{URL: credURL, TaskID: liveTaskID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An install older than the userinfo strip stored the raw spelling.
+	if _, err := d.Exec(`UPDATE assets SET url=$1 WHERE id=$2`, credURL, svcID); err != nil {
+		t.Fatal(err)
+	}
+	rows := archivedAssetRows(t, d, svcID)
+	rows[0]["id"] = int64(990000303)
+	rows[0]["task_ids"] = []any{archivedTaskID}
+
+	mapping := restoreArchivedAssets(t, d, archivedTaskID, rows)
+	if mapping[990000303] == svcID {
+		t.Fatalf("archived asset reused credential-bearing legacy row %d", svcID)
+	}
+	var restoredURL string
+	if err := d.QueryRow(`SELECT url FROM assets WHERE id=$1`, mapping[990000303]).Scan(&restoredURL); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(restoredURL, "secret") {
+		t.Fatalf("restored asset url=%q carries credentials", restoredURL)
 	}
 }

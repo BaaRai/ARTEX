@@ -589,10 +589,12 @@ func restoreArchiveAssets(tx *sql.Tx, taskID int64, raw json.RawMessage) (map[in
 		// Normalise like the live upserts so the restore neither stores the
 		// credential nor misses the clean row, but match a live row that still
 		// carries the archived spelling first so a legacy row is reused.
+		// The legacy candidate keeps only the default port: its userinfo is
+		// stripped too, so a credential-bearing live row is never reused.
 		archivedURL := ""
 		if typeName, _ := row["type"].(string); typeName == "service" || typeName == "endpoint" {
 			if rawURL, ok := row["url"].(string); ok {
-				archivedURL = rawURL
+				archivedURL = normalizeURLKeepPort(rawURL)
 				row["url"] = normalizeURL(rawURL)
 			}
 		}
@@ -721,7 +723,7 @@ func remapArchiveAssetReferences(tables map[string]json.RawMessage, mapping map[
 			return nil, err
 		}
 		kept := rows[:0]
-		seen := map[[2]string]bool{}
+		seen := map[[2]string]int{}
 		for _, row := range rows {
 			if old, ok := jsonInt64(row["asset_id"]); ok {
 				if replacement, exists := mapping[old]; exists {
@@ -729,10 +731,16 @@ func remapArchiveAssetReferences(tables map[string]json.RawMessage, mapping map[
 				}
 			}
 			key := [2]string{fmt.Sprint(row[owner]), fmt.Sprint(row["asset_id"])}
-			if seen[key] {
+			if i, dup := seen[key]; dup {
+				// Like the live upserts, where a detailed caller overwrites
+				// the generic link the asset trigger wrote, a specific
+				// provenance wins over a generic one.
+				if table == "task_asset_links" && genericTaskAssetLinkSource(kept[i]) && !genericTaskAssetLinkSource(row) {
+					kept[i] = row
+				}
 				continue
 			}
-			seen[key] = true
+			seen[key] = len(kept)
 			kept = append(kept, row)
 		}
 		out[table], _ = json.Marshal(kept)
@@ -753,19 +761,33 @@ func remapArchiveAssetReferences(tables map[string]json.RawMessage, mapping map[
 				container = payload
 			}
 			if values, ok := container[key].([]any); ok {
-				for i, value := range values {
+				// Remapping can turn two archived IDs into one live ID.
+				kept := values[:0]
+				seenIDs := map[string]bool{}
+				for _, value := range values {
 					if old, ok := jsonInt64(value); ok {
 						if replacement, exists := mapping[old]; exists {
-							values[i] = replacement
+							value = replacement
 						}
 					}
+					if id := fmt.Sprint(value); !seenIDs[id] {
+						seenIDs[id] = true
+						kept = append(kept, value)
+					}
 				}
-				container[key] = values
+				container[key] = kept
 			}
 		}
 		out[table], _ = json.Marshal(rows)
 	}
 	return out, nil
+}
+
+// genericTaskAssetLinkSource reports a link written by the asset trigger or
+// the legacy migration rather than by a caller that recorded provenance.
+func genericTaskAssetLinkSource(row map[string]any) bool {
+	source, _ := row["source"].(string)
+	return source == "" || source == "system" || source == "legacy"
 }
 
 func restoreTaskRelations(tx *sql.Tx, taskID int64, raw json.RawMessage) ([]string, error) {
