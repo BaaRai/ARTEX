@@ -3019,5 +3019,8 @@
   "Exact host": "Tam ana bilgisayar",
   "Session": "Oturum",
   "View session logs": "Oturum günlüklerini görüntüle",
-  "This session is unavailable.": "Bu oturum kullanılamıyor."
+  "This session is unavailable.": "Bu oturum kullanılamıyor.",
+  "User-Agent (empty = browser default)": "User-Agent (boş = tarayıcı varsayılanı)",
+  "Set User-Agent": "User-Agent ayarla",
+  "Use default": "Varsayılanı kullan"
 }

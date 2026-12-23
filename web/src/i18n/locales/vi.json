@@ -3019,5 +3019,8 @@
   "Exact host": "Máy chủ chính xác",
   "Session": "Phiên",
   "View session logs": "Xem nhật ký phiên",
-  "This session is unavailable.": "Phiên này không khả dụng."
+  "This session is unavailable.": "Phiên này không khả dụng.",
+  "User-Agent (empty = browser default)": "User-Agent (để trống = mặc định của trình duyệt)",
+  "Set User-Agent": "Đặt User-Agent",
+  "Use default": "Dùng mặc định"
 }

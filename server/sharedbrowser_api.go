@@ -17,7 +17,7 @@ import (
 //	GET  /api/browser/status   state: running, tabs, who drives it, CAPTCHA seen
 //	GET  /api/browser/stream   SSE: status and JPEG frame events of the viewed tab
 //	POST /api/browser/start    start the browser (opt-in; optional {task_id|session_id} profile scope)
-//	POST /api/browser/control  {action: take|release|select_tab|goto|back|forward|reload|new_tab|close_tab, target}
+//	POST /api/browser/control  {action: take|release|select_tab|goto|back|forward|reload|new_tab|close_tab|set_user_agent, target}
 //	POST /api/browser/input    {events: [...]} mouse, wheel, key and text input (takes control)
 //
 // All of them sit behind requireAuth like every other /api route.
@@ -104,6 +104,8 @@ func (s *Server) browserControl(w http.ResponseWriter, r *http.Request) {
 		s.browser.SetOperator(true)
 	case "release":
 		s.browser.SetOperator(false)
+	case "set_user_agent":
+		err = s.browser.SetUserAgent(ctx, req.Target)
 	case "select_tab":
 		err = s.browser.SelectTab(req.Target)
 	case "goto", "back", "forward", "reload", "new_tab", "close_tab":

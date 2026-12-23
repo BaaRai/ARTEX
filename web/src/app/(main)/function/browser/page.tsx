@@ -27,6 +27,7 @@ import { MOCK } from "@/lib/mock/enabled";
 import type { SharedBrowserAction, SharedBrowserInput, SharedBrowserStatus } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
+import { UserAgentForm } from "./_components/user-agent-form";
 import { initSharedBrowserPageState, sharedBrowserPageReducer } from "./_state/shared-browser-page.reducer";
 
 // The shared browser: the same Chromium the agents drive through the browser MCP.
@@ -431,6 +432,14 @@ export default function SharedBrowserPage() {
               </Button>
             ))}
         </div>
+      )}
+
+      {status.enabled && (
+        <UserAgentForm
+          current={status.user_agent ?? ""}
+          disabled={busy}
+          onApply={(userAgent) => void control("set_user_agent", userAgent)}
+        />
       )}
 
       {error && <div className="text-sm text-red-600 dark:text-red-400">{error}</div>}

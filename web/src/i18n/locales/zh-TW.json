@@ -3019,5 +3019,8 @@
   "Exact host": "精確主機",
   "Session": "會話",
   "View session logs": "查看會話日誌",
-  "This session is unavailable.": "此會話無法使用。"
+  "This session is unavailable.": "此會話無法使用。",
+  "User-Agent (empty = browser default)": "User-Agent（留空 = 瀏覽器預設值）",
+  "Set User-Agent": "設定 User-Agent",
+  "Use default": "使用預設值"
 }
