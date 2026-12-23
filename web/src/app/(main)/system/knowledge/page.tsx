@@ -73,6 +73,15 @@ function mergeKnowledgeGraphs(base: KnowledgeGraph, additions: KnowledgeGraph): 
   return { nodes: [...nodes.values()].slice(0, 400), edges: [...edges.values()].slice(0, 800) };
 }
 
+function mergeGraphExpansions(base: KnowledgeGraph, expansions: Map<string, KnowledgeGraph>, expanded: Set<string>) {
+  let result = base;
+  for (const id of expanded) {
+    const addition = expansions.get(id);
+    if (addition) result = mergeKnowledgeGraphs(result, addition);
+  }
+  return result;
+}
+
 function forceGraphPositions(graph: KnowledgeGraph): Map<string, { x: number; y: number }> {
   const count = graph.nodes.length;
   const positions = graph.nodes.map((_, i) => {
@@ -246,7 +255,7 @@ type KnowledgeFlowNode = Node<{ label: string; color: string }, "knowledge">;
 function KnowledgeCircleNode({ data, selected }: NodeProps<KnowledgeFlowNode>) {
   return (
     <div
-      className="fade-in zoom-in-75 relative size-4 animate-in rounded-full border-2 border-background shadow-sm transition-shadow duration-200 ease-out"
+      className="fade-in zoom-in-95 relative size-4 animate-in rounded-full border-2 border-background shadow-sm transition-shadow duration-500 ease-out"
       style={{ background: data.color }}
     >
       <Handle type="target" position={Position.Top} className="!size-1 !border-0 !bg-transparent" />
@@ -268,7 +277,9 @@ const KNOWLEDGE_NODE_TYPES = { knowledge: KnowledgeCircleNode };
 export default function KnowledgePage() {
   const [sources, setSources] = React.useState<KnowledgeSource[]>([]);
   const [graph, setGraph] = React.useState<KnowledgeGraph>(EMPTY_GRAPH);
-  const [focusedGraph, setFocusedGraph] = React.useState<KnowledgeGraph | null>(null);
+  const [graphExpansions, setGraphExpansions] = React.useState<Map<string, KnowledgeGraph>>(new Map());
+  const [expandedNodeIDs, setExpandedNodeIDs] = React.useState<Set<string>>(new Set());
+  const revealedByRef = React.useRef(new Map<string, string>());
   const [flowNodes, setFlowNodes] = React.useState<KnowledgeFlowNode[]>([]);
   const positionsRef = React.useRef(new Map<string, { x: number; y: number }>());
   const dragSampleRef = React.useRef<{ id: string; x: number; y: number } | null>(null);
@@ -316,7 +327,10 @@ export default function KnowledgePage() {
       const g = graphResult.value;
       setSources(s.sources ?? []);
       setGraph(g ?? EMPTY_GRAPH);
-      setFocusedGraph(null);
+      setGraphExpansions(new Map());
+      setExpandedNodeIDs(new Set());
+      revealedByRef.current.clear();
+      positionsRef.current.clear();
       if (embeddingResult.status === "fulfilled") {
         setEmbeddingSettings(embeddingResult.value);
         setEmbeddingSettingsError("");
@@ -364,7 +378,10 @@ export default function KnowledgePage() {
     return () => window.clearInterval(timer);
   }, [refreshSources, sources]);
 
-  const graphView = focusedGraph ?? graph;
+  const graphView = React.useMemo(
+    () => mergeGraphExpansions(graph, graphExpansions, expandedNodeIDs),
+    [expandedNodeIDs, graph, graphExpansions],
+  );
   const graphNodes = React.useMemo<KnowledgeFlowNode[]>(() => {
     const seededPositions = positionsRef.current;
     const layoutPositions = seededPositions.size
@@ -485,6 +502,34 @@ export default function KnowledgePage() {
     const node = graphView.nodes.find((item) => item.id === id);
     if (!node) return;
     setSelected(node);
+
+    if (expandedNodeIDs.has(id)) {
+      const collapsing = new Set([id]);
+      let changed = true;
+      while (changed) {
+        changed = false;
+        for (const expandedID of expandedNodeIDs) {
+          let parent = revealedByRef.current.get(expandedID);
+          while (parent) {
+            if (collapsing.has(parent)) {
+              if (!collapsing.has(expandedID)) {
+                collapsing.add(expandedID);
+                changed = true;
+              }
+              break;
+            }
+            parent = revealedByRef.current.get(parent);
+          }
+        }
+      }
+      setExpandedNodeIDs((current) => new Set([...current].filter((expandedID) => !collapsing.has(expandedID))));
+      setGraphExpansions((current) => new Map([...current].filter(([expandedID]) => !collapsing.has(expandedID))));
+      for (const [revealedID, parentID] of revealedByRef.current) {
+        if (collapsing.has(parentID) || collapsing.has(revealedID)) revealedByRef.current.delete(revealedID);
+      }
+      return;
+    }
+
     try {
       const focused = await api.knowledgeGraph(node.key, graphLimit);
       const existing = new Set(graphView.nodes.map((item) => item.id));
@@ -505,36 +550,33 @@ export default function KnowledgePage() {
         );
       const unseenNeighbors = [...neighbors]
         .filter((neighbor) => !existing.has(neighbor))
-        .sort((a, b) => {
-          const edgeFor = (id: string) =>
-            focused.edges.find(
-              (edge) =>
-                (edge.source === node.id && edge.target === id) || (edge.target === node.id && edge.source === id),
-            );
-          return (edgeFor(a)?.relation ?? "").localeCompare(edgeFor(b)?.relation ?? "") || a.localeCompare(b);
-        });
+        .sort((a, b) => a.localeCompare(b));
       const outward = Math.atan2(center.y - 390, center.x - 530);
-      let placed = 0;
+      const spiralIndexes = new Map<string, number>();
       for (const neighbor of unseenNeighbors) {
         const relationship = focused.edges.find(
           (edge) =>
             (edge.source === node.id && edge.target === neighbor) ||
             (edge.target === node.id && edge.source === neighbor),
         );
-        const neighborIsChild = relationship?.relation.toLowerCase() === "child_of" && relationship.target === node.id;
-        const direction = neighborIsChild ? outward : outward + Math.PI;
-        const count = unseenNeighbors.length;
-        const spread = Math.min(Math.PI * 1.5, Math.max(0.5, (count - 1) * 0.46));
-        const offset = count > 1 ? -spread / 2 + (spread * placed) / (count - 1) : 0;
-        const angle = direction + offset;
-        const radius = 112 + Math.min(36, Math.sqrt(count) * 10) + 10 * Math.floor(placed / 8);
+        const isParent = relationship?.relation.toLowerCase() === "child_of" && relationship.source === node.id;
+        let direction = outward;
+        if (isParent) direction += Math.PI;
+        const directionKey = direction.toFixed(3);
+        const spiralIndex = spiralIndexes.get(directionKey) ?? 0;
+        spiralIndexes.set(directionKey, spiralIndex + 1);
+        const angle = direction + spiralIndex * 2.39996;
+        const radius = 82 + 27 * Math.sqrt(spiralIndex + 1);
         positionsRef.current.set(neighbor, {
           x: center.x + Math.cos(angle) * radius,
           y: center.y + Math.sin(angle) * radius,
         });
-        placed += 1;
+        if (!graph.nodes.some((baseNode) => baseNode.id === neighbor) && !revealedByRef.current.has(neighbor)) {
+          revealedByRef.current.set(neighbor, id);
+        }
       }
-      setFocusedGraph(mergeKnowledgeGraphs(graphView, focused));
+      setGraphExpansions((current) => new Map(current).set(id, focused));
+      setExpandedNodeIDs((current) => new Set(current).add(id));
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Could not load node relationships");
     }
@@ -546,7 +588,10 @@ export default function KnowledgePage() {
     const operation = ++searchOperation.current;
     setSearchQuery(q);
     setSelected(null);
-    setFocusedGraph(null);
+    setGraphExpansions(new Map());
+    setExpandedNodeIDs(new Set());
+    revealedByRef.current.clear();
+    positionsRef.current.clear();
     setResults([]);
     setHasSearched(false);
     if (!q) {
@@ -560,7 +605,13 @@ export default function KnowledgePage() {
       setResults(r.results ?? []);
       setHasSearched(true);
       const g = await api.knowledgeGraph(q, graphLimit);
-      if (operation === searchOperation.current) setGraph(g);
+      if (operation === searchOperation.current) {
+        setGraph(g);
+        setGraphExpansions(new Map());
+        setExpandedNodeIDs(new Set());
+        revealedByRef.current.clear();
+        positionsRef.current.clear();
+      }
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Knowledge search failed");
     } finally {
@@ -673,7 +724,14 @@ export default function KnowledgePage() {
     setGraphLimit(value);
     window.localStorage.setItem(GRAPH_LIMIT_KEY, String(value));
     setSelected(null);
-    setFocusedGraph(null);
+    collapseGraphExpansions();
+  }
+
+  function collapseGraphExpansions() {
+    setGraphExpansions(new Map());
+    setExpandedNodeIDs(new Set());
+    revealedByRef.current.clear();
+    positionsRef.current.clear();
   }
 
   function saveLabelMode(value: "name" | "key" | "both") {
@@ -814,7 +872,7 @@ export default function KnowledgePage() {
                 variant="outline"
                 onClick={() => {
                   setSelected(null);
-                  setFocusedGraph(null);
+                  collapseGraphExpansions();
                 }}
               >
                 Clear focus
@@ -832,7 +890,7 @@ export default function KnowledgePage() {
                   setResults([]);
                   setHasSearched(false);
                   setSelected(null);
-                  setFocusedGraph(null);
+                  collapseGraphExpansions();
                   void refresh();
                 }}
               >
@@ -905,7 +963,6 @@ export default function KnowledgePage() {
                             className="flex w-full items-baseline gap-2 py-1 text-start text-xs hover:text-primary"
                             onClick={() => neighbor && void selectGraphNode(neighbor.id)}
                           >
-                            <span className="shrink-0 text-muted-foreground">{edge.relation}</span>
                             <span className="truncate text-sm">{neighbor?.label || neighbor?.key || edge.target}</span>
                           </button>
                         ))
