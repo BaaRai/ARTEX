@@ -3,11 +3,14 @@ package intercept
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
+	"time"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/redact"
@@ -34,11 +37,17 @@ import (
 // Mask masks what the lane writes to records (see recordInput): the task's
 // stored passwords and the credential shapes of package redact. Nil masks the
 // shapes only.
+//
+// CallID is the call's id, for the server log. StoreFailure is set by the gate
+// when an approval request could not be read or created: the call is refused,
+// and this is the fixed text its caller gets, since nobody rejected anything.
 type DriverCall struct {
-	ApprovalID  int64
-	PendingID   int64
-	PendingKind string
-	Mask        *redact.Masker
+	ApprovalID   int64
+	PendingID    int64
+	PendingKind  string
+	Mask         *redact.Masker
+	CallID       string
+	StoreFailure string
 
 	approved *driverApproval
 }
@@ -69,6 +78,32 @@ const DriverInternalError = "internal error in the panel; the cause is in the se
 func DriverInternal(m *redact.Masker, useID, what string, err error) string {
 	slog.Warn("[driver] internal error", append([]any{"call", useID, "step", what}, DriverCauseAttrs(m, err)...)...)
 	return fmt.Sprintf("%s: %s (call %s)", what, DriverInternalError, useID)
+}
+
+// DriverToolError is the text of a tool's error for its result. In the
+// external-driver lane an error of the panel's own store or network
+// (driverInternalCause) is logged and answered with the fixed text of
+// DriverInternal; an error about the input stays as it is, and so does every
+// error outside the lane.
+func DriverToolError(ctx context.Context, err error) string {
+	dc := DriverCallFromContext(ctx)
+	if dc == nil || !driverInternalCause(err) {
+		return err.Error()
+	}
+	return DriverInternal(dc.Mask, dc.CallID, "the tool could not use the panel's store", err)
+}
+
+// driverInternalCause reports whether err comes from the database, the network
+// or the end of the call's context rather than from a check of the input. A
+// Postgres error raised by a constraint or a value (SQLSTATE classes 22 and 23)
+// is internal too: its text quotes the statement's data and schema.
+func driverInternalCause(err error) bool {
+	var pgErr *pgconn.PgError
+	var connErr *pgconn.ConnectError
+	var netErr net.Error
+	return errors.As(err, &pgErr) || errors.As(err, &connErr) || errors.As(err, &netErr) ||
+		errors.Is(err, sql.ErrConnDone) || errors.Is(err, sql.ErrTxDone) || errors.Is(err, driver.ErrBadConn) ||
+		errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
 // DriverCauseAttrs are the log attributes of err, the cause of an internal
@@ -173,8 +208,12 @@ func (dc *DriverCall) Commit(ctx context.Context, toolName, toolUseID string, ef
 		}
 		return DriverApprovalRewritten
 	}
-	ok, err := a.i.db.ConsumeDriverApproval(a.id, a.taskID, a.tool, a.digest, toolUseID)
+	ok, err := a.i.db.ConsumeDriverApproval(ctx, a.id, a.taskID, a.tool, a.digest, toolUseID)
 	if err != nil {
+		// The update may have been applied before the error (a call cancelled
+		// while it commits). The tool does not run: say so on the row. Without
+		// the update this matches no row.
+		a.complete(dc.Mask, toolUseID, "not_executed", driverNotStarted, false)
 		return DriverInternal(dc.Mask, toolUseID, "the approval could not be spent", err)
 	}
 	if !ok {
@@ -182,12 +221,45 @@ func (dc *DriverCall) Commit(ctx context.Context, toolName, toolUseID string, ef
 	}
 	a.toolUseID = toolUseID
 	if t, _ := ctx.Value(traceKey{}).(*Trace); t != nil {
-		id := a.id
 		t.bind(toolUseID, func(status, output string, cut bool) {
-			_ = a.i.db.CompleteDriverApproval(id, toolUseID, status, output, cut)
+			a.complete(dc.Mask, toolUseID, status, output, cut)
 		})
 	}
 	return ""
+}
+
+// driverNotStarted is the recorded result of a call that spent its approval and
+// was cancelled before the tool started.
+const driverNotStarted = "the call was cancelled before the tool started"
+
+// NotStarted records that the call spent its approval and the tool never
+// started: it was cancelled in between. The approval stays spent.
+func (dc *DriverCall) NotStarted() {
+	if dc != nil && dc.approved != nil && dc.approved.toolUseID != "" {
+		dc.approved.complete(dc.Mask, dc.approved.toolUseID, "not_executed", driverNotStarted, false)
+	}
+}
+
+// driverCompleteWaits are the pauses before each repeat of a failed result
+// write.
+var driverCompleteWaits = []time.Duration{100 * time.Millisecond, 400 * time.Millisecond}
+
+// complete writes the result of the run toolUseID to the approval it spent. The
+// write is idempotent and is repeated a few times; if it still fails the row
+// keeps "awaiting_result" and the server log names the call. The tool is never
+// run again.
+func (a *driverApproval) complete(m *redact.Masker, toolUseID, status, output string, cut bool) {
+	err := a.i.db.CompleteDriverApproval(a.id, toolUseID, status, output, cut)
+	for _, wait := range driverCompleteWaits {
+		if err == nil {
+			return
+		}
+		time.Sleep(wait)
+		err = a.i.db.CompleteDriverApproval(a.id, toolUseID, status, output, cut)
+	}
+	if err != nil {
+		slog.Warn("[driver] the result of an approved call was not recorded", append([]any{"call", toolUseID, "approval", a.id}, DriverCauseAttrs(m, err)...)...)
+	}
 }
 
 // handleDriverAsk is HandleAsk for the external-driver lane. It never waits
@@ -195,7 +267,8 @@ func (dc *DriverCall) Commit(ctx context.Context, toolName, toolUseID string, ef
 //
 //   - with an ApprovalID the caller holds, the call may go on only if that
 //     request is this task's, names the same tool and input digest, an
-//     operator allowed it, and it is not spent. It is not spent here: Commit
+//     operator allowed it (never a rule, the model or the system, and not a
+//     request for a target alone), and it is not spent. It is not spent here: Commit
 //     spends it on the final input. A request still open is reported pending
 //     again, any other outcome blocks.
 //   - without one, the pending request is created (the approvals page and the
@@ -205,8 +278,13 @@ func (i *Interceptor) handleDriverAsk(ctx context.Context, dc *DriverCall, convI
 	digest := digestInput(input)
 	if dc.ApprovalID > 0 {
 		row, err := i.db.GetInterceptDetail(dc.ApprovalID)
-		if err != nil || row == nil || row.TaskID == nil || *row.TaskID != taskID || row.ToolName != toolName ||
-			row.Audit == nil || row.Audit.InputDigest != digest {
+		if err != nil {
+			dc.StoreFailure = DriverInternal(dc.Mask, dc.CallID, "the approval could not be read", err)
+			return false
+		}
+		if row == nil || row.TaskID == nil || *row.TaskID != taskID || row.ToolName != toolName ||
+			row.Audit == nil || row.Audit.InputDigest != digest ||
+			row.DecisionSource == "target" && !row.Audit.MergedAsk {
 			return false
 		}
 		switch row.Status {
@@ -214,6 +292,9 @@ func (i *Interceptor) handleDriverAsk(ctx context.Context, dc *DriverCall, convI
 			dc.PendingID, dc.PendingKind = row.ID, DriverPendingIntercept
 			return false
 		case "allowed":
+			if row.DecidedBy != "human" {
+				return false // an automatic decision recorded for the same input
+			}
 			// Whether it is spent is Commit's to check, atomically.
 			if dc.approved != nil && dc.approved.id != row.ID {
 				return false
@@ -230,6 +311,7 @@ func (i *Interceptor) handleDriverAsk(ctx context.Context, dc *DriverCall, convI
 	shown := recordInput(ctx, input)
 	pendingID, err := i.db.CreateInterceptPending(dec.RuleID, convID, taskID, agentName, toolName, shown, recordText(ctx, dec.Message), recordAudit(ctx, audit))
 	if err != nil {
+		dc.StoreFailure = DriverInternal(dc.Mask, dc.CallID, "the approval request could not be created", err)
 		return false
 	}
 	dc.PendingID, dc.PendingKind = pendingID, DriverPendingIntercept
@@ -309,8 +391,9 @@ func recordAudit(ctx context.Context, a *db.InterceptAudit) *db.InterceptAudit {
 			c.JudgeAnswers[n] = j
 		}
 	}
-	c.InitialReason = m.Text(a.InitialReason)
-	c.DecisionReason = m.Text(a.DecisionReason)
+	// Reasons can quote the input: capped like the row's own reason.
+	c.InitialReason = m.Output(a.InitialReason)
+	c.DecisionReason = m.Output(a.DecisionReason)
 	c.Output = m.Output(a.Output)
 	return &c
 }

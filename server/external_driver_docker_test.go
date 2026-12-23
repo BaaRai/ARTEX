@@ -69,7 +69,7 @@ func TestExternalDriverDockerSandboxIsolationAndCancel(t *testing.T) {
 	prev := agent.CurrentSandboxExecutor()
 	agent.SetSandboxExecutor(&agent.SandboxExecutor{Mode: sandbox.ModeRequired, Runner: client})
 	t.Cleanup(func() { agent.SetSandboxExecutor(prev) })
-	f := &driverFixture{gateServer: g, tokens: map[string]string{}}
+	f := &driverFixture{gateServer: g, tokens: map[string]string{}, stop: liveContext(t, g)}
 
 	newTask := func() string {
 		id, _ := f.createExternal(t, "")
@@ -99,8 +99,9 @@ func TestExternalDriverDockerSandboxIsolationAndCancel(t *testing.T) {
 	if r["status"] != "done" || !strings.Contains(out(r), "UID=10001") || !strings.Contains(out(r), "A_ONLY") {
 		t.Fatalf("call on A: %v", r)
 	}
-	// 2. Task B's container sees neither A's file nor A's processes.
-	r = bash(b, "test -e /workspace/a.txt && echo SEES_A || echo NO_A; ls /workspace; ps -eo args | grep -c A_ONLY || true")
+	// 2. Task B's container does not see A's file.
+	// The processes are checked in step 4, while A runs one.
+	r = bash(b, "test -e /workspace/a.txt && echo SEES_A || echo NO_A; ls /workspace")
 	if r["status"] != "done" || !strings.Contains(out(r), "NO_A") || strings.Contains(out(r), "SEES_A") {
 		t.Fatalf("call on B: %v", r)
 	}
@@ -141,6 +142,11 @@ EOF`)
 	})
 	if err != nil || !strings.Contains(alive.Stdout, "SLEEP_ALIVE") {
 		t.Fatalf("before the pause: %+v %v", alive, err)
+	}
+	// B's container does not see it. A probe that fails is not an answer.
+	r = bash(b, "pgrep -f 'slee[p] 300' >/dev/null; case $? in 0) echo SLEEP_ALIVE;; 1) echo SLEEP_GONE;; *) echo PROBE_FAILED;; esac")
+	if r["status"] != "done" || !strings.Contains(out(r), "SLEEP_GONE") {
+		t.Fatalf("A's process seen from B, or the probe failed: %v", r)
 	}
 	// A second call on the busy task is refused.
 	if code, body := f.call(t, a, "Bash", `{"command":"echo second"}`, 0); code != 409 {

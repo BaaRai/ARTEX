@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -247,8 +248,14 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 			return res
 		}
 		if dc := DriverCallFromContext(ctx); dc != nil {
-			// The external-driver lane reports the open request to its caller.
-			dc.PendingID, dc.PendingKind = waiters[0].id, DriverPendingTarget
+			// The external-driver lane reports the open request to its caller. A
+			// waiter without a row was decided while this call looked for it.
+			n := slices.IndexFunc(waiters, func(w *targetWaiter) bool { return w.id != 0 })
+			if n < 0 {
+				return blocked(waiters[0], TargetApprovalPending, "the target was decided while this call was checked; repeat the call")
+			}
+			dc.PendingID, dc.PendingKind = waiters[n].id, DriverPendingTarget
+			return blocked(waiters[n], TargetApprovalPending, "this call does not wait for approvals; the request stays open")
 		}
 		return blocked(waiters[0], TargetApprovalPending, "this call does not wait for approvals; the request stays open")
 	}

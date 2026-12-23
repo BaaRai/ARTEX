@@ -157,7 +157,8 @@ type driverCallReq struct {
 // Output and IsError are its result), "blocked" (the guard refused; Message
 // says why), "pending" (an approval request is open: PendingID, of kind
 // "intercept" or "target"; repeat the call after an operator decided, with
-// approval_id for an intercept request) or "cancelled" (the task was paused or
+// approval_id for an intercept request; with Output set the tool started and
+// stopped at a redirect to a target that needs the approval) or "cancelled" (the task was paused or
 // deleted, or the call's time ran out, before or while the tool ran; Output
 // holds what the tool returned, if it ran).
 type driverCallResp struct {
@@ -169,6 +170,10 @@ type driverCallResp struct {
 	PendingID   int64  `json:"pending_id,omitempty"`
 	PendingKind string `json:"pending_kind,omitempty"`
 }
+
+// driverRedirectPending is the message of a call whose tool started and was
+// redirected to a target that needs an approval.
+const driverRedirectPending = "the tool was redirected to a target that is not approved; the redirect was not followed and an approval was requested. Repeat the call after the decision"
 
 // driverCallFailed answers a call that failed inside the panel. The cause goes
 // to the server log only, as intercept.DriverCauseAttrs allows: masked by the
@@ -302,9 +307,13 @@ func (s *Server) taskDriverCall(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, "task has ended ("+lifecycle.Status+")")
 		return
 	}
-	// The task's exec context: cancelled by Pause and by deletion, and never
-	// handed out live while the task is paused.
-	ectx := s.engine.execContextFor(context.Background(), t.ID)
+	// The task's exec context: cancelled by Pause, by deletion and by the
+	// server's shutdown, and never handed out live while the task is paused.
+	if s.ctx.Err() != nil {
+		writeErr(w, http.StatusServiceUnavailable, "the server is shutting down")
+		return
+	}
+	ectx := s.engine.execContextFor(s.ctx, t.ID)
 	if lifecycle.Paused || ectx.Err() != nil {
 		writeErr(w, http.StatusConflict, "task is paused")
 		return
@@ -351,14 +360,26 @@ func (s *Server) taskDriverCall(w http.ResponseWriter, r *http.Request) {
 		// the intent meanwhile (driverCallSlots).
 		defer sg.ReleaseIntent(t.ID, intent.ID)
 	}
-	dc := &intercept.DriverCall{ApprovalID: req.ApprovalID, Mask: mask}
+	dc := &intercept.DriverCall{ApprovalID: req.ApprovalID, Mask: mask, CallID: useID}
 	ctx = intercept.WithDriverCall(ctx, dc)
 
 	wk := s.agentsForTask(t).wk
+	// No finding callback: it queues an event for the planner, which this task
+	// does not have.
 	res, err := wk.RunDriverTool(ctx, driverWorkerName, taskNum, s.m.assets, t.Store, intent, driverHookRunner(t), emit,
-		s.m.enrich, t.NotifyFinding, req.Tool, useID, req.Input)
+		s.m.enrich, nil, req.Tool, useID, req.Input)
+	if errors.Is(err, agent.ErrDriverToolDisabled) {
+		writeErr(w, http.StatusConflict, fmt.Sprintf("tool %q is disabled for the work agent in the tool catalog", req.Tool))
+		return
+	}
 	if err != nil {
 		driverCallFailed(w, mask, t.ID, useID, "tool run", err)
+		return
+	}
+	if dc.StoreFailure != "" {
+		// Refused because the approval store failed, not by a decision. The
+		// cause is already in the server log.
+		writeErr(w, http.StatusInternalServerError, dc.StoreFailure)
 		return
 	}
 	out := driverCallResp{ToolUseID: useID}
@@ -374,6 +395,10 @@ func (s *Server) taskDriverCall(w http.ResponseWriter, r *http.Request) {
 		out.Status, out.Message, out.PendingID, out.PendingKind = "pending", msg, dc.PendingID, dc.PendingKind
 	case res.Blocked:
 		out.Status, out.Message = "blocked", msg
+	case res.IsError && dc.PendingID != 0:
+		// The tool ran and stopped at a redirect to a target nothing approved.
+		out.Status, out.Message, out.PendingID, out.PendingKind = "pending", driverRedirectPending, dc.PendingID, dc.PendingKind
+		out.Output, out.IsError = output, true
 	default:
 		out.Status, out.Output, out.IsError = "done", output, res.IsError
 	}

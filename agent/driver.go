@@ -23,6 +23,10 @@ var DriverToolNames = []string{
 	"report_finding", "record_fact", "list_findings", "ingest_scan_output", "list_task_credentials",
 }
 
+// ErrDriverToolDisabled reports a tool of the lane that the tool catalog
+// disables, or does not bind to the work agent.
+var ErrDriverToolDisabled = errors.New("tool disabled for the work agent in the tool catalog")
+
 // ErrDriverToolNotOffered reports a tool name the lane does not run.
 var ErrDriverToolNotOffered = errors.New("tool not offered by the external-driver lane")
 
@@ -78,10 +82,16 @@ func (w *Worker) RunDriverTool(ctx context.Context, name string, taskID int64, a
 		return DriverResult{}, errors.New("external driver: intent and hooks are required")
 	}
 	ctx, _, base, _ := w.workerTools(ctx, name, taskID, as, ts, intent, enr, notifyFinding)
+	// The tool catalog has the final say on the built-in tools, as for a worker
+	// (AugmentTools): a disabled tool is dropped, and descriptions, schemas and
+	// defaults are the operator's. Skills and MCP are not loaded.
+	if resolve := ToolResolve(); resolve != nil {
+		base = resolve(ctx, "worker", base)
+	}
 	tools := withWebFetch(ctx, base, w.proxyAddr, w.proxyCACert)
 	i := slices.IndexFunc(tools, func(t actool.CoreTool) bool { return t.Name() == toolName })
 	if i < 0 {
-		return DriverResult{}, ErrDriverToolNotOffered
+		return DriverResult{}, ErrDriverToolDisabled
 	}
 	t := tools[i]
 	runDir := ensureRunDir(w.workDir, taskID, intent.ID)
@@ -124,7 +134,11 @@ func (w *Worker) RunDriverTool(ctx context.Context, name string, taskID int64, a
 		return DriverResult{Cancelled: true, Message: context.Cause(ctx).Error()}, true
 	}
 
+	dc := intercept.DriverCallFromContext(ctx)
 	if block, msg, updated := hooks.PreToolUse(ctx, toolName, input); block {
+		if dc != nil && dc.StoreFailure != "" {
+			msg = dc.StoreFailure // not a rejection: the approval store failed
+		}
 		return finish(DriverResult{Blocked: true, Message: msg})
 	} else if len(updated) > 0 {
 		input = updated
@@ -159,7 +173,13 @@ func (w *Worker) RunDriverTool(ctx context.Context, name string, taskID int64, a
 		return finish(r)
 	}
 	// input is final: an approval the guard matched must cover exactly it.
-	if msg := intercept.DriverCallFromContext(ctx).Commit(ctx, toolName, toolUseID, input); msg != "" {
+	msg := dc.Commit(ctx, toolName, toolUseID, input)
+	if r, ok := cancelled(); ok {
+		// Cancelled while the approval was spent: the tool does not start.
+		dc.NotStarted()
+		return finish(r)
+	}
+	if msg != "" {
 		return finish(DriverResult{Blocked: true, Message: msg})
 	}
 	tc := &actool.ToolContext{

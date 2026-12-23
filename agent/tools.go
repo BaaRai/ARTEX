@@ -1273,10 +1273,10 @@ func countActionableFindings(nodes []*db.Node) int {
 func (t *ToolSet) listFindings() actool.CoreTool {
 	return t.readExpTool("list_findings", "List the [confirmed findings] of this task and directly related tasks (compact: id+task_id+intent_id+vulnclass+severity+summary+state+status). Related-task entries carry source_task_id/inherited=true and are read-only. Only findings here; for ordinary exploration facts use list_facts, for details node_detail(id).",
 		obj(map[string]any{}),
-		func(context.Context, json.RawMessage) (actool.Result, error) {
+		func(ctx context.Context, _ json.RawMessage) (actool.Result, error) {
 			f, _ := t.ts.ListByKindWithSources(db.KindFinding, 500)
 			if err := t.ts.PopulateFindingTrafficIDs(f); err != nil {
-				return actool.Errorf(err.Error()), nil
+				return actool.Errorf(intercept.DriverToolError(ctx, err)), nil
 			}
 			intentOf, _ := t.ts.FindingIntentsWithSources() // finding id -> the intent id that produced it
 			taskID := t.taskID
@@ -2012,7 +2012,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			} else if degraded, derr := db.NormalizeTrafficRefs(a.TrafficRefs); derr == nil && len(degraded) > 0 {
 				refs = degraded
 			} else {
-				return actool.Errorf(err.Error()), nil
+				return actool.Errorf(intercept.DriverToolError(ctx, err)), nil
 			}
 		}
 		// Call it before anything wakes the planner, whose next round is computed
@@ -2089,7 +2089,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			recorded, err = t.ts.RecordFinding(ctx, input)
 		}
 		if err != nil {
-			return actool.Errorf(err.Error()), nil
+			return actool.Errorf(intercept.DriverToolError(ctx, err)), nil
 		}
 		granted := grantOn(recorded.NodeID)
 		if t.notifyFinding != nil {
@@ -2153,7 +2153,7 @@ func (t *ToolSet) bindDuplicateTraffic(ctx context.Context, res map[string]any, 
 	list, err := binder.BindForTask(ctx, t.taskID, findingID, refs)
 	if err != nil {
 		res["traffic_refs_status"] = "not_bound"
-		res["traffic_refs_note"] = "The traffic_refs of this report were not added to the existing finding: " + err.Error()
+		res["traffic_refs_note"] = "The traffic_refs of this report were not added to the existing finding: " + intercept.DriverToolError(ctx, err)
 		return
 	}
 	res["traffic_refs_status"] = "bound_to_existing_finding"
@@ -2535,7 +2535,7 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 		"  · **Negative conclusions** (not injectable / port closed / no entry found / 403 denied, etc.) state only \"observation + tentative reading\" — state what you actually saw, set outcome=\"negative\", and fill observation_scope ({host, path, method, actor, status_code, untested_dimensions}) so a single-actor or single-method failure is never misread as closing untested identities or methods; whether to abandon the direction is for the planner to decide globally; always provide evidence, mark inferred when the means weren't exhausted or the evidence is weak (including probed only once, looks-like), and mark observed only when truly exhausted and directly seen."+
 		recordFactContractNote,
 		recordFactSchema(),
-		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			a, batch, err := decodeRecordFactInput(in)
 			if err != nil {
 				return actool.Errorf("invalid record_fact input: " + err.Error() + "; no facts were written"), nil
@@ -2560,13 +2560,13 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 				if isRouteExhaustionClaim(it.Summary + " " + it.Detail) {
 					claimTxt := it.Summary + " " + it.Detail + " " + it.Evidence
 					if gerr := missingDiscoveryCoverageErrorForClaim(t.ts, claimTxt); gerr != nil {
-						errs[strconv.Itoa(i)] = gerr.Error()
+						errs[strconv.Itoa(i)] = intercept.DriverToolError(ctx, gerr)
 						continue
 					}
 				}
 				id, negAudit, err := t.recordOneFactWithAudit(it, defaultIntent)
 				if err != nil {
-					errs[strconv.Itoa(i)] = err.Error()
+					errs[strconv.Itoa(i)] = intercept.DriverToolError(ctx, err)
 					continue
 				}
 				ids[i] = id

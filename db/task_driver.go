@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
@@ -67,11 +68,14 @@ func (d *DB) CheckTaskDriverToken(taskID int64, token string) (bool, error) {
 // that an external-driver call opened, for one run of the same call: the row
 // must belong to taskID, name toolName, carry inputDigest (the digest of the
 // tool input the operator saw, which must also be the digest of the input
-// that runs) and be allowed. It records the run's tool use id, so the run's
+// that runs) and be allowed by a person. A row a rule, the model or the system
+// decided does not qualify, nor does a request for a target alone: that
+// approval pins the target and answers no ask, unless it carried one
+// (merged_ask). It records the run's tool use id, so the run's
 // result is written to the row (CompleteDriverApproval). It reports false when
 // the row does not qualify or was already spent or invalidated; it is spent at
 // most once.
-func (d *DB) ConsumeDriverApproval(id int64, taskID, toolName, inputDigest, toolUseID string) (bool, error) {
+func (d *DB) ConsumeDriverApproval(ctx context.Context, id int64, taskID, toolName, inputDigest, toolUseID string) (bool, error) {
 	patch, err := json.Marshal(map[string]any{
 		"driver_consumed_at": time.Now().UTC().Format(time.RFC3339Nano),
 		"driver_outcome":     "run",
@@ -81,8 +85,9 @@ func (d *DB) ConsumeDriverApproval(id int64, taskID, toolName, inputDigest, tool
 	if err != nil {
 		return false, err
 	}
-	res, err := d.Exec(`UPDATE intercept_pending SET audit = COALESCE(audit, '{}'::jsonb) || $6::jsonb
-		WHERE id=$1 AND task_id=$2 AND tool_name=$3 AND status='allowed'
+	res, err := d.ExecContext(ctx, `UPDATE intercept_pending SET audit = COALESCE(audit, '{}'::jsonb) || $6::jsonb
+		WHERE id=$1 AND task_id=$2 AND tool_name=$3 AND status='allowed' AND decided_by='human'
+		AND (decision_source IS DISTINCT FROM 'target' OR audit->>'merged_ask'='true')
 		AND audit->>'input_digest'=$4 AND NOT (audit ? 'driver_consumed_at') AND $5 <> ''`,
 		id, taskID, toolName, inputDigest, toolUseID, patch)
 	if err != nil {
@@ -123,6 +128,6 @@ func (d *DB) CompleteDriverApproval(id int64, toolUseID, status, output string, 
 	}
 	_, err = d.Exec(`UPDATE intercept_pending SET audit=audit || $3::jsonb
 		WHERE id=$1 AND audit->>'driver_tool_use_id'=$2 AND audit->>'execution_status'='awaiting_result'`,
-		id, toolUseID, patch)
+		id, toolUseID, jsonbClean(patch))
 	return err
 }

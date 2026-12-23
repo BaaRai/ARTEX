@@ -39,7 +39,10 @@ func (c *countingSandbox) Health(ctx context.Context) (sandbox.HealthResponse, e
 type driverFixture struct {
 	*gateServer
 	runner *countingSandbox
-	tokens map[string]string // task id -> driver token from its create answer
+	tokens map[string]string  // task id -> driver token from its create answer
+	stop   context.CancelFunc // ends the server's service context
+	// cleaned is set once a held call that was cancelled finished its cleanup.
+	cleaned atomic.Bool
 }
 
 func newDriverFixture(t *testing.T) *driverFixture {
@@ -54,7 +57,21 @@ func newDriverFixture(t *testing.T) *driverFixture {
 	prev := agent.CurrentSandboxExecutor()
 	agent.SetSandboxExecutor(&agent.SandboxExecutor{Mode: sandbox.ModeRequired, Runner: runner})
 	t.Cleanup(func() { agent.SetSandboxExecutor(prev) })
-	return &driverFixture{gateServer: g, runner: runner, tokens: map[string]string{}}
+	return &driverFixture{gateServer: g, runner: runner, tokens: map[string]string{}, stop: liveContext(t, g)}
+}
+
+// liveContext gives g a service context that has not ended, and returns the
+// function that ends it. newGateServer's has, which keeps its background work
+// off, but the lane runs only while the server does. The workers that read the
+// context have to be gone before it is replaced.
+func liveContext(t *testing.T, g *gateServer) context.CancelFunc {
+	t.Helper()
+	g.s.archiveWG.Wait()
+	<-g.s.side.done
+	ctx, stop := context.WithCancel(context.WithoutCancel(g.s.ctx))
+	t.Cleanup(stop)
+	g.s.ctx = ctx
+	return stop
 }
 
 // doWith sends an authenticated request with extra headers.
@@ -494,6 +511,7 @@ func (f *driverFixture) blockingRunner(task string) (entered chan string, releas
 			// A runner takes a moment to kill a command: a deletion that did
 			// not wait for the call would complete first.
 			time.Sleep(500 * time.Millisecond)
+			f.cleaned.Store(true)
 			return sandbox.ExecResponse{}, ctx.Err()
 		case <-release:
 			return sandbox.ExecResponse{Stdout: "released\n"}, nil
@@ -506,7 +524,7 @@ func (f *driverFixture) blockingRunner(task string) (entered chan string, releas
 type driverCallResult struct {
 	code int
 	body map[string]any
-	at   time.Time
+	at   time.Time // when the call returned
 }
 
 // callAsync makes a driver call in the background.
@@ -625,16 +643,18 @@ func TestExternalDriverDeleteWaitsForCall(t *testing.T) {
 	waitEntered(t, entered)
 
 	code, body := f.do(t, "DELETE", "/api/tasks/"+id, "")
-	deletedAt := time.Now()
+	// Read before anything else: the deletion must have waited for the runner's
+	// cleanup, whichever goroutine is scheduled first afterwards.
+	cleaned := f.cleaned.Load()
 	if code != 200 {
 		t.Fatalf("delete: %d %v", code, body)
+	}
+	if !cleaned {
+		t.Fatal("the deletion completed before the call in flight was cleaned up")
 	}
 	r := waitResult(t, done)
 	if r.code != 200 || r.body["status"] != "cancelled" || !strings.Contains(fmt.Sprint(r.body["message"]), agent.AbortTaskDeleted.Error()) {
 		t.Fatalf("call in flight at delete: %d %v", r.code, r.body)
-	}
-	if r.at.After(deletedAt) {
-		t.Fatalf("the call returned %v after the deletion completed", r.at.Sub(deletedAt))
 	}
 	if code, body := f.call(t, id, "Bash", `{"command":"echo after"}`, 0); code != 404 {
 		t.Fatalf("call on the deleted task: %d %v", code, body)
