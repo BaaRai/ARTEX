@@ -3054,6 +3054,36 @@ func (t *Traffic) legacyBlobRefs(refs map[string]struct{}) error {
 	})
 }
 
+// Recorded rows historically store URL.Hostname() (without the port),
+// so constrain the original URL authority as a compatibility fallback.
+// New and old captures therefore share the same search contract.
+func authorityFilter(col, hostName, port string) (string, []any) {
+	authority := net.JoinHostPort(hostName, port)
+	var prefixes []string
+	// Anchored per scheme, so a URL quoted in the query string (an
+	// open-redirect or SSRF probe) can't match.
+	for _, scheme := range []string{"http", "https", "ws", "wss"} {
+		prefixes = append(prefixes, scheme+"://"+authority)
+	}
+	// Clients leave a default port out of the Host header, so a capture
+	// of https://host:443 is recorded as https://host, and a WebSocket
+	// over it as wss://host.
+	bare := strings.TrimSuffix(authority, ":"+port)
+	switch port {
+	case "80":
+		prefixes = append(prefixes, "http://"+bare, "ws://"+bare)
+	case "443":
+		prefixes = append(prefixes, "https://"+bare, "wss://"+bare)
+	}
+	var conds []string
+	var args []any
+	for _, p := range prefixes {
+		conds = append(conds, col+` LIKE ? OR `+col+` LIKE ? OR `+col+` LIKE ?`)
+		args = append(args, p+"/%", p+"?%", p)
+	}
+	return `(` + strings.Join(conds, ` OR `) + `)`, args
+}
+
 // query returns one page of exchange metadata filtered by host and/or a url
 // substring. Default page size is intentionally small (3) to keep tool results
 // lightweight and capped at 10; page is 0-based (page*limit offset).
@@ -3085,32 +3115,9 @@ func (t *Traffic) queryForTasks(host, contains, bodyContains string, page, limit
 		q += ` AND lower(host)=?`
 		args = append(args, hostName)
 		if port != "" {
-			// Recorded rows historically store URL.Hostname() (without the port),
-			// so constrain the original URL authority as a compatibility fallback.
-			// New and old captures therefore share the same search contract.
-			authority := net.JoinHostPort(hostName, port)
-			var prefixes []string
-			// Anchored per scheme, so a URL quoted in the query string (an
-			// open-redirect or SSRF probe) can't match.
-			for _, scheme := range []string{"http", "https", "ws", "wss"} {
-				prefixes = append(prefixes, scheme+"://"+authority)
-			}
-			// Clients leave a default port out of the Host header, so a capture
-			// of https://host:443 is recorded as https://host, and a WebSocket
-			// over it as wss://host.
-			bare := strings.TrimSuffix(authority, ":"+port)
-			switch port {
-			case "80":
-				prefixes = append(prefixes, "http://"+bare, "ws://"+bare)
-			case "443":
-				prefixes = append(prefixes, "https://"+bare, "wss://"+bare)
-			}
-			var conds []string
-			for _, p := range prefixes {
-				conds = append(conds, `url LIKE ? OR url LIKE ? OR url LIKE ?`)
-				args = append(args, p+"/%", p+"?%", p)
-			}
-			q += ` AND (` + strings.Join(conds, ` OR `) + `)`
+			cond, condArgs := authorityFilter("url", hostName, port)
+			q += ` AND ` + cond
+			args = append(args, condArgs...)
 		}
 	}
 	if contains != "" {
