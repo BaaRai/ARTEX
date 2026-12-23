@@ -1147,6 +1147,10 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "PATCH /api/tasks/{id}/draft", perm.Authenticated, s.updateTaskDraft)
 	// #2055: the per-task stagnation brake, off by default.
 	s.handle(mux, "PUT /api/tasks/{id}/stagnation", perm.Authenticated, s.updateTaskStagnationStopPolicy)
+	// #1679: the operator path for a task's company scope.
+	s.handle(mux, "GET /api/tasks/{id}/companies", perm.Authenticated, s.taskCompanyLinks)
+	s.handle(mux, "POST /api/tasks/{id}/companies", perm.Authenticated, s.linkTaskCompany)
+	s.handle(mux, "DELETE /api/tasks/{id}/companies/{cid}", perm.Authenticated, s.unlinkTaskCompany)
 	s.handle(mux, "POST /api/tasks/{id}/start", perm.Authenticated, s.startTaskDraft)
 	s.handle(mux, "GET /api/skill-gaps", perm.Authenticated, s.skillGaps)
 	s.handle(mux, "GET /api/task-categories", perm.Authenticated, s.pgListTaskCategories)
