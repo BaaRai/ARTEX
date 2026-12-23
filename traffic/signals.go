@@ -166,7 +166,7 @@ func (t *Traffic) signalsWithOptions(ctx context.Context, opts SignalOptions, ta
 	}
 
 	q := `SELECT e.id, COALESCE(e.task_id, ''), lower(e.host), e.method, COALESCE(e.url_template, ''), e.url, e.status, COALESCE(e.content_type, ''),
-COALESCE(b.req_head, ''), substr(b.req_body, 1, ?), COALESCE(b.resp_head, ''), substr(b.resp_body, 1, ?)
+COALESCE(b.req_head, ''), substr(b.req_body, 1, ?), COALESCE(b.resp_head, ''), substr(b.resp_body, 1, ?), COALESCE(b.resp_blob, '')
 FROM exchanges e
 LEFT JOIN exchange_bodies b ON b.id = e.id
 WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
@@ -212,11 +212,11 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 			break
 		}
 		var (
-			id, taskID, rowHost, method, tmpl, rawURL, ctype, reqHead, respHead string
-			status                                                              int
-			reqBody, respBody                                                   []byte
+			id, taskID, rowHost, method, tmpl, rawURL, ctype, reqHead, respHead, respBlob string
+			status                                                                        int
+			reqBody, respBody                                                             []byte
 		)
-		if err := rows.Scan(&id, &taskID, &rowHost, &method, &tmpl, &rawURL, &status, &ctype, &reqHead, &reqBody, &respHead, &respBody); err != nil {
+		if err := rows.Scan(&id, &taskID, &rowHost, &method, &tmpl, &rawURL, &status, &ctype, &reqHead, &reqBody, &respHead, &respBody, &respBlob); err != nil {
 			if ctx.Err() != nil {
 				scanTruncated = true
 				timedOut = true
@@ -282,9 +282,16 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 
 		// Inspect the first signalMaxBodyParse bytes of response bodies (never
 		// dropping bodies > 128 KiB outright; skip binary MIME types).
+		// A body above maxInlineBody lives in the blob store and resp_body holds
+		// only its preview (or, for a compressed body, a binary tag), so the
+		// prefix is read from the blob instead.
 		var decodedResp []byte
-		if len(respBody) > 0 && !isBinarySignalMIME(mime) {
-			decodedResp = decodeSignalBodyPrefix(respBody, respEncoding, signalMaxBodyParse)
+		if !isBinarySignalMIME(mime) {
+			if respBlob != "" {
+				decodedResp = t.signalBlobPrefix(respBlob, respEncoding, signalMaxBodyParse)
+			} else if len(respBody) > 0 {
+				decodedResp = decodeSignalBodyPrefix(respBody, respEncoding, signalMaxBodyParse)
+			}
 		}
 
 		respText := ""
@@ -498,17 +505,43 @@ func decodeSignalBodyPrefix(body []byte, encoding string, maxBytes int) []byte {
 		}
 		return body
 	}
+	return decodeSignalReaderPrefix(bytes.NewReader(body), enc, maxBytes)
+}
+
+// signalBlobPrefix returns at most maxBytes of the decoded body held in the
+// blob store under hash. A missing or unreadable blob yields nil, as an empty
+// inline body does.
+func (t *Traffic) signalBlobPrefix(hash, encoding string, maxBytes int) []byte {
+	f, _, err := t.Blob(hash)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	enc := strings.ToLower(strings.TrimSpace(encoding))
+	if enc == "" || enc == "identity" {
+		out, _ := io.ReadAll(io.LimitReader(f, int64(maxBytes)))
+		return out
+	}
+	// The compressed input is bounded too, so a blob that decodes to nothing
+	// useful is not read to its end.
+	return decodeSignalReaderPrefix(io.LimitReader(f, int64(maxIndexCompressedInput)), enc, maxBytes)
+}
+
+// decodeSignalReaderPrefix decodes at most maxBytes of body under the
+// lower-cased Content-Encoding enc, keeping what decoded before a truncated or
+// corrupt tail.
+func decodeSignalReaderPrefix(body io.Reader, enc string, maxBytes int) []byte {
 	var r io.Reader
 	switch enc {
 	case "gzip", "x-gzip":
-		gr, err := gzip.NewReader(bytes.NewReader(body))
+		gr, err := gzip.NewReader(body)
 		if err != nil {
 			return nil
 		}
 		defer gr.Close()
 		r = gr
 	case "deflate":
-		dr, err := newDeflateReader(bytes.NewReader(body))
+		dr, err := newDeflateReader(body)
 		if err != nil {
 			return nil
 		}
@@ -517,7 +550,7 @@ func decodeSignalBodyPrefix(body []byte, encoding string, maxBytes int) []byte {
 		}
 		r = dr
 	case "br":
-		r = brotli.NewReader(bytes.NewReader(body))
+		r = brotli.NewReader(body)
 	default:
 		return nil
 	}

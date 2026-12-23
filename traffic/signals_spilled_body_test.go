@@ -1,0 +1,76 @@
+package traffic
+
+import (
+	"context"
+	"strings"
+	"testing"
+)
+
+// A response body above maxInlineBody goes to the blob store and keeps only a
+// preview inline. The passive detectors promise to look at the first
+// signalMaxBodyParse bytes of every text response, so they must read the blob,
+// not the preview.
+func TestTrafficSignalsReadSpilledResponseBody(t *testing.T) {
+	tr, _ := openTraffic(t)
+	const aws = "AKIAIOSFODNN7SPILLED"
+	// The key sits past the 8 KiB inline preview but well inside the 128 KiB
+	// the detectors cover; the padding pushes the body past maxInlineBody.
+	head := strings.Repeat("var a=1;\n", 2000) // ~18 KiB
+	body := head + `var k="` + aws + `";` + "\n" + strings.Repeat("/* pad */\n", (maxInlineBody/10)+100)
+	if len(body) <= maxInlineBody || len(head) <= blobPreview || len(head) >= signalMaxBodyParse {
+		t.Fatalf("fixture sizes wrong: body=%d head=%d", len(body), len(head))
+	}
+	plain := ExternalExchange{
+		Method:          "GET",
+		URL:             "https://spill.example.test/static/app.js",
+		Status:          200,
+		ResponseHeaders: map[string]string{"Content-Type": "application/javascript"},
+		ResponseBody:    body,
+	}
+	gz := ExternalExchange{
+		Method:          "GET",
+		URL:             "https://spillgz.example.test/static/app.js",
+		Status:          200,
+		ResponseHeaders: map[string]string{"Content-Type": "application/javascript", "Content-Encoding": "gzip"},
+		// Compressible padding: a gzip body above maxInlineBody needs
+		// incompressible bytes, so build it from a pseudo-random tail.
+		ResponseBody: gzipBytes(t, `var k="`+aws+`";`+"\n"+pseudoRandomText(maxInlineBody*2)),
+	}
+	if len(gz.ResponseBody) <= maxInlineBody {
+		t.Fatalf("gzip fixture not spilled: %d bytes", len(gz.ResponseBody))
+	}
+	for _, e := range []ExternalExchange{plain, gz} {
+		if err := tr.RecordExternal(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, host := range []string{"spill.example.test", "spillgz.example.test"} {
+		rep, err := tr.Signals(context.Background(), host, 50)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, s := range rep.Signals {
+			if s.Kind == "secret_leak" && s.Param == "aws_access_key" {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s: no aws_access_key secret_leak signal for a spilled response body; got %+v", host, rep.Signals)
+		}
+	}
+}
+
+// pseudoRandomText returns n printable bytes that gzip cannot shrink much.
+func pseudoRandomText(n int) string {
+	const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/"
+	b := make([]byte, n)
+	x := uint32(2463534242)
+	for i := range b {
+		x ^= x << 13
+		x ^= x >> 17
+		x ^= x << 5
+		b[i] = alphabet[x%uint32(len(alphabet))]
+	}
+	return string(b)
+}
