@@ -189,14 +189,31 @@ func ImportPath(ctx context.Context, spec SourceSpec, path string, sink RecordSi
 		return 0, err
 	}
 	if strings.EqualFold(spec.Kind, "osv-json") && !info.IsDir() && strings.HasSuffix(strings.ToLower(path), ".zip") {
-		return 0, errors.New("expand the OSV all.zip archive first; its millions of ZIP entries exceed the importer's bounded-memory mode")
+		return importOSVArchive(ctx, path, sink)
 	}
 	if strings.EqualFold(spec.Kind, "pdf-text") && !info.IsDir() && strings.EqualFold(filepath.Ext(path), ".pdf") {
 		return importIntelPDF(ctx, path, sink)
 	}
+	if !info.IsDir() && isOversizedExploitArtifact(spec.Kind, path, info.Size()) {
+		file, err := os.Open(path)
+		if err != nil {
+			return 0, err
+		}
+		defer file.Close()
+		if err := emitArtifactReferenceStream(ctx, spec.Name, path, file, sink); err != nil {
+			return 0, err
+		}
+		return 1, nil
+	}
 	var count int64
 	emit := func(name string, raw []byte, contentType string) error {
-		if len(raw) == 0 || len(raw) > importFileLimit {
+		if len(raw) == 0 {
+			return nil
+		}
+		if len(raw) > importFileLimit {
+			if supportedImportFile(spec.Kind, name) {
+				return fmt.Errorf("supported source file %q exceeds %d byte record limit", name, importFileLimit)
+			}
 			return nil
 		}
 		if strings.EqualFold(spec.Kind, "exploitdb-csv") && strings.HasSuffix(strings.ToLower(name), ".csv") {
@@ -234,7 +251,7 @@ func ImportPath(ctx context.Context, spec SourceSpec, path string, sink RecordSi
 					doc := Document{ExternalID: id, Title: filepath.Base(name), ContentType: contentType, Raw: raw}
 					derived, e := Derive(doc)
 					if e != nil {
-						return nil
+						return fmt.Errorf("derive MISP sidecar %q: %w", name, e)
 					}
 					if e = sink.Document(ctx, spec.Name, doc, derived); e != nil {
 						return e
@@ -272,9 +289,14 @@ func ImportPath(ctx context.Context, spec SourceSpec, path string, sink RecordSi
 			if e != nil {
 				var refusal ParseRefusal
 				if errors.As(e, &refusal) {
-					return nil
+					// Keep the complete source record searchable even when structured
+					// extraction refuses an unusually dense or incomplete record.
+					fallback := strings.TrimSpace(external + "\n" + string(raw))
+					derived = DerivedDocument{Title: external, Content: fallback, Chunks: splitChunks(fallback),
+						Entities: []Entity{{Kind: strings.ToLower(spec.Name), Key: external, Label: external}}}
+				} else {
+					return e
 				}
-				return e
 			}
 			if e = sink.Document(ctx, spec.Name, doc, derived); e != nil {
 				return e
@@ -296,7 +318,7 @@ func ImportPath(ctx context.Context, spec SourceSpec, path string, sink RecordSi
 			doc := Document{ExternalID: id, Title: filepath.Base(name), ContentType: contentType, Raw: raw}
 			derived, e := Derive(doc)
 			if e != nil {
-				return nil
+				return fmt.Errorf("derive source file %q: %w", name, e)
 			}
 			if e = sink.Document(ctx, spec.Name, doc, derived); e != nil {
 				return e
@@ -327,6 +349,23 @@ func ImportPath(ctx context.Context, spec SourceSpec, path string, sink RecordSi
 				count += n
 				return importErr
 			}
+			fileInfo, statErr := d.Info()
+			if statErr != nil {
+				return statErr
+			}
+			if isOversizedExploitArtifact(spec.Kind, file, fileInfo.Size()) {
+				f, openErr := os.Open(file)
+				if openErr != nil {
+					return openErr
+				}
+				artifactErr := emitArtifactReferenceStream(ctx, spec.Name, file, f, sink)
+				closeErr := f.Close()
+				if artifactErr != nil || closeErr != nil {
+					return errors.Join(artifactErr, closeErr)
+				}
+				count++
+				return nil
+			}
 			f, e := os.Open(file)
 			if e != nil {
 				return e
@@ -354,6 +393,22 @@ func ImportPath(ctx context.Context, spec SourceSpec, path string, sink RecordSi
 					return count, ctx.Err()
 				}
 				if f.UncompressedSize64 > importFileLimit {
+					if isOversizedExploitArtifact(spec.Kind, f.Name, int64(f.UncompressedSize64)) {
+						r, openErr := f.Open()
+						if openErr != nil {
+							return count, openErr
+						}
+						artifactErr := emitArtifactReferenceStream(ctx, spec.Name, f.Name, r, sink)
+						closeErr := r.Close()
+						if artifactErr != nil || closeErr != nil {
+							return count, errors.Join(artifactErr, closeErr)
+						}
+						count++
+						continue
+					}
+					if supportedImportFile(spec.Kind, f.Name) {
+						return count, fmt.Errorf("supported source file %q exceeds %d byte record limit", f.Name, importFileLimit)
+					}
 					continue
 				}
 				r, e := f.Open()
@@ -389,7 +444,20 @@ func ImportPath(ctx context.Context, spec SourceSpec, path string, sink RecordSi
 						err = e
 						break
 					}
-					if h.Typeflag != tar.TypeReg || h.Size > importFileLimit {
+					if h.Typeflag != tar.TypeReg {
+						continue
+					}
+					if h.Size > importFileLimit {
+						if isOversizedExploitArtifact(spec.Kind, h.Name, h.Size) {
+							if err := emitArtifactReferenceStream(ctx, spec.Name, h.Name, tr, sink); err != nil {
+								return count, err
+							}
+							count++
+							continue
+						}
+						if supportedImportFile(spec.Kind, h.Name) {
+							return count, fmt.Errorf("supported source file %q exceeds %d byte record limit", h.Name, importFileLimit)
+						}
 						continue
 					}
 					if ctx.Err() != nil {
@@ -445,6 +513,32 @@ func contentTypeFor(path string) string {
 	}
 }
 
+func supportedImportFile(kind, name string) bool {
+	ext := strings.ToLower(filepath.Ext(name))
+	switch strings.ToLower(kind) {
+	case "cve-json5", "osv-json":
+		return ext == ".json"
+	case "misp-tree":
+		return ext == ".json" || ext == ".md5" || ext == ".sha1" || ext == ".sha256" || ext == ".adoc"
+	case "exploitdb-csv":
+		return true // non-CSV repository files are retained as inert references.
+	case "ioc-csv":
+		return ext == ".csv"
+	case "cwe-xml", "cisa-rss":
+		return ext == ".xml"
+	case "markdown-tree", "text-tree", "yaml-tree":
+		return ext == ".md" || ext == ".markdown" || ext == ".txt" || ext == ".adoc" || ext == ".html" || ext == ".xml" || ext == ".yaml" || ext == ".yml"
+	case "pdf-text":
+		return ext == ".pdf"
+	default:
+		return false
+	}
+}
+
+func isOversizedExploitArtifact(kind, name string, size int64) bool {
+	return strings.EqualFold(kind, "exploitdb-csv") && !strings.EqualFold(filepath.Ext(name), ".csv") && size > importFileLimit
+}
+
 func importIntelPDF(ctx context.Context, path string, sink RecordSink) (int64, error) {
 	info, err := os.Stat(path)
 	if err != nil {
@@ -495,7 +589,9 @@ func importIntelPDF(ctx context.Context, path string, sink RecordSink) (int64, e
 		doc := Document{ExternalID: id, Title: fmt.Sprintf("Intel SDM page %d", pages), ContentType: "text/plain", Raw: raw}
 		derived, deriveErr := Derive(doc)
 		if deriveErr != nil {
-			continue
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			return pages - 1, fmt.Errorf("derive Intel SDM page %d: %w", pages, deriveErr)
 		}
 		if err := sink.Document(ctx, "intel-sdm", doc, derived); err != nil {
 			_ = cmd.Process.Kill()
@@ -529,10 +625,26 @@ func splitPDFPage(data []byte, atEOF bool) (int, []byte, error) {
 
 func emitArtifactReference(ctx context.Context, source, name string, raw []byte, sink RecordSink) error {
 	digest := sha256.Sum256(raw)
+	return emitArtifactReferenceDigest(ctx, source, name, digest[:], int64(len(raw)), sink)
+}
+
+func emitArtifactReferenceStream(ctx context.Context, source, name string, reader io.Reader, sink RecordSink) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	hasher := sha256.New()
+	size, err := io.Copy(hasher, reader)
+	if err != nil {
+		return err
+	}
+	return emitArtifactReferenceDigest(ctx, source, name, hasher.Sum(nil), size, sink)
+}
+
+func emitArtifactReferenceDigest(ctx context.Context, source, name string, digest []byte, size int64, sink RecordSink) error {
 	relative := filepath.ToSlash(name)
 	id := "artifact:" + relative
-	metadata, _ := json.Marshal(map[string]string{"sha256": fmt.Sprintf("%x", digest[:]), "handling": "reference_only", "execution": "disabled"})
-	text := fmt.Sprintf("ExploitDB artifact reference: %s\nSHA-256: %x\nThis file is stored as inert provenance and was not executed or imported as payload text.", relative, digest)
+	metadata, _ := json.Marshal(map[string]any{"sha256": fmt.Sprintf("%x", digest), "size_bytes": size, "handling": "reference_only", "execution": "disabled"})
+	text := fmt.Sprintf("ExploitDB artifact reference: %s\nSHA-256: %x\nSize: %d bytes\nThis file is stored as inert provenance and was not executed or imported as payload text.", relative, digest, size)
 	doc := Document{ExternalID: id, Title: filepath.Base(name), ContentType: "application/json", Raw: metadata}
 	derived := DerivedDocument{Title: doc.Title, Content: text, Chunks: splitChunks(text), Entities: []Entity{{Kind: "artifact", Key: id, Label: filepath.Base(name), Data: metadata}}}
 	if err := sink.Document(ctx, source, doc, derived); err != nil {
@@ -591,7 +703,7 @@ func importExploitCSV(ctx context.Context, source, name string, raw []byte, sink
 			break
 		}
 		if e != nil {
-			continue
+			return n, fmt.Errorf("parse ExploitDB CSV %q: %w", name, e)
 		}
 		id := idx(row, "id")
 		desc := idx(row, "description")
@@ -630,7 +742,7 @@ func importIOCcsv(ctx context.Context, source, name string, raw []byte, sink Rec
 			break
 		}
 		if err != nil {
-			continue
+			return n, fmt.Errorf("parse IOC CSV %q: %w", name, err)
 		}
 		line++
 		if len(row) == 0 {
@@ -684,7 +796,7 @@ func importCWEXML(ctx context.Context, source, name string, raw []byte, sink Rec
 		}
 		var item cweXMLRecord
 		if err = dec.DecodeElement(&item, &start); err != nil {
-			continue
+			return n, fmt.Errorf("decode CWE XML record: %w", err)
 		}
 		if item.ID == "" {
 			continue
@@ -750,7 +862,7 @@ func importCISARSS(ctx context.Context, source string, raw []byte, sink RecordSi
 		}
 		var item cisaRSSItem
 		if err = dec.DecodeElement(&item, &start); err != nil {
-			continue
+			return n, fmt.Errorf("decode CISA RSS item: %w", err)
 		}
 		item.Title = strings.TrimSpace(item.Title)
 		item.Link = strings.TrimSpace(item.Link)

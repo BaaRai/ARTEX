@@ -68,7 +68,7 @@ func main() {
 func run() (err error) {
 	sourceName := flag.String("source", "", "registered source name")
 	path := flag.String("path", "", "path to a zip/tar.gz archive or extracted source directory")
-	fetch := flag.Bool("fetch", false, "download the registered source URL to a bounded temporary file")
+	fetch := flag.Bool("fetch", false, "download and import the registered source using its source-specific importer")
 	flag.Parse()
 	if *sourceName == "" || (*path == "" && !*fetch) || (*path != "" && *fetch) {
 		fmt.Fprintln(os.Stderr, "usage: artex-ingest -source <name> (-path <archive-or-directory> | -fetch)")
@@ -86,8 +86,6 @@ func run() (err error) {
 		fmt.Fprintf(os.Stderr, "unknown offline knowledge source %q\n", *sourceName)
 		os.Exit(2)
 	}
-	inputPath := *path
-	var removeDownload func()
 	dsn, _, err := db.DSN()
 	if err != nil {
 		return err
@@ -99,19 +97,6 @@ func run() (err error) {
 	defer database.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	if *fetch {
-		if spec.Name == "osv" {
-			return fmt.Errorf("OSV all.zip has millions of entries; expand it to a directory first and pass -path")
-		}
-		if spec.Name == "phrack" {
-			return fmt.Errorf("Phrack's registered URL is an archive index; download its tarballs and pass a directory containing them with -path")
-		}
-		inputPath, removeDownload, err = knowledge.CatalogDownload(ctx, *spec)
-		if err != nil {
-			return err
-		}
-		defer removeDownload()
-	}
 	store := database.Knowledge()
 	if err = store.EnsureSource(ctx, db.KnowledgeSource{Name: spec.Name, Kind: spec.Kind, URL: spec.URL, LicenseNote: spec.License, Enabled: true}); err != nil {
 		return err
@@ -137,10 +122,11 @@ func run() (err error) {
 		}
 	}()
 	var count int64
-	if *fetch && spec.Name == "cisa-advisories" {
-		count, err = knowledge.ImportCISAAdvisories(ctx, inputPath, &sink{store: store, generation: generation})
+	importSink := &sink{store: store, generation: generation}
+	if *fetch {
+		count, err = knowledge.ImportCatalog(ctx, *spec, importSink)
 	} else {
-		count, err = knowledge.ImportPath(ctx, *spec, inputPath, &sink{store: store, generation: generation})
+		count, err = knowledge.ImportPath(ctx, *spec, *path, importSink)
 	}
 	if err != nil {
 		return err

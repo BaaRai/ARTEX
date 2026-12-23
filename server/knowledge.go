@@ -113,7 +113,7 @@ func (s *knowledgeSink) Enrichment(ctx context.Context, source string, e knowled
 		observed = parsed
 	}
 	s.enrichments = append(s.enrichments, db.KnowledgeEnrichment{Kind: e.Kind, Key: e.Key, ValueKind: e.ValueKind, Data: e.Data, ObservedAt: observed})
-	if len(s.enrichments) >= 5000 {
+	if len(s.enrichments) >= 512 {
 		return s.Flush(ctx)
 	}
 	return nil

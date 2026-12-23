@@ -5,6 +5,7 @@ import (
 	"archive/zip"
 	"compress/gzip"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,8 +13,9 @@ import (
 )
 
 type importTestSink struct {
-	ids   []string
-	links []EntityLink
+	ids      []string
+	links    []EntityLink
+	artifact []string
 }
 
 func (s *importTestSink) Document(_ context.Context, _ string, d Document, derived DerivedDocument) error {
@@ -22,6 +24,10 @@ func (s *importTestSink) Document(_ context.Context, _ string, d Document, deriv
 	return nil
 }
 func (*importTestSink) Enrichment(context.Context, string, EntityEnrichment) error { return nil }
+func (s *importTestSink) Artifact(_ context.Context, _, externalID, _, _, _ string, _ json.RawMessage) error {
+	s.artifact = append(s.artifact, externalID)
+	return nil
+}
 
 func TestImportPathOpensStagedPhrackArchives(t *testing.T) {
 	dir := t.TempDir()
@@ -73,6 +79,46 @@ func TestImportCVEIdentityUsesMetadataNotDescriptionOrder(t *testing.T) {
 	}
 	if len(sink.ids) != 1 || sink.ids[0] != "CVE-2025-2222" {
 		t.Fatalf("external ids = %v", sink.ids)
+	}
+}
+
+func TestImportPathRejectsOversizedSupportedFiles(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "template.yaml")
+	if err := os.WriteFile(path, []byte(strings.Repeat("x", importFileLimit+1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sink := &importTestSink{}
+	if _, err := ImportPath(context.Background(), SourceSpec{Name: "nuclei-templates", Kind: "yaml-tree"}, dir, sink); err == nil {
+		t.Fatal("oversized supported template was silently skipped")
+	}
+	if len(sink.ids) != 0 {
+		t.Fatalf("unexpected partial documents: %v", sink.ids)
+	}
+}
+
+func TestImportExploitDBFailsOnMalformedCSVInsteadOfPublishingPartialSource(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "files_exploits.csv")
+	raw := "id,description,file\n1,valid,one.py\n\"2\"broken,malformed,two.py\n"
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sink := &importTestSink{}
+	if _, err := ImportPath(context.Background(), SourceSpec{Name: "exploitdb", Kind: "exploitdb-csv"}, path, sink); err == nil {
+		t.Fatal("malformed CSV row was silently skipped")
+	}
+}
+
+func TestImportPathStreamsLargeExploitDBArtifactsAsReferences(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "large-exploit.py")
+	if err := os.WriteFile(path, []byte(strings.Repeat("x", importFileLimit+1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sink := &importTestSink{}
+	count, err := ImportPath(context.Background(), SourceSpec{Name: "exploitdb", Kind: "exploitdb-csv"}, dir, sink)
+	if err != nil || count != 1 || len(sink.ids) != 1 || len(sink.artifact) != 1 {
+		t.Fatalf("large artifact import count=%d docs=%v artifacts=%v err=%v", count, sink.ids, sink.artifact, err)
 	}
 }
 
@@ -132,7 +178,7 @@ func TestImportOSVArchiveStreamsRecordsAndRejectsOversizedMembers(t *testing.T) 
 			t.Fatal(err)
 		}
 		sink := &importTestSink{}
-		count, err := importOSVArchive(context.Background(), path, sink)
+		count, err := ImportPath(context.Background(), SourceSpec{Name: "osv", Kind: "osv-json"}, path, sink)
 		if err != nil || count != 1 || len(sink.ids) != 1 || sink.ids[0] != "OSV-2025-123" {
 			t.Fatalf("OSV import count=%d ids=%v err=%v", count, sink.ids, err)
 		}

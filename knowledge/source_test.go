@@ -41,6 +41,24 @@ func TestCatalogSourcesCoverFrameworkCorpusAndEnableInitialSync(t *testing.T) {
 		if source.URL == "" || source.MaxBytes <= 0 {
 			t.Errorf("Framework source %q has no bounded download definition", name)
 		}
+		if !map[string]bool{
+			"osv-json": true, "cwe-xml": true, "cve-json5": true, "yaml-tree": true,
+			"exploitdb-csv": true, "text-tree": true, "markdown-tree": true,
+			"cisa-rss": true, "pdf-text": true, "ioc-csv": true, "misp-tree": true,
+		}[source.Kind] {
+			t.Errorf("Framework source %q has no catalog importer for kind %q", name, source.Kind)
+		}
+	}
+}
+
+func TestDefaultDynamicSourcesHaveFetchHandlers(t *testing.T) {
+	for _, source := range DefaultDynamicSources() {
+		if source.Kind != "kev-json" && source.Kind != "epss-csv" {
+			t.Errorf("dynamic source %q has no fetch handler for kind %q", source.Name, source.Kind)
+		}
+		if source.URL == "" || !source.Enabled {
+			t.Errorf("dynamic source %q is not configured for initial sync", source.Name)
+		}
 	}
 }
 
