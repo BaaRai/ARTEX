@@ -250,8 +250,12 @@ func matchOne(r AssetInterceptRule, domains, ips, urls []string) (string, bool) 
 			}
 		}
 	case "exact_url":
+		// Stored URLs drop an explicit default port (:80 for http, :443 for
+		// https) while rules and submitted URLs may still spell it out, so
+		// exact matching treats the two spellings as the same URL.
+		pk := exactURLKey(p)
 		for _, u := range urls {
-			if strings.TrimSpace(u) == p {
+			if t := strings.TrimSpace(u); t == p || (pk != "" && exactURLKey(t) == pk) {
 				return u, true
 			}
 		}
@@ -351,10 +355,6 @@ func (a *Asset) interceptCandidates() (domains, ips, urls []string) {
 	}
 	add(&ips, a.IP)
 	add(&urls, a.URL)
-	// Stored URLs drop an explicit default port (:80 for http, :443 for
-	// https), but exact-URL rules may still spell it out, and legacy rows may
-	// still carry it. Offer the other spelling too, so a rule matches either.
-	add(&urls, defaultPortURLVariant(a.URL))
 	if a.URL != "" {
 		if u, err := url.Parse(a.URL); err == nil {
 			if h := u.Hostname(); h != "" {
@@ -481,10 +481,10 @@ func (s *AssetStore) CheckAssetsIntercept(taskID int64, ids []int64) ([]AssetInt
 	return hits, nil
 }
 
-// defaultPortURLVariant returns raw with its default port toggled: an http or
-// https URL without a port gets the scheme's default port added, and one with
-// the default port gets it removed. It returns "" for anything else.
-func defaultPortURLVariant(raw string) string {
+// exactURLKey returns raw without userinfo and without an explicit default
+// port (:80 for http, :443 for https), for comparing exact-URL spellings. It
+// returns "" when raw is not an absolute http or https URL.
+func exactURLKey(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return ""
@@ -502,19 +502,13 @@ func defaultPortURLVariant(raw string) string {
 	default:
 		return ""
 	}
-	host := u.Hostname()
-	switch u.Port() {
-	case "":
-		u.Host = net.JoinHostPort(host, def)
-	case def:
-		if strings.Contains(host, ":") {
-			u.Host = "[" + host + "]"
-		} else {
-			u.Host = host
-		}
-	default:
-		return ""
-	}
 	u.User = nil
+	if u.Port() == def {
+		host := u.Hostname()
+		if strings.Contains(host, ":") {
+			host = "[" + host + "]"
+		}
+		u.Host = host
+	}
 	return u.String()
 }

@@ -28,6 +28,27 @@ func TestAssetInterceptExactURLMatchesDefaultPortSpellings(t *testing.T) {
 			t.Errorf("%s: allow rule %q rejected %q", c.name, c.pattern, c.assetURL)
 		}
 	}
+	// Legacy credential-bearing row: both rule spellings match.
+	for _, pat := range []string{"https://h.example/login", "https://h.example:443/login"} {
+		a := &Asset{URL: "https://u:p@h.example:443/login"}
+		domains, ips, urls := a.interceptCandidates()
+		if d := EvaluateAssetGate([]AssetInterceptRule{rule("exact_url", pat, true)}, nil, domains, ips, urls); d.Allowed {
+			t.Errorf("legacy userinfo row: block rule %q did not intercept", pat)
+		}
+	}
+	// The raw insert gate uses the same matcher: a submitted URL with the
+	// port matches a portless rule and vice versa.
+	if _, _, ok := MatchAssetInterceptRules([]AssetInterceptRule{rule("exact_url", "https://h.example:443/login", true)}, nil, nil, []string{"https://h.example/login"}); !ok {
+		t.Error("submitted portless URL did not match the :443 exact rule")
+	}
+	// Fuzzy rules still see only the stored URL: ":443" is not synthesized.
+	{
+		a := &Asset{URL: "https://h.example/login"}
+		domains, ips, urls := a.interceptCandidates()
+		if d := EvaluateAssetGate(nil, []AssetInterceptRule{rule("fuzzy_url", ":443", true)}, domains, ips, urls); d.Allowed {
+			t.Error("fuzzy_url allow rule \":443\" admitted a portless URL")
+		}
+	}
 	// A non-default port is a different service and must not match.
 	a := &Asset{URL: "https://h.example/login"}
 	domains, ips, urls := a.interceptCandidates()
