@@ -655,6 +655,30 @@ type TaskPatch struct {
 	ClientIP  string
 }
 
+// UpdateTaskDescription replaces a task's description. Files attached in the
+// new-task form are staged before the task exists, so the description carries a
+// staging path; at creation they are promoted into the task's run directory and
+// the stored description has to follow them.
+// UpdateTaskDescription rewrites a task's description. The exploration root
+// carries the same text, written from the description at creation, and the
+// planner and worker projections read it from there (ExplorationStore.Root), so
+// a description that changed in one table only would leave those readers with
+// the old text. Both are updated in one transaction.
+func (d *DB) UpdateTaskDescription(id int64, description string) error {
+	tx, err := d.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE tasks SET description=$2 WHERE id=$1`, id, description); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE explorations SET description=$2 WHERE id=(SELECT exploration_id FROM tasks WHERE id=$1)`, id, description); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // UpdateTask applies a metadata patch and records target gate and Turbo mode
 // changes in task activity.
 // Re-pinning an already pinned task preserves its original position.
