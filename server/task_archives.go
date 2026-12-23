@@ -164,7 +164,12 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 	}
 	committed := false
 	defer func() {
-		if !committed && !errors.Is(runErr, errTaskArchiveOutcomeUnknown) {
+		// The barrier is in-memory state for this process, not archive data: hold it
+		// past the worker's return and the task id can never be resumed or archived
+		// again until a restart, even when the archive committed and a restore then
+		// completed. abortTaskDelete rebuilds it from the persisted row, which is
+		// what decides whether the task stays paused.
+		if !committed {
 			s.abortTaskDelete(taskID)
 		}
 	}()
@@ -268,7 +273,12 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 			return err
 		}
 		defer func() {
-			if !committed && !errors.Is(runErr, errTaskArchiveOutcomeUnknown) {
+			// The stage owns the traffic write mutex and an open SQLite transaction
+			// until it is committed or rolled back. Keeping it open "in case the
+			// commit is unknown" stalls recording for every task until a restart, and
+			// the archive package already holds a full copy of these hosts, so rolling
+			// back loses no archive state.
+			if !committed {
 				runErr = errors.Join(runErr, trafficStage.Rollback())
 			}
 		}()
