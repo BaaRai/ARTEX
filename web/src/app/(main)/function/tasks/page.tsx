@@ -219,6 +219,7 @@ function fmtDateTime(unix?: number): string {
 }
 
 const STATUS_OPTIONS: { value: TaskStatus; label: string }[] = [
+  { value: "draft", label: t("Draft") },
   { value: "created", label: t("Created") },
   { value: "queued", label: t("Queued") },
   { value: "running", label: t("Running") },
@@ -535,6 +536,24 @@ export default function TasksPage() {
         );
       } finally {
         // Refresh regardless of outcome: failures usually mean the state changed, and re-fetching restores the right button shape.
+        lastRef.current = "";
+        load();
+      }
+    },
+    [load],
+  );
+
+  // startDraftTask is the only way a draft begins to run (issue #1590). The
+  // server validates the goal and the sandbox, so a refusal comes back here as
+  // the error text of the start call, not as a second click.
+  const startDraftTask = React.useCallback(
+    async (task: Task) => {
+      try {
+        await api.startTask(task.id);
+        toast.success(t("Task #{id} started", { id: task.id }));
+      } catch (e) {
+        toast.error(t("Start failed: {error}", { error: (e as Error).message }));
+      } finally {
         lastRef.current = "";
         load();
       }
@@ -999,6 +1018,7 @@ export default function TasksPage() {
                       nowSec={task.status === "running" ? nowSec : 0}
                       onDelete={deleteTask}
                       onControl={controlTask}
+                      onStart={startDraftTask}
                       onRename={renameTask}
                       onTogglePinned={toggleTaskPinned}
                       onArchive={queueTaskArchive}
@@ -1189,6 +1209,7 @@ const TaskRow = React.memo(function TaskRow({
   nowSec,
   onDelete,
   onControl,
+  onStart,
   onRename,
   onTogglePinned,
   onArchive,
@@ -1199,6 +1220,7 @@ const TaskRow = React.memo(function TaskRow({
   nowSec: number;
   onDelete: (id: string, options: DeleteTaskOptions) => Promise<void>;
   onControl: (id: string, action: "pause" | "resume") => Promise<void>;
+  onStart: (task: Task) => Promise<void>;
   onRename: (task: Task, name: string) => Promise<void>;
   onTogglePinned: (task: Task) => Promise<void>;
   onArchive: (task: Task) => Promise<void>;
@@ -1323,6 +1345,7 @@ const TaskRow = React.memo(function TaskRow({
               <EyeIcon />
             </Link>
           </Button>
+          <TaskStartAction task={task} onStart={onStart} />
           <TaskControlButton task={task} onControl={onControl} />
           <TaskPinAction task={task} onTogglePinned={onTogglePinned} />
           <TaskArchiveAction task={task} onArchive={onArchive} />
@@ -1496,6 +1519,32 @@ function TaskControlButton({
       }}
     >
       {taskControlIcon(pending, action)}
+    </Button>
+  );
+}
+
+// TaskStartAction starts a draft (issue #1590). No other status has anything to
+// start, so it renders nothing and every other row keeps its usual actions.
+function TaskStartAction({ task, onStart }: { task: Task; onStart: (task: Task) => Promise<void> }) {
+  const [pending, setPending] = React.useState(false);
+  if (task.status !== "draft") return null;
+  return (
+    <Button
+      size="icon"
+      variant="ghost"
+      disabled={pending}
+      aria-label={t("Start draft task #{id}", { id: task.id })}
+      title={t("Start task")}
+      onClick={async () => {
+        setPending(true);
+        try {
+          await onStart(task);
+        } finally {
+          setPending(false);
+        }
+      }}
+    >
+      {pending ? <Loader2Icon className="animate-spin" /> : <PlayIcon />}
     </Button>
   );
 }
@@ -3250,9 +3299,11 @@ function CreateTaskSheet({
     }
   }
 
-  async function createTask() {
-    if (!description.trim() || !goal.trim()) {
-      toast.error(t("Please fill in the description and goal"));
+  async function createTask(draft: boolean) {
+    if (!description.trim() || (!draft && !goal.trim())) {
+      toast.error(
+        draft ? t("Please fill in the description") : t("Please fill in the description and goal"),
+      );
       return;
     }
     if (sourceTaskIDs.length > MAX_SOURCE_TASKS) {
@@ -3264,6 +3315,7 @@ function CreateTaskSheet({
       const timeoutSec = Math.max(0, Math.floor(Number(timeoutMin) || 0)) * 60;
       const heartbeatSec = Math.max(10, Math.floor(Number(heartbeatMin) || 10)) * 60; // minimum 10min, matching the backend's normalization
       await api.createTask({
+        draft,
         name: name.trim(),
         categoryId: categoryID,
         description: description.trim(),
@@ -3292,12 +3344,16 @@ function CreateTaskSheet({
           }))
           .filter((c) => c.domain !== "" && c.username !== ""),
       });
-      toast.success(t("Task created"));
+      toast.success(draft ? t("Draft saved") : t("Task created"));
       dispatch({ type: "taskCreated" });
       draftIdRef.current = "";
       onCreated();
     } catch (e) {
-      toast.error(t("Create failed: {error}", { error: (e as Error).message }));
+      toast.error(
+        draft
+          ? t("Saving the draft failed: {error}", { error: (e as Error).message })
+          : t("Create failed: {error}", { error: (e as Error).message }),
+      );
     } finally {
       dispatch({ type: "request/finished", key: "create" });
     }
@@ -3728,7 +3784,10 @@ function CreateTaskSheet({
           <SheetClose asChild>
             <Button variant="outline">{t("Cancel")}</Button>
           </SheetClose>
-          <Button onClick={createTask} disabled={creating || uploading}>
+          <Button variant="outline" onClick={() => void createTask(true)} disabled={creating || uploading}>
+            {t("Save as draft")}
+          </Button>
+          <Button onClick={() => void createTask(false)} disabled={creating || uploading}>
             {creating && <Spinner data-icon="inline-start" />}
             {creating ? t("Creating") : t("Create")}
           </Button>
