@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"strings"
@@ -93,5 +94,95 @@ func TestTrafficEndpointsRefuseAnUnusableFilter(t *testing.T) {
 		if w := request(http.MethodGet, path, ""); w.Code != http.StatusOK {
 			t.Fatalf("%s = %d, want %d: %s", path, w.Code, http.StatusOK, w.Body)
 		}
+	}
+}
+
+// The page and size a client asks for are what the list is cut by, so the
+// response has to report the ones actually used: a page echoed as -1 or a size
+// echoed as 0 while the store served the first 100 rows made the pagination
+// metadata disagree with the rows. A page whose offset overflows wrapped
+// negative, and SQLite reads a negative OFFSET as zero: page 3 became page 1
+// with 200 OK.
+func TestTrafficPagingRefusesAPageItCannotReach(t *testing.T) {
+	_, request := ingestServer(t)
+
+	w := request(http.MethodGet, "/api/traffic", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /api/traffic = %d, want %d: %s", w.Code, http.StatusOK, w.Body)
+	}
+	var first struct {
+		Page int `json:"page"`
+		Size int `json:"size"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &first); err != nil {
+		t.Fatalf("decode GET /api/traffic: %v (%s)", err, w.Body)
+	}
+	if first.Page != 0 || first.Size != 100 {
+		t.Fatalf("GET /api/traffic reported page=%d size=%d, want page=0 size=100", first.Page, first.Size)
+	}
+
+	for _, path := range []string{
+		"/api/traffic?size=0",
+		"/api/traffic?size=501",
+		"/api/traffic?page=9223372036854775807",
+	} {
+		w := request(http.MethodGet, path, "")
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("%s = %d, want %d: %s", path, w.Code, http.StatusBadRequest, w.Body)
+		}
+		if body := w.Body.String(); !strings.Contains(body, "must be") && !strings.Contains(body, "out of range") {
+			t.Fatalf("%s body = %s, want the reason", path, body)
+		}
+	}
+
+	if w := request(http.MethodGet, "/api/traffic?page=2&size=50", ""); w.Code != http.StatusOK {
+		t.Fatalf("GET /api/traffic?page=2&size=50 = %d, want %d: %s", w.Code, http.StatusOK, w.Body)
+	}
+}
+
+// The page and size a list request carries are what the response reports, so a
+// value the store cannot serve is refused instead of replaced. Echoing page=-1
+// for an absent page, or size=0 for a request that was served 100 rows, made the
+// pagination metadata disagree with the rows and the offset stride used.
+func TestParseTrafficPagingRefusesAPageItCannotReach(t *testing.T) {
+	page, size, err := parseTrafficPaging(url.Values{})
+	if err != nil {
+		t.Fatalf("absent page and size = %v, want the defaults", err)
+	}
+	if page != 0 || size != 100 {
+		t.Fatalf("absent page and size = (%d, %d), want (0, 100)", page, size)
+	}
+
+	page, size, err = parseTrafficPaging(url.Values{"page": {"2"}, "size": {"50"}})
+	if err != nil {
+		t.Fatalf("page=2 size=50 = %v, want it accepted", err)
+	}
+	if page != 2 || size != 50 {
+		t.Fatalf("page=2 size=50 = (%d, %d), want (2, 50)", page, size)
+	}
+
+	cases := []struct {
+		name  string
+		query url.Values
+		want  string
+	}{
+		{"zero size", url.Values{"size": {"0"}}, "size must be between"},
+		{"size above the maximum", url.Values{"size": {"501"}}, "size must be between"},
+		{"negative size", url.Values{"size": {"-1"}}, "size must be"},
+		{"size that is not a number", url.Values{"size": {"x"}}, "size must be"},
+		{"page that overflows the offset", url.Values{"page": {"9223372036854775807"}}, "page is out of range"},
+		{"page that is not a number", url.Values{"page": {"one"}}, "page must be"},
+		{"negative page", url.Values{"page": {"-1"}}, "page must be"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := parseTrafficPaging(tc.query)
+			if err == nil {
+				t.Fatalf("parseTrafficPaging(%v) = nil error, want a refusal", tc.query)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("parseTrafficPaging(%v) = %v, want it to mention %q", tc.query, err, tc.want)
+			}
+		})
 	}
 }

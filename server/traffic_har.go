@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -150,6 +151,38 @@ func parseTrafficCount(q url.Values, name string) (int64, error) {
 		return -1, fmt.Errorf("%s must be a non-negative integer, not %q", name, raw)
 	}
 	return n, nil
+}
+
+// parseTrafficPaging reads the page and size of a traffic list request. An
+// absent value takes its default; a value the store cannot serve is refused
+// rather than replaced, because the response reports the page and size it was
+// given, and a silent replacement makes that metadata disagree with the rows and
+// the offset stride actually used. A page whose offset would overflow is refused
+// for the same reason: the offset wraps negative, SQLite reads a negative OFFSET
+// as zero, and the client is handed the first page as if it asked for it.
+func parseTrafficPaging(q url.Values) (page, size int, err error) {
+	p, err := parseTrafficCount(q, "page")
+	if err != nil {
+		return 0, 0, err
+	}
+	if p < 0 {
+		p = 0 // absent: the first page, and the response says so
+	}
+	s := int64(traffic.DefaultPageSize)
+	raw, err := parseTrafficCount(q, "size")
+	if err != nil {
+		return 0, 0, err
+	}
+	if raw >= 0 {
+		if raw == 0 || raw > traffic.MaxPageSize {
+			return 0, 0, fmt.Errorf("size must be between 1 and %d, not %q", traffic.MaxPageSize, q.Get("size"))
+		}
+		s = raw
+	}
+	if p > int64(math.MaxInt)/s {
+		return 0, 0, fmt.Errorf("page is out of range, not %q", q.Get("page"))
+	}
+	return int(p), int(s), nil
 }
 
 // importTrafficHAR accepts a raw HAR 1.2 JSON document (capped at decodeMaxBytes,
