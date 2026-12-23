@@ -771,13 +771,13 @@ SELECT skill,count(*) calls,0 tasks,
        max(ts) last_used
 FROM skill_usage WHERE (task_id=$1 OR exploration_id=$2) AND NOT found GROUP BY skill) x`, []any{taskID, expID}},
 		{"tools", `SELECT COALESCE(jsonb_object_agg(name,n),'{}'::jsonb) FROM (SELECT tool_key name,count(*) n FROM tool_usage WHERE task_id=$1 OR exploration_id=$2 GROUP BY tool_key) x`, []any{taskID, expID}},
-		{"findings", `SELECT COALESCE(jsonb_object_agg(name,n),'{}'::jsonb) FROM (SELECT COALESCE(NULLIF(severity,''),'unknown') name,count(*) n FROM findings WHERE task_id=$1 GROUP BY severity) x`, []any{taskID}},
+		{"findings", `SELECT COALESCE(jsonb_object_agg(name,n),'{}'::jsonb) FROM (SELECT COALESCE(NULLIF(CASE lower(trim(severity)) WHEN 'moderate' THEN 'medium' ELSE lower(trim(severity)) END,''),'unknown') name,count(*) n FROM findings WHERE task_id=$1 GROUP BY 1) x`, []any{taskID}},
 		{"finding_stats", `SELECT jsonb_build_object(
  'total',count(*),'pending',count(*) FILTER (WHERE status='pending'),
  'submitted',count(*) FILTER (WHERE report_state='submitted'),
  'accepted',count(*) FILTER (WHERE report_state='accepted'),
- 'critical',count(*) FILTER (WHERE severity='critical'),'high',count(*) FILTER (WHERE severity='high'),
- 'medium',count(*) FILTER (WHERE severity='medium'),'low',count(*) FILTER (WHERE severity='low'),
+ 'critical',count(*) FILTER (WHERE (CASE lower(trim(severity)) WHEN 'moderate' THEN 'medium' ELSE lower(trim(severity)) END)='critical'),'high',count(*) FILTER (WHERE (CASE lower(trim(severity)) WHEN 'moderate' THEN 'medium' ELSE lower(trim(severity)) END)='high'),
+ 'medium',count(*) FILTER (WHERE (CASE lower(trim(severity)) WHEN 'moderate' THEN 'medium' ELSE lower(trim(severity)) END)='medium'),'low',count(*) FILTER (WHERE (CASE lower(trim(severity)) WHEN 'moderate' THEN 'medium' ELSE lower(trim(severity)) END)='low'),
  'vulnclasses',COALESCE(jsonb_agg(DISTINCT vulnclass) FILTER (WHERE vulnclass<>''),'[]'::jsonb))
 FROM findings WHERE task_id=$1`, []any{taskID}},
 	} {

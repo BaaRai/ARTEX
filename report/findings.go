@@ -112,7 +112,7 @@ func writeExportDetails(b *strings.Builder, f *db.DBFinding, generatedAt *time.T
 	if single {
 		minBodyDepth = 2
 	}
-	body := reindentMarkdownHeadings(reportBody(f.Report, name, db.NormalizeSeverity(f.Severity)), minBodyDepth)
+	body := reindentMarkdownHeadings(reportBody(f.Report, name, db.NormalizeSeverity(f.Severity), f.Severity), minBodyDepth)
 	b.WriteString(detailedReportFull(body, detailHeading))
 }
 
