@@ -3098,5 +3098,15 @@
   "The goal can stay empty while the draft is being written; it is checked when you start the task.": "Tujuan boleh kosong selama draf ditulis; tujuan diperiksa saat Anda memulai tugas.",
   "Timeout (minutes, empty = no limit)": "Batas waktu (menit, kosong = tanpa batas)",
   "The task did not start": "Tugas tidak dimulai",
-  "Fix the fields marked below before starting.": "Perbaiki kolom yang ditandai di bawah sebelum memulai."
+  "Fix the fields marked below before starting.": "Perbaiki kolom yang ditandai di bawah sebelum memulai.",
+  "Stagnation stop": "Hentikan karena stagnasi",
+  "This task was stopped by this policy": "Tugas ini dihentikan oleh kebijakan ini",
+  "Stop the task when it stops producing findings instead of waiting for the timeout. Off by default: a long silence is sometimes followed by real findings, so each task decides. The activity log records what was measured and what the limit was when it fires.": "Hentikan tugas saat tidak lagi menghasilkan temuan, bukan menunggu batas waktu. Nonaktif secara bawaan: jeda panjang kadang diikuti temuan nyata, jadi tiap tugas yang menentukan. Log aktivitas mencatat apa yang diukur dan batasnya.",
+  "Stop when the task stops producing findings": "Hentikan saat tugas berhenti menghasilkan temuan",
+  "Quiet hours since the last finding (empty = off)": "Jam hening sejak temuan terakhir (kosong = nonaktif)",
+  "Input tokens since the last finding (empty = off)": "Token masukan sejak temuan terakhir (kosong = nonaktif)",
+  "Set at least one threshold, or turn the switch off; a policy with no threshold does nothing.": "Tetapkan setidaknya satu ambang atau matikan sakelar; kebijakan tanpa ambang tidak melakukan apa pun.",
+  "Save policy": "Simpan kebijakan",
+  "Policy saved": "Kebijakan disimpan",
+  "Saving failed: {error}": "Gagal menyimpan: {error}"
 }

@@ -3098,5 +3098,15 @@
   "The goal can stay empty while the draft is being written; it is checked when you start the task.": "撰寫草稿時目標可以留空；啟動任務時會驗證。",
   "Timeout (minutes, empty = no limit)": "逾時（分鐘，留空 = 不限制）",
   "The task did not start": "任務未啟動",
-  "Fix the fields marked below before starting.": "啟動前請修正下方標示的欄位。"
+  "Fix the fields marked below before starting.": "啟動前請修正下方標示的欄位。",
+  "Stagnation stop": "停滯停止",
+  "This task was stopped by this policy": "此任務已被此策略停止",
+  "Stop the task when it stops producing findings instead of waiting for the timeout. Off by default: a long silence is sometimes followed by real findings, so each task decides. The activity log records what was measured and what the limit was when it fires.": "當任務不再產生發現時停止它，而不是等到逾時。預設關閉：長時間的靜默有時之後仍有真實發現，因此由每個任務自行決定。觸發時活動日誌會記錄測得數值與門檻。",
+  "Stop when the task stops producing findings": "任務不再產生發現時停止",
+  "Quiet hours since the last finding (empty = off)": "距上次發現的靜默小時數（留空 = 關閉）",
+  "Input tokens since the last finding (empty = off)": "距上次發現的輸入 token 數（留空 = 關閉）",
+  "Set at least one threshold, or turn the switch off; a policy with no threshold does nothing.": "至少設定一個門檻，或關閉開關；沒有門檻的策略不會生效。",
+  "Save policy": "儲存策略",
+  "Policy saved": "策略已儲存",
+  "Saving failed: {error}": "儲存失敗：{error}"
 }

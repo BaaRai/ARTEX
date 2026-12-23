@@ -3098,5 +3098,15 @@
   "The goal can stay empty while the draft is being written; it is checked when you start the task.": "O objetivo pode ficar vazio enquanto o rascunho é escrito; ele é verificado quando você inicia a tarefa.",
   "Timeout (minutes, empty = no limit)": "Tempo limite (minutos, vazio = sem limite)",
   "The task did not start": "A tarefa não iniciou",
-  "Fix the fields marked below before starting.": "Corrija os campos marcados abaixo antes de iniciar."
+  "Fix the fields marked below before starting.": "Corrija os campos marcados abaixo antes de iniciar.",
+  "Stagnation stop": "Parada por estagnação",
+  "This task was stopped by this policy": "Esta tarefa foi encerrada por esta política",
+  "Stop the task when it stops producing findings instead of waiting for the timeout. Off by default: a long silence is sometimes followed by real findings, so each task decides. The activity log records what was measured and what the limit was when it fires.": "Encerre a tarefa quando ela parar de produzir achados em vez de esperar o tempo limite. Desativado por padrão: um silêncio longo às vezes precede achados reais, então cada tarefa decide. O log de atividades registra o que foi medido e qual era o limite.",
+  "Stop when the task stops producing findings": "Encerrar quando a tarefa parar de produzir achados",
+  "Quiet hours since the last finding (empty = off)": "Horas de silêncio desde o último achado (vazio = desativado)",
+  "Input tokens since the last finding (empty = off)": "Tokens de entrada desde o último achado (vazio = desativado)",
+  "Set at least one threshold, or turn the switch off; a policy with no threshold does nothing.": "Defina pelo menos um limite ou desligue o interruptor; uma política sem limite não faz nada.",
+  "Save policy": "Salvar política",
+  "Policy saved": "Política salva",
+  "Saving failed: {error}": "Falha ao salvar: {error}"
 }
