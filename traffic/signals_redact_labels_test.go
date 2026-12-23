@@ -3,6 +3,7 @@ package traffic
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // A credential label carries a prefix in the names services actually use:
@@ -140,5 +141,52 @@ func TestRedactSignalTextAssignmentBehindAuthority(t *testing.T) {
 		if got := redactSignalText(in); got != in {
 			t.Errorf("redactSignalText(%q) = %q, want the authority preserved", in, got)
 		}
+	}
+}
+
+// A labelled number is a value, not a host and port. The authority exception
+// preserved a bare "name:1234" anywhere, so a token in a banner header went out
+// in the clear; a bare port is now an authority only where a host is expected.
+func TestRedactSignalTextLabelledNumberIsRedacted(t *testing.T) {
+	for _, in := range []string{
+		"token:1234",
+		"api_key:48291",
+		"X-Powered-By: token:1234",
+		"Via: token:1234",
+		"Server: nginx token:1234",
+	} {
+		got := redactSignalText(in)
+		if !strings.Contains(got, "[REDACTED]") {
+			t.Errorf("redactSignalText(%q) = %q, want the number redacted", in, got)
+		}
+	}
+	for _, in := range []string{
+		"Host: token:8080",
+		"Host: token:8080/api",
+		"http://token:8080",
+		"mysql://user@token:3306/db",
+		"token:8080/api",
+	} {
+		if got := redactSignalText(in); got != in {
+			t.Errorf("redactSignalText(%q) = %q, want the host and port preserved", in, got)
+		}
+	}
+}
+
+// Redaction runs over response bodies while observation publication is held, so
+// the assignment pass must stay linear in the size of the text. A pass that
+// rescans the remaining suffix for every authority it skips is quadratic on a
+// body that repeats the shape, which this input does at the size limit.
+func TestRedactSignalTextAssignmentPassStaysLinear(t *testing.T) {
+	const secret = "abcd1234"
+	in := strings.Repeat("token:80/a?", 8192) + "password=" + secret
+	start := time.Now()
+	got := redactSignalText(in)
+	elapsed := time.Since(start)
+	if strings.Contains(got, secret) {
+		t.Errorf("the assignment at the end of a repeated authority was not redacted")
+	}
+	if elapsed > 5*time.Second {
+		t.Errorf("redacting %d bytes took %v, which is the quadratic pass", len(in), elapsed)
 	}
 }

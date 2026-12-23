@@ -657,7 +657,7 @@ var (
 	// one.
 	// A short run of digits after "=" is a value; only a ":" pair can be the
 	// host and port of a URL authority, which redactKeyValueAssignments decides.
-	reSigKVRedact = regexp.MustCompile(`(?i)\b(?:[a-z0-9]+[_-])*(password|passwd|pwd|secret|api[-_]?key|access[-_]?key|auth[-_]?token|refresh[-_]?token|access[-_]?token|session(?:[-_]?id)?|token|credential|cookie|jwt|csrf(?:[-_]?token)?|xsrf(?:[-_]?token)?)[ \t]*[:=][ \t]*([^\s&;|,"')]*[^\s&;|,"')\d][^\s&;|,"')]*|\d+)`)
+	reSigKVRedact = regexp.MustCompile(`(?i)\b(?:[a-z0-9]+[_-])*(password|passwd|pwd|secret|api[-_]?key|access[-_]?key|auth[-_]?token|refresh[-_]?token|access[-_]?token|session(?:[-_]?id)?|token|credential|cookie|jwt|csrf(?:[-_]?token)?|xsrf(?:[-_]?token)?)[ \t]*[:=][ \t]*([^\s&;|,"')?]*[^\s&;|,"')\d?][^\s&;|,"')?]*|\d+)`)
 	// A quoted value may sit on the line below its label. Only a quote can follow,
 	// so this cannot swallow the next field. The value is a capture group of its
 	// own so that redactQuotedAssignments can tell a value from a quoted fragment.
@@ -1119,44 +1119,80 @@ func portThenPath(value string) bool {
 // A URL authority is written "host:port/path", so only a ":" pair can be one. A
 // value after "=" is an assignment: "password=8080/api" and "pwd=1234" are
 // credentials, not a host and a port.
+// isAuthorityPair reports whether a ":" pair is a host and port rather than an
+// assignment. A path after the port ("8080/api") is the shape a URL authority
+// leaves behind, and the label in it is a host name. A bare port ("8080") is
+// that shape only inside a URL: in a header or a banner "token:1234" is a
+// labelled value, and it is redacted.
+func isAuthorityPair(s string, start int, value string) bool {
+	if !portThenPath(value) {
+		return false
+	}
+	if strings.Contains(value, "/") {
+		return true
+	}
+	// A bare port is a host and port only where a host is expected: after a
+	// scheme's "//", after a userinfo "@", or as the value of a header that
+	// carries a host. Everywhere else "token:1234" is a labelled value.
+	if start >= 2 && (s[start-2:start] == "//" || s[start-1:start] == "@") {
+		return true
+	}
+	return signalHostHeaderBefore(s, start)
+}
+
+// signalHostHeaders are the headers whose value is a host, so a bare
+// "name:port" inside one is a host and port rather than a credential.
+var signalHostHeaders = map[string]bool{
+	"host": true, "x-forwarded-host": true, "x-real-host": true, ":authority": true,
+}
+
+// signalHostHeaderBefore reports whether the pair at start is the value of a
+// header that carries a host ("Host: token:8080").
+func signalHostHeaderBefore(s string, start int) bool {
+	i := start
+	for i > 0 && (s[i-1] == ' ' || s[i-1] == '\t') {
+		i--
+	}
+	if i == 0 || s[i-1] != ':' {
+		return false
+	}
+	if i >= 2 && s[i-2] == ':' {
+		return signalHostHeaders[":authority"]
+	}
+	j := i - 1
+	for j > 0 && isHeaderNameByte(s[j-1]) {
+		j--
+	}
+	return signalHostHeaders[strings.ToLower(s[j:i-1])]
+}
+
+func isHeaderNameByte(c byte) bool {
+	return c == '-' || c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
 func redactKeyValueAssignments(s string) string {
 	var b strings.Builder
-	pos, last := 0, 0
-	for pos < len(s) {
-		m := reSigKVRedact.FindStringSubmatchIndex(s[pos:])
-		if m == nil {
-			break
-		}
-		start, keyEnd, valueStart, valueEnd := pos+m[0], pos+m[3], pos+m[4], pos+m[5]
-		value := s[valueStart:valueEnd]
+	last := 0
+	for _, m := range reSigKVRedact.FindAllStringSubmatchIndex(s, -1) {
+		keyEnd, valueStart := m[3], m[4]
+		value := s[valueStart:m[5]]
 		// A URL authority is written "host:port/path", so a ":" pair whose value
 		// is a port with an optional path is one, and the label in it is a host
-		// name rather than an assignment. A slash-prefixed ":" pair is the same
-		// shape after a path separator; a slash-prefixed "=" pair, and a ":"
+		// name rather than an assignment. A slash-prefixed "=" pair, and a ":"
 		// pair whose value is a credential ("/my-app-token:abcd1234"), are
 		// assignments that happen to follow a path separator, and skipping them
 		// left the value in the clear.
-		if strings.TrimSpace(s[keyEnd:valueStart]) == ":" && portThenPath(value) {
-			// The authority is preserved, but a query behind it is not part of
-			// it: resume at the "?" so an assignment in the query is judged on
-			// its own instead of being swallowed by the authority match.
-			if q := strings.IndexByte(value, '?'); q >= 0 {
-				pos = valueStart + q + 1
-				continue
-			}
-			pos = valueEnd
+		if strings.TrimSpace(s[keyEnd:valueStart]) == ":" && isAuthorityPair(s, m[0], value) {
 			continue
 		}
 		if strings.ContainsAny(value, "\"'") {
-			pos = valueEnd
 			continue
 		}
-		b.WriteString(s[last:start])
+		b.WriteString(s[last:m[0]])
 		// The key as written, so a prefixed label keeps its prefix.
-		b.WriteString(s[start:keyEnd])
+		b.WriteString(s[m[0]:keyEnd])
 		b.WriteString("=[REDACTED]")
-		last = valueEnd
-		pos = valueEnd
+		last = m[1]
 	}
 	if last == 0 {
 		return s
