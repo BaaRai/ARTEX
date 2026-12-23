@@ -68,6 +68,26 @@ type WebSearchOpts struct {
 	SearXNGEngines    string
 }
 
+// applyTo copies the web search options onto an agentcore.Options run.
+func (o WebSearchOpts) applyTo(opts *agentcore.Options) {
+	opts.EnableWebSearch = o.Enabled
+	opts.WebSearchBackend = o.Backend
+	opts.BraveSearchAPIKey = o.BraveKey
+	opts.TavilySearchAPIKey = o.TavilyKey
+	opts.KeenableSearchAPIKey = o.KeenableKey
+	opts.DeepSeekSearchBaseURL = o.DeepSeekBaseURL
+	opts.DeepSeekSearchAPIKey = o.DeepSeekAPIKey
+	opts.DeepSeekSearchModel = o.DeepSeekModel
+	opts.WebSearchProxy = o.Proxy
+	opts.SearXNGBaseURL = o.SearXNGBaseURL
+	opts.SearXNGFormat = o.SearXNGFormat
+	opts.SearXNGCategories = o.SearXNGCategories
+	opts.SearXNGLanguage = o.SearXNGLanguage
+	opts.SearXNGTimeRange = o.SearXNGTimeRange
+	opts.SearXNGSafeSearch = o.SearXNGSafeSearch
+	opts.SearXNGEngines = o.SearXNGEngines
+}
+
 type Worker struct {
 	findingRecorder FindingRecorder
 	// triage is the advisory decision-model client for closed-list judgements,
