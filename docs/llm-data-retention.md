@@ -16,15 +16,20 @@ The recording toggle applies when each call starts. Turning it off leaves
 existing rows in place, and calls already in flight can still finish recording.
 For context telemetry details, see [LLM context size telemetry](context-telemetry.md).
 
-## Transcripts, diagnostics, and trace exports
+## Transcripts, activity, diagnostics, and trace exports
 
-ARTEX keeps task and chat transcripts under `<data-dir>/transcripts`. These can
-contain user messages, assistant replies, and tool activity. Session transcripts
-are written independently of the LLM recording toggle.
+- Task and chat transcripts live under `<data-dir>/transcripts`. They can
+  contain user messages, assistant replies, and tool activity.
+- Task activity in PostgreSQL (`activity`) and chat activity
+  (`conversation_activities`) can include replies, model reasoning, and tool
+  calls and results. Chat activity also stores user messages.
+- With experimental noa compression enabled, ARTEX keeps originals under
+  `<data-dir>/noa/<session>`. For a standalone chat, the directory is
+  `<data-dir>/noa/chat-conv-<id>`.
+- Backend diagnostics in PostgreSQL (`server_logs`) can include LLM retry or
+  failure messages. Provider errors can contain text from an error response.
 
-Backend diagnostics in PostgreSQL (`server_logs`) can also include LLM retry or
-failure messages. Provider errors can contain text from an error response.
-These diagnostics are independent of the **Recording** toggle.
+These stores are independent of the **Recording** toggle.
 
 OpenTelemetry export is disabled by default. When enabled, LLM call spans include
 metadata such as model, conversation and task IDs, and token usage. Reply text
@@ -34,11 +39,35 @@ requires opting in to content capture. Exporting model reasoning also requires
 
 ## Deleting and retaining records
 
-The model-call tables have no built-in age-based expiry. Delete request and
-response records for a selected task from the **LLM recording** page, or select
-**LLM request/response records** when deleting the task. Task deletion retains
-the usage ledger for historical accounting. Context telemetry rows can be
-pruned separately by the database operator.
+The model-call tables have no built-in age-based expiry. Stop the relevant task
+or chat and wait for active calls to finish before manually removing its
+records or files.
+
+- **Task request and response records.** Delete records for the selected task
+  from the **LLM recording** page, or select **LLM request/response records**
+  when deleting the task. This removes rows from `llm_records`. Transcript
+  files and activity rows have separate cleanup paths.
+- **Chat request and response records.** Standalone chat rows have a
+  `conv-<id>` session ID and an empty task ID. Filter them by session on the
+  **LLM recording** page. They survive chat deletion and task-scoped record
+  deletion. A database operator can remove the `llm_records` rows by exact
+  `session_id`.
+- **Activity and transcripts.** Deleting a task removes its task activity rows.
+  Select **Task files** during task deletion to also remove task transcripts.
+  Deleting a standalone chat removes its activity rows and attempts to remove
+  command-output spills. Its transcript remains on disk. For manual cleanup,
+  remove the chat's `<data-dir>/transcripts/conv-<id>.jsonl` file and matching
+  sidechain directory if present. For a task whose files were kept, remove its
+  transcript files and directories with the `exp<exploration-id>-` prefix.
+- **Noa originals.** Task and chat deletion leave the compression archive on
+  disk. Remove the matching session directories under `<data-dir>/noa` to
+  remove those copies.
+- **Usage, context telemetry, and diagnostics.** Task deletion retains the
+  usage ledger for historical accounting. A database operator can prune
+  context telemetry and diagnostics separately. The logs page's **Clear**
+  button clears the current view. ARTEX has no built-in expiry or removal
+  action for `server_logs` and reloads up to 100 of the most recent persisted
+  log rows at startup.
 
 Task archives can include task transcripts, LLM request and response records,
 and usage rows. Previously created archives, database backups, data-directory
