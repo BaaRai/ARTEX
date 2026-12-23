@@ -686,8 +686,13 @@ func requestBodySnapshot(req *http.Request) string {
 
 // ResponseTimeouts returns the header and idle limits for this profile.
 // The server also uses the header limit on its own guarded transport.
+// Precedence: the profile's RequestTimeout, then ARTEX_LLM_REQUEST_TIMEOUT
+// (one bound for both), then the separate header and idle settings.
 func (c Config) ResponseTimeouts() (header, idle time.Duration) {
 	if c.RequestTimeout == 0 {
+		if timeout := LLMRequestTimeout(); timeout > 0 {
+			return timeout, timeout
+		}
 		return LLMResponseHeaderTimeout(), LLMStreamIdleTimeout()
 	}
 	timeout := max(c.RequestTimeout, 0)

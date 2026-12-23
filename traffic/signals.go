@@ -119,22 +119,9 @@ func (t *Traffic) SignalsForTaskWithUnowned(ctx context.Context, opts SignalOpti
 }
 
 func (t *Traffic) signalsWithOptions(ctx context.Context, opts SignalOptions, taskIDs []int64, includeUnowned bool) (SignalReport, error) {
-	if strings.TrimSpace(opts.Host) == "" {
-		return SignalReport{}, errors.New("host is required: pass a bare host, host:port, or URL")
-	}
-	if t == nil || t.db == nil {
-		return SignalReport{}, errors.New("traffic store is not initialized")
-	}
-	hostName, port, err := normalizeSearchHost(opts.Host)
+	hostName, port, limit, err := t.reportHost(opts.Host, opts.Limit, signalDefaultLimit, signalMaxLimit)
 	if err != nil {
 		return SignalReport{}, err
-	}
-	limit := opts.Limit
-	if limit <= 0 {
-		limit = signalDefaultLimit
-	}
-	if limit > signalMaxLimit {
-		limit = signalMaxLimit
 	}
 
 	// Subdomain matching only makes sense for DNS hostnames (not IP literals).
@@ -183,12 +170,7 @@ COALESCE(b.req_head, ''), substr(b.req_body, 1, ?), COALESCE(b.resp_head, ''), s
 FROM exchanges e
 LEFT JOIN exchange_bodies b ON b.id = e.id
 WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
-	args := make([]any, 0, 2+len(whereArgs)+1)
-	args = append(args, signalMaxBodyParse, signalMaxBodyParse)
-	args = append(args, whereArgs...)
-	args = append(args, signalScanLimit+1)
-
-	rows, err := t.db.QueryContext(ctx, q, args...)
+	rows, err := t.db.QueryContext(ctx, q, bodyScanArgs(signalMaxBodyParse, whereArgs, signalScanLimit+1)...)
 	if err != nil {
 		return SignalReport{}, err
 	}
@@ -250,18 +232,8 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 		if port != "" && !strings.Contains(sigHost, ":") {
 			sigHost = net.JoinHostPort(sigHost, port)
 		}
-		method = strings.ToUpper(strings.TrimSpace(method))
-		if method == "" {
-			method = "GET"
-		}
-		tmpl = strings.TrimSpace(tmpl)
-		if tmpl == "" {
-			if u, perr := url.Parse(rawURL); perr == nil && u.Path != "" {
-				tmpl = u.Path
-			} else {
-				tmpl = "/"
-			}
-		}
+		method = canonicalMethod(method)
+		tmpl = templateOrPath(tmpl, rawURL)
 		tmpl = sanitizeSignalTemplate(tmpl)
 
 		var reqHeaders, respHeaders []HARHeader
@@ -423,6 +395,64 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 	return sliceSignalReport(displayHost, scanned, scanTruncated, signals, limit), nil
 }
 
+func canonicalMethod(m string) string {
+	m = strings.ToUpper(strings.TrimSpace(m))
+	if m == "" {
+		return "GET"
+	}
+	return m
+}
+
+func templateOrPath(tmpl, rawURL string) string {
+	tmpl = strings.TrimSpace(tmpl)
+	if tmpl == "" {
+		if u, perr := url.Parse(rawURL); perr == nil && u.Path != "" {
+			return u.Path
+		}
+		return "/"
+	}
+	return tmpl
+}
+
+func (t *Traffic) reportHost(host string, limit, defaultLimit, maxLimit int) (string, string, int, error) {
+	if strings.TrimSpace(host) == "" {
+		return "", "", 0, errors.New("host is required: pass a bare host, host:port, or URL")
+	}
+	if t == nil || t.db == nil {
+		return "", "", 0, errors.New("traffic store is not initialized")
+	}
+	hostName, port, err := normalizeSearchHost(host)
+	if err != nil {
+		return "", "", 0, err
+	}
+	if limit <= 0 {
+		limit = defaultLimit
+	}
+	if limit > maxLimit {
+		limit = maxLimit
+	}
+	return hostName, port, limit, nil
+}
+
+// Match exact host and subdomains for bare DNS hosts; constrain exact
+// host and authority-anchored port when a port is given.
+func hostTaskWhere(hostName, port string, taskIDs []int64) (string, []any) {
+	includeSub := net.ParseIP(hostName) == nil && port == ""
+	whereSQL, whereArgs := buildSignalWhere(hostName, port, includeSub)
+	if cond, taskArgs := taskFilterSQL("e.task_id", taskIDs); cond != "" {
+		whereSQL += cond
+		whereArgs = append(whereArgs, taskArgs...)
+	}
+	return whereSQL, whereArgs
+}
+
+func bodyScanArgs(bodyCap int, whereArgs []any, scanLimit int) []any {
+	args := make([]any, 0, 2+len(whereArgs)+1)
+	args = append(args, bodyCap, bodyCap)
+	args = append(args, whereArgs...)
+	return append(args, scanLimit)
+}
+
 func buildSignalWhere(hostName, port string, includeSub bool) (string, []any) {
 	if includeSub {
 		return `(lower(e.host) = ? OR lower(e.host) LIKE ?)`, []any{hostName, "%." + hostName}
@@ -430,24 +460,9 @@ func buildSignalWhere(hostName, port string, includeSub bool) (string, []any) {
 	where := `lower(e.host) = ?`
 	args := []any{hostName}
 	if port != "" {
-		authority := net.JoinHostPort(hostName, port)
-		var prefixes []string
-		for _, scheme := range []string{"http", "https", "ws", "wss"} {
-			prefixes = append(prefixes, scheme+"://"+authority)
-		}
-		bare := strings.TrimSuffix(authority, ":"+port)
-		switch port {
-		case "80":
-			prefixes = append(prefixes, "http://"+bare, "ws://"+bare)
-		case "443":
-			prefixes = append(prefixes, "https://"+bare, "wss://"+bare)
-		}
-		var conds []string
-		for _, p := range prefixes {
-			conds = append(conds, `e.url LIKE ? OR e.url LIKE ? OR e.url LIKE ?`)
-			args = append(args, p+"/%", p+"?%", p)
-		}
-		where += ` AND (` + strings.Join(conds, ` OR `) + `)`
+		cond, condArgs := authorityFilter("e.url", hostName, port)
+		where += ` AND ` + cond
+		args = append(args, condArgs...)
 	}
 	return where, args
 }
@@ -555,9 +570,20 @@ var (
 	}
 	reSigJWTInline   = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*\b`)
 	reSigJWTInlineCI = regexp.MustCompile(`(?i)\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`)
-	reSigKVRedact    = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|api_?key|access_?key|auth_?token|refresh_?token|access_?token|session(?:_?id)?|token|credential|cookie|jwt|csrf(?:_?token)?|xsrf(?:_?token)?)=([^\s&;|,"')]+)`)
-	reSigQuotedKV    = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|api_?key|access_?key|auth_?token|refresh_?token|access_?token|session(?:_?id)?|token|credential|cookie|jwt|csrf(?:_?token)?|xsrf(?:_?token)?)\s*[:=]\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')`)
-	reSigJSONField   = regexp.MustCompile(`(?i)"([a-z0-9_-]*(?:password|passwd|pwd|secret|api_?key|access_?key|auth_?token|refresh_?token|access_?token|session(?:_?id)?|token|credential|authorization|cookie|jwt|csrf|xsrf)[a-z0-9_-]*)"\s*:\s*"(?:[^"\\]|\\.)*"`)
+	// A cookie field carries several pairs, and only the first key is one of the
+	// names above, so the whole field value goes. The field starts a line or
+	// follows a ';' separator: inside an object literal the rest of the line is
+	// other fields, not a cookie value.
+	reSigCookieField       = regexp.MustCompile(`(?im)^[ \t]*(cookie|set-cookie)[ \t]*:[ \t]*[^\s][^\r\n]*`)
+	reSigCookieInlineStart = regexp.MustCompile(`(?i)[;\s](cookie|set-cookie)[ \t]*:[ \t]*[^\s]`)
+	// The value must carry something other than digits: "token:8080" is a host
+	// and port, not an assignment.
+	reSigKVRedact = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|api[-_]?key|access_?key|auth_?token|refresh_?token|access_?token|session(?:_?id)?|token|credential|cookie|jwt|csrf(?:_?token)?|xsrf(?:_?token)?)[ \t]*[:=][ \t]*([^\s&;|,"')]*[^\s&;|,"')\d][^\s&;|,"')]*|\d{6,})`)
+	// A quoted value may sit on the line below its label. Only a quote can follow,
+	// so this cannot swallow the next field. The value is a capture group of its
+	// own so that redactQuotedAssignments can tell a value from a quoted fragment.
+	reSigQuotedKV  = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|api[-_]?key|access_?key|auth_?token|refresh_?token|access_?token|session(?:_?id)?|token|credential|cookie|jwt|csrf(?:_?token)?|xsrf(?:_?token)?)[ \t]*[:=][ \t]*(?:\r?\n[ \t]*)?("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')`)
+	reSigJSONField = regexp.MustCompile(`(?i)"([a-z0-9_-]*(?:password|passwd|pwd|secret|api[-_]?key|access_?key|auth_?token|refresh_?token|access_?token|session(?:_?id)?|token|credential|authorization|cookie|jwt|csrf|xsrf)[a-z0-9_-]*)"\s*:\s*"(?:[^"\\]|\\.)*"`)
 )
 
 var sensitiveSegmentKeywords = []string{
@@ -928,6 +954,124 @@ func sanitizeSourceMapTarget(raw string) string {
 	return target
 }
 
+// redactInlineCookieFields redacts a cookie field that starts mid-line. The
+// value ends at the line end, at '}', or at a ',' that begins another key, so an
+// object literal's later fields survive while a Set-Cookie value keeps its
+// "Expires=Wed, 21 Oct ..." date. A field with no value on its own line is left
+// alone, so the quoted pass can redact a value on the line below.
+func redactInlineCookieFields(s string) string {
+	var b strings.Builder
+	for {
+		loc := reSigCookieInlineStart.FindStringSubmatchIndex(s)
+		if loc == nil {
+			b.WriteString(s)
+			return b.String()
+		}
+		name := s[loc[2]:loc[3]]
+		valueStart := loc[1] - 1
+		end := cookieFieldEnd(s, valueStart)
+		b.WriteString(s[:loc[0]+1])
+		b.WriteString(name)
+		b.WriteString("=[REDACTED]")
+		s = s[end:]
+	}
+}
+
+// cookieFieldEnd returns the index just past the cookie value that starts at
+// valueStart.
+func cookieFieldEnd(s string, valueStart int) int {
+	for j := valueStart; j < len(s); j++ {
+		switch s[j] {
+		case '\r', '\n', '}':
+			return j
+		case ',':
+			k := j + 1
+			for k < len(s) && (s[k] == ' ' || s[k] == '\t') {
+				k++
+			}
+			m := k
+			for m < len(s) && isCookieKeyByte(s[m]) {
+				m++
+			}
+			for m < len(s) && (s[m] == ' ' || s[m] == '\t') {
+				m++
+			}
+			if m > k && m < len(s) && (s[m] == ':' || s[m] == '=') {
+				return j
+			}
+		}
+	}
+	return len(s)
+}
+
+func isCookieKeyByte(c byte) bool {
+	return c == '_' || c == '-' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+// portThenPath reports whether value is a port with an optional path, the shape
+// a URL authority leaves behind ("8080/api"). A secret that merely contains a
+// slash, such as "abc/def", is not that shape and is still redacted.
+func portThenPath(value string) bool {
+	i := 0
+	for i < len(value) && value[i] >= '0' && value[i] <= '9' {
+		i++
+	}
+	// A port has at most five digits; a longer run of digits is a secret.
+	return i > 0 && i <= 5 && (i == len(value) || value[i] == '/')
+}
+
+// redactKeyValueAssignments redacts "key=value" and "key: value" pairs, and
+// leaves alone the shapes where the key is only a word that happens to appear:
+// a URL authority ("http://token:8080/api"), a value that carries a path, and a
+// diagnostic that quotes a fragment ("unrecognized token: \"'foo"). Those are
+// context a reader needs, and none of them is an assignment.
+func redactKeyValueAssignments(s string) string {
+	var b strings.Builder
+	last := 0
+	for _, m := range reSigKVRedact.FindAllStringSubmatchIndex(s, -1) {
+		key, value := s[m[2]:m[3]], s[m[4]:m[5]]
+		if m[0] > 0 && s[m[0]-1] == '/' {
+			continue
+		}
+		if portThenPath(value) || strings.ContainsAny(value, "\"'") {
+			continue
+		}
+		b.WriteString(s[last:m[0]])
+		b.WriteString(key)
+		b.WriteString("=[REDACTED]")
+		last = m[1]
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+// redactQuotedAssignments redacts a quoted value that follows a secret label.
+// A quoted span whose own text opens with a quote is a quoted fragment, the
+// shape an SQL error leaves behind ("unrecognized token: \"'foo\""), not a
+// value: it names the offending token, so it stays readable.
+func redactQuotedAssignments(s string) string {
+	var b strings.Builder
+	last := 0
+	for _, m := range reSigQuotedKV.FindAllStringSubmatchIndex(s, -1) {
+		value := s[m[4]:m[5]]
+		if len(value) > 2 && (value[1] == '\'' || value[1] == '"') {
+			continue
+		}
+		b.WriteString(s[last:m[2]])
+		b.WriteString(s[m[2]:m[3]])
+		b.WriteString("=[REDACTED]")
+		last = m[1]
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
 func redactSignalText(s string) string {
 	if s == "" {
 		return ""
@@ -944,15 +1088,17 @@ func redactSignalText(s string) string {
 		s = re.ReplaceAllString(s, "[REDACTED]")
 	}
 	s = reSigJSONField.ReplaceAllString(s, `"$1":"[REDACTED]"`)
-	s = reSigQuotedKV.ReplaceAllString(s, "$1=[REDACTED]")
+	s = reSigCookieField.ReplaceAllString(s, "$1=[REDACTED]")
+	s = redactInlineCookieFields(s)
+	s = redactQuotedAssignments(s)
 	if strings.Contains(s, "eyJ") {
 		s = reSigJWTInline.ReplaceAllString(s, "[REDACTED]")
 	}
 	if containsASCIIFold(s, "eyj") {
 		s = reSigJWTInlineCI.ReplaceAllString(s, "[REDACTED]")
 	}
-	if strings.Contains(s, "=") {
-		s = reSigKVRedact.ReplaceAllString(s, "$1=[REDACTED]")
+	if strings.ContainsAny(s, "=:") {
+		s = redactKeyValueAssignments(s)
 	}
 	return s
 }
