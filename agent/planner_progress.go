@@ -33,6 +33,12 @@ type PlanningNoProgressError struct {
 	Detail              string
 	Retryable           bool
 	FrontierGatePayload string
+	// TimedOut marks a round that ended by its own run budget (the harness
+	// terminal reason ReasonTimeout) rather than by a dead end. It is a
+	// timeout, so the round is retried with backoff instead of parking the
+	// task in needs_attention, but it is not Retryable: the next attempt waits
+	// for its scheduled check, it does not start immediately.
+	TimedOut bool
 }
 
 func (e *PlanningNoProgressError) Error() string {
@@ -204,7 +210,15 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	var empty *PlanningNoProgressError
 	if errors.As(err, &empty) {
 		state = "stalled"
-		if !empty.Retryable {
+		switch {
+		case empty.TimedOut:
+			// The round ran out of its run budget: that is a timeout, not a
+			// dead end. RecordPlanningRetry stores the row with its next
+			// check, so the engine wakes the task again instead of parking
+			// it in needs_attention with no timer.
+			state = "retrying"
+			nextPtr = nil
+		case !empty.Retryable:
 			state = "needs_attention"
 			nextPtr = nil
 		}
@@ -282,7 +296,7 @@ func (p *Planner) checkPlanningProgress(ctx context.Context, ts *db.ExplorationS
 	if refused {
 		detail = "provider refused the request; do not automatically retry. " + detail
 	}
-	return &PlanningNoProgressError{Detail: detail, Retryable: !refused && terminal == harness.ReasonCompleted && (after.OpenGoals > 0 || uncovered > 0 || candidatesOmitted)}
+	return &PlanningNoProgressError{Detail: detail, Retryable: !refused && terminal == harness.ReasonCompleted && (after.OpenGoals > 0 || uncovered > 0 || candidatesOmitted), TimedOut: !refused && terminal == harness.ReasonTimeout}
 }
 
 const planningRoundContract = `
