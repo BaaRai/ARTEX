@@ -274,6 +274,32 @@ func (s *Server) applyTaskControlWithCauseCheck(t *Task, action string, pauseCau
 	return out, nil
 }
 
+// cleanupMirroredStop runs the operator-Pause cleanup for a pause or queue
+// hold the planner gate mirrored from the persisted task row (#2035):
+// cancel live execution contexts, kill task processes, and for a pause
+// cancel the chat turn as well. It runs under concMu, the same lock as
+// admission and operator Pause, and rechecks the lifecycle there: if a
+// resume or dequeue already lifted the mirrored stop, this cleanup must
+// not cancel the successor run. A cleanup failure is recorded in
+// localPauseIncomplete so a later operator Pause retries it instead of
+// returning "already paused", and admission stays refused until then.
+func (s *Server) cleanupMirroredStop(t *Task, pause bool) {
+	s.concMu.Lock()
+	defer s.concMu.Unlock()
+	lifecycle := t.lifecycleSnapshot()
+	if !lifecycle.Paused && !lifecycle.Queued {
+		return
+	}
+	if err := s.engine.pause(t.ID, agent.AbortPersistedStop); err != nil {
+		t.localPauseIncomplete = true
+	}
+	if pause {
+		s.cancelTaskChat(t.ID, agent.AbortChatPausedWithTask)
+		// A new pause starts a fresh idle-paused grace timer.
+		s.clearPausedSandboxSeen(t.ID)
+	}
+}
+
 // intentSummaryOf extracts the summary from the intent payload so the deletion notification has a record before the intent node disappears (hard delete).
 func intentSummaryOf(n *db.Node) string {
 	if n == nil {

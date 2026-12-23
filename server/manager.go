@@ -325,6 +325,9 @@ type Manager struct {
 	// taskStateMu preserves commit order between PostgreSQL lifecycle writes and
 	// their in-memory mirrors. lifecycleMu makes snapshots race-free, but without
 	// this outer write lock an older request could commit first and publish last.
+	// It is Manager-wide, so holders must keep their critical sections short and
+	// bounded: a slow PostgreSQL call under it stalls every other task's Pause
+	// and admission commits.
 	taskStateMu sync.Mutex
 	// sandboxLockMu guards sandboxLocks, a per-task lock registry shared by the
 	// sandbox reaper, chat/engine admission, and task lifecycle operations. Keyed
@@ -1777,6 +1780,31 @@ func (m *Manager) LoadExisting() []*Task {
 	return loaded
 }
 
+// lockTaskStateCtx acquires taskStateMu, aborting the wait when ctx ends.
+// The planner gate uses it so a task being torn down (StopTask cancels the
+// task context, then waits for the planner goroutine) is not stuck behind
+// another task's lifecycle write. Once acquired, the caller holds the same
+// serialization as a plain Lock until it calls the returned unlock. If ctx
+// ends first, ok is false and the abandoned acquisition releases the lock
+// as soon as it lands, so the lock is never leaked.
+func (m *Manager) lockTaskStateCtx(ctx context.Context) (unlock func(), ok bool) {
+	acquired := make(chan struct{})
+	go func() {
+		m.taskStateMu.Lock()
+		close(acquired)
+	}()
+	select {
+	case <-acquired:
+		return m.taskStateMu.Unlock, true
+	case <-ctx.Done():
+		go func() {
+			<-acquired
+			m.taskStateMu.Unlock()
+		}()
+		return nil, false
+	}
+}
+
 // SetTaskPaused persists a task's paused state.
 func (m *Manager) SetTaskPaused(id string, paused bool) error {
 	m.taskStateMu.Lock()
@@ -1798,16 +1826,6 @@ func (m *Manager) SetTaskPaused(id string, paused bool) error {
 	return nil
 }
 
-// ApplyTaskAdmission atomically commits the lifecycle fields controlled by the
-// concurrency scheduler. Keeping status, paused and queue metadata in one UPDATE
-// prevents a failed resume from leaving a task half-revived (for example running
-// but still user-paused, or dequeued without an Engine start).
-//
-// preservePosition applies only when the row is already queued. A repeated
-// admission keeps its FIFO timestamp; a task that was explicitly paused and is
-// now re-queued receives a fresh tail position. requireOpenGoal scopes the
-// done-task revival path: the UPDATE only lands while an open goal exists,
-// rechecked in the same statement that flips the status.
 // taskHasUnresolvedArchive reports whether the task's archive job is still in
 // flight. Such a task has no hot workspace, so it must not be admitted.
 func (m *Manager) taskHasUnresolvedArchive(id int64) (bool, error) {
@@ -1822,7 +1840,25 @@ func (m *Manager) taskHasUnresolvedArchive(id int64) (bool, error) {
 	return true, nil
 }
 
-func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued bool, mode string, preservePosition, requireOpenGoal bool) error {
+// ApplyTaskAdmission atomically commits the lifecycle fields controlled by the
+// concurrency scheduler. Keeping status, paused and queue metadata in one UPDATE
+// prevents a failed resume from leaving a task half-revived (for example running
+// but still user-paused, or dequeued without an Engine start).
+//
+// preservePosition applies only when the row is already queued. A repeated
+// admission keeps its FIFO timestamp; a task that was explicitly paused and is
+// now re-queued receives a fresh tail position. requireOpenGoal scopes the
+// done-task revival path: the UPDATE only lands while an open goal exists,
+// rechecked in the same statement that flips the status.
+//
+// Admission always writes paused=false, so expectedPaused records whether the
+// caller knew the task was paused and means to lift that pause (operator
+// Resume). When it is false, a persisted pause this process never saw, for
+// example an out-of-band DB pause recorded after a queue hold, wins over
+// automatic dequeue and other admissions: the UPDATE matches no row instead
+// of silently clearing the newer pause. A task with an unresolved archive
+// job is likewise fenced out (see taskHasUnresolvedArchive).
+func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued bool, mode string, preservePosition, requireOpenGoal, expectedPaused bool) error {
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
 	n, err := strconv.ParseInt(id, 10, 64)
@@ -1876,6 +1912,7 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 	        ELSE end_reason
 	    END
 	WHERE id=$1 AND deleted_at IS NULL AND status=$6
+	  AND (NOT paused OR $8)
 	  AND (NOT $7 OR EXISTS (SELECT 1 FROM exploration_nodes g
 	                         WHERE g.exploration_id = tasks.exploration_id
 	                           AND g.kind = 'goal' AND g.state = 'open'))
@@ -1884,13 +1921,13 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 	  -- it without its files, so the fence keeps the row untouched until the
 	  -- archive is recovered or restored.
 	  AND NOT EXISTS (SELECT 1 FROM task_archives a WHERE a.task_id=tasks.id AND a.state='archiving')
-	RETURNING queued_at, queue_mode, completed_at, first_run_at, deadline_at`, n, status, queued, mode, preservePosition, expectedStatus, requireOpenGoal).
+	RETURNING queued_at, queue_mode, completed_at, first_run_at, deadline_at`, n, status, queued, mode, preservePosition, expectedStatus, requireOpenGoal, expectedPaused).
 		Scan(&queuedAt, &committedMode, &completedAt, &firstRunAt, &deadlineAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		if fenced, fenceErr := m.taskHasUnresolvedArchive(n); fenceErr == nil && fenced {
 			return fmt.Errorf("task %s has an unresolved archive operation and cannot run until it is recovered", id)
 		}
-		return fmt.Errorf("task %s lifecycle changed before admission (expected status %q)", id, expectedStatus)
+		return fmt.Errorf("task %s lifecycle changed before admission (expected status %q, expected paused %v)", id, expectedStatus, expectedPaused)
 	}
 	if err != nil {
 		return err

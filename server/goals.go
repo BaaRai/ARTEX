@@ -193,7 +193,9 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 	// status: a concurrent terminal transition must win instead of being silently
 	// reported as a successful follow-up admission.
 	if !wasTerminal && !wasPaused && !wasQueued && s.engine.Started(t.ID) && (!enabled || ready) {
-		if err := s.m.ApplyTaskAdmission(t.ID, lifecycle.Status, lifecycle.Status, false, "resume", false, false); err != nil {
+		// expectedPaused is false: this wake-up must not clear a pause
+		// recorded only in the database since the task started.
+		if err := s.m.ApplyTaskAdmission(t.ID, lifecycle.Status, lifecycle.Status, false, "resume", false, false, false); err != nil {
 			return false, err
 		}
 		s.clearPausedSandboxSeen(t.ID)
@@ -233,10 +235,19 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 	}
 
 	status := lifecycle.Status
-	if wasTerminal {
+	if wasTerminal || status == "paused" {
+		// A persisted status='paused' mirrored into the lifecycle resumes
+		// to running, like a terminal revival. Admission compares against
+		// the stored "paused" and writes "running" on success.
 		status = "running"
 	}
-	if err := s.m.ApplyTaskAdmission(t.ID, lifecycle.Status, status, shouldQueue, mode, wasQueued, requireOpenGoal); err != nil {
+	// Only a caller that knew the task was paused may clear a persisted
+	// pause: the lifecycle flag, or operator Resume (requirePaused), whose
+	// whole point is lifting the pause, including an engine-only barrier.
+	// Automatic admissions must lose to a newer DB-only pause instead of
+	// writing paused=false over it.
+	expectedPaused := lifecycle.Paused || requirePaused
+	if err := s.m.ApplyTaskAdmission(t.ID, lifecycle.Status, status, shouldQueue, mode, wasQueued, requireOpenGoal, expectedPaused); err != nil {
 		if !engineWasPaused && !wasPaused && !wasQueued {
 			s.engine.Resume(t)
 		}
@@ -391,7 +402,7 @@ func (s *Server) reconcileConcurrency() {
 		// Keep FIFO order, but do not consume a concurrency slot for a task
 		// whose explicit chain/global provider is unavailable. It will be retried
 		// after the user configures or resets its LLM chain.
-		if lifecycle.Paused || (enabled && !s.engine.ReadyFor(task)) {
+		if lifecycle.Paused || lifecycle.Status == "paused" || (enabled && !s.engine.ReadyFor(task)) {
 			continue
 		}
 		mode := lifecycle.QueueMode
@@ -404,7 +415,11 @@ func (s *Server) reconcileConcurrency() {
 		if !s.engine.beginTaskOperation(task.ID) {
 			continue
 		}
-		if err := s.m.ApplyTaskAdmission(task.ID, lifecycle.Status, lifecycle.Status, false, mode, false, false); err != nil {
+		// expectedPaused is the lifecycle flag (false here, paused tasks are
+		// skipped above): a DB-only pause recorded after the queue hold must
+		// win over automatic dequeue, not be cleared by it. The task stays
+		// queued and the planner gate mirrors the pause.
+		if err := s.m.ApplyTaskAdmission(task.ID, lifecycle.Status, lifecycle.Status, false, mode, false, false, lifecycle.Paused); err != nil {
 			s.engine.decInflight(task.ID)
 			continue
 		}
