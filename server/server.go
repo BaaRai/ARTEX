@@ -401,8 +401,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		}
 		go s.evidenceStore().RunGC(s.ctx)
 		go s.runTrafficRetention(s.ctx)
-		s.seedPythonInterpreter()     // custom script tool: detect the python interpreter at boot and store it (only when empty)
-		go newScheduler(s).Run(s.ctx) // P3 trigger scheduling (scheduled/finding/goal events), custom agents only
+		s.seedPythonInterpreter()          // custom script tool: detect the python interpreter at boot and store it (only when empty)
+		go s.runStagnationStopWatch(s.ctx) // #2055: stop a task that stopped producing findings
+		go newScheduler(s).Run(s.ctx)      // P3 trigger scheduling (scheduled/finding/goal events), custom agents only
 		// Vulnerability IM push delivery engine. Sits beside the Scheduler but independent: push latency demands (3s)
 		// differ from the triggers' business cadence, and neither's failures drag the other down — a stuck push must not affect agent triggers.
 		go newNotifier(s).Run(s.ctx)
@@ -1144,6 +1145,8 @@ func (s *Server) apiRoutes() *apiMux {
 	// Draft tasks (issue #1590): a task created with draft=true exists but does
 	// not run; these two routes edit it and start it.
 	s.handle(mux, "PATCH /api/tasks/{id}/draft", perm.Authenticated, s.updateTaskDraft)
+	// #2055: the per-task stagnation brake, off by default.
+	s.handle(mux, "PUT /api/tasks/{id}/stagnation", perm.Authenticated, s.updateTaskStagnationStopPolicy)
 	s.handle(mux, "POST /api/tasks/{id}/start", perm.Authenticated, s.startTaskDraft)
 	s.handle(mux, "GET /api/skill-gaps", perm.Authenticated, s.skillGaps)
 	s.handle(mux, "GET /api/task-categories", perm.Authenticated, s.pgListTaskCategories)
