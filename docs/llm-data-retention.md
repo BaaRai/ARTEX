@@ -74,6 +74,9 @@ records or files.
   `side_question_sessions` on `session_key` and filtering by the chat's
   `conversation_id`. A database operator can then remove `llm_records` rows
   for those exact session IDs. The `exp0-btw-` prefix is shared by chats.
+  If history was already cleared, a database backup from before the deletion
+  may still contain the request-ID mapping. Without that mapping, the live
+  tables cannot reliably link the remaining records to a specific chat.
 - **Noa originals.** Task and chat deletion leave the compression archive on
   disk. Remove the matching session directories under `<data-dir>/noa` to
   remove those copies.
