@@ -35,15 +35,47 @@ func keepSummaryInSection(summary string, repeatsTitle bool) string {
 		}
 		indent := line[:len(line)-len(trimmed)]
 		switch {
-		case trimmed[0] == '#' || (repeatsTitle && trimmed[0] == '>'):
-			mark := string(trimmed[0])
-			run := len(trimmed) - len(strings.TrimLeft(trimmed, mark))
-			lines[i] = indent + strings.Repeat(`\`+mark, run) + trimmed[run:]
+		case trimmed[0] == '#':
+			run := len(trimmed) - len(strings.TrimLeft(trimmed, "#"))
+			lines[i] = indent + strings.Repeat(`\#`, run) + trimmed[run:]
+		case trimmed[0] == '>':
+			lines[i] = indent + escapeCopiedQuote(trimmed, repeatsTitle)
 		case summarySeparator(trimmed):
 			lines[i] = indent + `\` + trimmed
 		}
 	}
 	return strings.Join(lines, "\n")
+}
+
+// escapeCopiedQuote keeps a copied blockquote inside its section. The quote
+// marker itself is written literally when the summary repeats the report title,
+// and a heading marker the quote carries is always escaped: Goldmark renders
+// "> ## text" as a heading node, which would otherwise appear as an extra
+// report section.
+func escapeCopiedQuote(line string, escapeQuote bool) string {
+	var out strings.Builder
+	rest := line
+	for len(rest) > 0 && rest[0] == '>' {
+		run := len(rest) - len(strings.TrimLeft(rest, ">"))
+		if escapeQuote {
+			out.WriteString(strings.Repeat(`\>`, run))
+		} else {
+			out.WriteString(rest[:run])
+		}
+		rest = rest[run:]
+		if strings.HasPrefix(rest, " ") {
+			out.WriteByte(' ')
+			rest = rest[1:]
+		}
+	}
+	if strings.HasPrefix(rest, "#") {
+		run := len(rest) - len(strings.TrimLeft(rest, "#"))
+		out.WriteString(strings.Repeat(`\#`, run))
+		rest = rest[run:]
+	} else if summarySeparator(rest) {
+		out.WriteByte('\\')
+	}
+	return out.String() + rest
 }
 
 // Code blocks own their source lines. Markdown punctuation inside them is
