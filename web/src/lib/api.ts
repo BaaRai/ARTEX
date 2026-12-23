@@ -114,11 +114,11 @@ import type {
   TaskAssetMutation,
   TaskAssetScopeMutation,
   TaskCategory,
+  TaskCompanyLink,
   TaskConstraint,
   TaskCredential,
   TaskCredentialInput,
   TaskEgressGrant,
-  TaskCompanyLink,
   TaskGoal,
   TaskLLMResolutions,
   TaskNode,
@@ -551,10 +551,7 @@ export const api = {
   unlinkTaskCompany: (id: string, companyId: number) =>
     del<{ deleted: boolean }>(`/tasks/${id}/companies/${companyId}`),
   // #2055: the per-task stagnation brake, off unless the operator turns it on.
-  setStagnationPolicy: (
-    id: string,
-    input: { enabled: boolean; quietMinutes: number; maxInputTokens: number },
-  ) =>
+  setStagnationPolicy: (id: string, input: { enabled: boolean; quietMinutes: number; maxInputTokens: number }) =>
     put<Task>(`/tasks/${id}/stagnation`, {
       enabled: input.enabled,
       quiet_minutes: input.quietMinutes,
