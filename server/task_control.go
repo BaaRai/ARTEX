@@ -223,6 +223,19 @@ func (s *Server) applyTaskControlWithCauseCheck(t *Task, action string, pauseCau
 		// queue barrier until the task is dequeued. Then the operator's resume
 		// also clears the planner recovery state. A done task with a goal
 		// reopened after completion revives through the same admission.
+		//
+		// Reconcile a persisted stop memory has not seen first: a queued
+		// task paused only in the database is otherwise stranded, because
+		// the planner gate returns on the local queue flag without reading
+		// the row and admission refuses a task memory says is not paused.
+		// Mirroring the pause (and running its cleanup) makes this Resume
+		// recognize and clear it. A mirror error leaves the admission
+		// checks below to refuse as before.
+		if lifecycle := t.lifecycleSnapshot(); !lifecycle.Paused && t.Store != nil && !isTerminalStatus(lifecycle.Status) {
+			if mirrored, err := s.engine.mirrorPersistedTaskState(context.Background(), t); err == nil && mirrored.applied && mirrored.pause {
+				s.cleanupMirroredStop(context.Background(), t, mirrored.pause, mirrored.chatTurn)
+			}
+		}
 		admit := s.admitPausedTask
 		if s.doneWithOpenGoal(t) {
 			admit = s.admitDoneTaskWithOpenGoal
@@ -275,17 +288,61 @@ func (s *Server) applyTaskControlWithCauseCheck(t *Task, action string, pauseCau
 }
 
 // cleanupMirroredStop runs the operator-Pause cleanup for a pause or queue
-// hold the planner gate mirrored from the persisted task row (#2035):
-// cancel live execution contexts, kill task processes, and for a pause
-// cancel the chat turn as well. It runs under concMu, the same lock as
-// admission and operator Pause, and rechecks the lifecycle there: if a
-// resume or dequeue already lifted the mirrored stop, this cleanup must
-// not cancel the successor run. A cleanup failure is recorded in
-// localPauseIncomplete so a later operator Pause retries it instead of
-// returning "already paused", and admission stays refused until then.
-func (s *Server) cleanupMirroredStop(t *Task, pause bool) {
-	s.concMu.Lock()
-	defer s.concMu.Unlock()
+// hold mirrored from the persisted task row (#2035): cancel live execution
+// contexts, kill task processes, and for a pause cancel the chat turn the
+// pause covered. It runs under concMu, the same lock as admission and
+// operator Pause, and rechecks the lifecycle there: if a resume or dequeue
+// already lifted the mirrored stop, this cleanup must not cancel the
+// successor run. A cleanup failure is recorded in localPauseIncomplete so
+// a later operator Pause retries it instead of returning "already paused",
+// and admission stays refused until then.
+//
+// The concMu wait observes ctx cancellation. The planner gate calls this
+// synchronously from the task goroutine, and StopTask cancels that context
+// and then waits for the goroutine: an unconditional lock wait behind
+// another task's admission database work would stall teardown on unrelated
+// work. On cancellation the cleanup still runs, without concMu: a
+// cancelled planner context means teardown owns the task (the delete
+// barrier, or engine draining for shutdown, both refuse new admission
+// through beginTaskOperation), so no successor run can be admitted while
+// it runs, and the lifecycle and chat-turn identity checks below still
+// guard every cancellation. Process and chat cleanup is therefore never
+// abandoned to a teardown path that might not perform it.
+func (s *Server) cleanupMirroredStop(ctx context.Context, t *Task, pause bool, chatTurn uint64) {
+	unlock, ok := lockMutexCtx(ctx, &s.concMu)
+	if ok {
+		defer unlock()
+	}
+	s.cleanupMirroredStopLocked(t, pause, chatTurn)
+}
+
+// mirrorPersistedStopLocked reconciles a persisted stop memory has not
+// seen while concMu is already held, then runs the mirrored-stop cleanup
+// under the same hold. reconcileConcurrency uses it when automatic dequeue
+// is rejected by a newer database pause: without the mirror the locally
+// queued task is stranded outside Pause and Resume, because the planner
+// gate returns on the local queue flag without reading the row. The
+// persisted read itself runs outside taskStateMu (see
+// Engine.mirrorPersistedTaskState) and is bounded by its read timeout; the
+// background context keeps that bound independent of loop cancellation.
+func (s *Server) mirrorPersistedStopLocked(t *Task) {
+	if t.Store == nil {
+		return
+	}
+	mirrored, err := s.engine.mirrorPersistedTaskState(context.Background(), t)
+	if err != nil || !mirrored.applied {
+		return
+	}
+	if mirrored.pause || mirrored.persisted.Queued {
+		s.cleanupMirroredStopLocked(t, mirrored.pause, mirrored.chatTurn)
+	}
+}
+
+// cleanupMirroredStopLocked is cleanupMirroredStop with concMu already held
+// (or, on the cancellation path above, with teardown owning the task).
+// reconcileConcurrency calls it directly because it already holds concMu
+// when a rejected dequeue mirrors the persisted pause.
+func (s *Server) cleanupMirroredStopLocked(t *Task, pause bool, chatTurn uint64) {
 	lifecycle := t.lifecycleSnapshot()
 	if !lifecycle.Paused && !lifecycle.Queued {
 		return
@@ -293,8 +350,14 @@ func (s *Server) cleanupMirroredStop(t *Task, pause bool) {
 	if err := s.engine.pause(t.ID, agent.AbortPersistedStop); err != nil {
 		t.localPauseIncomplete = true
 	}
-	if pause {
-		s.cancelTaskChat(t.ID, agent.AbortChatPausedWithTask)
+	// Cancel the chat only when the task is still paused and the
+	// registered turn is the one this pause covered. A Resume that moved
+	// the task into the FIFO queue leaves Queued=true and Paused=false,
+	// and a turn accepted after that Resume must survive this delayed
+	// cleanup; the turn identity check covers the same race when a newer
+	// pause has since set Paused=true again.
+	if pause && lifecycle.Paused {
+		s.cancelTaskChatTurn(t.ID, chatTurn, agent.AbortChatPausedWithTask)
 		// A new pause starts a fresh idle-paused grace timer.
 		s.clearPausedSandboxSeen(t.ID)
 	}

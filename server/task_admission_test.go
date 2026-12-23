@@ -26,9 +26,9 @@ func newAdmissionTestServer(m *Manager, available func(*Task) bool) *Server {
 		}
 		return nil, nil
 	})
-	s := &Server{m: m, engine: e, ctx: ctx, chatBusy: map[string]bool{}, chatCancel: map[string]context.CancelCauseFunc{}}
+	s := &Server{m: m, engine: e, ctx: ctx, chatBusy: map[string]bool{}, chatCancel: map[string]context.CancelCauseFunc{}, chatTurn: map[string]uint64{}}
 	// Same wiring Server.New performs for mirrored persisted stops.
-	e.SetMirroredStopHook(s.cleanupMirroredStop)
+	e.SetMirroredStopHook(s.cleanupMirroredStop, s.currentChatTurn)
 	return s
 }
 

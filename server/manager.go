@@ -84,6 +84,13 @@ type Task struct {
 	TargetGuard          *guard.Guard           `json:"-"` // planner and main-agent hooks: target gate only
 	notify               chan struct{}
 	lifecycleMu          sync.RWMutex
+	// lifecycleGen counts lifecycle commits (updateLifecycle calls). The
+	// planner gate reads the persisted task row outside taskStateMu, then
+	// re-acquires the lock and compares this generation before applying
+	// the observation: any admission, pause or resume that committed in
+	// between bumps it, and the stale read is discarded and retried
+	// instead of reinstalling a stop the commit already lifted.
+	lifecycleGen atomic.Uint64
 	// Protected by Server.concMu until a local pause finishes cleanup and persistence.
 	localPauseIncomplete bool
 	llmMu                sync.RWMutex
@@ -184,6 +191,7 @@ func (t *Task) updateLifecycle(update func(*taskLifecycleState)) {
 	t.CompanyIDs = append(t.CompanyIDs[:0], state.CompanyIDs...)
 	t.CategoryID = cloneInt64Ptr(state.CategoryID)
 	t.CategoryName = state.CategoryName
+	t.lifecycleGen.Add(1)
 	t.lifecycleMu.Unlock()
 }
 
@@ -1780,29 +1788,35 @@ func (m *Manager) LoadExisting() []*Task {
 	return loaded
 }
 
-// lockTaskStateCtx acquires taskStateMu, aborting the wait when ctx ends.
-// The planner gate uses it so a task being torn down (StopTask cancels the
-// task context, then waits for the planner goroutine) is not stuck behind
-// another task's lifecycle write. Once acquired, the caller holds the same
-// serialization as a plain Lock until it calls the returned unlock. If ctx
-// ends first, ok is false and the abandoned acquisition releases the lock
-// as soon as it lands, so the lock is never leaked.
-func (m *Manager) lockTaskStateCtx(ctx context.Context) (unlock func(), ok bool) {
+// lockMutexCtx acquires mu, aborting the wait when ctx ends. Once
+// acquired, the caller holds the same serialization as a plain Lock until
+// it calls the returned unlock. If ctx ends first, ok is false and the
+// abandoned acquisition releases the lock as soon as it lands, so the lock
+// is never leaked.
+func lockMutexCtx(ctx context.Context, mu *sync.Mutex) (unlock func(), ok bool) {
 	acquired := make(chan struct{})
 	go func() {
-		m.taskStateMu.Lock()
+		mu.Lock()
 		close(acquired)
 	}()
 	select {
 	case <-acquired:
-		return m.taskStateMu.Unlock, true
+		return mu.Unlock, true
 	case <-ctx.Done():
 		go func() {
 			<-acquired
-			m.taskStateMu.Unlock()
+			mu.Unlock()
 		}()
 		return nil, false
 	}
+}
+
+// lockTaskStateCtx acquires taskStateMu, aborting the wait when ctx ends.
+// The planner gate uses it so a task being torn down (StopTask cancels the
+// task context, then waits for the planner goroutine) is not stuck behind
+// another task's lifecycle write.
+func (m *Manager) lockTaskStateCtx(ctx context.Context) (unlock func(), ok bool) {
+	return lockMutexCtx(ctx, &m.taskStateMu)
 }
 
 // SetTaskPaused persists a task's paused state.

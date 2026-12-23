@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"iter"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -45,29 +46,49 @@ func TestPlannerRespectsPersistedTaskState(t *testing.T) {
 			e.SetAuthoritativeAgentResolver(func(*Task) (*agent.Planner, *agent.Worker) { return p, w })
 			e.Run(t.Context(), task)
 			task.Notify()
-			time.Sleep(400 * time.Millisecond)
-			e.StopTask(task.ID)
+			// Wait for the gate's observable effect, the mirrored lifecycle
+			// state, instead of sleeping: zero provider calls after a fixed
+			// sleep would also pass if the planner never ran at all.
+			waitPlanning(t, 5*time.Second, func() bool {
+				lifecycle := task.lifecycleSnapshot()
+				switch tc.name {
+				case "paused in db":
+					return lifecycle.Paused && e.IsPaused(task.ID)
+				case "queued in db":
+					return lifecycle.Queued && e.IsPaused(task.ID)
+				case "terminal in db":
+					return lifecycle.Status == "done"
+				case "paused status in db":
+					return lifecycle.Status == "paused" && lifecycle.Paused && e.IsPaused(task.ID)
+				}
+				return false
+			})
 			if provider.calls.Load() != 0 {
 				t.Fatalf("planner ran %d rounds for a task stopped in the database", provider.calls.Load())
 			}
+			e.StopTask(task.ID)
 		})
 	}
 }
 
-// The persisted-state mirror must be serialized with admission and resume
-// through Manager.taskStateMu, the lock every lifecycle write commits under.
-// Without it the gate can read a paused row, a resume can then clear the
-// database, the lifecycle and the engine barrier, and the gate finally
+// Applying the persisted-state mirror must be serialized with admission
+// and resume through Manager.taskStateMu, the lock every lifecycle write
+// commits under, with the lifecycle generation compared on re-acquire.
+// Without that, the gate can read a paused row, a resume can then clear
+// the database, the lifecycle and the engine barrier, and the gate finally
 // applies its stale observation and reinstates the pause in memory. Later
 // gates return on the in-memory flags before ever re-reading the database,
-// so a successful resume would leave the task stuck paused.
+// so a successful resume would leave the task stuck paused. The read
+// itself runs outside the lock (see
+// TestPlanningBlockedReadDoesNotHoldTaskStateMu).
 func TestPlanningBlockedMirrorSerializedWithAdmission(t *testing.T) {
 	m, task, e := planningLoopFixture(t)
 	if _, err := m.pg.Exec(`UPDATE tasks SET paused=true WHERE id=$1`, mustTaskID(t, task.ID)); err != nil {
 		t.Fatal(err)
 	}
 	// Hold the lifecycle write lock the way an in-flight admission does. The
-	// gate must not read and mirror persisted state until it is released.
+	// gate may read persisted state, but must not apply the mirror until
+	// the lock is released.
 	m.taskStateMu.Lock()
 	done := make(chan bool, 1)
 	go func() { done <- e.planningBlocked(t.Context(), task) }()
@@ -140,6 +161,7 @@ func TestPlanningBlockedMirrorPauseCancelsLiveExecution(t *testing.T) {
 	chatCtx, cancelChat := context.WithCancelCause(context.Background())
 	defer cancelChat(context.Canceled)
 	s.chatCancel[task.ID] = cancelChat
+	s.chatTurn[task.ID] = 1
 	if _, err := m.pg.Exec(`UPDATE tasks SET paused=true WHERE id=$1`, mustTaskID(t, task.ID)); err != nil {
 		t.Fatal(err)
 	}
@@ -262,6 +284,27 @@ func TestReconcileDequeueDoesNotOverwritePersistedPause(t *testing.T) {
 	if !task.lifecycleSnapshot().Queued {
 		t.Fatal("task left the in-memory queue despite the persisted pause")
 	}
+	// The rejected dequeue must mirror the pause into memory. Without the
+	// mirror the task is stranded: the planner gate returns on the local
+	// queue flag without reading the row, Resume refuses a task memory
+	// says is not paused, and Pause cannot adopt a row that is already
+	// paused in the database.
+	if !task.lifecycleSnapshot().Paused {
+		t.Fatal("rejected dequeue did not mirror the persisted pause into the lifecycle")
+	}
+	result, err := s.applyTaskControl(task, "resume")
+	if err != nil {
+		t.Fatalf("operator Resume after mirrored dequeue pause: %v", err)
+	}
+	if result.Queued || result.Status != "running" {
+		t.Fatalf("resume result = %+v, want running and not queued", result)
+	}
+	if err := m.pg.QueryRow(`SELECT paused, queued FROM tasks WHERE id=$1`, mustTaskID(t, task.ID)).Scan(&paused, &queued); err != nil {
+		t.Fatal(err)
+	}
+	if paused || queued {
+		t.Fatalf("persisted state after resume: paused=%v queued=%v, want both false", paused, queued)
+	}
 }
 
 // A persisted status='paused' must be mirrored into the in-memory Status so
@@ -344,5 +387,357 @@ func TestPlanningBlockedLockWaitObservesCancellation(t *testing.T) {
 	case <-acquired:
 	case <-time.After(2 * time.Second):
 		t.Fatal("cancelled taskStateMu acquisition leaked the lock")
+	}
+}
+
+// The persisted-state read must not run under the Manager-wide
+// taskStateMu: database lock or query contention for one task would block
+// every unrelated task's Pause and admission commits behind it. The gate
+// reads outside the lock, then re-acquires it and compares the lifecycle
+// generation before applying, so a stale observation is discarded.
+func TestPlanningBlockedReadDoesNotHoldTaskStateMu(t *testing.T) {
+	m, task, e := planningLoopFixture(t)
+	if _, err := m.pg.Exec(`UPDATE tasks SET paused=true WHERE id=$1`, mustTaskID(t, task.ID)); err != nil {
+		t.Fatal(err)
+	}
+	// Block the gate's SELECT behind a table lock, the way database
+	// contention would, and check the lifecycle write lock stays free
+	// while the read is stuck.
+	tx, err := m.pg.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`LOCK TABLE tasks IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan bool, 1)
+	go func() { done <- e.planningBlocked(t.Context(), task) }()
+	time.Sleep(300 * time.Millisecond)
+	if !m.taskStateMu.TryLock() {
+		tx.Rollback()
+		<-done
+		t.Fatal("planningBlocked held taskStateMu across the persisted-state read")
+	}
+	m.taskStateMu.Unlock()
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if blocked := <-done; !blocked {
+		t.Fatal("planningBlocked allowed planning for a task paused in the database")
+	}
+	if !task.lifecycleSnapshot().Paused || !e.IsPaused(task.ID) {
+		t.Fatal("persisted pause was not mirrored after the read unblocked")
+	}
+}
+
+// A mirrored status='paused' stop is lifted only by explicit operator
+// Resume. Automatic revival (the orchestration goal tool, goal edits, chat
+// goal adds) must not turn it back into running or queued: on the base the
+// admission UPDATE never matched the paused status, and mirroring it must
+// not widen what those callers may clear. The goal update itself is
+// written before revival is attempted, so refusing admission here does not
+// disable ordinary goal updates.
+func TestAutomaticRevivalDoesNotClearPersistedPausedStatus(t *testing.T) {
+	m, s, task := newSandboxPauseTestTask(t)
+	defer restoreConcurrencySetting(t, m)()
+	if err := m.SetConcurrency(false, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetTaskStatus(task.ID, "running"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.pg.Exec(`UPDATE tasks SET status='paused' WHERE id=$1`, mustTaskID(t, task.ID)); err != nil {
+		t.Fatal(err)
+	}
+	if !s.engine.planningBlocked(t.Context(), task) {
+		t.Fatal("planningBlocked allowed planning for a task with persisted status paused")
+	}
+	s.reviveTaskFromAgent(task)
+	s.reviveTask(task)
+	var status string
+	var paused, queued bool
+	if err := m.pg.QueryRow(`SELECT status, paused, queued FROM tasks WHERE id=$1`, mustTaskID(t, task.ID)).Scan(&status, &paused, &queued); err != nil {
+		t.Fatal(err)
+	}
+	if status != "paused" || queued {
+		t.Fatalf("automatic revival cleared the persisted paused status: status=%q paused=%v queued=%v", status, paused, queued)
+	}
+	if !task.lifecycleSnapshot().Paused || !s.engine.IsPaused(task.ID) {
+		t.Fatal("automatic revival lifted the mirrored pause in memory")
+	}
+	result, err := s.applyTaskControl(task, "resume")
+	if err != nil {
+		t.Fatalf("operator Resume after automatic revival attempts: %v", err)
+	}
+	if result.Queued || result.Status != "running" {
+		t.Fatalf("resume result = %+v, want running and not queued", result)
+	}
+}
+
+// A queued task paused only in the database must be resumable by the
+// operator even before a dequeue attempt mirrors the pause: Resume
+// reconciles the persisted hold first instead of refusing a task memory
+// says is merely queued.
+func TestResumeMirrorsQueuedPersistedPause(t *testing.T) {
+	m, s, task := newSandboxPauseTestTask(t)
+	defer restoreConcurrencySetting(t, m)()
+	if err := m.SetConcurrency(false, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetTaskStatus(task.ID, "running"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.EnqueueTask(task.ID, "resume"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.pg.Exec(`UPDATE tasks SET paused=true WHERE id=$1`, mustTaskID(t, task.ID)); err != nil {
+		t.Fatal(err)
+	}
+	result, err := s.applyTaskControl(task, "resume")
+	if err != nil {
+		t.Fatalf("operator Resume of queued task paused in the database: %v", err)
+	}
+	if result.Queued || result.Status != "running" {
+		t.Fatalf("resume result = %+v, want running and not queued", result)
+	}
+	var paused, queued bool
+	if err := m.pg.QueryRow(`SELECT paused, queued FROM tasks WHERE id=$1`, mustTaskID(t, task.ID)).Scan(&paused, &queued); err != nil {
+		t.Fatal(err)
+	}
+	if paused || queued {
+		t.Fatalf("persisted state after resume: paused=%v queued=%v, want both false", paused, queued)
+	}
+}
+
+// blockingProvider parks the worker inside its LLM call until the run
+// context ends, so a mirrored stop lands mid-execution.
+type blockingProvider struct {
+	entered chan struct{}
+}
+
+func (p *blockingProvider) Complete(ctx context.Context, _ llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	select {
+	case p.entered <- struct{}{}:
+	default:
+	}
+	<-ctx.Done()
+	return llm.Message{}, "", llm.Usage{}, ctx.Err()
+}
+func (p *blockingProvider) Stream(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	return func(y func(llm.StreamEvent, error) bool) { y(llm.StreamEvent{}, context.Canceled) }
+}
+
+// Mirrored-stop cleanup cancels live execution with the persisted_stop
+// cause. That cause must classify as a task pause so the interrupted
+// intent rolls back to open and is re-claimed after Resume or dequeue,
+// instead of settling blocked, done or exhausted where the frontier never
+// selects it again. Covers both a mirrored pause and a mirrored queue
+// hold, which share the cleanup cause.
+func TestMirroredStopReturnsIntentToFrontier(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate string
+	}{
+		{"mirrored pause", `UPDATE tasks SET paused=true WHERE id=$1`},
+		{"mirrored queue hold", `UPDATE tasks SET queued=true, queued_at=now() WHERE id=$1`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, task, e := planningLoopFixture(t)
+			intentID, err := task.Store.AddIntent(map[string]any{"summary": "Probe the fixture"}, 5, nil, "planner")
+			if err != nil {
+				t.Fatal(err)
+			}
+			token, err := task.Store.ClaimIntentToken(intentID, "work#1")
+			if err != nil || token == "" {
+				t.Fatalf("claim: token=%q err=%v", token, err)
+			}
+			intent, err := task.Store.GetNode(intentID)
+			if err != nil || intent == nil {
+				t.Fatalf("intent=%v err=%v", intent, err)
+			}
+			provider := &blockingProvider{entered: make(chan struct{}, 1)}
+			worker := agent.NewWorker(provider, "fixture-worker", t.TempDir(), nil, 100000, 4)
+			worker.SetNonStreaming(func() bool { return true })
+			finished := make(chan struct{})
+			go func() {
+				defer close(finished)
+				e.runIntent(t.Context(), task, "work#1", worker, intent, token, time.Now(), "", "")
+			}()
+			select {
+			case <-provider.entered:
+			case <-time.After(10 * time.Second):
+				t.Fatal("worker never reached its LLM call")
+			}
+			if _, err := m.pg.Exec(tc.mutate, mustTaskID(t, task.ID)); err != nil {
+				t.Fatal(err)
+			}
+			if !e.planningBlocked(t.Context(), task) {
+				t.Fatal("planningBlocked allowed planning for a task stopped in the database")
+			}
+			select {
+			case <-finished:
+			case <-time.After(10 * time.Second):
+				t.Fatal("runIntent did not settle after the mirrored stop")
+			}
+			intent, err = task.Store.GetNode(intentID)
+			if err != nil || intent == nil {
+				t.Fatalf("intent=%v err=%v", intent, err)
+			}
+			if intent.State != "open" {
+				t.Fatalf("intent state after mirrored stop = %q, want open so Resume or dequeue re-claims it", intent.State)
+			}
+		})
+	}
+	if !taskExecutionPaused(agent.AbortPersistedStop) {
+		t.Fatal("persisted_stop must classify as a task pause for intent settlement")
+	}
+}
+
+// A delayed mirrored-pause cleanup must not cancel a chat turn accepted
+// after Resume moved the task into the FIFO queue. The cleanup rechecks
+// the lifecycle under concMu: Queued alone is not a pause, and the stale
+// pause decision must not cancel whatever turn is registered now.
+func TestCleanupMirroredStopAfterResumeToQueueKeepsChat(t *testing.T) {
+	_, s, task := newSandboxPauseTestTask(t)
+	task.updateLifecycle(func(state *taskLifecycleState) {
+		state.Status = "running"
+		state.Paused = false
+		state.Queued = true
+	})
+	chatCtx, cancelChat := context.WithCancelCause(context.Background())
+	defer cancelChat(context.Canceled)
+	s.chatCancel[task.ID] = cancelChat
+	s.chatTurn[task.ID] = 2
+	// The delayed cleanup carries the turn the pause covered (1); the
+	// registered turn (2) was accepted after the Resume.
+	s.cleanupMirroredStop(context.Background(), task, true, 1)
+	if chatCtx.Err() != nil {
+		t.Fatal("delayed mirrored-pause cleanup cancelled the chat turn accepted after Resume")
+	}
+}
+
+// The chat cancellation identifies the turn the pause covered: the same
+// turn is cancelled while the task is still paused, and a newer turn
+// registered after the mirror is left alone even when a newer pause has
+// set Paused=true again in the meantime.
+func TestCleanupMirroredStopCancelsOnlyCoveredChatTurn(t *testing.T) {
+	_, s, task := newSandboxPauseTestTask(t)
+	task.updateLifecycle(func(state *taskLifecycleState) {
+		state.Status = "running"
+		state.Paused = true
+		state.Queued = false
+	})
+	coveredCtx, cancelCovered := context.WithCancelCause(context.Background())
+	defer cancelCovered(context.Canceled)
+	s.chatCancel[task.ID] = cancelCovered
+	s.chatTurn[task.ID] = 1
+	s.cleanupMirroredStop(context.Background(), task, true, 1)
+	if coveredCtx.Err() == nil {
+		t.Fatal("mirrored-pause cleanup did not cancel the chat turn the pause covered")
+	}
+
+	newerCtx, cancelNewer := context.WithCancelCause(context.Background())
+	defer cancelNewer(context.Canceled)
+	s.chatCancel[task.ID] = cancelNewer
+	s.chatTurn[task.ID] = 2
+	s.cleanupMirroredStop(context.Background(), task, true, 1)
+	if newerCtx.Err() != nil {
+		t.Fatal("delayed mirrored-pause cleanup cancelled a chat turn registered after the mirror")
+	}
+}
+
+// The mirrored-stop cleanup lock wait must observe task-context
+// cancellation: StopTask cancels the planner context and then waits for
+// the planner goroutine, so waiting behind another task's admission work
+// under concMu would stall teardown. Cleanup itself is not abandoned on
+// cancellation: the covered chat turn and live execution are still
+// cancelled.
+func TestCleanupMirroredStopLockWaitObservesCancellation(t *testing.T) {
+	_, s, task := newSandboxPauseTestTask(t)
+	if err := s.m.SetTaskStatus(task.ID, "running"); err != nil {
+		t.Fatal(err)
+	}
+	task.updateLifecycle(func(state *taskLifecycleState) { state.Paused = true })
+	var cleanups atomic.Int32
+	s.engine.localCleanup = func(string, ExecPrivilege) error {
+		cleanups.Add(1)
+		return nil
+	}
+	execCtx := s.engine.execContextFor(t.Context(), task.ID)
+	chatCtx, cancelChat := context.WithCancelCause(context.Background())
+	defer cancelChat(context.Canceled)
+	s.chatCancel[task.ID] = cancelChat
+	s.chatTurn[task.ID] = 1
+
+	s.concMu.Lock()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.cleanupMirroredStop(ctx, task, true, 1)
+	}()
+	// Let the cleanup reach the concMu wait, then cancel as StopTask would.
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		s.concMu.Unlock()
+		<-done
+		t.Fatal("cleanupMirroredStop stayed blocked on concMu after context cancellation")
+	}
+	s.concMu.Unlock()
+	if execCtx.Err() == nil {
+		t.Fatal("cancelled cleanup wait abandoned live execution cancellation")
+	}
+	if chatCtx.Err() == nil {
+		t.Fatal("cancelled cleanup wait abandoned the covered chat turn cancellation")
+	}
+	if cleanups.Load() != 1 {
+		t.Fatalf("cancelled cleanup wait ran local cleanup %d times, want 1", cleanups.Load())
+	}
+	// The abandoned acquisition must release concMu once it lands, not
+	// leak it: the next admission has to be able to proceed.
+	acquired := make(chan struct{})
+	go func() {
+		s.concMu.Lock()
+		close(acquired)
+		s.concMu.Unlock()
+	}()
+	select {
+	case <-acquired:
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancelled concMu acquisition leaked the lock")
+	}
+}
+
+// A lifecycle commit that lands between the gate's persisted read and its
+// mirror apply must discard the stale observation: the generation compare
+// on re-acquiring taskStateMu retries the read instead of reinstalling a
+// pause a resume already lifted.
+func TestPlanningBlockedDiscardsStaleReadAfterLifecycleCommit(t *testing.T) {
+	m, task, e := planningLoopFixture(t)
+	if _, err := m.pg.Exec(`UPDATE tasks SET paused=true WHERE id=$1`, mustTaskID(t, task.ID)); err != nil {
+		t.Fatal(err)
+	}
+	// Hold the lifecycle write lock so the gate reads the paused row, then
+	// waits to apply it. Commit the resume the way admission does (row and
+	// lifecycle under the lock) before releasing it.
+	m.taskStateMu.Lock()
+	done := make(chan bool, 1)
+	go func() { done <- e.planningBlocked(t.Context(), task) }()
+	time.Sleep(300 * time.Millisecond)
+	if _, err := m.pg.Exec(`UPDATE tasks SET paused=false WHERE id=$1`, mustTaskID(t, task.ID)); err != nil {
+		m.taskStateMu.Unlock()
+		t.Fatal(err)
+	}
+	task.updateLifecycle(func(state *taskLifecycleState) { state.Paused = false })
+	m.taskStateMu.Unlock()
+	if blocked := <-done; blocked {
+		t.Fatal("planningBlocked applied a stale paused observation after a resume committed")
+	}
+	if task.lifecycleSnapshot().Paused || e.IsPaused(task.ID) {
+		t.Fatal("stale read reinstalled the pause in memory")
 	}
 }

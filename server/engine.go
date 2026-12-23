@@ -113,14 +113,20 @@ type Engine struct {
 	// it to reset the idle-paused sandbox grace timer.
 	activityHookMu sync.RWMutex
 	activityHook   func(string)
-	// mirroredStopHook runs the server-side cleanup for a stop the planner
-	// gate mirrored from the persisted task row (out-of-band DB pause or
-	// queue hold): serialized with admission under Server.concMu, it cancels
-	// live execution and, for a pause, the chat turn. Nil when no Server owns
-	// this engine; the gate then runs Engine.pause itself.
-	mirroredStopHookMu sync.RWMutex
-	mirroredStopHook   func(t *Task, pause bool)
-	llmCalls           sync.Map // taskID -> *int64, actual planner/worker/main-agent LLM calls
+	// mirroredStopHook runs the server-side cleanup for a stop mirrored
+	// from the persisted task row (out-of-band DB pause or queue hold):
+	// serialized with admission under Server.concMu, it cancels live
+	// execution and, for a pause, the chat turn the pause covered. The
+	// context is the caller's (the planner task context for the gate), so
+	// the concMu wait observes teardown cancellation. chatTurn identifies
+	// the turn registered when the pause was mirrored, captured under
+	// taskStateMu by mirroredStopChatTurn, so a delayed cleanup cannot
+	// cancel a turn accepted after a Resume. Nil when no Server owns this
+	// engine; the gate then runs Engine.pause itself.
+	mirroredStopHookMu   sync.RWMutex
+	mirroredStopHook     func(ctx context.Context, t *Task, pause bool, chatTurn uint64)
+	mirroredStopChatTurn func(t *Task) uint64
+	llmCalls             sync.Map // taskID -> *int64, actual planner/worker/main-agent LLM calls
 	// quiet-mode (#79): open-goal fingerprint recorded at the end of the last
 	// completed planning round, per task. Edge-triggered rounds are skipped
 	// while it is unchanged and work is still in flight.
@@ -645,11 +651,13 @@ func (e *Engine) SetActivityHook(fn func(string)) {
 }
 
 // SetMirroredStopHook registers the server-side cleanup for a persisted
-// pause or queue hold mirrored by the planner gate. pause distinguishes an
-// operator-style pause (chat turn cancelled too) from a queue hold.
-func (e *Engine) SetMirroredStopHook(fn func(t *Task, pause bool)) {
+// pause or queue hold mirrored from the task row, plus the lookup that
+// identifies the chat turn registered at mirror time. pause distinguishes
+// an operator-style pause (chat turn cancelled too) from a queue hold.
+func (e *Engine) SetMirroredStopHook(fn func(ctx context.Context, t *Task, pause bool, chatTurn uint64), chatTurn func(t *Task) uint64) {
 	e.mirroredStopHookMu.Lock()
 	e.mirroredStopHook = fn
+	e.mirroredStopChatTurn = chatTurn
 	e.mirroredStopHookMu.Unlock()
 }
 
@@ -1386,11 +1394,11 @@ func (e *Engine) plannerGateContext(ctx context.Context, t *Task, wait time.Dura
 	return intercept.WithTargetScope(ctx, t.targetScope(wait))
 }
 
-// persistedTaskStateReadTimeout bounds the planner gate's persisted-state
-// read. The read runs under the Manager-wide taskStateMu, so an unbounded
-// PostgreSQL stall would block every other task's Pause and admission
-// commits behind it. A timed-out read blocks the round (fail closed) and
-// the next trigger retries.
+// persistedTaskStateReadTimeout bounds one persisted-state read. The read
+// runs outside the Manager-wide taskStateMu (see mirrorPersistedTaskState),
+// so a PostgreSQL stall blocks only this task's gate, and only until the
+// timeout: a timed-out read blocks the round (fail closed) and the next
+// trigger retries.
 const persistedTaskStateReadTimeout = 2 * time.Second
 
 // planningBlocked reports whether autonomous planning must not run for the
@@ -1415,109 +1423,161 @@ func (e *Engine) planningBlocked(ctx context.Context, t *Task) bool {
 	if t.Store == nil {
 		return false
 	}
-	// Serialize the persisted read and the mirror below with admission and
-	// resume: every lifecycle write commits under Manager.taskStateMu, and
-	// the engine barrier is only cleared after that commit. Holding the lock
-	// across read and mirror means a resume either commits first (this gate
-	// then reads the resumed row) or waits until the mirror is done and
-	// clears it. Without it, a stale paused observation could be applied
-	// after a successful resume and reinstall the pause in memory, where
-	// later gates return before ever re-reading the database.
-	//
-	// The wait observes ctx cancellation: StopTask cancels the task context
-	// and then waits for this planner goroutine, so blocking here behind
-	// another task's lifecycle write would stall teardown. Once acquired,
-	// the read and mirror stay serialized under the lock, and the read
-	// itself is bounded so the Manager-wide lock is never held across an
-	// unbounded PostgreSQL stall.
-	var unlock func()
-	if e.m != nil {
-		var ok bool
-		unlock, ok = e.m.lockTaskStateCtx(ctx)
-		if !ok {
-			return true
-		}
-		// Admission may have committed while this gate waited for the lock.
-		lifecycle = t.lifecycleSnapshot()
-		if e.IsPaused(t.ID) || lifecycle.Paused || lifecycle.Queued || isTerminalStatus(lifecycle.Status) {
-			unlock()
-			return true
-		}
-	}
-	readCtx, cancelRead := context.WithTimeout(ctx, persistedTaskStateReadTimeout)
-	persisted, err := t.Store.PersistedTaskRunState(readCtx)
-	cancelRead()
+	mirrored, err := e.mirrorPersistedTaskState(ctx, t)
 	if err != nil {
-		if unlock != nil {
-			unlock()
-		}
 		log.Printf("[planner] task %s cannot verify persisted state, not planning: %v", t.ID, err)
 		return true
 	}
-	if persisted.Runnable() {
-		if unlock != nil {
-			unlock()
-		}
-		return false
+	if !mirrored.applied {
+		// The persisted row is runnable and no lifecycle commit raced the
+		// read. Recheck the in-memory barrier anyway: it is the cheapest
+		// guard against a stop installed without a lifecycle commit.
+		lifecycle = t.lifecycleSnapshot()
+		return e.IsPaused(t.ID) || lifecycle.Paused || lifecycle.Queued || isTerminalStatus(lifecycle.Status)
 	}
-	paused := persisted.Paused || persisted.Status == "paused"
-	t.updateLifecycle(func(state *taskLifecycleState) {
-		if paused {
-			state.Paused = true
-		}
-		if persisted.Status == "paused" {
-			// Mirror the stored status too: Resume admission compares
-			// against it, and leaving "running" in memory would make
-			// the admission UPDATE match no row, so Resume could
-			// never clear a persisted status='paused'.
-			state.Status = "paused"
-		}
-		if persisted.Queued {
-			state.Queued = true
-			// Carry the stored queue-entry time too: a running task has
-			// QueuedAt 0 in memory, and reconcileConcurrency falls back to
-			// creation time for a zero value, which would let this task
-			// jump ahead of tasks that queued earlier.
-			if persisted.QueuedAt != 0 {
-				state.QueuedAt = persisted.QueuedAt
-			}
-		}
-		if isTerminalStatus(persisted.Status) {
-			state.Status = persisted.Status
-		}
-	})
-	if paused || persisted.Queued {
-		// Install the engine barrier as well, so worker loops stop claiming
-		// intents for a task the database says is paused or queued. It is
-		// only ever installed here, never cleared: lifting the stop stays
-		// with the resume and admission paths.
-		e.paused.Store(t.ID, true)
-	}
-	if unlock != nil {
-		unlock()
-	}
+	persisted := mirrored.persisted
 	log.Printf("[planner] task %s not planning: persisted state status=%s paused=%v queued=%v deleted=%v",
 		t.ID, persisted.Status, persisted.Paused, persisted.Queued, persisted.Deleted)
-	if paused || persisted.Queued {
-		e.cleanupMirroredStop(t, paused)
+	if mirrored.pause || persisted.Queued {
+		e.cleanupMirroredStop(ctx, t, mirrored.pause, mirrored.chatTurn)
 	}
 	return true
 }
 
-// cleanupMirroredStop stops live execution for a pause or queue hold the
-// planner gate just mirrored from the persisted row. It runs after
-// taskStateMu is released: process cleanup can take seconds and must not
-// stall other tasks' lifecycle commits. The server hook serializes it with
-// admission and operator Pause under Server.concMu and rechecks the
-// lifecycle there, so a resume or dequeue that committed in between is
-// never cancelled by this cleanup. Without a server, Engine.pause runs
-// directly and a cleanup failure is recorded for the next operator Pause.
-func (e *Engine) cleanupMirroredStop(t *Task, pause bool) {
+// mirroredPersistedState is the outcome of one mirrorPersistedTaskState
+// call: the persisted row as read, and whether a stop in it was applied to
+// the in-memory lifecycle. chatTurn identifies the chat turn registered
+// when a pause was mirrored, so the cleanup cancels that turn and no later
+// one.
+type mirroredPersistedState struct {
+	persisted db.PersistedTaskRunState
+	pause     bool
+	chatTurn  uint64
+	applied   bool
+}
+
+// mirrorPersistedTaskState reads the persisted task row and, when it
+// records a stop this process has not seen, mirrors it into the lifecycle
+// and the engine pause barrier.
+//
+// The PostgreSQL read runs outside the Manager-wide taskStateMu: under
+// database lock or query contention for one task, holding that lock across
+// the read would block every unrelated task's Pause and admission commits.
+// Instead the read is bracketed by the task's lifecycle generation. Every
+// lifecycle commit (admission, pause, resume, enqueue) bumps the
+// generation under taskStateMu, so after the read the mirror re-acquires
+// taskStateMu and compares: an unchanged generation proves no commit
+// raced the observation and it is safe to apply; a changed generation
+// means the observation may be stale (for example a resume already lifted
+// the pause it saw), so it is discarded and the read retried. Applying a
+// stale pause after a successful resume would reinstall it in memory,
+// where later gates return before ever re-reading the database.
+//
+// The lock wait observes ctx cancellation: StopTask cancels the task
+// context and then waits for this planner goroutine, so blocking here
+// behind another task's lifecycle write would stall teardown.
+func (e *Engine) mirrorPersistedTaskState(ctx context.Context, t *Task) (mirroredPersistedState, error) {
+	if t.Store == nil {
+		return mirroredPersistedState{}, fmt.Errorf("task %s has no store", t.ID)
+	}
+	for attempt := 0; attempt < 8; attempt++ {
+		generation := t.lifecycleGen.Load()
+		readCtx, cancelRead := context.WithTimeout(ctx, persistedTaskStateReadTimeout)
+		persisted, err := t.Store.PersistedTaskRunState(readCtx)
+		cancelRead()
+		if err != nil {
+			return mirroredPersistedState{}, err
+		}
+		var unlock func()
+		if e.m != nil {
+			var ok bool
+			unlock, ok = e.m.lockTaskStateCtx(ctx)
+			if !ok {
+				return mirroredPersistedState{}, ctx.Err()
+			}
+		}
+		if t.lifecycleGen.Load() != generation {
+			if unlock != nil {
+				unlock()
+			}
+			continue
+		}
+		if persisted.Runnable() {
+			if unlock != nil {
+				unlock()
+			}
+			return mirroredPersistedState{persisted: persisted}, nil
+		}
+		paused := persisted.Paused || persisted.Status == "paused"
+		t.updateLifecycle(func(state *taskLifecycleState) {
+			if paused {
+				state.Paused = true
+			}
+			if persisted.Status == "paused" {
+				// Mirror the stored status too: Resume admission compares
+				// against it, and leaving "running" in memory would make
+				// the admission UPDATE match no row, so Resume could
+				// never clear a persisted status='paused'.
+				state.Status = "paused"
+			}
+			if persisted.Queued {
+				state.Queued = true
+				// Carry the stored queue-entry time too: a running task has
+				// QueuedAt 0 in memory, and reconcileConcurrency falls back to
+				// creation time for a zero value, which would let this task
+				// jump ahead of tasks that queued earlier.
+				if persisted.QueuedAt != 0 {
+					state.QueuedAt = persisted.QueuedAt
+				}
+			}
+			if isTerminalStatus(persisted.Status) {
+				state.Status = persisted.Status
+			}
+		})
+		if paused || persisted.Queued {
+			// Install the engine barrier as well, so worker loops stop
+			// claiming intents for a task the database says is paused or
+			// queued. It is only ever installed here, never cleared:
+			// lifting the stop stays with the resume and admission paths.
+			e.paused.Store(t.ID, true)
+		}
+		// Identify the chat turn this pause covers while taskStateMu is
+		// still held: a Resume cannot commit its admission until the lock
+		// is released, so a turn registered after this capture is one the
+		// pause does not cover and the delayed cleanup must not cancel it.
+		var chatTurn uint64
+		if paused {
+			e.mirroredStopHookMu.RLock()
+			lookup := e.mirroredStopChatTurn
+			e.mirroredStopHookMu.RUnlock()
+			if lookup != nil {
+				chatTurn = lookup(t)
+			}
+		}
+		if unlock != nil {
+			unlock()
+		}
+		return mirroredPersistedState{persisted: persisted, pause: paused, chatTurn: chatTurn, applied: true}, nil
+	}
+	// The lifecycle kept committing across every retry. Fail closed: the
+	// caller blocks this round and the next trigger reads again.
+	return mirroredPersistedState{}, fmt.Errorf("task %s lifecycle kept changing while reading persisted state", t.ID)
+}
+
+// cleanupMirroredStop stops live execution for a pause or queue hold just
+// mirrored from the persisted row. It runs after taskStateMu is released:
+// process cleanup can take seconds and must not stall other tasks'
+// lifecycle commits. The server hook serializes it with admission and
+// operator Pause under Server.concMu and rechecks the lifecycle there, so
+// a resume or dequeue that committed in between is never cancelled by this
+// cleanup. Without a server, Engine.pause runs directly and a cleanup
+// failure is recorded for the next operator Pause.
+func (e *Engine) cleanupMirroredStop(ctx context.Context, t *Task, pause bool, chatTurn uint64) {
 	e.mirroredStopHookMu.RLock()
 	hook := e.mirroredStopHook
 	e.mirroredStopHookMu.RUnlock()
 	if hook != nil {
-		hook(t, pause)
+		hook(ctx, t, pause, chatTurn)
 		return
 	}
 	if err := e.pause(t.ID, agent.AbortPersistedStop); err != nil {
@@ -2471,7 +2531,11 @@ func taskExecutionPaused(cause error) bool {
 	}
 	switch abort.Code {
 	case "paused_by_user", "paused_by_orchestrator", "paused_on_reload", "paused_race_guard",
-		"queued_for_admission", "llm_unavailable_queued", "sandbox_unavailable", "target_unhealthy", "task_deleted":
+		"queued_for_admission", "llm_unavailable_queued", "sandbox_unavailable", "target_unhealthy", "task_deleted",
+		// A pause or queue hold mirrored from the persisted row stops the
+		// run the same way: the intent returns to open and is re-claimed
+		// only after Resume or dequeue.
+		"persisted_stop":
 		return true
 	default:
 		return false

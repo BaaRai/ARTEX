@@ -154,6 +154,12 @@ type Server struct {
 	// cleared alongside chatBusy under chatMu. Aborting a run does NOT touch the P3
 	// trigger queue — the drain goroutine simply proceeds to the next queued fire.
 	chatCancel map[string]context.CancelCauseFunc
+	// chatTurn identifies the registered turn per task (monotonic ids from
+	// chatTurnSeq, under chatMu). A mirrored persisted pause captures the
+	// turn it covers at mirror time and its delayed cleanup cancels only
+	// that turn, never one accepted after a Resume.
+	chatTurn    map[string]uint64
+	chatTurnSeq uint64
 	// Includes retest sandbox cleanup before shutdown.
 	conversationWG sync.WaitGroup
 	// pausedSandboxSeen records when the sandbox reaper first observed a paused
@@ -256,14 +262,14 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		log.Fatalf("[auth] JWT key: %v", err)
 	}
 	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, skillDir: skillDir, jwtKey: key, chatBusy: map[string]bool{},
-		chatCancel: map[string]context.CancelCauseFunc{}, triggerQ: map[string][]triggeredRun{},
+		chatCancel: map[string]context.CancelCauseFunc{}, chatTurn: map[string]uint64{}, triggerQ: map[string][]triggeredRun{},
 		triggerActive: map[string]int{}, triggerCfg: map[string]triggerBehavior{},
 		profChatAgents: map[int64]*agent.ChatAgent{},
 		provByProfile:  map[int64]*provEntry{},
 		taskAgents:     map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
 		loginLimit: newLoginLimiter(time.Now), pwdLimit: newLoginLimiter(time.Now)}
 	s.engine.SetActivityHook(func(taskID string) { s.clearPausedSandboxSeen(taskID) })
-	s.engine.SetMirroredStopHook(s.cleanupMirroredStop)
+	s.engine.SetMirroredStopHook(s.cleanupMirroredStop, s.currentChatTurn)
 	if m != nil && m.stagnation != nil {
 		m.stagnation.setUnreachableHandler(func(ev traffic.TargetHealthEvent) {
 			s.pauseTaskForTargetHealth(ev)
@@ -5513,6 +5519,11 @@ func (s *Server) startTaskChat(t *Task, turn taskChatTurn) (mode, reply string, 
 	ctx = intercept.WithReviewContext(ctx, "", intercept.ReviewBackground{Source: intercept.BackgroundUserMessage, Text: turn.Message})
 	s.chatBusy[t.ID] = true
 	s.chatCancel[t.ID] = cancel
+	if s.chatTurn == nil {
+		s.chatTurn = map[string]uint64{}
+	}
+	s.chatTurnSeq++
+	s.chatTurn[t.ID] = s.chatTurnSeq
 	s.clearPausedSandboxSeen(t.ID)
 	s.chatMu.Unlock()
 	unlockSandbox()
@@ -5609,11 +5620,42 @@ func (s *Server) cancelTaskChat(taskID string, cause error) bool {
 	return cancel != nil
 }
 
+// currentChatTurn returns the id of the chat turn registered for the task,
+// or 0 when no turn is registered. The planner gate captures it while
+// mirroring a persisted pause, under taskStateMu, so the pause's delayed
+// cleanup can identify the turn it covers.
+func (s *Server) currentChatTurn(t *Task) uint64 {
+	s.chatMu.Lock()
+	defer s.chatMu.Unlock()
+	return s.chatTurn[t.ID]
+}
+
+// cancelTaskChatTurn cancels the registered chat turn only when it is the
+// turn identified by turn. A turn accepted after the pause was mirrored
+// (for example after an operator Resume) carries a different id and is
+// left alone.
+func (s *Server) cancelTaskChatTurn(taskID string, turn uint64, cause error) bool {
+	if turn == 0 {
+		return false
+	}
+	s.chatMu.Lock()
+	cancel := s.chatCancel[taskID]
+	if s.chatTurn[taskID] != turn {
+		cancel = nil
+	}
+	if cancel != nil {
+		cancel(cause)
+	}
+	s.chatMu.Unlock()
+	return cancel != nil
+}
+
 func (s *Server) finishTaskChat(taskID string, cancel context.CancelCauseFunc) {
 	cancel(agent.AbortChatTurnFinished)
 	s.chatMu.Lock()
 	delete(s.chatBusy, taskID)
 	delete(s.chatCancel, taskID)
+	delete(s.chatTurn, taskID)
 	// End of chat counts as activity: restart the idle-paused grace timer while
 	// still holding chatMu so the reaper cannot observe chatBusy=false with the
 	// old timestamp.

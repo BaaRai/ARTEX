@@ -162,11 +162,26 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 		}
 		// Older sandbox failures (or a failed pause write) can leave only the
 		// Engine paused. Allow explicit recovery, but never treat the FIFO
-		// admission barrier as an operator-resumable pause.
-		if !lifecycle.Paused && (!s.engine.IsPaused(t.ID) || lifecycle.Queued) {
+		// admission barrier as an operator-resumable pause. A mirrored
+		// status='paused' counts as paused here even when the Paused flag
+		// was never mirrored alongside it.
+		if !lifecycle.Paused && lifecycle.Status != "paused" && (!s.engine.IsPaused(t.ID) || lifecycle.Queued) {
 			return false, fmt.Errorf("only a paused task can be resumed")
 		}
 		mode = s.resumeAdmissionMode(t)
+	}
+	if lifecycle.Status == "paused" && !requirePaused {
+		// A persisted status='paused' mirrored into the lifecycle is an
+		// operator stop representation, not a state automatic revival may
+		// clear. Before the mirror existed, the admission UPDATE compared
+		// against the live task's old status and never matched the paused
+		// row; normalizing paused to running for general admission would
+		// let the orchestration goal tool, goal edits or chat goal adds
+		// turn the stop into running (or queued) without an operator
+		// Resume. Those callers write their goal update before attempting
+		// revival, so refusing admission here preserves explicit Resume
+		// without disabling ordinary goal updates.
+		return false, fmt.Errorf("task %s is paused; resume it explicitly to lift the pause", t.ID)
 	}
 	wasTerminal := isTerminalStatus(lifecycle.Status)
 	if s.engine.isSettling(t.ID) {
@@ -237,8 +252,10 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 	status := lifecycle.Status
 	if wasTerminal || status == "paused" {
 		// A persisted status='paused' mirrored into the lifecycle resumes
-		// to running, like a terminal revival. Admission compares against
-		// the stored "paused" and writes "running" on success.
+		// to running, like a terminal revival. Only explicit operator
+		// Resume reaches this with a paused status (general admission
+		// refuses it above). Admission compares against the stored
+		// "paused" and writes "running" on success.
 		status = "running"
 	}
 	// Only a caller that knew the task was paused may clear a persisted
@@ -402,6 +419,13 @@ func (s *Server) reconcileConcurrency() {
 		// Keep FIFO order, but do not consume a concurrency slot for a task
 		// whose explicit chain/global provider is unavailable. It will be retried
 		// after the user configures or resets its LLM chain.
+		if lifecycle.Status == "paused" && !lifecycle.Paused {
+			// Mirror the Paused flag alongside the status so operator
+			// Resume recognizes the stop; a queued task never reaches the
+			// planner gate that would mirror it.
+			s.mirrorPersistedStopLocked(task)
+			continue
+		}
 		if lifecycle.Paused || lifecycle.Status == "paused" || (enabled && !s.engine.ReadyFor(task)) {
 			continue
 		}
@@ -417,10 +441,17 @@ func (s *Server) reconcileConcurrency() {
 		}
 		// expectedPaused is the lifecycle flag (false here, paused tasks are
 		// skipped above): a DB-only pause recorded after the queue hold must
-		// win over automatic dequeue, not be cleared by it. The task stays
-		// queued and the planner gate mirrors the pause.
+		// win over automatic dequeue, not be cleared by it.
 		if err := s.m.ApplyTaskAdmission(task.ID, lifecycle.Status, lifecycle.Status, false, mode, false, false, lifecycle.Paused); err != nil {
 			s.engine.decInflight(task.ID)
+			// Mirror the persisted pause the admission guard just
+			// preserved. The task stays queued, and without the mirror it
+			// would be stranded: the planner gate returns on the local
+			// queue flag without reading the row, Resume refuses a task
+			// memory says is not paused, and Pause cannot adopt a row
+			// already paused in the database. With the mirror, an
+			// explicit Resume recognizes and clears the stop.
+			s.mirrorPersistedStopLocked(task)
 			continue
 		}
 		s.startAdmittedTask(task, mode)
