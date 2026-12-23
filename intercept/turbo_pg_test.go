@@ -889,3 +889,35 @@ func TestTurboDecidesEveryRequestOfACall(t *testing.T) {
 		})
 	}
 }
+
+// failingBlockRules is a store whose asset rules cannot be read.
+type failingBlockRules struct{ targetStore }
+
+func (failingBlockRules) BlockRules(db.TargetScopeRef) ([]db.AssetInterceptRule, error) {
+	return nil, errors.New("rules offline")
+}
+
+// An unexpected error on a later request still ends the call at once, but the
+// agent hears the refusal that came first, not a gate failure.
+func TestTurboKeepsTheFirstRefusalOverALaterError(t *testing.T) {
+	d := targetTestDB(t)
+	ic, res := pgGate(t, d)
+	scope, _, _ := turboScope(t, d, ic, time.Minute, true)
+	res.mu.Lock()
+	res.errs["first.example.com"] = errNoSuchHost
+	res.mu.Unlock()
+	res.set("second.example.com", "203.0.113.7")
+
+	ctx := WithTargetScope(context.Background(), scope)
+	input := bashInput("curl -s https://first.example.com/ ; curl -s https://second.example.com/")
+	reqs, out := ic.CheckTargets(ctx, scope, "Bash", input)
+	if out.Code != "" || len(reqs) != 2 {
+		t.Fatalf("check: %+v %+v, want two requests", reqs, out)
+	}
+	ic.targets = failingBlockRules{ic.targets}
+	ch := make(chan TargetResult, 1)
+	go func() { ch <- ic.RequestTargets(ctx, scope, "Bash", input, reqs, nil) }()
+	if got := promptResult(t, ch); got.Code != TargetResolveFailed || got.Host != "first.example.com" {
+		t.Fatalf("call: %+v, want %s for first.example.com", got, TargetResolveFailed)
+	}
+}

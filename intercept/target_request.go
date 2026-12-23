@@ -247,7 +247,8 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 			case errors.Is(err, ErrAlreadyDecided):
 				// Decided in between, or closed with the gate: the wait reads it.
 			default:
-				return blocked(w, TargetGateUnavailable, err.Error())
+				refuse(blocked(w, TargetGateUnavailable, err.Error()))
+				return *refused
 			}
 		}
 		if refused != nil {
