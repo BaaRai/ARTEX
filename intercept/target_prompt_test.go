@@ -187,6 +187,92 @@ func TestTargetReasonDistinguishesDataFromDestinations(t *testing.T) {
 	}
 }
 
+func TestTargetReasonScopesHTTPDataToItsNetworkCall(t *testing.T) {
+	tests := []struct {
+		name     string
+		command  string
+		target   TargetRequest
+		want     []string
+		wantOmit []string
+	}{
+		{
+			name:    "header uses carrying call destination",
+			command: `curl http://a.test/; curl -H 'X: flagged.test' http://b.test/`,
+			target:  TargetRequest{Host: "flagged.test", Kind: TargetDomain},
+			want: []string{
+				"Title: Review X header test against b.test:80",
+				"Destination: b.test:80 (the command's request URL).",
+			},
+			wantOmit: []string{"against a.test:80", "Destination: a.test:80"},
+		},
+		{
+			name:    "query uses carrying call destination",
+			command: `curl http://a.test/; curl 'http://b.test/?next=flagged.test'`,
+			target:  TargetRequest{Host: "flagged.test", Kind: TargetDomain},
+			want: []string{
+				"Title: Review redirect/test-value request to b.test:80",
+				"Destination: b.test:80 (the outer request URL).",
+				"Action: Send an HTTP request whose next query parameter contains the flagged URL-like value.",
+			},
+			wantOmit: []string{"to a.test:80", "Destination: a.test:80"},
+		},
+		{
+			name:    "query with ambiguous carrying destinations stays unknown",
+			command: `curl 'http://b.test/?next=flagged.test' http://c.test/`,
+			target:  TargetRequest{Host: "flagged.test", Kind: TargetDomain},
+			want: []string{
+				"Title: Review redirect/test-value request",
+				"Destination: Unknown from static argument inspection.",
+			},
+			wantOmit: []string{"Title: Review redirect/test-value request to", "Destination: b.test:80", "Destination: c.test:80"},
+		},
+		{
+			name:    "separate non-network header does not hide direct destination",
+			command: `curl http://10.0.0.5/; echo -H 'X-Test: 10.0.0.5'`,
+			target:  TargetRequest{Host: "10.0.0.5", Port: 80, Kind: TargetIP},
+			want: []string{
+				"Title: Review shell command access to 10.0.0.5:80",
+				"Destination: 10.0.0.5:80 (identified from a network-client destination argument).",
+			},
+			wantOmit: []string{"X-Test request header", "program receiving this argument"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			input, err := json.Marshal(map[string]string{"command": tc.command})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := targetReasonForCall(TargetScope{TaskID: "42"}, "Bash", input, tc.target, nil, false)
+			requirePromptLines(t, got, tc.want...)
+			requirePromptOmits(t, got, tc.wantOmit...)
+		})
+	}
+}
+
+func TestTargetReasonUsesNeutralWordingForConnectionAffectingOption(t *testing.T) {
+	for _, command := range []string{
+		`curl --proxy http://127.0.0.1:8080 -H 'X-Forwarded-For: 127.0.0.1' http://app.example.test/`,
+		`curl -K proxy.cfg -H 'X-Forwarded-For: 127.0.0.1' http://app.example.test/`,
+		`curl --config proxy.cfg -H 'X-Forwarded-For: 127.0.0.1' http://app.example.test/`,
+		`wget -i urls.txt --header 'X-Forwarded-For: 127.0.0.1'`,
+	} {
+		t.Run(command, func(t *testing.T) {
+			input, err := json.Marshal(map[string]string{"command": command})
+			if err != nil {
+				t.Fatal(err)
+			}
+			target := TargetRequest{Host: "127.0.0.1", Port: 8080, Kind: TargetIP}
+			got := targetReasonForCall(TargetScope{TaskID: "42"}, "Bash", input, target, nil, false)
+			requirePromptLines(t, got,
+				"Action: Run a shell command that may connect to the flagged target.",
+				"Destination: Unknown; the connection destination could not be determined from network-client arguments.",
+			)
+			requirePromptOmits(t, got, "does not show a direct connection")
+		})
+	}
+}
+
 func TestTargetReasonUsesNeutralWordingForIndeterminateConnections(t *testing.T) {
 	scope := TargetScope{TaskID: "42"}
 	cases := []struct {
@@ -424,4 +510,16 @@ func TestTargetReasonCoversWrappedToolsMergedAsksAndArgumentPaths(t *testing.T) 
 		"Reason: database access requires operator review This call also names a target that needs approval.",
 		"Permission scope: Target db.example.test:5432 is not approved for conversation 7.",
 		"For traffic through a proxy this approval is name-only")
+}
+
+func TestTargetArgumentLocationEscapesControlCharactersInKeys(t *testing.T) {
+	target := promptRequest("db.example.test", 5432)
+	input := []byte("{\"config\\ninternal-marker\":{\"dsn\":\"postgres://db.example.test:5432/app\"}}")
+	got := targetArgumentLocation(input, target)
+	if strings.ContainsAny(got, "\r\n") {
+		t.Fatalf("location contains a raw control-character line break: %q", got)
+	}
+	if want := `config\ninternal-marker.dsn argument`; got != want {
+		t.Fatalf("location = %q, want %q", got, want)
+	}
 }

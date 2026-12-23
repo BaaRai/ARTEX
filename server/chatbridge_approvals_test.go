@@ -167,14 +167,16 @@ func TestApprovalReasonExcerptFiltersTargetPromptLines(t *testing.T) {
 			"Destination: app.example:443.\n" +
 			"Flagged value: https://app.example/private/path?opaque=value\n" +
 			"Location: request URL.\n" +
-			"Reason: merged rule warning; operator review required.\n" +
+			"Reason: Manual review required.\n" +
+			"Action: Confirm the maintenance window.\n" +
 			"Redirect: A redirect from origin.example leads to this target.\n" +
 			"Risk: The request may disclose data.\n" +
 			"Permission scope: Target app.example:443 is not approved for task 42.",
 	}
 	reason := approvalReasonExcerpt(push, nil)
 	for _, want := range []string{
-		"Reason: merged rule warning; operator review required.",
+		"Reason: Manual review required.",
+		"Action: Confirm the maintenance window.",
 		"Redirect: A redirect from origin.example leads to this target.",
 		"Risk: The request may disclose data.",
 		"Permission scope: Target app.example:443 is not approved for task 42.",

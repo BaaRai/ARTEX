@@ -6,6 +6,7 @@ import (
 	"path"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
@@ -133,7 +134,7 @@ func shellTargetPrompt(command string, t TargetRequest, fallback targetPrompt) t
 	// client, so look only at those calls when one carries the flagged value.
 	httpData := command
 	if connection.networkClientArgument {
-		httpData = strings.Join(connection.networkClientCalls, "\n")
+		httpData = connection.httpData()
 	}
 	if connection.indeterminate && !connection.flagged {
 		fallback.title = "Review shell command access to " + name
@@ -159,9 +160,9 @@ func shellTargetPrompt(command string, t TargetRequest, fallback targetPrompt) t
 				return fallback
 			}
 			fallback.title = "Review " + header + " header test"
-			if connection.other != "" {
-				fallback.title += " against " + connection.other
-				fallback.destination = connection.other + " (the command's request URL)."
+			if destination := connection.headerDestination(m[2], t); destination != "" {
+				fallback.title += " against " + destination
+				fallback.destination = destination + " (the command's request URL)."
 			}
 			fallback.action = "Send an HTTP request that supplies the flagged value in the " + header + " request header."
 			fallback.location = header + " request header; this is request data, not an explicit connection destination"
@@ -180,9 +181,9 @@ func shellTargetPrompt(command string, t TargetRequest, fallback targetPrompt) t
 			return fallback
 		}
 		fallback.title = "Review redirect/test-value request"
-		if connection.other != "" {
-			fallback.title += " to " + connection.other
-			fallback.destination = connection.other + " (the outer request URL)."
+		if destination := connection.queryDestination(t); destination != "" {
+			fallback.title += " to " + destination
+			fallback.destination = destination + " (the outer request URL)."
 		}
 		fallback.action = "Send an HTTP request whose " + param + " query parameter contains the flagged URL-like value."
 		fallback.location = param + " query-parameter value; its presence alone does not prove the command will connect to that host"
@@ -285,8 +286,70 @@ type shellConnection struct {
 	other                 string
 	indeterminate         bool
 	networkClientArgument bool
-	networkClientCalls    []string
+	networkClientCalls    []networkClientCall
 	nonNetworkArgument    bool
+}
+
+type networkClientCall struct {
+	text         string
+	destinations []Target
+}
+
+func (c shellConnection) httpData() string {
+	calls := make([]string, 0, len(c.networkClientCalls))
+	for _, call := range c.networkClientCalls {
+		calls = append(calls, call.text)
+	}
+	return strings.Join(calls, "\n")
+}
+
+func (c shellConnection) headerDestination(value string, flagged TargetRequest) string {
+	var destination string
+	matches := 0
+	for _, call := range c.networkClientCalls {
+		if !headerValueNamesTarget(call.text, value, flagged) {
+			continue
+		}
+		matches++
+		if len(call.destinations) == 1 {
+			destination = call.destinations[0].String()
+		} else {
+			destination = ""
+		}
+	}
+	if matches != 1 {
+		return ""
+	}
+	return destination
+}
+
+func (c shellConnection) queryDestination(flagged TargetRequest) string {
+	var destination string
+	matches := 0
+	for _, call := range c.networkClientCalls {
+		if queryParameterLocation(call.text, flagged) == "" {
+			continue
+		}
+		matches++
+		if len(call.destinations) == 1 {
+			destination = call.destinations[0].String()
+		} else {
+			destination = ""
+		}
+	}
+	if matches != 1 {
+		return ""
+	}
+	return destination
+}
+
+func headerValueNamesTarget(command, value string, target TargetRequest) bool {
+	for _, match := range headerValueRE.FindAllStringSubmatch(command, -1) {
+		if len(match) >= 3 && match[2] == value && stringNamesTarget(match[2], target) {
+			return true
+		}
+	}
+	return false
 }
 
 // shellConnectionDestination considers only arguments which a recognized
@@ -312,26 +375,35 @@ func shellConnectionDestination(command string, flagged TargetRequest) shellConn
 		destinations, indeterminate, networkClient := networkDestinationArgs(words)
 		connection.indeterminate = connection.indeterminate || indeterminate
 		start, end := int(call.Pos().Offset()), int(call.End().Offset())
-		if start >= 0 && start <= end && end <= len(command) && shellHTTPDataLocation(command[start:end], flagged) != "" {
-			if networkClient {
-				connection.networkClientArgument = true
-				connection.networkClientCalls = append(connection.networkClientCalls, command[start:end])
-			} else if !indeterminate {
-				connection.nonNetworkArgument = true
-			}
+		callText := ""
+		if start >= 0 && start <= end && end <= len(command) {
+			callText = command[start:end]
 		}
+		callHasHTTPData := callText != "" && shellHTTPDataLocation(callText, flagged) != ""
+		callFlagged := false
+		var callDestinations []Target
 		for _, raw := range destinations {
 			target, ok := normalizeConnectionArg(raw)
 			if !ok {
 				continue
 			}
+			callDestinations = append(callDestinations, target)
 			if target.Host == flagged.Host && (flagged.Port == 0 || target.Port == flagged.Port) {
 				connection.flagged = true
+				callFlagged = true
 				continue
 			}
 			if connection.other == "" {
 				connection.other = target.String()
 			}
+		}
+		if networkClient && (callHasHTTPData || callFlagged) {
+			connection.networkClientArgument = true
+			connection.networkClientCalls = append(connection.networkClientCalls, networkClientCall{
+				text: callText, destinations: callDestinations,
+			})
+		} else if callHasHTTPData && !indeterminate {
+			connection.nonNetworkArgument = true
 		}
 		return true
 	})
@@ -375,9 +447,11 @@ func networkDestinationArgs(words []callWord) ([]string, bool, bool) {
 	program := strings.ToLower(path.Base(literalWords[0].Value))
 	switch program {
 	case "curl", "curl.exe":
-		return optionDestinations(literalWords[1:], curlOptions, true), false, true
+		destinations, indeterminate := optionDestinations(literalWords[1:], curlOptions, true)
+		return destinations, indeterminate, true
 	case "wget", "wget.exe":
-		return optionDestinations(literalWords[1:], wgetOptions, false), false, true
+		destinations, indeterminate := optionDestinations(literalWords[1:], wgetOptions, false)
+		return destinations, indeterminate, true
 	case "http", "https":
 		methodAllowed := true
 		for _, word := range literalWords[1:] {
@@ -571,8 +645,9 @@ func firstPositionalAfterShortOptions(words []argvWord, argOptions, flagOptions 
 // respecting the option arity tables shared with target extraction. Unknown
 // or malformed options make the call indeterminate instead of inviting a
 // guess about which following word is a destination.
-func optionDestinations(words []argvWord, opts commandOptionSet, curlURL bool) []string {
+func optionDestinations(words []argvWord, opts commandOptionSet, curlURL bool) ([]string, bool) {
 	var destinations []string
+	indeterminate := false
 	consume := false
 	consumeDestination := false
 	optionsDone := false
@@ -607,10 +682,11 @@ func optionDestinations(words []argvWord, opts commandOptionSet, curlURL bool) [
 			}
 			switch {
 			case opts.longArgs[name] || opts.longData[name]:
+				indeterminate = indeterminate || connectionAffectingOption(name, 0, curlURL)
 				consume = !hasValue
 			case opts.longFlags[name] && !hasValue:
 			default:
-				return nil
+				return nil, true
 			}
 			continue
 		}
@@ -619,18 +695,35 @@ func optionDestinations(words []argvWord, opts commandOptionSet, curlURL bool) [
 			c := cluster[i]
 			switch {
 			case opts.shortArgs[c] || opts.shortData[c]:
+				indeterminate = indeterminate || connectionAffectingOption("", c, curlURL)
 				consume = i == len(cluster)-1
 				i = len(cluster)
 			case opts.shortFlags[c]:
 			default:
-				return nil
+				return nil, true
 			}
 		}
 	}
 	if consume || consumeDestination {
-		return nil
+		return nil, true
 	}
-	return destinations
+	return destinations, indeterminate
+}
+
+func connectionAffectingOption(long string, short byte, curl bool) bool {
+	if curl {
+		if short == 'x' || short == 'K' {
+			return true
+		}
+		switch long {
+		case "config", "proxy", "preproxy", "socks4", "socks4a", "socks5", "socks5-hostname",
+			"connect-to", "resolve", "interface", "unix-socket", "abstract-unix-socket", "dns-servers":
+			return true
+		}
+		return false
+	}
+	return short == 'B' || short == 'e' || short == 'i' ||
+		long == "base" || long == "execute" || long == "bind-address" || long == "input-file"
 }
 
 func targetArgumentLocation(input []byte, t TargetRequest) string {
@@ -649,7 +742,8 @@ func targetArgumentLocation(input []byte, t TargetRequest) string {
 			}
 			sort.Strings(keys)
 			for _, k := range keys {
-				walk(x[k], path+"."+k)
+				quoted := strconv.Quote(k)
+				walk(x[k], path+"."+quoted[1:len(quoted)-1])
 			}
 		case []any:
 			for n, item := range x {
