@@ -146,7 +146,7 @@ func TestKnowledgeBoundsLongIdentifiersAndFiltersGraphKind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(centered.Nodes) != 2 || len(centered.Edges) != 1 || centered.Edges[0].Relation != "has_weakness" {
+	if len(centered.Nodes) != 2 || len(centered.Edges) != 1 || centered.Edges[0].Source != "cve:CVE-2025-99999" || centered.Edges[0].Target != "cwe:CWE-79" {
 		t.Fatalf("centered CWE graph should show only its CVE relationships, not other CWEs: %#v", centered)
 	}
 }
