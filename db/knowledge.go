@@ -1084,14 +1084,36 @@ func (s *KnowledgeStore) PutDocument(ctx context.Context, generation string, doc
 			return err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `WITH detached AS (
-		DELETE FROM knowledge_entity_documents WHERE document_id=$1
-		RETURNING source_name,generation,kind,entity_key
-	) DELETE FROM knowledge_entities e USING detached d
-	WHERE e.source_name=d.source_name AND e.generation=d.generation AND e.kind=d.kind AND e.entity_key=d.entity_key
-	AND NOT EXISTS (SELECT 1 FROM knowledge_entity_documents ed WHERE ed.source_name=e.source_name AND ed.generation=e.generation
-		AND ed.kind=e.kind AND ed.entity_key=e.entity_key)`, documentID); err != nil {
+	detachedRows, err := tx.QueryContext(ctx, `DELETE FROM knowledge_entity_documents WHERE document_id=$1
+		RETURNING source_name,generation,kind,entity_key`, documentID)
+	if err != nil {
 		return err
+	}
+	type detachedEntity struct{ source, generation, kind, key string }
+	var detached []detachedEntity
+	for detachedRows.Next() {
+		var item detachedEntity
+		if err := detachedRows.Scan(&item.source, &item.generation, &item.kind, &item.key); err != nil {
+			detachedRows.Close()
+			return err
+		}
+		detached = append(detached, item)
+	}
+	if err := detachedRows.Err(); err != nil {
+		detachedRows.Close()
+		return err
+	}
+	if err := detachedRows.Close(); err != nil {
+		return err
+	}
+	for _, item := range detached {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM knowledge_entities e
+			WHERE e.source_name=$1 AND e.generation=$2::uuid AND e.kind=$3 AND e.entity_key=$4
+			AND NOT EXISTS (SELECT 1 FROM knowledge_entity_documents ed
+				WHERE ed.source_name=e.source_name AND ed.generation=e.generation
+				AND ed.kind=e.kind AND ed.entity_key=e.entity_key)`, item.source, item.generation, item.kind, item.key); err != nil {
+			return err
+		}
 	}
 	for _, chunk := range chunks {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO knowledge_chunks(document_id,ordinal,body) VALUES($1,$2,$3)`, documentID, chunk.Ordinal, chunk.Text); err != nil {
