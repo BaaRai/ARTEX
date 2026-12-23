@@ -263,6 +263,25 @@ func TestChatBridgeRunnerStopsSessionsOnExit(t *testing.T) {
 	}
 }
 
+func TestSecretsChangedTrimsWhitespace(t *testing.T) {
+	tr := &fakeBridgeTransport{}
+	if secretsChanged(tr, map[string]any{"bot_token": " token "}, map[string]any{"bot_token": "token"}) {
+		t.Fatal("a whitespace-only token edit reset the cursor")
+	}
+	if !secretsChanged(tr, map[string]any{"bot_token": "old"}, map[string]any{"bot_token": "new"}) {
+		t.Fatal("a real token change did not reset the cursor")
+	}
+}
+
+func TestChatBridgeConnectionTrimsSecrets(t *testing.T) {
+	tr := &fakeBridgeTransport{}
+	before := chatBridgeConnection(tr, map[string]any{"bot_token": " token "})
+	after := chatBridgeConnection(tr, map[string]any{"bot_token": "token"})
+	if before != after {
+		t.Fatal("a whitespace-only token edit changed the connection identity")
+	}
+}
+
 func TestChatBridgeRunnerBackoff(t *testing.T) {
 	pg := bridgeTestDB(t)
 	ctx := context.Background()

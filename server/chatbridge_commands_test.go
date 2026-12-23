@@ -200,7 +200,8 @@ func TestChatBridgeRelayAnswer(t *testing.T) {
 	if _, err := s.m.PG().UpsertTaskCredential(tid, db.TaskCredentialInput{Domain: "app.example", Username: "admin", Password: "Correct-Horse-9", Source: "user"}); err != nil {
 		t.Fatal(err)
 	}
-	req := chatbridge.Request{Kind: fakeBridgeKind, ChatID: "100", ChatType: chatbridge.ChatTypePrivate, UserID: "7"}
+	connection := chatBridgeConnection(fake, map[string]any{"bot_token": "x"})
+	req := chatbridge.Request{Kind: fakeBridgeKind, ChatID: "100", ChatType: chatbridge.ChatTypePrivate, UserID: "7", Connection: connection}
 
 	answer := "Logged in as admin with Correct-Horse-9.\n```http\nGET /admin HTTP/1.1\nCookie: sid=abcdef123456\n```\nNext I will map the admin panel."
 
@@ -248,7 +249,7 @@ func TestChatBridgeRelayAnswer(t *testing.T) {
 	}
 
 	// In a group, the user who asked must still be allowed too.
-	group := chatbridge.Request{Kind: fakeBridgeKind, ChatID: "-100", ChatType: "supergroup", UserID: "7"}
+	group := chatbridge.Request{Kind: fakeBridgeKind, ChatID: "-100", ChatType: "supergroup", UserID: "7", Connection: connection}
 	save := func(users ...string) {
 		t.Helper()
 		if _, err := s.m.PG().SaveChatBridge(context.Background(), &db.ChatBridge{Kind: fakeBridgeKind, Enabled: true, Config: json.RawMessage(`{"bot_token":"x"}`), AllowedChats: []string{"-100"}, AllowedUsers: users}, false); err != nil {
@@ -266,5 +267,20 @@ func TestChatBridgeRelayAnswer(t *testing.T) {
 	s.bridgeRelayAnswer(group, task.ID, "group answer", nil)
 	if len(fake.sent) != 0 {
 		t.Fatalf("an answer reached a group whose asker lost access: %q", fake.sent)
+	}
+
+	// A relay replacement must not receive an answer that was started through
+	// the previous connection, even if the chat is still allowed.
+	if _, err := s.m.PG().SaveChatBridge(context.Background(), &db.ChatBridge{
+		Kind: fakeBridgeKind, Enabled: true,
+		Config:       json.RawMessage(`{"bot_token":"x","base_url":"https://relay.example"}`),
+		AllowedChats: []string{"100"},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	fake.sent = nil
+	s.bridgeRelayAnswer(req, task.ID, "late answer", nil)
+	if len(fake.sent) != 0 {
+		t.Fatalf("an answer crossed a connection replacement: %q", fake.sent)
 	}
 }

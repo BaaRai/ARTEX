@@ -254,6 +254,7 @@ func stopDiscordSessions(t *testing.T) {
 			sessions = append(sessions, s)
 			delete(discordSessions.sessions, k)
 		}
+		discordSessions.blocked = false
 		discordSessions.mu.Unlock()
 		for _, s := range sessions {
 			s.cancel()
@@ -301,8 +302,12 @@ func TestDiscordValidateRequiresHTTPS(t *testing.T) {
 		t.Fatalf("plain http base_url: err = %v, want an https error", err)
 	}
 	t.Setenv(notify.AllowLocalTargetsEnv, "1")
+	if err := tr.Validate(cfg); err == nil {
+		t.Fatal("remote plain http base_url accepted with the local opt-in")
+	}
+	cfg["base_url"] = "http://127.0.0.1:8080"
 	if err := tr.Validate(cfg); err != nil {
-		t.Fatalf("plain http with the local opt-in: %v", err)
+		t.Fatalf("loopback http with the local opt-in: %v", err)
 	}
 }
 
@@ -315,6 +320,31 @@ func TestDiscordIdentity(t *testing.T) {
 	}
 	if me.ID != "42" || me.UserName != "artex-bot" || me.Name != "ARTEX Bot" {
 		t.Fatalf("identity = %+v", me)
+	}
+}
+
+func TestDiscordIdentityRedactsToken(t *testing.T) {
+	t.Setenv(notify.AllowLocalTargetsEnv, "1")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSONTest(w, map[string]any{
+			"id":          "42",
+			"username":    "bot-" + testDiscordToken,
+			"global_name": "name-" + testDiscordToken,
+		})
+	}))
+	t.Cleanup(srv.Close)
+	tr := discordTransport{}
+	me, err := tr.Identity(context.Background(), map[string]any{"bot_token": testDiscordToken, "base_url": srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for field, value := range map[string]string{"id": me.ID, "username": me.UserName, "name": me.Name} {
+		if strings.Contains(value, testDiscordToken) {
+			t.Fatalf("identity %s echoed the token: %q", field, value)
+		}
+	}
+	if !strings.Contains(me.UserName, "[redacted]") || !strings.Contains(me.Name, "[redacted]") {
+		t.Fatalf("identity did not redact the token: %+v", me)
 	}
 }
 
@@ -552,6 +582,34 @@ func TestDiscordQueueProtectsAcknowledgedPresses(t *testing.T) {
 			t.Fatal("an ordinary message displaced a press in a full press queue")
 		}
 	}
+	if onlyPresses.tryReserveCallback() {
+		t.Fatal("a full press queue admitted another acknowledged press")
+	}
+	if len(onlyPresses.events) != discordEventBuffer {
+		t.Fatalf("full press queue length changed to %d", len(onlyPresses.events))
+	}
+
+	// A reservation makes room by dropping ordinary traffic, then keeps the
+	// slot until the acknowledged press is enqueued.
+	reserved := newDiscordSession("token", "base")
+	for i := 0; i < discordEventBuffer-1; i++ {
+		reserved.enqueue(Update{ChatID: "approval", CallbackID: "press"})
+	}
+	reserved.enqueue(Update{ChatID: "spam"})
+	if !reserved.tryReserveCallback() {
+		t.Fatal("could not reserve a slot by dropping ordinary traffic")
+	}
+	reserved.enqueue(Update{ChatID: "other"})
+	if len(reserved.events) != discordEventBuffer-1 {
+		t.Fatalf("ordinary traffic consumed a reserved slot: %d events", len(reserved.events))
+	}
+	reserved.enqueueReserved(Update{ChatID: "approval", CallbackID: "new-press"})
+	if len(reserved.events) != discordEventBuffer {
+		t.Fatalf("reserved press was not enqueued: %d events", len(reserved.events))
+	}
+	if last := reserved.events[len(reserved.events)-1]; last.CallbackID != "new-press" {
+		t.Fatalf("last event = %+v, want the reserved press", last)
+	}
 }
 
 func TestDiscordResumeFallbackAfterBoundedFailures(t *testing.T) {
@@ -636,6 +694,26 @@ func TestDiscordSessionStopAll(t *testing.T) {
 	defer s.mu.Unlock()
 	if len(s.events) != 0 || len(s.pending) != 0 {
 		t.Fatalf("stopped session retained work: events=%d pending=%d", len(s.events), len(s.pending))
+	}
+}
+
+func TestDiscordSessionStopBlocksUntilPrepare(t *testing.T) {
+	m := &discordSessionManager{sessions: map[string]*discordSession{}}
+	cfg := map[string]any{"bot_token": "token", "base_url": "https://discord.example/api/v10"}
+	m.stopAll()
+	if s := m.get(cfg); s != nil {
+		t.Fatal("a stale poll created a gateway session while the bridge was off")
+	}
+	m.prepare(cfg)
+	s := m.get(cfg)
+	if s == nil {
+		t.Fatal("prepare did not allow a gateway session for an enabled bridge")
+	}
+	m.stopAll()
+	select {
+	case <-s.ctx.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("gateway session did not stop")
 	}
 }
 
@@ -850,6 +928,9 @@ func TestNormalizeDiscordGatewayURL(t *testing.T) {
 	t.Setenv(notify.AllowLocalTargetsEnv, "1")
 	if _, err := normalizeDiscordGatewayURL("ws://127.0.0.1:8080/gateway"); err != nil {
 		t.Fatalf("local gateway with the opt-in: %v", err)
+	}
+	if _, err := normalizeDiscordGatewayURL("ws://gateway.example.com/gateway"); err == nil {
+		t.Fatal("remote plaintext gateway accepted with the local opt-in")
 	}
 }
 

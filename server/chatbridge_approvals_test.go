@@ -321,6 +321,44 @@ func TestChatBridgeApprovalCleanupAfterConnectionChange(t *testing.T) {
 	if _, edited := fake.edits[thirdMsg.messageID]; edited {
 		t.Fatal("cleanup sent the old approval text to a chat that is no longer allowed")
 	}
+
+	// A press that arrives through the old connection after a replacement
+	// must not spend its button under the new configuration.
+	if _, err := pg.SaveChatBridge(ctx, &db.ChatBridge{
+		Kind: fakeBridgeKind, Enabled: true,
+		Config:       json.RawMessage(`{"bot_token":"x","base_url":"https://new.example"}`),
+		AllowedChats: []string{"100"},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	fourth := newPending()
+	s.chatBridgeApprovalTick(ctx, fakeBridgeKind)
+	if len(fake.buttons) != 4 {
+		t.Fatalf("pushes = %d, want 4", len(fake.buttons))
+	}
+	fourthMsg := fake.buttons[3]
+	oldConnection := chatBridgeConnection(fake, map[string]any{"bot_token": "x", "base_url": "https://new.example"})
+	if _, err := pg.SaveChatBridge(ctx, &db.ChatBridge{
+		Kind: fakeBridgeKind, Enabled: true,
+		Config:       json.RawMessage(`{"bot_token":"x","base_url":"https://third.example"}`),
+		AllowedChats: []string{"100"},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	reply := s.bridgeApprovalPress(ctx, chatbridge.Request{
+		Kind: fakeBridgeKind, ChatID: "100", ChatType: chatbridge.ChatTypePrivate, UserID: "7",
+		Args: fourthMsg.rows[0][0].Data, MessageID: fourthMsg.messageID, Connection: oldConnection,
+	})
+	if !strings.Contains(reply.Toast, "no longer works") {
+		t.Fatalf("press through the old connection = %+v", reply)
+	}
+	if p, _ := pg.GetInterceptPending(fourth); p == nil || p.Status != "pending" {
+		t.Fatalf("old-connection press changed the request: %+v", p)
+	}
+	s.chatBridgeApprovalTick(ctx, fakeBridgeKind)
+	if _, edited := fake.edits[fourthMsg.messageID]; edited {
+		t.Fatal("cleanup sent the old approval text to the replacement connection")
+	}
 }
 
 func TestChatBridgeApprovalLoopsAreIndependent(t *testing.T) {

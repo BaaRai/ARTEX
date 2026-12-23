@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -103,6 +104,10 @@ func chatBridgeConnection(tr chatbridge.Transport, cfg map[string]any) string {
 	}{{"destination", tr.DestinationKeys()}, {"secret", tr.SecretKeys()}} {
 		for _, key := range group.keys {
 			value, _ := cfg[key].(string)
+			// cfgString trims values when the transport uses them, so the
+			// fingerprint must do the same. A whitespace-only secret edit
+			// keeps the session and cursor; it must keep approvals too.
+			value = strings.TrimSpace(value)
 			fmt.Fprintf(h, "%s:%d:%s=%d:%s\n", group.name, len(key), key, len(value), value)
 		}
 	}
@@ -154,7 +159,7 @@ func (s *Server) pushChatBridgeApprovals(ctx context.Context, kind string, tr ch
 
 func (s *Server) closeChatBridgeApprovals(ctx context.Context, kind string, tr chatbridge.Transport, cfg map[string]any, b *db.ChatBridge, connection string) {
 	tag := chatBridgeLogTag(kind)
-	rows, err := s.m.PG().ChatBridgeApprovalsToClose(ctx, kind, chatBridgeApprovalBatch)
+	rows, err := s.m.PG().ChatBridgeApprovalsToClose(ctx, kind, connection, chatBridgeApprovalBatch)
 	if err != nil {
 		log.Printf("%s list approval messages to close: %v", tag, err)
 		return
@@ -167,16 +172,26 @@ func (s *Server) closeChatBridgeApprovals(ctx context.Context, kind string, tr c
 		case a.PendingStatus != "pending":
 			reason, outcome = "decided", "Decided in ARTEX: "+approvalStatusWord(a.PendingStatus)+"."
 		}
-		closed, err := s.m.PG().CloseChatBridgeApproval(ctx, a.ID, reason)
-		if err != nil || !closed || outcome == "" {
-			continue // a press was first, or there is no message to edit
+		mismatch := a.Connection != "" && a.Connection != connection
+		unbound := a.Connection == "" && kind != chatbridge.KindTelegram
+		if mismatch {
+			reason = "connection-changed"
 		}
-		if a.Connection == "" || a.Connection != connection {
-			// The row predates connection tracking, or its bot/API endpoint
-			// was replaced. Do not disclose the stored message to a different
-			// destination; the closed row also makes its buttons unusable.
+		closed, err := s.m.PG().CloseChatBridgeApproval(ctx, a.ID, reason)
+		if err != nil || !closed {
+			continue // a press was first
+		}
+		if mismatch || unbound {
+			// The row's bot/API endpoint was replaced, or it cannot be
+			// proven (a non-Telegram row without a connection). Do not
+			// disclose the stored message to a different destination; the
+			// closed row also makes its buttons unusable. Telegram rows
+			// written before connection tracking keep the old cleanup.
 			log.Printf("%s approval message %s in chat %s closed without edit: connection changed", tag, a.MessageID, a.ChatID)
 			continue
+		}
+		if outcome == "" {
+			continue // there is no message to edit
 		}
 		if !slices.Contains(b.AllowedChats, a.ChatID) {
 			// The chat was removed after the push. Do not send its stored
@@ -209,8 +224,22 @@ func (s *Server) bridgeApprovalPress(ctx context.Context, req chatbridge.Request
 		log.Printf("%s refused approval press in chat %s from user %s: bridge access changed", tag, req.ChatID, req.UserID)
 		return chatbridge.CallbackReply{Toast: "This button no longer works. Decide in ARTEX."}
 	}
+	tr, ok := s.chatBridges.transport(req.Kind)
+	if !ok {
+		return chatbridge.CallbackReply{Toast: "This button no longer works. Decide in ARTEX."}
+	}
+	var currentCfg map[string]any
+	if err := json.Unmarshal(b.Config, &currentCfg); err != nil {
+		log.Printf("%s read connection for approval press in chat %s: %v", tag, req.ChatID, err)
+		return chatbridge.CallbackReply{Toast: "Could not check the button. Try again."}
+	}
+	connection := chatBridgeConnection(tr, currentCfg)
+	if req.Connection != "" && req.Connection != connection {
+		log.Printf("%s refused approval press in chat %s from user %s: connection changed", tag, req.ChatID, req.UserID)
+		return chatbridge.CallbackReply{Toast: "This button no longer works. Decide in ARTEX."}
+	}
 	by := bridgeApprover(req)
-	a, err := s.m.PG().UseChatBridgeApproval(ctx, req.Kind, req.ChatID, req.MessageID, approvalNonceHash(nonce), by, b.ConfigVersion)
+	a, err := s.m.PG().UseChatBridgeApproval(ctx, req.Kind, req.ChatID, req.MessageID, approvalNonceHash(nonce), by, b.ConfigVersion, connection, req.Kind == chatbridge.KindTelegram)
 	if err != nil {
 		log.Printf("%s check approval button in chat %s: %v", tag, req.ChatID, err)
 		return chatbridge.CallbackReply{Toast: "Could not check the button. Try again."}

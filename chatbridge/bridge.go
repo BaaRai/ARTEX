@@ -53,6 +53,10 @@ type Update struct {
 	CallbackID   string
 	CallbackData string
 	MessageID    string
+	// Connection is the fingerprint of the bot and API endpoint that received
+	// this update. The server fills it before dispatch; it keeps deferred
+	// replies and button presses on the connection they arrived through.
+	Connection string
 }
 
 // Button is one button under a message. Data comes back in the update of a

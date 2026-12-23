@@ -173,6 +173,17 @@ func (s *Server) chatBridgeSave(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	if kind == chatbridge.KindDiscord {
+		// The save is the activation boundary. Stop a disabled bridge now,
+		// even if the runner is busy and would only observe a later On save.
+		// A changed token or API address also stops the old intake before the
+		// runner verifies the replacement.
+		if enabled {
+			chatbridge.PrepareDiscordSession(cfg)
+		} else {
+			chatbridge.StopDiscordSessions()
+		}
+	}
 	s.chatBridges.Reload(kind)
 	writeJSON(w, 200, s.chatBridgeDTO(kind, saved))
 }
@@ -224,7 +235,10 @@ func cfgHas(cfg map[string]any, keys []string) bool {
 
 func secretsChanged(tr chatbridge.Transport, before, after map[string]any) bool {
 	for _, k := range tr.SecretKeys() {
-		if fmt.Sprint(before[k]) != fmt.Sprint(after[k]) {
+		// Secret fields are trimmed when used (chatbridge cfgString), so a
+		// whitespace-only edit is not a new credential and must not reset the
+		// update cursor.
+		if strings.TrimSpace(fmt.Sprint(before[k])) != strings.TrimSpace(fmt.Sprint(after[k])) {
 			return true
 		}
 	}

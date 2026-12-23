@@ -277,8 +277,8 @@ func (r *chatBridgeRunner) step(ctx context.Context, kind string) time.Duration 
 		if ctx.Err() != nil {
 			return 0
 		}
-		if errors.Is(err, context.Canceled) {
-			return 0 // Reload interrupted the poll: re-read the row at once
+		if errors.Is(err, context.Canceled) || errors.Is(err, chatbridge.ErrDiscordSessionBlocked) {
+			return 0 // Reload or a disable won the race: re-read the row at once
 		}
 		var ra *chatbridge.RetryAfterError
 		if errors.As(err, &ra) {
@@ -299,6 +299,12 @@ func (r *chatBridgeRunner) step(ctx context.Context, kind string) time.Duration 
 		// pause costs nothing there; it keeps a self-hosted Bot API that
 		// ignores the timeout from spinning the loop.
 		return chatBridgeEmptyPollWait
+	}
+	// Bind every update to the connection that received it. Deferred answers
+	// and button presses must not follow a later relay or bot replacement.
+	connection := chatBridgeConnection(tr, cfg)
+	for i := range updates {
+		updates[i].Connection = connection
 	}
 
 	next := b.PollOffset
@@ -406,13 +412,25 @@ func stillAllowed(b *db.ChatBridge, req chatbridge.Request) bool {
 // asked lost access in the meantime, the answer is dropped with
 // errChatBridgeGone.
 func (r *chatBridgeRunner) Deliver(ctx context.Context, req chatbridge.Request, text string) error {
+	return r.deliver(ctx, req, func(bool) string { return text })
+}
+
+// deliver sends a deferred answer through the same connection and allowlist
+// snapshot that authorize it. build receives the snapshot's excerpt setting,
+// so a save cannot pair text prepared under one setting with a destination
+// chosen under another.
+func (r *chatBridgeRunner) deliver(ctx context.Context, req chatbridge.Request, build func(shareText bool) string) error {
 	tr, cfg, b, err := r.openBridge(ctx, req.Kind)
 	if err != nil {
 		return err
 	}
+	if req.Connection == "" || req.Connection != chatBridgeConnection(tr, cfg) {
+		return errChatBridgeGone
+	}
 	if !stillAllowed(b, req) {
 		return errChatBridgeGone
 	}
+	text := build(b.ShareText)
 	sendCtx, cancel := context.WithTimeout(ctx, chatBridgeSendWait)
 	defer cancel()
 	return tr.Send(sendCtx, cfg, req.ChatID, text)

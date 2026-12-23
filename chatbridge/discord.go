@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -87,8 +88,13 @@ func (discordTransport) Validate(cfg map[string]any) error {
 		if err := notify.ValidateEndpointURL(base); err != nil {
 			return fmt.Errorf("invalid API URL: %w", err)
 		}
-		if u, err := url.Parse(base); err == nil && strings.EqualFold(u.Scheme, "http") && !notify.AllowLocalTargets() {
-			return fmt.Errorf("the API URL must use https (http is allowed only with %s=1, for a local test server)", notify.AllowLocalTargetsEnv)
+		if u, err := url.Parse(base); err == nil && strings.EqualFold(u.Scheme, "http") {
+			if !notify.AllowLocalTargets() {
+				return fmt.Errorf("the API URL must use https (http is allowed only with %s=1, for a local test server)", notify.AllowLocalTargetsEnv)
+			}
+			if !isLoopbackHost(u.Hostname()) {
+				return errors.New("the API URL must use https unless it targets a loopback test server")
+			}
 		}
 	}
 	return nil
@@ -116,6 +122,14 @@ func discordBaseURL(cfg map[string]any) string {
 	return base
 }
 
+// isLoopbackHost reports whether host is a literal loopback address.
+// Plaintext HTTP/WebSocket is only acceptable to a test server on this
+// machine, never to a remote relay or a name that could resolve elsewhere.
+func isLoopbackHost(host string) bool {
+	addr, err := netip.ParseAddr(strings.TrimSpace(host))
+	return err == nil && addr.IsLoopback()
+}
+
 type discordUser struct {
 	ID         string `json:"id"`
 	Username   string `json:"username"`
@@ -132,7 +146,15 @@ func (t discordTransport) Identity(ctx context.Context, cfg map[string]any) (Ide
 	if name == "" {
 		name = me.Username
 	}
-	return Identity{ID: me.ID, UserName: me.Username, Name: name}, nil
+	// A custom relay is authorized to receive the token, but its successful
+	// responses are displayed in status and logs. Do not let it echo the
+	// credential into those diagnostics.
+	token := cfgString(cfg, "bot_token")
+	return Identity{
+		ID:       redactDiscordSecrets(me.ID, token),
+		UserName: redactDiscordSecrets(me.Username, token),
+		Name:     redactDiscordSecrets(name, token),
+	}, nil
 }
 
 // Poll waits for events from the gateway connection of this bot. The offset is
@@ -143,7 +165,11 @@ func (t discordTransport) Poll(ctx context.Context, cfg map[string]any, offset i
 	if err := t.Validate(cfg); err != nil {
 		return nil, err
 	}
-	return discordSessions.get(cfg).poll(ctx, offset)
+	s := discordSessions.get(cfg)
+	if s == nil {
+		return nil, ErrDiscordSessionBlocked
+	}
+	return s.poll(ctx, offset)
 }
 
 func (t discordTransport) Send(ctx context.Context, cfg map[string]any, chatID, text string) error {

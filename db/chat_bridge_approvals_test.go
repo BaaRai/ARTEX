@@ -70,7 +70,7 @@ func TestChatBridgeApprovalLifecycle(t *testing.T) {
 		t.Fatalf("still to push after create: %+v", got)
 	}
 	// Before the message id is known, a press cannot count.
-	if a, err := d.UseChatBridgeApproval(ctx, kind, "100", "", "hash-1", "u", br.ConfigVersion); err != nil || a != nil {
+	if a, err := d.UseChatBridgeApproval(ctx, kind, "100", "", "hash-1", "u", br.ConfigVersion, "", false); err != nil || a != nil {
 		t.Fatalf("press before send = %+v %v", a, err)
 	}
 	if err := d.SetChatBridgeApprovalMessage(ctx, id, "555"); err != nil {
@@ -80,16 +80,16 @@ func TestChatBridgeApprovalLifecycle(t *testing.T) {
 	// A press from another chat, on another message or with another nonce
 	// does not count.
 	for _, c := range []struct{ chat, msg, hash string }{{"200", "555", "hash-1"}, {"100", "556", "hash-1"}, {"100", "555", "hash-x"}} {
-		if a, err := d.UseChatBridgeApproval(ctx, kind, c.chat, c.msg, c.hash, "u", br.ConfigVersion); err != nil || a != nil {
+		if a, err := d.UseChatBridgeApproval(ctx, kind, c.chat, c.msg, c.hash, "u", br.ConfigVersion, "", false); err != nil || a != nil {
 			t.Fatalf("press %+v = %+v %v", c, a, err)
 		}
 	}
 	// The right press counts once.
-	a, err := d.UseChatBridgeApproval(ctx, kind, "100", "555", "hash-1", "telegram user 7", br.ConfigVersion)
+	a, err := d.UseChatBridgeApproval(ctx, kind, "100", "555", "hash-1", "telegram user 7", br.ConfigVersion, "", false)
 	if err != nil || a == nil || a.PendingID != pending || a.MessageText != "Approval needed" {
 		t.Fatalf("press = %+v %v", a, err)
 	}
-	if a, err := d.UseChatBridgeApproval(ctx, kind, "100", "555", "hash-1", "telegram user 7", br.ConfigVersion); err != nil || a != nil {
+	if a, err := d.UseChatBridgeApproval(ctx, kind, "100", "555", "hash-1", "telegram user 7", br.ConfigVersion, "", false); err != nil || a != nil {
 		t.Fatalf("second press = %+v %v", a, err)
 	}
 	// A used push is not closed again.
@@ -139,12 +139,12 @@ func TestChatBridgeApprovalsToClose(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := d.ChatBridgeApprovalsToClose(ctx, kind, 10)
+	got, err := d.ChatBridgeApprovalsToClose(ctx, kind, "", 10)
 	if err != nil || len(got) != 2 || got[0].ID != decidedRow || got[0].PendingStatus != "allowed" || got[1].ID != expiredRow || got[1].PendingStatus != "pending" {
 		t.Fatalf("to close = %+v %v", got, err)
 	}
 	// An expired nonce no longer counts.
-	if a, err := d.UseChatBridgeApproval(ctx, kind, "100", "mh-expired", "h-expired", "u", br.ConfigVersion); err != nil || a != nil {
+	if a, err := d.UseChatBridgeApproval(ctx, kind, "100", "mh-expired", "h-expired", "u", br.ConfigVersion, "", false); err != nil || a != nil {
 		t.Fatalf("expired press = %+v %v", a, err)
 	}
 	for _, a := range got {
@@ -152,8 +152,85 @@ func TestChatBridgeApprovalsToClose(t *testing.T) {
 			t.Fatalf("close %d = %v %v", a.ID, ok, err)
 		}
 	}
-	if got, _ := d.ChatBridgeApprovalsToClose(ctx, kind, 10); len(got) != 0 {
+	if got, _ := d.ChatBridgeApprovalsToClose(ctx, kind, "", 10); len(got) != 0 {
 		t.Fatalf("after close: %+v", got)
+	}
+}
+
+func TestChatBridgeApprovalConnection(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	ctx := context.Background()
+	const kind = "t-bridge-approval-connection"
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM chat_bridges WHERE kind=$1`, kind) })
+	br, err := d.SaveChatBridge(ctx, &ChatBridge{Kind: kind, Enabled: true, AllowedChats: []string{"100"}}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newPending := func() int64 {
+		t.Helper()
+		id, err := d.CreateInterceptPending(0, 0, "", "worker-1", "bash", []byte(`{}`), "ask")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM intercept_pending WHERE id=$1`, id) })
+		return id
+	}
+	push := func(pending int64, hash, connection string) int64 {
+		t.Helper()
+		id, _, err := d.CreateChatBridgeApproval(ctx, kind, "100", pending, hash, "text", connection, time.Now().Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.SetChatBridgeApprovalMessage(ctx, id, "m-"+hash); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+
+	oldPending := newPending()
+	oldID := push(oldPending, "old", "old-connection")
+	if a, err := d.UseChatBridgeApproval(ctx, kind, "100", "m-old", "old", "u", br.ConfigVersion, "new-connection", false); err != nil || a != nil {
+		t.Fatalf("press through a replacement connection = %+v %v", a, err)
+	}
+	var open bool
+	if err := d.QueryRow(`SELECT closed_at IS NULL FROM chat_bridge_approvals WHERE id=$1`, oldID).Scan(&open); err != nil || !open {
+		t.Fatalf("mismatched press closed the row: open=%v err=%v", open, err)
+	}
+	if a, err := d.UseChatBridgeApproval(ctx, kind, "100", "m-old", "old", "u", br.ConfigVersion, "old-connection", false); err != nil || a == nil {
+		t.Fatalf("press on the original connection = %+v %v", a, err)
+	}
+
+	legacyPending := newPending()
+	legacyID := push(legacyPending, "legacy", "")
+	if a, err := d.UseChatBridgeApproval(ctx, kind, "100", "m-legacy", "legacy", "u", br.ConfigVersion, "current", false); err != nil || a != nil {
+		t.Fatalf("legacy row without the legacy allowance = %+v %v", a, err)
+	}
+	if a, err := d.UseChatBridgeApproval(ctx, kind, "100", "m-legacy", "legacy", "u", br.ConfigVersion, "current", true); err != nil || a == nil {
+		t.Fatalf("legacy row with the legacy allowance = %+v %v", a, err)
+	}
+	_ = legacyID
+
+	mismatchPending := newPending()
+	mismatchID := push(mismatchPending, "mismatch", "old-connection")
+	currentPending := newPending()
+	push(currentPending, "current", "current-connection")
+	rows, err := d.ChatBridgeApprovalsToClose(ctx, kind, "current-connection", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, a := range rows {
+		found = found || a.ID == mismatchID
+		if a.ID == mismatchID && a.Connection != "old-connection" {
+			t.Fatalf("mismatched row connection = %q", a.Connection)
+		}
+	}
+	if !found {
+		t.Fatal("a replaced connection was not selected for closure")
 	}
 }
 
@@ -193,14 +270,14 @@ func TestChatBridgeApprovalStaleConfig(t *testing.T) {
 	if next.ConfigVersion == br.ConfigVersion {
 		t.Fatalf("config version did not change: %d", next.ConfigVersion)
 	}
-	if a, err := d.UseChatBridgeApproval(ctx, kind, "-100", "m-stale", "hash-stale", "7", br.ConfigVersion); err != nil || a != nil {
+	if a, err := d.UseChatBridgeApproval(ctx, kind, "-100", "m-stale", "hash-stale", "7", br.ConfigVersion, "", false); err != nil || a != nil {
 		t.Fatalf("stale press = %+v %v", a, err)
 	}
 	var open bool
 	if err := d.QueryRow(`SELECT closed_at IS NULL FROM chat_bridge_approvals WHERE id=$1`, id).Scan(&open); err != nil || !open {
 		t.Fatalf("button after stale press: open=%v err=%v", open, err)
 	}
-	if a, err := d.UseChatBridgeApproval(ctx, kind, "-100", "m-stale", "hash-stale", "7", next.ConfigVersion); err != nil || a == nil {
+	if a, err := d.UseChatBridgeApproval(ctx, kind, "-100", "m-stale", "hash-stale", "7", next.ConfigVersion, "", false); err != nil || a == nil {
 		t.Fatalf("current press = %+v %v", a, err)
 	}
 }

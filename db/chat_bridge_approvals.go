@@ -111,11 +111,14 @@ func (d *DB) SetChatBridgeApprovalMessage(ctx context.Context, id int64, message
 // UseChatBridgeApproval spends the nonce of a button press. It succeeds once,
 // for the chat and message the buttons were sent to, before they expire, and
 // closes the buttons in the same statement. It returns nil when the press
-// does not count: unknown nonce, another chat or message, expired, used, or
-// the bridge's configuration changed (config_version) or was disabled since
-// the caller read it, so a member removed after the dispatch snapshot cannot
-// spend a button with stale access.
-func (d *DB) UseChatBridgeApproval(ctx context.Context, kind, chatID, messageID, nonceHash, by string, configVersion int64) (*ChatBridgeApproval, error) {
+// does not count: unknown nonce, another chat or message, expired, used, a
+// different transport connection, or a bridge whose configuration changed
+// (config_version) or was disabled since the caller read it.
+//
+// allowLegacy permits rows written before connection tracking (empty
+// connection) to be spent. The server sets it only for Telegram, whose rows
+// predate the column; Discord rows always carry a connection.
+func (d *DB) UseChatBridgeApproval(ctx context.Context, kind, chatID, messageID, nonceHash, by string, configVersion int64, connection string, allowLegacy bool) (*ChatBridgeApproval, error) {
 	var a ChatBridgeApproval
 	err := d.QueryRowContext(ctx, `
 UPDATE chat_bridge_approvals a SET closed_at=NOW(), closed_by=$5
@@ -123,8 +126,9 @@ FROM chat_bridges b
 WHERE a.kind=$1 AND b.kind=a.kind AND b.config_version=$6 AND b.enabled
   AND a.chat_id=$2 AND a.message_id=$3 AND a.message_id<>'' AND a.nonce_hash=$4
   AND a.closed_at IS NULL AND a.expires_at > NOW()
+  AND (a.connection = $7 OR ($8 AND a.connection = ''))
 RETURNING a.id, a.kind, a.chat_id, a.pending_id, a.message_id, a.message_text, a.expires_at`,
-		kind, chatID, messageID, nonceHash, by, configVersion).Scan(&a.ID, &a.Kind, &a.ChatID, &a.PendingID, &a.MessageID, &a.MessageText, &a.ExpiresAt)
+		kind, chatID, messageID, nonceHash, by, configVersion, connection, allowLegacy).Scan(&a.ID, &a.Kind, &a.ChatID, &a.PendingID, &a.MessageID, &a.MessageText, &a.ExpiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -136,17 +140,20 @@ RETURNING a.id, a.kind, a.chat_id, a.pending_id, a.message_id, a.message_text, a
 
 // ChatBridgeApprovalsToClose lists open pushes whose buttons should stop
 // working: the request was decided elsewhere (in ARTEX, by a rule timeout or
-// in another chat), the buttons expired, or the send never completed.
-func (d *DB) ChatBridgeApprovalsToClose(ctx context.Context, kind string, limit int) ([]ChatBridgeApproval, error) {
+// in another chat), the buttons expired, the send never completed, or the
+// transport connection was replaced. The last group is closed without an
+// edit so the stored message never reaches the replacement destination.
+func (d *DB) ChatBridgeApprovalsToClose(ctx context.Context, kind, connection string, limit int) ([]ChatBridgeApproval, error) {
 	rows, err := d.QueryContext(ctx, `
 SELECT a.id, a.kind, a.chat_id, a.pending_id, a.message_id, a.message_text, a.connection, a.expires_at, p.status, COALESCE(p.decided_by,'')
 FROM chat_bridge_approvals a
 JOIN intercept_pending p ON p.id = a.pending_id
 WHERE a.kind=$1 AND a.closed_at IS NULL
   AND (p.status <> 'pending' OR a.expires_at <= NOW()
-       OR (a.message_id='' AND a.created_at < NOW() - INTERVAL '2 minutes'))
+       OR (a.message_id='' AND a.created_at < NOW() - INTERVAL '2 minutes')
+       OR (a.connection <> '' AND a.connection <> $3))
 ORDER BY a.id
-LIMIT $2`, kind, limit)
+LIMIT $2`, kind, limit, connection)
 	if err != nil {
 		return nil, err
 	}

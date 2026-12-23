@@ -159,7 +159,12 @@ receive what agents write about the target.
   the API address.
 - **Same network guard as notifications.** Calls refuse loopback and link-local addresses (including
   cloud metadata) unless `ARTEX_NOTIFY_ALLOW_LOCAL=1`, and never follow a cross-host redirect. The
-  Discord gateway URL returned by the API is checked with the same dial guard.
+  Discord gateway URL returned by the API is checked with the same dial guard. Plaintext `http://`
+  and `ws://` endpoints are accepted only for a literal loopback test server when that opt-in is set.
+- **Connection-bound delivery.** Approval buttons and deferred answers belong to the bot and API
+  connection that received the request. Replacing either closes the old buttons without sending
+  their stored text to the new destination, and a late answer is dropped instead of following the
+  replacement.
 - **No replays.** The update cursor is committed before a batch is acted on, so a crash loses a
   batch rather than running it twice. Messages older than two minutes when they reach ARTEX (for
   example a backlog queued while ARTEX was down) are dropped and logged instead of executed.

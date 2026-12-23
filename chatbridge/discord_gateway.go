@@ -23,8 +23,9 @@ import (
 const (
 	// GUILDS | GUILD_MESSAGES | DIRECT_MESSAGES | MESSAGE_CONTENT.
 	discordGatewayIntents = 1<<0 | 1<<9 | 1<<12 | 1<<15
-	// discordEventBuffer bounds the events waiting for the next Poll. A full
-	// queue drops the oldest event rather than blocking the gateway reader.
+	// discordEventBuffer bounds the events waiting for the next Poll. Ordinary
+	// messages never evict an acknowledged press; presses reserve their slot
+	// before Discord is told they were received.
 	discordEventBuffer = 500
 	// discordFatalRetry is the pause after an authentication or intent error.
 	// It is long because re-identifying with a bad token or a disabled intent
@@ -57,6 +58,7 @@ type discordSession struct {
 	err      error
 	events   []Update
 	pending  []Update
+	reserved int
 	lastID   int64
 	session  string
 	resume   string
@@ -84,9 +86,17 @@ func newDiscordSession(token, base string) *discordSession {
 type discordSessionManager struct {
 	mu       sync.Mutex
 	sessions map[string]*discordSession
+	// blocked is set by a disable or teardown. A runner that read the old
+	// enabled configuration before the save must not create a fresh Gateway
+	// while the bridge is off.
+	blocked bool
 }
 
 var discordSessions = &discordSessionManager{sessions: map[string]*discordSession{}}
+
+// ErrDiscordSessionBlocked reports that a saved disable or teardown won the
+// race with a poll that had already read the old enabled configuration.
+var ErrDiscordSessionBlocked = errors.New("discord gateway is stopped")
 
 func discordSessionKey(cfg map[string]any) string {
 	return cfgString(cfg, "bot_token") + "\x00" + discordBaseURL(cfg)
@@ -101,6 +111,9 @@ func (m *discordSessionManager) get(cfg map[string]any) *discordSession {
 	key := discordSessionKey(cfg)
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.blocked {
+		return nil
+	}
 	if s := m.sessions[key]; s != nil {
 		select {
 		case <-s.done:
@@ -126,6 +139,7 @@ func (m *discordSessionManager) prepare(cfg map[string]any) {
 	key := discordSessionKey(cfg)
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.blocked = false
 	if s := m.sessions[key]; s != nil {
 		select {
 		case <-s.done:
@@ -145,6 +159,7 @@ func (m *discordSessionManager) prepare(cfg map[string]any) {
 // endpoint changes, so an old gateway cannot keep receiving events.
 func (m *discordSessionManager) stopAll() {
 	m.mu.Lock()
+	m.blocked = true
 	sessions := make([]*discordSession, 0, len(m.sessions))
 	for k, s := range m.sessions {
 		sessions = append(sessions, s)
@@ -188,6 +203,7 @@ func (s *discordSession) stop() {
 	s.mu.Lock()
 	s.events = nil
 	s.pending = nil
+	s.reserved = 0
 	s.mu.Unlock()
 	s.cancel()
 }
@@ -219,10 +235,9 @@ func (s *discordSession) redact(text string) string {
 
 func (s *discordSession) enqueue(u Update) {
 	s.mu.Lock()
-	if len(s.events) >= discordEventBuffer {
-		// A press is acknowledged before it is queued, so ordinary traffic
-		// must never evict one. Messages may displace older messages; when
-		// the queue is all presses, only a press may displace a press.
+	if len(s.events)+s.reserved >= discordEventBuffer {
+		// Ordinary traffic must never evict a press or consume a slot
+		// reserved for one. Messages may displace older messages only.
 		drop := -1
 		for i := range s.events {
 			if s.events[i].CallbackID == "" {
@@ -230,17 +245,61 @@ func (s *discordSession) enqueue(u Update) {
 				break
 			}
 		}
-		if drop < 0 && u.CallbackID == "" {
+		if drop < 0 {
 			s.mu.Unlock()
 			return
-		}
-		if drop < 0 {
-			drop = 0
 		}
 		copy(s.events[drop:], s.events[drop+1:])
 		s.events[len(s.events)-1] = Update{}
 		s.events = s.events[:len(s.events)-1]
 	}
+	s.events = append(s.events, u)
+	s.mu.Unlock()
+	s.signal()
+}
+
+// tryReserveCallback reserves a queue slot before Discord is told that a
+// press was received. Once acknowledged, a press must not be evicted by a
+// later event, so the slot is held until the press is enqueued.
+func (s *discordSession) tryReserveCallback() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.events)+s.reserved >= discordEventBuffer {
+		drop := -1
+		for i := range s.events {
+			if s.events[i].CallbackID == "" {
+				drop = i
+				break
+			}
+		}
+		if drop < 0 {
+			return false
+		}
+		copy(s.events[drop:], s.events[drop+1:])
+		s.events[len(s.events)-1] = Update{}
+		s.events = s.events[:len(s.events)-1]
+	}
+	s.reserved++
+	return true
+}
+
+func (s *discordSession) releaseCallback() {
+	s.mu.Lock()
+	if s.reserved > 0 {
+		s.reserved--
+	}
+	s.mu.Unlock()
+}
+
+// enqueueReserved fills a slot held by tryReserveCallback. A stopped session
+// clears reservations, so a late acknowledgement cannot add work to it.
+func (s *discordSession) enqueueReserved(u Update) {
+	s.mu.Lock()
+	if s.reserved == 0 {
+		s.mu.Unlock()
+		return
+	}
+	s.reserved--
 	s.events = append(s.events, u)
 	s.mu.Unlock()
 	s.signal()
@@ -432,6 +491,9 @@ func normalizeDiscordGatewayURL(raw string) (string, error) {
 		httpScheme = "http"
 		if !notify.AllowLocalTargets() {
 			return "", fmt.Errorf("discord gateway: a ws:// gateway requires %s=1", notify.AllowLocalTargetsEnv)
+		}
+		if !isLoopbackHost(u.Hostname()) {
+			return "", fmt.Errorf("discord gateway: a ws:// gateway must target a loopback test server")
 		}
 	}
 	if err := notify.ValidateEndpointURL(httpScheme + "://" + u.Host); err != nil {
@@ -759,6 +821,9 @@ func (s *discordSession) interactionCreated(raw json.RawMessage) {
 		go s.acknowledgeAndEnqueue(u, in.ID, in.Token, in.ApplicationID)
 		return
 	}
+	// Without an application id the press cannot be acknowledged from the
+	// gateway reader. It is not acked here, so ordinary queue eviction rules
+	// apply and the runner can still answer it normally.
 	s.enqueue(u)
 }
 
@@ -766,13 +831,20 @@ func (s *discordSession) interactionCreated(raw json.RawMessage) {
 // window, then makes the press available to the server. The eventual decision
 // notice is sent later through the interaction follow-up webhook.
 func (s *discordSession) acknowledgeAndEnqueue(u Update, id, token, appID string) {
+	if !s.tryReserveCallback() {
+		// The press cannot be queued safely. Tell the user now instead of
+		// acknowledging it and silently losing the decision.
+		s.rejectInteraction(id, token, "ARTEX is busy processing other button presses. Try again in a moment.")
+		return
+	}
 	if s.acknowledgeInteraction(id, token) {
 		u.CallbackID = id + "|" + token + "|" + appID + "|" + discordDeferredMarker
 	}
 	if s.ctx.Err() != nil {
+		s.releaseCallback()
 		return
 	}
-	s.enqueue(u)
+	s.enqueueReserved(u)
 }
 
 func (s *discordSession) acknowledgeInteraction(id, token string) bool {
@@ -781,4 +853,19 @@ func (s *discordSession) acknowledgeInteraction(id, token string) bool {
 	body := map[string]any{"type": discordInteractionUpdate}
 	path := "/interactions/" + id + "/" + url.PathEscape(token) + "/callback"
 	return discordInteractionAPICall(ctx, s.base, s.token, token, "acknowledgeInteraction", http.MethodPost, path, body, nil) == nil
+}
+
+func (s *discordSession) rejectInteraction(id, token, text string) {
+	ctx, cancel := context.WithTimeout(s.ctx, discordInteractionAckWindow)
+	defer cancel()
+	body := map[string]any{
+		"type": discordInteractionReply,
+		"data": map[string]any{
+			"content":          text,
+			"flags":            discordEphemeralFlag,
+			"allowed_mentions": map[string]any{"parse": []string{}},
+		},
+	}
+	path := "/interactions/" + id + "/" + url.PathEscape(token) + "/callback"
+	_ = discordInteractionAPICall(ctx, s.base, s.token, token, "rejectInteraction", http.MethodPost, path, body, nil)
 }
