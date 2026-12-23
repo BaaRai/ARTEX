@@ -54,14 +54,23 @@ verify_without_go_overrides() {
   local expected=$1 status=0
   shift
   : > steps
-  local hostbin="$tmp/hostbin" cmd p name
+  local hostbin="$tmp/hostbin" cmd p name dir hostpath=""
   mkdir -p "$hostbin"
   for cmd in awk bash dirname env git sed xargs; do
     p=$(command -v "$cmd" 2>/dev/null) || continue
     name=${p##*/}
     ln -sf "$p" "$hostbin/$name"
+    case "$(uname -s 2>/dev/null)" in
+      MINGW*|MSYS*|CYGWIN*)
+        dir=${p%/*}
+        case ":$hostpath:" in
+          *":$dir:"*) ;;
+          *) hostpath="${hostpath:+$hostpath:}$dir" ;;
+        esac
+        ;;
+    esac
   done
-  PATH="$tmp/bin:$hostbin" env -u GO_CMD -u GOFMT_CMD \
+  PATH="$tmp/bin:$hostbin${hostpath:+:$hostpath}" env -u GO_CMD -u GOFMT_CMD \
     bash scripts/verify.sh "$@" > log 2>&1 || status=$?
   if [ "$status" -ne "$expected" ]; then
     cat log >&2
