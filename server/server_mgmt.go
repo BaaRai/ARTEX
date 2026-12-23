@@ -2408,13 +2408,14 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		// credentials for direct IAM authentication before the database's
 		// defense-in-depth storage normalization can discard them.
 		validate := agent.ConfigFrom(p.Format, p.Model, p.BaseURL, p.APIKey, p.Proxy)
+		validate = validate.WithBedrockAWSCredentials(s.bedrockAWSCredentials)
 		if _, err := validate.NewProviderWithContext(providerCtx); err != nil {
 			writeErr(w, 400, err.Error())
 			return
 		}
 	}
 	var id int64
-	if stored != nil && p.Format == "bedrock-gateway" && strings.TrimSpace(p.APIKey) == "" && sameRoute {
+	if stored != nil && strings.TrimSpace(p.APIKey) == "" && sameRoute {
 		id, err = pg.SaveProfileIfRouteUnchanged(&p, stored.Format, stored.BaseURL, stored.Proxy)
 	} else {
 		id, err = pg.SaveProfile(&p)
@@ -2428,6 +2429,8 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Even a standby edit can change the active failover chain.
+	// The save response reports a reload that misses the request deadline as
+	// "failed", so this reload stays bounded by the request.
 	writeJSON(w, 200, map[string]any{
 		"id":                      id,
 		"request_timeout_seconds": p.RequestTimeoutSeconds,
@@ -2440,7 +2443,9 @@ func (s *Server) pgReloadActiveProfile(w http.ResponseWriter, r *http.Request) {
 	if s.pg(w) == nil {
 		return
 	}
-	writeJSON(w, 200, map[string]any{"active_profile_reload": s.reapplyActiveProfile()})
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
+	defer cancel()
+	writeJSON(w, 200, map[string]any{"active_profile_reload": s.reapplyActiveProfileWithContext(ctx)})
 }
 
 // pgGetLLMRetryPolicy returns the global retry policy (per-layer counts +
@@ -2472,7 +2477,9 @@ func (s *Server) pgSaveLLMRetryPolicy(w http.ResponseWriter, r *http.Request) {
 	}
 	s.applyRetryPolicy()
 	s.invalidateProfileAgents()
-	s.reapplyActiveProfile()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
+	defer cancel()
+	s.reapplyActiveProfileWithContext(ctx)
 	writeJSON(w, 200, pg.LLMRetryPolicy())
 }
 
@@ -2502,7 +2509,9 @@ func (s *Server) pgDeleteProfile(w http.ResponseWriter, r *http.Request) {
 	s.restoreTasksAfterProfileDelete(pg)
 	// Cache invalidation also removed the active profile's shared provider entry.
 	// Reapply after task-state sync so the wake-up observes the post-delete chain.
-	s.reapplyActiveProfile()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
+	defer cancel()
+	s.reapplyActiveProfileWithContext(ctx)
 	writeJSON(w, 200, map[string]any{"deleted": id})
 }
 
@@ -2542,7 +2551,9 @@ func (s *Server) pgActivateProfile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"ok": true, "active_profile_reload": s.reapplyActiveProfile()})
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
+	defer cancel()
+	writeJSON(w, 200, map[string]any{"ok": true, "active_profile_reload": s.reapplyActiveProfileWithContext(ctx)})
 }
 
 // pgLLMPoolStatus reports the failover ("round-robin") switches, the resolved chain order
@@ -2954,6 +2965,7 @@ func (s *Server) checkModelRoute(ctx context.Context, cfg agent.Config) error {
 // Every completion provider the server builds uses it, so a stored profile the
 // guard refuses gets no request, and no key, at run time.
 func (s *Server) guardModelConfig(cfg agent.Config) agent.Config {
+	cfg = cfg.WithBedrockAWSCredentials(s.bedrockAWSCredentials)
 	guard := newModelURLGuard(s)
 	checkURL := true
 	if isDefaultOllama(cfg) {

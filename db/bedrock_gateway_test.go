@@ -106,6 +106,40 @@ func TestBedrockGatewayBlankCredentialEditRejectsChangedRoute(t *testing.T) {
 	}
 }
 
+func TestBlankAPIKeyEditRejectsConcurrentNativeBedrockConversion(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+	original := &LLMProfile{
+		Name: fmt.Sprintf("t-openai-stale-%d", time.Now().UnixNano()), Format: "openai",
+		BaseURL: "https://api.example.com/v1", Model: "test.model", APIKey: "synthetic-token",
+	}
+	id, err := d.SaveProfile(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer deleteTestProfile(t, d, id)
+	original.ID = id
+
+	native := *original
+	native.Format, native.BaseURL, native.APIKey = "bedrock", "", ""
+	if _, err := d.SaveProfile(&native); err != nil {
+		t.Fatal(err)
+	}
+
+	staleOpenAIEdit := *original
+	staleOpenAIEdit.APIKey = ""
+	if _, err := d.SaveProfileIfRouteUnchanged(&staleOpenAIEdit, original.Format, original.BaseURL, original.Proxy); !errors.Is(err, ErrLLMProfileRouteChanged) {
+		t.Fatalf("stale blank-key OpenAI edit error = %v, want route conflict", err)
+	}
+	stored, err := d.ProfileByID(id)
+	if err != nil || stored == nil || stored.Format != "bedrock" || stored.APIKey != "" {
+		t.Fatalf("stale OpenAI edit changed native profile: profile=%+v err=%v", stored, err)
+	}
+}
+
 func TestBedrockIAMProfileNeverStoresAPIKeyOrGatewayHeaders(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {

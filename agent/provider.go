@@ -32,8 +32,27 @@ import (
 	acperm "github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
+	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 )
+
+// BedrockAWSCredentials holds the process-owned AWS credential provider
+// captured during startup. It remains refreshable without restoring secrets to
+// the process environment after startup scrubbing.
+type BedrockAWSCredentials struct {
+	provider aws.CredentialsProvider
+}
+
+// LoadBedrockAWSCredentials captures the AWS SDK default credential cache
+// without resolving credentials yet. Region, profile, and shared-file settings
+// are intentionally reloaded when each Bedrock provider is built.
+func LoadBedrockAWSCredentials(ctx context.Context) (*BedrockAWSCredentials, error) {
+	cfg, err := awsconfig.LoadDefaultConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &BedrockAWSCredentials{provider: cfg.Credentials}, nil
+}
 
 // Config describes the LLM backend resolved from the environment.
 type Config struct {
@@ -117,11 +136,21 @@ type Config struct {
 	// not mistaken for model destinations by the model URL guard and AWS STS is
 	// not routed through a profile's LLM proxy.
 	awsHTTPClient *http.Client
+	// bedrockAWSCredentials is captured before the server scrubs AWS credential
+	// environment variables. The pointer keeps Config comparable.
+	bedrockAWSCredentials *BedrockAWSCredentials
 	// RedirectPolicy, when non-nil, vets each redirect that HTTP client follows.
 	// An interface rather than a func field keeps Config comparable.
 	RedirectPolicy interface {
 		CheckRedirect(req *http.Request, via []*http.Request) error
 	}
+}
+
+// WithBedrockAWSCredentials makes direct Bedrock providers use the process-owned
+// credential source captured before startup secret scrubbing.
+func (c Config) WithBedrockAWSCredentials(credentials *BedrockAWSCredentials) Config {
+	c.bedrockAWSCredentials = credentials
+	return c
 }
 
 // RetryConfig holds the retry parameters that travel with one LLM config. The
@@ -504,6 +533,9 @@ func (c Config) NewProviderWithContext(ctx context.Context) (llm.Provider, error
 		var loadOptions []func(*awsconfig.LoadOptions) error
 		if c.awsHTTPClient != nil {
 			loadOptions = append(loadOptions, awsconfig.WithHTTPClient(c.awsHTTPClient))
+		}
+		if c.bedrockAWSCredentials != nil {
+			loadOptions = append(loadOptions, awsconfig.WithCredentialsProvider(c.bedrockAWSCredentials.provider))
 		}
 		awsCfg, err := awsconfig.LoadDefaultConfig(ctx, loadOptions...)
 		if err != nil {

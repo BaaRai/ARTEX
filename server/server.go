@@ -125,7 +125,10 @@ type Server struct {
 
 	readyPG readyCache
 
-	llmReloadMu sync.Mutex // serializes configuration reads through global publication
+	llmReloadOnce sync.Once
+	llmReload     chan struct{} // one-slot admission serializes configuration reads through global publication
+
+	bedrockAWSCredentials *agent.BedrockAWSCredentials // captured before startup environment scrubbing
 
 	cfgMu     sync.Mutex
 	chatAgent *agent.ChatAgent // conversational runner for the chat page; nil w/o LLM
@@ -253,6 +256,12 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.llmHealth, s.llmHealthSync = newLLMHealthRegistry(ctx, m.pg)
 	for _, o := range opts {
 		o(s)
+	}
+	if s.scrubSecrets && hasAWSCredentialEnv() {
+		s.bedrockAWSCredentials, err = agent.LoadBedrockAWSCredentials(ctx)
+		if err != nil {
+			log.Printf("[engine] capture AWS credentials for Bedrock failed: %v", err)
+		}
 	}
 	if s.sharedBrowserOn && s.sharedBrowserHeaded && strings.TrimSpace(os.Getenv("DISPLAY")) == "" {
 		log.Fatalf("[browser] %v", errSharedBrowserHeadedNoDisplay)
@@ -631,8 +640,19 @@ func (s *Server) reloadLLM(load func() (agent.Config, bool)) (agent.Config, bool
 func (s *Server) reloadLLMWithContext(ctx context.Context, load func() (agent.Config, bool)) (agent.Config, bool, error) {
 	// Take the snapshot inside the lock. An earlier save can resume after a
 	// later one has committed, so locking only the final assignment is too late.
-	s.llmReloadMu.Lock()
-	defer s.llmReloadMu.Unlock()
+	s.llmReloadOnce.Do(func() {
+		s.llmReload = make(chan struct{}, 1)
+		s.llmReload <- struct{}{}
+	})
+	select {
+	case <-ctx.Done():
+		return agent.Config{}, false, ctx.Err()
+	case <-s.llmReload:
+	}
+	defer func() { s.llmReload <- struct{}{} }()
+	if err := ctx.Err(); err != nil {
+		return agent.Config{}, false, err
+	}
 	cfg, ok := load()
 	if !ok {
 		return cfg, false, nil
@@ -663,6 +683,9 @@ func (s *Server) reapplyActiveProfileWithContext(ctx context.Context) string {
 		return s.profileConfig(p)
 	})
 	if !ok {
+		if err != nil {
+			log.Printf("[engine] reapply active profile failed: %v", err)
+		}
 		return status
 	}
 	if err != nil {
@@ -1894,6 +1917,7 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg.Options, cfg.SessionHeaderKey = profile.Options, profile.SessionHeaderKey
+	cfg = cfg.WithBedrockAWSCredentials(s.bedrockAWSCredentials)
 	if _, err := cfg.NewProvider(); err != nil {
 		writeErr(w, 400, "provider init failed: "+err.Error())
 		return
@@ -2140,6 +2164,7 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	defer transport.CloseIdleConnections()
 	cfg.HTTPTransport = transport
 	cfg.RedirectPolicy = guard
+	cfg = cfg.WithBedrockAWSCredentials(s.bedrockAWSCredentials)
 	// Retry params do [not] go into the connection test: the test has a 30s hard timeout, and stacking the configured retry counts/long intervals on top
 	// would only turn a perfectly usable endpoint into a "timeout failure". The test asks "does this endpoint work at all"; retry pacing
 	// is a runtime concern.

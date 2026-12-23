@@ -90,6 +90,29 @@ func TestBedrockIAMSignsWithDefaultCredentialChain(t *testing.T) {
 	}
 }
 
+func TestBedrockIAMCapturedCredentialsUseFreshRegionAfterEnvironmentScrub(t *testing.T) {
+	isolateBedrockAWSCredentials(t)
+	t.Setenv("AWS_ACCESS_KEY_ID", "fixture-key")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "fixture-secret")
+	t.Setenv("AWS_SESSION_TOKEN", "fixture-session")
+
+	credentials, err := LoadBedrockAWSCredentials(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"} {
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("AWS_REGION", "us-west-2")
+
+	cfg := ConfigFrom("bedrock", "anthropic.claude-test", "https://bedrock-runtime.us-west-2.amazonaws.com", "", "").WithBedrockAWSCredentials(credentials)
+	if _, err := cfg.NewProvider(); err != nil {
+		t.Fatalf("provider could not combine captured credentials with fresh region: %v", err)
+	}
+}
+
 func TestBedrockIAMResolvesSTSRoleAndIRSA(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

@@ -15,22 +15,32 @@ import "os"
 // OTEL_EXPORTER_OTLP_TRACES_HEADERS, which usually carry the collector's
 // Authorization header, before New.
 //
-// Without that override the AWS SDK's default chain reads the AWS_* names below
-// while the store is built (LoadDefaultConfig) and keeps what it needs: the static
-// keys, or the container endpoint and token and the web-identity role and token
-// file path it fetches credentials from later. Credentials that come from a shared
-// credentials or config file, or from the instance metadata service, are not in
-// the environment: the scrub does not hide them from child processes.
-var secretEnv = []string{
+// When one of the AWS credential variables below is present, the direct
+// Bedrock provider captures only the AWS SDK credential cache before the scrub.
+// Region, profile, and shared-file settings remain outside the scrub list and
+// are reloaded for every provider build.
+var awsCredentialEnv = []string{
+	"AWS_ACCESS_KEY_ID", "AWS_ACCESS_KEY", "AWS_SECRET_ACCESS_KEY", "AWS_SECRET_KEY", "AWS_SESSION_TOKEN",
+	"AWS_CONTAINER_CREDENTIALS_FULL_URI", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_AUTHORIZATION_TOKEN", "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
+	"AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_ROLE_ARN",
+}
+
+var secretEnv = append([]string{
 	"ARTEX_PG_DSN", "ARTEX_PG_PASSWORD", "ARTEX_SECRET_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY",
 	"ARTEX_LLM_API_KEY", "ARTEX_LLM_CUSTOM_HEADERS",
 	"ARTEX_LLM_PROXY", "ARTEX_LLM_BASE_URL",
 	"ARTEX_ARCHIVE_S3_ACCESS_KEY_ID", "ARTEX_ARCHIVE_S3_SECRET_ACCESS_KEY", "ARTEX_ARCHIVE_S3_SESSION_TOKEN",
 	"ARTEX_JEPA_TOKEN",
 	"OTEL_EXPORTER_OTLP_HEADERS", "OTEL_EXPORTER_OTLP_TRACES_HEADERS",
-	"AWS_ACCESS_KEY_ID", "AWS_ACCESS_KEY", "AWS_SECRET_ACCESS_KEY", "AWS_SECRET_KEY", "AWS_SESSION_TOKEN",
-	"AWS_CONTAINER_CREDENTIALS_FULL_URI", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_AUTHORIZATION_TOKEN", "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
-	"AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_ROLE_ARN",
+}, awsCredentialEnv...)
+
+func hasAWSCredentialEnv() bool {
+	for _, name := range awsCredentialEnv {
+		if _, ok := os.LookupEnv(name); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // ScrubSecretEnv removes secretEnv from the process environment once startup has
