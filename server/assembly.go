@@ -543,8 +543,18 @@ func buildDomainReg(as *db.AssetStore) map[string]actool.CoreTool {
 	}
 	serverTS := agent.NewToolSet(nil, "")
 	serverTS.SetAssetStore(as, as.Companies())
+	return domainRegistryFromTools(serverTS.AllDomainTools())
+}
+
+func domainRegistryFromTools(tools []actool.CoreTool) map[string]actool.CoreTool {
 	reg := make(map[string]actool.CoreTool)
-	for _, t := range serverTS.AllDomainTools() {
+	for _, t := range tools {
+		// cve_lookup requires the per-run task proxy and egress policy wired by
+		// Planner and Worker. A task-less server registry cannot safely provide
+		// those settings to custom agents, so keep it out of this injection path.
+		if t.Name() == "cve_lookup" {
+			continue
+		}
 		reg[t.Name()] = t
 	}
 	return reg
