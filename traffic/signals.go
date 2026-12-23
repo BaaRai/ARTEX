@@ -165,6 +165,11 @@ func (t *Traffic) signalsWithOptions(ctx context.Context, opts SignalOptions, ta
 		}
 	}
 
+	// blobFallback records that a spilled body was scanned from its preview
+	// because its blob was unavailable; such a report is not cached, so the
+	// next scan reads the blob once it is back.
+	blobFallback := false
+
 	q := `SELECT e.id, COALESCE(e.task_id, ''), lower(e.host), e.method, COALESCE(e.url_template, ''), e.url, e.status, COALESCE(e.content_type, ''),
 COALESCE(b.req_head, ''), substr(b.req_body, 1, ?), COALESCE(b.resp_head, ''), substr(b.resp_body, 1, ?), COALESCE(b.resp_blob, '')
 FROM exchanges e
@@ -286,14 +291,17 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 		// only its preview (or, for a compressed body, a binary tag), so the
 		// prefix is read from the blob instead.
 		var decodedResp []byte
-		// If the blob cannot be opened, fall back to the inline preview so the
-		// exchange is scanned no worse than before.
+		// If the blob cannot be opened or yields nothing, fall back to the
+		// inline preview so the exchange is scanned no worse than before.
 		if !isBinarySignalMIME(mime) {
 			blobRead := false
 			if respBlob != "" {
 				decodedResp, blobRead = t.signalBlobPrefix(respBlob, respEncoding, signalMaxBodyParse)
 			}
-			if !blobRead && len(respBody) > 0 {
+			if (!blobRead || len(decodedResp) == 0) && len(respBody) > 0 {
+				if respBlob != "" {
+					blobFallback = true
+				}
 				decodedResp = decodeSignalBodyPrefix(respBody, respEncoding, signalMaxBodyParse)
 			}
 		}
@@ -383,7 +391,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 		hook()
 	}
 
-	if !timedOut {
+	if !timedOut && !blobFallback {
 		t.sigCacheMu.Lock()
 		if t.sigCacheGen == cacheGen {
 			if t.sigCache == nil {

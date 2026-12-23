@@ -94,6 +94,51 @@ func TestTrafficSignalsFallBackToPreviewWhenBlobMissing(t *testing.T) {
 	t.Errorf("no aws_access_key secret_leak signal from the inline preview with the blob missing; got %+v", rep.Signals)
 }
 
+// A report built from the preview because a blob was missing is not cached:
+// once the blob is back, the next scan reads it and finds what lies past the
+// preview.
+func TestTrafficSignalsRescanAfterBlobRestored(t *testing.T) {
+	tr, _ := openTraffic(t)
+	const aws = "AKIAIOSFODNN7RESTORE"
+	head := strings.Repeat("var a=1;\n", 2000) // past the inline preview
+	body := head + `var k="` + aws + `";` + "\n" + strings.Repeat("/* pad */\n", (maxInlineBody/10)+100)
+	if err := tr.RecordExternal(ExternalExchange{
+		Method:          "GET",
+		URL:             "https://restore.example.test/static/app.js",
+		Status:          200,
+		ResponseHeaders: map[string]string{"Content-Type": "application/javascript"},
+		ResponseBody:    body,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	blobs := filepath.Join(tr.dir, "_blobs")
+	moved := blobs + ".moved"
+	if err := os.Rename(blobs, moved); err != nil {
+		t.Fatal(err)
+	}
+	hasKey := func() bool {
+		rep, err := tr.Signals(context.Background(), "restore.example.test", 50)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range rep.Signals {
+			if s.Kind == "secret_leak" && s.Param == "aws_access_key" {
+				return true
+			}
+		}
+		return false
+	}
+	if hasKey() {
+		t.Fatal("key past the preview found with the blob missing")
+	}
+	if err := os.Rename(moved, blobs); err != nil {
+		t.Fatal(err)
+	}
+	if !hasKey() {
+		t.Error("no aws_access_key secret_leak signal after the blob was restored; preview-only report was served from the cache")
+	}
+}
+
 // pseudoRandomText returns n printable bytes that gzip cannot shrink much.
 func pseudoRandomText(n int) string {
 	const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/"
