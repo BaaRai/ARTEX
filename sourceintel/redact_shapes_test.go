@@ -293,3 +293,31 @@ func TestRedactSecretsCamelCaseCredentialNames(t *testing.T) {
 		t.Errorf("ordinary tokenizer key rewritten: %q", got)
 	}
 }
+
+// Public build metadata that merely names a signature must survive: main
+// preserved it, and redacting it corrupts package manifests and SBOM output.
+func TestRedactSecretsKeepsPublicSignatureMetadata(t *testing.T) {
+	digest := assembled("SHA256:", "abc123deadbeef")
+	for _, in := range []string{
+		"package_signature=" + digest,
+		`{"package_signature":"` + digest + `"}`,
+	} {
+		if got := RedactSecrets(in); got != in {
+			t.Errorf("RedactSecrets(%q) = %q, want it preserved", in, got)
+		}
+	}
+}
+
+// A Token header carries a parameter list, so its whole value is one credential:
+// the marker must appear once, not once per pass.
+func TestRedactSecretsCollapsesTokenHeaderMarkers(t *testing.T) {
+	secret := assembled(strings.Repeat("s3cr3t", 4))
+	in := `Authorization: Token api_key="` + secret + `"`
+	got := RedactSecrets(in)
+	if strings.Contains(got, secret) {
+		t.Fatalf("token header value survived: %q", got)
+	}
+	if want := "Authorization: Token [REDACTED]"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}

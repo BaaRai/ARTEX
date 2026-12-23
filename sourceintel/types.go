@@ -139,14 +139,18 @@ var (
 	// validation failed"), so they are matched only behind the header name.
 	// A SigV4 header keeps its credential inside the value rather than behind a
 	// fixed prefix.
-	reAuthHeaderScheme = regexp.MustCompile(`(?i)\b((?:proxy-)?authorization\s*:\s*)(Bearer|Basic|Token|Digest|Negotiate|ApiKey|AWS4-HMAC-SHA256)\s+[A-Za-z0-9._~+/=:,\-\[\]]{8,}`)
+	reAuthHeaderScheme = regexp.MustCompile(`(?i)\b((?:proxy-)?authorization\s*:\s*)(Bearer|Basic)\s+[A-Za-z0-9._~+/=:,\-\[\]]{8,}`)
 	// A structured Authorization value is a parameter list, not one token:
 	// Digest carries the credential in named parameters (username, nonce,
 	// response) and SigV4 in Credential and Signature. The single-token class
 	// above stops at the first quote, so `Digest username="bob", nonce="...",
 	// response="..."` kept the authentication response readable. The whole value
 	// is redacted for those schemes, the way Proxy-Authorization already is.
-	reAuthStructured = regexp.MustCompile(`(?i)\b((?:proxy-)?authorization\s*:\s*(?:Digest|Negotiate|AWS4-HMAC-SHA256|ApiKey|Mutual)\s+)[^\r\n]+`)
+	// A Token header is a parameter list too (`Token api_key="..."`), so it
+	// belongs here rather than in the single-token pass: the scheme pass used to
+	// consume `api_key=` and leave the quoted value behind, which produced two
+	// markers for one credential.
+	reAuthStructured = regexp.MustCompile(`(?i)\b((?:proxy-)?authorization\s*:\s*(?:Digest|Negotiate|AWS4-HMAC-SHA256|ApiKey|Mutual|Token)\s+)[^\r\n]+`)
 	// Header values that are a credential by name, whatever their shape. The
 	// colon is required, so prose that merely names the header is left alone.
 	reSensitiveHeader = regexp.MustCompile(`(?i)\b((?:set-)?cookie|x-api-key|api-key|x-auth-token|x-amz-security-token|proxy-authorization)\s*:\s*([^\r\n]+)`)
@@ -157,7 +161,7 @@ var (
 	reTelegramBotToken        = regexp.MustCompile(`\d{8,10}:AA[A-Za-z0-9_-]{30,}\b`)
 	reURLCreds                = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:)([^/\s@]+)(@)`)
 	reAuthorizationHeaderName = regexp.MustCompile(`(?i)\b(?:proxy-)?authorization\s*:`)
-	reSecretAssignPrefix      = regexp.MustCompile(`(?i)\b([a-z0-9_.-]*(?:secret|password|passwd|pwd|api[_-]?key|apikey|access[_-]?token|auth[_-]?token|private[_-]?key|client[_-]?secret|signing[_-]?key|jwt[_-]?secret|db[_-]?pass(?:word)?|signature|token)[a-z0-9_.-]*)\b["']?\s*(?::=|=|:)\s*`)
+	reSecretAssignPrefix      = regexp.MustCompile(`(?i)\b([a-z0-9_.-]*(?:secret|password|passwd|pwd|api[_-]?key|apikey|access[_-]?token|auth[_-]?token|private[_-]?key|client[_-]?secret|signing[_-]?key|jwt[_-]?secret|db[_-]?pass(?:word)?|token)[a-z0-9_.-]*)\b["']?\s*(?::=|=|:)\s*`)
 	reSecretDetectKeyMatch    = regexp.MustCompile(`(?i)\b([a-z0-9_.-]*(?:secret|password|passwd|pwd|api[_-]?key|apikey|access[_-]?token|auth[_-]?token|private[_-]?key|client[_-]?secret|signing[_-]?key|jwt[_-]?secret|db[_-]?pass(?:word)?)[a-z0-9_.-]*)\b["']?\s*(?::=|=|:)\s*`)
 )
 
