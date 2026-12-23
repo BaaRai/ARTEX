@@ -4423,8 +4423,14 @@ func (s *Server) getTraffic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	page := atoiDefault(q.Get("page"), 0)
-	size := atoiDefault(q.Get("size"), 100)
+	// page and size are read like every other filter: a value that is not a
+	// non-negative integer is refused, not quietly replaced by the default, so a
+	// client asking for page 3 never receives page 1 and reads it as the result.
+	page, size, err := parseTrafficPaging(q)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	// company narrows the list to the hosts that company owns, so the page
 	// follows the sidebar switcher like every other asset-backed view.
 	hosts, err := s.companyHosts(int64(atoiDefault(q.Get("company"), 0)))
@@ -4439,8 +4445,18 @@ func (s *Server) getTraffic(w http.ResponseWriter, r *http.Request) {
 	}
 	pq.Hosts = hosts
 	pq.MatchNone = q.Get("company") != "" && len(hosts) == 0 // a company owning no host matches nothing
-	ex, matched, _ := tr.Page(pq, page, size)
-	count, _ := tr.Count() // global total, for the stat card
+	ex, matched, err := tr.Page(pq, int(page), size)
+	if err != nil {
+		// A failed query is not an empty result: answering 200 with no exchanges
+		// would read as "this filter matched nothing".
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	count, err := tr.Count() // global total, for the stat card
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	enabled := s.m.TrafficEnabled()
 	// The proxy agents use: the local recording proxy with capture on, else
 	// the global egress proxy, which may carry user:pass and is masked as in
