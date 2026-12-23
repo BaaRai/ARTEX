@@ -43,6 +43,26 @@ export function isMasked(v: string): boolean {
   return v.trim().startsWith(MASKED_PREFIX);
 }
 
+/** The placeholder the server sends for a saved secret. */
+export const maskedPlaceholder = MASKED_PREFIX;
+
+/**
+ * True for typed or pasted text that the server would read as "keep the
+ * stored value" (it starts with the masked prefix) although it is not the
+ * bare placeholder the page itself holds: Save would change nothing and Test
+ * would check the old proxy. The placeholder is never shown in a field, so
+ * this only catches a pasted placeholder.
+ */
+export function typedOverMask(v: string): boolean {
+  const value = v.trim();
+  return isMasked(value) && value !== MASKED_PREFIX;
+}
+
+/** True when a field that starts empty holds a masked-prefix value. */
+export function holdsMask(v: string): boolean {
+  return isMasked(v);
+}
+
 export type LastCheck = "never" | "ok" | "failed";
 
 export function lastCheck(e: ProxyPoolEntry): LastCheck {

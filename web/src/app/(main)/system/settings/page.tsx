@@ -29,10 +29,12 @@ import { queryKeys } from "@/lib/query/keys";
 import { useReadState } from "@/lib/query/use-fresh-read";
 import type { Settings } from "@/lib/types";
 
+import { isMasked, maskedPlaceholder, typedOverMask } from "./_state/proxy-pool";
 import {
   beginProxyWrite,
   globalProxyMutationKey,
   keepProxyFields,
+  proxyReadAfterSave,
   refreshProxyViews,
   retryProxyViews,
   takeProxyFields,
@@ -97,12 +99,16 @@ export default function SystemSettingsPage() {
   // keep their cached values: they are refreshed by reading the settings again.
   // Returns the settings it cached, for actions that apply them again.
   const apply = (saved: Settings): Settings => {
-    const s = keepProxyFields(saved, queryClient.getQueryData<Settings>(queryKeys.settings()));
+    const cached = queryClient.getQueryData<Settings>(queryKeys.settings());
+    const s = keepProxyFields(saved, cached);
+    const reread = proxyReadAfterSave(queryClient, saved, cached);
     reseed.current = false;
     dispatch({ type: "settingsLoaded", settings: s });
     // Merged against the cache as it is when written: writeQueryData first
     // waits for reads to cancel, and a proxy save may land meanwhile.
-    void writeQueryData<Settings>(queryClient, queryKeys.settings(), (old) => keepProxyFields(saved, old));
+    void writeQueryData<Settings>(queryClient, queryKeys.settings(), (old) => keepProxyFields(saved, old)).finally(() =>
+      reread?.(),
+    );
     return s;
   };
   const saveFailed = (e: Error) => toast.error(t("Save failed: {error}", { error: e.message }));
@@ -320,8 +326,18 @@ export default function SystemSettingsPage() {
   const globalProxyBusy = useIsMutating({ mutationKey: globalProxyMutationKey }) > 0;
   // Unknown after a proxy write whose follow-up reads failed: the cached route may be stale.
   const proxyRouteKnown = useProxyRoute() === "known";
+  // Text typed onto the hidden masked placeholder would be read as "keep the
+  // saved proxy": Save would change nothing and Test would check the old one.
+  const refuseTypedOverMask = () => {
+    if (!typedOverMask(globalProxyInput)) return false;
+    toast.error(t("That is the placeholder for a hidden saved value, not a proxy address."));
+    return true;
+  };
+  // The draft is the saved proxy's placeholder: the field shows empty.
+  const globalProxyKept = globalProxyInput.trim() === maskedPlaceholder;
   const saveGlobalProxy = () => {
     if (queryClient.isMutating({ mutationKey: globalProxyMutationKey }) > 0) return;
+    if (refuseTypedOverMask()) return;
     globalProxySave.mutate();
   };
 
@@ -549,16 +565,54 @@ export default function SystemSettingsPage() {
               <Input
                 id="global-proxy"
                 type="password"
-                autoComplete="off"
-                placeholder={t("socks5://user:pass@host:1080 or http://host:port (empty = direct)")}
-                value={globalProxyInput}
+                // Kept out of password managers, like the LLM API key field: a
+                // filled-in login password would replace the draft.
+                autoComplete="new-password"
+                spellCheck={false}
+                data-1p-ignore="true"
+                data-lpignore="true"
+                // A saved proxy comes back as a placeholder, which is never put in
+                // the field: typed text can't mix with it. Emptying the field keeps
+                // the saved proxy; Clear switches to direct.
+                placeholder={
+                  globalProxyKept
+                    ? t(
+                        "A proxy is saved (hidden). Type a new address to replace it, or Clear for a direct connection.",
+                      )
+                    : t("socks5://user:pass@host:1080 or http://host:port (empty = direct)")
+                }
+                value={globalProxyKept ? "" : globalProxyInput}
                 disabled={!loaded || savingGlobalProxy}
-                onChange={(e) => dispatch({ type: "globalProxyChanged", value: e.target.value })}
+                onChange={(e) =>
+                  // Emptied (spaces too): back to the saved value, unedited, so
+                  // later changes from elsewhere reach the field again. Direct
+                  // routing takes Clear.
+                  {
+                    const value = e.target.value;
+                    if (value.trim() === "") dispatch({ type: "globalProxySaved", value: cachedProxy });
+                    // A pasted placeholder is not an address (it would mean "keep").
+                    else if (isMasked(value))
+                      toast.error(t("That is the placeholder for a hidden saved value, not a proxy address."));
+                    else dispatch({ type: "globalProxyChanged", value });
+                  }
+                }
               />
+              {globalProxyKept && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={!loaded || savingGlobalProxy}
+                  onClick={() => dispatch({ type: "globalProxyChanged", value: "" })}
+                >
+                  {t("Clear")}
+                </Button>
+              )}
               <Button
                 type="button"
                 variant="outline"
-                onClick={() => globalProxyTest.mutate()}
+                onClick={() => {
+                  if (!refuseTypedOverMask()) globalProxyTest.mutate();
+                }}
                 disabled={!loaded || testingGlobalProxy || !globalProxyInput.trim()}
               >
                 {testingGlobalProxy ? t("Testing…") : t("Test connection")}
@@ -584,8 +638,8 @@ export default function SystemSettingsPage() {
             {settingsQuery.data && proxyRouteKnown && (
               <p className="text-muted-foreground text-xs">
                 {cachedProxy
-                  ? t("Configured · all target traffic egresses through this proxy")
-                  : t("Not configured · target traffic egresses directly")}
+                  ? t("Configured · target traffic is set to egress through this proxy")
+                  : t("Not configured · target traffic is set to egress directly")}
               </p>
             )}
             {proxyRouteKnown && globalProxyPoolEntry && (

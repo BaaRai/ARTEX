@@ -558,7 +558,7 @@
   "Configuration chain quota exhausted": "配置鏈額度已耗盡",
   "Configure the company and its asset scope. Keywords only serve as agent hints and do not automatically assign assets.": "配置企業及其資產範圍。關鍵詞只作為 Agent 提示，不會自動歸屬資產。",
   "Configured": "已配置",
-  "Configured · all target traffic egresses through this proxy": "已配置 · 所有目標流量經此代理出網",
+  "Configured · target traffic is set to egress through this proxy": "已配置 · 目標流量設定為經此代理出網",
   "Configured (leave empty to keep)": "已配置（留空則不變）",
   "Confirm archive": "確認歸檔",
   "Confirm change": "確認修改",
@@ -1578,7 +1578,7 @@
   "None of them is high risk.": "其中沒有高風險項。",
   "Not assessed": "未評估",
   "Not configured": "未配置",
-  "Not configured · target traffic egresses directly": "未配置 · 目標流量直連出網",
+  "Not configured · target traffic is set to egress directly": "未配置 · 目標流量設定為直連出網",
   "not connected yet": "尚未連線",
   "Not created": "未建立",
   "Not decided": "未決策",
@@ -3069,5 +3069,7 @@
   "Which proxy pool entry is active is unknown. Press Refresh first.": "無法確定哪個代理池條目生效中。請先點選重新整理。",
   "Which entry is active is unknown: the proxy state could not be read again after the last change. Activate, enable, edit and delete are paused until Refresh succeeds.": "無法確定哪個條目生效中：上次更改後無法重新讀取代理狀態。在重新整理成功之前，設為生效、啟用或停用、編輯和刪除均已暫停。",
   "Reapply": "重新套用",
-  "{label} is no longer the active entry, so nothing was changed. Activate it if you want to switch to it.": "{label} 已不再是生效中的條目，因此未做任何更改。如需切換到它，請將它設為生效。"
+  "{label} is no longer the active entry, so nothing was changed. Activate it if you want to switch to it.": "{label} 已不再是生效中的條目，因此未做任何更改。如需切換到它，請將它設為生效。",
+  "That is the placeholder for a hidden saved value, not a proxy address.": "這是隱藏的已儲存值的預留位置，不是代理位址。",
+  "A proxy is saved (hidden). Type a new address to replace it, or Clear for a direct connection.": "已儲存一個代理（已隱藏）。輸入新位址可取代它，或點選清除改為直連。"
 }

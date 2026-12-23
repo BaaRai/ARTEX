@@ -117,6 +117,8 @@ type Tracker = {
   run: number; // the latest refresh: only it decides the state
   refreshing: number; // refreshes in progress
   unknownSince: number | null;
+  // The newest refresh, or the one promised by proxyReadAfterSave, and its run.
+  latest: { run: number; route: Promise<ProxyRoute> } | null;
 };
 const trackers = new WeakMap<QueryClient, Tracker>();
 
@@ -151,7 +153,7 @@ export function watchProxyViews(client: QueryClient) {
 function tracker(client: QueryClient): Tracker {
   let t = trackers.get(client);
   if (t) return t;
-  const created: Tracker = { seq: 0, last: new Map(), run: 0, refreshing: 0, unknownSince: null };
+  const created: Tracker = { seq: 0, last: new Map(), run: 0, refreshing: 0, unknownSince: null, latest: null };
   t = created;
   trackers.set(client, created);
   const watched = new Set(viewKeys().map((key) => hashKey(key)));
@@ -249,9 +251,15 @@ function settled(client: QueryClient, key: QueryKey, deadline: number): Promise<
  * "known" only when the last fetch of both views since this call started
  * succeeded, "unknown" otherwise. Returns that state.
  */
-export async function refreshProxyViews(client: QueryClient, timeoutMs = proxyRefreshTimeoutMs): Promise<ProxyRoute> {
+export function refreshProxyViews(client: QueryClient, timeoutMs = proxyRefreshTimeoutMs): Promise<ProxyRoute> {
   const t = tracker(client);
   const run = ++t.run;
+  const route = runRefresh(client, t, run, timeoutMs);
+  t.latest = { run, route };
+  return route;
+}
+
+async function runRefresh(client: QueryClient, t: Tracker, run: number, timeoutMs: number): Promise<ProxyRoute> {
   const start = t.seq;
   const deadline = Date.now() + timeoutMs;
   t.refreshing++;
@@ -263,19 +271,60 @@ export async function refreshProxyViews(client: QueryClient, timeoutMs = proxyRe
     void client.refetchQueries({ predicate: (q) => keys.some((k) => hashKey(k) === q.queryHash) });
     await Promise.all(keys.map((key) => settled(client, key, deadline)));
     // Past the deadline, a read still running is given up, so it does not
-    // keep the views loading.
-    if (Date.now() >= deadline) {
+    // keep the views loading. Only by the newest refresh: the reads running
+    // now may belong to a newer one, with its own deadline.
+    if (Date.now() >= deadline && t.run === run) {
       await Promise.all(keys.map((queryKey) => client.cancelQueries({ queryKey, exact: true })));
     }
   } finally {
     t.refreshing--;
   }
-  if (t.run !== run) return proxyRoute(client);
+  if (t.run !== run) return supersededRoute(client, t, run, start, deadline);
   const route: ProxyRoute = fetchedAfter(t, start) && !viewsDisagreeIn(client) ? "known" : "unknown";
   // Reads after start are after the write: one that lands later (a read
   // another save restarted) still counts toward recovery.
   setRoute(client, t, route, start);
   return route;
+}
+
+/**
+ * For a refresh that a newer one replaced: the newer one's result, so a
+ * write's onSettled, which awaits its refresh, holds the write lock until the
+ * route is decided. A refresh replaced by the start of a proxy write has no
+ * newer refresh yet (that write's own refresh decides later): the current
+ * route. The wait ends at this refresh's own deadline, so a run of saves
+ * that keeps replacing refreshes can't hold the lock past it; the route is
+ * then unknown until both views have been read since this refresh started
+ * (the newest refresh, when it finishes, decides as usual).
+ */
+function supersededRoute(
+  client: QueryClient,
+  t: Tracker,
+  run: number,
+  start: number,
+  deadline: number,
+): Promise<ProxyRoute> {
+  const next = t.latest;
+  if (!next || next.run <= run) return Promise.resolve(proxyRoute(client));
+  return new Promise<ProxyRoute>((resolve) => {
+    const timer = setTimeout(
+      () => {
+        setRoute(client, t, "unknown", start);
+        resolve("unknown");
+      },
+      Math.max(0, deadline - Date.now()),
+    );
+    next.route.then(
+      (route) => {
+        clearTimeout(timer);
+        resolve(route);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(proxyRoute(client));
+      },
+    );
+  });
 }
 
 /**
@@ -301,6 +350,52 @@ export function takeProxyFields(cached: Settings | undefined, saved: Settings): 
 
 /** The settings fields that describe the global proxy and the pool. */
 const proxyFields = ["global_proxy", "global_proxy_pool_entry", "proxy_check_url", "proxy_check_url_set"] as const;
+
+/** True when the response names another proxy, pool entry or echo URL than the cache. */
+export function proxyFieldsDiffer(saved: Settings, cached: Settings | undefined): boolean {
+  if (!cached) return false;
+  return proxyFields.some((k) => JSON.stringify(saved[k] ?? null) !== JSON.stringify(cached[k] ?? null));
+}
+
+/**
+ * For a save of something else, whose response is about to be written to the
+ * cache (that write cancels reads in flight). Returns a function to call once
+ * the write is done, or null when no read is needed.
+ *
+ * - A refresh already running would see its read cancelled by the write and
+ *   end as unknown, so it is superseded now and run again after the write.
+ * - When the response names another proxy than the cache and no proxy write
+ *   is pending, the cache may be the stale one (another session changed the
+ *   proxy), so both views are read again.
+ *
+ * The cached proxy fields are kept until then, and a dirty draft is never
+ * touched.
+ */
+export function proxyReadAfterSave(
+  client: QueryClient,
+  saved: Settings,
+  cached: Settings | undefined,
+): (() => void) | null {
+  const t = tracker(client);
+  const pending = client.isMutating({ mutationKey: globalProxyMutationKey }) > 0;
+  const differs = !pending && proxyFieldsDiffer(saved, cached);
+  if (t.refreshing === 0 && !differs) return null;
+  // The cached route is in doubt until the reads agree: pause what depends on it.
+  if (differs) setRoute(client, t, "unknown", t.seq);
+  // The refresh running now no longer decides; it waits for the one started
+  // after the write (or, if that never starts, gives up at the deadline).
+  const run = ++t.run;
+  let settle: (route: ProxyRoute) => void = () => undefined;
+  const route = new Promise<ProxyRoute>((resolve) => {
+    settle = resolve;
+  });
+  const timer = setTimeout(() => settle(proxyRoute(client)), proxyRefreshTimeoutMs);
+  t.latest = { run, route };
+  return () => {
+    clearTimeout(timer);
+    refreshProxyViews(client).then(settle, () => settle(proxyRoute(client)));
+  };
+}
 
 /**
  * Settings to cache from a save of something else: the proxy fields keep

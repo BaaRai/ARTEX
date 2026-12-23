@@ -2701,9 +2701,11 @@ type MockPoolEntry = import("@/lib/types").ProxyPoolEntry;
 const mockPool: MockPoolEntry[] = [];
 const mockPoolAddresses = new WeakMap<MockPoolEntry, string>();
 
-// Like the server's NormalizeProxyAddress: scheme and host in lower case and
-// the default port made explicit, so "http://h" and "http://h:80" are the same
-// address. Anything that does not parse is kept as typed.
+// Close to the server's NormalizeProxyAddress: scheme and host in lower case
+// and the default port made explicit, so "http://h" and "http://h:80" are the
+// same address. Known difference, demo only: URL canonicalizes shorthand and
+// integer IPv4 hosts (127.1, 2130706433) that the server keeps as typed.
+// Anything that does not parse is kept as typed.
 function mockNormalizeProxyAddress(raw: string): string {
   const trimmed = raw.trim();
   try {
@@ -2724,6 +2726,52 @@ function mockHandshake(address: string): "tcp" | "tls" | "socks5" | "socks5_auth
   if (address.startsWith("http://")) return "tcp";
   if (address.startsWith("https://")) return "tls";
   return address.includes("@") ? "socks5_auth" : "socks5";
+}
+// The server's checks on a new or edited entry, with its messages.
+function mockInvalid(reason: string): Error {
+  return new Error(`invalid proxy pool entry: ${reason}`);
+}
+function mockValidAddress(raw: string): string {
+  const trimmed = raw.trim();
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
+    // The server checks the scheme first: "http:host" is then an opaque URL
+    // (no path allowed), and "host:port" or a bare host has no usable scheme.
+    if (/^(https?|socks5):/i.test(trimmed)) throw mockInvalid("a proxy address has no path, query or fragment");
+    throw mockInvalid("use an http://, https:// or socks5:// address");
+  }
+  let u: URL;
+  try {
+    u = new URL(raw.trim());
+  } catch {
+    throw mockInvalid("the address does not parse as a URL");
+  }
+  if (!["http:", "https:", "socks5:"].includes(u.protocol.toLowerCase())) {
+    throw mockInvalid("use an http://, https:// or socks5:// address");
+  }
+  // Read from the text as typed: URL resolves "/a/.." and drops a bare "?".
+  const typed = raw.trim();
+  const afterScheme = typed.slice(typed.indexOf("//") + 2);
+  const authorityEnd = afterScheme.search(/[/?#\\]/);
+  const rest = authorityEnd < 0 ? "" : afterScheme.slice(authorityEnd);
+  if (rest !== "" && rest !== "/") throw mockInvalid("a proxy address has no path, query or fragment");
+  if (!u.hostname) throw mockInvalid("the address has no host");
+  const authority = authorityEnd < 0 ? afterScheme : afterScheme.slice(0, authorityEnd);
+  if (authority.endsWith(":")) throw mockInvalid("the port is empty");
+  if (u.port === "0") throw mockInvalid("the port must be between 1 and 65535");
+  return mockNormalizeProxyAddress(raw);
+}
+function mockValidLabel(raw: unknown): string {
+  const label = String(raw ?? "").trim();
+  if (!label) throw mockInvalid("a label is required");
+  if ([...label].length > 100) throw mockInvalid("the label exceeds 100 characters");
+  return label;
+}
+function mockCheckDuplicate(address: string, self?: MockPoolEntry) {
+  for (const x of mockPool) {
+    if (x !== self && mockPoolAddresses.get(x) === address) {
+      throw new Error("a proxy pool entry with this address already exists");
+    }
+  }
 }
 let mockPoolNextID = 1;
 let mockGlobalProxySet = false;
@@ -2759,9 +2807,12 @@ function mockProxyPool(m: string, seg: string[], b: Record<string, unknown>): un
   const now = new Date().toISOString();
   if (seg.length === 1 && m === "GET") return structuredClone({ entries: mockPool });
   if (seg.length === 1 && m === "POST") {
+    const label = mockValidLabel(b.label);
+    const address = mockValidAddress(String(b.address ?? ""));
+    mockCheckDuplicate(address);
     const e: MockPoolEntry = {
       id: mockPoolNextID++,
-      label: String(b.label ?? "").trim(),
+      label,
       address: "__masked__",
       address_set: true,
       enabled: b.enabled !== false,
@@ -2772,7 +2823,7 @@ function mockProxyPool(m: string, seg: string[], b: Record<string, unknown>): un
       created_at: now,
       updated_at: now,
     };
-    mockPoolAddresses.set(e, mockNormalizeProxyAddress(String(b.address ?? "")));
+    mockPoolAddresses.set(e, address);
     mockPool.push(e);
     return structuredClone(e);
   }
@@ -2781,10 +2832,13 @@ function mockProxyPool(m: string, seg: string[], b: Record<string, unknown>): un
   const applied = { saved: true, recorder: "ok", browser_sync: "skipped", agents: "ok" } as const;
   if (seg.length === 2 && m === "PATCH") {
     if (b.enabled === false && e.active) throw new Error("the active proxy pool entry cannot be disabled or deleted");
-    if (typeof b.label === "string") e.label = b.label.trim();
+    const label = typeof b.label === "string" ? mockValidLabel(b.label) : undefined;
+    const typed = typeof b.address === "string" ? b.address.trim() : undefined;
+    // The UI leaves the address out to keep it; a blank one is refused, as on the server.
+    const address = typed === undefined || typed.startsWith("__masked__") ? "" : mockValidAddress(typed);
+    if (address !== "") mockCheckDuplicate(address, e);
+    if (label !== undefined) e.label = label;
     if (typeof b.enabled === "boolean") e.enabled = b.enabled;
-    const typed = typeof b.address === "string" ? b.address.trim() : "";
-    const address = typed === "" || typed.startsWith("__masked__") ? "" : mockNormalizeProxyAddress(typed);
     const moved = address !== "" && address !== mockPoolAddresses.get(e);
     if (moved) {
       mockPoolAddresses.set(e, address);

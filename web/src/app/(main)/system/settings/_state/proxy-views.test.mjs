@@ -7,7 +7,10 @@ import {
   beginProxyWrite,
   globalProxyMutationKey,
   keepProxyFields,
+  proxyFieldsDiffer,
+  proxyReadAfterSave,
   proxyRoute,
+  proxyRouteKey,
   refreshProxyViews,
   retryProxyViews,
   takeProxyFields,
@@ -368,5 +371,172 @@ test("a disagreement holds until both views have been read again and agree", asy
   reads.pool = async () => [entry(2, true)];
   await client.refetchQueries({ queryKey: queryKeys.proxyPool(), exact: true });
   await client.refetchQueries({ queryKey: queryKeys.settings(), exact: true });
+  assert.equal(proxyRoute(client), "known");
+});
+
+test("proxyFieldsDiffer compares only the proxy fields", () => {
+  assert.equal(proxyFieldsDiffer({ ...direct, workers: 4 }, { ...direct, workers: 8 }), false);
+  assert.equal(proxyFieldsDiffer(direct, viaEntry), true);
+  assert.equal(proxyFieldsDiffer(viaEntry, { ...viaEntry, global_proxy_pool_entry: { id: 2, label: "us-1" } }), false);
+  assert.equal(proxyFieldsDiffer(direct, undefined), false);
+});
+
+// As page.tsx applies a save of something else.
+async function applySave(client, saved) {
+  const reread = proxyReadAfterSave(client, saved, client.getQueryData(queryKeys.settings()));
+  await writeQueryData(client, queryKeys.settings(), (old) => keepProxyFields(saved, old));
+  reread?.();
+  return reread !== null;
+}
+
+test("an unrelated save that names another proxy rereads both views", async () => {
+  // Another session switched to direct routing; this page still caches entry 2.
+  const reads = { settings: async () => viaEntry, pool: async () => [entry(2, true)] };
+  const client = await mountedViews(reads);
+  reads.settings = async () => {
+    await sleep(20);
+    return direct;
+  };
+  reads.pool = async () => [entry(2, false)];
+  assert.equal(await applySave(client, { ...direct, workers: 4 }), true);
+  // Until both reads agree, the cached route is in doubt.
+  assert.equal(proxyRoute(client), "unknown");
+  await sleep(50);
+  assert.equal(client.getQueryData(queryKeys.settings()).global_proxy, "");
+  assert.deepEqual(client.getQueryData(queryKeys.proxyPool()), [entry(2, false)]);
+  assert.equal(proxyRoute(client), "known");
+  // A response that agrees with the cache, with no refresh running, starts no read.
+  assert.equal(await applySave(client, direct), false);
+});
+
+test("a second save during the reread does not mark the route unknown", async () => {
+  const reads = { settings: async () => viaEntry, pool: async () => [entry(2, true)] };
+  const client = await mountedViews(reads);
+  reads.settings = async () => {
+    await sleep(30);
+    return direct;
+  };
+  reads.pool = async () => [entry(2, false)];
+  // The stored route: the views may disagree for a moment while the reads
+  // land one by one, which shows as unknown on purpose, but no refresh may
+  // conclude unknown because a save cancelled its read.
+  const seen = [];
+  client.getQueryCache().subscribe(() => seen.push(client.getQueryData(proxyRouteKey) ?? "known"));
+  void refreshProxyViews(client);
+  await sleep(10);
+  // The pool read is done, the settings read is in flight: a save that agrees
+  // with the cache lands, and its cache write cancels that read.
+  assert.equal(await applySave(client, { ...viaEntry, workers: 5 }), true);
+  await sleep(60);
+  assert.equal(seen.includes("unknown"), false);
+  assert.equal(proxyRoute(client), "known");
+  assert.equal(client.getQueryData(queryKeys.settings()).global_proxy, "");
+});
+
+test("while a proxy write is pending, a differing save response starts no reread", async () => {
+  const reads = { settings: async () => viaEntry, pool: async () => [entry(2, true)] };
+  const client = await mountedViews(reads);
+  let finish;
+  const write = new MutationObserver(client, {
+    mutationKey: globalProxyMutationKey,
+    mutationFn: () =>
+      new Promise((r) => {
+        finish = r;
+      }),
+  });
+  const done = write.mutate();
+  await sleep(5);
+  // The response may predate the write; the write's own refresh decides.
+  assert.equal(proxyReadAfterSave(client, direct, client.getQueryData(queryKeys.settings())), null);
+  finish();
+  await done;
+});
+
+test("a save that supersedes a write's refresh keeps the write lock until the route is decided", async () => {
+  const reads = { settings: async () => direct, pool: async () => [entry(2, false)] };
+  const client = await mountedViews(reads);
+  reads.settings = async () => {
+    await sleep(30);
+    return viaEntry;
+  };
+  reads.pool = async () => {
+    await sleep(30);
+    return [entry(2, true)];
+  };
+  const write = new MutationObserver(client, {
+    mutationKey: globalProxyMutationKey,
+    mutationFn: async () => undefined,
+    onMutate: () => beginProxyWrite(client),
+    onSettled: () => refreshProxyViews(client),
+  });
+  const done = write.mutate();
+  await sleep(10);
+  // The write's refresh is reading; an unrelated save lands and supersedes it.
+  assert.notEqual(await applySave(client, { ...viaEntry, workers: 4 }), false);
+  await sleep(5);
+  assert.equal(client.isMutating({ mutationKey: globalProxyMutationKey }), 1);
+  await done;
+  // The lock is released only once the replacement refresh has decided.
+  assert.equal(client.getQueryData(queryKeys.settings()).global_proxy, "__masked__");
+  assert.equal(proxyRoute(client), "known");
+});
+
+test("a run of saves can't hold the write lock past its refresh's deadline", async () => {
+  const reads = { settings: async () => direct, pool: async () => [entry(2, false)] };
+  const client = await mountedViews(reads);
+  reads.settings = async () => {
+    await sleep(40);
+    return viaEntry;
+  };
+  reads.pool = async () => {
+    await sleep(40);
+    return [entry(2, true)];
+  };
+  const write = new MutationObserver(client, {
+    mutationKey: globalProxyMutationKey,
+    mutationFn: async () => undefined,
+    onMutate: () => beginProxyWrite(client),
+    onSettled: () => refreshProxyViews(client, 60),
+  });
+  const started = Date.now();
+  let released = 0;
+  let atRelease;
+  const done = write.mutate().then(() => {
+    released = Date.now() - started;
+    // Released at the deadline with the reads still running: not known yet.
+    atRelease = proxyRoute(client);
+  });
+  // A save every 15 ms keeps replacing the refresh.
+  for (let i = 0; i < 14; i++) {
+    await sleep(15);
+    await applySave(client, { ...viaEntry, workers: i });
+  }
+  await done;
+  assert.ok(released > 0 && released < 150, `the lock was held for ${released} ms`);
+  assert.equal(atRelease, "unknown");
+  await sleep(150);
+  // The newest refresh, once the saves stop, decides.
+  assert.equal(proxyRoute(client), "known");
+});
+
+test("an older refresh's deadline does not cancel a newer refresh's reads", async () => {
+  const reads = { settings: async () => direct, pool: async () => [entry(2, false)] };
+  const client = await mountedViews(reads);
+  const held = [];
+  const hold = (value) => () => new Promise((resolve) => held.push(() => resolve(value)));
+  reads.settings = hold(viaEntry);
+  reads.pool = hold([entry(2, true)]);
+  // Started in the same turn: the older one is still waiting on the newer
+  // one's reads when its own deadline passes.
+  const older = refreshProxyViews(client, 30);
+  const newer = refreshProxyViews(client, 5000);
+  await sleep(60);
+  assert.deepEqual(
+    [queryKeys.settings(), queryKeys.proxyPool()].map((queryKey) => client.getQueryState(queryKey).fetchStatus),
+    ["fetching", "fetching"],
+  );
+  for (const finish of held) finish();
+  assert.equal(await newer, "known");
+  await older;
   assert.equal(proxyRoute(client), "known");
 });

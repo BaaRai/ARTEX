@@ -558,7 +558,7 @@
   "Configuration chain quota exhausted": "Cota da cadeia de configuração esgotada",
   "Configure the company and its asset scope. Keywords only serve as agent hints and do not automatically assign assets.": "Configure a empresa e seu escopo de ativos. Palavras-chave servem apenas como dicas para o agente e não atribuem ativos automaticamente.",
   "Configured": "Configurado",
-  "Configured · all target traffic egresses through this proxy": "Configurado · todo o tráfego de destino sai por este proxy",
+  "Configured · target traffic is set to egress through this proxy": "Configurado · o tráfego para o alvo está definido para sair por este proxy",
   "Configured (leave empty to keep)": "Configurado (deixe vazio para manter)",
   "Confirm archive": "Confirmar arquivamento",
   "Confirm change": "Confirmar alteração",
@@ -1578,7 +1578,7 @@
   "None of them is high risk.": "Nenhuma delas é de alto risco.",
   "Not assessed": "Não avaliado",
   "Not configured": "Não configurado",
-  "Not configured · target traffic egresses directly": "Não configurado · o tráfego de destino sai diretamente",
+  "Not configured · target traffic is set to egress directly": "Não configurado · o tráfego para o alvo está definido para sair diretamente",
   "not connected yet": "ainda não conectado",
   "Not created": "Não criado",
   "Not decided": "Não decidido",
@@ -3069,5 +3069,7 @@
   "Which proxy pool entry is active is unknown. Press Refresh first.": "Não se sabe qual entrada do pool de proxies está ativa. Clique em Atualizar primeiro.",
   "Which entry is active is unknown: the proxy state could not be read again after the last change. Activate, enable, edit and delete are paused until Refresh succeeds.": "Não se sabe qual entrada está ativa: não foi possível ler o estado do proxy novamente após a última alteração. Ativar, habilitar, editar e excluir ficam suspensos até que Atualizar funcione.",
   "Reapply": "Reaplicar",
-  "{label} is no longer the active entry, so nothing was changed. Activate it if you want to switch to it.": "{label} não é mais a entrada ativa, então nada foi alterado. Ative-a se quiser mudar para ela."
+  "{label} is no longer the active entry, so nothing was changed. Activate it if you want to switch to it.": "{label} não é mais a entrada ativa, então nada foi alterado. Ative-a se quiser mudar para ela.",
+  "That is the placeholder for a hidden saved value, not a proxy address.": "Esse é o marcador de um valor salvo oculto, não um endereço de proxy.",
+  "A proxy is saved (hidden). Type a new address to replace it, or Clear for a direct connection.": "Há um proxy salvo (oculto). Digite um novo endereço para substituí-lo ou Limpar para uma conexão direta."
 }

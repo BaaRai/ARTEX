@@ -558,7 +558,7 @@
   "Configuration chain quota exhausted": "Hạn ngạch của chuỗi cấu hình đã cạn",
   "Configure the company and its asset scope. Keywords only serve as agent hints and do not automatically assign assets.": "Cấu hình công ty và phạm vi tài sản của nó. Từ khóa chỉ đóng vai trò gợi ý cho agent và không tự động gán tài sản.",
   "Configured": "Đã cấu hình",
-  "Configured · all target traffic egresses through this proxy": "Đã cấu hình · mọi lưu lượng tới mục tiêu đều ra qua proxy này",
+  "Configured · target traffic is set to egress through this proxy": "Đã cấu hình · lưu lượng tới mục tiêu được đặt để đi ra qua proxy này",
   "Configured (leave empty to keep)": "Đã cấu hình (để trống để giữ nguyên)",
   "Confirm archive": "Xác nhận lưu trữ",
   "Confirm change": "Xác nhận thay đổi",
@@ -1578,7 +1578,7 @@
   "None of them is high risk.": "Không mục nào trong số đó có rủi ro cao.",
   "Not assessed": "Chưa đánh giá",
   "Not configured": "Chưa cấu hình",
-  "Not configured · target traffic egresses directly": "Chưa cấu hình · lưu lượng tới mục tiêu đi ra trực tiếp",
+  "Not configured · target traffic is set to egress directly": "Chưa cấu hình · lưu lượng tới mục tiêu được đặt để đi ra trực tiếp",
   "not connected yet": "chưa kết nối",
   "Not created": "Chưa tạo",
   "Not decided": "Chưa quyết định",
@@ -3069,5 +3069,7 @@
   "Which proxy pool entry is active is unknown. Press Refresh first.": "Không rõ mục nào trong nhóm proxy đang hoạt động. Hãy nhấn Làm mới trước.",
   "Which entry is active is unknown: the proxy state could not be read again after the last change. Activate, enable, edit and delete are paused until Refresh succeeds.": "Không rõ mục nào đang hoạt động: không đọc lại được trạng thái proxy sau lần thay đổi gần nhất. Kích hoạt, bật/tắt, sửa và xóa tạm dừng cho đến khi Làm mới thành công.",
   "Reapply": "Áp dụng lại",
-  "{label} is no longer the active entry, so nothing was changed. Activate it if you want to switch to it.": "{label} không còn là mục đang hoạt động nên không có gì thay đổi. Hãy kích hoạt nó nếu bạn muốn chuyển sang nó."
+  "{label} is no longer the active entry, so nothing was changed. Activate it if you want to switch to it.": "{label} không còn là mục đang hoạt động nên không có gì thay đổi. Hãy kích hoạt nó nếu bạn muốn chuyển sang nó.",
+  "That is the placeholder for a hidden saved value, not a proxy address.": "Đó là giá trị giữ chỗ của một giá trị đã lưu bị ẩn, không phải địa chỉ proxy.",
+  "A proxy is saved (hidden). Type a new address to replace it, or Clear for a direct connection.": "Đã lưu một proxy (ẩn). Nhập địa chỉ mới để thay thế, hoặc Xóa để kết nối trực tiếp."
 }

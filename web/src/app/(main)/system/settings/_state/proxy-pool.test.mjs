@@ -3,9 +3,11 @@ import {
   canDisableOrDelete,
   editPatch,
   failedApplySteps,
+  holdsMask,
   isMasked,
   lastCheck,
   reapplyStillCurrent,
+  typedOverMask,
 } from "./proxy-pool.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -79,4 +81,17 @@ test("a reapply goes ahead only while the entry is still the active one", () => 
   // Another session switched to entry 3, or set the proxy by hand.
   assert.equal(reapplyStillCurrent(2, { global_proxy_pool_entry: { id: 3, label: "eu-1" } }), false);
   assert.equal(reapplyStillCurrent(2, { global_proxy_pool_entry: null }), false);
+});
+
+test("typedOverMask spots an address typed onto the masked placeholder", () => {
+  assert.equal(typedOverMask("__masked__"), false);
+  assert.equal(typedOverMask(" __masked__ "), false);
+  assert.equal(typedOverMask("__masked__socks5://h:1080"), true);
+  assert.equal(typedOverMask("socks5://h:1080"), false);
+  // The token inside a real address (a password, say) is not the placeholder.
+  assert.equal(typedOverMask("http://user:pass__masked__word@proxy.example"), false);
+  assert.equal(holdsMask("__masked__socks5://h:1080"), true);
+  assert.equal(holdsMask("http://user:pass__masked__word@proxy.example"), false);
+  assert.equal(holdsMask("socks5://h:1080"), false);
+  assert.equal(typedOverMask(""), false);
 });

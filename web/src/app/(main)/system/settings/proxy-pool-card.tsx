@@ -41,6 +41,7 @@ import {
   canDisableOrDelete,
   editPatch,
   failedApplySteps,
+  holdsMask,
   isMasked,
   lastCheck,
   reapplyStillCurrent,
@@ -226,6 +227,11 @@ export function ProxyPoolCard() {
     if (entry && !base) {
       toast.error(t("This entry no longer exists."));
       setEditing(null);
+      return;
+    }
+    // A pasted masked value would be dropped (or kept in the address): refuse it.
+    if (holdsMask(form.address)) {
+      toast.error(t("That is the placeholder for a hidden saved value, not a proxy address."));
       return;
     }
     // Compared with the entry as the dialog showed it: a field the operator did
