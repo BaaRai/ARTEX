@@ -1832,10 +1832,10 @@ const taskListMetricsQuery = `
 			WHERE exploration_id=task.exploration_id AND kind='intent' AND state='running'
 		) intent_metrics ON true
 		LEFT JOIN LATERAL (
-			SELECT COUNT(*) FILTER (WHERE (CASE lower(trim(severity)) WHEN 'moderate' THEN 'medium' ELSE lower(trim(severity)) END)='critical') AS critical,
-			       COUNT(*) FILTER (WHERE (CASE lower(trim(severity)) WHEN 'moderate' THEN 'medium' ELSE lower(trim(severity)) END)='high')     AS high,
-			       COUNT(*) FILTER (WHERE (CASE lower(trim(severity)) WHEN 'moderate' THEN 'medium' ELSE lower(trim(severity)) END)='medium')   AS medium,
-			       COUNT(*) FILTER (WHERE (CASE lower(trim(severity)) WHEN 'moderate' THEN 'medium' ELSE lower(trim(severity)) END)='low')      AS low
+			SELECT COUNT(*) FILTER (WHERE (CASE lower(regexp_replace(severity, '^[[:space:]]+|[[:space:]]+$', '', 'g')) WHEN 'moderate' THEN 'medium' ELSE lower(regexp_replace(severity, '^[[:space:]]+|[[:space:]]+$', '', 'g')) END)='critical') AS critical,
+			       COUNT(*) FILTER (WHERE (CASE lower(regexp_replace(severity, '^[[:space:]]+|[[:space:]]+$', '', 'g')) WHEN 'moderate' THEN 'medium' ELSE lower(regexp_replace(severity, '^[[:space:]]+|[[:space:]]+$', '', 'g')) END)='high')     AS high,
+			       COUNT(*) FILTER (WHERE (CASE lower(regexp_replace(severity, '^[[:space:]]+|[[:space:]]+$', '', 'g')) WHEN 'moderate' THEN 'medium' ELSE lower(regexp_replace(severity, '^[[:space:]]+|[[:space:]]+$', '', 'g')) END)='medium')   AS medium,
+			       COUNT(*) FILTER (WHERE (CASE lower(regexp_replace(severity, '^[[:space:]]+|[[:space:]]+$', '', 'g')) WHEN 'moderate' THEN 'medium' ELSE lower(regexp_replace(severity, '^[[:space:]]+|[[:space:]]+$', '', 'g')) END)='low')      AS low
 			FROM findings
 			WHERE task_id=task.id
 		) finding_metrics ON true

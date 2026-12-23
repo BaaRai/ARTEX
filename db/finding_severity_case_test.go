@@ -70,7 +70,7 @@ WHERE dl.channel_id=$1 AND ev.finding_id=$2`, ch.ID, f.FindingID).Scan(&deliveri
 	if moderateSeverity != SeverityMedium {
 		t.Fatalf("stored moderate severity = %q, want %q", moderateSeverity, SeverityMedium)
 	}
-	if _, err := d.Exec(`UPDATE findings SET severity='moderate' WHERE id=$1`, moderate.FindingID); err != nil {
+	if _, err := d.Exec(`UPDATE findings SET severity=E'\tmoderate\n' WHERE id=$1`, moderate.FindingID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -102,5 +102,16 @@ WHERE dl.channel_id=$1 AND ev.finding_id=$2`, ch.ID, f.FindingID).Scan(&deliveri
 	}
 	if total != 2 || len(sorted) != 2 || sorted[0].ID != f.FindingID || sorted[1].ID != moderate.FindingID {
 		t.Fatalf("severity sort = %#v (total %d), want high then legacy moderate", sorted, total)
+	}
+}
+
+func TestNormalizeArchivedFindingStatsFoldsLegacyModerateBucket(t *testing.T) {
+	aggregate := taskArchiveAggregate{
+		Findings:     map[string]int{"moderate": 2, "high": 1},
+		FindingStats: FindingStats{Total: 3, High: 1},
+	}
+	normalizeArchivedFindingStats(&aggregate)
+	if aggregate.FindingStats.Total != 3 || aggregate.FindingStats.High != 1 || aggregate.FindingStats.Medium != 2 {
+		t.Fatalf("normalized archived stats = %+v, want 3 total with 1 high and 2 medium", aggregate.FindingStats)
 	}
 }

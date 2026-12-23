@@ -302,6 +302,9 @@ func TestReportBodyFoldsOnlyExactOpeningTitle(t *testing.T) {
 	if got := reportBody("# [MODERATE] Example\n\nDetails", "Example", "medium", "moderate"); got != "Details" {
 		t.Errorf("legacy duplicate title retained in %q", got)
 	}
+	if got := reportBody("# [MODERATE] Example\n\nDetails", "Example", "medium"); got != "Details" {
+		t.Errorf("normalized finding retained an equivalent legacy title in %q", got)
+	}
 }
 
 func TestStandaloneFindingDerivedNameAndMissingSummary(t *testing.T) {

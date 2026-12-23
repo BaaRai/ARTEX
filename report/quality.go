@@ -182,9 +182,12 @@ func reportBody(body, name, severity string, legacySeverity ...string) string {
 		return strings.TrimLeft(rest, "\r\n")
 	}
 	for _, legacy := range legacySeverity {
-		if legacy != "" && title == "# "+findingHeading(legacy, name) {
+		if legacy != "" && (title == "# "+findingHeading(legacy, name) || title == "# "+findingHeading(db.NormalizeSeverity(legacy), name)) {
 			return strings.TrimLeft(rest, "\r\n")
 		}
+	}
+	if db.NormalizeSeverity(severity) == db.SeverityMedium && title == "# "+findingHeading("moderate", name) {
+		return strings.TrimLeft(rest, "\r\n")
 	}
 	return body
 }

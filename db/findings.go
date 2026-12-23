@@ -178,7 +178,8 @@ func NormalizeSeverity(s string) string {
 // normalizedSeveritySQL maps persisted severity values to the same canonical
 // form as NormalizeSeverity. column is an internal, constant SQL identifier.
 func normalizedSeveritySQL(column string) string {
-	return "CASE lower(trim(" + column + ")) WHEN 'moderate' THEN 'medium' ELSE lower(trim(" + column + ")) END"
+	trimmed := "lower(regexp_replace(" + column + ", '^[[:space:]]+|[[:space:]]+$', '', 'g'))"
+	return "CASE " + trimmed + " WHEN 'moderate' THEN 'medium' ELSE " + trimmed + " END"
 }
 
 func severityRankSQL(column string) string {
