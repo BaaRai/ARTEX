@@ -7,8 +7,26 @@ import (
 	"time"
 )
 
-func TestFindingStatusReopensProvedGoals(t *testing.T) {
+// goalReopenTestDB is notifyTestDB plus cleanup of the notification events
+// the test creates: RecordFinding and finding status changes each write one,
+// nothing else removes them, and left pending they fill the 100-event batch
+// TestFanOutRoutesEventsByFilter fans out later in the package run, starving
+// its own events out of the batch.
+func goalReopenTestDB(t *testing.T) *DB {
+	t.Helper()
 	d := notifyTestDB(t)
+	var maxID int64
+	if err := d.QueryRow(`SELECT COALESCE(max(id),0) FROM notification_events`).Scan(&maxID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM notification_events WHERE id > $1`, maxID)
+	})
+	return d
+}
+
+func TestFindingStatusReopensProvedGoals(t *testing.T) {
+	d := goalReopenTestDB(t)
 	ctx := context.Background()
 
 	newTaskWithProvedGoal := func(t *testing.T, label string) (taskID int64, es *ExplorationStore, findingID, findingNodeID, goalID int64) {
@@ -519,7 +537,7 @@ func TestFindingStatusReopensProvedGoals(t *testing.T) {
 // fallback finding counts only when its proof-bearing traffic matches its
 // linked asset host, the same bar fresh verification applies.
 func TestGoalReopenCapabilityAndHostFallback(t *testing.T) {
-	d := notifyTestDB(t)
+	d := goalReopenTestDB(t)
 	ctx := context.Background()
 
 	type fixture struct {
@@ -837,7 +855,7 @@ func TestGoalReopenCapabilityAndHostFallback(t *testing.T) {
 // example by correcting its sole proof binding to baseline) must stop the
 // engine from persisting the task as done.
 func TestCompleteTaskIfGoalsSettled(t *testing.T) {
-	d := notifyTestDB(t)
+	d := goalReopenTestDB(t)
 	ctx := context.Background()
 	task, err := d.CreateTaskWithOptions("completion-fence", "goal", TaskCreateOptions{})
 	if err != nil {
@@ -912,7 +930,7 @@ func TestCompleteTaskIfGoalsSettled(t *testing.T) {
 // alternative-proof check against a snapshot that misses a proof edge
 // another transaction is in the middle of committing.
 func TestLinkAndMarkGoalMetSerializesWithEvidenceEdits(t *testing.T) {
-	d := notifyTestDB(t)
+	d := goalReopenTestDB(t)
 	ctx := context.Background()
 	task, err := d.CreateTaskWithOptions("prove-serialize", "goal", TaskCreateOptions{})
 	if err != nil {
@@ -976,7 +994,7 @@ func TestLinkAndMarkGoalMetSerializesWithEvidenceEdits(t *testing.T) {
 // that transaction: otherwise the insert can commit after the completion
 // scan and the task persists as done with the new goal open.
 func TestAddGoalSerializesWithTaskCompletion(t *testing.T) {
-	d := notifyTestDB(t)
+	d := goalReopenTestDB(t)
 	ctx := context.Background()
 	task, err := d.CreateTaskWithOptions("goal-insert-fence", "goal", TaskCreateOptions{})
 	if err != nil {
@@ -1022,7 +1040,7 @@ func TestAddGoalSerializesWithTaskCompletion(t *testing.T) {
 // judged completion settles as timeout, never done. First terminal
 // writer still wins.
 func TestSettleTaskTerminalConditionsDoneOnGoalState(t *testing.T) {
-	d := notifyTestDB(t)
+	d := goalReopenTestDB(t)
 	ctx := context.Background()
 
 	newTask := func(t *testing.T, label, goalState string) (int64, *ExplorationStore) {

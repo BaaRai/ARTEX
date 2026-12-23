@@ -259,6 +259,13 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 		s.engine.resetSettledRun(t.ID)
 	}
 	if shouldQueue {
+		// A queued task never reaches startAdmittedTask, and the queue
+		// barrier does not freeze the budget: re-arm deadline coordination
+		// here so a deadline that expires before dequeue still settles.
+		// This matters most for terminal revivals, whose reset above
+		// invalidated the predecessor coordinator. Idempotent when a
+		// coordinator is already running.
+		s.engine.startDeadlineCoordinator(s.ctx, t)
 		if !wasQueued {
 			summary := fmt.Sprintf("Queued: concurrency limit %d reached; starts automatically once a slot frees up", limit)
 			switch {

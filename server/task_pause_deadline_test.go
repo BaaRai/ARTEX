@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/db"
 )
 
 func TestTaskPauseReportsLocalCleanupFailure(t *testing.T) {
@@ -370,5 +371,91 @@ func TestDeadlineCoordinatorRearmedAfterDoneRevival(t *testing.T) {
 			t.Fatal("replacement coordinator did not clear its marker on exit")
 		}
 		time.Sleep(time.Millisecond)
+	}
+}
+
+// A done task revived into the concurrency queue never reaches
+// startAdmittedTask, so admission itself must re-arm deadline coordination:
+// the queue barrier does not freeze the budget, and a deadline that expires
+// before dequeue must still trigger settlement. Needs PostgreSQL
+// (ARTEX_PG_DSN); skipped without it.
+func TestQueuedDoneRevivalSettlesAtDeadlineBeforeDequeue(t *testing.T) {
+	g := newGateServer(t)
+	defer restoreConcurrencySetting(t, g.m)()
+	// The gate fixture cancels the server context; coordination needs a live
+	// one. The background reconcile loop died with the cancelled context, so
+	// nothing dequeues the revived task during the test.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	g.s.ctx = ctx
+	countPlannerResolves(g.s)
+	if err := g.m.SetConcurrency(true, 1); err != nil {
+		t.Fatal(err)
+	}
+	holder := g.newTask(t, db.TaskCreateOptions{})
+	t.Cleanup(func() { g.s.engine.StopTask(holder.ID) })
+	if err := g.m.SetTaskStatus(holder.ID, "running"); err != nil {
+		t.Fatal(err)
+	}
+	g.s.engine.started.Store(holder.ID, true)
+
+	task, err := g.m.CreateTask("queued done revival", "verify the deadline fires while queued", nil, 600, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := strconv.ParseInt(task.ID, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		g.s.engine.StopTask(task.ID)
+		_ = g.m.pg.DeleteTask(id)
+	})
+	if _, err := task.Store.AddGoal(map[string]any{"text": "reopened goal"}, "human"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.m.StampTaskFirstRun(task.ID); err != nil {
+		t.Fatal(err)
+	}
+	var dl time.Time
+	if err := g.m.pg.QueryRow(`UPDATE tasks SET deadline_at=now()+interval '2 seconds' WHERE id=$1 RETURNING deadline_at`, id).Scan(&dl); err != nil {
+		t.Fatal(err)
+	}
+	task.updateLifecycle(func(state *taskLifecycleState) { state.DeadlineAt = dl.Unix() })
+	if err := g.m.SetTaskStatus(task.ID, "done"); err != nil {
+		t.Fatal(err)
+	}
+	// The predecessor coordinator's marker is still recorded at revival time.
+	stale := new(int)
+	g.s.engine.coordStarted.Store(task.ID, stale)
+
+	queued, err := g.s.admitDoneTaskWithOpenGoal(task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !queued {
+		t.Fatal("revived task was admitted immediately, want queued behind the holder")
+	}
+	owner, ok := g.s.engine.coordStarted.Load(task.ID)
+	if !ok || owner == stale {
+		t.Fatal("queued revival did not re-arm deadline coordination under a new owner")
+	}
+
+	// The deadline expires while the task is still queued: settlement must
+	// begin without waiting for a slot. The final planner round waits for a
+	// planner that never resolves here, so settling is the observable.
+	deadline := time.Now().Add(10 * time.Second)
+	for !g.s.engine.isSettling(task.ID) {
+		if time.Now().After(deadline) {
+			t.Fatal("deadline expired while queued without triggering settlement")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	var stillQueued bool
+	if err := g.m.pg.QueryRow(`SELECT queued FROM tasks WHERE id=$1`, id).Scan(&stillQueued); err != nil {
+		t.Fatal(err)
+	}
+	if !stillQueued {
+		t.Fatal("task was dequeued before settlement began; the test no longer covers the queued case")
 	}
 }
