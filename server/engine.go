@@ -1386,6 +1386,23 @@ func (e *Engine) planningBlocked(ctx context.Context, t *Task) bool {
 	if t.Store == nil {
 		return false
 	}
+	// Serialize the persisted read and the mirror below with admission and
+	// resume: every lifecycle write commits under Manager.taskStateMu, and
+	// the engine barrier is only cleared after that commit. Holding the lock
+	// across read and mirror means a resume either commits first (this gate
+	// then reads the resumed row) or waits until the mirror is done and
+	// clears it. Without it, a stale paused observation could be applied
+	// after a successful resume and reinstall the pause in memory, where
+	// later gates return before ever re-reading the database.
+	if e.m != nil {
+		e.m.taskStateMu.Lock()
+		defer e.m.taskStateMu.Unlock()
+		// Admission may have committed while this gate waited for the lock.
+		lifecycle = t.lifecycleSnapshot()
+		if e.IsPaused(t.ID) || lifecycle.Paused || lifecycle.Queued || isTerminalStatus(lifecycle.Status) {
+			return true
+		}
+	}
 	persisted, err := t.Store.PersistedTaskRunState(ctx)
 	if err != nil {
 		log.Printf("[planner] task %s cannot verify persisted state, not planning: %v", t.ID, err)
@@ -1400,6 +1417,13 @@ func (e *Engine) planningBlocked(ctx context.Context, t *Task) bool {
 		}
 		if persisted.Queued {
 			state.Queued = true
+			// Carry the stored queue-entry time too: a running task has
+			// QueuedAt 0 in memory, and reconcileConcurrency falls back to
+			// creation time for a zero value, which would let this task
+			// jump ahead of tasks that queued earlier.
+			if persisted.QueuedAt != 0 {
+				state.QueuedAt = persisted.QueuedAt
+			}
 		}
 		if isTerminalStatus(persisted.Status) {
 			state.Status = persisted.Status

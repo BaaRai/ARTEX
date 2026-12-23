@@ -83,6 +83,10 @@ type PersistedTaskRunState struct {
 	Paused  bool
 	Queued  bool
 	Deleted bool
+	// QueuedAt is the stored queue-entry time as Unix nanoseconds, the same
+	// ordering key the in-memory lifecycle carries. Zero when the row is not
+	// queued or predates queued_at.
+	QueuedAt int64
 }
 
 // Runnable reports whether the persisted state allows autonomous planning:
@@ -93,10 +97,14 @@ func (p PersistedTaskRunState) Runnable() bool {
 
 func (s *ExplorationStore) PersistedTaskRunState(ctx context.Context) (PersistedTaskRunState, error) {
 	var out PersistedTaskRunState
-	err := s.db.QueryRowContext(ctx, `SELECT status,paused,queued,deleted_at IS NOT NULL FROM tasks WHERE exploration_id=$1`, s.expID).
-		Scan(&out.Status, &out.Paused, &out.Queued, &out.Deleted)
+	var queuedAt sql.NullTime
+	err := s.db.QueryRowContext(ctx, `SELECT status,paused,queued,deleted_at IS NOT NULL,queued_at FROM tasks WHERE exploration_id=$1`, s.expID).
+		Scan(&out.Status, &out.Paused, &out.Queued, &out.Deleted, &queuedAt)
 	if err == sql.ErrNoRows {
 		return PersistedTaskRunState{Deleted: true}, nil
+	}
+	if err == nil && queuedAt.Valid {
+		out.QueuedAt = queuedAt.Time.UnixNano()
 	}
 	return out, err
 }
