@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
 	actool "github.com/Autumn-27/norma/tool"
@@ -211,32 +212,45 @@ func (c *cveLookupClient) lookupVia(ctx context.Context, rawID, proxy, caCert st
 		return "", err
 	}
 	defer closeTransport()
-	response, err := requestClient.Do(request)
-	if err != nil {
-		if errors.Is(err, sandbox.ErrEgressDNS) {
-			return "", errors.New("CVE lookup could not resolve the CISA Vulnrichment host")
-		}
-		if strings.Contains(err.Error(), "sandbox cve_lookup blocked") {
-			return "", fmt.Errorf("CVE lookup blocked by task sandbox egress policy: %s", err.Error())
-		}
-		return "", errors.New("CVE lookup is unavailable (offline or upstream error)")
+	type fetchedRecord struct {
+		status int
+		body   []byte
 	}
-	defer response.Body.Close()
-	if response.StatusCode == http.StatusNotFound {
+	fetched, err := egress.Do(egress.Current(), requestCtx, request.URL, func() (*fetchedRecord, error) {
+		response, err := requestClient.Do(request)
+		if err != nil {
+			if errors.Is(err, sandbox.ErrEgressDNS) {
+				return nil, errors.New("CVE lookup could not resolve the CISA Vulnrichment host")
+			}
+			if code, blocked := intercept.IsTargetBlocked(err); blocked {
+				return nil, fmt.Errorf("CVE lookup blocked by task target policy (%s): %s", code, err.Error())
+			}
+			if strings.Contains(err.Error(), "sandbox cve_lookup blocked") {
+				return nil, fmt.Errorf("CVE lookup blocked by task sandbox egress policy: %s", err.Error())
+			}
+			return nil, errors.New("CVE lookup is unavailable (offline or upstream error)")
+		}
+		defer response.Body.Close()
+		limited := io.LimitReader(response.Body, c.maxBytes+1)
+		body, err := io.ReadAll(limited)
+		if err != nil {
+			return nil, errors.New("CVE lookup response could not be read")
+		}
+		if int64(len(body)) > c.maxBytes {
+			return nil, fmt.Errorf("CVE lookup response exceeded the %d byte limit", c.maxBytes)
+		}
+		return &fetchedRecord{status: response.StatusCode, body: body}, nil
+	})
+	if err != nil {
+		return "", err
+	}
+	if fetched.status == http.StatusNotFound {
 		return "", fmt.Errorf("%s was not found in CISA Vulnrichment", id)
 	}
-	if response.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("CVE lookup is unavailable: CISA Vulnrichment returned HTTP %d", response.StatusCode)
+	if fetched.status != http.StatusOK {
+		return "", fmt.Errorf("CVE lookup is unavailable: CISA Vulnrichment returned HTTP %d", fetched.status)
 	}
-
-	limited := io.LimitReader(response.Body, c.maxBytes+1)
-	body, err := io.ReadAll(limited)
-	if err != nil {
-		return "", errors.New("CVE lookup response could not be read")
-	}
-	if int64(len(body)) > c.maxBytes {
-		return "", fmt.Errorf("CVE lookup response exceeded the %d byte limit", c.maxBytes)
-	}
+	body := fetched.body
 	var record struct {
 		Metadata struct {
 			ID string `json:"cveId"`
