@@ -118,6 +118,7 @@ func TestKnowledgeBoundsLongIdentifiersAndFiltersGraphKind(t *testing.T) {
 	doc := KnowledgeDocument{SourceName: "cvelist", ExternalID: "CVE-2025-99999", Title: "bounded identifiers", Content: "record"}
 	entities := []KnowledgeEntity{
 		{Kind: "product", Key: longKey, Label: "long product"},
+		{Kind: "cve", Key: "CVE-2025-99999", Label: "Test CVE"},
 		{Kind: "cwe", Key: "CWE-79", Label: "Cross-site Scripting"},
 		{Kind: "cwe", Key: "CWE-74", Label: "Injection"},
 	}
@@ -138,8 +139,15 @@ func TestKnowledgeBoundsLongIdentifiersAndFiltersGraphKind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(graph.Nodes) != 2 || graph.Nodes[0].Kind != "cwe" || len(graph.Edges) != 1 || graph.Edges[0].Relation != "child_of" {
+	if len(graph.Nodes) != 2 || graph.Nodes[0].Kind != "cwe" || len(graph.Edges) != 0 {
 		t.Fatalf("CWE-filtered graph = %#v", graph)
+	}
+	centered, err := store.Graph(ctx, "CWE-79", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(centered.Nodes) != 2 || len(centered.Edges) != 1 || centered.Edges[0].Relation != "has_weakness" {
+		t.Fatalf("centered CWE graph should show only its CVE relationships, not other CWEs: %#v", centered)
 	}
 }
 

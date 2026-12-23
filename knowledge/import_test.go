@@ -122,7 +122,7 @@ func TestImportPathStreamsLargeExploitDBArtifactsAsReferences(t *testing.T) {
 	}
 }
 
-func TestImportCWEXMLZipImportsRecordsAndRelationships(t *testing.T) {
+func TestImportCWEXMLZipImportsRecordsWithoutCWEChildRelationships(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "cwe.zip")
 	file, err := os.Create(path)
 	if err != nil {
@@ -151,8 +151,8 @@ func TestImportCWEXMLZipImportsRecordsAndRelationships(t *testing.T) {
 	if count != 1 || len(sink.ids) != 1 || sink.ids[0] != "CWE-79" {
 		t.Fatalf("imported count=%d ids=%v", count, sink.ids)
 	}
-	if len(sink.links) != 1 || sink.links[0].Relation != "child_of" || sink.links[0].ToKey != "CWE-74" {
-		t.Fatalf("CWE relationships = %+v", sink.links)
+	if len(sink.links) != 0 {
+		t.Fatalf("CWE records must not import CWE-to-CWE child relationships: %+v", sink.links)
 	}
 }
 

@@ -817,7 +817,6 @@ func importCWEXML(ctx context.Context, source, name string, raw []byte, sink Rec
 			if parent == "" {
 				continue
 			}
-			derived.Links = append(derived.Links, EntityLink{FromKind: "cwe", FromKey: doc.ExternalID, Relation: "child_of", ToKind: "cwe", ToKey: "CWE-" + parent})
 			parentID, parentErr := strconv.ParseUint(parent, 10, 32)
 			childID, childErr := strconv.ParseUint(item.ID, 10, 32)
 			if parentErr == nil && childErr == nil {

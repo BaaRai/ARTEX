@@ -749,6 +749,7 @@ func (s *KnowledgeStore) Graph(ctx context.Context, center string, limit int, ki
 ), live_links AS (
  SELECT l.from_kind||':'||l.from_key AS src,l.to_kind||':'||l.to_key AS dst,l.relation
  FROM knowledge_entity_links l JOIN knowledge_sources s ON s.name=l.source_name AND s.active_generation=l.generation
+ WHERE NOT (lower(l.from_kind)='cwe' AND lower(l.to_kind)='cwe')
  UNION
  SELECT DISTINCT 'cve:'||cve.entity_key,'cwe:'||cwe.entity_key,'mentions'
  FROM knowledge_entity_documents cve
