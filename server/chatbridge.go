@@ -50,12 +50,13 @@ type chatBridgeStatus struct {
 }
 
 type chatBridgeState struct {
-	wake   chan struct{}
-	cancel context.CancelFunc // cancels the poll in flight; nil when none
-	status chatBridgeStatus
-	router *chatbridge.Router
-	sig    string // hash of the config the router and identity were built for
-	retry  time.Duration
+	wake       chan struct{}
+	cancel     context.CancelFunc // cancels the poll in flight; nil when none
+	status     chatBridgeStatus
+	router     *chatbridge.Router
+	sig        string // hash of the config the router and identity were built for
+	retry      time.Duration
+	generation uint64 // bumped by Reload so stale Identity/poll work can stop
 }
 
 type chatBridgeRunner struct {
@@ -66,6 +67,9 @@ type chatBridgeRunner struct {
 	// text and button presses. server.New installs the task commands and
 	// approvals; without them the bridge knows only /help and /whoami.
 	handlers func(kind string) chatBridgeHandlerSet
+	// stopSessions tears down transport-owned connections on shutdown; tests
+	// substitute a probe.
+	stopSessions func()
 
 	mu    sync.Mutex
 	state map[string]*chatBridgeState
@@ -73,10 +77,11 @@ type chatBridgeRunner struct {
 
 func newChatBridgeRunner(pg *db.DB) *chatBridgeRunner {
 	return &chatBridgeRunner{
-		pg:        pg,
-		transport: chatbridge.Get,
-		handlers:  defaultChatBridgeHandlers,
-		state:     map[string]*chatBridgeState{},
+		pg:           pg,
+		transport:    chatbridge.Get,
+		handlers:     defaultChatBridgeHandlers,
+		stopSessions: chatbridge.StopDiscordSessions,
+		state:        map[string]*chatBridgeState{},
 	}
 }
 
@@ -145,6 +150,7 @@ func (r *chatBridgeRunner) Reload(kind string) {
 	}
 	st.sig = "" // rebuild identity and router from the saved row
 	st.retry = 0
+	st.generation++
 	r.mu.Unlock()
 	select {
 	case st.wake <- struct{}{}:
@@ -154,7 +160,18 @@ func (r *chatBridgeRunner) Reload(kind string) {
 
 // Run starts one loop per registered transport and returns when ctx ends.
 func (r *chatBridgeRunner) Run(ctx context.Context) {
-	if r == nil || r.pg == nil {
+	if r == nil {
+		return
+	}
+	// Discord gateway sessions outlive individual Poll calls. They must not
+	// outlive the runner, or they would keep acknowledging events that no
+	// worker remains to process.
+	stopSessions := r.stopSessions
+	if stopSessions == nil {
+		stopSessions = chatbridge.StopDiscordSessions
+	}
+	defer stopSessions()
+	if r.pg == nil {
 		return
 	}
 	var wg sync.WaitGroup
@@ -196,6 +213,10 @@ func (r *chatBridgeRunner) step(ctx context.Context, kind string) time.Duration 
 	if !ok {
 		return chatBridgeIdleWait
 	}
+	st := r.get(kind)
+	r.mu.Lock()
+	generation := st.generation
+	r.mu.Unlock()
 	b, err := r.pg.ChatBridgeByKind(ctx, kind)
 	if errors.Is(err, db.ErrChatBridgeNotFound) || (err == nil && !b.Enabled) {
 		r.setOff(kind)
@@ -204,21 +225,31 @@ func (r *chatBridgeRunner) step(ctx context.Context, kind string) time.Duration 
 	if err != nil {
 		return r.fail(kind, fmt.Errorf("load configuration: %w", err))
 	}
-	var cfg map[string]any
-	if err := json.Unmarshal(b.Config, &cfg); err != nil {
-		return r.fail(kind, fmt.Errorf("configuration is not valid JSON: %w", err))
-	}
-	if err := tr.Validate(cfg); err != nil {
-		return r.fail(kind, err)
-	}
-
-	st := r.get(kind)
 	sig := configSig(b.Config)
 	r.mu.Lock()
 	known := st.sig == sig && st.router != nil
 	router := st.router
 	prevBot := st.status.Bot
 	r.mu.Unlock()
+	var cfg map[string]any
+	if err := json.Unmarshal(b.Config, &cfg); err != nil {
+		if kind == chatbridge.KindDiscord {
+			// The old connection cannot be matched to an unreadable
+			// configuration; do not leave its intake running. This read may
+			// be stale, so it must not block a concurrent enabled save.
+			chatbridge.HaltDiscordSessions()
+		}
+		return r.fail(kind, fmt.Errorf("configuration is not valid JSON: %w", err))
+	}
+	if kind == chatbridge.KindDiscord {
+		// A save invalidates the router, but only a token or API address
+		// change replaces the gateway. This runs before identity verification
+		// so a failed replacement cannot leave the old connection behind.
+		chatbridge.PrepareDiscordSession(cfg, b.ConfigVersion)
+	}
+	if err := tr.Validate(cfg); err != nil {
+		return r.fail(kind, err)
+	}
 	if !known {
 		r.setState(kind, "connecting")
 		me, err := tr.Identity(ctx, cfg)
@@ -233,14 +264,24 @@ func (r *chatBridgeRunner) step(ctx context.Context, kind string) time.Duration 
 			router.KeepRefusals(prev)
 		}
 		r.mu.Lock()
+		if st.generation != generation {
+			r.mu.Unlock()
+			return 0 // a save landed during Identity: read the saved row now
+		}
 		st.sig, st.router = sig, router
 		st.status.Bot = &me
 		r.mu.Unlock()
 		log.Printf("%s online as @%s, %d allowed chat(s), %d allowed group user(s)", tag, me.UserName, len(b.AllowedChats), len(b.AllowedUsers))
 	}
 
-	pollCtx, cancel := context.WithCancel(ctx)
+	acc := chatbridge.Access{Chats: b.AllowedChats, Users: b.AllowedUsers}
+	pollCtx, cancel := context.WithCancel(chatbridge.WithAccessVersion(ctx, acc, b.ConfigVersion))
 	r.mu.Lock()
+	if st.generation != generation {
+		r.mu.Unlock()
+		cancel()
+		return 0 // a save landed before the poll: do not start the old one
+	}
 	st.cancel = cancel
 	r.mu.Unlock()
 	updates, err := tr.Poll(pollCtx, cfg, b.PollOffset)
@@ -253,7 +294,15 @@ func (r *chatBridgeRunner) step(ctx context.Context, kind string) time.Duration 
 			return 0
 		}
 		if errors.Is(err, context.Canceled) {
-			return 0 // Reload interrupted the poll: re-read the row at once
+			return 0 // Reload or a disable won the race: re-read the row at once
+		}
+		if errors.Is(err, chatbridge.ErrDiscordSessionBlocked) {
+			// A disable or an enable save's activation is in progress. The
+			// save's Reload wakes this wait; do not spin on the row until then.
+			return chatBridgeIdleWait
+		}
+		if errors.Is(err, chatbridge.ErrDiscordConnectionSuperseded) {
+			return 0 // A replacement was saved: re-read the row at once.
 		}
 		var ra *chatbridge.RetryAfterError
 		if errors.As(err, &ra) {
@@ -275,6 +324,12 @@ func (r *chatBridgeRunner) step(ctx context.Context, kind string) time.Duration 
 		// ignores the timeout from spinning the loop.
 		return chatBridgeEmptyPollWait
 	}
+	// Bind every update to the connection that received it. Deferred answers
+	// and button presses must not follow a later relay or bot replacement.
+	connection := chatBridgeConnection(tr, cfg)
+	for i := range updates {
+		updates[i].Connection = connection
+	}
 
 	next := b.PollOffset
 	for _, u := range updates {
@@ -292,6 +347,9 @@ func (r *chatBridgeRunner) step(ctx context.Context, kind string) time.Duration 
 		// The configuration was saved while this poll ran (a new token, a
 		// new allowlist, or the bridge was disabled). The batch belongs to
 		// the old configuration: drop it and start over from the saved row.
+		// Discord presses were already acknowledged, so tell their users
+		// before discarding them; routing would use the old access snapshot.
+		r.discardPending(ctx, tr, cfg, updates, tag)
 		log.Printf("%s configuration changed during a poll, %d update(s) dropped", tag, len(updates))
 		return 0
 	}
@@ -299,7 +357,6 @@ func (r *chatBridgeRunner) step(ctx context.Context, kind string) time.Duration 
 	st.status.LastUpdateAt = &now
 	r.mu.Unlock()
 
-	acc := chatbridge.Access{Chats: b.AllowedChats, Users: b.AllowedUsers}
 	for _, u := range updates {
 		if u.CallbackID != "" {
 			r.handleCallback(ctx, tr, cfg, router, acc, kind, u)
@@ -326,6 +383,35 @@ func (r *chatBridgeRunner) step(ctx context.Context, kind string) time.Duration 
 		cancelSend()
 	}
 	return 0
+}
+
+const discardedCallbackNotice = "ARTEX was reconfigured while this button press was being processed. Press the button again."
+
+// discardPending notifies users whose already-acknowledged button presses
+// belong to a superseded configuration, then releases the transport's pending
+// batch. The old cfg is deliberate: Discord's interaction follow-up is
+// authorized by the interaction token, not the bot token, so it still works
+// after a token replacement. The press itself is not routed or requeued.
+func (r *chatBridgeRunner) discardPending(ctx context.Context, tr chatbridge.Transport, cfg map[string]any, updates []chatbridge.Update, tag string) {
+	// One deadline covers the whole phase. A batch can hold hundreds of
+	// presses, and a per-press timeout would let a stalled old endpoint delay
+	// reading the replacement configuration for hours.
+	notifyCtx, cancel := context.WithTimeout(ctx, chatBridgeSendWait)
+	defer cancel()
+	for _, u := range updates {
+		if u.CallbackID == "" {
+			continue
+		}
+		if notifyCtx.Err() != nil {
+			break
+		}
+		if err := tr.AnswerCallback(notifyCtx, cfg, u.CallbackID, discardedCallbackNotice); err != nil {
+			log.Printf("%s notify discarded button press in chat %s: %v", tag, u.ChatID, err)
+		}
+	}
+	if d, ok := tr.(chatbridge.PendingDiscarder); ok {
+		d.DiscardPending()
+	}
 }
 
 // errChatBridgeGone reports that a message has nowhere to go any more.
@@ -378,13 +464,25 @@ func stillAllowed(b *db.ChatBridge, req chatbridge.Request) bool {
 // asked lost access in the meantime, the answer is dropped with
 // errChatBridgeGone.
 func (r *chatBridgeRunner) Deliver(ctx context.Context, req chatbridge.Request, text string) error {
+	return r.deliver(ctx, req, func(bool) string { return text })
+}
+
+// deliver sends a deferred answer through the same connection and allowlist
+// snapshot that authorize it. build receives the snapshot's excerpt setting,
+// so a save cannot pair text prepared under one setting with a destination
+// chosen under another.
+func (r *chatBridgeRunner) deliver(ctx context.Context, req chatbridge.Request, build func(shareText bool) string) error {
 	tr, cfg, b, err := r.openBridge(ctx, req.Kind)
 	if err != nil {
 		return err
 	}
+	if req.Connection == "" || req.Connection != chatBridgeConnection(tr, cfg) {
+		return errChatBridgeGone
+	}
 	if !stillAllowed(b, req) {
 		return errChatBridgeGone
 	}
+	text := build(b.ShareText)
 	sendCtx, cancel := context.WithTimeout(ctx, chatBridgeSendWait)
 	defer cancel()
 	return tr.Send(sendCtx, cfg, req.ChatID, text)
@@ -411,6 +509,13 @@ func (r *chatBridgeRunner) handleCallback(ctx context.Context, tr chatbridge.Tra
 }
 
 func (r *chatBridgeRunner) setOff(kind string) {
+	if kind == chatbridge.KindDiscord {
+		// Discord owns a long-lived gateway independent of the poll loop.
+		// Stop it so a disabled bridge cannot keep receiving events. The
+		// disabled row may have been read before a concurrent enable save,
+		// so this observation must not block the next enabled poll.
+		chatbridge.HaltDiscordSessions()
+	}
 	st := r.get(kind)
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -459,10 +564,14 @@ func configSig(cfg []byte) string {
 }
 
 // chatBridgeLogTag is the log prefix of a bridge: [tgbot] for Telegram as
-// issue #5 proposes, [chatbridge:<kind>] for later transports.
+// issue #5 proposes, [discord] for Discord, [chatbridge:<kind>] for later
+// transports.
 func chatBridgeLogTag(kind string) string {
-	if kind == chatbridge.KindTelegram {
+	switch kind {
+	case chatbridge.KindTelegram:
 		return "[tgbot]"
+	case chatbridge.KindDiscord:
+		return "[discord]"
 	}
 	return "[chatbridge:" + kind + "]"
 }

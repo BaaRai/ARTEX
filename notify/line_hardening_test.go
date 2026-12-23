@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // These tests cover the second LINE review: base_url authority checks, the
@@ -243,7 +244,8 @@ func TestSameOriginRedirectErrorOmitsSecrets(t *testing.T) {
 	}
 }
 
-// The shared client keeps its host-only rule, so other channels are unchanged.
+// The shared client keeps its host-based rule for other channels; the only new
+// refusal is an https -> non-https downgrade.
 func TestSharedClientRedirectPolicyUnchanged(t *testing.T) {
 	via := []*http.Request{redirectReq(t, "https://hook.example.com/send")}
 	if err := httpClient.CheckRedirect(redirectReq(t, "https://hook.example.com/send/"), via); err != nil {
@@ -257,6 +259,23 @@ func TestSharedClientRedirectPolicyUnchanged(t *testing.T) {
 	}
 	if sameOriginClient.Timeout != httpClient.Timeout {
 		t.Errorf("sameOriginClient timeout = %v, want %v", sameOriginClient.Timeout, httpClient.Timeout)
+	}
+}
+
+// A same-host https -> http redirect would resend URL credentials and headers
+// such as Authorization in the clear, so the shared client must refuse it while
+// still allowing https -> https and plaintext same-host redirects.
+func TestSharedClientRefusesHTTPSDowngrade(t *testing.T) {
+	httpsVia := []*http.Request{redirectReq(t, "https://hook.example.com/send")}
+	if err := httpClient.CheckRedirect(redirectReq(t, "http://hook.example.com/send"), httpsVia); err == nil {
+		t.Error("shared client should refuse a same-host https -> http redirect")
+	}
+	if err := httpClient.CheckRedirect(redirectReq(t, "https://hook.example.com/send/"), httpsVia); err != nil {
+		t.Errorf("shared client should still follow a same-host https -> https redirect, got %v", err)
+	}
+	httpVia := []*http.Request{redirectReq(t, "http://hook.example.com/send")}
+	if err := httpClient.CheckRedirect(redirectReq(t, "http://hook.example.com/send/"), httpVia); err != nil {
+		t.Errorf("shared client should still follow a same-host http -> http redirect, got %v", err)
 	}
 }
 
@@ -388,6 +407,81 @@ func TestLineRefusesSchemeOnlyDowngradeOnSamePort(t *testing.T) {
 	}
 	if plainHits.Load() != 0 {
 		t.Fatalf("plain HTTP was reached on the same port (Authorization=%q): the token went out in clear text", plainAuth.Load())
+	}
+	assertNoSecret(t, err.Error(), leakProbeToken)
+}
+
+// guardedClientTrusting returns a NewGuardedClient whose own transport clone
+// trusts srv's test certificate, mirroring trustTLSServer without mutating the
+// shared clients.
+func guardedClientTrusting(t *testing.T, srv *httptest.Server) *http.Client {
+	t.Helper()
+	client := NewGuardedClient(5 * time.Second)
+	tr := notifyTransport.Clone()
+	tr.TLSClientConfig = srv.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	client.Transport = tr
+	return client
+}
+
+// End to end through NewGuardedClient (the chat bridge's client): an HTTPS
+// request carrying an Authorization header must not be redirected to plain
+// HTTP on the same host and port, or the token would be resent in the clear.
+func TestGuardedClientRefusesSchemeOnlyDowngradeOnSamePort(t *testing.T) {
+	// Borrow httptest's certificate (valid for 127.0.0.1) and its trust pool.
+	certSrc := httptest.NewTLSServer(http.NotFoundHandler())
+	t.Cleanup(certSrc.Close)
+
+	var plainHits atomic.Int32
+	var sawAuth atomic.Bool
+	var tlsHits atomic.Int32
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS != nil {
+			tlsHits.Add(1)
+			// Same host and port, scheme dropped to http.
+			http.Redirect(w, r, "http://"+r.Host+r.URL.Path, http.StatusTemporaryRedirect)
+			return
+		}
+		plainHits.Add(1)
+		if r.Header.Get("Authorization") != "" {
+			sawAuth.Store(true)
+		}
+		_, _ = io.WriteString(w, "{}")
+	})}
+	go func() { _ = srv.Serve(dualProtocolListener{ln, certSrc.TLS}) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	// Sanity check: the listener really answers plain HTTP on the same port, so
+	// a refusal below comes from the redirect policy, not a dead endpoint.
+	resp, err := http.Get("http://" + ln.Addr().String() + "/probe")
+	if err != nil {
+		t.Fatalf("plain HTTP on the shared port: %v", err)
+	}
+	resp.Body.Close()
+	plainHits.Store(0)
+
+	client := guardedClientTrusting(t, certSrc)
+	req, err := http.NewRequest(http.MethodGet, "https://"+ln.Addr().String()+"/probe", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+leakProbeToken)
+	resp, err = client.Do(req)
+	if err == nil {
+		resp.Body.Close()
+		t.Fatal("an https -> http redirect on the same host and port should fail")
+	}
+	if !strings.Contains(err.Error(), "non-https") {
+		t.Errorf("error should name the refused downgrade, got %v", err)
+	}
+	if tlsHits.Load() != 1 {
+		t.Fatalf("expected exactly one TLS request, got %d", tlsHits.Load())
+	}
+	if plainHits.Load() != 0 || sawAuth.Load() {
+		t.Fatalf("plain HTTP was reached on the same port (hits=%d, auth=%v): the token went out in clear text", plainHits.Load(), sawAuth.Load())
 	}
 	assertNoSecret(t, err.Error(), leakProbeToken)
 }

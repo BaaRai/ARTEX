@@ -1,5 +1,5 @@
 // Package chatbridge is the inbound side of the chat-app integration: an
-// operator talks to ARTEX from a chat app (Telegram first) instead of the web
+// operator talks to ARTEX from a chat app (Telegram, Discord) instead of the web
 // UI. The outbound side, pushing findings, stays in package notify.
 //
 // The package is transport-agnostic. A Transport only knows how to fetch new
@@ -16,7 +16,10 @@ package chatbridge
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptrace"
 	"sort"
 	"strings"
 	"time"
@@ -53,6 +56,10 @@ type Update struct {
 	CallbackID   string
 	CallbackData string
 	MessageID    string
+	// Connection is the fingerprint of the bot and API endpoint that received
+	// this update. The server fills it before dispatch; it keeps deferred
+	// replies and button presses on the connection they arrived through.
+	Connection string
 }
 
 // Button is one button under a message. Data comes back in the update of a
@@ -108,8 +115,84 @@ type Transport interface {
 	AnswerCallback(ctx context.Context, cfg map[string]any, callbackID, text string) error
 }
 
+// PendingDiscarder is implemented by a transport that retains a polled batch
+// until the caller's cursor acknowledges it. The server uses it when a
+// configuration change invalidates a batch it deliberately did not process.
+type PendingDiscarder interface {
+	DiscardPending()
+}
+
+// DeliveryError classifies a failed SendButtons call. Retryable is true only
+// when the transport can prove the request never reached an HTTP endpoint,
+// such as a connection failure. Any HTTP response that does not yield a usable
+// message id is ambiguous because the configured API address may be a relay
+// that forwarded the send before returning an error. An ambiguous failure must
+// not be retried blindly: the original message may exist with live-looking
+// buttons. A response that yields a message id is delivered: Discord requires a
+// 2xx response, while a Telegram Bot API envelope with ok=true and a message id
+// counts even when the HTTP status is not 2xx.
+type DeliveryError struct {
+	Err       error
+	Retryable bool
+}
+
+func (e *DeliveryError) Error() string { return e.Err.Error() }
+func (e *DeliveryError) Unwrap() error { return e.Err }
+
+// DeliveryRetryable reports whether err proves that no message was delivered.
+// Unknown errors are treated as ambiguous so a transport cannot cause a
+// duplicate approval prompt by default.
+func DeliveryRetryable(err error) bool {
+	var de *DeliveryError
+	return errors.As(err, &de) && de.Retryable
+}
+
+// classifySendError preserves a transport's classification. A plain error is
+// considered a definite failure because transports mark their ambiguous
+// network and response paths explicitly.
+func classifySendError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var de *DeliveryError
+	if errors.As(err, &de) {
+		return err
+	}
+	return &DeliveryError{Err: err, Retryable: true}
+}
+
+// deliveryTrace records whether the HTTP transport obtained a connection.
+// Once a connection exists, HTTP/2 may have queued or written headers even if
+// the request is canceled before the trace reports a write. A send that never
+// obtained a connection is the only case we can prove did not reach the chat
+// app.
+type deliveryTrace struct {
+	connected bool
+}
+
+func trackDelivery(req *http.Request) (*http.Request, *deliveryTrace) {
+	state := &deliveryTrace{}
+	trace := &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { state.connected = true },
+	}
+	return req.WithContext(httptrace.WithClientTrace(req.Context(), trace)), state
+}
+
+func transportDeliveryError(err error, connected bool) error {
+	return &DeliveryError{Err: err, Retryable: !connected}
+}
+
+// ambiguousDelivery marks a failed send whose outcome an HTTP response could
+// not establish. A direct API could reject a request before creating a
+// message, but a configured relay may forward the send and then answer with an
+// error of its own, so the response is not proof of non-delivery.
+func ambiguousDelivery(err error) error {
+	return &DeliveryError{Err: err}
+}
+
 var registry = map[string]Transport{
 	KindTelegram: telegramTransport{},
+	KindDiscord:  discordTransport{},
 }
 
 // Get returns the transport of a kind.

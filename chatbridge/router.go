@@ -33,6 +33,37 @@ type Access struct {
 	Users []string
 }
 
+type accessContextKey struct{}
+
+type accessSnapshot struct {
+	access  Access
+	version int64
+}
+
+// WithAccess attaches the allowlist snapshot of a poll to its context. The
+// Discord gateway uses it for queue admission; transports that do not need
+// it ignore the value.
+func WithAccess(ctx context.Context, acc Access) context.Context {
+	return context.WithValue(ctx, accessContextKey{}, accessSnapshot{access: acc})
+}
+
+// WithAccessVersion is WithAccess plus the configuration version the snapshot
+// came from. The Discord gateway uses it to keep a poll that read an older row
+// from replacing the allowlist a newer save already applied.
+func WithAccessVersion(ctx context.Context, acc Access, version int64) context.Context {
+	return context.WithValue(ctx, accessContextKey{}, accessSnapshot{access: acc, version: version})
+}
+
+func accessFromContext(ctx context.Context) (Access, bool) {
+	snap, ok := ctx.Value(accessContextKey{}).(accessSnapshot)
+	return snap.access, ok
+}
+
+func accessVersionFromContext(ctx context.Context) int64 {
+	snap, _ := ctx.Value(accessContextKey{}).(accessSnapshot)
+	return snap.version
+}
+
 // Request is one authorized message handed to a command.
 type Request struct {
 	Kind     string // transport kind
@@ -45,6 +76,9 @@ type Request struct {
 	// MessageID is the message carrying the pressed button, for a button
 	// press only.
 	MessageID string
+	// Connection is the transport connection that received the update. It is
+	// checked again before a deferred answer is delivered.
+	Connection string
 }
 
 // CallbackFunc handles a press on one of the bot's buttons.
@@ -148,7 +182,7 @@ func (r *Router) Route(ctx context.Context, kind string, acc Access, u Update) (
 	if forOther {
 		return DecisionIgnored, ""
 	}
-	req := Request{Kind: kind, ChatID: u.ChatID, ChatType: u.ChatType, UserID: u.UserID, UserName: u.UserName, Command: name, Args: args}
+	req := Request{Kind: kind, ChatID: u.ChatID, ChatType: u.ChatType, UserID: u.UserID, UserName: u.UserName, Command: name, Args: args, Connection: u.Connection}
 	if name == "" {
 		if r.Text == nil {
 			return DecisionHandled, "Send /help to see what this bot can do."
@@ -166,6 +200,19 @@ func (r *Router) Route(ctx context.Context, kind string, acc Access, u Update) (
 	return DecisionHandled, fmt.Sprintf("Unknown command /%s. Send /help to see the commands.", name)
 }
 
+// callbackAccessRefusal applies the access rules of RouteCallback. The
+// Discord gateway uses it before reserving queue capacity, so a press the
+// router would refuse cannot consume a protected slot.
+func callbackAccessRefusal(acc Access, u Update) (string, bool) {
+	if !contains(acc.Chats, u.ChatID) {
+		return "This chat is not allowed to use this ARTEX bot.", true
+	}
+	if u.ChatType != ChatTypePrivate && (u.UserID == "" || !contains(acc.Users, u.UserID)) {
+		return "You are not allowed to use this ARTEX bot in this group. Your user ID is " + u.UserID + ".", true
+	}
+	return "", false
+}
+
 // RouteCallback applies the access rules of Route to a button press and
 // picks the handler. A refused press gets a notice for the user who pressed,
 // not a chat message, so there is nothing to remember or mute. Presses have
@@ -175,16 +222,13 @@ func (r *Router) RouteCallback(ctx context.Context, kind string, acc Access, u U
 	if u.FromBot || u.CallbackID == "" {
 		return DecisionIgnored, CallbackReply{}
 	}
-	if !contains(acc.Chats, u.ChatID) {
-		return DecisionRefused, CallbackReply{Toast: "This chat is not allowed to use this ARTEX bot."}
-	}
-	if u.ChatType != ChatTypePrivate && (u.UserID == "" || !contains(acc.Users, u.UserID)) {
-		return DecisionRefused, CallbackReply{Toast: "You are not allowed to use this ARTEX bot in this group. Your user ID is " + u.UserID + "."}
+	if text, refused := callbackAccessRefusal(acc, u); refused {
+		return DecisionRefused, CallbackReply{Toast: text}
 	}
 	if r.Callback == nil {
 		return DecisionIgnored, CallbackReply{Toast: "This button no longer works."}
 	}
-	req := Request{Kind: kind, ChatID: u.ChatID, ChatType: u.ChatType, UserID: u.UserID, UserName: u.UserName, Args: u.CallbackData, MessageID: u.MessageID}
+	req := Request{Kind: kind, ChatID: u.ChatID, ChatType: u.ChatType, UserID: u.UserID, UserName: u.UserName, Args: u.CallbackData, MessageID: u.MessageID, Connection: u.Connection}
 	return DecisionHandled, r.Callback(ctx, req)
 }
 

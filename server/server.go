@@ -72,6 +72,10 @@ type Server struct {
 	sandboxClient SandboxClient // result of the startup isolation self-test (isolation.go); zero when not run
 
 	chatBridges *chatBridgeRunner // inbound chat bridges (issue #5); nil without PostgreSQL
+	// chatBridgeSaveMu keeps each save's merge, commit and transport activation
+	// in one order. Without it, an older disable could publish its block after
+	// a newer enable and leave the runner unable to reopen the gateway.
+	chatBridgeSaveMu sync.Mutex
 
 	// browser is the shared Chromium the operator can watch and take over
 	// (sharedbrowser.go); nil when turned off (-shared-browser=false).
@@ -1288,7 +1292,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/notify/channels/{id}/test", perm.Authenticated, s.notifyTestChannel)
 	s.handle(mux, "GET /api/notify/deliveries", perm.Authenticated, s.notifyListDeliveries)
 	s.handle(mux, "POST /api/notify/deliveries/{id}/retry", perm.Authenticated, s.notifyRetryDelivery)
-	// Inbound chat bridges, one per transport kind (telegram).
+	// Inbound chat bridges, one per transport kind (telegram, discord).
 	s.handle(mux, "GET /api/chat-bridges", perm.Authenticated, s.chatBridgeList)
 	s.handle(mux, "PUT /api/chat-bridges/{kind}", perm.Authenticated, s.chatBridgeSave)
 	s.handle(mux, "POST /api/chat-bridges/{kind}/test", perm.Authenticated, s.chatBridgeTest)

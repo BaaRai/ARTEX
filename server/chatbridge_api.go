@@ -110,6 +110,12 @@ func (s *Server) chatBridgeSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The transport activation below must follow the commit order. Two
+	// concurrent saves could otherwise commit enabled then disabled but apply
+	// the in-memory block/unblock operations in the opposite order.
+	s.chatBridgeSaveMu.Lock()
+	defer s.chatBridgeSaveMu.Unlock()
+
 	stored, err := pg.ChatBridgeByKind(r.Context(), kind)
 	if err != nil && !errors.Is(err, db.ErrChatBridgeNotFound) {
 		writeErr(w, 500, err.Error())
@@ -173,6 +179,20 @@ func (s *Server) chatBridgeSave(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	if kind == chatbridge.KindDiscord {
+		// Publish the allowlist before reopening admission. A session created
+		// by a concurrent poll must not inherit the previous snapshot.
+		chatbridge.UpdateDiscordAccess(allowed, users, saved.ConfigVersion)
+		// The save is the activation boundary. Stop a disabled bridge now,
+		// even if the runner is busy and would only observe a later On save.
+		// A changed token or API address also stops the old intake before the
+		// runner verifies the replacement.
+		if enabled {
+			chatbridge.EnableDiscordSession(cfg, saved.ConfigVersion)
+		} else {
+			chatbridge.DisableDiscordSession(cfg, saved.ConfigVersion)
+		}
+	}
 	s.chatBridges.Reload(kind)
 	writeJSON(w, 200, s.chatBridgeDTO(kind, saved))
 }
@@ -224,7 +244,10 @@ func cfgHas(cfg map[string]any, keys []string) bool {
 
 func secretsChanged(tr chatbridge.Transport, before, after map[string]any) bool {
 	for _, k := range tr.SecretKeys() {
-		if fmt.Sprint(before[k]) != fmt.Sprint(after[k]) {
+		// Secret fields are trimmed when used (chatbridge cfgString), so a
+		// whitespace-only edit is not a new credential and must not reset the
+		// update cursor.
+		if strings.TrimSpace(fmt.Sprint(before[k])) != strings.TrimSpace(fmt.Sprint(after[k])) {
 			return true
 		}
 	}

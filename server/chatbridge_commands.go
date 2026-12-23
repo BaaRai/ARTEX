@@ -253,24 +253,27 @@ func (s *Server) bridgeText(ctx context.Context, req chatbridge.Request) string 
 // bridgeRelayAnswer sends the end of a main-agent turn back to the chat that
 // started it.
 func (s *Server) bridgeRelayAnswer(req chatbridge.Request, taskID, answer string, turnErr error) {
-	var b strings.Builder
-	switch {
-	case turnErr != nil:
-		fmt.Fprintf(&b, "The main agent of task #%s stopped without an answer: %s.", taskID, bridgeTurnEndReason(turnErr))
-	case strings.TrimSpace(answer) == "":
-		fmt.Fprintf(&b, "The main agent of task #%s finished without a text answer.", taskID)
-	case !s.bridgeShareText(s.ctx, req.Kind):
-		// Excerpts are off: say that there is an answer, not what it says.
-		fmt.Fprintf(&b, "The main agent of task #%s answered. Read it in ARTEX.", taskID)
-	default:
-		fmt.Fprintf(&b, "Task #%s, main agent:\n\n%s", taskID, chatbridge.SafeText(answer, s.bridgeTaskSecrets(taskID), chatBridgeAnswerRunes))
-	}
-	if link := s.bridgeTaskLink(taskID); link != "" {
-		b.WriteString("\n\nFull conversation: " + link)
-	}
 	ctx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
 	defer cancel()
-	if err := s.chatBridges.Deliver(ctx, req, b.String()); err != nil && s.ctx.Err() == nil {
+	err := s.chatBridges.deliver(ctx, req, func(shareText bool) string {
+		var b strings.Builder
+		switch {
+		case turnErr != nil:
+			fmt.Fprintf(&b, "The main agent of task #%s stopped without an answer: %s.", taskID, bridgeTurnEndReason(turnErr))
+		case strings.TrimSpace(answer) == "":
+			fmt.Fprintf(&b, "The main agent of task #%s finished without a text answer.", taskID)
+		case !shareText:
+			// Excerpts are off: say that there is an answer, not what it says.
+			fmt.Fprintf(&b, "The main agent of task #%s answered. Read it in ARTEX.", taskID)
+		default:
+			fmt.Fprintf(&b, "Task #%s, main agent:\n\n%s", taskID, chatbridge.SafeText(answer, s.bridgeTaskSecrets(taskID), chatBridgeAnswerRunes))
+		}
+		if link := s.bridgeTaskLink(taskID); link != "" {
+			b.WriteString("\n\nFull conversation: " + link)
+		}
+		return b.String()
+	})
+	if err != nil && s.ctx.Err() == nil {
 		log.Printf("%s answer of task %s to chat %s not delivered: %v", chatBridgeLogTag(req.Kind), taskID, req.ChatID, err)
 	}
 }

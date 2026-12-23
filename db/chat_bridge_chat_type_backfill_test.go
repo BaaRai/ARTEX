@@ -65,7 +65,7 @@ func TestChatBridgeChatTypeBackfill(t *testing.T) {
 	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM intercept_pending WHERE id=$1`, pending) })
 	// Before the backfill the private chat counts as shared and gets no push
 	// while groups cannot act.
-	if got, err := d.ChatBridgeApprovalsToPush(ctx, "telegram", []string{"7340012001"}, false, 10); err != nil || len(got) != 0 {
+	if got, err := d.ChatBridgeApprovalsToPush(ctx, "telegram", []string{"7340012001"}, false, "", true, 10); err != nil || len(got) != 0 {
 		t.Fatalf("before backfill: %+v %v", got, err)
 	}
 
@@ -89,7 +89,7 @@ func TestChatBridgeChatTypeBackfill(t *testing.T) {
 			t.Errorf("%s chat %s: chat_type=%q, want %q", r.kind, r.chat, got, r.want)
 		}
 	}
-	got, err := d.ChatBridgeApprovalsToPush(ctx, "telegram", []string{"7340012001", "-1007340012002"}, false, 10)
+	got, err := d.ChatBridgeApprovalsToPush(ctx, "telegram", []string{"7340012001", "-1007340012002"}, false, "", true, 10)
 	if err != nil || len(got) != 1 || got[0].ChatID != "7340012001" || got[0].ChatType != "private" {
 		t.Fatalf("after backfill, push to the private chat only: %+v %v", got, err)
 	}

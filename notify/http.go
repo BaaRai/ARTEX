@@ -240,7 +240,10 @@ var notifyTransport = func() *http.Transport {
 // host; and the credentials of these platforms (DingTalk's access_token, WeCom's
 // key, Telegram's bot token) **are in the URL** — following a cross-host redirect
 // means handing the credentials to the redirect target. Same-host redirects
-// (such as adding a trailing slash) are still allowed.
+// (such as adding a trailing slash) are still allowed. An https request is never
+// allowed to redirect to a non-https target: Go copies headers such as
+// Authorization to a same-host redirect regardless of scheme, and credentials in
+// the URL would be sent in the clear.
 var httpClient = &http.Client{
 	Timeout:   15 * time.Second,
 	Transport: notifyTransport,
@@ -248,8 +251,15 @@ var httpClient = &http.Client{
 		if len(via) >= 5 {
 			return errors.New("too many redirects")
 		}
-		if len(via) > 0 && req.URL.Host != via[0].URL.Host {
-			return fmt.Errorf("refusing cross-host redirect (%s → %s)", via[0].URL.Host, req.URL.Host)
+		if len(via) > 0 {
+			if req.URL.Host != via[0].URL.Host {
+				return fmt.Errorf("refusing cross-host redirect (%s → %s)", via[0].URL.Host, req.URL.Host)
+			}
+			// Compare with the first request, so a chain cannot step down to
+			// plaintext after an https hop.
+			if strings.EqualFold(via[0].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+				return fmt.Errorf("refusing https to non-https redirect (%s → %s)", originOf(via[0].URL), originOf(req.URL))
+			}
 		}
 		return nil
 	},
@@ -504,6 +514,14 @@ func redactURLsInText(s string) string {
 // same chat platforms with the same protections as delivery: the dial guard,
 // the redirect policy and the credential-safe error text. They are wrappers,
 // not copies, so a fix to the guard reaches both directions at once.
+
+// GuardedDialContext opens a connection through the same dial guard as
+// NewGuardedClient, for protocols that do not use net/http (a WebSocket
+// gateway). The guard checks the address that is actually dialed, so it also
+// covers DNS rebinding and a gateway URL handed out by a configured server.
+func GuardedDialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	return deliveryDialer(address, 10*time.Second).DialContext(ctx, network, address)
+}
 
 // NewGuardedClient returns a client with the delivery dial guard and redirect
 // policy and its own timeout. Long polling needs a timeout longer than the
