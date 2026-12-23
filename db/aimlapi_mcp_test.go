@@ -125,6 +125,30 @@ VALUES ($1, 'sse', 'https://example.test/sse', '{"X":"y"}', true)`, aimlapiMCPNa
 			t.Fatal("deleted aimlapi mcp row came back")
 		}
 	})
+
+	t.Run("failed marker write rolls back the row", func(t *testing.T) {
+		reset(t)
+		if _, err := d.Exec(`
+CREATE OR REPLACE FUNCTION test_reject_aimlapi_marker() RETURNS trigger AS $$
+BEGIN
+	IF NEW.key = 'aimlapi_mcp_seeded_v1' THEN RAISE EXCEPTION 'marker write rejected'; END IF;
+	RETURN NEW;
+END $$ LANGUAGE plpgsql;
+CREATE TRIGGER test_reject_aimlapi_marker BEFORE INSERT OR UPDATE ON settings
+FOR EACH ROW EXECUTE FUNCTION test_reject_aimlapi_marker();`); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			cleanupExec(t, d, `DROP TRIGGER IF EXISTS test_reject_aimlapi_marker ON settings`)
+			cleanupExec(t, d, `DROP FUNCTION IF EXISTS test_reject_aimlapi_marker()`)
+		})
+		if err := d.seedAimlapiMCP(); err == nil || !strings.Contains(err.Error(), "write marker") {
+			t.Fatalf("err=%v, want the marker write error", err)
+		}
+		if _, _, _, _, found := readAimlapiMCP(t, d); found {
+			t.Fatal("preset row left behind without its marker")
+		}
+	})
 }
 
 func TestSeedAimlapiMCPMarkerReadError(t *testing.T) {

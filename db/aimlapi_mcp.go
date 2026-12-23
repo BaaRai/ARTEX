@@ -25,12 +25,29 @@ func (d *DB) seedAimlapiMCP() error {
 	if v == "true" {
 		return nil
 	}
-	if _, err := d.Exec(`
+	marker, err := sealSetting(aimlapiMCPSeededSetting, "true")
+	if err != nil {
+		return fmt.Errorf("seed aimlapi mcp: %w", err)
+	}
+	// Insert the row and write the marker in one transaction, so a failed seed
+	// never leaves an unmarked preset that would come back after a delete.
+	tx, err := d.Begin()
+	if err != nil {
+		return fmt.Errorf("seed aimlapi mcp: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if _, err := tx.Exec(`
 INSERT INTO mcp_servers(name, transport, url, env, enabled)
 VALUES ($1, 'http', $2, '{"Authorization":""}', false)
 ON CONFLICT (name) DO NOTHING`,
 		aimlapiMCPName, aimlapiMCPURL); err != nil {
 		return fmt.Errorf("seed aimlapi mcp: %w", err)
 	}
-	return d.SetSetting(aimlapiMCPSeededSetting, "true")
+	if _, err := tx.Exec(insertSettings+"($1, $2)"+updateSettings, aimlapiMCPSeededSetting, marker); err != nil {
+		return fmt.Errorf("seed aimlapi mcp: write marker: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("seed aimlapi mcp: %w", err)
+	}
+	return nil
 }
