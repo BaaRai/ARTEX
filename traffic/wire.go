@@ -59,7 +59,10 @@ func (t *Traffic) RecordWireExchange(w WireExchange) (string, error) {
 	contentType := rawContentType(w.ResponseHead)
 	reqHead := string(w.RequestHead)
 	respHead := string(w.ResponseHead)
-	durationMS := max(w.DurationMS, 0)
+	durationMS := w.DurationMS
+	if durationMS < 0 {
+		durationMS = 0
+	}
 	taskID := strings.TrimSpace(w.TaskID)
 
 	reqHeader := rawHeadHeader(w.RequestHead)
@@ -172,7 +175,7 @@ VALUES(?,?,?,?,?,?,?)`,
 func wireChunked(header http.Header) bool {
 	last := ""
 	for _, value := range header.Values("Transfer-Encoding") {
-		for token := range strings.SplitSeq(value, ",") {
+		for _, token := range strings.Split(value, ",") {
 			if token = strings.ToLower(strings.TrimSpace(token)); token != "" {
 				last = token
 			}
@@ -217,7 +220,10 @@ func dechunkBodyPrefix(body []byte, limit int) []byte {
 			break
 		}
 		remaining := len(body) - i
-		take := min(int64(size), int64(remaining))
+		take := int64(size)
+		if take > int64(remaining) {
+			take = int64(remaining)
+		}
 		room := int64(limit - len(out))
 		if take > room {
 			take = room
