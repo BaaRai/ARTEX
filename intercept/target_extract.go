@@ -173,11 +173,21 @@ type targetList struct {
 	// is a declaration, not a connection target. Command strings keep every
 	// host so approval and rule checks still see it.
 	payload bool
+	// netArg marks a payload string held by a network argument key (target,
+	// url, ...): its hosts are connections, not namespace declarations.
+	netArg bool
 }
 
 // namespaceHosts are URIs that identify a schema/namespace rather than name a
 // network target; a command carrying them (XML namespaces, Android schemas) must
 // not be gated on them.
+// networkArgKeys are the JSON keys whose value names a connection target,
+// not a declaration inside payload text.
+var networkArgKeys = map[string]bool{
+	"target": true, "url": true, "uri": true, "endpoint": true,
+	"host": true, "address": true, "link": true, "href": true,
+}
+
 var namespaceHosts = map[string]bool{
 	"www.w3.org": true, "xml.apache.org": true, "purl.org": true,
 	"schemas.android.com": true, "schemas.microsoft.com": true,
@@ -201,13 +211,24 @@ func (l *targetList) add(t Target) {
 func (l *targetList) scanStrings(input []byte) {
 	l.payload = true
 	dec := json.NewDecoder(bytes.NewReader(input))
+	pendingKey, lastKey := false, ""
 	for {
 		tok, err := dec.Token()
 		if err != nil {
 			return
 		}
-		if s, ok := tok.(string); ok {
-			l.scan(s)
+		switch v := tok.(type) {
+		case json.Delim:
+			if v == '{' || v == ',' {
+				pendingKey = true
+			}
+		case string:
+			if pendingKey {
+				pendingKey, lastKey = false, v
+				continue
+			}
+			l.netArg = networkArgKeys[lastKey]
+			l.scan(v)
 		}
 	}
 }
@@ -347,21 +368,27 @@ func (l *targetList) scanWithDepth(s string, depth int) {
 			if strings.EqualFold(scheme, "intent://") {
 				found = l.scanIntent(s[m[0]:m[1]], string(b[m[4]:m[5]]), string(b[m[5]:m[1]]), depth)
 			} else {
+				skippedNs := false
 				for _, host := range urlHosts(string(b[m[4]:m[5]])) {
 					// A host that is not a name ($HOST, a glob) is what the shell or the
 					// client will make of it, which the gate cannot read.
 					if t, ok := NormalizeTarget(scheme + host); ok && (t.Kind != TargetDomain || validHostname(t.Host)) && !appSchemeLabel(scheme, t) {
-						if l.payload && namespaceHosts[t.Host] {
+						if l.payload && !l.netArg && namespaceHosts[t.Host] {
 							// A namespace declaration in payload text is neither a
-							// target nor a URL-rule candidate; consume the whole
-							// token so its userinfo does not leak into the IPv4
-							// passes as a false target.
-							blank(m[0], m[1])
-							return false
+							// target nor a URL-rule candidate; skip this reading and
+							// keep the others of the same authority.
+							skippedNs = true
+							continue
 						}
 						l.add(t)
 						found = true
 					}
+				}
+				if !found && skippedNs {
+					// Consume the whole token so its userinfo does not leak into
+					// the IPv4 passes as a false target.
+					blank(m[0], m[1])
+					return false
 				}
 				if found {
 					// The whole token, path and query included, from the original string.
