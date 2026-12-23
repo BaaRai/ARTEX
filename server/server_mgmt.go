@@ -2406,7 +2406,9 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		// credentials for direct IAM authentication before the database's
 		// defense-in-depth storage normalization can discard them.
 		validate := agent.ConfigFrom(p.Format, p.Model, p.BaseURL, p.APIKey, p.Proxy)
-		if _, err := validate.NewProvider(); err != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		if _, err := validate.NewProviderWithContext(ctx); err != nil {
 			writeErr(w, 400, err.Error())
 			return
 		}
