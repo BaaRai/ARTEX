@@ -165,11 +165,10 @@ func (t discordTransport) Poll(ctx context.Context, cfg map[string]any, offset i
 	if err := t.Validate(cfg); err != nil {
 		return nil, err
 	}
-	s, err := discordSessions.lookup(cfg)
+	s, err := discordSessions.lookup(cfg, ctx)
 	if err != nil {
 		return nil, err
 	}
-	s.applyAccess(ctx)
 	return s.poll(ctx, offset)
 }
 

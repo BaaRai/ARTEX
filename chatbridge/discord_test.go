@@ -257,6 +257,9 @@ func stopDiscordSessions(t *testing.T) {
 		discordSessions.blocked = false
 		discordSessions.activeKey = ""
 		discordSessions.activeVersion = 0
+		discordSessions.access = Access{}
+		discordSessions.accessSet = false
+		discordSessions.accessVersion = 0
 		discordSessions.mu.Unlock()
 		for _, s := range sessions {
 			s.cancel()
@@ -646,6 +649,144 @@ func TestDiscordQueueAdmissionProtectsAllowedChats(t *testing.T) {
 	// An unallowlisted press cannot reserve a slot by evicting allowed work.
 	if s.tryReserveCallback(Update{ChatID: "random", ChatType: ChatTypePrivate}) {
 		t.Fatal("unallowlisted press reserved a slot in a full allowlisted queue")
+	}
+}
+
+func TestDiscordPressAccessCheckedBeforeReservation(t *testing.T) {
+	f, cfg := newFakeDiscord(t)
+	s := newDiscordSession(f.token, discordBaseURL(cfg))
+	s.access = Access{Chats: []string{"allowed"}, Users: []string{"u"}}
+	s.accessSet = true
+
+	// The queue is below capacity. A press from a chat the allowlist does not
+	// serve must be refused without taking a reservation or an event slot.
+	s.acknowledgeAndEnqueue(Update{
+		ChatID: "random", ChatType: ChatTypePrivate, UserID: "u", CallbackID: "press",
+	}, "88", "interaction-token", "42")
+	if s.reserved != 0 || len(s.events) != 0 {
+		t.Fatalf("refused press consumed queue capacity: reserved=%d events=%d", s.reserved, len(s.events))
+	}
+	body := f.body(t, "interaction:/api/v10/interactions/88/interaction-token/callback")
+	if int(body["type"].(float64)) != discordInteractionReply {
+		t.Fatalf("refusal response type = %#v, want an ephemeral reply", body["type"])
+	}
+	data, _ := body["data"].(map[string]any)
+	if data["content"] != "This chat is not allowed to use this ARTEX bot." || int(data["flags"].(float64)) != discordEphemeralFlag {
+		t.Fatalf("refusal response = %#v", body)
+	}
+
+	// A member who is not on the user allowlist gets the same refusal text as
+	// Router.RouteCallback, and also consumes no capacity.
+	s.acknowledgeAndEnqueue(Update{
+		ChatID: "allowed", ChatType: "guild", UserID: "intruder", CallbackID: "press",
+	}, "89", "interaction-token-2", "42")
+	if s.reserved != 0 || len(s.events) != 0 {
+		t.Fatalf("group refusal consumed queue capacity: reserved=%d events=%d", s.reserved, len(s.events))
+	}
+	body = f.body(t, "interaction:/api/v10/interactions/89/interaction-token-2/callback")
+	data, _ = body["data"].(map[string]any)
+	if data["content"] != "You are not allowed to use this ARTEX bot in this group. Your user ID is intruder." {
+		t.Fatalf("group refusal response = %#v", body)
+	}
+
+	// An authorized press still reserves, acknowledges and enters the queue.
+	s.acknowledgeAndEnqueue(Update{
+		ChatID: "allowed", ChatType: "guild", UserID: "u", CallbackID: "press",
+	}, "90", "interaction-token-3", "42")
+	if s.reserved != 0 || len(s.events) != 1 {
+		t.Fatalf("allowed press: reserved=%d events=%d, want 0 and 1", s.reserved, len(s.events))
+	}
+	if got := s.events[0].CallbackID; got != "90|interaction-token-3|42|"+discordDeferredMarker {
+		t.Fatalf("allowed press callback id = %q", got)
+	}
+	body = f.body(t, "interaction:/api/v10/interactions/90/interaction-token-3/callback")
+	if int(body["type"].(float64)) != discordInteractionUpdate {
+		t.Fatalf("allowed press response type = %#v, want a deferred update", body["type"])
+	}
+}
+
+func TestDiscordRefusedPressDoesNotEvictAllowedWork(t *testing.T) {
+	s := newDiscordSession("token", "base")
+	s.access = Access{Chats: []string{"allowed"}, Users: []string{"u"}}
+	s.accessSet = true
+	for i := 0; i < discordEventBuffer-1; i++ {
+		text := "/tasks"
+		if i == 0 {
+			text = "/first"
+		}
+		s.enqueue(Update{ChatID: "allowed", ChatType: ChatTypePrivate, UserID: "u", Text: text})
+	}
+
+	// Below capacity, the old code reserved a slot for this press. The next
+	// allowed command then found the buffer full and evicted an allowed command
+	// instead of the press, which reservations protect from eviction.
+	if text, ok := s.reserveCallback(Update{ChatID: "random", ChatType: ChatTypePrivate, UserID: "u"}); ok || text == "" {
+		t.Fatalf("unallowlisted press reservation = %q, %v; want refusal", text, ok)
+	}
+	if s.reserved != 0 || len(s.events) != discordEventBuffer-1 {
+		t.Fatalf("refused press changed the queue: reserved=%d events=%d", s.reserved, len(s.events))
+	}
+	s.enqueue(Update{ChatID: "allowed", ChatType: ChatTypePrivate, UserID: "u", Text: "/new"})
+	if s.reserved != 0 || len(s.events) != discordEventBuffer {
+		t.Fatalf("allowed command did not use the free slot: reserved=%d events=%d", s.reserved, len(s.events))
+	}
+	if s.events[0].Text != "/first" {
+		t.Fatalf("allowed command was evicted: first event = %+v", s.events[0])
+	}
+}
+
+func TestDiscordAccessSnapshotVersion(t *testing.T) {
+	s := newDiscordSession("token", "base")
+	s.setAccess(Access{Chats: []string{"new"}}, 2)
+
+	// A poll that read the row before the save must not restore the old
+	// allowlist over the save's immediate update.
+	s.applyAccess(WithAccessVersion(context.Background(), Access{Chats: []string{"old"}}, 1))
+	s.mu.Lock()
+	got := append([]string(nil), s.access.Chats...)
+	s.mu.Unlock()
+	if len(got) != 1 || got[0] != "new" {
+		t.Fatalf("stale poll replaced the saved allowlist: %v", got)
+	}
+
+	// A poll from the newer row refreshes the snapshot normally.
+	s.applyAccess(WithAccessVersion(context.Background(), Access{Chats: []string{"newer"}}, 3))
+	s.mu.Lock()
+	got = append([]string(nil), s.access.Chats...)
+	s.mu.Unlock()
+	if len(got) != 1 || got[0] != "newer" {
+		t.Fatalf("new poll did not refresh the allowlist: %v", got)
+	}
+
+	// Unversioned contexts keep their historical apply-always behavior.
+	s.applyAccess(WithAccess(context.Background(), Access{Chats: []string{"unversioned"}}))
+	s.mu.Lock()
+	got = append([]string(nil), s.access.Chats...)
+	s.mu.Unlock()
+	if len(got) != 1 || got[0] != "unversioned" {
+		t.Fatalf("unversioned context did not apply: %v", got)
+	}
+}
+
+func TestDiscordManagerSetAccessUpdatesRunningSessions(t *testing.T) {
+	m := &discordSessionManager{sessions: map[string]*discordSession{}}
+	s := newDiscordSession("token", "base")
+	m.sessions["x"] = s
+
+	m.setAccess([]string{"new"}, []string{"u"}, 2)
+	s.mu.Lock()
+	access, set, version := s.access, s.accessSet, s.accessVersion
+	s.mu.Unlock()
+	if !set || version != 2 || len(access.Chats) != 1 || access.Chats[0] != "new" || len(access.Users) != 1 || access.Users[0] != "u" {
+		t.Fatalf("running session access = %+v, set=%v version=%d", access, set, version)
+	}
+
+	m.setAccess([]string{"stale"}, nil, 1)
+	s.mu.Lock()
+	got := append([]string(nil), s.access.Chats...)
+	s.mu.Unlock()
+	if len(got) != 1 || got[0] != "new" {
+		t.Fatalf("stale save replaced newer access: %v", got)
 	}
 }
 

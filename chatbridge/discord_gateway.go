@@ -59,15 +59,16 @@ type discordSession struct {
 	events   []Update
 	pending  []Update
 	reserved int
-	// access is the allowlist snapshot from the latest poll. It is used
-	// only for queue admission: unallowlisted traffic must not displace
+	// access is the allowlist snapshot from the latest poll or save. It is
+	// used only for queue admission: unallowlisted traffic must not displace
 	// commands from chats the operator actually serves.
-	access    Access
-	accessSet bool
-	lastID    int64
-	session   string
-	resume    string
-	sequence  int64
+	access        Access
+	accessSet     bool
+	accessVersion int64
+	lastID        int64
+	session       string
+	resume        string
+	sequence      int64
 
 	// Resume fallback is tracked per connection attempt. A resume URL that
 	// cannot be reached must not be retried forever.
@@ -100,6 +101,11 @@ type discordSessionManager struct {
 	// its Gateway after a replacement save activated a different one.
 	activeKey     string
 	activeVersion int64
+	// access is the latest allowlist a save applied. New sessions inherit it
+	// so a poll that read an older row cannot reopen the old admission window.
+	access        Access
+	accessSet     bool
+	accessVersion int64
 }
 
 var discordSessions = &discordSessionManager{sessions: map[string]*discordSession{}}
@@ -124,7 +130,14 @@ func (m *discordSessionManager) get(cfg map[string]any) *discordSession {
 	return s
 }
 
-func (m *discordSessionManager) lookup(cfg map[string]any) (*discordSession, error) {
+// lookup returns the session for cfg, creating it if needed. When ctx carries
+// an access snapshot, it is applied before a new gateway starts, so the first
+// events cannot arrive while admission is still unset.
+func (m *discordSessionManager) lookup(cfg map[string]any, contexts ...context.Context) (*discordSession, error) {
+	var ctx context.Context
+	if len(contexts) > 0 {
+		ctx = contexts[0]
+	}
 	token := cfgString(cfg, "bot_token")
 	base := discordBaseURL(cfg)
 	key := discordSessionKey(cfg)
@@ -141,6 +154,9 @@ func (m *discordSessionManager) lookup(cfg map[string]any) (*discordSession, err
 		case <-s.done:
 			delete(m.sessions, key)
 		default:
+			if ctx != nil {
+				s.applyAccess(ctx)
+			}
 			return s, nil
 		}
 	}
@@ -149,6 +165,14 @@ func (m *discordSessionManager) lookup(cfg map[string]any) (*discordSession, err
 		delete(m.sessions, k)
 	}
 	s := newDiscordSession(token, base)
+	if m.accessSet {
+		s.access = m.access
+		s.accessVersion = m.accessVersion
+		s.accessSet = true
+	}
+	if ctx != nil {
+		s.applyAccess(ctx)
+	}
 	m.sessions[key] = s
 	go s.run()
 	return s, nil
@@ -239,6 +263,39 @@ func (m *discordSessionManager) stopAll() {
 	stopDiscordSessionList(sessions)
 }
 
+// setAccess updates queue admission on running sessions as soon as an
+// allowlist save takes effect. Poll also refreshes this snapshot, but waiting
+// for the next poll would leave a window where newly allowed work can be
+// displaced by traffic the old snapshot admitted. The version keeps a poll
+// that read an older row from restoring that stale snapshot.
+func (m *discordSessionManager) setAccess(chats, users []string, versions ...int64) {
+	var version int64
+	if len(versions) > 0 {
+		version = versions[0]
+	}
+	acc := Access{
+		Chats: append([]string(nil), chats...),
+		Users: append([]string(nil), users...),
+	}
+	m.mu.Lock()
+	if version > 0 && m.accessSet && m.accessVersion > 0 && version < m.accessVersion {
+		m.mu.Unlock()
+		return
+	}
+	m.access, m.accessSet = acc, true
+	if version > 0 {
+		m.accessVersion = version
+	}
+	sessions := make([]*discordSession, 0, len(m.sessions))
+	for _, s := range m.sessions {
+		sessions = append(sessions, s)
+	}
+	m.mu.Unlock()
+	for _, s := range sessions {
+		s.setAccess(acc, version)
+	}
+}
+
 // haltAll removes every running session without changing blocked. The runner
 // uses it after reading a disabled or unreadable row. That read may be stale
 // by the time it runs: an enabled save may have reopened the manager already,
@@ -289,6 +346,18 @@ func StopDiscordSessions() { discordSessions.stopAll() }
 // changing whether the manager is blocked. Runner observations of a disabled
 // or unreadable row use it so a stale read cannot undo a concurrent enable.
 func HaltDiscordSessions() { discordSessions.haltAll() }
+
+// UpdateDiscordAccess applies a saved allowlist to running gateway sessions
+// immediately, so queue admission does not wait for the next poll. The
+// optional version is the saved config_version; omit it for an unversioned
+// update.
+func UpdateDiscordAccess(chats, users []string, version ...int64) {
+	var v int64
+	if len(version) > 0 {
+		v = version[0]
+	}
+	discordSessions.setAccess(chats, users, v)
+}
 
 // PrepareDiscordSession stops a running gateway only when the saved token or
 // API address changed. Saving an allowlist or another non-connection setting
@@ -353,26 +422,62 @@ func (s *discordSession) redact(text string) string {
 
 func (s *discordSession) applyAccess(ctx context.Context) {
 	acc, ok := accessFromContext(ctx)
+	version := accessVersionFromContext(ctx)
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !ok {
+		s.access = Access{}
+		s.accessSet = false
+		s.accessVersion = 0
+		return
+	}
+	// A poll that read an older row must not restore the allowlist a newer
+	// save already replaced. Version 0 is an unversioned context (tests and
+	// non-runner callers): it applies, but does not weaken the version guard.
+	if version > 0 && s.accessSet && s.accessVersion > 0 && version < s.accessVersion {
+		return
+	}
 	s.access = acc
-	s.accessSet = ok
-	s.mu.Unlock()
+	s.accessSet = true
+	if version > 0 {
+		s.accessVersion = version
+	}
+}
+
+func (s *discordSession) setAccess(acc Access, version int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if version > 0 && s.accessSet && s.accessVersion > 0 && version < s.accessVersion {
+		return
+	}
+	s.access = acc
+	s.accessSet = true
+	if version > 0 {
+		s.accessVersion = version
+	}
+}
+
+// accessRefusalLocked returns the same refusal text as Router.RouteCallback
+// for an event the allowlist does not serve. Without an access snapshot every
+// event keeps the old admission behavior. The caller holds s.mu.
+func (s *discordSession) accessRefusal(u Update) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.accessRefusalLocked(u)
+}
+
+func (s *discordSession) accessRefusalLocked(u Update) (string, bool) {
+	if !s.accessSet {
+		return "", false
+	}
+	return callbackAccessRefusal(s.access, u)
 }
 
 // eventAllowedLocked reports whether u belongs to a chat and sender the
-// allowlist serves. Without an access snapshot every event keeps the old
-// admission behavior.
+// allowlist serves. The caller holds s.mu.
 func (s *discordSession) eventAllowedLocked(u Update) bool {
-	if !s.accessSet {
-		return true
-	}
-	if !contains(s.access.Chats, u.ChatID) {
-		return false
-	}
-	if u.ChatType != ChatTypePrivate && (u.UserID == "" || !contains(s.access.Users, u.UserID)) {
-		return false
-	}
-	return true
+	_, refused := s.accessRefusalLocked(u)
+	return !refused
 }
 
 // dropOrdinaryLocked makes room for an incoming event. Unallowlisted ordinary
@@ -415,17 +520,27 @@ func (s *discordSession) enqueue(u Update) {
 	s.signal()
 }
 
-// tryReserveCallback reserves a queue slot before Discord is told that a
-// press was received. Once acknowledged, a press must not be evicted by a
-// later event, so the slot is held until the press is enqueued.
-func (s *discordSession) tryReserveCallback(u Update) bool {
+// reserveCallback checks press access and reserves a queue slot in one
+// critical section, before Discord is told that the press was received. It
+// returns refusal text when the allowlist rejects the press, or an empty
+// string when the queue has no room. Once acknowledged, a press must not be
+// evicted by a later event, so the slot is held until the press is enqueued.
+func (s *discordSession) reserveCallback(u Update) (string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if text, refused := s.accessRefusalLocked(u); refused {
+		return text, false
+	}
 	if len(s.events)+s.reserved >= discordEventBuffer && !s.dropOrdinaryLocked(s.eventAllowedLocked(u)) {
-		return false
+		return "", false
 	}
 	s.reserved++
-	return true
+	return "", true
+}
+
+func (s *discordSession) tryReserveCallback(u Update) bool {
+	_, ok := s.reserveCallback(u)
+	return ok
 }
 
 func (s *discordSession) releaseCallback() {
@@ -1022,10 +1137,13 @@ func (s *discordSession) interactionCreated(raw json.RawMessage) {
 // window, then makes the press available to the server. The eventual decision
 // notice is sent later through the interaction follow-up webhook.
 func (s *discordSession) acknowledgeAndEnqueue(u Update, id, token, appID string) {
-	if !s.tryReserveCallback(u) {
-		// The press cannot be queued safely. Tell the user now instead of
-		// acknowledging it and silently losing the decision.
-		s.rejectInteraction(id, token, "ARTEX is busy processing other button presses. Try again in a moment.")
+	if text, ok := s.reserveCallback(u); !ok {
+		// Answer the press, but do not reserve capacity for a decision the
+		// router would refuse, or when the queue has no safe slot for it.
+		if text == "" {
+			text = "ARTEX is busy processing other button presses. Try again in a moment."
+		}
+		s.rejectInteraction(id, token, text)
 		return
 	}
 	if s.acknowledgeInteraction(id, token) {

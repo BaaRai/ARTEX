@@ -266,7 +266,7 @@ func (r *chatBridgeRunner) step(ctx context.Context, kind string) time.Duration 
 	}
 
 	acc := chatbridge.Access{Chats: b.AllowedChats, Users: b.AllowedUsers}
-	pollCtx, cancel := context.WithCancel(chatbridge.WithAccess(ctx, acc))
+	pollCtx, cancel := context.WithCancel(chatbridge.WithAccessVersion(ctx, acc, b.ConfigVersion))
 	r.mu.Lock()
 	st.cancel = cancel
 	r.mu.Unlock()

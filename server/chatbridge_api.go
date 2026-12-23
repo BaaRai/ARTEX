@@ -180,6 +180,9 @@ func (s *Server) chatBridgeSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if kind == chatbridge.KindDiscord {
+		// Publish the allowlist before reopening admission. A session created
+		// by a concurrent poll must not inherit the previous snapshot.
+		chatbridge.UpdateDiscordAccess(allowed, users, saved.ConfigVersion)
 		// The save is the activation boundary. Stop a disabled bridge now,
 		// even if the runner is busy and would only observe a later On save.
 		// A changed token or API address also stops the old intake before the

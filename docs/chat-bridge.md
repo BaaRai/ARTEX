@@ -134,7 +134,9 @@ receive what agents write about the target.
 - **Allowlisted work has queue priority.** Discord delivers every message the bot can read to the
   gateway, including channels ARTEX does not serve. When the intake buffer fills, messages from
   unallowlisted channels and senders are dropped before allowlisted commands, so that traffic
-  cannot displace work from the chats the operator selected.
+  cannot displace work from the chats the operator selected. Presses from unallowlisted chats or
+  senders are refused before they can reserve queue capacity. Saving an allowlist updates this
+  admission snapshot immediately; the next poll refreshes it as well.
 - **Summaries and links only by default.** Replies carry task and finding titles, statuses and
   counts, never finding evidence or summaries. Free-form text goes out only with **Send text
   excerpts** on, and then through a filter: code is dropped (fenced and indented blocks, where agents
