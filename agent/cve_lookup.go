@@ -86,7 +86,9 @@ func (c *cveLookupClient) requestClient(ctx context.Context, proxy, caCert strin
 		return c.httpClient, func() {}, nil
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = http.ProxyFromEnvironment
+	// ARTEX's selected route is explicit in proxy. An empty setting means direct
+	// egress, so ambient HTTP(S)_PROXY variables cannot silently change routing.
+	transport.Proxy = nil
 	if proxy != "" {
 		proxyURL, err := url.Parse(proxy)
 		if err != nil || proxyURL.Scheme == "" || proxyURL.Host == "" {
@@ -170,6 +172,15 @@ func (c *cveLookupClient) lookupVia(ctx context.Context, rawID, proxy, caCert st
 		}
 		return "", errors.New(message)
 	}
+	if SandboxRequired() {
+		policy := SandboxEgressPolicy(ctx)
+		if policy == nil {
+			return "", errors.New("CVE lookup blocked by task sandbox egress policy: missing task policy")
+		}
+		if err := policy.CheckURL(ctx, requestURL); err != nil {
+			return "", fmt.Errorf("CVE lookup blocked by task sandbox egress policy: %w", err)
+		}
+	}
 	now := c.now()
 	c.mu.Lock()
 	if cached, ok := c.cache[id]; ok {
@@ -197,9 +208,6 @@ func (c *cveLookupClient) lookupVia(ctx context.Context, rawID, proxy, caCert st
 	defer closeTransport()
 	response, err := requestClient.Do(request)
 	if err != nil {
-		if SandboxRequired() && strings.Contains(strings.ToLower(err.Error()), "egress") {
-			return "", errors.New("CVE lookup blocked by task sandbox egress policy; approve the reference host or adjust task scope")
-		}
 		return "", errors.New("CVE lookup is unavailable (offline or upstream error)")
 	}
 	defer response.Body.Close()
