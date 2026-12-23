@@ -74,20 +74,27 @@ func TestCompareAccessClasses(t *testing.T) {
 
 func TestCompareMutation(t *testing.T) {
 	toList := HARHeader{"Location", "/orders?done=1"}
+	to := func(l string) AccessAnswer { return answer(302, "", HARHeader{"Location", l}) }
 	for _, c := range []struct {
 		name            string
 		recorded, got   AccessAnswer
 		outcome, reason string
 	}{
 		{"accepted", answer(200, `{"ok":true}`), answer(204, ""), "accepted", "mutation_accepted"},
-		{"same redirect", answer(302, "", toList), answer(302, "", HARHeader{"Location", "/orders?done=2"}), "accepted", "same_redirect_as_owner"},
+		{"same redirect", answer(302, "", toList), to("https://a.test/orders?done=1"), "accepted", "same_redirect_as_owner"},
+		{"redirect with an error", answer(302, "", toList), to("/orders?error=forbidden"), "denied", "redirect_with_error"},
+		{"redirect to a new object", to("/orders/7"), to("/orders/8"), "unclear", "other_redirect"},
+		{"redirect to another host", answer(302, "", toList), to("https://b.test/orders?done=1"), "unclear", "other_redirect"},
+		{"redirect instead of a result", answer(200, `{"ok":true}`), to("/"), "denied", "status_302"},
+		{"redirects without a target", answer(302, ""), answer(302, ""), "unclear", "other_redirect"},
+		{"cut answer", answer(200, `{"ok":true}`), NewAccessAnswer(200, nil, []byte(`{"ok"`), false), "unclear", "body_incomplete"},
 		{"login redirect", answer(302, "", toList), answer(302, "", HARHeader{"Location", "/login"}), "denied", "redirect_to_login"},
 		{"login route itself", answer(302, "", HARHeader{"Location", "/login"}), answer(302, "", HARHeader{"Location", "/login"}), "denied", "redirect_to_login"},
 		{"refused with 200", answer(200, `{"ok":true}`), answer(200, `{"error":"not authorized"}`), "denied", "denial_in_body"},
 		{"forbidden", answer(200, `{"ok":true}`), answer(403, ""), "denied", "status_403"},
 		{"invalid", answer(200, `{"ok":true}`), answer(422, ""), "unclear", "status_422"},
 	} {
-		if d := CompareMutation(c.recorded, c.got); d.Outcome != c.outcome || d.Reason != c.reason {
+		if d := CompareMutation("https://a.test/orders/7", c.recorded, c.got); d.Outcome != c.outcome || d.Reason != c.reason {
 			t.Errorf("%s: %+v", c.name, d)
 		}
 	}
@@ -159,6 +166,12 @@ func TestSameAccessAccount(t *testing.T) {
 	if !SameAccessAccount([]HARHeader{{"Cookie", "s=1"}, {"X-Key", "2"}}, []HARHeader{{"x-key", "2"}, {"cookie", "s=1"}}) {
 		t.Error("the same values are two accounts")
 	}
+	if !SameAccessAccount([]HARHeader{{"Cookie", "a=1; b=2"}}, []HARHeader{{"cookie", "b=2;a=1;"}}) {
+		t.Error("the order of the cookies makes another account")
+	}
+	if SameAccessAccount([]HARHeader{{"Cookie", "a=1; b=2"}}, []HARHeader{{"Cookie", "a=1; b=3"}}) {
+		t.Error("two cookie values are one account")
+	}
 	if SameAccessAccount(nil, alice) {
 		t.Error("anonymous is an account")
 	}
@@ -189,6 +202,7 @@ func TestAccessReplayRefusal(t *testing.T) {
 		{"preflight", "OPTIONS", "https://a.test/orders/7", []HARHeader{{"Access-Control-Request-Method", "PUT"}}, "", "", false},
 		{"logout", "POST", "https://a.test/user/logout", nil, "", "logout_route", false},
 		{"logout action", "GET", "https://a.test/index?do=logout", nil, "", "logout_route", false},
+		{"logout parameter", "GET", "https://a.test/?logout=1", nil, "", "logout_route", false},
 		{"trace", "TRACE", "https://a.test/", nil, "", "unsupported_method", false},
 		{"token in url", "GET", "https://a.test/x?access_token=zzz", nil, "", "credential_in_url", false},
 		{"jwt in path", "GET", "https://a.test/x/" + accessJWT("a", "c2ln"), nil, "", "credential_in_url", false},
@@ -245,6 +259,17 @@ func TestAccessExchangeStaysInTheTask(t *testing.T) {
 		x.Answer.Status != 200 || string(x.Answer.Body) != "out" || !x.Answer.Whole ||
 		findHeaderValue(x.Headers, "Cookie") != "sid=1" || findHeaderValue(x.Answer.Headers, "X-A") != "b" {
 		t.Errorf("exchange = %+v, %v", x, err)
+	}
+	for sent, want := range map[string]string{"2\r\nin\r\n1;x=y\r\n!\r\n0\r\n\r\n": "in!", "0\r\n\r\n": "", `{"stored":"plain"}`: `{"stored":"plain"}`} {
+		id, err := tr.RecordWireExchange(WireExchange{TaskID: "42", Method: "POST", URL: "http://a.test/x", Status: 200,
+			RequestHead: []byte("POST /x HTTP/1.1\r\nHost: a.test\r\nTransfer-Encoding: chunked\r\n\r\n"), RequestBody: []byte(sent),
+			ResponseHead: []byte("HTTP/1.1 200 OK\r\n\r\n")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if x, err := tr.AccessExchange(t.Context(), 42, id); err != nil || string(x.Body) != want {
+			t.Errorf("request body %q is read as %q, %v", sent, x.Body, err)
+		}
 	}
 	for _, id := range []string{other, cut, "", "1-1"} {
 		if _, err := tr.AccessExchange(t.Context(), 42, id); err == nil {

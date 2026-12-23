@@ -69,7 +69,7 @@ ownership and expected permissions still have to be established.
 | Class | Meaning |
 | --- | --- |
 | `access_gap` | Another account got the owner's content while the anonymous request was denied, the anonymous request got content with private fields, or a mutation was accepted. |
-| `denied` | 401, 403, 404, 407, 410, a redirect, or a 200 that holds a refusal or a login form. |
+| `denied` | 401, 403, 404, 407, 410, a redirect, or a 200 that holds a refusal or a login form. Redirects of a mutation are read differently, see below. |
 | `public_identical` | The anonymous request got the same content. |
 | `inconclusive` | Anything else, with its reasons: other values in the same fields, a server error, an owner session that no longer works. |
 
@@ -81,13 +81,19 @@ Limits of one call:
   identities. The target gate and the egress policy of the task apply to every
   request, redirects are not followed, and the `Host` header comes from the URL.
 - Only `GET`, `HEAD` and `OPTIONS` are sent. `allow_mutations` adds at most four
-  mutating requests, `GET` routes such as `/orders/7/delete` included. The
-  owner's mutation is not repeated, and a row ends at the first identity that is
-  accepted. Mutations take the per-host lease.
+  mutating endpoints, `GET` routes such as `/orders/7/delete` included; each one
+  may be sent once per identity. The owner's mutation is not repeated, and a row
+  ends at the first identity whose request was accepted or may have been: a lost
+  or cut answer, a server error, another redirect. Mutations take the per-host
+  lease.
+- Forms often answer a mutation with a redirect, so the redirect the owner got,
+  with the same host, path and query, counts as accepted. Another redirect is
+  `inconclusive`, or `denied` when it leads to a login or names an error.
 - Logout routes, and requests that hold a credential in their URL or body, are
   never sent.
 
-Every request is recorded in the traffic of the task, and its exchange id can be
-bound as evidence. The result shows identities as a label and `auth:<8 hex>`,
+Every request that gets a response is recorded in the traffic of the task, and its
+exchange id can be bound as evidence. A request without a response has no
+exchange id and proves nothing. The result shows identities as a label and `auth:<8 hex>`,
 path templates, status codes, sizes and names of JSON fields, never a header
 value or a body.

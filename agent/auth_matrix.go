@@ -96,7 +96,7 @@ type authMatrixRow struct {
 }
 
 func authMatrixPrincipalSchema(description string, required ...any) map[string]any {
-	return map[string]any{
+	schema := map[string]any{
 		"type": "object", "description": description,
 		"properties": map[string]any{
 			"label":       map[string]any{"type": "string", "description": "short name shown in the result, such as user_b or admin: letters, digits, _ and -, at most 24"},
@@ -109,8 +109,11 @@ func authMatrixPrincipalSchema(description string, required ...any) map[string]a
 				}, "required": []any{"name", "value"}},
 			},
 		},
-		"required": required,
 	}
+	if len(required) > 0 { // some providers refuse a null list
+		schema["required"] = required
+	}
+	return schema
 }
 
 func (t *ToolSet) authMatrixTool() actool.CoreTool {
@@ -267,11 +270,14 @@ func resolveAuthMatrixIdentity(ctx context.Context, store accessExchangeReader, 
 		return id, fmt.Errorf("identity %s has more than %d headers", id.label, authMatrixMaxHeaders)
 	}
 	for _, h := range p.Headers {
-		if !authMatrixHeaderRe.MatchString(h.Name) || traffic.AccessForbiddenHeader(h.Name) ||
-			strings.TrimSpace(h.Value) == "" || strings.ContainsAny(h.Value, "\r\n\x00") {
-			return id, fmt.Errorf("identity %s has a header that cannot be sent: give credential headers only, without Host, framing or method override", id.label)
+		if !authMatrixHeaderRe.MatchString(h.Name) || strings.ContainsAny(h.Value, "\r\n\x00") {
+			return id, fmt.Errorf("identity %s has a header that cannot be sent", id.label)
 		}
-		id.credentials = append(id.credentials, traffic.HARHeader(h))
+		credential, _ := traffic.SplitAccessHeaders([]traffic.HARHeader{traffic.HARHeader(h)})
+		if len(credential) == 0 {
+			return id, fmt.Errorf("identity %s has a header that is no credential: give headers such as Cookie, Authorization or X-Api-Key only", id.label)
+		}
+		id.credentials = append(id.credentials, credential...)
 	}
 	id.principal = authMatrixPrincipalOf(id.credentials)
 	return id, nil
@@ -345,6 +351,10 @@ func (row *authMatrixRow) request(as authMatrixIdentity) wire.RawHTTPRequest {
 			req.Headers = append(req.Headers, wire.Header(h))
 		}
 	}
+	// The recorded framing was dropped, and the wire client adds none.
+	if n := len(req.Body); n > 0 || req.Method == http.MethodPost || req.Method == http.MethodPut || req.Method == http.MethodPatch {
+		req.Headers = append(req.Headers, wire.Header{Name: "Content-Length", Value: strconv.Itoa(n)})
+	}
 	return req
 }
 
@@ -411,7 +421,7 @@ func (s *authMatrixSender) row(row *authMatrixRow, identities []authMatrixIdenti
 		}
 		var d traffic.AccessDelta
 		if row.Mutation {
-			d = traffic.CompareMutation(baseline, got)
+			d = traffic.CompareMutation(row.source.URL, baseline, got)
 		} else {
 			d = traffic.CompareAccess(row.source.Method, row.object, row.source.Answer, baseline, got)
 		}
@@ -424,10 +434,17 @@ func (s *authMatrixSender) row(row *authMatrixRow, identities []authMatrixIdenti
 		cell.SamePercent, cell.ChangedFields = d.SamePercent, d.ChangedFields
 		cell.Location = traffic.AccessRedirect(row.source.URL, got)
 		row.Results = append(row.Results, cell)
-		if s.stopped != "" || d.Outcome == "accepted" {
+		if s.stopped != "" || row.Mutation && authMatrixMayHaveApplied(d, got) {
 			return
 		}
 	}
+}
+
+// authMatrixMayHaveApplied reports whether a mutation may have changed the
+// target, so that no other identity repeats it.
+func authMatrixMayHaveApplied(d traffic.AccessDelta, got traffic.AccessAnswer) bool {
+	rejected := got.Whole && got.Status >= 400 && got.Status < 500
+	return d.Outcome == "accepted" || d.Outcome == "unclear" && !rejected
 }
 
 // send sends the request of a row as one identity and records it. Errors are

@@ -45,14 +45,24 @@ type AccessAnswer struct {
 // NewAccessAnswer decodes the raw body of a response.
 func NewAccessAnswer(status int, headers []HARHeader, body []byte, complete bool) AccessAnswer {
 	a := AccessAnswer{Status: status, Headers: headers}
-	if strings.Contains(strings.ToLower(findHeaderValue(headers, "Transfer-Encoding")), "chunked") {
-		if plain := dechunkBodyPrefix(body, identityBodyLimit+1); len(plain) > 0 {
-			body = plain
-		}
-	}
-	plain, err := identityResponseBody(bytes.NewReader(body), findHeaderValue(headers, "Content-Encoding"))
+	plain, err := identityResponseBody(bytes.NewReader(accessDechunk(headers, body)), findHeaderValue(headers, "Content-Encoding"))
 	a.Body, a.Whole = plain, complete && err == nil
 	return a
+}
+
+// accessDechunk removes the chunked framing that a raw recording keeps. A body
+// that was stored without it is returned as it is.
+func accessDechunk(headers []HARHeader, body []byte) []byte {
+	if !strings.Contains(strings.ToLower(findHeaderValue(headers, "Transfer-Encoding")), "chunked") {
+		return body
+	}
+	if plain := dechunkBodyPrefix(body, identityBodyLimit+1); len(plain) > 0 {
+		return plain
+	}
+	if line, _, ok := bytes.Cut(body, []byte("\n")); ok && len(line) > 0 && len(bytes.Trim(line, "0\r")) == 0 {
+		return nil // only the last chunk
+	}
+	return body
 }
 
 // AccessExchange is one recorded exchange that can be sent again.
@@ -85,6 +95,7 @@ func (t *Traffic) AccessExchange(ctx context.Context, taskID int64, id string) (
 		if len(x.Body) > identityBodyLimit {
 			return errors.New("the recorded request body is too large to send again")
 		}
+		x.Body = accessDechunk(x.Headers, x.Body)
 		raw, err := io.ReadAll(io.LimitReader(e.Response, 2*identityBodyLimit))
 		if err != nil {
 			return err
@@ -159,11 +170,6 @@ func accessSet(words ...string) map[string]bool {
 	return set
 }
 
-// AccessForbiddenHeader reports whether a header is never sent by a replay.
-func AccessForbiddenHeader(name string) bool {
-	return accessDropHeaders[strings.ToLower(strings.TrimSpace(name))]
-}
-
 // SplitAccessHeaders separates the headers that say who sends a request from
 // those any identity can send. Headers a replay never sends are left out. The
 // credential names are wide on purpose: a credential left on the anonymous
@@ -195,11 +201,20 @@ func accessJWTs(s string) []string {
 }
 
 // SameAccessAccount reports whether two sets of credentials name one account:
-// the same values, or a JWT with the same subject.
+// the same values, or a JWT with the same subject. The order of the headers and
+// of the cookies in them means nothing.
 func SameAccessAccount(a, b []HARHeader) bool {
 	read := func(headers []HARHeader) (values, subjects []string) {
 		for _, h := range headers {
-			values = append(values, strings.ToLower(strings.TrimSpace(h.Name))+"="+strings.TrimSpace(h.Value))
+			name, parts := strings.ToLower(strings.TrimSpace(h.Name)), []string{h.Value}
+			if name == "cookie" {
+				parts = strings.Split(h.Value, ";")
+			}
+			for _, p := range parts {
+				if p = strings.TrimSpace(p); p != "" {
+					values = append(values, name+"="+p)
+				}
+			}
 			for _, token := range accessJWTs(h.Value) {
 				if sub := jwtSubject(token); sub != "" {
 					subjects = append(subjects, sub)
@@ -246,6 +261,9 @@ func AccessReplayRefusal(x AccessExchange, owner []HARHeader) (refusal string, m
 	}
 	query := u.Query()
 	for name, values := range query {
+		if hasAccessWord(strings.ToLower(name), accessLogoutWords) {
+			return "logout_route", false
+		}
 		for _, v := range values {
 			if accessActionParamRe.MatchString(name) && hasAccessWord(strings.ToLower(v), accessLogoutWords) {
 				return "logout_route", false
@@ -360,11 +378,23 @@ func CompareAccess(method string, object bool, recorded, owner, got AccessAnswer
 }
 
 // CompareMutation reads the answer to a request that may change the target.
-// recorded is the answer the owner got when the request was captured.
-func CompareMutation(recorded, got AccessAnswer) AccessDelta {
-	if got.Status >= 300 && got.Status < 400 && got.Status == recorded.Status &&
-		accessLocationPath(got) == accessLocationPath(recorded) && !hasAccessWord(accessLocationPath(got), accessLoginWords) {
-		return AccessDelta{Outcome: "accepted", Reason: "same_redirect_as_owner"}
+// recorded is the answer the owner got when the request to requestURL was
+// captured. A form answers with a redirect both when it accepts and when it
+// refuses, so only the same target, query included, counts as accepted.
+func CompareMutation(requestURL string, recorded, got AccessAnswer) AccessDelta {
+	if !got.Whole {
+		return AccessDelta{Outcome: "unclear", Reason: "body_incomplete"}
+	}
+	redirect := func(a AccessAnswer) bool { return a.Status >= 300 && a.Status < 400 }
+	if redirect(recorded) && redirect(got) && !hasAccessWord(accessLocationPath(got), accessLoginWords) {
+		mine, theirs := accessLocation(requestURL, recorded), accessLocation(requestURL, got)
+		switch {
+		case theirs != nil && mine != nil && theirs.String() == mine.String():
+			return AccessDelta{Outcome: "accepted", Reason: "same_redirect_as_owner"}
+		case theirs != nil && hasAccessWord(strings.ToLower(theirs.RawQuery), accessErrorWords):
+			return AccessDelta{Outcome: "denied", Reason: "redirect_with_error"}
+		}
+		return AccessDelta{Outcome: "unclear", Reason: "other_redirect"} // may be the page of a new object
 	}
 	if d, done := accessStatusDelta(got); done {
 		return d
@@ -389,6 +419,20 @@ func accessStatusDelta(a AccessAnswer) (AccessDelta, bool) {
 		return AccessDelta{Outcome: "denied", Reason: status}, true
 	}
 	return AccessDelta{Outcome: "unclear", Reason: status}, true
+}
+
+// accessLocation returns the resolved target of a redirect, nil without one.
+func accessLocation(requestURL string, a AccessAnswer) *url.URL {
+	location := findHeaderValue(a.Headers, "Location")
+	base, err := url.Parse(requestURL)
+	if err != nil || location == "" {
+		return nil
+	}
+	target, err := base.Parse(location)
+	if err != nil {
+		return nil
+	}
+	return target
 }
 
 func accessLocationPath(a AccessAnswer) string {
@@ -612,13 +656,8 @@ func ClassifyAccess(d AccessDelta, anon *AccessDelta, object bool) (class string
 // AccessRedirect returns where an answer redirects to, as a path template that
 // holds no query and no value that may be a secret, "" when it does not.
 func AccessRedirect(requestURL string, a AccessAnswer) string {
-	location := findHeaderValue(a.Headers, "Location")
-	base, err := url.Parse(requestURL)
-	if err != nil || location == "" {
-		return ""
-	}
-	target, err := base.Parse(location)
-	if err != nil {
+	target := accessLocation(requestURL, a)
+	if target == nil {
 		return ""
 	}
 	route, _ := AccessRoute(target.String())
