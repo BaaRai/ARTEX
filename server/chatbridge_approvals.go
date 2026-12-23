@@ -123,7 +123,7 @@ func (s *Server) pushChatBridgeApprovals(ctx context.Context, kind string, tr ch
 	tag := chatBridgeLogTag(kind)
 	// Push only where someone can press: an allowed chat, and for a group
 	// (or a chat of unknown type) only when at least one user is allowed.
-	pushes, err := s.m.PG().ChatBridgeApprovalsToPush(ctx, kind, b.AllowedChats, len(b.AllowedUsers) > 0, chatBridgeApprovalBatch)
+	pushes, err := s.m.PG().ChatBridgeApprovalsToPush(ctx, kind, b.AllowedChats, len(b.AllowedUsers) > 0, connection, kind == chatbridge.KindTelegram, chatBridgeApprovalBatch)
 	if err != nil {
 		log.Printf("%s list approval requests to push: %v", tag, err)
 		return
@@ -179,7 +179,13 @@ func (s *Server) closeChatBridgeApprovals(ctx context.Context, kind string, tr c
 		}
 		mismatch := a.Connection != "" && a.Connection != connection
 		unbound := a.Connection == "" && kind != chatbridge.KindTelegram
-		if mismatch {
+		if mismatch && a.PendingStatus == "pending" {
+			reason = "connection-changed"
+		}
+		if unbound && a.MessageID != "" && a.PendingStatus == "pending" {
+			// The legacy row was sent but cannot be proven to belong to
+			// this destination. Close it and let the current connection
+			// issue a fresh button for the still-pending request.
 			reason = "connection-changed"
 		}
 		closed, err := s.m.PG().CloseChatBridgeApproval(ctx, a.ID, reason)

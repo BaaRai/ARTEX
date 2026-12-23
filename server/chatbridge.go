@@ -265,7 +265,8 @@ func (r *chatBridgeRunner) step(ctx context.Context, kind string) time.Duration 
 		log.Printf("%s online as @%s, %d allowed chat(s), %d allowed group user(s)", tag, me.UserName, len(b.AllowedChats), len(b.AllowedUsers))
 	}
 
-	pollCtx, cancel := context.WithCancel(ctx)
+	acc := chatbridge.Access{Chats: b.AllowedChats, Users: b.AllowedUsers}
+	pollCtx, cancel := context.WithCancel(chatbridge.WithAccess(ctx, acc))
 	r.mu.Lock()
 	st.cancel = cancel
 	r.mu.Unlock()
@@ -334,7 +335,6 @@ func (r *chatBridgeRunner) step(ctx context.Context, kind string) time.Duration 
 	st.status.LastUpdateAt = &now
 	r.mu.Unlock()
 
-	acc := chatbridge.Access{Chats: b.AllowedChats, Users: b.AllowedUsers}
 	for _, u := range updates {
 		if u.CallbackID != "" {
 			r.handleCallback(ctx, tr, cfg, router, acc, kind, u)

@@ -169,6 +169,7 @@ func (t discordTransport) Poll(ctx context.Context, cfg map[string]any, offset i
 	if s == nil {
 		return nil, ErrDiscordSessionBlocked
 	}
+	s.applyAccess(ctx)
 	return s.poll(ctx, offset)
 }
 

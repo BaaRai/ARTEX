@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// Approval pushes of the chat bridges (migrations 0019 and 0050). Every function is
+// Approval pushes of the chat bridges (migrations 0019, 0050 and 0051). Every function is
 // scoped by the bridge kind, and the state changes are single statements, so
 // a button press and the server closing the same message cannot both win.
 
@@ -29,11 +29,14 @@ type ChatBridgePush struct {
 }
 
 // ChatBridgeApprovalsToPush lists pending requests of the tasks chats of kind
-// selected that were not pushed to that chat yet, oldest first. Only chats in
-// allowedChats are considered, and shared chats (any type but private) only
-// when groups is set, so chats that cannot act on a push never fill the
-// batch.
-func (d *DB) ChatBridgeApprovalsToPush(ctx context.Context, kind string, allowedChats []string, groups bool, limit int) ([]ChatBridgePush, error) {
+// selected that have no live push in that chat yet, oldest first. A row from a
+// replaced connection does not block a fresh push to the current one, even if
+// that old row was closed as expired or send-failed. Rows closed on the
+// current connection remain deduplication tombstones. allowLegacy keeps
+// Telegram's pre-connection rows blocking. Only chats in allowedChats are
+// considered, and shared chats (any type but private) only when groups is set,
+// so chats that cannot act on a push never fill the batch.
+func (d *DB) ChatBridgeApprovalsToPush(ctx context.Context, kind string, allowedChats []string, groups bool, connection string, allowLegacy bool, limit int) ([]ChatBridgePush, error) {
 	if len(allowedChats) == 0 {
 		return nil, nil
 	}
@@ -49,9 +52,15 @@ JOIN chat_bridge_chats c ON c.kind=$1 AND p.task_id = c.task_id::text
 WHERE p.status='pending'
   AND c.chat_id IN (SELECT jsonb_array_elements_text($3::jsonb))
   AND (c.chat_type='private' OR $4)
-  AND NOT EXISTS (SELECT 1 FROM chat_bridge_approvals a WHERE a.kind=c.kind AND a.chat_id=c.chat_id AND a.pending_id=p.id)
+  AND NOT EXISTS (
+      SELECT 1 FROM chat_bridge_approvals a
+      WHERE a.kind=c.kind AND a.chat_id=c.chat_id AND a.pending_id=p.id
+        AND (a.closed_at IS NULL
+             OR (a.closed_by <> 'connection-changed'
+                 AND (a.connection = $5 OR ($6 AND a.connection = ''))))
+  )
 ORDER BY p.id, c.chat_id
-LIMIT $2`, kind, limit, string(chats), groups)
+LIMIT $2`, kind, limit, string(chats), groups, connection, allowLegacy)
 	if err != nil {
 		return nil, err
 	}
@@ -89,12 +98,14 @@ type ChatBridgeApproval struct {
 // CreateChatBridgeApproval records a push before it is sent, so a second
 // pusher (or a restart) cannot send the same request to the same chat twice.
 // connection binds the row to the bot and API endpoint that received it.
-// created is false when the row already exists.
+// created is false when an open row already exists. A row closed by connection
+// replacement does not conflict: the new connection gets its own row and
+// nonce, while the old row stays closed and unusable.
 func (d *DB) CreateChatBridgeApproval(ctx context.Context, kind, chatID string, pendingID int64, nonceHash, text, connection string, expires time.Time) (id int64, created bool, err error) {
 	err = d.QueryRowContext(ctx, `
 INSERT INTO chat_bridge_approvals(kind, chat_id, pending_id, nonce_hash, message_text, connection, expires_at)
 VALUES($1, $2, $3, $4, $5, $6, $7)
-ON CONFLICT (kind, chat_id, pending_id) DO NOTHING
+ON CONFLICT DO NOTHING
 RETURNING id`, kind, chatID, pendingID, nonceHash, text, connection, expires).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, false, nil

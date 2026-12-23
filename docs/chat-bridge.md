@@ -131,6 +131,10 @@ receive what agents write about the target.
   the bot sends there (task lists, findings, approval requests), including members added later and,
   depending on the chat's history setting, earlier messages too. Allow a shared chat only if every
   member may see that.
+- **Allowlisted work has queue priority.** Discord delivers every message the bot can read to the
+  gateway, including channels ARTEX does not serve. When the intake buffer fills, messages from
+  unallowlisted channels and senders are dropped before allowlisted commands, so that traffic
+  cannot displace work from the chats the operator selected.
 - **Summaries and links only by default.** Replies carry task and finding titles, statuses and
   counts, never finding evidence or summaries. Free-form text goes out only with **Send text
   excerpts** on, and then through a filter: code is dropped (fenced and indented blocks, where agents
@@ -159,12 +163,19 @@ receive what agents write about the target.
   the API address.
 - **Same network guard as notifications.** Calls refuse loopback and link-local addresses (including
   cloud metadata) unless `ARTEX_NOTIFY_ALLOW_LOCAL=1`, and never follow a cross-host redirect. The
-  Discord gateway URL returned by the API is checked with the same dial guard. Plaintext `http://`
-  and `ws://` endpoints are accepted only for a literal loopback test server when that opt-in is set.
+  Discord gateway URL returned by the API is checked with the same dial guard and must stay on the
+  configured API host and port, or on Discord's official gateway hosts when the official API is
+  used. A relay therefore cannot point the socket at an unrelated destination. For Discord,
+  plaintext `http://` and `ws://` endpoints are accepted only for a literal loopback test server
+  when that opt-in is set. Telegram also permits a remote `http://` API URL with the opt-in; its
+  token travels in the URL path, so use HTTPS for every non-loopback Telegram endpoint.
 - **Connection-bound delivery.** Approval buttons and deferred answers belong to the bot and API
   connection that received the request. Replacing either closes the old buttons without sending
   their stored text to the new destination, and a late answer is dropped instead of following the
-  replacement.
+  replacement. Telegram approval rows written before connection tracking have no fingerprint and
+  are the exception: they remain usable across an API replacement, and their expiry cleanup can
+  send stored text through the replacement endpoint. Review pending Telegram approvals before
+  changing its API endpoint.
 - **No replays.** The update cursor is committed before a batch is acted on, so a crash loses a
   batch rather than running it twice. Messages older than two minutes when they reach ARTEX (for
   example a backlog queued while ARTEX was down) are dropped and logged instead of executed.
@@ -181,10 +192,12 @@ configuration that was replaced during the poll is dropped.
 For Discord, changing the token or API address also replaces the gateway connection. Other saves
 keep the same gateway and its queued events, while switching the bridge off stops it. Approval
 messages are bound to the connection that sent them: after a replacement, their buttons are closed
-without sending the stored text to the new destination. ARTEX always requests the **Message
-Content Intent**, so the bot must keep it enabled even for DM-only use: until it is, Discord closes
-the gateway with code 4013/4014, the status shows an error and the connection retries after a few
-minutes. The intent itself only affects guild message text.
+without sending the stored text to the new destination, and a still-pending request is pushed again
+on the new connection with a fresh nonce. Legacy Telegram rows without a connection fingerprint
+keep the older behavior described above. ARTEX always requests the **Message Content Intent**, so
+the bot must keep it enabled even for DM-only use: until it is, Discord closes the gateway with
+code 4013/4014, the status shows an error and the connection retries after a few minutes. The
+intent itself only affects guild message text.
 
 ## API
 

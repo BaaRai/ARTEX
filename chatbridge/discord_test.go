@@ -582,7 +582,7 @@ func TestDiscordQueueProtectsAcknowledgedPresses(t *testing.T) {
 			t.Fatal("an ordinary message displaced a press in a full press queue")
 		}
 	}
-	if onlyPresses.tryReserveCallback() {
+	if onlyPresses.tryReserveCallback(Update{}) {
 		t.Fatal("a full press queue admitted another acknowledged press")
 	}
 	if len(onlyPresses.events) != discordEventBuffer {
@@ -596,7 +596,7 @@ func TestDiscordQueueProtectsAcknowledgedPresses(t *testing.T) {
 		reserved.enqueue(Update{ChatID: "approval", CallbackID: "press"})
 	}
 	reserved.enqueue(Update{ChatID: "spam"})
-	if !reserved.tryReserveCallback() {
+	if !reserved.tryReserveCallback(Update{}) {
 		t.Fatal("could not reserve a slot by dropping ordinary traffic")
 	}
 	reserved.enqueue(Update{ChatID: "other"})
@@ -609,6 +609,41 @@ func TestDiscordQueueProtectsAcknowledgedPresses(t *testing.T) {
 	}
 	if last := reserved.events[len(reserved.events)-1]; last.CallbackID != "new-press" {
 		t.Fatalf("last event = %+v, want the reserved press", last)
+	}
+}
+
+func TestDiscordQueueAdmissionProtectsAllowedChats(t *testing.T) {
+	s := newDiscordSession("token", "base")
+	s.access = Access{Chats: []string{"allowed"}, Users: []string{"u"}}
+	s.accessSet = true
+	for i := 0; i < discordEventBuffer; i++ {
+		s.enqueue(Update{ChatID: "allowed", ChatType: ChatTypePrivate, Text: "/tasks"})
+	}
+	// Traffic from a channel the bot can read but ARTEX does not serve must
+	// not displace an allowlisted command.
+	s.enqueue(Update{ChatID: "random", ChatType: ChatTypePrivate, Text: "spam"})
+	if len(s.events) != discordEventBuffer {
+		t.Fatalf("queue length = %d, want %d", len(s.events), discordEventBuffer)
+	}
+	for _, u := range s.events {
+		if u.ChatID != "allowed" {
+			t.Fatalf("unallowlisted traffic displaced allowlisted work: %+v", u)
+		}
+	}
+	// Allowlisted work may reclaim a slot held by unallowlisted traffic.
+	s.events[0] = Update{ChatID: "random", ChatType: ChatTypePrivate, Text: "spam"}
+	s.enqueue(Update{ChatID: "allowed", ChatType: ChatTypePrivate, Text: "/new"})
+	if last := s.events[len(s.events)-1]; last.ChatID != "allowed" || last.Text != "/new" {
+		t.Fatalf("allowlisted command did not reclaim a slot: %+v", last)
+	}
+	for _, u := range s.events {
+		if u.ChatID == "random" {
+			t.Fatal("allowlisted command left unallowlisted traffic in the full queue")
+		}
+	}
+	// An unallowlisted press cannot reserve a slot by evicting allowed work.
+	if s.tryReserveCallback(Update{ChatID: "random", ChatType: ChatTypePrivate}) {
+		t.Fatal("unallowlisted press reserved a slot in a full allowlisted queue")
 	}
 }
 
@@ -952,6 +987,42 @@ func TestNormalizeDiscordGatewayURL(t *testing.T) {
 	}
 	if _, err := normalizeDiscordGatewayURL("ws://gateway.example.com/gateway"); err == nil {
 		t.Fatal("remote plaintext gateway accepted with the local opt-in")
+	}
+}
+
+func TestDiscordGatewayDestinationBinding(t *testing.T) {
+	for _, tc := range []struct {
+		base, gateway string
+		allowed       bool
+	}{
+		{"https://discord.com/api/v10", "wss://gateway.discord.gg/?v=10", true},
+		{"https://discord.com/api/v10", "wss://gateway-us-east.discord.gg/?v=10", true},
+		{"https://discord.com/api/v10", "wss://gateway.discord.gg:8443/?v=10", false},
+		{"https://discord.com/api/v10", "wss://evil.example/?v=10", false},
+		{"https://relay.example/api", "wss://relay.example/gateway?v=10", true},
+		{"https://relay.example/api", "wss://relay.example:8443/gateway?v=10", false},
+		{"https://relay.example/api", "wss://gateway.discord.gg/?v=10", false},
+		{"https://relay.example/api", "wss://relay.example.evil.test/gateway?v=10", false},
+		{"http://127.0.0.1:8080/api", "ws://127.0.0.1:8080/gateway?v=10", true},
+		{"http://127.0.0.1:8080/api", "ws://127.0.0.1:9090/gateway?v=10", false},
+	} {
+		if got := discordGatewayDestinationAllowed(tc.base, tc.gateway); got != tc.allowed {
+			t.Errorf("base=%q gateway=%q allowed=%v, want %v", tc.base, tc.gateway, got, tc.allowed)
+		}
+	}
+}
+
+func TestDiscordDisallowedResumeCountsAsFailedAttempt(t *testing.T) {
+	s := newDiscordSession("token", "https://relay.example/api")
+	s.session, s.resume = "session-1", "wss://evil.example/gateway"
+	if _, err := s.gatewayURL(); err == nil {
+		t.Fatal("a resume URL outside the configured API destination was accepted")
+	}
+	s.mu.Lock()
+	attempted := s.resumeAttempt
+	s.mu.Unlock()
+	if !attempted {
+		t.Fatal("a rejected resume URL did not count toward the bounded fallback")
 	}
 }
 

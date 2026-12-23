@@ -59,10 +59,15 @@ type discordSession struct {
 	events   []Update
 	pending  []Update
 	reserved int
-	lastID   int64
-	session  string
-	resume   string
-	sequence int64
+	// access is the allowlist snapshot from the latest poll. It is used
+	// only for queue admission: unallowlisted traffic must not displace
+	// commands from chats the operator actually serves.
+	access    Access
+	accessSet bool
+	lastID    int64
+	session   string
+	resume    string
+	sequence  int64
 
 	// Resume fallback is tracked per connection attempt. A resume URL that
 	// cannot be reached must not be retried forever.
@@ -284,25 +289,64 @@ func (s *discordSession) redact(text string) string {
 	return redactDiscordSecrets(text, s.token)
 }
 
-func (s *discordSession) enqueue(u Update) {
+func (s *discordSession) applyAccess(ctx context.Context) {
+	acc, ok := accessFromContext(ctx)
 	s.mu.Lock()
-	if len(s.events)+s.reserved >= discordEventBuffer {
-		// Ordinary traffic must never evict a press or consume a slot
-		// reserved for one. Messages may displace older messages only.
-		drop := -1
+	s.access = acc
+	s.accessSet = ok
+	s.mu.Unlock()
+}
+
+// eventAllowedLocked reports whether u belongs to a chat and sender the
+// allowlist serves. Without an access snapshot every event keeps the old
+// admission behavior.
+func (s *discordSession) eventAllowedLocked(u Update) bool {
+	if !s.accessSet {
+		return true
+	}
+	if !contains(s.access.Chats, u.ChatID) {
+		return false
+	}
+	if u.ChatType != ChatTypePrivate && (u.UserID == "" || !contains(s.access.Users, u.UserID)) {
+		return false
+	}
+	return true
+}
+
+// dropOrdinaryLocked makes room for an incoming event. Unallowlisted ordinary
+// traffic is dropped first and can never displace allowlisted work. If the
+// incoming event is itself unallowlisted, only another unallowlisted ordinary
+// event may be dropped; otherwise the new event is refused.
+func (s *discordSession) dropOrdinaryLocked(incomingAllowed bool) bool {
+	drop := -1
+	for i := range s.events {
+		if s.events[i].CallbackID == "" && !s.eventAllowedLocked(s.events[i]) {
+			drop = i
+			break
+		}
+	}
+	if drop < 0 && incomingAllowed {
 		for i := range s.events {
 			if s.events[i].CallbackID == "" {
 				drop = i
 				break
 			}
 		}
-		if drop < 0 {
-			s.mu.Unlock()
-			return
-		}
-		copy(s.events[drop:], s.events[drop+1:])
-		s.events[len(s.events)-1] = Update{}
-		s.events = s.events[:len(s.events)-1]
+	}
+	if drop < 0 {
+		return false
+	}
+	copy(s.events[drop:], s.events[drop+1:])
+	s.events[len(s.events)-1] = Update{}
+	s.events = s.events[:len(s.events)-1]
+	return true
+}
+
+func (s *discordSession) enqueue(u Update) {
+	s.mu.Lock()
+	if len(s.events)+s.reserved >= discordEventBuffer && !s.dropOrdinaryLocked(s.eventAllowedLocked(u)) {
+		s.mu.Unlock()
+		return
 	}
 	s.events = append(s.events, u)
 	s.mu.Unlock()
@@ -312,23 +356,11 @@ func (s *discordSession) enqueue(u Update) {
 // tryReserveCallback reserves a queue slot before Discord is told that a
 // press was received. Once acknowledged, a press must not be evicted by a
 // later event, so the slot is held until the press is enqueued.
-func (s *discordSession) tryReserveCallback() bool {
+func (s *discordSession) tryReserveCallback(u Update) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.events)+s.reserved >= discordEventBuffer {
-		drop := -1
-		for i := range s.events {
-			if s.events[i].CallbackID == "" {
-				drop = i
-				break
-			}
-		}
-		if drop < 0 {
-			return false
-		}
-		copy(s.events[drop:], s.events[drop+1:])
-		s.events[len(s.events)-1] = Update{}
-		s.events = s.events[:len(s.events)-1]
+	if len(s.events)+s.reserved >= discordEventBuffer && !s.dropOrdinaryLocked(s.eventAllowedLocked(u)) {
+		return false
 	}
 	s.reserved++
 	return true
@@ -509,6 +541,9 @@ func (s *discordSession) gatewayURL() (string, error) {
 			s.mu.Lock()
 			s.resumeAttempt = true
 			s.mu.Unlock()
+			if !discordGatewayDestinationAllowed(s.base, gateway) {
+				return "", errors.New("discord gateway: resume destination is not the configured API destination")
+			}
 			return gateway, nil
 		}
 	}
@@ -523,7 +558,50 @@ func (s *discordSession) gatewayURL() (string, error) {
 		}
 		return "", err
 	}
-	return normalizeDiscordGatewayURL(out.URL)
+	gateway, err := normalizeDiscordGatewayURL(out.URL)
+	if err != nil {
+		return "", err
+	}
+	if !discordGatewayDestinationAllowed(s.base, gateway) {
+		return "", errors.New("discord gateway: discovered destination is not the configured API destination")
+	}
+	return gateway, nil
+}
+
+// discordGatewayDestinationAllowed binds a provider-selected Gateway to the
+// destination the operator configured. A REST relay may nominate a Gateway
+// only on its own host and port; Discord's official API may use Discord's
+// gateway hosts. Without this, a provider could point the WebSocket at an
+// unrelated host:port that happens to have a management-network exception.
+func discordGatewayDestinationAllowed(base, gateway string) bool {
+	b, err := url.Parse(base)
+	if err != nil {
+		return false
+	}
+	g, err := url.Parse(gateway)
+	if err != nil {
+		return false
+	}
+	baseHost := strings.ToLower(b.Hostname())
+	gatewayHost := strings.ToLower(g.Hostname())
+	if baseHost == "discord.com" || strings.HasSuffix(baseHost, ".discord.com") {
+		return (gatewayHost == "discord.gg" || strings.HasSuffix(gatewayHost, ".discord.gg")) &&
+			discordURLPort(g) == "443"
+	}
+	return baseHost == gatewayHost && discordURLPort(b) == discordURLPort(g)
+}
+
+func discordURLPort(u *url.URL) string {
+	if port := u.Port(); port != "" {
+		return port
+	}
+	switch u.Scheme {
+	case "https", "wss":
+		return "443"
+	case "http", "ws":
+		return "80"
+	}
+	return ""
 }
 
 func normalizeDiscordGatewayURL(raw string) (string, error) {
@@ -882,7 +960,7 @@ func (s *discordSession) interactionCreated(raw json.RawMessage) {
 // window, then makes the press available to the server. The eventual decision
 // notice is sent later through the interaction follow-up webhook.
 func (s *discordSession) acknowledgeAndEnqueue(u Update, id, token, appID string) {
-	if !s.tryReserveCallback() {
+	if !s.tryReserveCallback(u) {
 		// The press cannot be queued safely. Tell the user now instead of
 		// acknowledging it and silently losing the decision.
 		s.rejectInteraction(id, token, "ARTEX is busy processing other button presses. Try again in a moment.")

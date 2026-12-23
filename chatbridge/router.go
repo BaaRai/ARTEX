@@ -33,6 +33,20 @@ type Access struct {
 	Users []string
 }
 
+type accessContextKey struct{}
+
+// WithAccess attaches the allowlist snapshot of a poll to its context. The
+// Discord gateway uses it for queue admission; transports that do not need
+// it ignore the value.
+func WithAccess(ctx context.Context, acc Access) context.Context {
+	return context.WithValue(ctx, accessContextKey{}, acc)
+}
+
+func accessFromContext(ctx context.Context) (Access, bool) {
+	acc, ok := ctx.Value(accessContextKey{}).(Access)
+	return acc, ok
+}
+
 // Request is one authorized message handed to a command.
 type Request struct {
 	Kind     string // transport kind

@@ -33,7 +33,7 @@ func TestChatBridgeApprovalLifecycle(t *testing.T) {
 	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM intercept_pending WHERE id=$1`, pending) })
 
 	// Nothing to push until a chat selects the task.
-	if got, err := d.ChatBridgeApprovalsToPush(ctx, kind, []string{"100"}, false, 10); err != nil || len(got) != 0 {
+	if got, err := d.ChatBridgeApprovalsToPush(ctx, kind, []string{"100"}, false, "", false, 10); err != nil || len(got) != 0 {
 		t.Fatalf("before selection: %+v %v", got, err)
 	}
 	if err := d.SetChatBridgeTask(ctx, kind, "100", "private", task.ID); err != nil {
@@ -49,11 +49,11 @@ func TestChatBridgeApprovalLifecycle(t *testing.T) {
 		groups bool
 		want   int
 	}{{[]string{"100", "-100"}, true, 2}, {[]string{"100", "-100"}, false, 1}, {[]string{"-100"}, false, 0}, {nil, true, 0}} {
-		if got, err := d.ChatBridgeApprovalsToPush(ctx, kind, c.chats, c.groups, 10); err != nil || len(got) != c.want {
+		if got, err := d.ChatBridgeApprovalsToPush(ctx, kind, c.chats, c.groups, "", false, 10); err != nil || len(got) != c.want {
 			t.Fatalf("to push for %v groups=%v = %+v %v, want %d", c.chats, c.groups, got, err, c.want)
 		}
 	}
-	got, err := d.ChatBridgeApprovalsToPush(ctx, kind, []string{"100"}, false, 10)
+	got, err := d.ChatBridgeApprovalsToPush(ctx, kind, []string{"100"}, false, "", false, 10)
 	if err != nil || len(got) != 1 || got[0].PendingID != pending || got[0].ChatID != "100" || got[0].ChatType != "private" || got[0].ToolName != "bash" {
 		t.Fatalf("to push = %+v %v", got, err)
 	}
@@ -66,7 +66,7 @@ func TestChatBridgeApprovalLifecycle(t *testing.T) {
 	if _, created, err := d.CreateChatBridgeApproval(ctx, kind, "100", pending, "hash-2", "again", "", time.Now().Add(time.Hour)); err != nil || created {
 		t.Fatalf("second create = %v %v", created, err)
 	}
-	if got, _ := d.ChatBridgeApprovalsToPush(ctx, kind, []string{"100"}, false, 10); len(got) != 0 {
+	if got, _ := d.ChatBridgeApprovalsToPush(ctx, kind, []string{"100"}, false, "", false, 10); len(got) != 0 {
 		t.Fatalf("still to push after create: %+v", got)
 	}
 	// Before the message id is known, a press cannot count.
@@ -95,6 +95,91 @@ func TestChatBridgeApprovalLifecycle(t *testing.T) {
 	// A used push is not closed again.
 	if ok, err := d.CloseChatBridgeApproval(ctx, id, "expired"); err != nil || ok {
 		t.Fatalf("close after use = %v %v", ok, err)
+	}
+}
+
+func TestChatBridgeApprovalRepushAfterConnectionChange(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	ctx := context.Background()
+	const kind = "t-bridge-approval-repush"
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM chat_bridges WHERE kind=$1`, kind) })
+	if _, err := d.SaveChatBridge(ctx, &ChatBridge{Kind: kind, Enabled: true, AllowedChats: []string{"100"}}, false); err != nil {
+		t.Fatal(err)
+	}
+	task, err := d.CreateTask("chat bridge approval repush", "", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	if err := d.SetChatBridgeTask(ctx, kind, "100", "private", task.ID); err != nil {
+		t.Fatal(err)
+	}
+	newPending := func() int64 {
+		t.Helper()
+		id, err := d.CreateInterceptPending(0, 0, strconv.FormatInt(task.ID, 10), "worker-1", "bash", []byte(`{}`), "ask")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM intercept_pending WHERE id=$1`, id) })
+		return id
+	}
+	push := func(pending int64, hash, connection string) int64 {
+		t.Helper()
+		id, created, err := d.CreateChatBridgeApproval(ctx, kind, "100", pending, hash, "text", connection, time.Now().Add(time.Hour))
+		if err != nil || !created {
+			t.Fatalf("create %s = id %d created %v err %v", connection, id, created, err)
+		}
+		if err := d.SetChatBridgeApprovalMessage(ctx, id, "m-"+hash); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+
+	pending := newPending()
+	oldID := push(pending, "old-hash", "old-connection")
+	if ok, err := d.CloseChatBridgeApproval(ctx, oldID, "connection-changed"); err != nil || !ok {
+		t.Fatalf("close old connection = %v %v", ok, err)
+	}
+	// The closed row stays as history, but the replacement connection may
+	// push a fresh button for the same still-pending request.
+	got, err := d.ChatBridgeApprovalsToPush(ctx, kind, []string{"100"}, false, "new-connection", false, 10)
+	if err != nil || len(got) != 1 || got[0].PendingID != pending {
+		t.Fatalf("to push after connection close = %+v %v", got, err)
+	}
+	newID := push(pending, "new-hash", "new-connection")
+	if newID == oldID {
+		t.Fatal("replacement reused the closed approval row")
+	}
+	var oldClosed bool
+	if err := d.QueryRow(`SELECT closed_at IS NOT NULL FROM chat_bridge_approvals WHERE id=$1`, oldID).Scan(&oldClosed); err != nil || !oldClosed {
+		t.Fatalf("old approval closed=%v err=%v", oldClosed, err)
+	}
+	if got, _ := d.ChatBridgeApprovalsToPush(ctx, kind, []string{"100"}, false, "new-connection", false, 10); len(got) != 0 {
+		t.Fatalf("open replacement did not deduplicate the push: %+v", got)
+	}
+	// A row closed for another reason remains a tombstone: an expired push
+	// must not be sent again to the same connection.
+	if ok, err := d.CloseChatBridgeApproval(ctx, newID, "expired"); err != nil || !ok {
+		t.Fatalf("close replacement = %v %v", ok, err)
+	}
+	if got, _ := d.ChatBridgeApprovalsToPush(ctx, kind, []string{"100"}, false, "new-connection", false, 10); len(got) != 0 {
+		t.Fatalf("expired approval was pushed again: %+v", got)
+	}
+
+	// A row that failed on the old connection must not consume the
+	// replacement's only push either.
+	other := newPending()
+	otherID := push(other, "other-old-hash", "old-connection")
+	if ok, err := d.CloseChatBridgeApproval(ctx, otherID, "send-failed"); err != nil || !ok {
+		t.Fatalf("close old send failure = %v %v", ok, err)
+	}
+	got, err = d.ChatBridgeApprovalsToPush(ctx, kind, []string{"100"}, false, "new-connection", false, 10)
+	if err != nil || len(got) != 1 || got[0].PendingID != other {
+		t.Fatalf("old connection send failure blocked the replacement: %+v %v", got, err)
 	}
 }
 
