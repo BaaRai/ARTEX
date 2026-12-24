@@ -58,6 +58,8 @@ for (const [view, daily] of Object.entries(views)) {
     ["no cache reads", tokens(100, 20, 0), bar(100, 0, 20)],
     ["partial cache reads", tokens(100, 20, 60), bar(40, 60, 20)],
     ["fully cached input", tokens(100, 20, 100), bar(0, 100, 20)],
+    ["cache reads above input", tokens(100, 20, 150), bar(0, 100, 20)],
+    ["negative cache reads", tokens(100, 20, -10), bar(100, 0, 20)],
     ["no consumption", tokens(0, 0, 0), bar(0, 0, 0)],
     ["cache writes stay in uncached input", tokens(100, 20, 60, 30), bar(40, 60, 20)],
   ]) {
@@ -67,6 +69,11 @@ for (const [view, daily] of Object.entries(views)) {
       assert.equal(height(bars[0]), use.input_tokens + use.output_tokens);
     });
   }
+
+  test(`${view} view: excess cache reads cannot consume another profile's uncached input`, () => {
+    const rows = [row(tokens(100, 20, 150)), row(tokens(100, 10, 0), "second")];
+    assert.deepEqual(daily(rows, all), [bar(100, 100, 30)]);
+  });
 
   test(`${view} view: adds up records and profiles per day, and filters by profile`, () => {
     const rows = [
@@ -100,8 +107,4 @@ test("old view: counts task totals with conversations, and a task without usage 
 test("new view: usage under a renamed or deleted profile counts toward the default one", () => {
   const rows = [{ profile_name: "gone", date: day, ...tokens(100, 20, 60) }];
   assert.deepEqual(dailyTokensNew(rows, profiles, { ...all, tab: 1 }), [bar(40, 60, 20)]);
-});
-
-test("a gateway reporting more cache reads than input never draws a negative segment", () => {
-  assert.deepEqual(views.new([row(tokens(100, 20, 150))], all), [bar(0, 150, 20)]);
 });

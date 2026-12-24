@@ -31,18 +31,17 @@ function dailyBars(records: TokenRecord[], { cutoff, tab }: DailyFilter) {
   for (const r of records) {
     if (r.date < cutoff) continue;
     if (tab !== "all" && r.profileId !== tab) continue;
+    // Cache reads are part of input. Bound them per record so excess reads cannot
+    // consume another record's uncached input. Cache writes stay in input.
+    const cacheRead = Math.min(r.input, Math.max(0, r.cacheRead));
     const prev = days.get(r.date) ?? { input: 0, output: 0, cacheRead: 0 };
     days.set(r.date, {
-      input: prev.input + r.input,
+      input: prev.input + (r.input - cacheRead),
       output: prev.output + r.output,
-      cacheRead: prev.cacheRead + r.cacheRead,
+      cacheRead: prev.cacheRead + cacheRead,
     });
   }
-  // input_tokens already includes cache reads, so the input segment is only the rest of it.
-  // Cache writes stay in input: they are not a segment of their own.
-  return [...days.entries()]
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([date, v]) => ({ date: date.slice(5), ...v, input: Math.max(v.input - v.cacheRead, 0) }));
+  return [...days.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([date, v]) => ({ date: date.slice(5), ...v }));
 }
 
 /** Old view: task and conversation totals, dated by when each was created. */
