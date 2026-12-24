@@ -274,7 +274,8 @@ misspelled or predates the first publish: set `ARTEX_IMAGE_TAG` to a published t
 Update a checkout build with `./update.sh`, or after a `git pull` rebuild the images with the two
 `docker compose … build` commands from [Option 2](#option-2-docker-compose-manual) (the
 `--profile build-only` one rebuilds the per-task sandbox images too) and run `docker compose up -d`.
-Back up PostgreSQL, `./data` and `./keys`: see [Backups](README.md#backups). A database
+Back up PostgreSQL, `./data` and `./keys` with `scripts/backup.sh --with-data --with-keys` and
+restore with `scripts/restore.sh`: see [Backups](README.md#backups). A database
 dump without `keys/secret.key` cannot restore the encrypted secrets.
 
 ## Getting help

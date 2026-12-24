@@ -1001,44 +1001,70 @@ alur kerja review CVE dan GHSA.
 
 ### Backup
 
-`scripts/backup.sh` men-dump database Postgres (dan opsional direktori data) dengan output
-ber-timestamp dan rotasi:
+`scripts/backup.sh` men-dump database Postgres dan dapat mengarsipkan direktori
+status, dengan output ber-timestamp, rotasi dan manifest JSON yang mencatat
+revisi ARTEX, himpunan file Compose yang teresolusi dan sumber tiap artefak:
 
 ```bash
-scripts/backup.sh --with-data          # db dump + host data/ archive, keep 14
-scripts/backup.sh --keep 7             # db only, keep 7
+scripts/backup.sh --with-data --with-keys   # backup penuh: db + data + keys
+scripts/backup.sh --with-data --with-keys --with-skills
+scripts/backup.sh --keep 7                  # db saja, simpan 7 tiap jenis
+scripts/backup.sh --with-data --with-keys --encrypt backups@example.com
 ```
 
-> **Dengan `docker-compose.desktop.yml` (named volume):** `--with-data` mengarsipkan direktori host `./data`,
-> bukan volume `data` yang dikelola Docker. Backup named volume langsung via
-> `docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp artex:/app/data ./data`
-> (gunakan `-f docker-compose.ghcr.yml -f docker-compose.desktop.yml` untuk GHCR), atau arsipkan dengan
-> `docker run --rm -v <project>_data:/from:ro -v "$PWD/backups":/to alpine tar -czf /to/artex-data.tar.gz -C /from .`
-> (di mana `<project>_data` adalah volume `data` proyek Compose — periksa nama volume dengan
-> `docker compose -f docker-compose.yml -f docker-compose.desktop.yml config --volumes` dan
-> `docker volume ls`; backup volume `keys` proyek dengan cara yang sama).
+- `--with-data` mengarsipkan status `data/` (artefak tugas, evidence,
+  transkrip). `--with-keys` mengarsipkan `keys/` (`jwt.key`, `secret.key`) —
+  **diperlukan untuk memulihkan secret yang terenkripsi saat istirahat**.
+  `--with-skills` mengarsipkan `skills/` bila deployment me-mount-nya.
+- Bind mount (`./data`, `./keys`, `./skills`) dan named volume Compose
+  (overlay `docker-compose.desktop.yml`) sama-sama ditangani: skrip
+  me-resolve himpunan file Compose aktif — termasuk `COMPOSE_FILE` dari
+  `.env` — dan membaca sumber mount sebenarnya, jadi nama volume seperti
+  `<project>_data` ditemukan, tidak diasumsikan.
+- `--encrypt KEY` mengenkripsi gpg setiap arsip ke key penerima; restore
+  kemudian memerlukan secret key yang cocok (lihat `--decrypt` di bawah).
+- Status persisten opsional yang **tidak** disertakan: volume checkpoint JEPA
+  (`jepa-model`, ambil ulang dengan `jepa-fetch` atau latih ulang) dan volume
+  `pgdata` Postgres itu sendiri (dump SQL menggantikannya).
 
-Dengan layanan `postgres` berjalan dan database target kosong, pulihkan dump:
+Setiap run menulis `backups/artex-backup-<timestamp>.json` beserta arsip yang
+dikandungnya. Dump Postgres konsisten secara transaksional; arsip direktori
+adalah snapshot crash-consistent, jadi untuk himpunan yang koheren hentikan
+penulisnya dulu: `docker compose stop artex artex-runner`.
+
+Pulihkan ke **proyek** Compose dan namespace volume **baru**, sehingga
+deployment yang berjalan tidak tersentuh:
 
 ```bash
-gunzip -c backups/artex-db-<timestamp>.sql.gz | docker compose exec -T postgres \
-  sh -c 'exec psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+scripts/restore.sh --password '<pg password>'           # manifest terbaru
+scripts/restore.sh --manifest backups/artex-backup-XXX.json --project artex-old
+scripts/restore.sh --http-port 18787                    # bila :8787 masih terikat
+scripts/restore.sh --decrypt '<key passphrase>'         # untuk backup --encrypt
 ```
+
+Skrip memverifikasi integritas arsip, memulihkan PostgreSQL lalu direktori
+status (ke volume `<project>_<volume>` atau pohon `data/`/`keys/` sementara,
+mengikuti sumber yang tercatat di manifest), menjalankan stack dan menunggu
+panel. Skrip memperingatkan dengan jelas bila backup hanya berisi database
+atau tidak memiliki `keys/secret.key`. Direktori sementara yang dicetaknya
+menyimpan `.env` yang dipakai stack hasil restore; adopsi dengan menghentikan
+yang asli, menyalin `.env` tersebut ke tempatnya dan menjalankan file Compose
+yang sama.
 
 Secret yang tersimpan (API key LLM, proxy dan header kustom gateway, env MCP, kredensial tugas, konfigurasi channel notifikasi,
 token chat bot,
 key pencarian Brave/Tavily, web search dan proxy global, spec eksekusi custom tool,
 aturan rewrite capture-proxy) dienkripsi
 di database dengan key di `keys/secret.key` (dibuat saat start pertama, mode 0600,
-di samping `jwt.key`). **Backup database tanpa key itu tidak dapat memulihkan secret tersebut**: backup
-`keys/` bersama dump, secara terpisah. Deployment tanpa disk persisten set
+di samping `jwt.key`). **Backup database tanpa key itu tidak dapat memulihkan secret tersebut**: sertakan
+`--with-keys` (dan `--encrypt` untuk salinan di luar host). Deployment tanpa disk persisten set
 `ARTEX_SECRET_KEY` (32 byte, base64 atau hex, mis. `openssl rand -base64 32`). ARTEX menolak start
 ketika database menyimpan secret terenkripsi dan tidak ada key yang tersedia.
 
 Contoh cron harian (03:20, crontab operator):
 
 ```
-20 3 * * * cd /path/to/ARTEX && scripts/backup.sh --with-data >> backups/backup.log 2>&1
+20 3 * * * cd /path/to/ARTEX && scripts/backup.sh --with-data --with-keys >> backups/backup.log 2>&1
 ```
 
 ### Memperbarui dan meningkatkan versi

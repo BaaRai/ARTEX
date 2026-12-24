@@ -62,20 +62,38 @@ and are edited in **System → LLM / Settings / Notify**, not in `config.json`.
 ## 3. Backup and restore
 
 ```bash
-scripts/backup.sh                       # database dump only, 14 rotations
-scripts/backup.sh --with-data --keep 30 # also archive the data/ bind mount
+scripts/backup.sh                             # database dump only, 14 rotations
+scripts/backup.sh --with-data --with-keys     # also archive data/ and keys/
+scripts/backup.sh --with-data --with-keys --with-skills --keep 30
+scripts/backup.sh --with-data --with-keys --encrypt ops@example.com
 ```
 
-The dump runs inside the `postgres` compose service, so no host `psql` is needed. Restore into an empty database:
+The dump runs inside the `postgres` compose service, so no host `psql` is needed.
+`--with-data`, `--with-keys` and `--with-skills` archive the container state
+directories whether they are host bind mounts or Compose named volumes (the
+Docker Desktop overlay); the script resolves the active Compose file set,
+including `COMPOSE_FILE` in `.env`, and records each source in the
+`artex-backup-<ts>.json` manifest written next to the archives. `--encrypt`
+gpg-encrypts every archive to a recipient key.
+
+Back up the key directory (`--with-keys`): without `keys/secret.key`, JWTs
+cannot be verified and sealed secrets cannot be decrypted. For off-host copies
+prefer `--encrypt`; keep the key material under the same access controls as the
+dump either way.
+
+Restore into a new Compose project and volume namespace (the running
+deployment is untouched):
 
 ```bash
-gunzip -c backups/artex-db-<ts>.sql.gz | docker compose exec -T postgres \
-  sh -c 'exec psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+scripts/restore.sh --password '<pg password>'                  # newest manifest
+scripts/restore.sh --manifest backups/artex-backup-X.json --project artex-old \
+  --http-port 18787 --decrypt '<key passphrase>'
 ```
 
-Back up the key directory as well: without it, JWTs cannot be verified and sealed
-secrets cannot be decrypted. Keep it outside the database backup but under the same
-access controls.
+The script verifies archive integrity, decrypts `.gpg` artifacts when needed,
+restores PostgreSQL then the state directories, starts the stack and waits for
+the panel. It refuses to reuse the active project's name and warns when the
+backup is database-only or lacks `secret.key`.
 
 Schema migrations are forward-only (`db/migrations/`, rules in `db/db.go`): there are
 no down migrations. An older binary refuses to start against a database that has a
@@ -123,7 +141,7 @@ Plan a short maintenance window for either rotation.
 - `scripts/verify.sh` — reproduces the CI checks locally (gofmt, build, vet, tests,
   web type-check and unit tests, shellcheck, python checks). `--full` adds `-race` and
   the web static build; `--go-only` / `--web-only` narrow the run.
-- `./scripts/backup.sh --help` — backup options.
+- `./scripts/backup.sh --help` and `./scripts/restore.sh --help` — backup and restore options.
 
 When Postgres is not configured, database-dependent tests skip themselves; that is
 expected. Set `ARTEX_PG_DSN` to run them. CI uses `go test -p 1 ./...` because test

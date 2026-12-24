@@ -1032,44 +1032,70 @@ CVE and GHSA review workflow.
 
 ### Backups
 
-`scripts/backup.sh` dumps the Postgres database (and optionally the data directory) with
-timestamped output and rotation:
+`scripts/backup.sh` dumps the Postgres database and can archive the state
+directories, with timestamped output, rotation and a JSON manifest recording
+the ARTEX revision, the resolved Compose file set and where each artifact came
+from:
 
 ```bash
-scripts/backup.sh --with-data          # db dump + host data/ archive, keep 14
-scripts/backup.sh --keep 7             # db only, keep 7
+scripts/backup.sh --with-data --with-keys   # full backup: db + data + keys
+scripts/backup.sh --with-data --with-keys --with-skills
+scripts/backup.sh --keep 7                  # db only, keep 7 of each kind
+scripts/backup.sh --with-data --with-keys --encrypt backups@example.com
 ```
 
-> **With `docker-compose.desktop.yml` (named volumes):** `--with-data` archives the host `./data`
-> directory, not the Docker-managed `data` volume. Back up the named volume directly via
-> `docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp artex:/app/data ./data`
-> (use `-f docker-compose.ghcr.yml -f docker-compose.desktop.yml` for GHCR), or archive it with
-> `docker run --rm -v <project>_data:/from:ro -v "$PWD/backups":/to alpine tar -czf /to/artex-data.tar.gz -C /from .`
-> (where `<project>_data` is the Compose project's `data` volume — inspect volume names with
-> `docker compose -f docker-compose.yml -f docker-compose.desktop.yml config --volumes` and
-> `docker volume ls`; back up the project's `keys` volume the same way).
+- `--with-data` archives the `data/` state (task artifacts, evidence,
+  transcripts). `--with-keys` archives `keys/` (`jwt.key`, `secret.key`) —
+  **required to restore secrets encrypted at rest**. `--with-skills` archives
+  `skills/` when the deployment mounts it.
+- Bind mounts (`./data`, `./keys`, `./skills`) and Compose named volumes (the
+  `docker-compose.desktop.yml` overlay) are both handled: the script resolves
+  the active Compose file set — including `COMPOSE_FILE` from `.env` — and
+  reads the real mount sources, so `<project>_data`-style volume names are
+  discovered, never assumed.
+- `--encrypt KEY` gpg-encrypts every archive to a recipient key; restore then
+  needs the matching secret key (see `--decrypt` below).
+- Optional persistent state that is **not** included: the JEPA checkpoint
+  volume (`jepa-model`, re-fetch with `jepa-fetch` or retrain) and the
+  Postgres `pgdata` volume itself (the SQL dump replaces it).
 
-With the `postgres` service running and the target database empty, restore the dump:
+Each run writes `backups/artex-backup-<timestamp>.json` plus the archives it
+contains. The Postgres dump is transactionally consistent; the directory
+archives are crash-consistent snapshots, so for a coherent set stop the
+writers first: `docker compose stop artex artex-runner`.
+
+Restore into a **new** Compose project and volume namespace, so the running
+deployment is never touched:
 
 ```bash
-gunzip -c backups/artex-db-<timestamp>.sql.gz | docker compose exec -T postgres \
-  sh -c 'exec psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+scripts/restore.sh --password '<pg password>'           # uses the newest manifest
+scripts/restore.sh --manifest backups/artex-backup-XXX.json --project artex-old
+scripts/restore.sh --http-port 18787                    # when :8787 is still bound
+scripts/restore.sh --decrypt '<key passphrase>'         # for --encrypt backups
 ```
+
+The script verifies archive integrity, restores PostgreSQL then the state
+directories (into `<project>_<volume>` volumes or a scratch `data/`/`keys/`
+tree, matching the manifest's recorded sources), starts the stack and waits
+for the panel. It warns clearly when the backup is database-only or lacks
+`keys/secret.key`. The scratch directory it prints holds the `.env` the
+restored stack runs with; adopt it by stopping the original, copying that
+`.env` into place and starting the same Compose files.
 
 Stored secrets (LLM API keys, proxies and gateway custom headers, MCP env, task credentials, notification channel config,
 the chat bot token,
 Brave/Tavily search keys, web search and global proxies, the execution spec of custom tools, the
 capture-proxy rewrite rules) are
 encrypted in the database with the key in `keys/secret.key` (generated at first start, mode 0600,
-next to `jwt.key`). **A database backup without that key cannot restore those secrets**: back up
-`keys/` with the dump, separately. Deployments without a persistent disk set
+next to `jwt.key`). **A database backup without that key cannot restore those secrets**: include
+`--with-keys` (and `--encrypt` for off-host copies). Deployments without a persistent disk set
 `ARTEX_SECRET_KEY` (32 bytes, base64 or hex, e.g. `openssl rand -base64 32`). ARTEX refuses to start
 when the database holds encrypted secrets and no key is available.
 
 Daily cron example (03:20, operator crontab):
 
 ```
-20 3 * * * cd /path/to/ARTEX && scripts/backup.sh --with-data >> backups/backup.log 2>&1
+20 3 * * * cd /path/to/ARTEX && scripts/backup.sh --with-data --with-keys >> backups/backup.log 2>&1
 ```
 
 ### Updating and upgrading
