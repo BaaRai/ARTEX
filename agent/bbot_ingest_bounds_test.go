@@ -145,3 +145,20 @@ func TestReadBbotLineAcceptsTheExactLimit(t *testing.T) {
 		t.Fatalf("line over the limit: oversize=%v len=%d", oversize, len(line))
 	}
 }
+
+// A CRLF ends a line the same way a bare LF does: the terminator is not content.
+func TestReadBbotLineAcceptsTheExactLimitWithCRLF(t *testing.T) {
+	exact := strings.Repeat("a", maxBbotLineBytes)
+	for _, in := range []string{exact + "\r\n", exact + "\n"} {
+		line, oversize, err := readBbotLine(bufio.NewReader(strings.NewReader(in)))
+		if oversize || (err != nil && err != io.EOF) {
+			t.Fatalf("line of exactly the limit: oversize=%v err=%v", oversize, err)
+		}
+		if got := len(strings.TrimRight(string(line), "\r\n")); got != maxBbotLineBytes {
+			t.Fatalf("read %d bytes of content, want %d", got, maxBbotLineBytes)
+		}
+	}
+	if _, oversize, _ := readBbotLine(bufio.NewReader(strings.NewReader(exact + "a\r\n"))); !oversize {
+		t.Fatal("a line one byte over the limit with CRLF was accepted")
+	}
+}

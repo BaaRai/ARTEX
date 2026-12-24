@@ -128,7 +128,20 @@ func readBbotLine(br *bufio.Reader) (line []byte, oversize bool, err error) {
 		chunk, rerr := br.ReadSlice('\n')
 		content := len(buf) + len(chunk)
 		if rerr == nil {
-			content-- // the delimiter is not part of the line
+			// The terminator is not content: a CRLF ends the line the same way a
+			// bare LF does.
+			content--
+			if content > 0 {
+				last := byte('\n')
+				if len(chunk) >= 2 {
+					last = chunk[len(chunk)-2]
+				} else if len(chunk) == 1 && len(buf) >= 1 {
+					last = buf[len(buf)-1]
+				}
+				if last == '\r' {
+					content--
+				}
+			}
 		}
 		if content > maxBbotLineBytes {
 			oversize = true
