@@ -45,8 +45,14 @@ func normalizeCacheFactor(f float64) float64 {
 	return f
 }
 
+// fullWeightTokensSQL computes one llm_usage row's budgeted tokens at the
+// default 1.0 cache factor, clamping input and output separately before
+// summing to match live metering in agent.BudgetTokens.
+const fullWeightTokensSQL = `GREATEST(u.input_tokens::bigint, 0) + GREATEST(u.output_tokens::bigint, 0)`
+
 // budgetedTokensSQL computes one llm_usage row's budgeted tokens using $2::numeric
-// as the cache_read weight in [0, 1]. Matches agent.BudgetTokens per-call rounding.
+// as the cache_read weight in [0, 1]. Matches agent.BudgetTokens exact decimal
+// half-away-from-zero per-call rounding.
 const budgetedTokensSQL = `
 	GREATEST(u.input_tokens::bigint, 0)
 	- LEAST(GREATEST(u.cache_read::bigint, 0), GREATEST(u.input_tokens::bigint, 0))
@@ -74,9 +80,9 @@ func (d *DB) TaskLLMSpendWithCacheFactor(taskID string, cacheFactor float64) (to
 	}
 	f := normalizeCacheFactor(cacheFactor)
 	if f == 1.0 {
-		err = d.QueryRow(`SELECT COALESCE(SUM(input_tokens + output_tokens), 0), COUNT(*)
-FROM llm_usage
-WHERE task_id=$1 AND worker IN ('planner', 'worker', 'judge', 'compactor')`, taskID).Scan(&tokens, &turns)
+		err = d.QueryRow(`SELECT COALESCE(SUM(`+fullWeightTokensSQL+`), 0), COUNT(*)
+FROM llm_usage u
+WHERE u.task_id=$1 AND u.worker IN ('planner', 'worker', 'judge', 'compactor')`, taskID).Scan(&tokens, &turns)
 		return tokens, turns, err
 	}
 	factorStr := strconv.FormatFloat(f, 'f', -1, 64)
@@ -146,7 +152,7 @@ func (d *DB) TaskLLMSpendWithCostAndCacheFactor(taskID string, cacheFactor float
 		return 0, 0, 0, nil
 	}
 	f := normalizeCacheFactor(cacheFactor)
-	tokenExpr := `u.input_tokens::bigint + u.output_tokens::bigint`
+	tokenExpr := fullWeightTokensSQL
 	args := []any{taskID}
 	if f != 1.0 {
 		tokenExpr = budgetedTokensSQL

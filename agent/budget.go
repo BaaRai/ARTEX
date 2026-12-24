@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/big"
 	"os"
 	"strconv"
 	"strings"
@@ -154,7 +155,22 @@ func BudgetTokens(u llm.Usage, cacheFactor float64) int64 {
 	if f == 0.0 {
 		return fresh + out
 	}
-	return fresh + int64(math.Round(float64(cr)*f)) + out
+	return fresh + roundDecimalProduct(cr, strconv.FormatFloat(f, 'f', -1, 64)) + out
+}
+
+// roundDecimalProduct computes round(cr * dec) using exact decimal arithmetic
+// with half-away-from-zero rounding, matching PostgreSQL ROUND(cr::numeric * dec::numeric).
+func roundDecimalProduct(cr int64, dec string) int64 {
+	r, ok := new(big.Rat).SetString(dec)
+	if !ok {
+		return cr
+	}
+	r.Mul(r, new(big.Rat).SetInt64(cr))
+	quo, rem := new(big.Int).QuoRem(r.Num(), r.Denom(), new(big.Int))
+	if new(big.Int).Lsh(rem, 1).Cmp(r.Denom()) >= 0 {
+		quo.Add(quo, big.NewInt(1))
+	}
+	return quo.Int64()
 }
 
 func normalizeBudgetCacheFactor(f float64) float64 {

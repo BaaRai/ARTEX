@@ -728,12 +728,18 @@ func TestBudgetLedgerCacheFactorAccounting(t *testing.T) {
 		t.Fatalf("clamped cache_read: spent=%d, want 1500", st.Spent.Tokens)
 	}
 
-	// Per-call rounding matches half-away-from-zero.
+	// Per-call rounding uses exact decimal half-away-from-zero matching PostgreSQL numeric.
 	rounded := NewBudgetLedgerWithCacheFactor(NewBudget(100_000, 0), NewBudget(0, 0), 0.1)
 	rounded.Record(llm.Usage{InputTokens: 1_003, CacheReadTokens: 1_003}) // round(100.3) = 100
 	rounded.Record(llm.Usage{InputTokens: 1_005, CacheReadTokens: 1_005}) // round(100.5) = 101
 	if st := rounded.State(); st.Spent.Tokens != 201 {
 		t.Fatalf("rounded spent=%d, want 201", st.Spent.Tokens)
+	}
+	// Binary float64 100*0.145 is 14.499999999999998, but exact decimal is 14.5 -> 15.
+	exactHalf := NewBudgetLedgerWithCacheFactor(NewBudget(100_000, 0), NewBudget(0, 0), 0.145)
+	exactHalf.Record(llm.Usage{InputTokens: 100, CacheReadTokens: 100})
+	if st := exactHalf.State(); st.Spent.Tokens != 15 {
+		t.Fatalf("0.145 exact-half spent=%d, want 15", st.Spent.Tokens)
 	}
 
 	// Nil ledger returns default 1.0 factor.

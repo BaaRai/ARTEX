@@ -215,4 +215,40 @@ func TestTaskLLMSpendWithCacheFactor(t *testing.T) {
 	if tokCost != 17_901 || turnsCost != 4 {
 		t.Fatalf("TaskLLMSpendWithCostAndCacheFactor(0.1) = (%d, %d), want (17901, 4)", tokCost, turnsCost)
 	}
+
+	// Factor 0.145 with 100 input and 100 cache_read -> exact decimal 14.5 -> 15.
+	halfTaskID := fmt.Sprintf("spend-cache-half-%d", time.Now().UnixNano())
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM llm_usage WHERE task_id=$1`, halfTaskID)
+	})
+	if err := d.InsertLLMUsage(&LLMUsage{
+		TaskID: halfTaskID, Worker: "worker", Model: "m", Status: "ok",
+		InputTokens: 100, CacheRead: 100,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if tok, turns, err := d.TaskLLMSpendWithCacheFactor(halfTaskID, 0.145); err != nil || tok != 15 || turns != 1 {
+		t.Fatalf("TaskLLMSpendWithCacheFactor(0.145) = (%d, %d, %v), want (15, 1, nil)", tok, turns, err)
+	}
+	if tok, turns, _, err := d.TaskLLMSpendWithCostAndCacheFactor(halfTaskID, 0.145); err != nil || tok != 15 || turns != 1 {
+		t.Fatalf("TaskLLMSpendWithCostAndCacheFactor(0.145) = (%d, %d, %v), want (15, 1, nil)", tok, turns, err)
+	}
+
+	// Default 1.0 factor clamps negative input/output separately before summing.
+	clampTaskID := fmt.Sprintf("spend-clamp-%d", time.Now().UnixNano())
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM llm_usage WHERE task_id=$1`, clampTaskID)
+	})
+	if err := d.InsertLLMUsage(&LLMUsage{
+		TaskID: clampTaskID, Worker: "worker", Model: "m", Status: "ok",
+		InputTokens: -50, OutputTokens: 20,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if tok, turns, err := d.TaskLLMSpend(clampTaskID); err != nil || tok != 20 || turns != 1 {
+		t.Fatalf("TaskLLMSpend clamped = (%d, %d, %v), want (20, 1, nil)", tok, turns, err)
+	}
+	if tok, turns, _, err := d.TaskLLMSpendWithCost(clampTaskID); err != nil || tok != 20 || turns != 1 {
+		t.Fatalf("TaskLLMSpendWithCost clamped = (%d, %d, %v), want (20, 1, nil)", tok, turns, err)
+	}
 }
