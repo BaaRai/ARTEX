@@ -115,15 +115,6 @@ func zipEntryName(f *zip.File) string {
 	return f.Name
 }
 
-// Limits on an uploaded skill archive. A skill is a handful of markdown files;
-// an archive that needs more than this is not one, and every byte it declares
-// is read on the extraction path.
-const (
-	maxSkillZipEntries    = 2000
-	maxSkillZipEntryBytes = 64 << 20
-	maxSkillZipTotalBytes = 256 << 20
-)
-
 // zipNameFold folds a path for the duplicate check.
 var zipNameFold = cases.Fold()
 
@@ -144,20 +135,25 @@ func zipNameKey(name string) string {
 // entry name that is absolute or climbs out of the archive. The declared sizes
 // come from the archive header, so a small upload that expands to gigabytes is
 // refused before anything is extracted.
+//
+// The limits are the upload path's own (maxSkillEntries, maxSkillFileBytes,
+// maxSkillTotalBytes): the extraction loop enforces them on the bytes it reads,
+// and this check applies the same numbers to the sizes the archive declares, so
+// one archive cannot be refused by one and accepted by the other.
 func checkSkillZipBounds(entries []skillZipEntry) error {
-	if len(entries) > maxSkillZipEntries {
-		return fmt.Errorf("archive holds %d files; a skill archive may hold at most %d", len(entries), maxSkillZipEntries)
+	if len(entries) > maxSkillEntries {
+		return fmt.Errorf("archive holds %d files; a skill archive may hold at most %d", len(entries), maxSkillEntries)
 	}
 	var total uint64
 	seen := make(map[string]bool, len(entries))
 	for _, e := range entries {
-		if e.f.UncompressedSize64 > maxSkillZipEntryBytes {
+		if e.f.UncompressedSize64 > maxSkillFileBytes {
 			return fmt.Errorf("archive entry %q expands to %d bytes; the limit for one file is %d",
-				e.name, e.f.UncompressedSize64, maxSkillZipEntryBytes)
+				e.name, e.f.UncompressedSize64, maxSkillFileBytes)
 		}
 		total += e.f.UncompressedSize64
-		if total > maxSkillZipTotalBytes {
-			return fmt.Errorf("archive expands to more than %d bytes", maxSkillZipTotalBytes)
+		if total > maxSkillTotalBytes {
+			return fmt.Errorf("archive expands to more than %d bytes", maxSkillTotalBytes)
 		}
 		slashed := strings.ReplaceAll(e.name, "\\", "/")
 		if slashed == "" || strings.HasPrefix(slashed, "/") || filepath.IsAbs(slashed) {

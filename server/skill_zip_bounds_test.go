@@ -3,6 +3,7 @@ package server
 import (
 	"archive/zip"
 	"bytes"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -57,25 +58,13 @@ func TestSkillZipRefusesAnOversizedArchive(t *testing.T) {
 		t.Fatalf("error = %v, want the size limit", err)
 	}
 
-	many := make([]rawEntry, maxSkillZipEntries+1)
+	many := make([]rawEntry, maxSkillEntries+1)
 	for i := range many {
-		many[i] = rawEntry{name: "f" + itoaSmall(i) + ".md", size: 1, body: "x"}
+		many[i] = rawEntry{name: "f" + strconv.Itoa(i) + ".md", size: 1, body: "x"}
 	}
 	if err := checkZip(t, buildBoundedZip(t, many)); err == nil {
 		t.Fatalf("%d entries were accepted", len(many))
 	}
-}
-
-func itoaSmall(i int) string {
-	if i == 0 {
-		return "0"
-	}
-	var b []byte
-	for i > 0 {
-		b = append([]byte{byte('0' + i%10)}, b...)
-		i /= 10
-	}
-	return string(b)
 }
 
 // Two entries at the same path, and a path that climbs out of the archive, are
