@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestCompileRejectsForbiddenConstructsAndImports(t *testing.T) {
@@ -614,7 +615,9 @@ func TestJSONTextLenMatchesMarshal(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := jsonTextLen(s); got != len(raw)-2 {
+		// Newer Go versions write U+FFFD itself for a byte that is not UTF-8,
+		// shorter than the \ufffd that is counted.
+		if got := jsonTextLen(s); got < len(raw)-2 || got > len(raw)-2 && utf8.ValidString(s) {
 			t.Errorf("jsonTextLen(%q) = %d, JSON has %d", s, got, len(raw)-2)
 		}
 	}

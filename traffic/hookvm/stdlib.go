@@ -359,7 +359,7 @@ func jsonTextLen(s string) int {
 		case r == '\u2028' || r == '\u2029':
 			n += 3
 		case r == utf8.RuneError && !strings.HasPrefix(s[i:], "\uFFFD"):
-			n += 5 // a byte that is not UTF-8 becomes \ufffd
+			n += 5 // a byte that is not UTF-8 becomes \ufffd, or U+FFFD in newer Go versions
 		}
 	}
 	return n
