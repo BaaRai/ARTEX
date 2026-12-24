@@ -161,9 +161,17 @@ var (
 	// Vendor token shapes that are recognizable on their own, with no key and
 	// no scheme in front of them: they arrive inside a URL, a log line or a
 	// body, where an assignment rule never fires.
-	reVendorToken             = regexp.MustCompile(`\b(?:sk-ant-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9_-]{20,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{20,}|ya29\.[A-Za-z0-9._-]{20,}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}|dop_v1_[A-Za-z0-9]{64}|shpat_[A-Za-z0-9]{20,})`)
-	reTelegramBotToken        = regexp.MustCompile(`\d{8,10}:AA[A-Za-z0-9_-]{30,}\b`)
-	reURLCreds                = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:)([^/\s@]+)(@)`)
+	reVendorToken      = regexp.MustCompile(`\b(?:sk-ant-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9_-]{20,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{20,}|ya29\.[A-Za-z0-9._-]{20,}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}|dop_v1_[A-Za-z0-9]{64}|shpat_[A-Za-z0-9]{20,})`)
+	reTelegramBotToken = regexp.MustCompile(`\d{8,10}:AA[A-Za-z0-9_-]{30,}\b`)
+	// The user part may be empty: redis://:secret@host, mongodb://:secret@host
+	// and amqp://:secret@host carry the credential with no user name, and the
+	// pass used to require one character before the colon, so those leaked whole.
+	reURLCreds = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]*:)([^/\s@]+)(@)`)
+	// A signature authorizes a request on its own (Azure SAS sig=, the
+	// signature= form, the Google signed-URL signature), and none of them is a
+	// key the secret-assignment vocabulary recognizes. Bounded to a query or form
+	// separator so ordinary prose that mentions a signature is untouched.
+	reQuerySignature          = regexp.MustCompile(`(?i)([?&;](?:sig|signature|x-goog-signature|x-amz-signature)=)([^&\s"'<>]{6,})`)
 	reAuthorizationHeaderName = regexp.MustCompile(`(?i)\b(?:proxy-)?authorization\s*:`)
 	reSecretAssignPrefix      = regexp.MustCompile(`(?i)\b([a-z0-9_.-]*(?:secret|password|passwd|pwd|api[_-]?key|apikey|access[_-]?token|auth[_-]?token|private[_-]?key|client[_-]?secret|signing[_-]?key|jwt[_-]?secret|db[_-]?pass(?:word)?|token)[a-z0-9_.-]*)\b["']?\s*(?::=|=|:)\s*`)
 	reSecretDetectKeyMatch    = regexp.MustCompile(`(?i)\b([a-z0-9_.-]*(?:secret|password|passwd|pwd|api[_-]?key|apikey|access[_-]?token|auth[_-]?token|private[_-]?key|client[_-]?secret|signing[_-]?key|jwt[_-]?secret|db[_-]?pass(?:word)?)[a-z0-9_.-]*)\b["']?\s*(?::=|=|:)\s*`)
@@ -306,6 +314,7 @@ func RedactSecrets(s string) string {
 	out = reSensitiveHeader.ReplaceAllString(out, "$1: [REDACTED]")
 	out = reAmzSignature.ReplaceAllString(out, "$1$2[REDACTED]$4")
 	out = reURLCreds.ReplaceAllString(out, "${1}[REDACTED]${3}")
+	out = reQuerySignature.ReplaceAllString(out, "${1}[REDACTED]")
 	out = redactUnquotedAssignments(out)
 	return out
 }
