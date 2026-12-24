@@ -2464,6 +2464,21 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 		}
 		return ExecResponse{}, err
 	}
+	run := func(r ExecRequest) (ExecResponse, error) {
+		return b.execPrepared(ctx, workerID, r, cleanup, landlockMode, admit, setupStderr, setupTruncated)
+	}
+	if landlockMode == "" { // An administrator's MCP image has no Git supervisor.
+		return run(req)
+	}
+	resp, err := runWithGitPreflight(req, run)
+	resp.DurationMS = time.Since(start).Milliseconds()
+	return resp, err
+}
+
+// execPrepared runs one supervised process after the workdir is ready. Both
+// preflight and command recheck admission at start and own their cleanup.
+func (b *DockerBackend) execPrepared(ctx context.Context, workerID string, req ExecRequest, cleanup func(context.Context) error, landlockMode string, admit *admissionGate, setupStderr string, setupTruncated bool) (ExecResponse, error) {
+	start := time.Now()
 	// The setup write already happened. If the command then never starts,
 	// no command wrapper emits the degradation warning the setup wrapper
 	// may have printed, so every failure from here carries the setup

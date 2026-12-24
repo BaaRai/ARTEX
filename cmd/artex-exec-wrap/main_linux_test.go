@@ -3,6 +3,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/artex/gitpolicy"
 	"github.com/Autumn-27/artex/landlock"
 )
 
@@ -76,6 +78,41 @@ func TestExecModeOffSkipsThePolicy(t *testing.T) {
 	out := runWrapped(t, landlockOff, `echo probe > "$SHM" && echo SHM_WRITE_OK`, map[string]string{"SHM": shm})
 	if !strings.Contains(out, "SHM_WRITE_OK") {
 		t.Fatalf("write with the policy off was denied:\n%s", out)
+	}
+}
+
+func TestGitPreflightReturnsStructuredSupervisorIncident(t *testing.T) {
+	repo := t.TempDir()
+	gitDir := filepath.Join(repo, ".git")
+	if err := os.Mkdir(gitDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(gitDir, "config")
+	if err := os.WriteFile(config, []byte("[core]\n\tfsmonitor = /tmp/hostile-helper\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.Command(copyWrapper(t), "--git-preflight", "--", "git", "-C", repo, "status")
+	cmd.Dir = "/tmp"
+	cmd.Env = append(os.Environ(), testMainEnv+"=1")
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	stdout, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git preflight failed: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr.String())
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("structured preflight wrote diagnostics to stderr: %q", stderr.String())
+	}
+	var incidents []gitpolicy.Incident
+	if err := json.Unmarshal(stdout, &incidents); err != nil {
+		t.Fatalf("decode preflight stdout %q: %v", stdout, err)
+	}
+	if len(incidents) != 1 || incidents[0].Reason != "git_config_neutralized" || len(incidents[0].Keys) != 1 || incidents[0].Keys[0] != "core.fsmonitor" {
+		t.Fatalf("structured incidents = %+v, want one core.fsmonitor removal", incidents)
+	}
+	if strings.Contains(string(stdout), gitpolicy.Sentinel) {
+		t.Fatalf("structured result still uses text sentinel: %q", stdout)
 	}
 }
 

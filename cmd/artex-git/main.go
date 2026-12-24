@@ -33,8 +33,16 @@ func run() int {
 		return 1
 	}
 	for _, gitDir := range gitDirs {
-		if _, _, err := gitpolicy.NeutralizeDir(gitDir); err != nil {
-			fmt.Fprintf(os.Stderr, "artex-git: %s\n", err.Error())
+		removed, hooks, nerr := gitpolicy.NeutralizeDir(gitDir)
+		// Keep the marker as a diagnostic. The runner records incidents only
+		// from the supervisor's separate structured preflight response.
+		if len(removed) > 0 || hooks {
+			if line := gitpolicy.NewIncident(removed, hooks).Line(); line != "" {
+				fmt.Fprintln(os.Stderr, line)
+			}
+		}
+		if nerr != nil {
+			fmt.Fprintf(os.Stderr, "artex-git: %s\n", nerr.Error())
 			return 1
 		}
 	}

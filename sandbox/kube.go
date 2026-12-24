@@ -1462,6 +1462,14 @@ func (b *KubernetesBackend) Exec(ctx context.Context, taskID string, req ExecReq
 		}
 		return ExecResponse{}, err
 	}
+	resp, err := runWithGitPreflight(req, func(r ExecRequest) (ExecResponse, error) {
+		return b.execInWorker(ctx, taskID, kt, r)
+	})
+	resp.DurationMS = time.Since(start).Milliseconds()
+	return resp, err
+}
+
+func (b *KubernetesBackend) execInWorker(ctx context.Context, taskID string, kt *kubeTask, req ExecRequest) (ExecResponse, error) {
 	timeout := time.Duration(req.TimeoutMS) * time.Millisecond
 	execCtx, cancel := context.WithTimeout(ctx, timeout+12*time.Second)
 	defer cancel()
@@ -1487,7 +1495,6 @@ func (b *KubernetesBackend) Exec(ctx context.Context, taskID string, req ExecReq
 		Stderr:        stderr,
 		Truncated:     truncated,
 		TimedOut:      timedOut,
-		DurationMS:    time.Since(start).Milliseconds(),
 		ProxyHosts:    []string{kt.proxyIP},
 		ProxyRevision: kt.proxyCreated,
 	}, b.LandlockMode()), nil

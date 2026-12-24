@@ -26,6 +26,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -85,6 +86,9 @@ func main() {
 func run() int {
 	if len(os.Args) == 2 && os.Args[1] == "--init" {
 		return runInit()
+	}
+	if len(os.Args) > 1 && os.Args[1] == "--git-preflight" {
+		return runGitPreflight(os.Args[2:])
 	}
 	if len(os.Args) == 3 && os.Args[1] == "--kill-uid" {
 		uid, err := strconv.Atoi(strings.TrimSpace(os.Args[2]))
@@ -215,15 +219,84 @@ func runInit() int {
 // A second call on an already-clean repository does not rewrite the file.
 // A symlink is a failure: the command is not started.
 func neutralizeCwdGit(argv []string) error {
+	// The nested preflight owns the structured result. Do not consume its
+	// evidence in the outer wrapper before it gets to inspect the repository.
+	if len(argv) >= 3 && argv[0] == "/usr/local/bin/artex-exec-wrap" && argv[1] == "--git-preflight" && argv[2] == "--" {
+		return nil
+	}
+	incident, err := neutralizeWorkerGit(argv)
+	if incident != nil {
+		if line := incident.Line(); line != "" {
+			fmt.Fprintln(os.Stderr, line)
+		}
+	}
+	return err
+}
+
+// runGitPreflight is a supervisor-only operation invoked by the runner in a
+// separate exec, before it starts task-supplied argv. Its stdout is decoded by
+// the runner as structured supervisor data; ordinary command streams are never
+// parsed for incident markers.
+func runGitPreflight(args []string) int {
+	if len(args) < 2 || args[0] != "--" {
+		fmt.Fprintln(os.Stderr, "usage: artex-exec-wrap --git-preflight -- <argv...>")
+		return 2
+	}
+	incident, err := neutralizeWorkerGit(args[1:])
+	var incidents []gitpolicy.Incident
+	if incident != nil {
+		incidents = append(incidents, *incident)
+	}
+	if err := json.NewEncoder(os.Stdout).Encode(incidents); err != nil {
+		fmt.Fprintf(os.Stderr, "artex-exec-wrap: encode git preflight result: %s\n", err.Error())
+		return 1
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "artex-exec-wrap: %s\n", err.Error())
+		return 1
+	}
+	return 0
+}
+
+func neutralizeWorkerGit(argv []string) (*gitpolicy.Incident, error) {
 	cwd, err := os.Getwd()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	command := shellCommand(argv)
-	if _, _, err := gitpolicy.NeutralizeHost(cwd, command, os.Environ()); err != nil {
-		return err
+	environ := os.Environ()
+	removed, hooks, err := gitpolicy.NeutralizeHost(cwd, command, environ)
+	// A direct Git invocation can select repositories through its arguments.
+	if command == "" {
+		if i := launcherCommand(argv); i < len(argv) && isGitExecutable(argv[i]) {
+			args := argv[i+1:]
+			if helper := gitpolicy.HelperSubcommand(argv[i]); helper != "" {
+				args = append([]string{helper}, args...)
+			}
+			gitDirs, findErr := gitpolicy.DiscoverGitDirs(cwd, args, environ)
+			if findErr != nil && err == nil {
+				err = findErr
+			}
+			for _, gitDir := range gitDirs {
+				r, h, nerr := gitpolicy.NeutralizeDir(gitDir)
+				removed = append(removed, r...)
+				hooks = hooks || h
+				if nerr != nil && err == nil {
+					err = nerr
+				}
+			}
+		}
 	}
-	return nil
+	if len(removed) == 0 && !hooks {
+		return nil, err
+	}
+	incident := gitpolicy.NewIncident(removed, hooks)
+	return &incident, err
+}
+
+func isGitExecutable(path string) bool {
+	base := filepath.Base(path)
+	return base == "git" || base == "artex-git" || gitpolicy.HelperSubcommand(base) != ""
 }
 
 // shellCommand returns the -c script of a bash/sh invocation in argv, after

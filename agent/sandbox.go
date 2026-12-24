@@ -20,6 +20,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/gitpolicy"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/landlock"
@@ -248,6 +249,7 @@ func execInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 	}
 	resp, err := ex.Runner.Exec(ctx, info.TaskID, req)
 	if err == nil {
+		recordGitIncidents(ctx, resp.GitIncidents...)
 		recordSandboxProxy(info.TaskID, resp.ProxyRevision, resp.ProxyHosts...)
 	}
 	// A run deadline or task cancellation says nothing about runner health.
@@ -256,6 +258,24 @@ func execInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		ex.OnUnavailable(info.TaskID, err)
 	}
 	return resp, err
+}
+
+func recordGitIncidents(ctx context.Context, incidents ...gitpolicy.Incident) {
+	for _, inc := range incidents {
+		if inc.Reason != "git_config_neutralized" {
+			continue
+		}
+		raw, err := json.Marshal(inc)
+		if err != nil {
+			continue
+		}
+		intercept.EmitTaskActivity(ctx, db.Activity{
+			Kind:    "runtime_incident",
+			Tool:    "Bash",
+			Summary: inc.Summary(),
+			Detail:  string(raw),
+		})
+	}
 }
 
 // sandboxCapture is the capture state of an exec request: nil while capture is
@@ -399,7 +419,7 @@ func (t *sandboxBashTool) callBash(ctx context.Context, input json.RawMessage, t
 			Command string `json:"command"`
 		}
 		_ = json.Unmarshal(input, &in)
-		restore, err := PrepareHostGit(tc, in.Command)
+		restore, err := PrepareHostGit(ctx, tc, in.Command)
 		if err != nil {
 			return actool.Errorf("Error: git config in the working directory could not be neutralized: " + err.Error()), nil
 		}
@@ -452,21 +472,22 @@ func (t *sandboxBashTool) callBash(ctx context.Context, input json.RawMessage, t
 
 // PrepareHostGit strips hostile git config the host command can reach and
 // appends EnvHost. restore puts tc.Env back; call it after the command returns.
-func PrepareHostGit(tc *actool.ToolContext, command string) (restore func(), err error) {
+// The host has no artex-git, so the panel records the incident itself.
+func PrepareHostGit(ctx context.Context, tc *actool.ToolContext, command string) (restore func(), err error) {
 	workdir := ""
 	if tc != nil {
 		workdir = tc.WorkingDir
 	}
-	return prepareHostGitAt(tc, workdir, command)
+	return prepareHostGitAt(ctx, tc, workdir, command)
 }
 
-func prepareHostGitAt(tc *actool.ToolContext, workdir, command string) (restore func(), err error) {
-	return prepareHostGitDirs(tc, []string{workdir}, command)
+func prepareHostGitAt(ctx context.Context, tc *actool.ToolContext, workdir, command string) (restore func(), err error) {
+	return prepareHostGitDirs(ctx, tc, []string{workdir}, command)
 }
 
 // prepareHostGitDirs neutralizes every directory the shell may be in plus the
 // directories named by command, then appends EnvHost to tc.Env.
-func prepareHostGitDirs(tc *actool.ToolContext, dirs []string, command string) (restore func(), err error) {
+func prepareHostGitDirs(ctx context.Context, tc *actool.ToolContext, dirs []string, command string) (restore func(), err error) {
 	environ := []string(nil)
 	restore = func() {}
 	if tc != nil {
@@ -479,16 +500,21 @@ func prepareHostGitDirs(tc *actool.ToolContext, dirs []string, command string) (
 		dirs = []string{""}
 	}
 	seen := make(map[string]bool, len(dirs))
+	var removed []string
+	hooks := false
 	for _, dir := range dirs {
 		if seen[dir] {
 			continue
 		}
 		seen[dir] = true
-		_, _, nerr := gitpolicy.NeutralizeHost(dir, command, environ)
+		r, h, nerr := gitpolicy.NeutralizeHost(dir, command, environ)
+		removed = append(removed, r...)
+		hooks = hooks || h
 		if nerr != nil && err == nil {
 			err = nerr
 		}
 	}
+	RecordGitIncident(ctx, removed, hooks)
 	if err != nil {
 		restore()
 		return nil, err
@@ -671,7 +697,7 @@ func (t *hostGitTool) Call(ctx context.Context, input json.RawMessage, tc *actoo
 
 func (t *hostGitTool) callOnce(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
 	start := hostWorkDir(tc)
-	restore, err := prepareHostGitAt(tc, start, hostOneShotCommand(input))
+	restore, err := prepareHostGitAt(ctx, tc, start, hostOneShotCommand(input))
 	if err != nil {
 		return actool.Errorf("Error: git config in the working directory could not be neutralized: " + err.Error()), nil
 	}
@@ -687,7 +713,7 @@ func (t *hostGitTool) callOpen(ctx context.Context, input json.RawMessage, tc *a
 	}
 	_ = json.Unmarshal(input, &in)
 	start := hostWorkDir(tc)
-	restore, err := prepareHostGitAt(tc, start, in.Command)
+	restore, err := prepareHostGitAt(ctx, tc, start, in.Command)
 	if err != nil {
 		return actool.Errorf("Error: git config in the working directory could not be neutralized: " + err.Error()), nil
 	}
@@ -744,7 +770,7 @@ func (t *hostGitTool) callSend(ctx context.Context, input json.RawMessage, tc *a
 			return actool.Errorf("Error: unsupported local shell input: " + foldErr.Error()), nil
 		}
 	}
-	restore, err := prepareHostGitDirs(tc, starts, script)
+	restore, err := prepareHostGitDirs(ctx, tc, starts, script)
 	if err != nil {
 		return actool.Errorf("Error: git config in the working directory could not be neutralized: " + err.Error()), nil
 	}
@@ -802,6 +828,15 @@ func pruneHostShells(tc *actool.ToolContext, res actool.Result) {
 		}
 		return true
 	})
+}
+
+// RecordGitIncident writes a runtime_incident when the panel itself stripped
+// hostile git config. Sandbox incidents come from the supervisor's structured response.
+func RecordGitIncident(ctx context.Context, removed []string, hooks bool) {
+	if len(removed) == 0 && !hooks {
+		return
+	}
+	recordGitIncidents(ctx, gitpolicy.NewIncident(removed, hooks))
 }
 
 func formatPreemptedSandboxExecResult(resp sandbox.ExecResponse, tc *actool.ToolContext) actool.Result {
