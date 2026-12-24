@@ -157,3 +157,47 @@ func TestLoginGuardTaskMapHoldsItsBound(t *testing.T) {
 		t.Fatalf("the guard tracks %d tasks, over its own bound of %d", n, loginMaxTasks)
 	}
 }
+
+// With every tracked task holding a login the guard cannot forget, a login for a
+// new task is held rather than admitted unguarded, and the task map stays at its
+// bound.
+func TestLoginGuardHoldsALoginWhenNoTaskCanBeEvicted(t *testing.T) {
+	base := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	g := &loginGuard{
+		stored: func(int64) ([]TaskLogin, error) {
+			return []TaskLogin{{Username: "ops", Password: "pw", Predefined: true}}, nil
+		},
+		now:   func() time.Time { return base },
+		tasks: map[string]*loginTask{},
+	}
+	for i := 1; i <= loginMaxTasks; i++ {
+		task := strconv.Itoa(i)
+		if g.task(task) == nil {
+			t.Fatalf("task %s was not loaded", task)
+		}
+		a := capAttempt("held.example")
+		a.taskID = task
+		if why := g.admit(context.Background(), a); why != "" {
+			t.Fatalf("task %s: %q", task, why)
+		}
+	}
+	// Fresh pending logins: nothing can be evicted, so a new task is refused
+	// instead of being tracked past the bound.
+	if _, full := g.taskRoom(strconv.Itoa(loginMaxTasks + 1)); !full {
+		t.Fatal("the guard took on a task it has no room to track")
+	}
+	// The login that asked for it is held, not sent unguarded.
+	why := g.admit(context.Background(), &loginAttempt{taskID: strconv.Itoa(loginMaxTasks + 1), full: true})
+	if why == "" {
+		t.Fatal("a login for a task the guard cannot track was sent")
+	}
+	if !strings.Contains(why, fmt.Sprintf("maximum of %d tasks", loginMaxTasks)) {
+		t.Fatalf("refusal does not name the task bound: %q", why)
+	}
+	g.mu.Lock()
+	n := len(g.tasks)
+	g.mu.Unlock()
+	if n != loginMaxTasks {
+		t.Fatalf("the guard tracks %d tasks, want %d", n, loginMaxTasks)
+	}
+}

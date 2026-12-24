@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -87,6 +88,7 @@ type loginAttempt struct {
 	secret                   loginSecret
 	basic                    bool
 	acc                      *loginAccount // account state active at admission (nil for un-admitted observations)
+	full                     bool          // the guard had no room to track this login's task
 }
 
 // SetTaskLogins gives the guard the accounts stored with a task. Without it no
@@ -96,15 +98,23 @@ func (t *Traffic) SetTaskLogins(stored func(taskID int64) ([]TaskLogin, error)) 
 }
 
 // task returns the state of a task with its stored accounts, nil when it has no
-// predefined one.
+// predefined one or when the guard has no room to track another task.
 func (g *loginGuard) task(taskID string) *loginTask {
+	t, _ := g.taskRoom(taskID)
+	return t
+}
+
+// taskRoom is task with the reason it came back empty: full reports a task map
+// at loginMaxTasks that nothing can be evicted from, which a login has to be
+// refused for rather than admitted unguarded.
+func (g *loginGuard) taskRoom(taskID string) (t *loginTask, full bool) {
 	id, err := strconv.ParseInt(taskID, 10, 64)
 	if err != nil || id <= 0 {
-		return nil
+		return nil, false
 	}
 	now := g.now()
 	g.mu.Lock()
-	t := g.tasks[taskID]
+	t = g.tasks[taskID]
 	fresh := t != nil && now.Sub(t.read) < loginStoredFor
 	g.mu.Unlock()
 	if !fresh {
@@ -114,8 +124,19 @@ func (g *loginGuard) task(taskID string) *loginTask {
 		}
 		g.mu.Lock()
 		if t = g.tasks[taskID]; t == nil {
+			if len(g.tasks) >= loginMaxTasks {
+				g.dropOldestTask()
+				if len(g.tasks) >= loginMaxTasks {
+					// Nothing to evict: every tracked task has a login the
+					// guard cannot forget without giving back a refusal. The
+					// new task is refused rather than tracked past the bound,
+					// and the caller holds the login instead of sending it
+					// unguarded.
+					g.mu.Unlock()
+					return nil, true
+				}
+			}
 			t = &loginTask{names: map[string][]loginSecret{}, accounts: map[string]*loginAccount{}}
-			g.dropOldestTask()
 			g.tasks[taskID] = t
 		}
 		t.read = now
@@ -128,9 +149,9 @@ func (g *loginGuard) task(taskID string) *loginTask {
 	defer g.mu.Unlock()
 	t.used = now
 	if len(t.names) == 0 {
-		return nil
+		return nil, false
 	}
-	return t
+	return t, false
 }
 
 // hasPending reports whether a login of this task is still under way. A login
@@ -209,7 +230,10 @@ func (g *loginGuard) attempt(taskID string, u *url.URL, header http.Header, body
 			return nil
 		}
 	}
-	t := g.task(taskID)
+	t, full := g.taskRoom(taskID)
+	if full {
+		return &loginAttempt{taskID: taskID, full: true}
+	}
 	if t == nil {
 		return nil
 	}
@@ -425,6 +449,9 @@ func (g *loginGuard) currentAccount(a *loginAttempt) *loginAccount {
 // admit lets a login through, holds it while earlier ones are unanswered and
 // could already be the last allowed, or returns why it is not sent.
 func (g *loginGuard) admit(ctx context.Context, a *loginAttempt) string {
+	if a.full {
+		return loginTaskFullRefusal()
+	}
 	ctx, cancel := context.WithTimeout(ctx, loginWaitMax)
 	defer cancel()
 	for {
@@ -476,7 +503,13 @@ func (g *loginGuard) refusal(a *loginAttempt, acc *loginAccount, n int, v loginV
 // already holds the maximum number of accounts it watches and none of them can
 // be reclaimed without forgetting a refusal.
 func loginFullRefusal(a *loginAttempt) string {
-	return fmt.Sprintf("login not sent: this task already tracks the maximum of %d predefined accounts, and every one of them has a refusal the guard still acts on. %s Log in with an account the task already tracks, or have the operator store another password for %s.", loginMaxAccounts, loginGuardWhy, a.name)
+	return fmt.Sprintf("login not sent: this task already tracks the maximum of %d predefined accounts, and none of them can be forgotten: each holds a refusal the guard still acts on, or a login whose answer has not arrived. %s Log in with an account the task already tracks. Storing another password for %s frees room only when the task already tracks %s on another site.", loginMaxAccounts, loginGuardWhy, a.name, a.name)
+}
+
+// loginTaskFullRefusal explains a login held because the guard could not take
+// on another task: its task map is full of tasks it cannot forget.
+func loginTaskFullRefusal() string {
+	return fmt.Sprintf("login not sent: the guard already tracks the maximum of %d tasks, and every one of them has a login it cannot forget. %s Wait for the logins already in flight to be answered, or let the tasks that hold them finish.", loginMaxTasks, loginGuardWhy)
 }
 
 // observe takes the answer to a login. A refusal counts, an accepted login
@@ -598,7 +631,15 @@ func (t *Traffic) CheckWireLogins(reqs []WireExchange, times int) (func(), error
 	groups := map[string]*group{}
 	order := make([]string, 0, len(attempts))
 	for _, a := range attempts {
-		acc := g.account(a)
+		if a.full {
+			g.mu.Unlock()
+			return nil, errors.New(loginTaskFullRefusal())
+		}
+		acc, full := g.accountFor(a)
+		if full {
+			g.mu.Unlock()
+			return nil, errors.New(loginFullRefusal(a))
+		}
 		if acc == nil || acc.accepted(a) {
 			continue
 		}
