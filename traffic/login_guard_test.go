@@ -742,3 +742,37 @@ func TestLoginGuardRunsAfterCredentialRewrites(t *testing.T) {
 		t.Fatalf("verified good=%v bad=%v, want true/false", goodVerified, badVerified)
 	}
 }
+
+func TestLoginGuardIgnoresOutcomesAfterAccountReplaced(t *testing.T) {
+	s := guardLogins(&Traffic{})
+	old1 := s.read(t, "https://a.test/login", formType, "user=alice&password=old")
+	old2 := s.read(t, "https://a.test/login", formType, "user=alice&password=old")
+	if why := s.g.admit(t.Context(), old1); why != "" {
+		t.Fatal(why)
+	}
+	if why := s.g.admit(t.Context(), old2); why != "" {
+		t.Fatal(why)
+	}
+	// Operator rotates alice's password while the two old attempts are still in flight.
+	s.store(TaskLogin{Username: "alice", Password: "New-2", Predefined: true})
+	_ = s.g.task("42")
+
+	// Late 401 responses for the pre-refresh attempts must not count against the replacement account.
+	s.g.observe(old1, http.StatusUnauthorized)
+	s.g.observe(old2, http.StatusUnauthorized)
+
+	fresh := s.read(t, "https://a.test/login", formType, "user=alice&password=New-2")
+	if why := s.g.admit(t.Context(), fresh); why != "" {
+		t.Fatalf("new password was blocked by stale pre-refresh 401s: %q", why)
+	}
+	s.g.mu.Lock()
+	acc := s.g.currentAccount(fresh)
+	failures := 0
+	if acc != nil {
+		failures = acc.failures
+	}
+	s.g.mu.Unlock()
+	if failures != 0 {
+		t.Fatalf("replacement account failures=%d, want 0", failures)
+	}
+}

@@ -86,6 +86,7 @@ type loginAttempt struct {
 	taskID, name, site, host string
 	secret                   loginSecret
 	basic                    bool
+	acc                      *loginAccount // account state active at admission (nil for un-admitted observations)
 }
 
 // SetTaskLogins gives the guard the accounts stored with a task. Without it no
@@ -377,6 +378,19 @@ func (acc *loginAccount) judge(a *loginAttempt, n int, now time.Time) loginVerdi
 	return loginSend
 }
 
+// currentAccount returns the live state for an attempt without creating one.
+// Callers hold g.mu.
+func (g *loginGuard) currentAccount(a *loginAttempt) *loginAccount {
+	t := g.tasks[a.taskID]
+	if t == nil {
+		return nil
+	}
+	if _, ok := t.names[a.name]; !ok {
+		return nil
+	}
+	return t.accounts[a.site+"\x00"+a.name]
+}
+
 // admit lets a login through, holds it while earlier ones are unanswered and
 // could already be the last allowed, or returns why it is not sent.
 func (g *loginGuard) admit(ctx context.Context, a *loginAttempt) string {
@@ -391,8 +405,11 @@ func (g *loginGuard) admit(ctx context.Context, a *loginAttempt) string {
 		}
 		now := g.now()
 		verdict := acc.judge(a, 1, now)
-		if verdict == loginSend && !acc.accepted(a) {
-			acc.pending[a] = now
+		if verdict == loginSend {
+			a.acc = acc
+			if !acc.accepted(a) {
+				acc.pending[a] = now
+			}
 		}
 		why, answered := g.refusal(a, acc, 1, verdict), acc.answered
 		g.mu.Unlock()
@@ -430,9 +447,24 @@ func (g *loginGuard) observe(a *loginAttempt, status int) {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	acc := g.account(a)
-	if acc == nil {
-		return
+	var acc *loginAccount
+	if a.acc != nil {
+		// Always clear any pending slot on the admitted state and wake waiters,
+		// even if an operator password refresh replaced the account meanwhile.
+		if _, ok := a.acc.pending[a]; ok {
+			delete(a.acc.pending, a)
+			a.acc.wake()
+		}
+		cur := g.currentAccount(a)
+		if cur != a.acc {
+			return
+		}
+		acc = cur
+	} else {
+		acc = g.account(a)
+		if acc == nil {
+			return
+		}
 	}
 	switch {
 	case status >= 200 && status < 300:
@@ -448,9 +480,11 @@ func (g *loginGuard) observe(a *loginAttempt, status int) {
 			delete(acc.verified, a.host)
 		}
 	}
-	if _, ok := acc.pending[a]; ok {
-		delete(acc.pending, a)
-		acc.wake()
+	if a.acc == nil {
+		if _, ok := acc.pending[a]; ok {
+			delete(acc.pending, a)
+			acc.wake()
+		}
 	}
 }
 
