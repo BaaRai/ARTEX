@@ -1763,7 +1763,17 @@ func (d *DB) TokenTotalsAll() (map[int64]TokenUsage, error) {
 // and gives terminal-state tasks a stable "ran until" time for computing run
 // duration.
 func (d *DB) LastActivityAll() (map[int64]int64, error) {
-	rows, err := d.Query(`SELECT exploration_id, EXTRACT(EPOCH FROM MAX(created_at))::bigint FROM activity GROUP BY exploration_id`)
+	// Probe each exploration through idx_act_latest(exploration_id, created_at DESC)
+	// instead of scanning and grouping the entire activity table.
+	rows, err := d.Query(`SELECT e.id, EXTRACT(EPOCH FROM a.created_at)::bigint
+FROM explorations e
+JOIN LATERAL (
+    SELECT created_at
+    FROM activity
+    WHERE exploration_id = e.id
+    ORDER BY created_at DESC
+    LIMIT 1
+) a ON true`)
 	if err != nil {
 		return nil, err
 	}
@@ -1844,10 +1854,10 @@ const taskListMetricsQuery = `
 			WHERE exploration_id=task.exploration_id AND kind='intent' AND state='running'
 		) intent_metrics ON true
 		LEFT JOIN LATERAL (
-			SELECT COUNT(*) FILTER (WHERE severity='critical') AS critical,
-			       COUNT(*) FILTER (WHERE severity='high')     AS high,
-			       COUNT(*) FILTER (WHERE severity='medium')   AS medium,
-			       COUNT(*) FILTER (WHERE severity='low')      AS low
+			SELECT COUNT(*) FILTER (WHERE (CASE lower(regexp_replace(severity, '^[[:space:]]+|[[:space:]]+$', '', 'g')) WHEN 'moderate' THEN 'medium' ELSE lower(regexp_replace(severity, '^[[:space:]]+|[[:space:]]+$', '', 'g')) END)='critical') AS critical,
+			       COUNT(*) FILTER (WHERE (CASE lower(regexp_replace(severity, '^[[:space:]]+|[[:space:]]+$', '', 'g')) WHEN 'moderate' THEN 'medium' ELSE lower(regexp_replace(severity, '^[[:space:]]+|[[:space:]]+$', '', 'g')) END)='high')     AS high,
+			       COUNT(*) FILTER (WHERE (CASE lower(regexp_replace(severity, '^[[:space:]]+|[[:space:]]+$', '', 'g')) WHEN 'moderate' THEN 'medium' ELSE lower(regexp_replace(severity, '^[[:space:]]+|[[:space:]]+$', '', 'g')) END)='medium')   AS medium,
+			       COUNT(*) FILTER (WHERE (CASE lower(regexp_replace(severity, '^[[:space:]]+|[[:space:]]+$', '', 'g')) WHEN 'moderate' THEN 'medium' ELSE lower(regexp_replace(severity, '^[[:space:]]+|[[:space:]]+$', '', 'g')) END)='low')      AS low
 			FROM findings
 			WHERE task_id=task.id
 		) finding_metrics ON true

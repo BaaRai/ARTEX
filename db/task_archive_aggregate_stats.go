@@ -18,6 +18,7 @@ type taskArchiveAggregate struct {
 	SkillStats        []SkillStat          `json:"skill_stats"`
 	MissingSkillStats []SkillStat          `json:"missing_skill_stats"`
 	Tools             map[string]int       `json:"tools"`
+	Findings          map[string]int       `json:"findings"`
 	FindingStats      FindingStats         `json:"finding_stats"`
 }
 
@@ -60,9 +61,36 @@ func archivedTaskAggregates(tx *sql.Tx) ([]taskArchiveAggregate, error) {
 		if err := json.Unmarshal(raw, &item); err != nil {
 			return nil, err
 		}
+		normalizeArchivedFindingStats(&item)
 		out = append(out, item)
 	}
 	return out, nil
+}
+
+// normalizeArchivedFindingStats handles severity aliases in aggregates written
+// by older ARTEX versions. The severity map carries the full per-bucket counts,
+// so an archived "moderate" bucket can restore the missing Medium dashboard
+// count without changing the finding total.
+func normalizeArchivedFindingStats(item *taskArchiveAggregate) {
+	if item == nil {
+		return
+	}
+	for severity, count := range item.Findings {
+		canonical := NormalizeSeverity(severity)
+		if canonical == severity || count <= 0 {
+			continue
+		}
+		switch canonical {
+		case SeverityCritical:
+			item.FindingStats.Critical += count
+		case SeverityHigh:
+			item.FindingStats.High += count
+		case SeverityMedium:
+			item.FindingStats.Medium += count
+		case SeverityLow:
+			item.FindingStats.Low += count
+		}
+	}
 }
 
 func mergeAgentKeys(current, incoming []string) []string {

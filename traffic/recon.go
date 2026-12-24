@@ -410,10 +410,12 @@ func (t *Traffic) ReconCoverage(taskID string) []ReconCoverage {
 	return t.recon.coverage(taskID)
 }
 
-// ForgetReconRuns starts the not-found runs of an intent afresh.
+// ForgetReconRuns starts the not-found runs and the tool hints of an intent
+// afresh.
 func (t *Traffic) ForgetReconRuns(taskID string, intentID int64) {
 	if t != nil {
 		t.recon.forgetIntent(taskID, intentID)
+		t.hints.forgetIntent(taskID, intentID)
 	}
 }
 

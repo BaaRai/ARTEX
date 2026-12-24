@@ -141,6 +141,8 @@ type BashLoopCall struct {
 	notes     []string            // told to the agent with the result of the call
 	noted     map[string]struct{} // keys of these notes
 	stopped   map[string]struct{} // hosts (egress.HostKey) a not-found storm closed to the call
+	parallel  bool                // runs code that sends requests in parallel (wire_hints.go)
+	sent      map[uint64]int      // changing requests of such a call
 }
 
 // Token returns the per-call hex attribution token for this Bash call.
@@ -347,16 +349,19 @@ func (c *BashLoopCall) Finish() string {
 	return strings.Join(notes, "\n")
 }
 
-// addNote adds text to the result of an active Bash call, once per key.
-func (g *BashLoopGuard) addNote(taskID, callToken, key, text string) {
+// addNote adds text to the result of an active Bash call, once per key. It reports
+// whether the call is still active.
+func (g *BashLoopGuard) addNote(taskID, callToken, key, text string) bool {
 	if g == nil {
-		return
+		return false
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if call := g.calls[taskID][callToken]; call != nil {
+	call := g.calls[taskID][callToken]
+	if call != nil {
 		call.note(key, text)
 	}
+	return call != nil
 }
 
 func (c *BashLoopCall) note(key, text string) {
@@ -528,6 +533,13 @@ func (g *BashLoopGuard) ObserveResponse(s BashLoopSample) {
 			st.contentType = mime
 			st.bodyTruncated = bodyTruncated
 			st.lastExchange = s.ExchangeID
+			if st.streak >= g.repeat {
+				// The delay of a time-based extraction is its answer: only the
+				// answers since it last changed speed are identical.
+				if run, oracle := latencyRun(st.durations); oracle {
+					st.streak = min(st.streak, run)
+				}
+			}
 			if st.streak >= g.repeat {
 				info := bashPreemptInfo{
 					Key: key, Status: s.Status, Skeleton: sh.Skeleton, HeaderFP: sh.HeaderFP,

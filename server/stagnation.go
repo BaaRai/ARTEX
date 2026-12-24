@@ -188,7 +188,8 @@ func bashLoopHooks(tr *traffic.Traffic) agent.BashLoopHooks {
 			ProxyURL: func(rawURL string) string {
 				return tr.BashCallProxyURL(rawURL, taskID, tok)
 			},
-			Finish: call.Finish,
+			Command: func(command string) { tr.ObserveBashCommand(call, command) },
+			Finish:  call.Finish,
 		}
 	}}
 }
@@ -270,6 +271,7 @@ func (l *stagnationLink) observed(o traffic.Observed) {
 		TaskID: o.TaskID, IntentID: o.IntentID, Host: host, Method: o.Method, Template: o.Template,
 		ExchangeID: o.ID, StatusCode: o.Status, Skeleton: sh.Skeleton, HeaderFP: sh.HeaderFP,
 		ContentType: contentType, Body: o.RespBody, BodyTruncated: o.RespBodyTruncated,
+		DurationMS: o.DurationMS,
 	})
 	if ev.Warn {
 		evCopy := ev

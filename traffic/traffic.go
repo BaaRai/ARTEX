@@ -36,6 +36,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/internal/proxyguard"
 	"github.com/Autumn-27/artex/oob"
 	"github.com/Autumn-27/artex/traffic/rewrite"
 	"github.com/Autumn-27/norma/permission"
@@ -301,6 +302,11 @@ type Traffic struct {
 	routes     sync.Map
 	pinned     sync.Map
 	pinTickets sync.Map
+	// tunnels counts the client connections that hold a CONNECT tunnel, and
+	// tunnelConns maps the ClientConn.Id of each to the release of its slot.
+	// pinTunnels counts the tunnels of the pinned leg.
+	tunnels, pinTunnels proxyguard.Slots
+	tunnelConns         sync.Map
 	// verifyFingerprintTLS is nil in production, where x509.Certificate.Verify
 	// uses system roots. Tests may replace only the verifier, not route behavior.
 	verifyFingerprintTLS func(*x509.Certificate, x509.VerifyOptions) error
@@ -373,9 +379,15 @@ type Traffic struct {
 	// bashLoop tracks active Bash calls and preempts stagnant proxy loops.
 	bashLoopOnce sync.Once
 	bashLoop     atomic.Pointer[BashLoopGuard]
+	// logins keeps predefined accounts from being locked (login_guard.go), and
+	// loginFlows the login each proxied flow carries.
+	logins     atomic.Pointer[loginGuard]
+	loginFlows sync.Map // flowKey -> *loginAttempt
 	// recon and backoff read the answers of the target (recon.go).
 	recon   *reconTracker
 	backoff *egress.Backoff
+	// hints points an intent to RawHTTP and RaceHTTP (wire_hints.go).
+	hints *hintTracker
 }
 
 // Open initializes the traffic tree, blob store and SQLite index under dir.
@@ -421,6 +433,7 @@ func Open(dir, addr string) (*Traffic, error) {
 		return nil, err
 	}
 	t.recon, t.backoff = newReconTracker(NotFoundStorm()), egress.NewBackoff()
+	t.hints = newHintTracker()
 	if t.fts {
 		t.ftsq = newFTSQueue(t)
 		t.ftsq.resume()
@@ -502,6 +515,7 @@ func Open(dir, addr string) (*Traffic, error) {
 		return !t.tunneling(hostOnly(req.Host))
 	})
 	p.AddAddon(&sink{t: t})
+	p.AddAddon(&requestGuard{t: t})
 	t.proxy = p
 	t.causal.Store(NewCausalAnalyzer())
 	t.sweeping.Go(t.sweepSnapshots) // stops on t.closed; Close waits for it
@@ -1122,6 +1136,7 @@ func (t *Traffic) recordViewsWithCall(rq requestView, rs responseView, lines []r
 	}
 	if rewritten, _ := appliedRules(lines); id != "" && !rewritten {
 		t.observeRecon(taskID, callToken, rq, rs)
+		t.observeHints(id, taskID, callToken, rq, rs)
 	}
 	t.observeForIntent(id, taskID, t.bashLoopGuardIfSet().IntentOf(taskID, callToken), rq, rs, lines, durationMs, causalGen)
 }

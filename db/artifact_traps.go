@@ -151,39 +151,15 @@ LIMIT 1`, taskID, norm).Scan(&hit)
 	return hit, nil
 }
 
-// TaskHasFactArtifactTrap reports whether an explicit trap fact has paused this
-// task. The durable origin remains valid after the fact node itself is deleted.
+// TaskHasFactArtifactTrap reports an active pause, not the digest block that
+// remains in force after the operator resumes the task.
 func (d *DB) TaskHasFactArtifactTrap(taskID int64) (bool, error) {
-	if taskID <= 0 {
-		return false, nil
-	}
 	var exists bool
 	err := d.QueryRow(`
 SELECT EXISTS(
-    SELECT 1 FROM task_artifact_traps
-    WHERE task_id=$1 AND fact_origin
+    SELECT 1 FROM task_artifact_traps a JOIN tasks t ON t.id=a.task_id
+    WHERE t.id=$1 AND t.paused AND a.fact_origin
 )`, taskID).Scan(&exists)
-	return exists, err
-}
-
-// TaskHasFactArtifactTrapExceptHash reports whether a separate explicit trap
-// fact remains after a report trap is cleared. A report and fact may share one
-// digest; clearing that report is an explicit recovery for the matching fact,
-// but it must not release a different fact-backed pause.
-func (d *DB) TaskHasFactArtifactTrapExceptHash(taskID int64, sha256 string) (bool, error) {
-	if taskID <= 0 {
-		return false, nil
-	}
-	normalized, err := NormalizeArtifactSHA256(sha256)
-	if err != nil {
-		return true, nil
-	}
-	var exists bool
-	err = d.QueryRow(`
-SELECT EXISTS(
-    SELECT 1 FROM task_artifact_traps
-    WHERE task_id=$1 AND fact_origin AND sha256 <> $2
-)`, taskID, normalized).Scan(&exists)
 	return exists, err
 }
 

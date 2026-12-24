@@ -207,13 +207,13 @@ func TestAdmissionRetriesIncompleteTrapCleanup(t *testing.T) {
 		}
 		return nil
 	}
-	if _, err := s.admitTaskAfterTrapClear(task, ""); err == nil || !strings.Contains(err.Error(), "cleanup still busy") {
+	if _, err := s.admitTaskAfterTrapClear(task, strings.Repeat("e", 64)); err == nil || !strings.Contains(err.Error(), "cleanup still busy") {
 		t.Fatalf("first cleanup retry = %v", err)
 	}
 	if !task.localPauseIncomplete {
 		t.Fatal("failed cleanup cleared localPauseIncomplete")
 	}
-	queued, err := s.admitTaskAfterTrapClear(task, "")
+	queued, err := s.admitTaskAfterTrapClear(task, strings.Repeat("e", 64))
 	if err != nil || queued || calls < 2 || calls > 3 || task.localPauseIncomplete {
 		t.Fatalf("cleanup recovery = queued:%v calls:%d flag:%v err:%v", queued, calls, task.localPauseIncomplete, err)
 	}
@@ -334,8 +334,13 @@ func TestArtifactFactPauseRequiresExplicitAdmission(t *testing.T) {
 	if _, err := m.SetTaskStatusGuarded(task.ID, "timeout", db.EndReasonBudget); err == nil {
 		t.Fatal("guarded terminal status overwrote an active artifact-trap pause")
 	}
-	if err := m.ApplyTaskAdmission(task.ID, "running", "running", false, "resume", false, true, false); err != nil {
+	if err := m.applyTaskAdmission(task.ID, "running", "running", false, "resume", false, true, admissionChecks{requirePaused: true}); err != nil {
 		t.Fatalf("explicit operator admission was refused: %v", err)
+	}
+	// The digest remains blocked, but the old fact must not pause the next
+	// admission after an operator has resumed this task.
+	if err := m.ApplyTaskAdmission(task.ID, "running", "running", false, "resume", false, false, false); err != nil {
+		t.Fatalf("admission after explicit resume: %v", err)
 	}
 	if err := m.pg.SetStatus(taskID, "done"); err != nil {
 		t.Fatalf("status update after explicit resume: %v", err)
@@ -361,7 +366,7 @@ func TestAdmitDoneTaskWithOpenGoalKeepsArtifactTrapPause(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "paused by an artifact trap") {
 		t.Fatalf("resume with an open goal returned %v, want artifact pause refusal", err)
 	}
-	if err := g.m.ApplyTaskAdmission(task.ID, "done", "running", false, "resume", false, false, true); err == nil {
+	if err := g.m.ApplyTaskAdmission(task.ID, "done", "running", false, "resume", false, true, true); err == nil {
 		t.Fatal("admission UPDATE lifted the artifact pause when given an open goal")
 	}
 	var status string

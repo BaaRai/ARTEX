@@ -93,18 +93,66 @@ func (s *Server) occupiesConcurrencySlot(t *Task) bool {
 	if t == nil {
 		return false
 	}
+	// A mirrored persisted stop publishes in marker, engine barrier,
+	// lifecycle order, and its worker cleanup runs later (it waits on
+	// concMu). Read in the reverse order: snapshot the lifecycle, the
+	// barrier and readiness first, and load the pending-cleanup marker
+	// last. Any stop signal in that snapshot (Paused/Queued/terminal, or
+	// the barrier) then guarantees the marker store already happened, so
+	// a zero marker means the cleanup was discharged or superseded, or
+	// the stop was not a mirrored one. Reading the marker before the
+	// barrier instead let a reader snapshot a running lifecycle and a
+	// zero marker, observe only the barrier after publication, and free
+	// the slot for a successor over the predecessor's still-active
+	// workers. The cleanup clears the marker and, for a genuine slot
+	// release, triggers a fresh reconcile.
 	lifecycle := t.lifecycleSnapshot()
-	if lifecycle.Queued || lifecycle.Paused || isTerminalStatus(lifecycle.Status) {
-		return false
-	}
+	barrier := s.engine.IsPaused(t.ID)
 	// Deletion temporarily pauses the Engine but has not committed yet. Preserve
 	// the task's slot until PostgreSQL deletion succeeds; otherwise FIFO promotion
 	// during the drain window could over-admit if deletion later aborts and the
 	// persisted running task is restored.
-	if s.engine.IsDeleting(t.ID) {
+	deleting := s.engine.IsDeleting(t.ID)
+	stopped := lifecycle.Queued || lifecycle.Paused || isTerminalStatus(lifecycle.Status)
+	readyOrActive := false
+	if !stopped && !deleting && !barrier {
+		readyOrActive = s.engine.ReadyFor(t) || s.engine.ActiveLLMCalls(t.ID) > 0
+	}
+	if s.occupiesSlotCheckpoint != nil {
+		s.occupiesSlotCheckpoint(t)
+	}
+	if t.mirroredStopCleanupOwed() {
 		return true
 	}
-	return !s.engine.IsPaused(t.ID) && (s.engine.ReadyFor(t) || s.engine.ActiveLLMCalls(t.ID) > 0)
+	if stopped {
+		return false
+	}
+	if deleting {
+		return true
+	}
+	return !barrier && readyOrActive
+}
+
+// dischargePendingMirroredCleanup runs Engine cleanup for a mirrored-stop
+// obligation that is still pending after an admission commit, then
+// supersedes its token. Admission snapshots can predate the mirror's
+// marker (published before the stopped lifecycle), and the mirror itself
+// cannot publish after the admission commit without its generation check
+// discarding the stale read, so this post-commit check is the last point
+// where predecessor cleanup can run before the successor starts. The
+// caller holds concMu, the same lock the delayed cleanup callback waits
+// on. A cleanup failure is recorded like an explicit Pause records it and
+// the successor is not started; the operator retries Pause, then Resume.
+func (s *Server) dischargePendingMirroredCleanup(t *Task) error {
+	if !t.mirroredStopCleanupOwed() {
+		return nil
+	}
+	if err := s.engine.pause(t.ID, agent.AbortPersistedStop); err != nil {
+		t.localPauseIncomplete = true
+		return fmt.Errorf("local process cleanup incomplete; retry pause before resuming: %w", err)
+	}
+	t.supersedeMirroredStopCleanup()
+	return nil
 }
 
 func (s *Server) runningTaskCount(excludeID string) int {
@@ -121,7 +169,7 @@ func (s *Server) runningTaskCount(excludeID string) int {
 // work. It atomically either starts the task or appends it to the persistent FIFO
 // queue. mode is bootstrap for a freshly-created task and resume otherwise.
 func (s *Server) admitTask(t *Task, mode string) (queued bool, err error) {
-	return s.admitTaskWhen(t, mode, false, false, false, false)
+	return s.admitTaskWhen(t, mode, admissionChecks{})
 }
 
 // admitDoneTaskWithOpenGoal is the operator Resume path for a done task
@@ -130,21 +178,30 @@ func (s *Server) admitTask(t *Task, mode string) (queued bool, err error) {
 // again before admission commits refuses the revive instead of
 // producing a done to running to done flap.
 func (s *Server) admitDoneTaskWithOpenGoal(t *Task) (queued bool, err error) {
-	return s.admitTaskWhen(t, "resume", false, false, false, true)
+	return s.admitTaskWhen(t, "resume", admissionChecks{requireOpenGoal: true})
 }
 
 // admitPausedTask is the task-control resume path. The paused precondition is
 // checked under the same scheduler lock as admission so a concurrent pause,
 // dequeue or FIFO promotion cannot leave database and Engine state divergent.
 func (s *Server) admitPausedTask(t *Task) (queued bool, err error) {
-	return s.admitTaskWhen(t, "resume", true, false, false, false)
+	return s.admitTaskWhen(t, "resume", admissionChecks{requirePaused: true})
 }
 
 func (s *Server) admitTaskAfterTrapClear(t *Task, clearedHash string) (queued bool, err error) {
-	return s.admitTaskWhen(t, "resume", false, false, true, false, clearedHash)
+	return s.admitTaskWhen(t, "resume", admissionChecks{clearedTrapHash: clearedHash})
 }
 
-func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeoutRevive, allowArtifactPause, requireOpenGoal bool, allowedFactHashes ...string) (queued bool, err error) {
+// The zero value is an ordinary admission. Only operator Resume lifts a
+// fact-backed pause generally. A trap clearance covers just the reviewed hash.
+type admissionChecks struct {
+	requirePaused      bool
+	blockTimeoutRevive bool
+	requireOpenGoal    bool
+	clearedTrapHash    string
+}
+
+func (s *Server) admitTaskWhen(t *Task, mode string, checks admissionChecks) (queued bool, err error) {
 	if t == nil {
 		return false, fmt.Errorf("task not found")
 	}
@@ -172,35 +229,54 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 		s.engine.releaseTaskTrapHold(t.ID)
 	}
 	if t.localPauseIncomplete {
+		if checks.clearedTrapHash == "" {
+			return false, errLocalPauseIncomplete
+		}
 		if cleanupErr := s.engine.pause(t.ID, agent.AbortArtifactTrap); cleanupErr != nil {
 			return false, fmt.Errorf("%w: %v", errLocalPauseIncomplete, cleanupErr)
 		}
 		t.localPauseIncomplete = false
+		t.supersedeMirroredStopCleanup()
 	}
 	lifecycle := t.lifecycleSnapshot()
-	if requireOpenGoal && lifecycle.Status != "done" {
+	if checks.requireOpenGoal && lifecycle.Status != "done" {
 		// The done check in doneWithOpenGoal ran before concMu. A delayed
 		// Resume must not revive a task that has since reached timeout or
 		// failed: those terminal states still refuse operator resume.
 		return false, fmt.Errorf("task %s is no longer done; refresh and retry", t.ID)
 	}
-	if requirePaused {
+	if checks.requirePaused {
 		if isTerminalStatus(lifecycle.Status) {
 			return false, fmt.Errorf("a terminal task cannot be resumed")
 		}
 		// Older sandbox failures (or a failed pause write) can leave only the
 		// Engine paused. Allow explicit recovery, but never treat the FIFO
-		// admission barrier as an operator-resumable pause.
-		if !lifecycle.Paused && (!s.engine.IsPaused(t.ID) || lifecycle.Queued) {
+		// admission barrier as an operator-resumable pause. A mirrored
+		// status='paused' counts as paused here even when the Paused flag
+		// was never mirrored alongside it.
+		if !lifecycle.Paused && lifecycle.Status != "paused" && (!s.engine.IsPaused(t.ID) || lifecycle.Queued) {
 			return false, fmt.Errorf("only a paused task can be resumed")
 		}
 		mode = s.resumeAdmissionMode(t)
+	}
+	if lifecycle.Status == "paused" && !checks.requirePaused {
+		// A persisted status='paused' mirrored into the lifecycle is an
+		// operator stop representation, not a state automatic revival may
+		// clear. Before the mirror existed, the admission UPDATE compared
+		// against the live task's old status and never matched the paused
+		// row; normalizing paused to running for general admission would
+		// let the orchestration goal tool, goal edits or chat goal adds
+		// turn the stop into running (or queued) without an operator
+		// Resume. Those callers write their goal update before attempting
+		// revival, so refusing admission here preserves explicit Resume
+		// without disabling ordinary goal updates.
+		return false, fmt.Errorf("task %s is paused; resume it explicitly to lift the pause", t.ID)
 	}
 	wasTerminal := isTerminalStatus(lifecycle.Status)
 	if s.engine.isSettling(t.ID) {
 		return false, fmt.Errorf("task %s is settling and cannot be admitted", t.ID)
 	}
-	if blockTimeoutRevive && lifecycle.Status == "timeout" {
+	if checks.blockTimeoutRevive && lifecycle.Status == "timeout" {
 		return false, fmt.Errorf("task %s is timed out and cannot be revived automatically", t.ID)
 	}
 	if wasTerminal {
@@ -212,29 +288,17 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 		return false, fmt.Errorf("task %s has a pending trap (an artifact was flagged malicious) and cannot be revived until an operator clears it", t.ID)
 	}
 	wasPaused := lifecycle.Paused || s.engine.IsPaused(t.ID)
-	if !requirePaused {
-		factPaused, err := s.m.pg.TaskHasFactArtifactTrap(parseTaskIDForTrap(t.ID))
-		if err != nil {
-			return false, fmt.Errorf("task %s artifact-trap pause state is unavailable: %w", t.ID, err)
-		}
-		if factPaused {
-			if !allowArtifactPause {
-				return false, fmt.Errorf("task %s is paused by an artifact trap and requires explicit operator resume", t.ID)
-			}
-			if len(allowedFactHashes) > 0 {
-				separate, err := s.m.pg.TaskHasFactArtifactTrapExceptHash(parseTaskIDForTrap(t.ID), allowedFactHashes[0])
-				if err != nil {
-					return false, fmt.Errorf("task %s artifact-trap provenance is unavailable: %w", t.ID, err)
-				}
-				if separate {
-					return false, fmt.Errorf("task %s has a separate fact-backed artifact pause that was not reviewed by this clearance", t.ID)
-				}
-			}
-		}
-	}
-	allowFactPause := requirePaused || allowArtifactPause
 	wasQueued := lifecycle.Queued
+	// A mirrored stop whose cleanup is still pending (its callback waits
+	// on concMu, which this admission holds) must be discharged by this
+	// admission's own Engine cleanup before the successor starts, and the
+	// ownership token superseded so the delayed callback cannot kill the
+	// successor. The marker is published before the engine barrier and
+	// the stopped lifecycle, so it can be pending even when the snapshot
+	// above still reads running. Load it after the barrier reads, the
+	// same reverse order occupiesConcurrencySlot uses.
 	engineWasPaused := s.engine.IsPaused(t.ID)
+	pendingCleanup := t.mirroredStopCleanupOwed()
 	enabled, limit := s.m.ConcurrencyLimit()
 	ready := s.engine.ReadyFor(t)
 
@@ -244,8 +308,13 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 	// planner/workers are still live. Still compare-and-commit the persisted
 	// status: a concurrent terminal transition must win instead of being silently
 	// reported as a successful follow-up admission.
-	if !wasTerminal && !wasPaused && !wasQueued && s.engine.Started(t.ID) && (!enabled || ready) {
-		if err := s.m.ApplyTaskAdmission(t.ID, lifecycle.Status, lifecycle.Status, false, "resume", false, allowFactPause, false); err != nil {
+	if !wasTerminal && !wasPaused && !wasQueued && !pendingCleanup && s.engine.Started(t.ID) && (!enabled || ready) {
+		// expectedPaused is false: this wake-up must not clear a pause
+		// recorded only in the database since the task started.
+		if err := s.m.ApplyTaskAdmission(t.ID, lifecycle.Status, lifecycle.Status, false, "resume", false, false, false); err != nil {
+			return false, err
+		}
+		if err := s.dischargePendingMirroredCleanup(t); err != nil {
 			return false, err
 		}
 		s.clearPausedSandboxSeen(t.ID)
@@ -271,7 +340,7 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 	// Install the execution barrier before reviving a terminal/paused task. Without
 	// this ordering, its already-running worker loops can claim the newly-opened
 	// intent in the gap between status=running and queued=true.
-	if shouldQueue || wasTerminal || wasPaused || wasQueued {
+	if shouldQueue || wasTerminal || wasPaused || wasQueued || pendingCleanup {
 		if err := s.engine.pause(t.ID, agent.Causef("queued_for_admission", "task waiting for admission to run",
 			"the task is waiting on the concurrency queue or for its admission status to commit; this execution has stopped, and intents are claimed again only once it holds a run slot")); err != nil {
 			// Local cleanup could not confirm the predecessor run's
@@ -282,16 +351,34 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 			t.localPauseIncomplete = true
 			return false, fmt.Errorf("local process cleanup incomplete; retry pause before resuming: %w", err)
 		}
+		// This admission ran the predecessor cleanup itself, so any
+		// pending mirrored-stop obligation is discharged: supersede its
+		// token before the successor can start.
+		t.supersedeMirroredStopCleanup()
 	}
 
 	status := lifecycle.Status
-	if wasTerminal {
+	if wasTerminal || status == "paused" {
+		// A persisted status='paused' mirrored into the lifecycle resumes
+		// to running, like a terminal revival. Only explicit operator
+		// Resume reaches this with a paused status (general admission
+		// refuses it above). Admission compares against the stored
+		// "paused" and writes "running" on success.
 		status = "running"
 	}
-	if err := s.m.ApplyTaskAdmission(t.ID, lifecycle.Status, status, shouldQueue, mode, wasQueued, allowFactPause, requireOpenGoal); err != nil {
+	// Only a caller that knew the task was paused may clear a persisted
+	// pause: the lifecycle flag, or operator Resume (checks.requirePaused), whose
+	// whole point is lifting the pause, including an engine-only barrier.
+	// Automatic admissions must lose to a newer DB-only pause instead of
+	// writing paused=false over it.
+	expectedPaused := lifecycle.Paused || checks.requirePaused
+	if err := s.m.applyTaskAdmission(t.ID, lifecycle.Status, status, shouldQueue, mode, wasQueued, expectedPaused, checks); err != nil {
 		if !engineWasPaused && !wasPaused && !wasQueued {
 			s.engine.Resume(t)
 		}
+		return false, err
+	}
+	if err := s.dischargePendingMirroredCleanup(t); err != nil {
 		return false, err
 	}
 	s.clearPausedSandboxSeen(t.ID)
@@ -337,7 +424,11 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 func (s *Server) hasReadyQueuedTask(excludeID string) bool {
 	for _, task := range s.m.List() {
 		lifecycle := task.lifecycleSnapshot()
-		if task.ID != excludeID && lifecycle.Queued && !lifecycle.Paused && !task.localPauseIncomplete && !isTerminalStatus(lifecycle.Status) && s.engine.ReadyFor(task) {
+		// A task with mirrored-stop cleanup still pending is ineligible
+		// for FIFO promotion, so it does not hold a ready backlog place
+		// either. The marker load is last, after the lifecycle and
+		// readiness reads, matching the mirror's publication order.
+		if task.ID != excludeID && lifecycle.Queued && !lifecycle.Paused && !task.localPauseIncomplete && !isTerminalStatus(lifecycle.Status) && s.engine.ReadyFor(task) && !task.mirroredStopCleanupOwed() {
 			return true
 		}
 	}
@@ -371,8 +462,27 @@ func (s *Server) startAdmittedTask(t *Task, mode string) {
 }
 
 func (s *Server) reconcileConcurrency() {
-	s.concMu.Lock()
-	defer s.concMu.Unlock()
+	var mirrorStops []*Task
+	func() {
+		s.concMu.Lock()
+		defer s.concMu.Unlock()
+		mirrorStops = s.reconcileConcurrencyLocked()
+	}()
+	// Persisted-stop reconciliation for rejected dequeues runs after the
+	// scheduler lock is released: its bounded database read and worker
+	// cleanup must not delay unrelated operator Pause or admission behind
+	// concMu. The cleanup re-acquires concMu on its own, and the pending
+	// cleanup marker keeps the task's slot occupied until it finishes.
+	for _, task := range mirrorStops {
+		s.mirrorPersistedStop(task)
+	}
+}
+
+// reconcileConcurrencyLocked is reconcileConcurrency with concMu held. It
+// returns the tasks whose persisted stop must be mirrored once the lock
+// is released.
+func (s *Server) reconcileConcurrencyLocked() []*Task {
+	var mirrorStops []*Task
 	enabled, limit := s.m.ConcurrencyLimit()
 
 	// A task whose provider chain becomes unavailable cannot do useful work and
@@ -383,6 +493,14 @@ func (s *Server) reconcileConcurrency() {
 			lifecycle := task.lifecycleSnapshot()
 			if lifecycle.Queued || lifecycle.Paused || s.engine.IsPaused(task.ID) || s.engine.IsDeleting(task.ID) ||
 				isTerminalStatus(lifecycle.Status) || s.engine.ReadyFor(task) || s.engine.ActiveLLMCalls(task.ID) > 0 {
+				continue
+			}
+			// A mirrored stop published after the snapshot above is not
+			// this parking path's to queue or, on an enqueue error, to
+			// resume: its cleanup owns the barrier. The marker load is
+			// last, after the lifecycle and barrier reads, matching the
+			// mirror's publication order.
+			if task.mirroredStopCleanupOwed() {
 				continue
 			}
 			mode := s.resumeAdmissionMode(task)
@@ -447,7 +565,27 @@ func (s *Server) reconcileConcurrency() {
 		// Keep FIFO order, but do not consume a concurrency slot for a task
 		// whose explicit chain/global provider is unavailable. It will be retried
 		// after the user configures or resets its LLM chain.
-		if lifecycle.Paused || (enabled && !s.engine.ReadyFor(task)) {
+		if lifecycle.Status == "paused" && !lifecycle.Paused {
+			// Mirror the Paused flag alongside the status so operator
+			// Resume recognizes the stop; a queued task never reaches the
+			// planner gate that would mirror it. Deferred until concMu
+			// is released (see reconcileConcurrency).
+			mirrorStops = append(mirrorStops, task)
+			continue
+		}
+		if lifecycle.Paused || lifecycle.Status == "paused" || (enabled && !s.engine.ReadyFor(task)) {
+			continue
+		}
+		// The held task itself is ineligible for promotion while its
+		// mirrored-stop cleanup is pending. The marker only reduces free
+		// slots; with another slot available, or limiting disabled, FIFO
+		// would dequeue it and lift the barrier without Engine cleanup,
+		// and the delayed cleanup would then discard its obligation over
+		// still-live predecessor work. Lifecycle and readiness snapshot
+		// first, marker last, the reverse of the mirror's publication
+		// order. The cleanup callback (or the scheduler tick after it)
+		// promotes the task once the obligation discharges.
+		if task.mirroredStopCleanupOwed() {
 			continue
 		}
 		mode := lifecycle.QueueMode
@@ -460,14 +598,38 @@ func (s *Server) reconcileConcurrency() {
 		if !s.engine.beginTaskOperation(task.ID) {
 			continue
 		}
-		if err := s.m.ApplyTaskAdmission(task.ID, lifecycle.Status, lifecycle.Status, false, mode, false, false, false); err != nil {
+		// expectedPaused is the lifecycle flag (false here, paused tasks are
+		// skipped above): a DB-only pause recorded after the queue hold must
+		// win over automatic dequeue, not be cleared by it.
+		if err := s.m.ApplyTaskAdmission(task.ID, lifecycle.Status, lifecycle.Status, false, mode, false, false, lifecycle.Paused); err != nil {
 			s.engine.decInflight(task.ID)
+			// Mirror the persisted pause the admission guard just
+			// preserved. The task stays queued, and without the mirror it
+			// would be stranded: the planner gate returns on the local
+			// queue flag without reading the row, Resume refuses a task
+			// memory says is not paused, and Pause cannot adopt a row
+			// already paused in the database. With the mirror, an
+			// explicit Resume recognizes and clears the stop. Deferred
+			// until concMu is released (see reconcileConcurrency).
+			mirrorStops = append(mirrorStops, task)
+			continue
+		}
+		// A mirror that published between the eligibility check and this
+		// commit left a pending cleanup obligation: discharge it before
+		// the successor starts, the same post-commit guard admission
+		// runs. On failure the task stays dequeued but unstarted, with
+		// the incomplete cleanup recorded for an operator Pause retry.
+		if err := s.dischargePendingMirroredCleanup(task); err != nil {
+			log.Printf("[concurrency] task %s dequeue cleanup incomplete: %v", task.ID, err)
+			s.engine.decInflight(task.ID)
+			slots--
 			continue
 		}
 		s.startAdmittedTask(task, mode)
 		s.engine.decInflight(task.ID)
 		slots--
 	}
+	return mirrorStops
 }
 
 // reviveTask brings a stopped task back to running: pull a terminal state (done/failed/timeout) back to running,
@@ -493,7 +655,7 @@ func (s *Server) reviveTaskFromAgent(t *Task) {
 	if t == nil {
 		return
 	}
-	if _, err := s.admitTaskWhen(t, "resume", false, true, false, false); err != nil {
+	if _, err := s.admitTaskWhen(t, "resume", admissionChecks{blockTimeoutRevive: true}); err != nil {
 		log.Printf("[revive] task %s skipped automatic agent revival: %v", t.ID, err)
 	}
 }
