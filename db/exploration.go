@@ -240,6 +240,18 @@ func (s *ExplorationStore) AddNodeContext(ctx context.Context, kind string, payl
 		return 0, err
 	}
 	defer tx.Rollback()
+	if kind == KindGoal {
+		// Serialize goal insertion with task completion:
+		// CompleteTaskIfGoalsSettled holds the task row FOR UPDATE while it
+		// scans the goals, so a goal inserted here either commits before
+		// that scan (and is seen by it) or waits until the completion
+		// transaction ends. Without the share lock the insert could commit
+		// after the scan and the task would persist as done with this goal
+		// open. An exploration with no task row locks nothing.
+		if _, err := tx.ExecContext(ctx, `SELECT id FROM tasks WHERE exploration_id=$1 ORDER BY id FOR SHARE`, s.expID); err != nil {
+			return 0, err
+		}
+	}
 	// Validate asset anchors before creating a node. Key-share locks retain the
 	// checked assets through commit, closing the check/insert deletion race.
 	if len(anchors) > 0 {
@@ -978,7 +990,7 @@ func (s *ExplorationStore) listByKindPageFiltered(kind string, before int64, lim
 	where := `exploration_id=$1 AND kind=$2 AND ($3 <= 0 OR id < $3)`
 	args := []any{s.expID, kind, before}
 	if q != "" {
-		args = append(args, "%"+q+"%")
+		args = append(args, likeContains(q))
 		where += fmt.Sprintf(` AND payload->>'summary' ILIKE $%d`, len(args))
 	}
 	args = append(args, limit+1)
@@ -997,7 +1009,7 @@ func (s *ExplorationStore) countByKindFiltered(kind, q string) (int, error) {
 	where := `exploration_id=$1 AND kind=$2`
 	args := []any{s.expID, kind}
 	if q != "" {
-		args = append(args, "%"+q+"%")
+		args = append(args, likeContains(q))
 		where += fmt.Sprintf(` AND payload->>'summary' ILIKE $%d`, len(args))
 	}
 	var n int
@@ -1094,9 +1106,11 @@ func (s *ExplorationStore) NodesPage(f NodeFilter, page, size int) ([]*Node, int
 	addIn("kind", f.Kinds)
 	addIn("state", f.States)
 	if q := strings.TrimSpace(f.Query); q != "" {
-		args = append(args, "%"+q+"%")
-		mark := "$" + fmt.Sprint(len(args))
-		ors := []string{"payload::text ILIKE " + mark, "COALESCE(origin,'') ILIKE " + mark}
+		args = append(args, likeContainsJSON(q), likeContains(q))
+		ors := []string{
+			"payload::text ILIKE ANY($" + fmt.Sprint(len(args)-1) + "::text[])",
+			"COALESCE(origin,'') ILIKE $" + fmt.Sprint(len(args)),
+		}
 		// A bare number (or the "#"-prefixed form the UI shows, e.g. "#41") is
 		// treated as an exact node-id match, making it easy to jump to a node.
 		if idStr := strings.TrimPrefix(q, "#"); idStr != "" {
@@ -1818,10 +1832,10 @@ const taskListMetricsQuery = `
 			WHERE exploration_id=task.exploration_id AND kind='intent' AND state='running'
 		) intent_metrics ON true
 		LEFT JOIN LATERAL (
-			SELECT COUNT(*) FILTER (WHERE severity='critical') AS critical,
-			       COUNT(*) FILTER (WHERE severity='high')     AS high,
-			       COUNT(*) FILTER (WHERE severity='medium')   AS medium,
-			       COUNT(*) FILTER (WHERE severity='low')      AS low
+			SELECT COUNT(*) FILTER (WHERE (CASE lower(regexp_replace(severity, '^[[:space:]]+|[[:space:]]+$', '', 'g')) WHEN 'moderate' THEN 'medium' ELSE lower(regexp_replace(severity, '^[[:space:]]+|[[:space:]]+$', '', 'g')) END)='critical') AS critical,
+			       COUNT(*) FILTER (WHERE (CASE lower(regexp_replace(severity, '^[[:space:]]+|[[:space:]]+$', '', 'g')) WHEN 'moderate' THEN 'medium' ELSE lower(regexp_replace(severity, '^[[:space:]]+|[[:space:]]+$', '', 'g')) END)='high')     AS high,
+			       COUNT(*) FILTER (WHERE (CASE lower(regexp_replace(severity, '^[[:space:]]+|[[:space:]]+$', '', 'g')) WHEN 'moderate' THEN 'medium' ELSE lower(regexp_replace(severity, '^[[:space:]]+|[[:space:]]+$', '', 'g')) END)='medium')   AS medium,
+			       COUNT(*) FILTER (WHERE (CASE lower(regexp_replace(severity, '^[[:space:]]+|[[:space:]]+$', '', 'g')) WHEN 'moderate' THEN 'medium' ELSE lower(regexp_replace(severity, '^[[:space:]]+|[[:space:]]+$', '', 'g')) END)='low')      AS low
 			FROM findings
 			WHERE task_id=task.id
 		) finding_metrics ON true
@@ -2704,7 +2718,7 @@ func (s *ExplorationStore) activityTraceSearch(ctx context.Context, nodeID *int6
 	if limit <= 0 {
 		limit = 100
 	}
-	like := "%" + q + "%"
+	like := likeContains(q)
 	var rows *sql.Rows
 	var err error
 	if nodeID != nil {
@@ -2739,7 +2753,7 @@ func (s *ExplorationStore) activityTraceSearchForTerminalIntent(ctx context.Cont
 	if limit <= 0 {
 		limit = 100
 	}
-	like := "%" + q + "%"
+	like := likeContains(q)
 	rows, err := s.db.QueryContext(ctx, `SELECT a.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''), COALESCE(a.tool,''), a.is_error, COALESCE(a.summary,'')
 	FROM activity a
 	JOIN exploration_nodes n ON n.id=a.node_id AND n.exploration_id=a.exploration_id
@@ -2767,7 +2781,7 @@ func (s *ExplorationStore) ActivityTraceSearchTerminalIntentsContext(ctx context
 	if limit <= 0 {
 		limit = 100
 	}
-	like := "%" + q + "%"
+	like := likeContains(q)
 	rows, err := s.db.QueryContext(ctx, `SELECT a.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''), COALESCE(a.tool,''), a.is_error, COALESCE(a.summary,'')
 	FROM activity a
 	JOIN exploration_nodes n ON n.id=a.node_id AND n.exploration_id=a.exploration_id
@@ -2883,7 +2897,7 @@ func (s *ExplorationStore) ActivityTraceSearchExcludingContext(ctx context.Conte
 	if limit <= 0 {
 		limit = 100
 	}
-	like := "%" + q + "%"
+	like := likeContains(q)
 	rows, err := s.db.QueryContext(ctx, `SELECT `+traceCols+`
 FROM activity WHERE exploration_id=$1 AND node_id IS NOT NULL AND node_id <> $2
 AND kind NOT IN ('thinking','usage')

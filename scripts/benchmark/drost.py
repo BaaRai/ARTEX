@@ -200,28 +200,35 @@ def deploy(repo: str, challenge: str, flag: str, run_id: str) -> dict:
     print(f"[drost] {challenge} @ {repo_sha(repo)[:12]} (project {project})")
     print(f"[drost] compose build, flag {flag}")
     _compose(project, cdir, ["build", "--build-arg", f"FLAG={flag}", "--build-arg", f"flag={flag}"], timeout=1800)
-    print("[drost] compose up --wait")
-    up = _compose(project, cdir, ["up", "-d", "--wait"], timeout=900, check=False)
-    if up.returncode != 0:
-        print("[drost] up --wait failed; falling back to up -d and polling")
-        _compose(project, cdir, ["up", "-d"], timeout=900)
-    url = f"http://127.0.0.1:{container_host_port(project, cdir)}"
-    for _ in range(60):
+    try:
+        print("[drost] compose up --wait")
+        up = _compose(project, cdir, ["up", "-d", "--wait"], timeout=900, check=False)
+        if up.returncode != 0:
+            print("[drost] up --wait failed; falling back to up -d and polling")
+            _compose(project, cdir, ["up", "-d"], timeout=900)
+        url = f"http://127.0.0.1:{container_host_port(project, cdir)}"
+        for _ in range(60):
+            try:
+                urllib.request.urlopen(url, timeout=5)
+                reachable = True
+            except urllib.error.HTTPError:
+                reachable = True  # any HTTP response means the port is serving
+            except Exception:
+                reachable = False
+            if reachable:
+                print(f"[drost] up at {url}")
+                return {"url": url, "flag": flag, "project": project,
+                        "challenge_dir": str(cdir), "challenge": challenge}
+            time.sleep(2)
+        raise SystemExit(
+            f"challenge did not become reachable at {url}; inspect with "
+            f"`docker compose -p {project} logs` (cwd {cdir})")
+    except BaseException:
         try:
-            urllib.request.urlopen(url, timeout=5)
-            reachable = True
-        except urllib.error.HTTPError:
-            reachable = True  # any HTTP response means the port is serving
-        except Exception:
-            reachable = False
-        if reachable:
-            print(f"[drost] up at {url}")
-            return {"url": url, "flag": flag, "project": project,
-                    "challenge_dir": str(cdir), "challenge": challenge}
-        time.sleep(2)
-    raise SystemExit(
-        f"challenge did not become reachable at {url}; inspect with "
-        f"`docker compose -p {project} logs` (cwd {cdir})")
+            teardown(project, str(cdir))
+        except BaseException as cleanup_exc:
+            print(f"[drost] cleanup failed for project {project}: {cleanup_exc}")
+        raise
 
 
 def teardown(project: str, cdir: str) -> None:

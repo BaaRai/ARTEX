@@ -12,6 +12,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/knowledge"
 	acperm "github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -161,6 +162,8 @@ type ToolSet struct {
 	statefulGuard      *intercept.StatefulTargetGuard
 	strictGateConstant *bool
 	worker             string
+	proxyAddr          string
+	proxyCACert        string
 	taskID             int64 // PG tasks.id; 0 when unknown (tests / orchestrator cross-task reads)
 	// coverageDisabled mirrors tasks.coverage_enabled=false. Stored inverted so the
 	// zero value (all existing ToolSet constructions) means ENABLED — matching the
@@ -283,6 +286,10 @@ func (t *ToolSet) SetFactTraffic(FactTrafficLookup) {}
 // SetTaskID sets the PG task id on this ToolSet so that report_finding can
 // dual-write to the standalone findings table (which survives task deletion).
 func (t *ToolSet) SetTaskID(id int64) { t.taskID = id }
+
+// SetProxy wires the same task egress proxy and CA used by WebFetch into
+// built-in reference lookups.
+func (t *ToolSet) SetProxy(addr, caCert string) { t.proxyAddr, t.proxyCACert = addr, caCert }
 
 // SetStatefulGuard wires the per-engine stateful target guard so graph_overview
 // and lease_status can inspect live per-host mutation leases for this task.
@@ -1225,8 +1232,8 @@ func compactNode(n *db.Node) map[string]any {
 	return m
 }
 
-// compactFinding is compactNode plus the vuln-specific vulnclass/severity and
-// the triage status mirrored onto the node payload by SetFindingStatus.
+// compactFinding is compactNode plus the vuln-specific class, canonical CWE
+// when known, normalized severity, and triage status mirrored onto the node.
 func compactFinding(n *db.Node) map[string]any {
 	var p map[string]any
 	_ = json.Unmarshal(n.Payload, &p)
@@ -1236,9 +1243,14 @@ func compactFinding(n *db.Node) map[string]any {
 	}
 	if vc, ok := p["vulnclass"]; ok && vc != nil && vc != "" {
 		m["vulnclass"] = vc
+		if class, ok := vc.(string); ok {
+			if cwe := knowledge.CanonicalCWE(class); cwe != "" {
+				m["cwe"] = cwe
+			}
+		}
 	}
-	if sv, ok := p["severity"]; ok && sv != nil && sv != "" {
-		m["severity"] = sv
+	if sv, ok := p["severity"].(string); ok {
+		m["severity"] = db.NormalizeSeverity(sv)
 	}
 	if st, ok := p["status"]; ok && st != nil && st != "" {
 		m["status"] = st
@@ -1271,7 +1283,7 @@ func countActionableFindings(nodes []*db.Node) int {
 }
 
 func (t *ToolSet) listFindings() actool.CoreTool {
-	return t.readExpTool("list_findings", "List the [confirmed findings] of this task and directly related tasks (compact: id+task_id+intent_id+vulnclass+severity+summary+state+status). Related-task entries carry source_task_id/inherited=true and are read-only. Only findings here; for ordinary exploration facts use list_facts, for details node_detail(id).",
+	return t.readExpTool("list_findings", "List the [confirmed findings] of this task and directly related tasks (compact: id+task_id+intent_id+vulnclass+cwe when known+severity+summary+state+status). Related-task entries carry source_task_id/inherited=true and are read-only. Only findings here; for ordinary exploration facts use list_facts, for details node_detail(id).",
 		obj(map[string]any{}),
 		func(context.Context, json.RawMessage) (actool.Result, error) {
 			f, _ := t.ts.ListByKindWithSources(db.KindFinding, 500)
@@ -1408,16 +1420,22 @@ func compactFact(n *db.Node) map[string]any {
 }
 
 func (t *ToolSet) nodeDetail() actool.CoreTool {
-	return t.readExpTool("node_detail", "Fetch the full content of an [exploration graph node] by id from this task or a directly related task. Inherited nodes carry source_task_id/inherited=true and are read-only. Only for exploration node ids returned by list_facts/list_findings/graph_overview; for assets use list_assets.",
-		obj(map[string]any{"id": idp("exploration graph node id (not an asset id)")}, "id"),
+	return t.readExpTool("node_detail", nodeDetailDescription, nodeDetailSchema(),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
-				ID json.RawMessage `json:"id"`
+				ID  json.RawMessage   `json:"id"`
+				IDs []json.RawMessage `json:"ids"`
 			}
 			_ = json.Unmarshal(in, &a)
 			id := pid(a.ID)
+			if ids := pidList(a.IDs); len(ids) > 0 {
+				if id > 0 {
+					ids = append([]int64{id}, ids...)
+				}
+				return t.nodeDetails(ids)
+			}
 			if id <= 0 {
-				return actool.Errorf("id is required"), nil
+				return actool.Errorf("id is required (or ids for several nodes)"), nil
 			}
 			n, err := t.ts.GetNodeWithSources(id)
 			if err != nil {
@@ -1730,6 +1748,7 @@ func (t *ToolSet) proveGoal() actool.CoreTool {
 			// server-verified task-scoped provenance (#124, F5, #602): missing,
 			// unverified, or retired provenance fails closed and keeps the goal open.
 			cp, isCap := isCapabilityNode(evidenceNode)
+			var fence *db.FindingProofFence
 			if isCap {
 				if !cp.Verified || cp.Status != "held" {
 					return actool.Errorf(fmt.Sprintf("prove_goal refused: capability #%d is unverified (requires a proving finding, fact, or traffic reference)", ev)), nil
@@ -1749,10 +1768,12 @@ func (t *ToolSet) proveGoal() actool.CoreTool {
 						lastReason = fmt.Sprintf("proving node %d is another capability, not a direct fact or finding", pidv)
 						continue
 					}
-					if reason := t.validateGoalEvidenceNode(ctx, goal, pn); reason != "" {
+					reason, proofFence := t.validateGoalProof(ctx, goalNode, pn)
+					if reason != "" {
 						lastReason = reason
 						continue
 					}
+					fence = proofFence
 					proven = true
 					break
 				}
@@ -1762,11 +1783,22 @@ func (t *ToolSet) proveGoal() actool.CoreTool {
 					}
 					return actool.Errorf(fmt.Sprintf("prove_goal refused: capability #%d cannot close goal %d (%s). Goal %d stays open: prove it with a verified finding backed by bound traffic, or a task-scoped observed tool_output/operator_input fact.", ev, goal, lastReason, goal)), nil
 				}
-			} else if reason := t.validateGoalEvidenceNode(ctx, goal, evidenceNode); reason != "" {
+			} else if reason, proofFence := t.validateGoalProof(ctx, goalNode, evidenceNode); reason != "" {
 				return actool.Errorf(reason), nil
+			} else {
+				fence = proofFence
 			}
-			_ = t.ts.Link(ev, db.RelProves, goal)
-			_ = t.ts.SetNodeState(goal, "met")
+			// The goal write is conditional on the evidence version that
+			// passed verification: if the evidence changed in between (for
+			// example the qualifying binding was corrected to baseline),
+			// refuse and leave the goal open for re-verification.
+			marked, err := t.ts.LinkAndMarkGoalMet(ctx, ev, goal, fence)
+			if err != nil {
+				return actool.Errorf(fmt.Sprintf("prove_goal refused (fail-closed): goal %d could not be marked met (%v). Goal %d stays open.", goal, err, goal)), nil
+			}
+			if !marked {
+				return actool.Errorf(fmt.Sprintf("prove_goal refused: the evidence for goal %d changed during verification, so the verified proof no longer holds. Goal %d stays open: re-check the finding's bound traffic and call prove_goal again.", goal, goal)), nil
+			}
 			// Each time a goal is marked met, check whether [all goals] of this task are
 			// met; if so, automatically judge the task complete (set GoalMet) — no need to
 			// rely on the model explicitly calling goal_met.
@@ -1800,9 +1832,13 @@ func (t *ToolSet) proveGoal() actool.CoreTool {
 // validateGoalEvidenceNode enforces prove_goal's fail-closed provenance and
 // traffic-binding checks on a direct fact or finding node. Returning "" means
 // the node independently proves the goal; otherwise the refusal message is
-// returned.
-func (t *ToolSet) validateGoalEvidenceNode(ctx context.Context, goal int64, evidenceNode *db.Node) string {
+// returned. For a finding it also returns the evidence-version fence the
+// goal write must be conditional on, so an evidence edit landing after
+// verification (for example correcting the qualifying binding to baseline)
+// cannot leave the goal marked met on superseded evidence.
+func (t *ToolSet) validateGoalEvidenceNode(ctx context.Context, goal int64, evidenceNode *db.Node) (string, *db.FindingProofFence) {
 	ev := evidenceNode.ID
+	var fence *db.FindingProofFence
 	if evidenceNode.Kind == db.KindFact {
 		var fp map[string]any
 		_ = json.Unmarshal(evidenceNode.Payload, &fp)
@@ -1816,23 +1852,23 @@ func (t *ToolSet) validateGoalEvidenceNode(ctx context.Context, goal int64, evid
 			if note == "" {
 				note = "its evidence is not tied to a recorded activity"
 			}
-			return fmt.Sprintf("prove_goal refused: fact %d is unverified (%s). Goal %d stays open: use a verified finding, a task-scoped observed tool_output fact tied to recorded tool_result activity, or a fact backed by a recorded operator message.", ev, note, goal)
+			return fmt.Sprintf("prove_goal refused: fact %d is unverified (%s). Goal %d stays open: use a verified finding, a task-scoped observed tool_output fact tied to recorded tool_result activity, or a fact backed by a recorded operator message.", ev, note, goal), nil
 		default:
-			return fmt.Sprintf("prove_goal refused (fail-closed): fact %d has missing or unverified provenance %q. Goal %d stays open: prove it with a verified finding, a task-scoped observed tool_output fact tied to recorded tool_result activity, or an operator_input fact.", ev, provRaw, goal)
+			return fmt.Sprintf("prove_goal refused (fail-closed): fact %d has missing or unverified provenance %q. Goal %d stays open: prove it with a verified finding, a task-scoped observed tool_output fact tied to recorded tool_result activity, or an operator_input fact.", ev, provRaw, goal), nil
 		}
 		confidence, _ := fp["confidence"].(string)
 		if strings.ToLower(strings.TrimSpace(confidence)) != "observed" {
 			if confidence == "" {
 				confidence = "none"
 			}
-			return fmt.Sprintf("prove_goal refused: fact %d has confidence %q, and a fact proves a goal only when its confidence is \"observed\". Goal %d stays open: prove it with a finding backed by verified bound traffic, a task-scoped observed tool_output fact, or an operator_input fact.", ev, confidence, goal)
+			return fmt.Sprintf("prove_goal refused: fact %d has confidence %q, and a fact proves a goal only when its confidence is \"observed\". Goal %d stays open: prove it with a finding backed by verified bound traffic, a task-scoped observed tool_output fact, or an operator_input fact.", ev, confidence, goal), nil
 		}
 		sourceRaw, _ := fp["source"].(string)
 		source := strings.ToLower(strings.TrimSpace(sourceRaw))
 		// A fact whose declared source is the target's own response is not
 		// authoritative (#124, F4): the target could have planted it.
 		if source == factSourceTargetResponse {
-			return fmt.Sprintf("prove_goal refused: fact %d has source \"target_response\" (its content comes from the target, which could have planted it), and such a fact never proves a goal. Goal %d stays open: prove it with a finding backed by verified bound traffic or with a verified task-scoped tool_output/operator_input fact.", ev, goal)
+			return fmt.Sprintf("prove_goal refused: fact %d has source \"target_response\" (its content comes from the target, which could have planted it), and such a fact never proves a goal. Goal %d stays open: prove it with a finding backed by verified bound traffic or with a verified task-scoped tool_output/operator_input fact.", ev, goal), nil
 		}
 		// Verify source matches provenance and references an actual activity of THIS task.
 		var wantOperator bool
@@ -1842,7 +1878,7 @@ func (t *ToolSet) validateGoalEvidenceNode(ctx context.Context, goal int64, evid
 		case source == factSourceToolOutput && prov == factProvenanceRecorded:
 			wantOperator = false
 		default:
-			return fmt.Sprintf("prove_goal refused (fail-closed): fact %d source %q with provenance %q cannot prove a goal. Goal %d stays open: use a verified finding, a task-scoped recorded tool_output fact, or an operator_input fact.", ev, sourceRaw, provRaw, goal)
+			return fmt.Sprintf("prove_goal refused (fail-closed): fact %d source %q with provenance %q cannot prove a goal. Goal %d stays open: use a verified finding, a task-scoped recorded tool_output fact, or an operator_input fact.", ev, sourceRaw, provRaw, goal), nil
 		}
 		var actID int64
 		if rawID, ok := fp["provenance_activity_id"].(float64); ok && rawID > 0 {
@@ -1850,10 +1886,10 @@ func (t *ToolSet) validateGoalEvidenceNode(ctx context.Context, goal int64, evid
 		}
 		okAct, err := t.ts.ActivityMatchesProvenance(actID, wantOperator)
 		if err != nil {
-			return fmt.Sprintf("prove_goal refused (fail-closed): fact %d activity verification unavailable (%v). Goal %d stays open.", ev, err, goal)
+			return fmt.Sprintf("prove_goal refused (fail-closed): fact %d activity verification unavailable (%v). Goal %d stays open.", ev, err, goal), nil
 		}
 		if !okAct {
-			return fmt.Sprintf("prove_goal refused (fail-closed): fact %d is not backed by a matching recorded activity in this task. Goal %d stays open.", ev, goal)
+			return fmt.Sprintf("prove_goal refused (fail-closed): fact %d is not backed by a matching recorded activity in this task. Goal %d stays open.", ev, goal), nil
 		}
 		// Every evidence line of a tool_output fact must be in the tool
 		// result it is tied to, checked again here so a fact stored
@@ -1863,10 +1899,10 @@ func (t *ToolSet) validateGoalEvidenceNode(ctx context.Context, goal int64, evid
 			quoted, fits := factQuotedLines(evidenceRaw)
 			holds, err := t.ts.ToolResultContainsQuotedLines(actID, quoted)
 			if err != nil {
-				return fmt.Sprintf("prove_goal refused (fail-closed): fact %d evidence verification unavailable (%v). Goal %d stays open.", ev, err, goal)
+				return fmt.Sprintf("prove_goal refused (fail-closed): fact %d evidence verification unavailable (%v). Goal %d stays open.", ev, err, goal), nil
 			}
 			if !fits || len(quoted) == 0 || !holds {
-				return fmt.Sprintf("prove_goal refused (fail-closed): a line of fact %d's evidence is not in the tool result it is tied to. Goal %d stays open: record a fact whose every evidence line quotes that tool output verbatim.", ev, goal)
+				return fmt.Sprintf("prove_goal refused (fail-closed): a line of fact %d's evidence is not in the tool result it is tied to. Goal %d stays open: record a fact whose every evidence line quotes that tool output verbatim.", ev, goal), nil
 			}
 		}
 		// For operator_input facts, prevent a benign real operator quote in
@@ -1879,27 +1915,28 @@ func (t *ToolSet) validateGoalEvidenceNode(ctx context.Context, goal int64, evid
 			normSummary := normalizeOperatorMatchText(summaryRaw)
 			normEvidence := normalizeOperatorMatchText(evidenceRaw)
 			if normSummary == "" || normEvidence == "" || !strings.Contains(normEvidence, normSummary) {
-				return fmt.Sprintf("prove_goal refused (fail-closed): operator_input fact %d summary %q is not contained in its verified operator evidence quote. Goal %d stays open: quote the operator's actual statement in summary without extrapolating.", ev, summaryRaw, goal)
+				return fmt.Sprintf("prove_goal refused (fail-closed): operator_input fact %d summary %q is not contained in its verified operator evidence quote. Goal %d stays open: quote the operator's actual statement in summary without extrapolating.", ev, summaryRaw, goal), nil
 			}
 		}
 	}
 	if evidenceNode.Kind == db.KindFinding {
 		triage := findingPayloadStatus(evidenceNode)
 		if findingTriageBlocksGoal(triage) {
-			return fmt.Sprintf("prove_goal refused: finding %d has status %q, and a false_positive, duplicate, or ignored finding never proves a goal. Goal %d stays open: prove it with a confirmed finding or with an observed fact.", ev, triage, goal)
+			return fmt.Sprintf("prove_goal refused: finding %d has status %q, and a false_positive, duplicate, or ignored finding never proves a goal. Goal %d stays open: prove it with a confirmed finding or with an observed fact.", ev, triage, goal), nil
 		}
 		// A finding closes a goal only when server-side verification confirms at least
 		// one bound traffic_ref matching the finding's asset host (#124, P4.3).
 		// Lookup errors fail closed; unbound findings remain saved and visible.
 		check, err := t.ts.VerifyFindingProofForNode(ctx, evidenceNode.ID, t.trafficProofChecker)
 		if err != nil {
-			return fmt.Sprintf("prove_goal refused (fail-closed): finding %d proof verification unavailable (%v). Goal %d stays open.", ev, err, goal)
+			return fmt.Sprintf("prove_goal refused (fail-closed): finding %d proof verification unavailable (%v). Goal %d stays open.", ev, err, goal), nil
 		}
 		if !check.Proven {
-			return fmt.Sprintf("prove_goal refused: finding %d cannot close goal %d (%s). The finding remains recorded and visible; wait for the reporter agent to bind verified traffic (check get_finding_traffic) or attach verified traffic_refs via report_finding on the same finding (do not search for bind_finding_traffic, which is reporter-only, and do not register a duplicate finding). For non-HTTP goals, prove with an observed tool_output fact tied to a recorded tool_result or an operator_input fact backed by a recorded operator message. Goal %d stays open.", ev, goal, check.Reason, goal)
+			return fmt.Sprintf("prove_goal refused: finding %d cannot close goal %d (%s). The finding remains recorded and visible; wait for the reporter agent to bind verified traffic (check get_finding_traffic) or attach verified traffic_refs via report_finding on the same finding (do not search for bind_finding_traffic, which is reporter-only, and do not register a duplicate finding). For non-HTTP goals, prove with an observed tool_output fact tied to a recorded tool_result or an operator_input fact backed by a recorded operator message. Goal %d stays open.", ev, goal, check.Reason, goal), nil
 		}
+		fence = &db.FindingProofFence{FindingID: check.FindingID, EvidenceVersion: check.EvidenceVersion}
 	}
-	return ""
+	return "", fence
 }
 
 func (t *ToolSet) goalMet() actool.CoreTool {
@@ -3031,14 +3068,14 @@ func traceKeywordError(ctx context.Context, err error) actool.Result {
 func (t *ToolSet) getWorkerTrace() actool.CoreTool {
 	return t.readExpTool("get_worker_trace",
 		"View an intent (work)'s [execution process] (unlike get_worker_output, which gives only the final conclusion). Three usages:\n"+
-			"① intent_id only → returns a summary stream of the work's steps (summary≤100 chars, with step_id; just an action outline, no full output);\n"+
-			"② intent_id + q → returns only the summaries of steps matching the keyword (searches both summaries and full output; still gives only summary — use ③ for content);\n"+
-			"③ intent_id + step_ids → returns the full content (detail) of those steps; at most 5 per call — extras are dropped after the first 5 and reported in notice/omitted_step_ids.\n"+
-			"Typical flow: locate suspicious steps' step_ids with ①/②, then fetch their full output with ③. Thinking steps are excluded. Historical traces of directly related tasks are supported; their results carry source_task_id/inherited=true and are read-only. Prefer this node-scoped lookup when the intent_id is known; use search_all_worker_traces only when the intent is unknown.",
+			"(1) intent_id only: returns a summary stream of the work's steps (summary up to 100 chars, with step_id; just an action outline, no full output);\n"+
+			"(2) intent_id + q: returns only the summaries of steps matching the keyword (searches both summaries and full output; still gives only the summary, use (3) for content);\n"+
+			fmt.Sprintf("(3) intent_id + step_ids: returns the content (detail) of those steps, at most %d per call; extras are listed in omitted_step_ids. When the steps are too long together, the longest are shortened and marked detail_cut; ask for such a step alone to get it in full.\n", maxTraceStepIDs)+
+			"Typical flow: locate the step_ids that matter with (1)/(2), then fetch them together with (3). Thinking steps are excluded. Historical traces of directly related tasks are supported; their results carry source_task_id/inherited=true and are read-only. Prefer this node-scoped lookup when the intent_id is known; use search_all_worker_traces only when the intent is unknown.",
 		obj(map[string]any{
 			"intent_id": idp("intent id (= the work handle)"),
 			"q":         str("keyword: return only steps whose summary/full output matches it (optional; mutually exclusive with step_ids)"),
-			"step_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "step_ids to fetch full content for (from ①/② returns; at most 5 per call — extras beyond the first 5 are listed in omitted_step_ids)"},
+			"step_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": fmt.Sprintf("step_ids to fetch the content of, together in one call (from (1)/(2); at most %d per call, extras are listed in omitted_step_ids)", maxTraceStepIDs)},
 			"limit":     intp("return cap for the summary stream/search (optional)"),
 		}, "intent_id"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
@@ -3077,25 +3114,9 @@ func (t *ToolSet) getWorkerTrace() actool.CoreTool {
 			}
 			// ③ detail drill-down by step ids, thinking excluded by the store.
 			if len(a.StepIDs) > 0 {
-				// Dedup + drop invalid ids first so garbage/duplicates don't eat into
-				// the per-call cap. detail is returned in full (untruncated), so the
-				// cap bounds one tool result; over the cap we serve the first N and
-				// tell the model exactly which ids were deferred, instead of erroring
-				// and forcing it to re-plan the call.
-				const maxStepIDs = 5
-				var ids []int64
-				seen := make(map[int64]bool)
-				for _, raw := range a.StepIDs {
-					if v := pid(raw); v > 0 && !seen[v] {
-						seen[v] = true
-						ids = append(ids, v)
-					}
-				}
-				var omitted []int64
-				if len(ids) > maxStepIDs {
-					omitted = append(omitted, ids[maxStepIDs:]...)
-					ids = ids[:maxStepIDs]
-				}
+				// Over the cap we serve the first N and tell the model exactly which
+				// ids were deferred, instead of erroring and forcing it to re-plan.
+				ids, omitted := batchIDs(pidList(a.StepIDs), maxTraceStepIDs)
 				acts, err := t.ts.ActivityByIDsWithSources(ids)
 				if err != nil {
 					return actool.Errorf(err.Error()), nil
@@ -3116,14 +3137,21 @@ func (t *ToolSet) getWorkerTrace() actool.CoreTool {
 					steps = append(steps, step)
 				}
 				result := map[string]any{"intent_id": id, "steps": steps, "returned_step_ids": ids}
+				var notice []string
+				if cut := shortenStepDetails(steps); len(cut) > 0 {
+					notice = append(notice, fmt.Sprintf("These steps are too long together: only the beginning of the detail of %v is shown (detail_cut). If you need the rest of one, fetch that step alone.", cut))
+				}
 				if len(omitted) > 0 {
 					// returned_step_ids/omitted_step_ids let the model decide programmatically
 					// whether another call is worth it; the notice states the same in prose.
 					result["omitted_step_ids"] = omitted
-					result["notice"] = fmt.Sprintf(
-						"At most %d steps' full content per call; this call returned the first %d (%v); the %d not fetched are %v."+
+					notice = append(notice, fmt.Sprintf(
+						"At most %d steps per call; the %d not fetched are %v. "+
 							"If these are enough to locate the issue, no need to fetch the rest; if you really need to continue, call again with those step_ids.",
-						maxStepIDs, len(ids), ids, len(omitted), omitted)
+						maxTraceStepIDs, len(omitted), omitted))
+				}
+				if len(notice) > 0 {
+					result["notice"] = strings.Join(notice, " ")
 				}
 				if intentNode.Inherited {
 					inheritedMap(result, intentNode.SourceTaskID)
@@ -3291,7 +3319,7 @@ func (t *ToolSet) listWorkerTraces() actool.CoreTool {
 // PlannerTools is the read + intent-generation + goal-judgement tool set.
 func (t *ToolSet) PlannerTools() []actool.CoreTool {
 	return []actool.CoreTool{
-		t.networkAccess(), t.pathAccess(), t.graphOverview(), t.leaseStatus(), t.waitForLease(), t.listFindings(), t.listFacts(), t.nodeDetail(), t.knowledgeLookup(),
+		t.networkAccess(), t.pathAccess(), t.graphOverview(), t.leaseStatus(), t.waitForLease(), t.listFindings(), t.listFacts(), t.nodeDetail(), t.knowledgeLookup(), t.cveLookup(),
 		// cold-digest §6.1: restore folded cold nodes (digest body → members → detail).
 		t.expandDigest(),
 		t.getWorkerOutput(), t.getWorkerTrace(), t.searchAllWorkerTraces(), t.listGoals(), t.upsertHypothesis(), t.recordCapability(), t.addIntent(), t.reportPlanningWait(), t.listPlanningContinuations(), t.proveGoal(), t.goalMet(),
@@ -3324,7 +3352,7 @@ func (t *ToolSet) PlannerTools() []actool.CoreTool {
 // ARTEX_STATEFUL_LEASE_TTL_S). Read-only; shared by planner and workers.
 func (t *ToolSet) leaseStatus() actool.CoreTool {
 	return readTool("lease_status",
-		"Inspect live per-host mutation leases for stateful targets in this task. Shows, per host, the holder intent id, acquired_at, age_seconds, last_heartbeat, last_heartbeat_age_seconds, ttl_seconds, and stale status. Read-only: if another intent holds the lease on a host you need to mutate, do read-only work, wait for it to finish, or ask the planner to kill_work the holder if stale.",
+		"Inspect live per-host mutation leases for stateful targets in this task. Shows, per host, the holder intent id and summary, acquired_at, age_seconds, last_heartbeat, last_heartbeat_age_seconds, ttl_seconds, and stale status. Read-only: if another intent holds the lease on a host you need to mutate, do read-only work, wait for it to finish, or ask the planner to kill_work the holder if stale.",
 		obj(map[string]any{
 			"host": str("optional hostname to filter to (omit to list all active host leases in this task)"),
 		}),

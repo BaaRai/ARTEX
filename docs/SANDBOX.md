@@ -233,6 +233,60 @@ Isolation self-tests, key protection and recursive repair's symlink/hard-link
 checks remain enabled. Traffic blob permission scanning is unchanged. Startup
 logs report reused/migrated directory counts and elapsed permission-setup time.
 
+## Idle sandboxes for paused tasks
+
+The panel checks runner task IDs at startup and every 15 minutes. A paused,
+idle sandbox stays warm for 30 minutes from its first idle observation.
+Set `ARTEX_PAUSED_SANDBOX_IDLE_WAIT` on the panel to a positive Go duration
+such as `45m` or `2h` to change this grace period. Empty, invalid or
+non-positive values use 30 minutes. Cleanup happens on the next eligible
+sweep and preserves workspace files. Chat activity and successful task
+attachment uploads restart the idle period.
+
+The panel records each pending paused cleanup in PostgreSQL. Docker and
+Kubernetes check the observed worker generation under the task lock. A
+runner that adopts the same container or pod retains its identity. A new
+worker gets a fresh grace period and an earlier request cannot delete it.
+
+After an ambiguous response, including HTTP 409 from the runner, the panel
+keeps the cleanup pending across restarts. Resume and chat require confirmation
+that the previous worker is gone. Adding, editing or waiving a goal and
+rerunning one or more intents return HTTP 409 before writing while cleanup
+is pending. Retry the request once cleanup is confirmed. The next sweep
+can retry the same cleanup without another grace period.
+
+Upgrade both runner and panel to enable paused cleanup. The panel requires
+`task_generations` and `inventory_status: complete` from runner health. If
+startup discovery fails, health can report a reachable backend with
+`inventory_status: incomplete`. Fix backend access and restart the runner
+to repeat discovery. An incomplete inventory cannot clear pending records.
+
+The panel retries its one-time startup sweep until it can read the cleanup
+records and obtain a healthy inventory. Until then, existing tasks check
+only their own record. Later sweeps handle paused tasks only. Terminal and
+orphan cleanup retain the startup and task-finish paths, which use task IDs
+and do not create paused-cleanup records.
+
+### Rolling back paused cleanup
+
+1. Stop user traffic. Disable automatic restarts and stop every upgraded
+   panel so no new sweep can start.
+2. Drain any proxy queues to the runner. Stop all upgraded runners and
+   verify their processes have exited so no handler can dispatch another
+   delete. Wait for pending backend removals to finish. Check for Docker
+   containers in the `removing` state or Kubernetes resources with a
+   `deletionTimestamp`. A shutdown message alone cannot confirm completion.
+3. With both services stopped, verify that this query returns zero.
+
+   ```sql
+   SELECT count(*) FROM scheduler_state WHERE starts_with(key, 'sandbox-reap:');
+   ```
+
+   If records remain, restart the upgraded runner and panel with user traffic
+   still stopped. Let them reconcile the pending removals and repeat the
+   shutdown and checks. Never clear the records by hand to force a rollback.
+4. Start the previous runner and panel before reopening traffic.
+
 ## Security Hardening Notes
 
 ### Worker cleanup after execution errors

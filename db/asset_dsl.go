@@ -2,6 +2,8 @@ package db
 
 import (
 	"fmt"
+	"math"
+	"math/big"
 	"strconv"
 	"strings"
 	"unicode"
@@ -361,8 +363,14 @@ func (b *whereBuilder) buildLeaf(e Expr) (string, error) {
 
 	// numeric fields
 	if col, ok := knownNumericFields[f]; ok {
-		n, err := strconv.Atoi(e.Value)
+		// The columns are INTEGER: a wider value would only fail in the database.
+		n, err := strconv.ParseInt(e.Value, 10, 32)
 		if err != nil {
+			// ParseInt reports a range error as soon as the digits overflow, even
+			// when what follows them is not a number, so check the whole value.
+			if _, isInt := new(big.Int).SetString(e.Value, 10); isInt {
+				return "", fmt.Errorf("field %s value out of range: %s (must be between %d and %d)", f, e.Value, math.MinInt32, math.MaxInt32)
+			}
 			return "", fmt.Errorf("field %s requires an integer value: %s", f, e.Value)
 		}
 		op := e.Op
@@ -385,7 +393,8 @@ func (b *whereBuilder) buildLeaf(e Expr) (string, error) {
 		case "==":
 			return b.next(e.Value) + " = ANY(" + col + ")", nil
 		case "!=":
-			return "NOT (" + b.next(e.Value) + " = ANY(" + col + "))", nil
+			p := b.next("%" + e.Value + "%")
+			return "NOT EXISTS (SELECT 1 FROM unnest(" + col + ") t(v) WHERE v ILIKE " + p + ")", nil
 		case "=":
 			p := b.next("%" + e.Value + "%")
 			return "EXISTS (SELECT 1 FROM unnest(" + col + ") t(v) WHERE v ILIKE " + p + ")", nil
