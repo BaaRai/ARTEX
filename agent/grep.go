@@ -266,35 +266,6 @@ func grepPaddedLiteral(expr *syntax.Regexp) func([]byte) bool {
 	}
 }
 
-// Charge filename filters even if every file is rejected before reading.
-type grepFilter struct {
-	pattern         string
-	types           []string
-	remaining, cost int64
-}
-
-func (f *grepFilter) init(pattern, typ string, budget int64) error {
-	if len(pattern) > 1024 || len(typ) > 1024 {
-		return fmt.Errorf("glob or file type is too long")
-	}
-	if _, err := path.Match(pattern, ""); err != nil {
-		return fmt.Errorf("invalid glob: %w", err)
-	}
-	f.pattern, f.types, f.remaining = pattern, grepTypeGlobs(typ), budget
-	f.cost = int64(len(pattern))
-	for _, g := range f.types {
-		f.cost += int64(len(g))
-	}
-	return nil
-}
-
-func (f *grepFilter) match(shown string) bool {
-	name := path.Base(shown)
-	f.remaining -= int64(len(name)) * f.cost
-	return f.remaining >= 0 && (f.pattern == "" || grepMatchAny([]string{f.pattern}, name)) &&
-		(len(f.types) == 0 || grepMatchAny(f.types, name))
-}
-
 // Read only the remaining entry budget plus one lookahead. Sort the retained
 // names before descent, but never offer paging for a partial listing.
 func (s *grepSearch) entries(rel string) []string {
