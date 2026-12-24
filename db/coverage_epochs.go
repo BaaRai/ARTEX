@@ -93,7 +93,7 @@ func (s *AssetStore) advanceCoverageEpoch(taskID int64, riskAreas []string) erro
 	if err := tx.QueryRow(`SELECT
   (SELECT COUNT(*)||'/'||COALESCE(max(id),0) FROM task_scope
      WHERE task_id=$1 AND (source='manual' OR approved_by_operator AND source<>'turbo')),
-  (SELECT COUNT(*)||'/'||COALESCE(max(id),0) FROM task_credentials WHERE task_id=$1 AND source='user'),
+  (SELECT COUNT(*)||'/'||COALESCE(max(id),0)||'/'||COALESCE(EXTRACT(EPOCH FROM max(updated_at))::text,'0') FROM task_credentials WHERE task_id=$1 AND source='user'),
   COALESCE(max(id),0),
   COUNT(*) FILTER (WHERE id<=$2 AND NOT requires_device AND state IN ('untested','running')),
   COUNT(*) FILTER (WHERE id>$2 AND NOT requires_device AND state IN ('untested','running'))
@@ -175,7 +175,7 @@ func (s *AssetStore) CoverageResidual(taskID int64) (*CoverageResidual, error) {
 	if err != nil || rep.TaskMode != TaskModeCoverage {
 		return nil, err
 	}
-	ledger, err := s.CoverageLedger(taskID)
+	entries, err := s.coverageResidualEntries(taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -185,7 +185,47 @@ func (s *AssetStore) CoverageResidual(taskID int64) (*CoverageResidual, error) {
 FROM tasks WHERE id=$1`, taskID).Scan(&status, &accounts); err != nil {
 		return nil, err
 	}
-	return buildCoverageResidual(rep, ledger.Entries, accounts > 0, IsTerminal(status)), nil
+	return buildCoverageResidual(rep, entries, accounts > 0, IsTerminal(status)), nil
+}
+
+// coverageResidualEntries loads the latest ledger entry for each
+// (surface, risk_area, vector, actor) from coverage_ledger_history so
+// RecordCoverage's actor-less upsert key on coverage_ledger cannot drop an
+// earlier actor's authentication blocker. Entries are returned oldest-first so
+// newer writes cleanly supersede older ones on generic risk classes too.
+func (s *AssetStore) coverageResidualEntries(taskID int64) ([]CoverageEntry, error) {
+	rows, err := s.db.Query(`SELECT surface, risk_area, vector, actor, outcome, evidence, reason
+FROM (
+  SELECT DISTINCT ON (surface, risk_area, COALESCE(vector,''), COALESCE(actor,''))
+    id, surface, risk_area, COALESCE(vector,'') AS vector, COALESCE(actor,'') AS actor, outcome, evidence, reason
+  FROM coverage_ledger_history
+  WHERE task_id=$1
+  ORDER BY surface, risk_area, COALESCE(vector,''), COALESCE(actor,''), id DESC
+) latest
+ORDER BY id ASC`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var entries []CoverageEntry
+	for rows.Next() {
+		var e CoverageEntry
+		if err := rows.Scan(&e.Surface, &e.RiskArea, &e.Vector, &e.Actor, &e.Outcome, &e.Evidence, &e.Reason); err != nil {
+			return nil, err
+		}
+		entries = append(entries, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(entries) > 0 {
+		return entries, nil
+	}
+	ledger, err := s.CoverageLedger(taskID)
+	if err != nil {
+		return nil, err
+	}
+	return ledger.Entries, nil
 }
 
 func buildCoverageResidual(rep *CoverageFrontierReport, entries []CoverageEntry, hasAccount, finished bool) *CoverageResidual {
@@ -203,9 +243,8 @@ func buildCoverageResidual(rep *CoverageFrontierReport, entries []CoverageEntry,
 		if a := strings.ToLower(e.Actor); a != "" && a != "anon" && a != "anonymous" && !strings.HasPrefix(a, "app:") && a != "shell" {
 			hasAccount = true
 		}
-		if e.Outcome == OutcomeNeedsFollowUp && (saysMissingAuth(e.Reason) || saysMissingAuth(e.Evidence)) {
-			blocked[blockerKey(e.Surface, e.RiskArea, e.Vector, e.Actor)] = true
-		}
+		key := blockerKey(e.Surface, e.RiskArea, e.Vector, e.Actor)
+		blocked[key] = e.Outcome == OutcomeNeedsFollowUp && (saysMissingAuth(e.Reason) || saysMissingAuth(e.Evidence))
 	}
 	for _, c := range rep.TopUncovered {
 		why := DispositionUntestedAtFinish

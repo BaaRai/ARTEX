@@ -142,8 +142,9 @@ func ProbeBodySecrets(body []byte) []string {
 // between two answers to the same request is taken out: numbers, ids and dates
 // read as {n}, and the masked words as their mask.
 type ProbeSays struct {
-	Status int
-	said   map[string]string // path=text -> path as the answer has it
+	Status   int
+	Unusable bool
+	said     map[string]string // path=text -> path as the answer has it
 }
 
 // ProbeMask replaces a word that was sent, wherever the answer repeats it.
@@ -183,9 +184,24 @@ func NewProbeSays(a AccessAnswer, secrets []string, masks ...ProbeMask) ProbeSay
 		}) {
 			return out
 		}
-		out.said = map[string]string{}
+		out.Unusable = true
+		out.said = nil
+		return out
 	}
-	page := NewProbePage(a, "", "")
+	raw := a
+	if len(secrets) > 0 && len(raw.Body) > 0 {
+		body := string(raw.Body)
+		for _, secret := range secrets {
+			body = RedactProbeSecret(body, secret, "&lt;redacted&gt;")
+		}
+		raw.Body = []byte(body)
+	}
+	page := NewProbePage(raw, "", "")
+	if page.Unusable {
+		out.Unusable = true
+		out.said = nil
+		return out
+	}
 	add("", clipUTF8(strings.Join(page.order, " "), 4096))
 	return out
 }
@@ -232,6 +248,9 @@ func (p ProbeSays) New(other ProbeSays, volatile map[string]bool) []string {
 
 // Same reports whether two answers say the same.
 func (p ProbeSays) Same(other ProbeSays, volatile map[string]bool) bool {
+	if p.Unusable || other.Unusable {
+		return false
+	}
 	return p.Status == other.Status && len(p.New(other, volatile)) == 0 && len(other.New(p, volatile)) == 0
 }
 

@@ -485,4 +485,122 @@ func TestProbeBodyContractEdgeCases(t *testing.T) {
 			t.Fatalf("expected skipped probes in NotChecked, got %v", out.NotChecked)
 		}
 	})
+
+	t.Run("multi-space body secret is redacted in HTML fallback error", func(t *testing.T) {
+		s := &probeShop{matrixRun: newMatrixRun(t)}
+		s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			var in map[string]any
+			_ = json.Unmarshal(raw, &in)
+			if _, ok := in["email"]; !ok {
+				w.Header().Set("Content-Type", "text/html")
+				w.WriteHeader(http.StatusBadRequest)
+				fmt.Fprintf(w, "<p>email is required: %v</p>", in["password"])
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		}))
+		t.Cleanup(s.srv.Close)
+
+		var out contractOutput
+		text := s.call(NewToolSet(nil, "worker").probeBodyContractTool(), s.ctx,
+			contractRequest(s, "/html-secret", `{"email":"a@b.test","password":"violet   meadow"}`, map[string]any{"fields": []string{"email"}}), &out)
+		if strings.Contains(text, "violet") || strings.Contains(text, "meadow") {
+			t.Fatalf("multi-space password leaked in HTML fallback: %s", text)
+		}
+		if !strings.Contains(text, "<redacted>") || contractLabels(out.Fields) != "email=REQUIRED" {
+			t.Fatalf("unexpected output: %s", text)
+		}
+	})
+
+	t.Run("object-only response jitter is learned from repeated object control", func(t *testing.T) {
+		s := &probeShop{matrixRun: newMatrixRun(t)}
+		s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			var in map[string]any
+			_ = json.Unmarshal(raw, &in)
+			w.Header().Set("Content-Type", "application/json")
+			for k, v := range in {
+				if k != "a" {
+					if _, isObj := v.(map[string]any); isObj {
+						_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "trace": contractWord()})
+						return
+					}
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		}))
+		t.Cleanup(s.srv.Close)
+
+		var out contractOutput
+		text := s.call(NewToolSet(nil, "worker").probeBodyContractTool(), s.ctx,
+			contractRequest(s, "/obj-jitter", `{"a":null}`, map[string]any{"candidates": []string{"role"}}), &out)
+		if got := contractLabels(out.Candidates); got != "role=IGNORED" {
+			t.Fatalf("candidates = %q, want role=IGNORED\n%s", got, text)
+		}
+		if len(out.Controls) != 4 {
+			t.Fatalf("expected 4 controls (2 string + 2 object), got %d", len(out.Controls))
+		}
+	})
+
+	t.Run("unusable deep JSON responses are rejected or marked unchecked", func(t *testing.T) {
+		deepJSON := func(leaf string) string {
+			var b strings.Builder
+			b.WriteString(`{"`)
+			b.WriteString(strings.Repeat("k", 262144))
+			b.WriteString(`":`)
+			for range 512 {
+				b.WriteString(`{"a":`)
+			}
+			b.WriteString(`"` + leaf + `"`)
+			for range 512 {
+				b.WriteString(`}`)
+			}
+			b.WriteString(`}`)
+			return b.String()
+		}
+
+		// Initial baseline unusable -> refused before any probe.
+		s1 := &probeShop{matrixRun: newMatrixRun(t)}
+		s1.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(deepJSON("base")))
+		}))
+		t.Cleanup(s1.srv.Close)
+		if text := s1.call(NewToolSet(nil, "worker").probeBodyContractTool(), s1.ctx,
+			contractRequest(s1, "/deep-base", `{"a":"1"}`, nil), nil); !strings.Contains(text, "unusable_comparison") {
+			t.Fatalf("expected unusable baseline error, got: %s", text)
+		}
+
+		// Final baseline unusable -> recorded as unusable_comparison and listed in NotChecked.
+		s2 := &probeShop{matrixRun: newMatrixRun(t)}
+		var calls int
+		s2.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			w.Header().Set("Content-Type", "application/json")
+			if calls == 3 {
+				_, _ = w.Write([]byte(deepJSON("probe")))
+				return
+			}
+			if calls == 6 {
+				_, _ = w.Write([]byte(deepJSON("final")))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		}))
+		t.Cleanup(s2.srv.Close)
+		var out contractOutput
+		text := s2.call(NewToolSet(nil, "worker").probeBodyContractTool(), s2.ctx,
+			contractRequest(s2, "/deep-later", `{"a":"1"}`, nil), &out)
+		if out.BaseChanged {
+			t.Fatalf("unusable final baseline must not set BaseChanged: %s", text)
+		}
+		if len(out.Baseline) != 3 || out.Baseline[2].Error != "unusable_comparison" {
+			t.Fatalf("expected final baseline error=unusable_comparison, got %+v\n%s", out.Baseline, text)
+		}
+		if !slices.Contains(out.NotChecked, "a: removed") || !slices.Contains(out.NotChecked, "baseline: final check") {
+			t.Fatalf("expected unusable probe and final baseline in NotChecked, got %v", out.NotChecked)
+		}
+	})
 }

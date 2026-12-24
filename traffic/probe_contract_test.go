@@ -64,6 +64,32 @@ func TestProbeSays(t *testing.T) {
 	if got := read(200, `{"error":"[email is required]","empty":"{}"}`).New(read(200, `{"ok":true}`), nil); !slices.Equal(got, []string{"/empty={}", "/error=[email is required]"}) {
 		t.Errorf("bracketed scalar dropped: %q", got)
 	}
+	// Multi-space secrets in HTML fallback responses must be redacted before
+	// whitespace normalization collapses their spaces.
+	htmlSays := NewProbeSays(AccessAnswer{Status: 400, Body: []byte("<p>email is required: violet   meadow</p>")}, []string{"violet   meadow"})
+	htmlNew := htmlSays.New(read(200, `{"ok":true}`), nil)
+	if !slices.Equal(htmlNew, []string{"=email is required: <redacted>"}) {
+		t.Errorf("HTML multi-space secret not redacted cleanly: %q", htmlNew)
+	}
+	// Deeply nested JSON exceeding probeJSONMaxBytes must be marked Unusable
+	// and never compare as Same.
+	var deep strings.Builder
+	deep.WriteString(`{"`)
+	deep.WriteString(strings.Repeat("k", 262144))
+	deep.WriteString(`":`)
+	for range 512 {
+		deep.WriteString(`{"a":`)
+	}
+	deep.WriteString(`"before"`)
+	for range 512 {
+		deep.WriteString(`}`)
+	}
+	deep.WriteString(`}`)
+	u1 := read(200, deep.String())
+	u2 := read(200, strings.Replace(deep.String(), `"before"`, `"after"`, 1))
+	if !u1.Unusable || !u2.Unusable || u1.Same(u2, nil) || u1.Same(u1, nil) {
+		t.Errorf("expected Unusable=true and Same=false for deep JSON: u1=%v u2=%v", u1.Unusable, u2.Unusable)
+	}
 }
 
 func TestProbeNames(t *testing.T) {

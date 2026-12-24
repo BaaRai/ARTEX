@@ -133,6 +133,18 @@ func TestBuildCoverageResidual(t *testing.T) {
 	if got["idor_bola:alice"] != DispositionBlockedMissingAuth || got["idor_bola:bob"] != DispositionUntestedAtFinish || got["injection:"] != DispositionBlockedMissingAuth {
 		t.Errorf("actor-scoped blocker mismatch: %+v", got)
 	}
+	// A later non-auth entry supersedes an earlier missing-auth entry for the same key.
+	res2 := buildCoverageResidual(actorRep, []CoverageEntry{
+		{Surface: "https://a.test/x", RiskArea: "idor_bola", Vector: "http:get", Actor: "alice", Outcome: OutcomeNeedsFollowUp, Reason: "missing session"},
+		{Surface: "https://a.test/x", RiskArea: "idor_bola", Vector: "http:get", Actor: "alice", Outcome: OutcomeNeedsFollowUp, Reason: "rate limited"},
+		{Surface: "https://a.test/x", RiskArea: "injection", Vector: "http:get", Actor: "alice", Outcome: OutcomeNeedsFollowUp, Reason: "login required"},
+		{Surface: "https://a.test/x", RiskArea: "injection", Vector: "http:get", Actor: "bob", Outcome: OutcomeNeedsFollowUp, Reason: "rate limited"},
+	}, true, true)
+	for _, c := range res2.Cells {
+		if c.Disposition != DispositionUntestedAtFinish {
+			t.Errorf("expected newer non-auth entry to clear blocker for %+v, got %s", c.FrontierCell, c.Disposition)
+		}
+	}
 }
 
 func sameWords(a, b string) bool {
@@ -202,10 +214,38 @@ func TestCoverageEpochsPG(t *testing.T) {
 
 	f.addMethods("OPTIONS")
 	look("late again", 1, r.StaticOpenCount, 1)
+	// Updating an existing user credential preserves its row ID and must still
+	// reset persisted coverage epochs atomically; agent credentials must not.
+	c1, err := f.d.UpsertTaskCredential(f.task, TaskCredentialInput{Domain: "epochs.test", Username: "alice", Password: "wrong-password", Source: "user"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.refresh()
+	rCred, err := f.as.CoverageFrontierSummary(f.task, MaxFrontierCellsPerTask)
+	if err != nil || rCred.Epoch != 1 || rCred.LateOpenCount != 0 {
+		t.Fatalf("after adding user credential: %+v %v", rCred, err)
+	}
+	f.addMethods("HEAD")
+	look("late before password fix", 1, rCred.StaticOpenCount, 1)
+	if _, err := f.d.UpsertTaskCredential(f.task, TaskCredentialInput{Domain: "epochs.test", Username: "agent-user", Password: "pw", Source: "agent"}); err != nil {
+		t.Fatal(err)
+	}
+	look("agent credential keeps late cells", 1, rCred.StaticOpenCount, 1)
+	c2, err := f.d.UpsertTaskCredential(f.task, TaskCredentialInput{Domain: "epochs.test", Username: "alice", Password: "fixed-password", Source: "user"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c2.ID != c1.ID {
+		t.Fatalf("expected upsert to preserve credential ID: got %d want %d", c2.ID, c1.ID)
+	}
+	look("updated user credential resets epochs", 1, rCred.StaticOpenCount+1, 0)
+
+	f.addMethods("TRACE")
+	look("late before revive", 1, rCred.StaticOpenCount+1, 1)
 	if err := f.d.ResetCoverageEpochs(f.task); err != nil {
 		t.Fatal(err)
 	}
-	look("a revived run", 1, r.StaticOpenCount+1, 0)
+	look("a revived run", 1, rCred.StaticOpenCount+2, 0)
 
 	if err := f.d.DeleteTask(f.task); err != nil {
 		t.Fatal(err)
@@ -239,5 +279,85 @@ func TestCellKeepsItsEpochWhenItGainsAMethodPG(t *testing.T) {
 	epochs, err := readCoverageEpochs(f.d, f.task)
 	if err != nil || len(epochs.Bounds) != 1 || epochs.late(kept) {
 		t.Fatalf("%+v %v", epochs, err)
+	}
+}
+
+// RecordCoverage overwrites coverage_ledger without actor in its upsert key, so
+// CoverageResidual must load per-actor latest entries from coverage_ledger_history
+// so Alice's authentication blocker survives when Bob later records his own.
+func TestCoverageResidualPreservesPerActorBlockersPG(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	as := d.Assets()
+	task, err := d.CreateTaskWithOptions("residual per-actor blockers", "test per-actor residual", TaskCreateOptions{
+		TaskMode:            TaskModeCoverage,
+		CoverageRiskClasses: []string{"idor_bola"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	for _, user := range []string{"alice", "bob", "carol"} {
+		if _, err := d.UpsertTaskCredential(task.ID, TaskCredentialInput{
+			Domain: "actors.test", Username: user, Password: "pw-" + user, Source: "user",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := as.AddOperatorScope(task.ID, "subdomain", "api.actors.test", "test"); err != nil {
+		t.Fatal(err)
+	}
+	const surface = "https://api.actors.test/items"
+	if _, err := as.UpsertEndpoint(UpsertEndpointReq{URL: surface, Method: "GET", TaskID: task.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := as.RefreshFrontierFromTaskAssets(task.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Both Alice and Bob record missing-session blockers on the same cell.
+	// Bob's RecordCoverage overwrites Alice's row in coverage_ledger.
+	for _, actor := range []string{"alice", "bob"} {
+		if err := as.RecordCoverage(task.ID, CoverageEntry{
+			Surface: surface, RiskArea: "idor_bola", Vector: "http:get", Actor: actor,
+			Outcome: OutcomeNeedsFollowUp, Reason: "missing session for " + actor,
+		}); err != nil {
+			t.Fatalf("RecordCoverage(%s): %v", actor, err)
+		}
+	}
+
+	dispositions := func() map[string]string {
+		t.Helper()
+		res, err := as.CoverageResidual(task.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]string{}
+		for _, c := range res.Cells {
+			if c.Surface == surface && c.Vector == "http:get" {
+				out[c.Actor] = c.Disposition
+			}
+		}
+		return out
+	}
+
+	got := dispositions()
+	if got["alice"] != DispositionBlockedMissingAuth || got["bob"] != DispositionBlockedMissingAuth || got["carol"] != DispositionUntestedAtFinish {
+		t.Fatalf("after alice+bob blockers: got %+v, want alice=blocked bob=blocked carol=untested", got)
+	}
+
+	// A newer non-auth entry for Alice clears only Alice's blocker, leaving Bob blocked.
+	if err := as.RecordCoverage(task.ID, CoverageEntry{
+		Surface: surface, RiskArea: "idor_bola", Vector: "http:get", Actor: "alice",
+		Outcome: OutcomeNeedsFollowUp, Reason: "rate limited",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got = dispositions()
+	if got["alice"] != DispositionUntestedAtFinish || got["bob"] != DispositionBlockedMissingAuth || got["carol"] != DispositionUntestedAtFinish {
+		t.Fatalf("after alice non-auth update: got %+v, want alice=untested bob=blocked carol=untested", got)
 	}
 }

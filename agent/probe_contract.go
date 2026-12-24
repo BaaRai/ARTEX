@@ -167,6 +167,9 @@ func (c *contractProbe) baseline() error {
 		case answer.Status >= 500:
 			return fmt.Errorf("the unchanged request already fails with status %d", answer.Status)
 		}
+		if c.read(answer).Unusable {
+			return errors.New("the unchanged request got an unusable answer: unusable_comparison")
+		}
 		before, c.base = c.base, answer
 		if i > 0 && before.Status == answer.Status {
 			c.volatile = traffic.ProbeVolatile(c.read(before), c.read(answer))
@@ -192,12 +195,18 @@ func (c *contractProbe) baseChanged() bool {
 	if step.Error == "" && !answer.Whole {
 		step.Error = "incomplete_answer"
 	}
+	var got traffic.ProbeSays
+	if step.Error == "" {
+		if got = c.read(answer); got.Unusable {
+			step.Error = "unusable_comparison"
+		}
+	}
 	c.out.Baseline = append(c.out.Baseline, step.authMatrixAnswer)
 	if step.Error != "" {
 		c.out.NotChecked = append(c.out.NotChecked, "baseline: final check")
 		return false
 	}
-	return !c.read(answer).Same(c.read(c.base), c.volatile)
+	return !got.Same(c.read(c.base), c.volatile)
 }
 
 func (c *contractProbe) read(a traffic.AccessAnswer, masks ...traffic.ProbeMask) traffic.ProbeSays {
@@ -222,7 +231,7 @@ func (c *contractProbe) canSend() bool {
 func (c *contractProbe) send(what string, x traffic.AccessExchange) (traffic.AccessAnswer, authMatrixAnswer, bool) {
 	if c.canSend() {
 		answer, step, err := c.prober.deliver(what, "", x)
-		if err == nil && step.Error == "" && answer.Whole {
+		if err == nil && step.Error == "" && answer.Whole && !c.read(answer).Unusable {
 			return answer, step.authMatrixAnswer, true
 		}
 	}
@@ -385,7 +394,7 @@ func (c *contractProbe) readBoth(a, b contractSent) (traffic.ProbeSays, traffic.
 func (c *contractProbe) checkCandidates(names []string) {
 	controls := map[string]contractSent{}
 	skip := func() { c.out.NotChecked = append(c.out.NotChecked, "candidates: no answer to compare with") }
-	for _, kind := range []string{"string", "string", "object"} {
+	for _, kind := range []string{"string", "string", "object", "object"} {
 		control, ok := c.add(contractWord(), kind)
 		if !ok {
 			skip()
