@@ -133,10 +133,7 @@ func isNonObservationFact(f *db.Node, p map[string]any) bool {
 	if _, ok := isGateConstantNode(f); ok {
 		return true
 	}
-	if subtype, _ := p["subtype"].(string); strings.TrimSpace(subtype) != "" {
-		return true
-	}
-	return false
+	return ownFactSubtype(p)
 }
 
 func isNonPositiveFactOutcome(outcome string) bool {
@@ -644,6 +641,12 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 			node := classed[slices.IndexFunc(classed, func(n classedNode) bool { return n.id == from.id })]
 			projected[node.id] = true
 			c := projectedPathChain(r, node, path)
+			if !slices.ContainsFunc(openIntents, func(in *db.Node) bool { return intentSeeksCapability(in, r, c.Host) }) {
+				chains = append(chains, c)
+			}
+		} else if start, path := scopedCapabilityPath(r, heldCaps, closed); len(path) > 0 {
+			c := capabilityPathChain(r, start, path)
+			c.Priority = 94 // after what is held on the host itself
 			if !slices.ContainsFunc(openIntents, func(in *db.Node) bool { return intentSeeksCapability(in, r, c.Host) }) {
 				chains = append(chains, c)
 			}

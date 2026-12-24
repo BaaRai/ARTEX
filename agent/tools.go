@@ -734,7 +734,10 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 		if factTruncated {
 			chainFacts = t.withOlderCapabilities(factNodes)
 		}
-		chains := perceiveUnlockedChains(chainFacts, vulnNodes, activeIntents, credsMeta, chainHistory{intents: all, yieldsOf: yieldsOf})
+		history := chainHistory{intents: all, yieldsOf: yieldsOf}
+		chains := perceiveUnlockedChains(chainFacts, vulnNodes, activeIntents, credsMeta, history)
+		chains = append(chains, variantSweeps(chainFacts, vulnNodes, activeIntents, history, maxUnlockedChains-len(chains),
+			func() []sweepRoute { return collectSweepRoutes(t.as, t.taskID) })...)
 		if len(chains) > 0 {
 			out["unlocked_chains"] = chains
 		}
@@ -819,6 +822,9 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 		recentFacts = append(recentFacts, m)
 	}
 	out["recent_facts"] = recentFacts
+	if exposure := sourceExposures.overview(t.taskID); exposure != nil {
+		out["source_exposure"] = exposure
+	}
 	// recent_done_intents: the latest window (≤N) of non-folded finished intents
 	// (recentDone is already id-DESC). For older ones see the done_intents_total count
 	// + node_detail(id).
@@ -2292,7 +2298,8 @@ type factItem struct {
 	IntentID         json.RawMessage       `json:"intent_id"`
 	AssetIDs         []json.RawMessage     `json:"asset_ids"`
 	TestedAssetIDs   []json.RawMessage     `json:"tested_asset_ids"`
-	Grants           []capabilityGrant     `json:"grants"` // see grantFromFact
+	Grants           []capabilityGrant     `json:"grants"`            // see grantFromFact
+	ProjectInvariant string                `json:"project_invariant"` // one of projectInvariantKinds
 	TrapSHA256       string                `json:"trap_sha256"`
 }
 
@@ -2526,6 +2533,12 @@ func (t *ToolSet) recordOneFactWithAudit(it factItem, defaultIntent int64) (int6
 	scope, err := normalizeFactObservationScope(it.ObservationScope)
 	if err != nil {
 		return 0, factNegationAudit{}, err
+	}
+	if err := checkProjectInvariant(it.ProjectInvariant); err != nil {
+		return 0, factNegationAudit{}, err
+	}
+	if it.ProjectInvariant != "" {
+		payload["subtype"], payload["invariant_kind"] = db.FactSubtypeProjectInvariant, it.ProjectInvariant
 	}
 	for key, value := range map[string]string{"outcome": it.Outcome, "checkpoint": it.Checkpoint, "revisit_condition": it.RevisitCondition, "test_dimension": it.TestDimension} {
 		if strings.TrimSpace(value) == "" {
