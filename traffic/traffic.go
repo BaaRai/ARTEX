@@ -373,6 +373,10 @@ type Traffic struct {
 	// bashLoop tracks active Bash calls and preempts stagnant proxy loops.
 	bashLoopOnce sync.Once
 	bashLoop     atomic.Pointer[BashLoopGuard]
+	// logins keeps predefined accounts from being locked (login_guard.go), and
+	// loginFlows the login each proxied flow carries.
+	logins     atomic.Pointer[loginGuard]
+	loginFlows sync.Map // flowKey -> *loginAttempt
 	// recon and backoff read the answers of the target (recon.go).
 	recon   *reconTracker
 	backoff *egress.Backoff

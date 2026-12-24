@@ -340,6 +340,24 @@ func TestConfinedFileToolsRunDirRelativeSymlinkInside(t *testing.T) {
 	f.secretUnchanged(t)
 }
 
+// The refusal tells the model how to recover without relaxing the root.
+func TestConfinedFileToolsRefusalNamesRelativePath(t *testing.T) {
+	f := newConfinedFixture(t)
+	res := f.call(t, "Grep", map[string]any{"pattern": "TOPSECRET", "path": f.secret, "output_mode": "content"})
+	if !refused(res) {
+		t.Fatalf("outside path was not refused: %s", res.Flatten())
+	}
+	out := res.Flatten()
+	if strings.Contains(out, "Bash") {
+		t.Error("path refusal recommended a shell without knowing the available tools")
+	}
+	for _, want := range []string{"outside the working directory", f.work, `relative path or "."`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("refusal %q missing %q", out, want)
+		}
+	}
+}
+
 // Missing or misplaced working directories fail closed.
 func TestConfinedFileToolsNeedWorkDirUnderBase(t *testing.T) {
 	f := newConfinedFixture(t)
