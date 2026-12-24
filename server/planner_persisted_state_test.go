@@ -910,12 +910,13 @@ func TestDelayedMirroredCleanupSkipsSuccessorRun(t *testing.T) {
 	}
 }
 
-// Publishing a mirrored stop must never expose a state where the lifecycle
-// already reads Paused (slot free) while the pending-cleanup marker is not
-// yet stored: a scheduler reader in that window frees the slot and admits a
-// successor over the predecessor's still-live workers. The publish
-// checkpoint parks the mirror mid-publication so the interleaving is
-// forced, not slept into.
+// Publishing a mirrored stop must never expose a state where the engine
+// barrier or the lifecycle already reads stopped (slot free) while the
+// pending-cleanup marker is not yet stored: a scheduler reader in that
+// window frees the slot and admits a successor over the predecessor's
+// still-live workers. The publish checkpoint parks the mirror between the
+// marker store and the barrier store, so the publication order itself is
+// pinned, not slept into.
 func TestMirroredStopPublicationKeepsSlotOccupied(t *testing.T) {
 	m, s, task := newSandboxPauseTestTask(t)
 	if err := m.SetTaskStatus(task.ID, "running"); err != nil {
@@ -937,13 +938,82 @@ func TestMirroredStopPublicationKeepsSlotOccupied(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("mirror never reached the publish checkpoint")
 	}
+	markerOwed := task.mirroredStopCleanupOwed()
+	barrierInstalled := s.engine.IsPaused(task.ID)
 	occupies := s.occupiesConcurrencySlot(task)
 	close(release)
 	if blocked := <-done; !blocked {
 		t.Fatal("planningBlocked allowed planning for a task paused in the database")
 	}
+	if !markerOwed || barrierInstalled {
+		t.Fatalf("mid-publication state markerOwed=%v barrierInstalled=%v, want marker stored before the barrier", markerOwed, barrierInstalled)
+	}
 	if !occupies {
 		t.Fatal("mid-publication mirrored stop freed the concurrency slot before cleanup was marked pending")
+	}
+	if s.occupiesConcurrencySlot(task) {
+		t.Fatal("task still occupies a concurrency slot after mirrored-stop cleanup ran")
+	}
+}
+
+// The mirror-side checkpoint above parks publication between the marker
+// and barrier stores, so it cannot catch a reader that snapshot the
+// running lifecycle before publication, then observed only the engine
+// barrier after it: that reader frees the slot while cleanup is still
+// pending if it loads the marker before the barrier. Park the
+// reader itself after its lifecycle, barrier and readiness snapshot, publish
+// the whole mirrored stop (cleanup held behind concMu), then let the reader
+// finish. Its final marker load must see the pending cleanup and keep the
+// slot occupied.
+func TestOccupiesSlotReaderSnapshotBeforeMirrorPublication(t *testing.T) {
+	m, s, task := newSandboxPauseTestTask(t)
+	if err := m.SetTaskStatus(task.ID, "running"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.pg.Exec(`UPDATE tasks SET paused=true WHERE id=$1`, mustTaskID(t, task.ID)); err != nil {
+		t.Fatal(err)
+	}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once atomic.Bool
+	s.occupiesSlotCheckpoint = func(*Task) {
+		if once.CompareAndSwap(false, true) {
+			close(entered)
+			<-release
+		}
+	}
+	// Hold the scheduler lock so the mirrored-stop cleanup cannot run (and
+	// clear the marker) before the parked reader finishes.
+	s.concMu.Lock()
+	unlocked := false
+	unlock := func() {
+		if !unlocked {
+			unlocked = true
+			s.concMu.Unlock()
+		}
+	}
+	defer unlock()
+	readerDone := make(chan bool, 1)
+	go func() { readerDone <- s.occupiesConcurrencySlot(task) }()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("slot reader never reached its snapshot checkpoint")
+	}
+	mirrorDone := make(chan bool, 1)
+	go func() { mirrorDone <- s.engine.planningBlocked(t.Context(), task) }()
+	waitPlanning(t, 5*time.Second, func() bool {
+		return task.lifecycleSnapshot().Paused && s.engine.IsPaused(task.ID) &&
+			task.mirroredStopCleanupOwed()
+	})
+	close(release)
+	occupies := <-readerDone
+	unlock()
+	if blocked := <-mirrorDone; !blocked {
+		t.Fatal("planningBlocked allowed planning for a task paused in the database")
+	}
+	if !occupies {
+		t.Fatal("slot reader that snapshot before mirror publication freed the slot before cleanup ran")
 	}
 	if s.occupiesConcurrencySlot(task) {
 		t.Fatal("task still occupies a concurrency slot after mirrored-stop cleanup ran")

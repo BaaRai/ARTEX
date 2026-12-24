@@ -129,9 +129,10 @@ type Engine struct {
 	// Test checkpoints (nil in production): persistedStateCheckpoint fires
 	// around the persisted-state read in mirrorPersistedTaskState with
 	// phase "before-read" or "after-read", and
-	// mirroredStopPublishCheckpoint fires while a mirrored stop is being
-	// published, so race regression tests can force the exact interleaving
-	// instead of sleeping and hoping the goroutine reached it.
+	// mirroredStopPublishCheckpoint fires between the pending-cleanup
+	// marker store and the engine barrier store while a mirrored stop is
+	// being published, so race regression tests can force the exact
+	// interleaving instead of sleeping and hoping the goroutine reached it.
 	persistedStateCheckpoint      func(t *Task, phase string)
 	mirroredStopPublishCheckpoint func(t *Task)
 	llmCalls                      sync.Map // taskID -> *int64, actual planner/worker/main-agent LLM calls
@@ -1538,22 +1539,23 @@ func (e *Engine) mirrorPersistedTaskState(ctx context.Context, t *Task) (mirrore
 		cleanup := paused || persisted.Queued || terminal
 		var token uint64
 		if cleanup {
-			// Install the engine barrier and the pending-cleanup marker
-			// BEFORE committing the stopped lifecycle. The lifecycle
-			// commit frees the concurrency slot and makes the task a FIFO
-			// candidate at once, while the worker cleanup runs later,
+			// Publish in marker, engine barrier, lifecycle order. The
+			// barrier and the lifecycle commit each free the concurrency
+			// slot on their own (and the lifecycle makes the task a FIFO
+			// candidate at once), while the worker cleanup runs later,
 			// after taskStateMu is released and concMu acquired.
-			// Scheduler readers snapshot the lifecycle first and load the
-			// marker second, so this order guarantees no reader can see
-			// the stopped lifecycle without the pending cleanup and admit
-			// a successor over still-active workers. The barrier is only
-			// ever installed here, never cleared: lifting the stop stays
-			// with the resume and admission paths.
-			e.paused.Store(t.ID, true)
+			// Scheduler readers snapshot the lifecycle and the barrier
+			// first and load the marker last, so this order guarantees
+			// no reader can observe either stop signal without the
+			// pending cleanup and admit a successor over still-active
+			// workers. The barrier is only ever installed here, never
+			// cleared: lifting the stop stays with the resume and
+			// admission paths.
 			token = t.installMirroredStopCleanup()
-		}
-		if e.mirroredStopPublishCheckpoint != nil {
-			e.mirroredStopPublishCheckpoint(t)
+			if e.mirroredStopPublishCheckpoint != nil {
+				e.mirroredStopPublishCheckpoint(t)
+			}
+			e.paused.Store(t.ID, true)
 		}
 		t.updateLifecycle(func(state *taskLifecycleState) {
 			if paused {

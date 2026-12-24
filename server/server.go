@@ -124,6 +124,12 @@ type Server struct {
 	// so the lock-wait cancellation test can cancel at the exact point
 	// instead of sleeping.
 	mirroredStopCleanupWaitCheckpoint func()
+	// occupiesSlotCheckpoint is a test checkpoint (nil in production)
+	// fired inside occupiesConcurrencySlot after the lifecycle, barrier
+	// and readiness inputs are snapshot and before the final
+	// pending-cleanup marker load, so the reader-versus-mirror
+	// interleaving test can publish a mirrored stop at that exact point.
+	occupiesSlotCheckpoint func(t *Task)
 
 	uploadMgrOnce     sync.Once
 	uploadMgrInst     *chunkUploadManager

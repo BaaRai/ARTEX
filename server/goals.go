@@ -87,29 +87,44 @@ func (s *Server) occupiesConcurrencySlot(t *Task) bool {
 	if t == nil {
 		return false
 	}
-	// A mirrored persisted stop publishes its pending-cleanup marker
-	// before committing Paused/Queued/terminal, and its worker cleanup
-	// runs later (it waits on concMu). Snapshot the lifecycle first and
-	// load the marker second: a snapshot that already shows the stop
-	// guarantees the marker store is visible, so the slot can never read
-	// free in between and admit a successor over the predecessor's
-	// still-active workers. The cleanup clears the marker and, for a
-	// genuine slot release, triggers a fresh reconcile.
+	// A mirrored persisted stop publishes in marker, engine barrier,
+	// lifecycle order, and its worker cleanup runs later (it waits on
+	// concMu). Read in the reverse order: snapshot the lifecycle, the
+	// barrier and readiness first, and load the pending-cleanup marker
+	// last. Any stop signal in that snapshot (Paused/Queued/terminal, or
+	// the barrier) then guarantees the marker store already happened, so
+	// a zero marker means the cleanup was discharged or superseded, or
+	// the stop was not a mirrored one. Reading the marker before the
+	// barrier instead let a reader snapshot a running lifecycle and a
+	// zero marker, observe only the barrier after publication, and free
+	// the slot for a successor over the predecessor's still-active
+	// workers. The cleanup clears the marker and, for a genuine slot
+	// release, triggers a fresh reconcile.
 	lifecycle := t.lifecycleSnapshot()
-	if t.mirroredStopCleanupOwed() {
-		return true
-	}
-	if lifecycle.Queued || lifecycle.Paused || isTerminalStatus(lifecycle.Status) {
-		return false
-	}
+	barrier := s.engine.IsPaused(t.ID)
 	// Deletion temporarily pauses the Engine but has not committed yet. Preserve
 	// the task's slot until PostgreSQL deletion succeeds; otherwise FIFO promotion
 	// during the drain window could over-admit if deletion later aborts and the
 	// persisted running task is restored.
-	if s.engine.IsDeleting(t.ID) {
+	deleting := s.engine.IsDeleting(t.ID)
+	stopped := lifecycle.Queued || lifecycle.Paused || isTerminalStatus(lifecycle.Status)
+	readyOrActive := false
+	if !stopped && !deleting && !barrier {
+		readyOrActive = s.engine.ReadyFor(t) || s.engine.ActiveLLMCalls(t.ID) > 0
+	}
+	if s.occupiesSlotCheckpoint != nil {
+		s.occupiesSlotCheckpoint(t)
+	}
+	if t.mirroredStopCleanupOwed() {
 		return true
 	}
-	return !s.engine.IsPaused(t.ID) && (s.engine.ReadyFor(t) || s.engine.ActiveLLMCalls(t.ID) > 0)
+	if stopped {
+		return false
+	}
+	if deleting {
+		return true
+	}
+	return !barrier && readyOrActive
 }
 
 // dischargePendingMirroredCleanup runs Engine cleanup for a mirrored-stop
@@ -234,10 +249,12 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 	// on concMu, which this admission holds) must be discharged by this
 	// admission's own Engine cleanup before the successor starts, and the
 	// ownership token superseded so the delayed callback cannot kill the
-	// successor. The marker is published before the stopped lifecycle, so
-	// it can be pending even when the snapshot above still reads running.
-	pendingCleanup := t.mirroredStopCleanupOwed()
+	// successor. The marker is published before the engine barrier and
+	// the stopped lifecycle, so it can be pending even when the snapshot
+	// above still reads running. Load it after the barrier reads, the
+	// same reverse order occupiesConcurrencySlot uses.
 	engineWasPaused := s.engine.IsPaused(t.ID)
+	pendingCleanup := t.mirroredStopCleanupOwed()
 	enabled, limit := s.m.ConcurrencyLimit()
 	ready := s.engine.ReadyFor(t)
 
@@ -365,8 +382,9 @@ func (s *Server) hasReadyQueuedTask(excludeID string) bool {
 		lifecycle := task.lifecycleSnapshot()
 		// A task with mirrored-stop cleanup still pending is ineligible
 		// for FIFO promotion, so it does not hold a ready backlog place
-		// either.
-		if task.ID != excludeID && lifecycle.Queued && !lifecycle.Paused && !task.localPauseIncomplete && !isTerminalStatus(lifecycle.Status) && !task.mirroredStopCleanupOwed() && s.engine.ReadyFor(task) {
+		// either. The marker load is last, after the lifecycle and
+		// readiness reads, matching the mirror's publication order.
+		if task.ID != excludeID && lifecycle.Queued && !lifecycle.Paused && !task.localPauseIncomplete && !isTerminalStatus(lifecycle.Status) && s.engine.ReadyFor(task) && !task.mirroredStopCleanupOwed() {
 			return true
 		}
 	}
@@ -431,6 +449,14 @@ func (s *Server) reconcileConcurrencyLocked() []*Task {
 			lifecycle := task.lifecycleSnapshot()
 			if lifecycle.Queued || lifecycle.Paused || s.engine.IsPaused(task.ID) || s.engine.IsDeleting(task.ID) ||
 				isTerminalStatus(lifecycle.Status) || s.engine.ReadyFor(task) || s.engine.ActiveLLMCalls(task.ID) > 0 {
+				continue
+			}
+			// A mirrored stop published after the snapshot above is not
+			// this parking path's to queue or, on an enqueue error, to
+			// resume: its cleanup owns the barrier. The marker load is
+			// last, after the lifecycle and barrier reads, matching the
+			// mirror's publication order.
+			if task.mirroredStopCleanupOwed() {
 				continue
 			}
 			mode := s.resumeAdmissionMode(task)
@@ -507,10 +533,10 @@ func (s *Server) reconcileConcurrencyLocked() []*Task {
 		// slots; with another slot available, or limiting disabled, FIFO
 		// would dequeue it and lift the barrier without Engine cleanup,
 		// and the delayed cleanup would then discard its obligation over
-		// still-live predecessor work. Snapshot first, marker second, the
-		// same publication order occupiesConcurrencySlot relies on. The
-		// cleanup callback (or the scheduler tick after it) promotes the
-		// task once the obligation discharges.
+		// still-live predecessor work. Lifecycle and readiness snapshot
+		// first, marker last, the reverse of the mirror's publication
+		// order. The cleanup callback (or the scheduler tick after it)
+		// promotes the task once the obligation discharges.
 		if task.mirroredStopCleanupOwed() {
 			continue
 		}

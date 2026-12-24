@@ -96,12 +96,13 @@ type Task struct {
 	// Mirrored-stop cleanup ownership. When a pause, queue hold or terminal
 	// state is mirrored from the persisted row, installMirroredStopCleanup
 	// stores a fresh ownership token in mirroredStopCleanupPending before
-	// the lifecycle commit publishes the stop, so no scheduler reader can
-	// observe the stopped lifecycle (slot free, FIFO candidate) without
-	// also observing the pending cleanup. The token is cleared only by a
-	// path that discharges or supersedes the cleanup itself: the delayed
-	// cleanup callback carrying the token, operator Pause, or an admission
-	// that ran Engine cleanup before starting the successor. It is
+	// the engine barrier and the lifecycle commit publish the stop, so no
+	// scheduler reader can observe either stop signal (slot free, FIFO
+	// candidate) without the token store having happened. The token is
+	// cleared only by a path that discharges or supersedes the cleanup
+	// itself: the delayed cleanup callback carrying the token, operator
+	// Pause, or an admission that ran Engine cleanup before starting the
+	// successor. It is
 	// deliberately not the lifecycle generation: a name or pin update
 	// commits a generation but discharges nothing and starts no successor,
 	// so it must not scope the pending cleanup out, and a callback whose
@@ -166,9 +167,10 @@ func (t *Task) installMirroredStopCleanup() uint64 {
 }
 
 // mirroredStopCleanupOwed reports whether a mirrored-stop cleanup is still
-// pending. Readers must snapshot the lifecycle first and load this second:
-// the mirror stores the token before committing the stopped lifecycle, so
-// a snapshot that already shows the stop guarantees the token is visible.
+// pending. Readers must snapshot the lifecycle and the engine barrier
+// first and load this last: the mirror stores the token before installing
+// the barrier and committing the stopped lifecycle, so a snapshot that
+// already shows either stop signal guarantees the token store happened.
 func (t *Task) mirroredStopCleanupOwed() bool {
 	return t.mirroredStopCleanupPending.Load() != 0
 }
