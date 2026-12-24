@@ -38,18 +38,29 @@ See the [Landlock guide](LANDLOCK.md) for the worker filesystem policy and its s
 4. **`artex-egress-<id>` (`artex-egress-proxy:local`)**: Attached to
    `artex-task-<id>` and `egress-net`. Enforces the task's domain suffix and CIDR
    allowlists (deny by default, blocking RFC1918, loopback, link-local, metadata
-   endpoints `169.254.169.254`, `fd00:ec2::254`, `168.63.129.16`, `100.100.100.200`,
+   endpoints `169.254.169.254`, `fd00:ec2::254`, `168.63.129.16`, `100.100.100.200`, `192.0.0.192`,
    and non-public/special-use IPv6 outside global unicast `2000::/3` unless explicitly in `ARTEX_SCOPE_CIDRS`) on both HTTP/HTTPS CONNECT
    (`:3128`) and SOCKS5 (`:1080`) with DNS pinning (no rebinding window).
    No scope opens loopback, the unspecified addresses, link-local
    (`169.254.0.0/16`, `fe80::/10`), `168.63.129.16`, `100.100.100.200`,
-   `fd00:ec2::254`, `fd20:ce::254`, the subnets of `egress-net` (every task's
+   `192.0.0.192`, `fd00:ec2::/32`, `fd20:ce::254`, `fd00:c1::a9fe:a9fe`, `fd00:42::42`,
+   `fd00:a9fe:a9fe::1`, `fd00:100::100:200`, the subnets of `egress-net` (every task's
    proxy is on it), of `capture-net` (the panel is on it) and of the task
    network, the gateway of every bridge network
    (an address of the Docker host), or the NAT64 forms of the denied IPv4
    ranges: the runner reads the networks when it creates the proxy and passes
    the list as `ARTEX_NEVER_CIDRS`. The host's other addresses (LAN, public)
    stay reachable when a scope covers them.
+   A name in scope that resolves to an address of the host the policy runs on is
+   refused, a public address included, because a service bound to `0.0.0.0`
+   answers there. Only a scope CIDR that covers the address opens it. The
+   addresses are read from the interfaces every 30 seconds; the proxy container
+   sees its own interfaces, not those of the Docker host.
+   The proxy relays at most 1024 tunnels at a time, HTTP CONNECT and SOCKS5
+   together. One more gets a 503 (SOCKS5 reply 1) and the log decision
+   `proxy_busy`; nothing is sent to the target. A tunnel that moves no byte for
+   15 minutes is closed. `TRACE` and `TRACK` get a 405, here and on the
+   recording proxy; `RawHTTP` still sends them.
    Management overlay ranges `100.64.0.0/10` and `fd7a:115c:a1e0::/48`
    (including mapped/NAT64/6to4 forms) are also denied regardless of scope,
    including by panel tools using `EgressPolicy`. LLM/notification endpoint
@@ -307,6 +318,11 @@ Cleanup uses the captured container ID, so a delayed completion cannot remove a
 replacement worker or another task's worker. Failed removal returns an error and
 keeps the worker tracked for retry. Deleting a task removes its worker before its
 proxy and network, including when no application processes remain in the worker.
+
+When Docker has no free address range for a new task network, the Docker runner
+removes the networks of its tasks that no container, running or stopped, is
+attached to and tries once more. The task's next command creates its network
+again.
 
 Run the unit and simulated Engine tests with `go test -race ./sandbox`. On a
 dedicated Docker host with the sandbox images built, enable the detached-child

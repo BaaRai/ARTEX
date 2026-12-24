@@ -477,7 +477,9 @@ func abortConn(conn net.Conn) {
 
 // DoRawHTTP sends one raw HTTP/1.1 request over a connection opened with dial
 // and returns the raw response bytes with status and headers parsed without
-// normalizing them.
+// normalizing them. The write side stays open while it reads: servers such as
+// nginx and Go's net/http take a half-close as the client leaving and drop the
+// request.
 func DoRawHTTP(ctx context.Context, req RawHTTPRequest, dial DialContext) (RawHTTPResult, error) {
 	head, body, ti, err := req.BuildRequest()
 	if err != nil {
@@ -521,7 +523,6 @@ func DoRawHTTP(ctx context.Context, req RawHTTPRequest, dial DialContext) (RawHT
 		}
 		return res, werr
 	}
-	closeWrite(conn)
 	res, err := readRawResponse(conn, requestMethodForWire(req, head))
 	res.RequestHead = append([]byte(nil), head...)
 	res.RequestBody = append([]byte(nil), body...)
@@ -750,17 +751,6 @@ func writeAllCount(conn net.Conn, data []byte) (int, error) {
 func writeAll(conn net.Conn, data []byte) error {
 	_, err := writeAllCount(conn, data)
 	return err
-}
-
-func closeWrite(conn net.Conn) {
-	if _, isTLS := conn.(*tls.Conn); isTLS {
-		// A TLS close_notify is not an HTTP half-close; ordinary HTTPS
-		// servers frame the response with Content-Length/chunked/Connection.
-		return
-	}
-	if cw, ok := conn.(interface{ CloseWrite() error }); ok {
-		_ = cw.CloseWrite()
-	}
 }
 
 type bodyFramingKind int
