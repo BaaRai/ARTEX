@@ -249,6 +249,15 @@ func (s *Store) TrafficExistsForTask(ctx context.Context, taskID int64, trafficI
 	return s.Traffic.ExchangeExistsForTask(ctx, taskID, trafficID)
 }
 
+// FindingExchange reads a complete exchange of the task from the live capture,
+// for the check of a report against the traffic it cites.
+func (s *Store) FindingExchange(ctx context.Context, taskID int64, trafficID string) (traffic.AccessExchange, error) {
+	if s == nil || s.Traffic == nil {
+		return traffic.AccessExchange{}, errors.New("evidence store unavailable")
+	}
+	return s.Traffic.AccessExchange(ctx, taskID, trafficID)
+}
+
 func (s *Store) Record(ctx context.Context, in db.RecordFindingInput, refs []db.TrafficRef) (out *db.RecordedFinding, err error) {
 	err = s.DB.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
 		if err := db.LockTaskEvidenceTx(tx, in.TaskID); err != nil {
@@ -401,26 +410,43 @@ func (s *Store) copySnapshots(snapshots []db.TrafficEvidenceSnapshot, dest strin
 				if err != nil {
 					return err
 				}
-				if err = os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
-					return err
-				}
-				out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
-				if os.IsExist(err) {
+				if _, err = os.Stat(target); err == nil {
 					return verifyFile(target, hash, length)
-				}
-				if err != nil {
+				} else if !os.IsNotExist(err) {
 					return err
 				}
-				_, copyErr := io.Copy(out, f)
-				syncErr := out.Sync()
-				closeErr := out.Close()
-				return errors.Join(copyErr, syncErr, closeErr)
+				return copySnapshotBody(f, target, length)
 			}(); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+func copySnapshotBody(r io.Reader, target string, length int64) error {
+	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+		return err
+	}
+	out, err := os.CreateTemp(filepath.Dir(target), ".copy-*")
+	if err != nil {
+		return err
+	}
+	defer func() { out.Close(); os.Remove(out.Name()) }()
+	n, err := io.Copy(out, r)
+	if err != nil {
+		return err
+	}
+	if n != length {
+		return fmt.Errorf("incomplete snapshot copy: expected %d bytes, copied %d bytes", length, n)
+	}
+	if err = out.Sync(); err != nil {
+		return err
+	}
+	if err = out.Close(); err != nil {
+		return err
+	}
+	return os.Rename(out.Name(), target)
 }
 
 func (s *Store) InstallSnapshots(ctx context.Context, snapshots []db.TrafficEvidenceSnapshot, source string) error {

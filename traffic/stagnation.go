@@ -50,9 +50,11 @@ func StagnationThreshold(base, tier int) int {
 	return base * tier * (tier + 1) / 2
 }
 
-// EndpointKey names one observed endpoint of one task.
+// EndpointKey names one endpoint as one intent of a task observes it. IntentID is
+// 0 for the samples that no intent could be found for; they share one streak.
 type EndpointKey struct {
 	TaskID   string
+	IntentID int64
 	Host     string
 	Method   string
 	Template string
@@ -68,6 +70,7 @@ type Signature struct {
 // StagnationSample is one captured response handed to a tracker.
 type StagnationSample struct {
 	TaskID        string
+	IntentID      int64
 	Host          string
 	Method        string
 	Template      string
@@ -78,6 +81,7 @@ type StagnationSample struct {
 	ContentType   string
 	Body          []byte
 	BodyTruncated bool
+	DurationMS    int64
 }
 
 // ValueDelta records scalar/type/length changes between two 200 responses
@@ -116,11 +120,13 @@ type stagnationEndpoint struct {
 	lastContentType   string
 	lastBodyTruncated bool
 	lastExchangeID    string
+	durations         []int64 // newest last
 }
 
 // StagnationTracker counts consecutive responses without a new
-// (status_class, skeleton, header_fp) per (task, host, method, template), with
-// oracle protection for changing 200 scalar fields.
+// (status_class, skeleton, header_fp) per (task, intent, host, method, template),
+// with oracle protection for changing 200 scalar fields and for answers whose
+// delay alternates between two speeds.
 type StagnationTracker struct {
 	mu        sync.Mutex
 	base      int
@@ -149,6 +155,22 @@ func (t *StagnationTracker) EventCurrent(ev StagnationEvent) bool {
 	return ep != nil && ep.hasCurrent && ep.gen == ev.gen && ep.current == ev.Signature && ep.level > 0 && ep.streak >= ev.Tier
 }
 
+// ForgetIntent drops the streaks of one intent of a task (0 for the samples
+// without one). A warning still queued for them is no longer current.
+func (t *StagnationTracker) ForgetIntent(taskID string, intentID int64) {
+	if t == nil {
+		return
+	}
+	taskID = strings.TrimSpace(taskID)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for key := range t.endpoints {
+		if key.TaskID == taskID && key.IntentID == intentID {
+			delete(t.endpoints, key)
+		}
+	}
+}
+
 // Observe records one response and returns its stagnation event.
 func (t *StagnationTracker) Observe(s StagnationSample) StagnationEvent {
 	if t == nil {
@@ -159,6 +181,7 @@ func (t *StagnationTracker) Observe(s StagnationSample) StagnationEvent {
 	}
 	key := EndpointKey{
 		TaskID:   strings.TrimSpace(s.TaskID),
+		IntentID: s.IntentID,
 		Host:     strings.ToLower(strings.TrimSpace(s.Host)),
 		Method:   strings.ToUpper(strings.TrimSpace(s.Method)),
 		Template: strings.TrimSpace(s.Template),
@@ -189,6 +212,7 @@ func (t *StagnationTracker) Observe(s StagnationSample) StagnationEvent {
 		ep = &stagnationEndpoint{}
 		t.endpoints[key] = ep
 	}
+	ep.durations = appendBoundedDuration(ep.durations, s.DurationMS, bashPreemptDurationKeep)
 	if !ep.hasCurrent || sig != ep.current {
 		t.nextGen++
 		ep.gen = t.nextGen
@@ -245,6 +269,17 @@ func (t *StagnationTracker) Observe(s StagnationSample) StagnationEvent {
 	ep.lastContentType = s.ContentType
 	ep.lastBodyTruncated = s.BodyTruncated
 	ep.lastExchangeID = s.ExchangeID
+	if ep.streak >= StagnationThreshold(t.base, ep.level+1) {
+		// Before a warning: the delay of a time-based extraction is its answer, so
+		// only the answers since it last changed speed are identical.
+		if run, oracle := latencyRun(ep.durations); oracle && run < ep.streak {
+			t.nextGen++
+			ep.gen = t.nextGen
+			ep.streak = run
+			ep.level = 0
+			ev.OracleChanged = true
+		}
+	}
 	ev.Consecutive = ep.streak
 	ev.gen = ep.gen
 	advanceStagnationTier(ep, &ev, t.base)
