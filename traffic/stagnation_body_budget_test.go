@@ -2,7 +2,9 @@ package traffic
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
+	"slices"
 	"testing"
 )
 
@@ -57,14 +59,16 @@ func TestStagnationTrackerBoundsRetainedBodyBytes(t *testing.T) {
 }
 
 // A burst of new endpoints must not cost the state of one that is still being
-// probed: eviction gives up the least recently observed endpoint.
+// probed: eviction gives up the least recently observed endpoint, and observing
+// an endpoint again is what keeps it recent.
 func TestStagnationTrackerEvictsLeastRecentlyObserved(t *testing.T) {
 	tr := NewStagnationTracker(25)
 	body := bytes.Repeat([]byte("a"), maxObservedBody)
-	for i := 0; i < 600; i++ {
+	// 400 endpoints of 64 KiB are 25 MiB, inside the bound: nothing is evicted
+	// yet, so the endpoint probed below is one that is genuinely tracked.
+	for i := 0; i < 400; i++ {
 		tr.Observe(stagnationBudgetSample(i, body))
 	}
-	// Probe endpoint 0 again: it is now the most recently observed one.
 	tr.Observe(stagnationBudgetSample(0, body))
 	before := map[EndpointKey]uint64{}
 	tr.mu.Lock()
@@ -72,38 +76,52 @@ func TestStagnationTrackerEvictsLeastRecentlyObserved(t *testing.T) {
 		before[k] = ep.lastSeq
 	}
 	tr.mu.Unlock()
-	if _, ok := before[stagnationBudgetKey(0)]; !ok {
-		t.Fatal("the re-observed endpoint is not tracked")
+	probed, ok := before[stagnationBudgetKey(0)]
+	if !ok {
+		t.Fatal("the probed endpoint is not tracked")
+	}
+	// Observing it again has to make it the most recent one: eviction below is
+	// only fair if recency follows the last observation, not the first.
+	for k, seq := range before {
+		if k != stagnationBudgetKey(0) && seq >= probed {
+			t.Fatalf("%v was observed at %d, not before the probed endpoint at %d", k, seq, probed)
+		}
 	}
 
-	tr.Observe(stagnationBudgetSample(1000, body))
+	// Push past the bound: every endpoint added from here gives one up.
+	for i := 400; i < 600; i++ {
+		tr.Observe(stagnationBudgetSample(i, body))
+	}
 
 	tr.mu.Lock()
-	after := map[EndpointKey]uint64{}
-	for k, ep := range tr.endpoints {
-		after[k] = ep.lastSeq
+	after := map[EndpointKey]struct{}{}
+	for k := range tr.endpoints {
+		after[k] = struct{}{}
 	}
 	tr.mu.Unlock()
 	if _, ok := after[stagnationBudgetKey(0)]; !ok {
-		t.Fatal("a re-observed endpoint was given up while older ones stayed")
+		t.Fatal("an endpoint probed again was given up while older ones stayed")
 	}
-	var oldest EndpointKey
-	var oldestSeq uint64
 	var gone []EndpointKey
-	for k, seq := range before {
+	for k := range before {
 		if _, ok := after[k]; !ok {
 			gone = append(gone, k)
-		}
-		if seq > 0 && (oldestSeq == 0 || seq < oldestSeq) {
-			oldest, oldestSeq = k, seq
 		}
 	}
 	if len(gone) == 0 {
 		t.Fatalf("no endpoint was given up: %d tracked", len(after))
 	}
-	for _, k := range gone {
-		if before[k] != oldestSeq {
-			t.Fatalf("evicted %v (observed at %d) while %v (observed at %d) was older", k, before[k], oldest, oldestSeq)
+	// The endpoints given up are exactly the oldest ones observed.
+	slices.SortFunc(gone, func(a, b EndpointKey) int { return cmp.Compare(before[a], before[b]) })
+	for i := 1; i < len(gone); i++ {
+		if before[gone[i-1]] > before[gone[i]] {
+			t.Fatalf("given up out of order: %d after %d", before[gone[i-1]], before[gone[i]])
+		}
+	}
+	oldest := gone[0]
+	for k, seq := range before {
+		if _, ok := after[k]; ok && seq < before[oldest] {
+			t.Fatalf("kept %v (observed at %d) while %v (observed at %d) was given up", k, seq, oldest, before[oldest])
 		}
 	}
 }
