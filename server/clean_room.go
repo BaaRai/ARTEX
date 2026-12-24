@@ -37,12 +37,13 @@ import (
 // for the session: the report call returns at once and the task goes on.
 
 const (
-	cleanRoomRunsPerEvidence = 2                // one run, and one more when the first was cut short
-	cleanRoomRunsPerFinding  = 5                // over all versions of the evidence
-	cleanRoomMaxDuration     = 30 * time.Minute // of one session, whatever the agent's own limit
-	cleanRoomExchanges       = 3                // proof exchanges shown to the session
-	cleanRoomHeadBytes       = 8 << 10
-	cleanRoomBodyBytes       = 16 << 10
+	cleanRoomRunsPerEvidence       = 2                // one run, and one more when the first was cut short
+	cleanRoomRunsPerFinding        = 5                // over all versions of the evidence
+	cleanRoomMaxDuration           = 30 * time.Minute // of one session, whatever the agent's own limit
+	cleanRoomExchanges             = 3                // proof exchanges shown to the session
+	cleanRoomHeadBytes             = 8 << 10
+	cleanRoomBodyBytes             = 16 << 10
+	reportVerificationWriteTimeout = 10 * time.Second
 
 	cleanRoomHeldNote = "\nThe quotes passed the check against the bound traffic. Before a high or critical finding becomes verified, a separate session has to reproduce its exchange; the note on the finding says how that stands. There is nothing to change in the quotes."
 )
@@ -112,7 +113,9 @@ func (s *Server) recordReportVerification(ctx context.Context, findingID int64, 
 			return db.VerificationUnverified, "held for a clean-room re-verification", record
 		}
 	}
-	res, err := s.m.pg.ApplyReportVerification(context.WithoutCancel(ctx), findingID, expectedVersion, status, poe, note, decide)
+	writeCtx, cancelWrite := context.WithTimeout(context.WithoutCancel(ctx), reportVerificationWriteTimeout)
+	res, err := s.m.pg.ApplyReportVerification(writeCtx, findingID, expectedVersion, status, poe, note, decide)
+	cancelWrite()
 	if err != nil {
 		return "", "", nil, err
 	}
@@ -155,7 +158,10 @@ func (s *Server) assessAndRecordReportVerification(ctx context.Context, findingI
 				continue
 			}
 			mismatchNote := "finding evidence changed repeatedly during verification assessment; save the report again to re-verify"
-			if _, recErr := s.m.pg.ApplyReportVerification(context.WithoutCancel(ctx), findingID, nil, db.VerificationUnverified, poe, mismatchNote, nil); recErr != nil {
+			writeCtx, cancelWrite := context.WithTimeout(context.WithoutCancel(ctx), reportVerificationWriteTimeout)
+			_, recErr := s.m.pg.ApplyReportVerification(writeCtx, findingID, nil, db.VerificationUnverified, poe, mismatchNote, nil)
+			cancelWrite()
+			if recErr != nil {
 				return "", "", nil, recErr
 			}
 			return db.VerificationUnverified, mismatchNote, nil, nil
