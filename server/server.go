@@ -3702,7 +3702,7 @@ func (s *Server) intents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	limit := findingPaginationParam(q.Get("limit"), 300, 500)
+	limit := min(atoiDefault(q.Get("limit"), 300), 500)
 	// No paging params → preserve the legacy bare-array response so existing callers
 	// (and the poll) keep working unchanged.
 	if q.Get("before") == "" && q.Get("page") == "" {
@@ -3714,6 +3714,9 @@ func (s *Server) intents(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, 200, taskNodeDTOs(in))
 		return
+	}
+	if limit <= 0 {
+		limit = 300
 	}
 	// Paged form: ?before=<id> (or ?page as a marker) → {items, has_more} so the
 	// worker session list can reach past the old fixed 300 boundary on scroll. It
