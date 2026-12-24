@@ -545,8 +545,11 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 		summ, _ := p["summary"].(string)
 		vc, _ := p["vulnclass"].(string)
 		host := extractFindingHost(p, summ)
-		addVuln(classifyFindingVulnClass(vc, summ), host, fd.ID)
-		if power := findingPowerOf(vc, summ); power != nil {
+		power := findingPowerOf(vc, summ)
+		if cls := classifyFindingVulnClass(vc, summ); !(cls == "xss" && power != nil && power.class == headlessRenderClass) {
+			addVuln(cls, host, fd.ID)
+		}
+		if power != nil {
 			classed = append(classed, classedNode{id: fd.ID, host: host, power: power})
 		}
 	}
