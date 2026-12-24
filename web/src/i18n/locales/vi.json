@@ -907,6 +907,7 @@
   "Enter a valid IP": "Nhập một IP hợp lệ",
   "Enter Brave API Key": "Nhập Brave API Key",
   "Enter Tavily API Key (tvly-…)": "Nhập Tavily API Key (tvly-…)",
+  "Enter it as KEY=VALUE": "Hãy nhập theo dạng KEY=VALUE",
   "Enter the password again": "Nhập lại mật khẩu",
   "Enter the test scope directly. Domains and IPs create or reuse global assets; CIDRs, ICP records, and keywords act as agent scope context.": "Nhập trực tiếp phạm vi kiểm thử. Tên miền và IP sẽ tạo mới hoặc dùng lại tài sản toàn cục; CIDR, bản ghi ICP và từ khóa đóng vai trò ngữ cảnh phạm vi cho agent.",
   "Enter to send, Shift+Enter for newline": "Enter để gửi, Shift+Enter để xuống dòng",

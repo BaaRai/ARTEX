@@ -907,6 +907,7 @@
   "Enter a valid IP": "Geçerli bir IP girin",
   "Enter Brave API Key": "Brave API Key girin",
   "Enter Tavily API Key (tvly-…)": "Tavily API Key girin (tvly-…)",
+  "Enter it as KEY=VALUE": "KEY=VALUE biçiminde girin",
   "Enter the password again": "Parolayı yeniden girin",
   "Enter the test scope directly. Domains and IPs create or reuse global assets; CIDRs, ICP records, and keywords act as agent scope context.": "Test kapsamını doğrudan girin. Alan adları ve IP'ler genel varlıklar oluşturur veya mevcut olanları yeniden kullanır; CIDR'ler, ICP kayıtları ve anahtar kelimeler ajan için kapsam bağlamı işlevi görür.",
   "Enter to send, Shift+Enter for newline": "Enter ile gönder, Shift+Enter ile yeni satır",
