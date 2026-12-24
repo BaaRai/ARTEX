@@ -1733,7 +1733,7 @@ func skillNameFromFrontmatter(md []byte) string {
 		Name string `yaml:"name"`
 	}
 	if err := yaml.Unmarshal([]byte(strings.Join(block, "\n")), &fm); err == nil {
-		return strings.TrimSpace(fm.Name)
+		return fm.Name // as the loader reads it: validSkillName rejects outer spaces
 	}
 	// Invalid YAML (an unquoted ": " in the description, say): take the name line.
 	for _, ln := range block {
