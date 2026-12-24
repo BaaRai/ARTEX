@@ -651,8 +651,8 @@ func TestProbesRecheckSafetyAfterMutation(t *testing.T) {
 			name: "batch path to logout even with allow_mutations",
 			tool: set.batchProbeTool(),
 			in: map[string]any{
-				"request":         map[string]any{"url": s.srv.URL + "/items/7/view"},
-				"param":           "view", "in": "path",
+				"request": map[string]any{"url": s.srv.URL + "/items/7/view"},
+				"param":   "view", "in": "path",
 				"allow_mutations": true,
 				"probes":          []any{map[string]any{"value": "logout"}},
 			},
@@ -716,8 +716,8 @@ func TestProbesRecheckSafetyAfterMutation(t *testing.T) {
 			name: "verify_timing method override header",
 			tool: set.verifyTimingTool(),
 			in: map[string]any{
-				"request":         map[string]any{"url": s.srv.URL + "/sleep?v=1"},
-				"param":           "X-HTTP-Method-Override", "in": "header",
+				"request": map[string]any{"url": s.srv.URL + "/sleep?v=1"},
+				"param":   "X-HTTP-Method-Override", "in": "header",
 				"allow_mutations": true,
 				"payload":         "DELETE{delay}",
 			},
