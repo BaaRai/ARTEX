@@ -176,7 +176,11 @@ func (c *resolveCache) fly(r Resolver, host string, f *resolveFlight) {
 	c.mu.Lock()
 	delete(c.flights, host)
 	if f.err == nil {
-		c.pruneLocked()
+		if _, ok := c.entries[host]; !ok {
+			// Only a new name needs room. A refreshed answer replaces the one
+			// the cache already holds, so it must not cost another name its place.
+			c.pruneLocked()
+		}
 		c.entries[host] = f.res
 	}
 	c.mu.Unlock()
