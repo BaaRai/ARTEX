@@ -279,6 +279,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		provByProfile:  map[int64]*provEntry{},
 		taskAgents:     map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
 		loginLimit: newLoginLimiter(time.Now), pwdLimit: newLoginLimiter(time.Now)}
+	if m != nil && m.pg != nil && m.traffic != nil {
+		m.pg.SetDecoyTrafficChecker(m.traffic.SuspectedDecoys)
+	}
 	s.engine.SetActivityHook(func(taskID string) { s.clearPausedSandboxSeen(taskID) })
 	s.engine.SetMirroredStopHook(s.cleanupMirroredStop, s.currentChatTurn)
 	if m != nil && m.stagnation != nil {
