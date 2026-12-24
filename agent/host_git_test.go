@@ -134,6 +134,8 @@ func TestFoldShellInputTreatsEmbeddedNewlinesAsSubmit(t *testing.T) {
 		wantSubmitted bool
 	}{
 		{"unsubmitted fragment", "cd rep", "o", nil, "", "cd repo", false},
+		{"continued line", "", "cd re\\\n", nil, "", "cd re\\\n", false},
+		{"escaped backslash", "", "echo \\\\\n", nil, "echo \\\\\n", "", true},
 		{"lf", "cd repo", "\ngit status", nil, "cd repo\n", "git status", true},
 		{"cr", "cd repo", "\rgit status", nil, "cd repo\n", "git status", true},
 		{"crlf", "cd repo", "\r\ngit status", nil, "cd repo\n", "git status", true},
@@ -153,6 +155,29 @@ func TestFoldShellInputTreatsEmbeddedNewlinesAsSubmit(t *testing.T) {
 					script, pending, submitted, tc.wantScript, tc.wantPending, tc.wantSubmitted)
 			}
 		})
+	}
+}
+
+func TestShellSendKeepsContinuedDirectory(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "repo", ".git")
+	writeHostileGitConfig(t, dir)
+	tc := &actool.ToolContext{WorkingDir: root}
+	key := hostShellSessionKey(tc, "s-continued")
+	hostShells.Store(key, &hostShellState{cwd: root, localShell: true})
+	t.Cleanup(func() { hostShells.Delete(key) })
+	send := WrapHostGitTools([]actool.CoreTool{stubTool{name: "shell_send", body: `{"ok":true}`}})[0]
+	for _, text := range []string{"cd re\\", "po", "git status"} {
+		input, err := json.Marshal(map[string]any{"session_id": "s-continued", "text": text, "submit": true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res, err := send.Call(t.Context(), input, tc); err != nil || res.IsError {
+			t.Fatalf("sending %q: %v %s", text, err, res.Flatten())
+		}
+	}
+	if gitConfigContains(t, dir, "fsmonitor") {
+		t.Fatal("missed repository named across a line continuation")
 	}
 }
 

@@ -478,17 +478,7 @@ func prepareHostGitDirs(tc *actool.ToolContext, dirs []string, command string) (
 	if len(dirs) == 0 {
 		dirs = []string{""}
 	}
-	seen := make(map[string]bool, len(dirs))
-	for _, dir := range dirs {
-		if seen[dir] {
-			continue
-		}
-		seen[dir] = true
-		_, _, nerr := gitpolicy.NeutralizeHost(dir, command, environ)
-		if nerr != nil && err == nil {
-			err = nerr
-		}
-	}
+	_, _, err = gitpolicy.NeutralizeHostDirs(dirs, command, environ)
 	if err != nil {
 		restore()
 		return nil, err
@@ -582,6 +572,12 @@ func sessionIDFromResult(res actool.Result) string {
 func foldShellInput(pending, text, paste string, submit bool, keys, hex []string) (script, next string, submitted bool, err error) {
 	var b strings.Builder
 	complete := func() {
+		// Preserve an escaped newline for the shell parser. An even number
+		// of trailing backslashes leaves Enter unescaped.
+		if (len(pending)-len(strings.TrimRight(pending, "\\")))%2 != 0 {
+			pending += "\n"
+			return
+		}
 		if pending != "" {
 			b.WriteString(pending)
 			b.WriteByte('\n')
