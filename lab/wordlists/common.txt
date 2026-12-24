@@ -1,0 +1,8 @@
+admin
+private
+login
+api
+api/item
+index.html
+dashboard
+nope

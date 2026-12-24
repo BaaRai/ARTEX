@@ -52,6 +52,7 @@ jobs:
               - '.github/**'
             python:
               - '**/*.py'
+              - 'lab/**'
               - 'scripts/benchmark/**'
               - 'docs/examples/assessment-*.json'
               - '.github/**'
@@ -502,3 +503,22 @@ jobs:
       - run: python3 -m unittest discover -s scripts/benchmark -p 'test_*.py' -v
       - run: python3 -m unittest discover -s skills/api-recon/scripts -p 'test_*.py' -v
       - run: python3 -m unittest discover -s scripts/submission_review -p 'test_*.py' -v
+      - run: python3 -m pip install pytest ruff mypy
+      - run: make PY=python3 check-skills
+
+  skills-lab:
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.python == 'true') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - run: python3 -m pip install pytest
+      - run: make lab-e2e
+      - if: always()
+        run: make lab-down
+      - run: make lab-ad-e2e
+      - if: always()
+        run: make lab-down lab-ad-down
