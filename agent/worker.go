@@ -228,8 +228,8 @@ func workerDefaultTools(base string) []actool.CoreTool {
 	tools := defaultToolsExcept(base, "MultiEdit", "Glob")
 	for _, tool := range tools {
 		if file, ok := tool.(*confinedFileTool); ok && file.Name() == "Grep" {
-			// The SDK describes ripgrep. Keep its schema and let catalog edits win.
-			file.CoreTool = DecorateTool(file.CoreTool, "Search files. With multiline, use (?m) for line anchors.", nil)
+			// Keep the SDK schema and let catalog edits win.
+			file.CoreTool = DecorateTool(file.CoreTool, confinedGrepDescription, nil)
 		}
 	}
 	return tools
@@ -525,29 +525,24 @@ func cachePrefixEnabled() bool {
 // Apply the resource warning after tool resolution. Stored templates take
 // precedence over the seed, and upgrading must not replace user edits.
 func workerSearchNotice(body string, tools []actool.CoreTool) string {
-	const limits = "Restart at offset 0 on file/timestamp changes. Entry caps apply before glob/type filters. Narrow partial listings by directory or exact path. Bound shell pipelines."
-	const coverage = "Report incomplete coverage from skips or limits even without matches."
-	for _, tool := range tools {
-		if tool.Name() != "Grep" {
-			continue
-		}
-		var missing []string
-		for _, part := range []struct{ marker, text string }{
-			{"confined Grep tool", "Prefer the confined Grep tool over Bash grep/rg. Stay in the intent directory."},
-			{"head_limit/offset", "Page with head_limit/offset."},
-			{"only to a reported offset", "Advance only to a reported offset."},
-			{limits, limits}, {coverage, coverage},
-		} {
-			if !strings.Contains(body, part.marker) {
-				missing = append(missing, part.text)
-			}
-		}
-		if len(missing) > 0 {
-			return "\n\n" + strings.Join(missing, " ")
-		}
-		break
+	if !hasResolvedTool(tools, "Grep") {
+		return ""
 	}
-	return ""
+	const scope = "Grep reaches only the current working directory (your intent directory)"
+	prefer := "Prefer the confined Grep tool."
+	limits := "Restart at offset 0 on file/timestamp changes. Entry caps apply before glob/type filters. Narrow partial listings by directory or exact path."
+	if hasResolvedTool(tools, "Bash") {
+		prefer = "Prefer the confined Grep tool over Bash grep/rg."
+		limits += " Bound shell pipelines."
+	}
+	return missingSearchHints(body,
+		searchHint{"confined Grep tool", prefer},
+		searchHint{scope, scope + "."},
+		searchHint{text: `Use relative paths or "." here. The task root, other intent directories and spill files stored outside this directory are out of scope.`},
+		searchHint{"head_limit/offset", "Page with head_limit/offset."},
+		searchHint{"only to a reported offset", "Advance only to a reported offset."},
+		searchHint{text: limits},
+		searchHint{text: "Report incomplete coverage from skips or limits even without matches."})
 }
 
 // workerSystemParts splits workerSystem at the first per-intent volatile
