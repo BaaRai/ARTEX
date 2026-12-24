@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -115,5 +116,44 @@ func TestLoginGuardReclaimsAnIdleAccountAtTheCap(t *testing.T) {
 	g.mu.Unlock()
 	if !tracked {
 		t.Fatal("the new site's account was not created after a clean account was reclaimed")
+	}
+}
+
+// A login nobody answered is under way only until loginPendingMax, the window
+// judge() already gives it. A task pinned by an abandoned login would keep the
+// guard from dropping it, and the task map would grow past loginMaxTasks.
+func TestLoginGuardTaskMapHoldsItsBound(t *testing.T) {
+	base := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	var at time.Time
+	g := &loginGuard{
+		stored: func(int64) ([]TaskLogin, error) {
+			return []TaskLogin{{Username: "ops", Password: "pw", Predefined: true}}, nil
+		},
+		now:   func() time.Time { return at },
+		tasks: map[string]*loginTask{},
+	}
+	at = base
+	for i := 1; i <= loginMaxTasks; i++ {
+		task := strconv.Itoa(i)
+		if g.task(task) == nil {
+			t.Fatalf("task %s was not loaded", task)
+		}
+		// One login sent and never answered pins the task in hasPending.
+		a := capAttempt("held.example")
+		a.taskID = task
+		if why := g.admit(context.Background(), a); why != "" {
+			t.Fatalf("task %s: %q", task, why)
+		}
+	}
+	// Well past loginPendingMax: nothing is under way any more.
+	at = base.Add(2 * loginPendingMax)
+	if g.task(strconv.Itoa(loginMaxTasks+1)) == nil {
+		t.Fatal("the task past the bound was not loaded")
+	}
+	g.mu.Lock()
+	n := len(g.tasks)
+	g.mu.Unlock()
+	if n > loginMaxTasks {
+		t.Fatalf("the guard tracks %d tasks, over its own bound of %d", n, loginMaxTasks)
 	}
 }

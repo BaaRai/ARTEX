@@ -133,10 +133,16 @@ func (g *loginGuard) task(taskID string) *loginTask {
 	return t
 }
 
-func (t *loginTask) hasPending() bool {
+// hasPending reports whether a login of this task is still under way. A login
+// nobody answered is under way only until loginPendingMax, the same window
+// judge() gives it: an abandoned one would otherwise pin the task forever and
+// take the task bound with it.
+func (t *loginTask) hasPending(now time.Time) bool {
 	for _, acc := range t.accounts {
-		if len(acc.pending) > 0 {
-			return true
+		for _, sent := range acc.pending {
+			if sent.IsZero() || now.Sub(sent) < loginPendingMax {
+				return true
+			}
 		}
 	}
 	return false
@@ -146,9 +152,10 @@ func (g *loginGuard) dropOldestTask() {
 	if len(g.tasks) < loginMaxTasks {
 		return
 	}
+	now := g.now()
 	oldest := ""
 	for id, t := range g.tasks {
-		if t.hasPending() {
+		if t.hasPending(now) {
 			continue
 		}
 		if oldest == "" || t.used.Before(g.tasks[oldest].used) {
