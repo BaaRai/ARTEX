@@ -818,7 +818,7 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 		if err != nil {
 			return err
 		}
-		prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, profName, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled).WithFormat(cfg.Format)
+		prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, profName, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled).WithFormat(cfg.Format).WithContextWindowK(cfg.ContextWindowK)
 		prov = bindSideProvider(prov, cfg, 0, profName)
 		direct = prov
 	}
@@ -1024,7 +1024,7 @@ func (s *Server) prepareProfileProvider(p *db.LLMProfile, cfg agent.Config) *pro
 		log.Printf("[engine] build provider for LLM profile %d failed: %v", p.ID, err)
 		return nil
 	}
-	prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, p.Name, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled).WithFormat(cfg.Format)
+	prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, p.Name, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled).WithFormat(cfg.Format).WithContextWindowK(cfg.ContextWindowK)
 	prov = bindSideProvider(prov, cfg, p.ID, p.Name)
 	return &provEntry{name: p.Name, prov: prov, cfg: cfg}
 }
