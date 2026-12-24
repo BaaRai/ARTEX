@@ -262,6 +262,14 @@ const del = <T>(p: string, body?: unknown) =>
 const arr = <T>(x: T[] | null | undefined): T[] => x ?? [];
 const tq = (task?: string, sep: "?" | "&" = "?") => (task ? `${sep}task=${encodeURIComponent(task)}` : "");
 
+export type ChatGPTSubscriptionStatus = {
+  connected: boolean;
+  sharing: boolean;
+  email?: string;
+  plan?: string;
+  model?: string;
+};
+
 // findingFilterParams serializes the findings page filters into a query string. List /
 // groups / asset tree / export all share this one copy; add new filters only here (the backend parses only this one too).
 function findingFilterParams(q: Omit<FindingQuery, "page" | "pageSize">): URLSearchParams {
@@ -1459,6 +1467,11 @@ export const api = {
       request_timeout_seconds,
     }),
   llmProfiles: () => get<{ profiles: LLMProfile[] }>("/llm/profiles").then((r) => arr(r.profiles)),
+  chatGPTSubscriptionStatus: () => get<ChatGPTSubscriptionStatus>("/llm/chatgpt/status"),
+  chatGPTSubscriptionModels: () =>
+    get<{ models: Array<{ slug: string; display_name: string }> }>("/llm/chatgpt/models"),
+  startChatGPTSubscription: () => post<{ url: string }>("/llm/chatgpt/connect/start"),
+  disconnectChatGPTSubscription: () => post<{ ok: boolean }>("/llm/chatgpt/disconnect"),
   saveLLMProfile: (p: {
     id?: number; // omit/0 = create; set = update that profile
     name: string;
