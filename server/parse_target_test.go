@@ -271,6 +271,7 @@ func TestTargetCandidatesURLSpellings(t *testing.T) {
 		"Test http://[fe80::1%25eth0]/a or https://app.example.com/x": "https://app.example.com/x",
 		"Test http://[fe80::1%25eth0]/a":                              "http://[fe80::1%25eth0]/a",
 		"Test https://app.example.com/?a[0][1]=x":                     "https://app.example.com/?a[0][1]=x",
+		"Do not test https://app.example.com/admin":                   "", // the host stays, the page is not fetched
 	} {
 		if c := targetCandidates(text, nil, false); len(c) == 0 || c[0].url != want {
 			t.Errorf("targetCandidates(%q) = %+v, want %s first", text, c, want)

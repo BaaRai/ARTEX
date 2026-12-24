@@ -2817,6 +2817,9 @@ func targetCandidates(text string, appScopes map[string]bool, androidTask bool) 
 		if skip(m, c) {
 			continue
 		}
+		if m.listed { // only this page is excluded: not a URL to fetch
+			c.url = ""
+		}
 		firstURL = min(firstURL, loc[0])
 		switch {
 		case strings.Contains(c.host, "%"): // an IPv6 zone: only this machine reaches it
