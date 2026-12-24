@@ -893,7 +893,7 @@ func isWritebackTool(name string) bool {
 // and coordination tools are never blocked so workers can always persist
 // conclusions or inspect traffic. Stagnation warnings also exempt the file tools,
 // which send no request, and compiled protocol/concurrency tools (RaceHTTP,
-// AuthMatrix, oob_probe, and RawHTTP desync_probe / waf_differential) because switching to
+// AuthMatrix, verify_sqli, verify_timing, oob_probe, and RawHTTP desync_probe / waf_differential) because switching to
 // them is itself an angle pivot. An exempted call leaves the warning queued.
 func warningAppliesToTool(msg, name string, input []byte) bool {
 	if isWritebackTool(name) {
@@ -911,7 +911,7 @@ func warningAppliesToTool(msg, name string, input []byte) bool {
 		return true
 	}
 	switch name {
-	case "RaceHTTP", "AuthMatrix", "oob_probe", "Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep":
+	case "RaceHTTP", "AuthMatrix", "verify_sqli", "verify_timing", "oob_probe", "Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep":
 		return false
 	case "RawHTTP":
 		if rawHTTPUsesStructuredCompiler(input) {
