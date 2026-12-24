@@ -2116,7 +2116,8 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			if decoyDoubt != "" {
 				res["decoy_check"] = decoyDoubt
 			}
-			t.bindDuplicateTraffic(ctx, res, dup.FindingID, input.IntentID, a.Summary, refs, impact.doubt, decoyDoubt)
+			bound := t.improveDuplicate(ctx, res, dup.FindingID, a.Evidence, refs, impact.doubt+decoyDoubt)
+			t.bindDuplicateTrafficWithBound(ctx, res, dup.FindingID, input.IntentID, a.Summary, refs, impact.doubt, decoyDoubt, bound)
 			raw, _ := json.Marshal(res)
 			return actool.Text(fmt.Sprintf("finding matched existing finding_id %d (node %d, fingerprint %s) — not registered again\n%s", dup.FindingID, dup.NodeID, dup.Fingerprint, raw)), nil
 		} else if ans, ok := t.triageDuplicate(ctx, input); ok && triageDuplicateHit(ans) {
@@ -2139,7 +2140,8 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			if decoyDoubt != "" {
 				res["decoy_check"] = decoyDoubt
 			}
-			t.bindDuplicateTraffic(ctx, res, ans.DuplicateOf, input.IntentID, a.Summary, refs, impact.doubt, decoyDoubt)
+			bound := t.improveDuplicate(ctx, res, ans.DuplicateOf, a.Evidence, refs, impact.doubt+decoyDoubt)
+			t.bindDuplicateTrafficWithBound(ctx, res, ans.DuplicateOf, input.IntentID, a.Summary, refs, impact.doubt, decoyDoubt, bound)
 			raw, _ := json.Marshal(res)
 			return actool.Text(fmt.Sprintf("finding matched to existing finding_id %d (node %d, triage confidence %.2f) — not registered again\n%s", ans.DuplicateOf, ans.DuplicateOfNode, ans.Confidence, raw)), nil
 		}
@@ -2208,20 +2210,28 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 // The recorder refuses a finding of another task, and an exchange that is not
 // this task's: res then carries the reason and the report stays a duplicate.
 func (t *ToolSet) bindDuplicateTraffic(ctx context.Context, res map[string]any, findingID, intentID int64, summary string, refs []db.TrafficRef, impactDoubt, decoyDoubt string) {
+	t.bindDuplicateTrafficWithBound(ctx, res, findingID, intentID, summary, refs, impactDoubt, decoyDoubt, nil)
+}
+
+func (t *ToolSet) bindDuplicateTrafficWithBound(ctx context.Context, res map[string]any, findingID, intentID int64, summary string, refs []db.TrafficRef, impactDoubt, decoyDoubt string, bound *db.FindingTraffic) {
 	if len(refs) == 0 {
 		return
 	}
-	binder, ok := t.findingRecorder.(DuplicateTrafficBinder)
-	if !ok {
-		res["traffic_refs_status"] = "not_bound"
-		res["traffic_refs_note"] = "The traffic_refs of this report were not added to the existing finding: no traffic evidence store is available."
-		return
-	}
-	list, err := binder.BindForTask(ctx, t.taskID, findingID, refs)
-	if err != nil {
-		res["traffic_refs_status"] = "not_bound"
-		res["traffic_refs_note"] = "The traffic_refs of this report were not added to the existing finding: " + err.Error()
-		return
+	list := bound
+	if list == nil {
+		binder, ok := t.findingRecorder.(DuplicateTrafficBinder)
+		if !ok {
+			res["traffic_refs_status"] = "not_bound"
+			res["traffic_refs_note"] = "The traffic_refs of this report were not added to the existing finding: no traffic evidence store is available."
+			return
+		}
+		var err error
+		list, err = binder.BindForTask(ctx, t.taskID, findingID, refs)
+		if err != nil {
+			res["traffic_refs_status"] = "not_bound"
+			res["traffic_refs_note"] = "The traffic_refs of this report were not added to the existing finding: " + err.Error()
+			return
+		}
 	}
 	res["traffic_refs_status"] = "bound_to_existing_finding"
 	res["existing_finding_bound_traffic"] = len(list.Bindings)
