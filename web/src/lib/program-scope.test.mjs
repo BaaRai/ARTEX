@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   cleanProgramScopeLine,
+  EMPTY_PROGRAM_SCOPE_PREVIEW,
   programScopeDraft,
   programScopeHeading,
   programScopeLineCount,
@@ -73,4 +74,11 @@ test("the summary counts what the preview holds", () => {
     }),
     { inScope: 3, outOfScope: 1, issues: 1, warnings: 0 },
   );
+});
+
+test("a missing or empty preview summarises as zeros", () => {
+  const zeros = { inScope: 0, outOfScope: 0, issues: 0, warnings: 0 };
+  // http() hands back undefined for a 204 or an empty body.
+  assert.deepEqual(programScopeSummary(undefined), zeros);
+  assert.deepEqual(programScopeSummary(EMPTY_PROGRAM_SCOPE_PREVIEW), zeros);
 });

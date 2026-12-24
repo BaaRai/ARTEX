@@ -157,7 +157,16 @@ export function programScopeDraft(mode: ProgramScopeMode, value: { text: string;
 
 // programScopeSummary is the one-line description of a preview shown next to
 // the box, so the operator does not have to count rows.
-export function programScopeSummary(preview: ProgramScopePreview): { inScope: number; outOfScope: number; issues: number; warnings: number } {
+export function programScopeSummary(preview: ProgramScopePreview | undefined): {
+  inScope: number;
+  outOfScope: number;
+  issues: number;
+  warnings: number;
+} {
+  // A missing preview is the empty one: the box is drawn before the first
+  // answer arrives, and an endpoint that answers 204 must not take the form
+  // down with it.
+  if (!preview) return { inScope: 0, outOfScope: 0, issues: 0, warnings: 0 };
   return {
     inScope: preview.in_scope_count,
     outOfScope: preview.out_scope_count,

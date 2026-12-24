@@ -83,7 +83,9 @@ export function ProgramScopeEditor({
       })
         .then((result) => {
           if (cancelled) return;
-          setPreview(result);
+          // http() gives back undefined for a 204 or an empty body; a preview
+          // that says nothing is an empty preview, not a crash.
+          setPreview(result ?? EMPTY_PROGRAM_SCOPE_PREVIEW);
           setPreviewError("");
         })
         .catch((err: unknown) => {
@@ -102,7 +104,7 @@ export function ProgramScopeEditor({
     const query = companyID && companyID > 0 ? `?company=${companyID}` : "";
     http<{ programs: SavedProgram[] }>(`/api/program-scopes${query}`)
       .then((result) => {
-        if (!cancelled) setPrograms(result.programs ?? []);
+        if (!cancelled) setPrograms(result?.programs ?? []);
       })
       .catch(() => {
         if (!cancelled) setPrograms([]);
@@ -161,7 +163,7 @@ export function ProgramScopeEditor({
       <div className="flex flex-wrap items-center gap-2">
         <NativeSelect
           size="sm"
-          className="w-[150px]"
+          className="w-64"
           value={value.mode}
           disabled={disabled}
           onChange={(e) => patch({ mode: e.target.value as ProgramScopeMode })}
