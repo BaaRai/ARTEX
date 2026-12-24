@@ -35,8 +35,17 @@ func TestAdmissionRejectsTrapCommittedAfterTerminalSnapshot(t *testing.T) {
 	if _, _, err := m.pg.RecordTaskTrapAndStop(taskID, strings.Repeat("a", 64), "", "late report", "worker", nil); err != nil {
 		t.Fatal(err)
 	}
+	// A rejected revival must release its transaction before diagnosing the pause.
+	m.pg.SetMaxOpenConns(1)
+	epochKey := "coverage.epochs." + task.ID
+	if err := m.pg.SetSetting(epochKey, "{}"); err != nil {
+		t.Fatal(err)
+	}
 	if err := m.ApplyTaskAdmission(task.ID, "done", "running", false, "resume", false, false, false); err == nil {
 		t.Fatal("admission committed running over a pending trap")
+	}
+	if _, ok, err := m.pg.GetSetting(epochKey); err != nil || !ok {
+		t.Fatalf("rejected revival reset coverage epochs: present=%v err=%v", ok, err)
 	}
 	stored, err := m.pg.GetTask(taskID)
 	if err != nil {

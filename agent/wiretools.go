@@ -71,7 +71,7 @@ func withWireTools(ctx context.Context, tsx *ToolSet, tools []actool.CoreTool) [
 		return tools
 	}
 	return append(tools, tsx.rawHTTPTool(), tsx.raceHTTPTool(), tsx.authMatrixTool(),
-		tsx.verifySQLiTool(), tsx.verifyTimingTool(), tsx.batchProbeTool())
+		tsx.verifySQLiTool(), tsx.verifyTimingTool(), tsx.batchProbeTool(), tsx.probeBodyContractTool())
 }
 
 type wireRecorderKey struct{}

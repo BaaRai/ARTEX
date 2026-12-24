@@ -73,6 +73,10 @@ func TestAgentFillsEmptyOperatorCredential(t *testing.T) {
 	if blocked.Source != TaskCredentialSourceUser || blocked.Password != "" || blocked.Note != "register this" {
 		t.Fatalf("target observation filled the operator placeholder: %+v", blocked)
 	}
+	epochKey := coverageEpochKey(task.ID)
+	if err := d.SetSetting(epochKey, "{}"); err != nil {
+		t.Fatal(err)
+	}
 	filled, err := d.UpsertTaskCredential(task.ID, TaskCredentialInput{
 		Domain: "target.example", Username: "placeholder", Password: "observed-test-password",
 		Source: TaskCredentialSourceAgent, Note: "agent note",
@@ -93,6 +97,9 @@ func TestAgentFillsEmptyOperatorCredential(t *testing.T) {
 	}
 	if rotated.Source != TaskCredentialSourceUser || rotated.SecretSource != TaskCredentialSourceAgent || rotated.Password != rotatedPassword || rotated.Note != "register this" {
 		t.Fatalf("agent rotation lost operator ownership or note: %+v", rotated)
+	}
+	if _, ok, err := d.GetSetting(epochKey); err != nil || !ok {
+		t.Fatalf("agent write reset operator coverage epochs: present=%v err=%v", ok, err)
 	}
 	replaced, err := d.UpsertTaskCredential(task.ID, TaskCredentialInput{
 		Domain: "target.example", Username: "placeholder", Password: "target-must-not-replace",

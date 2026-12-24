@@ -1945,9 +1945,7 @@ func (m *Manager) applyTaskAdmission(id, expectedStatus, status string, queued b
 		mode = ""
 	}
 
-	var queuedAt, completedAt, firstRunAt, deadlineAt sql.NullTime
-	var committedMode string
-	err = m.pg.QueryRow(`UPDATE tasks
+	const admitSQL = `UPDATE tasks
 	SET status=$2,
 	    completed_at=CASE
 	        WHEN $2 IN ('done','failed','timeout') THEN COALESCE(completed_at, now())
@@ -2003,9 +2001,27 @@ func (m *Manager) applyTaskAdmission(id, expectedStatus, status string, queued b
 	  -- it without its files, so the fence keeps the row untouched until the
 	  -- archive is recovered or restored.
 	  AND NOT EXISTS (SELECT 1 FROM task_archives a WHERE a.task_id=tasks.id AND a.state='archiving')
-	RETURNING queued_at, queue_mode, completed_at, first_run_at, deadline_at`, n, status, queued, mode, preservePosition, expectedStatus, checks.requireOpenGoal, expectedPaused, checks.requirePaused, checks.clearedTrapHash).
+	RETURNING queued_at, queue_mode, completed_at, first_run_at, deadline_at`
+
+	var queuedAt, completedAt, firstRunAt, deadlineAt sql.NullTime
+	var committedMode string
+	queryRow := m.pg.QueryRow
+	var tx *sql.Tx
+	if isTerminalStatus(expectedStatus) && !isTerminalStatus(status) {
+		tx, err = m.pg.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback() //nolint:errcheck
+		queryRow = tx.QueryRow
+	}
+	err = queryRow(admitSQL, n, status, queued, mode, preservePosition, expectedStatus, checks.requireOpenGoal, expectedPaused, checks.requirePaused, checks.clearedTrapHash).
 		Scan(&queuedAt, &committedMode, &completedAt, &firstRunAt, &deadlineAt)
 	if errors.Is(err, sql.ErrNoRows) {
+		// The rejection checks below need a free connection, even with a pool of one.
+		if tx != nil {
+			_ = tx.Rollback()
+		}
 		if fenced, fenceErr := m.taskHasUnresolvedArchive(n); fenceErr == nil && fenced {
 			return fmt.Errorf("task %s has an unresolved archive operation and cannot run until it is recovered", id)
 		}
@@ -2019,6 +2035,16 @@ func (m *Manager) applyTaskAdmission(id, expectedStatus, status string, queued b
 	}
 	if err != nil {
 		return err
+	}
+	if tx != nil {
+		// Reviving a terminal task restarts coverage epochs atomically with the
+		// status transition so a failed reset can never resume stale epoch bounds.
+		if err := pgdb.ResetCoverageEpochsTx(tx, n); err != nil {
+			return fmt.Errorf("reset coverage epochs for task %s: %w", id, err)
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
 	}
 
 	m.mu.Lock()
