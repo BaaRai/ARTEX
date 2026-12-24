@@ -170,14 +170,19 @@ func canonicalFindingEndpointKey(corpus string, host string) string {
 		if host != "" && canonicalURLHost(u) != host {
 			continue
 		}
-		add(normalizeEndpointPath(u.Path), sortedQueryParamNames(u.RawQuery))
+		add(normalizeEndpointPath(u.EscapedPath()), sortedQueryParamNames(u.RawQuery))
 	}
+	root := false
 	for _, m := range fpMethodPathRe.FindAllStringSubmatch(corpus, -1) {
 		path, params := splitPathAndQuery(m[1])
-		if path == "" && rootParams == nil {
-			rootParams = params
+		if path == "" && !root {
+			root, rootParams = true, params
 		}
 		add(path, params)
+	}
+	if root && len(paths) > 0 {
+		// "GET /?id=1" is a request of its own, next to the other path.
+		return ""
 	}
 	if len(paths) == 0 {
 		for _, m := range fpBarePathRe.FindAllStringSubmatch(corpus, -1) {
@@ -227,6 +232,10 @@ func canonicalFindingEndpointKey(corpus string, host string) string {
 func splitPathAndQuery(raw string) (string, []string) {
 	raw = strings.TrimRight(strings.TrimSpace(raw), ".,;:!?)")
 	pathPart, queryPart, _ := strings.Cut(raw, "?")
+	// The same escaped form as the path of a URL, so both name one endpoint.
+	if u, err := url.ParseRequestURI(pathPart); err == nil {
+		pathPart = u.EscapedPath()
+	}
 	return normalizeEndpointPath(pathPart), sortedQueryParamNames(queryPart)
 }
 
