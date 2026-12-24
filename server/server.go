@@ -463,9 +463,7 @@ func (s *Server) scheduleActivityReplayRetryWith(tasks []*Task, attempts int, de
 	if len(tasks) == 0 || attempts <= 0 {
 		return
 	}
-	s.startupWG.Add(1)
-	go func() {
-		defer s.startupWG.Done()
+	s.startupWG.Go(func() {
 		pending := append([]*Task(nil), tasks...)
 		for attempt := 1; attempt <= attempts && len(pending) > 0; attempt++ {
 			select {
@@ -491,7 +489,7 @@ func (s *Server) scheduleActivityReplayRetryWith(tasks []*Task, attempts int, de
 		if len(pending) > 0 {
 			log.Printf("[activity] %d task outboxes still queued after %d background retries; they replay on the next start", len(pending), attempts)
 		}
-	}()
+	})
 }
 
 func (s *Server) restoreTaskRuntimes() {

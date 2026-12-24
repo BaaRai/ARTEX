@@ -83,7 +83,7 @@ func TestCVELookupFetchesOnlyRequestedRecordAndCaches(t *testing.T) {
 	defer server.Close()
 	client := newCVELookupClient(server.Client(), server.URL, 1024, time.Minute)
 
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		got, err := client.lookup(context.Background(), "cve-2025-23296")
 		if err != nil || got != lookupRecord {
 			t.Fatalf("lookup() = %q, %v", got, err)

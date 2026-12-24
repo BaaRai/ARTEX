@@ -976,11 +976,11 @@ func maskURLUserinfoPassword(raw string) string {
 		return raw
 	}
 	userinfo := authority[:at]
-	colon := strings.Index(userinfo, ":")
-	if colon < 0 {
+	before, _, ok := strings.Cut(userinfo, ":")
+	if !ok {
 		return raw // a user name without a password
 	}
-	return head + userinfo[:colon] + ":" + maskedSecret("url") + "@" + authority[at+1:] + tail
+	return head + before + ":" + maskedSecret("url") + "@" + authority[at+1:] + tail
 }
 
 // validateHTTPToolExec refuses a secret-bearing HTTP tool whose url authority is
