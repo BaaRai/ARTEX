@@ -154,9 +154,115 @@ func uniqueMethods(in []httpMethodUse) []httpMethodUse {
 
 // shellNetworkArguments reads the HTTP methods and URLs a shell command
 // declares. Only a real HTTP client's own arguments are read; wrapper
-// payloads (sh -c, eval, ssh, adb shell) are followed, and script payloads
-// are inspected for their own client calls.
+// payloads (sh -c, eval, ssh, adb shell) and scripts a shell reads from its
+// stdin (pipe, here-string, here-document, process substitution) are followed,
+// and script payloads are inspected for their own client calls.
 func shellNetworkArguments(cmd string, depth int) ([]httpMethodUse, []string) {
+	return shellNetworkArgumentsWithStdin(cmd, depth, nil)
+}
+
+// shellStdinScript returns the script feed a shell invocation reads when it has
+// no -c payload: its stdin for -s or no script operand, or a "/dev/stdin" /
+// process-substitution operand. A script file operand returns readsStdin=false
+// (files are not read, matching the argv matcher). An opaque operand or option
+// that could name stdin reports uncertain=true.
+func shellStdinScript(args []callWord, stdin *argvFeed) (feed *argvFeed, readsStdin bool, uncertain bool) {
+	hasS := false
+	i := 0
+	for i < len(args) {
+		w := args[i]
+		if !w.Literal {
+			// A process substitution operand is a fixed script feed even though
+			// it is not a literal word. Any other opaque word may be an option or
+			// a script operand, so it is uncertain.
+			if feed := scriptFeed(w, stdin); feed != nil {
+				return feed, true, false
+			}
+			return nil, false, true
+		}
+		tok := w.Value
+		if tok == "--" || tok == "-" {
+			i++
+			break
+		}
+		if !strings.HasPrefix(tok, "-") && !strings.HasPrefix(tok, "+") {
+			break
+		}
+		if strings.HasPrefix(tok, "--") {
+			name := tok[2:]
+			if flagName, _, ok := strings.Cut(name, "="); ok {
+				if flagName == "command" {
+					return nil, false, false
+				}
+				if shellLongArg[flagName] {
+					i++
+					continue
+				}
+				return nil, false, true
+			}
+			switch {
+			case name == "command":
+				return nil, false, false
+			case shellLongNoArg[name]:
+				i++
+				continue
+			case shellLongArg[name]:
+				if i+1 >= len(args) {
+					return nil, false, true
+				}
+				i += 2
+				continue
+			}
+			return nil, false, true
+		}
+		flags := tok[1:]
+		if flags == "" {
+			i++
+			continue
+		}
+		consumedNext := false
+		for j := 0; j < len(flags); j++ {
+			c := flags[j]
+			switch {
+			case c == 'c' && tok[0] == '-':
+				return nil, false, false
+			case c == 's' && tok[0] == '-':
+				hasS = true
+			case c == 'o' || c == 'O':
+				if j+1 < len(flags) {
+					j = len(flags)
+				} else {
+					if i+1 >= len(args) {
+						return nil, false, true
+					}
+					consumedNext = true
+				}
+			case strings.IndexByte(shellShortNoArg, c) >= 0:
+				continue
+			default:
+				return nil, false, true
+			}
+		}
+		if consumedNext {
+			i += 2
+		} else {
+			i++
+		}
+	}
+	if hasS || i >= len(args) {
+		return stdin, true, false
+	}
+	feed = scriptFeed(args[i], stdin)
+	if feed != nil {
+		return feed, true, false
+	}
+	if !args[i].Literal {
+		return nil, false, true
+	}
+	return nil, false, false
+}
+
+func shellNetworkArgumentsWithStdin(cmd string, depth int, outer *argvFeed) ([]httpMethodUse, []string) {
 	if strings.TrimSpace(cmd) == "" {
 		return nil, nil
 	}
@@ -171,51 +277,97 @@ func shellNetworkArguments(cmd string, depth int) ([]httpMethodUse, []string) {
 	}
 	var methods []httpMethodUse
 	var urls []string
+	piped := map[*syntax.Stmt]*argvFeed{}
+	inherited := map[*syntax.Stmt]*argvFeed{}
 	syntax.Walk(f, func(n syntax.Node) bool {
-		stmt, ok := n.(*syntax.Stmt)
-		if !ok {
-			return true
-		}
-		call, ok := stmt.Cmd.(*syntax.CallExpr)
-		if !ok || len(call.Args) == 0 {
-			return true
-		}
-		words := make([]callWord, len(call.Args))
-		for i, a := range call.Args {
-			words[i] = callWordOf(a)
-			words[i].word = a
-		}
-		prog, rest := unwrapSimpleCommand(words)
-		if payload, ok := extractShellDashCPayload(prog, rest); ok {
-			m, u := shellNetworkArguments(payload, depth+1)
-			methods = append(methods, m...)
-			urls = append(urls, u...)
-			return true
-		}
-		if payload, ok := extractEvalPayload(prog, rest); ok {
-			m, u := shellNetworkArguments(payload, depth+1)
-			methods = append(methods, m...)
-			urls = append(urls, u...)
-			return true
-		}
-		p := normalizeProgram(prog)
-		if remote := remoteCommandWords(p, rest); len(remote) > 0 {
-			m, u := shellNetworkArguments(joinRemoteWords(remote), depth+1)
-			methods = append(methods, m...)
-			urls = append(urls, u...)
-			return true
-		}
-		if httpClientProgs[p] {
-			m, u := httpClientNetworkArguments(p, rest)
-			methods = append(methods, m...)
-			urls = append(urls, u...)
-			return true
-		}
-		if isScriptInterpreter(p) {
-			for _, payload := range extractScriptPayloads(p, rest, stmt) {
-				methods = append(methods, scriptHTTPMethods(payload)...)
-				urls = append(urls, scriptHTTPURLs(payload)...)
+		switch n := n.(type) {
+		case *syntax.BinaryCmd:
+			if n.Op == syntax.Pipe || n.Op == syntax.PipeAll {
+				piped[n.Y] = producerFeed(n.X)
 			}
+			return true
+		case *syntax.Stmt:
+			stdin, own := redirectFeed(n.Redirs)
+			if !own {
+				stdin, own = piped[n]
+			}
+			if !own {
+				if feed, ok := inherited[n]; ok {
+					stdin = feed
+				} else {
+					stdin = outer
+				}
+			}
+			call, isCall := n.Cmd.(*syntax.CallExpr)
+			if !isCall || len(call.Args) == 0 {
+				if own && n.Cmd != nil {
+					// Statements of a block, subshell or loop read its stdin.
+					syntax.Walk(n.Cmd, func(m syntax.Node) bool {
+						if _, isWord := m.(*syntax.Word); isWord {
+							return false
+						}
+						if s, ok := m.(*syntax.Stmt); ok {
+							inherited[s] = stdin
+						}
+						return true
+					})
+				}
+				return true
+			}
+			words := make([]callWord, len(call.Args))
+			for i, a := range call.Args {
+				words[i] = callWordOf(a)
+				words[i].word = a
+			}
+			prog, rest := unwrapSimpleCommand(words)
+			if payload, ok := extractShellDashCPayload(prog, rest); ok {
+				m, u := shellNetworkArgumentsWithStdin(payload, depth+1, stdin)
+				methods = append(methods, m...)
+				urls = append(urls, u...)
+				return true
+			}
+			if payload, ok := extractEvalPayload(prog, rest); ok {
+				m, u := shellNetworkArgumentsWithStdin(payload, depth+1, stdin)
+				methods = append(methods, m...)
+				urls = append(urls, u...)
+				return true
+			}
+			p := normalizeProgram(prog)
+			if remote := remoteCommandWords(p, rest); len(remote) > 0 {
+				m, u := shellNetworkArguments(joinRemoteWords(remote), depth+1)
+				methods = append(methods, m...)
+				urls = append(urls, u...)
+				return true
+			}
+			if httpClientProgs[p] {
+				m, u := httpClientNetworkArguments(p, rest)
+				methods = append(methods, m...)
+				urls = append(urls, u...)
+				return true
+			}
+			if isShellWrapper(p) {
+				script, readsStdin, uncertain := shellStdinScript(rest, stdin)
+				switch {
+				case readsStdin && script != nil && script.literal:
+					m, u := shellNetworkArgumentsWithStdin(script.text, depth+1, nil)
+					methods = append(methods, m...)
+					urls = append(urls, u...)
+				case (readsStdin && script != nil) || (uncertain && stdin != nil):
+					// An opaque script source is not known at match time: read the
+					// raw text fail-closed like the parse-error path.
+					m, u := fallbackShellNetworkArguments(cmd)
+					methods = append(methods, m...)
+					urls = append(urls, u...)
+				}
+				return true
+			}
+			if isScriptInterpreter(p) {
+				for _, payload := range extractScriptPayloads(p, rest, n) {
+					methods = append(methods, scriptHTTPMethods(payload)...)
+					urls = append(urls, scriptHTTPURLs(payload)...)
+				}
+			}
+			return true
 		}
 		return true
 	})

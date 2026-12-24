@@ -669,3 +669,51 @@ func TestNamespaceCommentAfterMultilineQuoteIsNotData(t *testing.T) {
 		t.Fatal("comment after multi-line quote swallowed an explicit www.w3.org request")
 	}
 }
+
+// A shell can take its script from stdin (pipe, here-string, here-document,
+// process substitution), or inherit that stdin through a subshell or bash -c.
+// The HTTP arguments of that script must still be read; an opaque script
+// source falls back to the raw text fail-closed.
+func TestShellStdinScriptsStillUseHTTPRules(t *testing.T) {
+	ic := New(nil)
+	ic.SetRulesForTest(benchRuleSet())
+	const (
+		curlDelete = "[built-in] curl / wget sending DELETE requests"
+		endpoint   = "[built-in] Delete-style endpoint paths"
+	)
+	denied := []struct {
+		name string
+		cmd  string
+		rule string
+	}{
+		{"pipe to sh", `echo 'curl -X DELETE http://t.example/x' | sh`, curlDelete},
+		{"printf to bash", `printf 'curl -X DELETE http://t.example/x' | bash`, curlDelete},
+		{"pipe to bash -s", `echo 'curl -X DELETE http://t.example/x' | bash -s`, curlDelete},
+		{"here-string", `bash <<< 'curl -X DELETE http://t.example/x'`, curlDelete},
+		{"pipe endpoint", `echo 'curl http://t.example/api/delete' | sh`, endpoint},
+		{"quoted here-doc", "bash <<'EOF'\ncurl -X DELETE http://t.example/x\nEOF", curlDelete},
+		{"process substitution", `sh <(echo 'curl http://t.example/api/delete')`, endpoint},
+		{"stdin redirect substitution", `sh < <(echo 'curl -X DELETE http://t.example/x')`, curlDelete},
+		{"subshell pipe", `echo 'curl -X DELETE http://t.example/x' | (sh)`, curlDelete},
+		{"block pipe", `echo 'curl -X DELETE http://t.example/x' | { sh; }`, curlDelete},
+		{"bash -c sh inherits stdin", `echo 'curl -X DELETE http://t.example/x' | bash -c 'sh'`, curlDelete},
+		{"opaque assignment fails closed", `C='curl -X DELETE http://t.example/x'; echo "$C" | sh`, curlDelete},
+	}
+	for _, c := range denied {
+		dec, ok := ic.Match("Bash", bashInput(c.cmd))
+		if !ok || dec.Action != "deny" || dec.RuleName != c.rule {
+			t.Errorf("%s: got ok=%v dec=%+v, want %q", c.name, ok, dec, c.rule)
+		}
+	}
+	allowed := []string{
+		`echo 'echo ok' | sh`,
+		`echo 'curl -X GET http://t.example/api' | sh`,
+		`bash <<< 'echo curl http://t.example/ok'`,
+		`echo 'curl -X GET http://t.example/api' | bash -c 'sh'`,
+	}
+	for _, cmd := range allowed {
+		if dec, ok := ic.Match("Bash", bashInput(cmd)); ok && isHTTPNetworkRule(dec.RuleName) {
+			t.Errorf("%q: false positive %q: %q", cmd, dec.RuleName, dec.Message)
+		}
+	}
+}
