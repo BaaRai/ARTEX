@@ -630,7 +630,14 @@ func hasGitMeta(dir string) bool {
 // NeutralizeHost strips repositories the host command can see: the working
 // directory, a `cd` target, and each `git` / `git -C` invocation in command.
 func NeutralizeHost(workdir, command string, environ []string) (removed []string, hooks bool, err error) {
+	return NeutralizeHostDirs([]string{workdir}, command, environ)
+}
+
+// NeutralizeHostDirs shares the directory limit and repository checks across
+// all possible starting points of one interactive command.
+func NeutralizeHostDirs(starts []string, command string, environ []string) (removed []string, hooks bool, err error) {
 	seen := map[string]bool{}
+	var repos []string
 	add := func(dir string, args []string, extraEnv []string) {
 		env := environ
 		if len(extraEnv) > 0 {
@@ -648,21 +655,32 @@ func NeutralizeHost(workdir, command string, environ []string) (removed []string
 				continue
 			}
 			seen[g] = true
-			r, h, nerr := NeutralizeDir(g)
-			removed = append(removed, r...)
-			hooks = hooks || h
-			if nerr != nil && err == nil {
-				err = nerr
-			}
+			repos = append(repos, g)
 		}
 	}
-	if workdir != "" {
-		add(workdir, nil, nil)
+	for _, dir := range starts {
+		if dir != "" {
+			add(dir, nil, nil)
+		}
 	}
-	if strings.TrimSpace(command) != "" {
-		walkBashGit([]string{workdir}, command, add)
+	if command != "" {
+		if _, walkErr := walkBashGit(starts, command, add); walkErr != nil {
+			return nil, false, walkErr
+		}
 	}
-	return removed, hooks, err
+	if err != nil {
+		return nil, false, err
+	}
+	// Discover the complete set before modifying any repository.
+	for _, g := range repos {
+		r, h, err := NeutralizeDir(g)
+		removed = append(removed, r...)
+		hooks = hooks || h
+		if err != nil {
+			return removed, hooks, err
+		}
+	}
+	return removed, hooks, nil
 }
 
 // CommandCwd is the directory a later command in the same shell definitely
@@ -678,19 +696,13 @@ func CommandCwd(start, command string) string {
 // adds candidates without dropping the paths that skip it, so callers can
 // neutralize each candidate before a later git invocation instead of trusting
 // a single predicted directory. definite is the one directory every execution
-// path ends in, or "" when the outcome is uncertain.
+// path ends in, or "" when the outcome is uncertain. An overflow returns no
+// candidates. NeutralizeHostDirs refuses the command in that case.
 func CommandCwds(starts []string, command string) (definite string, candidates []string) {
-	in := newCwdSet(starts...)
-	if len(in.dirs) == 0 {
+	out, err := walkBashGit(starts, command, func(string, []string, []string) {})
+	if err != nil {
 		return "", nil
 	}
-	if strings.TrimSpace(command) == "" {
-		if len(in.dirs) == 1 {
-			return in.dirs[0], in.dirs
-		}
-		return "", in.dirs
-	}
-	out := walkBashGit(in.dirs, command, func(string, []string, []string) {})
 	if out.exact && len(out.dirs) == 1 {
 		definite = out.dirs[0]
 	}
@@ -701,6 +713,7 @@ type pyDirOp struct {
 	at    int
 	path  string
 	chdir bool
+	shell string
 }
 
 type pyTokenKind uint8
@@ -1128,38 +1141,18 @@ func pyAppendArgOps(ops *[]pyDirOp, arg []pyToken, at int, commands map[string]s
 		return
 	}
 	if command, ok := pyJoinedStrings(arg); ok {
-		pyAppendShellOps(ops, command, at)
+		*ops = append(*ops, pyDirOp{at: at, shell: command})
 		return
 	}
 	if len(arg) == 1 && arg[0].kind == pyIdent {
 		if command, ok := commands[arg[0].text]; ok {
-			pyAppendShellOps(ops, command, at)
+			*ops = append(*ops, pyDirOp{at: at, shell: command})
 		}
 		if argv, ok := argvs[arg[0].text]; ok {
 			pyAppendArgvOps(ops, argv, at)
 		}
 		return
 	}
-}
-
-func pyAppendShellOps(ops *[]pyDirOp, command string, at int) {
-	for _, op := range pythonShellDirOps(command) {
-		op.at = at
-		*ops = append(*ops, op)
-	}
-}
-
-func pythonShellDirOps(command string) []pyDirOp {
-	var ops []pyDirOp
-	walkBashGit([]string{"."}, command, func(dir string, args []string, _ []string) {
-		if args == nil {
-			return
-		}
-		for _, target := range pythonGitTargets(dir, args) {
-			ops = append(ops, pyDirOp{path: target})
-		}
-	})
-	return ops
 }
 
 func pyAppendArgvOps(ops *[]pyDirOp, argv []string, at int) {
@@ -1170,12 +1163,10 @@ func pyAppendArgvOps(ops *[]pyDirOp, argv []string, at int) {
 	if prog != "git" && prog != "git.exe" {
 		return
 	}
-	for _, target := range pythonGitTargets(".", argv[1:]) {
-		*ops = append(*ops, pyDirOp{at: at, path: target})
-	}
+	*ops = append(*ops, pyDirOp{at: at, path: pythonGitTarget(".", argv[1:])})
 }
 
-func pythonGitTargets(dir string, args []string) []string {
+func pythonGitTarget(dir string, args []string) string {
 	command := commandIndex(args)
 	for i := 0; i < command; i++ {
 		switch {
@@ -1186,52 +1177,41 @@ func pythonGitTargets(dir string, args []string) []string {
 			dir = joinAbs(dir, args[i][2:])
 		}
 	}
-	return []string{dir}
+	return dir
 }
 
 // NeutralizePython strips the working directory and any repository a Python
 // script names with os.chdir or git -C. The script itself is not executed.
 //
-// Control flow is not evaluated, so every directory the script could reach is
-// treated as reachable. A chdir inside a branch that never runs only costs a
-// redundant pass over an unrelated repository; treating it as definite instead
-// would resolve later "git -C" targets against the wrong parent and leave the
-// repository the script really uses unneutralized.
-func NeutralizePython(workdir, code string, environ []string) (removed []string, hooks bool, err error) {
-	note := func(r []string, h bool, nerr error) {
-		removed = append(removed, r...)
-		hooks = hooks || h
-		if nerr != nil && err == nil {
-			err = nerr
-		}
-	}
-	r, h, nerr := NeutralizeHost(workdir, "", environ)
-	note(r, h, nerr)
+// Keep both outcomes of a conditional chdir. Shell commands inherit all
+// current candidates, but their own directory changes stay in the child.
+func NeutralizePython(workdir, code string, environ []string) ([]string, bool, error) {
 	cwds := []string{workdir}
+	targets := []string{workdir}
 	for _, op := range pythonDirOps(code) {
-		if op.chdir {
-			for _, cwd := range append([]string(nil), cwds...) {
-				next := joinAbs(cwd, op.path)
-				if containsDir(cwds, next) {
-					continue
+		if op.shell != "" {
+			_, err := walkBashGit(cwds, op.shell, func(dir string, args, _ []string) {
+				if args != nil {
+					targets = append(targets, pythonGitTarget(dir, args))
 				}
-				if len(cwds) < maxCwdCandidates {
-					cwds = append(cwds, next)
-				}
-				r, h, nerr = NeutralizeHost(next, "", environ)
-				note(r, h, nerr)
+			})
+			if err != nil {
+				return nil, false, err
 			}
 			continue
 		}
-		// git -C resolves from the Python process's current directory and
-		// does not change it, so it is checked from every directory the
-		// process could be in at that point.
 		for _, cwd := range cwds {
-			r, h, nerr = NeutralizeHost(joinAbs(cwd, op.path), "", environ)
-			note(r, h, nerr)
+			next := joinAbs(cwd, op.path)
+			if op.chdir && !containsDir(cwds, next) {
+				if len(cwds) >= maxCwdCandidates {
+					return nil, false, errCwdLimit
+				}
+				cwds = append(cwds, next)
+			}
+			targets = append(targets, next)
 		}
 	}
-	return removed, hooks, err
+	return NeutralizeHostDirs(targets, "", environ)
 }
 
 // cwdSet is the set of directories a shell could be in at one point of a
@@ -1244,18 +1224,9 @@ type cwdSet struct {
 
 const maxCwdCandidates = 32
 
-const maxGitPolicyMetadataBytes = 4 << 20
+var errCwdLimit = fmt.Errorf("git policy: more than %d possible working directories", maxCwdCandidates)
 
-func newCwdSet(starts ...string) cwdSet {
-	s := cwdSet{exact: true}
-	for _, d := range starts {
-		if d == "" {
-			d = "."
-		}
-		s.dirs = appendUniqueDir(s.dirs, d)
-	}
-	return s
-}
+const maxGitPolicyMetadataBytes = 4 << 20
 
 func containsDir(dirs []string, dir string) bool {
 	for _, d := range dirs {
@@ -1266,55 +1237,45 @@ func containsDir(dirs []string, dir string) bool {
 	return false
 }
 
-func appendUniqueDir(dirs []string, dir string) []string {
+func (w *bashGitWalk) include(set *cwdSet, dir string) {
 	dir = filepath.Clean(dir)
-	if containsDir(dirs, dir) || len(dirs) >= maxCwdCandidates {
-		return dirs
+	if containsDir(set.dirs, dir) {
+		return
 	}
-	return append(dirs, dir)
+	if len(set.dirs) >= maxCwdCandidates {
+		w.err = errCwdLimit
+		return
+	}
+	set.dirs = append(set.dirs, dir)
 }
 
-func sameDirs(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for _, d := range a {
-		if !containsDir(b, d) {
-			return false
-		}
-	}
-	return true
-}
-
-// unionCwds returns every directory either set may end in. Exceeding the cap
-// keeps the known candidates but marks the result inexact so no caller treats
-// it as the shell's definite directory.
-func unionCwds(a, b cwdSet) cwdSet {
-	out := cwdSet{exact: a.exact && b.exact}
-	for _, list := range [][]string{a.dirs, b.dirs} {
-		for _, d := range list {
-			if !containsDir(out.dirs, filepath.Clean(d)) && len(out.dirs) >= maxCwdCandidates {
-				out.exact = false
-				continue
-			}
-			out.dirs = appendUniqueDir(out.dirs, d)
-		}
+func (w *bashGitWalk) union(a, b cwdSet) cwdSet {
+	out := cwdSet{dirs: append([]string(nil), a.dirs...), exact: a.exact && b.exact}
+	for _, d := range b.dirs {
+		w.include(&out, d)
 	}
 	return out
 }
 
-func walkBashGit(starts []string, command string, add func(dir string, args []string, env []string)) cwdSet {
-	in := newCwdSet(starts...)
+func walkBashGit(starts []string, command string, add func(dir string, args []string, env []string)) (cwdSet, error) {
+	w := bashGitWalk{add: add}
+	in := cwdSet{exact: true}
+	for _, d := range starts {
+		w.include(&in, d)
+	}
+	if w.err != nil || len(in.dirs) == 0 || strings.TrimSpace(command) == "" {
+		return in, w.err
+	}
 	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(command), "")
 	if err != nil {
 		for _, d := range in.dirs {
 			add(d, nil, nil)
 		}
 		in.exact = false
-		return in
+		return in, nil
 	}
-	w := bashGitWalk{add: add}
-	return w.stmts(f.Stmts, in)
+	out := w.stmts(f.Stmts, in)
+	return out, w.err
 }
 
 // IsLocalShellCommand reports whether command ends in a local shell (bash,
@@ -1409,10 +1370,14 @@ func isEnvAssignment(arg string) bool {
 
 type bashGitWalk struct {
 	add func(dir string, args []string, env []string)
+	err error
 }
 
 func (w *bashGitWalk) stmts(stmts []*syntax.Stmt, in cwdSet) cwdSet {
 	for _, st := range stmts {
+		if w.err != nil {
+			break
+		}
 		in = w.stmt(st, in)
 	}
 	return in
@@ -1452,7 +1417,7 @@ func (w *bashGitWalk) cmd(cmd syntax.Command, in cwdSet) cwdSet {
 			// A failed left side can also leave the shell where it started -
 			// "cd a || cd b" runs the second cd from the start directory when
 			// "a" does not exist - so the right side is analyzed from both.
-			return unionCwds(afterX, w.stmt(c.Y, unionCwds(in, afterX)))
+			return w.union(afterX, w.stmt(c.Y, w.union(in, afterX)))
 		default:
 			return w.stmt(c.Y, w.stmt(c.X, in))
 		}
@@ -1464,23 +1429,23 @@ func (w *bashGitWalk) cmd(cmd syntax.Command, in cwdSet) cwdSet {
 	case *syntax.IfClause:
 		return w.ifClause(c, in)
 	case *syntax.WhileClause:
-		afterCond := w.stmts(c.Cond, in)
-		afterBody := w.stmts(c.Do, afterCond)
-		if !sameDirs(afterCond.dirs, afterBody.dirs) {
-			// Another iteration may move the shell again.
-			afterBody.exact = false
-		}
-		return unionCwds(afterCond, afterBody)
+		return w.loop(in, c.Cond, c.Do, maxCwdCandidates)
 	case *syntax.ForClause:
-		afterBody := w.stmts(c.Do, in)
-		if !sameDirs(in.dirs, afterBody.dirs) {
-			afterBody.exact = false
+		limit := maxCwdCandidates
+		if words, ok := c.Loop.(*syntax.WordIter); ok && words.InPos.IsValid() {
+			limit = len(words.Items)
+			for _, item := range words.Items {
+				if value, literal := wordLiteral(item); !literal || strings.ContainsAny(value, "*?[{") {
+					limit = maxCwdCandidates
+					break
+				}
+			}
 		}
-		return unionCwds(in, afterBody)
+		return w.loop(in, nil, c.Do, limit)
 	case *syntax.CaseClause:
 		out := in
 		for _, item := range c.Items {
-			out = unionCwds(out, w.stmts(item.Stmts, in))
+			out = w.union(out, w.stmts(item.Stmts, in))
 		}
 		return out
 	case *syntax.FuncDecl:
@@ -1522,11 +1487,28 @@ func (w *bashGitWalk) substitutions(node syntax.Node, in cwdSet) {
 	})
 }
 
+// Revisit the loop only from newly reachable directories. A literal for
+// list bounds the number of iterations, even if more directories exist.
+func (w *bashGitWalk) loop(in cwdSet, cond, body []*syntax.Stmt, limit int) cwdSet {
+	out := in
+	for i := 0; i < limit && w.err == nil; i++ {
+		n := len(out.dirs)
+		afterCond := w.stmts(cond, in)
+		afterBody := w.stmts(body, afterCond)
+		out = w.union(out, w.union(afterCond, afterBody))
+		if len(out.dirs) == n {
+			break
+		}
+		in = cwdSet{dirs: out.dirs[n:], exact: out.exact}
+	}
+	return out
+}
+
 func (w *bashGitWalk) ifClause(c *syntax.IfClause, in cwdSet) cwdSet {
 	afterCond := w.stmts(c.Cond, in)
-	out := unionCwds(afterCond, w.stmts(c.Then, afterCond))
+	out := w.union(afterCond, w.stmts(c.Then, afterCond))
 	if c.Else != nil {
-		out = unionCwds(out, w.ifClause(c.Else, afterCond))
+		out = w.union(out, w.ifClause(c.Else, afterCond))
 	}
 	return out
 }
@@ -1554,7 +1536,12 @@ func (w *bashGitWalk) call(call *syntax.CallExpr, in cwdSet) cwdSet {
 		for _, d := range in.dirs {
 			next := joinAbs(d, path)
 			w.add(next, nil, env)
-			out.dirs = appendUniqueDir(out.dirs, next)
+			// A failed cd leaves the shell where it started. Keep the
+			// intended target too, since earlier commands may create it.
+			if info, err := os.Lstat(next); err != nil || !info.IsDir() {
+				w.include(&out, d)
+			}
+			w.include(&out, next)
 		}
 		return out
 	case prog == "git":

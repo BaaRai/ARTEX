@@ -2,6 +2,7 @@ package gitpolicy
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -493,17 +494,26 @@ func TestNeutralizePythonResolvesLiteralChdirVariable(t *testing.T) {
 }
 
 func TestCommandCwdFollowsCd(t *testing.T) {
-	got := CommandCwd("/work", "cd repo\ngit status")
-	want := filepath.Join("/work", "repo")
+	root := t.TempDir()
+	want := filepath.Join(root, "repo")
+	if err := os.Mkdir(want, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	got := CommandCwd(root, "cd repo\ngit status")
 	if got != want {
 		t.Fatalf("CommandCwd = %q, want %q", got, want)
 	}
 }
 
 func TestCommandCwdsKeepsEveryPossibleDirectory(t *testing.T) {
-	start := filepath.Join(string(filepath.Separator), "work")
+	start := t.TempDir()
 	other := filepath.Join(start, "other")
 	repo := filepath.Join(start, "repo")
+	for _, dir := range []string{repo, filepath.Join(other, "repo")} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
 	cases := []struct {
 		name       string
 		command    string
@@ -520,7 +530,9 @@ func TestCommandCwdsKeepsEveryPossibleDirectory(t *testing.T) {
 		{"pipeline cd does not leak", "cd other | cat", start, []string{start}},
 		{"non-literal cd is unknown", `cd "$DIR"`, "", []string{start}},
 		{"parse failure is unknown", "if then", "", []string{start}},
-		{"loop cd is unknown", "for d in a b; do cd other; done", "", []string{start, other}},
+		{"one iteration", "for d in a; do cd other; done", "", []string{start, other}},
+		{"two iterations", "for d in a b; do cd other; done", "", []string{start, other, filepath.Join(other, "other")}},
+		{"failed cd", "cd missing", "", []string{start, filepath.Join(start, "missing")}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -567,6 +579,59 @@ func TestNeutralizeHostCoversFallbackCdTarget(t *testing.T) {
 		if strings.Contains(string(body), "sshCommand") {
 			t.Fatalf("%s kept sshCommand:\n%s", cfg, body)
 		}
+	}
+}
+
+const testRepoConfig = "[core]\n\tfsmonitor = unused\n"
+
+func writeRepoConfig(t *testing.T, root string) string {
+	t.Helper()
+	git := filepath.Join(root, ".git")
+	if err := os.MkdirAll(git, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := filepath.Join(git, "config")
+	if err := os.WriteFile(cfg, []byte(testRepoConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+func TestNeutralizeHostTracksFailedAndRepeatedCd(t *testing.T) {
+	for _, tc := range []struct{ name, command, repo string }{
+		{"failed cd", "cd missing; git -C repo status", "repo"},
+		{"second iteration", "for i in 1 2; do cd nested; git status; done", "nested/nested"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			cfg := writeRepoConfig(t, filepath.Join(root, tc.repo))
+			if _, _, err := NeutralizeHost(root, tc.command, nil); err != nil {
+				t.Fatal(err)
+			}
+			if b, err := os.ReadFile(cfg); err != nil || strings.Contains(string(b), "fsmonitor") {
+				t.Fatalf("missed repository after cd: %q, %v", b, err)
+			}
+		})
+	}
+}
+
+func TestNeutralizeHostRefusesDirectoryOverflow(t *testing.T) {
+	var script strings.Builder
+	script.WriteString("case $choice in ")
+	for i := 0; i <= maxCwdCandidates; i++ {
+		fmt.Fprintf(&script, "%d) cd repo%d ;; ", i, i)
+	}
+	script.WriteString("esac; git status")
+	root := t.TempDir()
+	cfg := writeRepoConfig(t, root)
+	if _, _, err := NeutralizeHost(root, script.String(), nil); !errors.Is(err, errCwdLimit) {
+		t.Fatal("accepted a command after losing a possible working directory")
+	}
+	if _, _, err := NeutralizePython(root, fmt.Sprintf("os.system(%q)", script.String()), nil); !errors.Is(err, errCwdLimit) {
+		t.Fatal("accepted a shell command with an incomplete directory set via Python")
+	}
+	if b, err := os.ReadFile(cfg); err != nil || string(b) != testRepoConfig {
+		t.Fatalf("modified config on an incomplete scan: %q, %v", b, err)
 	}
 }
 
