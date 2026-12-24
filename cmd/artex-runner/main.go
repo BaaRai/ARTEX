@@ -194,6 +194,7 @@ func buildBackend() (sandbox.Backend, error) {
 			log.Printf("[runner] %s is not set; ADB protocol traffic on configured endpoints will be refused", sandbox.EnvADBSerial)
 		}
 		captureUpstream := strings.TrimSpace(os.Getenv(sandbox.EnvCaptureUpstream))
+		auditMaxBytes, _ := strconv.ParseInt(strings.TrimSpace(os.Getenv("ARTEX_AUDIT_MAX_BYTES")), 10, 64)
 		log.Printf("[runner] backend=docker socket=%s adb_endpoints=%d adb_serial=%t", sock, len(adbEndpoints), adbSerial != "")
 		return sandbox.NewDockerBackend(sandbox.DockerConfig{
 			Landlock:          landlockMode,
@@ -205,6 +206,8 @@ func buildBackend() (sandbox.Backend, error) {
 			HostWorkspaceRoot: envOr("ARTEX_HOST_WORKSPACE_ROOT", wsRoot),
 			AuditRoot:         auditRoot,
 			HostAuditRoot:     envOr("ARTEX_HOST_AUDIT_ROOT", auditRoot),
+			AuditMaxBytes:     auditMaxBytes,
+			AuditKeep:         envInt("ARTEX_AUDIT_KEEP"),
 			KeysRoot:          keysRoot,
 			HostKeysRoot:      envOr("ARTEX_HOST_KEYS_ROOT", keysRoot),
 			TaskNetPrefix:     envOr(sandbox.EnvTaskNetPrefix, sandbox.DefaultTaskNetPrefix),

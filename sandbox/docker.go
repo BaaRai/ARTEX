@@ -40,10 +40,14 @@ type DockerConfig struct {
 	HostWorkspaceRoot string                // host path used in Docker bind mounts (defaults to WorkspaceRoot)
 	AuditRoot         string                // proxy-only egress audit log dir (never mounted into worker)
 	HostAuditRoot     string                // host path used in Docker bind mounts for AuditRoot
-	KeysRoot          string                // key dir (jwt.key, secret.key); resolved only to refuse extra binds into it
-	HostKeysRoot      string                // host path backing KeysRoot, for the refused-roots gate
-	TaskNetPrefix     string                // default artex-task-
-	EgressNet         string                // default egress-net
+	// AuditMaxBytes/AuditKeep size the security-events.jsonl rotation
+	// (defaults 64 MiB / 5 generations when <= 0).
+	AuditMaxBytes int64
+	AuditKeep     int
+	KeysRoot      string // key dir (jwt.key, secret.key); resolved only to refuse extra binds into it
+	HostKeysRoot  string // host path backing KeysRoot, for the refused-roots gate
+	TaskNetPrefix string // default artex-task-
+	EgressNet     string // default egress-net
 	// TaskDNS overrides the DNS servers of the egress proxy. The worker does
 	// not resolve names, so it keeps no DNS configuration. Empty keeps
 	// Docker's default (the embedded resolver at 127.0.0.11). On Docker
@@ -315,7 +319,7 @@ func NewDockerBackend(cfg DockerConfig) *DockerBackend {
 		tasks: map[string]*taskContainers{},
 
 		reclaiming: make(chan struct{}, 1),
-		audit:      NewSecurityAudit(filepath.Join(cfg.AuditRoot, "security-events.jsonl")),
+		audit:      NewSecurityAudit(filepath.Join(cfg.AuditRoot, "security-events.jsonl"), cfg.AuditMaxBytes, cfg.AuditKeep),
 	}
 }
 

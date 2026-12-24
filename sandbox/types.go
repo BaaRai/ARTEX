@@ -314,6 +314,11 @@ type HealthResponse struct {
 	// LandlockPaths lists base grants including inherited policy rights.
 	// Neither this table nor the ABI probe confirms per-worker enforcement.
 	LandlockPaths []PolicyPath `json:"landlock_paths,omitempty"`
+	// AuditDegraded/AuditFailures surface security-audit sink health: true
+	// once any audit write has failed since startup (sticky). Older panels
+	// ignore unknown fields.
+	AuditDegraded bool   `json:"audit_degraded,omitempty"`
+	AuditFailures uint64 `json:"audit_failures,omitempty"`
 }
 
 // PolicyPath is one row of the admin-visible filesystem manifest.

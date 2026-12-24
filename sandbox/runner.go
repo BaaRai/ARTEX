@@ -154,6 +154,9 @@ func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 	if reporter, ok := rs.backend.(interface{ LandlockMode() string }); ok {
 		resp.LandlockMode = reporter.LandlockMode()
 	}
+	if auditor, ok := rs.backend.(interface{ AuditStatus() (bool, uint64) }); ok {
+		resp.AuditDegraded, resp.AuditFailures = auditor.AuditStatus()
+	}
 	if !dockerOK {
 		writeRunnerJSON(w, http.StatusConflict, resp)
 		return
