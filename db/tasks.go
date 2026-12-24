@@ -1174,6 +1174,9 @@ DELETE FROM assets a USING deletable d WHERE a.id=d.id`, id, expID)
 	if err := settleTaskTargetRequests(tx, id); err != nil {
 		return result, err
 	}
+	if err := deleteCoverageEpochs(tx, id); err != nil {
+		return result, err
+	}
 	if _, err := tx.Exec(`DELETE FROM tasks WHERE id=$1`, id); err != nil {
 		return result, err
 	}
