@@ -1,0 +1,509 @@
+package traffic
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"maps"
+	"mime"
+	"mime/multipart"
+	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
+	"golang.org/x/net/publicsuffix"
+
+	"github.com/Autumn-27/artex/egress"
+)
+
+// The login guard keeps the agents from locking an account the operator gave a
+// task. After loginMaxFailures refused logins in a row for such an account, the
+// recording proxy and the wire tools send no other login for it, whatever its
+// password, until a pause is over or the operator stores another password.
+// Accounts the agents registered themselves, and names that are nobody's
+// predefined account, are never held.
+const (
+	loginMaxFailures = 2
+	loginPause       = 30 * time.Minute
+	// loginWaitMax bounds the time a login waits for the answer to an earlier
+	// one, loginPendingMax the time an unanswered login counts as under way.
+	loginWaitMax     = 30 * time.Second
+	loginPendingMax  = time.Minute
+	loginStoredFor   = 5 * time.Second
+	loginMaxBody     = 64 << 10
+	loginMaxValues   = 128
+	loginMaxTasks    = 256
+	loginMaxAccounts = 256
+	loginMaxVerified = 64
+)
+
+// loginSecretFieldRe matches the field that carries the password of a login.
+var loginSecretFieldRe = regexp.MustCompile(`(?i)pass|pwd|secret|^pin$|kennwort|senha|contrase`)
+
+// TaskLogin is an account stored with a task. Predefined accounts come from the
+// operator, the others from the agents.
+type TaskLogin struct {
+	Username, Password string
+	Predefined         bool
+}
+
+type loginSecret [sha256.Size]byte
+
+type loginGuard struct {
+	stored func(taskID int64) ([]TaskLogin, error)
+	now    func() time.Time
+
+	mu    sync.Mutex
+	tasks map[string]*loginTask
+}
+
+type loginTask struct {
+	read, used time.Time
+	names      map[string][]loginSecret // predefined account -> its stored passwords
+	accounts   map[string]*loginAccount // site + "\x00" + account
+}
+
+// loginAccount is what the logins for one account on one site led to.
+type loginAccount struct {
+	failures int
+	last     time.Time                   // of the last failure
+	pending  map[*loginAttempt]time.Time // sent, not answered yet
+	verified map[string]loginSecret      // host -> password it last accepted
+	answered chan struct{}               // closed when a pending login ends
+}
+
+// loginAttempt is one request that carries a predefined account and a password.
+type loginAttempt struct {
+	taskID, name, site, host string
+	secret                   loginSecret
+	basic                    bool
+}
+
+// SetTaskLogins gives the guard the accounts stored with a task. Without it no
+// login is held.
+func (t *Traffic) SetTaskLogins(stored func(taskID int64) ([]TaskLogin, error)) {
+	t.logins.Store(&loginGuard{stored: stored, now: time.Now, tasks: map[string]*loginTask{}})
+}
+
+// task returns the state of a task with its stored accounts, nil when it has no
+// predefined one.
+func (g *loginGuard) task(taskID string) *loginTask {
+	id, err := strconv.ParseInt(taskID, 10, 64)
+	if err != nil || id <= 0 {
+		return nil
+	}
+	now := g.now()
+	g.mu.Lock()
+	t := g.tasks[taskID]
+	fresh := t != nil && now.Sub(t.read) < loginStoredFor
+	g.mu.Unlock()
+	if !fresh {
+		list, err := g.stored(id)
+		if err != nil {
+			slog.Warn("[traffic] accounts of the task could not be read, login guard keeps the last ones", "task", taskID, "err", err)
+		}
+		g.mu.Lock()
+		if t = g.tasks[taskID]; t == nil {
+			t = &loginTask{names: map[string][]loginSecret{}, accounts: map[string]*loginAccount{}}
+			g.dropOldestTask()
+			g.tasks[taskID] = t
+		}
+		t.read = now
+		if err == nil {
+			t.update(list)
+		}
+		g.mu.Unlock()
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	t.used = now
+	if len(t.names) == 0 {
+		return nil
+	}
+	return t
+}
+
+func (g *loginGuard) dropOldestTask() {
+	if len(g.tasks) < loginMaxTasks {
+		return
+	}
+	oldest := ""
+	for id, t := range g.tasks {
+		if oldest == "" || t.used.Before(g.tasks[oldest].used) {
+			oldest = id
+		}
+	}
+	delete(g.tasks, oldest)
+}
+
+// update takes over the stored accounts. Another password of the operator clears
+// what is known about the account. An agent that saves a password for it changes
+// nothing: it could be a guess.
+func (t *loginTask) update(list []TaskLogin) {
+	names := map[string][]loginSecret{}
+	for _, l := range list {
+		if name := loginAccountName(l.Username); name != "" && l.Predefined {
+			names[name] = append(names[name], sha256.Sum256([]byte(l.Password)))
+		}
+	}
+	for _, l := range list {
+		name := loginAccountName(l.Username)
+		if old, known := t.names[name]; known && names[name] == nil {
+			names[name] = old
+		}
+	}
+	maps.DeleteFunc(t.accounts, func(key string, _ *loginAccount) bool {
+		_, name, _ := strings.Cut(key, "\x00")
+		return names[name] == nil || !slices.Equal(names[name], t.names[name])
+	})
+	t.names = names
+}
+
+func loginAccountName(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
+
+// attempt reads the predefined account a request logs in with, nil when it
+// carries none.
+func (g *loginGuard) attempt(taskID string, u *url.URL, header http.Header, body []byte) *loginAttempt {
+	if g == nil || u == nil || u.Hostname() == "" || taskID == "" {
+		return nil
+	}
+	user, pass, basic := (&http.Request{Header: header}).BasicAuth()
+	var fields [][2]string
+	if !basic {
+		if fields = loginFields(u, header, body); len(fields) < 2 {
+			return nil
+		}
+	}
+	t := g.task(taskID)
+	if t == nil {
+		return nil
+	}
+	a := &loginAttempt{taskID: taskID, site: loginSite(u.Hostname()), host: egress.HostKey(u), basic: basic}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if basic {
+		a.name, a.secret = loginAccountName(user), sha256.Sum256([]byte(pass))
+		if _, ok := t.names[a.name]; ok {
+			return a
+		}
+		return nil
+	}
+	at := slices.IndexFunc(fields, func(f [2]string) bool {
+		_, ok := t.names[loginAccountName(f[1])]
+		return ok && !loginSecretFieldRe.MatchString(f[0])
+	})
+	if at < 0 {
+		return nil
+	}
+	a.name = loginAccountName(fields[at][1])
+	for i, f := range fields {
+		a.secret = sha256.Sum256([]byte(f[1]))
+		if i != at && f[1] != "" && (loginSecretFieldRe.MatchString(f[0]) || slices.Contains(t.names[a.name], a.secret)) {
+			return a
+		}
+	}
+	return nil
+}
+
+// loginSite is the registrable domain of a host: the services of one company
+// often check the same directory. An address stands for itself.
+func loginSite(host string) string {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if site, err := publicsuffix.EffectiveTLDPlusOne(host); err == nil {
+		return site
+	}
+	return host
+}
+
+// loginFields lists the names and values of the query and of a form or JSON body.
+func loginFields(u *url.URL, header http.Header, body []byte) (out [][2]string) {
+	add := func(name, value string) {
+		if len(out) < loginMaxValues {
+			out = append(out, [2]string{name, value})
+		}
+	}
+	values := func(v url.Values) {
+		for name, list := range v {
+			// user[password] is the field password.
+			if i := strings.LastIndex(name, "["); i >= 0 && strings.HasSuffix(name, "]") {
+				name = name[i+1 : len(name)-1]
+			}
+			for _, s := range list {
+				add(name, s)
+			}
+		}
+	}
+	values(u.Query())
+	if len(body) == 0 || len(body) > loginMaxBody {
+		return out
+	}
+	kind, params, _ := mime.ParseMediaType(header.Get("Content-Type"))
+	if kind == "multipart/form-data" {
+		r := multipart.NewReader(strings.NewReader(string(body)), params["boundary"])
+		for {
+			part, err := r.NextPart()
+			if err != nil {
+				return out
+			}
+			if part.FileName() == "" {
+				value, _ := io.ReadAll(part)
+				add(part.FormName(), string(value))
+			}
+		}
+	}
+	var doc any
+	if json.Unmarshal(body, &doc) == nil {
+		loginWalk("", doc, 0, add)
+		return out
+	}
+	if form, err := url.ParseQuery(string(body)); err == nil {
+		values(form)
+	}
+	return out
+}
+
+func loginWalk(name string, v any, depth int, add func(name, value string)) {
+	switch v := v.(type) {
+	case string:
+		add(name, v)
+	case float64:
+		add(name, strconv.FormatFloat(v, 'f', -1, 64))
+	case map[string]any:
+		for k, x := range v {
+			if depth < 4 {
+				loginWalk(k, x, depth+1, add)
+			}
+		}
+	case []any:
+		for _, x := range v {
+			if depth < 4 {
+				loginWalk(name, x, depth+1, add)
+			}
+		}
+	}
+}
+
+// account returns the state for an attempt, nil when the task or the account is
+// no longer known. Callers hold g.mu.
+func (g *loginGuard) account(a *loginAttempt) *loginAccount {
+	t := g.tasks[a.taskID]
+	if t == nil {
+		return nil
+	}
+	if _, ok := t.names[a.name]; !ok {
+		return nil
+	}
+	key := a.site + "\x00" + a.name
+	acc := t.accounts[key]
+	if acc == nil {
+		if len(t.accounts) >= loginMaxAccounts {
+			maps.DeleteFunc(t.accounts, func(_ string, x *loginAccount) bool { return x.failures == 0 && len(x.pending) == 0 })
+		}
+		acc = &loginAccount{pending: map[*loginAttempt]time.Time{}, verified: map[string]loginSecret{}, answered: make(chan struct{})}
+		t.accounts[key] = acc
+	}
+	return acc
+}
+
+type loginVerdict int
+
+const (
+	loginSend loginVerdict = iota
+	loginWait
+	loginRefuse
+)
+
+func (acc *loginAccount) accepted(a *loginAttempt) bool {
+	secret, ok := acc.verified[a.host]
+	return ok && secret == a.secret
+}
+
+// judge says what becomes of n more logins. A password this host accepted last
+// time cannot lock the account and always passes.
+func (acc *loginAccount) judge(a *loginAttempt, n int, now time.Time) loginVerdict {
+	maps.DeleteFunc(acc.pending, func(_ *loginAttempt, sent time.Time) bool { return now.Sub(sent) >= loginPendingMax })
+	if acc.accepted(a) {
+		return loginSend
+	}
+	left := loginMaxFailures - acc.failures
+	if left <= 0 {
+		if now.Sub(acc.last) < loginPause {
+			return loginRefuse
+		}
+		left = 1 // one login after the pause
+	}
+	switch {
+	case n > left:
+		return loginRefuse
+	case len(acc.pending)+n > left:
+		return loginWait
+	}
+	return loginSend
+}
+
+// admit lets a login through, holds it while earlier ones are unanswered and
+// could already be the last allowed, or returns why it is not sent.
+func (g *loginGuard) admit(ctx context.Context, a *loginAttempt) string {
+	ctx, cancel := context.WithTimeout(ctx, loginWaitMax)
+	defer cancel()
+	for {
+		g.mu.Lock()
+		acc := g.account(a)
+		if acc == nil {
+			g.mu.Unlock()
+			return ""
+		}
+		now := g.now()
+		verdict := acc.judge(a, 1, now)
+		if verdict == loginSend && !acc.accepted(a) {
+			acc.pending[a] = now
+		}
+		why, answered := g.refusal(a, acc, 1, verdict), acc.answered
+		g.mu.Unlock()
+		if verdict != loginWait {
+			return why
+		}
+		select {
+		case <-answered:
+		case <-ctx.Done():
+			return why
+		}
+	}
+}
+
+func (g *loginGuard) refusal(a *loginAttempt, acc *loginAccount, n int, v loginVerdict) string {
+	const why = "This account was given by the operator and must not get locked."
+	switch {
+	case v == loginSend:
+		return ""
+	case v == loginWait:
+		return fmt.Sprintf("login not sent: earlier logins of the predefined account %s on %s have no answer yet. %s Send one login at a time.", a.name, a.site, why)
+	case acc.failures < loginMaxFailures || g.now().Sub(acc.last) >= loginPause:
+		return fmt.Sprintf("not sent: %d logins at once for the predefined account %s, whose password %s has not accepted yet. %s Send one login first; once it is accepted there is no limit for that password.", n, a.name, a.host, why)
+	}
+	return fmt.Sprintf("login not sent: the predefined account %s was refused %d times in a row on %s. %s The next login can be sent after %s UTC, or as soon as the operator stores another password. Do not try other passwords for it: go on with what needs no login or with another account, and report that this one is refused.",
+		a.name, acc.failures, a.site, why, acc.last.Add(loginPause).UTC().Format("15:04"))
+}
+
+// observe takes the answer to a login. A refusal counts, an accepted login
+// clears the count, anything else says nothing about the password. HTTP Basic
+// authentication answers 403 to a password it accepted.
+func (g *loginGuard) observe(a *loginAttempt, status int) {
+	if g == nil || a == nil {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	acc := g.account(a)
+	if acc == nil {
+		return
+	}
+	switch {
+	case status >= 200 && status < 300:
+		acc.failures = 0
+		if len(acc.verified) >= loginMaxVerified {
+			clear(acc.verified)
+		}
+		acc.verified[a.host] = a.secret
+	case status == http.StatusUnauthorized, status == http.StatusForbidden && !a.basic:
+		acc.failures++
+		acc.last = g.now()
+		if acc.failures >= loginMaxFailures && acc.accepted(a) {
+			delete(acc.verified, a.host)
+		}
+	}
+	if _, ok := acc.pending[a]; ok {
+		delete(acc.pending, a)
+		close(acc.answered)
+		acc.answered = make(chan struct{})
+	}
+}
+
+// holdLogin applies the guard to a proxied request. It returns the answer for a
+// login that is not sent.
+func (t *Traffic) holdLogin(f *mproxy.Flow) *mproxy.Response {
+	g := t.logins.Load()
+	attr, _ := t.flowTasks.Load(keyOf(f))
+	flow, _ := attr.(flowAttribution)
+	if g == nil || flow.taskID == "" {
+		return nil
+	}
+	a := g.attempt(flow.taskID, f.Request.URL, f.Request.Header, f.Request.Body)
+	if a == nil {
+		return nil
+	}
+	ctx := context.Background()
+	if raw := f.Request.Raw(); raw != nil {
+		ctx = raw.Context()
+	}
+	why := g.admit(ctx, a)
+	if why == "" {
+		t.loginFlows.Store(keyOf(f), a)
+		return nil
+	}
+	slog.Info("[traffic] login of a predefined account not sent", "task", flow.taskID, "site", a.site)
+	t.bashLoopGuardIfSet().addNote(flow.taskID, flow.bashCallToken, "login "+a.site+" "+a.name, "[ARTEX login guard] "+why)
+	return proxyRefusal("[ARTEX-PROXY: " + why + "]")
+}
+
+// loginAnswered passes the status of a proxied login on, 0 when it has none.
+func (t *Traffic) loginAnswered(f *mproxy.Flow, status int) {
+	if a, ok := t.loginFlows.LoadAndDelete(keyOf(f)); ok {
+		t.logins.Load().observe(a.(*loginAttempt), status)
+	}
+}
+
+// CheckWireLogins refuses requests of the wire tools, each sent times times,
+// that the login guard would hold. Only the task, URL, head and body are read.
+func (t *Traffic) CheckWireLogins(reqs []WireExchange, times int) error {
+	g := t.logins.Load()
+	type group struct {
+		first *loginAttempt
+		n     int
+	}
+	groups := map[string]*group{}
+	for _, w := range reqs {
+		a := g.wireAttempt(w)
+		if a == nil {
+			continue
+		}
+		key := a.site + "\x00" + a.name
+		if groups[key] == nil {
+			groups[key] = &group{first: a}
+		}
+		if x := groups[key]; x.first.secret != a.secret || x.first.host != a.host {
+			x.first.secret = loginSecret{} // several passwords or hosts: none counts as accepted
+		}
+		groups[key].n += times
+	}
+	for _, x := range groups {
+		g.mu.Lock()
+		why := ""
+		if acc := g.account(x.first); acc != nil {
+			why = g.refusal(x.first, acc, x.n, acc.judge(x.first, x.n, g.now()))
+		}
+		g.mu.Unlock()
+		if why != "" {
+			return fmt.Errorf("%s", why)
+		}
+	}
+	return nil
+}
+
+func (g *loginGuard) wireAttempt(w WireExchange) *loginAttempt {
+	u, err := url.Parse(strings.TrimSpace(w.URL))
+	if g == nil || err != nil {
+		return nil
+	}
+	header := rawHeadHeader(w.RequestHead)
+	return g.attempt(strings.TrimSpace(w.TaskID), u, header, wireBodyView(header, w.RequestBody))
+}

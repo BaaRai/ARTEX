@@ -1,0 +1,452 @@
+package traffic
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// guardedTraffic is a store whose task 42 has the predefined accounts alice and
+// bob@corp.test, and an account an agent registered.
+type guardedTraffic struct {
+	*Traffic
+	g    *loginGuard
+	mu   sync.Mutex
+	at   time.Time
+	list []TaskLogin
+	err  error
+	asks int
+}
+
+func guardLogins(tr *Traffic) *guardedTraffic {
+	s := &guardedTraffic{Traffic: tr, at: time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC), list: []TaskLogin{
+		{Username: "Alice", Password: "Right-1", Predefined: true},
+		{Username: "bob@corp.test", Password: "bob-pw", Predefined: true},
+		{Username: "guest", Password: "guest", Predefined: true},
+		{Username: "probe-user", Password: "made-up"},
+	}}
+	tr.SetTaskLogins(func(taskID int64) ([]TaskLogin, error) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.asks++
+		if taskID != 42 {
+			return nil, nil
+		}
+		return s.list, s.err
+	})
+	s.g = tr.logins.Load()
+	s.g.now = func() time.Time { s.mu.Lock(); defer s.mu.Unlock(); return s.at }
+	return s
+}
+
+func (s *guardedTraffic) pass(d time.Duration) { s.mu.Lock(); s.at = s.at.Add(d); s.mu.Unlock() }
+
+func (s *guardedTraffic) store(list ...TaskLogin) {
+	s.mu.Lock()
+	s.list = list
+	s.mu.Unlock()
+	s.pass(loginStoredFor)
+}
+
+func (s *guardedTraffic) read(t *testing.T, rawURL, contentType, body string) *loginAttempt {
+	t.Helper()
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := http.Header{}
+	if contentType != "" {
+		h.Set("Content-Type", contentType)
+	}
+	return s.g.attempt("42", u, h, []byte(body))
+}
+
+// login sends one login through the guard and reports whether it was let out.
+func (s *guardedTraffic) login(t *testing.T, host, pass string, status int) bool {
+	t.Helper()
+	a := s.read(t, "https://"+host+"/login", "application/x-www-form-urlencoded", "user=alice&password="+pass)
+	if a == nil {
+		t.Fatal("the login was not recognised")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel() // a login that would have to wait is refused at once
+	if s.g.admit(ctx, a) != "" {
+		return false
+	}
+	s.g.observe(a, status)
+	return true
+}
+
+const formType = "application/x-www-form-urlencoded"
+
+func TestLoginGuardRecognisesLogins(t *testing.T) {
+	s := guardLogins(&Traffic{})
+	const at = "https://shop.example.test:8443/login"
+	for _, tc := range []struct{ name, url, kind, body, want, pass string }{
+		{"form", at, formType, "user=ALICE&password=guess", "alice", "guess"},
+		{"form without a type", at, "", "login=alice&passwd=guess", "alice", "guess"},
+		{"nested form names", at, formType, "user%5Bemail%5D=bob%40corp.test&user%5Bpassword%5D=x", "bob@corp.test", "x"},
+		{"json", at, "application/json", `{"email":"bob@corp.test","password":"x"}`, "bob@corp.test", "x"},
+		{"graphql variables", at, "application/json", `{"query":"mutation","variables":{"in":{"login":"alice","password":"x"}}}`, "alice", "x"},
+		{"numeric pin", at, "application/json", `{"account":"alice","pin":4711}`, "alice", "4711"},
+		{"multipart", at, "multipart/form-data; boundary=B", "--B\r\nContent-Disposition: form-data; name=\"user\"\r\n\r\nalice\r\n--B\r\nContent-Disposition: form-data; name=\"pwd\"\r\n\r\nx\r\n--B--\r\n", "alice", "x"},
+		{"query", at + "?user=alice&pass=x", "", "", "alice", "x"},
+		{"field with another name, stored password", at, formType, "u=alice&p=Right-1", "alice", "Right-1"},
+		{"password equal to the name", at, formType, "user=alice&password=alice", "alice", "alice"},
+		{"no password", at, formType, "user=alice&remember=1", "", ""},
+		{"empty password", at, formType, "user=alice&password=", "", ""},
+		{"unknown account", at, formType, "user=mallory&password=x", "", ""},
+		{"account of an agent", at, formType, "user=probe-user&password=x", "", ""},
+		{"name in the password field only", at, formType, "user=mallory&password=alice", "", ""},
+		{"account created with its name as the password", at, formType, "user=mallory&password=alice&password2=alice", "", ""},
+		{"password that is the stored name", at, formType, "user=guest&password=guest", "guest", "guest"},
+		{"name that is also a password, alone", at, formType, "user=guest&remember=1", "", ""},
+		{"not a login", at + "?q=alice", "", "", "", ""},
+		{"body too large", at, formType, "user=alice&password=x&pad=" + strings.Repeat("a", loginMaxBody), "", ""},
+	} {
+		a := s.read(t, tc.url, tc.kind, tc.body)
+		if tc.want == "" {
+			if a != nil {
+				t.Errorf("%s: read as a login of %q", tc.name, a.name)
+			}
+			continue
+		}
+		if a == nil || a.name != tc.want || a.secret != sha256.Sum256([]byte(tc.pass)) || a.basic || a.site != "example.test" {
+			t.Errorf("%s: %+v, want a login of %s", tc.name, a, tc.want)
+		}
+	}
+	if s.asks != 1 {
+		t.Errorf("the accounts were read %d times within %s", s.asks, loginStoredFor)
+	}
+	basic := func(task, user string) *loginAttempt {
+		h := http.Header{"Authorization": {"Basic " + base64.StdEncoding.EncodeToString([]byte(user+":pw"))}}
+		return s.g.attempt(task, &url.URL{Scheme: "https", Host: "a.test"}, h, nil)
+	}
+	if a := basic("42", "alice"); a == nil || !a.basic || a.secret != sha256.Sum256([]byte("pw")) {
+		t.Errorf("basic: %+v", a)
+	}
+	for _, a := range []*loginAttempt{basic("42", "mallory"), basic("7", "alice"), basic("", "alice"), basic("x", "alice"), (*loginGuard)(nil).attempt("42", &url.URL{Host: "a"}, nil, nil)} {
+		if a != nil {
+			t.Errorf("a login of nobody's account: %+v", a)
+		}
+	}
+	for host, want := range map[string]string{"vpn.corp.example.co.uk": "example.co.uk", "10.0.0.5": "10.0.0.5", "::1": "::1", "localhost": "localhost", "App.Corp.Local.": "corp.local"} {
+		if got := loginSite(host); got != want {
+			t.Errorf("site of %s = %s, want %s", host, got, want)
+		}
+	}
+}
+
+func TestLoginGuardStopsAfterTwoRefusals(t *testing.T) {
+	const app, vpn = "app.example.test", "vpn.example.test"
+	s := guardLogins(&Traffic{})
+	step := func(host, pass string, status int, sent bool) {
+		t.Helper()
+		if got := s.login(t, host, pass, status); got != sent {
+			t.Fatalf("login on %s with %s answered %d: sent=%v, want %v", host, pass, status, got, sent)
+		}
+	}
+	// Two refusals with an accepted login between them are not in a row.
+	step(app, "a", 401, true)
+	step(app, "Right-1", 200, true)
+	step(app, "b", 403, true)
+	// Neither a server error nor a redirect says anything.
+	step(app, "c", 503, true)
+	step(app, "c", 302, true)
+	step(app, "c", 0, true)
+	// The second refusal in a row, on another host of the same company.
+	step(vpn, "d", 401, true)
+	step(vpn, "e", 200, false)
+	step(app, "f", 200, false)
+	// The password this host accepted last time cannot lock the account.
+	step(app, "Right-1", 200, true)
+	step(vpn, "g", 401, true)
+	step(vpn, "g", 401, true)
+	step(vpn, "Right-1", 200, false) // never accepted there
+	// Another company is another directory.
+	step("app.other.test", "a", 401, true)
+
+	// After the pause one login goes out; refused, the next pause starts.
+	s.pass(loginPause - time.Second)
+	step(vpn, "h", 200, false)
+	s.pass(time.Second)
+	step(vpn, "h", 401, true)
+	step(vpn, "h", 401, false)
+	s.pass(loginPause)
+	step(vpn, "Right-1", 200, true)
+	step(vpn, "h", 401, true)
+	step(vpn, "h", 401, true)
+	step(vpn, "h", 401, false)
+
+	// An agent that stores a guess gains nothing, the operator's change does.
+	s.store(TaskLogin{Username: "alice", Password: "guess"})
+	step(vpn, "guess", 200, false)
+	s.store(TaskLogin{Username: "alice", Password: "New-2", Predefined: true})
+	step(vpn, "New-2", 401, true)
+	// While the accounts cannot be read the last ones stay protected.
+	s.mu.Lock()
+	s.err = errors.New("database down")
+	s.mu.Unlock()
+	s.pass(loginStoredFor)
+	step(vpn, "New-2", 401, true)
+	step(vpn, "New-2", 401, false)
+	// An account taken off the task is nobody's any more.
+	s.mu.Lock()
+	s.err = nil
+	s.mu.Unlock()
+	s.store(TaskLogin{Username: "bob@corp.test", Password: "bob-pw", Predefined: true})
+	if a := s.read(t, "https://"+vpn+"/", formType, "user=alice&password=x"); a != nil {
+		t.Fatal("a removed account is still held")
+	}
+}
+
+// A password that was accepted once and is refused twice in a row was changed on
+// the target: it loses its free pass.
+func TestLoginGuardStopsAnOutdatedPassword(t *testing.T) {
+	s := guardLogins(&Traffic{})
+	for i, tc := range []struct {
+		status int
+		sent   bool
+	}{{200, true}, {401, true}, {401, true}, {401, false}} {
+		if got := s.login(t, "a.test", "Right-1", tc.status); got != tc.sent {
+			t.Fatalf("login %d: sent=%v", i, got)
+		}
+	}
+}
+
+// HTTP Basic sends the password with every request. A 403 there means the
+// password was accepted and the page is not for this account.
+func TestLoginGuardLeavesBasicAccessTestsAlone(t *testing.T) {
+	s := guardLogins(&Traffic{})
+	u, h := &url.URL{Scheme: "https", Host: "a.test"}, http.Header{"Authorization": {"Basic " + base64.StdEncoding.EncodeToString([]byte("alice:Right-1"))}}
+	send := func(status int) string {
+		a := s.g.attempt("42", u, h, nil)
+		why := s.g.admit(t.Context(), a)
+		if why == "" {
+			s.g.observe(a, status)
+		}
+		return why
+	}
+	for range 5 {
+		if why := send(403); why != "" {
+			t.Fatal(why)
+		}
+	}
+	send(401)
+	send(401)
+	if send(200) == "" {
+		t.Fatal("a refused Basic password is still sent")
+	}
+}
+
+// Logins sent in parallel are held until it is known that they cannot be one
+// too many.
+func TestLoginGuardProxyHoldsParallelLogins(t *testing.T) {
+	var hits atomic.Int64
+	var good atomic.Bool
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		if r.URL.Path != "/login" {
+			_, _ = io.WriteString(w, "page")
+			return
+		}
+		hits.Add(1)
+		time.Sleep(20 * time.Millisecond)
+		if good.Load() {
+			_, _ = io.WriteString(w, "welcome")
+			return
+		}
+		http.Error(w, "wrong password", http.StatusUnauthorized)
+	}))
+	defer origin.Close()
+	tr, _, proxyURL := startProxy(t)
+	s := guardLogins(tr)
+	call := tr.BashLoopGuard().BeginBashCall("42", nil)
+	bash := proxyClient(t, tr, tr.BashCallProxyURL(proxyURL, "42", call.Token()))
+	fetch := proxyClient(t, tr, tr.TaskProxyURL(proxyURL, "42", false))
+	other := proxyClient(t, tr, tr.TaskProxyURL(proxyURL, "43", false))
+	post := func(c *http.Client, user string) (int, string) {
+		resp, err := c.PostForm(origin.URL+"/login", url.Values{"user": {user}, "password": {"guess"}})
+		if err != nil {
+			t.Error(err)
+			return 0, ""
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(body)
+	}
+	many := func(c *http.Client, user string, n int) map[int]int {
+		codes, mu, wg := map[int]int{}, sync.Mutex{}, sync.WaitGroup{}
+		for range n {
+			wg.Go(func() {
+				code, _ := post(c, user)
+				mu.Lock()
+				codes[code]++
+				mu.Unlock()
+			})
+		}
+		wg.Wait()
+		return codes
+	}
+	if codes := many(bash, "alice", 8); codes[401] != 2 || codes[429] != 6 || hits.Load() != 2 {
+		t.Fatalf("8 parallel logins: answers %v, %d reached the target, want 2", codes, hits.Load())
+	}
+	// The same account is held for every tool of the task.
+	if code, body := post(fetch, "Alice"); code != 429 || !strings.Contains(body, "[ARTEX-PROXY: login not sent: the predefined account alice was refused 2 times in a row on 127.0.0.1.") || !strings.Contains(body, "after 10:30 UTC") {
+		t.Fatalf("held login: %d %s", code, body)
+	}
+	if note := call.Finish(); strings.Count(note, "[ARTEX login guard]") != 1 || strings.Contains(note, "guess") {
+		t.Fatalf("note of the Bash call: %q", note)
+	}
+	// Other accounts, other pages and other tasks go on.
+	if codes := many(bash, "mallory", 5); codes[401] != 5 {
+		t.Fatalf("an account that is not predefined was held: %v", codes)
+	}
+	if codes := many(other, "alice", 5); codes[401] != 5 {
+		t.Fatalf("another task was held: %v", codes)
+	}
+	resp, err := bash.Get(origin.URL + "/page?user=alice")
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("a page that is no login was held: %v %v", resp, err)
+	}
+	resp.Body.Close()
+	// Once a password is accepted, any number of logins with it goes out.
+	s.pass(loginPause)
+	good.Store(true)
+	if codes := many(bash, "alice", 12); codes[200] != 12 {
+		t.Fatalf("logins with the right password: %v", codes)
+	}
+	left := 0
+	tr.loginFlows.Range(func(any, any) bool { left++; return true })
+	if left != 0 {
+		t.Fatalf("%d flows left behind", left)
+	}
+	// A refused login never reached the target, so it is not in the record.
+	var stored int
+	if err := tr.db.QueryRow(`SELECT count(*) FROM exchanges WHERE status=429`).Scan(&stored); err != nil || stored != 0 {
+		t.Fatalf("%d refusals recorded as answers of the target (%v)", stored, err)
+	}
+}
+
+// A login whose connection breaks is no answer: it neither counts nor keeps the
+// next one waiting.
+func TestLoginGuardProxyForgetsBrokenLogins(t *testing.T) {
+	origin := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }))
+	defer origin.Close()
+	tr, _, proxyURL := startProxy(t)
+	guardLogins(tr)
+	c := proxyClient(t, tr, tr.TaskProxyURL(proxyURL, "42", false))
+	for i := range 4 {
+		start := time.Now()
+		resp, err := c.PostForm(origin.URL+"/login", url.Values{"user": {"alice"}, "password": {"x"}})
+		if err == nil {
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusTooManyRequests {
+				t.Fatalf("login %d was held after broken connections", i)
+			}
+		}
+		if time.Since(start) > 10*time.Second {
+			t.Fatalf("login %d waited for a broken one", i)
+		}
+	}
+}
+
+func TestLoginGuardUnansweredLoginExpires(t *testing.T) {
+	s := guardLogins(&Traffic{})
+	for range 2 {
+		if why := s.g.admit(t.Context(), s.read(t, "https://a.test/", formType, "user=alice&password=x")); why != "" {
+			t.Fatal(why)
+		}
+	}
+	if s.login(t, "a.test", "x", 200) {
+		t.Fatal("a third login went out while two were unanswered")
+	}
+	s.pass(loginPendingMax)
+	if !s.login(t, "a.test", "x", 200) {
+		t.Fatal("logins without an answer block the account forever")
+	}
+	now := func(pass string) bool { // sent at once, not answered yet
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		return s.g.admit(ctx, s.read(t, "https://a.test/", formType, "user=alice&password="+pass)) == ""
+	}
+	// Unanswered logins with the accepted password do not hold up another one.
+	if !now("x") || !now("x") || !now("y") {
+		t.Fatal("a login waits for others that cannot fail")
+	}
+	s.pass(loginPendingMax)
+	s.login(t, "a.test", "y", 401)
+	s.login(t, "a.test", "y", 401)
+	s.pass(loginPause)
+	if !now("z") || now("z") {
+		t.Fatal("after the pause exactly one login goes out")
+	}
+}
+
+func TestCheckWireLogins(t *testing.T) {
+	tr, err := Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tr.Close()
+	login := func(host, user, pass string) WireExchange {
+		return WireExchange{TaskID: "42", Method: "POST", URL: "https://" + host + "/login",
+			RequestHead: []byte("POST /login HTTP/1.1\r\nHost: " + host + "\r\nContent-Type: " + formType + "\r\n\r\n"), RequestBody: []byte("user=" + user + "&password=" + pass)}
+	}
+	check := func(times int, reqs ...WireExchange) string {
+		if err := tr.CheckWireLogins(reqs, times); err != nil {
+			return err.Error()
+		}
+		return ""
+	}
+	alice := login("a.test", "alice", "x")
+	if why := check(50, alice); why != "" {
+		t.Fatalf("held without a guard: %s", why)
+	}
+	guardLogins(tr)
+	if why := check(2, alice); why != "" {
+		t.Fatal(why)
+	}
+	if why := check(3, alice); !strings.Contains(why, "3 logins at once") {
+		t.Fatalf("three logins at once: %q", why)
+	}
+	if why := check(1, alice, login("a.test", "alice", "y"), login("b.a.test", "alice", "z")); why == "" {
+		t.Fatal("three passwords for one account were let through")
+	}
+	if why := check(1, alice, login("a.test", "bob@corp.test", "y"), login("a.test", "mallory", "z")); why != "" {
+		t.Fatal(why)
+	}
+	record := func(w WireExchange, status string) {
+		t.Helper()
+		w.ResponseHead = []byte("HTTP/1.1 " + status + "\r\n\r\n")
+		if _, err := tr.RecordWireExchange(w); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record(alice, "401 Unauthorized")
+	if check(1, alice) != "" || check(2, alice) == "" {
+		t.Fatal("after one refusal exactly one login is left")
+	}
+	record(alice, "200 OK")
+	if why := check(40, alice); why != "" {
+		t.Fatalf("a race with the accepted password: %s", why)
+	}
+	if check(1, alice, login("a.test", "alice", "y"), login("a.test", "alice", "z")) == "" {
+		t.Fatal("guesses next to the accepted password were let through")
+	}
+	record(login("a.test", "alice", "y"), "403 Forbidden")
+	record(login("a.test", "alice", "y"), "403 Forbidden")
+	if why := check(1, login("a.test", "alice", "z")); !strings.Contains(why, "refused 2 times in a row") {
+		t.Fatalf("held login: %q", why)
+	}
+}

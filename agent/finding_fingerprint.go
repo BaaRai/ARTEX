@@ -41,12 +41,19 @@ var (
 // If any of the three axes cannot be extracted unambiguously, it returns "" so
 // callers fall through to LLM triage / normal registration without false
 // collisions.
+//
+// A configuration weakness that a server shows on every page is one finding per
+// host, whatever page it was seen on (finding_systemic.go).
 func FindingFingerprint(in db.RecordFindingInput) string {
 	vulnClass := normalizeFingerprintToken(in.VulnClass)
 	if vulnClass == "" {
 		return ""
 	}
 	corpus := strings.Join([]string{in.Name, in.Summary, in.Evidence}, "\n")
+	if key := systemicFindingKey(in, corpus); key != "" {
+		h := sha256.Sum256([]byte(key))
+		return "fp:" + hex.EncodeToString(h[:16])
+	}
 	assetKey, assetHost := canonicalFindingAssetKey(in.AssetIDs, corpus)
 	if assetKey == "" {
 		return ""

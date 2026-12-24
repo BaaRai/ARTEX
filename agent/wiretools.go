@@ -347,6 +347,33 @@ func validateWireRequests(ctx context.Context, toolName string, reqs []wire.RawH
 			return fmt.Errorf("sandbox %s blocked: %w", toolName, err)
 		}
 	}
+	return checkWireLogins(ctx, toolName, 1, reqs...)
+}
+
+// wireLoginChecker is implemented by recorders that keep the predefined
+// accounts of a task from being locked (traffic/login_guard.go).
+type wireLoginChecker interface {
+	CheckWireLogins(reqs []traffic.WireExchange, times int) error
+}
+
+// checkWireLogins refuses requests, each sent times times, that could lock a
+// predefined account of the task.
+func checkWireLogins(ctx context.Context, toolName string, times int, reqs ...wire.RawHTTPRequest) error {
+	guard, ok := WireRecorderFrom(ctx).(wireLoginChecker)
+	if !ok {
+		return nil
+	}
+	sent := make([]traffic.WireExchange, 0, len(reqs))
+	for _, req := range reqs {
+		head, body, _, err := req.BuildRequest()
+		if err != nil {
+			continue // refused before it is sent
+		}
+		sent = append(sent, traffic.WireExchange{TaskID: wireTaskID(ctx), URL: recordingWireURL(req, head), RequestHead: head, RequestBody: body})
+	}
+	if err := guard.CheckWireLogins(sent, times); err != nil {
+		return fmt.Errorf("%s: %w", toolName, err)
+	}
 	return nil
 }
 
@@ -775,7 +802,11 @@ func runRawHTTPWAF(ctx context.Context, input json.RawMessage, wd *wafDifferenti
 		BlockedProbe:   blocked,
 		Variants:       append([]string(nil), wd.Variants...),
 	}
-	if _, err := wire.CompileWAFDifferential(probe); err != nil {
+	compiled, err := wire.CompileWAFDifferential(probe)
+	if err != nil {
+		return actool.Errorf(err.Error()), nil
+	}
+	if err := checkWireLogins(ctx, "RawHTTP", 1+len(compiled), blocked); err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
 	if err := intercept.CheckStatefulTool(ctx, "RawHTTP", input, "", ""); err != nil {
@@ -922,7 +953,15 @@ func runRawHTTPDesync(ctx context.Context, input json.RawMessage, dp *desyncProb
 		return actool.Errorf("RawHTTP requires task traffic recording"), nil
 	}
 	probe := wire.DesyncProbeRequest{Carrier: carrier, Smuggled: smuggled, Follower: follower, SmuggledHost: dp.SmuggledHost, Variants: dp.Variants}
-	if _, err := wire.CompileDesyncProbe(probe); err != nil {
+	compiled, err := wire.CompileDesyncProbe(probe)
+	if err != nil {
+		return actool.Errorf(err.Error()), nil
+	}
+	onCarrier := []wire.RawHTTPRequest{carrier, smuggled, follower}
+	for i := range onCarrier {
+		onCarrier[i].URL = carrier.URL
+	}
+	if err := checkWireLogins(ctx, "RawHTTP", 1+len(compiled), onCarrier...); err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
 	if err := intercept.CheckStatefulTool(ctx, "RawHTTP", input, "", ""); err != nil {
@@ -1165,6 +1204,9 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 			}
 			if WireRecorderFrom(ctx) == nil {
 				return actool.Errorf("RaceHTTP requires task traffic recording"), nil
+			}
+			if err := checkWireLogins(ctx, "RaceHTTP", rounds, reqs...); err != nil {
+				return actool.Errorf(err.Error()), nil
 			}
 			if strings.TrimSpace(in.Mode) == wire.ModeH2SinglePacket {
 				for i := range reqs {

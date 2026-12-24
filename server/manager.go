@@ -670,6 +670,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	m.trafficOn = boolSettingOrFailClosed(pg, settingTrafficCapture, defaultTrafficCapture)
 	if m.traffic != nil {
 		m.traffic.BashLoopGuard().SetCaptureEnabled(m.trafficOn)
+		m.traffic.SetTaskLogins(taskLogins(pg))
 	}
 	m.initOOB()
 	// LLM recording switch (off by default). The recorder reads this flag on every call.

@@ -2046,6 +2046,15 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 				return actool.Errorf(err.Error()), nil
 			}
 		}
+		// The cited exchanges are read before anything is recorded or granted
+		// (agent/impact_oracle.go).
+		impact := t.checkFindingImpact(ctx, db.RecordFindingInput{VulnClass: a.VulnClass, Name: a.Name}, refs)
+		if impact.refuse != "" {
+			return actool.Errorf(impactPrefix + impact.refuse + " The finding was NOT registered." + impactAdvice), nil
+		}
+		if impact.doubt != "" {
+			a.Counterevidence = strings.TrimSpace(a.Counterevidence + "\n" + impactPrefix + impact.doubt)
+		}
 		// Call it before anything wakes the planner, whose next round is computed
 		// from the grants. A duplicate proves the same powers as the finding it
 		// repeats, which must be in this task's graph to prove anything here.
@@ -2143,6 +2152,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			*db.RecordedFinding
 			EvidenceStatus string `json:"evidence_status"`
 			EvidenceNote   string `json:"evidence_note,omitempty"`
+			ImpactCheck    string `json:"impact_check,omitempty"`
 
 			CapabilityGrants []map[string]any `json:"capability_grants,omitempty"`
 		}{RecordedFinding: recorded, EvidenceStatus: "bound", CapabilityGrants: granted}
@@ -2160,6 +2170,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 				result.EvidenceNote = ignoredHintNote
 			}
 		}
+		result.ImpactCheck = impact.doubt
 		raw, _ := json.Marshal(result)
 		return actool.Text(fmt.Sprintf("finding recorded: %d\n%s", recorded.NodeID, raw)), nil
 	})
