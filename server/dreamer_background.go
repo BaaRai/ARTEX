@@ -327,9 +327,7 @@ func (s *Server) dreamerSnapshot(ctx context.Context, t *Task) (agent.DreamerSna
 		}
 	}
 	clean := func(text string) string {
-		for _, secret := range secrets {
-			text = strings.ReplaceAll(text, secret, chatbridge.Redacted)
-		}
+		text = chatbridge.MaskSecrets(text, secrets)
 		return chatbridge.SafeText(text, secrets, 192)
 	}
 	appendSource := func(source agent.DreamerSource) bool {
