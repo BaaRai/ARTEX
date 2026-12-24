@@ -204,10 +204,10 @@ func TestCleanRoomRetestRowsAndSupersede(t *testing.T) {
 	}
 	v2 := int64(2)
 	v1 := int64(1)
-	if _, _, _, _, err := d.ApplyReportVerification(ctx, id2, &v1, VerificationUnverified, 2, "stale version", nil); !errors.Is(err, ErrEvidenceVersionMismatch) {
+	if _, err := d.ApplyReportVerification(ctx, id2, &v1, VerificationUnverified, 2, "stale version", nil); !errors.Is(err, ErrEvidenceVersionMismatch) {
 		t.Fatalf("expected ErrEvidenceVersionMismatch for stale version, got %v", err)
 	}
-	if _, _, _, _, err := d.ApplyReportVerification(ctx, id2, &v2, VerificationUnverified, 2, "failed evidence check", nil); err != nil {
+	if _, err := d.ApplyReportVerification(ctx, id2, &v2, VerificationUnverified, 2, "failed evidence check", nil); err != nil {
 		t.Fatal(err)
 	}
 	if promoted, err := d.SettleCleanRoom(ctx, unsettled.ID, true, ""); err != nil || promoted {
@@ -220,6 +220,43 @@ func TestCleanRoomRetestRowsAndSupersede(t *testing.T) {
 	runs2, err := d.CleanRoomRuns(ctx, id2)
 	if err != nil || len(runs2) != 2 || runs2[0].Record.Outcome != CleanRoomSuperseded || runs2[1].Record.Outcome != CleanRoomPassed {
 		t.Fatalf("expected unsettled superseded and historical passed preserved: %+v %v", runs2, err)
+	}
+
+	// Reserving a clean-room run inside ApplyReportVerification ensures an
+	// intervening failed report save immediately supersedes it before the
+	// worker goroutine even starts.
+	id3 := cleanRoomFinding(t, d, 3)
+	v3 := int64(3)
+	resA, err := d.ApplyReportVerification(ctx, id3, &v3, VerificationVerified, 4, "", func(cur *DBFinding, _ []CleanRoomRun) (string, string, *CleanRoomRecord) {
+		return VerificationUnverified, "held for a clean-room re-verification", &CleanRoomRecord{
+			EvidenceVersion: cur.EvidenceVersion,
+			PoELevel:        4,
+			Quotes:          []string{"proof line"},
+		}
+	})
+	if err != nil || resA.ReservedRetest == nil || resA.ReservedConv == nil || resA.Status != VerificationUnverified {
+		t.Fatalf("report A reservation: res=%+v err=%v", resA, err)
+	}
+	// Report B saves without qualifying proof before A's worker starts.
+	if _, err := d.ApplyReportVerification(ctx, id3, &v3, VerificationUnverified, 1, "POE L1 below L3", nil); err != nil {
+		t.Fatal(err)
+	}
+	// Even if A's worker later starts, finishes, and attempts settlement, B's
+	// superseding write prevents promotion.
+	if _, err := d.StartFindingRetest(ctx, resA.ReservedRetest.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.RecordFindingRetestResult(ctx, resA.ReservedConv.ID, "reproduced", "s", "e", "c"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.FinishFindingRetest(resA.ReservedRetest.ID, "completed", ""); err != nil {
+		t.Fatal(err)
+	}
+	if promoted, err := d.SettleCleanRoom(ctx, resA.ReservedRetest.ID, true, ""); err != nil || promoted {
+		t.Fatalf("intervening report B did not invalidate A's reserved run: promoted=%t err=%v", promoted, err)
+	}
+	if f3, err := d.GetFinding(id3); err != nil || f3.VerificationStatus != VerificationUnverified {
+		t.Fatalf("finding after invalidated reserved run: %+v %v", f3, err)
 	}
 
 	// SetFindingVerificationNoteIfUnverified never overwrites a verified finding.

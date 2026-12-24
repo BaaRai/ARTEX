@@ -2,6 +2,7 @@ package report
 
 import (
 	"fmt"
+	"html"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -567,14 +568,19 @@ var (
 	// assertions embedded under another verb ("Users must know that the portal
 	// is fully compliant").
 	claimGoalRe = regexp.MustCompile(`(?i)(?:\b(?:to\s+(?:be|become|remain|stay)|(?:must|should|shall|ought\s+to|needs?\s+to|required\s+to|expected\s+to)\s+(?:be|become|remain|stay)|(?:to\s+)?(?:make|keep|render)\s+(?:(?:the|a|an|this|that|these|those)\s+)?\w+)|\b(?:ensure(?:\s+that)?|verify(?:\s+that)?|check(?:\s+whether)?|confirm(?:\s+whether)?|until|unless|if|whether)\s+(?:(?:the|a|an|this|that|these|those|it|they|its|their|our|your)\s+)?(?:\w+\s+){0,3}(?:is|are|was|were|be|becomes?|remains?|stays?))\s+$`)
-	// claimDeniedRe is a denied observation or denied feasibility right after
-	// the words ("zero-day exploitation was not observed", "a 100% secure system
-	// is not achievable"), not an unpatched-status assertion ("the zero-day is
-	// not patched yet").
-	claimDeniedRe = regexp.MustCompile(`(?i)^(?:\s+\w+){0,2}\s+(?:(?:is|are|was|were|has|have|does|did|could|can)\s+not\b|(?:is|are|was|were|has|have|does|did|could)n['\x{2019}]t\b|can['\x{2019}]t\b|cannot\b)(?:\s+(?:been|be))?\s+(?:observed|seen|found|detected|confirmed|present|identified|demonstrated|proven|proved|verified|evidenced|reproduced|applicable|claimed|asserted|achievable|achieved|attainable|possible|realistic|guaranteed|feasible|real|true|exist\w*)\b`)
-	claimQuotedRe = regexp.MustCompile(`"[^"]+"|\x{201C}[^\x{201D}]+\x{201D}|\x{00AB}[^\x{00BB}]+\x{00BB}`)
-	claimURLRe    = regexp.MustCompile(`\S+://\S+`)
-	claimHyphenRe = regexp.MustCompile(`[\x{2010}-\x{2015}\x{2212}]`)
+	// claimDeniedObsRe is a denied observation or existence right after the
+	// words ("zero-day exploitation was not observed"), not an unpatched-status
+	// assertion ("the zero-day is not patched yet").
+	claimDeniedObsRe = regexp.MustCompile(`(?i)^(?:\s+\w+){0,2}\s+(?:(?:is|are|was|were|has|have|does|did|could|can)\s+not\b|(?:is|are|was|were|has|have|does|did|could)n['\x{2019}]t\b|can['\x{2019}]t\b|cannot\b)(?:\s+(?:been|be))?\s+(?:observed|seen|found|detected|confirmed|present|identified|demonstrated|proven|proved|verified|evidenced|reproduced|applicable|claimed|asserted|real|true|exist\w*)\b`)
+	// claimDeniedFeasibleRe is a denied feasibility/guarantee of an absolute
+	// security or compliance claim itself ("A 100% secure system is not
+	// achievable.", "100% safe operation cannot be guaranteed."), anchored to
+	// the end of the clause so denials of a separate property or outcome ("The
+	// unhackable service is not guaranteed to stay online.") remain flagged.
+	claimDeniedFeasibleRe = regexp.MustCompile(`(?i)^(?:\s+\w+){0,2}\s+(?:(?:is|are|was|were|has|have|does|did|could|can)\s+not\b|(?:is|are|was|were|has|have|does|did|could)n['\x{2019}]t\b|can['\x{2019}]t\b|cannot\b)(?:\s+(?:been|be))?\s+(?:achievable|achieved|attainable|possible|realistic|guaranteed|feasible)(?:\s+(?:here|yet|today|anymore|in\s+(?:practice|general|reality)))?\s*$`)
+	claimQuotedRe         = regexp.MustCompile(`"[^"]+"|\x{201C}[^\x{201D}]+\x{201D}|\x{00AB}[^\x{00BB}]+\x{00BB}`)
+	claimURLRe            = regexp.MustCompile(`\S+://\S+`)
+	claimHyphenRe         = regexp.MustCompile(`[\x{2010}-\x{2015}\x{2212}]`)
 
 	// zeroDaySupportRe is what makes "zero-day" checkable: the public record of
 	// the vulnerability.
@@ -613,15 +619,20 @@ func claimError(phrase, fix string) error {
 	return fmt.Errorf("the report claims %q without support: %s", phrase, fix)
 }
 
-// assertedPhrase returns the match of re that clause states as a fact. The first
-// match decides: what negates it stands before any later one too.
+// assertedPhrase returns the first match of re that clause states as a fact.
+// Each occurrence is evaluated with its own prefix and suffix so an earlier
+// negated mention cannot mask a later assertion in the same clause.
 func assertedPhrase(re *regexp.Regexp, clause string) string {
-	at := re.FindStringIndex(clause)
-	if at == nil || claimNegateRe.MatchString(clause[:at[0]]) || claimDeniedRe.MatchString(clause[at[1]:]) ||
-		re == absoluteCompliantRe && claimGoalRe.MatchString(clause[:at[0]]) {
-		return ""
+	for _, at := range re.FindAllStringIndex(clause, -1) {
+		prefix, suffix := clause[:at[0]], clause[at[1]:]
+		if claimNegateRe.MatchString(prefix) || claimDeniedObsRe.MatchString(suffix) ||
+			(re != absoluteZeroDayRe && claimDeniedFeasibleRe.MatchString(suffix)) ||
+			(re == absoluteCompliantRe && claimGoalRe.MatchString(prefix)) {
+			continue
+		}
+		return clause[at[0]:at[1]]
 	}
-	return clause[at[0]:at[1]]
+	return ""
 }
 
 // reportProse returns the text of the paragraphs, headings and table rows of a
@@ -652,7 +663,7 @@ func writeProse(b *strings.Builder, parent ast.Node, src []byte) {
 	for n := parent.FirstChild(); n != nil; n = n.NextSibling() {
 		switch x := n.(type) {
 		case *ast.Text:
-			b.Write(x.Segment.Value(src))
+			b.WriteString(decodeCommonMarkText(string(x.Segment.Value(src))))
 			if x.SoftLineBreak() || x.HardLineBreak() {
 				b.WriteByte(' ')
 			}
@@ -662,4 +673,98 @@ func writeProse(b *strings.Builder, parent ast.Node, src []byte) {
 			writeProse(b, n, src)
 		}
 	}
+}
+
+func isCommonMarkASCIIPunct(c byte) bool {
+	return (c >= '!' && c <= '/') || (c >= ':' && c <= '@') || (c >= '[' && c <= '`') || (c >= '{' && c <= '~')
+}
+
+// commonMarkEntityEnd returns the index immediately after a CommonMark HTML
+// character reference starting at s[start] == '&', or start when no valid
+// reference begins there.
+func commonMarkEntityEnd(s string, start int) int {
+	n := len(s)
+	if start+2 >= n || s[start] != '&' {
+		return start
+	}
+	i := start + 1
+	if s[i] == '#' {
+		i++
+		if i >= n {
+			return start
+		}
+		if s[i] == 'x' || s[i] == 'X' {
+			i++
+			digits := 0
+			for i < n && ((s[i] >= '0' && s[i] <= '9') || (s[i] >= 'a' && s[i] <= 'f') || (s[i] >= 'A' && s[i] <= 'F')) {
+				i++
+				digits++
+				if digits > 6 {
+					return start
+				}
+			}
+			if digits > 0 && i < n && s[i] == ';' {
+				return i + 1
+			}
+			return start
+		}
+		digits := 0
+		for i < n && s[i] >= '0' && s[i] <= '9' {
+			i++
+			digits++
+			if digits > 7 {
+				return start
+			}
+		}
+		if digits > 0 && i < n && s[i] == ';' {
+			return i + 1
+		}
+		return start
+	}
+	if !((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= 'A' && s[i] <= 'Z')) {
+		return start
+	}
+	i++
+	chars := 1
+	for i < n && ((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= '0' && s[i] <= '9')) {
+		i++
+		chars++
+		if chars > 32 {
+			return start
+		}
+	}
+	if chars >= 2 && i < n && s[i] == ';' {
+		return i + 1
+	}
+	return start
+}
+
+// decodeCommonMarkText decodes CommonMark backslash punctuation escapes and
+// HTML character references in a single left-to-right pass so decoded output
+// is never re-interpreted (e.g. "&#92;%" -> "\%", "&amp;#37;" -> "&#37;").
+func decodeCommonMarkText(s string) string {
+	if !strings.ContainsAny(s, `\&`) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if s[i] == '\\' && i+1 < len(s) && isCommonMarkASCIIPunct(s[i+1]) {
+			b.WriteByte(s[i+1])
+			i += 2
+			continue
+		}
+		if s[i] == '&' {
+			if end := commonMarkEntityEnd(s, i); end > i {
+				if decoded := html.UnescapeString(s[i:end]); decoded != s[i:end] {
+					b.WriteString(decoded)
+					i = end
+					continue
+				}
+			}
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
 }

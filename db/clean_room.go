@@ -115,6 +115,20 @@ func (d *DB) SupersedeCleanRoom(ctx context.Context, findingID int64) error {
 // verification assessment and acquiring the finding lock.
 var ErrEvidenceVersionMismatch = errors.New("finding evidence version changed during verification assessment")
 
+// ApplyReportVerificationResult is the committed outcome of
+// ApplyReportVerification. When a clean-room retest had to be started,
+// ReservedRetest and ReservedConv are populated from the same transaction that
+// committed the hold, so any later report save sees and can supersede the
+// pending retest before its worker goroutine even begins.
+type ApplyReportVerificationResult struct {
+	Status          string
+	Note            string
+	EvidenceVersion int64
+	ReservedRetest  *FindingRetest
+	ReservedConv    *Conversation
+	Held            bool
+}
+
 // ApplyReportVerification records the verification result of a saved report
 // atomically against the finding's current clean-room retest state. It locks
 // the finding row and then its clean-room retests (matching SettleCleanRoom's
@@ -125,43 +139,47 @@ var ErrEvidenceVersionMismatch = errors.New("finding evidence version changed du
 //   - a failing evidence check supersedes any active or completed-but-unsettled
 //     clean-room run in the same transaction as writing unverified;
 //   - a passing evidence check evaluates decideCleanRoom against the locked
-//     finding and retest rows, so an earlier hold decision can never overwrite
-//     a concurrent successful settlement.
-func (d *DB) ApplyReportVerification(ctx context.Context, findingID int64, expectedVersion *int64, status string, poe int, note string, decideCleanRoom func(finding *DBFinding, runs []CleanRoomRun) (status, note string, start bool)) (string, string, bool, int64, error) {
+//     finding and retest rows, reserving any new clean-room retest row inside
+//     the same transaction before releasing the lock.
+func (d *DB) ApplyReportVerification(ctx context.Context, findingID int64, expectedVersion *int64, status string, poe int, note string, decideCleanRoom func(finding *DBFinding, runs []CleanRoomRun) (status, note string, reserve *CleanRoomRecord)) (*ApplyReportVerificationResult, error) {
 	if !ValidVerificationStatus(status) {
-		return "", "", false, 0, fmt.Errorf("invalid verification status %q", status)
+		return nil, fmt.Errorf("invalid verification status %q", status)
 	}
 	if poe < 0 || poe > 4 {
-		return "", "", false, 0, fmt.Errorf("invalid POE level %d (want 0-4)", poe)
+		return nil, fmt.Errorf("invalid POE level %d (want 0-4)", poe)
 	}
 	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
-		return "", "", false, 0, err
+		return nil, err
 	}
 	defer tx.Rollback()
 	var current DBFinding
 	err = tx.QueryRowContext(ctx, `SELECT id,severity,evidence_version,verification_status,verification_note FROM findings WHERE id=$1 FOR UPDATE`, findingID).
 		Scan(&current.ID, &current.Severity, &current.EvidenceVersion, &current.VerificationStatus, &current.VerificationNote)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", "", false, 0, ErrFindingNotFound
+		return nil, ErrFindingNotFound
 	}
 	if err != nil {
-		return "", "", false, 0, err
+		return nil, err
 	}
 	if expectedVersion != nil && current.EvidenceVersion != *expectedVersion {
-		return "", "", false, current.EvidenceVersion, ErrEvidenceVersionMismatch
+		return nil, ErrEvidenceVersionMismatch
 	}
-	start := false
+	out := &ApplyReportVerificationResult{
+		Status:          status,
+		Note:            note,
+		EvidenceVersion: current.EvidenceVersion,
+	}
 	if status != VerificationVerified {
 		if _, err := tx.ExecContext(ctx, `UPDATE finding_retests SET snapshot=jsonb_set(snapshot,'{clean_room,outcome}',to_jsonb($2::text))
 			WHERE finding_id=$1 AND jsonb_typeof(snapshot->'clean_room')='object' AND COALESCE(snapshot->'clean_room'->>'outcome','')=''`, findingID, CleanRoomSuperseded); err != nil {
-			return "", "", false, 0, err
+			return nil, err
 		}
 	} else if decideCleanRoom != nil {
 		rows, err := tx.QueryContext(ctx, `SELECT id,status,snapshot->'clean_room' FROM finding_retests
 			WHERE finding_id=$1 AND jsonb_typeof(snapshot->'clean_room')='object' ORDER BY id DESC FOR UPDATE`, findingID)
 		if err != nil {
-			return "", "", false, 0, err
+			return nil, err
 		}
 		var runs []CleanRoomRun
 		for rows.Next() {
@@ -169,32 +187,49 @@ func (d *DB) ApplyReportVerification(ctx context.Context, findingID int64, expec
 			var raw []byte
 			if err := rows.Scan(&run.RetestID, &run.Status, &raw); err != nil {
 				rows.Close()
-				return "", "", false, 0, err
+				return nil, err
 			}
 			if err := json.Unmarshal(raw, &run.Record); err != nil {
 				rows.Close()
-				return "", "", false, 0, err
+				return nil, err
 			}
 			runs = append(runs, run)
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()
-			return "", "", false, 0, err
+			return nil, err
 		}
 		rows.Close()
-		status, note, start = decideCleanRoom(&current, runs)
-		if !ValidVerificationStatus(status) {
-			return "", "", false, 0, fmt.Errorf("invalid verification status %q", status)
+		var reserve *CleanRoomRecord
+		out.Status, out.Note, reserve = decideCleanRoom(&current, runs)
+		if !ValidVerificationStatus(out.Status) {
+			return nil, fmt.Errorf("invalid verification status %q", out.Status)
+		}
+		if out.Status == VerificationUnverified {
+			out.Held = true
+		}
+		if reserve != nil {
+			retest, conv, created, err := createFindingRetestTx(ctx, tx, findingID, cleanRoomNotes, reserve)
+			if err != nil {
+				return nil, err
+			}
+			if created {
+				out.ReservedRetest = retest
+				out.ReservedConv = conv
+				out.Note = fmt.Sprintf("clean-room re-verification requested (retest #%d)", retest.ID)
+			} else {
+				out.Note = fmt.Sprintf("clean-room re-verification not started: retest #%d of this finding has not ended; save the report again after it", retest.ID)
+			}
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE findings SET verification_status=$2, poe_level=$3, verification_note=$4 WHERE id=$1`,
-		findingID, status, poe, note); err != nil {
-		return "", "", false, 0, err
+		findingID, out.Status, poe, out.Note); err != nil {
+		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
-		return "", "", false, 0, err
+		return nil, err
 	}
-	return status, note, start, current.EvidenceVersion, nil
+	return out, nil
 }
 
 // SetFindingVerificationNoteIfUnverified updates the verification note and POE

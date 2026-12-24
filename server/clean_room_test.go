@@ -606,3 +606,69 @@ func TestCleanRoomRejectsStaleAssessedEvidenceVersion(t *testing.T) {
 		t.Fatalf("stale version should not start a clean-room retest: runs=%+v err=%v", runs, err)
 	}
 }
+
+func TestCleanRoomInterveningFailedReportSupersedesReservedRunBeforeLaunch(t *testing.T) {
+	var convID atomic.Int64
+	s, f := cleanRoomFixture(t, func(s *Server, call int32, _ llm.CompletionRequest) (string, string) {
+		switch call {
+		case 1:
+			if cid := convID.Load(); cid > 0 {
+				_, _ = s.m.traffic.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,task_id) VALUES('again-r3',?,'evidence.local','POST','/','http://evidence.local/',200,?)`, time.Now().Unix(), fmt.Sprintf("retest-%d", cid))
+			}
+			return "record_finding_retest_result", `{"verdict":"reproduced","summary":"same answer","evidence":"e","negative_control":"c"}`
+		}
+		return "", ""
+	})
+	quotes := []string{"user admin:  x7"}
+	statusA, noteA, startA, err := s.assessAndRecordReportVerification(t.Context(), f.FindingID, 3, quotes)
+	if err != nil || statusA != db.VerificationUnverified || startA == nil || !strings.Contains(noteA, "clean-room re-verification requested (retest #") {
+		t.Fatalf("report A hold: status=%s note=%q start=%v err=%v", statusA, noteA, startA != nil, err)
+	}
+	// Report B saves without qualifying proof BEFORE Report A's worker launches.
+	statusB, _, startB, err := s.assessAndRecordReportVerification(t.Context(), f.FindingID, 1, nil)
+	if err != nil || statusB != db.VerificationUnverified || startB != nil {
+		t.Fatalf("report B save: status=%s start=%v err=%v", statusB, startB != nil, err)
+	}
+	runs, err := s.m.pg.CleanRoomRuns(t.Context(), f.FindingID)
+	if err != nil || len(runs) != 1 || runs[0].Record.Outcome != db.CleanRoomSuperseded {
+		t.Fatalf("expected A's reserved run superseded before launch: %+v %v", runs, err)
+	}
+	var cid int64
+	if err := s.m.pg.QueryRow(`SELECT conversation_id FROM finding_retests WHERE id=$1`, runs[0].RetestID).Scan(&cid); err != nil {
+		t.Fatal(err)
+	}
+	convID.Store(cid)
+	// Launching A's worker now must still leave Report B unverified.
+	_ = startA()
+	s.conversationWG.Wait()
+	finalStatus, finalPOE, _, _ := storedVerification(t, s, f.FindingID)
+	if finalStatus != db.VerificationUnverified || finalPOE != 1 {
+		t.Fatalf("report B was promoted by superseded run A: status=%s poe=%d", finalStatus, finalPOE)
+	}
+}
+
+func TestCleanRoomRetryExhaustionTransitionsVerifiedFindingToUnverified(t *testing.T) {
+	s, f := cleanRoomFixture(t, func(*Server, int32, llm.CompletionRequest) (string, string) { return "", "" })
+	if err := s.m.pg.SetFindingVerification(f.FindingID, db.VerificationVerified, 3, "confirmed previously"); err != nil {
+		t.Fatal(err)
+	}
+	attempts := 0
+	prevHook := onReportVerificationAttempt
+	onReportVerificationAttempt = func(attempt int) {
+		attempts++
+		_, _ = s.m.pg.Exec(`UPDATE findings SET evidence_version=evidence_version+1 WHERE id=$1`, f.FindingID)
+	}
+	t.Cleanup(func() { onReportVerificationAttempt = prevHook })
+
+	status, note, startRetest, err := s.assessAndRecordReportVerification(t.Context(), f.FindingID, 0, nil)
+	if err != nil || status != db.VerificationUnverified || startRetest != nil || !strings.Contains(note, "evidence changed repeatedly") {
+		t.Fatalf("retry exhaustion: status=%s note=%q start=%v err=%v", status, note, startRetest != nil, err)
+	}
+	if attempts != 3 {
+		t.Fatalf("attempts=%d, want 3", attempts)
+	}
+	storedStatus, storedPOE, storedNote, _ := storedVerification(t, s, f.FindingID)
+	if storedStatus != db.VerificationUnverified || storedPOE != 0 || !strings.Contains(storedNote, "evidence changed repeatedly") {
+		t.Fatalf("stored verification after retry exhaustion: status=%s poe=%d note=%q", storedStatus, storedPOE, storedNote)
+	}
+}

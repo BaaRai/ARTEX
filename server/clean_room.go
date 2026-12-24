@@ -63,78 +63,102 @@ func cleanRoomEnabled() bool {
 	return false
 }
 
+// onReportVerificationAttempt is an optional test hook invoked between
+// assessFindingVerification and recordReportVerification on each attempt.
+var onReportVerificationAttempt func(attempt int)
+
 // recordReportVerification decides what becomes of the evidence check and
 // stores the verification result in one transaction locked against the
-// finding's clean-room retests, so a concurrent settlement cannot be
-// overwritten by an earlier hold decision, a failing check atomically
-// supersedes any unsettled clean-room run, and expectedVersion ensures the
-// locked finding still holds the exact evidence version that passed assessment.
-// When a new clean-room session has to run, the returned function starts it
-// after the write has committed.
+// finding's clean-room retests. Any new clean-room retest is reserved inside
+// that same transaction before releasing the finding lock so an intervening
+// report save sees and supersedes it even before the worker goroutine starts.
 func (s *Server) recordReportVerification(ctx context.Context, findingID int64, expectedVersion *int64, status, note string, poe int, quotes []string) (string, string, func() string, error) {
-	var heldNote string
-	var decide func(current *db.DBFinding, runs []db.CleanRoomRun) (string, string, bool)
+	var decide func(current *db.DBFinding, runs []db.CleanRoomRun) (string, string, *db.CleanRoomRecord)
 	if status == db.VerificationVerified && cleanRoomEnabled() {
-		decide = func(current *db.DBFinding, runs []db.CleanRoomRun) (string, string, bool) {
+		unavailCode, unavailReason := s.retestUnavailable()
+		var keptQuotes []string
+		for _, q := range quotes {
+			if utf8.RuneCountInString(normalizeEvidenceText(q)) >= verificationMinQuoteRunes {
+				keptQuotes = append(keptQuotes, q)
+			}
+		}
+		decide = func(current *db.DBFinding, runs []db.CleanRoomRun) (string, string, *db.CleanRoomRecord) {
 			severity := db.NormalizeSeverity(current.Severity)
 			if severity != "high" && severity != "critical" {
-				return status, note, false
+				return status, note, nil
 			}
 			if current.VerificationStatus == db.VerificationVerified {
 				kept := current.VerificationNote
 				if kept == "" {
 					kept = note
 				}
-				return db.VerificationVerified, kept, false
+				return db.VerificationVerified, kept, nil
 			}
 			allowed, reason := cleanRoomNext(runs, current.EvidenceVersion)
 			if allowed == cleanRoomConfirmed {
-				return db.VerificationVerified, reason, false
+				return db.VerificationVerified, reason, nil
 			}
 			if allowed == cleanRoomRefused {
-				heldNote = reason
-				return db.VerificationUnverified, reason, false
+				return db.VerificationUnverified, reason, nil
 			}
-			return db.VerificationUnverified, "held for a clean-room re-verification", true
+			if unavailCode != 0 {
+				return db.VerificationUnverified, "clean-room re-verification not started: " + unavailReason, nil
+			}
+			record := &db.CleanRoomRecord{
+				EvidenceVersion: current.EvidenceVersion,
+				PoELevel:        poe,
+				Quotes:          keptQuotes,
+			}
+			return db.VerificationUnverified, "held for a clean-room re-verification", record
 		}
 	}
-	finalStatus, finalNote, start, evidenceVersion, err := s.m.pg.ApplyReportVerification(ctx, findingID, expectedVersion, status, poe, note, decide)
+	res, err := s.m.pg.ApplyReportVerification(ctx, findingID, expectedVersion, status, poe, note, decide)
 	if err != nil {
 		return "", "", nil, err
 	}
-	if start {
-		record := db.CleanRoomRecord{EvidenceVersion: evidenceVersion, PoELevel: poe}
-		for _, q := range quotes {
-			if utf8.RuneCountInString(normalizeEvidenceText(q)) >= verificationMinQuoteRunes {
-				record.Quotes = append(record.Quotes, q)
-			}
-		}
-		return finalStatus, finalNote, func() string {
-			return s.startCleanRoom(findingID, poe, record)
+	if res.ReservedRetest != nil && res.ReservedConv != nil {
+		retest, conv, storedNote := res.ReservedRetest, res.ReservedConv, res.Note
+		return res.Status, storedNote, func() string {
+			s.launchReservedCleanRoom(retest, conv)
+			return storedNote
 		}, nil
 	}
-	if heldNote != "" {
-		return finalStatus, finalNote, func() string { return heldNote }, nil
+	if res.Held {
+		storedNote := res.Note
+		return res.Status, storedNote, func() string { return storedNote }, nil
 	}
-	return finalStatus, finalNote, nil, nil
+	return res.Status, res.Note, nil, nil
 }
 
 // assessAndRecordReportVerification runs assessFindingVerification and commits
 // the result via recordReportVerification against the assessed evidence
 // version. If a concurrent traffic edit commits a newer version in between,
 // assessment is repeated against the updated traffic (bounded to 3 attempts).
+// If all attempts mismatch, a non-verified status and mismatch note are
+// atomically recorded so a newly saved report never inherits a prior verified
+// status.
 func (s *Server) assessAndRecordReportVerification(ctx context.Context, findingID int64, poe int, quotes []string) (string, string, func() string, error) {
 	const maxAttempts = 3
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		status, note, assessedVersion, hasVersion := s.assessFindingVerification(ctx, findingID, poe, quotes)
+		if onReportVerificationAttempt != nil {
+			onReportVerificationAttempt(attempt)
+		}
 		var expected *int64
 		if hasVersion {
 			v := assessedVersion
 			expected = &v
 		}
 		finalStatus, finalNote, startRetest, err := s.recordReportVerification(ctx, findingID, expected, status, note, poe, quotes)
-		if errors.Is(err, db.ErrEvidenceVersionMismatch) && attempt+1 < maxAttempts {
-			continue
+		if errors.Is(err, db.ErrEvidenceVersionMismatch) {
+			if attempt+1 < maxAttempts {
+				continue
+			}
+			mismatchNote := "finding evidence changed repeatedly during verification assessment; save the report again to re-verify"
+			if _, recErr := s.m.pg.ApplyReportVerification(ctx, findingID, nil, db.VerificationUnverified, poe, mismatchNote, nil); recErr != nil {
+				return "", "", nil, recErr
+			}
+			return db.VerificationUnverified, mismatchNote, nil, nil
 		}
 		return finalStatus, finalNote, startRetest, err
 	}
@@ -175,27 +199,14 @@ func cleanRoomNext(runs []db.CleanRoomRun, version int64) (cleanRoomDecision, st
 	return cleanRoomStart, ""
 }
 
-// startCleanRoom creates the retest, says so on the finding and lets the session
-// run when a slot is free. It returns the note it stored.
-func (s *Server) startCleanRoom(findingID int64, poe int, record db.CleanRoomRecord) string {
-	pg := s.m.pg
-	store := func(note string) string {
-		if _, err := pg.SetFindingVerificationNoteIfUnverified(findingID, poe, note); err != nil {
-			log.Printf("[clean-room] finding %d: %v", findingID, err)
-		}
-		return note
+// launchReservedCleanRoom dispatches a clean-room retest that
+// ApplyReportVerification already reserved inside its transaction.
+func (s *Server) launchReservedCleanRoom(retest *db.FindingRetest, conv *db.Conversation) {
+	if s.ctx.Err() != nil {
+		s.finishRetest(retest.ID, "stopped", "server is shutting down")
+		s.settleCleanRoom(conv.ID, retest, &cleanRoomRun{}, false)
+		return
 	}
-	if code, reason := s.retestUnavailable(); code != 0 {
-		return store("clean-room re-verification not started: " + reason)
-	}
-	retest, conv, created, err := pg.CreateCleanRoomRetest(s.ctx, findingID, record)
-	if err != nil {
-		return store("clean-room re-verification not started: " + err.Error())
-	}
-	if !created {
-		return store(fmt.Sprintf("clean-room re-verification not started: retest #%d of this finding has not ended; save the report again after it", retest.ID))
-	}
-	note := store(fmt.Sprintf("clean-room re-verification requested (retest #%d)", retest.ID))
 	busyKey := s.convBusyKey(conv.ID)
 	s.chatMu.Lock()
 	s.chatBusy[busyKey] = true
@@ -225,7 +236,6 @@ func (s *Server) startCleanRoom(findingID int64, poe int, record db.CleanRoomRec
 		s.runConversationTurn(room.enter(ctx), cancel, conv, db.CleanRoomMessage, busyKey)
 		s.settleCleanRoom(conv.ID, retest, room, errors.Is(context.Cause(ctx), errCleanRoomTimeout))
 	}()
-	return note
 }
 
 // cleanRoomRun is what the server knows of one running session.
