@@ -687,6 +687,7 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	// finding_list still shows those rows, with status, so the planner can see them.
 	out["findings_total"] = countActionableFindings(vulnNodes)
 	out["facts"] = len(factNodes) // number of exploration facts/conclusions (including negative conclusions)
+	factNodes = t.provenOnly(factNodes)
 	// Planner-only directives (stagnation_warning and unlocked_chains): gated
 	// behind planning=true so workers never receive pivot/close directives in
 	// renderWorkerGraphOverview.
@@ -808,15 +809,6 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 		m := compactFact(n) // summary capped at factSummaryMax (#124, F3)
 		if from := factFrom[n.ID]; from > 0 {
 			m["from_intent"] = from // which intent produced this fact
-		}
-		// confidence rides in the overview: lets the planner see at a glance which
-		// conclusion is only inferred (especially negative conclusions — don't treat
-		// them as ironclad); evidence is long, left to node_detail(id).
-		var fp map[string]any
-		if json.Unmarshal(n.Payload, &fp) == nil {
-			if c, ok := fp["confidence"].(string); ok && c != "" {
-				m["confidence"] = c
-			}
 		}
 		recentFacts = append(recentFacts, m)
 	}
@@ -1092,12 +1084,6 @@ func (t *ToolSet) relatedTaskOverviews() []map[string]any {
 			if from := factFrom[fact.ID]; from > 0 && terminalIntent[from] {
 				m["from_intent"] = from
 			}
-			var payload map[string]any
-			if json.Unmarshal(fact.Payload, &payload) == nil {
-				if confidence, ok := payload["confidence"].(string); ok && confidence != "" {
-					m["confidence"] = confidence
-				}
-			}
 			recentFacts = append(recentFacts, m)
 		}
 		item["recent_facts"] = recentFacts
@@ -1226,6 +1212,7 @@ func compactNode(n *db.Node) map[string]any {
 			m["provenance_activity_id"] = id
 		}
 	}
+	addProofState(m, n, p)
 	if n.Inherited {
 		inheritedMap(m, n.SourceTaskID)
 	}
@@ -1501,6 +1488,9 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 		}
 		if n.Kind != db.KindFact && n.Kind != db.KindFinding {
 			return 0, fmt.Errorf("parent_id %d is a %q node and cannot anchor an intent: intents can only anchor on confirmed [fact/finding] nodes, not on intents/goals/hints; leave parent_ids empty for a top-level brand-new direction", pidv, n.Kind)
+		}
+		if err := checkIntentParent(n); err != nil {
+			return 0, err
 		}
 	}
 	priority := it.Priority

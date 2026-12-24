@@ -47,6 +47,7 @@ const (
 type ProjectedDebriefClaim struct {
 	IntentID    int64    `json:"intent_id"`
 	Claim       string   `json:"claim"`
+	Unproven    string   `json:"unproven,omitempty"` // why the claim may be wrong
 	Evidence    string   `json:"evidence,omitempty"`
 	ExchangeIDs []string `json:"exchange_ids,omitempty"`
 }
@@ -388,7 +389,9 @@ func projectPriorHostDebriefs(
 		return nil, nil
 	}
 
-	var claims []ProjectedDebriefClaim
+	// Claims without a recorded exchange are one worker's word. They come last,
+	// and only in the room the others leave.
+	var claims, unproven []ProjectedDebriefClaim
 	var deltas []ProjectedDebriefDelta
 	seenClaims := map[string]struct{}{}
 	seenDeltas := map[string]struct{}{}
@@ -428,13 +431,19 @@ func projectPriorHostDebriefs(
 			if _, dup := seenClaims[key]; dup {
 				continue
 			}
-			seenClaims[key] = struct{}{}
-			claims = append(claims, ProjectedDebriefClaim{
+			claim := ProjectedDebriefClaim{
 				IntentID:    prior.ID,
 				Claim:       claimText,
 				Evidence:    cleanDebriefText(c.Evidence, debriefMaxEvidence),
 				ExchangeIDs: sanitizeDebriefExchangeIDs(c.ExchangeIDs),
-			})
+			}
+			if len(claim.ExchangeIDs) == 0 {
+				claim.Unproven = unprovenClaim
+				unproven = append(unproven, claim)
+				continue
+			}
+			seenClaims[key] = struct{}{}
+			claims = append(claims, claim)
 		}
 		for _, delta := range d.ObservedDeltas {
 			if len(deltas) >= workerProjectionMaxDebriefItems {
@@ -459,8 +468,18 @@ func projectPriorHostDebriefs(
 			})
 		}
 	}
+	for _, claim := range unproven {
+		if key := strings.ToLower(claim.Claim); len(claims) < workerProjectionMaxDebriefItems {
+			if _, dup := seenClaims[key]; !dup {
+				seenClaims[key] = struct{}{}
+				claims = append(claims, claim)
+			}
+		}
+	}
 	return claims, deltas
 }
+
+const unprovenClaim = "no recorded exchange backs this claim: test it again when your work depends on it"
 
 // selectWorkerProjectionFacts partitions newest-first fact nodes into
 // target-scoped TargetFacts (with reserved priority slots for verified
@@ -789,7 +808,7 @@ func (t *ToolSet) buildWorkerIntentProjection(ctx context.Context, intent *db.No
 	); err == nil {
 		var omitted int
 		proj.TargetFacts, proj.HeldCapabilities, omitted = selectWorkerProjectionFacts(
-			facts, proj.TargetHosts, targetAssetSet, refSet, anchoredNodes,
+			t.provenOnly(facts), proj.TargetHosts, targetAssetSet, refSet, anchoredNodes,
 		)
 		proj.OmittedFacts = omitted + extraOmitted
 	}

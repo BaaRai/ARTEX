@@ -226,7 +226,7 @@ func (t *ToolSet) grantCapabilities(grants []capabilityGrant, proof, intent int6
 	}
 	var ledger []capRef
 	if nodes, err := t.ts.FactsBySubtype(db.FactSubtypeCapability); err == nil {
-		for _, n := range nodes {
+		for _, n := range t.provenOnly(nodes) {
 			if c, ok := isCapabilityNode(n); ok && c.Status == "held" && (c.Verified || !verified) && !isInactiveChainNode(n) {
 				ledger = append(ledger, capRef{id: n.ID, cap: c})
 			}

@@ -140,6 +140,7 @@ func (t *ToolSet) recordCapability() actool.CoreTool {
 			}
 			if status == "held" && t.ts != nil {
 				if nodes, err := t.ts.FactsBySubtype(db.FactSubtypeCapability); err == nil {
+					nodes = t.provenOnly(nodes)
 					if existing, ok := findDuplicateHeldCapability(nodes, candidate, validProving, verified); ok {
 						return jsonResult(map[string]any{
 							"id":           existing.id,
@@ -236,7 +237,7 @@ func (t *ToolSet) capabilityOverview() (held, required, closed []map[string]any)
 	if err != nil {
 		return nil, nil, nil
 	}
-	for _, n := range nodes {
+	for _, n := range t.provenOnly(nodes) {
 		p, ok := isCapabilityNode(n)
 		if !ok {
 			continue
@@ -296,14 +297,14 @@ func putLedger(out map[string]any, key string, list []map[string]any) {
 func (t *ToolSet) withOlderCapabilities(window []*db.Node) []*db.Node {
 	caps, err := t.ts.FactsBySubtype(db.FactSubtypeCapability)
 	if err != nil || len(window) == 0 {
-		return window
+		return t.provenOnly(window)
 	}
 	oldest := window[len(window)-1].ID
 	i := slices.IndexFunc(caps, func(n *db.Node) bool { return n.ID < oldest })
 	if i < 0 {
-		return window
+		return t.provenOnly(window)
 	}
-	return slices.Concat(window, caps[i:])
+	return t.provenOnly(slices.Concat(window, caps[i:]))
 }
 
 // findDuplicateHeldCapability returns an existing active held capability that
