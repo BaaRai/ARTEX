@@ -1159,7 +1159,7 @@ func (d *DB) seedDefaultInterceptRules() error {
 			name:     "[built-in] Bulk clear / wipe endpoint paths",
 			target:   "tool_input",
 			typ:      "regex",
-			pattern:  `(?i)/(?:clear|wipe|flush|purge|truncate|drop|destroy|factory[-_]reset|reset[-_]all)(?:[/?#"'\s]|$)`,
+			pattern:  bulkClearPathPattern,
 			action:   "deny",
 			message:  "Calling bulk-clear or destroy-style endpoints is forbidden (/clear /wipe /flush /purge etc.)",
 			priority: 80,
@@ -1358,6 +1358,51 @@ ON CONFLICT DO NOTHING`,
 //
 // Exported as a package const only so the seeded regex is unit-testable without a DB.
 const deleteEndpointPathPattern = `(?i)/(?:(?:delete|remove|unlink|erase|destroy)[-\w]*|del)(?:[/?#"'\s]|$)`
+
+// bulkClearPathPattern matches the bulk-clear/destroy endpoints seeded with the
+// HTTP deny rules.
+const bulkClearPathPattern = `(?i)/(?:clear|wipe|flush|purge|truncate|drop|destroy|factory[-_]reset|reset[-_]all)(?:[/?#"'\s]|$)`
+
+// Exported copies of the seeded HTTP rule patterns. Intercept uses them to
+// distinguish the seeded rules from an operator-created or operator-edited
+// rule that merely reuses a built-in-looking name.
+const (
+	CurlDeletePattern         = curlDeletePattern
+	PythonHTTPDeletePattern   = pythonHTTPDeletePattern
+	JSDeleteMethodPattern     = jsDeleteMethodPattern
+	DeleteEndpointPathPattern = deleteEndpointPathPattern
+	BulkClearPathPattern      = bulkClearPathPattern
+)
+
+// BuiltinHTTPRuleKind reports the network-argument subject of a seeded HTTP
+// rule: "delete" for a method rule, "endpoint" for a path rule, or "" when the
+// name/pattern pair is not one of the seed rows. A rule that only imitates a
+// built-in name keeps its ordinary regex/string semantics.
+func BuiltinHTTPRuleKind(name, pattern string) string {
+	switch name {
+	case "[built-in] curl / wget sending DELETE requests":
+		if pattern == curlDeletePattern || pattern == oldCurlDeletePattern {
+			return "delete"
+		}
+	case "[built-in] Python HTTP client DELETE (requests/httpx/aiohttp)":
+		if pattern == pythonHTTPDeletePattern || pattern == oldPythonHTTPDeletePattern {
+			return "delete"
+		}
+	case "[built-in] Declaring the HTTP DELETE method in scripts (JS/generic)":
+		if pattern == jsDeleteMethodPattern || pattern == oldJSDeleteMethodPattern {
+			return "delete"
+		}
+	case "[built-in] Delete-style endpoint paths":
+		if pattern == deleteEndpointPathPattern {
+			return "endpoint"
+		}
+	case "[built-in] Bulk clear / wipe endpoint paths":
+		if pattern == bulkClearPathPattern {
+			return "endpoint"
+		}
+	}
+	return ""
+}
 
 func (d *DB) seedDefaultInterceptRulesV3() error {
 	if v, _, _ := d.GetSetting("intercept_default_rules_v3"); v == "done" {

@@ -131,6 +131,10 @@ type declaredInput struct {
 	Command string   `json:"command"`
 	Text    string   `json:"text"`
 	Paste   string   `json:"paste"`
+	Code    string   `json:"code"`
+	Method  string   `json:"method"`
+	Submit  bool     `json:"submit"`
+	Keys    []string `json:"keys"`
 	Hex     []string `json:"hex"`
 }
 
@@ -343,6 +347,9 @@ func (l *targetList) scanWithDepth(s string, depth int) {
 					// A host that is not a name ($HOST, a glob) is what the shell or the
 					// client will make of it, which the gate cannot read.
 					if t, ok := NormalizeTarget(scheme + host); ok && (t.Kind != TargetDomain || validHostname(t.Host)) && !appSchemeLabel(scheme, t) {
+						if namespaceHosts[t.Host] && namespaceURLIsData(s, m[0]) {
+							continue
+						}
 						l.add(t)
 						found = true
 					}
@@ -629,6 +636,82 @@ func (l *targetList) scanIntent(full, authority, rest string, depth int) bool {
 		}
 	}
 	return authorityFound
+}
+
+// shellCommentBefore reports whether the line up to end has an unquoted shell
+// comment marker. A comment can follow a command on the same line as well as
+// start the line; either way the XML-looking text after it is data. Quote
+// state accumulates over the whole string instead of resetting at each line
+// start, so a quote opened on an earlier line still applies to the final
+// line: a closing quote at the start of the comment line is not read as a new
+// opening quote, which would otherwise hide a comment that follows a
+// multi-line quoted string.
+func shellCommentBefore(s string) bool {
+	lineStart := strings.LastIndexByte(s, '\n') + 1
+	inSingle, inDouble := false, false
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c == '\\' && !inSingle:
+			i++
+		case c == '\'' && !inDouble:
+			inSingle = !inSingle
+		case c == '"' && !inSingle:
+			inDouble = !inDouble
+		case c == '#' && !inSingle && !inDouble && i >= lineStart &&
+			(i == lineStart || s[i-1] == ' ' || s[i-1] == '\t' || strings.ContainsRune(";|&()", rune(s[i-1]))):
+			return true
+		}
+	}
+	return false
+}
+
+// namespaceURLIsData reports whether the URL at s[start:] is an XML namespace
+// declaration value in a payload (xmlns="...", xmlns:prefix="...",
+// xsi:schemaLocation="..."). The host name alone is not enough: an explicit
+// request to the same host is a real destination and stays a target.
+func namespaceURLIsData(s string, start int) bool {
+	if start <= 0 || start > len(s) {
+		return false
+	}
+	prefix := s[:start]
+	lt := strings.LastIndexByte(prefix, '<')
+	if lt < 0 || start-lt > 256 {
+		return false
+	}
+	if shellCommentBefore(prefix[:lt]) {
+		// A shell comment is not XML data; the next line's curl is a real
+		// command, so its destination must stay subject to target policy.
+		return false
+	}
+	attr := strings.TrimSpace(prefix[lt+1:])
+	attr = strings.TrimRight(attr, " \t\r\n\\")
+	eq := strings.LastIndexByte(attr, '=')
+	if eq < 0 {
+		return false
+	}
+	name := strings.ToLower(strings.TrimSpace(attr[:eq]))
+	if i := strings.LastIndexAny(name, " \t\r\n"); i >= 0 {
+		name = name[i+1:]
+	}
+	schemaLocation := name == "xsi:schemalocation" || name == "schemalocation"
+	if !strings.HasPrefix(name, "xmlns") && !schemaLocation &&
+		name != "nonamespaceschemalocation" {
+		return false
+	}
+	tail := strings.TrimSpace(attr[eq+1:])
+	opened := strings.TrimLeft(tail, "\\")
+	if !strings.HasPrefix(opened, "\"") && !strings.HasPrefix(opened, "'") {
+		// An unquoted xmlns/schemaLocation is attribute text that ran into a
+		// later command line; it is not a namespace declaration value.
+		return false
+	}
+	opened = opened[1:]
+	if schemaLocation {
+		// xsi:schemaLocation holds namespace/location pairs; the URL can follow
+		// another URI token. It is still one quoted attribute value.
+		return !strings.ContainsAny(opened, "\"'")
+	}
+	return opened == ""
 }
 
 // validURIScheme reports whether s conforms to RFC 3986 scheme syntax:
