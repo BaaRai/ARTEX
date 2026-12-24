@@ -245,3 +245,60 @@ func TestLoginGuardFullTaskTableLetsOrdinaryTrafficThrough(t *testing.T) {
 		t.Fatalf("a predefined login for a task the guard cannot track was not held: %+v", a)
 	}
 }
+
+// A task whose account is refused, with the pause still running, must not be
+// evicted to make room: reloading it would reset the account and let through a
+// login the guard means to refuse. Once the pause runs out it may go.
+func TestLoginGuardKeepsTasksThatHoldARefusal(t *testing.T) {
+	base := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	g := &loginGuard{
+		stored: func(int64) ([]TaskLogin, error) { return nil, nil },
+		now:    func() time.Time { return base },
+		tasks:  map[string]*loginTask{},
+	}
+	refused := "1"
+	g.tasks[refused] = &loginTask{
+		read: base, used: base,
+		names: map[string][]loginSecret{},
+		accounts: map[string]*loginAccount{
+			"held.example\x00alice": {failures: loginMaxFailures, last: base, pending: map[*loginAttempt]time.Time{}, answered: make(chan struct{})},
+		},
+	}
+	// Every other task is newer than the refused one, so it is the oldest and
+	// would be the one evicted without the check.
+	for i := 2; len(g.tasks) < loginMaxTasks; i++ {
+		id := strconv.Itoa(i)
+		g.tasks[id] = &loginTask{
+			read: base.Add(time.Duration(i) * time.Second), used: base.Add(time.Duration(i) * time.Second),
+			names: map[string][]loginSecret{}, accounts: map[string]*loginAccount{},
+		}
+	}
+	g.dropOldestTask()
+	g.mu.Lock()
+	_, kept := g.tasks[refused]
+	afterFirst := len(g.tasks)
+	g.mu.Unlock()
+	if !kept {
+		t.Fatal("a task holding an effective refusal was evicted")
+	}
+	if afterFirst != loginMaxTasks-1 {
+		t.Fatalf("evicted %d tasks, want 1", loginMaxTasks-afterFirst)
+	}
+
+	// Past the pause the refusal no longer holds, so the task may be evicted.
+	g.now = func() time.Time { return base.Add(loginPause + time.Second) }
+	// The fillers are newer than the refused task, so it is the one to evict.
+	for i := 0; len(g.tasks) < loginMaxTasks; i++ {
+		at := base.Add(loginPause + time.Duration(i)*time.Second)
+		g.tasks[strconv.Itoa(10000+i)] = &loginTask{
+			read: at, used: at, names: map[string][]loginSecret{}, accounts: map[string]*loginAccount{},
+		}
+	}
+	g.dropOldestTask()
+	g.mu.Lock()
+	_, still := g.tasks[refused]
+	g.mu.Unlock()
+	if still {
+		t.Fatal("a task whose refusal expired was still protected")
+	}
+}

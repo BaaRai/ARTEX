@@ -170,6 +170,18 @@ func (t *loginTask) hasPending(now time.Time) bool {
 	return false
 }
 
+// holdsRefusal reports whether one of the task's accounts is refused and its
+// pause has not run out. Forgetting the task would reset that account and let a
+// login through that the guard means to refuse.
+func (t *loginTask) holdsRefusal(now time.Time) bool {
+	for _, acc := range t.accounts {
+		if acc.failures >= loginMaxFailures && now.Sub(acc.last) < loginPause {
+			return true
+		}
+	}
+	return false
+}
+
 func (g *loginGuard) dropOldestTask() {
 	if len(g.tasks) < loginMaxTasks {
 		return
@@ -177,7 +189,7 @@ func (g *loginGuard) dropOldestTask() {
 	now := g.now()
 	oldest := ""
 	for id, t := range g.tasks {
-		if t.hasPending(now) {
+		if t.hasPending(now) || t.holdsRefusal(now) {
 			continue
 		}
 		if oldest == "" || t.used.Before(g.tasks[oldest].used) {
