@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -249,6 +250,12 @@ const defaultOpenAIResponsesModel = "gpt-6.2-sol"
 //	ARTEX_LLM_MODEL    = model id        (default: per provider)
 //	ARTEX_LLM_BASE_URL = endpoint        (optional; ollama defaults to localhost:11434/v1)
 //	ARTEX_LLM_PROXY    = proxy URL        (optional; http/https/socks5)
+//	ARTEX_LLM_STREAM   = true|false       (optional; default true)
+//	ARTEX_LLM_MAX_TOKENS = int            (optional; >0 caps per-reply output tokens)
+//	ARTEX_LLM_MAX_TOKENS_FIELD = string   (optional; e.g. max_completion_tokens)
+//	ARTEX_LLM_THINKING_TYPE = disabled|enabled (optional; explicit thinking mode)
+//	ARTEX_LLM_DISABLE_THINKING / DISABLE_THINKING = true|1|on (optional; sets ThinkingType="disabled")
+//	ARTEX_LLM_REASONING_EFFORT = low|medium|high|xhigh|max (optional)
 //	ANTHROPIC_API_KEY / OPENAI_API_KEY         = credentials (unused for ollama)
 func FromEnv() (Config, bool) {
 	// Case- and space-insensitive: "Ollama" used to miss every case below and
@@ -276,6 +283,7 @@ func FromEnv() (Config, bool) {
 		// non-streaming.
 		Stream: !isFalsy(os.Getenv("ARTEX_LLM_STREAM")),
 	}
+	applyEnvTuning(&c)
 	switch prov {
 	case "openai":
 		c.Format = llm.FormatOpenAI
@@ -380,6 +388,75 @@ func isFalsy(s string) bool {
 		return true
 	}
 	return false
+}
+
+// isTruthy reports whether an env-var string explicitly requests "on".
+func isTruthy(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "1", "true", "on", "yes":
+		return true
+	}
+	return false
+}
+
+// applyEnvTuning overlays optional local-LLM tuning switches from the
+// environment onto c without changing defaults when those variables are unset.
+// Explicit ARTEX_LLM_THINKING_TYPE takes precedence over the boolean
+// ARTEX_LLM_DISABLE_THINKING / DISABLE_THINKING switches.
+func applyEnvTuning(c *Config) {
+	if c == nil {
+		return
+	}
+	if tt := strings.ToLower(strings.TrimSpace(os.Getenv("ARTEX_LLM_THINKING_TYPE"))); tt != "" {
+		c.ThinkingType = tt
+	} else {
+		disableEnv := os.Getenv("ARTEX_LLM_DISABLE_THINKING")
+		if strings.TrimSpace(disableEnv) == "" {
+			disableEnv = os.Getenv("DISABLE_THINKING")
+		}
+		if isTruthy(disableEnv) {
+			c.ThinkingType = "disabled"
+		}
+	}
+	if effort := strings.ToLower(strings.TrimSpace(os.Getenv("ARTEX_LLM_REASONING_EFFORT"))); effort != "" {
+		c.ReasoningEffort = effort
+	}
+	if rawMax := strings.TrimSpace(os.Getenv("ARTEX_LLM_MAX_TOKENS")); rawMax != "" {
+		if n, err := strconv.Atoi(rawMax); err == nil && n > 0 {
+			c.MaxTokens = n
+		}
+	}
+	if field := strings.TrimSpace(os.Getenv("ARTEX_LLM_MAX_TOKENS_FIELD")); field != "" {
+		c.MaxTokensField = field
+	}
+}
+
+// WithDisableThinking returns a copy of c with ThinkingType set to "disabled"
+// when disabled is true, or cleared when false.
+func (c Config) WithDisableThinking(disabled bool) Config {
+	if disabled {
+		c.ThinkingType = "disabled"
+	} else {
+		c.ThinkingType = ""
+	}
+	return c
+}
+
+// WithMaxTokens returns a copy of c with MaxTokens updated. Values <= 0 reset
+// MaxTokens to 0 (use server default).
+func (c Config) WithMaxTokens(maxTokens int) Config {
+	if maxTokens <= 0 {
+		c.MaxTokens = 0
+	} else {
+		c.MaxTokens = maxTokens
+	}
+	return c
+}
+
+// WithStream returns a copy of c with Stream updated.
+func (c Config) WithStream(stream bool) Config {
+	c.Stream = stream
+	return c
 }
 
 // Provider returns the short provider name

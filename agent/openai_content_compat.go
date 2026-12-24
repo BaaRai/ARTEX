@@ -143,19 +143,21 @@ func normalizeOpenAIContentJSON(raw []byte, container string) ([]byte, bool) {
 		if err := json.Unmarshal(containerRaw, &fields); err != nil {
 			continue
 		}
-		contentRaw, ok := fields["content"]
-		if !ok {
+		fieldChanged := false
+		if contentRaw, ok := fields["content"]; ok {
+			if text, isArray := openAIContentArrayText(contentRaw); isArray {
+				if encodedText, err := json.Marshal(text); err == nil {
+					fields["content"] = encodedText
+					fieldChanged = true
+				}
+			}
+		}
+		if normalizeOpenAIChoiceToolCalls(choices[i], fields, container == "delta") {
+			fieldChanged = true
+		}
+		if !fieldChanged {
 			continue
 		}
-		text, isArray := openAIContentArrayText(contentRaw)
-		if !isArray {
-			continue
-		}
-		encodedText, err := json.Marshal(text)
-		if err != nil {
-			continue
-		}
-		fields["content"] = encodedText
 		encodedFields, err := json.Marshal(fields)
 		if err != nil {
 			continue

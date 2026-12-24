@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"iter"
 	"log/slog"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"unicode/utf8"
@@ -62,6 +63,25 @@ func New(members []*Member, health *Registry) *Pool {
 		health = NewRegistry(nil, nil)
 	}
 	return &Pool{members: members, health: health}
+}
+
+// NewFailoverChain builds a Pool sorted stably by Member.Rank descending (so
+// RankActive always heads the chain regardless of input order), ignoring nil
+// entries. Members sharing the same Rank rotate on each call.
+func NewFailoverChain(members []*Member, health *Registry) *Pool {
+	filtered := make([]*Member, 0, len(members))
+	for _, m := range members {
+		if m != nil && m.Prov != nil {
+			filtered = append(filtered, m)
+		}
+	}
+	if len(filtered) == 0 {
+		return nil
+	}
+	sort.SliceStable(filtered, func(i, j int) bool {
+		return filtered[i].Rank > filtered[j].Rank
+	})
+	return New(filtered, health)
 }
 
 // Members returns the chain in order (read-only).

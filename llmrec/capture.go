@@ -181,3 +181,60 @@ func (t *teeBody) Read(p []byte) (int, error) {
 }
 
 func (t *teeBody) Close() error { return t.rc.Close() }
+
+// ToolCallWireFormat identifies how tool calls appeared on the untouched wire
+// response captured from an OpenAI-compatible provider (e.g. vLLM qwen3_xml vs
+// llama-server --jinja). Detection is strictly read-only and never alters the
+// captured bytes.
+type ToolCallWireFormat string
+
+const (
+	ToolCallFormatNone      ToolCallWireFormat = "none"
+	ToolCallFormatOpenAI    ToolCallWireFormat = "openai_structured"
+	ToolCallFormatQwen3XML  ToolCallWireFormat = "qwen3_xml"
+	ToolCallFormatJinjaJSON ToolCallWireFormat = "jinja_json_xml"
+	ToolCallFormatMixed     ToolCallWireFormat = "mixed"
+)
+
+// DetectToolCallFormat inspects the captured raw response bytes and classifies
+// the wire tool-call format without mutating the capture.
+func (c *Capture) DetectToolCallFormat() ToolCallWireFormat {
+	if c == nil {
+		return ToolCallFormatNone
+	}
+	return DetectToolCallFormatFromBody(c.RawResponse())
+}
+
+// DetectToolCallFormatFromBody classifies the wire tool-call format in a raw
+// JSON or SSE response body.
+func DetectToolCallFormatFromBody(raw string) ToolCallWireFormat {
+	if strings.TrimSpace(raw) == "" {
+		return ToolCallFormatNone
+	}
+	hasStructured := strings.Contains(raw, `"tool_calls":[`) || strings.Contains(raw, `"tool_calls": [`)
+	hasQwen3XML := strings.Contains(raw, "<function=") && (strings.Contains(raw, "</function>") || strings.Contains(raw, "<parameter="))
+	hasJinjaJSON := strings.Contains(raw, "<tool_call>") && !hasQwen3XML && (strings.Contains(raw, `"name"`) || strings.Contains(raw, `\"name\"`))
+
+	count := 0
+	if hasStructured {
+		count++
+	}
+	if hasQwen3XML {
+		count++
+	}
+	if hasJinjaJSON {
+		count++
+	}
+	switch {
+	case count == 0:
+		return ToolCallFormatNone
+	case count > 1:
+		return ToolCallFormatMixed
+	case hasStructured:
+		return ToolCallFormatOpenAI
+	case hasQwen3XML:
+		return ToolCallFormatQwen3XML
+	default:
+		return ToolCallFormatJinjaJSON
+	}
+}
