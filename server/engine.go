@@ -552,6 +552,19 @@ func (e *Engine) Resume(t *Task) {
 	t.Notify()
 }
 
+// markBanResume advances the task's reset generation and marks active bans for
+// recheck/no-auto-pause before a resumed task becomes runnable, so an already
+// queued BanPauseDue cannot re-pause it before ResumePlanning runs.
+func (e *Engine) markBanResume(t *Task) {
+	if t == nil || e == nil || e.IsDeleting(t.ID) {
+		return
+	}
+	t.planResets.Add(1)
+	if e.m != nil && e.m.stagnation != nil && e.m.stagnation.health != nil {
+		e.m.stagnation.health.RecheckBans(t.ID)
+	}
+}
+
 // ResumePlanning clears the planner recovery state (planner_progress) and
 // nudges a fresh planning round, leaving the pause and admission state alone.
 // Only operator actions call it, after Resume: the resume task control (whose
@@ -2647,13 +2660,41 @@ func (e *Engine) claimNext(t *Task, name string) (*db.Node, string, time.Time) {
 	}
 	var deferred []*db.Node
 	deferredPrio := 0
+	deferredOverflow := false
 	claimDeferred := func() (*db.Node, string, time.Time) {
 		for _, d := range deferred {
 			if in, tok, at := tryClaim(d); in != nil {
 				return in, tok, at
 			}
 		}
+		if deferredOverflow && len(deferred) > 0 {
+			overCursor := deferred[len(deferred)-1].ID
+			for {
+				over, oerr := t.Store.ReadyFrontierAfter(deferredPrio, overCursor, limit)
+				if oerr != nil || len(over) == 0 {
+					break
+				}
+				donePrio := false
+				for _, in := range over {
+					if in.Priority < deferredPrio {
+						donePrio = true
+						break
+					}
+					overCursor = in.ID
+					if hold != nil && e.intentHeld(hold, in) {
+						continue
+					}
+					if claimed, tok, at := tryClaim(in); claimed != nil {
+						return claimed, tok, at
+					}
+				}
+				if donePrio || len(over) < limit {
+					break
+				}
+			}
+		}
 		deferred = deferred[:0]
+		deferredOverflow = false
 		return nil, "", time.Time{}
 	}
 	fr, err := t.Store.ReadyFrontier(limit)
@@ -2674,6 +2715,8 @@ func (e *Engine) claimNext(t *Task, name string) (*db.Node, string, time.Time) {
 				}
 				if len(deferred) < banFrontier {
 					deferred = append(deferred, in)
+				} else {
+					deferredOverflow = true
 				}
 				continue
 			}

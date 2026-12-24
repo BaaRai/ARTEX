@@ -35,6 +35,7 @@ type banDB struct {
 	mu        sync.Mutex
 	intents   []*db.Node
 	later     map[int64]bool // scheduled intents
+	failClaim map[int64]bool // intents whose ClaimIntentToken fails
 	scope     []db.TaskScope
 	scopeErr  error
 	assets    map[int64]string // id -> url
@@ -58,6 +59,9 @@ func (c *banConn) ExecContext(_ context.Context, q string, args []driver.NamedVa
 	if strings.Contains(q, "UPDATE exploration_nodes SET state='running'") {
 		for _, in := range c.d.intents {
 			if in.ID == args[1].Value.(int64) && in.State == "open" {
+				if c.d.failClaim[in.ID] {
+					return driver.RowsAffected(0), nil
+				}
 				in.State = "running"
 				return driver.RowsAffected(1), nil
 			}
@@ -118,6 +122,9 @@ func (c *banConn) QueryContext(_ context.Context, q string, args []driver.NamedV
 		}
 		c.d.paused = true
 		out = [][]driver.Value{{""}}
+	case strings.Contains(q, "paused=false") && strings.Contains(q, "RETURNING queued_at, queue_mode"):
+		c.d.paused = false
+		out = [][]driver.Value{{nil, "", nil, nil, nil}}
 	case strings.Contains(q, "INSERT INTO activity("):
 		c.d.summaries = append(c.d.summaries, fmt.Sprint(args[7].Value))
 		out = [][]driver.Value{{int64(len(c.d.summaries))}}
@@ -160,7 +167,7 @@ type banFixture struct {
 
 func newBanFixture(t *testing.T, goal string) *banFixture {
 	t.Helper()
-	d := &banDB{later: map[int64]bool{}, assets: map[int64]string{}}
+	d := &banDB{later: map[int64]bool{}, failClaim: map[int64]bool{}, assets: map[int64]string{}}
 	raw := sql.OpenDB(d)
 	pg := &db.DB{DB: raw}
 	task := newTestTaskHandle("7", "running")
@@ -714,6 +721,29 @@ func TestQueuedBanPauseIgnoredAfterResume(t *testing.T) {
 			t.Fatal("queued ban pause paused a task resumed via ResumePlanning")
 		}
 	})
+	t.Run("via admitPausedTask before ResumePlanning", func(t *testing.T) {
+		f := newBanFixture(t, "Test "+banApp)
+		f.ban(banApp, 24*3600)
+		f.task.drainTriggers()
+		ev, _, due := f.e.banPauseDue(f.task)
+		if !due {
+			t.Fatal("pause not due")
+		}
+		// Pause the task, then resume via admitPausedTask (without running
+		// ResumePlanning yet) to simulate a queued BanPauseDue racing right
+		// after admission releases concMu.
+		f.d.paused = true
+		f.task.updateLifecycle(func(s *taskLifecycleState) { s.Paused = true; s.FirstRunAt = time.Now().Unix() })
+		f.e.paused.Store("7", true)
+		f.e.started.Store("7", true)
+		if queued, err := f.s.admitPausedTask(f.task); err != nil || queued {
+			t.Fatalf("admitPausedTask: queued=%v err=%v", queued, err)
+		}
+		f.s.pauseTaskForTargetHealth(ev)
+		if f.d.paused || f.e.IsPaused("7") || len(f.d.summaries) != 0 {
+			t.Fatal("queued ban pause paused a task resumed via admitPausedTask before ResumePlanning")
+		}
+	})
 	t.Run("via planResets generation alone", func(t *testing.T) {
 		f := newBanFixture(t, "Test "+banApp)
 		f.ban(banApp, 24*3600)
@@ -1007,6 +1037,28 @@ func TestHostBudgetTieBreakAcrossPages(t *testing.T) {
 		f.intent(999, 5, "Check "+banAPI)
 		if got := f.claim(); got != 999 {
 			t.Fatalf("claim = %d, want 999", got)
+		}
+	})
+
+	t.Run("overflow equal-priority intents stay ahead of lower priority", func(t *testing.T) {
+		f := newBanFixture(t, "Test "+banApp+" and "+banAPI)
+		setupPressure(f)
+		for i := int64(1); i <= int64(banFrontier+5); i++ {
+			f.intent(i, 5, "Check "+banApp)
+			if i <= int64(banFrontier) {
+				f.d.failClaim[i] = true
+			}
+		}
+		f.intent(999, 4, "Check "+banAPI)
+		if got := f.claim(); got != int64(banFrontier+1) {
+			t.Fatalf("claim = %d, want %d (priority-5 overflow before priority-4)", got, banFrontier+1)
+		}
+		// If every priority-5 intent fails to claim, lower priority is not starved.
+		for i := int64(banFrontier + 2); i <= int64(banFrontier+5); i++ {
+			f.d.failClaim[i] = true
+		}
+		if got := f.claim(); got != 999 {
+			t.Fatalf("claim after all prio-5 failed = %d, want 999", got)
 		}
 	})
 }

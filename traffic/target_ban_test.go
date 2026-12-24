@@ -128,10 +128,21 @@ func TestBanStatedByTheHost(t *testing.T) {
 	second.quiet(banAnswer{route: "/search", status: 429, retry: "600"})
 	second.mustBan(banAnswer{route: "/login", status: 429, retry: "600"})
 
-	// More refusals say nothing new, a later end moves it, an earlier one does not.
+	// More refusals say nothing new, a later plain end moves it, an earlier or
+	// non-plain one does not.
 	r.quiet(banAnswer{route: "/", status: 429, retry: "130"})
 	if got := r.bans()[0].Until; !got.Equal(want[0].Until) {
 		t.Fatalf("an earlier end moved the ban to %v", got)
+	}
+	for _, nonPlain := range []banAnswer{
+		{route: "/", reqBody: true, status: 429, retry: "86400"},
+		{route: "/", query: true, status: 429, retry: "86400"},
+		{method: "POST", route: "/", status: 429, retry: "86400"},
+	} {
+		r.quiet(nonPlain)
+		if got := r.bans()[0].Until; !got.Equal(want[0].Until) {
+			t.Fatalf("non-plain refusal %+v moved the ban to %v", nonPlain, got)
+		}
 	}
 	r.quiet(banAnswer{route: "/", status: 503, retry: "7200"})
 	if got := r.bans()[0].Until; !got.Equal(r.now.Add(2 * time.Hour)) {

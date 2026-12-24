@@ -193,7 +193,7 @@ func (t *TargetHealthTracker) observeBanLocked(key targetHealthKey, st *targetHe
 
 	hold, stated := statedBan(s.StatusCode, s.Header, now)
 	if st.ban != nil {
-		if until := now.Add(hold); stated && until.After(st.ban.until) {
+		if until := now.Add(hold); plain && stated && until.After(st.ban.until) {
 			st.ban.until, st.ban.stated = until, true
 		}
 		return TargetHealthEvent{}, false
