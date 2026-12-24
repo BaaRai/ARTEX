@@ -260,6 +260,22 @@ func TestParseTargetPrefersURLOverIncidentalNames(t *testing.T) {
 	}
 }
 
+// The URL of the target is also what the start-up fingerprint fetches.
+func TestTargetCandidatesURLSpellings(t *testing.T) {
+	for text, want := range map[string]string{
+		"Test HTTP://app.example.com/x; docs at https://docs.example.org": "HTTP://app.example.com/x",
+		"Test [https://app.example.com/x](https://app.example.com/x) now": "https://app.example.com/x",
+		"Test [http://[::1]](x)": "http://[::1]",
+		"Test http://[fe80::1%25eth0]/a or https://app.example.com/x": "https://app.example.com/x",
+		"Test http://[fe80::1%25eth0]/a":                              "http://[fe80::1%25eth0]/a",
+		"Test https://app.example.com/?a[0][1]=x":                     "https://app.example.com/?a[0][1]=x",
+	} {
+		if c := targetCandidates(text, nil, false); len(c) == 0 || c[0].url != want {
+			t.Errorf("targetCandidates(%q) = %+v, want %s first", text, c, want)
+		}
+	}
+}
+
 // A negating word directly before an exclusion excludes nothing.
 func TestParseTargetNegatedExclusion(t *testing.T) {
 	check := func(text, want string) {

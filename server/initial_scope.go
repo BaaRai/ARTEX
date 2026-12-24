@@ -77,7 +77,8 @@ type goalTargetCandidate struct {
 // an operator-submitted task Goal, selecting whichever target form appears
 // earliest in the Goal text. It intentionally rejects wildcards, CIDR ranges,
 // loopback aliases, and secondary targets in pasted text, and skips email
-// addresses and Android package identifiers.
+// addresses and Android package identifiers. A leading name that may be a file
+// (notes.md, example.sh) is the target only when the Goal names no other host.
 func parseInitialGoalTarget(goal string, appScopes map[string]bool, androidTask bool) (kind, value, targetURL string, ok bool) {
 	goal = strings.TrimSpace(goal)
 	if goal == "" {
@@ -152,6 +153,7 @@ func parseInitialGoalTarget(goal string, appScopes map[string]bool, androidTask 
 		break
 	}
 
+	var fileLike *goalTargetCandidate
 	for _, idx := range reDomain.FindAllStringSubmatchIndex(goal, -1) {
 		if overlapsURL(idx[0], idx[1]) {
 			continue
@@ -188,10 +190,23 @@ func parseInitialGoalTarget(goal string, appScopes map[string]bool, androidTask 
 			u += ":" + strconv.Itoa(port)
 		}
 		u += extractURLPathSuffix(goal[idx[1]:])
-		consider(goalTargetCandidate{start: hostStart, kind: "subdomain", value: host, targetURL: u})
+		c := goalTargetCandidate{start: hostStart, kind: "subdomain", value: host, targetURL: u}
+		if portStr == "" && fileNameRe.MatchString(host) && (fileLike == nil || fileLike.value == host) {
+			if fileLike == nil {
+				fileLike = &c
+			}
+			continue
+		}
+		consider(c)
 		break
 	}
 
+	if fileLike != nil {
+		if best != nil && fileLike.start < best.start && fileLike.value != best.value {
+			return "", "", "", false // a file or the target: the operator has to say
+		}
+		consider(*fileLike)
+	}
 	if best == nil || best.disallowed {
 		return "", "", "", false
 	}

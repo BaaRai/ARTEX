@@ -2478,7 +2478,7 @@ func (s *Server) updateTaskLLMProfiles(w http.ResponseWriter, r *http.Request) {
 }
 
 var (
-	reURL               = regexp.MustCompile(`https?://[^\s'"]+`)
+	reURL               = regexp.MustCompile(`(?i)https?://[^\s'"]+`)
 	reIPPort            = regexp.MustCompile(`\b((?:\d{1,3}\.){3}\d{1,3})(?::(\d{1,5}))?`)
 	reIPv4PrefixedHost  = regexp.MustCompile(`\b(?:\d{1,3}\.){4}(?:[a-zA-Z0-9-]+\.)*(?:(?i:xn--)[a-zA-Z0-9-]+|[a-zA-Z]{2,})(?::\d{1,5})?(?:[/?#][^\s'"]*)?`)
 	reNameContinues     = regexp.MustCompile(`^\.?[a-zA-Z0-9_-]`)
@@ -2566,7 +2566,7 @@ func isExcludedDomainCandidate(text string, hostStart, hostEnd int, host, portSt
 		return true
 	}
 	if portStr == "" {
-		if fileNameRe.MatchString(host) || !hasWebDomainTLD(host) {
+		if !hasWebDomainTLD(host) {
 			return true
 		}
 		if looksLikeReverseDNSPackage(host) && (androidTask || androidPkgContextRe.MatchString(before)) {
@@ -2580,6 +2580,7 @@ func isExcludedDomainCandidate(text string, hostStart, hostEnd int, host, portSt
 // ("Assess http://host:3000."). A closing bracket is dropped only when it has no
 // opener in the URL, so "http://[::1]" keeps its "]".
 func trimURLTail(s string) string {
+	s, _, _ = strings.Cut(s, "](") // the text of a Markdown link
 	for s != "" {
 		r, size := utf8.DecodeLastRuneInString(s)
 		switch r {
@@ -2722,7 +2723,8 @@ func targetCandidates(text string, appScopes map[string]bool, androidTask bool) 
 		scheme := strings.ToLower(u.Scheme)
 		c := seedTarget{scheme, strings.ToLower(u.Hostname()), portOr(u.Port(), defaultPort(scheme)), raw}
 		switch {
-		case strings.Trim(u.Path, "/") == "" && excluded(loc[0], loc[0]+len(raw)):
+		case strings.Contains(c.host, "%"), // an IPv6 zone: only this machine reaches it
+			strings.Trim(u.Path, "/") == "" && excluded(loc[0], loc[0]+len(raw)):
 			if excludedURL == nil {
 				excludedURL = &c
 			}
@@ -2778,7 +2780,7 @@ func targetCandidates(text string, appScopes map[string]bool, androidTask bool) 
 			c.port = portOr(portStr, 443)
 			c.scheme = schemeForPort(c.port)
 		}
-		if isExcludedDomainCandidate(text, m[2], m[3], c.host, portStr, appScopes, androidTask) {
+		if portStr == "" && fileNameRe.MatchString(c.host) || isExcludedDomainCandidate(text, m[2], m[3], c.host, portStr, appScopes, androidTask) {
 			continue
 		}
 		if domainAt < 0 {
