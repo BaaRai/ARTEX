@@ -1171,6 +1171,12 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "PUT /api/tasks/{id}/intercept-rules/{rid}", perm.Authenticated, s.taskInterceptUpdateRule)
 	s.handle(mux, "DELETE /api/tasks/{id}/intercept-rules/{rid}", perm.Authenticated, s.taskInterceptDeleteRule)
 	s.handle(mux, "POST /api/tasks/{id}/intercept-rules/{rid}/toggle", perm.Authenticated, s.taskInterceptToggleRule)
+	s.handle(mux, "POST /api/program-scope/preview", perm.Authenticated, s.programScopePreview)
+	s.handle(mux, "GET /api/program-scopes", perm.Authenticated, s.programScopeList)
+	s.handle(mux, "POST /api/program-scopes", perm.Authenticated, s.programScopeCreate)
+	s.handle(mux, "GET /api/program-scopes/{id}", perm.Authenticated, s.programScopeGet)
+	s.handle(mux, "PUT /api/program-scopes/{id}", perm.Authenticated, s.programScopeUpdate)
+	s.handle(mux, "DELETE /api/program-scopes/{id}", perm.Authenticated, s.programScopeDelete)
 	s.handle(mux, "GET /api/tasks/{id}/target-pins", perm.Authenticated, s.taskListTargetPins)
 	s.handle(mux, "POST /api/tasks/{id}/target-pins/{pid}/revoke", perm.Authenticated, s.taskRevokeTargetPin)
 	s.handle(mux, "POST /api/tasks/control/batch", perm.Authenticated, s.controlTasksBatch)
@@ -2298,6 +2304,10 @@ type createTaskReq struct {
 	CoverageRiskClasses  []string `json:"coverage_risk_classes,omitempty"`
 	// InterceptRules: task-level asset interception/allow rules (entered at creation, stored in task_intercept_rules, never the global table).
 	InterceptRules []taskInterceptRuleReq `json:"intercept_rules,omitempty"`
+	// ProgramScope: a pasted bug bounty program scope (#519). Its out-of-scope
+	// lines join the block rules above before the task starts, and its in-scope
+	// lines become operator-approved task scope rows before it is launched.
+	ProgramScope *taskProgramScopeReq `json:"program_scope,omitempty"`
 	// Credentials: test accounts declared at creation (#3). An empty password means
 	// "agent generates": the agent registers that account and records it back.
 	Credentials []taskCredentialReq `json:"credentials,omitempty"`
@@ -2362,6 +2372,22 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeErr(w, 400, "invalid task-level intercept rules: "+err.Error())
 		return
+	}
+	// A pasted program scope is parsed before anything is written: a line the
+	// preview could not read refuses the task instead of leaving it scoped by
+	// whatever happened to parse.
+	programScope, err := s.resolveTaskProgramScope(req.ProgramScope, req.CompanyIDs)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if programScope != nil {
+		programRules, err := buildTaskInterceptRules(programScope.blockRules())
+		if err != nil {
+			writeErr(w, 400, "program scope block rule: "+err.Error())
+			return
+		}
+		interceptRules = append(interceptRules, programRules...)
 	}
 	if err := s.checkSandboxReady(r.Context()); err != nil {
 		writeErr(w, http.StatusServiceUnavailable, err.Error())
@@ -2431,6 +2457,14 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	// Seed exact-host operator scope from the operator-typed Goal before launchTask
 	// starts workers, when no company or manual scope was supplied.
 	s.seedInitialOperatorScope(t, req.Goal, len(req.CompanyIDs) > 0)
+	// The program's in-scope rows are operator-approved scope, so they land
+	// before launchTask: a worker that starts first would test inside the
+	// program's excluded hosts.
+	if programScope != nil {
+		if taskID, err := strconv.ParseInt(t.ID, 10, 64); err == nil {
+			s.applyTaskProgramScope(taskID, programScope)
+		}
+	}
 	// Shared post-create flow (seed + seed intent + background goal decomposition + engine.Run), reusing the same launchTask as spawn_task.
 	// launchTask is async internally and never blocks the UI — goal decomposition visibly proceeds in the background.
 	s.launchTask(t, req.Description+" "+req.Goal, req.SeedFirstIntent != nil && *req.SeedFirstIntent)
