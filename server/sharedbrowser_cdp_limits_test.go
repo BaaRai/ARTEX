@@ -287,21 +287,35 @@ func TestCDPConnQueuedWriteAfterTimeoutDoesNotStart(t *testing.T) {
 // session and only the timer behind it bounded a wedged write.
 var _ cdpDeadlineSetter = (*wsCDPTransport)(nil)
 
-// deadlineRecorder records the deadlines a write sets and clears.
+// deadlineRecorder records the deadlines a write sets and clears. Its read side
+// blocks until the link is closed, so the connection is still open when the test
+// writes to it: a reader that returns at once shuts the link down first.
 type deadlineRecorder struct {
 	mu        sync.Mutex
 	deadlines []time.Time
 	writes    int
+	closed    chan struct{}
+	closeOnce sync.Once
 }
 
-func (t *deadlineRecorder) ReadMessage() ([]byte, error) { return nil, io.EOF }
+func newDeadlineRecorder() *deadlineRecorder {
+	return &deadlineRecorder{closed: make(chan struct{})}
+}
+
+func (t *deadlineRecorder) ReadMessage() ([]byte, error) {
+	<-t.closed
+	return nil, io.EOF
+}
 func (t *deadlineRecorder) WriteMessage([]byte) error {
 	t.mu.Lock()
 	t.writes++
 	t.mu.Unlock()
 	return nil
 }
-func (t *deadlineRecorder) Close() error { return nil }
+func (t *deadlineRecorder) Close() error {
+	t.closeOnce.Do(func() { close(t.closed) })
+	return nil
+}
 func (t *deadlineRecorder) SetWriteDeadline(d time.Time) error {
 	t.mu.Lock()
 	t.deadlines = append(t.deadlines, d)
@@ -310,7 +324,7 @@ func (t *deadlineRecorder) SetWriteDeadline(d time.Time) error {
 }
 
 func TestCDPConnSetsTheWriteDeadlineOnItsTransport(t *testing.T) {
-	tr := &deadlineRecorder{}
+	tr := newDeadlineRecorder()
 	conn := newCDPConn(tr, nil)
 	defer conn.Close()
 	conn.Send("", "Browser.getVersion", nil)
