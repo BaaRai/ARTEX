@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -194,9 +195,9 @@ func (c *cdpConn) write(raw []byte) error {
 	if closed {
 		return errCDPClosed
 	}
-	if ds, ok := c.tr.(cdpDeadlineSetter); ok {
+	ds, _ := c.tr.(cdpDeadlineSetter)
+	if ds != nil {
 		_ = ds.SetWriteDeadline(time.Now().Add(cdpWriteTimeout))
-		defer func() { _ = ds.SetWriteDeadline(time.Time{}) }()
 	}
 	done := make(chan error, 1)
 	go func() { done <- c.tr.WriteMessage(raw) }()
@@ -204,8 +205,28 @@ func (c *cdpConn) write(raw []byte) error {
 	defer timer.Stop()
 	select {
 	case err := <-done:
+		// The writer has returned, so clearing the deadline here cannot race
+		// with it: gorilla's frame writer reads Conn.writeDeadline without a
+		// lock, and the timer path below leaves it alone for that reason.
+		if ds != nil {
+			_ = ds.SetWriteDeadline(time.Time{})
+		}
+		if err == nil || errors.Is(err, errCDPFrameTooLarge) {
+			// A frame the transport refuses to write never reached the link.
+			return err
+		}
+		// A transport keeps its write error: gorilla answers every later write
+		// with the one it recorded. The link is over, and Done says so, rather
+		// than Ensure handing the dead connection out again.
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			err = errCDPWriteTimeout
+		}
+		c.shutdown()
 		return err
 	case <-timer.C:
+		// The writer is still inside the transport, so its deadline stays as it
+		// is: the close below is what ends it.
 		go func() { <-done }()
 		c.shutdown()
 		return errCDPWriteTimeout
