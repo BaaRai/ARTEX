@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // =====================================================================
@@ -184,7 +186,8 @@ func calcCSegment(ipStr string) string {
 }
 
 // normalizeURL lowercases scheme and host, drops userinfo (credentials must
-// never reach assets.url), and strips trailing slash from bare roots.
+// never reach assets.url), strips an explicit default port (:80 for http,
+// :443 for https), and strips trailing slash from bare roots.
 func normalizeURL(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -192,12 +195,82 @@ func normalizeURL(raw string) string {
 	}
 	u.Scheme = strings.ToLower(u.Scheme)
 	u.Host = strings.ToLower(u.Host)
+	if u.Hostname() != "" {
+		if port := u.Port(); (u.Scheme == "http" && port == "80") || (u.Scheme == "https" && port == "443") {
+			u.Host = strings.TrimSuffix(u.Host, ":"+port)
+		} else if port == "" && strings.HasSuffix(u.Host, ":") {
+			u.Host = strings.TrimSuffix(u.Host, ":")
+		}
+	}
 	u.User = nil
 	s := u.String()
-	if strings.HasSuffix(s, "/") && u.Path == "/" && u.RawQuery == "" {
+	if strings.HasSuffix(s, "/") && u.Path == "/" && u.RawQuery == "" && u.Fragment == "" {
 		s = strings.TrimSuffix(s, "/")
 	}
 	return s
+}
+
+// explicitDefaultPortURL returns the legacy explicit-default-port spelling
+// (:80 for http, :443 for https) for a canonical portless URL, or "" if the
+// URL is not http/https, has no host, or already carries a port.
+func explicitDefaultPortURL(normURL string) string {
+	u, err := url.Parse(normURL)
+	if err != nil || u.Hostname() == "" || u.Port() != "" {
+		return ""
+	}
+	var defPort string
+	switch u.Scheme {
+	case "http":
+		defPort = "80"
+	case "https":
+		defPort = "443"
+	default:
+		return ""
+	}
+	u.Host = strings.TrimSuffix(u.Host, ":") + ":" + defPort
+	return u.String()
+}
+
+// rekeyLegacyDefaultPortAsset updates a legacy explicit-default-port row in
+// place to normURL when no canonical row exists yet, preserving its asset ID
+// and dependent references across upgrade. A concurrent insert racing on the
+// same canonical key rolls back only the savepoint and lets ON CONFLICT run.
+func rekeyLegacyDefaultPortAsset(tx *sql.Tx, assetType, normURL, method string) error {
+	legacyURL := explicitDefaultPortURL(normURL)
+	if legacyURL == "" || legacyURL == normURL {
+		return nil
+	}
+	if _, err := tx.Exec(`SAVEPOINT rekey_legacy_default_port`); err != nil {
+		return err
+	}
+	var err error
+	switch assetType {
+	case "service":
+		_, err = tx.Exec(`
+UPDATE assets
+SET url = $1
+WHERE type = 'service' AND service_type = 'http' AND url = $2
+  AND NOT EXISTS (SELECT 1 FROM assets WHERE type = 'service' AND service_type = 'http' AND url = $1)`,
+			normURL, legacyURL)
+	case "endpoint":
+		_, err = tx.Exec(`
+UPDATE assets
+SET url = $1
+WHERE type = 'endpoint' AND url = $2 AND method = $3
+  AND NOT EXISTS (SELECT 1 FROM assets WHERE type = 'endpoint' AND url = $1 AND method = $3)`,
+			normURL, legacyURL, method)
+	}
+	if err != nil {
+		_, _ = tx.Exec(`ROLLBACK TO SAVEPOINT rekey_legacy_default_port`)
+		_, _ = tx.Exec(`RELEASE SAVEPOINT rekey_legacy_default_port`)
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			return nil
+		}
+		return err
+	}
+	_, err = tx.Exec(`RELEASE SAVEPOINT rekey_legacy_default_port`)
+	return err
 }
 
 // stripURLUserinfo removes scheme://userinfo@ when url.Parse cannot. The
@@ -749,6 +822,9 @@ func (s *AssetStore) UpsertHTTPService(req UpsertHTTPServiceReq) (int64, error) 
 		})
 	}
 	normURL := normalizeURL(req.URL)
+	if err := rekeyLegacyDefaultPortAsset(s.tx, "service", normURL, ""); err != nil {
+		return 0, err
+	}
 	domain, port, serviceName := parseURL(normURL)
 	rootDomain, _ := RootDomain(domain)
 	if rootDomain == "" {
@@ -1003,6 +1079,9 @@ func (s *AssetStore) UpsertEndpoint(req UpsertEndpointReq) (int64, error) {
 	}
 	method := strings.ToUpper(req.Method)
 	normURL := normalizeURL(req.URL)
+	if err := rekeyLegacyDefaultPortAsset(s.tx, "endpoint", normURL, method); err != nil {
+		return 0, err
+	}
 	domain, port, _ := parseURL(normURL)
 	rootDomain, _ := RootDomain(domain)
 	if rootDomain == "" {

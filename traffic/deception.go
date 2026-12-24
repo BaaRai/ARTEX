@@ -393,15 +393,39 @@ func deceptionNormalizeHintPath(raw string) string {
 	return clean
 }
 
+// redactDeceptionPath masks the path segments that carry a credential. A
+// segment is one when it names one itself, or when the segment before it is a
+// label that announces one: a reset token, an invitation, a magic link and a
+// verification code all sit at /<label>/<value>, and the value is the
+// credential. sanitizeSignalPathSegment applies the same rule to a signal
+// template, so the two paths that leave the package agree on what a credential
+// is; only the label set is shared, because a route hint is a path, not prose.
 func redactDeceptionPath(p string) string {
 	parts := strings.Split(p, "/")
+	prevLabel := ""
 	for i, seg := range parts {
 		if seg == "" {
+			prevLabel = ""
 			continue
 		}
+		// The label keeps announcing a value even when the label itself is
+		// masked: /api/v1/token/<value> masks "token" as a key name and the
+		// value that follows it is the credential.
+		label := normalizeSegmentLabel(seg)
 		if hasSensitiveKeyName(seg) || looksLikeSecretKVSegment(seg) || matchesSecretValue(seg) || looksLikeJWTSegment(seg) {
 			parts[i] = "[redacted]"
+			prevLabel = label
+			continue
 		}
+		if prevLabel != "" && sensitiveParentSegments[prevLabel] && len(seg) >= 6 && !benignSubRouteActions[strings.ToLower(seg)] {
+			// The masked segment keeps announcing a value when its own name is a
+			// label too: /invite/recovery/<value> masks "recovery", and the value
+			// that follows it is still the credential the chain leads to.
+			parts[i] = "[redacted]"
+			prevLabel = label
+			continue
+		}
+		prevLabel = label
 	}
 	return strings.Join(parts, "/")
 }

@@ -556,17 +556,9 @@ func httpClientNetworkArguments(prog string, rest []callWord) ([]httpMethodUse, 
 	return nil, nil
 }
 
-// httpieLongValueOptions are HTTPie options that consume the following word.
-// They must be skipped before the method and URL positions are read.
-var httpieLongValueOptions = map[string]bool{
-	"output": true, "session": true, "session-read-only": true, "auth": true,
-	"auth-type": true, "proxy": true, "verify": true, "cert": true,
-	"cert-key": true, "timeout": true, "style": true, "print": true,
-	"pretty": true, "format-options": true, "response-charset": true,
-	"response-mime": true, "history-print": true, "max-redirects": true,
-	"max-headers": true, "max-body": true,
-}
-
+// httpieNetworkArguments reads the method and URL positions of an HTTPie call.
+// Long options that consume the following word are skipped through the shared
+// httpieLongValueOptions table.
 func httpieNetworkArguments(rest []callWord) ([]httpMethodUse, []string) {
 	var method string
 	var urls []string
