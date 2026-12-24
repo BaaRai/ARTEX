@@ -725,13 +725,14 @@ func remapArchiveAssetReferences(tables map[string]json.RawMessage, mapping map[
 		seen := make(map[compositeKey]int, len(rows))
 		deduped := make([]map[string]any, 0, len(rows))
 		for _, row := range rows {
-			if old, ok := jsonInt64(row["asset_id"]); ok {
-				if replacement, exists := mapping[old]; exists {
+			assetID, okAsset := jsonInt64(row["asset_id"])
+			if okAsset {
+				if replacement, exists := mapping[assetID]; exists {
 					row["asset_id"] = replacement
+					assetID = replacement
 				}
 			}
 			parentID, okParent := jsonInt64(row[parentKey])
-			assetID, okAsset := jsonInt64(row["asset_id"])
 			if okParent && okAsset {
 				k := compositeKey{parent: parentID, asset: assetID}
 				if idx, dup := seen[k]; dup {
