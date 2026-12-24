@@ -111,4 +111,14 @@ else
   fail=1
 fi
 
+# Allow spaces or tabs after the heading marker, but keep nested headings in the body.
+printf '##   [2.0.0]\r\n- Summary.\r\n  ## [Example](/demo)\r\n##\t[1.0.0]\r\nOlder.\r\n' > "$tmp/spaced.md"
+printf '%s\n' '- Summary.' '  ## [Example](/demo)' > "$tmp/expected"
+if bash "$extract" 2.0.0 "$tmp/spaced.md" > "$tmp/out" && diff -u "$tmp/expected" "$tmp/out"; then
+  echo "PASS: spaced headings bound the section and nested headings stay in the body"
+else
+  echo "FAIL: spaced headings changed release section boundaries"
+  fail=1
+fi
+
 exit "$fail"
