@@ -79,6 +79,7 @@ type goalTargetCandidate struct {
 // loopback aliases, and secondary targets in pasted text, and skips email
 // addresses and Android package identifiers. A leading name that may be a file
 // (notes.md, example.sh) is the target only when the Goal names no other host.
+// A primary target that the Goal also excludes, even in part, gets no scope.
 func parseInitialGoalTarget(goal string, appScopes map[string]bool, androidTask bool) (kind, value, targetURL string, ok bool) {
 	goal = strings.TrimSpace(goal)
 	if goal == "" {
@@ -208,6 +209,11 @@ func parseInitialGoalTarget(goal string, appScopes map[string]bool, androidTask 
 		consider(*fileLike)
 	}
 	if best == nil || best.disallowed {
+		return "", "", "", false
+	}
+	mentions, _ := readHostMentions(goal)
+	m, excluded := mentions.at(best.start), mentions.excludedHosts()
+	if m.listed || excluded[m.host] || excluded[best.value] {
 		return "", "", "", false
 	}
 	return best.kind, best.value, best.targetURL, true

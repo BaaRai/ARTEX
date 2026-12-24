@@ -1,6 +1,8 @@
 package server
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -276,6 +278,45 @@ func TestTargetCandidatesURLSpellings(t *testing.T) {
 	}
 }
 
+// A host that the text excludes is never a target, however long the list is and
+// whether or not another target is named.
+func TestExcludedHostIsNeverATarget(t *testing.T) {
+	var long []string
+	for i := range 40 {
+		long = append(long, fmt.Sprintf("host%02d.example.com", i))
+	}
+	for text, want := range map[string]string{
+		"Do not use https://docs.example.org; target shop.example.com":                              "shop.example.com",
+		"Do not use https://docs.example.org/guide; target shop.example.com":                        "shop.example.com",
+		"Don’t test https://docs.example.org, test https://shop.example.com":                        "shop.example.com",
+		"Out of scope:\n- docs.example.org\n- www.example.org\n\nTarget: shop.example.com":          "shop.example.com",
+		"docs.example.org is out of scope; test shop.example.com":                                   "shop.example.com",
+		"https://a.example.org and https://b.example.org are out of scope. Test shop.example.com":   "shop.example.com",
+		"docs.example.org (out of scope), shop.example.com":                                         "shop.example.com",
+		"Test https://docs.example.org/x and shop.example.com. Do not use docs.example.org.":        "shop.example.com",
+		"Do not test " + strings.Join(long, ", ") + "; test shop.example.org":                       "shop.example.org",
+		"Exclude https://" + strings.Join(long, ", https://") + " and b.example.net; test 10.0.0.7": "10.0.0.7",
+		"Do not test https://docs.example.org":                                                      "",
+		"Test everything except example.com":                                                        "",
+		"docs.example.org is out of scope":                                                          "",
+		// A name glued to a URL ends where the URL starts.
+		"Test 10.0.0.1.nip.iohttps://10.0.0.1.nip.io": "10.0.0.1.nip.io",
+		// These exclude nothing.
+		"shop.example.com is not out of scope":                                         "shop.example.com",
+		"Test https://shop.example.com, out of scope: https://docs.example.org":        "shop.example.com",
+		"Audit https://shop.example.com/a; https://shop.example.com/b is out of scope": "shop.example.com",
+		"Audit https://shop.example.com and do not test the payment page":              "shop.example.com",
+	} {
+		c := targetCandidates(text, nil, false)
+		if len(c) == 0 && want != "" || slices.ContainsFunc(c, func(c seedTarget) bool { return c.host != want }) {
+			t.Errorf("targetCandidates(%q) = %+v, want only %q", text, c, want)
+		}
+		if _, host, _, ok := parseInitialGoalTarget(text, nil, false); ok && host != want {
+			t.Errorf("parseInitialGoalTarget(%q) grants %s", text, host)
+		}
+	}
+}
+
 // A negating word directly before an exclusion excludes nothing.
 func TestParseTargetNegatedExclusion(t *testing.T) {
 	check := func(text, want string) {
@@ -315,6 +356,7 @@ func TestFirstPermittedTarget(t *testing.T) {
 		{"named domain after its denied URL", "Target example.com; start at https://denied.example.com", rules{rule("exact_domain", "denied.example.com")}, nil, "example.com"},
 		{"denied name does not promote a URL listed as excluded", "Target denied.example.com; exclude a.example.org and https://b.example.org", rules{rule("exact_domain", "denied.example.com")}, nil, ""},
 		{"negation inside a URL is not prose", "Test https://denied.example.com/not-found and https://shop.example.org", rules{rule("exact_domain", "denied.example.com")}, nil, "shop.example.org"},
+		{"negation inside a host name is not prose", "Test not.example.com and shop.example.org", rules{rule("exact_domain", "not.example.com")}, nil, "shop.example.org"},
 		{"block rule on the stored root URL", "Test the app", rules{rule("exact_url", "https://app.example.com")}, rules{rule("exact_domain", "app.example.com")}, ""},
 		{"denied name does not promote an excluded one", "Test denied.example.com but never shop.example.org", rules{rule("exact_domain", "denied.example.com")}, nil, ""},
 		{"outside the allow rules", "Use https://dns.google; assess https://example.com", nil, rules{rule("domain_suffix", "example.com")}, "example.com"},

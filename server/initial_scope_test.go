@@ -185,6 +185,34 @@ func TestParseInitialGoalTarget(t *testing.T) {
 			wantURL:  "https://app.example.com",
 		},
 		{
+			name:   "excluded URL gets no grant and does not fall through",
+			goal:   "Do not use https://docs.example.org; target shop.example.com.",
+			wantOK: false,
+		},
+		{
+			name:   "excluded page gets no grant",
+			goal:   "Do not test https://example.com/admin.",
+			wantOK: false,
+		},
+		{
+			name:   "excluded name gets no grant",
+			goal:   "Out of scope: docs.example.org. Test shop.example.com.",
+			wantOK: false,
+		},
+		{
+			name:   "name excluded later gets no grant",
+			goal:   "docs.example.org is out of scope; test shop.example.com.",
+			wantOK: false,
+		},
+		{
+			name:     "exclusion after the target does not affect it",
+			goal:     "Audit https://not.example.com, do not test docs.example.org.",
+			wantOK:   true,
+			wantKind: "subdomain",
+			wantVal:  "not.example.com",
+			wantURL:  "https://not.example.com",
+		},
+		{
 			name:    "android package identifier skipped",
 			goal:    "Inspect Android package com.acme.mobile for hardcoded secrets.",
 			android: true,
