@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -582,5 +583,26 @@ func TestReportWithAnUnsupportedClaimIsNotSaved(t *testing.T) {
 	}
 	if status, _, _, report := storedVerification(t, s, f.FindingID); report != "# report" || status != db.VerificationUnverified {
 		t.Fatalf("stored: %s %q", status, report)
+	}
+}
+
+func TestCleanRoomRejectsStaleAssessedEvidenceVersion(t *testing.T) {
+	s, f := cleanRoomFixture(t, func(*Server, int32, llm.CompletionRequest) (string, string) { return "", "" })
+	quotes := []string{"user admin:  x7"}
+	status, note, assessedVersion, hasVersion := s.assessFindingVerification(t.Context(), f.FindingID, 3, quotes)
+	if status != db.VerificationVerified || !hasVersion {
+		t.Fatalf("assessFindingVerification: status=%s note=%q hasVersion=%t", status, note, hasVersion)
+	}
+	// Simulate a concurrent traffic edit bumping evidence_version after
+	// assessment and before ApplyReportVerification locks the finding.
+	if _, err := s.m.pg.Exec(`UPDATE findings SET evidence_version=evidence_version+1 WHERE id=$1`, f.FindingID); err != nil {
+		t.Fatal(err)
+	}
+	v := assessedVersion
+	if _, _, _, err := s.recordReportVerification(t.Context(), f.FindingID, &v, status, note, 3, quotes); !errors.Is(err, db.ErrEvidenceVersionMismatch) {
+		t.Fatalf("recordReportVerification with stale version: err=%v, want ErrEvidenceVersionMismatch", err)
+	}
+	if runs, err := s.m.pg.CleanRoomRuns(t.Context(), f.FindingID); err != nil || len(runs) != 0 {
+		t.Fatalf("stale version should not start a clean-room retest: runs=%+v err=%v", runs, err)
 	}
 }

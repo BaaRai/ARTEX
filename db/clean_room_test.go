@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -201,7 +202,12 @@ func TestCleanRoomRetestRowsAndSupersede(t *testing.T) {
 	if err := d.FinishFindingRetest(unsettled.ID, "completed", ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, _, err := d.ApplyReportVerification(ctx, id2, VerificationUnverified, 2, "failed evidence check", nil); err != nil {
+	v2 := int64(2)
+	v1 := int64(1)
+	if _, _, _, _, err := d.ApplyReportVerification(ctx, id2, &v1, VerificationUnverified, 2, "stale version", nil); !errors.Is(err, ErrEvidenceVersionMismatch) {
+		t.Fatalf("expected ErrEvidenceVersionMismatch for stale version, got %v", err)
+	}
+	if _, _, _, _, err := d.ApplyReportVerification(ctx, id2, &v2, VerificationUnverified, 2, "failed evidence check", nil); err != nil {
 		t.Fatal(err)
 	}
 	if promoted, err := d.SettleCleanRoom(ctx, unsettled.ID, true, ""); err != nil || promoted {

@@ -110,16 +110,24 @@ func (d *DB) SupersedeCleanRoom(ctx context.Context, findingID int64) error {
 	return err
 }
 
+// ErrEvidenceVersionMismatch is returned by ApplyReportVerification when a
+// concurrent traffic edit changed findings.evidence_version between
+// verification assessment and acquiring the finding lock.
+var ErrEvidenceVersionMismatch = errors.New("finding evidence version changed during verification assessment")
+
 // ApplyReportVerification records the verification result of a saved report
 // atomically against the finding's current clean-room retest state. It locks
 // the finding row and then its clean-room retests (matching SettleCleanRoom's
 // lock order), so:
+//   - when expectedVersion is non-nil and does not match the locked finding's
+//     current evidence_version, it returns ErrEvidenceVersionMismatch without
+//     writing, so a stale assessment can never be tagged with a newer version;
 //   - a failing evidence check supersedes any active or completed-but-unsettled
 //     clean-room run in the same transaction as writing unverified;
 //   - a passing evidence check evaluates decideCleanRoom against the locked
 //     finding and retest rows, so an earlier hold decision can never overwrite
 //     a concurrent successful settlement.
-func (d *DB) ApplyReportVerification(ctx context.Context, findingID int64, status string, poe int, note string, decideCleanRoom func(finding *DBFinding, runs []CleanRoomRun) (status, note string, start bool)) (string, string, bool, int64, error) {
+func (d *DB) ApplyReportVerification(ctx context.Context, findingID int64, expectedVersion *int64, status string, poe int, note string, decideCleanRoom func(finding *DBFinding, runs []CleanRoomRun) (status, note string, start bool)) (string, string, bool, int64, error) {
 	if !ValidVerificationStatus(status) {
 		return "", "", false, 0, fmt.Errorf("invalid verification status %q", status)
 	}
@@ -139,6 +147,9 @@ func (d *DB) ApplyReportVerification(ctx context.Context, findingID int64, statu
 	}
 	if err != nil {
 		return "", "", false, 0, err
+	}
+	if expectedVersion != nil && current.EvidenceVersion != *expectedVersion {
+		return "", "", false, current.EvidenceVersion, ErrEvidenceVersionMismatch
 	}
 	start := false
 	if status != VerificationVerified {

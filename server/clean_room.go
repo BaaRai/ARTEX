@@ -66,10 +66,12 @@ func cleanRoomEnabled() bool {
 // recordReportVerification decides what becomes of the evidence check and
 // stores the verification result in one transaction locked against the
 // finding's clean-room retests, so a concurrent settlement cannot be
-// overwritten by an earlier hold decision and a failing check atomically
-// supersedes any unsettled clean-room run. When a new clean-room session has
-// to run, the returned function starts it after the write has committed.
-func (s *Server) recordReportVerification(ctx context.Context, findingID int64, status, note string, poe int, quotes []string) (string, string, func() string, error) {
+// overwritten by an earlier hold decision, a failing check atomically
+// supersedes any unsettled clean-room run, and expectedVersion ensures the
+// locked finding still holds the exact evidence version that passed assessment.
+// When a new clean-room session has to run, the returned function starts it
+// after the write has committed.
+func (s *Server) recordReportVerification(ctx context.Context, findingID int64, expectedVersion *int64, status, note string, poe int, quotes []string) (string, string, func() string, error) {
 	var heldNote string
 	var decide func(current *db.DBFinding, runs []db.CleanRoomRun) (string, string, bool)
 	if status == db.VerificationVerified && cleanRoomEnabled() {
@@ -96,7 +98,7 @@ func (s *Server) recordReportVerification(ctx context.Context, findingID int64, 
 			return db.VerificationUnverified, "held for a clean-room re-verification", true
 		}
 	}
-	finalStatus, finalNote, start, evidenceVersion, err := s.m.pg.ApplyReportVerification(ctx, findingID, status, poe, note, decide)
+	finalStatus, finalNote, start, evidenceVersion, err := s.m.pg.ApplyReportVerification(ctx, findingID, expectedVersion, status, poe, note, decide)
 	if err != nil {
 		return "", "", nil, err
 	}
@@ -115,6 +117,28 @@ func (s *Server) recordReportVerification(ctx context.Context, findingID int64, 
 		return finalStatus, finalNote, func() string { return heldNote }, nil
 	}
 	return finalStatus, finalNote, nil, nil
+}
+
+// assessAndRecordReportVerification runs assessFindingVerification and commits
+// the result via recordReportVerification against the assessed evidence
+// version. If a concurrent traffic edit commits a newer version in between,
+// assessment is repeated against the updated traffic (bounded to 3 attempts).
+func (s *Server) assessAndRecordReportVerification(ctx context.Context, findingID int64, poe int, quotes []string) (string, string, func() string, error) {
+	const maxAttempts = 3
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		status, note, assessedVersion, hasVersion := s.assessFindingVerification(ctx, findingID, poe, quotes)
+		var expected *int64
+		if hasVersion {
+			v := assessedVersion
+			expected = &v
+		}
+		finalStatus, finalNote, startRetest, err := s.recordReportVerification(ctx, findingID, expected, status, note, poe, quotes)
+		if errors.Is(err, db.ErrEvidenceVersionMismatch) && attempt+1 < maxAttempts {
+			continue
+		}
+		return finalStatus, finalNote, startRetest, err
+	}
+	return "", "", nil, db.ErrEvidenceVersionMismatch
 }
 
 type cleanRoomDecision int
