@@ -162,6 +162,12 @@ function SidebarProvider({
   )
 }
 
+function focusSidebarTrigger(from: Element) {
+  from.closest('[data-slot="sidebar-wrapper"]')
+    ?.querySelector<HTMLButtonElement>('[data-slot="sidebar-trigger"]:not(:disabled)')
+    ?.focus()
+}
+
 function Sidebar({
   side = "left",
   variant = "sidebar",
@@ -176,6 +182,14 @@ function Sidebar({
   collapsible?: "offcanvas" | "icon" | "none"
 }) {
   const { isMobile, state, openMobile, setOpenMobile } = useSidebar()
+  const inner = React.useRef<HTMLDivElement>(null)
+  const hidden = !isMobile && state === "collapsed" && collapsible === "offcanvas"
+
+  React.useLayoutEffect(() => {
+    if (hidden && inner.current?.contains(document.activeElement)) {
+      focusSidebarTrigger(inner.current)
+    }
+  }, [hidden])
 
   if (collapsible === "none") {
     return (
@@ -218,12 +232,15 @@ function Sidebar({
     )
   }
 
+  // The rail stays on the screen edge so it can reopen the hidden navigation.
+  const items = React.Children.toArray(children)
+  const isRail = (child: React.ReactNode) => React.isValidElement(child) && child.type === SidebarRail
+
   return (
     <div
       className="group peer hidden text-sidebar-foreground md:block"
       data-state={state}
       data-collapsible={state === "collapsed" ? collapsible : ""}
-      inert={state === "collapsed" && collapsible === "offcanvas"}
       data-variant={variant}
       data-side={side}
       data-slot="sidebar"
@@ -254,12 +271,15 @@ function Sidebar({
         {...props}
       >
         <div
+          ref={inner}
+          inert={hidden}
           data-sidebar="sidebar"
           data-slot="sidebar-inner"
           className="flex size-full flex-col bg-sidebar group-data-[variant=floating]:rounded-lg group-data-[variant=floating]:shadow-sm group-data-[variant=floating]:ring-1 group-data-[variant=floating]:ring-sidebar-border"
         >
-          {children}
+          {items.filter((child) => !isRail(child))}
         </div>
+        {items.filter(isRail)}
       </div>
     </div>
   )
@@ -691,6 +711,7 @@ function SidebarMenuSubButton({
 }
 
 export {
+  focusSidebarTrigger,
   Sidebar,
   SidebarContent,
   SidebarFooter,
