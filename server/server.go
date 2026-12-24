@@ -109,6 +109,9 @@ type Server struct {
 	// targetHealthProbe is the active TCP/HEAD liveness probe run before an
 	// unreachable escalation pauses a task; nil uses the task egress dialer.
 	targetHealthProbe func(context.Context, string, string, string) bool
+	// targetBanCheck sends the request that ends or renews a ban; nil uses the
+	// same dialer.
+	targetBanCheck func(context.Context, traffic.TargetHealthEvent) traffic.BanCheck
 
 	loginLimit     *loginLimiter  // per-IP attempt limit on POST /api/auth/login
 	pwdLimit       *loginLimiter  // attempt limit on POST /api/auth/change-password (IP + session token)

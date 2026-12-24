@@ -50,6 +50,9 @@ type stagnationLink struct {
 	auditCursors map[string]*egressAuditCursor
 	auditStop    chan struct{}
 	auditWG      sync.WaitGroup
+
+	banResets map[string]uint64 // auditLoop only: resumes seen per banned task
+	banScans  int
 }
 
 func newStagnationLink(m *Manager, tracker *traffic.StagnationTracker) *stagnationLink {
@@ -116,6 +119,7 @@ func (l *stagnationLink) auditLoop() {
 			return
 		case <-ticker.C:
 			l.scanEgressAudit()
+			l.scanBans()
 		}
 	}
 }
@@ -262,6 +266,7 @@ func (l *stagnationLink) observed(o traffic.Observed) {
 	}
 	contentType := o.RespHeader.Get("Content-Type")
 	sh := jepa.ShapeOf(o.Status, contentType, jepaHeaders(o.RespHeader), o.RespBody, nil)
+	l.countHostRequest(o)
 	l.mu.Lock()
 	if l.closed {
 		l.mu.Unlock()
@@ -283,6 +288,9 @@ func (l *stagnationLink) observed(o traffic.Observed) {
 		hev, warn := l.health.Observe(traffic.TargetHealthSample{
 			TaskID: o.TaskID, Host: targetHealthHost(o), Method: o.Method, Template: o.Template,
 			StatusCode: o.Status, ExchangeID: o.ID, Scheme: observedURLScheme(o), At: o.At,
+			Path: observedPath(o), Query: strings.Contains(o.URL, "?"), ReqBody: len(o.ReqBody) > 0,
+			ReqHeader: o.ReqHeader, Header: o.RespHeader,
+			Body: o.RespBody, Truncated: o.RespBodyTruncated, Duration: time.Duration(o.DurationMS) * time.Millisecond,
 		})
 		if warn {
 			l.queueHealthLocked(hev)
@@ -465,6 +473,10 @@ func (l *stagnationLink) handleTargetHealth(ev traffic.TargetHealthEvent) {
 	if l == nil || l.m == nil {
 		return
 	}
+	if ev.Ban != "" && ev.Ban != traffic.BanStarted {
+		l.handleBan(ev)
+		return
+	}
 	if l.health != nil && !l.health.EventCurrent(ev) {
 		// Recovery or a newer outage was observed while this event waited in
 		// the queue; do not publish a stale warning or hint.
@@ -525,6 +537,10 @@ var errTargetHealthOutageStale = errors.New("target health outage no longer curr
 // task remains healthy, revalidates the outage after acquiring concMu, and
 // re-arms escalation if pause persistence fails.
 func (s *Server) pauseTaskForTargetHealth(ev traffic.TargetHealthEvent) {
+	if s != nil && s.m != nil && ev.Ban != "" {
+		s.handleTargetBan(ev)
+		return
+	}
 	if s == nil || s.m == nil || !ev.Unreachable {
 		return
 	}
@@ -602,6 +618,9 @@ func stagnationWarningText(ev traffic.StagnationEvent) string {
 }
 
 func targetHealthWarningText(ev traffic.TargetHealthEvent) string {
+	if ev.Ban != "" {
+		return banText(ev)
+	}
 	statusText := fmt.Sprintf("HTTP %d", ev.LastStatusCode)
 	if ev.LastStatusCode == 0 {
 		statusText = "transport error"
