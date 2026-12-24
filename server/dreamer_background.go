@@ -326,6 +326,7 @@ func (s *Server) dreamerSnapshot(ctx context.Context, t *Task) (agent.DreamerSna
 			secrets = append(secrets, c.Password)
 		}
 	}
+	secrets = chatbridge.LongestFirst(secrets)
 	clean := func(text string) string {
 		for _, secret := range secrets {
 			text = strings.ReplaceAll(text, secret, chatbridge.Redacted)

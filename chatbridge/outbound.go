@@ -2,6 +2,7 @@ package chatbridge
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -201,6 +202,20 @@ func lineEnd(s string, p int) int {
 	return len(s)
 }
 
+// LongestFirst returns the trimmed secrets, longest first. Masking in that order
+// keeps a secret that contains another one ("hunter2" in "hunter2-Prod") from
+// being cut by the shorter one, which would leave its tail readable.
+func LongestFirst(secrets []string) []string {
+	out := make([]string, 0, len(secrets))
+	for _, s := range secrets {
+		if s = strings.TrimSpace(s); s != "" {
+			out = append(out, s)
+		}
+	}
+	slices.SortStableFunc(out, func(a, b string) int { return len(b) - len(a) })
+	return out
+}
+
 // SafeText prepares untrusted text for a chat message: it drops code, masks
 // secrets and cuts the result to maxRunes runes (0 = no cut), marking a cut
 // with an ellipsis.
@@ -209,9 +224,9 @@ func SafeText(text string, secrets []string, maxRunes int) string {
 	out = dropFencedCode(out)
 	out = indentedCodeRe.ReplaceAllString(out, CodeOmitted+"\n")
 	out = privateKeyRe.ReplaceAllString(out, Redacted)
-	for _, s := range secrets {
+	for _, s := range LongestFirst(secrets) {
 		// Very short values (a PIN, "admin") would mask ordinary words.
-		if s = strings.TrimSpace(s); utf8.RuneCountInString(s) >= 4 {
+		if utf8.RuneCountInString(s) >= 4 {
 			out = strings.ReplaceAll(out, s, Redacted)
 		}
 	}

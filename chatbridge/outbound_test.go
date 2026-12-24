@@ -78,3 +78,15 @@ func TestSafeTextReviewCases(t *testing.T) {
 		}
 	}
 }
+
+func TestSafeTextMasksOverlappingSecretsWhole(t *testing.T) {
+	for _, secrets := range [][]string{
+		{"hunter2", "hunter2-Prod!"},
+		{"hunter2-Prod!", "hunter2"},
+		{"  hunter2        ", "hunter2-Prod!"},
+	} {
+		if got, want := SafeText("login with hunter2-Prod! or hunter2", secrets, 0), "login with [redacted] or [redacted]"; got != want {
+			t.Errorf("SafeText with %q = %q, want %q", secrets, got, want)
+		}
+	}
+}
