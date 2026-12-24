@@ -2,6 +2,7 @@ package report
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -543,4 +544,111 @@ func reindentMarkdownHeadings(body string, minDepth int) string {
 	}
 	out.Write(src[prev:])
 	return out.String()
+}
+
+// Absolute claims. A test shows what was tried, never that nothing else exists,
+// so a report must not state these as facts.
+var (
+	absoluteSecureRe     = regexp.MustCompile(`(?i)\b100\s*(?:%|percent\b|per cent\b)\s*(?:secure|safe)\b`)
+	absoluteUnhackableRe = regexp.MustCompile(`(?i)\bun-?hackable\b`)
+	absoluteCompliantRe  = regexp.MustCompile(`(?i)\bfully[\s-]+compliant\b`)
+	absoluteZeroDayRe    = regexp.MustCompile(`(?i)\b(?:zero[\s-]?day|0-?day|zero-days|0-days)\b`)
+
+	// claimClauseRe ends a clause: a negation or a condition reaches no further.
+	claimClauseRe = regexp.MustCompile(`(?i)[.!?;:,|\n]+(?:\s|$)|\s(?:and|but|so|while|because|although|therefore|however)\s`)
+	claimNegateRe = regexp.MustCompile(`(?i)\b(?:no|not|never|nothing|none|neither|nor|without|cannot)\b|n['\x{2019}]t\b`)
+	// claimGoalRe marks advice and conditions, which claim no compliance.
+	claimGoalRe = regexp.MustCompile(`(?i)\b(?:to (?:be|become|make|remain|stay)|ensure|until|unless|if|whether|must|should|needs?)\b`)
+	// claimDeniedRe is a negation right after the words ("zero-day use was not seen").
+	claimDeniedRe = regexp.MustCompile(`(?i)^(?:\s+\w+){0,2}\s+(?:is|are|was|were|has|have|does|did|could|can)(?:\s+not\b|n['\x{2019}]t\b|not\b)`)
+	claimQuotedRe = regexp.MustCompile(`"[^"]{1,400}"|\x{201C}[^\x{201D}]{1,400}\x{201D}|\x{00AB}[^\x{00BB}]{1,400}\x{00BB}`)
+	claimURLRe    = regexp.MustCompile(`\S+://\S+`)
+	claimHyphenRe = regexp.MustCompile(`[\x{2010}-\x{2015}\x{2212}]`)
+
+	// zeroDaySupportRe is what makes "zero-day" checkable: the public record of
+	// the vulnerability.
+	zeroDaySupportRe = regexp.MustCompile(`(?i)\b(?:CVE-\d{4}-\d{4,}|GHSA(?:-[0-9a-z]{4}){3}|ZDI-\d{2}-\d{3,}|VU#\d{4,})\b`)
+)
+
+// UnsupportedClaim returns an error naming the first absolute claim of a report
+// that nothing in it can support, and how to write it instead. It is asked when
+// a report is written; stored reports are rendered as they are. Code, quoted
+// text and block quotes are what somebody else said, a negated claim is none,
+// and "zero-day" stands when the report cites the public record of the
+// vulnerability.
+func UnsupportedClaim(markdown string) error {
+	support := zeroDaySupportRe.MatchString(markdown)
+	for _, block := range reportProse(markdown) {
+		block = claimHyphenRe.ReplaceAllString(claimURLRe.ReplaceAllString(claimQuotedRe.ReplaceAllString(block, " "), " "), "-")
+		for _, clause := range claimClauseRe.Split(block, -1) {
+			if phrase := assertedPhrase(absoluteSecureRe, clause); phrase != "" {
+				return claimError(phrase, "a test cannot show that; state what was tested and that no issue was found there")
+			}
+			if phrase := assertedPhrase(absoluteUnhackableRe, clause); phrase != "" {
+				return claimError(phrase, "a test cannot show that; state which attacks were tried and how the target answered")
+			}
+			if phrase := assertedPhrase(absoluteCompliantRe, clause); phrase != "" {
+				return claimError(phrase, "a test is no audit; name the requirements that were checked and their result")
+			}
+			if phrase := assertedPhrase(absoluteZeroDayRe, clause); phrase != "" && !support {
+				return claimError(phrase, "cite its public record (a CVE, GHSA, ZDI or CERT/CC VU# id), or write that no public advisory was found for it")
+			}
+		}
+	}
+	return nil
+}
+
+func claimError(phrase, fix string) error {
+	return fmt.Errorf("the report claims %q without support: %s", phrase, fix)
+}
+
+// assertedPhrase returns the match of re that clause states as a fact. The first
+// match decides: what negates it stands before any later one too.
+func assertedPhrase(re *regexp.Regexp, clause string) string {
+	at := re.FindStringIndex(clause)
+	if at == nil || claimNegateRe.MatchString(clause[:at[0]]) || claimDeniedRe.MatchString(clause[at[1]:]) ||
+		re == absoluteCompliantRe && claimGoalRe.MatchString(clause[:at[0]]) {
+		return ""
+	}
+	return clause[at[0]:at[1]]
+}
+
+// reportProse returns the text of the paragraphs, headings and table rows of a
+// Markdown report, without its block quotes. Code and HTML blocks are no
+// paragraphs, so they are out as well.
+func reportProse(markdown string) []string {
+	src := []byte(markdown)
+	var out []string
+	_ = ast.Walk(goldmark.DefaultParser().Parse(text.NewReader(src)), func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		switch n.Kind() {
+		case ast.KindBlockquote:
+			return ast.WalkSkipChildren, nil
+		case ast.KindParagraph, ast.KindTextBlock, ast.KindHeading:
+			var b strings.Builder
+			writeProse(&b, n, src)
+			out = append(out, b.String())
+			return ast.WalkSkipChildren, nil
+		}
+		return ast.WalkContinue, nil
+	})
+	return out
+}
+
+func writeProse(b *strings.Builder, parent ast.Node, src []byte) {
+	for n := parent.FirstChild(); n != nil; n = n.NextSibling() {
+		switch x := n.(type) {
+		case *ast.Text:
+			b.Write(x.Segment.Value(src))
+			if x.SoftLineBreak() || x.HardLineBreak() {
+				b.WriteByte(' ')
+			}
+		case *ast.CodeSpan, *ast.AutoLink, *ast.RawHTML:
+			b.WriteByte(' ')
+		default:
+			writeProse(b, n, src)
+		}
+	}
 }

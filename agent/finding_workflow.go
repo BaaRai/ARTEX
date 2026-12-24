@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -286,3 +287,25 @@ func (t *ToolSet) findingRefsFromHint(hintID int64, explicit []db.TrafficRef) ([
 // (S1). The server downgrades any finding whose declaration does not hold up,
 // so the agent must never state a level or quote it cannot read in the bound body.
 const findingVerificationGuidance = "\n\n**Verification (S1)**: when you call update_finding_report, also declare poe_level (0-4) and evidence_quotes. poe_level 1 = error, timing or response variation; 2 = structural manipulation (boolean, UNION, parser difference); 3 = actual data extracted; 4 = critical impact (admin credentials, code execution). L3 is the minimum for a verified finding. evidence_quotes must be exact lines copied from a bound proof or verification response body (read it with get_finding_traffic first), never from memory or from the report text; the server checks each quote verbatim after whitespace normalization. If you cannot quote the proof, omit the quotes: the finding then stays unverified, which is acceptable. Do not raise poe_level to get a verified status."
+
+type runToolFilterKey struct{}
+
+// WithRunToolFilter makes the runs under ctx use only the tools that filter
+// returns, after the tool catalog has had its say. A clean-room retest uses it
+// to leave out every tool that could show what the finding claims.
+func WithRunToolFilter(ctx context.Context, filter func([]actool.CoreTool) []actool.CoreTool) context.Context {
+	return context.WithValue(ctx, runToolFilterKey{}, filter)
+}
+
+func filterRunTools(ctx context.Context, tools []actool.CoreTool) []actool.CoreTool {
+	if filter, ok := ctx.Value(runToolFilterKey{}).(func([]actool.CoreTool) []actool.CoreTool); ok {
+		return filter(tools)
+	}
+	return tools
+}
+
+// FindingRunsInBrowser reports whether a finding claims that script runs in the
+// page of a victim, which only a browser can show.
+func FindingRunsInBrowser(vulnClass, summary string) bool {
+	return classifyFindingVulnClass(vulnClass, summary) == "xss"
+}
