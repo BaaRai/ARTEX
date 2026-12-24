@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Autumn-27/norma/llm"
@@ -352,6 +353,35 @@ func (t *Task) hasPendingTriggers() bool {
 	return len(t.pendingTriggers) > 0
 }
 
+// allFrontierHeld paginates through the entire open (or ready open) frontier
+// and reports whether every intent in it is held by h.
+func (e *Engine) allFrontierHeld(t *Task, h *banHold, readyOnly bool) (bool, error) {
+	var (
+		page []*db.Node
+		err  error
+	)
+	if readyOnly {
+		page, err = t.Store.ReadyFrontier(banFrontier)
+	} else {
+		page, err = t.Store.Frontier(banFrontier)
+	}
+	for err == nil && len(page) > 0 {
+		if !e.allHeld(h, page) {
+			return false, nil
+		}
+		if len(page) < banFrontier {
+			return true, nil
+		}
+		last := page[len(page)-1]
+		if readyOnly {
+			page, err = t.Store.ReadyFrontierAfter(last.Priority, last.ID, banFrontier)
+		} else {
+			page, err = t.Store.FrontierAfter(last.Priority, last.ID, banFrontier)
+		}
+	}
+	return err == nil, err
+}
+
 // banHoldsPlanning reports whether a planner round would only spend tokens: every
 // host in play is banned, every ready intent waits for that, and nothing happened
 // that the planner has not read. A result, a finding, the notice of the ban or a word
@@ -361,8 +391,8 @@ func (e *Engine) banHoldsPlanning(t *Task) bool {
 	if h == nil || !h.all || t.hasPendingTriggers() {
 		return false
 	}
-	ready, err := t.Store.ReadyFrontier(banFrontier)
-	return err == nil && e.allHeld(h, ready)
+	held, err := e.allFrontierHeld(t, h, true)
+	return err == nil && held
 }
 
 // banPauseDue reports whether the task should be paused for its bans, with the
@@ -397,7 +427,7 @@ func (e *Engine) banPauseDue(t *Task) (traffic.TargetHealthEvent, string, bool) 
 		return traffic.TargetHealthEvent{}, "", false
 	}
 	// Scheduled intents count: one on another host will run at its time.
-	if open, err := t.Store.Frontier(banFrontier); err != nil || !e.allHeld(h, open) {
+	if held, err := e.allFrontierHeld(t, h, false); err != nil || !held {
 		return traffic.TargetHealthEvent{}, "", false
 	}
 	hosts := make([]string, 0, 4)
@@ -422,6 +452,14 @@ func (s *Server) handleTargetBan(ev traffic.TargetHealthEvent) {
 }
 
 func (s *Server) checkTargetBan(ev traffic.TargetHealthEvent) {
+	if s == nil || s.m == nil || s.m.stagnation == nil || s.m.stagnation.health == nil {
+		return
+	}
+	t, ok := s.m.Task(ev.TaskID)
+	if !ok || t == nil || s.engine == nil || !s.engine.dispatching(t) {
+		s.m.stagnation.health.CancelBanCheck(ev)
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), banCheckTimeout)
 	defer cancel()
 	check := s.targetBanCheck
@@ -527,15 +565,48 @@ func (l *stagnationLink) countHostRequest(o traffic.Observed) {
 }
 
 // meterHosts meters a worker run for the spend per host, with or without a budget.
-// done charges the run to the hosts it sent requests to. The cost is known only when
-// the task has a cost budget.
+// done charges the run to the hosts it sent requests to, and wires late cost
+// reconciliation from meter into the same host allocation. The cost is known only
+// when the task has a cost budget.
 func (e *Engine) meterHosts(ctx context.Context, taskID string, intentID int64, meter *agent.IntentMeter) (_ context.Context, done func(agent.WriteCounts)) {
+	hb := e.hostBudget(taskID)
+	hb.Start(intentID)
 	run := agent.NewSpendMeter()
 	ctx = llmrec.WithUsageSink(ctx, func(u llm.Usage) { run.Record(u) })
 	return ctx, func(wrote agent.WriteCounts) {
 		spent := run.Spent()
-		spent.CostMicros = meter.Spent().CostMicros
-		e.hostBudget(taskID).Finish(intentID, spent, wrote)
+		if meter == nil {
+			hb.Finish(intentID, spent, wrote)
+			return
+		}
+		var (
+			mu    sync.Mutex
+			alloc *agent.HostAllocation
+			late  int64
+		)
+		spent.CostMicros = meter.OnCostReconciled(func(costMicros int64) {
+			mu.Lock()
+			a := alloc
+			if a == nil {
+				late += costMicros
+				mu.Unlock()
+				return
+			}
+			mu.Unlock()
+			hb.AddCostMicros(a, costMicros)
+		})
+		a := hb.FinishAllocation(intentID, spent, wrote)
+		if a == nil {
+			return
+		}
+		mu.Lock()
+		alloc = a
+		pending := late
+		late = 0
+		mu.Unlock()
+		if pending > 0 {
+			hb.AddCostMicros(a, pending)
+		}
 	}
 }
 

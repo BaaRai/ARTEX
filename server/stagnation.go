@@ -288,7 +288,8 @@ func (l *stagnationLink) observed(o traffic.Observed) {
 		hev, warn := l.health.Observe(traffic.TargetHealthSample{
 			TaskID: o.TaskID, Host: targetHealthHost(o), Method: o.Method, Template: o.Template,
 			StatusCode: o.Status, ExchangeID: o.ID, Scheme: observedURLScheme(o), At: o.At,
-			Path: observedPath(o), Query: strings.Contains(o.URL, "?"), ReqHeader: o.ReqHeader, Header: o.RespHeader,
+			Path: observedPath(o), Query: strings.Contains(o.URL, "?"), ReqBody: len(o.ReqBody) > 0,
+			ReqHeader: o.ReqHeader, Header: o.RespHeader,
 			Body: o.RespBody, Truncated: o.RespBodyTruncated, Duration: time.Duration(o.DurationMS) * time.Millisecond,
 		})
 		if warn {

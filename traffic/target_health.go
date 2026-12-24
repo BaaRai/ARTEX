@@ -59,6 +59,7 @@ type TargetHealthSample struct {
 	// The rest is read for the ban detection only (target_ban.go).
 	Path      string        // path of the request, "" when unknown
 	Query     bool          // the request had a query
+	ReqBody   bool          // the request had a body
 	ReqHeader http.Header   // to tell an anonymous request
 	Header    http.Header   // response headers, for Retry-After
 	Body      []byte        // response body

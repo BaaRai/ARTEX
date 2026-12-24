@@ -31,7 +31,7 @@ func newBanRig(t *testing.T) *banRig {
 type banAnswer struct {
 	method, route, body, retry string
 	status                     int
-	query, truncated           bool
+	query, reqBody, truncated  bool
 	reqHeader                  http.Header
 	took                       time.Duration
 	host                       string
@@ -51,7 +51,7 @@ func (r *banRig) send(a banAnswer) (TargetHealthEvent, bool) {
 		h.Set("Retry-After", a.retry)
 	}
 	return r.tr.Observe(TargetHealthSample{TaskID: banTask, Host: a.host, Method: a.method, Template: a.route, Path: a.route,
-		StatusCode: a.status, Query: a.query, ReqHeader: a.reqHeader, Header: h, Body: []byte(a.body), Truncated: a.truncated,
+		StatusCode: a.status, Query: a.query, ReqBody: a.reqBody, ReqHeader: a.reqHeader, Header: h, Body: []byte(a.body), Truncated: a.truncated,
 		Duration: a.took, Scheme: "https", ExchangeID: "x1", At: r.now})
 }
 
@@ -216,7 +216,13 @@ func TestNoBanOnOrdinaryRefusals(t *testing.T) {
 		"payloads refused": func(r *banRig) {
 			for i := range 40 {
 				r.quiet(banAnswer{route: banRoutes[i%5], query: true, status: 403, body: banPage})
+				r.quiet(banAnswer{route: banRoutes[i%5], reqBody: true, status: 403, body: banPage})
 				r.quiet(banAnswer{method: "POST", route: banRoutes[i%5], status: 403, body: banPage})
+			}
+		},
+		"GET with body refused with a long Retry-After": func(r *banRig) {
+			for i := range 20 {
+				r.quiet(banAnswer{route: banRoutes[i%5], reqBody: true, status: 429, retry: "900"})
 			}
 		},
 		"pages that never opened": func(r *banRig) {
@@ -569,12 +575,43 @@ func TestBansPerHost(t *testing.T) {
 	}
 }
 
+func TestCancelBanCheckKeepsBanDue(t *testing.T) {
+	r := newBanRig(t)
+	started := r.stated("600")
+	r.now = started.Until
+	due := r.tr.DueBanChecks(banTask)
+	if len(due) != 1 {
+		t.Fatalf("due = %+v", due)
+	}
+	if !r.tr.CancelBanCheck(due[0]) {
+		t.Fatal("CancelBanCheck returned false for an active check")
+	}
+	if r.tr.CancelBanCheck(due[0]) {
+		t.Fatal("CancelBanCheck succeeded twice")
+	}
+	// Ban stays active with the same cooldown deadline and becomes due again immediately.
+	bans := r.bans()
+	if len(bans) != 1 || !bans[0].Until.Equal(started.Until) || bans[0].Outage != started.Outage {
+		t.Fatalf("bans after cancel = %+v", bans)
+	}
+	again := r.tr.DueBanChecks(banTask)
+	if len(again) != 1 || again[0].Outage != started.Outage {
+		t.Fatalf("due after cancel = %+v", again)
+	}
+	// Stale outage cannot cancel the current check.
+	stale := again[0]
+	stale.Outage++
+	if r.tr.CancelBanCheck(stale) {
+		t.Fatal("CancelBanCheck accepted a stale outage")
+	}
+}
+
 func TestBanNilTracker(t *testing.T) {
 	var tr *TargetHealthTracker
 	tr.RecheckBans("7")
 	bans, answering := tr.Bans("7")
 	_, ok := tr.FinishBanCheck(TargetHealthEvent{}, BanCheck{})
-	if bans != nil || answering != nil || ok || tr.BannedTasks() != nil || tr.DueBanChecks("7") != nil {
+	if bans != nil || answering != nil || ok || tr.CancelBanCheck(TargetHealthEvent{}) || tr.BannedTasks() != nil || tr.DueBanChecks("7") != nil {
 		t.Fatal("a nil tracker reports bans")
 	}
 }

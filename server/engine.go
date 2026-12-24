@@ -2623,21 +2623,30 @@ func sleepCtx(ctx context.Context, d time.Duration) (done bool) {
 // claimNext claims the first claimable intent of the ready frontier. claimedAt
 // is taken just before the successful claim statement was sent: the database
 // stamps the claim no earlier than that, so its lease is counted from there.
-// Intents on hosts that banned this client stay open.
+// Intents on hosts that banned this client stay open, and the search paginates
+// past pages of held intents so work on other hosts is never starved.
 func (e *Engine) claimNext(t *Task, name string) (*db.Node, string, time.Time) {
 	hold, limit := e.banHold(t), 20
 	if hold != nil {
-		limit = banFrontier // the first ones may all be held
+		limit = banFrontier
 	}
-	fr, _ := t.Store.ReadyFrontier(limit)
-	for _, in := range e.orderByHostBudget(t, fr) {
-		if hold != nil && e.intentHeld(hold, in) {
-			continue
+	fr, err := t.Store.ReadyFrontier(limit)
+	for err == nil && len(fr) > 0 {
+		// Record the DB frontier cursor before orderByHostBudget reorders fr.
+		last := fr[len(fr)-1]
+		for _, in := range e.orderByHostBudget(t, fr) {
+			if hold != nil && e.intentHeld(hold, in) {
+				continue
+			}
+			claimedAt := time.Now()
+			if token, _ := t.Store.ClaimIntentToken(in.ID, name); token != "" {
+				return in, token, claimedAt
+			}
 		}
-		claimedAt := time.Now()
-		if token, _ := t.Store.ClaimIntentToken(in.ID, name); token != "" {
-			return in, token, claimedAt
+		if hold == nil || len(fr) < limit {
+			break
 		}
+		fr, err = t.Store.ReadyFrontierAfter(last.Priority, last.ID, limit)
 	}
 	return nil, "", time.Time{}
 }

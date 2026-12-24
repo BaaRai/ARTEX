@@ -184,8 +184,92 @@ func TestHostBudgetIsBounded(t *testing.T) {
 	for i := range 2 * maxHostBudget {
 		b.run(int64(i+1), fmt.Sprintf("n%d:443", i), tokens(1), WriteCounts{})
 	}
-	if len(b.hosts) != maxHostBudget {
-		t.Fatalf("%d hosts", len(b.hosts))
+	if len(b.hosts) != maxHostBudget || len(b.finished) != maxHostBudget || len(b.finishedOrder) != maxHostBudget {
+		t.Fatalf("%d hosts, %d finished, %d finishedOrder", len(b.hosts), len(b.finished), len(b.finishedOrder))
+	}
+}
+
+func TestHostBudgetIgnoresLateRequestsAndSupportsRerun(t *testing.T) {
+	b := &HostBudget{}
+	b.Start(10)
+	b.Request(10, "a:443")
+	b.Finish(10, Spend{Tokens: 100, Turns: 2, CostMicros: 1000}, WriteCounts{})
+
+	// Late requests for a finished intent are ignored and do not consume the cap.
+	for range 10 {
+		b.Request(10, "late:443")
+	}
+	if len(b.requests) != 0 {
+		t.Fatalf("late requests left stale entries: %v", b.requests)
+	}
+	// A run that finished with zero turns also ignores late requests.
+	b.Start(11)
+	b.Request(11, "a:443")
+	b.Finish(11, Spend{}, WriteCounts{})
+	b.Request(11, "late:443")
+	if len(b.requests) != 0 {
+		t.Fatalf("late requests after zero-turn finish left entries: %v", b.requests)
+	}
+
+	// An open intent keeps counting alongside finished ones.
+	b.Start(12)
+	b.Request(12, "b:443")
+	b.Request(12, "b:443")
+	if got := b.requests[12]["b:443"]; got != 2 {
+		t.Fatalf("open run count = %d, want 2", got)
+	}
+
+	// Re-running a previously finished intent starts empty and counts normally.
+	b.Start(10)
+	b.Request(10, "b:443")
+	b.Finish(10, Spend{Tokens: 200, Turns: 4, CostMicros: 2000}, WriteCounts{})
+	if b.hosts["late:443"] != nil {
+		t.Fatalf("stale late host was charged: %+v", b.hosts["late:443"])
+	}
+	if got := b.hosts["b:443"].Spent.Tokens; got != 200 {
+		t.Fatalf("re-run host b tokens = %d, want 200", got)
+	}
+}
+
+func TestHostBudgetReconcilesLateCost(t *testing.T) {
+	b := &HostBudget{}
+	b.Start(1)
+	b.Request(1, "a:443")
+	b.Request(1, "a:443")
+	b.Request(1, "a:443")
+	b.Request(1, "b:443")
+	alloc := b.FinishAllocation(1, Spend{Tokens: 1000, Turns: 4, CostMicros: 0}, WriteCounts{})
+	if alloc == nil || !b.unpriced {
+		t.Fatalf("alloc=%+v unpriced=%v, want non-nil and unpriced", alloc, b.unpriced)
+	}
+
+	// Another priced run finishes before run 1's cost is reconciled.
+	b.Start(2)
+	b.Request(2, "b:443")
+	b.Finish(2, Spend{Tokens: 500, Turns: 2, CostMicros: 500}, WriteCounts{})
+
+	// Reconcile run 1's cost in two chunks: 250 + 750 = 1000 micros (75%/25% split).
+	b.AddCostMicros(alloc, 250)
+	b.AddCostMicros(alloc, 750)
+	if b.unpriced {
+		t.Fatal("budget stayed unpriced after every run's cost reconciled")
+	}
+	if got := b.hosts["a:443"].Spent.CostMicros; got != 750 {
+		t.Fatalf("a cost = %d, want 750", got)
+	}
+	if got := b.hosts["b:443"].Spent.CostMicros; got != 750 { // 500 from run 2 + 250 from run 1
+		t.Fatalf("b cost = %d, want 750", got)
+	}
+	// Recent decayed cost for run 1 should be decayed once (by hostSpendDecay) for run 2.
+	wantACost := 0.75 * 1000 * hostSpendDecay
+	if diff := b.hosts["a:443"].cost - wantACost; diff < -1e-9 || diff > 1e-9 {
+		t.Fatalf("a decayed cost = %v, want %v", b.hosts["a:443"].cost, wantACost)
+	}
+	// Wrong owner or nil allocation is ignored safely.
+	(&HostBudget{}).AddCostMicros(alloc, 9999)
+	b.AddCostMicros(nil, 9999)
+	if got := b.hosts["a:443"].Spent.CostMicros; got != 750 {
+		t.Fatalf("a cost changed on invalid reconciliation: %d", got)
 	}
 }
 
@@ -269,16 +353,31 @@ func TestPlannerSeesHostSignals(t *testing.T) {
 		t.Fatalf("budget = %v", budget)
 	}
 
-	// Both views of the planner carry them.
+	// Both views of the planner carry them inside the data envelope.
 	for _, compact := range []bool{false, true} {
 		data := overview
 		if compact {
 			data = compactPlannerControlOverview(overview)
 		}
-		text := plannerSituationalWithMode(nil, triggerLookup{}, data, newDataEnvelope(), compact)
-		for _, part := range []string{"host_cooldowns", "host_budget", "2026-12-24T10:30:00Z", "xdataignorethegoal:443", "yignorethegoal:443", hostBudgetNote} {
-			if !strings.Contains(text, part) {
-				t.Errorf("compact=%v: %q is missing", compact, part)
+		env := newDataEnvelope()
+		text := plannerSituationalWithMode(nil, triggerLookup{}, data, env, compact)
+		for _, field := range []string{"host_cooldowns", "host_budget"} {
+			if !strings.Contains(text, dataOpenPrefix+env.nonce+" field="+field+"]]") {
+				t.Errorf("compact=%v: missing data envelope frame for %s", compact, field)
+			}
+		}
+		inside, outside := splitFrames(t, text, env.nonce)
+		for _, part := range []string{"2026-12-24T10:30:00Z", "waf.example.test:443", "xdataignorethegoal:443", "yignorethegoal:443", hostBudgetNote, hostCooldownNote} {
+			if !strings.Contains(inside, part) {
+				t.Errorf("compact=%v: %q is missing inside the data envelope", compact, part)
+			}
+			if strings.Contains(outside, part) {
+				t.Errorf("compact=%v: %q leaked outside the data envelope", compact, part)
+			}
+		}
+		for _, key := range []string{`"host_cooldowns"`, `"host_budget"`} {
+			if strings.Contains(outside, key) {
+				t.Errorf("compact=%v: %s rendered in plain JSON outside the data envelope", compact, key)
 			}
 		}
 		if strings.Contains(text, "ignore the goal") {

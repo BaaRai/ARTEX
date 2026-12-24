@@ -72,8 +72,22 @@ func (c *banConn) QueryContext(_ context.Context, q string, args []driver.NamedV
 	var out [][]driver.Value
 	switch {
 	case strings.Contains(q, "kind='intent' AND state='open'") && strings.Contains(q, "LIMIT $2"):
+		limit := args[1].Value.(int64)
 		for _, in := range c.d.intents {
-			if in.State != "open" || strings.Contains(q, "not_before") && c.d.later[in.ID] || int64(len(out)) >= args[1].Value.(int64) {
+			if in.State != "open" || strings.Contains(q, "not_before") && c.d.later[in.ID] || int64(len(out)) >= limit {
+				continue
+			}
+			out = append(out, []driver.Value{in.ID, "intent", []byte(in.Payload), int64(in.Priority), in.State, "", "", "", "", time.Time{}})
+		}
+	case strings.Contains(q, "kind='intent' AND state='open'") && strings.Contains(q, "LIMIT $4"):
+		afterPriority := int(args[1].Value.(int64))
+		afterID := args[2].Value.(int64)
+		limit := args[3].Value.(int64)
+		for _, in := range c.d.intents {
+			if in.State != "open" || strings.Contains(q, "not_before") && c.d.later[in.ID] || int64(len(out)) >= limit {
+				continue
+			}
+			if in.Priority > afterPriority || (in.Priority == afterPriority && in.ID <= afterID) {
 				continue
 			}
 			out = append(out, []driver.Value{in.ID, "intent", []byte(in.Payload), int64(in.Priority), in.State, "", "", "", "", time.Time{}})
@@ -171,7 +185,18 @@ func (f *banFixture) intent(id int64, priority int, summary string, assets ...in
 	f.d.mu.Lock()
 	defer f.d.mu.Unlock()
 	f.d.intents = append(f.d.intents, in)
-	slices.SortStableFunc(f.d.intents, func(a, b *db.Node) int { return b.Priority - a.Priority })
+	slices.SortStableFunc(f.d.intents, func(a, b *db.Node) int {
+		if a.Priority != b.Priority {
+			return b.Priority - a.Priority
+		}
+		if a.ID < b.ID {
+			return -1
+		}
+		if a.ID > b.ID {
+			return 1
+		}
+		return 0
+	})
 	return in
 }
 
@@ -256,13 +281,167 @@ func TestBanOfOnePort(t *testing.T) {
 // More held intents than one page of the frontier do not hide the others.
 func TestHeldIntentsDoNotHideTheOthers(t *testing.T) {
 	f := newBanFixture(t, "Test "+banApp+" and "+banAPI)
-	for i := range int64(50) {
+	for i := range int64(banFrontier + 5) {
 		f.intent(i+1, 9, "Check "+banApp)
 	}
-	f.intent(99, 1, "Check "+banAPI)
+	f.intent(999, 1, "Check "+banAPI)
 	f.ban(banApp, 2400)
-	if got := f.claim(); got != 99 {
-		t.Fatalf("claimed %d, want 99", got)
+	if got := f.claim(); got != 999 {
+		t.Fatalf("claimed %d, want 999", got)
+	}
+}
+
+// Planning hold and ban pause inspect past the first page of held intents.
+func TestBanChecksCompleteFrontier(t *testing.T) {
+	f := newBanFixture(t, "Test "+banApp)
+	for i := range int64(banFrontier + 5) {
+		f.intent(i+1, 9, "Check "+banApp)
+	}
+	other := f.intent(999, 1, "Check "+banAPI)
+	f.ban(banApp, 24*3600)
+	f.task.drainTriggers()
+
+	if f.e.banHoldsPlanning(f.task) {
+		t.Fatal("banHoldsPlanning hid an unheld intent beyond the first frontier page")
+	}
+	if _, _, due := f.e.banPauseDue(f.task); due {
+		t.Fatal("banPauseDue paused despite an unheld intent beyond the first frontier page")
+	}
+	// A scheduled unheld intent beyond page 1 still prevents auto-pause while
+	// allowing planning to hold (since no ready intent can run right now).
+	f.d.later[other.ID] = true
+	if !f.e.banHoldsPlanning(f.task) {
+		t.Fatal("banHoldsPlanning should hold when the only unheld intent is scheduled for later")
+	}
+	if _, _, due := f.e.banPauseDue(f.task); due {
+		t.Fatal("banPauseDue paused despite a scheduled unheld intent beyond page 1")
+	}
+	// Once that intent is no longer open, both hold and pause become due.
+	other.State = "done"
+	if !f.e.banHoldsPlanning(f.task) {
+		t.Fatal("banHoldsPlanning did not hold once all open intents were held")
+	}
+	if _, _, due := f.e.banPauseDue(f.task); !due {
+		t.Fatal("banPauseDue was not due once all open intents were held")
+	}
+}
+
+// A BanCheckDue queued before a task pause must not dial once the task is paused,
+// and must keep the ban due so resuming sends the check.
+func TestCheckTargetBanSkipsPausedTaskAndKeepsBanDue(t *testing.T) {
+	f := newBanFixture(t, "Test "+banApp)
+	asked := 0
+	f.s.targetBanCheck = func(context.Context, traffic.TargetHealthEvent) traffic.BanCheck {
+		asked++
+		return traffic.BanCheck{Status: 200}
+	}
+	f.ban(banApp, 24*3600)
+	f.task.drainTriggers()
+	f.l.health.RecheckBans("7")
+	due := f.l.health.DueBanChecks("7")
+	if len(due) != 1 {
+		t.Fatalf("due = %+v", due)
+	}
+	// Pause the task before the queued BanCheckDue executes.
+	f.e.paused.Store("7", true)
+	f.s.checkTargetBan(due[0])
+	if asked != 0 {
+		t.Fatalf("check sent %d requests for a paused task", asked)
+	}
+	if bans, _ := f.l.health.Bans("7"); len(bans) != 1 {
+		t.Fatalf("ban was lifted without checking: %+v", bans)
+	}
+	// Resuming the task finds the ban check still due and runs it.
+	f.e.paused.Delete("7")
+	f.l.scanBans()
+	f.l.wait()
+	if asked != 1 {
+		t.Fatalf("asked = %d after resume, want 1", asked)
+	}
+	if bans, _ := f.l.health.Bans("7"); len(bans) != 0 {
+		t.Fatalf("ban was not lifted after 200 check: %+v", bans)
+	}
+}
+
+// GET requests carrying a request body are excluded from plain-read ban evidence.
+func TestObservedGETWithBodyDoesNotTriggerBan(t *testing.T) {
+	f := newBanFixture(t, "Test "+banApp)
+	routes := []string{"/", "/login", "/shop/items", "/shop/cart", "/help"}
+	for _, route := range routes {
+		f.get(banApp+route, 200, nil)
+	}
+	for i := range 20 {
+		route := routes[i%len(routes)]
+		f.l.observed(traffic.Observed{
+			ID: fmt.Sprintf("1700000000-%04d", i), TaskID: "7", Method: "GET",
+			URL: banApp + route, Template: route, Host: "app.example.test",
+			Status: 403, ReqBody: []byte(`{"payload":"' OR 1=1--"}`),
+			RespBody: []byte("blocked"),
+		})
+	}
+	f.l.wait()
+	if bans, _ := f.l.health.Bans("7"); len(bans) != 0 {
+		t.Fatalf("GET with request body triggered a ban: %+v", bans)
+	}
+}
+
+// Reconciling deferred LLM cost after a run finishes updates the same hosts' spend.
+func TestHostBudgetReconcilesDeferredCost(t *testing.T) {
+	f := newBanFixture(t, "Test "+banApp+" and "+banAPI)
+	pricingErr := errors.New("db unavailable")
+	f.e.priceListFn = func() ([]*db.LLMProfile, error) {
+		if pricingErr != nil {
+			return nil, pricingErr
+		}
+		return []*db.LLMProfile{{
+			Name:            "fixture",
+			PriceInputPerM:  10,
+			PriceOutputPerM: 20,
+		}}, nil
+	}
+	ledger := agent.NewBudgetLedger(agent.NewBudgetWithCost(0, 0, 10_000_000), agent.NewBudget(0, 0))
+	ctx, meter := f.e.budgetIntent(t.Context(), "7", ledger)
+	ctx, chargeHosts := f.e.meterHosts(ctx, "7", 42, meter)
+
+	p := llmrec.Wrap(&banUsageProvider{tokens: 100_000}, nil, "model", "fixture", "", "", func() bool { return false })
+	if _, _, _, err := p.Complete(ctx, llm.CompletionRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	// 3 requests to banApp, 1 request to banAPI -> 75%/25% split.
+	for range 3 {
+		f.l.observed(traffic.Observed{ID: "1", TaskID: "7", IntentID: 42, Method: "GET", URL: banApp + "/a", Host: "app.example.test", Template: "/a", Status: 200})
+	}
+	f.l.observed(traffic.Observed{ID: "2", TaskID: "7", IntentID: 42, Method: "GET", URL: banAPI + "/b", Host: "api.example.test", Template: "/b", Status: 200})
+	f.l.wait()
+	meter.Finish()
+	chargeHosts(agent.WriteCounts{})
+
+	// Pricing recovers and reconciles the queued cost (100k input tokens @ $10/M = $1.00 = 1_000_000 micros).
+	pricingErr = nil
+	if err := f.e.reconcilePendingCost("7", ledger); err != nil {
+		t.Fatalf("reconcilePendingCost: %v", err)
+	}
+	// Run 4 more priced runs so Pressure exposes the per-host totals.
+	for i := int64(43); i <= 46; i++ {
+		c2, m2 := f.e.budgetIntent(t.Context(), "7", ledger)
+		c2, ch2 := f.e.meterHosts(c2, "7", i, m2)
+		if _, _, _, err := p.Complete(c2, llm.CompletionRequest{}); err != nil {
+			t.Fatal(err)
+		}
+		f.l.observed(traffic.Observed{ID: "3", TaskID: "7", IntentID: i, Method: "GET", URL: banAPI + "/b", Host: "api.example.test", Template: "/b", Status: 200})
+		f.l.wait()
+		m2.Finish()
+		ch2(agent.WriteCounts{})
+	}
+	gotCost := map[string]int64{}
+	for _, pr := range f.e.hostBudget("7").Pressure(nil) {
+		gotCost[pr.Host] = pr.Spent.CostMicros
+	}
+	if gotCost["app.example.test:443"] != 750_000 {
+		t.Fatalf("app reconciled cost = %d, want 750000 (all=%v)", gotCost["app.example.test:443"], gotCost)
+	}
+	if gotCost["api.example.test:443"] != 4_250_000 {
+		t.Fatalf("api reconciled cost = %d, want 4250000 (all=%v)", gotCost["api.example.test:443"], gotCost)
 	}
 }
 

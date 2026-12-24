@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -49,12 +50,61 @@ type hostSpend struct {
 
 // HostBudget meters the hosts of one task. The zero value is ready to use.
 type HostBudget struct {
-	mu       sync.Mutex
-	hosts    map[string]*hostSpend
-	requests map[int64]map[string]int // running intent -> host -> requests
-	runs     int
-	unpriced bool // a run had no cost: compare tokens
-	last     map[string]float64
+	mu            sync.Mutex
+	hosts         map[string]*hostSpend
+	requests      map[int64]map[string]int // running intent -> host -> requests
+	finished      map[int64]struct{}       // finished intents whose late requests are ignored
+	finishedOrder []int64                  // FIFO order of finished, capped at maxHostBudget
+	runs          int
+	unpricedRuns  int
+	unpriced      bool // a run had no cost: compare tokens
+	last          map[string]float64
+}
+
+// HostAllocation identifies one finished run's host shares so cost reconciled
+// after Finish can be applied to the same hosts.
+type HostAllocation struct {
+	owner      *HostBudget
+	runSeq     int
+	shares     map[string]float64
+	costMicros int64
+	unpriced   bool
+}
+
+// Start opens a run of intentID, clearing any finished tombstone and stale
+// request counts so a re-run starts empty and counts its own requests.
+func (b *HostBudget) Start(intentID int64) {
+	if b == nil || intentID <= 0 {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.requests, intentID)
+	if _, ok := b.finished[intentID]; ok {
+		delete(b.finished, intentID)
+		if i := slices.Index(b.finishedOrder, intentID); i >= 0 {
+			b.finishedOrder = slices.Delete(b.finishedOrder, i, i+1)
+		}
+	}
+}
+
+func (b *HostBudget) markFinishedLocked(intentID int64) {
+	if intentID <= 0 {
+		return
+	}
+	if b.finished == nil {
+		b.finished = map[int64]struct{}{}
+	}
+	if _, ok := b.finished[intentID]; ok {
+		return
+	}
+	if len(b.finished) >= maxHostBudget && len(b.finishedOrder) > 0 {
+		delete(b.finished, b.finishedOrder[0])
+		copy(b.finishedOrder, b.finishedOrder[1:])
+		b.finishedOrder = b.finishedOrder[:len(b.finishedOrder)-1]
+	}
+	b.finished[intentID] = struct{}{}
+	b.finishedOrder = append(b.finishedOrder, intentID)
 }
 
 // Request counts one request of a running intent to a host.
@@ -64,6 +114,9 @@ func (b *HostBudget) Request(intentID int64, host string) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if _, done := b.finished[intentID]; done {
+		return
+	}
 	if b.requests == nil {
 		b.requests = map[int64]map[string]int{}
 	}
@@ -83,15 +136,22 @@ func (b *HostBudget) Request(intentID int64, host string) {
 // Finish charges a finished run to the hosts it sent requests to, by their share
 // of the requests. A run that sent none is charged to no host.
 func (b *HostBudget) Finish(intentID int64, spent Spend, wrote WriteCounts) {
+	b.FinishAllocation(intentID, spent, wrote)
+}
+
+// FinishAllocation is Finish returning an allocation handle for reconciling
+// late cost updates into the same hosts (nil when nothing was charged).
+func (b *HostBudget) FinishAllocation(intentID int64, spent Spend, wrote WriteCounts) *HostAllocation {
 	if b == nil {
-		return
+		return nil
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	requests := b.requests[intentID]
 	delete(b.requests, intentID)
+	b.markFinishedLocked(intentID)
 	if spent.Turns == 0 {
-		return
+		return nil
 	}
 	total := 0
 	for _, n := range requests {
@@ -106,7 +166,7 @@ func (b *HostBudget) Finish(intentID int64, spent Spend, wrote WriteCounts) {
 		charged += n
 	}
 	if charged == 0 {
-		return
+		return nil
 	}
 	for _, h := range b.hosts {
 		h.tokens *= hostSpendDecay
@@ -115,8 +175,13 @@ func (b *HostBudget) Finish(intentID int64, spent Spend, wrote WriteCounts) {
 		h.weight *= hostSpendDecay
 	}
 	b.runs++
-	b.unpriced = b.unpriced || spent.CostMicros <= 0
+	unpriced := spent.CostMicros <= 0
+	if unpriced {
+		b.unpricedRuns++
+		b.unpriced = true
+	}
 	yield := hostYieldFinding*float64(wrote.Findings) + float64(min(wrote.Facts, hostYieldFacts))
+	shares := make(map[string]float64, len(requests))
 	for host, n := range requests {
 		h := b.hosts[host]
 		if h == nil {
@@ -130,6 +195,7 @@ func (b *HostBudget) Finish(intentID int64, spent Spend, wrote WriteCounts) {
 			b.hosts[host] = h
 		}
 		share := float64(n) / float64(charged)
+		shares[host] = share
 		part := Spend{
 			Tokens:     int64(math.Round(share * float64(spent.Tokens))),
 			Turns:      int64(math.Round(share * float64(spent.Turns))),
@@ -145,6 +211,47 @@ func (b *HostBudget) Finish(intentID int64, spent Spend, wrote WriteCounts) {
 		h.cost += share * float64(spent.CostMicros)
 		h.yield += share * yield
 		h.weight++
+	}
+	if len(shares) == 0 {
+		return nil
+	}
+	return &HostAllocation{
+		owner:      b,
+		runSeq:     b.runs,
+		shares:     shares,
+		costMicros: max(spent.CostMicros, 0),
+		unpriced:   unpriced,
+	}
+}
+
+// AddCostMicros applies cost reconciled after FinishAllocation to the same
+// hosts, decayed to match any runs that finished in the meantime.
+func (b *HostBudget) AddCostMicros(alloc *HostAllocation, costMicros int64) {
+	if b == nil || alloc == nil || alloc.owner != b || costMicros <= 0 {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	oldCost := alloc.costMicros
+	newCost := oldCost + costMicros
+	alloc.costMicros = newCost
+	decay := math.Pow(hostSpendDecay, float64(max(0, b.runs-alloc.runSeq)))
+	for host, share := range alloc.shares {
+		h := b.hosts[host]
+		if h == nil {
+			continue
+		}
+		oldPart := int64(math.Round(share * float64(oldCost)))
+		newPart := int64(math.Round(share * float64(newCost)))
+		h.Spent.CostMicros += newPart - oldPart
+		h.cost += share * float64(costMicros) * decay
+	}
+	if alloc.unpriced && alloc.costMicros > 0 {
+		alloc.unpriced = false
+		if b.unpricedRuns > 0 {
+			b.unpricedRuns--
+		}
+		b.unpriced = b.unpricedRuns > 0
 	}
 }
 

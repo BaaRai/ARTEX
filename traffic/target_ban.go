@@ -173,7 +173,7 @@ func (t *TargetHealthTracker) observeBanLocked(key targetHealthKey, st *targetHe
 	method := strings.ToUpper(strings.TrimSpace(s.Method))
 	// Only a plain read says something about the host: a payload in a query or a
 	// body is refused for itself.
-	plain := method == http.MethodGet && !s.Query
+	plain := method == http.MethodGet && !s.Query && !s.ReqBody
 
 	if banNormalAnswer(s.StatusCode) {
 		run.answered = true
@@ -365,6 +365,24 @@ func (t *TargetHealthTracker) FinishBanCheck(ev TargetHealthEvent, c BanCheck) (
 	}
 	b.until = now.Add(hold)
 	return banEventLocked(key, st, BanStarted), true
+}
+
+// CancelBanCheck releases an in-flight check that was not sent (for example
+// because the task paused while the check was queued) without lifting the ban
+// or extending its cooldown, so the check stays due when the task resumes.
+func (t *TargetHealthTracker) CancelBanCheck(ev TargetHealthEvent) bool {
+	if t == nil {
+		return false
+	}
+	key := targetHealthKey{taskID: ev.TaskID, host: ev.Host}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	st := t.hosts[key]
+	if st == nil || st.ban == nil || st.ban.id != ev.Outage || !st.ban.checking {
+		return false
+	}
+	st.ban.checking = false
+	return true
 }
 
 // RecheckBans makes every ban of a task due now and keeps the task from being
