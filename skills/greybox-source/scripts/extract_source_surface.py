@@ -9,6 +9,7 @@ symlink escape protection. Zero third-party dependencies (Python 3 stdlib only).
 from __future__ import annotations
 
 import argparse
+import bisect
 import heapq
 import json
 import os
@@ -137,6 +138,39 @@ RE_JAVA_REQ_METHOD = re.compile(
 RE_JAVA_METHOD = re.compile(
     r"\b(?:public|protected|private)\s+[\w<>\[\], ?]+\s+([A-Za-z_][A-Za-z0-9_]*)\s*\("
 )
+# Java access annotations. An open one is @PermitAll or has the open value of its
+# family as its whole argument: "permitAll() and hasRole('X')" restricts.
+RE_JAVA_TYPE_OR_DELIMITER = re.compile(
+    r"\b(?:class|interface|enum|record)\s+[A-Za-z_][A-Za-z0-9_]*|[(){};]"
+)
+RE_JAVA_COMMENT_OR_LITERAL = re.compile(
+    r"/\*[\s\S]*?(?:\*/|\Z)|//[^\n]*|\"\"\"(?:\\[\s\S]|[^\\])*?(?:\"\"\"|\Z)|"
+    r"\"(?:\\[^\n]|[^\"\\\n])*\"?|'(?:\\[^\n]|[^'\\\n])*'?"
+)
+RE_JAVA_ACCESS_ANNOTATION = re.compile(
+    r"@(?:\w+\.)*(PermitAll|DenyAll|PreAuthorize|Secured|RolesAllowed)\b"
+)
+RE_JAVA_OPEN_ACCESS = re.compile(
+    r"PermitAll\b|"
+    r"PreAuthorize\s*\(\s*(?:value\s*=\s*)?\"\s*permitAll(?:\s*\(\s*\))?\s*\"\s*\)|"
+    r"Secured\s*\(\s*(?:value\s*=\s*)?\{?\s*\"IS_AUTHENTICATED_ANONYMOUSLY\"\s*\}?\s*\)"
+)
+RE_JAVA_OPEN_ANNOTATION = re.compile(
+    r"@(?:\w+\.)*(?:allow_?anonymous|public_?route|no_?auth|skip_?auth)\b",
+    re.IGNORECASE,
+)
+# Spring checks each annotation family on its own, so a method overrides only the
+# same family of its class.
+JAVA_ACCESS_FAMILY = {
+    "PreAuthorize": "expression",
+    "Secured": "secured",
+    "RolesAllowed": "jsr250",
+    "PermitAll": "jsr250",
+    "DenyAll": "jsr250",
+}
+# Bounds how far one declaration is read, so a hostile file of mappings without a
+# body cannot make the scan quadratic.
+JAVA_DECLARATION_MAX_LINES = 60
 
 RE_PHP_ROUTE = re.compile(
     r"\bRoute::(get|post|put|delete|patch|any|match)\s*\(\s*[\"']([^\"']+)[\"']([^;\n]*)"
@@ -154,7 +188,7 @@ RE_PARAM_NAMED = re.compile(r"\(\?P<([A-Za-z_][A-Za-z0-9_]*)>")
 RE_AUTH_PROTECTED = re.compile(
     r"\b(require_?auth|auth_?required|login_?required|jwt_?required|permission_?required|"
     r"authmiddleware|authenticate|isauthenticated|is_authenticated|isadmin|is_admin|"
-    r"preauthorize|@secured|@rolesallowed|verify_?token|verify_?jwt|getserversession|"
+    r"preauthorize|verify_?token|verify_?jwt|getserversession|"
     r"getsession|get_current_user|current_user|currentuser|securitycontextholder|"
     r"passport\.authenticate|auth:sanctum|auth:api|middleware\(['\"]auth|protect|checkrole|authorize)\b",
     re.IGNORECASE,
@@ -510,19 +544,139 @@ def python_auth_ctx(lines: list[str], idx: int) -> str:
     return "\n".join(lines[start : end + 1])
 
 
-def java_auth_ctx(lines: list[str], idx: int) -> str:
-    start = idx
-    while start > 0 and lines[start - 1].strip().startswith("@"):
-        start -= 1
-    end = idx
-    for j in range(idx + 1, min(len(lines), idx + 7)):
-        tr = lines[j].strip()
-        if not tr:
-            break
-        end = j
-        if "{" in tr:
-            break
-    return "\n".join(lines[start : end + 1])
+def blank_keeping_lines(m: re.Match[str]) -> str:
+    return re.sub(r"[^\n]", " ", m.group(0))
+
+
+class JavaSource:
+    """A Java file with comments blanked in text, and with string and character
+    literals blanked too in code. Both keep the offsets of the file, so a bracket
+    or word found in code is never quoted or commented out."""
+
+    def __init__(self, lines: list[str]) -> None:
+        self.line_start: list[int] = []
+        pos = 0
+        for line in lines:
+            self.line_start.append(pos)
+            pos += len(line) + 1
+        raw = "\n".join(lines)
+        self.text = RE_JAVA_COMMENT_OR_LITERAL.sub(
+            lambda m: blank_keeping_lines(m) if m.group(0)[0] == "/" else m.group(0), raw
+        )
+        self.code = RE_JAVA_COMMENT_OR_LITERAL.sub(blank_keeping_lines, raw)
+        self.scope_start: list[int] = []
+        self.scope_access: list[dict[str, str]] = []
+        self.read_access_scopes()
+
+    def declaration_start(self, line: int, pos: int, floor: int) -> int:
+        """Where the annotations and modifiers before pos begin: after the ";",
+        "{" or "}" that ends the previous declaration, and not before floor.
+        Brackets inside annotation arguments do not count."""
+        limit = max(floor, self.line_start[max(0, line - JAVA_DECLARATION_MAX_LINES)])
+        depth = 0
+        for i in range(pos - 1, limit - 1, -1):
+            c = self.code[i]
+            if c == ")":
+                depth += 1
+            elif c == "(":
+                depth -= 1
+            elif c in ";{}" and depth <= 0:
+                return i + 1
+        return limit
+
+    def signature_end(self, line: int, pos: int) -> int:
+        """Where the method signature after pos ends: at its body or at the ";" of
+        an abstract method."""
+        limit = len(self.code)
+        if line + JAVA_DECLARATION_MAX_LINES < len(self.line_start):
+            limit = self.line_start[line + JAVA_DECLARATION_MAX_LINES]
+        depth = 0
+        for i in range(pos, limit):
+            c = self.code[i]
+            if c == "(":
+                depth += 1
+            elif c == ")":
+                depth -= 1
+            elif c in ";{}" and depth <= 0:
+                return i
+        return limit
+
+    def access(self, start: int, end: int) -> dict[str, str]:
+        """Auth hint per annotation family between start and end. Within a family
+        one that restricts access wins over one that opens it."""
+        found: dict[str, str] = {}
+        for m in RE_JAVA_ACCESS_ANNOTATION.finditer(self.code[start:end]):
+            family = JAVA_ACCESS_FAMILY[m.group(1)]
+            if not RE_JAVA_OPEN_ACCESS.match(self.text[start + m.start(1) : end]):
+                found[family] = "protected"
+            else:
+                found.setdefault(family, "public")
+        return found
+
+    def read_access_scopes(self) -> None:
+        """Read the access annotations of every type in the file. A type does not
+        inherit them from the type around it. Each entry of scope_access applies
+        from its scope_start to the next one."""
+        self.scope_start.append(0)
+        self.scope_access.append({})
+        stack: list[tuple[dict[str, str], int]] = []
+        current: dict[str, str] = {}
+        declared: dict[str, str] = {}
+        pending = False  # a type was declared and its body has not started
+        parens = line = last_decl = 0
+        for m in RE_JAVA_TYPE_OR_DELIMITER.finditer(self.code):
+            tok = m.group(0)
+            if tok == "(":
+                parens += 1
+            elif tok == ")":
+                parens -= 1
+            elif tok == ";":
+                if parens <= 0:
+                    pending = False
+            elif tok == "{":
+                stack.append((current, parens))
+                if pending and parens <= 0:
+                    current, pending = declared, False
+                parens = 0
+            elif tok == "}":
+                if stack:
+                    current, parens = stack.pop()
+            else:
+                while line + 1 < len(self.line_start) and self.line_start[line + 1] <= m.start():
+                    line += 1
+                # Not before the previous type name, which also keeps the scan linear.
+                start = self.declaration_start(line, m.start(), last_decl)
+                declared, pending = self.access(start, m.start()), True
+                parens, last_decl = 0, m.end()
+            if current != self.scope_access[-1]:
+                self.scope_start.append(m.end())
+                self.scope_access.append(current)
+
+    def type_access(self, pos: int) -> dict[str, str]:
+        """Access annotations of the type around pos."""
+        return self.scope_access[bisect.bisect_right(self.scope_start, pos) - 1]
+
+    def route_auth(self, line: int, col: int, route_path: str) -> str:
+        """Classify the route whose mapping starts at column col, from its method
+        and the access annotations of its class. The path decides only when neither
+        says anything."""
+        pos = self.line_start[line] + col
+        start, end = self.declaration_start(line, pos, 0), self.signature_end(line, pos)
+        method = self.access(start, end)
+        effective = {**self.type_access(pos), **method}.values()
+        # A guard call may share the line that opens the method body.
+        body_line = self.code.find("\n", end)
+        if body_line < 0:
+            body_line = len(self.code)
+        if "protected" in effective:
+            return "protected"
+        if "public" in method.values():
+            return "public"
+        if RE_AUTH_PROTECTED.search(self.code[start:body_line]):
+            return "protected"
+        if "public" in effective or RE_JAVA_OPEN_ANNOTATION.search(self.code[start:end]):
+            return "public"
+        return classify_auth(route_path, "")
 
 
 def php_auth_ctx(lines: list[str], idx: int) -> str:
@@ -840,6 +994,8 @@ def extract_routes(lang: str, rel_path: str, lines: list[str]) -> list[dict[str,
                     }
                 )
     elif lang == "java":
+        src = JavaSource(lines)
+        code_lines = src.code.split("\n")
         class_stack: list[tuple[int, str]] = []
         pending_class_prefix = ""
         awaiting_class_brace = False
@@ -856,10 +1012,10 @@ def extract_routes(lang: str, rel_path: str, lines: list[str]) -> list[dict[str,
             tr = line.strip()
             if tr.startswith(("//", "*")):
                 continue
-            opens, closes = brace_delta_outside_strings(line)
+            opens, closes = brace_delta_outside_strings(code_lines[i])
             depth_before = brace_depth
 
-            if RE_JAVA_CLASS.search(line):
+            if RE_JAVA_CLASS.search(code_lines[i]):
                 if opens > 0:
                     class_stack.append((depth_before, pending_class_prefix))
                     pending_class_prefix = ""
@@ -910,7 +1066,7 @@ def extract_routes(lang: str, rel_path: str, lines: list[str]) -> list[dict[str,
                             "file": rel_path,
                             "line": i + 1,
                             "handler": handler,
-                            "auth_hint": classify_auth(rpath, java_auth_ctx(lines, i)),
+                            "auth_hint": src.route_auth(i, m.start(), rpath),
                         }
                     )
 

@@ -9,6 +9,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -386,6 +387,14 @@ var (
 	reJavaMethodDecl  = regexp.MustCompile(`\b(?:public|protected|private)\s+[\w<>\[\], ?]+\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
 	reJavaPathAttrVal = regexp.MustCompile(`(?:path|value)\s*=\s*(?:\{\s*)?"([^"]*)"`)
 
+	// Java access annotations. An open one is @PermitAll or has the open value of
+	// its family as its whole argument: "permitAll() and hasRole('X')" restricts.
+	reJavaTypeOrDelimiter  = regexp.MustCompile(`\b(?:class|interface|enum|record)\s+[A-Za-z_][A-Za-z0-9_]*|[(){};]`)
+	reJavaCommentOrLiteral = regexp.MustCompile(`/\*[\s\S]*?(?:\*/|\z)|//[^\n]*|"""(?:\\[\s\S]|[^\\])*?(?:"""|\z)|"(?:\\[^\n]|[^"\\\n])*"?|'(?:\\[^\n]|[^'\\\n])*'?`)
+	reJavaAccessAnnotation = regexp.MustCompile(`@(?:\w+\.)*(PermitAll|DenyAll|PreAuthorize|Secured|RolesAllowed)\b`)
+	reJavaOpenAccess       = regexp.MustCompile(`^(?:PermitAll\b|PreAuthorize\s*\(\s*(?:value\s*=\s*)?"\s*permitAll(?:\s*\(\s*\))?\s*"\s*\)|Secured\s*\(\s*(?:value\s*=\s*)?\{?\s*"IS_AUTHENTICATED_ANONYMOUSLY"\s*\}?\s*\))`)
+	reJavaOpenAnnotation   = regexp.MustCompile(`(?i)@(?:\w+\.)*(?:allow_?anonymous|public_?route|no_?auth|skip_?auth)\b`)
+
 	// PHP: Laravel / Slim Route::verb.
 	rePHPRoute = regexp.MustCompile(`\bRoute::(get|post|put|delete|patch|any|match)\s*\(\s*["']([^"']+)["']([^;\n]*)`)
 
@@ -397,7 +406,7 @@ var (
 	reParamNamedRe  = regexp.MustCompile(`\(\?P<([A-Za-z_][A-Za-z0-9_]*)>`)
 
 	// Auth classification heuristics.
-	reAuthProtected = regexp.MustCompile(`(?i)\b(require_?auth|auth_?required|login_?required|jwt_?required|permission_?required|authmiddleware|authenticate|isauthenticated|is_authenticated|isadmin|is_admin|preauthorize|@secured|@rolesallowed|verify_?token|verify_?jwt|getserversession|getsession|get_current_user|current_user|currentuser|securitycontextholder|passport\.authenticate|auth:sanctum|auth:api|middleware\(['"]auth|protect|checkrole|authorize)\b`)
+	reAuthProtected = regexp.MustCompile(`(?i)\b(require_?auth|auth_?required|login_?required|jwt_?required|permission_?required|authmiddleware|authenticate|isauthenticated|is_authenticated|isadmin|is_admin|preauthorize|verify_?token|verify_?jwt|getserversession|getsession|get_current_user|current_user|currentuser|securitycontextholder|passport\.authenticate|auth:sanctum|auth:api|middleware\(['"]auth|protect|checkrole|authorize)\b`)
 	reAuthPublic    = regexp.MustCompile(`(?i)\b(allow_?anonymous|allowany|permitall|public_?route|no_?auth|skip_?auth)\b`)
 	rePublicPath    = regexp.MustCompile(`(?i)^(?:/api(?:/v\d+)?)?/(?:healthz?|readyz?|ping|status|login|signin|register|signup|forgot[-_]?password|reset[-_]?password|public|docs|openapi|swagger)(?:/|$)`)
 	reSensitivePath = regexp.MustCompile(`(?i)/(?:admin|auth|login|token|session|role|permission|user|account|profile|order|invoice|payment|billing|transfer|checkout|refund|coupon|credit|internal|settings|secret|key)(?:/|$)`)
@@ -540,28 +549,217 @@ func pythonRouteAuthContext(lines []string, idx int) string {
 	return strings.Join(lines[start:end+1], "\n")
 }
 
-func javaRouteAuthContext(lines []string, idx int) string {
-	start := idx
-	for start > 0 {
-		prev := strings.TrimSpace(lines[start-1])
-		if strings.HasPrefix(prev, "@") {
-			start--
-			continue
-		}
-		break
+// javaSource is a Java file with comments blanked in text, and with string and
+// character literals blanked too in code. Both keep the offsets of the file, so
+// a bracket or word found in code is never quoted or commented out.
+type javaSource struct {
+	code, text string
+	lineStart  []int
+	scopes     []javaAccessScope
+}
+
+// javaAccessScope says which type access applies from start to the next scope.
+type javaAccessScope struct {
+	start  int
+	access javaAccess
+}
+
+func newJavaSource(lines []string) javaSource {
+	src := javaSource{lineStart: make([]int, len(lines))}
+	pos := 0
+	for i, line := range lines {
+		src.lineStart[i] = pos
+		pos += len(line) + 1
 	}
-	end := idx
-	for j := idx + 1; j < len(lines) && j <= idx+6; j++ {
-		tr := strings.TrimSpace(lines[j])
-		if tr == "" {
-			break
+	raw := strings.Join(lines, "\n")
+	src.text = reJavaCommentOrLiteral.ReplaceAllStringFunc(raw, func(tok string) string {
+		if tok[0] == '/' {
+			return blankKeepingLines(tok)
 		}
-		end = j
-		if strings.Contains(tr, "{") {
-			break
+		return tok
+	})
+	src.code = reJavaCommentOrLiteral.ReplaceAllStringFunc(raw, blankKeepingLines)
+	src.scopes = src.accessScopes()
+	return src
+}
+
+// javaDeclarationMaxLines bounds how far one declaration is read, so a hostile
+// file of mappings without a body cannot make the scan quadratic.
+const javaDeclarationMaxLines = 60
+
+func blankKeepingLines(s string) string {
+	b := []byte(s)
+	for i := range b {
+		if b[i] != '\n' {
+			b[i] = ' '
 		}
 	}
-	return strings.Join(lines[start:end+1], "\n")
+	return string(b)
+}
+
+// codeLine returns one line of the file without comments and literals.
+func (s javaSource) codeLine(line int) string {
+	if line+1 < len(s.lineStart) {
+		return s.code[s.lineStart[line] : s.lineStart[line+1]-1]
+	}
+	return s.code[s.lineStart[line]:]
+}
+
+// declarationStart returns where the annotations and modifiers before pos begin:
+// after the ";", "{" or "}" that ends the previous declaration, and not before
+// floor. Brackets inside annotation arguments do not count.
+func (s javaSource) declarationStart(line, pos, floor int) int {
+	const maxLines = javaDeclarationMaxLines
+	limit := max(floor, s.lineStart[max(0, line-maxLines)])
+	depth := 0
+	for i := pos - 1; i >= limit; i-- {
+		switch s.code[i] {
+		case ')':
+			depth++
+		case '(':
+			depth--
+		case ';', '{', '}':
+			if depth <= 0 {
+				return i + 1
+			}
+		}
+	}
+	return limit
+}
+
+// signatureEnd returns where the method signature after pos ends: at its body or
+// at the ";" of an abstract method.
+func (s javaSource) signatureEnd(line, pos int) int {
+	const maxLines = javaDeclarationMaxLines
+	limit := len(s.code)
+	if line+maxLines < len(s.lineStart) {
+		limit = s.lineStart[line+maxLines]
+	}
+	depth := 0
+	for i := pos; i < limit; i++ {
+		switch s.code[i] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+		case ';', '{', '}':
+			if depth <= 0 {
+				return i
+			}
+		}
+	}
+	return limit
+}
+
+// javaAccess holds one auth hint per annotation family, "" when the family is
+// absent. Spring checks each family on its own, so a method overrides only the
+// same family of its class.
+type javaAccess [3]string
+
+var javaAccessFamily = map[string]int{"PreAuthorize": 0, "Secured": 1, "RolesAllowed": 2, "PermitAll": 2, "DenyAll": 2}
+
+func (a javaAccess) has(hint string) bool { return slices.Contains(a[:], hint) }
+
+// access classifies the access annotations between start and end. Within a family
+// one that restricts access wins over one that opens it.
+func (s javaSource) access(start, end int) javaAccess {
+	var access javaAccess
+	code := s.code[start:end]
+	for _, m := range reJavaAccessAnnotation.FindAllStringSubmatchIndex(code, -1) {
+		family := javaAccessFamily[code[m[2]:m[3]]]
+		if !reJavaOpenAccess.MatchString(s.text[start+m[2] : end]) {
+			access[family] = AuthHintProtected
+		} else if access[family] == "" {
+			access[family] = AuthHintPublic
+		}
+	}
+	return access
+}
+
+// accessScopes reads the access annotations of every type in the file. A type
+// does not inherit them from the type around it.
+func (s javaSource) accessScopes() []javaAccessScope {
+	type block struct {
+		access javaAccess
+		parens int
+	}
+	scopes := []javaAccessScope{{}}
+	var stack []block
+	var current, declared javaAccess
+	pending := false // a type was declared and its body has not started
+	parens, line, lastDecl := 0, 0, 0
+	for _, m := range reJavaTypeOrDelimiter.FindAllStringIndex(s.code, -1) {
+		switch s.code[m[0]] {
+		case '(':
+			parens++
+		case ')':
+			parens--
+		case ';':
+			if parens <= 0 {
+				pending = false
+			}
+		case '{':
+			stack = append(stack, block{current, parens})
+			if pending && parens <= 0 {
+				current, pending = declared, false
+			}
+			parens = 0
+		case '}':
+			if len(stack) > 0 {
+				current, parens = stack[len(stack)-1].access, stack[len(stack)-1].parens
+				stack = stack[:len(stack)-1]
+			}
+		default:
+			for line+1 < len(s.lineStart) && s.lineStart[line+1] <= m[0] {
+				line++
+			}
+			// Not before the previous type name, which also keeps the scan linear.
+			start := s.declarationStart(line, m[0], lastDecl)
+			declared, pending = s.access(start, m[0]), true
+			parens, lastDecl = 0, m[1]
+		}
+		if current != scopes[len(scopes)-1].access {
+			scopes = append(scopes, javaAccessScope{m[1], current})
+		}
+	}
+	return scopes
+}
+
+// typeAccess returns the access annotations of the type around pos.
+func (s javaSource) typeAccess(pos int) javaAccess {
+	i := sort.Search(len(s.scopes), func(i int) bool { return s.scopes[i].start > pos })
+	return s.scopes[i-1].access
+}
+
+// routeAuthHint classifies the route whose mapping starts at column col, from
+// its method and the access annotations of its class. The path decides only when
+// neither says anything.
+func (s javaSource) routeAuthHint(line, col int, routePath string) string {
+	pos := s.lineStart[line] + col
+	start, end := s.declarationStart(line, pos, 0), s.signatureEnd(line, pos)
+	method := s.access(start, end)
+	effective := s.typeAccess(pos)
+	for family, hint := range method {
+		if hint != "" {
+			effective[family] = hint
+		}
+	}
+	// A guard call may share the line that opens the method body.
+	bodyLine := len(s.code)
+	if n := strings.IndexByte(s.code[end:], '\n'); n >= 0 {
+		bodyLine = end + n
+	}
+	switch {
+	case effective.has(AuthHintProtected):
+		return AuthHintProtected
+	case method.has(AuthHintPublic):
+		return AuthHintPublic
+	case reAuthProtected.MatchString(s.code[start:bodyLine]):
+		return AuthHintProtected
+	case effective.has(AuthHintPublic), reJavaOpenAnnotation.MatchString(s.code[start:end]):
+		return AuthHintPublic
+	}
+	return classifyAuthHint(routePath, "")
 }
 
 func phpRouteAuthContext(lines []string, idx int) string {
@@ -994,6 +1192,7 @@ func javaAnnotationTargetsClass(lines []string, idx int) bool {
 
 func extractJavaRoutes(relPath string, lines []string) []SourceRoute {
 	var routes []SourceRoute
+	src := newJavaSource(lines)
 	type javaClassScope struct {
 		startDepth int
 		prefix     string
@@ -1032,14 +1231,14 @@ func extractJavaRoutes(relPath string, lines []string) []SourceRoute {
 
 	for i, line := range lines {
 		trimmed := strings.TrimSpace(line)
-		opens, closes := braceDeltaOutsideStrings(line)
+		opens, closes := braceDeltaOutsideStrings(src.codeLine(i))
 		depthBefore := braceDepth
 
 		if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "*") {
 			continue
 		}
 
-		if reJavaClassDecl.MatchString(line) {
+		if reJavaClassDecl.MatchString(src.codeLine(i)) {
 			if opens > 0 {
 				classStack = append(classStack, javaClassScope{
 					startDepth: depthBefore,
@@ -1068,6 +1267,7 @@ func extractJavaRoutes(relPath string, lines []string) []SourceRoute {
 		}
 
 		if m := reJavaMapping.FindStringSubmatch(line); m != nil {
+			col := reJavaMapping.FindStringIndex(line)[0]
 			ann := m[1]
 			args := m[2]
 			subPath := parseSpringPath(args)
@@ -1101,14 +1301,13 @@ func extractJavaRoutes(relPath string, lines []string) []SourceRoute {
 					combined += subPath
 				}
 				rpath := normalizeRoutePath(combined)
-				ctx := javaRouteAuthContext(lines, i)
 				routes = append(routes, SourceRoute{
 					Method:   method,
 					Path:     rpath,
 					File:     relPath,
 					Line:     i + 1,
 					Handler:  findJavaHandler(i),
-					AuthHint: classifyAuthHint(rpath, ctx),
+					AuthHint: src.routeAuthHint(i, col, rpath),
 				})
 			}
 		}
