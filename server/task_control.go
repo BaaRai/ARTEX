@@ -182,8 +182,10 @@ func (s *Server) applyTaskControlWithCauseCheck(t *Task, action string, pauseCau
 			t.localPauseIncomplete = true
 		} else {
 			// This cleanup also discharges any pending mirrored-stop
-			// cleanup, including the retry after one failed.
-			t.mirroredStopCleanupGen.Store(0)
+			// cleanup, including the retry after one failed. Superseding
+			// the token keeps a delayed mirrored-stop callback from
+			// killing processes of a later admission.
+			t.supersedeMirroredStopCleanup()
 		}
 		if isTerminalStatus(lifecycle.Status) {
 			// Only reachable as a cleanup retry after admission recorded
@@ -236,8 +238,8 @@ func (s *Server) applyTaskControlWithCauseCheck(t *Task, action string, pauseCau
 		// recognize and clear it. A mirror error leaves the admission
 		// checks below to refuse as before.
 		if lifecycle := t.lifecycleSnapshot(); !lifecycle.Paused && t.Store != nil && !isTerminalStatus(lifecycle.Status) {
-			if mirrored, err := s.engine.mirrorPersistedTaskState(context.Background(), t); err == nil && mirrored.applied && (mirrored.pause || mirrored.persisted.Queued) {
-				s.cleanupMirroredStop(context.Background(), t, mirrored.pause, mirrored.chatTurn)
+			if mirrored, err := s.engine.mirrorPersistedTaskState(context.Background(), t); err == nil && mirrored.applied && mirrored.cleanup {
+				s.cleanupMirroredStop(context.Background(), t, mirrored.pause, mirrored.chatTurn, mirrored.token)
 			}
 		}
 		admit := s.admitPausedTask
@@ -291,15 +293,16 @@ func (s *Server) applyTaskControlWithCauseCheck(t *Task, action string, pauseCau
 	return out, nil
 }
 
-// cleanupMirroredStop runs the operator-Pause cleanup for a pause or queue
-// hold mirrored from the persisted task row (#2035): cancel live execution
-// contexts, kill task processes, and for a pause cancel the chat turn the
-// pause covered. It runs under concMu, the same lock as admission and
-// operator Pause, and rechecks the lifecycle there: if a resume or dequeue
-// already lifted the mirrored stop, this cleanup must not cancel the
-// successor run. A cleanup failure is recorded in localPauseIncomplete so
-// a later operator Pause retries it instead of returning "already paused",
-// and admission stays refused until then.
+// cleanupMirroredStop runs the operator-Pause cleanup for a stop mirrored
+// from the persisted task row (#2035): cancel live execution contexts,
+// kill task processes, and for a pause or terminal state cancel the chat
+// turn the stop covered. It runs under concMu, the same lock as admission
+// and operator Pause, and rechecks cleanup ownership there: if another
+// path already discharged this cleanup and admitted a successor, this
+// callback must not cancel the successor run. A cleanup failure is
+// recorded in localPauseIncomplete so a later operator Pause retries it
+// instead of returning "already paused", and admission stays refused
+// until then.
 //
 // The concMu wait observes ctx cancellation. The planner gate calls this
 // synchronously from the task goroutine, and StopTask cancels that context
@@ -312,12 +315,15 @@ func (s *Server) applyTaskControlWithCauseCheck(t *Task, action string, pauseCau
 // it runs, and the lifecycle and chat-turn identity checks below still
 // guard every cancellation. Process and chat cleanup is therefore never
 // abandoned to a teardown path that might not perform it.
-func (s *Server) cleanupMirroredStop(ctx context.Context, t *Task, pause bool, chatTurn uint64) {
+func (s *Server) cleanupMirroredStop(ctx context.Context, t *Task, pause bool, chatTurn, token uint64) {
+	if s.mirroredStopCleanupWaitCheckpoint != nil {
+		s.mirroredStopCleanupWaitCheckpoint()
+	}
 	unlock, ok := lockMutexCtx(ctx, &s.concMu)
 	if ok {
 		defer unlock()
 	}
-	s.cleanupMirroredStopLocked(t, pause, chatTurn)
+	s.cleanupMirroredStopLocked(t, pause, chatTurn, token)
 }
 
 // mirrorPersistedStop reconciles a persisted stop memory has not seen,
@@ -340,28 +346,28 @@ func (s *Server) mirrorPersistedStop(t *Task) {
 	if err != nil || !mirrored.applied {
 		return
 	}
-	if mirrored.pause || mirrored.persisted.Queued {
-		s.cleanupMirroredStop(context.Background(), t, mirrored.pause, mirrored.chatTurn)
+	if mirrored.cleanup {
+		s.cleanupMirroredStop(context.Background(), t, mirrored.pause, mirrored.chatTurn, mirrored.token)
 	}
 }
 
 // cleanupMirroredStopLocked is cleanupMirroredStop with concMu already held
 // (or, on the cancellation path above, with teardown owning the task).
-func (s *Server) cleanupMirroredStopLocked(t *Task, pause bool, chatTurn uint64) {
-	// Scope the cleanup to the lifecycle generation the mirror committed.
-	// A commit in between (a resume into the queue, a dequeue, a newer
-	// pause) means that path already ran its own worker cleanup, and the
-	// processes now registered belong to the successor run: killing them
-	// here would cancel work this stop never covered, the process-level
-	// counterpart of the chat-turn identity check below.
-	if pending := t.mirroredStopCleanupGen.Load(); pending != 0 && pending != t.lifecycleGen.Load()+1 {
-		t.mirroredStopCleanupGen.CompareAndSwap(pending, 0)
-		go s.reconcileConcurrency()
+func (s *Server) cleanupMirroredStopLocked(t *Task, pause bool, chatTurn, token uint64) {
+	// Ownership, not lifecycle generation, scopes this cleanup. Only a
+	// path that discharged or superseded the cleanup (operator Pause, an
+	// admission that ran Engine cleanup first) clears the token, so a
+	// name or pin update in between does not discard the obligation, and
+	// a callback arriving after Pause discharged it and Resume re-queued
+	// the task cannot kill the successor admission's processes. That is
+	// the process-level counterpart of the chat-turn identity check
+	// below.
+	if token != 0 && t.mirroredStopCleanupPending.Load() != token {
 		return
 	}
 	lifecycle := t.lifecycleSnapshot()
-	if !lifecycle.Paused && !lifecycle.Queued {
-		t.mirroredStopCleanupGen.Store(0)
+	if !lifecycle.Paused && !lifecycle.Queued && !isTerminalStatus(lifecycle.Status) {
+		t.dischargeMirroredStopCleanup(token)
 		return
 	}
 	if err := s.engine.pause(t.ID, agent.AbortPersistedStop); err != nil {
@@ -369,19 +375,29 @@ func (s *Server) cleanupMirroredStopLocked(t *Task, pause bool, chatTurn uint64)
 		// predecessor processes may still be alive, and the operator
 		// Pause retry that finishes the cleanup clears it.
 		t.localPauseIncomplete = true
-	} else if t.mirroredStopCleanupGen.Swap(0) != 0 {
-		// The slot is really free now. Reconcile so a queued successor
-		// is admitted without waiting for the next scheduler tick.
-		defer func() { go s.reconcileConcurrency() }()
+	} else {
+		t.dischargeMirroredStopCleanup(token)
+		if !lifecycle.Queued {
+			// A genuine slot release: reconcile so a queued successor is
+			// admitted without waiting for the next scheduler tick. A
+			// task that remains queued gets no immediate reconcile: its
+			// own admission may be the one that keeps being rejected
+			// (an unresolved archive fence), and reconcile would retry
+			// it, re-mirror the stop, clean up and reconcile again in a
+			// tight loop. The scheduler tick drives that retry.
+			defer func() { go s.reconcileConcurrency() }()
+		}
 	}
-	// Cancel the chat only when the task is still paused and the
-	// registered turn is the one this pause covered. A Resume that moved
-	// the task into the FIFO queue leaves Queued=true and Paused=false,
-	// and a turn accepted after that Resume must survive this delayed
-	// cleanup; the turn identity check covers the same race when a newer
-	// pause has since set Paused=true again.
-	if pause && lifecycle.Paused {
+	// Cancel the chat only when the task is still paused or terminal and
+	// the registered turn is the one this stop covered. A Resume that
+	// moved the task into the FIFO queue leaves Queued=true and
+	// Paused=false, and a turn accepted after that Resume must survive
+	// this delayed cleanup; the turn identity check covers the same race
+	// when a newer pause has since set Paused=true again.
+	if (pause && lifecycle.Paused) || isTerminalStatus(lifecycle.Status) {
 		s.cancelTaskChatTurn(t.ID, chatTurn, agent.AbortChatPausedWithTask)
+	}
+	if pause && lifecycle.Paused {
 		// A new pause starts a fresh idle-paused grace timer.
 		s.clearPausedSandboxSeen(t.ID)
 	}

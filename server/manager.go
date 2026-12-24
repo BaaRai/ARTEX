@@ -93,17 +93,23 @@ type Task struct {
 	lifecycleGen atomic.Uint64
 	// Protected by Server.concMu until a local pause finishes cleanup and persistence.
 	localPauseIncomplete bool
-	// mirroredStopCleanupGen is lifecycleGen+1 while cleanup for a pause or
-	// queue hold mirrored from the persisted row is still pending, else 0.
-	// Mirroring commits Paused/Queued at once, which would free the
-	// concurrency slot before the cleanup (waiting on concMu) cancels the
-	// predecessor's workers, so occupiesConcurrencySlot honors this marker
-	// until the cleanup runs. The generation also scopes the delayed
-	// cleanup: a lifecycle commit in between (a resume or requeue, whose
-	// admission ran its own cleanup) makes the pending cleanup stale, and
-	// it must not kill the successor run's processes.
-	mirroredStopCleanupGen atomic.Uint64
-	llmMu                  sync.RWMutex
+	// Mirrored-stop cleanup ownership. When a pause, queue hold or terminal
+	// state is mirrored from the persisted row, installMirroredStopCleanup
+	// stores a fresh ownership token in mirroredStopCleanupPending before
+	// the lifecycle commit publishes the stop, so no scheduler reader can
+	// observe the stopped lifecycle (slot free, FIFO candidate) without
+	// also observing the pending cleanup. The token is cleared only by a
+	// path that discharges or supersedes the cleanup itself: the delayed
+	// cleanup callback carrying the token, operator Pause, or an admission
+	// that ran Engine cleanup before starting the successor. It is
+	// deliberately not the lifecycle generation: a name or pin update
+	// commits a generation but discharges nothing and starts no successor,
+	// so it must not scope the pending cleanup out, and a callback whose
+	// token was superseded (Pause discharged it, Resume re-queued, a new
+	// chat turn started) must not kill the successor's processes.
+	mirroredStopCleanupSeq     atomic.Uint64
+	mirroredStopCleanupPending atomic.Uint64
+	llmMu                      sync.RWMutex
 	// targetGate is the task's opt-in to the approval gate for asset targets.
 	// Atomic: it is switched through the API while tool calls read it.
 	targetGate atomic.Bool
@@ -148,6 +154,40 @@ type taskLifecycleState struct {
 	CompanyIDs     []int64
 	CategoryID     *int64
 	CategoryName   string
+}
+
+// installMirroredStopCleanup records a pending mirrored-stop cleanup and
+// returns its ownership token. The delayed cleanup callback carries the
+// token and acts only while it is still the pending one.
+func (t *Task) installMirroredStopCleanup() uint64 {
+	token := t.mirroredStopCleanupSeq.Add(1)
+	t.mirroredStopCleanupPending.Store(token)
+	return token
+}
+
+// mirroredStopCleanupOwed reports whether a mirrored-stop cleanup is still
+// pending. Readers must snapshot the lifecycle first and load this second:
+// the mirror stores the token before committing the stopped lifecycle, so
+// a snapshot that already shows the stop guarantees the token is visible.
+func (t *Task) mirroredStopCleanupOwed() bool {
+	return t.mirroredStopCleanupPending.Load() != 0
+}
+
+// dischargeMirroredStopCleanup clears the pending token when the cleanup
+// that owned it has run.
+func (t *Task) dischargeMirroredStopCleanup(token uint64) {
+	if token != 0 {
+		t.mirroredStopCleanupPending.CompareAndSwap(token, 0)
+	}
+}
+
+// supersedeMirroredStopCleanup clears any pending token because the
+// calling path discharged the cleanup itself (operator Pause, or an
+// admission that ran Engine cleanup before starting the successor). A
+// delayed callback carrying the old token then sees the mismatch and does
+// not touch the successor run.
+func (t *Task) supersedeMirroredStopCleanup() {
+	t.mirroredStopCleanupPending.Store(0)
 }
 
 func (t *Task) lifecycleSnapshot() taskLifecycleState {

@@ -124,9 +124,17 @@ type Engine struct {
 	// cancel a turn accepted after a Resume. Nil when no Server owns this
 	// engine; the gate then runs Engine.pause itself.
 	mirroredStopHookMu   sync.RWMutex
-	mirroredStopHook     func(ctx context.Context, t *Task, pause bool, chatTurn uint64)
+	mirroredStopHook     func(ctx context.Context, t *Task, pause bool, chatTurn, token uint64)
 	mirroredStopChatTurn func(t *Task) uint64
-	llmCalls             sync.Map // taskID -> *int64, actual planner/worker/main-agent LLM calls
+	// Test checkpoints (nil in production): persistedStateCheckpoint fires
+	// around the persisted-state read in mirrorPersistedTaskState with
+	// phase "before-read" or "after-read", and
+	// mirroredStopPublishCheckpoint fires while a mirrored stop is being
+	// published, so race regression tests can force the exact interleaving
+	// instead of sleeping and hoping the goroutine reached it.
+	persistedStateCheckpoint      func(t *Task, phase string)
+	mirroredStopPublishCheckpoint func(t *Task)
+	llmCalls                      sync.Map // taskID -> *int64, actual planner/worker/main-agent LLM calls
 	// quiet-mode (#79): open-goal fingerprint recorded at the end of the last
 	// completed planning round, per task. Edge-triggered rounds are skipped
 	// while it is unchanged and work is still in flight.
@@ -651,10 +659,12 @@ func (e *Engine) SetActivityHook(fn func(string)) {
 }
 
 // SetMirroredStopHook registers the server-side cleanup for a persisted
-// pause or queue hold mirrored from the task row, plus the lookup that
-// identifies the chat turn registered at mirror time. pause distinguishes
-// an operator-style pause (chat turn cancelled too) from a queue hold.
-func (e *Engine) SetMirroredStopHook(fn func(ctx context.Context, t *Task, pause bool, chatTurn uint64), chatTurn func(t *Task) uint64) {
+// stop mirrored from the task row, plus the lookup that identifies the
+// chat turn registered at mirror time. pause distinguishes an
+// operator-style pause (chat turn cancelled too) from a queue hold, and
+// token is the cleanup ownership token the mirror installed: the cleanup
+// acts only while that token is still pending.
+func (e *Engine) SetMirroredStopHook(fn func(ctx context.Context, t *Task, pause bool, chatTurn, token uint64), chatTurn func(t *Task) uint64) {
 	e.mirroredStopHookMu.Lock()
 	e.mirroredStopHook = fn
 	e.mirroredStopChatTurn = chatTurn
@@ -1410,11 +1420,12 @@ const persistedTaskStateReadTimeout = 2 * time.Second
 // into the in-memory copies so the worker loops and the DTO see it too, and
 // a database read error blocks the round: when in doubt, do not spend tokens.
 //
-// Mirroring a pause or queue hold also runs the same cleanup the in-process
-// Pause and enqueue paths run (cancel live execution, kill task processes,
-// cancel the chat turn for a pause). Mirroring only the flags would leave
-// workers claiming work for a held task whose scheduler slot was freed, and
-// a later operator Pause would return "already paused" before any cleanup.
+// Mirroring a pause, queue hold or terminal state also runs the same
+// cleanup the in-process Pause and enqueue paths run (cancel live
+// execution, kill task processes, cancel the covered chat turn for a pause
+// or terminal state). Mirroring only the flags would leave workers
+// claiming work for a held task whose scheduler slot was freed, and a
+// later operator Pause would return "already paused" before any cleanup.
 func (e *Engine) planningBlocked(ctx context.Context, t *Task) bool {
 	lifecycle := t.lifecycleSnapshot()
 	if e.IsPaused(t.ID) || lifecycle.Paused || lifecycle.Queued || isTerminalStatus(lifecycle.Status) {
@@ -1438,8 +1449,8 @@ func (e *Engine) planningBlocked(ctx context.Context, t *Task) bool {
 	persisted := mirrored.persisted
 	log.Printf("[planner] task %s not planning: persisted state status=%s paused=%v queued=%v deleted=%v",
 		t.ID, persisted.Status, persisted.Paused, persisted.Queued, persisted.Deleted)
-	if mirrored.pause || persisted.Queued {
-		e.cleanupMirroredStop(ctx, t, mirrored.pause, mirrored.chatTurn)
+	if mirrored.cleanup {
+		e.cleanupMirroredStop(ctx, t, mirrored.pause, mirrored.chatTurn, mirrored.token)
 	}
 	return true
 }
@@ -1447,12 +1458,16 @@ func (e *Engine) planningBlocked(ctx context.Context, t *Task) bool {
 // mirroredPersistedState is the outcome of one mirrorPersistedTaskState
 // call: the persisted row as read, and whether a stop in it was applied to
 // the in-memory lifecycle. chatTurn identifies the chat turn registered
-// when a pause was mirrored, so the cleanup cancels that turn and no later
-// one.
+// when a pause or terminal state was mirrored, so the cleanup cancels that
+// turn and no later one. cleanup reports whether the mirrored stop (pause,
+// queue hold or terminal state) carries a worker-cleanup obligation, and
+// token is that obligation's ownership token.
 type mirroredPersistedState struct {
 	persisted db.PersistedTaskRunState
 	pause     bool
 	chatTurn  uint64
+	token     uint64
+	cleanup   bool
 	applied   bool
 }
 
@@ -1482,11 +1497,17 @@ func (e *Engine) mirrorPersistedTaskState(ctx context.Context, t *Task) (mirrore
 	}
 	for attempt := 0; attempt < 8; attempt++ {
 		generation := t.lifecycleGen.Load()
+		if e.persistedStateCheckpoint != nil {
+			e.persistedStateCheckpoint(t, "before-read")
+		}
 		readCtx, cancelRead := context.WithTimeout(ctx, persistedTaskStateReadTimeout)
 		persisted, err := t.Store.PersistedTaskRunState(readCtx)
 		cancelRead()
 		if err != nil {
 			return mirroredPersistedState{}, err
+		}
+		if e.persistedStateCheckpoint != nil {
+			e.persistedStateCheckpoint(t, "after-read")
 		}
 		var unlock func()
 		if e.m != nil {
@@ -1509,6 +1530,31 @@ func (e *Engine) mirrorPersistedTaskState(ctx context.Context, t *Task) (mirrore
 			return mirroredPersistedState{persisted: persisted}, nil
 		}
 		paused := persisted.Paused || persisted.Status == "paused"
+		terminal := isTerminalStatus(persisted.Status)
+		// A terminal row carries the same cleanup obligation as a pause or
+		// queue hold: publishing the terminal status alone would free the
+		// slot and make operator Pause refuse the locally terminal task
+		// while previously started work is still live.
+		cleanup := paused || persisted.Queued || terminal
+		var token uint64
+		if cleanup {
+			// Install the engine barrier and the pending-cleanup marker
+			// BEFORE committing the stopped lifecycle. The lifecycle
+			// commit frees the concurrency slot and makes the task a FIFO
+			// candidate at once, while the worker cleanup runs later,
+			// after taskStateMu is released and concMu acquired.
+			// Scheduler readers snapshot the lifecycle first and load the
+			// marker second, so this order guarantees no reader can see
+			// the stopped lifecycle without the pending cleanup and admit
+			// a successor over still-active workers. The barrier is only
+			// ever installed here, never cleared: lifting the stop stays
+			// with the resume and admission paths.
+			e.paused.Store(t.ID, true)
+			token = t.installMirroredStopCleanup()
+		}
+		if e.mirroredStopPublishCheckpoint != nil {
+			e.mirroredStopPublishCheckpoint(t)
+		}
 		t.updateLifecycle(func(state *taskLifecycleState) {
 			if paused {
 				state.Paused = true
@@ -1534,26 +1580,12 @@ func (e *Engine) mirrorPersistedTaskState(ctx context.Context, t *Task) (mirrore
 				state.Status = persisted.Status
 			}
 		})
-		if paused || persisted.Queued {
-			// Install the engine barrier as well, so worker loops stop
-			// claiming intents for a task the database says is paused or
-			// queued. It is only ever installed here, never cleared:
-			// lifting the stop stays with the resume and admission paths.
-			e.paused.Store(t.ID, true)
-			// The lifecycle commit above frees the concurrency slot at
-			// once, but the worker cleanup runs later, after taskStateMu
-			// is released and concMu acquired. Mark the cleanup pending
-			// (scoped to this lifecycle generation) so the slot stays
-			// occupied until it runs and a successor is not admitted
-			// over still-active workers.
-			t.mirroredStopCleanupGen.Store(t.lifecycleGen.Load() + 1)
-		}
-		// Identify the chat turn this pause covers while taskStateMu is
+		// Identify the chat turn this stop covers while taskStateMu is
 		// still held: a Resume cannot commit its admission until the lock
 		// is released, so a turn registered after this capture is one the
-		// pause does not cover and the delayed cleanup must not cancel it.
+		// stop does not cover and the delayed cleanup must not cancel it.
 		var chatTurn uint64
-		if paused {
+		if paused || terminal {
 			e.mirroredStopHookMu.RLock()
 			lookup := e.mirroredStopChatTurn
 			e.mirroredStopHookMu.RUnlock()
@@ -1564,39 +1596,44 @@ func (e *Engine) mirrorPersistedTaskState(ctx context.Context, t *Task) (mirrore
 		if unlock != nil {
 			unlock()
 		}
-		return mirroredPersistedState{persisted: persisted, pause: paused, chatTurn: chatTurn, applied: true}, nil
+		return mirroredPersistedState{persisted: persisted, pause: paused, chatTurn: chatTurn, token: token, cleanup: cleanup, applied: true}, nil
 	}
 	// The lifecycle kept committing across every retry. Fail closed: the
 	// caller blocks this round and the next trigger reads again.
 	return mirroredPersistedState{}, fmt.Errorf("task %s lifecycle kept changing while reading persisted state", t.ID)
 }
 
-// cleanupMirroredStop stops live execution for a pause or queue hold just
-// mirrored from the persisted row. It runs after taskStateMu is released:
-// process cleanup can take seconds and must not stall other tasks'
-// lifecycle commits. The server hook serializes it with admission and
-// operator Pause under Server.concMu and rechecks the lifecycle there, so
-// a resume or dequeue that committed in between is never cancelled by this
-// cleanup. Without a server, Engine.pause runs directly and a cleanup
-// failure is recorded for the next operator Pause.
-func (e *Engine) cleanupMirroredStop(ctx context.Context, t *Task, pause bool, chatTurn uint64) {
+// cleanupMirroredStop stops live execution for a stop just mirrored from
+// the persisted row. It runs after taskStateMu is released: process
+// cleanup can take seconds and must not stall other tasks' lifecycle
+// commits. The server hook serializes it with admission and operator
+// Pause under Server.concMu and rechecks cleanup ownership there, so a
+// successor run admitted in between is never cancelled by this cleanup.
+// Without a server, Engine.pause runs directly and a cleanup failure is
+// recorded for the next operator Pause.
+func (e *Engine) cleanupMirroredStop(ctx context.Context, t *Task, pause bool, chatTurn, token uint64) {
 	e.mirroredStopHookMu.RLock()
 	hook := e.mirroredStopHook
 	e.mirroredStopHookMu.RUnlock()
 	if hook != nil {
-		hook(ctx, t, pause, chatTurn)
+		hook(ctx, t, pause, chatTurn, token)
 		return
 	}
-	// Same generation scoping as the server cleanup: a lifecycle commit
-	// since the mirror means a successor run owns the processes now.
-	if pending := t.mirroredStopCleanupGen.Load(); pending != 0 && pending != t.lifecycleGen.Load()+1 {
-		t.mirroredStopCleanupGen.CompareAndSwap(pending, 0)
+	// Same ownership scoping as the server cleanup: a superseded token
+	// means another path already discharged this cleanup and a successor
+	// run owns the processes now.
+	if token != 0 && t.mirroredStopCleanupPending.Load() != token {
+		return
+	}
+	lifecycle := t.lifecycleSnapshot()
+	if !lifecycle.Paused && !lifecycle.Queued && !isTerminalStatus(lifecycle.Status) {
+		t.dischargeMirroredStopCleanup(token)
 		return
 	}
 	if err := e.pause(t.ID, agent.AbortPersistedStop); err != nil {
 		t.localPauseIncomplete = true
 	} else {
-		t.mirroredStopCleanupGen.Store(0)
+		t.dischargeMirroredStopCleanup(token)
 	}
 }
 

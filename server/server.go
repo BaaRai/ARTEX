@@ -119,6 +119,11 @@ type Server struct {
 	// scheduler tick and an HTTP settings change / task creation can't both count
 	// free slots off the same snapshot and over-promote past the limit.
 	concMu sync.Mutex
+	// mirroredStopCleanupWaitCheckpoint is a test checkpoint (nil in
+	// production) fired just before cleanupMirroredStop waits on concMu,
+	// so the lock-wait cancellation test can cancel at the exact point
+	// instead of sleeping.
+	mirroredStopCleanupWaitCheckpoint func()
 
 	uploadMgrOnce     sync.Once
 	uploadMgrInst     *chunkUploadManager
