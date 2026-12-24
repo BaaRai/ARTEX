@@ -277,3 +277,68 @@ func TestDecideOperatorPausedTaskFreesSlotButIsNotReadmitted(t *testing.T) {
 		t.Fatalf("operator-paused target state changed: %+v", w.snap.Targets[0])
 	}
 }
+
+func TestDecideCampaignCeilingPausesIndividuallyResumedTask(t *testing.T) {
+	// A budget_exceeded task resumed individually keeps its label; when the
+	// aggregate reaches the campaign ceiling it must be paused too — the
+	// individual override covers the per-target budget, not the ceiling.
+	snap := Snapshot{
+		Status:   StatusRunning,
+		Settings: Settings{MaxConcurrent: 2, PerTargetBudgetMicros: 1_000_000, CampaignBudgetMicros: 2_000_000},
+		Targets: []TargetSnapshot{
+			{ID: 1, State: TargetBudgetExceeded, TaskID: 11, TaskStatus: "running", SpendMicros: 1_500_000},
+			{ID: 2, State: TargetRunning, TaskID: 12, TaskStatus: "running", SpendMicros: 600_000},
+			{ID: 3, State: TargetPending},
+		},
+	}
+	actions := Decide(snap, time.Unix(1_700_000_000, 0))
+	if len(actions) != 2 {
+		t.Fatalf("actions %+v, want ceiling pauses for targets 1 and 2", actions)
+	}
+	for _, a := range actions {
+		if a.Kind != ActionPauseCampaignCap {
+			t.Fatalf("unexpected action %+v past the ceiling", a)
+		}
+	}
+}
+
+func TestDecideIndividuallyResumedTaskCountsAgainstCap(t *testing.T) {
+	// max_concurrent=1: the resumed budget_exceeded task occupies the only
+	// slot, so the pending sibling must not be admitted alongside it.
+	snap := Snapshot{
+		Status:   StatusRunning,
+		Settings: Settings{MaxConcurrent: 1, PerTargetBudgetMicros: 1_000_000},
+		Targets: []TargetSnapshot{
+			{ID: 1, State: TargetBudgetExceeded, TaskID: 11, TaskStatus: "running", SpendMicros: 1_500_000},
+			{ID: 2, State: TargetPending},
+		},
+	}
+	if actions := Decide(snap, time.Unix(1_700_000_000, 0)); len(actions) != 0 {
+		t.Fatalf("actions %+v, want none while the resumed task holds the slot", actions)
+	}
+	// Once it is paused again the sibling is admitted.
+	snap.Targets[0].TaskPaused = true
+	actions := Decide(snap, time.Unix(1_700_000_000, 0))
+	if len(actions) != 1 || actions[0].Kind != ActionAdmit || actions[0].TargetID != 2 {
+		t.Fatalf("actions %+v, want admit of target 2", actions)
+	}
+}
+
+func TestDecideExhaustedPausedTargetIsNotReadmitted(t *testing.T) {
+	// Campaign paused after the target reached its budget but before the
+	// budget tick: on resume it is marked budget_exceeded, not readmitted.
+	// A sibling below budget remains resumable.
+	snap := Snapshot{
+		Status:   StatusRunning,
+		Settings: Settings{MaxConcurrent: 2, PerTargetBudgetMicros: 1_000_000},
+		Targets: []TargetSnapshot{
+			{ID: 1, State: TargetPaused, TaskID: 11, TaskStatus: "running", TaskPaused: true, SpendMicros: 1_200_000},
+			{ID: 2, State: TargetPaused, TaskID: 12, TaskStatus: "running", TaskPaused: true, SpendMicros: 10},
+		},
+	}
+	actions := Decide(snap, time.Unix(1_700_000_000, 0))
+	if len(actions) != 2 || actions[0].Kind != ActionPauseBudget || actions[0].TargetID != 1 ||
+		actions[1].Kind != ActionAdmit || actions[1].TargetID != 2 {
+		t.Fatalf("actions %+v, want pause_budget(1) then admit(2)", actions)
+	}
+}

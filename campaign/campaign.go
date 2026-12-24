@@ -302,7 +302,13 @@ func Decide(snap Snapshot, now time.Time) []Action {
 		}
 		if total >= snap.Settings.CampaignBudgetMicros {
 			for _, t := range snap.Targets {
-				if t.State == TargetRunning && !t.TaskPaused && !isTerminalTask(t.TaskStatus) {
+				// Every active attached task is paused at the ceiling,
+				// including one the operator resumed individually past its
+				// per-target budget (budget_exceeded) or past a campaign
+				// pause: the individual override covers the per-target
+				// budget, never the campaign ceiling.
+				if t.TaskID > 0 && !t.TaskPaused && !isTerminalTask(t.TaskStatus) &&
+					t.State != TargetDone && t.State != TargetFailed && t.State != TargetCancelled {
 					actions = append(actions, Action{Kind: ActionPauseCampaignCap, TargetID: t.ID})
 				}
 			}
@@ -312,9 +318,22 @@ func Decide(snap Snapshot, now time.Time) []Action {
 
 	running := 0
 	for _, t := range snap.Targets {
-		// A campaign-paused target the operator resumed individually counts
-		// as running and must not be admitted a second time.
-		if t.State == TargetPaused && t.TaskID > 0 && !t.TaskPaused && !isTerminalTask(t.TaskStatus) {
+		// A campaign-paused target that already exhausted its per-target
+		// budget (paused by the operator before the budget tick ran) is
+		// marked budget_exceeded instead of being readmitted on resume.
+		if t.State == TargetPaused && t.TaskID > 0 && t.TaskPaused &&
+			!isTerminalTask(t.TaskStatus) &&
+			snap.Settings.PerTargetBudgetMicros > 0 &&
+			t.SpendMicros >= snap.Settings.PerTargetBudgetMicros {
+			actions = append(actions, Action{Kind: ActionPauseBudget, TargetID: t.ID})
+			continue
+		}
+		// A target whose task is active outside the running state — resumed
+		// individually past a campaign pause or past its per-target budget
+		// (budget_exceeded) — still occupies a concurrency slot. Counting
+		// it neither readmits it nor undoes the individual override; it
+		// only stops a sibling from being admitted past the cap.
+		if t.State != TargetRunning && t.TaskID > 0 && !t.TaskPaused && !isTerminalTask(t.TaskStatus) {
 			running++
 			continue
 		}
@@ -345,6 +364,10 @@ func Decide(snap Snapshot, now time.Time) []Action {
 		}
 		if t.TaskID > 0 && !t.TaskPaused && !isTerminalTask(t.TaskStatus) {
 			continue // already running via individual control
+		}
+		if t.TaskID > 0 && snap.Settings.PerTargetBudgetMicros > 0 &&
+			t.SpendMicros >= snap.Settings.PerTargetBudgetMicros {
+			continue // exhausted: marked budget_exceeded above, never readmitted
 		}
 		if stagger > 0 {
 			last := snap.LastAdmittedAt

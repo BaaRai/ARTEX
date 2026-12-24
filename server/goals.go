@@ -26,9 +26,13 @@ type goalSpec struct {
 //     then engine.Run once done — the engine starts only after the goal nodes are ready, avoiding a race where the planner runs before the goals exist.
 //
 // Asynchronous (goroutine) so the caller returns immediately; both paths behave the same: the task exists in seconds and goals decompose in the background.
-func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent bool) {
+// launchTask returns the bootstrap admission error (also logged, as
+// before) so callers that must not leave an unstarted task labelled
+// running — campaign admission — can record the failure. Other callers
+// ignore it and keep the previous fire-and-forget behaviour.
+func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent bool) error {
 	if !s.engine.beginTaskOperation(t.ID) {
-		return
+		return fmt.Errorf("task %s is being deleted or the engine is draining", t.ID)
 	}
 	s.seed(t, seedText)
 	s.fingerprintTaskAsync(t, seedText)
@@ -38,7 +42,9 @@ func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent bool) {
 	s.engine.decInflight(t.ID)
 	if _, err := s.admitTask(t, "bootstrap"); err != nil {
 		log.Printf("[concurrency] task %s failed to start: %v", t.ID, err)
+		return err
 	}
+	return nil
 }
 
 func (s *Server) startTaskEngine(t *Task) {

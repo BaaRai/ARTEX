@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/Autumn-27/artex/agent"
@@ -219,6 +220,21 @@ func (s *Server) applyTaskControlWithCauseCheck(t *Task, action string, pauseCau
 		t.localPauseIncomplete = false
 		go s.reconcileConcurrency()
 	case "resume":
+		// A campaign task whose admission is unfinished was created paused
+		// before its exact scope was seeded; it must not be resumed
+		// individually until the campaign scheduler finishes admission
+		// (or parks it blocked). Fail closed if the check cannot run.
+		if s.m != nil && s.m.pg != nil {
+			if taskID, err := strconv.ParseInt(t.ID, 10, 64); err == nil {
+				pending, err := s.m.pg.CampaignTargetAdmissionPending(taskID)
+				if err != nil {
+					return out, err
+				}
+				if pending {
+					return out, fmt.Errorf("task %s is still being admitted by its campaign (scope seeding pending); retry shortly", t.ID)
+				}
+			}
+		}
 		// Admission lifts the pause through Engine.Resume, or keeps it as the
 		// queue barrier until the task is dequeued. Then the operator's resume
 		// also clears the planner recovery state. A done task with a goal

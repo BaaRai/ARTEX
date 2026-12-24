@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/artex/campaign"
 	"github.com/Autumn-27/artex/db"
 )
 
@@ -73,6 +74,9 @@ func TestCampaignHTTPPreviewCreateCancel(t *testing.T) {
 	campaignObj, _ := created["campaign"].(map[string]any)
 	id := int64(campaignObj["id"].(float64))
 	t.Cleanup(func() { _, _ = m.pg.Exec(`DELETE FROM campaigns WHERE id=$1`, id) })
+	if campaignObj["campaign_budget_micros"] != float64(9_000_000) {
+		t.Fatalf("created campaign_budget_micros=%v, want 9000000", campaignObj["campaign_budget_micros"])
+	}
 	if campaignObj["status"] != "draft" {
 		t.Fatalf("created campaign status=%v, want draft (nothing starts on create)", campaignObj["status"])
 	}
@@ -107,5 +111,24 @@ func TestCampaignHTTPPreviewCreateCancel(t *testing.T) {
 	}
 	if code, _ := do(http.MethodGet, "/api/campaigns/999999999", nil); code != http.StatusNotFound {
 		t.Fatalf("get missing status=%d, want 404", code)
+	}
+}
+
+// The goal gate runs per target: a short composed goal blocks only its own
+// target, even when an earlier, longer target passes.
+func TestCampaignGoalGateBlocksOnlyFailingTarget(t *testing.T) {
+	plan, err := campaign.BuildPlan(
+		[]string{"https://longhost.example.com/", "ab.io"},
+		campaign.Settings{MaxConcurrent: 2},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applyCampaignGoalGate(&plan, "assess https://example.com for auth weaknesses and report")
+	if plan.ValidCount != 1 || plan.BlockedCount != 1 {
+		t.Fatalf("valid=%d blocked=%d, want 1/1", plan.ValidCount, plan.BlockedCount)
+	}
+	if !plan.Targets[0].Valid || plan.Targets[1].Valid || plan.Targets[1].Error == "" {
+		t.Fatalf("targets=%+v, want first valid, second blocked with error", plan.Targets)
 	}
 }

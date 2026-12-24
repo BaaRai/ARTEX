@@ -50,7 +50,11 @@ Two tables (migration `0050_campaigns.sql`, mirrored idempotently in
   `scope_value`, `state`
   (`pending|blocked|running|paused|budget_exceeded|failed|cancelled|done`),
   `task_id` FK (`ON DELETE SET NULL`, so deleting a task never breaks the
-  campaign), `error`, `started_at`.
+  campaign), `accounting_task_id` (the admitted task id retained without an
+  FK, so a deleted task's `llm_usage` spend still counts toward budgets and
+  the rollup), `admission_pending` / `pause_pending` markers (unfinished
+  admission / unfinished campaign pause, retried by the scheduler),
+  `error`, `started_at`.
 
 The campaign row is the record; the task row stays the unit of execution.
 Deleting a campaign deletes only the campaign/target rows, never tasks.
@@ -66,12 +70,17 @@ tricks in a bare host. Anything else marks that one target `blocked` with the
 reason; the rest of the campaign is unaffected.
 
 On admission the task is created through the same manager path as
-`POST /api/tasks`, then the target's exact-host operator scope is seeded with
-the existing `SeedInitialGoalOperatorScope` (which additionally applies block
-rules and hard-deny prefixes). If seeding refuses (e.g. a block rule covers
-the host), the target is marked `blocked` and its just-created task is paused
-before launch — the campaign never launches a task whose declared target
-could not be scoped. Note the scope row is the coverage/declared scope; the
+`POST /api/tasks`, but durably **paused** and attached to the target in the
+same transaction (`admission_pending` set), then the target's exact-host
+operator scope is seeded with the existing `SeedInitialGoalOperatorScope`
+(which additionally applies block rules and hard-deny prefixes) and only then
+launched. A crash anywhere before launch therefore leaves a non-runnable,
+attached task the scheduler finishes admitting (or parks) — never an
+unattached, unscoped task that a restart would run, and never a second task
+for the same target; individual resume is refused while admission is
+pending. If seeding refuses (e.g. a block rule covers the host), the target
+is marked `blocked` and its task stays paused before launch — the campaign
+never launches a task whose declared target could not be scoped. Note the scope row is the coverage/declared scope; the
 enforcement layers (target gate, egress policy, block rules) are unchanged
 and still apply per task exactly as for a hand-created task.
 
@@ -87,9 +96,15 @@ campaigns. Each tick, per campaign, in order:
 2. **Budget enforcement.** Spend is read from the existing `llm_usage`
    ledger (`TaskLLMSpendWithCost`). A running target at/over its per-target
    budget is paused and marked `budget_exceeded`; siblings continue. If
-   aggregate spend reaches the campaign ceiling, all running targets are
-   paused and the campaign moves to `paused` with
-   `pause_reason='campaign_budget'`. Enforcement granularity is the tick
+   aggregate spend reaches the campaign ceiling, every active attached task
+   is paused — including one resumed individually past its per-target budget
+   (the individual override covers the per-target budget, never the ceiling;
+   such tasks also count against `max_concurrent`) — and the campaign moves
+   to `paused` with `pause_reason='campaign_budget'`. Unknown spend (a
+   failed ledger read) is never treated as zero: a budgeted campaign makes
+   no budget/admission decision that tick. A target whose task was deleted
+   is marked `failed` (its spend still counts via `accounting_task_id`), so
+   siblings are never stalled behind it or given a replacement task. Enforcement granularity is the tick
    (seconds), not per-LLM-call; the existing env-level run budgets
    (`agent.BudgetLedger`) still apply inside each task unchanged.
 3. **Admission.** While `running targets < max_concurrent` and the stagger
@@ -111,9 +126,13 @@ server layer only executes the decisions through existing task controls
 
 ### Pause / resume / cancel
 
-- **Pause** (`running → paused`): stops admission and pauses running targets
-  (marked `paused`, i.e. paused *by the campaign*). A target the operator had
-  already paused individually is left alone and not marked.
+- **Pause** (`running → paused`): stops admission and pauses every active
+  attached task, whatever its label (marked `paused`, i.e. paused *by the
+  campaign*; `blocked`/`budget_exceeded` labels are preserved). A target the
+  operator had already paused individually is left alone and not marked. If
+  a task cannot be paused, its label is kept, `pause_pending` is set, the
+  scheduler retries it even though the campaign is no longer running, and
+  the API reports the partial failure instead of a clean pause.
 - **Resume** (`paused → running`): campaign-paused targets return to
   `pending`-resume and are re-admitted subject to the same stagger and
   concurrency cap, so a resume does not spike load either. Budget-exceeded
@@ -121,9 +140,11 @@ server layer only executes the decisions through existing task controls
   individually (individual control always works) or raise the budget in a
   future phase.
 - **Cancel** (`draft|running|paused → cancelled`): pending targets become
-  `cancelled`, running targets are paused (not deleted — findings and spend
-  stay inspectable), no further admission. Terminal campaigns cannot be
-  cancelled.
+  `cancelled`; attached targets are recorded `cancelled` only once their
+  task is actually paused, already paused, or terminal (tasks are never
+  deleted — findings and spend stay inspectable), with the same
+  `pause_pending` retry and partial-failure reporting as pause. No further
+  admission. Terminal campaigns cannot be cancelled.
 
 ## API (Phase 1)
 

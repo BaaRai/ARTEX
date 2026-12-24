@@ -85,6 +85,9 @@ type Server struct {
 	// campaignMu serializes campaign control calls with the campaign
 	// scheduler tick (#2087), so admission never races pause/cancel.
 	campaignMu sync.Mutex
+	// campaignWG tracks the campaign scheduler goroutine so Wait cannot
+	// return (and the database cannot be closed) mid-tick.
+	campaignWG sync.WaitGroup
 	setupToken string // one-time token POST /api/auth/init requires; empty when none is active
 	// pwdVersion is auth.password_version, a counter. Zero means no password
 	// change is stored yet, and any valid token is accepted. pwdState is
@@ -567,6 +570,7 @@ func (s *Server) Wait(ctx context.Context) error {
 			s.dreamer.wg.Wait()
 		}
 		s.dnslogWG.Wait()
+		s.campaignWG.Wait()
 		close(done)
 	}()
 	select {

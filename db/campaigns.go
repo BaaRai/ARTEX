@@ -38,20 +38,40 @@ type Campaign struct {
 
 // CampaignTarget is one target of a campaign and, once admitted, the task
 // created for it. TaskID is nil before admission and after the task is
-// deleted; the campaign record survives both.
+// deleted; the campaign record survives both. AccountingTaskID keeps the
+// admitted task's id without a foreign key, so deleting the task does not
+// erase its llm_usage spend from the campaign's budgets and rollup (the
+// ledger itself is retained on task deletion). AdmissionPending marks a
+// task created paused whose scope seeding/launch has not finished;
+// PausePending marks a campaign pause that failed and must be retried.
 type CampaignTarget struct {
-	ID         int64      `json:"id"`
-	CampaignID int64      `json:"campaign_id"`
-	Position   int        `json:"position"`
-	Target     string     `json:"target"`
-	ScopeKind  string     `json:"scope_kind,omitempty"`
-	ScopeValue string     `json:"scope_value,omitempty"`
-	State      string     `json:"state"`
-	TaskID     *int64     `json:"task_id,omitempty"`
-	Error      string     `json:"error,omitempty"`
-	StartedAt  *time.Time `json:"started_at,omitempty"`
-	CreatedAt  time.Time  `json:"created_at"`
-	UpdatedAt  time.Time  `json:"updated_at"`
+	ID               int64      `json:"id"`
+	CampaignID       int64      `json:"campaign_id"`
+	Position         int        `json:"position"`
+	Target           string     `json:"target"`
+	ScopeKind        string     `json:"scope_kind,omitempty"`
+	ScopeValue       string     `json:"scope_value,omitempty"`
+	State            string     `json:"state"`
+	TaskID           *int64     `json:"task_id,omitempty"`
+	AccountingTaskID *int64     `json:"accounting_task_id,omitempty"`
+	AdmissionPending bool       `json:"admission_pending,omitempty"`
+	PausePending     bool       `json:"pause_pending,omitempty"`
+	Error            string     `json:"error,omitempty"`
+	StartedAt        *time.Time `json:"started_at,omitempty"`
+	CreatedAt        time.Time  `json:"created_at"`
+	UpdatedAt        time.Time  `json:"updated_at"`
+}
+
+// SpendTaskID is the task id whose llm_usage counts toward this target:
+// the live task, or the retained accounting id after the task is deleted.
+func (t CampaignTarget) SpendTaskID() (int64, bool) {
+	if t.TaskID != nil {
+		return *t.TaskID, true
+	}
+	if t.AccountingTaskID != nil {
+		return *t.AccountingTaskID, true
+	}
+	return 0, false
 }
 
 var ErrCampaignNotFound = errors.New("campaign not found")
@@ -82,12 +102,14 @@ func scanCampaign(row interface{ Scan(...any) error }) (Campaign, error) {
 }
 
 const campaignTargetCols = `id, campaign_id, position, target, scope_kind,
-scope_value, state, task_id, error, started_at, created_at, updated_at`
+scope_value, state, task_id, accounting_task_id, admission_pending, pause_pending,
+error, started_at, created_at, updated_at`
 
 func scanCampaignTarget(row interface{ Scan(...any) error }) (CampaignTarget, error) {
 	var t CampaignTarget
 	err := row.Scan(&t.ID, &t.CampaignID, &t.Position, &t.Target, &t.ScopeKind,
-		&t.ScopeValue, &t.State, &t.TaskID, &t.Error, &t.StartedAt,
+		&t.ScopeValue, &t.State, &t.TaskID, &t.AccountingTaskID,
+		&t.AdmissionPending, &t.PausePending, &t.Error, &t.StartedAt,
 		&t.CreatedAt, &t.UpdatedAt)
 	return t, err
 }
@@ -119,7 +141,7 @@ func (d *DB) CreateCampaign(c Campaign, targets []CampaignTarget) (*Campaign, []
 INSERT INTO campaigns(name, description, goal, template_id, category_id,
     llm_profile_ids, intercept_rules, timeout_seconds, target_gate, turbo, stagger_seconds,
     max_concurrent, per_target_budget_micros, campaign_budget_micros, status)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'draft')
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'draft')
 RETURNING `+campaignCols,
 		c.Name, c.Description, c.Goal, c.TemplateID, c.CategoryID, profilesJSON, rulesJSON,
 		c.TimeoutSeconds, c.TargetGate, c.Turbo, c.StaggerSeconds,
@@ -253,16 +275,73 @@ func (d *DB) SetCampaignTargetState(targetID int64, state, errText string) error
 
 // AttachCampaignTargetTask records the task created for a target and marks
 // it running. It only applies while the target is still pending/paused, so
-// a cancel racing admission cannot resurrect a cancelled target.
+// a cancel racing admission cannot resurrect a cancelled target. The
+// accounting id and the admission-pending marker are recorded with it: the
+// task is created paused and stays non-runnable until scope seeding and
+// launch finish and the marker is cleared.
 func (d *DB) AttachCampaignTargetTask(targetID, taskID int64) (bool, error) {
 	res, err := d.Exec(`UPDATE campaign_targets
-SET task_id=$2, state='running', error='', started_at=COALESCE(started_at, now())
+SET task_id=$2, accounting_task_id=$2, admission_pending=true,
+    state='running', error='', started_at=COALESCE(started_at, now())
 WHERE id=$1 AND state IN ('pending','paused')`, targetID, taskID)
 	if err != nil {
 		return false, err
 	}
 	n, err := res.RowsAffected()
 	return n > 0, err
+}
+
+// ErrCampaignTargetNotAdmissible reports that a campaign target was no
+// longer pending/paused when its task creation tried to attach to it; the
+// creation transaction is rolled back, so no orphan task remains.
+var ErrCampaignTargetNotAdmissible = errors.New("campaign target is no longer admissible")
+
+// SetCampaignTargetAdmissionPending clears (or sets) the admission marker
+// once scope seeding and launch have finished, or the target is parked.
+func (d *DB) SetCampaignTargetAdmissionPending(targetID int64, pending bool) error {
+	_, err := d.Exec(`UPDATE campaign_targets SET admission_pending=$2 WHERE id=$1`, targetID, pending)
+	return err
+}
+
+// SetCampaignTargetPausePending records (or clears) an unfinished campaign
+// pause so the scheduler retries it even after the campaign itself has
+// left the running state.
+func (d *DB) SetCampaignTargetPausePending(targetID int64, pending bool) error {
+	_, err := d.Exec(`UPDATE campaign_targets SET pause_pending=$2 WHERE id=$1`, targetID, pending)
+	return err
+}
+
+// CampaignTargetAdmissionPending reports whether taskID is a campaign task
+// whose admission (scope seeding + launch) has not finished. Such a task
+// was created paused and must not be resumed individually before its exact
+// scope is seeded.
+func (d *DB) CampaignTargetAdmissionPending(taskID int64) (bool, error) {
+	var pending bool
+	err := d.QueryRow(`SELECT EXISTS(
+SELECT 1 FROM campaign_targets WHERE task_id=$1 AND admission_pending)`, taskID).Scan(&pending)
+	return pending, err
+}
+
+// ListCampaignsWithPendingPauses returns campaigns (any status) that still
+// have a target whose campaign pause failed and must be retried.
+func (d *DB) ListCampaignsWithPendingPauses() ([]Campaign, error) {
+	rows, err := d.Query(`SELECT ` + campaignCols + ` FROM campaigns c
+WHERE EXISTS (SELECT 1 FROM campaign_targets t
+              WHERE t.campaign_id=c.id AND t.pause_pending)
+ORDER BY c.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Campaign{}
+	for rows.Next() {
+		c, err := scanCampaign(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
 }
 
 // CampaignFindingsByTask counts findings per task id for the aggregate view.

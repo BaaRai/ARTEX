@@ -203,6 +203,19 @@ type TaskCreateOptions struct {
 	Turbo          bool
 	TurboChangedBy string
 	TurboClientIP  string
+	// StartPaused creates the task durably paused (paused=true,
+	// paused_at=now()): it cannot run — including after a restart, which
+	// restores persisted paused state — until admission explicitly lifts
+	// the pause. Campaign admission uses it as the hold while the exact
+	// per-target scope is seeded.
+	StartPaused bool
+	// CampaignTargetID, when set, attaches the new task to that campaign
+	// target in the same transaction (task_id + accounting_task_id,
+	// state=running, admission_pending=true). If the target is no longer
+	// pending/paused the whole creation rolls back with
+	// ErrCampaignTargetNotAdmissible, so a crash or race can never leave
+	// an unattached campaign task behind.
+	CampaignTargetID int64
 	// CompanyScopeByAgent marks CompanyIDs supplied by an LLM orchestration tool
 	// (spawn_task) rather than an authenticated operator. The link is inserted
 	// approved_by_operator=false (coverage-only), except for a company whose
@@ -326,12 +339,27 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		t.TargetGate = hasScope
 	}
 	if err := tx.QueryRow(`
-INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out, task_mode, coverage_profile, coverage_risk_classes, turbo)
-VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
-RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, quietMode, coverageEnabled, rotate, t.TargetGate, targetGateOptOut, taskMode, coverageProfile, string(riskClassesJSON), opts.Turbo).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
+INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out, task_mode, coverage_profile, coverage_risk_classes, turbo, paused, paused_at)
+VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,CASE WHEN $18 THEN now() END)
+RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, quietMode, coverageEnabled, rotate, t.TargetGate, targetGateOptOut, taskMode, coverageProfile, string(riskClassesJSON), opts.Turbo, opts.StartPaused).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
 		return nil, err
 	}
 	t.Turbo = opts.Turbo
+	if opts.CampaignTargetID > 0 {
+		res, err := tx.Exec(`UPDATE campaign_targets
+SET task_id=$2, accounting_task_id=$2, admission_pending=true,
+    state='running', error='', started_at=COALESCE(started_at, now())
+WHERE id=$1 AND state IN ('pending','paused')`, opts.CampaignTargetID, t.ID)
+		if err != nil {
+			return nil, err
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			if err != nil {
+				return nil, err
+			}
+			return nil, ErrCampaignTargetNotAdmissible
+		}
+	}
 	if t.Turbo {
 		// A task created in Turbo mode records who asked for it, like a switch
 		// made later through the API.

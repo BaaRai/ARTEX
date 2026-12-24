@@ -724,6 +724,13 @@ CREATE TABLE IF NOT EXISTS campaign_targets (
     scope_value  TEXT NOT NULL DEFAULT '',
     state        TEXT NOT NULL DEFAULT 'pending',
     task_id      BIGINT REFERENCES tasks(id) ON DELETE SET NULL,
+    -- Retained without a foreign key: deleting the task must not erase its
+    -- llm_usage spend from campaign budgets/rollup (the ledger is kept).
+    accounting_task_id BIGINT,
+    -- Task created paused, scope seeding/launch unfinished (non-runnable).
+    admission_pending BOOLEAN NOT NULL DEFAULT false,
+    -- A campaign pause of this target's task failed and must be retried.
+    pause_pending BOOLEAN NOT NULL DEFAULT false,
     error        TEXT NOT NULL DEFAULT '',
     started_at   TIMESTAMPTZ,
     created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -734,6 +741,13 @@ CREATE INDEX IF NOT EXISTS idx_campaign_targets_task ON campaign_targets(task_id
 DROP TRIGGER IF EXISTS trg_campaign_targets_upd ON campaign_targets;
 CREATE TRIGGER trg_campaign_targets_upd BEFORE UPDATE ON campaign_targets
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+-- Backfill for databases that created campaign_targets from an earlier
+-- draft of this change (schema.sql runs on every startup).
+ALTER TABLE campaign_targets ADD COLUMN IF NOT EXISTS accounting_task_id BIGINT;
+ALTER TABLE campaign_targets ADD COLUMN IF NOT EXISTS admission_pending BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE campaign_targets ADD COLUMN IF NOT EXISTS pause_pending BOOLEAN NOT NULL DEFAULT false;
+UPDATE campaign_targets SET accounting_task_id=task_id
+    WHERE accounting_task_id IS NULL AND task_id IS NOT NULL;
 
 -- Direct, read-only task context inheritance. Relations are intentionally not
 -- recursive: a task sees only the source tasks explicitly chosen at creation.
