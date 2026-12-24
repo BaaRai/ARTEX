@@ -296,6 +296,12 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	for _, o := range opts {
 		o(s)
 	}
+	// Not left to the scrub below: the scheduler and chat bridges start before it,
+	// and they can run a CLI turn or spawn a child that inherits the token.
+	agent.KeepClaudeOAuthToken()
+	if s.scrubSecrets {
+		_ = os.Unsetenv("CLAUDE_CODE_OAUTH_TOKEN")
+	}
 	if s.sharedBrowserOn && s.sharedBrowserHeaded && strings.TrimSpace(os.Getenv("DISPLAY")) == "" {
 		log.Fatalf("[browser] %v", errSharedBrowserHeadedNoDisplay)
 	}
@@ -440,7 +446,6 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		log.Printf("[engine] no LLM provider configured — engine idle until set via /api/llm or env")
 	}
 	s.initTaskArchiveStore()
-	agent.KeepClaudeOAuthToken()
 	// Startup env readers have now run (NewManager for the DSN, the LLM provider
 	// and archive store for their credentials). Drop the secrets before anything
 	// below can spawn a child process:
