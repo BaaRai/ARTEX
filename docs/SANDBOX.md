@@ -308,6 +308,11 @@ replacement worker or another task's worker. Failed removal returns an error and
 keeps the worker tracked for retry. Deleting a task removes its worker before its
 proxy and network, including when no application processes remain in the worker.
 
+When Docker has no free address range for a new task network, the Docker runner
+removes the networks of its tasks that no container, running or stopped, is
+attached to and tries once more. The task's next command creates its network
+again.
+
 Run the unit and simulated Engine tests with `go test -race ./sandbox`. On a
 dedicated Docker host with the sandbox images built, enable the detached-child
 cleanup test with:

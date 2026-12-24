@@ -40,7 +40,7 @@ func (e *Engine) budgetFor(taskID string) (*agent.BudgetLedger, error) {
 			envIntent = agent.MinBudget(envIntent, presetIntent)
 		}
 	}
-	created := agent.NewBudgetLedger(envTask, envIntent)
+  created := agent.NewBudgetLedgerWithCacheFactor(envTask, envIntent, agent.BudgetCacheFactorFromEnv())
 	if err := e.seedBudget(taskID, created); err != nil {
 		// Leave the cache empty so a later successful read can restore the total.
 		log.Printf("[budget] task %s: %v", taskID, err)
@@ -72,9 +72,9 @@ func (e *Engine) seedBudget(taskID string, ledger *agent.BudgetLedger) error {
 	var tokens, turns, costMicros int64
 	var err error
 	if ledger.HasCostBudget() {
-		tokens, turns, costMicros, err = e.m.pg.TaskLLMSpendWithCost(taskID)
+		tokens, turns, costMicros, err = e.m.pg.TaskLLMSpendWithCostAndCacheFactor(taskID, ledger.CacheFactor())
 	} else {
-		tokens, turns, err = e.m.pg.TaskLLMSpend(taskID)
+		tokens, turns, err = e.m.pg.TaskLLMSpendWithCacheFactor(taskID, ledger.CacheFactor())
 	}
 	if err != nil {
 		return fmt.Errorf("cannot restore spend from llm_usage: %w", err)

@@ -561,7 +561,10 @@ func (s *Server) runCommandTool(ctx context.Context, key string, execRaw json.Ra
 	}
 	// Reuse the low-level run Bash also uses (via the Bash CoreTool.Call): it
 	// automatically inherits the safety floor/timeout/proxy env/output overflow. The tool is a peer of Bash sharing that low level, not routed through the Bash tool for the model to call.
-	bashIn, _ := json.Marshal(map[string]any{"command": cmd})
+	bashIn := commandToolBashInput(cmd, spec.TimeoutMs)
+	// Keep the actor's mutation lease fresh: the command can outlast its TTL. It
+	// starts before the timeout below, so it also covers the cleanup after it.
+	defer intercept.StartStatefulHeartbeat(ctx)()
 	if spec.TimeoutMs > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, timeoutOr(spec.TimeoutMs, 120000))
@@ -594,6 +597,18 @@ func (s *Server) runCommandTool(ctx context.Context, key string, execRaw json.Ra
 		intercept.RecordStatefulReadOnly(ctx, key, nil, cmd, "")
 	}
 	return res, err
+}
+
+// commandToolBashInput is the Bash input a command tool runs on the host. Bash
+// applies its own 120s default when timeout_ms is absent, which would cut a
+// longer tool timeout short.
+func commandToolBashInput(cmd string, timeoutMs int) json.RawMessage {
+	args := map[string]any{"command": cmd}
+	if timeoutMs > 0 {
+		args["timeout_ms"] = timeoutMs
+	}
+	in, _ := json.Marshal(args)
+	return in
 }
 
 // ---------- script (Python only): temp file + stdin JSON + env ----------

@@ -653,6 +653,7 @@
   "Custom · {kind}": "Personalizado · {kind}",
   "Custom <b>script</b> tools run Python with it. Auto-detected at startup (python3 first); you can enter an absolute path to a venv / specific version here; leave empty to auto-detect at runtime.": "Las herramientas <b>script</b> personalizadas ejecutan Python con él. Se detecta automáticamente al iniciar (python3 primero); puedes introducir aquí una ruta absoluta a un venv / versión específica; déjalo vacío para detectarlo automáticamente en tiempo de ejecución.",
   "Custom headers": "Encabezados personalizados",
+  "Custom headers line {line} must use KEY=VALUE with a valid header name": "En la línea {line} de los encabezados personalizados, usa KEY=VALUE con un nombre de encabezado válido",
   "Extra arguments must be a JSON object": "Los argumentos adicionales deben ser un objeto JSON",
   "Extra arguments (JSON)": "Argumentos adicionales (JSON)",
   "Merged into each Responses API request.": "Se combina en cada solicitud de la API Responses.",

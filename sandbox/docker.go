@@ -212,6 +212,9 @@ type DockerBackend struct {
 	inventoryReady bool // protected by mu
 	runtimeChecked bool
 	runtimeGVisor  bool
+	// reclaiming holds one token while reclaimTaskNetworks runs: a mutex whose
+	// wait ends with the caller's context. A caller may hold its task's cleanupMu.
+	reclaiming chan struct{}
 	// hostRootMu guards cfg.HostWorkspaceRoot, cfg.HostAuditRoot and
 	// cfg.HostKeysRoot: tasks are set up concurrently and each setup may
 	// record a host root discovered from the runner's own mounts.
@@ -294,6 +297,8 @@ func NewDockerBackend(cfg DockerConfig) *DockerBackend {
 		cfg:   cfg,
 		http:  &http.Client{Transport: tr},
 		tasks: map[string]*taskContainers{},
+
+		reclaiming: make(chan struct{}, 1),
 	}
 }
 
@@ -641,19 +646,40 @@ func (b *DockerBackend) ensureNetwork(ctx context.Context, name string, internal
 	if internal && taskID != "" && !b.isPodman(ctx) {
 		payload["Options"] = map[string]string{bridgeIPv4Mode: "isolated", bridgeIPv6Mode: "isolated", bridgeInhibitIPv4: "true"}
 	}
-	cresp, err := b.dockerDo(ctx, http.MethodPost, "/networks/create", payload)
-	if err != nil {
-		return err
+	created, err := b.createNetwork(ctx, name, payload)
+	if errors.Is(err, errAddressPoolsFull) {
+		// Task networks nothing uses may hold the ranges: free them, try once more.
+		n, rerr := b.reclaimTaskNetworks(ctx)
+		log.Printf("[runner] no address range left for network %s: removed %d unused task network(s), trying once more", name, n)
+		if rerr != nil {
+			log.Printf("[runner] reclaim task networks: %v", rerr)
+		}
+		created, err = b.createNetwork(ctx, name, payload)
 	}
-	defer cresp.Body.Close()
-	if cresp.StatusCode == http.StatusConflict {
+	if err == nil && !created {
 		return b.checkNetwork(ctx, name, internal, taskID)
 	}
-	if cresp.StatusCode >= 300 {
-		raw, _ := io.ReadAll(io.LimitReader(cresp.Body, 4096))
-		return fmt.Errorf("create network %s: HTTP %d: %s", name, cresp.StatusCode, string(raw))
+	return err
+}
+
+// createNetwork reports false without an error when the name is already taken.
+func (b *DockerBackend) createNetwork(ctx context.Context, name string, payload map[string]any) (bool, error) {
+	resp, err := b.dockerDo(ctx, http.MethodPost, "/networks/create", payload)
+	if err != nil {
+		return false, err
 	}
-	return nil
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusConflict {
+		return false, nil
+	}
+	if resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if addressPoolsFull(string(raw)) {
+			return false, fmt.Errorf("create network %s: %w: HTTP %d: %s", name, errAddressPoolsFull, resp.StatusCode, string(raw))
+		}
+		return false, fmt.Errorf("create network %s: HTTP %d: %s", name, resp.StatusCode, string(raw))
+	}
+	return true, nil
 }
 
 // proxyNeverList is the ARTEX_NEVER_CIDRS of a task's proxy: neverCIDRs, the
