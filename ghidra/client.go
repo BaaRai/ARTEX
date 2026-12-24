@@ -69,7 +69,7 @@ func parseBaseURL(raw string) (*url.URL, error) {
 	if scheme != "http" && scheme != "https" {
 		return nil, fmt.Errorf("ghidra URL scheme %q is not allowed (only http and https)", u.Scheme)
 	}
-	if u.Host == "" {
+	if u.Hostname() == "" {
 		return nil, errors.New("ghidra URL must include a host")
 	}
 	if u.User != nil {
@@ -78,11 +78,27 @@ func parseBaseURL(raw string) (*url.URL, error) {
 	return u, nil
 }
 
+func effectivePort(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http":
+		return "80"
+	case "https":
+		return "443"
+	default:
+		return ""
+	}
+}
+
 func sameOriginURL(a, b *url.URL) bool {
 	if a == nil || b == nil {
 		return false
 	}
-	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Host, b.Host)
+	return strings.EqualFold(a.Scheme, b.Scheme) &&
+		strings.EqualFold(a.Hostname(), b.Hostname()) &&
+		effectivePort(a) == effectivePort(b)
 }
 
 // New builds a client for baseURL. An empty baseURL yields a disabled client
