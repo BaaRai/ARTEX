@@ -228,7 +228,18 @@ export default function FindingsPage() {
   const retestFinding = retest.finding;
 
   const queryClient = useQueryClient();
-  const filterQuery = { severity, status, reportState, verificationStatus, vulnclass, query, sort, company, task, archived };
+  const filterQuery = {
+    severity,
+    status,
+    reportState,
+    verificationStatus,
+    vulnclass,
+    query,
+    sort,
+    company,
+    task,
+    archived,
+  };
   const filterFingerprint = JSON.stringify(filterQuery);
   const activeFilterFingerprint = React.useRef(filterFingerprint);
   activeFilterFingerprint.current = filterFingerprint;
