@@ -216,7 +216,7 @@ if [ "$GO_ONLY" -eq 0 ] && [ "$WEB_ONLY" -eq 0 ]; then
       scripts/test-extract-changelog-section.sh .github/scripts/bot.sh \
       scripts/test-bot-context.sh scripts/test-bot-mention.sh \
       scripts/test-docker-sock.sh scripts/test-verify.sh \
-      scripts/test-build-packaging.sh scripts/test-runner-token.sh
+      scripts/test-build-packaging.sh scripts/test-runner-token.sh tests/docker/runtime-hardening.sh
   else
     printf 'note: shellcheck is not installed; skipping the shellcheck step\n'
   fi
