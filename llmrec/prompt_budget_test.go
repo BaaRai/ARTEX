@@ -163,16 +163,54 @@ func TestMaybeWarnPromptBudgetDisabledAndUnsetWindow(t *testing.T) {
 func TestMarkBudgetWarnedBounded(t *testing.T) {
 	r := &Recorder{}
 	for i := 0; i < promptBudgetSeenCap+10; i++ {
-		if !r.markBudgetWarned(string(rune(i)) + "-session") {
+		if !r.markBudgetWarned(string(rune(i))+"-session", false) {
 			t.Fatalf("key %d reported as already seen", i)
 		}
 	}
-	if len(r.budgetSeen) > promptBudgetSeenCap || len(r.budgetOrder) > promptBudgetSeenCap {
+	if len(r.budget.seen) > promptBudgetSeenCap || len(r.budget.workerOrder) > promptBudgetSeenCap {
 		t.Fatalf("dedup set unbounded: seen=%d order=%d cap=%d",
-			len(r.budgetSeen), len(r.budgetOrder), promptBudgetSeenCap)
+			len(r.budget.seen), len(r.budget.workerOrder), promptBudgetSeenCap)
 	}
-	if r.markBudgetWarned(string(rune(promptBudgetSeenCap+9)) + "-session") {
+	if r.markBudgetWarned(string(rune(promptBudgetSeenCap+9))+"-session", false) {
 		t.Fatal("most recent key should still be deduped")
+	}
+}
+
+// A planner session is reused for every round of its task and each round
+// passes the first-turn test, so worker sessions accumulating past the cap
+// must not evict the planner key and let it warn again.
+func TestPlannerBudgetKeySurvivesWorkerEviction(t *testing.T) {
+	r := &Recorder{}
+	plannerKey := "exp7-planner|7|planner"
+	if !r.markBudgetWarned(plannerKey, true) {
+		t.Fatal("first planner key reported as already seen")
+	}
+	for i := 0; i < promptBudgetSeenCap+10; i++ {
+		r.markBudgetWarned(string(rune(i))+"-worker-session", false)
+	}
+	if r.markBudgetWarned(plannerKey, true) {
+		t.Fatal("planner key evicted by worker keys: it would warn again")
+	}
+	if len(r.budget.seen) > 2*promptBudgetSeenCap {
+		t.Fatalf("dedup set unbounded: seen=%d cap per role=%d", len(r.budget.seen), promptBudgetSeenCap)
+	}
+}
+
+// A profile edit rebuilds the provider and its Recorder; Recorders sharing
+// one PromptBudgetDedup must not warn twice for the same session.
+func TestPromptBudgetWarnOnceAcrossRecorderReplacement(t *testing.T) {
+	buf := captureBudgetLog(t)
+	shared := NewPromptBudgetDedup()
+	before := (&Recorder{model: "local-9b", prof: "local"}).WithContextWindowK(64).WithPromptBudgetDedup(shared)
+	before.maybeWarnPromptBudget(firstTurnCall("planner", "exp7-planner", 21_800))
+	if !strings.Contains(buf.String(), "[prompt-budget]") {
+		t.Fatalf("expected first warning, got %q", buf.String())
+	}
+	buf.Reset()
+	after := (&Recorder{model: "local-9b", prof: "local"}).WithContextWindowK(64).WithPromptBudgetDedup(shared)
+	after.maybeWarnPromptBudget(firstTurnCall("planner", "exp7-planner", 21_800))
+	if buf.Len() != 0 {
+		t.Fatalf("warning repeated after Recorder replacement: %q", buf.String())
 	}
 }
 

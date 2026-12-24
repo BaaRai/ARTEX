@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"sync"
 )
 
 // First-turn prompt-budget warning (#2078).
@@ -42,8 +43,11 @@ const PromptBudgetWarnEnv = "ARTEX_PROMPT_BUDGET_WARN"
 // first-turn prompt may use before the warning fires.
 const promptBudgetWarnFraction = 0.25
 
-// promptBudgetSeenCap bounds the dedup set of sessions already warned about,
-// so a long-lived Recorder does not grow without limit.
+// promptBudgetSeenCap bounds each role's dedup set of sessions already warned
+// about, so a long-lived server does not grow without limit. Planner and
+// worker keys are capped separately: a planner session is reused for every
+// round of its task (each round is a first turn again), so worker sessions
+// must not be able to evict its key and make it warn again.
 const promptBudgetSeenCap = 1024
 
 // PromptBudget is the first-turn prompt-size estimate for one call.
@@ -102,6 +106,33 @@ func (r *Recorder) WithContextWindowK(k int) *Recorder {
 	return r
 }
 
+// PromptBudgetDedup is the warn-once record for prompt-budget warnings. It is
+// deliberately separate from Recorder: a profile edit rebuilds the provider
+// (and its Recorder), and the record must outlive that replacement or the
+// same session warns again. The server owns one instance and hands it to
+// every Recorder it builds; a Recorder without one gets its own.
+type PromptBudgetDedup struct {
+	mu           sync.Mutex
+	seen         map[string]struct{}
+	workerOrder  []string // FIFO eviction order for worker keys
+	plannerOrder []string // FIFO eviction order for planner keys
+}
+
+// NewPromptBudgetDedup returns an empty warn-once record.
+func NewPromptBudgetDedup() *PromptBudgetDedup {
+	return &PromptBudgetDedup{seen: make(map[string]struct{})}
+}
+
+// WithPromptBudgetDedup shares d as the warn-once record for this Recorder,
+// so warnings stay deduplicated across Recorder replacements. Set it at
+// construction, like WithFormat. It returns r.
+func (r *Recorder) WithPromptBudgetDedup(d *PromptBudgetDedup) *Recorder {
+	if d != nil {
+		r.budget = d
+	}
+	return r
+}
+
 // maybeWarnPromptBudget logs the first-turn prompt-budget warning for a call
 // that is about to go out. A first turn is a worker/planner call whose
 // history holds no assistant message yet. Each session warns at most once,
@@ -120,7 +151,7 @@ func (r *Recorder) maybeWarnPromptBudget(c *recordedCall) {
 	if !b.Warn {
 		return
 	}
-	if !r.markBudgetWarned(c.session + "|" + c.taskID + "|" + c.worker) {
+	if !r.markBudgetWarned(c.session+"|"+c.taskID+"|"+c.worker, c.worker == "planner") {
 		return
 	}
 	slog.Warn("[prompt-budget] first-turn prompt estimate exceeds a quarter of the configured context window; on a self-hosted model prompt evaluation alone may outlast the agent run budget (see docs/local-models.md)",
@@ -139,21 +170,35 @@ func (r *Recorder) maybeWarnPromptBudget(c *recordedCall) {
 }
 
 // markBudgetWarned records key in the bounded dedup set and reports whether
-// it was new. The oldest keys are evicted past promptBudgetSeenCap.
-func (r *Recorder) markBudgetWarned(key string) bool {
-	r.budgetMu.Lock()
-	defer r.budgetMu.Unlock()
-	if r.budgetSeen == nil {
-		r.budgetSeen = make(map[string]struct{})
+// it was new. Eviction is per role (see promptBudgetSeenCap): worker keys
+// evict only worker keys, planner keys only planner keys.
+func (r *Recorder) markBudgetWarned(key string, planner bool) bool {
+	r.budgetOnce.Do(func() {
+		if r.budget == nil {
+			r.budget = NewPromptBudgetDedup()
+		}
+	})
+	return r.budget.mark(key, planner)
+}
+
+func (d *PromptBudgetDedup) mark(key string, planner bool) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.seen == nil {
+		d.seen = make(map[string]struct{})
 	}
-	if _, ok := r.budgetSeen[key]; ok {
+	if _, ok := d.seen[key]; ok {
 		return false
 	}
-	r.budgetSeen[key] = struct{}{}
-	r.budgetOrder = append(r.budgetOrder, key)
-	for len(r.budgetOrder) > promptBudgetSeenCap {
-		delete(r.budgetSeen, r.budgetOrder[0])
-		r.budgetOrder = r.budgetOrder[1:]
+	d.seen[key] = struct{}{}
+	order := &d.workerOrder
+	if planner {
+		order = &d.plannerOrder
+	}
+	*order = append(*order, key)
+	for len(*order) > promptBudgetSeenCap {
+		delete(d.seen, (*order)[0])
+		*order = (*order)[1:]
 	}
 	return true
 }

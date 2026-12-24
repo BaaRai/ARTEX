@@ -122,11 +122,10 @@ type Recorder struct {
 	// (0 = unset) for the first-turn prompt-budget warning; see
 	// WithContextWindowK and prompt_budget.go.
 	contextWindowK int
-	// budgetSeen/budgetOrder dedup prompt-budget warnings per session,
-	// bounded by promptBudgetSeenCap.
-	budgetMu    sync.Mutex
-	budgetSeen  map[string]struct{}
-	budgetOrder []string
+	// budget is the prompt-budget warn-once record; see PromptBudgetDedup.
+	// budgetOnce lazily gives a Recorder built without one its own record.
+	budget     *PromptBudgetDedup
+	budgetOnce sync.Once
 }
 
 // Wrap returns a Provider that records calls to pg when enabled() reports true.

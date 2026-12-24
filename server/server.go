@@ -198,6 +198,12 @@ type Server struct {
 	provByProfile map[int64]*provEntry
 	provCacheGen  uint64
 
+	// promptBudget is the warn-once record for llmrec prompt-budget warnings.
+	// It lives on the Server, outside the provider caches, so rebuilding a
+	// provider after a profile edit does not make a session warn again.
+	promptBudgetMu sync.Mutex
+	promptBudget   *llmrec.PromptBudgetDedup
+
 	// llmHealth is the process-wide circuit-breaker state for LLM failover (failover pool).
 	// It deliberately lives OUTSIDE the provider caches: rebuilding the chain
 	// (saving an unrelated profile, flipping a setting) must not erase what we
@@ -770,6 +776,17 @@ func maxTokensResolver(cfg agent.Config) func() int {
 	return func() int { return maxTokens }
 }
 
+// sharedPromptBudgetDedup returns the Server's warn-once record for
+// prompt-budget warnings, creating it on first use.
+func (s *Server) sharedPromptBudgetDedup() *llmrec.PromptBudgetDedup {
+	s.promptBudgetMu.Lock()
+	defer s.promptBudgetMu.Unlock()
+	if s.promptBudget == nil {
+		s.promptBudget = llmrec.NewPromptBudgetDedup()
+	}
+	return s.promptBudget
+}
+
 // applyLLM (re)builds the planner/worker/main-agent from cfg and installs them on
 // the running engine as the GLOBAL active pair. Safe to call at runtime (UI configures LLM).
 func (s *Server) applyLLM(cfg agent.Config) error {
@@ -818,7 +835,7 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 		if err != nil {
 			return err
 		}
-		prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, profName, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled).WithFormat(cfg.Format).WithContextWindowK(cfg.ContextWindowK)
+		prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, profName, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled).WithFormat(cfg.Format).WithContextWindowK(cfg.ContextWindowK).WithPromptBudgetDedup(s.sharedPromptBudgetDedup())
 		prov = bindSideProvider(prov, cfg, 0, profName)
 		direct = prov
 	}
@@ -1024,7 +1041,7 @@ func (s *Server) prepareProfileProvider(p *db.LLMProfile, cfg agent.Config) *pro
 		log.Printf("[engine] build provider for LLM profile %d failed: %v", p.ID, err)
 		return nil
 	}
-	prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, p.Name, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled).WithFormat(cfg.Format).WithContextWindowK(cfg.ContextWindowK)
+	prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, p.Name, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled).WithFormat(cfg.Format).WithContextWindowK(cfg.ContextWindowK).WithPromptBudgetDedup(s.sharedPromptBudgetDedup())
 	prov = bindSideProvider(prov, cfg, p.ID, p.Name)
 	return &provEntry{name: p.Name, prov: prov, cfg: cfg}
 }
