@@ -765,7 +765,7 @@ func runBatchProbe(ctx context.Context, in batchProbeInput) (any, error) {
 						sanitized.Headers[j].Value = traffic.RedactProbeSecret(h.Value, originals[i], redactedProbeValue)
 					}
 				}
-				preview = traffic.NewProbePage(sanitized, probe.Value, redactedProbeValue)
+				preview = traffic.NewProbePage(sanitized, probe.Value, redactedProbeValue).Redact(originals[i], redactedProbeValue)
 			}
 			row.Location = clipRunes(preview.Location, 120)
 			row.NewText = baseline.NewText(preview, batchProbeNewText)

@@ -300,3 +300,24 @@ func TestProbePageBoundsCumulativeJSONPathStorage(t *testing.T) {
 		t.Error("unusable baseline must be marked Unusable and not Stable")
 	}
 }
+
+func TestProbePageRedactsDecodedEscapedSecret(t *testing.T) {
+	secret := "TOPSECRET-9988"
+	// JSON Unicode-escaped secret bypasses raw-body redaction until JSON decoding.
+	jsonAns := probeAnswer(200, `{"credential":"\u0054OPSECRET-9988"}`)
+	jsonAns.Headers = []HARHeader{{Name: "Location", Value: "https://a.test/?tok=" + secret}}
+	base := NewProbeBaseline(NewProbePage(probeAnswer(200, `{"ok":true}`), "", ""), NewProbePage(probeAnswer(200, `{"ok":true}`), "", ""))
+	p := NewProbePage(jsonAns, "probe", "<redacted>").Redact(secret, "<redacted>")
+	if strings.Contains(p.Location, secret) {
+		t.Fatalf("Location leaked secret: %q", p.Location)
+	}
+	if nt := base.NewText(p, 200); strings.Contains(nt, secret) || !strings.Contains(nt, "<redacted>") {
+		t.Fatalf("JSON decoded preview leaked or missed redaction: %q", nt)
+	}
+	// HTML entity-escaped secret decoded by tokenizer must also be redacted.
+	htmlAns := probeAnswer(200, `<p>&#84;OPSECRET-9988</p>`)
+	hp := NewProbePage(htmlAns, "probe", "<redacted>").Redact(secret, "<redacted>")
+	if nt := base.NewText(hp, 200); strings.Contains(nt, secret) || !strings.Contains(nt, "<redacted>") {
+		t.Fatalf("HTML decoded preview leaked or missed redaction: %q", nt)
+	}
+}

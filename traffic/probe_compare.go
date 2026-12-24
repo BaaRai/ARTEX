@@ -269,6 +269,34 @@ type ProbePage struct {
 	order    []string
 }
 
+// Redact returns a copy of p with any decoded occurrence of secret replaced by
+// mask across Location and extracted words, so JSON/HTML-escaped credentials
+// decoded during page extraction never leak into public previews.
+func (p ProbePage) Redact(secret, mask string) ProbePage {
+	if secret == "" || mask == "" {
+		return p
+	}
+	out := ProbePage{
+		Status:   p.Status,
+		Location: RedactProbeSecret(p.Location, secret, mask),
+		Unusable: p.Unusable,
+	}
+	if p.words != nil {
+		out.words = make(map[string]bool, len(p.words))
+	}
+	for _, w := range p.order {
+		rw := RedactProbeSecret(w, secret, mask)
+		if rw != "" && !out.words[rw] {
+			if out.words == nil {
+				out.words = map[string]bool{}
+			}
+			out.words[rw] = true
+			out.order = append(out.order, rw)
+		}
+	}
+	return out
+}
+
 // NewProbePage reads an answer. Wherever the answer repeats the value that was
 // sent, the original value is put back, so a page that only echoes its input
 // reads like the page for the original value.
