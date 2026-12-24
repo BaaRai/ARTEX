@@ -204,7 +204,7 @@ func TestDashboardCountsStayConstantDuringArchiveTransitions(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = conn.Close() })
 			for _, r := range readers {
-				go func() { count, err := r.read(&DB{conn}); results <- result{r.name, r.want, count, err} }()
+				go func() { count, err := r.read(&DB{DB: conn}); results <- result{r.name, r.want, count, err} }()
 			}
 			deadline := time.Now().Add(5 * time.Second)
 			for {

@@ -120,6 +120,7 @@ func (s *grepSearch) notices() (string, bool) {
 	add(p.skippedBinary > 0, "skipped %d binary", p.skippedBinary)
 	add(p.skippedLarge > 0, "skipped %d file(s) larger than %d MiB", p.skippedLarge, s.limits.MaxFileSize>>20)
 	add(p.skippedMultiline > 0, "skipped %d file(s) larger than %d KiB for multiline search", p.skippedMultiline, s.limits.MaxMultilineFileSize>>10)
+	add(s.filter.tooLong > 0, "skipped %d path(s) longer than %d bytes", s.filter.tooLong, globMaxPathLen)
 	return strings.Join(notes, "; "), canPage
 }
 
@@ -168,9 +169,14 @@ func (s *grepSearch) result() string {
 			return strings.ToValidUTF8(footer[:min(limit, len(footer))], "")
 		}
 		if c.bytes+len(footer) <= limit {
-			// An offset has no snapshot. Never displace a complete path for this hint.
-			if canPage && s.in.OutputMode == "files_with_matches" && (more > 0 || c.offset > 0) {
-				hint := "... [Newest first, restart at 0 if files or timestamps change] ...\n"
+			// An offset counts qualifying rows, which can change across versions.
+			// Never displace a result to show this hint.
+			files := s.in.OutputMode == "files_with_matches"
+			if canPage && (more > 0 || (files && c.offset > 0)) {
+				hint := "... [After a version change, restart at 0] ...\n"
+				if files {
+					hint = "... [Newest first, restart at 0 if files, timestamps or version change] ...\n"
+				}
 				if footer != "" && !strings.HasSuffix(footer, "\n") {
 					hint = "\n" + hint
 				}

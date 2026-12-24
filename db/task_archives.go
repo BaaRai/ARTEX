@@ -427,6 +427,48 @@ func (d *DB) AppendTaskArchiveWarning(id int64, warning string) error {
 	return err
 }
 
+// TaskArchiveIDForTask returns the current archive row id for a task, or 0 when
+// the task has none. A re-archive replaces the row in place, so an id that is
+// not the one a staging journal names means a newer archive owns the task.
+func (d *DB) TaskArchiveIDForTask(taskID int64) (int64, error) {
+	var id int64
+	err := d.QueryRow(`SELECT id FROM task_archives WHERE task_id=$1`, taskID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return id, nil
+}
+
+// TaskArchiveOutcome is the durable state used to resolve a lost reply after
+// an archive worker changes metadata and before it removes either file copy.
+type TaskArchiveOutcome struct {
+	TaskID                int64
+	State, Path, Checksum string
+	Live, Archived        bool
+}
+
+// ReadTaskArchiveOutcome waits for an in-flight mutation of the archive/task
+// rows. A plain snapshot could see the old state while COMMIT is still running.
+// A nil outcome means the archive row is gone.
+func (d *DB) ReadTaskArchiveOutcome(ctx context.Context, id int64) (*TaskArchiveOutcome, error) {
+	var out TaskArchiveOutcome
+	err := d.QueryRowContext(ctx, `SELECT task.id, archive.state, archive.archive_path, archive.sha256,
+        task.deleted_at IS NULL AND task.archived_at IS NULL, task.archived_at IS NOT NULL
+        FROM task_archives archive JOIN tasks task ON task.id=archive.task_id
+        WHERE archive.id=$1 FOR UPDATE OF archive,task`, id).
+		Scan(&out.TaskID, &out.State, &out.Path, &out.Checksum, &out.Live, &out.Archived)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 func (d *DB) IsTaskArchiveRestored(id int64) (bool, error) {
 	var restored bool
 	err := d.QueryRow(`SELECT task.deleted_at IS NULL AND task.archived_at IS NULL
