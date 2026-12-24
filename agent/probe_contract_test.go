@@ -1,0 +1,333 @@
+package agent
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// contractShop has one JSON endpoint per way of validating a body.
+func contractShop(t *testing.T) *probeShop {
+	t.Helper()
+	s := &probeShop{matrixRun: newMatrixRun(t)}
+	fail := func(w http.ResponseWriter, status int, body any) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(body)
+	}
+	detail := func(field, message string) map[string]any {
+		return map[string]any{"detail": []any{map[string]any{"loc": []any{"body", field}, "msg": message}}, "trace": contractWord() + "9"}
+	}
+	s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		s.mu.Lock()
+		s.n++
+		n := s.n
+		s.last = append(s.last, string(raw))
+		s.mu.Unlock()
+		var in map[string]any
+		_ = json.Unmarshal(raw, &in)
+		email, isText := in["email"].(string)
+		switch r.URL.Path {
+		case "/signup", "/once", "/strict", "/tired": // names the field; age is coerced, note is free
+			if _, has := in["email"]; !has {
+				fail(w, 422, detail("email", "field required"))
+				return
+			}
+			if !isText {
+				fail(w, 422, detail("email", "str type expected"))
+				return
+			}
+			if _, isObject := in["age"].(map[string]any); isObject {
+				http.Error(w, "boom", 500)
+				return
+			}
+			if role, has := in["role"]; has && role != "user" && role != "admin" {
+				fail(w, 422, detail("role", fmt.Sprintf("%v is not one of user, admin", role)))
+				return
+			}
+			if owner, has := in["owner"]; has {
+				if _, isObject := owner.(map[string]any); isObject {
+					fail(w, 422, detail("owner", "str type expected"))
+					return
+				}
+			}
+			for name := range in {
+				if r.URL.Path == "/strict" && !slices.Contains([]string{"email", "age", "note", "role", "password"}, name) {
+					fail(w, 400, map[string]any{"error": `json: unknown field "` + name + `"`})
+					return
+				}
+			}
+			if r.URL.Path == "/once" && n > 1 {
+				fail(w, 409, map[string]any{"error": email + " is taken"})
+				return
+			}
+			if r.URL.Path == "/tired" && n > 6 {
+				fail(w, 402, map[string]any{"error": "quota used up"})
+				return
+			}
+			fail(w, 201, map[string]any{"id": n * 7919, "created": "2026-01-02T03:04:05Z", "received": in})
+		case "/graphqlish": // errors with status 200
+			if !isText {
+				fail(w, 200, map[string]any{"errors": []any{r.URL.Query().Get("as") + " is required"}})
+				return
+			}
+			fail(w, 200, map[string]any{"ok": true})
+		case "/tips": // another word in every answer to an unknown name
+			if len(in) > 1 {
+				fail(w, 200, map[string]any{"ok": true, "tip": contractWord()})
+				return
+			}
+			fail(w, 200, map[string]any{"ok": true})
+		case "/leaky": // repeats the credentials in one error
+			if role, has := in["role"]; has {
+				fail(w, 400, map[string]any{"error": fmt.Sprintf("role %v: %v %v", role, in["password"], in["profile"])})
+				return
+			}
+			fail(w, 200, map[string]any{"ok": true})
+		case "/all": // lists every error, one of them always; size may be text but no object
+			errs := []any{"captcha is wrong"}
+			if !isText {
+				errs = append(errs, "email is required")
+			}
+			if _, isObject := in["size"].(map[string]any); isObject {
+				errs = append(errs, "size must be a number")
+			}
+			fail(w, 400, map[string]any{"errors": errs})
+		case "/first": // stops at the first error, always
+			fail(w, 400, map[string]any{"error": "captcha is wrong"})
+		case "/waf":
+			if strings.Contains(string(raw), "is_admin") {
+				http.Error(w, "Request blocked", 403)
+				return
+			}
+			fail(w, 200, map[string]any{"ok": true})
+		case "/random":
+			fail(w, 200+n, map[string]any{"ok": true})
+		case "/down":
+			http.Error(w, "down", 500)
+		case "/flicker": // one odd answer to a candidate
+			if _, has := in["role"]; has && n%2 == 0 {
+				fail(w, 200, map[string]any{"ok": true, "role": "changed"})
+				return
+			}
+			fail(w, 200, map[string]any{"ok": true})
+		case "/busy":
+			if n > 4 {
+				http.Error(w, "slow down", http.StatusTooManyRequests)
+				return
+			}
+			fail(w, 200, map[string]any{"ok": true})
+		}
+	}))
+	t.Cleanup(s.srv.Close)
+	return s
+}
+
+func contractRequest(s *probeShop, path, body string, extra map[string]any) map[string]any {
+	in := map[string]any{"allow_mutations": true, "request": map[string]any{
+		"method": "POST", "url": s.srv.URL + path, "body": body,
+		"headers": []any{map[string]any{"name": "Content-Type", "value": "application/json"}},
+	}}
+	for k, v := range extra {
+		in[k] = v
+	}
+	return in
+}
+
+// contractLabels reads the labels as "email=REQUIRED+TYPE_VALIDATED ...".
+func contractLabels(rows []*contractRow) string {
+	var out []string
+	for _, r := range rows {
+		out = append(out, r.Field+"="+strings.Join(r.Labels, "+"))
+	}
+	return strings.Join(out, " ")
+}
+
+func TestProbeBodyContract(t *testing.T) {
+	const body = `{"email":"bob@example.test","age":30,"note":null}`
+	for _, c := range []struct {
+		name, path, body   string
+		extra              map[string]any
+		fields, candidates string
+		changed            bool
+	}{
+		{"names its fields", "/signup", body, map[string]any{"candidates": []string{"role", "owner", "color"}},
+			"age=NOT_REQUIRED email=REQUIRED+TYPE_VALIDATED note=NOT_REQUIRED", "role=RECOGNIZED owner=RECOGNIZED color=IGNORED", false},
+		{"creates once", "/once", body, map[string]any{"candidates": []string{"role", "color"}},
+			"age=UNCLEAR email=REQUIRED+TYPE_VALIDATED note=UNCLEAR", "role=RECOGNIZED color=UNCLEAR", false},
+		{"refuses unknown names", "/strict", body, map[string]any{"candidates": []string{"password", "role", "color"}, "fields": []string{"note"}},
+			"note=NOT_REQUIRED", "password=RECOGNIZED role=RECOGNIZED color=REJECTED", false},
+		{"errors with status 200", "/graphqlish?as=E-Mail", `{"email":"a","x":1}`, nil,
+			"email=REQUIRED+TYPE_VALIDATED x=NOT_REQUIRED", "", false},
+		{"errors about something else", "/graphqlish?as=contact", `{"email":"a","x":1}`, nil,
+			"email=UNCLEAR x=NOT_REQUIRED", "", false},
+		{"stops at the first error", "/first", body, map[string]any{"candidates": []string{"role"}},
+			"age=UNCLEAR email=UNCLEAR note=UNCLEAR", "role=UNCLEAR", false},
+		{"lists every error", "/all", `{"email":"a","size":1}`, nil,
+			"email=REQUIRED+TYPE_VALIDATED size=UNCLEAR", "", false},
+		{"changes by itself", "/tips", `{"a":null}`, map[string]any{"candidates": []string{"role"}},
+			"a=NOT_REQUIRED", "role=IGNORED", false},
+		{"filter", "/waf", `{"a":"b"}`, map[string]any{"candidates": []string{"is_admin", "role"}},
+			"a=NOT_REQUIRED", "is_admin=FILTERED role=IGNORED", false},
+		{"does not repeat", "/flicker", `{"a":null}`, map[string]any{"candidates": []string{"role"}},
+			"a=NOT_REQUIRED", "role=UNCLEAR", false},
+		{"changes on the way", "/tired", body, map[string]any{"fields": []string{"email", "age"}},
+			"age=NOT_REQUIRED email=REQUIRED+TYPE_VALIDATED", "", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := contractShop(t)
+			var out contractOutput
+			text := s.call(NewToolSet(nil, "worker").probeBodyContractTool(), s.ctx, contractRequest(s, c.path, c.body, c.extra), &out)
+			if got := contractLabels(out.Fields); got != c.fields {
+				t.Errorf("fields %s\nwant   %s", got, c.fields)
+			}
+			if got := contractLabels(out.Candidates); got != c.candidates {
+				t.Errorf("candidates %s\nwant       %s", got, c.candidates)
+			}
+			if out.BaseChanged != c.changed || out.RequestsSent != len(s.values()) || len(out.NotChecked) != 0 {
+				t.Errorf("changed %v, sent %d of %d, not checked %v", out.BaseChanged, out.RequestsSent, len(s.values()), out.NotChecked)
+			}
+			for _, row := range append(out.Fields, out.Candidates...) {
+				if row.Type == "null" && len(row.Answers) != 1 {
+					t.Errorf("%s: any type can be right for null: %+v", row.Field, row.Answers)
+				}
+				for _, a := range row.Answers {
+					if a.ExchangeID == "" || a.Status == 0 {
+						t.Errorf("%s: no evidence: %+v", row.Field, a)
+					}
+				}
+			}
+			if t.Failed() {
+				t.Log(text)
+			}
+		})
+	}
+}
+
+// What an answer says is shown without the values that were sent, and a server
+// error and an accepted type stand out.
+func TestProbeBodyContractAnswers(t *testing.T) {
+	s := contractShop(t)
+	var out contractOutput
+	s.call(NewToolSet(nil, "worker").probeBodyContractTool(), s.ctx,
+		contractRequest(s, "/signup", `{"email":"bob@example.test","age":30}`, map[string]any{"candidates": []string{"role"}}), &out)
+	results := map[string]string{}
+	for _, row := range append(out.Fields, out.Candidates...) {
+		for _, a := range row.Answers {
+			results[row.Field+" "+a.Sent] = a.Result + " " + a.Said
+		}
+	}
+	for what, want := range map[string]string{
+		"age object":    "server_error",
+		"age string":    "accepted",
+		"email removed": "rejected /detail/#/msg=field required",
+		"email object":  "rejected /detail/#/msg=str type expected",
+		"role string":   "recognized /detail/#/loc/#={name}",
+	} {
+		if got := results[what]; !strings.HasPrefix(got, want) && !(what == "email removed" && strings.HasPrefix(got, "rejected /detail/#/loc/#=email")) && !(what == "email object" && strings.HasPrefix(got, "rejected /detail/#/loc/#=email")) {
+			t.Errorf("%s: %q, want %q", what, got, want)
+		}
+	}
+	seen := map[string]bool{}
+	for _, v := range s.values()[3:] {
+		if seen[v] && strings.Contains(v, "zq") {
+			t.Errorf("a value was sent twice: %s", v)
+		}
+		seen[v] = true
+	}
+}
+
+func TestProbeBodyContractNested(t *testing.T) {
+	s := contractShop(t)
+	var out contractOutput
+	s.call(NewToolSet(nil, "worker").probeBodyContractTool(), s.ctx,
+		contractRequest(s, "/waf", `{"items":[{"id":1,"name":"x"}],"keep":12345678901234567890}`, map[string]any{"object": "items.0"}), &out)
+	if got := contractLabels(out.Fields); got != "id=NOT_REQUIRED name=NOT_REQUIRED" {
+		t.Error(got)
+	}
+	for _, v := range s.values() {
+		if !strings.Contains(v, `"keep":12345678901234567890`) || !strings.Contains(v, `"items":[{`) {
+			t.Errorf("the rest of the body changed: %s", v)
+		}
+	}
+}
+
+// Everything that is refused is refused before a request is sent.
+func TestProbeBodyContractRefuses(t *testing.T) {
+	s := contractShop(t)
+	tool := NewToolSet(nil, "worker").probeBodyContractTool()
+	many := make([]string, contractMaxCandidates+1)
+	for i := range many {
+		many[i] = fmt.Sprint("c", i)
+	}
+	const body = `{"email":"a"}`
+	for name, c := range map[string]struct {
+		body  string
+		extra map[string]any
+		want  string
+	}{
+		"no mutations allowed": {body, map[string]any{"allow_mutations": false}, "allow_mutations"},
+		"too many":             {body, map[string]any{"candidates": many}, "at most 15"},
+		"a field already":      {body, map[string]any{"candidates": []string{"email"}}, "already"},
+		"twice":                {body, map[string]any{"candidates": []string{"a", "a"}}, "twice"},
+		"empty name":           {body, map[string]any{"candidates": []string{" "}}, "1 to 100"},
+		"unknown field":        {body, map[string]any{"fields": []string{"mail"}}, `no field "mail"`},
+		"no object there":      {body, map[string]any{"object": "email"}, "no object"},
+		"a list":               {`[{"a":1}]`, nil, "not an object"},
+		"not JSON":             {`a=1`, nil, "not JSON"},
+		"nothing to do":        {`{}`, nil, "no field"},
+	} {
+		if text := s.call(tool, s.ctx, contractRequest(s, "/signup", c.body, c.extra), nil); !strings.Contains(text, c.want) || len(s.values()) != 0 {
+			t.Errorf("%s: %q after %d requests", name, text, len(s.values()))
+		}
+	}
+	del := contractRequest(s, "/signup", body, nil)
+	del["request"].(map[string]any)["method"] = "DELETE"
+	if text := s.call(tool, s.ctx, del, nil); !strings.Contains(text, "DELETE") || len(s.values()) != 0 {
+		t.Error(text)
+	}
+	for path, want := range map[string]string{"/down": "status 500", "/random": "differently every time"} {
+		if text := s.call(tool, s.ctx, contractRequest(s, path, body, nil), nil); !strings.Contains(text, want) || len(s.values()) > 3 {
+			t.Errorf("%s: %q after %d requests", path, text, len(s.values()))
+		}
+	}
+}
+
+func TestProbeBodyContractStops(t *testing.T) {
+	s := contractShop(t)
+	tool := NewToolSet(nil, "worker").probeBodyContractTool()
+	var out contractOutput
+	s.call(tool, s.ctx, contractRequest(s, "/busy", `{"a":"1","b":"2","c":"3"}`, map[string]any{"candidates": []string{"role"}}), &out)
+	if out.Stopped != "rate_limit_or_bot_check" || len(s.values()) != 5 || !slices.Contains(out.NotChecked, "c: removed") || contractLabels(out.Fields) != "a=NOT_REQUIRED b=NOT_REQUIRED c=" {
+		t.Errorf("%+v after %d requests, %s", out, len(s.values()), contractLabels(out.Fields))
+	}
+	// A large body stops at the limit and says what is left.
+	fields := map[string]any{}
+	for i := range 40 {
+		fields[fmt.Sprintf("f%02d", i)] = "x"
+	}
+	raw, _ := json.Marshal(fields)
+	out = contractOutput{}
+	s.call(tool, s.ctx, contractRequest(s, "/waf", string(raw), nil), &out)
+	if out.RequestsSent != contractMaxRequests || len(s.values()) != contractMaxRequests || len(out.NotChecked) != 40*3+3-contractMaxRequests || out.BaseChanged {
+		t.Errorf("sent %d, not checked %d", out.RequestsSent, len(out.NotChecked))
+	}
+}
+
+// A credential in the body never comes back in the result, wherever it stands.
+func TestProbeBodyContractHidesSecrets(t *testing.T) {
+	s := contractShop(t)
+	var out contractOutput
+	text := s.call(NewToolSet(nil, "worker").probeBodyContractTool(), s.ctx, contractRequest(s, "/leaky",
+		`{"email":"bob@example.test","password":"Hunter-22-secret","profile":{"api_key":"k-99-abc"}}`,
+		map[string]any{"fields": []string{"email"}, "candidates": []string{"role"}}), &out)
+	if !strings.Contains(text, "<redacted>") || strings.Contains(text, "unter-") || strings.Contains(text, "k-99") || strings.Contains(text, "-secret") || contractLabels(out.Candidates) != "role=RECOGNIZED" {
+		t.Error(text)
+	}
+}

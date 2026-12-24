@@ -5756,6 +5756,7 @@ type reportStats interface {
 	CountsByType() (map[string]int, error)
 	CountsByTypeForTask(int64) (map[string]int, error)
 	CoverageLedger(int64) (*db.CoverageLedger, error)
+	CoverageResidual(int64) (*db.CoverageResidual, error)
 }
 
 func (s *Server) reportStatsStore() reportStats {
@@ -5790,10 +5791,16 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var ledger *db.CoverageLedger
+	var residual *db.CoverageResidual
 	if t.CoverageEnabled {
 		if ledger, err = stats.CoverageLedger(taskID); err != nil {
 			log.Printf("[report] task=%s coverage ledger: %v", t.ID, err)
 			writeErr(w, 500, "report unavailable: the coverage ledger lookup failed, retry")
+			return
+		}
+		if residual, err = stats.CoverageResidual(taskID); err != nil {
+			log.Printf("[report] task=%s coverage residual: %v", t.ID, err)
+			writeErr(w, 500, "report unavailable: the coverage frontier lookup failed, retry")
 			return
 		}
 	}
@@ -5820,7 +5827,7 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 	md := report.Markdown(report.Input{
 		Title: t.Description, Goal: t.Goal, GeneratedAt: time.Now(),
 		AssetCounts: counts, Findings: findings, Coverage: ledger,
-		Quality: quality,
+		Quality: quality, Residual: residual,
 	})
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 	w.WriteHeader(200)
