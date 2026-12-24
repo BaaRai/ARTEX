@@ -417,7 +417,7 @@ func (s *authMatrixSender) row(row *authMatrixRow, identities []authMatrixIdenti
 		if shown.Error != "" {
 			cell.Reasons = []string{shown.Error}
 			row.Results = append(row.Results, cell)
-			if s.stopped != "" || row.Mutation {
+			if s.stopped != "" || (row.Mutation && shown.Error != "login_held") {
 				return // a mutation without an answer may have been applied
 			}
 			continue
@@ -461,6 +461,11 @@ func (s *authMatrixSender) deliver(req wire.RawHTTPRequest, mutation bool) (traf
 	if s.stopped != "" {
 		return traffic.AccessAnswer{}, authMatrixAnswer{Error: "not_sent"}
 	}
+	releaseLogins, err := reserveWireLogins(s.ctx, s.tool, 1, req)
+	if err != nil {
+		return traffic.AccessAnswer{}, authMatrixAnswer{Error: "login_held"}
+	}
+	defer releaseLogins()
 	method := req.Method
 	if mutation && (method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions) {
 		method = http.MethodPost // for the lease: the route changes something
