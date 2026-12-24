@@ -618,6 +618,8 @@ func scopeGrantCover(grants []db.ScopeEgress, ct *checkedTarget) bool {
 			return false
 		}
 		for _, g := range grants {
+			// exact_host is an egress grant for that name. It does not replace
+			// the pin: revoking the pin must make the next call ask again.
 			if g.Kind == "domain" && (h == g.Value || strings.HasSuffix(h, "."+g.Value)) {
 				return true
 			}

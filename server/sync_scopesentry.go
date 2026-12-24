@@ -28,18 +28,50 @@ const (
 	syncDefaultPage    = 100
 )
 
-// findMCPByName returns the MCP server row with the given name, or nil.
+// findMCPByName returns the best matching MCP server row for name (case-insensitive),
+// preferring configured/enabled rows over an empty seeded placeholder, or nil.
 func (s *Server) findMCPByName(name string) (*db.MCPServer, error) {
 	all, err := s.m.pg.ListMCP()
 	if err != nil {
 		return nil, err
 	}
+	return selectMCPByName(all, name), nil
+}
+
+// selectMCPByName picks the best case-insensitive match for name from all.
+// When both a seeded empty placeholder ("ScopeSentry") and a user-created
+// variant ("scopesentry") exist, a configured and enabled row wins; ties break
+// in favor of an exact name match.
+func selectMCPByName(all []*db.MCPServer, name string) *db.MCPServer {
+	target := strings.TrimSpace(name)
+	if target == "" {
+		return nil
+	}
+	var best *db.MCPServer
+	bestRank := -1
 	for _, m := range all {
-		if m.Name == name {
-			return m, nil
+		if m == nil || !strings.EqualFold(strings.TrimSpace(m.Name), target) {
+			continue
+		}
+		configured := strings.TrimSpace(m.URL) != "" && envHasValue(m.Env)
+		rank := 0
+		switch {
+		case configured && m.Enabled:
+			rank = 6
+		case configured:
+			rank = 4
+		case strings.TrimSpace(m.URL) != "":
+			rank = 2
+		}
+		if m.Name == target {
+			rank++
+		}
+		if rank > bestRank {
+			best = m
+			bestRank = rank
 		}
 	}
-	return nil, nil
+	return best
 }
 
 // scopeSentryClient dials the configured ScopeSentry MCP (http transport). The env
@@ -164,28 +196,8 @@ func (s *Server) syncSSDatasource(w http.ResponseWriter, r *http.Request) {
 // ---------- GET /api/sync/scopesentry/projects ----------
 
 func (s *Server) syncSSProjects(w http.ResponseWriter, r *http.Request) {
-	if s.pg(w) == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
-	defer cancel()
-	cl, err := s.scopeSentryClient(ctx)
-	if err != nil {
-		writeErr(w, 502, err.Error())
-		return
-	}
-	defer cl.Close()
-
-	args := map[string]any{
-		"pageIndex": queryInt(r, "page", 1),
-		"pageSize":  queryInt(r, "size", 50),
-	}
-	if q := r.URL.Query().Get("search"); q != "" {
-		args["search"] = q
-	}
-	text, err := cl.Call(ctx, "list_projects_data", args)
-	if err != nil {
-		writeErr(w, 502, "list_projects_data failed: "+err.Error())
+	text, ok := s.scopeSentryListCall(w, r, "list_projects_data")
+	if !ok {
 		return
 	}
 	// {result:{All:[{id,name,logo,AssetCount,tag}], <tag>:[...]}, tag:{...}}
@@ -207,28 +219,8 @@ func (s *Server) syncSSProjects(w http.ResponseWriter, r *http.Request) {
 // ---------- GET /api/sync/scopesentry/tasks ----------
 
 func (s *Server) syncSSTasks(w http.ResponseWriter, r *http.Request) {
-	if s.pg(w) == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
-	defer cancel()
-	cl, err := s.scopeSentryClient(ctx)
-	if err != nil {
-		writeErr(w, 502, err.Error())
-		return
-	}
-	defer cl.Close()
-
-	args := map[string]any{
-		"pageIndex": queryInt(r, "page", 1),
-		"pageSize":  queryInt(r, "size", 50),
-	}
-	if q := r.URL.Query().Get("search"); q != "" {
-		args["search"] = q
-	}
-	text, err := cl.Call(ctx, "list_tasks", args)
-	if err != nil {
-		writeErr(w, 502, "list_tasks failed: "+err.Error())
+	text, ok := s.scopeSentryListCall(w, r, "list_tasks")
+	if !ok {
 		return
 	}
 	var env struct {
@@ -512,4 +504,32 @@ func queryInt(r *http.Request, key string, def int) int {
 		}
 	}
 	return def
+}
+
+func (s *Server) scopeSentryListCall(w http.ResponseWriter, r *http.Request, tool string) (string, bool) {
+	if s.pg(w) == nil {
+		return "", false
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	cl, err := s.scopeSentryClient(ctx)
+	if err != nil {
+		writeErr(w, 502, err.Error())
+		return "", false
+	}
+	defer cl.Close()
+
+	args := map[string]any{
+		"pageIndex": queryInt(r, "page", 1),
+		"pageSize":  queryInt(r, "size", 50),
+	}
+	if q := r.URL.Query().Get("search"); q != "" {
+		args["search"] = q
+	}
+	text, err := cl.Call(ctx, tool, args)
+	if err != nil {
+		writeErr(w, 502, tool+" failed: "+err.Error())
+		return "", false
+	}
+	return text, true
 }

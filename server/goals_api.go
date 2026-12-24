@@ -75,6 +75,10 @@ func (s *Server) addGoal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.engine.decInflight(t.ID)
+	if err := s.checkSandboxCleanup(t.ID); err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
 
 	var body struct {
 		Text      string `json:"text"`
@@ -127,6 +131,10 @@ func (s *Server) editGoal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.engine.decInflight(t.ID)
+	if err := s.checkSandboxCleanup(t.ID); err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
 
 	gid, err := strconv.ParseInt(r.PathValue("gid"), 10, 64)
 	if err != nil || gid <= 0 {

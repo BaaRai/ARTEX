@@ -53,12 +53,14 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { useQueryState } from "@/hooks/use-query-state";
 import { useSideQuestions } from "@/hooks/use-side-questions";
 import { intlLocale, t } from "@/i18n";
 import { api, openSSE } from "@/lib/api";
 import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
 import { formatBytes, formatDurationMs, formatTokens } from "@/lib/format";
 import { MOCK } from "@/lib/mock/enabled";
+import { updateQuery } from "@/lib/navigation";
 import { setVisibleInterval } from "@/lib/polling";
 import { isBtwCommand } from "@/lib/side-questions";
 import { taskAssetSourceLabel, taskAssetTypeLabel } from "@/lib/task-assets";
@@ -245,6 +247,26 @@ const SYSTEM_SESSION: Session = {
   last_activity: "",
 };
 
+// The fixed, non-worker session ids (main segments, planner, system). A ?session=
+// deep link whose value isn't one of these is treated as a worker (intent) id.
+const FIXED_SESSION_ID = /^s-(main-\d+|planner|system)$/;
+
+// Build a minimal worker Session for a deep-linked intent id that may not be on the
+// first page of the intent list, so it stays selectable and its transcript loads
+// (keyed intent:<id>). A real list entry, when present, is preferred over this.
+function syntheticWorkerSession(intentId: string): Session {
+  return {
+    id: intentId,
+    role: "worker",
+    intent_id: intentId,
+    title: t("Worker #{id}", { id: intentId }),
+    status: "running",
+    live: false,
+    last_activity: "",
+    synthetic: true,
+  };
+}
+
 // keyForSession maps a UI Session → its stable store key (main:<seg> | plan | intent:<id>).
 function keyForSession(s: Session): string {
   if (s.role === "mainagent") return `main:${s.seg ?? 0}`;
@@ -328,6 +350,7 @@ function SessionItem({
   const cancellable =
     s.role === "worker" &&
     !s.inherited &&
+    !s.synthetic &&
     !deleted &&
     // pending = open (unclaimed) intent; running and paused ones are also deletable.
     (s.status === "running" || s.status === "paused" || s.status === "pending");
@@ -341,7 +364,7 @@ function SessionItem({
       <button
         type="button"
         onClick={onClick}
-        className="flex min-w-0 flex-1 items-center gap-1 px-2 py-1.5 text-left text-sm"
+        className="flex min-w-0 flex-1 items-center gap-1 px-2 py-1.5 text-start text-sm"
       >
         {icon ?? <span className="size-3.5 shrink-0" />}
         {s.intent_id && (
@@ -378,7 +401,7 @@ function SessionItem({
         )}
       </button>
       {(filesHref !== undefined || cancellable) && (
-        <div className="flex shrink-0 items-center gap-0.5 pr-1 opacity-100 sm:opacity-0 sm:transition-opacity sm:group-hover/session:opacity-100 sm:group-focus-within/session:opacity-100">
+        <div className="flex shrink-0 items-center gap-0.5 pe-1 opacity-100 sm:opacity-0 sm:transition-opacity sm:group-hover/session:opacity-100 sm:group-focus-within/session:opacity-100">
           {filesHref !== undefined && (
             <Button asChild variant="ghost" size="icon-xs">
               <Link
@@ -464,6 +487,9 @@ export function SessionsTab({
   const [state, dispatch] = React.useReducer(sessionsTabReducer, MAIN_ID, initSessionsTabState);
   const { store } = state;
   const { selectedSessionId, locatedSession, listOpen } = state.nav;
+  // The active session is mirrored in the URL (?session=<id>) so a particular session
+  // is linkable — e.g. the exploration-graph node drawer links an intent here.
+  const [sessionParam] = useQueryState("session", "");
   const { segs: mainSegs, currentSeg, confirmNew: confirmNewMain, chatRunning: mainChatRunning } = state.main;
   const {
     intents,
@@ -528,14 +554,30 @@ export function SessionsTab({
     }
   }
 
+  // A fresh identity for each mounted view, cleared on unmount. SessionsTab stays
+  // mounted across task changes, so comparing taskId alone would also pass for a request
+  // started on task A that completes after an A→B→A round trip; this token would not.
+  const viewTokenRef = React.useRef<object | null>(null);
+  React.useEffect(() => {
+    const token = { taskId };
+    viewTokenRef.current = token;
+    return () => {
+      if (viewTokenRef.current === token) viewTokenRef.current = null;
+    };
+  }, [taskId]);
+
   // Start a fresh main-agent session: only the segment counter advances — the task's
   // graph/assets/goal are untouched, so the agent continues over the same task with a
   // clean context. The old segment stays as read-only history you can switch back to.
   async function createMainSession() {
     if (creatingMain) return;
     dispatch({ type: "request/started", key: "createMain" });
+    const token = viewTokenRef.current;
     try {
       const r = await api.newMainSession(taskId);
+      // The view was replaced (task change or unmount) while the request was in flight:
+      // drop the result so it cannot seed a segment or rewrite the URL of the new view.
+      if (viewTokenRef.current !== token) return;
       // Also seeds an empty, loaded state so the new (empty) session renders immediately.
       dispatch({
         type: "mainSessionCreated",
@@ -544,6 +586,10 @@ export function SessionsTab({
         key: mainSessionKey(r.seq),
         id: mainSessionId(r.seq),
       });
+      // Mirror the new session into the URL so a reload or share reopens it rather than
+      // the worker the URL may still name.
+      const createdId = mainSessionId(r.seq);
+      updateQuery({ session: createdId === MAIN_ID && (r.current ?? r.seq) === 0 ? null : createdId }, "replace");
     } catch (e) {
       toast.error(t("Failed to create session: {error}", { error: (e as Error).message }));
     } finally {
@@ -557,7 +603,7 @@ export function SessionsTab({
 
   const controlWorker = React.useCallback(
     async (session: Session, action: "pause" | "resume" | "cancel", reason?: string, mode?: "soft" | "hard") => {
-      if (!session.intent_id || session.inherited || controllingIntent) return;
+      if (!session.intent_id || session.inherited || session.synthetic || controllingIntent) return;
       if (action === "cancel" && !reason?.trim()) {
         toast.error(t("Please provide a deletion reason"));
         return;
@@ -615,6 +661,10 @@ export function SessionsTab({
   // latest/older interleaving). Writes are ALWAYS keyed, so a late response can only
   // touch its own session cache — never the currently-viewed one (see §7.5).
   const reqTokenRef = React.useRef<Record<string, number>>({});
+  // The task this view currently shows. A load started for the previous task compares
+  // against it before writing, since the task switch reset the token counter and its
+  // delayed response could otherwise pass the token check.
+  const taskIdRef = React.useRef(taskId);
   // Keys with a latest-page load in flight — dedups the double trigger where the
   // first-load effect and the active-session effect both want "main" on mount (the
   // former also opens the SSE, so it must not be pre-empted).
@@ -630,6 +680,9 @@ export function SessionsTab({
       const token = (reqTokenRef.current[key] ?? 0) + 1;
       reqTokenRef.current[key] = token;
       dispatch({ type: "sessionLoadStarted", key });
+      // A response is current only while its token is the latest AND the task has not
+      // changed; both the write and the in-flight-guard cleanup are gated on it.
+      const current = () => reqTokenRef.current[key] === token && taskIdRef.current === taskId;
 
       if (key === "system") {
         void (async () => {
@@ -637,7 +690,7 @@ export function SessionsTab({
           let systemItems: Activity[] = [];
           for (;;) {
             const page = await api.activity(taskId, { since, limit: SYSTEM_SCAN_PAGE });
-            if (reqTokenRef.current[key] !== token) return;
+            if (!current()) return;
             systemItems = mergeBySeq(
               systemItems,
               page.items.filter(
@@ -650,46 +703,44 @@ export function SessionsTab({
           dispatch({ type: "systemHistoryLoaded", key, items: systemItems });
         })()
           .catch((error) => {
-            if (reqTokenRef.current[key] !== token) return;
+            if (!current()) return;
             dispatch({ type: "sessionLoadFailed", key, error: (error as Error).message || t("Failed to load") });
           })
-          .finally(() => loadingKeysRef.current.delete(key));
+          .finally(() => {
+            if (current()) loadingKeysRef.current.delete(key);
+          });
         return;
       }
 
       api
         .activityHistory(taskId, key, 0, PAGE)
         .then((r) => {
-          if (reqTokenRef.current[key] !== token) return; // superseded
+          if (!current()) return; // superseded or task changed
           if (r.snapshotCursor > snapshotRef.current) snapshotRef.current = r.snapshotCursor;
           dispatch({ type: "sessionLatestLoaded", key, items: r.items, hasMore: r.hasMore }); // keeps live frames arrived meanwhile
         })
         .catch((e) => {
-          if (reqTokenRef.current[key] !== token) return;
+          if (!current()) return;
           dispatch({ type: "sessionLoadFailed", key, error: (e as Error).message || t("Failed to load") });
         })
-        .finally(() => loadingKeysRef.current.delete(key));
+        .finally(() => {
+          if (current()) loadingKeysRef.current.delete(key);
+        });
     },
     [taskId],
   );
 
   // Load one older page (scroll-up) for a session, preserving scroll position.
   const loadEarlier = React.useCallback(
-    (key: string, viewport: () => HTMLElement | null) => {
+    (key: string, restoreAfterPrepend: () => void) => {
       const st = store[key];
       if (!st || st.loadingMore || !st.hasMore || !st.earliestSeq) return;
-      const vp = viewport();
-      const prevH = vp?.scrollHeight ?? 0;
-      const prevTop = vp?.scrollTop ?? 0;
       dispatch({ type: "sessionOlderLoadStarted", key });
       api
         .activityHistory(taskId, key, st.earliestSeq, PAGE)
         .then((r) => {
           dispatch({ type: "sessionOlderLoaded", key, items: r.items, hasMore: r.hasMore });
-          requestAnimationFrame(() => {
-            const v = viewport();
-            if (v) v.scrollTop = prevTop + (v.scrollHeight - prevH);
-          });
+          requestAnimationFrame(restoreAfterPrepend);
         })
         .catch(() => {
           dispatch({ type: "sessionOlderLoadFailed", key });
@@ -775,6 +826,7 @@ export function SessionsTab({
   // by session_key. EventSource auto-reconnects and (via our `id:` lines → Last-Event-
   // ID) resumes from the DB, so a dropped realtime link self-heals; seq-merge dedups.
   React.useEffect(() => {
+    taskIdRef.current = taskId;
     dispatch({ type: "taskChanged", mainId: MAIN_ID }); // a stale worker id from the previous task must not leak in
     snapshotRef.current = 0;
     llmToastSeqRef.current = new Set();
@@ -909,6 +961,39 @@ export function SessionsTab({
       esRef.current = null;
     };
   }, [taskId]);
+
+  // appliedSessionRef records the (taskId, session) last applied, so the URL value is
+  // applied once per task even when it equals the previous task's selection (back or
+  // forward between two tasks that name the same session).
+  const appliedSessionRef = React.useRef<{ taskId: string; session: string }>({ taskId: "", session: "" });
+  // URL → selection: apply a ?session= deep link (initial open, a graph-node link, or
+  // back/forward). Runs after the boot effect, so its selection wins over the main
+  // session that boot resolves; mainSegmentsResolved is guarded to not clobber it.
+  React.useEffect(() => {
+    const prev = appliedSessionRef.current;
+    if (prev.taskId === taskId && prev.session === sessionParam) return;
+    appliedSessionRef.current = { taskId, session: sessionParam };
+    if (!sessionParam) {
+      // Cleared while on this task (e.g. back/forward to a URL without it): restore the
+      // default selection. A fresh paramless open has nothing to restore — boot selects
+      // the current segment.
+      if (prev.taskId === taskId && prev.session !== "") dispatch({ type: "sessionSelected", id: MAIN_ID });
+      return;
+    }
+    const isFixed = FIXED_SESSION_ID.test(sessionParam);
+    // A non-fixed deep link is a worker (intent) id, always numeric. Ignore anything
+    // else so a crafted ?session= value can't reach a control call as a path segment.
+    if (!isFixed && !/^\d+$/.test(sessionParam)) return;
+    dispatch({ type: "sessionSelected", id: sessionParam });
+    // A deep-linked worker (intent) may sit beyond the first page of the list; retain
+    // a minimal session so it stays selectable and its transcript loads.
+    if (!isFixed) {
+      dispatch({
+        type: "navChanged",
+        patch: { locatedSession: { taskId, session: syntheticWorkerSession(sessionParam) } },
+      });
+    }
+  }, [sessionParam, taskId]);
 
   React.useEffect(() => {
     let active = true;
@@ -1137,19 +1222,33 @@ export function SessionsTab({
     system: sessions.filter((s) => s.role === "system"),
   };
 
-  const active = sessions.find((s) => s.id === activeId) ?? MAIN_SESSION;
+  const resolvedActive = sessions.find((s) => s.id === activeId);
+  // An explicitly selected main segment the boot has not resolved (a deep link to a
+  // segment still loading, or one that does not exist). Falling back to the writable
+  // segment zero would let send() post active.seg = 0 and land the turn in the wrong
+  // conversation, so keep it non-actionable and shown as unavailable until it resolves.
+  const mainSegmentUnresolved = !resolvedActive && activeId.startsWith("s-main-");
+  const active = resolvedActive ?? MAIN_SESSION;
   const side = useSideQuestions(
-    active.role === "mainagent"
-      ? `/api/tasks/${taskId}/chat`
-      : active.role === "worker" && !active.inherited && active.intent_id
-        ? `/api/tasks/${taskId}/intents/${active.intent_id}`
-        : null,
+    mainSegmentUnresolved
+      ? null
+      : active.role === "mainagent"
+        ? `/api/tasks/${taskId}/chat`
+        : active.role === "worker" && !active.inherited && !active.synthetic && active.intent_id
+          ? `/api/tasks/${taskId}/intents/${active.intent_id}`
+          : null,
   );
   const isMain = active.role === "mainagent";
   const isPlanner = active.role === "planner";
   const isSystem = active.role === "system";
   const activeKey = keyForSession(active);
   const activeState = store[activeKey];
+  // True when the active session's cache is missing or unloaded, including after a task
+  // change clears the store. Drives the lazy-load effect so a session kept selected
+  // across a task change reloads even though activeKey is unchanged. A failed load keeps
+  // its error, so this stays false and the effect does not spin on a persistent error
+  // (the transcript shows a Retry button); a new task or manual retry clears it.
+  const activeNeedsLoad = !activeState || (!activeState.loaded && !activeState.loading && !activeState.error);
   // A main turn is serialized per task (chat lock), so "busy" is task-wide: while any
   // main segment is mid-turn the active composer is disabled. Clear it the moment the
   // active session's terminal record (kind='result', or an error) lands, so the input
@@ -1168,17 +1267,20 @@ export function SessionsTab({
   );
 
   // Keep the SSE dispatcher's notion of the active session current, and lazily load
-  // + clear unread whenever the active session changes.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: cache updates must not reactivate the current session.
+  // + clear unread whenever the active session changes. currentSeg is a dependency so an
+  // explicitly selected s-main-0 loads once boot resolves a later current segment and
+  // drops its initial main:0 reservation. activeNeedsLoad is a dependency so a session
+  // kept selected across a task change (store cleared to {}) reloads: activeKey does not
+  // change, but its cache entry flips back to needing a load.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: cache updates other than the active session's load state must not reactivate it.
   React.useEffect(() => {
     activeKeyRef.current = activeKey;
-    const st = store[activeKey];
-    if (!st || (!st.loaded && !st.loading)) {
+    if (activeNeedsLoad) {
       loadSession(activeKey);
-    } else if (st.unread) {
+    } else if (store[activeKey]?.unread) {
       dispatch({ type: "sessionRead", key: activeKey });
     }
-  }, [activeKey]);
+  }, [activeKey, currentSeg, activeNeedsLoad]);
 
   const focusKey = approvalFocus.state?.source?.session;
   const loadFocusPage = React.useCallback(
@@ -1320,11 +1422,11 @@ export function SessionsTab({
     [approvalFocus.state, focusHistory.ready],
   );
   const handleTranscriptScroll = React.useCallback(
-    (vp: HTMLElement) => {
+    (vp: HTMLElement, restoreAfterPrepend: () => void) => {
       if (approvalFocus.state && !focusHistory.ready) return;
-      if (vp.scrollTop <= 80) loadEarlier(activeKeyRef.current, viewport); // near top → older page
+      if (vp.scrollTop <= 80) loadEarlier(activeKeyRef.current, restoreAfterPrepend); // near top → older page
     },
-    [approvalFocus.state, focusHistory.ready, loadEarlier, viewport],
+    [approvalFocus.state, focusHistory.ready, loadEarlier],
   );
   const { showScrollToBottom, scrollToBottom, resetToBottom, syncBottom } = useStickyBottomScroll({
     getViewport: viewport,
@@ -1353,6 +1455,7 @@ export function SessionsTab({
   }
 
   function send() {
+    if (mainSegmentUnresolved) return;
     const text = input.trim();
     const atts = attachments;
     if (side.handleCommand(text, () => dispatch({ type: "inputChanged", input: "" }))) return;
@@ -1439,7 +1542,7 @@ export function SessionsTab({
                 onClick={() => dispatch({ type: "sessionListToggled" })}
                 aria-expanded={listOpen}
                 aria-controls="session-list-panel"
-                className="flex min-w-0 flex-1 items-center gap-1 text-left text-xs font-medium text-muted-foreground lg:pointer-events-none"
+                className="flex min-w-0 flex-1 items-center gap-1 text-start text-xs font-medium text-muted-foreground lg:pointer-events-none"
               >
                 <ChevronDownIcon
                   className={cn("size-3.5 shrink-0 transition-transform lg:hidden", !listOpen && "-rotate-90")}
@@ -1533,7 +1636,7 @@ export function SessionsTab({
                           disabled={creatingMain}
                           title={t("New main agent session (clears context, task state preserved)")}
                           aria-label={t("New main agent session")}
-                          className="ml-auto flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-accent/60 hover:text-foreground disabled:opacity-50"
+                          className="ms-auto flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-accent/60 hover:text-foreground disabled:opacity-50"
                         >
                           {creatingMain ? (
                             <Loader2Icon className="size-3.5 animate-spin" />
@@ -1558,6 +1661,10 @@ export function SessionsTab({
                             approvalFocus.close();
                             // On mobile this also collapses the list to give the height back to the transcript.
                             dispatch({ type: "sessionSelected", id: s.id });
+                            // Mirror into the URL so the session is linkable. Keep the
+                            // default main session paramless only while it is the current
+                            // segment, so a reload reopens the segment that is selected.
+                            updateQuery({ session: s.id === MAIN_ID && currentSeg === 0 ? null : s.id }, "replace");
                           }}
                           controlling={controllingIntent === s.intent_id}
                           deleted={meta?.deleted}
@@ -1664,7 +1771,7 @@ export function SessionsTab({
                   ↑ {t("Earlier history")}
                 </span>
               )}
-              <div className="ml-auto flex min-w-0 max-w-full items-center justify-end gap-x-3 gap-y-1 text-xs text-muted-foreground max-sm:w-full max-sm:flex-wrap">
+              <div className="ms-auto flex min-w-0 max-w-full items-center justify-end gap-x-3 gap-y-1 text-xs text-muted-foreground max-sm:w-full max-sm:flex-wrap">
                 {tokenTotal.any && (
                   <Tooltip>
                     {/* Mobile uses short labels (In/Cache/Out): long labels wrap this row onto two lines, further squeezing the transcript. */}
@@ -1754,13 +1861,18 @@ export function SessionsTab({
                       {t("Loading earlier history…")}
                     </div>
                   )}
-                  {showLoader ? (
-                    <div className="flex items-center gap-2 pl-9 text-xs text-muted-foreground">
+                  {mainSegmentUnresolved ? (
+                    <div className="flex items-center gap-2 ps-9 text-xs text-muted-foreground">
+                      <CircleXIcon className="size-3.5" />
+                      {t("This session is unavailable.")}
+                    </div>
+                  ) : showLoader ? (
+                    <div className="flex items-center gap-2 ps-9 text-xs text-muted-foreground">
                       <Loader2Icon className="size-3.5 animate-spin" />
                       {t("Loading activity stream…")}
                     </div>
                   ) : activeState?.error ? (
-                    <div className="flex items-center gap-2 pl-9 text-xs text-red-500">
+                    <div className="flex items-center gap-2 ps-9 text-xs text-red-500">
                       <CircleXIcon className="size-3.5" />
                       {t("Failed to load: {error}", { error: activeState.error })}
                       <Button
@@ -1781,7 +1893,7 @@ export function SessionsTab({
                       focusedSeq={focusHistory.ready ? approvalFocus.state?.source?.seq : undefined}
                     />
                   ) : (
-                    <div className="pl-9 text-xs text-muted-foreground">
+                    <div className="ps-9 text-xs text-muted-foreground">
                       {isMain
                         ? t(
                             "No conversation yet. Message the main agent below to steer exploration or step into the flow.",
@@ -1793,7 +1905,7 @@ export function SessionsTab({
               </ScrollArea>
               <ScrollToBottomButton visible={showScrollToBottom} onClick={scrollToBottom} />
             </div>
-            {isMain ? (
+            {isMain && !mainSegmentUnresolved ? (
               <div className="border-t p-3">
                 {attachments.length > 0 && (
                   <div className="mb-2 flex flex-wrap gap-1.5">
@@ -1808,7 +1920,7 @@ export function SessionsTab({
                         <span className="text-muted-foreground">{formatBytes(a.size)}</span>
                         <button
                           type="button"
-                          className="ml-0.5 text-muted-foreground hover:text-foreground"
+                          className="ms-0.5 text-muted-foreground hover:text-foreground"
                           onClick={() => dispatch({ type: "attachmentRemoved", path: a.path })}
                           title={t("Remove")}
                         >
@@ -1863,7 +1975,7 @@ export function SessionsTab({
                     )}
                     {mainBusy ? (
                       <InputGroupButton
-                        className="ml-auto"
+                        className="ms-auto"
                         size="icon-xs"
                         variant="destructive"
                         onClick={stop}
@@ -1875,7 +1987,7 @@ export function SessionsTab({
                       </InputGroupButton>
                     ) : (
                       <InputGroupButton
-                        className="ml-auto"
+                        className="ms-auto"
                         size="icon-xs"
                         variant="default"
                         onClick={send}
@@ -1891,6 +2003,7 @@ export function SessionsTab({
               </div>
             ) : active.role === "worker" &&
               !active.inherited &&
+              !active.synthetic &&
               (active.status === "running" || active.status === "paused") ? (
               <div className="border-t p-3">
                 <InputGroup className="min-h-9 has-disabled:opacity-100">
@@ -1928,7 +2041,7 @@ export function SessionsTab({
                     )}
                     {active.status === "running" ? (
                       <InputGroupButton
-                        className="ml-auto"
+                        className="ms-auto"
                         size="icon-xs"
                         variant="destructive"
                         onClick={() => void controlWorker(active, "pause")}
@@ -1945,7 +2058,7 @@ export function SessionsTab({
                     ) : (
                       <>
                         <InputGroupButton
-                          className="ml-auto"
+                          className="ms-auto"
                           size="xs"
                           variant="ghost"
                           onClick={() => void controlWorker(active, "resume")}
@@ -2019,7 +2132,7 @@ export function SessionsTab({
                   type="button"
                   onClick={() => dispatch({ type: "workerControlChanged", patch: { deleteMode: "soft" } })}
                   className={cn(
-                    "rounded-md border px-3 py-2 text-left text-sm transition-colors",
+                    "rounded-md border px-3 py-2 text-start text-sm transition-colors",
                     deleteMode === "soft" ? "border-primary bg-primary/5" : "hover:bg-accent",
                   )}
                 >
@@ -2030,7 +2143,7 @@ export function SessionsTab({
                   type="button"
                   onClick={() => dispatch({ type: "workerControlChanged", patch: { deleteMode: "hard" } })}
                   className={cn(
-                    "rounded-md border px-3 py-2 text-left text-sm transition-colors",
+                    "rounded-md border px-3 py-2 text-start text-sm transition-colors",
                     deleteMode === "hard" ? "border-destructive bg-destructive/5" : "hover:bg-accent",
                   )}
                 >

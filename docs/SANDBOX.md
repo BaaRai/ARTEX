@@ -22,6 +22,9 @@ See the [Landlock guide](LANDLOCK.md) for the worker filesystem policy and its s
    `--read-only`, `--cap-drop ALL`, `--security-opt no-new-privileges:true`,
    `--pids-limit 512`, `--memory 2g` by default ([configurable](#worker-memory-limits)), `--cpus 2`, bounded `tmpfs` on `/tmp` and
    `/home/exec`, mounted **only** with `/app/data/tasks/<id>:/workspace:rw` (plus
+   the panel's skill directory read-only at `/app/skills` when the runner itself
+   mounts it there, as the Compose files do, so sandboxed commands read the skills
+   the panel lists instead of the copy baked into the image, plus
    optional operator-allowlisted read-only binds strictly under `/mnt/extra/<subpath>`,
    a root-owned prefix on the read-only rootfs outside `/workspace`, when
    `ARTEX_WORKER_EXTRA_BINDS` and `ARTEX_WORKER_EXTRA_BIND_ROOTS` are configured), and
@@ -230,6 +233,60 @@ Isolation self-tests, key protection and recursive repair's symlink/hard-link
 checks remain enabled. Traffic blob permission scanning is unchanged. Startup
 logs report reused/migrated directory counts and elapsed permission-setup time.
 
+## Idle sandboxes for paused tasks
+
+The panel checks runner task IDs at startup and every 15 minutes. A paused,
+idle sandbox stays warm for 30 minutes from its first idle observation.
+Set `ARTEX_PAUSED_SANDBOX_IDLE_WAIT` on the panel to a positive Go duration
+such as `45m` or `2h` to change this grace period. Empty, invalid or
+non-positive values use 30 minutes. Cleanup happens on the next eligible
+sweep and preserves workspace files. Chat activity and successful task
+attachment uploads restart the idle period.
+
+The panel records each pending paused cleanup in PostgreSQL. Docker and
+Kubernetes check the observed worker generation under the task lock. A
+runner that adopts the same container or pod retains its identity. A new
+worker gets a fresh grace period and an earlier request cannot delete it.
+
+After an ambiguous response, including HTTP 409 from the runner, the panel
+keeps the cleanup pending across restarts. Resume and chat require confirmation
+that the previous worker is gone. Adding, editing or waiving a goal and
+rerunning one or more intents return HTTP 409 before writing while cleanup
+is pending. Retry the request once cleanup is confirmed. The next sweep
+can retry the same cleanup without another grace period.
+
+Upgrade both runner and panel to enable paused cleanup. The panel requires
+`task_generations` and `inventory_status: complete` from runner health. If
+startup discovery fails, health can report a reachable backend with
+`inventory_status: incomplete`. Fix backend access and restart the runner
+to repeat discovery. An incomplete inventory cannot clear pending records.
+
+The panel retries its one-time startup sweep until it can read the cleanup
+records and obtain a healthy inventory. Until then, existing tasks check
+only their own record. Later sweeps handle paused tasks only. Terminal and
+orphan cleanup retain the startup and task-finish paths, which use task IDs
+and do not create paused-cleanup records.
+
+### Rolling back paused cleanup
+
+1. Stop user traffic. Disable automatic restarts and stop every upgraded
+   panel so no new sweep can start.
+2. Drain any proxy queues to the runner. Stop all upgraded runners and
+   verify their processes have exited so no handler can dispatch another
+   delete. Wait for pending backend removals to finish. Check for Docker
+   containers in the `removing` state or Kubernetes resources with a
+   `deletionTimestamp`. A shutdown message alone cannot confirm completion.
+3. With both services stopped, verify that this query returns zero.
+
+   ```sql
+   SELECT count(*) FROM scheduler_state WHERE starts_with(key, 'sandbox-reap:');
+   ```
+
+   If records remain, restart the upgraded runner and panel with user traffic
+   still stopped. Let them reconcile the pending removals and repeat the
+   shutdown and checks. Never clear the records by hand to force a rollback.
+4. Start the previous runner and panel before reopening traffic.
+
 ## Security Hardening Notes
 
 ### Worker cleanup after execution errors
@@ -240,6 +297,11 @@ confirm that the exec has finished. This terminates detached children and **all
 other concurrent commands and background services in that task**. The next exec
 recreates the worker; the task's `/workspace` directory survives. Successful
 commands keep their worker and may leave intentional background services running.
+
+A command that ends because another command's cleanup removed its worker fails
+with `sandbox worker was replaced while the command ran` (HTTP 410 from the
+runner). That is not a runner outage: the task is not paused, and the worker is
+told that it can run the command again.
 
 Cleanup uses the captured container ID, so a delayed completion cannot remove a
 replacement worker or another task's worker. Failed removal returns an error and
@@ -349,7 +411,8 @@ In `ARTEX_SANDBOX=required` mode, **target-gate approval only clears the tool-ca
 This behavior is surfaced explicitly rather than failing silently:
 - Approving a pending target-gate request via `POST /api/intercept/pending/{id}/decide` or `POST /api/intercept/pending/batch-decide` includes `sandbox_egress_note` in the JSON response when `ARTEX_SANDBOX=required`.
 - Every sandbox egress denial from the per-task proxy (`HTTP 403`), `WebFetch`, and the shared browser states verbatim that target-gate approval only clears the tool gate and directs the operator to approve the target in Task Scope.
-- A task in Turbo mode changes none of this: Turbo accepts the target-gate request automatically, which clears the tool-call gate exactly as a click does, and worker egress still needs the operator-approved Task Scope entry or task allow rule.
+- A task in Turbo mode changes none of this: Turbo accepts the target-gate request automatically, which clears the tool-call gate exactly as a click does, and worker egress still needs the operator-approved Task Scope entry or task allow rule. Turbo records a Task Scope entry as approved only when it already falls inside the scope the operator approved (a subdomain of an approved domain, an address or range inside an approved range, a company the operator granted); an entry outside it stays pending for the operator.
+- `POST /api/intercept/pending/{id}/decide` and `POST /api/intercept/pending/batch-decide` accept `allow_egress: true` on an allow. The server then writes an operator-approved task scope row for the host that approval pinned, and for each address pinned with it, using the same writer as `POST /api/tasks/{id}/scope`. The host is taken from the stored request. Those scope rows commit in the same transaction as the approval, before its status leaves pending, so a worker polling the row cannot pass the gate first. An address is written only when the request already displayed it. A name resolved after the click, or an address carried forward from an older pin, stays on the pin and is not written as task scope. Retargeting removes an exact-host row for the old host together with its suffix rows, and closes a pending target approval for that host so a later allow cannot write the retired host's egress back. An address row is left in place, because it may have been approved on its own. A conversation-only target has no task to attach scope to, so the same flag leaves that approval in place and writes nothing. A hostname is that host, and the egress policy matches that name only: a parent, a sibling, or a name under it stays denied. The name itself stays allowed, so a later dial of that name can use an address that was not on the pin. The grant is not limited to the pin's port. A suffix the operator already approved is unchanged, and a suffix value that starts with "=" is dropped rather than read as an exact host. The Helm admission allowlist accepts the leading "=" the runner puts on an exact host. The optional egress-guard overlay only has suffix lines, so an exact host is skipped there instead of being exported as a suffix. The pin and this scope row have separate lifetimes: revoking the pin makes the gate ask again for a hostname. An address scope row still covers that address at the gate until the row is withdrawn on its own. The flag defaults to false, a denial ignores it, and a request that is not a target approval writes nothing. The next scope read includes the new row the same way any other operator scope row is included.
 
 ### Reading the Enforced Egress View
 
