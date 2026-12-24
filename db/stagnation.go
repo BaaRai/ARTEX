@@ -109,14 +109,10 @@ func EvaluateStagnation(policy StagnationPolicy, sample StagnationSample, now ti
 
 // roundDuration trims a duration to the unit an operator cares about.
 func roundDuration(d time.Duration) time.Duration {
-	switch {
-	case d >= 24*time.Hour:
+	if d >= 24*time.Hour {
 		return d.Round(time.Hour)
-	case d >= time.Hour:
-		return d.Round(time.Minute)
-	default:
-		return d.Round(time.Minute)
 	}
+	return d.Round(time.Minute)
 }
 
 // formatTokens renders a token count in the short form the rest of the UI uses.
