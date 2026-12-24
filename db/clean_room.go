@@ -208,6 +208,12 @@ func (d *DB) ApplyReportVerification(ctx context.Context, findingID int64, expec
 		if out.Status == VerificationUnverified {
 			out.Held = true
 		}
+		if out.Status != VerificationVerified {
+			if _, err := tx.ExecContext(ctx, `UPDATE finding_retests SET snapshot=jsonb_set(snapshot,'{clean_room,outcome}',to_jsonb($2::text))
+				WHERE finding_id=$1 AND jsonb_typeof(snapshot->'clean_room')='object' AND COALESCE(snapshot->'clean_room'->>'outcome','')=''`, findingID, CleanRoomSuperseded); err != nil {
+				return nil, err
+			}
+		}
 		if reserve != nil {
 			retest, conv, created, err := createFindingRetestTx(ctx, tx, findingID, cleanRoomNotes, reserve)
 			if err != nil {

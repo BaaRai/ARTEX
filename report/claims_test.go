@@ -80,6 +80,7 @@ func TestUnsupportedClaimLetsSupportedNegatedAndQuotedTextPass(t *testing.T) {
 		"See https://news.example/zero-day-report for more",
 		"<https://news.example/unhackable>",
 		"This is a zero-day, published later as CVE-2026-12345",
+		"This is a zero&#45;day (CVE&#45;2026&#45;12345).",
 		"The zero-day GHSA" + strings.Repeat("-a1b2", 3) + " applies",
 		"The zero-day ZDI-26-1234 applies",
 		"The zero-day (VU#123456) applies",

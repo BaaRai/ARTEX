@@ -594,7 +594,7 @@ var (
 // and "zero-day" stands when the report cites the public record of the
 // vulnerability.
 func UnsupportedClaim(markdown string) error {
-	support := zeroDaySupportRe.MatchString(markdown)
+	support := zeroDaySupportRe.MatchString(decodeCommonMarkText(markdown))
 	for _, block := range reportProse(markdown) {
 		block = claimHyphenRe.ReplaceAllString(claimURLRe.ReplaceAllString(claimQuotedRe.ReplaceAllString(block, " "), " "), "-")
 		for _, clause := range claimClauseRe.Split(block, -1) {

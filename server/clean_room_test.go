@@ -672,3 +672,58 @@ func TestCleanRoomRetryExhaustionTransitionsVerifiedFindingToUnverified(t *testi
 		t.Fatalf("stored verification after retry exhaustion: status=%s poe=%d note=%q", storedStatus, storedPOE, storedNote)
 	}
 }
+
+func TestCleanRoomRefusedActiveRunCannotPromoteLaterReport(t *testing.T) {
+	var convID atomic.Int64
+	s, f := cleanRoomFixture(t, func(s *Server, call int32, _ llm.CompletionRequest) (string, string) {
+		if call == 1 {
+			if cid := convID.Load(); cid > 0 {
+				_, _ = s.m.traffic.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,task_id) VALUES('again-r4',?,'evidence.local','POST','/','http://evidence.local/',200,?)`, time.Now().Unix(), fmt.Sprintf("retest-%d", cid))
+			}
+			return "record_finding_retest_result", `{"verdict":"reproduced","summary":"same answer","evidence":"e","negative_control":"c"}`
+		}
+		return "", ""
+	})
+	quotes := []string{"user admin:  x7"}
+	statusA, _, startA, err := s.assessAndRecordReportVerification(t.Context(), f.FindingID, 3, quotes)
+	if err != nil || statusA != db.VerificationUnverified || startA == nil {
+		t.Fatalf("report A hold: status=%s start=%v err=%v", statusA, startA != nil, err)
+	}
+	// Report B passes evidence check while run A is still active, so it is refused.
+	statusB, noteB, startB, err := s.assessAndRecordReportVerification(t.Context(), f.FindingID, 4, quotes)
+	if err != nil || statusB != db.VerificationUnverified || startB == nil || !strings.Contains(noteB, "has not ended; save the report again after it ends") {
+		t.Fatalf("report B refusal: status=%s note=%q start=%v err=%v", statusB, noteB, startB != nil, err)
+	}
+	runs, err := s.m.pg.CleanRoomRuns(t.Context(), f.FindingID)
+	if err != nil || len(runs) != 1 || runs[0].Record.Outcome != db.CleanRoomSuperseded {
+		t.Fatalf("expected active run A superseded by refused report B: %+v %v", runs, err)
+	}
+	var cid int64
+	if err := s.m.pg.QueryRow(`SELECT conversation_id FROM finding_retests WHERE id=$1`, runs[0].RetestID).Scan(&cid); err != nil {
+		t.Fatal(err)
+	}
+	convID.Store(cid)
+	_ = startA()
+	s.conversationWG.Wait()
+	finalStatus, _, _, _ := storedVerification(t, s, f.FindingID)
+	if finalStatus != db.VerificationUnverified {
+		t.Fatalf("refused report B was promoted by earlier run A: status=%s", finalStatus)
+	}
+}
+
+func TestCleanRoomCancelledContextStillPersistsNonVerifiedStatus(t *testing.T) {
+	s, f := cleanRoomFixture(t, func(*Server, int32, llm.CompletionRequest) (string, string) { return "", "" })
+	if err := s.m.pg.SetFindingVerification(f.FindingID, db.VerificationVerified, 3, "confirmed previously"); err != nil {
+		t.Fatal(err)
+	}
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	status, note, startRetest, err := s.assessAndRecordReportVerification(canceledCtx, f.FindingID, 3, []string{"user admin:  x7"})
+	if err != nil || status == db.VerificationVerified || startRetest != nil || !strings.Contains(note, "context canceled") {
+		t.Fatalf("cancelled assessment: status=%s note=%q start=%v err=%v", status, note, startRetest != nil, err)
+	}
+	storedStatus, _, storedNote, _ := storedVerification(t, s, f.FindingID)
+	if storedStatus == db.VerificationVerified || !strings.Contains(storedNote, "context canceled") {
+		t.Fatalf("cancelled context left prior verified status intact: status=%s note=%q", storedStatus, storedNote)
+	}
+}

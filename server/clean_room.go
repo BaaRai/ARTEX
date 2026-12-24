@@ -99,7 +99,7 @@ func (s *Server) recordReportVerification(ctx context.Context, findingID int64, 
 				return db.VerificationVerified, reason, nil
 			}
 			if allowed == cleanRoomRefused {
-				return db.VerificationUnverified, reason, nil
+				return db.VerificationUnverified, reason + "; save the report again after it ends", nil
 			}
 			if unavailCode != 0 {
 				return db.VerificationUnverified, "clean-room re-verification not started: " + unavailReason, nil
@@ -112,7 +112,7 @@ func (s *Server) recordReportVerification(ctx context.Context, findingID int64, 
 			return db.VerificationUnverified, "held for a clean-room re-verification", record
 		}
 	}
-	res, err := s.m.pg.ApplyReportVerification(ctx, findingID, expectedVersion, status, poe, note, decide)
+	res, err := s.m.pg.ApplyReportVerification(context.WithoutCancel(ctx), findingID, expectedVersion, status, poe, note, decide)
 	if err != nil {
 		return "", "", nil, err
 	}
@@ -155,7 +155,7 @@ func (s *Server) assessAndRecordReportVerification(ctx context.Context, findingI
 				continue
 			}
 			mismatchNote := "finding evidence changed repeatedly during verification assessment; save the report again to re-verify"
-			if _, recErr := s.m.pg.ApplyReportVerification(ctx, findingID, nil, db.VerificationUnverified, poe, mismatchNote, nil); recErr != nil {
+			if _, recErr := s.m.pg.ApplyReportVerification(context.WithoutCancel(ctx), findingID, nil, db.VerificationUnverified, poe, mismatchNote, nil); recErr != nil {
 				return "", "", nil, recErr
 			}
 			return db.VerificationUnverified, mismatchNote, nil, nil

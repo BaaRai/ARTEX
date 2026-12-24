@@ -259,6 +259,42 @@ func TestCleanRoomRetestRowsAndSupersede(t *testing.T) {
 		t.Fatalf("finding after invalidated reserved run: %+v %v", f3, err)
 	}
 
+	// A later verified report that is refused (for example because an earlier
+	// clean-room run A is still active) must also supersede A so A cannot later
+	// settle and promote the refused report.
+	id4 := cleanRoomFinding(t, d, 4)
+	v4 := int64(4)
+	resRunA, err := d.ApplyReportVerification(ctx, id4, &v4, VerificationVerified, 3, "", func(cur *DBFinding, _ []CleanRoomRun) (string, string, *CleanRoomRecord) {
+		return VerificationUnverified, "held for a clean-room re-verification", &CleanRoomRecord{
+			EvidenceVersion: cur.EvidenceVersion,
+			PoELevel:        3,
+			Quotes:          []string{"proof line"},
+		}
+	})
+	if err != nil || resRunA.ReservedRetest == nil {
+		t.Fatalf("run A reservation: %+v %v", resRunA, err)
+	}
+	if _, err := d.ApplyReportVerification(ctx, id4, &v4, VerificationVerified, 4, "", func(_ *DBFinding, _ []CleanRoomRun) (string, string, *CleanRoomRecord) {
+		return VerificationUnverified, "clean-room retest has not ended; save the report again after it ends", nil
+	}); err != nil {
+		t.Fatalf("refused report B: %v", err)
+	}
+	if _, err := d.StartFindingRetest(ctx, resRunA.ReservedRetest.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.RecordFindingRetestResult(ctx, resRunA.ReservedConv.ID, "reproduced", "s", "e", "c"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.FinishFindingRetest(resRunA.ReservedRetest.ID, "completed", ""); err != nil {
+		t.Fatal(err)
+	}
+	if promoted, err := d.SettleCleanRoom(ctx, resRunA.ReservedRetest.ID, true, ""); err != nil || promoted {
+		t.Fatalf("refused report B was promoted by earlier active run A: promoted=%t err=%v", promoted, err)
+	}
+	if f4, err := d.GetFinding(id4); err != nil || f4.VerificationStatus != VerificationUnverified {
+		t.Fatalf("finding after refused report B: %+v %v", f4, err)
+	}
+
 	// SetFindingVerificationNoteIfUnverified never overwrites a verified finding.
 	if err := d.SetFindingVerification(id2, VerificationVerified, 3, "confirmed"); err != nil {
 		t.Fatal(err)
