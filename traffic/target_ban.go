@@ -200,10 +200,13 @@ func (t *TargetHealthTracker) observeBanLocked(key targetHealthKey, st *targetHe
 	}
 	_, opened := run.worked[route]
 	if stated {
+		if !plain {
+			return TargetHealthEvent{}, false
+		}
 		addBounded(&run.stated, route)
-		run.statedOpen = run.statedOpen || plain && opened
+		run.statedOpen = run.statedOpen || opened
 		if len(run.stated) >= banStatedRoutes && run.statedOpen ||
-			len(run.stated) >= banUnprovenRoutes && !run.answered && plain {
+			len(run.stated) >= banUnprovenRoutes && !run.answered {
 			return t.banLocked(key, st, s, now, hold, true), true
 		}
 		return TargetHealthEvent{}, false

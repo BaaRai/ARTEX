@@ -122,11 +122,11 @@ func TestBanStatedByTheHost(t *testing.T) {
 		t.Fatalf("banned tasks = %v", got)
 	}
 
-	// The order of the two routes does not matter.
+	// The order of the two plain routes (opened vs unopened) does not matter.
 	second := newBanRig(t)
 	second.open(banRoutes...)
-	second.quiet(banAnswer{route: "/login", status: 429, retry: "600"})
-	second.mustBan(banAnswer{method: "POST", route: "/search", status: 429, retry: "600"})
+	second.quiet(banAnswer{route: "/search", status: 429, retry: "600"})
+	second.mustBan(banAnswer{route: "/login", status: 429, retry: "600"})
 
 	// More refusals say nothing new, a later end moves it, an earlier one does not.
 	r.quiet(banAnswer{route: "/", status: 429, retry: "130"})
@@ -224,6 +224,12 @@ func TestNoBanOnOrdinaryRefusals(t *testing.T) {
 			for i := range 20 {
 				r.quiet(banAnswer{route: banRoutes[i%5], reqBody: true, status: 429, retry: "900"})
 			}
+		},
+		"plain 429 then non-plain 429 on another route": func(r *banRig) {
+			r.quiet(banAnswer{route: "/login", status: 429, retry: "900"})
+			r.quiet(banAnswer{route: "/help", reqBody: true, status: 429, retry: "900"})
+			r.quiet(banAnswer{method: "POST", route: "/submit", status: 429, retry: "900"})
+			r.quiet(banAnswer{route: "/search", query: true, status: 429, retry: "900"})
 		},
 		"pages that never opened": func(r *banRig) {
 			for i := range 40 {

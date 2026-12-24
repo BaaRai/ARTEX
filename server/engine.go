@@ -570,6 +570,12 @@ func (e *Engine) ResumePlanning(t *Task) {
 		}
 		cancel()
 	}
+	if e.m != nil && e.m.stagnation != nil && e.m.stagnation.health != nil {
+		// Mark active bans for recheck and no-auto-pause synchronously with
+		// the operator resume so an already queued BanPauseDue cannot pause
+		// the task again before the next scanBans tick.
+		e.m.stagnation.health.RecheckBans(t.ID)
+	}
 	t.Notify()
 }
 
@@ -2623,32 +2629,64 @@ func sleepCtx(ctx context.Context, d time.Duration) (done bool) {
 // claimNext claims the first claimable intent of the ready frontier. claimedAt
 // is taken just before the successful claim statement was sent: the database
 // stamps the claim no earlier than that, so its lease is counted from there.
-// Intents on hosts that banned this client stay open, and the search paginates
-// past pages of held intents so work on other hosts is never starved.
+// Intents on hosts that banned this client stay open, and equal-priority intents
+// on high-pressure hosts defer to other equal-priority intents across page
+// boundaries while always keeping higher priorities ahead of lower ones.
 func (e *Engine) claimNext(t *Task, name string) (*db.Node, string, time.Time) {
 	hold, limit := e.banHold(t), 20
 	if hold != nil {
 		limit = banFrontier
 	}
+	high := e.hostBudget(t.ID).HighHosts()
+	tryClaim := func(in *db.Node) (*db.Node, string, time.Time) {
+		claimedAt := time.Now()
+		if token, _ := t.Store.ClaimIntentToken(in.ID, name); token != "" {
+			return in, token, claimedAt
+		}
+		return nil, "", time.Time{}
+	}
+	var deferred []*db.Node
+	deferredPrio := 0
+	claimDeferred := func() (*db.Node, string, time.Time) {
+		for _, d := range deferred {
+			if in, tok, at := tryClaim(d); in != nil {
+				return in, tok, at
+			}
+		}
+		deferred = deferred[:0]
+		return nil, "", time.Time{}
+	}
 	fr, err := t.Store.ReadyFrontier(limit)
 	for err == nil && len(fr) > 0 {
-		// Record the DB frontier cursor before orderByHostBudget reorders fr.
 		last := fr[len(fr)-1]
-		for _, in := range e.orderByHostBudget(t, fr) {
+		for _, in := range fr {
 			if hold != nil && e.intentHeld(hold, in) {
 				continue
 			}
-			claimedAt := time.Now()
-			if token, _ := t.Store.ClaimIntentToken(in.ID, name); token != "" {
-				return in, token, claimedAt
+			if len(deferred) > 0 && in.Priority < deferredPrio {
+				if claimed, tok, at := claimDeferred(); claimed != nil {
+					return claimed, tok, at
+				}
+			}
+			if e.intentHighPressure(in, high) {
+				if len(deferred) == 0 {
+					deferredPrio = in.Priority
+				}
+				if len(deferred) < banFrontier {
+					deferred = append(deferred, in)
+				}
+				continue
+			}
+			if claimed, tok, at := tryClaim(in); claimed != nil {
+				return claimed, tok, at
 			}
 		}
-		if hold == nil || len(fr) < limit {
+		if (hold == nil && len(deferred) == 0) || len(fr) < limit {
 			break
 		}
 		fr, err = t.Store.ReadyFrontierAfter(last.Priority, last.ID, limit)
 	}
-	return nil, "", time.Time{}
+	return claimDeferred()
 }
 
 func (e *Engine) statefulGuardForTask() *intercept.StatefulTargetGuard {

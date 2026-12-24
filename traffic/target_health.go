@@ -87,9 +87,10 @@ type TargetHealthEvent struct {
 
 	// Ban names the step of a ban of this client by the host, "" for the
 	// outage events above (target_ban.go).
-	Ban    BanStep
-	Until  time.Time // end of the cooldown
-	Stated bool      // the host gave the end itself, with Retry-After
+	Ban        BanStep
+	Until      time.Time // end of the cooldown
+	Stated     bool      // the host gave the end itself, with Retry-After
+	PlanResets uint64    // task planResets when BanPauseDue was decided
 }
 
 type targetHealthKey struct {

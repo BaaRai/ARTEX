@@ -697,6 +697,39 @@ func TestStaleBanPause(t *testing.T) {
 	f.s.pauseTaskForTargetHealth(ev)
 }
 
+// A BanPauseDue queued before an operator resume must not pause the task even
+// if it runs before the next scanBans tick.
+func TestQueuedBanPauseIgnoredAfterResume(t *testing.T) {
+	t.Run("via ResumePlanning before scanBans", func(t *testing.T) {
+		f := newBanFixture(t, "Test "+banApp)
+		f.ban(banApp, 24*3600)
+		f.task.drainTriggers()
+		ev, _, due := f.e.banPauseDue(f.task)
+		if !due {
+			t.Fatal("pause not due")
+		}
+		f.e.ResumePlanning(f.task)
+		f.s.pauseTaskForTargetHealth(ev)
+		if f.d.paused || f.e.IsPaused("7") || len(f.d.summaries) != 0 {
+			t.Fatal("queued ban pause paused a task resumed via ResumePlanning")
+		}
+	})
+	t.Run("via planResets generation alone", func(t *testing.T) {
+		f := newBanFixture(t, "Test "+banApp)
+		f.ban(banApp, 24*3600)
+		f.task.drainTriggers()
+		ev, _, due := f.e.banPauseDue(f.task)
+		if !due {
+			t.Fatal("pause not due")
+		}
+		f.task.planResets.Add(1)
+		f.s.pauseTaskForTargetHealth(ev)
+		if f.d.paused || f.e.IsPaused("7") || len(f.d.summaries) != 0 {
+			t.Fatal("queued ban pause ignored stale planResets generation")
+		}
+	})
+}
+
 // The operator resumes the task during a ban: the host is asked at once, the task is
 // not paused again, and it goes on when the host answers.
 func TestResumeAsksTheHostAtOnce(t *testing.T) {
@@ -914,6 +947,68 @@ func TestHostBudgetOfRuns(t *testing.T) {
 	if _, ok := f.e.hostBudgets.Load("7"); ok {
 		t.Fatal("the meter outlives the task")
 	}
+}
+
+// Equal-priority intents on a high-pressure host defer to equal-priority intents
+// on other hosts across page boundaries while keeping higher priorities first.
+func TestHostBudgetTieBreakAcrossPages(t *testing.T) {
+	setupPressure := func(f *banFixture) {
+		id := int64(5000)
+		run := func(base string, tokens int, wrote agent.WriteCounts) {
+			id++
+			ctx, done := f.e.meterHosts(t.Context(), "7", id, nil)
+			p := llmrec.Wrap(&banUsageProvider{tokens}, nil, "model", "fixture", "", "", func() bool { return false })
+			if _, _, _, err := p.Complete(ctx, llm.CompletionRequest{}); err != nil {
+				t.Fatal(err)
+			}
+			f.l.observed(traffic.Observed{ID: "1700000000-0001", TaskID: "7", IntentID: id, Method: "GET", URL: base + "/x", Host: strings.Split(base, "/")[2], Template: "/x", Status: 200})
+			f.l.wait()
+			done(wrote)
+		}
+		for range 5 {
+			run(banApp, 1000, agent.WriteCounts{})
+		}
+		for range 3 {
+			run(banAPI, 100, agent.WriteCounts{Findings: 1})
+		}
+		f.e.withHostSignals(t.Context(), f.task)
+		if got := f.e.hostBudget("7").HighHosts(); !reflect.DeepEqual(got, []string{"app.example.test:443"}) {
+			t.Fatalf("high hosts = %v", got)
+		}
+	}
+
+	t.Run("no ban across 20-intent page boundary", func(t *testing.T) {
+		f := newBanFixture(t, "Test "+banApp+" and "+banAPI)
+		setupPressure(f)
+		for i := int64(1); i <= 25; i++ {
+			f.intent(i, 5, "Check "+banApp)
+		}
+		f.intent(26, 5, "Check "+banAPI)
+		f.intent(27, 4, "Check "+banAPI)
+		if got := f.claim(); got != 26 {
+			t.Fatalf("first claim = %d, want 26 (equal-priority low-pressure on page 2)", got)
+		}
+		if got := f.claim(); got != 1 {
+			t.Fatalf("second claim = %d, want 1 (higher priority 5 on high-pressure host beats priority 4)", got)
+		}
+	})
+
+	t.Run("with ban across 200-intent page boundary", func(t *testing.T) {
+		const banWaf = "https://waf.example.test"
+		f := newBanFixture(t, "Test "+banWaf+", "+banApp+" and "+banAPI)
+		setupPressure(f)
+		f.ban(banWaf, 2400)
+		for i := int64(1); i <= int64(banFrontier+5); i++ {
+			f.intent(i, 9, "Check "+banWaf)
+		}
+		for i := int64(300); i < int64(300+banFrontier+5); i++ {
+			f.intent(i, 5, "Check "+banApp)
+		}
+		f.intent(999, 5, "Check "+banAPI)
+		if got := f.claim(); got != 999 {
+			t.Fatalf("claim = %d, want 999", got)
+		}
+	})
 }
 
 type banUsageProvider struct{ tokens int }

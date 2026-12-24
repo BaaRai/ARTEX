@@ -87,7 +87,7 @@ func (l *stagnationLink) scanBans() {
 			l.queueHealth(ev)
 		}
 		if l.banScans%banPauseEvery == 0 {
-			if ev, _, due := e.banPauseDue(t); due {
+			if ev, _, due := e.banPauseDue(t); due && ev.PlanResets == now {
 				l.queueHealth(ev)
 			}
 		}
@@ -401,6 +401,7 @@ func (e *Engine) banHoldsPlanning(t *Task) bool {
 // wait when it has none. A ban the operator resumed the task under never pauses it
 // again.
 func (e *Engine) banPauseDue(t *Task) (traffic.TargetHealthEvent, string, bool) {
+	resets := t.planResets.Load()
 	h := e.banHold(t)
 	if h == nil || !h.all || e.ActiveLLMCalls(t.ID) > 0 || t.hasPendingTriggers() {
 		return traffic.TargetHealthEvent{}, "", false
@@ -438,7 +439,7 @@ func (e *Engine) banPauseDue(t *Task) (traffic.TargetHealthEvent, string, bool) 
 		hosts = append(hosts, fmt.Sprintf("%d more", n))
 	}
 	reason := fmt.Sprintf("Task paused: every target host in play banned this client, %s, and %s. Resume the task when the ban is over: ARTEX then asks each host once and goes on where it stopped.", strings.Join(hosts, ", "), why)
-	return traffic.TargetHealthEvent{TaskID: t.ID, Host: first.Host, Outage: first.Outage, Ban: traffic.BanPauseDue, Until: first.Until}, reason, true
+	return traffic.TargetHealthEvent{TaskID: t.ID, Host: first.Host, Outage: first.Outage, Ban: traffic.BanPauseDue, Until: first.Until, PlanResets: resets}, reason, true
 }
 
 // handleTargetBan does the two steps that need the server.
@@ -522,7 +523,9 @@ func (s *Server) pauseTaskForBan(ev traffic.TargetHealthEvent) {
 	if !ok || t == nil || !s.engine.dispatching(t) {
 		return
 	}
-	resets := t.planResets.Load()
+	if t.planResets.Load() != ev.PlanResets {
+		return
+	}
 	_, reason, due := s.engine.banPauseDue(t)
 	if !due {
 		return
@@ -530,7 +533,7 @@ func (s *Server) pauseTaskForBan(ev traffic.TargetHealthEvent) {
 	cause := agent.Causef("target_unhealthy", "Every target host in play banned this client", "%s", reason)
 	_, err := s.applyTaskControlWithCauseCheck(t, "pause", cause, func() error {
 		// The operator may have resumed the task, or a host may answer again.
-		if _, _, due := s.engine.banPauseDue(t); !due || t.planResets.Load() != resets {
+		if _, _, due := s.engine.banPauseDue(t); !due || t.planResets.Load() != ev.PlanResets {
 			return errTargetHealthOutageStale
 		}
 		return nil
@@ -623,6 +626,20 @@ func (e *Engine) withHostSignals(ctx context.Context, t *Task) context.Context {
 	return agent.WithHostSignals(ctx, s)
 }
 
+// intentHighPressure reports whether every host in is about has high budget pressure.
+func (e *Engine) intentHighPressure(in *db.Node, high []string) bool {
+	if len(high) == 0 {
+		return false
+	}
+	targets := e.intentTargets(in, func(string) bool { return true })
+	return len(targets) > 0 && !slices.ContainsFunc(targets, func(tg intercept.Target) bool {
+		return !slices.ContainsFunc(high, func(h string) bool {
+			name, port := hostPort(h)
+			return name == tg.Host && (tg.Port == 0 || tg.Port == port)
+		})
+	})
+}
+
 // orderByHostBudget moves an intent behind the others of the same priority when every
 // host it is about has a high budget pressure. No intent is dropped.
 func (e *Engine) orderByHostBudget(t *Task, ready []*db.Node) []*db.Node {
@@ -633,13 +650,7 @@ func (e *Engine) orderByHostBudget(t *Task, ready []*db.Node) []*db.Node {
 	}
 	late := map[int64]int{}
 	for _, in := range ready {
-		targets := e.intentTargets(in, func(string) bool { return true })
-		if len(targets) > 0 && !slices.ContainsFunc(targets, func(tg intercept.Target) bool {
-			return !slices.ContainsFunc(high, func(h string) bool {
-				name, port := hostPort(h)
-				return name == tg.Host && (tg.Port == 0 || tg.Port == port)
-			})
-		}) {
+		if e.intentHighPressure(in, high) {
 			late[in.ID] = 1
 		}
 	}
