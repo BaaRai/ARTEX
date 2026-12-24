@@ -69,7 +69,8 @@ func TestChatGPTSubscriptionRequestContract(t *testing.T) {
 			if !strings.Contains(string(body.Input[0]["tools"]), `"name":"add_intent"`) {
 				t.Fatal("tool name changed")
 			}
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("ok"))}, nil
+			stream := "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(stream))}, nil
 		}),
 	}
 	raw := `{"model":"model","input":[{"role":"user","content":"test"}],"tools":[{"type":"function","name":"add_intent"}],"stream":false,"store":true,"max_output_tokens":50,"temperature":0.7}`
@@ -163,5 +164,56 @@ func TestChatGPTSubscriptionStreamsThroughNorma(t *testing.T) {
 		len(seen["max_output_tokens"]) != 0 || len(seen["tools"]) != 0 ||
 		!strings.Contains(string(seen["input"]), `"type":"additional_tools"`) {
 		t.Fatalf("subscription request contract changed: %v", seen)
+	}
+}
+
+// TestChatGPTSubscriptionAggregatesNonStreamingCall reproduces the production
+// failure where a non-streaming caller (Norma's Complete path) received the
+// raw SSE body and failed to decode it as JSON. The subscription route only
+// serves streams, so the transport must force stream:true upstream and hand
+// back the terminal event's response object as a plain JSON body.
+func TestChatGPTSubscriptionAggregatesNonStreamingCall(t *testing.T) {
+	source := &testChatGPTSource{token: "synthetic"}
+	var sentStream bool
+	transport := chatgptSubscriptionTransport{
+		source: source,
+		base: chatgptRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			var body struct {
+				Stream bool `json:"stream"`
+			}
+			if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			sentStream = body.Stream
+			stream := "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"ignored\"}\n\n" +
+				"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output_text\":\"done\"}}\n\n"
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(stream))}, nil
+		}),
+	}
+	raw := `{"model":"model","input":[{"role":"user","content":"test"}],"stream":false}`
+	req, err := http.NewRequest(http.MethodPost, "https://api.openai.com/v1/responses", strings.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sentStream {
+		t.Fatal("subscription route must always be asked to stream upstream")
+	}
+	got, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]json.RawMessage
+	if err := json.Unmarshal(got, &decoded); err != nil {
+		t.Fatalf("non-streaming caller could not decode aggregated body: %v (body=%q)", err, got)
+	}
+	if string(decoded["status"]) != `"completed"` || string(decoded["output_text"]) != `"done"` {
+		t.Fatalf("aggregated body missing terminal response fields: %v", decoded)
+	}
+	if resp.Header.Get("Content-Type") != "application/json" {
+		t.Fatalf("aggregated body must be served as JSON, got %q", resp.Header.Get("Content-Type"))
 	}
 }

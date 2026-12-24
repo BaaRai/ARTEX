@@ -1,13 +1,20 @@
 package agent
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 )
+
+// chatgptMaxAggregatedResponseBytes bounds how much of a non-streaming call's
+// aggregated SSE stream is buffered in memory, matching the request body cap
+// enforced above.
+const chatgptMaxAggregatedResponseBytes = 16 << 20
 
 // chatgptSubscriptionTransport enforces the public Responses API contract
 // for a ChatGPT plan grant. The OAuth credential is fetched for each request,
@@ -87,6 +94,13 @@ func (t chatgptSubscriptionTransport) RoundTrip(req *http.Request) (*http.Respon
 			return nil, errors.New("system-role Responses input is unsupported")
 		}
 	}
+	// The plan grant only serves this route as a stream, regardless of what
+	// the caller asked for; a caller that wanted a single JSON reply (Norma's
+	// non-streaming Complete path) is served by aggregating the stream below.
+	wantStream := true
+	if raw, present := input["stream"]; present {
+		_ = json.Unmarshal(raw, &wantStream)
+	}
 	input["store"] = json.RawMessage("false")
 	input["stream"] = json.RawMessage("true")
 	body, err = json.Marshal(input)
@@ -108,5 +122,77 @@ func (t chatgptSubscriptionTransport) RoundTrip(req *http.Request) (*http.Respon
 	out.Body = io.NopCloser(bytes.NewReader(body))
 	out.ContentLength = int64(len(body))
 	out.GetBody = nil
-	return t.base.RoundTrip(out)
+	resp, err := t.base.RoundTrip(out)
+	if err != nil || resp == nil || resp.Body == nil || resp.StatusCode != http.StatusOK || wantStream {
+		return resp, err
+	}
+	final, aggErr := aggregateChatGPTResponsesStream(resp.Body)
+	_ = resp.Body.Close()
+	if aggErr != nil {
+		return nil, aggErr
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(final))
+	resp.ContentLength = int64(len(final))
+	if resp.Header != nil {
+		resp.Header.Set("Content-Type", "application/json")
+		resp.Header.Del("Content-Encoding")
+		resp.Header.Set("Content-Length", fmt.Sprintf("%d", len(final)))
+	}
+	return resp, nil
+}
+
+// aggregateChatGPTResponsesStream collects a Responses API SSE stream into the
+// single JSON object a non-streaming call expects: the "response" payload of
+// its terminal event (response.completed, or response.failed/incomplete if the
+// stream never completed). Non-data lines and events without a usable
+// "response" field are ignored; bounded to chatgptMaxAggregatedResponseBytes.
+func aggregateChatGPTResponsesStream(body io.Reader) ([]byte, error) {
+	scanner := bufio.NewScanner(io.LimitReader(body, chatgptMaxAggregatedResponseBytes+1))
+	scanner.Buffer(make([]byte, 64*1024), 1<<20)
+	var dataLines []string
+	var final json.RawMessage
+	var sawCompleted bool
+	flush := func() {
+		if len(dataLines) == 0 {
+			return
+		}
+		payload := strings.Join(dataLines, "\n")
+		dataLines = nil
+		if payload == "" || payload == "[DONE]" {
+			return
+		}
+		var event struct {
+			Type     string          `json:"type"`
+			Response json.RawMessage `json:"response"`
+		}
+		if err := json.Unmarshal([]byte(payload), &event); err != nil || len(event.Response) == 0 {
+			return
+		}
+		switch event.Type {
+		case "response.completed":
+			final, sawCompleted = event.Response, true
+		case "response.failed", "response.incomplete":
+			if !sawCompleted {
+				final = event.Response
+			}
+		}
+	}
+	for scanner.Scan() {
+		line := strings.TrimRight(scanner.Text(), "\r")
+		if line == "" {
+			flush()
+			continue
+		}
+		if value, ok := strings.CutPrefix(line, "data:"); ok {
+			dataLines = append(dataLines, strings.TrimPrefix(value, " "))
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("read ChatGPT Subscription stream: %w", err)
+	}
+	flush()
+	if final == nil {
+		return nil, errors.New("ChatGPT Subscription stream had no response event")
+	}
+	return final, nil
 }
