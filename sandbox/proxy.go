@@ -17,6 +17,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"golang.org/x/net/http/httpguts"
 )
 
 // EgressProxy serves both an HTTP/HTTPS CONNECT proxy and a SOCKS5 TCP proxy
@@ -155,17 +157,19 @@ func NewEgressProxy(policy *EgressPolicy) *EgressProxy {
 	ep.httpServer = &http.Server{
 		Handler:           ep,
 		ReadHeaderTimeout: 15 * time.Second,
+		ConnContext:       hostCaptureConnContext,
 	}
 	return ep
 }
 
 // ServeHTTP handles both HTTP CONNECT tunnels and plain HTTP proxy requests.
 func (p *EgressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	captured := popCapturedRequestHost(r.Context())
 	if r.Method == http.MethodConnect {
 		p.handleConnect(w, r)
 		return
 	}
-	p.handlePlainHTTP(w, r)
+	p.handlePlainHTTP(w, r, captured)
 }
 
 func splitHostPortDefault(raw string, defaultPort int) (string, int, error) {
@@ -261,9 +265,16 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	pol.logDecision(host, port, addr.String(), p.proto("https-connect"), "allow", n)
 }
 
-func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
+func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request, captured capturedRequestHost) {
+	if captured.closeAfter {
+		w.Header().Set("Connection", "close")
+	}
 	if r.URL == nil || r.URL.Host == "" {
 		http.Error(w, "absolute URL required for proxy", http.StatusBadRequest)
+		return
+	}
+	if captured.host != "" && !httpguts.ValidHostHeader(captured.host) {
+		http.Error(w, "bad Host header", http.StatusBadRequest)
 		return
 	}
 	defaultPort := 80
@@ -281,6 +292,15 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 	outReq.Header.Del("Proxy-Connection")
 	outReq.Header.Del("Proxy-Authorization")
 
+	effectiveHost := captured.host
+	if effectiveHost == "" {
+		effectiveHost = r.Host
+	}
+	if captured.host != "" {
+		outReq.Host = captured.host
+	}
+	hostOverride := effectiveHost != "" && effectiveHost != r.URL.Host
+
 	var tr *http.Transport
 	var addr netip.Addr
 	viaCapture := p.Capture != nil && strings.EqualFold(r.URL.Scheme, "http")
@@ -291,10 +311,39 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), egressErrorStatus(err))
 			return
 		}
-		tr = &http.Transport{
-			Proxy:             http.ProxyURL(p.Capture.proxyURLFor(callToken)),
-			DialContext:       p.Capture.dial,
-			DisableKeepAlives: true,
+		if hostOverride {
+			// A plain-HTTP proxy request sent to the recording proxy loses any
+			// Host override inside net/http and go-mitmproxy's attacker, both of
+			// which replace Host with URL.Host. Tunnelling the origin-form HTTP
+			// request via CONNECT to the policy-checked target lets go-mitmproxy
+			// record and forward the overridden Host header while the direct leg
+			// still checks, pins, and dials host:port.
+			up, err := p.Capture.connect(r.Context(), net.JoinHostPort(host, strconv.Itoa(port)), callToken)
+			if err != nil {
+				decision := EgressDecisionError
+				switch {
+				case errors.Is(r.Context().Err(), context.Canceled) || errors.Is(err, context.Canceled):
+					decision = EgressDecisionCancelled
+				case errors.Is(err, errCaptureHop):
+					decision = EgressDecisionCaptureError
+				}
+				p.Policy.logDecision(host, port, addr.String(), p.proto("http"), decision, 0)
+				http.Error(w, "traffic capture upstream unavailable: "+err.Error(), http.StatusBadGateway)
+				return
+			}
+			defer up.Close()
+			tr = &http.Transport{
+				DialContext: func(context.Context, string, string) (net.Conn, error) {
+					return up, nil
+				},
+				DisableKeepAlives: true,
+			}
+		} else {
+			tr = &http.Transport{
+				Proxy:             http.ProxyURL(p.Capture.proxyURLFor(callToken)),
+				DialContext:       p.Capture.dial,
+				DisableKeepAlives: true,
+			}
 		}
 	} else {
 		var up net.Conn
@@ -468,7 +517,7 @@ func relayBidirectional(client net.Conn, clientBuf io.Reader, upstream net.Conn)
 	go func() {
 		defer wg.Done()
 		u2c, _ = io.Copy(client, upstream)
-		if tc, ok := client.(*net.TCPConn); ok {
+		if tc, ok := client.(interface{ CloseWrite() error }); ok {
 			_ = tc.CloseWrite()
 		}
 	}()
@@ -485,7 +534,7 @@ func (p *EgressProxy) ListenAndServe(ctx context.Context, httpAddr, socksAddr st
 	p.httpLn = hln
 	errCh := make(chan error, 2)
 	go func() {
-		if err := p.httpServer.Serve(hln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := p.httpServer.Serve(newHostCaptureListener(hln)); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
 	}()

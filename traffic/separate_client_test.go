@@ -28,23 +28,25 @@ func TestRequestheadersSeparatesPlainHTTPHostChange(t *testing.T) {
 		name, method, rawURL string
 		upstream             string // ServerConn.Address; "" = none dialled yet
 		tls                  bool   // a request inside an intercepted TLS tunnel
+		intercept            bool   // a request inside an intercepted CONNECT tunnel
 		want                 bool
 	}{
-		{"other host", http.MethodGet, "http://b.example/x", "a.example:80", false, true},
-		{"other port", http.MethodGet, "http://a.example:8080/x", "a.example:80", false, true},
-		{"other IPv6 host", http.MethodGet, "http://[::2]/x", "[::1]:80", false, true},
-		{"same host, default port", http.MethodGet, "http://a.example/x", "a.example:80", false, false},
-		{"same host, explicit port", http.MethodPost, "http://a.example:8080/x", "a.example:8080", false, false},
-		{"same host, other case", http.MethodGet, "http://A.Example/x", "a.example:80", false, false},
-		{"first request, nothing dialled", http.MethodGet, "http://b.example/x", "", false, false},
-		{"inside a TLS tunnel", http.MethodGet, "https://b.example/x", "a.example:443", true, false},
-		{"CONNECT", http.MethodConnect, "//b.example:443", "a.example:80", false, false},
+		{"other host", http.MethodGet, "http://b.example/x", "a.example:80", false, false, true},
+		{"other port", http.MethodGet, "http://a.example:8080/x", "a.example:80", false, false, true},
+		{"other IPv6 host", http.MethodGet, "http://[::2]/x", "[::1]:80", false, false, true},
+		{"same host, default port", http.MethodGet, "http://a.example/x", "a.example:80", false, false, false},
+		{"same host, explicit port", http.MethodPost, "http://a.example:8080/x", "a.example:8080", false, false, false},
+		{"same host, other case", http.MethodGet, "http://A.Example/x", "a.example:80", false, false, false},
+		{"first request, nothing dialled", http.MethodGet, "http://b.example/x", "", false, false, false},
+		{"inside a TLS tunnel", http.MethodGet, "https://b.example/x", "a.example:443", true, true, false},
+		{"inside a plain-HTTP CONNECT tunnel", http.MethodGet, "http://b.example/x", "a.example:80", false, true, false},
+		{"CONNECT", http.MethodConnect, "//b.example:443", "a.example:80", false, false, false},
 	} {
 		u, err := url.Parse(c.rawURL)
 		if err != nil {
 			t.Fatal(err)
 		}
-		cc := &mproxy.ConnContext{ClientConn: &mproxy.ClientConn{Tls: c.tls}}
+		cc := &mproxy.ConnContext{ClientConn: &mproxy.ClientConn{Tls: c.tls}, Intercept: c.intercept}
 		if c.upstream != "" {
 			cc.ServerConn = &mproxy.ServerConn{Address: c.upstream}
 		}

@@ -104,10 +104,11 @@ func (t *Traffic) holdForTarget(f *mproxy.Flow) {
 // b, with b's Cookie and Authorization headers, was delivered to host a. Such
 // a request takes go-mitmproxy's separate client instead, which dials the
 // request's own host through the same upstream proxy setting. Requests inside
-// an intercepted TLS tunnel are left alone: the tunnel names its server.
+// an intercepted CONNECT tunnel (TLS or plain HTTP) are left alone: the tunnel
+// names its server.
 func otherUpstream(f *mproxy.Flow) bool {
 	cc := f.ConnContext
-	if cc.ServerConn == nil || cc.ClientConn.Tls || !strings.EqualFold(f.Request.URL.Scheme, "http") {
+	if cc.ServerConn == nil || cc.ClientConn.Tls || cc.Intercept || !strings.EqualFold(f.Request.URL.Scheme, "http") {
 		return false
 	}
 	port := f.Request.URL.Port()
