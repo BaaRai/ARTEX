@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -291,4 +292,108 @@ func TestEgressProxyRefusesTrace(t *testing.T) {
 	if len(seen) != 0 {
 		t.Error("a refused request reached the target")
 	}
+}
+
+// Accepted filtered ADB streams inherit the proxy's idle timeout so silent ADB
+// sessions cannot hold shared tunnel slots indefinitely, while active streams
+// stay open and disallowed ADB commands stay refused.
+func TestADBFilteredTunnelIdleTimeout(t *testing.T) {
+	const idle = 400 * time.Millisecond
+	adbLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = adbLn.Close() })
+	go func() {
+		for {
+			c, err := adbLn.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				req, err := ADBReadRequest(c)
+				if err != nil {
+					return
+				}
+				if string(req) != "host:transport:dev-1" {
+					_ = ADBWriteFail(c, "unexpected host command")
+					return
+				}
+				_, _ = c.Write([]byte("OKAY"))
+				svc, err := ADBReadRequest(c)
+				if err != nil {
+					return
+				}
+				if string(svc) != "shell:cat" {
+					_ = ADBWriteFail(c, "unexpected service")
+					return
+				}
+				_, _ = c.Write([]byte("OKAY"))
+				_, _ = io.Copy(c, c)
+			}()
+		}
+	}()
+
+	pol, err := NewEgressPolicy("adb-idle", nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol.ADBEndpoints = []netip.AddrPort{netip.MustParseAddrPort(adbLn.Addr().String())}
+	pol.ADBSerial = "dev-1"
+	p := NewEgressProxy(pol)
+	p.maxTunnels, p.tunnelIdle = 2, idle
+	socksLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = socksLn.Close() })
+	go func() { _ = p.ServeSOCKS5(context.Background(), socksLn) }()
+
+	// Disallowed host command is still refused by the ADB filter.
+	refused, code := socksConnect(t, socksLn.Addr().String(), adbLn.Addr().String())
+	if code != 0 {
+		t.Fatalf("SOCKS5 connect to ADB endpoint: reply %d, want 0", code)
+	}
+	if err := ADBWriteRequest(refused, []byte("host:kill")); err != nil {
+		t.Fatal(err)
+	}
+	var st [4]byte
+	if _, err := io.ReadFull(refused, st[:]); err != nil || string(st[:]) != "FAIL" {
+		t.Fatalf("host:kill status = %q, %v, want FAIL", st[:], err)
+	}
+	_ = refused.Close()
+	waitOpen(t, p, 0)
+
+	openShell := func() net.Conn {
+		t.Helper()
+		c, code := socksConnect(t, socksLn.Addr().String(), adbLn.Addr().String())
+		if code != 0 {
+			t.Fatalf("SOCKS5 connect to ADB endpoint: reply %d, want 0", code)
+		}
+		if err := ADBWriteRequest(c, []byte("host:transport:dev-1")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.ReadFull(c, st[:]); err != nil || string(st[:]) != "OKAY" {
+			t.Fatalf("transport status = %q, %v", st[:], err)
+		}
+		if err := ADBWriteRequest(c, []byte("shell:cat")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.ReadFull(c, st[:]); err != nil || string(st[:]) != "OKAY" {
+			t.Fatalf("shell status = %q, %v", st[:], err)
+		}
+		return c
+	}
+
+	active := openShell()
+	silent := openShell()
+	for start := time.Now(); time.Since(start) < 3*idle; time.Sleep(idle / 8) {
+		echoes(t, active, active)
+	}
+	if _, err := silent.Read(make([]byte, 1)); err == nil || strings.Contains(err.Error(), "timeout") {
+		t.Errorf("silent filtered ADB tunnel was not closed by idle timeout: %v", err)
+	}
+	waitOpen(t, p, 1)
+	waitOpen(t, p, 0) // active tunnel falls silent and releases its slot too
 }

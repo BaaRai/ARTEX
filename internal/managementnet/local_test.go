@@ -58,6 +58,48 @@ func TestLocalInterfaceAddresses(t *testing.T) {
 	check(false, "198.51.100.4")
 }
 
+func TestLocalInterfaceInitialReadFailureFailsClosed(t *testing.T) {
+	now := time.Unix(1000, 0)
+	err := errors.New("netlink unavailable")
+	var addrs []net.Addr
+	reads := 0
+	l := &localAddrs{now: func() time.Time { return now }, list: func() ([]net.Addr, error) {
+		reads++
+		return addrs, err
+	}}
+	// Before any reading succeeds, every valid candidate is treated as local
+	// so host-owned public addresses are not opened while lookup fails.
+	for _, raw := range []string{"203.0.113.7", "2001:db8::7", "64:ff9b::cb00:7107"} {
+		if !l.contains(netip.MustParseAddr(raw)) {
+			t.Errorf("initial failure: contains(%s) = false, want true (fail closed)", raw)
+		}
+	}
+	if l.contains(netip.Addr{}) {
+		t.Error("initial failure: an invalid address must not be treated as local")
+	}
+	if reads != 3 {
+		t.Errorf("initial failure: %d readings, want 3 (one retry per valid check)", reads)
+	}
+
+	// Once a reading succeeds, normal membership applies.
+	err = nil
+	addrs = []net.Addr{&net.IPNet{IP: net.ParseIP("203.0.113.7"), Mask: net.CIDRMask(24, 32)}}
+	if !l.contains(netip.MustParseAddr("203.0.113.7")) {
+		t.Error("after recovery: host address not seen as local")
+	}
+	if l.contains(netip.MustParseAddr("203.0.113.8")) {
+		t.Error("after recovery: non-host address still treated as local")
+	}
+
+	// An initial reading that succeeds with no addresses still marks loaded.
+	empty := &localAddrs{now: func() time.Time { return now }, list: func() ([]net.Addr, error) {
+		return nil, nil
+	}}
+	if empty.contains(netip.MustParseAddr("203.0.113.7")) {
+		t.Error("empty successful read: non-local address treated as local")
+	}
+}
+
 func TestIsLocalInterfaceReadsThisHost(t *testing.T) {
 	if !IsLocalInterface(netip.MustParseAddr("127.0.0.1")) {
 		t.Error("the loopback address is not seen")

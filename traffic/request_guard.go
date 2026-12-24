@@ -3,6 +3,7 @@ package traffic
 import (
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/netip"
 	"strconv"
@@ -63,9 +64,19 @@ func ambiguousHost(r *mproxy.Request) bool {
 			if r.URL == nil || !sameHost(hostOnly(v), r.URL.Hostname()) {
 				return true
 			}
+			if urlPort, hdrPort := r.URL.Port(), portOnly(v); urlPort != "" && hdrPort != "" && urlPort != hdrPort {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+func portOnly(hostport string) string {
+	if _, port, err := net.SplitHostPort(strings.TrimSpace(hostport)); err == nil {
+		return port
+	}
+	return ""
 }
 
 // misdirected reports a request that names another host than the connection it

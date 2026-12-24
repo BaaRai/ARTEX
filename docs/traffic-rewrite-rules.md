@@ -76,9 +76,10 @@ streamed, or absent by protocol (response to `HEAD`, status 1xx, 204 or 304).
 
 ### Credentials
 
-A request action adds a credential when it is marked `sensitive`, or when it is a `set_header` on
-`Authorization`, `Cookie`, `X-Api-Key`, `Api-Key`, `X-Auth-Token`, `X-Access-Token` or
-`X-Session-Token`. Two cases are refused:
+A request action adds a credential when it writes a value and is marked `sensitive` (a
+`delete_header` adds no value, so it is not treated as a credential write), or when it is a
+`set_header` on `Authorization`, `Cookie`, `X-Api-Key`, `Api-Key`, `X-Auth-Token`,
+`X-Access-Token` or `X-Session-Token`. Two cases are refused:
 
 - **Clear HTTP.** The rule is skipped whole on an `http` request, because anyone on the path reads
   the credential. To allow it, for a lab without TLS for example, name the scheme in the `host`

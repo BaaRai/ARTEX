@@ -414,7 +414,16 @@ func (w *work) exec(a *compiledAction) string {
 		if slices.Equal(old, next) {
 			return ""
 		}
-		w.note(a, []byte(strings.Join(old, "\n")), len(old) > 0, []byte(strings.Join(next, "\n")), len(next) > 0)
+		var readFields []string
+		if a.typ == ActionDeleteHeader {
+			for _, name := range names {
+				readFields = append(readFields, "header:"+name)
+				if c := http.CanonicalHeaderKey(name); c != name {
+					readFields = append(readFields, "header:"+c)
+				}
+			}
+		}
+		w.note(a, []byte(strings.Join(old, "\n")), len(old) > 0, []byte(strings.Join(next, "\n")), len(next) > 0, readFields...)
 		if h := w.header(); len(next) == 0 {
 			for _, name := range names {
 				delete(h, name)
@@ -464,12 +473,16 @@ func (w *work) header() http.Header {
 	return *p
 }
 
+func (w *work) isTainted(field string) bool {
+	return w.x.tainted[field] || slices.Contains(w.taint, field)
+}
+
 // note records an applied action. A sensitive action leaves neither its value
 // nor a plain hash of it, and neither does any later action on the same field
 // in the phase: the taint follows the field, not the value.
-func (w *work) note(a *compiledAction, before []byte, hadBefore bool, after []byte, hasAfter bool) {
+func (w *work) note(a *compiledAction, before []byte, hadBefore bool, after []byte, hasAfter bool, readFields ...string) {
 	field := a.field()
-	tainted := w.x.tainted[field] || slices.Contains(w.taint, field)
+	tainted := w.isTainted(field) || slices.ContainsFunc(readFields, w.isTainted)
 	secret := tainted || a.sensitive
 	l := TraceLine{Action: a.typ, Field: field, Outcome: OutcomeApplied}
 	if hadBefore {
@@ -482,7 +495,7 @@ func (w *work) note(a *compiledAction, before []byte, hadBefore bool, after []by
 		}
 	}
 	w.credential = w.credential || (a.credential && hasAfter)
-	if a.sensitive && !tainted {
+	if a.sensitive && !w.isTainted(field) {
 		w.taint = append(w.taint, field)
 	}
 	w.lines = append(w.lines, l)

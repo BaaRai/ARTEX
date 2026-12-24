@@ -474,7 +474,7 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 		if _, err := c.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0}); err != nil {
 			return
 		}
-		n, refused := relayADBFiltered(c, br, up, pol.ADBSerial)
+		n, refused := relayADBFilteredWith(c, br, up, pol.ADBSerial, p.relay)
 		decision := "allow_adb"
 		if refused {
 			decision = "deny_adb"

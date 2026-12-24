@@ -92,6 +92,27 @@ func TestRequestGuardRefusals(t *testing.T) {
 	if !sameHost("[2001:db8::1]", "2001:DB8:0::1") || !sameHost("::ffff:192.0.2.1", "192.0.2.1") {
 		t.Error("two spellings of one address differ")
 	}
+	// Explicit ports on both the authority and Host must agree; an authority
+	// without an explicit port still accepts a matching host with a port.
+	for _, c := range []struct {
+		name, urlHost, hdrHost string
+		want                   int
+	}{
+		{"same explicit port", "a.example:443", "a.example:443", 0},
+		{"differing explicit port", "a.example:443", "a.example:8443", 421},
+		{"differing IPv6 explicit port", "[2001:db8::1]:443", "[2001:db8::1]:8443", 421},
+		{"authority without port, Host with port", "a.example", "a.example:443", 0},
+	} {
+		f := &mproxy.Flow{Request: &mproxy.Request{Method: "GET", URL: &url.URL{Scheme: "https", Host: c.urlHost}, Header: http.Header{"Host": {c.hdrHost}}}}
+		g.Requestheaders(f)
+		got := 0
+		if f.Response != nil {
+			got = f.Response.StatusCode
+		}
+		if got != c.want {
+			t.Errorf("%s: status %d, want %d", c.name, got, c.want)
+		}
+	}
 }
 
 // Virtual hosts are tested by naming another Host than the server's own. That

@@ -112,3 +112,55 @@ func TestHeaderNamesIgnoreSeparators(t *testing.T) {
 		t.Errorf("replace_header: %v", res.Request.Header)
 	}
 }
+
+// Deleting a header through an equivalent spelling (X-Api-Key deleting a
+// sensitive X_Api_Key) must preserve taint on BeforeHash in both request and
+// response phases: keyed fingerprint when a TraceKey is set, omitted otherwise.
+func TestDeleteEquivalentHeaderPreservesTaint(t *testing.T) {
+	const secret = "tok-SECRET-equiv-0001"
+	for _, phase := range []Phase{PhaseRequest, PhaseResponse} {
+		for _, tc := range []struct {
+			name    string
+			key     []byte
+			initial http.Header
+			wantVal string
+		}{
+			{"keyed", testKey, nil, secret},
+			{"unkeyed", nil, nil, secret},
+			{"keyed_combined", testKey, http.Header{"X-Api-Key": {"plain"}}, "plain\n" + secret},
+			{"unkeyed_combined", nil, http.Header{"X-Api-Key": {"plain"}}, "plain\n" + secret},
+		} {
+			t.Run(string(phase)+"/"+tc.name, func(t *testing.T) {
+				s := compile(t, Options{TraceKey: tc.key},
+					rule(1, phase, 0, Matchers{}, Action{Type: ActionSetHeader, Name: "X_Api_Key", Value: secret, Sensitive: true}),
+					rule(2, phase, 1, Matchers{}, Action{Type: ActionDeleteHeader, Name: "X-Api-Key"}))
+				in := Input{
+					Request:  request("GET", "https://h.example/", tc.initial, ""),
+					Response: response(200, tc.initial, ""),
+				}
+				res := s.Apply(phase, in)
+				if len(res.Lines) != 2 {
+					t.Fatalf("lines = %+v, want 2", res.Lines)
+				}
+				del := res.Lines[1]
+				if del.Action != ActionDeleteHeader || del.Outcome != OutcomeApplied {
+					t.Fatalf("delete line = %+v", del)
+				}
+				plain := sha256Hex([]byte(tc.wantVal))
+				if del.BeforeHash == plain {
+					t.Fatalf("delete emitted unkeyed SHA-256 BeforeHash: %+v", del)
+				}
+				if len(tc.key) == 0 {
+					if del.BeforeHash != "" {
+						t.Fatalf("without TraceKey, BeforeHash = %q, want empty", del.BeforeHash)
+					}
+				} else {
+					wantFP := s.fingerprint([]byte(tc.wantVal))
+					if del.BeforeHash != wantFP || len(del.BeforeHash) != 32 {
+						t.Fatalf("with TraceKey, BeforeHash = %q, want keyed fingerprint %q", del.BeforeHash, wantFP)
+					}
+				}
+			})
+		}
+	}
+}
