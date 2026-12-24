@@ -1,0 +1,294 @@
+package db
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// Campaign is one multi-target campaign record (#2087). It bundles posture
+// and orchestration only; authorization (scope) lives per target in
+// CampaignTarget and, once admitted, in the task's own scope rows.
+type Campaign struct {
+	ID                    int64                    `json:"id"`
+	Name                  string                   `json:"name"`
+	Description           string                   `json:"description"`
+	Goal                  string                   `json:"goal"`
+	TemplateID            *int64                   `json:"template_id,omitempty"`
+	CategoryID            *int64                   `json:"category_id,omitempty"`
+	LLMProfileIDs         []int64                  `json:"llm_profile_ids,omitempty"`
+	InterceptRules        []TaskInterceptRuleInput `json:"intercept_rules,omitempty"`
+	TimeoutSeconds        int                      `json:"timeout_seconds"`
+	TargetGate            bool                     `json:"target_gate"`
+	Turbo                 bool                     `json:"turbo"`
+	StaggerSeconds        int                      `json:"stagger_seconds"`
+	MaxConcurrent         int                      `json:"max_concurrent"`
+	PerTargetBudgetMicros int64                    `json:"per_target_budget_micros"`
+	CampaignBudgetMicros  int64                    `json:"campaign_budget_micros"`
+	Status                string                   `json:"status"`
+	PauseReason           string                   `json:"pause_reason,omitempty"`
+	LastAdmittedAt        *time.Time               `json:"last_admitted_at,omitempty"`
+	CreatedAt             time.Time                `json:"created_at"`
+	UpdatedAt             time.Time                `json:"updated_at"`
+}
+
+// CampaignTarget is one target of a campaign and, once admitted, the task
+// created for it. TaskID is nil before admission and after the task is
+// deleted; the campaign record survives both.
+type CampaignTarget struct {
+	ID         int64      `json:"id"`
+	CampaignID int64      `json:"campaign_id"`
+	Position   int        `json:"position"`
+	Target     string     `json:"target"`
+	ScopeKind  string     `json:"scope_kind,omitempty"`
+	ScopeValue string     `json:"scope_value,omitempty"`
+	State      string     `json:"state"`
+	TaskID     *int64     `json:"task_id,omitempty"`
+	Error      string     `json:"error,omitempty"`
+	StartedAt  *time.Time `json:"started_at,omitempty"`
+	CreatedAt  time.Time  `json:"created_at"`
+	UpdatedAt  time.Time  `json:"updated_at"`
+}
+
+var ErrCampaignNotFound = errors.New("campaign not found")
+
+const campaignCols = `id, name, description, goal, template_id, category_id,
+llm_profile_ids, intercept_rules, timeout_seconds, target_gate, turbo, stagger_seconds,
+max_concurrent, per_target_budget_micros, campaign_budget_micros, status,
+pause_reason, last_admitted_at, created_at, updated_at`
+
+func scanCampaign(row interface{ Scan(...any) error }) (Campaign, error) {
+	var c Campaign
+	var profilesRaw, rulesRaw []byte
+	err := row.Scan(&c.ID, &c.Name, &c.Description, &c.Goal, &c.TemplateID,
+		&c.CategoryID, &profilesRaw, &rulesRaw, &c.TimeoutSeconds, &c.TargetGate, &c.Turbo,
+		&c.StaggerSeconds, &c.MaxConcurrent, &c.PerTargetBudgetMicros,
+		&c.CampaignBudgetMicros, &c.Status, &c.PauseReason, &c.LastAdmittedAt,
+		&c.CreatedAt, &c.UpdatedAt)
+	if err != nil {
+		return c, err
+	}
+	if len(profilesRaw) > 0 {
+		_ = json.Unmarshal(profilesRaw, &c.LLMProfileIDs)
+	}
+	if len(rulesRaw) > 0 {
+		_ = json.Unmarshal(rulesRaw, &c.InterceptRules)
+	}
+	return c, nil
+}
+
+const campaignTargetCols = `id, campaign_id, position, target, scope_kind,
+scope_value, state, task_id, error, started_at, created_at, updated_at`
+
+func scanCampaignTarget(row interface{ Scan(...any) error }) (CampaignTarget, error) {
+	var t CampaignTarget
+	err := row.Scan(&t.ID, &t.CampaignID, &t.Position, &t.Target, &t.ScopeKind,
+		&t.ScopeValue, &t.State, &t.TaskID, &t.Error, &t.StartedAt,
+		&t.CreatedAt, &t.UpdatedAt)
+	return t, err
+}
+
+// CreateCampaign inserts a draft campaign and all its targets in one
+// transaction. Nothing is started; admission happens only after an explicit
+// start (see docs/campaigns.md).
+func (d *DB) CreateCampaign(c Campaign, targets []CampaignTarget) (*Campaign, []CampaignTarget, error) {
+	profilesJSON, err := json.Marshal(c.LLMProfileIDs)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(c.LLMProfileIDs) == 0 {
+		profilesJSON = []byte("[]")
+	}
+	rulesJSON, err := json.Marshal(c.InterceptRules)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(c.InterceptRules) == 0 {
+		rulesJSON = []byte("[]")
+	}
+	tx, err := d.BeginTx(context.Background(), nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback()
+	created, err := scanCampaign(tx.QueryRow(`
+INSERT INTO campaigns(name, description, goal, template_id, category_id,
+    llm_profile_ids, intercept_rules, timeout_seconds, target_gate, turbo, stagger_seconds,
+    max_concurrent, per_target_budget_micros, campaign_budget_micros, status)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'draft')
+RETURNING `+campaignCols,
+		c.Name, c.Description, c.Goal, c.TemplateID, c.CategoryID, profilesJSON, rulesJSON,
+		c.TimeoutSeconds, c.TargetGate, c.Turbo, c.StaggerSeconds,
+		c.MaxConcurrent, c.PerTargetBudgetMicros, c.CampaignBudgetMicros))
+	if err != nil {
+		return nil, nil, err
+	}
+	out := make([]CampaignTarget, 0, len(targets))
+	for i, t := range targets {
+		row, err := scanCampaignTarget(tx.QueryRow(`
+INSERT INTO campaign_targets(campaign_id, position, target, scope_kind, scope_value, state, error)
+VALUES ($1,$2,$3,$4,$5,$6,$7)
+RETURNING `+campaignTargetCols,
+			created.ID, i, t.Target, t.ScopeKind, t.ScopeValue, t.State, t.Error))
+		if err != nil {
+			return nil, nil, err
+		}
+		out = append(out, row)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, nil, err
+	}
+	return &created, out, nil
+}
+
+// GetCampaign returns nil, ErrCampaignNotFound when id does not exist.
+func (d *DB) GetCampaign(id int64) (*Campaign, error) {
+	c, err := scanCampaign(d.QueryRow(`SELECT `+campaignCols+` FROM campaigns WHERE id=$1`, id))
+	if err == sql.ErrNoRows {
+		return nil, ErrCampaignNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
+// ListCampaigns returns campaigns newest first.
+func (d *DB) ListCampaigns(limit int) ([]Campaign, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 100
+	}
+	rows, err := d.Query(`SELECT `+campaignCols+` FROM campaigns ORDER BY id DESC LIMIT $1`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Campaign{}
+	for rows.Next() {
+		c, err := scanCampaign(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// ListCampaignsByStatus returns campaigns in one status, oldest first (the
+// scheduler's work list).
+func (d *DB) ListCampaignsByStatus(status string) ([]Campaign, error) {
+	rows, err := d.Query(`SELECT `+campaignCols+` FROM campaigns WHERE status=$1 ORDER BY id`, status)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Campaign{}
+	for rows.Next() {
+		c, err := scanCampaign(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// ListCampaignTargets returns a campaign's targets in operator order.
+func (d *DB) ListCampaignTargets(campaignID int64) ([]CampaignTarget, error) {
+	rows, err := d.Query(`SELECT `+campaignTargetCols+`
+FROM campaign_targets WHERE campaign_id=$1 ORDER BY position, id`, campaignID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []CampaignTarget{}
+	for rows.Next() {
+		t, err := scanCampaignTarget(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// SetCampaignStatus transitions a campaign only from one of fromStatuses;
+// it reports whether the transition happened, so concurrent control calls
+// cannot both win.
+func (d *DB) SetCampaignStatus(id int64, status, pauseReason string, fromStatuses ...string) (bool, error) {
+	if len(fromStatuses) == 0 {
+		return false, fmt.Errorf("no source status given")
+	}
+	placeholders := make([]string, len(fromStatuses))
+	args := []any{id, status, pauseReason}
+	for i, from := range fromStatuses {
+		placeholders[i] = fmt.Sprintf("$%d", i+4)
+		args = append(args, from)
+	}
+	res, err := d.Exec(`UPDATE campaigns SET status=$2, pause_reason=$3
+WHERE id=$1 AND status IN (`+strings.Join(placeholders, ",")+`)`, args...)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// MarkCampaignAdmitted stamps the stagger clock at an admission.
+func (d *DB) MarkCampaignAdmitted(id int64, at time.Time) error {
+	_, err := d.Exec(`UPDATE campaigns SET last_admitted_at=$2 WHERE id=$1`, id, at)
+	return err
+}
+
+// SetCampaignTargetState updates one target's state and error text.
+func (d *DB) SetCampaignTargetState(targetID int64, state, errText string) error {
+	_, err := d.Exec(`UPDATE campaign_targets SET state=$2, error=$3 WHERE id=$1`,
+		targetID, state, errText)
+	return err
+}
+
+// AttachCampaignTargetTask records the task created for a target and marks
+// it running. It only applies while the target is still pending/paused, so
+// a cancel racing admission cannot resurrect a cancelled target.
+func (d *DB) AttachCampaignTargetTask(targetID, taskID int64) (bool, error) {
+	res, err := d.Exec(`UPDATE campaign_targets
+SET task_id=$2, state='running', error='', started_at=COALESCE(started_at, now())
+WHERE id=$1 AND state IN ('pending','paused')`, targetID, taskID)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// CampaignFindingsByTask counts findings per task id for the aggregate view.
+func (d *DB) CampaignFindingsByTask(taskIDs []int64) (map[int64]int64, error) {
+	out := map[int64]int64{}
+	if len(taskIDs) == 0 {
+		return out, nil
+	}
+	placeholders := make([]string, len(taskIDs))
+	args := make([]any, len(taskIDs))
+	for i, id := range taskIDs {
+		placeholders[i] = fmt.Sprintf("$%d", i+1)
+		args[i] = id
+	}
+	rows, err := d.Query(`SELECT task_id, COUNT(*) FROM findings
+WHERE task_id IN (`+strings.Join(placeholders, ",")+`) GROUP BY task_id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var taskID, n int64
+		if err := rows.Scan(&taskID, &n); err != nil {
+			return nil, err
+		}
+		out[taskID] = n
+	}
+	return out, rows.Err()
+}

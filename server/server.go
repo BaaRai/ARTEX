@@ -81,7 +81,10 @@ type Server struct {
 	sharedBrowserHeaded      bool
 	sharedBrowserLockTimeout time.Duration
 
-	setupMu    sync.Mutex
+	setupMu sync.Mutex
+	// campaignMu serializes campaign control calls with the campaign
+	// scheduler tick (#2087), so admission never races pause/cancel.
+	campaignMu sync.Mutex
 	setupToken string // one-time token POST /api/auth/init requires; empty when none is active
 	// pwdVersion is auth.password_version, a counter. Zero means no password
 	// change is stored yet, and any valid token is accepted. pwdState is
@@ -431,6 +434,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.startStaleSandboxReap()
 	go s.reconcileConcurrency()
 	s.startTaskArchiveWorker()
+	s.startCampaignScheduler()
 	s.startDreamer()
 	s.startDNSLogWatcher()
 	s.wireTargetDecisions()
@@ -1128,6 +1132,14 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/task-templates", perm.Authenticated, s.pgCreateTaskTemplate)
 	s.handle(mux, "PATCH /api/task-templates/{id}", perm.Authenticated, s.pgUpdateTaskTemplate)
 	s.handle(mux, "DELETE /api/task-templates/{id}", perm.Authenticated, s.pgDeleteTaskTemplate)
+	s.handle(mux, "POST /api/campaigns/preview", perm.Authenticated, s.previewCampaign)
+	s.handle(mux, "POST /api/campaigns", perm.Authenticated, s.createCampaign)
+	s.handle(mux, "GET /api/campaigns", perm.Authenticated, s.listCampaigns)
+	s.handle(mux, "GET /api/campaigns/{id}", perm.Authenticated, s.getCampaign)
+	s.handle(mux, "POST /api/campaigns/{id}/start", perm.Authenticated, s.startCampaign)
+	s.handle(mux, "POST /api/campaigns/{id}/pause", perm.Authenticated, s.pauseCampaign)
+	s.handle(mux, "POST /api/campaigns/{id}/resume", perm.Authenticated, s.resumeCampaign)
+	s.handle(mux, "POST /api/campaigns/{id}/cancel", perm.Authenticated, s.cancelCampaign)
 	s.handle(mux, "GET /api/tasks/{id}", perm.Authenticated, s.getTask)
 	s.handle(mux, "GET /api/tasks/{id}/outcome", perm.Authenticated, s.taskOutcome)
 	s.handle(mux, "GET /api/tasks/{id}/egress", perm.Authenticated, s.taskEgress)
