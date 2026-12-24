@@ -387,6 +387,12 @@ func (s *Server) admitTaskWhen(t *Task, mode string, checks admissionChecks) (qu
 		// engine's cached deadline must follow or it still fires at the old one.
 		s.engine.refreshTaskDeadline(t)
 	}
+	if checks.requirePaused || checks.requireOpenGoal {
+		// Publish ban-resume protection while concMu is still held and before
+		// startAdmittedTask makes the task runnable, so a queued BanPauseDue
+		// cannot acquire concMu and re-pause the task before ResumePlanning runs.
+		s.engine.markBanResume(t)
+	}
 	if lifecycle.Status == "timeout" && status == "running" {
 		// ApplyTaskAdmission reset this timed-out run's persisted clock. Clear the
 		// matching Engine gates before either parking it in FIFO or starting work;

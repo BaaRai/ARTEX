@@ -226,9 +226,16 @@ func TestSecretsBackfillLegacyAndKeyChecks(t *testing.T) {
 	}
 	t.Cleanup(func() { d.Close() }) // after the fixture cleanup
 	r := secretFixture(t, d, true)
+	if _, err := d.Exec(`UPDATE task_credentials SET secret_source='agent' WHERE id=$1`, r.cred); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv(secretKeyEnv, base64.StdEncoding.EncodeToString(testSecretKey))
 	if err := d.InitSecrets(t.TempDir()); err != nil {
 		t.Fatal(err)
+	}
+	var source string
+	if err := d.QueryRow(`SELECT secret_source FROM task_credentials WHERE id=$1`, r.cred).Scan(&source); err != nil || source != TaskCredentialSourceAgent {
+		t.Fatalf("secret source after backfill = %q, %v", source, err)
 	}
 	first := rawSecrets(t, d, r)
 	assertPlainReads(t, d, r)

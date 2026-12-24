@@ -82,6 +82,20 @@ func (c secretColumn) valueExpr() string {
 	return c.col
 }
 
+// resealSQL replaces only the value read by backfill or key rotation.
+// Change the write token with the ciphertext so the compatibility trigger
+// preserves the original writer of an agent-filled operator credential.
+func (c secretColumn) resealSQL() string {
+	set := c.col + "=$1"
+	if c.json {
+		set += "::jsonb"
+	}
+	if c == colCredPass {
+		set += ", secret_write_token=gen_random_uuid()::text"
+	}
+	return "UPDATE " + c.table + " SET " + set + " WHERE " + c.idCol() + "=$2 AND " + c.col + "::text=$3"
+}
+
 var (
 	colLLMKey      = secretColumn{"llm_profiles", "api_key", false, ""}
 	colLLMProxy    = secretColumn{"llm_profiles", "proxy", false, ""} // may carry user:pass
@@ -457,12 +471,9 @@ func backfillSecrets(ctx context.Context, conn *sql.Conn, box *secretBox) (int, 
 		if err != nil {
 			return total, err
 		}
-		cast := ""
-		if c.json {
-			cast = "::jsonb"
-		}
+		update := c.resealSQL()
 		for i, id := range ids {
-			res, err := conn.ExecContext(ctx, `UPDATE `+c.table+` SET `+c.col+`=$1`+cast+` WHERE `+c.idCol()+`=$2 AND `+c.col+`::text=$3`, news[i], id, olds[i])
+			res, err := conn.ExecContext(ctx, update, news[i], id, olds[i])
 			if err != nil {
 				return total, fmt.Errorf("backfill %s id=%v: %w", c.aad(), id, err)
 			}
@@ -560,12 +571,9 @@ func (d *DB) RotateSecretKey(ctx context.Context, oldKey, newKey []byte, invalid
 			}
 			rows.Close()
 
-			cast := ""
-			if c.json {
-				cast = "::jsonb"
-			}
+			update := c.resealSQL()
 			for _, u := range updates {
-				res, err := tx.ExecContext(ctx, `UPDATE `+c.table+` SET `+c.col+`=$1`+cast+` WHERE `+c.idCol()+`=$2 AND `+c.col+`::text=$3`, u.newValue, u.id, u.oldRaw)
+				res, err := tx.ExecContext(ctx, update, u.newValue, u.id, u.oldRaw)
 				if err != nil {
 					return fmt.Errorf("update %s id=%v: %w", c.aad(), u.id, err)
 				}

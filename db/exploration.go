@@ -1359,6 +1359,23 @@ ORDER BY priority DESC, id ASC LIMIT $2`, s.expID, limit)
 	return scanNodes(rows)
 }
 
+// FrontierAfter returns the next page of open intents strictly after
+// (afterPriority, afterID) in frontier order (priority DESC, id ASC).
+func (s *ExplorationStore) FrontierAfter(afterPriority int, afterID int64, limit int) ([]*Node, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := s.db.Query(`SELECT `+nodeCols+` FROM exploration_nodes
+WHERE exploration_id=$1 AND kind='intent' AND state='open'
+AND (priority < $2 OR (priority = $2 AND id > $3))
+ORDER BY priority DESC, id ASC LIMIT $4`, s.expID, afterPriority, afterID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanNodes(rows)
+}
+
 // HasActiveIntent reports whether this exploration has any intent still in play:
 // open, running or paused. plannerLoop uses it to decide whether a task with no
 // open goal is finished. A paused intent waits for the operator, and a done task
