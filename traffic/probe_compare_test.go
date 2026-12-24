@@ -88,11 +88,23 @@ func TestWithProbeValueAddsAndRefuses(t *testing.T) {
 		in, name, value string
 	}{
 		{js, "json", "o", "v"}, {js, "json", "l.4", "v"}, {js, "json", "no.a", "v"}, {js, "form", "o", "v"}, {x, "json", "o", "v"}, {x, "path", "nine", "v"},
-		{x, "header", "Host", "v"}, {x, "header", "Content-Length", "v"}, {x, "header", "X-A", "a\r\nb"}, {x, "body", "o", "v"},
+		{js, "json", "o.a.child", "v"}, {AccessExchange{URL: "http://h/a", Body: []byte(`{"id":1}`)}, "json", "id.child", "v"},
+		{AccessExchange{URL: "http://h/a", Body: []byte(`"scalar"`)}, "json", "a", "v"},
+		{x, "header", "Host", "v"}, {x, "header", " Host ", "v"}, {x, "header", "Content-Length", "v"}, {x, "header", " Content-Length ", "v"},
+		{x, "header", "\tTransfer-Encoding\t", "v"}, {x, "header", "   ", "v"}, {x, "header", "Bad Name", "v"},
+		{x, "header", "X-A", "a\r\nb"}, {x, "body", "o", "v"},
 	} {
 		if _, err := WithProbeValue(c.x, c.in, c.name, c.value); err == nil {
 			t.Errorf("%s %s is accepted", c.in, c.name)
 		}
+	}
+	// A whitespace-padded non-fixed header name is trimmed before storing.
+	gotTrimmed, err := WithProbeValue(x, "header", " X-Custom ", "val")
+	if err != nil {
+		t.Fatalf("trimmed header: %v", err)
+	}
+	if last := gotTrimmed.Headers[len(gotTrimmed.Headers)-1]; last.Name != "X-Custom" || last.Value != "val" {
+		t.Errorf("trimmed header stored as %+v", last)
 	}
 	if _, _, err := FindProbeValue(x, "", ""); err == nil {
 		t.Error("an empty name is accepted")
@@ -134,6 +146,17 @@ func TestProbePageTakesTheEchoOut(t *testing.T) {
 	if got := restoreProbeValue("page 5 of 15, id5, 5th 51", "5", "1"); got != "page 1 of 15, id5, 5th 51" {
 		t.Error(got)
 	}
+	// Replacement text is never rescanned when original contains sent.
+	if got := restoreProbeValue("<p>x</p>", "x", "x-y"); got != "<p>x-y</p>" {
+		t.Errorf("single-pass echo restore: got %q, want %q", got, "<p>x-y</p>")
+	}
+	if got := restoreProbeValue("<p>x&#39;</p>", "x'", "x'y"); got != "<p>x&#39;y</p>" {
+		t.Errorf("single-pass encoded echo restore: got %q, want %q", got, "<p>x&#39;y</p>")
+	}
+	xyBase := NewProbePage(probeAnswer(200, "<p>x-y</p>"), "", "")
+	if !NewProbeBaseline(xyBase, xyBase).Same(NewProbePage(probeAnswer(200, "<p>x</p>"), "x", "x-y")) {
+		t.Error("single-pass echoed page was treated as different")
+	}
 }
 
 func TestProbeBaselineSame(t *testing.T) {
@@ -153,6 +176,8 @@ func TestProbeBaselineSame(t *testing.T) {
 		{"true against false", `{"exists":true}`, `{"exists":true}`, `{"exists":false}`, 200, true, false},
 		{"an emptier list", `{"l":[{"n":"a"},{"n":"b"}]}`, `{"l":[{"n":"a"},{"n":"b"}]}`, `{"l":[]}`, 200, true, false},
 		{"order of the fields", `{"a":1,"b":2}`, `{"b":2,"a":1}`, `{ "b":2, "a":1}`, 200, true, true},
+		{"nested same leaf name swapped", `{"owner":{"allowed":true},"guest":{"allowed":false}}`, `{"owner":{"allowed":true},"guest":{"allowed":false}}`, `{"owner":{"allowed":false},"guest":{"allowed":true}}`, 200, true, false},
+		{"nested same leaf name reordered", `{"owner":{"allowed":true},"guest":{"allowed":false}}`, `{"guest":{"allowed":false},"owner":{"allowed":true}}`, `{"guest":{"allowed":false},"owner":{"allowed":true}}`, 200, true, true},
 		{"empty page", "", "", "", 200, true, true},
 		{"empty against text", "", "", "<p>hello</p>", 200, true, false},
 		{"text against empty", "<p>hello</p>", "<p>hello</p>", "", 200, true, false},
@@ -216,5 +241,27 @@ func TestProbeBlockedAndReflection(t *testing.T) {
 		if got := ProbeReflection(probeAnswer(200, c[1]), c[0]); got != c[2] {
 			t.Errorf("%v: %q", c, got)
 		}
+	}
+}
+
+func TestIsSensitiveProbeParamAndRedact(t *testing.T) {
+	for _, c := range []struct {
+		in, name, val string
+		want          bool
+	}{
+		{ProbeInCookie, "sid", "secret", true},
+		{ProbeInHeader, "Authorization", "Bearer tok", true},
+		{ProbeInHeader, "X-Api-Key", "k123", true},
+		{ProbeInHeader, "X-Forwarded-For", "1.2.3.4", false},
+		{ProbeInQuery, "token", "abc", true},
+		{ProbeInJSON, "user.password", "pw", true},
+		{ProbeInQuery, "v", "Gifts", false},
+	} {
+		if got := IsSensitiveProbeParam(c.in, c.name, c.val); got != c.want {
+			t.Errorf("IsSensitiveProbeParam(%q,%q,%q) = %v, want %v", c.in, c.name, c.val, got, c.want)
+		}
+	}
+	if got := RedactProbeSecret("err: tok'1 and tok&#39;1", "tok'1", "<redacted>"); got != "err: <redacted> and <redacted>" {
+		t.Errorf("RedactProbeSecret: %q", got)
 	}
 }

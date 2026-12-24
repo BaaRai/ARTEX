@@ -177,6 +177,86 @@ func newProbeShop(t *testing.T) *probeShop {
 			fmt.Fprint(w, "<p>Hello "+v+"</p>")
 		case path == "/whoami":
 			fmt.Fprint(w, "cookie "+r.Header.Get("Cookie"))
+		case path == "/cookiesqli":
+			c, err := r.Cookie("sid")
+			val := ""
+			if err == nil {
+				val = c.Value
+			}
+			page, qerr := query("SELECT name FROM items WHERE cat='" + val + "'")
+			show(page, qerr, 500, fmt.Sprintf("SQLITE_ERROR: %v", qerr))
+		case path == "/cookiequiet":
+			c, err := r.Cookie("sid")
+			val := ""
+			if err == nil {
+				val = c.Value
+			}
+			page, qerr := query("SELECT name FROM items WHERE cat='" + val + "'")
+			show(page, qerr, 500, "something went wrong")
+		case path == "/authsqli":
+			val := r.Header.Get("Authorization")
+			page, qerr := query("SELECT name FROM items WHERE cat='" + val + "'")
+			show(page, qerr, 500, fmt.Sprintf("SQLITE_ERROR: %v", qerr))
+		case path == "/cookieecho":
+			c, err := r.Cookie("sid")
+			val := ""
+			if err == nil {
+				val = c.Value
+			}
+			if val == aliceSession {
+				fmt.Fprint(w, "ok")
+				return
+			}
+			w.Header().Set("Location", "/err?c="+val)
+			w.WriteHeader(http.StatusFound)
+			fmt.Fprint(w, "bad:"+val)
+		case path == "/err400": // unbalanced returns SQL error, balanced returns 400 validation error
+			if strings.HasSuffix(v, "''") || strings.Contains(v, "'||'") || strings.Contains(v, "' '") || strings.Contains(v, "'+'") || strings.HasSuffix(v, `""`) {
+				http.Error(w, "bad input", http.StatusBadRequest)
+				return
+			}
+			if strings.ContainsAny(v, `'"`) {
+				http.Error(w, `SQLITE_ERROR: near "'": syntax error`, http.StatusInternalServerError)
+				return
+			}
+			fmt.Fprint(w, "<h1>Shop</h1><ul><li>ok</li></ul>")
+		case path == "/lazy429": // 1st baseline: "one", unbalanced: "two", lazy 2nd baseline: 429
+			switch n {
+			case 1:
+				fmt.Fprint(w, "one")
+			case 2:
+				fmt.Fprint(w, "two")
+			default:
+				http.Error(w, "slow down", http.StatusTooManyRequests)
+			}
+		case path == "/wafsleep": // controls return 200 fast; delayed values sleep then return 403
+			if m := probeSleepRe.FindStringSubmatch(v); m != nil {
+				sec, _ := strconv.Atoi(m[1])
+				if sec > 0 {
+					time.Sleep(time.Duration(sec) * time.Second)
+					http.Error(w, "Forbidden", http.StatusForbidden)
+					return
+				}
+			}
+			fmt.Fprint(w, "done")
+		case path == "/truncsleep": // returns invalid gzip so NewAccessAnswer sets Whole=false with nil error
+			if m := probeSleepRe.FindStringSubmatch(v); m != nil {
+				sec, _ := strconv.Atoi(m[1])
+				if sec > 0 {
+					time.Sleep(time.Duration(sec) * time.Second)
+				}
+			}
+			w.Header().Set("Content-Encoding", "gzip")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("not-valid-gzip"))
+		case path == "/emptytrunc": // empty baseline; probe "bad" returns invalid gzip (Whole=false, Body=nil)
+			if v == "bad" {
+				w.Header().Set("Content-Encoding", "gzip")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("not-valid-gzip"))
+				return
+			}
+			w.WriteHeader(http.StatusOK)
 		default:
 			fmt.Fprint(w, "welcome")
 		}
@@ -543,5 +623,270 @@ func TestProbesAreCheckedOneByOne(t *testing.T) {
 	text := s.call(NewToolSet(nil, "worker").batchProbeTool(), ctx, in, &out)
 	if out.RequestsSent != 3 || out.Stopped != "blocked_by_policy" || !slices.Equal(out.NotSent, []int{2}) || len(out.Different) != 2 || out.Different[1].Error != "not_sent" || len(s.values()) != 3 {
 		t.Fatal(text)
+	}
+}
+
+// Post-mutation safety checks refuse logout, method-override, and unconsented
+// mutations even when the original request was a safe read.
+func TestProbesRecheckSafetyAfterMutation(t *testing.T) {
+	s := newProbeShop(t)
+	set := NewToolSet(nil, "worker")
+	for _, c := range []struct {
+		name string
+		tool actool.CoreTool
+		in   map[string]any
+		want string
+	}{
+		{
+			name: "batch path to delete without allow_mutations",
+			tool: set.batchProbeTool(),
+			in: map[string]any{
+				"request": map[string]any{"url": s.srv.URL + "/items/7/view"},
+				"param":   "view", "in": "path",
+				"probes": []any{map[string]any{"value": "delete"}},
+			},
+			want: "allow_mutations",
+		},
+		{
+			name: "batch path to logout even with allow_mutations",
+			tool: set.batchProbeTool(),
+			in: map[string]any{
+				"request":         map[string]any{"url": s.srv.URL + "/items/7/view"},
+				"param":           "view", "in": "path",
+				"allow_mutations": true,
+				"probes":          []any{map[string]any{"value": "logout"}},
+			},
+			want: "logout_route",
+		},
+		{
+			name: "batch query action to delete without allow_mutations",
+			tool: set.batchProbeTool(),
+			in: map[string]any{
+				"request": map[string]any{"url": s.srv.URL + "/items?action=view"},
+				"param":   "action", "in": "query",
+				"probes": []any{map[string]any{"value": "delete"}},
+			},
+			want: "allow_mutations",
+		},
+		{
+			name: "batch header method override even with allow_mutations",
+			tool: set.batchProbeTool(),
+			in: map[string]any{
+				"request":         map[string]any{"url": s.srv.URL + "/text?v=1"},
+				"allow_mutations": true,
+				"probes":          []any{map[string]any{"in": "header", "param": " X-HTTP-Method-Override ", "value": "DELETE"}},
+			},
+			want: "method_override",
+		},
+		{
+			name: "padded Host header in initial request",
+			tool: set.verifySQLiTool(),
+			in: map[string]any{
+				"param": "v",
+				"request": map[string]any{
+					"url":     s.srv.URL + "/text?v=1",
+					"headers": []wire.Header{{Name: " Host ", Value: "other.test"}},
+				},
+			},
+			want: "other_host_header",
+		},
+		{
+			name: "padded method override header in initial request",
+			tool: set.verifySQLiTool(),
+			in: map[string]any{
+				"param": "v",
+				"request": map[string]any{
+					"url":     s.srv.URL + "/text?v=1",
+					"headers": []wire.Header{{Name: " X-HTTP-Method-Override ", Value: "DELETE"}},
+				},
+			},
+			want: "method_override",
+		},
+		{
+			name: "verify_timing mutating payload without allow_mutations",
+			tool: set.verifyTimingTool(),
+			in: map[string]any{
+				"request": map[string]any{"url": s.srv.URL + "/items?action=view"},
+				"param":   "action", "in": "query",
+				"payload": "delete{delay}",
+			},
+			want: "allow_mutations",
+		},
+		{
+			name: "verify_timing method override header",
+			tool: set.verifyTimingTool(),
+			in: map[string]any{
+				"request":         map[string]any{"url": s.srv.URL + "/sleep?v=1"},
+				"param":           "X-HTTP-Method-Override", "in": "header",
+				"allow_mutations": true,
+				"payload":         "DELETE{delay}",
+			},
+			want: "method_override",
+		},
+	} {
+		var out json.RawMessage
+		if text := s.call(c.tool, s.ctx, c.in, &out); !strings.Contains(text, c.want) || out != nil || len(s.values()) != 0 {
+			t.Errorf("%s: want %q with 0 requests, got %d requests: %s", c.name, c.want, len(s.values()), text)
+		}
+	}
+	// Direct prober.send also enforces safety after mutation and allows with allow_mutations.
+	p, err := newProber(s.ctx, batchProbeTool, probeRequest{
+		Request: &struct {
+			Method  string        `json:"method"`
+			URL     string        `json:"url"`
+			Headers []wire.Header `json:"headers"`
+			Body    string        `json:"body"`
+		}{URL: s.srv.URL + "/items/7/view"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := p.send("m", traffic.ProbeInPath, "view", "delete"); err == nil || !strings.Contains(err.Error(), "allow_mutations") {
+		t.Errorf("direct prober.send allowed unconsented mutation: %v", err)
+	}
+	if len(s.values()) != 0 {
+		t.Errorf("expected 0 requests sent after refusal, got %d", len(s.values()))
+	}
+	// With allow_mutations=true, probeSafetyCheck reports mutation=true for the mutated request.
+	mutated, err := traffic.WithProbeValue(p.x, traffic.ProbeInPath, "view", "delete")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mutation, err := probeSafetyCheck(mutated, true); err != nil || !mutation {
+		t.Errorf("probeSafetyCheck(mutated, true) = %v, %v; want true, nil", mutation, err)
+	}
+}
+
+// Recorded cookie and credential header values never appear in probe tool output.
+func TestProbeRedactsRecordedCredentials(t *testing.T) {
+	s := newProbeShop(t)
+	set := NewToolSet(nil, "worker")
+
+	// 1. verify_sqli on recorded Cookie (confirmed error_based)
+	cookieID := s.record("GET", s.srv.URL+"/cookiesqli", "", session(aliceSession))
+	var sqliOut probeVerdict
+	text := s.call(set.verifySQLiTool(), s.ctx, map[string]any{
+		"exchange_id": cookieID, "in": "cookie", "param": "sid",
+	}, &sqliOut)
+	if sqliOut.Verdict != "confirmed" || sqliOut.Technique != "error_based" {
+		t.Fatalf("cookie error_based: %s", text)
+	}
+	if strings.Contains(text, aliceSession) {
+		t.Fatalf("cookie secret leaked in verify_sqli confirmed output: %s", text)
+	}
+	if !strings.Contains(sqliOut.Reason, redactedProbeValue) {
+		t.Errorf("expected placeholder in reason: %q", sqliOut.Reason)
+	}
+	for _, st := range sqliOut.Steps {
+		if st.ExchangeID == "" || strings.Contains(st.Value, aliceSession) || !strings.Contains(st.Value, redactedProbeValue) {
+			t.Errorf("bad step %+v", st)
+		}
+	}
+
+	// 2. verify_sqli on recorded Cookie (likely evaluated_expression)
+	quietID := s.record("GET", s.srv.URL+"/cookiequiet", "", session(aliceSession))
+	sqliOut = probeVerdict{}
+	text = s.call(set.verifySQLiTool(), s.ctx, map[string]any{
+		"exchange_id": quietID, "in": "cookie", "param": "sid",
+	}, &sqliOut)
+	if sqliOut.Verdict != "likely" || sqliOut.Technique != "evaluated_expression" {
+		t.Fatalf("cookie likely: %s", text)
+	}
+	if strings.Contains(text, aliceSession) {
+		t.Fatalf("cookie secret leaked in verify_sqli likely output: %s", text)
+	}
+
+	// 3. verify_sqli on recorded Authorization header
+	const bearerSecret = "Bearer-top-secret-token-98765"
+	authID := s.record("GET", s.srv.URL+"/authsqli", "", wire.Header{Name: "Authorization", Value: bearerSecret})
+	sqliOut = probeVerdict{}
+	text = s.call(set.verifySQLiTool(), s.ctx, map[string]any{
+		"exchange_id": authID, "in": "header", "param": "Authorization",
+	}, &sqliOut)
+	if sqliOut.Verdict != "confirmed" {
+		t.Fatalf("auth header sqli: %s", text)
+	}
+	if strings.Contains(text, bearerSecret) {
+		t.Fatalf("Authorization secret leaked in verify_sqli output: %s", text)
+	}
+
+	// 4. batch_probe probing a recorded Cookie must not leak it via restored echo in Location/NewText
+	echoID := s.record("GET", s.srv.URL+"/cookieecho", "", session(aliceSession))
+	var batchOut batchProbeOutput
+	text = s.call(set.batchProbeTool(), s.ctx, map[string]any{
+		"exchange_id": echoID, "in": "cookie", "param": "sid",
+		"probes": []any{map[string]any{"value": "probeval"}},
+	}, &batchOut)
+	if strings.Contains(text, aliceSession) {
+		t.Fatalf("cookie secret leaked in batch_probe output: %s", text)
+	}
+	if len(batchOut.Different) != 1 {
+		t.Fatalf("expected 1 different row: %s", text)
+	}
+}
+
+// A 400 validation error on a balanced quote does not count as an error-based repair.
+func TestVerifySQLiRejectsStatus400AsRepair(t *testing.T) {
+	s := newProbeShop(t)
+	var out probeVerdict
+	text := s.call(NewToolSet(nil, "worker").verifySQLiTool(), s.ctx, s.get("/err400?v=Gifts"), &out)
+	if out.Verdict == "confirmed" || out.Verdict != "inconclusive" {
+		t.Fatalf("expected inconclusive (not confirmed) when balanced quote returns 400: %s", text)
+	}
+}
+
+// When the lazy second baseline is rate-limited, no further probe is sent.
+func TestVerifySQLiStopsOnLazyBaselineRateLimit(t *testing.T) {
+	s := newProbeShop(t)
+	var out probeVerdict
+	text := s.call(NewToolSet(nil, "worker").verifySQLiTool(), s.ctx, s.get("/lazy429?v=a"), &out)
+	if out.Verdict != "inconclusive" || out.Stopped != "rate_limit_or_bot_check" {
+		t.Fatalf("expected inconclusive + rate_limit_or_bot_check: %s", text)
+	}
+	if out.RequestsSent != 3 || len(s.values()) != 3 {
+		t.Fatalf("expected exactly 3 requests (no follow-up after 429), got sent=%d seen=%d: %s", out.RequestsSent, len(s.values()), text)
+	}
+	// deliver itself must refuse once stopped is set.
+	sender := &authMatrixSender{ctx: s.ctx, tool: verifySQLiTool, stopped: "rate_limit_or_bot_check"}
+	_, shown := sender.deliver(wire.RawHTTPRequest{Method: http.MethodGet, URL: s.srv.URL + "/text?v=1"}, false)
+	if shown.Error != "not_sent" || sender.sent != 0 {
+		t.Errorf("deliver sent after stopped: %+v sent=%d", shown, sender.sent)
+	}
+}
+
+// verify_timing reports filtered on WAF 403 responses and inconclusive on incomplete responses.
+func TestVerifyTimingRejectsBlockedAndIncompleteAnswers(t *testing.T) {
+	s := newProbeShop(t)
+	tool := NewToolSet(nil, "worker").verifyTimingTool()
+
+	in := s.get("/wafsleep?v=1")
+	in["payload"], in["delay_s"] = "1 SLEEP({delay})", 1
+	var out probeVerdict
+	text := s.call(tool, s.ctx, in, &out)
+	if out.Verdict != "filtered" {
+		t.Fatalf("expected filtered on delayed 403, got: %s", text)
+	}
+	if out.RequestsSent > 4 {
+		t.Errorf("expected early stop on filter, sent %d requests: %s", out.RequestsSent, text)
+	}
+
+	truncIn := s.get("/truncsleep?v=1")
+	truncIn["payload"], truncIn["delay_s"] = "1 SLEEP({delay})", 1
+	out = probeVerdict{}
+	text = s.call(tool, s.ctx, truncIn, &out)
+	if out.Verdict != "inconclusive" || !strings.Contains(out.Reason, "cut short") {
+		t.Fatalf("expected inconclusive for incomplete timing answer, got: %s", text)
+	}
+}
+
+// batch_probe treats incomplete answers (Whole=false) as an error, never as same.
+func TestBatchProbeRejectsIncompleteAnswers(t *testing.T) {
+	s := newProbeShop(t)
+	in := s.get("/emptytrunc?v=ok")
+	in["probes"] = []any{map[string]any{"value": "bad"}, map[string]any{"value": "ok2"}}
+	var out batchProbeOutput
+	text := s.call(NewToolSet(nil, "worker").batchProbeTool(), s.ctx, in, &out)
+	if !slices.Equal(out.Same, []int{1}) || len(out.Different) != 1 || out.Different[0].Probe != 0 || out.Different[0].Error != "incomplete_answer" {
+		t.Fatalf("expected probe 0 incomplete_answer and probe 1 same: %s", text)
 	}
 }

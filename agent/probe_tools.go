@@ -30,6 +30,8 @@ const (
 	timingDefaultDelay = 2 // seconds
 	timingMaxDelay     = 5
 	timingTimeoutMS    = 40_000
+
+	redactedProbeValue = "<redacted>"
 )
 
 // probeToolsRule is code-owned and sent only while traffic is recorded, when
@@ -112,10 +114,34 @@ func probeTool[In any](name, description string, schema map[string]any, note str
 
 // prober sends one request with different values in one place.
 type prober struct {
-	sender    *authMatrixSender
-	x         traffic.AccessExchange
-	mutation  bool
-	timeoutMS int
+	sender         *authMatrixSender
+	x              traffic.AccessExchange
+	mutation       bool
+	allowMutations bool
+	timeoutMS      int
+}
+
+// probeSafetyCheck enforces request-safety rules on a rendered request after
+// normalizing header names the same way the wire client does.
+func probeSafetyCheck(x traffic.AccessExchange, allowMutations bool) (mutation bool, err error) {
+	checked := x
+	if len(x.Headers) > 0 {
+		checked.Headers = make([]traffic.HARHeader, len(x.Headers))
+		for i, h := range x.Headers {
+			h.Name = strings.TrimSpace(h.Name)
+			checked.Headers[i] = h
+		}
+	}
+	refusal, mutation := traffic.AccessReplayRefusal(checked, nil)
+	switch refusal {
+	case "", "credential_in_url", "credential_in_body": // the same account sends it again
+	default:
+		return false, fmt.Errorf("this request is not probed (%s): use RawHTTP", refusal)
+	}
+	if mutation && !allowMutations {
+		return false, errors.New("this request may change the target: set allow_mutations if repeating it is acceptable")
+	}
+	return mutation, nil
 }
 
 // newProber checks the request before anything is sent. It is sent as the model
@@ -136,7 +162,7 @@ func newProber(ctx context.Context, tool string, in probeRequest) (*prober, erro
 			x.Method = http.MethodGet
 		}
 		for _, h := range in.Request.Headers {
-			x.Headers = append(x.Headers, traffic.HARHeader(h))
+			x.Headers = append(x.Headers, traffic.HARHeader{Name: strings.TrimSpace(h.Name), Value: h.Value})
 		}
 	default:
 		var err error
@@ -147,18 +173,13 @@ func newProber(ctx context.Context, tool string, in probeRequest) (*prober, erro
 	if traffic.AccessOrigin(x.URL) == "" {
 		return nil, errors.New("the URL has to be absolute, with http or https")
 	}
-	refusal, mutation := traffic.AccessReplayRefusal(x, nil)
-	switch refusal {
-	case "", "credential_in_url", "credential_in_body": // the same account sends it again
-	default:
-		return nil, fmt.Errorf("this request is not probed (%s): use RawHTTP", refusal)
-	}
-	if mutation && !in.AllowMutations {
-		return nil, errors.New("this request may change the target: set allow_mutations if repeating it is acceptable")
+	mutation, err := probeSafetyCheck(x, in.AllowMutations)
+	if err != nil {
+		return nil, err
 	}
 	credentials, carried := traffic.SplitAccessHeaders(x.Headers)
 	x.Headers = append(carried, credentials...)
-	p := &prober{sender: &authMatrixSender{ctx: ctx, tool: tool}, x: x, mutation: mutation, timeoutMS: authMatrixTimeoutMS}
+	p := &prober{sender: &authMatrixSender{ctx: ctx, tool: tool}, x: x, mutation: mutation, allowMutations: in.AllowMutations, timeoutMS: authMatrixTimeoutMS}
 	return p, validateWireRequests(ctx, tool, []wire.RawHTTPRequest{p.request(x)})
 }
 
@@ -167,6 +188,21 @@ func (p *prober) request(x traffic.AccessExchange) wire.RawHTTPRequest {
 	req := row.request(authMatrixIdentity{})
 	req.TimeoutMS = p.timeoutMS
 	return req
+}
+
+// displayValue formats a probe value for tool output, replacing any recorded
+// session or credential value (including derived forms) with a placeholder.
+func (p *prober) displayValue(in, name, value string) string {
+	if _, orig, err := traffic.FindProbeValue(p.x, in, name); err == nil && traffic.IsSensitiveProbeParam(in, name, orig) {
+		if orig != "" && strings.HasPrefix(value, orig) {
+			return clipRunes(redactedProbeValue+value[len(orig):], 200)
+		}
+		if orig != "" {
+			return clipRunes(traffic.RedactProbeSecret(value, orig, redactedProbeValue), 200)
+		}
+		return redactedProbeValue
+	}
+	return clipRunes(value, 200)
 }
 
 // probeStep is one request of a verdict, as evidence.
@@ -179,7 +215,15 @@ type probeStep struct {
 }
 
 func (p *prober) send(step, in, name, value string) (traffic.AccessAnswer, probeStep, error) {
+	shownVal := p.displayValue(in, name, value)
+	if p.sender.stopped != "" {
+		return traffic.AccessAnswer{}, probeStep{Step: step, Value: shownVal, authMatrixAnswer: authMatrixAnswer{Error: "not_sent"}}, nil
+	}
 	x, err := traffic.WithProbeValue(p.x, in, name, value)
+	if err != nil {
+		return traffic.AccessAnswer{}, probeStep{}, err
+	}
+	mutation, err := probeSafetyCheck(x, p.allowMutations)
 	if err != nil {
 		return traffic.AccessAnswer{}, probeStep{}, err
 	}
@@ -187,10 +231,10 @@ func (p *prober) send(step, in, name, value string) (traffic.AccessAnswer, probe
 	if validateWireRequests(p.sender.ctx, p.sender.tool, []wire.RawHTTPRequest{req}) != nil {
 		// Every value makes another request, so each one is checked.
 		p.sender.stopped = "blocked_by_policy"
-		return traffic.AccessAnswer{}, probeStep{Step: step, Value: clipRunes(value, 200), authMatrixAnswer: authMatrixAnswer{Error: "not_sent"}}, nil
+		return traffic.AccessAnswer{}, probeStep{Step: step, Value: shownVal, authMatrixAnswer: authMatrixAnswer{Error: "not_sent"}}, nil
 	}
-	answer, shown := p.sender.deliver(req, p.mutation)
-	return answer, probeStep{Step: step, Value: clipRunes(value, 200), authMatrixAnswer: shown, MS: shown.ms, SQLError: traffic.SQLErrorIn(answer.Body)}, nil
+	answer, shown := p.sender.deliver(req, mutation)
+	return answer, probeStep{Step: step, Value: shownVal, authMatrixAnswer: shown, MS: shown.ms, SQLError: traffic.SQLErrorIn(answer.Body)}, nil
 }
 
 type probeVerdict struct {
@@ -225,7 +269,12 @@ func (t *ToolSet) verifySQLiTool() actool.CoreTool {
 			if err != nil {
 				return nil, err
 			}
-			v := &sqliCheck{prober: p, original: value, out: probeVerdict{Param: in.Param, In: place}}
+			v := &sqliCheck{
+				prober:   p,
+				original: value,
+				redact:   traffic.IsSensitiveProbeParam(place, in.Param, value),
+				out:      probeVerdict{Param: in.Param, In: place},
+			}
 			v.out.Verdict, v.out.Technique, v.out.Reason = v.decide()
 			v.out.RequestsSent, v.out.Stopped = p.sender.sent, p.sender.stopped
 			return v.out, nil
@@ -257,6 +306,7 @@ func sqliFamilies(v string) []sqliFamily {
 type sqliCheck struct {
 	*prober
 	original string
+	redact   bool
 	out      probeVerdict
 	first    traffic.AccessAnswer
 	baseline traffic.ProbeBaseline
@@ -264,10 +314,22 @@ type sqliCheck struct {
 	lost     bool // an answer did not arrive or cannot be used
 }
 
+func (v *sqliCheck) showValue(value string) string {
+	if !v.redact {
+		return clipRunes(value, 200)
+	}
+	if v.original != "" && strings.HasPrefix(value, v.original) {
+		return clipRunes(redactedProbeValue+value[len(v.original):], 200)
+	}
+	return redactedProbeValue
+}
+
 func (v *sqliCheck) send(step, value string) (traffic.AccessAnswer, probeStep) {
 	a, s, err := v.prober.send(step, v.out.In, v.out.Param, value)
 	if err != nil {
-		s = probeStep{Step: step, Value: value, authMatrixAnswer: authMatrixAnswer{Error: "not_sent"}}
+		s = probeStep{Step: step, Value: v.showValue(value), authMatrixAnswer: authMatrixAnswer{Error: "not_sent"}}
+	} else if v.redact {
+		s.Value = v.showValue(value)
 	}
 	v.lost = v.lost || s.Error != "" || !a.Whole
 	v.out.Steps = append(v.out.Steps, s)
@@ -284,6 +346,9 @@ func (v *sqliCheck) same(a traffic.AccessAnswer, sent string) bool {
 	if !v.second {
 		v.second = true
 		again, _ := v.send("baseline", v.original)
+		if v.lost {
+			return false
+		}
 		first := traffic.NewProbePage(v.first, "", "")
 		v.baseline = traffic.NewProbeBaseline(first, traffic.NewProbePage(again, "", ""))
 	}
@@ -314,11 +379,12 @@ func (v *sqliCheck) decide() (verdict, technique, reason string) {
 			filtered = true
 			continue
 		}
-		if b.SQLError == "" && v.same(broken, f.breaks) {
-			continue
-		}
+		same := b.SQLError == "" && v.same(broken, f.breaks)
 		if v.lost {
 			return inconclusive("an answer was lost")
+		}
+		if same {
+			continue
 		}
 		if b.SQLError != "" && lead == "" {
 			lead = "a quote shows a database error (" + b.SQLError + ") but no balanced value repaired it: look at the error for the context of the value"
@@ -330,7 +396,7 @@ func (v *sqliCheck) decide() (verdict, technique, reason string) {
 			switch {
 			case v.lost || s.SQLError != "" || traffic.ProbeBlocked(first, a):
 				return ""
-			case b.SQLError != "" && a.Status < 500:
+			case b.SQLError != "" && a.Status < 500 && a.Status == first.Status:
 				return "error_based"
 			case r.preserving && v.same(a, r.value) && v.baseline.Stable:
 				return "evaluated_expression"
@@ -346,13 +412,16 @@ func (v *sqliCheck) decide() (verdict, technique, reason string) {
 				continue
 			}
 			again, s := v.send(f.name+"_unbalanced", f.breaks)
-			if s.SQLError != b.SQLError || b.SQLError == "" && (traffic.ProbeBlocked(first, again) || v.same(again, f.breaks)) || repaired(r) != how || v.lost {
+			if v.lost {
+				return inconclusive("an answer was lost")
+			}
+			if s.SQLError != b.SQLError || b.SQLError == "" && (traffic.ProbeBlocked(first, again) || v.same(again, f.breaks)) || v.lost || repaired(r) != how || v.lost {
 				return inconclusive("the difference did not repeat")
 			}
 			if how == "error_based" {
-				return "confirmed", how, "the unbalanced value causes a database error (" + b.SQLError + "), the balanced value " + r.value + " does not, twice"
+				return "confirmed", how, "the unbalanced value causes a database error (" + b.SQLError + "), the balanced value " + v.showValue(r.value) + " does not, twice"
 			}
-			return "likely", how, "the target answers " + r.value + " like the original value and fails on " + f.breaks + ", twice: it evaluates the value"
+			return "likely", how, "the target answers " + v.showValue(r.value) + " like the original value and fails on " + v.showValue(f.breaks) + ", twice: it evaluates the value"
 		}
 	}
 	switch {
@@ -407,16 +476,50 @@ func (t *ToolSet) verifyTimingTool() actool.CoreTool {
 			} else if in.In == "" || in.In == traffic.ProbeInPath {
 				return nil, err
 			}
+			renderDelay := func(delayMS int64) string {
+				return strings.NewReplacer("{delay_ms}", strconv.FormatInt(delayMS, 10), "{delay}", strconv.FormatInt(delayMS/1000, 10)).Replace(in.Payload)
+			}
+			for _, delayMS := range []int64{0, int64(in.DelayS) * 1000, int64(in.DelayS) * 2000} {
+				mutated, err := traffic.WithProbeValue(p.x, place, in.Param, renderDelay(delayMS))
+				if err != nil {
+					return nil, err
+				}
+				if _, err := probeSafetyCheck(mutated, p.allowMutations); err != nil {
+					return nil, err
+				}
+			}
+			var (
+				haveControl bool
+				controlAns  traffic.AccessAnswer
+				filtered    bool
+			)
 			out := probeVerdict{Param: in.Param, In: place}
 			out.Verdict, out.Reason = verifyTiming(int64(in.DelayS)*1000, func(step string, delayMS int64) (int64, string) {
-				value := strings.NewReplacer("{delay_ms}", strconv.FormatInt(delayMS, 10), "{delay}", strconv.FormatInt(delayMS/1000, 10)).Replace(in.Payload)
-				_, s, err := p.send(step, place, in.Param, value)
+				value := renderDelay(delayMS)
+				a, s, err := p.send(step, place, in.Param, value)
 				if err != nil {
 					return 0, err.Error()
 				}
 				out.Steps = append(out.Steps, s)
-				return s.MS, s.Error
+				if s.Error != "" {
+					return s.MS, s.Error
+				}
+				if !a.Whole {
+					return 0, "the answer was cut short"
+				}
+				if p.x.Answer.Status > 0 && traffic.ProbeBlocked(p.x.Answer, a) ||
+					delayMS > 0 && haveControl && traffic.ProbeBlocked(controlAns, a) {
+					filtered = true
+					return 0, "a filter answered the delayed value"
+				}
+				if delayMS == 0 && !haveControl {
+					controlAns, haveControl = a, true
+				}
+				return s.MS, ""
 			})
+			if filtered {
+				out.Verdict, out.Reason = "filtered", "a filter answered the delayed value"
+			}
 			out.RequestsSent, out.Stopped = p.sender.sent, p.sender.stopped
 			return out, nil
 		})
@@ -566,7 +669,11 @@ func runBatchProbe(ctx context.Context, in batchProbeInput) (any, error) {
 		} else if probe.In == "" {
 			probe.In = traffic.ProbeInQuery
 		}
-		if _, err := traffic.WithProbeValue(p.x, probe.In, probe.Param, probe.Value); err != nil {
+		mutated, err := traffic.WithProbeValue(p.x, probe.In, probe.Param, probe.Value)
+		if err != nil {
+			return nil, fmt.Errorf("probe %d: %w", i, err)
+		}
+		if _, err := probeSafetyCheck(mutated, p.allowMutations); err != nil {
 			return nil, fmt.Errorf("probe %d: %w", i, err)
 		}
 	}
@@ -576,7 +683,11 @@ func runBatchProbe(ctx context.Context, in batchProbeInput) (any, error) {
 		answer, shown := p.sender.deliver(p.request(p.x), p.mutation)
 		out.Baseline = append(out.Baseline, shown)
 		if shown.Error != "" || !answer.Whole {
-			return nil, errors.New("the unchanged request got no complete answer: " + shown.Error)
+			reason := shown.Error
+			if reason == "" {
+				reason = "incomplete_answer"
+			}
+			return nil, errors.New("the unchanged request got no complete answer: " + reason)
 		}
 		normal[i] = answer
 	}
@@ -594,14 +705,17 @@ func runBatchProbe(ctx context.Context, in batchProbeInput) (any, error) {
 			return nil, err
 		}
 		row := &batchProbeRow{
-			Probe: i, Value: clipRunes(probe.Value, 80), authMatrixAnswer: step.authMatrixAnswer, MS: step.MS,
-			page: traffic.NewProbePage(answer, probe.Value, originals[i]),
+			Probe: i, Value: clipRunes(step.Value, 80), authMatrixAnswer: step.authMatrixAnswer, MS: step.MS,
 		}
 		if probe.Param != in.Param {
 			row.Param = probe.Param
 		}
+		if row.Error == "" && !answer.Whole {
+			row.Error = "incomplete_answer"
+		}
 		row.Slow = step.MS > usual*3 && step.MS > usual+batchProbeSlowMS
 		if row.Error == "" {
+			row.page = traffic.NewProbePage(answer, probe.Value, originals[i])
 			row.Filtered = traffic.ProbeBlocked(normal[0], answer)
 			row.Reflected = traffic.ProbeReflection(answer, probe.Value)
 			if step.SQLError != baseError {
@@ -619,8 +733,16 @@ func runBatchProbe(ctx context.Context, in batchProbeInput) (any, error) {
 			out.Different[at].Also = append(out.Different[at].Also, i)
 			continue
 		}
-		row.Location = clipRunes(row.page.Location, 120)
-		row.NewText = baseline.NewText(row.page, batchProbeNewText)
+		if row.Error == "" {
+			loc := row.page.Location
+			newText := baseline.NewText(row.page, batchProbeNewText)
+			if originals[i] != "" && traffic.IsSensitiveProbeParam(probe.In, probe.Param, originals[i]) {
+				loc = traffic.RedactProbeSecret(loc, originals[i], redactedProbeValue)
+				newText = traffic.RedactProbeSecret(newText, originals[i], redactedProbeValue)
+			}
+			row.Location = clipRunes(loc, 120)
+			row.NewText = newText
+		}
 		out.Different = append(out.Different, row)
 	}
 	out.RequestsSent, out.Stopped = p.sender.sent, p.sender.stopped

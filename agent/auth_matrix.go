@@ -458,6 +458,9 @@ func (s *authMatrixSender) send(row *authMatrixRow, as authMatrixIdentity) (traf
 // deliver sends one request and records it. Errors are fixed words: the text of
 // a transport error can hold a part of the request.
 func (s *authMatrixSender) deliver(req wire.RawHTTPRequest, mutation bool) (traffic.AccessAnswer, authMatrixAnswer) {
+	if s.stopped != "" {
+		return traffic.AccessAnswer{}, authMatrixAnswer{Error: "not_sent"}
+	}
 	method := req.Method
 	if mutation && (method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions) {
 		method = http.MethodPost // for the lease: the route changes something

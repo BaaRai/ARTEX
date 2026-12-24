@@ -14,6 +14,7 @@ import (
 	"unicode"
 
 	nethtml "golang.org/x/net/html"
+	"golang.org/x/net/http/httpguts"
 )
 
 // This file places a value in a request and reads the answers for the tools
@@ -142,6 +143,10 @@ func probeSet(x AccessExchange, in, name, value string) (out AccessExchange, old
 		out.Headers = append(out.Headers, HARHeader{Name: "Cookie", Value: name + "=" + probeCookieValue(value)})
 		return out, "", false, nil
 	case ProbeInHeader:
+		name = strings.TrimSpace(name)
+		if !httpguts.ValidHeaderFieldName(name) {
+			return x, "", false, fmt.Errorf("invalid header name %q", name)
+		}
 		if probeFixedHeaders[strings.ToLower(name)] {
 			return x, "", false, fmt.Errorf("the header %s frames or routes the request: use RawHTTP for it", name)
 		}
@@ -150,7 +155,8 @@ func probeSet(x AccessExchange, in, name, value string) (out AccessExchange, old
 		}
 		out.Headers = slices.Clone(x.Headers)
 		for i, h := range out.Headers {
-			if strings.EqualFold(h.Name, name) {
+			if strings.EqualFold(strings.TrimSpace(h.Name), name) {
+				out.Headers[i].Name = name
 				out.Headers[i].Value = value
 				return out, h.Value, true, nil
 			}
@@ -226,6 +232,8 @@ func setProbeJSON(root any, name, value string) (old string, found bool, err err
 			if last {
 				node[at] = value
 			}
+		default:
+			return "", false, fmt.Errorf("the JSON body has no field %q", name)
 		}
 		if !last {
 			if root = next; root == nil {
@@ -300,14 +308,18 @@ func NewProbePage(a AccessAnswer, sent, original string) ProbePage {
 	}
 }
 
-// walkProbeJSON visits every value with its name, true, false and null included:
-// one of them can be all that a condition changes.
+// walkProbeJSON visits every value with its full path, true, false and null
+// included: one of them can be all that a condition changes.
 func walkProbeJSON(v any, key string, visit func(key, value string)) {
 	switch x := v.(type) {
 	case map[string]any:
 		visit(key, "{}")
 		for k, e := range x {
-			walkProbeJSON(e, k, visit)
+			next := k
+			if key != "" {
+				next = key + "." + k
+			}
+			walkProbeJSON(e, next, visit)
 		}
 	case []any:
 		visit(key, "["+strconv.Itoa(len(x))+"]")
@@ -427,6 +439,8 @@ func probeForms(s string) []string {
 	}
 }
 
+type probeReplacePair struct{ from, to string }
+
 func restoreProbeValue(text, sent, original string) string {
 	if sent == "" || sent == original || text == "" {
 		return text
@@ -438,32 +452,119 @@ func restoreProbeValue(text, sent, original string) string {
 	}
 	// The longest first: a plain form can be a part of an encoded one.
 	slices.SortStableFunc(order, func(a, b int) int { return len(from[b]) - len(from[a]) })
+	pairs := make([]probeReplacePair, 0, len(order))
+	seen := make(map[string]bool, len(order))
 	for _, i := range order {
-		text = replaceProbeWord(text, from[i], to[i])
+		if from[i] == "" || seen[from[i]] {
+			continue
+		}
+		seen[from[i]] = true
+		pairs = append(pairs, probeReplacePair{from: from[i], to: to[i]})
 	}
-	return text
+	return replaceProbePairs(text, pairs, true)
 }
 
-// replaceProbeWord replaces a value that is not a part of a longer word or
-// number: a probe with the value 5 leaves 15 alone.
-func replaceProbeWord(text, from, to string) string {
-	word := func(c byte) bool { return c < 0x80 && (unicode.IsLetter(rune(c)) || unicode.IsDigit(rune(c))) }
+// replaceProbePairs replaces all matching forms in one pass over text so
+// inserted replacement text is never rescanned. When wordBoundary is true, a
+// value that is part of a longer ASCII word or number is left alone (so 5
+// leaves 15 alone).
+func replaceProbePairs(text string, pairs []probeReplacePair, wordBoundary bool) string {
+	if len(pairs) == 0 || text == "" {
+		return text
+	}
+	nextPos := make([]int, len(pairs))
+	for k, p := range pairs {
+		nextPos[k] = findNextProbeForm(text, 0, p.from, wordBoundary)
+	}
 	var b strings.Builder
-	for at := 0; ; {
-		i := strings.Index(text[at:], from)
-		if i < 0 {
+	at := 0
+	for {
+		bestK, bestStart := -1, -1
+		for k, pos := range nextPos {
+			if pos >= 0 && (bestStart < 0 || pos < bestStart) {
+				bestK, bestStart = k, pos
+			}
+		}
+		if bestK < 0 {
+			if at == 0 {
+				return text
+			}
 			b.WriteString(text[at:])
 			return b.String()
 		}
-		start, end := at+i, at+i+len(from)
-		b.WriteString(text[at:start])
-		if start > 0 && word(text[start-1]) && word(from[0]) || end < len(text) && word(text[end]) && word(from[len(from)-1]) {
-			b.WriteString(from)
-		} else {
-			b.WriteString(to)
+		p := pairs[bestK]
+		b.WriteString(text[at:bestStart])
+		b.WriteString(p.to)
+		at = bestStart + len(p.from)
+		for k, pos := range nextPos {
+			if pos >= 0 && pos < at {
+				nextPos[k] = findNextProbeForm(text, at, pairs[k].from, wordBoundary)
+			}
 		}
-		at = end
 	}
+}
+
+func findNextProbeForm(text string, at int, from string, wordBoundary bool) int {
+	isWord := func(c byte) bool { return c < 0x80 && (unicode.IsLetter(rune(c)) || unicode.IsDigit(rune(c))) }
+	for pos := at; pos <= len(text)-len(from); {
+		i := strings.Index(text[pos:], from)
+		if i < 0 {
+			return -1
+		}
+		start := pos + i
+		end := start + len(from)
+		if !wordBoundary ||
+			!((start > 0 && isWord(text[start-1]) && isWord(from[0])) ||
+				(end < len(text) && isWord(text[end]) && isWord(from[len(from)-1]))) {
+			return start
+		}
+		pos = start + 1
+	}
+	return -1
+}
+
+// IsSensitiveProbeParam reports whether probing this place/name/value handles a
+// session or credential value that must not be echoed in probe tool output.
+func IsSensitiveProbeParam(in, name, value string) bool {
+	switch in {
+	case ProbeInCookie:
+		return true
+	case ProbeInHeader:
+		checkVal := value
+		if strings.TrimSpace(checkVal) == "" {
+			checkVal = "x"
+		}
+		creds, _ := SplitAccessHeaders([]HARHeader{{Name: name, Value: checkVal}})
+		return len(creds) > 0
+	default:
+		leaf := name
+		if dot := strings.LastIndexByte(name, '.'); dot >= 0 {
+			leaf = name[dot+1:]
+		}
+		return accessCredentialParamRe.MatchString(name) ||
+			accessCredentialParamRe.MatchString(leaf) ||
+			len(accessJWTs(value)) > 0
+	}
+}
+
+// RedactProbeSecret removes all encoded forms of a recorded secret from text in
+// a single pass.
+func RedactProbeSecret(text, secret, placeholder string) string {
+	if text == "" || secret == "" {
+		return text
+	}
+	forms := probeForms(secret)
+	slices.SortStableFunc(forms, func(a, b string) int { return len(b) - len(a) })
+	pairs := make([]probeReplacePair, 0, len(forms))
+	seen := make(map[string]bool, len(forms))
+	for _, f := range forms {
+		if f == "" || seen[f] {
+			continue
+		}
+		seen[f] = true
+		pairs = append(pairs, probeReplacePair{from: f, to: placeholder})
+	}
+	return replaceProbePairs(text, pairs, false)
 }
 
 // ProbeReflection says how an answer repeats the value that was sent: raw,
