@@ -38,6 +38,10 @@ var ProbePlaces = []string{ProbeInQuery, ProbeInForm, ProbeInJSON, ProbeInPath, 
 // Headers that frame or route the request: a probe there needs RawHTTP.
 var probeFixedHeaders = accessSet("host", "content-length", "transfer-encoding", "connection", "te", "trailer", "upgrade", "expect")
 
+const probeJSONMaxBytes = 4 << 20 // cumulative path/token budget per JSON page
+
+var probeJSONPathReplacer = strings.NewReplacer("~", "~0", "/", "~1", "#", "~2", "=", "~3")
+
 // FindProbeValue returns where the parameter is and the value it has. With an
 // empty place it looks in the query, then in a form body, then in a JSON body.
 func FindProbeValue(x AccessExchange, in, name string) (place, value string, err error) {
@@ -260,6 +264,7 @@ func setProbeJSON(root any, name, value string) (old string, found bool, err err
 type ProbePage struct {
 	Status   int
 	Location string
+	Unusable bool // true when the structure exceeded comparison bounds
 	words    map[string]bool
 	order    []string
 }
@@ -281,12 +286,26 @@ func NewProbePage(a AccessAnswer, sent, original string) ProbePage {
 	}
 	body := restoreProbeValue(string(a.Body), sent, original)
 	if v, ok := identityJSON([]byte(body)); ok {
-		var values []string
-		walkProbeJSON(v, "", func(key, value string) { values = append(values, key+"="+value) })
-		slices.Sort(values) // the fields of an object come in no order
-		for _, w := range values {
-			add(w)
+		used := 0
+		if !walkProbeJSON(v, "", &used, func(key, value string) bool {
+			need := len(key) + 1 + len(value)
+			if need > probeJSONMaxBytes-used {
+				return false
+			}
+			w := key + "=" + value
+			if !p.words[w] {
+				used += need
+				p.words[w] = true
+				p.order = append(p.order, w)
+			}
+			return true
+		}) {
+			p.Unusable = true
+			p.words = nil
+			p.order = nil
+			return p
 		}
+		slices.Sort(p.order) // the fields of an object come in no order
 		return p
 	}
 	z := nethtml.NewTokenizer(strings.NewReader(body))
@@ -308,26 +327,51 @@ func NewProbePage(a AccessAnswer, sent, original string) ProbePage {
 	}
 }
 
-// walkProbeJSON visits every value with its full path, true, false and null
-// included: one of them can be all that a condition changes.
-func walkProbeJSON(v any, key string, visit func(key, value string)) {
+// walkProbeJSON visits every value with its unambiguous encoded path, true,
+// false and null included: one of them can be all that a condition changes.
+// Returns false if cumulative path/token bytes exceed probeJSONMaxBytes.
+func walkProbeJSON(v any, key string, used *int, visit func(key, value string) bool) bool {
 	switch x := v.(type) {
 	case map[string]any:
-		visit(key, "{}")
+		if !visit(key, "{}") {
+			return false
+		}
 		for k, e := range x {
-			next := k
-			if key != "" {
-				next = key + "." + k
+			if len(key)+1+len(k) > probeJSONMaxBytes-*used {
+				return false
 			}
-			walkProbeJSON(e, next, visit)
+			escaped := probeJSONPathReplacer.Replace(k)
+			nextLen := len(key) + 1 + len(escaped)
+			if nextLen > probeJSONMaxBytes-*used {
+				return false
+			}
+			*used += nextLen
+			if !walkProbeJSON(e, key+"/"+escaped, used, visit) {
+				return false
+			}
 		}
+		return true
 	case []any:
-		visit(key, "["+strconv.Itoa(len(x))+"]")
-		for _, e := range x {
-			walkProbeJSON(e, key, visit)
+		if !visit(key, "["+strconv.Itoa(len(x))+"]") {
+			return false
 		}
+		if len(x) == 0 {
+			return true
+		}
+		nextLen := len(key) + 2
+		if nextLen > probeJSONMaxBytes-*used {
+			return false
+		}
+		*used += nextLen
+		elemKey := key + "/#"
+		for _, e := range x {
+			if !walkProbeJSON(e, elemKey, used, visit) {
+				return false
+			}
+		}
+		return true
 	default:
-		visit(key, fmt.Sprint(x))
+		return visit(key, fmt.Sprint(x))
 	}
 }
 
@@ -335,6 +379,7 @@ func walkProbeJSON(v any, key string, visit func(key, value string)) {
 // a word that is not in both changes by itself.
 type ProbeBaseline struct {
 	Stable   bool // the two answers are the same page
+	Unusable bool // true when either baseline page exceeded comparison bounds
 	first    ProbePage
 	common   map[string]bool
 	seen     map[string]bool
@@ -342,6 +387,9 @@ type ProbeBaseline struct {
 }
 
 func NewProbeBaseline(a, b ProbePage) ProbeBaseline {
+	if a.Unusable || b.Unusable {
+		return ProbeBaseline{Unusable: true, first: a}
+	}
 	base := ProbeBaseline{first: a, common: map[string]bool{}, seen: map[string]bool{}}
 	for w := range a.words {
 		base.seen[w] = true
@@ -361,6 +409,9 @@ func NewProbeBaseline(a, b ProbePage) ProbeBaseline {
 // every word that does not change by itself, and no more new words than two
 // baselines have between them. Two in a hundred words may differ.
 func (base ProbeBaseline) Same(p ProbePage) bool {
+	if base.Unusable || p.Unusable {
+		return false
+	}
 	if p.Status != base.first.Status || p.Location != base.first.Location {
 		return false
 	}
@@ -380,6 +431,9 @@ func (base ProbeBaseline) Same(p ProbePage) bool {
 
 // Alike reports whether two pages that are not the baseline are one page.
 func (base ProbeBaseline) Alike(a, b ProbePage) bool {
+	if base.Unusable || a.Unusable || b.Unusable {
+		return false
+	}
 	if a.Status != b.Status || a.Location != b.Location {
 		return false
 	}
@@ -396,6 +450,9 @@ func (base ProbeBaseline) Alike(a, b ProbePage) bool {
 
 // NewText returns the start of what a page says and the baseline does not.
 func (base ProbeBaseline) NewText(p ProbePage, limit int) string {
+	if base.Unusable || p.Unusable {
+		return ""
+	}
 	var b strings.Builder
 	for _, w := range p.order {
 		if base.seen[w] {

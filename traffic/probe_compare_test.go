@@ -178,6 +178,8 @@ func TestProbeBaselineSame(t *testing.T) {
 		{"order of the fields", `{"a":1,"b":2}`, `{"b":2,"a":1}`, `{ "b":2, "a":1}`, 200, true, true},
 		{"nested same leaf name swapped", `{"owner":{"allowed":true},"guest":{"allowed":false}}`, `{"owner":{"allowed":true},"guest":{"allowed":false}}`, `{"owner":{"allowed":false},"guest":{"allowed":true}}`, 200, true, false},
 		{"nested same leaf name reordered", `{"owner":{"allowed":true},"guest":{"allowed":false}}`, `{"guest":{"allowed":false},"owner":{"allowed":true}}`, `{"guest":{"allowed":false},"owner":{"allowed":true}}`, 200, true, true},
+		{"dotted key vs nested object", `{"a.b":1,"a":{"b":2}}`, `{"a.b":1,"a":{"b":2}}`, `{"a.b":2,"a":{"b":1}}`, 200, true, false},
+		{"slashed key vs nested object", `{"a/b":1,"a":{"b":2}}`, `{"a/b":1,"a":{"b":2}}`, `{"a/b":2,"a":{"b":1}}`, 200, true, false},
 		{"empty page", "", "", "", 200, true, true},
 		{"empty against text", "", "", "<p>hello</p>", 200, true, false},
 		{"text against empty", "<p>hello</p>", "<p>hello</p>", "", 200, true, false},
@@ -263,5 +265,38 @@ func TestIsSensitiveProbeParamAndRedact(t *testing.T) {
 	}
 	if got := RedactProbeSecret("err: tok'1 and tok&#39;1", "tok'1", "<redacted>"); got != "err: <redacted> and <redacted>" {
 		t.Errorf("RedactProbeSecret: %q", got)
+	}
+}
+
+func TestProbePageBoundsCumulativeJSONPathStorage(t *testing.T) {
+	// One 262 KiB root key followed by 512 nested {"a":...} objects fits well
+	// under 1 MiB on the wire, but full paths would exceed 128 MiB unbounded.
+	var b strings.Builder
+	b.WriteString(`{"`)
+	b.WriteString(strings.Repeat("k", 262144))
+	b.WriteString(`":`)
+	const depth = 512
+	for range depth {
+		b.WriteString(`{"a":`)
+	}
+	b.WriteString("1")
+	for range depth {
+		b.WriteString("}")
+	}
+	b.WriteString("}")
+	p := NewProbePage(probeAnswer(200, b.String()), "", "")
+	if !p.Unusable {
+		t.Fatal("expected huge nested JSON path expansion to be marked Unusable")
+	}
+	if len(p.words) != 0 || len(p.order) != 0 {
+		t.Errorf("unusable page retained %d words and %d order entries", len(p.words), len(p.order))
+	}
+	normal := NewProbePage(probeAnswer(200, `{"ok":true}`), "", "")
+	base := NewProbeBaseline(normal, normal)
+	if base.Same(p) || base.Alike(p, p) || base.NewText(p, 100) != "" {
+		t.Error("unusable page must not match Same/Alike or produce NewText")
+	}
+	if badBase := NewProbeBaseline(p, p); !badBase.Unusable || badBase.Stable || badBase.Same(p) {
+		t.Error("unusable baseline must be marked Unusable and not Stable")
 	}
 }

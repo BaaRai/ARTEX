@@ -210,6 +210,35 @@ func newProbeShop(t *testing.T) *probeShop {
 			w.Header().Set("Location", "/err?c="+val)
 			w.WriteHeader(http.StatusFound)
 			fmt.Fprint(w, "bad:"+val)
+		case path == "/authecho":
+			val := r.Header.Get("Authorization")
+			if strings.Contains(val, "SECRETTOKEN") {
+				fmt.Fprint(w, "ok")
+				return
+			}
+			w.Header().Set("Location", "/err/"+strings.Repeat("x", 100)+val)
+			w.WriteHeader(http.StatusFound)
+			fmt.Fprint(w, strings.Repeat("p", 140)+" "+val)
+		case path == "/deepjson":
+			if v == "deep" {
+				var b strings.Builder
+				b.WriteString(`{"`)
+				b.WriteString(strings.Repeat("k", 262144))
+				b.WriteString(`":`)
+				for range 512 {
+					b.WriteString(`{"a":`)
+				}
+				b.WriteString("1")
+				for range 512 {
+					b.WriteString("}")
+				}
+				b.WriteString("}")
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, b.String())
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"ok":true}`)
 		case path == "/err400": // unbalanced returns SQL error, balanced returns 400 validation error
 			if strings.HasSuffix(v, "''") || strings.Contains(v, "'||'") || strings.Contains(v, "' '") || strings.Contains(v, "'+'") || strings.HasSuffix(v, `""`) {
 				http.Error(w, "bad input", http.StatusBadRequest)
@@ -822,6 +851,34 @@ func TestProbeRedactsRecordedCredentials(t *testing.T) {
 	}
 	if len(batchOut.Different) != 1 {
 		t.Fatalf("expected 1 different row: %s", text)
+	}
+
+	// 5. batch_probe probing a recorded Authorization header with multi-space
+	//    whitespace and a long secret must not leak via whitespace collapse or
+	//    preview clipping at 120/160 bytes.
+	const spacedSecret = "Bearer  SECRETTOKEN-" + "0123456789abcdef0123456789abcdef0123456789abcdef"
+	authEchoID := s.record("GET", s.srv.URL+"/authecho", "", wire.Header{Name: "Authorization", Value: spacedSecret})
+	batchOut = batchProbeOutput{}
+	text = s.call(set.batchProbeTool(), s.ctx, map[string]any{
+		"exchange_id": authEchoID, "in": "header", "param": "Authorization",
+		"probes": []any{map[string]any{"value": "probeval"}},
+	}, &batchOut)
+	if strings.Contains(text, "SECRETTOKEN") || strings.Contains(text, "Bearer") {
+		t.Fatalf("spaced/long Authorization secret leaked in batch_probe preview: %s", text)
+	}
+	if len(batchOut.Different) != 1 {
+		t.Fatalf("expected 1 different row for authecho: %s", text)
+	}
+}
+
+func TestBatchProbeRejectsUnusableDeepJSON(t *testing.T) {
+	s := newProbeShop(t)
+	in := s.get("/deepjson?v=ok")
+	in["probes"] = []any{map[string]any{"value": "deep"}, map[string]any{"value": "ok2"}}
+	var out batchProbeOutput
+	text := s.call(NewToolSet(nil, "worker").batchProbeTool(), s.ctx, in, &out)
+	if !slices.Equal(out.Same, []int{1}) || len(out.Different) != 1 || out.Different[0].Probe != 0 || out.Different[0].Error != "unusable_comparison" {
+		t.Fatalf("expected probe 0 unusable_comparison and probe 1 same: %s", text)
 	}
 }
 

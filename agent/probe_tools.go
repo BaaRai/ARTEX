@@ -340,6 +340,10 @@ func (v *sqliCheck) send(step, value string) (traffic.AccessAnswer, probeStep) {
 // baseline is sent the first time that something differs.
 func (v *sqliCheck) same(a traffic.AccessAnswer, sent string) bool {
 	page := traffic.NewProbePage(a, sent, v.original)
+	if page.Unusable {
+		v.lost = true
+		return false
+	}
 	if v.baseline.Same(page) {
 		return true
 	}
@@ -349,8 +353,13 @@ func (v *sqliCheck) same(a traffic.AccessAnswer, sent string) bool {
 		if v.lost {
 			return false
 		}
+		againPage := traffic.NewProbePage(again, "", "")
+		if againPage.Unusable {
+			v.lost = true
+			return false
+		}
 		first := traffic.NewProbePage(v.first, "", "")
-		v.baseline = traffic.NewProbeBaseline(first, traffic.NewProbePage(again, "", ""))
+		v.baseline = traffic.NewProbeBaseline(first, againPage)
 	}
 	return v.baseline.Same(page)
 }
@@ -367,6 +376,9 @@ func (v *sqliCheck) decide() (verdict, technique, reason string) {
 		return inconclusive("the normal request already fails with status " + strconv.Itoa(first.Status))
 	}
 	page := traffic.NewProbePage(first, "", "")
+	if page.Unusable {
+		return inconclusive("the response structure is too large to compare")
+	}
 	v.first, v.baseline = first, traffic.NewProbeBaseline(page, page)
 
 	filtered, lead := false, ""
@@ -692,6 +704,9 @@ func runBatchProbe(ctx context.Context, in batchProbeInput) (any, error) {
 		normal[i] = answer
 	}
 	baseline := traffic.NewProbeBaseline(traffic.NewProbePage(normal[0], "", ""), traffic.NewProbePage(normal[1], "", ""))
+	if baseline.Unusable {
+		return nil, errors.New("the unchanged request is too complex to compare")
+	}
 	out.Unstable = !baseline.Stable
 	usual := max(out.Baseline[0].ms, out.Baseline[1].ms)
 	baseError := traffic.SQLErrorIn(normal[0].Body)
@@ -716,14 +731,18 @@ func runBatchProbe(ctx context.Context, in batchProbeInput) (any, error) {
 		row.Slow = step.MS > usual*3 && step.MS > usual+batchProbeSlowMS
 		if row.Error == "" {
 			row.page = traffic.NewProbePage(answer, probe.Value, originals[i])
-			row.Filtered = traffic.ProbeBlocked(normal[0], answer)
-			row.Reflected = traffic.ProbeReflection(answer, probe.Value)
-			if step.SQLError != baseError {
-				row.SQLError = step.SQLError
-			}
-			if baseline.Same(row.page) && !row.Slow && row.Reflected != "raw" && row.SQLError == "" {
-				out.Same = append(out.Same, i)
-				continue
+			if row.page.Unusable {
+				row.Error = "unusable_comparison"
+			} else {
+				row.Filtered = traffic.ProbeBlocked(normal[0], answer)
+				row.Reflected = traffic.ProbeReflection(answer, probe.Value)
+				if step.SQLError != baseError {
+					row.SQLError = step.SQLError
+				}
+				if baseline.Same(row.page) && !row.Slow && row.Reflected != "raw" && row.SQLError == "" {
+					out.Same = append(out.Same, i)
+					continue
+				}
 			}
 		}
 		if at := slices.IndexFunc(out.Different, func(o *batchProbeRow) bool {
@@ -734,14 +753,22 @@ func runBatchProbe(ctx context.Context, in batchProbeInput) (any, error) {
 			continue
 		}
 		if row.Error == "" {
-			loc := row.page.Location
-			newText := baseline.NewText(row.page, batchProbeNewText)
+			preview := row.page
 			if originals[i] != "" && traffic.IsSensitiveProbeParam(probe.In, probe.Param, originals[i]) {
-				loc = traffic.RedactProbeSecret(loc, originals[i], redactedProbeValue)
-				newText = traffic.RedactProbeSecret(newText, originals[i], redactedProbeValue)
+				// Build the public preview from sanitized raw content so whitespace
+				// normalization and truncation never expose a recorded credential.
+				sanitized := answer
+				sanitized.Body = []byte(traffic.RedactProbeSecret(string(answer.Body), originals[i], redactedProbeValue))
+				sanitized.Headers = slices.Clone(answer.Headers)
+				for j, h := range sanitized.Headers {
+					if strings.EqualFold(h.Name, "Location") {
+						sanitized.Headers[j].Value = traffic.RedactProbeSecret(h.Value, originals[i], redactedProbeValue)
+					}
+				}
+				preview = traffic.NewProbePage(sanitized, probe.Value, redactedProbeValue)
 			}
-			row.Location = clipRunes(loc, 120)
-			row.NewText = newText
+			row.Location = clipRunes(preview.Location, 120)
+			row.NewText = baseline.NewText(preview, batchProbeNewText)
 		}
 		out.Different = append(out.Different, row)
 	}
