@@ -142,6 +142,9 @@ func (t *ToolSet) recordCapability() actool.CoreTool {
 				if nodes, err := t.ts.FactsBySubtype(db.FactSubtypeCapability); err == nil {
 					nodes = t.provenOnly(nodes)
 					if existing, ok := findDuplicateHeldCapability(nodes, candidate, validProving, verified); ok {
+						if _, err := t.mergeCapabilityProofs(&existing, validProving, a.TrafficRefs); err != nil {
+							return actool.Errorf(err.Error()), nil
+						}
 						return jsonResult(map[string]any{
 							"id":           existing.id,
 							"already_held": true,
@@ -296,8 +299,11 @@ func putLedger(out map[string]any, key string, list []map[string]any) {
 // followed it.
 func (t *ToolSet) withOlderCapabilities(window []*db.Node) []*db.Node {
 	caps, err := t.ts.FactsBySubtype(db.FactSubtypeCapability)
-	if err != nil || len(window) == 0 {
+	if err != nil {
 		return t.provenOnly(window)
+	}
+	if len(window) == 0 {
+		return t.provenOnly(caps)
 	}
 	oldest := window[len(window)-1].ID
 	i := slices.IndexFunc(caps, func(n *db.Node) bool { return n.ID < oldest })
@@ -305,6 +311,79 @@ func (t *ToolSet) withOlderCapabilities(window []*db.Node) []*db.Node {
 		return t.provenOnly(window)
 	}
 	return t.provenOnly(slices.Concat(window, caps[i:]))
+}
+
+// mergeCapabilityProofs retains additional proving IDs and traffic references
+// on an existing held capability before deduplicating, so rejecting one proof
+// does not hide a capability that still has another valid proof.
+func (t *ToolSet) mergeCapabilityProofs(ref *capRef, provingIDs []int64, trafficRefs []string) (bool, error) {
+	if t.ts == nil || ref == nil || ref.id <= 0 {
+		return false, nil
+	}
+	hasNewProving := slices.ContainsFunc(provingIDs, func(id int64) bool {
+		return id > 0 && id != ref.id && !slices.Contains(ref.cap.ProvingIDs, id)
+	})
+	hasNewTraffic := slices.ContainsFunc(trafficRefs, func(tr string) bool {
+		tr = strings.TrimSpace(tr)
+		return tr != "" && !slices.Contains(ref.cap.TrafficRefs, tr)
+	})
+	if !hasNewProving && !hasNewTraffic {
+		return false, nil
+	}
+	n, err := t.ts.GetNode(ref.id)
+	if err != nil {
+		return false, err
+	}
+	if n == nil {
+		return false, fmt.Errorf("capability #%d not found", ref.id)
+	}
+	cur, ok := isCapabilityNode(n)
+	if !ok {
+		return false, fmt.Errorf("node #%d is not a capability", ref.id)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(n.Payload, &raw); err != nil {
+		return false, err
+	}
+	var addedProving []int64
+	for _, id := range provingIDs {
+		if id > 0 && id != ref.id && !slices.Contains(cur.ProvingIDs, id) {
+			cur.ProvingIDs = append(cur.ProvingIDs, id)
+			addedProving = append(addedProving, id)
+		}
+	}
+	addedTraffic := false
+	for _, tr := range trafficRefs {
+		tr = strings.TrimSpace(tr)
+		if tr != "" && !slices.Contains(cur.TrafficRefs, tr) {
+			cur.TrafficRefs = append(cur.TrafficRefs, tr)
+			addedTraffic = true
+		}
+	}
+	if len(addedProving) == 0 && !addedTraffic {
+		ref.cap.ProvingIDs = cur.ProvingIDs
+		ref.cap.TrafficRefs = cur.TrafficRefs
+		return false, nil
+	}
+	if len(cur.ProvingIDs) > 0 {
+		raw["proving_ids"] = cur.ProvingIDs
+	}
+	if len(cur.TrafficRefs) > 0 {
+		raw["traffic_refs"] = cur.TrafficRefs
+	}
+	b, err := json.Marshal(raw)
+	if err != nil {
+		return false, err
+	}
+	if err := t.ts.UpdateNodePayload(ref.id, b); err != nil {
+		return false, err
+	}
+	for _, provID := range addedProving {
+		_ = t.ts.Link(provID, db.RelDerivedFrom, ref.id)
+	}
+	ref.cap.ProvingIDs = cur.ProvingIDs
+	ref.cap.TrafficRefs = cur.TrafficRefs
+	return true, nil
 }
 
 // findDuplicateHeldCapability returns an existing active held capability that

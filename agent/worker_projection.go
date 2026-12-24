@@ -637,6 +637,7 @@ func collectWorkerProjectionFacts(
 	anchoredNodes map[int64]bool,
 	pageSize int,
 	maxPages int,
+	keepCap func(*db.Node) bool,
 ) ([]*db.Node, int, error) {
 	if fetchPage == nil {
 		return nil, 0, nil
@@ -686,6 +687,9 @@ func collectWorkerProjectionFacts(
 			}
 			if capNode, ok := isCapabilityNode(f); ok {
 				if capNode.Status == "held" {
+					if keepCap != nil && !keepCap(f) {
+						continue
+					}
 					if olderCapsKept < workerProjectionMaxCapabilities {
 						facts = append(facts, f)
 						olderCapsKept++
@@ -795,6 +799,7 @@ func (t *ToolSet) buildWorkerIntentProjection(ctx context.Context, intent *db.No
 	// state remains visible without pulling in unrelated host facts. When no
 	// target hosts or assets can be extracted, fall back to a small bounded
 	// window of the latest facts.
+	keepCap := t.newProofKeeper()
 	if facts, extraOmitted, err := collectWorkerProjectionFacts(
 		func(before int64, limit int) ([]*db.Node, bool, error) {
 			return t.ts.ListByKindPage(db.KindFact, before, limit)
@@ -805,10 +810,17 @@ func (t *ToolSet) buildWorkerIntentProjection(ctx context.Context, intent *db.No
 		},
 		proj.TargetHosts, targetAssetSet, refSet, anchoredNodes,
 		workerProjectionFactPageSize, workerProjectionMaxFactScanPages,
+		keepCap,
 	); err == nil {
+		keptFacts := make([]*db.Node, 0, len(facts))
+		for _, f := range facts {
+			if keepCap(f) {
+				keptFacts = append(keptFacts, f)
+			}
+		}
 		var omitted int
 		proj.TargetFacts, proj.HeldCapabilities, omitted = selectWorkerProjectionFacts(
-			t.provenOnly(facts), proj.TargetHosts, targetAssetSet, refSet, anchoredNodes,
+			keptFacts, proj.TargetHosts, targetAssetSet, refSet, anchoredNodes,
 		)
 		proj.OmittedFacts = omitted + extraOmitted
 	}

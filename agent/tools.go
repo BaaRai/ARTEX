@@ -1465,7 +1465,8 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	if strings.TrimSpace(it.Summary) == "" {
 		return 0, fmt.Errorf("summary must not be empty")
 	}
-	if err := t.checkClosedHypothesis(it); err != nil {
+	reopenHypothesis, err := t.checkClosedHypothesis(it)
+	if err != nil {
 		return 0, err
 	}
 	if err := t.checkActiveLeaseForNewIntent(it); err != nil {
@@ -1545,6 +1546,9 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	id, err := t.ts.AddIntent(payload, priority, anchors, "planner")
 	if err != nil {
 		return 0, err
+	}
+	if reopenHypothesis != nil {
+		reopenHypothesis()
 	}
 	// upstream lineage: link each (validated) fact/finding parent → this intent, so
 	// "multiple facts combine into one new intent" is expressible.

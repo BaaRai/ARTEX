@@ -16,6 +16,11 @@ import (
 // addProofState puts on the compact view of a node what tells a proven one from
 // the others.
 func addProofState(m map[string]any, n *db.Node, payload map[string]any) {
+	// Lets the planner see which conclusion is only inferred, above all a
+	// negative one or an inferred capability.
+	if s, ok := payload["confidence"].(string); ok && s != "" {
+		m["confidence"] = s
+	}
 	if h, ok := isHypothesisNode(n); ok {
 		m["subtype"], m["state"], m["summary"] = db.FactSubtypeHypothesis, h.Status, h.Hypothesis
 		if h.Status == "closed" && h.CloseReason != "" {
@@ -27,11 +32,6 @@ func addProofState(m map[string]any, n *db.Node, payload map[string]any) {
 		m["subtype"], m["state"], m["verified"] = db.FactSubtypeCapability, c.Status, c.Verified
 		m["summary"] = strings.Join([]string{c.Holder, c.Verb, c.Object}, " ")
 		return
-	}
-	// Lets the planner see which conclusion is only inferred, above all a
-	// negative one.
-	if s, ok := payload["confidence"].(string); ok && s != "" {
-		m["confidence"] = s
 	}
 	if n.Kind == db.KindFinding {
 		if s := findingPayloadStatus(n); s != "" {
@@ -72,6 +72,30 @@ func (t *ToolSet) provenOnly(nodes []*db.Node) []*db.Node {
 		kept = append(kept, n)
 	}
 	return kept
+}
+
+// newProofKeeper returns a predicate reporting whether a node should be kept
+// (i.e. is not a held capability whose proving findings were all rejected).
+// Rejected findings are loaded lazily at most once and fail open on error.
+func (t *ToolSet) newProofKeeper() func(*db.Node) bool {
+	var loaded bool
+	var rejected map[int64]bool
+	return func(n *db.Node) bool {
+		c, ok := isCapabilityNode(n)
+		if !ok || c.Status != "held" || len(c.ProvingIDs) == 0 {
+			return true
+		}
+		if !loaded {
+			loaded = true
+			var err error
+			rejected, err = t.ts.RejectedFindings()
+			if err != nil {
+				slog.Warn("[capability] rejected findings not read", "err", err)
+				rejected = nil
+			}
+		}
+		return !c.proofRejected(rejected)
+	}
 }
 
 // checkIntentParent refuses an intent that builds on a rejected finding.
