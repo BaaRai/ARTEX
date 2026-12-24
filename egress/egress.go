@@ -272,18 +272,32 @@ func (g *Governor) pruneLocked(keep string) {
 	if len(g.hosts) < governorHostsMax || g.creates%pruneEvery != 0 {
 		return
 	}
-	g.pruneSettledLocked(keep)
+	g.pruneSettledLocked(keep, pruneScan)
 }
 
-// pruneSettledLocked drops every state the governor has settled, so the map
-// comes back under its bound even when no new host arrives: the minute report
-// runs it after it takes the counters that keep a state from being settled.
-func (g *Governor) pruneSettledLocked(keep string) {
+// pruneScan is the most states one creation-triggered sweep examines. The sweep
+// runs under the governor's lock, so it takes a bounded slice of the map instead
+// of walking all of it: while hosts that just sent keep their counters, nothing
+// is droppable and a full walk would only hold the lock. Map order is not
+// stable, so successive sweeps look at different states and a settled one is
+// still found. The minute report sweeps the whole map.
+const pruneScan = 256
+
+// pruneSettledLocked drops the settled states it finds, so the map comes back
+// under its bound even when no new host arrives: the minute report runs it after
+// it takes the counters that keep a state from being settled. limit bounds how
+// many states it examines; 0 examines all of them.
+func (g *Governor) pruneSettledLocked(keep string, limit int) {
 	if len(g.hosts) < governorHostsMax {
 		return
 	}
 	now := time.Now()
+	examined := 0
 	for key, h := range g.hosts {
+		if limit > 0 && examined >= limit {
+			return
+		}
+		examined++
 		if key == keep || h.users != 0 || h.inflight != 0 || len(h.slots) != 0 {
 			continue
 		}
@@ -457,7 +471,7 @@ func (g *Governor) report() []string {
 			g.p.Name, key, h.sent, h.peakRPM, h.peakInflight, h.dupes))
 		h.sent, h.dupes, h.peakInflight = 0, 0, h.inflight
 	}
-	g.pruneSettledLocked("")
+	g.pruneSettledLocked("", 0)
 	sort.Strings(out)
 	return out
 }
