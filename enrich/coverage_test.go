@@ -717,3 +717,25 @@ func TestNewWithProxy(t *testing.T) {
 	}
 	e.Close()
 }
+
+func TestTitleInDeclaredCharset(t *testing.T) {
+	tests := []struct {
+		name, contentType, body, want string
+	}{
+		{"header latin-1", "text/html; charset=ISO-8859-1", "<title>Administraci\xf3n</title>", "Administración"},
+		{"meta charset", "text/html", "<meta charset=\"windows-1252\"><title>Administraci\xf3n</title>", "Administración"},
+		{"meta http-equiv", "text/html", `<meta http-equiv="Content-Type" content="text/html; charset=gbk">` + "<title>\xc4\xe3\xba\xc3</title>", "你好"},
+		{"header wins over meta", "text/html; charset=utf-8", "<meta charset=iso-8859-1><title>Administración</title>", "Administración"},
+		{"utf-8", "text/html; charset=utf-8", "<title>Administración</title>", "Administración"},
+		{"unknown charset", "text/html; charset=nope", "<title>Plain</title>", "Plain"},
+		{"meta claims utf-16", "text/html", "<meta charset=utf-16><title>Plain</title>", "Plain"},
+		{"undeclared", "text/html", "<title>Caf\xe9</title>", "Caf\uFFFD"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := extractTitle(declaredToUTF8([]byte(tt.body), tt.contentType)); got != tt.want {
+				t.Errorf("title = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

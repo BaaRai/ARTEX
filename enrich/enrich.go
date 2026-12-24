@@ -14,6 +14,7 @@ import (
 	"html"
 	"io"
 	"log/slog"
+	"mime"
 	"net"
 	"net/http"
 	"net/netip"
@@ -33,6 +34,7 @@ import (
 
 	"github.com/miekg/dns"
 	"github.com/projectdiscovery/dnsx/libs/dnsx"
+	"golang.org/x/net/html/charset"
 )
 
 // dnsResolversEnv selects the resolvers DNS enrichment may query. DNS leaves the
@@ -568,7 +570,7 @@ func (e *Engine) doHTTP(ctx context.Context, rawURL string) {
 	defer resp.Body.Close()
 	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxProbeBody))
 	statusCode := resp.StatusCode
-	title := extractTitle(body)
+	title := extractTitle(declaredToUTF8(body, resp.Header.Get("Content-Type")))
 	_, _ = e.as.UpsertHTTPService(db.UpsertHTTPServiceReq{
 		URL:             rawURL,
 		StatusCode:      &statusCode,
@@ -593,6 +595,29 @@ func probedLength(declared int64, read int, readErr error) *int64 {
 	}
 	n := int64(read)
 	return &n
+}
+
+var reMetaCharset = regexp.MustCompile(`(?i)<meta\s[^>]*?charset\s*=\s*["']?\s*([\w:.-]+)`)
+
+// declaredToUTF8 decodes a page from the charset its Content-Type header or
+// <meta> tag declares. Without a known one the body is returned as it is.
+func declaredToUTF8(body []byte, contentType string) []byte {
+	_, params, _ := mime.ParseMediaType(contentType)
+	label := params["charset"]
+	if label == "" {
+		if m := reMetaCharset.FindSubmatch(body[:min(len(body), 1024)]); m != nil {
+			label = string(m[1])
+		}
+	}
+	enc, name := charset.Lookup(label)
+	if enc == nil || name == "utf-8" || name == "replacement" || strings.HasPrefix(name, "utf-16") && params["charset"] == "" {
+		return body // a <meta> that can be read as ASCII is not in UTF-16
+	}
+	out, err := enc.NewDecoder().Bytes(body)
+	if err != nil {
+		return body
+	}
+	return out
 }
 
 func extractTitle(body []byte) string {
