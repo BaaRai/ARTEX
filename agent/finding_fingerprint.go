@@ -147,12 +147,17 @@ func canonicalURLHost(u *url.URL) string {
 // path would make every finding behind that login look like the same one.
 func canonicalFindingEndpointKey(corpus string, host string) string {
 	paths := map[string]bool{}
-	var paramNames []string
+	var paramNames, rootParams []string
+	// Only the first request supplies the parameters: joining those of several
+	// requests would make them look like one request that has them all.
 	add := func(path string, params []string) {
-		if path != "" {
-			paths[path] = true
-			paramNames = append(paramNames, params...)
+		if path == "" {
+			return
 		}
+		if len(paths) == 0 {
+			paramNames = params
+		}
+		paths[path] = true
 	}
 
 	// URLs and "METHOD /path" lines name requests, so they come first.
@@ -168,7 +173,11 @@ func canonicalFindingEndpointKey(corpus string, host string) string {
 		add(normalizeEndpointPath(u.Path), sortedQueryParamNames(u.RawQuery))
 	}
 	for _, m := range fpMethodPathRe.FindAllStringSubmatch(corpus, -1) {
-		add(splitPathAndQuery(m[1]))
+		path, params := splitPathAndQuery(m[1])
+		if path == "" && rootParams == nil {
+			rootParams = params
+		}
+		add(path, params)
 	}
 	if len(paths) == 0 {
 		for _, m := range fpBarePathRe.FindAllStringSubmatch(corpus, -1) {
@@ -182,6 +191,10 @@ func canonicalFindingEndpointKey(corpus string, host string) string {
 	}
 	if len(paths) > 1 {
 		return ""
+	}
+	if len(paths) == 0 {
+		// "GET /?id=1" has no path; its parameters identify the endpoint.
+		paramNames = rootParams
 	}
 	var pathSig string
 	for path := range paths {

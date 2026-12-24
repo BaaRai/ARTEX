@@ -557,3 +557,22 @@ func TestFindingFingerprintSeveralPathsAreAmbiguous(t *testing.T) {
 		t.Error("one path requested twice must still have a fingerprint")
 	}
 }
+
+func TestFindingFingerprintParamsComeFromFirstRequest(t *testing.T) {
+	fp := func(evidence string) string {
+		return FindingFingerprint(db.RecordFindingInput{
+			VulnClass: "IDOR", AssetIDs: []int64{7}, Name: "IDOR", Evidence: evidence,
+		})
+	}
+	split := fp("GET /api/orders?id=1\nGET /api/orders?fmt=json")
+	if one := fp("GET /api/orders?id=1&fmt=json"); split == "" || split == one {
+		t.Errorf("two requests with one parameter each match one request with both: %q", split)
+	}
+	if first := fp("GET /api/orders?id=1"); split != first {
+		t.Errorf("fingerprint = %q, want the one of the first request %q", split, first)
+	}
+	root := fp("GET /?id=1")
+	if root == "" || root == fp("GET /?page=1") {
+		t.Errorf("root request fingerprint = %q, want one per parameter", root)
+	}
+}
