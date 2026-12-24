@@ -127,8 +127,8 @@ import { api } from "@/lib/api";
 import { COVERAGE_PROFILES } from "@/lib/coverage-frontier";
 import { formatBytes, formatTokens } from "@/lib/format";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
-import { programScopeDraft } from "@/lib/program-scope";
 import { setVisibleInterval } from "@/lib/polling";
+import { programScopeDraft } from "@/lib/program-scope";
 import { type SortDirection, useStoredSortPreference } from "@/lib/sort-preference";
 import type {
   Company,

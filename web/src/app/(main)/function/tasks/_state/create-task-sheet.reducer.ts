@@ -1,3 +1,4 @@
+import { EMPTY_PROGRAM_SCOPE_VALUE, type ProgramScopeValue } from "@/lib/program-scope";
 import {
   createRequests,
   isRequestAction,
@@ -6,7 +7,6 @@ import {
   requestReducer,
 } from "@/lib/reducers/request";
 import { setSlice } from "@/lib/reducers/slice";
-import { EMPTY_PROGRAM_SCOPE_VALUE, type ProgramScopeValue } from "@/lib/program-scope";
 import type {
   AssetInterceptRuleInput,
   Company,

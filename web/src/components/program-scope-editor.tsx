@@ -12,18 +12,18 @@ import { t } from "@/i18n";
 import { http } from "@/lib/api";
 import {
   EMPTY_PROGRAM_SCOPE_PREVIEW,
-  PROGRAM_SCOPE_PATHS,
   EMPTY_PROGRAM_SCOPE_VALUE,
-  type ProgramScopeMode,
-  type ProgramScopeValue,
-  type ProgramScopePreview,
   normalizeProgramScopePreview,
+  PROGRAM_SCOPE_PATHS,
+  type ProgramScopeMode,
+  type ProgramScopePreview,
+  type ProgramScopeValue,
   programScopeDraft,
   programScopeEntryKindLabel,
   programScopeIssueText,
-  programScopeWarningText,
   programScopeLineCount,
   programScopeSummary,
+  programScopeWarningText,
 } from "@/lib/program-scope";
 
 // Program scope box for the task form (#519). The operator pastes a bounty
@@ -72,7 +72,10 @@ export function ProgramScopeEditor({
   // answer of an older request is dropped, so a slow preview never overwrites a
   // newer one.
   React.useEffect(() => {
-    const empty = programScopeLineCount(draft.text) === 0 && programScopeLineCount(draft.in_scope) === 0 && programScopeLineCount(draft.out_scope) === 0;
+    const empty =
+      programScopeLineCount(draft.text) === 0 &&
+      programScopeLineCount(draft.in_scope) === 0 &&
+      programScopeLineCount(draft.out_scope) === 0;
     if (empty) {
       setPreview(EMPTY_PROGRAM_SCOPE_PREVIEW);
       setPreviewError("");
@@ -192,7 +195,13 @@ export function ProgramScopeEditor({
           </NativeSelect>
         )}
         {value.savedProgramID > 0 && (
-          <Button type="button" variant="ghost" size="sm" disabled={disabled || busy} onClick={() => removeProgram(value.savedProgramID)}>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={disabled ? true : busy}
+            onClick={() => removeProgram(value.savedProgramID)}
+          >
             {t("Delete saved program")}
           </Button>
         )}

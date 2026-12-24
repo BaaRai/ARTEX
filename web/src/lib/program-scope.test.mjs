@@ -1,20 +1,19 @@
-import assert from "node:assert/strict";
-import test from "node:test";
-
 import {
   cleanProgramScopeLine,
   EMPTY_PROGRAM_SCOPE_PREVIEW,
   normalizeProgramScopePreview,
-  previewProgramScope,
-  programScopeIssueText,
-  programScopeWarningText,
   PROGRAM_SCOPE_PATHS,
+  previewProgramScope,
   programScopeDraft,
   programScopeHeading,
+  programScopeIssueText,
   programScopeLineCount,
   programScopeSummary,
+  programScopeWarningText,
   splitProgramScopeText,
 } from "./program-scope.ts";
+import assert from "node:assert/strict";
+import test from "node:test";
 
 test("a pasted page splits on its headings", () => {
   const text = ["In scope", "- *.example.com", "Out of scope:", "- admin.example.com"].join("\n");
@@ -61,11 +60,14 @@ test("one box travels unchanged, two boxes travel split", () => {
     in_scope: "",
     out_scope: "",
   });
-  assert.deepEqual(programScopeDraft("two-boxes", { text: "ignored", inScope: "example.com", outScope: "admin.example.com" }), {
-    text: "",
-    in_scope: "example.com",
-    out_scope: "admin.example.com",
-  });
+  assert.deepEqual(
+    programScopeDraft("two-boxes", { text: "ignored", inScope: "example.com", outScope: "admin.example.com" }),
+    {
+      text: "",
+      in_scope: "example.com",
+      out_scope: "admin.example.com",
+    },
+  );
 });
 
 test("the summary counts what the preview holds", () => {
@@ -155,7 +157,10 @@ test("issue and warning sentences name the section, as the server does", () => {
     "Out of scope line 2: duplicate of line 1",
   );
   // A message with no line number, such as a whole-box size problem, is unchanged.
-  assert.equal(programScopeIssueText({ section: "in", line: 0, raw: "", error: "the list is too large" }), "the list is too large");
+  assert.equal(
+    programScopeIssueText({ section: "in", line: 0, raw: "", error: "the list is too large" }),
+    "the list is too large",
+  );
 });
 
 test("the demo preview reports which section a bad line came from", () => {

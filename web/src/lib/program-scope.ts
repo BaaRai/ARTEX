@@ -157,7 +157,10 @@ export function programScopeLineCount(text: string): number {
 // programScopeDraft turns the form state into the request body the server
 // expects. One box keeps the text as typed, because the server splits it the
 // same way; two boxes send the two lists.
-export function programScopeDraft(mode: ProgramScopeMode, value: { text: string; inScope: string; outScope: string }): ProgramScopeDraft {
+export function programScopeDraft(
+  mode: ProgramScopeMode,
+  value: { text: string; inScope: string; outScope: string },
+): ProgramScopeDraft {
   if (mode === "one-box") {
     // The box carries its own headings; the server splits it exactly as the
     // preview did, so the text travels unchanged.
@@ -169,7 +172,9 @@ export function programScopeDraft(mode: ProgramScopeMode, value: { text: string;
 // normalizeProgramScopePreview turns whatever the endpoint answered into a full
 // preview. A server that omits a field, and http() answering undefined for a 204
 // or an empty body, both end up here rather than in the renderer.
-export function normalizeProgramScopePreview(body: Partial<ProgramScopePreview> | undefined | null): ProgramScopePreview {
+export function normalizeProgramScopePreview(
+  body: Partial<ProgramScopePreview> | undefined | null,
+): ProgramScopePreview {
   const entries = body?.entries ?? [];
   return {
     entries,
@@ -256,7 +261,9 @@ export function programScopeEntryKindLabel(kind: string): string {
 // rule while a single host stays exact.
 export function previewProgramScope(value: { text: string; in_scope: string; out_scope: string }): ProgramScopePreview {
   const oneBox = value.text.trim() !== "" && value.in_scope.trim() === "" && value.out_scope.trim() === "";
-  const split = oneBox ? splitProgramScopeText(value.text) : { inScope: value.in_scope, outScope: value.out_scope, found: true };
+  const split = oneBox
+    ? splitProgramScopeText(value.text)
+    : { inScope: value.in_scope, outScope: value.out_scope, found: true };
   const entries: ProgramScopeEntry[] = [];
   const issues: ProgramScopeIssue[] = [];
   const warnings: ProgramScopeWarning[] = [];
@@ -269,7 +276,12 @@ export function previewProgramScope(value: { text: string; in_scope: string; out
       if (cleaned === "") return;
       if (programScopeHeading(raw)) return;
       if (cleaned.length > MAX_PROGRAM_SCOPE_LINE_LENGTH) {
-        issues.push({ section: direction, line, raw: cleaned.slice(0, 64), error: `line is longer than ${MAX_PROGRAM_SCOPE_LINE_LENGTH} bytes` });
+        issues.push({
+          section: direction,
+          line,
+          raw: cleaned.slice(0, 64),
+          error: `line is longer than ${MAX_PROGRAM_SCOPE_LINE_LENGTH} bytes`,
+        });
         return;
       }
       const mapped = direction === "in" ? mapInScopeLine(cleaned) : mapOutOfScopeLine(cleaned);
@@ -334,7 +346,8 @@ function mapOutOfScopeLine(line: string): MappedLine {
   }
   const host = hostOf(line);
   if (!host) return { error: `not a domain, IP, CIDR or URL: ${line}` };
-  if (host.path !== "" && host.path !== "/") return { kind: "exact_url", value: line, note: "this URL only, not the host" };
+  if (host.path !== "" && host.path !== "/")
+    return { kind: "exact_url", value: line, note: "this URL only, not the host" };
   const labels = host.host.split(".");
   if (host.wildcard || labels.length === 2) {
     return { kind: "domain_suffix", value: host.host, note: "the domain and its subdomains" };

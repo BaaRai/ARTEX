@@ -9,7 +9,7 @@ import {
   isCompanyScopeKind,
   normalizeCompanyScopeValue,
 } from "../company-scope";
-import { previewProgramScope, PROGRAM_SCOPE_PATHS } from "../program-scope";
+import { PROGRAM_SCOPE_PATHS, previewProgramScope } from "../program-scope";
 import type {
   Activity,
   ArchiveBatchItem,
