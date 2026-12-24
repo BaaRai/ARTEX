@@ -17,7 +17,17 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/Autumn-27/artex/internal/proxyguard"
 )
+
+// clientIdleTimeout closes a keep-alive client connection of the HTTP proxy
+// that sends no further request.
+const clientIdleTimeout = 2 * time.Minute
+
+// errTooManyTunnels is the answer to a tunnel past the limit. It says nothing
+// about the target.
+var errTooManyTunnels = errors.New("egress proxy busy: too many open tunnels, close some or retry later")
 
 // EgressProxy serves both an HTTP/HTTPS CONNECT proxy and a SOCKS5 TCP proxy
 // backed by the same EgressPolicy (allowlist + DNS pinning + JSONL audit log).
@@ -33,6 +43,12 @@ type EgressProxy struct {
 	httpServer *http.Server
 	httpLn     net.Listener
 	socksLn    net.Listener
+
+	// tunnels counts the CONNECT tunnels, HTTP and SOCKS5 together. maxTunnels
+	// and tunnelIdle bound them; only tests change the defaults.
+	tunnels    proxyguard.Slots
+	maxTunnels int
+	tunnelIdle time.Duration
 }
 
 // CaptureChain chains an egress proxy to the traffic recording proxy. The
@@ -133,16 +149,16 @@ func (c *CaptureChain) connect(ctx context.Context, target, callToken string) (n
 // bufferedConn reads what a bufio.Reader kept past the CONNECT response first.
 type bufferedConn struct {
 	net.Conn
-	r *bufio.Reader
+	r io.Reader
 }
 
 func (c *bufferedConn) Read(p []byte) (int, error) { return c.r.Read(p) }
 
-// CloseWrite half-closes the underlying TCP connection, as relayBidirectional
-// does for a direct upstream.
+// CloseWrite half-closes the underlying connection, as relayBidirectional does
+// for a direct upstream.
 func (c *bufferedConn) CloseWrite() error {
-	if tc, ok := c.Conn.(*net.TCPConn); ok {
-		return tc.CloseWrite()
+	if hc, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return hc.CloseWrite()
 	}
 	return nil
 }
@@ -151,11 +167,12 @@ func (p *EgressProxy) proto(name string) string { return p.LogPrefix + name }
 
 // NewEgressProxy creates an EgressProxy bound to Policy.
 func NewEgressProxy(policy *EgressPolicy) *EgressProxy {
-	ep := &EgressProxy{Policy: policy}
+	ep := &EgressProxy{Policy: policy, maxTunnels: proxyguard.MaxOpen, tunnelIdle: proxyguard.IdleTimeout}
 	ep.httpServer = &http.Server{
 		Handler:           ep,
 		ReadHeaderTimeout: 15 * time.Second,
 	}
+	ep.httpServer.IdleTimeout = clientIdleTimeout
 	return ep
 }
 
@@ -223,6 +240,14 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "egress denied: ADB endpoints are only reachable over filtered SOCKS5", http.StatusForbidden)
 		return
 	}
+	release, ok := p.tunnels.Acquire(p.maxTunnels)
+	if !ok {
+		pol.logDecision(host, port, addr.String(), p.proto("https-connect"), EgressDecisionBusy, 0)
+		w.Header().Set("Retry-After", "5")
+		http.Error(w, errTooManyTunnels.Error(), http.StatusServiceUnavailable)
+		return
+	}
+	defer release()
 	var up net.Conn
 	if p.Capture != nil {
 		// The policy decides first, exactly as for a direct tunnel; only an
@@ -257,7 +282,7 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	defer clientConn.Close()
 
 	_, _ = io.WriteString(clientConn, "HTTP/1.1 200 Connection Established\r\n\r\n")
-	n := relayBidirectional(clientConn, buf, up)
+	n := p.relay(clientConn, buf, up)
 	pol.logDecision(host, port, addr.String(), p.proto("https-connect"), "allow", n)
 }
 
@@ -275,11 +300,14 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad target host", http.StatusBadRequest)
 		return
 	}
+	if proxyguard.EchoMethod(r.Method) {
+		http.Error(w, "this proxy does not forward "+r.Method+": the answer would echo the request's credentials", http.StatusMethodNotAllowed)
+		return
+	}
 	callToken := extractCallToken(r.Header.Get("Proxy-Authorization"))
 	outReq := r.Clone(r.Context())
 	outReq.RequestURI = ""
-	outReq.Header.Del("Proxy-Connection")
-	outReq.Header.Del("Proxy-Authorization")
+	proxyguard.DropHeaders(outReq.Header, "proxy-connection", "proxy-authorization")
 
 	var tr *http.Transport
 	var addr netip.Addr
@@ -425,6 +453,13 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 		_, _ = c.Write([]byte{0x05, socksReplyCode(err), 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		return
 	}
+	release, ok := p.tunnels.Acquire(p.maxTunnels)
+	if !ok {
+		pol.logDecision(host, port, "", p.proto("socks5"), EgressDecisionBusy, 0)
+		_, _ = c.Write([]byte{0x05, socksReplyCode(errTooManyTunnels), 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		return
+	}
+	defer release()
 	up, addr, err := pol.DialPinned(ctx, host, port, p.proto("socks5"))
 	if err != nil {
 		_, _ = c.Write([]byte{0x05, socksReplyCode(err), 0x00, 0x01, 0, 0, 0, 0, 0, 0})
@@ -439,7 +474,7 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 		if _, err := c.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0}); err != nil {
 			return
 		}
-		n, refused := relayADBFiltered(c, br, up, pol.ADBSerial)
+		n, refused := relayADBFilteredWith(c, br, up, pol.ADBSerial, p.relay)
 		decision := "allow_adb"
 		if refused {
 			decision = "deny_adb"
@@ -450,8 +485,19 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 
 	_ = c.SetDeadline(time.Time{})
 	_, _ = c.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
-	n := relayBidirectional(c, br, up)
+	n := p.relay(c, br, up)
 	pol.logDecision(host, port, addr.String(), p.proto("socks5"), "allow", n)
+}
+
+// relay is relayBidirectional for one tunnel, closed once neither side has sent
+// a byte for tunnelIdle.
+func (p *EgressProxy) relay(client net.Conn, clientBuf io.Reader, upstream net.Conn) int64 {
+	idle := proxyguard.WatchIdle(p.tunnelIdle, func() {
+		_ = client.Close()
+		_ = upstream.Close()
+	})
+	defer idle.Stop()
+	return relayBidirectional(client, idle.Reader(clientBuf), &bufferedConn{Conn: upstream, r: idle.Reader(upstream)})
 }
 
 func relayBidirectional(client net.Conn, clientBuf io.Reader, upstream net.Conn) int64 {
