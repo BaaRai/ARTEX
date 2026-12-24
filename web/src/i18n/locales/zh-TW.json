@@ -2390,7 +2390,7 @@
   "The current session will be archived (you can switch back anytime) and the main agent continues with a clean context. The task's graph, assets, and goals are unaffected.": "當前會話會被歸檔（可隨時切回），主 Agent 將以乾淨的上下文繼續。任務的圖譜、資產、目標不受影響。",
   "The data source is configured but not enabled; it will be enabled automatically on save.": "資料來源已配置但未啟用，儲存後將自動啟用。",
   "The data source is created but not configured; fill in the MCP URL and API key, then enable it.": "資料來源已建立但未配置，請填寫 MCP 地址與 API Key 後啟用。",
-  "The description and goal already filled in will be overwritten by the template.": "當前已填寫的描述和目標將被模板內容覆蓋。",
+  "The description, goal, category, and task-level rules already filled in will be overwritten by the template. Built-in templates carry no rules, so any allow or block rules entered will be removed; review the rules after selecting.": "當前已填寫的描述、目標、分類與任務級規則將被模板內容覆蓋。內建模板不包含規則，因此已輸入的允許或攔截規則將被移除；選擇後請檢查規則。",
   "The earlier layers could not save it: the worker ends with model_error — inner retries all exhausted, or the stream broke only after output delivery had started (when replay is unsafe and only a full rerun works).": "前面幾層都沒兜住：worker 以 model_error 收場——內層重試全部用盡，或者流已經開始交付輸出後才斷掉（那時重放不安全，只能整條重來）。",
   "The execution records and exploration graphs of these tasks will be permanently deleted; the cleanup options below apply to all selected tasks.": "這些任務的執行記錄與探索鏈路將被永久刪除，下方清理選項對所選任務統一生效。",
   "The form for this channel type is not defined yet (the frontend is missing a CHANNEL_FIELDS entry); add it and retry.": "該渠道的表單尚未定義（前端缺 CHANNEL_FIELDS 條目），請補全後再試。",

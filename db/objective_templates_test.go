@@ -1,6 +1,7 @@
 package db
 
 import (
+	"database/sql"
 	"strings"
 	"testing"
 )
@@ -44,6 +45,48 @@ func TestBuiltinObjectiveTemplatesShape(t *testing.T) {
 	}
 }
 
+// probeScratchTarget reports whether the scratch target database itself can
+// be reached, after giving ensureDatabase its chance to create it (the same
+// provisioning Open performs). scratchDSN only pings the admin database, so
+// without this probe an Open error cannot be told apart: an unreachable or
+// unprovisioned target is a reason to skip, while a schema, migration, or
+// seed failure on a reachable target is a real failure.
+func probeScratchTarget(dsn string) error {
+	startupDSN := withConnectTimeout(dsn, StartupConnectTimeout())
+	_ = ensureDatabase(startupDSN) // best-effort, as in Open; the target ping decides
+	conn, err := sql.Open("pgx", startupDSN)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	return conn.Ping()
+}
+
+// openObjectiveTemplateScratch opens a fresh scratch database, skipping only
+// when PostgreSQL or the target database is unavailable. Once the target
+// answers a ping, an Open failure is initialization breaking, not an absent
+// database, so it fails the test instead of skipping it.
+func openObjectiveTemplateScratch(t *testing.T, suffix string) (*DB, string) {
+	t.Helper()
+	dsn := scratchDSN(t, suffix)
+	if err := probeScratchTarget(dsn); err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	d, err := Open(dsn)
+	if err != nil {
+		t.Fatalf("open scratch database after its target ping succeeded: %v", err)
+	}
+	return d, dsn
+}
+
+func TestProbeScratchTargetUnreachable(t *testing.T) {
+	// Port 1 on loopback refuses immediately; the probe must report the
+	// target as unavailable so the seed tests skip rather than fail.
+	if err := probeScratchTarget("postgres://artex@127.0.0.1:1/artex_probe?sslmode=disable"); err == nil {
+		t.Fatal("probe of an unreachable target returned no error")
+	}
+}
+
 func builtinTemplatesByName(t *testing.T, d *DB) map[string]*TaskTemplate {
 	t.Helper()
 	templates, err := d.ListTaskTemplates()
@@ -62,11 +105,7 @@ func builtinTemplatesByName(t *testing.T, d *DB) map[string]*TaskTemplate {
 // Fresh install seeds the library once; re-seeding and restarting neither
 // duplicate rows nor overwrite edits, and a deleted built-in stays deleted.
 func TestSeedObjectiveTemplatesIdempotentEditAndDelete(t *testing.T) {
-	dsn := scratchDSN(t, "objective_templates")
-	d, err := Open(dsn)
-	if err != nil {
-		SkipPGUnavailable(t, err)
-	}
+	d, dsn := openObjectiveTemplateScratch(t, "objective_templates")
 	// Registered FIRST so it runs LAST, after the scratch drop is armed.
 	t.Cleanup(func() { d.Close() })
 
@@ -92,6 +131,7 @@ func TestSeedObjectiveTemplatesIdempotentEditAndDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.Close()
+	var err error
 	d, err = Open(dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -149,11 +189,7 @@ func TestSeedObjectiveTemplatesIdempotentEditAndDelete(t *testing.T) {
 // first runs, their row wins: it is neither overwritten nor marked built-in,
 // and the remaining built-ins still seed.
 func TestSeedObjectiveTemplatesKeepsUserTemplateWithSameName(t *testing.T) {
-	dsn := scratchDSN(t, "objective_templates_collision")
-	d, err := Open(dsn)
-	if err != nil {
-		SkipPGUnavailable(t, err)
-	}
+	d, _ := openObjectiveTemplateScratch(t, "objective_templates_collision")
 	t.Cleanup(func() { d.Close() })
 
 	// Rewind to the pre-seed state, then put a user row in the seed's way.
@@ -183,5 +219,80 @@ func TestSeedObjectiveTemplatesKeepsUserTemplateWithSameName(t *testing.T) {
 	}
 	if seeded := builtinTemplatesByName(t, d); len(seeded) != len(builtinObjectiveTemplates)-1 {
 		t.Fatalf("want %d seeded built-ins beside the user row, got %d", len(builtinObjectiveTemplates)-1, len(seeded))
+	}
+}
+
+// A marker-write failure must roll the template inserts back with it: no
+// partial seed is ever published for another instance to delete from and a
+// later retry to resurrect. The failure is also non-fatal to Open — the
+// templates are optional presets, so the panel (and secret rotation, which
+// opens the same database) still starts, and the next startup retries.
+func TestSeedObjectiveTemplatesMarkerFailureRollsBackAndOpenContinues(t *testing.T) {
+	d, dsn := openObjectiveTemplateScratch(t, "objective_templates_rollback")
+	t.Cleanup(func() { d.Close() })
+
+	// Rewind to the pre-seed state, then make the marker write fail.
+	if _, err := d.Exec(`DELETE FROM task_templates WHERE builtin`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`DELETE FROM settings WHERE key=$1`, objectiveTemplatesSeedSetting); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`
+CREATE FUNCTION fail_objective_seed_marker() RETURNS trigger AS $$
+BEGIN
+	RAISE EXCEPTION 'forced objective seed marker failure';
+END;
+$$ LANGUAGE plpgsql`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`
+CREATE TRIGGER fail_objective_seed_marker
+BEFORE INSERT OR UPDATE ON settings
+FOR EACH ROW WHEN (NEW.key = 'objective_templates_seed_v1')
+EXECUTE FUNCTION fail_objective_seed_marker()`); err != nil {
+		t.Fatal(err)
+	}
+	dropTrigger := func() {
+		if _, err := d.Exec(`DROP TRIGGER IF EXISTS fail_objective_seed_marker ON settings`); err != nil {
+			t.Errorf("drop marker trigger: %v", err)
+		}
+		if _, err := d.Exec(`DROP FUNCTION IF EXISTS fail_objective_seed_marker()`); err != nil {
+			t.Errorf("drop marker trigger function: %v", err)
+		}
+	}
+	t.Cleanup(dropTrigger)
+
+	if err := d.seedObjectiveTemplates(); err == nil {
+		t.Fatal("seed with a failing marker write returned no error")
+	}
+	if seeded := builtinTemplatesByName(t, d); len(seeded) != 0 {
+		t.Fatalf("failed seed published %d built-in templates; want rollback to none", len(seeded))
+	}
+	if _, ok, err := d.GetSetting(objectiveTemplatesSeedSetting); err != nil || ok {
+		t.Fatalf("seed marker after failed seed: ok=%v err=%v, want absent", ok, err)
+	}
+
+	// Restarting with the failure still in place must still open: the seed
+	// is retried, fails, is logged, and startup continues without templates.
+	d.Close()
+	var err error
+	d, err = Open(dsn)
+	if err != nil {
+		t.Fatalf("open with a failing objective-template seed: %v", err)
+	}
+	if seeded := builtinTemplatesByName(t, d); len(seeded) != 0 {
+		t.Fatalf("open with a failing seed published %d built-in templates, want none", len(seeded))
+	}
+
+	// Once the failure clears, the next startup seeds the library.
+	dropTrigger()
+	d.Close()
+	d, err = Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seeded := builtinTemplatesByName(t, d); len(seeded) != len(builtinObjectiveTemplates) {
+		t.Fatalf("after the seed failure clears: want %d built-in templates, got %d", len(builtinObjectiveTemplates), len(seeded))
 	}
 }

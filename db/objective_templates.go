@@ -1,6 +1,10 @@
 package db
 
-import "fmt"
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+)
 
 // objectiveTemplatesSeedSetting records that the built-in objective templates
 // have been offered once. Like the intercept-rule seeds, the marker is what
@@ -184,22 +188,31 @@ Evidence: side-by-side before/after request/response pairs (original proof vs. c
 // first startup after upgrade (or on a fresh install). It runs under the
 // schema advisory lock in Open, so concurrent instances cannot seed twice.
 //
-// The marker setting is written only after every insert succeeds; a partial
-// failure retries on the next start, and ON CONFLICT (nkey) DO NOTHING makes
-// that retry safe. The same conflict rule means a pre-existing user template
-// that happens to share a built-in's name is kept as-is and never marked
+// The template inserts and the marker setting commit in one transaction, so
+// no other instance ever sees a partial seed: a failure rolls everything
+// back and retries on the next start, and a row an operator deletes can
+// never be resurrected by a retry of a seed that had not recorded its
+// marker yet (the advisory lock serializes seeders, not template CRUD).
+// ON CONFLICT (nkey) DO NOTHING means a pre-existing user template that
+// happens to share a built-in's name is kept as-is and never marked
 // built-in, and once the marker is set, user edits and deletions of the
 // seeded rows are final — nothing is overwritten or resurrected.
 func (d *DB) seedObjectiveTemplates() error {
-	v, _, err := d.GetSetting(objectiveTemplatesSeedSetting)
+	tx, err := d.Begin()
 	if err != nil {
+		return fmt.Errorf("seed objective templates: begin: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after a successful Commit
+	var v string
+	err = tx.QueryRow(`SELECT value FROM settings WHERE key=$1`, objectiveTemplatesSeedSetting).Scan(&v)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("seed objective templates: read marker: %w", err)
 	}
 	if v == "done" {
 		return nil
 	}
 	for _, tmpl := range builtinObjectiveTemplates {
-		if _, err := d.Exec(`
+		if _, err := tx.Exec(`
 INSERT INTO task_templates(name, nkey, description, goal, builtin)
 VALUES ($1, $2, $3, $4, true)
 ON CONFLICT (nkey) DO NOTHING`,
@@ -207,8 +220,12 @@ ON CONFLICT (nkey) DO NOTHING`,
 			return fmt.Errorf("seed objective template %q: %w", tmpl.name, err)
 		}
 	}
-	if err := d.SetSetting(objectiveTemplatesSeedSetting, "done"); err != nil {
+	if _, err := tx.Exec(insertSettings+"($1, $2)"+updateSettings,
+		objectiveTemplatesSeedSetting, "done"); err != nil {
 		return fmt.Errorf("seed objective templates: write marker: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("seed objective templates: commit: %w", err)
 	}
 	return nil
 }

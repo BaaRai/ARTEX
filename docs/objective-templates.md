@@ -24,9 +24,16 @@ limits apply), and **evidence expectations**.
 
 Selecting a template only pre-fills the new-task form (description, goal,
 category, and task-level rules) for review — the same as any task template.
-It never starts a run and never widens scope by itself. Replace every
-`<...>` placeholder with the actual scope before creating the task, and
-narrow the goal to the engagement.
+Selection alone never creates or starts a task. It does, however,
+**replace** whatever description, goal, category, and task-level rules are
+already entered in the form, and the built-in templates carry no rules:
+selecting one after entering allow or block rules removes those
+restrictions (removing the last allow rule disables that whitelist;
+removing a block rule removes its prohibition). The picker asks for
+confirmation before overwriting anything already entered — still, review
+the task-level rules after selecting and re-enter any restrictions the
+task needs. Replace every `<...>` placeholder with the actual scope before
+creating the task, and narrow the goal to the engagement.
 
 ## Customizing or disabling
 
@@ -38,6 +45,10 @@ Built-in templates are ordinary template rows once seeded:
 - If you already have a template with the same name as a built-in when the
   seed first runs, yours is kept untouched and the built-in is skipped.
 
-Seeding runs once, recorded by the `objective_templates_seed_v1` setting.
-There is no separate enable/disable switch: deleting the templates you do
-not want is the opt-out.
+Seeding runs once, recorded by the `objective_templates_seed_v1` setting,
+which commits in the same transaction as the templates themselves — a
+failed seed publishes nothing and is retried on the next start, and it
+never blocks startup: the failure is logged and the panel continues
+without the built-in library until a later start seeds it. There is no
+separate enable/disable switch: deleting the templates you do not want is
+the opt-out.

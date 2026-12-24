@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import {
   initialTaskTemplateControlsState,
   taskTemplateControlsReducer,
+  templateApplyNeedsConfirm,
 } from "@/components/_state/task-template-controls.reducer";
 import {
   initialTaskTemplateManagerState,
@@ -437,9 +438,7 @@ export function TaskTemplateControls({
       return;
     }
     dispatch({ type: "inputValueChanged", value: template.name });
-    const hasContent = description.trim() !== "" || goal.trim() !== "";
-    const changesContent = description !== template.description || goal !== template.goal;
-    if (hasContent && changesContent) {
+    if (templateApplyNeedsConfirm({ description, goal, categoryID, interceptRules }, template)) {
       dispatch({ type: "confirmRequested", template });
       return;
     }
@@ -549,7 +548,9 @@ export function TaskTemplateControls({
           <AlertDialogHeader>
             <AlertDialogTitle>{t('Use template "{name}"?', { name: pendingTemplate?.name ?? "" })}</AlertDialogTitle>
             <AlertDialogDescription>
-              {t("The description and goal already filled in will be overwritten by the template.")}
+              {t(
+                "The description, goal, category, and task-level rules already filled in will be overwritten by the template. Built-in templates carry no rules, so any allow or block rules entered will be removed; review the rules after selecting.",
+              )}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
