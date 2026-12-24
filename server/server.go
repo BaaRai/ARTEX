@@ -214,11 +214,12 @@ type Server struct {
 
 	// Cold task archives run through one persistent FIFO worker. The buffered wake
 	// channel coalesces enqueue bursts; the database remains the source of truth.
-	archiveWake     chan struct{}
-	archiveWG       sync.WaitGroup
-	archiveStore    *archivestore.Store
-	archiveStoreErr error
-	side            *sideQuestionState
+	archiveWake      chan struct{}
+	archiveWG        sync.WaitGroup
+	archiveStore     *archivestore.Store
+	archiveStoreErr  error
+	archiveMutations archiveMutations // nil uses the manager DB
+	side             *sideQuestionState
 }
 
 // provEntry is a cached provider + its config for one LLM profile id.
