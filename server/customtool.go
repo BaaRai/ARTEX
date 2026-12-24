@@ -521,33 +521,12 @@ func (s *Server) buildCustomTool(t *db.Tool) actool.CoreTool {
 // http tools require an explicit schema (the auto {args} shell can't name the
 // {param} placeholders in URL/headers/body), so an empty schema is rejected.
 // validateToolSchemaRequired refuses a schema whose "required" is not an array
-// of non-empty property names. A strict function-call validator rejects such a
-// schema and drops the WHOLE request with it, so one malformed tool would stop
-// every planner and worker call that carries it. Optional parameters are simply
-// left out of "required".
+// of non-empty property names. The check itself lives in the data layer so
+// that every write path - the console's handlers, the agent-facing
+// create_custom_tool / update_custom_tool tools, and the management endpoint -
+// is covered by the same rule.
 func validateToolSchemaRequired(raw json.RawMessage) error {
-	if len(raw) == 0 {
-		return nil
-	}
-	var m map[string]any
-	if json.Unmarshal(raw, &m) != nil {
-		return nil // a schema that is not a JSON object is reported elsewhere
-	}
-	req, ok := m["required"]
-	if !ok {
-		return nil
-	}
-	list, ok := req.([]any)
-	if !ok {
-		return errors.New(`schema "required" must be an array of property names`)
-	}
-	for _, v := range list {
-		name, ok := v.(string)
-		if !ok || strings.TrimSpace(name) == "" {
-			return errors.New(`schema "required" must contain only non-empty property names`)
-		}
-	}
-	return nil
+	return db.ValidateToolSchemaRequired(raw)
 }
 
 func hasSchemaProps(raw json.RawMessage) bool {

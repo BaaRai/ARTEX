@@ -3,6 +3,8 @@ package db
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"strings"
 )
 
 // Tool is one row of the built-in tool catalog. key + handler live in code; this
@@ -149,7 +151,48 @@ func (d *DB) GetTool(key string) (*Tool, error) {
 
 // CreateCustomTool inserts a user-defined tool (system=false) with an execution
 // spec. Fails if the key already exists.
+// ValidateToolSchemaRequired refuses a schema whose "required" is not an array
+// of non-empty property names. A strict function-call validator rejects such a
+// schema and drops the WHOLE request with it, so one malformed tool would stop
+// every planner and worker call that carries it. Optional parameters are simply
+// left out of "required".
+//
+// The check lives in the data layer so that every write path is covered: the
+// console's own custom-tool handlers, the agent-facing create_custom_tool and
+// update_custom_tool tools, and the management endpoint that updates a tool
+// row. A row written by any of them would otherwise reach the model.
+func ValidateToolSchemaRequired(raw json.RawMessage) error {
+	if len(raw) == 0 {
+		return nil
+	}
+	var m map[string]any
+	if json.Unmarshal(raw, &m) != nil {
+		return nil // a schema that is not a JSON object is reported elsewhere
+	}
+	req, ok := m["required"]
+	if !ok {
+		return nil
+	}
+	list, ok := req.([]any)
+	if !ok {
+		return errors.New(`schema "required" must be an array of property names`)
+	}
+	for _, v := range list {
+		name, ok := v.(string)
+		if !ok {
+			return errors.New(`schema "required" must contain only property names`)
+		}
+		if strings.TrimSpace(name) == "" {
+			return errors.New(`schema "required" must contain only non-empty property names`)
+		}
+	}
+	return nil
+}
+
 func (d *DB) CreateCustomTool(t *Tool) error {
+	if err := ValidateToolSchemaRequired(t.Schema); err != nil {
+		return err
+	}
 	schema := t.Schema
 	if len(schema) == 0 {
 		schema = json.RawMessage("{}")
@@ -172,6 +215,9 @@ VALUES ($1, false, $2, $3, $4, $5, $6, $7, $8)`,
 // UpdateCustomTool updates a custom tool's editable fields (kind/exec/deferred +
 // desc/schema/agents/enabled). Only touches system=false rows.
 func (d *DB) UpdateCustomTool(t *Tool) error {
+	if err := ValidateToolSchemaRequired(t.Schema); err != nil {
+		return err
+	}
 	schema := t.Schema
 	if len(schema) == 0 {
 		schema = json.RawMessage("{}")
@@ -220,6 +266,9 @@ func (d *DB) ListCustomTools() ([]*Tool, error) {
 // the Go handler). system tools: the caller must keep the schema structure — only
 // per-param description/default and the agent binding are meant to move.
 func (d *DB) UpdateTool(key, desc string, schema, agents json.RawMessage, enabled bool) error {
+	if err := ValidateToolSchemaRequired(schema); err != nil {
+		return err
+	}
 	if len(schema) == 0 {
 		schema = json.RawMessage("{}")
 	}

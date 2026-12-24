@@ -1203,7 +1203,8 @@ func (s *Server) healToolSchemaRequired() {
 	}
 	if _, err := s.m.pg.Exec(`UPDATE tools SET schema = schema - 'required', updated_at=now()
 		WHERE schema ? 'required' AND jsonb_typeof(schema->'required') = 'array'
-		  AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(schema->'required') e WHERE btrim(e) = '')`); err != nil {
+		  AND EXISTS (SELECT 1 FROM jsonb_array_elements(schema->'required') e
+		              WHERE jsonb_typeof(e) <> 'string' OR btrim(e #>> '{}') = '')`); err != nil {
 		log.Printf("[tools] heal tool schema required failed: %v", err)
 	}
 }
