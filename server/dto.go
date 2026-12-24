@@ -190,7 +190,7 @@ func taskDTO(t *Task, status string) TaskDTO {
 		TargetGate:          t.targetGate.Load(),
 		Turbo:               t.turbo.Load(),
 		ScenarioPreset:      scen.preset,
-		ScenarioPresetLabel: t.scenarioLabel(),
+		ScenarioPresetLabel: scen.label(),
 		ScenarioCustomized:  scen.customized,
 		ScenarioBundle:      scen.bundle,
 	}

@@ -1,7 +1,9 @@
 package egress
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/scenario"
 )
@@ -68,4 +70,55 @@ func TestGovernorForTaskNoise(t *testing.T) {
 	if g := GovernorForTaskNoise("aggressive"); g != Current() {
 		t.Fatal("aggressive preset loosened the global balanced profile")
 	}
+}
+
+// A stricter preset governor must count against the global per-host caps,
+// not add its own slot on top: with global balanced's 2 slots for a host
+// taken by ordinary traffic, a quiet preset request to the same host waits
+// instead of becoming a third request in flight.
+func TestGovernorForTaskNoiseCountsAgainstGlobalCaps(t *testing.T) {
+	prev := CurrentProfile()
+	t.Cleanup(func() { SetProfile(prev) })
+	global := SetProfile(Profiles["balanced"]) // MaxPerHost 2
+	ctx := context.Background()
+	release1, err := global.acquire(ctx, "api.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release1()
+	release2, err := global.acquire(ctx, "api.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release2()
+
+	quiet := GovernorForTaskNoise("quiet")
+	if quiet.also != global {
+		t.Fatal("preset governor does not also acquire the global governor")
+	}
+	short, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
+	defer cancel()
+	if _, err := quiet.acquire(short, "api.example"); err == nil {
+		t.Fatal("preset request exceeded the global per-host cap")
+	}
+	// Once an ordinary slot frees, the preset request proceeds — and still
+	// holds the quiet governor's single slot, so a second preset request to
+	// the host waits even though a global slot is free.
+	release2()
+	releasePreset, err := quiet.acquire(ctx, "api.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releasePreset()
+	short2, cancel2 := context.WithTimeout(ctx, 150*time.Millisecond)
+	defer cancel2()
+	if _, err := quiet.acquire(short2, "api.example"); err == nil {
+		t.Fatal("second preset request exceeded the quiet per-host cap")
+	}
+	// A different host is unaffected by the filled host's slots.
+	releaseOther, err := quiet.acquire(ctx, "other.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	releaseOther()
 }

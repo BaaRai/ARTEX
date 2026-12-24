@@ -2263,11 +2263,11 @@ type createTaskReq struct {
 	CategoryID           *int64   `json:"category_id,omitempty"`
 	Description          string   `json:"description"`
 	Goal                 string   `json:"goal"`
-	LLMProfileID         *int64   `json:"llm_profile_id,omitempty"`  // the LLM profile to run this task on; omitted/null = use the active profile
-	LLMProfileIDs        []int64  `json:"llm_profile_ids,omitempty"` // ordered task-level profile chain; the first entry takes effect initially
-	SourceTaskIDs        []string `json:"source_task_ids,omitempty"` // direct, read-only inherited source tasks
-	CompanyIDs           []int64  `json:"company_ids,omitempty"`     // links the company scope and snapshots its current assets; does not copy assets or force intent generation
-	TimeoutSeconds       int      `json:"timeout_seconds"`
+	LLMProfileID         *int64   `json:"llm_profile_id,omitempty"`    // the LLM profile to run this task on; omitted/null = use the active profile
+	LLMProfileIDs        []int64  `json:"llm_profile_ids,omitempty"`   // ordered task-level profile chain; the first entry takes effect initially
+	SourceTaskIDs        []string `json:"source_task_ids,omitempty"`   // direct, read-only inherited source tasks
+	CompanyIDs           []int64  `json:"company_ids,omitempty"`       // links the company scope and snapshots its current assets; does not copy assets or force intent generation
+	TimeoutSeconds       *int     `json:"timeout_seconds,omitempty"`   // omitted = no limit (or the scenario preset's timeout); explicit 0 = no limit, overriding a preset
 	LLMRotate            *bool    `json:"llm_rotate"`                  // distribute worker intents across the ordered profiles
 	PlanHeartbeatSeconds int      `json:"plan_heartbeat_seconds"`      // planner heartbeat interval (seconds); 0/omitted = default 600 (10min); floor = default = 600, lower values are raised to 600
 	PlanQuietMode        *bool    `json:"plan_quiet_mode,omitempty"`   // planner quiet-mode switch (#86); omitted = default on; false = edge rounds always plan
@@ -2288,7 +2288,7 @@ type createTaskReq struct {
 	// bundle each sets). Omitted/empty = no preset, behavior unchanged. A
 	// preset only bundles noise profile, Turbo and timeout/budget caps; it
 	// never changes scope, target_gate or egress policy. Explicit turbo /
-	// positive timeout_seconds fields and ScenarioOverrides win over the
+	// timeout_seconds fields (0 = cleared to no limit) and ScenarioOverrides win over the
 	// bundle and mark the preset customized when they deviate.
 	ScenarioPreset    string              `json:"scenario_preset,omitempty"`
 	ScenarioOverrides *scenario.Overrides `json:"scenario_overrides,omitempty"`
@@ -2320,9 +2320,6 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	if err := goalGateCheck(req.Goal); err != nil {
 		writeErr(w, 400, err.Error())
 		return
-	}
-	if req.TimeoutSeconds < 0 {
-		req.TimeoutSeconds = 0
 	}
 	// Scenario preset (#2085): resolve the bundle before anything is
 	// created. Without a preset this returns the request's own values.

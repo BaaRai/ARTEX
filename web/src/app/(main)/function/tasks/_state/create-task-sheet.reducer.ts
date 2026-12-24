@@ -74,6 +74,21 @@ export type CreateTaskForm = {
   credentials: TaskCredentialInput[];
 };
 
+/**
+ * Whether the form's editable Turbo/timeout deviate from the selected
+ * preset's bundle, i.e. the created task will show the preset as customized.
+ * The timeout compares in seconds, the way the form submits it: clearing it
+ * (empty/0 = no limit) deviates from a preset that sets one.
+ */
+export function scenarioPresetCustomized(
+  preset: ScenarioPreset | undefined,
+  form: Pick<CreateTaskForm, "turbo" | "timeoutMin">,
+): boolean {
+  if (!preset) return false;
+  const timeoutSec = Math.max(0, Math.floor(Number(form.timeoutMin) || 0)) * 60;
+  return form.turbo !== preset.bundle.turbo || timeoutSec !== preset.bundle.timeout_seconds;
+}
+
 export type CreateTaskOptions = {
   profiles: LLMProfile[];
   companies: Company[];

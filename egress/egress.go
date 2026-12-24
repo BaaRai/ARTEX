@@ -169,6 +169,11 @@ type Governor struct {
 	mu      sync.Mutex
 	hosts   map[string]*hostState
 	flights map[string]*flight
+	// also, when set, is a second governor every send must also acquire
+	// (the global governor, for a stricter per-task preset governor): a
+	// preset task counts against the global per-host caps as well as its
+	// own, so it can only tighten pacing, never add slots on top.
+	also *Governor
 }
 
 type hostState struct {
@@ -238,12 +243,31 @@ func (g *Governor) host(key string) *hostState {
 	return h
 }
 
-// acquire waits for a host slot, a token of the host's bucket (or the end of
+// acquire takes this governor's slot and token, then also's when set, so a
+// send counts against both governors' per-host caps. This governor is taken
+// first: ordinary traffic takes only the global governor, so no wait cycle
+// exists, and a preset request waiting on the global cap holds only its own
+// (stricter) slot meanwhile. release frees both; it may be called twice.
+func (g *Governor) acquire(ctx context.Context, key string) (func(), error) {
+	releaseOwn, err := g.acquireOwn(ctx, key)
+	if err != nil || g.also == nil || g.also.off() {
+		return releaseOwn, err
+	}
+	releaseAlso, err := g.also.acquireOwn(ctx, key)
+	if err != nil {
+		releaseOwn()
+		return nil, err
+	}
+	var once sync.Once
+	return func() { once.Do(func() { releaseAlso(); releaseOwn() }) }, nil
+}
+
+// acquireOwn waits for a host slot, a token of the host's bucket (or the end of
 // its backoff) plus the jitter, then a global slot, taken last so a waiting
 // host holds no global slot. If the host was paused meanwhile, it gives the
 // global slot back and waits again, on the same token, for its turn after the pause. release frees both; it
 // may be called twice.
-func (g *Governor) acquire(ctx context.Context, key string) (release func(), err error) {
+func (g *Governor) acquireOwn(ctx context.Context, key string) (release func(), err error) {
 	h := g.host(key)
 	select {
 	case h.slots <- struct{}{}:
@@ -631,6 +655,9 @@ func (t *transport) send(req *http.Request) (*http.Response, error) {
 			d = t.g.p.MaxDelay
 		}
 		t.g.pause(t.g.host(host), min(d, t.g.p.MaxDelay))
+		if t.g.also != nil && !t.g.also.off() {
+			t.g.also.pause(t.g.also.host(host), min(d, t.g.also.p.MaxDelay))
+		}
 		idempotent := req.Method == http.MethodGet || req.Method == http.MethodHead || req.Method == http.MethodOptions
 		if !ok || !idempotent || (req.Body != nil && req.Body != http.NoBody) || attempt >= t.g.p.MaxRetries {
 			return resp, nil

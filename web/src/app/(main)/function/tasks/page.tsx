@@ -151,7 +151,11 @@ import {
   concurrencySettingsDialogReducer,
   initialConcurrencySettingsDialogState,
 } from "./_state/concurrency-settings-dialog.reducer";
-import { createTaskSheetReducer, initialCreateTaskSheetState } from "./_state/create-task-sheet.reducer";
+import {
+  createTaskSheetReducer,
+  initialCreateTaskSheetState,
+  scenarioPresetCustomized,
+} from "./_state/create-task-sheet.reducer";
 import { initialTaskArchivesPanelState, taskArchivesPanelReducer } from "./_state/task-archives-panel.reducer";
 import { bulkControlling, initTasksPageState, moveTaskCategory, tasksPageReducer } from "./_state/tasks-page.reducer";
 
@@ -3587,14 +3591,17 @@ function CreateTaskSheet({
                   </NativeSelect>
                   {selectedPreset && (
                     <p className="text-muted-foreground text-xs">
+                      {/* Turbo/timeout show the form's current (editable) values, not the
+                          preset defaults, and a deviation is marked customized — the same
+                          values and marker the created task will carry. */}
                       {t(
                         "Noise: {noise} · Turbo: {turbo} · Timeout: {timeout} · Budget: {tokens} tokens / {turns} turns (per worker: {intentTokens} / {intentTurns})",
                         {
                           noise: selectedPreset.bundle.noise_profile,
-                          turbo: selectedPreset.bundle.turbo ? t("On") : t("Off"),
+                          turbo: turbo ? t("On") : t("Off"),
                           timeout:
-                            selectedPreset.bundle.timeout_seconds > 0
-                              ? `${Math.round(selectedPreset.bundle.timeout_seconds / 60)} min`
+                            Math.max(0, Math.floor(Number(timeoutMin) || 0)) > 0
+                              ? `${Math.max(0, Math.floor(Number(timeoutMin) || 0))} min`
                               : t("no limit"),
                           tokens: selectedPreset.bundle.budget_task_tokens.toLocaleString(),
                           turns: selectedPreset.bundle.budget_task_turns.toLocaleString(),
@@ -3602,6 +3609,7 @@ function CreateTaskSheet({
                           intentTurns: selectedPreset.bundle.budget_intent_turns.toLocaleString(),
                         },
                       )}
+                      {scenarioPresetCustomized(selectedPreset, { turbo, timeoutMin }) && ` · ${t("Custom")}`}
                     </p>
                   )}
                   <p className="text-muted-foreground text-xs">

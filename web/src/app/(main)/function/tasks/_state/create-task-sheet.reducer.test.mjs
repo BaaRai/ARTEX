@@ -1,4 +1,8 @@
-import { createTaskSheetReducer, initialCreateTaskSheetState } from "./create-task-sheet.reducer.ts";
+import {
+  createTaskSheetReducer,
+  initialCreateTaskSheetState,
+  scenarioPresetCustomized,
+} from "./create-task-sheet.reducer.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -101,4 +105,19 @@ test("selecting a scenario preset fills turbo and timeout from its bundle", () =
   assert.equal(lab.form.timeoutMin, "");
   const reset = reduce([{ type: "taskCreated" }], lab);
   assert.equal(reset.form.scenarioPreset, "");
+});
+
+test("scenarioPresetCustomized compares the editable form values with the bundle", () => {
+  const client = {
+    name: "client",
+    label: "Client engagement",
+    description: "",
+    bundle: { noise_profile: "quiet", turbo: false, timeout_seconds: 14400 },
+  };
+  assert.equal(scenarioPresetCustomized(undefined, { turbo: true, timeoutMin: "" }), false);
+  assert.equal(scenarioPresetCustomized(client, { turbo: false, timeoutMin: "240" }), false);
+  // Enabling Turbo or clearing/editing the timeout deviates from the bundle.
+  assert.equal(scenarioPresetCustomized(client, { turbo: true, timeoutMin: "240" }), true);
+  assert.equal(scenarioPresetCustomized(client, { turbo: false, timeoutMin: "" }), true);
+  assert.equal(scenarioPresetCustomized(client, { turbo: false, timeoutMin: "60" }), true);
 });

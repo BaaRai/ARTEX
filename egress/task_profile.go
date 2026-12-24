@@ -22,10 +22,17 @@ import (
 // policy, and the recording-proxy pacing of Bash traffic stays on the global
 // profile (the prompt's scanner flags remain the brake there, as today).
 
-// taskGovernors caches one governor per non-global effective profile, so
-// tasks sharing an effective profile also share its per-host pacing buckets
-// (stricter, never looser, than pacing each task alone).
-var taskGovernors sync.Map // profile name -> *Governor
+// taskGovernors caches one governor per (global governor, non-global
+// effective profile) pair, so tasks sharing an effective profile also share
+// its per-host pacing buckets (stricter, never looser, than pacing each task
+// alone), and a SetProfile starts fresh preset buckets against the new
+// global governor instead of pacing against the replaced one.
+var taskGovernors sync.Map // taskGovernorKey -> *Governor
+
+type taskGovernorKey struct {
+	global    *Governor
+	effective string
+}
 
 // EffectiveProfileForTask returns the noise profile a task with the recorded
 // preset profile taskNoise runs under: the stricter of the global profile
@@ -47,20 +54,30 @@ func EffectiveProfileForTask(taskNoise string) Profile {
 // GovernorForTaskNoise returns the governor pacing a task's platform-owned
 // requests: Current() when the task's effective profile is the global one
 // (including every task without a preset), else the shared governor of the
-// stricter effective profile.
+// stricter effective profile. That governor also acquires the global
+// governor on every send, so preset traffic counts against the global
+// per-host slot and token caps too: under a looser global profile a preset
+// task tightens pacing, it never adds a slot or bucket on top of the
+// operator's caps. Under global off there is no global cap to count
+// against and the preset governor paces alone.
 func GovernorForTaskNoise(taskNoise string) *Governor {
 	global := Current()
 	effective := scenario.StricterNoise(global.p.Name, taskNoise)
 	if effective == global.p.Name {
 		return global
 	}
-	if g, ok := taskGovernors.Load(effective); ok {
+	key := taskGovernorKey{global: global, effective: effective}
+	if g, ok := taskGovernors.Load(key); ok {
 		return g.(*Governor)
 	}
 	p, ok := ProfileByName(effective)
 	if !ok {
 		return global
 	}
-	g, _ := taskGovernors.LoadOrStore(effective, New(p))
+	composite := New(p)
+	if !global.off() {
+		composite.also = global
+	}
+	g, _ := taskGovernors.LoadOrStore(key, composite)
 	return g.(*Governor)
 }

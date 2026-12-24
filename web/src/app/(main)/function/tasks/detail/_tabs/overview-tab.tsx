@@ -805,7 +805,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           )}
         </CardContent>
       </Card>
-      <TaskInterceptRulesCard taskId={taskId} />
+      <TaskInterceptRulesCard taskId={taskId} polledScenarioLabel={task?.scenario_preset_label} />
       {task?.task_mode === "coverage" && frontier && (
         <Card>
           <CardHeader>
@@ -1652,7 +1652,15 @@ const TASK_RULE_KIND_LABEL: Record<AssetInterceptKind, string> = Object.fromEntr
 
 // TaskInterceptRulesCard manages "task-level asset intercept / allow rules" on the task detail overview:
 // list + add + inline edit + delete + enable toggle. Rules apply to this task only and never enter the global table.
-function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
+function TaskInterceptRulesCard({
+  taskId,
+  polledScenarioLabel,
+}: {
+  taskId: string;
+  // The overview's polled task row label; a timeout extension in the header
+  // marks the preset customized server-side, and the next poll carries it here.
+  polledScenarioLabel?: string;
+}) {
   const [state, dispatch] = React.useReducer(taskInterceptRulesCardReducer, initialTaskInterceptRulesCardState);
   const { rules } = state;
   const { pending: busy, error: err } = state.requests.save;
@@ -1677,6 +1685,13 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   // a response that a newer request for the same task has already superseded.
   const taskIdRef = React.useRef(taskId);
   taskIdRef.current = taskId;
+  // Keep the badge in sync with the polled label (e.g. after a header
+  // timeout extension) without a remount; undefined = not polled yet, the
+  // card's own read below fills it. A Turbo toggle updates it immediately
+  // and the poll then confirms the same value.
+  React.useEffect(() => {
+    if (polledScenarioLabel !== undefined) setScenarioLabel(polledScenarioLabel);
+  }, [polledScenarioLabel]);
   const rulesRequestRef = React.useRef(0);
   const gateRequestRef = React.useRef(0);
   const turboRequestRef = React.useRef(0);

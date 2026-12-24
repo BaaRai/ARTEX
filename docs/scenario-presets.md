@@ -45,7 +45,9 @@ form shows them before anything is applied.
   **stricter of the two**. A Client/Bug bounty task paces `quiet` even when
   the global setting is `off`; a Lab task under a global `quiet` setting still
   paces `quiet` — a preset can tighten pacing for its own task, never loosen
-  the operator's global setting. The effective profile drives the planner/
+  the operator's global setting. Preset traffic also counts against the
+  global per-host pacing caps, so it never adds a slot or token bucket on
+  top of them. The effective profile drives the planner/
   worker scanner guidance and the pacing of platform-owned requests that know
   their task (WebFetch, the http custom tools). Recording-proxy pacing of Bash
   traffic stays on the global profile; the prompt's scanner flags remain the
@@ -76,7 +78,9 @@ POST /api/tasks
 }
 ```
 
-Optional per-knob replacements go in `scenario_overrides` (same field names
+An explicit `timeout_seconds` (including `0`, no limit) or `turbo` field
+wins over the bundle; omitting them keeps the preset values. Optional
+per-knob replacements go in `scenario_overrides` (same field names
 as the bundle: `noise_profile`, `turbo`, `timeout_seconds`,
 `budget_task_tokens`, `budget_task_turns`, `budget_task_cost_micros`,
 `budget_intent_tokens`, `budget_intent_turns`,

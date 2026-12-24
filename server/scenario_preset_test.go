@@ -12,11 +12,11 @@ func intPtr(i int) *int    { return &i }
 
 func TestResolveCreateScenarioNoPresetUnchanged(t *testing.T) {
 	// Omitted turbo defaults on, timeout passes through: today's behavior.
-	turbo, timeout, opts, err := resolveCreateScenario(createTaskReq{TimeoutSeconds: 600})
+	turbo, timeout, opts, err := resolveCreateScenario(createTaskReq{TimeoutSeconds: intPtr(600)})
 	if err != nil || !turbo || timeout != 600 || opts.bundle != nil || opts.preset != "" {
 		t.Fatalf("no preset = turbo=%v timeout=%d opts=%+v err=%v", turbo, timeout, opts, err)
 	}
-	turbo, timeout, _, err = resolveCreateScenario(createTaskReq{Turbo: boolPtr(false), TimeoutSeconds: -5})
+	turbo, timeout, _, err = resolveCreateScenario(createTaskReq{Turbo: boolPtr(false), TimeoutSeconds: intPtr(-5)})
 	if err != nil || turbo || timeout != 0 {
 		t.Fatalf("explicit no-preset = turbo=%v timeout=%d err=%v", turbo, timeout, err)
 	}
@@ -46,7 +46,7 @@ func TestResolveCreateScenarioPreset(t *testing.T) {
 	_, _, opts, err = resolveCreateScenario(createTaskReq{
 		ScenarioPreset: scenario.Client,
 		Turbo:          boolPtr(preset.Bundle.Turbo),
-		TimeoutSeconds: preset.Bundle.TimeoutSeconds,
+		TimeoutSeconds: intPtr(preset.Bundle.TimeoutSeconds),
 	})
 	if err != nil || opts.customized {
 		t.Fatalf("form-equal values customized=%v err=%v", opts.customized, err)
@@ -56,7 +56,7 @@ func TestResolveCreateScenarioPreset(t *testing.T) {
 	turbo, timeout, opts, err = resolveCreateScenario(createTaskReq{
 		ScenarioPreset: scenario.BugBounty,
 		Turbo:          boolPtr(true),
-		TimeoutSeconds: 3600,
+		TimeoutSeconds: intPtr(3600),
 	})
 	if err != nil || !turbo || timeout != 3600 || !opts.customized {
 		t.Fatalf("deviating form = turbo=%v timeout=%d customized=%v err=%v", turbo, timeout, opts.customized, err)
@@ -73,6 +73,37 @@ func TestResolveCreateScenarioPreset(t *testing.T) {
 	})
 	if err != nil || timeout != 0 || !opts.customized {
 		t.Fatalf("explicit no-limit = timeout=%d customized=%v err=%v", timeout, opts.customized, err)
+	}
+
+	// An explicit timeout_seconds:0 is the operator clearing the timeout to
+	// no limit; it must not silently restore the preset timeout. Omitting
+	// the field keeps the preset default (checked above for "client").
+	for _, name := range []string{scenario.Client, scenario.BugBounty} {
+		_, timeout, opts, err = resolveCreateScenario(createTaskReq{
+			ScenarioPreset: name,
+			TimeoutSeconds: intPtr(0),
+		})
+		if err != nil || timeout != 0 || !opts.customized || opts.bundle == nil || opts.bundle.TimeoutSeconds != 0 {
+			t.Fatalf("%s cleared timeout = timeout=%d opts=%+v err=%v", name, timeout, opts, err)
+		}
+	}
+
+	// A whitespace-only preset name is no preset (scenario.Resolve agrees):
+	// the caller's own Turbo/timeout pass through and no bundle is attached,
+	// instead of an empty bundle the db layer would reject.
+	turbo, timeout, opts, err = resolveCreateScenario(createTaskReq{
+		ScenarioPreset: "  ",
+		Turbo:          boolPtr(false),
+		TimeoutSeconds: intPtr(600),
+	})
+	if err != nil || turbo || timeout != 600 || opts.bundle != nil || opts.preset != "" {
+		t.Fatalf("blank preset = turbo=%v timeout=%d opts=%+v err=%v", turbo, timeout, opts, err)
+	}
+	if _, _, _, err := resolveCreateScenario(createTaskReq{
+		ScenarioPreset:    "  ",
+		ScenarioOverrides: &scenario.Overrides{Turbo: boolPtr(true)},
+	}); err == nil {
+		t.Fatal("overrides with a blank preset accepted")
 	}
 
 	if _, _, _, err := resolveCreateScenario(createTaskReq{ScenarioPreset: "internal"}); err == nil {
@@ -123,5 +154,28 @@ func TestTaskScenarioNoiseAndBudgetCaps(t *testing.T) {
 	}
 	if got := plain.scenarioLabel(); got != "" {
 		t.Fatalf("plain label = %q", got)
+	}
+}
+
+func TestTaskDTOScenarioFieldsDescribeOneSnapshot(t *testing.T) {
+	preset, bundle, _, err := scenario.Resolve(scenario.BugBounty, scenario.Overrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := &Task{ID: "9"}
+	task.setScenario(preset.Name, false, &bundle)
+	// Capture the snapshot taskDTO would use, then mutate the task as a
+	// concurrent Turbo flip would: the captured label must still describe
+	// the captured bundle, not the new state.
+	scen := task.scenarioSnapshot()
+	task.syncScenarioKnob(func(b *scenario.Bundle) { b.Turbo = true })
+	if got := scen.label(); got != "Bug bounty" || scen.customized {
+		t.Fatalf("snapshot label = %q customized=%v, want uncustomized Bug bounty", got, scen.customized)
+	}
+	dto := taskDTO(task, "running")
+	if dto.ScenarioPresetLabel != "Bug bounty (customized)" || !dto.ScenarioCustomized ||
+		dto.ScenarioBundle == nil || !dto.ScenarioBundle.Turbo {
+		t.Fatalf("dto scenario fields disagree: label=%q customized=%v bundle=%+v",
+			dto.ScenarioPresetLabel, dto.ScenarioCustomized, dto.ScenarioBundle)
 	}
 }
