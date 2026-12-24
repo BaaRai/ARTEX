@@ -140,6 +140,21 @@ esac
   && ok_case "runner workspace/audit share the panel's /app/data backing" \
   || bad_case "runner mounts ($runner_ws, $runner_audit) diverge from panel data ($panel_data)"
 
+# Prove it bidirectionally: a file written through the runner's view of the
+# task dir must be visible through the panel's, and vice versa. This is the
+# check that catches a same-name-but-different-backing regression.
+probe="dk07-probe-$$"
+"${C[@]}" exec -T -u root artex-runner sh -c "printf probe > /app/data/tasks/$probe" 2>/dev/null \
+  && "${C[@]}" exec -T -u root artex sh -c "test \"\$(cat /app/data/tasks/$probe)\" = probe" 2>/dev/null \
+  && ok_case "runner→panel task-dir write is visible to the panel" \
+  || bad_case "file written via runner /app/data/tasks not visible to panel"
+"${C[@]}" exec -T -u root artex sh -c "printf probe > /app/data/egress-audit/$probe" 2>/dev/null \
+  && "${C[@]}" exec -T -u root artex-runner sh -c "test \"\$(cat /app/data/egress-audit/$probe)\" = probe" 2>/dev/null \
+  && ok_case "panel→runner audit-dir write is visible to the runner" \
+  || bad_case "file written via panel /app/data/egress-audit not visible to runner"
+"${C[@]}" exec -T artex-runner rm -f "/app/data/tasks/$probe" "/app/data/egress-audit/$probe" >/dev/null 2>&1 || true
+"${C[@]}" exec -T artex rm -f "/app/data/tasks/$probe" "/app/data/egress-audit/$probe" >/dev/null 2>&1 || true
+
 info "result"
 if [ "${LIVE_KEEP:-0}" = "1" ]; then
   echo "  ${pass} passed, ${fail} failed — stack kept as project $PROJECT"

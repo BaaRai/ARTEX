@@ -76,6 +76,24 @@ Compose v2 binary newer than the one bundled with an older Docker Desktop).
 - **`docker-compose.bench.yml` is stale** (missing `Dockerfile.bench` and
   `bench/`); it is documented here as unsupported rather than silently broken.
 
+## Manual verification checklist
+
+Items the automated tests cannot cover. Record results here or in the PR
+before marking a platform live-verified.
+
+- [ ] **Custom Docker data-root.** The desktop overlay defaults
+  `ARTEX_HOST_*_ROOT` to `/var/lib/docker/volumes/<project>_<vol>/_data/...`.
+  On a daemon with a custom `data-root`, override all three env vars to the
+  real volume paths and re-run `test-docker-live.sh` — the defaults must not
+  be assumed.
+- [ ] **Upgrade migration.** On an existing Docker Desktop install, apply the
+  new overlay and verify pre-existing task workspaces, audit records, keys
+  and skills remain accessible. Fresh-install tests do not cover this.
+- [ ] **Worker storage access.** Automated in `test-docker-live.sh`: probe
+  files written through the runner's `/app/data/tasks` and `/app/data/egress-audit`
+  must be visible to the panel and vice versa. A health check alone does not
+  prove this.
+
 ## What is still not covered
 
 - First-task execution (needs LLM credentials) — run manually per
