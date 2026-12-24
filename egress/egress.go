@@ -272,6 +272,16 @@ func (g *Governor) pruneLocked(keep string) {
 	if len(g.hosts) < governorHostsMax || g.creates%pruneEvery != 0 {
 		return
 	}
+	g.pruneSettledLocked(keep)
+}
+
+// pruneSettledLocked drops every state the governor has settled, so the map
+// comes back under its bound even when no new host arrives: the minute report
+// runs it after it takes the counters that keep a state from being settled.
+func (g *Governor) pruneSettledLocked(keep string) {
+	if len(g.hosts) < governorHostsMax {
+		return
+	}
 	now := time.Now()
 	for key, h := range g.hosts {
 		if key == keep || h.users != 0 || h.inflight != 0 || len(h.slots) != 0 {
@@ -447,13 +457,16 @@ func (g *Governor) report() []string {
 			g.p.Name, key, h.sent, h.peakRPM, h.peakInflight, h.dupes))
 		h.sent, h.dupes, h.peakInflight = 0, 0, h.inflight
 	}
+	g.pruneSettledLocked("")
 	sort.Strings(out)
 	return out
 }
 
 // HostNoise is the noise counter of one host: the current minute (RPM,
 // DuplicatesAvoided, PeakInflight), the peak per minute so far, and the
-// requests in flight now.
+// requests in flight now. The counters are the governor's own, so a host it has
+// forgotten (see pruneLocked) is not reported and starts again from zero if it
+// is paced again; the peak is kept for as long as the host is.
 type HostNoise struct {
 	Host              string `json:"host"`
 	RPM               int    `json:"rpm"`

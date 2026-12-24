@@ -97,3 +97,21 @@ func TestGovernorKeepsTheStateItIsUsing(t *testing.T) {
 	close(held)
 	<-done
 }
+
+// TestGovernorReclaimsSettledHostsAfterTheReport: hosts that finished inside one
+// reporting interval keep their counters, which keeps them from being dropped.
+// The minute report takes those counters, and must then bring the map back under
+// the bound on its own, with no new host to trigger a sweep.
+func TestGovernorReclaimsSettledHostsAfterTheReport(t *testing.T) {
+	g := New(open)
+	tr := g.Transport("test", checkpointTestTransport(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("")), Header: http.Header{}, Request: r}, nil
+	}))
+	for n := 0; n < 2*pacedHosts; n++ {
+		pacedGET(t, tr, fmt.Sprintf("h%d.example", n))
+	}
+	g.report()
+	if got := governorHostCount(g); got > pacedHosts {
+		t.Fatalf("the governor kept %d hosts after the report, more than the %d it may keep", got, pacedHosts)
+	}
+}
