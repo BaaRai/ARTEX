@@ -62,18 +62,47 @@ type ProgramScopeEntry struct {
 // ProgramScopeIssue is a line that could not be read. It is never dropped: the
 // preview shows it and task creation refuses while one remains.
 type ProgramScopeIssue struct {
-	Line  int    `json:"line"`
-	Raw   string `json:"raw"`
-	Error string `json:"error"`
+	Section string `json:"section"` // in | out: the line numbers are per section
+	Line    int    `json:"line"`
+	Raw     string `json:"raw"`
+	Error   string `json:"error"`
 }
 
 // ProgramScopeWarning is a line that reads but is worth flagging: a duplicate,
 // the same entry in both lists, or a block rule that excludes something the
 // other list puts in scope.
 type ProgramScopeWarning struct {
+	Section string `json:"section"`
 	Line    int    `json:"line"`
 	Raw     string `json:"raw"`
 	Message string `json:"message"`
+}
+
+// ProgramScopeSectionLabel is how a section is named in a message. Line numbers
+// restart in each box, so a message without the section reads as a duplicate of
+// another line when it is not.
+func ProgramScopeSectionLabel(section string) string {
+	if section == ProgramDirectionOut {
+		return "Out of scope"
+	}
+	return "In scope"
+}
+
+// Text is the sentence shown to the operator, and the sentence the API returns
+// when it refuses a task, so both read the same.
+func (i ProgramScopeIssue) Text() string {
+	if i.Line <= 0 {
+		return i.Error
+	}
+	return fmt.Sprintf("%s line %d: %s", ProgramScopeSectionLabel(i.Section), i.Line, i.Error)
+}
+
+// Text is the sentence shown for a warning.
+func (w ProgramScopeWarning) Text() string {
+	if w.Line <= 0 {
+		return w.Message
+	}
+	return fmt.Sprintf("%s line %d: %s", ProgramScopeSectionLabel(w.Section), w.Line, w.Message)
 }
 
 // ParsedProgramScope is the preview of one pasted program scope.
@@ -175,18 +204,20 @@ func ParseProgramScope(inScope, outScope string) ParsedProgramScope {
 			}
 			if len(cleaned) > MaxProgramScopeLineLength {
 				parsed.Issues = append(parsed.Issues, ProgramScopeIssue{
-					Line:  lineNo,
-					Raw:   cleaned[:64] + "...",
-					Error: fmt.Sprintf("line is longer than %d bytes", MaxProgramScopeLineLength),
+					Section: direction,
+					Line:    lineNo,
+					Raw:     cleaned[:64] + "...",
+					Error:   fmt.Sprintf("line is longer than %d bytes", MaxProgramScopeLineLength),
 				})
 				continue
 			}
 			lines++
 			if lines > MaxProgramScopeLines {
 				parsed.Issues = append(parsed.Issues, ProgramScopeIssue{
-					Line:  lineNo,
-					Raw:   cleaned,
-					Error: fmt.Sprintf("more than %d lines in one import", MaxProgramScopeLines),
+					Section: direction,
+					Line:    lineNo,
+					Raw:     cleaned,
+					Error:   fmt.Sprintf("more than %d lines in one import", MaxProgramScopeLines),
 				})
 				return
 			}
@@ -200,7 +231,7 @@ func ParseProgramScope(inScope, outScope string) ParsedProgramScope {
 				entry, err = parseProgramOutOfScopeLine(cleaned)
 			}
 			if err != nil {
-				parsed.Issues = append(parsed.Issues, ProgramScopeIssue{Line: lineNo, Raw: cleaned, Error: err.Error()})
+				parsed.Issues = append(parsed.Issues, ProgramScopeIssue{Section: direction, Line: lineNo, Raw: cleaned, Error: err.Error()})
 				continue
 			}
 			entry.Direction = direction
@@ -210,6 +241,7 @@ func ParseProgramScope(inScope, outScope string) ParsedProgramScope {
 			key := direction + "|" + entry.Kind + "|" + entry.Value
 			if first, ok := seen[key]; ok {
 				parsed.Warnings = append(parsed.Warnings, ProgramScopeWarning{
+					Section: direction,
 					Line:    lineNo,
 					Raw:     cleaned,
 					Message: fmt.Sprintf("duplicate of line %d", first),
@@ -241,7 +273,7 @@ func programScopeConflicts(inScope, outScope []ProgramScopeEntry) []ProgramScope
 	for _, out := range outScope {
 		for _, in := range inScope {
 			if message := programScopeConflict(in, out); message != "" {
-				warnings = append(warnings, ProgramScopeWarning{Line: out.Line, Raw: out.Raw, Message: message})
+				warnings = append(warnings, ProgramScopeWarning{Section: ProgramDirectionOut, Line: out.Line, Raw: out.Raw, Message: message})
 			}
 		}
 	}
@@ -257,6 +289,7 @@ func programScopeConflicts(inScope, outScope []ProgramScopeEntry) []ProgramScope
 			}
 			if in.Value == other.Value || strings.HasSuffix(in.Value, "."+other.Value) {
 				warnings = append(warnings, ProgramScopeWarning{
+					Section: ProgramDirectionIn,
 					Line:    in.Line,
 					Raw:     in.Raw,
 					Message: fmt.Sprintf("already inside the root domain on line %d", other.Line),

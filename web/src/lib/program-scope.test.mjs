@@ -6,6 +6,8 @@ import {
   EMPTY_PROGRAM_SCOPE_PREVIEW,
   normalizeProgramScopePreview,
   previewProgramScope,
+  programScopeIssueText,
+  programScopeWarningText,
   PROGRAM_SCOPE_PATHS,
   programScopeDraft,
   programScopeHeading,
@@ -139,4 +141,30 @@ test("the scope endpoints do not carry the api prefix", () => {
     assert.equal(path.startsWith("/program-scope"), true, `${path} must be a program scope route`);
   }
   assert.equal(PROGRAM_SCOPE_PATHS.program(7), "/program-scopes/7");
+});
+
+test("issue and warning sentences name the section, as the server does", () => {
+  // The Go side composes the same sentence in ProgramScopeIssue.Text and
+  // ProgramScopeWarning.Text; the two must read alike.
+  assert.equal(
+    programScopeIssueText({ section: "in", line: 4, raw: "x", error: "not a domain, IP, CIDR or URL" }),
+    "In scope line 4: not a domain, IP, CIDR or URL",
+  );
+  assert.equal(
+    programScopeWarningText({ section: "out", line: 2, raw: "x", message: "duplicate of line 1" }),
+    "Out of scope line 2: duplicate of line 1",
+  );
+  // A message with no line number, such as a whole-box size problem, is unchanged.
+  assert.equal(programScopeIssueText({ section: "in", line: 0, raw: "", error: "the list is too large" }), "the list is too large");
+});
+
+test("the demo preview reports which section a bad line came from", () => {
+  const preview = previewProgramScope({
+    text: "In scope\nexample.com\nOut of scope\nnot a host",
+    in_scope: "",
+    out_scope: "",
+  });
+  assert.equal(preview.issues.length, 1);
+  // Numbering restarts in each box, which is why the section has to be named.
+  assert.equal(programScopeIssueText(preview.issues[0]).startsWith("Out of scope line 1: "), true);
 });

@@ -18,8 +18,10 @@ export type ProgramScopeEntry = {
   note?: string;
 };
 
-export type ProgramScopeIssue = { line: number; raw: string; error: string };
-export type ProgramScopeWarning = { line: number; raw: string; message: string };
+// Line numbers restart in each box, so an issue or a warning carries the section
+// it came from: two different lines would otherwise both read "line 2".
+export type ProgramScopeIssue = { section?: ProgramScopeDirection; line: number; raw: string; error: string };
+export type ProgramScopeWarning = { section?: ProgramScopeDirection; line: number; raw: string; message: string };
 
 export type ProgramScopePreview = {
   entries: ProgramScopeEntry[];
@@ -196,6 +198,24 @@ export function programScopeSummary(preview: Partial<ProgramScopePreview> | unde
   };
 }
 
+// programScopeSectionLabel names the section the way the server does, so a
+// message from the preview and the same message in a refusal read alike.
+export function programScopeSectionLabel(section: ProgramScopeDirection | undefined): string {
+  return section === "out" ? "Out of scope" : "In scope";
+}
+
+// programScopeIssueText is the sentence shown for a line that cannot be read.
+export function programScopeIssueText(issue: ProgramScopeIssue): string {
+  if (issue.line <= 0) return issue.error;
+  return `${programScopeSectionLabel(issue.section)} line ${issue.line}: ${issue.error}`;
+}
+
+// programScopeWarningText is the sentence shown for a warning.
+export function programScopeWarningText(warning: ProgramScopeWarning): string {
+  if (warning.line <= 0) return warning.message;
+  return `${programScopeSectionLabel(warning.section)} line ${warning.line}: ${warning.message}`;
+}
+
 // programScopeEntryKindLabel is the short label for the column that says what a
 // line becomes. The server sends the kind; the labels stay here so the table
 // reads in one language.
@@ -249,18 +269,18 @@ export function previewProgramScope(value: { text: string; in_scope: string; out
       if (cleaned === "") return;
       if (programScopeHeading(raw)) return;
       if (cleaned.length > MAX_PROGRAM_SCOPE_LINE_LENGTH) {
-        issues.push({ line, raw: cleaned.slice(0, 64), error: "line is too long" });
+        issues.push({ section: direction, line, raw: cleaned.slice(0, 64), error: `line is longer than ${MAX_PROGRAM_SCOPE_LINE_LENGTH} bytes` });
         return;
       }
       const mapped = direction === "in" ? mapInScopeLine(cleaned) : mapOutOfScopeLine(cleaned);
       if ("error" in mapped) {
-        issues.push({ line, raw: cleaned, error: mapped.error });
+        issues.push({ section: direction, line, raw: cleaned, error: mapped.error });
         return;
       }
       const key = `${direction}|${mapped.kind}|${mapped.value}`;
       const first = seen.get(key);
       if (first !== undefined) {
-        warnings.push({ line, raw: cleaned, message: `duplicate of line ${first}` });
+        warnings.push({ section: direction, line, raw: cleaned, message: `duplicate of line ${first}` });
         return;
       }
       seen.set(key, line);
@@ -299,7 +319,7 @@ function mapInScopeLine(line: string): MappedLine {
   if (cidr) return { kind: "cidr", value: line };
   if (/^\d{1,3}(\.\d{1,3}){3}$/.test(line)) return { kind: "ip", value: `${line}/32` };
   const host = hostOf(line);
-  if (!host) return { error: "not a domain, IP, CIDR or URL" };
+  if (!host) return { error: `not recognizable as a valid domain/IP/CIDR: ${line}` };
   if (host.wildcard) return { kind: "root_domain", value: host.host, note: "the domain and its subdomains" };
   const labels = host.host.split(".");
   if (labels.length === 2) return { kind: "root_domain", value: host.host };
@@ -313,7 +333,7 @@ function mapOutOfScopeLine(line: string): MappedLine {
     return { error: `a URL out of scope needs its scheme, e.g. https://${line.replace(/^\/+/, "")}` };
   }
   const host = hostOf(line);
-  if (!host) return { error: "not a domain, IP, CIDR or URL" };
+  if (!host) return { error: `not a domain, IP, CIDR or URL: ${line}` };
   if (host.path !== "" && host.path !== "/") return { kind: "exact_url", value: line, note: "this URL only, not the host" };
   const labels = host.host.split(".");
   if (host.wildcard || labels.length === 2) {

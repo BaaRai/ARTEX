@@ -151,11 +151,9 @@ func programScopeIssueError(issues []db.ProgramScopeIssue) error {
 			parts = append(parts, fmt.Sprintf("and %d more", len(issues)-5))
 			break
 		}
-		if issue.Line > 0 {
-			parts = append(parts, fmt.Sprintf("line %d: %s", issue.Line, issue.Error))
-		} else {
-			parts = append(parts, issue.Error)
-		}
+		// The sentence comes from the issue itself, so the refusal reads exactly
+		// like the line the preview shows.
+		parts = append(parts, issue.Text())
 	}
 	return fmt.Errorf("the program scope has %d line(s) that cannot be read: %s", len(issues), strings.Join(parts, "; "))
 }

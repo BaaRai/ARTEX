@@ -20,6 +20,8 @@ import {
   normalizeProgramScopePreview,
   programScopeDraft,
   programScopeEntryKindLabel,
+  programScopeIssueText,
+  programScopeWarningText,
   programScopeLineCount,
   programScopeSummary,
 } from "@/lib/program-scope";
@@ -284,8 +286,8 @@ export function ProgramScopeEditor({
       {preview.issues.length > 0 && (
         <FieldError>
           {preview.issues.slice(0, 5).map((issue) => (
-            <span key={`${issue.line}-${issue.error}`} className="block">
-              {issue.line > 0 ? t("Line {line}: {error}", { line: issue.line, error: issue.error }) : issue.error}
+            <span key={`${issue.section}-${issue.line}-${issue.error}`} className="block">
+              {programScopeIssueText(issue)}
             </span>
           ))}
           {preview.issues.length > 5 && (
@@ -297,8 +299,8 @@ export function ProgramScopeEditor({
       {preview.warnings.length > 0 && (
         <div className="text-muted-foreground text-xs">
           {preview.warnings.slice(0, 5).map((warning) => (
-            <span key={`${warning.line}-${warning.message}`} className="block">
-              {t("Line {line}: {message}", { line: warning.line, message: warning.message })}
+            <span key={`${warning.section}-${warning.line}-${warning.message}`} className="block">
+              {programScopeWarningText(warning)}
             </span>
           ))}
         </div>

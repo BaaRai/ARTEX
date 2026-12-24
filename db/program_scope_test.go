@@ -196,3 +196,29 @@ func TestParseProgramScopeURLOriginBlocksTheHost(t *testing.T) {
 		t.Fatalf("got %+v, want an exact_domain rule for admin.example.com", got)
 	}
 }
+
+// Line numbers restart in each box, so a message has to say which box it came
+// from: "In scope line 2" and "Out of scope line 2" are different lines.
+func TestProgramScopeMessagesNameTheSection(t *testing.T) {
+	parsed := ParseProgramScope("example.com\nthis line is prose", "admin.example.com\nnot a host either")
+	if len(parsed.Issues) != 2 {
+		t.Fatalf("got %d issues, want 2: %+v", len(parsed.Issues), parsed.Issues)
+	}
+	if got, want := parsed.Issues[0].Text(), "In scope line 2: "; got[:len(want)] != want {
+		t.Errorf("in-scope issue = %q, want it to start with %q", got, want)
+	}
+	if got, want := parsed.Issues[1].Text(), "Out of scope line 2: "; got[:len(want)] != want {
+		t.Errorf("out-of-scope issue = %q, want it to start with %q", got, want)
+	}
+
+	duplicated := ParseProgramScope("example.com\nexample.com", "admin.example.com\nadmin.example.com")
+	if len(duplicated.Warnings) != 2 {
+		t.Fatalf("got %d warnings, want 2: %+v", len(duplicated.Warnings), duplicated.Warnings)
+	}
+	if got, want := duplicated.Warnings[0].Text(), "In scope line 2: duplicate of line 1"; got != want {
+		t.Errorf("in-scope warning = %q, want %q", got, want)
+	}
+	if got, want := duplicated.Warnings[1].Text(), "Out of scope line 2: duplicate of line 1"; got != want {
+		t.Errorf("out-of-scope warning = %q, want %q", got, want)
+	}
+}
