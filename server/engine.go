@@ -2321,7 +2321,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 				log.Printf("[worker %s] task %s intent #%d failed to exhaust after sweep loop: %v", name, t.ID, intent.ID, perr)
 				return true
 			}
-			e.checkpointExhausted(t, worker, name, intent.ID, "a loop sweeping values was detected")
+			e.checkpointUnfinished(t, worker, name, intent.ID, "a loop sweeping values was detected")
 			e.emitActivity(t, db.Activity{
 				NodeID:  &intent.ID,
 				Worker:  name,
@@ -2351,7 +2351,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 				log.Printf("[worker %s] task %s intent #%d failed to exhaust after poll loop: %v", name, t.ID, intent.ID, perr)
 				return true
 			}
-			e.checkpointExhausted(t, worker, name, intent.ID, "a loop polling the same answer was detected")
+			e.checkpointUnfinished(t, worker, name, intent.ID, "a loop polling the same answer was detected")
 			e.emitActivity(t, db.Activity{
 				NodeID:  &intent.ID,
 				Worker:  name,
@@ -2383,7 +2383,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 				log.Printf("[worker %s] task %s intent #%d failed to exhaust after failure loop: %v", name, t.ID, intent.ID, perr)
 				return true
 			}
-			e.checkpointExhausted(t, worker, name, intent.ID, "the same tool failure kept repeating")
+			e.checkpointUnfinished(t, worker, name, intent.ID, "the same tool failure kept repeating")
 			subject := "a repeated tool failure"
 			if ferr != nil && strings.TrimSpace(ferr.Tool) != "" {
 				subject = ferr.Tool
@@ -2428,7 +2428,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		if err := t.Store.SettleIntentClaim(intent.ID, token, "exhausted"); err != nil {
 			log.Printf("[worker %s] task %s intent #%d failed to persist the timeout-settlement state: %v", name, t.ID, intent.ID, err)
 		} else {
-			e.checkpointExhausted(t, worker, name, intent.ID, "the task was ending and this run was cancelled")
+			e.checkpointUnfinished(t, worker, name, intent.ID, "the task was ending and this run was cancelled")
 		}
 		log.Printf("[worker %s] task %s intent #%d ended by task-timeout settlement (exhausted), wrote back %s", name, t.ID, intent.ID, wrote)
 		e.touch(t.ID)
@@ -2455,6 +2455,8 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	if killed {
 		if err := t.Store.SettleIntentClaim(intent.ID, token, "stopped"); err != nil {
 			log.Printf("[worker %s] task %s intent #%d failed to persist the planner stop: %v", name, t.ID, intent.ID, err)
+		} else {
+			e.checkpointUnfinished(t, worker, name, intent.ID, "the planner stopped this intent; continue it only if its direction is still worth it")
 		}
 		log.Printf("[worker %s] task %s intent #%d killed (stopped)", name, t.ID, intent.ID)
 		e.touch(t.ID)
@@ -2469,7 +2471,10 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	state, stop := "done", ""
 	switch {
 	case err != nil:
-		state = "blocked"
+		state, stop = "blocked", "the run ended on an error"
+		if isTaskLLMChainExhausted(err) {
+			stop = "no model of the task could answer"
+		}
 	case reason == harness.ReasonMaxTurns:
 		state, stop = "exhausted", "the turn limit of the run was reached"
 		log.Printf("[worker %s] intent %d hit the turn cap (exhausted), wrote back %s", name, intent.ID, wrote)
@@ -2491,8 +2496,8 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		if errors.Is(stateErr, db.ErrIntentClaimLost) {
 			return true // taken over: the intent is not finished, its new claimer reports the result
 		}
-	} else if state == "exhausted" {
-		e.checkpointExhausted(t, worker, name, intent.ID, stop)
+	} else if state != "done" {
+		e.checkpointUnfinished(t, worker, name, intent.ID, stop)
 	}
 	log.Printf("[worker %s] task %s intent #%d finished: %s (wrote back %s)", name, t.ID, intent.ID, state, wrote)
 	e.touch(t.ID)
@@ -2504,12 +2509,12 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	return true
 }
 
-// checkpointExhausted keeps what an intent left when it ended exhausted without a
-// checkpoint of its own. Call it once the exhausted state is written, which proves
-// the claim was still this run's, and before the planner is woken.
-func (e *Engine) checkpointExhausted(t *Task, worker *agent.Worker, name string, intentID int64, stop string) {
+// checkpointUnfinished keeps what an intent left when it ended unfinished without a
+// checkpoint of its own. Call it once the final state is written, which proves the
+// claim was still this run's, and before the planner is woken.
+func (e *Engine) checkpointUnfinished(t *Task, worker *agent.Worker, name string, intentID int64, stop string) {
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
-	id, err := worker.CheckpointExhausted(t.Store, taskID, intentID, stop)
+	id, err := worker.CheckpointUnfinished(t.Store, taskID, intentID, stop)
 	if err != nil {
 		log.Printf("[worker %s] task %s intent #%d automatic checkpoint failed: %v", name, t.ID, intentID, err)
 		return

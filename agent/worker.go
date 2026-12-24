@@ -1008,6 +1008,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 				"\n\nExecute this human input first."
 		}
 	}
+	if len(s.Messages()) > 0 {
+		input += interruptedCallsNote(ts, intent.ID, s.Messages())
+	}
 
 	// Budgets + settlement are owned by the SDK (MaxTurns/MaxDuration + Settlement):
 	// on hit it runs a wrap-up turn and finishes with ReasonMaxTurns/ReasonTimeout.
