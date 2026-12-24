@@ -103,6 +103,43 @@ func TestCampaignPersistenceAndGuards(t *testing.T) {
 		t.Fatalf("admission pending after clear=%v err=%v", pending, err)
 	}
 
+	// The deferred-stop outcome and the launched record round-trip, and
+	// the admission gate reads them together with the campaign state.
+	if err := d.SetCampaignTargetPausePendingState(targets[0].ID, "budget_exceeded"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetCampaignTargetAdmissionPending(targets[0].ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetCampaignTargetAdmissionLaunched(targets[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	gate, err := d.CampaignTargetGateForTask(task.ID)
+	if err != nil || gate == nil || !gate.AdmissionPending || !gate.AdmissionLaunched ||
+		!gate.PausePending || gate.PausePendingState != "budget_exceeded" ||
+		gate.CampaignStatus != "running" {
+		t.Fatalf("gate=%+v err=%v, want launched admission + deferred budget stop", gate, err)
+	}
+	if gate, err := d.CampaignTargetGateForTask(task.ID + 1_000_000_000); err != nil || gate != nil {
+		t.Fatalf("gate for non-campaign task=%+v err=%v, want nil", gate, err)
+	}
+	// Clearing the markers drops the outcome and the launched record.
+	if err := d.SetCampaignTargetAdmissionPending(targets[0].ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetCampaignTargetPausePending(targets[0].ID, false); err != nil {
+		t.Fatal(err)
+	}
+	cleared, err := d.ListCampaignTargets(created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cleared[0].AdmissionLaunched || cleared[0].PausePending || cleared[0].PausePendingState != "" {
+		t.Fatalf("cleared target=%+v, want launched/outcome reset", cleared[0])
+	}
+	if err := d.SetCampaignTargetPausePending(targets[0].ID, true); err != nil {
+		t.Fatal(err)
+	}
 	// Deleting the task nulls task_id (FK) but the accounting id survives,
 	// so its retained llm_usage spend stays in the campaign totals.
 	if _, err := d.Exec(`DELETE FROM tasks WHERE id=$1`, task.ID); err != nil {

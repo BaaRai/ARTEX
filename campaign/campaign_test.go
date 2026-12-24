@@ -388,3 +388,34 @@ func TestDecideExhaustedPausedTargetIsNotReadmitted(t *testing.T) {
 		t.Fatalf("actions %+v, want pause_budget(1) then admit(2)", actions)
 	}
 }
+
+func TestDecideUnfinishedPauseRetainsSlot(t *testing.T) {
+	// A budget pause persisted Paused=true but its local cleanup failed:
+	// the task reads paused, yet the unfinished stop keeps the only slot,
+	// so the pending sibling is not admitted on the next tick either.
+	snap := Snapshot{
+		Status:   StatusRunning,
+		Settings: Settings{MaxConcurrent: 1, PerTargetBudgetMicros: 1_000_000},
+		Targets: []TargetSnapshot{
+			{ID: 1, State: TargetRunning, TaskID: 11, TaskStatus: "running", TaskPaused: true, PausePending: true, SpendMicros: 1_500_000},
+			{ID: 2, State: TargetPending},
+		},
+	}
+	if actions := Decide(snap, time.Unix(1_700_000_000, 0)); len(actions) != 0 {
+		t.Fatalf("actions %+v, want none while the unfinished stop holds the slot", actions)
+	}
+	// Once the retry completes the stop (marker cleared, outcome
+	// recorded), the slot is released and the sibling is admitted.
+	snap.Targets[0].State = TargetBudgetExceeded
+	snap.Targets[0].PausePending = false
+	actions := Decide(snap, time.Unix(1_700_000_000, 0))
+	if len(actions) != 1 || actions[0].Kind != ActionAdmit || actions[0].TargetID != 2 {
+		t.Fatalf("actions %+v, want admit of target 2 after cleanup succeeds", actions)
+	}
+	// An unfinished stop also blocks completion.
+	snap.Targets = snap.Targets[:1]
+	snap.Targets[0].PausePending = true
+	if actions := Decide(snap, time.Unix(1_700_000_000, 0)); len(actions) != 0 {
+		t.Fatalf("actions %+v, want no completion while a stop is unfinished", actions)
+	}
+}

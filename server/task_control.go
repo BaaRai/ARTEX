@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/Autumn-27/artex/agent"
@@ -152,11 +151,24 @@ func (s *Server) localPauseCleanupIncomplete(t *Task) bool {
 // unconditionally would itself error. A nil return means the cleanup is
 // done (possibly finished by a concurrent retry) and Resume is no longer
 // refused for this reason.
+var errNoLocalPauseCleanup = errors.New("no local pause cleanup outstanding")
+
 func (s *Server) finishLocalPauseCleanup(t *Task) error {
-	if !s.localPauseCleanupIncomplete(t) {
+	// The outstanding-cleanup check runs under the same concMu as the
+	// pause decision (the check hook): checking first and pausing after
+	// would let a concurrent retry finish the cleanup and an operator
+	// Resume run in between, and this stale caller would then pause the
+	// resumed task.
+	_, err := s.applyTaskControlWithCauseCheck(t, "pause", agent.AbortPausedByUser, func() error {
+		if !t.localPauseIncomplete {
+			return errNoLocalPauseCleanup
+		}
 		return nil
-	}
-	if _, err := s.applyTaskControl(t, "pause"); err != nil {
+	})
+	if err != nil {
+		if errors.Is(err, errNoLocalPauseCleanup) {
+			return nil
+		}
 		if !s.localPauseCleanupIncomplete(t) {
 			return nil // a concurrent pause retry finished the cleanup
 		}
@@ -252,21 +264,9 @@ func (s *Server) applyTaskControlWithCauseCheck(t *Task, action string, pauseCau
 		t.localPauseIncomplete = false
 		go s.reconcileConcurrency()
 	case "resume":
-		// A campaign task whose admission is unfinished was created paused
-		// before its exact scope was seeded; it must not be resumed
-		// individually until the campaign scheduler finishes admission
-		// (or parks it blocked). Fail closed if the check cannot run.
-		if s.m != nil && s.m.pg != nil {
-			if taskID, err := strconv.ParseInt(t.ID, 10, 64); err == nil {
-				pending, err := s.m.pg.CampaignTargetAdmissionPending(taskID)
-				if err != nil {
-					return out, err
-				}
-				if pending {
-					return out, fmt.Errorf("task %s is still being admitted by its campaign (scope seeding pending); retry shortly", t.ID)
-				}
-			}
-		}
+		// Campaign admission/deferred-stop gating lives in admitTaskWhen,
+		// the single admission path, so goal-add revival and every other
+		// revive route are fenced exactly like this Resume.
 		// Admission lifts the pause through Engine.Resume, or keeps it as the
 		// queue barrier until the task is dequeued. Then the operator's resume
 		// also clears the planner recovery state. A done task with a goal

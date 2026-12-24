@@ -348,6 +348,7 @@ RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, descripti
 	if opts.CampaignTargetID > 0 {
 		res, err := tx.Exec(`UPDATE campaign_targets
 SET task_id=$2, accounting_task_id=$2, admission_pending=true,
+    admission_launched=false, pause_pending=false, pause_pending_state='',
     state='running', error='', started_at=COALESCE(started_at, now())
 WHERE id=$1 AND state IN ('pending','paused')`, opts.CampaignTargetID, t.ID)
 		if err != nil {

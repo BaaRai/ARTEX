@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/campaign"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
@@ -541,7 +542,7 @@ func (s *Server) pauseCampaignTargets(campaignID int64, endState string) error {
 	}
 	var errs []error
 	for i := range targets {
-		if err := s.pauseCampaignTarget(&targets[i], endState); err != nil {
+		if err := s.pauseCampaignTarget(&targets[i], endState, false); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -567,6 +568,57 @@ func campaignAdmissionRetired(campaignStatus string, t *db.CampaignTarget) bool 
 	return false
 }
 
+// recordCampaignPausePending durably records an unfinished campaign stop
+// and the label it must record once it succeeds (empty = cleanup only).
+func (s *Server) recordCampaignPausePending(t *db.CampaignTarget, endState string) {
+	_ = s.m.pg.SetCampaignTargetPausePendingState(t.ID, endState)
+	t.PausePending = true
+	t.PausePendingState = endState
+}
+
+// errCampaignPauseConsumed reports that a deferred campaign stop was
+// consumed by a later admission (operator Resume / goal revival) before
+// the scheduler retry could apply it to that new execution.
+var errCampaignPauseConsumed = errors.New("deferred campaign pause already consumed by a later admission")
+
+// campaignPauseStillPending re-reads the durable marker: a retry working
+// from a stale snapshot must not apply its stop (or its label) after an
+// admission consumed it.
+func (s *Server) campaignPauseStillPending(t *db.CampaignTarget) (bool, error) {
+	if t.TaskID == nil {
+		return t.PausePending, nil
+	}
+	gate, err := s.m.pg.CampaignTargetGateForTask(*t.TaskID)
+	if err != nil {
+		return false, err
+	}
+	return gate != nil && gate.PausePending, nil
+}
+
+// consumeCampaignPausePending acknowledges a deferred campaign stop that
+// a successful admission has superseded: the marker is cleared and the
+// stop's outcome label recorded (a budget-exceeded target stays
+// budget_exceeded while its task runs as an individual override; a
+// campaign-paused label becomes running). Called under concMu from
+// admitTaskWhen, so a pause retry revalidating under the same lock
+// cannot interleave.
+func (s *Server) consumeCampaignPausePending(gate *db.CampaignTaskGate) {
+	if err := s.m.pg.SetCampaignTargetPausePending(gate.TargetID, false); err != nil {
+		log.Printf("[campaign] consume deferred pause of target %d: %v", gate.TargetID, err)
+		return
+	}
+	switch gate.PausePendingState {
+	case campaign.TargetBudgetExceeded:
+		_ = s.m.pg.SetCampaignTargetState(gate.TargetID, campaign.TargetBudgetExceeded, "per-target budget reached")
+	case campaign.TargetCancelled:
+		_ = s.m.pg.SetCampaignTargetState(gate.TargetID, campaign.TargetCancelled, "")
+	default:
+		if gate.TargetState == campaign.TargetPaused {
+			_ = s.m.pg.SetCampaignTargetState(gate.TargetID, campaign.TargetRunning, "")
+		}
+	}
+}
+
 // clearCampaignTargetMarkers clears the retry markers of a target whose
 // task is stopped. The admission marker is cleared first and only when the
 // admission is retired; if that clear fails, pause_pending is (re)set and
@@ -577,17 +629,18 @@ func campaignAdmissionRetired(campaignStatus string, t *db.CampaignTarget) bool 
 func (s *Server) clearCampaignTargetMarkers(t *db.CampaignTarget, admissionRetired bool) error {
 	if admissionRetired && t.AdmissionPending {
 		if err := s.m.pg.SetCampaignTargetAdmissionPending(t.ID, false); err != nil {
-			_ = s.m.pg.SetCampaignTargetPausePending(t.ID, true)
-			t.PausePending = true
+			s.recordCampaignPausePending(t, t.PausePendingState)
 			return fmt.Errorf("clear admission marker of target %d: %w", t.ID, err)
 		}
 		t.AdmissionPending = false
+		t.AdmissionLaunched = false
 	}
 	if t.PausePending {
 		if err := s.m.pg.SetCampaignTargetPausePending(t.ID, false); err != nil {
 			return fmt.Errorf("clear pause marker of target %d: %w", t.ID, err)
 		}
 		t.PausePending = false
+		t.PausePendingState = ""
 	}
 	return nil
 }
@@ -602,18 +655,26 @@ func (s *Server) retireCampaignAdmissionMarker(t *db.CampaignTarget) {
 		return
 	}
 	if err := s.m.pg.SetCampaignTargetAdmissionPending(t.ID, false); err != nil {
-		_ = s.m.pg.SetCampaignTargetPausePending(t.ID, true)
-		t.PausePending = true
+		s.recordCampaignPausePending(t, t.PausePendingState)
 		log.Printf("[campaign] clear admission marker of retired target %d: %v (retrying)", t.ID, err)
 		return
 	}
 	t.AdmissionPending = false
+	t.AdmissionLaunched = false
 }
 
 // pauseCampaignTarget pauses one target's task if it is active. It is the
 // single-target core of pauseCampaignTargets and of the pause_pending
-// retry, so both paths record state identically.
-func (s *Server) pauseCampaignTarget(t *db.CampaignTarget, endState string) error {
+// retry, so both paths record state identically. On a retry (retry=true)
+// the durable end state recorded with the failed stop wins over the
+// caller's endState — a retried per-target budget pause must still record
+// budget_exceeded — and the marker is revalidated before the stop is
+// applied, so a stop consumed by a later operator admission never pauses
+// that new execution.
+func (s *Server) pauseCampaignTarget(t *db.CampaignTarget, endState string, retry bool) error {
+	if retry && t.PausePending && t.PausePendingState != "" {
+		endState = t.PausePendingState
+	}
 	// Parked/terminal labels are preserved: pausing (or cancelling) the
 	// campaign must not relabel a refused, exhausted or finished target
 	// in a way a later campaign resume could readmit.
@@ -625,6 +686,16 @@ func (s *Server) pauseCampaignTarget(t *db.CampaignTarget, endState string) erro
 	admissionRetired := func() bool {
 		return endState == campaign.TargetCancelled ||
 			campaignAdmissionRetired("", t)
+	}
+	// consumed reports whether this retry's deferred stop was already
+	// acknowledged by a later admission; then neither the pause nor its
+	// label may be applied to the new execution.
+	consumed := func() (bool, error) {
+		if !retry || !t.PausePending {
+			return false, nil
+		}
+		still, err := s.campaignPauseStillPending(t)
+		return !still, err
 	}
 	if t.TaskID == nil {
 		if t.AccountingTaskID != nil && (t.State == campaign.TargetRunning || t.State == campaign.TargetPaused) {
@@ -649,9 +720,13 @@ func (s *Server) pauseCampaignTarget(t *db.CampaignTarget, endState string) erro
 		// cleanup before clearing pause_pending, or no automatic path
 		// ever completes it and Resume stays refused.
 		if err := s.finishLocalPauseCleanup(task); err != nil {
-			_ = s.m.pg.SetCampaignTargetPausePending(t.ID, true)
-			t.PausePending = true
+			s.recordCampaignPausePending(t, endState)
 			return fmt.Errorf("target %d (task %s): %w", t.ID, task.ID, err)
+		}
+		if done, err := consumed(); err != nil {
+			return fmt.Errorf("target %d (task %s): %w", t.ID, task.ID, err)
+		} else if done {
+			return nil
 		}
 		if isTerminalStatus(lifecycle.Status) {
 			if !preserve {
@@ -664,18 +739,56 @@ func (s *Server) pauseCampaignTarget(t *db.CampaignTarget, endState string) erro
 			// running, so campaign resume cannot undo an operator pause.
 			_ = s.m.pg.SetCampaignTargetState(t.ID, campaign.TargetCancelled, "")
 			t.State = campaign.TargetCancelled
+		} else if endState == campaign.TargetBudgetExceeded && !preserve {
+			// The retried budget pause finally succeeded: record its
+			// outcome, or the target stays running with a paused task
+			// and the campaign never completes.
+			_ = s.m.pg.SetCampaignTargetState(t.ID, campaign.TargetBudgetExceeded, "per-target budget reached")
+			t.State = campaign.TargetBudgetExceeded
 		}
+		// Keep the outcome with the marker if clearing it fails below.
+		t.PausePendingState = endState
 		return s.clearCampaignTargetMarkers(t, admissionRetired())
 	}
-	if _, err := s.applyTaskControl(task, "pause"); err != nil {
-		_ = s.m.pg.SetCampaignTargetPausePending(t.ID, true)
-		t.PausePending = true
+	var err error
+	if retry && t.PausePending {
+		// Revalidate the marker under concMu, the same lock admission
+		// consumes it under: if an operator admission already consumed
+		// this stop, the running task is a later execution.
+		_, err = s.applyTaskControlWithCauseCheck(task, "pause", agent.AbortPausedByUser, func() error {
+			still, cerr := s.campaignPauseStillPending(t)
+			if cerr != nil {
+				return cerr
+			}
+			if !still {
+				return errCampaignPauseConsumed
+			}
+			return nil
+		})
+		if errors.Is(err, errCampaignPauseConsumed) {
+			return nil
+		}
+	} else {
+		_, err = s.applyTaskControl(task, "pause")
+	}
+	if err != nil {
+		s.recordCampaignPausePending(t, endState)
 		return fmt.Errorf("target %d (task %s): %w", t.ID, task.ID, err)
 	}
+	if done, err := consumed(); err != nil {
+		return fmt.Errorf("target %d (task %s): %w", t.ID, task.ID, err)
+	} else if done {
+		return nil
+	}
 	if !preserve {
-		_ = s.m.pg.SetCampaignTargetState(t.ID, endState, "")
+		reason := ""
+		if endState == campaign.TargetBudgetExceeded {
+			reason = "per-target budget reached"
+		}
+		_ = s.m.pg.SetCampaignTargetState(t.ID, endState, reason)
 		t.State = endState
 	}
+	t.PausePendingState = endState
 	return s.clearCampaignTargetMarkers(t, admissionRetired())
 }
 
@@ -726,7 +839,7 @@ func (s *Server) retryPendingCampaignPauses() {
 			// individual resume is refused while admission_pending is
 			// set, so an active retired target is unfinished parking
 			// (its pause or marker clear failed) and must still stop.
-			if err := s.pauseCampaignTarget(t, endState); err != nil {
+			if err := s.pauseCampaignTarget(t, endState, true); err != nil {
 				log.Printf("[campaign] %d: pause retry: %v", c.ID, err)
 			}
 		}
@@ -799,7 +912,7 @@ func (s *Server) tickCampaign(c *db.Campaign, now time.Time) {
 	for i := range targets {
 		t := &targets[i]
 		byID[t.ID] = t
-		ts := campaign.TargetSnapshot{ID: t.ID, State: t.State}
+		ts := campaign.TargetSnapshot{ID: t.ID, State: t.State, PausePending: t.PausePending}
 		// Spend is read through the accounting id, so a deleted task's
 		// retained llm_usage still counts toward both budgets.
 		if spendID, ok := t.SpendTaskID(); ok {
@@ -821,6 +934,9 @@ func (s *Server) tickCampaign(c *db.Campaign, now time.Time) {
 			if task, ok := s.m.Task(strconv.FormatInt(*t.TaskID, 10)); ok {
 				lifecycle := task.lifecycleSnapshot()
 				ts.TaskStatus = lifecycle.Status
+				// Unfinished local cleanup retains the slot even
+				// without a campaign marker (individual pause).
+				ts.PausePending = ts.PausePending || s.localPauseCleanupIncomplete(task)
 				// A globally queued task is not running yet but already
 				// admitted; it keeps its campaign slot.
 				ts.TaskPaused = lifecycle.Paused && !lifecycle.Queued
@@ -848,6 +964,7 @@ func (s *Server) tickCampaign(c *db.Campaign, now time.Time) {
 						}
 					}
 					ts.State = t.State
+					ts.PausePending = t.PausePending
 					if t.TaskID != nil {
 						if task2, ok := s.m.Task(strconv.FormatInt(*t.TaskID, 10)); ok {
 							lc := task2.lifecycleSnapshot()
@@ -975,8 +1092,7 @@ func (s *Server) reconcileCampaignTarget(t *db.CampaignTarget, ts *campaign.Targ
 		// unfinished local cleanup likewise keeps pause_pending so the
 		// retry loop finishes it before anyone clears the markers.
 		if s.localPauseCleanupIncomplete(task) {
-			_ = s.m.pg.SetCampaignTargetPausePending(t.ID, true)
-			t.PausePending = true
+			s.recordCampaignPausePending(t, "")
 		}
 		s.retireCampaignAdmissionMarker(t)
 	case t.State == campaign.TargetPaused && !lifecycle.Paused && !lifecycle.Queued:
@@ -1005,8 +1121,7 @@ func (s *Server) pauseCampaignTargetForBudget(c *db.Campaign, t *db.CampaignTarg
 		// finishing its local process cleanup. Retry that cleanup
 		// before clearing pause_pending or reporting the slot freed.
 		if err := s.finishLocalPauseCleanup(task); err != nil {
-			_ = s.m.pg.SetCampaignTargetPausePending(t.ID, true)
-			t.PausePending = true
+			s.recordCampaignPausePending(t, endState)
 			log.Printf("[campaign] %d: budget pause target %d (task %s): %v", c.ID, t.ID, task.ID, err)
 			return false
 		}
@@ -1024,8 +1139,7 @@ func (s *Server) pauseCampaignTargetForBudget(c *db.Campaign, t *db.CampaignTarg
 			return true
 		}
 	} else if _, err := s.applyTaskControl(task, "pause"); err != nil {
-		_ = s.m.pg.SetCampaignTargetPausePending(t.ID, true)
-		t.PausePending = true
+		s.recordCampaignPausePending(t, endState)
 		log.Printf("[campaign] %d: budget pause target %d (task %s): %v", c.ID, t.ID, task.ID, err)
 		return false
 	}
@@ -1038,6 +1152,7 @@ func (s *Server) pauseCampaignTargetForBudget(c *db.Campaign, t *db.CampaignTarg
 		_ = s.m.pg.SetCampaignTargetState(t.ID, endState, reason)
 		t.State = endState
 	}
+	t.PausePendingState = endState
 	if err := s.clearCampaignTargetMarkers(t, campaignAdmissionRetired(c.Status, t)); err != nil {
 		log.Printf("[campaign] %d: %v (retrying)", c.ID, err)
 		return false
@@ -1111,6 +1226,9 @@ func (s *Server) admitCampaignTarget(c *db.Campaign, t *db.CampaignTarget, now t
 	t.TaskID = &taskID
 	t.AccountingTaskID = &taskID
 	t.AdmissionPending = true
+	t.AdmissionLaunched = false
+	t.PausePending = false
+	t.PausePendingState = ""
 	t.State = campaign.TargetRunning
 	s.finishCampaignAdmission(c, t, task)
 }
@@ -1126,16 +1244,21 @@ func (s *Server) admitCampaignTarget(c *db.Campaign, t *db.CampaignTarget, now t
 func (s *Server) finishCampaignAdmission(c *db.Campaign, t *db.CampaignTarget, task *Task) (time.Time, bool) {
 	taskID, _ := strconv.ParseInt(task.ID, 10, 64)
 	lifecycle := task.lifecycleSnapshot()
-	if lifecycle.Queued || (!lifecycle.Paused && s.campaignScopeSeeded(taskID, t)) {
-		// Launch already happened before the interruption (the pause is
-		// only lifted after seeding): just clear the marker. A failed
-		// clear is retried by the next tick's recovery pass while the
-		// campaign runs, and by the retired-marker retry if the
-		// campaign is cancelled meanwhile.
+	if lifecycle.Queued || (!lifecycle.Paused && s.campaignScopeSeeded(taskID, t)) ||
+		(lifecycle.Paused && t.AdmissionLaunched) {
+		// Launch already happened (or was durably recorded just before
+		// it) and only the marker clear is outstanding. A paused task
+		// here is an operator pause after launch — or a crash between
+		// recording the launch and launching — and recovery must not
+		// launch it again either way: just clear the marker and leave
+		// the pause to the operator. A failed clear is retried by the
+		// next tick's recovery pass while the campaign runs, and by the
+		// retired-marker retry if the campaign is cancelled meanwhile.
 		if err := s.m.pg.SetCampaignTargetAdmissionPending(t.ID, false); err != nil {
 			log.Printf("[campaign] %d: clear admission marker of launched target %d: %v (retrying)", c.ID, t.ID, err)
 		} else {
 			t.AdmissionPending = false
+			t.AdmissionLaunched = false
 		}
 		return time.Time{}, false
 	}
@@ -1158,6 +1281,16 @@ func (s *Server) finishCampaignAdmission(c *db.Campaign, t *db.CampaignTarget, t
 			return time.Time{}, false
 		}
 	}
+	// Record the launch durably before launching (scope is seeded by
+	// now): if clearing admission_pending afterwards fails, recovery
+	// can tell this task was launched and preserve an operator pause
+	// instead of launching it again. Fail closed if the record cannot
+	// be written — the next tick retries admission.
+	if err := s.m.pg.SetCampaignTargetAdmissionLaunched(t.ID); err != nil {
+		log.Printf("[campaign] %d: record launch of target %d: %v (retrying)", c.ID, t.ID, err)
+		return time.Time{}, false
+	}
+	t.AdmissionLaunched = true
 	description := c.Description + "\n\nCampaign target: " + t.Target
 	goal := composeCampaignGoal(c.Goal, t.Target)
 	if err := s.launchTask(task, description+" "+goal, false); err != nil {
@@ -1169,13 +1302,11 @@ func (s *Server) finishCampaignAdmission(c *db.Campaign, t *db.CampaignTarget, t
 		log.Printf("[campaign] %d: target %d launch failed: %v", c.ID, t.ID, err)
 		if !task.lifecycleSnapshot().Paused {
 			if perr := s.m.ApplyTaskPause(task.ID); perr != nil {
-				_ = s.m.pg.SetCampaignTargetPausePending(t.ID, true)
-				t.PausePending = true
+				s.recordCampaignPausePending(t, "")
 				log.Printf("[campaign] %d: pause launch-failed target %d task %s: %v", c.ID, t.ID, task.ID, perr)
 			}
 		} else if s.localPauseCleanupIncomplete(task) {
-			_ = s.m.pg.SetCampaignTargetPausePending(t.ID, true)
-			t.PausePending = true
+			s.recordCampaignPausePending(t, "")
 		}
 		_ = s.m.pg.SetCampaignTargetState(t.ID, campaign.TargetFailed, "task launch failed: "+err.Error())
 		t.State = campaign.TargetFailed
@@ -1188,6 +1319,7 @@ func (s *Server) finishCampaignAdmission(c *db.Campaign, t *db.CampaignTarget, t
 		log.Printf("[campaign] %d: clear admission marker of admitted target %d: %v (retrying)", c.ID, t.ID, err)
 	} else {
 		t.AdmissionPending = false
+		t.AdmissionLaunched = false
 	}
 	// Stagger from the moment of admission, including sandbox check, task
 	// creation and seeding — not from tick start.
@@ -1226,16 +1358,14 @@ func (s *Server) campaignScopeSeeded(taskID int64, t *db.CampaignTarget) bool {
 func (s *Server) blockCampaignTarget(c *db.Campaign, t *db.CampaignTarget, task *Task, reason string) {
 	if !task.lifecycleSnapshot().Paused {
 		if err := s.m.ApplyTaskPause(task.ID); err != nil {
-			_ = s.m.pg.SetCampaignTargetPausePending(t.ID, true)
-			t.PausePending = true
+			s.recordCampaignPausePending(t, "")
 			log.Printf("[campaign] %d: pause blocked target %d task %s: %v (retrying)", c.ID, t.ID, task.ID, err)
 		}
 	} else if s.localPauseCleanupIncomplete(task) {
 		// Paused, but the local cleanup never finished: keep durable
 		// retry work so the scheduler completes it instead of leaving
 		// Resume refused until an operator retries Pause by hand.
-		_ = s.m.pg.SetCampaignTargetPausePending(t.ID, true)
-		t.PausePending = true
+		s.recordCampaignPausePending(t, "")
 	}
 	// Blocked state first: if the marker clear fails, the still-set
 	// admission marker on a blocked target is what the retry loop finds.

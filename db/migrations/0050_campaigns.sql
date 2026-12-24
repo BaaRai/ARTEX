@@ -45,8 +45,13 @@ CREATE TABLE IF NOT EXISTS campaign_targets (
     accounting_task_id BIGINT,
     -- Task created paused, scope seeding/launch unfinished (non-runnable).
     admission_pending BOOLEAN NOT NULL DEFAULT false,
+    -- Recorded after scope seeding, before launch: distinguishes a launched
+    -- task awaiting admission-marker cleanup from one never launched.
+    admission_launched BOOLEAN NOT NULL DEFAULT false,
     -- A campaign pause of this target's task failed and must be retried.
     pause_pending BOOLEAN NOT NULL DEFAULT false,
+    -- Label the deferred stop records once it succeeds ('' = cleanup only).
+    pause_pending_state TEXT NOT NULL DEFAULT '',
     error        TEXT NOT NULL DEFAULT '',
     started_at   TIMESTAMPTZ,
     created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -61,6 +66,8 @@ CREATE TRIGGER trg_campaign_targets_upd BEFORE UPDATE ON campaign_targets
 -- draft of this change (schema.sql runs on every startup).
 ALTER TABLE campaign_targets ADD COLUMN IF NOT EXISTS accounting_task_id BIGINT;
 ALTER TABLE campaign_targets ADD COLUMN IF NOT EXISTS admission_pending BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE campaign_targets ADD COLUMN IF NOT EXISTS admission_launched BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE campaign_targets ADD COLUMN IF NOT EXISTS pause_pending BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE campaign_targets ADD COLUMN IF NOT EXISTS pause_pending_state TEXT NOT NULL DEFAULT '';
 UPDATE campaign_targets SET accounting_task_id=task_id
     WHERE accounting_task_id IS NULL AND task_id IS NOT NULL;

@@ -262,12 +262,16 @@ func (p *Plan) RecalculateEstimates() {
 
 // TargetSnapshot is the scheduler's view of one target at tick time.
 type TargetSnapshot struct {
-	ID          int64
-	State       string
-	TaskID      int64 // 0 = no task yet (or task deleted)
-	TaskStatus  string
-	TaskPaused  bool // paused individually by the operator (or queued)
-	SpendMicros int64
+	ID         int64
+	State      string
+	TaskID     int64 // 0 = no task yet (or task deleted)
+	TaskStatus string
+	TaskPaused bool // paused individually by the operator (or queued)
+	// PausePending: a campaign stop (or its local process cleanup) is
+	// unfinished. The task may already read paused, but it keeps its
+	// concurrency slot until the stop actually completes.
+	PausePending bool
+	SpendMicros  int64
 }
 
 // Snapshot is the scheduler's view of one campaign at tick time.
@@ -328,6 +332,15 @@ func Decide(snap Snapshot, now time.Time) []Action {
 
 	running := 0
 	for _, t := range snap.Targets {
+		// An unfinished campaign stop retains its slot: the pause may
+		// have persisted while its local cleanup failed, so the task
+		// reads paused while its processes may still be alive. Admitting
+		// a sibling here would exceed max_concurrent in effect; the
+		// scheduler retry releases the slot once cleanup succeeds.
+		if t.PausePending && t.TaskID > 0 && !isTerminalTask(t.TaskStatus) {
+			running++
+			continue
+		}
 		// A campaign-paused target that already exhausted its per-target
 		// budget (paused by the operator before the budget tick ran) is
 		// marked budget_exceeded instead of being readmitted on resume.
@@ -407,6 +420,9 @@ func allTerminal(targets []TargetSnapshot) bool {
 		return false
 	}
 	for _, t := range targets {
+		if t.PausePending && t.TaskID > 0 && !isTerminalTask(t.TaskStatus) {
+			return false // a deferred stop is still unfinished work
+		}
 		switch t.State {
 		case TargetDone, TargetBlocked, TargetFailed, TargetCancelled:
 		case TargetBudgetExceeded:

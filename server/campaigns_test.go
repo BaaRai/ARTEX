@@ -342,3 +342,168 @@ func TestCampaignRecoveryLaunchStaggersPendingSibling(t *testing.T) {
 		t.Fatalf("last_admitted_at=%v, want stamped at the recovery launch", after.LastAdmittedAt)
 	}
 }
+
+// attachCampaignTask creates a durably paused task and attaches it to the
+// target, as campaign admission does before scope seeding.
+func attachCampaignTask(t *testing.T, g *gateServer, targetID int64) *Task {
+	t.Helper()
+	task := g.newTask(t, db.TaskCreateOptions{StartPaused: true})
+	taskID, err := strconv.ParseInt(task.ID, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if attached, err := g.m.pg.AttachCampaignTargetTask(targetID, taskID); err != nil || !attached {
+		t.Fatalf("attach: attached=%v err=%v", attached, err)
+	}
+	return task
+}
+
+// A per-target budget pause whose local cleanup failed is retried by the
+// scheduler with only the durable marker: the budget outcome recorded
+// with the marker must be applied once the retried pause succeeds, or
+// the target stays running with a paused task and the campaign never
+// completes. Needs PostgreSQL (ARTEX_PG_DSN).
+func TestCampaignBudgetOutcomeSurvivesPauseRetry(t *testing.T) {
+	g := newGateServer(t)
+	created, rows := makeCampaignFixture(t, g, campaign.StatusRunning, 0, 1, []db.CampaignTarget{
+		{Target: "a.example.com", ScopeKind: "subdomain", ScopeValue: "a.example.com", State: campaign.TargetPending},
+	})
+	task := attachCampaignTask(t, g, rows[0].ID)
+	if err := g.m.pg.SetCampaignTargetAdmissionPending(rows[0].ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.m.pg.SetCampaignTargetPausePendingState(rows[0].ID, campaign.TargetBudgetExceeded); err != nil {
+		t.Fatal(err)
+	}
+	task.localPauseIncomplete = true
+	g.s.engine.localCleanup = func(string, ExecPrivilege) error {
+		return errors.New("fixture: local cleanup incomplete")
+	}
+	g.s.retryPendingCampaignPauses()
+	row := campaignTargetRow(t, g, created.ID, rows[0].ID)
+	if !row.PausePending || row.PausePendingState != campaign.TargetBudgetExceeded || row.State != campaign.TargetRunning {
+		t.Fatalf("after failed cleanup row=%+v, want marker+budget outcome kept, label running", row)
+	}
+
+	g.s.engine.localCleanup = func(string, ExecPrivilege) error { return nil }
+	g.s.retryPendingCampaignPauses()
+	row = campaignTargetRow(t, g, created.ID, rows[0].ID)
+	if row.PausePending || row.State != campaign.TargetBudgetExceeded {
+		t.Fatalf("after successful retry row=%+v, want marker cleared and budget_exceeded recorded", row)
+	}
+}
+
+// Admission recovery must preserve an operator pause after a successful
+// launch whose marker clear failed, and no revive route (the admission
+// path goal-add uses) may run the task before scope acceptance. Needs
+// PostgreSQL (ARTEX_PG_DSN).
+func TestCampaignAdmissionRecoveryPreservesOperatorPause(t *testing.T) {
+	g := newGateServer(t)
+	created, rows := makeCampaignFixture(t, g, campaign.StatusRunning, 0, 1, []db.CampaignTarget{
+		{Target: "a.example.com", ScopeKind: "subdomain", ScopeValue: "a.example.com", State: campaign.TargetPending},
+	})
+	task := attachCampaignTask(t, g, rows[0].ID)
+
+	// Not launched yet: scope seeding is still pending, so the shared
+	// admission path (operator Resume, goal-add revival, rerun) refuses.
+	if _, err := g.s.admitTask(task, "resume"); err == nil {
+		t.Fatal("admission before scope acceptance was not refused")
+	}
+	if !task.lifecycleSnapshot().Paused {
+		t.Fatal("task unpaused by refused admission")
+	}
+
+	// Launched (scope seeded), marker clear failed, operator paused the
+	// task: recovery clears the marker and leaves the pause alone.
+	if err := g.m.pg.SetCampaignTargetAdmissionLaunched(rows[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := g.m.pg.GetCampaign(created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.s.tickCampaign(fresh, time.Now())
+	row := campaignTargetRow(t, g, created.ID, rows[0].ID)
+	if row.AdmissionPending || row.AdmissionLaunched {
+		t.Fatalf("markers admission=%v launched=%v, want both cleared", row.AdmissionPending, row.AdmissionLaunched)
+	}
+	lifecycle := task.lifecycleSnapshot()
+	if !lifecycle.Paused || lifecycle.FirstRunAt != 0 {
+		t.Fatalf("lifecycle=%+v, want operator pause preserved and task never relaunched", lifecycle)
+	}
+}
+
+// A deferred campaign stop consumed by an operator Resume must not pause
+// the new execution on the next scheduler retry; at the campaign ceiling
+// the deferred stop cannot be overridden individually at all. Needs
+// PostgreSQL (ARTEX_PG_DSN).
+func TestCampaignDeferredStopConsumedByResume(t *testing.T) {
+	g := newGateServer(t)
+	created, rows := makeCampaignFixture(t, g, campaign.StatusRunning, 0, 1, []db.CampaignTarget{
+		{Target: "a.example.com", ScopeKind: "subdomain", ScopeValue: "a.example.com", State: campaign.TargetPending},
+	})
+	task := attachCampaignTask(t, g, rows[0].ID)
+	if err := g.m.pg.SetCampaignTargetAdmissionPending(rows[0].ID, false); err != nil {
+		t.Fatal(err)
+	}
+	// Budget pause failed, operator finished the pause and resumes past
+	// the per-target budget (individual override).
+	if err := g.m.pg.SetCampaignTargetPausePendingState(rows[0].ID, campaign.TargetBudgetExceeded); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.s.applyTaskControl(task, "resume"); err != nil {
+		t.Fatalf("resume past per-target budget: %v", err)
+	}
+	row := campaignTargetRow(t, g, created.ID, rows[0].ID)
+	if row.PausePending || row.State != campaign.TargetBudgetExceeded {
+		t.Fatalf("after resume row=%+v, want deferred stop consumed and budget_exceeded recorded", row)
+	}
+	g.s.retryPendingCampaignPauses()
+	if task.lifecycleSnapshot().Paused {
+		t.Fatal("scheduler retry paused the resumed execution")
+	}
+}
+
+func TestCampaignCeilingDeferredStopRefusesResume(t *testing.T) {
+	g := newGateServer(t)
+	created, rows := makeCampaignFixture(t, g, campaign.StatusRunning, 0, 1, []db.CampaignTarget{
+		{Target: "a.example.com", ScopeKind: "subdomain", ScopeValue: "a.example.com", State: campaign.TargetPending},
+	})
+	task := attachCampaignTask(t, g, rows[0].ID)
+	if err := g.m.pg.SetCampaignTargetAdmissionPending(rows[0].ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.m.pg.SetCampaignTargetPausePendingState(rows[0].ID, campaign.TargetPaused); err != nil {
+		t.Fatal(err)
+	}
+	won, err := g.m.pg.SetCampaignStatus(created.ID, campaign.StatusPaused,
+		campaign.PauseReasonCampaignBudget, campaign.StatusRunning)
+	if err != nil || !won {
+		t.Fatalf("park at ceiling: won=%v err=%v", won, err)
+	}
+	if _, err := g.s.applyTaskControl(task, "resume"); err == nil {
+		t.Fatal("individual resume bypassed the campaign ceiling")
+	}
+	row := campaignTargetRow(t, g, created.ID, rows[0].ID)
+	if !row.PausePending || !task.lifecycleSnapshot().Paused {
+		t.Fatalf("row=%+v paused=%v, want deferred ceiling stop kept and task paused",
+			row, task.lifecycleSnapshot().Paused)
+	}
+}
+
+// The cleanup check and the retry are one locked decision: with no
+// cleanup outstanding, finishLocalPauseCleanup is a no-op and must not
+// pause a running (resumed) task. Needs PostgreSQL (ARTEX_PG_DSN).
+func TestFinishLocalPauseCleanupNoopWhenNoneOutstanding(t *testing.T) {
+	g := newGateServer(t)
+	task := g.newTask(t, db.TaskCreateOptions{})
+	if task.lifecycleSnapshot().Paused {
+		t.Fatal("fixture task unexpectedly paused")
+	}
+	if err := g.s.finishLocalPauseCleanup(task); err != nil {
+		t.Fatalf("finishLocalPauseCleanup: %v", err)
+	}
+	if task.lifecycleSnapshot().Paused {
+		t.Fatal("stale cleanup retry paused a running task")
+	}
+}

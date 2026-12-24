@@ -147,6 +147,10 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 	if mode != "bootstrap" {
 		mode = "resume"
 	}
+	// Only the campaign's own initial launch (bootstrap, not an operator
+	// Resume that resumeAdmissionMode later maps to bootstrap) may admit
+	// a task whose campaign admission is unfinished.
+	bootstrapLaunch := mode == "bootstrap" && !requirePaused
 	unlock, err := s.lockTaskControl(t, mode)
 	if err != nil {
 		return false, err
@@ -154,6 +158,43 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 	defer unlock()
 	if t.localPauseIncomplete {
 		return false, errLocalPauseIncomplete
+	}
+	// Campaign gate, checked here because this is the single admission
+	// path: operator Resume, goal-add/edit revival, rerun and follow-up
+	// admission all pass through it. A campaign task created paused
+	// before its exact scope was seeded must not run until the scheduler
+	// finishes admission (or parks it); once launched (scope seeded,
+	// only marker cleanup outstanding) admission is the operator's call.
+	// A deferred campaign stop is consumed by a successful admission, so
+	// the scheduler retry cannot pause this later execution — except at
+	// the campaign ceiling, which no individual override may bypass.
+	// Fail closed if the check cannot run.
+	if !bootstrapLaunch && s.m != nil && s.m.pg != nil {
+		if taskID, perr := strconv.ParseInt(t.ID, 10, 64); perr == nil {
+			gate, gerr := s.m.pg.CampaignTargetGateForTask(taskID)
+			if gerr != nil {
+				return false, gerr
+			}
+			if gate != nil {
+				if gate.AdmissionPending && !gate.AdmissionLaunched {
+					return false, fmt.Errorf("task %s is still being admitted by its campaign (scope seeding pending); retry shortly", t.ID)
+				}
+				if gate.PausePending && gate.CampaignStatus == "paused" &&
+					gate.CampaignPauseReason == "campaign_budget" {
+					return false, fmt.Errorf("task %s is stopped by its campaign budget ceiling; cancel the campaign or wait for it to resume", t.ID)
+				}
+				if gate.PausePending {
+					// Runs before unlock (LIFO), still under concMu:
+					// a pause retry revalidating its marker under the
+					// same lock cannot interleave with the consume.
+					defer func() {
+						if err == nil {
+							s.consumeCampaignPausePending(gate)
+						}
+					}()
+				}
+			}
+		}
 	}
 	lifecycle := t.lifecycleSnapshot()
 	if requireOpenGoal && lifecycle.Status != "done" {
