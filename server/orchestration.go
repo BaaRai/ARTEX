@@ -631,6 +631,7 @@ func (s *Server) seedOrchestrationTools() {
 	s.seedWorkerReadbackRebind()   // repairs an old migration's wrong removal: re-binds search_all_worker_traces/get_worker_trace/node_detail back onto worker (one-time)
 	s.seedTaskCredentialBindings() // save/list_task_credential onto worker + pentest (one-time, #3)
 	s.healListTaskCredentialsSchema()
+	s.healToolSchemaRequired()
 	s.seedAutoReportFindingBinding()
 	s.unbindGoalMetDefault()
 	s.reseedGoalsPrompt()             // goals prompt gains the "extract operation constraints" step → old DBs append a new default version (one-time)
@@ -1185,6 +1186,25 @@ func (s *Server) seedTaskCredentialBindings() {
 func (s *Server) healListTaskCredentialsSchema() {
 	if _, err := s.m.pg.Exec(`UPDATE tools SET schema = schema - 'required', updated_at=now() WHERE key='list_task_credentials' AND schema->'required' = '[""]'::jsonb`); err != nil {
 		log.Printf("[tools] heal list_task_credentials schema failed: %v", err)
+	}
+}
+
+// healToolSchemaRequired strips a malformed "required" from every published tool
+// schema. A strict function-call validator rejects a schema whose "required" is
+// not an array of non-empty strings, and it rejects the whole request, so one
+// bad row stops every planner and worker call that carries it. The heal above
+// covers the one key and the one value it was written for; this one covers the
+// general case and leaves the rest of each schema intact. A healed row no
+// longer matches, so this needs no settings flag and is a no-op afterwards.
+func (s *Server) healToolSchemaRequired() {
+	if _, err := s.m.pg.Exec(`UPDATE tools SET schema = schema - 'required', updated_at=now()
+		WHERE schema ? 'required' AND jsonb_typeof(schema->'required') <> 'array'`); err != nil {
+		log.Printf("[tools] heal tool schema required failed: %v", err)
+	}
+	if _, err := s.m.pg.Exec(`UPDATE tools SET schema = schema - 'required', updated_at=now()
+		WHERE schema ? 'required' AND jsonb_typeof(schema->'required') = 'array'
+		  AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(schema->'required') e WHERE btrim(e) = '')`); err != nil {
+		log.Printf("[tools] heal tool schema required failed: %v", err)
 	}
 }
 

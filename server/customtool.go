@@ -78,6 +78,10 @@ func (s *Server) pgCreateCustomTool(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "http tools must provide a parameter JSON Schema (cannot be left empty)")
 		return
 	}
+	if err := validateToolSchemaRequired(req.Schema); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
 	if exist, _ := pg.GetTool(req.Key); exist != nil {
 		writeErr(w, 409, "this key already exists (built-in or custom tool)")
 		return
@@ -123,6 +127,10 @@ func (s *Server) pgUpdateCustomTool(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Kind == "http" && !hasSchemaProps(req.Schema) {
 		writeErr(w, 400, "http tools must provide a parameter JSON Schema (cannot be left empty)")
+		return
+	}
+	if err := validateToolSchemaRequired(req.Schema); err != nil {
+		writeErr(w, 400, err.Error())
 		return
 	}
 	if req.Exec, err = unmaskToolExec(existing.Kind, existing.Exec, req.Kind, req.Exec); err != nil {
@@ -512,6 +520,36 @@ func (s *Server) buildCustomTool(t *db.Tool) actool.CoreTool {
 // hasSchemaProps reports whether raw is a JSON-Schema object with ≥1 property.
 // http tools require an explicit schema (the auto {args} shell can't name the
 // {param} placeholders in URL/headers/body), so an empty schema is rejected.
+// validateToolSchemaRequired refuses a schema whose "required" is not an array
+// of non-empty property names. A strict function-call validator rejects such a
+// schema and drops the WHOLE request with it, so one malformed tool would stop
+// every planner and worker call that carries it. Optional parameters are simply
+// left out of "required".
+func validateToolSchemaRequired(raw json.RawMessage) error {
+	if len(raw) == 0 {
+		return nil
+	}
+	var m map[string]any
+	if json.Unmarshal(raw, &m) != nil {
+		return nil // a schema that is not a JSON object is reported elsewhere
+	}
+	req, ok := m["required"]
+	if !ok {
+		return nil
+	}
+	list, ok := req.([]any)
+	if !ok {
+		return errors.New(`schema "required" must be an array of property names`)
+	}
+	for _, v := range list {
+		name, ok := v.(string)
+		if !ok || strings.TrimSpace(name) == "" {
+			return errors.New(`schema "required" must contain only non-empty property names`)
+		}
+	}
+	return nil
+}
+
 func hasSchemaProps(raw json.RawMessage) bool {
 	if len(raw) == 0 {
 		return false
