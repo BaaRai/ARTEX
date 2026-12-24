@@ -797,6 +797,15 @@ says so; at 1600 the command is stopped. A new route starts the count again. A h
 every unknown path with the same page counts as "not found". `ARTEX_NOT_FOUND_STORM` sets the 400,
 and `off` turns the detection off.
 
+**Tool hints (on by default, with traffic capture)**: when a worker does by hand in Bash what a
+compiled tool does exactly, the result of the command names the tool. Three different requests that
+a WAF refuses on one endpoint (403/406) point to RawHTTP `waf_differential`; parallel copies of one
+changing request, or three changing requests to a route such as `/redeem` or `/transfer`, point to
+RaceHTTP; conflicting framing written by hand in one request (`Transfer-Encoding` with
+`Content-Length`, or either of them twice) points to RawHTTP `desync_probe`. Each hint is given once per
+intent (per endpoint for the WAF) and never stops a command. `ARTEX_BASH_PREEMPT_REPEAT=off` turns
+the hints off with the loop detection.
+
 **DNS enrichment egress (own boundary)**: the async enrichment engine queries DNS directly, not
 through the recording proxy, so a configured HTTP proxy neither carries nor hides those lookups.
 `ARTEX_DNS_RESOLVERS` selects the resolvers: unset uses the deployment's `/etc/resolv.conf`,

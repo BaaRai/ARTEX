@@ -11,7 +11,7 @@ import (
 // planner with an approval trigger naming the granted host (#1690).
 func TestOperatorScopeApprovalWakesPlanner(t *testing.T) {
 	task := &Task{ID: "901", notify: make(chan struct{}, 1)}
-	if !notifyScopeApproval(task, db.TaskScope{Kind: "subdomain", Domain: "api.example.test", ApprovedByOperator: true}) {
+	if !notifyScopeApproval(task, db.TaskScope{Kind: "subdomain", Domain: "api.example.test", ApprovedByOperator: true, ApprovedRequest: true}) {
 		t.Fatal("notifyScopeApproval reported no notification")
 	}
 	select {
@@ -31,16 +31,17 @@ func TestOperatorScopeApprovalWakesPlanner(t *testing.T) {
 	}
 }
 
-// A row that is not operator-approved is not an approval, and a nil task is safe.
-func TestScopeApprovalIgnoresUnapprovedRow(t *testing.T) {
+// A scope row the operator adds without a pending agent request is not an
+// approval, and a nil task is safe.
+func TestScopeApprovalIgnoresUnrequestedRow(t *testing.T) {
 	task := &Task{ID: "901", notify: make(chan struct{}, 1)}
-	if notifyScopeApproval(task, db.TaskScope{Kind: "subdomain", Domain: "api.example.test"}) {
-		t.Fatal("an unapproved scope row must not notify the planner")
+	if notifyScopeApproval(task, db.TaskScope{Kind: "subdomain", Domain: "api.example.test", ApprovedByOperator: true}) {
+		t.Fatal("an operator scope row nobody requested must not notify the planner")
 	}
 	if task.hasPendingApproval() {
-		t.Fatal("an unapproved scope row queued an approval trigger")
+		t.Fatal("an operator scope row nobody requested queued an approval trigger")
 	}
-	if notifyScopeApproval(nil, db.TaskScope{Kind: "ip", Net: "203.0.113.9/32", ApprovedByOperator: true}) {
+	if notifyScopeApproval(nil, db.TaskScope{Kind: "ip", Net: "203.0.113.9/32", ApprovedByOperator: true, ApprovedRequest: true}) {
 		t.Fatal("a nil task must not report a notification")
 	}
 }

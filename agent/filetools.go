@@ -11,7 +11,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 
@@ -66,7 +65,22 @@ type confinedFileTool struct {
 	run  func(*workRoot, json.RawMessage, *actool.ToolContext) (actool.Result, error)
 }
 
-func (t *confinedFileTool) Call(_ context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+// Workers share the panel. Bound simultaneous scans across tasks before
+// allocating a file buffer or pinning an executor thread.
+var confinedGrepSlots = make(chan struct{}, 5)
+
+func (t *confinedFileTool) Call(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+	if t.Name() == "Grep" {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		select {
+		case confinedGrepSlots <- struct{}{}:
+			defer func() { <-confinedGrepSlots }()
+		case <-ctx.Done():
+			return actool.Result{}, ctx.Err()
+		}
+	}
 	dir := ""
 	if tc != nil {
 		dir = tc.WorkingDir
@@ -85,6 +99,9 @@ func (t *confinedFileTool) Call(_ context.Context, in json.RawMessage, tc *actoo
 			return
 		}
 		defer w.Close()
+		if ctx != nil {
+			w.ctx = ctx
+		}
 		res, err = t.run(w, in, tc)
 		capture = w.captured
 	})
@@ -104,6 +121,7 @@ func (t *confinedFileTool) Call(_ context.Context, in json.RawMessage, tc *actoo
 type workRoot struct {
 	*os.Root
 	dir string
+	ctx context.Context
 	// captured is set by capture: the result text still has to go through
 	// actool.Capture once the call has left the file tool identity.
 	captured bool
@@ -166,7 +184,7 @@ func openWorkRoot(base, dir string) (*workRoot, error) {
 		}
 		r = next
 	}
-	return &workRoot{Root: r, dir: absDir}, nil
+	return &workRoot{Root: r, dir: absDir, ctx: context.Background()}, nil
 }
 
 // rel maps a model-supplied path to a path relative to the root. Empty means the
@@ -217,6 +235,67 @@ func (w *workRoot) readFile(rel string) ([]byte, error) {
 	}
 	return io.ReadAll(f)
 }
+
+// Probe only the binary prefix before allocating the bounded text buffer.
+// Recheck the opened file and never read past the observed size or budget.
+func (s *grepSearch) readGrepFile(rel, shown string, size, remaining, work int64) (int, fs.FileInfo, error) {
+	f, err := s.root.OpenFile(rel, os.O_RDONLY|grepOpenFlags, 0)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer f.Close()
+	if err := checkOpened(f); err != nil {
+		return 0, nil, err
+	}
+	if s.buf == nil {
+		s.buf = make([]byte, grepBlockSize)
+	}
+	limit := min(size, remaining)
+	r := &io.LimitedReader{R: f, N: limit}
+	defer func() { s.progress.bytesRead += limit - r.N }()
+	data := s.buf[:min(limit, 8000)]
+	if _, err := io.ReadFull(r, data); err != nil {
+		return 0, nil, err
+	}
+	if isBinaryData(data) {
+		return 0, nil, errGrepBinary
+	}
+	if size > work {
+		return 0, nil, errGrepRegexBudget
+	}
+	if size > remaining {
+		return 0, nil, errGrepBudget
+	}
+	n := len(data)
+	if size > int64(len(s.buf)) && s.literal == nil {
+		data = make([]byte, size)
+		copy(data, s.buf[:n])
+	} else {
+		data = s.buf[:min(size, int64(len(s.buf)))]
+	}
+	if _, err := io.ReadFull(r, data[n:]); err != nil {
+		return 0, nil, err
+	}
+	hits, err := s.matchData(data, r, shown, work)
+	if err != nil {
+		return 0, nil, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return 0, nil, err
+	}
+	if info.Size() != size {
+		return 0, nil, errGrepChanged
+	}
+	return hits, info, nil
+}
+
+var (
+	errGrepBinary      = errors.New("binary file")
+	errGrepRegexBudget = errors.New("Grep regex work budget exhausted")
+	errGrepBudget      = errors.New("Grep scan budget exhausted")
+	errGrepChanged     = errors.New("file size changed during Grep")
+)
 
 // writeFile replaces the contents of rel, creating it when missing. The checks run
 // on the opened file before it is truncated.
@@ -591,154 +670,27 @@ func globMatch(pattern, p string) bool {
 	return globSegs(strings.Split(pattern, "/"), strings.Split(p, "/"))
 }
 
+// dp[j] means the pattern so far matches the first j path segments.
+// Only ** consumes a variable number of segments.
 func globSegs(pat, name []string) bool {
-	if len(pat) == 0 {
-		return len(name) == 0
-	}
-	if pat[0] == "**" {
-		for i := 0; i <= len(name); i++ {
-			if globSegs(pat[1:], name[i:]) {
-				return true
+	dp := make([]bool, len(name)+1)
+	dp[0] = true
+	for _, seg := range pat {
+		if seg == "**" {
+			for j := 1; j < len(dp); j++ {
+				dp[j] = dp[j] || dp[j-1]
+			}
+			continue
+		}
+		for j := len(name); j > 0; j-- {
+			dp[j] = dp[j-1]
+			if dp[j] {
+				dp[j], _ = path.Match(seg, name[j-1])
 			}
 		}
-		return false
+		dp[0] = false
 	}
-	if len(name) == 0 {
-		return false
-	}
-	if ok, _ := path.Match(pat[0], name[0]); !ok {
-		return false
-	}
-	return globSegs(pat[1:], name[1:])
-}
-
-// ---------- Grep ----------
-
-func runConfinedGrep(w *workRoot, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
-	var in struct {
-		Pattern    string `json:"pattern"`
-		Path       string `json:"path"`
-		Glob       string `json:"glob"`
-		Type       string `json:"type"`
-		OutputMode string `json:"output_mode"`
-		IgnoreCase bool   `json:"-i"`
-		LineNums   *bool  `json:"-n"`
-		After      int    `json:"-A"`
-		Before     int    `json:"-B"`
-		Context    int    `json:"-C"`
-		Multiline  bool   `json:"multiline"`
-		HeadLimit  *int   `json:"head_limit"`
-		Offset     int    `json:"offset"`
-	}
-	if err := json.Unmarshal(input, &in); err != nil {
-		return actool.Result{}, err
-	}
-	before, after := in.Before, in.After
-	if in.Context > 0 {
-		before, after = in.Context, in.Context
-	}
-	flags := ""
-	if in.IgnoreCase {
-		flags += "i"
-	}
-	if in.Multiline {
-		flags += "s"
-	}
-	pat := in.Pattern
-	if flags != "" {
-		pat = "(?" + flags + ")" + pat
-	}
-	re, err := regexp.Compile(pat)
-	if err != nil {
-		return actool.Errorf(fmt.Sprintf("Error: invalid regex: %v", err)), nil
-	}
-	rel, err := w.rel(in.Path)
-	if err != nil {
-		return w.refuse(in.Path), nil
-	}
-	mode := in.OutputMode
-	if mode == "" {
-		mode = "files_with_matches"
-	}
-	showLines := true
-	if in.LineNums != nil {
-		showLines = *in.LineNums
-	}
-	typeGlobs := grepTypeGlobs(in.Type)
-	var results []grepFileHit
-	scan := func(p, shown string) {
-		data, err := w.readFile(filepath.FromSlash(p))
-		if err != nil || isBinaryData(data) {
-			return
-		}
-		if h := grepScan(data, filepath.FromSlash(shown), re, mode, showLines, in.Multiline, before, after); h != nil {
-			results = append(results, *h)
-		}
-	}
-	base := filepath.ToSlash(rel)
-	info, err := w.Stat(rel)
-	if err != nil {
-		return actool.Errorf(fmt.Sprintf("Error: %v", err)), nil
-	}
-	if info.IsDir() {
-		_ = fs.WalkDir(w.FS(), base, func(p string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return nil
-			}
-			if d.IsDir() {
-				if confinedSkipDirs[d.Name()] {
-					return fs.SkipDir
-				}
-				return nil
-			}
-			name := path.Base(p)
-			if in.Glob != "" {
-				if ok, _ := path.Match(in.Glob, name); !ok {
-					return nil
-				}
-			}
-			if len(typeGlobs) > 0 && !grepMatchAny(typeGlobs, name) {
-				return nil
-			}
-			scan(p, relUnder(base, p))
-			return nil
-		})
-	} else {
-		scan(base, path.Base(base))
-	}
-	if len(results) == 0 {
-		return actool.Text("No matches found"), nil
-	}
-	sort.Slice(results, func(i, j int) bool { return results[i].path < results[j].path })
-
-	var lines []string
-	switch mode {
-	case "content":
-		for _, r := range results {
-			lines = append(lines, r.lines...)
-		}
-	case "count":
-		for _, r := range results {
-			lines = append(lines, fmt.Sprintf("%s: %d", r.path, r.count))
-		}
-	default: // files_with_matches
-		for _, r := range results {
-			lines = append(lines, r.path)
-		}
-	}
-	headLimit := 250
-	if in.HeadLimit != nil {
-		headLimit = *in.HeadLimit
-	}
-	kept, more := grepPage(lines, headLimit, in.Offset)
-	out := strings.Join(kept, "\n")
-	if len(kept) > 0 {
-		out += "\n"
-	}
-	if more > 0 {
-		out += fmt.Sprintf("... [%d more result(s) — page with offset=%d, or head_limit=0 for all] ...\n", more, in.Offset+len(kept))
-	}
-	return actool.Text(w.capture(out)), nil
+	return dp[len(name)]
 }
 
 // grepFileTypes maps a ripgrep-style file type to its globs (the SDK's subset).
@@ -790,104 +742,4 @@ func grepMatchAny(globs []string, name string) bool {
 		}
 	}
 	return false
-}
-
-// grepPage skips the first offset entries then keeps at most limit (0 = unlimited).
-func grepPage(lines []string, limit, offset int) (kept []string, more int) {
-	if offset > 0 {
-		if offset >= len(lines) {
-			return nil, 0
-		}
-		lines = lines[offset:]
-	}
-	if limit > 0 && len(lines) > limit {
-		return lines[:limit], len(lines) - limit
-	}
-	return lines, 0
-}
-
-type grepFileHit struct {
-	path  string
-	lines []string
-	count int
-}
-
-// grepScan is the SDK Grep's per-file scan over data already read; shown is the
-// path printed for the file.
-func grepScan(data []byte, shown string, re *regexp.Regexp, mode string, showLines, multiline bool, before, after int) *grepFileHit {
-	lines := strings.Split(string(data), "\n")
-	if n := len(lines); n > 0 && lines[n-1] == "" {
-		lines = lines[:n-1] // drop the empty element from a trailing newline
-	}
-	var matches []int
-	if multiline {
-		lineStart := make([]int, len(lines))
-		off := 0
-		for i, ln := range lines {
-			lineStart[i] = off
-			off += len(ln) + 1
-		}
-		hit := make([]bool, len(lines))
-		for _, loc := range re.FindAllIndex(data, -1) {
-			s, e := loc[0], loc[1]
-			for i := range lines {
-				ls, le := lineStart[i], lineStart[i]+len(lines[i])
-				if s <= le && e > ls {
-					hit[i] = true
-				}
-			}
-		}
-		for i, h := range hit {
-			if h {
-				matches = append(matches, i)
-			}
-		}
-	} else {
-		for i, ln := range lines {
-			if re.MatchString(ln) {
-				matches = append(matches, i)
-			}
-		}
-	}
-	if len(matches) == 0 {
-		return nil
-	}
-	res := &grepFileHit{path: shown, count: len(matches)}
-	if mode != "content" {
-		return res
-	}
-	isMatch := make(map[int]bool, len(matches))
-	for _, m := range matches {
-		isMatch[m] = true
-	}
-	var order []int
-	seen := map[int]bool{}
-	for _, m := range matches {
-		lo, hi := max(m-before, 0), min(m+after, len(lines)-1)
-		for j := lo; j <= hi; j++ {
-			if !seen[j] {
-				seen[j] = true
-				order = append(order, j)
-			}
-		}
-	}
-	sort.Ints(order)
-	hasContext := before > 0 || after > 0
-	prev := -2
-	for _, j := range order {
-		if hasContext && prev >= 0 && j != prev+1 {
-			res.lines = append(res.lines, "--")
-		}
-		sep := "-"
-		if isMatch[j] {
-			sep = ":"
-		}
-		if showLines {
-			res.lines = append(res.lines, fmt.Sprintf("%s%s%d%s%s", shown, sep, j+1, sep, lines[j]))
-		} else {
-			res.lines = append(res.lines, fmt.Sprintf("%s%s%s", shown, sep, lines[j]))
-		}
-		prev = j
-	}
-	return res
 }

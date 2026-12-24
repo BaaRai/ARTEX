@@ -511,10 +511,10 @@ func RecordFindingTx(ctx context.Context, tx *sql.Tx, in RecordFindingInput, pre
 			return nil, err
 		}
 	}
-	// The severity comes from the model as free text. Store the canonical level
-	// ("High" -> "high"): the severity counters and the min_severity filter of
-	// the notification channels compare it exactly.
-	in.Severity = strings.ToLower(strings.TrimSpace(in.Severity))
+	// The severity comes from the model as free text. Store recognized values in
+	// canonical form (for example, "Moderate" -> "medium"); the counters and
+	// min_severity notification filter compare stored values exactly.
+	in.Severity = NormalizeSeverity(in.Severity)
 	in.Name = ResolveFindingName(in.Name, in.Summary, in.VulnClass)
 	payload, _ := json.Marshal(map[string]any{"vulnclass": in.VulnClass, "name": in.Name, "severity": in.Severity, "summary": in.Summary, "evidence": map[string]any{"by": in.Worker, "poc": in.Evidence}})
 	out := &RecordedFinding{}

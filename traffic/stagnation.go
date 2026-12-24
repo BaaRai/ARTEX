@@ -82,6 +82,7 @@ type StagnationSample struct {
 	ContentType   string
 	Body          []byte
 	BodyTruncated bool
+	DurationMS    int64
 }
 
 // ValueDelta records scalar/type/length changes between two 200 responses
@@ -120,11 +121,13 @@ type stagnationEndpoint struct {
 	lastContentType   string
 	lastBodyTruncated bool
 	lastExchangeID    string
+	durations         []int64 // newest last
 }
 
 // StagnationTracker counts consecutive responses without a new
 // (status_class, skeleton, header_fp) per (task, intent, host, method, template),
-// with oracle protection for changing 200 scalar fields.
+// with oracle protection for changing 200 scalar fields and for answers whose
+// delay alternates between two speeds.
 type StagnationTracker struct {
 	mu        sync.Mutex
 	base      int
@@ -210,6 +213,7 @@ func (t *StagnationTracker) Observe(s StagnationSample) StagnationEvent {
 		ep = &stagnationEndpoint{}
 		t.endpoints[key] = ep
 	}
+	ep.durations = appendBoundedDuration(ep.durations, s.DurationMS, bashPreemptDurationKeep)
 	if !ep.hasCurrent || sig != ep.current {
 		t.nextGen++
 		ep.gen = t.nextGen
@@ -266,6 +270,17 @@ func (t *StagnationTracker) Observe(s StagnationSample) StagnationEvent {
 	ep.lastContentType = s.ContentType
 	ep.lastBodyTruncated = s.BodyTruncated
 	ep.lastExchangeID = s.ExchangeID
+	if ep.streak >= StagnationThreshold(t.base, ep.level+1) {
+		// Before a warning: the delay of a time-based extraction is its answer, so
+		// only the answers since it last changed speed are identical.
+		if run, oracle := latencyRun(ep.durations); oracle && run < ep.streak {
+			t.nextGen++
+			ep.gen = t.nextGen
+			ep.streak = run
+			ep.level = 0
+			ev.OracleChanged = true
+		}
+	}
 	ev.Consecutive = ep.streak
 	ev.gen = ep.gen
 	advanceStagnationTier(ep, &ev, t.base)
