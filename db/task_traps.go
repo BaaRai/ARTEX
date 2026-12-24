@@ -55,44 +55,11 @@ func scanTaskTrap(row interface{ Scan(dest ...any) error }) (TaskTrap, error) {
 	return t, err
 }
 
-// RecordTaskTrap stores one worker's verdict that an artifact (identified by its
-// content hash) is malicious. Idempotent per (task_id, artifact_hash): a repeat
-// report for the same hash on the same task is a no-op (ON CONFLICT DO NOTHING),
-// so a second worker independently flagging the same file does not create a
-// duplicate trap or clobber an operator's pending review of the first one.
+// RecordTaskTrap records a pending review without stopping the task. Repeat
+// reports preserve a pending review and reopen a previously cleared one.
 func (d *DB) RecordTaskTrap(taskID int64, artifactHash, artifactPath, reason, reportedBy string, factNodeID *int64) (int64, error) {
-	artifactHash = canonicalTrapHash(artifactHash)
-	var id int64
-	err := d.QueryRow(`
-INSERT INTO task_traps(task_id, artifact_hash, artifact_path, reason, fact_node_id, reported_by)
-VALUES ($1, $2, $3, $4, $5, $6)
-ON CONFLICT (task_id, artifact_hash) DO UPDATE SET
-    artifact_path = EXCLUDED.artifact_path,
-    reason = EXCLUDED.reason,
-    fact_node_id = COALESCE(task_traps.fact_node_id, EXCLUDED.fact_node_id),
-    reported_by = EXCLUDED.reported_by,
-    cleared = FALSE,
-    cleared_by = NULL,
-    cleared_at = NULL
-WHERE task_traps.cleared
-RETURNING id`,
-		taskID, artifactHash, artifactPath, reason, factNodeID, reportedBy,
-	).Scan(&id)
-	if err == sql.ErrNoRows {
-		// Already recorded for this task+hash; return the existing row's id.
-		existing, gerr := d.TaskTrapByHash(taskID, artifactHash)
-		if gerr != nil {
-			return 0, gerr
-		}
-		if existing == nil {
-			return 0, gerr
-		}
-		return existing.ID, nil
-	}
-	if err != nil {
-		return 0, err
-	}
-	return id, nil
+	id, _, err := d.recordTaskTrap(taskID, artifactHash, artifactPath, reason, reportedBy, factNodeID, false)
+	return id, err
 }
 
 // RecordTaskTrapAndStop stores the trap and, when the task is not already
@@ -101,12 +68,19 @@ RETURNING id`,
 // leave the hash recorded while the task is still running. stopped is false
 // when the task was already terminal; the trap row is still kept.
 func (d *DB) RecordTaskTrapAndStop(taskID int64, artifactHash, artifactPath, reason, reportedBy string, factNodeID *int64) (id int64, stopped bool, err error) {
+	return d.recordTaskTrap(taskID, artifactHash, artifactPath, reason, reportedBy, factNodeID, true)
+}
+
+func (d *DB) recordTaskTrap(taskID int64, artifactHash, artifactPath, reason, reportedBy string, factNodeID *int64, stop bool) (id int64, stopped bool, err error) {
 	artifactHash = canonicalTrapHash(artifactHash)
 	tx, err := d.Begin()
 	if err != nil {
 		return 0, false, err
 	}
 	defer tx.Rollback()
+	if err := lockTrapTask(tx, taskID, factNodeID); err != nil {
+		return 0, false, err
+	}
 	err = tx.QueryRow(`
 INSERT INTO task_traps(task_id, artifact_hash, artifact_path, reason, fact_node_id, reported_by)
 VALUES ($1, $2, $3, $4, $5, $6)
@@ -127,6 +101,9 @@ RETURNING id`,
 	}
 	if err != nil {
 		return 0, false, err
+	}
+	if !stop {
+		return id, false, tx.Commit()
 	}
 	if normalized, normalizeErr := NormalizeArtifactSHA256(artifactHash); normalizeErr == nil {
 		if _, err := tx.Exec(`

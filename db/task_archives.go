@@ -623,6 +623,11 @@ approved_by_operator,decided_by,decision_reason,decision_audit,reviewed_at,creat
 '' AS review_claim,NULL::timestamptz AS review_claimed_at
 FROM task_path_scope WHERE task_id=$1 ORDER BY id`
 
+// Both tables reference graph nodes that compaction removes. Snapshot in the
+// same order as the final locked comparison, before those links can be nulled.
+const archiveTrapReports = `SELECT * FROM task_traps WHERE task_id=$1 ORDER BY id`
+const archiveArtifactTraps = `SELECT * FROM task_artifact_traps WHERE task_id=$1 ORDER BY sha256`
+
 func (d *DB) snapshotTaskArchive(taskID int64, llmRecords io.Writer) (*TaskArchiveSnapshot, error) {
 	tx, err := d.BeginTx(context.Background(), &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
@@ -650,7 +655,8 @@ func (d *DB) snapshotTaskArchive(taskID int64, llmRecords io.Writer) (*TaskArchi
 		{"exploration_nodes", `SELECT * FROM exploration_nodes WHERE exploration_id=$1 ORDER BY id`, []any{expID}},
 		{"exploration_edges", `SELECT * FROM exploration_edges WHERE exploration_id=$1 ORDER BY src_id,dst_id`, []any{expID}},
 		{"exploration_anchors", `SELECT anchor.* FROM exploration_anchors anchor JOIN exploration_nodes node ON node.id=anchor.node_id WHERE node.exploration_id=$1 ORDER BY node_id,asset_id`, []any{expID}},
-		{"task_artifact_traps", `SELECT * FROM task_artifact_traps WHERE task_id=$1 ORDER BY sha256`, []any{taskID}},
+		{"task_traps", archiveTrapReports, []any{taskID}},
+		{"task_artifact_traps", archiveArtifactTraps, []any{taskID}},
 		{"task_constraints", `SELECT * FROM task_constraints WHERE exploration_id=$1 ORDER BY id`, []any{expID}},
 		{"activity", `SELECT * FROM activity WHERE exploration_id=$1 ORDER BY id`, []any{expID}},
 		{"task_relations", `SELECT * FROM task_relations WHERE task_id=$1 ORDER BY created_at,source_task_id`, []any{taskID}},

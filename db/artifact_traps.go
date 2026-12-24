@@ -39,32 +39,42 @@ func (d *DB) RecordArtifactTrap(taskID int64, sha256 string, factID int64) (bool
 		return false, err
 	}
 	defer tx.Rollback()
-	var expID int64
-	if err := tx.QueryRow(`SELECT exploration_id FROM tasks WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, taskID).Scan(&expID); err != nil {
+	var fact *int64
+	if factID > 0 {
+		fact = &factID
+	}
+	if err := lockTrapTask(tx, taskID, fact); err != nil {
 		return false, err
 	}
-	if factID > 0 {
-		var valid bool
-		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM exploration_nodes WHERE id=$1 AND exploration_id=$2 AND kind='fact')`, factID, expID).Scan(&valid); err != nil {
-			return false, err
-		}
-		if !valid {
-			return false, fmt.Errorf("trap fact must belong to this task")
-		}
-	}
-	inserted, err := recordArtifactTrapTx(tx, taskID, sha256, factID)
+	inserted, err := recordArtifactTrapTx(tx, taskID, sha256, fact)
 	if err != nil {
 		return false, err
 	}
 	return inserted, tx.Commit()
 }
 
-// The caller holds the task row lock, serializing initial pause with admission.
-func recordArtifactTrapTx(tx *sql.Tx, taskID int64, sha256 string, factID int64) (bool, error) {
-	var fact any
-	if factID > 0 {
-		fact = factID
+// Lock the live task before either trap table, in the same order as archive
+// compaction. A report that waited for compaction must leave the stub alone.
+func lockTrapTask(tx *sql.Tx, taskID int64, fact *int64) error {
+	var expID int64
+	if err := tx.QueryRow(`SELECT exploration_id FROM tasks WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, taskID).Scan(&expID); err != nil {
+		return err
 	}
+	if fact == nil {
+		return nil
+	}
+	var valid bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM exploration_nodes WHERE id=$1 AND exploration_id=$2 AND kind='fact')`, *fact, expID).Scan(&valid); err != nil {
+		return err
+	}
+	if !valid {
+		return fmt.Errorf("trap fact must belong to this task")
+	}
+	return nil
+}
+
+// The caller holds the task row lock, serializing initial pause with admission.
+func recordArtifactTrapTx(tx *sql.Tx, taskID int64, sha256 string, fact *int64) (bool, error) {
 	var got string
 	err := tx.QueryRow(`
 INSERT INTO task_artifact_traps (task_id, sha256, fact_id, fact_origin, report_origin)
@@ -109,7 +119,7 @@ func (s *ExplorationStore) AddArtifactTrapFact(payload map[string]any, origin st
 	if err != nil {
 		return 0, false, err
 	}
-	inserted, err := recordArtifactTrapTx(tx, taskID, sha, id)
+	inserted, err := recordArtifactTrapTx(tx, taskID, sha, &id)
 	if err != nil {
 		return 0, false, err
 	}

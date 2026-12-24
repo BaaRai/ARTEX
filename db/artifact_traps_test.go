@@ -60,6 +60,13 @@ func TestArtifactTrapIsTaskScoped(t *testing.T) {
 	if err != nil || hit != h {
 		t.Fatalf("task A matching = %q %v", hit, err)
 	}
+	fact, err := d.Exploration(a.ExplorationID).AddNode(KindFact, map[string]any{"summary": "task A"}, 1, "confirmed", "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := d.RecordTaskTrapAndStop(b.ID, h, "", "foreign fact", "worker", &fact); err == nil {
+		t.Fatal("task B accepted a report linked to task A's fact")
+	}
 	other, err := d.MatchingArtifactTrap(b.ID, []string{h})
 	if err != nil || other != "" {
 		t.Fatalf("task B must not see A's trap: %q %v", other, err)
