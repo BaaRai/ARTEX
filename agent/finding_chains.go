@@ -124,7 +124,9 @@ var (
 	deniedBeforeRe         = regexp.MustCompile(`\b(?:no|not|never|without|nor|possible|possibly|potential|potentially|suspected|may|might|could)\s+(?:\S+\s+){0,2}$`)
 	deniedRendererBeforeRe = regexp.MustCompile(`\b(?:cannot|failed|unable)\s+(?:\S+\s+){0,3}$`)
 	deniedAfterRe          = regexp.MustCompile(`^\W*(?:\S+\s+){0,2}(?:(?:not|never|cannot|failed|refuted|blocked|unconfirmed|unlikely)\b|ruled out\b|\w+n't\b)`)
-	deniedInnerRe          = regexp.MustCompile(`\b(?:no|not|never|cannot|without|nor|failed|refuted|blocked|unconfirmed|unlikely|possible|possibly|potential|potentially|suspected|may|might|could|reproduc(?:ed|ing)|tested|testing|verified|verifying)\b|ruled out\b|\w+n't\b`)
+	deniedInnerRe          = regexp.MustCompile(`\b(?:no|not|never|cannot|without|nor|failed|refuted|blocked|unconfirmed|unlikely|possible|possibly|potential|potentially|suspected|may|might|could)\b|ruled out\b|\w+n't\b`)
+	clientTestHarnessRe    = regexp.MustCompile(`\b(?:reproduc(?:ed|ing)|tested|testing|verified|verifying)\s+(?:in|with|using)\s+(?:playwright|puppeteer|chrom(?:e|ium)|firefox)\b`)
+	serverSideRenderRe     = regexp.MustCompile(`\b(?:server side|headless (?:browser|renderer|chrom(?:e|ium)|firefox)|wkhtmlto(?:pdf|image)|weasyprint|gotenberg|princexml|pdf (?:renderer|generator|export)|screenshot (?:renderer|generator|service))\b`)
 	deniedClueRe           = regexp.MustCompile(`\b(?:no|not|never|none|cannot|denied|forbidden|blocked|absent|removed|patched|fixed|40[134]|possibl[ey]|potential(?:ly)?|suspected|may|might|could|if)\b|n't\b`)
 	noAuthRe               = regexp.MustCompile(`\b(?:no|not requir\w+) (?:any )?(?:auth\w*|login|session)\b`)
 	clauseEndRe            = regexp.MustCompile(`[;\n]|\.\s`)
@@ -143,7 +145,8 @@ func (p findingPower) says(text string) bool {
 		}
 		if p.class == headlessRenderClass {
 			if deniedInnerRe.MatchString(noAuthRe.ReplaceAllString(clause[at[0]:at[1]], " ")) ||
-				deniedRendererBeforeRe.MatchString(clause[:at[0]]) {
+				deniedRendererBeforeRe.MatchString(clause[:at[0]]) ||
+				(clientTestHarnessRe.MatchString(clause) && !serverSideRenderRe.MatchString(clause)) {
 				continue
 			}
 		}
