@@ -26,7 +26,7 @@ type findingFingerprintMatch struct {
 
 var (
 	fpURLRe        = regexp.MustCompile(`(?i)\bhttps?://(?:\[[0-9a-f:.]+(?:%25(?:[a-z0-9._~-]|%[0-9a-f]{2})+)?\][^\s"'<>\]\)]*|[^\s"'<>\]\)]+)`)
-	fpMethodPathRe = regexp.MustCompile(`(?i)\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(/[^\s"'<>\]\)]+)`)
+	fpMethodPathRe = regexp.MustCompile(`(?i)\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(/[^\s"'<>\]\)]*)`)
 	fpBarePathRe   = regexp.MustCompile(`(?:^|[\s(\["'])(/[a-zA-Z0-9._~/%{}:-]+(?:\?[a-zA-Z0-9._~=&%-]+)?)`)
 	fpParamRe      = regexp.MustCompile(`(?i)\b(?:param(?:eter)?|field|query\s+param(?:eter)?)\s*(?:=|:|\s+)\s*["'\x60]?([a-zA-Z_][a-zA-Z0-9_.-]{0,63})["'\x60]?`)
 	fpNonAlnumRe   = regexp.MustCompile(`[^a-z0-9]+`)
@@ -180,10 +180,6 @@ func canonicalFindingEndpointKey(corpus string, host string) string {
 		}
 		add(path, params)
 	}
-	if root && len(paths) > 0 {
-		// "GET /?id=1" is a request of its own, next to the other path.
-		return ""
-	}
 	if len(paths) == 0 {
 		for _, m := range fpBarePathRe.FindAllStringSubmatch(corpus, -1) {
 			candidate := strings.TrimRight(m[1], ".,;:!?)")
@@ -194,7 +190,8 @@ func canonicalFindingEndpointKey(corpus string, host string) string {
 			add(splitPathAndQuery(candidate))
 		}
 	}
-	if len(paths) > 1 {
+	// A root request such as "GET /?id=1" counts as one more path.
+	if len(paths) > 1 || (root && len(paths) > 0) {
 		return ""
 	}
 	if len(paths) == 0 {

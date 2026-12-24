@@ -578,8 +578,14 @@ func TestFindingFingerprintParamsComeFromFirstRequest(t *testing.T) {
 	if got := fp("GET /? HTTP/1.1\nGET /?id=1 HTTP/1.1"); got != "" {
 		t.Errorf("a later root request supplied the parameters: %q", got)
 	}
-	if got := fp("/api/orders is affected\nGET /?id=1\nGET /api/session"); got != "" {
-		t.Errorf("a root request and another path are ambiguous, got %q", got)
+	for _, evidence := range []string{
+		"/api/orders is affected\nGET /?id=1\nGET /api/session",
+		"GET /?id=1\n/api/orders is affected",
+		"GET / HTTP/1.1\nPOST /api/orders HTTP/1.1",
+	} {
+		if got := fp(evidence); got != "" {
+			t.Errorf("%q: fingerprint = %q, want none for a root request and another path", evidence, got)
+		}
 	}
 }
 
