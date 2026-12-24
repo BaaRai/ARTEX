@@ -71,6 +71,49 @@ func TestProbeSays(t *testing.T) {
 	if !slices.Equal(htmlNew, []string{"=email is required: <redacted>"}) {
 		t.Errorf("HTML multi-space secret not redacted cleanly: %q", htmlNew)
 	}
+	// The same for spaces that only the page reader decodes, and before a long
+	// page is cut.
+	for _, body := range []string{"<p>wrong: violet&#32;&#32;&#x20;meadow</p>", "<p>wrong: violet&nbsp;<b>meadow</b></p>", "<p>wrong: violet&#10;meadow</p>"} {
+		says := NewProbeSays(AccessAnswer{Status: 400, Body: []byte(body)}, []string{"violet   meadow"})
+		if got := says.New(read(200, `{"ok":true}`), nil); !slices.Equal(got, []string{"=wrong: <redacted>"}) {
+			t.Errorf("%s: %q", body, got)
+		}
+	}
+	repeated := NewProbeSays(AccessAnswer{Status: 400, Body: []byte("<p>violet is wrong: violet&#32;&#x20;meadow, go&#160;go&#9;home, la&nbsp;la&nbsp;land, &#320;</p>")}, []string{"violet   meadow", "go go home", "la la land"})
+	if got := repeated.New(read(200, `{"ok":true}`), nil); !slices.Equal(got, []string{"=violet is wrong: <redacted>, " + string(rune(320))}) {
+		t.Errorf("a secret with a word the page has already: %q", got)
+	}
+	long := NewProbeSays(AccessAnswer{Status: 400, Body: []byte("<p>" + strings.Repeat("w", 4085) + " violet&#32;meadow</p>")}, []string{"violet meadow"})
+	if got := long.New(read(200, `{"ok":true}`), nil); len(got) != 1 || strings.Contains(got[0], "viol") {
+		t.Errorf("a cut page shows a part of the secret: %q", got[0][4080:])
+	}
+	// An empty container is something an answer says; a filled one is said by its
+	// content only.
+	plain := read(200, `{"ok":true}`)
+	for body, want := range map[string][]string{
+		`{"ok":true,"tags":[]}`:                      {"/tags=(empty array)"},
+		`{"meta":{},"ok":true}`:                      {"/meta=(empty object)"},
+		`{"ok":true,"a":{"b":[]},"ab":{}}`:           {"/a/b=(empty array)", "/ab=(empty object)"},
+		`{"ok":true,"l":[[],{}]}`:                    {"/l/#=(empty array)", "/l/#=(empty object)"},
+		`{"ok":true,"a":{"b":1},"l":[{"c":"[]"},2]}`: {"/a/b={n}", "/l/#/c=[]", "/l/#={n}"},
+	} {
+		slices.Sort(want)
+		for range 8 { // a map has no order
+			if got := read(200, body).New(plain, nil); !slices.Equal(got, want) || read(200, body).Same(plain, nil) {
+				t.Fatalf("%s: %q, want %q", body, got, want)
+			}
+		}
+	}
+	if read(200, `{}`).Same(read(200, `[]`), nil) || read(200, `{"a":[]}`).Same(read(200, `{"a":{}}`), nil) || !read(200, `[]`).Same(read(200, `[]`), nil) {
+		t.Error("an empty list and an empty object are two answers")
+	}
+	// An empty container is counted once, and the text of an answer is counted too.
+	if read(200, `{"`+strings.Repeat("k", 100)+`":[[]`+strings.Repeat(",1", 25000)+"]}").Unusable || !read(200, `["`+strings.Repeat("x", probeJSONMaxBytes)+`"]`).Unusable {
+		t.Error("the size limit of a JSON answer moved")
+	}
+	if got := read(200, `{"Hunter22":{}}`).New(plain, map[string]bool{}); !slices.Contains(got, "/<redacted>=(empty object)") {
+		t.Errorf("%q", got)
+	}
 	// Deeply nested JSON exceeding probeJSONMaxBytes must be marked Unusable
 	// and never compare as Same.
 	var deep strings.Builder
