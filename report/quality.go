@@ -30,6 +30,7 @@ type Quality struct {
 	TrafficCount          int
 	RecordID              int64  // standalone findings-table id; 0 = no row
 	Report                string // reporter-written detailed report body (Markdown)
+	CVSSVector            string // canonical CVSS v3.1 base vector; "" = none
 	EvidenceVersion       int64  // version of the evidence bound to the row
 	ReportEvidenceVersion int64  // evidence version the stored report was written against
 
@@ -78,6 +79,7 @@ func qualityFromRows(nodeID int64, rows map[int64]db.FindingQuality) Quality {
 		TrafficCount:          q.TrafficCount,
 		RecordID:              q.ID,
 		Report:                q.Report,
+		CVSSVector:            q.CVSSVector,
 		EvidenceVersion:       q.EvidenceVersion,
 		ReportEvidenceVersion: q.ReportEvidenceVersion,
 	}
@@ -94,6 +96,7 @@ func qualityFromDBFinding(f *db.DBFinding) Quality {
 		TrafficCount:          f.TrafficCount,
 		RecordID:              f.ID,
 		Report:                f.Report,
+		CVSSVector:            f.CVSSVector,
 		EvidenceVersion:       f.EvidenceVersion,
 		ReportEvidenceVersion: f.ReportEvidenceVersion,
 	}
