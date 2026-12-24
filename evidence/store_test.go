@@ -680,33 +680,16 @@ func TestCopySnapshotsStagesAtomicallyAndVerifiesExisting(t *testing.T) {
 }
 
 func TestCopySnapshotsCleansUpTempFileOnIncompleteCopy(t *testing.T) {
-	src := &Store{Dir: t.TempDir()}
 	partialBody := []byte("GET / HTTP/1.1\r\n")
 	sum := sha256.Sum256(partialBody)
-	snap := db.TrafficEvidenceSnapshot{
-		ReqHash: hex.EncodeToString(sum[:]),
-		ReqLen:  int64(len(partialBody) + 16),
-	}
-	srcPath, err := hashPath(src.Dir, snap.ReqHash)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Dir(srcPath), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(srcPath, partialBody, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
 	dest := t.TempDir()
-	err = src.copySnapshots([]db.TrafficEvidenceSnapshot{snap}, dest)
-	if err == nil || !strings.Contains(err.Error(), "incomplete snapshot copy") {
-		t.Fatalf("copySnapshots err = %v, want incomplete snapshot copy error", err)
-	}
-
-	reqTarget, err := hashPath(dest, snap.ReqHash)
+	reqTarget, err := hashPath(dest, hex.EncodeToString(sum[:]))
 	if err != nil {
 		t.Fatal(err)
+	}
+	err = copySnapshotBody(bytes.NewReader(partialBody), reqTarget, int64(len(partialBody)+16))
+	if err == nil || !strings.Contains(err.Error(), "incomplete snapshot copy") {
+		t.Fatalf("copySnapshotBody err = %v, want incomplete snapshot copy error", err)
 	}
 	if _, err := os.Stat(reqTarget); !os.IsNotExist(err) {
 		t.Fatalf("target file should not exist after failed copy, stat err = %v", err)
