@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/artex/wire"
@@ -43,8 +42,7 @@ func startAgentWAFServer(t *testing.T, keyword string) *agentWAFServer {
 			}
 			s.wg.Go(func() {
 				defer conn.Close()
-				_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-				data, _ := io.ReadAll(conn)
+				data := readSent(conn)
 				if len(data) == 0 {
 					return
 				}

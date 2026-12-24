@@ -1007,7 +1007,7 @@ func (d *DB) SetFindingStatus(id int64, status string) (int64, error) {
 			return 0, err
 		}
 		if FindingStatusInvalidatesGoal(status) {
-			if err := reopenGoalsProvedByNodeTx(ctx, tx, nodeID.Int64); err != nil {
+			if err := reopenGoalsProvedByNodeTx(ctx, tx, nodeID.Int64, d.decoyTrafficChecker()); err != nil {
 				return 0, err
 			}
 		}
@@ -1146,7 +1146,7 @@ func (d *DB) PatchFinding(ctx context.Context, id int64, p FindingPatch) (from s
 			return nil
 		}
 		// Last, so the event snapshot and the lessons read the new values.
-		_, _, changed, ok, err := SetFindingStatusTx(ctx, tx, id, *p.Status)
+		_, _, changed, ok, err := setFindingStatusTx(ctx, tx, id, *p.Status, d.decoyTrafficChecker())
 		if err != nil {
 			return err
 		}

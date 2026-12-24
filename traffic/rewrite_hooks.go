@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Autumn-27/artex/internal/proxyguard"
 	"github.com/Autumn-27/artex/traffic/hookvm"
 	"github.com/Autumn-27/artex/traffic/rewrite"
 	"golang.org/x/net/http/httpguts"
@@ -386,7 +387,7 @@ func (s *HookSet) commitRequest(h *compiledHook, origReq rewrite.Request, origRe
 
 	// 1. Method
 	if vmReq.Method != origReq.Method {
-		if !httpguts.ValidHeaderFieldName(vmReq.Method) || strings.EqualFold(vmReq.Method, http.MethodConnect) {
+		if !httpguts.ValidHeaderFieldName(vmReq.Method) || strings.EqualFold(vmReq.Method, http.MethodConnect) || proxyguard.EchoMethod(vmReq.Method) {
 			return origReq, origResp, nil, "forbidden_method"
 		}
 		nextReq.Method = vmReq.Method
