@@ -146,7 +146,8 @@ export function LayoutControls({
         side={side}
         align="end"
         sideOffset={16}
-        className="max-h-[calc(100svh-1rem)] overflow-y-auto"
+        collisionPadding={8}
+        className="max-h-(--radix-popover-content-available-height) max-w-(--radix-popover-content-available-width) overflow-y-auto"
         aria-labelledby={`${id}-title`}
         aria-describedby={`${id}-description`}
       >
