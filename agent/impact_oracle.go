@@ -37,9 +37,10 @@ type impactVerdict struct {
 }
 
 var (
-	impactRedirectRe = regexp.MustCompile(` open redirect(?:ion)? | unvalidated (?:url )?redirect | url redirection to untrusted | cwe 601 `)
-	impactXSSRe      = regexp.MustCompile(` xss | cross site scripting | cwe 79 `)
-	impactAccessRe   = regexp.MustCompile(` idor | bola | bfla | insecure direct object | broken (?:object|function) level | cwe 639 `)
+	impactRedirectRe  = regexp.MustCompile(` open redirect(?:ion)? | unvalidated (?:url )?redirect | url redirection to untrusted | cwe 601 `)
+	impactXSSRe       = regexp.MustCompile(` xss | cross site scripting | cwe 79 `)
+	impactStoredXSSRe = regexp.MustCompile(` (?:stored|persistent) `)
+	impactAccessRe    = regexp.MustCompile(` idor | bola | bfla | insecure direct object | broken (?:object|function) level | cwe 639 `)
 
 	impactClientRedirectRe = regexp.MustCompile(`(?i)\blocation\b|http-equiv\s*=\s*["']?refresh|window\.open|\.navigate\b|<script`)
 	impactLoginPathRe      = regexp.MustCompile(`(?i)(?:^|/)(?:log[-_]?[io]n|sign[-_]?in|sso)(?:\.[a-z0-9]+)?(?:/|$)`)
@@ -78,11 +79,16 @@ func (t *ToolSet) checkFindingImpact(ctx context.Context, in db.RecordFindingInp
 // classes, a chain for example, is not checked.
 func impactJudge(in db.RecordFindingInput) func([]citedExchange) impactVerdict {
 	claim := " " + strings.ReplaceAll(normalizeFingerprintToken(in.VulnClass+" "+in.Name), "_", " ") + " "
+	storedXSS := impactStoredXSSRe.MatchString(claim)
 	var found []func([]citedExchange) impactVerdict
 	for _, c := range []struct {
 		re    *regexp.Regexp
 		judge func([]citedExchange) impactVerdict
-	}{{impactRedirectRe, judgeRedirect}, {impactXSSRe, judgeXSS}, {impactAccessRe, judgeAccess}} {
+	}{
+		{impactRedirectRe, judgeRedirect},
+		{impactXSSRe, func(cited []citedExchange) impactVerdict { return judgeXSS(cited, storedXSS) }},
+		{impactAccessRe, judgeAccess},
+	} {
 		if c.re.MatchString(claim) {
 			found = append(found, c.judge)
 		}
@@ -187,7 +193,7 @@ func judgeRedirect(cited []citedExchange) impactVerdict {
 	return impactVerdict{refuse: "an open redirect is claimed, but no cited exchange answers with a redirect to another host: " + impactStatuses(proofs) + "."}
 }
 
-func judgeXSS(cited []citedExchange) impactVerdict {
+func judgeXSS(cited []citedExchange, stored bool) impactVerdict {
 	rendered, followed := false, false
 	proofs := impactProofs(cited)
 	for _, x := range proofs {
@@ -206,6 +212,8 @@ func judgeXSS(cited []citedExchange) impactVerdict {
 		return impactVerdict{doubt: "cross-site scripting is claimed, and only a baseline exchange is cited."}
 	case followed:
 		return impactVerdict{doubt: "the only cited page with a body is a redirect, which a browser follows without rendering it."}
+	case stored:
+		return impactVerdict{doubt: "stored cross-site scripting is claimed, and every cited answer has an empty body; the page that renders the payload is not cited."}
 	}
 	return impactVerdict{refuse: "cross-site scripting is claimed, but every cited answer has an empty body, so no page could run the payload: " + impactStatuses(proofs) + "."}
 }
@@ -215,16 +223,20 @@ func judgeAccess(cited []citedExchange) impactVerdict {
 	if len(proofs) == 0 {
 		return impactVerdict{doubt: "missing access control is claimed, and only a baseline exchange is cited." + impactHowPair}
 	}
+	denied := make([]bool, len(cited))
 	refused := true
-	for _, x := range proofs {
-		refused = refused && x.denied()
+	for i, x := range cited {
+		if isProof[i] {
+			denied[i] = x.deniedAgainst(cited)
+			refused = refused && denied[i]
+		}
 	}
 	if refused {
 		return impactVerdict{refuse: "missing access control is claimed, but the target refused every request cited as proof: " + impactStatuses(proofs) + "."}
 	}
 	for i, a := range cited {
 		for j, b := range cited[:i] {
-			if ((isProof[i] && !a.denied()) || (isProof[j] && !b.denied())) && differentialPair(a, b) {
+			if ((isProof[i] && !denied[i]) || (isProof[j] && !denied[j])) && differentialPair(a, b) {
 				return impactVerdict{}
 			}
 		}
@@ -232,14 +244,46 @@ func judgeAccess(cited []citedExchange) impactVerdict {
 	return impactVerdict{doubt: "the cited exchanges hold no pair to compare." + impactHowPair}
 }
 
-// denied reports an answer that gives nothing: 401, 403, or a redirect to a
-// login page.
-func (x citedExchange) denied() bool {
+// deniedAgainst reports an answer that denies access without disclosing a
+// non-denied counterpart's content on the same route: 401, 403, or a redirect
+// to a login page.
+func (x citedExchange) deniedAgainst(cited []citedExchange) bool {
 	if x.redirects() {
 		u, err := url.Parse(x.header("Location"))
 		return err == nil && impactLoginPathRe.MatchString(u.Path) && !impactLoginPathRe.MatchString(x.path())
 	}
-	return x.Answer.Status == 401 || x.Answer.Status == 403
+	if x.Answer.Status != 401 && x.Answer.Status != 403 {
+		return false
+	}
+	if x.empty() {
+		return true
+	}
+	for _, other := range cited {
+		if other.Answer.Status < 200 || other.Answer.Status >= 300 || other.empty() {
+			continue
+		}
+		if differentialPair(x, other) && disclosesSameContent(other, x) {
+			return false
+		}
+	}
+	return true
+}
+
+func disclosesSameContent(owner, got citedExchange) bool {
+	ownerBody := bytes.TrimSpace(owner.Answer.Body)
+	gotBody := bytes.TrimSpace(got.Answer.Body)
+	if len(ownerBody) == 0 || len(gotBody) == 0 {
+		return false
+	}
+	if bytes.Equal(ownerBody, gotBody) {
+		return true
+	}
+	if len(ownerBody) >= 16 && bytes.Contains(gotBody, ownerBody) {
+		return true
+	}
+	probe := got.Answer
+	probe.Status = 200
+	return traffic.CompareAccess(owner.Method, true, owner.Answer, owner.Answer, probe).Outcome == "same"
 }
 
 func (x citedExchange) path() string {

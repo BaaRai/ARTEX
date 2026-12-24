@@ -74,6 +74,9 @@ func TestImpactOracle(t *testing.T) {
 		{"redirect without a target", "xss", ok, []citedExchange{cite("proof", at, 302, "<svg>")}},
 		{"empty redirect", "Cross-Site Scripting", refuse, []citedExchange{cite("proof", at, 302, "", "Location", "/?q=<svg>")}},
 		{"no content", "CWE-79", refuse, []citedExchange{cite("proof", at, 204, "")}},
+		{"reflected xss empty submission", "Reflected XSS", refuse, []citedExchange{cite("proof", at, 204, "")}},
+		{"stored xss empty submission", "stored_xss", doubt, []citedExchange{cite("proof", at, 204, "")}},
+		{"persistent xss empty submission", "Persistent Cross-Site Scripting", doubt, []citedExchange{cite("proof", at, 204, "")}},
 		{"redirect with a body", "XSS", doubt, []citedExchange{cite("proof", at, 302, `<a href="<svg>">`, "Location", "/")}},
 		{"xss, only a baseline", "XSS", doubt, []citedExchange{cite("baseline", at, 200, "page")}},
 
@@ -88,6 +91,9 @@ func TestImpactOracle(t *testing.T) {
 		{"access, supporting fallback without proof", "IDOR", ok, []citedExchange{cite("baseline", at, 200, "a", "req:Cookie", "s=owner"), cite("supporting", at, 200, "a", "req:Cookie", "s=other")}},
 		{"access, denied proof on baseline route plus unrelated proof", "IDOR", doubt, []citedExchange{cite("baseline", at, 200, "a", "req:Cookie", "s=owner"), cite("proof", at, 403, "no", "req:Cookie", "s=other"), cite("proof", "https://app.test/other", 200, "ok")}},
 		{"all refused", "IDOR", refuse, []citedExchange{cite("baseline", at, 200, "a", "req:Cookie", "s=owner"), cite("proof", at, 403, "no", "req:Cookie", "s=other")}},
+		{"403 with error json still refused", "IDOR", refuse, []citedExchange{cite("baseline", at, 200, `{"id":1001,"invoice":"INV-1","customer":"alice"}`, "req:Cookie", "s=owner"), cite("proof", at, 403, `{"error":"forbidden"}`, "req:Cookie", "s=other")}},
+		{"403 disclosing owner json invoice", "IDOR", ok, []citedExchange{cite("baseline", at, 200, `{"id":1001,"invoice":"INV-1","customer":"alice","total":"88.10"}`, "req:Cookie", "s=owner"), cite("proof", at, 403, `{"error":"forbidden","id":1001,"invoice":"INV-1","customer":"alice","total":"88.10"}`, "req:Cookie", "s=other")}},
+		{"401 disclosing owner text invoice", "IDOR", ok, []citedExchange{cite("baseline", at, 200, "Invoice #1001 for Alice ($88.10)", "req:Cookie", "s=owner"), cite("proof", at, 401, "401 Unauthorized: Invoice #1001 for Alice ($88.10)", "req:Cookie", "s=other")}},
 		{"sent to the login", "Insecure Direct Object Reference", refuse, []citedExchange{cite("proof", at, 302, "", "Location", "/account/sign-in?next=/o")}},
 		{"sent to login.php", "IDOR", refuse, []citedExchange{cite("proof", at, 302, "", "Location", "/auth/login.php")}},
 		{"sent to sso", "IDOR", refuse, []citedExchange{cite("proof", at, 302, "", "Location", "/sso/start")}},
@@ -121,6 +127,9 @@ func TestImpactOracle(t *testing.T) {
 	// The name counts when the class says little.
 	if impactJudge(db.RecordFindingInput{VulnClass: "web", Name: "Reflected XSS in search"}) == nil {
 		t.Error("the class in the name was not read")
+	}
+	if v := impactJudge(db.RecordFindingInput{VulnClass: "CWE-79", Name: "Stored XSS in profile"})([]citedExchange{cite("proof", at, 204, "")}); v.refuse != "" || v.doubt == "" {
+		t.Errorf("stored XSS in name with 204 proof: %+v, want doubt", v)
 	}
 }
 
@@ -318,6 +327,7 @@ func TestSystemicFindingsAreOnePerHost(t *testing.T) {
 		in("Strict-Transport-Security not set on /api", "https://APP.test:443/api/v1/users answers without it"),
 		{VulnClass: "CWE-319", Name: "HSTS header missing", Summary: "https://app.test/", AssetIDs: []int64{4}},
 		{VulnClass: "CWE-693", Name: "Missing HSTS header", Summary: strings.Repeat("https://app.test/p ", 9)},
+		{VulnClass: "CWE-693/CWE-319", Name: "Missing HSTS header", Summary: "https://app.test/p"},
 	} {
 		if got := FindingFingerprint(same); first == "" || got != first {
 			t.Errorf("%q is another finding than the first", same.Name)
@@ -349,6 +359,7 @@ func TestSystemicFindingsAreOnePerHost(t *testing.T) {
 	for _, explicit := range []db.RecordFindingInput{
 		{VulnClass: "stored_xss", Name: "Missing CSP permits arbitrary JavaScript", Summary: "https://app.test/search"},
 		{VulnClass: "CWE-79", Name: "Missing CSP header", Summary: "https://app.test/search"},
+		{VulnClass: "CWE-693/CWE-79", Name: "Missing CSP header", Summary: "https://app.test/search"},
 		{VulnClass: "sqli", Name: "Missing HSTS header", Summary: "https://app.test/search"},
 		{VulnClass: "idor", Name: "Missing HSTS header", Summary: "https://app.test/search"},
 		{VulnClass: "open_redirect", Name: "Missing HSTS header", Summary: "https://app.test/search"},
@@ -712,6 +723,37 @@ func TestWireToolsLoginGuardCoverageAndConcurrency(t *testing.T) {
 			if strings.Contains(h, aliceAuth) {
 				t.Fatalf("held alternate identity alice reached target: %v", seenAuth)
 			}
+		}
+	})
+
+	// 6. Absolute-form raw_wire request with query credentials observes 401s
+	// consistently with admission, holding the 3rd sequential login.
+	t.Run("raw_wire_absolute_form_observes_refusals", func(t *testing.T) {
+		ctx, ts, _ := newEnv(t)
+		before := hits.Load()
+		host := strings.TrimPrefix(srv.URL, "http://")
+		rawReq, _ := json.Marshal(map[string]string{
+			"url":      srv.URL + "/",
+			"raw_wire": fmt.Sprintf("GET %s/login?user=alice&password=guess HTTP/1.1\r\nHost: %s\r\n\r\n", srv.URL, host),
+		})
+		for i := range 2 {
+			res, err := ts.rawHTTPTool().Call(ctx, rawReq, &actool.ToolContext{})
+			if err != nil {
+				t.Fatalf("attempt %d: %v", i, err)
+			}
+			if res.IsError {
+				t.Fatalf("attempt %d unexpectedly failed: %s", i, res.Flatten())
+			}
+		}
+		if got := hits.Load() - before; got != 2 {
+			t.Fatalf("first two absolute-form logins sent %d requests, want 2", got)
+		}
+		res3, err := ts.rawHTTPTool().Call(ctx, rawReq, &actool.ToolContext{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !res3.IsError || !strings.Contains(res3.Flatten(), "refused 2 times in a row") || hits.Load()-before != 2 {
+			t.Fatalf("3rd absolute-form raw_wire login was not held: hits=%d res=%s", hits.Load()-before, res3.Flatten())
 		}
 	})
 }

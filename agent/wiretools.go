@@ -560,7 +560,7 @@ func recordWireExchange(ctx context.Context, req wire.RawHTTPRequest, res wire.R
 		TaskID:       wireTaskID(ctx),
 		IntentID:     RunInfoFrom(ctx).IntentID,
 		Method:       method,
-		URL:          recordingWireURL(req, head),
+		URL:          wireLoginURL(req, head),
 		Status:       res.StatusCode,
 		RequestHead:  append([]byte(nil), head...),
 		RequestBody:  append([]byte(nil), body...),

@@ -132,22 +132,31 @@ func (g *loginGuard) task(taskID string) *loginTask {
 	return t
 }
 
+func (t *loginTask) hasPending() bool {
+	for _, acc := range t.accounts {
+		if len(acc.pending) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func (g *loginGuard) dropOldestTask() {
 	if len(g.tasks) < loginMaxTasks {
 		return
 	}
 	oldest := ""
 	for id, t := range g.tasks {
+		if t.hasPending() {
+			continue
+		}
 		if oldest == "" || t.used.Before(g.tasks[oldest].used) {
 			oldest = id
 		}
 	}
-	if t := g.tasks[oldest]; t != nil {
-		for _, acc := range t.accounts {
-			acc.wake()
-		}
+	if oldest != "" {
+		delete(g.tasks, oldest)
 	}
-	delete(g.tasks, oldest)
 }
 
 // update takes over the stored accounts. Another password of the operator clears
@@ -346,7 +355,9 @@ func (acc *loginAccount) accepted(a *loginAttempt) bool {
 // judge says what becomes of n more logins. A password this host accepted last
 // time cannot lock the account and always passes.
 func (acc *loginAccount) judge(a *loginAttempt, n int, now time.Time) loginVerdict {
-	maps.DeleteFunc(acc.pending, func(_ *loginAttempt, sent time.Time) bool { return now.Sub(sent) >= loginPendingMax })
+	maps.DeleteFunc(acc.pending, func(_ *loginAttempt, sent time.Time) bool {
+		return !sent.IsZero() && now.Sub(sent) >= loginPendingMax
+	})
 	if acc.accepted(a) {
 		return loginSend
 	}
@@ -488,27 +499,19 @@ func (t *Traffic) CheckWireLogins(reqs []WireExchange, times int) (func(), error
 	if g == nil || len(reqs) == 0 || times <= 0 {
 		return noop, nil
 	}
+	attempts := make([]*loginAttempt, 0, len(reqs))
+	for _, w := range reqs {
+		if a := g.wireAttempt(w); a != nil {
+			attempts = append(attempts, a)
+		}
+	}
+	if len(attempts) == 0 {
+		return noop, nil
+	}
 	type group struct {
+		acc   *loginAccount
 		first *loginAttempt
 		n     int
-	}
-	groups := map[string]*group{}
-	for _, w := range reqs {
-		a := g.wireAttempt(w)
-		if a == nil {
-			continue
-		}
-		key := a.site + "\x00" + a.name
-		if groups[key] == nil {
-			groups[key] = &group{first: a}
-		}
-		if x := groups[key]; x.first.secret != a.secret || x.first.host != a.host {
-			x.first.secret = loginSecret{} // several passwords or hosts: none counts as accepted
-		}
-		groups[key].n += times
-	}
-	if len(groups) == 0 {
-		return noop, nil
 	}
 	type reservation struct {
 		acc      *loginAccount
@@ -517,28 +520,41 @@ func (t *Traffic) CheckWireLogins(reqs []WireExchange, times int) (func(), error
 	var reserved []reservation
 	g.mu.Lock()
 	now := g.now()
-	for _, x := range groups {
-		acc := g.account(x.first)
-		if acc == nil {
+	groups := map[string]*group{}
+	order := make([]string, 0, len(attempts))
+	for _, a := range attempts {
+		acc := g.account(a)
+		if acc == nil || acc.accepted(a) {
 			continue
 		}
-		verdict := acc.judge(x.first, x.n, now)
-		if why := g.refusal(x.first, acc, x.n, verdict); why != "" {
+		key := a.site + "\x00" + a.name
+		gr := groups[key]
+		if gr == nil {
+			gr = &group{acc: acc, first: a}
+			groups[key] = gr
+			order = append(order, key)
+		}
+		gr.n += times
+	}
+	for _, key := range order {
+		gr := groups[key]
+		verdict := gr.acc.judge(gr.first, gr.n, now)
+		if why := g.refusal(gr.first, gr.acc, gr.n, verdict); why != "" {
 			g.mu.Unlock()
 			return nil, fmt.Errorf("%s", why)
 		}
-		if !acc.accepted(x.first) {
-			slots := make([]*loginAttempt, x.n)
-			for i := range slots {
-				slot := *x.first
-				slots[i] = &slot
-			}
-			reserved = append(reserved, reservation{acc: acc, attempts: slots})
+		slots := make([]*loginAttempt, gr.n)
+		for i := range slots {
+			slot := *gr.first
+			slots[i] = &slot
 		}
+		reserved = append(reserved, reservation{acc: gr.acc, attempts: slots})
 	}
 	for _, r := range reserved {
 		for _, slot := range r.attempts {
-			r.acc.pending[slot] = now
+			// Zero timestamp marks a wire reservation: held until release()
+			// rather than expiring at loginPendingMax while a long call runs.
+			r.acc.pending[slot] = time.Time{}
 		}
 	}
 	g.mu.Unlock()

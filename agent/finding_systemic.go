@@ -38,7 +38,7 @@ var (
 	// Explicit vulnerability classes that must never collapse into a systemic
 	// configuration finding even when the finding name mentions a missing header.
 	systemicOtherClassRe = regexp.MustCompile(` (?:sqli|nosqli|cmdi|ssti|xxe|ssrf|xsrf|idor|bola|bfla|lfi|rfi|crlf|redos|dos|ddos|toctou|desync|privesc|bruteforce|(?:open|unvalidated|url) redirect(?:ion)?|(?:path|directory) traversal|file (?:read|write|upload|inclusion)|unrestricted (?:file )?upload|broken (?:access|auth|object|function)|access control|privilege escalation|missing auth(?:entication|orization)|deserializ[a-z]*|prototype pollution|cache poison[a-z]*|race condition|(?:buffer|heap) overflow|use after free|format string|memory corruption|(?:account|user) enumeration) `)
-	systemicCWERe        = regexp.MustCompile(` cwe (\d+) `)
+	systemicCWERe        = regexp.MustCompile(`\bcwe (\d+)\b`)
 )
 
 var systemicCWEs = map[string]bool{

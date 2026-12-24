@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -447,8 +448,13 @@ func TestCheckWireLogins(t *testing.T) {
 	if why := check(40, alice); why != "" {
 		t.Fatalf("a race with the accepted password: %s", why)
 	}
-	if check(1, alice, login("a.test", "alice", "y"), login("a.test", "alice", "z")) == "" {
-		t.Fatal("guesses next to the accepted password were let through")
+	// An accepted password does not consume failure-budget capacity for
+	// unverified probes in the same batch (e.g., WAF baseline + 2 probes).
+	if why := check(1, alice, login("a.test", "alice", "y"), login("a.test", "alice", "z")); why != "" {
+		t.Fatalf("accepted password plus two unverified probes was held: %s", why)
+	}
+	if check(1, alice, login("a.test", "alice", "y"), login("a.test", "alice", "z"), login("a.test", "alice", "w")) == "" {
+		t.Fatal("three unverified guesses next to the accepted password were let through")
 	}
 	record(login("a.test", "alice", "y"), "403 Forbidden")
 	record(login("a.test", "alice", "y"), "403 Forbidden")
@@ -539,6 +545,82 @@ func TestCheckWireLoginsReservesCapacity(t *testing.T) {
 		t.Fatalf("bob reservation leaked after failed multi-account batch: %v", err)
 	}
 	relBob()
+
+	// Wire reservations stay active past loginPendingMax until release() runs
+	// (e.g., for long-timeout RawHTTP calls).
+	wBob := bob
+	wBob.ResponseHead = []byte("HTTP/1.1 401 Unauthorized\r\n\r\n")
+	if _, err := tr.RecordWireExchange(wBob); err != nil {
+		t.Fatal(err)
+	}
+	relLong, err := tr.CheckWireLogins([]WireExchange{bob}, 1)
+	if err != nil {
+		t.Fatalf("long wire reservation: %v", err)
+	}
+	s.pass(2 * loginPendingMax)
+	if relExtra, err := tr.CheckWireLogins([]WireExchange{bob}, 1); err == nil {
+		relExtra()
+		t.Fatal("long wire reservation expired before release()")
+	}
+	relLong()
+	relAfter, err := tr.CheckWireLogins([]WireExchange{bob}, 1)
+	if err != nil {
+		t.Fatalf("wire reservation did not free on release(): %v", err)
+	}
+	relAfter()
+}
+
+func TestLoginGuardEvictionPreservesPendingTasks(t *testing.T) {
+	s := guardLogins(&Traffic{})
+	for range 2 {
+		if why := s.g.admit(t.Context(), s.read(t, "https://a.test/login", formType, "user=alice&password=x")); why != "" {
+			t.Fatal(why)
+		}
+	}
+	queued := make(chan string, 1)
+	go func() {
+		queued <- s.g.admit(t.Context(), s.read(t, "https://a.test/login", formType, "user=alice&password=y"))
+	}()
+	select {
+	case why := <-queued:
+		t.Fatalf("third login did not queue: %q", why)
+	case <-time.After(40 * time.Millisecond):
+	}
+
+	// Fill the task table to loginMaxTasks with newer idle tasks, making task 42
+	// the oldest entry, then trigger eviction.
+	s.g.mu.Lock()
+	for i := 1; len(s.g.tasks) < loginMaxTasks; i++ {
+		id := strconv.Itoa(1000 + i)
+		s.g.tasks[id] = &loginTask{
+			read:     s.at.Add(time.Duration(i) * time.Second),
+			used:     s.at.Add(time.Duration(i) * time.Second),
+			names:    map[string][]loginSecret{},
+			accounts: map[string]*loginAccount{},
+		}
+	}
+	s.g.dropOldestTask()
+	_, kept := s.g.tasks["42"]
+	s.g.mu.Unlock()
+	if !kept {
+		t.Fatal("task with pending logins was evicted")
+	}
+	select {
+	case why := <-queued:
+		t.Fatalf("queued login was released by task eviction: %q", why)
+	case <-time.After(40 * time.Millisecond):
+	}
+	// Clean up by completing pending logins via password refresh.
+	s.store(TaskLogin{Username: "alice", Password: "New-2", Predefined: true})
+	_ = s.g.task("42")
+	select {
+	case why := <-queued:
+		if why != "" {
+			t.Fatalf("cleanup refresh failed: %q", why)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("queued login did not finish during cleanup")
+	}
 }
 
 func TestLoginGuardPasswordRefreshWakesQueuedLogins(t *testing.T) {
