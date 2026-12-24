@@ -247,10 +247,16 @@ func TestTimedOutTaskRevivalResetsClockAndSettlingAcrossFIFO(t *testing.T) {
 	}
 
 	s := newAdmissionTestServer(m, nil)
+	// Keep the coordinator alive through promotion. Model an already-started
+	// task so Run does not launch real planner or worker loops.
+	s.ctx = t.Context()
+	s.engine.started.Store(task.ID, true)
+	defer s.engine.StopTask(task.ID)
 	s.engine.settling.Store(task.ID, true)
 	s.engine.deadline.Store(task.ID, oldClock.DeadlineAt)
 	s.engine.stamped.Store(task.ID, true)
-	s.engine.coordStarted.Store(task.ID, true)
+	oldOwner := new(int)
+	s.engine.coordStarted.Store(task.ID, oldOwner)
 
 	if _, err := s.admitTask(task, "resume"); err == nil {
 		t.Fatal("terminal task was admitted while its settlement was still active")
@@ -283,8 +289,7 @@ func TestTimedOutTaskRevivalResetsClockAndSettlingAcrossFIFO(t *testing.T) {
 		t.Fatalf("persisted timeout revival clock/config mismatch: %+v", stored)
 	}
 
-	// Release the only slot and promote the revived task. The test server uses a
-	// cancelled root context so no real Agent call races these state assertions.
+	// Release the only slot and promote the revived task.
 	s.engine.Pause(holder.ID, agent.AbortPausedByUser)
 	if err := m.ApplyTaskPause(holder.ID); err != nil {
 		t.Fatal(err)
@@ -298,7 +303,7 @@ func TestTimedOutTaskRevivalResetsClockAndSettlingAcrossFIFO(t *testing.T) {
 	if execCtx := s.engine.execContextFor(context.Background(), task.ID); execCtx.Err() != nil {
 		t.Fatalf("revived task did not receive a live execution context: %v", context.Cause(execCtx))
 	}
-	if _, ok := s.engine.coordStarted.Load(task.ID); !ok {
+	if owner, ok := s.engine.coordStarted.Load(task.ID); !ok || owner == oldOwner {
 		t.Fatal("revived timeout task did not start a fresh deadline coordinator")
 	}
 }
