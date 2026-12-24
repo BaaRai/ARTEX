@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Print the body of the CHANGELOG section "## [<version>]": the lines after that
 # heading up to (not including) the next "## [" heading, with leading and
-# trailing blank lines removed. The version is matched literally (no leading v).
+# trailing blank lines removed. Ignore headings inside fenced examples.
+# The version is matched literally (no leading v).
 # Exit 1 with nothing on stdout when the section is missing or empty.
 #
 # Usage: scripts/extract-changelog-section.sh <version> [changelog]   (default CHANGELOG.md)
@@ -15,8 +16,21 @@ version=$1
 changelog=${2:-CHANGELOG.md}
 
 awk -v head="## [$version]" '
-  { sub(/\r$/, "") } # tolerate a CRLF checkout
-  index($0, "## [") == 1 {
+  {
+    sub(/$/, "") # tolerate a CRLF checkout
+    line = $0
+    sub(/^ ? ? ?/, "", line)
+    if (match(line, /^(```+|~~~+)/)) {
+      marker = substr(line, 1, RLENGTH)
+      info = substr(line, RLENGTH + 1)
+      if (fence == "") {
+        if (substr(marker, 1, 1) == "~" || info !~ /`/) fence = marker
+      } else if (index(marker, fence) == 1 && info ~ /^[ \t]*$/) {
+        fence = ""
+      }
+    }
+  }
+  fence == "" && index($0, "## [") == 1 {
     if (found) exit
     rest = substr($0, length(head) + 1)
     if (substr($0, 1, length(head)) == head && (rest == "" || rest ~ /^[ \t]/)) { found = 1; next }
