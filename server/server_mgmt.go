@@ -1718,7 +1718,7 @@ func skillNameFromFrontmatter(md []byte) string {
 	inFM := false
 	var block []string
 	for _, ln := range lines {
-		if strings.TrimSpace(ln) == "---" {
+		if strings.TrimRight(ln, " \t\r") == "---" { // indented, it is part of a value
 			if !inFM {
 				inFM = true
 				continue

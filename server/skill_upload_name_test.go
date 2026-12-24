@@ -29,7 +29,8 @@ func TestSkillNameFromFrontmatterFallback(t *testing.T) {
 		{"---\r\nname: 'web-recon'\r\ndescription: x\r\n---\r\n", "web-recon"},
 		{"---\nmetadata:\n  name: Jane Doe\n---\n", ""},
 		{"# no frontmatter\n", ""},
-		{"---\nname: ' web-recon '\n---\n", " web-recon "}, // refused later, as the loader keeps the spaces
+		{"---\nname: |-\n  web-recon\n  ---\n---\n", "web-recon\n---"}, // refused later too
+		{"---\nname: ' web-recon '\n---\n", " web-recon "},             // refused later, as the loader keeps the spaces
 	}
 	for _, c := range cases {
 		if got := skillNameFromFrontmatter([]byte(c.md)); got != c.want {
