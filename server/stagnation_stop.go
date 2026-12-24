@@ -54,9 +54,9 @@ func (s *Server) checkStagnationStop(now time.Time) {
 			continue
 		}
 		policy := db.NormalizeStagnationPolicy(db.StagnationPolicy{
-			Enabled:        task.StagnationStop,
-			QuietMinutes:   task.StagnationQuietMinutes,
-			MaxInputTokens: task.StagnationMaxInputTokens,
+			Enabled:        lifecycle.StagnationStop,
+			QuietMinutes:   lifecycle.StagnationQuietMinutes,
+			MaxInputTokens: lifecycle.StagnationMaxInputTokens,
 		})
 		if !policy.Enabled {
 			continue
@@ -131,10 +131,11 @@ func (s *Server) updateTaskStagnationStopPolicy(w http.ResponseWriter, r *http.R
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	lifecycle := t.lifecycleSnapshot()
 	policy := db.StagnationPolicy{
 		Enabled:        request.Enabled != nil && *request.Enabled,
-		QuietMinutes:   t.StagnationQuietMinutes,
-		MaxInputTokens: t.StagnationMaxInputTokens,
+		QuietMinutes:   lifecycle.StagnationQuietMinutes,
+		MaxInputTokens: lifecycle.StagnationMaxInputTokens,
 	}
 	if request.QuietMinutes != nil {
 		policy.QuietMinutes = *request.QuietMinutes

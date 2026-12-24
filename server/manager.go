@@ -168,6 +168,13 @@ type taskLifecycleState struct {
 	// creation, so this only ever changes while the status is 'draft'.
 	Description string
 	Goal        string
+	// The stagnation brake (#2055) is part of the lifecycle state because the
+	// watcher reads it from its own goroutine while an operator can change it
+	// over HTTP. The lifecycle lock is what makes that read safe; reading the
+	// Task fields directly is a data race against SetStagnationPolicy.
+	StagnationStop           bool
+	StagnationQuietMinutes   int
+	StagnationMaxInputTokens int64
 }
 
 // installMirroredStopCleanup records a pending mirrored-stop cleanup and
@@ -216,23 +223,26 @@ func (t *Task) lifecycleSnapshot() taskLifecycleState {
 
 func (t *Task) lifecycleSnapshotLocked() taskLifecycleState {
 	return taskLifecycleState{
-		Name:           t.Name,
-		PinnedAt:       t.PinnedAt,
-		Status:         t.Status,
-		Paused:         t.Paused,
-		Queued:         t.Queued,
-		QueuedAt:       t.QueuedAt,
-		QueueMode:      t.QueueMode,
-		CompletedAt:    t.CompletedAt,
-		FirstRunAt:     t.FirstRunAt,
-		DeadlineAt:     t.DeadlineAt,
-		TimeoutSeconds: t.TimeoutSeconds,
-		SourceTaskIDs:  append([]int64(nil), t.SourceTaskIDs...),
-		CompanyIDs:     append([]int64(nil), t.CompanyIDs...),
-		CategoryID:     cloneInt64Ptr(t.CategoryID),
-		CategoryName:   t.CategoryName,
-		Description:    t.Description,
-		Goal:           t.Goal,
+		Name:                     t.Name,
+		PinnedAt:                 t.PinnedAt,
+		Status:                   t.Status,
+		Paused:                   t.Paused,
+		Queued:                   t.Queued,
+		QueuedAt:                 t.QueuedAt,
+		QueueMode:                t.QueueMode,
+		CompletedAt:              t.CompletedAt,
+		FirstRunAt:               t.FirstRunAt,
+		DeadlineAt:               t.DeadlineAt,
+		TimeoutSeconds:           t.TimeoutSeconds,
+		SourceTaskIDs:            append([]int64(nil), t.SourceTaskIDs...),
+		CompanyIDs:               append([]int64(nil), t.CompanyIDs...),
+		CategoryID:               cloneInt64Ptr(t.CategoryID),
+		CategoryName:             t.CategoryName,
+		Description:              t.Description,
+		Goal:                     t.Goal,
+		StagnationStop:           t.StagnationStop,
+		StagnationQuietMinutes:   t.StagnationQuietMinutes,
+		StagnationMaxInputTokens: t.StagnationMaxInputTokens,
 	}
 }
 
@@ -260,6 +270,9 @@ func (t *Task) updateLifecycle(update func(*taskLifecycleState)) {
 	t.CategoryName = state.CategoryName
 	t.Description = state.Description
 	t.Goal = state.Goal
+	t.StagnationStop = state.StagnationStop
+	t.StagnationQuietMinutes = state.StagnationQuietMinutes
+	t.StagnationMaxInputTokens = state.StagnationMaxInputTokens
 	t.lifecycleGen.Add(1)
 	t.lifecycleMu.Unlock()
 }
@@ -3201,8 +3214,12 @@ func (m *Manager) SetStagnationPolicy(taskID string, policy pgdb.StagnationPolic
 	if task == nil {
 		return nil, nil
 	}
-	task.StagnationStop = updated.StagnationStop
-	task.StagnationQuietMinutes = updated.StagnationQuietMinutes
-	task.StagnationMaxInputTokens = updated.StagnationMaxInputTokens
+	// Mirror through the lifecycle lock: the watcher reads these fields from its
+	// own goroutine, and a bare assignment here would race it.
+	task.updateLifecycle(func(state *taskLifecycleState) {
+		state.StagnationStop = updated.StagnationStop
+		state.StagnationQuietMinutes = updated.StagnationQuietMinutes
+		state.StagnationMaxInputTokens = updated.StagnationMaxInputTokens
+	})
 	return task, nil
 }
