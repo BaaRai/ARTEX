@@ -66,22 +66,37 @@ func cutCallOf(input []byte) *cutCall {
 type cutCallProvider struct{ inner llm.Provider }
 
 // Stream holds the arguments of a call back until they end. Norma reads them only
-// then, so nothing is delayed.
+// then, so nothing is delayed. Usage-only SEMessageStart events (such as the
+// synthetic usage delta emitted by streamTaskLLM right before SEMessageDelta) are
+// held until the open call closes so a trailing max_tokens still sees open==true.
 func (p cutCallProvider) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
 	return func(yield func(llm.StreamEvent, error) bool) {
 		var args bytes.Buffer
+		var held []llm.StreamEvent
 		open := false
 		end := func(cause string) bool { // false = the consumer stopped
 			if !open {
 				return true
 			}
 			raw := bytes.Clone(args.Bytes())
+			toReplay := held
 			open = false
 			args.Reset()
+			held = nil
 			if cause != "" {
 				raw = markCutCall(raw, cause)
+			} else if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 && !json.Valid(trimmed) {
+				raw = markCutCall(raw, cutByStream)
 			}
-			return len(raw) == 0 || yield(llm.StreamEvent{Type: llm.SEToolInputJSON, Text: string(raw)}, nil)
+			if len(raw) > 0 && !yield(llm.StreamEvent{Type: llm.SEToolInputJSON, Text: string(raw)}, nil) {
+				return false
+			}
+			for _, h := range toReplay {
+				if !yield(h, nil) {
+					return false
+				}
+			}
+			return true
 		}
 		for ev, err := range p.inner.Stream(ctx, req) {
 			cause := ""
@@ -91,10 +106,17 @@ func (p cutCallProvider) Stream(ctx context.Context, req llm.CompletionRequest) 
 			case ev.Type == llm.SEToolInputJSON && open:
 				args.WriteString(ev.Text)
 				continue
-			case ev.Type == llm.SEToolUseSignature:
+			case ev.Type == llm.SEToolUseSignature && open:
+				if len(held) > 0 {
+					held = append(held, ev)
+					continue
+				}
 				if !yield(ev, nil) {
 					return
 				}
+				continue
+			case open && ev.Type == llm.SEMessageStart && ev.StopReason == "":
+				held = append(held, ev)
 				continue
 			case ev.StopReason == "max_tokens":
 				cause = cutByLimit
@@ -106,15 +128,36 @@ func (p cutCallProvider) Stream(ctx context.Context, req llm.CompletionRequest) 
 				open = true
 			}
 		}
-		end("")
+		end(cutByStream)
 	}
 }
 
 func (p cutCallProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 	msg, stop, usage, err := p.inner.Complete(ctx, req)
-	if last := len(msg.Content) - 1; err == nil && stop == "max_tokens" && last >= 0 && msg.Content[last].Type == llm.BlockToolUse {
-		msg.Content = slices.Clone(msg.Content)
-		msg.Content[last].Input = markCutCall(msg.Content[last].Input, cutByLimit)
+	if err != nil {
+		return msg, stop, usage, err
+	}
+	var cloned bool
+	last := len(msg.Content) - 1
+	for i := range msg.Content {
+		if msg.Content[i].Type != llm.BlockToolUse {
+			continue
+		}
+		var marked []byte
+		if stop == "max_tokens" && i == last {
+			marked = markCutCall(msg.Content[i].Input, cutByLimit)
+		} else if trimmed := bytes.TrimSpace(msg.Content[i].Input); len(trimmed) > 0 && !json.Valid(trimmed) {
+			marked = markCutCall(msg.Content[i].Input, cutByStream)
+		} else {
+			continue
+		}
+		if !bytes.Equal(marked, msg.Content[i].Input) {
+			if !cloned {
+				msg.Content = slices.Clone(msg.Content)
+				cloned = true
+			}
+			msg.Content[i].Input = marked
+		}
 	}
 	return msg, stop, usage, err
 }

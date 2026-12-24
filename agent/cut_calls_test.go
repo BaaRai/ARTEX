@@ -270,3 +270,135 @@ func TestCutCallProviderKeepsTheEventOrder(t *testing.T) {
 		}
 	}
 }
+
+// Usage-only SEMessageStart events (emitted by streamTaskLLM right before
+// SEMessageDelta) must not close the open call before max_tokens arrives, and any
+// signature arriving after a held usage event must stay behind it.
+func TestCutCallProviderHoldsUsageBeforeMaxTokensAndPreservesOrder(t *testing.T) {
+	usage := llm.Usage{InputTokens: 10, OutputTokens: 5}
+	for name, tc := range map[string]struct {
+		events  []llm.StreamEvent
+		ran     []string
+		wantCut bool
+	}{
+		"cut after usage event": {
+			events: []llm.StreamEvent{
+				{Type: llm.SEToolUseStart, ToolID: "c1", ToolName: "note"},
+				{Type: llm.SEToolInputJSON, Text: `{"text":"par`},
+				{Type: llm.SEMessageStart, Usage: usage},
+				{Type: llm.SEMessageDelta, StopReason: "max_tokens"},
+				{Type: llm.SEMessageStop},
+			},
+			wantCut: true,
+		},
+		"complete at limit after usage event": {
+			events: []llm.StreamEvent{
+				{Type: llm.SEToolUseStart, ToolID: "c1", ToolName: "note"},
+				{Type: llm.SEToolInputJSON, Text: `{"text":"one"}`},
+				{Type: llm.SEMessageStart, Usage: usage},
+				{Type: llm.SEMessageDelta, StopReason: "max_tokens"},
+				{Type: llm.SEMessageStop},
+			},
+			ran: []string{`{"text":"one"}`},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var ran []string
+			var mu sync.Mutex
+			p := &turnsProvider{turns: [][]llm.StreamEvent{tc.events}}
+			s := newSession(agentcore.Options{Provider: p, Tools: []actool.CoreTool{noteTool(&ran, &mu)}, MaxTurns: 5})
+			defer s.Close()
+			if _, _, err := captureRunSession(t.Context(), s, "go", nil); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(ran, tc.ran) {
+				t.Fatalf("ran=%q, want %q", ran, tc.ran)
+			}
+			if len(p.reqs) != 2 {
+				t.Fatalf("%d model calls, want 2", len(p.reqs))
+			}
+			var gotRefusal string
+			for _, m := range p.reqs[1].Messages {
+				for _, b := range m.Content {
+					if b.Type == llm.BlockToolResult && b.IsError {
+						gotRefusal = blocksText(b.Content)
+					}
+				}
+			}
+			if tc.wantCut {
+				if !strings.Contains(gotRefusal, "output token limit") || !strings.Contains(gotRefusal, "smaller parts") {
+					t.Errorf("refusal=%q, want output token limit cause", gotRefusal)
+				}
+			} else if gotRefusal != "" {
+				t.Errorf("unexpected refusal=%q", gotRefusal)
+			}
+		})
+	}
+
+	// Verify exact replay order when a signature arrives behind a held usage event.
+	p := &turnsProvider{turns: [][]llm.StreamEvent{{
+		{Type: llm.SEToolUseStart, ToolID: "a"},
+		{Type: llm.SEToolInputJSON, Text: `{"k":1}`},
+		{Type: llm.SEMessageStart, Usage: usage},
+		{Type: llm.SEToolUseSignature, Text: "sig"},
+		{Type: llm.SEMessageDelta, StopReason: "tool_use"},
+		{Type: llm.SEMessageStop},
+	}}}
+	var got []string
+	for ev, err := range (cutCallProvider{p}).Stream(t.Context(), llm.CompletionRequest{}) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, string(ev.Type)+" "+ev.Text+ev.ToolID+ev.StopReason)
+	}
+	want := []string{
+		"tool_use_start a",
+		`tool_input_delta {"k":1}`,
+		"message_start ",
+		"tool_use_signature sig",
+		"message_delta tool_use",
+		"message_stop ",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+}
+
+// A stream that ends silently (no error, no message_delta) with incomplete or
+// missing arguments must still refuse the call rather than running with "{}".
+func TestSilentEOFWithIncompleteArgsIsRefused(t *testing.T) {
+	for name, first := range map[string][]llm.StreamEvent{
+		"partial json silent eof": callEvents("c1", "note", `{"text":"par`),
+		"no json silent eof":      callEvents("c1", "note"),
+		"mid-stream invalid json": slices.Concat(callEvents("c1", "note", `{"text":"par`), callEvents("c2", "note", `{"text":"ok"}`), []llm.StreamEvent{{Type: llm.SEMessageDelta, StopReason: "tool_use"}, {Type: llm.SEMessageStop}}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			var ran []string
+			var mu sync.Mutex
+			p := &turnsProvider{turns: [][]llm.StreamEvent{first}}
+			s := newSession(agentcore.Options{Provider: p, Tools: []actool.CoreTool{noteTool(&ran, &mu)}, MaxTurns: 5})
+			defer s.Close()
+			if _, _, err := captureRunSession(t.Context(), s, "go", nil); err != nil {
+				t.Fatal(err)
+			}
+			var wantRan []string
+			if name == "mid-stream invalid json" {
+				wantRan = []string{`{"text":"ok"}`}
+			}
+			if !slices.Equal(ran, wantRan) {
+				t.Fatalf("ran=%q, want %q", ran, wantRan)
+			}
+			var gotErr string
+			for _, m := range p.reqs[1].Messages {
+				for _, b := range m.Content {
+					if b.Type == llm.BlockToolResult && b.ToolUseID == "c1" && b.IsError {
+						gotErr = blocksText(b.Content)
+					}
+				}
+			}
+			if !strings.Contains(gotErr, "this call was not run.") || !strings.Contains(gotErr, "interrupted") {
+				t.Errorf("c1 result=%q, want interrupted refusal", gotErr)
+			}
+		})
+	}
+}
