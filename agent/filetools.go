@@ -57,6 +57,40 @@ func defaultTools(base string) []actool.CoreTool {
 	return out
 }
 
+// confinedGrepDescription is the model-facing Grep description shared by the
+// planners and workers. The SDK describes ripgrep; the confined tool instead
+// searches only inside the run's working directory.
+const confinedGrepDescription = `Search files inside the current working directory. Use a relative path or "."; absolute paths outside the working directory are refused. With multiline, use (?m) for line anchors.`
+
+// Check the final list after catalog filtering and tool projection.
+func hasResolvedTool(tools []actool.CoreTool, name string) bool {
+	for _, tool := range tools {
+		if tool.Name() == name {
+			return true
+		}
+	}
+	return false
+}
+
+// Stored prompts may already include individual parts of the search guidance.
+type searchHint struct{ marker, text string }
+
+func missingSearchHints(body string, hints ...searchHint) string {
+	var missing []string
+	for _, h := range hints {
+		if h.marker == "" {
+			h.marker = h.text
+		}
+		if !strings.Contains(body, h.marker) {
+			missing = append(missing, h.text)
+		}
+	}
+	if len(missing) == 0 {
+		return ""
+	}
+	return "\n\n" + strings.Join(missing, " ")
+}
+
 // confinedFileTool keeps the SDK tool's metadata and permission self-check and
 // replaces only Call.
 type confinedFileTool struct {
@@ -213,7 +247,7 @@ func (w *workRoot) rel(p string) (string, error) {
 
 // refuse answers a path outside the working directory.
 func (w *workRoot) refuse(p string) actool.Result {
-	return actool.Errorf(fmt.Sprintf("Error: %s is outside the working directory %s. File tools only reach paths inside it (a symlink that leads out of it is refused too). To read a file elsewhere that your shell may access, use Bash.", p, w.dir))
+	return actool.Errorf(fmt.Sprintf("Error: %s is outside the working directory %s. Use a relative path or \".\" for the working directory. File tools also refuse symlinks that lead outside it.", p, w.dir))
 }
 
 // readFile reads a regular file inside the root. A file with more than one hard
