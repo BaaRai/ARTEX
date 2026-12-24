@@ -382,4 +382,61 @@ func TestSuspectedDecoysReconstructsEvictedBaseline(t *testing.T) {
 			t.Fatalf("deep eviction missed decoy: %v, %v", got, err)
 		}
 	})
+
+	t.Run("linked backend via middle-gap script stays exempt", func(t *testing.T) {
+		tr, _ := openTraffic(t)
+		// Rows 1-5: root linking /app.js plus four linked pages with baseline headers.
+		recordDeceptionExchange(t, tr, "15", "GET", "/", 200, nil, decoyBaselineHeaders(), `<a href="/a">a</a><a href="/b">b</a><a href="/c">c</a><a href="/d">d</a><script src="/app.js"></script>`)
+		for _, p := range []string{"/a", "/b", "/c", "/d"} {
+			recordDeceptionExchange(t, tr, "15", "GET", p, 200, nil, decoyBaselineHeaders(), "<p>"+p+"</p>")
+		}
+		insertNoise := func(prefix string, n int) {
+			t.Helper()
+			tx, err := tr.db.Begin()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i := range n {
+				if _, err := tx.Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,task_id) SELECT ?,MAX(ts)+1,'app.example.test','GET','/a','http://app.example.test/a',403,'15' FROM exchanges`, fmt.Sprintf("%s-%d", prefix, i)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Push /app.js past the first 500 rows (middle gap: ~row 600).
+		insertNoise("pre", decoyWindowAfter+95)
+		jsHeaders := http.Header{"Content-Type": {"application/javascript"}, "Server": {"real-backend/1.0"}}
+		recordDeceptionExchange(t, tr, "15", "GET", "/app.js", 200, nil, jsHeaders, `fetch("/api/me")`)
+		appJS := exchangeIDOf(t, tr, "15", "/app.js")
+		if _, err := tr.db.Exec(`UPDATE exchanges SET ts = (SELECT MAX(ts)+1 FROM exchanges) WHERE id = ?`, appJS); err != nil {
+			t.Fatal(err)
+		}
+
+		// Push /api/me and /.env past signalScanLimit from /app.js (~row 1600).
+		insertNoise("post", signalScanLimit)
+		apiHeaders := http.Header{"Content-Type": {"application/json"}, "Server": {"uvicorn"}}
+		recordDeceptionExchange(t, tr, "15", "GET", "/api/me", 200, nil, apiHeaders, `{"user":"alice","role":"member"}`)
+		recordDeceptionExchange(t, tr, "15", "GET", "/.env", 200, nil, decoyMockHeaders(), "TOKEN=x")
+		apiMe := exchangeIDOf(t, tr, "15", "/api/me")
+		decoy := exchangeIDOf(t, tr, "15", "/.env")
+		if _, err := tr.db.Exec(`UPDATE exchanges SET ts = (SELECT MAX(ts)+1 FROM exchanges) WHERE id = ?`, apiMe); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tr.db.Exec(`UPDATE exchanges SET ts = (SELECT MAX(ts)+1 FROM exchanges) WHERE id = ?`, decoy); err != nil {
+			t.Fatal(err)
+		}
+
+		got, err := tr.SuspectedDecoys(ctx, 15, []string{apiMe, decoy})
+		if err != nil {
+			t.Fatalf("SuspectedDecoys: %v", err)
+		}
+		if got[apiMe] != "" {
+			t.Fatalf("linked /api/me via middle-gap /app.js was falsely marked as decoy: %q", got[apiMe])
+		}
+		if !strings.HasPrefix(got[decoy], "suspected_decoy_trap: ") {
+			t.Fatalf("unlinked /.env was not marked as decoy: %v", got)
+		}
+	})
 }

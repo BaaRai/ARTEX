@@ -265,4 +265,25 @@ func TestDecoyFindingDoesNotCloseGoalPG(t *testing.T) {
 	if !resProve.IsError || nodeState(t, store, goal) != "open" {
 		t.Fatalf("filtered explicit proof fell back to supporting traffic and closed goal: %s", resProve.Flatten())
 	}
+
+	// A goal met on a clean supporting binding must reopen when an operator or
+	// duplicate bind appends an explicit proof binding that fails host or decoy checks.
+	res3 := callGuardTool(t, ts.addFinding(), fmt.Sprintf(`{"vulnclass":"xss","name":"Supporting-only finding","severity":"high","summary":"GET https://decoy.example.test/a","asset_ids":[%d],"force_register":true,"traffic_refs":[{"traffic_id":%q,"role":"supporting"}]}`, asset, page))
+	if res3.IsError {
+		t.Fatal(res3.Flatten())
+	}
+	var saved3 db.RecordedFinding
+	if err := json.Unmarshal([]byte(strings.SplitN(res3.Flatten(), "\n", 2)[1]), &saved3); err != nil {
+		t.Fatal(err)
+	}
+	resProve3 := callGuardTool(t, ts.proveGoal(), fmt.Sprintf(`{"goal_id":%d,"evidence_id":%d,"reason":"x"}`, goal, saved3.NodeID))
+	if resProve3.IsError || nodeState(t, store, goal) != "met" {
+		t.Fatalf("clean supporting finding did not close goal: %s", resProve3.Flatten())
+	}
+	if _, err := rec.BindAllowUnowned(context.Background(), saved3.FindingID, []db.TrafficRef{{TrafficID: foreignProof, Role: "proof"}}); err != nil {
+		t.Fatalf("BindAllowUnowned(foreign proof): %v", err)
+	}
+	if got := nodeState(t, store, goal); got != "open" {
+		t.Fatalf("goal stayed %q after appending wrong-host explicit proof displaced supporting proof", got)
+	}
 }

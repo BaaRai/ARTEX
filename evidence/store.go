@@ -340,7 +340,7 @@ func (s *Store) bind(ctx context.Context, findingID int64, refs []db.TrafficRef,
 		if err != nil {
 			return err
 		}
-		if err = db.AddFindingTrafficTx(tx, findingID, prepared); err != nil {
+		if err = s.DB.AddFindingTrafficTx(ctx, tx, findingID, prepared); err != nil {
 			return err
 		}
 		out, err = db.FindingTrafficTx(tx, findingID)

@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"sync"
@@ -298,5 +299,65 @@ func TestDecoyGoalRevalidationAndExplicitProofSelection(t *testing.T) {
 			t.Fatalf("EditFindingTraffic with retention-pruned snapshot: %v", err)
 		}
 		assertGoal(t, fx, "met")
+	})
+
+	t.Run("appending_explicit_proof_displacing_supporting_reopens_goal", func(t *testing.T) {
+		appendBinding := func(t *testing.T, findingID int64, role, rawURL, sourceID string) {
+			t.Helper()
+			snap := TrafficEvidenceSnapshot{
+				SourceTrafficID: sourceID,
+				URL:             rawURL,
+				Method:          "GET",
+				Status:          200,
+				ContentType:     "text/html",
+			}.Normalize()
+			snap.ID = TrafficSnapshotID(snap)
+			err := d.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
+				return d.AddFindingTrafficTx(ctx, tx, findingID, []PreparedTrafficEvidence{{
+					Ref:      TrafficRef{TrafficID: sourceID, Role: role},
+					Snapshot: snap,
+				}})
+			})
+			if err != nil {
+				t.Fatalf("AddFindingTrafficTx(%s): %v", sourceID, err)
+			}
+		}
+
+		// Case 1: clean supporting proof displaced by wrong-host explicit proof reopens goal.
+		fx1 := newFixture(t, "append-foreign-proof")
+		fid1, fnid1 := addFinding(t, fx1, "supporting only")
+		bind(t, fid1, "supporting", "https://"+fx1.host+"/ok", "tx-sup-1")
+		prove(t, fx1, fnid1)
+
+		appendBinding(t, fid1, "proof", "https://other.example.test/.env", "tx-foreign-1")
+		assertGoal(t, fx1, "open")
+
+		// Case 2: goal stays met when a second eligible finding also proves it.
+		fx2 := newFixture(t, "append-keeps-alt")
+		fid2a, fnid2a := addFinding(t, fx2, "supporting finding")
+		bind(t, fid2a, "supporting", "https://"+fx2.host+"/ok", "tx-sup-2a")
+		fid2b, fnid2b := addFinding(t, fx2, "clean alt finding")
+		bind(t, fid2b, "proof", "https://"+fx2.host+"/alt", "tx-clean-2b")
+		prove(t, fx2, fnid2a)
+		if err := fx2.es.Link(fnid2b, RelProves, fx2.goalID); err != nil {
+			t.Fatal(err)
+		}
+
+		appendBinding(t, fid2a, "proof", "https://other.example.test/.env", "tx-foreign-2")
+		assertGoal(t, fx2, "met")
+
+		// Case 3: clean supporting proof displaced by decoy explicit proof reopens goal.
+		fx3 := newFixture(t, "append-decoy-proof")
+		fid3, fnid3 := addFinding(t, fx3, "supporting only decoy")
+		bind(t, fid3, "supporting", "https://"+fx3.host+"/ok", "tx-sup-3")
+		prove(t, fx3, fnid3)
+
+		d.SetDecoyTrafficChecker(func(_ context.Context, _ int64, _ []string) (map[string]string, error) {
+			return map[string]string{"tx-decoy-3": "suspected_decoy_trap"}, nil
+		})
+		t.Cleanup(func() { d.SetDecoyTrafficChecker(nil) })
+
+		appendBinding(t, fid3, "proof", "https://"+fx3.host+"/.env", "tx-decoy-3")
+		assertGoal(t, fx3, "open")
 	})
 }

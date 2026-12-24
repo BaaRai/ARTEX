@@ -328,19 +328,32 @@ func (s *TrafficEvidenceSnapshot) openHeads() (err error) {
 }
 
 func AddFindingTrafficTx(tx *sql.Tx, findingID int64, prepared []PreparedTrafficEvidence) error {
+	return addFindingTrafficTx(context.Background(), tx, findingID, prepared, nil)
+}
+
+// AddFindingTrafficTx appends traffic bindings inside tx, bumps
+// evidence_version when any new binding is inserted, and revalidates met goals
+// with d's decoy checker whenever a newly inserted explicit proof/verification
+// binding could displace previously eligible supporting proof.
+func (d *DB) AddFindingTrafficTx(ctx context.Context, tx *sql.Tx, findingID int64, prepared []PreparedTrafficEvidence) error {
+	return addFindingTrafficTx(ctx, tx, findingID, prepared, d.decoyTrafficChecker())
+}
+
+func addFindingTrafficTx(ctx context.Context, tx *sql.Tx, findingID int64, prepared []PreparedTrafficEvidence, decoyChecker DecoyTrafficChecker) error {
 	var position int
-	if err := tx.QueryRow(`SELECT COALESCE(MAX(position)+1,0) FROM finding_traffic_bindings WHERE finding_id=$1`, findingID).Scan(&position); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(position)+1,0) FROM finding_traffic_bindings WHERE finding_id=$1`, findingID).Scan(&position); err != nil {
 		return err
 	}
 	changed := false
+	addedExplicitProof := false
 	for _, item := range prepared {
 		if err := InsertEvidenceSnapshotTx(tx, item.Snapshot); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE traffic_evidence_snapshots SET unreferenced_at=NULL WHERE id=$1`, item.Snapshot.ID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE traffic_evidence_snapshots SET unreferenced_at=NULL WHERE id=$1`, item.Snapshot.ID); err != nil {
 			return err
 		}
-		res, err := tx.Exec(`INSERT INTO finding_traffic_bindings(finding_id,snapshot_id,role,note,position)
+		res, err := tx.ExecContext(ctx, `INSERT INTO finding_traffic_bindings(finding_id,snapshot_id,role,note,position)
 VALUES($1,$2,$3,$4,$5) ON CONFLICT(finding_id,snapshot_id) DO NOTHING`, findingID, item.Snapshot.ID, item.Ref.Role, item.Ref.Note, position)
 		if err != nil {
 			return err
@@ -351,13 +364,33 @@ VALUES($1,$2,$3,$4,$5) ON CONFLICT(finding_id,snapshot_id) DO NOTHING`, findingI
 		}
 		if n > 0 {
 			changed = true
+			if explicitProofTrafficRole(item.Ref.Role) {
+				addedExplicitProof = true
+			}
 			position++
 		}
 	}
-	if changed {
-		return bumpEvidenceVersionTx(tx, findingID)
+	if !changed {
+		return nil
 	}
-	return nil
+	if err := bumpEvidenceVersionTx(tx, findingID); err != nil {
+		return err
+	}
+	if !addedExplicitProof {
+		return nil
+	}
+	// Adding an explicit proof/verification binding excludes existing
+	// supporting bindings from effective proof selection. Revalidate any met
+	// goals proved by this finding in case the new explicit binding fails host
+	// or decoy checks and displaces the last eligible supporting proof.
+	var nodeID sql.NullInt64
+	if err := tx.QueryRowContext(ctx, `SELECT node_id FROM findings WHERE id=$1`, findingID).Scan(&nodeID); err != nil {
+		return err
+	}
+	if !nodeID.Valid {
+		return nil
+	}
+	return reopenGoalsProvedByNodeTx(ctx, tx, nodeID.Int64, decoyChecker)
 }
 
 func bumpEvidenceVersionTx(tx *sql.Tx, findingID int64) error {
