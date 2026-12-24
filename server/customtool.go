@@ -564,6 +564,8 @@ func (s *Server) runCommandTool(ctx context.Context, key string, execRaw json.Ra
 		ctx, cancel = context.WithTimeout(ctx, timeoutOr(spec.TimeoutMs, 120000))
 		defer cancel()
 	}
+	// Keep the actor's mutation lease fresh: the command can now outlast its TTL.
+	defer intercept.StartStatefulHeartbeat(ctx)()
 	var res actool.Result
 	var err error
 	if agent.SandboxRequired() {
