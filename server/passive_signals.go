@@ -224,10 +224,7 @@ SELECT u.tool,
        r.is_error,
        COALESCE(NULLIF(r.detail,''), r.summary, '')
 FROM activity u
-JOIN activity r
-  ON r.exploration_id=u.exploration_id
- AND r.kind='tool_result'
- AND r.tool_use_id=u.tool_use_id
+`+db.ToolResultJoin+`
 WHERE u.exploration_id=$1 AND u.kind='tool_use'
   AND LOWER(COALESCE(u.tool,'')) IN ('rawhttp','racehttp')
   AND COALESCE(u.tool_use_id,'') <> ''
