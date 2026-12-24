@@ -90,10 +90,11 @@ function AlertDialogFooter({
   return (
     <div
       data-slot="alert-dialog-footer"
+      // Radix focuses Cancel without scrolling. On short screens the footer must
+      // scroll with the prompt, so bring the focused button into view instead.
+      onFocus={(event) => event.target.scrollIntoView({ block: "nearest" })}
       className={cn(
-        // Radix focuses Cancel without scrolling. Keep the focused actions in view
-        // and let the footer scroll away when a field above it receives focus.
-        "-bottom-4 -mx-4 -mb-4 flex flex-col-reverse gap-2 rounded-b-xl border-t bg-[color-mix(in_oklab,var(--muted)_50%,var(--popover))] p-4 focus-within:sticky group-data-[size=sm]/alert-dialog-content:grid group-data-[size=sm]/alert-dialog-content:grid-cols-2 sm:flex-row sm:justify-end",
+        "-bottom-4 -mx-4 -mb-4 flex flex-col-reverse gap-2 rounded-b-xl border-t bg-[color-mix(in_oklab,var(--muted)_50%,var(--popover))] p-4 [@media(min-height:12rem)]:focus-within:sticky group-data-[size=sm]/alert-dialog-content:grid group-data-[size=sm]/alert-dialog-content:grid-cols-2 sm:flex-row sm:justify-end",
         className
       )}
       {...props}
