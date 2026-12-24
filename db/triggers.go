@@ -307,6 +307,8 @@ func scanTaskRowEvent(rows *sql.Rows) (TaskEvent, error) {
 // and output are available) and joins back to the paired tool_use row for the input.
 // Only task-execution activity is scanned — triggered agent runs are conversations
 // (conversation_activities), so a tool-call trigger never fires on its own output.
+// A result pairs with the nearest call before it. Only a call replayed from
+// activity_outbox comes after its result, and then no call precedes it.
 func (d *DB) NewToolCallsSince(lastID int64) ([]TaskEvent, error) {
 	return queryList(d, func(rows *sql.Rows) (TaskEvent, error) {
 		var e TaskEvent
@@ -319,8 +321,8 @@ JOIN tasks t ON t.exploration_id = r.exploration_id
 LEFT JOIN LATERAL (
  SELECT detail FROM activity
  WHERE exploration_id = r.exploration_id AND tool_use_id = r.tool_use_id AND kind='tool_use'
-   AND worker IS NOT DISTINCT FROM r.worker AND id < r.id
- ORDER BY id DESC LIMIT 1
+   AND worker IS NOT DISTINCT FROM r.worker
+ ORDER BY (id < r.id) DESC, abs(id - r.id) LIMIT 1
 ) u ON true
 WHERE r.kind='tool_result' AND r.id > $1 AND r.tool <> '' AND t.deleted_at IS NULL
 ORDER BY r.id`, lastID)

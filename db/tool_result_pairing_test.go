@@ -73,3 +73,56 @@ func TestToolResultPairingWithReusedToolUseIDs(t *testing.T) {
 		check("NewToolCallsSince", e.ToolInput, e.ToolOutput)
 	}
 }
+
+// A call whose write failed is replayed from activity_outbox after its result
+// was stored. The pair still belongs together.
+func TestToolResultPairingAfterOutboxReplay(t *testing.T) {
+	d, err := Open(scratchDSN(t, "tool_pairing_replay"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	task, err := d.CreateTask("replay", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := d.Exploration(task.ExplorationID)
+	for _, a := range []Activity{
+		{Worker: "w1", Kind: "tool_result", Tool: "Bash", ToolUseID: "call_0", Detail: "out-1", IsError: true},
+		{Worker: "w1", Kind: "tool_use", Tool: "Bash", ToolUseID: "call_0", Detail: "in-1"},
+		// The id is used again; this call is still running.
+		{Worker: "w1", Kind: "tool_use", Tool: "Bash", ToolUseID: "call_1", Detail: "in-2"},
+		{Worker: "w1", Kind: "tool_result", Tool: "Bash", ToolUseID: "call_1", Detail: "out-2"},
+		{Worker: "w1", Kind: "tool_use", Tool: "Bash", ToolUseID: "call_1", Detail: "in-3"},
+	} {
+		if _, err := store.AppendActivity(a); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	commands, _, err := d.ListCommands(nil, "", 0, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, c := range commands {
+		got[c.Command] = c.Output
+	}
+	if len(commands) != 3 || got["in-1"] != "out-1" || got["in-2"] != "out-2" || got["in-3"] != "" {
+		t.Errorf("ListCommands pairs = %v", got)
+	}
+	stats, err := d.ToolStats(nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stats) != 1 || stats[0].Total != 3 || stats[0].Errors != 1 {
+		t.Errorf("ToolStats = %+v, want Bash total 3 with 1 error", stats)
+	}
+	events, err := d.NewToolCallsSince(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 2 || events[0].ToolInput != "in-1" || events[1].ToolInput != "in-2" {
+		t.Errorf("NewToolCallsSince = %+v", events)
+	}
+}

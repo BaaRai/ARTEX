@@ -19,15 +19,21 @@ type CommandRecord struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-// toolResultJoin pairs a tool_use row (u) with its own result (r). Tool call ids
+// ToolResultJoin pairs a tool_use row (u) with its own result (r). Tool call ids
 // come from the model provider and can repeat (some restart at call_0 in every
 // conversation), so the id alone is not enough: the result is the first one the
-// same worker of the same exploration recorded after the call.
-const toolResultJoin = `LEFT JOIN LATERAL (
- SELECT detail, is_error FROM activity
- WHERE exploration_id = u.exploration_id AND tool_use_id = u.tool_use_id AND kind = 'tool_result'
-   AND worker IS NOT DISTINCT FROM u.worker AND id > u.id
- ORDER BY id LIMIT 1
+// same worker of the same exploration recorded after the call. A call replayed
+// from activity_outbox can be stored after its result, so without a later
+// result an earlier one counts when no call was stored before it.
+const ToolResultJoin = `JOIN LATERAL (
+ SELECT res.detail, res.summary, res.is_error FROM activity res
+ WHERE res.exploration_id = u.exploration_id AND res.tool_use_id = u.tool_use_id AND res.kind = 'tool_result'
+   AND res.worker IS NOT DISTINCT FROM u.worker
+   AND (res.id > u.id OR NOT EXISTS (
+     SELECT 1 FROM activity prev
+     WHERE prev.exploration_id = res.exploration_id AND prev.tool_use_id = res.tool_use_id AND prev.kind = 'tool_use'
+       AND prev.worker IS NOT DISTINCT FROM res.worker AND prev.id < res.id))
+ ORDER BY (res.id > u.id) DESC, res.id LIMIT 1
 ) r ON true`
 
 // commandFilter builds the WHERE clause shared by the tool-execution list and
@@ -68,7 +74,7 @@ func (d *DB) ToolStats(expID *int64, q string) ([]ToolStat, error) {
 SELECT COALESCE(NULLIF(u.tool,''),'-') AS tool, COUNT(*) AS total,
        COUNT(*) FILTER (WHERE COALESCE(r.is_error,false)) AS errors
 FROM activity u
-`+toolResultJoin+`
+LEFT `+ToolResultJoin+`
 `+where+`
 GROUP BY 1
 ORDER BY total DESC, tool ASC`, args...)
@@ -114,7 +120,7 @@ func (d *DB) ListCommands(expID *int64, q string, page, size int) ([]CommandReco
 SELECT u.id, u.exploration_id, COALESCE(u.worker,''), COALESCE(u.tool,''), COALESCE(u.detail,''),
        COALESCE(r.detail,''), COALESCE(r.is_error, false), u.created_at
 FROM activity u
-` + toolResultJoin + `
+LEFT ` + ToolResultJoin + `
 ` + where + `
 ORDER BY u.id DESC
 LIMIT $` + fmt.Sprintf("%d", argN) + ` OFFSET $` + fmt.Sprintf("%d", argN+1)
