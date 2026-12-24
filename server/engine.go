@@ -190,6 +190,7 @@ type Engine struct {
 	inflight     sync.Map // taskID -> *int64, count of in-flight planner.Plan + worker.Execute (for drain)
 	coordStarted sync.Map // taskID -> ownership token of the live deadline coordinator (deduplicated across Run/reload)
 	budgets      sync.Map // taskID -> *agent.BudgetLedger, run budget meter (nil = no budget configured; see engine_budget.go)
+	hostBudgets  sync.Map // taskID -> *agent.HostBudget, spend and yield per target host (target_ban.go)
 
 	// Profile pricing snapshot for live cost-budget metering (see engine_budget.go).
 	priceCacheMu     sync.Mutex
@@ -494,6 +495,7 @@ func (e *Engine) StopTask(taskID string) {
 	e.inflight.Delete(taskID)
 	e.coordStarted.Delete(taskID)
 	e.budgets.Delete(taskID)
+	e.hostBudgets.Delete(taskID)
 	e.clearPendingCost(taskID)
 	e.clearUnpricedWarnings(taskID)
 	e.timeoutMu.Delete(taskID)
@@ -1656,7 +1658,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 	armRecovery := func() {
 		recovery.Stop()
 		recoveryC = nil
-		if e.IsDeleting(t.ID) || e.planningBlocked(ctx, t) {
+		if e.IsDeleting(t.ID) || e.planningBlocked(ctx, t) || e.banHoldsPlanning(t) {
 			return
 		}
 		state, err := t.Store.PlanningProgress(ctx)
@@ -1754,6 +1756,11 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		if stop {
 			return
 		}
+		// Every host in play banned this client and there is nothing new to plan
+		// with: spend no round. The end of the ban wakes the planner.
+		if e.banHoldsPlanning(t) {
+			return
+		}
 		allowed, progressErr := t.Store.PlanningAllowed(ctx, time.Now())
 		if progressErr != nil {
 			log.Printf("[planner] task %s cannot validate recovery state: %v", t.ID, progressErr)
@@ -1806,6 +1813,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		}
 		taskIDInt, _ := strconv.ParseInt(t.ID, 10, 64)
 		pctx := e.withTaskSandbox(e.budgetRoundCtx(e.plannerGateContext(ectx, t, intercept.DefaultTargetWaitBound), t.ID, ledger, false), t.ID)
+		pctx = e.withHostSignals(pctx, t)
 		resets := t.planResets.Load()
 		e.BeginLLMCall(t.ID)
 		met, reason, err := planner.Plan(pctx, taskIDInt, e.m.assets, t.Store, t.Goal, triggers, t.TargetGuard.Hooks(), emit)
@@ -2194,6 +2202,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	// Run budget (off by default): meter this run's calls; its effective budget is
 	// min(intent budget, task remaining above the wrap-up reserve).
 	workCtx, meter := e.budgetIntent(workCtx, t.ID, ledger)
+	workCtx, chargeHosts := e.meterHosts(workCtx, t.ID, intent.ID, meter)
 	if intent.Origin == "seed" {
 		var seedOnce sync.Once
 		workCtx = agent.WithSeedWriteNotify(workCtx, func() {
@@ -2264,6 +2273,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	if meter != nil {
 		meter.Finish() // feeds the per-worker cost estimate
 	}
+	chargeHosts(wrote)
 	// Capture kill state before detachWork cancels workCtx. kill = this work's
 	// ctx was cancelled (planner kill_work) while the TASK ctx kept running; a
 	// pause cancels the task ctx (ectx) instead. Checking workCtx.Err() AFTER
@@ -2613,9 +2623,17 @@ func sleepCtx(ctx context.Context, d time.Duration) (done bool) {
 // claimNext claims the first claimable intent of the ready frontier. claimedAt
 // is taken just before the successful claim statement was sent: the database
 // stamps the claim no earlier than that, so its lease is counted from there.
+// Intents on hosts that banned this client stay open.
 func (e *Engine) claimNext(t *Task, name string) (*db.Node, string, time.Time) {
-	fr, _ := t.Store.ReadyFrontier(20)
-	for _, in := range fr {
+	hold, limit := e.banHold(t), 20
+	if hold != nil {
+		limit = banFrontier // the first ones may all be held
+	}
+	fr, _ := t.Store.ReadyFrontier(limit)
+	for _, in := range e.orderByHostBudget(t, fr) {
+		if hold != nil && e.intentHeld(hold, in) {
+			continue
+		}
 		claimedAt := time.Now()
 		if token, _ := t.Store.ClaimIntentToken(in.ID, name); token != "" {
 			return in, token, claimedAt

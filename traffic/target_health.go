@@ -2,6 +2,7 @@ package traffic
 
 import (
 	"net"
+	"net/http"
 	"sort"
 	"strconv"
 	"strings"
@@ -54,6 +55,15 @@ type TargetHealthSample struct {
 	Source     string
 	Scheme     string
 	At         time.Time
+
+	// The rest is read for the ban detection only (target_ban.go).
+	Path      string        // path of the request, "" when unknown
+	Query     bool          // the request had a query
+	ReqHeader http.Header   // to tell an anonymous request
+	Header    http.Header   // response headers, for Retry-After
+	Body      []byte        // response body
+	Truncated bool          // Body is not the whole body
+	Duration  time.Duration // from the request to At, 0 when unknown
 }
 
 // TargetHealthEvent reports an outage warning. The historical gateway path
@@ -73,6 +83,12 @@ type TargetHealthEvent struct {
 	Transport      bool
 	Unreachable    bool
 	Scheme         string
+
+	// Ban names the step of a ban of this client by the host, "" for the
+	// outage events above (target_ban.go).
+	Ban    BanStep
+	Until  time.Time // end of the cooldown
+	Stated bool      // the host gave the end itself, with Retry-After
 }
 
 type targetHealthKey struct {
@@ -106,6 +122,9 @@ type targetHealthState struct {
 	transportOutage    uint64
 	transportEscalated bool
 	escalationRecent   []time.Time
+
+	ban *targetBan  // active ban of this client, nil without one
+	run banEvidence // what could become one
 }
 
 // TargetHealthTracker detects a target that answered normally and then turned
@@ -227,7 +246,8 @@ func (t *TargetHealthTracker) Observe(s TargetHealthSample) (TargetHealthEvent, 
 	st.lastStatus = s.StatusCode
 	st.lastExchangeID = s.ExchangeID
 
-	if !targetGatewayFailure(s.StatusCode) {
+	ban, banChanged := t.observeBanLocked(key, st, s, now)
+	if !targetGatewayFailure(s.StatusCode) || st.ban != nil {
 		// Any non-gateway response breaks the consecutive gateway run. Only a
 		// real status below 500 marks the host healthy, resets any transport
 		// outage, and re-arms the once-per-outage warning.
@@ -236,7 +256,7 @@ func (t *TargetHealthTracker) Observe(s TargetHealthSample) (TargetHealthEvent, 
 		if targetHealthyResponse(s.StatusCode) {
 			resetHealthyLocked(st, now)
 		}
-		return TargetHealthEvent{}, false
+		return ban, banChanged
 	}
 
 	st.failures++
@@ -579,7 +599,7 @@ func (t *TargetHealthTracker) OutageCurrent(taskID, host string, outage uint64) 
 	if st == nil {
 		return false
 	}
-	if st.warned && st.outage == outage {
+	if st.warned && st.outage == outage || st.ban != nil && st.ban.id == outage {
 		return true
 	}
 	return st.transportWarned && st.transportOutage == outage

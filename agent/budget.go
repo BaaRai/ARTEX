@@ -558,6 +558,16 @@ func (m *IntentMeter) AddCostMicros(costMicros int64) {
 	}
 }
 
+// Spent is what the run has used so far; zero without a budget.
+func (m *IntentMeter) Spent() Spend {
+	if m == nil || m.l == nil {
+		return Spend{}
+	}
+	m.l.mu.Lock()
+	defer m.l.mu.Unlock()
+	return m.spent
+}
+
 // Remaining is zero once the run finishes or task wrap-up starts.
 func (m *IntentMeter) Remaining() Budget {
 	l := m.l
