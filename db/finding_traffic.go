@@ -650,7 +650,10 @@ type FindingProofCheck struct {
 	FindingID         int64
 	EvidenceVersion   int64
 	MatchedTrafficIDs []string
-	Reason            string
+	// ProofTrafficIDs are the matched exchanges that carry the claim: those bound
+	// as proof or verification, or every matched one when none is.
+	ProofTrafficIDs []string
+	Reason          string
 }
 
 // FindingProofFence pins a goal write to the evidence version that passed
@@ -855,7 +858,7 @@ ORDER BY b.position, b.id`, findingID)
 		return false
 	}
 
-	var matched []string
+	var matched, explicit []string
 	missingInCapture := false
 	hostMismatch := false
 	sawProofBearing := false
@@ -892,13 +895,20 @@ ORDER BY b.position, b.id`, findingID)
 			continue
 		}
 		matched = append(matched, tid)
+		if r := strings.ToLower(strings.TrimSpace(sn.role)); r == "proof" || r == "verification" {
+			explicit = append(explicit, tid)
+		}
 	}
 	if len(matched) > 0 {
+		if len(explicit) == 0 {
+			explicit = matched
+		}
 		return &FindingProofCheck{
 			Proven:            true,
 			FindingID:         findingID,
 			EvidenceVersion:   evidenceVersion,
 			MatchedTrafficIDs: matched,
+			ProofTrafficIDs:   explicit,
 		}, nil
 	}
 	reason := "finding has no verified bound traffic_ref"

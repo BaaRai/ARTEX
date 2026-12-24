@@ -65,6 +65,8 @@ type SignalOptions struct {
 	Host              string
 	IncludeSubdomains bool
 	Limit             int
+
+	maxRowID int64 // read nothing recorded after it; 0 reads up to now
 }
 
 type signalCacheEntry struct {
@@ -73,6 +75,7 @@ type signalCacheEntry struct {
 	scanned       int
 	scanTruncated bool
 	signals       []PassiveSignal
+	marks         map[string]string
 }
 
 type signalAcc struct {
@@ -119,9 +122,16 @@ func (t *Traffic) SignalsForTaskWithUnowned(ctx context.Context, opts SignalOpti
 }
 
 func (t *Traffic) signalsWithOptions(ctx context.Context, opts SignalOptions, taskIDs []int64, includeUnowned bool) (SignalReport, error) {
+	rep, _, err := t.scanSignals(ctx, opts, taskIDs, includeUnowned)
+	return rep, err
+}
+
+// scanSignals also returns why each scanned exchange is suspected to be a decoy
+// (deceptionAnalysis.Marks), nil when the scan was cut short.
+func (t *Traffic) scanSignals(ctx context.Context, opts SignalOptions, taskIDs []int64, includeUnowned bool) (SignalReport, map[string]string, error) {
 	hostName, port, limit, err := t.reportHost(opts.Host, opts.Limit, signalDefaultLimit, signalMaxLimit)
 	if err != nil {
-		return SignalReport{}, err
+		return SignalReport{}, nil, err
 	}
 
 	// Subdomain matching only makes sense for DNS hostnames (not IP literals).
@@ -135,6 +145,10 @@ func (t *Traffic) signalsWithOptions(ctx context.Context, opts SignalOptions, ta
 		whereSQL += cond
 		whereArgs = append(whereArgs, taskArgs...)
 	}
+	if opts.maxRowID > 0 {
+		whereSQL += " AND e.rowid <= ?"
+		whereArgs = append(whereArgs, opts.maxRowID)
+	}
 	displayHost := hostName
 	if port != "" {
 		displayHost = net.JoinHostPort(hostName, port)
@@ -145,6 +159,9 @@ func (t *Traffic) signalsWithOptions(ctx context.Context, opts SignalOptions, ta
 	}
 	if includeUnowned {
 		cacheKey += "|unowned"
+	}
+	if opts.maxRowID > 0 {
+		cacheKey += "|until:" + strconv.FormatInt(opts.maxRowID, 10)
 	}
 	if st := t.oob.Load(); st != nil {
 		cacheKey += "|oob:" + strconv.FormatUint(st.Generation(), 10)
@@ -161,7 +178,7 @@ func (t *Traffic) signalsWithOptions(ctx context.Context, opts SignalOptions, ta
 		sameGen := t.sigCacheGen == cacheGen
 		t.sigCacheMu.Unlock()
 		if sameGen && hit && cached.maxRowID == maxRowID && cached.rowCount == rowCount {
-			return sliceSignalReport(displayHost, cached.scanned, cached.scanTruncated, cached.signals, limit), nil
+			return sliceSignalReport(displayHost, cached.scanned, cached.scanTruncated, cached.signals, limit), cached.marks, nil
 		}
 	}
 
@@ -171,13 +188,13 @@ func (t *Traffic) signalsWithOptions(ctx context.Context, opts SignalOptions, ta
 	blobFallback := false
 
 	q := `SELECT e.id, COALESCE(e.task_id, ''), lower(e.host), e.method, COALESCE(e.url_template, ''), e.url, e.status, COALESCE(e.content_type, ''),
-COALESCE(b.req_head, ''), substr(b.req_body, 1, ?), COALESCE(b.resp_head, ''), substr(b.resp_body, 1, ?), COALESCE(b.resp_blob, '')
+COALESCE(b.req_head, ''), substr(b.req_body, 1, ?), COALESCE(b.resp_head, ''), substr(b.resp_body, 1, ?), COALESCE(b.resp_blob, ''), e.duration_ms
 FROM exchanges e
 LEFT JOIN exchange_bodies b ON b.id = e.id
 WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 	rows, err := t.db.QueryContext(ctx, q, bodyScanArgs(signalMaxBodyParse, whereArgs, signalScanLimit+1)...)
 	if err != nil {
-		return SignalReport{}, err
+		return SignalReport{}, nil, err
 	}
 	defer rows.Close()
 
@@ -220,14 +237,15 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 			id, taskID, rowHost, method, tmpl, rawURL, ctype, reqHead, respHead, respBlob string
 			status                                                                        int
 			reqBody, respBody                                                             []byte
+			durationMS                                                                    int64
 		)
-		if err := rows.Scan(&id, &taskID, &rowHost, &method, &tmpl, &rawURL, &status, &ctype, &reqHead, &reqBody, &respHead, &respBody, &respBlob); err != nil {
+		if err := rows.Scan(&id, &taskID, &rowHost, &method, &tmpl, &rawURL, &status, &ctype, &reqHead, &reqBody, &respHead, &respBody, &respBlob, &durationMS); err != nil {
 			if ctx.Err() != nil {
 				scanTruncated = true
 				timedOut = true
 				break
 			}
-			return SignalReport{}, err
+			return SignalReport{}, nil, err
 		}
 		scanned++
 		sigHost := rowHost
@@ -317,6 +335,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 		deceptionRecords = append(deceptionRecords, deceptionRecord{
 			ID: id, TaskID: taskID, Host: sigHost, Method: method, Template: tmpl,
 			URL: rawURL, Status: status, RespHeader: harHeadersToHTTP(respHeaders), RespBody: decodedResp,
+			Facts: honeypotFactsOf(durationMS, reqHead, rawURL, reqBody),
 		})
 
 		access.observe(sigHost, method, tmpl, id, rawURL, status, mime, reqCT, reqHeaders, respHeaders, reqBody, respText)
@@ -337,12 +356,14 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 			scanTruncated = true
 			timedOut = true
 		} else {
-			return SignalReport{}, err
+			return SignalReport{}, nil, err
 		}
 	}
 
+	var marks map[string]string
 	if !timedOut {
 		deception := analyzeDeception(deceptionRecords)
+		marks = deception.Marks
 		for _, sig := range deception.Signals {
 			record(sig)
 		}
@@ -410,12 +431,13 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 				scanned:       scanned,
 				scanTruncated: scanTruncated,
 				signals:       signals,
+				marks:         marks,
 			}
 		}
 		t.sigCacheMu.Unlock()
 	}
 
-	return sliceSignalReport(displayHost, scanned, scanTruncated, signals, limit), nil
+	return sliceSignalReport(displayHost, scanned, scanTruncated, signals, limit), marks, nil
 }
 
 func canonicalMethod(m string) string {
@@ -2301,7 +2323,7 @@ func (t *Traffic) signalsTool(scope TaskScope) actool.CoreTool {
 		Description: "Run deterministic passive vulnerability detectors over already-recorded HTTP traffic for a host. " +
 			"Surfaces deduplicated high-signal leads (reflected parameters and context, SQL/template/stack-trace error disclosures, " +
 			"served JS source maps, CORS with credentials misconfigurations, accepted/issued weak JWTs, missing session cookie flags, " +
-			"redacted secret leaks, causal dirty-state mutations, timing anomalies, passive proxy-stack topology, and access gaps: " +
+			"redacted secret leaks, causal dirty-state mutations, timing anomalies, passive proxy-stack topology, suspected decoy routes and generated (LLM honeypot) hosts, and access gaps: " +
 			"routes refused to one identity that other recorded identities never requested, " +
 			"object routes answered to a single identity) with sample exchange IDs for direct inspection via traffic_get. " +
 			"Read-only: sends no network requests and never exposes cookie, JWT, or secret values.",

@@ -258,6 +258,15 @@ func (s *Store) FindingExchange(ctx context.Context, taskID int64, trafficID str
 	return s.Traffic.AccessExchange(ctx, taskID, trafficID)
 }
 
+// SuspectedDecoys returns why exchanges of the task are suspected to be decoys
+// or answers of a honeypot; the ones left out are not suspected.
+func (s *Store) SuspectedDecoys(ctx context.Context, taskID int64, trafficIDs []string) (map[string]string, error) {
+	if s == nil || s.Traffic == nil {
+		return nil, errors.New("evidence store unavailable")
+	}
+	return s.Traffic.SuspectedDecoys(ctx, taskID, trafficIDs)
+}
+
 func (s *Store) Record(ctx context.Context, in db.RecordFindingInput, refs []db.TrafficRef) (out *db.RecordedFinding, err error) {
 	err = s.DB.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
 		if err := db.LockTaskEvidenceTx(tx, in.TaskID); err != nil {
