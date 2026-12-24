@@ -140,15 +140,31 @@ spec fingerprint, created-at}`.
   authorization by themselves.
 - **Durability:** the registry is persisted (JSON, fsync'd, in the proxy's
   own state dir) so a proxy restart does not orphan live task containers.
-  On startup the proxy (a) loads the registry, (b) re-inspects each
-  recorded ID and drops entries whose objects no longer exist or whose
-  spec fingerprint changed, (c) for IDs it did not record, performs a
-  one-time adoption scan: `GET /containers/json?all=true` +
-  `GET /networks`, and adopts only objects carrying an ARTEX marker label
-  **injected by the proxy at create time** (`artex.policy.owner=runner`,
-  `artex.policy.task=<id>`) **and** whose inspect spec passes §4.3
-  revalidation. Objects that cannot be proven are denied — fail closed,
-  never "adopt on name".
+  Marker labels are **not** trusted on their own — any container creator
+  on the same daemon can set `artex.policy.owner=runner`. Ownership
+  recovery therefore uses an authenticated marker plus verified inspection:
+
+  1. Proxy writes a durable **pending-create** record (spec fingerprint +
+     requested name) before forwarding `POST /containers/create`.
+  2. Proxy injects a cryptographic ownership marker the client cannot
+     forge: `artex.policy.owner=runner` plus
+     `artex.policy.mac=<HMAC-SHA256(registry-key, engine-ID ‖ name ‖
+     spec-fingerprint)>`, where the key lives only in the proxy's state
+     dir (never in the runner, never in the create body the client
+     controls — the proxy adds the label itself after validation).
+  3. Engine returns the immutable resource ID; proxy commits
+     `{ID, task binding, spec fingerprint}` to the registry.
+  4. On restart: load registry → re-inspect each recorded ID → adopt only
+     when the live spec fingerprint still matches. For unrecorded objects,
+     marker discovery finds *candidates*; each candidate is adopted only
+     if (a) its `artex.policy.mac` verifies under the proxy key for the
+     inspected ID+name+spec, and (b) its inspect spec passes §4.3
+     revalidation. Spoofed markers, missing registry entries, spec drift
+     and ambiguous objects all remain unauthorized — fail closed.
+
+  The MAC key is generated once at proxy first-boot and stored with the
+  registry; rotating it invalidates adoption of unrecorded objects (they
+  are simply denied until recreated — acceptable: tasks are ephemeral).
 - **Relationships:** network `connect` is authorized only when the
   container ID is in the registry, the network ID is in the registry (or
   is the configured `egress-net`/`capture-net` by *ID*, resolved once at
@@ -332,7 +348,10 @@ production config until S4.4 proves enforcement.
    (canonicalization, rule table, registry, schema validation) with unit
    tests — no Docker required. Includes the negative corpus: every
    forbidden Engine API endpoint, path-confusion inputs, unknown create
-   fields, foreign-resource IDs.
+   fields, foreign-resource IDs, plus the ownership-recovery cases:
+   spoofed marker, missing registry entry, spec drift, orphaned resource
+   after simulated proxy crash, foreign container/network relationship,
+   unknown exec ID.
 3. **S4.3 — Proxy service:** HTTP server + registry persistence +
    audit emission + compose service (`artex-docker-policy`) behind
    `ARTEX_DOCKER_POLICY` flag, default off until S4.4.
