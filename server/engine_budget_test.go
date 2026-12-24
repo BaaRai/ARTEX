@@ -17,6 +17,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	pgdb "github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/llmrec"
+	"github.com/Autumn-27/artex/scenario"
 	"github.com/Autumn-27/norma/llm"
 )
 
@@ -96,6 +97,51 @@ func TestEngineBudgetCacheFactorFromEnv(t *testing.T) {
 	}
 	if e.budgetBlocksClaim("cache-task") {
 		t.Fatal("discounted cache hit should leave enough budget to keep dispatching")
+	}
+}
+
+// A task with a scenario preset keeps both halves of the budget wiring: the
+// preset caps intersect with the env caps (preset task cap below the env cap
+// wins, env intent cap below the preset cap wins) and the ledger still uses
+// the env cache factor.
+func TestEngineBudgetPresetKeepsCacheFactorAndIntersectedCaps(t *testing.T) {
+	clearBudgetEnv(t)
+	t.Setenv("ARTEX_TASK_BUDGET_TOKENS", "2000000")
+	t.Setenv("ARTEX_INTENT_BUDGET_TOKENS", "50000")
+	t.Setenv("ARTEX_BUDGET_CACHE_FACTOR", "0.1")
+
+	preset, bundle, _, err := scenario.Resolve(scenario.BugBounty, scenario.Overrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := &Task{ID: "7"}
+	task.setScenario(preset.Name, false, &bundle, bundle.Turbo)
+	plain := &Task{ID: "8"}
+	e := NewEngine(&Manager{tasks: map[string]*Task{"7": task, "8": plain}})
+
+	ledger := testBudgetLedger(t, e, "7")
+	if ledger.CacheFactor() != 0.1 {
+		t.Fatalf("preset ledger CacheFactor() = %v, want env factor 0.1", ledger.CacheFactor())
+	}
+	if got := ledger.State().Task.Tokens; got != bundle.BudgetTaskTokens {
+		t.Fatalf("preset task cap = %d, want intersected preset cap %d (env 2000000)", got, bundle.BudgetTaskTokens)
+	}
+	_, meter := budgetIntent(context.Background(), ledger)
+	if got := meter.Remaining().Tokens; got != 50_000 {
+		t.Fatalf("preset intent cap = %d, want intersected env cap 50000 (preset %d)", got, bundle.BudgetIntentTokens)
+	}
+	// Cache reads are charged at the env factor on the preset ledger too:
+	// 60k input with 50k cache_read spends fresh 10k + 0.1*50k = 15k.
+	ledger.Record(llm.Usage{InputTokens: 60_000, CacheReadTokens: 50_000})
+	if got := ledger.State().Spent.Tokens; got != 15_000 {
+		t.Fatalf("preset ledger spent tokens = %d, want 15000 at cache factor 0.1", got)
+	}
+
+	// A task without a preset keeps the env caps and the same cache factor.
+	plainLedger := testBudgetLedger(t, e, "8")
+	if plainLedger.CacheFactor() != 0.1 || plainLedger.State().Task.Tokens != 2_000_000 {
+		t.Fatalf("plain ledger factor=%v task cap=%d, want 0.1/2000000",
+			plainLedger.CacheFactor(), plainLedger.State().Task.Tokens)
 	}
 }
 
