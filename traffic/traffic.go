@@ -18,6 +18,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -34,6 +35,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/oob"
 	"github.com/Autumn-27/artex/traffic/rewrite"
 	"github.com/Autumn-27/norma/permission"
@@ -371,6 +373,11 @@ type Traffic struct {
 	// bashLoop tracks active Bash calls and preempts stagnant proxy loops.
 	bashLoopOnce sync.Once
 	bashLoop     atomic.Pointer[BashLoopGuard]
+	// recon and backoff read the answers of the target (recon.go).
+	recon   *reconTracker
+	backoff *egress.Backoff
+	// hints points an intent to RawHTTP and RaceHTTP (wire_hints.go).
+	hints *hintTracker
 }
 
 // Open initializes the traffic tree, blob store and SQLite index under dir.
@@ -415,6 +422,8 @@ func Open(dir, addr string) (*Traffic, error) {
 		db.Close()
 		return nil, err
 	}
+	t.recon, t.backoff = newReconTracker(NotFoundStorm()), egress.NewBackoff()
+	t.hints = newHintTracker()
 	if t.fts {
 		t.ftsq = newFTSQueue(t)
 		t.ftsq.resume()
@@ -1102,6 +1111,7 @@ func (t *Traffic) recordViews(rq requestView, rs responseView, lines []rewrite.T
 }
 
 func (t *Traffic) recordViewsWithCall(rq requestView, rs responseView, lines []rewrite.TraceLine, taskID, callToken string, durationMs int64) {
+	t.observeLimits(taskID, callToken, rq, rs)
 	job, id, causalGen := t.writeViews(rq, rs, lines, taskID, durationMs)
 	if job != nil {
 		t.ftsq.add(*job)
@@ -1112,6 +1122,10 @@ func (t *Traffic) recordViewsWithCall(rq requestView, rs responseView, lines []r
 		} else {
 			g.observeRecorded(id, taskID, callToken, rq, rs, durationMs)
 		}
+	}
+	if rewritten, _ := appliedRules(lines); id != "" && !rewritten {
+		t.observeRecon(taskID, callToken, rq, rs)
+		t.observeHints(id, taskID, callToken, rq, rs)
 	}
 	t.observeForIntent(id, taskID, t.bashLoopGuardIfSet().IntentOf(taskID, callToken), rq, rs, lines, durationMs, causalGen)
 }
@@ -1972,6 +1986,13 @@ func (t *Traffic) pageWhere(f PageQuery) (where string, args []any) {
 	return where, args
 }
 
+// DefaultPageSize is the page size a list request gets when it asks for none,
+// and MaxPageSize the largest one it may ask for.
+const (
+	DefaultPageSize = 100
+	MaxPageSize     = 500
+)
+
 // Page returns one page of exchange metadata for the traffic list, filtered by
 // the criteria in f (all optional, combined with AND) and ordered by the
 // requested column. Query is the broad search box (metadata columns OR, when the
@@ -1980,11 +2001,17 @@ func (t *Traffic) pageWhere(f PageQuery) (where string, args []any) {
 // Also returns the total number of rows matching the filter (for the UI's
 // pagination). Bodies are never included in the rows.
 func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total int, err error) {
-	if size <= 0 || size > 500 {
-		size = 100
+	if size <= 0 || size > MaxPageSize {
+		size = DefaultPageSize
 	}
 	if page < 0 {
 		page = 0
+	}
+	// page*size is the row offset. A page large enough to wrap it negative would
+	// reach SQLite as a negative OFFSET, which it reads as zero, so the caller
+	// would be handed the first page as if it were the one it asked for.
+	if page > math.MaxInt/size {
+		return nil, 0, fmt.Errorf("page %d with size %d is out of range", page, size)
 	}
 	where, args := t.pageWhere(f)
 	if err = t.db.QueryRow(`SELECT COUNT(*) FROM exchanges`+where, args...).Scan(&total); err != nil {

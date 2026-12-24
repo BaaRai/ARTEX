@@ -210,8 +210,8 @@ function Composer({
           ))}
         </div>
       )}
-      <div className="flex flex-wrap items-center gap-2">
-        {leftSlot ? <div className="w-full sm:w-auto">{leftSlot}</div> : null}
+      <div className="flex flex-wrap items-start gap-2">
+        {leftSlot ? <div className="mt-1 w-full sm:w-auto">{leftSlot}</div> : null}
         {onPickFiles && (
           <>
             <input
@@ -228,6 +228,7 @@ function Composer({
               }}
             />
             <Button
+              className="mt-1"
               size="icon"
               variant="ghost"
               onClick={() => fileInputRef.current?.click()}
@@ -248,18 +249,32 @@ function Composer({
           onKeyDown={onKeyDown}
         />
         {running && allowBtw && isBtwCommand(value) && (
-          <Button size="icon" onClick={onSend} aria-label={t("Send side question")} title={t("Send side question")}>
+          <Button
+            className="mt-1"
+            size="icon"
+            onClick={onSend}
+            aria-label={t("Send side question")}
+            title={t("Send side question")}
+          >
             <ArrowUpIcon />
           </Button>
         )}
         {running ? (
           // while a run is in flight the send button becomes a stop button —
           // aborts just this session (the trigger queue keeps going).
-          <Button size="icon" variant="destructive" onClick={onStop} disabled={stopDisabled} title={t("Stop this run")}>
+          <Button
+            className="mt-1"
+            size="icon"
+            variant="destructive"
+            onClick={onStop}
+            disabled={stopDisabled}
+            title={t("Stop this run")}
+          >
             <Square className="size-3.5 fill-current" />
           </Button>
         ) : (
           <Button
+            className="mt-1"
             size="icon"
             onClick={onSend}
             disabled={disabled || (!value.trim() && atts.length === 0)}
@@ -368,6 +383,8 @@ function LLMProfileRow({
 // header, centered empty state, composer) with NO conversation created yet. The
 // conversation is created lazily on the first send (ChatGPT-style), then the
 // parent switches to the real ChatView.
+type StartedConversation = { c?: Conversation };
+
 function DraftChat({
   agents,
   profiles,
@@ -377,7 +394,7 @@ function DraftChat({
   agents: Agent[];
   profiles: LLMProfile[];
   defaultAgentKey?: string | null;
-  onStarted: (c: Conversation, pending?: { input?: string; attachments?: ChatAttachment[] }) => void;
+  onStarted: (c: Conversation, pending?: { input?: string; attachments?: ChatAttachment[] }, select?: boolean) => void;
 }) {
   const [state, dispatch] = React.useReducer(draftChatReducer, null, () => ({
     ...initialDraftChatState,
@@ -386,30 +403,52 @@ function DraftChat({
   const { agentKey, llmProfileId, input } = state.form;
   const sendFirst = useMutation({
     gcTime: 0,
-    mutationFn: async ({ agentKey, msg }: { agentKey: string; msg: string }) => {
-      const c = await api.createConversation(agentKey, "", llmProfileId);
-      await api.sendConversationMessage(c.id, msg);
-      return c;
+    mutationFn: async ({ agentKey, msg, created }: { agentKey: string; msg: string; created: StartedConversation }) => {
+      created.c = await api.createConversation(agentKey, "", llmProfileId);
+      await api.sendConversationMessage(created.c.id, msg);
+      return created.c;
     },
     onSuccess: (c) => onStarted(c),
-    onError: (e) => toast.error(t("Send failed: {error}", { error: e.message })),
+    onError: (e, { msg, created }) => {
+      toast.error(t("Send failed: {error}", { error: e.message }));
+      // The conversation already exists: keep the text in it, and open it unless the user has moved on.
+      if (created.c) onStarted(created.c, { input: msg }, mounted.current);
+    },
   });
   const uploadFirst = useMutation({
     gcTime: 0,
-    mutationFn: async ({ agentKey, files }: { agentKey: string; files: File[]; input: string }) => {
-      const c = await api.createConversation(agentKey, "", llmProfileId);
-      const r = await api.chatUpload("session", `conv-${c.id}`, files);
-      return { c, attachments: r.attachments };
+    mutationFn: async ({
+      agentKey,
+      files,
+      created,
+    }: {
+      agentKey: string;
+      files: File[];
+      input: string;
+      created: StartedConversation;
+    }) => {
+      created.c = await api.createConversation(agentKey, "", llmProfileId);
+      const r = await api.chatUpload("session", `conv-${created.c.id}`, files);
+      return { c: created.c, attachments: r.attachments };
     },
     onSuccess: ({ c, attachments }, { input }) => onStarted(c, { input, attachments }),
-    onError: (e) => {
+    onError: (e, { input, created }) => {
       toast.error(t("Upload failed: {error}", { error: e.message }));
       uploadFirst.reset();
+      if (created.c) onStarted(created.c, { input }, mounted.current);
     },
   });
   const sending = sendFirst.isPending || sendFirst.isSuccess;
   const uploading = uploadFirst.isPending || uploadFirst.isSuccess;
   const prevDefaultAgentKey = React.useRef<string | null>(defaultAgentKey);
+  // False once the user has left this draft while a request was still pending.
+  const mounted = React.useRef(true);
+  React.useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   // Default to the active agent filter (falling back to Auto) on load and
   // whenever the sidebar agent filter changes.
@@ -424,7 +463,7 @@ function DraftChat({
   function send() {
     const msg = input.trim();
     if (!msg || !agentKey || sending) return;
-    sendFirst.mutate({ agentKey, msg });
+    sendFirst.mutate({ agentKey, msg, created: {} });
   }
 
   // Attachments need a conversation to own the uploads dir (sessions/conv-<id>/),
@@ -434,7 +473,7 @@ function DraftChat({
   // the ChatGPT-style lazy-create flow.
   function pickFiles(files: File[]) {
     if (files.length === 0 || !agentKey || uploading || sending) return;
-    uploadFirst.mutate({ agentKey, files, input });
+    uploadFirst.mutate({ agentKey, files, input, created: {} });
   }
 
   const agentPicker = (
@@ -1604,7 +1643,7 @@ export default function ChatPage() {
               agents={chatAgents}
               profiles={profiles}
               defaultAgentKey={agentFilter}
-              onStarted={(c, pending) => {
+              onStarted={(c, pending, select = true) => {
                 // Insert the new conversation immediately so `selected` resolves to
                 // it on this render (switching to ChatView right away, before the
                 // async reloadConvs lands); reloadConvs then reconciles titles etc.
@@ -1613,7 +1652,7 @@ export default function ChatPage() {
                 );
                 dispatch({ type: "conversationStarted", conversation: c, pending });
                 setStarted((items) => [...items, c]);
-                setSelectedId(c.id);
+                if (select) setSelectedId(c.id);
                 reloadConvs();
               }}
             />

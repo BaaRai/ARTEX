@@ -166,7 +166,7 @@ type Engine struct {
 	deadline     sync.Map // taskID -> int64 unix, absolute deadline (stamped on first run; 0/missing = no limit)
 	stamped      sync.Map // taskID -> bool, whether first_run_at has been stamped (once per process)
 	inflight     sync.Map // taskID -> *int64, count of in-flight planner.Plan + worker.Execute (for drain)
-	coordStarted sync.Map // taskID -> bool, whether the deadline coordinator has started (deduplicated across Run/reload)
+	coordStarted sync.Map // taskID -> ownership token of the live deadline coordinator (deduplicated across Run/reload)
 	budgets      sync.Map // taskID -> *agent.BudgetLedger, run budget meter (nil = no budget configured; see engine_budget.go)
 
 	// Profile pricing snapshot for live cost-budget metering (see engine_budget.go).
@@ -237,7 +237,7 @@ func (e *Engine) withBashLoopHooks(ctx context.Context) context.Context {
 	if tr.BashLoopGuard() == nil {
 		return ctx
 	}
-	return agent.WithBashLoopHooks(ctx, bashLoopHooks(tr))
+	return agent.WithReconCoverage(agent.WithBashLoopHooks(ctx, bashLoopHooks(tr)), tr.ReconCoverage)
 }
 
 func (e *Engine) withTaskSandbox(ctx context.Context, taskID string) context.Context {
@@ -487,6 +487,22 @@ func (e *Engine) cancelExec(taskID string, cause error) {
 	e.execMu.Lock()
 	if cancel := e.execCancel[taskID]; cancel != nil {
 		cancel(cause)
+	}
+	e.execMu.Unlock()
+}
+
+// cancelExecIfCurrent cancels only when ctx is still the task's current
+// exec context. A planner round that judged completion uses it so the
+// cancellation stays bound to the completing execution: if the goal was
+// reopened after completion committed and an operator Resume already
+// admitted a successor run (a fresh exec context), the old round must
+// not cancel the new run's workers.
+func (e *Engine) cancelExecIfCurrent(taskID string, ctx context.Context, cause error) {
+	e.execMu.Lock()
+	if e.execCtx[taskID] == ctx {
+		if cancel := e.execCancel[taskID]; cancel != nil {
+			cancel(cause)
+		}
 	}
 	e.execMu.Unlock()
 }
@@ -877,7 +893,7 @@ func isWritebackTool(name string) bool {
 // and coordination tools are never blocked so workers can always persist
 // conclusions or inspect traffic. Stagnation warnings also exempt the file tools,
 // which send no request, and compiled protocol/concurrency tools (RaceHTTP,
-// oob_probe, and RawHTTP desync_probe / waf_differential) because switching to
+// AuthMatrix, oob_probe, and RawHTTP desync_probe / waf_differential) because switching to
 // them is itself an angle pivot. An exempted call leaves the warning queued.
 func warningAppliesToTool(msg, name string, input []byte) bool {
 	if isWritebackTool(name) {
@@ -895,7 +911,7 @@ func warningAppliesToTool(msg, name string, input []byte) bool {
 		return true
 	}
 	switch name {
-	case "RaceHTTP", "oob_probe", "Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep":
+	case "RaceHTTP", "AuthMatrix", "oob_probe", "Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep":
 		return false
 	case "RawHTTP":
 		if rawHTTPUsesStructuredCompiler(input) {
@@ -1312,6 +1328,16 @@ func resetPlannerTimer(timer *time.Timer, d time.Duration) {
 	timer.Reset(d)
 }
 
+// queueCompletionRetry queues the planning round that must follow a refused
+// completion (a goal reopened after the planner judged every goal met).
+// It runs after the post-round fingerprint store and invalidates that
+// fingerprint, so quiet mode cannot suppress the retry as an unchanged
+// edge while work is still in flight.
+func (e *Engine) queueCompletionRetry(t *Task) {
+	e.goalFP.Delete(t.ID)
+	t.Notify()
+}
+
 // quietSkipEdge reports whether an edge-triggered planning round should be
 // dropped (#79): the open-goal set is unchanged since the last completed round
 // AND active work exists (open or running intents). Fails open (false) on any
@@ -1430,9 +1456,11 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		if err == nil && !open {
 			t.drainTriggers() // discard accumulated done/finding triggers to avoid unbounded growth in long goalless sessions
 			if active, err := t.Store.HasActiveIntent(); err == nil && !active {
-				// Frontier drained and no running or paused intents → settle. Use the Guarded variant for
-				// the CAS, to avoid stepping on concurrent pause/delete/timeout-settlement state transitions.
-				if won, err := e.m.SetTaskStatusGuarded(t.ID, "done", ""); err != nil {
+				// Frontier drained and no running or paused intents → settle. The completion
+				// write rechecks the goals under lock, so a goal reopened after the
+				// HasOpenGoal read above (proof withdrawn) refuses the settle instead of
+				// landing done under an open goal; it also keeps first-terminal-wins.
+				if won, err := e.m.CompleteTaskIfGoalsSettled(t.ID); err != nil {
 					log.Printf("[goalless] task %s failed to settle into done: %v", t.ID, err)
 				} else if won {
 					summary := "All goals have been met, the direct-injected intents have finished executing, and the task is over"
@@ -1443,6 +1471,11 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 						summary = fmt.Sprintf("%d goal(s) were settled by operator sign-off (waived) rather than met; the direct-injected intents have finished executing, and the task is over", waived)
 					}
 					e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: summary})
+				} else {
+					// Refused: a goal reopened after the HasOpenGoal read.
+					// Wake the planner for the reopened goal instead of
+					// waiting for the heartbeat or an unrelated event.
+					e.queueCompletionRetry(t)
 				}
 			}
 			return // the goalless branch never enters planner.Plan
@@ -1478,7 +1511,8 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		e.stampFirstRun(t) // first real planning round → stamp first_run_at + compute the deadline (only for tasks with a timeout)
 		e.touch(t.ID)
 		emit := func(r db.Activity) { e.emitActivity(t, r) }
-		ectx := e.clockCtx(e.execContextFor(ctx, t.ID), t, false) // cancellable by Pause; carries the task deadline
+		execCtx := e.execContextFor(ctx, t.ID)
+		ectx := e.clockCtx(execCtx, t, false) // cancellable by Pause; carries the task deadline
 		if ectx.Err() != nil || e.IsDeleting(t.ID) {
 			return
 		}
@@ -1512,6 +1546,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			}
 			t.Notify()
 		}
+		completionRetry := false
 		switch {
 		case err != nil && ectx.Err() == nil:
 			log.Printf("[planner] task %s planning error: %v", t.ID, err)
@@ -1519,13 +1554,27 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		case met:
 			log.Printf("[planner] task %s judged all goals met: %q", t.ID, reason)
 			// All goals met → persist the task state as done (the frontend DTO shows this terminal state first).
-			if err := e.m.SetTaskStatus(t.ID, "done"); err != nil {
+			// The write is fenced on the goals still being settled: a goal
+			// reopened after the planner read them as settled (for example
+			// its sole proof binding corrected to baseline) refuses the
+			// completion, and the workers must keep running for another
+			// planning round instead of being cancelled under an open goal.
+			won, err := e.m.CompleteTaskIfGoalsSettled(t.ID)
+			if err != nil {
 				log.Printf("[planner] task %s failed to persist completion: %v", t.ID, err)
+			}
+			if !won {
+				log.Printf("[planner] task %s completion refused: a goal reopened after the planner judged completion, planning another round", t.ID)
+				completionRetry = true
+				break
 			}
 			// Task judged complete → cancel the running workers at once: whatever their
 			// in-flight intents produce no longer matters. The next worker-loop pass claims
 			// nothing new at the terminal gate; the cancelled ones take the "task completed" branch below and end up stopped (not blocked).
-			e.cancelExec(t.ID, agent.AbortGoalMet)
+			// Bound to this round's execution: a successor run admitted
+			// after a post-completion goal reopening holds a fresh exec
+			// context and must not be cancelled by this round.
+			e.cancelExecIfCurrent(t.ID, execCtx, agent.AbortGoalMet)
 		default:
 			log.Printf("[planner] task %s planning finished", t.ID)
 		}
@@ -1534,6 +1583,9 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		// tell "nothing changed" apart from "the plan input changed".
 		if fp, err := t.Store.OpenGoalFingerprint(); err == nil {
 			e.goalFP.Store(t.ID, fp)
+		}
+		if completionRetry {
+			e.queueCompletionRetry(t)
 		}
 		if ledger != nil && !ledger.State().Plan {
 			t.Notify() // this round crossed the budget: settle on the next round, not at the next heartbeat
@@ -1862,7 +1914,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	workCtx = e.withTaskSandbox(workCtx, t.ID)
 	if sg := e.statefulGuardForTask(); sg != nil {
 		workCtx = intercept.WithStatefulGuard(workCtx, sg)
-		workCtx = intercept.WithStatefulActor(workCtx, t.ID, iid)
+		workCtx = intercept.WithStatefulActorSummary(workCtx, t.ID, iid, intentSummaryOf(intent))
 		defer sg.ReleaseIntent(t.ID, iid)
 	}
 	// Run budget (off by default): meter this run's calls; its effective budget is

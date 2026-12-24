@@ -116,10 +116,12 @@ export function chatPageReducer(state: ChatPageState, action: ChatPageAction): C
         state.sidebar.agentFilter !== null && state.sidebar.agentFilter !== c.agent_key
           ? changeAgentFilter(state, null)
           : state;
-      return {
-        ...next,
-        draftByConv: action.pending ? { ...next.draftByConv, [c.id]: action.pending } : next.draftByConv,
-      };
+      // A draft typed in the conversation since it was created is newer than `pending`.
+      const draftByConv =
+        action.pending && !(c.id in next.draftByConv)
+          ? { ...next.draftByConv, [c.id]: action.pending }
+          : next.draftByConv;
+      return { ...next, draftByConv };
     }
     case "draftChanged": {
       const { input, attachments } = action.draft;
