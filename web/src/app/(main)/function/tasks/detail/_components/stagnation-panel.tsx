@@ -16,17 +16,7 @@ import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import type { Task } from "@/lib/types";
 
-/** Hours shown for a stored minute threshold; 0 or absent is an empty field. */
-function hoursFromMinutes(minutes: number | undefined): string {
-  if (!minutes || minutes <= 0) return "";
-  return String(Math.round((minutes / 60) * 10) / 10);
-}
-
-function minutesFromHours(value: string): number {
-  const hours = Number(value);
-  if (!Number.isFinite(hours) || hours <= 0) return 0;
-  return Math.round(hours * 60);
-}
+import { hoursFromMinutes, quietMinutesForSave } from "../_state/stagnation-form";
 
 /**
  * StagnationPanel is the per-task stagnation brake (issue #2055): stop the task
@@ -49,7 +39,9 @@ export function StagnationPanel({ task, onUpdated }: { task: Task; onUpdated: ()
     setMaxTokens(task.stagnation_max_input_tokens ? String(task.stagnation_max_input_tokens) : "");
   }, [task]);
 
-  const quietMinutes = minutesFromHours(quietHours);
+  // An untouched hours field saves the stored minutes unchanged: 100 minutes
+  // renders as 1.7 hours, and converting that back would store 102.
+  const quietMinutes = quietMinutesForSave(task.stagnation_quiet_minutes, quietHours);
   const tokens = Math.max(0, Math.floor(Number(maxTokens) || 0));
   const thresholdsMissing = enabled && quietMinutes === 0 && tokens === 0;
   const stoppedByPolicy = Boolean(task.stagnation_stopped_at);
