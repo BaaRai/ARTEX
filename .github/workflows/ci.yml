@@ -192,6 +192,15 @@ jobs:
           for f in db/migrations/*.sql; do psql "$SQL_DSN" -X -q -v ON_ERROR_STOP=1 -f "$f"; done
           psql "$SQL_DSN" -X -v ON_ERROR_STOP=1 -f scripts/sql/20261115-task-query-indexes.sql
           psql "$SQL_DSN" -X -v ON_ERROR_STOP=1 -f scripts/sql/20261115-task-query-indexes.rollback.sql
+          index=scripts/sql/asset-ip-inet-index.sql
+          psql "$SQL_DSN" -X -v ON_ERROR_STOP=1 -f "$index" -c 'SET quote_all_identifiers = on' \
+            -f "$index" -c 'DROP INDEX CONCURRENTLY idx_av2_ip_inet'
+          psql "$SQL_DSN" -X -v ON_ERROR_STOP=1 -c 'CREATE INDEX idx_av2_ip_inet ON assets(id)'
+          if psql "$SQL_DSN" -X -f "$index" 2>index-error.log; then
+            echo 'Accepted a different index with the same name'
+            exit 1
+          fi
+          grep -q 'invalid or has an unexpected definition' index-error.log
       # The memory-budget test would count the race detector's own allocations.
       - run: go test ./traffic/hookvm
 
