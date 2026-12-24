@@ -559,13 +559,14 @@ func (s *Server) runCommandTool(ctx context.Context, key string, execRaw json.Ra
 	// Reuse the low-level run Bash also uses (via the Bash CoreTool.Call): it
 	// automatically inherits the safety floor/timeout/proxy env/output overflow. The tool is a peer of Bash sharing that low level, not routed through the Bash tool for the model to call.
 	bashIn := commandToolBashInput(cmd, spec.TimeoutMs)
+	// Keep the actor's mutation lease fresh: the command can outlast its TTL. It
+	// starts before the timeout below, so it also covers the cleanup after it.
+	defer intercept.StartStatefulHeartbeat(ctx)()
 	if spec.TimeoutMs > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, timeoutOr(spec.TimeoutMs, 120000))
 		defer cancel()
 	}
-	// Keep the actor's mutation lease fresh: the command can now outlast its TTL.
-	defer intercept.StartStatefulHeartbeat(ctx)()
 	var res actool.Result
 	var err error
 	if agent.SandboxRequired() {
