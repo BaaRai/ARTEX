@@ -69,6 +69,15 @@ export const EMPTY_PROGRAM_SCOPE_VALUE: ProgramScopeValue = {
   save: false,
 };
 
+// Request paths for the program scope endpoints. apiFetch adds the /api prefix
+// itself, so a path that carries it is requested as /api/api/... and 404s
+// against the router.
+export const PROGRAM_SCOPE_PATHS = {
+  preview: "/program-scope/preview",
+  programs: "/program-scopes",
+  program: (id: number) => `/program-scopes/${id}`,
+} as const;
+
 export const MAX_PROGRAM_SCOPE_LINES = 500;
 export const MAX_PROGRAM_SCOPE_LINE_LENGTH = 1024;
 

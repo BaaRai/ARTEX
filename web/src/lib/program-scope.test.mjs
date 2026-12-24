@@ -6,6 +6,7 @@ import {
   EMPTY_PROGRAM_SCOPE_PREVIEW,
   normalizeProgramScopePreview,
   previewProgramScope,
+  PROGRAM_SCOPE_PATHS,
   programScopeDraft,
   programScopeHeading,
   programScopeLineCount,
@@ -127,4 +128,15 @@ test("the demo preview maps a pasted page the way the server does", () => {
   assert.equal(preview.in_scope_count, 2);
   assert.equal(preview.out_scope_count, 2);
   assert.equal(preview.issues.length, 0);
+});
+
+test("the scope endpoints do not carry the api prefix", () => {
+  // apiFetch requests "/api" + path, so a path that carries the prefix itself
+  // becomes /api/api/... and 404s against the router.
+  const paths = [PROGRAM_SCOPE_PATHS.preview, PROGRAM_SCOPE_PATHS.programs, PROGRAM_SCOPE_PATHS.program(7)];
+  for (const path of paths) {
+    assert.equal(path.startsWith("/api"), false, `${path} must not start with /api`);
+    assert.equal(path.startsWith("/program-scope"), true, `${path} must be a program scope route`);
+  }
+  assert.equal(PROGRAM_SCOPE_PATHS.program(7), "/program-scopes/7");
 });

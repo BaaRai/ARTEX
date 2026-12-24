@@ -12,6 +12,7 @@ import { t } from "@/i18n";
 import { http } from "@/lib/api";
 import {
   EMPTY_PROGRAM_SCOPE_PREVIEW,
+  PROGRAM_SCOPE_PATHS,
   EMPTY_PROGRAM_SCOPE_VALUE,
   type ProgramScopeMode,
   type ProgramScopeValue,
@@ -77,7 +78,7 @@ export function ProgramScopeEditor({
     }
     let cancelled = false;
     const timer = setTimeout(() => {
-      http<ProgramScopePreview>("/api/program-scope/preview", {
+      http<ProgramScopePreview>(PROGRAM_SCOPE_PATHS.preview, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body,
@@ -103,7 +104,7 @@ export function ProgramScopeEditor({
   React.useEffect(() => {
     let cancelled = false;
     const query = companyID && companyID > 0 ? `?company=${companyID}` : "";
-    http<{ programs: SavedProgram[] }>(`/api/program-scopes${query}`)
+    http<{ programs: SavedProgram[] }>(`${PROGRAM_SCOPE_PATHS.programs}${query}`)
       .then((result) => {
         if (!cancelled) setPrograms(result?.programs ?? []);
       })
@@ -142,7 +143,7 @@ export function ProgramScopeEditor({
   async function removeProgram(id: number) {
     setBusy(true);
     try {
-      await http(`/api/program-scopes/${id}`, { method: "DELETE" });
+      await http(PROGRAM_SCOPE_PATHS.program(id), { method: "DELETE" });
       setPrograms((current) => current.filter((p) => p.id !== id));
       if (value.savedProgramID === id) patch({ savedProgramID: 0 });
     } catch (err) {
