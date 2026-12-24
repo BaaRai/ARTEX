@@ -1666,7 +1666,7 @@ func TestWorkerIntentProjectionLoadsStateFactsBeyondNewest200(t *testing.T) {
 			}))
 		}
 		// Page 2 (IDs 30..22): 8 rejected held capabilities followed by 1 valid older held capability.
-		for i := 0; i < workerProjectionMaxCapabilities; i++ {
+		for i := range workerProjectionMaxCapabilities {
 			id := int64(30 - i)
 			all = append(all, makeProjectionFactNode(t, id, 5, "confirmed", "worker-1", map[string]any{
 				"subtype":     db.FactSubtypeCapability,

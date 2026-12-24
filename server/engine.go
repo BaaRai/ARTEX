@@ -1496,7 +1496,7 @@ func (e *Engine) mirrorPersistedTaskState(ctx context.Context, t *Task) (mirrore
 	if t.Store == nil {
 		return mirroredPersistedState{}, fmt.Errorf("task %s has no store", t.ID)
 	}
-	for attempt := 0; attempt < 8; attempt++ {
+	for range 8 {
 		generation := t.lifecycleGen.Load()
 		if e.persistedStateCheckpoint != nil {
 			e.persistedStateCheckpoint(t, "before-read")

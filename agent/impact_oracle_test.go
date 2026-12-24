@@ -556,9 +556,7 @@ func TestWireToolsLoginGuardCoverageAndConcurrency(t *testing.T) {
 		var wg sync.WaitGroup
 		var heldCount atomic.Int64
 		for range 4 {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+			wg.Go(func() {
 				res, err := ts.rawHTTPTool().Call(ctx, json.RawMessage(basicLogin), &actool.ToolContext{})
 				if err != nil {
 					t.Errorf("rawHTTP err: %v", err)
@@ -567,7 +565,7 @@ func TestWireToolsLoginGuardCoverageAndConcurrency(t *testing.T) {
 				if res.IsError && strings.Contains(res.Flatten(), "login not sent") {
 					heldCount.Add(1)
 				}
-			}()
+			})
 		}
 		wg.Wait()
 		if got := hits.Load() - before; got != 2 {
@@ -592,9 +590,7 @@ func TestWireToolsLoginGuardCoverageAndConcurrency(t *testing.T) {
 		before2 := hits.Load()
 		var held2 atomic.Int64
 		for range 2 {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+			wg.Go(func() {
 				res, err := ts2.rawHTTPTool().Call(ctx2, json.RawMessage(basicLogin), &actool.ToolContext{})
 				if err != nil {
 					t.Errorf("rawHTTP err: %v", err)
@@ -603,7 +599,7 @@ func TestWireToolsLoginGuardCoverageAndConcurrency(t *testing.T) {
 				if res.IsError && strings.Contains(res.Flatten(), "login not sent") {
 					held2.Add(1)
 				}
-			}()
+			})
 		}
 		wg.Wait()
 		if got := hits.Load() - before2; got != 1 {
@@ -695,7 +691,7 @@ func TestWireToolsLoginGuardCoverageAndConcurrency(t *testing.T) {
 		var out authMatrixOutput
 		flat := res.Flatten()
 		jsonLine := ""
-		for _, line := range strings.Split(flat, "\n") {
+		for line := range strings.SplitSeq(flat, "\n") {
 			if strings.HasPrefix(line, "{") {
 				jsonLine = line
 				break

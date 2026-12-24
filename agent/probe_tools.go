@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -75,9 +76,7 @@ func probeSchema(extra map[string]any, required ...any) map[string]any {
 		"in":              map[string]any{"type": "string", "enum": places, "description": "default: query, then form body, then JSON body"},
 		"allow_mutations": map[string]any{"type": "boolean", "description": "needed for POST, PUT, PATCH, DELETE and GET routes that change something: every probe is one more such request"},
 	}
-	for k, v := range extra {
-		props[k] = v
-	}
+	maps.Copy(props, extra)
 	return map[string]any{"type": "object", "properties": props, "required": required}
 }
 
