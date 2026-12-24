@@ -506,15 +506,23 @@ def _bundle_root(path: str) -> str | None:
     return None
 
 
-def discover_targets(root: str) -> tuple[list[str], list[str]]:
+def discover_targets_with_meta(
+    root: str,
+) -> tuple[list[str], list[str], dict[str, Any]]:
+    meta: dict[str, Any] = {
+        "truncated": False,
+        "omitted_binaries": 0,
+        "max_discovered_binaries": MAX_DISCOVERED_BINARIES,
+    }
     if os.path.isfile(root):
         if root.lower().endswith(".asar"):
-            return [], [root]
-        return [root], []
+            return [], [root], meta
+        return [root], [], meta
 
     root_real = os.path.realpath(root)
     binaries: list[str] = []
     asars: list[str] = []
+    omitted_binaries = 0
 
     for dirpath, dirnames, filenames in os.walk(root_real, followlinks=False):
         rel = os.path.relpath(dirpath, root_real)
@@ -539,8 +547,6 @@ def discover_targets(root: str) -> tuple[list[str], list[str]]:
             if fname.lower() == "app.asar":
                 asars.append(fpath)
                 continue
-            if len(binaries) >= MAX_DISCOVERED_BINARIES:
-                continue
             try:
                 st = os.lstat(fpath)
             except OSError:
@@ -548,7 +554,10 @@ def discover_targets(root: str) -> tuple[list[str], list[str]]:
             if not stat.S_ISREG(st.st_mode):
                 continue
             if _is_candidate_binary(fpath, st.st_size):
-                binaries.append(fpath)
+                if len(binaries) >= MAX_DISCOVERED_BINARIES:
+                    omitted_binaries += 1
+                else:
+                    binaries.append(fpath)
 
     frameworks = [
         b
@@ -559,6 +568,13 @@ def discover_targets(root: str) -> tuple[list[str], list[str]]:
     ]
     if frameworks:
         binaries = frameworks + [b for b in binaries if b not in frameworks]
+    meta["omitted_binaries"] = omitted_binaries
+    meta["truncated"] = omitted_binaries > 0
+    return binaries, asars, meta
+
+
+def discover_targets(root: str) -> tuple[list[str], list[str]]:
+    binaries, asars, _ = discover_targets_with_meta(root)
     return binaries, asars
 
 
@@ -726,7 +742,7 @@ def evaluate_checks(
 def scan_target(target: str, *, max_bytes: int = DEFAULT_MAX_BYTES) -> dict[str, Any]:
     if not os.path.exists(target):
         raise FileNotFoundError(f"target not found: {target}")
-    binaries, asars = discover_targets(target)
+    binaries, asars, discovery = discover_targets_with_meta(target)
     binary_reports: list[dict[str, Any]] = []
     seen_bundles: set[str] = set()
     for bpath in binaries:
@@ -765,9 +781,22 @@ def scan_target(target: str, *, max_bytes: int = DEFAULT_MAX_BYTES) -> dict[str,
                 }
             )
     checks = evaluate_checks(binary_reports, asar_reports)
+    if discovery["truncated"]:
+        checks.append(
+            {
+                "id": "discovery.truncated",
+                "status": "WARN",
+                "target": target,
+                "detail": (
+                    f"Discovery cap ({discovery['max_discovered_binaries']}) reached; "
+                    f"{discovery['omitted_binaries']} candidate binary file(s) omitted."
+                ),
+            }
+        )
     return {
         "offline_static_analysis": True,
         "target": target,
+        "discovery": discovery,
         "binaries": binary_reports,
         "asars": asar_reports,
         "checks": checks,

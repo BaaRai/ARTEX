@@ -304,5 +304,40 @@ class TestElectronFuses(unittest.TestCase):
             self.assertIn("permission denied", rep["asars"][0]["error"])
 
 
+    def test_discovery_cap_reports_truncated_and_omitted_binaries(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as td:
+            for name in ("app1.exe", "app2.exe", "app3.exe"):
+                with open(os.path.join(td, name), "wb") as fh:
+                    fh.write(b"MZ" + build_wire("01001100") + b"\x00" * (1024 * 1024))
+            # Non-candidate text file must not inflate omitted_binaries.
+            with open(os.path.join(td, "notes.txt"), "w", encoding="utf-8") as fh:
+                fh.write("hello")
+
+            with mock.patch.object(ef, "MAX_DISCOVERED_BINARIES", 1):
+                rep = ef.scan_target(td)
+
+            self.assertEqual(len(rep["binaries"]), 1)
+            self.assertEqual(
+                rep["discovery"],
+                {
+                    "truncated": True,
+                    "omitted_binaries": 2,
+                    "max_discovered_binaries": 1,
+                },
+            )
+            self.assertTrue(
+                any(
+                    c["id"] == "discovery.truncated" and c["status"] == "WARN"
+                    for c in rep["checks"]
+                )
+            )
+
+            full = ef.scan_target(td)
+            self.assertFalse(full["discovery"]["truncated"])
+            self.assertEqual(full["discovery"]["omitted_binaries"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()
