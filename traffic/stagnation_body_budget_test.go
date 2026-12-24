@@ -29,7 +29,7 @@ func retainedBodies(t *testing.T, tr *StagnationTracker) (bytes int, entries int
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
 	for _, ep := range tr.endpoints {
-		bytes += len(ep.lastBody)
+		bytes += cap(ep.lastBody)
 	}
 	if tr.retainedBytes != bytes {
 		t.Fatalf("byte accounting drifted: tracker counts %d bytes, holds %d", tr.retainedBytes, bytes)
@@ -105,6 +105,33 @@ func TestStagnationTrackerEvictsLeastRecentlyObserved(t *testing.T) {
 		if before[k] != oldestSeq {
 			t.Fatalf("evicted %v (observed at %d) while %v (observed at %d) was older", k, before[k], oldest, oldestSeq)
 		}
+	}
+}
+
+// The budget is about memory held, so a body the allocator rounds up to a
+// larger size class is charged what it keeps, not what was asked for.
+func TestStagnationTrackerChargesAllocatedCapacity(t *testing.T) {
+	tr := NewStagnationTracker(25)
+	const bodyLen = 12000
+	for i := 0; i < 64; i++ {
+		tr.Observe(stagnationBudgetSample(i, bytes.Repeat([]byte("a"), bodyLen)))
+	}
+	held, entries := retainedBodies(t, tr)
+	if entries != 64 {
+		t.Fatalf("tracked %d of 64 endpoints", entries)
+	}
+	tr.mu.Lock()
+	one := tr.endpoints[stagnationBudgetKey(0)]
+	allocated, asked := cap(one.lastBody), len(one.lastBody)
+	tr.mu.Unlock()
+	if asked != bodyLen {
+		t.Fatalf("stored body is %d bytes, want %d", asked, bodyLen)
+	}
+	if allocated > asked && held == entries*asked {
+		t.Fatalf("accounting charged %d bytes for %d bodies of %d bytes: capacity is not charged", held, entries, asked)
+	}
+	if held != entries*allocated {
+		t.Fatalf("accounted %d bytes, endpoints hold %d", held, entries*allocated)
 	}
 }
 

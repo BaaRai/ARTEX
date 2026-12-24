@@ -2,10 +2,12 @@ package traffic
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -177,7 +179,7 @@ func (t *StagnationTracker) ForgetIntent(taskID string, intentID int64) {
 	defer t.mu.Unlock()
 	for key, ep := range t.endpoints {
 		if key.TaskID == taskID && key.IntentID == intentID {
-			t.retainedBytes -= len(ep.lastBody)
+			t.retainedBytes -= cap(ep.lastBody)
 			delete(t.endpoints, key)
 		}
 	}
@@ -188,37 +190,49 @@ func (t *StagnationTracker) nextSeqLocked() uint64 {
 	return t.seq
 }
 
-// storeBodyLocked replaces the body kept for an endpoint. The copy is exactly
-// sized: reusing the previous buffer would charge a large allocation to a small
-// body and hide it from the budget.
+// storeBodyLocked replaces the body kept for an endpoint. The copy is fresh so
+// the old buffer is not charged to the new body, and it is charged at its
+// capacity: the allocator rounds a body up to a size class, and the budget is
+// about the memory held, not the bytes asked for.
 func (t *StagnationTracker) storeBodyLocked(ep *stagnationEndpoint, body []byte) {
-	t.retainedBytes -= len(ep.lastBody)
+	t.retainedBytes -= cap(ep.lastBody)
 	ep.lastBody = append([]byte(nil), body...)
-	t.retainedBytes += len(ep.lastBody)
+	t.retainedBytes += cap(ep.lastBody)
 }
 
 // evictLocked gives up endpoints until both bounds hold, least recently
 // observed first, and never the endpoint the caller just observed. A tracker
 // holding nothing but the observed endpoint stays over budget rather than
 // forgetting the answer it was asked about.
+//
+// The candidates are ordered once: several endpoints may have to go, and one
+// scan per eviction would repeat the whole map inside the observation lock.
 func (t *StagnationTracker) evictLocked(keep EndpointKey) {
-	for len(t.endpoints) > maxTrackedEndpoints || t.retainedBytes > maxRetainedBodyBytes {
-		var oldKey EndpointKey
-		var oldSeq uint64
-		found := false
-		for k, v := range t.endpoints {
-			if k == keep {
-				continue
-			}
-			if !found || v.lastSeq < oldSeq {
-				oldKey, oldSeq, found = k, v.lastSeq, true
-			}
+	if len(t.endpoints) <= maxTrackedEndpoints && t.retainedBytes <= maxRetainedBodyBytes {
+		return
+	}
+	type candidate struct {
+		key EndpointKey
+		seq uint64
+	}
+	candidates := make([]candidate, 0, len(t.endpoints))
+	for k, v := range t.endpoints {
+		if k == keep {
+			continue
 		}
-		if !found {
+		candidates = append(candidates, candidate{key: k, seq: v.lastSeq})
+	}
+	slices.SortFunc(candidates, func(a, b candidate) int { return cmp.Compare(a.seq, b.seq) })
+	for _, c := range candidates {
+		if len(t.endpoints) <= maxTrackedEndpoints && t.retainedBytes <= maxRetainedBodyBytes {
 			return
 		}
-		t.retainedBytes -= len(t.endpoints[oldKey].lastBody)
-		delete(t.endpoints, oldKey)
+		ep := t.endpoints[c.key]
+		if ep == nil {
+			continue
+		}
+		t.retainedBytes -= cap(ep.lastBody)
+		delete(t.endpoints, c.key)
 	}
 }
 
