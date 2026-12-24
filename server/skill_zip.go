@@ -127,6 +127,17 @@ const (
 // zipNameFold folds a path for the duplicate check.
 var zipNameFold = cases.Fold()
 
+// zipNameKey is the identity a filesystem gives an entry path: case folded, and
+// with the trailing dots and spaces a Windows host drops, so "a" and "a." are
+// one file there and one entry here.
+func zipNameKey(name string) string {
+	segs := strings.Split(path.Clean(name), "/")
+	for i, seg := range segs {
+		segs[i] = strings.TrimRight(seg, ". ")
+	}
+	return zipNameFold.String(strings.Join(segs, "/"))
+}
+
 // checkSkillZipBounds rejects an archive that would cost more than a skill
 // upload can justify: too many entries, a single entry that expands past the
 // limit, a declared total past the limit, two entries at the same path, or an
@@ -157,10 +168,7 @@ func checkSkillZipBounds(entries []skillZipEntry) error {
 				return fmt.Errorf("archive entry %q has an illegal path", e.name)
 			}
 		}
-		// Case folding, not a lower-case map key: a Greek final sigma folds to the
-		// same letter as sigma, so Σ.md and ς.md are one path on a case-insensitive
-		// filesystem and one entry here.
-		key := zipNameFold.String(path.Clean(slashed))
+		key := zipNameKey(slashed)
 		if seen[key] {
 			return fmt.Errorf("archive holds %q more than once", e.name)
 		}

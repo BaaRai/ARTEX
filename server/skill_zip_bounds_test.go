@@ -118,3 +118,16 @@ func TestSkillZipRefusesFoldedDuplicateNames(t *testing.T) {
 		t.Fatalf("folded duplicate: %v, want the duplicate refusal", err)
 	}
 }
+
+// A Windows host drops trailing dots and spaces from a name, so "a" and "a." are
+// one file there: an archive holding both writes two bodies to one path, and
+// which one wins depends on the order of the entries.
+func TestSkillZipRefusesWindowsEquivalentNames(t *testing.T) {
+	dup := buildBoundedZip(t, []rawEntry{
+		{name: "docs/notes.md", size: 1, body: "a"},
+		{name: "docs/notes.md. ", size: 1, body: "b"},
+	})
+	if err := checkZip(t, dup); err == nil || !strings.Contains(err.Error(), "more than once") {
+		t.Fatalf("windows-equivalent duplicate: %v, want the duplicate refusal", err)
+	}
+}
