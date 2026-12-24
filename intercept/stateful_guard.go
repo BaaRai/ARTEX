@@ -746,7 +746,7 @@ var (
 		"query", "insert", "update", "delete", "call", "read", "write", "gettype",
 	)
 	adbRemoteHTTPClients = strSet(
-		"curl", "wget", "http", "https", "xh", "httpie",
+		"curl", "wget", "wget2", "http", "https", "xh", "httpie",
 		"python", "python2", "python3", "node", "perl", "ruby", "php",
 		"nc", "ncat", "socat", "openssl", "fetch", "lwp-request",
 	)

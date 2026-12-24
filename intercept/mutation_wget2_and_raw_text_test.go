@@ -20,6 +20,8 @@ func TestClassifyHTTPActionKnowsWget2(t *testing.T) {
 		{"wget2 post file", `wget2 --post-file=payload.json https://api.example.test/v1/x`, true},
 		{"wget2 plain download", `wget2 https://api.example.test/v1/x`, false},
 		{"wget2 output to stdout", `wget2 -O - https://api.example.test/v1/x`, false},
+		{"wget2 in an adb shell", `adb shell "wget2 --method POST https://api.example.test/v1/x"`, true},
+		{"wget2 download in an adb shell", `adb shell "wget2 https://api.example.test/v1/x"`, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
