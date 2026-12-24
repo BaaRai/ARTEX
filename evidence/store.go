@@ -249,6 +249,15 @@ func (s *Store) TrafficExistsForTask(ctx context.Context, taskID int64, trafficI
 	return s.Traffic.ExchangeExistsForTask(ctx, taskID, trafficID)
 }
 
+// FindingExchange reads a complete exchange of the task from the live capture,
+// for the check of a report against the traffic it cites.
+func (s *Store) FindingExchange(ctx context.Context, taskID int64, trafficID string) (traffic.AccessExchange, error) {
+	if s == nil || s.Traffic == nil {
+		return traffic.AccessExchange{}, errors.New("evidence store unavailable")
+	}
+	return s.Traffic.AccessExchange(ctx, taskID, trafficID)
+}
+
 func (s *Store) Record(ctx context.Context, in db.RecordFindingInput, refs []db.TrafficRef) (out *db.RecordedFinding, err error) {
 	err = s.DB.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
 		if err := db.LockTaskEvidenceTx(tx, in.TaskID); err != nil {
