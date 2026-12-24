@@ -237,7 +237,7 @@ func (e *Engine) withBashLoopHooks(ctx context.Context) context.Context {
 	if tr.BashLoopGuard() == nil {
 		return ctx
 	}
-	return agent.WithBashLoopHooks(ctx, bashLoopHooks(tr))
+	return agent.WithReconCoverage(agent.WithBashLoopHooks(ctx, bashLoopHooks(tr)), tr.ReconCoverage)
 }
 
 func (e *Engine) withTaskSandbox(ctx context.Context, taskID string) context.Context {
@@ -893,7 +893,7 @@ func isWritebackTool(name string) bool {
 // and coordination tools are never blocked so workers can always persist
 // conclusions or inspect traffic. Stagnation warnings also exempt the file tools,
 // which send no request, and compiled protocol/concurrency tools (RaceHTTP,
-// oob_probe, and RawHTTP desync_probe / waf_differential) because switching to
+// AuthMatrix, verify_sqli, verify_timing, oob_probe, and RawHTTP desync_probe / waf_differential) because switching to
 // them is itself an angle pivot. An exempted call leaves the warning queued.
 func warningAppliesToTool(msg, name string, input []byte) bool {
 	if isWritebackTool(name) {
@@ -911,7 +911,7 @@ func warningAppliesToTool(msg, name string, input []byte) bool {
 		return true
 	}
 	switch name {
-	case "RaceHTTP", "oob_probe", "Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep":
+	case "RaceHTTP", "AuthMatrix", "verify_sqli", "verify_timing", "oob_probe", "Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep":
 		return false
 	case "RawHTTP":
 		if rawHTTPUsesStructuredCompiler(input) {
@@ -1914,7 +1914,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	workCtx = e.withTaskSandbox(workCtx, t.ID)
 	if sg := e.statefulGuardForTask(); sg != nil {
 		workCtx = intercept.WithStatefulGuard(workCtx, sg)
-		workCtx = intercept.WithStatefulActor(workCtx, t.ID, iid)
+		workCtx = intercept.WithStatefulActorSummary(workCtx, t.ID, iid, intentSummaryOf(intent))
 		defer sg.ReleaseIntent(t.ID, iid)
 	}
 	// Run budget (off by default): meter this run's calls; its effective budget is
