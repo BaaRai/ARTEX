@@ -170,12 +170,13 @@ func (t *loginTask) hasPending(now time.Time) bool {
 	return false
 }
 
-// holdsRefusal reports whether one of the task's accounts is refused and its
-// pause has not run out. Forgetting the task would reset that account and let a
-// login through that the guard means to refuse.
-func (t *loginTask) holdsRefusal(now time.Time) bool {
+// holdsFailure reports whether one of the task's accounts has a counted failure
+// recent enough to still be counted: forgetting the task would start that
+// account from zero, and an agent that cycles task ids could then try a
+// predefined password without limit.
+func (t *loginTask) holdsFailure(now time.Time) bool {
 	for _, acc := range t.accounts {
-		if acc.failures >= loginMaxFailures && now.Sub(acc.last) < loginPause {
+		if acc.failures > 0 && now.Sub(acc.last) < loginPause {
 			return true
 		}
 	}
@@ -189,7 +190,7 @@ func (g *loginGuard) dropOldestTask() {
 	now := g.now()
 	oldest := ""
 	for id, t := range g.tasks {
-		if t.hasPending(now) || t.holdsRefusal(now) {
+		if t.hasPending(now) || t.holdsFailure(now) {
 			continue
 		}
 		if oldest == "" || t.used.Before(g.tasks[oldest].used) {
@@ -545,7 +546,7 @@ func loginFullRefusal(a *loginAttempt) string {
 // loginTaskFullRefusal explains a login held because the guard could not take
 // on another task: its task map is full of tasks it cannot forget.
 func loginTaskFullRefusal() string {
-	return fmt.Sprintf("login not sent: the guard already tracks the maximum of %d tasks, and every one of them has a login it cannot forget. %s Wait for the logins already in flight to be answered, or let the tasks that hold them finish.", loginMaxTasks, loginGuardWhy)
+	return fmt.Sprintf("login not sent: the guard already tracks the maximum of %d tasks, and every one of them holds a login it cannot forget: one whose answer has not arrived, or a counted failure from the last %s. %s Wait for the logins in flight to be answered, or for a tracked failure to be older than that, and the room frees itself.", loginMaxTasks, loginPause, loginGuardWhy)
 }
 
 // observe takes the answer to a login. A refusal counts, an accepted login
