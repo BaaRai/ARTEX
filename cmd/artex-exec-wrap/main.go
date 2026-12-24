@@ -125,10 +125,6 @@ func run() int {
 		fmt.Fprintln(os.Stderr, "usage: artex-exec-wrap ["+landlockFlag+"enforce|required|off] [--allow-read=<dir>|--allow-write=<dir>]... [--exec-id=<hex>] <timeout_ms> -- <argv...>")
 		return 2
 	}
-	if err := neutralizeCwdGit(argv); err != nil {
-		fmt.Fprintf(os.Stderr, "artex-exec-wrap: %s\n", err.Error())
-		return 1
-	}
 
 	target := argv
 	if mode == landlockEnforce || mode == landlockRequired {
@@ -142,6 +138,9 @@ func run() int {
 		}
 		target = append([]string{self, "--lockdown=" + mode}, grantArgs(grants)...)
 		target = append(append(target, "--"), argv...)
+	} else if err := neutralizeCwdGit(argv); err != nil {
+		fmt.Fprintf(os.Stderr, "artex-exec-wrap: %v\n", err)
+		return 1
 	}
 	cmd := exec.Command(target[0], target[1:]...)
 	cmd.Stdin = os.Stdin
@@ -918,6 +917,11 @@ func runLockdown(mode string, grants []landlock.Rule, argv []string) int {
 		if mode == landlockRequired {
 			return exitPolicyFailure
 		}
+	}
+	// Rewriting repository metadata must obey the same grants as the command.
+	if err := neutralizeCwdGit(argv); err != nil {
+		fmt.Fprintf(os.Stderr, "artex-exec-wrap: %v\n", err)
+		return 1
 	}
 	if err := syscall.Exec(path, argv, os.Environ()); err != nil {
 		fmt.Fprintf(os.Stderr, "artex-exec-wrap: exec %s: %v\n", path, err)
