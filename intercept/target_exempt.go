@@ -135,7 +135,7 @@ func (i *Interceptor) SetExemptions(list []db.TargetExemption, changedBy string)
 		}
 		if key := db.TargetKey(host, e.Port); !seen[key] {
 			seen[key] = true
-			out = append(out, db.TargetExemption{Host: host, Port: e.Port, Note: strings.TrimSpace(e.Note)})
+			out = append(out, db.TargetExemption{Host: host, Port: e.Port, Note: strings.TrimSpace(strings.ReplaceAll(e.Note, "\x00", ""))})
 		}
 	}
 	raw, err := json.Marshal(out)

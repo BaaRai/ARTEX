@@ -240,6 +240,18 @@ func (s *ExplorationStore) AddNodeContext(ctx context.Context, kind string, payl
 		return 0, err
 	}
 	defer tx.Rollback()
+	if kind == KindGoal {
+		// Serialize goal insertion with task completion:
+		// CompleteTaskIfGoalsSettled holds the task row FOR UPDATE while it
+		// scans the goals, so a goal inserted here either commits before
+		// that scan (and is seen by it) or waits until the completion
+		// transaction ends. Without the share lock the insert could commit
+		// after the scan and the task would persist as done with this goal
+		// open. An exploration with no task row locks nothing.
+		if _, err := tx.ExecContext(ctx, `SELECT id FROM tasks WHERE exploration_id=$1 ORDER BY id FOR SHARE`, s.expID); err != nil {
+			return 0, err
+		}
+	}
 	// Validate asset anchors before creating a node. Key-share locks retain the
 	// checked assets through commit, closing the check/insert deletion race.
 	if len(anchors) > 0 {
@@ -1820,10 +1832,10 @@ const taskListMetricsQuery = `
 			WHERE exploration_id=task.exploration_id AND kind='intent' AND state='running'
 		) intent_metrics ON true
 		LEFT JOIN LATERAL (
-			SELECT COUNT(*) FILTER (WHERE severity='critical') AS critical,
-			       COUNT(*) FILTER (WHERE severity='high')     AS high,
-			       COUNT(*) FILTER (WHERE severity='medium')   AS medium,
-			       COUNT(*) FILTER (WHERE severity='low')      AS low
+			SELECT COUNT(*) FILTER (WHERE (CASE lower(regexp_replace(severity, '^[[:space:]]+|[[:space:]]+$', '', 'g')) WHEN 'moderate' THEN 'medium' ELSE lower(regexp_replace(severity, '^[[:space:]]+|[[:space:]]+$', '', 'g')) END)='critical') AS critical,
+			       COUNT(*) FILTER (WHERE (CASE lower(regexp_replace(severity, '^[[:space:]]+|[[:space:]]+$', '', 'g')) WHEN 'moderate' THEN 'medium' ELSE lower(regexp_replace(severity, '^[[:space:]]+|[[:space:]]+$', '', 'g')) END)='high')     AS high,
+			       COUNT(*) FILTER (WHERE (CASE lower(regexp_replace(severity, '^[[:space:]]+|[[:space:]]+$', '', 'g')) WHEN 'moderate' THEN 'medium' ELSE lower(regexp_replace(severity, '^[[:space:]]+|[[:space:]]+$', '', 'g')) END)='medium')   AS medium,
+			       COUNT(*) FILTER (WHERE (CASE lower(regexp_replace(severity, '^[[:space:]]+|[[:space:]]+$', '', 'g')) WHEN 'moderate' THEN 'medium' ELSE lower(regexp_replace(severity, '^[[:space:]]+|[[:space:]]+$', '', 'g')) END)='low')      AS low
 			FROM findings
 			WHERE task_id=task.id
 		) finding_metrics ON true
