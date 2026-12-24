@@ -197,6 +197,29 @@ func TestClaudeCLIComplete(t *testing.T) {
 	}
 }
 
+func TestClaudeCLIUsageFromMessageStart(t *testing.T) {
+	fakeClaude(t, strings.Replace(fakeClaudeToolReply, `"usage":{"input_tokens":2,"cache_read_input_tokens":40,"output_tokens":7}`, `"usage":{"output_tokens":7}`, 1))
+	_, _, usage, err := claudeCLITestProvider(t, nil).Complete(context.Background(), claudeCLITestRequest())
+	if err != nil || usage.CacheReadTokens != 40 || usage.InputTokens != 42 || usage.OutputTokens != 7 {
+		t.Fatalf("usage=%+v err=%v", usage, err)
+	}
+}
+
+func TestClaudeCLINoStopReason(t *testing.T) {
+	fakeClaude(t, `cat <<'EOF'
+{"type":"stream_event","event":{"type":"message_start","message":{}}}
+{"type":"stream_event","event":{"type":"message_stop"}}
+EOF
+`)
+	p := claudeCLITestProvider(t, nil)
+	if _, _, err := collectClaude(p, claudeCLITestRequest()); err == nil || !strings.Contains(err.Error(), "stop reason") {
+		t.Fatalf("stream err = %v", err)
+	}
+	if _, _, _, err := p.Complete(context.Background(), claudeCLITestRequest()); err == nil || !strings.Contains(err.Error(), "stop reason") {
+		t.Fatalf("complete err = %v", err)
+	}
+}
+
 // The status in the error decides between retry, failover and compaction.
 func TestClaudeCLIErrors(t *testing.T) {
 	result := func(fields string) string {
@@ -214,7 +237,8 @@ func TestClaudeCLIErrors(t *testing.T) {
 		{"login expired", result(`"api_error_status":401,"result":"Not logged in"`), "Not logged in", 401, false},
 		{"too long", result(`"api_error_status":400,"result":"Prompt is too long"`), "too long", 400, false},
 		{"crash", "echo boom >&2; exit 3\n", "boom", 0, false},
-		{"mid-stream", started + result(`"api_error_status":529,"result":"Overloaded"`), "Overloaded", 0, false},
+		{"mid-stream", started + result(`"api_error_status":529,"result":"Overloaded"`), "Overloaded", 529, false},
+		{"mid-stream usage limit", started + result(`"api_error_status":429,"api_error":"usage_limit_reached","result":"You have hit your 5-hour limit"`), "5-hour limit", 402, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fakeClaude(t, tc.reply)
@@ -267,6 +291,10 @@ func TestClaudeCLILive(t *testing.T) {
 	if _, err := exec.LookPath("claude"); err != nil {
 		t.Skip(err)
 	}
+	// Run alone, nothing else has captured an exported token.
+	old := claudeOAuthToken
+	t.Cleanup(func() { claudeOAuthToken = old })
+	KeepClaudeOAuthToken()
 	c := ConfigFrom("claude-code-cli", "haiku", "", "", "")
 	if _, reply, err := TestConnection(context.Background(), c); err != nil {
 		t.Fatal(err)

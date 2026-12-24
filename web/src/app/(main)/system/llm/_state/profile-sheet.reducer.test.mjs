@@ -122,6 +122,13 @@ test("compatible catalog presets offer an optional official base URL only when b
   }
 });
 
+test("switching to the CLI drops a session prompt cache key", () => {
+  const session = reduce([{ type: "formFieldChanged", patch: { format: "ollama", promptCacheKeyMode: "session" } }]);
+  const switched = reduce([{ type: "formFieldChanged", patch: { format: "claude-code-cli" } }], session);
+  assert.equal(session.form.promptCacheKeyMode, "session");
+  assert.equal(switched.form.promptCacheKeyMode, "off");
+});
+
 test("local and Bedrock deployments only use a public context when explicitly accepted", () => {
   for (const format of ["ollama", "bedrock-gateway", "claude-code-cli"]) {
     const change = { type: "formFieldChanged", patch: { format } };

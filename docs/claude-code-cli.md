@@ -49,4 +49,4 @@ The format works in task chains and in the failover pool. When the plan's usage 
 - The CLI does not use a profile's proxy or ARTEX's model URL guard. If the server needs a proxy, set `HTTPS_PROXY` in its environment.
 - The CLI ignores temperature, stop sequences, session headers and the custom User-Agent.
 - A profile that has a saved API key cannot be converted. Create a new one.
-- An older ARTEX version does not start while a profile with this format exists. Delete the profile before you downgrade.
+- An older ARTEX version does not start on a database that this version has upgraded, with or without a CLI profile. To downgrade, restore the dump taken before the upgrade, as [OPS.md](OPS.md) describes.

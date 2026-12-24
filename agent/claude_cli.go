@@ -159,6 +159,7 @@ type claudeCLIRun struct {
 	content []json.RawMessage // finished blocks, for a non-streaming reply
 	buf     bytes.Buffer
 	done    bool
+	stopped bool // a stop reason arrived
 }
 
 func startClaudeCLI(ctx context.Context, bin string, body claudeCLIRequest) (_ *claudeCLIRun, err error) {
@@ -344,6 +345,17 @@ func (s *claudeCLIRun) next() (json.RawMessage, error) {
 		}
 		switch line.Type {
 		case "stream_event":
+			var ev struct {
+				Type  string `json:"type"`
+				Delta struct {
+					StopReason string `json:"stop_reason"`
+				} `json:"delta"`
+			}
+			_ = json.Unmarshal(line.Event, &ev)
+			s.stopped = s.stopped || ev.Delta.StopReason != ""
+			if ev.Type == "message_stop" && !s.stopped {
+				return nil, &claudeCLIError{msg: "the reply was interrupted: it ended without a stop reason"}
+			}
 			return line.Event, nil
 		case "assistant":
 			var m struct {
@@ -426,6 +438,12 @@ func (s *claudeCLIRun) Read(p []byte) (int, error) {
 			return 0, s.ctx.Err()
 		case err != nil:
 			s.done = true
+			// The response is already a 200, and only the message survives:
+			// the status must be in it for quota failover to see it.
+			var cliErr *claudeCLIError
+			if errors.As(err, &cliErr) && cliErr.status >= 400 {
+				err = fmt.Errorf("status %d: %w", cliErr.status, err)
+			}
 			fmt.Fprintf(&s.buf, "data: %s\n\n", claudeCLIErrorBody(err))
 		default:
 			s.writeEvent(event)
@@ -437,18 +455,26 @@ func (s *claudeCLIRun) Read(p []byte) (int, error) {
 // message reads the whole reply as one Anthropic message.
 func (s *claudeCLIRun) message(event json.RawMessage) ([]byte, error) {
 	var stopReason string
-	var usage json.RawMessage
+	// message_delta need not repeat message_start's input and cache counts.
+	usage := map[string]any{}
 	for {
 		var ev struct {
 			Type  string `json:"type"`
 			Delta struct {
 				StopReason string `json:"stop_reason"`
 			} `json:"delta"`
-			Usage json.RawMessage `json:"usage"`
+			Usage   json.RawMessage `json:"usage"`
+			Message struct {
+				Usage json.RawMessage `json:"usage"`
+			} `json:"message"`
 		}
 		_ = json.Unmarshal(event, &ev)
+		if ev.Type == "message_start" {
+			_ = json.Unmarshal(ev.Message.Usage, &usage)
+		}
 		if ev.Type == "message_delta" {
-			stopReason, usage = ev.Delta.StopReason, ev.Usage
+			stopReason = ev.Delta.StopReason
+			_ = json.Unmarshal(ev.Usage, &usage) // overlays the counts it carries
 		}
 		if ev.Type == "message_stop" {
 			break

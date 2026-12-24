@@ -2086,7 +2086,8 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 		if strings.TrimSpace(req.BaseURL) == "" {
 			req.BaseURL = stored.BaseURL
 		}
-		if strings.TrimSpace(req.Proxy) == "" {
+		// The CLI refuses a proxy, and saving a CLI profile drops the stored one.
+		if strings.TrimSpace(req.Proxy) == "" && req.Provider != string(agent.FormatClaudeCodeCLI) {
 			req.Proxy = stored.Proxy
 		}
 		if req.Streaming == nil {

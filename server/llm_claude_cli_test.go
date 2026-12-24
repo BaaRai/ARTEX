@@ -95,6 +95,16 @@ echo '{"type":"stream_event","event":{"type":"message_stop"}}'
 		t.Fatalf("models: %v", out)
 	}
 
+	// A draft switched from a proxied keyless profile must not test with that proxy.
+	proxied, err := m.pg.SaveProfile(&db.LLMProfile{Name: "t-claude-cli-proxied", Format: "ollama", Model: "m", Proxy: "http://8.8.8.8:8080", Streaming: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.pg.Exec("DELETE FROM llm_profiles WHERE id=$1", proxied) })
+	if _, out := post(s.testLLM, map[string]any{"profile_id": proxied, "provider": "claude-code-cli", "model": "sonnet", "proxy": ""}); out["ok"] != true {
+		t.Fatalf("connection test of a converted profile: %v", out)
+	}
+
 	// Converting a profile must not drop its saved key.
 	keyed, err := m.pg.SaveProfile(&db.LLMProfile{Name: "t-claude-cli-keyed", Format: "anthropic", Model: "m", APIKey: "synthetic-key"})
 	if err != nil {
