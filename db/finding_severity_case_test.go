@@ -117,7 +117,7 @@ func TestNormalizeArchivedFindingStatsFoldsLegacyModerateBucket(t *testing.T) {
 }
 
 func TestWhitespaceOnlySeverityFilterRemainsRestrictive(t *testing.T) {
-	where, args := (FindingFilter{Severity: " \t "}).where()
+	where, args := (FindingFilter{Severity: " \t ", IncludeArchived: true}).where()
 	if where != " WHERE FALSE" || len(args) != 0 {
 		t.Fatalf("whitespace-only severity filter = (%q, %#v), want restrictive FALSE", where, args)
 	}
