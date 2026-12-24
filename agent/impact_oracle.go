@@ -42,7 +42,7 @@ var (
 	impactAccessRe   = regexp.MustCompile(` idor | bola | bfla | insecure direct object | broken (?:object|function) level | cwe 639 `)
 
 	impactClientRedirectRe = regexp.MustCompile(`(?i)\blocation\b|http-equiv\s*=\s*["']?refresh|window\.open|\.navigate\b|<script`)
-	impactLoginPathRe      = regexp.MustCompile(`(?i)log[-_]?[io]n|sign[-_]?in|/sso\b`)
+	impactLoginPathRe      = regexp.MustCompile(`(?i)(?:^|/)(?:log[-_]?[io]n|sign[-_]?in|sso)(?:\.[a-z0-9]+)?(?:/|$)`)
 )
 
 const (
@@ -93,23 +93,38 @@ func impactJudge(in db.RecordFindingInput) func([]citedExchange) impactVerdict {
 	return found[0]
 }
 
+// impactProofMask returns the exchanges cited to show the vulnerability along
+// with a mask indexing into cited. A normal control exchange never proves the
+// claim, and supporting exchanges stand in only when no explicit proof exists.
+func impactProofMask(cited []citedExchange) ([]citedExchange, []bool) {
+	hasExplicit := false
+	for _, x := range cited {
+		if x.role == "proof" || x.role == "verification" {
+			hasExplicit = true
+			break
+		}
+	}
+	var proofs []citedExchange
+	mask := make([]bool, len(cited))
+	for i, x := range cited {
+		if hasExplicit {
+			if x.role == "proof" || x.role == "verification" {
+				proofs = append(proofs, x)
+				mask[i] = true
+			}
+		} else if x.role != "baseline" {
+			proofs = append(proofs, x)
+			mask[i] = true
+		}
+	}
+	return proofs, mask
+}
+
 // impactProofs are the exchanges cited to show the vulnerability. A normal
 // control exchange never does, and supporting ones only stand in for proofs
 // that were not marked.
 func impactProofs(cited []citedExchange) []citedExchange {
-	var proofs, supporting []citedExchange
-	for _, x := range cited {
-		switch x.role {
-		case "proof", "verification":
-			proofs = append(proofs, x)
-		case "baseline":
-		default:
-			supporting = append(supporting, x)
-		}
-	}
-	if len(proofs) == 0 {
-		return supporting
-	}
+	proofs, _ := impactProofMask(cited)
 	return proofs
 }
 
@@ -196,8 +211,11 @@ func judgeXSS(cited []citedExchange) impactVerdict {
 }
 
 func judgeAccess(cited []citedExchange) impactVerdict {
-	proofs := impactProofs(cited)
-	refused := len(proofs) > 0
+	proofs, isProof := impactProofMask(cited)
+	if len(proofs) == 0 {
+		return impactVerdict{doubt: "missing access control is claimed, and only a baseline exchange is cited." + impactHowPair}
+	}
+	refused := true
 	for _, x := range proofs {
 		refused = refused && x.denied()
 	}
@@ -205,8 +223,8 @@ func judgeAccess(cited []citedExchange) impactVerdict {
 		return impactVerdict{refuse: "missing access control is claimed, but the target refused every request cited as proof: " + impactStatuses(proofs) + "."}
 	}
 	for i, a := range cited {
-		for _, b := range cited[:i] {
-			if differentialPair(a, b) {
+		for j, b := range cited[:i] {
+			if ((isProof[i] && !a.denied()) || (isProof[j] && !b.denied())) && differentialPair(a, b) {
 				return impactVerdict{}
 			}
 		}

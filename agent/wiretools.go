@@ -347,21 +347,58 @@ func validateWireRequests(ctx context.Context, toolName string, reqs []wire.RawH
 			return fmt.Errorf("sandbox %s blocked: %w", toolName, err)
 		}
 	}
-	return checkWireLogins(ctx, toolName, 1, reqs...)
+	return nil
 }
 
 // wireLoginChecker is implemented by recorders that keep the predefined
 // accounts of a task from being locked (traffic/login_guard.go).
 type wireLoginChecker interface {
-	CheckWireLogins(reqs []traffic.WireExchange, times int) error
+	CheckWireLogins(reqs []traffic.WireExchange, times int) (func(), error)
 }
 
-// checkWireLogins refuses requests, each sent times times, that could lock a
-// predefined account of the task.
-func checkWireLogins(ctx context.Context, toolName string, times int, reqs ...wire.RawHTTPRequest) error {
+// wireLoginURL returns the URL evaluated by the login guard for a wire request,
+// keeping the connected target's scheme and host while preserving any path and
+// query carried in a raw request line (including absolute-form targets).
+func wireLoginURL(req wire.RawHTTPRequest, head []byte) string {
+	raw := recordingWireURL(req, head)
+	if len(req.RawWire) == 0 || raw != req.URL {
+		return raw
+	}
+	line := head
+	for i, b := range head {
+		if b == '\r' || b == '\n' {
+			line = head[:i]
+			break
+		}
+	}
+	fields := strings.Fields(string(line))
+	if len(fields) < 2 {
+		return raw
+	}
+	ref, err := url.ParseRequestURI(fields[1])
+	if err != nil || ref.RawQuery == "" {
+		return raw
+	}
+	base, err := url.Parse(req.URL)
+	if err != nil || base.Scheme == "" || base.Host == "" {
+		return raw
+	}
+	base.Path = ref.Path
+	base.RawPath = ref.RawPath
+	base.RawQuery = ref.RawQuery
+	base.Fragment = ""
+	return base.String()
+}
+
+// reserveWireLogins checks and reserves login capacity for requests, each sent
+// times times, that could lock a predefined account of the task. The caller
+// must call the returned release function after all responses are recorded or
+// the send is abandoned.
+func reserveWireLogins(ctx context.Context, toolName string, times int, reqs ...wire.RawHTTPRequest) (func(), error) {
+	noop := func() {}
 	guard, ok := WireRecorderFrom(ctx).(wireLoginChecker)
 	if !ok {
-		return nil
+		return noop, nil
 	}
 	sent := make([]traffic.WireExchange, 0, len(reqs))
 	for _, req := range reqs {
@@ -369,12 +406,16 @@ func checkWireLogins(ctx context.Context, toolName string, times int, reqs ...wi
 		if err != nil {
 			continue // refused before it is sent
 		}
-		sent = append(sent, traffic.WireExchange{TaskID: wireTaskID(ctx), URL: recordingWireURL(req, head), RequestHead: head, RequestBody: body})
+		sent = append(sent, traffic.WireExchange{TaskID: wireTaskID(ctx), URL: wireLoginURL(req, head), RequestHead: head, RequestBody: body})
 	}
-	if err := guard.CheckWireLogins(sent, times); err != nil {
-		return fmt.Errorf("%s: %w", toolName, err)
+	release, err := guard.CheckWireLogins(sent, times)
+	if err != nil {
+		return noop, fmt.Errorf("%s: %w", toolName, err)
 	}
-	return nil
+	if release == nil {
+		return noop, nil
+	}
+	return release, nil
 }
 
 func wirePolicyDial(ctx context.Context, toolName string) wire.DialContext {
@@ -634,6 +675,11 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 				if err := wire.ValidateRawSequence(reqs); err != nil {
 					return actool.Errorf(rawHTTPHostMismatchHint(err)), nil
 				}
+				releaseLogins, err := reserveWireLogins(ctx, "RawHTTP", 1, reqs...)
+				if err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+				defer releaseLogins()
 				// Lease acquisition happens only after input, shape, target,
 				// egress and wire-sequence validation, so a rejected sequence
 				// holds no lease.
@@ -723,6 +769,11 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 			if err := wire.ValidateRawSequence([]wire.RawHTTPRequest{req}); err != nil {
 				return actool.Errorf(rawHTTPHostMismatchHint(err)), nil
 			}
+			releaseLogins, err := reserveWireLogins(ctx, "RawHTTP", 1, req)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			defer releaseLogins()
 			// Lease acquisition happens only after input, target and egress
 			// validation, so a rejected call never holds the host mutex lease.
 			if err := intercept.CheckStatefulTool(ctx, "RawHTTP", input, "", ""); err != nil {
@@ -806,9 +857,16 @@ func runRawHTTPWAF(ctx context.Context, input json.RawMessage, wd *wafDifferenti
 	if err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
-	if err := checkWireLogins(ctx, "RawHTTP", 1+len(compiled), blocked); err != nil {
+	planned := make([]wire.RawHTTPRequest, 0, 2+len(compiled))
+	planned = append(planned, baseline)
+	for range 1 + len(compiled) {
+		planned = append(planned, blocked)
+	}
+	releaseLogins, err := reserveWireLogins(ctx, "RawHTTP", 1, planned...)
+	if err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
+	defer releaseLogins()
 	if err := intercept.CheckStatefulTool(ctx, "RawHTTP", input, "", ""); err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
@@ -957,13 +1015,21 @@ func runRawHTTPDesync(ctx context.Context, input json.RawMessage, dp *desyncProb
 	if err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
-	onCarrier := []wire.RawHTTPRequest{carrier, smuggled, follower}
-	for i := range onCarrier {
-		onCarrier[i].URL = carrier.URL
+	carrierNorm := carrier
+	carrierNorm.AllowArbitraryHost = true
+	carrierNorm.AllowAmbiguousFraming = true
+	smuggledNorm := wire.RawHTTPRequest{URL: carrier.URL, RawWire: compiled[0].SmuggledWire}
+	followerNorm := wire.RawHTTPRequest{URL: carrier.URL, RawWire: compiled[0].FollowerWire}
+	planned := make([]wire.RawHTTPRequest, 0, 1+3*len(compiled))
+	planned = append(planned, followerNorm)
+	for range len(compiled) {
+		planned = append(planned, carrierNorm, smuggledNorm, followerNorm)
 	}
-	if err := checkWireLogins(ctx, "RawHTTP", 1+len(compiled), onCarrier...); err != nil {
+	releaseLogins, err := reserveWireLogins(ctx, "RawHTTP", 1, planned...)
+	if err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
+	defer releaseLogins()
 	if err := intercept.CheckStatefulTool(ctx, "RawHTTP", input, "", ""); err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
@@ -1205,9 +1271,6 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 			if WireRecorderFrom(ctx) == nil {
 				return actool.Errorf("RaceHTTP requires task traffic recording"), nil
 			}
-			if err := checkWireLogins(ctx, "RaceHTTP", rounds, reqs...); err != nil {
-				return actool.Errorf(err.Error()), nil
-			}
 			if strings.TrimSpace(in.Mode) == wire.ModeH2SinglePacket {
 				for i := range reqs {
 					if len(reqs[i].RawWire) > 0 {
@@ -1218,6 +1281,20 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 					return actool.Errorf("RaceHTTP between_rounds: raw_wire is not supported in h2_single_packet mode; use last_byte_h1"), nil
 				}
 			}
+			planned := make([]wire.RawHTTPRequest, 0, totalRequests)
+			for range rounds {
+				planned = append(planned, reqs...)
+			}
+			if betweenReq != nil {
+				for range rounds - 1 {
+					planned = append(planned, *betweenReq)
+				}
+			}
+			releaseLogins, err := reserveWireLogins(ctx, "RaceHTTP", 1, planned...)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			defer releaseLogins()
 			// Lease acquisition happens only after batch-shape, target and
 			// egress validation, so a rejected batch never holds host leases.
 			if err := intercept.CheckStatefulTool(ctx, "RaceHTTP", input, "", ""); err != nil {

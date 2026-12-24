@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,7 +10,10 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/evidence"
@@ -79,8 +83,16 @@ func TestImpactOracle(t *testing.T) {
 		{"one of two refused", "IDOR", ok, []citedExchange{cite("proof", at, 403, "", "req:Cookie", "s=a"), cite("proof", at, 200, "b", "req:Cookie", "s=b")}},
 		{"the other of two refused", "IDOR", ok, []citedExchange{cite("proof", at, 200, "b", "req:Cookie", "s=b"), cite("proof", at, 403, "", "req:Cookie", "s=a")}},
 		{"access, only a baseline", "IDOR", doubt, []citedExchange{cite("baseline", at, 403, "")}},
+		{"access, two baselines only", "IDOR", doubt, []citedExchange{cite("baseline", at, 200, "a", "req:Cookie", "s=owner"), cite("baseline", at, 200, "a", "req:Cookie", "s=other")}},
+		{"access, baseline pair plus unrelated proof", "IDOR", doubt, []citedExchange{cite("baseline", at, 200, "a", "req:Cookie", "s=owner"), cite("baseline", at, 200, "a", "req:Cookie", "s=other"), cite("proof", "https://app.test/other", 200, "ok")}},
+		{"access, supporting fallback without proof", "IDOR", ok, []citedExchange{cite("baseline", at, 200, "a", "req:Cookie", "s=owner"), cite("supporting", at, 200, "a", "req:Cookie", "s=other")}},
+		{"access, denied proof on baseline route plus unrelated proof", "IDOR", doubt, []citedExchange{cite("baseline", at, 200, "a", "req:Cookie", "s=owner"), cite("proof", at, 403, "no", "req:Cookie", "s=other"), cite("proof", "https://app.test/other", 200, "ok")}},
 		{"all refused", "IDOR", refuse, []citedExchange{cite("baseline", at, 200, "a", "req:Cookie", "s=owner"), cite("proof", at, 403, "no", "req:Cookie", "s=other")}},
 		{"sent to the login", "Insecure Direct Object Reference", refuse, []citedExchange{cite("proof", at, 302, "", "Location", "/account/sign-in?next=/o")}},
+		{"sent to login.php", "IDOR", refuse, []citedExchange{cite("proof", at, 302, "", "Location", "/auth/login.php")}},
+		{"sent to sso", "IDOR", refuse, []citedExchange{cite("proof", at, 302, "", "Location", "/sso/start")}},
+		{"substring log-in in path is not a login redirect", "IDOR", doubt, []citedExchange{cite("proof", at, 302, "", "Location", "/catalog-inventory/7")}},
+		{"substring blog-index is not a login redirect", "IDOR", doubt, []citedExchange{cite("proof", at, 302, "", "Location", "/blog-index")}},
 		{"elsewhere is no refusal", "IDOR", doubt, []citedExchange{cite("proof", at, 302, "", "Location", "/orders")}},
 		{"login page itself", "IDOR", doubt, []citedExchange{cite("proof", "https://app.test/login/step1", 302, "", "Location", "/login/step2")}},
 		{"one exchange", "Broken Object-Level Authorization", doubt, []citedExchange{cite("proof", at, 200, "a")}},
@@ -216,6 +228,85 @@ func TestReportFindingImpactCheck(t *testing.T) {
 	if res.IsError || strings.Contains(res.Flatten(), "impact_check") || woken != 3 {
 		t.Fatalf("a proven redirect: %s", res.Flatten())
 	}
+
+	// Duplicate paths (fingerprint and triage) preserve impact_check in the
+	// response and persist the warning on a finding owned by this task when
+	// binding succeeds.
+	res = report("IDOR", "/invoices/9", "")
+	if res.IsError {
+		t.Fatalf("initial IDOR without traffic: %s", res.Flatten())
+	}
+	var invOut db.RecordedFinding
+	if err := json.Unmarshal([]byte(strings.SplitN(res.Flatten(), "\n", 2)[1]), &invOut); err != nil {
+		t.Fatal(err)
+	}
+	invProof := record("/invoices/9", "200 OK", `{"id":9}`)
+	dupRes := report("IDOR", "/invoices/9", ref(invProof))
+	if dupRes.IsError || !strings.Contains(dupRes.Flatten(), `"duplicate_not_registered"`) ||
+		!strings.Contains(dupRes.Flatten(), `"traffic_refs_status":"bound_to_existing_finding"`) ||
+		!strings.Contains(dupRes.Flatten(), `"impact_check":"the cited exchanges hold no pair`) {
+		t.Fatalf("fingerprint duplicate with impact doubt: %s", dupRes.Flatten())
+	}
+	invF, err := d.GetFinding(invOut.FindingID)
+	if err != nil || !strings.Contains(invF.Counterevidence, "Impact check: the cited exchanges hold no pair") {
+		t.Fatalf("fingerprint duplicate counterevidence not persisted: %q (%v)", invF.Counterevidence, err)
+	}
+
+	// Triage duplicate path: no URL in the second report (so fingerprint skips)
+	// with triage matching the existing finding.
+	res2 := report("IDOR", "/profiles/4", "")
+	if res2.IsError {
+		t.Fatalf("initial triage IDOR: %s", res2.Flatten())
+	}
+	var profOut db.RecordedFinding
+	if err := json.Unmarshal([]byte(strings.SplitN(res2.Flatten(), "\n", 2)[1]), &profOut); err != nil {
+		t.Fatal(err)
+	}
+	profProof := record("/profiles/4", "200 OK", `{"id":4}`)
+	ts.SetTriageClient(dupTriageClient{target: profOut.FindingID})
+	triageDup := callGuardTool(t, ts.addFinding(), fmt.Sprintf(`{"vulnclass":"IDOR","name":"Profile read","severity":"high","summary":"Readable profile without check","traffic_refs":[{"traffic_id":%q,"role":"proof"}]}`, profProof))
+	ts.SetTriageClient(nil)
+	if triageDup.IsError || !strings.Contains(triageDup.Flatten(), `"triage_confidence"`) ||
+		!strings.Contains(triageDup.Flatten(), `"traffic_refs_status":"bound_to_existing_finding"`) ||
+		!strings.Contains(triageDup.Flatten(), `"impact_check":"the cited exchanges hold no pair`) {
+		t.Fatalf("triage duplicate with impact doubt: %s", triageDup.Flatten())
+	}
+	profF, err := d.GetFinding(profOut.FindingID)
+	if err != nil || !strings.Contains(profF.Counterevidence, "Impact check: the cited exchanges hold no pair") {
+		t.Fatalf("triage duplicate counterevidence not persisted: %q (%v)", profF.Counterevidence, err)
+	}
+
+	// Cross-task restriction: when binding to another task's finding is refused,
+	// impact_check is still returned in the response, and the other task's
+	// finding is never modified.
+	otherTask, err := d.CreateTask("other-impact", "fixture", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_, _ = d.DeleteFindingsByTask(otherTask.ID)
+		_ = d.DeleteTask(otherTask.ID)
+	}()
+	otherTS := NewToolSet(d.Exploration(otherTask.ExplorationID), "worker-other")
+	otherTS.SetTaskID(otherTask.ID)
+	otherRec, err := otherTS.ts.RecordFinding(t.Context(), db.RecordFindingInput{
+		TaskID: otherTask.ID, ExplorationID: otherTask.ExplorationID,
+		VulnClass: "IDOR", Name: "Other IDOR", Severity: "high", Summary: "other", Counterevidence: "original",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts.SetTriageClient(dupTriageClient{target: otherRec.FindingID})
+	crossDup := callGuardTool(t, ts.addFinding(), fmt.Sprintf(`{"vulnclass":"IDOR","name":"Cross task IDOR","severity":"high","summary":"No url here","traffic_refs":[{"traffic_id":%q,"role":"proof"}]}`, profProof))
+	ts.SetTriageClient(nil)
+	if crossDup.IsError || !strings.Contains(crossDup.Flatten(), `"traffic_refs_status":"not_bound"`) ||
+		!strings.Contains(crossDup.Flatten(), `"impact_check":"the cited exchanges hold no pair`) {
+		t.Fatalf("cross-task duplicate response: %s", crossDup.Flatten())
+	}
+	otherF, err := d.GetFinding(otherRec.FindingID)
+	if err != nil || otherF.Counterevidence != "original" {
+		t.Fatalf("cross-task finding was modified: %q (%v)", otherF.Counterevidence, err)
+	}
 }
 
 func TestSystemicFindingsAreOnePerHost(t *testing.T) {
@@ -226,16 +317,22 @@ func TestSystemicFindingsAreOnePerHost(t *testing.T) {
 	for _, same := range []db.RecordFindingInput{
 		in("Strict-Transport-Security not set on /api", "https://APP.test:443/api/v1/users answers without it"),
 		{VulnClass: "CWE-319", Name: "HSTS header missing", Summary: "https://app.test/", AssetIDs: []int64{4}},
+		{VulnClass: "CWE-693", Name: "Missing HSTS header", Summary: strings.Repeat("https://app.test/p ", 9)},
 	} {
 		if got := FindingFingerprint(same); first == "" || got != first {
 			t.Errorf("%q is another finding than the first", same.Name)
 		}
+	}
+	cspFirst := FindingFingerprint(in("Missing CSP header", "https://app.test/login"))
+	if cspFirst == "" {
+		t.Fatal("expected systemic CSP fingerprint")
 	}
 	for _, other := range []db.RecordFindingInput{
 		in("Missing HSTS header", "https://api.app.test/login"),
 		in("Missing HSTS header", "https://app.test:8443/login"),
 		in("Missing HSTS header", "https://app.test/login and https://api.app.test/login"),
 		in("Missing HSTS header", "https://api.app.test/login and https://app.test/login"),
+		in("Missing HSTS header", strings.Repeat("https://app.test/p ", 8)+"https://api.app.test/login"),
 		in("Missing HSTS header", "no address"),
 		in("Missing CSP header", "https://app.test/login"),
 		in("Missing HSTS and CSP headers", "https://app.test/login"),
@@ -246,6 +343,25 @@ func TestSystemicFindingsAreOnePerHost(t *testing.T) {
 		if got := FindingFingerprint(other); got == first {
 			t.Errorf("%q (%s) was merged with the first", other.Name, other.Summary)
 		}
+	}
+	// Explicit vulnerability classes must never collapse into a systemic finding
+	// even when the finding name only mentions a missing header.
+	for _, explicit := range []db.RecordFindingInput{
+		{VulnClass: "stored_xss", Name: "Missing CSP permits arbitrary JavaScript", Summary: "https://app.test/search"},
+		{VulnClass: "CWE-79", Name: "Missing CSP header", Summary: "https://app.test/search"},
+		{VulnClass: "sqli", Name: "Missing HSTS header", Summary: "https://app.test/search"},
+		{VulnClass: "idor", Name: "Missing HSTS header", Summary: "https://app.test/search"},
+		{VulnClass: "open_redirect", Name: "Missing HSTS header", Summary: "https://app.test/search"},
+	} {
+		if key := systemicFindingKey(explicit, explicit.Summary); key != "" {
+			t.Errorf("explicit class %q got systemic key %q", explicit.VulnClass, key)
+		}
+		if got := FindingFingerprint(explicit); got == first || got == cspFirst {
+			t.Errorf("explicit class %q (%q) merged with systemic finding", explicit.VulnClass, explicit.Name)
+		}
+	}
+	if key := systemicFindingKey(in("Missing HSTS header", ""), strings.Repeat("https://app.test/p ", 8)+"https://api.app.test/q"); key != "" {
+		t.Errorf("truncated URL list certified single host: %q", key)
 	}
 	corpus := "https://app.test/a"
 	for name, want := range map[string]string{
@@ -332,4 +448,270 @@ func TestWireToolsKeepPredefinedAccountsFromLocking(t *testing.T) {
 	if call(ts.rawHTTPTool(), page); hits != 3 {
 		t.Fatal("a page that is no login was held")
 	}
+}
+
+func TestWireToolsLoginGuardCoverageAndConcurrency(t *testing.T) {
+	var hits atomic.Int64
+	var delay atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if d := time.Duration(delay.Load()); d > 0 {
+			time.Sleep(d)
+		}
+		http.Error(w, "wrong", http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+
+	newEnv := func(t *testing.T) (context.Context, *ToolSet, *traffic.Traffic) {
+		t.Helper()
+		tr, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { tr.Close() })
+		tr.SetTaskLogins(func(int64) ([]traffic.TaskLogin, error) {
+			return []traffic.TaskLogin{{Username: "alice", Password: "right", Predefined: true}}, nil
+		})
+		return wireTestContext("7", []string{"127.0.0.0/8"}, tr), NewToolSet(nil, "worker"), tr
+	}
+
+	login := fmt.Sprintf(`{"method":"POST","url":"%s/login","headers":[{"name":"Content-Type","value":"application/x-www-form-urlencoded"}],"body":"user=alice&password=guess"}`, srv.URL)
+	page := fmt.Sprintf(`{"method":"GET","url":"%s/"}`, srv.URL)
+	basicAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte("alice:guess"))
+	basicLogin := fmt.Sprintf(`{"method":"GET","url":"%s/protected","headers":[{"name":"Authorization","value":%q}]}`, srv.URL, basicAuth)
+
+	// 1. WAFDifferential counts baseline + blocked + variants together.
+	t.Run("waf_differential_counts_baseline", func(t *testing.T) {
+		ctx, ts, _ := newEnv(t)
+		before := hits.Load()
+		in := fmt.Sprintf(`{"waf_differential":{"benign_baseline":%s,"blocked_probe":%s,"variants":["content_type_extra_param"]}}`, login, login)
+		res, err := ts.rawHTTPTool().Call(ctx, json.RawMessage(in), &actool.ToolContext{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !res.IsError || !strings.Contains(res.Flatten(), "3 logins at once for the predefined account alice") || hits.Load() != before {
+			t.Fatalf("waf_differential with baseline+blocked+1 variant was not held: hits=%d res=%s", hits.Load()-before, res.Flatten())
+		}
+	})
+
+	// 2. DesyncProbe preserves follower query credentials and arbitrary Host headers.
+	t.Run("desync_probe_preserves_follower_query_and_host", func(t *testing.T) {
+		ctx, ts, _ := newEnv(t)
+		// Follower query credentials with 2 variants -> 1 baseline + 2 variant sends = 3 > 2.
+		before := hits.Load()
+		followerQuery := fmt.Sprintf(`{"method":"GET","url":"/login?user=alice&password=guess","headers":[{"name":"Host","value":"internal.vhost.local"}]}`)
+		in := fmt.Sprintf(`{"desync_probe":{"carrier":%s,"smuggled":%s,"follower":%s,"variants":["cl_te","te_cl"]}}`, page, page, followerQuery)
+		res, err := ts.rawHTTPTool().Call(ctx, json.RawMessage(in), &actool.ToolContext{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !res.IsError || !strings.Contains(res.Flatten(), "3 logins at once for the predefined account alice") || hits.Load() != before {
+			t.Fatalf("desync_probe follower query login was not held: hits=%d res=%s", hits.Load()-before, res.Flatten())
+		}
+
+		// Smuggled request with differing Host header is not silently skipped.
+		smuggledVhost := fmt.Sprintf(`{"method":"POST","url":"/login","headers":[{"name":"Host","value":"internal.vhost.local"},{"name":"Content-Type","value":"application/x-www-form-urlencoded"}],"body":"user=alice&password=guess"}`)
+		in2 := fmt.Sprintf(`{"desync_probe":{"carrier":%s,"smuggled":%s,"follower":%s,"variants":["cl_te","te_cl","dual_cl"]}}`, page, smuggledVhost, page)
+		res2, err := ts.rawHTTPTool().Call(ctx, json.RawMessage(in2), &actool.ToolContext{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !res2.IsError || !strings.Contains(res2.Flatten(), "3 logins at once for the predefined account alice") || hits.Load() != before {
+			t.Fatalf("desync_probe arbitrary-host smuggled login was not held: hits=%d res=%s", hits.Load()-before, res2.Flatten())
+		}
+	})
+
+	// 3. RaceHTTP counts between_rounds across all repeated rounds.
+	t.Run("race_between_rounds_counted", func(t *testing.T) {
+		ctx, ts, _ := newEnv(t)
+		before := hits.Load()
+		in := fmt.Sprintf(`{"requests":[%s,%s],"rounds":4,"between_rounds":%s}`, page, page, login)
+		res, err := ts.raceHTTPTool().Call(ctx, json.RawMessage(in), &actool.ToolContext{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !res.IsError || !strings.Contains(res.Flatten(), "3 logins at once for the predefined account alice") || hits.Load() != before {
+			t.Fatalf("race between_rounds logins were not held: hits=%d res=%s", hits.Load()-before, res.Flatten())
+		}
+	})
+
+	// 4. Concurrent single-request RawHTTP calls cannot oversubscribe the budget.
+	t.Run("concurrent_raw_http_reserves_budget", func(t *testing.T) {
+		ctx, ts, _ := newEnv(t)
+		delay.Store(int64(80 * time.Millisecond))
+		defer delay.Store(0)
+		before := hits.Load()
+
+		var wg sync.WaitGroup
+		var heldCount atomic.Int64
+		for range 4 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				res, err := ts.rawHTTPTool().Call(ctx, json.RawMessage(basicLogin), &actool.ToolContext{})
+				if err != nil {
+					t.Errorf("rawHTTP err: %v", err)
+					return
+				}
+				if res.IsError && strings.Contains(res.Flatten(), "login not sent") {
+					heldCount.Add(1)
+				}
+			}()
+		}
+		wg.Wait()
+		if got := hits.Load() - before; got != 2 {
+			t.Fatalf("concurrent RawHTTP sent %d logins to target, want 2", got)
+		}
+		if heldCount.Load() != 2 {
+			t.Fatalf("heldCount=%d, want 2", heldCount.Load())
+		}
+
+		// With 1 refusal already recorded, 2 concurrent calls only allow 1 through.
+		ctx2, ts2, tr2 := newEnv(t)
+		if _, err := tr2.RecordWireExchange(traffic.WireExchange{
+			TaskID:       "7",
+			Method:       "GET",
+			URL:          srv.URL + "/protected",
+			Status:       401,
+			RequestHead:  []byte("GET /protected HTTP/1.1\r\nHost: " + strings.TrimPrefix(srv.URL, "http://") + "\r\nAuthorization: " + basicAuth + "\r\n\r\n"),
+			ResponseHead: []byte("HTTP/1.1 401 Unauthorized\r\n\r\n"),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		before2 := hits.Load()
+		var held2 atomic.Int64
+		for range 2 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				res, err := ts2.rawHTTPTool().Call(ctx2, json.RawMessage(basicLogin), &actool.ToolContext{})
+				if err != nil {
+					t.Errorf("rawHTTP err: %v", err)
+					return
+				}
+				if res.IsError && strings.Contains(res.Flatten(), "login not sent") {
+					held2.Add(1)
+				}
+			}()
+		}
+		wg.Wait()
+		if got := hits.Load() - before2; got != 1 {
+			t.Fatalf("after 1 refusal, concurrent RawHTTP sent %d logins, want 1", got)
+		}
+		if held2.Load() != 1 {
+			t.Fatalf("after 1 refusal, held=%d, want 1", held2.Load())
+		}
+	})
+
+	// 5. AuthMatrix checks login holds for alternate identities before each send
+	// and keeps testing other identities on the same endpoint.
+	t.Run("auth_matrix_holds_alternate_identity", func(t *testing.T) {
+		var matrixMu sync.Mutex
+		var seenAuth []string
+		mSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			matrixMu.Lock()
+			seenAuth = append(seenAuth, r.Method+" "+r.URL.Path+" "+r.Header.Get("Authorization"))
+			matrixMu.Unlock()
+			user, _, ok := r.BasicAuth()
+			if !ok {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+			if user == "alice" {
+				http.Error(w, "bad pass", http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`{"ok":true,"item":1}`))
+		}))
+		defer mSrv.Close()
+
+		tr, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tr.Close()
+		tr.SetTaskLogins(func(int64) ([]traffic.TaskLogin, error) {
+			return []traffic.TaskLogin{{Username: "alice", Password: "right", Predefined: true}}, nil
+		})
+		ctx := WithRunInfo(wireTestContext("7", []string{"127.0.0.1/32"}, tr), RunInfo{TaskID: 7, IntentID: 1})
+		ts := NewToolSet(nil, "worker")
+
+		// Seed 2 refusals for alice on this host so alice is held.
+		aliceAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte("alice:wrong"))
+		bobAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte("bob:pw"))
+		charlieAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte("charlie:pw"))
+		for range 2 {
+			if _, err := tr.RecordWireExchange(traffic.WireExchange{
+				TaskID:       "7",
+				Method:       "GET",
+				URL:          mSrv.URL + "/api/orders/1",
+				Status:       401,
+				RequestHead:  []byte("GET /api/orders/1 HTTP/1.1\r\nHost: " + strings.TrimPrefix(mSrv.URL, "http://") + "\r\nAuthorization: " + aliceAuth + "\r\n\r\n"),
+				ResponseHead: []byte("HTTP/1.1 401 Unauthorized\r\n\r\n"),
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Record a POST source exchange owned by bob (not predefined).
+		srcID, err := tr.RecordWireExchange(traffic.WireExchange{
+			TaskID:       "7",
+			Method:       "POST",
+			URL:          mSrv.URL + "/api/orders/1",
+			Status:       200,
+			RequestHead:  []byte("POST /api/orders/1 HTTP/1.1\r\nHost: " + strings.TrimPrefix(mSrv.URL, "http://") + "\r\nAuthorization: " + bobAuth + "\r\nContent-Type: application/json\r\n\r\n"),
+			RequestBody:  []byte(`{"action":"update"}`),
+			ResponseHead: []byte("HTTP/1.1 200 OK\r\n\r\n"),
+			ResponseBody: []byte(`{"ok":true,"item":1}`),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		in, _ := json.Marshal(map[string]any{
+			"endpoints":       []string{srcID},
+			"allow_mutations": true,
+			"identities": []map[string]any{
+				{"label": "alice_alt", "headers": []map[string]string{{"name": "Authorization", "value": aliceAuth}}},
+				{"label": "charlie_alt", "headers": []map[string]string{{"name": "Authorization", "value": charlieAuth}}},
+			},
+		})
+		res, err := ts.authMatrixTool().Call(ctx, in, &actool.ToolContext{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.IsError {
+			t.Fatalf("AuthMatrix returned error: %s", res.Flatten())
+		}
+		var out authMatrixOutput
+		flat := res.Flatten()
+		jsonLine := ""
+		for _, line := range strings.Split(flat, "\n") {
+			if strings.HasPrefix(line, "{") {
+				jsonLine = line
+				break
+			}
+		}
+		if err := json.Unmarshal([]byte(jsonLine), &out); err != nil {
+			t.Fatalf("unmarshal AuthMatrix output: %v (%s)", err, flat)
+		}
+		if len(out.Endpoints) != 1 {
+			t.Fatalf("endpoints=%d, want 1", len(out.Endpoints))
+		}
+		byLabel := map[string]authMatrixCell{}
+		for _, c := range out.Endpoints[0].Results {
+			byLabel[c.Identity] = c
+		}
+		if c, ok := byLabel["alice_alt"]; !ok || c.Error != "login_held" {
+			t.Fatalf("alice_alt cell = %+v (present=%v), want Error=login_held", c, ok)
+		}
+		if c, ok := byLabel["charlie_alt"]; !ok || c.Error != "" || c.Status != 200 {
+			t.Fatalf("charlie_alt cell = %+v (present=%v), want status=200 (other identities must still run)", c, ok)
+		}
+		matrixMu.Lock()
+		defer matrixMu.Unlock()
+		for _, h := range seenAuth {
+			if strings.Contains(h, aliceAuth) {
+				t.Fatalf("held alternate identity alice reached target: %v", seenAuth)
+			}
+		}
+	})
 }

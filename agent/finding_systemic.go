@@ -35,11 +35,52 @@ var (
 	systemicTLSRe     = regexp.MustCompile(` (?:weak|outdated|deprecated|insecure|obsolete) (?:ssl|tls)(?: |$)`)
 	// Words of a defect that a page has, whatever header made it possible.
 	systemicOtherRe = regexp.MustCompile(` (?:xss|scripting|inject[a-z]*|bypass[a-z]*|hijack[a-z]*|steal[a-z]*|theft|takeover|csrf|forgery|rce|execution|smuggl[a-z]*|fixation|clickjacking|cors|credentials?|passwords?|secrets?|keys?) `)
+	// Explicit vulnerability classes that must never collapse into a systemic
+	// configuration finding even when the finding name mentions a missing header.
+	systemicOtherClassRe = regexp.MustCompile(` (?:sqli|nosqli|cmdi|ssti|xxe|ssrf|xsrf|idor|bola|bfla|lfi|rfi|crlf|redos|dos|ddos|toctou|desync|privesc|bruteforce|(?:open|unvalidated|url) redirect(?:ion)?|(?:path|directory) traversal|file (?:read|write|upload|inclusion)|unrestricted (?:file )?upload|broken (?:access|auth|object|function)|access control|privilege escalation|missing auth(?:entication|orization)|deserializ[a-z]*|prototype pollution|cache poison[a-z]*|race condition|(?:buffer|heap) overflow|use after free|format string|memory corruption|(?:account|user) enumeration) `)
+	systemicCWERe        = regexp.MustCompile(` cwe (\d+) `)
 )
+
+var systemicCWEs = map[string]bool{
+	"16":   true, // Configuration
+	"200":  true, // Exposure of Sensitive Information (e.g. server banner)
+	"311":  true, // Missing Encryption of Sensitive Data
+	"319":  true, // Cleartext Transmission of Sensitive Information (HSTS)
+	"326":  true, // Inadequate Encryption Strength (TLS)
+	"327":  true, // Use of a Broken or Risky Cryptographic Algorithm (TLS)
+	"328":  true, // Use of Weak Hash
+	"497":  true, // Exposure of Sensitive System Information (server banner)
+	"523":  true, // Unprotected Transport of Credentials
+	"525":  true, // Use of Web Browser Cache Containing Sensitive Information
+	"614":  true, // Sensitive Cookie in HTTPS Session Without 'Secure' Attribute
+	"693":  true, // Protection Mechanism Failure (security headers)
+	"757":  true, // Selection of Less-Secure Algorithm During Negotiation (TLS)
+	"1004": true, // Sensitive Cookie Without 'HttpOnly' Flag
+	"1275": true, // Sensitive Cookie with Improper SameSite Attribute
+}
+
+func systemicClassExcluded(vulnClass string) bool {
+	vc := " " + strings.ReplaceAll(normalizeFingerprintToken(vulnClass), "_", " ") + " "
+	if strings.TrimSpace(vc) == "" {
+		return false
+	}
+	if systemicOtherRe.MatchString(vc) || systemicOtherClassRe.MatchString(vc) {
+		return true
+	}
+	for _, m := range systemicCWERe.FindAllStringSubmatch(vc, -1) {
+		if len(m) == 2 && !systemicCWEs[m[1]] {
+			return true
+		}
+	}
+	return false
+}
 
 // systemicFindingKey returns the key of a configuration weakness, "" for any
 // other finding and when no URL names the host.
 func systemicFindingKey(in db.RecordFindingInput, corpus string) string {
+	if systemicClassExcluded(in.VulnClass) {
+		return ""
+	}
 	name := " " + strings.ReplaceAll(normalizeFingerprintToken(in.Name), "_", " ") + " "
 	if strings.TrimSpace(name) == "" || systemicOtherRe.MatchString(name) {
 		return ""
@@ -65,7 +106,7 @@ func systemicFindingKey(in db.RecordFindingInput, corpus string) string {
 	}
 	// Every URL has to name the same host: a list of hosts is not one of them.
 	host := ""
-	for _, raw := range fpURLRe.FindAllString(corpus, 8) {
+	for _, raw := range fpURLRe.FindAllString(corpus, -1) {
 		u, err := url.Parse(strings.TrimRight(raw, ".,;:!?)"))
 		if err != nil {
 			return ""

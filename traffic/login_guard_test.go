@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/Autumn-27/artex/traffic/rewrite"
 )
 
 // guardedTraffic is a store whose task 42 has the predefined accounts alice and
@@ -404,7 +406,11 @@ func TestCheckWireLogins(t *testing.T) {
 			RequestHead: []byte("POST /login HTTP/1.1\r\nHost: " + host + "\r\nContent-Type: " + formType + "\r\n\r\n"), RequestBody: []byte("user=" + user + "&password=" + pass)}
 	}
 	check := func(times int, reqs ...WireExchange) string {
-		if err := tr.CheckWireLogins(reqs, times); err != nil {
+		release, err := tr.CheckWireLogins(reqs, times)
+		if release != nil {
+			defer release()
+		}
+		if err != nil {
 			return err.Error()
 		}
 		return ""
@@ -448,5 +454,209 @@ func TestCheckWireLogins(t *testing.T) {
 	record(login("a.test", "alice", "y"), "403 Forbidden")
 	if why := check(1, login("a.test", "alice", "z")); !strings.Contains(why, "refused 2 times in a row") {
 		t.Fatalf("held login: %q", why)
+	}
+}
+
+func TestCheckWireLoginsReservesCapacity(t *testing.T) {
+	tr, err := Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tr.Close()
+	s := guardLogins(tr)
+	login := func(user, pass string) WireExchange {
+		return WireExchange{
+			TaskID:      "42",
+			Method:      "GET",
+			URL:         "https://a.test/protected",
+			RequestHead: []byte("GET /protected HTTP/1.1\r\nHost: a.test\r\nAuthorization: Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+pass)) + "\r\n\r\n"),
+		}
+	}
+	alice := login("alice", "guess")
+	bob := login("bob@corp.test", "guess")
+
+	// Two concurrent single-login wire admissions consume both slots; a third
+	// cannot pass before one settles.
+	rel1, err := tr.CheckWireLogins([]WireExchange{alice}, 1)
+	if err != nil {
+		t.Fatalf("first wire admission: %v", err)
+	}
+	rel2, err := tr.CheckWireLogins([]WireExchange{alice}, 1)
+	if err != nil {
+		t.Fatalf("second wire admission: %v", err)
+	}
+	if rel3, err := tr.CheckWireLogins([]WireExchange{alice}, 1); err == nil {
+		rel3()
+		t.Fatal("third concurrent wire login oversubscribed the budget")
+	}
+
+	// An in-flight wire login is visible to proxy admission: it waits until the
+	// wire reservations settle, then sees the recorded refusal.
+	proxyAttempt := s.g.wireAttempt(alice)
+	proxyDone := make(chan string, 1)
+	go func() {
+		proxyDone <- s.g.admit(t.Context(), proxyAttempt)
+	}()
+	select {
+	case why := <-proxyDone:
+		t.Fatalf("proxy admission did not wait on in-flight wire logins: %q", why)
+	case <-time.After(40 * time.Millisecond):
+	}
+
+	// Record two 401s and release both reservations: the waiting proxy login
+	// wakes immediately and receives the refusal.
+	record401 := func() {
+		w := alice
+		w.ResponseHead = []byte("HTTP/1.1 401 Unauthorized\r\n\r\n")
+		if _, err := tr.RecordWireExchange(w); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record401()
+	rel1()
+	record401()
+	rel2()
+	// Calling release a second time must be a safe no-op.
+	rel2()
+
+	select {
+	case why := <-proxyDone:
+		if !strings.Contains(why, "refused 2 times in a row") {
+			t.Fatalf("proxy waiter got %q, want refusal after 2 wire failures", why)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("proxy waiter did not wake after wire reservations released")
+	}
+
+	// A multi-account batch where bob passes and alice fails must not leak bob's
+	// reservation.
+	if rel, err := tr.CheckWireLogins([]WireExchange{bob, alice}, 1); err == nil {
+		rel()
+		t.Fatal("batch with held alice should have been refused")
+	}
+	relBob, err := tr.CheckWireLogins([]WireExchange{bob}, 2)
+	if err != nil {
+		t.Fatalf("bob reservation leaked after failed multi-account batch: %v", err)
+	}
+	relBob()
+}
+
+func TestLoginGuardPasswordRefreshWakesQueuedLogins(t *testing.T) {
+	s := guardLogins(&Traffic{})
+	for range 2 {
+		if why := s.g.admit(t.Context(), s.read(t, "https://a.test/login", formType, "user=alice&password=x")); why != "" {
+			t.Fatal(why)
+		}
+	}
+	queued := make(chan string, 1)
+	go func() {
+		queued <- s.g.admit(t.Context(), s.read(t, "https://a.test/login", formType, "user=alice&password=New-2"))
+	}()
+	select {
+	case why := <-queued:
+		t.Fatalf("third login did not queue while two were pending: %q", why)
+	case <-time.After(40 * time.Millisecond):
+	}
+
+	// Operator refreshes alice's password: the queued login must wake promptly
+	// instead of waiting for loginWaitMax (30s).
+	s.store(TaskLogin{Username: "alice", Password: "New-2", Predefined: true})
+	_ = s.g.task("42")
+
+	select {
+	case why := <-queued:
+		if why != "" {
+			t.Fatalf("queued login was refused after password refresh: %q", why)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("queued login did not wake when password refresh replaced account state")
+	}
+}
+
+func TestLoginGuardRunsAfterCredentialRewrites(t *testing.T) {
+	var hits atomic.Int64
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		user, pass, ok := r.BasicAuth()
+		if ok && user == "alice" && pass == "Right-1" {
+			_, _ = io.WriteString(w, "ok")
+			return
+		}
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	}))
+	defer origin.Close()
+
+	// 1. A request rewrite that injects Basic Authorization for a predefined
+	// account must be tracked and held on the 3rd refusal.
+	tr, _, proxyURL := startProxy(t)
+	guardLogins(tr)
+	badAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte("alice:wrong"))
+	tr.SetRewriteRules(rules(t, nil, nil, rewrite.Rule{
+		ID:      1,
+		Phase:   rewrite.PhaseRequest,
+		Actions: []rewrite.Action{{Type: rewrite.ActionSetHeader, Name: "Authorization", Value: badAuth}},
+	}))
+	client := proxyClient(t, tr, tr.TaskProxyURL(proxyURL, "42", false))
+
+	for i := range 2 {
+		resp, err := client.Get(origin.URL + "/protected")
+		if err != nil {
+			t.Fatalf("attempt %d: %v", i, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("attempt %d: status=%d, want 401", i, resp.StatusCode)
+		}
+	}
+	resp, err := client.Get(origin.URL + "/protected")
+	if err != nil {
+		t.Fatalf("attempt 3: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusTooManyRequests || !strings.Contains(string(body), "refused 2 times in a row") {
+		t.Fatalf("3rd rewritten login was not held: %d %s", resp.StatusCode, body)
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("%d rewritten logins reached origin, want 2", hits.Load())
+	}
+	if entries, tombs := tr.snaps.counts(); entries != 0 || tombs != 0 {
+		t.Fatalf("snapshot table leaked entries=%d tombs=%d after login refusal", entries, tombs)
+	}
+
+	// 2. Replacing existing credentials updates the guard for the rewritten
+	// password actually sent to the target, not the client's original password.
+	tr2, _, proxyURL2 := startProxy(t)
+	s2 := guardLogins(tr2)
+	goodAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte("alice:Right-1"))
+	tr2.SetRewriteRules(rules(t, nil, nil, rewrite.Rule{
+		ID:      2,
+		Phase:   rewrite.PhaseRequest,
+		Actions: []rewrite.Action{{Type: rewrite.ActionSetHeader, Name: "Authorization", Value: goodAuth}},
+	}))
+	client2 := proxyClient(t, tr2, tr2.TaskProxyURL(proxyURL2, "42", false))
+	req, err := http.NewRequest(http.MethodGet, origin.URL+"/protected", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", badAuth)
+	resp2, err := client2.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("rewritten valid login status=%d, want 200", resp2.StatusCode)
+	}
+	u, _ := url.Parse(origin.URL)
+	goodAttempt := s2.g.attempt("42", u, http.Header{"Authorization": {goodAuth}}, nil)
+	badAttempt := s2.g.attempt("42", u, http.Header{"Authorization": {badAuth}}, nil)
+	s2.g.mu.Lock()
+	acc := s2.g.account(goodAttempt)
+	goodVerified := acc != nil && acc.accepted(goodAttempt)
+	badVerified := acc != nil && acc.accepted(badAttempt)
+	s2.g.mu.Unlock()
+	if !goodVerified || badVerified {
+		t.Fatalf("verified good=%v bad=%v, want true/false", goodVerified, badVerified)
 	}
 }

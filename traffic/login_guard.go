@@ -142,6 +142,11 @@ func (g *loginGuard) dropOldestTask() {
 			oldest = id
 		}
 	}
+	if t := g.tasks[oldest]; t != nil {
+		for _, acc := range t.accounts {
+			acc.wake()
+		}
+	}
 	delete(g.tasks, oldest)
 }
 
@@ -161,9 +166,13 @@ func (t *loginTask) update(list []TaskLogin) {
 			names[name] = old
 		}
 	}
-	maps.DeleteFunc(t.accounts, func(key string, _ *loginAccount) bool {
+	maps.DeleteFunc(t.accounts, func(key string, acc *loginAccount) bool {
 		_, name, _ := strings.Cut(key, "\x00")
-		return names[name] == nil || !slices.Equal(names[name], t.names[name])
+		if names[name] == nil || !slices.Equal(names[name], t.names[name]) {
+			acc.wake()
+			return true
+		}
+		return false
 	})
 	t.names = names
 }
@@ -322,6 +331,13 @@ const (
 	loginRefuse
 )
 
+// wake notifies every login waiting on acc and arms a fresh channel. Callers
+// hold g.mu.
+func (acc *loginAccount) wake() {
+	close(acc.answered)
+	acc.answered = make(chan struct{})
+}
+
 func (acc *loginAccount) accepted(a *loginAttempt) bool {
 	secret, ok := acc.verified[a.host]
 	return ok && secret == a.secret
@@ -423,8 +439,7 @@ func (g *loginGuard) observe(a *loginAttempt, status int) {
 	}
 	if _, ok := acc.pending[a]; ok {
 		delete(acc.pending, a)
-		close(acc.answered)
-		acc.answered = make(chan struct{})
+		acc.wake()
 	}
 }
 
@@ -463,9 +478,16 @@ func (t *Traffic) loginAnswered(f *mproxy.Flow, status int) {
 }
 
 // CheckWireLogins refuses requests of the wire tools, each sent times times,
-// that the login guard would hold. Only the task, URL, head and body are read.
-func (t *Traffic) CheckWireLogins(reqs []WireExchange, times int) error {
+// that the login guard would hold, and atomically reserves their login capacity
+// so concurrent wire or proxy logins cannot oversubscribe the budget. Callers
+// must invoke the returned release function after all responses are recorded or
+// when the send is abandoned. Only the task, URL, head and body are read.
+func (t *Traffic) CheckWireLogins(reqs []WireExchange, times int) (func(), error) {
+	noop := func() {}
 	g := t.logins.Load()
+	if g == nil || len(reqs) == 0 || times <= 0 {
+		return noop, nil
+	}
 	type group struct {
 		first *loginAttempt
 		n     int
@@ -485,18 +507,63 @@ func (t *Traffic) CheckWireLogins(reqs []WireExchange, times int) error {
 		}
 		groups[key].n += times
 	}
+	if len(groups) == 0 {
+		return noop, nil
+	}
+	type reservation struct {
+		acc      *loginAccount
+		attempts []*loginAttempt
+	}
+	var reserved []reservation
+	g.mu.Lock()
+	now := g.now()
 	for _, x := range groups {
-		g.mu.Lock()
-		why := ""
-		if acc := g.account(x.first); acc != nil {
-			why = g.refusal(x.first, acc, x.n, acc.judge(x.first, x.n, g.now()))
+		acc := g.account(x.first)
+		if acc == nil {
+			continue
 		}
-		g.mu.Unlock()
-		if why != "" {
-			return fmt.Errorf("%s", why)
+		verdict := acc.judge(x.first, x.n, now)
+		if why := g.refusal(x.first, acc, x.n, verdict); why != "" {
+			g.mu.Unlock()
+			return nil, fmt.Errorf("%s", why)
+		}
+		if !acc.accepted(x.first) {
+			slots := make([]*loginAttempt, x.n)
+			for i := range slots {
+				slot := *x.first
+				slots[i] = &slot
+			}
+			reserved = append(reserved, reservation{acc: acc, attempts: slots})
 		}
 	}
-	return nil
+	for _, r := range reserved {
+		for _, slot := range r.attempts {
+			r.acc.pending[slot] = now
+		}
+	}
+	g.mu.Unlock()
+	if len(reserved) == 0 {
+		return noop, nil
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			for _, r := range reserved {
+				removed := false
+				for _, slot := range r.attempts {
+					if _, ok := r.acc.pending[slot]; ok {
+						delete(r.acc.pending, slot)
+						removed = true
+					}
+				}
+				if removed {
+					r.acc.wake()
+				}
+			}
+		})
+	}, nil
 }
 
 func (g *loginGuard) wireAttempt(w WireExchange) *loginAttempt {

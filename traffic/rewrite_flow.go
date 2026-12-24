@@ -469,11 +469,16 @@ func (s *sink) Request(f *mproxy.Flow) {
 		s.bypass.Store(keyOf(f), struct{}{})
 		return
 	}
+	s.applyRequestRewrites(f)
 	if refusal := s.t.holdLogin(f); refusal != nil {
+		s.t.snaps.take(keyOf(f))
 		s.t.forgetFlowTask(f)
 		f.Response = refusal
 		return
 	}
+}
+
+func (s *sink) applyRequestRewrites(f *mproxy.Flow) {
 	set := s.t.rewriteRules.Load()
 	hooks := s.t.tamperHooks.Load()
 	if set.Len(rewrite.PhaseRequest) == 0 && hooks.Len(rewrite.PhaseRequest) == 0 {

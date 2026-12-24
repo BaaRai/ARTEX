@@ -414,7 +414,7 @@ func (s *authMatrixSender) row(row *authMatrixRow, identities []authMatrixIdenti
 		if shown.Error != "" {
 			cell.Reasons = []string{shown.Error}
 			row.Results = append(row.Results, cell)
-			if s.stopped != "" || row.Mutation {
+			if s.stopped != "" || (row.Mutation && shown.Error != "login_held") {
 				return // a mutation without an answer may have been applied
 			}
 			continue
@@ -451,6 +451,11 @@ func authMatrixMayHaveApplied(d traffic.AccessDelta, got traffic.AccessAnswer) b
 // fixed words: the text of a transport error can hold a part of the request.
 func (s *authMatrixSender) send(row *authMatrixRow, as authMatrixIdentity) (traffic.AccessAnswer, authMatrixAnswer) {
 	req, method := row.request(as), row.source.Method
+	releaseLogins, err := reserveWireLogins(s.ctx, authMatrixTool, 1, req)
+	if err != nil {
+		return traffic.AccessAnswer{}, authMatrixAnswer{Error: "login_held"}
+	}
+	defer releaseLogins()
 	if row.Mutation && (method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions) {
 		method = http.MethodPost // for the lease: the route changes something
 	}

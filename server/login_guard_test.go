@@ -42,7 +42,11 @@ func TestPredefinedLoginsAreGuarded(t *testing.T) {
 	}
 	for name, held := range map[string]bool{"alice": true, "probe": false} {
 		login := traffic.WireExchange{TaskID: task.ID, URL: "https://a.test/login?user=" + name + "&password=guess", RequestHead: []byte("GET / HTTP/1.1\r\nHost: a.test\r\n\r\n")}
-		if err := m.traffic.CheckWireLogins([]traffic.WireExchange{login}, 3); (err != nil) != held {
+		release, err := m.traffic.CheckWireLogins([]traffic.WireExchange{login}, 3)
+		if release != nil {
+			release()
+		}
+		if (err != nil) != held {
 			t.Errorf("three guesses for %s: %v", name, err)
 		}
 	}
