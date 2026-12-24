@@ -45,6 +45,30 @@ export const EMPTY_PROGRAM_SCOPE_PREVIEW: ProgramScopePreview = {
   out_scope_count: 0,
 };
 
+// The form's own state for the box. It lives here rather than in the component
+// so the task-form reducer can hold it without importing React.
+export type ProgramScopeValue = {
+  mode: ProgramScopeMode;
+  text: string;
+  inScope: string;
+  outScope: string;
+  name: string;
+  sourceURL: string;
+  savedProgramID: number;
+  save: boolean;
+};
+
+export const EMPTY_PROGRAM_SCOPE_VALUE: ProgramScopeValue = {
+  mode: "one-box",
+  text: "",
+  inScope: "",
+  outScope: "",
+  name: "",
+  sourceURL: "",
+  savedProgramID: 0,
+  save: false,
+};
+
 export const MAX_PROGRAM_SCOPE_LINES = 500;
 export const MAX_PROGRAM_SCOPE_LINE_LENGTH = 1024;
 

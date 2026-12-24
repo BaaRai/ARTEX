@@ -12,7 +12,9 @@ import { t } from "@/i18n";
 import { http } from "@/lib/api";
 import {
   EMPTY_PROGRAM_SCOPE_PREVIEW,
+  EMPTY_PROGRAM_SCOPE_VALUE,
   type ProgramScopeMode,
+  type ProgramScopeValue,
   type ProgramScopePreview,
   programScopeDraft,
   programScopeEntryKindLabel,
@@ -28,28 +30,6 @@ import {
 // The server parses; this component only decides when to ask. It sends the same
 // body the task creation sends, so the preview cannot disagree with the task
 // that is finally created.
-
-export type ProgramScopeValue = {
-  mode: ProgramScopeMode;
-  text: string;
-  inScope: string;
-  outScope: string;
-  name: string;
-  sourceURL: string;
-  savedProgramID: number;
-  save: boolean;
-};
-
-export const EMPTY_PROGRAM_SCOPE_VALUE: ProgramScopeValue = {
-  mode: "one-box",
-  text: "",
-  inScope: "",
-  outScope: "",
-  name: "",
-  sourceURL: "",
-  savedProgramID: 0,
-  save: false,
-};
 
 type SavedProgram = {
   id: number;

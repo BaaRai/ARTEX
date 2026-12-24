@@ -46,6 +46,7 @@ import {
 import { toast } from "sonner";
 
 import { AssetInterceptRulesEditor } from "@/components/asset-intercept-rules-editor";
+import { ProgramScopeEditor } from "@/components/program-scope-editor";
 import { StatusBadge } from "@/components/status-badge";
 import { TablePagination } from "@/components/table-pagination";
 import { TaskLLMProfileChain } from "@/components/task-llm-profile-chain";
@@ -126,6 +127,7 @@ import { api } from "@/lib/api";
 import { COVERAGE_PROFILES } from "@/lib/coverage-frontier";
 import { formatBytes, formatTokens } from "@/lib/format";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
+import { programScopeDraft } from "@/lib/program-scope";
 import { setVisibleInterval } from "@/lib/polling";
 import { type SortDirection, useStoredSortPreference } from "@/lib/sort-preference";
 import type {
@@ -3199,6 +3201,7 @@ function CreateTaskSheet({
     taskMode,
     coverageProfile,
     interceptRules,
+    programScope,
     targetGateMode,
     turbo,
     credentials,
@@ -3283,6 +3286,26 @@ function CreateTaskSheet({
         interceptRules: interceptRules
           .map((r) => ({ ...r, pattern: r.pattern.trim() }))
           .filter((r) => r.pattern !== ""),
+        // A saved program is referenced by id; pasted text is sent as pasted, so
+        // the task is built from the same lines the preview showed (#519).
+        programScope:
+          programScope.savedProgramID > 0
+            ? { program_id: programScope.savedProgramID }
+            : programScope.text.trim() !== "" ||
+                programScope.inScope.trim() !== "" ||
+                programScope.outScope.trim() !== ""
+              ? {
+                  ...programScopeDraft(programScope.mode, {
+                    text: programScope.text,
+                    inScope: programScope.inScope,
+                    outScope: programScope.outScope,
+                  }),
+                  name: programScope.name.trim() || undefined,
+                  source_url: programScope.sourceURL.trim() || undefined,
+                  save: programScope.save && programScope.name.trim() !== "",
+                  company_id: companyIDs.length === 1 ? Number(companyIDs[0]) : undefined,
+                }
+              : undefined,
         credentials: credentials
           .map((c) => ({
             domain: c.domain.trim(),
@@ -3456,6 +3479,11 @@ function CreateTaskSheet({
                 )}
               </FieldDescription>
             </Field>
+            <ProgramScopeEditor
+              value={programScope}
+              onChange={(next) => dispatch({ type: "formFieldChanged", patch: { programScope: next } })}
+              companyID={companyIDs.length === 1 ? Number(companyIDs[0]) : undefined}
+            />
             <Field>
               <FieldLabel htmlFor="task-intercept-rules">
                 {t("Task-level asset intercept / allow rules (optional)")}
