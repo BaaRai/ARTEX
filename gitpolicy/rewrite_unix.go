@@ -30,7 +30,7 @@ func openErr(err error) error {
 // lstatNoFollow stats the component name inside the directory already open as
 // fd, without following it, and reports ErrSymlink when the name is a link.
 //
-// The symlink test cannot be folded into the openat() in openWalk: when
+// The symlink test cannot be folded into the openat() in openDir: when
 // O_DIRECTORY is set, Linux reports ENOTDIR for a symbolic link instead of
 // ELOOP, so an intermediate link surfaces as a plain "not a directory" failure
 // rather than as the symlink that discovery is documented to refuse. Lstat'ing
@@ -46,11 +46,8 @@ func lstatNoFollow(fd int, dir, name string) error {
 	return nil
 }
 
-func openDir(dir string) (int, error) {
-	return openWalk(dir, true)
-}
-
-func openWalk(path string, mustDir bool) (int, error) {
+// openDir pins each component for *at operations without following symlinks.
+func openDir(path string) (int, error) {
 	if !filepath.IsAbs(path) {
 		wd, err := os.Getwd()
 		if err != nil {
@@ -62,19 +59,15 @@ func openWalk(path string, mustDir bool) (int, error) {
 	if root == "" {
 		root = string(filepath.Separator)
 	}
-	fd, err := unix.Open(root, unix.O_RDONLY|unix.O_DIRECTORY, 0)
+	const flags = dirAccess | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
+	fd, err := unix.Open(root, flags, 0)
 	if err != nil {
 		return -1, openErr(err)
 	}
 	cur := root
-	for i, p := range parts {
+	for _, p := range parts {
 		if p == "." {
 			continue
-		}
-		last := i == len(parts)-1
-		flags := unix.O_RDONLY | unix.O_NOFOLLOW | unix.O_NONBLOCK
-		if !last || mustDir {
-			flags |= unix.O_DIRECTORY
 		}
 		if err := lstatNoFollow(fd, cur, p); err != nil {
 			_ = unix.Close(fd)
@@ -104,7 +97,7 @@ func resolveNoFollow(path string) (string, error) {
 }
 
 func resolveNoFollowJoin(base, path string) (string, error) {
-	fd, err := openWalk(rawJoin(base, path), true)
+	fd, err := openDir(rawJoin(base, path))
 	if err != nil {
 		return "", err
 	}
@@ -113,12 +106,16 @@ func resolveNoFollowJoin(base, path string) (string, error) {
 }
 
 func refuseSymlinkPath(path string) error {
-	fd, err := openWalk(path, false)
+	dir, name := rawSplitLast(path)
+	fd, err := openDir(dir)
 	if err != nil {
 		return err
 	}
-	_ = unix.Close(fd)
-	return nil
+	defer unix.Close(fd)
+	if name == "" {
+		return nil
+	}
+	return lstatNoFollow(fd, dir, name)
 }
 
 func walkNoFollowDirs(root string, fn func(string) error) error {
