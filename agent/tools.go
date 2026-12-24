@@ -12,6 +12,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/knowledge"
 	acperm "github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -161,6 +162,8 @@ type ToolSet struct {
 	statefulGuard      *intercept.StatefulTargetGuard
 	strictGateConstant *bool
 	worker             string
+	proxyAddr          string
+	proxyCACert        string
 	taskID             int64 // PG tasks.id; 0 when unknown (tests / orchestrator cross-task reads)
 	// coverageDisabled mirrors tasks.coverage_enabled=false. Stored inverted so the
 	// zero value (all existing ToolSet constructions) means ENABLED — matching the
@@ -283,6 +286,10 @@ func (t *ToolSet) SetFactTraffic(FactTrafficLookup) {}
 // SetTaskID sets the PG task id on this ToolSet so that report_finding can
 // dual-write to the standalone findings table (which survives task deletion).
 func (t *ToolSet) SetTaskID(id int64) { t.taskID = id }
+
+// SetProxy wires the same task egress proxy and CA used by WebFetch into
+// built-in reference lookups.
+func (t *ToolSet) SetProxy(addr, caCert string) { t.proxyAddr, t.proxyCACert = addr, caCert }
 
 // SetStatefulGuard wires the per-engine stateful target guard so graph_overview
 // and lease_status can inspect live per-host mutation leases for this task.
@@ -680,6 +687,7 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	// finding_list still shows those rows, with status, so the planner can see them.
 	out["findings_total"] = countActionableFindings(vulnNodes)
 	out["facts"] = len(factNodes) // number of exploration facts/conclusions (including negative conclusions)
+	factNodes = t.provenOnly(factNodes)
 	// Planner-only directives (stagnation_warning and unlocked_chains): gated
 	// behind planning=true so workers never receive pivot/close directives in
 	// renderWorkerGraphOverview.
@@ -801,15 +809,6 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 		m := compactFact(n) // summary capped at factSummaryMax (#124, F3)
 		if from := factFrom[n.ID]; from > 0 {
 			m["from_intent"] = from // which intent produced this fact
-		}
-		// confidence rides in the overview: lets the planner see at a glance which
-		// conclusion is only inferred (especially negative conclusions — don't treat
-		// them as ironclad); evidence is long, left to node_detail(id).
-		var fp map[string]any
-		if json.Unmarshal(n.Payload, &fp) == nil {
-			if c, ok := fp["confidence"].(string); ok && c != "" {
-				m["confidence"] = c
-			}
 		}
 		recentFacts = append(recentFacts, m)
 	}
@@ -997,6 +996,7 @@ func (t *ToolSet) relatedTaskOverviews() []map[string]any {
 		sources = sources[:db.MaxTaskSourceCount]
 	}
 	perSourceTextBudget := relatedOverviewBudgetForSources(len(sources))
+	keepFact := t.newProofKeeper()
 	out := make([]map[string]any, 0, len(sources))
 	for _, source := range sources {
 		ts := source.Store
@@ -1080,16 +1080,13 @@ func (t *ToolSet) relatedTaskOverviews() []map[string]any {
 			if hidden(fact.ID) {
 				continue // folded into this source's cold_digests — shown there (§2/§6.2)
 			}
+			if !keepFact(fact) {
+				continue // held capability whose proving findings are all false_positive
+			}
 			m := inheritedMap(compactNode(fact), source.Task.TaskID)
 			m["summary"] = budget.take(m["summary"], 400)
 			if from := factFrom[fact.ID]; from > 0 && terminalIntent[from] {
 				m["from_intent"] = from
-			}
-			var payload map[string]any
-			if json.Unmarshal(fact.Payload, &payload) == nil {
-				if confidence, ok := payload["confidence"].(string); ok && confidence != "" {
-					m["confidence"] = confidence
-				}
 			}
 			recentFacts = append(recentFacts, m)
 		}
@@ -1219,14 +1216,15 @@ func compactNode(n *db.Node) map[string]any {
 			m["provenance_activity_id"] = id
 		}
 	}
+	addProofState(m, n, p)
 	if n.Inherited {
 		inheritedMap(m, n.SourceTaskID)
 	}
 	return m
 }
 
-// compactFinding is compactNode plus the vuln-specific vulnclass/severity and
-// the triage status mirrored onto the node payload by SetFindingStatus.
+// compactFinding is compactNode plus the vuln-specific class, canonical CWE
+// when known, normalized severity, and triage status mirrored onto the node.
 func compactFinding(n *db.Node) map[string]any {
 	var p map[string]any
 	_ = json.Unmarshal(n.Payload, &p)
@@ -1236,9 +1234,14 @@ func compactFinding(n *db.Node) map[string]any {
 	}
 	if vc, ok := p["vulnclass"]; ok && vc != nil && vc != "" {
 		m["vulnclass"] = vc
+		if class, ok := vc.(string); ok {
+			if cwe := knowledge.CanonicalCWE(class); cwe != "" {
+				m["cwe"] = cwe
+			}
+		}
 	}
-	if sv, ok := p["severity"]; ok && sv != nil && sv != "" {
-		m["severity"] = sv
+	if sv, ok := p["severity"].(string); ok {
+		m["severity"] = db.NormalizeSeverity(sv)
 	}
 	if st, ok := p["status"]; ok && st != nil && st != "" {
 		m["status"] = st
@@ -1271,7 +1274,7 @@ func countActionableFindings(nodes []*db.Node) int {
 }
 
 func (t *ToolSet) listFindings() actool.CoreTool {
-	return t.readExpTool("list_findings", "List the [confirmed findings] of this task and directly related tasks (compact: id+task_id+intent_id+vulnclass+severity+summary+state+status). Related-task entries carry source_task_id/inherited=true and are read-only. Only findings here; for ordinary exploration facts use list_facts, for details node_detail(id).",
+	return t.readExpTool("list_findings", "List the [confirmed findings] of this task and directly related tasks (compact: id+task_id+intent_id+vulnclass+cwe when known+severity+summary+state+status). Related-task entries carry source_task_id/inherited=true and are read-only. Only findings here; for ordinary exploration facts use list_facts, for details node_detail(id).",
 		obj(map[string]any{}),
 		func(context.Context, json.RawMessage) (actool.Result, error) {
 			f, _ := t.ts.ListByKindWithSources(db.KindFinding, 500)
@@ -1466,7 +1469,8 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	if strings.TrimSpace(it.Summary) == "" {
 		return 0, fmt.Errorf("summary must not be empty")
 	}
-	if err := t.checkClosedHypothesis(it); err != nil {
+	reopenHypothesis, err := t.checkClosedHypothesis(it)
+	if err != nil {
 		return 0, err
 	}
 	if err := t.checkActiveLeaseForNewIntent(it); err != nil {
@@ -1489,6 +1493,9 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 		}
 		if n.Kind != db.KindFact && n.Kind != db.KindFinding {
 			return 0, fmt.Errorf("parent_id %d is a %q node and cannot anchor an intent: intents can only anchor on confirmed [fact/finding] nodes, not on intents/goals/hints; leave parent_ids empty for a top-level brand-new direction", pidv, n.Kind)
+		}
+		if err := checkIntentParent(n); err != nil {
+			return 0, err
 		}
 	}
 	priority := it.Priority
@@ -1543,6 +1550,9 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	id, err := t.ts.AddIntent(payload, priority, anchors, "planner")
 	if err != nil {
 		return 0, err
+	}
+	if reopenHypothesis != nil {
+		reopenHypothesis()
 	}
 	// upstream lineage: link each (validated) fact/finding parent → this intent, so
 	// "multiple facts combine into one new intent" is expressible.
@@ -1756,7 +1766,7 @@ func (t *ToolSet) proveGoal() actool.CoreTool {
 						lastReason = fmt.Sprintf("proving node %d is another capability, not a direct fact or finding", pidv)
 						continue
 					}
-					reason, proofFence := t.validateGoalEvidenceNode(ctx, goal, pn)
+					reason, proofFence := t.validateGoalProof(ctx, goalNode, pn)
 					if reason != "" {
 						lastReason = reason
 						continue
@@ -1771,7 +1781,7 @@ func (t *ToolSet) proveGoal() actool.CoreTool {
 					}
 					return actool.Errorf(fmt.Sprintf("prove_goal refused: capability #%d cannot close goal %d (%s). Goal %d stays open: prove it with a verified finding backed by bound traffic, or a task-scoped observed tool_output/operator_input fact.", ev, goal, lastReason, goal)), nil
 				}
-			} else if reason, proofFence := t.validateGoalEvidenceNode(ctx, goal, evidenceNode); reason != "" {
+			} else if reason, proofFence := t.validateGoalProof(ctx, goalNode, evidenceNode); reason != "" {
 				return actool.Errorf(reason), nil
 			} else {
 				fence = proofFence
@@ -2034,6 +2044,15 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 				return actool.Errorf(err.Error()), nil
 			}
 		}
+		// The cited exchanges are read before anything is recorded or granted
+		// (agent/impact_oracle.go).
+		impact := t.checkFindingImpact(ctx, db.RecordFindingInput{VulnClass: a.VulnClass, Name: a.Name}, refs)
+		if impact.refuse != "" {
+			return actool.Errorf(impactPrefix + impact.refuse + " The finding was NOT registered." + impactAdvice), nil
+		}
+		if impact.doubt != "" {
+			a.Counterevidence = strings.TrimSpace(a.Counterevidence + "\n" + impactPrefix + impact.doubt)
+		}
 		// Call it before anything wakes the planner, whose next round is computed
 		// from the grants. A duplicate proves the same powers as the finding it
 		// repeats, which must be in this task's graph to prove anything here.
@@ -2078,7 +2097,10 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			if granted := grantOn(dup.NodeID); len(granted) > 0 {
 				res["capability_grants"] = granted
 			}
-			t.bindDuplicateTraffic(ctx, res, dup.FindingID, input.IntentID, a.Summary, refs)
+			if impact.doubt != "" {
+				res["impact_check"] = impact.doubt
+			}
+			t.bindDuplicateTraffic(ctx, res, dup.FindingID, input.IntentID, a.Summary, refs, impact.doubt)
 			raw, _ := json.Marshal(res)
 			return actool.Text(fmt.Sprintf("finding matched existing finding_id %d (node %d, fingerprint %s) — not registered again\n%s", dup.FindingID, dup.NodeID, dup.Fingerprint, raw)), nil
 		} else if ans, ok := t.triageDuplicate(ctx, input); ok && triageDuplicateHit(ans) {
@@ -2095,7 +2117,10 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			if granted := grantOn(ans.DuplicateOfNode); len(granted) > 0 {
 				res["capability_grants"] = granted
 			}
-			t.bindDuplicateTraffic(ctx, res, ans.DuplicateOf, input.IntentID, a.Summary, refs)
+			if impact.doubt != "" {
+				res["impact_check"] = impact.doubt
+			}
+			t.bindDuplicateTraffic(ctx, res, ans.DuplicateOf, input.IntentID, a.Summary, refs, impact.doubt)
 			raw, _ := json.Marshal(res)
 			return actool.Text(fmt.Sprintf("finding matched to existing finding_id %d (node %d, triage confidence %.2f) — not registered again\n%s", ans.DuplicateOf, ans.DuplicateOfNode, ans.Confidence, raw)), nil
 		}
@@ -2131,6 +2156,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			*db.RecordedFinding
 			EvidenceStatus string `json:"evidence_status"`
 			EvidenceNote   string `json:"evidence_note,omitempty"`
+			ImpactCheck    string `json:"impact_check,omitempty"`
 
 			CapabilityGrants []map[string]any `json:"capability_grants,omitempty"`
 		}{RecordedFinding: recorded, EvidenceStatus: "bound", CapabilityGrants: granted}
@@ -2148,6 +2174,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 				result.EvidenceNote = ignoredHintNote
 			}
 		}
+		result.ImpactCheck = impact.doubt
 		raw, _ := json.Marshal(result)
 		return actool.Text(fmt.Sprintf("finding recorded: %d\n%s", recorded.NodeID, raw)), nil
 	})
@@ -2159,7 +2186,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 // existing finding could stay without the bound traffic prove_goal asks for.
 // The recorder refuses a finding of another task, and an exchange that is not
 // this task's: res then carries the reason and the report stays a duplicate.
-func (t *ToolSet) bindDuplicateTraffic(ctx context.Context, res map[string]any, findingID, intentID int64, summary string, refs []db.TrafficRef) {
+func (t *ToolSet) bindDuplicateTraffic(ctx context.Context, res map[string]any, findingID, intentID int64, summary string, refs []db.TrafficRef, impactDoubt string) {
 	if len(refs) == 0 {
 		return
 	}
@@ -2177,6 +2204,11 @@ func (t *ToolSet) bindDuplicateTraffic(ctx context.Context, res map[string]any, 
 	}
 	res["traffic_refs_status"] = "bound_to_existing_finding"
 	res["existing_finding_bound_traffic"] = len(list.Bindings)
+	if impactDoubt != "" && t.ts != nil {
+		if err := t.ts.AppendFindingCounterevidenceForTask(ctx, t.taskID, findingID, impactPrefix+impactDoubt); err != nil {
+			slog.Warn("[impact] failed to persist impact warning on duplicate finding", "finding_id", findingID, "err", err)
+		}
+	}
 	if t.notifyFinding != nil {
 		if intentID <= 0 {
 			intentID = t.ownerNode
@@ -3307,7 +3339,7 @@ func (t *ToolSet) listWorkerTraces() actool.CoreTool {
 // PlannerTools is the read + intent-generation + goal-judgement tool set.
 func (t *ToolSet) PlannerTools() []actool.CoreTool {
 	return []actool.CoreTool{
-		t.networkAccess(), t.pathAccess(), t.graphOverview(), t.leaseStatus(), t.waitForLease(), t.listFindings(), t.listFacts(), t.nodeDetail(), t.knowledgeLookup(),
+		t.networkAccess(), t.pathAccess(), t.graphOverview(), t.leaseStatus(), t.waitForLease(), t.listFindings(), t.listFacts(), t.nodeDetail(), t.knowledgeLookup(), t.cveLookup(),
 		// cold-digest §6.1: restore folded cold nodes (digest body → members → detail).
 		t.expandDigest(),
 		t.getWorkerOutput(), t.getWorkerTrace(), t.searchAllWorkerTraces(), t.listGoals(), t.upsertHypothesis(), t.recordCapability(), t.addIntent(), t.reportPlanningWait(), t.listPlanningContinuations(), t.proveGoal(), t.goalMet(),
@@ -3340,7 +3372,7 @@ func (t *ToolSet) PlannerTools() []actool.CoreTool {
 // ARTEX_STATEFUL_LEASE_TTL_S). Read-only; shared by planner and workers.
 func (t *ToolSet) leaseStatus() actool.CoreTool {
 	return readTool("lease_status",
-		"Inspect live per-host mutation leases for stateful targets in this task. Shows, per host, the holder intent id, acquired_at, age_seconds, last_heartbeat, last_heartbeat_age_seconds, ttl_seconds, and stale status. Read-only: if another intent holds the lease on a host you need to mutate, do read-only work, wait for it to finish, or ask the planner to kill_work the holder if stale.",
+		"Inspect live per-host mutation leases for stateful targets in this task. Shows, per host, the holder intent id and summary, acquired_at, age_seconds, last_heartbeat, last_heartbeat_age_seconds, ttl_seconds, and stale status. Read-only: if another intent holds the lease on a host you need to mutate, do read-only work, wait for it to finish, or ask the planner to kill_work the holder if stale.",
 		obj(map[string]any{
 			"host": str("optional hostname to filter to (omit to list all active host leases in this task)"),
 		}),
