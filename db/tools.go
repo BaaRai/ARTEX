@@ -1,9 +1,12 @@
 package db
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"reflect"
 	"strings"
 )
 
@@ -161,29 +164,48 @@ func (d *DB) GetTool(key string) (*Tool, error) {
 // console's own custom-tool handlers, the agent-facing create_custom_tool and
 // update_custom_tool tools, and the management endpoint that updates a tool
 // row. A row written by any of them would otherwise reach the model.
+// ErrInvalidToolSchema marks a tool schema that does not satisfy the contract
+// the function-call validators expect. Handlers use it to answer 400 rather
+// than 500: the input was wrong, not the server.
+var ErrInvalidToolSchema = errors.New("invalid tool schema")
+
+// ValidateToolSchemaRequired refuses a schema whose "required" is not an array
+// of non-empty property names. A strict function-call validator rejects such a
+// schema and drops the WHOLE request with it, so one malformed tool would stop
+// every planner and worker call that carries it. Optional parameters are simply
+// left out of "required".
+//
+// The check lives in the data layer so that every write path is covered: the
+// console's own custom-tool handlers, the agent-facing create_custom_tool and
+// update_custom_tool tools, and the management endpoint that updates a tool
+// row. A row written by any of them would otherwise reach the model.
+//
+// The document is decoded without converting numbers, and a document that
+// cannot be parsed is refused rather than passed: a schema carrying a number
+// too large for float64 must not slip past the check that exists to catch it.
 func ValidateToolSchemaRequired(raw json.RawMessage) error {
 	if len(raw) == 0 {
 		return nil
 	}
-	var m map[string]any
+	var m map[string]json.RawMessage
 	if json.Unmarshal(raw, &m) != nil {
-		return nil // a schema that is not a JSON object is reported elsewhere
+		return fmt.Errorf("%w: schema is not a JSON object", ErrInvalidToolSchema)
 	}
 	req, ok := m["required"]
 	if !ok {
 		return nil
 	}
-	list, ok := req.([]any)
-	if !ok {
-		return errors.New(`schema "required" must be an array of property names`)
+	var list []json.RawMessage
+	if json.Unmarshal(req, &list) != nil {
+		return fmt.Errorf("%w: schema \"required\" must be an array of property names", ErrInvalidToolSchema)
 	}
 	for _, v := range list {
-		name, ok := v.(string)
-		if !ok {
-			return errors.New(`schema "required" must contain only property names`)
+		var name string
+		if json.Unmarshal(v, &name) != nil {
+			return fmt.Errorf("%w: schema \"required\" must contain only property names", ErrInvalidToolSchema)
 		}
 		if strings.TrimSpace(name) == "" {
-			return errors.New(`schema "required" must contain only non-empty property names`)
+			return fmt.Errorf("%w: schema \"required\" must contain only non-empty property names", ErrInvalidToolSchema)
 		}
 	}
 	return nil
@@ -265,9 +287,41 @@ func (d *DB) ListCustomTools() ([]*Tool, error) {
 // UpdateTool saves the page-editable fields. key is never changed (it is welded to
 // the Go handler). system tools: the caller must keep the schema structure — only
 // per-param description/default and the agent binding are meant to move.
+// toolSchemaChanged reports whether the incoming schema differs by value from
+// the one already stored for the key.
+func (d *DB) toolSchemaChanged(key string, schema json.RawMessage) (bool, error) {
+	var stored []byte
+	err := d.QueryRow(`SELECT schema FROM tools WHERE key=$1`, key).Scan(&stored)
+	if err == sql.ErrNoRows {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return !sameJSON(stored, schema), nil
+}
+
+// sameJSON compares two JSON documents by value rather than by bytes.
+func sameJSON(a, b []byte) bool {
+	var x, y any
+	if json.Unmarshal(a, &x) != nil || json.Unmarshal(b, &y) != nil {
+		return bytes.Equal(bytes.TrimSpace(a), bytes.TrimSpace(b))
+	}
+	return reflect.DeepEqual(x, y)
+}
+
 func (d *DB) UpdateTool(key, desc string, schema, agents json.RawMessage, enabled bool) error {
-	if err := ValidateToolSchemaRequired(schema); err != nil {
+	// A schema that is not changing is not validated: a tool that is merely
+	// disabled or unbound must not be held hostage by a malformed schema that
+	// is already stored. A malformed schema is repaired by the startup heal.
+	changed, err := d.toolSchemaChanged(key, schema)
+	if err != nil {
 		return err
+	}
+	if changed {
+		if err := ValidateToolSchemaRequired(schema); err != nil {
+			return err
+		}
 	}
 	if len(schema) == 0 {
 		schema = json.RawMessage("{}")
@@ -275,7 +329,7 @@ func (d *DB) UpdateTool(key, desc string, schema, agents json.RawMessage, enable
 	if len(agents) == 0 {
 		agents = json.RawMessage("[]")
 	}
-	_, err := d.Exec(`
+	_, err = d.Exec(`
 UPDATE tools SET description=$2, schema=$3, agents=$4, enabled=$5 WHERE key=$1`,
 		key, desc, schema, agents, enabled)
 	return err

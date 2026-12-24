@@ -1201,10 +1201,23 @@ func (s *Server) healToolSchemaRequired() {
 		WHERE schema ? 'required' AND jsonb_typeof(schema->'required') <> 'array'`); err != nil {
 		log.Printf("[tools] heal tool schema required failed: %v", err)
 	}
-	if _, err := s.m.pg.Exec(`UPDATE tools SET schema = schema - 'required', updated_at=now()
-		WHERE schema ? 'required' AND jsonb_typeof(schema->'required') = 'array'
-		  AND EXISTS (SELECT 1 FROM jsonb_array_elements(schema->'required') e
-		              WHERE jsonb_typeof(e) <> 'string' OR btrim(e #>> '{}') = '')`); err != nil {
+	// An array whose elements are mostly sound keeps the sound ones: only the
+	// malformed entries are dropped, and the key goes with them when nothing
+	// valid is left. Dropping the whole key would discard requirements the
+	// tool really has.
+	if _, err := s.m.pg.Exec(`UPDATE tools
+		   SET schema = CASE
+		         WHEN (SELECT count(*) FROM jsonb_array_elements(schema->'required') e
+		                WHERE jsonb_typeof(e) = 'string' AND btrim(e #>> '{}') <> '') = 0
+		           THEN schema - 'required'
+		           ELSE jsonb_set(schema, '{required}',
+		                 (SELECT jsonb_agg(e) FROM jsonb_array_elements(schema->'required') e
+		                  WHERE jsonb_typeof(e) = 'string' AND btrim(e #>> '{}') <> ''))
+		       END,
+		       updated_at = now()
+		 WHERE schema ? 'required' AND jsonb_typeof(schema->'required') = 'array'
+		   AND EXISTS (SELECT 1 FROM jsonb_array_elements(schema->'required') e
+		               WHERE jsonb_typeof(e) <> 'string' OR btrim(e #>> '{}') = '')`); err != nil {
 		log.Printf("[tools] heal tool schema required failed: %v", err)
 	}
 }
