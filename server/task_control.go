@@ -133,6 +133,38 @@ func (s *Server) doneWithOpenGoal(t *Task) bool {
 	return err == nil && open
 }
 
+// localPauseCleanupIncomplete reports whether a previous pause persisted
+// Paused=true but could not confirm the task's local processes stopped.
+// The flag is protected by concMu (see Task.localPauseIncomplete), so it
+// must never be read directly outside that lock.
+func (s *Server) localPauseCleanupIncomplete(t *Task) bool {
+	if t == nil {
+		return false
+	}
+	s.concMu.Lock()
+	defer s.concMu.Unlock()
+	return t.localPauseIncomplete
+}
+
+// finishLocalPauseCleanup retries the process cleanup of a pause that
+// persisted but did not finish. It is a no-op when no cleanup is
+// outstanding — pausing an already-paused (or terminal) task
+// unconditionally would itself error. A nil return means the cleanup is
+// done (possibly finished by a concurrent retry) and Resume is no longer
+// refused for this reason.
+func (s *Server) finishLocalPauseCleanup(t *Task) error {
+	if !s.localPauseCleanupIncomplete(t) {
+		return nil
+	}
+	if _, err := s.applyTaskControl(t, "pause"); err != nil {
+		if !s.localPauseCleanupIncomplete(t) {
+			return nil // a concurrent pause retry finished the cleanup
+		}
+		return err
+	}
+	return nil
+}
+
 // applyTaskControl is shared by the single and batch endpoints. Task resume is
 // deliberately limited to paused tasks, plus a done task whose goal was
 // reopened after completion; reruns and finding follow-ups use admitTask

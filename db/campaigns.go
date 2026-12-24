@@ -344,6 +344,37 @@ ORDER BY c.id`)
 	return out, rows.Err()
 }
 
+// ListCampaignsWithRetiredAdmissionMarkers returns campaigns (any status)
+// that still carry an admission_pending marker on a target whose admission
+// will never be finished by the scheduler: the campaign was cancelled, or
+// the target already reached a parked/terminal label (blocked, failed,
+// cancelled, done). The marker itself is the durable retry record — if
+// clearing it failed once, the scheduler finds it here on a later tick
+// instead of leaving individual resume fenced forever. A running/paused
+// target in a live campaign is not retired: its admission is still the
+// scheduler's to finish.
+func (d *DB) ListCampaignsWithRetiredAdmissionMarkers() ([]Campaign, error) {
+	rows, err := d.Query(`SELECT ` + campaignCols + ` FROM campaigns c
+WHERE EXISTS (SELECT 1 FROM campaign_targets t
+              WHERE t.campaign_id=c.id AND t.admission_pending
+                AND (c.status='cancelled'
+                     OR t.state IN ('blocked','failed','cancelled','done')))
+ORDER BY c.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Campaign{}
+	for rows.Next() {
+		c, err := scanCampaign(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
 // CampaignFindingsByTask counts findings per task id for the aggregate view.
 func (d *DB) CampaignFindingsByTask(taskIDs []int64) (map[int64]int64, error) {
 	out := map[int64]int64{}

@@ -236,18 +236,28 @@ func BuildPlan(targets []string, s Settings) (Plan, error) {
 	if plan.ValidCount == 0 {
 		return plan, fmt.Errorf("no valid target in the campaign")
 	}
+	plan.RecalculateEstimates()
+	return plan, nil
+}
+
+// RecalculateEstimates recomputes the derived summary fields from the
+// current ValidCount. Callers that block further targets after BuildPlan
+// (the server's per-target goal gate) must call it again so the
+// confirmation summary never prices or staggers targets that will not run.
+func (p *Plan) RecalculateEstimates() {
 	// Worst-case spend: the campaign ceiling when set, else the sum of the
 	// per-target budgets (0 when either level is uncapped).
+	p.MaxSpendMicros = 0
 	switch {
-	case s.CampaignBudgetMicros > 0:
-		plan.MaxSpendMicros = s.CampaignBudgetMicros
-	case s.PerTargetBudgetMicros > 0:
-		plan.MaxSpendMicros = s.PerTargetBudgetMicros * int64(plan.ValidCount)
+	case p.Settings.CampaignBudgetMicros > 0:
+		p.MaxSpendMicros = p.Settings.CampaignBudgetMicros
+	case p.Settings.PerTargetBudgetMicros > 0:
+		p.MaxSpendMicros = p.Settings.PerTargetBudgetMicros * int64(p.ValidCount)
 	}
-	if plan.ValidCount > 1 {
-		plan.EstimatedDurationSec = s.StaggerSeconds * (plan.ValidCount - 1)
+	p.EstimatedDurationSec = 0
+	if p.ValidCount > 1 {
+		p.EstimatedDurationSec = p.Settings.StaggerSeconds * (p.ValidCount - 1)
 	}
-	return plan, nil
 }
 
 // TargetSnapshot is the scheduler's view of one target at tick time.

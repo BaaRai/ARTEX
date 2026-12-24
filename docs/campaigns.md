@@ -53,7 +53,10 @@ Two tables (migration `0050_campaigns.sql`, mirrored idempotently in
   campaign), `accounting_task_id` (the admitted task id retained without an
   FK, so a deleted task's `llm_usage` spend still counts toward budgets and
   the rollup), `admission_pending` / `pause_pending` markers (unfinished
-  admission / unfinished campaign pause, retried by the scheduler),
+  admission / unfinished campaign pause, retried by the scheduler —
+  including clearing an admission marker whose target was parked or whose
+  campaign was cancelled, and finishing a pause whose local process
+  cleanup did not complete),
   `error`, `started_at`.
 
 The campaign row is the record; the task row stays the unit of execution.

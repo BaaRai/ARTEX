@@ -134,6 +134,36 @@ func TestCampaignPersistenceAndGuards(t *testing.T) {
 	if !foundPending {
 		t.Fatal("campaign with pause_pending target not listed")
 	}
+
+	// A retired admission marker (parked/terminal target, or cancelled
+	// campaign) is listable for the scheduler retry loop; a live
+	// running target's marker is not retired.
+	if err := d.SetCampaignTargetAdmissionPending(targets[1].ID, true); err != nil {
+		t.Fatal(err)
+	}
+	retiredCampaigns, err := d.ListCampaignsWithRetiredAdmissionMarkers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundRetired := false
+	for _, c := range retiredCampaigns {
+		foundRetired = foundRetired || c.ID == created.ID
+	}
+	if !foundRetired {
+		t.Fatal("campaign with blocked target's admission marker not listed as retired")
+	}
+	if err := d.SetCampaignTargetAdmissionPending(targets[1].ID, false); err != nil {
+		t.Fatal(err)
+	}
+	retiredCampaigns, err = d.ListCampaignsWithRetiredAdmissionMarkers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range retiredCampaigns {
+		if c.ID == created.ID {
+			t.Fatal("campaign listed as retired after its marker was cleared")
+		}
+	}
 }
 
 // Campaign admission creates its task durably paused and attached in the

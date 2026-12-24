@@ -73,6 +73,38 @@ func TestBuildPlanBlocksOnlyInvalidAndDuplicates(t *testing.T) {
 	}
 }
 
+func TestPlanRecalculateEstimatesAfterBlocking(t *testing.T) {
+	// Two valid targets, no campaign ceiling: estimates price and stagger
+	// both. Blocking one afterwards must shrink both derived fields.
+	plan, err := BuildPlan(
+		[]string{"a.example.com", "b.example.com"},
+		Settings{StaggerSeconds: 120, MaxConcurrent: 2, PerTargetBudgetMicros: 5_000_000},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.MaxSpendMicros != 10_000_000 || plan.EstimatedDurationSec != 120 {
+		t.Fatalf("plan estimates = %d micros / %ds, want 10000000 / 120",
+			plan.MaxSpendMicros, plan.EstimatedDurationSec)
+	}
+	plan.Targets[1].Valid = false
+	plan.ValidCount--
+	plan.BlockedCount++
+	plan.RecalculateEstimates()
+	if plan.MaxSpendMicros != 5_000_000 || plan.EstimatedDurationSec != 0 {
+		t.Fatalf("recalculated estimates = %d micros / %ds, want 5000000 / 0 for the one remaining target",
+			plan.MaxSpendMicros, plan.EstimatedDurationSec)
+	}
+	// With a campaign ceiling the spend cap stays the ceiling, but the
+	// stagger span still follows the remaining valid targets.
+	plan.Settings.CampaignBudgetMicros = 9_000_000
+	plan.RecalculateEstimates()
+	if plan.MaxSpendMicros != 9_000_000 || plan.EstimatedDurationSec != 0 {
+		t.Fatalf("ceiling estimates = %d micros / %ds, want 9000000 / 0",
+			plan.MaxSpendMicros, plan.EstimatedDurationSec)
+	}
+}
+
 // fakeWorld executes Decide actions the way the server layer does, so the
 // orchestration can be tested end to end without a database or an LLM.
 type fakeWorld struct {
@@ -209,9 +241,28 @@ func TestDecideCampaignCeilingPausesAllAndStopsAdmission(t *testing.T) {
 	if len(w.paused) != 2 || len(w.admitted) != 0 {
 		t.Fatalf("paused %v admitted %v, want both running paused, none admitted", w.paused, w.admitted)
 	}
+	assertCeilingPauseTargets(t, actions, 1, 2)
+}
+
+// assertCeilingPauseTargets checks the exact set of targets a ceiling
+// decision pauses: every expected target exactly once, no duplicates, no
+// other action kinds. Counts alone would pass if one target were paused
+// twice and another never.
+func assertCeilingPauseTargets(t *testing.T, actions []Action, want ...int64) {
+	t.Helper()
+	got := map[int64]int{}
 	for _, a := range actions {
 		if a.Kind != ActionPauseCampaignCap {
 			t.Fatalf("unexpected action %+v past the ceiling", a)
+		}
+		got[a.TargetID]++
+	}
+	if len(got) != len(want) {
+		t.Fatalf("ceiling pauses %v, want exactly targets %v", actions, want)
+	}
+	for _, id := range want {
+		if got[id] != 1 {
+			t.Fatalf("ceiling pauses %v, want target %d exactly once (all of %v)", actions, id, want)
 		}
 	}
 }
@@ -292,14 +343,9 @@ func TestDecideCampaignCeilingPausesIndividuallyResumedTask(t *testing.T) {
 		},
 	}
 	actions := Decide(snap, time.Unix(1_700_000_000, 0))
-	if len(actions) != 2 {
-		t.Fatalf("actions %+v, want ceiling pauses for targets 1 and 2", actions)
-	}
-	for _, a := range actions {
-		if a.Kind != ActionPauseCampaignCap {
-			t.Fatalf("unexpected action %+v past the ceiling", a)
-		}
-	}
+	// Exactly {1, 2}: the individually resumed target 1 must receive its
+	// own pause, not just contribute to a count of two.
+	assertCeilingPauseTargets(t, actions, 1, 2)
 }
 
 func TestDecideIndividuallyResumedTaskCountsAgainstCap(t *testing.T) {
