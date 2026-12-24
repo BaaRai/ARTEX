@@ -390,6 +390,9 @@ func TestQueuedDoneRevivalSettlesAtDeadlineBeforeDequeue(t *testing.T) {
 	// context, so nothing dequeues the revived task during the test.
 	g.s.archiveWG.Wait()
 	<-g.s.side.done
+	// The bounded activity-replay retry reads s.ctx from its own goroutine and is
+	// tracked by startupWG; swapping the context under it is a data race.
+	g.s.startupWG.Wait()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	g.s.ctx = ctx
