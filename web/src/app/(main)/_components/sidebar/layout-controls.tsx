@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { focusSidebarTrigger } from "@/components/ui/sidebar";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { LOCALES, type Locale, locale, setLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
@@ -141,7 +142,9 @@ export function LayoutControls({
           if (!restoreFocus.current) return;
           restoreFocus.current = false;
           event.preventDefault();
-          profileButton.current?.focus();
+          const button = profileButton.current;
+          if (button?.closest("[inert]")) focusSidebarTrigger(button);
+          else button?.focus();
         }}
         side={side}
         align="end"
