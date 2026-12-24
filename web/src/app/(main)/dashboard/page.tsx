@@ -21,7 +21,10 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { type ChartConfig, ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
 import { Progress } from "@/components/ui/progress";
+import { Table } from "@/components/ui/table";
+import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { setVisibleInterval } from "@/lib/polling";
 import type {
   Activity,
   Agent,
@@ -40,8 +43,6 @@ import type {
   UsageStats,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
-import { t } from "@/i18n";
-import { setVisibleInterval } from "@/lib/polling";
 import { useActiveCompany } from "@/stores/company/company-store";
 
 // ── chart constants ───────────────────────────────────────────────────────────
@@ -508,7 +509,7 @@ export default function DashboardPage() {
       </div>
 
       {/* ── Row 1: 5 stat cards ── */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
         {/* Active tasks */}
         <Card className="gap-1">
           <CardHeader className="pb-0">
@@ -584,7 +585,7 @@ export default function DashboardPage() {
         </Card>
 
         {/* LLM usage */}
-        <Card className="gap-1">
+        <Card className="col-span-2 gap-1 sm:col-span-1 md:col-span-2 lg:col-span-1">
           <CardHeader className="pb-0">
             <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
               <ZapIcon className="size-3" /> {t("Token usage")}
@@ -607,7 +608,7 @@ export default function DashboardPage() {
       <Card className="p-4">
         {/* Header */}
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 text-xs font-semibold">
+          <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold">
             <ZapIcon className="size-3.5 text-muted-foreground" />
             {t("LLM token usage")}
             {/* Data source toggle: old = activity stats (includes historical tasks), new = the llm_usage metering ledger (more accurate, only covers data since it was enabled) */}
@@ -774,9 +775,9 @@ export default function DashboardPage() {
           </div>
 
           {/* Right: daily bar chart */}
-          <div className="flex min-h-0 flex-col">
-            <div className="mb-2 flex items-center justify-between">
-              <div className="flex gap-3 text-[9px] text-muted-foreground">
+          <div className="flex min-h-0 min-w-0 flex-col">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap gap-3 text-[9px] text-muted-foreground">
                 {(["input", "output", "cacheRead"] as const).map((k) => (
                   <span key={k} className="flex items-center gap-1">
                     <span
@@ -993,7 +994,7 @@ export default function DashboardPage() {
             </Link>
           </div>
         </div>
-        <table className="w-full border-collapse text-xs">
+        <Table className="border-collapse text-xs">
           <thead>
             <tr className="border-b">
               {["Task", "Status", "Engine", "Goal progress", "In flight", "Last activity"].map((h) => (
@@ -1061,7 +1062,7 @@ export default function DashboardPage() {
               })
             )}
           </tbody>
-        </table>
+        </Table>
       </Card>
 
       {/* ── Row 5: Asset distribution | Traffic status codes | Interception & pending approvals ── */}
@@ -1187,7 +1188,9 @@ export default function DashboardPage() {
               </div>
               {settings && !settings.traffic_capture && (
                 <p className="mt-1.5 text-[10px] leading-relaxed text-amber-500">
-                  {t("Traffic capture is off: findings stay recorded, but captured HTTP traffic is required for provable findings.")}{" "}
+                  {t(
+                    "Traffic capture is off: findings stay recorded, but captured HTTP traffic is required for provable findings.",
+                  )}{" "}
                   <Link href="/system/settings" className="underline">
                     {t("Enable in settings")}
                   </Link>

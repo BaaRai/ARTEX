@@ -21,10 +21,10 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger } from "@
 import { Separator } from "@/components/ui/separator";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
 import { statusMeta } from "@/lib/status";
 import type { Finding, FindingReportState, FindingStatus, Severity } from "@/lib/types";
-import { intlLocale, t } from "@/i18n";
 
 import {
   FINDING_REPORT_STATES,
@@ -56,7 +56,7 @@ function FieldRow({ label, children }: { label: string; children: React.ReactNod
   return (
     <div className="flex items-start justify-between gap-3 py-2.5">
       <span className="shrink-0 pt-0.5 text-xs text-muted-foreground">{label}</span>
-      <div className="flex min-w-0 flex-col items-end gap-1 text-right text-sm">{children}</div>
+      <div className="flex min-w-0 flex-col items-end gap-1 text-right text-sm [overflow-wrap:anywhere] [&>*]:max-w-full">{children}</div>
     </div>
   );
 }
@@ -155,18 +155,19 @@ function FindingDetailInner() {
   return (
     <Tabs value={tab} onValueChange={setTab} className="flex flex-1 flex-col gap-0">
       {/* Sticky header */}
-      <header className="sticky top-0 z-10 flex flex-col gap-2 border-b bg-background/95 px-4 py-2.5 backdrop-blur lg:px-6">
+      <header className="sticky top-0 z-10 flex flex-col gap-2 border-b bg-background/95 py-2.5 backdrop-blur md:px-4 lg:px-6">
         <div className="flex flex-wrap items-center gap-2">
-          <SidebarTrigger className="-ml-1" />
+          <SidebarTrigger className="-ml-1 hidden md:inline-flex" />
           <Button asChild variant="ghost" size="icon" className="size-7">
             <Link href="/function/findings">
               <ArrowLeftIcon />
             </Link>
           </Button>
           <ShieldAlertIcon className="size-4 text-muted-foreground" />
-          <h1 className="max-w-md truncate text-sm font-semibold" title={title}>
+          <h1 className="min-w-0 flex-1 text-sm font-semibold [overflow-wrap:anywhere] lg:max-w-md lg:flex-initial lg:truncate" title={title}>
             {title}
           </h1>
+          <span className="h-0 basis-full lg:hidden" aria-hidden="true" />
           <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">#{finding.id}</code>
           <Separator orientation="vertical" className="mx-1 h-4" />
           <StatusBadge domain="severity" value={finding.severity} dot />
@@ -184,12 +185,12 @@ function FindingDetailInner() {
       </header>
 
       {/* Tab content */}
-      <div className="flex-1 p-4 lg:p-6">
+      <div className="min-w-0 flex-1 py-4 md:px-4 lg:p-6">
         {/* Overview: left (digest + evidence) / right (status panel) */}
         <TabsContent value="overview" className="mt-0">
-          <div className="grid gap-4 lg:grid-cols-3">
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(17rem,1fr)]">
             {/* Left column */}
-            <div className="flex flex-col gap-4 lg:col-span-2">
+            <div className="flex min-w-0 flex-col gap-4 [overflow-wrap:anywhere]">
               <Card>
                 <CardHeader>
                   <CardTitle className="text-sm">{t("Digest")}</CardTitle>
@@ -368,11 +369,11 @@ function FindingDetailInner() {
                 {/* Assets */}
                 <FieldRow label={t("Assets")}>
                   {finding.assets && finding.assets.length > 0 ? (
-                    <div className="flex flex-wrap justify-end gap-1">
+                    <div className="flex min-w-0 flex-wrap justify-end gap-1">
                       {finding.assets.map((a) => (
                         <code
                           key={a.id}
-                          className="max-w-[16rem] truncate rounded bg-muted px-1.5 py-0.5 font-mono text-xs"
+                          className="max-w-full truncate rounded bg-muted px-1.5 py-0.5 font-mono text-xs"
                           title={`${a.type} · ${a.label}`}
                         >
                           {a.label}
@@ -389,7 +390,7 @@ function FindingDetailInner() {
                   {finding.task_id ? (
                     <Link
                       href={`/function/tasks/detail?id=${finding.task_id}`}
-                      className="inline-flex max-w-[16rem] items-center gap-1 text-primary hover:underline"
+                      className="inline-flex max-w-full items-center gap-1 text-primary hover:underline"
                       title={finding.task_description}
                     >
                       <span className="truncate">{finding.task_description || `#${finding.task_id}`}</span>

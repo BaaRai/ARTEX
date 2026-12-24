@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 
 import { useRouter } from "next/navigation";
 
+import { SigmaMark } from "@/components/brand/sigma-brand";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -62,26 +63,27 @@ export default function SetupPage() {
   if (checking) return null;
 
   return (
-    <div className="flex h-dvh">
+    <div className="flex min-h-dvh">
       {/* Left panel */}
-      <div className="hidden flex-col items-center justify-center bg-primary p-12 text-center lg:flex lg:w-1/3">
+      <div className="hidden flex-col items-center justify-center border-r bg-card p-12 text-center lg:flex lg:w-1/3">
         <div className="relative flex items-center justify-center">
-          <div className="absolute size-80 rounded-full border border-primary-foreground/10" />
-          <div className="absolute size-60 rounded-full border border-primary-foreground/15" />
-          <div className="absolute size-40 rounded-full border border-primary-foreground/20" />
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <picture className="contents">
-            <source srcSet="/logo.webp" type="image/webp" />
-            <img src="/logo.png" alt="Sigma Orbis Strike" width={160} height={160} className="relative" />
-          </picture>
+          <div className="absolute size-80 rounded-full border border-primary/5" />
+          <div className="absolute size-60 rounded-full border border-primary/10" />
+          <div className="absolute size-40 rounded-full border border-primary/15" />
+          <div className="relative flex flex-col items-center gap-3 text-card-foreground">
+            <SigmaMark size={160} />
+          </div>
         </div>
       </div>
 
       {/* Right panel */}
-      <div className="flex w-full items-center justify-center bg-background p-8 lg:w-2/3">
-        <div className="w-full max-w-md space-y-10 py-24 lg:py-32">
+      <div className="flex w-full items-center justify-center bg-background p-5 sm:p-8 lg:w-2/3">
+        <div className="w-full min-w-0 max-w-md space-y-8 py-8">
           <div className="space-y-4 text-center">
-            <h2 className="text-2xl font-medium tracking-tight">{unavailable ? t("Cannot confirm initialization state") : t("Set initial password")}</h2>
+            <SigmaMark size={56} className="mx-auto lg:hidden" />
+            <h2 className="font-medium text-2xl tracking-tight">
+              {unavailable ? t("Cannot confirm initialization state") : t("Set initial password")}
+            </h2>
             <p className="mx-auto max-w-xl text-muted-foreground">
               {unavailable
                 ? t(
@@ -94,7 +96,7 @@ export default function SetupPage() {
           </div>
           {unavailable ? (
             <div className="flex flex-col gap-4">
-              {error && <p className="text-center text-sm text-destructive">{error}</p>}
+              {error && <p className="text-center text-destructive text-sm">{error}</p>}
               <Button type="button" className="w-full" onClick={() => window.location.reload()}>
                 {t("Retry")}
               </Button>
@@ -134,7 +136,7 @@ export default function SetupPage() {
                   autoComplete="new-password"
                 />
               </div>
-              {error && <p className="text-sm text-destructive">{error}</p>}
+              {error && <p className="text-destructive text-sm">{error}</p>}
               <Button
                 type="submit"
                 className="w-full"
@@ -142,8 +144,10 @@ export default function SetupPage() {
               >
                 {loading ? t("Saving...") : t("Set password and sign in")}
               </Button>
-              <p className="rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
-                {t("Traffic capture is off by default. Enable it in System settings after setup if you need provable HTTP findings — captured traffic is required for findings to prove goals.")}
+              <p className="rounded-md border bg-muted/40 px-3 py-2 text-muted-foreground text-xs">
+                {t(
+                  "Traffic capture is off by default. Enable it in System settings after setup if you need provable HTTP findings — captured traffic is required for findings to prove goals.",
+                )}
               </p>
             </form>
           )}

@@ -4,6 +4,7 @@ import Link from "next/link";
 
 import { useShallow } from "zustand/react/shallow";
 
+import { BasedOnArtex, SigmaMark } from "@/components/brand/sigma-brand";
 import {
   Sidebar,
   SidebarContent,
@@ -15,7 +16,7 @@ import {
 } from "@/components/ui/sidebar";
 import { APP_CONFIG } from "@/config/app-config";
 import { useCurrentUser } from "@/hooks/use-current-user";
-import { sidebarItems } from "@/navigation/sidebar/sidebar-items";
+import { sidebarFooterItems, sidebarItems } from "@/navigation/sidebar/sidebar-items";
 import { usePreferencesStore } from "@/stores/preferences/preferences-provider";
 
 import { CompanySwitcher } from "./company-switcher";
@@ -40,26 +41,26 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
       <SidebarHeader>
         <SidebarMenu>
           <SidebarMenuItem>
-            <SidebarMenuButton asChild>
-              <Link prefetch={false} href="/function/tasks">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <picture className="contents">
-                  <source srcSet="/logo.webp" type="image/webp" />
-                  <img src="/logo.png" alt="Sigma Orbis Strike" width={40} height={40} className="shrink-0" />
-                </picture>
-                <span className="font-semibold text-base">{APP_CONFIG.name}</span>
+            <SidebarMenuButton asChild className="group-data-[collapsible=icon]:p-0!">
+              <Link prefetch={false} href="/function/tasks" aria-label={APP_CONFIG.name} title={APP_CONFIG.name}>
+                <SigmaMark size={32} aria-hidden className="text-primary" />
+                <span className="font-semibold text-base tracking-tight">{APP_CONFIG.name}</span>
               </Link>
             </SidebarMenuButton>
           </SidebarMenuItem>
         </SidebarMenu>
         <CompanySwitcher />
       </SidebarHeader>
-      <SidebarContent>
+      <SidebarContent className="group-data-[collapsible=icon]:overflow-y-auto">
         <NavMain items={sidebarItems} />
+        <div className="mt-auto">
+          <NavMain items={sidebarFooterItems} />
+        </div>
         {/* <NavDocuments items={data.documents} /> */}
         {/* <NavSecondary items={data.navSecondary} className="mt-auto" /> */}
       </SidebarContent>
       <SidebarFooter>
+        <BasedOnArtex className="px-2 group-data-[collapsible=icon]:hidden" />
         <NavUser user={currentUser} />
       </SidebarFooter>
     </Sidebar>

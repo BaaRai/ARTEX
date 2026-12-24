@@ -19,7 +19,7 @@ import {
 } from "@/components/ui/command";
 import { t } from "@/i18n";
 import type { NavMainItem } from "@/navigation/sidebar/sidebar-items";
-import { sidebarItems } from "@/navigation/sidebar/sidebar-items";
+import { sidebarFooterItems, sidebarItems } from "@/navigation/sidebar/sidebar-items";
 
 type SearchItem = {
   id: string;
@@ -37,7 +37,7 @@ function getSubItemGroup(groupLabel: string | undefined, itemTitle: string) {
   return sidebarGroupLabels.has(itemTitle) ? (groupLabel ?? t("Other")) : itemTitle;
 }
 
-const searchItems: SearchItem[] = sidebarItems.flatMap((group) =>
+const searchItems: SearchItem[] = [...sidebarItems, ...sidebarFooterItems].flatMap((group) =>
   group.items.flatMap((item) => {
     if (item.subItems) {
       return item.subItems.map((sub) => ({
@@ -53,7 +53,7 @@ const searchItems: SearchItem[] = sidebarItems.flatMap((group) =>
     return [
       {
         id: item.id,
-        group: group.label ?? t("Other"),
+        group: group.label ?? t("Functions"),
         label: item.title,
         url: item.url,
         icon: item.icon,
@@ -140,7 +140,7 @@ export function SearchDialog() {
       >
         <Search data-icon="inline-start" />
         {t("Search")}
-        <kbd className="inline-flex h-5 select-none items-center gap-1 rounded border bg-muted px-1.5 font-medium text-[10px]">
+        <kbd className="hidden h-5 select-none sm:inline-flex items-center gap-1 rounded border bg-muted px-1.5 font-medium text-[10px]">
           <span className="text-xs">⌘</span>J
         </kbd>
       </Button>

@@ -286,4 +286,4 @@ COPY skills/ /app/skills/
 VOLUME ["/app/data", "/app/keys"]
 EXPOSE 8787 8788
 ENTRYPOINT ["/app/start.sh"]
-CMD ["-addr", ":8787", "-proxy", ":8788"]
+CMD ["-addr", ":8787", "-proxy", ":8788", "-dev-insecure-no-isolation"]
