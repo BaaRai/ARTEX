@@ -572,6 +572,38 @@ func (s *ExplorationStore) RecordFinding(ctx context.Context, in RecordFindingIn
 	return
 }
 
+// AppendFindingCounterevidenceForTask appends note to counterevidence on a
+// finding owned by taskID, skipping exact duplicate notes. A finding belonging
+// to another task or without an owning task is never modified.
+func (s *ExplorationStore) AppendFindingCounterevidenceForTask(ctx context.Context, taskID, findingID int64, note string) error {
+	note = strings.TrimSpace(note)
+	if s == nil || s.db == nil || taskID <= 0 || findingID <= 0 || note == "" {
+		return nil
+	}
+	return s.db.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
+		if err := LockFindingEvidenceTx(tx, findingID, nil); err != nil {
+			return err
+		}
+		var owner sql.NullInt64
+		var current string
+		if err := tx.QueryRowContext(ctx, `SELECT task_id, COALESCE(counterevidence,'') FROM findings WHERE id=$1`, findingID).Scan(&owner, &current); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrFindingNotFound
+			}
+			return err
+		}
+		if !owner.Valid || owner.Int64 != taskID {
+			return errors.New("the finding belongs to another task")
+		}
+		if strings.Contains(current, note) {
+			return nil
+		}
+		updated := strings.TrimSpace(current + "\n" + note)
+		_, err := tx.ExecContext(ctx, `UPDATE findings SET counterevidence=$1 WHERE id=$2`, updated, findingID)
+		return err
+	})
+}
+
 func (d *DB) FindingIDByNodeID(nodeID int64) (id int64, err error) {
 	err = d.QueryRow(`SELECT id FROM findings WHERE node_id=$1`, nodeID).Scan(&id)
 	return

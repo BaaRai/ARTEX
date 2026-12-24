@@ -855,6 +855,9 @@ var builtinSkillVisibility = map[string][]string{
 	// to the operator — both need the facts-vs-findings/prove_goal discipline this
 	// skill documents, not just the worker that produces the evidence.
 	"finding-evidence":        {"pentest", "worker", "planner", "mainagent"},
+	"ad-network-audit":        {"pentest", "worker"},
+	"binary-security-review":  {"pentest", "worker"},
+	"cloud-k8s-audit":         {"pentest", "worker"},
 	"ghidra":                  {"pentest", "worker"},
 	"gsc-sast":                {"pentest", "worker"},
 	"nuclei-scan":             {"pentest", "worker"},

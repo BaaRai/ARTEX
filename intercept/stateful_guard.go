@@ -746,7 +746,7 @@ var (
 		"query", "insert", "update", "delete", "call", "read", "write", "gettype",
 	)
 	adbRemoteHTTPClients = strSet(
-		"curl", "wget", "http", "https", "xh", "httpie",
+		"curl", "wget", "wget2", "http", "https", "xh", "httpie",
 		"python", "python2", "python3", "node", "perl", "ruby", "php",
 		"nc", "ncat", "socat", "openssl", "fetch", "lwp-request",
 	)
@@ -757,7 +757,7 @@ var (
 	// letters for non-HTTP semantics (delete chars, delimiter, decode, fixed
 	// strings, field separator, fast scan, JSON output, directory test).
 	httpClientProgs = strSet(
-		"curl", "wget", "http", "https", "xh", "httpie", "curlie",
+		"curl", "wget", "wget2", "http", "https", "xh", "httpie", "curlie",
 		"grpcurl", "hurl", "fetch", "lwp-request",
 		"ffuf", "wfuzz", "sqlmap",
 	)
@@ -3502,6 +3502,13 @@ func classifyHTTPActionOther(toolName string, input json.RawMessage, renderedTex
 
 	if cmd, isShell := extractShellCommandText(toolName, input, renderedText); isShell {
 		astHosts, astMut, skippedNonHTTP, parsed, _, _ := classifyShellCommand(cmd, 0)
+		// A raw request line or a method override header mutates whatever
+		// program carries it, including one the walk does not read as an HTTP
+		// client (openssl s_client, nc, a here-string), so the command text is
+		// checked directly as well.
+		if mutatingRawRequestLineRe.MatchString(cmd) || mutatingMethodOverrideRe.MatchString(cmd) {
+			astMut = true
+		}
 		if parsed {
 			if skippedNonHTTP {
 				for _, h := range astHosts {
