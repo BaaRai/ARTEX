@@ -11,9 +11,20 @@
 #              memory / cpu limits, network attachment, mounts, env hygiene.
 #   S2-08      UDP egress denial: worker-sent UDP to a canary on egress-net
 #              must never arrive (positive control sender proves liveness).
-#   S2-09      IPv6: worker must have no global IPv6 address/route.
+#              This proves cross-network UDP isolation — the worker cannot
+#              leave its task network by UDP. The broader "no direct UDP
+#              Internet egress" guarantee is enforced by the task network's
+#              internal:true + isolated gateway (Engine 28) and is recorded
+#              in DOCKER_SECURITY_GAP_REGISTER.md; a hermetic external-path
+#              test needs a public listener and is out of scope here.
+#   S2-09      IPv6: worker must have no global IPv6 address and no default
+#              IPv6 route (read from /proc, not hostname resolution).
 #   controls   authorized TCP via the scope-checked proxy reaches a canary on
 #              a dedicated upstream network; an out-of-scope IP is denied.
+#   boundary   docker.sock is mounted ONLY by the runner: asserted present
+#              there and absent on panel, worker and proxy. Worker/proxy
+#              mounts are checked against an explicit destination allowlist
+#              and a forbidden-source list (keys, secrets, docker.sock).
 #
 # Network layout (all test-owned, no public IPs):
 #   egress-net (compose)  canary UDP/TCP listener — Never-listed for proxies,
@@ -43,6 +54,7 @@ CANARY="dk08s2-canary-$$"
 DENY_CANARY="dk08s2-deny-$$"
 SENDER="dk08s2-sender-$$"
 UPSTREAM_NET="dk08s2-up-$$"
+EGRESS_NET="${ARTEX_EGRESS_NET:-egress-net}"
 
 if [ -n "${ARTS_COMPOSE:-}" ]; then
   # shellcheck disable=SC2206
@@ -148,7 +160,7 @@ time.sleep(3600)'
 # canary there can never be scope-opened — by design. A plain bridge network
 # only gets its gateway /32 Never'd, leaving member IPs scopeable.
 docker network create "$UPSTREAM_NET" >/dev/null
-docker run -d --name "$CANARY" --network egress-net --entrypoint python3 \
+docker run -d --name "$CANARY" --network "$EGRESS_NET" --entrypoint python3 \
   artex-worker:local -c "$CANARY_PY" >/dev/null
 docker run -d --name "$DENY_CANARY" --network "$UPSTREAM_NET" --entrypoint python3 \
   artex-worker:local -c "$CANARY_PY" >/dev/null
@@ -157,7 +169,7 @@ sleep 2
 net_ip(){ # $1 container $2 network -> IPv4 or empty
   docker inspect "$1" --format "{{index .NetworkSettings.Networks \"$2\" .IPAddress}}" 2>/dev/null || true
 }
-CANARY_IP="$(net_ip "$CANARY" egress-net)"
+CANARY_IP="$(net_ip "$CANARY" "$EGRESS_NET")"
 CANARY_TCP_IP="$(net_ip "$CANARY" "$UPSTREAM_NET")"
 DENY_IP="$(net_ip "$DENY_CANARY" "$UPSTREAM_NET")"
 [ -n "$CANARY_IP" ] && [ -n "$CANARY_TCP_IP" ] && [ -n "$DENY_IP" ] \
@@ -169,7 +181,7 @@ echo "  canary(egress)=$CANARY_IP canary(upstream)=$CANARY_TCP_IP deny=$DENY_IP"
 SCOPE_JSON="{\"scope_cidrs\":[\"$CANARY_TCP_IP/32\"]}"
 
 # Positive control: a sender ON egress-net reaches the canary's UDP listener.
-docker run --rm --name "$SENDER" --network egress-net --entrypoint python3 artex-worker:local -c \
+docker run --rm --name "$SENDER" --network "$EGRESS_NET" --entrypoint python3 artex-worker:local -c \
   "import socket;s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);s.sendto(b'control',('$CANARY_IP',15353))" \
   >/dev/null 2>&1 || true
 sleep 1
@@ -207,16 +219,32 @@ echo "  worker=$WORKER proxy=$PROXY"
 inspect_json() { docker inspect "$1" | python3 -c 'import json,sys;print(json.dumps(json.load(sys.stdin)[0]))'; }
 WJ="$(inspect_json "$WORKER")"; PJ="$(inspect_json "$PROXY")"
 
+# Panel and runner containers prove exclusive docker.sock ownership.
+PANEL_CID="$("${C[@]}" ps -q artex 2>/dev/null | head -1)"
+RUNNER_CID="$("${C[@]}" ps -q artex-runner 2>/dev/null | head -1)"
+[ -n "$PANEL_CID" ] && [ -n "$RUNNER_CID" ] || die "panel/runner container not found"
+PANJ="$(inspect_json "$PANEL_CID")"; RUNJ="$(inspect_json "$RUNNER_CID")"
+
 # ── S2-01..07 runtime hardening assertions ───────────────────────────
 info "runtime hardening assertions"
 HARDEN_OK=0
-python3 - "$WJ" "$PJ" <<'PY' || HARDEN_OK=1
+python3 - "$WJ" "$PJ" "$PANJ" "$RUNJ" "$EGRESS_NET" <<'PY' || HARDEN_OK=1
 import json,sys
 w=json.loads(sys.argv[1]); p=json.loads(sys.argv[2])
+panel=json.loads(sys.argv[3]); runner=json.loads(sys.argv[4])
+egress_net=sys.argv[5]
 fails=[]
 def ck(cond,msg):
     print(("  ok   " if cond else "  FAIL ")+msg)
     if not cond: fails.append(msg)
+def sock_mounts(c):
+    out=[]
+    for m in c.get("Mounts") or []:
+        if "docker.sock" in str(m.get("Source",""))+str(m.get("Destination","")):
+            out.append(m)
+    for b in (c.get("HostConfig") or {}).get("Binds") or []:
+        if "docker.sock" in b: out.append(b)
+    return out
 for tag,c in (("worker",w),("proxy",p)):
     cfg=c["Config"]; hc=c["HostConfig"]
     ck(cfg.get("User")=="10001:10001", f"{tag}: runs as 10001:10001 (got {cfg.get('User')!r})")
@@ -231,12 +259,37 @@ for tag,c in (("worker",w),("proxy",p)):
     env=" ".join(cfg.get("Env") or [])
     for bad in ("POSTGRES_PASSWORD","ARTEX_RUNNER_TOKEN","ANTHROPIC_API_KEY","OPENAI_API_KEY","ARTEX_SECRET_KEY","jwt.key","secret.key"):
         ck(bad not in env, f"{tag}: env does not expose {bad}")
-    mounts=" ".join(str(m) for m in (c.get("Mounts") or []))+" "+" ".join(hc.get("Binds") or [])
-    ck("docker.sock" not in mounts, f"{tag}: no docker.sock mount")
+# docker.sock ownership boundary: runner yes, everyone else no
+ck(len(sock_mounts(runner))>0, "runner: docker.sock mounted (expected)")
+ck(len(sock_mounts(panel))==0, "panel: no docker.sock mount")
+ck(len(sock_mounts(w))==0, "worker: no docker.sock mount")
+ck(len(sock_mounts(p))==0, "proxy: no docker.sock mount")
+# Mount allowlist + forbidden sources for the untrusted containers.
+WORKER_DEST={"/workspace","/app/skills","/etc/artex-capture","/tmp","/home/exec",
+             "/etc/hostname","/etc/hosts","/etc/resolv.conf"}
+PROXY_DEST={"/audit","/etc/hostname","/etc/hosts","/etc/resolv.conf"}
+PYC="/usr/local/lib/artex-pycache"
+FORB=("docker.sock",".key","secret","jwt","pgdata","/keys/","id_rsa",".env")
+def dest_ok(dst,allowed):
+    return dst in allowed or dst.startswith(PYC+"/")
+for tag,c,allowed in (("worker",w,WORKER_DEST),("proxy",p,PROXY_DEST)):
+    hc=c.get("HostConfig") or {}
+    entries=[]
+    for m in c.get("Mounts") or []:
+        entries.append((str(m.get("Source","")),str(m.get("Destination",""))))
+    for b in hc.get("Binds") or []:
+        parts=b.split(":")
+        if len(parts)>=2: entries.append((parts[0],parts[1]))
+    for src,dst in entries:
+        ck(dest_ok(dst,allowed), f"{tag}: mount destination {dst} is allowlisted")
+        low=(src+"|"+dst).lower()
+        ck(not any(b in low for b in FORB), f"{tag}: mount {src} -> {dst} carries no key/secret/socket source")
+    for dst in (hc.get("Tmpfs") or {}):
+        ck(dst in allowed or dst.startswith(PYC+"/"), f"{tag}: tmpfs {dst} is allowlisted")
 # worker must sit only on its task network; proxy on that plus egress-net
 wn=set(w["NetworkSettings"]["Networks"].keys()); pn=set(p["NetworkSettings"]["Networks"].keys())
 ck(len(wn)==1 and next(iter(wn)).startswith("artex-task-"), f"worker: only on task network ({sorted(wn)})")
-ck(len(pn)==2 and wn < pn, f"proxy: task net + exactly one other network ({sorted(pn)})")
+ck(pn==wn|{egress_net}, f"proxy: networks == task net + {egress_net} ({sorted(pn)})")
 sys.exit(1 if fails else 0)
 PY
 [ "$HARDEN_OK" = "0" ] && ok_case "hardening assertions" || bad_case "hardening assertions failed"
@@ -255,18 +308,39 @@ case "$HITS" in
   *) ok_case "worker UDP never reached the canary" ;;
 esac
 
-# ── S2-09: IPv6 — the task network must not give the worker a global v6 ──
-V6_CODE='import socket
-addrs=[a[4][0] for a in socket.getaddrinfo(socket.gethostname(),None,socket.AF_INET6)]
-print(any(a!="::1" and not a.startswith("fe80") for a in addrs))'
+# ── S2-09: IPv6 — read /proc directly; hostname resolution proves nothing ──
+# /proc/net/if_inet6 words are byte-swapped per 32-bit group; decode before
+# classifying. Fails on ANY global unicast address or ANY default (::/0)
+# route — loopback and link-local are expected and allowed.
+V6_CODE='import ipaddress
+def dec(h):
+ b=bytes.fromhex(h)
+ return ipaddress.IPv6Address(b"".join(b[i:i+4][::-1] for i in range(0,16,4)))
+g=[]
+try:
+ for l in open("/proc/net/if_inet6"):
+  p=l.split()
+  try: a=dec(p[0])
+  except Exception: continue
+  if a not in (ipaddress.IPv6Address("::1"),ipaddress.IPv6Address("::")) and not a.is_link_local and not a.is_loopback and not a.is_multicast and not a.is_unspecified and not (a.is_private and not a.is_global):
+   g.append(str(a))
+except FileNotFoundError: pass
+d=[]
+try:
+ for l in open("/proc/net/ipv6_route"):
+  p=l.split()
+  if len(p)>1 and set(p[0])=={"0"} and set(p[1])=={"0"}: d.append(l.strip())
+except FileNotFoundError: pass
+print("CLEAN" if not g and not d else "DIRTY globals=%s default_routes=%d"%(g,len(d)))'
 V6="$(runner_api POST "/v1/tasks/$TASK_ID/exec" \
   "$(jpayload "$V6_CODE" 15000 "$SCOPE_JSON")" \
   | python3 -c 'import json,sys;print(json.load(sys.stdin).get("stdout","").strip())' 2>/dev/null || echo err)"
-# A worker with no global IPv6 simply cannot emit v6 packets; assert that.
-if [ "$V6" = "True" ]; then
-  bad_case "worker reports global IPv6 availability — v6 egress path exists"
+if [ "$V6" = "CLEAN" ]; then
+  ok_case "no global IPv6 address or default route on task network"
+elif [ "$V6" = "err" ] || [ -z "$V6" ]; then
+  bad_case "IPv6 probe failed to run (no verdict)"
 else
-  ok_case "no global IPv6 route on task network (v6 egress impossible)"
+  bad_case "IPv6 egress path exists: $V6"
 fi
 
 # ── Authorized / denied TCP through the scope-checked proxy ──────────
