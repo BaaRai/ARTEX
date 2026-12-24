@@ -3761,6 +3761,9 @@ func (s *Server) intents(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, taskNodeDTOs(in))
 		return
 	}
+	if limit <= 0 {
+		limit = 300
+	}
 	// Paged form: ?before=<id> (or ?page as a marker) → {items, has_more} so the
 	// worker session list can reach past the old fixed 300 boundary on scroll. It
 	// also includes immutable intent results from directly related tasks; those
