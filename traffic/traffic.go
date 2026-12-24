@@ -498,7 +498,7 @@ func Open(dir, addr string) (*Traffic, error) {
 			return nil, err
 		}
 		if route.leg != nil {
-			return route.leg, nil
+			return route.legFor(req), nil
 		}
 		return t.upstream.Load(), nil
 	})
