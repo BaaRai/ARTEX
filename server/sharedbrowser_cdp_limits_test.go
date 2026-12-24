@@ -204,33 +204,35 @@ func TestSubscribeRawEventsAfterCloseIsClosed(t *testing.T) {
 	}
 }
 
-// countingTransport records how many writes are in flight at once, so a second
-// writer starting while the first is still blocked is visible as a count above 1.
+// countingTransport blocks every write until the test releases it, so a writer
+// that starts while another is still inside the transport is visible as a count
+// above one. Closing the transport deliberately does not release a blocked
+// write: that is what a wedged link looks like, and releasing on Close would let
+// the first write finish and hide a second one starting.
 type countingTransport struct {
 	mu      sync.Mutex
+	starts  int
 	inWrite int
 	maxIn   int
-	block   chan struct{}
+	release chan struct{}
 	closed  chan struct{}
 	once    sync.Once
 }
 
 func newCountingTransport() *countingTransport {
-	return &countingTransport{block: make(chan struct{}), closed: make(chan struct{})}
+	return &countingTransport{release: make(chan struct{}), closed: make(chan struct{})}
 }
 
 func (t *countingTransport) ReadMessage() ([]byte, error) { <-t.closed; return nil, io.EOF }
 func (t *countingTransport) WriteMessage([]byte) error {
 	t.mu.Lock()
+	t.starts++
 	t.inWrite++
 	if t.inWrite > t.maxIn {
 		t.maxIn = t.inWrite
 	}
 	t.mu.Unlock()
-	select {
-	case <-t.block:
-	case <-t.closed:
-	}
+	<-t.release
 	t.mu.Lock()
 	t.inWrite--
 	t.mu.Unlock()
@@ -239,6 +241,11 @@ func (t *countingTransport) WriteMessage([]byte) error {
 func (t *countingTransport) Close() error {
 	t.once.Do(func() { close(t.closed) })
 	return nil
+}
+func (t *countingTransport) started() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.starts
 }
 
 // After a write times out, the goroutine that made it is still inside the
@@ -252,6 +259,7 @@ func TestCDPConnQueuedWriteAfterTimeoutDoesNotStart(t *testing.T) {
 	tr := newCountingTransport()
 	conn := newCDPConn(tr, nil)
 	defer conn.Close()
+	defer close(tr.release)
 
 	var wg sync.WaitGroup
 	for i := 0; i < 3; i++ {
@@ -267,5 +275,8 @@ func TestCDPConnQueuedWriteAfterTimeoutDoesNotStart(t *testing.T) {
 	tr.mu.Unlock()
 	if maxIn > 1 {
 		t.Fatalf("%d writes were in flight at once, want 1: a queued writer started on a wedged link", maxIn)
+	}
+	if starts := tr.started(); starts != 1 {
+		t.Fatalf("%d writes were started, want 1: the link was closed before the queued calls reached the transport", starts)
 	}
 }
