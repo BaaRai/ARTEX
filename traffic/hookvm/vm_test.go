@@ -549,10 +549,10 @@ func TestJSONMarshalChecksSizeBeforeEncoding(t *testing.T) {
 	for i := 0; i < 20; i++ { a = []any{a, a} }`,
 		"shared map": `var a any = strings.Repeat("a", 32)
 	for i := 0; i < 20; i++ { a = map[string]any{"x": a, "y": a} }`,
-		"shared numbers": `row := []any{}
-	for i := 0; i < 100; i++ { row = append(row, 1234567890123456789, 0.1234567890123456) }
+		"shared numbers": `row := make([]any, 100)
+	for i := 0; i < 100; i += 2 { row[i] = 1234567890123456789; row[i+1] = 0.1234567890123456 }
 	var a any = row
-	for i := 0; i < 8; i++ { a = []any{a, a} }`,
+	for i := 0; i < 9; i++ { a = []any{a, a} }`,
 		"shared nils": `var a any = make([]any, 1000)
 	for i := 0; i < 12; i++ { a = []any{a, a} }`,
 		"shared request": `var a any = req
