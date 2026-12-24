@@ -62,6 +62,10 @@ records or files.
   remove the chat's `<data-dir>/transcripts/conv-<id>.jsonl` file and matching
   sidechain directory if present. For a task whose files were kept, remove its
   transcript files and directories with the `exp<exploration-id>-` prefix.
+- **Chat workspace.** Deleting a standalone chat keeps its workspace at
+  `<data-dir>/sessions/conv-<id>/`, including attachments in `uploads/`.
+  After active calls finish, remove individual files or delete that chat's
+  workspace to remove all its files.
 - **Side questions.** Deleting the parent task or standalone chat removes its
   side-question session and request rows. **Clear history** in the side-question
   panel removes the question and answer rows and resets the replay summaries.
