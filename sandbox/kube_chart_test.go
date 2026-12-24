@@ -436,6 +436,18 @@ func TestKubeChartGuards(t *testing.T) {
 					t.Errorf("%s validation %d: %s.all() without size(%s) > 0", doc.Metadata.Name, i, l, l)
 				}
 			}
+			// EnvVar.Value is omitempty, so GIT_CONFIG_VALUE_0..3 set to ""
+			// reach the API server without a value field. The worker-env
+			// check must read a missing value as "" instead of requiring
+			// has(e.value), or every worker pod is refused.
+			if strings.Contains(v.Expression, "variables.workerEnv.exists") {
+				if strings.Contains(v.Expression, "has(e.value) &&") {
+					t.Errorf("%s validation %d: worker env requires has(e.value)", doc.Metadata.Name, i)
+				}
+				if !strings.Contains(v.Expression, "(has(e.value) ? e.value : '')") {
+					t.Errorf("%s validation %d: worker env does not treat a missing value as empty", doc.Metadata.Name, i)
+				}
+			}
 		}
 		// Init containers run as root on volumes others write: chown changes
 		// links, not what they point to, and cp replaces them.

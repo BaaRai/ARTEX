@@ -107,6 +107,10 @@ const (
 	// with, so a runner started with a different mode replaces the worker (and
 	// the interactive sessions it holds) instead of reusing a weaker one.
 	LabelLandlock = "artex.landlock"
+	// LabelGitEnv records the Git override environment a worker was created
+	// with, so a runner whose gitpolicy.Env() changed replaces the worker
+	// instead of reusing one without the current protections.
+	LabelGitEnv = "artex.git_env"
 
 	ComponentWorker = "worker"
 	ComponentProxy  = "egress-proxy"

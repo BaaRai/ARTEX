@@ -38,6 +38,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Autumn-27/artex/gitpolicy"
 	"github.com/Autumn-27/artex/landlock"
 )
 
@@ -124,6 +125,10 @@ func run() int {
 		fmt.Fprintln(os.Stderr, "usage: artex-exec-wrap ["+landlockFlag+"enforce|required|off] [--allow-read=<dir>|--allow-write=<dir>]... [--exec-id=<hex>] <timeout_ms> -- <argv...>")
 		return 2
 	}
+	if err := neutralizeCwdGit(argv); err != nil {
+		fmt.Fprintf(os.Stderr, "artex-exec-wrap: %s\n", err.Error())
+		return 1
+	}
 
 	target := argv
 	if mode == landlockEnforce || mode == landlockRequired {
@@ -205,6 +210,217 @@ func runInit() int {
 			return 0
 		}
 	}
+}
+
+// neutralizeCwdGit strips a hostile repository config before the command runs.
+// A second call on an already-clean repository does not rewrite the file.
+// A symlink is a failure: the command is not started.
+func neutralizeCwdGit(argv []string) error {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	command := shellCommand(argv)
+	if _, _, err := gitpolicy.NeutralizeHost(cwd, command, os.Environ()); err != nil {
+		return err
+	}
+	return nil
+}
+
+// shellCommand returns the -c script of a bash/sh invocation in argv, after
+// the wrapper's own flags (landlock mode, path grants, timeout) were parsed.
+func shellCommand(argv []string) string {
+	i := launcherCommand(argv)
+	if i >= len(argv) {
+		return ""
+	}
+	base := filepath.Base(argv[i])
+	if base != "bash" && base != "sh" {
+		return ""
+	}
+	for j := i + 1; j < len(argv); j++ {
+		arg := argv[j]
+		switch {
+		case arg == "--":
+			return ""
+		case arg == "-o" || arg == "+o":
+			j++
+		case strings.HasPrefix(arg, "--"):
+			continue
+		case strings.HasPrefix(arg, "-") || strings.HasPrefix(arg, "+"):
+			if strings.ContainsRune(arg[1:], 'c') {
+				if j+1 < len(argv) {
+					return argv[j+1]
+				}
+				return ""
+			}
+		default:
+			return ""
+		}
+	}
+	return ""
+}
+
+// launcherCommand skips transparent process launchers until the executable
+// position. A shell-looking operand after echo, printf or a launcher's own
+// arguments is not itself an invocation.
+func launcherCommand(argv []string) int {
+	for i := 0; i < len(argv); {
+		switch filepath.Base(argv[i]) {
+		case "env":
+			i++
+			for i < len(argv) {
+				a := argv[i]
+				switch {
+				case a == "--":
+					i++
+					goto nextCommand
+				case a == "-" || a == "-i" || a == "--ignore-environment" ||
+					a == "-0" || a == "--null" || a == "-v" || a == "--debug":
+					i++
+				case a == "-u" || a == "--unset" || a == "-C" || a == "--chdir":
+					if i+1 >= len(argv) {
+						return len(argv)
+					}
+					i += 2
+				case (strings.HasPrefix(a, "-u") || strings.HasPrefix(a, "-C")) && len(a) > 2:
+					i++
+				case strings.HasPrefix(a, "--unset=") || strings.HasPrefix(a, "--chdir="):
+					i++
+				case strings.HasPrefix(a, "-S") || strings.HasPrefix(a, "--split-string"):
+					return len(argv)
+				case !strings.HasPrefix(a, "-") && strings.Contains(a, "="):
+					i++
+				default:
+					goto nextCommand
+				}
+			}
+		case "exec":
+			i++
+			for i < len(argv) {
+				a := argv[i]
+				switch {
+				case a == "--":
+					i++
+					goto nextCommand
+				case a == "-a":
+					if i+1 >= len(argv) {
+						return len(argv)
+					}
+					i += 2
+				case strings.HasPrefix(a, "-a") && len(a) > 2:
+					i++
+				case a == "-c" || a == "-l":
+					i++
+				case strings.HasPrefix(a, "-"):
+					return len(argv)
+				default:
+					goto nextCommand
+				}
+			}
+		case "nohup":
+			i++
+			for i < len(argv) {
+				switch argv[i] {
+				case "--":
+					i++
+					goto nextCommand
+				case "--help", "--version":
+					return len(argv)
+				}
+				if strings.HasPrefix(argv[i], "-") {
+					return len(argv)
+				}
+				goto nextCommand
+			}
+		case "setsid":
+			i++
+			for i < len(argv) {
+				a := argv[i]
+				switch {
+				case a == "--":
+					i++
+					goto nextCommand
+				case a == "-c" || a == "--ctty" || a == "-f" || a == "--fork" ||
+					a == "-w" || a == "--wait":
+					i++
+				case strings.HasPrefix(a, "-"):
+					return len(argv)
+				default:
+					goto nextCommand
+				}
+			}
+		case "timeout":
+			i++
+			for i < len(argv) {
+				a := argv[i]
+				switch {
+				case a == "--":
+					i++
+					goto timeoutDuration
+				case a == "--preserve-status" || a == "--foreground" ||
+					a == "-v" || a == "--verbose":
+					i++
+				case a == "-k" || a == "--kill-after" || a == "-s" || a == "--signal":
+					if i+1 >= len(argv) {
+						return len(argv)
+					}
+					i += 2
+				case (strings.HasPrefix(a, "-k") || strings.HasPrefix(a, "-s")) && len(a) > 2:
+					i++
+				case strings.HasPrefix(a, "--kill-after=") || strings.HasPrefix(a, "--signal="):
+					i++
+				case strings.HasPrefix(a, "-"):
+					return len(argv)
+				default:
+					goto timeoutDuration
+				}
+			}
+		timeoutDuration:
+			if i >= len(argv) {
+				return len(argv)
+			}
+			i++
+		case "nice":
+			i++
+			for i < len(argv) {
+				a := argv[i]
+				switch {
+				case a == "--":
+					i++
+					goto nextCommand
+				case a == "-n" || a == "--adjustment":
+					if i+1 >= len(argv) {
+						return len(argv)
+					}
+					i += 2
+				case strings.HasPrefix(a, "-n") && len(a) > 2:
+					i++
+				case strings.HasPrefix(a, "--adjustment="):
+					i++
+				case strings.HasPrefix(a, "-") && len(a) > 1 && allDigits(a[1:]):
+					i++
+				case strings.HasPrefix(a, "-"):
+					return len(argv)
+				default:
+					goto nextCommand
+				}
+			}
+		default:
+			return i
+		}
+	nextCommand:
+	}
+	return len(argv)
+}
+
+func allDigits(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return s != ""
 }
 
 func terminateGroup(pgid int, waitCh <-chan error, grace time.Duration) {

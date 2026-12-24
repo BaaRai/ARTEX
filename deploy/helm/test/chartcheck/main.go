@@ -619,6 +619,7 @@ func (c *checker) variations(reqs []recorded) {
 	w("proxy component label", func(p *corev1.Pod) { p.Labels["artex.component"] = "egress-proxy" })
 	w("multus annotation", func(p *corev1.Pod) { p.Annotations["k8s.v1.cni.cncf.io/networks"] = "mgmt" })
 	w("scope_hash annotation", func(p *corev1.Pod) { p.Annotations["artex.scope_hash"] = "x" })
+	w("bad git env annotation", func(p *corev1.Pod) { p.Annotations["artex.git_env"] = "not-hex" })
 	w("other service account", func(p *corev1.Pod) { p.Spec.ServiceAccountName = "default" })
 	w("token mounted", func(p *corev1.Pod) { p.Spec.AutomountServiceAccountToken = &tr })
 	w("service links", func(p *corev1.Pod) { p.Spec.EnableServiceLinks = &tr })

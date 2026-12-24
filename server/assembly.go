@@ -495,7 +495,7 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, trafficEnabled .
 						attached = true
 					}
 				} else {
-					out = append(out, actool.ShellSessionTools()...)
+					out = append(out, agent.WrapHostGitTools(actool.ShellSessionTools())...)
 					attached = true
 				}
 				if attached {
