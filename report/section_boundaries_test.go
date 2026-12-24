@@ -48,6 +48,9 @@ func TestFindingSummaryDoesNotAddReportSections(t *testing.T) {
 		{"heading inside a blockquote", "A quoted heading:\n\n> ## Copied heading", false},
 		{"heading inside a nested blockquote", "A nested quoted heading:\n\n> > ### Deep copied heading", false},
 		{"divider inside a blockquote", "A quoted divider:\n\n> * * *", false},
+		{"blockquote marker alone", "Review notes\n\n>", false},
+		{"blockquote marker with a trailing space", "Review notes\n\n> ", false},
+		{"nested blockquote markers alone", "Review notes\n\n>>", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out := FindingsMarkdown([]*db.DBFinding{{Name: "Planning notes", Summary: tc.summary}}, time.Time{})

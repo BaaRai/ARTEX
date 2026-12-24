@@ -72,7 +72,7 @@ func escapeCopiedQuote(line string, escapeQuote bool) string {
 		run := len(rest) - len(strings.TrimLeft(rest, "#"))
 		out.WriteString(strings.Repeat(`\#`, run))
 		rest = rest[run:]
-	} else if summarySeparator(rest) {
+	} else if rest != "" && summarySeparator(rest) {
 		out.WriteByte('\\')
 	}
 	return out.String() + rest
