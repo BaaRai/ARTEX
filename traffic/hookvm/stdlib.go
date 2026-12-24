@@ -313,6 +313,12 @@ func (e *vm) checkJSONSize(v any) {
 		switch rv.Kind() {
 		case reflect.String:
 			take(jsonTextLen(rv.String()))
+		case reflect.Int, reflect.Int64:
+			take(len(strconv.FormatInt(rv.Int(), 10)) - 1)
+		case reflect.Float64:
+			if raw, err := json.Marshal(rv.Float()); err == nil {
+				take(len(raw) - 1)
+			}
 		case reflect.Slice:
 			if rv.Type().Elem().Kind() == reflect.Uint8 {
 				take(base64.StdEncoding.EncodedLen(rv.Len()))
@@ -339,16 +345,17 @@ func (e *vm) checkJSONSize(v any) {
 	walk(reflect.ValueOf(v), 0)
 }
 
-// jsonTextLen is the length of s inside a JSON string, or a little less: every
-// control character counts as a two-byte escape.
+// jsonTextLen is the length of s as json.Marshal writes it, without the quotes.
 func jsonTextLen(s string) int {
 	n := len(s)
 	for i, r := range s {
 		switch {
 		case r == '<' || r == '>' || r == '&':
 			n += 5 // \u003c
-		case r == '"' || r == '\\' || r < 0x20:
+		case strings.ContainsRune("\"\\\b\f\n\r\t", r):
 			n++
+		case r < 0x20:
+			n += 5 // \u0000
 		case r == '\u2028' || r == '\u2029':
 			n += 3
 		case r == utf8.RuneError && !strings.HasPrefix(s[i:], "\uFFFD"):

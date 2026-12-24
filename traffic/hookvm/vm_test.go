@@ -549,6 +549,10 @@ func TestJSONMarshalChecksSizeBeforeEncoding(t *testing.T) {
 	for i := 0; i < 20; i++ { a = []any{a, a} }`,
 		"shared map": `var a any = strings.Repeat("a", 32)
 	for i := 0; i < 20; i++ { a = map[string]any{"x": a, "y": a} }`,
+		"shared numbers": `row := []any{}
+	for i := 0; i < 100; i++ { row = append(row, 1234567890123456789, 0.1234567890123456) }
+	var a any = row
+	for i := 0; i < 8; i++ { a = []any{a, a} }`,
 		"shared nils": `var a any = make([]any, 1000)
 	for i := 0; i < 12; i++ { a = []any{a, a} }`,
 		"shared request": `var a any = req
@@ -572,7 +576,7 @@ func TestJSONMarshalChecksSizeBeforeEncoding(t *testing.T) {
 			if !errors.Is(err, ErrMemoryLimit) {
 				t.Fatalf("err = %v, want ErrMemoryLimit", err)
 			}
-			if got := after.TotalAlloc - before.TotalAlloc; got > 4<<20 {
+			if got := after.TotalAlloc - before.TotalAlloc; got > 1<<20 {
 				t.Fatalf("allocated %d bytes under a 64 KiB limit", got)
 			}
 		})
@@ -604,17 +608,14 @@ func OnRequest(req *Request) error {
 	}
 }
 
-func TestJSONTextLenNeverExceedsMarshal(t *testing.T) {
-	for _, s := range []string{"plain", "<a href=\"x\">&</a>", "a\\b\n\t\x00\x01", "ñ你\u2028\u2029\uFFFD", "\xff\xfe", strings.Repeat("<", 1000)} {
+func TestJSONTextLenMatchesMarshal(t *testing.T) {
+	for _, s := range []string{"plain", "<a href=\"x\">&</a>", "a\\b\b\f\n\r\t\x00\x01\x1f\x7f", "ñ你\u2028\u2029\uFFFD", "\xff\xfe", strings.Repeat("<", 1000)} {
 		raw, err := json.Marshal(s)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := jsonTextLen(s); got < len(s) || got > len(raw)-2 {
+		if got := jsonTextLen(s); got != len(raw)-2 {
 			t.Errorf("jsonTextLen(%q) = %d, JSON has %d", s, got, len(raw)-2)
 		}
-	}
-	if got := jsonTextLen(strings.Repeat("<", 1000)); got != 6000 {
-		t.Errorf("escaped length = %d, want 6000", got)
 	}
 }
