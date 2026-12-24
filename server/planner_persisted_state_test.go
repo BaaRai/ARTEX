@@ -741,3 +741,113 @@ func TestPlanningBlockedDiscardsStaleReadAfterLifecycleCommit(t *testing.T) {
 		t.Fatal("stale read reinstalled the pause in memory")
 	}
 }
+
+// A rejected Resume can be the first path to observe a database-only queue
+// hold: its preflight mirrors Queued and installs the engine barrier, so it
+// must also run the worker cleanup. Otherwise later planner gates return
+// on the mirrored flag and never schedule the skipped cleanup, leaving
+// already-running workers active behind the barrier.
+func TestResumeFirstObserverMirrorsQueueHoldCleanup(t *testing.T) {
+	m, s, task := newSandboxPauseTestTask(t)
+	defer restoreConcurrencySetting(t, m)()
+	if err := m.SetConcurrency(false, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetTaskStatus(task.ID, "running"); err != nil {
+		t.Fatal(err)
+	}
+	var cleanups atomic.Int32
+	s.engine.localCleanup = func(string, ExecPrivilege) error {
+		cleanups.Add(1)
+		return nil
+	}
+	execCtx := s.engine.execContextFor(t.Context(), task.ID)
+	if _, err := m.pg.Exec(`UPDATE tasks SET queued=true, queued_at=now() WHERE id=$1`, mustTaskID(t, task.ID)); err != nil {
+		t.Fatal(err)
+	}
+	// The task is queued, not paused, so Resume itself is rejected. The
+	// mirror and its cleanup must still have run.
+	if _, err := s.applyTaskControl(task, "resume"); err == nil {
+		t.Fatal("Resume of a merely queued task succeeded, want rejection")
+	}
+	if !task.lifecycleSnapshot().Queued {
+		t.Fatal("rejected Resume did not mirror the persisted queue hold")
+	}
+	if !s.engine.IsPaused(task.ID) {
+		t.Fatal("mirrored queue hold did not install the engine barrier")
+	}
+	if execCtx.Err() == nil {
+		t.Fatal("mirrored queue hold did not cancel the live execution context")
+	}
+	if cleanups.Load() != 1 {
+		t.Fatalf("mirrored queue hold ran local cleanup %d times, want 1", cleanups.Load())
+	}
+}
+
+// Mirroring a persisted stop frees the concurrency slot at once (Paused or
+// Queued in the lifecycle), but the worker cleanup still waits for concMu.
+// Until that cleanup runs, the task must keep occupying its slot, or
+// reconcileConcurrency can admit a successor while the predecessor's
+// workers are still active.
+func TestMirroredStopPendingCleanupOccupiesSlot(t *testing.T) {
+	m, s, task := newSandboxPauseTestTask(t)
+	if err := m.SetTaskStatus(task.ID, "running"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.pg.Exec(`UPDATE tasks SET paused=true WHERE id=$1`, mustTaskID(t, task.ID)); err != nil {
+		t.Fatal(err)
+	}
+	// Hold the scheduler lock so the mirrored-stop cleanup cannot run yet,
+	// the window in which a successor could be admitted.
+	s.concMu.Lock()
+	done := make(chan bool, 1)
+	go func() { done <- s.engine.planningBlocked(t.Context(), task) }()
+	waitPlanning(t, 5*time.Second, func() bool {
+		return task.lifecycleSnapshot().Paused && s.engine.IsPaused(task.ID)
+	})
+	occupies := s.occupiesConcurrencySlot(task)
+	s.concMu.Unlock()
+	if blocked := <-done; !blocked {
+		t.Fatal("planningBlocked allowed planning for a task paused in the database")
+	}
+	if !occupies {
+		t.Fatal("task with mirrored-stop cleanup still pending does not occupy its concurrency slot")
+	}
+	if s.occupiesConcurrencySlot(task) {
+		t.Fatal("task still occupies a concurrency slot after mirrored-stop cleanup ran")
+	}
+}
+
+// Delayed mirrored-stop cleanup must not kill processes of a successor run:
+// when a lifecycle commit (here a resume into the FIFO queue, whose
+// admission already ran its own cleanup) lands between the mirror and the
+// cleanup, the stale cleanup is scoped out, the same way the chat-turn
+// identity check scopes the chat cancellation.
+func TestDelayedMirroredCleanupSkipsSuccessorRun(t *testing.T) {
+	m, s, task := newSandboxPauseTestTask(t)
+	if err := m.SetTaskStatus(task.ID, "running"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.pg.Exec(`UPDATE tasks SET paused=true WHERE id=$1`, mustTaskID(t, task.ID)); err != nil {
+		t.Fatal(err)
+	}
+	mirrored, err := s.engine.mirrorPersistedTaskState(t.Context(), task)
+	if err != nil || !mirrored.applied || !mirrored.pause {
+		t.Fatalf("mirror = %+v, err = %v, want applied pause", mirrored, err)
+	}
+	// The operator Resume commits before the delayed cleanup runs: the task
+	// lands in the FIFO queue and a successor chat turn starts processes.
+	task.updateLifecycle(func(state *taskLifecycleState) {
+		state.Paused = false
+		state.Queued = true
+	})
+	var cleanups atomic.Int32
+	s.engine.localCleanup = func(string, ExecPrivilege) error {
+		cleanups.Add(1)
+		return nil
+	}
+	s.cleanupMirroredStop(t.Context(), task, mirrored.pause, mirrored.chatTurn)
+	if cleanups.Load() != 0 {
+		t.Fatalf("delayed mirrored cleanup killed successor processes %d times, want 0", cleanups.Load())
+	}
+}

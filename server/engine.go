@@ -1540,6 +1540,13 @@ func (e *Engine) mirrorPersistedTaskState(ctx context.Context, t *Task) (mirrore
 			// queued. It is only ever installed here, never cleared:
 			// lifting the stop stays with the resume and admission paths.
 			e.paused.Store(t.ID, true)
+			// The lifecycle commit above frees the concurrency slot at
+			// once, but the worker cleanup runs later, after taskStateMu
+			// is released and concMu acquired. Mark the cleanup pending
+			// (scoped to this lifecycle generation) so the slot stays
+			// occupied until it runs and a successor is not admitted
+			// over still-active workers.
+			t.mirroredStopCleanupGen.Store(t.lifecycleGen.Load() + 1)
 		}
 		// Identify the chat turn this pause covers while taskStateMu is
 		// still held: a Resume cannot commit its admission until the lock
@@ -1580,8 +1587,16 @@ func (e *Engine) cleanupMirroredStop(ctx context.Context, t *Task, pause bool, c
 		hook(ctx, t, pause, chatTurn)
 		return
 	}
+	// Same generation scoping as the server cleanup: a lifecycle commit
+	// since the mirror means a successor run owns the processes now.
+	if pending := t.mirroredStopCleanupGen.Load(); pending != 0 && pending != t.lifecycleGen.Load()+1 {
+		t.mirroredStopCleanupGen.CompareAndSwap(pending, 0)
+		return
+	}
 	if err := e.pause(t.ID, agent.AbortPersistedStop); err != nil {
 		t.localPauseIncomplete = true
+	} else {
+		t.mirroredStopCleanupGen.Store(0)
 	}
 }
 

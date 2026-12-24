@@ -93,7 +93,17 @@ type Task struct {
 	lifecycleGen atomic.Uint64
 	// Protected by Server.concMu until a local pause finishes cleanup and persistence.
 	localPauseIncomplete bool
-	llmMu                sync.RWMutex
+	// mirroredStopCleanupGen is lifecycleGen+1 while cleanup for a pause or
+	// queue hold mirrored from the persisted row is still pending, else 0.
+	// Mirroring commits Paused/Queued at once, which would free the
+	// concurrency slot before the cleanup (waiting on concMu) cancels the
+	// predecessor's workers, so occupiesConcurrencySlot honors this marker
+	// until the cleanup runs. The generation also scopes the delayed
+	// cleanup: a lifecycle commit in between (a resume or requeue, whose
+	// admission ran its own cleanup) makes the pending cleanup stale, and
+	// it must not kill the successor run's processes.
+	mirroredStopCleanupGen atomic.Uint64
+	llmMu                  sync.RWMutex
 	// targetGate is the task's opt-in to the approval gate for asset targets.
 	// Atomic: it is switched through the API while tool calls read it.
 	targetGate atomic.Bool

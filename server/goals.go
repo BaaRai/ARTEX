@@ -87,6 +87,14 @@ func (s *Server) occupiesConcurrencySlot(t *Task) bool {
 	if t == nil {
 		return false
 	}
+	// A mirrored persisted stop commits Paused/Queued before its worker
+	// cleanup runs (the cleanup waits on concMu). The predecessor's workers
+	// may still be active until then, so the slot stays occupied and no
+	// successor is admitted over them. The cleanup clears the marker and
+	// triggers a fresh reconcile.
+	if t.mirroredStopCleanupGen.Load() != 0 {
+		return true
+	}
 	lifecycle := t.lifecycleSnapshot()
 	if lifecycle.Queued || lifecycle.Paused || isTerminalStatus(lifecycle.Status) {
 		return false
@@ -347,8 +355,27 @@ func (s *Server) startAdmittedTask(t *Task, mode string) {
 }
 
 func (s *Server) reconcileConcurrency() {
-	s.concMu.Lock()
-	defer s.concMu.Unlock()
+	var mirrorStops []*Task
+	func() {
+		s.concMu.Lock()
+		defer s.concMu.Unlock()
+		mirrorStops = s.reconcileConcurrencyLocked()
+	}()
+	// Persisted-stop reconciliation for rejected dequeues runs after the
+	// scheduler lock is released: its bounded database read and worker
+	// cleanup must not delay unrelated operator Pause or admission behind
+	// concMu. The cleanup re-acquires concMu on its own, and the pending
+	// cleanup marker keeps the task's slot occupied until it finishes.
+	for _, task := range mirrorStops {
+		s.mirrorPersistedStop(task)
+	}
+}
+
+// reconcileConcurrencyLocked is reconcileConcurrency with concMu held. It
+// returns the tasks whose persisted stop must be mirrored once the lock
+// is released.
+func (s *Server) reconcileConcurrencyLocked() []*Task {
+	var mirrorStops []*Task
 	enabled, limit := s.m.ConcurrencyLimit()
 
 	// A task whose provider chain becomes unavailable cannot do useful work and
@@ -422,8 +449,9 @@ func (s *Server) reconcileConcurrency() {
 		if lifecycle.Status == "paused" && !lifecycle.Paused {
 			// Mirror the Paused flag alongside the status so operator
 			// Resume recognizes the stop; a queued task never reaches the
-			// planner gate that would mirror it.
-			s.mirrorPersistedStopLocked(task)
+			// planner gate that would mirror it. Deferred until concMu
+			// is released (see reconcileConcurrency).
+			mirrorStops = append(mirrorStops, task)
 			continue
 		}
 		if lifecycle.Paused || lifecycle.Status == "paused" || (enabled && !s.engine.ReadyFor(task)) {
@@ -450,14 +478,16 @@ func (s *Server) reconcileConcurrency() {
 			// queue flag without reading the row, Resume refuses a task
 			// memory says is not paused, and Pause cannot adopt a row
 			// already paused in the database. With the mirror, an
-			// explicit Resume recognizes and clears the stop.
-			s.mirrorPersistedStopLocked(task)
+			// explicit Resume recognizes and clears the stop. Deferred
+			// until concMu is released (see reconcileConcurrency).
+			mirrorStops = append(mirrorStops, task)
 			continue
 		}
 		s.startAdmittedTask(task, mode)
 		s.engine.decInflight(task.ID)
 		slots--
 	}
+	return mirrorStops
 }
 
 // reviveTask brings a stopped task back to running: pull a terminal state (done/failed/timeout) back to running,
