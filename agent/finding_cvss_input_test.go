@@ -59,7 +59,8 @@ func TestCVSSErrorWithOutcome(t *testing.T) {
 	dup := cvssErrorWithOutcome("bad vector", true)
 	if strings.Contains(dup, "was recorded without") ||
 		!strings.Contains(dup, "no new finding was registered") ||
-		!strings.Contains(dup, "existing finding was not updated") {
+		!strings.Contains(dup, "existing finding's CVSS vector was not updated") ||
+		strings.Contains(dup, "existing finding was not updated") {
 		t.Fatalf("duplicate outcome contradicts itself: %q", dup)
 	}
 }
@@ -160,8 +161,10 @@ func TestReportFindingCVSSVectorAbsentNullAndValid(t *testing.T) {
 
 // On a duplicate suppression the cvss_error must describe what actually
 // happened: the submitted vector was rejected, no new finding was
-// registered, and the existing finding was not updated — it must not claim
-// a finding "was recorded without a CVSS vector".
+// registered, and the existing finding's CVSS vector was not updated —
+// it must not claim the finding itself was unchanged (a duplicate can still
+// bind new traffic evidence to it), nor that a finding "was recorded
+// without a CVSS vector".
 func TestReportFindingDuplicateCVSSErrorMatchesOutcome(t *testing.T) {
 	d := testDB(t)
 	t.Cleanup(func() { _ = d.Close() })
@@ -196,7 +199,7 @@ func TestReportFindingDuplicateCVSSErrorMatchesOutcome(t *testing.T) {
 	if strings.Contains(text, "was recorded without a CVSS vector") {
 		t.Fatalf("cvss_error contradicts the duplicate outcome: %s", text)
 	}
-	if !strings.Contains(text, "no new finding was registered") || !strings.Contains(text, "existing finding was not updated") {
+	if !strings.Contains(text, "no new finding was registered") || !strings.Contains(text, "existing finding's CVSS vector was not updated") || strings.Contains(text, "existing finding was not updated") {
 		t.Fatalf("cvss_error must tie the rejection to the duplicate outcome, got: %s", text)
 	}
 	if nodes := findingNodes(t, ts); len(nodes) != 1 {

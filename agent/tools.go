@@ -2018,15 +2018,17 @@ func decodeCVSSVectorInput(raw json.RawMessage) (vector, cvssErr string) {
 
 // cvssErrorWithOutcome ties a rejected-vector diagnostic to what actually
 // happened to the report: a newly recorded finding was saved without the
-// vector, while a duplicate suppression registered nothing and left the
-// existing finding untouched (its CVSS state is neither established nor
-// changed by the rejected submission).
+// vector, while a duplicate suppression registered nothing new and did not
+// change the existing finding's CVSS vector (its CVSS state is neither
+// established nor changed by the rejected submission). The claim is scoped
+// to CVSS metadata only: a duplicate report can still bind new traffic
+// evidence to the existing finding (bindDuplicateTraffic).
 func cvssErrorWithOutcome(cvssErr string, duplicate bool) string {
 	if cvssErr == "" {
 		return ""
 	}
 	if duplicate {
-		return cvssErr + "; the submitted CVSS vector was dropped, no new finding was registered, and the existing finding was not updated"
+		return cvssErr + "; the submitted CVSS vector was dropped, no new finding was registered, and the existing finding's CVSS vector was not updated"
 	}
 	return cvssErr + "; the finding was recorded without a CVSS vector"
 }
