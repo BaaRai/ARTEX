@@ -160,7 +160,8 @@ func credentialWriteToken() (string, error) {
 
 // UpsertTaskCredential inserts or updates the (task, domain, username) entry: an
 // agent re-registering the same account overwrites the password in place instead
-// of piling up a second row.
+// of piling up a second row. Updating a user credential also resets persisted
+// coverage epochs atomically because an in-place update preserves the row ID.
 func (d *DB) UpsertTaskCredential(taskID int64, in TaskCredentialInput) (TaskCredential, error) {
 	ctx := context.Background()
 	secretKeyMu.RLock()
@@ -169,7 +170,7 @@ func (d *DB) UpsertTaskCredential(taskID int64, in TaskCredentialInput) (TaskCre
 	if err != nil {
 		return TaskCredential{}, err
 	}
-	defer tx.Rollback()
+	defer tx.Rollback() //nolint:errcheck
 	if _, err := tx.ExecContext(ctx, `LOCK TABLE task_credentials IN ROW EXCLUSIVE MODE`); err != nil {
 		return TaskCredential{}, err
 	}
@@ -177,7 +178,16 @@ func (d *DB) UpsertTaskCredential(taskID int64, in TaskCredentialInput) (TaskCre
 	if err != nil {
 		return c, err
 	}
-	return c, tx.Commit()
+	// An agent filling a placeholder keeps the operator as the row owner.
+	if c.SecretSource == TaskCredentialSourceUser {
+		if err := deleteCoverageEpochs(tx, taskID); err != nil {
+			return TaskCredential{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return TaskCredential{}, err
+	}
+	return c, nil
 }
 
 func upsertTaskCredential(ctx context.Context, q sqlExecQuerier, taskID int64, in TaskCredentialInput) (TaskCredential, error) {
@@ -279,16 +289,28 @@ func (d *DB) TaskCredentialsContext(ctx context.Context, taskID int64) ([]TaskCr
 }
 
 // DeleteTaskCredential removes one entry; taskID scopes the delete so a stale
-// request cannot cross tasks.
+// request cannot cross tasks. Deleting a user credential also resets persisted
+// coverage epochs atomically.
 func (d *DB) DeleteTaskCredential(taskID, id int64) error {
-	tag, err := d.Exec(`DELETE FROM task_credentials WHERE id = $1 AND task_id = $2`, id, taskID)
+	tx, err := d.Begin()
 	if err != nil {
 		return err
 	}
-	if n, _ := tag.RowsAffected(); n == 0 {
+	defer tx.Rollback() //nolint:errcheck
+	var source string
+	err = tx.QueryRow(`DELETE FROM task_credentials WHERE id = $1 AND task_id = $2 RETURNING source`, id, taskID).Scan(&source)
+	if errors.Is(err, sql.ErrNoRows) {
 		return errors.New("credential not found")
 	}
-	return nil
+	if err != nil {
+		return err
+	}
+	if source == TaskCredentialSourceUser {
+		if err := deleteCoverageEpochs(tx, taskID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // Thin wrappers on ExplorationStore: the ToolSet already holds the task's

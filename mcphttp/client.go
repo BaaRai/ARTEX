@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -632,7 +633,7 @@ func (c *Client) roundTrip(ctx context.Context, body rpcRequest, expectResp bool
 	if !expectResp {
 		return nil, nil // notification — no JSON-RPC body to parse
 	}
-	if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+	if mediaType, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type")); err == nil && mediaType == "text/event-stream" {
 		return parseSSE(resp.Body, body.ID)
 	}
 	return decodeRPC(resp.Body)
