@@ -1,10 +1,6 @@
 package egress
 
-import (
-	"sync"
-
-	"github.com/Autumn-27/artex/scenario"
-)
+import "github.com/Autumn-27/artex/scenario"
 
 // Per-task noise pacing for scenario presets (#2085). The noise profile is a
 // process-wide setting (noise_profile / ARTEX_NOISE_PROFILE); a task created
@@ -22,17 +18,14 @@ import (
 // policy, and the recording-proxy pacing of Bash traffic stays on the global
 // profile (the prompt's scanner flags remain the brake there, as today).
 
-// taskGovernors caches one governor per (global governor, non-global
-// effective profile) pair, so tasks sharing an effective profile also share
-// its per-host pacing buckets (stricter, never looser, than pacing each task
-// alone), and a SetProfile starts fresh preset buckets against the new
-// global governor instead of pacing against the replaced one.
-var taskGovernors sync.Map // taskGovernorKey -> *Governor
-
-type taskGovernorKey struct {
-	global    *Governor
-	effective string
-}
+// The preset governors are cached on the global governor itself
+// (Governor.presets, keyed by effective profile), so tasks sharing an
+// effective profile also share its per-host pacing buckets (stricter, never
+// looser, than pacing each task alone), a SetProfile starts fresh preset
+// buckets against the new global governor instead of pacing against the
+// replaced one, and the replaced governor — with its preset governors, host
+// state and cached responses — becomes collectable once its in-flight
+// requests finish instead of being retained by a package-level cache.
 
 // EffectiveProfileForTask returns the noise profile a task with the recorded
 // preset profile taskNoise runs under: the stricter of the global profile
@@ -66,8 +59,7 @@ func GovernorForTaskNoise(taskNoise string) *Governor {
 	if effective == global.p.Name {
 		return global
 	}
-	key := taskGovernorKey{global: global, effective: effective}
-	if g, ok := taskGovernors.Load(key); ok {
+	if g, ok := global.presets.Load(effective); ok {
 		return g.(*Governor)
 	}
 	p, ok := ProfileByName(effective)
@@ -78,6 +70,6 @@ func GovernorForTaskNoise(taskNoise string) *Governor {
 	if !global.off() {
 		composite.also = global
 	}
-	g, _ := taskGovernors.LoadOrStore(key, composite)
+	g, _ := global.presets.LoadOrStore(effective, composite)
 	return g.(*Governor)
 }

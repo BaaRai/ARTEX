@@ -188,7 +188,7 @@ func taskDTO(t *Task, status string) TaskDTO {
 		CoverageRiskClasses: t.CoverageRiskClasses,
 		PlanQuietMode:       t.PlanQuietMode,
 		TargetGate:          t.targetGate.Load(),
-		Turbo:               t.turbo.Load(),
+		Turbo:               scen.turbo, // same snapshot as the bundle/label below
 		ScenarioPreset:      scen.preset,
 		ScenarioPresetLabel: scen.label(),
 		ScenarioCustomized:  scen.customized,

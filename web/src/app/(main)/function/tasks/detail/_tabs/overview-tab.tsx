@@ -61,7 +61,11 @@ import type {
 
 import { initialOverviewTabState, overviewTabReducer } from "../_state/overview-tab.reducer";
 import {
+  initialScenarioLabelState,
   initialTaskInterceptRulesCardState,
+  scenarioLabelGateLoaded,
+  scenarioLabelReset,
+  scenarioLabelUpdated,
   taskInterceptRulesCardReducer,
 } from "../_state/task-intercept-rules-card.reducer";
 
@@ -1678,7 +1682,17 @@ function TaskInterceptRulesCard({
   const [turboBusy, setTurboBusy] = React.useState(false);
   const [turboErr, setTurboErr] = React.useState("");
   // Scenario preset label (#2085), e.g. "Client engagement (customized)"; "" = no preset.
-  const [scenarioLabel, setScenarioLabel] = React.useState("");
+  // The versioned state (see the reducer) keeps a stale gate read from
+  // replacing a newer polled or Turbo-response label. The ref mirrors the
+  // state synchronously so every transition reads the latest version, even
+  // within one effect (reset, then the gate read it starts).
+  const [scenarioLabelState, setScenarioLabelState] = React.useState(initialScenarioLabelState);
+  const scenarioLabelRef = React.useRef(initialScenarioLabelState);
+  const applyScenarioLabel = React.useCallback((next: typeof initialScenarioLabelState) => {
+    scenarioLabelRef.current = next;
+    setScenarioLabelState(next);
+  }, []);
+  const scenarioLabel = scenarioLabelState.label;
   // Switching between two task details keeps this card mounted, so a response can arrive after the
   // operator moved to another task. Two things guard every state write: taskIdRef names the task the
   // card shows now (a write started for the previous task returns early), and the request counters drop
@@ -1690,8 +1704,9 @@ function TaskInterceptRulesCard({
   // card's own read below fills it. A Turbo toggle updates it immediately
   // and the poll then confirms the same value.
   React.useEffect(() => {
-    if (polledScenarioLabel !== undefined) setScenarioLabel(polledScenarioLabel);
-  }, [polledScenarioLabel]);
+    if (polledScenarioLabel !== undefined)
+      applyScenarioLabel(scenarioLabelUpdated(scenarioLabelRef.current, polledScenarioLabel));
+  }, [polledScenarioLabel, applyScenarioLabel]);
   const rulesRequestRef = React.useRef(0);
   const gateRequestRef = React.useRef(0);
   const turboRequestRef = React.useRef(0);
@@ -1713,6 +1728,9 @@ function TaskInterceptRulesCard({
     const request = ++gateRequestRef.current;
     // A Turbo toggle that starts while this read is in flight wins over the read's Turbo value.
     const turboRequest = turboRequestRef.current;
+    // A poll or Turbo update that lands while this read is in flight wins
+    // over the read's scenario label, which predates it.
+    const labelVersion = scenarioLabelRef.current.version;
     setGateErr("");
     try {
       const task = await api.task(taskId);
@@ -1720,14 +1738,16 @@ function TaskInterceptRulesCard({
       // A backend that omits the field reads as unknown, never as "off".
       setTargetGate(typeof task.target_gate === "boolean" ? task.target_gate : undefined);
       if (turboRequestRef.current === turboRequest) setTurbo(typeof task.turbo === "boolean" ? task.turbo : null);
-      setScenarioLabel(task.scenario_preset_label ?? "");
+      applyScenarioLabel(
+        scenarioLabelGateLoaded(scenarioLabelRef.current, labelVersion, task.scenario_preset_label ?? ""),
+      );
       setTaskFinished(task.status === "done" || task.status === "failed" || task.status === "timeout");
     } catch (e) {
       if (taskIdRef.current !== taskId || gateRequestRef.current !== request) return;
       setTargetGate(undefined);
       setGateErr((e as Error).message);
     }
-  }, [taskId]);
+  }, [taskId, applyScenarioLabel]);
 
   // The rules and the gate are read separately: a failure in one must not hide the other, and a failed
   // gate read must never leave the switch disabled with no way to retry. The gate state is dropped on a
@@ -1740,10 +1760,10 @@ function TaskInterceptRulesCard({
     setTurbo(undefined);
     setTurboErr("");
     setTurboBusy(false);
-    setScenarioLabel("");
+    applyScenarioLabel(scenarioLabelReset(scenarioLabelRef.current));
     void load();
     void loadGate();
-  }, [load, loadGate]);
+  }, [load, loadGate, applyScenarioLabel]);
 
   // toggleTargetGate flips the task's target gate. The API answers the patched task, so the switch shows
   // the state the backend actually stored rather than the one that was clicked.
@@ -1774,7 +1794,7 @@ function TaskInterceptRulesCard({
       if (taskIdRef.current !== taskId || turboRequestRef.current !== request) return;
       setTurbo(typeof task.turbo === "boolean" ? task.turbo : null);
       // A Turbo flip can mark the scenario preset customized (#2085).
-      setScenarioLabel(task.scenario_preset_label ?? "");
+      applyScenarioLabel(scenarioLabelUpdated(scenarioLabelRef.current, task.scenario_preset_label ?? ""));
     } catch (e) {
       if (taskIdRef.current !== taskId || turboRequestRef.current !== request) return;
       setTurboErr((e as Error).message);

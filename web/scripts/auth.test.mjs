@@ -61,7 +61,7 @@ const sources = {
 // respond(url, init) returns { status, body } for each request.
 function browser(respond, protocol = "https:") {
   const storage = new Map([["artex_token", "synthetic-session"]]);
-  const window = { location: { protocol, href: "/tasks" } };
+  const window = { location: { protocol, href: "/tasks" }, dispatchEvent: () => true };
   const downloads = [];
   const revokedObjectURLs = [];
   const document = {
@@ -97,6 +97,11 @@ function browser(respond, protocol = "https:") {
         process: { env: { NEXT_PUBLIC_SSE_BASE: "" } },
         document,
         FormData,
+        Event: class {
+          constructor(type) {
+            this.type = type;
+          }
+        },
         URLSearchParams,
         URL: class extends URL {
           static createObjectURL() {
@@ -401,4 +406,22 @@ test("no other source file calls the network directly", () => {
     if (direct(file, readFileSync(new URL(file, src), "utf8"))) offenders.push(file);
   }
   assert.deepEqual(offenders, []);
+});
+
+test("createTask omits timeout_seconds when no timeout is given, and sends an explicit zero", async () => {
+  // Omitted keeps the scenario preset's timeout server-side; a present 0 is
+  // an explicit clear to no limit that marks the preset customized, so the
+  // client must not synthesize one for a caller that gave no timeout.
+  for (const [input, want] of [
+    [{ description: "d", goal: "g", scenarioPreset: "client" }, undefined],
+    [{ description: "d", goal: "g", scenarioPreset: "client", timeoutSeconds: 0 }, 0],
+    [{ description: "d", goal: "g", timeoutSeconds: 3600 }, 3600],
+  ]) {
+    const b = browser(() => ({ status: 201, body: "{}" }));
+    await b.api.createTask(input);
+    assert.equal(b.requests[0].url, "/api/tasks");
+    const body = JSON.parse(b.requests[0].init.body);
+    assert.equal(body.timeout_seconds, want);
+    assert.equal("timeout_seconds" in body, want !== undefined);
+  }
 });

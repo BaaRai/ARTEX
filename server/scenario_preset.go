@@ -30,11 +30,18 @@ import (
 
 // scenarioState is a live task's recorded preset posture. It is swapped
 // atomically when a knob edit (Turbo flip, timeout extend/clear) updates
-// the recorded bundle, mirroring the database row.
+// the recorded bundle, mirroring the database row. It also carries the
+// live Turbo flag: Turbo is part of the bundle, so a reader that reports
+// both (taskDTO) must take them from this one snapshot — reading t.turbo
+// separately can split a concurrent flip into turbo:true beside a bundle
+// with turbo:false and no "(customized)" label. t.turbo remains the fast
+// atomic the engine and the target scope poll; this copy is updated in the
+// same store as the bundle it belongs to.
 type scenarioState struct {
 	preset     string
 	customized bool
 	bundle     *scenario.Bundle // nil = no preset
+	turbo      bool             // live Turbo flag of this snapshot
 }
 
 // scenarioSnapshot returns the task's recorded preset posture.
@@ -45,17 +52,20 @@ func (t *Task) scenarioSnapshot() scenarioState {
 	if st := t.scenario.Load(); st != nil {
 		return *st
 	}
-	return scenarioState{}
+	// No posture recorded yet (a task handle built without setScenario):
+	// the live flag alone, with no bundle to disagree with.
+	return scenarioState{turbo: t.turbo.Load()}
 }
 
-// setScenario records the preset posture loaded from the database row.
-func (t *Task) setScenario(preset string, customized bool, bundle *scenario.Bundle) {
+// setScenario records the preset posture and live Turbo flag loaded from
+// the database row, in one atomic store.
+func (t *Task) setScenario(preset string, customized bool, bundle *scenario.Bundle, turbo bool) {
 	if preset == "" || bundle == nil {
-		t.scenario.Store(&scenarioState{})
+		t.scenario.Store(&scenarioState{turbo: turbo})
 		return
 	}
 	cp := *bundle
-	t.scenario.Store(&scenarioState{preset: preset, customized: customized, bundle: &cp})
+	t.scenario.Store(&scenarioState{preset: preset, customized: customized, bundle: &cp, turbo: turbo})
 }
 
 // syncScenarioKnob mirrors a knob edit into the recorded bundle and
@@ -72,7 +82,9 @@ func (t *Task) syncScenarioKnob(mutate func(*scenario.Bundle)) {
 	}
 	next := *st.bundle
 	mutate(&next)
-	t.scenario.Store(&scenarioState{preset: st.preset, customized: preset.Customized(next), bundle: &next})
+	// The bundle mirrors the live Turbo flag, so the snapshot's copy
+	// follows the mutated bundle in the same store.
+	t.scenario.Store(&scenarioState{preset: st.preset, customized: preset.Customized(next), bundle: &next, turbo: next.Turbo})
 }
 
 // label is the display label of this snapshot's preset ("Lab",

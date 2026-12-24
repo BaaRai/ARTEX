@@ -447,7 +447,7 @@ export const api = {
     llmRotate?: boolean;
     sourceTaskIds?: string[];
     companyIds?: number[];
-    timeoutSeconds?: number;
+    timeoutSeconds?: number; // omitted = no limit (or the scenario preset's timeout); explicit 0 = no limit, overriding a preset
     seedFirstIntent?: boolean;
     planHeartbeatSeconds?: number;
     coverageEnabled?: boolean;
@@ -468,7 +468,7 @@ export const api = {
       llm_rotate: input.llmRotate ?? false,
       source_task_ids: input.sourceTaskIds ?? [],
       company_ids: input.companyIds ?? [],
-      timeout_seconds: input.timeoutSeconds ?? 0,
+      timeout_seconds: input.timeoutSeconds, // undefined is dropped by JSON.stringify: omitted keeps the preset timeout, explicit 0 clears it
       seed_first_intent: input.seedFirstIntent ?? false,
       plan_heartbeat_seconds: input.planHeartbeatSeconds ?? 0, // 0 = the backend normalizes to the default 600 (10min)
       coverage_enabled: input.coverageEnabled ?? true, // on by default; false disables the asset coverage feature

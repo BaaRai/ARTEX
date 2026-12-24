@@ -3,6 +3,7 @@ package egress
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Autumn-27/artex/scenario"
@@ -121,4 +122,97 @@ func TestGovernorForTaskNoiseCountsAgainstGlobalCaps(t *testing.T) {
 		t.Fatal(err)
 	}
 	releaseOther()
+}
+
+// A preset governor replaced by SetProfile must leave the cache with its
+// global governor: the new global governor builds a fresh preset governor
+// against itself, and nothing package-level retains the old pair (the cache
+// lives on the global governor, so the old graph is collectable once its
+// in-flight requests finish).
+func TestPresetGovernorsAreCachedOnTheGlobalGovernor(t *testing.T) {
+	prev := CurrentProfile()
+	t.Cleanup(func() { SetProfile(prev) })
+
+	first := SetProfile(Profiles["balanced"])
+	quietFirst := GovernorForTaskNoise("quiet")
+	if quietFirst.also != first {
+		t.Fatal("preset governor does not also acquire the first global governor")
+	}
+	if cached, ok := first.presets.Load("quiet"); !ok || cached.(*Governor) != quietFirst {
+		t.Fatal("preset governor is not cached on its global governor")
+	}
+
+	second := SetProfile(Profiles["balanced"])
+	quietSecond := GovernorForTaskNoise("quiet")
+	if quietSecond == quietFirst {
+		t.Fatal("preset governor survived the global governor replacement")
+	}
+	if quietSecond.also != second {
+		t.Fatal("preset governor does not also acquire the new global governor")
+	}
+	if again := GovernorForTaskNoise("quiet"); again != quietSecond {
+		t.Fatal("preset governor is not shared under the new global governor")
+	}
+	// Repeated replacements keep one preset entry on the live governor,
+	// not one retained entry per replaced governor.
+	for range 3 {
+		SetProfile(Profiles["balanced"])
+		GovernorForTaskNoise("quiet")
+	}
+	entries := 0
+	Current().presets.Range(func(_, _ any) bool { entries++; return true })
+	if entries != 1 {
+		t.Fatalf("live global governor caches %d preset governors, want 1", entries)
+	}
+}
+
+// While a preset request waits for global capacity, a 429/503 can pause the
+// preset governor's host for longer than the global governor's pause (each
+// caps at its own MaxDelay). The acquisition must revalidate the preset
+// pause after the global wait, give the global capacity back while it
+// waits, and only then send.
+func TestAcquireRevalidatesPresetPauseAfterGlobalWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		global := New(Profile{Name: "global", RPS: 100, Burst: 10, MaxPerHost: 2, MaxGlobal: 1})
+		preset := New(Profile{Name: "preset", RPS: 100, Burst: 10, MaxPerHost: 2, MaxGlobal: 8})
+		preset.also = global
+
+		// Fill the global governor's only slot with another host, so the
+		// preset request passes its own governor and then waits on global.
+		releaseOther, err := global.acquire(context.Background(), "other.example")
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		done := make(chan error, 1)
+		go func() {
+			release, err := preset.acquire(context.Background(), "api.example")
+			if err == nil {
+				release()
+			}
+			done <- err
+		}()
+		synctest.Wait() // the preset request now waits for global capacity
+
+		// A response pauses the preset host for 2s while it waits; the
+		// global capacity then frees at once.
+		preset.pause(preset.host("api.example"), 2*time.Second)
+		releaseOther()
+		synctest.Wait()
+
+		if n := len(global.global); n != 0 {
+			t.Errorf("%d global slots held during the preset pause, want 0", n)
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("acquire returned during the preset pause: %v", err)
+		default:
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if d := time.Since(start); d < 2*time.Second {
+			t.Errorf("sent after %s, want the 2s preset pause", d)
+		}
+	})
 }

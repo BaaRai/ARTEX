@@ -117,7 +117,7 @@ func TestTaskScenarioNoiseAndBudgetCaps(t *testing.T) {
 		t.Fatal(err)
 	}
 	task := &Task{ID: "7"}
-	task.setScenario(preset.Name, false, &bundle)
+	task.setScenario(preset.Name, false, &bundle, bundle.Turbo)
 	plain := &Task{ID: "8"}
 	m := &Manager{tasks: map[string]*Task{"7": task, "8": plain}}
 
@@ -163,19 +163,32 @@ func TestTaskDTOScenarioFieldsDescribeOneSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	task := &Task{ID: "9"}
-	task.setScenario(preset.Name, false, &bundle)
+	task.setScenario(preset.Name, false, &bundle, bundle.Turbo)
 	// Capture the snapshot taskDTO would use, then mutate the task as a
-	// concurrent Turbo flip would: the captured label must still describe
-	// the captured bundle, not the new state.
+	// concurrent Turbo flip would: the captured label and Turbo flag must
+	// still describe the captured bundle, not the new state. The live
+	// atomic is flipped first, as UpdateTaskMetadata does, so a DTO that
+	// read t.turbo separately from the snapshot would split the flip.
 	scen := task.scenarioSnapshot()
+	task.turbo.Store(true)
 	task.syncScenarioKnob(func(b *scenario.Bundle) { b.Turbo = true })
-	if got := scen.label(); got != "Bug bounty" || scen.customized {
-		t.Fatalf("snapshot label = %q customized=%v, want uncustomized Bug bounty", got, scen.customized)
+	if got := scen.label(); got != "Bug bounty" || scen.customized || scen.turbo != bundle.Turbo {
+		t.Fatalf("snapshot label = %q customized=%v turbo=%v, want uncustomized Bug bounty with turbo=%v",
+			got, scen.customized, scen.turbo, bundle.Turbo)
 	}
 	dto := taskDTO(task, "running")
 	if dto.ScenarioPresetLabel != "Bug bounty (customized)" || !dto.ScenarioCustomized ||
-		dto.ScenarioBundle == nil || !dto.ScenarioBundle.Turbo {
-		t.Fatalf("dto scenario fields disagree: label=%q customized=%v bundle=%+v",
-			dto.ScenarioPresetLabel, dto.ScenarioCustomized, dto.ScenarioBundle)
+		dto.ScenarioBundle == nil || !dto.ScenarioBundle.Turbo || !dto.Turbo {
+		t.Fatalf("dto scenario fields disagree: label=%q customized=%v turbo=%v bundle=%+v",
+			dto.ScenarioPresetLabel, dto.ScenarioCustomized, dto.Turbo, dto.ScenarioBundle)
+	}
+	// A task without a preset still reports its live Turbo flag from the
+	// same snapshot, with no bundle or label.
+	plain := &Task{ID: "10"}
+	plain.turbo.Store(true)
+	plain.setScenario("", false, nil, true)
+	if dto := taskDTO(plain, "running"); !dto.Turbo || dto.ScenarioBundle != nil || dto.ScenarioPresetLabel != "" {
+		t.Fatalf("plain dto turbo=%v bundle=%+v label=%q, want turbo on, no bundle/label",
+			dto.Turbo, dto.ScenarioBundle, dto.ScenarioPresetLabel)
 	}
 }

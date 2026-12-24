@@ -1343,7 +1343,7 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 	}
 	t.targetGate.Store(pt.TargetGate)
 	t.turbo.Store(pt.Turbo)
-	t.setScenario(pt.ScenarioPreset, pt.ScenarioPresetCustomized, pt.ScenarioPresetBundle)
+	t.setScenario(pt.ScenarioPreset, pt.ScenarioPresetCustomized, pt.ScenarioPresetBundle, pt.Turbo)
 	return t
 }
 
@@ -1430,7 +1430,7 @@ func (m *Manager) UpdateTaskMetadata(taskID string, patch pgdb.TaskPatch) (*Task
 	// Turbo: the committed flag is what a decision is checked against, so a
 	// switch off holds from the commit above even before this store.
 	task.turbo.Store(updated.Turbo)
-	task.setScenario(updated.ScenarioPreset, updated.ScenarioPresetCustomized, updated.ScenarioPresetBundle)
+	task.setScenario(updated.ScenarioPreset, updated.ScenarioPresetCustomized, updated.ScenarioPresetBundle, updated.Turbo)
 	wasTargetGateEnabled := task.targetGate.Load()
 	task.targetGate.Store(updated.TargetGate)
 	if wasTargetGateEnabled && !updated.TargetGate {

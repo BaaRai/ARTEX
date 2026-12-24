@@ -85,3 +85,37 @@ export function taskInterceptRulesCardReducer(
       return { ...state, rules: state.rules.map((x) => (x.id === action.id ? { ...x, enabled: !x.enabled } : x)) };
   }
 }
+
+/**
+ * Scenario preset label of the card, with the version of its last update.
+ * Three sources write it: the card's own gate read (initial fill), the
+ * overview's task polling (e.g. a header timeout extension marks the preset
+ * customized), and a Turbo toggle's response. A gate read that started
+ * before a poll or toggle update is stale — its label predates theirs — so
+ * it only applies when the version it captured at start is still current.
+ * Otherwise the stale label would replace the newer one and polling would
+ * never repair it: later polls carry the same string, so the poll effect
+ * does not run again.
+ */
+export type ScenarioLabelState = { label: string; version: number };
+
+export const initialScenarioLabelState: ScenarioLabelState = { label: "", version: 0 };
+
+/** A poll or a Turbo response supersedes any gate read still in flight. */
+export function scenarioLabelUpdated(state: ScenarioLabelState, label: string): ScenarioLabelState {
+  return { label, version: state.version + 1 };
+}
+
+/** Switching tasks drops the label and supersedes the old task's reads. */
+export function scenarioLabelReset(state: ScenarioLabelState): ScenarioLabelState {
+  return { label: "", version: state.version + 1 };
+}
+
+/** The gate read fills the label only if nothing newer landed meanwhile. */
+export function scenarioLabelGateLoaded(
+  state: ScenarioLabelState,
+  versionAtStart: number,
+  label: string,
+): ScenarioLabelState {
+  return versionAtStart === state.version ? { label, version: state.version } : state;
+}
