@@ -264,6 +264,7 @@ func TestProviderName(t *testing.T) {
 		"openai":           "openai",
 		"openai-responses": "openai",
 		"bedrock-gateway":  "aws.bedrock",
+		"claude-code-cli":  "anthropic",
 		"ollama":           "ollama",
 	}
 	for in, want := range cases {

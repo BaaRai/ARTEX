@@ -1618,6 +1618,7 @@
   "Oldest backlog": "Backlog tertua",
   "Oldest first": "Tertua dulu",
   "Ollama (local, no key needed)": "Ollama (lokal, tidak perlu key)",
+  "Uses the Claude Code CLI installed and logged in on the ARTEX server. ARTEX stores no key for it.": "Menggunakan Claude Code CLI yang terpasang dan sudah login di server ARTEX. ARTEX tidak menyimpan key untuknya.",
   "On": "Aktif",
   "On · increases token consumption": "Aktif · meningkatkan konsumsi token",
   "On · recording traffic and injecting proxy": "Aktif · merekam traffic dan menginjeksi proxy",

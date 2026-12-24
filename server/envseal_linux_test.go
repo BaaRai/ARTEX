@@ -64,6 +64,8 @@ func TestSealedEnvironmentHandoff(t *testing.T) {
 		"ARTEX_ARCHIVE_S3_ACCESS_KEY_ID":     "AKIATESTONLY",
 		"ARTEX_ARCHIVE_S3_SECRET_ACCESS_KEY": "s3-secret-test",
 		"ARTEX_ARCHIVE_S3_SESSION_TOKEN":     "",
+		// The Claude Code CLI login.
+		"CLAUDE_CODE_OAUTH_TOKEN": "synthetic-cli-token",
 		// The bearer token of the world model service.
 		"ARTEX_JEPA_TOKEN": "synthetic-world-model-token",
 		// The OTLP exporter's headers, which usually carry the collector's credential.

@@ -296,6 +296,12 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	for _, o := range opts {
 		o(s)
 	}
+	// Not left to the scrub below: the scheduler and chat bridges start before it,
+	// and they can run a CLI turn or spawn a child that inherits the token.
+	agent.KeepClaudeOAuthToken()
+	if s.scrubSecrets {
+		_ = os.Unsetenv("CLAUDE_CODE_OAUTH_TOKEN")
+	}
 	if s.sharedBrowserOn && s.sharedBrowserHeaded && strings.TrimSpace(os.Getenv("DISPLAY")) == "" {
 		log.Fatalf("[browser] %v", errSharedBrowserHeadedNoDisplay)
 	}
@@ -2085,7 +2091,8 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 		if strings.TrimSpace(req.BaseURL) == "" {
 			req.BaseURL = stored.BaseURL
 		}
-		if strings.TrimSpace(req.Proxy) == "" {
+		// The CLI refuses a proxy, and saving a CLI profile drops the stored one.
+		if strings.TrimSpace(req.Proxy) == "" && strings.TrimSpace(req.Provider) != string(agent.FormatClaudeCodeCLI) {
 			req.Proxy = stored.Proxy
 		}
 		if req.Streaming == nil {

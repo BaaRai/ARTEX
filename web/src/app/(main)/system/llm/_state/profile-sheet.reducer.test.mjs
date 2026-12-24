@@ -87,10 +87,15 @@ test("saved profiles and manual edits including zero are never silently resized"
 });
 
 test("catalog selection leaves an existing key, format and route alone", () => {
-  for (const patch of [{ apiKey: "fixture" }, { baseUrl: "https://example.test" }, { format: "ollama" }]) {
+  for (const patch of [
+    { apiKey: "fixture" },
+    { baseUrl: "https://example.test" },
+    { format: "ollama" },
+    { format: "claude-code-cli" },
+  ]) {
     const current = reduce([{ type: "formFieldChanged", patch }]);
     const next = reduce([pick], current);
-    assert.equal(catalogNeedsBaseUrl(next.form), patch.format !== "ollama");
+    assert.equal(catalogNeedsBaseUrl(next.form), !patch.format);
     for (const field of ["format", "apiKey", "baseUrl"]) assert.equal(next.form[field], current.form[field]);
   }
 });
@@ -111,14 +116,21 @@ test("compatible catalog presets offer an optional official base URL only when b
   }
   const deepseek = reduce([pick]);
   assert.equal(suggestedBaseUrlFor(deepseek.form), "https://api.deepseek.com/v1");
-  for (const format of ["ollama", "bedrock-gateway", "anthropic", "openai-responses"]) {
+  for (const format of ["ollama", "bedrock-gateway", "claude-code-cli", "anthropic", "openai-responses"]) {
     const switched = reduce([{ type: "formFieldChanged", patch: { format } }], deepseek);
     assert.equal(suggestedBaseUrlFor(switched.form), undefined);
   }
 });
 
+test("switching to the CLI drops a session prompt cache key", () => {
+  const session = reduce([{ type: "formFieldChanged", patch: { format: "ollama", promptCacheKeyMode: "session" } }]);
+  const switched = reduce([{ type: "formFieldChanged", patch: { format: "claude-code-cli" } }], session);
+  assert.equal(session.form.promptCacheKeyMode, "session");
+  assert.equal(switched.form.promptCacheKeyMode, "off");
+});
+
 test("local and Bedrock deployments only use a public context when explicitly accepted", () => {
-  for (const format of ["ollama", "bedrock-gateway"]) {
+  for (const format of ["ollama", "bedrock-gateway", "claude-code-cli"]) {
     const change = { type: "formFieldChanged", patch: { format } };
     for (const state of [reduce([pick, change]), reduce([change, pick])]) {
       assert.equal(state.form.format, format);

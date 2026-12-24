@@ -674,7 +674,7 @@ runtime supports it.
 **LLM**: `export ANTHROPIC_API_KEY=sk-...` (or `OPENAI_API_KEY`), or configure it in the UI's
 "LLM Configuration" page, which can also add a local Ollama server as a keyless provider (format
 "Ollama", default base URL `http://127.0.0.1:11434/v1`). Optional:
-`ARTEX_LLM_PROVIDER` (`anthropic | openai | openai-responses | ollama | bedrock-gateway`), `ARTEX_LLM_MODEL`,
+`ARTEX_LLM_PROVIDER` (`anthropic | openai | openai-responses | ollama | bedrock-gateway | claude-code-cli`), `ARTEX_LLM_MODEL`,
 `ARTEX_LLM_BASE_URL`, `ARTEX_LLM_PROXY`. The model list and the connection test only reach public addresses; to test a local server, add its exact `host:port` to `ARTEX_LLM_PRIVATE_ENDPOINTS` (comma-separated, for example `host.docker.internal:11434`). On a self-hosted model, see [docs/local-models.md](docs/local-models.md) for the four settings that decide whether a task can finish by proof.
 
 **Base URL gotcha**: for the Anthropic format, enter the host **without** `/v1` (for example
@@ -718,7 +718,12 @@ gateway URL requires re-entering the token, so saved credentials cannot be sent
 to a different host by changing the URL. This format is for bearer-authenticated
 gateways; direct AWS Bedrock with SigV4 credentials is not supported.
 
-For environment-based setup, set `ARTEX_LLM_PROVIDER=bedrock-gateway`,
+**Claude Code CLI (experimental)**: select **Claude Code CLI** to run agents on a Claude Code CLI that
+is installed and logged in on the ARTEX server, without an API key. The CLI only proposes tool
+calls; ARTEX runs them behind its usual gates. See [docs/claude-code-cli.md](docs/claude-code-cli.md)
+for Docker setup, limits and the plan terms to check first.
+
+For environment-based Bedrock setup, set `ARTEX_LLM_PROVIDER=bedrock-gateway`,
 `ARTEX_LLM_BASE_URL`, `ARTEX_LLM_MODEL`, and `ARTEX_LLM_API_KEY`. Optional
 `ARTEX_LLM_CUSTOM_HEADERS` uses the same newline-separated `Name: Value` format.
 

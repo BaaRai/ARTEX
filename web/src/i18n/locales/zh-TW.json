@@ -1618,6 +1618,7 @@
   "Oldest backlog": "最久積壓",
   "Oldest first": "最早在前",
   "Ollama (local, no key needed)": "Ollama（本地，無需金鑰）",
+  "Uses the Claude Code CLI installed and logged in on the ARTEX server. ARTEX stores no key for it.": "使用 ARTEX 伺服器上已安裝並登入的 Claude Code CLI。ARTEX 不會為其儲存金鑰。",
   "On": "已開啟",
   "On · increases token consumption": "已開啟 · 會增加 Token 消耗",
   "On · recording traffic and injecting proxy": "已開啟 · 正在記錄流量並注入代理",

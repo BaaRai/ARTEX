@@ -2386,6 +2386,17 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "extra arguments require the OpenAI Responses format")
 		return
 	}
+	if p.Format == string(agent.FormatClaudeCodeCLI) {
+		if p.Proxy != "" {
+			writeErr(w, 400, "the Claude Code CLI does not support a profile proxy; set HTTPS_PROXY for the ARTEX server instead")
+			return
+		}
+		if stored != nil && stored.APIKey != "" {
+			writeErr(w, 400, "this profile has a saved API key; create a new profile for the Claude Code CLI")
+			return
+		}
+		p.BaseURL, p.APIKey = "", ""
+	}
 	// A blank api_key keeps the stored key (db.SaveProfile). That key may only
 	// stay with the provider, endpoint and proxy it was saved for, whatever the
 	// format: a changed route needs the key entered again.
@@ -3110,6 +3121,10 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(req.Provider) == "bedrock-gateway" {
 		writeJSON(w, 200, map[string]any{"ok": false, "error": "enter the Bedrock model ID manually; this gateway has no model-list endpoint"})
+		return
+	}
+	if strings.TrimSpace(req.Provider) == string(agent.FormatClaudeCodeCLI) {
+		writeJSON(w, 200, map[string]any{"ok": true, "models": agent.ClaudeCLIModels})
 		return
 	}
 	var storedProfile *db.LLMProfile

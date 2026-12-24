@@ -218,12 +218,12 @@ func (d *DB) ProfileByID(id int64) (*LLMProfile, error) {
 // PoolProfiles returns the failover chain in run order, api keys included: the
 // active profile first, then every other usable profile that isn't excluded, by
 // priority DESC (id ASC to stay stable). Profiles without an api key can't serve
-// a request — except Ollama ('ollama'), which is a keyless local server — so
+// a request — except the keyless formats, Ollama and the Claude Code CLI — so
 // they never enter the chain. The ordering IS the policy — callers walk the
 // slice front to back.
 func (d *DB) PoolProfiles() ([]*LLMProfile, error) {
 	rows, err := d.Query(`SELECT ` + profileColsKey + ` FROM llm_profiles
-WHERE (COALESCE(api_key,'') <> '' OR format='ollama') AND (is_default OR NOT pool_exclude)
+WHERE (COALESCE(api_key,'') <> '' OR format IN ('ollama','claude-code-cli')) AND (is_default OR NOT pool_exclude)
 ORDER BY is_default DESC, priority DESC, id ASC`)
 	if err != nil {
 		return nil, err

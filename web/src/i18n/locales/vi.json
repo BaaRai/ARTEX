@@ -1618,6 +1618,7 @@
   "Oldest backlog": "Tồn đọng lâu nhất",
   "Oldest first": "Cũ nhất trước",
   "Ollama (local, no key needed)": "Ollama (cục bộ, không cần key)",
+  "Uses the Claude Code CLI installed and logged in on the ARTEX server. ARTEX stores no key for it.": "Dùng Claude Code CLI đã cài đặt và đăng nhập trên máy chủ ARTEX. ARTEX không lưu key cho nó.",
   "On": "Bật",
   "On · increases token consumption": "Bật · làm tăng mức tiêu thụ token",
   "On · recording traffic and injecting proxy": "Bật · đang ghi lưu lượng và chèn proxy",

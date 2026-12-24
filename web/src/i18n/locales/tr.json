@@ -1618,6 +1618,7 @@
   "Oldest backlog": "En eski birikim",
   "Oldest first": "En eski önce",
   "Ollama (local, no key needed)": "Ollama (yerel, anahtar gerekmez)",
+  "Uses the Claude Code CLI installed and logged in on the ARTEX server. ARTEX stores no key for it.": "ARTEX sunucusunda kurulu ve oturum açılmış Claude Code CLI'yi kullanır. ARTEX bunun için anahtar saklamaz.",
   "On": "Açık",
   "On · increases token consumption": "Açık · token tüketimini artırır",
   "On · recording traffic and injecting proxy": "Açık · trafik kaydediliyor ve proxy ekleniyor",
