@@ -202,18 +202,36 @@ func lineEnd(s string, p int) int {
 	return len(s)
 }
 
-// LongestFirst returns the trimmed secrets, longest first. Masking in that order
-// keeps a secret that contains another one ("hunter2" in "hunter2-Prod") from
-// being cut by the shorter one, which would leave its tail readable.
-func LongestFirst(secrets []string) []string {
-	out := make([]string, 0, len(secrets))
+// MaskSecrets replaces every occurrence of the secrets in text. Occurrences are
+// found in the original text and those that overlap are masked as one, so a
+// secret that contains or runs into another one leaves no part readable.
+func MaskSecrets(text string, secrets []string) string {
+	var spans [][2]int
 	for _, s := range secrets {
-		if s = strings.TrimSpace(s); s != "" {
-			out = append(out, s)
+		if s == "" {
+			continue
+		}
+		for from := 0; ; {
+			i := strings.Index(text[from:], s)
+			if i < 0 {
+				break
+			}
+			spans = append(spans, [2]int{from + i, from + i + len(s)})
+			from += i + 1
 		}
 	}
-	slices.SortStableFunc(out, func(a, b string) int { return len(b) - len(a) })
-	return out
+	slices.SortFunc(spans, func(a, b [2]int) int { return a[0] - b[0] })
+	var out strings.Builder
+	end := 0
+	for i, sp := range spans {
+		if i == 0 || sp[0] >= end {
+			out.WriteString(text[end:sp[0]])
+			out.WriteString(Redacted)
+		}
+		end = max(end, sp[1])
+	}
+	out.WriteString(text[end:])
+	return out.String()
 }
 
 // SafeText prepares untrusted text for a chat message: it drops code, masks
@@ -224,12 +242,14 @@ func SafeText(text string, secrets []string, maxRunes int) string {
 	out = dropFencedCode(out)
 	out = indentedCodeRe.ReplaceAllString(out, CodeOmitted+"\n")
 	out = privateKeyRe.ReplaceAllString(out, Redacted)
-	for _, s := range LongestFirst(secrets) {
+	long := make([]string, 0, len(secrets))
+	for _, s := range secrets {
 		// Very short values (a PIN, "admin") would mask ordinary words.
-		if utf8.RuneCountInString(s) >= 4 {
-			out = strings.ReplaceAll(out, s, Redacted)
+		if s = strings.TrimSpace(s); utf8.RuneCountInString(s) >= 4 {
+			long = append(long, s)
 		}
 	}
+	out = MaskSecrets(out, long)
 	out = maskURLUserinfo(out)
 	out = authHeaderRe.ReplaceAllString(out, "${1}${2}"+Redacted)
 	out = bearerRe.ReplaceAllString(out, "${1}${2}"+Redacted)
