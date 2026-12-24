@@ -690,6 +690,13 @@ var (
 	// sit mid-cluster: -oX POST is the output file, not a method, and lowercase
 	// -x stays the proxy.
 	mutatingMethodFlagRe = regexp.MustCompile(`(?:^|\s)(?:(?-i:-[0-46BGIJLMNORSVZafgijklnpqsv#]*X)|--request|--method)\s*=*\s*\\?["']?(?i:POST|PUT|PATCH|DELETE)\b`)
+	// A method override header changes what the server does with the request, so
+	// a GET carrying one is not read-only. Only a mutating override counts.
+	mutatingMethodOverrideRe = regexp.MustCompile(`(?i)\b(?:x-http-method-override|x-method-override|x-http-method)\s*:\s*["']?(?:POST|PUT|PATCH|DELETE)\b`)
+	// A raw request line written into a command, for example through a pipe to
+	// nc, openssl s_client or a here-document, is a real request even though no
+	// HTTP client program appears in the command.
+	mutatingRawRequestLineRe = regexp.MustCompile(`(?i)(?:^|[\s"'])(?:POST|PUT|PATCH|DELETE)\s+[^\s"']+\s+HTTP/[0-9]+\.[0-9]+`)
 	// A short flag takes its value attached or separate (-d@body.json, -d'{}').
 	// --json, curl -T/--upload-file and wget's --post-data/--post-file (and its
 	// --body-data/--body-file synonyms) send a body too. This combined pattern
@@ -1391,6 +1398,12 @@ func commandMatchesMutatingHTTP(prog string, rest []callWord, shallow string, st
 	if p == "" {
 		return textMatchesMutatingHTTP(shallow)
 	}
+	// A method override header or a raw request line mutates whatever program
+	// carries it: neither is a client flag, so the per-program checks below
+	// would read the command as read-only.
+	if mutatingMethodOverrideRe.MatchString(shallow) || mutatingRawRequestLineRe.MatchString(shallow) {
+		return true
+	}
 	// libwww-perl's POST/PUT/DELETE programs send a mutating method by name, and
 	// lwp-request takes it from -m/--method.
 	if mutatingPerlLWP(p, rest) {
@@ -1732,6 +1745,8 @@ func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int) bool {
 
 func textMatchesMutatingHTTP(text string) bool {
 	return mutatingMethodFlagRe.MatchString(text) ||
+		mutatingMethodOverrideRe.MatchString(text) ||
+		mutatingRawRequestLineRe.MatchString(text) ||
 		mutatingBodyFlagRe.MatchString(text) ||
 		curlShortBodyRe.MatchString(text) ||
 		mutatingScriptCallRe.MatchString(text) ||
