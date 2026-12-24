@@ -996,6 +996,7 @@ func (t *ToolSet) relatedTaskOverviews() []map[string]any {
 		sources = sources[:db.MaxTaskSourceCount]
 	}
 	perSourceTextBudget := relatedOverviewBudgetForSources(len(sources))
+	keepFact := t.newProofKeeper()
 	out := make([]map[string]any, 0, len(sources))
 	for _, source := range sources {
 		ts := source.Store
@@ -1078,6 +1079,9 @@ func (t *ToolSet) relatedTaskOverviews() []map[string]any {
 		for _, fact := range facts {
 			if hidden(fact.ID) {
 				continue // folded into this source's cold_digests — shown there (§2/§6.2)
+			}
+			if !keepFact(fact) {
+				continue // held capability whose proving findings are all false_positive
 			}
 			m := inheritedMap(compactNode(fact), source.Task.TaskID)
 			m["summary"] = budget.take(m["summary"], 400)

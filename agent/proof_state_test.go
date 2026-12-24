@@ -296,6 +296,17 @@ func TestDuplicateCapabilityRetainsAdditionalProofs(t *testing.T) {
 	if heldCountFor("https://c.test/download") != 1 {
 		t.Fatal("capability disappeared even though merged traffic_ref still backs it")
 	}
+
+	// 4. Cross-object shared-proof dedup must not copy traffic_refs from a different object.
+	f6 := report("sixth read_file", "https://d.test/download", "https://d.test/download")
+	res = callGuardTool(t, planner.recordCapability(), fmt.Sprintf(`{"status":"held","holder":"attacker","verb":"read_file","object":"https://d.test/other","evidence":"other object traffic","confidence":"observed","proving_ids":[%d],"traffic_refs":["tx-other-1"]}`, f6.NodeID))
+	if res.IsError || !strings.Contains(res.Flatten(), `"already_held":true`) {
+		t.Fatalf("expected shared-proof deduplication, got %s", res.Flatten())
+	}
+	triage(f6.FindingID, db.FindingFalsePositive)
+	if heldCountFor("https://d.test/download") != 0 {
+		t.Fatal("capability kept alive by traffic_refs merged from a different object")
+	}
 }
 
 func TestWithOlderCapabilitiesEmptyFilteredWindow(t *testing.T) {
@@ -450,7 +461,7 @@ func TestCapabilityBackedByRejectedSourceFindingHidden(t *testing.T) {
 
 	srcWorker := NewToolSet(d.Exploration(source.ExplorationID), "worker-src")
 	srcWorker.SetTaskID(source.ID)
-	res := callGuardTool(t, srcWorker.addFinding(), `{"vulnclass":"path traversal","name":"source file read","severity":"high","summary":"GET https://src.test/read returns passwd","counterevidence":"checked missing file"}`)
+	res := callGuardTool(t, srcWorker.addFinding(), `{"vulnclass":"path traversal","name":"source file read","severity":"high","summary":"GET https://src.test/read returns passwd","counterevidence":"checked missing file","grants":[{"verb":"read_file","object":"https://src.test/read"}]}`)
 	var srcFinding db.RecordedFinding
 	if _, raw, ok := strings.Cut(res.Flatten(), "\n"); !ok || json.Unmarshal([]byte(raw), &srcFinding) != nil || srcFinding.FindingID == 0 {
 		t.Fatal(res.Flatten())
@@ -459,20 +470,36 @@ func TestCapabilityBackedByRejectedSourceFindingHidden(t *testing.T) {
 	curStore := d.Exploration(current.ExplorationID)
 	planner := NewToolSet(curStore, "planner")
 	planner.SetTaskID(current.ID)
-	// Capability backed only by the source task's finding.
-	capOnlySrc := callGuardTool(t, planner.recordCapability(), fmt.Sprintf(`{"status":"held","holder":"attacker","verb":"read_file","object":"https://src.test/read","evidence":"from source task","confidence":"observed","proving_ids":[%d]}`, srcFinding.NodeID))
+	// Capability backed only by the source task's finding (distinct non-wildcard holder).
+	capOnlySrc := callGuardTool(t, planner.recordCapability(), fmt.Sprintf(`{"status":"held","holder":"member_a","verb":"read_file","object":"https://src.test/read","evidence":"from source task","confidence":"observed","proving_ids":[%d]}`, srcFinding.NodeID))
 	if capOnlySrc.IsError {
 		t.Fatal(capOnlySrc.Flatten())
 	}
-	// Capability backed by the source task's finding plus independent traffic.
-	capWithTraffic := callGuardTool(t, planner.recordCapability(), fmt.Sprintf(`{"status":"held","holder":"attacker","verb":"read_file","object":"https://src.test/read-traffic","evidence":"from source task + traffic","confidence":"observed","proving_ids":[%d],"traffic_refs":["tx-src-1"]}`, srcFinding.NodeID))
+	// Capability backed by the source task's finding plus independent traffic (distinct non-wildcard holder).
+	capWithTraffic := callGuardTool(t, planner.recordCapability(), fmt.Sprintf(`{"status":"held","holder":"member_b","verb":"read_file","object":"https://src.test/read-traffic","evidence":"from source task + traffic","confidence":"observed","proving_ids":[%d],"traffic_refs":["tx-src-1"]}`, srcFinding.NodeID))
 	if capWithTraffic.IsError {
 		t.Fatal(capWithTraffic.Flatten())
+	}
+
+	hasRelatedCapability := func() bool {
+		t.Helper()
+		for _, rel := range planner.relatedTaskOverviews() {
+			facts, _ := rel["recent_facts"].([]map[string]any)
+			for _, f := range facts {
+				if f["subtype"] == db.FactSubtypeCapability {
+					return true
+				}
+			}
+		}
+		return false
 	}
 
 	held, _, _ := planner.capabilityOverview()
 	if len(held) != 2 {
 		t.Fatalf("expected 2 held capabilities before rejection, got %d", len(held))
+	}
+	if !hasRelatedCapability() {
+		t.Fatal("expected source task held capability in related_tasks recent_facts before rejection")
 	}
 
 	if _, err := d.SetFindingStatus(srcFinding.FindingID, db.FindingFalsePositive); err != nil {
@@ -482,5 +509,8 @@ func TestCapabilityBackedByRejectedSourceFindingHidden(t *testing.T) {
 	held, _, _ = planner.capabilityOverview()
 	if len(held) != 1 || held[0]["object"] != "https://src.test/read-traffic" {
 		t.Fatalf("expected only capability with independent traffic to remain after source finding rejection, got %+v", held)
+	}
+	if hasRelatedCapability() {
+		t.Fatal("expected rejected source task held capability to be hidden from related_tasks recent_facts")
 	}
 }

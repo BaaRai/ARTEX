@@ -142,7 +142,11 @@ func (t *ToolSet) recordCapability() actool.CoreTool {
 				if nodes, err := t.ts.FactsBySubtype(db.FactSubtypeCapability); err == nil {
 					nodes = t.provenOnly(nodes)
 					if existing, ok := findDuplicateHeldCapability(nodes, candidate, validProving, verified); ok {
-						if _, err := t.mergeCapabilityProofs(&existing, validProving, a.TrafficRefs); err != nil {
+						var mergeTraffic []string
+						if sameCapability(existing.cap, candidate) {
+							mergeTraffic = a.TrafficRefs
+						}
+						if _, err := t.mergeCapabilityProofs(&existing, validProving, mergeTraffic); err != nil {
 							return actool.Errorf(err.Error()), nil
 						}
 						return jsonResult(map[string]any{
