@@ -1,0 +1,126 @@
+package traffic
+
+import (
+	"bytes"
+	"fmt"
+	"testing"
+)
+
+func stagnationBudgetSample(i int, body []byte) StagnationSample {
+	return StagnationSample{
+		TaskID: "1", IntentID: 1, Host: "example.test", Method: "GET",
+		Template:    fmt.Sprintf("/page/%d", i),
+		ExchangeID:  fmt.Sprintf("e%d", i),
+		StatusCode:  200,
+		Skeleton:    fmt.Sprintf("s%d", i),
+		ContentType: "text/html",
+		Body:        body,
+	}
+}
+
+func stagnationBudgetKey(i int) EndpointKey {
+	return EndpointKey{TaskID: "1", IntentID: 1, Host: "example.test", Method: "GET", Template: fmt.Sprintf("/page/%d", i)}
+}
+
+// retainedBodies sums the bodies the tracker still holds and checks the
+// tracker's own accounting against them.
+func retainedBodies(t *testing.T, tr *StagnationTracker) (bytes int, entries int) {
+	t.Helper()
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	for _, ep := range tr.endpoints {
+		bytes += len(ep.lastBody)
+	}
+	if tr.retainedBytes != bytes {
+		t.Fatalf("byte accounting drifted: tracker counts %d bytes, holds %d", tr.retainedBytes, bytes)
+	}
+	return bytes, len(tr.endpoints)
+}
+
+// The endpoint cap bounds how many endpoints are tracked, not how much they
+// hold. Each one may keep the observer's whole body cap (64 KiB), so a wide
+// scan over large pages must not pin hundreds of megabytes in a detector that
+// only compares consecutive answers.
+func TestStagnationTrackerBoundsRetainedBodyBytes(t *testing.T) {
+	tr := NewStagnationTracker(25)
+	body := bytes.Repeat([]byte("a"), maxObservedBody)
+	for i := 0; i < 1024; i++ {
+		tr.Observe(stagnationBudgetSample(i, body))
+	}
+	held, entries := retainedBodies(t, tr)
+	if entries == 0 {
+		t.Fatal("the tracker dropped every endpoint")
+	}
+	if held > maxRetainedBodyBytes {
+		t.Fatalf("tracker holds %d bytes of response bodies across %d endpoints, over the %d-byte bound", held, entries, maxRetainedBodyBytes)
+	}
+}
+
+// A burst of new endpoints must not cost the state of one that is still being
+// probed: eviction gives up the least recently observed endpoint.
+func TestStagnationTrackerEvictsLeastRecentlyObserved(t *testing.T) {
+	tr := NewStagnationTracker(25)
+	body := bytes.Repeat([]byte("a"), maxObservedBody)
+	for i := 0; i < 600; i++ {
+		tr.Observe(stagnationBudgetSample(i, body))
+	}
+	// Probe endpoint 0 again: it is now the most recently observed one.
+	tr.Observe(stagnationBudgetSample(0, body))
+	before := map[EndpointKey]uint64{}
+	tr.mu.Lock()
+	for k, ep := range tr.endpoints {
+		before[k] = ep.lastSeq
+	}
+	tr.mu.Unlock()
+	if _, ok := before[stagnationBudgetKey(0)]; !ok {
+		t.Fatal("the re-observed endpoint is not tracked")
+	}
+
+	tr.Observe(stagnationBudgetSample(1000, body))
+
+	tr.mu.Lock()
+	after := map[EndpointKey]uint64{}
+	for k, ep := range tr.endpoints {
+		after[k] = ep.lastSeq
+	}
+	tr.mu.Unlock()
+	if _, ok := after[stagnationBudgetKey(0)]; !ok {
+		t.Fatal("a re-observed endpoint was given up while older ones stayed")
+	}
+	var oldest EndpointKey
+	var oldestSeq uint64
+	var gone []EndpointKey
+	for k, seq := range before {
+		if _, ok := after[k]; !ok {
+			gone = append(gone, k)
+		}
+		if seq > 0 && (oldestSeq == 0 || seq < oldestSeq) {
+			oldest, oldestSeq = k, seq
+		}
+	}
+	if len(gone) == 0 {
+		t.Fatalf("no endpoint was given up: %d tracked", len(after))
+	}
+	for _, k := range gone {
+		if before[k] != oldestSeq {
+			t.Fatalf("evicted %v (observed at %d) while %v (observed at %d) was older", k, before[k], oldest, oldestSeq)
+		}
+	}
+}
+
+// Bodies far below the observer cap must not cost endpoints: an ordinary scan
+// keeps every endpoint the count cap allows.
+func TestStagnationTrackerKeepsSmallBodyScansWhole(t *testing.T) {
+	tr := NewStagnationTracker(25)
+	body := bytes.Repeat([]byte("a"), 1<<10)
+	for i := 0; i < maxTrackedEndpoints; i++ {
+		tr.Observe(stagnationBudgetSample(i, body))
+	}
+	held, entries := retainedBodies(t, tr)
+	if entries != maxTrackedEndpoints {
+		t.Fatalf("tracked %d endpoints of a %d-endpoint scan with %d-byte bodies", entries, maxTrackedEndpoints, len(body))
+	}
+	if held > maxRetainedBodyBytes {
+		t.Fatalf("held %d bytes, over the %d-byte bound", held, maxRetainedBodyBytes)
+	}
+}
