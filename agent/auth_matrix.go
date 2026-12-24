@@ -68,6 +68,8 @@ type authMatrixAnswer struct {
 	Bytes      int    `json:"bytes"`
 	ExchangeID string `json:"exchange_id,omitempty"`
 	Error      string `json:"error,omitempty"`
+
+	ms int64 // from the first byte of the connection to the end of the answer
 }
 
 type authMatrixCell struct {
@@ -358,10 +360,11 @@ func (row *authMatrixRow) request(as authMatrixIdentity) wire.RawHTTPRequest {
 	return req
 }
 
-// authMatrixSender sends one request at a time. Once stopped is set, nothing
-// more goes out.
+// authMatrixSender sends one request at a time, for AuthMatrix and for the probe
+// tools. Once stopped is set, nothing more goes out.
 type authMatrixSender struct {
 	ctx            context.Context
+	tool           string
 	sent, failures int
 	stopped        string
 }
@@ -370,7 +373,7 @@ func sendAuthMatrix(ctx context.Context, out *authMatrixOutput, identities []aut
 	ctx, cancel := context.WithTimeout(ctx, authMatrixMaxRun)
 	defer cancel()
 	defer intercept.StartStatefulHeartbeat(ctx)()
-	s := &authMatrixSender{ctx: ctx}
+	s := &authMatrixSender{ctx: ctx, tool: authMatrixTool}
 	for _, row := range out.Endpoints {
 		if row.NotSent != "" {
 			continue
@@ -414,7 +417,7 @@ func (s *authMatrixSender) row(row *authMatrixRow, identities []authMatrixIdenti
 		if shown.Error != "" {
 			cell.Reasons = []string{shown.Error}
 			row.Results = append(row.Results, cell)
-			if s.stopped != "" || row.Mutation {
+			if s.stopped != "" || (row.Mutation && shown.Error != "login_held") {
 				return // a mutation without an answer may have been applied
 			}
 			continue
@@ -447,25 +450,38 @@ func authMatrixMayHaveApplied(d traffic.AccessDelta, got traffic.AccessAnswer) b
 	return d.Outcome == "accepted" || d.Outcome == "unclear" && !rejected
 }
 
-// send sends the request of a row as one identity and records it. Errors are
-// fixed words: the text of a transport error can hold a part of the request.
+// send sends the request of a row as one identity.
 func (s *authMatrixSender) send(row *authMatrixRow, as authMatrixIdentity) (traffic.AccessAnswer, authMatrixAnswer) {
-	req, method := row.request(as), row.source.Method
-	if row.Mutation && (method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions) {
+	return s.deliver(row.request(as), row.Mutation)
+}
+
+// deliver sends one request and records it. Errors are fixed words: the text of
+// a transport error can hold a part of the request.
+func (s *authMatrixSender) deliver(req wire.RawHTTPRequest, mutation bool) (traffic.AccessAnswer, authMatrixAnswer) {
+	if s.stopped != "" {
+		return traffic.AccessAnswer{}, authMatrixAnswer{Error: "not_sent"}
+	}
+	releaseLogins, err := reserveWireLogins(s.ctx, s.tool, 1, req)
+	if err != nil {
+		return traffic.AccessAnswer{}, authMatrixAnswer{Error: "login_held"}
+	}
+	defer releaseLogins()
+	method := req.Method
+	if mutation && (method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions) {
 		method = http.MethodPost // for the lease: the route changes something
 	}
-	lease := func() error { return intercept.CheckStatefulTool(s.ctx, authMatrixTool, nil, req.URL, method) }
+	lease := func() error { return intercept.CheckStatefulTool(s.ctx, s.tool, nil, req.URL, method) }
 	if lease() != nil {
 		s.stopped = "host_lease_or_baseline_missing"
 		return traffic.AccessAnswer{}, authMatrixAnswer{Error: "not_sent"}
 	}
 	req.SendCheck = lease
 	s.sent++
-	res, err := wire.DoRawHTTP(s.ctx, req, wirePolicyDial(s.ctx, authMatrixTool))
+	res, err := wire.DoRawHTTP(s.ctx, req, wirePolicyDial(s.ctx, s.tool))
 	if res.TransportError {
 		notifyWireTransportError(s.ctx, req)
 	}
-	shown := authMatrixAnswer{Status: res.StatusCode, Bytes: len(res.ResponseBody)}
+	shown := authMatrixAnswer{Status: res.StatusCode, Bytes: len(res.ResponseBody), ms: res.DurationMS}
 	if len(res.ResponseHead) > 0 && res.StatusCode > 0 {
 		var recErr error
 		if shown.ExchangeID, recErr = recordWireExchange(s.ctx, req, res, wireErrString(err)); recErr != nil {
