@@ -173,9 +173,9 @@ func NewProbeSays(a AccessAnswer, secrets []string, masks ...ProbeMask) ProbeSay
 	}
 	if v, ok := identityJSON(a.Body); ok {
 		used := 0
-		if walkProbeJSON(v, "", &used, func(path, value string) bool {
-			// {} and [n] only repeat the structure that the paths already show.
-			if value == "{}" || strings.HasPrefix(value, "[") && strings.HasSuffix(value, "]") {
+		if walkProbeJSON(v, "", &used, func(path, value string, container bool) bool {
+			// Container markers ({} and [n]) only repeat the structure that the paths already show.
+			if container {
 				return true
 			}
 			used += len(path) + len(value)
@@ -251,4 +251,13 @@ func ProbeUnknownField(text string) bool { return probeUnknownFieldRe.MatchStrin
 var probeRefusesRe = regexp.MustCompile(`(?i)error|invalid|required|missing|must |should |expected|cannot|not a valid`)
 
 // ProbeRefuses reports whether a text reads as the refusal of a value.
-func ProbeRefuses(text string) bool { return probeRefusesRe.MatchString(text) }
+// For ProbeSays "path=text" entries, only the diagnostic text is evaluated so
+// a field name such as "error" does not look like a refusal by itself.
+func ProbeRefuses(text string) bool {
+	if strings.HasPrefix(text, "/") || strings.HasPrefix(text, "=") {
+		if _, val, ok := strings.Cut(text, "="); ok {
+			text = val
+		}
+	}
+	return probeRefusesRe.MatchString(text)
+}

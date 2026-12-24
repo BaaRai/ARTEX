@@ -78,6 +78,36 @@ func TestGateRouteEpochs(t *testing.T) {
 	}
 }
 
+func TestResetFrontierGateClearsTaskState(t *testing.T) {
+	p := &Planner{
+		frontierGateRoutes: map[int64]*gateRouteEpochs{
+			10: {n: frontierGateMaxRouteEpochs, frozen: map[string]bool{"k1": true}},
+			20: {n: 2, frozen: map[string]bool{"k2": true}},
+		},
+		frontierGatePrompted: map[int64]map[string]bool{
+			10: {"k1": true},
+			20: {"k2": true},
+		},
+		frontierGateStalled: map[int64]map[string]bool{
+			10: {"k1": true},
+			20: {"k2": true},
+		},
+	}
+	p.ResetFrontierGate(10)
+	if _, ok := p.frontierGateRoutes[10]; ok {
+		t.Fatal("task 10 route epochs survived ResetFrontierGate")
+	}
+	if _, ok := p.frontierGatePrompted[10]; ok {
+		t.Fatal("task 10 prompted map survived ResetFrontierGate")
+	}
+	if _, ok := p.frontierGateStalled[10]; ok {
+		t.Fatal("task 10 stalled map survived ResetFrontierGate")
+	}
+	if p.frontierGateRoutes[20] == nil || !p.frontierGatePrompted[20]["k2"] || !p.frontierGateStalled[20]["k2"] {
+		t.Fatal("ResetFrontierGate touched another task's state")
+	}
+}
+
 func TestNewRoutesDoNotHoldThePlannerForEverPG(t *testing.T) {
 	d, task, s, _ := gateTask(t, "gate-epochs.test", 1)
 	tools := NewToolSet(s, "worker-1")

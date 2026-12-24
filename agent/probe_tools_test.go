@@ -1002,3 +1002,49 @@ func TestBatchProbeRejectsIncompleteAnswers(t *testing.T) {
 		t.Fatalf("expected probe 0 incomplete_answer and probe 1 same: %s", text)
 	}
 }
+
+func TestBatchProbeRedactsLoginSecretFields(t *testing.T) {
+	s := &probeShop{matrixRun: newMatrixRun(t)}
+	s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(raw), "probe-trigger") {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte("rejected: " + string(raw)))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	t.Cleanup(s.srv.Close)
+
+	for _, c := range []struct {
+		field, secret string
+	}{
+		{"passphrase", "phrase-alpha-secret"},
+		{"passcode", "code-beta-secret"},
+		{"pin", "pin-gamma-secret"},
+		{"verification_code", "verify-delta-secret"},
+	} {
+		t.Run(c.field, func(t *testing.T) {
+			var out batchProbeOutput
+			text := s.call(NewToolSet(nil, "worker").batchProbeTool(), s.ctx, map[string]any{
+				"allow_mutations": true,
+				"param":           c.field,
+				"in":              "json",
+				"request": map[string]any{
+					"method":  "POST",
+					"url":     s.srv.URL + "/login",
+					"headers": []any{map[string]any{"name": "Content-Type", "value": "application/json"}},
+					"body":    fmt.Sprintf(`{%q:%q}`, c.field, c.secret),
+				},
+				"probes": []any{map[string]any{"value": c.secret + "-probe-trigger"}},
+			}, &out)
+			if strings.Contains(text, c.secret) {
+				t.Fatalf("secret for %s leaked in batch_probe output: %s", c.field, text)
+			}
+			if !strings.Contains(text, redactedProbeValue) {
+				t.Fatalf("expected redacted placeholder for %s in batch_probe output: %s", c.field, text)
+			}
+		})
+	}
+}

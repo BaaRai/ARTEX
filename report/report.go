@@ -332,8 +332,8 @@ func writeResidual(b *strings.Builder, r *db.CoverageResidual) {
 	}
 	b.WriteString("\n")
 	for i, c := range r.Cells {
-		if i == reportMaxGaps {
-			fmt.Fprintf(b, "- and %d more (see the coverage API)\n", len(r.Cells)-reportMaxGaps)
+		if i == db.MaxFrontierCellsPerTask {
+			fmt.Fprintf(b, "- and %d more (capped at %d)\n", len(r.Cells)-db.MaxFrontierCellsPerTask, db.MaxFrontierCellsPerTask)
 			break
 		}
 		fmt.Fprintf(b, "- %s: %s\n", c.Disposition, c.FrontierCell)

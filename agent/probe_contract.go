@@ -181,11 +181,22 @@ func (c *contractProbe) baseline() error {
 // baseChanged sends the unchanged request once more: a target whose normal answer
 // changed on the way, a full quota for one, makes the labels doubtful.
 func (c *contractProbe) baseChanged() bool {
-	answer, step, err := c.prober.deliver("baseline", "", c.x)
-	if err != nil || step.Error != "" || !answer.Whole {
+	if c.sender.stopped != "" {
 		return false // stopped says why
 	}
+	answer, step, err := c.prober.deliver("baseline", "", c.x)
+	if err != nil {
+		c.out.NotChecked = append(c.out.NotChecked, "baseline: final check")
+		return false
+	}
+	if step.Error == "" && !answer.Whole {
+		step.Error = "incomplete_answer"
+	}
 	c.out.Baseline = append(c.out.Baseline, step.authMatrixAnswer)
+	if step.Error != "" {
+		c.out.NotChecked = append(c.out.NotChecked, "baseline: final check")
+		return false
+	}
 	return !c.read(answer).Same(c.read(c.base), c.volatile)
 }
 
@@ -193,10 +204,23 @@ func (c *contractProbe) read(a traffic.AccessAnswer, masks ...traffic.ProbeMask)
 	return traffic.NewProbeSays(a, c.secrets, masks...)
 }
 
+// canSend reports whether another changed request can be sent within budget
+// and without stopping or cancellation.
+func (c *contractProbe) canSend() bool {
+	if c.sender.sent >= contractMaxRequests-1 || c.sender.stopped != "" {
+		return false
+	}
+	if c.sender.ctx != nil && c.sender.ctx.Err() != nil {
+		c.sender.stopped = "time_or_cancel"
+		return false
+	}
+	return true
+}
+
 // send sends one changed request. what names it in not_checked when it was not
 // sent or got no usable answer. One request is kept back for baseChanged.
 func (c *contractProbe) send(what string, x traffic.AccessExchange) (traffic.AccessAnswer, authMatrixAnswer, bool) {
-	if c.sender.sent < contractMaxRequests-1 {
+	if c.canSend() {
 		answer, step, err := c.prober.deliver(what, "", x)
 		if err == nil && step.Error == "" && answer.Whole {
 			return answer, step.authMatrixAnswer, true
@@ -207,11 +231,13 @@ func (c *contractProbe) send(what string, x traffic.AccessExchange) (traffic.Acc
 }
 
 // judge reads the answer to a request with one field removed or of another type.
-func (c *contractProbe) judge(answer traffic.AccessAnswer, field string) (result, said string) {
-	base, got := c.read(c.base), c.read(answer)
+func (c *contractProbe) judge(answer traffic.AccessAnswer, field string, masks ...traffic.ProbeMask) (result, said string) {
+	base, got := c.read(c.base, masks...), c.read(answer, masks...)
 	added := got.New(base, c.volatile)
 	named := ""
-	if i := slices.IndexFunc(added, func(s string) bool { return traffic.ProbeNames(s, field) }); i >= 0 {
+	if i := slices.IndexFunc(added, func(s string) bool { return traffic.ProbeNames(s, field) && traffic.ProbeRefuses(s) }); i >= 0 {
+		named = added[i]
+	} else if i := slices.IndexFunc(added, func(s string) bool { return traffic.ProbeNames(s, field) }); i >= 0 {
 		named = added[i]
 	}
 	if said = named; said == "" && len(added) > 0 {
@@ -237,11 +263,16 @@ func (c *contractProbe) judge(answer traffic.AccessAnswer, field string) (result
 }
 
 func (c *contractProbe) checkRequired(row *contractRow) {
+	what := row.Field + ": removed"
+	if !c.canSend() {
+		c.out.NotChecked = append(c.out.NotChecked, what)
+		return
+	}
 	x, err := traffic.WithoutProbeField(c.x, c.object, row.Field)
 	if err != nil {
 		return
 	}
-	answer, shown, ok := c.send(row.Field+": removed", x)
+	answer, shown, ok := c.send(what, x)
 	if !ok {
 		return
 	}
@@ -259,10 +290,11 @@ func (c *contractProbe) checkRequired(row *contractRow) {
 
 // contractValue is a fresh value of a JSON type. No two requests send the same.
 func contractValue(kind string) (value any, word string) {
+	if kind == "number" {
+		return 100000 + rand.IntN(900000), ""
+	}
 	word = contractWord()
 	switch kind {
-	case "number":
-		return 100000 + rand.IntN(900000), word
 	case "array":
 		return []any{word}, word
 	case "object":
@@ -291,16 +323,25 @@ func (c *contractProbe) checkTypes(row *contractRow) {
 	}
 	refused, sent := 0, 0
 	for _, kind := range kinds {
-		value, _ := contractValue(kind)
+		what := row.Field + ": " + kind
+		if !c.canSend() {
+			c.out.NotChecked = append(c.out.NotChecked, what)
+			continue
+		}
+		value, word := contractValue(kind)
 		x, err := traffic.WithProbeField(c.x, c.object, row.Field, value)
 		if err != nil {
 			return
 		}
-		answer, shown, ok := c.send(row.Field+": "+kind, x)
+		answer, shown, ok := c.send(what, x)
 		if !ok {
 			continue
 		}
-		result, said := c.judge(answer, row.Field)
+		var masks []traffic.ProbeMask
+		if word != "" {
+			masks = []traffic.ProbeMask{{Word: word, Mask: "{value}"}}
+		}
+		result, said := c.judge(answer, row.Field, masks...)
 		row.Answers = append(row.Answers, contractAnswer{kind, result, shown, said})
 		sent++
 		if result == "rejected" {
@@ -320,12 +361,17 @@ type contractSent struct {
 }
 
 func (c *contractProbe) add(name, kind string) (contractSent, bool) {
+	what := name + ": " + kind
+	if !c.canSend() {
+		c.out.NotChecked = append(c.out.NotChecked, what)
+		return contractSent{}, false
+	}
 	value, word := contractValue(kind)
 	x, err := traffic.WithProbeField(c.x, c.object, name, value)
 	if err != nil {
 		return contractSent{}, false
 	}
-	answer, shown, ok := c.send(name+": "+kind, x)
+	answer, shown, ok := c.send(what, x)
 	return contractSent{name, word, answer, shown}, ok
 }
 

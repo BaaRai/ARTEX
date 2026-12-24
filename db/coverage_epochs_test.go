@@ -113,6 +113,26 @@ func TestBuildCoverageResidual(t *testing.T) {
 			t.Errorf("%s:\n got %s\nwant %s", c.name, got, c.want)
 		}
 	}
+
+	// Actor-scoped blockers must not spill over to another actor on the same cell,
+	// while generic risk classes remain actor-independent.
+	actorCells := []FrontierCell{
+		{Surface: "https://a.test/x", RiskArea: "idor_bola", Vector: "http:get", Actor: "alice", State: FrontierStateUntested},
+		{Surface: "https://a.test/x", RiskArea: "idor_bola", Vector: "http:get", Actor: "bob", State: FrontierStateUntested},
+		{Surface: "https://a.test/x", RiskArea: "injection", Vector: "http:get", Actor: "", State: FrontierStateUntested},
+	}
+	actorRep := BuildFrontierSummary(TaskModeCoverage, "", nil, actorCells, 10)
+	res := buildCoverageResidual(actorRep, []CoverageEntry{
+		{Surface: "https://a.test/x", RiskArea: "idor_bola", Vector: "http:get", Actor: "alice", Outcome: OutcomeNeedsFollowUp, Reason: "missing session"},
+		{Surface: "https://a.test/x", RiskArea: "injection", Vector: "http:get", Actor: "alice", Outcome: OutcomeNeedsFollowUp, Reason: "login required"},
+	}, true, true)
+	got := map[string]string{}
+	for _, c := range res.Cells {
+		got[c.RiskArea+":"+c.Actor] = c.Disposition
+	}
+	if got["idor_bola:alice"] != DispositionBlockedMissingAuth || got["idor_bola:bob"] != DispositionUntestedAtFinish || got["injection:"] != DispositionBlockedMissingAuth {
+		t.Errorf("actor-scoped blocker mismatch: %+v", got)
+	}
 }
 
 func sameWords(a, b string) bool {

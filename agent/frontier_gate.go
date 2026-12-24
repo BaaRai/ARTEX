@@ -950,6 +950,21 @@ func (p *Planner) evaluateFrontierCompletenessGate(
 	}, newlyStalled
 }
 
+// ResetFrontierGate clears per-task in-memory completeness-gate state (route
+// epochs, prompted keys, and stalled keys) so a revived run or operator-updated
+// scope/accounts starts fresh rather than inheriting exhausted route epochs or
+// previously skipped route keys.
+func (p *Planner) ResetFrontierGate(taskID int64) {
+	if p == nil || taskID <= 0 {
+		return
+	}
+	p.frontierGateMu.Lock()
+	defer p.frontierGateMu.Unlock()
+	delete(p.frontierGateRoutes, taskID)
+	delete(p.frontierGatePrompted, taskID)
+	delete(p.frontierGateStalled, taskID)
+}
+
 // unmarkFrontierSpotsPrompted rolls back prompted state for blind spots whose
 // retry guidance was never delivered (for example, when a second batch of
 // uncovered cells surfaces after the first batch stalls on attempt 1), so they

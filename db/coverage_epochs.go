@@ -139,6 +139,12 @@ func (d *DB) ResetCoverageEpochs(taskID int64) error {
 	return deleteCoverageEpochs(d, taskID)
 }
 
+// ResetCoverageEpochsTx forgets the epochs of a task inside an existing
+// transaction so revival commits atomically with the epoch reset.
+func ResetCoverageEpochsTx(tx *sql.Tx, taskID int64) error {
+	return deleteCoverageEpochs(tx, taskID)
+}
+
 func deleteCoverageEpochs(q interface {
 	Exec(query string, args ...any) (sql.Result, error)
 }, taskID int64) error {
@@ -184,6 +190,13 @@ FROM tasks WHERE id=$1`, taskID).Scan(&status, &accounts); err != nil {
 
 func buildCoverageResidual(rep *CoverageFrontierReport, entries []CoverageEntry, hasAccount, finished bool) *CoverageResidual {
 	out := &CoverageResidual{Finished: finished, Epoch: rep.Epoch, Late: rep.LateOpenCount, Omitted: rep.CandidatesOmitted, Counts: map[string]int{}}
+	blockerKey := func(surface, riskArea, vector, actor string) FrontierKey {
+		k := FrontierKey{Surface: surface, RiskArea: riskArea, Vector: vector}
+		if isActorScopedRiskArea(riskArea) {
+			k.Actor = actor
+		}
+		return k
+	}
 	blocked := map[FrontierKey]bool{}
 	for _, e := range entries {
 		// An account that a worker found or made itself is an account too.
@@ -191,12 +204,12 @@ func buildCoverageResidual(rep *CoverageFrontierReport, entries []CoverageEntry,
 			hasAccount = true
 		}
 		if e.Outcome == OutcomeNeedsFollowUp && (saysMissingAuth(e.Reason) || saysMissingAuth(e.Evidence)) {
-			blocked[FrontierKey{Surface: e.Surface, RiskArea: e.RiskArea, Vector: e.Vector}] = true
+			blocked[blockerKey(e.Surface, e.RiskArea, e.Vector, e.Actor)] = true
 		}
 	}
 	for _, c := range rep.TopUncovered {
 		why := DispositionUntestedAtFinish
-		if blocked[FrontierKey{Surface: c.Surface, RiskArea: c.RiskArea, Vector: c.Vector}] || !hasAccount && needsAccount(c.RiskArea) {
+		if blocked[blockerKey(c.Surface, c.RiskArea, c.Vector, c.Actor)] || !hasAccount && needsAccount(c.RiskArea) {
 			why = DispositionBlockedMissingAuth
 		}
 		out.Counts[why]++

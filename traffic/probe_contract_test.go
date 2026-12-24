@@ -60,6 +60,10 @@ func TestProbeSays(t *testing.T) {
 	if page := read(400, `<html><script>var a=1</script><p>name  is required</p></html>`).New(short, nil); !slices.Equal(page, []string{"=name is required"}) {
 		t.Errorf("%q", page)
 	}
+	// Bracketed scalar validation strings must not be discarded as container markers.
+	if got := read(200, `{"error":"[email is required]","empty":"{}"}`).New(read(200, `{"ok":true}`), nil); !slices.Equal(got, []string{"/empty={}", "/error=[email is required]"}) {
+		t.Errorf("bracketed scalar dropped: %q", got)
+	}
 }
 
 func TestProbeNames(t *testing.T) {
@@ -88,6 +92,10 @@ func TestProbeBodySecrets(t *testing.T) {
 	if got := ProbeBodySecrets([]byte("password=x")); got != nil {
 		t.Errorf("%q", got)
 	}
+	nested := ProbeBodySecrets([]byte(`{"passphrase":"phrase-alpha","auth":{"passcode":"code-beta","pin":["pin-gamma","pin-delta"],"verification_code":{"value":"verify-epsilon"}},"opinion":"public-text"}`))
+	if want := []string{"verify-epsilon", "phrase-alpha", "code-beta", "pin-delta", "pin-gamma"}; !slices.Equal(nested, want) {
+		t.Errorf("login/verification secrets: got %q, want %q", nested, want)
+	}
 }
 
 func TestProbeRefusalWords(t *testing.T) {
@@ -103,5 +111,16 @@ func TestProbeRefusalWords(t *testing.T) {
 	}
 	if ProbeRefuses("/received/{name}={value}") {
 		t.Error("an echo is no refusal")
+	}
+	// Field paths named "error" must not trigger refusal when their values are benign.
+	for _, s := range []string{"/error={n}", "/error/{value}={value}", "/invalid=ok", "=ok"} {
+		if ProbeRefuses(s) {
+			t.Errorf("%q must not read as a refusal", s)
+		}
+	}
+	for _, s := range []string{"/error=email is required", "/errors/email=invalid", "=email is required"} {
+		if !ProbeRefuses(s) {
+			t.Errorf("%q must read as a refusal", s)
+		}
 	}
 }

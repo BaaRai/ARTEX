@@ -26,11 +26,13 @@ func TestReportNamesWhatWasNotTested(t *testing.T) {
 	}
 
 	r.Finished, r.Late, r.Omitted, r.Cells = false, 0, true, nil
-	for i := range reportMaxGaps + 3 {
+	total := reportMaxGaps + 3
+	r.Counts = map[string]int{db.DispositionUntestedAtFinish: total}
+	for i := range total {
 		r.Cells = append(r.Cells, cell(i, db.DispositionUntestedAtFinish))
 	}
 	md = Markdown(Input{Title: "t", Residual: r})
-	if !strings.Contains(md, "open so far") || !strings.Contains(md, "not complete") || !strings.Contains(md, "and 3 more") || strings.Contains(md, "was frozen") || strings.Count(md, "https://a.test/r") != reportMaxGaps {
+	if !strings.Contains(md, "open so far") || !strings.Contains(md, "not complete") || strings.Contains(md, "see the coverage API") || strings.Contains(md, "was frozen") || strings.Count(md, "https://a.test/r") != total || !strings.Contains(md, fmt.Sprintf("https://a.test/r%03d", total-1)) {
 		t.Error(md)
 	}
 	for _, none := range []*db.CoverageResidual{nil, {Finished: true}} {

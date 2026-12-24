@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -325,9 +326,163 @@ func TestProbeBodyContractHidesSecrets(t *testing.T) {
 	s := contractShop(t)
 	var out contractOutput
 	text := s.call(NewToolSet(nil, "worker").probeBodyContractTool(), s.ctx, contractRequest(s, "/leaky",
-		`{"email":"bob@example.test","password":"Hunter-22-secret","profile":{"api_key":"k-99-abc"}}`,
+		`{"email":"bob@example.test","password":"Hunter-22-secret","profile":{"api_key":"k-99-abc","passphrase":"phrase-alpha","passcode":"code-beta","pin":["pin-gamma"],"verification_code":{"code":"verify-delta"}}}`,
 		map[string]any{"fields": []string{"email"}, "candidates": []string{"role"}}), &out)
-	if !strings.Contains(text, "<redacted>") || strings.Contains(text, "unter-") || strings.Contains(text, "k-99") || strings.Contains(text, "-secret") || contractLabels(out.Candidates) != "role=RECOGNIZED" {
-		t.Error(text)
+	if !strings.Contains(text, "<redacted>") || contractLabels(out.Candidates) != "role=RECOGNIZED" {
+		t.Fatal(text)
 	}
+	for _, secret := range []string{"unter-", "k-99", "-secret", "phrase-alpha", "code-beta", "pin-gamma", "verify-delta"} {
+		if strings.Contains(text, secret) {
+			t.Errorf("secret %q leaked in output: %s", secret, text)
+		}
+	}
+}
+
+func TestProbeBodyContractEdgeCases(t *testing.T) {
+	t.Run("echoed error field is not a refusal and type probe values are masked", func(t *testing.T) {
+		s := &probeShop{matrixRun: newMatrixRun(t)}
+		s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			var in map[string]any
+			_ = json.Unmarshal(raw, &in)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(in)
+		}))
+		t.Cleanup(s.srv.Close)
+
+		var out contractOutput
+		text := s.call(NewToolSet(nil, "worker").probeBodyContractTool(), s.ctx,
+			contractRequest(s, "/echo", `{"error":"ok","count":5}`, nil), &out)
+		if got := contractLabels(out.Fields); got != "count=NOT_REQUIRED error=NOT_REQUIRED" {
+			t.Fatalf("fields = %q, want count=NOT_REQUIRED error=NOT_REQUIRED\n%s", got, text)
+		}
+		for _, row := range out.Fields {
+			for _, a := range row.Answers {
+				if a.Result != "accepted" {
+					t.Errorf("%s %s: got result=%q, want accepted", row.Field, a.Sent, a.Result)
+				}
+				if (a.Sent == "string" || a.Sent == "object") && strings.Contains(a.Said, "zq") {
+					t.Errorf("%s %s: unmasked generated token in said=%q", row.Field, a.Sent, a.Said)
+				}
+				if (a.Sent == "string" || a.Sent == "object") && !strings.Contains(a.Said, "{value}") {
+					t.Errorf("%s %s: expected {value} mask in said=%q", row.Field, a.Sent, a.Said)
+				}
+			}
+		}
+	})
+
+	t.Run("bracketed scalar validation string marks field required", func(t *testing.T) {
+		s := &probeShop{matrixRun: newMatrixRun(t)}
+		s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			var in map[string]any
+			_ = json.Unmarshal(raw, &in)
+			w.Header().Set("Content-Type", "application/json")
+			if _, ok := in["email"]; !ok {
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": "[email is required]"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		}))
+		t.Cleanup(s.srv.Close)
+
+		var out contractOutput
+		text := s.call(NewToolSet(nil, "worker").probeBodyContractTool(), s.ctx,
+			contractRequest(s, "/bracket", `{"email":"a@b.test"}`, nil), &out)
+		if got := contractLabels(out.Fields); got != "email=REQUIRED" {
+			t.Fatalf("fields = %q, want email=REQUIRED\n%s", got, text)
+		}
+	})
+
+	t.Run("final baseline transport failure is recorded", func(t *testing.T) {
+		s := &probeShop{matrixRun: newMatrixRun(t)}
+		var calls int
+		s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			// 2 initial baselines + 3 probes for one string field = 5; 6th is final baseline.
+			if calls == 6 {
+				if hj, ok := w.(http.Hijacker); ok {
+					if conn, _, err := hj.Hijack(); err == nil {
+						_ = conn.Close()
+						return
+					}
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		}))
+		t.Cleanup(s.srv.Close)
+
+		var out contractOutput
+		text := s.call(NewToolSet(nil, "worker").probeBodyContractTool(), s.ctx,
+			contractRequest(s, "/drop-final", `{"name":"alice"}`, nil), &out)
+		if out.BaseChanged || out.Stopped != "" {
+			t.Fatalf("want BaseChanged=false and empty Stopped, got changed=%v stopped=%q\n%s", out.BaseChanged, out.Stopped, text)
+		}
+		if len(out.Baseline) != 3 || out.Baseline[2].Error != "transport_error" {
+			t.Fatalf("expected failed final baseline step recorded, got %+v\n%s", out.Baseline, text)
+		}
+		if !slices.Contains(out.NotChecked, "baseline: final check") {
+			t.Fatalf("expected final baseline in NotChecked, got %v", out.NotChecked)
+		}
+		if got := contractLabels(out.Fields); got != "name=NOT_REQUIRED" {
+			t.Fatalf("labels lost: %q", got)
+		}
+	})
+
+	t.Run("final baseline incomplete answer is recorded", func(t *testing.T) {
+		s := &probeShop{matrixRun: newMatrixRun(t)}
+		var calls int
+		s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			if calls == 6 {
+				w.Header().Set("Content-Encoding", "gzip")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("not-valid-gzip"))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		}))
+		t.Cleanup(s.srv.Close)
+
+		var out contractOutput
+		text := s.call(NewToolSet(nil, "worker").probeBodyContractTool(), s.ctx,
+			contractRequest(s, "/trunc-final", `{"name":"alice"}`, nil), &out)
+		if out.BaseChanged || out.Stopped != "" {
+			t.Fatalf("want BaseChanged=false and empty Stopped, got changed=%v stopped=%q\n%s", out.BaseChanged, out.Stopped, text)
+		}
+		if len(out.Baseline) != 3 || out.Baseline[2].Error != "incomplete_answer" {
+			t.Fatalf("expected incomplete final baseline step recorded, got %+v\n%s", out.Baseline, text)
+		}
+		if !slices.Contains(out.NotChecked, "baseline: final check") {
+			t.Fatalf("expected final baseline in NotChecked, got %v", out.NotChecked)
+		}
+	})
+
+	t.Run("canceled context stops before remaining probes", func(t *testing.T) {
+		s := &probeShop{matrixRun: newMatrixRun(t)}
+		ctx, cancel := context.WithCancel(s.ctx)
+		defer cancel()
+		var calls int
+		s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			if calls == 3 {
+				cancel()
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		}))
+		t.Cleanup(s.srv.Close)
+
+		var out contractOutput
+		text := s.call(NewToolSet(nil, "worker").probeBodyContractTool(), ctx,
+			contractRequest(s, "/cancel", `{"a":"1","b":"2","c":"3"}`, nil), &out)
+		if out.Stopped != "time_or_cancel" || calls != 3 {
+			t.Fatalf("expected early stop on cancel after 3 calls, got calls=%d stopped=%q\n%s", calls, out.Stopped, text)
+		}
+		if !slices.Contains(out.NotChecked, "b: removed") || !slices.Contains(out.NotChecked, "c: removed") {
+			t.Fatalf("expected skipped probes in NotChecked, got %v", out.NotChecked)
+		}
+	})
 }
