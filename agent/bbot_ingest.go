@@ -126,10 +126,13 @@ func readBbotLine(br *bufio.Reader) (line []byte, oversize bool, err error) {
 	var buf []byte
 	for {
 		chunk, rerr := br.ReadSlice('\n')
-		if len(buf)+len(chunk) > maxBbotLineBytes {
-			// Drop what was read and drain the rest of this line.
-			buf = nil
+		content := len(buf) + len(chunk)
+		if rerr == nil {
+			content-- // the delimiter is not part of the line
+		}
+		if content > maxBbotLineBytes {
 			oversize = true
+			// Drop what was read and drain the rest of this line.
 			for errors.Is(rerr, bufio.ErrBufferFull) {
 				_, rerr = br.ReadSlice('\n')
 			}
