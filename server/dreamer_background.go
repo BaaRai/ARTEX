@@ -179,7 +179,7 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 		code = "model_unavailable"
 		return
 	}
-	cfg, ok := configFromProfile(profile)
+	cfg, ok := s.configFromProfile(profile)
 	if !ok {
 		code = "model_unavailable"
 		return

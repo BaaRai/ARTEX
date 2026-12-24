@@ -29,6 +29,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/archivestore"
+	"github.com/Autumn-27/artex/chatgptauth"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
@@ -62,8 +63,9 @@ type Server struct {
 
 	proxyChecks sync.Map // ids of the proxy pool entries being checked
 
-	skillDir string // root directory for skill subdirectories
-	jwtKey   []byte // HS256 signing key loaded from / generated into keyDir/jwt.key
+	skillDir    string               // root directory for skill subdirectories
+	jwtKey      []byte               // HS256 signing key loaded from / generated into keyDir/jwt.key
+	chatgptAuth *chatgptauth.Manager // local Sign in with ChatGPT connection
 
 	scrubSecrets bool // drop ARTEX_PG_DSN and the API keys from the environment once read (binary only)
 
@@ -263,6 +265,11 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		taskAgents:     map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
 		loginLimit: newLoginLimiter(time.Now), pwdLimit: newLoginLimiter(time.Now)}
 	s.engine.SetActivityHook(func(taskID string) { s.clearPausedSandboxSeen(taskID) })
+	if auth, authErr := chatgptauth.New(keyDir, "http://127.0.0.1:8787/auth/callback"); authErr == nil {
+		s.chatgptAuth = auth
+	} else {
+		log.Printf("[chatgpt] connection unavailable: %v", authErr)
+	}
 	if m != nil && m.stagnation != nil {
 		m.stagnation.setUnreachableHandler(func(ev traffic.TargetHealthEvent) {
 			s.pauseTaskForTargetHealth(ev)
@@ -609,7 +616,7 @@ func (s *Server) loadLLMConfig() (agent.Config, bool) {
 }
 
 func (s *Server) profileConfig(p *db.LLMProfile) (agent.Config, bool) {
-	cfg, ok := configFromProfile(p)
+	cfg, ok := s.configFromProfile(p)
 	s.applyProfileRetry(&cfg, p)
 	return cfg, ok
 }
@@ -625,8 +632,14 @@ func profileTimeoutSeconds(value *int, stored *db.LLMProfile) int {
 	return 0
 }
 
-func configFromProfile(p *db.LLMProfile) (agent.Config, bool) {
+func (s *Server) configFromProfile(p *db.LLMProfile) (agent.Config, bool) {
 	cfg := agent.ConfigFrom(p.Format, p.Model, p.BaseURL, p.APIKey, p.Proxy)
+	if p.Format == "chatgpt-subscription" {
+		if s.chatgptAuth == nil || !s.chatgptAuth.Status().Sharing {
+			return cfg, false
+		}
+		cfg.ChatGPTTokenSource = s.chatgptAuth
+	}
 	cfg.RatePerSecond, cfg.RatePerMinute = p.RatePerSecond, p.RatePerMinute
 	cfg.ContextWindowK = p.ContextWindowK
 	cfg.ThinkingType = p.ThinkingType
@@ -1394,6 +1407,11 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/visibility/skill/toggle", perm.Authenticated, s.pgToggleSkillVisibility)
 	// LLM multi-profile
 	s.handle(mux, "GET /api/llm/profiles", perm.Authenticated, s.pgListProfiles)
+	s.handle(mux, "POST /api/llm/chatgpt/connect/start", perm.Authenticated, s.chatgptConnectStart)
+	s.handle(mux, "GET /api/llm/chatgpt/status", perm.Authenticated, s.chatgptStatus)
+	s.handle(mux, "GET /api/llm/chatgpt/models", perm.Authenticated, s.chatgptModels)
+	s.handle(mux, "GET /api/llm/chatgpt/usage", perm.Authenticated, s.chatgptUsage)
+	s.handle(mux, "POST /api/llm/chatgpt/disconnect", perm.Authenticated, s.chatgptDisconnect)
 	s.handle(mux, "POST /api/llm/profiles", perm.Authenticated, s.pgSaveProfile)
 	s.handle(mux, "DELETE /api/llm/profiles/{id}", perm.Authenticated, s.pgDeleteProfile)
 	s.handle(mux, "POST /api/llm/profiles/active", perm.Authenticated, s.pgActivateProfile)
@@ -1491,6 +1509,10 @@ func (s *Server) handlerFor(mux *apiMux) http.Handler {
 	root.Handle("/api/", api)
 	webui := s.webuiHandler()
 	root.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/auth/callback" && r.Method == http.MethodGet {
+			s.chatgptCallback(w, r)
+			return
+		}
 		// Document-only headers; the shared ones come from securityHeaders.
 		consoleHeaders(w.Header())
 		webui.ServeHTTP(w, r)
@@ -1927,6 +1949,13 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 		s.cfgMu.Unlock()
 	}
 	cfg := agent.ConfigFrom(req.Provider, req.Model, req.BaseURL, req.APIKey, req.Proxy)
+	if req.Provider == "chatgpt-subscription" {
+		if s.chatgptAuth == nil || !s.chatgptAuth.Status().Sharing {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": "Connect ChatGPT and allow plan usage first"})
+			return
+		}
+		cfg.ChatGPTTokenSource = s.chatgptAuth
+	}
 	cfg.RatePerSecond, cfg.RatePerMinute = req.RatePerSecond, req.RatePerMinute
 	cfg.ThinkingType = req.ThinkingType
 	cfg.ReasoningEffort = req.ReasoningEffort
@@ -2075,6 +2104,13 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	cfg := agent.ConfigFrom(req.Provider, req.Model, req.BaseURL, req.APIKey, req.Proxy)
+	if req.Provider == "chatgpt-subscription" {
+		if s.chatgptAuth == nil || !s.chatgptAuth.Status().Sharing {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": "Connect ChatGPT and allow plan usage first"})
+			return
+		}
+		cfg.ChatGPTTokenSource = s.chatgptAuth
+	}
 	// mirror production: send the SAME thinking params so a provider that rejects the
 	// reasoning_effort/thinking field fails the test too (no false "test ok, run 400").
 	cfg.ThinkingType = req.ThinkingType
@@ -2099,6 +2135,11 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg.ExtraBody = resolveExtraBody(req.ExtraBody, stored,
 		stored != nil && sameLLMCredentialRoute(cfg, stored.Format, stored.BaseURL, stored.Proxy))
+	if req.Provider == "chatgpt-subscription" {
+		cfg.ExtraBody = ""
+		cfg.Stream = true
+		cfg.MaxTokens = 0
+	}
 	extra, err := agent.ParseExtraBody(cfg.ExtraBody)
 	if err != nil {
 		writeErr(w, 400, err.Error())
