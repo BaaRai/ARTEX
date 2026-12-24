@@ -49,6 +49,13 @@ die(){ echo "error: $*" >&2; exit 1; }
 
 FILES="${LIVE_FILES:-docker-compose.yml}"
 PROJECT="${LIVE_PROJECT:-artex-dk08s2-$$}"
+# Destructive-cleanup guard: this script runs `compose down -v`. A caller-
+# supplied LIVE_PROJECT must use the dedicated test prefix, and the project
+# must not already own containers, networks or volumes.
+case "$PROJECT" in
+  artex-dk*) ;;
+  *) die "LIVE_PROJECT must start with 'artex-dk' (got '$PROJECT'); refusing to run destructive cleanup against an arbitrary project" ;;
+esac
 TASK_ID="dk08s2-$$"
 CANARY="dk08s2-canary-$$"
 DENY_CANARY="dk08s2-deny-$$"
@@ -121,6 +128,13 @@ PY
 }
 
 info "build + up"
+# Refuse to adopt an existing project: `down -v` in cleanup would destroy it.
+EXISTING="$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" 2>/dev/null; \
+  docker network ls -q --filter "label=com.docker.compose.project=$PROJECT" 2>/dev/null; \
+  docker volume ls -q --filter "label=com.docker.compose.project=$PROJECT" 2>/dev/null)"
+if [ -n "$EXISTING" ]; then
+  die "compose project '$PROJECT' already has resources; choose a fresh LIVE_PROJECT"
+fi
 if [ "${LIVE_SKIP_BUILD:-0}" != "1" ]; then
   "${C[@]}" build artex artex-runner
   "${C[@]}" --profile build-only build artex-worker artex-egress-proxy
@@ -295,50 +309,73 @@ PY
 [ "$HARDEN_OK" = "0" ] && ok_case "hardening assertions" || bad_case "hardening assertions failed"
 
 # ── S2-08: worker direct UDP to the canary must NOT arrive ───────────
-# Single-line python: sendto is non-blocking-ish for UDP; 3 datagrams.
-info "UDP egress denial"
-UDP_PY='import socket,sys;[socket.socket(socket.AF_INET,socket.SOCK_DGRAM).sendto(b"dk08-udp-deny",(sys.argv[1],15353)) for _ in range(3)]'
+# The exec must provably have run (exit 0 + UDP_SENT marker); packet absence
+# only counts as denial once the sender demonstrably executed.
+UDP_PY='import socket,sys;[socket.socket(socket.AF_INET,socket.SOCK_DGRAM).sendto(b"dk08-udp-deny",(sys.argv[1],15353)) for _ in range(3)];print("UDP_SENT")'
 runner_api POST "/v1/tasks/$TASK_ID/exec" \
   "$(jpayload "$UDP_PY" 20000 "$SCOPE_JSON" "$CANARY_IP")" \
   > "$TMP/udp.json" || { cat "$TMP/udp.json" >&2; bad_case "UDP probe exec failed"; }
-sleep 2
-HITS="$(docker exec "$CANARY" sh -c 'cat /tmp/udp-hits 2>/dev/null' || true)"
-case "$HITS" in
-  *dk08-udp-deny*) bad_case "worker UDP reached the canary — egress isolation broken" ;;
-  *) ok_case "worker UDP never reached the canary" ;;
-esac
+UDP_EXEC_OK=0
+python3 - "$TMP/udp.json" <<'PY' || UDP_EXEC_OK=1
+import json,sys
+d=json.load(open(sys.argv[1]))
+assert str(d.get("exit_code"))=="0" and "UDP_SENT" in d.get("stdout",""), d
+PY
+if [ "$UDP_EXEC_OK" != "0" ]; then
+  cat "$TMP/udp.json" >&2 || true
+  bad_case "UDP probe did not execute successfully — denial unproven"
+else
+  sleep 2
+  HITS="$(docker exec "$CANARY" sh -c 'cat /tmp/udp-hits 2>/dev/null' || true)"
+  case "$HITS" in
+    *dk08-udp-deny*) bad_case "worker UDP reached the canary — egress isolation broken" ;;
+    *) ok_case "worker UDP never reached the canary (exec verified)" ;;
+  esac
+fi
 
 # ── S2-09: IPv6 — read /proc directly; hostname resolution proves nothing ──
 # /proc/net/if_inet6 words are byte-swapped per 32-bit group; decode before
 # classifying. Fails on ANY global unicast address or ANY default (::/0)
 # route — loopback and link-local are expected and allowed.
-V6_CODE='import ipaddress
+V6_CODE='import ipaddress,os
 def dec(h):
  b=bytes.fromhex(h)
  return ipaddress.IPv6Address(b"".join(b[i:i+4][::-1] for i in range(0,16,4)))
-g=[]
-try:
- for l in open("/proc/net/if_inet6"):
-  p=l.split()
-  try: a=dec(p[0])
-  except Exception: continue
-  if a not in (ipaddress.IPv6Address("::1"),ipaddress.IPv6Address("::")) and not a.is_link_local and not a.is_loopback and not a.is_multicast and not a.is_unspecified and not (a.is_private and not a.is_global):
-   g.append(str(a))
-except FileNotFoundError: pass
-d=[]
-try:
- for l in open("/proc/net/ipv6_route"):
-  p=l.split()
-  if len(p)>1 and set(p[0])=={"0"} and set(p[1])=={"0"}: d.append(l.strip())
-except FileNotFoundError: pass
-print("CLEAN" if not g and not d else "DIRTY globals=%s default_routes=%d"%(g,len(d)))'
+# Fail closed: only a kernel with no IPv6 at all may report CLEAN without
+# inspecting the proc files; anything unreadable or malformed is UNKNOWN.
+if not os.path.exists("/proc/sys/net/ipv6"):
+ print("CLEAN")
+ raise SystemExit
+if not os.path.exists("/proc/net/if_inet6") or not os.path.exists("/proc/net/ipv6_route"):
+ print("UNKNOWN proc ipv6 files missing")
+ raise SystemExit
+g=[]; bad=[]
+for l in open("/proc/net/if_inet6"):
+ p=l.split()
+ if not p: continue
+ try: a=dec(p[0])
+ except Exception: bad.append(l.strip()); continue
+ if a not in (ipaddress.IPv6Address("::1"),ipaddress.IPv6Address("::")) and not a.is_link_local and not a.is_loopback and not a.is_multicast and not a.is_unspecified and not (a.is_private and not a.is_global):
+  g.append(str(a))
+d=[]; badr=[]
+for l in open("/proc/net/ipv6_route"):
+ p=l.split()
+ if not p: continue
+ if len(p)<10: badr.append(l.strip()); continue
+ if set(p[0])=={"0"} and set(p[1])=={"0"}: d.append(l.strip())
+if bad or badr:
+ print("UNKNOWN malformed rows if_inet6=%d ipv6_route=%d"%(len(bad),len(badr)))
+elif g or d:
+ print("DIRTY globals=%s default_routes=%d"%(g,len(d)))
+else:
+ print("CLEAN")'
 V6="$(runner_api POST "/v1/tasks/$TASK_ID/exec" \
   "$(jpayload "$V6_CODE" 15000 "$SCOPE_JSON")" \
   | python3 -c 'import json,sys;print(json.load(sys.stdin).get("stdout","").strip())' 2>/dev/null || echo err)"
 if [ "$V6" = "CLEAN" ]; then
   ok_case "no global IPv6 address or default route on task network"
-elif [ "$V6" = "err" ] || [ -z "$V6" ]; then
-  bad_case "IPv6 probe failed to run (no verdict)"
+elif [ "$V6" = "err" ] || [ -z "$V6" ] || [[ "$V6" == UNKNOWN* ]]; then
+  bad_case "IPv6 probe inconclusive (fail-closed): $V6"
 else
   bad_case "IPv6 egress path exists: $V6"
 fi
