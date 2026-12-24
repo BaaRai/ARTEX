@@ -100,12 +100,106 @@ func (d *DB) CleanRoomRuns(ctx context.Context, findingID int64) ([]CleanRoomRun
 	return out, rows.Err()
 }
 
-// SupersedeCleanRoom keeps an active clean-room retest of the finding from
-// promoting it: a later report did not pass the evidence check.
+// SupersedeCleanRoom keeps any unsettled clean-room retest of the finding
+// (active, or finished but not yet settled) from promoting it: a later report
+// did not pass the evidence check. Already-settled historical outcomes are
+// preserved.
 func (d *DB) SupersedeCleanRoom(ctx context.Context, findingID int64) error {
 	_, err := d.ExecContext(ctx, `UPDATE finding_retests SET snapshot=jsonb_set(snapshot,'{clean_room,outcome}',to_jsonb($2::text))
-		WHERE finding_id=$1 AND status IN ('pending','running') AND jsonb_typeof(snapshot->'clean_room')='object'`, findingID, CleanRoomSuperseded)
+		WHERE finding_id=$1 AND jsonb_typeof(snapshot->'clean_room')='object' AND COALESCE(snapshot->'clean_room'->>'outcome','')=''`, findingID, CleanRoomSuperseded)
 	return err
+}
+
+// ApplyReportVerification records the verification result of a saved report
+// atomically against the finding's current clean-room retest state. It locks
+// the finding row and then its clean-room retests (matching SettleCleanRoom's
+// lock order), so:
+//   - a failing evidence check supersedes any active or completed-but-unsettled
+//     clean-room run in the same transaction as writing unverified;
+//   - a passing evidence check evaluates decideCleanRoom against the locked
+//     finding and retest rows, so an earlier hold decision can never overwrite
+//     a concurrent successful settlement.
+func (d *DB) ApplyReportVerification(ctx context.Context, findingID int64, status string, poe int, note string, decideCleanRoom func(finding *DBFinding, runs []CleanRoomRun) (status, note string, start bool)) (string, string, bool, int64, error) {
+	if !ValidVerificationStatus(status) {
+		return "", "", false, 0, fmt.Errorf("invalid verification status %q", status)
+	}
+	if poe < 0 || poe > 4 {
+		return "", "", false, 0, fmt.Errorf("invalid POE level %d (want 0-4)", poe)
+	}
+	tx, err := d.BeginTx(ctx, nil)
+	if err != nil {
+		return "", "", false, 0, err
+	}
+	defer tx.Rollback()
+	var current DBFinding
+	err = tx.QueryRowContext(ctx, `SELECT id,severity,evidence_version,verification_status,verification_note FROM findings WHERE id=$1 FOR UPDATE`, findingID).
+		Scan(&current.ID, &current.Severity, &current.EvidenceVersion, &current.VerificationStatus, &current.VerificationNote)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", false, 0, ErrFindingNotFound
+	}
+	if err != nil {
+		return "", "", false, 0, err
+	}
+	start := false
+	if status != VerificationVerified {
+		if _, err := tx.ExecContext(ctx, `UPDATE finding_retests SET snapshot=jsonb_set(snapshot,'{clean_room,outcome}',to_jsonb($2::text))
+			WHERE finding_id=$1 AND jsonb_typeof(snapshot->'clean_room')='object' AND COALESCE(snapshot->'clean_room'->>'outcome','')=''`, findingID, CleanRoomSuperseded); err != nil {
+			return "", "", false, 0, err
+		}
+	} else if decideCleanRoom != nil {
+		rows, err := tx.QueryContext(ctx, `SELECT id,status,snapshot->'clean_room' FROM finding_retests
+			WHERE finding_id=$1 AND jsonb_typeof(snapshot->'clean_room')='object' ORDER BY id DESC FOR UPDATE`, findingID)
+		if err != nil {
+			return "", "", false, 0, err
+		}
+		var runs []CleanRoomRun
+		for rows.Next() {
+			var run CleanRoomRun
+			var raw []byte
+			if err := rows.Scan(&run.RetestID, &run.Status, &raw); err != nil {
+				rows.Close()
+				return "", "", false, 0, err
+			}
+			if err := json.Unmarshal(raw, &run.Record); err != nil {
+				rows.Close()
+				return "", "", false, 0, err
+			}
+			runs = append(runs, run)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return "", "", false, 0, err
+		}
+		rows.Close()
+		status, note, start = decideCleanRoom(&current, runs)
+		if !ValidVerificationStatus(status) {
+			return "", "", false, 0, fmt.Errorf("invalid verification status %q", status)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE findings SET verification_status=$2, poe_level=$3, verification_note=$4 WHERE id=$1`,
+		findingID, status, poe, note); err != nil {
+		return "", "", false, 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return "", "", false, 0, err
+	}
+	return status, note, start, current.EvidenceVersion, nil
+}
+
+// SetFindingVerificationNoteIfUnverified updates the verification note and POE
+// level only while the finding is still unverified, so a clean-room startup
+// note cannot overwrite a concurrent settlement that already promoted it.
+func (d *DB) SetFindingVerificationNoteIfUnverified(findingID int64, poe int, note string) (bool, error) {
+	if poe < 0 || poe > 4 {
+		return false, fmt.Errorf("invalid POE level %d (want 0-4)", poe)
+	}
+	res, err := d.Exec(`UPDATE findings SET poe_level=$2, verification_note=$3 WHERE id=$1 AND verification_status=$4`,
+		findingID, poe, note, VerificationUnverified)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
 }
 
 // SettleCleanRoom ends a finished clean-room retest once. With passed, the

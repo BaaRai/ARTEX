@@ -326,9 +326,9 @@ func (s *Store) bind(ctx context.Context, findingID int64, refs []db.TrafficRef,
 // the text of the report joins its evidence. better is empty when they did not.
 // An exchange suspected to be a decoy ends the call with an error and nothing
 // written, and so does any other failure.
-func (s *Store) BindBetterForTask(ctx context.Context, taskID, findingID int64, refs []db.TrafficRef, evidence string) (better []string, err error) {
+func (s *Store) BindBetterForTask(ctx context.Context, taskID, findingID int64, refs []db.TrafficRef, evidence string) (out *db.FindingTraffic, better []string, err error) {
 	if taskID <= 0 {
-		return nil, errors.New("binding for a task needs the task")
+		return nil, nil, errors.New("binding for a task needs the task")
 	}
 	ids := make([]string, 0, len(refs))
 	for _, ref := range refs {
@@ -336,10 +336,10 @@ func (s *Store) BindBetterForTask(ctx context.Context, taskID, findingID int64, 
 	}
 	decoys, err := s.SuspectedDecoys(ctx, taskID, ids)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(decoys) > 0 {
-		return nil, errors.New("the traffic is suspected to come from a decoy")
+		return nil, nil, errors.New("the traffic is suspected to come from a decoy")
 	}
 	err = s.DB.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
 		if err := db.LockFindingEvidenceTx(tx, findingID, nil); err != nil {
@@ -354,12 +354,16 @@ func (s *Store) BindBetterForTask(ctx context.Context, taskID, findingID int64, 
 			return err
 		}
 		better, err = db.ImproveFindingProofTx(ctx, tx, findingID, before, after, evidence)
-		return err
+		if err != nil {
+			return err
+		}
+		out = after
+		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return better, nil
+	return out, better, nil
 }
 
 func (s *Store) bindTx(ctx context.Context, tx *sql.Tx, findingID int64, refs []db.TrafficRef, allowUnowned bool, callerTaskID int64) (*db.FindingTraffic, error) {

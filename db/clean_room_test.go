@@ -163,6 +163,69 @@ func TestCleanRoomRetestRowsAndSupersede(t *testing.T) {
 	if err != nil || len(runs) != 1 || runs[0].RetestID != r.ID || runs[0].Status != "stopped" || runs[0].Record.Outcome != CleanRoomSuperseded {
 		t.Fatalf("runs %+v %v", runs, err)
 	}
+
+	// A completed-but-unsettled run must also be superseded so a later failed
+	// evidence check prevents promotion from the older run, while already-settled
+	// historical outcomes are preserved.
+	id2 := cleanRoomFinding(t, d, 2)
+	settledRun, cSettled, created, err := d.CreateCleanRoomRetest(ctx, id2, CleanRoomRecord{EvidenceVersion: 2, PoELevel: 3})
+	if err != nil || !created {
+		t.Fatal(created, err)
+	}
+	if _, err := d.StartFindingRetest(ctx, settledRun.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.RecordFindingRetestResult(ctx, cSettled.ID, "reproduced", "s", "e", "c"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.FinishFindingRetest(settledRun.ID, "completed", ""); err != nil {
+		t.Fatal(err)
+	}
+	if promoted, err := d.SettleCleanRoom(ctx, settledRun.ID, true, ""); err != nil || !promoted {
+		t.Fatalf("initial settle: %t %v", promoted, err)
+	}
+	// Reset finding to unverified to simulate a new unsettled completed run.
+	if err := d.SetFindingVerification(id2, VerificationUnverified, 3, "held"); err != nil {
+		t.Fatal(err)
+	}
+	unsettled, cUnsettled, created, err := d.CreateCleanRoomRetest(ctx, id2, CleanRoomRecord{EvidenceVersion: 2, PoELevel: 3})
+	if err != nil || !created {
+		t.Fatal(created, err)
+	}
+	if _, err := d.StartFindingRetest(ctx, unsettled.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.RecordFindingRetestResult(ctx, cUnsettled.ID, "reproduced", "s", "e", "c"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.FinishFindingRetest(unsettled.ID, "completed", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, _, err := d.ApplyReportVerification(ctx, id2, VerificationUnverified, 2, "failed evidence check", nil); err != nil {
+		t.Fatal(err)
+	}
+	if promoted, err := d.SettleCleanRoom(ctx, unsettled.ID, true, ""); err != nil || promoted {
+		t.Fatalf("superseded completed run promoted: %t %v", promoted, err)
+	}
+	f2, err := d.GetFinding(id2)
+	if err != nil || f2.VerificationStatus != VerificationUnverified {
+		t.Fatalf("finding after superseded completed run: %+v %v", f2, err)
+	}
+	runs2, err := d.CleanRoomRuns(ctx, id2)
+	if err != nil || len(runs2) != 2 || runs2[0].Record.Outcome != CleanRoomSuperseded || runs2[1].Record.Outcome != CleanRoomPassed {
+		t.Fatalf("expected unsettled superseded and historical passed preserved: %+v %v", runs2, err)
+	}
+
+	// SetFindingVerificationNoteIfUnverified never overwrites a verified finding.
+	if err := d.SetFindingVerification(id2, VerificationVerified, 3, "confirmed"); err != nil {
+		t.Fatal(err)
+	}
+	if updated, err := d.SetFindingVerificationNoteIfUnverified(id2, 3, "stale hold"); err != nil || updated {
+		t.Fatalf("SetFindingVerificationNoteIfUnverified on verified: updated=%t err=%v", updated, err)
+	}
+	if f2, _ := d.GetFinding(id2); f2.VerificationStatus != VerificationVerified || f2.VerificationNote != "confirmed" {
+		t.Fatalf("verified finding overwritten: %+v", f2)
+	}
 }
 
 func TestRestartNotesInterruptedCleanRooms(t *testing.T) {

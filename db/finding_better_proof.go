@@ -71,17 +71,18 @@ func ImproveFindingProofTx(ctx context.Context, tx *sql.Tx, findingID int64, bef
 func betterProof(before, after *FindingTraffic, cors bool, hosts map[string]bool) ([]string, []FindingTrafficBinding) {
 	hadProof, hadControl := false, false
 	for _, b := range before.Bindings {
-		hadProof = hadProof || explicitProofTrafficRole(b.Role)
-		hadControl = hadControl || b.Role == "baseline"
+		if qualifyingProof(b, cors, hosts) {
+			hadProof = true
+		}
+		if b.Role == "baseline" && answeredByHost(b.Snapshot, hosts) && !repeatsProof(b, after.Bindings, cors, hosts) {
+			hadControl = true
+		}
 	}
 	var better []string
 	var added []FindingTrafficBinding
 	if !hadProof {
 		for _, b := range after.Bindings {
-			if !explicitProofTrafficRole(b.Role) || !answeredByHost(b.Snapshot, hosts) {
-				continue
-			}
-			if cors && ValidateCORSProofHeads(b.Snapshot.ReqHead, b.Snapshot.RespHead) != nil {
+			if !qualifyingProof(b, cors, hosts) {
 				continue
 			}
 			added = append(added, b)
@@ -95,12 +96,19 @@ func betterProof(before, after *FindingTraffic, cors bool, hosts map[string]bool
 		return better, added
 	}
 	for _, b := range after.Bindings {
-		if b.Role != "baseline" || !answeredByHost(b.Snapshot, hosts) || repeatsProof(b, after.Bindings) {
+		if b.Role != "baseline" || !answeredByHost(b.Snapshot, hosts) || repeatsProof(b, after.Bindings, cors, hosts) {
 			continue
 		}
 		return append(better, BetterControlTraffic), append(added, b)
 	}
 	return better, added
+}
+
+func qualifyingProof(b FindingTrafficBinding, cors bool, hosts map[string]bool) bool {
+	if !explicitProofTrafficRole(b.Role) || !answeredByHost(b.Snapshot, hosts) {
+		return false
+	}
+	return !cors || ValidateCORSProofHeads(b.Snapshot.ReqHead, b.Snapshot.RespHead) == nil
 }
 
 // answeredByHost reports whether the exchange got a real response from one of
@@ -122,13 +130,13 @@ func answeredByHost(s TrafficEvidenceSnapshot, hosts map[string]bool) bool {
 	return false
 }
 
-// repeatsProof reports whether a control exchange is the request of a proof
-// sent again, or went to a host no proof went to: neither shows how the target
-// behaves without the payload.
-func repeatsProof(control FindingTrafficBinding, all []FindingTrafficBinding) bool {
+// repeatsProof reports whether a control exchange is the request of a
+// qualifying proof sent again, or went to a host no qualifying proof went to:
+// neither shows how the target behaves without the payload.
+func repeatsProof(control FindingTrafficBinding, all []FindingTrafficBinding, cors bool, hosts map[string]bool) bool {
 	sameHost := false
 	for _, b := range all {
-		if !explicitProofTrafficRole(b.Role) {
+		if !qualifyingProof(b, cors, hosts) {
 			continue
 		}
 		if b.Snapshot.Method == control.Snapshot.Method && b.Snapshot.URL == control.Snapshot.URL && b.Snapshot.ReqHash == control.Snapshot.ReqHash &&

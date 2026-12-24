@@ -63,44 +63,58 @@ func cleanRoomEnabled() bool {
 	return false
 }
 
-// holdForCleanRoom decides what becomes of the result of the evidence check. It
-// returns the status and note to store, and, when a session has to run first,
-// the function that starts it once they are stored; that one returns the note
-// that says what came of it. finding was read before the report was saved.
-func (s *Server) holdForCleanRoom(ctx context.Context, finding *db.DBFinding, status, note string, poe int, quotes []string) (string, string, func() string) {
-	if status != db.VerificationVerified {
-		if err := s.m.pg.SupersedeCleanRoom(ctx, finding.ID); err != nil {
-			log.Printf("[clean-room] finding %d: %v", finding.ID, err)
+// recordReportVerification decides what becomes of the evidence check and
+// stores the verification result in one transaction locked against the
+// finding's clean-room retests, so a concurrent settlement cannot be
+// overwritten by an earlier hold decision and a failing check atomically
+// supersedes any unsettled clean-room run. When a new clean-room session has
+// to run, the returned function starts it after the write has committed.
+func (s *Server) recordReportVerification(ctx context.Context, findingID int64, status, note string, poe int, quotes []string) (string, string, func() string, error) {
+	var heldNote string
+	var decide func(current *db.DBFinding, runs []db.CleanRoomRun) (string, string, bool)
+	if status == db.VerificationVerified && cleanRoomEnabled() {
+		decide = func(current *db.DBFinding, runs []db.CleanRoomRun) (string, string, bool) {
+			severity := db.NormalizeSeverity(current.Severity)
+			if severity != "high" && severity != "critical" {
+				return status, note, false
+			}
+			if current.VerificationStatus == db.VerificationVerified {
+				kept := current.VerificationNote
+				if kept == "" {
+					kept = note
+				}
+				return db.VerificationVerified, kept, false
+			}
+			allowed, reason := cleanRoomNext(runs, current.EvidenceVersion)
+			if allowed == cleanRoomConfirmed {
+				return db.VerificationVerified, reason, false
+			}
+			if allowed == cleanRoomRefused {
+				heldNote = reason
+				return db.VerificationUnverified, reason, false
+			}
+			return db.VerificationUnverified, "held for a clean-room re-verification", true
 		}
-		return status, note, nil
 	}
-	severity := db.NormalizeSeverity(finding.Severity)
-	if !cleanRoomEnabled() || severity != "high" && severity != "critical" || finding.VerificationStatus == db.VerificationVerified {
-		return status, note, nil
-	}
-	held := func(reason string) (string, string, func() string) {
-		return db.VerificationUnverified, reason, func() string { return reason }
-	}
-	runs, err := s.m.pg.CleanRoomRuns(ctx, finding.ID)
+	finalStatus, finalNote, start, evidenceVersion, err := s.m.pg.ApplyReportVerification(ctx, findingID, status, poe, note, decide)
 	if err != nil {
-		return held("clean-room re-verification not started: " + err.Error())
+		return "", "", nil, err
 	}
-	allowed, reason := cleanRoomNext(runs, finding.EvidenceVersion)
-	if allowed == cleanRoomConfirmed {
-		return status, reason, nil
-	}
-	if allowed == cleanRoomRefused {
-		return held(reason)
-	}
-	record := db.CleanRoomRecord{EvidenceVersion: finding.EvidenceVersion, PoELevel: poe}
-	for _, q := range quotes {
-		if utf8.RuneCountInString(normalizeEvidenceText(q)) >= verificationMinQuoteRunes {
-			record.Quotes = append(record.Quotes, q)
+	if start {
+		record := db.CleanRoomRecord{EvidenceVersion: evidenceVersion, PoELevel: poe}
+		for _, q := range quotes {
+			if utf8.RuneCountInString(normalizeEvidenceText(q)) >= verificationMinQuoteRunes {
+				record.Quotes = append(record.Quotes, q)
+			}
 		}
+		return finalStatus, finalNote, func() string {
+			return s.startCleanRoom(findingID, poe, record)
+		}, nil
 	}
-	return db.VerificationUnverified, "held for a clean-room re-verification", func() string {
-		return s.startCleanRoom(finding.ID, poe, record)
+	if heldNote != "" {
+		return finalStatus, finalNote, func() string { return heldNote }, nil
 	}
+	return finalStatus, finalNote, nil, nil
 }
 
 type cleanRoomDecision int
@@ -142,7 +156,7 @@ func cleanRoomNext(runs []db.CleanRoomRun, version int64) (cleanRoomDecision, st
 func (s *Server) startCleanRoom(findingID int64, poe int, record db.CleanRoomRecord) string {
 	pg := s.m.pg
 	store := func(note string) string {
-		if err := pg.SetFindingVerification(findingID, db.VerificationUnverified, poe, note); err != nil {
+		if _, err := pg.SetFindingVerificationNoteIfUnverified(findingID, poe, note); err != nil {
 			log.Printf("[clean-room] finding %d: %v", findingID, err)
 		}
 		return note
@@ -174,6 +188,16 @@ func (s *Server) startCleanRoom(findingID int64, poe int, record db.CleanRoomRec
 		limit := time.AfterFunc(cleanRoomMaxDuration, func() { cancel(errCleanRoomTimeout) })
 		defer limit.Stop()
 		room := s.newCleanRoomRun(ctx, retest)
+		if room.metaErr != "" {
+			cancel(agent.AbortChatTurnFinished)
+			s.chatMu.Lock()
+			delete(s.chatBusy, busyKey)
+			delete(s.chatCancel, busyKey)
+			s.chatMu.Unlock()
+			s.finishRetest(retest.ID, "failed", room.metaErr)
+			s.settleCleanRoom(conv.ID, retest, room, false)
+			return
+		}
 		s.runConversationTurn(room.enter(ctx), cancel, conv, db.CleanRoomMessage, busyKey)
 		s.settleCleanRoom(conv.ID, retest, room, errors.Is(context.Cause(ctx), errCleanRoomTimeout))
 	}()
@@ -184,13 +208,14 @@ func (s *Server) startCleanRoom(findingID int64, poe int, record db.CleanRoomRec
 type cleanRoomRun struct {
 	marker    string // fresh for each run
 	inBrowser bool   // the finding claims script in a page
+	metaErr   string // non-empty if finding metadata could not be read; fails closed
 	hosts     map[string]bool
 	proofs    []db.FindingTrafficBinding
 	started   time.Time
 
 	mu       sync.Mutex
 	browser  bool // the session has browser tools
-	onTarget bool // the last page it opened is on one of hosts
+	onTarget bool // the last page reported by the browser is on one of hosts
 	seen     bool // the marker came back from script the page ran
 }
 
@@ -201,12 +226,17 @@ func cleanRoomFrom(ctx context.Context) *cleanRoomRun {
 	return room
 }
 
-// newCleanRoomRun reads what a session is about. What cannot be read is logged
-// and missing: without an exchange to reproduce the session confirms nothing.
+// newCleanRoomRun reads what a session is about. A finding metadata read
+// failure is recorded in metaErr so the run fails closed rather than treating
+// an unknown finding class as a non-browser finding.
 func (s *Server) newCleanRoomRun(ctx context.Context, r *db.FindingRetest) *cleanRoomRun {
 	room := &cleanRoomRun{marker: newCleanRoomMarker(), hosts: map[string]bool{}, started: time.Now()}
-	if f, err := s.m.pg.GetFinding(r.FindingID); err != nil || f == nil {
+	if f, err := s.m.pg.GetFinding(r.FindingID); err != nil {
 		log.Printf("[clean-room] retest %d: finding not read: %v", r.ID, err)
+		room.metaErr = "the finding metadata could not be read: " + err.Error()
+	} else if f == nil {
+		log.Printf("[clean-room] retest %d: finding not found", r.ID)
+		room.metaErr = "the finding could not be found"
 	} else {
 		room.inBrowser = agent.FindingRunsInBrowser(f.VulnClass, f.Summary)
 	}
@@ -289,18 +319,22 @@ func (t *cleanRoomBrowserTool) Call(ctx context.Context, in json.RawMessage, tc 
 		return actool.Errorf(err.Error()), nil
 	}
 	res, err := t.CoreTool.Call(ctx, in, tc)
-	if err == nil {
+	if err == nil && !res.IsError {
 		t.room.observe(t.name, res.Flatten())
 	}
 	return res, err
 }
 
-// opening keeps track of whether the page is the target's. A page the agent
-// brought itself (javascript:, data:, file:, a server of its own) can run any
-// script, so only http(s) is opened, and only a page of the recorded hosts
-// counts. Going back or to another tab leads to a page this does not know.
+func cleanRoomBrowserNavTool(name string) bool {
+	return name == "browser_navigate" || name == "browser_navigate_back" || name == "browser_tabs"
+}
+
+// opening enforces that only http(s) URLs are requested and clears onTarget
+// before navigation runs. The actual page origin is determined only after
+// navigation from the page URL the browser reports in observe (so a redirect
+// from a recorded host to another host cannot keep onTarget true).
 func (room *cleanRoomRun) opening(name string, in json.RawMessage) error {
-	if name != "browser_navigate" && name != "browser_navigate_back" && name != "browser_tabs" {
+	if !cleanRoomBrowserNavTool(name) {
 		return nil
 	}
 	var a struct {
@@ -308,7 +342,6 @@ func (room *cleanRoomRun) opening(name string, in json.RawMessage) error {
 	}
 	_ = json.Unmarshal(in, &a)
 	raw := strings.TrimSpace(a.URL)
-	onTarget := false
 	if raw != "" {
 		u, err := url.Parse(raw)
 		if err == nil && u.Scheme == "" {
@@ -317,24 +350,86 @@ func (room *cleanRoomRun) opening(name string, in json.RawMessage) error {
 		if err != nil || u.Scheme != "http" && u.Scheme != "https" {
 			return errors.New("a clean-room session opens http and https pages only")
 		}
-		onTarget = room.hosts[strings.ToLower(u.Hostname())]
 	}
 	room.mu.Lock()
-	room.onTarget = onTarget
+	room.onTarget = false
 	room.mu.Unlock()
 	return nil
 }
 
-// observe looks for the marker where only running script puts it: a dialog the
-// page opened, or a line of the console log. Text of the page, an address or a
-// response that contains the marker is not that.
+func (room *cleanRoomRun) urlOnTarget(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return false
+	}
+	return room.hosts[strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))]
+}
+
+// cleanRoomBrowserPageURL extracts the current page URL from Playwright MCP's
+// server-emitted "### Page" (or legacy "### Page state") section. It ignores
+// fenced code blocks and stops at "### Snapshot" so untrusted page content
+// cannot forge a Page URL section.
+func cleanRoomBrowserPageURL(output string) (string, bool) {
+	inFence := false
+	inPage := false
+	for _, line := range strings.Split(strings.ReplaceAll(output, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "```") {
+			inFence = !inFence
+			continue
+		}
+		if inFence {
+			continue
+		}
+		if strings.HasPrefix(line, "### ") {
+			title := strings.TrimSpace(strings.TrimPrefix(line, "### "))
+			if title == "Page" || title == "Page state" {
+				inPage = true
+				continue
+			}
+			if inPage || title == "Snapshot" || strings.HasPrefix(title, "Snapshot ") {
+				return "", false
+			}
+			continue
+		}
+		if inPage {
+			if raw, ok := strings.CutPrefix(trimmed, "- Page URL:"); ok {
+				raw = strings.TrimSpace(raw)
+				return raw, raw != ""
+			}
+			return "", false
+		}
+	}
+	return "", false
+}
+
+// observe updates onTarget from the browser-reported page URL and looks for
+// the marker where only running script puts it: a dialog the page opened, or a
+// line of the console log. Text of the page, an address or a response that
+// contains the marker is not that.
 func (room *cleanRoomRun) observe(name, output string) {
+	var (
+		updateTarget bool
+		onTarget     bool
+	)
+	if name != "browser_console_messages" {
+		if pageURL, ok := cleanRoomBrowserPageURL(output); ok {
+			updateTarget = true
+			onTarget = room.urlOnTarget(pageURL)
+		} else if cleanRoomBrowserNavTool(name) {
+			updateTarget = true
+			onTarget = false
+		}
+	}
 	pattern := `(?m)^- \["(?:alert|confirm|prompt)" dialog with message "` + room.marker + `"\]: can be handled by `
 	if name == "browser_console_messages" {
 		pattern = `(?m)^\[LOG\] ` + room.marker + ` @ `
 	}
 	hit := regexp.MustCompile(pattern).MatchString(output)
 	room.mu.Lock()
+	if updateTarget {
+		room.onTarget = onTarget
+	}
 	room.seen = room.seen || hit && room.onTarget
 	room.mu.Unlock()
 }
@@ -358,6 +453,9 @@ func (s *Server) cleanRoomContext(ctx context.Context, r *db.FindingRetest, reco
 	room := cleanRoomFrom(ctx)
 	if room == nil {
 		return actool.Errorf("this clean-room session is not running"), nil
+	}
+	if room.metaErr != "" {
+		return actool.Errorf(room.metaErr), nil
 	}
 	if len(room.proofs) == 0 {
 		return actool.Errorf("no recorded exchange to reproduce; record the verdict inconclusive"), nil
@@ -487,6 +585,9 @@ func (s *Server) judgeCleanRoom(ctx context.Context, conversationID int64, r *db
 	}
 	if r.Verdict != "reproduced" {
 		return false, r.Verdict + ": " + r.Summary
+	}
+	if room.metaErr != "" {
+		return false, room.metaErr
 	}
 	var unchecked []string
 	if s.m.traffic == nil || !s.m.TrafficEnabled() {

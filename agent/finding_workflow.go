@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
+	"strings"
 	"sync"
 
 	"github.com/Autumn-27/artex/db"
@@ -304,8 +306,11 @@ func filterRunTools(ctx context.Context, tools []actool.CoreTool) []actool.CoreT
 	return tools
 }
 
+var findingBrowserXSSRe = regexp.MustCompile(` xss | cross site scripting | cwe ?0*79 `)
+
 // FindingRunsInBrowser reports whether a finding claims that script runs in the
 // page of a victim, which only a browser can show.
 func FindingRunsInBrowser(vulnClass, summary string) bool {
-	return classifyFindingVulnClass(vulnClass, summary) == "xss"
+	claim := " " + strings.ReplaceAll(normalizeFingerprintToken(vulnClass+" "+summary), "_", " ") + " "
+	return findingBrowserXSSRe.MatchString(claim)
 }

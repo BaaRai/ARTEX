@@ -7,25 +7,30 @@ import (
 
 func TestUnsupportedClaimIsRefusedWithItsPhrase(t *testing.T) {
 	for text, phrase := range map[string]string{
-		"The site is 100% secure.":                                          "100% secure",
-		"After the fix it is 100 percent safe":                              "100 percent safe",
-		"The API is **100%** secure now":                                    "100% secure",
-		"# Unhackable login":                                                "Unhackable",
-		"The service is un-hackable":                                        "un-hackable",
-		"- The portal is fully compliant with PCI DSS":                      "fully compliant",
-		"The portal is fully\ncompliant":                                    "fully compliant",
-		"This is a zero-day in the parser":                                  "zero-day",
-		"We found a 0day":                                                   "0day",
-		"A zero day was used, see CVE pending":                              "zero day",
-		"A zero" + string(rune(0x2011)) + "day affects it":                  "zero-day",
-		"No issue was found, the site is 100% secure":                       "100% secure",
-		"Users must know that it is unhackable":                             "unhackable",
-		"No issue was found and the site is 100% secure":                    "100% secure",
-		"The login does not leak anything. It is unhackable":                "unhackable",
-		"It is not unhackable, but the portal is fully compliant":           "fully compliant",
-		"`x` is fine; \"quoted\" text aside this is a zero-day":             "zero-day",
-		"> quoted\n\nOur view: it is fully compliant":                       "fully compliant",
-		"The zero-day is not patched yet, and it was found by us: zero-day": "zero-day",
+		"The site is 100% secure.":                                "100% secure",
+		"After the fix it is 100 percent safe":                    "100 percent safe",
+		"The API is **100%** secure now":                          "100% secure",
+		"# Unhackable login":                                      "Unhackable",
+		"The service is un-hackable":                              "un-hackable",
+		"- The portal is fully compliant with PCI DSS":            "fully compliant",
+		"The portal is fully\ncompliant":                          "fully compliant",
+		"This is a zero-day in the parser":                        "zero-day",
+		"We found a 0day":                                         "0day",
+		"A zero day was used, see CVE pending":                    "zero day",
+		"A zero" + string(rune(0x2011)) + "day affects it":        "zero-day",
+		"No issue was found, the site is 100% secure":             "100% secure",
+		"Users must know that it is unhackable":                   "unhackable",
+		"No issue was found and the site is 100% secure":          "100% secure",
+		"The login does not leak anything. It is unhackable":      "unhackable",
+		"It is not unhackable, but the portal is fully compliant": "fully compliant",
+		"`x` is fine; \"quoted\" text aside this is a zero-day":   "zero-day",
+		"> quoted\n\nOur view: it is fully compliant":             "fully compliant",
+		"The zero-day is not patched yet":                         "zero-day",
+		"No login is required to exploit this zero-day":           "zero-day",
+		"Not only is the site 100% secure":                        "100% secure",
+		"Not only is it unhackable":                               "unhackable",
+		"Users must know that the portal is fully compliant":      "fully compliant",
+		"Operators should note that the API is fully compliant":   "fully compliant",
 	} {
 		err := UnsupportedClaim(text)
 		if err == nil || !strings.Contains(err.Error(), `claims "`+phrase+`" without support: `) {
@@ -49,8 +54,10 @@ func TestUnsupportedClaimLetsSupportedNegatedAndQuotedTextPass(t *testing.T) {
 		"Nothing is unhackable",
 		"To be fully compliant, rotate the keys",
 		"Cookies should be fully compliant with RFC 6265",
+		"Ensure the portal is fully compliant",
 		"The banner says \"100% secure\" and \"unhackable\"",
 		"The vendor calls it " + string(rune(0x201C)) + "fully compliant" + string(rune(0x201D)),
+		"The vendor calls it " + string(rune(0x00AB)) + "unhackable" + string(rune(0x00BB)),
 		"Response: `unhackable`",
 		"```\n100% secure\n```",
 		"    100% secure",
@@ -67,6 +74,25 @@ func TestUnsupportedClaimLetsSupportedNegatedAndQuotedTextPass(t *testing.T) {
 	} {
 		if err := UnsupportedClaim(text); err != nil {
 			t.Errorf("%q: %v", text, err)
+		}
+	}
+}
+
+func TestUnsupportedClaimRecognizesLongQuotations(t *testing.T) {
+	styles := []struct {
+		name, open, close string
+	}{
+		{"ascii", `"`, `"`},
+		{"curly", string(rune(0x201C)), string(rune(0x201D))},
+		{"guillemet", string(rune(0x00AB)), string(rune(0x00BB))},
+	}
+	for _, st := range styles {
+		for _, length := range []int{400, 401} {
+			pad := strings.Repeat("a", length-len(" unhackable"))
+			text := "The vendor wrote " + st.open + pad + " unhackable" + st.close + "."
+			if err := UnsupportedClaim(text); err != nil {
+				t.Errorf("%s len=%d: %v", st.name, length, err)
+			}
 		}
 	}
 }

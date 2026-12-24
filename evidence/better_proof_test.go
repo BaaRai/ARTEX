@@ -40,9 +40,9 @@ func TestBindBetterForTaskUpdatesTheCanonicalProof(t *testing.T) {
 		t.Fatal(n, err)
 	}
 
-	better, err := s.BindBetterForTask(ctx, in.TaskID, r.FindingID, []db.TrafficRef{{TrafficID: "proof", Role: "proof"}}, "second proof")
-	if err != nil || !slices.Equal(better, []string{db.BetterProofTraffic}) {
-		t.Fatalf("better=%v err=%v", better, err)
+	list, better, err := s.BindBetterForTask(ctx, in.TaskID, r.FindingID, []db.TrafficRef{{TrafficID: "proof", Role: "proof"}}, "second proof")
+	if err != nil || list == nil || len(list.Bindings) != 1 || !slices.Equal(better, []string{db.BetterProofTraffic}) {
+		t.Fatalf("list=%v better=%v err=%v", list, better, err)
 	}
 	p := readProof(t, s, r.FindingID)
 	if !strings.HasPrefix(p.Evidence, "first proof\n\n### Better proof from a later report (") || !strings.HasSuffix(p.Evidence, "(traffic proof)\n\nsecond proof") {
@@ -56,22 +56,22 @@ func TestBindBetterForTaskUpdatesTheCanonicalProof(t *testing.T) {
 	}
 
 	// The same report again adds nothing; the missing control does, once.
-	if better, err = s.BindBetterForTask(ctx, in.TaskID, r.FindingID, []db.TrafficRef{{TrafficID: "proof", Role: "proof"}}, "second proof"); err != nil || better != nil {
-		t.Fatalf("again: %v %v", better, err)
+	if list, better, err = s.BindBetterForTask(ctx, in.TaskID, r.FindingID, []db.TrafficRef{{TrafficID: "proof", Role: "proof"}}, "second proof"); err != nil || list == nil || better != nil {
+		t.Fatalf("again: %v %v %v", list, better, err)
 	}
 	if again := readProof(t, s, r.FindingID); again != p {
 		t.Fatalf("a repeated report changed the finding: %+v", again)
 	}
-	if better, err = s.BindBetterForTask(ctx, in.TaskID, r.FindingID, []db.TrafficRef{{TrafficID: "control", Role: "baseline"}}, ""); err != nil || !slices.Equal(better, []string{db.BetterControlTraffic}) {
-		t.Fatalf("control: %v %v", better, err)
+	if list, better, err = s.BindBetterForTask(ctx, in.TaskID, r.FindingID, []db.TrafficRef{{TrafficID: "control", Role: "baseline"}}, ""); err != nil || list == nil || !slices.Equal(better, []string{db.BetterControlTraffic}) {
+		t.Fatalf("control: %v %v %v", list, better, err)
 	}
 	if after := readProof(t, s, r.FindingID); !strings.HasPrefix(after.Evidence, p.Evidence) || !strings.Contains(after.Evidence, "- baseline: POST https://fixture.local/control") || after.Version != 2 {
 		t.Fatalf("control stored: %+v", after)
 	}
 	// One more proof is bound as before, without touching the text.
 	before := readProof(t, s, r.FindingID)
-	if better, err = s.BindBetterForTask(ctx, in.TaskID, r.FindingID, []db.TrafficRef{{TrafficID: "more", Role: "proof"}}, "third"); err != nil || better != nil {
-		t.Fatalf("one more proof: %v %v", better, err)
+	if list, better, err = s.BindBetterForTask(ctx, in.TaskID, r.FindingID, []db.TrafficRef{{TrafficID: "more", Role: "proof"}}, "third"); err != nil || list == nil || better != nil {
+		t.Fatalf("one more proof: %v %v %v", list, better, err)
 	}
 	if after := readProof(t, s, r.FindingID); after.Evidence != before.Evidence || after.Version != 3 {
 		t.Fatalf("one more proof stored: %+v", after)
@@ -98,8 +98,8 @@ func TestBindBetterForTaskRefusals(t *testing.T) {
 		if _, err := s.DB.Exec(`UPDATE findings SET status=$2 WHERE id=$1`, id, status); err != nil {
 			t.Fatal(err)
 		}
-		if better, err := s.BindBetterForTask(ctx, in.TaskID, id, refs, "second"); err != nil || better != nil {
-			t.Errorf("%s: better=%v err=%v", status, better, err)
+		if list, better, err := s.BindBetterForTask(ctx, in.TaskID, id, refs, "second"); err != nil || list == nil || better != nil {
+			t.Errorf("%s: list=%v better=%v err=%v", status, list, better, err)
 		}
 		if p := readProof(t, s, id); p.Evidence != "first proof" || p.Status != status || p.Version != 1 {
 			t.Errorf("%s: %+v", status, p)
@@ -109,21 +109,25 @@ func TestBindBetterForTaskRefusals(t *testing.T) {
 	bare := in
 	bare.Summary = "no address"
 	id := record(bare)
-	if better, err := s.BindBetterForTask(ctx, in.TaskID, id, refs, "second"); err != nil || better != nil {
-		t.Errorf("no host: %v %v", better, err)
+	if list, better, err := s.BindBetterForTask(ctx, in.TaskID, id, refs, "second"); err != nil || list == nil || better != nil {
+		t.Errorf("no host: %v %v %v", list, better, err)
 	}
 	// Another task, an exchange of nobody and a missing finding write nothing.
 	id = record(in)
-	for name, call := range map[string]func() ([]string, error){
-		"another task": func() ([]string, error) { return s.BindBetterForTask(ctx, in.TaskID+1000000, id, refs, "second") },
-		"no task":      func() ([]string, error) { return s.BindBetterForTask(ctx, 0, id, refs, "second") },
-		"no exchange": func() ([]string, error) {
+	for name, call := range map[string]func() (*db.FindingTraffic, []string, error){
+		"another task": func() (*db.FindingTraffic, []string, error) {
+			return s.BindBetterForTask(ctx, in.TaskID+1000000, id, refs, "second")
+		},
+		"no task": func() (*db.FindingTraffic, []string, error) { return s.BindBetterForTask(ctx, 0, id, refs, "second") },
+		"no exchange": func() (*db.FindingTraffic, []string, error) {
 			return s.BindBetterForTask(ctx, in.TaskID, id, []db.TrafficRef{{TrafficID: "absent", Role: "proof"}}, "second")
 		},
-		"no finding": func() ([]string, error) { return s.BindBetterForTask(ctx, in.TaskID, 1<<40, refs, "second") },
+		"no finding": func() (*db.FindingTraffic, []string, error) {
+			return s.BindBetterForTask(ctx, in.TaskID, 1<<40, refs, "second")
+		},
 	} {
-		if better, err := call(); err == nil || better != nil {
-			t.Errorf("%s: better=%v err=%v", name, better, err)
+		if list, better, err := call(); err == nil || list != nil || better != nil {
+			t.Errorf("%s: list=%v better=%v err=%v", name, list, better, err)
 		}
 	}
 	if p := readProof(t, s, id); p.Evidence != "first proof" || p.Version != 0 {
@@ -158,7 +162,7 @@ func TestBindBetterForTaskKnowsTheAssetsOfTheFinding(t *testing.T) {
 			if _, err := s.DB.Exec(`UPDATE findings SET asset_ids=$2 WHERE id=$1`, r.FindingID, string(raw)); err != nil {
 				t.Fatal(err)
 			}
-			better, err := s.BindBetterForTask(ctx, in.TaskID, r.FindingID, []db.TrafficRef{{TrafficID: "proof", Role: "proof"}}, "second")
+			_, better, err := s.BindBetterForTask(ctx, in.TaskID, r.FindingID, []db.TrafficRef{{TrafficID: "proof", Role: "proof"}}, "second")
 			if err != nil || (len(better) == 1) != (name != "another asset") {
 				t.Fatalf("better=%v err=%v", better, err)
 			}

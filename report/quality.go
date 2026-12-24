@@ -556,12 +556,21 @@ var (
 
 	// claimClauseRe ends a clause: a negation or a condition reaches no further.
 	claimClauseRe = regexp.MustCompile(`(?i)[.!?;:,|\n]+(?:\s|$)|\s(?:and|but|so|while|because|although|therefore|however)\s`)
-	claimNegateRe = regexp.MustCompile(`(?i)\b(?:no|not|never|nothing|none|neither|nor|without|cannot)\b|n['\x{2019}]t\b`)
-	// claimGoalRe marks advice and conditions, which claim no compliance.
-	claimGoalRe = regexp.MustCompile(`(?i)\b(?:to (?:be|become|make|remain|stay)|ensure|until|unless|if|whether|must|should|needs?)\b`)
-	// claimDeniedRe is a negation right after the words ("zero-day use was not seen").
-	claimDeniedRe = regexp.MustCompile(`(?i)^(?:\s+\w+){0,2}\s+(?:is|are|was|were|has|have|does|did|could|can)(?:\s+not\b|n['\x{2019}]t\b|not\b)`)
-	claimQuotedRe = regexp.MustCompile(`"[^"]{1,400}"|\x{201C}[^\x{201D}]{1,400}\x{201D}|\x{00AB}[^\x{00BB}]{1,400}\x{00BB}`)
+	// claimNegateRe matches prefix negation that denies the matched claim itself
+	// (either directly before the claim or as a negative subject + copula such
+	// as "No system is"), not unrelated leading words ("No login is required to
+	// exploit this zero-day", "Not only is the site 100% secure").
+	claimNegateRe = regexp.MustCompile(`(?i)(?:(?:\b(?:no|not|never|without|cannot|none|neither|nor)\b|n['\x{2019}]t\b)\s+(?:(?:a|an|the|any|this|that|these|those|be|been|being|become|remain|stay|seem|appear|prove|proven|shown|deemed|considered|guaranteed|claimed|truly|really|actually|strictly|completely|entirely|currently|yet|even|still|to|of)\s+){0,4}|\b(?:(?:nothing|none|nobody|no\s+one)\s+|(?:no|neither)\s+(?:\w+\s+){1,2}?)(?:of\s+(?:the|these|those|them|our|its)\s+(?:\w+\s+){0,2})?(?:is|are|was|were|can\s+be|could\s+be|will\s+be|remains?|stays?|becomes?|proves?\s+to\s+be)\s+(?:(?:truly|really|actually|ever|currently|still|a|an|the|considered|deemed)\s+){0,2}|\bnor\s+(?:is|are|was|were)\s+(?:(?:the|this|that|a|an|our|its|their)\s+)?(?:\w+\s+){1,2})$`)
+	// claimGoalRe marks advice and conditions that qualify compliance itself
+	// ("To be fully compliant", "Cookies should be fully compliant"), not
+	// assertions embedded under another verb ("Users must know that the portal
+	// is fully compliant").
+	claimGoalRe = regexp.MustCompile(`(?i)(?:\b(?:to\s+(?:be|become|remain|stay)|(?:must|should|shall|ought\s+to|needs?\s+to|required\s+to|expected\s+to)\s+(?:be|become|remain|stay)|(?:to\s+)?(?:make|keep|render)\s+(?:(?:the|a|an|this|that|these|those)\s+)?\w+)|\b(?:ensure(?:\s+that)?|verify(?:\s+that)?|check(?:\s+whether)?|confirm(?:\s+whether)?|until|unless|if|whether)\s+(?:(?:the|a|an|this|that|these|those|it|they|its|their|our|your)\s+)?(?:\w+\s+){0,3}(?:is|are|was|were|be|becomes?|remains?|stays?))\s+$`)
+	// claimDeniedRe is a denied observation right after the words ("zero-day
+	// exploitation was not observed"), not an unpatched-status assertion ("the
+	// zero-day is not patched yet").
+	claimDeniedRe = regexp.MustCompile(`(?i)^(?:\s+\w+){0,2}\s+(?:(?:is|are|was|were|has|have|does|did|could|can)\s+not\b|(?:is|are|was|were|has|have|does|did|could)n['\x{2019}]t\b|can['\x{2019}]t\b|cannot\b)(?:\s+(?:been|be))?\s+(?:observed|seen|found|detected|confirmed|present|identified|demonstrated|proven|proved|verified|evidenced|reproduced|applicable|claimed|asserted|exist\w*)\b`)
+	claimQuotedRe = regexp.MustCompile(`"[^"]+"|\x{201C}[^\x{201D}]+\x{201D}|\x{00AB}[^\x{00BB}]+\x{00BB}`)
 	claimURLRe    = regexp.MustCompile(`\S+://\S+`)
 	claimHyphenRe = regexp.MustCompile(`[\x{2010}-\x{2015}\x{2212}]`)
 

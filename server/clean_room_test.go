@@ -142,26 +142,37 @@ func TestCleanRoomMarkerCountsOnlyFromScriptOnTheTarget(t *testing.T) {
 	const m = "cr0123"
 	console := "Total messages: 1 (Errors: 0, Warnings: 0)\n\n[LOG] " + m + " @ https://t.local/a:3"
 	dialog := "### Modal state\n- [\"alert\" dialog with message \"" + m + "\"]: can be handled by browser_handle_dialog"
+	page := func(rawURL string) string {
+		return "### Page\n- Page URL: " + rawURL + "\n- Page Title: Test"
+	}
 	type step struct{ tool, input, output string }
-	open := step{"browser_navigate", `{"url":"https://T.local/a?q=1"}`, "ok"}
+	open := step{"browser_navigate", `{"url":"https://T.local/a?q=1"}`, page("https://T.local/a?q=1")}
 	for name, tc := range map[string]struct {
 		steps []step
 		want  bool
 	}{
-		"console":                  {[]step{open, {"browser_console_messages", `{}`, console}}, true},
-		"dialog of the page":       {[]step{{"browser_navigate", `{"url":"t.local/a"}`, dialog}}, true},
-		"dialog after a click":     {[]step{open, {"browser_click", `{}`, dialog}}, true},
-		"confirm":                  {[]step{open, {"browser_click", `{}`, strings.Replace(dialog, "alert", "confirm", 1)}}, true},
-		"text of the page":         {[]step{open, {"browser_snapshot", `{}`, "text: " + m + "\n[LOG] " + m + " @ https://t.local/a:3"}}, false},
-		"console text not a line":  {[]step{open, {"browser_console_messages", `{}`, "[ERROR] Refused: [LOG] " + m + " @ x"}}, false},
-		"more than the marker":     {[]step{open, {"browser_console_messages", `{}`, "[LOG] " + m + "x @ https://t.local/a:3"}}, false},
-		"dialog in console output": {[]step{open, {"browser_console_messages", `{}`, "[LOG] x\n" + strings.TrimPrefix(dialog, "### Modal state\n")}}, false},
-		"another host":             {[]step{{"browser_navigate", `{"url":"https://u.local/"}`, "ok"}, {"browser_console_messages", `{}`, console}}, false},
-		"no page opened":           {[]step{{"browser_console_messages", `{}`, console}}, false},
-		"another host afterwards":  {[]step{open, {"browser_navigate", `{"url":"http://u.local/"}`, "ok"}, {"browser_console_messages", `{}`, console}}, false},
-		"after going back":         {[]step{open, {"browser_navigate_back", `{}`, "ok"}, {"browser_console_messages", `{}`, console}}, false},
-		"after a tab switch":       {[]step{open, {"browser_tabs", `{"action":"select","index":0}`, "ok"}, {"browser_console_messages", `{}`, console}}, false},
-		"seen, then elsewhere":     {[]step{open, {"browser_console_messages", `{}`, console}, {"browser_navigate", `{"url":"https://u.local/"}`, "ok"}}, true},
+		"console":                      {[]step{open, {"browser_console_messages", `{}`, console}}, true},
+		"legacy page state header":     {[]step{{"browser_navigate", `{"url":"https://t.local/a"}`, "### Page state\n- Page URL: https://t.local/a\n"}, {"browser_console_messages", `{}`, console}}, true},
+		"dialog of the page":           {[]step{{"browser_navigate", `{"url":"t.local/a"}`, page("https://t.local/a") + "\n\n" + dialog}}, true},
+		"dialog after a click":         {[]step{open, {"browser_click", `{}`, dialog}}, true},
+		"confirm":                      {[]step{open, {"browser_click", `{}`, strings.Replace(dialog, "alert", "confirm", 1)}}, true},
+		"text of the page":             {[]step{open, {"browser_snapshot", `{}`, "text: " + m + "\n[LOG] " + m + " @ https://t.local/a:3"}}, false},
+		"console text not a line":      {[]step{open, {"browser_console_messages", `{}`, "[ERROR] Refused: [LOG] " + m + " @ x"}}, false},
+		"more than the marker":         {[]step{open, {"browser_console_messages", `{}`, "[LOG] " + m + "x @ https://t.local/a:3"}}, false},
+		"dialog in console output":     {[]step{open, {"browser_console_messages", `{}`, "[LOG] x\n" + strings.TrimPrefix(dialog, "### Modal state\n")}}, false},
+		"another host":                 {[]step{{"browser_navigate", `{"url":"https://u.local/"}`, page("https://u.local/")}, {"browser_console_messages", `{}`, console}}, false},
+		"redirect to another host":     {[]step{{"browser_navigate", `{"url":"https://t.local/redir"}`, page("https://u.local/landing")}, {"browser_console_messages", `{}`, console}}, false},
+		"redirect dialog on off-host":  {[]step{{"browser_navigate", `{"url":"https://t.local/redir"}`, page("https://u.local/landing") + "\n\n" + dialog}}, false},
+		"unknown url after navigate":   {[]step{{"browser_navigate", `{"url":"https://t.local/a"}`, "ok"}, {"browser_console_messages", `{}`, console}}, false},
+		"spoofed page url in snapshot": {[]step{{"browser_navigate", `{"url":"https://t.local/redir"}`, "### Snapshot\n```yaml\n### Page\n- Page URL: https://t.local/a\n```"}, {"browser_console_messages", `{}`, console}}, false},
+		"click navigates off-target":   {[]step{open, {"browser_click", `{}`, page("https://u.local/out") + "\n\n" + dialog}}, false},
+		"no page opened":               {[]step{{"browser_console_messages", `{}`, console}}, false},
+		"another host afterwards":      {[]step{open, {"browser_navigate", `{"url":"http://u.local/"}`, page("http://u.local/")}, {"browser_console_messages", `{}`, console}}, false},
+		"after going back unknown":     {[]step{open, {"browser_navigate_back", `{}`, "ok"}, {"browser_console_messages", `{}`, console}}, false},
+		"after going back to target":   {[]step{{"browser_navigate", `{"url":"https://u.local/"}`, page("https://u.local/")}, {"browser_navigate_back", `{}`, page("https://t.local/a")}, {"browser_console_messages", `{}`, console}}, true},
+		"after a tab switch unknown":   {[]step{open, {"browser_tabs", `{"action":"select","index":0}`, "ok"}, {"browser_console_messages", `{}`, console}}, false},
+		"after a tab switch to target": {[]step{{"browser_navigate", `{"url":"https://u.local/"}`, page("https://u.local/")}, {"browser_tabs", `{"action":"select","index":0}`, page("https://t.local/a")}, {"browser_console_messages", `{}`, console}}, true},
+		"seen, then elsewhere":         {[]step{open, {"browser_console_messages", `{}`, console}, {"browser_navigate", `{"url":"https://u.local/"}`, page("https://u.local/")}}, true},
 	} {
 		room := &cleanRoomRun{marker: m, hosts: map[string]bool{"t.local": true}}
 		for _, st := range tc.steps {
@@ -291,6 +302,9 @@ func TestCleanRoomContextGivesTheExchangeAndNothingOfTheClaim(t *testing.T) {
 		"no exchange": func() (actool.Result, error) {
 			return s.cleanRoomContext((&cleanRoomRun{}).enter(t.Context()), retest, record, nil)
 		},
+		"metadata read error": func() (actool.Result, error) {
+			return s.cleanRoomContext((&cleanRoomRun{metaErr: "the finding metadata could not be read", proofs: []db.FindingTrafficBinding{proof}}).enter(t.Context()), retest, record, nil)
+		},
 		"unreadable constraints": func() (actool.Result, error) {
 			return s.cleanRoomContext(ctx, &db.FindingRetest{Snapshot: json.RawMessage(`x`)}, record, nil)
 		},
@@ -341,6 +355,7 @@ func TestJudgeCleanRoom(t *testing.T) {
 	started := time.Unix(1_800_000_000, 0)
 	addCleanRoomExchange(t, s, "1", "https://t.local/sent", "retest-9", started.Add(time.Second))
 	addCleanRoomExchange(t, s, "2", "https://t.local/old", "retest-9", started.Add(-time.Hour))
+	addCleanRoomExchange(t, s, "3", "https://t.local/panel", "", started.Add(time.Second))
 	proof := func(paths ...string) (out []db.FindingTrafficBinding) {
 		for _, p := range paths {
 			out = append(out, db.FindingTrafficBinding{Role: "proof", Snapshot: db.TrafficEvidenceSnapshot{Method: "GET", URL: "https://t.local/" + p}})
@@ -358,6 +373,8 @@ func TestJudgeCleanRoom(t *testing.T) {
 		"request sent":            {done, &cleanRoomRun{proofs: proof("sent")}, false, true, ""},
 		"second exchange sent":    {done, &cleanRoomRun{proofs: proof("old", "sent")}, false, true, ""},
 		"nothing sent":            {done, &cleanRoomRun{proofs: proof("old")}, false, false, "no such request was recorded"},
+		"unattributed panel only": {done, &cleanRoomRun{proofs: proof("panel")}, false, false, "no such request was recorded"},
+		"metadata read failed":    {done, &cleanRoomRun{proofs: proof("sent"), metaErr: "the finding metadata could not be read: db down"}, false, false, "finding metadata could not be read"},
 		"no exchange":             {done, &cleanRoomRun{}, false, false, "no such request was recorded"},
 		"capture off":             {done, &cleanRoomRun{proofs: proof("old")}, true, true, "traffic capture was off"},
 		"unreadable URL":          {done, &cleanRoomRun{proofs: []db.FindingTrafficBinding{{}}}, false, false, "could not be read"},
@@ -430,7 +447,9 @@ const cleanRoomReport = `,"poe_level":3,"evidence_quotes":["user admin:  x7"]`
 
 func TestCleanRoomConfirmsAFindingBeforeItIsVerified(t *testing.T) {
 	var narrative atomic.Bool
-	s, f := cleanRoomFixture(t, func(s *Server, call int32, req llm.CompletionRequest) (string, string) {
+	var f *db.RecordedFinding
+	var s *Server
+	s, f = cleanRoomFixture(t, func(s *Server, call int32, req llm.CompletionRequest) (string, string) {
 		raw, _ := json.Marshal(req.Messages)
 		if strings.Contains(string(raw), "bound evidence") || strings.Contains(string(raw), "Evidence API") {
 			narrative.Store(true)
@@ -442,7 +461,11 @@ func TestCleanRoomConfirmsAFindingBeforeItIsVerified(t *testing.T) {
 			if !strings.Contains(string(raw), "http://evidence.local/") {
 				t.Error("the session did not get the exchange")
 			}
-			if _, err := s.m.traffic.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,task_id) VALUES('again',?,'evidence.local','POST','/','http://evidence.local/',200,'')`, time.Now().Unix()); err != nil {
+			var convID int64
+			if err := s.m.pg.QueryRow(`SELECT conversation_id FROM finding_retests WHERE finding_id=$1 ORDER BY id DESC LIMIT 1`, f.FindingID).Scan(&convID); err != nil {
+				t.Error(err)
+			}
+			if _, err := s.m.traffic.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,task_id) VALUES('again',?,'evidence.local','POST','/','http://evidence.local/',200,?)`, time.Now().Unix(), fmt.Sprintf("retest-%d", convID)); err != nil {
 				t.Error(err)
 			}
 			return "record_finding_retest_result", `{"verdict":"fixed","summary":"s","evidence":"e","negative_control":"c"}`
