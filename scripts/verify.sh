@@ -74,11 +74,23 @@ want_go() { [ "$WEB_ONLY" -eq 0 ]; }
 want_web() { [ "$GO_ONLY" -eq 0 ]; }
 
 if want_go; then
-  require_cmd go
+  GO_CMD=${GO_CMD:-go}
+  if ! command -v "$GO_CMD" >/dev/null 2>&1; then
+    if [ "$GO_CMD" = go ]; then
+      GO_CMD=go.exe
+    fi
+  fi
+  require_cmd "$GO_CMD"
   require_cmd git
+  GOFMT_CMD=${GOFMT_CMD:-gofmt}
+  if ! command -v "$GOFMT_CMD" >/dev/null 2>&1; then
+    if [ "$GOFMT_CMD" = gofmt ]; then
+      GOFMT_CMD=gofmt.exe
+    fi
+  fi
 
   want=$(awk '/^go /{print $2; exit}' go.mod)
-  got=$(go env GOVERSION | sed 's/^go//')
+  got=$("$GO_CMD" env GOVERSION | sed 's/^go//')
   # Numeric compare, portable to macOS (no GNU `sort -V`). A newer toolchain
   # is fine: CI deliberately runs a `go-stable` job alongside the pinned floor.
   version_ge() {
@@ -86,7 +98,7 @@ if want_go; then
       split(a, A, "."); split(b, B, ".")
       for (i = 1; i <= 3; i++) {
         if (A[i] + 0 > B[i] + 0) exit 0
-        if (A[i] + 0 < B[i] + 0) exit 1
+        if (A[i] + 0 < B[i] + 0) exit 1 
       }
       exit 0
     }'
@@ -114,7 +126,7 @@ if want_go; then
     # Check the files contributors can still edit, including new untracked
     # files. Batch paths for Git Bash's command-line limit.
     out=$(git ls-files -z --cached --others --exclude-standard -- '*.go' \
-      | existing_go_files | xargs -0 -n 100 gofmt -l --) || return "$?"
+      | existing_go_files | xargs -0 -n 100 "$GOFMT_CMD" -l --) || return "$?"
     if [ -n "$out" ]; then
       printf 'gofmt required:\n%s\n' "$out"
       return 1
@@ -122,11 +134,11 @@ if want_go; then
   }
 
   run_step "gofmt" check_gofmt
-  run_step "go mod tidy -diff" go mod tidy -diff
-  run_step "go mod verify" go mod verify
-  run_step "go build" go build ./...
-  run_step "go vet" go vet ./...
-  run_step "go test -p 1" go test -p 1 ./...
+  run_step "go mod tidy -diff" "$GO_CMD" mod tidy -diff
+  run_step "go mod verify" "$GO_CMD" mod verify
+  run_step "go build" "$GO_CMD" build ./...
+  run_step "go vet" "$GO_CMD" vet ./...
+  run_step "go test -p 1" "$GO_CMD" test -p 1 ./...
 
   if [ "$SECURITY" -eq 1 ]; then
     require_cmd govulncheck
@@ -139,7 +151,7 @@ if want_go; then
       ./intercept ./llmpool ./llmrec ./mcphttp ./notify ./server
       ./sidequestion ./traffic ./traffic/rewrite
     )
-    run_step "go test -race -p 1" go test -race -p 1 "${RACE_PKGS[@]}"
+    run_step "go test -race -p 1" "$GO_CMD" test -race -p 1 "${RACE_PKGS[@]}"
   fi
 fi
 
@@ -196,10 +208,11 @@ if [ "$GO_ONLY" -eq 0 ] && [ "$WEB_ONLY" -eq 0 ]; then
   require_cmd python3
   if command -v shellcheck >/dev/null 2>&1; then
     run_step "shellcheck" shellcheck -S warning \
-      install.sh update.sh start.sh build.sh scripts/backup.sh scripts/check-migration-overlap.sh scripts/rotate-secrets.sh \
+      install.sh update.sh start.sh build.sh scripts/backup.sh scripts/test-backup-env.sh \
+      scripts/check-migration-overlap.sh scripts/rotate-secrets.sh \
       scripts/test-rotate-secrets.sh scripts/verify.sh \
       wordlists/fetch-seclists.sh \
-      reset-password.sh scripts/extract-changelog-section.sh \
+      reset-password.sh scripts/test-reset-password.sh scripts/extract-changelog-section.sh \
       scripts/test-extract-changelog-section.sh .github/scripts/bot.sh \
       scripts/test-bot-context.sh scripts/test-bot-mention.sh \
       scripts/test-docker-sock.sh scripts/test-verify.sh \
@@ -217,6 +230,8 @@ if [ "$GO_ONLY" -eq 0 ] && [ "$WEB_ONLY" -eq 0 ]; then
   run_step "runner token tests" bash scripts/test-runner-token.sh
   run_step "build packaging tests" bash scripts/test-build-packaging.sh
   run_step "rotate secrets tests" bash scripts/test-rotate-secrets.sh
+  run_step "reset password tests" bash scripts/test-reset-password.sh
+  run_step "backup env tests" bash scripts/test-backup-env.sh
   run_step "verification script tests" bash scripts/test-verify.sh
 fi
 

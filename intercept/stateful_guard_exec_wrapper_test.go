@@ -105,6 +105,112 @@ func TestClassifyHTTPActionExecWrapperMutations(t *testing.T) {
 			wantHosts: []string{"target.lab.local"},
 		},
 		{
+			// A bundled shell flag: -lc ends in -c, which takes the payload.
+			name:      "find_exec_bash_bundled_lc_post",
+			command:   `find . -exec bash -lc 'curl -d x https://target.lab.local/api' \;`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "find_exec_bash_bundled_lc_get",
+			command:   `find . -exec bash -lc 'curl -s https://target.lab.local/' \;`,
+			wantMut:   false,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// node accepts --eval=CODE as one word.
+			name:      "find_exec_node_eval_attached_post",
+			command:   `find . -exec node --eval='fetch("https://target.lab.local/api",{method:"POST"})' \;`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "find_exec_node_eval_attached_get",
+			command:   `find . -exec node --eval='fetch("https://target.lab.local/api")' \;`,
+			wantMut:   false,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// $0 is the first word after the program, and a flag can come from it.
+			name:      "find_exec_bash_dollar_zero_post",
+			command:   `find . -exec bash -c 'curl "$0" x https://target.lab.local/api' -d \;`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// Braced positional references read the same arguments.
+			name:      "find_exec_bash_braced_positional_post",
+			command:   `find . -exec bash -c 'curl ${1} x https://target.lab.local/api' sh -d \;`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// PowerShell takes -c as the short form of -Command.
+			name:      "find_exec_pwsh_short_command_post",
+			command:   `find . -exec pwsh -c 'curl -d x https://target.lab.local/api' \;`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// Program text attached to -c is not an option bundle.
+			name:      "find_exec_bash_attached_c_post",
+			command:   `find . -exec bash -c'curl -X POST http://target.lab.local/api -d a; echo done' \;`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// The unused positional argument is not program text.
+			name:      "find_exec_bash_lc_positional_get",
+			command:   `find . -exec bash -lc 'curl -s "$1"' sh https://target.lab.local -d \;`,
+			wantMut:   false,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// The invoking shell consumes the backslash inside double quotes,
+			// so the reference is live and -d is program text.
+			name:      "find_exec_bash_c_double_quoted_escaped_positional",
+			command:   `find . -exec bash -c "curl \$1 x https://target.lab.local/api" sh -d \;`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// PowerShell parameter names are case-insensitive.
+			name:      "find_exec_pwsh_command_lowercase",
+			command:   `find . -exec pwsh -command 'curl -d x https://target.lab.local/api' \;`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// The short alias is a PowerShell parameter too, so its case does
+			// not change what it means: -C carries the program just as -c does.
+			name:      "find_exec_pwsh_uppercase_short_command_post",
+			command:   `find . -exec pwsh -C 'curl -d x https://target.lab.local/api' \;`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// Mixed case on the long form, as a control for the same rule.
+			name:      "find_exec_pwsh_mixed_case_command_post",
+			command:   `find . -exec pwsh -CoMmAnD 'curl -d x https://target.lab.local/api' \;`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// An escaped reference is literal text: the argument it would name
+			// is not program text.
+			name:      "find_exec_bash_lc_escaped_positional",
+			command:   `find . -exec bash -lc 'curl -s \$1' sh '-X POST https://target.lab.local' \;`,
+			wantMut:   false,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// A shell's -e is errexit: a script file carries no inline program.
+			name:      "find_exec_bash_script_file",
+			command:   `find . -exec bash -xe ./deploy.sh --method POST \;`,
+			wantMut:   false,
+			wantHosts: nil,
+		},
+		{
 			// -k is a flag, not a value-taking option: curl stays the command.
 			name:      "parallel_keep_order_post",
 			command:   `parallel -k curl -d 'x' https://target.lab.local/{} ::: one`,
@@ -157,5 +263,30 @@ func TestClassifyHTTPActionExecWrapperMutations(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// An escaped reference is literal text, so the argument it would name is not
+// program text; the same reference with its backslash escaped is live.
+func TestShellPayloadWithArgs(t *testing.T) {
+	args := []callWord{{Value: "sh"}, {Value: "-X"}, {Value: "POST"}}
+	for _, tc := range []struct {
+		prog string
+		want string
+	}{
+		{`curl -s \$1`, `curl -s \$1`},
+		{`curl -s $1`, `curl -s $1 -X`},
+		{`curl -s ${1}`, `curl -s ${1} -X`},
+		{`curl -s \${1}`, `curl -s \${1}`},
+		{`curl -s \\$1`, `curl -s \\$1 -X`},
+		// Inside double quotes the invoking shell has already consumed the
+		// backslash, so the reference is live.
+		{`"curl -s \$1"`, `"curl -s \$1" -X`},
+		{`curl -s \$@`, `curl -s \$@`},
+		{`curl -s $@`, `curl -s $@ sh -X POST`},
+	} {
+		if got := shellPayloadWithArgs(tc.prog, args); got != tc.want {
+			t.Errorf("shellPayloadWithArgs(%q) = %q, want %q", tc.prog, got, tc.want)
+		}
 	}
 }
