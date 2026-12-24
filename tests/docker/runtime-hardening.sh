@@ -149,13 +149,25 @@ import json,sys
 raw=sys.stdin.read()
 try: docs=json.loads(raw) if raw.strip().startswith("[") else [json.loads(l) for l in raw.splitlines() if l.strip()]
 except Exception: docs=[]
-names={d.get("Service",""):d.get("Health","") for d in docs}
-print("ok" if names.get("artex")=="healthy" and names.get("artex-runner")=="healthy" else "wait")
+svc={d.get("Service",""):d for d in docs}
+# artex-runner has a healthcheck; the panel does not on this branch, so it is
+# only required to be running here — its readiness is probed over HTTP below.
+ok = svc.get("artex-runner",{}).get("Health")=="healthy" and svc.get("artex",{}).get("State")=="running"
+print("ok" if ok else "wait")
 ' 2>/dev/null || echo wait)"
   [ "$hs" = "ok" ] && break; sleep 5
 done
 [ "$hs" = "ok" ] || die "stack did not become healthy"
-ok_case "stack healthy"
+# Panel readiness: /api/health is public; retry while it boots.
+panel="wait"
+for _ in $(seq 1 60); do
+  if "${C[@]}" exec -T artex-runner sh -c 'curl -fsS -m 3 http://artex:8787/api/health' >/dev/null 2>&1; then
+    panel="ok"; break
+  fi
+  sleep 5
+done
+[ "$panel" = "ok" ] || die "panel /api/health did not answer"
+ok_case "stack healthy (runner healthy, panel serving /api/health)"
 
 # ── Test canaries (before any exec so the proxy Never-list sees the net) ──
 info "canaries"
