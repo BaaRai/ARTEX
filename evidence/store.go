@@ -401,20 +401,33 @@ func (s *Store) copySnapshots(snapshots []db.TrafficEvidenceSnapshot, dest strin
 				if err != nil {
 					return err
 				}
+				if _, err = os.Stat(target); err == nil {
+					return verifyFile(target, hash, length)
+				} else if !os.IsNotExist(err) {
+					return err
+				}
 				if err = os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 					return err
 				}
-				out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
-				if os.IsExist(err) {
-					return verifyFile(target, hash, length)
-				}
+				out, err := os.CreateTemp(filepath.Dir(target), ".copy-*")
 				if err != nil {
 					return err
 				}
-				_, copyErr := io.Copy(out, f)
-				syncErr := out.Sync()
-				closeErr := out.Close()
-				return errors.Join(copyErr, syncErr, closeErr)
+				defer func() { out.Close(); os.Remove(out.Name()) }()
+				n, err := io.Copy(out, f)
+				if err != nil {
+					return err
+				}
+				if n != length {
+					return fmt.Errorf("incomplete snapshot copy: expected %d bytes, copied %d bytes", length, n)
+				}
+				if err = out.Sync(); err != nil {
+					return err
+				}
+				if err = out.Close(); err != nil {
+					return err
+				}
+				return os.Rename(out.Name(), target)
 			}(); err != nil {
 				return err
 			}
