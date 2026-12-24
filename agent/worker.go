@@ -224,6 +224,17 @@ func defaultToolsExcept(base string, exclude ...string) []actool.CoreTool {
 	return out
 }
 
+func workerDefaultTools(base string) []actool.CoreTool {
+	tools := defaultToolsExcept(base, "MultiEdit", "Glob")
+	for _, tool := range tools {
+		if file, ok := tool.(*confinedFileTool); ok && file.Name() == "Grep" {
+			// The SDK describes ripgrep. Keep its schema and let catalog edits win.
+			file.CoreTool = DecorateTool(file.CoreTool, "Search files. With multiline, use (?m) for line anchors.", nil)
+		}
+	}
+	return tools
+}
+
 func (w *Worker) SetCompactionWindowResolver(fn func() int) { w.windowFn = fn }
 
 func (w *Worker) compactionWindow() int {
@@ -511,6 +522,34 @@ func cachePrefixEnabled() bool {
 	return true
 }
 
+// Apply the resource warning after tool resolution. Stored templates take
+// precedence over the seed, and upgrading must not replace user edits.
+func workerSearchNotice(body string, tools []actool.CoreTool) string {
+	const limits = "Restart at offset 0 on file/timestamp changes. Entry caps apply before glob/type filters. Narrow partial listings by directory or exact path. Bound shell pipelines."
+	const coverage = "Report incomplete coverage from skips or limits even without matches."
+	for _, tool := range tools {
+		if tool.Name() != "Grep" {
+			continue
+		}
+		var missing []string
+		for _, part := range []struct{ marker, text string }{
+			{"confined Grep tool", "Prefer the confined Grep tool over Bash grep/rg. Stay in the intent directory."},
+			{"head_limit/offset", "Page with head_limit/offset."},
+			{"only to a reported offset", "Advance only to a reported offset."},
+			{limits, limits}, {coverage, coverage},
+		} {
+			if !strings.Contains(body, part.marker) {
+				missing = append(missing, part.text)
+			}
+		}
+		if len(missing) > 0 {
+			return "\n\n" + strings.Join(missing, " ")
+		}
+		break
+	}
+	return ""
+}
+
 // workerSystemParts splits workerSystem at the first per-intent volatile
 // segment (workerArtifactSpec(runDir)) without reordering any text:
 //   - staticPart  = body + untrustedContentTail + workerTrafficBlock
@@ -730,6 +769,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	}
 	tsx.SetTriageClient(w.triage)
 	tsx.SetTaskID(taskID)
+	tsx.SetProxy(w.proxyAddr, w.proxyCACert)
 	tsx.SetStatefulGuard(intercept.StatefulGuardFromContext(ctx))
 	coverageEnabled := coverageOn(as, taskID)
 	tsx.SetCoverageEnabled(coverageEnabled)
@@ -748,11 +788,8 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// phase, Bash is hidden via Settlement.DisabledTools (no local gating needed).
 	base := append(tsx.DropUnconfiguredGhidraTools(tsx.DropCoverageTools(tsx.WorkerTools())), w.extraTools...)
 	base = withWireTools(ctx, tsx, base)
-	// The worker deliberately gets no MultiEdit/Glob/Grep: precise file edits use Edit,
-	// searching goes through Bash(grep/find) — narrowing the tool surface and reducing
-	// low-value calls. The rest of the SDK default tools (Read/Write/Edit/LS/Bash/Sleep)
-	// are kept as usual.
-	base = append(base, defaultToolsExcept(w.workDir, "MultiEdit", "Glob", "Grep")...)
+	// Keep Glob and MultiEdit excluded. Grep uses the same root as Read.
+	base = append(base, workerDefaultTools(w.workDir)...)
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), IntentID: intent.ID})
 	// Worker-only loop guards: the failure-loop guard pauses the intent for
 	// operator input after three identical deterministic tool failures (#894);
@@ -803,6 +840,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		}
 	}
 	staticPart, dynamicTail := workerSystemParts(w.proxyAddr, w.proxyCACert, w.workDir, runDir)
+	staticPart += workerSearchNotice(staticPart, tools)
 	dynamicTail += toolAvailabilityBlock(ctx)
 	dynamicTail += frameLessonsBlock(w.lessonsBlock)
 	if w.wantConstraints() {

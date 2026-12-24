@@ -88,6 +88,9 @@ func (h *hintTracker) tellLocked(g *BashLoopGuard, r *hintState, taskID, callTok
 	}
 }
 
+// hintHeaderValue matches the rest of a header line written by hand.
+const hintHeaderValue = `[^\n"':]{0,6}:[ \t]*(?:[^\s"'(][^"'\n]*?(?:\\r|\\n|\n|$|["']\s*[,\]"'])|["']\s*\+[^\n]*?\\r)`
+
 var (
 	// A Bash command that sends requests in parallel.
 	hintParallelRe = regexp.MustCompile(`\bxargs\b[^\n|]*\s(?:-P\s*|--max-procs[= ])(?:0|[2-9]|[1-9]\d)` +
@@ -101,12 +104,15 @@ var (
 	hintRaceRouteRe = regexp.MustCompile(`(?i:redeem|redemption|coupon|voucher|transfer|withdraw|checkout)|(?i:balance)s?(?:[^a-z]|$)` +
 		`|(?:^|[^a-zA-Z])(?i:upvote|downvote|vote|claim)s?(?:[^a-z]|$)`)
 
-	// HTTP bytes written by hand, and the two framing headers in them.
+	// HTTP bytes written by hand, and the two framing headers in them. A header
+	// counts when it is written as a line: its value ends the line or a quoted item
+	// of a list, or is added to the string. A parser of the answer names it only.
 	hintRawSenderRe = regexp.MustCompile(`(?:^|[\s;|&(])(?:nc|ncat|netcat|socat|telnet)\s|openssl\s+s_client|/dev/tcp/|socket\.(?:socket|create_connection)|net\.(?:Dial|connect|createConnection)|asyncio\.open_connection`)
-	hintRawHTTPRe   = regexp.MustCompile(`HTTP/1\.[01]`)
+	hintHeadEndRe   = regexp.MustCompile(`HTTP/1\.[01]|\\r\\n\\r\\n|\\n\\n|\r?\n\r?\n`)
 	hintGrepRe      = regexp.MustCompile(`\b[ef]?grep\s+(?:-\S+\s+)*(?:'[^']*'|"[^"]*"|\S+)`)
-	hintLengthRe    = regexp.MustCompile(`(?i)content-length.{0,6}?:`)
-	hintEncodingRe  = regexp.MustCompile(`(?i)transfer-encoding.{0,6}?:`)
+	hintLengthRe    = regexp.MustCompile(`(?i)content-length` + hintHeaderValue)
+	hintEncodingRe  = regexp.MustCompile(`(?i)transfer-encoding` + hintHeaderValue)
+	hintCurlRe      = regexp.MustCompile(`\bcurl\s`)
 	hintCurlTERe    = regexp.MustCompile(`(?i)(?:-H|--header)[= ]*\$?['"]?\s*transfer-encoding`)
 	hintCurlCLRe    = regexp.MustCompile(`(?i)(?:-H|--header)[= ]*\$?['"]?\s*content-length`)
 
@@ -139,7 +145,7 @@ func (t *Traffic) ObserveBashCommand(call *BashLoopCall, command string) {
 		return
 	}
 	parallel := hintParallelRe.MatchString(command) || hintBackgroundRe.MatchString(command) && hintWaitRe.MatchString(command)
-	framing := t.handmadeFraming(call.taskID, command)
+	framing := handmadeFraming(command)
 
 	h := t.hints
 	h.mu.Lock()
@@ -153,36 +159,30 @@ func (t *Traffic) ObserveBashCommand(call *BashLoopCall, command string) {
 	}
 }
 
-// handmadeFraming says how a command writes HTTP framing by hand, "" when it does
-// not. Raw HTTP without conflicting framing counts only for a host known to
-// answer through a proxy.
-func (t *Traffic) handmadeFraming(taskID, command string) string {
+// handmadeFraming says how a command writes conflicting HTTP framing by hand, ""
+// when it does not. Raw HTTP alone is no sign of a framing test, whatever answers.
+func handmadeFraming(command string) string {
 	sent := hintGrepRe.ReplaceAllString(command, "")
-	raw := hintRawSenderRe.MatchString(sent)
-	if hintCurlTERe.MatchString(sent) && hintCurlCLRe.MatchString(sent) {
-		return "This curl command sends both Transfer-Encoding and Content-Length, and curl may change them."
-	}
-	if !raw {
-		return ""
-	}
-	te, cl := len(hintEncodingRe.FindAllString(sent, 2)), len(hintLengthRe.FindAllString(sent, 2))
-	if te > 0 && cl > 0 || te > 1 {
-		return "This command writes ambiguous HTTP framing by hand on a raw socket."
-	}
-	id, err := strconv.ParseInt(taskID, 10, 64)
-	if err != nil || !hintRawHTTPRe.MatchString(sent) {
-		return ""
-	}
-	for _, stack := range t.ProxyStacksForTask(id) {
-		host := stack.Asset
-		if u, err := url.Parse("//" + host); err == nil && u.Hostname() != "" {
-			host = u.Hostname()
+	for _, curl := range hintCurlRe.Split(sent, -1)[1:] {
+		if framingConflict(curl, hintCurlTERe, hintCurlCLRe) {
+			return "This curl command sends conflicting Transfer-Encoding or Content-Length headers, and curl may change them."
 		}
-		if strings.Contains(sent, host) {
-			return fmt.Sprintf("This command writes raw HTTP by hand to %s, for which traffic_signals reports PROXY_STACK.", boundedOneLine(host, 120))
+	}
+	if !hintRawSenderRe.MatchString(sent) {
+		return ""
+	}
+	for _, head := range hintHeadEndRe.Split(sent, -1) {
+		if framingConflict(head, hintEncodingRe, hintLengthRe) {
+			return "This command writes ambiguous HTTP framing by hand on a raw socket."
 		}
 	}
 	return ""
+}
+
+// framingConflict reports whether the headers of one request frame its body twice:
+// Transfer-Encoding with Content-Length, or one of them more than once.
+func framingConflict(head string, encoding, length *regexp.Regexp) bool {
+	return len(encoding.FindAllString(head, 2))+len(length.FindAllString(head, 2)) > 1
 }
 
 // observeHints reads one recorded answer to an unchanged request. callToken is ""
