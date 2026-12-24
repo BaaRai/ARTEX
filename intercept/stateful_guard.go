@@ -2019,7 +2019,7 @@ func adbShellRemoteWords(args []callWord) (isShell bool, remote []callWord) {
 		}
 		break
 	}
-	return true, args[j:]
+	return true, args[min(j, len(args)):]
 }
 
 func isDirectAndroidCommand(prog string, args []callWord) bool {
@@ -2355,7 +2355,7 @@ func unwrapAndroidRemoteCommand(words []callWord) (string, []callWord) {
 				}
 				i++
 			}
-			words = rest[i:]
+			words = rest[min(i, len(rest)):]
 		default:
 			return prog, rest
 		}
