@@ -69,7 +69,7 @@ func TestDecoyGoalRefusal(t *testing.T) {
 	ctx := context.Background()
 	rec := &decoyRecorder{suspected: map[string]string{"d1": "fake env", "d2": "fake api"}}
 	ts := &ToolSet{taskID: 9, findingRecorder: rec}
-	if got := ts.decoyGoalRefusal(ctx, 3, 4, []string{"d1", "d2"}); !strings.HasPrefix(got, "prove_goal refused: all the proof bound to finding 4") || !strings.Contains(got, "(fake env; fake api)") || !strings.Contains(got, "Goal 3 stays open") || rec.task != 9 {
+	if got := ts.decoyGoalRefusal(ctx, 3, 4, []string{"d1", "d2"}); !strings.HasPrefix(got, "prove_goal refused: all the proof bound to finding 4") || !strings.Contains(got, "(fake env; fake api)") || !strings.Contains(got, "Goal 3 stays open") || !strings.Contains(got, "PATCH /api/exploration/findings/{id}/traffic/{binding_id}") || rec.task != 9 {
 		t.Errorf("decoys only: %q", got)
 	}
 	if got := ts.decoyGoalRefusal(ctx, 3, 4, []string{"d1", "ok"}); got != "" {
@@ -84,6 +84,33 @@ func TestDecoyGoalRefusal(t *testing.T) {
 	}
 	if got := (&ToolSet{}).decoyGoalRefusal(ctx, 3, 4, []string{"d1"}); got != "" {
 		t.Errorf("no recorder: %q", got)
+	}
+}
+
+type duplicateBinderStub struct {
+	decoyRecorder
+	bindings []db.FindingTrafficBinding
+}
+
+func (s *duplicateBinderStub) BindForTask(_ context.Context, _, findingID int64, _ []db.TrafficRef) (*db.FindingTraffic, error) {
+	return &db.FindingTraffic{FindingID: findingID, Bindings: s.bindings}, nil
+}
+
+func TestBindDuplicateTrafficReportsUnchangedRole(t *testing.T) {
+	stub := &duplicateBinderStub{
+		bindings: []db.FindingTrafficBinding{
+			{ID: 1, Role: "supporting", Snapshot: db.TrafficEvidenceSnapshot{SourceTrafficID: "tx-clean"}},
+		},
+	}
+	ts := &ToolSet{taskID: 7, findingRecorder: stub}
+	res := map[string]any{}
+	ts.bindDuplicateTraffic(context.Background(), res, 42, 0, "summary", []db.TrafficRef{{TrafficID: "tx-clean", Role: "proof"}}, "", "")
+
+	raw, _ := json.Marshal(res)
+	out := string(raw)
+	if !strings.Contains(out, `"existing_role":"supporting"`) || !strings.Contains(out, `"requested_role":"proof"`) ||
+		!strings.Contains(out, "role was not changed") || !strings.Contains(out, "PATCH /api/exploration/findings/{id}/traffic/{binding_id}") {
+		t.Fatalf("duplicate bind response did not report unchanged role: %s", out)
 	}
 }
 
@@ -165,5 +192,77 @@ func TestDecoyFindingDoesNotCloseGoalPG(t *testing.T) {
 	}
 	if ok, msg := prove(); !ok || nodeState(t, store, goal) != "met" {
 		t.Fatalf("a proof from the application was refused: %s", msg)
+	}
+
+	// Changing the clean proof to supporting removes it from effective proof
+	// selection while the decoy proof remains, so the met goal must reopen.
+	list, err := d.GetFindingTraffic(context.Background(), saved.FindingID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cleanBindingID int64
+	for _, b := range list.Bindings {
+		if b.Snapshot.SourceTrafficID == page {
+			cleanBindingID = b.ID
+			break
+		}
+	}
+	if cleanBindingID == 0 {
+		t.Fatalf("clean binding not found in %+v", list.Bindings)
+	}
+	supporting := "supporting"
+	if err := d.EditFindingTraffic(context.Background(), saved.FindingID, cleanBindingID, list.Version, &supporting, nil, false, nil); err != nil {
+		t.Fatalf("demote clean proof to supporting: %v", err)
+	}
+	if got := nodeState(t, store, goal); got != "open" {
+		t.Fatalf("goal stayed %q after demoting clean proof to supporting while decoy proof remained", got)
+	}
+
+	// Re-promoting the clean binding back to proof allows prove_goal again;
+	// then deleting it must also reopen the goal because only the decoy remains.
+	list, err = d.GetFindingTraffic(context.Background(), saved.FindingID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proofRole := "proof"
+	if err := d.EditFindingTraffic(context.Background(), saved.FindingID, cleanBindingID, list.Version, &proofRole, nil, false, nil); err != nil {
+		t.Fatalf("re-promote clean binding to proof: %v", err)
+	}
+	if ok, msg := prove(); !ok || nodeState(t, store, goal) != "met" {
+		t.Fatalf("re-proving with clean proof failed: %s", msg)
+	}
+	list, err = d.GetFindingTraffic(context.Background(), saved.FindingID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.EditFindingTraffic(context.Background(), saved.FindingID, cleanBindingID, list.Version, nil, nil, true, nil); err != nil {
+		t.Fatalf("remove clean proof binding: %v", err)
+	}
+	if got := nodeState(t, store, goal); got != "open" {
+		t.Fatalf("goal stayed %q after deleting clean proof binding while only decoy proof remained", got)
+	}
+
+	// Filtered explicit proof (wrong host) must not fall back to a matching supporting binding.
+	otherHost := func(path, headers, body string) string {
+		t.Helper()
+		id, err := tr.RecordWireExchange(traffic.WireExchange{TaskID: strconv.FormatInt(task.ID, 10), Method: http.MethodGet, URL: "https://other.example.test" + path,
+			RequestHead: []byte("GET " + path + " HTTP/1.1\r\nHost: other.example.test\r\n\r\n"), ResponseHead: []byte("HTTP/1.1 200 OK\r\n" + headers + "\r\n"), ResponseBody: []byte(body)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	foreignProof := otherHost("/.env", "Content-Type: text/plain\r\n", "SECRET=1")
+	res := callGuardTool(t, ts.addFinding(), fmt.Sprintf(`{"vulnclass":"xss","name":"Separate finding","severity":"high","summary":"GET https://decoy.example.test/a","asset_ids":[%d],"force_register":true,"traffic_refs":[{"traffic_id":%q,"role":"proof"},{"traffic_id":%q,"role":"supporting"}]}`, asset, foreignProof, page))
+	if res.IsError {
+		t.Fatal(res.Flatten())
+	}
+	var saved2 db.RecordedFinding
+	if err := json.Unmarshal([]byte(strings.SplitN(res.Flatten(), "\n", 2)[1]), &saved2); err != nil {
+		t.Fatal(err)
+	}
+	resProve := callGuardTool(t, ts.proveGoal(), fmt.Sprintf(`{"goal_id":%d,"evidence_id":%d,"reason":"x"}`, goal, saved2.NodeID))
+	if !resProve.IsError || nodeState(t, store, goal) != "open" {
+		t.Fatalf("filtered explicit proof fell back to supporting traffic and closed goal: %s", resProve.Flatten())
 	}
 }

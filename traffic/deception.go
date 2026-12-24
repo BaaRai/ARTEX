@@ -475,6 +475,10 @@ type deceptionAnalysis struct {
 	Signals     []PassiveSignal
 	// Marks has every exchange, with why it proves nothing or "".
 	Marks map[string]string
+	// BaselineHosts records each authority whose scanned records supplied a
+	// guessed-decoy baseline (at least guessedMinBaseline responses across
+	// guessedMinRoutes confirmed routes with a non-empty header fingerprint).
+	BaselineHosts map[string]bool
 }
 
 func harHeadersToHTTP(headers []HARHeader) http.Header {
@@ -529,9 +533,10 @@ func deceptionAddEdge(edges map[string]map[string]bool, parent, child string) {
 // suppress another's routes.
 func analyzeDeception(records []deceptionRecord) deceptionAnalysis {
 	res := deceptionAnalysis{
-		Provenance:  map[string]RouteProvenance{},
-		Quarantined: map[string]string{},
-		Marks:       map[string]string{},
+		Provenance:    map[string]RouteProvenance{},
+		Quarantined:   map[string]string{},
+		Marks:         map[string]string{},
+		BaselineHosts: map[string]bool{},
 	}
 	if len(records) == 0 {
 		return res
@@ -547,7 +552,10 @@ func analyzeDeception(records []deceptionRecord) deceptionAnalysis {
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		prov, quar, sigs := analyzeDeceptionGroup(groups[k], res.Marks)
+		prov, quar, sigs, hasBaseline := analyzeDeceptionGroup(groups[k], res.Marks)
+		if hasBaseline {
+			res.BaselineHosts[deceptionRecordAuthority(groups[k][0])] = true
+		}
 		for p, v := range prov {
 			if prev, ok := res.Provenance[p]; !ok || v == RouteProvenanceActive || prev != RouteProvenanceActive {
 				if v == RouteProvenanceActive || !ok {
@@ -569,11 +577,11 @@ func analyzeDeception(records []deceptionRecord) deceptionAnalysis {
 	return res
 }
 
-func analyzeDeceptionGroup(records []deceptionRecord, marks map[string]string) (map[string]RouteProvenance, map[string]string, []PassiveSignal) {
+func analyzeDeceptionGroup(records []deceptionRecord, marks map[string]string) (map[string]RouteProvenance, map[string]string, []PassiveSignal, bool) {
 	prov := map[string]RouteProvenance{}
 	quar := map[string]string{}
 	if len(records) == 0 {
-		return prov, quar, nil
+		return prov, quar, nil, false
 	}
 	active := map[string]bool{}
 	unrendered := map[string]bool{}
@@ -708,7 +716,7 @@ func analyzeDeceptionGroup(records []deceptionRecord, marks map[string]string) (
 		signals, honeypot = append(signals, sig), &sig
 	}
 	markExchanges(marks, records, recordPaths, decoys, honeypot)
-	return prov, quar, signals
+	return prov, quar, signals, baseline > 0
 }
 
 // unrenderedDecoySignals finds the decoys among the routes that only an

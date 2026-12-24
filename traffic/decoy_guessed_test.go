@@ -2,11 +2,16 @@ package traffic
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/Autumn-27/artex/db"
 )
 
 const guessedFakeBody = `{"status":"ok","backup":"2024-11-02","items":["users.sql","orders.sql"],"next":null}`
@@ -61,6 +66,7 @@ func TestGuessedDecoyRoutes(t *testing.T) {
 		{"API that also creates", with(guessedRec("/api/users", 200, "[1]", "Server", "uvicorn"), guessedRec("/api/orders", 201, "{}", "Server", "uvicorn")), nil},
 		{"API that the application links to", with(guessedRec("/app.js", 200, `fetch("/api/me")`, "Content-Type", "text/javascript", "Server", "Apache/2.4"), guessedRec("/api/me", 200, "{}", "Server", "uvicorn"), guessedRec("/api/users", 200, "[1]", "Server", "uvicorn")), nil},
 		{"catch-all page of the application", with(guessedRec("/.env", 200, string(app[0].RespBody), "Server", "cdn"), guessedRec("/a/b", 200, string(app[0].RespBody), "Server", "cdn")), nil},
+		{"catch-all whose body mentions the guessed path", with(guessedRec("/app", 200, string(app[0].RespBody), "Server", "cdn")), nil},
 		{"same page with the application headers", with(guessedRec("/api/backup", 200, guessedFakeBody, "Server", "Apache/2.4", "X-Powered-By", "PHP/8.4"), guessedRec("/internal/users", 200, guessedFakeBody, "Server", "Apache/2.4", "X-Powered-By", "PHP/8.4")), nil},
 		{"same page with one header more", with(guessedRec("/api/backup", 200, guessedFakeBody, "Server", "Apache/2.4", "X-Powered-By", "PHP/8.4", "X-Trace-Id", "1"), guessedRec("/internal/users", 200, guessedFakeBody, "Server", "Apache/2.4", "X-Powered-By", "PHP/8.4", "X-Trace-Id", "1")), nil},
 		{"another server that kept the policy", append(guessedApp("Server", "Apache/2.4", "Content-Security-Policy", "x"), guessedRec("/admin", 200, "x", "Server", "other", "Content-Security-Policy", "x")), nil},
@@ -179,9 +185,12 @@ func TestSuspectedDecoysOfTask(t *testing.T) {
 	recordDeceptionExchange(t, tr, "8", "GET", "/.env", 200, nil, decoyMockHeaders(), "TOKEN=x")
 	decoy, page, other := exchangeIDOf(t, tr, "7", "/.env"), exchangeIDOf(t, tr, "7", "/a"), exchangeIDOf(t, tr, "8", "/.env")
 
-	got, err := tr.SuspectedDecoys(ctx, 7, []string{decoy, page, other, "none"})
+	got, err := tr.SuspectedDecoys(ctx, 7, []string{decoy, page, other})
 	if err != nil || len(got) != 1 || !strings.HasPrefix(got[decoy], "suspected_decoy_trap: ") {
 		t.Fatalf("suspected %v, %v", got, err)
+	}
+	if _, err := tr.SuspectedDecoys(ctx, 7, []string{"none"}); !errors.Is(err, db.ErrTrafficExchangeNotFound) {
+		t.Fatalf("missing exchange err = %v, want ErrTrafficExchangeNotFound", err)
 	}
 	if got, err = tr.SuspectedDecoys(ctx, 8, []string{other}); err != nil || len(got) != 0 {
 		t.Fatalf("task without a baseline: %v, %v", got, err)
@@ -216,4 +225,161 @@ func TestSuspectedDecoysOfTask(t *testing.T) {
 	if got, err = (*Traffic)(nil).SuspectedDecoys(ctx, 7, []string{decoy}); err == nil {
 		t.Fatalf("no store answered %v", got)
 	}
+	// Retention deleting a cited exchange fails closed rather than treating it as clean.
+	if _, err := tr.db.Exec(`DELETE FROM exchanges WHERE id = ?`, decoy); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.SuspectedDecoys(ctx, 7, []string{decoy}); !errors.Is(err, db.ErrTrafficExchangeNotFound) {
+		t.Fatalf("deleted exchange err = %v, want ErrTrafficExchangeNotFound", err)
+	}
+}
+
+// Regression: scanSignals must not sanitize deceptionRecord.Template before
+// matching against ExtractDeceptionRouteHintsAt identities, so a linked route
+// carrying a sensitive segment (/reset/abcdef) keeps its confirmed-route
+// exemption while an unlinked decoy (/reset/zyxwvu) is flagged and redacted.
+func TestGuessedDecoyLinkedSensitivePathNotMarked(t *testing.T) {
+	tr, _ := openTraffic(t)
+	ctx := context.Background()
+	recordDeceptionExchange(t, tr, "11", "GET", "/", 200, nil, decoyBaselineHeaders(), `<a href="/a">a</a><a href="/b">b</a><a href="/c">c</a><a href="/d">d</a><a href="/reset/abcdef">reset</a>`)
+	for _, p := range []string{"/a", "/b", "/c", "/d"} {
+		recordDeceptionExchange(t, tr, "11", "GET", p, 200, nil, decoyBaselineHeaders(), "<p>"+p+"</p>")
+	}
+	// Linked /reset/abcdef is served by another backend (missing baseline
+	// headers, different Server); unlinked /reset/zyxwvu is a bare front-proxy
+	// decoy. Only the unlinked route should be marked.
+	otherBackend := http.Header{"Content-Type": {"text/html"}, "Server": {"auth-backend"}}
+	recordDeceptionExchange(t, tr, "11", "GET", "/reset/abcdef", 200, nil, otherBackend, "<p>reset form</p>")
+	recordDeceptionExchange(t, tr, "11", "GET", "/reset/zyxwvu", 200, nil, decoyMockHeaders(), "<p>fake reset</p>")
+
+	linked := exchangeIDOf(t, tr, "11", "/reset/abcdef")
+	unlinked := exchangeIDOf(t, tr, "11", "/reset/zyxwvu")
+	got, err := tr.SuspectedDecoys(ctx, 11, []string{linked, unlinked})
+	if err != nil {
+		t.Fatalf("SuspectedDecoys: %v", err)
+	}
+	if got[linked] != "" {
+		t.Fatalf("linked /reset/abcdef was falsely marked as decoy: %q", got[linked])
+	}
+	if !strings.HasPrefix(got[unlinked], "suspected_decoy_trap: ") {
+		t.Fatalf("unlinked /reset/zyxwvu was not marked as decoy: %v", got)
+	}
+	rep, err := tr.SignalsForTasks(ctx, SignalOptions{Host: "app.example.test", Limit: 50}, []int64{11})
+	if err != nil {
+		t.Fatalf("SignalsForTasks: %v", err)
+	}
+	foundSignal := false
+	for _, s := range rep.Signals {
+		if strings.Contains(s.Template, "zyxwvu") || strings.Contains(s.Detail, "zyxwvu") || strings.Contains(s.Template, "abcdef") || strings.Contains(s.Detail, "abcdef") {
+			t.Fatalf("unredacted token leaked in signal: %+v", s)
+		}
+		if s.Kind == "SUSPECTED_DECOY_TRAP" && s.Context == "guessed_path" {
+			foundSignal = true
+		}
+	}
+	if !foundSignal {
+		t.Fatalf("expected guessed_path decoy signal for unlinked reset path, got %+v", rep.Signals)
+	}
+}
+
+// Regression: when a spilled baseline blob is unavailable, SuspectedDecoys
+// must fail closed (marks stay nil) while ordinary Signals still falls back
+// to inline previews.
+func TestSuspectedDecoysFailsClosedWhenBaselineBlobMissing(t *testing.T) {
+	tr, _ := openTraffic(t)
+	ctx := context.Background()
+	// Place links beyond the 8 KiB inline preview but inside signalMaxBodyParse
+	// (128 KiB), and pad past maxInlineBody so the root page spills to _blobs.
+	pad := strings.Repeat("<!-- pad -->\n", 1000) // ~13 KiB > blobPreview
+	tail := strings.Repeat("<!-- end -->\n", (maxInlineBody/13)+100)
+	rootBody := "<html><body>" + pad + `<a href="/a">a</a><a href="/b">b</a><a href="/c">c</a><a href="/d">d</a>` + tail + "</body></html>"
+	if len(rootBody) <= maxInlineBody {
+		t.Fatalf("root fixture did not exceed maxInlineBody: %d", len(rootBody))
+	}
+	recordDeceptionExchange(t, tr, "12", "GET", "/", 200, nil, decoyBaselineHeaders(), rootBody)
+	for _, p := range []string{"/a", "/b", "/c", "/d"} {
+		recordDeceptionExchange(t, tr, "12", "GET", p, 200, nil, decoyBaselineHeaders(), "<p>"+p+"</p>")
+	}
+	recordDeceptionExchange(t, tr, "12", "GET", "/.env", 200, nil, decoyMockHeaders(), "TOKEN=x")
+	decoy := exchangeIDOf(t, tr, "12", "/.env")
+
+	// With blobs intact, the decoy is caught.
+	got, err := tr.SuspectedDecoys(ctx, 12, []string{decoy})
+	if err != nil || !strings.HasPrefix(got[decoy], "suspected_decoy_trap: ") {
+		t.Fatalf("with blob intact: %v, %v", got, err)
+	}
+	// Clear cache and make blobs unavailable.
+	tr.clearSignalCache()
+	if err := os.RemoveAll(filepath.Join(tr.dir, "_blobs")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.SuspectedDecoys(ctx, 12, []string{decoy}); err == nil {
+		t.Fatal("SuspectedDecoys succeeded with a missing baseline blob; want fail-closed error")
+	}
+	// Ordinary signal reporting still succeeds using the preview fallback.
+	if _, err := tr.SignalsForTasks(ctx, SignalOptions{Host: "app.example.test", Limit: 50}, []int64{12}); err != nil {
+		t.Fatalf("ordinary SignalsForTasks failed on missing blob: %v", err)
+	}
+}
+
+// Regression: when later traffic evicts "/" from the latest signalScanLimit
+// window while the decoy exchange itself is still inside that window (or when
+// the decoy was recorded > signalScanLimit rows after "/"), SuspectedDecoys
+// must still reconstruct the baseline instead of treating missing baseline
+// data as a clean verdict.
+func TestSuspectedDecoysReconstructsEvictedBaseline(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("root evicted while decoy remains in latest window", func(t *testing.T) {
+		tr, _ := openTraffic(t)
+		recordGuessedApp(t, tr, "13")
+		recordDeceptionExchange(t, tr, "13", "GET", "/.env", 200, nil, decoyMockHeaders(), "TOKEN=x")
+		decoy := exchangeIDOf(t, tr, "13", "/.env")
+
+		// 5 app pages + 1 decoy = 6 rows. Adding signalScanLimit-5 (995) rows
+		// makes 1001 rows total, evicting row 1 ("/") while keeping row 6 ("/.env").
+		tx, err := tr.db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range signalScanLimit - 5 {
+			if _, err := tx.Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,task_id) SELECT ?,MAX(ts)+1,'app.example.test','GET','/a','http://app.example.test/a',403,'13' FROM exchanges`, fmt.Sprintf("evict-%d", i)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		got, err := tr.SuspectedDecoys(ctx, 13, []string{decoy})
+		if err != nil || !strings.HasPrefix(got[decoy], "suspected_decoy_trap: ") {
+			t.Fatalf("boundary eviction missed decoy: %v, %v", got, err)
+		}
+	})
+
+	t.Run("decoy recorded more than signalScanLimit rows after baseline", func(t *testing.T) {
+		tr, _ := openTraffic(t)
+		recordGuessedApp(t, tr, "14")
+		tx, err := tr.db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range signalScanLimit + 50 {
+			if _, err := tx.Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,task_id) SELECT ?,MAX(ts)+1,'app.example.test','GET','/a','http://app.example.test/a',403,'14' FROM exchanges`, fmt.Sprintf("fuzz-%d", i)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		recordDeceptionExchange(t, tr, "14", "GET", "/.env", 200, nil, decoyMockHeaders(), "TOKEN=x")
+		decoy := exchangeIDOf(t, tr, "14", "/.env")
+		// Ensure decoy has the latest timestamp so it sits past the baseline window.
+		if _, err := tr.db.Exec(`UPDATE exchanges SET ts = (SELECT MAX(ts)+1 FROM exchanges) WHERE id = ?`, decoy); err != nil {
+			t.Fatal(err)
+		}
+		got, err := tr.SuspectedDecoys(ctx, 14, []string{decoy})
+		if err != nil || !strings.HasPrefix(got[decoy], "suspected_decoy_trap: ") {
+			t.Fatalf("deep eviction missed decoy: %v, %v", got, err)
+		}
+	})
 }

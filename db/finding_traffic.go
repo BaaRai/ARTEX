@@ -18,9 +18,10 @@ import (
 )
 
 var (
-	ErrEvidenceConflict = errors.New("traffic evidence has changed, please refresh and retry")
-	ErrFindingNotFound  = errors.New("finding does not exist")
-	ErrEvidenceNotFound = errors.New("traffic evidence does not exist")
+	ErrEvidenceConflict        = errors.New("traffic evidence has changed, please refresh and retry")
+	ErrFindingNotFound         = errors.New("finding does not exist")
+	ErrEvidenceNotFound        = errors.New("traffic evidence does not exist")
+	ErrTrafficExchangeNotFound = errors.New("traffic exchange no longer exists")
 )
 
 // This lock covers the evidence filesystem as well as its SQL references. All
@@ -74,18 +75,36 @@ func ValidTrafficRole(role string) bool {
 	return role == "baseline" || role == "proof" || role == "verification" || role == "supporting"
 }
 
+func explicitProofTrafficRole(role string) bool {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "proof", "verification":
+		return true
+	default:
+		return false
+	}
+}
+
+// proofSelectionTier classifies a binding role by effective proof selection:
+// explicit proofs (proof/verification = 2) supersede supporting fallback (1),
+// while baseline and unknown roles (0) never prove a finding.
+func proofSelectionTier(role string) int {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "proof", "verification":
+		return 2
+	case "supporting":
+		return 1
+	default:
+		return 0
+	}
+}
+
 // proofBearingTrafficRole reports whether a binding role can prove a finding.
 // Baseline is the normal control exchange: it shows ordinary behaviour, so it
 // never proves the claimed vulnerability on its own. Supporting stays
 // proof-bearing because it is the default role for bindings recorded without
 // one. Unknown roles fail closed.
 func proofBearingTrafficRole(role string) bool {
-	switch strings.ToLower(strings.TrimSpace(role)) {
-	case "proof", "verification", "supporting":
-		return true
-	default:
-		return false
-	}
+	return proofSelectionTier(role) > 0
 }
 
 // ResponseStatus returns the captured HTTP status. A zero column falls back to
@@ -413,10 +432,12 @@ func (d *DB) EditFindingTraffic(ctx context.Context, findingID, bindingID, versi
 				}
 			}
 		} else {
-			// A binding leaving the proof-bearing roles (corrected to
-			// baseline or removed) can withdraw the evidence a met goal
-			// rests on, even when other proof-bearing bindings remain:
-			// they may be for a different host than the finding's asset.
+			// Any removal of a proof-bearing binding or role edit that changes
+			// effective proof selection (for example, demoting a clean proof to
+			// supporting while an explicit decoy proof remains, or promoting a
+			// decoy supporting/baseline binding to explicit proof so clean
+			// supporting bindings no longer fall back) can withdraw the proof a
+			// met goal rests on.
 			var oldRole string
 			err := tx.QueryRow(`SELECT role FROM finding_traffic_bindings WHERE finding_id=$1 AND id=$2`, findingID, bindingID).Scan(&oldRole)
 			if errors.Is(err, sql.ErrNoRows) {
@@ -425,8 +446,9 @@ func (d *DB) EditFindingTraffic(ctx context.Context, findingID, bindingID, versi
 			if err != nil {
 				return err
 			}
-			withdrawsProof = proofBearingTrafficRole(oldRole) &&
-				(remove || (role != nil && !proofBearingTrafficRole(*role)))
+			withdrawsProof = (remove && proofBearingTrafficRole(oldRole)) ||
+				(role != nil && proofSelectionTier(oldRole) != proofSelectionTier(*role) &&
+					(proofBearingTrafficRole(oldRole) || explicitProofTrafficRole(*role)))
 			var res sql.Result
 			if remove {
 				res, err = tx.Exec(`DELETE FROM finding_traffic_bindings WHERE finding_id=$1 AND id=$2`, findingID, bindingID)
@@ -463,7 +485,7 @@ func (d *DB) EditFindingTraffic(ctx context.Context, findingID, bindingID, versi
 		if !nodeID.Valid {
 			return nil
 		}
-		return reopenGoalsProvedByNodeTx(ctx, tx, nodeID.Int64)
+		return reopenGoalsProvedByNodeTx(ctx, tx, nodeID.Int64, d.decoyTrafficChecker())
 	})
 }
 
@@ -858,12 +880,28 @@ ORDER BY b.position, b.id`, findingID)
 		return false
 	}
 
-	var matched, explicit []string
+	// Track whether explicit proof ("proof" or "verification") is bound before
+	// capture and host filtering. Supporting traffic stands in only when no
+	// explicit proof is bound; a failing explicit proof must never be replaced
+	// by a supporting binding.
+	hasExplicitProof := false
+	for _, sn := range snaps {
+		if explicitProofTrafficRole(sn.role) {
+			hasExplicitProof = true
+			break
+		}
+	}
+
+	var matched []string
 	missingInCapture := false
 	hostMismatch := false
 	sawProofBearing := false
 	for _, sn := range snaps {
-		if !proofBearingTrafficRole(sn.role) {
+		if hasExplicitProof {
+			if !explicitProofTrafficRole(sn.role) {
+				continue
+			}
+		} else if !proofBearingTrafficRole(sn.role) {
 			continue
 		}
 		sawProofBearing = true
@@ -895,20 +933,14 @@ ORDER BY b.position, b.id`, findingID)
 			continue
 		}
 		matched = append(matched, tid)
-		if r := strings.ToLower(strings.TrimSpace(sn.role)); r == "proof" || r == "verification" {
-			explicit = append(explicit, tid)
-		}
 	}
 	if len(matched) > 0 {
-		if len(explicit) == 0 {
-			explicit = matched
-		}
 		return &FindingProofCheck{
 			Proven:            true,
 			FindingID:         findingID,
 			EvidenceVersion:   evidenceVersion,
 			MatchedTrafficIDs: matched,
-			ProofTrafficIDs:   explicit,
+			ProofTrafficIDs:   matched,
 		}, nil
 	}
 	reason := "finding has no verified bound traffic_ref"

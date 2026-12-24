@@ -58,7 +58,7 @@ func (t *ToolSet) decoyGoalRefusal(ctx context.Context, goal, finding int64, tra
 	if why == "" {
 		return ""
 	}
-	return fmt.Sprintf("prove_goal refused: all the proof bound to finding %d is suspected to be a decoy (%s). Goal %d stays open.%s Bind that exchange to the finding as proof, then call prove_goal again.", finding, why, goal, decoyAdvice)
+	return fmt.Sprintf("prove_goal refused: all the proof bound to finding %d is suspected to be a decoy (%s). Goal %d stays open.%s Bind a new exchange to the finding as proof (or, if that exchange is already bound under another role such as supporting, have an operator change its role via PATCH /api/exploration/findings/{id}/traffic/{binding_id}), then call prove_goal again.", finding, why, goal, decoyAdvice)
 }
 
 // onlyDecoys returns the reasons when every exchange is suspected, "" otherwise.

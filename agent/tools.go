@@ -2219,6 +2219,28 @@ func (t *ToolSet) bindDuplicateTraffic(ctx context.Context, res map[string]any, 
 	}
 	res["traffic_refs_status"] = "bound_to_existing_finding"
 	res["existing_finding_bound_traffic"] = len(list.Bindings)
+	existingRoleByTraffic := make(map[string]string, len(list.Bindings))
+	for _, b := range list.Bindings {
+		if sid := strings.TrimSpace(b.Snapshot.SourceTrafficID); sid != "" {
+			existingRoleByTraffic[sid] = b.Role
+		}
+	}
+	var unchanged []map[string]string
+	var unchangedNotes []string
+	for _, ref := range refs {
+		if existing, ok := existingRoleByTraffic[ref.TrafficID]; ok && existing != ref.Role {
+			unchanged = append(unchanged, map[string]string{
+				"traffic_id":     ref.TrafficID,
+				"existing_role":  existing,
+				"requested_role": ref.Role,
+			})
+			unchangedNotes = append(unchangedNotes, fmt.Sprintf("%s is already bound with role %q (role was not changed to %q)", ref.TrafficID, existing, ref.Role))
+		}
+	}
+	if len(unchanged) > 0 {
+		res["unchanged_binding_roles"] = unchanged
+		res["traffic_refs_note"] = "Existing binding roles were not changed: " + strings.Join(unchangedNotes, "; ") + ". An operator must edit the existing binding role via PATCH /api/exploration/findings/{id}/traffic/{binding_id}."
+	}
 	if impactDoubt != "" && t.ts != nil {
 		if err := t.ts.AppendFindingCounterevidenceForTask(ctx, t.taskID, findingID, impactPrefix+impactDoubt); err != nil {
 			slog.Warn("[impact] failed to persist impact warning on duplicate finding", "finding_id", findingID, "err", err)

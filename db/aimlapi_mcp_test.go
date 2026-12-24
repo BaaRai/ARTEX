@@ -157,7 +157,7 @@ func TestSeedAimlapiMCPMarkerReadError(t *testing.T) {
 		t.Fatal(err)
 	}
 	sqlDB.Close()
-	err = (&DB{sqlDB}).seedAimlapiMCP()
+	err = (&DB{DB: sqlDB}).seedAimlapiMCP()
 	if err == nil || !strings.Contains(err.Error(), "read marker") {
 		t.Fatalf("err=%v, want the marker read error before any insert", err)
 	}

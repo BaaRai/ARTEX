@@ -152,6 +152,7 @@ func guessedDecoys(records []deceptionRecord, paths []string, hints [][]RouteHin
 			routes[p] = true
 		}
 		if confirmed[p] {
+			appBodies[guessedBodyHash(rec, "")] = true
 			appBodies[guessedBodyHash(rec, p)] = true
 		}
 		// A server that also answers "not found" or "bad request", or that
@@ -180,8 +181,9 @@ func guessedDecoys(records []deceptionRecord, paths []string, hints [][]RouteHin
 			continue
 		}
 		missing := base.missing(hdr)
+		rawBody := guessedBodyHash(rec, "")
 		body := guessedBodyHash(rec, p)
-		if len(missing)*2 < len(base.fingerprint) || realServers[upstreamSignature(hdr)] || appBodies[body] {
+		if len(missing)*2 < len(base.fingerprint) || realServers[upstreamSignature(hdr)] || appBodies[rawBody] || appBodies[body] {
 			real[p] = true
 			continue
 		}

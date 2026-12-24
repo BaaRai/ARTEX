@@ -170,6 +170,24 @@ func TestInconsistentState(t *testing.T) {
 		{"one object lost", []hpx{get("/api/notes/99", other), create("5"), gone("5")}, false},
 		{"objects read back", []hpx{create("5"), get("/api/notes/5", `{"id":5}`), create("6"), get("/api/notes/6", `{"id":6}`)}, false},
 		{"objects deleted", []hpx{get("/api/notes/99", other), create("5"), {method: "DELETE", path: "/api/notes/5", status: 204}, gone("5"), create("6"), {method: "DELETE", path: "/api/notes/6", status: 204}, gone("6")}, false},
+		{"objects deleted by another account", []hpx{
+			{path: "/api/notes/99", body: other, head: "Authorization: Bearer a\r\n"},
+			{method: "POST", path: "/api/notes", status: 201, body: `{"id":5,"text":"t"}`, head: "Authorization: Bearer a\r\n"},
+			{method: "DELETE", path: "/api/notes/5", status: 204, head: "Authorization: Bearer b\r\n"},
+			{path: "/api/notes/5", status: 404, head: "Authorization: Bearer a\r\n"},
+			{method: "POST", path: "/api/notes", status: 201, body: `{"id":6,"text":"t"}`, head: "Authorization: Bearer a\r\n"},
+			{method: "DELETE", path: "/api/notes/6", status: 204, head: "Authorization: Bearer b\r\n"},
+			{path: "/api/notes/6", status: 404, head: "Authorization: Bearer a\r\n"},
+		}, false},
+		{"refused delete by another account keeps witness", []hpx{
+			{path: "/api/notes/99", body: other, head: "Authorization: Bearer a\r\n"},
+			{method: "POST", path: "/api/notes", status: 201, body: `{"id":5,"text":"t"}`, head: "Authorization: Bearer a\r\n"},
+			{method: "DELETE", path: "/api/notes/5", status: 403, head: "Authorization: Bearer b\r\n"},
+			{path: "/api/notes/5", status: 404, head: "Authorization: Bearer a\r\n"},
+			{method: "POST", path: "/api/notes", status: 201, body: `{"id":6,"text":"t"}`, head: "Authorization: Bearer a\r\n"},
+			{method: "DELETE", path: "/api/notes/6", status: 403, head: "Authorization: Bearer b\r\n"},
+			{path: "/api/notes/6", status: 404, head: "Authorization: Bearer a\r\n"},
+		}, true},
 		{"objects hidden from another account", edit([]hpx{get("/api/notes/99", other), create("5"), gone("5"), create("6"), gone("6")}, func(i int, x *hpx) {
 			if x.method == "POST" {
 				x.head = "Authorization: Bearer a\r\n"

@@ -147,8 +147,8 @@ func inconsistentState(records []deceptionRecord) bool {
 		keys  map[string]bool
 	}
 	last := map[string]seen{}
-	created := map[string]string{} // object URL and credentials -> id
-	readable := map[string]bool{}  // collections that did return an object
+	created := map[string]map[string]string{} // object URL -> credentials -> id
+	readable := map[string]bool{}             // collections that did return an object
 	drifted, lost := map[string]bool{}, map[string]bool{}
 	missing := map[string]string{} // object -> its collection
 	epoch := 0
@@ -165,18 +165,23 @@ func inconsistentState(records []deceptionRecord) bool {
 			epoch++
 			if rec.Method == http.MethodPost && (rec.Status == http.StatusOK || rec.Status == http.StatusCreated) {
 				if id := jsonObjectID(rec.RespBody); id != "" {
-					created[target+"/"+id+"\x00"+who] = id
+					obj := target + "/" + id
+					if created[obj] == nil {
+						created[obj] = map[string]string{}
+					}
+					created[obj][who] = id
 				}
-			} else {
-				// Changed or deleted on purpose: no longer a witness.
-				delete(created, target+"\x00"+who)
+			} else if rec.Status >= 200 && rec.Status < 400 {
+				// Changed or deleted on purpose: invalidate witnesses for the
+				// shared object across all accounts.
+				delete(created, target)
 				delete(lost, target)
 				delete(missing, target)
 			}
 			continue
 		}
 		collection := target[:max(strings.LastIndexByte(target, '/'), 0)]
-		id, ours := created[target+"\x00"+who]
+		id, ours := created[target][who]
 		switch {
 		case rec.Status == http.StatusNotFound && ours:
 			missing[target] = collection

@@ -69,6 +69,12 @@ type SignalOptions struct {
 	maxRowID int64 // read nothing recorded after it; 0 reads up to now
 }
 
+type decoyScan struct {
+	marks         map[string]string
+	truncated     bool
+	baselineHosts map[string]bool
+}
+
 type signalCacheEntry struct {
 	maxRowID      int64
 	rowCount      int64
@@ -76,6 +82,7 @@ type signalCacheEntry struct {
 	scanTruncated bool
 	signals       []PassiveSignal
 	marks         map[string]string
+	baselineHosts map[string]bool
 }
 
 type signalAcc struct {
@@ -127,11 +134,12 @@ func (t *Traffic) signalsWithOptions(ctx context.Context, opts SignalOptions, ta
 }
 
 // scanSignals also returns why each scanned exchange is suspected to be a decoy
-// (deceptionAnalysis.Marks), nil when the scan was cut short.
-func (t *Traffic) scanSignals(ctx context.Context, opts SignalOptions, taskIDs []int64, includeUnowned bool) (SignalReport, map[string]string, error) {
+// (deceptionAnalysis.Marks), nil when the scan was cut short or fell back from
+// an unavailable response blob.
+func (t *Traffic) scanSignals(ctx context.Context, opts SignalOptions, taskIDs []int64, includeUnowned bool) (SignalReport, decoyScan, error) {
 	hostName, port, limit, err := t.reportHost(opts.Host, opts.Limit, signalDefaultLimit, signalMaxLimit)
 	if err != nil {
-		return SignalReport{}, nil, err
+		return SignalReport{}, decoyScan{}, err
 	}
 
 	// Subdomain matching only makes sense for DNS hostnames (not IP literals).
@@ -178,7 +186,11 @@ func (t *Traffic) scanSignals(ctx context.Context, opts SignalOptions, taskIDs [
 		sameGen := t.sigCacheGen == cacheGen
 		t.sigCacheMu.Unlock()
 		if sameGen && hit && cached.maxRowID == maxRowID && cached.rowCount == rowCount {
-			return sliceSignalReport(displayHost, cached.scanned, cached.scanTruncated, cached.signals, limit), cached.marks, nil
+			return sliceSignalReport(displayHost, cached.scanned, cached.scanTruncated, cached.signals, limit), decoyScan{
+				marks:         cached.marks,
+				truncated:     cached.scanTruncated,
+				baselineHosts: cached.baselineHosts,
+			}, nil
 		}
 	}
 
@@ -194,7 +206,7 @@ LEFT JOIN exchange_bodies b ON b.id = e.id
 WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 	rows, err := t.db.QueryContext(ctx, q, bodyScanArgs(signalMaxBodyParse, whereArgs, signalScanLimit+1)...)
 	if err != nil {
-		return SignalReport{}, nil, err
+		return SignalReport{}, decoyScan{}, err
 	}
 	defer rows.Close()
 
@@ -245,7 +257,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 				timedOut = true
 				break
 			}
-			return SignalReport{}, nil, err
+			return SignalReport{}, decoyScan{}, err
 		}
 		scanned++
 		sigHost := rowHost
@@ -256,8 +268,8 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 			sigHost = net.JoinHostPort(sigHost, port)
 		}
 		method = canonicalMethod(method)
-		tmpl = templateOrPath(tmpl, rawURL)
-		tmpl = sanitizeSignalTemplate(tmpl)
+		rawTmpl := templateOrPath(tmpl, rawURL)
+		tmpl = sanitizeSignalTemplate(rawTmpl)
 
 		var reqHeaders, respHeaders []HARHeader
 		if reqHead != "" {
@@ -333,7 +345,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 			respText = string(decodedResp)
 		}
 		deceptionRecords = append(deceptionRecords, deceptionRecord{
-			ID: id, TaskID: taskID, Host: sigHost, Method: method, Template: tmpl,
+			ID: id, TaskID: taskID, Host: sigHost, Method: method, Template: rawTmpl,
 			URL: rawURL, Status: status, RespHeader: harHeadersToHTTP(respHeaders), RespBody: decodedResp,
 			Facts: honeypotFactsOf(durationMS, reqHead, rawURL, reqBody),
 		})
@@ -356,14 +368,21 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 			scanTruncated = true
 			timedOut = true
 		} else {
-			return SignalReport{}, nil, err
+			return SignalReport{}, decoyScan{}, err
 		}
 	}
 
 	var marks map[string]string
+	var baselineHosts map[string]bool
 	if !timedOut {
 		deception := analyzeDeception(deceptionRecords)
-		marks = deception.Marks
+		// Keep marks nil when any required blob was unavailable: a truncated
+		// preview can hide baseline links and make a decoy look clean. The
+		// ordinary signal report keeps the existing preview fallback.
+		if !blobFallback {
+			marks = deception.Marks
+			baselineHosts = deception.BaselineHosts
+		}
 		for _, sig := range deception.Signals {
 			record(sig)
 		}
@@ -432,12 +451,17 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 				scanTruncated: scanTruncated,
 				signals:       signals,
 				marks:         marks,
+				baselineHosts: baselineHosts,
 			}
 		}
 		t.sigCacheMu.Unlock()
 	}
 
-	return sliceSignalReport(displayHost, scanned, scanTruncated, signals, limit), marks, nil
+	return sliceSignalReport(displayHost, scanned, scanTruncated, signals, limit), decoyScan{
+		marks:         marks,
+		truncated:     scanTruncated,
+		baselineHosts: baselineHosts,
+	}, nil
 }
 
 func canonicalMethod(m string) string {

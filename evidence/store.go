@@ -28,6 +28,9 @@ type Store struct {
 }
 
 func New(pg *db.DB, tr *traffic.Traffic, dir string) *Store {
+	if pg != nil && tr != nil {
+		pg.SetDecoyTrafficChecker(tr.SuspectedDecoys)
+	}
 	return &Store{DB: pg, Traffic: tr, Dir: dir}
 }
 
