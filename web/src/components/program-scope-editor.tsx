@@ -253,9 +253,9 @@ export function ProgramScopeEditor({
           <table className="w-full text-xs">
             <thead className="bg-muted/50 text-muted-foreground">
               <tr>
-                <th className="px-2 py-1 text-left font-medium">{t("Line")}</th>
-                <th className="px-2 py-1 text-left font-medium">{t("Pasted")}</th>
-                <th className="px-2 py-1 text-left font-medium">{t("Becomes")}</th>
+                <th className="px-2 py-1 text-start font-medium">{t("Line")}</th>
+                <th className="px-2 py-1 text-start font-medium">{t("Pasted")}</th>
+                <th className="px-2 py-1 text-start font-medium">{t("Becomes")}</th>
               </tr>
             </thead>
             <tbody>
