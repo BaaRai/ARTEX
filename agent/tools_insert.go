@@ -818,6 +818,9 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// finding or a fact, or look up a test while executing an intent.
 		t.knowledgeLookup(),
 		t.cveLookup(),
+		// precedent_lookup: how real reports got past the protection in the way, or
+		// how a bug class has been found before. Optional (ARTEX_HEXBRAIN_URL).
+		t.precedentLookup(),
 		// lease_status: check live per-host mutation leases before hitting lease conflicts.
 		t.leaseStatus(),
 		t.waitForLease(),

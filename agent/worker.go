@@ -786,7 +786,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// base = built-in worker tools ∪ host tools (traffic) ∪ default tools (incl. Bash);
 	// then augment with the agent's visible skills/MCP. During the SDK settlement
 	// phase, Bash is hidden via Settlement.DisabledTools (no local gating needed).
-	base := append(tsx.DropUnconfiguredGhidraTools(tsx.DropCoverageTools(tsx.WorkerTools())), w.extraTools...)
+	base := append(tsx.DropUnconfiguredPrecedentTools(tsx.DropUnconfiguredGhidraTools(tsx.DropCoverageTools(tsx.WorkerTools()))), w.extraTools...)
 	base = withWireTools(ctx, tsx, base)
 	// Keep Glob and MultiEdit excluded. Grep uses the same root as Read.
 	base = append(base, workerDefaultTools(w.workDir)...)

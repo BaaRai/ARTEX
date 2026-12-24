@@ -2,15 +2,11 @@ package agent
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
-	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -86,61 +82,7 @@ func (c *cveLookupClient) requestClient(ctx context.Context, proxy, caCert strin
 	if !c.policyAware {
 		return c.httpClient, func() {}, nil
 	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	// ARTEX's selected route is explicit in proxy. An empty setting means direct
-	// egress, so ambient HTTP(S)_PROXY variables cannot silently change routing.
-	transport.Proxy = nil
-	if proxy != "" {
-		proxyURL, err := url.Parse(proxy)
-		if err != nil || proxyURL.Scheme == "" || proxyURL.Host == "" {
-			transport.CloseIdleConnections()
-			return nil, func() {}, errors.New("configured CVE lookup proxy is invalid")
-		}
-		transport.Proxy = http.ProxyURL(proxyURL)
-	}
-	if caCert != "" {
-		pem, err := os.ReadFile(caCert)
-		if err != nil {
-			transport.CloseIdleConnections()
-			return nil, func() {}, errors.New("configured CVE lookup proxy certificate is unavailable")
-		}
-		roots, err := x509.SystemCertPool()
-		if err != nil || roots == nil {
-			roots = x509.NewCertPool()
-		}
-		if !roots.AppendCertsFromPEM(pem) {
-			transport.CloseIdleConnections()
-			return nil, func() {}, errors.New("configured CVE lookup proxy certificate is invalid")
-		}
-		transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
-	}
-	_, scoped := intercept.TargetScopeFromContext(ctx)
-	dial := intercept.PinnedDialer("cve_lookup", scoped)
-	if SandboxRequired() {
-		policyFn := func(callCtx context.Context) *sandbox.EgressPolicy {
-			if _, ok := SandboxRunInfoFromContext(callCtx); ok {
-				return SandboxEgressPolicy(callCtx)
-			}
-			return SandboxEgressPolicy(ctx)
-		}
-		if proxyFor := transport.Proxy; proxyFor != nil {
-			transport.Proxy = func(request *http.Request) (*url.URL, error) {
-				policy := policyFn(request.Context())
-				if policy == nil {
-					return nil, errors.New("sandbox cve_lookup blocked: missing task egress policy")
-				}
-				if _, err := policy.ResolveAndCheck(request.Context(), request.URL.Hostname()); err != nil {
-					return nil, fmt.Errorf("sandbox cve_lookup blocked: %w", err)
-				}
-				return proxyFor(request)
-			}
-		}
-		dial = sandboxScopeDialContextDynamic("cve_lookup", policyFn, SandboxProxyHop(proxy), dial)
-	}
-	transport.DialContext = dial
-	client := *c.httpClient
-	client.Transport = transport
-	return &client, transport.CloseIdleConnections, nil
+	return policyHTTPClientForTool(ctx, "cve_lookup", proxy, caCert, c.httpClient)
 }
 
 func defaultCVELookupClient() *cveLookupClient {

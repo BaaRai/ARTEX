@@ -34,9 +34,11 @@ var noTargetTools = strSet(
 	"insert_assets", "add_company_scope", "add_task_scope", "list_assets",
 	"list_untested_assets", "list_companies", "report_finding", "record_fact",
 	"save_task_credential", "list_task_credentials", "ingest_bbot", "ingest_scan_output", "ingest_android_surface", "ingest_source_surface", "record_coverage",
-	// taxonomy lookup: the input is an id or a keyword, never a connection
+	// taxonomy and reference lookups: the input is an id, a keyword or a
+	// description, never a connection to the target
 	"knowledge_lookup",
 	"cve_lookup",
+	"precedent_lookup",
 	// cross-task orchestration, findings and retests (server)
 	"list_tasks", "list_llm_profiles", "spawn_task", "pause_task", "get_task_graph",
 	"list_task_findings", "add_task_hint", "get_task_worker_trace",
