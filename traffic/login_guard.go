@@ -100,17 +100,18 @@ func (t *Traffic) SetTaskLogins(stored func(taskID int64) ([]TaskLogin, error)) 
 // task returns the state of a task with its stored accounts, nil when it has no
 // predefined one or when the guard has no room to track another task.
 func (g *loginGuard) task(taskID string) *loginTask {
-	t, _ := g.taskRoom(taskID)
+	t, _, _ := g.taskRoom(taskID)
 	return t
 }
 
 // taskRoom is task with the reason it came back empty: full reports a task map
-// at loginMaxTasks that nothing can be evicted from, which a login has to be
-// refused for rather than admitted unguarded.
-func (g *loginGuard) taskRoom(taskID string) (t *loginTask, full bool) {
+// at loginMaxTasks that nothing can be evicted from, and names then carries the
+// task's stored accounts, so the caller can tell a login it has to hold from
+// ordinary traffic it does not have to guard.
+func (g *loginGuard) taskRoom(taskID string) (t *loginTask, names map[string][]loginSecret, full bool) {
 	id, err := strconv.ParseInt(taskID, 10, 64)
 	if err != nil || id <= 0 {
-		return nil, false
+		return nil, nil, false
 	}
 	now := g.now()
 	g.mu.Lock()
@@ -133,7 +134,7 @@ func (g *loginGuard) taskRoom(taskID string) (t *loginTask, full bool) {
 					// and the caller holds the login instead of sending it
 					// unguarded.
 					g.mu.Unlock()
-					return nil, true
+					return nil, loginNames(list), true
 				}
 			}
 			t = &loginTask{names: map[string][]loginSecret{}, accounts: map[string]*loginAccount{}}
@@ -149,9 +150,9 @@ func (g *loginGuard) taskRoom(taskID string) (t *loginTask, full bool) {
 	defer g.mu.Unlock()
 	t.used = now
 	if len(t.names) == 0 {
-		return nil, false
+		return nil, nil, false
 	}
-	return t, false
+	return t, nil, false
 }
 
 // hasPending reports whether a login of this task is still under way. A login
@@ -217,6 +218,19 @@ func (t *loginTask) update(list []TaskLogin) {
 
 func loginAccountName(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
 
+// loginNames reads the predefined account names of a stored login list. It is
+// what a task the guard has no room to track is still known by: enough to tell
+// a login the guard must hold from a request that only looks like one.
+func loginNames(list []TaskLogin) map[string][]loginSecret {
+	names := map[string][]loginSecret{}
+	for _, l := range list {
+		if name := loginAccountName(l.Username); name != "" && l.Predefined {
+			names[name] = append(names[name], sha256.Sum256([]byte(l.Password)))
+		}
+	}
+	return names
+}
+
 // attempt reads the predefined account a request logs in with, nil when it
 // carries none.
 func (g *loginGuard) attempt(taskID string, u *url.URL, header http.Header, body []byte) *loginAttempt {
@@ -230,38 +244,48 @@ func (g *loginGuard) attempt(taskID string, u *url.URL, header http.Header, body
 			return nil
 		}
 	}
-	t, full := g.taskRoom(taskID)
-	if full {
-		return &loginAttempt{taskID: taskID, full: true}
-	}
-	if t == nil {
+	t, stored, full := g.taskRoom(taskID)
+	if t == nil && !full {
 		return nil
 	}
 	a := &loginAttempt{taskID: taskID, site: loginSite(u.Hostname()), host: egress.HostKey(u), basic: basic}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	names := stored
+	if t != nil {
+		names = t.names
+	}
+	// Classify before deciding: a task the guard cannot track still has traffic
+	// that is not a login at all, and holding that back would be a refusal the
+	// guard has no reason to give.
 	if basic {
 		a.name, a.secret = loginAccountName(user), sha256.Sum256([]byte(pass))
-		if _, ok := t.names[a.name]; ok {
-			return a
+		if _, ok := names[a.name]; !ok {
+			return nil
 		}
-		return nil
-	}
-	at := slices.IndexFunc(fields, func(f [2]string) bool {
-		_, ok := t.names[loginAccountName(f[1])]
-		return ok && !loginSecretFieldRe.MatchString(f[0])
-	})
-	if at < 0 {
-		return nil
-	}
-	a.name = loginAccountName(fields[at][1])
-	for i, f := range fields {
-		a.secret = sha256.Sum256([]byte(f[1]))
-		if i != at && f[1] != "" && (loginSecretFieldRe.MatchString(f[0]) || slices.Contains(t.names[a.name], a.secret)) {
-			return a
+	} else {
+		at := slices.IndexFunc(fields, func(f [2]string) bool {
+			_, ok := names[loginAccountName(f[1])]
+			return ok && !loginSecretFieldRe.MatchString(f[0])
+		})
+		if at < 0 {
+			return nil
+		}
+		a.name = loginAccountName(fields[at][1])
+		found := false
+		for i, f := range fields {
+			a.secret = sha256.Sum256([]byte(f[1]))
+			if i != at && f[1] != "" && (loginSecretFieldRe.MatchString(f[0]) || slices.Contains(names[a.name], a.secret)) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil
 		}
 	}
-	return nil
+	a.full = full
+	return a
 }
 
 // loginSite is the registrable domain of a host: the services of one company

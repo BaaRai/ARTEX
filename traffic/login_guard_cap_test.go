@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -183,7 +184,7 @@ func TestLoginGuardHoldsALoginWhenNoTaskCanBeEvicted(t *testing.T) {
 	}
 	// Fresh pending logins: nothing can be evicted, so a new task is refused
 	// instead of being tracked past the bound.
-	if _, full := g.taskRoom(strconv.Itoa(loginMaxTasks + 1)); !full {
+	if _, _, full := g.taskRoom(strconv.Itoa(loginMaxTasks + 1)); !full {
 		t.Fatal("the guard took on a task it has no room to track")
 	}
 	// The login that asked for it is held, not sent unguarded.
@@ -199,5 +200,48 @@ func TestLoginGuardHoldsALoginWhenNoTaskCanBeEvicted(t *testing.T) {
 	g.mu.Unlock()
 	if n != loginMaxTasks {
 		t.Fatalf("the guard tracks %d tasks, want %d", n, loginMaxTasks)
+	}
+}
+
+// At the task bound with nothing evictable, a task the guard cannot track still
+// sends traffic that is not a login. Only a request naming one of its
+// predefined accounts is held back.
+func TestLoginGuardFullTaskTableLetsOrdinaryTrafficThrough(t *testing.T) {
+	base := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	stored := []TaskLogin{{Username: "Alice", Password: "Right-1", Predefined: true}}
+	g := &loginGuard{
+		stored: func(int64) ([]TaskLogin, error) { return stored, nil },
+		now:    func() time.Time { return base },
+		tasks:  map[string]*loginTask{},
+	}
+	// Every tracked task has a fresh pending login, so nothing is evictable.
+	for i := 1; i <= loginMaxTasks; i++ {
+		id := strconv.Itoa(i)
+		g.tasks[id] = &loginTask{
+			read: base, used: base,
+			names: map[string][]loginSecret{},
+			accounts: map[string]*loginAccount{
+				"held.example\x00alice": {pending: map[*loginAttempt]time.Time{{taskID: id}: base}, answered: make(chan struct{})},
+			},
+		}
+	}
+	// A search carries two fields and names no predefined account.
+	u, err := url.Parse("https://held.example/search?q=x&page=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := g.attempt("9999", u, http.Header{}, nil); a != nil {
+		t.Fatalf("ordinary traffic from a task the guard cannot track was treated as a login")
+	}
+	// A login for the task's predefined account is held, not sent unguarded.
+	u, err = url.Parse("https://held.example/login")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := http.Header{}
+	h.Set("Content-Type", formType)
+	a := g.attempt("9999", u, h, []byte("user=alice&password=x"))
+	if a == nil || !a.full {
+		t.Fatalf("a predefined login for a task the guard cannot track was not held: %+v", a)
 	}
 }
