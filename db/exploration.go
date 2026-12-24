@@ -1750,7 +1750,17 @@ func (d *DB) TokenTotalsAll() (map[int64]TokenUsage, error) {
 // and gives terminal-state tasks a stable "ran until" time for computing run
 // duration.
 func (d *DB) LastActivityAll() (map[int64]int64, error) {
-	rows, err := d.Query(`SELECT exploration_id, EXTRACT(EPOCH FROM MAX(created_at))::bigint FROM activity GROUP BY exploration_id`)
+	// Probe each exploration through idx_act_latest(exploration_id, created_at DESC)
+	// instead of scanning and grouping the entire activity table.
+	rows, err := d.Query(`SELECT e.id, EXTRACT(EPOCH FROM a.created_at)::bigint
+FROM explorations e
+JOIN LATERAL (
+    SELECT created_at
+    FROM activity
+    WHERE exploration_id = e.id
+    ORDER BY created_at DESC
+    LIMIT 1
+) a ON true`)
 	if err != nil {
 		return nil, err
 	}

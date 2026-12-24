@@ -15,7 +15,13 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
+import {
+  focusSidebarTrigger,
+  SidebarMenu,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  useSidebar,
+} from "@/components/ui/sidebar";
 import { t } from "@/i18n";
 import { signOut } from "@/lib/api-fetch";
 import { persistPreference } from "@/lib/preferences/preferences-storage";
@@ -47,6 +53,7 @@ export function NavUser({
   // (onCloseAutoFocus): opened earlier, the menu's own closing click and focus
   // return count as an interaction outside the panel and close it again.
   const openingPrefs = React.useRef(false);
+  const profileButton = React.useRef<HTMLButtonElement>(null);
   const themeMode = usePreferencesStore((s) => s.themeMode);
   const setThemeMode = usePreferencesStore((s) => s.setThemeMode);
 
@@ -67,7 +74,7 @@ export function NavUser({
       <SidebarMenuItem>
         <DropdownMenu>
           <LayoutControls open={prefsOpen} onOpenChange={setPrefsOpen} side={isMobile ? "top" : "right"}>
-            <DropdownMenuTrigger asChild>
+            <DropdownMenuTrigger ref={profileButton} asChild>
               <SidebarMenuButton
                 size="lg"
                 className="data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground"
@@ -96,6 +103,9 @@ export function NavUser({
                 e.preventDefault();
                 openingPrefs.current = false;
                 setPrefsOpen(true);
+              } else if (profileButton.current?.closest("[inert]")) {
+                e.preventDefault();
+                focusSidebarTrigger(profileButton.current);
               }
             }}
           >

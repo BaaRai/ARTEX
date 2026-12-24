@@ -27,8 +27,9 @@ func TestWorkerDefaultToolsIncludeBoundedGrep(t *testing.T) {
 			if !reflect.DeepEqual(tl.InputSchema(), actool.NewGrep().InputSchema()) || !tl.IsReadOnly(nil) {
 				t.Error("worker Grep must keep the SDK schema and read-only flag")
 			}
-			if desc := tl.Description(); !strings.Contains(desc, "(?m)") || strings.Contains(desc, "ripgrep") {
-				t.Errorf("expected confined search guidance with multiline anchors, got %q", desc)
+			if desc := tl.Description(); !strings.Contains(desc, "(?m)") || strings.Contains(desc, "ripgrep") ||
+				!strings.Contains(desc, "current working directory") || !strings.Contains(desc, "relative path") {
+				t.Errorf("expected confined search guidance with path boundaries and multiline anchors, got %q", desc)
 			}
 		}
 	}
@@ -49,8 +50,9 @@ func TestWorkerPromptPrefersGrep(t *testing.T) {
 	body, _ := workerSystemParts("", "", "/data", "/work")
 	note := workerSearchNotice(body, tools)
 	for _, want := range []string{
-		"Prefer the confined Grep tool over Bash", "intent directory", "head_limit/offset",
-		"only to a reported offset", "Restart at offset 0", "before glob/type filters",
+		"Prefer the confined Grep tool over Bash", "intent directory",
+		"Grep reaches only the current working directory (your intent directory)", "relative paths", "task root", "spill files stored outside this directory",
+		"head_limit/offset", "only to a reported offset", "Restart at offset 0", "before glob/type filters",
 		"directory or exact path", "Bound shell pipelines", "incomplete coverage", "even without matches",
 	} {
 		if !strings.Contains(note, want) {
@@ -59,12 +61,23 @@ func TestWorkerPromptPrefersGrep(t *testing.T) {
 	}
 	legacy := "**File search**: Use head_limit/offset."
 	extra := workerSearchNotice(legacy, tools)
-	if !strings.Contains(extra, "Grep tool") || !strings.Contains(extra, "directory or exact path") || !strings.Contains(extra, "incomplete coverage") ||
+	if !strings.Contains(extra, "Grep tool") || !strings.Contains(extra, "Grep reaches only the current working directory (your intent directory)") ||
+		!strings.Contains(extra, "directory or exact path") || !strings.Contains(extra, "incomplete coverage") ||
 		strings.Contains(extra, "head_limit") || workerSearchNotice(legacy+extra, tools) != "" || workerSearchNotice(legacy, nil) != "" {
 		t.Fatalf("stored guidance: %q", extra)
 	}
 	if workerSearchNotice(body+note, tools) != "" || workerSearchNotice(body, nil) != "" {
 		t.Error("duplicated guidance or advertised a missing tool")
+	}
+}
+
+func TestWorkerSearchNoticeWithoutBash(t *testing.T) {
+	const saved = "Grep reaches only the current working directory (your intent directory)."
+	tools := []actool.CoreTool{actool.NewGrep()}
+	note := workerSearchNotice(saved, tools)
+	if strings.Contains(note, "Bash") || strings.Contains(note, saved) || !strings.Contains(note, `relative paths or "."`) ||
+		!strings.Contains(note, "incomplete coverage") || workerSearchNotice(saved+note, tools) != "" {
+		t.Errorf("unexpected Grep-only guidance: %q", note)
 	}
 }
 
@@ -123,14 +136,15 @@ func TestWorkerGrepStoredPrompt(t *testing.T) {
 		for _, tool := range req.Tools {
 			if tool.Name == "Grep" {
 				got = true
-				if !strings.Contains(tool.Description, "(?m)") {
+				if !strings.Contains(tool.Description, "(?m)") || !strings.Contains(tool.Description, "current working directory") {
 					t.Error("worker Grep guidance missing from the model request")
 				}
 			}
 		}
 		sys := strings.Join(req.System, "\n")
 		if got != enabled || !strings.Contains(sys, "Stored instructions for "+base+"\n**File search**: Keep local edits.") ||
-			strings.Contains(sys, "head_limit/offset") != enabled || strings.Contains(sys, "incomplete coverage") != enabled {
+			strings.Contains(sys, "head_limit/offset") != enabled || strings.Contains(sys, "incomplete coverage") != enabled ||
+			strings.Contains(sys, "Grep reaches only the current working directory (your intent directory)") != enabled {
 			t.Errorf("enabled=%t, Grep=%t, stored prompt or conditional guidance mismatch", enabled, got)
 		}
 	}

@@ -529,6 +529,7 @@ func (t *Traffic) peekFlowTaskID(f *mproxy.Flow) string {
 // recorded (transport error, streamed large response, incomplete flow).
 func (t *Traffic) forgetFlowTask(f *mproxy.Flow) {
 	if f != nil {
+		t.loginAnswered(f, 0)
 		t.flowTasks.Delete(keyOf(f))
 		t.flowStarts.Delete(keyOf(f))
 		t.fingerprintFlows.Delete(keyOf(f))

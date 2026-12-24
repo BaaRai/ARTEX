@@ -469,6 +469,16 @@ func (s *sink) Request(f *mproxy.Flow) {
 		s.bypass.Store(keyOf(f), struct{}{})
 		return
 	}
+	s.applyRequestRewrites(f)
+	if refusal := s.t.holdLogin(f); refusal != nil {
+		s.t.snaps.take(keyOf(f))
+		s.t.forgetFlowTask(f)
+		f.Response = refusal
+		return
+	}
+}
+
+func (s *sink) applyRequestRewrites(f *mproxy.Flow) {
 	set := s.t.rewriteRules.Load()
 	hooks := s.t.tamperHooks.Load()
 	if set.Len(rewrite.PhaseRequest) == 0 && hooks.Len(rewrite.PhaseRequest) == 0 {
@@ -508,8 +518,14 @@ func (s *sink) Request(f *mproxy.Flow) {
 // reader immediately. go-mitmproxy otherwise buffers until EOF or 5 MiB before
 // returning the headers to the client.
 func (s *sink) Responseheaders(f *mproxy.Flow) {
-	if s != nil && s.t != nil && s.t.bypassRewritesForFlow(f) {
+	if s == nil || s.t == nil {
+		return
+	}
+	if s.t.bypassRewritesForFlow(f) {
 		f.Stream = true
+	}
+	if f != nil && f.Response != nil {
+		s.t.loginAnswered(f, f.Response.StatusCode)
 	}
 }
 
