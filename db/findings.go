@@ -1106,8 +1106,10 @@ type FindingPatch struct {
 	VulnClass   *string
 	// CVSSVector sets the CVSS v3.1 base vector: a valid vector is stored in
 	// canonical form, "" clears it (NULL). An invalid vector is rejected
-	// before anything is written, leaving the finding untouched. There is
-	// deliberately no score field: score and rating are always derived.
+	// before anything is written, leaving the finding untouched, as is any
+	// CVSS change while the finding's task has a non-failed archive (the
+	// archive snapshot would otherwise discard it). There is deliberately
+	// no score field: score and rating are always derived.
 	CVSSVector *string
 }
 
@@ -1137,9 +1139,35 @@ func (d *DB) PatchFinding(ctx context.Context, id int64, p FindingPatch) (from s
 		inTx = d.WithEvidenceTx
 	}
 	err = inTx(ctx, func(tx *sql.Tx) error {
+		if p.CVSSVector != nil {
+			// A CVSS edit must not be acknowledged once the task's archive
+			// is queued: the snapshot may already hold the old vector, and
+			// compaction deletes both live copies, so restore would discard
+			// the acknowledged edit (or resurrect a cleared vector). Reject
+			// it like an evidence write instead. The task row lock comes
+			// first, serializing with archive queueing and compaction,
+			// which lock the same row. Other fields keep their existing
+			// behavior during an archive.
+			var taskID sql.NullInt64
+			err := tx.QueryRowContext(ctx, `SELECT task_id FROM findings WHERE id=$1`, id).Scan(&taskID)
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			found = true
+			if err := LockTaskEvidenceTx(tx, taskID.Int64); err != nil {
+				if errors.Is(err, ErrTaskArchiveState) {
+					return fmt.Errorf("%w: a finding's CVSS vector cannot change while its task is being archived", err)
+				}
+				return err
+			}
+		}
 		var nodeID sql.NullInt64
 		err := tx.QueryRowContext(ctx, `SELECT status, node_id FROM findings WHERE id=$1 FOR UPDATE`, id).Scan(&from, &nodeID)
 		if errors.Is(err, sql.ErrNoRows) {
+			found = false
 			return nil
 		}
 		if err != nil {

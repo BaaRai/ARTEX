@@ -3599,6 +3599,10 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 		CVSSVector:  body.CVSSVector,
 	})
 	if err != nil {
+		if errors.Is(err, db.ErrTaskArchiveState) {
+			writeErr(w, 409, err.Error())
+			return
+		}
 		writeErr(w, 500, err.Error())
 		return
 	}
