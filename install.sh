@@ -81,6 +81,14 @@ json_str(){
   s="${s//$'\t'/\\t}"; s="${s//$'\r'/\\r}"
   printf '"%s"' "$s"
 }
+# check_port dies unless $1 is 1-65535 with no leading zero: Docker reads 05432 as
+# 5432 but config.json rejects it, and 0 makes Docker pick a port config.json lacks.
+check_port(){
+  case "$1" in
+    (''|*[!0-9]*|0*) die "port must be a number from 1 to 65535: $1" ;;
+  esac
+  { [ "${#1}" -le 5 ] && [ "$1" -le 65535 ]; } || die "port must be a number from 1 to 65535: $1"
+}
 # sed_repl escapes $1 for the replacement side of s|...|...|: \, | and &.
 sed_repl(){ printf '%s' "$1" | sed 's/[\\|&]/\\&/g'; }
 
@@ -211,12 +219,13 @@ DOCKER_HOST_OS="$(uname -s)"
 DOCKER_SOCK_RESOLVED=""
 DOCKER_ENGINE_PODMAN=0
 resolve_docker_sock(){
-  local sock="" engine="" ctx_host="" mount=""
+  local sock="" engine="" ctx_host="" mount="" pipe=""
   DOCKER_SOCK_RESOLVED=""
   DOCKER_ENGINE_PODMAN=0
   case "${DOCKER_HOST:-}" in
     "") ;;
     unix://*) sock="${DOCKER_HOST#unix://}" ;;
+    npipe://*) pipe="$DOCKER_HOST" ;;
     *) die "the sandbox runner needs a local Unix Docker socket, but DOCKER_HOST=${DOCKER_HOST} cannot be mounted into a container. Unset DOCKER_HOST or point it at a unix:// socket" ;;
   esac
 
@@ -231,7 +240,7 @@ resolve_docker_sock(){
 
   # Podman advertises a Docker-compatible socket; ask it where its API socket
   # actually is instead of assuming the Docker default.
-  if [ "$DOCKER_ENGINE_PODMAN" = 1 ] && [ -z "$sock" ]; then
+  if [ "$DOCKER_ENGINE_PODMAN" = 1 ] && [ -z "$sock" ] && [ -z "$pipe" ]; then
     if command -v podman >/dev/null 2>&1; then
       sock="$(podman info --format '{{.Host.RemoteSocket.Path}}' 2>/dev/null || true)"
     fi
@@ -243,12 +252,23 @@ resolve_docker_sock(){
   # register one there. A tcp:// or ssh:// context is a remote engine whose
   # socket cannot be mounted, so refuse it rather than mounting an unrelated
   # local socket.
-  if [ -z "$sock" ] && [ "$DOCKER_ENGINE_PODMAN" = 0 ] && command -v docker >/dev/null 2>&1; then
+  if [ -z "$sock" ] && [ -z "$pipe" ] && [ "$DOCKER_ENGINE_PODMAN" = 0 ] && command -v docker >/dev/null 2>&1; then
     ctx_host="$(docker context inspect --format '{{ .Endpoints.docker.Host }}' 2>/dev/null || true)"
     case "$ctx_host" in
       "") ;;
       unix://*) sock="${ctx_host#unix://}" ;;
+      npipe://*) pipe="$ctx_host" ;;
       *) die "the active Docker context points at ${ctx_host}, which cannot be mounted into a container. Switch to a local context ('docker context use default') or set DOCKER_HOST=unix:///path/to.sock and rerun" ;;
+    esac
+  fi
+
+  # Docker Desktop on Windows: the CLI reaches the engine over a named pipe, which
+  # has no host socket to check, but the engine runs in a VM and mounts its own
+  # /var/run/docker.sock, as on macOS. Outside Windows a named pipe is not local.
+  if [ -n "$pipe" ]; then
+    case "$DOCKER_HOST_OS" in
+      MINGW*|MSYS*|CYGWIN*) DOCKER_SOCK_RESOLVED="$DOCKER_DEFAULT_SOCK"; return 0 ;;
+      *) die "the Docker endpoint ${pipe} cannot be mounted into a container; point DOCKER_HOST or the active context at a unix:// socket" ;;
     esac
   fi
   [ -n "$sock" ] || sock="$DOCKER_DEFAULT_SOCK"
@@ -308,6 +328,30 @@ ensure_docker_engine(){
   resolve_docker_sock
 }
 
+# use_desktop_overlay_on_windows layers docker-compose.desktop.yml, without which
+# Docker Desktop's bind mounts fail the agent isolation self-test (see README,
+# "Docker Desktop on Windows and macOS"). COMPOSE_FILE in .env keeps the overlay
+# for update.sh and manual compose commands too.
+use_desktop_overlay_on_windows(){
+  case "$DOCKER_HOST_OS" in
+    MINGW*|MSYS*|CYGWIN*) ;;
+    *) return 0 ;;
+  esac
+  # Every form Compose's .env parser accepts, so an existing selection is kept.
+  local assignment='^[[:space:]]*(export[[:space:]]+)?COMPOSE_FILE[[:space:]]*[=:]'
+  if ! grep -Eq "$assignment" .env 2>/dev/null; then
+    # A host key means a bind-mount deployment already ran here; the overlay's empty
+    # volumes would leave it without its secret key and data.
+    if [ -n "$(ls -A keys 2>/dev/null)" ]; then
+      warn "existing ./keys found: not switching to docker-compose.desktop.yml; seed its volumes first (README, \"Docker Desktop on Windows and macOS\"), then set COMPOSE_FILE in .env"
+      return 0
+    fi
+    # Quoted: backup.sh and reset-password.sh source .env, where a bare ';' ends the command.
+    set_env COMPOSE_FILE "'docker-compose.yml;docker-compose.desktop.yml'"
+  fi
+  ok "Docker Desktop on Windows: using $(grep -E "$assignment" .env | tail -n1 | sed -E "s/${assignment}[[:space:]]*//")"
+}
+
 # ── 1) All-Docker ───────────────────────────────
 install_docker(){
   ensure_docker
@@ -330,6 +374,7 @@ install_docker(){
   stamp_version
   ensure_runner_token
   persist_docker_sock
+  use_desktop_overlay_on_windows
   info "building the panel and the sandbox images from this checkout..."
   "${COMPOSE_CMD[@]}" build artex artex-runner
   "${COMPOSE_CMD[@]}" --profile build-only build artex-worker artex-egress-proxy
@@ -343,6 +388,9 @@ install_docker(){
 install_local(){
   # The binary refuses to start (fail-closed isolation self-test) unless it can run
   # agent processes as the unprivileged executor, which needs Linux and root.
+  if [ "$DOCKER_HOST_OS" != Linux ]; then
+    die "a local build only runs on Linux (the agent isolation self-test needs it); on $DOCKER_HOST_OS choose 1) All-Docker, or run this script inside WSL2"
+  fi
   if [ "$(id -u)" != "0" ]; then
     warn "not running as root: ./artex will stop at start-up with 'agent isolation self-test failed'; rerun with sudo (see INSTALL.md, Troubleshooting)"
   fi
@@ -352,11 +400,21 @@ install_local(){
   case "$(ask 'Choose' 1)" in
     2)
       ensure_docker 0
-      local pw; pw="$(ask 'Postgres password (press Enter for random)' "$(rand)")"
-      docker run -d --name artex-pg -p 127.0.0.1:5432:5432 \
+      local pw port
+      pw="$(ask 'Postgres password (press Enter for random)' "$(rand)")"
+      port="$(ask 'Host port for PostgreSQL (pick another if 5432 is taken)' 5432)"
+      check_port "$port"
+      local pg_id
+      pg_id="$(docker create --name artex-pg -p "127.0.0.1:${port}:5432" \
         -e POSTGRES_USER=artex -e POSTGRES_PASSWORD="$pw" -e POSTGRES_DB=artex \
-        -v artex-pg:/var/lib/postgresql/data postgres:16-alpine
-      DB_HOST=127.0.0.1 DB_PORT=5432 DB_USER=artex DB_PASS="$pw" DB_NAME=artex DB_SSL=disable ;;
+        -v artex-pg:/var/lib/postgresql/data postgres:16-alpine)" \
+        || die "could not create PostgreSQL; if an artex-pg container already exists, remove it or reuse it via option 1"
+      if ! docker start "$pg_id" >/dev/null; then
+        # Remove by ID: only the container this run created, which would block the rerun.
+        docker rm "$pg_id" >/dev/null
+        die "could not start PostgreSQL; if port ${port} is in use, rerun and pick another"
+      fi
+      DB_HOST=127.0.0.1 DB_PORT="$port" DB_USER=artex DB_PASS="$pw" DB_NAME=artex DB_SSL=disable ;;
     *)
       DB_HOST="$(ask 'Database host' 127.0.0.1)"
       DB_PORT="$(ask 'Port' 5432)"
@@ -367,7 +425,7 @@ install_local(){
   esac
 
   # generate config.json (string values JSON-escaped: a password may contain " or \)
-  case "$DB_PORT" in (*[!0-9]*|'') die "port must be a number: $DB_PORT" ;; esac
+  check_port "$DB_PORT"
   cat > config.json <<JSON
 {
   "database": {

@@ -9,8 +9,8 @@ import (
 	"strings"
 )
 
-// telegramTextLimit is the text field limit (in characters) of Telegram
-// sendMessage.
+// telegramTextLimit is the text field limit of Telegram sendMessage, measured
+// in UTF-16 code units (astral runes, including emoji, count as two).
 const telegramTextLimit = 4096
 
 // telegramChannel implements the Telegram Bot API.
@@ -119,26 +119,21 @@ func telegramHTML(m Message) (string, int) {
 	var b strings.Builder
 	b.WriteString("<b>" + telegramEscape(markdownTitle(m)) + "</b>\n")
 	if m.Batch {
-		// Telegram's limit is in **characters**, so packing is measured in
-		// characters too (runeSize).
-		footer := ""
-		if m.HomeURL != "" {
-			footer = fmt.Sprintf("\n\n<a href=\"%s\">View all on the platform</a>", telegramEscapeAttr(m.HomeURL))
-		}
+		footer := telegramFooter(m.HomeURL, "View all on the platform")
 		// Each line is measured as it is written below: escaped, with its
 		// newline. Measuring the raw line let an escaped digest outgrow the
 		// budget, and TruncateHTML then cut items that were counted as sent.
-		kept := packItemCount(m.Items, telegramTextLimit, telegramReservedRunes, footer, runeSize, func(it Item, idx int) string {
-			return "\n" + telegramEscape(telegramBatchLine(it, idx+1, lim))
+		kept := packItemCount(m.Items, telegramTextLimit, telegramReservedUnits, footer, utf16Size, func(it Item, idx int) string {
+			return "\n" + telegramEscape(digestLine(it, idx+1, lim))
 		})
 		items := m.Items[:kept]
 		b.Reset()
-		b.WriteString("<b>" + telegramEscape(telegramBatchTitle(m, items, len(m.Items))) + "</b>")
+		b.WriteString("<b>" + telegramEscape(digestTitle(m, items, len(m.Items))) + "</b>")
 		for i, it := range items {
-			b.WriteString("\n" + telegramEscape(telegramBatchLine(it, i+1, lim)))
+			b.WriteString("\n" + telegramEscape(digestLine(it, i+1, lim)))
 		}
-		b.WriteString(footer)
-		return TruncateHTML(b.String(), telegramTextLimit), kept
+		// The first item is sent even if it exceeds the packing budget.
+		return telegramFit(b.String(), footer), kept
 	}
 	if len(m.Items) == 0 {
 		return b.String(), 0
@@ -157,43 +152,42 @@ func telegramHTML(m Message) (string, int) {
 	if s := OneLine(it.Summary, lim.SummaryRunes); s != "" {
 		b.WriteString("\n<b>Summary</b>: " + telegramEscape(s))
 	}
-	if it.DetailURL != "" {
-		b.WriteString(fmt.Sprintf("\n\n<a href=\"%s\">View details</a>", telegramEscapeAttr(it.DetailURL)))
-	}
-	return TruncateHTML(b.String(), telegramTextLimit), 1
+	footer := telegramFooter(it.DetailURL, "View details")
+	return telegramFit(b.String(), footer), 1
 }
 
-// telegramReservedRunes is reserved for the message title and a possible
-// truncation notice (in characters).
-const telegramReservedRunes = 160
-
-// telegramBatchLine renders one entry of a digest (unescaped; the caller escapes
-// it uniformly). It is flattened to one line, so a newline in an untrusted
-// title or asset cannot forge another digest entry.
-func telegramBatchLine(it Item, idx int, lim Limits) string {
-	return OneLine(telegramBatchLineRaw(it, idx, lim), 0)
+// The escaped body uses only non-nested bold tags. TruncateHTMLUTF16 avoids
+// partial tags and entities, but a cut can still leave a complete <b> open.
+func telegramFit(body, footer string) string {
+	budget := telegramTextLimit - utf16Size(footer)
+	cut := TruncateHTMLUTF16(body, budget)
+	if open := strings.LastIndex(cut, "<b>"); open > strings.LastIndex(cut, "</b>") {
+		if open == 0 {
+			// The title alone exceeds the budget. Leave room to close it.
+			cut = TruncateHTMLUTF16(body, budget-utf16Size("</b>")) + "</b>"
+		} else {
+			// Omit a partial field label and its leading newline.
+			cut = strings.TrimSuffix(cut[:open], "\n")
+		}
+	}
+	return cut + footer
 }
 
-func telegramBatchLineRaw(it Item, idx int, lim Limits) string {
-	if a := assetLine(it.Assets, lim.AssetsShown); a != "" {
-		return fmt.Sprintf("%d. %s — %s", idx, withSeverity("%s · %s", it.Severity, it.Title()), a)
-	}
-	return fmt.Sprintf("%d. %s", idx, withSeverity("%s · %s", it.Severity, it.Title()))
-}
+// telegramReservedUnits is reserved for the message title and a possible
+// truncation notice (in UTF-16 code units).
+const telegramReservedUnits = 160
 
-// telegramBatchTitle renders the title line of a digest message. The count is
-// the number of items **actually included in this message**, not the batch
-// total — otherwise readers would take the number in the header for the whole
-// batch.
-func telegramBatchTitle(m Message, items []Item, total int) string {
-	title := fmt.Sprintf("Vulnerability digest · %d total", total)
-	if extra := total - len(items); extra > 0 {
-		title += fmt.Sprintf(" (showing the first %d, %d more in the next message)", len(items), extra)
+// Keep the link whole or omit it if it would crowd out the message header.
+// Decide before packing so an omitted link doesn't displace digest items.
+func telegramFooter(url, label string) string {
+	if url == "" {
+		return ""
 	}
-	if m.WindowMinutes > 0 {
-		title = fmt.Sprintf("Last %d min · %s", m.WindowMinutes, title)
+	footer := fmt.Sprintf("\n\n<a href=\"%s\">%s</a>", telegramEscapeAttr(url), label)
+	if utf16Size(footer) > telegramTextLimit-telegramReservedUnits {
+		return ""
 	}
-	return title
+	return footer
 }
 
 // telegramEscape escapes HTML text content.

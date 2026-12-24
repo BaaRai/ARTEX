@@ -288,23 +288,19 @@ func (d *DB) FindOrCreateTargetRequest(r TargetRequest) (id int64, created bool,
 	if err := r.Scope.check(); err != nil {
 		return 0, false, err
 	}
-	raw := json.RawMessage(r.ToolInput)
-	if len(raw) == 0 {
-		raw = json.RawMessage("{}")
-	}
 	var ruleID *int64
 	if r.RuleID != 0 {
 		ruleID = &r.RuleID
 	}
 	taskID, convID := r.Scope.pendingScope()
-	key := TargetKey(r.Host, r.Port)
+	key := TargetKey(interceptText(r.Host), r.Port)
 	err = d.QueryRow(`
 INSERT INTO intercept_pending(rule_id, conversation_id, task_id, agent_name, tool_name, tool_input, reason, decision_source, audit, target_key)
 VALUES ($1, $2, $3, $4, $5, $6, $7, 'target', $8, $9)
 ON CONFLICT (COALESCE(task_id,''), COALESCE(conversation_id,0), target_key)
     WHERE status = 'pending' AND target_key IS NOT NULL
 DO NOTHING RETURNING id`,
-		ruleID, convID, taskID, r.AgentName, r.ToolName, raw, r.Reason, firstAudit([]*InterceptAudit{r.Audit}), key).Scan(&id)
+		ruleID, convID, taskID, interceptText(r.AgentName), interceptText(r.ToolName), interceptInput(r.ToolInput), interceptText(r.Reason), firstAudit([]*InterceptAudit{r.Audit}), key).Scan(&id)
 	if err == nil {
 		return id, true, nil
 	}
@@ -346,8 +342,13 @@ func (d *DB) TargetRequestKey(id int64) (string, error) {
 // approval returns ErrTargetGateDisabled after committing the denial. If the
 // pin cannot be written the row stays pending.
 func (d *DB) ResolveTargetRequest(id int64, allowed bool, approver, remoteAddr string) (pin *TargetPin, ok bool, err error) {
-	return d.ResolveTargetRequestWith(id, allowed, approver, remoteAddr, nil)
+	return d.ResolveTargetRequestWith(id, allowed, approver, remoteAddr, nil, nil)
 }
+
+// TargetScopeGrant runs inside the decision transaction after the pin is written
+// and before the request leaves pending. An error rolls the decision back, so a
+// worker polling the row never sees an approval whose egress grant is missing.
+type TargetScopeGrant func(tx *sql.Tx, taskID int64, target InterceptTarget) error
 
 // TargetAddresses are the addresses resolved for a target request that was
 // raised by name only, after a human approved it.
@@ -361,8 +362,8 @@ type TargetAddresses struct {
 // raised by name only (a name nothing approved is not resolved before a human
 // approves it): on approval, resolved gives the addresses to pin when the
 // request displays none. A request that displays addresses ignores resolved.
-func (d *DB) ResolveTargetRequestWith(id int64, allowed bool, approver, remoteAddr string, resolved *TargetAddresses) (pin *TargetPin, ok bool, err error) {
-	return d.resolveTargetRequest(id, allowed, decisionActor{class: "human", approver: approver, remoteAddr: remoteAddr}, resolved)
+func (d *DB) ResolveTargetRequestWith(id int64, allowed bool, approver, remoteAddr string, resolved *TargetAddresses, grant TargetScopeGrant) (pin *TargetPin, ok bool, err error) {
+	return d.resolveTargetRequest(id, allowed, decisionActor{class: "human", approver: approver, remoteAddr: remoteAddr}, resolved, grant)
 }
 
 // decisionActor is who settles a target request: a human, named by the subject
@@ -379,7 +380,7 @@ type decisionActor struct {
 // as a switch of the mode locks it, so a decision never commits after the
 // switch off did. A request Turbo may not decide is left as it was
 // (ErrTurboNotApplied).
-func (d *DB) resolveTargetRequest(id int64, allowed bool, by decisionActor, resolved *TargetAddresses) (pin *TargetPin, ok bool, err error) {
+func (d *DB) resolveTargetRequest(id int64, allowed bool, by decisionActor, resolved *TargetAddresses, grant TargetScopeGrant) (pin *TargetPin, ok bool, err error) {
 	turbo := by.class == DecidedByTurbo
 	tx, err := d.Begin()
 	if err != nil {
@@ -477,6 +478,10 @@ WHERE id=$1 AND status='pending' AND target_key IS NOT NULL FOR UPDATE`, id).Sca
 			return nil, false, fmt.Errorf("target request %d records %d targets, want 1", id, len(audit.Targets))
 		}
 		reason = who + " approved the target; the displayed addresses were pinned"
+		// shown is the address list the request already displayed. A lookup
+		// after the click, and addresses carried forward from an older pin,
+		// may be pinned, but they were not on that list.
+		shown := append([]string(nil), audit.Targets[0].ResolvedIPs...)
 		if t := &audit.Targets[0]; len(t.ResolvedIPs) == 0 && resolved != nil {
 			t.ResolvedIPs, t.Resolver, t.ResolvedAt = resolved.IPs, resolved.Resolver, resolved.ResolvedAt
 			reason = who + " approved the target by name; the addresses it resolved to after the approval were pinned"
@@ -489,6 +494,13 @@ WHERE id=$1 AND status='pending' AND target_key IS NOT NULL FOR UPDATE`, id).Sca
 		}
 		if pin, err = writeTargetPin(tx, scope, id, &audit.Targets[0], approver, by.remoteAddr); err != nil {
 			return nil, false, err
+		}
+		if grant != nil {
+			forGrant := audit.Targets[0]
+			forGrant.PinnedIPs = append([]string(nil), shown...)
+			if err = grant(tx, scope.TaskID, forGrant); err != nil {
+				return nil, false, err
+			}
 		}
 		if turbo && scope.TaskID > 0 {
 			if err = promoteTargetForTurboTx(tx, scope.TaskID, &audit.Targets[0]); err != nil {
@@ -519,7 +531,7 @@ WHERE id=$1 AND status='pending' AND target_key IS NOT NULL FOR UPDATE`, id).Sca
 		return nil, false, err
 	}
 	if _, err := tx.Exec(`UPDATE intercept_pending SET status=$2, decided_at=NOW(), decided_by=$4,
-	audit=COALESCE(audit,'{}'::jsonb) || $3::jsonb WHERE id=$1`, id, status, patch, by.class); err != nil {
+	audit=COALESCE(audit,'{}'::jsonb) || $3::jsonb WHERE id=$1`, id, status, jsonbClean(patch), by.class); err != nil {
 		return nil, false, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -614,16 +626,12 @@ func (d *DB) LogTargetDecision(r TargetDecision) (int64, error) {
 	if err := r.Scope.check(); err != nil {
 		return 0, err
 	}
-	raw := json.RawMessage(r.ToolInput)
-	if len(raw) == 0 {
-		raw = json.RawMessage("{}")
-	}
 	taskID, convID := r.Scope.pendingScope()
 	var id int64
 	err := d.QueryRow(`
 INSERT INTO intercept_pending(conversation_id, task_id, agent_name, tool_name, tool_input, status, reason, decided_at, decision_source, audit, decided_by)
 VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), 'target', $8, 'system') RETURNING id`,
-		convID, taskID, r.AgentName, r.ToolName, raw, r.Status, r.Reason, firstAudit([]*InterceptAudit{r.Audit})).Scan(&id)
+		convID, taskID, interceptText(r.AgentName), interceptText(r.ToolName), interceptInput(r.ToolInput), r.Status, interceptText(r.Reason), firstAudit([]*InterceptAudit{r.Audit})).Scan(&id)
 	return id, err
 }
 
@@ -676,6 +684,7 @@ func (d *DB) ReplaceTargetExemptions(list []TargetExemption, changedBy, digest s
 	case err != nil:
 		return err
 	case json.Valid([]byte(stored)):
+		stored = string(jsonbClean([]byte(stored)))
 		before = &stored
 	}
 	if _, err := tx.Exec(`
@@ -684,7 +693,7 @@ ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, Set
 		return err
 	}
 	if _, err := tx.Exec(`INSERT INTO target_gate_exemption_log(changed_by, before, after, digest)
-VALUES ($1, $2::jsonb, $3::jsonb, $4)`, changedBy, before, string(after), digest); err != nil {
+VALUES ($1, $2::jsonb, $3::jsonb, $4)`, changedBy, before, string(jsonbClean(after)), digest); err != nil {
 		return err
 	}
 	return tx.Commit()

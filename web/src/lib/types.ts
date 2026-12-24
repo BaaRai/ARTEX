@@ -416,7 +416,7 @@ export interface WorkspaceFile {
 export interface TaskScopeRow {
   id: number;
   task_id: number;
-  kind: "company" | "root_domain" | "subdomain" | "ip" | "cidr" | "icp" | "keyword";
+  kind: "company" | "root_domain" | "subdomain" | "exact_host" | "ip" | "cidr" | "icp" | "keyword";
   company_id?: number;
   company_name?: string; // resolved by a backend JOIN on companies; present only for kind=company
   domain?: string;
@@ -431,7 +431,7 @@ export interface TaskScopeRow {
 // One operator-approved egress entry of a task: an approved unexpanded task_scope
 // row or an entry frozen from an approved company grant (task_scope_egress).
 export interface TaskEgressGrant {
-  kind: "domain" | "cidr";
+  kind: "domain" | "cidr" | "exact_host";
   value: string;
 }
 
@@ -584,6 +584,7 @@ export interface Finding {
   id: string;
   finding_id?: string; // row id in the standalone findings table, the handle for status updates (may be missing for old in-task nodes)
   vulnclass: string;
+  cwe?: string; // canonical CWE ID when vulnclass matches the embedded CWE catalog
   name?: string; // vulnerability name; display falls back to vulnclass when empty
   severity: Severity;
   status: FindingStatus;
@@ -959,6 +960,9 @@ export interface Session {
   intent_id?: string;
   source_task_id?: string;
   inherited?: boolean;
+  // A placeholder session for a deep-linked worker not yet resolved from the
+  // intent list: its real status is unknown, so it stays read-only (no controls).
+  synthetic?: boolean;
   seg?: number; // main-agent session: which conversation segment (0 = original)
 }
 
@@ -1107,7 +1111,10 @@ export interface TrafficHost {
 // ---- App settings (runtime toggles) ----
 export interface Settings {
   traffic_capture: boolean;
-  agent_traffic_binding: boolean; // agents auto-bind traffic evidence, off by default; does not affect manual binding
+  // PUT response only, when traffic_capture was sent: whether the browser MCP row took the change
+  // ("skipped": there is no browser row). The flag is saved either way.
+  browser_sync?: "ok" | "failed" | "skipped";
+  agent_traffic_binding: boolean; // agents auto-bind traffic evidence, on by default; does not affect manual binding
   llm_record: boolean; // LLM recording switch (off by default); when off no LLM calls are recorded
   // Web search. brave_key_set / tavily_key_set / keenable_key_set reflect whether a key is stored
   // (the values are never returned). On PUT, send the corresponding field to set/clear.
@@ -1154,7 +1161,52 @@ export interface Settings {
   notify_assets_max_shown?: number; // asset names listed per finding, 0-50, default 3
   // Target noise profile; the stored setting wins over ARTEX_NOISE_PROFILE. Applies to the next request.
   noise_profile?: NoiseProfileName;
+  // Read only: the proxy pool entry the global proxy was activated from ({id, label}, never its address);
+  // null when the global proxy was set by hand or is empty. Saving global_proxy here deactivates the pool.
+  global_proxy_pool_entry?: { id: number; label: string } | null;
+  // Echo URL for the proxy pool health check (http/https). Masked when set, since a path or query can hold
+  // a token; sending the mask back keeps it, "" clears it (the check then tests reachability only).
+  proxy_check_url?: string;
+  proxy_check_url_set?: boolean;
 }
+
+// How a change of the global proxy was applied (proxy pool activation, or a new address on the active entry).
+// saved is always true in a 200 answer; the other steps are best effort.
+export type ProxyApplyStep = "ok" | "failed" | "skipped";
+export type ProxyPoolApplied = {
+  saved: boolean;
+  recorder: ProxyApplyStep; // the recording proxy's upstream
+  browser_sync: ProxyApplyStep; // the browser MCP's --proxy-server; a running browser takes it on restart
+  agents: ProxyApplyStep; // agent rebuild, for capture-off Bash and WebFetch
+};
+
+// Result of POST /api/proxy-pool/{id}/check. error and note are fixed server text.
+export type ProxyCheckResult = {
+  ok: boolean;
+  mode: "echo" | "reachability";
+  handshake?: "tcp" | "tls" | "socks5" | "socks5_auth"; // reachability only
+  latency_ms: number;
+  egress_ip?: string; // echo only
+  error?: string;
+  note?: string;
+};
+
+// A proxy pool entry (#545). The address is never returned: address is the mask when one is stored.
+export type ProxyPoolEntry = {
+  id: number;
+  label: string;
+  address: string;
+  address_set: boolean;
+  enabled: boolean;
+  active: boolean;
+  egress_ip: string | null; // null: never learned (no echo URL, or never checked)
+  last_check_at: string | null;
+  last_check_ok: boolean | null;
+  created_at: string;
+  updated_at: string;
+  applied?: ProxyPoolApplied;
+  check?: ProxyCheckResult;
+};
 
 export type NoiseProfileName = "off" | "quiet" | "balanced" | "aggressive";
 
@@ -1297,6 +1349,8 @@ export interface LLMProfile {
   // Which request field name carries the cap; only meaningful for format="openai":
   // ""=max_tokens (default) | "max_completion_tokens" (OpenAI reasoning models only accept it)
   max_tokens_field?: string;
+  // LLM response header and idle read timeout in seconds: 0 = inherit server limits, -1 = no timeout, >0 = seconds.
+  request_timeout_seconds?: number;
   // JSON object merged into top-level OpenAI Responses requests.
   extra_body?: string;
   // Custom routing header name; session_header_mode controls whether it is used.
@@ -1584,7 +1638,7 @@ export interface AssetInterceptRule {
 }
 
 export interface InterceptPending {
-  decision_source?: "rule" | "model" | "unknown" | "";
+  decision_source?: "rule" | "model" | "target" | "unknown" | "";
   // Actor that settled the request, exactly as stored: "" while pending and on
   // rows decided before the column existed (shown as "Legacy").
   decided_by?: "human" | "rule" | "model" | "system" | "turbo" | "";
@@ -1613,7 +1667,7 @@ export interface InterceptRisk {
 export interface InterceptBatchDecideResult {
   decided: number;
   failed: number;
-  results: { id: number; ok: boolean; error?: string }[];
+  results: { id: number; ok: boolean; error?: string; egress_granted?: string[]; egress_error?: string }[];
 }
 
 // JudgeConfig: global config for model fallback approval (the model decides only when no interception rule matches).

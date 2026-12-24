@@ -22,6 +22,7 @@ var noTargetTools = strSet(
 	"dnslog",
 	"web_search",
 	"network_access", // explicit intent/approval request; never performs a connection
+	"path_access",    // filesystem grant request; the path is not a network target
 	"Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep",
 	"TodoWrite", "sleep", "TaskOutput", "TaskStop", "TaskList",
 	// exploration graph, assets, findings, goals (agent.ToolSet)
@@ -32,9 +33,10 @@ var noTargetTools = strSet(
 	"set_goals", "set_constraints", "list_goals", "prove_goal", "goal_met",
 	"insert_assets", "add_company_scope", "add_task_scope", "list_assets",
 	"list_untested_assets", "list_companies", "report_finding", "record_fact",
-	"save_task_credential", "list_task_credentials", "ingest_bbot", "ingest_scan_output", "ingest_android_surface", "record_coverage",
+	"save_task_credential", "list_task_credentials", "ingest_bbot", "ingest_scan_output", "ingest_android_surface", "ingest_source_surface", "record_coverage",
 	// taxonomy lookup: the input is an id or a keyword, never a connection
 	"knowledge_lookup",
+	"cve_lookup",
 	// cross-task orchestration, findings and retests (server)
 	"list_tasks", "list_llm_profiles", "spawn_task", "pause_task", "get_task_graph",
 	"list_task_findings", "add_task_hint", "get_task_worker_trace",
@@ -131,6 +133,10 @@ type declaredInput struct {
 	Paste   string   `json:"paste"`
 	Hex     []string `json:"hex"`
 }
+
+// DecodeShellHex returns the bytes that the hex field of a shell_send call
+// types into the session, skipping the tokens that do not parse.
+func DecodeShellHex(hexArgs []string) string { return decodeDeclaredHex(hexArgs) }
 
 func decodeDeclaredHex(hexArgs []string) string {
 	if len(hexArgs) == 0 {

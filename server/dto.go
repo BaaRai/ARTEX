@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/knowledge"
 	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/artex/traffic"
 )
@@ -70,7 +71,7 @@ type TaskDTO struct {
 	CoverageRiskClasses []string           `json:"coverage_risk_classes,omitempty"`
 	PlanQuietMode       bool               `json:"plan_quiet_mode"` // planner quiet-mode switch (#86), editable mid-run
 	TargetGate          bool               `json:"target_gate"`     // approval gate for asset targets, opt-in, editable mid-run
-	Turbo               bool               `json:"turbo"`           // Turbo mode: approval requests of the task are accepted automatically; off by default, editable mid-run
+	Turbo               bool               `json:"turbo"`           // Turbo mode: approval requests of the task are accepted automatically; on by default, editable mid-run
 	// Planner recovery state; task detail only, absent without a planner_progress row.
 	Planning *PlanningDTO `json:"planning,omitempty"`
 }
@@ -385,6 +386,7 @@ type FindingDTO struct {
 	ID          string `json:"id"`
 	FindingID   string `json:"finding_id,omitempty"` // standalone findings-table id — the handle for status updates
 	VulnClass   string `json:"vulnclass"`
+	CWE         string `json:"cwe,omitempty"`
 	Name        string `json:"name"`         // vulnerability name; auto-derived from summary or vulnclass when blank
 	Severity    string `json:"severity"`     // critical | high | medium | low
 	Status      string `json:"status"`       // pending | in_progress | confirmed | resolved | fixed | false_positive | ignored | duplicate | risk_accepted
@@ -464,8 +466,9 @@ func findingDTO(n *db.Node) FindingDTO {
 	d := FindingDTO{
 		ID:        i64s(n.ID),
 		VulnClass: p.VulnClass,
+		CWE:       knowledge.CanonicalCWE(p.VulnClass),
 		Name:      name,
-		Severity:  p.Severity,
+		Severity:  db.NormalizeSeverity(p.Severity),
 		Status:    db.FindingPending,
 		Summary:   p.Summary,
 		Evidence:  rawString(p.Evidence),
@@ -539,8 +542,9 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 		PoELevel: f.PoELevel, VerificationStatus: f.VerificationStatus, VerificationNote: f.VerificationNote,
 		Counterevidence: f.Counterevidence, ConfidenceRationale: f.ConfidenceRationale,
 		VulnClass:   f.VulnClass,
+		CWE:         knowledge.CanonicalCWE(f.VulnClass),
 		Name:        db.ResolveFindingName(f.Name, f.Summary, f.VulnClass),
-		Severity:    f.Severity,
+		Severity:    db.NormalizeSeverity(f.Severity),
 		Status:      status,
 		ReportState: reportState,
 		Summary:     f.Summary,
@@ -704,7 +708,9 @@ type LLMProfileDTO struct {
 	// request field name it uses (''=max_tokens | 'max_completion_tokens', only meaningful for the openai format).
 	MaxTokens      int    `json:"max_tokens"`
 	MaxTokensField string `json:"max_tokens_field"`
-	ExtraBody      string `json:"extra_body"`
+	// LLM response header and idle read timeout in seconds: 0 = inherit server limits, -1 = no timeout, >0 = seconds.
+	RequestTimeoutSeconds int    `json:"request_timeout_seconds"`
+	ExtraBody             string `json:"extra_body"`
 	// Custom session header name: when non-empty, every request carries this HTTP header,
 	// its value = the current session/intent's session id. '' = do not send. For gateways that key prompt caching/sticky routing off a session-id header.
 	SessionHeaderKey string `json:"session_header_key"`
@@ -725,31 +731,32 @@ type LLMProfileDTO struct {
 
 func llmProfileDTO(p *db.LLMProfile) LLMProfileDTO {
 	return LLMProfileDTO{
-		ID:               i64s(p.ID),
-		Name:             p.Name,
-		Format:           p.Format,
-		BaseURL:          p.BaseURL,
-		Proxy:            maskedSecret(p.Proxy),
-		ProxySet:         p.Proxy != "",
-		Model:            p.Model,
-		APIKeyHint:       p.APIKeyHint,
-		RatePerSecond:    p.RatePerSecond,
-		RatePerMinute:    p.RatePerMinute,
-		ContextWindowK:   p.ContextWindowK,
-		ThinkingType:     p.ThinkingType,
-		ReasoningEffort:  p.ReasoningEffort,
-		IsDefault:        p.IsDefault,
-		Priority:         p.Priority,
-		PoolExclude:      p.PoolExclude,
-		Streaming:        p.Streaming,
-		MaxTokens:        p.MaxTokens,
-		MaxTokensField:   p.MaxTokensField,
-		ExtraBody:        p.ExtraBody,
-		SessionHeaderKey: p.SessionHeaderKey,
-		UserAgent:        p.UserAgent,
-		CustomHeadersSet: p.CustomHeaders != "",
-		Options:          p.Options,
-		Retry:            p.Retry,
+		ID:                    i64s(p.ID),
+		Name:                  p.Name,
+		Format:                p.Format,
+		BaseURL:               p.BaseURL,
+		Proxy:                 maskedSecret(p.Proxy),
+		ProxySet:              p.Proxy != "",
+		Model:                 p.Model,
+		APIKeyHint:            p.APIKeyHint,
+		RatePerSecond:         p.RatePerSecond,
+		RatePerMinute:         p.RatePerMinute,
+		ContextWindowK:        p.ContextWindowK,
+		ThinkingType:          p.ThinkingType,
+		ReasoningEffort:       p.ReasoningEffort,
+		IsDefault:             p.IsDefault,
+		Priority:              p.Priority,
+		PoolExclude:           p.PoolExclude,
+		Streaming:             p.Streaming,
+		MaxTokens:             p.MaxTokens,
+		MaxTokensField:        p.MaxTokensField,
+		RequestTimeoutSeconds: p.RequestTimeoutSeconds,
+		ExtraBody:             p.ExtraBody,
+		SessionHeaderKey:      p.SessionHeaderKey,
+		UserAgent:             p.UserAgent,
+		CustomHeadersSet:      p.CustomHeaders != "",
+		Options:               p.Options,
+		Retry:                 p.Retry,
 
 		PriceInputPerM:      p.PriceInputPerM,
 		PriceOutputPerM:     p.PriceOutputPerM,

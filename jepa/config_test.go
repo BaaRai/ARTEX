@@ -18,9 +18,24 @@ func setEnv(t *testing.T, kv map[string]string) {
 func TestFromEnvDefaultsToOff(t *testing.T) {
 	setEnv(t, nil)
 	c, err := FromEnv()
-	want := Config{Mode: ModeOff, Timeout: 25 * time.Millisecond, TauSurprise: 1, TauUncertain: 0.5}
+	want := Config{Mode: ModeOff, Timeout: 200 * time.Millisecond, TauSurprise: 1, TauUncertain: 0.5}
 	if err != nil || c != want || c.Enabled() {
 		t.Fatalf("FromEnv() = %+v, %v", c, err)
+	}
+}
+
+func TestFromEnvOffRecordingRequiresExplicitOptIn(t *testing.T) {
+	setEnv(t, map[string]string{"ARTEX_JEPA_MODE": ModeOff})
+	if c, err := FromEnv(); err != nil || c.Record || c.Enabled() {
+		t.Fatalf("mode=off without ARTEX_JEPA_RECORD: %+v, %v; want recording off", c, err)
+	}
+	setEnv(t, map[string]string{"ARTEX_JEPA_MODE": ModeOff, "ARTEX_JEPA_RECORD": "false"})
+	if c, err := FromEnv(); err != nil || c.Record || c.Enabled() {
+		t.Fatalf("mode=off with record=false: %+v, %v; want recording off", c, err)
+	}
+	setEnv(t, map[string]string{"ARTEX_JEPA_MODE": ModeOff, "ARTEX_JEPA_RECORD": "true"})
+	if c, err := FromEnv(); err != nil || !c.Record || !c.Enabled() {
+		t.Fatalf("mode=off with explicit record=true: %+v, %v; want recording on", c, err)
 	}
 }
 

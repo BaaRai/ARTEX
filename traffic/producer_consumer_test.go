@@ -179,6 +179,41 @@ func TestObjectFlowWarnsOnStateChangingConsumer(t *testing.T) {
 	}
 }
 
+func TestObjectFlowPortFiltering(t *testing.T) {
+	tr, _ := openTraffic(t)
+	alice := http.Header{"Authorization": {"Bearer alice-secret-jwt-token"}}
+	bob := http.Header{"Authorization": {"Bearer bob-secret-jwt-token"}}
+
+	// Implicit default port 443 on shop.test.
+	seedFlowExchange(t, tr, "POST", "https://shop.test/v1/orders", alice, []byte(`{"item":"a"}`), 201, nil, []byte(`{"order_id":"ord_44301"}`), 20)
+	seedFlowExchange(t, tr, "GET", "https://shop.test/v1/orders/ord_44301", bob, nil, 200, nil, []byte(`{"order_id":"ord_44301"}`), 20)
+
+	// Implicit default port 80 on shop.test.
+	seedFlowExchange(t, tr, "POST", "http://shop.test/v1/orders", alice, []byte(`{"item":"b"}`), 201, nil, []byte(`{"order_id":"ord_80001"}`), 20)
+	seedFlowExchange(t, tr, "GET", "http://shop.test/v1/orders/ord_80001", bob, nil, 200, nil, []byte(`{"order_id":"ord_80001"}`), 20)
+
+	// Port 8080 (prefix collision with :80), query-string ":80", and subdomain on :80 must be excluded.
+	seedFlowExchange(t, tr, "POST", "http://shop.test:8080/v1/orders", alice, []byte(`{"item":"c"}`), 201, nil, []byte(`{"order_id":"ord_80801"}`), 20)
+	seedFlowExchange(t, tr, "GET", "https://shop.test/v1/orders/ord_44301?ref=http://evil.test:80/", bob, nil, 200, nil, []byte(`{"order_id":"ord_44301"}`), 20)
+	seedFlowExchange(t, tr, "POST", "http://sub.shop.test:80/v1/orders", alice, []byte(`{"item":"d"}`), 201, nil, []byte(`{"order_id":"ord_99901"}`), 20)
+
+	rep80, err := tr.ObjectFlow(context.Background(), "shop.test:80", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep80.Host != "shop.test:80" || rep80.Scanned != 2 || rep80.TrackedObjectIDs != 1 {
+		t.Fatalf("shop.test:80: host=%q scanned=%d tracked=%d, want host=shop.test:80 scanned=2 tracked=1", rep80.Host, rep80.Scanned, rep80.TrackedObjectIDs)
+	}
+
+	rep443, err := tr.ObjectFlow(context.Background(), "https://shop.test:443", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep443.Host != "shop.test:443" || rep443.Scanned != 3 || rep443.TrackedObjectIDs != 1 {
+		t.Fatalf("shop.test:443: host=%q scanned=%d tracked=%d, want host=shop.test:443 scanned=3 tracked=1", rep443.Host, rep443.Scanned, rep443.TrackedObjectIDs)
+	}
+}
+
 func TestObjectFlowToolContract(t *testing.T) {
 	tr, _ := openTraffic(t)
 	var found bool
