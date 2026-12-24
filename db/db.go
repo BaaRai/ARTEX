@@ -790,6 +790,9 @@ ON CONFLICT (name) DO NOTHING`,
 	if err := d.seedTargetGateExemptions(); err != nil {
 		return fmt.Errorf("seed target-gate exemptions: %w", err)
 	}
+	if err := d.seedObjectiveTemplates(); err != nil {
+		return fmt.Errorf("seed objective templates: %w", err)
+	}
 	return nil
 }
 
