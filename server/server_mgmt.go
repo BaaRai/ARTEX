@@ -1708,6 +1708,7 @@ const (
 	maxSkillTotalBytes = 100 << 20 // 100MB total uncompressed
 	maxSkillFileBytes  = 20 << 20  // 20MB per extracted file
 	maxSkillEntries    = 4000      // max files in the archive
+	maxSkillYAMLBytes  = 16 << 10  // frontmatter read as YAML: its parser compares every pair of keys
 )
 
 // skillNameFromFrontmatter extracts the `name:` value from a SKILL.md's YAML
@@ -1732,10 +1733,12 @@ func skillNameFromFrontmatter(md []byte) string {
 	var fm struct {
 		Name string `yaml:"name"`
 	}
-	if err := yaml.Unmarshal([]byte(strings.Join(block, "\n")), &fm); err == nil {
+	raw := strings.Join(block, "\n")
+	if len(raw) <= maxSkillYAMLBytes && yaml.Unmarshal([]byte(raw), &fm) == nil {
 		return fm.Name // as the loader reads it: validSkillName rejects outer spaces
 	}
-	// Invalid YAML (an unquoted ": " in the description, say): take the name line.
+	// Too long, or invalid YAML (an unquoted ": " in the description, say): take
+	// the name line.
 	for _, ln := range block {
 		if v, ok := strings.CutPrefix(strings.TrimSpace(ln), "name:"); ok {
 			return strings.Trim(strings.TrimSpace(v), `"'`)

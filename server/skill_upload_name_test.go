@@ -1,6 +1,11 @@
 package server
 
-import "testing"
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+)
 
 // The uploaded skill is installed under the name the skill parser reads from the
 // frontmatter, which is YAML: comments and nested mappings are not part of it.
@@ -30,5 +35,22 @@ func TestSkillNameFromFrontmatterFallback(t *testing.T) {
 		if got := skillNameFromFrontmatter([]byte(c.md)); got != c.want {
 			t.Errorf("skillNameFromFrontmatter(%q) = %q, want %q", c.md, got, c.want)
 		}
+	}
+}
+
+// The YAML parser takes minutes on a frontmatter with this many keys.
+func TestSkillNameFromHugeFrontmatterIsFast(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("---\nname: web-recon\n")
+	for i := range 200_000 {
+		fmt.Fprintf(&b, "k%d: 1\n", i)
+	}
+	b.WriteString("---\n")
+	start := time.Now()
+	if got := skillNameFromFrontmatter([]byte(b.String())); got != "web-recon" {
+		t.Errorf("name = %q, want web-recon", got)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("took %v", d)
 	}
 }
