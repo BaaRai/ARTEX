@@ -51,7 +51,7 @@ If `.status.incomplete` is true, the list is partial: ask about one verb and res
 
 ### Phase 3: Secrets, ConfigMaps and the control plane
 
-- [ ] who can read Secrets, from the RBAC data of phase 2. The default table of `kubectl get secrets` shows name, type and key count; `-o yaml`, `-o json` and `custom-columns` fetch the values, so do not use them. With curl, ask for metadata only: `Accept: application/json;as=PartialObjectMetadataList;g=meta.k8s.io;v=v1`.
+- [ ] who can read Secrets, from the RBAC data of phase 2. The default table of `kubectl get secrets` shows name, type and key count; `-o yaml`, `-o json` and `custom-columns` fetch the values, so do not use them. With curl, ask for metadata only (`Accept: application/json;as=PartialObjectMetadataList;g=meta.k8s.io;v=v1`) and pipe through an explicit allowlist such as `jq '.items[] | {name: .metadata.name, namespace: .metadata.namespace}'` so `metadata.annotations` (for example `kubectl.kubernetes.io/last-applied-configuration`) never prints secret values.
 - [ ] credentials kept in ConfigMaps, environment variables, annotations or image layers. Report the object and key name.
 - [ ] encryption of Secrets at rest and audit logging (API server flags or the provider's settings).
 - [ ] API server reachable from networks that do not need it, and what it answers without credentials beyond `/version` and the health endpoints.
