@@ -101,7 +101,7 @@ echo '{"type":"stream_event","event":{"type":"message_stop"}}'
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _, _ = m.pg.Exec("DELETE FROM llm_profiles WHERE id=$1", proxied) })
-	if _, out := post(s.testLLM, map[string]any{"profile_id": proxied, "provider": "claude-code-cli", "model": "sonnet", "proxy": ""}); out["ok"] != true {
+	if _, out := post(s.testLLM, map[string]any{"profile_id": proxied, "provider": " claude-code-cli ", "model": "sonnet", "proxy": ""}); out["ok"] != true {
 		t.Fatalf("connection test of a converted profile: %v", out)
 	}
 
