@@ -14,7 +14,6 @@ import (
 	"html"
 	"io"
 	"log/slog"
-	"mime"
 	"net"
 	"net/http"
 	"net/netip"
@@ -26,6 +25,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
@@ -597,21 +597,17 @@ func probedLength(declared int64, read int, readErr error) *int64 {
 	return &n
 }
 
-var reMetaCharset = regexp.MustCompile(`(?i)<meta\s[^>]*?charset\s*=\s*["']?\s*([\w:.-]+)`)
-
-// declaredToUTF8 decodes a page from the charset its Content-Type header or
-// <meta> tag declares. Without a known one the body is returned as it is.
+// declaredToUTF8 decodes a page the way a browser does: from its byte order
+// mark, its Content-Type header or its <meta> tag, else as Windows-1252 when the
+// title is not UTF-8.
 func declaredToUTF8(body []byte, contentType string) []byte {
-	_, params, _ := mime.ParseMediaType(contentType)
-	label := params["charset"]
-	if label == "" {
-		if m := reMetaCharset.FindSubmatch(body[:min(len(body), 1024)]); m != nil {
-			label = string(m[1])
-		}
+	enc, name, certain := charset.DetermineEncoding(body, contentType)
+	if name == "utf-8" || name == "replacement" {
+		return body
 	}
-	enc, name := charset.Lookup(label)
-	if enc == nil || name == "utf-8" || name == "replacement" || strings.HasPrefix(name, "utf-16") && params["charset"] == "" {
-		return body // a <meta> that can be read as ASCII is not in UTF-16
+	// windows-1252 is also the default for a page that declares nothing.
+	if name == "windows-1252" && !certain && utf8.Valid(reTitle.Find(body)) {
+		return body
 	}
 	out, err := enc.NewDecoder().Bytes(body)
 	if err != nil {
