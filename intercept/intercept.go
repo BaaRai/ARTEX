@@ -1440,7 +1440,9 @@ func (i *Interceptor) Log(ctx context.Context, convID int64, dec Decision, toolN
 	}
 	taskID, agentName := taskInfoFromCtx(ctx)
 	audit := auditFor(ctx, dec, input, status)
-	id, err := i.db.CreateDecidedIntercept(dec.RuleID, convID, taskID, agentName, toolName, input, status, dec.Message, audit)
+	// An external-driver call records masked text (recordInput); others as given.
+	id, err := i.db.CreateDecidedIntercept(dec.RuleID, convID, taskID, agentName, toolName, recordInput(ctx, input), status,
+		recordText(ctx, dec.Message), recordAudit(ctx, audit))
 	if err == nil {
 		i.bindResult(ctx, id, audit)
 	}
@@ -1459,7 +1461,14 @@ func (i *Interceptor) Log(ctx context.Context, convID int64, dec Decision, toolN
 // an operator's click takes, and recorded as decided by turbo; a request that
 // is already waiting when the mode is switched on is accepted on the next poll.
 // A human-only ask (Decision.HumanOnly) waits for an operator as before.
+//
+// A call of the external-driver lane (WithDriverCall) never waits and Turbo
+// never answers it: see handleDriverAsk.
 func (i *Interceptor) HandleAsk(ctx context.Context, convID int64, dec Decision, toolName string, input []byte) bool {
+	if dc := DriverCallFromContext(ctx); dc != nil {
+		// External-driver lane: open the request and return, never wait.
+		return i.handleDriverAsk(ctx, dc, convID, dec, toolName, input)
+	}
 	ruleID := dec.RuleID
 	taskID, agentName := taskInfoFromCtx(ctx)
 	taskEmit := taskEmitFromCtx(ctx)

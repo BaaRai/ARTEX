@@ -586,6 +586,11 @@ ALTER TABLE tasks ADD COLUMN IF NOT EXISTS target_gate_opt_out BOOLEAN NOT NULL 
 -- Turbo mode, per task: its approval requests are accepted automatically and recorded as decided by
 -- turbo. false (default) = every request waits for an operator. Also added by migration 0031.
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS turbo BOOLEAN NOT NULL DEFAULT false;
+-- Who decides the task's tool calls: '' = ARTEX's own planner and workers, 'external' = an
+-- outside agent through POST /api/tasks/{id}/driver/call (no planner, no model). Also added by migration 0050.
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS driver TEXT NOT NULL DEFAULT '';
+-- SHA-256 (hex) of an external task's per-task driver token (migration 0050); the token is never stored.
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS driver_token_hash TEXT NOT NULL DEFAULT '';
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS llm_rotate BOOLEAN NOT NULL DEFAULT false;
 -- Concurrency-limit hold state; backfills old databases. true=queued due to the concurrency limit, auto-starts when a slot frees up.
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS queued BOOLEAN NOT NULL DEFAULT false;

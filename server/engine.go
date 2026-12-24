@@ -1233,6 +1233,11 @@ func (e *Engine) ReadyFor(t *Task) bool {
 // but no-op until an LLM is configured (so a task created while idle picks up
 // automatically once LLM is set from the UI).
 func (e *Engine) Run(ctx context.Context, t *Task) {
+	if t != nil && t.Driver == db.DriverExternal {
+		// An external-driver task has no planner and no workers: its tool calls
+		// come through the driver route, one at a time.
+		return
+	}
 	if e.sandboxMode == sandbox.ModeRequired {
 		if e.sandboxClient == nil {
 			log.Printf("[sandbox] refusing to start task %s: runner client unavailable (ARTEX_SANDBOX=required)", t.ID)

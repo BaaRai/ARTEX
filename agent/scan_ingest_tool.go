@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intercept"
 	acperm "github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -219,9 +220,9 @@ func (t *ToolSet) runScanIngest(ctx context.Context, in json.RawMessage, tc *act
 			out["asset_errors"] = map[string]any{"count": len(res.Errors), "first": errs}
 		}
 	}
-	written, existing, errs, err := t.recordScanFacts(s.Facts)
+	written, existing, errs, err := t.recordScanFactsWith(s.Facts, func(err error) string { return intercept.DriverToolError(ctx, err) })
 	if err != nil {
-		return actool.Errorf("facts: " + err.Error()), nil
+		return actool.Errorf("facts: " + intercept.DriverToolError(ctx, err)), nil
 	}
 	out["facts_written"], out["facts_existing"] = written, existing
 	if len(errs) > 0 {
@@ -236,6 +237,12 @@ func (t *ToolSet) runScanIngest(ctx context.Context, in json.RawMessage, tc *act
 // activity and may downgrade the source a re-ingestion declares (#124 row 1), so
 // comparing it would rewrite the same fact on every run.
 func (t *ToolSet) recordScanFacts(facts []factItem) (written, existing int, errs []string, err error) {
+	return t.recordScanFactsWith(facts, error.Error)
+}
+
+// recordScanFactsWith is recordScanFacts with the text of a fact's error left to
+// errText.
+func (t *ToolSet) recordScanFactsWith(facts []factItem, errText func(error) string) (written, existing int, errs []string, err error) {
 	seen := map[string]bool{}
 	key := func(summary, detail string) string {
 		return quoteHookRefusals(summary) + "\x00" + quoteHookRefusals(detail)
@@ -265,7 +272,7 @@ func (t *ToolSet) recordScanFacts(facts []factItem) (written, existing int, errs
 		}
 		if _, err := t.recordOneFact(f, t.ownerNode); err != nil {
 			if len(errs) < scanNotableMax {
-				errs = append(errs, err.Error())
+				errs = append(errs, errText(err))
 			}
 			continue
 		}

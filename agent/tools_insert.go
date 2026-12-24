@@ -12,6 +12,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/enrich"
+	"github.com/Autumn-27/artex/intercept"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -425,7 +426,7 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 				}
 
 				if err != nil {
-					errs = append(errs, errEntry{Index: i, Error: err.Error()})
+					errs = append(errs, errEntry{Index: i, Error: intercept.DriverToolError(ctx, err)})
 					continue
 				}
 				results = append(results, result{Index: i, ID: id, Type: typ})

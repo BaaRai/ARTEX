@@ -69,9 +69,10 @@ type TaskDTO struct {
 	TaskMode            string             `json:"task_mode"`
 	CoverageProfile     string             `json:"coverage_profile,omitempty"`
 	CoverageRiskClasses []string           `json:"coverage_risk_classes,omitempty"`
-	PlanQuietMode       bool               `json:"plan_quiet_mode"` // planner quiet-mode switch (#86), editable mid-run
-	TargetGate          bool               `json:"target_gate"`     // approval gate for asset targets, opt-in, editable mid-run
-	Turbo               bool               `json:"turbo"`           // Turbo mode: approval requests of the task are accepted automatically; on by default, editable mid-run
+	PlanQuietMode       bool               `json:"plan_quiet_mode"`  // planner quiet-mode switch (#86), editable mid-run
+	TargetGate          bool               `json:"target_gate"`      // approval gate for asset targets, opt-in, editable mid-run
+	Turbo               bool               `json:"turbo"`            // Turbo mode: approval requests of the task are accepted automatically; on by default, editable mid-run
+	Driver              string             `json:"driver,omitempty"` // "external": an outside agent drives the task through the driver route; no planner, no model
 	// Planner recovery state; task detail only, absent without a planner_progress row.
 	Planning *PlanningDTO `json:"planning,omitempty"`
 }
@@ -183,6 +184,7 @@ func taskDTO(t *Task, status string) TaskDTO {
 		PlanQuietMode:       t.PlanQuietMode,
 		TargetGate:          t.targetGate.Load(),
 		Turbo:               t.turbo.Load(),
+		Driver:              t.Driver,
 	}
 }
 

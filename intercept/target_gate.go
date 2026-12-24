@@ -564,8 +564,9 @@ func (c *targetCheck) log(status, reason, configDigest string, targets ...db.Int
 	}
 	audit.Targets = targets
 	_, agentName := taskInfoFromCtx(c.ctx)
+	// An external-driver call records masked text (recordInput); others as given.
 	_ = c.i.targets.LogDecision(db.TargetDecision{Scope: c.ref, AgentName: agentName, ToolName: c.tool,
-		ToolInput: c.input, Status: status, Reason: reason, Audit: audit})
+		ToolInput: recordInput(c.ctx, c.input), Status: status, Reason: recordText(c.ctx, reason), Audit: recordAudit(c.ctx, audit)})
 }
 
 // exemptUsed logs the first call of this process that passes through an

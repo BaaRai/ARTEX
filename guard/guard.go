@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/redact"
 	"github.com/Autumn-27/norma/hook"
 )
 
@@ -116,14 +117,14 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 			err = intercept.CheckStatefulTool(ctx, ev.ToolName, ev.Input, "", "")
 		}
 		if err != nil {
-			res = g.block(ev.ToolName, systemBlockMessage(err.Error()), cmd)
+			res = g.block(ctx, ev.ToolName, systemBlockMessage(err.Error()), cmd)
 		}
 	}
 	if res.Decision != "block" && !decided {
 		// Last: the advisor only ever sees a call that would run.
 		if advise, ok := ctx.Value(advisorKey{}).(Advisor); ok {
 			if msg, hold := advise(ctx, ev.ToolName, ev.Input); hold {
-				res = g.block(ev.ToolName, msg, cmd)
+				res = g.block(ctx, ev.ToolName, msg, cmd)
 			}
 		}
 	}
@@ -136,7 +137,7 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	// stayed in the ring when the call was later blocked, so Audit() showed a
 	// call as allowed that never ran.
 	if res.Decision != "block" {
-		g.record(ev.ToolName, "allow", "", cmd)
+		g.record(ctx, ev.ToolName, "allow", "", cmd)
 	}
 	return res
 }
@@ -214,7 +215,7 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, d
 		if dec, ok := g.interceptor.MatchBuiltin(ev.ToolName, ev.Input); ok {
 			ctx = intercept.WithCall(ctx, ev.ToolName, ev.Input)
 			g.interceptor.Log(ctx, intercept.ConvIDFromContext(ctx), dec, ev.ToolName, ev.Input, "denied")
-			return g.block(ev.ToolName, systemBlockMessage(dec.Message), cmd)
+			return g.block(ctx, ev.ToolName, systemBlockMessage(dec.Message), cmd)
 		}
 	}
 	scope, gated := g.gateScope(ctx)
@@ -278,13 +279,13 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, d
 	if dec.Action == "deny" {
 		// Note: a deny hit does not block for approval; it directly logs a denied entry (visible on the history / task interception pages).
 		g.interceptor.Log(ctx, intercept.ConvIDFromContext(ctx), dec, d.tool, d.input, "denied")
-		return g.block(ev.ToolName, systemBlockMessage(dec.Message), cmd)
+		return g.block(ctx, ev.ToolName, systemBlockMessage(dec.Message), cmd)
 	}
 	var unpinned []intercept.TargetRequest
 	if gated {
 		var res intercept.TargetResult
 		if unpinned, res = g.gate.CheckTargets(ctx, scope, ev.ToolName, ev.Input); res.Code != "" {
-			return g.block(ev.ToolName, TargetBlockMessage(res), cmd)
+			return g.block(ctx, ev.ToolName, TargetBlockMessage(res), cmd)
 		}
 	}
 	*decided = dec.Action != "" || len(unpinned) > 0
@@ -298,14 +299,14 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, d
 		// immediately without creating a pending record — avoids orphaned DB entries
 		// and makes execOne complete fast, reducing the race against drainSynthetic.
 		if ctx.Err() != nil {
-			return g.block(ev.ToolName, systemBlockMessage("work cancelled; platform safety controls blocked execution"), cmd)
+			return g.block(ctx, ev.ToolName, systemBlockMessage("work cancelled; platform safety controls blocked execution"), cmd)
 		}
 		ask = &dec
 	}
 	if len(unpinned) > 0 {
 		res, merged := g.requestTargets(ctx, scope, ev, unpinned, ask)
 		if res.Code != "" {
-			return g.block(ev.ToolName, TargetBlockMessage(res), cmd)
+			return g.block(ctx, ev.ToolName, TargetBlockMessage(res), cmd)
 		}
 		if merged {
 			// The approval of the target request answered the ask as well.
@@ -315,7 +316,7 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, d
 	if ask != nil {
 		convID := intercept.ConvIDFromContext(ctx)
 		if !g.interceptor.HandleAsk(ctx, convID, dec, d.tool, d.input) {
-			return g.block(ev.ToolName, systemBlockMessage("manual approval not granted (user rejected or approval timed out)"), cmd)
+			return g.block(ctx, ev.ToolName, systemBlockMessage("manual approval not granted (user rejected or approval timed out)"), cmd)
 		}
 	}
 	return hook.Result{}
@@ -502,12 +503,19 @@ func (g *Guard) Attributions() map[string]int {
 	return out
 }
 
-func (g *Guard) block(tool, reason, cmd string) hook.Result {
-	g.record(tool, "block", reason, cmd)
+func (g *Guard) block(ctx context.Context, tool, reason, cmd string) hook.Result {
+	g.record(ctx, tool, "block", reason, cmd)
 	return hook.Result{Decision: "block", Message: reason}
 }
 
-func (g *Guard) record(tool, action, reason, cmd string) {
+// record adds one entry to the audit ring. The entry of an external-driver call
+// keeps the command and the reason masked: a reason can quote the input (the URL
+// a block rule matched). The hook result keeps the reason as it is.
+func (g *Guard) record(ctx context.Context, tool, action, reason, cmd string) {
+	if m, lane := intercept.RecordMasker(ctx); lane {
+		reason = redact.Cap(m.Text(reason), redact.RecordLimit)
+		cmd = redact.Cap(m.Text(cmd), redact.RecordLimit)
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.audit = append(g.audit, AuditEntry{TS: time.Now().Unix(), Tool: tool, Action: action, Reason: reason, Command: cmd})

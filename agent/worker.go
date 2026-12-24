@@ -748,7 +748,12 @@ func (w *Worker) ExecuteWithMessage(ctx context.Context, name string, taskID int
 	return w.execute(ctx, name, taskID, as, ts, intent, hooks, emit, enr, notifyFinding, strings.TrimSpace(requestID), strings.TrimSpace(message))
 }
 
-func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, hooks harness.HookRunner, emit func(db.Activity), enr EnrichTrigger, notifyFinding func(int64, string), requestID, message string) (harness.TerminalReason, WriteCounts, error) {
+// workerTools builds the work agent's tool set for one run on intent, and the
+// run context its tools expect: the ToolSet, the base tools (built-in worker
+// tools, host tools and the default tools, Bash in the sandbox), and the
+// coverage flag. execute adds skills and MCP on top; the external-driver lane
+// (DriverTools) uses the base set as is.
+func (w *Worker) workerTools(ctx context.Context, name string, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, enr EnrichTrigger, notifyFinding func(int64, string)) (context.Context, *ToolSet, []actool.CoreTool, bool) {
 	if w.wireRuntime != nil {
 		ctx = WithWireRuntime(ctx, w.wireRuntime)
 	} else if w.wireRecorder != nil {
@@ -803,6 +808,11 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 			return RecordGateConstantFact(ts, intent.ID, gRec)
 		},
 	})
+	return ctx, tsx, base, coverageEnabled
+}
+
+func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, hooks harness.HookRunner, emit func(db.Activity), enr EnrichTrigger, notifyFinding func(int64, string), requestID, message string) (harness.TerminalReason, WriteCounts, error) {
+	ctx, tsx, base, coverageEnabled := w.workerTools(ctx, name, taskID, as, ts, intent, enr, notifyFinding)
 	tools, def, cleanup := AugmentTools(WithToolQuery(ctx, nodeSummary(intent)), "worker", base)
 	defer cleanup()
 
