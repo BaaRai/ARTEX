@@ -40,6 +40,16 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    # Resource ceilings (compose-spec keys; swarm deploys size via
+    # deploy.resources instead). Defaults suit a single-host install and are
+    # env-tunable. ulimits: nofile headroom for connections; core dumps off so
+    # a crash cannot write secrets to disk.
+    mem_limit: ${ARTEX_PG_MEM_LIMIT:-1g}
+    cpus: ${ARTEX_PG_CPUS:-1.0}
+    pids_limit: ${ARTEX_PG_PIDS_LIMIT:-256}
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
+      core: { soft: 0, hard: 0 }
     logging: *default-logging
     restart: unless-stopped
 
@@ -161,6 +171,20 @@ services:
       # Mount skills/ from the project root into the container (overriding the image's built-in /app/skills);
       # skill changes require no image rebuild — the container reads the host copy.
       - ./skills:/app/skills
+    # Readiness, not just liveness: /api/ready pings PostgreSQL, so the panel
+    # only reports healthy once its datastore dependency answers.
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8787/api/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    mem_limit: ${ARTEX_PANEL_MEM_LIMIT:-2g}
+    cpus: ${ARTEX_PANEL_CPUS:-2.0}
+    pids_limit: ${ARTEX_PANEL_PIDS_LIMIT:-512}
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
+      core: { soft: 0, hard: 0 }
     logging: *default-logging
     restart: unless-stopped
 
@@ -245,6 +269,12 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    mem_limit: ${ARTEX_RUNNER_MEM_LIMIT:-1g}
+    cpus: ${ARTEX_RUNNER_CPUS:-1.0}
+    pids_limit: ${ARTEX_RUNNER_PIDS_LIMIT:-256}
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
+      core: { soft: 0, hard: 0 }
     logging: *default-logging
     restart: unless-stopped
 

@@ -1,0 +1,37 @@
+name: Docker Resource Governance
+
+# DK-08 slice 3: live runtime proof that compose service limits, worker/proxy
+# resource ceilings, ulimits and the structured security audit trail are
+# enforced — on both supported architectures.
+on:
+  pull_request:
+    paths:
+      - 'docker-compose.yml'
+      - 'sandbox/**'
+      - 'tests/docker/resource-limits.sh'
+      - '.github/workflows/docker-resource-governance.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'docker-compose.yml'
+      - 'sandbox/**'
+      - 'tests/docker/resource-limits.sh'
+      - '.github/workflows/docker-resource-governance.yml'
+  workflow_dispatch:
+
+jobs:
+  resource-limits:
+    name: resource-limits (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-latest }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resource limits live test
+        run: bash tests/docker/resource-limits.sh
