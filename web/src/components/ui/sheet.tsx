@@ -100,13 +100,43 @@ function SheetContent({
   )
 }
 
-function SheetHeader({ className, ...props }: React.ComponentProps<"div">) {
+function SheetHeader({ className, ref, children, ...props }: React.ComponentProps<"div">) {
+  const header = React.useRef<HTMLDivElement>(null)
+  const [scrollable, setScrollable] = React.useState(false)
+  React.useImperativeHandle(ref, () => header.current!, [])
+
+  // Only add a tab stop when the header needs keyboard scrolling.
+  React.useLayoutEffect(() => {
+    const element = header.current
+    if (!element) return
+    const measure = () => {
+      setScrollable(
+        element.scrollHeight > element.clientHeight &&
+        getComputedStyle(element).overflowY === "auto"
+      )
+    }
+    measure()
+    if (typeof ResizeObserver === "undefined") return
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    for (const child of element.children) observer.observe(child)
+    return () => observer.disconnect()
+  }, [children, className])
+
   return (
     <div
+      ref={header}
       data-slot="sheet-header"
-      className={cn("flex flex-col gap-0.5 p-4", className)}
+      tabIndex={scrollable ? 0 : undefined}
+      className={cn(
+        "flex max-h-[50svh] shrink-0 flex-col gap-0.5 p-4 [&:not(.sr-only)]:overflow-y-auto",
+        "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
+        className
+      )}
       {...props}
-    />
+    >
+      {children}
+    </div>
   )
 }
 
@@ -128,7 +158,7 @@ function SheetTitle({
     <SheetPrimitive.Title
       data-slot="sheet-title"
       className={cn(
-        "max-h-[35svh] overflow-y-auto font-heading text-base font-medium wrap-anywhere text-foreground",
+        "font-heading text-base font-medium wrap-anywhere text-foreground",
         className
       )}
       {...props}
