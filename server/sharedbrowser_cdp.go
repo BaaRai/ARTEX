@@ -64,6 +64,11 @@ func (t *wsCDPTransport) WriteMessage(b []byte) error {
 
 func (t *wsCDPTransport) Close() error { return t.ws.Close() }
 
+// SetWriteDeadline bounds one write on the websocket. Without it the deadline
+// write() sets has nowhere to go on the transport a browser session actually
+// uses, and a wedged write is only bounded by the timer and the close behind it.
+func (t *wsCDPTransport) SetWriteDeadline(d time.Time) error { return t.ws.SetWriteDeadline(d) }
+
 // pipeCDPTransport speaks Chrome DevTools Protocol over --remote-debugging-pipe:
 // JSON messages delimited by a single 0x00 byte on FD 3 (write) / FD 4 (read).
 type pipeCDPTransport struct {

@@ -280,3 +280,53 @@ func TestCDPConnQueuedWriteAfterTimeoutDoesNotStart(t *testing.T) {
 		t.Fatalf("%d writes were started, want 1: the link was closed before the queued calls reached the transport", starts)
 	}
 }
+
+// A deadline only bounds a write if it reaches the transport a browser session
+// actually uses. wsCDPTransport is that transport, and it did not implement
+// SetWriteDeadline, so the deadline write() set was dropped for every real
+// session and only the timer behind it bounded a wedged write.
+var _ cdpDeadlineSetter = (*wsCDPTransport)(nil)
+
+// deadlineRecorder records the deadlines a write sets and clears.
+type deadlineRecorder struct {
+	mu        sync.Mutex
+	deadlines []time.Time
+	writes    int
+}
+
+func (t *deadlineRecorder) ReadMessage() ([]byte, error) { return nil, io.EOF }
+func (t *deadlineRecorder) WriteMessage([]byte) error {
+	t.mu.Lock()
+	t.writes++
+	t.mu.Unlock()
+	return nil
+}
+func (t *deadlineRecorder) Close() error { return nil }
+func (t *deadlineRecorder) SetWriteDeadline(d time.Time) error {
+	t.mu.Lock()
+	t.deadlines = append(t.deadlines, d)
+	t.mu.Unlock()
+	return nil
+}
+
+func TestCDPConnSetsTheWriteDeadlineOnItsTransport(t *testing.T) {
+	tr := &deadlineRecorder{}
+	conn := newCDPConn(tr, nil)
+	defer conn.Close()
+	conn.Send("", "Browser.getVersion", nil)
+
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	if tr.writes != 1 {
+		t.Fatalf("transport saw %d writes, want 1", tr.writes)
+	}
+	if len(tr.deadlines) < 2 {
+		t.Fatalf("transport saw %d deadline calls, want a bound and a clear", len(tr.deadlines))
+	}
+	if tr.deadlines[0].IsZero() {
+		t.Error("the write was sent without a deadline")
+	}
+	if !tr.deadlines[len(tr.deadlines)-1].IsZero() {
+		t.Error("the deadline was not cleared after the write")
+	}
+}
