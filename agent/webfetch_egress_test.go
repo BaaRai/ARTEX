@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"sync/atomic"
@@ -14,7 +15,7 @@ import (
 // pinNoiseOff runs t with the off noise profile, whatever ARTEX_NOISE_PROFILE says.
 func pinNoiseOff(t *testing.T) {
 	old := egressGovernor
-	egressGovernor = func() *egress.Governor { return egress.New(egress.Profile{Name: "off"}) }
+	egressGovernor = func(context.Context) *egress.Governor { return egress.New(egress.Profile{Name: "off"}) }
 	t.Cleanup(func() { egressGovernor = old })
 }
 
@@ -29,7 +30,7 @@ func TestWebFetchProfileDoesNotCache(t *testing.T) {
 	}})
 	balanced := egress.New(egress.Profiles["balanced"])
 	old := egressGovernor
-	egressGovernor = func() *egress.Governor { return balanced }
+	egressGovernor = func(context.Context) *egress.Governor { return balanced }
 	t.Cleanup(func() { egressGovernor = old })
 	tool := governedFetch{inner}
 	ctx := intercept.WithTargetScope(t.Context(), intercept.TargetScope{TaskID: "7"})

@@ -29,6 +29,7 @@ import (
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/jepa"
 	"github.com/Autumn-27/artex/sandbox"
+	"github.com/Autumn-27/artex/scenario"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/artex/traffic/rewrite"
 	actool "github.com/Autumn-27/norma/tool"
@@ -94,7 +95,10 @@ type Task struct {
 	// automatically while it is on. Atomic and separate from targetGate, which
 	// it never changes; the database flag is the one a decision is checked
 	// against (db.ResolveTargetRequestTurbo, db.ResolveInterceptTurbo).
-	turbo       atomic.Bool
+	turbo atomic.Bool
+	// scenario is the task's recorded scenario-preset posture (#2085);
+	// empty bundle = no preset. Swapped atomically on knob edits.
+	scenario    atomic.Pointer[scenarioState]
 	interceptor *intercept.Interceptor // owner of the target gate, handed to the scope
 
 	assessmentIdentity config.AssessmentIdentity // assigned by the manager before publishing the task
@@ -1339,6 +1343,7 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 	}
 	t.targetGate.Store(pt.TargetGate)
 	t.turbo.Store(pt.Turbo)
+	t.setScenario(pt.ScenarioPreset, pt.ScenarioPresetCustomized, pt.ScenarioPresetBundle)
 	return t
 }
 
@@ -1425,6 +1430,7 @@ func (m *Manager) UpdateTaskMetadata(taskID string, patch pgdb.TaskPatch) (*Task
 	// Turbo: the committed flag is what a decision is checked against, so a
 	// switch off holds from the commit above even before this store.
 	task.turbo.Store(updated.Turbo)
+	task.setScenario(updated.ScenarioPreset, updated.ScenarioPresetCustomized, updated.ScenarioPresetBundle)
 	wasTargetGateEnabled := task.targetGate.Load()
 	task.targetGate.Store(updated.TargetGate)
 	if wasTargetGateEnabled && !updated.TargetGate {
@@ -2961,6 +2967,7 @@ func (m *Manager) ExtendTaskTimeout(id string, addSeconds int) (int, int64, erro
 				state.DeadlineAt = dlUnix
 			}
 		})
+		t.syncScenarioKnob(func(b *scenario.Bundle) { b.TimeoutSeconds = newTimeout })
 	}
 	m.mu.Unlock()
 	return newTimeout, dlUnix, nil
@@ -2995,6 +3002,9 @@ func (m *Manager) ClearTaskTimeout(id string) (bool, error) {
 			state.TimeoutSeconds = 0
 			state.DeadlineAt = 0
 		})
+		if changed {
+			t.syncScenarioKnob(func(b *scenario.Bundle) { b.TimeoutSeconds = 0 })
+		}
 	}
 	m.mu.Unlock()
 	return changed, nil

@@ -1,0 +1,190 @@
+package server
+
+import (
+	"errors"
+	"net/http"
+	"strconv"
+
+	"github.com/Autumn-27/artex/agent"
+	pgdb "github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/scenario"
+)
+
+// Scenario presets (#2085): a task may be created with a named bundle of
+// existing knobs — noise profile, Turbo (approvals), timeout and run-budget
+// caps. The bundle is recorded on the task; no preset means today's
+// behavior exactly. A preset never touches scope, target authorization,
+// the target gate or sandbox egress: those fields are not part of the
+// bundle and creation applies the preset only to the knobs above.
+//
+// Enforcement, per knob:
+//   - Turbo and timeout are per-task fields, set at creation from the bundle.
+//   - Budget caps intersect with the env-configured budgets when the task's
+//     ledger is created (engine_budget.go): a preset can only tighten.
+//   - Noise is a process-wide setting, so the task's recorded profile is
+//     combined as the stricter of global and preset at the call sites that
+//     know the task (agent prompts, WebFetch, http custom tools; see
+//     egress.GovernorForTaskNoise). It can tighten pacing for the task,
+//     never loosen the operator's global setting.
+
+// scenarioState is a live task's recorded preset posture. It is swapped
+// atomically when a knob edit (Turbo flip, timeout extend/clear) updates
+// the recorded bundle, mirroring the database row.
+type scenarioState struct {
+	preset     string
+	customized bool
+	bundle     *scenario.Bundle // nil = no preset
+}
+
+// scenarioSnapshot returns the task's recorded preset posture.
+func (t *Task) scenarioSnapshot() scenarioState {
+	if t == nil {
+		return scenarioState{}
+	}
+	if st := t.scenario.Load(); st != nil {
+		return *st
+	}
+	return scenarioState{}
+}
+
+// setScenario records the preset posture loaded from the database row.
+func (t *Task) setScenario(preset string, customized bool, bundle *scenario.Bundle) {
+	if preset == "" || bundle == nil {
+		t.scenario.Store(&scenarioState{})
+		return
+	}
+	cp := *bundle
+	t.scenario.Store(&scenarioState{preset: preset, customized: customized, bundle: &cp})
+}
+
+// syncScenarioKnob mirrors a knob edit into the recorded bundle and
+// recomputes the customized flag, matching what the db layer persisted in
+// the same transaction. A task without a preset is untouched.
+func (t *Task) syncScenarioKnob(mutate func(*scenario.Bundle)) {
+	st := t.scenarioSnapshot()
+	if st.preset == "" || st.bundle == nil {
+		return
+	}
+	preset, ok := scenario.ByName(st.preset)
+	if !ok {
+		return
+	}
+	next := *st.bundle
+	mutate(&next)
+	t.scenario.Store(&scenarioState{preset: st.preset, customized: preset.Customized(next), bundle: &next})
+}
+
+// scenarioLabel is the display label of the task's preset ("Lab",
+// "Client engagement (customized)"), or "" without a preset.
+func (t *Task) scenarioLabel() string {
+	st := t.scenarioSnapshot()
+	if st.preset == "" || st.bundle == nil {
+		return ""
+	}
+	preset, ok := scenario.ByName(st.preset)
+	if !ok {
+		return ""
+	}
+	return preset.DisplayLabel(*st.bundle)
+}
+
+// taskNoiseProfile resolves a task's recorded preset noise profile for the
+// agent prompt/WebFetch governor wiring; "" = no preset.
+func (m *Manager) taskNoiseProfile(taskID int64) string {
+	if m == nil || taskID <= 0 {
+		return ""
+	}
+	t, ok := m.Task(strconv.FormatInt(taskID, 10))
+	if !ok {
+		return ""
+	}
+	st := t.scenarioSnapshot()
+	if st.bundle == nil {
+		return ""
+	}
+	return st.bundle.NoiseProfile
+}
+
+// taskBudgetCaps returns the recorded preset budget caps of a task as
+// agent budgets; ok is false when the task has no preset, so the caller
+// keeps the env budgets exactly as today.
+func (m *Manager) taskBudgetCaps(taskID string) (task, intent agent.Budget, ok bool) {
+	if m == nil {
+		return agent.Budget{}, agent.Budget{}, false
+	}
+	t, found := m.Task(taskID)
+	if !found {
+		return agent.Budget{}, agent.Budget{}, false
+	}
+	st := t.scenarioSnapshot()
+	if st.bundle == nil {
+		return agent.Budget{}, agent.Budget{}, false
+	}
+	b := st.bundle
+	return agent.NewBudgetWithCost(b.BudgetTaskTokens, b.BudgetTaskTurns, b.BudgetTaskCostMicros),
+		agent.NewBudgetWithCost(b.BudgetIntentTokens, b.BudgetIntentTurns, b.BudgetIntentCostMicros),
+		true
+}
+
+// resolveCreateScenario turns the preset fields of a create-task request
+// into the values creation must use. Without a preset it returns the
+// request's own Turbo/timeout untouched (today's behavior, byte for byte)
+// and no bundle. With a preset, explicit request fields win over the
+// bundle — an explicit turbo, a positive timeout_seconds, and every
+// scenario_overrides field — and any deviation marks the preset customized.
+func resolveCreateScenario(req createTaskReq) (turbo bool, timeoutSeconds int, opts scenarioCreateOpts, err error) {
+	turbo = req.Turbo == nil || *req.Turbo
+	timeoutSeconds = req.TimeoutSeconds
+	if timeoutSeconds < 0 {
+		timeoutSeconds = 0
+	}
+	if req.ScenarioPreset == "" {
+		if req.ScenarioOverrides != nil {
+			return turbo, timeoutSeconds, opts, errScenarioOverridesWithoutPreset
+		}
+		return turbo, timeoutSeconds, opts, nil
+	}
+	overrides := scenario.Overrides{}
+	if req.ScenarioOverrides != nil {
+		overrides = *req.ScenarioOverrides
+	}
+	// The form's own Turbo/timeout fields are explicit operator choices and
+	// override the bundle the same way scenario_overrides does. A timeout
+	// of 0 is the form's "unset", so only a positive value overrides; an
+	// explicit no-limit is expressed via scenario_overrides.timeout_seconds.
+	if req.Turbo != nil && overrides.Turbo == nil {
+		overrides.Turbo = req.Turbo
+	}
+	if req.TimeoutSeconds > 0 && overrides.TimeoutSeconds == nil {
+		overrides.TimeoutSeconds = &req.TimeoutSeconds
+	}
+	preset, bundle, customized, err := scenario.Resolve(req.ScenarioPreset, overrides)
+	if err != nil {
+		return turbo, timeoutSeconds, opts, err
+	}
+	return bundle.Turbo, bundle.TimeoutSeconds, scenarioCreateOpts{
+		preset: preset.Name, customized: customized, bundle: &bundle,
+	}, nil
+}
+
+type scenarioCreateOpts struct {
+	preset     string
+	customized bool
+	bundle     *scenario.Bundle
+}
+
+// applyTo copies the resolved preset posture into the db creation options.
+func (o scenarioCreateOpts) applyTo(opts *pgdb.TaskCreateOptions) {
+	opts.ScenarioPreset = o.preset
+	opts.ScenarioPresetCustomized = o.customized
+	opts.ScenarioPresetBundle = o.bundle
+}
+
+var errScenarioOverridesWithoutPreset = errors.New("scenario_overrides requires scenario_preset")
+
+// scenarioPresets serves GET /api/scenario-presets: the built-in presets
+// with the exact bundle values applying one sets, so the creation UI (and
+// API clients) can show them before anything is applied.
+func (s *Server) scenarioPresets(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"presets": scenario.All()})
+}

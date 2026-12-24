@@ -29,7 +29,18 @@ func (e *Engine) budgetFor(taskID string) (*agent.BudgetLedger, error) {
 		}
 		return l, nil
 	}
-	created := agent.NewBudgetLedger(agent.BudgetsFromEnv())
+	envTask, envIntent := agent.BudgetsFromEnv()
+	if e.m != nil {
+		// Scenario preset (#2085): the task's recorded budget caps intersect
+		// with the env caps, so a preset can tighten this task's budget but
+		// never loosen the operator's env configuration. A task without a
+		// preset keeps the env budgets exactly.
+		if presetTask, presetIntent, ok := e.m.taskBudgetCaps(taskID); ok {
+			envTask = agent.MinBudget(envTask, presetTask)
+			envIntent = agent.MinBudget(envIntent, presetIntent)
+		}
+	}
+	created := agent.NewBudgetLedger(envTask, envIntent)
 	if err := e.seedBudget(taskID, created); err != nil {
 		// Leave the cache empty so a later successful read can restore the total.
 		log.Printf("[budget] task %s: %v", taskID, err)

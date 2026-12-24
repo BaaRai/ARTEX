@@ -11,6 +11,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/knowledge"
 	"github.com/Autumn-27/artex/llmpolicy"
+	"github.com/Autumn-27/artex/scenario"
 	"github.com/Autumn-27/artex/traffic"
 )
 
@@ -69,9 +70,13 @@ type TaskDTO struct {
 	TaskMode            string             `json:"task_mode"`
 	CoverageProfile     string             `json:"coverage_profile,omitempty"`
 	CoverageRiskClasses []string           `json:"coverage_risk_classes,omitempty"`
-	PlanQuietMode       bool               `json:"plan_quiet_mode"` // planner quiet-mode switch (#86), editable mid-run
-	TargetGate          bool               `json:"target_gate"`     // approval gate for asset targets, opt-in, editable mid-run
-	Turbo               bool               `json:"turbo"`           // Turbo mode: approval requests of the task are accepted automatically; on by default, editable mid-run
+	PlanQuietMode       bool               `json:"plan_quiet_mode"`                 // planner quiet-mode switch (#86), editable mid-run
+	TargetGate          bool               `json:"target_gate"`                     // approval gate for asset targets, opt-in, editable mid-run
+	Turbo               bool               `json:"turbo"`                           // Turbo mode: approval requests of the task are accepted automatically; on by default, editable mid-run
+	ScenarioPreset      string             `json:"scenario_preset,omitempty"`       // scenario preset chosen at creation (#2085): lab|client|bug_bounty; absent = none
+	ScenarioPresetLabel string             `json:"scenario_preset_label,omitempty"` // display label, with "(customized)" when the bundle deviates
+	ScenarioCustomized  bool               `json:"scenario_preset_customized,omitempty"`
+	ScenarioBundle      *scenario.Bundle   `json:"scenario_preset_bundle,omitempty"` // final recorded bundle values (audit)
 	// Planner recovery state; task detail only, absent without a planner_progress row.
 	Planning *PlanningDTO `json:"planning,omitempty"`
 }
@@ -144,6 +149,7 @@ func tokenTotalDTO(u db.TokenUsage) TokenTotalDTO {
 }
 
 func taskDTO(t *Task, status string) TaskDTO {
+	scen := t.scenarioSnapshot()
 	lifecycle := t.lifecycleSnapshot()
 	llmState := t.llmStateSnapshot()
 	sourceIDs := make([]string, 0, len(lifecycle.SourceTaskIDs))
@@ -183,6 +189,10 @@ func taskDTO(t *Task, status string) TaskDTO {
 		PlanQuietMode:       t.PlanQuietMode,
 		TargetGate:          t.targetGate.Load(),
 		Turbo:               t.turbo.Load(),
+		ScenarioPreset:      scen.preset,
+		ScenarioPresetLabel: t.scenarioLabel(),
+		ScenarioCustomized:  scen.customized,
+		ScenarioBundle:      scen.bundle,
 	}
 }
 

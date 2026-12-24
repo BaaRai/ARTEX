@@ -1669,6 +1669,8 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   const [turbo, setTurbo] = React.useState<boolean | null | undefined>(undefined);
   const [turboBusy, setTurboBusy] = React.useState(false);
   const [turboErr, setTurboErr] = React.useState("");
+  // Scenario preset label (#2085), e.g. "Client engagement (customized)"; "" = no preset.
+  const [scenarioLabel, setScenarioLabel] = React.useState("");
   // Switching between two task details keeps this card mounted, so a response can arrive after the
   // operator moved to another task. Two things guard every state write: taskIdRef names the task the
   // card shows now (a write started for the previous task returns early), and the request counters drop
@@ -1703,6 +1705,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
       // A backend that omits the field reads as unknown, never as "off".
       setTargetGate(typeof task.target_gate === "boolean" ? task.target_gate : undefined);
       if (turboRequestRef.current === turboRequest) setTurbo(typeof task.turbo === "boolean" ? task.turbo : null);
+      setScenarioLabel(task.scenario_preset_label ?? "");
       setTaskFinished(task.status === "done" || task.status === "failed" || task.status === "timeout");
     } catch (e) {
       if (taskIdRef.current !== taskId || gateRequestRef.current !== request) return;
@@ -1722,6 +1725,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
     setTurbo(undefined);
     setTurboErr("");
     setTurboBusy(false);
+    setScenarioLabel("");
     void load();
     void loadGate();
   }, [load, loadGate]);
@@ -1754,6 +1758,8 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
       const task = await api.setTaskTurbo(taskId, next);
       if (taskIdRef.current !== taskId || turboRequestRef.current !== request) return;
       setTurbo(typeof task.turbo === "boolean" ? task.turbo : null);
+      // A Turbo flip can mark the scenario preset customized (#2085).
+      setScenarioLabel(task.scenario_preset_label ?? "");
     } catch (e) {
       if (taskIdRef.current !== taskId || turboRequestRef.current !== request) return;
       setTurboErr((e as Error).message);
@@ -1909,6 +1915,11 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
           <label htmlFor={`task-turbo-${taskId}`} className="cursor-pointer font-medium">
             {t("Turbo mode (accept approvals automatically)")}
           </label>
+          {scenarioLabel && (
+            <Badge variant="outline">
+              {t("Scenario preset")}: {scenarioLabel}
+            </Badge>
+          )}
           <span
             id={`task-turbo-note-${taskId}`}
             className={`text-xs ${turbo === true ? "text-amber-600 dark:text-amber-400" : "text-muted-foreground"}`}

@@ -586,6 +586,21 @@ ALTER TABLE tasks ADD COLUMN IF NOT EXISTS target_gate_opt_out BOOLEAN NOT NULL 
 -- Turbo mode, per task: its approval requests are accepted automatically and recorded as decided by
 -- turbo. false (default) = every request waits for an operator. Also added by migration 0031.
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS turbo BOOLEAN NOT NULL DEFAULT false;
+-- Scenario preset (#2085): named bundle of existing knobs (noise, Turbo, timeout, budgets)
+-- chosen at creation, with the final bundle recorded as JSONB for audit. ''/NULL = no preset,
+-- behavior unchanged. Also added by migration 0050.
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS scenario_preset TEXT NOT NULL DEFAULT '';
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS scenario_preset_customized BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS scenario_preset_bundle JSONB;
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint WHERE conname = 'tasks_scenario_preset_check'
+    ) THEN
+        ALTER TABLE tasks ADD CONSTRAINT tasks_scenario_preset_check
+            CHECK (scenario_preset IN ('', 'lab', 'client', 'bug_bounty'));
+    END IF;
+END $$;
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS llm_rotate BOOLEAN NOT NULL DEFAULT false;
 -- Concurrency-limit hold state; backfills old databases. true=queued due to the concurrency limit, auto-starts when a slot frees up.
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS queued BOOLEAN NOT NULL DEFAULT false;

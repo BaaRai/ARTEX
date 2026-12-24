@@ -89,3 +89,41 @@ func TestPromptBuildersNoiseBlock(t *testing.T) {
 		}
 	}
 }
+
+// A preset task gets the stricter of the global and recorded profiles in its
+// prompt; a task without a preset keeps the global block byte for byte.
+func TestNoiseProfileBlockForTask(t *testing.T) {
+	prev := egress.CurrentProfile()
+	t.Cleanup(func() {
+		egress.SetProfile(prev)
+		SetTaskNoiseResolver(nil)
+	})
+	SetTaskNoiseResolver(func(taskID int64) string {
+		if taskID == 7 {
+			return "quiet"
+		}
+		if taskID == 8 {
+			return "aggressive"
+		}
+		return ""
+	})
+
+	egress.SetProfile(egress.Profile{Name: "off"})
+	if got := noiseProfileBlockForTask(7); !strings.Contains(got, "[Noise profile: quiet.") {
+		t.Fatalf("quiet preset under global off = %q", got)
+	}
+	if got := noiseProfileBlockForTask(9); got != noiseProfileBlock() || got != "" {
+		t.Fatalf("no-preset task under global off = %q, want empty global block", got)
+	}
+	if got := noiseProfileBlockForTask(0); got != "" {
+		t.Fatalf("task 0 = %q, want empty", got)
+	}
+
+	egress.SetProfile(egress.Profiles["quiet"])
+	if got := noiseProfileBlockForTask(8); !strings.Contains(got, "[Noise profile: quiet.") {
+		t.Fatalf("aggressive preset loosened global quiet: %q", got)
+	}
+	if got := noiseProfileBlockForTask(9); got != noiseProfileBlock() {
+		t.Fatal("no-preset task must keep the global block byte for byte")
+	}
+}

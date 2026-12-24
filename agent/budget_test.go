@@ -645,3 +645,21 @@ func TestMeterAddCostMicrosReconcilesBeforeAndAfterFinish(t *testing.T) {
 			st.Spent.CostMicros, st.PlannerEstimate.CostMicros)
 	}
 }
+
+func TestMinBudgetIntersectsCaps(t *testing.T) {
+	env := NewBudgetWithCost(2_000_000, 0, 5_000_000) // turns uncapped
+	preset := NewBudgetWithCost(500_000, 100, 0)      // cost uncapped
+	got := MinBudget(env, preset)
+	want := Budget{Tokens: 500_000, Turns: 100, CostMicros: 5_000_000}
+	if got != want {
+		t.Fatalf("MinBudget = %+v, want %+v", got, want)
+	}
+	// A preset can never loosen an env cap, and no caps at all stays a
+	// nil ledger (today's passthrough).
+	if got := MinBudget(NewBudget(10, 10), NewBudget(0, 0)); got != NewBudget(10, 10) {
+		t.Fatalf("MinBudget with uncapped preset = %+v", got)
+	}
+	if l := NewBudgetLedger(MinBudget(NewBudget(0, 0), NewBudget(0, 0)), MinBudget(NewBudget(0, 0), NewBudget(0, 0))); l != nil {
+		t.Fatal("uncapped intersection must stay a nil ledger")
+	}
+}

@@ -90,6 +90,19 @@ func EffectiveBudget(own, parentRemaining Budget) Budget {
 	}
 }
 
+// MinBudget intersects two budgets dimension by dimension: the tighter cap
+// wins, and Unlimited only survives when both sides are uncapped. Scenario
+// presets (#2085) use it to combine a task's recorded budget caps with the
+// env-configured ones, so a preset can tighten a run's budget but never
+// loosen the operator's env caps (and vice versa).
+func MinBudget(a, b Budget) Budget {
+	return Budget{
+		Tokens:     min(a.Tokens, b.Tokens),
+		Turns:      min(a.Turns, b.Turns),
+		CostMicros: min(a.CostMicros, b.CostMicros),
+	}
+}
+
 // Remaining is the budget left after s (never negative; Unlimited stays Unlimited).
 func (b Budget) Remaining(s Spend) Budget {
 	return Budget{

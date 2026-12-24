@@ -48,3 +48,57 @@ test("android_apk coverage profile can be selected and resets on taskCreated", (
   const reset = reduce([{ type: "taskCreated" }], selected);
   assert.equal(reset.form.coverageProfile, "web_api");
 });
+
+test("selecting a scenario preset fills turbo and timeout from its bundle", () => {
+  const presets = [
+    {
+      name: "client",
+      label: "Client engagement",
+      description: "",
+      bundle: {
+        noise_profile: "quiet",
+        turbo: false,
+        timeout_seconds: 14400,
+        budget_task_tokens: 1000000,
+        budget_task_turns: 200,
+        budget_task_cost_micros: 0,
+        budget_intent_tokens: 200000,
+        budget_intent_turns: 30,
+        budget_intent_cost_micros: 0,
+      },
+    },
+    {
+      name: "lab",
+      label: "Lab",
+      description: "",
+      bundle: {
+        noise_profile: "aggressive",
+        turbo: true,
+        timeout_seconds: 0,
+        budget_task_tokens: 5000000,
+        budget_task_turns: 500,
+        budget_task_cost_micros: 0,
+        budget_intent_tokens: 500000,
+        budget_intent_turns: 50,
+        budget_intent_cost_micros: 0,
+      },
+    },
+  ];
+  assert.equal(initialCreateTaskSheetState.form.scenarioPreset, "");
+  const client = reduce([
+    { type: "presetsLoaded", presets },
+    { type: "formFieldChanged", patch: { scenarioPreset: "client" } },
+  ]);
+  assert.equal(client.form.scenarioPreset, "client");
+  assert.equal(client.form.turbo, false);
+  assert.equal(client.form.timeoutMin, "240");
+  // Editing afterwards is allowed; the backend marks the preset customized.
+  const edited = reduce([{ type: "formFieldChanged", patch: { turbo: true } }], client);
+  assert.equal(edited.form.turbo, true);
+  assert.equal(edited.form.scenarioPreset, "client");
+  const lab = reduce([{ type: "formFieldChanged", patch: { scenarioPreset: "lab" } }], client);
+  assert.equal(lab.form.turbo, true);
+  assert.equal(lab.form.timeoutMin, "");
+  const reset = reduce([{ type: "taskCreated" }], lab);
+  assert.equal(reset.form.scenarioPreset, "");
+});

@@ -91,6 +91,7 @@ import type {
   PromptVar,
   PromptVersion,
   ProxyPoolEntry,
+  ScenarioPreset,
   SessionTokenUsage,
   Settings,
   Severity,
@@ -456,6 +457,7 @@ export const api = {
     credentials?: TaskCredentialInput[];
     targetGate?: boolean; // omitted = backend default (on for scoped tasks); false = explicit opt-out
     turbo?: boolean; // omitted = off
+    scenarioPreset?: string; // lab|client|bug_bounty (#2085); omitted/empty = no preset
   }) =>
     post<Task>("/tasks", {
       name: input.name ?? "",
@@ -476,7 +478,10 @@ export const api = {
       credentials: input.credentials ?? [], // test accounts declared at creation; an empty password = the agent generates and records it (#3)
       target_gate: input.targetGate, // undefined is dropped by JSON.stringify: the backend then defaults it on for scoped tasks
       turbo: input.turbo, // undefined is dropped by JSON.stringify, so an untouched form sends the same payload as before
+      scenario_preset: input.scenarioPreset || undefined, // omitted = no preset, same payload as before
     }),
+  scenarioPresets: () =>
+    get<{ presets: ScenarioPreset[] }>("/scenario-presets").then((r) => arr(r.presets)),
   taskCategories: () => get<{ categories: TaskCategory[] }>("/task-categories").then((r) => arr(r.categories)),
   updateTask: (id: string, input: { name?: string; pinned?: boolean }) => patch<Task>(`/tasks/${id}`, input),
   setTaskTargetGate: (id: string, targetGate: boolean) => patch<Task>(`/tasks/${id}`, { target_gate: targetGate }),

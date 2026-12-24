@@ -3201,9 +3201,11 @@ function CreateTaskSheet({
     interceptRules,
     targetGateMode,
     turbo,
+    scenarioPreset,
     credentials,
   } = form;
-  const { profiles, companies } = state.options;
+  const { profiles, companies, presets } = state.options;
+  const selectedPreset = presets.find((preset) => preset.name === scenarioPreset);
   const { pending: creating } = state.requests.create;
   // Method 1, file upload: files are staged under drafts/<draftId>/uploads/ before the task is created, and their absolute paths are appended to the description.
   const { pending: uploading } = state.requests.upload;
@@ -3224,6 +3226,10 @@ function CreateTaskSheet({
       .companies()
       .then((next) => dispatch({ type: "companiesLoaded", companies: next }))
       .catch(() => dispatch({ type: "companiesLoaded", companies: [] }));
+    api
+      .scenarioPresets()
+      .then((next) => dispatch({ type: "presetsLoaded", presets: next }))
+      .catch(() => dispatch({ type: "presetsLoaded", presets: [] }));
   }, []);
 
   // pickFiles uploads the chosen files into this draft's staging dir and appends their
@@ -3280,6 +3286,7 @@ function CreateTaskSheet({
         coverageProfile: taskMode === "coverage" ? coverageProfile : undefined,
         targetGate: targetGateMode === "auto" ? undefined : targetGateMode === "on",
         turbo, // always sent explicitly because the server defaults omitted turbo to true
+        scenarioPreset: scenarioPreset || undefined, // omitted = no preset (#2085)
         interceptRules: interceptRules
           .map((r) => ({ ...r, pattern: r.pattern.trim() }))
           .filter((r) => r.pattern !== ""),
@@ -3561,6 +3568,48 @@ function CreateTaskSheet({
                 </span>
               </CollapsibleTrigger>
               <CollapsibleContent className="grid gap-5 pt-5">
+                <div className="grid gap-2">
+                  <Label htmlFor="scenario-preset">{t("Scenario preset")}</Label>
+                  <NativeSelect
+                    id="scenario-preset"
+                    className="w-80"
+                    value={scenarioPreset}
+                    onChange={(e) =>
+                      dispatch({ type: "formFieldChanged", patch: { scenarioPreset: e.target.value } })
+                    }
+                  >
+                    <NativeSelectOption value="">{t("None")}</NativeSelectOption>
+                    {presets.map((preset) => (
+                      <NativeSelectOption key={preset.name} value={preset.name}>
+                        {preset.label}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                  {selectedPreset && (
+                    <p className="text-muted-foreground text-xs">
+                      {t(
+                        "Noise: {noise} · Turbo: {turbo} · Timeout: {timeout} · Budget: {tokens} tokens / {turns} turns (per worker: {intentTokens} / {intentTurns})",
+                        {
+                          noise: selectedPreset.bundle.noise_profile,
+                          turbo: selectedPreset.bundle.turbo ? t("On") : t("Off"),
+                          timeout:
+                            selectedPreset.bundle.timeout_seconds > 0
+                              ? `${Math.round(selectedPreset.bundle.timeout_seconds / 60)} min`
+                              : t("no limit"),
+                          tokens: selectedPreset.bundle.budget_task_tokens.toLocaleString(),
+                          turns: selectedPreset.bundle.budget_task_turns.toLocaleString(),
+                          intentTokens: selectedPreset.bundle.budget_intent_tokens.toLocaleString(),
+                          intentTurns: selectedPreset.bundle.budget_intent_turns.toLocaleString(),
+                        },
+                      )}
+                    </p>
+                  )}
+                  <p className="text-muted-foreground text-xs">
+                    {t(
+                      "A preset bundles the noise profile, Turbo approvals, timeout and budget caps for the engagement context. It never changes scope, the target gate or egress policy. Editing Turbo or the timeout afterwards marks the preset customized.",
+                    )}
+                  </p>
+                </div>
                 <div className="grid gap-2">
                   <Label htmlFor="timeout-min">{t("Task timeout (minutes, optional)")}</Label>
                   <Input

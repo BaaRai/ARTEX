@@ -1237,6 +1237,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       target_gate: requestedTargetGate ?? hasScope,
       target_gate_opt_out: requestedTargetGate === false,
       turbo: b.turbo !== false,
+      scenario_preset: typeof b.scenario_preset === "string" && b.scenario_preset ? b.scenario_preset : undefined,
       created_at: now.toISOString(),
       created_unix: Math.floor(now.getTime() / 1000),
       paused: false,
@@ -1347,6 +1348,21 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     task.category_id = category?.id;
     task.category_name = category?.name;
     return task;
+  }
+  if (path === "/scenario-presets" && m === "GET") {
+    // Mirrors the backend built-ins (#2085); keep values in sync with scenario/scenario.go.
+    const bundle = (noise_profile: string, turbo: boolean, timeout_seconds: number, tt: number, tturns: number, it: number, iturns: number) => ({
+      noise_profile, turbo, timeout_seconds,
+      budget_task_tokens: tt, budget_task_turns: tturns, budget_task_cost_micros: 0,
+      budget_intent_tokens: it, budget_intent_turns: iturns, budget_intent_cost_micros: 0,
+    });
+    return {
+      presets: [
+        { name: "lab", label: "Lab", description: "", bundle: bundle("aggressive", true, 0, 5000000, 500, 500000, 50) },
+        { name: "client", label: "Client engagement", description: "", bundle: bundle("quiet", false, 14400, 1000000, 200, 200000, 30) },
+        { name: "bug_bounty", label: "Bug bounty", description: "", bundle: bundle("quiet", false, 7200, 500000, 100, 100000, 20) },
+      ],
+    };
   }
   if (path === "/task-templates" && m === "GET") return { templates: mockTaskTemplates };
   if (path === "/task-templates" && m === "POST") {
