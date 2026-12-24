@@ -91,8 +91,8 @@ C=("${COMPOSE[@]}" --env-file "$ENV_FILE" -p "$PROJECT" "${COMPOSE_ARGS[@]}")
 
 cleanup(){
   "${C[@]}" exec -T artex-runner sh -c \
-    'curl -fsS -H "Authorization: Bearer $ARTEX_RUNNER_TOKEN" -X DELETE "http://127.0.0.1:8789/v1/tasks/'"$TASK_ID"'"' \
-    >/dev/null 2>&1 || true
+    'curl -fsS -H "Authorization: Bearer $ARTEX_RUNNER_TOKEN" -X DELETE "http://127.0.0.1:8789$1"' _ \
+    "/v1/tasks/$TASK_ID" >/dev/null 2>&1 || true
   docker rm -f "$CANARY" "$DENY_CANARY" "$SENDER" >/dev/null 2>&1 || true
   docker network rm "$UPSTREAM_NET" >/dev/null 2>&1 || true
   if [ "${LIVE_KEEP:-0}" != "1" ]; then
@@ -103,13 +103,15 @@ cleanup(){
 trap cleanup EXIT
 
 runner_api(){ # $1 method $2 path [$3 json-body]
+  # The inner script is fully single-quoted; method/path arrive as positional
+  # params so no quoting of URLs or JSON bodies is needed at all.
   local method="$1" path="$2" body="${3:-}"
   if [ -n "$body" ]; then
     "${C[@]}" exec -T -e "DK08_BODY=$body" artex-runner sh -c \
-      'curl -fsS -X '"$method"' -H "Authorization: Bearer $ARTEX_RUNNER_TOKEN" -H "Content-Type: application/json" --data-binary "$DK08_BODY" "http://127.0.0.1:8789'"$path"'"''
+      'curl -fsS -X "$1" -H "Authorization: Bearer $ARTEX_RUNNER_TOKEN" -H "Content-Type: application/json" --data-binary "$DK08_BODY" "http://127.0.0.1:8789$2"' _ "$method" "$path"
   else
     "${C[@]}" exec -T artex-runner sh -c \
-      'curl -fsS -X '"$method"' -H "Authorization: Bearer $ARTEX_RUNNER_TOKEN" "http://127.0.0.1:8789'"$path"'"''
+      'curl -fsS -X "$1" -H "Authorization: Bearer $ARTEX_RUNNER_TOKEN" "http://127.0.0.1:8789$2"' _ "$method" "$path"
   fi
 }
 
