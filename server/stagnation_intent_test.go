@@ -151,7 +151,7 @@ func TestStagnationWarningSparesFileTools(t *testing.T) {
 	f := newStagnationFixture(t, &Manager{}, "7")
 	f.start(41)
 	f.send(41, 25)
-	for _, tool := range []string{"Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep", "record_fact", "RaceHTTP"} {
+	for _, tool := range []string{"Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep", "record_fact", "RaceHTTP", "AuthMatrix"} {
 		f.expect("stagnation", 41, tool, "")
 	}
 	f.expect("stagnation", 41, "Bash", "tier 25")
@@ -214,5 +214,9 @@ func TestBashLoopSessionNamesTheIntent(t *testing.T) {
 	session := bashLoopHooks(tr).Begin("7", 41, nil)
 	if got := tr.BashLoopGuard().IntentOf("7", session.CallToken); got != 41 {
 		t.Fatalf("the call belongs to intent %d, want 41", got)
+	}
+	session.Command(`printf 'Content-Length: 6\r\nTransfer-Encoding: chunked\r\n' | nc app.test 80`)
+	if text := session.Finish(); !strings.Contains(text, "[ARTEX tool hint]") {
+		t.Fatalf("the proxy does not read the command: %q", text)
 	}
 }
