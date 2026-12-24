@@ -4,6 +4,8 @@ import test from "node:test";
 import {
   cleanProgramScopeLine,
   EMPTY_PROGRAM_SCOPE_PREVIEW,
+  normalizeProgramScopePreview,
+  previewProgramScope,
   programScopeDraft,
   programScopeHeading,
   programScopeLineCount,
@@ -81,4 +83,48 @@ test("a missing or empty preview summarises as zeros", () => {
   // http() hands back undefined for a 204 or an empty body.
   assert.deepEqual(programScopeSummary(undefined), zeros);
   assert.deepEqual(programScopeSummary(EMPTY_PROGRAM_SCOPE_PREVIEW), zeros);
+});
+
+test("a partial preview body summarises without throwing", () => {
+  const zeros = { inScope: 0, outOfScope: 0, issues: 0, warnings: 0 };
+  // The mock layer answers an unmatched route with {}, which is truthy.
+  assert.deepEqual(programScopeSummary({}), zeros);
+  assert.deepEqual(programScopeSummary({ issues: [{ line: 1, raw: "x", error: "not a host" }] }), {
+    ...zeros,
+    issues: 1,
+  });
+});
+
+test("normalize fills a partial body instead of trusting its shape", () => {
+  const full = { entries: [], issues: [], warnings: [], in_scope_count: 0, out_scope_count: 0 };
+  assert.deepEqual(normalizeProgramScopePreview({}), full);
+  assert.deepEqual(normalizeProgramScopePreview(undefined), full);
+  const withEntries = normalizeProgramScopePreview({
+    entries: [
+      { direction: "in", line: 1, raw: "example.com", kind: "root_domain", value: "example.com" },
+      { direction: "out", line: 1, raw: "admin.example.com", kind: "exact_domain", value: "admin.example.com" },
+    ],
+  });
+  assert.equal(withEntries.in_scope_count, 1);
+  assert.equal(withEntries.out_scope_count, 1);
+});
+
+test("the demo preview maps a pasted page the way the server does", () => {
+  const preview = previewProgramScope({
+    text: "In scope\n- *.example.com\n- api.example.org\nOut of scope\n- admin.example.com\n- *.thirdparty.example",
+    in_scope: "",
+    out_scope: "",
+  });
+  assert.deepEqual(
+    preview.entries.map((entry) => `${entry.direction}:${entry.kind}:${entry.value}`),
+    [
+      "in:root_domain:example.com",
+      "in:subdomain:api.example.org",
+      "out:exact_domain:admin.example.com",
+      "out:domain_suffix:thirdparty.example",
+    ],
+  );
+  assert.equal(preview.in_scope_count, 2);
+  assert.equal(preview.out_scope_count, 2);
+  assert.equal(preview.issues.length, 0);
 });

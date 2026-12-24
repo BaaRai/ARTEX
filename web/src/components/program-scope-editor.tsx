@@ -16,6 +16,7 @@ import {
   type ProgramScopeMode,
   type ProgramScopeValue,
   type ProgramScopePreview,
+  normalizeProgramScopePreview,
   programScopeDraft,
   programScopeEntryKindLabel,
   programScopeLineCount,
@@ -83,9 +84,9 @@ export function ProgramScopeEditor({
       })
         .then((result) => {
           if (cancelled) return;
-          // http() gives back undefined for a 204 or an empty body; a preview
-          // that says nothing is an empty preview, not a crash.
-          setPreview(result ?? EMPTY_PROGRAM_SCOPE_PREVIEW);
+          // http() gives back undefined for a 204 or an empty body, and a mock
+          // route answers {}: normalise rather than trust the shape.
+          setPreview(normalizeProgramScopePreview(result));
           setPreviewError("");
         })
         .catch((err: unknown) => {

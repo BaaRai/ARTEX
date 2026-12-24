@@ -9,6 +9,7 @@ import {
   isCompanyScopeKind,
   normalizeCompanyScopeValue,
 } from "../company-scope";
+import { previewProgramScope } from "../program-scope";
 import type {
   Activity,
   ArchiveBatchItem,
@@ -1348,6 +1349,17 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     task.category_name = category?.name;
     return task;
   }
+  // Program scope (#519): the preview is computed with the same client mirror the
+  // form uses while typing, so demo mode shows a real per-line table. Saved
+  // programs start empty; the form saves one through the create route below.
+  if (path === "/program-scope/preview" && m === "POST") {
+    return previewProgramScope({
+      text: String(b.text ?? ""),
+      in_scope: String(b.in_scope ?? ""),
+      out_scope: String(b.out_scope ?? ""),
+    });
+  }
+  if (path === "/program-scopes" && m === "GET") return { programs: [] };
   if (path === "/task-templates" && m === "GET") return { templates: mockTaskTemplates };
   if (path === "/task-templates" && m === "POST") {
     const now = new Date().toISOString();

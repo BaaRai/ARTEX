@@ -155,23 +155,35 @@ export function programScopeDraft(mode: ProgramScopeMode, value: { text: string;
   return { text: "", in_scope: value.inScope, out_scope: value.outScope };
 }
 
+// normalizeProgramScopePreview turns whatever the endpoint answered into a full
+// preview. A server that omits a field, and http() answering undefined for a 204
+// or an empty body, both end up here rather than in the renderer.
+export function normalizeProgramScopePreview(body: Partial<ProgramScopePreview> | undefined | null): ProgramScopePreview {
+  const entries = body?.entries ?? [];
+  return {
+    entries,
+    issues: body?.issues ?? [],
+    warnings: body?.warnings ?? [],
+    in_scope_count: body?.in_scope_count ?? entries.filter((entry) => entry.direction === "in").length,
+    out_scope_count: body?.out_scope_count ?? entries.filter((entry) => entry.direction === "out").length,
+  };
+}
+
 // programScopeSummary is the one-line description of a preview shown next to
-// the box, so the operator does not have to count rows.
-export function programScopeSummary(preview: ProgramScopePreview | undefined): {
+// the box, so the operator does not have to count rows. It is total over a
+// partial body: the mock layer answers an unmatched route with {}, which is
+// truthy, so a guard on the object itself would not have caught it.
+export function programScopeSummary(preview: Partial<ProgramScopePreview> | undefined): {
   inScope: number;
   outOfScope: number;
   issues: number;
   warnings: number;
 } {
-  // A missing preview is the empty one: the box is drawn before the first
-  // answer arrives, and an endpoint that answers 204 must not take the form
-  // down with it.
-  if (!preview) return { inScope: 0, outOfScope: 0, issues: 0, warnings: 0 };
   return {
-    inScope: preview.in_scope_count,
-    outOfScope: preview.out_scope_count,
-    issues: preview.issues.length,
-    warnings: preview.warnings.length,
+    inScope: preview?.in_scope_count ?? 0,
+    outOfScope: preview?.out_scope_count ?? 0,
+    issues: preview?.issues?.length ?? 0,
+    warnings: preview?.warnings?.length ?? 0,
   };
 }
 
@@ -205,4 +217,98 @@ export function programScopeEntryKindLabel(kind: string): string {
     default:
       return kind;
   }
+}
+
+// previewProgramScope builds a preview without the server, for mock mode. The
+// server stays the authority in a real install (db/program_scope.go); this exists
+// so the demo shows a real per-line table instead of a canned one, and it follows
+// the same mapping: a registrable domain or a wildcard is a root domain row, a
+// host on its own a subdomain row, and out of scope a domain becomes a suffix
+// rule while a single host stays exact.
+export function previewProgramScope(value: { text: string; in_scope: string; out_scope: string }): ProgramScopePreview {
+  const oneBox = value.text.trim() !== "" && value.in_scope.trim() === "" && value.out_scope.trim() === "";
+  const split = oneBox ? splitProgramScopeText(value.text) : { inScope: value.in_scope, outScope: value.out_scope, found: true };
+  const entries: ProgramScopeEntry[] = [];
+  const issues: ProgramScopeIssue[] = [];
+  const warnings: ProgramScopeWarning[] = [];
+  const seen = new Map<string, number>();
+
+  const collect = (text: string, direction: ProgramScopeDirection) => {
+    text.split("\n").forEach((raw, index) => {
+      const line = index + 1;
+      const cleaned = cleanProgramScopeLine(raw);
+      if (cleaned === "") return;
+      if (programScopeHeading(raw)) return;
+      if (cleaned.length > MAX_PROGRAM_SCOPE_LINE_LENGTH) {
+        issues.push({ line, raw: cleaned.slice(0, 64), error: "line is too long" });
+        return;
+      }
+      const mapped = direction === "in" ? mapInScopeLine(cleaned) : mapOutOfScopeLine(cleaned);
+      if ("error" in mapped) {
+        issues.push({ line, raw: cleaned, error: mapped.error });
+        return;
+      }
+      const key = `${direction}|${mapped.kind}|${mapped.value}`;
+      const first = seen.get(key);
+      if (first !== undefined) {
+        warnings.push({ line, raw: cleaned, message: `duplicate of line ${first}` });
+        return;
+      }
+      seen.set(key, line);
+      entries.push({ direction, line, raw: cleaned, kind: mapped.kind, value: mapped.value, note: mapped.note });
+    });
+  };
+
+  collect(split.inScope, "in");
+  collect(split.outScope, "out");
+  return {
+    entries,
+    issues,
+    warnings,
+    in_scope_count: entries.filter((entry) => entry.direction === "in").length,
+    out_scope_count: entries.filter((entry) => entry.direction === "out").length,
+  };
+}
+
+type MappedLine = { kind: string; value: string; note?: string } | { error: string };
+
+function hostOf(value: string): { host: string; wildcard: boolean; path: string } | null {
+  let rest = value.trim();
+  const wildcard = rest.startsWith("*.");
+  if (wildcard) rest = rest.slice(2);
+  const scheme = /^https?:\/\//i.exec(rest);
+  if (scheme) rest = rest.slice(scheme[0].length);
+  const cut = rest.search(/[/?#]/);
+  const host = (cut < 0 ? rest : rest.slice(0, cut)).split(":")[0].toLowerCase();
+  const path = cut < 0 ? "" : rest.slice(cut);
+  if (host === "" || !host.includes(".")) return null;
+  return { host, wildcard, path };
+}
+
+function mapInScopeLine(line: string): MappedLine {
+  const cidr = /^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/.test(line);
+  if (cidr) return { kind: "cidr", value: line };
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(line)) return { kind: "ip", value: `${line}/32` };
+  const host = hostOf(line);
+  if (!host) return { error: "not a domain, IP, CIDR or URL" };
+  if (host.wildcard) return { kind: "root_domain", value: host.host, note: "the domain and its subdomains" };
+  const labels = host.host.split(".");
+  if (labels.length === 2) return { kind: "root_domain", value: host.host };
+  return { kind: "subdomain", value: host.host };
+}
+
+function mapOutOfScopeLine(line: string): MappedLine {
+  if (/^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/.test(line)) return { kind: "cidr", value: line };
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(line)) return { kind: "exact_ip", value: line };
+  if (!/^https?:\/\//i.test(line) && line.includes("/")) {
+    return { error: `a URL out of scope needs its scheme, e.g. https://${line.replace(/^\/+/, "")}` };
+  }
+  const host = hostOf(line);
+  if (!host) return { error: "not a domain, IP, CIDR or URL" };
+  if (host.path !== "" && host.path !== "/") return { kind: "exact_url", value: line, note: "this URL only, not the host" };
+  const labels = host.host.split(".");
+  if (host.wildcard || labels.length === 2) {
+    return { kind: "domain_suffix", value: host.host, note: "the domain and its subdomains" };
+  }
+  return { kind: "exact_domain", value: host.host, note: "this host only" };
 }
