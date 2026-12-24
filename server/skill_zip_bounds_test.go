@@ -106,3 +106,15 @@ func TestSkillZipAcceptsAnOrdinaryArchive(t *testing.T) {
 		t.Fatalf("an ordinary archive was refused: %v", err)
 	}
 }
+
+// Case-insensitive duplicate paths have to fold the way a filesystem does: a
+// Greek final sigma is the same letter as sigma, so Σ.md and ς.md are one path.
+func TestSkillZipRefusesFoldedDuplicateNames(t *testing.T) {
+	dup := buildBoundedZip(t, []rawEntry{
+		{name: "Σ.md", size: 1, body: "a"},
+		{name: "ς.md", size: 1, body: "b"},
+	})
+	if err := checkZip(t, dup); err == nil || !strings.Contains(err.Error(), "more than once") {
+		t.Fatalf("folded duplicate: %v, want the duplicate refusal", err)
+	}
+}

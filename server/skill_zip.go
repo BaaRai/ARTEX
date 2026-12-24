@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/klauspost/compress/zstd"
+	"golang.org/x/text/cases"
 	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
@@ -123,6 +124,9 @@ const (
 	maxSkillZipTotalBytes = 256 << 20
 )
 
+// zipNameFold folds a path for the duplicate check.
+var zipNameFold = cases.Fold()
+
 // checkSkillZipBounds rejects an archive that would cost more than a skill
 // upload can justify: too many entries, a single entry that expands past the
 // limit, a declared total past the limit, two entries at the same path, or an
@@ -153,7 +157,10 @@ func checkSkillZipBounds(entries []skillZipEntry) error {
 				return fmt.Errorf("archive entry %q has an illegal path", e.name)
 			}
 		}
-		key := strings.ToLower(path.Clean(slashed))
+		// Case folding, not a lower-case map key: a Greek final sigma folds to the
+		// same letter as sigma, so Σ.md and ς.md are one path on a case-insensitive
+		// filesystem and one entry here.
+		key := zipNameFold.String(path.Clean(slashed))
 		if seen[key] {
 			return fmt.Errorf("archive holds %q more than once", e.name)
 		}
