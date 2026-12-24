@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -15,6 +16,11 @@ import (
 )
 
 const (
+	// Every unprobed route is asked about once, five at a time, so a target that
+	// keeps showing new routes could hold the end of a task for ever. Only the
+	// routes known when an epoch starts hold it, for this many epochs.
+	frontierGateMaxRouteEpochs = db.MaxCoverageEpochs
+
 	frontierGateMaxItems     = 5
 	frontierGateMaxEndpoints = 250
 	frontierGateField        = "uncovered_frontier_gate"
@@ -31,6 +37,7 @@ type FrontierBlindSpot struct {
 	Route         string `json:"route"`
 	MissingVector string `json:"missing_vector"`
 	Priority      int    `json:"-"`
+	decoyHost     bool   // a fact calls the host a decoy without naming a route
 }
 
 // FrontierCompletenessVetoError is returned by planOnce when the planner tries
@@ -172,6 +179,96 @@ func decoyRoutesFromDetail(detail string) []string {
 	return out
 }
 
+// decoyRef is what a fact calls a decoy. An empty route means the host as a
+// whole, an empty host that the fact names none.
+type decoyRef struct{ host, route string }
+
+var (
+	decoyMentionRe = regexp.MustCompile(`(?i)suspected_decoy_trap`)
+	// What takes the mention back. Not every negation around it does: "did not
+	// follow the SUSPECTED_DECOY_TRAP" still names a decoy.
+	decoyDeniedBeforeRe = regexp.MustCompile(`(?i)(?:\b(?:no|not|never|without)|n't)\s+(?:(?:signs?|evidence|traces?|indications?)\s+of\s+)?(?:an?\s+|any\s+)?$`)
+	decoyDeniedAfterRe  = regexp.MustCompile(`(?i)^(?:\s*[=:]\s*(?:false|no|none)\b|\W*(?:[^\s,]+\s+){0,5}?(?:false positive|ruled out|refuted|disproved|not confirmed|cleared|not an? (?:decoy|trap))\b)`)
+	decoyTargetRe       = regexp.MustCompile("(?i)https?://[^\\s\"'`<>|,;)]+|(?:^|[\\s\"'`(=,])(/[A-Za-z0-9._~/{}%\\-]+)")
+	decoyListRe         = regexp.MustCompile("^[\\s,&\"'`)]*(?:(?:and|or)[\\s\"'`(]*)?$")
+	decoyHostPathRe     = regexp.MustCompile("(?i)^[\\s,:\"'`)]*(?:(?:at|on|path|route)[\\s\"'`(]*)?$")
+)
+
+// decoysInFact returns what the summary of a fact affirms to be a decoy. The
+// routes are those named right after the mention, else the one the fact was
+// observed on, else the last one named before it. info is called when needed.
+func decoysInFact(summary string, info func() plannerFactSurfaceInfo) []decoyRef {
+	if !decoyMentionRe.MatchString(summary) {
+		return nil
+	}
+	fact := info()
+	var out []decoyRef
+	affirmed := false
+	for _, clause := range clauseEndRe.Split(summary, -1) {
+		for _, at := range decoyMentionRe.FindAllStringIndex(clause, -1) {
+			head, tail := clause[:at[0]], clause[at[1]:]
+			if decoyDeniedBeforeRe.MatchString(head) || decoyDeniedAfterRe.MatchString(tail) {
+				continue
+			}
+			affirmed = true
+			if after := decoyTargets(tail); len(after) > 0 {
+				out = append(out, after...)
+				continue
+			}
+			ref := decoyRef{host: fact.host, route: fact.route}
+			if before := decoyTargets(head); len(fact.scopes) == 0 && len(before) > 0 {
+				ref = before[len(before)-1]
+			}
+			out = append(out, ref)
+		}
+	}
+	if affirmed {
+		for _, route := range decoyRoutesFromDetail(summary) {
+			out = append(out, decoyRef{route: route})
+		}
+	}
+	for i := range out {
+		if out[i].host == "" {
+			out[i].host = fact.host
+		}
+	}
+	return out
+}
+
+// decoyTargets returns the first host or route of text, with the ones listed
+// right after it ("/a, /b and /c").
+func decoyTargets(text string) []decoyRef {
+	var out []decoyRef
+	end := 0
+	for _, m := range decoyTargetRe.FindAllStringSubmatchIndex(text, -1) {
+		start := m[0]
+		if m[2] >= 0 {
+			start = m[2]
+		}
+		if between := text[end:start]; len(out) > 0 && !decoyListRe.MatchString(between) {
+			last := &out[len(out)-1]
+			if last.route != "" || m[2] < 0 || !decoyHostPathRe.MatchString(between) {
+				break
+			}
+			// "https://host at /path"
+			last.route, end = strings.TrimRight(text[start:m[1]], "."), m[1]
+			continue
+		}
+		raw := strings.TrimRight(text[start:m[1]], ".:")
+		end = m[1]
+		if m[2] >= 0 {
+			out = append(out, decoyRef{route: raw})
+		} else if u, err := url.Parse(raw); err == nil {
+			ref := decoyRef{host: u.Host, route: u.Path}
+			if ref.route == "/" {
+				ref.route = "" // the address of the site, not of a page
+			}
+			out = append(out, ref)
+		}
+	}
+	return out
+}
+
 func hostUnhealthy(host string, unhealthy map[string]bool) bool {
 	if len(unhealthy) == 0 {
 		return false
@@ -204,7 +301,7 @@ func ComputeUncoveredBlindSpots(in FrontierGateInput) []FrontierBlindSpot {
 	}
 
 	decoys := make(map[string]bool, len(in.DecoyRoutes))
-	decoyHosts := map[string]bool{}
+	decoyHosts := map[string]bool{} // marks the spots, never removes them
 	for k, v := range in.DecoyRoutes {
 		if v {
 			decoys[k] = true
@@ -234,18 +331,23 @@ func ComputeUncoveredBlindSpots(in FrontierGateInput) []FrontierBlindSpot {
 	}
 	for _, fm := range in.Facts {
 		rawSummary := stringish(fm["summary"])
-		if strings.Contains(strings.ToUpper(rawSummary), "SUSPECTED_DECOY_TRAP") {
-			info := compactHeaderFactInfo(fm)
-			markDecoy(info.host, info.route)
+		for _, d := range decoysInFact(rawSummary, func() plannerFactSurfaceInfo { return compactHeaderFactInfo(fm) }) {
+			markDecoy(d.host, d.route)
 		}
+	}
+	routeHosts := map[string]map[string]bool{}
+	for _, ep := range in.Endpoints {
+		r := canonicalRouteTemplate(ep.Route)
+		if routeHosts[r] == nil {
+			routeHosts[r] = map[string]bool{}
+		}
+		routeHosts[r][canonicalWireHost(ep.Host)] = true
 	}
 	isDecoy := func(host, route string) bool {
 		h := canonicalWireHost(host)
 		r := canonicalRouteTemplate(route)
-		if h != "" && decoyHosts[h] {
-			return true
-		}
-		return decoys[h+"|"+r] || (r != "" && decoys["|"+r])
+		// A route named without its host is hidden only when one host has it.
+		return decoys[h+"|"+r] || (r != "" && decoys["|"+r] && len(routeHosts[r]) <= 1)
 	}
 
 	probedSurfaces := map[string]bool{}
@@ -378,6 +480,7 @@ func ComputeUncoveredBlindSpots(in FrontierGateInput) []FrontierBlindSpot {
 		if prev, exists := byKey[bs.Key]; exists && prev.Priority >= bs.Priority {
 			return
 		}
+		bs.decoyHost = decoyHosts[bs.Host]
 		byKey[bs.Key] = bs
 	}
 
@@ -393,6 +496,17 @@ func ComputeUncoveredBlindSpots(in FrontierGateInput) []FrontierBlindSpot {
 		}
 		if r == "" {
 			r = "/"
+		}
+		if strings.EqualFold(strings.TrimSpace(sig.Kind), "OOB_INTERACTION_CONFIRMED") {
+			addSpot(FrontierBlindSpot{
+				Key:           "causal|" + h + "|" + r + "|oob",
+				Kind:          "unconsumed_causal_lead",
+				Host:          h,
+				Route:         r,
+				MissingVector: "worker verification of OOB_INTERACTION_CONFIRMED / origin_exchange_id (UNCONSUMED_CAUSAL_LEAD)",
+				Priority:      3,
+			})
+			continue
 		}
 		addSpot(FrontierBlindSpot{
 			Key:           "causal|" + h + "|" + r + "|race",
@@ -516,6 +630,38 @@ func ComputeUncoveredBlindSpots(in FrontierGateInput) []FrontierBlindSpot {
 		return out[i].Key < out[j].Key
 	})
 	return out
+}
+
+// gateRouteEpochs is the frozen set of unprobed routes of one task.
+type gateRouteEpochs struct {
+	n      int
+	frozen map[string]bool // blind-spot keys of the current epoch
+}
+
+// split parts the spots in those that may hold the task and those found after the
+// last epoch. asked reports whether a spot was already put to the planner. Only
+// unprobed routes have epochs: the other kinds rest on something observed.
+func (e *gateRouteEpochs) split(spots []FrontierBlindSpot, asked func(FrontierBlindSpot) bool) (held, late []FrontierBlindSpot) {
+	isRoute := func(s FrontierBlindSpot) bool { return s.Kind == "unprobed_route" }
+	open := slices.ContainsFunc(spots, func(s FrontierBlindSpot) bool { return isRoute(s) && e.frozen[s.Key] && !asked(s) })
+	found := slices.ContainsFunc(spots, func(s FrontierBlindSpot) bool { return isRoute(s) && !e.frozen[s.Key] })
+	if !open && found && e.n < frontierGateMaxRouteEpochs {
+		e.n++
+		e.frozen = map[string]bool{}
+		for _, s := range spots {
+			if isRoute(s) {
+				e.frozen[s.Key] = true
+			}
+		}
+	}
+	for _, s := range spots {
+		if isRoute(s) && !e.frozen[s.Key] {
+			late = append(late, s)
+		} else {
+			held = append(held, s)
+		}
+	}
+	return held, late
 }
 
 func formatFrontierGatePayload(spots []FrontierBlindSpot) string {
@@ -656,6 +802,7 @@ func collectUnhealthyHostsForTask(p *Planner, taskID int64, ts *db.ExplorationSt
 // remain when the planner attempts to conclude without proving a goal.
 // Each exact blind-spot key is vetoed at most once: if it remains unresolved on
 // a subsequent check, it is marked stalled and no longer blocks termination.
+// Unprobed routes found after the last route epoch are never vetoed.
 func (p *Planner) evaluateFrontierCompletenessGate(
 	_ context.Context,
 	taskID int64,
@@ -683,16 +830,22 @@ func (p *Planner) evaluateFrontierCompletenessGate(
 	}
 	p.frontierGateMu.Unlock()
 
-	recentFacts, hasFacts := plannerMapSlice(overview["recent_facts"])
-	if !hasFacts || len(recentFacts) == 0 {
-		if nodes, _, err := ts.ListByKindPage(db.KindFact, 0, 500); err == nil && len(nodes) > 0 {
-			recentFacts = make([]map[string]any, 0, len(nodes))
-			for _, n := range nodes {
-				if n == nil {
-					continue
-				}
-				recentFacts = append(recentFacts, compactFact(n))
+	// Every fact counts, not the few the overview shows: a route covered long ago
+	// is still covered. This runs only when a round ends without work left.
+	facts, _ := plannerMapSlice(overview["recent_facts"])
+	if nodes, err := db.CollectKindPages(func(before int64) ([]*db.Node, bool, error) {
+		return ts.ListByKindPage(db.KindFact, before, 1000)
+	}); err == nil {
+		facts = make([]map[string]any, 0, len(nodes))
+		for _, n := range nodes {
+			m := compactFact(n)
+			var full struct {
+				Summary string `json:"summary"`
 			}
+			if json.Unmarshal(n.Payload, &full) == nil && decoyMentionRe.MatchString(full.Summary) {
+				m["summary"] = full.Summary // the routes may stand after the cut
+			}
+			facts = append(facts, m)
 		}
 	}
 	var digests []EndpointStateDigest
@@ -706,7 +859,7 @@ func (p *Planner) evaluateFrontierCompletenessGate(
 
 	spots := ComputeUncoveredBlindSpots(FrontierGateInput{
 		Endpoints:      collectEndpointsForFrontierGate(as, taskID),
-		Facts:          recentFacts,
+		Facts:          facts,
 		Digests:        digests,
 		SessionScopes:  sessionScopes,
 		PassiveSignals: passiveAll,
@@ -737,13 +890,35 @@ func (p *Planner) evaluateFrontierCompletenessGate(
 		p.frontierGateStalled[stateKey] = stalled
 	}
 
+	promptedHosts := map[string]bool{}
+	for key := range prompted {
+		if parts := strings.SplitN(key, "|", 3); len(parts) == 3 {
+			promptedHosts[parts[1]] = true
+		}
+	}
+
+	// A host said to be a decoy as a whole gets one veto, not one per batch of
+	// its routes.
+	asked := func(s FrontierBlindSpot) bool {
+		return prompted[s.Key] || s.decoyHost && promptedHosts[s.Host]
+	}
+	if p.frontierGateRoutes == nil {
+		p.frontierGateRoutes = map[int64]*gateRouteEpochs{}
+	}
+	epochs := p.frontierGateRoutes[stateKey]
+	if epochs == nil {
+		epochs = &gateRouteEpochs{}
+		p.frontierGateRoutes[stateKey] = epochs
+	}
+	spots, late := epochs.split(spots, asked)
+
 	var fresh []FrontierBlindSpot
 	var newlyStalled []FrontierBlindSpot
 	for _, s := range spots {
 		if stalled[s.Key] {
 			continue
 		}
-		if prompted[s.Key] {
+		if asked(s) {
 			stalled[s.Key] = true
 			newlyStalled = append(newlyStalled, s)
 			continue
@@ -751,6 +926,16 @@ func (p *Planner) evaluateFrontierCompletenessGate(
 		fresh = append(fresh, s)
 	}
 	if len(fresh) == 0 {
+		if epochs.n == frontierGateMaxRouteEpochs {
+			for _, s := range late {
+				if stalled[s.Key] {
+					continue // reported before
+				}
+				stalled[s.Key] = true
+				s.MissingVector = db.DispositionUntestedAtFinish + ": found after the last epoch, " + s.MissingVector
+				newlyStalled = append(newlyStalled, s)
+			}
+		}
 		return nil, newlyStalled
 	}
 	if len(fresh) > frontierGateMaxItems {
@@ -763,6 +948,21 @@ func (p *Planner) evaluateFrontierCompletenessGate(
 		Spots:   fresh,
 		Payload: formatFrontierGatePayload(fresh),
 	}, newlyStalled
+}
+
+// ResetFrontierGate clears per-task in-memory completeness-gate state (route
+// epochs, prompted keys, and stalled keys) so a revived run or operator-updated
+// scope/accounts starts fresh rather than inheriting exhausted route epochs or
+// previously skipped route keys.
+func (p *Planner) ResetFrontierGate(taskID int64) {
+	if p == nil || taskID <= 0 {
+		return
+	}
+	p.frontierGateMu.Lock()
+	defer p.frontierGateMu.Unlock()
+	delete(p.frontierGateRoutes, taskID)
+	delete(p.frontierGatePrompted, taskID)
+	delete(p.frontierGateStalled, taskID)
 }
 
 // unmarkFrontierSpotsPrompted rolls back prompted state for blind spots whose

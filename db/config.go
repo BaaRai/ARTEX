@@ -176,6 +176,34 @@ func (d *DB) ActiveProfile() (*LLMProfile, error) {
 	return &p, err
 }
 
+// ActiveProfileForShareTx locks and returns the active profile inside tx so a
+// concurrent profile edit cannot change it until the transaction commits.
+func (d *DB) ActiveProfileForShareTx(ctx context.Context, tx *sql.Tx) (*LLMProfile, error) {
+	var p LLMProfile
+	err := scanProfile(tx.QueryRowContext(ctx, `SELECT `+profileColsKey+` FROM llm_profiles WHERE is_default LIMIT 1 FOR SHARE`), &p.APIKey, &p)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+// ProfileByIDForShareTx locks and returns one profile inside tx so a concurrent
+// profile edit (model, endpoint, headers) cannot change it until commit.
+func (d *DB) ProfileByIDForShareTx(ctx context.Context, tx *sql.Tx, id int64) (*LLMProfile, error) {
+	var p LLMProfile
+	err := scanProfile(tx.QueryRowContext(ctx, `SELECT `+profileColsKey+` FROM llm_profiles WHERE id=$1 FOR SHARE`, id), &p.APIKey, &p)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
 // ProfileByID returns one profile with its api key by id, or nil if not found.
 // Used to run a task on a specific (non-default) LLM profile.
 func (d *DB) ProfileByID(id int64) (*LLMProfile, error) {

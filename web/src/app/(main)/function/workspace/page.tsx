@@ -175,15 +175,29 @@ export default function WorkspacePage() {
 
   const doUpload = (files: FileList | null) => {
     if (!files || files.length === 0) return;
+    let completedCount = 0;
     api
-      .workspaceUpload(path, Array.from(files))
+      .workspaceUpload(path, Array.from(files), {
+        onProgress: (p) => {
+          completedCount = p.files.filter((f) => f.status === "completed").length;
+        },
+      })
       .then((r) => {
         toast.success(t("Uploaded {count} files", { count: r.uploaded }));
-        refresh();
       })
-      .catch((err) => toast.error(t("Upload failed: {error}", { error: (err as Error).message })))
+      .catch((err) => {
+        const error = (err as Error).message;
+        if (completedCount > 0) {
+          toast.error(
+            `${t("Uploaded {count} files", { count: completedCount })} — ${t("Upload failed: {error}", { error })}`,
+          );
+        } else {
+          toast.error(t("Upload failed: {error}", { error }));
+        }
+      })
       .finally(() => {
         if (uploadRef.current) uploadRef.current.value = "";
+        refresh();
       });
   };
 

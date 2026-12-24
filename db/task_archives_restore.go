@@ -91,6 +91,14 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 	if !bytes.Equal(current, snapshot.Tables["task_dreamer_state"]) {
 		return fmt.Errorf("%w: Dreamer settings changed during archive", ErrTaskArchiveState)
 	}
+	// Notes and decisions can change without changing the number of rows.
+	paths, n, err := queryArchiveRows(tx, archivePathScope+" FOR UPDATE", taskID)
+	if err != nil {
+		return err
+	}
+	if count, ok := snapshot.DataCounts["task_path_scope"]; !ok || count != n || !bytes.Equal(paths, snapshot.Tables["task_path_scope"]) {
+		return fmt.Errorf("%w: path records changed during archive", ErrTaskArchiveState)
+	}
 	for _, table := range dreamerArchiveTables {
 		if len(snapshot.Tables[table]) == 0 {
 			return fmt.Errorf("%w: missing %s", ErrTaskArchiveFormatMismatch, table)
@@ -145,6 +153,7 @@ WHERE relation.source_task_id=$1 LIMIT 1`, taskID).Scan(&dependent)
 		{`DELETE FROM task_asset_links WHERE task_id=$1`, []any{taskID}},
 		{`DELETE FROM task_llm_profiles WHERE task_id=$1`, []any{taskID}},
 		{`DELETE FROM task_scope WHERE task_id=$1`, []any{taskID}},
+		{`DELETE FROM task_path_scope WHERE task_id=$1`, []any{taskID}},
 		{`DELETE FROM planner_progress WHERE exploration_id=$1`, []any{expID}},
 		{`DELETE FROM task_constraints WHERE exploration_id=$1`, []any{expID}},
 		{`DELETE FROM activity WHERE exploration_id=$1`, []any{expID}},
@@ -241,14 +250,32 @@ func (d *DB) restoreTaskArchive(
 	var taskID, expID int64
 	var state string
 	var hasDreamer bool
+	var pathCount sql.NullInt64
 	if err := tx.QueryRow(`SELECT archive.task_id,task.exploration_id,archive.state,
-archive.data_counts ? 'task_dreamer_state'
+archive.data_counts ? 'task_dreamer_state', archive.data_counts->>'task_path_scope'
 FROM task_archives archive JOIN tasks task ON task.id=archive.task_id
-WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID, &state, &hasDreamer); err != nil {
+WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID, &state, &hasDreamer, &pathCount); err != nil {
 		return nil, err
 	}
 	if state != Restoring || taskID != snapshot.TaskID || expID != snapshot.ExplorationID {
 		return nil, fmt.Errorf("%w: restore snapshot identity/state mismatch", ErrTaskArchiveState)
+	}
+	// Older packages did not move path records out of the database.
+	raw, present := snapshot.Tables["task_path_scope"]
+	count, counted := snapshot.DataCounts["task_path_scope"]
+	if pathCount.Valid || present || counted {
+		if !pathCount.Valid || !present || !counted || count != pathCount.Int64 || rawRowCount(raw) != count {
+			return nil, fmt.Errorf("%w: incomplete path records", ErrTaskArchiveFormatMismatch)
+		}
+		res, err := tx.Exec(`INSERT INTO task_path_scope
+SELECT * FROM json_populate_recordset(NULL::task_path_scope,$1::json)
+WHERE task_id=$2 AND review_claim='' AND review_claimed_at IS NULL`, string(raw), taskID)
+		if err != nil {
+			return nil, fmt.Errorf("restore path records: %w", err)
+		}
+		if n, err := res.RowsAffected(); err != nil || n != count {
+			return nil, fmt.Errorf("%w: invalid path records", ErrTaskArchiveFormatMismatch)
+		}
 	}
 	warnings := []string{}
 	assetMap, assetWarnings, err := restoreArchiveAssets(tx, taskID, snapshot.Tables["assets"])
@@ -657,6 +684,23 @@ func findArchiveAssetNaturalID(tx *sql.Tx, row map[string]any) (int64, bool, err
 	var id int64
 	err := tx.QueryRow(query, args...).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
+		if legacyURL := explicitDefaultPortURL(stringValue("url")); legacyURL != "" {
+			if typeName == "service" && stringValue("service_type") == "http" {
+				err = tx.QueryRow(`SELECT id FROM assets WHERE type='service' AND service_type='http' AND url=$1`, legacyURL).Scan(&id)
+			} else if typeName == "endpoint" {
+				err = tx.QueryRow(`SELECT id FROM assets WHERE type='endpoint' AND url=$1 AND method=$2`, legacyURL, stringValue("method")).Scan(&id)
+			}
+			if err == nil {
+				if _, upErr := tx.Exec(`UPDATE assets SET url=$1 WHERE id=$2`, stringValue("url"), id); upErr != nil {
+					return 0, false, upErr
+				}
+				return id, true, nil
+			}
+			if errors.Is(err, sql.ErrNoRows) {
+				return 0, false, nil
+			}
+			return 0, false, err
+		}
 		return 0, false, nil
 	}
 	return id, err == nil, err
@@ -670,14 +714,44 @@ func remapArchiveAssetReferences(tables map[string]json.RawMessage, mapping map[
 		if err != nil {
 			return nil, err
 		}
+		parentKey := "node_id"
+		if table == "task_asset_links" {
+			parentKey = "task_id"
+		}
+		type compositeKey struct {
+			parent int64
+			asset  int64
+		}
+		seen := make(map[compositeKey]int, len(rows))
+		deduped := make([]map[string]any, 0, len(rows))
 		for _, row := range rows {
-			if old, ok := jsonInt64(row["asset_id"]); ok {
-				if replacement, exists := mapping[old]; exists {
+			assetID, okAsset := jsonInt64(row["asset_id"])
+			if okAsset {
+				if replacement, exists := mapping[assetID]; exists {
 					row["asset_id"] = replacement
+					assetID = replacement
 				}
 			}
+			parentID, okParent := jsonInt64(row[parentKey])
+			if okParent && okAsset {
+				k := compositeKey{parent: parentID, asset: assetID}
+				if idx, dup := seen[k]; dup {
+					if table == "task_asset_links" {
+						// Prefer explicit provenance over a bare system row when
+						// two legacy asset IDs collapse onto one canonical asset.
+						prevSrc, _ := deduped[idx]["source"].(string)
+						curSrc, _ := row["source"].(string)
+						if (prevSrc == "" || prevSrc == "system") && curSrc != "" && curSrc != "system" {
+							deduped[idx] = row
+						}
+					}
+					continue
+				}
+				seen[k] = len(deduped)
+			}
+			deduped = append(deduped, row)
 		}
-		out[table], _ = json.Marshal(rows)
+		out[table], _ = json.Marshal(deduped)
 	}
 	for _, table := range []string{"exploration_nodes", "findings"} {
 		rows, err := decodeArchiveRows(tables[table])
@@ -695,14 +769,22 @@ func remapArchiveAssetReferences(tables map[string]json.RawMessage, mapping map[
 				container = payload
 			}
 			if values, ok := container[key].([]any); ok {
-				for i, value := range values {
+				seenIDs := make(map[int64]bool, len(values))
+				deduped := make([]any, 0, len(values))
+				for _, value := range values {
 					if old, ok := jsonInt64(value); ok {
 						if replacement, exists := mapping[old]; exists {
-							values[i] = replacement
+							value = replacement
+							old = replacement
 						}
+						if seenIDs[old] {
+							continue
+						}
+						seenIDs[old] = true
 					}
+					deduped = append(deduped, value)
 				}
-				container[key] = values
+				container[key] = deduped
 			}
 		}
 		out[table], _ = json.Marshal(rows)
@@ -951,6 +1033,9 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 	if err := settleTaskTargetRequests(tx, taskID); err != nil {
 		return err
 	}
+	if err := deleteCoverageEpochs(tx, taskID); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM tasks WHERE id=$1 AND archived_at IS NOT NULL`, taskID); err != nil {
 		return err
 	}
@@ -963,7 +1048,11 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 // ArchivedAggregateStats returns compact summaries used by global dashboards so
 // cold data does not disappear from historical totals.
 func (d *DB) ArchivedAggregateStats() ([]json.RawMessage, error) {
-	rows, err := d.Query(`SELECT archive.aggregate_stats
+	return archivedAggregateStats(d)
+}
+
+func archivedAggregateStats(q rowsQuerier) ([]json.RawMessage, error) {
+	rows, err := q.Query(`SELECT archive.aggregate_stats
 FROM task_archives archive
 JOIN tasks task ON task.id=archive.task_id
 WHERE task.archived_at IS NOT NULL`)

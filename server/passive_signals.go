@@ -78,31 +78,7 @@ func (s *Server) taskPassiveTrafficSignals(taskID int64) []agent.PassiveSignalSu
 			continue
 		}
 		for _, sig := range rep.Signals {
-			if sig.Severity != "high" && sig.Severity != "medium" {
-				continue
-			}
-			item := agent.PassiveSignalSummary{
-				Key:      sig.Key,
-				Host:     sig.Host,
-				Severity: sig.Severity,
-				Kind:     sig.Kind,
-				Method:   sig.Method,
-				Template: sig.Template,
-				Param:    sig.Param,
-				Context:  sig.Context,
-				Detail:   sig.Detail,
-				Count:    sig.Count,
-				SampleID: sig.SampleID,
-			}
-			if prev, exists := byKey[item.Key]; exists {
-				if prev.Severity == "high" && item.Severity != "high" {
-					continue
-				}
-				if item.Count < prev.Count {
-					item.Count = prev.Count
-				}
-			}
-			byKey[item.Key] = item
+			addPassiveSignal(byKey, sig)
 		}
 	}
 	var causalSignals []traffic.PassiveSignal
@@ -121,20 +97,7 @@ func (s *Server) taskPassiveTrafficSignals(taskID int64) []agent.PassiveSignalSu
 		if !causalHostInDeclaredScope(sig.Host, targets) {
 			continue
 		}
-		item := agent.PassiveSignalSummary{
-			Key: sig.Key, Host: sig.Host, Severity: sig.Severity, Kind: sig.Kind,
-			Method: sig.Method, Template: sig.Template, Param: sig.Param,
-			Context: sig.Context, Detail: sig.Detail, Count: sig.Count, SampleID: sig.SampleID,
-		}
-		if prev, exists := byKey[item.Key]; exists {
-			if prev.Severity == "high" && item.Severity != "high" {
-				continue
-			}
-			if item.Count < prev.Count {
-				item.Count = prev.Count
-			}
-		}
-		byKey[item.Key] = item
+		addPassiveSignal(byKey, sig)
 	}
 	if len(byKey) == 0 {
 		return nil
@@ -175,18 +138,49 @@ func (s *Server) taskPassiveTrafficSignals(taskID int64) []agent.PassiveSignalSu
 	})
 	var wireCalls []agent.WireCallCoverage
 	wireLoaded, wireComplete := false, false
+	oobCtx, oobCancel := context.WithTimeout(context.Background(), passiveSignalWireQueryTimeout)
+	defer oobCancel()
 	for i := range collected {
-		if !strings.EqualFold(strings.TrimSpace(collected[i].Kind), "DIRTY_STATE_MUTATION") ||
-			!strings.EqualFold(strings.TrimSpace(collected[i].Severity), "high") {
+		kind := strings.TrimSpace(collected[i].Kind)
+		if !strings.EqualFold(collected[i].Severity, "high") {
 			continue
 		}
-		if !wireLoaded {
-			wireCalls, wireComplete = s.taskWireCallCoverage(taskID)
-			wireLoaded = true
+		switch {
+		case strings.EqualFold(kind, "DIRTY_STATE_MUTATION"):
+			if !wireLoaded {
+				wireCalls, wireComplete = s.taskWireCallCoverage(taskID)
+				wireLoaded = true
+			}
+			applyDirtyCoverageStatus(&collected[i], wireCalls, wireComplete)
+		case strings.EqualFold(kind, "OOB_INTERACTION_CONFIRMED"):
+			if s.oobSignalConsumed(oobCtx, taskID, collected[i].SampleID) {
+				collected[i].Consumed = true
+				collected[i].CoverageUnknown = false
+			}
 		}
-		applyDirtyCoverageStatus(&collected[i], wireCalls, wireComplete)
 	}
 	return collected
+}
+
+// oobSignalConsumed reports whether a finding of taskID already binds the
+// emitting exchange as traffic evidence, ending the unconsumed causal lead.
+func (s *Server) oobSignalConsumed(ctx context.Context, taskID int64, originExchangeID string) bool {
+	if s == nil || s.m == nil || s.m.pg == nil || taskID <= 0 || strings.TrimSpace(originExchangeID) == "" {
+		return false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var exists bool
+	err := s.m.pg.QueryRowContext(ctx, `
+SELECT EXISTS(
+  SELECT 1
+  FROM finding_traffic_bindings b
+  JOIN traffic_evidence_snapshots s ON s.id = b.snapshot_id
+  JOIN findings f ON f.id = b.finding_id
+  WHERE f.task_id = $1 AND s.source_traffic_id = $2
+)`, taskID, strings.TrimSpace(originExchangeID)).Scan(&exists)
+	return err == nil && exists
 }
 
 // applyDirtyCoverageStatus keeps positive execution evidence as consumed even
@@ -230,10 +224,7 @@ SELECT u.tool,
        r.is_error,
        COALESCE(NULLIF(r.detail,''), r.summary, '')
 FROM activity u
-JOIN activity r
-  ON r.exploration_id=u.exploration_id
- AND r.kind='tool_result'
- AND r.tool_use_id=u.tool_use_id
+`+db.ToolResultJoin+`
 WHERE u.exploration_id=$1 AND u.kind='tool_use'
   AND LOWER(COALESCE(u.tool,'')) IN ('rawhttp','racehttp')
   AND COALESCE(u.tool_use_id,'') <> ''
@@ -480,4 +471,32 @@ func extractDeclaredSignalTargets(grants []db.ScopeEgress, scopeRows []db.TaskSc
 		}
 	}
 	return out
+}
+
+func addPassiveSignal(byKey map[string]agent.PassiveSignalSummary, sig traffic.PassiveSignal) {
+	if sig.Severity != "high" && sig.Severity != "medium" {
+		return
+	}
+	item := agent.PassiveSignalSummary{
+		Key:      sig.Key,
+		Host:     sig.Host,
+		Severity: sig.Severity,
+		Kind:     sig.Kind,
+		Method:   sig.Method,
+		Template: sig.Template,
+		Param:    sig.Param,
+		Context:  sig.Context,
+		Detail:   sig.Detail,
+		Count:    sig.Count,
+		SampleID: sig.SampleID,
+	}
+	if prev, exists := byKey[item.Key]; exists {
+		if prev.Severity == "high" && item.Severity != "high" {
+			return
+		}
+		if item.Count < prev.Count {
+			item.Count = prev.Count
+		}
+	}
+	byKey[item.Key] = item
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/norma/llm"
 )
 
@@ -247,6 +248,83 @@ func TestSideSummaryCancellationAndFailureDoNotAdvanceMemory(t *testing.T) {
 	}
 }
 
+func TestSideSummarizeChunkFitsWindow(t *testing.T) {
+	for _, window := range []int{4096, 8192, 16384, 32000, 32768} {
+		t.Run(fmt.Sprint(window), func(t *testing.T) {
+			text := strings.Repeat("a", min(200000, 8*window))
+			var failed []int
+			for n := 1; n <= 24; n++ {
+				prior := strings.Repeat("s", n)
+				p := fakeProvider{complete: func(_ context.Context, r llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+					return assistant(prior), "end_turn", llm.Usage{}, nil
+				}}
+				b := &contextBuilder{service: SideQuestionService{p}, window: window}
+				if _, err := b.summarize(t.Context(), prior, text); errors.Is(err, ErrContextBudget) {
+					failed = append(failed, n)
+				} else if err != nil {
+					t.Fatalf("prior length %d: %v", n, err)
+				}
+			}
+			if len(failed) > 0 {
+				t.Fatalf("summarize refused the chunk it sized itself (ErrContextBudget) for prior summary lengths %v", failed)
+			}
+		})
+	}
+}
+
+func TestSideSummarizeChunksStayWithinWindow(t *testing.T) {
+	const window = 16384
+	calls := 0
+	p := fakeProvider{complete: func(_ context.Context, r llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		calls++
+		if EstimateInputTokens(r)+r.MaxTokens+512 > window {
+			t.Fatalf("summary request uses %d tokens, window is %d", EstimateInputTokens(r)+r.MaxTokens+512, window)
+		}
+		return assistant("summary"), "end_turn", llm.Usage{}, nil
+	}}
+	b := &contextBuilder{service: SideQuestionService{p}, window: window}
+	if _, err := b.summarize(t.Context(), "", strings.Repeat("a", 200000)); err != nil {
+		t.Fatal(err)
+	}
+	if calls < 2 {
+		t.Fatalf("calls=%d", calls)
+	}
+}
+
+// Fitting a chunk to the window takes only the few bytes it has to: a text that
+// just fits in the 12 calls of the limit still does.
+func TestSideSummarizeKeepsCallLimit(t *testing.T) {
+	const window = 16384
+	calls := 0
+	p := fakeProvider{complete: func(_ context.Context, _ llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		calls++
+		return assistant("s"), "end_turn", llm.Usage{}, nil
+	}}
+	overhead := EstimateInputTokens(llm.CompletionRequest{System: []string{summaryInstruction}, Messages: []llm.Message{llm.UserText("[Prior summary]\ns\n[New material fragment]\n")}})
+	chunk := 3 * (window - 2048 - overhead - 512 - 3) // 3 tokens for rounding
+	b := &contextBuilder{service: SideQuestionService{p}, window: window}
+	if _, err := b.summarize(t.Context(), "", strings.Repeat("a", 12*chunk)); err != nil || calls != 12 {
+		t.Fatalf("err=%v calls=%d, want 12 calls", err, calls)
+	}
+}
+
+func TestSideSummarizeRejectsWindowTooSmall(t *testing.T) {
+	for _, window := range []int{2048, 3000} {
+		t.Run(fmt.Sprint(window), func(t *testing.T) {
+			calls := 0
+			p := fakeProvider{complete: func(_ context.Context, _ llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+				calls++
+				return assistant("summary"), "end_turn", llm.Usage{}, nil
+			}}
+			b := &contextBuilder{service: SideQuestionService{p}, window: window}
+			_, err := b.summarize(t.Context(), "", strings.Repeat("a", 5000))
+			if !errors.Is(err, ErrContextBudget) || calls != 0 {
+				t.Fatalf("err=%v calls=%d", err, calls)
+			}
+		})
+	}
+}
+
 func TestSideSummaryCallCapAndStaticBudget(t *testing.T) {
 	calls := 0
 	p := fakeProvider{complete: func(_ context.Context, r llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
@@ -339,5 +417,40 @@ func TestSideSummaryOmitsDisabledThinkingAndRetriesBetweenTools(t *testing.T) {
 	}
 	if out.Usage.InputTokens != 20 {
 		t.Fatalf("usage input tokens = %d, want 20 (4+6+10)", out.Usage.InputTokens)
+	}
+}
+
+func TestSideSummaryDoesNotRetryNonBetweenToolsErrors(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+	}{
+		{name: "unsupported negation", err: errors.New("400 bad request: thinking.type between_tools is not supported")},
+		{name: "non-400 status", err: errors.New("status 503: thinking mode must be between_tools")},
+		{name: "already retried", err: llmpolicy.MarkThinkingCompatibilityRetried(errors.New("400 bad request: thinking mode must be between_tools for this model"))},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			summaryCalls := 0
+			p := fakeProvider{complete: func(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+				if IsSummaryRequest(req) {
+					summaryCalls++
+					return llm.Message{}, "", llm.Usage{InputTokens: 4}, tc.err
+				}
+				return assistant("final answer"), "end_turn", llm.Usage{InputTokens: 10}, nil
+			}}
+			var history []Exchange
+			for i := 1; i <= 21; i++ {
+				history = append(history, Exchange{Ordinal: int64(i), Question: fmt.Sprintf("q-%d", i), Answer: "a", Status: "completed"})
+			}
+			var memory Memory
+			_, _, err := (SideQuestionService{p}).Respond(t.Context(), Snapshot{Request: fixture(), Model: Model{WindowTokens: 200000}}, "summary?", replayFixture(history, &memory), ContextOptions{}, nil)
+			if err == nil {
+				t.Fatalf("expected error, got nil")
+			}
+			if summaryCalls != 1 {
+				t.Fatalf("summaryCalls = %d, want 1 (must not retry)", summaryCalls)
+			}
+		})
 	}
 }

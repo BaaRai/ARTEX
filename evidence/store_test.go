@@ -200,6 +200,40 @@ func TestEvidenceManualBindAllowsUnownedButNotForeign(t *testing.T) {
 	}
 }
 
+// BindForTask serves a caller that acts for one task: it adds this task's
+// exchanges to this task's finding, once, and refuses a finding of another task
+// whatever the exchange.
+func TestEvidenceBindForTaskRefusesAnotherTasksFinding(t *testing.T) {
+	s, in, _ := evidenceFixture(t)
+	ctx := context.Background()
+	seedExchange(t, s, in.TaskID, "mine", []byte("my body"), false)
+	seedExchange(t, s, in.TaskID+1, "foreign", []byte("foreign body"), false)
+	f, err := s.Record(ctx, in, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := []db.TrafficRef{{TrafficID: "mine", Role: "proof"}}
+	for i := 0; i < 2; i++ {
+		list, err := s.BindForTask(ctx, in.TaskID, f.FindingID, ref)
+		if err != nil || len(list.Bindings) != 1 {
+			t.Fatalf("bind %d for the owning task: %+v, %v, want one binding", i, list, err)
+		}
+	}
+	if _, err := s.BindForTask(ctx, in.TaskID+1, f.FindingID, ref); !errors.Is(err, errFindingOfAnotherTask) {
+		t.Fatalf("bind for another task = %v, want the ownership refusal", err)
+	}
+	if _, err := s.BindForTask(ctx, in.TaskID, f.FindingID, []db.TrafficRef{{TrafficID: "foreign", Role: "proof"}}); err == nil || !strings.Contains(err.Error(), "does not belong to this task") {
+		t.Fatalf("bind of a foreign exchange = %v, want the exchange refusal", err)
+	}
+	if _, err := s.BindForTask(ctx, 0, f.FindingID, ref); err == nil {
+		t.Fatal("bind without a task was accepted")
+	}
+	list, err := s.DB.GetFindingTraffic(ctx, f.FindingID)
+	if err != nil || len(list.Bindings) != 1 {
+		t.Fatalf("bindings after the refusals: %+v, %v, want the one of the owning task", list, err)
+	}
+}
+
 func TestEvidenceManualBindUnassignedFinding(t *testing.T) {
 	s, in, _ := evidenceFixture(t)
 	ctx := context.Background()
@@ -581,5 +615,92 @@ func TestEvidenceBindingRewrittenExchange(t *testing.T) {
 	}
 	if _, err := store.prepare(ctx, in.TaskID, []db.TrafficRef{{TrafficID: plainID, Role: "proof"}}); err == nil || !strings.Contains(err.Error(), "rewrite provenance") {
 		t.Fatalf("prepare with broken exchange_rewrites = %v, want rewrite provenance error", err)
+	}
+}
+
+func TestCopySnapshotsStagesAtomicallyAndVerifiesExisting(t *testing.T) {
+	src := &Store{Dir: t.TempDir()}
+	reqBody := []byte("GET / HTTP/1.1\r\nHost: example.test\r\n\r\n")
+	respBody := []byte("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+	reqSum := sha256.Sum256(reqBody)
+	respSum := sha256.Sum256(respBody)
+	snap := db.TrafficEvidenceSnapshot{
+		ReqHash:  hex.EncodeToString(reqSum[:]),
+		ReqLen:   int64(len(reqBody)),
+		RespHash: hex.EncodeToString(respSum[:]),
+		RespLen:  int64(len(respBody)),
+	}
+	for _, item := range []struct {
+		hash string
+		body []byte
+	}{
+		{snap.ReqHash, reqBody},
+		{snap.RespHash, respBody},
+	} {
+		p, err := hashPath(src.Dir, item.hash)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, item.body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dest := t.TempDir()
+	if err := src.copySnapshots([]db.TrafficEvidenceSnapshot{snap}, dest); err != nil {
+		t.Fatalf("copySnapshots: %v", err)
+	}
+	// No staging temp files should remain after rename.
+	reqTarget, err := hashPath(dest, snap.ReqHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(filepath.Dir(reqTarget))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".copy-") {
+			t.Fatalf("leftover staging file: %s", e.Name())
+		}
+	}
+	// Repeating copySnapshots verifies existing targets cleanly.
+	if err := src.copySnapshots([]db.TrafficEvidenceSnapshot{snap}, dest); err != nil {
+		t.Fatalf("idempotent copySnapshots: %v", err)
+	}
+	// A corrupted existing target must be rejected.
+	if err := os.WriteFile(reqTarget, []byte("corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := src.copySnapshots([]db.TrafficEvidenceSnapshot{snap}, dest); err == nil {
+		t.Fatalf("expected error for corrupted existing target, got nil")
+	}
+}
+
+func TestCopySnapshotsCleansUpTempFileOnIncompleteCopy(t *testing.T) {
+	partialBody := []byte("GET / HTTP/1.1\r\n")
+	sum := sha256.Sum256(partialBody)
+	dest := t.TempDir()
+	reqTarget, err := hashPath(dest, hex.EncodeToString(sum[:]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = copySnapshotBody(bytes.NewReader(partialBody), reqTarget, int64(len(partialBody)+16))
+	if err == nil || !strings.Contains(err.Error(), "incomplete snapshot copy") {
+		t.Fatalf("copySnapshotBody err = %v, want incomplete snapshot copy error", err)
+	}
+	if _, err := os.Stat(reqTarget); !os.IsNotExist(err) {
+		t.Fatalf("target file should not exist after failed copy, stat err = %v", err)
+	}
+	entries, err := os.ReadDir(filepath.Dir(reqTarget))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".copy-") {
+			t.Fatalf("leftover staging file after failed copy: %s", e.Name())
+		}
 	}
 }

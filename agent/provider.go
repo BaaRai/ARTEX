@@ -175,13 +175,13 @@ const DefaultOllamaBaseURL = "http://127.0.0.1:11434/v1"
 const ollamaPlaceholderKey = "ollama"
 
 // normalizeOllamaBaseURL maps whatever the operator typed onto the /v1 root the
-// OpenAI-compatible provider expects: it strips a pasted "/chat/completions"
-// suffix, an empty value becomes the local default, and a missing "/v1" is
-// appended so the natural "http://host:11434" also works. Shared by the saved
-// profile path (ConfigFrom) and the environment path (FromEnv): both used to
-// differ, and only the profile path normalized.
+// OpenAI-compatible provider expects: it trims trailing slashes, strips a pasted
+// "/chat/completions" suffix, an empty value becomes the local default, and a
+// missing "/v1" is appended so the natural "http://host:11434" also works.
+// Shared by the saved profile path (ConfigFrom) and the environment path
+// (FromEnv): both used to differ, and only the profile path normalized.
 func normalizeOllamaBaseURL(raw string) string {
-	b := strings.TrimRight(strings.TrimSuffix(strings.TrimSpace(raw), "/chat/completions"), "/")
+	b := strings.TrimRight(strings.TrimSuffix(strings.TrimRight(strings.TrimSpace(raw), "/ "), "/chat/completions"), "/")
 	if b == "" {
 		return DefaultOllamaBaseURL
 	}
@@ -707,8 +707,13 @@ func requestBodySnapshot(req *http.Request) string {
 
 // ResponseTimeouts returns the header and idle limits for this profile.
 // The server also uses the header limit on its own guarded transport.
+// Precedence: the profile's RequestTimeout, then ARTEX_LLM_REQUEST_TIMEOUT
+// (one bound for both), then the separate header and idle settings.
 func (c Config) ResponseTimeouts() (header, idle time.Duration) {
 	if c.RequestTimeout == 0 {
+		if timeout := LLMRequestTimeout(); timeout > 0 {
+			return timeout, timeout
+		}
 		return LLMResponseHeaderTimeout(), LLMStreamIdleTimeout()
 	}
 	timeout := max(c.RequestTimeout, 0)

@@ -437,6 +437,63 @@ func TestHARImportValidationDuplicatesAndPartialErrors(t *testing.T) {
 	}
 }
 
+// The recorder stores a WebSocket handshake under a ws:// or wss:// URL, so an
+// export of captured traffic holds such entries and an import must take them.
+func TestHARImportWebSocketExchanges(t *testing.T) {
+	src, err := Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	dst, err := Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dst.Close()
+
+	raw := `{"log":{"version":"1.2","entries":[
+		{"startedDateTime":"2026-05-01T12:00:00Z",
+		 "request":{"method":"GET","url":"wss://ws.example/socket?room=1","headers":[]},
+		 "response":{"status":101,"headers":[],"content":{}}},
+		{"startedDateTime":"2026-05-01T12:00:01Z",
+		 "request":{"method":"GET","url":"ws://ws.example/plain","headers":[]},
+		 "response":{"status":101,"headers":[],"content":{}}}
+	]}}`
+	res, err := src.ImportHAR([]byte(raw), HARImportOptions{})
+	if err != nil || res.Imported != 2 || res.Failed != 0 {
+		t.Fatalf("ImportHAR = %+v err=%v, want imported=2", res, err)
+	}
+
+	doc, _, err := src.ExportHAR(PageQuery{Order: "asc", RespMin: -1, RespMax: -1}, HARExportOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exported, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err = dst.ImportHAR(exported, HARImportOptions{})
+	if err != nil || res.Imported != 2 || res.Failed != 0 {
+		t.Fatalf("re-import = %+v err=%v, want imported=2", res, err)
+	}
+	var url string
+	if err := dst.DB().QueryRow(`SELECT url FROM exchanges WHERE host='ws.example' ORDER BY ts LIMIT 1`).Scan(&url); err != nil {
+		t.Fatal(err)
+	}
+	if url != "wss://ws.example/socket?room=1" {
+		t.Fatalf("url = %q", url)
+	}
+
+	other := `{"log":{"version":"1.2","entries":[
+		{"startedDateTime":"2026-05-01T12:00:02Z",
+		 "request":{"method":"GET","url":"ftp://ws.example/file","headers":[]},
+		 "response":{"status":200,"headers":[],"content":{}}}
+	]}}`
+	if res, err = src.ImportHAR([]byte(other), HARImportOptions{}); err != nil || res.Imported != 0 || res.Failed != 1 {
+		t.Fatalf("ftp ImportHAR = %+v err=%v, want failed=1", res, err)
+	}
+}
+
 func TestHARExportFiltersAndTruncationCaps(t *testing.T) {
 	tr, err := Open(t.TempDir(), "127.0.0.1:0")
 	if err != nil {
@@ -862,5 +919,40 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?)`, id, 1700000000, host, "GET", "/"+id, "https://"+
 	}
 	if meta.Exported != 1 || len(doc.Log.Entries) != 1 || !strings.Contains(doc.Log.Entries[0].Request.URL, lastHost) {
 		t.Fatalf("ExportHAR = (%+v, %+v), want 1 entry for %s", meta, doc.Log.Entries, lastHost)
+	}
+}
+
+// A password that carries an unencoded slash makes the URL unparseable, and the
+// fallback used to cut the authority at that slash, so the credential before it
+// stayed in the exported HAR.
+func TestRedactURLUserinfoUnparseablePassword(t *testing.T) {
+	cases := []struct{ in, want string }{
+		// The credential is dropped, the host and path survive.
+		{"https://user:s3cr/et@host.example/x", "https://host.example/x"},
+		{"https://user:s3/cr@host.example/p@q", "https://host.example/p@q"},
+		// An @ in a path is not a credential.
+		{"https://host.example/a@b", "https://host.example/a@b"},
+		// A port colon is not a credential separator, and a URL that parses is
+		// left to the parser.
+		{"https://host.example:8080/a@b", "https://host.example:8080/a@b"},
+		{"https://host.example?next=a:b@c", "https://host.example?next=a:b@c"},
+		// Known limit: "user:12" reads as a host and a port, the way the URL
+		// parser reads it, so this malformed input is left alone.
+		{"https://user:12/x@host.example", "https://user:12/x@host.example"},
+		// This one parses with userinfo, so the parser path handles it: the
+		// credential goes and the rest is whatever the parser made of the URL.
+		{"https://user:p@ss/word@host.example/x", "https://ss/word@host.example/x"},
+		// A password that held an '@' leaves a second userinfo run behind; it
+		// goes too.
+		{"https://user:s3/cr@secret-tail@host.example/x", "https://host.example/x"},
+		// A bracketed IPv6 host has colons that are not a credential separator.
+		{"https://[::1]/a%zz@b", "https://[::1]/a%zz@b"},
+		// So does a query or fragment delimiter before the colon.
+		{"https://host.example?next=a:b@c#%zz", "https://host.example?next=a:b@c#%zz"},
+	}
+	for _, tc := range cases {
+		if got := redactURLUserinfo(tc.in); got != tc.want {
+			t.Fatalf("redactURLUserinfo(%q) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }

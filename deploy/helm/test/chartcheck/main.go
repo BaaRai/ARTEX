@@ -855,6 +855,9 @@ func (c *checker) variations(reqs []recorded) {
 		setEnv(p, "ARTEX_SCOPE_CIDRS", "0.0.0.0/0,::/0")
 		setEnv(p, "ARTEX_SCOPE_DOMAINS", "*.example.net")
 	})
+	px("exact host scope marker", true, func(p *corev1.Pod) {
+		setEnv(p, "ARTEX_SCOPE_DOMAINS", "=app.example.com")
+	})
 	px("largest scope values (120 KB each)", true, func(p *corev1.Pod) {
 		var d, cs []string
 		for i := 0; len(strings.Join(d, ",")) < 120000; i++ {
@@ -1205,7 +1208,8 @@ func (c *checker) rendered(docs []doc, reqs []recorded) {
 	}
 	// cluster and API server CIDRs, metadata, and NAT64 forms
 	protected := withNAT64(append(strings.Split(env["ARTEX_KUBE_CLUSTER_CIDRS"], ","),
-		"169.254.0.0/16", "100.100.100.200/32", "168.63.129.16/32", "fe80::/10", "fd00:ec2::254/128", "fd00:ec2::23/128", "fd20:ce::254/128"))
+		"169.254.0.0/16", "100.100.100.200/32", "168.63.129.16/32", "192.0.0.192/32", "fe80::/10", "fd00:ec2::/32", "fd20:ce::254/128",
+		"fd00:c1::a9fe:a9fe/128", "fd00:42::42/128", "fd00:a9fe:a9fe::1/128", "fd00:100::100:200/128"))
 	inside := func(p, in netip.Prefix) bool { return in.Bits() <= p.Bits() && in.Contains(p.Addr()) }
 	ports := func(ps []netv1.NetworkPolicyPort) string {
 		var out []string

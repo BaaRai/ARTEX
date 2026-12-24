@@ -13,8 +13,9 @@
 # explicit ARTEX_IMAGE_TAG edit, not an implicit `pull` of a moving tag (set
 # ARTEX_IMAGE_TAG=latest to opt back into floating images). The image carries the
 # built-in /app/skills; this file does not mount a host skills/ directory. To use
-# custom skills, copy them into a host directory and add
-# `- ./skills:/app/skills` to the artex volumes.
+# custom skills, copy them into a host directory, add `- ./skills:/app/skills` to
+# the artex volumes and `- ./skills:/app/skills:ro` to the artex-runner volumes,
+# so sandboxed commands see the same skills as the panel.
 # Log rotation for the long-running services: Docker's default json-file driver
 # keeps container logs without a size limit, so a chatty task can fill the disk
 # (on Docker Desktop, a full VM disk turns the whole VM read-only).
@@ -109,6 +110,10 @@ services:
       # Noise profile for target requests: off (default) | quiet | balanced | aggressive.
       ARTEX_NOISE_PROFILE: ${ARTEX_NOISE_PROFILE:-}
       ARTEX_TARGET_USER_AGENT: ${ARTEX_TARGET_USER_AGENT:-}
+      # Slow down on a host that answers with rate limits (default on; off to disable).
+      ARTEX_TARGET_BACKOFF: ${ARTEX_TARGET_BACKOFF:-}
+      # "Not found" answers in a row that mark a sterile path sweep (default 400; off to disable).
+      ARTEX_NOT_FOUND_STORM: ${ARTEX_NOT_FOUND_STORM:-}
       # Opt-in shared browser with live view and operator take-over (Function -> Browser),
       # for CAPTCHAs, 2FA and interactive logins. Default off; see README.
       ARTEX_SHARED_BROWSER: ${ARTEX_SHARED_BROWSER:-}
@@ -122,6 +127,7 @@ services:
       ARTEX_INTENT_BUDGET_TURNS: ${ARTEX_INTENT_BUDGET_TURNS:-}
       ARTEX_INTENT_BUDGET_COST: ${ARTEX_INTENT_BUDGET_COST:-}
       ARTEX_INTENT_BUDGET_USD: ${ARTEX_INTENT_BUDGET_USD:-}
+      ARTEX_BUDGET_CACHE_FACTOR: ${ARTEX_BUDGET_CACHE_FACTOR:-}
       # Opt-in OpenTelemetry traces over OTLP/HTTP; empty = off. See docs/OPS.md.
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-}
@@ -136,6 +142,9 @@ services:
       # Agent execution runs in disposable per-task worker containers. The
       # sandbox images are published beside the panel image.
       ARTEX_SANDBOX: ${ARTEX_SANDBOX:-required}
+      ARTEX_STATEFUL_GUARD: ${ARTEX_STATEFUL_GUARD:-on}
+      ARTEX_STATEFUL_LEASE_TTL_S: ${ARTEX_STATEFUL_LEASE_TTL_S:-}
+      ARTEX_SANDBOX_INTERACTIVE_SHELL: ${ARTEX_SANDBOX_INTERACTIVE_SHELL:-}
       ARTEX_RUNNER_URL: ${ARTEX_RUNNER_URL:-http://artex-runner:8789}
       ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Please set ARTEX_RUNNER_TOKEN in .env}
     ports:
@@ -203,6 +212,7 @@ services:
       ARTEX_LANDLOCK: ${ARTEX_LANDLOCK:-enforce}
       ARTEX_EGRESS_NET: ${ARTEX_EGRESS_NET:-egress-net}
       ARTEX_TASK_DNS: ${ARTEX_TASK_DNS:-}
+      ARTEX_TASK_EXTRA_HOSTS: ${ARTEX_TASK_EXTRA_HOSTS:-}
       ARTEX_WORKER_KVM: ${ARTEX_WORKER_KVM:-}
       ARTEX_WORKER_KVM_GID: ${ARTEX_WORKER_KVM_GID:-}
       ARTEX_WORKER_MEMORY_MIB: ${ARTEX_WORKER_MEMORY_MIB:-}

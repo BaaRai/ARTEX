@@ -504,6 +504,11 @@ mode. [Interactive results](docs/LANDLOCK.md#interactive-sessions) include
 `landlock_warning` when the worker reports degraded enforcement. Set
 `ARTEX_LANDLOCK=required` if workers must refuse to run without Landlock.
 
+Changing the mode replaces existing workers at each task's next command.
+For immediate enforcement, stop and remove the affected workers during the
+upgrade. Their background processes and interactive sessions otherwise
+keep the old policy. See the [Landlock upgrade steps](docs/LANDLOCK.md#upgrading).
+
 ```bash
 docker compose -f docker-compose.ghcr.yml --profile build-only pull
 # --profile build-only also updates artex-worker and artex-egress-proxy, which the
@@ -514,7 +519,8 @@ docker compose -f docker-compose.ghcr.yml up -d
 `ARTEX_IMAGE_TAG` defaults to `0.7.1` in `docker-compose.ghcr.yml`; set it to a newer tag (for
 example `ARTEX_IMAGE_TAG=v0.7.2`) to pin explicitly, or to `latest` to float. To use
 custom skills, copy them into a host directory and add `- ./skills:/app/skills` to the `artex`
-volumes, which overrides the built-in `/app/skills`.
+volumes, which overrides the built-in `/app/skills`, and `- ./skills:/app/skills:ro` to the
+`artex-runner` volumes, so sandboxed commands read the same skills.
 
 #### Docker Desktop on Windows and macOS
 
@@ -786,6 +792,24 @@ nothing launched from Bash is paced. The low-and-slow prompt block supplies the 
 every case.
 The **Target noise** card in System settings sets the profile at runtime (no restart) and shows the
 per-host counters; once saved, that setting takes precedence over `ARTEX_NOISE_PROFILE`.
+
+**Target backoff and sterile sweeps (on by default, with traffic capture)**: whatever the noise
+profile, a host that answers a proxied request with a rate limit (429, 503 with `Retry-After`, a
+bot check) gets a pause (`Retry-After`, 30 s at most), then one request at a time, and full speed
+again as it answers normally. `ARTEX_TARGET_BACKOFF=off` turns this off. When a worker gets 400
+"not found" answers in a row on varied paths of a host, without one new route, its Bash result
+says so; at 1600 the command is stopped. A new route starts the count again. A host that answers
+every unknown path with the same page counts as "not found". `ARTEX_NOT_FOUND_STORM` sets the 400,
+and `off` turns the detection off.
+
+**Tool hints (on by default, with traffic capture)**: when a worker does by hand in Bash what a
+compiled tool does exactly, the result of the command names the tool. Three different requests that
+a WAF refuses on one endpoint (403/406) point to RawHTTP `waf_differential`; parallel copies of one
+changing request, or three changing requests to a route such as `/redeem` or `/transfer`, point to
+RaceHTTP; conflicting framing written by hand in one request (`Transfer-Encoding` with
+`Content-Length`, or either of them twice) points to RawHTTP `desync_probe`. Each hint is given once per
+intent (per endpoint for the WAF) and never stops a command. `ARTEX_BASH_PREEMPT_REPEAT=off` turns
+the hints off with the loop detection.
 
 **DNS enrichment egress (own boundary)**: the async enrichment engine queries DNS directly, not
 through the recording proxy, so a configured HTTP proxy neither carries nor hides those lookups.

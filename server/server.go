@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"encoding/base64"
@@ -108,6 +109,9 @@ type Server struct {
 	// targetHealthProbe is the active TCP/HEAD liveness probe run before an
 	// unreachable escalation pauses a task; nil uses the task egress dialer.
 	targetHealthProbe func(context.Context, string, string, string) bool
+	// targetBanCheck sends the request that ends or renews a ban; nil uses the
+	// same dialer.
+	targetBanCheck func(context.Context, traffic.TargetHealthEvent) traffic.BanCheck
 
 	loginLimit     *loginLimiter  // per-IP attempt limit on POST /api/auth/login
 	pwdLimit       *loginLimiter  // attempt limit on POST /api/auth/change-password (IP + session token)
@@ -118,6 +122,21 @@ type Server struct {
 	// scheduler tick and an HTTP settings change / task creation can't both count
 	// free slots off the same snapshot and over-promote past the limit.
 	concMu sync.Mutex
+	// mirroredStopCleanupWaitCheckpoint is a test checkpoint (nil in
+	// production) fired just before cleanupMirroredStop waits on concMu,
+	// so the lock-wait cancellation test can cancel at the exact point
+	// instead of sleeping.
+	mirroredStopCleanupWaitCheckpoint func()
+	// occupiesSlotCheckpoint is a test checkpoint (nil in production)
+	// fired inside occupiesConcurrencySlot after the lifecycle, barrier
+	// and readiness inputs are snapshot and before the final
+	// pending-cleanup marker load, so the reader-versus-mirror
+	// interleaving test can publish a mirrored stop at that exact point.
+	occupiesSlotCheckpoint func(t *Task)
+
+	uploadMgrOnce     sync.Once
+	uploadMgrInst     *chunkUploadManager
+	uploadMgrOverride *chunkUploadManager
 
 	readyPG readyCache
 
@@ -149,8 +168,29 @@ type Server struct {
 	// cleared alongside chatBusy under chatMu. Aborting a run does NOT touch the P3
 	// trigger queue — the drain goroutine simply proceeds to the next queued fire.
 	chatCancel map[string]context.CancelCauseFunc
+	// chatTurn identifies the registered turn per task (monotonic ids from
+	// chatTurnSeq, under chatMu). A mirrored persisted pause captures the
+	// turn it covers at mirror time and its delayed cleanup cancels only
+	// that turn, never one accepted after a Resume.
+	chatTurn    map[string]uint64
+	chatTurnSeq uint64
 	// Includes retest sandbox cleanup before shutdown.
 	conversationWG sync.WaitGroup
+	// pausedSandboxSeen records when the sandbox reaper first observed a paused
+	// task's sandbox as idle (taskID -> sandboxIdleWindow), so it can be released after a
+	// grace period while keeping recently paused tasks warm.
+	pausedSandboxSeen   sync.Map
+	startupSandboxSweep sync.Once
+	pendingReaps        sync.Map // task ID -> cleanup token in scheduler_state
+	reapRestoreMu       sync.Mutex
+	reapsRestored       atomic.Bool
+	// startupWG tracks the bounded background retry of a startup activity replay
+	// that timed out, so shutdown waits for it.
+	startupWG sync.WaitGroup
+
+	// reportStats are the report's reads outside the exploration graph; nil uses
+	// the manager's asset store. Tests swap it to fail one read.
+	reportStats reportStats
 
 	// triggerQ buffers P3 trigger fires PER AGENT. A per-agent "pump" launches runs up
 	// to a concurrency limit derived from the agent's policy: serial → limit 1 (+ optional
@@ -194,11 +234,12 @@ type Server struct {
 
 	// Cold task archives run through one persistent FIFO worker. The buffered wake
 	// channel coalesces enqueue bursts; the database remains the source of truth.
-	archiveWake     chan struct{}
-	archiveWG       sync.WaitGroup
-	archiveStore    *archivestore.Store
-	archiveStoreErr error
-	side            *sideQuestionState
+	archiveWake      chan struct{}
+	archiveWG        sync.WaitGroup
+	archiveStore     *archivestore.Store
+	archiveStoreErr  error
+	archiveMutations archiveMutations // nil uses the manager DB
+	side             *sideQuestionState
 }
 
 // provEntry is a cached provider + its config for one LLM profile id.
@@ -235,12 +276,17 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		log.Fatalf("[auth] JWT key: %v", err)
 	}
 	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, skillDir: skillDir, jwtKey: key, chatBusy: map[string]bool{},
-		chatCancel: map[string]context.CancelCauseFunc{}, triggerQ: map[string][]triggeredRun{},
+		chatCancel: map[string]context.CancelCauseFunc{}, chatTurn: map[string]uint64{}, triggerQ: map[string][]triggeredRun{},
 		triggerActive: map[string]int{}, triggerCfg: map[string]triggerBehavior{},
 		profChatAgents: map[int64]*agent.ChatAgent{},
 		provByProfile:  map[int64]*provEntry{},
 		taskAgents:     map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
 		loginLimit: newLoginLimiter(time.Now), pwdLimit: newLoginLimiter(time.Now)}
+	if m != nil && m.pg != nil && m.traffic != nil {
+		m.pg.SetDecoyTrafficChecker(m.traffic.SuspectedDecoys)
+	}
+	s.engine.SetActivityHook(func(taskID string) { s.clearPausedSandboxSeen(taskID) })
+	s.engine.SetMirroredStopHook(s.cleanupMirroredStop, s.currentChatTurn)
 	if m != nil && m.stagnation != nil {
 		m.stagnation.setUnreachableHandler(func(ev traffic.TargetHealthEvent) {
 			s.pauseTaskForTargetHealth(ev)
@@ -267,6 +313,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.initSetupToken()
 	s.loadPasswordVersion()
 	s.initSideQuestions()
+	s.startChunkUploadReaper()
 	// Circuit-breaker thresholds/cooldowns are hot parameters on the failure path; push the global retry policy to the Registry once at startup,
 	// and again on every policy save (saveLLMRetryPolicy).
 	s.applyRetryPolicy()
@@ -280,6 +327,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		b := s.agentsForTask(t)
 		return b.pl, b.wk
 	})
+	s.engine.SetFrontierGateResetter(s.resetTaskFrontierGate)
 	// Global readiness (Ready()/llm_configured): a global active LLM provider is
 	// installed. Task-level runnability is separate (ReadyFor → the resolver above).
 	s.engine.SetReadiness(func() bool {
@@ -338,15 +386,21 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 				Priv:                s.execPriv,
 				Headed:              s.sharedBrowserHeaded,
 				OperatorLockTimeout: s.sharedBrowserLockTimeout,
+				TaskProxy:           s.browserProxyForTask,
 			})
 		}
-		wireAgentAugment(m.pg, s.skillDir, s.hostTools, s.execPriv, s.browser) // wire visible skills/MCP + traffic/orchestration host tools into the agent toolset
+		wireAgentAugment(m.pg, s.skillDir, s.hostTools, s.execPriv, s.browser, s.browserProxyForTask) // wire visible skills/MCP + traffic/orchestration host tools into the agent toolset
 		domainReg := s.buildDomainReg()
 		wireTools(m.pg, domainReg, m.TrafficEnabled) // built-in tools table: filter per agent + override description/schema + inject defaults
 		seedPrompts(m.pg)                            // seed built-in agent default prompt bodies into agent_prompts (only when empty)
 		warnBrokenSkills(s.skillDir)                 // surface skills whose frontmatter silently failed to parse
 		if err := s.seedDNSLog(); err != nil {
 			log.Printf("[tools] seed DNSLog failed: %v", err)
+		}
+		if m.oob != nil && m.oob.store != nil {
+			if err := s.seedOOBProbe(); err != nil {
+				log.Printf("[tools] seed oob_probe failed: %v", err)
+			}
 		}
 		s.seedOrchestrationTools() // seed P2 cross-task orchestration tools into the tools table (bindable per agent)
 		if err := s.seedFindingRetester(); err != nil {
@@ -405,14 +459,69 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.startTaskArchiveWorker()
 	s.startDreamer()
 	s.startDNSLogWatcher()
+	s.wireTargetDecisions()
 	s.wireInterceptReviewer() // LLM fallback approval: commands that hit no interception rule go to the model for judgment
 	return s
 }
 
 // Restored deadline and worker loops must inherit the same context as new tasks,
 // including the side-question checkpoint publisher installed during startup.
+// Bounds for the background retry of a startup activity replay that timed out.
+// A contended row is expected to clear in seconds; anything longer is left for
+// the next start rather than retried forever.
+const (
+	activityReplayRetryAttempts = 5
+	activityReplayRetryDelay    = 3 * time.Second
+	activityReplayRetryTimeout  = 10 * time.Second
+)
+
+// scheduleActivityReplayRetry retries the outbox replay of the tasks whose
+// startup replay failed. It is bounded three ways: a fixed number of attempts, a
+// fixed delay between them, and a timeout per attempt; it also stops as soon as
+// the server context is cancelled. A task that still cannot replay is logged
+// once and left queued for the next start.
+func (s *Server) scheduleActivityReplayRetry(tasks []*Task) {
+	s.scheduleActivityReplayRetryWith(tasks, activityReplayRetryAttempts, activityReplayRetryDelay, activityReplayRetryTimeout)
+}
+
+func (s *Server) scheduleActivityReplayRetryWith(tasks []*Task, attempts int, delay, timeout time.Duration) {
+	if len(tasks) == 0 || attempts <= 0 {
+		return
+	}
+	s.startupWG.Add(1)
+	go func() {
+		defer s.startupWG.Done()
+		pending := append([]*Task(nil), tasks...)
+		for attempt := 1; attempt <= attempts && len(pending) > 0; attempt++ {
+			select {
+			case <-s.ctx.Done():
+				return
+			case <-time.After(delay):
+			}
+			var failed []*Task
+			for _, t := range pending {
+				ctx, cancel := context.WithTimeout(s.ctx, timeout)
+				n, err := t.Store.FlushActivityOutboxContext(ctx)
+				cancel()
+				if err != nil {
+					failed = append(failed, t)
+					continue
+				}
+				if n > 0 {
+					log.Printf("[activity] task %s stored %d activities recovered from the outbox (background retry %d)", t.ID, n, attempt)
+				}
+			}
+			pending = failed
+		}
+		if len(pending) > 0 {
+			log.Printf("[activity] %d task outboxes still queued after %d background retries; they replay on the next start", len(pending), attempts)
+		}
+	}()
+}
+
 func (s *Server) restoreTaskRuntimes() {
 	m := s.m
+	var replayRetry []*Task
 	// reload tasks persisted on disk so the task list survives a restart, and
 	// restore persisted paused state (so a task paused before restart stays paused).
 	for _, t := range m.LoadExisting() {
@@ -427,8 +536,15 @@ func (s *Server) restoreTaskRuntimes() {
 		} else if n > 0 {
 			log.Printf("[engine] task %s reset %d leftover running intents to open", t.ID, n)
 		}
-		if n, err := t.Store.FlushActivityOutbox(); err != nil {
+		// A slow or contended replay must not block startup indefinitely. A task
+		// whose replay timed out is retried in the background below, bounded, so a
+		// contended row does not stay queued until the next restart.
+		replayCtx, cancelReplay := context.WithTimeout(s.ctx, 5*time.Second)
+		n, err := t.Store.FlushActivityOutboxContext(replayCtx)
+		cancelReplay()
+		if err != nil {
 			log.Printf("[activity] task %s outbox: %v", t.ID, err)
+			replayRetry = append(replayRetry, t)
 		} else if n > 0 {
 			log.Printf("[activity] task %s stored %d activities recovered from the outbox", t.ID, n)
 		}
@@ -441,6 +557,7 @@ func (s *Server) restoreTaskRuntimes() {
 			s.engine.startDeadlineCoordinator(s.ctx, t)
 		}
 	}
+	s.scheduleActivityReplayRetry(replayRetry)
 	// Restore every task that had already been admitted before shutdown. Starting
 	// only the active UI task left other non-queued tasks counted as concurrency
 	// occupants without live loops, which could permanently block the persistent
@@ -1088,6 +1205,9 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/workspace/upload", perm.Authenticated, s.wsUpload)
 	s.handle(mux, "GET /api/tasks/{id}/scope", perm.Authenticated, s.taskScopeList)
 	s.handle(mux, "POST /api/tasks/{id}/scope", perm.Authenticated, s.taskScopeAdd)
+	s.handle(mux, "GET /api/tasks/{id}/path-scope", perm.Authenticated, s.taskPathScopeList)
+	s.handle(mux, "POST /api/tasks/{id}/path-scope", perm.Authenticated, s.taskPathScopeAdd)
+	s.handle(mux, "DELETE /api/tasks/{id}/path-scope/{row}", perm.Authenticated, s.taskPathScopeDelete)
 	s.handle(mux, "DELETE /api/tasks/{id}/scope/{sid}", perm.Authenticated, s.taskScopeDelete)
 	s.handle(mux, "GET /api/tasks/{id}/goals", perm.Authenticated, s.listGoals)                       // goal management: list all goals of this task
 	s.handle(mux, "POST /api/tasks/{id}/goals", perm.Authenticated, s.addGoal)                        // goal management: human-added goal (revives the task)
@@ -1210,6 +1330,12 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/chat/mentions", perm.Authenticated, s.searchChatMentions)
 	s.handle(mux, "POST /api/chat", perm.Authenticated, s.chat)
 	s.handle(mux, "POST /api/chat/upload", perm.Authenticated, s.chatUpload) // upload method 1: files land in uploads/ under the conversation/task work dir
+	s.handle(mux, "POST /api/uploads/init", perm.Authenticated, s.chunkUploadInit)
+	s.handle(mux, "GET /api/uploads/{id}", perm.Authenticated, s.chunkUploadStatus)
+	s.handle(mux, "PUT /api/uploads/{id}/chunks/{index}", perm.Authenticated, s.chunkUploadPut)
+	s.handle(mux, "POST /api/uploads/{id}/chunks/{index}", perm.Authenticated, s.chunkUploadPut)
+	s.handle(mux, "POST /api/uploads/{id}/complete", perm.Authenticated, s.chunkUploadComplete)
+	s.handle(mux, "DELETE /api/uploads/{id}", perm.Authenticated, s.chunkUploadCancel)
 	s.handle(mux, "GET /api/tasks/{id}/chat/status", perm.Authenticated, s.taskChatStatus)
 	s.handle(mux, "POST /api/tasks/{id}/chat/stop", perm.Authenticated, s.stopChat)
 
@@ -1697,6 +1823,10 @@ func (s *Server) rerunIntent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.engine.decInflight(t.ID)
+	if err := s.checkSandboxCleanup(t.ID); err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
 	before, err := t.Store.GetNode(iid)
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -1736,6 +1866,10 @@ func (s *Server) rerunBlocked(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.engine.decInflight(t.ID)
+	if err := s.checkSandboxCleanup(t.ID); err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
 	intents, err := t.Store.ListByKind(db.KindIntent, 1000000)
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -2247,6 +2381,19 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel = context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 	}
+	// Files attached in the new-task form were staged before this task existed, so
+	// the description names a staging path no worker can reach. Promotion runs
+	// inside creation, before the task is published to readers, so no request can
+	// observe the staging path or race the rewrite.
+	finalizeTask := func(t *Task) {
+		taskID, err := strconv.ParseInt(t.ID, 10, 64)
+		if err != nil || taskID <= 0 {
+			return
+		}
+		if rewritten := s.promoteTaskUploads(taskID, t.Description); rewritten != t.Description {
+			t.Description = rewritten
+		}
+	}
 	t, err := s.m.createTaskWithContext(ctx, req.Description, req.Goal, db.TaskCreateOptions{
 		Name: strings.TrimSpace(req.Name), CategoryID: req.CategoryID,
 		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, LLMProfileIDs: req.LLMProfileIDs,
@@ -2261,7 +2408,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		TargetGate:          req.TargetGate,
 		Turbo:               req.Turbo == nil || *req.Turbo,
 		TurboChangedBy:      s.approver(r), TurboClientIP: clientIP(r, s.trustedProxies),
-	})
+	}, finalizeTask)
 	if err != nil {
 		if errors.Is(err, db.ErrTaskCategoryInvalid) || errors.Is(err, db.ErrTaskCategoryNotFound) {
 			writeErr(w, 400, "task category not found or invalid")
@@ -2279,6 +2426,9 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("[task] created task #%s description=%q goal=%q", t.ID, req.Description, req.Goal)
+	// The description is final now: promotion already ran before the task was
+	// published, so the launch text and the task row carry the same paths.
+	req.Description = t.Description
 	// Seed exact-host operator scope from the operator-typed Goal before launchTask
 	// starts workers, when no company or manual scope was supplied.
 	s.seedInitialOperatorScope(t, req.Goal, len(req.CompanyIDs) > 0)
@@ -2356,7 +2506,9 @@ func (s *Server) updateTaskLLMProfiles(w http.ResponseWriter, r *http.Request) {
 var (
 	reURL               = regexp.MustCompile(`https?://[^\s'"]+`)
 	reIPPort            = regexp.MustCompile(`\b((?:\d{1,3}\.){3}\d{1,3})(?::(\d{1,5}))?`)
-	reDomain            = regexp.MustCompile(`\b((?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,})(?::(\d{1,5}))?`)
+	reIPv4PrefixedHost  = regexp.MustCompile(`\b(?:\d{1,3}\.){4}(?:[a-zA-Z0-9-]+\.)*(?:(?i:xn--)[a-zA-Z0-9-]+|[a-zA-Z]{2,})(?::\d{1,5})?(?:[/?#][^\s'"]*)?`)
+	reNameContinues     = regexp.MustCompile(`^\.?[a-zA-Z0-9_-]`)
+	reDomain            = regexp.MustCompile(`\b((?:[a-zA-Z0-9-]+\.)+(?:(?i:xn--)[a-zA-Z0-9-]+|[a-zA-Z]{2,}))(?::(\d{1,5}))?`)
 	androidPkgContextRe = regexp.MustCompile("(?i)(?:^|[\\s(\"'`/,;])(?:android|package(?:\\s+(?:id|name))?|application(?:\\s*id)?|apk|app|bundle)\\s*[:=]?\\s*[\"'`]?$")
 	privateLabTLDs      = map[string]bool{
 		"local":     true,
@@ -2468,6 +2620,36 @@ func trimURLTail(s string) string {
 	return s
 }
 
+// maskIPv4PrefixedHosts blanks host names that start with an IPv4 address, such
+// as 10.0.0.1.nip.io, with their port and path, so reIPPort finds no IP in them.
+// The length stays the same, so indexes are valid in the original text. Ranges
+// (10.0.0.1-20) are kept. With a single label after the address, only a port or
+// a path and a real TLD make it a host (10.0.0.1.com:8080): 10.0.0.1.Then is a
+// sentence and 10.0.0.1.md may be a file.
+//
+// A match after "@" (an email address), or one that ends inside a longer name
+// (10.0.0.1.foo.com1), is kept too.
+func maskIPv4PrefixedHosts(text string) string {
+	masked := []byte(text)
+	for _, r := range reIPv4PrefixedHost.FindAllStringIndex(text, -1) {
+		m := text[r[0]:r[1]]
+		host := m
+		if i := strings.IndexAny(m, ":/?#"); i >= 0 {
+			host = m[:i]
+		}
+		if strings.Count(host, ".") == 4 && (host == m || !hasWebDomainTLD(strings.ToLower(host))) {
+			continue
+		}
+		if strings.HasSuffix(text[:r[0]], "@") || (host == m && reNameContinues.MatchString(text[r[1]:min(r[1]+2, len(text))])) {
+			continue
+		}
+		for i := r[0]; i < r[1]; i++ {
+			masked[i] = ' '
+		}
+	}
+	return string(masked)
+}
+
 // parseTarget extracts a target (scheme, host, port) from free text, supporting
 // full URLs, IP[:port] and domain[:port]. ok=false when nothing parseable.
 func parseTarget(text string) (scheme, host string, port int, ok bool) {
@@ -2488,10 +2670,24 @@ func parseTargetForTask(text string, appScopes map[string]bool, androidTask bool
 			return scheme, host, port, true
 		}
 	}
-	if m := reIPPort.FindStringSubmatch(text); m != nil {
-		host = m[1]
-		port = portOr(m[2], 80)
-		return schemeForPort(port), host, port, true
+	masked := maskIPv4PrefixedHosts(text)
+	var ip []int // the first valid IP
+	for _, idx := range reIPPort.FindAllStringSubmatchIndex(masked, -1) {
+		if net.ParseIP(text[idx[2]:idx[3]]) != nil {
+			ip = idx
+			break
+		}
+	}
+	ipTarget := func() (string, string, int, bool) {
+		port := 80
+		if ip[4] >= 0 {
+			port = portOr(text[ip[4]:ip[5]], 80)
+		}
+		return schemeForPort(port), text[ip[2]:ip[3]], port, true
+	}
+	// An IPv4-prefixed host before the IP is the target, as in parseInitialGoalTarget.
+	if ip != nil && masked[:ip[0]] == text[:ip[0]] {
+		return ipTarget()
 	}
 	for _, idx := range reDomain.FindAllStringSubmatchIndex(text, -1) {
 		hostStart, hostEnd := idx[2], idx[3]
@@ -2503,11 +2699,17 @@ func parseTargetForTask(text string, appScopes map[string]bool, androidTask bool
 		if isExcludedDomainCandidate(text, hostStart, hostEnd, host, portStr, appScopes, androidTask) {
 			continue
 		}
+		if ip != nil && ip[0] < hostStart {
+			break
+		}
 		if portStr == "" {
 			return "https", host, 443, true
 		}
 		port = portOr(portStr, 443)
 		return schemeForPort(port), host, port, true
+	}
+	if ip != nil {
+		return ipTarget()
 	}
 	return "", "", 0, false
 }
@@ -2810,7 +3012,150 @@ func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
 	if err := s.m.refreshTaskCompanies(t); err != nil {
 		log.Printf("[tasks] refresh companies of task %s: %v", t.ID, err)
 	}
+	s.resetTaskFrontierGate(t.ID)
+	notifyScopeApproval(t, ts)
 	writeJSON(w, 200, ts)
+}
+
+// notifyScopeApproval tells the planner that the operator approved a task scope
+// row an agent requested, for example a host asked for with network_access. A
+// call that returned approval_pending no longer waits on the row, so without
+// this the planner would not learn that the blocked work can run (#1690). A
+// scope row the operator adds or re-adds without a pending request is not an
+// approval and leaves the planner alone.
+func notifyScopeApproval(t *Task, ts db.TaskScope) bool {
+	if t == nil || !ts.ApprovedRequest {
+		return false
+	}
+	t.NotifyApproval(approvalText(fmt.Sprintf("scope request for %s", scopeApprovalTarget(ts)), true))
+	return true
+}
+
+// scopeApprovalTarget names a task scope row in an approval trigger.
+func scopeApprovalTarget(ts db.TaskScope) string {
+	for _, label := range []string{ts.Domain, ts.Net, ts.Value, ts.CompanyName} {
+		if label != "" {
+			return label
+		}
+	}
+	if ts.CompanyID != nil && *ts.CompanyID > 0 {
+		return fmt.Sprintf("company #%d", *ts.CompanyID)
+	}
+	return ts.Kind
+}
+
+// taskPathScopeList returns the task's filesystem grant requests and approvals.
+// Approved rows are what artex-runner forwards to the worker's Landlock policy.
+func (s *Server) taskPathScopeList(w http.ResponseWriter, r *http.Request) {
+	t, ok := s.m.Task(r.PathValue("id"))
+	if !ok {
+		writeErr(w, 404, "task not found")
+		return
+	}
+	as := s.m.Assets()
+	if as == nil {
+		writeErr(w, 503, "asset store not enabled")
+		return
+	}
+	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	rows, err := as.ListTaskPathScopeContext(r.Context(), taskID)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"path_scope": rows})
+}
+
+// taskPathScopeAdd is the operator's approval: it records (and approves) one
+// extra directory for the task's worker policy.
+func (s *Server) taskPathScopeAdd(w http.ResponseWriter, r *http.Request) {
+	t, ok := s.m.Task(r.PathValue("id"))
+	if !ok {
+		writeErr(w, 404, "task not found")
+		return
+	}
+	as := s.m.Assets()
+	if as == nil {
+		writeErr(w, 503, "asset store not enabled")
+		return
+	}
+	var body struct {
+		Path   string `json:"path"`
+		Access string `json:"access"`
+		Reason string `json:"reason"`
+	}
+	dec := json.NewDecoder(r.Body)
+	if dec.Decode(&body) != nil || dec.Decode(new(any)) != io.EOF {
+		writeErr(w, 400, "invalid JSON")
+		return
+	}
+	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	ts, err := as.AddOperatorPathScopeContext(r.Context(), taskID, body.Path, body.Access, body.Reason)
+	if err != nil {
+		switch {
+		case errors.Is(err, db.ErrPathScopeBusy):
+			writeErr(w, http.StatusConflict, "path grant in use, retry approval after the active command ends")
+		case errors.Is(err, db.ErrPathScopeInvalid):
+			writeErr(w, http.StatusBadRequest, err.Error())
+		case errors.Is(err, db.ErrPathScopeTaskNotFound):
+			writeErr(w, http.StatusNotFound, "task not found")
+		default:
+			writeErr(w, http.StatusInternalServerError, "could not save path scope")
+		}
+		return
+	}
+	writeJSON(w, 200, ts)
+}
+
+func (s *Server) taskPathScopeDelete(w http.ResponseWriter, r *http.Request) {
+	t, ok := s.m.Task(r.PathValue("id"))
+	if !ok {
+		writeErr(w, 404, "task not found")
+		return
+	}
+	as := s.m.Assets()
+	if as == nil {
+		writeErr(w, 503, "asset store not enabled")
+		return
+	}
+	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	rowID, err := strconv.ParseInt(r.PathValue("row"), 10, 64)
+	if err != nil {
+		writeErr(w, 400, "invalid path scope id")
+		return
+	}
+	removed, err := as.DeleteTaskPathScopeContext(r.Context(), taskID, rowID)
+	if errors.Is(err, db.ErrPathScopeBusy) {
+		writeErr(w, http.StatusConflict, "path grant in use, retry removal after the active command ends")
+		return
+	}
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if !removed {
+		writeErr(w, 404, "path scope not found")
+		return
+	}
+	writeJSON(w, 200, map[string]any{"deleted": true})
+}
+
+// approvalText is the planner trigger text of a decided approval.
+func approvalText(what string, allowed bool) string {
+	if allowed {
+		return what + " was allowed by the operator"
+	}
+	return what + " was denied by the operator"
+}
+
+// wireTargetDecisions passes human decisions on a task's target requests to
+// the task's planner (#1690).
+func (s *Server) wireTargetDecisions() {
+	s.m.interceptor.SetTargetDecided(func(d intercept.TargetDecision) {
+		if t, ok := s.m.Task(d.TaskID); ok {
+			t.NotifyApproval(approvalText(fmt.Sprintf("target request #%d for %s", d.PendingID, d.Target), d.Allowed))
+		}
+	})
 }
 
 func (s *Server) taskScopeDelete(w http.ResponseWriter, r *http.Request) {
@@ -2839,6 +3184,7 @@ func (s *Server) taskScopeDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "scope row not found")
 		return
 	}
+	s.resetTaskFrontierGate(t.ID)
 	if err := s.m.refreshTaskCompanies(t); err != nil {
 		log.Printf("[tasks] refresh companies of task %s: %v", t.ID, err)
 	}
@@ -3073,6 +3419,10 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 	case "all":
 		// empty filter = no conditions added.
 	case "filtered", "":
+		if severity, ok := q["severity"]; ok && len(severity) > 0 && severity[0] != "" && strings.TrimSpace(severity[0]) == "" {
+			writeErr(w, 400, "severity filter must not be whitespace only")
+			return
+		}
 		filter = findingFilterFromQuery(q)
 	default:
 		writeErr(w, 400, "bad scope: "+scope)
@@ -3223,78 +3573,51 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "nothing to update: provide status/severity/name/vulnclass/report_state")
 		return
 	}
-	if body.Status != nil {
-		if !db.ValidFindingStatus(*body.Status) {
-			writeErr(w, 400, "bad status: "+*body.Status)
-			return
-		}
-		// Use the notifying variant: the status update and the "status-change push event" land in the same transaction,
-		// avoiding a window where the status changed but the push event was lost. Event-registration failure does not affect the status update,
-		// so it is only logged, not reported to the caller.
-		from, found, notified, err := s.m.pg.SetFindingStatusWithNotify(r.Context(), id, *body.Status)
-		if err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		if !found {
-			writeErr(w, 404, "finding not found")
-			return
-		}
-		if !notified && from != *body.Status {
-			log.Printf("[notify] status-change event not registered finding=%d %s→%s (status was updated)", id, from, *body.Status)
-		}
+	if body.Status != nil && !db.ValidFindingStatus(*body.Status) {
+		writeErr(w, 400, "bad status: "+*body.Status)
+		return
 	}
-	if body.ReportState != nil {
-		if !db.ValidFindingReportState(*body.ReportState) {
-			writeErr(w, 400, "bad report_state: "+*body.ReportState)
-			return
-		}
-		n, err := s.m.pg.SetFindingReportState(id, *body.ReportState)
-		if err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		if n == 0 {
-			writeErr(w, 404, "finding not found")
-			return
-		}
+	if body.ReportState != nil && !db.ValidFindingReportState(*body.ReportState) {
+		writeErr(w, 400, "bad report_state: "+*body.ReportState)
+		return
 	}
-	if body.Severity != nil {
-		if !db.ValidSeverity(*body.Severity) {
-			writeErr(w, 400, "bad severity: "+*body.Severity)
-			return
-		}
-		n, err := s.m.pg.SetFindingSeverity(id, *body.Severity)
-		if err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		if n == 0 {
-			writeErr(w, 404, "finding not found")
-			return
-		}
+	if body.Severity != nil && !db.ValidSeverity(*body.Severity) {
+		writeErr(w, 400, "bad severity: "+*body.Severity)
+		return
 	}
-	if body.Name != nil {
-		n, err := s.m.pg.SetFindingName(id, strings.TrimSpace(*body.Name))
-		if err != nil {
-			writeErr(w, 500, err.Error())
+	for _, f := range []struct {
+		key string
+		val *string
+	}{{"name", body.Name}, {"vulnclass", body.VulnClass}} {
+		if f.val == nil {
+			continue
+		}
+		// PostgreSQL text cannot hold a NUL byte.
+		if strings.ContainsRune(*f.val, 0) {
+			writeErr(w, 400, "bad "+f.key+": NUL byte not allowed")
 			return
 		}
-		if n == 0 {
-			writeErr(w, 404, "finding not found")
-			return
-		}
+		*f.val = strings.TrimSpace(*f.val)
 	}
-	if body.VulnClass != nil {
-		n, err := s.m.pg.SetFindingVulnClass(id, strings.TrimSpace(*body.VulnClass))
-		if err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		if n == 0 {
-			writeErr(w, 404, "finding not found")
-			return
-		}
+	// Every field, the node mirror and the "status-change push event" land in one transaction, so an error leaves
+	// nothing half-applied. Event-registration failure does not affect the update, so it is only logged.
+	from, found, notified, err := s.m.pg.PatchFinding(r.Context(), id, db.FindingPatch{
+		Status:      body.Status,
+		ReportState: body.ReportState,
+		Severity:    body.Severity,
+		Name:        body.Name,
+		VulnClass:   body.VulnClass,
+	})
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if !found {
+		writeErr(w, 404, "finding not found")
+		return
+	}
+	if body.Status != nil && !notified && from != *body.Status {
+		log.Printf("[notify] status-change event not registered finding=%d %s→%s (status was updated)", id, from, *body.Status)
 	}
 	f, err := s.m.pg.GetFinding(id)
 	if err != nil {
@@ -3447,6 +3770,9 @@ func (s *Server) intents(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, 200, taskNodeDTOs(in))
 		return
+	}
+	if limit <= 0 {
+		limit = 300
 	}
 	// Paged form: ?before=<id> (or ?page as a marker) → {items, has_more} so the
 	// worker session list can reach past the old fixed 300 boundary on scroll. It
@@ -4221,8 +4547,14 @@ func (s *Server) getTraffic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	page := atoiDefault(q.Get("page"), 0)
-	size := atoiDefault(q.Get("size"), 100)
+	// page and size are read like every other filter: a value that is not a
+	// non-negative integer is refused, not quietly replaced by the default, so a
+	// client asking for page 3 never receives page 1 and reads it as the result.
+	page, size, err := parseTrafficPaging(q)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	// company narrows the list to the hosts that company owns, so the page
 	// follows the sidebar switcher like every other asset-backed view.
 	hosts, err := s.companyHosts(int64(atoiDefault(q.Get("company"), 0)))
@@ -4237,8 +4569,18 @@ func (s *Server) getTraffic(w http.ResponseWriter, r *http.Request) {
 	}
 	pq.Hosts = hosts
 	pq.MatchNone = q.Get("company") != "" && len(hosts) == 0 // a company owning no host matches nothing
-	ex, matched, _ := tr.Page(pq, page, size)
-	count, _ := tr.Count() // global total, for the stat card
+	ex, matched, err := tr.Page(pq, int(page), size)
+	if err != nil {
+		// A failed query is not an empty result: answering 200 with no exchanges
+		// would read as "this filter matched nothing".
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	count, err := tr.Count() // global total, for the stat card
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	enabled := s.m.TrafficEnabled()
 	// The proxy agents use: the local recording proxy with capture on, else
 	// the global egress proxy, which may carry user:pass and is masked as in
@@ -4666,9 +5008,40 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		// Target noise profile: off|quiet|balanced|aggressive; null = unchanged. Applies to the next request, no agent rebuild.
 		NoiseProfile *string `json:"noise_profile"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
+	}
+	// The decoder replaces invalid UTF-8 instead of refusing it.
+	if !utf8.Valid(raw) {
+		writeErr(w, 400, "the request body is not valid UTF-8")
+		return
+	}
+	if err := json.NewDecoder(bytes.NewReader(raw)).Decode(&req); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	// PostgreSQL cannot store a NUL byte in a text column.
+	for _, f := range []struct {
+		name  string
+		value *string
+	}{
+		{"web_search_backend", req.WebSearchBackend},
+		{"brave_search_api_key", req.BraveKey},
+		{"tavily_search_api_key", req.TavilyKey},
+		{"keenable_search_api_key", req.KeenableKey},
+		{"web_search_proxy", req.WebSearchProxy},
+		{"global_proxy", req.GlobalProxy},
+		{"proxy_check_url", req.ProxyCheckURL},
+		{"python_interpreter", req.PythonInterp},
+		{"notify_public_base_url", req.PublicBaseURL},
+		{"noise_profile", req.NoiseProfile},
+	} {
+		if f.value != nil && strings.ContainsRune(*f.value, 0) {
+			writeErr(w, 400, f.name+" must not contain a NUL character")
+			return
+		}
 	}
 	// The echo URL is masked in GET: echoing the placeholder keeps it. It is
 	// validated before any field is written, so a bad value changes nothing.
@@ -4684,7 +5057,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			proxyCheckURL = u.String()
 		}
 	}
-	notifications, err := req.notifySettingsPatch.values()
+	values, err := req.notifySettingsPatch.values()
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -4697,11 +5070,6 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, "noise_profile must be off, quiet, balanced or aggressive")
 			return
 		}
-		if err := s.m.pg.SetSetting(settingNoiseProfile, noise.Name); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		egress.SetProfile(noise)
 	}
 	// Triage settings are checked before either is stored. A profile id that does
 	// not exist resolves to "off" at run time, which reads as a broken dedup rather
@@ -4726,164 +5094,98 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	// A masked placeholder echoed back keeps the stored secret, like null.
 	req.BraveKey, req.TavilyKey, req.KeenableKey = keepIfMasked(req.BraveKey), keepIfMasked(req.TavilyKey), keepIfMasked(req.KeenableKey)
 	req.WebSearchProxy, req.GlobalProxy = keepIfMasked(req.WebSearchProxy), keepIfMasked(req.GlobalProxy)
-	if req.TrafficRetentionDays != nil {
-		if *req.TrafficRetentionDays < 0 || *req.TrafficRetentionDays > maxTrafficRetentionDays {
-			writeErr(w, 400, fmt.Sprintf("traffic_retention_days must be between 0 and %d", maxTrafficRetentionDays))
-			return
-		}
-		if err := s.m.pg.SetSetting(settingTrafficRetentionDays, strconv.Itoa(*req.TrafficRetentionDays)); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
+	if req.TrafficRetentionDays != nil && (*req.TrafficRetentionDays < 0 || *req.TrafficRetentionDays > maxTrafficRetentionDays) {
+		writeErr(w, 400, fmt.Sprintf("traffic_retention_days must be between 0 and %d", maxTrafficRetentionDays))
+		return
 	}
-	if req.ConstraintsInjectPlanner != nil {
-		if err := s.m.pg.SetBool(settingConstraintsInjectPlanner, *req.ConstraintsInjectPlanner); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
-	if req.ConstraintsInjectWorker != nil {
-		if err := s.m.pg.SetBool(settingConstraintsInjectWorker, *req.ConstraintsInjectWorker); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
-	if req.TriageMinConfidence != nil {
-		if err := s.m.pg.SetSetting(settingTriageMinConfidence, strconv.FormatFloat(*req.TriageMinConfidence, 'f', 3, 64)); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		s.applyTriageThreshold()
-	}
-	if req.TriageProfileID != nil {
-		if err := s.m.pg.SetSetting(settingTriageProfile, strconv.FormatInt(*req.TriageProfileID, 10)); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
-	if req.NoaCompaction != nil {
-		// The resolver is read per run; toggling takes effect immediately for runs started afterwards, no applyLLM rebuild needed.
-		if err := s.m.SetNoaCompaction(*req.NoaCompaction); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
-	if req.Workers != nil {
-		if err := s.m.SetWorkers(*req.Workers); err != nil {
-			writeErr(w, 400, err.Error())
-			return
-		}
-	}
-	if req.ConcurrencyEnabled != nil || req.ConcurrencyLimit != nil {
-		// Partial PUT: fields not supplied fall back to current values, so changing one doesn't reset the other.
-		curOn, curLimit := s.m.ConcurrencyLimit()
-		if curLimit == 0 {
-			curLimit = defaultConcurrencyLimit
-		}
-		on, limit := curOn, curLimit
-		if req.ConcurrencyEnabled != nil {
-			on = *req.ConcurrencyEnabled
-		}
-		if req.ConcurrencyLimit != nil {
-			limit = *req.ConcurrencyLimit
-		}
-		if err := s.m.SetConcurrency(on, limit); err != nil {
-			writeErr(w, 400, err.Error())
-			return
-		}
-		// Reconcile immediately: turning off releases all queued tasks, raising the cap backfills starts — no need to wait for the next tick.
-		go s.reconcileConcurrency()
-	}
-	if req.PythonInterp != nil {
-		if err := s.m.pg.SetSetting(settingPythonInterp, strings.TrimSpace(*req.PythonInterp)); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
-	if req.LLMRecord != nil {
-		// The recorder reads this flag on every call; toggling takes effect immediately, no applyLLM rebuild needed.
-		if err := s.m.SetLLMRecordEnabled(*req.LLMRecord); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
-	changed := false
-	if req.LLMPoolEnabled != nil {
-		if err := s.m.SetLLMPoolEnabled(*req.LLMPoolEnabled); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		changed = true // the provider chain itself changes shape → rebuild
-	}
-	if req.LLMPoolBindFallback != nil {
-		if err := s.m.SetLLMPoolBindFallback(*req.LLMPoolBindFallback); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		changed = true
-	}
-	if req.LLMPoolEnabled != nil || req.LLMPoolBindFallback != nil {
-		// Pinned tasks' planner/worker and per-profile chat agents hold providers
-		// built under the OLD switch state — drop them so they pick up the new one.
-		s.invalidateProfileAgents()
-	}
-	if req.AgentTrafficBinding != nil {
-		if err := s.m.pg.SetBool(settingAgentTrafficBinding, *req.AgentTrafficBinding); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
-	// The browser MCP step of a capture toggle. The flag is saved even when it
-	// failed, so it is reported in the answer instead of failing the request.
-	var browserSync string
-	if req.TrafficCapture != nil {
-		if browserSync, err = s.m.SetTrafficEnabled(*req.TrafficCapture); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		changed = true
-	}
-	if req.ProxyCheckURL != nil {
-		// Read per check, so no rebuild: it only changes what the next check
-		// fetches. The store error is logged, not returned: it is about a
-		// secret setting.
-		if err := s.m.pg.SetSetting(settingProxyCheckURL, proxyCheckURL); err != nil {
-			log.Printf("[settings] proxy check URL not saved: %v", err)
-			writeErr(w, 500, "the proxy check URL could not be saved")
-			return
-		}
+	if req.Workers != nil && *req.Workers <= 0 {
+		writeErr(w, 400, "workers must be >0")
+		return
 	}
 	if req.GlobalProxy != nil {
-		// Validation failure (bad scheme/host) is a client error; a failure to
-		// save or apply a valid value is not.
-		if v := strings.TrimSpace(*req.GlobalProxy); v != "" {
+		v := strings.TrimSpace(*req.GlobalProxy)
+		if v != "" {
 			if _, err := traffic.ValidateProxyURL(v); err != nil {
 				writeErr(w, 400, err.Error())
 				return
 			}
 		}
-		if err := s.m.SetGlobalProxy(*req.GlobalProxy); err != nil {
-			log.Printf("[settings] global proxy not saved or applied: %v", err)
-			writeErr(w, 500, "the global proxy could not be saved or applied")
+		req.GlobalProxy = &v
+	}
+	// Nothing is written or applied before this point. All rows are saved in
+	// one transaction, and the running state follows only once it is committed.
+	if values == nil {
+		values = map[string]string{}
+	}
+	if req.TrafficRetentionDays != nil {
+		values[settingTrafficRetentionDays] = strconv.Itoa(*req.TrafficRetentionDays)
+	}
+	if req.TriageMinConfidence != nil {
+		values[settingTriageMinConfidence] = strconv.FormatFloat(*req.TriageMinConfidence, 'f', 3, 64)
+	}
+	if req.TriageProfileID != nil {
+		values[settingTriageProfile] = strconv.FormatInt(*req.TriageProfileID, 10)
+	}
+	if req.Workers != nil {
+		values[settingWorkers] = strconv.Itoa(*req.Workers)
+	}
+	if req.PythonInterp != nil {
+		values[settingPythonInterp] = strings.TrimSpace(*req.PythonInterp)
+	}
+	if req.ProxyCheckURL != nil {
+		// Read per check, so no rebuild: it only changes what the next check fetches.
+		values[settingProxyCheckURL] = proxyCheckURL
+	}
+	// The constraint and noa switches are read per round or run, so they need no rebuild.
+	for key, v := range map[string]*bool{
+		settingConstraintsInjectPlanner: req.ConstraintsInjectPlanner,
+		settingConstraintsInjectWorker:  req.ConstraintsInjectWorker,
+		settingNoaCompaction:            req.NoaCompaction,
+		settingLLMPoolOn:                req.LLMPoolEnabled,
+		settingLLMPoolBindFallback:      req.LLMPoolBindFallback,
+		settingAgentTrafficBinding:      req.AgentTrafficBinding,
+	} {
+		if v != nil {
+			values[key] = strconv.FormatBool(*v)
+		}
+	}
+	update := settingsUpdate{
+		values: values, concurrencyOn: req.ConcurrencyEnabled, concurrencyLimit: req.ConcurrencyLimit,
+		llmRecord: req.LLMRecord, trafficCapture: req.TrafficCapture, globalProxy: req.GlobalProxy,
+		webSearchOn: req.WebSearchEnabled, webSearchBackend: req.WebSearchBackend, webSearchProxy: req.WebSearchProxy,
+		braveKey: req.BraveKey, tavilyKey: req.TavilyKey, keenableKey: req.KeenableKey,
+	}
+	if req.NoiseProfile != nil {
+		update.noise = &noise
+	}
+	browserSync, err := s.m.saveSettings(r.Context(), update)
+	if err != nil {
+		if req.ProxyCheckURL != nil || req.GlobalProxy != nil {
+			// The error is logged, not returned: it can be about a secret setting.
+			log.Printf("[settings] settings not saved or applied: %v", err)
+			writeErr(w, 500, "the settings could not be saved or applied")
 			return
 		}
-		changed = true // capture-off egress is baked into agents at build time → rebuild
+		writeErr(w, 500, err.Error())
+		return
 	}
-	if req.WebSearchEnabled != nil || req.WebSearchBackend != nil || req.BraveKey != nil || req.TavilyKey != nil || req.KeenableKey != nil || req.WebSearchProxy != nil {
-		// Fill unspecified fields from current state so a partial PUT doesn't reset them.
-		on, backend, _, _, _, _ := s.m.WebSearch()
-		if req.WebSearchEnabled != nil {
-			on = *req.WebSearchEnabled
-		}
-		if req.WebSearchBackend != nil {
-			backend = *req.WebSearchBackend
-		}
-		if err := s.m.SetWebSearch(on, backend, req.BraveKey, req.TavilyKey, req.KeenableKey, req.WebSearchProxy); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		changed = true
+	if req.TriageMinConfidence != nil {
+		s.applyTriageThreshold()
 	}
+	if req.ConcurrencyEnabled != nil || req.ConcurrencyLimit != nil {
+		// Reconcile immediately: turning off releases all queued tasks, raising the cap backfills starts — no need to wait for the next tick.
+		go s.reconcileConcurrency()
+	}
+	poolChanged := req.LLMPoolEnabled != nil || req.LLMPoolBindFallback != nil
+	if poolChanged {
+		// Pinned tasks' planner/worker and per-profile chat agents hold providers
+		// built under the OLD switch state — drop them so they pick up the new one.
+		s.invalidateProfileAgents()
+	}
+	// The provider chain, capture-off egress and web search are baked into agents at build time.
+	changed := poolChanged || req.TrafficCapture != nil || req.GlobalProxy != nil ||
+		req.WebSearchEnabled != nil || req.WebSearchBackend != nil || req.WebSearchProxy != nil ||
+		req.BraveKey != nil || req.TavilyKey != nil || req.KeenableKey != nil
 	if changed {
 		// rebuild agents so the new proxy/tools/prompt/web-search take hold (only if LLM configured).
 		if _, _, err := s.reloadLLM(s.currentLLMConfig); err != nil {
@@ -4891,12 +5193,10 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := s.m.pg.SetSettingsAtomic(r.Context(), notifications); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
 	out := s.settingsPayload()
-	if browserSync != "" {
+	// The browser MCP step of a capture toggle. The flag is saved even when it
+	// failed, so it is reported in the answer instead of failing the request.
+	if req.TrafficCapture != nil {
 		out["browser_sync"] = browserSync
 	}
 	writeJSON(w, 200, out)
@@ -5216,23 +5516,41 @@ func (s *Server) startTaskChat(t *Task, turn taskChatTurn) (mode, reply string, 
 	if agentMessage == "" {
 		agentMessage = turn.Message
 	}
+	// Chat admission shares the per-task sandbox lifecycle lock with the idle
+	// sandbox reaper so a chat cannot start while its paused sandbox is being
+	// deleted (and a delete cannot race a just-admitted chat). Hold the lock
+	// only through admission; the admitted chatBusy flag blocks later reaps.
+	unlockSandbox := s.lockTaskSandbox(t.ID)
+	if err := s.checkSandboxCleanup(t.ID); err != nil {
+		unlockSandbox()
+		return "", "", err
+	}
 	// Admission is serialized with deletion's chat cancellation. Mark every chat
 	// turn busy before its first activity/file write, including rule-mode turns.
-	// If deletion wins the race, the second barrier check rejects this request.
+	// A completed deletion clears its barrier. Reject the old handle too.
 	s.chatMu.Lock()
-	if s.engine.IsDeleting(t.ID) {
+	if s.engine.IsDeleting(t.ID) || s.m.ResolveTask(t.ID) != t {
 		s.chatMu.Unlock()
+		unlockSandbox()
 		return "", "", errTaskChatDeleting
 	}
 	if s.chatBusy[t.ID] {
 		s.chatMu.Unlock()
+		unlockSandbox()
 		return "", "", errTaskChatBusy
 	}
 	ctx, cancel := context.WithCancelCause(s.ctx)
 	ctx = intercept.WithReviewContext(ctx, "", intercept.ReviewBackground{Source: intercept.BackgroundUserMessage, Text: turn.Message})
 	s.chatBusy[t.ID] = true
 	s.chatCancel[t.ID] = cancel
+	if s.chatTurn == nil {
+		s.chatTurn = map[string]uint64{}
+	}
+	s.chatTurnSeq++
+	s.chatTurn[t.ID] = s.chatTurnSeq
+	s.clearPausedSandboxSeen(t.ID)
 	s.chatMu.Unlock()
+	unlockSandbox()
 
 	// The turn belongs to whichever main-agent segment the user is chatting in (any
 	// segment is interactive, like the top-level chat conversations). Stamp every
@@ -5326,11 +5644,46 @@ func (s *Server) cancelTaskChat(taskID string, cause error) bool {
 	return cancel != nil
 }
 
+// currentChatTurn returns the id of the chat turn registered for the task,
+// or 0 when no turn is registered. The planner gate captures it while
+// mirroring a persisted pause, under taskStateMu, so the pause's delayed
+// cleanup can identify the turn it covers.
+func (s *Server) currentChatTurn(t *Task) uint64 {
+	s.chatMu.Lock()
+	defer s.chatMu.Unlock()
+	return s.chatTurn[t.ID]
+}
+
+// cancelTaskChatTurn cancels the registered chat turn only when it is the
+// turn identified by turn. A turn accepted after the pause was mirrored
+// (for example after an operator Resume) carries a different id and is
+// left alone.
+func (s *Server) cancelTaskChatTurn(taskID string, turn uint64, cause error) bool {
+	if turn == 0 {
+		return false
+	}
+	s.chatMu.Lock()
+	cancel := s.chatCancel[taskID]
+	if s.chatTurn[taskID] != turn {
+		cancel = nil
+	}
+	if cancel != nil {
+		cancel(cause)
+	}
+	s.chatMu.Unlock()
+	return cancel != nil
+}
+
 func (s *Server) finishTaskChat(taskID string, cancel context.CancelCauseFunc) {
 	cancel(agent.AbortChatTurnFinished)
 	s.chatMu.Lock()
 	delete(s.chatBusy, taskID)
 	delete(s.chatCancel, taskID)
+	delete(s.chatTurn, taskID)
+	// End of chat counts as activity: restart the idle-paused grace timer while
+	// still holding chatMu so the reaper cannot observe chatBusy=false with the
+	// old timestamp.
+	s.clearPausedSandboxSeen(taskID)
 	s.chatMu.Unlock()
 	if s.m != nil {
 		if t, ok := s.m.Task(taskID); ok && isTerminalStatus(t.lifecycleSnapshot().Status) {
@@ -5384,15 +5737,37 @@ func (s *Server) fallbackChat(t *Task, msg string) string {
 		_, _ = t.Store.AddNode(db.KindHint, map[string]any{"text": text}, 0, "active", "human", nil)
 		return "Hint recorded; the planner will read it next time: " + text
 	default:
-		assetCounts, _ := s.m.Assets().CountsByType()
+		assetCounts, assetsErr := s.reportStatsStore().CountsByType()
+		fnd, findingsErr := t.Store.ListAllByKind(db.KindFinding, 1000)
+		fr, frontierErr := t.Store.Frontier(1000)
+		// The operator reads this as the deployment's current situation, so a failed
+		// read must not print as zero assets or zero findings.
+		if err := errors.Join(assetsErr, findingsErr, frontierErr); err != nil {
+			log.Printf("[chat] rule-mode situation summary: %v", err)
+			return "(rule mode, no LLM configured) Current situation unavailable: a statistics read failed, retry.\n" +
+				"Available commands: \"intent ...\" injects an intent, \"hint ...\" leaves the planner a hint."
+		}
 		assets := 0
 		for _, c := range assetCounts {
 			assets += c
 		}
-		fnd, _ := t.Store.ListAllByKind(db.KindFinding, 1000)
-		fr, _ := t.Store.Frontier(1000)
 		return fmt.Sprintf("(rule mode, no LLM configured) Current situation: assets %d, open intents %d, confirmed findings %d.\nAvailable commands: \"intent ...\" injects an intent, \"hint ...\" leaves the planner a hint.", assets, len(fr), len(fnd))
 	}
+}
+
+// reportStats are the report's two reads outside the exploration graph.
+type reportStats interface {
+	CountsByType() (map[string]int, error)
+	CountsByTypeForTask(int64) (map[string]int, error)
+	CoverageLedger(int64) (*db.CoverageLedger, error)
+	CoverageResidual(int64) (*db.CoverageResidual, error)
+}
+
+func (s *Server) reportStatsStore() reportStats {
+	if s.reportStats != nil {
+		return s.reportStats
+	}
+	return s.m.Assets()
 }
 
 func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
@@ -5408,10 +5783,30 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
-	counts, _ := s.m.Assets().CountsByTypeForTask(taskID)
+	// Same rule as the quality lookup below: a failed read says nothing about the
+	// task, and the deliverable is generated on demand, so a retry is always
+	// available. Rendering zeros would claim the task has no assets, and a missing
+	// ledger would claim it has no coverage gaps.
+	stats := s.reportStatsStore()
+	counts, err := stats.CountsByTypeForTask(taskID)
+	if err != nil {
+		log.Printf("[report] task=%s asset counts: %v", t.ID, err)
+		writeErr(w, 500, "report unavailable: the asset count lookup failed, retry")
+		return
+	}
 	var ledger *db.CoverageLedger
+	var residual *db.CoverageResidual
 	if t.CoverageEnabled {
-		ledger, _ = s.m.Assets().CoverageLedger(taskID)
+		if ledger, err = stats.CoverageLedger(taskID); err != nil {
+			log.Printf("[report] task=%s coverage ledger: %v", t.ID, err)
+			writeErr(w, 500, "report unavailable: the coverage ledger lookup failed, retry")
+			return
+		}
+		if residual, err = stats.CoverageResidual(taskID); err != nil {
+			log.Printf("[report] task=%s coverage residual: %v", t.ID, err)
+			writeErr(w, 500, "report unavailable: the coverage frontier lookup failed, retry")
+			return
+		}
 	}
 	// The exploration node payload carries only name/summary/evidence/severity/
 	// vulnclass. Everything the report says about proof strength (poe level,
@@ -5436,7 +5831,7 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 	md := report.Markdown(report.Input{
 		Title: t.Description, Goal: t.Goal, GeneratedAt: time.Now(),
 		AssetCounts: counts, Findings: findings, Coverage: ledger,
-		Quality: quality,
+		Quality: quality, Residual: residual,
 	})
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 	w.WriteHeader(200)

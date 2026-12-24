@@ -147,9 +147,12 @@ const (
 )
 
 func passiveIsUnconsumedCausalDirty(s PassiveSignalSummary) bool {
-	return strings.EqualFold(strings.TrimSpace(s.Severity), "high") &&
-		strings.EqualFold(strings.TrimSpace(s.Kind), "DIRTY_STATE_MUTATION") &&
-		!s.Consumed && !s.CoverageUnknown
+	if !strings.EqualFold(strings.TrimSpace(s.Severity), "high") || s.Consumed || s.CoverageUnknown {
+		return false
+	}
+	kind := strings.TrimSpace(s.Kind)
+	return strings.EqualFold(kind, "DIRTY_STATE_MUTATION") ||
+		strings.EqualFold(kind, "OOB_INTERACTION_CONFIRMED")
 }
 
 // prioritizePassiveSignals moves unconsumed high-priority causal leads ahead of
@@ -427,7 +430,8 @@ func renderPassiveSignals(signals []PassiveSignalSummary, env dataEnvelope) stri
 		param := cleanPassiveLine(redactPassiveText(s.Param), 64)
 		ctx := cleanPassiveLine(redactPassiveText(s.Context), 48)
 		detailLimit := 160
-		if strings.EqualFold(strings.TrimSpace(s.Kind), "DIRTY_STATE_MUTATION") {
+		if strings.EqualFold(strings.TrimSpace(s.Kind), "DIRTY_STATE_MUTATION") ||
+			strings.EqualFold(strings.TrimSpace(s.Kind), "OOB_INTERACTION_CONFIRMED") {
 			detailLimit = 240
 		}
 		detail := cleanPassiveLine(redactPassiveText(s.Detail), detailLimit)
@@ -438,7 +442,11 @@ func renderPassiveSignals(signals []PassiveSignalSummary, env dataEnvelope) stri
 		if passiveIsUnconsumedCausalDirty(s) {
 			anyUnconsumedCausal = true
 			parts = append(parts, unconsumedCausalDirtyStatus)
-			parts = append(parts, "require=RaceHTTP rounds + between_rounds or asymmetric read/write burst sharing the session before generic reconnaissance")
+			if strings.EqualFold(strings.TrimSpace(s.Kind), "OOB_INTERACTION_CONFIRMED") {
+				parts = append(parts, "require=verify the OOB callback and origin_exchange_id with a worker intent, then record evidence/finding before generic reconnaissance")
+			} else {
+				parts = append(parts, "require=RaceHTTP rounds + between_rounds or asymmetric read/write burst sharing the session before generic reconnaissance")
+			}
 		}
 		if host != "" || tmpl != "" {
 			parts = append(parts, strings.TrimSpace(method+" "+host+tmpl))
@@ -467,8 +475,9 @@ func renderPassiveSignals(signals []PassiveSignalSummary, env dataEnvelope) stri
 	b.WriteString("\n\n[Passive traffic signals on declared scope hosts (new zero-token leads from recorded traffic; verify before reporting, inspect via traffic_get or traffic_signals)]:\n")
 	if anyUnconsumedCausal {
 		b.WriteString("[Unconsumed high-priority causal leads (" + unconsumedCausalDirtyStatus +
-			"): verify with RaceHTTP (rounds + between_rounds or an asymmetric read/write burst sharing the session) " +
-			"citing mutator_exchange_id and after_exchange_id before generic reconnaissance; a recorded covering RaceHTTP call marks the lead consumed.]\n")
+			"): verify each before generic reconnaissance — RaceHTTP rounds + between_rounds (or an asymmetric read/write burst sharing the session) " +
+			"citing mutator_exchange_id and after_exchange_id for DIRTY_STATE_MUTATION, and a worker verification citing origin_exchange_id for " +
+			"OOB_INTERACTION_CONFIRMED; a recorded covering call or bound finding marks the lead consumed.]\n")
 	}
 	b.WriteString(env.wrap(passiveSignalsField, strings.Join(lines, "\n")))
 	if omitted > 0 {
