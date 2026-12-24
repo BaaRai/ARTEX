@@ -48,14 +48,19 @@ func TestEstimateInputTokensCountsReplayOnlyBytes(t *testing.T) {
 	}
 }
 
-// The same bytes nested in a tool result are counted once, not twice.
+// The same bytes nested in a tool result are counted once, not twice: the
+// payload adds its own bytes at four per token and then the estimator's 4/3
+// safety factor, and the framing cost is identical on both sides.
 func TestEstimateInputTokensCountsNestedReplayBytesOnce(t *testing.T) {
 	payload := strings.Repeat("y", 8000)
-	nested := llm.CompletionRequest{Messages: []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentBlock{{
-		Type:    llm.BlockToolResult,
-		Content: []llm.ContentBlock{{Type: llm.BlockRedactedThinking, Data: payload}},
-	}}}}}
-	if got := EstimateInputTokens(nested); got < 2000 {
-		t.Fatalf("a redacted payload nested in a tool result added %d tokens, want at least 2000", got)
+	nested := func(data string) llm.CompletionRequest {
+		return llm.CompletionRequest{Messages: []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentBlock{{
+			Type:    llm.BlockToolResult,
+			Content: []llm.ContentBlock{{Type: llm.BlockRedactedThinking, Data: data}},
+		}}}}}
+	}
+	want := len(payload) / 4 * 4 / 3
+	if got := EstimateInputTokens(nested(payload)) - EstimateInputTokens(nested("")); got != want {
+		t.Fatalf("a nested redacted payload added %d tokens, want %d", got, want)
 	}
 }
