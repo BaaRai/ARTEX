@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 const regexpCompileCost = 32 << 10
@@ -305,13 +306,13 @@ func (e *vm) checkJSONSize(v any) {
 			e.fail(ErrMemoryLimit)
 		}
 		if k := rv.Kind(); (k == reflect.Pointer || k == reflect.Interface) && !rv.IsNil() {
-			walk(rv.Elem(), depth+1)
+			walk(rv.Elem(), depth) // not a JSON level
 			return
 		}
 		take(1) // every value takes at least one byte
 		switch rv.Kind() {
 		case reflect.String:
-			take(rv.Len())
+			take(jsonTextLen(rv.String()))
 		case reflect.Slice:
 			if rv.Type().Elem().Kind() == reflect.Uint8 {
 				take(base64.StdEncoding.EncodedLen(rv.Len()))
@@ -336,6 +337,25 @@ func (e *vm) checkJSONSize(v any) {
 		}
 	}
 	walk(reflect.ValueOf(v), 0)
+}
+
+// jsonTextLen is the length of s inside a JSON string, or a little less: every
+// control character counts as a two-byte escape.
+func jsonTextLen(s string) int {
+	n := len(s)
+	for i, r := range s {
+		switch {
+		case r == '<' || r == '>' || r == '&':
+			n += 5 // \u003c
+		case r == '"' || r == '\\' || r < 0x20:
+			n++
+		case r == '\u2028' || r == '\u2029':
+			n += 3
+		case r == utf8.RuneError && !strings.HasPrefix(s[i:], "\uFFFD"):
+			n += 5 // a byte that is not UTF-8 becomes \ufffd
+		}
+	}
+	return n
 }
 
 func (e *vm) checkTime() {

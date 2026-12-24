@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"runtime"
 	"strings"
@@ -580,12 +581,12 @@ func TestJSONMarshalChecksSizeBeforeEncoding(t *testing.T) {
 
 func TestJSONMarshalStillFitsBudget(t *testing.T) {
 	// The size check must not charge twice: a 20 KiB string plus its
-	// 20 KiB of JSON fit in 48 KiB. Nesting 200 deep is fine too.
+	// 20 KiB of JSON fit in the limit with 6000 levels of nesting.
 	prog, err := Compile("request", `package hook
 import ("encoding/json"; "strings")
 func OnRequest(req *Request) error {
 	var a any = strings.Repeat("a", 20480)
-	for i := 0; i < 200; i++ { a = []any{a} }
+	for i := 0; i < 6000; i++ { a = []any{a} }
 	raw, err := json.Marshal(a)
 	if err != nil { return err }
 	req.Body = raw
@@ -595,10 +596,25 @@ func OnRequest(req *Request) error {
 		t.Fatal(err)
 	}
 	req := &Request{}
-	if err := prog.RunRequest(context.Background(), req, RunOptions{MaxMemory: 48 << 10}); err != nil {
+	if err := prog.RunRequest(context.Background(), req, RunOptions{MaxMemory: 160 << 10}); err != nil {
 		t.Fatal(err)
 	}
-	if want := 20480 + 2 + 400; len(req.Body) != want {
+	if want := 20480 + 2 + 12000; len(req.Body) != want {
 		t.Fatalf("body = %d bytes, want %d", len(req.Body), want)
+	}
+}
+
+func TestJSONTextLenNeverExceedsMarshal(t *testing.T) {
+	for _, s := range []string{"plain", "<a href=\"x\">&</a>", "a\\b\n\t\x00\x01", "ñ你\u2028\u2029\uFFFD", "\xff\xfe", strings.Repeat("<", 1000)} {
+		raw, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := jsonTextLen(s); got < len(s) || got > len(raw)-2 {
+			t.Errorf("jsonTextLen(%q) = %d, JSON has %d", s, got, len(raw)-2)
+		}
+	}
+	if got := jsonTextLen(strings.Repeat("<", 1000)); got != 6000 {
+		t.Errorf("escaped length = %d, want 6000", got)
 	}
 }
