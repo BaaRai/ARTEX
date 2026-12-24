@@ -61,7 +61,11 @@ CANARY="dk08s2-canary-$$"
 DENY_CANARY="dk08s2-deny-$$"
 SENDER="dk08s2-sender-$$"
 UPSTREAM_NET="dk08s2-up-$$"
-EGRESS_NET="${ARTEX_EGRESS_NET:-egress-net}"
+# Project-scoped egress network: no compose service attaches to egress-net,
+# so `compose up` never creates it — the runner creates it lazily on the
+# first task. The canary needs it earlier, so the test creates it. A
+# project-scoped name keeps create/remove isolated from any real deployment.
+EGRESS_NET="${ARTEX_EGRESS_NET:-$PROJECT-egress}"
 
 if [ -n "${ARTS_COMPOSE:-}" ]; then
   # shellcheck disable=SC2206
@@ -84,6 +88,7 @@ ENV_FILE="$TMP/live.env"
   echo "POSTGRES_PASSWORD=$(head -c 24 /dev/urandom 2>/dev/null | od -An -tx1 | tr -d ' \n' || echo testpass)"
   echo "ARTEX_RUNNER_TOKEN=$(head -c 24 /dev/urandom 2>/dev/null | od -An -tx1 | tr -d ' \n' || echo runtoken)"
   echo "ARTEX_JEPA_TOKEN=$(head -c 24 /dev/urandom 2>/dev/null | od -An -tx1 | tr -d ' \n' || echo jepatoken)"
+  echo "ARTEX_EGRESS_NET=$EGRESS_NET"
 } > "$ENV_FILE"
 # shellcheck disable=SC2086
 COMPOSE_ARGS=(); for f in $FILES; do COMPOSE_ARGS+=(-f "$f"); done
@@ -95,6 +100,9 @@ cleanup(){
     "/v1/tasks/$TASK_ID" >/dev/null 2>&1 || true
   docker rm -f "$CANARY" "$DENY_CANARY" "$SENDER" >/dev/null 2>&1 || true
   docker network rm "$UPSTREAM_NET" >/dev/null 2>&1 || true
+  if [ "${EGRESS_CREATED:-0}" = "1" ]; then
+    docker network rm "$EGRESS_NET" >/dev/null 2>&1 || true
+  fi
   if [ "${LIVE_KEEP:-0}" != "1" ]; then
     "${C[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
   fi
@@ -168,6 +176,17 @@ for _ in $(seq 1 60); do
 done
 [ "$panel" = "ok" ] || die "panel /api/health did not answer"
 ok_case "stack healthy (runner healthy, panel serving /api/health)"
+
+# egress-net has no compose service, so `up` never creates it; the runner
+# would create it lazily on first task, but the canary needs it now.
+EGRESS_CREATED=0
+if ! docker network inspect "$EGRESS_NET" >/dev/null 2>&1; then
+  if [ "$EGRESS_NET" != "$PROJECT-egress" ]; then
+    die "egress network '$EGRESS_NET' does not exist (only the project-scoped default may be created)"
+  fi
+  docker network create --driver bridge "$EGRESS_NET" >/dev/null
+  EGRESS_CREATED=1
+fi
 
 # ── Test canaries (before any exec so the proxy Never-list sees the net) ──
 info "canaries"
