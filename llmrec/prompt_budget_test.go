@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -81,9 +83,14 @@ func TestPromptBudgetWarnEnv(t *testing.T) {
 }
 
 // captureBudgetLog swaps the default slog logger for one writing to a buffer
-// for the duration of the test.
+// for the duration of the test. It also pins the warning and the context
+// telemetry it rides on to enabled, so an inherited ARTEX_PROMPT_BUDGET_WARN=0
+// or ARTEX_CONTEXT_TELEMETRY=0 cannot fail tests that assert a warning;
+// tests for the disabled behavior override with their own t.Setenv.
 func captureBudgetLog(t *testing.T) *bytes.Buffer {
 	t.Helper()
+	t.Setenv(PromptBudgetWarnEnv, "1")
+	t.Setenv(ContextTelemetryEnv, "1")
 	var buf bytes.Buffer
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
@@ -225,6 +232,11 @@ func TestBeginCallWarnsOnFirstTurnOverBudget(t *testing.T) {
 		System:   []string{strings.Repeat("system prompt ", 2000)},
 		Messages: []llm.Message{llm.UserText("goal")},
 	}
+	// Deep-copy snapshot: beginCall takes req by value but its slices share
+	// backing arrays with the caller, so lengths alone would miss an
+	// in-place element rewrite.
+	wantSystem := slices.Clone(req.System)
+	wantMessages := cloneMessages(req.Messages)
 	_, c := r.beginCall(ctx, req)
 	if c.worker != "worker" {
 		t.Fatalf("worker lane = %q, want worker", c.worker)
@@ -232,7 +244,34 @@ func TestBeginCallWarnsOnFirstTurnOverBudget(t *testing.T) {
 	if !strings.Contains(buf.String(), "[prompt-budget]") {
 		t.Fatalf("expected warning from beginCall, got %q", buf.String())
 	}
-	if len(req.System) != 1 || len(req.Messages) != 1 {
+	if !reflect.DeepEqual(req.System, wantSystem) || !reflect.DeepEqual(req.Messages, wantMessages) {
 		t.Fatal("request mutated by the warning path")
 	}
+}
+
+// cloneMessages deep-copies messages for before/after comparison: content
+// blocks nest (tool results) and tool_use inputs are byte slices, so a
+// shallow copy would share the parts a mutation could rewrite.
+func cloneMessages(msgs []llm.Message) []llm.Message {
+	if msgs == nil {
+		return nil
+	}
+	out := make([]llm.Message, len(msgs))
+	for i, m := range msgs {
+		out[i] = llm.Message{Role: m.Role, Content: cloneContentBlocks(m.Content)}
+	}
+	return out
+}
+
+func cloneContentBlocks(blocks []llm.ContentBlock) []llm.ContentBlock {
+	if blocks == nil {
+		return nil
+	}
+	out := make([]llm.ContentBlock, len(blocks))
+	for i, b := range blocks {
+		out[i] = b
+		out[i].Input = slices.Clone(b.Input)
+		out[i].Content = cloneContentBlocks(b.Content)
+	}
+	return out
 }
