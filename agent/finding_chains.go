@@ -51,8 +51,8 @@ var findingPowers = []findingPower{
 	{class: "xxe", vc: regexp.MustCompile(`\bxxe\b|\bxml external entit(?:y|ies)\b`), verbs: []string{"read_file", "request_internal"}, priority: 88,
 		action: "read a server file through the entity (configuration and keys first), in band or out of band, and try an internal address"},
 	{class: headlessRenderClass,
-		vc:    regexp.MustCompile(`\b(?:server side (?:xss|html(?: injection)?)|ss ?xss|headless (?:browser|renderer|chrom(?:e|ium))|(?:pdf|html to pdf|image|screenshot) (?:injection|renderer|generator))\b`),
-		text:  regexp.MustCompile(`\b(?:server side (?:xss|html(?: injection)?)|ss ?xss)\b|\b(?:(?:html|javascript|script) (?:injection|execution|rendered|executes?)|xss)\b[^;,.\n()]{0,40}?\b(?:headless (?:browser|chrom(?:e|ium)|firefox|renderer)|wkhtmlto(?:pdf|image)|weasyprint|puppeteer|playwright|gotenberg|princexml|chromium|pdf (?:renderer|generator|export)|screenshot (?:renderer|generator|service))\b|\b(?:headless (?:browser|chrom(?:e|ium)|firefox|renderer)|wkhtmlto(?:pdf|image)|weasyprint|puppeteer|playwright|gotenberg|princexml|pdf (?:renderer|generator|export)|screenshot (?:renderer|generator|service))\b[^;,.\n()]{0,40}?\b(?:html|javascript|script|xss|renders? (?:user|untrusted|injected|arbitrary))\b`),
+		vc:    regexp.MustCompile(`\b(?:server side (?:xss|cross site scripting|html(?: injection)?)|ss ?xss|headless (?:browser|renderer|chrom(?:e|ium))|(?:pdf|html to pdf|image|screenshot) (?:injection|renderer|generator))\b`),
+		text:  regexp.MustCompile(`\b(?:server side (?:xss|cross site scripting|html(?: injection)?)|ss ?xss)\b|\b(?:(?:html|javascript|script) (?:injection|execution|rendered|executes?)|xss|cross site scripting)\b[^;,.\n()]{0,40}?\b(?:headless (?:browser|chrom(?:e|ium)|firefox|renderer)|wkhtmlto(?:pdf|image)|weasyprint|puppeteer|playwright|gotenberg|princexml|chromium|pdf (?:renderer|generator|export)|screenshot (?:renderer|generator|service))\b|\b(?:headless (?:browser|chrom(?:e|ium)|firefox|renderer)|wkhtmlto(?:pdf|image)|weasyprint|puppeteer|playwright|gotenberg|princexml|pdf (?:renderer|generator|export)|screenshot (?:renderer|generator|service))\b[^;,.\n()]{0,40}?\b(?:(?:html|javascript|script) (?:injection|execution)|xss|cross site scripting|(?:renders?|executes?) (?:user|untrusted|injected|arbitrary))\b`),
 		verbs: []string{"read_file", "request_internal"}, priority: 88,
 		action: "read a local server file through the renderer (file:///proc/self/cmdline and /proc/self/cwd/ config first; zoom or OCR if the output is an image/PDF) and probe loopback/internal services (metadata, local admin or WebDriver/CDP ports)"},
 	{class: "nosqli", vc: regexp.MustCompile(`\bnosqli?\b|\b(?:mongo(?:db)?|operator) injection\b`), verbs: []string{"read_database", "act_as_user"}, priority: 86,
@@ -121,12 +121,13 @@ var (
 	classWordsReplacer = strings.NewReplacer("_", " ", "-", " ")
 	// What takes back a class named next to it, and what takes back a clue
 	// anywhere in the same clause. "No authentication" takes nothing back.
-	deniedBeforeRe = regexp.MustCompile(`\b(?:no|not|never|without|nor|possible|possibly|potential|potentially|suspected|may|might|could)\s+(?:\S+\s+){0,2}$`)
-	deniedAfterRe  = regexp.MustCompile(`^\W*(?:\S+\s+){0,2}(?:(?:not|never|cannot|failed|refuted|blocked|unconfirmed|unlikely)\b|ruled out\b|\w+n't\b)`)
-	deniedInnerRe  = regexp.MustCompile(`\b(?:no|not|never|cannot|without|nor|failed|refuted|blocked|unconfirmed|unlikely)\b|ruled out\b|\w+n't\b`)
-	deniedClueRe   = regexp.MustCompile(`\b(?:no|not|never|none|cannot|denied|forbidden|blocked|absent|removed|patched|fixed|40[134]|possibl[ey]|potential(?:ly)?|suspected|may|might|could|if)\b|n't\b`)
-	noAuthRe       = regexp.MustCompile(`\b(?:no|not requir\w+) (?:any )?(?:auth\w*|login|session)\b`)
-	clauseEndRe    = regexp.MustCompile(`[;\n]|\.\s`)
+	deniedBeforeRe         = regexp.MustCompile(`\b(?:no|not|never|without|nor|possible|possibly|potential|potentially|suspected|may|might|could)\s+(?:\S+\s+){0,2}$`)
+	deniedRendererBeforeRe = regexp.MustCompile(`\b(?:cannot|failed|unable)\s+(?:\S+\s+){0,3}$`)
+	deniedAfterRe          = regexp.MustCompile(`^\W*(?:\S+\s+){0,2}(?:(?:not|never|cannot|failed|refuted|blocked|unconfirmed|unlikely)\b|ruled out\b|\w+n't\b)`)
+	deniedInnerRe          = regexp.MustCompile(`\b(?:no|not|never|cannot|without|nor|failed|refuted|blocked|unconfirmed|unlikely|possible|possibly|potential|potentially|suspected|may|might|could|reproduc(?:ed|ing)|tested|testing|verified|verifying)\b|ruled out\b|\w+n't\b`)
+	deniedClueRe           = regexp.MustCompile(`\b(?:no|not|never|none|cannot|denied|forbidden|blocked|absent|removed|patched|fixed|40[134]|possibl[ey]|potential(?:ly)?|suspected|may|might|could|if)\b|n't\b`)
+	noAuthRe               = regexp.MustCompile(`\b(?:no|not requir\w+) (?:any )?(?:auth\w*|login|session)\b`)
+	clauseEndRe            = regexp.MustCompile(`[;\n]|\.\s`)
 )
 
 // says reports whether text affirms the class of p.
@@ -140,8 +141,11 @@ func (p findingPower) says(text string) bool {
 		if at == nil {
 			continue
 		}
-		if p.class == headlessRenderClass && deniedInnerRe.MatchString(noAuthRe.ReplaceAllString(clause[at[0]:at[1]], " ")) {
-			continue
+		if p.class == headlessRenderClass {
+			if deniedInnerRe.MatchString(noAuthRe.ReplaceAllString(clause[at[0]:at[1]], " ")) ||
+				deniedRendererBeforeRe.MatchString(clause[:at[0]]) {
+				continue
+			}
 		}
 		if p.clue || !deniedBeforeRe.MatchString(clause[:at[0]]) && !deniedAfterRe.MatchString(clause[at[1]:]) {
 			return true
