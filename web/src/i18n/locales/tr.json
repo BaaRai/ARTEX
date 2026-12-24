@@ -3073,5 +3073,9 @@
   "Reapply": "Yeniden uygula",
   "{label} is no longer the active entry, so nothing was changed. Activate it if you want to switch to it.": "{label} artık etkin girdi değil, bu yüzden hiçbir şey değiştirilmedi. Ona geçmek istiyorsanız etkinleştirin.",
   "That is the placeholder for a hidden saved value, not a proxy address.": "Bu, gizli kayıtlı bir değerin yer tutucusudur, bir proxy adresi değildir.",
-  "A proxy is saved (hidden). Type a new address to replace it, or Clear for a direct connection.": "Bir proxy kayıtlı (gizli). Değiştirmek için yeni bir adres yazın veya doğrudan bağlantı için Temizle'ye basın."
+  "A proxy is saved (hidden). Type a new address to replace it, or Clear for a direct connection.": "Bir proxy kayıtlı (gizli). Değiştirmek için yeni bir adres yazın veya doğrudan bağlantı için Temizle'ye basın.",
+  "Scenario preset": "Senaryo ön ayarı",
+  "Noise: {noise} · Turbo: {turbo} · Timeout: {timeout} · Budget: {tokens} tokens / {turns} turns (per worker: {intentTokens} / {intentTurns})": "Gürültü: {noise} · Turbo: {turbo} · Zaman aşımı: {timeout} · Bütçe: {tokens} token / {turns} tur (worker başına: {intentTokens} / {intentTurns})",
+  "A preset bundles the noise profile, Turbo approvals, timeout and budget caps for the engagement context. It never changes scope, the target gate or egress policy. Editing Turbo or the timeout afterwards marks the preset customized.": "Bir ön ayar, görev bağlamına göre gürültü profilini, Turbo onaylarını, zaman aşımını ve bütçe sınırlarını birleştirir. Kapsamı, hedef kapısını veya çıkış politikasını asla değiştirmez. Turbo'yu veya zaman aşımını sonradan düzenlemek ön ayarı özelleştirilmiş olarak işaretler.",
+  "no limit": "sınırsız"
 }

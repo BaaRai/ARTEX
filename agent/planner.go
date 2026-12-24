@@ -738,8 +738,14 @@ func plannerSystem(goal, dataDir, workDir string) string {
 }
 
 func plannerSystemWithMode(goal, dataDir, workDir string, compact bool) string {
+	return plannerSystemWithModeForTask(goal, dataDir, workDir, compact, 0)
+}
+
+// plannerSystemWithModeForTask is plannerSystemWithMode with the noise block
+// of one task's scenario preset (#2085); taskID 0 keeps the global block.
+func plannerSystemWithModeForTask(goal, dataDir, workDir string, compact bool, taskID int64) string {
 	body := renderSystem("planner", plannerDefaultTmpl, PlannerVars{Goal: goal, DataDir: dataDir, Now: nowStr()})
-	return body + plannerCompactSystemNote(compact) + untrustedDataRules + plannerPlatformVoiceRule + plannerUnlockedChainsRule + plannerHistoryReadsRule + artifactSpec(workDir) + noiseProfileBlock()
+	return body + plannerCompactSystemNote(compact) + untrustedDataRules + plannerPlatformVoiceRule + plannerUnlockedChainsRule + plannerHistoryReadsRule + artifactSpec(workDir) + noiseProfileBlockForTask(taskID)
 }
 
 // Plan runs one planning round. emit, if non-nil, receives the planner's execution
@@ -882,8 +888,8 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// The main run directory <workDir>/tasks/<taskID>/main; create it first.
 	taskDir := ensureRunDir(p.workDir, taskID, 0)
 	ctx = intercept.WithReviewContext(ctx, taskDir, intercept.ReviewBackground{})
-	sysBody := plannerSystemWithMode(goal, p.workDir, taskDir, compactView)
-	sysBody += plannerSearchNotice(sysBody, tools)
+	sysBody := plannerSystemWithModeForTask(goal, p.workDir, taskDir, compactView, taskID)
+  sysBody += plannerSearchNotice(sysBody, tools)
 	constraints := ""
 	if p.wantConstraints() {
 		constraints = constraintBlock(ts)

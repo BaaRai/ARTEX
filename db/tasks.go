@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strconv"
 	"time"
+
+	"github.com/Autumn-27/artex/scenario"
 )
 
 // Task is a row in the task registry (1:1 with an exploration).
@@ -73,6 +75,15 @@ type Task struct {
 	TaskMode            string   `json:"task_mode"`
 	CoverageProfile     string   `json:"coverage_profile,omitempty"`
 	CoverageRiskClasses []string `json:"coverage_risk_classes,omitempty"`
+	// ScenarioPreset is the built-in scenario preset the task was created
+	// with (#2085): "", "lab", "client" or "bug_bounty". Empty = no preset,
+	// behavior unchanged. ScenarioPresetBundle is the final bundle of knob
+	// values recorded at creation (and kept current when Turbo or the
+	// timeout is edited afterwards); nil without a preset.
+	// ScenarioPresetCustomized marks a bundle that deviates from the preset.
+	ScenarioPreset           string           `json:"scenario_preset,omitempty"`
+	ScenarioPresetCustomized bool             `json:"scenario_preset_customized,omitempty"`
+	ScenarioPresetBundle     *scenario.Bundle `json:"scenario_preset_bundle,omitempty"`
 }
 
 // TaskDeleteResult reports optional related-data cleanup performed in the same
@@ -203,6 +214,15 @@ type TaskCreateOptions struct {
 	Turbo          bool
 	TurboChangedBy string
 	TurboClientIP  string
+	// ScenarioPreset records the scenario preset bundle the task was created
+	// with (#2085). The caller resolves the preset and applies its values to
+	// the knobs above (Turbo, TimeoutSeconds); creation only validates and
+	// records the bundle, it does not reinterpret it. Empty name + nil
+	// bundle = no preset. When set, the bundle's Turbo/TimeoutSeconds must
+	// match the options so the recorded posture is the one that runs.
+	ScenarioPreset           string
+	ScenarioPresetCustomized bool
+	ScenarioPresetBundle     *scenario.Bundle
 	// CompanyScopeByAgent marks CompanyIDs supplied by an LLM orchestration tool
 	// (spawn_task) rather than an authenticated operator. The link is inserted
 	// approved_by_operator=false (coverage-only), except for a company whose
@@ -236,6 +256,10 @@ func (d *DB) CreateTaskWithContext(ctx context.Context, description, goal string
 		return nil, err
 	}
 	opts.CompanyIDs = companyIDs
+	scenarioBundleJSON, err := validateScenarioCreateOptions(opts)
+	if err != nil {
+		return nil, err
+	}
 	raw, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -311,6 +335,10 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		TaskMode:            taskMode,
 		CoverageProfile:     coverageProfile,
 		CoverageRiskClasses: coverageRiskClasses,
+
+		ScenarioPreset:           opts.ScenarioPreset,
+		ScenarioPresetCustomized: opts.ScenarioPresetCustomized,
+		ScenarioPresetBundle:     opts.ScenarioPresetBundle,
 	}
 	rotate := false
 	if opts.LLMRotate != nil {
@@ -326,9 +354,9 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		t.TargetGate = hasScope
 	}
 	if err := tx.QueryRow(`
-INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out, task_mode, coverage_profile, coverage_risk_classes, turbo)
-VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
-RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, quietMode, coverageEnabled, rotate, t.TargetGate, targetGateOptOut, taskMode, coverageProfile, string(riskClassesJSON), opts.Turbo).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
+INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out, task_mode, coverage_profile, coverage_risk_classes, turbo, scenario_preset, scenario_preset_customized, scenario_preset_bundle)
+VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
+RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, quietMode, coverageEnabled, rotate, t.TargetGate, targetGateOptOut, taskMode, coverageProfile, string(riskClassesJSON), opts.Turbo, opts.ScenarioPreset, opts.ScenarioPresetCustomized, scenarioBundleJSON).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
 		return nil, err
 	}
 	t.Turbo = opts.Turbo
@@ -590,17 +618,19 @@ func insertTaskLLMProfiles(tx scopeQuerier, taskID int64, profileIDs []int64) er
 
 const taskCols = `id, COALESCE(name,''), category_id,
 COALESCE((SELECT category.name FROM task_categories category WHERE category.id=tasks.category_id),''),
-description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(plan_quiet_mode,true), COALESCE(coverage_enabled,true), COALESCE(llm_rotate,false), first_run_at, deadline_at, target_gate, COALESCE(task_mode,'goal'), COALESCE(coverage_profile,''), COALESCE(coverage_risk_classes,'[]'::jsonb), turbo`
+description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(plan_quiet_mode,true), COALESCE(coverage_enabled,true), COALESCE(llm_rotate,false), first_run_at, deadline_at, target_gate, COALESCE(task_mode,'goal'), COALESCE(coverage_profile,''), COALESCE(coverage_risk_classes,'[]'::jsonb), turbo, COALESCE(scenario_preset,''), COALESCE(scenario_preset_customized,false), scenario_preset_bundle`
 
 func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 	var t Task
 	var rawRiskClasses []byte
-	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.TargetGate, &t.TaskMode, &t.CoverageProfile, &rawRiskClasses, &t.Turbo); err != nil {
+	var rawScenarioBundle []byte
+	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.TargetGate, &t.TaskMode, &t.CoverageProfile, &rawRiskClasses, &t.Turbo, &t.ScenarioPreset, &t.ScenarioPresetCustomized, &rawScenarioBundle); err != nil {
 		return nil, err
 	}
 	if len(rawRiskClasses) > 0 {
 		_ = json.Unmarshal(rawRiskClasses, &t.CoverageRiskClasses)
 	}
+	t.ScenarioPresetBundle = parseScenarioBundle(rawScenarioBundle)
 	if t.TaskMode == "" {
 		t.TaskMode = TaskModeGoal
 	}
@@ -714,6 +744,21 @@ func (d *DB) UpdateTask(id int64, patch TaskPatch) (*Task, error) {
 	task, err := updateTask(tx, id, patch)
 	if err != nil || task == nil {
 		return nil, err
+	}
+	if patch.Turbo != nil {
+		// Keep the recorded scenario bundle describing the posture that
+		// runs: a Turbo flip after creation updates the bundle and marks
+		// the preset customized when it now deviates (#2085).
+		bundle, customized, err := syncScenarioBundle(tx, id, task.ScenarioPreset, task.ScenarioPresetBundle, func(b *scenario.Bundle) {
+			b.Turbo = task.Turbo
+		})
+		if err != nil {
+			return nil, err
+		}
+		task.ScenarioPresetBundle = bundle
+		if task.ScenarioPreset != "" {
+			task.ScenarioPresetCustomized = customized
+		}
 	}
 	if before != task.TargetGate {
 		metadata, err := json.Marshal(map[string]any{
@@ -1196,20 +1241,32 @@ func (d *DB) ExtendTaskTimeout(id int64, addSeconds int) (int, *time.Time, error
 	if addSeconds <= 0 {
 		return 0, nil, fmt.Errorf("seconds must be positive")
 	}
+	lab, client, bounty := scenarioPresetDefaultJSON()
 	var timeoutSeconds int
 	var deadline *time.Time
+	// One statement, as before: the recorded scenario bundle (#2085) is
+	// rewritten in the same UPDATE, from the old row values, so the timeout
+	// change and its audit record commit together and the lock behavior of
+	// the original statement is unchanged.
 	err := d.QueryRow(`
 UPDATE tasks
    SET timeout_seconds = timeout_seconds + $2,
        deadline_at = CASE
            WHEN deadline_at IS NOT NULL THEN GREATEST(deadline_at, now()) + make_interval(secs => $2)
            WHEN first_run_at IS NOT NULL THEN now() + make_interval(secs => $2)
-           ELSE NULL END
+           ELSE NULL END,
+       scenario_preset_bundle = CASE
+           WHEN scenario_preset = '' OR scenario_preset_bundle IS NULL THEN scenario_preset_bundle
+           ELSE jsonb_set(scenario_preset_bundle, '{timeout_seconds}', to_jsonb(timeout_seconds + $2)) END,
+       scenario_preset_customized = CASE
+           WHEN scenario_preset = '' OR scenario_preset_bundle IS NULL THEN scenario_preset_customized
+           ELSE jsonb_set(scenario_preset_bundle, '{timeout_seconds}', to_jsonb(timeout_seconds + $2)) <>
+                CASE scenario_preset WHEN 'lab' THEN $3::jsonb WHEN 'client' THEN $4::jsonb WHEN 'bug_bounty' THEN $5::jsonb END END
  WHERE id = $1
    AND deleted_at IS NULL
    AND status NOT IN ('done','failed','timeout')
    AND timeout_seconds > 0
- RETURNING timeout_seconds, deadline_at`, id, addSeconds).Scan(&timeoutSeconds, &deadline)
+ RETURNING timeout_seconds, deadline_at`, id, addSeconds, lab, client, bounty).Scan(&timeoutSeconds, &deadline)
 	if errors.Is(err, sql.ErrNoRows) {
 		var status string
 		var currentTimeout int
@@ -1237,14 +1294,24 @@ UPDATE tasks
 // to unlimited; calling it on an already unlimited non-terminal task returns
 // changed=false, nil.
 func (d *DB) ClearTaskTimeout(id int64) (bool, error) {
+	lab, client, bounty := scenarioPresetDefaultJSON()
+	// One statement, as before, with the recorded scenario bundle (#2085)
+	// rewritten in the same UPDATE (see ExtendTaskTimeout).
 	res, err := d.Exec(`
 UPDATE tasks
    SET timeout_seconds = 0,
-       deadline_at = NULL
+       deadline_at = NULL,
+       scenario_preset_bundle = CASE
+           WHEN scenario_preset = '' OR scenario_preset_bundle IS NULL THEN scenario_preset_bundle
+           ELSE jsonb_set(scenario_preset_bundle, '{timeout_seconds}', to_jsonb(0)) END,
+       scenario_preset_customized = CASE
+           WHEN scenario_preset = '' OR scenario_preset_bundle IS NULL THEN scenario_preset_customized
+           ELSE jsonb_set(scenario_preset_bundle, '{timeout_seconds}', to_jsonb(0)) <>
+                CASE scenario_preset WHEN 'lab' THEN $2::jsonb WHEN 'client' THEN $3::jsonb WHEN 'bug_bounty' THEN $4::jsonb END END
  WHERE id = $1
    AND deleted_at IS NULL
    AND status NOT IN ('done','failed','timeout')
-   AND (timeout_seconds > 0 OR deadline_at IS NOT NULL)`, id)
+   AND (timeout_seconds > 0 OR deadline_at IS NOT NULL)`, id, lab, client, bounty)
 	if err != nil {
 		return false, err
 	}

@@ -169,6 +169,18 @@ type Governor struct {
 	mu      sync.Mutex
 	hosts   map[string]*hostState
 	flights map[string]*flight
+	// also, when set, is a second governor every send must also acquire
+	// (the global governor, for a stricter per-task preset governor): a
+	// preset task counts against the global per-host caps as well as its
+	// own, so it can only tighten pacing, never add slots on top.
+	also *Governor
+	// presets caches the stricter per-task preset governors built against
+	// this governor as the global one (GovernorForTaskNoise), keyed by
+	// effective profile name. Owning the cache here means a governor
+	// replaced by SetProfile takes its preset governors with it: once its
+	// in-flight requests finish, the whole graph is collectable instead of
+	// being retained forever by a package-level cache.
+	presets sync.Map // string -> *Governor
 }
 
 type hostState struct {
@@ -238,12 +250,80 @@ func (g *Governor) host(key string) *hostState {
 	return h
 }
 
-// acquire waits for a host slot, a token of the host's bucket (or the end of
+// acquire takes this governor's slot and token, then also's when set, so a
+// send counts against both governors' per-host caps. This governor is taken
+// first: ordinary traffic takes only the global governor, so no wait cycle
+// exists, and a preset request waiting on the global cap holds only its own
+// (stricter) slot meanwhile. release frees both; it may be called twice.
+//
+// Waiting for also can outlast this governor's own backoff check: a 429/503
+// meanwhile may pause this governor's host for longer than also's (each
+// governor caps the pause at its own MaxDelay), so the preset pause is
+// revalidated once also's capacity is held. If it advanced, also's capacity
+// goes back and the request waits out the preset pause — holding only its
+// own slot, like acquireOwn waiting — before acquiring also again. The loop
+// ends only when both governors are unpaused at the same check; also's own
+// acquireOwn already revalidates its pause the same way.
+func (g *Governor) acquire(ctx context.Context, key string) (func(), error) {
+	releaseOwn, err := g.acquireOwn(ctx, key)
+	if err != nil {
+		return releaseOwn, err
+	}
+	if g.also == nil || g.also.off() {
+		g.recordSend(key)
+		return releaseOwn, nil
+	}
+	for {
+		// A pause already known before taking also's capacity is waited
+		// out first, so it does not consume a global token for nothing.
+		if wait := g.pauseWait(key); wait > 0 {
+			if err := sleep(ctx, wait); err != nil {
+				releaseOwn()
+				return nil, err
+			}
+			continue
+		}
+		releaseAlso, err := g.also.acquireOwn(ctx, key)
+		if err != nil {
+			releaseOwn()
+			return nil, err
+		}
+		wait := g.pauseWait(key)
+		if wait <= 0 {
+			// Both governors passed: only now is this a send. Capacity
+			// taken and given back during pause revalidation above (or
+			// a wait that ends in cancellation) never sent anything, so
+			// it must not inflate either host's RPM counter.
+			g.recordSend(key)
+			g.also.recordSend(key)
+			var once sync.Once
+			return func() { once.Do(func() { releaseAlso(); releaseOwn() }) }, nil
+		}
+		releaseAlso()
+		if err := sleep(ctx, wait); err != nil {
+			releaseOwn()
+			return nil, err
+		}
+	}
+}
+
+// pauseWait is how long key's host is still paused on g by a 429/503
+// backoff, or 0 when it is not paused. A pause recorded after acquireOwn
+// returned ends at notBefore, which is also past this request's shifted
+// turn (see acquire), so waiting it out preserves the pace.
+func (g *Governor) pauseWait(key string) time.Duration {
+	h := g.host(key)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return max(time.Until(h.notBefore), 0)
+}
+
+// acquireOwn waits for a host slot, a token of the host's bucket (or the end of
 // its backoff) plus the jitter, then a global slot, taken last so a waiting
 // host holds no global slot. If the host was paused meanwhile, it gives the
 // global slot back and waits again, on the same token, for its turn after the pause. release frees both; it
 // may be called twice.
-func (g *Governor) acquire(ctx context.Context, key string) (release func(), err error) {
+func (g *Governor) acquireOwn(ctx context.Context, key string) (release func(), err error) {
 	h := g.host(key)
 	select {
 	case h.slots <- struct{}{}:
@@ -282,7 +362,6 @@ func (g *Governor) acquire(ctx context.Context, key string) (release func(), err
 		g.mu.Unlock()
 		<-g.global
 	}
-	h.sent++
 	h.inflight++
 	h.peakInflight = max(h.peakInflight, h.inflight)
 	g.mu.Unlock()
@@ -290,6 +369,16 @@ func (g *Governor) acquire(ctx context.Context, key string) (release func(), err
 	return func() {
 		once.Do(func() { g.mu.Lock(); h.inflight--; g.mu.Unlock(); <-g.global; <-h.slots })
 	}, nil
+}
+
+// recordSend counts one request proceeding to RoundTrip against key's host.
+// It is separate from acquireOwn's capacity accounting: a slot taken and
+// released while revalidating a pause is not a send.
+func (g *Governor) recordSend(key string) {
+	h := g.host(key)
+	g.mu.Lock()
+	h.sent++
+	g.mu.Unlock()
 }
 
 // reserve takes a token from h and returns how long to wait for it, its turn
@@ -631,6 +720,18 @@ func (t *transport) send(req *http.Request) (*http.Response, error) {
 			d = t.g.p.MaxDelay
 		}
 		t.g.pause(t.g.host(host), min(d, t.g.p.MaxDelay))
+		if t.g.also != nil && !t.g.also.off() {
+			// The global governor pauses by its own profile's backoff,
+			// not the preset's: a quiet preset's longer first delay must
+			// not make unrelated calls sharing the global governor wait
+			// longer than an ordinary call's 429/503 would. Retry-After
+			// still applies, capped by the global MaxDelay as usual.
+			gd, gok := t.g.also.backoff(resp.Header, attempt)
+			if !gok {
+				gd = t.g.also.p.MaxDelay
+			}
+			t.g.also.pause(t.g.also.host(host), min(gd, t.g.also.p.MaxDelay))
+		}
 		idempotent := req.Method == http.MethodGet || req.Method == http.MethodHead || req.Method == http.MethodOptions
 		if !ok || !idempotent || (req.Body != nil && req.Body != http.NoBody) || attempt >= t.g.p.MaxRetries {
 			return resp, nil

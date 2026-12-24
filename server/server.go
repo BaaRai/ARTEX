@@ -36,6 +36,7 @@ import (
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/artex/report"
+	"github.com/Autumn-27/artex/scenario"
 	"github.com/Autumn-27/artex/server/perm"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/llm"
@@ -323,6 +324,11 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	})
 	// Global readiness (Ready()/llm_configured): a global active LLM provider is
 	// installed. Task-level runnability is separate (ReadyFor → the resolver above).
+	if m != nil {
+		// Scenario presets (#2085): agent prompts and WebFetch resolve a
+		// task's recorded preset noise profile through the manager.
+		agent.SetTaskNoiseResolver(m.taskNoiseProfile)
+	}
 	s.engine.SetReadiness(func() bool {
 		s.cfgMu.Lock()
 		defer s.cfgMu.Unlock()
@@ -1301,7 +1307,8 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "PUT /api/settings/ssrf-verification", perm.Authenticated, s.putSSRFVerification)
 	s.handle(mux, "GET /api/settings", perm.Authenticated, s.getSettings)
 	s.handle(mux, "PUT /api/settings", perm.Authenticated, s.putSettings)
-	s.handle(mux, "GET /api/settings/noise", perm.Authenticated, s.noiseStatus) // current noise profile + per-host counters (no reset)
+	s.handle(mux, "GET /api/settings/noise", perm.Authenticated, s.noiseStatus)       // current noise profile + per-host counters (no reset)
+	s.handle(mux, "GET /api/scenario-presets", perm.Authenticated, s.scenarioPresets) // built-in scenario presets with their exact bundle values (#2085)
 	// Vulnerability IM push. Channels are "multi-instance + per-instance filter rules" resources, so they get their own group of
 	// REST endpoints instead of being stuffed into the flat /api/settings key-value store.
 	s.handle(mux, "GET /api/notify/meta", perm.Authenticated, s.notifyMeta)
@@ -2274,11 +2281,11 @@ type createTaskReq struct {
 	CategoryID           *int64   `json:"category_id,omitempty"`
 	Description          string   `json:"description"`
 	Goal                 string   `json:"goal"`
-	LLMProfileID         *int64   `json:"llm_profile_id,omitempty"`  // the LLM profile to run this task on; omitted/null = use the active profile
-	LLMProfileIDs        []int64  `json:"llm_profile_ids,omitempty"` // ordered task-level profile chain; the first entry takes effect initially
-	SourceTaskIDs        []string `json:"source_task_ids,omitempty"` // direct, read-only inherited source tasks
-	CompanyIDs           []int64  `json:"company_ids,omitempty"`     // links the company scope and snapshots its current assets; does not copy assets or force intent generation
-	TimeoutSeconds       int      `json:"timeout_seconds"`
+	LLMProfileID         *int64   `json:"llm_profile_id,omitempty"`    // the LLM profile to run this task on; omitted/null = use the active profile
+	LLMProfileIDs        []int64  `json:"llm_profile_ids,omitempty"`   // ordered task-level profile chain; the first entry takes effect initially
+	SourceTaskIDs        []string `json:"source_task_ids,omitempty"`   // direct, read-only inherited source tasks
+	CompanyIDs           []int64  `json:"company_ids,omitempty"`       // links the company scope and snapshots its current assets; does not copy assets or force intent generation
+	TimeoutSeconds       *int     `json:"timeout_seconds,omitempty"`   // omitted = no limit (or the scenario preset's timeout); explicit 0 = no limit, overriding a preset
 	LLMRotate            *bool    `json:"llm_rotate"`                  // distribute worker intents across the ordered profiles
 	PlanHeartbeatSeconds int      `json:"plan_heartbeat_seconds"`      // planner heartbeat interval (seconds); 0/omitted = default 600 (10min); floor = default = 600, lower values are raised to 600
 	PlanQuietMode        *bool    `json:"plan_quiet_mode,omitempty"`   // planner quiet-mode switch (#86); omitted = default on; false = edge rounds always plan
@@ -2294,6 +2301,15 @@ type createTaskReq struct {
 	// Credentials: test accounts declared at creation (#3). An empty password means
 	// "agent generates": the agent registers that account and records it back.
 	Credentials []taskCredentialReq `json:"credentials,omitempty"`
+	// ScenarioPreset selects a built-in scenario preset (#2085): "lab",
+	// "client" or "bug_bounty" (GET /api/scenario-presets lists the exact
+	// bundle each sets). Omitted/empty = no preset, behavior unchanged. A
+	// preset only bundles noise profile, Turbo and timeout/budget caps; it
+	// never changes scope, target_gate or egress policy. Explicit turbo /
+	// timeout_seconds fields (0 = cleared to no limit) and ScenarioOverrides win over the
+	// bundle and mark the preset customized when they deviate.
+	ScenarioPreset    string              `json:"scenario_preset,omitempty"`
+	ScenarioOverrides *scenario.Overrides `json:"scenario_overrides,omitempty"`
 }
 
 type taskCredentialReq struct {
@@ -2323,8 +2339,12 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	if req.TimeoutSeconds < 0 {
-		req.TimeoutSeconds = 0
+	// Scenario preset (#2085): resolve the bundle before anything is
+	// created. Without a preset this returns the request's own values.
+	turbo, timeoutSeconds, scenarioOpts, err := resolveCreateScenario(req)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
 	}
 	if len(req.SourceTaskIDs) > db.MaxTaskSourceCount {
 		writeErr(w, 400, fmt.Sprintf("at most %d source tasks may be selected", db.MaxTaskSourceCount))
@@ -2386,10 +2406,10 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 			t.Description = rewritten
 		}
 	}
-	t, err := s.m.createTaskWithContext(ctx, req.Description, req.Goal, db.TaskCreateOptions{
+	createOpts := db.TaskCreateOptions{
 		Name: strings.TrimSpace(req.Name), CategoryID: req.CategoryID,
 		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, LLMProfileIDs: req.LLMProfileIDs,
-		TimeoutSeconds: req.TimeoutSeconds, PlanHeartbeatSeconds: req.PlanHeartbeatSeconds, PlanQuietMode: req.PlanQuietMode,
+		TimeoutSeconds: timeoutSeconds, PlanHeartbeatSeconds: req.PlanHeartbeatSeconds, PlanQuietMode: req.PlanQuietMode,
 		CoverageEnabled:     req.CoverageEnabled,
 		TaskMode:            req.TaskMode,
 		CoverageProfile:     req.CoverageProfile,
@@ -2398,9 +2418,11 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		Credentials:         credentials,
 		LLMRotate:           req.LLMRotate,
 		TargetGate:          req.TargetGate,
-		Turbo:               req.Turbo == nil || *req.Turbo,
+		Turbo:               turbo,
 		TurboChangedBy:      s.approver(r), TurboClientIP: clientIP(r, s.trustedProxies),
-	}, finalizeTask)
+	}
+	scenarioOpts.applyTo(&createOpts)
+	t, err := s.m.createTaskWithContext(ctx, req.Description, req.Goal, createOpts, finalizeTask)
 	if err != nil {
 		if errors.Is(err, db.ErrTaskCategoryInvalid) || errors.Is(err, db.ErrTaskCategoryNotFound) {
 			writeErr(w, 400, "task category not found or invalid")
@@ -2410,7 +2432,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, "linked company not found or invalid")
 			return
 		}
-		if errors.Is(err, db.ErrTaskCredentialInvalid) || errors.Is(err, db.ErrTaskModeInvalid) || errors.Is(err, db.ErrCoverageProfileInvalid) {
+		if errors.Is(err, db.ErrTaskCredentialInvalid) || errors.Is(err, db.ErrTaskModeInvalid) || errors.Is(err, db.ErrCoverageProfileInvalid) || errors.Is(err, db.ErrScenarioPresetInvalid) {
 			writeErr(w, 400, err.Error())
 			return
 		}

@@ -11,6 +11,7 @@ import type {
   Company,
   CoverageProfile,
   LLMProfile,
+  ScenarioPreset,
   TaskCredentialInput,
   TaskMode,
 } from "@/lib/types";
@@ -63,13 +64,36 @@ export type CreateTaskForm = {
   targetGateMode: "auto" | "on" | "off";
   /** Turbo mode: approvals of this task are accepted automatically; on by default. */
   turbo: boolean;
+  /**
+   * Scenario preset (#2085): "lab" | "client" | "bug_bounty", or "" for none.
+   * Selecting one fills turbo/timeoutMin from its bundle (visible and still
+   * editable; edits mark the preset customized on the backend).
+   */
+  scenarioPreset: string;
   /** Test accounts declared at creation (#3); an empty password = the agent registers that account and records it. */
   credentials: TaskCredentialInput[];
 };
 
+/**
+ * Whether the form's editable Turbo/timeout deviate from the selected
+ * preset's bundle, i.e. the created task will show the preset as customized.
+ * The timeout compares in seconds, the way the form submits it: clearing it
+ * (empty/0 = no limit) deviates from a preset that sets one.
+ */
+export function scenarioPresetCustomized(
+  preset: ScenarioPreset | undefined,
+  form: Pick<CreateTaskForm, "turbo" | "timeoutMin">,
+): boolean {
+  if (!preset) return false;
+  const timeoutSec = Math.max(0, Math.floor(Number(form.timeoutMin) || 0)) * 60;
+  return form.turbo !== preset.bundle.turbo || timeoutSec !== preset.bundle.timeout_seconds;
+}
+
 export type CreateTaskOptions = {
   profiles: LLMProfile[];
   companies: Company[];
+  /** Built-in scenario presets with their exact bundle values, from the backend. */
+  presets: ScenarioPreset[];
 };
 
 /** File upload (method 1): files are staged under drafts/<draftId>/uploads/ before the task is created. */
@@ -99,6 +123,7 @@ export type CreateTaskSheetAction =
   | { type: "credentialRemoved"; index: number }
   | { type: "profilesLoaded"; profiles: LLMProfile[] }
   | { type: "companiesLoaded"; companies: Company[] }
+  | { type: "presetsLoaded"; presets: ScenarioPreset[] }
   | { type: "filesUploaded"; manifestLines: string[] }
   | { type: "taskCreated" };
 
@@ -121,13 +146,14 @@ export const initialCreateTaskForm: CreateTaskForm = {
   interceptRules: [],
   targetGateMode: "auto",
   turbo: true,
+  scenarioPreset: "",
   credentials: [],
 };
 
 export const initialCreateTaskSheetState: CreateTaskSheetState = {
   open: false,
   form: initialCreateTaskForm,
-  options: { profiles: [], companies: [] },
+  options: { profiles: [], companies: [], presets: [] },
   upload: { count: 0 },
   requests: createRequests(["upload", "create"]),
 };
@@ -148,6 +174,16 @@ export function createTaskSheetReducer(
       return { ...state, open: action.open };
     case "formFieldChanged": {
       const next = { ...state.form, ...action.patch };
+      if (action.patch.scenarioPreset !== undefined) {
+        // Applying a preset shows its values in the form itself: turbo and
+        // timeout take the bundle values and stay editable afterwards.
+        const preset = state.options.presets.find((p) => p.name === action.patch.scenarioPreset);
+        if (preset) {
+          next.turbo = preset.bundle.turbo;
+          next.timeoutMin =
+            preset.bundle.timeout_seconds > 0 ? String(Math.round(preset.bundle.timeout_seconds / 60)) : "";
+        }
+      }
       if (action.patch.taskMode === "coverage") {
         next.coverageEnabled = true;
       } else if (action.patch.coverageEnabled === false) {
@@ -174,6 +210,8 @@ export function createTaskSheetReducer(
       return { ...state, options: { ...state.options, profiles: action.profiles } };
     case "companiesLoaded":
       return { ...state, options: { ...state.options, companies: action.companies } };
+    case "presetsLoaded":
+      return { ...state, options: { ...state.options, presets: action.presets } };
     case "filesUploaded":
       return {
         ...withForm(state, { description: appendUploads(state.form.description, action.manifestLines) }),

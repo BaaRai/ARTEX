@@ -3073,5 +3073,9 @@
   "Reapply": "重新套用",
   "{label} is no longer the active entry, so nothing was changed. Activate it if you want to switch to it.": "{label} 已不再是生效中的條目，因此未做任何更改。如需切換到它，請將它設為生效。",
   "That is the placeholder for a hidden saved value, not a proxy address.": "這是隱藏的已儲存值的預留位置，不是代理位址。",
-  "A proxy is saved (hidden). Type a new address to replace it, or Clear for a direct connection.": "已儲存一個代理（已隱藏）。輸入新位址可取代它，或點選清除改為直連。"
+  "A proxy is saved (hidden). Type a new address to replace it, or Clear for a direct connection.": "已儲存一個代理（已隱藏）。輸入新位址可取代它，或點選清除改為直連。",
+  "Scenario preset": "場景預設",
+  "Noise: {noise} · Turbo: {turbo} · Timeout: {timeout} · Budget: {tokens} tokens / {turns} turns (per worker: {intentTokens} / {intentTurns})": "噪聲：{noise} · Turbo：{turbo} · 逾時：{timeout} · 預算：{tokens} tokens / {turns} 輪（每個 worker：{intentTokens} / {intentTurns}）",
+  "A preset bundles the noise profile, Turbo approvals, timeout and budget caps for the engagement context. It never changes scope, the target gate or egress policy. Editing Turbo or the timeout afterwards marks the preset customized.": "預設依任務場景組合噪聲設定、Turbo 核准、逾時和預算上限。它從不改變範圍、目標門或出口政策。之後編輯 Turbo 或逾時會將預設標記為已自訂。",
+  "no limit": "無限制"
 }

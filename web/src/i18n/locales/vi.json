@@ -3073,5 +3073,9 @@
   "Reapply": "Áp dụng lại",
   "{label} is no longer the active entry, so nothing was changed. Activate it if you want to switch to it.": "{label} không còn là mục đang hoạt động nên không có gì thay đổi. Hãy kích hoạt nó nếu bạn muốn chuyển sang nó.",
   "That is the placeholder for a hidden saved value, not a proxy address.": "Đó là giá trị giữ chỗ của một giá trị đã lưu bị ẩn, không phải địa chỉ proxy.",
-  "A proxy is saved (hidden). Type a new address to replace it, or Clear for a direct connection.": "Đã lưu một proxy (ẩn). Nhập địa chỉ mới để thay thế, hoặc Xóa để kết nối trực tiếp."
+  "A proxy is saved (hidden). Type a new address to replace it, or Clear for a direct connection.": "Đã lưu một proxy (ẩn). Nhập địa chỉ mới để thay thế, hoặc Xóa để kết nối trực tiếp.",
+  "Scenario preset": "Cài đặt sẵn kịch bản",
+  "Noise: {noise} · Turbo: {turbo} · Timeout: {timeout} · Budget: {tokens} tokens / {turns} turns (per worker: {intentTokens} / {intentTurns})": "Nhiễu: {noise} · Turbo: {turbo} · Thời gian chờ: {timeout} · Ngân sách: {tokens} token / {turns} lượt (mỗi worker: {intentTokens} / {intentTurns})",
+  "A preset bundles the noise profile, Turbo approvals, timeout and budget caps for the engagement context. It never changes scope, the target gate or egress policy. Editing Turbo or the timeout afterwards marks the preset customized.": "Cài đặt sẵn kết hợp hồ sơ nhiễu, phê duyệt Turbo, thời gian chờ và giới hạn ngân sách theo ngữ cảnh nhiệm vụ. Nó không bao giờ thay đổi phạm vi, cổng mục tiêu hay chính sách egress. Chỉnh sửa Turbo hoặc thời gian chờ sau đó sẽ đánh dấu cài đặt sẵn là đã tùy chỉnh.",
+  "no limit": "không giới hạn"
 }

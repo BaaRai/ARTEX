@@ -5,6 +5,26 @@ export type TaskStatus = "created" | "queued" | "running" | "paused" | "done" | 
 export type EngineMode = "exploring" | "paused" | "stalled" | "idle";
 export type TaskMode = "goal" | "coverage";
 export type CoverageProfile = "web_api" | "auth_access" | "recon_surface" | "android_apk";
+// Scenario presets (#2085): named bundles of existing knobs chosen at task
+// creation. "" (absent) = no preset, behavior unchanged.
+export type ScenarioPresetName = "lab" | "client" | "bug_bounty";
+export interface ScenarioBundle {
+  noise_profile: string; // off|quiet|balanced|aggressive
+  turbo: boolean; // approvals auto-accepted when true
+  timeout_seconds: number; // 0 = no time limit
+  budget_task_tokens: number; // 0 = uncapped
+  budget_task_turns: number;
+  budget_task_cost_micros: number;
+  budget_intent_tokens: number;
+  budget_intent_turns: number;
+  budget_intent_cost_micros: number;
+}
+export interface ScenarioPreset {
+  name: ScenarioPresetName;
+  label: string;
+  description: string;
+  bundle: ScenarioBundle;
+}
 
 export interface Task {
   id: string;
@@ -48,6 +68,10 @@ export interface Task {
   planning?: TaskPlanning; // planner recovery state; task detail only, absent without a planner_progress row
   target_gate?: boolean; // target approval gate (opt-in; defaults on for scoped tasks); off = no network-target approval and no target rule enforcement
   turbo?: boolean; // Turbo mode (on by default): the platform accepts this task's approvals automatically; block rules and network controls still apply
+  scenario_preset?: ScenarioPresetName | string; // scenario preset chosen at creation (#2085); absent = none
+  scenario_preset_label?: string; // display label, with "(customized)" when the bundle deviates
+  scenario_preset_customized?: boolean;
+  scenario_preset_bundle?: ScenarioBundle; // final recorded bundle values (audit)
 }
 
 // TaskPlanning is the planner_progress row of GET /tasks/{id}.

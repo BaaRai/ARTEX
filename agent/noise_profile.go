@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Autumn-27/artex/egress"
@@ -19,6 +20,50 @@ const noiseProfileHeader = "[Noise profile: "
 // profile is off. It is read at each prompt build, so a changed setting shows in
 // the next prompt. The text is code-owned and carries no target data.
 func noiseProfileBlock() string { return renderNoiseProfile(egress.CurrentProfile()) }
+
+// taskNoiseResolverFn resolves a task's recorded scenario-preset noise
+// profile (#2085); "" means the task has no preset. The server registers it
+// once at startup; without it every prompt keeps the global block exactly.
+type taskNoiseResolverFn func(taskID int64) string
+
+var taskNoiseResolver atomic.Value // taskNoiseResolverFn
+
+// SetTaskNoiseResolver registers the scenario-preset noise lookup used by
+// planner/worker prompts and the WebFetch governor. Passing nil clears it.
+func SetTaskNoiseResolver(fn func(taskID int64) string) {
+	if fn == nil {
+		taskNoiseResolver.Store(taskNoiseResolverFn(nil))
+		return
+	}
+	taskNoiseResolver.Store(taskNoiseResolverFn(fn))
+}
+
+// TaskNoiseProfile returns the recorded preset noise profile of a task, or
+// "" when no resolver is registered or the task has no preset.
+func TaskNoiseProfile(taskID int64) string {
+	if taskID <= 0 {
+		return ""
+	}
+	fn, _ := taskNoiseResolver.Load().(taskNoiseResolverFn)
+	if fn == nil {
+		return ""
+	}
+	return fn(taskID)
+}
+
+// noiseProfileBlockForTask renders the noise block for one task: the
+// stricter of the global profile and the task's recorded preset profile
+// (egress.EffectiveProfileForTask), so a Client/Bug bounty task gets the
+// quiet scanner guidance even when the global setting is off, and a Lab
+// task never gets looser guidance than the operator's global setting. A
+// task without a preset renders the global block byte for byte.
+func noiseProfileBlockForTask(taskID int64) string {
+	name := TaskNoiseProfile(taskID)
+	if name == "" {
+		return noiseProfileBlock()
+	}
+	return renderNoiseProfile(egress.EffectiveProfileForTask(name))
+}
 
 // renderNoiseProfile renders the block for one profile. It is pure: tests cover
 // every profile without touching the environment.

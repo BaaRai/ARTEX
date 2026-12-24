@@ -883,7 +883,16 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 			}()
 		}
 	}
-	client.Transport = egress.Current().Transport(key, base)
+	// Scenario preset (#2085): a task whose recorded bundle paces stricter
+	// than the global noise profile uses that governor; every other call
+	// keeps the global governor exactly.
+	governor := egress.Current()
+	if s.m != nil {
+		if name := s.m.taskNoiseProfile(agent.RunInfoFrom(ctx).TaskID); name != "" {
+			governor = egress.GovernorForTaskNoise(name)
+		}
+	}
+	client.Transport = governor.Transport(key, base)
 	resp, err := client.Do(req)
 	if err != nil {
 		return actool.Errorf("request failed: " + err.Error()), nil

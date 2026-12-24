@@ -23,6 +23,8 @@ import type {
   FindingTrafficBinding,
   IntentAsset,
   NotificationFilter,
+  ScenarioBundle,
+  ScenarioPreset,
   ScopeRow,
   Task,
   TaskArchive,
@@ -45,6 +47,82 @@ const mockInterceptHistory = structuredClone(D.interceptHistory);
 const mockInterceptPending = structuredClone(D.interceptPending);
 const mockInterceptDetails = structuredClone(D.interceptDetails);
 const mockTasks = structuredClone(D.tasks);
+
+// Scenario presets (#2085), mirroring the backend built-ins in
+// scenario/scenario.go; keep values in sync.
+const mockScenarioPresets: ScenarioPreset[] = (() => {
+  const bundle = (
+    noise_profile: string,
+    turbo: boolean,
+    timeout_seconds: number,
+    tt: number,
+    tturns: number,
+    it: number,
+    iturns: number,
+  ): ScenarioBundle => ({
+    noise_profile,
+    turbo,
+    timeout_seconds,
+    budget_task_tokens: tt,
+    budget_task_turns: tturns,
+    budget_task_cost_micros: 0,
+    budget_intent_tokens: it,
+    budget_intent_turns: iturns,
+    budget_intent_cost_micros: 0,
+  });
+  return [
+    { name: "lab", label: "Lab", description: "", bundle: bundle("aggressive", true, 0, 5000000, 500, 500000, 50) },
+    {
+      name: "client",
+      label: "Client engagement",
+      description: "",
+      bundle: bundle("quiet", false, 14400, 1000000, 200, 200000, 30),
+    },
+    {
+      name: "bug_bounty",
+      label: "Bug bounty",
+      description: "",
+      bundle: bundle("quiet", false, 7200, 500000, 100, 100000, 20),
+    },
+  ];
+})();
+
+// mockScenarioFields resolves a create-task body's preset the way the server
+// does: explicit turbo/timeout_seconds (0 = cleared to no limit) and
+// scenario_overrides win over the bundle, and any deviation marks the preset
+// customized. Returns the display metadata the real task DTO carries.
+function mockScenarioFields(b: Record<string, unknown>): Partial<Task> {
+  const name = typeof b.scenario_preset === "string" ? b.scenario_preset.trim().toLowerCase() : "";
+  const preset = mockScenarioPresets.find((item) => item.name === name);
+  if (!preset) return {};
+  const overrides = (b.scenario_overrides ?? {}) as Record<string, unknown>;
+  const bundle: ScenarioBundle = { ...preset.bundle };
+  if (typeof b.turbo === "boolean") bundle.turbo = b.turbo;
+  if (typeof b.timeout_seconds === "number") bundle.timeout_seconds = Math.max(0, b.timeout_seconds);
+  if (typeof overrides.turbo === "boolean") bundle.turbo = overrides.turbo;
+  if (typeof overrides.timeout_seconds === "number") bundle.timeout_seconds = Math.max(0, overrides.timeout_seconds);
+  return {
+    scenario_preset: preset.name,
+    scenario_preset_bundle: bundle,
+    ...mockScenarioLabel(preset, bundle),
+  };
+}
+
+function mockScenarioLabel(preset: ScenarioPreset, bundle: ScenarioBundle) {
+  const customized = JSON.stringify(bundle) !== JSON.stringify(preset.bundle);
+  return {
+    scenario_preset_customized: customized,
+    scenario_preset_label: customized ? `${preset.label} (customized)` : preset.label,
+  };
+}
+
+// Keep a mock task's preset metadata in sync when a knob (Turbo) is edited.
+function mockSyncScenarioKnob(task: Task) {
+  const preset = mockScenarioPresets.find((item) => item.name === task.scenario_preset);
+  if (!preset || !task.scenario_preset_bundle) return;
+  task.scenario_preset_bundle = { ...task.scenario_preset_bundle, turbo: task.turbo === true };
+  Object.assign(task, mockScenarioLabel(preset, task.scenario_preset_bundle));
+}
 
 export function getMockTargetGatePosture(
   tasks: readonly (Pick<Task, "status" | "target_gate" | "turbo"> & { target_gate_opt_out?: boolean })[],
@@ -1226,6 +1304,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     if (categoryID !== undefined && !category) throw new Error("task category not found");
     const requestedTargetGate = typeof b.target_gate === "boolean" ? b.target_gate : undefined;
     const hasScope = companyIDs.length > 0 || (Array.isArray(b.intercept_rules) && b.intercept_rules.length > 0);
+    const scenarioFields = mockScenarioFields(b);
     const created: Task & { target_gate_opt_out?: boolean } = {
       id,
       name: String(b.name ?? ""),
@@ -1236,7 +1315,8 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       status: "created",
       target_gate: requestedTargetGate ?? hasScope,
       target_gate_opt_out: requestedTargetGate === false,
-      turbo: b.turbo !== false,
+      turbo: scenarioFields.scenario_preset_bundle?.turbo ?? b.turbo !== false,
+      ...scenarioFields,
       created_at: now.toISOString(),
       created_unix: Math.floor(now.getTime() / 1000),
       paused: false,
@@ -1348,6 +1428,9 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     task.category_name = category?.name;
     return task;
   }
+  if (path === "/scenario-presets" && m === "GET") {
+    return { presets: structuredClone(mockScenarioPresets) };
+  }
   if (path === "/task-templates" && m === "GET") return { templates: mockTaskTemplates };
   if (path === "/task-templates" && m === "POST") {
     const now = new Date().toISOString();
@@ -1412,7 +1495,10 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       task.target_gate = b.target_gate;
       task.target_gate_opt_out = !b.target_gate;
     }
-    if (typeof b.turbo === "boolean") task.turbo = b.turbo;
+    if (typeof b.turbo === "boolean") {
+      task.turbo = b.turbo;
+      mockSyncScenarioKnob(task);
+    }
     if (typeof b.pinned === "boolean") {
       task.pinned = b.pinned;
       task.pinned_at = b.pinned ? (task.pinned_at ?? new Date().toISOString()) : null;

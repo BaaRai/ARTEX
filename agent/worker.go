@@ -552,12 +552,18 @@ func workerSearchNotice(body string, tools []actool.CoreTool) string {
 //
 // Custom DB prompts that reference {{.Now}} remain volatile inside staticPart.
 func workerSystemParts(proxyAddr, caCert, dataDir, runDir string) (staticPart, dynamicHead string) {
+	return workerSystemPartsForTask(proxyAddr, caCert, dataDir, runDir, 0)
+}
+
+// workerSystemPartsForTask is workerSystemParts with the noise block of one
+// task's scenario preset (#2085); taskID 0 keeps the global block.
+func workerSystemPartsForTask(proxyAddr, caCert, dataDir, runDir string, taskID int64) (staticPart, dynamicHead string) {
 	body := renderSystem("worker", workerDefaultTmpl, WorkerVars{ProxyAddr: proxyAddr, DataDir: dataDir, Now: nowStr()})
 	// caCert is present only when the recording MITM is on, which is exactly when
 	// the traffic_* tools are registered — so it gates the traffic-tool note.
 	// Optional finding guidance is added for every role after tool resolution.
 	staticPart = body + untrustedContentTail(body) + workerGrantsRule + workerTrafficBlock(caCert != "") + workerDebriefBlock()
-	dynamicHead = workerArtifactSpec(runDir) + noiseProfileBlock()
+	dynamicHead = workerArtifactSpec(runDir) + noiseProfileBlockForTask(taskID)
 	return staticPart, dynamicHead
 }
 
@@ -834,7 +840,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 			overview += brief
 		}
 	}
-	staticPart, dynamicTail := workerSystemParts(w.proxyAddr, w.proxyCACert, w.workDir, runDir)
+	staticPart, dynamicTail := workerSystemPartsForTask(w.proxyAddr, w.proxyCACert, w.workDir, runDir, taskID)
 	staticPart += workerSearchNotice(staticPart, tools)
 	dynamicTail += toolAvailabilityBlock(ctx)
 	dynamicTail += frameLessonsBlock(w.lessonsBlock)
