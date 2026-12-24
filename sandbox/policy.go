@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/internal/managementnet"
 	"golang.org/x/net/idna"
@@ -270,15 +271,23 @@ func NewEgressPolicy(taskID string, domains, cidrs []string, logger *EgressLogge
 		if d == "" {
 			continue
 		}
-		if exact {
-			if p.exactSet == nil {
-				p.exactSet = map[string]struct{}{}
-			}
-			p.exactSet[d] = struct{}{}
-			continue
+		// A Unicode entry is kept as written and also in its ASCII spelling,
+		// the one clients send.
+		spellings := []string{d}
+		if ascii := ScopeDomainASCII(d); ascii != d {
+			spellings = append(spellings, ascii)
 		}
-		p.Domains = append(p.Domains, d)
-		p.domainSet[d] = struct{}{}
+		for _, d := range spellings {
+			if exact {
+				if p.exactSet == nil {
+					p.exactSet = map[string]struct{}{}
+				}
+				p.exactSet[d] = struct{}{}
+				continue
+			}
+			p.Domains = append(p.Domains, d)
+			p.domainSet[d] = struct{}{}
+		}
 	}
 	p.domainSetLen = len(p.Domains)
 	if len(cidrs) > 0 {
@@ -457,10 +466,35 @@ func canonicalDenyDomain(pattern, kind string) string {
 	if d == "" {
 		return ""
 	}
+	return idnaASCII(d)
+}
+
+// idnaASCII maps a lower-cased name to IDNA ASCII. A name IDNA cannot map is
+// returned as written. Allow entries and block rules share this profile.
+func idnaASCII(d string) string {
 	if ascii, err := idna.Lookup.ToASCII(d); err == nil && ascii != "" {
 		return strings.TrimSuffix(strings.ToLower(ascii), ".")
 	}
 	return d
+}
+
+// ScopeDomainASCII returns the spelling under which a lower-cased scope or host
+// name is also matched: its IDNA ASCII form. The name is returned unchanged if
+// it is already ASCII, if IDNA cannot map it, or if the result is not a host
+// name (empty, an empty label, an IP literal), so the mapping never adds a
+// grant for something other than the same name.
+func ScopeDomainASCII(d string) string {
+	if strings.IndexFunc(d, func(r rune) bool { return r >= utf8.RuneSelf }) < 0 {
+		return d
+	}
+	ascii := idnaASCII(d)
+	if ascii == "" || strings.HasPrefix(ascii, ".") || strings.Contains(ascii, "..") {
+		return d
+	}
+	if _, err := netip.ParseAddr(ascii); err == nil {
+		return d
+	}
+	return ascii
 }
 
 // deniedDomain returns the first block rule matching a host name.
@@ -530,6 +564,16 @@ func (p *EgressPolicy) domainAllowed(host string) bool {
 	if h == "" {
 		return false
 	}
+	if p.scopeCovers(h) {
+		return true
+	}
+	// An ASCII host is returned unchanged, without allocating.
+	ascii := ScopeDomainASCII(h)
+	return ascii != h && p.scopeCovers(ascii)
+}
+
+// scopeCovers matches one spelling of a normalized host against the allowlists.
+func (p *EgressPolicy) scopeCovers(h string) bool {
 	if _, ok := p.exactSet[h]; ok {
 		return true
 	}
@@ -743,7 +787,18 @@ const (
 	EgressDecisionCaptureError = "capture_error"
 )
 
+// resolve looks up the spelling DNS knows: Go's resolver does not map Unicode
+// names. The final dot of an absolute name stays, so that it does not go through
+// the search domains. That dot is looked for after the IDNA mapping too, which
+// reads the Unicode full stops as dots and drops invisible characters.
 func (p *EgressPolicy) resolve(ctx context.Context, host string) ([]netip.Addr, error) {
+	host = toLowerFast(host)
+	mapped, _ := idna.Lookup.ToASCII(host)
+	rooted := strings.HasSuffix(host, ".") || strings.HasSuffix(mapped, ".")
+	host = ScopeDomainASCII(host)
+	if rooted && !strings.HasSuffix(host, ".") {
+		host += "."
+	}
 	if p.Resolver != nil {
 		return p.Resolver(ctx, host)
 	}

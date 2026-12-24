@@ -165,6 +165,7 @@ VALUES(?,?,?,?,?,?,?)`,
 	}
 	if storedTaskID != "" {
 		if rq, rs, ok := wireObserverViews(u, method, reqHead, reqView, respHead, status, respView); ok {
+			t.observeHints(id, storedTaskID, "", rq, rs)
 			t.observeForIntent(id, storedTaskID, w.IntentID, rq, rs, nil, w.DurationMS, causalGen)
 		}
 	}
