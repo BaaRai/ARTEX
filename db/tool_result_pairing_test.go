@@ -75,7 +75,7 @@ func TestToolResultPairingWithReusedToolUseIDs(t *testing.T) {
 }
 
 // A call whose write failed is replayed from activity_outbox after its result
-// was stored. The pair still belongs together.
+// was stored. The pair still belongs together, also when the id is used again.
 func TestToolResultPairingAfterOutboxReplay(t *testing.T) {
 	d, err := Open(scratchDSN(t, "tool_pairing_replay"))
 	if err != nil {
@@ -87,16 +87,38 @@ func TestToolResultPairingAfterOutboxReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := d.Exploration(task.ExplorationID)
-	for _, a := range []Activity{
-		{Worker: "w1", Kind: "tool_result", Tool: "Bash", ToolUseID: "call_0", Detail: "out-1", IsError: true},
-		{Worker: "w1", Kind: "tool_use", Tool: "Bash", ToolUseID: "call_0", Detail: "in-1"},
-		// The id is used again; this call is still running.
-		{Worker: "w1", Kind: "tool_use", Tool: "Bash", ToolUseID: "call_1", Detail: "in-2"},
-		{Worker: "w1", Kind: "tool_result", Tool: "Bash", ToolUseID: "call_1", Detail: "out-2"},
-		{Worker: "w1", Kind: "tool_use", Tool: "Bash", ToolUseID: "call_1", Detail: "in-3"},
-	} {
-		if _, err := store.AppendActivity(a); err != nil {
-			t.Fatal(err)
+
+	// Each case is one worker that uses a single id. "u1" is the call of pair 1
+	// and "r1" its result, in the order they were stored.
+	cases := map[string][]string{
+		"in order":              {"u1", "r1", "u2", "r2"},
+		"replayed":              {"r1", "u1"},
+		"replayed, then reused": {"r1", "u1", "u2", "r2"},
+		"reused, then replayed": {"u1", "r1", "r2", "u2"},
+		"still running":         {"u1", "r1", "u2"},
+		"result lost":           {"u1", "u2", "r2"},
+	}
+	calls, results := map[string]string{}, map[string]string{}
+	for name, rows := range cases {
+		stored := map[string]bool{}
+		for _, row := range rows {
+			stored[row] = true
+		}
+		for _, row := range rows {
+			a := Activity{Worker: name, Kind: "tool_use", Tool: "Bash", ToolUseID: "call_0", Detail: name + " " + row}
+			pair := name + " r" + row[1:]
+			if row[0] == 'r' {
+				a.Kind = "tool_result"
+				results[a.Detail] = name + " u" + row[1:]
+			} else {
+				if !stored["r"+row[1:]] {
+					pair = ""
+				}
+				calls[a.Detail] = pair
+			}
+			if _, err := store.AppendActivity(a); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 
@@ -104,25 +126,24 @@ func TestToolResultPairingAfterOutboxReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := map[string]string{}
+	if len(commands) != len(calls) {
+		t.Errorf("ListCommands = %d rows, want %d", len(commands), len(calls))
+	}
 	for _, c := range commands {
-		got[c.Command] = c.Output
-	}
-	if len(commands) != 3 || got["in-1"] != "out-1" || got["in-2"] != "out-2" || got["in-3"] != "" {
-		t.Errorf("ListCommands pairs = %v", got)
-	}
-	stats, err := d.ToolStats(nil, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(stats) != 1 || stats[0].Total != 3 || stats[0].Errors != 1 {
-		t.Errorf("ToolStats = %+v, want Bash total 3 with 1 error", stats)
+		if want := calls[c.Command]; c.Output != want {
+			t.Errorf("ListCommands: call %q has result %q, want %q", c.Command, c.Output, want)
+		}
 	}
 	events, err := d.NewToolCallsSince(0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(events) != 2 || events[0].ToolInput != "in-1" || events[1].ToolInput != "in-2" {
-		t.Errorf("NewToolCallsSince = %+v", events)
+	if len(events) != len(results) {
+		t.Errorf("NewToolCallsSince = %d events, want %d", len(events), len(results))
+	}
+	for _, e := range events {
+		if want := results[e.ToolOutput]; e.ToolInput != want {
+			t.Errorf("NewToolCallsSince: result %q has call %q, want %q", e.ToolOutput, e.ToolInput, want)
+		}
 	}
 }

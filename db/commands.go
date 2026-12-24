@@ -19,22 +19,38 @@ type CommandRecord struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-// ToolResultJoin pairs a tool_use row (u) with its own result (r). Tool call ids
-// come from the model provider and can repeat (some restart at call_0 in every
-// conversation), so the id alone is not enough: the result is the first one the
-// same worker of the same exploration recorded after the call. A call replayed
-// from activity_outbox can be stored after its result, so without a later
-// result an earlier one counts when no call was stored before it.
-const ToolResultJoin = `JOIN LATERAL (
- SELECT res.detail, res.summary, res.is_error FROM activity res
- WHERE res.exploration_id = u.exploration_id AND res.tool_use_id = u.tool_use_id AND res.kind = 'tool_result'
-   AND res.worker IS NOT DISTINCT FROM u.worker
-   AND (res.id > u.id OR NOT EXISTS (
-     SELECT 1 FROM activity prev
-     WHERE prev.exploration_id = res.exploration_id AND prev.tool_use_id = res.tool_use_id AND prev.kind = 'tool_use'
-       AND prev.worker IS NOT DISTINCT FROM res.worker AND prev.id < res.id))
- ORDER BY (res.id > u.id) DESC, res.id LIMIT 1
-) r ON true`
+// ToolResultJoin pairs a tool_use row (u) with its own result (r), and
+// toolUseJoin a tool_result row (r) with its own call (u). Tool call ids come
+// from the model provider and can repeat (some restart at call_0 in every
+// conversation), so the id alone is not enough: the pair is also next to each
+// other among the rows with that id of one worker in one exploration.
+//
+// The call normally comes first. One replayed from activity_outbox can be
+// stored after its result, so the row on the other side counts too, unless that
+// row already has its partner in normal order.
+var (
+	ToolResultJoin = toolPairJoin("u", "r", "tool_result", "tool_use", "> %s ORDER BY id", "< %s ORDER BY id DESC")
+	toolUseJoin    = toolPairJoin("r", "u", "tool_use", "tool_result", "< %s ORDER BY id DESC", "> %s ORDER BY id")
+)
+
+func toolPairJoin(from, to, toKind, fromKind, normal, replayed string) string {
+	near := func(cols, side, id string) string {
+		return `(SELECT ` + cols + ` FROM activity
+   WHERE exploration_id = ` + from + `.exploration_id AND tool_use_id = ` + from + `.tool_use_id
+     AND worker IS NOT DISTINCT FROM ` + from + `.worker AND kind IN ('tool_use','tool_result')
+     AND id ` + fmt.Sprintf(side, id) + ` LIMIT 1)`
+	}
+	return `JOIN LATERAL (
+ SELECT * FROM (
+  ` + near("1 AS side, id, kind, detail, summary, is_error", normal, from+".id") + `
+  UNION ALL
+  ` + near("2 AS side, id, kind, detail, summary, is_error", replayed, from+".id") + `
+ ) p
+ WHERE p.kind = '` + toKind + `'
+   AND (p.side = 1 OR ` + near("kind", replayed, "p.id") + ` IS DISTINCT FROM '` + fromKind + `')
+ ORDER BY p.side LIMIT 1
+) ` + to + ` ON true`
+}
 
 // commandFilter builds the WHERE clause shared by the tool-execution list and
 // its per-tool tally, so the summary always describes exactly the rows the table
