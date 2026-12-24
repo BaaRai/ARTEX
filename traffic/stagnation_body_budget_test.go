@@ -2,9 +2,7 @@ package traffic
 
 import (
 	"bytes"
-	"cmp"
 	"fmt"
-	"slices"
 	"testing"
 )
 
@@ -111,17 +109,23 @@ func TestStagnationTrackerEvictsLeastRecentlyObserved(t *testing.T) {
 	if len(gone) == 0 {
 		t.Fatalf("no endpoint was given up: %d tracked", len(after))
 	}
-	// The endpoints given up are exactly the oldest ones observed.
-	slices.SortFunc(gone, func(a, b EndpointKey) int { return cmp.Compare(before[a], before[b]) })
-	for i := 1; i < len(gone); i++ {
-		if before[gone[i-1]] > before[gone[i]] {
-			t.Fatalf("given up out of order: %d after %d", before[gone[i-1]], before[gone[i]])
+	// The endpoints added after the snapshot are the newest, so none of them
+	// may have been given up.
+	for i := 400; i < 600; i++ {
+		if _, ok := after[stagnationBudgetKey(i)]; !ok {
+			t.Fatalf("endpoint %d, added after the snapshot, was given up", i)
 		}
 	}
-	oldest := gone[0]
+	// Nothing older than the newest endpoint given up may have been kept.
+	newest := before[gone[0]]
+	for _, k := range gone {
+		if before[k] > newest {
+			newest = before[k]
+		}
+	}
 	for k, seq := range before {
-		if _, ok := after[k]; ok && seq < before[oldest] {
-			t.Fatalf("kept %v (observed at %d) while %v (observed at %d) was given up", k, seq, oldest, before[oldest])
+		if _, ok := after[k]; ok && seq < newest {
+			t.Fatalf("kept %v (observed at %d) while a newer endpoint observed at %d was given up", k, seq, newest)
 		}
 	}
 }
