@@ -41,11 +41,37 @@ export type TemplateApplyCurrent = {
 };
 
 /**
+ * Field-by-field rule comparison, preserving list order. Serializing with
+ * JSON.stringify would be property-order sensitive: the editor builds rules
+ * with `enabled` last while the API returns saved rules with `enabled`
+ * first, so equal rules could compare unequal.
+ */
+function interceptRulesEqual(
+  current: AssetInterceptRuleInput[] | undefined,
+  saved: AssetInterceptRuleInput[] | undefined,
+): boolean {
+  const a = current ?? [];
+  const b = saved ?? [];
+  if (a.length !== b.length) return false;
+  return a.every((rule, i) => {
+    const other = b[i];
+    return (
+      rule.action === other.action &&
+      rule.kind === other.kind &&
+      rule.pattern === other.pattern &&
+      rule.note === other.note &&
+      rule.enabled === other.enabled
+    );
+  });
+}
+
+/**
  * Whether applying `template` would overwrite something the operator already
  * entered, so the picker must ask first. Category and task-level rules count
- * alongside description and goal: a built-in template carries no rules, so
- * applying one over entered allow/block rules would silently drop those
- * restrictions if only the text fields were checked.
+ * alongside description and goal: built-in templates are seeded without
+ * rules, so applying one whose saved rule list is still empty over entered
+ * allow/block rules would silently drop those restrictions if only the text
+ * fields were checked.
  */
 export function templateApplyNeedsConfirm(current: TemplateApplyCurrent, template: TaskTemplate): boolean {
   const hasContent =
@@ -58,7 +84,7 @@ export function templateApplyNeedsConfirm(current: TemplateApplyCurrent, templat
     current.description !== template.description ||
     current.goal !== template.goal ||
     (current.categoryID ?? null) !== (template.category_id ?? null) ||
-    JSON.stringify(current.interceptRules ?? []) !== JSON.stringify(template.intercept_rules ?? [])
+    !interceptRulesEqual(current.interceptRules, template.intercept_rules)
   );
 }
 

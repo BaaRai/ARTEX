@@ -26,10 +26,12 @@ Selecting a template only pre-fills the new-task form (description, goal,
 category, and task-level rules) for review — the same as any task template.
 Selection alone never creates or starts a task. It does, however,
 **replace** whatever description, goal, category, and task-level rules are
-already entered in the form, and the built-in templates carry no rules:
-selecting one after entering allow or block rules removes those
+already entered in the form with the template's saved values. Built-in
+templates are seeded without rules, so selecting one whose saved rule list
+is still empty after entering allow or block rules removes those
 restrictions (removing the last allow rule disables that whitelist;
-removing a block rule removes its prohibition). The picker asks for
+removing a block rule removes its prohibition); a built-in you edited to
+add rules applies those saved rules instead. The picker asks for
 confirmation before overwriting anything already entered — still, review
 the task-level rules after selecting and re-enter any restrictions the
 task needs. Replace every `<...>` placeholder with the actual scope before

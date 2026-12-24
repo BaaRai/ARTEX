@@ -549,7 +549,7 @@ export function TaskTemplateControls({
             <AlertDialogTitle>{t('Use template "{name}"?', { name: pendingTemplate?.name ?? "" })}</AlertDialogTitle>
             <AlertDialogDescription>
               {t(
-                "The description, goal, category, and task-level rules already filled in will be overwritten by the template. Built-in templates carry no rules, so any allow or block rules entered will be removed; review the rules after selecting.",
+                "The description, goal, category, and task-level rules already filled in will be replaced by the template's saved values. Built-in templates are seeded without rules: if the template's saved rule list is empty, any allow or block rules entered will be removed. Review the rules after selecting.",
               )}
             </AlertDialogDescription>
           </AlertDialogHeader>
