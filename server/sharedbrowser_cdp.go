@@ -179,6 +179,16 @@ func newCDPConn(tr cdpTransport, onEvent func(method, sessionID string, params j
 func (c *cdpConn) write(raw []byte) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
+	// A timed-out write leaves its goroutine inside the transport, so a writer
+	// that queued behind it must not start a second one: two writers on one
+	// websocket is a panic in the gorilla writer, not an error. The timeout path
+	// closes the link, and that is what a queued writer sees here.
+	c.mu.Lock()
+	closed := c.closed
+	c.mu.Unlock()
+	if closed {
+		return errCDPClosed
+	}
 	if ds, ok := c.tr.(cdpDeadlineSetter); ok {
 		_ = ds.SetWriteDeadline(time.Now().Add(cdpWriteTimeout))
 		defer func() { _ = ds.SetWriteDeadline(time.Time{}) }()

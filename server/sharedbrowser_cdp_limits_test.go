@@ -203,3 +203,69 @@ func TestSubscribeRawEventsAfterCloseIsClosed(t *testing.T) {
 		t.Fatal("a subscription on a closed link never closed its channel")
 	}
 }
+
+// countingTransport records how many writes are in flight at once, so a second
+// writer starting while the first is still blocked is visible as a count above 1.
+type countingTransport struct {
+	mu      sync.Mutex
+	inWrite int
+	maxIn   int
+	block   chan struct{}
+	closed  chan struct{}
+	once    sync.Once
+}
+
+func newCountingTransport() *countingTransport {
+	return &countingTransport{block: make(chan struct{}), closed: make(chan struct{})}
+}
+
+func (t *countingTransport) ReadMessage() ([]byte, error) { <-t.closed; return nil, io.EOF }
+func (t *countingTransport) WriteMessage([]byte) error {
+	t.mu.Lock()
+	t.inWrite++
+	if t.inWrite > t.maxIn {
+		t.maxIn = t.inWrite
+	}
+	t.mu.Unlock()
+	select {
+	case <-t.block:
+	case <-t.closed:
+	}
+	t.mu.Lock()
+	t.inWrite--
+	t.mu.Unlock()
+	return io.EOF
+}
+func (t *countingTransport) Close() error {
+	t.once.Do(func() { close(t.closed) })
+	return nil
+}
+
+// After a write times out, the goroutine that made it is still inside the
+// transport. A caller queued behind it used to start a second write on the same
+// link, which is a panic in the websocket writer rather than an error.
+func TestCDPConnQueuedWriteAfterTimeoutDoesNotStart(t *testing.T) {
+	old := cdpWriteTimeout
+	cdpWriteTimeout = 100 * time.Millisecond
+	defer func() { cdpWriteTimeout = old }()
+
+	tr := newCountingTransport()
+	conn := newCDPConn(tr, nil)
+	defer conn.Close()
+
+	var wg sync.WaitGroup
+	for i := 0; i < 3; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = conn.Call(context.Background(), "", "Browser.getVersion", nil)
+		}()
+	}
+	wg.Wait()
+	tr.mu.Lock()
+	maxIn := tr.maxIn
+	tr.mu.Unlock()
+	if maxIn > 1 {
+		t.Fatalf("%d writes were in flight at once, want 1: a queued writer started on a wedged link", maxIn)
+	}
+}
