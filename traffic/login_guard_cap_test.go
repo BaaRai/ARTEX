@@ -1,0 +1,119 @@
+package traffic
+
+import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+)
+
+// capGuard is a guard whose task 42 holds one predefined account, so every
+// distinct site the tests log in to needs an entry of its own.
+func capGuard() *loginGuard {
+	base := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	return &loginGuard{
+		stored: func(int64) ([]TaskLogin, error) {
+			return []TaskLogin{{Username: "ops", Password: "pw", Predefined: true}}, nil
+		},
+		now:   func() time.Time { return base },
+		tasks: map[string]*loginTask{},
+	}
+}
+
+func capAttempt(site string) *loginAttempt {
+	return &loginAttempt{taskID: "42", name: "ops", site: site, host: site, secret: sha256.Sum256([]byte("guess"))}
+}
+
+func capSite(i int) string { return fmt.Sprintf("s%d.example", i) }
+
+func capAccountCount(g *loginGuard) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if t := g.tasks["42"]; t != nil {
+		return len(t.accounts)
+	}
+	return 0
+}
+
+// A task that fails a login on more sites than the guard tracks must not grow
+// past loginMaxAccounts: the bound is what keeps the map bounded, and every
+// entry it would take to make room carries a refusal the guard still acts on.
+func TestLoginGuardAccountMapHoldsItsBound(t *testing.T) {
+	g := capGuard()
+	if g.task("42") == nil {
+		t.Fatal("the task with a predefined account was not loaded")
+	}
+	for i := 0; i < loginMaxAccounts+44; i++ {
+		g.observe(capAttempt(capSite(i)), http.StatusUnauthorized)
+	}
+	if got := capAccountCount(g); got > loginMaxAccounts {
+		t.Fatalf("the guard tracks %d accounts, over its own bound of %d", got, loginMaxAccounts)
+	}
+}
+
+// At the bound, with nothing reclaimable, a login for a new site is refused
+// with a reason, the map stays at the bound and the refusals already recorded
+// stay as they were.
+func TestLoginGuardRefusesANewAccountAtTheCap(t *testing.T) {
+	g := capGuard()
+	if g.task("42") == nil {
+		t.Fatal("the task with a predefined account was not loaded")
+	}
+	for i := 0; i < loginMaxAccounts; i++ {
+		g.observe(capAttempt(capSite(i)), http.StatusUnauthorized)
+	}
+	before := map[string]int{}
+	g.mu.Lock()
+	for key, acc := range g.tasks["42"].accounts {
+		before[key] = acc.failures
+	}
+	g.mu.Unlock()
+
+	why := g.admit(context.Background(), capAttempt("new.example"))
+	if why == "" {
+		t.Fatal("the guard sent a login for an account it has no room to track")
+	}
+	if !strings.Contains(why, fmt.Sprintf("maximum of %d predefined accounts", loginMaxAccounts)) {
+		t.Fatalf("refusal does not say the task is at its account bound: %q", why)
+	}
+	if !strings.Contains(why, "must not get locked") {
+		t.Fatalf("refusal dropped the reason the guard exists: %q", why)
+	}
+	if got := capAccountCount(g); got != loginMaxAccounts {
+		t.Fatalf("the map holds %d accounts after a refusal, want %d", got, loginMaxAccounts)
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for key, want := range before {
+		if got := g.tasks["42"].accounts[key].failures; got != want {
+			t.Fatalf("refusing a new account changed the refusals of %q: %d, want %d", key, got, want)
+		}
+	}
+}
+
+// An account that accepted a password and has nothing outstanding remembers
+// nothing the guard acts on, so it is still the entry a new site takes.
+func TestLoginGuardReclaimsAnIdleAccountAtTheCap(t *testing.T) {
+	g := capGuard()
+	if g.task("42") == nil {
+		t.Fatal("the task with a predefined account was not loaded")
+	}
+	for i := 0; i < loginMaxAccounts; i++ {
+		g.observe(capAttempt(capSite(i)), http.StatusOK)
+	}
+	if why := g.admit(context.Background(), capAttempt("new.example")); why != "" {
+		t.Fatalf("a clean account was not reclaimed for a new site: %q", why)
+	}
+	if got := capAccountCount(g); got > loginMaxAccounts {
+		t.Fatalf("the map holds %d accounts after reclaiming, over its bound of %d", got, loginMaxAccounts)
+	}
+	g.mu.Lock()
+	_, tracked := g.tasks["42"].accounts["new.example\x00ops"]
+	g.mu.Unlock()
+	if !tracked {
+		t.Fatal("the new site's account was not created after a clean account was reclaimed")
+	}
+}

@@ -313,25 +313,49 @@ func loginWalk(name string, v any, depth int, add func(name, value string)) {
 
 // account returns the state for an attempt, nil when the task or the account is
 // no longer known. Callers hold g.mu.
+// account returns the state of a login's account, nil when the task does not
+// track that name or when its map is full and the login has to be refused.
 func (g *loginGuard) account(a *loginAttempt) *loginAccount {
-	t := g.tasks[a.taskID]
-	if t == nil {
-		return nil
-	}
-	if _, ok := t.names[a.name]; !ok {
-		return nil
-	}
-	key := a.site + "\x00" + a.name
-	acc := t.accounts[key]
-	if acc == nil {
-		if len(t.accounts) >= loginMaxAccounts {
-			maps.DeleteFunc(t.accounts, func(_ string, x *loginAccount) bool { return x.failures == 0 && len(x.pending) == 0 })
-		}
-		acc = &loginAccount{pending: map[*loginAttempt]time.Time{}, verified: map[string]loginSecret{}, answered: make(chan struct{})}
-		t.accounts[key] = acc
-	}
+	acc, _ := g.accountFor(a)
 	return acc
 }
+
+// accountFor is account with the reason it came back empty: full reports a task
+// map that is at loginMaxAccounts with nothing left to reclaim, which a caller
+// admits on and therefore has to refuse rather than ignore.
+func (g *loginGuard) accountFor(a *loginAttempt) (acc *loginAccount, full bool) {
+	t := g.tasks[a.taskID]
+	if t == nil {
+		return nil, false
+	}
+	if _, ok := t.names[a.name]; !ok {
+		return nil, false
+	}
+	key := a.site + "\x00" + a.name
+	if acc = t.accounts[key]; acc != nil {
+		return acc, false
+	}
+	if len(t.accounts) >= loginMaxAccounts {
+		// An account that accepted a password and has nothing outstanding
+		// remembers nothing the guard acts on, so it goes first.
+		maps.DeleteFunc(t.accounts, func(_ string, x *loginAccount) bool { return x.failures == 0 && len(x.pending) == 0 })
+		if len(t.accounts) >= loginMaxAccounts {
+			// Nothing left to reclaim: every entry holds a refusal that still
+			// limits what may be sent to it. Taking one to make room would hand
+			// the agent loginMaxFailures more attempts at the account this
+			// guard exists to keep unlocked, so the new account is refused and
+			// the bound holds.
+			return nil, true
+		}
+	}
+	acc = &loginAccount{pending: map[*loginAttempt]time.Time{}, verified: map[string]loginSecret{}, answered: make(chan struct{})}
+	t.accounts[key] = acc
+	return acc, false
+}
+
+// loginGuardWhy is the reason every refusal ends with: the guard exists for the
+// operator's own account, not for the agent's.
+const loginGuardWhy = "This account was given by the operator and must not get locked."
 
 type loginVerdict int
 
@@ -398,9 +422,12 @@ func (g *loginGuard) admit(ctx context.Context, a *loginAttempt) string {
 	defer cancel()
 	for {
 		g.mu.Lock()
-		acc := g.account(a)
+		acc, full := g.accountFor(a)
 		if acc == nil {
 			g.mu.Unlock()
+			if full {
+				return loginFullRefusal(a)
+			}
 			return ""
 		}
 		now := g.now()
@@ -425,7 +452,7 @@ func (g *loginGuard) admit(ctx context.Context, a *loginAttempt) string {
 }
 
 func (g *loginGuard) refusal(a *loginAttempt, acc *loginAccount, n int, v loginVerdict) string {
-	const why = "This account was given by the operator and must not get locked."
+	const why = loginGuardWhy
 	switch {
 	case v == loginSend:
 		return ""
@@ -436,6 +463,13 @@ func (g *loginGuard) refusal(a *loginAttempt, acc *loginAccount, n int, v loginV
 	}
 	return fmt.Sprintf("login not sent: the predefined account %s was refused %d times in a row on %s. %s The next login can be sent after %s UTC, or as soon as the operator stores another password. Do not try other passwords for it: go on with what needs no login or with another account, and report that this one is refused.",
 		a.name, acc.failures, a.site, why, acc.last.Add(loginPause).UTC().Format("15:04"))
+}
+
+// loginFullRefusal explains a login the guard did not send because the task
+// already holds the maximum number of accounts it watches and none of them can
+// be reclaimed without forgetting a refusal.
+func loginFullRefusal(a *loginAttempt) string {
+	return fmt.Sprintf("login not sent: this task already tracks the maximum of %d predefined accounts, and every one of them has a refusal the guard still acts on. %s Log in with an account the task already tracks, or have the operator store another password for %s.", loginMaxAccounts, loginGuardWhy, a.name)
 }
 
 // observe takes the answer to a login. A refusal counts, an accepted login
