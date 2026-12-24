@@ -171,6 +171,16 @@ func TestTaskDTOScenarioFieldsDescribeOneSnapshot(t *testing.T) {
 	// read t.turbo separately from the snapshot would split the flip.
 	scen := task.scenarioSnapshot()
 	task.turbo.Store(true)
+	// Between the live flip and the knob sync the snapshot is still the
+	// uncustomized bundle: a DTO built now must report the snapshot's
+	// Turbo, not the flipped atomic, or Turbo would split from its bundle
+	// and label. (After the sync both read true and the split is invisible.)
+	mid := taskDTO(task, "running")
+	if mid.ScenarioBundle == nil || mid.Turbo != mid.ScenarioBundle.Turbo || mid.ScenarioCustomized ||
+		mid.ScenarioPresetLabel != "Bug bounty" {
+		t.Fatalf("mid-flip dto turbo=%v bundle=%+v customized=%v label=%q: Turbo must match the snapshot bundle",
+			mid.Turbo, mid.ScenarioBundle, mid.ScenarioCustomized, mid.ScenarioPresetLabel)
+	}
 	task.syncScenarioKnob(func(b *scenario.Bundle) { b.Turbo = true })
 	if got := scen.label(); got != "Bug bounty" || scen.customized || scen.turbo != bundle.Turbo {
 		t.Fatalf("snapshot label = %q customized=%v turbo=%v, want uncustomized Bug bounty with turbo=%v",

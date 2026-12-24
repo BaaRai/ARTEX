@@ -266,8 +266,12 @@ func (g *Governor) host(key string) *hostState {
 // acquireOwn already revalidates its pause the same way.
 func (g *Governor) acquire(ctx context.Context, key string) (func(), error) {
 	releaseOwn, err := g.acquireOwn(ctx, key)
-	if err != nil || g.also == nil || g.also.off() {
+	if err != nil {
 		return releaseOwn, err
+	}
+	if g.also == nil || g.also.off() {
+		g.recordSend(key)
+		return releaseOwn, nil
 	}
 	for {
 		// A pause already known before taking also's capacity is waited
@@ -286,6 +290,12 @@ func (g *Governor) acquire(ctx context.Context, key string) (func(), error) {
 		}
 		wait := g.pauseWait(key)
 		if wait <= 0 {
+			// Both governors passed: only now is this a send. Capacity
+			// taken and given back during pause revalidation above (or
+			// a wait that ends in cancellation) never sent anything, so
+			// it must not inflate either host's RPM counter.
+			g.recordSend(key)
+			g.also.recordSend(key)
 			var once sync.Once
 			return func() { once.Do(func() { releaseAlso(); releaseOwn() }) }, nil
 		}
@@ -352,7 +362,6 @@ func (g *Governor) acquireOwn(ctx context.Context, key string) (release func(), 
 		g.mu.Unlock()
 		<-g.global
 	}
-	h.sent++
 	h.inflight++
 	h.peakInflight = max(h.peakInflight, h.inflight)
 	g.mu.Unlock()
@@ -360,6 +369,16 @@ func (g *Governor) acquireOwn(ctx context.Context, key string) (release func(), 
 	return func() {
 		once.Do(func() { g.mu.Lock(); h.inflight--; g.mu.Unlock(); <-g.global; <-h.slots })
 	}, nil
+}
+
+// recordSend counts one request proceeding to RoundTrip against key's host.
+// It is separate from acquireOwn's capacity accounting: a slot taken and
+// released while revalidating a pause is not a send.
+func (g *Governor) recordSend(key string) {
+	h := g.host(key)
+	g.mu.Lock()
+	h.sent++
+	g.mu.Unlock()
 }
 
 // reserve takes a token from h and returns how long to wait for it, its turn
@@ -702,7 +721,16 @@ func (t *transport) send(req *http.Request) (*http.Response, error) {
 		}
 		t.g.pause(t.g.host(host), min(d, t.g.p.MaxDelay))
 		if t.g.also != nil && !t.g.also.off() {
-			t.g.also.pause(t.g.also.host(host), min(d, t.g.also.p.MaxDelay))
+			// The global governor pauses by its own profile's backoff,
+			// not the preset's: a quiet preset's longer first delay must
+			// not make unrelated calls sharing the global governor wait
+			// longer than an ordinary call's 429/503 would. Retry-After
+			// still applies, capped by the global MaxDelay as usual.
+			gd, gok := t.g.also.backoff(resp.Header, attempt)
+			if !gok {
+				gd = t.g.also.p.MaxDelay
+			}
+			t.g.also.pause(t.g.also.host(host), min(gd, t.g.also.p.MaxDelay))
 		}
 		idempotent := req.Method == http.MethodGet || req.Method == http.MethodHead || req.Method == http.MethodOptions
 		if !ok || !idempotent || (req.Body != nil && req.Body != http.NoBody) || attempt >= t.g.p.MaxRetries {

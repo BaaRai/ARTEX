@@ -2,6 +2,9 @@ package egress
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -203,6 +206,14 @@ func TestAcquireRevalidatesPresetPauseAfterGlobalWait(t *testing.T) {
 		if n := len(global.global); n != 0 {
 			t.Errorf("%d global slots held during the preset pause, want 0", n)
 		}
+		// The discarded global acquisition sent nothing: neither host's
+		// RPM counter may move until the request actually proceeds.
+		if got := global.host("api.example").sent; got != 0 {
+			t.Errorf("global sent = %d during the preset pause, want 0 (discarded acquisition)", got)
+		}
+		if got := preset.host("api.example").sent; got != 0 {
+			t.Errorf("preset sent = %d during the preset pause, want 0", got)
+		}
 		select {
 		case err := <-done:
 			t.Fatalf("acquire returned during the preset pause: %v", err)
@@ -214,5 +225,51 @@ func TestAcquireRevalidatesPresetPauseAfterGlobalWait(t *testing.T) {
 		if d := time.Since(start); d < 2*time.Second {
 			t.Errorf("sent after %s, want the 2s preset pause", d)
 		}
+		// One send, counted once on each governor — not once per
+		// acquisition attempt.
+		if got := global.host("api.example").sent; got != 1 {
+			t.Errorf("global sent = %d, want 1", got)
+		}
+		if got := preset.host("api.example").sent; got != 1 {
+			t.Errorf("preset sent = %d, want 1", got)
+		}
 	})
 }
+
+// A preset request's 429/503 pauses the preset host by the preset profile's
+// backoff, but the global host only by the global profile's own backoff:
+// unrelated calls sharing the global governor must not inherit the quiet
+// preset's longer first delay.
+func TestPresetBackoffDoesNotLengthenGlobalPause(t *testing.T) {
+	global := New(Profile{Name: "global", RPS: 100, Burst: 10, MaxPerHost: 2, MaxGlobal: 8,
+		BaseDelay: 500 * time.Millisecond, MaxDelay: 10 * time.Second})
+	preset := New(Profile{Name: "preset", RPS: 100, Burst: 10, MaxPerHost: 2, MaxGlobal: 8,
+		BaseDelay: 2 * time.Second, MaxDelay: 30 * time.Second})
+	preset.also = global
+	base := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{},
+			Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
+	})
+	tr := &transport{g: preset, base: base}
+	// POST: never retried, so the pauses recorded are the first backoff's.
+	req, err := http.NewRequest(http.MethodPost, "https://api.example/", strings.NewReader("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	resp, err := tr.send(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if wait := time.Until(global.host("api.example").notBefore); wait > time.Second {
+		t.Errorf("global host paused %s after a preset 429, want the global profile's ~500ms, not the preset's 2s", wait)
+	}
+	if wait := time.Until(preset.host("api.example").notBefore); wait < 1500*time.Millisecond {
+		t.Errorf("preset host paused %s, want ~2s from %s", wait, start)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
