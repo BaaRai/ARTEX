@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -466,6 +467,32 @@ func timeoutOr(ms, def int) time.Duration {
 
 // ---------- common tool construction ----------
 
+// customTool wraps a built custom tool with the eligibility loaded from its DB
+// row so ToolResolve's catalog-failure fallback can enforce enabled, binding,
+// and sandbox rules before applying the OperatorTool retention marker.
+type customTool struct {
+	actool.CoreTool
+	enabled bool
+	agents  []string
+	kind    string
+}
+
+// AcceptsRawInput forwards the wrapped tool's opt-out of the harness schema check.
+func (c *customTool) AcceptsRawInput() bool {
+	r, ok := c.CoreTool.(interface{ AcceptsRawInput() bool })
+	return ok && r.AcceptsRawInput()
+}
+
+func (c *customTool) eligible(agentKey string, noSandbox bool) bool {
+	if !c.enabled || !contains(c.agents, agentKey) {
+		return false
+	}
+	if noSandbox && (c.kind == "command" || c.kind == "script" || c.kind == "http") {
+		return false
+	}
+	return true
+}
+
 // customTools builds CoreTools for every user-defined (system=false) tool row.
 // shell-kind tools are environment hints only — they surface in the Bash tool
 // description via ToolResolve and do NOT create callable tool entries here.
@@ -510,13 +537,19 @@ func (s *Server) buildCustomTool(t *db.Tool) actool.CoreTool {
 			return actool.Errorf("unknown custom tool kind: " + kind), nil
 		}
 	}
-	return actool.Build(actool.Spec{
+	built := actool.Build(actool.Spec{
 		Name: key, Description: t.Description, Schema: schema,
 		Permissions: func(context.Context, json.RawMessage, permission.Context) permission.Decision {
 			return permission.Allowed()
 		},
 		Run: run,
 	})
+	return &customTool{
+		CoreTool: built,
+		enabled:  t.Enabled,
+		agents:   slices.Clone(t.Agents),
+		kind:     t.Kind,
+	}
 }
 
 // hasSchemaProps reports whether raw is a JSON-Schema object with ≥1 property.

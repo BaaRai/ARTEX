@@ -547,7 +547,7 @@ func workerSearchNotice(body string, tools []actool.CoreTool) string {
 	return missingSearchHints(body,
 		searchHint{"confined Grep tool", prefer},
 		searchHint{scope, scope + "."},
-		searchHint{text: `Use relative paths or "." here. The shared directory of the task is ../shared: pass it as path. The task root, other intent directories and spill files stored outside this directory are out of scope.`},
+		searchHint{text: `Use relative paths or "." here. The shared directory of the task is ../shared: pass it as path. ` + spillReadHint + ` The task root, other intent directories and spill files of other tasks are out of scope.`},
 		searchHint{"head_limit/offset", "Page with head_limit/offset."},
 		searchHint{"only to a reported offset", "Advance only to a reported offset."},
 		searchHint{text: limits},
