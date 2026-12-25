@@ -4463,8 +4463,9 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 	// batch, so loop instead of a single fixed read; on a query error log it and close
 	// so the client reconnects and retries from its last id (broadcast is lossy — the
 	// DB is the source of truth). The Broadcaster keeps buffering live events meanwhile;
-	// the id<=since skip below drops any that this replay already covered.
+	// the skip below drops any that this replay already sent.
 	const replayBatch = 500
+	replayed := map[int64]struct{}{}
 	for {
 		items, cursor, err := t.Store.ActivityList(intentPtr, since, replayBatch)
 		if err != nil {
@@ -4475,6 +4476,7 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 			if !s.sessionOK(tok) {
 				return
 			}
+			replayed[a.ID] = struct{}{}
 			sendSSE(a)
 		}
 		if cursor > since {
@@ -4497,14 +4499,14 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 			if !ok || !s.sessionOK(tok) {
 				return
 			}
-			if a.ID <= since {
-				continue // already replayed
+			// Compare with what was sent, not with the last ID: concurrent
+			// emitters can commit and publish a lower ID after a higher one.
+			if _, ok := replayed[a.ID]; ok {
+				continue
 			}
 			if intentPtr != nil && (a.NodeID == nil || *a.NodeID != *intentPtr) {
 				continue // scoped session: only this intent's steps
 			}
-			// Leave since at the end of the replay. Concurrent emitters can
-			// publish out of id order, and advancing it would drop the lower id.
 			sendSSE(a)
 		case <-ping.C:
 			if !s.sessionOK(tok) {

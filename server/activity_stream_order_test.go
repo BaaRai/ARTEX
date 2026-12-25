@@ -76,6 +76,8 @@ func TestStreamActivityConcurrentEmitters(t *testing.T) {
 			}
 		}()
 		time.Sleep(200 * time.Millisecond) // let the (empty) replay finish
+		// An activity that committed after a higher ID was read from history.
+		s.engine.Broadcaster().Publish(task.ID, db.Activity{ID: since - 1, Worker: "w", Kind: "text", Summary: "late"})
 		var wg sync.WaitGroup
 		var stored []int64
 		for w := 0; w < 8; w++ {
@@ -99,6 +101,9 @@ func TestStreamActivityConcurrentEmitters(t *testing.T) {
 		cancel()
 		<-done
 		resp.Body.Close()
+		if !got[since-1] {
+			t.Fatalf("round %d: the late activity below the replay cursor was dropped", round)
+		}
 		missing := 0
 		for _, id := range stored {
 			if !got[id] {
