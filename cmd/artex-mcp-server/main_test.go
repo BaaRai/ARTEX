@@ -6,9 +6,58 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 )
+
+func TestNormalizeCompanyIDs(t *testing.T) {
+	t.Parallel()
+	maxValid := make([]int64, maxTaskCompanyCount)
+	for i := range maxValid {
+		maxValid[i] = int64(i + 1)
+	}
+	tooMany := append(slices.Clone(maxValid), int64(maxTaskCompanyCount+1))
+	manyDups := make([]int64, maxTaskCompanyCount+5)
+	for i := range manyDups {
+		manyDups[i] = 7
+	}
+
+	tests := []struct {
+		name    string
+		in      []int64
+		want    []int64
+		wantErr bool
+	}{
+		{name: "nil", in: nil, want: nil},
+		{name: "empty", in: []int64{}, want: nil},
+		{name: "dedup preserves order", in: []int64{4, 2, 4, 7, 2}, want: []int64{4, 2, 7}},
+		{name: "max unique allowed", in: maxValid, want: maxValid},
+		{name: "duplicates over raw count allowed", in: manyDups, want: []int64{7}},
+		{name: "zero rejected", in: []int64{1, 0}, wantErr: true},
+		{name: "negative rejected", in: []int64{-3}, wantErr: true},
+		{name: "over max unique rejected", in: tooMany, wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := normalizeCompanyIDs(tc.in)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("normalizeCompanyIDs(%v) = %v, want error", tc.in, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("normalizeCompanyIDs(%v) unexpected error: %v", tc.in, err)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("normalizeCompanyIDs(%v) = %v, want %v", tc.in, got, tc.want)
+			}
+		})
+	}
+}
 
 func TestNewAPIClientValidation(t *testing.T) {
 	for _, bad := range []string{
@@ -65,6 +114,7 @@ func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 	const token = "bearer-test-token-123"
 	var seenAuth []string
 	var seenPaths []string
+	var createBodies []map[string]any
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seenAuth = append(seenAuth, r.Header.Get("Authorization"))
 		seenPaths = append(seenPaths, r.Method+" "+r.URL.RequestURI())
@@ -72,6 +122,8 @@ func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/health":
 			_, _ = w.Write([]byte(`{"ok":true,"version":"1.0"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/companies":
+			_, _ = w.Write([]byte(`[{"id":1,"name":"home"},{"id":2,"name":"corp"}]`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/tasks":
 			_, _ = w.Write([]byte(`{"tasks":[{"id":"12","status":"running"}],"active":"12"}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/tasks":
@@ -79,9 +131,8 @@ func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				t.Errorf("bad create body: %v", err)
 			}
-			if body["task_mode"] != "coverage" || body["coverage_profile"] != "web_api" {
-				t.Errorf("unexpected create payload: %#v", body)
-			}
+			createBodies = append(createBodies, body)
+			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"id":"13","status":"queued","task_mode":"coverage"}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/tasks/12/coverage/frontier":
 			_, _ = w.Write([]byte(`{"task_mode":"coverage","open_count":2,"total_count":5}`))
@@ -108,12 +159,20 @@ func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 		`{"jsonrpc":"2.0","id":2,"method":"ping"}`,
 		`{"jsonrpc":"2.0","id":3,"method":"tools/list"}`,
 		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"artex_health","arguments":{}}}`,
-		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"artex_create_task","arguments":{"description":"target https://app.test","goal":"audit api","task_mode":"coverage","coverage_profile":"web_api"}}}`,
-		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"artex_get_task_frontier","arguments":{"task_id":"12","limit":25}}}`,
-		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"artex_list_findings","arguments":{"task_id":"12"}}}`,
-		`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"artex_start_finding_retest","arguments":{"finding_id":"9","notes":"verify fix"}}}`,
-		`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"artex_get_task","arguments":{"task_id":"../etc/passwd"}}}`,
-		`{"jsonrpc":"2.0","id":10,"method":"unknown/method"}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"artex_list_companies","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"artex_list_tasks","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"artex_list_tasks","arguments":{"company_id":"1"}}}`,
+		`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"artex_list_tasks","arguments":{"company_id":"1&admin=true"}}}`,
+		`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"artex_create_task","arguments":{"description":"target https://app.test","goal":"audit api","task_mode":"coverage","coverage_profile":"web_api"}}}`,
+		`{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"artex_create_task","arguments":{"description":"target https://app.test","goal":"audit api","company_ids":[1,2,1]}}}`,
+		`{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"artex_create_task","arguments":{"description":"target https://app.test","goal":"audit api","company_ids":[0]}}}`,
+		`{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"artex_create_task","arguments":{"description":"target https://app.test","goal":"audit api","company_ids":[null]}}}`,
+		`{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"artex_create_task","arguments":{"description":"target https://app.test","goal":"audit api","company_ids":[1.5]}}}`,
+		`{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"artex_get_task_frontier","arguments":{"task_id":"12","limit":25}}}`,
+		`{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"artex_list_findings","arguments":{"task_id":"12"}}}`,
+		`{"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"artex_start_finding_retest","arguments":{"finding_id":"9","notes":"verify fix"}}}`,
+		`{"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"artex_get_task","arguments":{"task_id":"../etc/passwd"}}}`,
+		`{"jsonrpc":"2.0","id":18,"method":"unknown/method"}`,
 		`{not-valid-json`,
 	}, "\n") + "\n"
 
@@ -123,9 +182,9 @@ func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 	}
 
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	// 12 input lines minus 1 notification = 11 responses.
-	if len(lines) != 11 {
-		t.Fatalf("got %d responses, want 11:\n%s", len(lines), out.String())
+	// 20 input lines minus 1 notification = 19 responses.
+	if len(lines) != 19 {
+		t.Fatalf("got %d responses, want 19:\n%s", len(lines), out.String())
 	}
 
 	// Verify initialize.
@@ -133,19 +192,47 @@ func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 		t.Errorf("bad initialize response: %s", lines[0])
 	}
 	// Verify tools/list exposes read/operator tools and never exposes approval bypass.
-	if !strings.Contains(lines[2], `"artex_get_task_frontier"`) || strings.Contains(lines[2], `"decide_approval"`) {
+	if !strings.Contains(lines[2], `"artex_get_task_frontier"`) || !strings.Contains(lines[2], `"artex_list_companies"`) || strings.Contains(lines[2], `"decide_approval"`) {
 		t.Errorf("unexpected tools/list: %s", lines[2])
 	}
+	// Verify artex_list_companies returned the companies payload.
+	if !strings.Contains(lines[4], `home`) || strings.Contains(lines[4], `"isError":true`) {
+		t.Errorf("unexpected artex_list_companies response: %s", lines[4])
+	}
+	// Verify invalid company_id on artex_list_tasks was rejected with isError:true and never hit HTTP server.
+	if !strings.Contains(lines[7], `"isError":true`) || !strings.Contains(lines[7], "positive integer") {
+		t.Errorf("expected invalid company_id error, got %s", lines[7])
+	}
+	// Verify invalid company_ids ([0], [null], [1.5]) were rejected with isError:true and never hit HTTP server.
+	for _, idx := range []int{10, 11, 12} {
+		if !strings.Contains(lines[idx], `"isError":true`) {
+			t.Errorf("expected invalid company_ids error at response %d, got %s", idx, lines[idx])
+		}
+	}
 	// Verify path traversal task_id was rejected with isError:true and never hit HTTP server.
-	if !strings.Contains(lines[8], `"isError":true`) || !strings.Contains(lines[8], "positive integer") {
-		t.Errorf("expected invalid task_id error, got %s", lines[8])
+	if !strings.Contains(lines[16], `"isError":true`) || !strings.Contains(lines[16], "positive integer") {
+		t.Errorf("expected invalid task_id error, got %s", lines[16])
 	}
 	// Verify unknown method (-32601) and parse error (-32700).
-	if !strings.Contains(lines[9], `-32601`) {
-		t.Errorf("expected -32601, got %s", lines[9])
+	if !strings.Contains(lines[17], `-32601`) {
+		t.Errorf("expected -32601, got %s", lines[17])
 	}
-	if !strings.Contains(lines[10], `-32700`) {
-		t.Errorf("expected -32700, got %s", lines[10])
+	if !strings.Contains(lines[18], `-32700`) {
+		t.Errorf("expected -32700, got %s", lines[18])
+	}
+
+	if len(createBodies) != 2 {
+		t.Fatalf("got %d POST /api/tasks bodies, want 2", len(createBodies))
+	}
+	if createBodies[0]["task_mode"] != "coverage" || createBodies[0]["coverage_profile"] != "web_api" {
+		t.Errorf("unexpected first create payload: %#v", createBodies[0])
+	}
+	if _, hasCompanyIDs := createBodies[0]["company_ids"]; hasCompanyIDs {
+		t.Errorf("expected company_ids to be omitted when unset, got %#v", createBodies[0]["company_ids"])
+	}
+	rawIDs, ok := createBodies[1]["company_ids"].([]any)
+	if !ok || len(rawIDs) != 2 || rawIDs[0] != float64(1) || rawIDs[1] != float64(2) {
+		t.Errorf("unexpected deduplicated company_ids in second create payload: %#v", createBodies[1]["company_ids"])
 	}
 
 	for _, auth := range seenAuth {
@@ -155,6 +242,10 @@ func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 	}
 	wantPaths := []string{
 		"GET /api/health",
+		"GET /api/companies",
+		"GET /api/tasks",
+		"GET /api/tasks?company=1",
+		"POST /api/tasks",
 		"POST /api/tasks",
 		"GET /api/tasks/12/coverage/frontier?limit=25",
 		"GET /api/exploration/findings?task=12",

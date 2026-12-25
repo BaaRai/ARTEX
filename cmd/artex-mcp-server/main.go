@@ -23,12 +23,13 @@ import (
 )
 
 const (
-	protocolVersion  = "2024-11-05"
-	serverName       = "artex-mcp-server"
-	serverVersion    = "0.1.0"
-	maxRPCRequest    = 1 << 20 // 1 MiB
-	maxHTTPBodyBytes = 512 << 10
-	defaultTimeout   = 30 * time.Second
+	protocolVersion     = "2024-11-05"
+	serverName          = "artex-mcp-server"
+	serverVersion       = "0.1.0"
+	maxRPCRequest       = 1 << 20 // 1 MiB
+	maxHTTPBodyBytes    = 512 << 10
+	defaultTimeout      = 30 * time.Second
+	maxTaskCompanyCount = 32 // matches db.MaxTaskCompanyCount
 )
 
 type apiClient struct {
@@ -183,9 +184,15 @@ func newMCPServer(client *apiClient) *mcpServer {
 				Annotations: ro,
 			},
 			{
-				Name:        "artex_list_tasks",
-				Description: "List ARTEX penetration testing tasks and the active task ID.",
+				Name:        "artex_list_companies",
+				Description: "List companies with their IDs, scopes, and asset counts.",
 				InputSchema: obj(map[string]any{}),
+				Annotations: ro,
+			},
+			{
+				Name:        "artex_list_tasks",
+				Description: "List ARTEX penetration testing tasks and the active task ID, optionally filtered to a single company_id.",
+				InputSchema: obj(map[string]any{"company_id": str("optional numeric company ID filter")}),
 				Annotations: ro,
 			},
 			{
@@ -196,11 +203,12 @@ func newMCPServer(client *apiClient) *mcpServer {
 			},
 			{
 				Name:        "artex_create_task",
-				Description: "Create a new ARTEX task with a target description, goal, and optional task_mode ('goal' or 'coverage') and coverage_profile ('web_api', 'auth_access', 'recon_surface').",
+				Description: "Create a new ARTEX task with a target description, goal, and optional company_ids, task_mode ('goal' or 'coverage'), and coverage_profile ('web_api', 'auth_access', 'recon_surface').",
 				InputSchema: obj(map[string]any{
 					"name":             str("optional display name for the task"),
 					"description":      str("target scope, context, and instructions"),
 					"goal":             str("primary security testing objective"),
+					"company_ids":      map[string]any{"type": "array", "items": map[string]any{"type": "integer", "minimum": 1}, "maxItems": maxTaskCompanyCount, "description": "optional company IDs to link to the task (use artex_list_companies to discover IDs)"},
 					"task_mode":        map[string]any{"type": "string", "enum": []string{"goal", "coverage"}, "description": "optional execution mode (default goal)"},
 					"coverage_profile": map[string]any{"type": "string", "enum": []string{"web_api", "auth_access", "recon_surface"}, "description": "optional coverage profile when task_mode is coverage"},
 				}, "description", "goal"),
@@ -261,6 +269,28 @@ func validateNumericID(raw, label string) (string, error) {
 	return strconv.FormatInt(n, 10), nil
 }
 
+func normalizeCompanyIDs(ids []int64) ([]int64, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	seen := make(map[int64]struct{}, min(len(ids), maxTaskCompanyCount))
+	out := make([]int64, 0, min(len(ids), maxTaskCompanyCount))
+	for _, id := range ids {
+		if id <= 0 {
+			return nil, errors.New("invalid company_ids: each ID must be a positive integer")
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+		if len(out) > maxTaskCompanyCount {
+			return nil, fmt.Errorf("invalid company_ids: at most %d unique companies allowed", maxTaskCompanyCount)
+		}
+	}
+	return out, nil
+}
+
 func (s *mcpServer) callTool(ctx context.Context, name string, rawArgs json.RawMessage) (string, error) {
 	if len(bytes.TrimSpace(rawArgs)) == 0 {
 		rawArgs = json.RawMessage(`{}`)
@@ -268,8 +298,24 @@ func (s *mcpServer) callTool(ctx context.Context, name string, rawArgs json.RawM
 	switch name {
 	case "artex_health":
 		return s.client.do(ctx, http.MethodGet, "/api/health", nil)
+	case "artex_list_companies":
+		return s.client.do(ctx, http.MethodGet, "/api/companies", nil)
 	case "artex_list_tasks":
-		return s.client.do(ctx, http.MethodGet, "/api/tasks", nil)
+		var a struct {
+			CompanyID string `json:"company_id"`
+		}
+		if err := json.Unmarshal(rawArgs, &a); err != nil {
+			return "", fmt.Errorf("invalid arguments: %w", err)
+		}
+		path := "/api/tasks"
+		if strings.TrimSpace(a.CompanyID) != "" {
+			id, err := validateNumericID(a.CompanyID, "company_id")
+			if err != nil {
+				return "", err
+			}
+			path += "?company=" + url.QueryEscape(id)
+		}
+		return s.client.do(ctx, http.MethodGet, path, nil)
 	case "artex_get_task":
 		var a struct {
 			TaskID string `json:"task_id"`
@@ -284,11 +330,12 @@ func (s *mcpServer) callTool(ctx context.Context, name string, rawArgs json.RawM
 		return s.client.do(ctx, http.MethodGet, "/api/tasks/"+id, nil)
 	case "artex_create_task":
 		var a struct {
-			Name            string `json:"name"`
-			Description     string `json:"description"`
-			Goal            string `json:"goal"`
-			TaskMode        string `json:"task_mode"`
-			CoverageProfile string `json:"coverage_profile"`
+			Name            string  `json:"name"`
+			Description     string  `json:"description"`
+			Goal            string  `json:"goal"`
+			CompanyIDs      []int64 `json:"company_ids"`
+			TaskMode        string  `json:"task_mode"`
+			CoverageProfile string  `json:"coverage_profile"`
 		}
 		if err := json.Unmarshal(rawArgs, &a); err != nil {
 			return "", fmt.Errorf("invalid arguments: %w", err)
@@ -296,10 +343,17 @@ func (s *mcpServer) callTool(ctx context.Context, name string, rawArgs json.RawM
 		if strings.TrimSpace(a.Description) == "" || strings.TrimSpace(a.Goal) == "" {
 			return "", errors.New("description and goal are required")
 		}
+		companyIDs, err := normalizeCompanyIDs(a.CompanyIDs)
+		if err != nil {
+			return "", err
+		}
 		payload := map[string]any{
 			"name":        strings.TrimSpace(a.Name),
 			"description": strings.TrimSpace(a.Description),
 			"goal":        strings.TrimSpace(a.Goal),
+		}
+		if len(companyIDs) > 0 {
+			payload["company_ids"] = companyIDs
 		}
 		if m := strings.TrimSpace(a.TaskMode); m != "" {
 			payload["task_mode"] = m
