@@ -4409,6 +4409,8 @@ func (s *Server) streamLogsFrom(w http.ResponseWriter, r *http.Request, sink *lo
 		select {
 		case <-ctx.Done():
 			return
+		case <-s.ctx.Done():
+			return // http.Server.Shutdown waits for this handler
 		case _, ok := <-ch:
 			// Bound the live snapshot held across a slow flush to the
 			// former per-subscriber queue size, even for a full ring.
@@ -4519,6 +4521,8 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-s.ctx.Done():
+			return // http.Server.Shutdown waits for this handler
 		case a, ok := <-ch:
 			if !ok || !s.sessionOK(tok) {
 				return

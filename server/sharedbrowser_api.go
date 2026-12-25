@@ -177,6 +177,8 @@ func (s *Server) browserStream(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-s.ctx.Done():
+			return // http.Server.Shutdown waits for this handler
 		case ev := <-ch:
 			fmt.Fprintf(w, "data: %s\n\n", ev)
 			flusher.Flush()
