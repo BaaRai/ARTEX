@@ -878,6 +878,10 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	wk.SetWebSearch(s.webSearchFor("worker"))
 	wk.SetConstraintInject(s.constraintInjectWorker) // operation-constraint injection into the worker (configurable, on by default)
 	pl := agent.NewPlanner(plannerRuntime, "task-router", s.m.dir, tx, plannerRuntime.CompactionWindow(), s.agentMaxTurns("planner"))
+	// The planner's run budget bounds one planning round the same way the worker's
+	// bounds one intent: Planner.Plan turns it into MaxDuration (plus the round
+	// context deadline), so a stalled provider cannot hang a round forever.
+	pl.SetRunTimeout(time.Duration(s.agentRunSeconds("planner")) * time.Second)
 	pl.SetFindingRecorder(s.taskFindingRecorder())
 	pl.SetTriageClient(s.triageClient()) // the planner registers findings too (wrap-up paths)
 	pl.SetCompactionWindowResolver(plannerRuntime.CompactionWindow)
@@ -916,6 +920,21 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	}
 	s.taskAgents[t.ID] = bundle
 	return bundle
+}
+
+// resetTaskFrontierGate clears in-memory planner completeness-gate state for an
+// already cached task planner without constructing a bundle if none exists yet.
+func (s *Server) resetTaskFrontierGate(taskID string) {
+	n, err := strconv.ParseInt(taskID, 10, 64)
+	if err != nil || n <= 0 {
+		return
+	}
+	s.taskAgentMu.Lock()
+	bundle := s.taskAgents[taskID]
+	s.taskAgentMu.Unlock()
+	if bundle != nil && bundle.pl != nil {
+		bundle.pl.ResetFrontierGate(n)
+	}
 }
 
 func (s *Server) syncTaskLLMState(pt *db.Task) {

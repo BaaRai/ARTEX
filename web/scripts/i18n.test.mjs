@@ -1,6 +1,6 @@
 import ts from "typescript";
 
-import { duplicateDictionaryKeys, literalTranslationKeys } from "./i18n-keys.mjs";
+import { duplicateDictionaryKeys, literalTranslationKeys, preservesFormatting } from "./i18n-keys.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -39,6 +39,28 @@ test("duplicate dictionary keys are reported once, including equivalent JSON esc
 test("only top-level dictionary keys count, regardless of repeated values or nested names", () => {
   const source = '{"Name": "Save", "name": "Save", "Nested": {"Name": "Save"}}';
   assert.deepEqual(duplicateDictionaryKeys("fr.json", source), []);
+});
+
+test("translations can reorder intact formatting spans and retain literal angle brackets", () => {
+  const key = "<b>Open</b> <code>File</code>";
+  assert.ok(preservesFormatting(key, "<code>Fichier</code> <b>Ouvrir</b>"));
+  assert.ok(preservesFormatting(key, "<b>Ouvrir</b>\n<code>Fichier</code>"));
+  assert.ok(preservesFormatting("Size < 10", "Taille < 10"));
+});
+
+test("translations must keep each formatting span intact", () => {
+  const key = "<b>Open</b> <code>File</code>";
+  for (const value of [
+    "Ouvrir <code>Fichier</code>",
+    "<b>Ou\nvrir</b> <code>Fichier</code>",
+    "<b>Ouvrir</b> <b>Fichier</b>",
+    "<b>Ouvrir</code> <code>Fichier</b>",
+    "<b>Ouvrir <code>Fichier</code></b>",
+    "<b>Ouvrir</b> <code>Fichier</code></b>",
+  ]) {
+    assert.equal(preservesFormatting(key, value), false, value);
+  }
+  assert.equal(preservesFormatting("<b>One</b> <b>Two</b>", "<b>Un et deux</b>"), false);
 });
 
 const sourceURL = new URL("../src/i18n/index.ts", import.meta.url);
@@ -96,6 +118,7 @@ test("static export remains English and unknown keys fall back safely", async ()
   const { api } = await load({ server: true });
   assert.equal(api.locale, "en");
   assert.equal(api.intlLocale, "en-US");
+  assert.equal(api.direction, "ltr");
   assert.equal(api.t("Unknown {value}", { value: 3 }), "Unknown 3");
 });
 
@@ -104,6 +127,7 @@ test("saved Chinese preference wins and sets the document and Intl locale", asyn
   assert.equal(api.locale, "zh-CN");
   assert.equal(api.intlLocale, "zh-CN");
   assert.equal(document.documentElement.lang, "zh-CN");
+  assert.equal(document.documentElement.dir, "ltr");
   assert.equal(api.t("Language"), "语言");
   assert.equal(api.t("{count} tasks", { count: 3 }), "3 个任务");
   assert.equal(api.t("Task #{id}"), "任务 #{id}");

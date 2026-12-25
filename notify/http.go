@@ -67,11 +67,28 @@ func isBlockedDialIP(ip net.IP) bool {
 	if ip == nil {
 		return true
 	}
-	// IPv4-mapped IPv6 (::ffff:127.0.0.1) must be converted back to IPv4 before
-	// the check, otherwise it bypasses it.
-	if v4 := ip.To4(); v4 != nil {
-		ip = v4
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return true
 	}
+	return blockedDialAddr(addr)
+}
+
+// blockedDialAddr classifies one address, including the IPv4-translating forms.
+// A NAT64 or 6to4 encoding of loopback, link-local or multicast is that address
+// (64:ff9b::7f00:1 is 127.0.0.1, 2002:a9fe:a9fe:: is 169.254.169.254), and the
+// literal IPv6 predicates cannot see it: an IPv6 address is never loopback
+// because the IPv4 address inside it is. The RFC 8215 local-use NAT64 prefix has
+// no extractable address, so the whole prefix is refused.
+func blockedDialAddr(addr netip.Addr) bool {
+	addr = addr.Unmap().WithZone("")
+	if v4, ok := managementnet.TranslatedIPv4(addr); ok {
+		return blockedDialAddr(v4)
+	}
+	if managementnet.IsLocalUseNAT64(addr) {
+		return true
+	}
+	ip := net.IP(addr.AsSlice())
 	return ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
 		ip.IsInterfaceLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast()
 }
@@ -109,6 +126,13 @@ func checkDeliveryDial(endpoint, address string) error {
 			return fmt.Errorf("refusing delivery to a protected management network (configure an exact host:port in %s for a self-hosted integration)", PrivateEndpointsEnv)
 		}
 		return nil
+	}
+	// The local-use NAT64 prefix is refused before the local-targets allowance:
+	// its IPv4 address sits at an operator-chosen offset, so the destination
+	// cannot be classified at all, and the allowance exists for a local service
+	// the operator runs, not for a translated address.
+	if managementnet.IsLocalUseNAT64(addr) {
+		return errors.New("refusing delivery to the RFC 8215 local-use NAT64 prefix")
 	}
 	if allowLocalTargets() {
 		return nil
@@ -461,7 +485,7 @@ func redactURLsInText(s string) string {
 	var b strings.Builder
 	for i := 0; i < len(s); {
 		rest := s[i:]
-		if strings.HasPrefix(rest, "http://") || strings.HasPrefix(rest, "https://") {
+		if hasHTTPSchemePrefix(rest) {
 			end := len(rest)
 			if j := strings.IndexAny(rest, " \t\n\"'"); j >= 0 {
 				end = j
@@ -474,6 +498,20 @@ func redactURLsInText(s string) string {
 		i++
 	}
 	return b.String()
+}
+
+// hasHTTPSchemePrefix reports whether s starts with an http:// or https://
+// prefix in any letter case. A scheme is case-insensitive (RFC 3986 3.1), and a
+// client library writing the failing URL back into an error is free to use any
+// case, so a case-sensitive prefix test leaves the address, and any credential
+// inside it, in the message.
+func hasHTTPSchemePrefix(s string) bool {
+	for _, scheme := range []string{"https://", "http://"} {
+		if len(s) >= len(scheme) && strings.EqualFold(s[:len(scheme)], scheme) {
+			return true
+		}
+	}
+	return false
 }
 
 // The helpers below let the inbound chat bridge (package chatbridge) talk to the

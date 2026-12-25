@@ -556,6 +556,9 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 			}
 			return
 		}
+		if r != nil {
+			ctx = agent.WithTrafficTaskID(ctx, "retest-"+strconv.FormatInt(c.ID, 10))
+		}
 		if r != nil && r.Status == "pending" {
 			defer func() {
 				if ctx.Err() != nil {

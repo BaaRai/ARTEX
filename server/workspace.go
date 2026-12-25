@@ -557,18 +557,9 @@ func (s *Server) wsWrite(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	cp, ok := s.wsResolveConfined(req.Path)
-	if !ok || cp.realPath == cp.realRoot {
-		writeErr(w, 400, "invalid path")
+	cp, rel, ok := s.wsWriteTarget(w, req.Path)
+	if !ok {
 		return
-	}
-	rel, err := wsConfinedRel(cp)
-	if err != nil || rel == "." {
-		writeErr(w, 400, "invalid path")
-		return
-	}
-	if wsBeforeWriteHook != nil {
-		wsBeforeWriteHook()
 	}
 	if err := wsWriteInRoot(cp.realRoot, rel, []byte(req.Content)); err != nil {
 		if errors.Is(err, errWorkspaceTargetIsDir) {
@@ -590,18 +581,9 @@ func (s *Server) wsMkdir(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	cp, ok := s.wsResolveConfined(req.Path)
-	if !ok || cp.realPath == cp.realRoot {
-		writeErr(w, 400, "invalid path")
+	cp, rel, ok := s.wsWriteTarget(w, req.Path)
+	if !ok {
 		return
-	}
-	rel, err := wsConfinedRel(cp)
-	if err != nil || rel == "." {
-		writeErr(w, 400, "invalid path")
-		return
-	}
-	if wsBeforeWriteHook != nil {
-		wsBeforeWriteHook()
 	}
 	if err := wsMkdirInRoot(cp.realRoot, rel); err != nil {
 		writeErr(w, 500, safeFSErr(err))
@@ -772,6 +754,9 @@ func (s *Server) wsUpload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "failed to parse upload or size limit exceeded: "+err.Error())
 		return
 	}
+	// net/http only cleans up its own request, not the copy the auth middleware
+	// passes on.
+	defer r.MultipartForm.RemoveAll()
 	files := r.MultipartForm.File["file"]
 	if len(files) == 0 {
 		writeErr(w, 400, "missing upload file (form field file)")
@@ -817,4 +802,21 @@ func sanitizeFilename(name string) string {
 	name = strings.ReplaceAll(name, "\n", "")
 	name = strings.ReplaceAll(name, "\r", "")
 	return name
+}
+
+func (s *Server) wsWriteTarget(w http.ResponseWriter, path string) (confinedPath, string, bool) {
+	cp, ok := s.wsResolveConfined(path)
+	if !ok || cp.realPath == cp.realRoot {
+		writeErr(w, 400, "invalid path")
+		return confinedPath{}, "", false
+	}
+	rel, err := wsConfinedRel(cp)
+	if err != nil || rel == "." {
+		writeErr(w, 400, "invalid path")
+		return confinedPath{}, "", false
+	}
+	if wsBeforeWriteHook != nil {
+		wsBeforeWriteHook()
+	}
+	return cp, rel, true
 }
