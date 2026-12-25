@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -101,10 +103,27 @@ func IsTerminal(status string) bool {
 // CreateTask creates an exploration + task in one transaction and returns the task.
 // timeoutSeconds is the task-level wall-clock budget (0 = no limit); deadline_at is
 // stamped later at first real run (see engine), not here.
-// MinPlanHeartbeatSeconds is the floor of the planner heartbeat interval = default = 10min.
-// Anything below it (including a missing 0 / negative / misconfigured small value) is
-// raised to 10min, to avoid hammering the planner.
-const MinPlanHeartbeatSeconds = 600
+
+// DefaultPlanHeartbeatSeconds is the planner heartbeat interval of a task that sets
+// none (10min), and the floor when MinPlanHeartbeatEnv is unset.
+const DefaultPlanHeartbeatSeconds = 600
+
+// MinPlanHeartbeatEnv lowers (or raises) the floor of the planner heartbeat for
+// tasks that need closer supervision. It never goes below lowestPlanHeartbeatFloor,
+// to avoid hammering the planner.
+const MinPlanHeartbeatEnv = "ARTEX_MIN_PLAN_HEARTBEAT_S"
+
+const lowestPlanHeartbeatFloor = 60
+
+// MinPlanHeartbeatSeconds is the floor of the planner heartbeat interval. A value
+// that is no number keeps the default.
+func MinPlanHeartbeatSeconds() int {
+	n, err := strconv.Atoi(strings.TrimSpace(os.Getenv(MinPlanHeartbeatEnv)))
+	if err != nil {
+		return DefaultPlanHeartbeatSeconds
+	}
+	return max(n, lowestPlanHeartbeatFloor)
+}
 
 // MaxTaskSourceCount bounds the amount of live inherited context one task can
 // pull into every planner/main-agent prompt. Inheritance is intentionally direct
@@ -148,11 +167,13 @@ func NormalizeTaskCompanyIDs(ids []int64) ([]int64, error) {
 	return normalized, nil
 }
 
-func normalizeHeartbeat(sec int) int {
-	if sec < MinPlanHeartbeatSeconds {
-		return MinPlanHeartbeatSeconds
+// NormalizePlanHeartbeat returns the heartbeat interval to use for sec: the default
+// when none is set, and never less than the floor.
+func NormalizePlanHeartbeat(sec int) int {
+	if sec <= 0 {
+		sec = DefaultPlanHeartbeatSeconds
 	}
-	return sec
+	return max(sec, MinPlanHeartbeatSeconds())
 }
 
 func (d *DB) CreateTask(description, goal string, llmProfileID *int64, timeoutSeconds, planHeartbeatSeconds int) (*Task, error) {
@@ -175,7 +196,8 @@ type TaskCreateOptions struct {
 	LLMProfileIDs        []int64
 	TimeoutSeconds       int
 	PlanHeartbeatSeconds int
-	// PlanQuietMode is the per-task quiet-mode switch; nil = default on (#86).
+	// PlanQuietMode is the per-task quiet-mode switch; nil = default on (#86), off
+	// for a ctf task.
 	PlanQuietMode *bool
 	// CoverageEnabled is the "asset coverage" feature switch; nil=default on (true), letting
 	// creation paths that do not care about the switch (orchestration spawn, old API) keep the
@@ -219,6 +241,8 @@ type TaskCreateOptions struct {
 	// caller task itself holds operator-approved links to; with no task caller
 	// nothing is auto-approved (#841, review 6154399166).
 	CompanyScopeCallerID int64
+	// Launch holds the opt-in launch settings, stored with the origin node.
+	Launch TaskLaunchOptions
 }
 
 // CreateTaskWithOptions creates an exploration, task, direct source relations,
@@ -251,11 +275,12 @@ func (d *DB) CreateTaskWithContext(ctx context.Context, description, goal string
 	// it, and the seeded target asset is anchored to it as lineage (the asset graph
 	// is global and shared, not isolated per task). Being a fact (not a special 'begin' kind) lets every
 	// intent uniformly connect to a fact node, including the first ones.
-	originPayload, _ := json.Marshal(map[string]any{
-		"summary":     "Task origin: " + description + "; Goal: " + goal,
-		"description": description,
-		"goal":        goal,
-	})
+	originPayload, _ := json.Marshal(struct {
+		Summary     string `json:"summary"`
+		Description string `json:"description"`
+		Goal        string `json:"goal"`
+		TaskLaunchOptions
+	}{"Task origin: " + description + "; Goal: " + goal, description, goal, opts.Launch})
 	if _, err := tx.Exec(`
 INSERT INTO exploration_nodes(exploration_id, kind, payload, priority, state, origin)
 VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); err != nil {
@@ -264,12 +289,15 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 	if opts.TimeoutSeconds < 0 {
 		opts.TimeoutSeconds = 0
 	}
-	opts.PlanHeartbeatSeconds = normalizeHeartbeat(opts.PlanHeartbeatSeconds)
+	opts.PlanHeartbeatSeconds = NormalizePlanHeartbeat(opts.PlanHeartbeatSeconds)
 	taskMode, coverageProfile, coverageRiskClasses, err := NormalizeTaskModeAndCoverage(opts.TaskMode, opts.CoverageProfile, opts.CoverageRiskClasses)
 	if err != nil {
 		return nil, err
 	}
-	coverageEnabled := opts.CoverageEnabled == nil || *opts.CoverageEnabled
+	coverageEnabled := taskMode != TaskModeCTF
+	if opts.CoverageEnabled != nil {
+		coverageEnabled = *opts.CoverageEnabled
+	}
 	if taskMode == TaskModeCoverage {
 		coverageEnabled = true
 	}
@@ -294,7 +322,7 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		id := opts.LLMProfileIDs[0]
 		active = &id
 	}
-	quietMode := true
+	quietMode := taskMode != TaskModeCTF
 	if opts.PlanQuietMode != nil {
 		quietMode = *opts.PlanQuietMode
 	}

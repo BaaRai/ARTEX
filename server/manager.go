@@ -74,7 +74,7 @@ type Task struct {
 	PlanHeartbeatSeconds int                    `json:"plan_heartbeat_seconds"` // planner heartbeat trigger interval (seconds)
 	PlanQuietMode        bool                   `json:"plan_quiet_mode"`        // planner quiet-mode switch (#86), editable mid-run
 	CoverageEnabled      bool                   `json:"coverage_enabled"`       // asset coverage feature switch (fixed at creation, on by default)
-	TaskMode             string                 `json:"task_mode"`              // "goal" (default) or "coverage" (Active-SLAM frontier)
+	TaskMode             string                 `json:"task_mode"`              // "goal" (default), "coverage" (Active-SLAM frontier) or "ctf" (isolated lab)
 	CoverageProfile      string                 `json:"coverage_profile,omitempty"`
 	CoverageRiskClasses  []string               `json:"coverage_risk_classes,omitempty"`
 	FirstRunAt           int64                  `json:"first_run_at,omitempty"`
@@ -83,6 +83,7 @@ type Task struct {
 	Guard                *guard.Guard           `json:"-"`
 	TargetGuard          *guard.Guard           `json:"-"` // planner and main-agent hooks: target gate only
 	notify               chan struct{}
+	seedGrace            atomic.Pointer[seedGrace] // window of the last seed run, open or closed
 	lifecycleMu          sync.RWMutex
 	// lifecycleGen counts lifecycle commits (updateLifecycle calls). The
 	// planner gate reads the persisted task row outside taskStateMu, then
@@ -735,6 +736,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	if m.traffic != nil {
 		m.traffic.BashLoopGuard().SetCaptureEnabled(m.trafficOn)
 		m.traffic.SetTaskLogins(taskLogins(pg))
+		m.traffic.SetRelaxedTasks(m.ctfTask)
 	}
 	m.initOOB()
 	// LLM recording switch (off by default). The recorder reads this flag on every call.
@@ -2823,10 +2825,16 @@ func (t *Task) NotifyDoneWithResult(intentID, resultActivityID int64) {
 // NotifyFinding records that a worker reported a finding on intentID (summary),
 // then wakes the planner — so the round spells out which intent found what.
 func (t *Task) NotifyFinding(intentID int64, summary string) {
+	t.queueFinding(intentID, summary)
+	t.Notify()
+}
+
+// queueFinding is NotifyFinding without the wake: the next round, whatever wakes it,
+// is told about the finding.
+func (t *Task) queueFinding(intentID int64, summary string) {
 	t.trigMu.Lock()
 	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "finding", IntentID: intentID, Detail: summary})
 	t.trigMu.Unlock()
-	t.Notify()
 }
 
 // NotifyOOB records that an asynchronous out-of-band DNSLog callback arrived
@@ -2839,6 +2847,7 @@ func (t *Task) NotifyOOB(intentID int64, detail string) {
 	t.trigMu.Lock()
 	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "oob_callback", IntentID: intentID, Detail: detail})
 	t.trigMu.Unlock()
+	t.endSeedGrace()
 	t.Notify()
 }
 
@@ -2855,13 +2864,33 @@ func (t *Task) hasPendingOOB() bool {
 	return false
 }
 
+// pendingDone returns the intents of the queued worker-finished triggers.
+func (t *Task) pendingDone() []int64 {
+	t.trigMu.Lock()
+	defer t.trigMu.Unlock()
+	var ids []int64
+	for _, ev := range t.pendingTriggers {
+		if ev.Kind == "done" {
+			ids = append(ids, ev.IntentID)
+		}
+	}
+	return ids
+}
+
 // drainTriggersIfNoOOB atomically clears pending triggers and returns true
 // unless an asynchronous oob_callback, approval or target-health trigger is
-// queued, in which case all pending triggers are preserved and it returns false.
-func (t *Task) drainTriggersIfNoOOB() bool {
+// queued, or more workers finished than the done ones the caller looked at, in
+// which case all pending triggers are preserved and it returns false.
+func (t *Task) drainTriggersIfNoOOB(done int) bool {
 	t.trigMu.Lock()
 	defer t.trigMu.Unlock()
 	for _, ev := range t.pendingTriggers {
+		if ev.Kind == "done" {
+			done--
+		}
+		if done < 0 {
+			return false
+		}
 		if ev.Kind == "oob_callback" || ev.Kind == "approval" || (ev.Kind == "hint" && ev.HintOrigin == "target_health") {
 			return false
 		}
@@ -2893,6 +2922,9 @@ func (t *Task) NotifyGoal(texts []string) {
 // new hint folded into the graph overview.
 // One call → one trigger event (a batched add_hint counts as one, not one per hint).
 func (t *Task) NotifyHint(origin string, texts []string) {
+	if origin == "human" && len(texts) > 0 {
+		t.endSeedGrace()
+	}
 	t.notifyHint(origin, texts, false)
 }
 

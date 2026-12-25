@@ -228,9 +228,30 @@ func (s *ExplorationStore) AddNode(kind string, payload map[string]any, priority
 	return s.AddNodeContext(context.Background(), kind, payload, priority, state, origin, anchors)
 }
 
+// NodeLink describes an edge from an existing node to a node being inserted.
+type NodeLink struct {
+	From int64
+	Rel  string
+}
+
 // AddNodeContext is AddNode with a caller-supplied context bounding the
 // transaction, statement execution and commit.
 func (s *ExplorationStore) AddNodeContext(ctx context.Context, kind string, payload map[string]any, priority int, state, origin string, anchors []int64) (int64, error) {
+	return s.addNodeContext(ctx, kind, payload, priority, state, origin, anchors, nil)
+}
+
+// AddNodeWithLinks inserts a node and its incoming edges in one transaction, so
+// callers such as record_fact cannot leave a node visible without its lineage.
+func (s *ExplorationStore) AddNodeWithLinks(kind string, payload map[string]any, priority int, state, origin string, anchors []int64, links ...NodeLink) (int64, error) {
+	return s.addNodeContext(context.Background(), kind, payload, priority, state, origin, anchors, links)
+}
+
+// AddNodeWithLinksContext is AddNodeWithLinks with a caller-supplied context.
+func (s *ExplorationStore) AddNodeWithLinksContext(ctx context.Context, kind string, payload map[string]any, priority int, state, origin string, anchors []int64, links ...NodeLink) (int64, error) {
+	return s.addNodeContext(ctx, kind, payload, priority, state, origin, anchors, links)
+}
+
+func (s *ExplorationStore) addNodeContext(ctx context.Context, kind string, payload map[string]any, priority int, state, origin string, anchors []int64, links []NodeLink) (int64, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -268,6 +289,24 @@ VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
 	}
 	for _, a := range anchors {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO exploration_anchors(node_id, asset_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, id, a); err != nil {
+			return 0, err
+		}
+	}
+	for _, link := range links {
+		if link.From <= 0 || link.Rel == "" {
+			return 0, errors.New("node link requires a source node and relation")
+		}
+		var sourceOK bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM exploration_nodes WHERE id=$1 AND exploration_id=$2)`,
+			link.From, s.expID).Scan(&sourceOK); err != nil {
+			return 0, err
+		}
+		if !sourceOK {
+			return 0, fmt.Errorf("node link source %d is not in exploration %d", link.From, s.expID)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO exploration_edges(exploration_id, src_id, rel, dst_id)
+VALUES ($1,$2,$3,$4) ON CONFLICT (exploration_id, src_id, rel, dst_id) DO NOTHING`,
+			s.expID, link.From, link.Rel, id); err != nil {
 			return 0, err
 		}
 	}

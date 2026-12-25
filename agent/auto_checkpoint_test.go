@@ -287,6 +287,23 @@ func TestCheckpointCallsLookPastPlatformRecords(t *testing.T) {
 	}
 }
 
+// py_exec stands in the worker's tool list next to the record tools, but its
+// calls are work, named by their code.
+func TestCheckpointCallsShowPyExecCode(t *testing.T) {
+	f := newCheckpointFixture(t)
+	intent := f.intent("exhausted")
+	f.call(intent, "py_exec", map[string]any{"code": "for i in ids:\n    probe(i)", "session": "a"}, "ok")
+	if calls, err := lastWorkCalls(f.s, intent); err != nil || !slices.Equal(calls, []string{"py_exec: for i in ids: probe(i)"}) {
+		t.Errorf("calls=%q err=%v", calls, err)
+	}
+	if platformRecordTools()["py_exec"] {
+		t.Error("py_exec calls count as platform records")
+	}
+	if got := describeCall("verify_login", []byte(`{"code":"492871"}`)); got != "verify_login" {
+		t.Errorf("the one-time code of another tool is quoted: %q", got)
+	}
+}
+
 func TestCheckpointPieceIsOnePrintableLine(t *testing.T) {
 	if got := checkpointPiece("a\x00b\x1b[31mc\r\nd\xff", 100); got != "a b [31mc d?" {
 		t.Errorf("got %q", got)
