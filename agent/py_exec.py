@@ -1,10 +1,11 @@
-# The persistent Python interpreter behind the py_exec tool (py_exec.go), run
-# with "python3 -c". It holds the variables of one session and runs one request
-# at a time. Without the sandbox it is a child of the server (role "local"). In a
-# worker container each call starts a "client", which finds the interpreter of
-# its session (role "serve") on a Unix socket or starts it. Each request brings
-# the pipe for its output, so a process that an earlier call left in the
-# background cannot write into it.
+# The persistent Python interpreter behind the py_exec tool (py_exec.go). It reads
+# this program from its standard input, holds the variables of one session and runs
+# one request at a time. Without the sandbox it is a child of the server, with the
+# socket for the requests as descriptor 3 (role "local"). In a worker container each
+# call runs this program from the command line as a "client", which finds the
+# interpreter of its session (role "serve") on a Unix socket or starts it. Each
+# request brings the pipe for its output, so a process that an earlier call left in
+# the background cannot write into it.
 import base64
 import functools
 import hashlib
@@ -160,7 +161,8 @@ def receive(conn, private):
 
 
 def local_requests(private):
-    channel = socket.socket(socket.AF_UNIX, fileno=os.dup(0))
+    channel = socket.socket(socket.AF_UNIX, fileno=os.dup(3))
+    os.close(3)
     while True:
         private[:] = [channel.fileno()]
         request = receive(channel, private)
@@ -171,10 +173,13 @@ def local_requests(private):
 
 
 def socket_requests(path, ready, private):
+    expired = socket.timeout  # before user code can replace it
     listener = socket.socket(socket.AF_UNIX)
     try:
         listener.bind(path)
         listener.listen(128)
+        listener.settimeout(2)
+        own = os.stat(path).st_ino
     except OSError as e:
         os.write(ready, str(e).encode())
         os._exit(1)
@@ -182,7 +187,15 @@ def socket_requests(path, ready, private):
     os.close(ready)
     while True:
         private[:] = [listener.fileno()]
-        conn, _ = listener.accept()
+        try:
+            conn, _ = listener.accept()
+        except expired:
+            try:
+                if os.stat(path).st_ino == own:
+                    continue
+            except OSError:
+                pass
+            os.killpg(0, 9)  # /tmp was emptied: no call can reach, count or stop this one
         conn.settimeout(None)  # user code can set a default timeout
         private.append(conn.fileno())
         request = receive(conn, private)
@@ -244,10 +257,33 @@ def client(opt, code):
             return None
         return conn
 
-    def kill(conn):
+    def leader(conn):
         # The interpreter leads its own process group and called listen itself.
+        return struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[0]
+
+    def crowded(conn):
+        """Whether the threads and processes of the interpreter leave fewer than "spare"
+        free in the container. With none free no command starts, not even a reset."""
+        try:
+            with open(opt["pids"] + "max") as most, open(opt["pids"] + "current") as now:
+                if int(most.read()) - int(now.read()) >= opt["spare"]:
+                    return False
+        except (OSError, ValueError):
+            return False  # no limit, or none to read
+        pid, count = leader(conn), 0
+        for name in filter(str.isdigit, os.listdir("/proc")):
+            try:
+                with open("/proc/" + name + "/stat", "rb") as f:
+                    fields = f.read().rpartition(b")")[2].split()
+            except OSError:
+                continue  # it has ended
+            if int(fields[2]) == pid:
+                count += int(fields[17])
+        return count >= opt["spare"]
+
+    def kill(conn):
+        pid = leader(conn)
         # The socket goes too: a child of user code must not answer for it.
-        pid = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[0]
         try:
             os.unlink(opt["dir"] + "/" + sock)
         except FileNotFoundError:
@@ -261,17 +297,22 @@ def client(opt, code):
         """Starts the interpreter as an orphan, so it outlives this command."""
         with open("/proc/self/cmdline", "rb") as f:
             argv = f.read().split(b"\0")
-        argv = argv[:argv.index(b"-c") + 2]
+        at = argv.index(b"-c")
+        # The program goes in on standard input. In the command line it would fill each
+        # list of the processes and match what a worker stops its own ones by.
+        program = os.memfd_create("py_exec")
+        os.write(program, argv[at + 1])
+        os.lseek(program, 0, os.SEEK_SET)
         done, ready = os.pipe()
         if os.fork() == 0:
             try:
                 if os.fork() == 0:
                     os.setsid()
                     null = os.open(os.devnull, os.O_RDWR)
-                    for fd in (0, 1, 2):
-                        os.dup2(null, fd)
+                    for source, fd in ((program, 0), (null, 1), (null, 2)):
+                        os.dup2(source, fd)
                     os.set_inheritable(ready, True)
-                    os.execv(sys.executable, argv + ["serve", opt["dir"] + "/" + sock, str(ready)])
+                    os.execv(sys.executable, argv[:at] + ["-", "serve", opt["dir"] + "/" + sock, str(ready)])
             finally:
                 os._exit(0)
         os.close(ready)
@@ -352,13 +393,16 @@ def client(opt, code):
         if output.status is None:
             status[end] = True
             kill(conn)
+        elif crowded(conn):
+            status["crowded"] = True
+            kill(conn)
     except Refused as e:
         status = e.args[0]
     except Stopped:
         status["stopped"] = True
         if conn:
             kill(conn)
-    except TimeoutError:
+    except socket.timeout:
         status["timeout"] = True
         kill(conn)
     except OSError as e:
@@ -371,6 +415,8 @@ def client(opt, code):
     status["cut"] = output.cut
     sys.stdout.buffer.write(json.dumps(status).encode() + b"\n" + output.head)
     sys.stdout.flush()
+    # The runner explains a refusal of the file policy only for a command that failed.
+    sys.exit(output.status is not None and not output.status.endswith(b'"exit": 0}'))
 
 
 role = sys.argv[1]

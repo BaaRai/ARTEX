@@ -147,7 +147,10 @@ the whole deployment; an operator can also switch it like any other tool.
 - **Sessions**: the `session` parameter names an interpreter. Sessions belong to
   the task, so several workers can use one; a task has at most 4. Pause, stop,
   deletion and the end of the task close them. In the sandbox the interpreters
-  end with the processes of the container.
+  end with the processes of the container. One also ends by itself after a worker
+  emptied `/tmp`. With the Docker backend on a host with cgroup v2, one is stopped
+  when a call leaves fewer than 64 of the 512 threads and processes of the
+  container free and the interpreter holds 64 or more of them.
 - **Limits of a call**: 64 KiB of code, 60 seconds by default and 300 at most.
   A timeout stops the interpreter, and the next call starts a clean one.
 
@@ -160,14 +163,16 @@ Know these limits when you write rules or read the traffic:
 - Rules on command arguments read Bash commands only, so they do not see a
   program that Python code starts with `subprocess`.
 - `http`, `requests` and `urllib.request` use the proxy credentials of the
-  current call. A client that reads the proxy when it is created (httpx, aiohttp,
-  a kept HTTPS tunnel) stays attributed to the call that opened it.
+  current call. A client that reads the proxy when it is created (httpx) and a kept
+  HTTPS tunnel stay attributed to the call that opened them. aiohttp uses the proxy
+  only with `trust_env=True`.
 - A thread that goes on after its call uses the credentials of the call that runs
   at that moment, so its traffic is attributed to that one.
 - The output of a call closes when the call returns. A process that goes on in the
   background needs a file for its output, or its next write fails.
-- A timeout or a reset ends the process group of the interpreter. As with Bash, a
-  process that started a session of its own (`setsid`) survives it.
+- A timeout or a reset ends the process group of the interpreter. A process that
+  started a session of its own (`setsid`) survives it, in the sandbox too, where a
+  timeout of Bash ends every process in the container.
 - Path approvals of the task are not available in `py_exec`; use Bash for them.
 
 ### Android emulator (optional KVM)

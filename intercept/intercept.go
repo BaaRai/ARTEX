@@ -1213,17 +1213,32 @@ func (m *matchState) decodedInputs() []textSubject {
 // contains \n, \r, \t or \f, a second form keeps those whitespace bytes raw
 // while still escaping quotes and backslashes so JSON-string scans
 // (?:[^"\\]|\\.)* cross embedded quotes and \b sees real line boundaries.
+//
+// The lines are read as Python reads them. An empty comment follows each comment, so
+// that \s in a rule does not join its last word to the next line, and a line that a
+// backslash continues is one line. A # with a quote after it can be inside a string and
+// counts as no comment. The rule for Python HTTP clients knows session but not http, the
+// session that the tool preloads, so http.delete is read as session.delete too.
 func pyExecCommandInputs(input []byte) []string {
 	code := declaredFields(input).Code
 	if code == "" {
 		return nil
 	}
-	out := appendPyExecCommandSubjects(nil, code)
-	if normalized := norm.NFKC.String(code); normalized != "" && normalized != code {
-		out = appendPyExecCommandSubjects(out, normalized)
+	code = pyExecComment.ReplaceAllString(pyExecLineEnds.Replace(code), "$0 #")
+	code = strings.ReplaceAll(code, "\\\n", " ")
+	var out []string
+	for _, view := range []string{code, norm.NFKC.String(code)} {
+		out = appendPyExecCommandSubjects(out, view)
+		out = appendPyExecCommandSubjects(out, pyExecDelete.ReplaceAllString(view, "${1}session.delete"))
 	}
 	return out
 }
+
+var (
+	pyExecLineEnds = strings.NewReplacer("\r\n", "\n", "\r", "\n")
+	pyExecComment  = regexp.MustCompile(`(?m)(?:^|\s)#[^'"\n]*$`)
+	pyExecDelete   = regexp.MustCompile(`(^|[^\w.$])http\.delete\b`)
+)
 
 func appendPyExecCommandSubjects(out []string, code string) []string {
 	// No HTML escaping, so < > & read as they do in the input as written.

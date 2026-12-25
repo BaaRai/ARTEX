@@ -6,12 +6,14 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"strings"
 	"syscall"
 )
 
-// startPyProc starts a local interpreter. Its standard input is a socket, because a
-// pipe cannot carry the descriptors of the requests. What it writes before the first
-// request goes to out.
+// startPyProc starts a local interpreter. It reads its program from the standard
+// input: in the command line it would fill each list of the processes and match what a
+// worker stops its own ones by. The requests come over a socket, because a pipe cannot
+// carry their descriptors. What it writes before the first request goes to out.
 func startPyProc(python []string, cwd string, env []string, out *os.File) (*pyProc, error) {
 	syscall.ForkLock.RLock()
 	ends, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
@@ -31,7 +33,8 @@ func startPyProc(python []string, cwd string, env []string, out *os.File) (*pyPr
 		return nil, err
 	}
 	cmd := exec.Command(python[0], python[1:]...)
-	cmd.Dir, cmd.Env, cmd.Stdin, cmd.Stdout, cmd.Stderr = cwd, env, child, out, out
+	cmd.Dir, cmd.Env, cmd.Stdin, cmd.Stdout, cmd.Stderr = cwd, env, strings.NewReader(pyExecSource), out, out
+	cmd.ExtraFiles = []*os.File{child}
 	// The leader of a session cannot leave its process group, which kill ends.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {

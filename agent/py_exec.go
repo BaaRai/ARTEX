@@ -51,13 +51,19 @@ const (
 	// interpreter (10 seconds at most) and the kill after the real deadline.
 	pyExecRunnerMargin = 20000
 	pyExecStartTimeout = 10 * time.Second
+	// pyExecSpare is how many processes a worker container, which has 512 and counts
+	// threads too, needs for the next commands of the workers.
+	pyExecSpare = 64
 )
 
 var (
 	pyExecSessionRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
 	// pyExecBusyWait is how long a call waits for the session of another call.
 	pyExecBusyWait = 5 * time.Second
-	pyExecFlags    = []string{"-I", "-B", "-u"}
+	// pyExecPids begins the names of the files with the process limit of a container
+	// (cgroup v2).
+	pyExecPids  = "/sys/fs/cgroup/pids."
+	pyExecFlags = []string{"-I", "-B", "-u"}
 	// pyExecRequestEnv are the variables each request carries, ENV in py_exec.py.
 	pyExecRequestEnv = []string{
 		"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
@@ -189,6 +195,7 @@ type pyExecStatus struct {
 	Timeout bool     `json:"timeout"` // this and the next two: the interpreter is gone
 	Stopped bool     `json:"stopped"`
 	Died    bool     `json:"died"`
+	Crowded bool     `json:"crowded"` // too: what the code left fills the container
 	Cut     bool     `json:"cut"`
 	Full    []string `json:"full"`  // no free session: the names in use
 	Error   string   `json:"error"` // the code did not run
@@ -235,11 +242,6 @@ func runPyExec(ctx context.Context, input json.RawMessage, tc *actool.ToolContex
 			return actool.Errorf("Error: the code did not run: " + st.Error), nil
 		}
 		if st.Full != nil {
-			// The container kept sessions of an earlier run that the map does not
-			// know. The refused name must not take the place of one of them.
-			pyExecMu.Lock()
-			delete(s.task.sessions, call.session)
-			pyExecMu.Unlock()
 			return actool.Errorf("Error: " + pyExecFullError(st.Full).Error()), nil
 		}
 		return call.result(tc, out, st, preempted != nil && preempted.Load()), nil
@@ -279,6 +281,9 @@ func (c pyExecCall) result(tc *actool.ToolContext, out string, st pyExecStatus, 
 		failed = true
 	case st.Died:
 		note("the interpreter ended while the code ran; its variables are lost")
+		failed = true
+	case st.Crowded:
+		note("the code left so many threads or processes that too few are free for other commands; %s. End them within the call, for example with \"with ThreadPoolExecutor(50) as pool:\"", lost)
 		failed = true
 	case failed:
 		note("exit code %d", st.Exit)
@@ -341,7 +346,9 @@ func openPySession(ctx, life context.Context, taskID string, call pyExecCall) (*
 	}
 	s := t.sessions[call.session]
 	if s == nil {
-		if len(t.sessions) >= pyExecMaxSessions {
+		// In the sandbox the container counts its interpreters: a name of this map can
+		// belong to one that ended with an earlier container.
+		if !SandboxRequired() && len(t.sessions) >= pyExecMaxSessions {
 			names := slices.Sorted(maps.Keys(t.sessions))
 			pyExecMu.Unlock()
 			return nil, pyExecFullError(names)
@@ -407,6 +414,7 @@ func (c pyExecCall) runInSandbox(ctx context.Context, taskID string, tc *actool.
 	opt, _ := json.Marshal(map[string]any{
 		"dir": "/tmp/artex-py-" + dir, "session": c.session, "who": c.who, "reset": c.reset,
 		"timeout_ms": c.timeoutMS, "cap": pyExecMaxSessions, "max_output": pyExecMaxOutput, "max_status": pyExecMaxStatus,
+		"pids": pyExecPids, "spare": pyExecSpare,
 	})
 	argv := append([]string{"python3"}, pyExecFlags...)
 	// The prefix of the worker image, which -I would ignore in the environment.
@@ -437,6 +445,9 @@ func (c pyExecCall) runInSandbox(ctx context.Context, taskID string, tc *actool.
 		res = actool.Errorf("Error: " + refused.Error())
 	case resp.ExitCode == 127:
 		res = actool.Errorf("Error: python3 is not available in the worker image; use Bash")
+	case resp.ExitCode == 137 || resp.ExitCode == 255:
+		// SIGKILL, of the wrapper (137) or of its child (255).
+		res = actool.Errorf("Error: the call was killed: with the worker container of the task, which is replaced when another command times out or is cancelled, or by a kill command that matched python3. The variables of all py_exec sessions of the task may be lost; check them before you run the code again.")
 	default:
 		res = formatSandboxExecResult(resp, tc)
 	}
@@ -450,7 +461,7 @@ func localPyExecCommand() ([]string, error) {
 	if set == nil {
 		return nil, errors.New("py_exec is not set up on this server; use Bash")
 	}
-	name, argv, err := (*set)(append(slices.Clone(pyExecFlags), "-c", pyExecSource, "local"))
+	name, argv, err := (*set)(append(slices.Clone(pyExecFlags), "-", "local"))
 	if err != nil {
 		return nil, err
 	}
@@ -535,7 +546,7 @@ func (s *pySession) startProc(ctx context.Context, python []string, cwd string, 
 // pyProc is a local interpreter, the leader of its own process group.
 type pyProc struct {
 	pid     int
-	channel *net.UnixConn // its standard input
+	channel *net.UnixConn // its descriptor 3, for the requests
 	killed  atomic.Bool
 	dead    chan struct{} // the process has ended
 }

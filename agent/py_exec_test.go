@@ -606,7 +606,6 @@ func TestPyExecSandboxDeadServers(t *testing.T) {
 		_ = syscall.Kill(waitKill, syscall.SIGKILL)
 		waitGone(t, waitKill)
 	}
-	ClosePyExecSessions(f.id)
 	if out := f.call(1, pyArgs{"code": "print(1)", "session": "e"}).Flatten(); out != "1\n"+newPyNote("e") {
 		t.Fatalf("dead sessions count: %q", out)
 	}
@@ -617,6 +616,126 @@ func TestPyExecSandboxDeadServers(t *testing.T) {
 	if fi, err := os.Stat("/tmp/artex-py-" + f.id); err != nil || fi.Mode().Perm() != 0o700 {
 		t.Fatalf("socket directory: %v %v", fi, err)
 	}
+}
+
+// A worker that empties /tmp takes the sockets away. The interpreters must end then,
+// with what their code started: nobody can reach, count or stop them any more.
+func TestPyExecSandboxEmptiedTmp(t *testing.T) {
+	f := newPyFixture(t, true)
+	old, idle := f.pid("a"), f.pid("b")
+	child, err := strconv.Atoi(strings.TrimSpace(f.call(1, pyArgs{"code": "import subprocess; print(subprocess.Popen(['sleep', '60']).pid)", "session": "b"}).Flatten()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll("/tmp/artex-py-" + f.id); err != nil {
+		t.Fatal(err)
+	}
+	// A new interpreter takes the name of the first one before that one looks.
+	next := f.pid("a")
+	// The interpreter looks at its socket whatever the code did to the module.
+	f.call(1, pyArgs{"code": "import socket; socket.timeout = 5", "session": "a"})
+	for _, pid := range []int{old, idle, child} {
+		waitGone(t, pid)
+	}
+	time.Sleep(2500 * time.Millisecond)
+	if pid := f.pid("a"); pid != next {
+		t.Fatalf("the interpreter with a socket was replaced: %d, then %d", next, pid)
+	}
+}
+
+// Threads and processes that the code leaves must not use up those of the container.
+func TestPyExecSandboxCrowdedContainer(t *testing.T) {
+	f := newPyFixture(t, true)
+	prev := pyExecPids
+	pyExecPids = filepath.Join(t.TempDir(), "pids.")
+	t.Cleanup(func() { pyExecPids = prev })
+	const (
+		threads   = "import threading\ngo = threading.Event()\nfor _ in range(%d): threading.Thread(target=go.wait, daemon=True).start()\nprint('done')"
+		processes = "import subprocess\nleft = [subprocess.Popen(['sleep', '60']) for _ in range(%d)]\nprint('done')"
+	)
+	for _, tc := range []struct {
+		name, code, most, now string
+		left                  int // besides the interpreter
+		stopped               bool
+	}{
+		{"threads", threads, "512", "449", 63, true},
+		{"processes", processes, "512", "449", 63, true},
+		{"a name that is not UTF-8", "open('/proc/self/comm', 'wb').write(b'\\xe7')\n" + threads, "512", "449", 63, true},
+		{"room for other commands", threads, "512", "448", 63, false},
+		{"others use them", threads, "512", "511", 62, false},
+		{"no limit", threads, "max", "511", 63, false},
+		{"no limit to read", threads, "", "", 63, false},
+	} {
+		for file, text := range map[string]string{"max": tc.most, "current": tc.now} {
+			_ = os.Remove(pyExecPids + file)
+			if text == "" {
+				continue
+			}
+			if err := os.WriteFile(pyExecPids+file, []byte(text+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		pid := f.pid("s")
+		res := f.call(1, pyArgs{"code": fmt.Sprintf(tc.code, tc.left), "session": "s"})
+		if !strings.HasPrefix(res.Flatten(), "done\n") || res.IsError != tc.stopped || strings.Contains(res.Flatten(), "too few are free for other commands") != tc.stopped {
+			t.Errorf("%s: IsError %v, %q", tc.name, res.IsError, res.Flatten())
+		}
+		if tc.stopped {
+			waitGone(t, pid)
+		}
+		if out := f.call(1, pyArgs{"code": "print(1)", "session": "s", "reset": true}).Flatten(); out != "1\n" {
+			t.Fatalf("%s: the next call: %q", tc.name, out)
+		}
+	}
+}
+
+// The runner explains a refusal of the file policy for a command that failed.
+func TestPyExecSandboxPolicyHint(t *testing.T) {
+	f := newPyFixture(t, true)
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired, Runner: &fakeShellRunner{fn: func(id string, req sandbox.ExecRequest) (sandbox.ExecResponse, error) {
+		resp, err := f.runner.Exec(context.Background(), id, req)
+		return sandbox.ApplyLandlockHint(resp, "required"), err
+	}}})
+	for code, want := range map[string]bool{
+		"raise PermissionError(13, 'Permission denied')":  true,
+		"print('Permission denied')\nraise SystemExit(3)": true,
+		"print('Permission denied')":                      false,
+		"raise ValueError('x')":                           false,
+	} {
+		if out := f.call(1, pyArgs{"code": code}).Flatten(); strings.HasPrefix(out, "[sandbox] ") != want {
+			t.Errorf("%s: %q", code, out)
+		}
+	}
+}
+
+// A list of the processes stays readable, and a worker that stops its own python3 -c
+// or its own listener does not hit the interpreters. Its own python3 -c does not hit the
+// client of a running call either, which has the program in its command line.
+func TestPyExecCommandLine(t *testing.T) {
+	if strings.Contains(pyExecSource, "python3 -c") {
+		t.Error("the program contains python3 -c")
+	}
+	bothPyTransports(t, func(t *testing.T, f *pyFixture) {
+		line, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", f.pid("s")))
+		if err != nil {
+			t.Skip(err)
+		}
+		if len(line) > 200 || bytes.Contains(line, []byte("-c")) {
+			t.Fatalf("%d bytes: %q", len(line), line)
+		}
+	})
+}
+
+// The channel of the requests is no descriptor of the programs that the code starts.
+func TestPyExecChildDescriptors(t *testing.T) {
+	bothPyTransports(t, func(t *testing.T, f *pyFixture) {
+		if _, err := os.Stat("/proc/self/fd"); err != nil {
+			t.Skip(err)
+		}
+		if out := f.ok("import os\n_ = os.system('ls -l /proc/self/fd')"); !strings.Contains(out, "0 -> /dev/null") || strings.Contains(out, "socket:") {
+			t.Fatal(out)
+		}
+	})
 }
 
 func TestPyExecValidatesItsInput(t *testing.T) {
@@ -679,6 +798,8 @@ func TestPyExecSandboxErrors(t *testing.T) {
 	}{
 		{"no python3", sandbox.ExecResponse{ExitCode: 127, Stderr: `exec: "python3": executable file not found in $PATH`}, nil, "python3 is not available in the worker image; use Bash"},
 		{"replaced", sandbox.ExecResponse{}, fmt.Errorf("x: %w", sandbox.ErrWorkerReplaced), "variables of all py_exec sessions of the task are lost"},
+		{"killed with the container", sandbox.ExecResponse{ExitCode: 137}, nil, "variables of all py_exec sessions of the task may be lost"},
+		{"killed", sandbox.ExecResponse{ExitCode: 255}, nil, "variables of all py_exec sessions of the task may be lost"},
 		{"runner", sandbox.ExecResponse{}, errors.New("no route"), "sandbox execution failed"},
 		{"policy", sandbox.ExecResponse{ExitCode: 126, Stderr: "artex-exec-wrap: " + landlock.RefusedNotice + ": no support"}, nil, landlock.RefusedNotice},
 		{"garbage", sandbox.ExecResponse{ExitCode: 1, Stderr: "Traceback"}, nil, "Traceback"},
