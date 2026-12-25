@@ -467,9 +467,14 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
 
 
 def _atomic_write_text(path: pathlib.Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}.{threading.get_ident()}")
-    tmp.write_text(content, encoding="utf-8")
-    os.replace(tmp, path)
+    try:
+        tmp.write_text(content, encoding="utf-8")
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def _write_outputs(results: list[ChallengeResult], output_json: str, output_md: str) -> tuple[dict[str, Any], str]:
@@ -502,7 +507,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--limit", type=int, default=0, help="Optional maximum number of challenges to run")
     parser.add_argument("--timeout-sec", type=int, default=900, help="Per-challenge ARTEX task timeout in seconds")
     parser.add_argument("--poll-sec", type=float, default=5.0, help="Polling interval in seconds")
-    parser.add_argument("--task-mode", default="goal", choices=["goal", "coverage"], help="ARTEX task_mode")
+    parser.add_argument("--task-mode", default="goal", choices=["goal", "coverage", "ctf"], help="ARTEX task_mode")
     parser.add_argument("--coverage-profile", default="", help="Optional coverage_profile when --task-mode=coverage")
     parser.add_argument("--company-id", action="append", type=int, default=[], help="Optional company_id to attach to created tasks (repeatable)")
     parser.add_argument("--auto-approve-scope", action="store_true", help="Add the challenge target host via POST /api/tasks/{id}/scope so sandbox egress is permitted")
