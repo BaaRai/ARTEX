@@ -161,6 +161,7 @@ type ToolSet struct {
 	ts                 *db.ExplorationStore
 	statefulGuard      *intercept.StatefulTargetGuard
 	strictGateConstant *bool
+	maxParallelSlots   int
 	worker             string
 	proxyAddr          string
 	proxyCACert        string
@@ -1529,6 +1530,9 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	// covers (#1193). Prompt-only dedup let the planner run two workers
 	// on the same PoC; the server now enforces it.
 	if err := t.checkDuplicateIntent(it); err != nil {
+		return 0, err
+	}
+	if err := t.checkParallelSlotCap(it); err != nil {
 		return 0, err
 	}
 	payload := map[string]any{"summary": it.Summary}

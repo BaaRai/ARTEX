@@ -3,6 +3,12 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
 	"github.com/Autumn-27/artex/db"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -151,6 +157,18 @@ func (t *ToolSet) planningFocusOverview(ctx context.Context, out map[string]any)
 	} else {
 		out["planning_continuations"] = focus
 	}
+
+	if cap := t.effectiveParallelSlots(); cap > 0 {
+		if used, err := t.activeParallelIntentSlots(time.Now()); err == nil {
+			avail := cap - used
+			if avail < 0 {
+				avail = 0
+			}
+			out["parallel_slots_limit"] = cap
+			out["parallel_slots_used"] = used
+			out["parallel_slots_available"] = avail
+		}
+	}
 }
 func (t *ToolSet) listPlanningContinuations() actool.CoreTool {
 	return t.readExpTool("list_planning_continuations", "Find older incomplete checkpoints and evidenced blocker candidates across the entire task graph, including records outside recent windows and folded in digests. Read node_detail before judging relevance; this is not a queue or automatic permission to repeat work.", obj(map[string]any{"before": intp("older-than node ID cursor"), "limit": intp("default 10, maximum 50"), "q": str("optional keyword in full fact metadata, including checkpoint and revisit condition")}), func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
@@ -172,4 +190,112 @@ func (t *ToolSet) listPlanningContinuations() actool.CoreTool {
 
 func listGoalsSchema() map[string]any {
 	return obj(map[string]any{"state": str("optional open or met"), "page": intp("1-based page"), "limit": intp("page size, default 100, max 200")})
+}
+
+// SetMaxParallelSlots caps how many live (open + running) non-future-scheduled
+// intents may coexist on this ToolSet so shallow planner parallelism cannot
+// exhaust local LLM KV-cache slots. Passing n <= 0 clears the explicit cap and
+// falls back to ARTEX_LLM_MAX_PARALLEL_SLOTS (0 = unlimited, preserving default
+// behavior).
+func (t *ToolSet) SetMaxParallelSlots(n int) {
+	if n <= 0 {
+		t.maxParallelSlots = 0
+		return
+	}
+	t.maxParallelSlots = n
+}
+
+func parallelSlotCapFromEnv() int {
+	raw := strings.TrimSpace(os.Getenv("ARTEX_LLM_MAX_PARALLEL_SLOTS"))
+	if raw == "" {
+		return 0
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return n
+}
+
+func (t *ToolSet) effectiveParallelSlots() int {
+	if t != nil && t.maxParallelSlots > 0 {
+		return t.maxParallelSlots
+	}
+	return parallelSlotCapFromEnv()
+}
+
+func isFutureScheduledIntent(payload json.RawMessage, now time.Time) bool {
+	if len(payload) == 0 {
+		return false
+	}
+	var p struct {
+		NotBefore string `json:"not_before"`
+	}
+	if err := json.Unmarshal(payload, &p); err != nil || strings.TrimSpace(p.NotBefore) == "" {
+		return false
+	}
+	ts, err := time.Parse(time.RFC3339, strings.TrimSpace(p.NotBefore))
+	if err != nil {
+		return false
+	}
+	return ts.After(now)
+}
+
+// countActiveParallelIntentSlots counts open/running intents that compete for
+// live worker/LLM slots right now (excluding finished states and future
+// not_before scheduled intents).
+func countActiveParallelIntentSlots(nodes []*db.Node, now time.Time) int {
+	active := 0
+	for _, n := range nodes {
+		if n == nil {
+			continue
+		}
+		if n.State != "open" && n.State != "running" {
+			continue
+		}
+		if isFutureScheduledIntent(n.Payload, now) {
+			continue
+		}
+		active++
+	}
+	return active
+}
+
+func (t *ToolSet) activeParallelIntentSlots(now time.Time) (int, error) {
+	if t == nil || t.ts == nil {
+		return 0, nil
+	}
+	ns, err := t.ts.ListAllByKind(db.KindIntent, 200)
+	if err != nil {
+		return 0, err
+	}
+	return countActiveParallelIntentSlots(ns, now), nil
+}
+
+func checkParallelSlotLimit(active, cap int, notBefore string, now time.Time) error {
+	if cap <= 0 {
+		return nil
+	}
+	if strings.TrimSpace(notBefore) != "" {
+		if ts, err := time.Parse(time.RFC3339, strings.TrimSpace(notBefore)); err == nil && ts.After(now) {
+			return nil
+		}
+	}
+	if active >= cap {
+		return fmt.Errorf("parallel worker slot cap reached (%d/%d open or running intents); wait for active workers to finish or steer/kill an existing intent before dispatching more", active, cap)
+	}
+	return nil
+}
+
+func (t *ToolSet) checkParallelSlotCap(it intentItem) error {
+	cap := t.effectiveParallelSlots()
+	if cap <= 0 {
+		return nil
+	}
+	now := time.Now()
+	active, err := t.activeParallelIntentSlots(now)
+	if err != nil {
+		return nil // fail open on transient read error, matching checkDuplicateIntent
+	}
+	return checkParallelSlotLimit(active, cap, it.NotBefore, now)
 }

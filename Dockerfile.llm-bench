@@ -1,0 +1,20 @@
+# syntax=docker/dockerfile:1
+# Standalone multi-stage build for the neutral ARTEX LLM engineering benchmark
+# runner (cmd/artex-llm-bench). No frontend build, no attack tools, no overlay
+# dependency on the production image.
+
+FROM --platform=$BUILDPLATFORM golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+ARG TARGETOS=linux
+ARG TARGETARCH=amd64
+RUN --mount=type=cache,target=/root/.cache/go-build     CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH}     go build -trimpath -o /out/artex-llm-bench ./cmd/artex-llm-bench
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=build /out/artex-llm-bench /usr/local/bin/artex-llm-bench
+WORKDIR /work
+ENTRYPOINT ["/usr/local/bin/artex-llm-bench"]

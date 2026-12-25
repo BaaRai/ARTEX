@@ -1,0 +1,59 @@
+# Standalone, reproducible environment for ARTEX neutral LLM engineering
+# benchmarking (tokens/cost, latency p50/p95 + TTFT, Phase 3 tool-call parse
+# error rate, and context-overflow / window-pressure telemetry).
+#
+# Does NOT merge with docker-compose.yml and does NOT modify docker-compose.bench.yml.
+#
+# Quick start:
+#   # 1. Offline self-check (no live model or DB required):
+#   docker compose -f docker-compose.llm-bench.yml run --rm bench-runner \
+#     --self-check --out-json /results/self-check.json --out-md /results/self-check.md
+#
+#   # 2. Live OpenAI-compatible streaming probe (Colab / vLLM / llama-server):
+#   LLM_BASE_URL=https://YOUR-TUNNEL.trycloudflare.com/v1 \
+#   LLM_API_KEY=your-key \
+#   LLM_MODEL=qwen3.8-27b-heretic \
+#   docker compose -f docker-compose.llm-bench.yml run --rm bench-runner \
+#     --mode probe --runs 5 --context-window 128000 \
+#     --out-json /results/probe.json --out-md /results/probe.md
+#
+#   # 3. Query ARTEX Postgres telemetry (llm_usage + llm_records):
+#   docker compose -f docker-compose.llm-bench.yml up -d bench-postgres
+#   docker compose -f docker-compose.llm-bench.yml run --rm bench-runner \
+#     --mode db --dsn "postgres://artex:${BENCH_POSTGRES_PASSWORD:-benchpass}@bench-postgres:5432/artex_bench?sslmode=disable" \
+#     --out-json /results/db.json --out-md /results/db.md
+
+services:
+  bench-postgres:
+    image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+    environment:
+      POSTGRES_USER: ${BENCH_POSTGRES_USER:-artex}
+      POSTGRES_PASSWORD: ${BENCH_POSTGRES_PASSWORD:-benchpass}
+      POSTGRES_DB: ${BENCH_POSTGRES_DB:-artex_bench}
+    volumes:
+      - artex_llm_bench_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${BENCH_POSTGRES_USER:-artex} -d ${BENCH_POSTGRES_DB:-artex_bench}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: "no"
+
+  bench-runner:
+    build:
+      context: .
+      dockerfile: Dockerfile.llm-bench
+    image: artex-llm-bench:local
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgres://${BENCH_POSTGRES_USER:-artex}:${BENCH_POSTGRES_PASSWORD:-benchpass}@bench-postgres:5432/${BENCH_POSTGRES_DB:-artex_bench}?sslmode=disable}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+    volumes:
+      - ./bench-results:/results
+    restart: "no"
+
+volumes:
+  artex_llm_bench_pgdata:
