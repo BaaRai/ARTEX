@@ -12,6 +12,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/rsi/lift"
 )
 
 // rsiLessonsMode reads the shadow-mode switch:
@@ -31,6 +32,23 @@ func rsiLessonsMode() string {
 	default:
 		return "off"
 	}
+}
+
+// rsiHoldoutPerMille reads the lift-experiment holdout rate in parts per
+// thousand from ARTEX_RSI_LESSONS_HOLDOUT. It governs only inject mode: the
+// given fraction of inject-mode tasks is deterministically held out of
+// injection (logged as shadow) so the two arms' outcomes can be compared.
+// Unset, empty, non-numeric, or <=0 means 0 (no task held out; inject behaves
+// exactly as before). Values are clamped to [0, 1000].
+func rsiHoldoutPerMille() int {
+	v, err := strconv.Atoi(strings.TrimSpace(os.Getenv("ARTEX_RSI_LESSONS_HOLDOUT")))
+	if err != nil || v < 0 {
+		return 0
+	}
+	if v > 1000 {
+		return 1000
+	}
+	return v
 }
 
 // wireTaskLessons selects the lessons visible to a task and, in inject mode,
@@ -69,7 +87,16 @@ func (s *Server) wireTaskLessons(t *Task, wk *agent.Worker, pl *agent.Planner) {
 	if block == "" {
 		return
 	}
-	if mode == "inject" {
+	// Lift experiment: in inject mode, deterministically hold a configured
+	// fraction of tasks out of injection — they are logged as shadow instead,
+	// so rsi/lift can later compare the injected and held-out arms' outcomes.
+	// With ARTEX_RSI_LESSONS_HOLDOUT unset (0) no task is held out and effMode
+	// == mode, so behavior is identical to before this experiment existed.
+	effMode := mode
+	if mode == "inject" && lift.Arm(taskID, rsiHoldoutPerMille()) == lift.ArmHoldout {
+		effMode = "shadow"
+	}
+	if effMode == "inject" {
 		wk.SetLessonsBlock(block)
 		pl.SetLessonsBlock(block)
 		// Structured path alongside the prose block (same inject gate): the planner
@@ -79,7 +106,7 @@ func (s *Server) wireTaskLessons(t *Task, wk *agent.Worker, pl *agent.Planner) {
 		// block for length still steers intent ranking.
 		pl.SetLessonSignal(agent.NewLessonSignal(lessons))
 	}
-	if err := s.m.PG().LogLessonUsage(context.Background(), taskID, ids, mode); err != nil {
+	if err := s.m.PG().LogLessonUsage(context.Background(), taskID, ids, effMode); err != nil {
 		log.Printf("[rsi] lesson usage log failed for task %s: %v", t.ID, err)
 	}
 }
