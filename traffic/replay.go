@@ -292,6 +292,12 @@ func (t *Traffic) Replay(ctx context.Context, req ReplayRequest) (ReplayResult, 
 			res.Headers = append(res.Headers, ReplayHeader{Name: k, Value: v})
 		}
 	}
+	// A replayed Accept-Encoding makes the target compress its answer. Decode it
+	// for display; the headers stay as received.
+	if decoded, ok := decodeBody(resp.Header, data, maxReplayResponse+1); ok {
+		res.Truncated = len(data) > maxReplayResponse
+		data = decoded
+	}
 	if len(data) > maxReplayResponse {
 		data = data[:maxReplayResponse]
 		res.Truncated = true

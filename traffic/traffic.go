@@ -1828,6 +1828,21 @@ func (t *Traffic) decodedResponse(id string) (head string, body []byte, ok bool)
 	return respHead, dec, true
 }
 
+// DecodedResponse returns the raw text of a response with its compressed body
+// decoded, for display. ok is false when there is nothing to decode and the
+// text from Get is the one to show.
+func (t *Traffic) DecodedResponse(id string) (raw string, ok bool) {
+	head, body, ok := t.decodedResponse(id)
+	if !ok {
+		return "", false
+	}
+	raw = assembleRaw(head, body, sql.NullString{}, 0)
+	if len(body) >= maxIndexBody {
+		raw += "\n…[truncated]"
+	}
+	return raw, true
+}
+
 // ftsFilter builds the SQL condition restricting rows to those whose indexed
 // text matches term. ok is false when full-text search cannot serve the term —
 // no FTS index on this build, or fewer than three characters, which the trigram
