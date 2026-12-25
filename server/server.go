@@ -300,6 +300,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		log.Fatalf("[browser] %v", errSharedBrowserHeadedNoDisplay)
 	}
 	s.engine.SetKillSwitchConfig(dataDir, s.execPriv)
+	agent.SetPyExecCommand(s.pyExecCommand)
 	s.engine.SetSandbox(s.sandboxClient, s.sandboxMode, dataDir)
 	if s.sandboxMode != "" {
 		agent.SetSandboxExecutor(&agent.SandboxExecutor{
@@ -451,7 +452,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	// Fill the tool cache for any enabled MCP that has none yet (notably the
 	// seeded browser MCP on first run). Async so it never blocks startup.
 	go s.discoverEmptyMCPsOnStartup()
-	m.SetTerminalHook(s.releaseFinishedTaskSandbox)
+	m.SetTerminalHook(s.releaseFinishedTask)
 	s.restoreTaskRuntimes()
 	s.startStaleSandboxReap()
 	go s.reconcileConcurrency()

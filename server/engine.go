@@ -2275,7 +2275,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	workCtx = intercept.WithTaskContext(workCtx, t.ID, label, taskEmit)
 	workCtx = intercept.WithTargetScope(workCtx, t.targetScope(intercept.DefaultTargetWaitBound))
 	workCtx = e.m.withJepaAdvisor(workCtx, t.ID)
-	workCtx = e.withTaskSandbox(workCtx, t.ID)
+	workCtx = agent.WithTaskLifetime(e.withTaskSandbox(workCtx, t.ID), ectx)
 	if t.ctf() {
 		workCtx = agent.WithCTFMode(workCtx)
 	}

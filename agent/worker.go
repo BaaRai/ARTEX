@@ -798,6 +798,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	base = withWireTools(ctx, tsx, base)
 	// Keep Glob and MultiEdit excluded. Grep uses the same root as Read.
 	base = append(base, workerDefaultTools(w.workDir)...)
+	base = dropUnavailablePyExec(ctx, base)
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), IntentID: intent.ID})
 	// Worker-only loop guards: the failure-loop guard pauses the intent for
 	// operator input after three identical deterministic tool failures (#894);
@@ -900,9 +901,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		effBudget = seedCap
 	}
 	maxDur, clamped := clampMaxDuration(tc.DeadlineUnix, effBudget)
-	settle := wrapupSettlement("worker", []string{"Bash", "shell_open", "shell_send"})
+	settle := wrapupSettlement("worker", []string{"Bash", "shell_open", "shell_send", pyExecToolName})
 	if tc.DeadlineUnix > 0 {
-		settle = wrapupSettlementForTask("worker", []string{"Bash", "shell_open", "shell_send"}, clamped)
+		settle = wrapupSettlementForTask("worker", []string{"Bash", "shell_open", "shell_send", pyExecToolName}, clamped)
 	}
 	opts := agentcore.Options{
 		Provider:        w.prov,

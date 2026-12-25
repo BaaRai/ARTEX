@@ -148,6 +148,8 @@ services:
       # reachable from the panel (host start or an X-socket override).
       ARTEX_BROWSER_HEADED: ${ARTEX_BROWSER_HEADED:-}
       ARTEX_SHARED_BROWSER_LOCK_TIMEOUT: ${ARTEX_SHARED_BROWSER_LOCK_TIMEOUT:-}
+      # Persistent Python interpreter of the workers, the py_exec tool (empty = on; off removes it).
+      ARTEX_PY_EXEC: ${ARTEX_PY_EXEC:-}
       # Hierarchical run budgets: unset or 0 = unlimited. See README.
       ARTEX_TASK_BUDGET_TOKENS: ${ARTEX_TASK_BUDGET_TOKENS:-}
       ARTEX_TASK_BUDGET_TURNS: ${ARTEX_TASK_BUDGET_TURNS:-}

@@ -123,6 +123,7 @@ func findingBindingOffToolNote(toolName string) string {
 // reporter verifies already-recorded evidence and writes the report only.
 var reporterForbiddenTools = map[string]bool{
 	"Bash":        true,
+	"py_exec":     true,
 	"WebFetch":    true,
 	"WebSearch":   true,
 	"web_search":  true,

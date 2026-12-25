@@ -229,7 +229,8 @@ func platformRecordTools() map[string]bool {
 	out := map[string]bool{"todowrite": true, "sleep": true, "ask_operator": true, "compress": true}
 	for _, tool := range (&ToolSet{}).WorkerTools() {
 		name := strings.ToLower(tool.Name())
-		if !strings.HasPrefix(name, "ghidra_") && !strings.HasPrefix(name, "ingest_") {
+		// py_exec runs programs as Bash does, so its calls are work.
+		if name != "py_exec" && !strings.HasPrefix(name, "ghidra_") && !strings.HasPrefix(name, "ingest_") {
 			out[name] = true
 		}
 	}
@@ -242,7 +243,11 @@ func platformRecordTools() map[string]bool {
 func describeCall(name string, input []byte) string {
 	var in map[string]any
 	_ = json.Unmarshal(input, &in)
-	for _, key := range []string{"command", "url", "file_path", "path"} {
+	keys := []string{"command", "url", "file_path", "path"}
+	if name == pyExecToolName {
+		keys = []string{"code"} // in another tool this can be a one-time code
+	}
+	for _, key := range keys {
 		if s, _ := in[key].(string); strings.TrimSpace(s) != "" {
 			return checkpointPiece(name, 60) + ": " + checkpointPiece(s, autoCheckpointCallLen)
 		}
