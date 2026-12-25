@@ -206,12 +206,21 @@ func (l *targetList) add(t Target) {
 }
 
 // scanStrings reads every string of a JSON input, in document order. It walks
-// the tokens instead of decoding into a map, so both values of a duplicated key
-// are read: the gate cannot know which one the tool behind the call keeps.
+// the tokens with a small container stack instead of decoding into a map, so
+// both values of a duplicated key are read: the gate cannot know which one the
+// tool behind the call keeps. json.Decoder emits no comma token between object
+// members, so "a key follows an opening brace" alone would miss every key but
+// the first; the stack tracks, per container, whether the next string is a key
+// or a value at any nesting depth (BaaRai review on #1693).
 func (l *targetList) scanStrings(input []byte) {
 	l.payload = true
 	dec := json.NewDecoder(bytes.NewReader(input))
-	pendingKey, lastKey := false, ""
+	type frame struct {
+		kind      byte // '{' or '['
+		expectKey bool
+	}
+	var stack []frame
+	lastKey := ""
 	for {
 		tok, err := dec.Token()
 		if err != nil {
@@ -219,16 +228,37 @@ func (l *targetList) scanStrings(input []byte) {
 		}
 		switch v := tok.(type) {
 		case json.Delim:
-			if v == '{' || v == ',' {
-				pendingKey = true
+			switch v {
+			case '{':
+				stack = append(stack, frame{'{', true})
+			case '[':
+				stack = append(stack, frame{'[', false})
+			case '}', ']':
+				if len(stack) > 0 {
+					stack = stack[:len(stack)-1]
+				}
+				if len(stack) > 0 && stack[len(stack)-1].kind == '{' {
+					// a nested value just closed: the object expects its next key
+					stack[len(stack)-1].expectKey = true
+				}
 			}
 		case string:
-			if pendingKey {
-				pendingKey, lastKey = false, v
+			inObject := len(stack) > 0 && stack[len(stack)-1].kind == '{'
+			if inObject && stack[len(stack)-1].expectKey {
+				stack[len(stack)-1].expectKey = false
+				lastKey = v
 				continue
 			}
 			l.netArg = networkArgKeys[lastKey]
 			l.scan(v)
+			if inObject {
+				stack[len(stack)-1].expectKey = true
+			}
+		default:
+			// numbers, booleans and null are values too
+			if len(stack) > 0 && stack[len(stack)-1].kind == '{' {
+				stack[len(stack)-1].expectKey = true
+			}
 		}
 	}
 }
