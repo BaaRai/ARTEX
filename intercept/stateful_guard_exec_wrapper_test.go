@@ -345,6 +345,27 @@ func TestParallelOptionOperandIsNotTheCommand(t *testing.T) {
 		{"--workdir=/tmp", post, true},
 		{"--retries=2", post, true},
 		{"--eof=END", post, true},
+		// -l and --max-lines take the next word only if it is a number.
+		{"--max-lines", post, true},
+		{"--max-lines 1", post, true},
+		{"--maxlines 1", post, true},
+		{"-l", post, true},
+		{"-l 1", post, true},
+		{"-l 1.5", post, true},
+		{"-l1", post, true},
+		{"-kl 1", post, true},
+		{"-l1k", post, true},
+		{"-lP 2", post, true},
+		{"-l 1", `post https://target.lab.local/api ::: one`, true},
+		{"-l", `post https://target.lab.local/api ::: one`, true},
+		// A required operand is taken even if it looks like an option.
+		{"--tagstring -P", post, true},
+		{"--tagstring --", post, true},
+		{"--tagstring :::", post, true},
+		{"-P -k", post, true},
+		// An optional operand is not.
+		{"-i -k", post, true},
+		{"--max-lines -k", post, true},
 		// Options without an operand, known or not.
 		{"-k", post, true},
 		{"--tag", post, true},

@@ -1,27 +1,27 @@
 package intercept
 
 import (
+	"regexp"
 	"strconv"
 	"strings"
 )
 
-// parallelValueOpts are the GNU parallel options with an operand that
+// parallelValueOpts are the GNU parallel options with a required operand that
 // wrapperSpecs["parallel"] does not list: that table also serves the argv rules,
 // which read an option they do not know both ways, while the guard reads it as a
-// flag. The operand of -e, -i, --eof, --replace and --max-lines is optional, but
-// parallel takes a separate word for it too.
+// flag.
 var parallelValueOpts = strSet(
-	"-D", "-e", "-i", "-J", "-s",
+	"-D", "-J", "-s",
 	"--arg-file-sep", "--arg-sep", "--argfile", "--argfilesep", "--argsep",
 	"--basenameextensionreplace", "--basenamereplace", "--bf", "--bin", "--block-size",
 	"--block-timeout", "--blocksize", "--blocktimeout", "--bner", "--bnr", "--bt",
 	"--col-sep", "--compressprogram", "--ctag-string", "--ctagstring", "--debug",
 	"--decompress-program", "--decompressprogram", "--dirnamereplace", "--dnr",
-	"--eof", "--er", "--extensionreplace", "--filter", "--group-by", "--groupby",
+	"--er", "--extensionreplace", "--filter", "--group-by", "--groupby",
 	"--halt-on-error", "--haltonerror", "--header", "--id", "--jl", "--limit",
-	"--linkinputsource", "--max-chars", "--max-lines", "--max-replace-args", "--maxargs",
+	"--linkinputsource", "--max-chars", "--max-replace-args", "--maxargs",
 	"--maxchars", "--maxprocs", "--maxreplaceargs", "--memsuspend", "--parens",
-	"--process-slot-var", "--processslotvar", "--profile", "--replace", "--res",
+	"--process-slot-var", "--processslotvar", "--profile", "--res",
 	"--result", "--return", "--rpl", "--rsync-opts", "--rsyncopts", "--semaphore-name",
 	"--semaphore-timeout", "--semaphorename", "--semaphoretimeout", "--seqreplace",
 	"--shard", "--slf", "--slotreplace", "--sql-and-worker", "--sql-master",
@@ -33,21 +33,67 @@ var parallelValueOpts = strSet(
 	"--work-dir", "--xapplyinputsource",
 )
 
-// parallelOptTakesNext reports whether a GNU parallel option word takes the next
-// word as its operand, so that word is not the command. An operand attached to
-// the option (-P2, --max-procs=2) leaves the next word alone, and in a bundle
+// parallelOperand says how a GNU parallel option word treats the word after it.
+type parallelOperand int
+
+const (
+	parallelNoOperand       parallelOperand = iota
+	parallelRequiredOperand                 // takes the next word, whatever it is
+	parallelOptionalString                  // takes the next word unless it is an option
+	parallelOptionalNumber                  // takes the next word only if it is a number
+)
+
+// parallelOptionalOpts are the GNU parallel options whose operand can be left
+// out. They are looked up before the options with a required operand, because
+// wrapperSpecs["parallel"] lists --max-lines among those.
+var parallelOptionalOpts = map[string]parallelOperand{
+	"-e": parallelOptionalString, "--eof": parallelOptionalString,
+	"-i": parallelOptionalString, "--replace": parallelOptionalString,
+	"-l": parallelOptionalNumber, "--max-lines": parallelOptionalNumber, "--maxlines": parallelOptionalNumber,
+}
+
+// parallelNumber matches the number that parallel's option parser accepts at the
+// start of a word.
+var parallelNumber = regexp.MustCompile(`^[-+]?(?:[0-9][0-9_]*(?:\.[0-9_]*)?|\.[0-9][0-9_]*)(?:[eE][-+]?[0-9_]+)?`)
+
+func isParallelNumber(word string) bool {
+	return word != "" && parallelNumber.FindString(word) == word
+}
+
+// parallelNextOperand reports how a GNU parallel option word treats the next
+// word, so an operand is not read as the command. An operand attached to the
+// option (-P2, --max-procs=2) leaves the next word alone, and in a bundle
 // (-kP 2) only the last letter can take it.
-func parallelOptTakesNext(opt string) bool {
+func parallelNextOperand(opt string) parallelOperand {
 	spec := wrapperSpecs["parallel"]
 	if name, ok := strings.CutPrefix(opt, "--"); ok {
-		return spec.longArg[name] || parallelValueOpts[opt]
+		if kind, ok := parallelOptionalOpts[opt]; ok {
+			return kind
+		}
+		if spec.longArg[name] || parallelValueOpts[opt] {
+			return parallelRequiredOperand
+		}
+		return parallelNoOperand
 	}
 	for i := 1; i < len(opt); i++ {
+		kind := parallelOptionalOpts["-"+opt[i:i+1]]
 		if strings.IndexByte(spec.shortArg, opt[i]) >= 0 || parallelValueOpts["-"+opt[i:i+1]] {
-			return i == len(opt)-1
+			kind = parallelRequiredOperand
 		}
+		if kind == parallelNoOperand {
+			continue
+		}
+		if i == len(opt)-1 {
+			return kind
+		}
+		if kind != parallelOptionalNumber {
+			return parallelNoOperand
+		}
+		// -l takes only a number from the bundle; the letters after it are
+		// options again (-l1k, -lP 2).
+		i += len(parallelNumber.FindString(opt[i+1:]))
 	}
-	return false
+	return parallelNoOperand
 }
 
 // mutatingThroughExecWrapper reports whether the command that a find -exec or a
@@ -129,26 +175,34 @@ func findExecChild(rest []callWord) []callWord {
 // and the inputs follow the ':::' separator.
 func parallelChild(rest []callWord) []callWord {
 	out := make([]callWord, 0, len(rest))
-	skipValue := false
+	pending := parallelNoOperand
 	for _, w := range rest {
+		if len(out) == 0 && pending == parallelRequiredOperand {
+			// Taken before anything else: in `--tagstring -P curl` the -P is the
+			// tag, and even -- or ::: can be an operand.
+			pending = parallelNoOperand
+			continue
+		}
 		if w.Literal && w.Value == ":::" {
 			break
 		}
 		if len(out) == 0 {
 			if w.Literal && w.Value == "--" {
 				// End of options: the next word is the command.
-				skipValue = false
+				pending = parallelNoOperand
 				continue
 			}
 			if w.Literal && strings.HasPrefix(w.Value, "-") {
-				// Only the options that take a separate operand consume the
-				// next word. -k/--keep-order and the other flags do not, so
+				// Only the options with an operand can consume the next word.
+				// -k/--keep-order and the other flags do not, so
 				// `parallel -k curl -d …` keeps curl as the command.
-				skipValue = parallelOptTakesNext(w.Value)
+				pending = parallelNextOperand(w.Value)
 				continue
 			}
-			if skipValue {
-				skipValue = false
+			operand := pending == parallelOptionalString ||
+				pending == parallelOptionalNumber && isParallelNumber(w.Value)
+			pending = parallelNoOperand
+			if operand {
 				continue
 			}
 		}
