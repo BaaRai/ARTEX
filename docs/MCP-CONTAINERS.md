@@ -122,6 +122,12 @@ Each MCP server a task uses runs in a pod of its own:
   bridge starts the MCP server, the runner proves from the pod that the proxy
   is reachable and that neither the API server nor a public address is.
 
+While a task's traffic is captured (`panel.recordingProxy.enabled` in the
+chart), its MCP pods get the capture CA read-only at `/etc/artex-capture` with
+the variables that name it, and a Playwright MCP server the CA pin of its
+browser, as on Docker. Turning capture on or off, or a new CA, starts a new pod
+and session on the server's next call.
+
 The image also needs `bash` and coreutils for those probes (the `runtime`
 target of `Dockerfile.mcp-rea` has them), and the nodes must pull it without a
 pull secret. Pre-pull it: the first call waits while the pod starts. The

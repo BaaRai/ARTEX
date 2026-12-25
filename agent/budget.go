@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/big"
 	"os"
 	"strconv"
 	"strings"
@@ -27,28 +28,51 @@ import (
 const Unlimited int64 = math.MaxInt64
 
 const (
-	BudgetMarginPercent          = 5      // wrap-up reserve = max(5% of the task budget, floor)
-	BudgetMarginMinTokens        = 20_000 // token floor of the reserve
-	BudgetMarginMinTurns         = 2      // turn floor of the reserve
-	DefaultWorkerEstimateTokens  = 50_000 // one worker run, until a worker of this task finished
-	DefaultWorkerEstimateTurns   = 10
-	DefaultPlannerEstimateTokens = 10_000 // one planner round, until a normal planner round finishes
-	DefaultPlannerEstimateTurns  = 2
-	BudgetWrapupMaxTurns         = 4 // upper bound on turns in a forced budget wrap-up planner round
+	CostMicrosUnit                   int64 = 1_000_000 // 1,000,000 micros = 1.00 currency unit
+	BudgetMarginPercent                    = 5         // wrap-up reserve = max(5% of the task budget, floor)
+	BudgetMarginMinTokens                  = 20_000    // token floor of the reserve
+	BudgetMarginMinTurns                   = 2         // turn floor of the reserve
+	BudgetMarginMinCostMicros        int64 = 20_000    // cost floor of the reserve (0.02; capped for tiny caps)
+	DefaultWorkerEstimateTokens            = 50_000    // one worker run, until a worker of this task finished
+	DefaultWorkerEstimateTurns             = 10
+	DefaultWorkerEstimateCostMicros  int64 = 0      // starts at 0 so small caps still dispatch; adapts to observed average
+	DefaultPlannerEstimateTokens           = 10_000 // one planner round, until a normal planner round finishes
+	DefaultPlannerEstimateTurns            = 2
+	DefaultPlannerEstimateCostMicros int64 = 0 // starts at 0; adapts to observed planner average
+	BudgetWrapupMaxTurns                   = 4 // upper bound on turns in a forced budget wrap-up planner round
 )
 
 // ErrTaskBudgetExhausted is returned by a planner provider when the task's
 // lifetime spend has exceeded its configured budget plus wrap-up reserve.
 var ErrTaskBudgetExhausted = errors.New("task run budget exhausted")
 
-// Budget caps tokens and turns; a dimension equal to Unlimited has no cap.
-type Budget struct{ Tokens, Turns int64 }
+// Budget caps tokens, turns, and cost (in micro-units where 1,000,000 = 1.00);
+// a dimension equal to Unlimited has no cap.
+type Budget struct {
+	Tokens     int64
+	Turns      int64
+	CostMicros int64
+}
 
 // Spend is what a level has consumed.
-type Spend struct{ Tokens, Turns int64 }
+type Spend struct {
+	Tokens     int64
+	Turns      int64
+	CostMicros int64
+}
 
-// NewBudget builds a budget from configured values: <=0 means Unlimited.
-func NewBudget(tokens, turns int64) Budget { return Budget{budgetCap(tokens), budgetCap(turns)} }
+// NewBudget builds a token/turn budget from configured values: <=0 means Unlimited.
+// CostMicros is set to Unlimited.
+func NewBudget(tokens, turns int64) Budget { return NewBudgetWithCost(tokens, turns, 0) }
+
+// NewBudgetWithCost builds a budget from configured values: <=0 means Unlimited.
+func NewBudgetWithCost(tokens, turns, costMicros int64) Budget {
+	return Budget{
+		Tokens:     budgetCap(tokens),
+		Turns:      budgetCap(turns),
+		CostMicros: budgetCap(costMicros),
+	}
+}
 
 func budgetCap(n int64) int64 {
 	if n <= 0 {
@@ -60,12 +84,20 @@ func budgetCap(n int64) int64 {
 // EffectiveBudget is the hierarchical calculator: per dimension, a child never
 // gets more than its parent has left.
 func EffectiveBudget(own, parentRemaining Budget) Budget {
-	return Budget{min(own.Tokens, parentRemaining.Tokens), min(own.Turns, parentRemaining.Turns)}
+	return Budget{
+		Tokens:     min(own.Tokens, parentRemaining.Tokens),
+		Turns:      min(own.Turns, parentRemaining.Turns),
+		CostMicros: min(own.CostMicros, parentRemaining.CostMicros),
+	}
 }
 
 // Remaining is the budget left after s (never negative; Unlimited stays Unlimited).
 func (b Budget) Remaining(s Spend) Budget {
-	return Budget{left(b.Tokens, s.Tokens), left(b.Turns, s.Turns)}
+	return Budget{
+		Tokens:     left(b.Tokens, s.Tokens),
+		Turns:      left(b.Turns, s.Turns),
+		CostMicros: left(b.CostMicros, s.CostMicros),
+	}
 }
 
 func left(capacity, spent int64) int64 {
@@ -76,6 +108,8 @@ func left(capacity, spent int64) int64 {
 }
 
 // WrapupMargin is the reserve kept for the forced wrap-up (0 when unlimited).
+// For CostMicros, the reserve floor is clamped to at most half of a tiny task
+// budget (and never above the budget itself) so small caps still leave room to run.
 func WrapupMargin(task Budget) Budget {
 	m := func(capacity, floor int64) int64 {
 		if capacity == Unlimited {
@@ -83,28 +117,215 @@ func WrapupMargin(task Budget) Budget {
 		}
 		return max(capacity*BudgetMarginPercent/100, floor)
 	}
-	return Budget{m(task.Tokens, BudgetMarginMinTokens), m(task.Turns, BudgetMarginMinTurns)}
+	costMargin := func(capacity, floor int64) int64 {
+		if capacity == Unlimited {
+			return 0
+		}
+		pct := (capacity/100)*BudgetMarginPercent + (capacity%100)*BudgetMarginPercent/100
+		margin := max(pct, floor)
+		if half := capacity / 2; half > 0 && margin > half {
+			margin = half
+		} else if margin > capacity {
+			margin = capacity
+		}
+		return margin
+	}
+	return Budget{
+		Tokens:     m(task.Tokens, BudgetMarginMinTokens),
+		Turns:      m(task.Turns, BudgetMarginMinTurns),
+		CostMicros: costMargin(task.CostMicros, BudgetMarginMinCostMicros),
+	}
 }
 
-func addUsage(s Spend, u llm.Usage) Spend {
-	return Spend{s.Tokens + int64(u.InputTokens+u.OutputTokens), s.Turns + 1}
+// BudgetTokens computes the budgeted token count for one LLM call under
+// cacheFactor (in [0, 1]). InputTokens already includes CacheReadTokens;
+// cache hits are weighted by cacheFactor while fresh input and output count
+// 1:1. Out-of-range factors normalize to 1.0, and cache_read is clamped to
+// [0, input_tokens] so inconsistent gateways cannot reduce fresh input or
+// output.
+func BudgetTokens(u llm.Usage, cacheFactor float64) int64 {
+	in := max(int64(u.InputTokens), 0)
+	out := max(int64(u.OutputTokens), 0)
+	f := normalizeBudgetCacheFactor(cacheFactor)
+	if f == 1.0 || u.CacheReadTokens <= 0 || in == 0 {
+		return in + out
+	}
+	cr := min(int64(u.CacheReadTokens), in)
+	fresh := in - cr
+	if f == 0.0 {
+		return fresh + out
+	}
+	return fresh + roundDecimalProduct(cr, strconv.FormatFloat(f, 'f', -1, 64)) + out
 }
 
-// BudgetsFromEnv reads ARTEX_TASK_BUDGET_{TOKENS,TURNS} and
-// ARTEX_INTENT_BUDGET_{TOKENS,TURNS}. Unset, 0 or invalid = Unlimited.
+// roundDecimalProduct computes round(cr * dec) using exact decimal arithmetic
+// with half-away-from-zero rounding, matching PostgreSQL ROUND(cr::numeric * dec::numeric).
+func roundDecimalProduct(cr int64, dec string) int64 {
+	r, ok := new(big.Rat).SetString(dec)
+	if !ok {
+		return cr
+	}
+	r.Mul(r, new(big.Rat).SetInt64(cr))
+	quo, rem := new(big.Int).QuoRem(r.Num(), r.Denom(), new(big.Int))
+	if new(big.Int).Lsh(rem, 1).Cmp(r.Denom()) >= 0 {
+		quo.Add(quo, big.NewInt(1))
+	}
+	return quo.Int64()
+}
+
+func normalizeBudgetCacheFactor(f float64) float64 {
+	if math.IsNaN(f) || math.IsInf(f, 0) || f < 0 || f > 1 {
+		return 1.0
+	}
+	return f
+}
+
+func addUsage(s Spend, u llm.Usage, costMicros int64, cacheFactor float64) Spend {
+	if costMicros < 0 {
+		costMicros = 0
+	}
+	return Spend{
+		Tokens:     s.Tokens + BudgetTokens(u, cacheFactor),
+		Turns:      s.Turns + 1,
+		CostMicros: s.CostMicros + costMicros,
+	}
+}
+
+// parseCostMicros parses a positive decimal string (e.g. "5", "2.50", "0.05",
+// "10.123456") into exact micro-units (1,000,000 = 1.00) using integer math.
+// Empty, zero, negative, non-numeric, sub-micro (>6 non-zero fractional digits),
+// or overflowing inputs return 0 (which maps to Unlimited).
+func parseCostMicros(s string) int64 {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0
+	}
+	wholeStr, fracStr, hasDot := strings.Cut(s, ".")
+	if hasDot && strings.Contains(fracStr, ".") {
+		return 0
+	}
+	if wholeStr == "" && fracStr == "" {
+		return 0
+	}
+	for i := 0; i < len(wholeStr); i++ {
+		if wholeStr[i] < '0' || wholeStr[i] > '9' {
+			return 0
+		}
+	}
+	for i := 0; i < len(fracStr); i++ {
+		if fracStr[i] < '0' || fracStr[i] > '9' {
+			return 0
+		}
+	}
+	fracStr = strings.TrimRight(fracStr, "0")
+	if len(fracStr) > 6 {
+		return 0
+	}
+	var whole int64
+	if wholeStr != "" {
+		if trimmed := strings.TrimLeft(wholeStr, "0"); trimmed != "" {
+			v, err := strconv.ParseInt(trimmed, 10, 64)
+			if err != nil {
+				return 0
+			}
+			whole = v
+		}
+	}
+	var frac int64
+	if fracStr != "" {
+		for len(fracStr) < 6 {
+			fracStr += "0"
+		}
+		v, err := strconv.ParseInt(fracStr, 10, 64)
+		if err != nil {
+			return 0
+		}
+		frac = v
+	}
+	const maxWhole = (Unlimited - 1) / CostMicrosUnit
+	if whole > maxWhole {
+		return 0
+	}
+	scaled := whole * CostMicrosUnit
+	if frac > (Unlimited-1)-scaled {
+		return 0
+	}
+	total := scaled + frac
+	if total <= 0 {
+		return 0
+	}
+	return total
+}
+
+// FormatCostMicros formats micro-units (1,000,000 = 1.00) with at least two
+// fractional digits and exact sub-cent digits when non-zero.
+func FormatCostMicros(micros int64) string {
+	sign := ""
+	if micros < 0 {
+		sign = "-"
+		if micros == math.MinInt64 {
+			return "-9223372036854.775808"
+		}
+		micros = -micros
+	}
+	whole := micros / CostMicrosUnit
+	frac := micros % CostMicrosUnit
+	fracStr := strings.TrimRight(fmt.Sprintf("%06d", frac), "0")
+	if len(fracStr) < 2 {
+		fracStr += strings.Repeat("0", 2-len(fracStr))
+	}
+	return fmt.Sprintf("%s%d.%s", sign, whole, fracStr)
+}
+
+// BudgetsFromEnv reads ARTEX_TASK_BUDGET_{TOKENS,TURNS,COST} and
+// ARTEX_INTENT_BUDGET_{TOKENS,TURNS,COST} (with ARTEX_TASK_BUDGET_USD and
+// ARTEX_INTENT_BUDGET_USD as fallback aliases when *_COST is unset).
+// Unset, 0, or invalid = Unlimited.
 func BudgetsFromEnv() (task, intent Budget) {
 	env := func(k string) int64 {
 		n, _ := strconv.ParseInt(strings.TrimSpace(os.Getenv(k)), 10, 64)
 		return n
 	}
-	return NewBudget(env("ARTEX_TASK_BUDGET_TOKENS"), env("ARTEX_TASK_BUDGET_TURNS")),
-		NewBudget(env("ARTEX_INTENT_BUDGET_TOKENS"), env("ARTEX_INTENT_BUDGET_TURNS"))
+	envCost := func(primary, alias string) int64 {
+		v := strings.TrimSpace(os.Getenv(primary))
+		if v == "" {
+			v = strings.TrimSpace(os.Getenv(alias))
+		}
+		return parseCostMicros(v)
+	}
+	return NewBudgetWithCost(
+			env("ARTEX_TASK_BUDGET_TOKENS"),
+			env("ARTEX_TASK_BUDGET_TURNS"),
+			envCost("ARTEX_TASK_BUDGET_COST", "ARTEX_TASK_BUDGET_USD"),
+		),
+		NewBudgetWithCost(
+			env("ARTEX_INTENT_BUDGET_TOKENS"),
+			env("ARTEX_INTENT_BUDGET_TURNS"),
+			envCost("ARTEX_INTENT_BUDGET_COST", "ARTEX_INTENT_BUDGET_USD"),
+		)
+}
+
+// BudgetCacheFactorFromEnv reads ARTEX_BUDGET_CACHE_FACTOR, the weight applied
+// to prompt-cache read tokens in the token budget ledger. Valid values are in
+// [0, 1] (e.g. 0.1 for self-hosted models where cached prefix hits are cheap).
+// Unset, invalid, or out-of-range values default to 1.0 (full price).
+func BudgetCacheFactorFromEnv() float64 {
+	raw := strings.TrimSpace(os.Getenv("ARTEX_BUDGET_CACHE_FACTOR"))
+	if raw == "" {
+		return 1.0
+	}
+	f, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		return 1.0
+	}
+	return normalizeBudgetCacheFactor(f)
 }
 
 // BudgetLedger meters one task. The total is restored from llm_usage when the
 // ledger is created, including after a restart. Per-worker averages are not.
 type BudgetLedger struct {
 	task, intent Budget
+	cacheFactor  float64
 	mu           sync.Mutex
 	spent        Spend // planner rounds + worker runs
 	workerRuns   int64
@@ -116,10 +337,36 @@ type BudgetLedger struct {
 
 // NewBudgetLedger returns nil when no budget is set: callers then change nothing.
 func NewBudgetLedger(task, intent Budget) *BudgetLedger {
+	return NewBudgetLedgerWithCacheFactor(task, intent, 1.0)
+}
+
+// NewBudgetLedgerWithCacheFactor returns nil when no budget is set. Otherwise
+// it meters cache-read tokens at cacheFactor (normalized to [0, 1], default 1.0).
+func NewBudgetLedgerWithCacheFactor(task, intent Budget, cacheFactor float64) *BudgetLedger {
 	if task == NewBudget(0, 0) && intent == NewBudget(0, 0) {
 		return nil
 	}
-	return &BudgetLedger{task: task, intent: intent}
+	return &BudgetLedger{
+		task:        task,
+		intent:      intent,
+		cacheFactor: normalizeBudgetCacheFactor(cacheFactor),
+	}
+}
+
+// CacheFactor returns the prompt-cache read weight applied by this ledger (1.0 when nil).
+func (l *BudgetLedger) CacheFactor() float64 {
+	if l == nil {
+		return 1.0
+	}
+	return l.cacheFactor
+}
+
+// HasCostBudget reports whether either the task or intent level enforces a cost cap.
+func (l *BudgetLedger) HasCostBudget() bool {
+	if l == nil {
+		return false
+	}
+	return l.task.CostMicros != Unlimited || l.intent.CostMicros != Unlimited
 }
 
 // RestoreSpend adds usage that was already recorded before this ledger existed.
@@ -128,20 +375,28 @@ func NewBudgetLedger(task, intent Budget) *BudgetLedger {
 // mark where one worker run ends and the next begins. A nil ledger (no budget
 // configured) is a no-op.
 func (l *BudgetLedger) RestoreSpend(spent Spend) {
-	if l == nil || (spent.Tokens == 0 && spent.Turns == 0) {
+	if l == nil || (spent.Tokens == 0 && spent.Turns == 0 && spent.CostMicros == 0) {
 		return
 	}
 	l.mu.Lock()
 	l.spent.Tokens += spent.Tokens
 	l.spent.Turns += spent.Turns
+	if spent.CostMicros > 0 {
+		l.spent.CostMicros += spent.CostMicros
+	}
 	l.mu.Unlock()
 }
 
 // Record meters one task-level call (the planner's own rounds).
 func (l *BudgetLedger) Record(u llm.Usage) {
+	l.RecordWithCost(u, 0)
+}
+
+// RecordWithCost meters one task-level call along with its computed cost in micro-units.
+func (l *BudgetLedger) RecordWithCost(u llm.Usage, costMicros int64) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.spent = addUsage(l.spent, u)
+	l.spent = addUsage(l.spent, u, costMicros, l.cacheFactor)
 }
 
 // BudgetState is one decision snapshot of the task level.
@@ -165,25 +420,59 @@ func (l *BudgetLedger) State() BudgetState {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	rem, m := l.task.Remaining(l.spent), WrapupMargin(l.task)
-	est := Spend{DefaultWorkerEstimateTokens, DefaultWorkerEstimateTurns}
+	est := Spend{
+		Tokens:     DefaultWorkerEstimateTokens,
+		Turns:      DefaultWorkerEstimateTurns,
+		CostMicros: DefaultWorkerEstimateCostMicros,
+	}
 	if l.workerRuns > 0 {
-		est = Spend{l.workerSpent.Tokens / l.workerRuns, l.workerSpent.Turns / l.workerRuns}
+		est = Spend{
+			Tokens:     l.workerSpent.Tokens / l.workerRuns,
+			Turns:      l.workerSpent.Turns / l.workerRuns,
+			CostMicros: l.workerSpent.CostMicros / l.workerRuns,
+		}
 	}
-	est = Spend{min(est.Tokens, l.intent.Tokens), min(est.Turns, l.intent.Turns)}
-	pEst := Spend{DefaultPlannerEstimateTokens, DefaultPlannerEstimateTurns}
+	est = Spend{
+		Tokens:     min(est.Tokens, l.intent.Tokens),
+		Turns:      min(est.Turns, l.intent.Turns),
+		CostMicros: min(est.CostMicros, l.intent.CostMicros),
+	}
+	pEst := Spend{
+		Tokens:     DefaultPlannerEstimateTokens,
+		Turns:      DefaultPlannerEstimateTurns,
+		CostMicros: DefaultPlannerEstimateCostMicros,
+	}
 	if l.plannerRuns > 0 {
-		pEst = Spend{l.plannerSpent.Tokens / l.plannerRuns, l.plannerSpent.Turns / l.plannerRuns}
+		pEst = Spend{
+			Tokens:     l.plannerSpent.Tokens / l.plannerRuns,
+			Turns:      l.plannerSpent.Turns / l.plannerRuns,
+			CostMicros: l.plannerSpent.CostMicros / l.plannerRuns,
+		}
 	}
-	at := (rem.Tokens != Unlimited && rem.Tokens <= m.Tokens) || (rem.Turns != Unlimited && rem.Turns <= m.Turns)
-	dispatch := !l.wrapup && !at && rem.Tokens >= est.Tokens && rem.Turns >= est.Turns
-	avail := Budget{left(rem.Tokens, m.Tokens), left(rem.Turns, m.Turns)}
-	canPlan := dispatch && avail.Tokens >= pEst.Tokens && avail.Turns >= pEst.Turns
-	if canPlan && (l.plannerRuns > 0 || l.spent.Tokens > 0 || l.spent.Turns > 0) {
+	at := (rem.Tokens != Unlimited && rem.Tokens <= m.Tokens) ||
+		(rem.Turns != Unlimited && rem.Turns <= m.Turns) ||
+		(rem.CostMicros != Unlimited && rem.CostMicros <= m.CostMicros)
+	dispatch := !l.wrapup && !at &&
+		rem.Tokens >= est.Tokens &&
+		rem.Turns >= est.Turns &&
+		rem.CostMicros >= est.CostMicros
+	avail := Budget{
+		Tokens:     left(rem.Tokens, m.Tokens),
+		Turns:      left(rem.Turns, m.Turns),
+		CostMicros: left(rem.CostMicros, m.CostMicros),
+	}
+	canPlan := dispatch &&
+		avail.Tokens >= pEst.Tokens &&
+		avail.Turns >= pEst.Turns &&
+		avail.CostMicros >= pEst.CostMicros
+	if canPlan && (l.plannerRuns > 0 || l.spent.Tokens > 0 || l.spent.Turns > 0 || l.spent.CostMicros > 0) {
 		canPlan = (rem.Tokens == Unlimited || (rem.Tokens >= est.Tokens && rem.Tokens-est.Tokens >= pEst.Tokens)) &&
-			(rem.Turns == Unlimited || (rem.Turns >= est.Turns && rem.Turns-est.Turns >= pEst.Turns))
+			(rem.Turns == Unlimited || (rem.Turns >= est.Turns && rem.Turns-est.Turns >= pEst.Turns)) &&
+			(rem.CostMicros == Unlimited || (rem.CostMicros >= est.CostMicros && rem.CostMicros-est.CostMicros >= pEst.CostMicros))
 	}
 	hardExhausted := (l.task.Tokens != Unlimited && l.spent.Tokens >= l.task.Tokens && l.spent.Tokens-l.task.Tokens >= m.Tokens) ||
-		(l.task.Turns != Unlimited && l.spent.Turns >= l.task.Turns && l.spent.Turns-l.task.Turns >= m.Turns)
+		(l.task.Turns != Unlimited && l.spent.Turns >= l.task.Turns && l.spent.Turns-l.task.Turns >= m.Turns) ||
+		(l.task.CostMicros != Unlimited && l.spent.CostMicros >= l.task.CostMicros && l.spent.CostMicros-l.task.CostMicros >= m.CostMicros)
 	return BudgetState{
 		Task:            l.task,
 		Remaining:       rem,
@@ -216,8 +505,18 @@ func (s BudgetState) Line() string {
 		}
 		return fmt.Sprintf("%d of %d", rem, capacity)
 	}
-	return fmt.Sprintf("[Task budget] remaining: tokens %s, turns %s (wrap-up reserve: %d tokens, %d turns)",
-		of(s.Remaining.Tokens, s.Task.Tokens), of(s.Remaining.Turns, s.Task.Turns), s.Margin.Tokens, s.Margin.Turns)
+	if s.Task.CostMicros == Unlimited {
+		return fmt.Sprintf("[Task budget] remaining: tokens %s, turns %s (wrap-up reserve: %d tokens, %d turns)",
+			of(s.Remaining.Tokens, s.Task.Tokens), of(s.Remaining.Turns, s.Task.Turns), s.Margin.Tokens, s.Margin.Turns)
+	}
+	return fmt.Sprintf("[Task budget] remaining: tokens %s, turns %s, cost %s/%s (remaining %s; wrap-up reserve: %d tokens, %d turns, cost %s)",
+		of(s.Remaining.Tokens, s.Task.Tokens),
+		of(s.Remaining.Turns, s.Task.Turns),
+		FormatCostMicros(s.Spent.CostMicros),
+		FormatCostMicros(s.Task.CostMicros),
+		FormatCostMicros(s.Remaining.CostMicros),
+		s.Margin.Tokens, s.Margin.Turns,
+		FormatCostMicros(s.Margin.CostMicros))
 }
 
 // IntentMeter meters one worker run against min(intent budget, task remaining
@@ -226,6 +525,7 @@ type IntentMeter struct {
 	l        *BudgetLedger
 	spent    Spend // guarded by l.mu
 	finished bool  // guarded by l.mu
+	onCost   func(int64)
 }
 
 // StartIntent opens the meter of one worker run.
@@ -233,9 +533,57 @@ func (l *BudgetLedger) StartIntent() *IntentMeter { return &IntentMeter{l: l} }
 
 // Record meters one worker call into the intent and the task.
 func (m *IntentMeter) Record(u llm.Usage) {
+	m.RecordWithCost(u, 0)
+}
+
+// RecordWithCost meters one worker call with its computed cost in micro-units.
+func (m *IntentMeter) RecordWithCost(u llm.Usage, costMicros int64) {
 	m.l.mu.Lock()
 	defer m.l.mu.Unlock()
-	m.spent, m.l.spent = addUsage(m.spent, u), addUsage(m.l.spent, u)
+	m.spent = addUsage(m.spent, u, costMicros, m.l.cacheFactor)
+	m.l.spent = addUsage(m.l.spent, u, costMicros, m.l.cacheFactor)
+}
+
+// AddCostMicros reconciles previously unresolved cost into this intent and the
+// task ledger without adding extra tokens or turns.
+func (m *IntentMeter) AddCostMicros(costMicros int64) {
+	if m == nil || m.l == nil || costMicros <= 0 {
+		return
+	}
+	m.l.mu.Lock()
+	m.spent.CostMicros += costMicros
+	m.l.spent.CostMicros += costMicros
+	if m.finished && m.spent.Turns > 0 {
+		m.l.workerSpent.CostMicros += costMicros
+	}
+	onCost := m.onCost
+	m.l.mu.Unlock()
+	if onCost != nil {
+		onCost(costMicros)
+	}
+}
+
+// OnCostReconciled registers fn to receive cost reconciled after this call and
+// returns the run's cost recorded up to this point. Reading both under the
+// ledger lock guarantees every reconciled micro-unit is counted once.
+func (m *IntentMeter) OnCostReconciled(fn func(int64)) int64 {
+	if m == nil || m.l == nil {
+		return 0
+	}
+	m.l.mu.Lock()
+	defer m.l.mu.Unlock()
+	m.onCost = fn
+	return m.spent.CostMicros
+}
+
+// Spent is what the run has used so far; zero without a budget.
+func (m *IntentMeter) Spent() Spend {
+	if m == nil || m.l == nil {
+		return Spend{}
+	}
+	m.l.mu.Lock()
+	defer m.l.mu.Unlock()
+	return m.spent
 }
 
 // Remaining is zero once the run finishes or task wrap-up starts.
@@ -247,14 +595,18 @@ func (m *IntentMeter) Remaining() Budget {
 		return Budget{}
 	}
 	rem, res := l.task.Remaining(l.spent), WrapupMargin(l.task)
-	parent := Budget{left(rem.Tokens, res.Tokens), left(rem.Turns, res.Turns)}
+	parent := Budget{
+		Tokens:     left(rem.Tokens, res.Tokens),
+		Turns:      left(rem.Turns, res.Turns),
+		CostMicros: left(rem.CostMicros, res.CostMicros),
+	}
 	return EffectiveBudget(l.intent.Remaining(m.spent), parent)
 }
 
 // Exhausted reports whether the run has no budget left in some dimension.
 func (m *IntentMeter) Exhausted() bool {
 	r := m.Remaining()
-	return r.Tokens == 0 || r.Turns == 0
+	return r.Tokens == 0 || r.Turns == 0 || r.CostMicros == 0
 }
 
 // Finish closes the meter and samples a metered run exactly once. A run
@@ -270,7 +622,11 @@ func (m *IntentMeter) Finish() {
 		return
 	}
 	m.l.workerRuns++
-	m.l.workerSpent = Spend{m.l.workerSpent.Tokens + m.spent.Tokens, m.l.workerSpent.Turns + m.spent.Turns}
+	m.l.workerSpent = Spend{
+		Tokens:     m.l.workerSpent.Tokens + m.spent.Tokens,
+		Turns:      m.l.workerSpent.Turns + m.spent.Turns,
+		CostMicros: m.l.workerSpent.CostMicros + m.spent.CostMicros,
+	}
 }
 
 // PlannerMeter meters one planner round against the task's remaining budget.
@@ -290,12 +646,33 @@ func (l *BudgetLedger) StartPlannerRound(wrapup bool) *PlannerMeter {
 
 // Record meters one planner LLM call into this round and the task ledger.
 func (m *PlannerMeter) Record(u llm.Usage) {
+	m.RecordWithCost(u, 0)
+}
+
+// RecordWithCost meters one planner LLM call with its computed cost in micro-units.
+func (m *PlannerMeter) RecordWithCost(u llm.Usage, costMicros int64) {
 	if m == nil || m.l == nil {
 		return
 	}
 	m.l.mu.Lock()
 	defer m.l.mu.Unlock()
-	m.spent, m.l.spent = addUsage(m.spent, u), addUsage(m.l.spent, u)
+	m.spent = addUsage(m.spent, u, costMicros, m.l.cacheFactor)
+	m.l.spent = addUsage(m.l.spent, u, costMicros, m.l.cacheFactor)
+}
+
+// AddCostMicros reconciles previously unresolved cost into this planner round
+// and the task ledger without adding extra tokens or turns.
+func (m *PlannerMeter) AddCostMicros(costMicros int64) {
+	if m == nil || m.l == nil || costMicros <= 0 {
+		return
+	}
+	m.l.mu.Lock()
+	defer m.l.mu.Unlock()
+	m.spent.CostMicros += costMicros
+	m.l.spent.CostMicros += costMicros
+	if m.finished && !m.wrapup && m.spent.Turns > 0 {
+		m.l.plannerSpent.CostMicros += costMicros
+	}
 }
 
 // Remaining is this planner round's effective remaining budget. Normal rounds
@@ -315,13 +692,17 @@ func (m *PlannerMeter) Remaining() Budget {
 		// An early wrap-up can start with more than the reserve left.
 		// Charge the round itself against the reserve as well as the task.
 		// A zero margin means that dimension is unlimited.
-		own := NewBudget(res.Tokens, res.Turns)
+		own := NewBudgetWithCost(res.Tokens, res.Turns, res.CostMicros)
 		return EffectiveBudget(own.Remaining(m.spent), rem)
 	}
 	if l.wrapup {
 		return Budget{}
 	}
-	return Budget{left(rem.Tokens, res.Tokens), left(rem.Turns, res.Turns)}
+	return Budget{
+		Tokens:     left(rem.Tokens, res.Tokens),
+		Turns:      left(rem.Turns, res.Turns),
+		CostMicros: left(rem.CostMicros, res.CostMicros),
+	}
 }
 
 // Exhausted reports whether this planner round has no budget left in some dimension.
@@ -330,7 +711,7 @@ func (m *PlannerMeter) Exhausted() bool {
 		return false
 	}
 	r := m.Remaining()
-	return r.Tokens == 0 || r.Turns == 0
+	return r.Tokens == 0 || r.Turns == 0 || r.CostMicros == 0
 }
 
 // HardExhausted reports whether lifetime task spend has exceeded the configured
@@ -350,13 +731,17 @@ func (m *PlannerMeter) Finish() {
 	}
 	m.l.mu.Lock()
 	defer m.l.mu.Unlock()
-	if m.finished || m.wrapup || (m.spent.Tokens == 0 && m.spent.Turns == 0) {
+	if m.finished || m.wrapup || (m.spent.Tokens == 0 && m.spent.Turns == 0 && m.spent.CostMicros == 0) {
 		m.finished = true
 		return
 	}
 	m.finished = true
 	m.l.plannerRuns++
-	m.l.plannerSpent = Spend{m.l.plannerSpent.Tokens + m.spent.Tokens, m.l.plannerSpent.Turns + m.spent.Turns}
+	m.l.plannerSpent = Spend{
+		Tokens:     m.l.plannerSpent.Tokens + m.spent.Tokens,
+		Turns:      m.l.plannerSpent.Turns + m.spent.Turns,
+		CostMicros: m.l.plannerSpent.CostMicros + m.spent.CostMicros,
+	}
 }
 
 // BudgetWrapupBlocks reports whether a worker tool is refused once its budget is
@@ -389,7 +774,7 @@ func PlannerBudgetExhaustedBlocks(tool string) bool {
 }
 
 // WorkerBudgetWrapup is returned in place of a refused tool call.
-const WorkerBudgetWrapup = "[Budget reached] This intent's token/turn budget is used up; the tool call was not executed. Do not run any more commands or probes. Write back what you identified but have not persisted yet (insert_assets, record_fact, report_finding), then, in a single standalone sentence of plain text, summarize what you did and your key conclusions."
+const WorkerBudgetWrapup = "[Budget reached] This intent's token/turn budget is used up; the tool call was not executed. Do not run any more commands or probes. Write back what you identified but have not persisted yet (insert_assets, record_fact, report_finding). If you leave work unfinished, record it with record_fact, outcome incomplete, and a checkpoint that says what is already done, the path of the files it left in your work directory, the command that was running and the next step; never copy literal secrets (passwords, tokens, cookies, Authorization headers) into the checkpoint. Then, in a single standalone sentence of plain text, summarize what you did and your key conclusions."
 
 // PlannerBudgetWrapup is returned in place of a refused planner tool call when
 // the task budget is exhausted or the forced wrap-up round forbids the tool.
@@ -494,7 +879,7 @@ func (p *Planner) turnCap(ctx context.Context) int {
 		} else {
 			capTurns = min(capTurns, BudgetWrapupMaxTurns)
 		}
-		if rem.Tokens == 0 {
+		if rem.Tokens == 0 || rem.CostMicros == 0 {
 			capTurns = min(capTurns, BudgetMarginMinTurns)
 		}
 	}

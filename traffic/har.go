@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -316,7 +317,9 @@ func parseHAREntry(entry HAREntry) (parsedHARExchange, error) {
 
 	rawURL := strings.TrimSpace(entry.Request.URL)
 	u, err := url.Parse(rawURL)
-	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
+	// The recorder stores a WebSocket handshake under ws:// or wss://, and an
+	// export keeps that URL.
+	if err != nil || u.Hostname() == "" || !slices.Contains([]string{"http", "https", "ws", "wss"}, u.Scheme) {
 		return parsedHARExchange{}, fmt.Errorf("invalid request url %q", redactURLUserinfo(entry.Request.URL))
 	}
 	// Strip URL userinfo (user:pass@) before storing, indexing, or exporting,
@@ -454,7 +457,13 @@ func redactURLUserinfo(raw string) string {
 	if s == "" {
 		return ""
 	}
-	if u, err := url.Parse(s); err == nil && u.User != nil {
+	if u, err := url.Parse(s); err == nil {
+		// A URL that parses carries its userinfo in u.User, or none at all. Only
+		// a URL the parser rejects reaches the text fallback below, which cannot
+		// tell a credential from a path or a port.
+		if u.User == nil {
+			return s
+		}
 		u.User = nil
 		return u.String()
 	}
@@ -472,6 +481,19 @@ func redactURLUserinfo(raw string) string {
 	}
 	if at := strings.LastIndexByte(auth, '@'); at >= 0 {
 		return s[:schemeEnd+3] + auth[at+1:] + tail
+	}
+	// A password that carries an unencoded slash or question mark stops the cut
+	// above before the '@', which leaves the credential in place. The credential
+	// ends at the first '@' of the authority, and it is one only when the colon
+	// before it is not a port: a colon followed by digits and then '/', '?' or
+	// '@' belongs to the host.
+	if at := strings.IndexByte(rest, '@'); at >= 0 {
+		prefix := rest[:at]
+		if colon := strings.IndexByte(prefix, ':'); colon >= 0 &&
+			!strings.ContainsAny(prefix[:colon], "/?#[") &&
+			!isPortColon(prefix[colon+1:]) {
+			return s[:schemeEnd+3] + stripUserinfo(rest[at+1:])
+		}
 	}
 	return s
 }
@@ -964,4 +986,42 @@ func findHeaderValue(headers []HARHeader, name string) string {
 		}
 	}
 	return ""
+}
+
+// stripUserinfo drops every "user:password@" run that still sits in the
+// authority, so a password that itself held an '@' cannot survive the cut. The
+// authority ends at the first '/', '?' or '#', and an '@' after it is a path
+// character.
+func stripUserinfo(rest string) string {
+	for {
+		end := strings.IndexAny(rest, "/?#")
+		auth := rest
+		tail := ""
+		if end >= 0 {
+			auth, tail = rest[:end], rest[end:]
+		}
+		at := strings.LastIndexByte(auth, '@')
+		if at < 0 {
+			return rest
+		}
+		rest = auth[at+1:] + tail
+	}
+}
+
+// isPortColon reports whether the text after a colon in an authority is a port:
+// digits only up to the next '/', '?' or '@' (or the end of the authority).
+func isPortColon(rest string) bool {
+	end := strings.IndexAny(rest, "/?#@")
+	if end >= 0 {
+		rest = rest[:end]
+	}
+	if rest == "" {
+		return false
+	}
+	for i := 0; i < len(rest); i++ {
+		if rest[i] < '0' || rest[i] > '9' {
+			return false
+		}
+	}
+	return true
 }

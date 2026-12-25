@@ -84,8 +84,10 @@ panel:
     type: ClusterIP
     port: 8787
   # The traffic recording proxy listens on 127.0.0.1:8788 in the panel pod.
-  # enabled: it listens on the pod address too and the Service gets port 8788,
-  # reachable only from networkPolicy.recordingProxyFrom.
+  # enabled: it listens on the pod address too, exposes port 8788 on the panel
+  # Service, and wires the Kubernetes runner and NetworkPolicies so sandboxed
+  # task egress proxies chain HTTP(S) traffic through it while traffic capture
+  # is on (and also admits networkPolicy.recordingProxyFrom on 8788).
   recordingProxy:
     enabled: false
   nodeSelector: {}
@@ -187,14 +189,15 @@ sandbox:
       k8s-app: kube-dns
   # Stdio MCP servers (docs/MCP-CONTAINERS.md), at most 16: name -> image,
   # command (absolute), args, env (no credentials; args and env values up to
-  # 2048 characters) and memory_mib (128 to 32768). A task runs each one it uses in an MCP pod of its own: the
-  # worker's security context and network (its egress proxy only, probed
-  # before the server starts), the task's /workspace, 2 CPUs and memory_mib.
+  # 2048 characters) and memory_mib (128 to 32768). A task runs each one it
+  # uses in an MCP pod of its own: the worker's security context and network
+  # (its egress proxy only, probed before the server starts), the task's
+  # /workspace, 2 CPUs and memory_mib.
   # The runner gets them in a ConfigMap, and the admission policies admit MCP
   # pods of exactly these. The image needs artex-mcp-bridge, artex-exec-wrap,
   # bash and coreutils (the runtime target of Dockerfile.mcp-rea), and the
-  # nodes pull it without a pull secret. Pre-pull it: a task's commands wait
-  # while its MCP pod starts.
+  # nodes pull it without a pull secret. Pre-pull it: the first call to a
+  # server waits while its MCP pod starts.
   #   rea:
   #     image: registry.example.com/artex-mcp-rea@sha256:...
   #     command: /usr/local/bin/rea-task

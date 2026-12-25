@@ -51,6 +51,11 @@ for i in $(seq 31); do args+="\"$(printf '%2000s' "$i" | tr ' ' x)\","; done
 	echo '      command: /usr/bin/python3'
 	echo '      args: [/workspace/fixture.py]'
 	echo '      memory_mib: 256'
+	echo '    playwright:'
+	echo '      image: artex-mcp-runtime:test'
+	echo '      command: /usr/local/bin/playwright-mcp'
+	echo '      args: [--headless]'
+	echo '      memory_mib: 256'
 	echo '    large:'
 	echo '      image: artex-mcp-runtime:test'
 	echo '      command: /usr/bin/python3'
@@ -59,6 +64,8 @@ for i in $(seq 31); do args+="\"$(printf '%2000s' "$i" | tr ' ' x)\","; done
 } >"$VALUES/mcp-profiles.part"
 sed "/^  proxyDeniedCIDRs:/r $VALUES/mcp-profiles.part" "$VALUES/full.yaml" >"$VALUES/mcp.yaml"
 rm "$VALUES/mcp-profiles.part"
+# The same without the recording proxy: no capture CA in an MCP pod.
+sed '/^  recordingProxy:/{n;s/true/false/;}' "$VALUES/mcp.yaml" >"$VALUES/mcp-no-capture.yaml"
 HELM=${HELM:-helm}
 KUBECONFORM=${KUBECONFORM:-kubeconform}
 mkdir -p "$OUT/req" "$OUT/kc-cache"
@@ -68,8 +75,8 @@ VERSIONS=(1.31.0 1.32.0 1.33.0 1.34.0 1.35.0 1.36.0 1.37.0)
 # yannh/kubernetes-json-schema, pinned to a commit.
 SCHEMAS=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/e62c03bd5a52fd34ff6ac28d083e2a300e0ae7c1
 # The value sets and their kubernetes Service IP (inside the set's CIDRs).
-SETS=(minimal full mcp no-netpol public-ranges caps-ipv4 caps-ipv6 jepa jepa-weights)
-declare -A SERVICE_IP=([minimal]=10.43.0.1 [full]=10.43.0.1 [mcp]=10.43.0.1 [no-netpol]=10.96.0.1 [public-ranges]=34.118.224.1 [caps-ipv4]=35.1.0.1 [caps-ipv6]=34.0.0.1 [jepa]=10.43.0.1 [jepa-weights]=10.43.0.1)
+SETS=(minimal full mcp mcp-no-capture no-netpol public-ranges caps-ipv4 caps-ipv6 jepa jepa-weights)
+declare -A SERVICE_IP=([minimal]=10.43.0.1 [full]=10.43.0.1 [mcp]=10.43.0.1 [mcp-no-capture]=10.43.0.1 [no-netpol]=10.96.0.1 [public-ranges]=34.118.224.1 [caps-ipv4]=35.1.0.1 [caps-ipv6]=34.0.0.1 [jepa]=10.43.0.1 [jepa-weights]=10.43.0.1)
 failed=0
 fail() { echo "FAIL: $*"; failed=$((failed + 1)); }
 render() { "$HELM" template rel "$CHART" -n artex "$@"; }

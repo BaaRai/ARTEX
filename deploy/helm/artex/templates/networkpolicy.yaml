@@ -3,9 +3,9 @@
        networkPolicy.enabled: they hold a compromised runner, which could
        otherwise start a task pod without its per-task policies. */}}
 # No traffic for any pod the runner creates unless its per-task policies allow
-# it. The runner adds policies per task (worker to its proxy; proxy to DNS,
-# the internet and the task scope; MCP pods to the proxy) before the pods and
-# probes them before the first command or MCP call.
+# it. The runner adds a policy pair per task (worker to its proxy; proxy to
+# DNS, the internet and the task scope) before the pods and probes it before
+# the first command.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -172,6 +172,16 @@ spec:
       from:
         {{- toYaml .Values.networkPolicy.recordingProxyFrom | nindent 8 }}
     {{- end }}
+    {{- if .Values.panel.recordingProxy.enabled }}
+    - ports:
+        - protocol: TCP
+          port: 8788
+      from:
+        - podSelector:
+            matchLabels:
+              artex.managed_by: artex-runner
+              artex.component: egress-proxy
+    {{- end }}
   egress:
     {{- include "artex.dnsEgress" . | nindent 4 }}
     {{- if .Values.postgres.enabled }}
@@ -190,6 +200,16 @@ spec:
       ports:
         - protocol: TCP
           port: 8789
+    {{- if .Values.panel.recordingProxy.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              artex.managed_by: artex-runner
+              artex.component: egress-proxy
+      ports:
+        - protocol: TCP
+          port: 3129
+    {{- end }}
     {{- if .Values.jepa.enabled }}
     - to:
         - podSelector:

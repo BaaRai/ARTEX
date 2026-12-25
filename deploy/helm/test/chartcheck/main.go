@@ -881,6 +881,9 @@ func (c *checker) variations(reqs []recorded) {
 		setEnv(p, "ARTEX_SCOPE_CIDRS", "0.0.0.0/0,::/0")
 		setEnv(p, "ARTEX_SCOPE_DOMAINS", "*.example.net")
 	})
+	px("exact host scope marker", true, func(p *corev1.Pod) {
+		setEnv(p, "ARTEX_SCOPE_DOMAINS", "=app.example.com")
+	})
 	px("largest scope values (120 KB each)", true, func(p *corev1.Pod) {
 		var d, cs []string
 		for i := 0; len(strings.Join(d, ",")) < 120000; i++ {
@@ -1078,6 +1081,70 @@ func (c *checker) variations(reqs []recorded) {
 		many(true)(n)
 		block("::/0")(n)
 	})
+	if c.values.Panel.RecordingProxy.Enabled {
+		w("capture CA mounted read-write", func(p *corev1.Pod) {
+			for i := range c0(p).VolumeMounts {
+				if c0(p).VolumeMounts[i].MountPath == "/etc/artex-capture" {
+					c0(p).VolumeMounts[i].ReadOnly = false
+				}
+			}
+		})
+		w("capture CA of another task", func(p *corev1.Pod) {
+			for i := range c0(p).VolumeMounts {
+				if c0(p).VolumeMounts[i].MountPath == "/etc/artex-capture" {
+					c0(p).VolumeMounts[i].SubPath = "egress-audit/_capture-ca/task-other"
+				}
+			}
+		})
+		w("capture CA bad annotation value", func(p *corev1.Pod) { p.Annotations["artex.capture_ca"] = "2" })
+		px("chained capture upstream tampered", false, func(p *corev1.Pod) {
+			c0(p).Env = append(c0(p).Env,
+				corev1.EnvVar{Name: "ARTEX_CAPTURE_UPSTREAM", Value: "evil:8788"},
+				corev1.EnvVar{Name: "ARTEX_CAPTURE_TOKEN", Value: "tok-1"},
+				corev1.EnvVar{Name: "ARTEX_CAPTURE_DIRECT_PORT", Value: "3129"},
+			)
+		})
+		px("chained capture direct port tampered", false, func(p *corev1.Pod) {
+			c0(p).Env = append(c0(p).Env,
+				corev1.EnvVar{Name: "ARTEX_CAPTURE_UPSTREAM", Value: c.full + "-panel:8788"},
+				corev1.EnvVar{Name: "ARTEX_CAPTURE_TOKEN", Value: "tok-1"},
+				corev1.EnvVar{Name: "ARTEX_CAPTURE_DIRECT_PORT", Value: "3130"},
+			)
+		})
+		px("chained capture token malformed", false, func(p *corev1.Pod) {
+			c0(p).Env = append(c0(p).Env,
+				corev1.EnvVar{Name: "ARTEX_CAPTURE_UPSTREAM", Value: c.full + "-panel:8788"},
+				corev1.EnvVar{Name: "ARTEX_CAPTURE_TOKEN", Value: "bad:tok"},
+				corev1.EnvVar{Name: "ARTEX_CAPTURE_DIRECT_PORT", Value: "3129"},
+			)
+		})
+		panelLabels := map[string]string{
+			"app.kubernetes.io/name":      "artex",
+			"app.kubernetes.io/instance":  "rel",
+			"app.kubernetes.io/component": "panel",
+		}
+		p8787, p3128 := intstr.FromInt(8787), intstr.FromInt(3128)
+		tcp := corev1.ProtocolTCP
+		proxyNP("capture ingress from panel on 3128", false, "task-none", func(n *netv1.NetworkPolicy) {
+			n.Spec.Ingress = append(n.Spec.Ingress, netv1.NetworkPolicyIngressRule{
+				From:  []netv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: panelLabels}}},
+				Ports: []netv1.NetworkPolicyPort{{Protocol: &tcp, Port: &p3128}},
+			})
+		})
+		proxyNP("capture egress to panel UI port 8787", false, "task-none", func(n *netv1.NetworkPolicy) {
+			n.Spec.Egress = append(n.Spec.Egress, netv1.NetworkPolicyEgressRule{
+				To:    []netv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: panelLabels}}},
+				Ports: []netv1.NetworkPolicyPort{{Protocol: &tcp, Port: &p8787}},
+			})
+		})
+		proxyNP("capture egress to panel in any namespace", false, "task-none", func(n *netv1.NetworkPolicy) {
+			p8788 := intstr.FromInt(8788)
+			n.Spec.Egress = append(n.Spec.Egress, netv1.NetworkPolicyEgressRule{
+				To:    []netv1.NetworkPolicyPeer{{NamespaceSelector: &metav1.LabelSelector{}, PodSelector: &metav1.LabelSelector{MatchLabels: panelLabels}}},
+				Ports: []netv1.NetworkPolicyPort{{Protocol: &tcp, Port: &p8788}},
+			})
+		})
+	}
 	old := np("task-none", "egress-proxy")
 	old.Labels = map[string]string{"app": "other"}
 	c.expect(false, "policy: update of a policy that is not the runner's", req{gvr: npGVR, gvk: gvk(npGVR, "NetworkPolicy"), op: admission.Update,
@@ -1258,6 +1325,52 @@ func (c *checker) mcpVariations(reqs []recorded) {
 	m("second container", false, func(p *corev1.Pod) { p.Spec.Containers = append(p.Spec.Containers, *c0(p)) })
 	m("terminationMessagePath /etc/ld.so.preload", false, func(p *corev1.Pod) { c0(p).TerminationMessagePath = "/etc/ld.so.preload" })
 
+	// An MCP pod started while traffic capture is on has the capture CA and all
+	// its variables; without them it has neither.
+	capture := c.values.Panel.RecordingProxy.Enabled
+	caMount := corev1.VolumeMount{Name: "data", MountPath: "/etc/artex-capture", ReadOnly: true, SubPath: "egress-audit/_capture-ca/task-v4"}
+	caVars := []string{"SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS"}
+	addCA := func(p *corev1.Pod) {
+		for _, n := range caVars {
+			c0(p).Env = append(c0(p).Env, corev1.EnvVar{Name: n, Value: "/etc/artex-capture/ca.pem"})
+		}
+		c0(p).VolumeMounts = append(c0(p).VolumeMounts, caMount)
+	}
+	addPin := func(p *corev1.Pod) {
+		c0(p).Env = append(c0(p).Env, corev1.EnvVar{Name: "PLAYWRIGHT_MCP_CONFIG", Value: "/etc/artex-capture/playwright-mcp.json"})
+	}
+	m("capture CA", capture, addCA)
+	m("capture CA without its variables", false, func(p *corev1.Pod) { c0(p).VolumeMounts = append(c0(p).VolumeMounts, caMount) })
+	mca := func(name string, mod func(*corev1.Pod)) {
+		m("capture CA "+name, false, func(p *corev1.Pod) { addCA(p); mod(p) })
+	}
+	mount := func(p *corev1.Pod) *corev1.VolumeMount { return &c0(p).VolumeMounts[len(c0(p).VolumeMounts)-1] }
+	mca("variables without the mount", func(p *corev1.Pod) { c0(p).VolumeMounts = c0(p).VolumeMounts[:3] })
+	mca("without one variable", func(p *corev1.Pod) { c0(p).Env = c0(p).Env[:len(c0(p).Env)-1] })
+	mca("in /workspace", func(p *corev1.Pod) { setEnv(p, "SSL_CERT_FILE", "/workspace/ca.pem") })
+	mca("mounted read-write", func(p *corev1.Pod) { mount(p).ReadOnly = false })
+	mca("of another task", func(p *corev1.Pod) { mount(p).SubPath = "egress-audit/_capture-ca/task-other" })
+	mca("of every task", func(p *corev1.Pod) { mount(p).SubPath = "egress-audit/_capture-ca" })
+	mca("mount of the egress log", func(p *corev1.Pod) { mount(p).SubPath = "egress-audit/task-v4" })
+	mca("annotation of a worker", func(p *corev1.Pod) { p.Annotations["artex.capture_ca"] = "1" })
+	mca("and a Playwright config for another server", addPin)
+	mca("and LD_PRELOAD", func(p *corev1.Pod) {
+		c0(p).Env = append(c0(p).Env, corev1.EnvVar{Name: "LD_PRELOAD", Value: "/workspace/x.so"})
+	})
+	browser := slices.IndexFunc(mcps, func(p *corev1.Pod) bool { return p.Annotations["artex.mcp"] == "playwright" })
+	if browser < 0 {
+		c.result(false, "mcp variations: the values have a profile named playwright", "")
+		return
+	}
+	for name, with := range map[string]bool{"with its config": true, "without its config": false} {
+		p := mcps[browser].DeepCopy()
+		addCA(p)
+		if with {
+			addPin(p)
+		}
+		create("mcp: Playwright with the capture CA, "+name, capture && with, podGVR, p)
+	}
+
 	np := func(task, comp string) *netv1.NetworkPolicy {
 		return c.object("networkpolicies", created(reqs, task, "networkpolicies", comp)).(*netv1.NetworkPolicy)
 	}
@@ -1359,7 +1472,7 @@ var backendFields = map[string]string{
 		spec.containers[].readinessProbe.tcpSocket.port spec.containers[].resources.limits.* spec.containers[].resources.requests.*
 		spec.containers[].securityContext.allowPrivilegeEscalation spec.containers[].securityContext.capabilities.drop[]
 		spec.containers[].securityContext.privileged spec.containers[].securityContext.readOnlyRootFilesystem
-		spec.containers[].volumeMounts[].mountPath spec.containers[].volumeMounts[].name spec.containers[].volumeMounts[].subPath
+		spec.containers[].volumeMounts[].mountPath spec.containers[].volumeMounts[].name spec.containers[].volumeMounts[].readOnly spec.containers[].volumeMounts[].subPath
 		spec.containers[].workingDir spec.dnsConfig.nameservers[] spec.dnsConfig.options[].name spec.dnsConfig.options[].value
 		spec.dnsPolicy spec.enableServiceLinks spec.hostIPC spec.hostNetwork spec.hostPID spec.restartPolicy spec.runtimeClassName
 		spec.securityContext.runAsGroup spec.securityContext.runAsNonRoot spec.securityContext.runAsUser
@@ -1444,7 +1557,8 @@ func (c *checker) rendered(docs []doc, reqs []recorded) {
 	}
 	// cluster and API server CIDRs, metadata, and NAT64 forms
 	protected := withNAT64(append(strings.Split(env["ARTEX_KUBE_CLUSTER_CIDRS"], ","),
-		"169.254.0.0/16", "100.100.100.200/32", "168.63.129.16/32", "fe80::/10", "fd00:ec2::254/128", "fd00:ec2::23/128", "fd20:ce::254/128"))
+		"169.254.0.0/16", "100.100.100.200/32", "168.63.129.16/32", "192.0.0.192/32", "fe80::/10", "fd00:ec2::/32", "fd20:ce::254/128",
+		"fd00:c1::a9fe:a9fe/128", "fd00:42::42/128", "fd00:a9fe:a9fe::1/128", "fd00:100::100:200/128"))
 	inside := func(p, in netip.Prefix) bool { return in.Bits() <= p.Bits() && in.Contains(p.Addr()) }
 	ports := func(ps []netv1.NetworkPolicyPort) string {
 		var out []string
@@ -1692,17 +1806,30 @@ func (c *checker) rendered(docs []doc, reqs []recorded) {
 	if c.values.Panel.RecordingProxy.Enabled && len(vn.RecordingProxyFrom) > 0 {
 		want = append(want, rule("TCP/8788", vn.RecordingProxyFrom))
 	}
+	if c.values.Panel.RecordingProxy.Enabled {
+		want = append(want, rule("TCP/8788", []netv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
+			"artex.managed_by": "artex-runner",
+			"artex.component":  "egress-proxy",
+		}}}}))
+	}
 	var got []string
 	for _, r := range pn.Spec.Ingress {
 		got = append(got, rule(ports(r.Ports), r.From))
 	}
-	c.result(both(pn) && selects(pn, panel.Spec.Selector) && slices.Equal(got, want), "rendered: the panel is reached only on 8787 from panelIngressFrom and on 8788 from recordingProxyFrom", strings.Join(got, "; "))
+	c.result(both(pn) && selects(pn, panel.Spec.Selector) && slices.Equal(got, want), "rendered: the panel is reached only on 8787 from panelIngressFrom and on 8788 from recordingProxyFrom and task egress proxies", strings.Join(got, "; "))
 	// Its egress besides the address blocks: the DNS pods the task proxies
 	// reach, PostgreSQL on 5432, the runner on 8789, panelEgressTo and, with
-	// jepa.enabled, the world model sidecar on 8790.
+	// jepa.enabled, the world model sidecar on 8790 (and task egress proxies on
+	// 3129 when recordingProxy is enabled).
 	dns := dnsRule(c.object("networkpolicies", created(reqs, "task-none", "networkpolicies", "egress-proxy")).(*netv1.NetworkPolicy))
 	want = []string{rule(ports(dns.Ports), dns.To), rule("", vn.PanelEgressTo),
 		rule("TCP/8789", []netv1.NetworkPolicyPeer{{PodSelector: find[appsv1.Deployment](docs, "Deployment", "-runner").Spec.Selector}})}
+	if c.values.Panel.RecordingProxy.Enabled {
+		want = append(want, rule("TCP/3129", []netv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
+			"artex.managed_by": "artex-runner",
+			"artex.component":  "egress-proxy",
+		}}}}))
+	}
 	if pg := find[appsv1.StatefulSet](docs, "StatefulSet", "-postgres"); pg != nil {
 		want = append(want, rule("TCP/5432", []netv1.NetworkPolicyPeer{{PodSelector: pg.Spec.Selector}}))
 	}

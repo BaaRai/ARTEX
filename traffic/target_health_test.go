@@ -49,7 +49,7 @@ func TestTargetHealthWarnsOnGatewayStormAcrossRoutes(t *testing.T) {
 		if i%2 == 1 {
 			s.Template = "/dashboard"
 		}
-		s.StatusCode = 0 // transport error
+		s.StatusCode = 502
 		if _, warn := tr.Observe(s); warn && i != 14 {
 			t.Fatalf("warned early after recovery at failure %d", i+1)
 		}

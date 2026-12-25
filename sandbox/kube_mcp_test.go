@@ -716,3 +716,182 @@ func TestKubeMCPNoRequestOnceKillBegan(t *testing.T) {
 		}
 	})
 }
+
+// While capture is on, an MCP call sets up the chained proxy itself, its pod
+// trusts the capture CA, and neither the CA nor the token reaches the bridge.
+func TestKubeMCPCapture(t *testing.T) {
+	f, srv := newFakeKubeAPI(t)
+	b := newTestKubeBackend(t, f, srv, func(c *KubeConfig) {
+		c.CaptureUpstream, c.CapturePodLabels = "rel-artex-panel:8788", map[string]string{"app": "panel"}
+		c.MCPProfiles = map[string]MCPProfile{"fixture": kubeTestMCPProfile,
+			"browser": {Image: "artex-mcp:test", Command: "/usr/local/bin/playwright-mcp", MemoryMiB: 256}}
+	})
+	f.setExec(mcpBridgeExec(kubeTestMCPTools, 0))
+	ca, _ := testCert(t, true)
+	call := func(server string, capture *ExecCapture) string {
+		t.Helper()
+		out, err := b.MCP(context.Background(), "t1", MCPRequest{Server: server, Method: "list", TimeoutMS: 30000, Capture: capture})
+		if err != nil || out.Error != "" {
+			t.Fatalf("%s: %+v, %v", server, out, err)
+		}
+		for _, n := range f.podNames("artex-m-") {
+			if dig(f.obj("pods", n), "metadata", "annotations", labelMCPName) == server {
+				return n
+			}
+		}
+		t.Fatalf("no pod of %s", server)
+		return ""
+	}
+	check := func(pod string, captured bool, pin string) {
+		t.Helper()
+		c := dig(f.obj("pods", pod), "spec", "containers", 0)
+		env, mounts := envOf(c), dig(c, "volumeMounts").([]any)
+		for _, k := range captureEnvNames {
+			if want := map[bool]string{true: "/etc/artex-capture/ca.pem"}[captured]; env[k] != want {
+				t.Errorf("%s: %s = %q, want %q", pod, k, env[k], want)
+			}
+		}
+		if env["PLAYWRIGHT_MCP_CONFIG"] != pin {
+			t.Errorf("%s: PLAYWRIGHT_MCP_CONFIG = %q, want %q", pod, env["PLAYWRIGHT_MCP_CONFIG"], pin)
+		}
+		last := mounts[len(mounts)-1]
+		if captured != (len(mounts) == 4) || captured && (dig(last, "subPath") != "egress-audit/_capture-ca/t1" || dig(last, "mountPath") != "/etc/artex-capture" || dig(last, "readOnly") != true) {
+			t.Errorf("%s: mounts = %v", pod, mounts)
+		}
+	}
+	upstream := func() string {
+		return kubePodEnvMap(f.pod("artex-p-" + kubeTaskHash("t1")))[EnvCaptureUpstream]
+	}
+
+	on := &ExecCapture{CACertPEM: ca, Token: "tok-secret"}
+	first := call("fixture", on)
+	check(first, true, "")
+	if upstream() != "rel-artex-panel:8788" {
+		t.Errorf("the first MCP call did not chain the proxy: %q", upstream())
+	}
+	browser := call("browser", on)
+	check(browser, true, "/etc/artex-capture/playwright-mcp.json")
+	spki, err := captureCASPki([]byte(ca))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := os.ReadFile(filepath.Join(b.localCaptureDir("t1"), "playwright-mcp.json")); err != nil || !strings.Contains(string(raw), "spki-list="+spki) {
+		t.Errorf("Playwright config = %s, %v", raw, err)
+	}
+	for _, argv := range f.mcpExecs() {
+		i := slices.Index(argv, "--call")
+		if i < 0 {
+			continue
+		}
+		raw, err := base64.RawURLEncoding.DecodeString(strings.Join(argv[i+1:], ""))
+		if err != nil || strings.Contains(string(raw), "apture") || strings.Contains(string(raw), "tok-secret") {
+			t.Errorf("the bridge got the capture state: %s, %v", raw, err)
+		}
+	}
+
+	// An exec with the same capture state replaces nothing; a new token
+	// replaces the proxy behind its Service and keeps the session.
+	worker, proxy := f.podNames("artex-w-"), f.podNames("artex-p-")
+	req := execReq("true")
+	req.Capture = on
+	if _, err := b.Exec(context.Background(), "t1", req); err != nil || !slices.Equal(worker, f.podNames("artex-w-")) || !slices.Equal(proxy, f.podNames("artex-p-")) {
+		t.Fatalf("exec after an MCP call replaced the pods: %v", err)
+	}
+	if got := call("fixture", &ExecCapture{CACertPEM: ca, Token: "tok-2"}); got != first || slices.Equal(proxy, f.podNames("artex-p-")) {
+		t.Errorf("new token: session %s -> %s, proxy %v", first, got, f.podNames("artex-p-"))
+	}
+	// A new CA, and capture turned off, each start a new session.
+	ca2, _ := testCert(t, true)
+	second := call("fixture", &ExecCapture{CACertPEM: ca2, Token: "tok-2"})
+	check(second, true, "")
+	off := call("fixture", nil)
+	check(off, false, "")
+	if second == first || off == second || upstream() != "" {
+		t.Errorf("sessions %s, %s, %s, upstream %q", first, second, off, upstream())
+	}
+	if on := call("fixture", on); on == off {
+		t.Error("capture turned on kept a pod without the CA")
+	}
+}
+
+// Capture without a recording proxy in the cluster changes nothing.
+func TestKubeMCPCaptureWithoutUpstream(t *testing.T) {
+	f, b := newMCPKube(t)
+	ca, _ := testCert(t, true)
+	if _, err := b.MCP(context.Background(), "t1", MCPRequest{Server: "fixture", Method: "list", TimeoutMS: 30000, Capture: &ExecCapture{CACertPEM: ca, Token: "tok"}}); err != nil {
+		t.Fatal(err)
+	}
+	c := dig(f.obj("pods", f.podNames("artex-m-")[0]), "spec", "containers", 0)
+	if len(envOf(c)) != 12 || len(dig(c, "volumeMounts").([]any)) != 3 {
+		t.Errorf("MCP container = %v", c)
+	}
+	if _, err := os.Stat(b.localCaptureDir("t1")); err == nil {
+		t.Error("capture directory created")
+	}
+}
+
+// The idle cleanup of a worker that was replaced meanwhile ends no MCP call;
+// the current generation's ends it and removes the MCP pods with the task.
+func TestKubeMCPIdleDelete(t *testing.T) {
+	f, b := newMCPKube(t)
+	entered, release := make(chan struct{}), make(chan struct{})
+	f.setExec(func(_ string, argv []string) (string, string, int) {
+		if slices.Contains(argv, "--call") {
+			entered <- struct{}{}
+			<-release
+			return kubeTestMCPTools, "", 0
+		}
+		return "", "", 0
+	})
+	done := make(chan error)
+	call := func() { _, err := mcpList(b, "t1"); done <- err }
+	go call()
+	<-entered
+	if err := b.deleteTask(context.Background(), "t1", "worker-old"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("stale idle delete: %v", err)
+	}
+	release <- struct{}{}
+	if err := <-done; err != nil {
+		t.Fatalf("a stale idle delete ended the call: %v", err)
+	}
+	go call()
+	<-entered
+	defer close(release)
+	_, generations, _ := b.taskInventory()
+	if err := b.deleteTask(context.Background(), "t1", generations["t1"]); err != nil || len(f.podNames("artex-")) != 0 {
+		t.Fatalf("idle delete: %v, pods %v", err, f.podNames("artex-"))
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrNotFound) {
+			t.Errorf("call under way at the idle delete: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("the idle delete left the call running")
+	}
+}
+
+// A delete interrupted before its last object, the MCP policy, is finished
+// after a runner restart: Recover lists the task.
+func TestKubeMCPRecoverTracksAResidualPolicy(t *testing.T) {
+	f, b := newMCPKube(t)
+	if _, err := mcpList(b, "t1"); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	clear(f.objs["pods"])
+	clear(f.objs["services"])
+	for n := range f.objs["networkpolicies"] {
+		if !strings.HasPrefix(n, "artex-m-") {
+			delete(f.objs["networkpolicies"], n)
+		}
+	}
+	f.mu.Unlock()
+	b.setTask("t1", nil)
+	if n, err := b.Recover(context.Background()); err != nil || n != 1 || !slices.Equal(b.TaskIDs(), []string{"t1"}) {
+		t.Fatalf("Recover = %d, %v, tasks %v", n, err, b.TaskIDs())
+	}
+	if err := b.Delete(context.Background(), "t1"); err != nil || f.obj("networkpolicies", "artex-m-"+kubeTaskHash("t1")) != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+}

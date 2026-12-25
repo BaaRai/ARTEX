@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -61,11 +63,12 @@ type kubeMCPTask struct {
 type kubeMCP struct {
 	gate                         chan struct{} // one in-flight call per stateful MCP session
 	pod, uid, fingerprint, proxy string
-	started                      bool // the bridge was released
+	capture                      string // SHA-256 of the capture CA the pod started with; empty: capture was off
+	started                      bool   // the bridge was released
 }
 
 func (s *kubeMCP) forget() {
-	s.pod, s.uid, s.fingerprint, s.proxy, s.started = "", "", "", "", false
+	s.pod, s.uid, s.fingerprint, s.proxy, s.capture, s.started = "", "", "", "", "", false
 }
 
 // mcpCurrent reports whether no Kill or Delete came since a call of the
@@ -93,14 +96,15 @@ func (b *KubernetesBackend) MCP(ctx context.Context, taskID string, req MCPReque
 	if (req.Method != "list" && req.Method != "call") || req.TimeoutMS < 1 || req.TimeoutMS > MaxTimeoutMS-10000 {
 		return out, fmt.Errorf("%w: invalid MCP request", ErrBadRequest)
 	}
-	scope := ExecRequest{Argv: []string{"true"}, ScopeDomains: req.ScopeDomains, ScopeCIDRs: req.ScopeCIDRs, DenyRules: req.DenyRules}
+	scope := ExecRequest{Argv: []string{"true"}, ScopeDomains: req.ScopeDomains, ScopeCIDRs: req.ScopeCIDRs, DenyRules: req.DenyRules, Capture: req.Capture}
 	if err := ValidateExecRequest(&scope); err != nil {
 		return out, err
 	}
-	// The scope and the block rules are the proxy's: the bridge has no use for
-	// them, and the call travels in the exec URL.
+	// The scope, the block rules and the capture state (with its token) are the
+	// proxy's: the bridge has no use for them, and the call travels in the exec
+	// URL.
 	call := req
-	call.ScopeDomains, call.ScopeCIDRs, call.DenyRules = nil, nil, nil
+	call.ScopeDomains, call.ScopeCIDRs, call.DenyRules, call.Capture = nil, nil, nil, nil
 	raw, _ := json.Marshal(call)
 	if len(raw) > kubeMCPMaxCall {
 		return MCPResponse{Error: fmt.Sprintf("MCP request exceeds %d KiB, the most a Kubernetes exec carries", kubeMCPMaxCall>>10)}, nil
@@ -128,8 +132,17 @@ func (b *KubernetesBackend) MCP(ctx context.Context, taskID string, req MCPReque
 	b.mu.Unlock()
 	current := func() bool { return b.mcpCurrent(taskID, mt, epoch, req.Server, s) }
 	// The task's proxy as an exec of the task builds it: a call without the
-	// block rules would replace it by one without them.
-	if _, err := b.ensureTask(ctx, taskID, scope.ScopeDomains, b.scopeForCluster(scope.ScopeCIDRs), scope.DenyRules, current); err != nil {
+	// block rules or the capture state would replace it by one without them.
+	capture := &captureRequest{on: scope.Capture != nil}
+	if capture.on {
+		capture.token = scope.Capture.Token
+		if b.cfg.CaptureUpstream != "" {
+			if err := b.writeCaptureCA(taskID, scope.Capture.CACertPEM); err != nil {
+				return out, fmt.Errorf("write capture CA: %w", err)
+			}
+		}
+	}
+	if _, err := b.ensureTaskCapture(ctx, taskID, scope.ScopeDomains, b.scopeForCluster(scope.ScopeCIDRs), scope.DenyRules, capture, current); err != nil {
 		return out, err
 	}
 	select {
@@ -180,8 +193,9 @@ func (b *KubernetesBackend) MCP(ctx context.Context, taskID string, req MCPReque
 	return out, nil
 }
 
-// ensureMCP returns the session's pod, started. A pod of another profile or
-// proxy address, one that is not ready or was never released, is replaced, and
+// ensureMCP returns the session's pod, started. A pod of another profile,
+// proxy address or capture CA (or started with capture on when it is off now,
+// or the reverse), one that is not ready or was never released, is replaced, and
 // so is any pod of this server the session does not know (a create whose
 // response was lost, or one of an earlier runner): no session is adopted. The
 // pod is created under the task lock and released under it again, while the
@@ -231,12 +245,16 @@ func (b *KubernetesBackend) createMCP(ctx context.Context, taskID string, curren
 	}
 	config, _ := json.Marshal(p)
 	fingerprint := sha256Hex(string(config))
+	capture, err := b.mcpCapture(kt, p)
+	if err != nil {
+		return nil, "", false, err
+	}
 	if s.pod != "" && s.started {
 		alive, err := b.podAlive(ctx, s.pod, s.uid)
 		if err != nil {
 			return nil, "", false, err
 		}
-		if alive && s.fingerprint == fingerprint && s.proxy == kt.proxyIP {
+		if alive && s.fingerprint == fingerprint && s.proxy == kt.proxyIP && s.capture == capture {
 			return kt, s.pod, true, nil
 		}
 	}
@@ -263,8 +281,35 @@ func (b *KubernetesBackend) createMCP(ctx context.Context, taskID string, curren
 	if err := b.create(ctx, "pods", b.mcpPodObj(n, kt, name, fingerprint, p, config), &created); err != nil {
 		return nil, "", false, fmt.Errorf("create MCP pod: %w", err)
 	}
-	s.pod, s.uid, s.fingerprint, s.proxy = n, created.Metadata.UID, fingerprint, kt.proxyIP
+	s.pod, s.uid, s.fingerprint, s.proxy, s.capture = n, created.Metadata.UID, fingerprint, kt.proxyIP, capture
 	return kt, n, false, nil
+}
+
+// mcpCapture returns the SHA-256 of the task's capture CA while its proxy is
+// chained to the recording proxy, and "" otherwise. For a Playwright profile
+// it also writes the browser's CA pin next to the CA, as Docker does.
+func (b *KubernetesBackend) mcpCapture(kt *kubeTask, p MCPProfile) (string, error) {
+	if !kt.capture {
+		return "", nil
+	}
+	ca, err := os.ReadFile(filepath.Join(b.localCaptureDir(kt.taskID), captureCAFile))
+	if err != nil {
+		return "", fmt.Errorf("read capture CA: %w", err)
+	}
+	if isPlaywrightMCPProfile(p) {
+		spki, err := captureCASPki(ca)
+		if err != nil {
+			return "", fmt.Errorf("parse capture CA: %w", err)
+		}
+		config, err := playwrightCaptureConfig(spki)
+		if err != nil {
+			return "", err
+		}
+		if err := b.writeCaptureFile(kt.taskID, capturePlaywrightConfigFile, string(config)); err != nil {
+			return "", fmt.Errorf("write Playwright capture config: %w", err)
+		}
+	}
+	return sha256Hex(string(ca)), nil
 }
 
 // probeMCP waits for the pod and proves its policy is in effect as
@@ -282,7 +327,9 @@ func (b *KubernetesBackend) probeMCP(ctx context.Context, kt *kubeTask, pod stri
 
 // mcpPodObj is an MCP pod: the worker's pod and container security, the task's
 // /workspace, Docker's MCP environment with the proxy Service address, and the
-// profile's memory with Docker's 2 CPUs.
+// profile's memory with Docker's 2 CPUs. While the task's traffic is captured
+// it also gets the capture CA, read-only, and the variables that name it, as
+// Docker's: the recording proxy answers its HTTPS requests with that CA.
 func (b *KubernetesBackend) mcpPodObj(name string, kt *kubeTask, server, fingerprint string, p MCPProfile, config []byte) map[string]any {
 	_, ctrSec := b.podSecurity()
 	host := kt.proxyIP
@@ -293,6 +340,23 @@ func (b *KubernetesBackend) mcpPodObj(name string, kt *kubeTask, server, fingerp
 	for _, kv := range mcpContainerEnv(host) {
 		k, v, _ := strings.Cut(kv, "=")
 		env = append(env, map[string]any{"name": k, "value": v})
+	}
+	mounts := []any{
+		map[string]any{"name": "data", "mountPath": "/workspace", "subPath": path.Join(b.cfg.TasksSubPath, kt.taskID)},
+		map[string]any{"name": "tmp", "mountPath": "/tmp"},
+		map[string]any{"name": "home", "mountPath": "/home/exec"},
+	}
+	if kt.capture {
+		for _, k := range captureEnvNames {
+			env = append(env, map[string]any{"name": k, "value": WorkerCaptureDir + "/" + captureCAFile})
+		}
+		if isPlaywrightMCPProfile(p) {
+			env = append(env, map[string]any{"name": "PLAYWRIGHT_MCP_CONFIG", "value": WorkerCaptureDir + "/" + capturePlaywrightConfigFile})
+		}
+		mounts = append(mounts, map[string]any{
+			"name": "data", "mountPath": WorkerCaptureDir, "readOnly": true,
+			"subPath": path.Join(b.cfg.AuditSubPath, "_capture-ca", kt.taskID),
+		})
 	}
 	spec := b.basePodSpec()
 	// As the worker's: no cluster DNS, the proxy by address.
@@ -310,11 +374,7 @@ func (b *KubernetesBackend) mcpPodObj(name string, kt *kubeTask, server, fingerp
 			"requests": map[string]string{"cpu": "100m", "memory": "128Mi"},
 			"limits":   map[string]string{"cpu": "2", "memory": strconv.FormatInt(p.MemoryMiB, 10) + "Mi", "ephemeral-storage": "1Gi"},
 		},
-		"volumeMounts": []any{
-			map[string]any{"name": "data", "mountPath": "/workspace", "subPath": path.Join(b.cfg.TasksSubPath, kt.taskID)},
-			map[string]any{"name": "tmp", "mountPath": "/tmp"},
-			map[string]any{"name": "home", "mountPath": "/home/exec"},
-		},
+		"volumeMounts": mounts,
 	}}
 	spec["volumes"] = []any{
 		map[string]any{"name": "data", "persistentVolumeClaim": map[string]any{"claimName": b.cfg.DataClaim}},

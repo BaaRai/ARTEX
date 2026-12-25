@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -230,7 +232,7 @@ func TestSinkBuffersAndFlushes(t *testing.T) {
 
 // The cap counts buffered bytes as well as bytes already written: when the
 // queue stays non-empty, lines are still in the 64 KiB buffer, and a line that
-// would cross maxFile is dropped rather than written past the limit.
+// would cross maxFile rotates to the next shard rather than being dropped.
 func TestSinkCapCountsBufferedBytes(t *testing.T) {
 	dir := t.TempDir()
 	root, err := os.OpenRoot(dir)
@@ -257,15 +259,143 @@ func TestSinkCapCountsBufferedBytes(t *testing.T) {
 	go s.run()
 	s.wg.Wait()
 
-	if s.written.Load() != wantLines || s.dropped.Load() != 5-wantLines {
-		t.Fatalf("written=%d dropped=%d, want %d and %d", s.written.Load(), s.dropped.Load(), wantLines, 5-wantLines)
+	if s.written.Load() != 5 || s.dropped.Load() != 0 {
+		t.Fatalf("written=%d dropped=%d, want 5 and 0", s.written.Load(), s.dropped.Load())
 	}
 	raw, err := os.ReadFile(filepath.Join(dir, archiveName(clock)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if int64(len(raw)) != int64(wantLines*len(line)) || bytes.Count(raw, []byte("\n")) != wantLines {
-		t.Fatalf("archive has %d bytes and %d lines, want %d bytes and %d lines", len(raw), bytes.Count(raw, []byte("\n")), wantLines*len(line), wantLines)
+		t.Fatalf("base archive has %d bytes and %d lines, want %d and %d", len(raw), bytes.Count(raw, []byte("\n")), wantLines*len(line), wantLines)
+	}
+	shard, err := os.ReadFile(filepath.Join(dir, "transitions-"+clock.Now().UTC().Format("20060102")+"-1.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if int64(len(shard)) != int64(2*len(line)) || bytes.Count(shard, []byte("\n")) != 2 {
+		t.Fatalf("shard archive has %d bytes and %d lines, want %d and 2", len(shard), bytes.Count(shard, []byte("\n")), 2*len(line))
+	}
+}
+
+// A full legacy archive (transitions-YYYYMMDD.jsonl) is never truncated or
+// deleted: the next line goes to the first suffix shard, and a restart resumes
+// in the existing shard while it still has room.
+func TestArchiveRotatesFullLegacyShardWithoutDeletingIt(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	clock := newClock()
+	line, err := json.Marshal(Transition{V: WireVersion, Task: 1, Exchange: "100-0001"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	line = append(line, '\n')
+	base := filepath.Join(dir, archiveName(clock))
+	existing := bytes.Repeat(line, 2)
+	if err := os.WriteFile(base, existing, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := &sink{
+		root: root, ch: make(chan Transition, 4), now: clock.Now,
+		maxFile: int64(len(existing)), flushEvery: time.Hour,
+	}
+	s.wg.Add(1)
+	go s.run()
+	s.offer(Transition{V: WireVersion, Task: 1, Exchange: "100-0002"})
+	s.close()
+	if s.written.Load() != 1 || s.dropped.Load() != 0 {
+		t.Fatalf("written=%d dropped=%d", s.written.Load(), s.dropped.Load())
+	}
+	if raw, err := os.ReadFile(base); err != nil || !bytes.Equal(raw, existing) {
+		t.Fatalf("base archive changed: %q err=%v", raw, err)
+	}
+	wantLine, err := json.Marshal(Transition{V: WireVersion, Task: 1, Exchange: "100-0002"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantLine = append(wantLine, '\n')
+	shard1 := filepath.Join(dir, "transitions-"+clock.Now().UTC().Format("20060102")+"-1.jsonl")
+	if raw, err := os.ReadFile(shard1); err != nil || !bytes.Equal(raw, wantLine) {
+		t.Fatalf("first shard = %q err=%v", raw, err)
+	}
+	// Restart with the same cap: the suffix shard is full too, so the next line
+	// creates shard -2 and neither existing file is touched.
+	root2, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root2.Close()
+	s2 := &sink{
+		root: root2, ch: make(chan Transition, 2), now: clock.Now,
+		maxFile: int64(len(line)), flushEvery: time.Hour,
+	}
+	s2.wg.Add(1)
+	go s2.run()
+	s2.offer(Transition{V: WireVersion, Task: 1, Exchange: "100-0003"})
+	s2.close()
+	wantLine2, err := json.Marshal(Transition{V: WireVersion, Task: 1, Exchange: "100-0003"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantLine2 = append(wantLine2, '\n')
+	shard2 := filepath.Join(dir, "transitions-"+clock.Now().UTC().Format("20060102")+"-2.jsonl")
+	if raw, err := os.ReadFile(shard2); err != nil || !bytes.Equal(raw, wantLine2) {
+		t.Fatalf("second shard = %q err=%v", raw, err)
+	}
+}
+
+// A restart on a day with suffix shards resumes the highest existing shard
+// instead of appending new rows to the base file after newer shard rows.
+func TestSinkRestartResumesHighestShard(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	clock := newClock()
+	day := clock.Now().UTC().Format("20060102")
+	line, err := json.Marshal(Transition{V: WireVersion, Task: 1, Exchange: "100-0001"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	line = append(line, '\n')
+	base := filepath.Join(dir, "transitions-"+day+".jsonl")
+	shard := filepath.Join(dir, "transitions-"+day+"-1.jsonl")
+	if err := os.WriteFile(base, line, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(shard, line, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := &sink{
+		root: root, ch: make(chan Transition, 2), now: clock.Now,
+		maxFile: int64(10 * len(line)), flushEvery: time.Hour,
+	}
+	s.wg.Add(1)
+	go s.run()
+	s.offer(Transition{V: WireVersion, Task: 1, Exchange: "100-0002"})
+	s.close()
+	if s.written.Load() != 1 || s.dropped.Load() != 0 {
+		t.Fatalf("written=%d dropped=%d", s.written.Load(), s.dropped.Load())
+	}
+	rawBase, err := os.ReadFile(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Count(rawBase, []byte("\n")) != 1 {
+		t.Fatalf("base archive got %d lines after restart, want 1", bytes.Count(rawBase, []byte("\n")))
+	}
+	rawShard, err := os.ReadFile(shard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Count(rawShard, []byte("\n")) != 2 {
+		t.Fatalf("highest shard got %d lines after restart, want 2", bytes.Count(rawShard, []byte("\n")))
 	}
 }
 
@@ -310,5 +440,33 @@ func TestOpenArchiveTruncatesIncompleteTail(t *testing.T) {
 	f.Close()
 	if size != int64(len(complete)) {
 		t.Fatalf("complete archive size = %d, want %d", size, len(complete))
+	}
+}
+
+type eofAtEndReaderAt struct{ data []byte }
+
+func (e eofAtEndReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	if off < 0 || off >= int64(len(e.data)) {
+		return 0, io.EOF
+	}
+	n := copy(p, e.data[off:])
+	if off+int64(n) == int64(len(e.data)) {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+func TestReadAtFullAcceptsEOFOnExactEnd(t *testing.T) {
+	r := eofAtEndReaderAt{data: []byte("abc\n")}
+	var last [1]byte
+	if err := readAtFull(r, last[:], 3); err != nil {
+		t.Fatalf("readAtFull at exact end returned error: %v", err)
+	}
+	if last[0] != '\n' {
+		t.Fatalf("got %q, want newline", last[0])
+	}
+	short := make([]byte, 3)
+	if err := readAtFull(r, short, 2); !errors.Is(err, io.EOF) {
+		t.Fatalf("expected io.EOF on short read past end, got %v", err)
 	}
 }

@@ -25,6 +25,14 @@ func truncateRunes(s string, n int) string {
 	return string(r[:n]) + "…"
 }
 
+// maxNegativeControlRunes bounds the control appended to the retest evidence.
+const maxNegativeControlRunes = 4000
+
+// ErrRetestNegativeControlRequired rejects a conclusive verdict that has no
+// control check behind it. The message is returned to the retest agent, so it
+// says how to proceed.
+var ErrRetestNegativeControlRequired = errors.New("negative_control is required for a reproduced or fixed verdict: run the equivalent benign/baseline check and record the request or command with its observed output; if no control could be run, record the verdict as inconclusive and state why")
+
 var ErrRetestNotRunning = errors.New("this retest has ended or has not started; please start a new retest from the finding details")
 
 // FindingRetest is an immutable historical test once its conversation turn ends.
@@ -88,14 +96,34 @@ func scanRetest(row interface{ Scan(...any) error }) (*FindingRetest, error) {
 // and persists the first message. A finding row lock deduplicates simultaneous
 // clicks across clients; an existing active run is returned without dispatching.
 func (d *DB) CreateFindingRetest(ctx context.Context, findingID int64, notes string) (*FindingRetest, *Conversation, bool, error) {
+	return d.createFindingRetest(ctx, findingID, notes, nil)
+}
+
+// createFindingRetest creates a clean-room retest (db/clean_room.go) when room
+// is set.
+func (d *DB) createFindingRetest(ctx context.Context, findingID int64, notes string, room *CleanRoomRecord) (*FindingRetest, *Conversation, bool, error) {
 	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, nil, false, err
 	}
 	defer tx.Rollback()
+	r, c, created, err := createFindingRetestTx(ctx, tx, findingID, notes, room)
+	if err != nil || !created {
+		return r, c, created, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, nil, false, err
+	}
+	return r, c, true, nil
+}
+
+// createFindingRetestTx snapshots the source, creates its conversation and
+// persists the initial message inside an existing transaction. It locks the
+// finding row FOR UPDATE so concurrent callers deduplicate cleanly.
+func createFindingRetestTx(ctx context.Context, tx *sql.Tx, findingID int64, notes string, room *CleanRoomRecord) (*FindingRetest, *Conversation, bool, error) {
 	var title string
 	var snapshot []byte
-	err = tx.QueryRowContext(ctx, `SELECT COALESCE(NULLIF(f.name,''), NULLIF(f.vulnclass,''), 'Uncategorized'),
+	err := tx.QueryRowContext(ctx, `SELECT COALESCE(NULLIF(f.name,''), NULLIF(f.vulnclass,''), 'Uncategorized'),
 	jsonb_build_object('finding', to_jsonb(f),
 	 'assets', COALESCE((SELECT jsonb_agg(to_jsonb(a)) FROM assets a WHERE f.asset_ids @> to_jsonb(ARRAY[a.id])), '[]'::jsonb),
 	 'constraints', COALESCE((SELECT jsonb_agg(to_jsonb(c)) FROM task_constraints c JOIN tasks t ON t.exploration_id=c.exploration_id WHERE t.id=f.task_id), '[]'::jsonb))
@@ -122,18 +150,23 @@ func (d *DB) CreateFindingRetest(ctx context.Context, findingID int64, notes str
 	if err != nil {
 		return nil, nil, false, err
 	}
+	if room != nil {
+		if snapshot, err = withCleanRoomRecord(snapshot, *room); err != nil {
+			return nil, nil, false, err
+		}
+	}
 	r, err = scanRetest(tx.QueryRowContext(ctx, `INSERT INTO finding_retests(finding_id,conversation_id,notes,snapshot) VALUES ($1,$2,$3,$4) RETURNING `+retestCols,
 		findingID, c.ID, strings.TrimSpace(notes), snapshot))
 	if err != nil {
 		return nil, nil, false, err
 	}
 	msg := r.InitialMessage()
+	if room != nil {
+		msg = CleanRoomMessage
+	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO conversation_activities(conversation_id,worker,kind,summary,detail) VALUES ($1,$2,'user',$3,$4)`,
 		c.ID, FindingRetestAgentKey, fmt.Sprintf("Please retest vulnerability #%d", findingID), msg)
 	if err != nil {
-		return nil, nil, false, err
-	}
-	if err = tx.Commit(); err != nil {
 		return nil, nil, false, err
 	}
 	return r, &c, true, nil
@@ -196,13 +229,25 @@ func (d *DB) StartFindingRetest(ctx context.Context, id int64) (bool, error) {
 
 // RecordFindingRetestResult never accepts a finding ID: ownership comes from the
 // runtime conversation. Identical retries are safe; a second verdict is refused.
-func (d *DB) RecordFindingRetestResult(ctx context.Context, conversationID int64, verdict, summary, evidence string) error {
+// A reproduced or fixed verdict needs a negative control, which is stored as a
+// section of the evidence. Only its presence is checked, not its content.
+func (d *DB) RecordFindingRetestResult(ctx context.Context, conversationID int64, verdict, summary, evidence, negativeControl string) error {
 	if verdict != "reproduced" && verdict != "fixed" && verdict != "inconclusive" {
 		return errors.New("verdict must be reproduced / fixed / inconclusive")
 	}
 	summary, evidence = strings.TrimSpace(summary), strings.TrimSpace(evidence)
 	if summary == "" || evidence == "" {
 		return errors.New("summary and evidence must not be empty; when the result cannot be confirmed, describe the actual checks and the blocking reason")
+	}
+	negativeControl = strings.TrimSpace(negativeControl)
+	if negativeControl == "" && verdict != "inconclusive" {
+		return ErrRetestNegativeControlRequired
+	}
+	if len([]rune(negativeControl)) > maxNegativeControlRunes {
+		return fmt.Errorf("negative_control exceeds maximum length of %d characters", maxNegativeControlRunes)
+	}
+	if negativeControl != "" {
+		evidence += "\n\n### Equivalent negative control\n" + negativeControl
 	}
 	if len(summary) > 16000 || len(evidence) > 128000 {
 		return errors.New("retest conclusion is too long (summary ≤ 16KB, evidence ≤ 128KB)")
@@ -283,7 +328,7 @@ func (d *DB) FinishFindingRetest(id int64, status, reason string) error {
 		// style (d.Begin()/tx.QueryRow/tx.Exec) with no cancellation signal to
 		// pass; bolting on a ctx parameter would drag in server-side call sites
 		// and several tests, beyond the scope of this change.
-		if _, _, _, _, err := SetFindingStatusTx(context.Background(), tx, findingID, FindingFixed); err != nil {
+		if _, _, _, _, err := setFindingStatusTx(context.Background(), tx, findingID, FindingFixed, d.decoyTrafficChecker()); err != nil {
 			return err
 		}
 	}
@@ -300,5 +345,8 @@ func (d *DB) FinishFindingRetest(id int64, status, reason string) error {
 
 func (d *DB) RecoverFindingRetests() error {
 	_, err := d.Exec(`UPDATE finding_retests SET status='stopped', error='Server restarted; the retest was interrupted, please start it again', finished_at=now() WHERE status IN ('pending','running')`)
-	return err
+	if err != nil {
+		return err
+	}
+	return d.noteInterruptedCleanRooms()
 }
