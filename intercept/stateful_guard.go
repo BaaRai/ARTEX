@@ -1917,18 +1917,21 @@ func envSplitStringWords(args []callWord) (words []callWord, ok bool) {
 
 // splitStringWords splits text by the rules of GNU env -S. They differ from the
 // shell's: operators are plain text, \_ is a blank, \c drops the rest and a #
-// that starts a word begins a comment. ${NAME} is kept as text.
+// that starts a word begins a comment. A word env expands ${NAME} in is not
+// literal, except one with blanks: that is a payload such as sh -c's, which has
+// to stay readable.
 func splitStringWords(text string) []callWord {
 	var words []callWord
 	var sb strings.Builder
-	inWord := false
+	inWord, expands := false, false
 	flush := func() {
 		if inWord {
 			v := sb.String()
-			words = append(words, callWord{Value: v, Literal: true, AssignLike: hasAssignPrefix(v)})
+			literal := !expands || strings.ContainsAny(v, " \t\n")
+			words = append(words, callWord{Value: v, Literal: literal, AssignLike: hasAssignPrefix(v)})
 		}
 		sb.Reset()
-		inWord = false
+		inWord, expands = false, false
 	}
 	var quote byte
 	for i := 0; i < len(text); i++ {
@@ -1948,7 +1951,7 @@ func splitStringWords(text string) []callWord {
 				flush()
 				return words
 			case quote == '"' && strings.IndexByte("_fnrtv", e) >= 0:
-				sb.WriteByte(' ')
+				sb.WriteByte(" \f\n\r\t\v"[strings.IndexByte("_fnrtv", e)])
 			default:
 				sb.WriteByte(e)
 			}
@@ -1963,6 +1966,9 @@ func splitStringWords(text string) []callWord {
 		case quote == 0 && c == '#' && !inWord:
 			return words
 		default:
+			if quote != '\'' && strings.HasPrefix(text[i:], "${") {
+				expands = true
+			}
 			sb.WriteByte(c)
 			inWord = true
 		}
