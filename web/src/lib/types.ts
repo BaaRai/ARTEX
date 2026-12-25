@@ -1316,7 +1316,7 @@ export interface LLMModelLimits {
 export interface LLMProfile {
   id: string;
   name: string;
-  format: "openai" | "anthropic" | "openai-responses" | "ollama" | "bedrock-gateway";
+  format: "openai" | "anthropic" | "openai-responses" | "ollama" | "bedrock-gateway" | "bedrock";
   base_url?: string;
   proxy?: string;
   model: string;
@@ -1645,8 +1645,7 @@ export interface InterceptPending {
   task_id?: string;
   agent_name: string;
   tool_name: string;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  tool_input: Record<string, any>;
+  tool_input: Record<string, unknown>;
   status: "pending" | "allowed" | "denied" | "timeout";
   reason: string; // the rule's message or the model's verdict reason (model verdicts carry a [model] prefix)
   decided_at?: string;

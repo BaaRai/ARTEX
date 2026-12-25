@@ -254,6 +254,10 @@ func (h *healthSync) loop(ctx context.Context) {
 // provider cache so every agent pointing at the same profile shares one provider
 // (hence one rate limiter). Returns nil when the profile can't be built.
 func (s *Server) poolMember(p *db.LLMProfile, rank int, retry db.LLMRetryPolicy, next map[int64]*provEntry) *llmpool.Member {
+	return s.poolMemberWithContext(context.Background(), p, rank, retry, next)
+}
+
+func (s *Server) poolMemberWithContext(ctx context.Context, p *db.LLMProfile, rank int, retry db.LLMRetryPolicy, next map[int64]*provEntry) *llmpool.Member {
 	want, ok := configFromProfile(p)
 	if !ok {
 		return nil
@@ -261,7 +265,7 @@ func (s *Server) poolMember(p *db.LLMProfile, rank int, retry db.LLMRetryPolicy,
 	want.Retry = resolveRetry(p.Retry, retry)
 	var prov llm.Provider
 	if next != nil {
-		entry := s.prepareProfileProvider(p, want)
+		entry := s.prepareProfileProviderWithContext(ctx, p, want)
 		if entry == nil {
 			return nil
 		}
@@ -320,6 +324,10 @@ func (s *Server) poolChain(headID int64, headProv llm.Provider, headCfg agent.Co
 }
 
 func (s *Server) poolFromProfiles(head *db.LLMProfile, headProv llm.Provider, headCfg agent.Config, profs []*db.LLMProfile, next map[int64]*provEntry) *llmpool.Pool {
+	return s.poolFromProfilesWithContext(context.Background(), head, headProv, headCfg, profs, next)
+}
+
+func (s *Server) poolFromProfilesWithContext(ctx context.Context, head *db.LLMProfile, headProv llm.Provider, headCfg agent.Config, profs []*db.LLMProfile, next map[int64]*provEntry) *llmpool.Pool {
 	members := []*llmpool.Member{{
 		ID: head.ID, Name: head.Name, Model: head.Model, Format: head.Format,
 		Priority: head.Priority, Active: head.IsDefault, Rank: llmpool.RankActive,
@@ -336,7 +344,7 @@ func (s *Server) poolFromProfiles(head *db.LLMProfile, headProv llm.Provider, he
 		if p.IsDefault {
 			rank = llmpool.RankActive - 1
 		}
-		if m := s.poolMember(p, rank, retry, next); m != nil {
+		if m := s.poolMemberWithContext(ctx, p, rank, retry, next); m != nil {
 			members = append(members, m)
 		}
 	}
@@ -369,11 +377,15 @@ func (s *Server) activePoolProfiles(active *db.LLMProfile) ([]*db.LLMProfile, er
 }
 
 func (s *Server) poolForActive(active *db.LLMProfile, prov llm.Provider, cfg agent.Config, profs []*db.LLMProfile, next map[int64]*provEntry) llm.Provider {
+	return s.poolForActiveWithContext(context.Background(), active, prov, cfg, profs, next)
+}
+
+func (s *Server) poolForActiveWithContext(ctx context.Context, active *db.LLMProfile, prov llm.Provider, cfg agent.Config, profs []*db.LLMProfile, next map[int64]*provEntry) llm.Provider {
 	if len(profs) < 2 {
 		return prov
 	}
 	// A broken fallback must not prevent the active profile from reloading.
-	pool := s.poolFromProfiles(active, prov, cfg, profs, next)
+	pool := s.poolFromProfilesWithContext(ctx, active, prov, cfg, profs, next)
 	if pool == nil {
 		return prov
 	}

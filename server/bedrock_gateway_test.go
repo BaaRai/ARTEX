@@ -6,12 +6,155 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/db"
 )
+
+func isolateBedrockProfileAWSCredentials(t *testing.T) {
+	t.Helper()
+	for _, key := range []string{
+		"AWS_ACCESS_KEY_ID", "AWS_ACCESS_KEY", "AWS_SECRET_ACCESS_KEY", "AWS_SECRET_KEY", "AWS_SESSION_TOKEN",
+		"AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_REGION", "AWS_DEFAULT_REGION", "AWS_SDK_LOAD_CONFIG",
+		"AWS_ROLE_ARN", "AWS_ROLE_SESSION_NAME", "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_ENDPOINT_URL_STS",
+		"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+		"AWS_CONTAINER_AUTHORIZATION_TOKEN", "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
+		"AWS_EC2_METADATA_SERVICE_ENDPOINT", "AWS_EC2_METADATA_SERVICE_ENDPOINT_MODE",
+	} {
+		t.Setenv(key, "")
+	}
+	dir := t.TempDir()
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(dir, "credentials"))
+	t.Setenv("AWS_CONFIG_FILE", filepath.Join(dir, "config"))
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+}
+
+func TestBedrockProfileRejectsAPIKey(t *testing.T) {
+	skipWithoutDSN(t)
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { m.Close() })
+	if m.pg == nil {
+		db.SkipNoPG(t)
+	}
+	s := New(t.Context(), m, t.TempDir(), t.TempDir(), t.TempDir())
+	body, _ := json.Marshal(map[string]any{
+		"name": "t-bedrock-direct-rejected", "format": "bedrock", "model": "test.model",
+		"base_url": "", "api_key": "synthetic-direct-token",
+	})
+	rec := httptest.NewRecorder()
+	s.pgSaveProfile(rec, httptest.NewRequest(http.MethodPost, "/api/llm/profiles", bytes.NewReader(body)))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "does not accept bearer tokens or API keys") || strings.Contains(rec.Body.String(), "synthetic-direct-token") {
+		t.Fatalf("direct Bedrock profile key was not rejected safely: HTTP %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestBedrockProfileSaveBoundsCredentialResolutionByRequest(t *testing.T) {
+	skipWithoutDSN(t)
+	isolateBedrockProfileAWSCredentials(t)
+	if err := os.WriteFile(os.Getenv("AWS_CONFIG_FILE"), []byte("[default]\nregion = us-east-1\ncredential_process = exec sleep 2\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AWS_SDK_LOAD_CONFIG", "1")
+
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { m.Close() })
+	if m.pg == nil {
+		db.SkipNoPG(t)
+	}
+	s := New(t.Context(), m, t.TempDir(), t.TempDir(), t.TempDir())
+	body, _ := json.Marshal(map[string]any{
+		"name": "t-bedrock-request-timeout", "format": "bedrock", "model": "test.model",
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/llm/profiles", bytes.NewReader(body))
+	ctx, cancel := context.WithTimeout(req.Context(), 500*time.Millisecond)
+	defer cancel()
+	req = req.WithContext(ctx)
+	rec := httptest.NewRecorder()
+
+	start := time.Now()
+	s.pgSaveProfile(rec, req)
+	if elapsed := time.Since(start); elapsed >= 1500*time.Millisecond {
+		t.Fatalf("profile save ignored the request deadline: elapsed %s", elapsed)
+	}
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "resolve AWS credentials for Bedrock") {
+		t.Fatalf("profile save returned HTTP %d %s, want the existing validation error", rec.Code, rec.Body.String())
+	}
+	profiles, err := m.pg.ListProfiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, profile := range profiles {
+		if profile.Name == "t-bedrock-request-timeout" {
+			t.Fatal("profile was saved after credential validation timed out")
+		}
+	}
+}
+
+func TestBedrockProfileSaveBoundsReloadCredentialResolutionByRequest(t *testing.T) {
+	skipWithoutDSN(t)
+	isolateBedrockProfileAWSCredentials(t)
+	dir := t.TempDir()
+	counter := filepath.Join(dir, "credential-process-ran")
+	process := filepath.Join(dir, "credential-process")
+	script := "#!/bin/sh\nif [ -e \"" + counter + "\" ]; then sleep 10; else : > \"" + counter + "\"; fi\nprintf '%s\\n' '{\"Version\":1,\"AccessKeyId\":\"synthetic-access\",\"SecretAccessKey\":\"synthetic-secret\"}'\n"
+	if err := os.WriteFile(process, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("AWS_CONFIG_FILE"), []byte("[default]\nregion = us-east-1\ncredential_process = "+process+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AWS_SDK_LOAD_CONFIG", "1")
+
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { m.Close() })
+	if m.pg == nil {
+		db.SkipNoPG(t)
+	}
+	id, err := m.pg.SaveProfile(&db.LLMProfile{Name: "t-bedrock-reload-timeout", Format: "openai", Model: "test.model", APIKey: "synthetic-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.pg.Exec(`DELETE FROM llm_profiles WHERE id=$1`, id) })
+	if err := m.pg.SetActiveProfile(id); err != nil {
+		t.Fatal(err)
+	}
+	s := New(t.Context(), m, t.TempDir(), t.TempDir(), t.TempDir())
+	body, _ := json.Marshal(map[string]any{
+		"id": id, "name": "t-bedrock-reload-timeout", "format": "bedrock", "model": "test.model",
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/llm/profiles", bytes.NewReader(body))
+	ctx, cancel := context.WithTimeout(req.Context(), 2*time.Second)
+	defer cancel()
+	req = req.WithContext(ctx)
+	rec := httptest.NewRecorder()
+
+	start := time.Now()
+	s.pgSaveProfile(rec, req)
+	if elapsed := time.Since(start); elapsed >= 6*time.Second {
+		t.Fatalf("profile reload ignored the request deadline: elapsed %s", elapsed)
+	}
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"active_profile_reload":"failed"`) {
+		t.Fatalf("profile save returned HTTP %d %s, want committed save with failed reload", rec.Code, rec.Body.String())
+	}
+	stored, err := m.pg.ProfileByID(id)
+	if err != nil || stored == nil || stored.Format != "bedrock" {
+		t.Fatalf("bounded reload did not preserve committed save: profile=%+v err=%v", stored, err)
+	}
+}
 
 func TestBedrockGatewaySavedProfileAndConnection(t *testing.T) {
 	skipWithoutDSN(t)

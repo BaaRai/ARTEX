@@ -262,7 +262,7 @@ func (c Config) CachePolicy() (llmpolicy.Policy, error) {
 			base = DefaultOllamaBaseURL
 		}
 	}
-	if format == FormatBedrockGateway {
+	if format == FormatBedrockGateway || format == FormatBedrock {
 		format = llm.FormatAnthropic
 	}
 	effective := affinityBaseURL(format, base)

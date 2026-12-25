@@ -32,7 +32,27 @@ import (
 	acperm "github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 )
+
+// BedrockAWSCredentials holds the process-owned AWS credential provider
+// captured during startup. It remains refreshable without restoring secrets to
+// the process environment after startup scrubbing.
+type BedrockAWSCredentials struct {
+	provider aws.CredentialsProvider
+}
+
+// LoadBedrockAWSCredentials captures the AWS SDK default credential cache
+// without resolving credentials yet. Region, profile, and shared-file settings
+// are intentionally reloaded when each Bedrock provider is built.
+func LoadBedrockAWSCredentials(ctx context.Context) (*BedrockAWSCredentials, error) {
+	cfg, err := awsconfig.LoadDefaultConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &BedrockAWSCredentials{provider: cfg.Credentials}, nil
+}
 
 // Config describes the LLM backend resolved from the environment.
 type Config struct {
@@ -111,11 +131,26 @@ type Config struct {
 	// then not applied: the transport carries its own. The server's connection
 	// test sets it to dial through its model URL guard.
 	HTTPTransport http.RoundTripper
+	// awsHTTPClient is an offline-test hook for the AWS credential chain. In
+	// production the SDK uses its own client so ECS/EC2 metadata endpoints are
+	// not mistaken for model destinations by the model URL guard and AWS STS is
+	// not routed through a profile's LLM proxy.
+	awsHTTPClient *http.Client
+	// bedrockAWSCredentials is captured before the server scrubs AWS credential
+	// environment variables. The pointer keeps Config comparable.
+	bedrockAWSCredentials *BedrockAWSCredentials
 	// RedirectPolicy, when non-nil, vets each redirect that HTTP client follows.
 	// An interface rather than a func field keeps Config comparable.
 	RedirectPolicy interface {
 		CheckRedirect(req *http.Request, via []*http.Request) error
 	}
+}
+
+// WithBedrockAWSCredentials makes direct Bedrock providers use the process-owned
+// credential source captured before startup secret scrubbing.
+func (c Config) WithBedrockAWSCredentials(credentials *BedrockAWSCredentials) Config {
+	c.bedrockAWSCredentials = credentials
+	return c
 }
 
 // RetryConfig holds the retry parameters that travel with one LLM config. The
@@ -163,6 +198,11 @@ const (
 const FormatOllama llm.Format = "ollama"
 const FormatBedrockGateway llm.Format = "bedrock-gateway"
 
+// FormatBedrock is direct Amazon Bedrock Runtime. Authentication comes only
+// from the AWS SDK default credential/config chain and requests are SigV4
+// signed; it is deliberately separate from the bearer-authenticated gateway.
+const FormatBedrock llm.Format = "bedrock"
+
 // DefaultOllamaBaseURL is the base of Ollama's OpenAI-compatible endpoint the
 // provider appends /chat/completions to. Must never end up empty: with an
 // empty BaseURL, the SDK would fall back to OpenAI's public endpoint.
@@ -192,8 +232,9 @@ func normalizeOllamaBaseURL(raw string) string {
 }
 
 // NeedsAPIKey reports whether this provider format requires an API key to be
-// usable. Ollama (local server) is keyless; every cloud format needs one.
-func (c Config) NeedsAPIKey() bool { return c.Format != FormatOllama }
+// usable. Ollama is locally keyless and direct Bedrock uses AWS credentials;
+// every API-key-authenticated cloud format needs one.
+func (c Config) NeedsAPIKey() bool { return c.Format != FormatOllama && c.Format != FormatBedrock }
 
 // CompactionWindow returns the model context window in TOKENS for compaction
 // thresholds, resolved from the user-configured size (ContextWindowK). 0/unset →
@@ -245,7 +286,7 @@ const defaultOpenAIResponsesModel = "gpt-6.2-sol"
 
 // FromEnv resolves the LLM provider config:
 //
-//	ARTEX_LLM_PROVIDER = anthropic|openai|openai-responses|ollama (default: inferred from keys)
+//	ARTEX_LLM_PROVIDER = anthropic|openai|openai-responses|ollama|bedrock (default: inferred from keys)
 //	ARTEX_LLM_MODEL    = model id        (default: per provider)
 //	ARTEX_LLM_BASE_URL = endpoint        (optional; ollama defaults to localhost:11434/v1)
 //	ARTEX_LLM_PROXY    = proxy URL        (optional; http/https/socks5)
@@ -306,6 +347,12 @@ func FromEnv() (Config, bool) {
 		if c.BaseURL == "" || c.Model == "" {
 			return Config{}, false
 		}
+	case "bedrock":
+		c.Format = FormatBedrock
+		c.BaseURL = normalizeBedrockBaseURL(c.BaseURL)
+		if c.Model == "" {
+			return Config{}, false
+		}
 	default:
 		c.Format = llm.FormatAnthropic
 		c.APIKey = anthKey
@@ -361,6 +408,9 @@ func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
 		c.Format = FormatBedrockGateway
 		// No public-provider defaults: an absent URL, model or token fails closed.
 		c.BaseURL = strings.TrimRight(strings.TrimSuffix(strings.TrimSuffix(c.BaseURL, "/invoke-with-response-stream"), "/invoke"), "/")
+	case "bedrock":
+		c.Format = FormatBedrock
+		c.BaseURL = normalizeBedrockBaseURL(c.BaseURL)
 	default:
 		c.Format = llm.FormatAnthropic
 		// provider appends "/v1/messages".
@@ -394,6 +444,8 @@ func (c Config) Provider() string {
 		return "ollama"
 	case FormatBedrockGateway:
 		return "bedrock-gateway"
+	case FormatBedrock:
+		return "bedrock"
 	}
 	return "anthropic"
 }
@@ -420,6 +472,12 @@ func sameOriginRedirect(req *http.Request, via []*http.Request) error {
 // limiter lives on the single provider instance — so planner + all workers +
 // main agent (which share this provider) are bounded by one shared rate limit.
 func (c Config) NewProvider() (llm.Provider, error) {
+	return c.NewProviderWithContext(context.Background())
+}
+
+// NewProviderWithContext builds an llm.Provider while allowing provider
+// initialization, including AWS credential resolution, to be canceled.
+func (c Config) NewProviderWithContext(ctx context.Context) (llm.Provider, error) {
 	sessionHeader := c.SessionHeaderKey
 	if c.Options != (llmpolicy.Options{}) {
 		sessionHeader = "" // Affinity owns the header only after explicit opt-in.
@@ -462,6 +520,54 @@ func (c Config) NewProvider() (llm.Provider, error) {
 		wireFormat = llm.FormatAnthropic
 		qt := client.Transport.(quotaAwareTransport)
 		qt.base = &bedrockGatewayTransport{base: qt.base, baseURL: baseURL, token: apiKey, model: c.Model, headers: headers}
+		client.Transport = qt
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	} else if wireFormat == FormatBedrock {
+		if strings.TrimSpace(c.CustomHeaders) != "" || strings.TrimSpace(apiKey) != "" {
+			return nil, errors.New("direct Bedrock IAM authentication does not accept bearer tokens or custom gateway headers")
+		}
+		qt, ok := client.Transport.(quotaAwareTransport)
+		if !ok {
+			return nil, errors.New("initialize Bedrock IAM transport")
+		}
+		var loadOptions []func(*awsconfig.LoadOptions) error
+		if c.awsHTTPClient != nil {
+			loadOptions = append(loadOptions, awsconfig.WithHTTPClient(c.awsHTTPClient))
+		}
+		if c.bedrockAWSCredentials != nil {
+			loadOptions = append(loadOptions, awsconfig.WithCredentialsProvider(c.bedrockAWSCredentials.provider))
+		}
+		awsCfg, err := awsconfig.LoadDefaultConfig(ctx, loadOptions...)
+		if err != nil {
+			return nil, bedrockAWSError("load AWS configuration for Bedrock", "", err)
+		}
+		if strings.TrimSpace(awsCfg.Region) == "" {
+			return nil, errors.New("direct Bedrock IAM authentication requires an AWS region (set AWS_REGION or configure a region in the selected AWS profile)")
+		}
+		if !validAWSRegion(awsCfg.Region) {
+			return nil, errors.New("direct Bedrock IAM authentication has an invalid AWS region")
+		}
+		if baseURL == "" {
+			baseURL = bedrockRuntimeEndpoint(awsCfg.Region)
+		}
+		if _, err := validateBedrockBaseURL(baseURL, c.Model); err != nil {
+			return nil, err
+		}
+		if err := validateBedrockEndpointRegion(baseURL, awsCfg.Region); err != nil {
+			return nil, err
+		}
+		// Resolve once during construction so an incomplete chain fails closed
+		// instead of producing a provider that fails only after work starts. The
+		// provider remains refreshable for STS, IRSA, ECS and EC2 credentials.
+		if _, err := awsCfg.Credentials.Retrieve(ctx); err != nil {
+			return nil, bedrockAWSError("resolve AWS credentials for Bedrock", awsCfg.Region, err)
+		}
+		wireFormat = llm.FormatAnthropic
+		apiKey = "aws-iam" // prevents Norma from consulting ANTHROPIC_API_KEY
+		qt.base = &bedrockGatewayTransport{
+			base: qt.base, baseURL: baseURL, model: c.Model,
+			credentials: awsCfg.Credentials, region: awsCfg.Region,
+		}
 		client.Transport = qt
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	}
@@ -814,12 +920,12 @@ func clipBody(s string) string {
 // endpoint/key actually work. Returns the round-trip latency and the model's
 // reply text.
 func TestConnection(ctx context.Context, c Config) (time.Duration, string, error) {
-	prov, err := c.NewProvider()
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	prov, err := c.NewProviderWithContext(ctx)
 	if err != nil {
 		return 0, "", err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
 	// Capture the raw wire messages: what a connection test most needs to see is
 	// exactly what the gateway returned (status code + response body), which is gone
 	// once norma decodes the response into StreamEvents. quotaAwareTransport finds

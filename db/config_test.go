@@ -9,9 +9,9 @@ import (
 	"time"
 )
 
-// TestPoolProfilesOrder pins the failover chain query: keyless profiles can't
-// serve a request and excluded ones aren't fallback targets, so neither belongs
-// in the chain; the rest come back by priority, highest first.
+// TestPoolProfilesOrder pins the failover chain query: ordinary keyless
+// profiles can't serve a request, while Bedrock IAM resolves credentials from
+// AWS and is intentionally keyless. Excluded profiles never join the chain.
 // Deliberately does NOT touch is_default — flipping the active profile would be a
 // side effect on the shared dev database.
 func TestPoolProfilesOrder(t *testing.T) {
@@ -26,9 +26,9 @@ func TestPoolProfilesOrder(t *testing.T) {
 	// llm_profiles.name is unique, so a fixed name collides with a row left on
 	// the same database by an earlier run.
 	sfx := fmt.Sprintf("-%d", time.Now().UnixNano())
-	mk := func(name string, priority int, exclude bool, key string) int64 {
+	mk := func(name, format string, priority int, exclude bool, key string) int64 {
 		id, err := d.SaveProfile(&LLMProfile{
-			Name: name + sfx, Format: "openai", Model: "m", APIKey: key,
+			Name: name + sfx, Format: format, Model: "m", APIKey: key,
 			Priority: priority, PoolExclude: exclude,
 		})
 		if err != nil {
@@ -37,10 +37,11 @@ func TestPoolProfilesOrder(t *testing.T) {
 		t.Cleanup(func() { deleteTestProfile(t, d, id) })
 		return id
 	}
-	lo := mk("t-pool-lo", 1, false, "k1")
-	hi := mk("t-pool-hi", 9, false, "k2")
-	mk("t-pool-excluded", 99, true, "k3") // excluded despite the top priority
-	mk("t-pool-nokey", 50, false, "")     // no key → cannot serve anything
+	lo := mk("t-pool-lo", "openai", 1, false, "k1")
+	hi := mk("t-pool-hi", "openai", 9, false, "k2")
+	iam := mk("t-pool-iam", "bedrock", 7, false, "")
+	mk("t-pool-excluded", "openai", 99, true, "k3") // excluded despite the top priority
+	mk("t-pool-nokey", "openai", 50, false, "")     // no key → cannot serve anything
 
 	chain, err := d.PoolProfiles()
 	if err != nil {
@@ -49,7 +50,7 @@ func TestPoolProfilesOrder(t *testing.T) {
 	var got []int64
 	for _, p := range chain {
 		switch p.Name {
-		case "t-pool-lo" + sfx, "t-pool-hi" + sfx:
+		case "t-pool-lo" + sfx, "t-pool-hi" + sfx, "t-pool-iam" + sfx:
 			got = append(got, p.ID)
 		case "t-pool-excluded" + sfx:
 			t.Fatal("pool_exclude profile entered the failover chain")
@@ -57,8 +58,8 @@ func TestPoolProfilesOrder(t *testing.T) {
 			t.Fatal("keyless profile entered the failover chain")
 		}
 	}
-	if len(got) != 2 || got[0] != hi || got[1] != lo {
-		t.Fatalf("chain order = %v, want [hi=%d lo=%d]", got, hi, lo)
+	if len(got) != 3 || got[0] != hi || got[1] != iam || got[2] != lo {
+		t.Fatalf("chain order = %v, want [hi=%d iam=%d lo=%d]", got, hi, iam, lo)
 	}
 }
 

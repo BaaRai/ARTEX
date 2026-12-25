@@ -5,17 +5,322 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/norma/llm"
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream"
 )
+
+func isolateBedrockAWSCredentials(t *testing.T) {
+	t.Helper()
+	for _, key := range []string{
+		"AWS_ACCESS_KEY_ID", "AWS_ACCESS_KEY", "AWS_SECRET_ACCESS_KEY", "AWS_SECRET_KEY", "AWS_SESSION_TOKEN",
+		"AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_REGION", "AWS_DEFAULT_REGION", "AWS_SDK_LOAD_CONFIG",
+		"AWS_ROLE_ARN", "AWS_ROLE_SESSION_NAME", "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_ENDPOINT_URL_STS",
+		"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+		"AWS_CONTAINER_AUTHORIZATION_TOKEN", "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
+		"AWS_EC2_METADATA_SERVICE_ENDPOINT", "AWS_EC2_METADATA_SERVICE_ENDPOINT_MODE",
+	} {
+		t.Setenv(key, "")
+	}
+	dir := t.TempDir()
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(dir, "credentials"))
+	t.Setenv("AWS_CONFIG_FILE", filepath.Join(dir, "config"))
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+}
+
+func testHTTPResponse(req *http.Request, status int, contentType, body string) *http.Response {
+	return &http.Response{
+		StatusCode: status,
+		Status:     fmt.Sprintf("%d %s", status, http.StatusText(status)),
+		Header:     http.Header{"Content-Type": []string{contentType}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+		Request:    req,
+	}
+}
+
+func TestBedrockIAMSignsWithDefaultCredentialChain(t *testing.T) {
+	isolateBedrockAWSCredentials(t)
+	t.Setenv("AWS_REGION", "us-east-1")
+	t.Setenv("AWS_ACCESS_KEY_ID", "fixture-key")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "fixture-secret")
+	t.Setenv("AWS_SESSION_TOKEN", "fixture-session")
+
+	transport := roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		if got := r.Header.Get("Authorization"); !strings.HasPrefix(got, "AWS4-HMAC-SHA256 ") ||
+			!strings.Contains(got, "Credential=fixture-key/") ||
+			!strings.Contains(got, "/us-east-1/bedrock/aws4_request") {
+			t.Errorf("invalid SigV4 authorization: %q", got)
+		}
+		if r.Header.Get("X-Amz-Date") == "" || r.Header.Get("X-Amz-Content-Sha256") == "" {
+			t.Errorf("missing SigV4 headers: %v", r.Header)
+		}
+		if got := r.Header.Get("X-Amz-Security-Token"); got != "fixture-session" {
+			t.Errorf("session token = %q", got)
+		}
+		if strings.Contains(r.Header.Get("Authorization"), "Bearer") || r.Header.Get("X-Api-Key") != "" {
+			t.Error("IAM request retained bearer authentication")
+		}
+		return testHTTPResponse(r, http.StatusOK, "application/json", `{"type":"message","content":[{"type":"text","text":"OK"}],"stop_reason":"end_turn"}`), nil
+	})
+
+	cfg := ConfigFrom("bedrock", "anthropic.claude-test", "http://localhost:4598", "", "")
+	cfg.Stream = false
+	cfg.HTTPTransport = transport
+	p, err := cfg.NewProvider()
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, _, _, err := p.Complete(context.Background(), llm.CompletionRequest{Messages: []llm.Message{llm.UserText("hello")}})
+	if err != nil || msg.Text() != "OK" {
+		t.Fatalf("complete: text=%q err=%v", msg.Text(), err)
+	}
+}
+
+func TestBedrockIAMCapturedCredentialsUseFreshRegionAfterEnvironmentScrub(t *testing.T) {
+	isolateBedrockAWSCredentials(t)
+	t.Setenv("AWS_ACCESS_KEY_ID", "fixture-key")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "fixture-secret")
+	t.Setenv("AWS_SESSION_TOKEN", "fixture-session")
+
+	credentials, err := LoadBedrockAWSCredentials(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"} {
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("AWS_REGION", "us-west-2")
+
+	cfg := ConfigFrom("bedrock", "anthropic.claude-test", "https://bedrock-runtime.us-west-2.amazonaws.com", "", "").WithBedrockAWSCredentials(credentials)
+	if _, err := cfg.NewProvider(); err != nil {
+		t.Fatalf("provider could not combine captured credentials with fresh region: %v", err)
+	}
+}
+
+func TestBedrockIAMResolvesSTSRoleAndIRSA(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		action string
+		setup  func(*testing.T, string)
+	}{
+		{
+			name: "shared config assume role", action: "AssumeRole",
+			setup: func(t *testing.T, endpoint string) {
+				credentials := "[base]\naws_access_key_id=base-key\naws_secret_access_key=base-secret\n"
+				if err := os.WriteFile(os.Getenv("AWS_SHARED_CREDENTIALS_FILE"), []byte(credentials), 0600); err != nil {
+					t.Fatal(err)
+				}
+				config := "[profile artex-role]\nregion=us-east-1\nrole_arn=arn:aws:iam::123456789012:role/artex\nsource_profile=base\nrole_session_name=artex-test\n"
+				if err := os.WriteFile(os.Getenv("AWS_CONFIG_FILE"), []byte(config), 0600); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("AWS_PROFILE", "artex-role")
+				t.Setenv("AWS_SDK_LOAD_CONFIG", "1")
+				t.Setenv("AWS_ENDPOINT_URL_STS", endpoint)
+			},
+		},
+		{
+			name: "IRSA web identity", action: "AssumeRoleWithWebIdentity",
+			setup: func(t *testing.T, endpoint string) {
+				token := filepath.Join(t.TempDir(), "token")
+				if err := os.WriteFile(token, []byte("fixture-web-identity"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("AWS_REGION", "us-east-1")
+				t.Setenv("AWS_ROLE_ARN", "arn:aws:iam::123456789012:role/artex-irsa")
+				t.Setenv("AWS_ROLE_SESSION_NAME", "artex-irsa-test")
+				t.Setenv("AWS_WEB_IDENTITY_TOKEN_FILE", token)
+				t.Setenv("AWS_ENDPOINT_URL_STS", endpoint)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateBedrockAWSCredentials(t)
+			var calls atomic.Int32
+			transport := roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+				calls.Add(1)
+				if err := r.ParseForm(); err != nil || r.Form.Get("Action") != tc.action {
+					t.Errorf("unexpected STS request: err=%v form=%v", err, r.Form)
+				}
+				expires := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+				if tc.action == "AssumeRole" {
+					body := fmt.Sprintf(`<AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><AssumeRoleResult><Credentials><AccessKeyId>role-key</AccessKeyId><SecretAccessKey>role-secret</SecretAccessKey><SessionToken>role-session</SessionToken><Expiration>%s</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>`, expires)
+					return testHTTPResponse(r, http.StatusOK, "text/xml", body), nil
+				}
+				body := fmt.Sprintf(`<AssumeRoleWithWebIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><AssumeRoleWithWebIdentityResult><Credentials><AccessKeyId>irsa-key</AccessKeyId><SecretAccessKey>irsa-secret</SecretAccessKey><SessionToken>irsa-session</SessionToken><Expiration>%s</Expiration></Credentials></AssumeRoleWithWebIdentityResult></AssumeRoleWithWebIdentityResponse>`, expires)
+				return testHTTPResponse(r, http.StatusOK, "text/xml", body), nil
+			})
+			tc.setup(t, "http://localhost:4599")
+
+			cfg := ConfigFrom("bedrock", "anthropic.claude-test", "http://localhost:1", "", "")
+			cfg.HTTPTransport = transport
+			cfg.awsHTTPClient = &http.Client{Transport: transport}
+			if _, err := cfg.NewProvider(); err != nil {
+				t.Fatal(err)
+			}
+			if calls.Load() != 1 {
+				t.Fatalf("STS calls=%d, want 1", calls.Load())
+			}
+		})
+	}
+}
+
+func TestBedrockIAMFailsClosed(t *testing.T) {
+	isolateBedrockAWSCredentials(t)
+	for _, tc := range []struct {
+		name string
+		cfg  Config
+		want string
+	}{
+		{"missing region", ConfigFrom("bedrock", "model", "http://localhost:1", "", ""), "requires an AWS region"},
+		{"bearer rejected", ConfigFrom("bedrock", "model", "http://localhost:1", "token", ""), "does not accept bearer tokens"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := tc.cfg.NewProvider()
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error=%v, want %q", err, tc.want)
+			}
+		})
+	}
+	t.Setenv("AWS_REGION", "invalid region")
+	_, err := ConfigFrom("bedrock", "model", "http://localhost:1", "", "").NewProvider()
+	if err == nil || !strings.Contains(err.Error(), "invalid AWS region") {
+		t.Fatalf("invalid region error=%v", err)
+	}
+	t.Setenv("AWS_REGION", "us-east-1")
+	_, err = ConfigFrom("bedrock", "model", "https://bedrock-runtime.us-west-2.amazonaws.com", "", "").NewProvider()
+	if err == nil || !strings.Contains(err.Error(), "endpoint region does not match") {
+		t.Fatalf("mismatched endpoint region error=%v", err)
+	}
+	_, err = ConfigFrom("bedrock", "model", "http://localhost:1", "", "").NewProvider()
+	if err == nil || err.Error() != `resolve AWS credentials for Bedrock in region "us-east-1" failed` {
+		t.Fatalf("missing credentials error=%v", err)
+	}
+}
+
+func TestConnectionTimeoutCoversBedrockCredentialResolution(t *testing.T) {
+	isolateBedrockAWSCredentials(t)
+	config := "[default]\nregion = us-east-1\ncredential_process = exec sleep 2\n"
+	if err := os.WriteFile(os.Getenv("AWS_CONFIG_FILE"), []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AWS_SDK_LOAD_CONFIG", "1")
+	cfg := ConfigFrom("bedrock", "model", "http://localhost:1", "", "")
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	_, _, err := TestConnection(ctx, cfg)
+	if err == nil {
+		t.Fatal("connection test unexpectedly succeeded")
+	}
+	if elapsed := time.Since(start); elapsed >= 1500*time.Millisecond {
+		t.Fatalf("credential resolution ignored the connection-test deadline: elapsed %s", elapsed)
+	}
+}
+
+func TestBedrockRuntimeEndpointUsesAWSPartitionSuffix(t *testing.T) {
+	for _, tc := range []struct {
+		region string
+		want   string
+	}{
+		{"us-east-1", "https://bedrock-runtime.us-east-1.amazonaws.com"},
+		{"us-gov-west-1", "https://bedrock-runtime.us-gov-west-1.amazonaws.com"},
+		{"cn-north-1", "https://bedrock-runtime.cn-north-1.amazonaws.com.cn"},
+		{"us-iso-east-1", "https://bedrock-runtime.us-iso-east-1.c2s.ic.gov"},
+		{"us-isob-east-1", "https://bedrock-runtime.us-isob-east-1.sc2s.sgov.gov"},
+		{"eu-isoe-west-1", "https://bedrock-runtime.eu-isoe-west-1.cloud.adc-e.uk"},
+		{"us-isof-south-1", "https://bedrock-runtime.us-isof-south-1.csp.hci.ic.gov"},
+		{"eusc-de-east-1", "https://bedrock-runtime.eusc-de-east-1.amazonaws.eu"},
+	} {
+		t.Run(tc.region, func(t *testing.T) {
+			if got := bedrockRuntimeEndpoint(tc.region); got != tc.want {
+				t.Fatalf("bedrockRuntimeEndpoint(%q)=%q, want %q", tc.region, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestBedrockCredentialRefreshErrorIsSanitized(t *testing.T) {
+	const secret = "synthetic-sts-response-token"
+	transport := &bedrockGatewayTransport{
+		base:    roundTripperFunc(func(*http.Request) (*http.Response, error) { t.Fatal("request reached network"); return nil, nil }),
+		baseURL: "https://bedrock-runtime.us-east-1.amazonaws.com",
+		model:   "test.model",
+		region:  "us-east-1",
+		credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+			return aws.Credentials{}, errors.New(secret)
+		}),
+	}
+	req := httptest.NewRequest(http.MethodPost, "https://example.com/v1/messages", strings.NewReader(`{}`))
+	u, err := url.Parse(transport.baseURL + "/model/test.model/invoke")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = transport.invoke(req, u, []byte(`{}`), false)
+	if err == nil || err.Error() != `resolve AWS credentials for Bedrock request in region "us-east-1" failed` || strings.Contains(err.Error(), secret) {
+		t.Fatalf("unsafe credential refresh error: %v", err)
+	}
+}
+
+func TestBedrockAWSErrorDiscardsSDKDetails(t *testing.T) {
+	const secret = "synthetic-ecs-authorization-token"
+	for _, tc := range []struct {
+		operation string
+		region    string
+		want      string
+	}{
+		{"load AWS configuration for Bedrock", "", "load AWS configuration for Bedrock failed"},
+		{"resolve AWS credentials for Bedrock", "cn-north-1", `resolve AWS credentials for Bedrock in region "cn-north-1" failed`},
+	} {
+		err := bedrockAWSError(tc.operation, tc.region, errors.New("raw provider response: "+secret))
+		if err.Error() != tc.want || strings.Contains(err.Error(), secret) {
+			t.Fatalf("unsafe AWS error: %v", err)
+		}
+	}
+}
+
+func TestBedrockGatewayBearerAuthenticationRemainsUnchanged(t *testing.T) {
+	const token = "synthetic-bearer-token"
+	base := roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		if got := r.Header.Get("Authorization"); got != "Bearer "+token {
+			t.Errorf("authorization=%q", got)
+		}
+		for _, name := range []string{"X-Amz-Date", "X-Amz-Security-Token", "X-Amz-Content-Sha256"} {
+			if got := r.Header.Get(name); got != "" {
+				t.Errorf("legacy bearer request unexpectedly has %s=%q", name, got)
+			}
+		}
+		return testHTTPResponse(r, http.StatusOK, "application/json", `{}`), nil
+	})
+	transport := &bedrockGatewayTransport{base: base, baseURL: "https://gateway.example", token: token, model: "model"}
+	req, err := http.NewRequest(http.MethodPost, "https://gateway.example/v1/messages", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse("https://gateway.example/model/model/invoke")
+	resp, err := transport.invoke(req, u, []byte(`{}`), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+}
 
 func TestBedrockGatewayCompleteAndStream(t *testing.T) {
 	const token = "synthetic-test-token"

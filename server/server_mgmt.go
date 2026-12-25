@@ -2341,6 +2341,10 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	p := body.LLMProfile
 	p.APIKey = body.APIKey
+	if p.Format == "bedrock" && strings.TrimSpace(p.APIKey) != "" {
+		writeErr(w, http.StatusBadRequest, "direct Bedrock IAM authentication does not accept bearer tokens or API keys")
+		return
+	}
 	var stored *db.LLMProfile
 	if p.ID != 0 {
 		var err error
@@ -2386,16 +2390,17 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "extra arguments require the OpenAI Responses format")
 		return
 	}
-	// A blank api_key keeps the stored key (db.SaveProfile). That key may only
-	// stay with the provider, endpoint and proxy it was saved for, whatever the
-	// format: a changed route needs the key entered again.
+	// A blank api_key keeps the stored key (db.SaveProfile). Except for direct
+	// Bedrock, whose database update clears keys, that key may only stay with the
+	// provider, endpoint and proxy it was saved for: a changed route needs the key
+	// entered again.
 	if stored != nil && !sameRoute {
 		if strings.TrimSpace(p.APIKey) == "" {
 			if p.Format == "bedrock-gateway" {
 				writeErr(w, 400, "enter the bearer token when changing the Bedrock gateway endpoint or proxy")
 				return
 			}
-			if stored.APIKey != "" {
+			if stored.APIKey != "" && p.Format != "bedrock" {
 				writeErr(w, 400, "enter the API key when changing the provider, base URL or proxy; the saved key is only sent over the route it was saved for")
 				return
 			}
@@ -2462,6 +2467,8 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	providerCtx, cancelProvider := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancelProvider()
 	if p.Format == "bedrock-gateway" {
 		validate := agent.ConfigFrom(p.Format, p.Model, p.BaseURL, p.APIKey, p.Proxy)
 		validate.CustomHeaders = p.CustomHeaders
@@ -2480,17 +2487,38 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, err.Error())
 			return
 		}
+	} else if p.Format == "bedrock" {
+		// Preserve a submitted key through validation. NewProvider rejects bearer
+		// credentials for direct IAM authentication before the database's
+		// defense-in-depth storage normalization can discard them.
+		validate := agent.ConfigFrom(p.Format, p.Model, p.BaseURL, p.APIKey, p.Proxy)
+		validate = validate.WithBedrockAWSCredentials(s.bedrockAWSCredentials)
+		if _, err := validate.NewProviderWithContext(providerCtx); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
 	}
-	id, err := pg.SaveProfile(&p)
+	var id int64
+	if stored != nil && strings.TrimSpace(p.APIKey) == "" && sameRoute {
+		id, err = pg.SaveProfileIfRouteUnchanged(&p, stored.Format, stored.BaseURL, stored.Proxy)
+	} else {
+		id, err = pg.SaveProfile(&p)
+	}
 	if err != nil {
+		if errors.Is(err, db.ErrLLMProfileRouteChanged) {
+			writeErr(w, http.StatusConflict, err.Error())
+			return
+		}
 		writeErr(w, 500, err.Error())
 		return
 	}
 	// Even a standby edit can change the active failover chain.
+	// The save response reports a reload that misses the request deadline as
+	// "failed", so this reload stays bounded by the request.
 	writeJSON(w, 200, map[string]any{
 		"id":                      id,
 		"request_timeout_seconds": p.RequestTimeoutSeconds,
-		"active_profile_reload":   s.reapplyActiveProfile(),
+		"active_profile_reload":   s.reapplyActiveProfileWithContext(providerCtx),
 	})
 }
 
@@ -2499,7 +2527,9 @@ func (s *Server) pgReloadActiveProfile(w http.ResponseWriter, r *http.Request) {
 	if s.pg(w) == nil {
 		return
 	}
-	writeJSON(w, 200, map[string]any{"active_profile_reload": s.reapplyActiveProfile()})
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
+	defer cancel()
+	writeJSON(w, 200, map[string]any{"active_profile_reload": s.reapplyActiveProfileWithContext(ctx)})
 }
 
 // pgGetLLMRetryPolicy returns the global retry policy (per-layer counts +
@@ -2531,7 +2561,9 @@ func (s *Server) pgSaveLLMRetryPolicy(w http.ResponseWriter, r *http.Request) {
 	}
 	s.applyRetryPolicy()
 	s.invalidateProfileAgents()
-	s.reapplyActiveProfile()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
+	defer cancel()
+	s.reapplyActiveProfileWithContext(ctx)
 	writeJSON(w, 200, pg.LLMRetryPolicy())
 }
 
@@ -2561,7 +2593,9 @@ func (s *Server) pgDeleteProfile(w http.ResponseWriter, r *http.Request) {
 	s.restoreTasksAfterProfileDelete(pg)
 	// Cache invalidation also removed the active profile's shared provider entry.
 	// Reapply after task-state sync so the wake-up observes the post-delete chain.
-	s.reapplyActiveProfile()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
+	defer cancel()
+	s.reapplyActiveProfileWithContext(ctx)
 	writeJSON(w, 200, map[string]any{"deleted": id})
 }
 
@@ -2601,7 +2635,9 @@ func (s *Server) pgActivateProfile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"ok": true, "active_profile_reload": s.reapplyActiveProfile()})
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
+	defer cancel()
+	writeJSON(w, 200, map[string]any{"ok": true, "active_profile_reload": s.reapplyActiveProfileWithContext(ctx)})
 }
 
 // pgLLMPoolStatus reports the failover ("round-robin") switches, the resolved chain order
@@ -3013,6 +3049,7 @@ func (s *Server) checkModelRoute(ctx context.Context, cfg agent.Config) error {
 // Every completion provider the server builds uses it, so a stored profile the
 // guard refuses gets no request, and no key, at run time.
 func (s *Server) guardModelConfig(cfg agent.Config) agent.Config {
+	cfg = cfg.WithBedrockAWSCredentials(s.bedrockAWSCredentials)
 	guard := newModelURLGuard(s)
 	checkURL := true
 	if isDefaultOllama(cfg) {
@@ -3108,8 +3145,8 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	if strings.TrimSpace(req.Provider) == "bedrock-gateway" {
-		writeJSON(w, 200, map[string]any{"ok": false, "error": "enter the Bedrock model ID manually; this gateway has no model-list endpoint"})
+	if provider := strings.TrimSpace(req.Provider); provider == "bedrock-gateway" || provider == "bedrock" {
+		writeJSON(w, 200, map[string]any{"ok": false, "error": "enter the Bedrock model ID manually; this provider has no model-list operation"})
 		return
 	}
 	var storedProfile *db.LLMProfile
