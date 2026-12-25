@@ -72,6 +72,12 @@ func (s *Server) wireTaskLessons(t *Task, wk *agent.Worker, pl *agent.Planner) {
 	if mode == "inject" {
 		wk.SetLessonsBlock(block)
 		pl.SetLessonsBlock(block)
+		// Structured path alongside the prose block (same inject gate): the planner
+		// reads the lessons' kind+cue in code to deprioritize candidate intents a
+		// prior lesson warns against and boost recommended ones. Built from the full
+		// selection, not only the rendered IDs, so a lesson trimmed from the prose
+		// block for length still steers intent ranking.
+		pl.SetLessonSignal(agent.NewLessonSignal(lessons))
 	}
 	if err := s.m.PG().LogLessonUsage(context.Background(), taskID, ids, mode); err != nil {
 		log.Printf("[rsi] lesson usage log failed for task %s: %v", t.ID, err)

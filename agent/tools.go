@@ -225,7 +225,18 @@ type ToolSet struct {
 	// Wired for the main agent + cross-task orchestration; nil elsewhere → falls back
 	// to the bare notify.
 	notifyHint func(origin string, texts []string)
+	// lessonSignal is the structured RSI lesson read (agent/lesson_signal.go).
+	// Zero value = inert (off/shadow mode, or no lessons). In inject mode the
+	// planner wires it (Planner.SetLessonSignal → planOnce), so addOneIntent
+	// deprioritizes a candidate intent a prior-task lesson warns against and
+	// boosts one a positive lesson recommends. Gated by the same env switch as
+	// the prose block; see server/lessons.go wireTaskLessons.
+	lessonSignal LessonSignal
 }
+
+// SetLessonSignal wires the structured lesson signal consulted by add_intent.
+// Empty/zero = no priority change. Set only in inject mode (server/lessons.go).
+func (t *ToolSet) SetLessonSignal(sig LessonSignal) { t.lessonSignal = sig }
 
 // SetNotifyGoal wires the goal-add trigger callback (see ToolSet.notifyGoal). Set only
 // by the main-agent chat, so runtime-added goals are announced to the planner by name.
@@ -1532,6 +1543,12 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	if priority == 0 {
 		priority = 5
 	}
+	// Structured lesson read (inject mode only; inert otherwise): a candidate
+	// direction a prior-task lesson warns against is deprioritized so the
+	// priority-DESC frontier dispatches it after neutral directions; a
+	// recommended one is boosted. The prose block still reaches the model
+	// unchanged — this is the parallel structured path (agent/lesson_signal.go).
+	priority, lessonWarn := t.lessonSignal.adjust(priority, it.Summary)
 	anchors := pidList(it.AssetIDs)
 	// Asset interception: if the assets bound to an intent hit the system's asset
 	// interception rules, the intent is forbidden from being dispatched.
@@ -1576,6 +1593,9 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	}
 	if gateWarn != "" {
 		payload["gate_constant_shadow_warning"] = gateWarn
+	}
+	if lessonWarn != "" {
+		payload["lesson_shadow_warning"] = lessonWarn
 	}
 	id, err := t.ts.AddIntent(payload, priority, anchors, "planner")
 	if err != nil {
