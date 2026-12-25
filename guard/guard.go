@@ -271,7 +271,13 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, d
 	if dec.Action == "deny" {
 		// Note: a deny hit does not block for approval; it directly logs a denied entry (visible on the history / task interception pages).
 		g.interceptor.Log(ctx, intercept.ConvIDFromContext(ctx), dec, d.tool, d.input, "denied")
-		return g.block(ev.ToolName, systemBlockMessage(dec.Message), cmd, causeRuleBlocked)
+		cause := causeRuleBlocked
+		if strings.HasPrefix(dec.Message, "[model]") {
+			// The LLM fallback judge decided: that is platform control, not an
+			// operator rule, so it carries the platform code.
+			cause = causePlatformBlock
+		}
+		return g.block(ev.ToolName, systemBlockMessage(dec.Message), cmd, cause)
 	}
 	var unpinned []intercept.TargetRequest
 	if gated {
