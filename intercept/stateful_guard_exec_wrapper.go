@@ -66,10 +66,10 @@ func wrapperWords(seg string) []callWord {
 }
 
 // findExecChildren returns the commands find runs, one per exec predicate: the
-// arguments after it, up to the ';' terminator (one command per file) or '+'
-// (one command with every file appended). find runs every clause, so a
-// read-only first clause must not hide a mutating one after it. It returns nil
-// when the segment has no such predicate.
+// arguments after it, up to the ';' terminator (one command per file) or a '+'
+// right after {} (one command with every file appended). Any other '+' is an
+// argument. find runs every clause, so a read-only first clause must not hide a
+// mutating one after it. It returns nil when the segment has no such predicate.
 func findExecChildren(rest []callWord) [][]callWord {
 	var children [][]callWord
 	for i := 0; i < len(rest); i++ {
@@ -77,24 +77,28 @@ func findExecChildren(rest []callWord) [][]callWord {
 		if !w.Literal {
 			continue
 		}
-		switch strings.ToLower(w.Value) {
+		switch strings.ToLower(findArgValue(w)) {
 		case "-exec", "-execdir", "-ok", "-okdir":
-			out := make([]callWord, 0, len(rest)-i)
 			j := i + 1
 			for ; j < len(rest); j++ {
-				v := strings.TrimPrefix(rest[j].Value, "\\")
-				if v == ";" || v == "+" {
+				v := findArgValue(rest[j])
+				if v == ";" || (v == "+" && j > i+1 && findArgValue(rest[j-1]) == "{}") {
 					break
 				}
-				out = append(out, rest[j])
 			}
-			if len(out) > 0 {
-				children = append(children, out)
+			if j > i+1 {
+				children = append(children, rest[i+1:j:j])
 			}
 			i = j
 		}
 	}
 	return children
+}
+
+// findArgValue is the argument find receives for a word once the shell has
+// removed its quotes or escaping backslash, so ';', ";" and \; all end a clause.
+func findArgValue(w callWord) string {
+	return strings.Trim(strings.TrimPrefix(w.Value, "\\"), `"'`)
 }
 
 // parallelChild returns the words GNU parallel runs: its own options come first,
