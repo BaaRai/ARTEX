@@ -34,6 +34,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/artex/notify"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/skill"
@@ -2354,12 +2355,47 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if p.Format == "chatgpt-subscription" {
+		if stored != nil && stored.Format != p.Format {
+			writeErr(w, 400, "create a separate ChatGPT Subscription profile")
+			return
+		}
+		if strings.TrimSpace(body.APIKey) != "" {
+			writeErr(w, 400, "ChatGPT Subscription uses sign-in, not an API key")
+			return
+		}
+		// The OAuth connection is held in the protected key directory, not in
+		// llm_profiles.api_key or an arbitrary provider endpoint.
+		p.APIKey = ""
+		p.BaseURL = ""
+		p.Proxy = ""
+		p.Streaming = true
+		p.MaxTokens = 0
+		p.MaxTokensField = ""
+		p.ExtraBody = ""
+		p.SessionHeaderKey = ""
+		p.CustomHeaders = ""
+		p.ClearCustomHeaders = true
+		// Editing an existing profile without resending its connection id must
+		// keep using the same ChatGPT connection, not silently mint a new one
+		// (db.SaveProfile only assigns a fresh id when this is still empty).
+		if strings.TrimSpace(p.ChatGPTConnectionID) == "" && stored != nil {
+			p.ChatGPTConnectionID = stored.ChatGPTConnectionID
+		}
+	}
 	key, opts, affinityErr := resolveAffinityInput(affinityInput{body.SessionHeaderKey, body.SessionHeaderMode, body.SessionRecoveryMode, body.PromptCacheKeyMode}, stored)
 	if affinityErr != nil {
 		writeErr(w, 400, affinityErr.Error())
 		return
 	}
 	p.SessionHeaderKey, p.Options = key, opts
+	if p.Format == "chatgpt-subscription" {
+		p.SessionHeaderKey = ""
+		p.Options = llmpolicy.Options{}
+		p.SessionHeaderMode = "off"
+		p.SessionRecoveryMode = "off"
+		p.PromptCacheKeyMode = "off"
+	}
 	if p.PromptCacheKeyMode == "session" && p.Format != "openai" && p.Format != "openai-responses" && p.Format != "ollama" {
 		writeErr(w, 400, "prompt_cache_key requires Chat Completions or Responses")
 		return
@@ -2420,6 +2456,9 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	if body.RequestTimeoutSeconds != nil {
 		p.RequestTimeoutSeconds = *body.RequestTimeoutSeconds
 	}
+	if p.Format == "chatgpt-subscription" {
+		p.Streaming = true
+	}
 	// Output cap: negative values are meaningless, clamp to zero (= do not send the
 	// field). The field-name switch only matters for Chat Completions — anthropic and
 	// openai-responses hard-code their field names; storing it would only mislead later readers, so it is cleared for any non-openai format. Unknown values are cleared too, to avoid throwing DB CHECK errors at the user.
@@ -2447,6 +2486,10 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	price(body.PriceCacheWritePerM, &p.PriceCacheWritePerM, old.PriceCacheWritePerM)
 	if p.Format != "openai" || p.MaxTokensField != llm.MaxTokensFieldCompletion {
 		p.MaxTokensField = ""
+	}
+	if p.Format == "chatgpt-subscription" {
+		p.MaxTokens = 0
+		p.ExtraBody = ""
 	}
 	// Custom User-Agent: trim and reject control characters / over-long values so a
 	// bad value can never inject a header or bloat every request. "" = no override.
@@ -2486,12 +2529,20 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	// Editing a profile rebuilds any task pinned to it on its next round. Reapply
+	// the active profile too: the global fallback and explicit task chains must
+	// repopulate the same provider-cache entry and therefore share one limiter.
+	s.invalidateProfileAgents()
 	// Even a standby edit can change the active failover chain.
-	writeJSON(w, 200, map[string]any{
+	resp := map[string]any{
 		"id":                      id,
 		"request_timeout_seconds": p.RequestTimeoutSeconds,
 		"active_profile_reload":   s.reapplyActiveProfile(),
-	})
+	}
+	if p.Format == "chatgpt-subscription" {
+		resp["chatgpt_connection_id"] = p.ChatGPTConnectionID
+	}
+	writeJSON(w, 200, resp)
 }
 
 // A retry must not resubmit an old draft or change which profile is active.
@@ -2596,6 +2647,16 @@ func (s *Server) pgActivateProfile(w http.ResponseWriter, r *http.Request) {
 	if err := decode(w, r, &body); err != nil {
 		writeErr(w, 400, err.Error())
 		return
+	}
+	if candidate, err := pg.ProfileByID(body.ID); err != nil {
+		writeErr(w, 500, "load provider settings failed")
+		return
+	} else if candidate != nil && candidate.Format == "chatgpt-subscription" {
+		m := s.chatgptConnection(candidate.ChatGPTConnectionID)
+		if m == nil || !m.Status().Sharing {
+			writeErr(w, 409, "Connect ChatGPT and allow plan usage before activating this profile")
+			return
+		}
 	}
 	if err := pg.SetActiveProfile(body.ID); err != nil {
 		writeErr(w, 500, err.Error())
@@ -3098,14 +3159,39 @@ func firstTokenCount(fields ...json.RawMessage) int {
 // the OpenAI path, it falls back to the OpenAI endpoint at the stripped root.
 func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Provider  string `json:"provider"` // "openai" | "anthropic" | "ollama"
-		BaseURL   string `json:"base_url"`
-		APIKey    string `json:"api_key"`
-		Proxy     string `json:"proxy"`
-		ProfileID *int64 `json:"profile_id"` // fallback: use stored key from this profile
+		Provider            string `json:"provider"` // "openai" | "anthropic" | "ollama"
+		BaseURL             string `json:"base_url"`
+		APIKey              string `json:"api_key"`
+		Proxy               string `json:"proxy"`
+		ProfileID           *int64 `json:"profile_id"`            // fallback: use stored key from this profile
+		ChatGPTConnectionID string `json:"chatgpt_connection_id"` // which ChatGPT connection, for a profile not yet saved
 	}
 	if err := decode(w, r, &req); err != nil {
 		writeErr(w, 400, err.Error())
+		return
+	}
+	if strings.TrimSpace(req.Provider) == "chatgpt-subscription" {
+		connID := req.ChatGPTConnectionID
+		if connID == "" && req.ProfileID != nil && s.m.pg != nil {
+			if p, err := s.m.pg.ProfileByID(*req.ProfileID); err == nil && p != nil {
+				connID = p.ChatGPTConnectionID
+			}
+		}
+		m := s.chatgptConnection(connID)
+		if m == nil {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": "ChatGPT sign-in is unavailable"})
+			return
+		}
+		catalog, err := m.Models(r.Context())
+		if err != nil {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": "Could not load ChatGPT models"})
+			return
+		}
+		models := make([]string, 0, len(catalog))
+		for _, item := range catalog {
+			models = append(models, item.Slug)
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "models": models})
 		return
 	}
 	if strings.TrimSpace(req.Provider) == "bedrock-gateway" {
