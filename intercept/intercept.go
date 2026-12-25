@@ -30,6 +30,7 @@ import (
 
 	"github.com/Autumn-27/artex/config"
 	"github.com/Autumn-27/artex/db"
+	"golang.org/x/text/unicode/norm"
 	shsyntax "mvdan.cc/sh/v3/syntax"
 )
 
@@ -1205,35 +1206,51 @@ func (m *matchState) decodedInputs() []textSubject {
 // call. Some built-in rules (unsafe deserialization, pipe into a shell) read the
 // value of a "command" key only; this way they read Python code too.
 //
-// The first form is standard JSON ({"command":...}), matching rules written for
-// JSON-escaped command text (such as \\[nrt] in pipe-into-shell patterns). When
-// the code contains newlines or tabs, a second form keeps \n, \r and \t as
-// literal whitespace while still escaping quotes and backslashes so JSON-string
-// scans (?:[^"\\]|\\.)* cross embedded quotes and \b sees real line boundaries.
+// For each code view (raw code, and its NFKC-normalized form when different
+// because Python normalizes identifiers with NFKC per PEP 3131), the first form
+// is standard JSON ({"command":...}), matching rules written for JSON-escaped
+// command text (such as \\[nrt] in pipe-into-shell patterns). When the code
+// contains \n, \r, \t or \f, a second form keeps those whitespace bytes raw
+// while still escaping quotes and backslashes so JSON-string scans
+// (?:[^"\\]|\\.)* cross embedded quotes and \b sees real line boundaries.
 func pyExecCommandInputs(input []byte) []string {
 	code := declaredFields(input).Code
 	if code == "" {
 		return nil
 	}
+	out := appendPyExecCommandSubjects(nil, code)
+	if normalized := norm.NFKC.String(code); normalized != "" && normalized != code {
+		out = appendPyExecCommandSubjects(out, normalized)
+	}
+	return out
+}
+
+func appendPyExecCommandSubjects(out []string, code string) []string {
 	// No HTML escaping, so < > & read as they do in the input as written.
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
 	if enc.Encode(map[string]string{"command": code}) != nil {
-		return nil
+		return out
 	}
 	escaped := strings.TrimSpace(buf.String())
-	if !strings.ContainsAny(code, "\n\r\t") {
-		return []string{escaped}
+	if !slices.Contains(out, escaped) {
+		out = append(out, escaped)
 	}
-	return []string{escaped, pyExecCommandLineInput(code)}
+	if strings.ContainsAny(code, "\n\r\t\f") {
+		lineForm := pyExecCommandLineInput(code)
+		if !slices.Contains(out, lineForm) {
+			out = append(out, lineForm)
+		}
+	}
+	return out
 }
 
 // pyExecCommandLineInput wraps code in {"command":"..."} while preserving
-// literal \n, \r and \t boundaries so word-boundary and line-bounded patterns
-// match newline- or tab-separated Python statements, while escaping quotes,
-// backslashes, and other control characters so JSON-string scans stay within
-// the value.
+// literal \n, \r, \t and \f boundaries so word-boundary and line-bounded
+// patterns match newline-, tab-, or form-feed-separated Python statements,
+// while escaping quotes, backslashes, and other control characters so
+// JSON-string scans stay within the value.
 func pyExecCommandLineInput(code string) string {
 	var sb strings.Builder
 	sb.Grow(len(code) + 16)
@@ -1244,7 +1261,7 @@ func pyExecCommandLineInput(code string) string {
 		case '\\', '"':
 			sb.WriteByte('\\')
 			sb.WriteByte(c)
-		case '\n', '\r', '\t':
+		case '\n', '\r', '\t', '\f':
 			sb.WriteByte(c)
 		default:
 			if c < 0x20 {
