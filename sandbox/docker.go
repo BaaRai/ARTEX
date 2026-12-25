@@ -65,6 +65,13 @@ type DockerConfig struct {
 	// are on it; a proxy joins it while it is chained and its subnet is on
 	// every proxy's never-list.
 	CaptureNet string
+	// EgressUpstream, when set (socks5:// or socks5h://host:port), is handed
+	// to every task egress proxy (ARTEX_EGRESS_UPSTREAM): the proxy dials
+	// allowed targets through that SOCKS5 upstream instead of directly (e.g. a
+	// Tor client). Scope, DNS pinning, deny rules and the audit log are
+	// unchanged; an unreachable upstream fails the connection (no fallback).
+	// Empty dials directly, as before.
+	EgressUpstream string
 	// WorkerMemoryMiB limits each new Docker worker. Zero uses the 2 GiB default.
 	WorkerMemoryMiB int64
 	// ADBAllowEndpoints are exact ip:port ADB platform endpoints passed to
@@ -1713,6 +1720,9 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 	if tc.capture {
 		sh += "|capture=" + b.cfg.CaptureUpstream + "|" + b.cfg.CaptureNet + "|" + tc.captureToken
 	}
+	if b.cfg.EgressUpstream != "" {
+		sh += "|egress_upstream=" + b.cfg.EgressUpstream
+	}
 	// A worker without the capture CA mount (created before the runner had a
 	// capture upstream) cannot trust the recording CA: replace it.
 	if tc.capture && tc.workerID != "" && !tc.workerCapture {
@@ -1833,6 +1843,9 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 		}
 		if b.cfg.ADBSerial != "" {
 			proxyEnv = append(proxyEnv, EnvADBSerial+"="+b.cfg.ADBSerial)
+		}
+		if b.cfg.EgressUpstream != "" {
+			proxyEnv = append(proxyEnv, EnvEgressUpstream+"="+b.cfg.EgressUpstream)
 		}
 		if tc.capture {
 			proxyEnv = append(proxyEnv,

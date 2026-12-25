@@ -68,6 +68,9 @@ type EgressLogEntry struct {
 	Protocol   string `json:"protocol"`
 	Decision   string `json:"decision"`
 	Bytes      int64  `json:"bytes"`
+	// Via is the fixed upstream the proxy dialled the target through
+	// ("socks5h://host:port") when one is configured; absent on direct dials.
+	Via string `json:"via,omitempty"`
 }
 
 // EgressLogger writes JSONL connection records to stdout and optionally a per-task file.
@@ -146,6 +149,12 @@ type EgressPolicy struct {
 	Resolver func(ctx context.Context, host string) ([]netip.Addr, error)
 	Dialer   func(ctx context.Context, network, addr string) (net.Conn, error)
 	Logger   *EgressLogger
+	// Upstream, when set, sends every allowed target connection through this
+	// SOCKS5 upstream instead of dialling the target directly (for example a
+	// Tor client). The policy still checks, resolves and pins the target
+	// first; the upstream receives the pinned IP literal, and a failure is
+	// reported, never retried directly.
+	Upstream *EgressUpstream
 	// Never lists prefixes denied even when a scope CIDR covers them (the
 	// Kubernetes backend passes cluster and metadata ranges here).
 	Never []netip.Prefix
@@ -639,6 +648,9 @@ func (p *EgressPolicy) current(ctx context.Context) (*EgressPolicy, error) {
 	if p.Dialer != nil {
 		current.Dialer = p.Dialer
 	}
+	if p.Upstream != nil {
+		current.Upstream = p.Upstream
+	}
 	if p.Logger != nil {
 		current.Logger = p.Logger
 	}
@@ -999,6 +1011,17 @@ func (p *EgressPolicy) DialPinned(ctx context.Context, host string, port int, pr
 
 func (p *EgressPolicy) dialPinnedAddr(ctx context.Context, host string, port int, addr netip.Addr, protocol string) (net.Conn, error) {
 	target := net.JoinHostPort(addr.String(), strconv.Itoa(port))
+	if p.Upstream != nil {
+		// Fail closed: the upstream is the only path to the target. An
+		// unreachable upstream, a refused CONNECT or a broken handshake is an
+		// error; the direct dialer is never tried as a fallback.
+		conn, err := p.Upstream.dialTarget(ctx, addr, port)
+		if err != nil {
+			p.logDecision(host, port, addr.String(), protocol, EgressDecisionError, 0)
+			return nil, fmt.Errorf("egress: %w to %s via %s: %w", ErrEgressUpstream, target, p.Upstream.String(), err)
+		}
+		return conn, nil
+	}
 	dialFn := p.Dialer
 	if dialFn == nil {
 		d := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
@@ -1026,6 +1049,7 @@ func (p *EgressPolicy) logDecision(host string, port int, ip, protocol, decision
 			Protocol:   protocol,
 			Decision:   decision,
 			Bytes:      n,
+			Via:        p.Upstream.String(),
 		})
 	}
 }

@@ -425,6 +425,42 @@ leg), and mounts the task's capture CA directory (`egress-audit/_capture-ca/<id>
 `/etc/artex-capture` in worker pods. Without `ARTEX_CAPTURE_UPSTREAM`, the Kubernetes backend keeps
 proxies unchained and adds no capture NetworkPolicy rules or CA mount.
 
+### Task egress upstream (SOCKS5, e.g. Tor)
+
+`ARTEX_EGRESS_UPSTREAM` on the runner (compose passes `${ARTEX_EGRESS_UPSTREAM:-}` from `.env`) sends
+every target connection a task's egress proxy opens through one fixed SOCKS5 upstream instead of
+dialling the target directly — for example a Tor client on the Docker host. The runner hands it to
+each task egress proxy as the same-named environment variable and recreates a task's proxy when
+the value changes. The worker never sees it and cannot set or change it; an invalid value (not
+`socks5://` or `socks5h://host:port`) stops the runner and the proxy at startup instead of running
+unproxied.
+
+What stays the same: the policy decides first — scope allowlist, deny rules, never-list,
+default-deny, and DNS resolution with pinning — for HTTP `CONNECT`, plain HTTP, the task SOCKS5
+proxy (`ALL_PROXY`, the `nmap` wrapper) and the direct leg of the capture chain alike. The
+upstream receives the pinned target **IP literal** (`ATYP` `0x01`/`0x04`), never the hostname, so
+it cannot re-resolve the name and the rebinding window stays closed; `socks5://` and `socks5h://`
+therefore behave identically here. With capture on, only the last hop changes: the recording
+proxy still returns a chained request to the task proxy's direct leg (`:3129`), and that leg
+opens the target connection through the upstream.
+
+Fail closed: an unreachable upstream, a failed SOCKS5 handshake, or a refused `CONNECT` is
+reported as an upstream failure (`502` for HTTP, SOCKS5 reply `0x05`, audit decision `error`).
+There is no fallback to a direct connection. Audit entries carry `"via":"socks5h://host:port"`
+while an upstream is configured (absent on direct dials); the proxy's startup line ends with
+`egress=socks5h://host:port` or `egress=direct`. URL credentials, if any, are never logged.
+
+Limits: the upstream only changes the last hop of an already-allowed TCP connection. Names are
+still resolved by the egress proxy (the task's resolvers) for the scope check and pinning — the
+lookup itself is not sent through the upstream. UDP, ICMP and raw sockets are not proxied, and a
+SOCKS5 upstream only supports `CONNECT`; a Tor exit relay's exit policy can additionally refuse
+some target ports. For a host Tor client the proxy container reaches it on the Docker bridge
+gateway of `egress-net` (look it up with `docker network inspect egress-net`; loopback inside the
+container is the container itself), so Tor must listen there and accept the egress-net subnet,
+e.g. `SocksPort <gateway>:9050`, `SocksPolicy accept <egress-net subnet>`, `SocksPolicy reject *`.
+The Kubernetes backend does not support this setting and the runner refuses to start when it is
+set there.
+
 ### Operator Scope Writers & Archive Restore Semantics
 
 | Write path | Sets `approved_by_operator` | Notes |
