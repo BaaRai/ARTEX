@@ -116,14 +116,14 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 			err = intercept.CheckStatefulTool(ctx, ev.ToolName, ev.Input, "", "")
 		}
 		if err != nil {
-			res = g.block(ev.ToolName, systemBlockMessage(err.Error()), cmd)
+			res = g.block(ev.ToolName, systemBlockMessage(err.Error()), cmd, causePlatformBlock)
 		}
 	}
 	if res.Decision != "block" && !decided {
 		// Last: the advisor only ever sees a call that would run.
 		if advise, ok := ctx.Value(advisorKey{}).(Advisor); ok {
 			if msg, hold := advise(ctx, ev.ToolName, ev.Input); hold {
-				res = g.block(ev.ToolName, msg, cmd)
+				res = g.block(ev.ToolName, msg, cmd, causePlatformBlock)
 			}
 		}
 	}
@@ -209,7 +209,7 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, d
 		if dec, ok := g.interceptor.MatchBuiltin(ev.ToolName, ev.Input); ok {
 			ctx = intercept.WithCall(ctx, ev.ToolName, ev.Input)
 			g.interceptor.Log(ctx, intercept.ConvIDFromContext(ctx), dec, ev.ToolName, ev.Input, "denied")
-			return g.block(ev.ToolName, systemBlockMessage(dec.Message), cmd)
+			return g.block(ev.ToolName, systemBlockMessage(dec.Message), cmd, causeRuleBlocked)
 		}
 	}
 	scope, gated := g.gateScope(ctx)
@@ -271,13 +271,13 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, d
 	if dec.Action == "deny" {
 		// Note: a deny hit does not block for approval; it directly logs a denied entry (visible on the history / task interception pages).
 		g.interceptor.Log(ctx, intercept.ConvIDFromContext(ctx), dec, d.tool, d.input, "denied")
-		return g.block(ev.ToolName, systemBlockMessage(dec.Message), cmd)
+		return g.block(ev.ToolName, systemBlockMessage(dec.Message), cmd, causeRuleBlocked)
 	}
 	var unpinned []intercept.TargetRequest
 	if gated {
 		var res intercept.TargetResult
 		if unpinned, res = g.gate.CheckTargets(ctx, scope, ev.ToolName, ev.Input); res.Code != "" {
-			return g.block(ev.ToolName, TargetBlockMessage(res), cmd)
+			return g.block(ev.ToolName, TargetBlockMessage(res), cmd, "")
 		}
 	}
 	*decided = dec.Action != "" || len(unpinned) > 0
@@ -291,14 +291,14 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, d
 		// immediately without creating a pending record — avoids orphaned DB entries
 		// and makes execOne complete fast, reducing the race against drainSynthetic.
 		if ctx.Err() != nil {
-			return g.block(ev.ToolName, systemBlockMessage("work cancelled; platform safety controls blocked execution"), cmd)
+			return g.block(ev.ToolName, systemBlockMessage("work cancelled; platform safety controls blocked execution"), cmd, causePlatformBlock)
 		}
 		ask = &dec
 	}
 	if len(unpinned) > 0 {
 		res, merged := g.requestTargets(ctx, scope, ev, unpinned, ask)
 		if res.Code != "" {
-			return g.block(ev.ToolName, TargetBlockMessage(res), cmd)
+			return g.block(ev.ToolName, TargetBlockMessage(res), cmd, "")
 		}
 		if merged {
 			// The approval of the target request answered the ask as well.
@@ -308,7 +308,7 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, d
 	if ask != nil {
 		convID := intercept.ConvIDFromContext(ctx)
 		if !g.interceptor.HandleAsk(ctx, convID, dec, d.tool, d.input) {
-			return g.block(ev.ToolName, systemBlockMessage("manual approval not granted (user rejected or approval timed out)"), cmd)
+			return g.block(ev.ToolName, systemBlockMessage("manual approval not granted (user rejected or approval timed out)"), cmd, causeApprovalPending)
 		}
 	}
 	return hook.Result{}
@@ -418,13 +418,16 @@ func TargetBlockMessage(res intercept.TargetResult) string {
 // Audit/history rows keep the raw reason (see Interceptor.Log); only the
 // model-facing tool_result carries this framing.
 func systemBlockMessage(reason string) string {
-	return codedMessage("[ARTEX platform control, not target defense] This call was intercepted by the platform. " +
-		"Reason: " + capBlockReason(reason) + ". This operation is forbidden.")
+	return "[ARTEX platform control, not target defense] This call was intercepted by the platform. " +
+		"Reason: " + capBlockReason(reason) + ". This operation is forbidden."
 }
 
 // BlockMessage is systemBlockMessage for a caller outside the hook (the custom
 // tool test endpoint): a rule block reads the same there as it does to a model.
-func BlockMessage(reason string) string { return systemBlockMessage(reason) }
+// Outside the hook there is no typed cause, so the platform code is the fallback.
+func BlockMessage(reason string) string {
+	return codedMessage(systemBlockMessage(reason), causePlatformBlock)
+}
 
 // maxBlockReasonRunes bounds the reason a block message carries back to the
 // model. Rule messages are operator text and judge or target reasons can embed
@@ -481,9 +484,21 @@ func (g *Guard) Attributions() map[string]int {
 	return out
 }
 
-func (g *Guard) block(tool, reason, cmd string) hook.Result {
+// blockCause is the structured reason a call was blocked, carried from the
+// decision point so the typed code is never inferred from prose (BaaRai review
+// on #1692). An empty cause means the message already carries its own gate
+// code and codedMessage must leave it untouched.
+type blockCause string
+
+const (
+	causePlatformBlock   blockCause = "[PLATFORM_BLOCK]"
+	causeRuleBlocked     blockCause = "TARGET_RULE_BLOCKED:"
+	causeApprovalPending blockCause = "[APPROVAL_PENDING]"
+)
+
+func (g *Guard) block(tool, reason, cmd string, cause blockCause) hook.Result {
 	// The audit entry records exactly what the agent sees.
-	msg := codedMessage(reason)
+	msg := codedMessage(reason, cause)
 	g.record(tool, "block", msg, cmd)
 	return hook.Result{Decision: "block", Message: msg}
 }
@@ -493,24 +508,27 @@ func (g *Guard) block(tool, reason, cmd string) hook.Result {
 // in agent/platform_voice.go anchors on it, so the code goes right behind it.
 // A message with the target gate or advisory banner already carries its code
 // where it belongs and is left as it is.
-func codedMessage(reason string) string {
+func codedMessage(reason string, cause blockCause) string {
 	const control = "[ARTEX platform control, not target defense] "
 	const advisory = "[ARTEX platform advisory, not target defense] "
 	switch {
 	case strings.HasPrefix(reason, control):
 		rest := strings.TrimLeft(strings.TrimPrefix(reason, control), " 	")
-		if hasTypedBlockCode(rest) {
+		if hasTypedBlockCode(rest) || cause == "" {
 			return reason
 		}
-		return control + blockCode(reason) + " " + rest
+		return control + string(cause) + " " + rest
 	case strings.HasPrefix(reason, advisory):
 		rest := strings.TrimLeft(strings.TrimPrefix(reason, advisory), " 	")
-		if hasTypedBlockCode(rest) {
+		if hasTypedBlockCode(rest) || cause == "" {
 			return reason
 		}
-		return advisory + blockCode(reason) + " " + rest
+		return advisory + string(cause) + " " + rest
 	default:
-		return blockCode(reason) + " " + reason
+		if cause == "" {
+			return reason
+		}
+		return string(cause) + " " + reason
 	}
 }
 
