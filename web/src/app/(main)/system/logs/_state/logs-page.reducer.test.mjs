@@ -151,3 +151,23 @@ test("lines from a restarted server are kept, and the rows it replays are not re
   const repeated = reduce([live(at(101, 1, "retrying")), live(at(102, 2, "retrying", { db_id: 9 }))]);
   assert.equal(repeated.lines.length, 2);
 });
+
+test("a line replayed after it was saved gives its ID to the row on screen", () => {
+  const s = reduce([live(line(101)), live(line(101, { db_id: 7 }), line(102))]);
+  assert.deepEqual(
+    s.lines.map((l) => l.seq),
+    [101, 102],
+  );
+  assert.equal(s.lines[0].db_id, 7);
+  assert.equal(s.beforeId, 7);
+  assert.equal(s.hasMore, true);
+});
+
+test("the same line from two quick restarts is kept twice", () => {
+  const started = (boot) => line(101, { ts: "2026-12-25T10:00:00Z", text: "started", boot });
+  const s = reduce([live(started("a")), live(started("b")), live(started("b"))]);
+  assert.deepEqual(
+    s.lines.map((l) => l.boot),
+    ["a", "b"],
+  );
+});
