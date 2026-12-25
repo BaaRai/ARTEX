@@ -15,7 +15,7 @@ func TestSkillNameFromFrontmatterYAML(t *testing.T) {
 		"nested name before": "---\nmetadata:\n  name: Jane Doe\nname: web-recon\ndescription: x\n---\n",
 	}
 	for label, md := range cases {
-		if got := skillNameFromFrontmatter([]byte(md)); got != "web-recon" {
+		if got, err := skillNameFromFrontmatter([]byte(md)); err != nil || got != "web-recon" {
 			t.Errorf("%s: name = %q, want web-recon", label, got)
 		}
 	}
@@ -28,12 +28,14 @@ func TestSkillNameFromFrontmatterFallback(t *testing.T) {
 		{"---\nname: web-recon\ndescription: scope: all hosts\n---\n", "web-recon"},
 		{"---\r\nname: 'web-recon'\r\ndescription: x\r\n---\r\n", "web-recon"},
 		{"---\nmetadata:\n  name: Jane Doe\n---\n", ""},
+		{" ---\nname: web-recon\n---\n", "web-recon"},
+		{"---\nname: web-recon\nmcps: {a: b}\n---\n", "web-recon"}, // the loader ignores it
 		{"# no frontmatter\n", ""},
 		{"---\nname: |-\n  web-recon\n  ---\n---\n", "web-recon\n---"}, // refused later too
 		{"---\nname: ' web-recon '\n---\n", " web-recon "},             // refused later, as the loader keeps the spaces
 	}
 	for _, c := range cases {
-		if got := skillNameFromFrontmatter([]byte(c.md)); got != c.want {
+		if got, err := skillNameFromFrontmatter([]byte(c.md)); err != nil || got != c.want {
 			t.Errorf("skillNameFromFrontmatter(%q) = %q, want %q", c.md, got, c.want)
 		}
 	}
@@ -48,10 +50,24 @@ func TestSkillNameFromHugeFrontmatterIsFast(t *testing.T) {
 	}
 	b.WriteString("---\n")
 	start := time.Now()
-	if got := skillNameFromFrontmatter([]byte(b.String())); got != "web-recon" {
+	if got, err := skillNameFromFrontmatter([]byte(b.String())); err != nil || got != "web-recon" {
 		t.Errorf("name = %q, want web-recon", got)
 	}
 	if d := time.Since(start); d > 5*time.Second {
 		t.Errorf("took %v", d)
+	}
+}
+
+// The skill loader drops the whole frontmatter when a text field is not text, so
+// the upload must not report success.
+func TestSkillNameFromFrontmatterRefusesWrongTypes(t *testing.T) {
+	for _, md := range []string{
+		"---\nname: web-recon # note\ndescription: [normal]\n---\n",
+		"---\nname: web-recon\nlicense: {a: b}\n---\n",
+		"---\nname: [web-recon]\n---\n",
+	} {
+		if got, err := skillNameFromFrontmatter([]byte(md)); err == nil {
+			t.Errorf("skillNameFromFrontmatter(%q) = %q, want an error", md, got)
+		}
 	}
 }
