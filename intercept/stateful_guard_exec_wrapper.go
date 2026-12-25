@@ -37,8 +37,10 @@ func mutatingThroughExecWrapper(cmd string) bool {
 		prog, rest := unwrapSimpleCommand(words)
 		switch strings.ToLower(wrapperProgramBase(prog)) {
 		case "find":
-			if child := findExecChild(rest); child != nil && childMutatesHTTP(child) {
-				return true
+			for _, child := range findExecChildren(rest) {
+				if childMutatesHTTP(child) {
+					return true
+				}
 			}
 		case "parallel":
 			if child := parallelChild(rest); child != nil && childMutatesHTTP(child) {
@@ -63,32 +65,36 @@ func wrapperWords(seg string) []callWord {
 	return words
 }
 
-// findExecChild returns the words find runs: the arguments after its exec
-// predicate, up to the ';' terminator (one command per file) or '+' (one command
-// with every file appended). It returns nil when the segment has no such
-// predicate.
-func findExecChild(rest []callWord) []callWord {
-	for i, w := range rest {
+// findExecChildren returns the commands find runs, one per exec predicate: the
+// arguments after it, up to the ';' terminator (one command per file) or '+'
+// (one command with every file appended). find runs every clause, so a
+// read-only first clause must not hide a mutating one after it. It returns nil
+// when the segment has no such predicate.
+func findExecChildren(rest []callWord) [][]callWord {
+	var children [][]callWord
+	for i := 0; i < len(rest); i++ {
+		w := rest[i]
 		if !w.Literal {
 			continue
 		}
 		switch strings.ToLower(w.Value) {
 		case "-exec", "-execdir", "-ok", "-okdir":
 			out := make([]callWord, 0, len(rest)-i)
-			for _, c := range rest[i+1:] {
-				v := strings.TrimPrefix(c.Value, "\\")
+			j := i + 1
+			for ; j < len(rest); j++ {
+				v := strings.TrimPrefix(rest[j].Value, "\\")
 				if v == ";" || v == "+" {
 					break
 				}
-				out = append(out, c)
+				out = append(out, rest[j])
 			}
-			if len(out) == 0 {
-				return nil
+			if len(out) > 0 {
+				children = append(children, out)
 			}
-			return out
+			i = j
 		}
 	}
-	return nil
+	return children
 }
 
 // parallelChild returns the words GNU parallel runs: its own options come first,

@@ -36,6 +36,38 @@ func TestClassifyHTTPActionExecWrapperMutations(t *testing.T) {
 			wantHosts: []string{"target.lab.local"},
 		},
 		{
+			// find runs every exec clause, so a read-only first clause does not
+			// hide a mutating one after it.
+			name:      "find_exec_echo_then_exec_post",
+			command:   `find . -exec echo {} \; -exec curl -X POST https://target.lab.local/api \;`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "find_exec_echo_then_execdir_put",
+			command:   `find . -exec echo {} + -execdir curl -X PUT --data-binary @payload https://target.lab.local/api +`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "find_exec_get_then_ok_delete",
+			command:   `find . -exec curl -s https://target.lab.local/ \; -ok curl --request DELETE https://target.lab.local/api \;`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "find_execdir_echo_then_okdir_post",
+			command:   `find . -execdir echo {} \; -okdir curl -d 'a=1' https://target.lab.local/api \;`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "find_exec_echo_then_exec_get",
+			command:   `find . -exec echo {} \; -exec curl -s https://target.lab.local/ \;`,
+			wantMut:   false,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
 			name:      "parallel_post",
 			command:   `parallel -j2 curl -d 'a=1' https://target.lab.local/api ::: one two`,
 			wantMut:   true,
