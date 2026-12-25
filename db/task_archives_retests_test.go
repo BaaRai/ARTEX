@@ -1,6 +1,9 @@
 package db
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestArchiveRestoreKeepsRetests(t *testing.T) {
 	d := openTargetDB(t)
@@ -17,7 +20,7 @@ func TestArchiveRestoreKeepsRetests(t *testing.T) {
 		t.Fatal(err)
 	}
 	// This one is still active when the task is archived.
-	active, _, _, err := d.CreateFindingRetest(t.Context(), fid, "again")
+	active, _, _, err := d.CreateCleanRoomRetest(t.Context(), fid, CleanRoomRecord{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,6 +43,10 @@ func TestArchiveRestoreKeepsRetests(t *testing.T) {
 	}
 	if f, err := d.GetFinding(fid); err != nil || f == nil {
 		t.Fatalf("finding not restored: %v %v", f, err)
+	}
+	runs, err := d.CleanRoomRuns(t.Context(), fid)
+	if err != nil || len(runs) != 1 || !strings.Contains(runs[0].Record.Outcome, "archived during the run") {
+		t.Fatalf("clean-room runs = %+v, %v", runs, err)
 	}
 	after, err := d.ListFindingRetests(fid)
 	if err != nil {

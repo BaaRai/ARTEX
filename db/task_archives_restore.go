@@ -395,7 +395,7 @@ FROM task_archives a WHERE a.id=$1 AND a.task_id=s.task_id AND a.aggregate_stats
 			return nil, fmt.Errorf("restore %s: %w", table, err)
 		}
 	}
-	if err := restoreFindingRetests(tx, remappedTables["finding_retests"]); err != nil {
+	if err := restoreFindingRetests(tx, remappedTables["finding_retests"], snapshot.DataCounts["finding_retests"]); err != nil {
 		return nil, fmt.Errorf("restore finding retests: %w", err)
 	}
 	if err := restoreFindingTrafficTx(tx, snapshot); err != nil {
@@ -484,9 +484,19 @@ func decodeArchiveRows(raw json.RawMessage) ([]map[string]any, error) {
 // The retest conversation stays in the database while the task is archived, so
 // it can be gone by now. A retest that was still active cannot resume.
 // Archives written before retests were included have no rows.
-func restoreFindingRetests(tx *sql.Tx, raw json.RawMessage) error {
-	if rawRowCount(raw) == 0 {
+func restoreFindingRetests(tx *sql.Tx, raw json.RawMessage, count int64) error {
+	if rawRowCount(raw) != count {
+		return fmt.Errorf("%w: incomplete finding retests", ErrTaskArchiveFormatMismatch)
+	}
+	if count == 0 {
 		return nil
+	}
+	// Hold the conversations, so that none is deleted between the check below
+	// and the insert that refers to it.
+	if _, err := tx.Exec(`SELECT id FROM conversations WHERE id IN (
+ SELECT (r->>'conversation_id')::bigint FROM jsonb_array_elements($1::jsonb) r
+) ORDER BY id FOR KEY SHARE`, string(raw)); err != nil {
+		return err
 	}
 	if _, err := tx.Exec(`INSERT INTO finding_retests
 SELECT * FROM json_populate_recordset(NULL::finding_retests,(
@@ -495,9 +505,12 @@ SELECT * FROM json_populate_recordset(NULL::finding_retests,(
 ))`, string(raw)); err != nil {
 		return err
 	}
-	_, err := tx.Exec(`UPDATE finding_retests SET status='stopped', error='the task was archived during the retest', finished_at=now()
-WHERE status IN ('pending','running') AND id IN (SELECT (r->>'id')::bigint FROM jsonb_array_elements($1::jsonb) r)`, string(raw))
-	return err
+	stopped, err := queryList(tx, scanInt64, `UPDATE finding_retests SET status='stopped', error='the task was archived during the retest', finished_at=now()
+WHERE status IN ('pending','running') AND id IN (SELECT (r->>'id')::bigint FROM jsonb_array_elements($1::jsonb) r) RETURNING id`, string(raw))
+	if err != nil || len(stopped) == 0 {
+		return err
+	}
+	return settleStoppedCleanRooms(tx, "the task was archived during the run; save the report again to start another", stopped)
 }
 
 func rowExists(tx *sql.Tx, table string, id int64) bool {
