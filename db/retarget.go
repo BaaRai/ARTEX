@@ -67,10 +67,12 @@ func goalPort(text, host string) string {
 	return port
 }
 
-// namesHostPort reports whether text gives host this single port anywhere.
+// namesHostPort reports whether text gives host this single port anywhere, or
+// names it without a port when port is "".
 func namesHostPort(text, host, port string) bool {
 	for _, m := range wholeHostMatches(text, host) {
-		if p := hostPortAfter.FindStringSubmatch(text[m[1]:]); p != nil && p[1] == port && p[2] == "" {
+		p := hostPortAfter.FindStringSubmatch(text[m[1]:])
+		if p == nil && port == "" || p != nil && p[1] == port && p[2] == "" {
 			return true
 		}
 	}
@@ -183,7 +185,7 @@ func trimTargetSuffixes(goal string, hosts ...string) string {
 func retargetGoal(goal, oldHost, newHost, oldPort, newPort, newBaseURL string) string {
 	goal = trimTargetSuffixes(goal, oldHost, newHost)
 	goal, _ = retargetText(goal, oldHost, newHost, oldPort, newPort)
-	if len(wholeHostMatches(goal, newHost)) > 0 && (newPort == "" || namesHostPort(goal, newHost, newPort)) {
+	if namesHostPort(goal, newHost, newPort) {
 		return goal
 	}
 	return strings.TrimSpace(goal + " [Target: " + strings.TrimSpace(newBaseURL) + "]")

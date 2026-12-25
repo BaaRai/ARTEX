@@ -58,6 +58,7 @@ func TestRetargetGoalFollowsThePort(t *testing.T) {
 		{"new.test:80 and new.test:22 [Target: http://new.test:81] [Target: http://new.test:82]", "new.test", "new.test", "81", "http://new.test:81", "new.test:80 and new.test:22 [Target: http://new.test:81]"},
 		{"scan the app [Target: http://[fe80::1]:80/]", "fe80::1", "fe80::2", "81", "http://[fe80::2]:81/", "scan the app [Target: http://[fe80::2]:81/]"},
 		{"scan old.test:80 [Target: http://other.test:9]", "old.test", "new.test", "81", "http://new.test:81", "scan new.test:81 [Target: http://other.test:9]"},
+		{"scan new.test:80,443 [Target: http://old.test/]", "old.test", "new.test", "", "http://new.test/", "scan new.test:80,443 [Target: http://new.test/]"},
 		{"scan old.test:80, 443", "old.test", "new.test", "81", "http://new.test:81", "scan new.test:80, 443 [Target: http://new.test:81]"},
 		{"scan old.test.:80/a", "old.test", "new.test", "81", "http://new.test:81", "scan new.test.:81/a"},
 		{"scan old.test:80, then report", "old.test", "new.test", "81", "http://new.test:81", "scan new.test:81, then report"},
