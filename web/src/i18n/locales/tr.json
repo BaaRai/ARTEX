@@ -3073,5 +3073,11 @@
   "Reapply": "Yeniden uygula",
   "{label} is no longer the active entry, so nothing was changed. Activate it if you want to switch to it.": "{label} artık etkin girdi değil, bu yüzden hiçbir şey değiştirilmedi. Ona geçmek istiyorsanız etkinleştirin.",
   "That is the placeholder for a hidden saved value, not a proxy address.": "Bu, gizli kayıtlı bir değerin yer tutucusudur, bir proxy adresi değildir.",
-  "A proxy is saved (hidden). Type a new address to replace it, or Clear for a direct connection.": "Bir proxy kayıtlı (gizli). Değiştirmek için yeni bir adres yazın veya doğrudan bağlantı için Temizle'ye basın."
+  "A proxy is saved (hidden). Type a new address to replace it, or Clear for a direct connection.": "Bir proxy kayıtlı (gizli). Değiştirmek için yeni bir adres yazın veya doğrudan bağlantı için Temizle'ye basın.",
+  "Assign to company": "Şirkete ata",
+  "Assign {count} selected domains to a company": "Seçili {count} alan adını bir şirkete ata",
+  "Select company": "Şirket seç",
+  "Assigning…": "Atanıyor…",
+  "Assign": "Ata",
+  "Assigned {count} domains to {name}": "{count} alan adı {name} şirketine atandı"
 }

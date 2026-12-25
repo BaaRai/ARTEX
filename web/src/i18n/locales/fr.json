@@ -3073,5 +3073,11 @@
   "Reapply": "Réappliquer",
   "{label} is no longer the active entry, so nothing was changed. Activate it if you want to switch to it.": "{label} n'est plus l'entrée active, rien n'a donc été modifié. Activez-la si vous voulez passer à cette entrée.",
   "That is the placeholder for a hidden saved value, not a proxy address.": "C'est l'espace réservé d'une valeur enregistrée masquée, pas une adresse de proxy.",
-  "A proxy is saved (hidden). Type a new address to replace it, or Clear for a direct connection.": "Un proxy est enregistré (masqué). Saisissez une nouvelle adresse pour le remplacer, ou Effacer pour une connexion directe."
+  "A proxy is saved (hidden). Type a new address to replace it, or Clear for a direct connection.": "Un proxy est enregistré (masqué). Saisissez une nouvelle adresse pour le remplacer, ou Effacer pour une connexion directe.",
+  "Assign to company": "Assigner à une entreprise",
+  "Assign {count} selected domains to a company": "Assigner {count} domaines sélectionnés à une entreprise",
+  "Select company": "Sélectionner une entreprise",
+  "Assigning…": "Attribution…",
+  "Assign": "Assigner",
+  "Assigned {count} domains to {name}": "{count} domaines assignés à {name}"
 }

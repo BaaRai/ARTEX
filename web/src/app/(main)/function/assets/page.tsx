@@ -264,6 +264,20 @@ export default function AssetsPage() {
   // rows are already the current server-side page.
   const tabData = (type: string): Asset[] => (rowsTab === type ? rows : []);
   const currentRows = tabData(tab);
+  const canAssignCompany = (tab === "root_domain" || tab === "subdomain") && selected.size > 0 && companies.length > 0;
+  const selectedDomains = React.useMemo(() => {
+    if (!canAssignCompany) return [];
+    const seen = new Set<string>();
+    const domains: string[] = [];
+    for (const row of currentRows) {
+      if (!selected.has(row.id)) continue;
+      const domain = (row.domain ?? "").trim();
+      if (!domain || seen.has(domain)) continue;
+      seen.add(domain);
+      domains.push(domain);
+    }
+    return domains;
+  }, [canAssignCompany, currentRows, selected]);
   const slice = <T,>(list: T[]) => list;
 
   const searchBox = (
@@ -286,6 +300,16 @@ export default function AssetsPage() {
           <span className="whitespace-nowrap text-sm text-muted-foreground tabular-nums">
             {t("{count} assets in total", { count: totalAssets })}
           </span>
+          {selectedDomains.length > 0 && (
+            <AssignCompanyDialog
+              domains={selectedDomains}
+              companies={companies}
+              onAssigned={() => {
+                dispatch({ type: "selection/cleared" });
+                refresh();
+              }}
+            />
+          )}
           {selected.size > 0 && (
             <Button
               variant="destructive"
@@ -1232,6 +1256,103 @@ function AppendScopeDialog({ company, onSaved }: { company: Company; onSaved: ()
           </Button>
           <Button onClick={submit} disabled={busy || parsedScope.rules.length === 0 || parsedScope.errors.length > 0}>
             {busy ? t("Saving…") : t("Append")}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function AssignCompanyDialog({
+  domains,
+  companies,
+  onAssigned,
+}: {
+  domains: string[];
+  companies: Company[];
+  onAssigned: () => void;
+}) {
+  const [open, setOpen] = React.useState(false);
+  const [companyId, setCompanyId] = React.useState(() => (companies[0] ? String(companies[0].id) : ""));
+  const [reason, setReason] = React.useState("");
+  const [busy, setBusy] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!open) return;
+    if (!companyId || !companies.some((c) => String(c.id) === companyId)) {
+      setCompanyId(companies[0] ? String(companies[0].id) : "");
+    }
+  }, [open, companies, companyId]);
+
+  const submit = async () => {
+    const target = companies.find((c) => String(c.id) === companyId);
+    if (!target || domains.length === 0) return;
+    setBusy(true);
+    try {
+      await api.addCompanyScope(
+        target.id,
+        domains.map((value) => ({ kind: "domain", value })),
+        reason.trim(),
+      );
+      toast.success(t("Assigned {count} domains to {name}", { count: domains.length, name: target.name }));
+      setOpen(false);
+      setReason("");
+      onAssigned();
+    } catch (e) {
+      toast.error(String((e as Error)?.message ?? e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger asChild>
+        <Button variant="outline" size="sm">
+          <BuildingIcon className="size-3.5" /> {t("Assign to company")}
+        </Button>
+      </DialogTrigger>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>{t("Assign to company")}</DialogTitle>
+          <DialogDescription>
+            {t("Assign {count} selected domains to a company", { count: domains.length })}
+          </DialogDescription>
+        </DialogHeader>
+        <FieldGroup>
+          <Field>
+            <FieldLabel htmlFor="assign-company-select">{t("Company")}</FieldLabel>
+            <Select value={companyId} onValueChange={(v) => setCompanyId(v ?? "")}>
+              <SelectTrigger id="assign-company-select">
+                <SelectValue placeholder={t("Select company")} />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  {companies.map((c) => (
+                    <SelectItem key={c.id} value={String(c.id)}>
+                      {c.name}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          </Field>
+          <Field>
+            <FieldLabel htmlFor="assign-company-reason">{t("Attribution basis (optional)")}</FieldLabel>
+            <Input
+              id="assign-company-reason"
+              placeholder={t("e.g. certificate / whois / ASN evidence")}
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+            />
+          </Field>
+        </FieldGroup>
+        <DialogFooter>
+          <Button variant="outline" onClick={() => setOpen(false)} disabled={busy}>
+            {t("Cancel")}
+          </Button>
+          <Button onClick={submit} disabled={busy || !companyId}>
+            {busy ? t("Assigning…") : t("Assign")}
           </Button>
         </DialogFooter>
       </DialogContent>
