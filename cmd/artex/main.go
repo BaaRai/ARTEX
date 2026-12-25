@@ -4,6 +4,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"io"
 	"log"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -305,6 +307,15 @@ func run() int {
 		slog.Info("[telemetry] OpenTelemetry trace export enabled")
 	}
 
+	// Bind before opening the stores. Opening them marks every running retest and
+	// side question as interrupted by a restart, so a second start on a busy port
+	// must fail before it touches the work of the live server.
+	ln, err := net.Listen("tcp", cmp.Or(*addr, ":http")) // the default of ListenAndServe
+	if err != nil {
+		slog.Error("[http] listen failed", "err", err)
+		return 1
+	}
+
 	mgr, err := server.NewManager(*dataDir, *proxy)
 	if err != nil {
 		log.Fatalf("open stores: %v", err)
@@ -350,7 +361,6 @@ func run() int {
 	// It does not limit how long a handler runs, so an event stream stays open.
 	// WriteTimeout is left unset: a write deadline would cut that stream.
 	httpSrv := &http.Server{
-		Addr:              *addr,
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Minute,
@@ -359,7 +369,7 @@ func run() int {
 
 	go func() {
 		slog.Info("ARTEX backend listening", "version", version, "addr", *addr, "data", *dataDir, "workers", mgr.Workers())
-		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("serve: %v", err)
 		}
 	}()
