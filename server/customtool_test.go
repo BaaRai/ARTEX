@@ -365,6 +365,7 @@ func TestScriptToolFailureIsError(t *testing.T) {
 	}{
 		{"success", "print('partial')", 0, []string{"partial"}, false},
 		{"exit", "print('partial'); raise SystemExit(3)", 0, []string{"partial", "[exit: exit status 3]"}, true},
+		{"whitespace", "print('  detail'); raise SystemExit(3)", 0, []string{"  detail", "[exit: exit status 3]"}, true},
 		{"silent exit", "raise SystemExit(3)", 0, []string{"[exit: exit status 3]"}, true},
 		{"timeout", "import time\nprint('partial', flush=True)\ntime.sleep(30)", 1500, []string{"partial", "[terminated on timeout]"}, true},
 		{"long output", "print('x' * 200000); raise SystemExit(3)", 0, []string{"xxx", "[exit: exit status 3]"}, true},

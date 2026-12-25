@@ -661,8 +661,8 @@ func (s *Server) runScriptTool(ctx context.Context, key string, execRaw json.Raw
 	}
 	if err != nil {
 		msg := err.Error()
-		if out := strings.TrimSpace(body); out != "" {
-			msg = actool.Capture(tc, out) + "\n" + msg
+		if strings.TrimSpace(body) != "" {
+			msg = actool.Capture(tc, body) + "\n" + msg
 		}
 		return actool.Errorf(msg), nil
 	}
