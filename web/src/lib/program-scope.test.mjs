@@ -187,13 +187,19 @@ test("a box with no heading is refused instead of shown as an empty scope", () =
 test("the preview applies the server's line and box caps", () => {
   const many = Array.from({ length: MAX_PROGRAM_SCOPE_LINES + 1 }, (_, i) => `h${i}.example.com`).join("\n");
   const over = previewProgramScope({ text: "", in_scope: many, out_scope: "" });
-  assert.equal(over.issues.some((issue) => /more than 500 lines/.test(issue.error)), true);
+  assert.equal(
+    over.issues.some((issue) => /more than 500 lines/.test(issue.error)),
+    true,
+  );
   const huge = previewProgramScope({
     text: "",
     in_scope: "a".repeat(MAX_PROGRAM_SCOPE_TEXT_BYTES + 1),
     out_scope: "",
   });
-  assert.equal(huge.issues.some((issue) => /larger than/.test(issue.error)), true);
+  assert.equal(
+    huge.issues.some((issue) => /larger than/.test(issue.error)),
+    true,
+  );
 });
 
 test("the preview reports the conflicts the server reports", () => {
@@ -202,7 +208,10 @@ test("the preview reports the conflicts the server reports", () => {
     in_scope: "example.com",
     out_scope: "example.com",
   });
-  assert.equal(preview.warnings.some((warning) => /puts example.com in scope and line 1 blocks it/.test(warning.message)), true);
+  assert.equal(
+    preview.warnings.some((warning) => /puts example.com in scope and line 1 blocks it/.test(warning.message)),
+    true,
+  );
 });
 
 test("a wildcard survives a scheme and keeps the host it was written on", () => {
@@ -234,4 +243,21 @@ test("a three-label registrable domain is a root domain, as the server reads it"
   assert.equal(preview.entries[1].kind, "domain_suffix");
   const host = previewProgramScope({ text: "", in_scope: "api.example.co.uk", out_scope: "" });
   assert.equal(host.entries[0].kind, "subdomain");
+});
+
+// The server reports a line that sits above the first heading; the mirror used
+// to drop it, so the demo accepted a paste the real form refuses and scoped the
+// task by less than the operator pasted.
+test("a line above the first heading is reported, not dropped", () => {
+  const preview = previewProgramScope({
+    text: "example.com\nOut of scope\nadmin.example.com",
+    in_scope: "",
+    out_scope: "",
+  });
+  assert.equal(preview.entries.length, 1);
+  assert.equal(preview.entries[0].direction, "out");
+  assert.equal(preview.issues.length, 1);
+  assert.equal(preview.issues[0].line, 1);
+  assert.equal(preview.issues[0].raw, "example.com");
+  assert.match(programScopeIssueText(preview.issues[0]), /above the first heading/);
 });

@@ -193,23 +193,39 @@ export function programScopeHeading(line: string): ProgramScopeDirection | null 
 
 // splitProgramScopeText splits one pasted box on its headings. found is false
 // when the text carries neither, which the form reports instead of guessing
-// which side a line belongs to.
-export function splitProgramScopeText(text: string): { inScope: string; outScope: string; found: boolean } {
+// which side a line belongs to. A line above the first heading belongs to no
+// list; it is returned in unassigned, with its line number, so the preview can
+// report it the way the server does instead of dropping it.
+export function splitProgramScopeText(text: string): {
+  inScope: string;
+  outScope: string;
+  found: boolean;
+  unassigned: { line: number; raw: string }[];
+} {
   const inLines: string[] = [];
   const outLines: string[] = [];
+  const unassigned: { line: number; raw: string }[] = [];
   let current: ProgramScopeDirection | null = null;
   let found = false;
-  for (const line of text.split("\n")) {
+  text.split("\n").forEach((line, index) => {
     const heading = programScopeHeading(line);
     if (heading) {
       current = heading;
       found = true;
-      continue;
+      return;
     }
-    if (current === "in") inLines.push(line);
-    else if (current === "out") outLines.push(line);
-  }
-  return { inScope: inLines.join("\n"), outScope: outLines.join("\n"), found };
+    if (current === "in") {
+      inLines.push(line);
+      return;
+    }
+    if (current === "out") {
+      outLines.push(line);
+      return;
+    }
+    const cleaned = cleanProgramScopeLine(line);
+    if (cleaned !== "") unassigned.push({ line: index + 1, raw: cleaned });
+  });
+  return { inScope: inLines.join("\n"), outScope: outLines.join("\n"), found, unassigned };
 }
 
 // cutProgramScopeNumber drops a leading "1." / "1)" / "1:" list marker. It
@@ -354,11 +370,23 @@ export function previewProgramScope(value: { text: string; in_scope: string; out
   const oneBox = value.text.trim() !== "" && value.in_scope.trim() === "" && value.out_scope.trim() === "";
   const split = oneBox
     ? splitProgramScopeText(value.text)
-    : { inScope: value.in_scope, outScope: value.out_scope, found: true };
+    : { inScope: value.in_scope, outScope: value.out_scope, found: true, unassigned: [] };
   const entries: ProgramScopeEntry[] = [];
   const issues: ProgramScopeIssue[] = [];
   const warnings: ProgramScopeWarning[] = [];
   const seen = new Map<string, number>();
+
+  // The same refusal db/program_scope.go gives a line that sits above the first
+  // heading: it belongs to neither list, and dropping it would scope the task by
+  // less than the operator pasted.
+  for (const line of split.unassigned) {
+    issues.push({
+      line: line.line,
+      raw: line.raw,
+      error:
+        'line is above the first heading, so it belongs to neither list: move it under "In scope" or "Out of scope"',
+    });
+  }
 
   // A whole-list problem has no single line to point at: it carries line 0 and an
   // empty raw, which is what programScopeIssueText already treats as "no line".
