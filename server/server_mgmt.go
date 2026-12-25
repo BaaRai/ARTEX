@@ -1744,7 +1744,8 @@ func skillNameFromFrontmatter(md []byte) (string, error) {
 			return fm.Name, nil // as the loader reads it: validSkillName rejects outer spaces
 		}
 		var typeErr *yaml.TypeError
-		if errors.As(err, &typeErr) {
+		// The loader reads frontmatter only at the very start of the file.
+		if errors.As(err, &typeErr) && bytes.HasPrefix(md, []byte("---")) {
 			return "", err
 		}
 	}
