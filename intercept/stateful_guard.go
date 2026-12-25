@@ -251,9 +251,39 @@ func (g *StatefulTargetGuard) RecordBaseline(taskID, host string) {
 	if g == nil || taskID == "" || strings.TrimSpace(host) == "" {
 		return
 	}
+	key := canonicalGuardKey(taskID, host)
 	g.mu.Lock()
-	g.baselines[canonicalGuardKey(taskID, host)] = true
+	if _, ok := g.baselines[key]; !ok {
+		g.makeRoomLocked()
+	}
+	g.baselines[key] = true
 	g.mu.Unlock()
+}
+
+// maxBaselines is the most baselines the guard keeps. One guard serves every
+// task of the process (Engine.statefulGuardForTask), and no task removes the
+// baselines it recorded, so without a bound every host every task ever read
+// stays in the map for the life of the process.
+const maxBaselines = 1 << 16
+
+// makeRoomLocked keeps the baseline map under maxBaselines by dropping the
+// entries the map hands back, a slice at a time so that filling the map does
+// not walk it on every record. Dropping a baseline is safe in the direction
+// that matters: the pre-mutation gate then refuses a mutation on that host
+// until a read-only call records a baseline again, so a call can be refused
+// that would have passed, never the other way round. g.mu is held.
+func (g *StatefulTargetGuard) makeRoomLocked() {
+	if len(g.baselines) < maxBaselines {
+		return
+	}
+	drop := len(g.baselines) - maxBaselines + maxBaselines/8
+	for key := range g.baselines {
+		if drop <= 0 {
+			return
+		}
+		delete(g.baselines, key)
+		drop--
+	}
 }
 
 // HasBaseline reports whether a read-only baseline has been recorded for host
