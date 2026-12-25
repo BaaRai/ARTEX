@@ -1,6 +1,8 @@
 import {
   cleanProgramScopeLine,
   EMPTY_PROGRAM_SCOPE_PREVIEW,
+  MAX_PROGRAM_SCOPE_LINES,
+  MAX_PROGRAM_SCOPE_TEXT_BYTES,
   normalizeProgramScopePreview,
   PROGRAM_SCOPE_PATHS,
   previewProgramScope,
@@ -172,4 +174,64 @@ test("the demo preview reports which section a bad line came from", () => {
   assert.equal(preview.issues.length, 1);
   // Numbering restarts in each box, which is why the section has to be named.
   assert.equal(programScopeIssueText(preview.issues[0]).startsWith("Out of scope line 1: "), true);
+});
+
+// The findings from review: the demo preview must answer what the server answers.
+test("a box with no heading is refused instead of shown as an empty scope", () => {
+  const preview = previewProgramScope({ text: "example.com", in_scope: "", out_scope: "" });
+  assert.equal(preview.entries.length, 0);
+  assert.equal(preview.issues.length, 1);
+  assert.match(preview.issues[0].error, /heading/);
+});
+
+test("the preview applies the server's line and box caps", () => {
+  const many = Array.from({ length: MAX_PROGRAM_SCOPE_LINES + 1 }, (_, i) => `h${i}.example.com`).join("\n");
+  const over = previewProgramScope({ text: "", in_scope: many, out_scope: "" });
+  assert.equal(over.issues.some((issue) => /more than 500 lines/.test(issue.error)), true);
+  const huge = previewProgramScope({
+    text: "",
+    in_scope: "a".repeat(MAX_PROGRAM_SCOPE_TEXT_BYTES + 1),
+    out_scope: "",
+  });
+  assert.equal(huge.issues.some((issue) => /larger than/.test(issue.error)), true);
+});
+
+test("the preview reports the conflicts the server reports", () => {
+  const preview = previewProgramScope({
+    text: "",
+    in_scope: "example.com",
+    out_scope: "example.com",
+  });
+  assert.equal(preview.warnings.some((warning) => /puts example.com in scope and line 1 blocks it/.test(warning.message)), true);
+});
+
+test("a wildcard survives a scheme and keeps the host it was written on", () => {
+  const preview = previewProgramScope({
+    text: "",
+    in_scope: "https://*.example.com/path",
+    out_scope: "*.api.example.com",
+  });
+  const inEntry = preview.entries.find((entry) => entry.direction === "in");
+  assert.equal(inEntry.kind, "root_domain");
+  assert.equal(inEntry.value, "example.com");
+  const outEntry = preview.entries.find((entry) => entry.direction === "out");
+  assert.equal(outEntry.kind, "domain_suffix");
+  assert.equal(outEntry.value, "api.example.com");
+});
+
+test("the preview refuses the addresses the server refuses and takes IPv6", () => {
+  const bad = previewProgramScope({ text: "", in_scope: "999.999.999.999\n192.0.2.0/99\n10.0.0.0/8", out_scope: "" });
+  assert.equal(bad.issues.length, 3);
+  const good = previewProgramScope({ text: "", in_scope: "2001:db8::1", out_scope: "" });
+  assert.equal(good.issues.length, 0);
+  assert.equal(good.entries[0].kind, "ip");
+  assert.equal(good.entries[0].value, "2001:db8::1/128");
+});
+
+test("a three-label registrable domain is a root domain, as the server reads it", () => {
+  const preview = previewProgramScope({ text: "", in_scope: "example.co.uk", out_scope: "example.co.uk" });
+  assert.equal(preview.entries[0].kind, "root_domain");
+  assert.equal(preview.entries[1].kind, "domain_suffix");
+  const host = previewProgramScope({ text: "", in_scope: "api.example.co.uk", out_scope: "" });
+  assert.equal(host.entries[0].kind, "subdomain");
 });

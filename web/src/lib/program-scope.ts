@@ -445,33 +445,23 @@ function programScopeConflicts(entries: ProgramScopeEntry[]): ProgramScopeWarnin
   const warnings: ProgramScopeWarning[] = [];
   const inScope = entries.filter((entry) => entry.direction === "in");
   const outScope = entries.filter((entry) => entry.direction === "out");
-  const isDomain = (kind: string) => kind === "root_domain" || kind === "subdomain";
-  const isAddress = (kind: string) => kind === "ip" || kind === "cidr";
+  const scopeDomain = (kind: string) => kind === "root_domain" || kind === "subdomain";
+  const blockDomain = (kind: string) => kind === "domain_suffix" || kind === "exact_domain";
+  const scopeAddress = (kind: string) => kind === "ip" || kind === "cidr";
+  const blockAddress = (kind: string) => kind === "cidr" || kind === "exact_ip";
+  const conflict = (inside: ProgramScopeEntry, out: ProgramScopeEntry) =>
+    `line ${inside.line} puts ${inside.value} in scope and line ${out.line} blocks it`;
   for (const out of outScope) {
     for (const inside of inScope) {
-      if (isDomain(out.kind) && isDomain(inside.kind)) {
+      if (blockDomain(out.kind) && scopeDomain(inside.kind)) {
         const covered =
           inside.value === out.value || (out.kind === "domain_suffix" && inside.value.endsWith(`.${out.value}`));
-        if (covered) {
-          warnings.push({
-            section: "out",
-            line: out.line,
-            raw: out.raw,
-            message: `line ${inside.line} puts ${inside.value} in scope and line ${out.line} blocks it`,
-          });
-        }
+        if (covered) warnings.push({ section: "out", line: out.line, raw: out.raw, message: conflict(inside, out) });
         continue;
       }
-      if (!isAddress(out.kind) || !isAddress(inside.kind)) continue;
-      const blocked = out.value.replace(/\/(32|128)$/, "");
-      const candidate = inside.value.replace(/\/(32|128)$/, "");
-      if (blocked === candidate || candidate.startsWith(`${blocked}.`)) {
-        warnings.push({
-          section: "out",
-          line: out.line,
-          raw: out.raw,
-          message: `line ${inside.line} puts ${inside.value} in scope and line ${out.line} blocks it`,
-        });
+      if (!blockAddress(out.kind) || !scopeAddress(inside.kind)) continue;
+      if (networkCovers(out.value, inside.value)) {
+        warnings.push({ section: "out", line: out.line, raw: out.raw, message: conflict(inside, out) });
       }
     }
   }
@@ -490,6 +480,21 @@ function programScopeConflicts(entries: ProgramScopeEntry[]): ProgramScopeWarnin
     }
   }
   return warnings;
+}
+
+// networkCovers reports whether a block rule covers a scope entry. IPv4 is
+// compared as a number; IPv6 is compared on its masked prefix, so a bare address
+// inside a range is still caught. It mirrors db/program_scope.go:programScopeConflict.
+function networkCovers(blockValue: string, scopeValue: string): boolean {
+  const [blockAddressPart, blockBits] = blockValue.split("/");
+  const [scopeAddressPart] = scopeValue.split("/");
+  if (ipVersion(blockAddressPart) === 4 && ipVersion(scopeAddressPart) === 4) {
+    const toInt = (value: string) => value.split(".").reduce((total, octet) => (total << 8) + Number(octet), 0) >>> 0;
+    const bits = blockBits === undefined ? 32 : Number(blockBits);
+    const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
+    return (toInt(scopeAddressPart) & mask) === (toInt(blockAddressPart) & mask);
+  }
+  return blockAddressPart === scopeAddressPart;
 }
 
 type MappedLine = { kind: string; value: string; note?: string } | { error: string };
@@ -527,6 +532,12 @@ function ipVersion(value: string): 4 | 6 | null {
   }
 }
 
+// looksLikeAddress reports a line written as an address that is not one, such as
+// 999.999.999.999. Reading it as a domain would put it in scope.
+function looksLikeAddress(value: string): boolean {
+  return /^[0-9.]+$/.test(value) && value.includes(".");
+}
+
 // parseScopeNetwork mirrors db/company_scope.go: the address has to be a real one
 // and the prefix may not be broader than the server allows (/16 for IPv4, /32 for
 // IPv6).
@@ -537,11 +548,14 @@ function parseScopeNetwork(value: string): { error: string } | { kind: "ip" | "c
     const prefix = Number(value.slice(slash + 1));
     const version = ipVersion(address);
     if (version === null) return null;
-    if (version === 4 && (prefix < 16 || prefix > 32)) {
+    if (version === 4 && prefix < 16) {
       return { error: `network too broad (IPv4 requires >= /16): ${value}` };
     }
-    if (version === 6 && (prefix < 32 || prefix > 128)) {
+    if (version === 6 && prefix < 32) {
       return { error: `network too broad (IPv6 requires >= /32): ${value}` };
+    }
+    if ((version === 4 && prefix > 32) || (version === 6 && prefix > 128)) {
+      return { error: `not a valid CIDR network: ${value}` };
     }
     return { kind: "cidr", value };
   }
@@ -556,6 +570,9 @@ function mapInScopeLine(line: string): MappedLine {
   if (network) {
     if ("error" in network) return network;
     return { kind: network.kind, value: network.value };
+  }
+  if (looksLikeAddress(line)) {
+    return { error: `not recognizable as a valid domain/IP/CIDR: ${line}` };
   }
   const host = hostOf(line);
   if (!host) return { error: `not recognizable as a valid domain/IP/CIDR: ${line}` };
