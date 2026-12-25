@@ -1189,35 +1189,10 @@ func (s *Server) healListTaskCredentialsSchema() {
 	}
 }
 
-// healToolSchemaRequired strips a malformed "required" from every published tool
-// schema. A strict function-call validator rejects a schema whose "required" is
-// not an array of non-empty strings, and it rejects the whole request, so one
-// bad row stops every planner and worker call that carries it. The heal above
-// covers the one key and the one value it was written for; this one covers the
-// general case and leaves the rest of each schema intact. A healed row no
-// longer matches, so this needs no settings flag and is a no-op afterwards.
+// One malformed tool can invalidate a whole model request. Repair old rows
+// with the same required-name rule used for new writes.
 func (s *Server) healToolSchemaRequired() {
-	if _, err := s.m.pg.Exec(`UPDATE tools SET schema = schema - 'required', updated_at=now()
-		WHERE schema ? 'required' AND jsonb_typeof(schema->'required') <> 'array'`); err != nil {
-		log.Printf("[tools] heal tool schema required failed: %v", err)
-	}
-	// An array whose elements are mostly sound keeps the sound ones: only the
-	// malformed entries are dropped, and the key goes with them when nothing
-	// valid is left. Dropping the whole key would discard requirements the
-	// tool really has.
-	if _, err := s.m.pg.Exec(`UPDATE tools
-		   SET schema = CASE
-		         WHEN (SELECT count(*) FROM jsonb_array_elements(schema->'required') e
-		                WHERE jsonb_typeof(e) = 'string' AND btrim(e #>> '{}') <> '') = 0
-		           THEN schema - 'required'
-		           ELSE jsonb_set(schema, '{required}',
-		                 (SELECT jsonb_agg(e) FROM jsonb_array_elements(schema->'required') e
-		                  WHERE jsonb_typeof(e) = 'string' AND btrim(e #>> '{}') <> ''))
-		       END,
-		       updated_at = now()
-		 WHERE schema ? 'required' AND jsonb_typeof(schema->'required') = 'array'
-		   AND EXISTS (SELECT 1 FROM jsonb_array_elements(schema->'required') e
-		               WHERE jsonb_typeof(e) <> 'string' OR btrim(e #>> '{}') = '')`); err != nil {
+	if err := s.m.pg.HealToolSchemaRequired(); err != nil {
 		log.Printf("[tools] heal tool schema required failed: %v", err)
 	}
 }
