@@ -626,7 +626,7 @@ func plannerSituationalWithMode(evs []TriggerEvent, look triggerLookup, data map
 // plannerDefaultTools is defaultTools with the confined Grep description
 // exposed to the planner, without the tools its role never allows. The planner's
 // file tools are rooted in the task's main directory, not the task root or worker
-// intent directories.
+// intent directories. Read, LS and Grep also open the task's spill directory.
 func plannerDefaultTools(base string) []actool.CoreTool {
 	tools := slices.DeleteFunc(defaultTools(base), func(tool actool.CoreTool) bool { return plannerNeverUses(tool.Name()) })
 	for _, tool := range tools {
@@ -660,7 +660,7 @@ func plannerSearchNotice(body string, tools []actool.CoreTool) string {
 	}
 	return missingSearchHints(body,
 		searchHint{scope, scope + "."},
-		searchHint{text: `Use relative paths or "." here. The task root, worker intent directories and spill files stored outside this directory are out of scope.`},
+		searchHint{text: `Use relative paths or "." here. ` + spillReadHint + ` The task root, worker intent directories and spill files of other tasks are out of scope.`},
 		searchHint{text: shell}, searchHint{text: history})
 }
 
@@ -870,6 +870,8 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	situational += tsx.coverageLedgerBlock(tc.Final || budgetRound.WrapUp, env)
 	// Hosts the sandbox egress proxy refused, and which the operator approved since.
 	situational += p.egressDenialsBlock(taskID, env)
+	// Here and not in the overview, so that the compact view and ctf mode keep it.
+	situational += deadEndsBlock(ts, env)
 	// Deterministic passive vulnerability leads from recorded traffic on declared scope hosts.
 	var passiveAll []PassiveSignalSummary
 	if p.passiveSignals != nil && taskID > 0 {
