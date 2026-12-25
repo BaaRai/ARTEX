@@ -1834,6 +1834,7 @@ func findExecMatches(w *argvWalk, args []callWord, depth int) bool {
 // "flock [opts] <file> -c <cmd-string>" / "flock [opts] -c <cmd-string> <file>".
 func flockMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
 	spec := wrapperSpecs["flock"]
+	hasFD := false
 	i := 0
 	for i < len(args) {
 		if !args[i].Literal {
@@ -1860,6 +1861,9 @@ func flockMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
 					continue
 				}
 				if spec.longArg[flagName] {
+					if flagName == "fd" {
+						hasFD = true
+					}
 					i++
 					continue
 				}
@@ -1881,6 +1885,9 @@ func flockMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
 				continue
 			}
 			if spec.longArg[name] {
+				if name == "fd" {
+					hasFD = true
+				}
 				if i+1 >= len(args) {
 					return false
 				}
@@ -1934,11 +1941,13 @@ func flockMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
 		}
 	}
 
-	// Skip positional <lockfile>.
-	if i >= len(args) {
-		return false
+	// Skip positional <lockfile> unless --fd was already supplied.
+	if !hasFD {
+		if i >= len(args) {
+			return false
+		}
+		i++
 	}
-	i++
 	if i >= len(args) {
 		return false
 	}
