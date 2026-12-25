@@ -722,6 +722,10 @@ type LLMProfileDTO struct {
 	PriceOutputPerM     float64 `json:"price_output_per_m"`
 	PriceCacheReadPerM  float64 `json:"price_cache_read_per_m"`
 	PriceCacheWritePerM float64 `json:"price_cache_write_per_m"`
+	// Which Sign-in-with-ChatGPT connection this profile uses (format
+	// chatgpt-subscription only); the list view needs it to show each
+	// card's own connect status instead of always falling back to "default".
+	ChatGPTConnectionID string `json:"chatgpt_connection_id,omitempty"`
 }
 
 func llmProfileDTO(p *db.LLMProfile) LLMProfileDTO {
@@ -757,6 +761,8 @@ func llmProfileDTO(p *db.LLMProfile) LLMProfileDTO {
 		PriceOutputPerM:     p.PriceOutputPerM,
 		PriceCacheReadPerM:  p.PriceCacheReadPerM,
 		PriceCacheWritePerM: p.PriceCacheWritePerM,
+
+		ChatGPTConnectionID: p.ChatGPTConnectionID,
 	}
 }
 
