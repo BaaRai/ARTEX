@@ -648,6 +648,15 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	const openIntentsCap = 30
 	fr, frErr := t.ts.Frontier(openIntentsCap) // priority DESC, id ASC: top N by priority; real total is in frontier_open
 	out["open_intents"] = compactIntents(fr, parentsOf, yieldsOf)
+	// Goal-mode advisory re-rank: let the coverage frontier inform which open
+	// intent the planner picks next, without converting goal mode into coverage
+	// mode. No-op in coverage mode, when coverage is off, and for an empty/flat
+	// frontier (see rankOpenIntentsByFrontier).
+	if planning {
+		if oi, ok := out["open_intents"].([]map[string]any); ok {
+			out["open_intents"] = t.rankOpenIntentsByFrontier(oi)
+		}
+	}
 	all, allErr := t.ts.ListByKind(db.KindIntent, 300)
 	var runningFallback, recentDone []*db.Node
 	for _, n := range all {
