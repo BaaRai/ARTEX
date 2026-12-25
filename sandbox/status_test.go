@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -233,6 +234,16 @@ func TestKubeTaskStatusFailureAndPartialList(t *testing.T) {
 	if !strings.Contains(query, "limit=1000") || !strings.Contains(query, "labelSelector=artex.managed_by%3Dartex-runner") {
 		t.Errorf("pod list query = %q", query)
 	}
+
+	// An answer above the byte limit is refused, not read to its end.
+	huge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(bytes.Repeat([]byte(" "), maxStatusListBytes))
+		_, _ = w.Write([]byte(`{"items":[]}`))
+	}))
+	defer huge.Close()
+	if _, err := newTestKubeBackend(t, f, huge).taskStatus(t.Context()); err == nil {
+		t.Error("a pod list above maxStatusListBytes was accepted")
+	}
 }
 
 // statusDocker is an Engine API with fixed containers. It refuses every call
@@ -360,11 +371,14 @@ func TestDockerTaskStatusHangingInspect(t *testing.T) {
 		t.Errorf("task 8 = %+v, want it listed without a known scope", ts)
 	}
 
-	for i := range 60 {
+	// A new engine: handlers of the first one can still be reading its maps.
+	f = &statusDocker{t: t, hang: map[string]bool{}}
+	for i := range 62 {
 		id := fmt.Sprint(100 + i)
 		f.add("p"+id, id, ComponentProxy, "running")
 		f.hang["p"+id] = true
 	}
+	b, _ = newCaptureBackend(t, f, "")
 	logs.Reset()
 	start = time.Now()
 	res, err = b.taskStatus(t.Context())

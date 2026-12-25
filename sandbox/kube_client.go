@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -115,6 +116,12 @@ func isKubeStatus(err error, code int) bool {
 }
 
 func (c *kubeClient) do(ctx context.Context, method, apiPath string, body, out any) error {
+	return c.doLimited(ctx, method, apiPath, body, out, math.MaxInt64)
+}
+
+// doLimited is do reading at most maxBytes of the answer into out. A longer
+// answer is an error.
+func (c *kubeClient) doLimited(ctx context.Context, method, apiPath string, body, out any, maxBytes int64) error {
 	var r io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
@@ -154,7 +161,7 @@ func (c *kubeClient) do(ctx context.Context, method, apiPath string, body, out a
 		return ae
 	}
 	if out != nil {
-		return json.NewDecoder(resp.Body).Decode(out)
+		return json.NewDecoder(io.LimitReader(resp.Body, maxBytes)).Decode(out)
 	}
 	_, _ = io.Copy(io.Discard, resp.Body)
 	return nil

@@ -366,7 +366,7 @@ func (b *KubernetesBackend) taskStatus(ctx context.Context) (TasksResponse, erro
 		Items []kubeStatusPod `json:"items"`
 	}
 	query := fmt.Sprintf("?limit=%d&labelSelector=%s", maxStatusObjects, url.QueryEscape(LabelManagedBy+"="+ManagedByRunner))
-	if err := b.do(ctx, http.MethodGet, b.nsPath("pods")+query, nil, &list); err != nil {
+	if err := b.doLimited(ctx, http.MethodGet, b.nsPath("pods")+query, nil, &list, maxStatusListBytes); err != nil {
 		return TasksResponse{}, err
 	}
 	for i := range list.Items {
