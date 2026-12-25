@@ -121,8 +121,10 @@ func mutatingThroughExecWrapper(cmd string) bool {
 				return true
 			}
 		case "parallel":
-			if child := parallelChild(rest); child != nil && childMutatesHTTP(child) {
-				return true
+			for _, child := range parallelChildren(rest) {
+				if childMutatesHTTP(child) {
+					return true
+				}
 			}
 		}
 	}
@@ -171,24 +173,28 @@ func findExecChild(rest []callWord) []callWord {
 	return nil
 }
 
-// parallelChild returns the words GNU parallel runs: its own options come first,
-// and the inputs follow the ':::' separator.
-func parallelChild(rest []callWord) []callWord {
+// parallelChildren returns the words GNU parallel runs: its own options come
+// first, and the inputs follow the ':::' separator. When only the running shell
+// knows whether a word is an option's number or already the command, as in
+// `-l $N curl`, both readings are returned.
+func parallelChildren(rest []callWord) [][]callWord {
+	var children [][]callWord
 	pending := parallelNoOperand
 	for i := 0; i < len(rest); {
 		word, expands, next := shellWordAt(rest, i)
 		option := strings.HasPrefix(word, "-") && word != "-"
 		switch {
+		case pending == parallelOptionalNumber && expands && !option:
+			children = append(children, childBeforeInputs(rest, i))
+			pending = parallelNoOperand
 		case pending == parallelRequiredOperand,
 			pending == parallelOptionalString && !option,
-			// An expansion counts as the number: if it were the command
-			// instead, the guard could not name it anyway.
-			pending == parallelOptionalNumber && (expands || isParallelNumber(word)):
+			pending == parallelOptionalNumber && isParallelNumber(word):
 			// Taken before anything else: in `--tagstring -P curl` the -P is the
 			// tag, and even ::: can be an operand.
 			pending = parallelNoOperand
 		case word == ":::":
-			return nil
+			return children
 		case word == "--":
 			// End of options: the next word is the command.
 			pending = parallelNoOperand
@@ -198,19 +204,28 @@ func parallelChild(rest []callWord) []callWord {
 			// `parallel -k curl -d …` keeps curl as the command.
 			pending = parallelNextOperand(word)
 		default:
-			end := i
-			for end < len(rest) && rest[end].Value != ":::" {
-				end++
-			}
-			return rest[i:end]
+			return append(children, childBeforeInputs(rest, i))
 		}
 		i = next
 	}
-	return nil
+	return children
+}
+
+// childBeforeInputs returns the words from start up to the ':::' separator,
+// which can be quoted too.
+func childBeforeInputs(rest []callWord, start int) []callWord {
+	for i := start; i < len(rest); {
+		word, _, next := shellWordAt(rest, i)
+		if word == ":::" {
+			return rest[start:i]
+		}
+		i = next
+	}
+	return rest[start:]
 }
 
 // shellWordAt returns the shell word that starts at words[i], without its quotes
-// and escapes, whether it starts with an expansion, and the index after it.
+// and escapes, whether it holds an expansion, and the index after it.
 // wrapperWords splits on every space, so a quoted or escaped space spreads one
 // shell word over several of its words.
 func shellWordAt(words []callWord, i int) (word string, expands bool, next int) {
@@ -224,8 +239,18 @@ func shellWordAt(words []callWord, i int) (word string, expands bool, next int) 
 			c := v[k]
 			switch {
 			case escaped:
-				sb.WriteByte(c)
 				escaped = false
+				if ansi {
+					decoded, size := ansiCEscape(v[k:])
+					sb.WriteString(decoded)
+					k += size - 1
+					continue
+				}
+				if quote == '"' && !strings.ContainsRune("$`\"\\", rune(c)) {
+					// Inside double quotes the backslash stays before the rest.
+					sb.WriteByte('\\')
+				}
+				sb.WriteByte(c)
 			case c == '\\' && (quote != '\'' || ansi):
 				escaped = true
 			case quote != 0 && c == quote:
@@ -237,7 +262,7 @@ func shellWordAt(words []callWord, i int) (word string, expands bool, next int) 
 				k++
 				quote, ansi = v[k], v[k] == '\''
 			default:
-				if c == '$' && quote != '\'' && sb.Len() == 0 {
+				if (c == '$' || c == '`') && quote != '\'' {
 					expands = true
 				}
 				sb.WriteByte(c)
@@ -246,9 +271,68 @@ func shellWordAt(words []callWord, i int) (word string, expands bool, next int) 
 		if quote == 0 && !escaped {
 			return sb.String(), expands, i + 1
 		}
+		if escaped && quote != 0 {
+			sb.WriteByte('\\')
+		}
 		sb.WriteByte(' ')
 	}
 	return sb.String(), expands, i
+}
+
+// ansiCEscape decodes the $'…' escape in s, which starts after the backslash,
+// and returns its text and how many bytes of s it takes.
+func ansiCEscape(s string) (string, int) {
+	number := func(start, digits, base int) (uint64, int) {
+		end := start
+		for end < len(s) && end < start+digits {
+			if _, err := strconv.ParseUint(s[end:end+1], base, 8); err != nil {
+				break
+			}
+			end++
+		}
+		n, _ := strconv.ParseUint(s[start:end], base, 64)
+		return n, end
+	}
+	switch c := s[0]; c {
+	case 'a':
+		return "\a", 1
+	case 'b':
+		return "\b", 1
+	case 'e', 'E':
+		return "\x1b", 1
+	case 'f':
+		return "\f", 1
+	case 'n':
+		return "\n", 1
+	case 'r':
+		return "\r", 1
+	case 't':
+		return "\t", 1
+	case 'v':
+		return "\v", 1
+	case '0', '1', '2', '3', '4', '5', '6', '7':
+		n, end := number(0, 3, 8)
+		return string([]byte{byte(n)}), end
+	case 'x':
+		if n, end := number(1, 2, 16); end > 1 {
+			return string([]byte{byte(n)}), end
+		}
+	case 'u':
+		if n, end := number(1, 4, 16); end > 1 {
+			return string(rune(n)), end
+		}
+	case 'U':
+		if n, end := number(1, 8, 16); end > 1 {
+			return string(rune(n)), end
+		}
+	case 'c':
+		if len(s) > 1 {
+			return string([]byte{s[1] & 0x1f}), 2
+		}
+	case '\\', '\'', '"', '?':
+		return s[:1], 1
+	}
+	return "\\" + s[:1], 1
 }
 
 // substPlaceholder stands for a command or process substitution in the text the
