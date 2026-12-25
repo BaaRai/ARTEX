@@ -451,6 +451,18 @@ This behavior is surfaced explicitly rather than failing silently:
 
 `GET /api/tasks/{id}/egress` (operator auth) returns what the per-task proxy was started with and what it decided lately, so an operator can tell a blocked host from a host nothing approved: the sandbox mode, the allowlist as it was handed to `artex-egress-<id>` (`domains` and `cidrs`, derived exactly as the proxy derives them — operator-approved task scope, frozen company grants and operator task allow rules), the count of task allow rules that also grant egress, whether `/app/data/egress-audit/<id>/egress.jsonl` exists (`audit_written`, with `audit_size` and `audit_mtime`), and the most recent decision lines from it (`entries`: task, time, host, port, resolved address, protocol, decision, bytes), with `entries_truncated` when older lines were cut. Degraded reads stay `200`: an audit file that does not exist yet returns `audit_written=false` with no entries, and an unavailable PostgreSQL scope read returns a non-empty `scope_error` instead of failing the request. The task Overview tab renders this in its `Task egress` card.
 
+### Reading the Sandbox Status
+
+`GET /api/sandbox/overview` (any signed-in user) returns what the runner runs now, for the Docker and the Kubernetes backend. It only reads, and it takes no lock that a command needs.
+
+- `runner`: whether the runner answered (`reachable`), whether it reaches its backend (`backend_ok`), and its `version`.
+- `tasks`: at most 100, those that run something first, then the newest. Each has its `health` (`healthy`, `starting`, `degraded`, `stopped` or `unknown`), the `state`, `ready` and `created_at` of its `worker` and `proxy`, the number of its other containers or pods (`extra`, MCP servers), its `scope` and the last 20 decisions of its egress audit log (`egress`, from at most the last 32 KiB). `tasks_total` and `tasks_truncated` say when some are left out.
+- `scope` is the allowlist the task's proxy was created with, at most 50 domains and 50 CIDRs, and the number of block rules. With `known: false` there was no proxy to read it from. After a restart of the Docker runner a task shows `degraded` without a proxy until its next command, which starts a new one.
+
+The answer is `200` also when the runner does not answer as expected. `tasks_error` then says why the list is empty: `unreachable`, `timeout`, `unauthorized`, `backend_unavailable`, `unsupported` (a runner older than this route) or `not_configured`. The panel log has the details. The answer holds no environment, token, certificate or block rule.
+
+The panel reads this from the runner's `GET /v1/tasks`, which needs the runner token like its other routes and answers `409` when it cannot list its containers or pods. On Kubernetes it is one `list` of the runner's pods, which the chart's Role already allows.
+
 ### Upgrade Notes (Migration `0023`)
 
 - Migration `0023_task_scope_operator_approval.sql` adds `task_scope.approved_by_operator BOOLEAN NOT NULL DEFAULT FALSE` and backfills `approved_by_operator = TRUE` for all existing `source = 'manual'` rows so upgraded operator-scoped tasks retain sandbox egress immediately.
