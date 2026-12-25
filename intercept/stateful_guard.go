@@ -267,12 +267,6 @@ func (g *StatefulTargetGuard) RecordBaseline(taskID, host string) {
 // the hosts of tasks that are still running.
 const maxBaselines = 1 << 16
 
-// makeRoomLocked keeps the baseline map under maxBaselines by dropping the
-// entries the map hands back, a slice at a time so that filling the map does
-// not walk it on every record. Dropping a baseline is safe in the direction
-// that matters: the pre-mutation gate then refuses a mutation on that host
-// until a read-only call records a baseline again, so a call can be refused
-// that would have passed, never the other way round. g.mu is held.
 // ForgetTask drops every baseline and lease recorded for taskID. A finished task
 // needs neither: its baselines exist so its own mutations pass the pre-mutation
 // gate, and nothing in the guard reads them after the task ends. Removing them
@@ -298,6 +292,12 @@ func (g *StatefulTargetGuard) ForgetTask(taskID string) {
 	}
 }
 
+// makeRoomLocked keeps the baseline map under maxBaselines by dropping the
+// entries the map hands back, a slice at a time so that filling the map does
+// not walk it on every record. Dropping a baseline is safe in the direction
+// that matters: the pre-mutation gate then refuses a mutation on that host
+// until a read-only call records a baseline again, so a call can be refused
+// that would have passed, never the other way round. g.mu is held.
 func (g *StatefulTargetGuard) makeRoomLocked() {
 	if len(g.baselines) < maxBaselines {
 		return
