@@ -242,62 +242,71 @@ func TestDreamerDisablesThinkingForOpenAIReasoningProfile(t *testing.T) {
 }
 
 func TestDreamerStrictGatewayRejectsThinkingField(t *testing.T) {
-	s, task, profile := dreamerFixture(t)
-	id := mustTaskID(t, task.ID)
-	var rejected, accepted atomic.Int32
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Error(err)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		if _, hasThinking := body["thinking"]; hasThinking {
-			rejected.Add(1)
-			w.WriteHeader(http.StatusBadRequest)
-			fmt.Fprint(w, `{"error":{"message":"unknown field: thinking"}}`)
-			return
-		}
-		accepted.Add(1)
-		if body["max_tokens"] != float64(4096) || body["reasoning_effort"] != "high" {
-			t.Errorf("fallback request did not preserve the profile: %v", body)
-		}
-		fmt.Fprint(w, `{"id":"fixture","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"{\"proposals\":[]}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":11,"completion_tokens":13}}`)
-	}))
-	defer upstream.Close()
-	t.Setenv("OPENAI_BASE_URL", "")
-	t.Setenv(LLMPrivateEndpointsEnv, upstream.Listener.Addr().String())
-	profile.Format = "openai"
-	profile.BaseURL = upstream.URL + "/v1"
-	profile.Model = "fixture-model"
-	profile.Streaming = false
-	profile.MaxTokens = 0
-	profile.ThinkingType = ""
-	profile.ReasoningEffort = "high"
-	if _, err := s.m.pg.SaveProfile(profile); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := task.Store.AppendActivity(db.Activity{Kind: "tool_result", Summary: "3 records omitted"}); err != nil {
-		t.Fatal(err)
-	}
-	ctx := context.Background()
-	if err := s.m.pg.SetDreamerEnabled(ctx, id, true); err != nil {
-		t.Fatal(err)
-	}
-	claim, err := s.m.pg.ClaimDreamerPass(ctx, id)
-	if err != nil || claim == nil {
-		t.Fatal(claim, err)
-	}
-	s.runDreamerPass(ctx, task, *claim, nil)
-	if rejected.Load() != 1 || accepted.Load() != 1 {
-		t.Fatalf("strict gateway requests: rejected=%d accepted=%d", rejected.Load(), accepted.Load())
-	}
-	batches, _, err := s.m.pg.DreamerBatches(ctx, id, 0, 10)
-	if err != nil || len(batches) != 1 {
-		t.Fatalf("strict gateway did not publish a result: %v %v", batches, err)
-	}
-	state, err := s.m.pg.DreamerSettings(ctx, id)
-	if err != nil || state.InputTokens != 11 || state.OutputTokens != 13 || state.LastError != "" {
-		t.Fatalf("strict gateway usage/accounting mismatch: %+v %v", state, err)
+	for _, rejection := range []string{
+		"unknown field: thinking",
+		"unknown field: \"thinking\"",
+		"parameter 'thinking' is not allowed",
+		"thinking is not permitted",
+	} {
+		t.Run(rejection, func(t *testing.T) {
+			s, task, profile := dreamerFixture(t)
+			id := mustTaskID(t, task.ID)
+			var rejected, accepted atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if _, hasThinking := body["thinking"]; hasThinking {
+					rejected.Add(1)
+					w.WriteHeader(http.StatusBadRequest)
+					fmt.Fprintf(w, `{"error":{"message":%q}}`, rejection)
+					return
+				}
+				accepted.Add(1)
+				if body["max_tokens"] != float64(4096) || body["reasoning_effort"] != "high" {
+					t.Errorf("fallback request did not preserve the profile: %v", body)
+				}
+				fmt.Fprint(w, `{"id":"fixture","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"{\"proposals\":[]}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":11,"completion_tokens":13}}`)
+			}))
+			defer upstream.Close()
+			t.Setenv("OPENAI_BASE_URL", "")
+			t.Setenv(LLMPrivateEndpointsEnv, upstream.Listener.Addr().String())
+			profile.Format = "openai"
+			profile.BaseURL = upstream.URL + "/v1"
+			profile.Model = "fixture-model"
+			profile.Streaming = false
+			profile.MaxTokens = 0
+			profile.ThinkingType = ""
+			profile.ReasoningEffort = "high"
+			if _, err := s.m.pg.SaveProfile(profile); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := task.Store.AppendActivity(db.Activity{Kind: "tool_result", Summary: "3 records omitted"}); err != nil {
+				t.Fatal(err)
+			}
+			ctx := context.Background()
+			if err := s.m.pg.SetDreamerEnabled(ctx, id, true); err != nil {
+				t.Fatal(err)
+			}
+			claim, err := s.m.pg.ClaimDreamerPass(ctx, id)
+			if err != nil || claim == nil {
+				t.Fatal(claim, err)
+			}
+			s.runDreamerPass(ctx, task, *claim, nil)
+			if rejected.Load() != 1 || accepted.Load() != 1 {
+				t.Fatalf("strict gateway requests: rejected=%d accepted=%d", rejected.Load(), accepted.Load())
+			}
+			batches, _, err := s.m.pg.DreamerBatches(ctx, id, 0, 10)
+			if err != nil || len(batches) != 1 {
+				t.Fatalf("strict gateway did not publish a result: %v %v", batches, err)
+			}
+			state, err := s.m.pg.DreamerSettings(ctx, id)
+			if err != nil || state.InputTokens != 11 || state.OutputTokens != 13 || state.LastError != "" {
+				t.Fatalf("strict gateway usage/accounting mismatch: %+v %v", state, err)
+			}
+		})
 	}
 }
 
@@ -503,6 +512,18 @@ func TestDreamerRepairProviderThinkingErrorDoesNotFallback(t *testing.T) {
 	}
 }
 
+func TestDreamerClaimUsageCombinesFallbackAttempts(t *testing.T) {
+	claim := db.DreamerClaim{}
+	setDreamerClaimUsage(&claim, llm.Usage{InputTokens: 11, OutputTokens: 13}, llm.Usage{InputTokens: 17, OutputTokens: 19})
+	if claim.InputTokens != 28 || claim.OutputTokens != 32 {
+		t.Fatalf("combined usage = %d/%d, want 28/32", claim.InputTokens, claim.OutputTokens)
+	}
+	setDreamerClaimUsage(&claim, llm.Usage{InputTokens: 5, OutputTokens: 7})
+	if claim.InputTokens != 5 || claim.OutputTokens != 7 {
+		t.Fatalf("single usage = %d/%d, want 5/7", claim.InputTokens, claim.OutputTokens)
+	}
+}
+
 func TestDreamerThinkingFieldRejectedClassification(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -510,10 +531,19 @@ func TestDreamerThinkingFieldRejectedClassification(t *testing.T) {
 		want bool
 	}{
 		{"unknown field 400", errors.New(`dreamer: completion failed: openai: status 400: {"error":{"message":"unknown field: thinking"}}`), true},
+		{"JSON escaped field quotes 400", errors.New(`provider: status 400: {"error":{"message":"unknown field: \"thinking\""}}`), true},
 		{"unsupported 400", errors.New("provider: status 400: thinking is not supported"), true},
+		{"not allowed 400", errors.New("provider: status 400: parameter 'thinking' is not allowed"), true},
+		{"not permitted 400", errors.New("provider: status 400: thinking is not permitted"), true},
+		{"quoted thinking.type 400", errors.New(`provider: status 400: unknown parameter "thinking.type"`), true},
 		{"validation error mentioning thinking", errors.New(`dreamer: invalid response schema: json: unknown field "thinking"`), false},
 		{"non-400 thinking error", errors.New("provider: status 500: unknown thinking backend, request_id=req_4001"), false},
 		{"unrelated 400", errors.New("provider: status 400: invalid model"), false},
+		{"model identifier containing thinking", errors.New("provider: status 400: invalid model: thinking-model"), false},
+		{"model identifier ending with thinking", errors.New("provider: status 400: invalid model: example-thinking"), false},
+		{"unrelated parameter error mentioning thinking model", errors.New("provider: status 400: invalid parameter max_tokens for thinking-model"), false},
+		{"unrelated parameter error with underscore field", errors.New("provider: status 400: unknown parameter \"thinking_enabled\""), false},
+		{"thinking field mentioned after unrelated error", errors.New("provider: status 400: invalid parameter max_tokens; thinking disabled"), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := dreamerThinkingFieldRejected(tc.err); got != tc.want {

@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -57,6 +58,8 @@ func dreamerRequestConfig(cfg agent.Config) (agent.Config, bool) {
 	return cfg, thinkingAdded
 }
 
+var dreamerThinkingFieldRejectionRE = regexp.MustCompile(`(?i)(?:(?:unknown|unexpected|unsupported|unrecognized|invalid|extra|no\s+such|bad)\s+(?:(?:request|input|body|json|api|extra|top[- ]level)\s+)*(?:(?:keyword\s+)?(?:field|parameter|param|property|key|argument|option|member|value))?s?\s*(?:name\s*)?[:=]?\s*['"\x60]?thinking(?:\.type)?['"\x60]?(?:$|[^a-z0-9_-])|(?:^|[^a-z0-9_-])['"\x60]?thinking(?:\.type)?['"\x60]?(?:\s*[:=]\s*[^;.,\n]{0,80}?)?\s+(?:is\s+|are\s+|was\s+)?(?:not\s+supported|not\s+allowed|not\s+permitted|unsupported|invalid|unknown|unexpected|unrecognized|disallowed|not\s+recognized))`)
+
 // dreamerThinkingFieldRejected reports whether a provider error looks like a
 // 400 rejecting the optional thinking field, so an unknown OpenAI-compatible
 // gateway can be retried with its profile's original request settings.
@@ -64,14 +67,18 @@ func dreamerThinkingFieldRejected(err error) bool {
 	if err == nil {
 		return false
 	}
-	msg := strings.ToLower(err.Error())
-	if llmpolicy.HTTPStatus(err.Error()) != 400 || !strings.Contains(msg, "thinking") {
-		return false
+	text := err.Error()
+	text = strings.ReplaceAll(text, `\"`, `"`)
+	return llmpolicy.HTTPStatus(text) == 400 && dreamerThinkingFieldRejectionRE.MatchString(text)
+}
+
+func setDreamerClaimUsage(claim *db.DreamerClaim, usages ...llm.Usage) {
+	var input, output int
+	for _, usage := range usages {
+		input += usage.InputTokens
+		output += usage.OutputTokens
 	}
-	return strings.Contains(msg, "unknown") || strings.Contains(msg, "unexpected") ||
-		strings.Contains(msg, "unsupported") || strings.Contains(msg, "not supported") ||
-		strings.Contains(msg, "invalid") || strings.Contains(msg, "unrecognized") ||
-		strings.Contains(msg, "extra")
+	claim.InputTokens, claim.OutputTokens = input, output
 }
 
 func (s *Server) startDreamer() {
@@ -289,7 +296,7 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 		return
 	}
 	result, used, err := (agent.Dreamer{Enabled: true, Provider: provider, MaxTokens: cfg.MaxTokens}).Reflect(ctx, snapshot)
-	claim.InputTokens, claim.OutputTokens = used.InputTokens, used.OutputTokens
+	setDreamerClaimUsage(&claim, used)
 	var completionErr *agent.DreamerCompletionError
 	if err != nil && override == nil && thinkingAdded && ctx.Err() == nil && valid() &&
 		errors.As(err, &completionErr) && completionErr.Attempt == 1 && dreamerThinkingFieldRejected(completionErr.Err) {
@@ -308,8 +315,7 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 				Enabled: true, Provider: fallbackProvider, MaxTokens: fallbackCfg.MaxTokens,
 				MaxAttempts: fallbackAttempts,
 			}).Reflect(ctx, snapshot)
-			claim.InputTokens += retryUsed.InputTokens
-			claim.OutputTokens += retryUsed.OutputTokens
+			setDreamerClaimUsage(&claim, used, retryUsed)
 		}
 	}
 	if ctx.Err() != nil || !valid() {
