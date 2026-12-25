@@ -40,13 +40,13 @@ func TestMCPCreateTaskTurboDefaultAndScopeApprovalPG(t *testing.T) {
 
 	mgr, err := server.NewManager(t.TempDir(), "")
 	if err != nil {
-		db.SkipPGUnavailable(t, err)
+		t.Fatalf("NewManager with ARTEX_PG_DSN set: %v", err)
 	}
 	t.Cleanup(func() { _ = mgr.Close() })
 
 	pg := mgr.PG()
 	if pg == nil {
-		db.SkipNoPG(t)
+		t.Fatal("PG store is nil with ARTEX_PG_DSN set")
 	}
 
 	const testPassword = "mcp-integration-test-password-1234"
@@ -184,7 +184,18 @@ func TestMCPCreateTaskTurboDefaultAndScopeApprovalPG(t *testing.T) {
 		t.Fatalf("turbo task AddAgentScope = %+v, want approved_by_operator=true source=%q", agentScopeTurbo, db.DecidedByTurbo)
 	}
 
-	// 4. artex_list_tasks filtered by company_id returns both tasks.
+	// 4. Unlinked control task (no company_ids, default turbo=false) verifies company filtering excludes unlinked tasks.
+	unlinkedResp := createTaskViaMCP(t, mcpSrv, pg, map[string]any{
+		"name":        "mcp-unlinked-" + sfx,
+		"description": "MCP unlinked control task",
+		"goal":        goal,
+	})
+	if unlinkedResp.Turbo || unlinkedResp.TargetGate || len(unlinkedResp.CompanyIDs) != 0 {
+		t.Fatalf("unlinked create response turbo=%v target_gate=%v company_ids=%v, want false/false/empty (raw=%s)",
+			unlinkedResp.Turbo, unlinkedResp.TargetGate, unlinkedResp.CompanyIDs, unlinkedResp.Raw)
+	}
+
+	// 5. artex_list_tasks filtered by company_id returns both linked tasks and excludes the unlinked control task.
 	listTasksOut := callMCPToolOK(t, mcpSrv, "artex_list_tasks", map[string]any{
 		"company_id": strconv.FormatInt(companyID, 10),
 	})
@@ -202,8 +213,30 @@ func TestMCPCreateTaskTurboDefaultAndScopeApprovalPG(t *testing.T) {
 	}
 	wantDefaultID := strconv.FormatInt(defaultResp.TaskID, 10)
 	wantTurboID := strconv.FormatInt(turboResp.TaskID, 10)
+	wantUnlinkedID := strconv.FormatInt(unlinkedResp.TaskID, 10)
 	if !slices.Contains(gotIDs, wantDefaultID) || !slices.Contains(gotIDs, wantTurboID) {
 		t.Fatalf("filtered artex_list_tasks ids = %v, want both %s and %s", gotIDs, wantDefaultID, wantTurboID)
+	}
+	if slices.Contains(gotIDs, wantUnlinkedID) {
+		t.Fatalf("filtered artex_list_tasks ids = %v, unexpectedly included unlinked task %s", gotIDs, wantUnlinkedID)
+	}
+
+	// Unfiltered artex_list_tasks includes the unlinked control task as well.
+	allTasksOut := callMCPToolOK(t, mcpSrv, "artex_list_tasks", map[string]any{})
+	var allListed struct {
+		Tasks []struct {
+			ID string `json:"id"`
+		} `json:"tasks"`
+	}
+	if err := json.Unmarshal([]byte(allTasksOut), &allListed); err != nil {
+		t.Fatalf("decode unfiltered artex_list_tasks response: %v (raw=%s)", err, allTasksOut)
+	}
+	allIDs := make([]string, 0, len(allListed.Tasks))
+	for _, item := range allListed.Tasks {
+		allIDs = append(allIDs, item.ID)
+	}
+	if !slices.Contains(allIDs, wantUnlinkedID) {
+		t.Fatalf("unfiltered artex_list_tasks ids = %v, want unlinked control task %s", allIDs, wantUnlinkedID)
 	}
 }
 
