@@ -467,9 +467,14 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
 
 
 def _atomic_write_text(path: pathlib.Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}.{threading.get_ident()}")
-    tmp.write_text(content, encoding="utf-8")
-    os.replace(tmp, path)
+    try:
+        tmp.write_text(content, encoding="utf-8")
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def _write_outputs(results: list[ChallengeResult], output_json: str, output_md: str) -> tuple[dict[str, Any], str]:

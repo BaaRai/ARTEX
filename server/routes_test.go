@@ -378,6 +378,7 @@ func TestRolesOnRepresentativeRoutes(t *testing.T) {
 		{"POST", "/api/intercept/pending/batch-decide", no, no, ok, ok, no},
 		{"POST", "/api/tasks/7/target-pins/3/revoke", no, no, ok, ok, no},
 		{"POST", "/api/tasks/7/scope", no, no, ok, ok, no},
+		{"POST", "/api/tasks/7/path-scope", no, no, ok, ok, no},
 		{"POST", "/api/companies/7/scope", no, no, ok, ok, no},
 		{"POST", "/api/tasks/7/assets", no, no, ok, ok, no},
 		{"POST", "/api/tasks/7/retarget", no, no, ok, ok, no},
@@ -992,7 +993,8 @@ func TestSideQuestionHeadIsNotASubmission(t *testing.T) {
 //     traffic, uses the shared browser;
 //   - approve: decides what a task may reach: intercept decisions, target
 //     pins, task scope, company scope, task scope from assets and retarget
-//     (these grant sandbox egress), and task-level intercept rules;
+//     (these grant sandbox egress), task filesystem access and task-level
+//     intercept rules;
 //   - admin: can run code or loosens a gate for every task: tools, MCP,
 //     hooks, rewrite rules, skills, agents, LLM keys and profiles, settings,
 //     notification and chat bridge config, global intercept and asset rules
@@ -1135,6 +1137,7 @@ const routePermissions = `
 /api/llm/profiles                                        GET    view
 /api/llm/profiles                                        POST   admin
 /api/llm/profiles/active                                 POST   admin
+/api/llm/profiles/reload                                 POST   admin
 /api/llm/profiles/{id}                                   DELETE admin
 /api/llm/records                                         DELETE operate
 /api/llm/records                                         GET    view
@@ -1277,6 +1280,9 @@ const routePermissions = `
 /api/tasks/{id}/llm                                      PUT    operate
 /api/tasks/{id}/llm/resolution                           GET    view
 /api/tasks/{id}/outcome                                  GET    view
+/api/tasks/{id}/path-scope                               GET    view
+/api/tasks/{id}/path-scope                               POST   approve
+/api/tasks/{id}/path-scope/{row}                         DELETE approve
 /api/tasks/{id}/retarget                                 POST   approve
 /api/tasks/{id}/scope                                    GET    view
 /api/tasks/{id}/scope                                    POST   approve
@@ -1322,6 +1328,12 @@ const routePermissions = `
 /api/traffic/stream                                      GET    view
 /api/triggers/{id}                                       DELETE admin
 /api/triggers/{id}                                       PATCH  admin
+/api/uploads/init                                        POST   operate
+/api/uploads/{id}                                        DELETE operate
+/api/uploads/{id}                                        GET    view
+/api/uploads/{id}/chunks/{index}                         POST   operate
+/api/uploads/{id}/chunks/{index}                         PUT    operate
+/api/uploads/{id}/complete                               POST   operate
 /api/visibility/skill/toggle                             POST   admin
 /api/visibility/skill/{name}                             GET    view
 /api/visibility/toggle                                   POST   admin

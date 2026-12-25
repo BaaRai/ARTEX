@@ -314,12 +314,6 @@ func (s *scanIngest) addNmapHost(h nmapHost) {
 			ip = scanHost(a.Addr)
 		}
 	}
-	if ip == "" {
-		s.Skipped++
-		return
-	}
-	s.hosts[ip] = true
-	detail := map[string]any{"ip": ip, "hostnames": h.Names, "os": h.OS}
 	var bound []string
 	for _, n := range h.Names {
 		// Only the name the operator scanned is bound to the IP; a PTR name is
@@ -328,6 +322,21 @@ func (s *scanIngest) addNmapHost(h nmapHost) {
 			bound = append(bound, hn)
 		}
 	}
+	// A scan through the task proxy names the target but not its address: the
+	// proxy resolves it. Its ports are kept under the scanned name.
+	host, domain := ip, ""
+	detail := map[string]any{"hostnames": h.Names, "os": h.OS}
+	switch {
+	case ip != "":
+		detail["ip"] = ip
+	case len(bound) > 0:
+		host, domain = bound[0], bound[0]
+		detail["host"] = host
+	default:
+		s.Skipped++
+		return
+	}
+	s.hosts[host] = true
 	var open []db.PortService
 	var list []string
 	var ports []map[string]any
@@ -336,6 +345,8 @@ func (s *scanIngest) addNmapHost(h nmapHost) {
 		port  int
 	}]bool{}
 	filteredCount, reachedCount, unreachCount := 0, 0, 0
+	closedCount := 0
+	var closed []string
 	reasonSet := map[string]struct{}{}
 	rawReasonSet := map[string]struct{}{}
 	recordFilteredReason := func(raw string, count int) {
@@ -373,6 +384,12 @@ func (s *scanIngest) addNmapHost(h nmapHost) {
 		seenPorts[pk] = true
 		if isReachedNmapState(p.State.State) {
 			reachedCount = clampNmapAdd(reachedCount, 1)
+			if p.State.State == "closed" {
+				closedCount = clampNmapAdd(closedCount, 1)
+				if len(closed) < 50 {
+					closed = append(closed, fmt.Sprintf("%d/%s", port, p.Proto))
+				}
+			}
 			continue
 		}
 		if isFilteredNmapState(p.State.State) {
@@ -393,14 +410,14 @@ func (s *scanIngest) addNmapHost(h nmapHost) {
 		open = append(open, db.PortService{Port: port, Service: name})
 		ports = append(ports, map[string]any{"port": pp, "service": p.Svc.Name, "product": p.Svc.Product,
 			"version": p.Svc.Version, "tunnel": p.Svc.Tunnel, "cpe": p.Svc.CPE})
-		s.note("ports", ip+" "+pp+" "+name)
+		s.note("ports", host+" "+pp+" "+name)
 		if scheme := nmapWebScheme(name, p.Svc.Tunnel); scheme != "" && p.Proto == "tcp" {
-			u := scheme + "://" + net.JoinHostPort(ip, strconv.Itoa(port))
+			u := scheme + "://" + net.JoinHostPort(host, strconv.Itoa(port))
 			s.urls[u] = true
 			s.note("urls", u)
 			s.Assets = append(s.Assets, assetInputItem{Type: "service", URL: u, IP: ip})
 		} else {
-			s.Assets = append(s.Assets, assetInputItem{Type: "service", IP: ip, Port: port, ServiceName: name})
+			s.Assets = append(s.Assets, assetInputItem{Type: "service", Domain: domain, IP: ip, Port: port, ServiceName: name})
 		}
 	}
 	for _, ep := range h.ExtraPorts {
@@ -409,6 +426,9 @@ func (s *scanIngest) addNmapHost(h nmapHost) {
 		}
 		if isReachedNmapState(ep.State) {
 			reachedCount = clampNmapAdd(reachedCount, ep.Count)
+			if ep.State == "closed" {
+				closedCount = clampNmapAdd(closedCount, ep.Count)
+			}
 			continue
 		}
 		if !isFilteredNmapState(ep.State) {
@@ -441,22 +461,53 @@ func (s *scanIngest) addNmapHost(h nmapHost) {
 			detail["raw_filtered_reasons"] = rawReasons
 		}
 	}
+	if closedCount > 0 {
+		// Keep the refusal evidence in the fact: without it a scan that
+		// proved ports closed collapses into the same "0 open ports"
+		// fact as one that proved nothing.
+		detail["closed_ports"] = closedCount
+		if len(closed) > 0 {
+			detail["closed_port_list"] = closed
+		}
+	}
 	inconclusive := len(list) == 0 && reachedCount == 0 && unreachCount > 0
 	var summary string
 	if inconclusive {
 		reasonSuffix := formatNmapReasons(reasons)
-		s.note("hosts", fmt.Sprintf("%s (scan inconclusive: 0 open ports, %d filtered%s)", ip, filteredCount, reasonSuffix))
-		summary = fmt.Sprintf("nmap: host %s scan inconclusive (0 open ports; %d filtered%s)", ip, filteredCount, reasonSuffix)
+		s.note("hosts", fmt.Sprintf("%s (scan inconclusive: 0 open ports, %d filtered%s)", host, filteredCount, reasonSuffix))
+		summary = fmt.Sprintf("nmap: host %s scan inconclusive (0 open ports; %d filtered%s)", host, filteredCount, reasonSuffix)
 	} else {
-		s.Assets = append(s.Assets, assetInputItem{Type: "ip", IP: ip, BoundDomains: bound, OpenPorts: open})
-		s.note("hosts", fmt.Sprintf("%s (%d open ports)", ip, len(list)))
+		if ip != "" {
+			s.Assets = append(s.Assets, assetInputItem{Type: "ip", IP: ip, BoundDomains: bound, OpenPorts: open})
+		}
+		if closedCount > 0 {
+			s.note("hosts", fmt.Sprintf("%s (%d open ports, %d closed)", host, len(list), closedCount))
+		} else {
+			s.note("hosts", fmt.Sprintf("%s (%d open ports)", host, len(list)))
+		}
 		shown := list
 		if len(shown) > 50 {
 			shown = shown[:50]
 		}
-		summary = fmt.Sprintf("nmap: host %s has %d open ports: %s", ip, len(list), strings.Join(shown, ", "))
+		summary = fmt.Sprintf("nmap: host %s has %d open ports", host, len(list))
+		if len(shown) > 0 {
+			summary += ": " + strings.Join(shown, ", ")
+		}
 		if len(list) > len(shown) {
 			summary += fmt.Sprintf(" and %d more", len(list)-len(shown))
+		}
+		if closedCount > 0 {
+			summary += fmt.Sprintf("; %d closed", closedCount)
+			shownClosed := closed
+			if len(shownClosed) > 10 {
+				shownClosed = shownClosed[:10]
+			}
+			if len(shownClosed) > 0 {
+				summary += ": " + strings.Join(shownClosed, ", ")
+			}
+			if closedCount > len(shownClosed) && len(shownClosed) > 0 {
+				summary += fmt.Sprintf(" and %d more", closedCount-len(shownClosed))
+			}
 		}
 	}
 	detail["ports"] = ports
@@ -595,8 +646,20 @@ func (s *scanIngest) addHttpx(line []byte) {
 		item.ContentLength = &r.ContentLength
 	}
 	s.Assets = append(s.Assets, item)
-	s.note("urls", fmt.Sprintf("%s %d", u, r.StatusCode))
-	s.fact(fmt.Sprintf("httpx: %s responded with status %d", u, r.StatusCode),
+	// The status is a suffix on the notable URL, so it is appended only when the
+	// scanner reported one: "url 0" would read as a measured answer.
+	notable := u
+	if r.StatusCode > 0 {
+		notable = fmt.Sprintf("%s %d", u, r.StatusCode)
+	}
+	s.note("urls", notable)
+	summary := fmt.Sprintf("httpx: %s responded with status %d", u, r.StatusCode)
+	if r.StatusCode <= 0 {
+		// httpx writes no status when the request produced no response. Saying
+		// "status 0" would read as a measured answer it never gave.
+		summary = fmt.Sprintf("httpx: %s was reported without a response status", u)
+	}
+	s.fact(summary,
 		map[string]any{"title": r.Title, "tech": r.Tech, "webserver": r.Webserver, "content_length": r.ContentLength,
 			"host": stripUserinfo(r.Host), "ip": r.IP, "tls": r.TLS})
 }
@@ -682,7 +745,15 @@ func (s *scanIngest) addFfuf(raw json.RawMessage) {
 		item.ContentLength = &r.Length
 	}
 	s.Assets = append(s.Assets, item)
-	s.note("urls", fmt.Sprintf("%s %d", u, r.Status))
-	s.fact(fmt.Sprintf("ffuf: %s returned status %d, %d bytes, %d words, %d lines", u, r.Status, r.Length, r.Words, r.Lines),
+	notable := u
+	if r.Status > 0 {
+		notable = fmt.Sprintf("%s %d", u, r.Status)
+	}
+	s.note("urls", notable)
+	summary := fmt.Sprintf("ffuf: %s returned status %d, %d bytes, %d words, %d lines", u, r.Status, r.Length, r.Words, r.Lines)
+	if r.Status <= 0 {
+		summary = fmt.Sprintf("ffuf: %s matched without a response status (%d bytes, %d words, %d lines)", u, r.Length, r.Words, r.Lines)
+	}
+	s.fact(summary,
 		map[string]any{"input": r.Input, "redirectlocation": stripUserinfo(r.Redirect)})
 }

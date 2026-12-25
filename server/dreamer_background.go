@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/chatbridge"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/norma/llm"
 )
 
@@ -29,6 +31,54 @@ type dreamerService struct {
 	revision int64
 	cancel   context.CancelFunc
 	wg       sync.WaitGroup
+}
+
+const dreamerMinOutputTokens = 4096
+
+// dreamerRequestConfig prepares the per-pass provider config for Dreamer's JSON
+// reflection without changing the stored profile or task agents. A larger
+// profile output cap is kept. For OpenAI Chat Completions profiles that
+// configure reasoning effort (or disable thinking) without explicitly enabling
+// thinking, this pass requests thinking disabled and clears reasoning effort so
+// hidden reasoning cannot consume the JSON answer's budget. The bool reports
+// whether this pass newly added the thinking field (the caller can fall back to
+// the profile's original settings when a gateway rejects that field). A profile
+// that already disables thinking does not need the compatibility fallback.
+func dreamerRequestConfig(cfg agent.Config) (agent.Config, bool) {
+	if cfg.MaxTokens < dreamerMinOutputTokens {
+		cfg.MaxTokens = dreamerMinOutputTokens
+	}
+	thinkingAdded := false
+	if cfg.Format == llm.FormatOpenAI && cfg.ThinkingType != "enabled" &&
+		(cfg.ReasoningEffort != "" || cfg.ThinkingType == "disabled") {
+		thinkingAdded = cfg.ThinkingType != "disabled"
+		cfg.ThinkingType = "disabled"
+		cfg.ReasoningEffort = ""
+	}
+	return cfg, thinkingAdded
+}
+
+var dreamerThinkingFieldRejectionRE = regexp.MustCompile(`(?i)(?:(?:unknown|unexpected|unsupported|unrecognized|invalid|extra|no\s+such|bad)\s+(?:(?:request|input|body|json|api|extra|top[- ]level)\s+)*(?:(?:keyword\s+)?(?:field|parameter|param|property|key|argument|option|member|value))?s?\s*(?:name\s*)?[:=]?\s*['"\x60]?thinking(?:\.type)?['"\x60]?(?:$|[^a-z0-9_-])|(?:^|[^a-z0-9_-])['"\x60]?thinking(?:\.type)?['"\x60]?(?:\s*[:=]\s*[^;.,\n]{0,80}?)?\s+(?:is\s+|are\s+|was\s+)?(?:not\s+supported|not\s+allowed|not\s+permitted|unsupported|invalid|unknown|unexpected|unrecognized|disallowed|not\s+recognized))`)
+
+// dreamerThinkingFieldRejected reports whether a provider error looks like a
+// 400 rejecting the optional thinking field, so an unknown OpenAI-compatible
+// gateway can be retried with its profile's original request settings.
+func dreamerThinkingFieldRejected(err error) bool {
+	if err == nil {
+		return false
+	}
+	text := err.Error()
+	text = strings.ReplaceAll(text, `\"`, `"`)
+	return llmpolicy.HTTPStatus(text) == 400 && dreamerThinkingFieldRejectionRE.MatchString(text)
+}
+
+func setDreamerClaimUsage(claim *db.DreamerClaim, usages ...llm.Usage) {
+	var input, output int
+	for _, usage := range usages {
+		input += usage.InputTokens
+		output += usage.OutputTokens
+	}
+	claim.InputTokens, claim.OutputTokens = input, output
 }
 
 func (s *Server) startDreamer() {
@@ -45,22 +95,23 @@ func (s *Server) startDreamer() {
 			case <-serviceCtx.Done():
 				return
 			case <-ticker.C:
-				for _, task := range s.m.List() {
+				due, err := s.m.pg.DreamerDueTaskIDs(serviceCtx)
+				if err != nil {
+					continue
+				}
+				for _, id := range due {
 					if serviceCtx.Err() != nil {
 						return
 					}
-					if !s.dreamerTaskActive(task) {
-						continue
-					}
-					id, err := strconv.ParseInt(task.ID, 10, 64)
-					if err != nil {
+					task, ok := s.m.Task(i64s(id))
+					if !ok || !s.dreamerTaskEligible(task) {
 						continue
 					}
 					claim, err := s.m.pg.ClaimDreamerPass(serviceCtx, id)
 					if err != nil || claim == nil {
 						continue
 					}
-					ctx, cancel := context.WithTimeout(s.engine.execContextFor(serviceCtx, task.ID), 2*time.Minute)
+					ctx, cancel := context.WithTimeout(s.dreamerPassContext(serviceCtx, task), 2*time.Minute)
 					stopServer := context.AfterFunc(serviceCtx, cancel)
 					s.dreamer.mu.Lock()
 					s.dreamer.taskID, s.dreamer.revision, s.dreamer.cancel = task.ID, claim.Revision, cancel
@@ -77,9 +128,22 @@ func (s *Server) startDreamer() {
 	}()
 }
 
-func (s *Server) dreamerTaskActive(t *Task) bool {
+func (s *Server) dreamerTaskEligible(t *Task) bool {
 	l := t.lifecycleSnapshot()
-	return l.Status == "running" && !l.Paused && !l.Queued && s.engine.Started(t.ID) && !s.engine.IsPaused(t.ID) && !s.engine.IsDeleting(t.ID) && !s.engine.isSettling(t.ID)
+	if l.Paused || l.Queued || s.engine.IsPaused(t.ID) || s.engine.IsDeleting(t.ID) || s.engine.isSettling(t.ID) {
+		return false
+	}
+	if l.Status == "done" {
+		return true
+	}
+	return l.Status == "running" && s.engine.Started(t.ID)
+}
+
+func (s *Server) dreamerPassContext(parent context.Context, t *Task) context.Context {
+	if t.lifecycleSnapshot().Status == "done" {
+		return parent
+	}
+	return s.engine.execContextFor(parent, t.ID)
 }
 
 func (s *Server) taskDreamerSettings(w http.ResponseWriter, r *http.Request) {
@@ -165,14 +229,14 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 		code = "model_unavailable"
 		return
 	}
-	cfg, ok := configFromProfile(profile)
+	baseCfg, ok := configFromProfile(profile)
 	if !ok {
 		code = "model_unavailable"
 		return
 	}
 	// Optional consolidation never multiplies a pass through provider retries.
-	cfg.Retry = agent.RetryConfig{ConnectAttempts: -1, EmptyAttempts: -1, StreamAttempts: -1}
-	cfg.MaxTokens = 4096
+	baseCfg.Retry = agent.RetryConfig{ConnectAttempts: -1, EmptyAttempts: -1, StreamAttempts: -1}
+	cfg, thinkingAdded := dreamerRequestConfig(baseCfg)
 	claim.Model, claim.ModelRevision = profile, revision
 	valid := func() bool {
 		state, err := s.m.pg.DreamerSettings(ctx, claim.TaskID)
@@ -231,8 +295,29 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 	if ctx.Err() != nil || !valid() {
 		return
 	}
-	result, used, err := (agent.Dreamer{Enabled: true, Provider: provider}).Reflect(ctx, snapshot)
-	claim.InputTokens, claim.OutputTokens = used.InputTokens, used.OutputTokens
+	result, used, err := (agent.Dreamer{Enabled: true, Provider: provider, MaxTokens: cfg.MaxTokens}).Reflect(ctx, snapshot)
+	setDreamerClaimUsage(&claim, used)
+	var completionErr *agent.DreamerCompletionError
+	if err != nil && override == nil && thinkingAdded && ctx.Err() == nil && valid() &&
+		errors.As(err, &completionErr) && completionErr.Attempt == 1 && dreamerThinkingFieldRejected(completionErr.Err) {
+		// Unknown OpenAI-compatible gateways may reject the optional thinking
+		// field with a 400 on the first request. Retry once with the profile's
+		// original request shape and the same raised output budget; usage from
+		// both attempts is kept. A validation failure (even one mentioning
+		// "thinking") or a later repair attempt never triggers this fallback.
+		fallbackCfg := baseCfg
+		fallbackCfg.MaxTokens = cfg.MaxTokens
+		fallbackProvider, buildErr := s.guardModelConfig(fallbackCfg).NewProvider()
+		if buildErr == nil {
+			var retryUsed llm.Usage
+			fallbackAttempts := max(agent.DreamerMaxAttempts-1, 1)
+			result, retryUsed, err = (agent.Dreamer{
+				Enabled: true, Provider: fallbackProvider, MaxTokens: fallbackCfg.MaxTokens,
+				MaxAttempts: fallbackAttempts,
+			}).Reflect(ctx, snapshot)
+			setDreamerClaimUsage(&claim, used, retryUsed)
+		}
+	}
 	if ctx.Err() != nil || !valid() {
 		return
 	}
@@ -295,7 +380,11 @@ func (s *Server) dreamerSnapshot(ctx context.Context, t *Task) (agent.DreamerSna
 	if err != nil {
 		return agent.DreamerSnapshot{}, nil, err
 	}
-	out := agent.DreamerSnapshot{TaskID: id, Status: "running"}
+	status := "running"
+	if t.lifecycleSnapshot().Status == "done" {
+		status = "done"
+	}
+	out := agent.DreamerSnapshot{TaskID: id, Status: status}
 	// Fail closed if credentials cannot be loaded. Source records are projected,
 	// scrubbed and bounded before any LLM request or display persistence.
 	creds, err := s.m.pg.TaskCredentialsContext(ctx, id)
@@ -309,9 +398,7 @@ func (s *Server) dreamerSnapshot(ctx context.Context, t *Task) (agent.DreamerSna
 		}
 	}
 	clean := func(text string) string {
-		for _, secret := range secrets {
-			text = strings.ReplaceAll(text, secret, chatbridge.Redacted)
-		}
+		text = chatbridge.MaskSecrets(text, secrets)
 		return chatbridge.SafeText(text, secrets, 192)
 	}
 	appendSource := func(source agent.DreamerSource) bool {

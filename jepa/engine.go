@@ -29,7 +29,7 @@ const (
 	saveRetry     = 30 * time.Second // time without a save of its own after one that failed
 	holdMemory    = 10 * time.Minute // time during which a call held once is not held again
 	maxHeld       = 1024             // calls remembered as held
-	breakerPause  = 30 * time.Second // time without a call after a failure of the service
+	breakerPause  = 5 * time.Second  // time without a call after consecutive failures of the service
 	healthEvery   = 10 * time.Second // least time between two health calls
 	// Hold thresholds calibrated offline on the 50,603-transition replay of
 	// tasks 395-398. PNoop >= 0.95 with Uncertainty <= TauUncertain holds 17,842
@@ -104,23 +104,25 @@ type Hooks struct {
 
 // Status is what the engine reports of itself. It never holds the token.
 type Status struct {
-	Mode              string           `json:"mode"`
-	Recording         bool             `json:"recording"`
-	Service           string           `json:"service"` // off, closed, open or half_open
-	LastError         string           `json:"last_error,omitempty"`
-	Failures          int64            `json:"failures"`
-	Model             string           `json:"model,omitempty"`
-	Trained           bool             `json:"trained"`
-	TimeoutMS         int64            `json:"timeout_ms"`
-	ClientFailures    int64            `json:"client_failures"`
-	ClientTimeouts    int64            `json:"client_timeouts"`
-	ObserveFailures   int64            `json:"observe_failures"`
-	ObserveDropped    int64            `json:"observe_dropped"`
-	Written           int64            `json:"transitions_written"`
-	Dropped           int64            `json:"transitions_dropped"`
-	Unread            int64            `json:"exchanges_dropped"`
-	Totals            Counters         `json:"totals"`
-	SuppressedReasons map[string]int64 `json:"suppressed_reasons,omitempty"`
+	Mode                  string           `json:"mode"`
+	Recording             bool             `json:"recording"`
+	Service               string           `json:"service"` // off, closed, open or half_open
+	LastError             string           `json:"last_error,omitempty"`
+	Failures              int64            `json:"failures"`
+	Model                 string           `json:"model,omitempty"`
+	Trained               bool             `json:"trained"`
+	TimeoutMS             int64            `json:"timeout_ms"`
+	ClientFailures        int64            `json:"client_failures"`
+	ClientTimeouts        int64            `json:"client_timeouts"`
+	ObserveFailures       int64            `json:"observe_failures"`
+	ObserveDropped        int64            `json:"observe_dropped"`
+	ObserveBreakerSkips   int64            `json:"observe_breaker_skips"`
+	ObserveBreakerDropped int64            `json:"observe_breaker_dropped"`
+	Written               int64            `json:"transitions_written"`
+	Dropped               int64            `json:"transitions_dropped"`
+	Unread                int64            `json:"exchanges_dropped"`
+	Totals                Counters         `json:"totals"`
+	SuppressedReasons     map[string]int64 `json:"suppressed_reasons,omitempty"`
 }
 
 // Engine reads what the capture chain recorded, keeps the archive the
@@ -140,9 +142,11 @@ type Engine struct {
 	done   chan struct{}
 	unread atomic.Int64
 
-	lastHealth      atomic.Int64
-	observeFailures atomic.Int64
-	observeDropped  atomic.Int64
+	lastHealth            atomic.Int64
+	observeFailures       atomic.Int64
+	observeDropped        atomic.Int64
+	observeBreakerSkips   atomic.Int64
+	observeBreakerDropped atomic.Int64
 
 	mu                sync.Mutex
 	tasks             map[int64]*taskState
@@ -309,8 +313,13 @@ func (e *Engine) process(batch []Exchange) {
 	}
 	outs, info, err := e.cl.observe(context.Background(), items)
 	if err != nil {
-		e.observeFailures.Add(1)
-		e.observeDropped.Add(int64(len(reads)))
+		if errors.Is(err, errUnavailable) {
+			e.observeBreakerSkips.Add(1)
+			e.observeBreakerDropped.Add(int64(len(reads)))
+		} else {
+			e.observeFailures.Add(1)
+			e.observeDropped.Add(int64(len(reads)))
+		}
 		return
 	}
 	if !info.Trained {
@@ -480,20 +489,17 @@ func (e *Engine) Status(ctx context.Context) Status {
 		if last := e.lastHealth.Load(); now.UnixNano()-last >= int64(healthEvery) && e.lastHealth.CompareAndSwap(last, now.UnixNano()) {
 			_ = e.cl.health(ctx)
 		}
-		s.Service = e.cl.br.state(now)
+		s.Service, s.LastError = e.cl.snapshot(now)
 		s.Failures = e.cl.br.failures.Load()
 		s.ClientFailures, s.ClientTimeouts = e.cl.stats()
-		if s.Service != "closed" {
-			if code := e.cl.lastErr.Load(); code != nil {
-				s.LastError = *code
-			}
-		}
 		if info := e.cl.info.Load(); info != nil {
 			s.Model, s.Trained = info.Model, info.Trained
 		}
 	}
 	s.ObserveFailures = e.observeFailures.Load()
 	s.ObserveDropped = e.observeDropped.Load()
+	s.ObserveBreakerSkips = e.observeBreakerSkips.Load()
+	s.ObserveBreakerDropped = e.observeBreakerDropped.Load()
 	e.mu.Lock()
 	s.Totals = e.total
 	s.SuppressedReasons = make(map[string]int64, len(e.suppressedReasons))

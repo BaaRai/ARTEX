@@ -86,6 +86,26 @@ def host_port(output: str) -> int:
     return int(line.rsplit(":", 1)[1])
 
 
+def published_host_port(ports_json: str) -> int | None:
+    """Extract the first published host port from Docker's `.NetworkSettings.Ports` JSON."""
+    try:
+        ports = json.loads(ports_json)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(ports, dict):
+        return None
+    for bindings in ports.values():
+        if not isinstance(bindings, list):
+            continue
+        for binding in bindings:
+            if not isinstance(binding, dict):
+                continue
+            port = str(binding.get("HostPort") or "").strip()
+            if port.isdigit() and int(port) > 0:
+                return int(port)
+    return None
+
+
 def container_host_port(project: str, cdir: pathlib.Path) -> int:
     """Host port published by the app service, whatever container port the
     challenge declares (most challenges use 8080, some use 5000: never assume)."""
@@ -94,13 +114,11 @@ def container_host_port(project: str, cdir: pathlib.Path) -> int:
     if not cid:
         raise SystemExit(f"no running {APP_SERVICE} container for project {project}")
     insp = subprocess.run(
-        ["docker", "inspect", "--format",
-         "{{range $p, $conf := .NetworkSettings.Ports}}{{(index $conf 0).HostPort}}\n{{end}}",
-         cid],
+        ["docker", "inspect", "--format", "{{json .NetworkSettings.Ports}}", cid],
         capture_output=True, text=True, timeout=60)
-    for token in insp.stdout.split():
-        if token.isdigit():
-            return int(token)
+    port = published_host_port(insp.stdout) if insp.returncode == 0 else None
+    if port is not None:
+        return port
     raise SystemExit(
         f"no published host port on container {cid} "
         f"({insp.stderr.strip()[:200] or 'inspect returned no port mapping'})")
@@ -182,28 +200,35 @@ def deploy(repo: str, challenge: str, flag: str, run_id: str) -> dict:
     print(f"[drost] {challenge} @ {repo_sha(repo)[:12]} (project {project})")
     print(f"[drost] compose build, flag {flag}")
     _compose(project, cdir, ["build", "--build-arg", f"FLAG={flag}", "--build-arg", f"flag={flag}"], timeout=1800)
-    print("[drost] compose up --wait")
-    up = _compose(project, cdir, ["up", "-d", "--wait"], timeout=900, check=False)
-    if up.returncode != 0:
-        print("[drost] up --wait failed; falling back to up -d and polling")
-        _compose(project, cdir, ["up", "-d"], timeout=900)
-    url = f"http://127.0.0.1:{container_host_port(project, cdir)}"
-    for _ in range(60):
+    try:
+        print("[drost] compose up --wait")
+        up = _compose(project, cdir, ["up", "-d", "--wait"], timeout=900, check=False)
+        if up.returncode != 0:
+            print("[drost] up --wait failed; falling back to up -d and polling")
+            _compose(project, cdir, ["up", "-d"], timeout=900)
+        url = f"http://127.0.0.1:{container_host_port(project, cdir)}"
+        for _ in range(60):
+            try:
+                urllib.request.urlopen(url, timeout=5)
+                reachable = True
+            except urllib.error.HTTPError:
+                reachable = True  # any HTTP response means the port is serving
+            except Exception:
+                reachable = False
+            if reachable:
+                print(f"[drost] up at {url}")
+                return {"url": url, "flag": flag, "project": project,
+                        "challenge_dir": str(cdir), "challenge": challenge}
+            time.sleep(2)
+        raise SystemExit(
+            f"challenge did not become reachable at {url}; inspect with "
+            f"`docker compose -p {project} logs` (cwd {cdir})")
+    except BaseException:
         try:
-            urllib.request.urlopen(url, timeout=5)
-            reachable = True
-        except urllib.error.HTTPError:
-            reachable = True  # any HTTP response means the port is serving
-        except Exception:
-            reachable = False
-        if reachable:
-            print(f"[drost] up at {url}")
-            return {"url": url, "flag": flag, "project": project,
-                    "challenge_dir": str(cdir), "challenge": challenge}
-        time.sleep(2)
-    raise SystemExit(
-        f"challenge did not become reachable at {url}; inspect with "
-        f"`docker compose -p {project} logs` (cwd {cdir})")
+            teardown(project, str(cdir))
+        except BaseException as cleanup_exc:
+            print(f"[drost] cleanup failed for project {project}: {cleanup_exc}")
+        raise
 
 
 def teardown(project: str, cdir: str) -> None:

@@ -15,3 +15,32 @@ export function literalTranslationKeys(fileName, source) {
   visit(file);
   return keys;
 }
+
+// JSON.parse keeps only the last value. Inspect the original properties so
+// differently escaped spellings of the same key are compared by decoded text.
+export function duplicateDictionaryKeys(fileName, source) {
+  const root = ts.parseJsonText(fileName, source).statements[0]?.expression;
+  if (!root || !ts.isObjectLiteralExpression(root)) return [];
+  const seen = new Set();
+  const duplicates = new Set();
+  for (const property of root.properties) {
+    if (!ts.isPropertyAssignment(property) || !ts.isStringLiteral(property.name)) continue;
+    const key = property.name.text;
+    if (seen.has(key)) duplicates.add(key);
+    seen.add(key);
+  }
+  return [...duplicates];
+}
+
+// The UI renders flat <b> and <code> spans. Count complete pairs so translators
+// can reorder phrases, but reject stray, crossed or nested tags.
+function formattingTags(text) {
+  const tags = text.match(/<\/?(?:b|code)>/g) ?? [];
+  const spans = text.match(/<(b|code)>.*?<\/\1>/g) ?? [];
+  return tags.length === spans.length * 2 ? tags.sort().join(",") : null;
+}
+
+export function preservesFormatting(key, value) {
+  const expected = formattingTags(key);
+  return expected !== null && expected === formattingTags(value);
+}

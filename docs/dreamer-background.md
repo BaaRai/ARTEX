@@ -18,8 +18,11 @@ candidates, facts and intents in place.
 
 ## Processing and limits
 
-- One sequential worker per server, checking once a minute. Only started, running,
-  unpaused, unqueued tasks qualify; settling/deleting tasks do not qualify.
+- One sequential worker per server, checking once a minute. Started, running,
+  unpaused and unqueued tasks qualify, as do completed (`done`) tasks with
+  unprocessed activity. A completed task drains its remaining eligible activity
+  and then stops claiming passes. Paused, queued, failed, timeout, settling and
+  deleting tasks do not qualify.
 - A PostgreSQL lease prevents two servers from processing the same task together.
   Each task waits at least five minutes between attempts, with at most 48 attempts
   per database day. Restarting or toggling the switch does not reset this budget.
@@ -35,19 +38,25 @@ candidates, facts and intents in place.
 - Use the current stored task profile, or the stored global profile when the
   task has none. Environment-only model configuration is not used by this prototype. The guarded model client retains the existing destination policy.
   There is no automatic model failover, task pause or task-budget mutation.
-- One completion per pass without provider retries, a two-minute deadline and a 4096-token output request.
+- One completion per pass without provider retries, a two-minute deadline and at least a 4096-token output request; a larger profile output cap is kept. For OpenAI Chat Completions profiles that configure reasoning effort (or disable thinking) without explicitly enabling thinking, the Dreamer pass attempts thinking disabled with reasoning effort cleared for that pass only, so hidden reasoning cannot consume the JSON answer budget. If a gateway rejects the optional `thinking` field, the pass retries once with the profile's original request settings and the same raised output budget. The stored profile and other agents are unchanged.
+  An answer that fails validation (a quote that is not in the source, broken JSON) goes back with the exact
+  error, for at most three completions within the same deadline; a gateway rejection fallback counts toward that limit. Validation still decides every answer.
+  An oversized answer beyond the 32 KiB parser limit is rejected terminally and is not replayed in a repair request.
   Usage, including rejected completions, is recorded in the separate Dreamer
   ledger. Operator/model failures leave records unconsumed and existing candidates intact.
 
 ## Cancellation and publication
 
-The pass inherits the existing task execution context solely for cancellation;
-it does not start task execution. Pausing/stopping a task or shutting down the
-server cancels it. Disabling Dreamer invalidates its lease generation. Changes to
-the selected model are checked during the call and before publication.
+Running-task passes inherit the existing task execution context solely for
+cancellation; completed-task passes use the server lifecycle context instead.
+Neither starts task execution. Pausing/stopping a running task or shutting down
+the server cancels an in-flight pass. Disabling Dreamer invalidates its lease
+generation. Leaving the `running` or `done` state (including pause, queue,
+revival, archive or deletion) also invalidates the lease through the task
+trigger. Changes to the selected model are checked during the call and before publication.
 
 The final transaction locks the task and Dreamer state, verifies the live lease,
-enabled generation and task status, locks and rechecks the selected model profile, then stores the candidate batch,
+enabled generation and task status (`running` or `done`), locks and rechecks the selected model profile, then stores the candidate batch,
 promotes each of its candidates into the task graph and marks its input records consumed together. A stale/late response cannot overwrite newer data or skip
 history. Failed passes retry on the normal cadence, subject to the daily limit.
 

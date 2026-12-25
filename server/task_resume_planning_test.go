@@ -1,10 +1,12 @@
 package server
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
@@ -105,15 +107,35 @@ func TestResumePlanningPausedTaskTakesFullResume(t *testing.T) {
 func TestResumePlanningQueuedTaskKeepsAdmissionBarrier(t *testing.T) {
 	g := newGateServer(t)
 	defer restoreConcurrencySetting(t, g.m)()
-	task := g.newTask(t, db.TaskCreateOptions{})
-	t.Cleanup(func() { g.s.engine.StopTask(task.ID) })
-	if err := g.m.SetTaskStatus(task.ID, "running"); err != nil {
+	// Keep task queued until resume_planning runs: with an LLM configured the
+	// holder fills the single slot, and without one the limit alone stops
+	// reconcileConcurrency from dequeuing it. Holding concMu during setup keeps
+	// the reconcile that New starts in the background from parking the new task
+	// first, which would pin its queue mode to bootstrap; bootstrap admission
+	// never starts the engine here because the server context is cancelled.
+	if err := g.m.SetConcurrency(true, 1); err != nil {
 		t.Fatal(err)
 	}
-	if err := g.m.EnqueueTask(task.ID, "resume"); err != nil {
+	holder := g.newTask(t, db.TaskCreateOptions{})
+	t.Cleanup(func() { g.s.engine.StopTask(holder.ID) })
+	if err := g.m.SetTaskStatus(holder.ID, "running"); err != nil {
 		t.Fatal(err)
 	}
-	g.s.engine.Pause(task.ID, agent.AbortPausedByOrchestrator)
+	g.s.engine.started.Store(holder.ID, true)
+	task := func() *Task {
+		g.s.concMu.Lock()
+		defer g.s.concMu.Unlock()
+		task := g.newTask(t, db.TaskCreateOptions{})
+		t.Cleanup(func() { g.s.engine.StopTask(task.ID) })
+		if err := g.m.SetTaskStatus(task.ID, "running"); err != nil {
+			t.Fatal(err)
+		}
+		if err := g.m.EnqueueTask(task.ID, "resume"); err != nil {
+			t.Fatal(err)
+		}
+		g.s.engine.Pause(task.ID, agent.AbortPausedByOrchestrator)
+		return task
+	}()
 	seedNeedsAttention(t, g, task)
 
 	code, body := g.do(t, "POST", "/api/tasks/"+task.ID+"/control", `{"action":"resume_planning"}`)
@@ -163,6 +185,38 @@ func TestResumePlanningTerminalTaskConflict(t *testing.T) {
 	}
 	if n := planningRows(t, g, task); n != 1 {
 		t.Fatalf("planner_progress rows=%d after a refused resume_planning, want 1", n)
+	}
+}
+
+// A done task whose goal was reopened after completion (its sole proof
+// withdrawn) has open work again: the operator Resume and Resume Planning
+// controls revive it through admission instead of refusing the terminal
+// state. A done task with no open goal still refuses (above). Needs
+// PostgreSQL (ARTEX_PG_DSN); skipped without it.
+func TestResumeDoneTaskWithReopenedGoal(t *testing.T) {
+	for _, action := range []string{"resume", "resume_planning"} {
+		t.Run(action, func(t *testing.T) {
+			g := newGateServer(t)
+			task := g.newTask(t, db.TaskCreateOptions{})
+			if _, err := task.Store.AddGoal(map[string]any{"text": "reopened goal"}, "human"); err != nil {
+				t.Fatal(err)
+			}
+			if err := g.m.SetTaskStatus(task.ID, "done"); err != nil {
+				t.Fatal(err)
+			}
+			seedNeedsAttention(t, g, task)
+
+			code, body := g.do(t, "POST", "/api/tasks/"+task.ID+"/control", `{"action":"`+action+`"}`)
+			if code != 200 || (body["status"] != "running" && body["status"] != "queued") {
+				t.Fatalf("%s on a done task with an open goal: %d %v, want 200 running or queued", action, code, body)
+			}
+			if n := planningRows(t, g, task); n != 0 {
+				t.Fatalf("planner_progress rows=%d after %s, want 0", n, action)
+			}
+			if lifecycle := task.lifecycleSnapshot(); lifecycle.Status == "done" {
+				t.Fatalf("lifecycle=%+v, want revived out of done", lifecycle)
+			}
+		})
 	}
 }
 
@@ -227,5 +281,151 @@ func TestBatchControlRefusesResumePlanning(t *testing.T) {
 	s.controlTasksBatch(rec, req)
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "action must be pause|resume") {
 		t.Fatalf("batch resume_planning: %d %s, want 400", rec.Code, rec.Body.String())
+	}
+}
+
+// The done-task revival rechecks the open goal inside the admission
+// UPDATE: if the reopened goal becomes met again before admission
+// commits, the revive refuses and the task stays done instead of
+// flapping done to running to done. Needs PostgreSQL (ARTEX_PG_DSN);
+// skipped without it.
+func TestAdmitDoneTaskWithOpenGoalRechecksAtAdmission(t *testing.T) {
+	g := newGateServer(t)
+	task := g.newTask(t, db.TaskCreateOptions{})
+	goalID, err := task.Store.AddGoal(map[string]any{"text": "reopened goal"}, "human")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.m.SetTaskStatus(task.ID, "done"); err != nil {
+		t.Fatal(err)
+	}
+	if err := task.Store.SetNodeState(goalID, "met"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.s.admitDoneTaskWithOpenGoal(task); err == nil {
+		t.Fatal("admission with every goal settled succeeded, want refusal")
+	}
+	if lifecycle := task.lifecycleSnapshot(); lifecycle.Status != "done" {
+		t.Fatalf("lifecycle=%+v, want still done", lifecycle)
+	}
+
+	if err := task.Store.SetNodeState(goalID, "open"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.s.admitDoneTaskWithOpenGoal(task); err != nil {
+		t.Fatalf("admission with an open goal: %v", err)
+	}
+	if lifecycle := task.lifecycleSnapshot(); lifecycle.Status == "done" {
+		t.Fatalf("lifecycle=%+v, want revived out of done", lifecycle)
+	}
+}
+
+// A delayed done-task Resume that reaches admission after the task has
+// moved on to timeout or failed must refuse: only a still-done task with
+// an open goal revives through this path. Needs PostgreSQL
+// (ARTEX_PG_DSN); skipped without it.
+func TestAdmitDoneTaskWithOpenGoalRefusesNonDone(t *testing.T) {
+	for _, status := range []string{"timeout", "failed"} {
+		t.Run(status, func(t *testing.T) {
+			g := newGateServer(t)
+			task := g.newTask(t, db.TaskCreateOptions{})
+			if _, err := task.Store.AddGoal(map[string]any{"text": "reopened goal"}, "human"); err != nil {
+				t.Fatal(err)
+			}
+			if err := g.m.SetTaskStatus(task.ID, status); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := g.s.admitDoneTaskWithOpenGoal(task); err == nil {
+				t.Fatalf("admission revived a %s task, want refusal", status)
+			}
+			if lifecycle := task.lifecycleSnapshot(); lifecycle.Status != status {
+				t.Fatalf("lifecycle=%+v, want still %s", lifecycle, status)
+			}
+		})
+	}
+}
+
+// In local execution mode, admission of a done task whose predecessor
+// processes cannot be confirmed stopped must refuse and record the
+// incomplete cleanup, like an explicit Pause. Resume stays blocked until
+// a Pause retry finishes cleanup. Needs PostgreSQL (ARTEX_PG_DSN);
+// skipped without it.
+func TestResumeDoneTaskLocalCleanupFailureBlocks(t *testing.T) {
+	g := newGateServer(t)
+	task := g.newTask(t, db.TaskCreateOptions{})
+	if _, err := task.Store.AddGoal(map[string]any{"text": "reopened goal"}, "human"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.m.SetTaskStatus(task.ID, "done"); err != nil {
+		t.Fatal(err)
+	}
+	survived := errors.New("fixture: local cleanup incomplete")
+	g.s.engine.localCleanup = func(string, ExecPrivilege) error { return survived }
+
+	if _, err := g.s.applyTaskControl(task, "resume"); !errors.Is(err, survived) {
+		t.Fatalf("resume error = %v, want the local cleanup failure", err)
+	}
+	if lifecycle := task.lifecycleSnapshot(); lifecycle.Status != "done" {
+		t.Fatalf("lifecycle=%+v, want still done after refused admission", lifecycle)
+	}
+	if !task.localPauseIncomplete {
+		t.Fatal("admission did not record the incomplete local cleanup")
+	}
+	if _, err := g.s.applyTaskControl(task, "resume"); !errors.Is(err, errLocalPauseIncomplete) {
+		t.Fatalf("resume while cleanup incomplete: %v", err)
+	}
+	if _, err := g.s.applyTaskControl(task, "pause"); !errors.Is(err, survived) {
+		t.Fatalf("pause retry while cleanup still fails: %v", err)
+	}
+
+	g.s.engine.localCleanup = func(string, ExecPrivilege) error { return nil }
+	result, err := g.s.applyTaskControl(task, "pause")
+	if err != nil || result.Status != "done" || task.localPauseIncomplete {
+		t.Fatalf("pause retry after successful cleanup: result=%+v err=%v incomplete=%v", result, err, task.localPauseIncomplete)
+	}
+	if _, err := g.s.applyTaskControl(task, "resume"); err != nil {
+		t.Fatalf("resume after cleanup finished: %v", err)
+	}
+	if lifecycle := task.lifecycleSnapshot(); lifecycle.Status == "done" {
+		t.Fatalf("lifecycle=%+v, want revived out of done", lifecycle)
+	}
+}
+
+// Revival of a done task while terminal sandbox cleanup holds the task's
+// sandbox lifecycle lock waits for the delete to finish, then admits
+// instead of refusing and leaving the task done with an open goal.
+// Needs PostgreSQL (ARTEX_PG_DSN); skipped without it.
+func TestResumeDoneTaskWaitsForSandboxCleanup(t *testing.T) {
+	g := newGateServer(t)
+	task := g.newTask(t, db.TaskCreateOptions{})
+	if _, err := task.Store.AddGoal(map[string]any{"text": "reopened goal"}, "human"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.m.SetTaskStatus(task.ID, "done"); err != nil {
+		t.Fatal(err)
+	}
+	unlock := g.s.lockTaskSandbox(task.ID)
+	done := make(chan error, 1)
+	go func() {
+		_, err := g.s.applyTaskControl(task, "resume")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		unlock()
+		t.Fatalf("resume finished during sandbox cleanup: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	unlock()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("resume after sandbox cleanup: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("resume did not finish after sandbox cleanup released the lock")
+	}
+	if lifecycle := task.lifecycleSnapshot(); lifecycle.Status == "done" {
+		t.Fatalf("lifecycle=%+v, want revived out of done", lifecycle)
 	}
 }

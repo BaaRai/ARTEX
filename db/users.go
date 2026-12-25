@@ -13,7 +13,7 @@ import (
 )
 
 // Users, identity-provider links and sessions (migration 0029_users.sql),
-// and the roles bound to users and groups (0043_role_bindings.sql). Login
+// and the roles bound to users and groups (0050_role_bindings.sql). Login
 // checks the password of a users row, every session token has a
 // user_sessions row, and a route's permission needs one of the user's roles
 // (server/auth.go, server/routes.go).
