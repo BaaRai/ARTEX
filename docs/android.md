@@ -34,15 +34,15 @@ The document covers:
 
 - `app`: package, versionName/versionCode, min/target SDK, debuggable, allowBackup, usesCleartextTraffic, testOnly, the network security config reference, shared_user_id, task_affinity and the backup attributes.
 - `permissions` and `custom_permissions`: uses-permission entries, and the package's own `<permission>` declarations with their protection level and flags.
-- `components`: activities, activity-aliases, services, receivers and providers with `exported` (explicit), `exported_effective` (an intent filter makes it exported), intent filters (actions, categories, data schemes/hosts/ports/paths), task_affinity and launch_mode, provider authorities and read/write permissions.
+- `components`: activities, activity-aliases, services, receivers and providers with `exported` (explicit), `exported_effective` (the explicit `exported` attribute when present — an intent filter implies exported only when `exported` is absent), intent filters (actions, categories, data schemes/hosts/ports/paths), task_affinity and launch_mode, provider authorities and read/write permissions.
 - `provider_paths` and `backup_rules`: the `res/xml` FileProvider paths and backup/data-extraction rules, with each entry's type, name, path and breadth.
-- `meta_data`: application meta-data whose name looks like a key, identifier, endpoint or security switch. A credential-like value is a redacted preview with a SHA-256 fingerprint, never the raw value.
+- `meta_data`: application meta-data whose name looks like a key, identifier, endpoint or security switch. A credential-like value is a redacted preview with a SHA-256 fingerprint, never the raw value — but values shorter than eight characters and numeric values are not classified as credentials and are emitted unchanged, so inspect and mask metadata before copying it into notes or chat.
 - `signing`: the signature schemes present (v1, v2, v3, v3.1), the signer certificates and debug-certificate detection. Presence only: no signature is verified.
 - `frameworks`: flutter, react_native, cordova, capacitor, xamarin, unity and hermes bytecode, with the files that prove them — this chooses the artifact to review (a JavaScript bundle or `assets/www` rather than the DEX files, or `libapp.so` for Flutter).
 - `network_security_config`: base and per-domain cleartext flags, user-CA trust, debug-overrides trust and certificate pins.
 - `urls`, `hosts` (third-party SDK and analytics hosts tagged), `secrets` (redacted previews plus fingerprints), `native_libs` (paths, sizes, SHA-256) and `assets`.
 - `code_anchors`: a read of the `classes*.dex` tables and method bodies that lists the methods calling the platform APIs behind `webview`, `weak_crypto`, `insecure_logging` and `insecure_storage`. An anchor is a place to look, not a finding; a risk area without anchors does not close its cell, because calls made by reflection, from native code or from a hybrid bundle are not seen.
-- `truncated`: the capped lists and partial passes, so a missing value is never read as an absent one.
+- `truncated`: the capped lists and partial passes, so a missing value is never read as an absent one. A provider-path file that exceeds its entry limit sets that file's own `paths_truncated` flag without adding `provider_paths` to this list, so check each provider-path file's flag as well.
 
 Read fields with `jq` instead of printing the whole document into context.
 
@@ -51,15 +51,15 @@ Read fields with `jq` instead of printing the whole document into context.
 `ingest_android_surface` turns the surface document into task facts and seeded frontier cells. It is the preferred path after extraction:
 
 - It registers the app asset and records the APK SHA-256.
-- It registers non-third-party hosts and in-scope embedded URLs as `endpoint` assets with method `UNKNOWN`; userinfo, query and fragment are stripped so query credentials never reach the asset URL.
-- It records every third-party SDK and out-of-scope host as a `third_party_intel` fact.
+- Non-third-party in-scope hosts become `ip` or `subdomain` assets. Eligible embedded URLs become `endpoint` assets with method `UNKNOWN`; userinfo, query and fragment are stripped so query credentials never reach the asset URL.
+- Third-party SDKs and out-of-scope hosts are recorded as `third_party_intel` facts. Distinct hosts are sorted by name and only the first 500 are processed; hosts past that limit receive neither assets nor intel facts, and the result does not report the truncation, so treat the host inventory as bounded rather than complete.
 - It seeds frontier candidates with their entry vector (`activity`, `provider`, `deeplink`, `manifest`, `secret:<kind>`, `static:native`, `runtime:logging`, `runtime:storage`, `static:crypto`, `runtime:webview`, `static:secrets`) and a `requires_device` flag. Exported component, deep link and provider cells use the `app:external` actor by default; backend API cells use the host or endpoint URL as surface with an empty vector.
 
 Preconditions and limits:
 
 - The task must be in coverage mode and the app package must be a declared app scope root (`task_scope` kind `app`, for example `com.example.app`). The app scope is coverage-only: it grants no network egress.
-- If the tool returns `frontier_skipped`, ask the planner or operator to declare the app scope. Never declare it yourself for every host, and never declare third-party packages.
-- Run it once per APK. Re-run only when a new build (a different SHA-256) appears, an app scope root was added after a `frontier_skipped` result, a backend scope root was added, or endpoint synchronization was incomplete; the tool then reconciles missing endpoints without discarding existing verdicts.
+- If the tool returns `frontier_skipped`, read the returned reason. "task is not in coverage mode" means switch to a coverage-mode task; adding scope does not help. "app package is not in the task's declared scope" means ask the planner or operator to declare the app scope. Never declare scope for every host, and never declare third-party packages.
+- Run it once per APK. Re-run when a new build (a different SHA-256) appears, an app scope root was added after a `frontier_skipped` result, a backend scope root was added, the frontier schema or generator changed (a different frontier hash), or endpoint synchronization was incomplete; the tool then reconciles only the missing frontier and endpoint rows while preserving existing verdicts.
 - The generic app-level cells ensure `insecure_logging`, `insecure_storage`, `weak_crypto`, `webview`, `native_code` (when `.so` libraries exist) and DEX/native hardcoded-secret review are covered even when the static surface found no manifest artifact for them. A clean `secrets` list never closes `static:secrets` by itself.
 
 Backend API cells close with traffic or replay evidence. Every new in-scope endpoint seen in app traffic must be registered with `insert_assets` (`type: "endpoint"`, URL normalized with userinfo, query string and fragment stripped, the method, and `service_ip` when the host is an IP literal) before `record_coverage` closes it. `route_discovery` closures need a complete `discovery_artifact`. Multiple HTTP methods on one URL share one frontier cell: test every observed method before closing, and record `needs_follow_up` when a new method appears after closure.
