@@ -109,6 +109,9 @@ type Server struct {
 	// targetHealthProbe is the active TCP/HEAD liveness probe run before an
 	// unreachable escalation pauses a task; nil uses the task egress dialer.
 	targetHealthProbe func(context.Context, string, string, string) bool
+	// targetBanCheck sends the request that ends or renews a ban; nil uses the
+	// same dialer.
+	targetBanCheck func(context.Context, traffic.TargetHealthEvent) traffic.BanCheck
 
 	loginLimit     *loginLimiter  // per-IP attempt limit on POST /api/auth/login
 	pwdLimit       *loginLimiter  // attempt limit on POST /api/auth/change-password (IP + session token)
@@ -119,6 +122,17 @@ type Server struct {
 	// scheduler tick and an HTTP settings change / task creation can't both count
 	// free slots off the same snapshot and over-promote past the limit.
 	concMu sync.Mutex
+	// mirroredStopCleanupWaitCheckpoint is a test checkpoint (nil in
+	// production) fired just before cleanupMirroredStop waits on concMu,
+	// so the lock-wait cancellation test can cancel at the exact point
+	// instead of sleeping.
+	mirroredStopCleanupWaitCheckpoint func()
+	// occupiesSlotCheckpoint is a test checkpoint (nil in production)
+	// fired inside occupiesConcurrencySlot after the lifecycle, barrier
+	// and readiness inputs are snapshot and before the final
+	// pending-cleanup marker load, so the reader-versus-mirror
+	// interleaving test can publish a mirrored stop at that exact point.
+	occupiesSlotCheckpoint func(t *Task)
 
 	uploadMgrOnce     sync.Once
 	uploadMgrInst     *chunkUploadManager
@@ -154,6 +168,12 @@ type Server struct {
 	// cleared alongside chatBusy under chatMu. Aborting a run does NOT touch the P3
 	// trigger queue — the drain goroutine simply proceeds to the next queued fire.
 	chatCancel map[string]context.CancelCauseFunc
+	// chatTurn identifies the registered turn per task (monotonic ids from
+	// chatTurnSeq, under chatMu). A mirrored persisted pause captures the
+	// turn it covers at mirror time and its delayed cleanup cancels only
+	// that turn, never one accepted after a Resume.
+	chatTurn    map[string]uint64
+	chatTurnSeq uint64
 	// Includes retest sandbox cleanup before shutdown.
 	conversationWG sync.WaitGroup
 	// pausedSandboxSeen records when the sandbox reaper first observed a paused
@@ -256,13 +276,17 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		log.Fatalf("[auth] JWT key: %v", err)
 	}
 	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, skillDir: skillDir, jwtKey: key, chatBusy: map[string]bool{},
-		chatCancel: map[string]context.CancelCauseFunc{}, triggerQ: map[string][]triggeredRun{},
+		chatCancel: map[string]context.CancelCauseFunc{}, chatTurn: map[string]uint64{}, triggerQ: map[string][]triggeredRun{},
 		triggerActive: map[string]int{}, triggerCfg: map[string]triggerBehavior{},
 		profChatAgents: map[int64]*agent.ChatAgent{},
 		provByProfile:  map[int64]*provEntry{},
 		taskAgents:     map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
 		loginLimit: newLoginLimiter(time.Now), pwdLimit: newLoginLimiter(time.Now)}
+	if m != nil && m.pg != nil && m.traffic != nil {
+		m.pg.SetDecoyTrafficChecker(m.traffic.SuspectedDecoys)
+	}
 	s.engine.SetActivityHook(func(taskID string) { s.clearPausedSandboxSeen(taskID) })
+	s.engine.SetMirroredStopHook(s.cleanupMirroredStop, s.currentChatTurn)
 	if m != nil && m.stagnation != nil {
 		m.stagnation.setUnreachableHandler(func(ev traffic.TargetHealthEvent) {
 			s.pauseTaskForTargetHealth(ev)
@@ -303,6 +327,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		b := s.agentsForTask(t)
 		return b.pl, b.wk
 	})
+	s.engine.SetFrontierGateResetter(s.resetTaskFrontierGate)
 	// Global readiness (Ready()/llm_configured): a global active LLM provider is
 	// installed. Task-level runnability is separate (ReadyFor → the resolver above).
 	s.engine.SetReadiness(func() bool {
@@ -2988,6 +3013,7 @@ func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
 	if err := s.m.refreshTaskCompanies(t); err != nil {
 		log.Printf("[tasks] refresh companies of task %s: %v", t.ID, err)
 	}
+	s.resetTaskFrontierGate(t.ID)
 	notifyScopeApproval(t, ts)
 	writeJSON(w, 200, ts)
 }
@@ -3159,6 +3185,7 @@ func (s *Server) taskScopeDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "scope row not found")
 		return
 	}
+	s.resetTaskFrontierGate(t.ID)
 	if err := s.m.refreshTaskCompanies(t); err != nil {
 		log.Printf("[tasks] refresh companies of task %s: %v", t.ID, err)
 	}
@@ -3774,6 +3801,9 @@ func (s *Server) intents(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, 200, taskNodeDTOs(in))
 		return
+	}
+	if limit <= 0 {
+		limit = 300
 	}
 	// Paged form: ?before=<id> (or ?page as a marker) → {items, has_more} so the
 	// worker session list can reach past the old fixed 300 boundary on scroll. It
@@ -5544,6 +5574,11 @@ func (s *Server) startTaskChat(t *Task, turn taskChatTurn) (mode, reply string, 
 	ctx = intercept.WithReviewContext(ctx, "", intercept.ReviewBackground{Source: intercept.BackgroundUserMessage, Text: turn.Message})
 	s.chatBusy[t.ID] = true
 	s.chatCancel[t.ID] = cancel
+	if s.chatTurn == nil {
+		s.chatTurn = map[string]uint64{}
+	}
+	s.chatTurnSeq++
+	s.chatTurn[t.ID] = s.chatTurnSeq
 	s.clearPausedSandboxSeen(t.ID)
 	s.chatMu.Unlock()
 	unlockSandbox()
@@ -5640,11 +5675,42 @@ func (s *Server) cancelTaskChat(taskID string, cause error) bool {
 	return cancel != nil
 }
 
+// currentChatTurn returns the id of the chat turn registered for the task,
+// or 0 when no turn is registered. The planner gate captures it while
+// mirroring a persisted pause, under taskStateMu, so the pause's delayed
+// cleanup can identify the turn it covers.
+func (s *Server) currentChatTurn(t *Task) uint64 {
+	s.chatMu.Lock()
+	defer s.chatMu.Unlock()
+	return s.chatTurn[t.ID]
+}
+
+// cancelTaskChatTurn cancels the registered chat turn only when it is the
+// turn identified by turn. A turn accepted after the pause was mirrored
+// (for example after an operator Resume) carries a different id and is
+// left alone.
+func (s *Server) cancelTaskChatTurn(taskID string, turn uint64, cause error) bool {
+	if turn == 0 {
+		return false
+	}
+	s.chatMu.Lock()
+	cancel := s.chatCancel[taskID]
+	if s.chatTurn[taskID] != turn {
+		cancel = nil
+	}
+	if cancel != nil {
+		cancel(cause)
+	}
+	s.chatMu.Unlock()
+	return cancel != nil
+}
+
 func (s *Server) finishTaskChat(taskID string, cancel context.CancelCauseFunc) {
 	cancel(agent.AbortChatTurnFinished)
 	s.chatMu.Lock()
 	delete(s.chatBusy, taskID)
 	delete(s.chatCancel, taskID)
+	delete(s.chatTurn, taskID)
 	// End of chat counts as activity: restart the idle-paused grace timer while
 	// still holding chatMu so the reaper cannot observe chatBusy=false with the
 	// old timestamp.
@@ -5725,6 +5791,7 @@ type reportStats interface {
 	CountsByType() (map[string]int, error)
 	CountsByTypeForTask(int64) (map[string]int, error)
 	CoverageLedger(int64) (*db.CoverageLedger, error)
+	CoverageResidual(int64) (*db.CoverageResidual, error)
 }
 
 func (s *Server) reportStatsStore() reportStats {
@@ -5759,10 +5826,16 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var ledger *db.CoverageLedger
+	var residual *db.CoverageResidual
 	if t.CoverageEnabled {
 		if ledger, err = stats.CoverageLedger(taskID); err != nil {
 			log.Printf("[report] task=%s coverage ledger: %v", t.ID, err)
 			writeErr(w, 500, "report unavailable: the coverage ledger lookup failed, retry")
+			return
+		}
+		if residual, err = stats.CoverageResidual(taskID); err != nil {
+			log.Printf("[report] task=%s coverage residual: %v", t.ID, err)
+			writeErr(w, 500, "report unavailable: the coverage frontier lookup failed, retry")
 			return
 		}
 	}
@@ -5796,7 +5869,7 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 	md := report.Markdown(report.Input{
 		Title: t.Description, Goal: t.Goal, GeneratedAt: time.Now(),
 		AssetCounts: counts, Findings: activeFindings, Coverage: ledger,
-		Quality: quality,
+		Quality: quality, Residual: residual,
 	})
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 	w.WriteHeader(200)

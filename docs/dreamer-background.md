@@ -39,6 +39,8 @@ candidates, facts and intents in place.
   task has none. Environment-only model configuration is not used by this prototype. The guarded model client retains the existing destination policy.
   There is no automatic model failover, task pause or task-budget mutation.
 - One completion per pass without provider retries, a two-minute deadline and a 4096-token output request.
+  An answer that fails validation (a quote that is not in the source, broken JSON) goes back with the exact
+  error, for at most three completions within the same deadline; validation still decides every answer.
   Usage, including rejected completions, is recorded in the separate Dreamer
   ledger. Operator/model failures leave records unconsumed and existing candidates intact.
 

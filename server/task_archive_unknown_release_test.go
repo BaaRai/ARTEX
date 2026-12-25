@@ -95,7 +95,7 @@ func TestAdmissionRefusesATaskWhoseArchiveIsUnresolved(t *testing.T) {
 	if err != nil || stored == nil {
 		t.Fatalf("read back: %+v err=%v", stored, err)
 	}
-	if err := s.m.ApplyTaskAdmission(task.ID, stored.Status, "running", false, "resume", false, false); err == nil {
+	if err := s.m.ApplyTaskAdmission(task.ID, stored.Status, "running", false, "resume", false, false, true); err == nil {
 		t.Fatal("a task whose archive is still in flight was admitted")
 	} else if !strings.Contains(err.Error(), "unresolved archive") {
 		t.Fatalf("admission refused for the wrong reason: %v", err)
@@ -107,7 +107,7 @@ func TestAdmissionRefusesATaskWhoseArchiveIsUnresolved(t *testing.T) {
 	if _, err := s.m.pg.Exec(`UPDATE task_archives SET state=$2 WHERE id=$1`, job.ID, pgdb.ArchiveReady); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.m.ApplyTaskAdmission(task.ID, stored.Status, "running", false, "resume", false, false); err != nil {
+	if err := s.m.ApplyTaskAdmission(task.ID, stored.Status, "running", false, "resume", false, false, true); err != nil {
 		t.Fatalf("admission after the archive resolved: %v", err)
 	}
 }

@@ -204,11 +204,16 @@ func TestGreyboxSourceSkillVisibilitySeedAndToggleOff(t *testing.T) {
 // to the same {pentest, worker} binding every existing entry uses; the other
 // two (playwright-cli, scopesentry) are checked separately below because they
 // are deliberately NOT in the map, and finding-evidence is checked separately
-// because it also reaches planner/mainagent.
+// because it also reaches planner/mainagent. The three audit skills
+// (ad-network-audit, binary-security-review, cloud-k8s-audit) came later with
+// the same {pentest, worker} binding.
 var recentlyAddedPentestWorkerSkills = []string{
+	"ad-network-audit",
 	"ai-app-security",
 	"api-security",
 	"bbot-recon",
+	"binary-security-review",
+	"cloud-k8s-audit",
 	"codeaudit",
 	"edr-bypass-re",
 	"ghidra",

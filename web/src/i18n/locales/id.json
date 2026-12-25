@@ -653,6 +653,7 @@
   "Custom · {kind}": "Kustom · {kind}",
   "Custom <b>script</b> tools run Python with it. Auto-detected at startup (python3 first); you can enter an absolute path to a venv / specific version here; leave empty to auto-detect at runtime.": "Tool <b>script</b> kustom menjalankannya dengan Python. Terdeteksi otomatis saat startup (python3 lebih dulu); Anda dapat memasukkan path absolut ke venv / versi tertentu di sini; kosongkan untuk deteksi otomatis saat runtime.",
   "Custom headers": "Header kustom",
+  "Custom headers line {line} must use KEY=VALUE with a valid header name": "Pada baris {line} di header kustom, gunakan KEY=VALUE dengan nama header yang valid",
   "Extra arguments must be a JSON object": "Argumen tambahan harus berupa objek JSON",
   "Extra arguments (JSON)": "Argumen tambahan (JSON)",
   "Merged into each Responses API request.": "Digabungkan ke setiap request Responses API.",
