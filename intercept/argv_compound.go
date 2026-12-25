@@ -1863,6 +1863,7 @@ func flockMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
 					i++
 					continue
 				}
+				w.possible = true
 				return false
 			}
 			if name == "command" {
@@ -1886,6 +1887,7 @@ func flockMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
 				i += 2
 				continue
 			}
+			w.possible = true
 			return false
 		}
 
@@ -1921,6 +1923,7 @@ func flockMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
 					consumedNext = true
 				}
 			default:
+				w.possible = true
 				return false
 			}
 		}
@@ -2131,8 +2134,8 @@ var wrapperSpecs = map[string]wrapperSpec{
 	"flock": {
 		shortNoArg:   "sxeunFo",
 		shortArg:     "wE",
-		longNoArg:    strSet("shared", "exclusive", "unlock", "nb", "nonblock", "no-fork", "close", "verbose"),
-		longArg:      strSet("timeout", "wait", "conflict-exit-code"),
+		longNoArg:    strSet("shared", "exclusive", "unlock", "nb", "nonblock", "nonblocking", "no-fork", "close", "verbose", "fcntl"),
+		longArg:      strSet("timeout", "wait", "conflict-exit-code", "start", "length", "fd"),
 		posBeforeCmd: 1, // LOCKFILE
 	},
 	"strace": {

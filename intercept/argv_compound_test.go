@@ -67,6 +67,8 @@ func TestArgvDenyAndAskCompoundAndWrapped(t *testing.T) {
 		{"watch compound quoted string", `watch "echo ok; nmap -p 80 x"`},
 		{"watch compound escaped semicolon", `watch echo ok \; nmap -p 80 x`},
 		{"flock", "flock -n /tmp/lock nmap -p 80 x"},
+		{"flock --nonblocking", "flock --nonblocking /tmp/lock nmap -p 80 x"},
+		{"flock unknown long option fails closed", "flock --future-option /tmp/lock nmap -p 80 x"},
 		{"flock -c after lockfile", "flock /tmp/lock -c 'nmap -p 80 x'"},
 		{"flock -c before lockfile", "flock -n -c 'nmap -p 80 x' /tmp/lock"},
 		{"strace", "strace -f -o /tmp/trace nmap -p 80 x"},
