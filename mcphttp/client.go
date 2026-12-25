@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -167,10 +168,12 @@ func redirectPolicy(base *url.URL) func(*http.Request, []*http.Request) error {
 func parseMCPURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return nil, fmt.Errorf("mcp url: %w", err)
+		// Never quote the URL or url.Parse's error (which quotes its
+		// input): the endpoint may carry credentials in userinfo or query.
+		return nil, errors.New("mcp url: invalid URL")
 	}
 	if originKey(u) == "" {
-		return nil, fmt.Errorf("mcp url must be an absolute http or https URL with a host: %q", raw)
+		return nil, errors.New("mcp url must be an absolute http or https URL with a host")
 	}
 	return u, nil
 }
@@ -329,7 +332,7 @@ func readSSEEndpoint(r *bufio.Reader, base *url.URL) (string, error) {
 		}
 		u, err := url.Parse(candidate)
 		if err != nil {
-			return "", fmt.Errorf("mcp sse endpoint URL: %w", err)
+			return "", errors.New("mcp sse endpoint URL is invalid")
 		}
 		if u.User != nil {
 			return "", errors.New("mcp sse endpoint must not carry userinfo")
@@ -632,7 +635,7 @@ func (c *Client) roundTrip(ctx context.Context, body rpcRequest, expectResp bool
 	if !expectResp {
 		return nil, nil // notification — no JSON-RPC body to parse
 	}
-	if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+	if mediaType, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type")); err == nil && mediaType == "text/event-stream" {
 		return parseSSE(resp.Body, body.ID)
 	}
 	return decodeRPC(resp.Body)
