@@ -1660,13 +1660,19 @@ func extractScriptLiterals(s string) []scriptLiteralSpan {
 	return out
 }
 
+// isCommandWrapperName reports whether prog runs the rest of its own argv as a
+// command, so unwrapSimpleCommand can step past it. The runners in wrapperSpecs
+// that take the command as text (su, runuser and script, with -c) or after
+// their own template syntax (parallel, see parallelChild) are not among them.
 func isCommandWrapperName(prog string) bool {
 	switch prog {
-	case "env", "timeout", "command", "nohup", "time", "nice", "sudo", "stdbuf", "xargs", "exec", "busybox":
+	case "time", "busybox":
 		return true
-	default:
+	case "su", "runuser", "script", "parallel":
 		return false
 	}
+	_, ok := wrapperSpecs[prog]
+	return ok
 }
 
 func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int) bool {
@@ -1698,7 +1704,7 @@ func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int) bool {
 		if len(fields) > 0 {
 			words := make([]callWord, len(fields))
 			for i, f := range fields {
-				words[i] = callWord{Value: f, Literal: true}
+				words[i] = callWord{Value: f, Literal: true, AssignLike: hasAssignPrefix(f)}
 			}
 			uProg, uRest := unwrapSimpleCommand(words)
 			if httpClientProgs[strings.ToLower(uProg)] && commandMatchesMutatingHTTP(uProg, uRest, lit, nil, depth+1) {
@@ -1728,7 +1734,7 @@ func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int) bool {
 			if val == "" {
 				continue
 			}
-			group = append(group, callWord{Value: val, Literal: true})
+			group = append(group, callWord{Value: val, Literal: true, AssignLike: hasAssignPrefix(val)})
 			rawParts = append(rawParts, val)
 		}
 		if len(group) < 2 {
@@ -1813,57 +1819,11 @@ func unwrapSimpleCommand(words []callWord) (string, []callWord) {
 		}
 		prog := path.Base(words[0].Value)
 		rest := words[1:]
+		if !isCommandWrapperName(prog) {
+			return prog, rest
+		}
 		switch prog {
-		case "env":
-			i := 0
-			for i < len(rest) {
-				if rest[i].AssignLike {
-					i++
-					continue
-				}
-				if !rest[i].Literal {
-					break
-				}
-				tok := rest[i].Value
-				if tok == "--" {
-					i++
-					break
-				}
-				if tok == "-u" || tok == "-C" || tok == "--unset" || tok == "--chdir" {
-					i += 2
-					continue
-				}
-				if strings.HasPrefix(tok, "-") {
-					i++
-					continue
-				}
-				break
-			}
-			words = rest[min(i, len(rest)):]
-		case "timeout":
-			i := 0
-			for i < len(rest) && rest[i].Literal {
-				tok := rest[i].Value
-				if tok == "--" {
-					i++
-					break
-				}
-				if tok == "-k" || tok == "-s" || tok == "--kill-after" || tok == "--signal" {
-					i += 2
-					continue
-				}
-				if strings.HasPrefix(tok, "-") {
-					i++
-					continue
-				}
-				break
-			}
-			// Skip timeout duration argument.
-			if i < len(rest) {
-				i++
-			}
-			words = rest[min(i, len(rest)):]
-		case "command", "nohup", "time":
+		case "time":
 			i := 0
 			for i < len(rest) && rest[i].Literal && strings.HasPrefix(rest[i].Value, "-") {
 				if rest[i].Value == "--" {
@@ -1872,114 +1832,104 @@ func unwrapSimpleCommand(words []callWord) (string, []callWord) {
 				}
 				i++
 			}
-			words = rest[min(i, len(rest)):]
-		case "nice":
-			i := 0
-			for i < len(rest) && rest[i].Literal {
-				tok := rest[i].Value
-				if tok == "-n" || tok == "--adjustment" {
-					i += 2
-					continue
-				}
-				if strings.HasPrefix(tok, "-") {
-					i++
-					continue
-				}
-				break
-			}
-			words = rest[min(i, len(rest)):]
-		case "sudo":
-			i := 0
-			for i < len(rest) && rest[i].Literal {
-				tok := rest[i].Value
-				if tok == "--" {
-					i++
-					break
-				}
-				if tok == "-u" || tok == "-g" || tok == "-C" || tok == "-p" || tok == "-h" {
-					i += 2
-					continue
-				}
-				if strings.HasPrefix(tok, "-") {
-					i++
-					continue
-				}
-				break
-			}
-			words = rest[min(i, len(rest)):]
-		case "stdbuf":
-			i := 0
-			for i < len(rest) && rest[i].Literal {
-				tok := rest[i].Value
-				if tok == "-i" || tok == "-o" || tok == "-e" {
-					i += 2
-					continue
-				}
-				if strings.HasPrefix(tok, "-") {
-					i++
-					continue
-				}
-				break
-			}
-			words = rest[min(i, len(rest)):]
-		case "exec":
-			i := 0
-			for i < len(rest) && rest[i].Literal {
-				tok := rest[i].Value
-				if tok == "--" {
-					i++
-					break
-				}
-				if tok == "-a" {
-					i += 2
-					continue
-				}
-				if strings.HasPrefix(tok, "-") {
-					i++
-					continue
-				}
-				break
-			}
-			if i >= len(rest) {
-				return prog, rest
-			}
-			words = rest[min(i, len(rest)):]
+			words = rest[i:]
+			continue
 		case "busybox":
 			if len(rest) == 0 || (rest[0].Literal && strings.HasPrefix(rest[0].Value, "-")) {
 				return prog, rest
 			}
 			words = rest
-		case "xargs":
-			i := 0
-			for i < len(rest) && rest[i].Literal {
-				tok := rest[i].Value
-				if tok == "--" {
-					i++
-					break
-				}
-				switch tok {
-				case "-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s",
-					"--arg-file", "--delimiter",
-					"--max-lines", "--max-args", "--max-procs", "--max-chars",
-					"--process-slot-var":
-					i += 2
-					continue
-				}
-				if strings.HasPrefix(tok, "-") {
-					i++
-					continue
-				}
-				break
+			continue
+		case "env":
+			if split, ok := envSplitStringWords(rest); ok {
+				words = split
+				continue
 			}
-			if i >= len(rest) {
-				return prog, rest
-			}
-			words = rest[min(i, len(rest)):]
-		default:
+		}
+		// The options come from the table the argv rules use. An option the
+		// table does not know is read as a flag, which is the first candidate.
+		candidates, _ := stripOneWrapperCandidates(prog, rest)
+		// sudo also reads options after an assignment: sudo A=1 -u root id.
+		for wrapperSpecs[prog].skipAssigns && len(candidates) > 0 && isWrapperOption(prog, candidates[0][0]) {
+			candidates, _ = stripOneWrapperCandidates(prog, candidates[0])
+		}
+		if len(candidates) == 0 {
 			return prog, rest
 		}
+		words = candidates[0]
 	}
 	return "", nil
+}
+
+// isWrapperOption reports whether stripOneWrapperCandidates reads w as an option
+// of prog. A bare "-" is one only for env.
+func isWrapperOption(prog string, w callWord) bool {
+	if w.Value == "-" {
+		return w.Literal && wrapperSpecs[prog].allowBareMin
+	}
+	return w.Literal && strings.HasPrefix(w.Value, "-")
+}
+
+// envSplitStringWords returns the command line that env -S/--split-string
+// builds: env itself, the words of the string, then the arguments after it. env
+// reads its own options and assignments from the string too, so the result
+// starts with env again. ok is false when args carry no fixed split string.
+func envSplitStringWords(args []callWord) (words []callWord, ok bool) {
+	spec := wrapperSpecs["env"]
+	for i := 0; i < len(args) && args[i].Literal; i++ {
+		tok := args[i].Value
+		if tok == "--" || !strings.HasPrefix(tok, "-") {
+			return nil, false
+		}
+		text, attached, found := "", false, false
+		if name, isLong := strings.CutPrefix(tok, "--"); isLong {
+			name, text, attached = strings.Cut(name, "=")
+			found = name == "split-string"
+			if !found && !attached && spec.longArg[name] {
+				i++
+			}
+		} else if j := strings.IndexAny(tok, "S"+spec.shortArg); j > 0 {
+			// The first option in a bundle that takes a value takes the rest
+			// of the word, or the next word when nothing is left.
+			text, attached = tok[j+1:], j+1 < len(tok)
+			found = tok[j] == 'S'
+			if !found && !attached {
+				i++
+			}
+		}
+		if !found {
+			continue
+		}
+		if !attached {
+			i++
+			if i >= len(args) || !args[i].Literal {
+				return nil, false
+			}
+			text = args[i].Value
+		}
+		return append(splitStringWords("env "+text), args[i+1:]...), true
+	}
+	return nil, false
+}
+
+// splitStringWords splits text the way env -S does. The quoting it honours is
+// close to the shell's, but shell operators are plain text to it, so text that
+// is not a single simple command is split on blanks.
+func splitStringWords(text string) []callWord {
+	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(text), "")
+	if err != nil || len(f.Stmts) != 1 || len(f.Stmts[0].Redirs) > 0 || f.Stmts[0].Background {
+		return wrapperWords(text)
+	}
+	call, ok := f.Stmts[0].Cmd.(*syntax.CallExpr)
+	if !ok {
+		return wrapperWords(text)
+	}
+	words := make([]callWord, len(call.Args))
+	for i, a := range call.Args {
+		words[i] = callWordOf(a)
+		words[i].word = a
+	}
+	return words
 }
 
 // adbShellRemoteWords parses adb global flags and reports whether the command

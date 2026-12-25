@@ -58,7 +58,7 @@ func wrapperWords(seg string) []callWord {
 	}
 	words := make([]callWord, len(fields))
 	for i, f := range fields {
-		words[i] = callWord{Value: f, Literal: true}
+		words[i] = callWord{Value: f, Literal: true, AssignLike: hasAssignPrefix(f)}
 	}
 	return words
 }
