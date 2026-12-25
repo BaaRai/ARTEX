@@ -3,6 +3,7 @@ package intercept
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -382,6 +383,13 @@ func TestParallelOptionOperandIsNotTheCommand(t *testing.T) {
 		{"-P $JOBS", post, true},
 		{"-l $N", post, true},
 		{"-l $(echo 1)", post, true},
+		{"-l $'1'", post, true},
+		{"-l $'echo'", post, false},
+		{"-l '$x'", post, false},
+		// An optional string operand can be ::: or a lone dash.
+		{`-i ":::"`, post, true},
+		{"--eof :::", post, true},
+		{"-i -", post, true},
 		// Options without an operand, known or not.
 		{"-k", post, true},
 		{"--tag", post, true},
@@ -402,8 +410,42 @@ func TestParallelOptionOperandIsNotTheCommand(t *testing.T) {
 				t.Errorf("ClassifyHTTPAction: mutating = %v, want %v (hosts=%v)", mut, tc.wantMut, hosts)
 			}
 			ctx := WithStatefulActor(WithStatefulGuard(context.Background(), NewStatefulTargetGuard()), "task-1", 7)
-			if err := CheckStatefulTool(ctx, "Bash", input, cmd, ""); (err != nil) != tc.wantMut {
-				t.Errorf("CheckStatefulTool: err = %v, want a missing baseline: %v", err, tc.wantMut)
+			err := CheckStatefulTool(ctx, "Bash", input, cmd, "")
+			if tc.wantMut && (err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required")) {
+				t.Errorf("CheckStatefulTool: err = %v, want a missing baseline", err)
+			}
+			if !tc.wantMut && err != nil {
+				t.Errorf("CheckStatefulTool: err = %v, want nil for a read", err)
+			}
+		})
+	}
+}
+
+// TestExecWrapperChildWithSubstitution pins that a substitution in the child
+// command neither hides a known HTTP client nor makes an unknown program a read.
+func TestExecWrapperChildWithSubstitution(t *testing.T) {
+	for _, tc := range []struct {
+		cmd     string
+		wantMut bool
+	}{
+		{"parallel -j 2 curl$(true) -d 'a=1' https://target.lab.local/api ::: one", true},
+		{"find . -exec curl$(true) -d 'a=1' https://target.lab.local/api \\;", true},
+		{"parallel -P $(nproc) curl -H \"X: $(id)\" -d 'a=1' https://target.lab.local/api ::: one", true},
+		{"parallel \"$(command -v curl)\" -d 'a=1' https://target.lab.local/api ::: one", true},
+		{"parallel $(command -v curl) -d 'a=1' https://target.lab.local/api ::: one", true},
+		{"parallel $CURL -d 'a=1' https://target.lab.local/api ::: one", true},
+		{"find . -exec \"$(command -v curl)\" -d 'a=1' https://target.lab.local/api \\;", true},
+		{"parallel timeout $(echo 5) curl -d 'a=1' https://target.lab.local/api ::: one", true},
+		{"find . -exec timeout $(echo 5) curl -d 'a=1' https://target.lab.local/api \\;", true},
+		{"parallel -j 2 curl$(true) -s https://target.lab.local/{} ::: one", false},
+		{"parallel \"$(command -v curl)\" -s https://target.lab.local/{} ::: one", false},
+		{"parallel \"$(dirname x)/echo\" curl -d 'a=1' https://target.lab.local/api ::: one", false},
+		{"find . -exec echo $(id) curl -d 'a=1' https://target.lab.local/api \\;", false},
+	} {
+		t.Run(tc.cmd, func(t *testing.T) {
+			input, _ := json.Marshal(map[string]string{"command": tc.cmd})
+			if hosts, mut := ClassifyHTTPAction("Bash", input, tc.cmd, ""); mut != tc.wantMut {
+				t.Errorf("mutating = %v, want %v (hosts=%v)", mut, tc.wantMut, hosts)
 			}
 		})
 	}

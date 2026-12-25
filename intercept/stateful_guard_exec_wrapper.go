@@ -56,10 +56,8 @@ var parallelOptionalOpts = map[string]parallelOperand{
 // start of a word.
 var parallelNumber = regexp.MustCompile(`^[-+]?(?:[0-9][0-9_]*(?:\.[0-9_]*)?|\.[0-9][0-9_]*)(?:[eE][-+]?[0-9_]+)?`)
 
-// isParallelNumber reports whether a word is such a number. An expansion counts
-// as one: if it were the command instead, the guard could not name it anyway.
 func isParallelNumber(word string) bool {
-	return strings.HasPrefix(word, "$") || word != "" && parallelNumber.FindString(word) == word
+	return word != "" && parallelNumber.FindString(word) == word
 }
 
 // parallelNextOperand reports how a GNU parallel option word treats the next
@@ -178,25 +176,27 @@ func findExecChild(rest []callWord) []callWord {
 func parallelChild(rest []callWord) []callWord {
 	pending := parallelNoOperand
 	for i := 0; i < len(rest); {
-		word, next := shellWordAt(rest, i)
+		word, expands, next := shellWordAt(rest, i)
+		option := strings.HasPrefix(word, "-") && word != "-"
 		switch {
-		case pending == parallelRequiredOperand:
+		case pending == parallelRequiredOperand,
+			pending == parallelOptionalString && !option,
+			// An expansion counts as the number: if it were the command
+			// instead, the guard could not name it anyway.
+			pending == parallelOptionalNumber && (expands || isParallelNumber(word)):
 			// Taken before anything else: in `--tagstring -P curl` the -P is the
-			// tag, and even -- or ::: can be an operand.
+			// tag, and even ::: can be an operand.
 			pending = parallelNoOperand
 		case word == ":::":
 			return nil
 		case word == "--":
 			// End of options: the next word is the command.
 			pending = parallelNoOperand
-		case strings.HasPrefix(word, "-"):
+		case option:
 			// Only the options with an operand can consume the next word.
 			// -k/--keep-order and the other flags do not, so
 			// `parallel -k curl -d …` keeps curl as the command.
 			pending = parallelNextOperand(word)
-		case pending == parallelOptionalString,
-			pending == parallelOptionalNumber && isParallelNumber(word):
-			pending = parallelNoOperand
 		default:
 			end := i
 			for end < len(rest) && rest[end].Value != ":::" {
@@ -210,11 +210,13 @@ func parallelChild(rest []callWord) []callWord {
 }
 
 // shellWordAt returns the shell word that starts at words[i], without its quotes
-// and escapes, and the index after it. wrapperWords splits on every space, so a
-// quoted or escaped space spreads one shell word over several of its words.
-func shellWordAt(words []callWord, i int) (string, int) {
+// and escapes, whether it starts with an expansion, and the index after it.
+// wrapperWords splits on every space, so a quoted or escaped space spreads one
+// shell word over several of its words.
+func shellWordAt(words []callWord, i int) (word string, expands bool, next int) {
 	var sb strings.Builder
 	var quote byte
+	ansi := false // inside $'…', where a backslash escapes
 	for ; i < len(words); i++ {
 		v := words[i].Value
 		escaped := false
@@ -224,22 +226,47 @@ func shellWordAt(words []callWord, i int) (string, int) {
 			case escaped:
 				sb.WriteByte(c)
 				escaped = false
-			case c == '\\' && quote != '\'':
+			case c == '\\' && (quote != '\'' || ansi):
 				escaped = true
 			case quote != 0 && c == quote:
-				quote = 0
+				quote, ansi = 0, false
 			case quote == 0 && (c == '\'' || c == '"'):
 				quote = c
+			case quote == 0 && c == '$' && k+1 < len(v) && (v[k+1] == '\'' || v[k+1] == '"'):
+				// $'…' and $"…" are quotes, not expansions.
+				k++
+				quote, ansi = v[k], v[k] == '\''
 			default:
+				if c == '$' && quote != '\'' && sb.Len() == 0 {
+					expands = true
+				}
 				sb.WriteByte(c)
 			}
 		}
 		if quote == 0 && !escaped {
-			return sb.String(), i + 1
+			return sb.String(), expands, i + 1
 		}
 		sb.WriteByte(' ')
 	}
-	return sb.String(), i
+	return sb.String(), expands, i
+}
+
+// substPlaceholder stands for a command or process substitution in the text the
+// wrapper scanners read.
+const substPlaceholder = "$()"
+
+// dropSubstPlaceholders removes the placeholders inside a word once the child is
+// located, so `curl$(true)` is read as curl. A word that is only a substitution
+// keeps its place: `timeout $(echo 5) curl` still runs curl.
+func dropSubstPlaceholders(words []callWord) []callWord {
+	out := make([]callWord, len(words))
+	for i, w := range words {
+		if v := strings.ReplaceAll(w.Value, substPlaceholder, ""); strings.Trim(v, `"`) != "" {
+			w.Value = v
+		}
+		out[i] = w
+	}
+	return out
 }
 
 // childMutatesHTTP reports whether a wrapper's child command is a mutating HTTP
@@ -248,6 +275,15 @@ func shellWordAt(words []callWord, i int) (string, int) {
 // request.
 func childMutatesHTTP(words []callWord) bool {
 	prog, _ := unwrapSimpleCommand(words)
+	words = dropSubstPlaceholders(words)
+	name, expands, _ := shellWordAt([]callWord{{Value: prog}}, 0)
+	name = strings.ReplaceAll(name, substPlaceholder, "")
+	if expands && (name == "" || name[0] == '$') {
+		// The program is only known when it runs: judge the text, as the direct
+		// path does.
+		return textMatchesMutatingHTTP(joinPayloadWords(words, -1))
+	}
+	prog, _ = unwrapSimpleCommand(words)
 	p := strings.ToLower(wrapperProgramBase(prog))
 	if isScriptInterpreter(p) {
 		// An interpreter child is read like one on the direct path: only its

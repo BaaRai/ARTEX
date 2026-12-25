@@ -1455,7 +1455,7 @@ func commandMatchesMutatingHTTP(prog string, rest []callWord, shallow string, st
 	// between -P and curl.
 	if stmt != nil {
 		if _, ok := stmt.Cmd.(*syntax.CallExpr); ok {
-			shallow = renderStmtSubst(stmt, "$()")
+			shallow = renderStmtSubst(stmt, substPlaceholder)
 		}
 	}
 	return mutatingThroughExecWrapper(shallow)
