@@ -5,15 +5,49 @@ import (
 	"strings"
 )
 
-// parallelValueOpts are GNU parallel's options that take a separate operand,
-// so the word after them is not the command. Every other option is a flag.
-var parallelValueOpts = map[string]bool{
-	"-j": true, "--jobs": true, "-S": true, "--sshlogin": true, "--sshloginfile": true,
-	"-a": true, "--arg-file": true, "--colsep": true, "-I": true, "--replace": true,
-	"--results": true, "--joblog": true, "-L": true, "--load": true, "--delay": true,
-	"--timeout": true, "-n": true, "--max-args": true, "--tmpdir": true, "--block": true,
-	"-N": true, "--max-lines": true, "--halt": true, "--limit": true, "--memfree": true,
-	"--nice": true, "--basefile": true, "--env": true, "--rpl": true,
+// parallelValueOpts are the GNU parallel options with an operand that
+// wrapperSpecs["parallel"] does not list: that table also serves the argv rules,
+// which read an option they do not know both ways, while the guard reads it as a
+// flag. The operand of -e, -i, --eof, --replace and --max-lines is optional, but
+// parallel takes a separate word for it too.
+var parallelValueOpts = strSet(
+	"-D", "-e", "-i", "-J", "-s",
+	"--arg-file-sep", "--arg-sep", "--argfile", "--argfilesep", "--argsep",
+	"--basenameextensionreplace", "--basenamereplace", "--bf", "--bin", "--block-size",
+	"--block-timeout", "--blocksize", "--blocktimeout", "--bner", "--bnr", "--bt",
+	"--col-sep", "--compressprogram", "--ctag-string", "--ctagstring", "--debug",
+	"--decompress-program", "--decompressprogram", "--dirnamereplace", "--dnr",
+	"--eof", "--er", "--extensionreplace", "--filter", "--group-by", "--groupby",
+	"--halt-on-error", "--haltonerror", "--header", "--id", "--jl", "--limit",
+	"--linkinputsource", "--max-chars", "--max-lines", "--max-replace-args", "--maxargs",
+	"--maxchars", "--maxprocs", "--maxreplaceargs", "--memsuspend", "--parens",
+	"--process-slot-var", "--processslotvar", "--profile", "--replace", "--res",
+	"--result", "--return", "--rpl", "--rsync-opts", "--rsyncopts", "--semaphore-name",
+	"--semaphore-timeout", "--semaphorename", "--semaphoretimeout", "--seqreplace",
+	"--shard", "--slf", "--slotreplace", "--sql-and-worker", "--sql-master",
+	"--sql-worker", "--sqlandworker", "--sqlmaster", "--sqlworker", "--ssh",
+	"--ssh-delay", "--st", "--tag-string", "--tempdir", "--template", "--term-seq",
+	"--termseq", "--tf", "--tmpdir", "--tmpl", "--total", "--totaljobs",
+	"--transfer-file", "--transfer-files", "--transferfiles", "--trc", "--trim",
+	"--use-decompress-program", "--usecompressprogram", "--usedecompressprogram",
+	"--work-dir", "--xapplyinputsource",
+)
+
+// parallelOptTakesNext reports whether a GNU parallel option word takes the next
+// word as its operand, so that word is not the command. An operand attached to
+// the option (-P2, --max-procs=2) leaves the next word alone, and in a bundle
+// (-kP 2) only the last letter can take it.
+func parallelOptTakesNext(opt string) bool {
+	spec := wrapperSpecs["parallel"]
+	if name, ok := strings.CutPrefix(opt, "--"); ok {
+		return spec.longArg[name] || parallelValueOpts[opt]
+	}
+	for i := 1; i < len(opt); i++ {
+		if strings.IndexByte(spec.shortArg, opt[i]) >= 0 || parallelValueOpts["-"+opt[i:i+1]] {
+			return i == len(opt)-1
+		}
+	}
+	return false
 }
 
 // mutatingThroughExecWrapper reports whether the command that a find -exec or a
@@ -110,7 +144,7 @@ func parallelChild(rest []callWord) []callWord {
 				// Only the options that take a separate operand consume the
 				// next word. -k/--keep-order and the other flags do not, so
 				// `parallel -k curl -d …` keeps curl as the command.
-				skipValue = !strings.Contains(w.Value, "=") && parallelValueOpts[w.Value]
+				skipValue = parallelOptTakesNext(w.Value)
 				continue
 			}
 			if skipValue {

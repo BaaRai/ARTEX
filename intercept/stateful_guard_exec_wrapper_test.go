@@ -1,6 +1,7 @@
 package intercept
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 )
@@ -288,5 +289,83 @@ func TestShellPayloadWithArgs(t *testing.T) {
 		if got := shellPayloadWithArgs(tc.prog, args); got != tc.want {
 			t.Errorf("shellPayloadWithArgs(%q) = %q, want %q", tc.prog, got, tc.want)
 		}
+	}
+}
+
+// The operand of a GNU parallel option is not the command: every option that
+// takes one, in each spelling GNU parallel accepts, leaves the child after it to
+// be classified and to need a baseline.
+func TestParallelOptionOperandIsNotTheCommand(t *testing.T) {
+	const post = `curl -d 'a=1' https://target.lab.local/api ::: one two`
+	for _, tc := range []struct {
+		opts    string
+		child   string
+		wantMut bool
+	}{
+		// Separate operand.
+		{"-j 2", post, true},
+		{"-P 2", post, true},
+		{"-P 2", `http POST https://target.lab.local/api ::: one`, true},
+		{"--max-procs 2", post, true},
+		{"-C ,", post, true},
+		{"--colsep ,", post, true},
+		{"-d ,", post, true},
+		{"--delimiter ,", post, true},
+		{"--tagstring x", post, true},
+		{"--workdir /tmp", post, true},
+		{"--wd /tmp", post, true},
+		{"--retries 2", post, true},
+		{"-E END", post, true},
+		{"-e END", post, true},
+		{"--eof END", post, true},
+		{"-i {}", post, true},
+		{"--replace {}", post, true},
+		{"-s 1000", post, true},
+		{"--max-chars 1000", post, true},
+		{"--total-jobs 2", post, true},
+		{"--transferfile /tmp/x", post, true},
+		{"--tf /tmp/x", post, true},
+		{"--tmpdir /tmp", post, true},
+		{"--limit true", post, true},
+		{"--rpl {x}", post, true},
+		{"--results out --joblog log --halt now,fail=1", post, true},
+		{"-k -P 2 --retries 3 --bar", post, true},
+		// The last letter of a bundle takes the next word.
+		{"-kP 2", post, true},
+		// Attached operand: the next word is the command.
+		{"-j2", post, true},
+		{"-P2", post, true},
+		{"-kP2", post, true},
+		{"-C,", post, true},
+		{"-d,", post, true},
+		{"-eEND", post, true},
+		{"-I{}", post, true},
+		{"--max-procs=2", post, true},
+		{"--tagstring=x", post, true},
+		{"--workdir=/tmp", post, true},
+		{"--retries=2", post, true},
+		{"--eof=END", post, true},
+		// Options without an operand, known or not.
+		{"-k", post, true},
+		{"--tag", post, true},
+		{"--line-buffered", post, true},
+		{"-P 2 --", post, true},
+		// A read-only child stays a read.
+		{"-P 2", `curl -s https://target.lab.local/{} ::: one`, false},
+		{"-d ,", `curl -s https://target.lab.local/{} ::: one`, false},
+		{"--tagstring x", `echo curl -d 'a=1' https://target.lab.local/api ::: one`, false},
+		{"--line-buffered", `echo curl -d 'a=1' https://target.lab.local/api ::: one`, false},
+	} {
+		cmd := "parallel " + tc.opts + " " + tc.child
+		t.Run(cmd, func(t *testing.T) {
+			input, _ := json.Marshal(map[string]string{"command": cmd})
+			if hosts, mut := ClassifyHTTPAction("Bash", input, cmd, ""); mut != tc.wantMut {
+				t.Errorf("ClassifyHTTPAction: mutating = %v, want %v (hosts=%v)", mut, tc.wantMut, hosts)
+			}
+			ctx := WithStatefulActor(WithStatefulGuard(context.Background(), NewStatefulTargetGuard()), "task-1", 7)
+			if err := CheckStatefulTool(ctx, "Bash", input, cmd, ""); (err != nil) != tc.wantMut {
+				t.Errorf("CheckStatefulTool: err = %v, want a missing baseline: %v", err, tc.wantMut)
+			}
+		})
 	}
 }
