@@ -287,6 +287,47 @@ VALUES($1,$2,$3,$4) ON CONFLICT (exploration_id,src_id,rel,dst_id) DO NOTHING`, 
 			}
 		}
 	}
+	return emitDreamerLessonCandidatesTx(ctx, tx, expID, writebacks, recordIDs)
+}
+
+// emitDreamerLessonCandidatesTx closes the loop from a published Dreamer
+// proposal into the lesson library: each promoted candidate becomes one
+// unvalidated ('candidate') lesson, evidenced by the proposal's own graph node
+// (source_kind='dream', source_id=node id). It runs inside the publication
+// transaction and only for a newly stored batch, so a repeated input window
+// adds no new lesson. Gated behind the same opt-in as extraction; a task with
+// several companies emits nothing, as a lesson row names at most one company.
+func emitDreamerLessonCandidatesTx(ctx context.Context, tx *sql.Tx, expID int64, writebacks []DreamerWriteback, recordIDs []int64) error {
+	if !AutomaticLessonsEnabled() {
+		return nil
+	}
+	var taskID sql.NullInt64
+	err := tx.QueryRowContext(ctx, `SELECT id FROM tasks WHERE exploration_id=$1 AND deleted_at IS NULL`, expID).Scan(&taskID)
+	if errors.Is(err, sql.ErrNoRows) || !taskID.Valid {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	categoryID, companyIDs, err := taskLessonScopeQ(ctx, tx, taskID.Int64)
+	if err != nil {
+		return err
+	}
+	if len(companyIDs) > 1 {
+		return nil
+	}
+	companyID := lessonExtractCompanyID(companyIDs)
+	for i, wb := range writebacks {
+		summary, _ := wb.Payload["summary"].(string)
+		if summary == "" {
+			continue
+		}
+		if _, err := emitLessonCandidateQ(ctx, tx, LessonKindCaution,
+			dreamerLessonCue, "Dreamer proposed: "+summary,
+			LessonSourceDream, recordIDs[i], categoryID, companyID, "kind="+wb.Kind); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

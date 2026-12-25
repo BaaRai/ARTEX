@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -38,6 +39,30 @@ const (
 	lessonCueMax    = 160
 	lessonActionMax = 320
 	lessonDetailMax = 200
+)
+
+// Lesson kinds (mirror the rsi_lessons CHECK constraint).
+const (
+	LessonKindPositive = "positive"
+	LessonKindNegative = "negative"
+	LessonKindCaution  = "caution"
+)
+
+// Evidence source kinds. finding/retest come from task-outcome extraction;
+// stall/dream are the breaker- and Dreamer-origin candidates that close the
+// loop from planner stalls and Dreamer proposals into the lesson library.
+const (
+	LessonSourceFinding = "finding"
+	LessonSourceRetest  = "retest"
+	LessonSourceStall   = "stall"
+	LessonSourceDream   = "dream"
+)
+
+// Stable cues for the breaker/Dreamer candidates so repeated emissions dedupe
+// onto one lesson per scope rather than multiplying rows.
+const (
+	stallLessonCue   = "planner stall"
+	dreamerLessonCue = "dreamer proposal"
 )
 
 func lessonText(s string, limit int) string {
@@ -329,6 +354,37 @@ func upsertLessonQ(ctx context.Context, q sqlExecQuerier, key, kind, cue, action
 			END
 		RETURNING id`, key, kind, cue, action, categoryID, companyID).Scan(&id)
 	return id, err
+}
+
+// emitLessonCandidateQ upserts one unvalidated lesson candidate and records a
+// single evidence row for it, reusing the exact dedupe/upsert and evidence path
+// that task-outcome extraction uses (upsertLessonQ + rsi_lesson_evidence). New
+// candidates land at status 'candidate' per the rsi_lessons default, so the
+// outcome-weighting path can later adopt or retire them. The same evidence gate
+// as extraction applies (cue + action + a real source id), and the live-evidence
+// upsert makes a repeat emission of the same (kind,cue,action,source) idempotent
+// rather than inflating support. Returns the lesson id, or 0 when the gate
+// rejects the write.
+func emitLessonCandidateQ(ctx context.Context, q sqlExecQuerier, kind, cue, action, sourceKind string, sourceID, categoryID, companyID int64, detail string) (int64, error) {
+	cue = lessonText(cue, lessonCueMax)
+	action = lessonText(action, lessonActionMax)
+	if cue == "" || action == "" || sourceID == 0 {
+		return 0, nil // evidence gate: no write without cue + action + source
+	}
+	id, err := upsertLessonQ(ctx, q, lessonDedupeKey(kind, categoryID, companyID, cue, action),
+		kind, cue, action, categoryID, companyID)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := q.ExecContext(ctx, `
+		INSERT INTO rsi_lesson_evidence(lesson_id,source_kind,source_id,detail)
+		VALUES($1,$2,$3,$4)
+		ON CONFLICT (lesson_id, source_kind, source_id) WHERE withdrawn_at IS NULL
+		DO UPDATE SET detail=EXCLUDED.detail`,
+		id, sourceKind, sourceID, lessonText(detail, lessonDetailMax)); err != nil {
+		return 0, err
+	}
+	return id, nil
 }
 
 // retractLessonEvidenceQ withdraws this source from lessons of fromKind and
@@ -690,3 +746,6 @@ func RenderLessons(lessons []Lesson, maxChars int) (block string, renderedIDs []
 	}
 	return b.String(), renderedIDs
 }
+
+// AutomaticLessonsEnabled gates deterministic lesson emission behind an explicit opt-in.
+func AutomaticLessonsEnabled() bool { return os.Getenv("ARTEX_RSI_LESSONS_ENABLED") == "1" }
