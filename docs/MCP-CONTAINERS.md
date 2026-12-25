@@ -133,8 +133,10 @@ target of `Dockerfile.mcp-rea` has them), and the nodes must pull it without a
 pull secret. Pre-pull it: the first call waits while the pod starts. The
 runner runs only the bridge and its probes in that pod; `bash` stays its first
 process, reaps orphaned children and passes SIGTERM on to the bridge. Pause
-and delete cancel a start or call under way and send no new call. A call carries at most 512 KiB, the most
-a Kubernetes exec takes in its URL. The chart refuses profiles whose commands
+and delete cancel a setup, start or call under way. The pod is never restarted
+in place: if it ended between two calls, the next `call` is not sent and
+reports the reset, and the session after it is new. A call carries at most
+512 KiB, the most a Kubernetes exec takes in its URL. The chart refuses profiles whose commands
 would not fit in its admission policy (about 67 KB of profile JSON in all).
 
 Unlike Docker, there is no per-pod limit of 256 processes (only the kubelet's
@@ -153,7 +155,8 @@ recovers container ownership after restart; changed profiles replace that
 session on its next use. On Kubernetes, the first call after a runner restart
 replaces the pod: a new session. Pause/delete removes all MCP containers for the task,
 including detached children. Failed transport/deadline/oversized responses
-reset only that MCP container, preserving Bash and task files; open analysis
+reset only that MCP container, preserving Bash and task files (a deadline that
+passes while the task itself is being set up removes what was set up); open analysis
 state must then be established again. Calls are never automatically replayed.
 
 Resource isolation does not repair unbounded file searches or recursive data

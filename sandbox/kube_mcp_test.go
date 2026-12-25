@@ -21,14 +21,13 @@ var kubeTestMCPProfile = MCPProfile{Image: "artex-mcp:test", Command: "/usr/bin/
 
 const kubeTestMCPTools = `{"tools":[{"name":"mcp__fixture__step","description":"step","schema":{"type":"object"}}]}`
 
-// newMCPKube is a backend with the fixture profile whose bridge answers calls
-// with kubeTestMCPTools.
-func newMCPKube(t *testing.T) (*fakeKubeAPI, *KubernetesBackend) {
+// newMCPKube is a backend with the fixture profile and a bridge that lists it.
+func newMCPKube(t *testing.T, mod ...func(*KubeConfig)) (*fakeKubeAPI, *KubernetesBackend) {
 	t.Helper()
 	f, srv := newFakeKubeAPI(t)
-	b := newTestKubeBackend(t, f, srv, func(c *KubeConfig) {
+	b := newTestKubeBackend(t, f, srv, append([]func(*KubeConfig){func(c *KubeConfig) {
 		c.MCPProfiles = map[string]MCPProfile{"fixture": kubeTestMCPProfile}
-	})
+	}}, mod...)...)
 	f.execFn = mcpBridgeExec(kubeTestMCPTools, 0)
 	return f, b
 }
@@ -63,6 +62,11 @@ func (f *fakeKubeAPI) mcpExecs() [][]string {
 	return out
 }
 
+// mcpRan reports whether an MCP container ran a command with the argument.
+func (f *fakeKubeAPI) mcpRan(arg string) bool {
+	return slices.ContainsFunc(f.mcpExecs(), func(argv []string) bool { return slices.Contains(argv, arg) })
+}
+
 func (f *fakeKubeAPI) podNames(prefix string) []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -91,6 +95,24 @@ func decodePayload(t *testing.T, chunks []string, out any) {
 	}
 }
 
+// startMCP starts the fixture's session in t1, or uses it.
+func startMCP(t *testing.T, b *KubernetesBackend) {
+	t.Helper()
+	if _, err := mcpList(b, "t1"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// writeMCPProfiles writes an ARTEX_MCP_PROFILES_FILE.
+func writeMCPProfiles(t *testing.T, raw string) string {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "mcp-profiles.json")
+	if err := os.WriteFile(file, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
 func TestKubeMCPRunsInItsOwnIsolatedPod(t *testing.T) {
 	f, b := newMCPKube(t)
 	h := kubeTaskHash("t1")
@@ -113,10 +135,13 @@ func TestKubeMCPRunsInItsOwnIsolatedPod(t *testing.T) {
 
 	// The worker's pod and container security, DNS and scheduling.
 	for _, k := range []string{"securityContext", "automountServiceAccountToken", "enableServiceLinks", "hostNetwork", "hostPID", "hostIPC",
-		"shareProcessNamespace", "dnsPolicy", "dnsConfig", "serviceAccountName", "runtimeClassName", "affinity", "restartPolicy", "terminationGracePeriodSeconds"} {
+		"shareProcessNamespace", "dnsPolicy", "dnsConfig", "serviceAccountName", "runtimeClassName", "affinity", "terminationGracePeriodSeconds"} {
 		if !reflect.DeepEqual(dig(mp, "spec", k), dig(w, "spec", k)) {
 			t.Errorf("MCP pod spec.%s = %v, the worker's is %v", k, dig(mp, "spec", k), dig(w, "spec", k))
 		}
+	}
+	if dig(mp, "spec", "restartPolicy") != "Never" {
+		t.Errorf("MCP pod restartPolicy = %v", dig(mp, "spec", "restartPolicy"))
 	}
 	c := dig(mp, "spec", "containers", 0)
 	if !reflect.DeepEqual(dig(c, "securityContext"), dig(w, "spec", "containers", 0, "securityContext")) || len(dig(mp, "spec", "containers").([]any)) != 1 {
@@ -159,7 +184,7 @@ func TestKubeMCPRunsInItsOwnIsolatedPod(t *testing.T) {
 		t.Errorf("MCP labels = %v", dig(mp, "metadata", "labels"))
 	}
 
-	// Its policy: no ingress, egress only to the task's proxy; the proxy admits it.
+	// Its policy, and the proxy's.
 	np := f.obj("networkpolicies", "artex-m-"+h)
 	if dig(np, "spec", "podSelector", "matchLabels", LabelComponent) != "mcp" || dig(np, "spec", "podSelector", "matchLabels", LabelTaskHash) != h ||
 		len(dig(np, "spec", "ingress").([]any)) != 0 || len(dig(np, "spec", "egress").([]any)) != 1 ||
@@ -187,9 +212,7 @@ func TestKubeMCPRunsInItsOwnIsolatedPod(t *testing.T) {
 	}
 
 	// The next call reuses the session: no pod, no probe.
-	if out, err := mcpList(b, "t1"); err != nil || len(out.Tools) != 1 {
-		t.Fatalf("second list = %+v, %v", out, err)
-	}
+	startMCP(t, b)
 	if got := f.podNames("artex-m-"); !slices.Equal(got, pods) || len(f.mcpExecs()) != 5 {
 		t.Fatalf("second call: pods %v, execs %q", got, f.mcpExecs())
 	}
@@ -224,16 +247,12 @@ func TestKubeMCPRefusesWithoutProfileOrWithOversizedCall(t *testing.T) {
 
 func TestKubeMCPReplacesPodOnProfileOrProxyChange(t *testing.T) {
 	f, b := newMCPKube(t)
-	if _, err := mcpList(b, "t1"); err != nil {
-		t.Fatal(err)
-	}
+	startMCP(t, b)
 	first := f.podNames("artex-m-")
 	changed := kubeTestMCPProfile
 	changed.MemoryMiB = 2048
 	b.cfg.MCPProfiles["fixture"] = changed
-	if _, err := mcpList(b, "t1"); err != nil {
-		t.Fatal(err)
-	}
+	startMCP(t, b)
 	second := f.podNames("artex-m-")
 	if len(second) != 1 || second[0] == first[0] || dig(f.obj("pods", second[0]), "spec", "containers", 0, "resources", "limits", "memory") != "2048Mi" {
 		t.Fatalf("after a profile change: %v -> %v", first, second)
@@ -244,31 +263,17 @@ func TestKubeMCPReplacesPodOnProfileOrProxyChange(t *testing.T) {
 	cp.proxyIP = "fd00:10:43::a"
 	b.tasks["t1"] = &cp
 	b.mu.Unlock()
-	if _, err := mcpList(b, "t1"); err != nil {
-		t.Fatal(err)
-	}
+	startMCP(t, b)
 	third := f.podNames("artex-m-")
 	if len(third) != 1 || third[0] == second[0] || envOf(dig(f.obj("pods", third[0]), "spec", "containers", 0))["HTTP_PROXY"] != "http://[fd00:10:43::a]:3128" {
 		t.Fatalf("after a proxy change: %v -> %v", second, third)
-	}
-	// A pod whose bridge was never released (its removal failed) is replaced.
-	b.mu.Lock()
-	b.mcps["t1"].sessions["fixture"].started = false
-	b.mu.Unlock()
-	if _, err := mcpList(b, "t1"); err != nil {
-		t.Fatal(err)
-	}
-	if fourth := f.podNames("artex-m-"); len(fourth) != 1 || fourth[0] == third[0] {
-		t.Fatalf("a pod never released was reused: %v -> %v", third, fourth)
 	}
 }
 
 func TestKubeMCPFailedCallsResetOnlyTheSession(t *testing.T) {
 	f, b := newMCPKube(t)
 	h := kubeTaskHash("t1")
-	if _, err := mcpList(b, "t1"); err != nil {
-		t.Fatal(err)
-	}
+	startMCP(t, b)
 	worker := f.podNames("artex-w-")
 	for _, c := range []struct {
 		name, out string
@@ -287,9 +292,7 @@ func TestKubeMCPFailedCallsResetOnlyTheSession(t *testing.T) {
 			t.Fatalf("%s: MCP pod kept: %v", c.name, got)
 		}
 		f.setExec(mcpBridgeExec(kubeTestMCPTools, 0))
-		if _, err := mcpList(b, "t1"); err != nil || len(f.podNames("artex-m-")) != 1 {
-			t.Fatalf("%s: no new session: %v", c.name, err)
-		}
+		startMCP(t, b)
 	}
 	// A broken exec stream: the call may still run, so the session goes.
 	f.setExec(mcpBridgeExec("", -1))
@@ -307,16 +310,18 @@ func TestKubeMCPKillAndDeleteRemoveItsPods(t *testing.T) {
 	f, b := newMCPKube(t)
 	ctx := context.Background()
 	h := kubeTaskHash("t1")
-	if _, err := mcpList(b, "t1"); err != nil {
-		t.Fatal(err)
+	startMCP(t, b)
+	// ensure is a call that started now, continued later.
+	ensure := func() func() error {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		mt, s := b.mcps["t1"], b.mcps["t1"].sessions["fixture"]
+		return func() error {
+			_, err := b.ensureMCP(ctx, "t1", func() bool { return b.mcpCurrent("t1", mt) }, "fixture", s, kubeTestMCPProfile)
+			return err
+		}
 	}
-	b.mu.Lock()
-	mt, s := b.mcps["t1"], b.mcps["t1"].sessions["fixture"]
-	epoch := mt.epoch
-	b.mu.Unlock()
-	stale := func(epoch uint64) func() bool {
-		return func() bool { return b.mcpCurrent("t1", mt, epoch, "fixture", s) }
-	}
+	stale := ensure()
 	if err := b.Kill(ctx, "t1"); err != nil {
 		t.Fatal(err)
 	}
@@ -324,7 +329,7 @@ func TestKubeMCPKillAndDeleteRemoveItsPods(t *testing.T) {
 		t.Fatalf("Kill: MCP pods %v, ops %v", got, f.opsSnapshot())
 	}
 	// A call that started before Kill starts no pod after it.
-	if _, err := b.ensureMCP(ctx, "t1", stale(epoch), "fixture", s, kubeTestMCPProfile); !errors.Is(err, ErrNotFound) || len(f.podNames("artex-m-")) != 0 {
+	if err := stale(); !errors.Is(err, ErrNotFound) || len(f.podNames("artex-m-")) != 0 {
 		t.Fatalf("stale call after Kill: %v, pods %v", err, f.podNames("artex-m-"))
 	}
 	// A new call starts a new session.
@@ -332,16 +337,14 @@ func TestKubeMCPKillAndDeleteRemoveItsPods(t *testing.T) {
 		t.Fatalf("after Kill: %v", err)
 	}
 	// A Delete that fails half-way stops the calls that started before it too.
-	b.mu.Lock()
-	epoch = mt.epoch
-	b.mu.Unlock()
+	stale = ensure()
 	f.mu.Lock()
 	f.failDelete["artex-p-"+h] = true
 	f.mu.Unlock()
 	if err := b.Delete(ctx, "t1"); err == nil {
 		t.Fatal("Delete succeeded without deleting the proxy Service")
 	}
-	if _, err := b.ensureMCP(ctx, "t1", stale(epoch), "fixture", s, kubeTestMCPProfile); !errors.Is(err, ErrNotFound) || len(f.podNames("artex-m-")) != 0 {
+	if err := stale(); !errors.Is(err, ErrNotFound) || len(f.podNames("artex-m-")) != 0 {
 		t.Fatalf("stale call after a failed Delete: %v, pods %v", err, f.podNames("artex-m-"))
 	}
 	f.mu.Lock()
@@ -359,33 +362,134 @@ func TestKubeMCPKillAndDeleteRemoveItsPods(t *testing.T) {
 	if left != nil {
 		t.Fatal("Delete kept the task's MCP sessions")
 	}
-	if _, err := b.ensureMCP(ctx, "t1", stale(mt.epoch), "fixture", s, kubeTestMCPProfile); !errors.Is(err, ErrNotFound) || f.count("pods") != 0 {
+	if err := stale(); !errors.Is(err, ErrNotFound) || f.count("pods") != 0 {
 		t.Fatalf("stale call after Delete: %v", err)
 	}
 }
 
+// While a worker command runs beside three MCP pods that stop slowly or not at
+// all, Kill ends the command within the panel's deadline and keeps the worker.
+func TestKubeMCPKillDoesNotWaitToKillTheWorker(t *testing.T) {
+	for _, c := range []string{"slow", "stuck", "stuck without a worker"} {
+		t.Run(c, func(t *testing.T) {
+			f, b := newMCPKube(t)
+			for _, name := range []string{"fixture", "two", "three"} {
+				b.cfg.MCPProfiles[name] = kubeTestMCPProfile
+				if _, err := b.MCP(context.Background(), "t1", MCPRequest{Server: name, Method: "list", TimeoutMS: 30000}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			worker, stuck := f.podNames("artex-w-"), c != "slow"
+			f.mu.Lock()
+			f.podLinger = 3 // about a second for each pod
+			for n := range f.objs["pods"] {
+				f.failDelete[n] = stuck && strings.HasPrefix(n, "artex-m-")
+			}
+			f.mu.Unlock()
+			if c == "stuck without a worker" {
+				b.tasks["t1"].workerPod = ""
+			}
+			var beside atomic.Int32 // MCP pods still there at the worker's kill
+			f.setExec(func(_ string, argv []string) (string, string, int) {
+				if slices.Contains(argv, "--kill-uid") {
+					beside.Store(int32(len(f.podNames("artex-m-"))))
+				}
+				return "", "", 0
+			})
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			err := b.Kill(ctx, "t1")
+			if (err != nil) != stuck || errors.Is(err, ErrNotFound) || ctx.Err() != nil {
+				t.Errorf("Kill: %v, deadline %v", err, ctx.Err())
+			}
+			if n := beside.Load(); (n == 3) != (c != "stuck without a worker") || !slices.Equal(f.podNames("artex-w-"), worker) {
+				t.Errorf("kill-uid ran beside %d MCP pods, worker %v -> %v", n, worker, f.podNames("artex-w-"))
+			}
+			if left := len(f.podNames("artex-m-")); left != map[bool]int{true: 3}[stuck] {
+				t.Errorf("%d MCP pods left", left)
+			}
+		})
+	}
+}
+
+// A Kill also cancels the task setup of an MCP call.
+func TestKubeMCPKillCancelsTheSetupOfACall(t *testing.T) {
+	f, b := newMCPKube(t, func(cfg *KubeConfig) { cfg.PodReadyTimeout = 20 * time.Second })
+	f.podMode["artex-w-"+kubeTaskHash("t1")] = "pending"
+	done := make(chan error, 1)
+	go func() { _, err := mcpList(b, "t1"); done <- err }()
+	for len(f.podNames("artex-w-")) == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	start := time.Now()
+	if err := b.Kill(context.Background(), "t1"); !errors.Is(err, ErrNotFound) || time.Since(start) > 3*time.Second {
+		t.Fatalf("Kill: %v after %s", err, time.Since(start))
+	}
+	if err := <-done; !errors.Is(err, ErrNotFound) || f.count("pods") != 0 {
+		t.Fatalf("the MCP call after Kill: %v, pods %v", err, f.podNames(""))
+	}
+}
+
+// A failed session is over even when its pod cannot be deleted; one whose pod
+// ended between two calls is reported as reset, once.
+func TestKubeMCPNeverReusesAFailedSession(t *testing.T) {
+	f, b := newMCPKube(t)
+	ctx := context.Background()
+	call := func() (MCPResponse, error) {
+		return b.MCP(ctx, "t1", MCPRequest{Server: "fixture", Method: "call", Name: "mcp__fixture__step", TimeoutMS: 30000})
+	}
+	for _, exit := range []int{1, -1} { // the bridge failed, the stream broke
+		if _, err := call(); err != nil {
+			t.Fatal(err)
+		}
+		pod := f.podNames("artex-m-")[0]
+		f.failDelete[pod] = true
+		f.setExec(mcpBridgeExec("", exit))
+		if out, err := call(); !out.Reset || (err != nil) != (exit < 0) {
+			t.Fatalf("exit %d: %+v, %v", exit, out, err)
+		}
+		f.setExec(mcpBridgeExec(kubeTestMCPTools, 0))
+		before := len(f.mcpExecs())
+		if out, err := call(); err == nil || len(f.mcpExecs()) != before {
+			t.Fatalf("exit %d: the next call went to the old pod: %+v, %v", exit, out, err)
+		}
+		delete(f.failDelete, pod)
+		if out, err := call(); err != nil || out.Reset || slices.Contains(f.podNames("artex-m-"), pod) {
+			t.Fatalf("exit %d: no new session: %+v, %v", exit, out, err)
+		}
+	}
+	first := f.podNames("artex-m-")
+	f.setPodPhase(first[0], "Failed", false)
+	if out, err := mcpList(b, "t1"); err != nil || len(out.Tools) != 1 { // lists, but the state is lost
+		t.Fatalf("list after the pod ended: %+v, %v", out, err)
+	}
+	second := f.podNames("artex-m-")
+	if out, err := call(); err != nil || !out.Reset || !strings.Contains(out.Error, "session was reset") {
+		t.Fatalf("call after the pod ended: %+v, %v", out, err)
+	}
+	if out, err := call(); err != nil || out.Reset || len(second) != 1 || second[0] == first[0] || !slices.Equal(second, f.podNames("artex-m-")) {
+		t.Fatalf("new session: %+v, %v, pods %v -> %v -> %v", out, err, first, second, f.podNames("artex-m-"))
+	}
+}
+
 func TestKubeMCPProbeFailuresNeverStartTheServer(t *testing.T) {
+	deny := func(answer string) func(*fakeKubeAPI) {
+		return func(f *fakeKubeAPI) {
+			f.denyFn = func(pod string, _ []string) (string, string, int) {
+				if strings.HasPrefix(pod, "artex-m-") {
+					return answer, "", 0
+				}
+				return kubeProbeBlocked + "\n", "", 0
+			}
+		}
+	}
 	for _, c := range []struct {
 		name string
 		mod  func(*fakeKubeAPI)
 		want string
 	}{
-		{"direct egress open", func(f *fakeKubeAPI) {
-			f.denyFn = func(pod string, _ []string) (string, string, int) {
-				if strings.HasPrefix(pod, "artex-m-") {
-					return "artex-probe:open\n", "", 0
-				}
-				return kubeProbeBlocked + "\n", "", 0
-			}
-		}, "not in effect"},
-		{"probe error", func(f *fakeKubeAPI) {
-			f.denyFn = func(pod string, _ []string) (string, string, int) {
-				if strings.HasPrefix(pod, "artex-m-") {
-					return "artex-probe:error\n", "", 0
-				}
-				return kubeProbeBlocked + "\n", "", 0
-			}
-		}, "network probe MCP server egress deny failed"},
+		{"direct egress open", deny("artex-probe:open\n"), "not in effect"},
+		{"probe error", deny("artex-probe:error\n"), "network probe MCP server egress deny failed"},
 		{"no bash in the image", func(f *fakeKubeAPI) {
 			f.execFn = func(pod string, argv []string) (string, string, int) {
 				if strings.HasPrefix(pod, "artex-m-") {
@@ -403,10 +507,8 @@ func TestKubeMCPProbeFailuresNeverStartTheServer(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("err = %v, want %q", err, c.want)
 			}
-			for _, e := range f.mcpExecs() {
-				if slices.Contains(e, "touch") || slices.Contains(e, "--call") {
-					t.Fatalf("server started or called after a failed probe: %q", e)
-				}
+			if f.mcpRan("touch") || f.mcpRan("--call") {
+				t.Fatalf("server started or called after a failed probe: %q", f.mcpExecs())
 			}
 			if got := f.podNames("artex-m-"); len(got) != 0 {
 				t.Fatalf("MCP pod left: %v", got)
@@ -432,9 +534,7 @@ func TestKubeMCPDeletesUnknownPodsOfItsServer(t *testing.T) {
 	}
 	stray("artex-m-"+h+"-aaaaaa", "fixture")
 	stray("artex-m-"+h+"-bbbbbb", "other")
-	if _, err := mcpList(b, "t1"); err != nil {
-		t.Fatal(err)
-	}
+	startMCP(t, b)
 	got := f.podNames("artex-m-")
 	if len(got) != 2 || slices.Contains(got, "artex-m-"+h+"-aaaaaa") || !slices.Contains(got, "artex-m-"+h+"-bbbbbb") {
 		t.Fatalf("MCP pods = %v", got)
@@ -447,9 +547,7 @@ func TestKubeMCPDeletesUnknownPodsOfItsServer(t *testing.T) {
 
 func TestKubeMCPKeepsPodWhenTheTaskIsSetUpAgain(t *testing.T) {
 	f, b := newMCPKube(t)
-	if _, err := mcpList(b, "t1"); err != nil {
-		t.Fatal(err)
-	}
+	startMCP(t, b)
 	mcp, worker := f.podNames("artex-m-"), f.podNames("artex-w-")
 	// A scope change replaces the worker and the proxy behind the same Service.
 	req := execReq("true")
@@ -482,28 +580,15 @@ func TestKubeMCPConcurrentCallsShareOneSession(t *testing.T) {
 		return kubeTestMCPTools, "", 0
 	})
 	var wg sync.WaitGroup
-	errs := make(chan error, 4)
 	for range 4 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			_, err := mcpList(b, "t1")
-			errs <- err
-		}()
+		wg.Go(func() {
+			if _, err := mcpList(b, "t1"); err != nil {
+				t.Error(err)
+			}
+		})
 	}
 	wg.Wait()
-	close(errs)
-	for err := range errs {
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	created := 0
-	for _, op := range f.opsSnapshot() {
-		if strings.HasPrefix(op, "create pods/artex-m-") {
-			created++
-		}
-	}
+	created := strings.Count(strings.Join(f.opsSnapshot(), " "), "create pods/artex-m-")
 	if created != 1 || most.Load() != 1 {
 		t.Fatalf("%d MCP pods created, at most %d calls at once: %v", created, most.Load(), f.opsSnapshot())
 	}
@@ -515,19 +600,13 @@ func TestKubeConfigFromEnvLoadsMCPProfiles(t *testing.T) {
 			t.Setenv(k, "")
 		}
 	}
-	file := filepath.Join(t.TempDir(), "mcp-profiles.json")
 	raw, _ := json.Marshal(map[string]MCPProfile{"fixture": kubeTestMCPProfile})
-	if err := os.WriteFile(file, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("ARTEX_MCP_PROFILES_FILE", file)
+	t.Setenv("ARTEX_MCP_PROFILES_FILE", writeMCPProfiles(t, string(raw)))
 	cfg, err := KubeConfigFromEnv()
 	if err != nil || !reflect.DeepEqual(cfg.MCPProfiles, map[string]MCPProfile{"fixture": kubeTestMCPProfile}) {
 		t.Fatalf("profiles = %+v, %v", cfg.MCPProfiles, err)
 	}
-	if err := os.WriteFile(file, []byte(`{"fixture":{"image":"x","command":"python3","memory_mib":1024}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	t.Setenv("ARTEX_MCP_PROFILES_FILE", writeMCPProfiles(t, `{"fixture":{"image":"x","command":"python3","memory_mib":1024}}`))
 	if _, err := KubeConfigFromEnv(); err == nil {
 		t.Fatal("invalid profile accepted")
 	}
@@ -542,12 +621,7 @@ func TestKubeConfigFromEnvLoadsMCPProfiles(t *testing.T) {
 func TestKubeMCPKillDoesNotWaitForAStartingPod(t *testing.T) {
 	for _, c := range []string{"not ready", "probed"} {
 		t.Run(c, func(t *testing.T) {
-			f, srv := newFakeKubeAPI(t)
-			b := newTestKubeBackend(t, f, srv, func(cfg *KubeConfig) {
-				cfg.MCPProfiles = map[string]MCPProfile{"fixture": kubeTestMCPProfile}
-				cfg.PodReadyTimeout = 20 * time.Second
-			})
-			f.execFn = mcpBridgeExec(kubeTestMCPTools, 0)
+			f, b := newMCPKube(t, func(cfg *KubeConfig) { cfg.PodReadyTimeout = 20 * time.Second })
 			if _, err := b.Exec(context.Background(), "t1", execReq("true")); err != nil {
 				t.Fatal(err)
 			}
@@ -558,9 +632,8 @@ func TestKubeMCPKillDoesNotWaitForAStartingPod(t *testing.T) {
 				f.denyFn = func(pod string, _ []string) (string, string, int) {
 					if strings.HasPrefix(pod, "artex-m-") {
 						once.Do(func() { close(probing) })
-						// Until the Kill deletes the pod: a start that held the
-						// task lock across its probes would keep the exec and
-						// the Kill waiting.
+						// A start that held the task lock across its probes
+						// would keep the exec and the Kill waiting.
 						for end := time.Now().Add(15 * time.Second); f.obj("pods", pod) != nil && time.Now().Before(end); {
 							time.Sleep(20 * time.Millisecond)
 						}
@@ -593,10 +666,8 @@ func TestKubeMCPKillDoesNotWaitForAStartingPod(t *testing.T) {
 			if time.Since(start) > 10*time.Second {
 				t.Fatalf("the start was not cancelled: %s", time.Since(start))
 			}
-			for _, e := range f.mcpExecs() {
-				if slices.Contains(e, "touch") || slices.Contains(e, "--call") {
-					t.Fatalf("an MCP pod was released after Kill: %q", e)
-				}
+			if f.mcpRan("touch") || f.mcpRan("--call") {
+				t.Fatalf("an MCP pod was released after Kill: %q", f.mcpExecs())
 			}
 			if got := f.podNames("artex-m-"); len(got) != 0 {
 				t.Fatalf("MCP pods after Kill: %v", got)
@@ -609,9 +680,7 @@ func TestKubeMCPKillDoesNotWaitForAStartingPod(t *testing.T) {
 // after it.
 func TestKubeMCPCallFromBeforeDeleteSetsUpNothing(t *testing.T) {
 	f, b := newMCPKube(t)
-	if _, err := mcpList(b, "t1"); err != nil {
-		t.Fatal(err)
-	}
+	startMCP(t, b)
 	unlock, _ := b.lockTask("t1")
 	done := make(chan error, 1)
 	go func() { _, err := mcpList(b, "t1"); done <- err }()
@@ -639,8 +708,8 @@ func TestKubeMCPCallFromBeforeDeleteSetsUpNothing(t *testing.T) {
 	}
 }
 
-// The bridge is released only while no Kill or Delete came since the call
-// started, also when the start has not seen the cancellation yet.
+// The bridge is released only while no Kill or Delete came, also when the start
+// has not seen the cancellation yet.
 func TestKubeMCPReleasesOnlyACurrentCall(t *testing.T) {
 	f, b := newMCPKube(t)
 	if _, err := b.Exec(context.Background(), "t1", execReq("true")); err != nil {
@@ -649,7 +718,7 @@ func TestKubeMCPReleasesOnlyACurrentCall(t *testing.T) {
 	f.denyFn = func(pod string, _ []string) (string, string, int) {
 		if strings.HasPrefix(pod, "artex-m-") {
 			b.mu.Lock()
-			b.mcps["t1"].epoch++ // what stopMCPs does before it closes stop
+			delete(b.mcps, "t1") // stopMCPs, before its cancellation arrives
 			b.mu.Unlock()
 		}
 		return kubeProbeBlocked + "\n", "", 0
@@ -657,13 +726,11 @@ func TestKubeMCPReleasesOnlyACurrentCall(t *testing.T) {
 	if _, err := mcpList(b, "t1"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("call that is no longer current: %v", err)
 	}
-	for _, e := range f.mcpExecs() {
-		if slices.Contains(e, "touch") || slices.Contains(e, "--call") {
-			t.Fatalf("released or called: %q", e)
-		}
+	if f.mcpRan("touch") || f.mcpRan("--call") {
+		t.Fatalf("released or called: %q", f.mcpExecs())
 	}
-	if got := f.podNames("artex-m-"); len(got) != 0 {
-		t.Fatalf("MCP pods left: %v", got)
+	if err := b.Kill(context.Background(), "t1"); err != nil || len(f.podNames("artex-m-")) != 0 {
+		t.Fatalf("Kill: %v, MCP pods left: %v", err, f.podNames("artex-m-"))
 	}
 }
 
@@ -674,10 +741,9 @@ func TestKubeMCPNoRequestOnceKillBegan(t *testing.T) {
 		f, b := newMCPKube(t)
 		f.execFn = func(_ string, argv []string) (string, string, int) {
 			if slices.Contains(argv, "touch") {
-				// The release succeeds; the Kill's cancellation comes too
-				// late for it.
+				// The Kill's cancellation comes too late for the release.
 				b.mu.Lock()
-				b.mcps["t1"].epoch++
+				delete(b.mcps, "t1")
 				b.mu.Unlock()
 			}
 			return kubeTestMCPTools, "", 0
@@ -685,10 +751,8 @@ func TestKubeMCPNoRequestOnceKillBegan(t *testing.T) {
 		if _, err := mcpList(b, "t1"); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("call after the Kill began: %v", err)
 		}
-		for _, e := range f.mcpExecs() {
-			if slices.Contains(e, "--call") {
-				t.Fatalf("request sent after the Kill began: %q", e)
-			}
+		if f.mcpRan("--call") {
+			t.Fatalf("request sent after the Kill began: %q", f.mcpExecs())
 		}
 	})
 	t.Run("during the request", func(t *testing.T) {
@@ -720,13 +784,10 @@ func TestKubeMCPNoRequestOnceKillBegan(t *testing.T) {
 // While capture is on, an MCP call sets up the chained proxy itself, its pod
 // trusts the capture CA, and neither the CA nor the token reaches the bridge.
 func TestKubeMCPCapture(t *testing.T) {
-	f, srv := newFakeKubeAPI(t)
-	b := newTestKubeBackend(t, f, srv, func(c *KubeConfig) {
+	f, b := newMCPKube(t, func(c *KubeConfig) {
 		c.CaptureUpstream, c.CapturePodLabels = "rel-artex-panel:8788", map[string]string{"app": "panel"}
-		c.MCPProfiles = map[string]MCPProfile{"fixture": kubeTestMCPProfile,
-			"browser": {Image: "artex-mcp:test", Command: "/usr/local/bin/playwright-mcp", MemoryMiB: 256}}
+		c.MCPProfiles["browser"] = MCPProfile{Image: "artex-mcp:test", Command: "/usr/local/bin/playwright-mcp", MemoryMiB: 256}
 	})
-	f.setExec(mcpBridgeExec(kubeTestMCPTools, 0))
 	ca, _ := testCert(t, true)
 	call := func(server string, capture *ExecCapture) string {
 		t.Helper()
@@ -875,9 +936,7 @@ func TestKubeMCPIdleDelete(t *testing.T) {
 // after a runner restart: Recover lists the task.
 func TestKubeMCPRecoverTracksAResidualPolicy(t *testing.T) {
 	f, b := newMCPKube(t)
-	if _, err := mcpList(b, "t1"); err != nil {
-		t.Fatal(err)
-	}
+	startMCP(t, b)
 	f.mu.Lock()
 	clear(f.objs["pods"])
 	clear(f.objs["services"])

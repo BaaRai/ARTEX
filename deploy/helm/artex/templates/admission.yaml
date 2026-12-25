@@ -58,13 +58,10 @@ esac; done; echo artex-probe:blocked` }}
       (list "http_proxy" $http) (list "https_proxy" $http) (list "all_proxy" $socks) (list "no_proxy" $noProxy) }}
 {{- $proxyEnv := list "ARTEX_TASK_ID" "ARTEX_SCOPE_DOMAINS" "ARTEX_SCOPE_CIDRS" "ARTEX_PROXY_PORT" "ARTEX_SOCKS_PORT" "ARTEX_EGRESS_LOG_PATH" "ARTEX_NEVER_CIDRS" "ARTEX_DENY_RULES" }}
 {{- /* An MCP pod's memory emptyDirs and environment (mcpPodObj in
-     sandbox/kube_mcp.go, mcpContainerEnv in sandbox/docker_mcp.go), and the
-     administrator's profiles (sandbox.mcpProfiles) as it runs them: the image,
-     the container command (the wait for the runner's start, then
-     artex-mcp-bridge --serve with the profile as json.Marshal writes it, in
-     base64url pieces of 48 KiB), the profile's SHA-256 (the artex.mcp_config
-     annotation) and its memory limit. TestKubeChartMCPProfiles
-     (sandbox/kube_chart_test.go) compares them with the backend's. */}}
+     sandbox/kube_mcp.go), and per profile of sandbox.mcpProfiles the image,
+     the container command (the profile as json.Marshal writes it, in base64url
+     pieces of 48 KiB), the profile's SHA-256 (artex.mcp_config) and memory
+     limit. TestKubeChartMCPProfiles compares them with the backend's. */}}
 {{- $mcpVolumes := dict
       "tmp" (dict "mountPath" "/tmp" "sizeLimit" "128Mi")
       "home" (dict "mountPath" "/home/exec" "sizeLimit" "128Mi") }}
@@ -211,8 +208,8 @@ spec:
     # kubernetes.io/limit-ranger is added by the LimitRanger admission plugin.
     - expression: "has(object.metadata.annotations) && 'artex.task' in object.metadata.annotations && object.metadata.annotations.all(k, k in (variables.isWorker ? variables.workerAnnotations : variables.isMCP ? variables.mcpAnnotations : variables.proxyAnnotations)) && (!('artex.landlock' in object.metadata.annotations) || object.metadata.annotations['artex.landlock'] in ['enforce', 'required', 'off']){{ if $capture }} && (!('artex.capture_ca' in object.metadata.annotations) || object.metadata.annotations['artex.capture_ca'] == '1'){{ end }}"
       message: task pod annotations are artex.task on every pod, artex.landlock (enforce, required or off){{ if $capture }} and artex.capture_ca (1){{ end }} on the worker, artex.scope_hash on the proxy, artex.mcp and artex.mcp_config on an MCP pod, plus kubernetes.io/limit-ranger
-    - expression: "!variables.isMCP || (variables.hasProfile && 'artex.mcp_config' in object.metadata.annotations && object.metadata.annotations['artex.mcp_config'] == variables.mcpConfigs[variables.mcpName])"
-      message: an MCP pod names a profile of sandbox.mcpProfiles (artex.mcp) and carries its fingerprint (artex.mcp_config)
+    - expression: "!variables.isMCP || (variables.hasProfile && 'artex.mcp_config' in object.metadata.annotations && object.metadata.annotations['artex.mcp_config'] == variables.mcpConfigs[variables.mcpName] && object.spec.restartPolicy == 'Never')"
+      message: an MCP pod names a profile of sandbox.mcpProfiles (artex.mcp), carries its fingerprint (artex.mcp_config) and is never restarted
     - expression: {{ printf "has(object.spec.serviceAccountName) && object.spec.serviceAccountName == '%s-task' && has(object.spec.automountServiceAccountToken) && !object.spec.automountServiceAccountToken && has(object.spec.enableServiceLinks) && !object.spec.enableServiceLinks" $full | quote }}
       message: task pods run as the task service account without its token and without service links
     - expression: "!(has(object.spec.hostNetwork) && object.spec.hostNetwork) && !(has(object.spec.hostPID) && object.spec.hostPID) && !(has(object.spec.hostIPC) && object.spec.hostIPC) && !(has(object.spec.shareProcessNamespace) && object.spec.shareProcessNamespace) && !(has(object.spec.hostUsers) && object.spec.hostUsers)"
@@ -370,9 +367,8 @@ spec:
     - expression: "object.spec.type == 'ClusterIP' && (!has(object.spec.clusterIP) || object.spec.clusterIP != 'None') && !has(object.spec.externalIPs) && has(object.spec.selector) && object.spec.selector == object.metadata.labels && object.spec.ports.all(p, p.protocol == 'TCP' && p.port in [3128, 1080] && (!has(p.targetPort) || p.targetPort == p.port))"
       message: a proxy service is a ClusterIP service on 3128/1080 selecting exactly its task's proxy pod
 ---
-# The backend's two shapes: the worker and the MCP pods reach only their
-# proxy; the proxy is reached only by them and reaches cluster DNS and address
-# blocks. Every
+# The backend's two shapes: the worker and the MCP pods reach only their proxy;
+# the proxy is reached only by them and reaches cluster DNS and address blocks. Every
 # block (the internet rule and the task scope) must keep every never-reachable
 # range excepted: cluster, API server, metadata, unspecified, loopback,
 # link-local, CGNAT (with its NAT64 and 6to4 forms), fd7a:115c:a1e0::/48 and the

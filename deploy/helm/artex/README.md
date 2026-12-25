@@ -273,8 +273,9 @@ kept. Delete them by hand to remove the data.
 
 The chart's `tasks-default-deny` policy (`artex-tasks-default-deny` for the release `artex`)
 blocks all traffic of every pod labelled `artex.managed_by=artex-runner`. For each task the runner
-adds two policies before it creates the pods: the worker reaches only its proxy on 3128 and 1080;
-the proxy is reached only by its worker, and reaches cluster DNS, the IPv4 internet except the
+adds two policies before it creates the pods, and a third before its first MCP pod: the worker and
+the MCP pods reach only their proxy on 3128 and 1080; the proxy is reached only by them (and, while
+traffic is recorded, by the panel on 3129), and reaches cluster DNS, the IPv4 internet except the
 denied ranges, and the task's scope CIDRs except the never-reachable ranges. The runner itself
 reaches only `apiServerCIDRs`. With `networkPolicy.enabled: true` (the default) the panel,
 PostgreSQL and the world model sidecar are restricted as well.

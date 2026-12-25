@@ -1218,6 +1218,19 @@ func (b *KubernetesBackend) deletePodAndWait(ctx context.Context, name, uid stri
 	}
 }
 
+// deletePods deletes the pods at the same time, so that one that is stuck does
+// not keep another running, and waits until they are gone. found reports
+// whether any existed.
+func (b *KubernetesBackend) deletePods(ctx context.Context, pods []kubePod) (found bool, err error) {
+	oks, errs := make([]bool, len(pods)), make([]error, len(pods))
+	var wg sync.WaitGroup
+	for i, p := range pods {
+		wg.Go(func() { oks[i], errs[i] = b.deletePodAndWait(ctx, p.Metadata.Name, p.Metadata.UID) })
+	}
+	wg.Wait()
+	return slices.Contains(oks, true), errors.Join(errs...)
+}
+
 // lockTask takes the per-task lock and returns its unlock function, and whether
 // a Delete completed while this caller waited.
 func (b *KubernetesBackend) lockTask(taskID string) (func(), bool) {
@@ -1268,22 +1281,19 @@ func (b *KubernetesBackend) setTask(taskID string, kt *kubeTask) {
 func (b *KubernetesBackend) cleanupTask(ctx context.Context, hash string) (found bool, err error) {
 	for _, kind := range []string{"pods", "services", "networkpolicies"} {
 		var list struct {
-			Items []struct {
-				Metadata kubeObjectMeta `json:"metadata"`
-			} `json:"items"`
+			Items []kubePod `json:"items"` // of the other kinds, only the metadata
 		}
 		if err := b.do(ctx, http.MethodGet, b.nsPath(kind)+taskSelector(hash), nil, &list); err != nil {
 			return found, err
 		}
 		var errs []error
+		if kind == "pods" {
+			ok, err := b.deletePods(ctx, list.Items)
+			found, errs = ok, append(errs, err)
+			list.Items = nil
+		}
 		for _, it := range list.Items {
-			var ok bool
-			var err error
-			if kind == "pods" {
-				ok, err = b.deletePodAndWait(ctx, it.Metadata.Name, it.Metadata.UID)
-			} else {
-				ok, err = b.deleteObj(ctx, kind, it.Metadata.Name, it.Metadata.UID)
-			}
+			ok, err := b.deleteObj(ctx, kind, it.Metadata.Name, it.Metadata.UID)
 			found = found || ok
 			errs = append(errs, err)
 		}
@@ -1730,13 +1740,23 @@ func (b *KubernetesBackend) CancelExec(ctx context.Context, taskID, execID strin
 // Kill terminates every worker-uid process in the task's worker pod (PID 1 excluded)
 // with artex-exec-wrap --kill-uid. If that fails, the worker pod is deleted so no
 // process survives; /workspace stays on the volume for the next exec. The task's
-// MCP pods are deleted first, as Docker removes its MCP containers.
+// MCP pods go at the same time: the panel waits only 5 seconds for a Kill.
 func (b *KubernetesBackend) Kill(ctx context.Context, taskID string) error {
 	if err := kubeTaskID(taskID); err != nil {
 		return err
 	}
-	mcpErr := b.removeMCPs(ctx, taskID)
-	return errors.Join(mcpErr, b.killWorker(ctx, taskID, ""))
+	b.stopMCPs(taskID) // so that Kill does not wait for them
+	unlock, _ := b.lockTask(taskID)
+	defer unlock()
+	b.stopMCPs(taskID)
+	mcp := make(chan error, 1)
+	go func() { mcp <- b.removeMCPs(ctx, taskID) }()
+	err := b.killWorkerLocked(ctx, taskID, "")
+	mcpErr := <-mcp
+	if mcpErr != nil && errors.Is(err, ErrNotFound) {
+		return mcpErr // the panel takes ErrNotFound as nothing left to kill
+	}
+	return errors.Join(mcpErr, err)
 }
 
 // killWorker kills the task's current worker under the task lock. A non-empty
@@ -1745,6 +1765,10 @@ func (b *KubernetesBackend) Kill(ctx context.Context, taskID string) error {
 func (b *KubernetesBackend) killWorker(ctx context.Context, taskID, uid string) error {
 	unlock, _ := b.lockTask(taskID)
 	defer unlock()
+	return b.killWorkerLocked(ctx, taskID, uid)
+}
+
+func (b *KubernetesBackend) killWorkerLocked(ctx context.Context, taskID, uid string) error {
 	kt := b.getTask(taskID)
 	if kt == nil || kt.workerPod == "" {
 		if uid != "" {
@@ -1805,7 +1829,7 @@ func (b *KubernetesBackend) deleteTask(ctx context.Context, taskID, generation s
 	b.setTask(taskID, nil)
 	b.mu.Lock()
 	b.locks[taskID].deletes++ // this call holds a reference: the entry exists
-	delete(b.mcps, taskID)    // cleanupTask removed its MCP pods with the others
+	delete(b.mcps, taskID)    // of calls that wait for the lock and then fail
 	b.mu.Unlock()
 	if !found && tracked == nil {
 		return fmt.Errorf("%w: task %s", ErrNotFound, taskID)

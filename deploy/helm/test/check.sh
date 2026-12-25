@@ -38,30 +38,18 @@ caps caps-ipv6 "$(printf '"fd00:%d::/48",' 0 1 2 3 4 5 6 | sed 's/,$//'),\"34.0.
 # policy takes.
 args=
 for i in $(seq 31); do args+="\"$(printf '%2000s' "$i" | tr ' ' x)\","; done
-{
-	echo '  mcpProfiles:'
-	echo '    rea:'
-	echo '      image: registry.example.com:5000/artex-mcp-rea@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
-	echo '      command: /usr/local/bin/rea-task'
-	echo "      args: [mcp, \"--note=<a> & 'b' \\\"c\\\" \u00fc\"]"
-	echo '      env: {REA_JADX_HEAP_MIB: "2048", REA_NOTE: "x<y>&z"}'
-	echo '      memory_mib: 4096'
-	echo '    fixture:'
-	echo '      image: artex-mcp-runtime:test'
-	echo '      command: /usr/bin/python3'
-	echo '      args: [/workspace/fixture.py]'
-	echo '      memory_mib: 256'
-	echo '    playwright:'
-	echo '      image: artex-mcp-runtime:test'
-	echo '      command: /usr/local/bin/playwright-mcp'
-	echo '      args: [--headless]'
-	echo '      memory_mib: 256'
-	echo '    large:'
-	echo '      image: artex-mcp-runtime:test'
-	echo '      command: /usr/bin/python3'
-	echo "      args: [${args%,}]"
-	echo '      memory_mib: 128'
-} >"$VALUES/mcp-profiles.part"
+cat >"$VALUES/mcp-profiles.part" <<EOF
+  mcpProfiles:
+    rea:
+      image: registry.example.com:5000/artex-mcp-rea@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      command: /usr/local/bin/rea-task
+      args: [mcp, "--note=<a> & 'b' \"c\" \u00fc"]
+      env: {REA_JADX_HEAP_MIB: "2048", REA_NOTE: "x<y>&z"}
+      memory_mib: 4096
+    fixture: {image: "artex-mcp-runtime:test", command: /usr/bin/python3, args: [/workspace/fixture.py], memory_mib: 256}
+    playwright: {image: "artex-mcp-runtime:test", command: /usr/local/bin/playwright-mcp, args: [--headless], memory_mib: 256}
+    large: {image: "artex-mcp-runtime:test", command: /usr/bin/python3, args: [${args%,}], memory_mib: 128}
+EOF
 sed "/^  proxyDeniedCIDRs:/r $VALUES/mcp-profiles.part" "$VALUES/full.yaml" >"$VALUES/mcp.yaml"
 rm "$VALUES/mcp-profiles.part"
 # The same without the recording proxy: no capture CA in an MCP pod.

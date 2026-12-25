@@ -603,11 +603,7 @@ func recordChartRequests(t *testing.T, envFile string) []chartRequest {
 		t.Setenv(k, v)
 	}
 	if in.MCPProfiles != "" {
-		file := filepath.Join(t.TempDir(), "mcp-profiles.json")
-		if err := os.WriteFile(file, []byte(in.MCPProfiles), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		t.Setenv("ARTEX_MCP_PROFILES_FILE", file)
+		t.Setenv("ARTEX_MCP_PROFILES_FILE", writeMCPProfiles(t, in.MCPProfiles))
 	}
 	t.Setenv("KUBERNETES_SERVICE_HOST", in.ServiceHost)
 	t.Setenv("KUBERNETES_SERVICE_PORT", "443")
@@ -721,14 +717,6 @@ func recordChartRequests(t *testing.T, envFile string) []chartRequest {
 	// and calls, the largest that fits an exec. A failed call deletes the
 	// pod; the next starts another, updating the policy.
 	names := slices.Sorted(maps.Keys(cfg.MCPProfiles))
-	bridge := func(code int) func(string, []string) (string, string, int) {
-		return func(_ string, argv []string) (string, string, int) {
-			if slices.Contains(argv, "--call") {
-				return `{"tools":[]}`, "", code
-			}
-			return strings.Join(argv, " "), "", 0
-		}
-	}
 	for i, name := range names {
 		mcp := func(r MCPRequest) {
 			r.Server, r.TimeoutMS, r.ScopeDomains, r.ScopeCIDRs = name, 30000, chartScopes[1].domains, chartScopes[1].cidrs
@@ -736,19 +724,13 @@ func recordChartRequests(t *testing.T, envFile string) []chartRequest {
 				t.Fatalf("MCP %s %s: %+v, %v", name, r.Method, out, err)
 			}
 		}
-		f.mu.Lock()
-		f.execFn = bridge(0)
-		f.mu.Unlock()
+		f.setExec(mcpBridgeExec(`{"tools":[]}`, 0))
 		mcp(MCPRequest{Method: "list"})
 		mcp(MCPRequest{Method: "call", Name: "mcp__" + name + "__x", Input: json.RawMessage(`"` + strings.Repeat("x", kubeMCPMaxCall-200) + `"`)})
 		if i == 0 {
-			f.mu.Lock()
-			f.execFn = bridge(1)
-			f.mu.Unlock()
+			f.setExec(mcpBridgeExec(`{"tools":[]}`, 1))
 			mcp(MCPRequest{Method: "call", Name: "fail"})
-			f.mu.Lock()
-			f.execFn = bridge(0)
-			f.mu.Unlock()
+			f.setExec(mcpBridgeExec(`{"tools":[]}`, 0))
 			mcp(MCPRequest{Method: "list"})
 		}
 	}
@@ -878,10 +860,7 @@ func TestKubeChartMCPProfiles(t *testing.T) {
 			}
 		}
 		if doc.Kind == "ConfigMap" && doc.Metadata.Name == "rel-artex-mcp-profiles" {
-			file = filepath.Join(t.TempDir(), "mcp-profiles.json")
-			if err := os.WriteFile(file, []byte(doc.Data["mcp-profiles.json"]), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			file = writeMCPProfiles(t, doc.Data["mcp-profiles.json"])
 		}
 	}
 	loaded, err := LoadMCPProfiles(file)
@@ -919,9 +898,8 @@ func TestKubeChartMCPProfileChecks(t *testing.T) {
 	for _, v := range []string{"x\x00y", "über", strings.Repeat("v", 2048)} {
 		cases = append(cases, MCPProfile{Env: map[string]string{"REA_NOTE": v}})
 	}
-	// The one intended difference, on the safe side: the chart refuses an env
-	// value or an arg over 2048 characters (a value of 2048 characters fits
-	// the runner's 8192 bytes whatever they are), the runner does not.
+	// The one intended difference: only the chart refuses an env value or an
+	// arg over 2048 characters (which always fit the runner's 8192 bytes).
 	longer := len(cases)
 	cases = append(cases, MCPProfile{Env: map[string]string{"REA_NOTE": strings.Repeat("v", 2049)}}, MCPProfile{Args: []string{strings.Repeat("a", 2049)}})
 	for _, a := range []string{"über", "\u2028", "a\x01", "tab\t", "a\x7f", "a\u0085", "a\u202e", "a\u200b"} {
@@ -936,11 +914,7 @@ func TestKubeChartMCPProfileChecks(t *testing.T) {
 		}
 		t.Run(fmt.Sprintf("%.60q", fmt.Sprint(c.Env, c.Args)), func(t *testing.T) {
 			t.Parallel()
-			file := filepath.Join(t.TempDir(), "mcp-profiles.json")
-			if err := os.WriteFile(file, raw, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			_, runner := LoadMCPProfiles(file)
+			_, runner := LoadMCPProfiles(writeMCPProfiles(t, string(raw)))
 			_, chart := helmTemplate(helm, append(slices.Clone(chartK3s), "sandbox.mcpProfiles="+string(raw)))
 			if stricter && (runner != nil || chart == nil) || !stricter && (runner != nil) != (chart != nil) {
 				t.Errorf("the runner says %v, the chart %v (only the chart refuses: %v)", runner, chart, stricter)

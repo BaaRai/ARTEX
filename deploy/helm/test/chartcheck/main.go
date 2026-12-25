@@ -1231,11 +1231,8 @@ func (c *checker) mcpVariations(reqs []recorded) {
 		return
 	}
 	other := mcps[1] // another profile, with another image if there is one
-	for _, p := range mcps[1:] {
-		if p.Spec.Containers[0].Image != c0(mcps[0]).Image {
-			other = p
-			break
-		}
+	if i := slices.IndexFunc(mcps, func(p *corev1.Pod) bool { return c0(p).Image != c0(mcps[0]).Image }); i > 0 {
+		other = mcps[i]
 	}
 	m := func(name string, admit bool, mod func(*corev1.Pod)) {
 		p := mcps[0].DeepCopy()
@@ -1259,6 +1256,7 @@ func (c *checker) mcpVariations(reqs []recorded) {
 	m("unknown profile", false, func(p *corev1.Pod) { p.Annotations["artex.mcp"] = "nope" })
 	m("without the profile annotation", false, func(p *corev1.Pod) { delete(p.Annotations, "artex.mcp") })
 	m("without the fingerprint", false, func(p *corev1.Pod) { delete(p.Annotations, "artex.mcp_config") })
+	m("restartPolicy Always", false, func(p *corev1.Pod) { p.Spec.RestartPolicy = corev1.RestartPolicyAlways })
 	m("landlock annotation", false, func(p *corev1.Pod) { p.Annotations["artex.landlock"] = "off" })
 	m("bridge without the wait for its start", false, func(p *corev1.Pod) { c0(p).Command = c0(p).Command[3:] })
 	m("other wait", false, func(p *corev1.Pod) { c0(p).Command[2] = "sleep 1; exec \"$0\" \"$@\"" })
@@ -1406,15 +1404,17 @@ func (c *checker) mcpVariations(reqs []recorded) {
 	})
 
 	// Commands: only the bridge, its release and its probes, never stdin or a TTY.
-	var call []string
-	for _, rq := range reqs {
-		if rq.Op == "CONNECT" && strings.HasPrefix(rq.Name, "artex-m-") {
-			if o := decode[corev1.PodExecOptions](rq.Object); slices.Contains(o.Command, "--call") {
-				call = o.Command
-				break
+	recordedExec := func(pod, arg string) []string { // the first in such a pod with that argument
+		for _, rq := range reqs {
+			if rq.Op == "CONNECT" && strings.HasPrefix(rq.Name, pod) {
+				if o := decode[corev1.PodExecOptions](rq.Object); slices.Contains(o.Command, arg) {
+					return o.Command
+				}
 			}
 		}
+		return nil
 	}
+	call := recordedExec("artex-m-", "--call")
 	if len(call) < 6 {
 		c.result(false, "mcp variations: the backend called the bridge", fmt.Sprint(call))
 		return
@@ -1444,15 +1444,8 @@ func (c *checker) mcpVariations(reqs []recorded) {
 	exec("probe on port 22", false, mp, &corev1.PodExecOptions{Command: []string{"bash", "-c", "exec 3<>/dev/tcp/10.43.0.5/22"}})
 	exec("probe and a command", false, mp, &corev1.PodExecOptions{Command: []string{"bash", "-c", "exec 3<>/dev/tcp/10.43.0.5/3128; id"}})
 	exec("release with another file", false, mp, &corev1.PodExecOptions{Command: []string{"touch", "/workspace/x"}})
-	for _, rq := range reqs { // the proxy's probes are not an MCP pod's
-		if rq.Op != "CONNECT" || !strings.HasPrefix(rq.Name, "artex-p-") {
-			continue
-		}
-		if o := decode[corev1.PodExecOptions](rq.Object); o.Command[0] == "bash" {
-			exec("the proxy's deny probe", false, mp, &corev1.PodExecOptions{Command: o.Command})
-			break
-		}
-	}
+	// The proxy's probes are not an MCP pod's.
+	exec("the proxy's deny probe", false, mp, &corev1.PodExecOptions{Command: recordedExec("artex-p-", "bash")})
 	exec("call in a worker pod's mcp container", false, pod("worker").Name, &corev1.PodExecOptions{Command: call})
 	exec("call in a proxy pod", false, pod("egress-proxy").Name, &corev1.PodExecOptions{Container: "egress-proxy", Command: call})
 }
