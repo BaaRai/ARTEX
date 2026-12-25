@@ -66,14 +66,11 @@ services:
         target: /app/data/egress-audit
         volume:
           subpath: egress-audit
+      # The runner shares the panel's skills volume read-only into every worker.
+      - skills:/app/skills:ro
     environment:
       ARTEX_HOST_WORKSPACE_ROOT: ${ARTEX_HOST_WORKSPACE_ROOT:?Please set ARTEX_HOST_WORKSPACE_ROOT to the artex_data volume's real path + /tasks (see docker volume inspect artex_data)}
       ARTEX_HOST_AUDIT_ROOT: ${ARTEX_HOST_AUDIT_ROOT:?Please set ARTEX_HOST_AUDIT_ROOT to the artex_data volume's real path + /egress-audit}
-
-  artex-runner:
-    # The runner shares the panel's skills volume read-only into every worker.
-    volumes:
-      - skills:/app/skills:ro
 
 volumes:
   data:
