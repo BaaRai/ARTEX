@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -936,6 +937,200 @@ func TestDreamerSourceProjection(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("truncated fact lost its confidence qualifier")
+	}
+}
+
+func TestDreamerSourceProjectionSkipsMetaFeedback(t *testing.T) {
+	s, task, _ := dreamerFixture(t)
+	ctx := context.Background()
+	dreamerIntent, err := task.Store.AddNode(db.KindIntent, map[string]any{"summary": "dreamer direction"}, 5, "done", "dreamer", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dreamerResponse, err := task.Store.AppendActivity(db.Activity{Kind: "tool_result", Worker: "worker#1", NodeID: &dreamerIntent, Summary: "response to dreamer intent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	normal, err := task.Store.AppendActivity(db.Activity{Kind: "tool_result", Worker: "worker#1", Summary: "independent task activity"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger, err := task.Store.AppendActivity(db.Activity{Kind: "result", Worker: "token-ledger", Summary: "Token metering for cancelled intent #1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recordFactActivity, err := task.Store.AppendActivity(db.Activity{Kind: "tool_use", Worker: "worker#1", Tool: "record_fact", Summary: `record_fact {"summary":"replayed node_detail output"}`, Detail: `{"summary":"replayed node_detail output"}`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	addIntentActivity, err := task.Store.AppendActivity(db.Activity{Kind: "tool_result", Worker: "planner", Tool: "add_intent", Summary: "add_intent errors", Detail: `{"errors":{"0":"intent duplicates in-flight intent #3 (\"replayed node_detail output\")"}}`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	coordinationActivity, err := task.Store.AppendActivity(db.Activity{Kind: "tool_result", Worker: "worker#1", Tool: "Bash", IsError: true, Summary: "mutation lease conflict", Detail: `mutation lease for host a.example.test is held by intent #3 ("dreamer direction")`, Metadata: json.RawMessage(`{"coordination_error":true}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapped, err := task.Store.AppendActivity(db.Activity{Kind: "tool_result", Tool: "ExecuteExtraTool", Metadata: json.RawMessage(`{"inner_tool":"list_facts"}`), Summary: "replayed facts"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayActivity := map[int64]string{wrapped: "list_facts"}
+	var replayNodeDetail int64
+	for _, tool := range []string{"graph_overview", "list_facts", "node_detail", "list_findings", "list_goals", "get_worker_output", "get_worker_trace", "list_worker_traces", "search_all_worker_traces", "list_planning_continuations", "task_brief", "get_intent_context", "expand_digest", "record_fact", "add_intent", "lease_status", "wait_for_lease"} {
+		record, err := task.Store.AppendActivity(db.Activity{Kind: "tool_result", Worker: "worker#1", Tool: tool, Summary: "replayed " + tool})
+		if err != nil {
+			t.Fatal(err)
+		}
+		replayActivity[record] = tool
+		if tool == "node_detail" {
+			replayNodeDetail = record
+		}
+	}
+	inferenceFact, err := task.Store.AddNode(db.KindFact, map[string]any{"summary": "meta inference fact", "confidence": "inferred", "source": "inference", "provenance": "unverified"}, 0, "confirmed", "worker#1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observedFact, err := task.Store.AddNode(db.KindFact, map[string]any{"summary": "observed task fact", "confidence": "observed", "source": "target_response", "provenance": "recorded_activity", "provenance_activity_id": normal}, 0, "confirmed", "worker#1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	derivedFact, err := task.Store.AddNode(db.KindFact, map[string]any{"summary": "fact yielded by dreamer intent", "confidence": "observed", "source": "target_response", "provenance": "recorded_activity"}, 0, "confirmed", "worker#1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := task.Store.Link(dreamerIntent, db.RelYields, derivedFact); err != nil {
+		t.Fatal(err)
+	}
+	regularIntent, err := task.Store.AddNode(db.KindIntent, map[string]any{"summary": "planner direction"}, 5, "done", "planner", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	regularFact, err := task.Store.AddNode(db.KindFact, map[string]any{"summary": "fact yielded by normal intent", "confidence": "observed", "source": "target_response", "provenance": "recorded_activity"}, 0, "confirmed", "worker#1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := task.Store.Link(regularIntent, db.RelYields, regularFact); err != nil {
+		t.Fatal(err)
+	}
+	replayProvFact, err := task.Store.AddNode(db.KindFact, map[string]any{"summary": "fact citing replay tool activity", "confidence": "observed", "source": "target_response", "provenance": "recorded_activity", "provenance_activity_id": replayNodeDetail}, 0, "confirmed", "worker#1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, processed, err := s.dreamerSnapshot(ctx, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(processed, dreamerResponse) || slices.Contains(processed, ledger) || slices.Contains(processed, recordFactActivity) || slices.Contains(processed, addIntentActivity) || slices.Contains(processed, coordinationActivity) || !slices.Contains(processed, normal) {
+		t.Fatalf("processed meta feedback incorrectly: processed=%v dreamerResponse=%d ledger=%d recordFact=%d addIntent=%d coordination=%d normal=%d",
+			processed, dreamerResponse, ledger, recordFactActivity, addIntentActivity, coordinationActivity, normal)
+	}
+	for record, tool := range replayActivity {
+		if slices.Contains(processed, record) {
+			t.Fatalf("replay tool %s activity %d was processed", tool, record)
+		}
+	}
+	foundNormal, foundObserved, foundInference, foundDreamerResponse := false, false, false, false
+	foundRegular, foundDerived, foundReplay, foundLedger, foundReplayProv, foundRecordFact := false, false, false, false, false, false
+	foundAddIntent, foundCoordination := false, false
+	for _, source := range snapshot.Sources {
+		switch {
+		case source.Kind == "activity" && source.ID == dreamerResponse:
+			foundDreamerResponse = true
+		case source.Kind == "activity" && source.ID == ledger:
+			foundLedger = true
+		case source.Kind == "activity" && source.ID == recordFactActivity:
+			foundRecordFact = true
+		case source.Kind == "activity" && source.ID == addIntentActivity:
+			foundAddIntent = true
+		case source.Kind == "activity" && source.ID == coordinationActivity:
+			foundCoordination = true
+		case source.Kind == "activity" && source.ID == normal:
+			foundNormal = true
+		case source.Kind == "activity" && replayActivity[source.ID] != "":
+			foundReplay = true
+		case source.Kind == "fact" && source.ID == observedFact:
+			foundObserved = true
+		case source.Kind == "fact" && source.ID == inferenceFact:
+			foundInference = true
+		case source.Kind == "fact" && source.ID == derivedFact:
+			foundDerived = true
+		case source.Kind == "fact" && source.ID == regularFact:
+			foundRegular = true
+		case source.Kind == "fact" && source.ID == replayProvFact:
+			foundReplayProv = true
+		}
+	}
+	if foundDreamerResponse || foundLedger || foundRecordFact || foundAddIntent || foundCoordination || foundInference || foundDerived || foundReplay || foundReplayProv || !foundNormal || !foundObserved || !foundRegular {
+		t.Fatalf("meta source filter mismatch: dreamerResponse=%v ledger=%v recordFact=%v addIntent=%v coordination=%v inference=%v derived=%v replay=%v replayProv=%v normal=%v observed=%v regular=%v sources=%+v",
+			foundDreamerResponse, foundLedger, foundRecordFact, foundAddIntent, foundCoordination, foundInference, foundDerived, foundReplay, foundReplayProv, foundNormal, foundObserved, foundRegular, snapshot.Sources)
+	}
+}
+
+func TestDreamerSnapshotFiltersInvalidProvenance(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		want      bool
+		makeValue func(t *testing.T, s *Server, task *Task) any
+	}{
+		{name: "valid"},
+		{name: "malformed", makeValue: func(t *testing.T, s *Server, task *Task) any { return "not-a-number" }},
+		{name: "overflow", makeValue: func(t *testing.T, s *Server, task *Task) any { return json.RawMessage("9223372036854775808") }},
+		{name: "nonexistent", makeValue: func(t *testing.T, s *Server, task *Task) any { return int64(9_000_000_000) }},
+		{name: "coordination", makeValue: func(t *testing.T, s *Server, task *Task) any {
+			record, err := task.Store.AppendActivity(db.Activity{Kind: "tool_result", Worker: "worker#1", Tool: "Bash", IsError: true, Summary: "lease conflict", Metadata: json.RawMessage(`{"coordination_error":true}`)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return record
+		}},
+		{name: "foreign", makeValue: func(t *testing.T, s *Server, task *Task) any {
+			other, err := s.m.pg.CreateTask("foreign provenance fixture", "review records", nil, 0, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { s.m.pg.DeleteTask(other.ID) })
+			record, err := s.m.pg.Exploration(other.ExplorationID).AppendActivity(db.Activity{Kind: "tool_result", Worker: "worker#1", Tool: "Bash", Summary: "foreign activity"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return record
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, task, _ := dreamerFixture(t)
+			normal, err := task.Store.AppendActivity(db.Activity{Kind: "tool_result", Worker: "worker#1", Tool: "Bash", Summary: "normal observation"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			value := any(normal)
+			if tc.makeValue != nil {
+				value = tc.makeValue(t, s, task)
+			}
+			fact, err := task.Store.AddNode(db.KindFact, map[string]any{
+				"summary": "fact with provenance " + tc.name, "confidence": "observed", "source": "target_response",
+				"provenance": "recorded_activity", "provenance_activity_id": value,
+			}, 0, "confirmed", "worker#1", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			snapshot, _, err := s.dreamerSnapshot(context.Background(), task)
+			if err != nil {
+				t.Fatalf("snapshot with %s provenance: %v", tc.name, err)
+			}
+			found := false
+			for _, source := range snapshot.Sources {
+				if source.Kind == "fact" && source.ID == fact {
+					found = true
+				}
+			}
+			if tc.name == "valid" && !found {
+				t.Fatal("fact with eligible provenance activity was dropped")
+			}
+			if tc.name != "valid" && found {
+				t.Fatalf("fact with %s provenance was included", tc.name)
+			}
+		})
 	}
 }
 

@@ -142,8 +142,9 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 }
 
 // toolAuditCommand is the shell-command surface for the audit log: Bash,
-// shell_open and Monitor's command, shell_send's text, hex and paste, one per
-// line in the order they are typed. Other tools record an empty command.
+// shell_open and Monitor's command, py_exec's code, shell_send's text, hex and
+// paste, one per line in the order they are typed. Other tools record an empty
+// command.
 func toolAuditCommand(ev hook.Event) string {
 	switch ev.ToolName {
 	case "Bash", "shell_open", "Monitor":
@@ -152,6 +153,12 @@ func toolAuditCommand(ev hook.Event) string {
 		}
 		_ = json.Unmarshal(ev.Input, &in)
 		return in.Command
+	case "py_exec":
+		var in struct {
+			Code string `json:"code"`
+		}
+		_ = json.Unmarshal(ev.Input, &in)
+		return in.Code
 	case "shell_send":
 		var in struct {
 			Text  string   `json:"text"`
@@ -477,7 +484,7 @@ func (g *Guard) postToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	if !ev.IsError {
 		intercept.RecordStatefulReadOnly(ctx, ev.ToolName, ev.Input, "", "")
 	}
-	if ev.ToolName != "Bash" {
+	if ev.ToolName != "Bash" && ev.ToolName != "py_exec" {
 		return hook.Result{}
 	}
 	class := "ok"

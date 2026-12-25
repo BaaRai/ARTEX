@@ -23,7 +23,8 @@ import (
 // the config, while the agent's shell runs as the unprivileged executor. These
 // replacements keep the SDK tools' names, descriptions and input schemas (the model
 // sees no change) and open every path through an os.Root on the run's working
-// directory. os.Root resolves each path component inside the root at the syscall
+// directory, or on the shared directory of its task when a worker names a path there
+// (shared_dir.go). os.Root resolves each path component inside the root at the syscall
 // level, so an absolute path outside, "..", or a symlink leading out of the working
 // directory is refused, including a symlink the agent's shell swaps in while a call
 // runs. Grep does not start ripgrep: that would read the files with root's rights by
@@ -118,6 +119,9 @@ func (t *confinedFileTool) Call(ctx context.Context, in json.RawMessage, tc *act
 	dir := ""
 	if tc != nil {
 		dir = tc.WorkingDir
+	}
+	if shared, input, ok := sharedDirCall(t.base, dir, in); ok {
+		dir, in = shared, input
 	}
 	var (
 		res     actool.Result
