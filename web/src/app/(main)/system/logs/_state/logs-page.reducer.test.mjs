@@ -153,7 +153,10 @@ test("lines from a restarted server are kept, and the rows it replays are not re
 });
 
 test("a line replayed after it was saved gives its ID to the row on screen", () => {
-  const s = reduce([live(line(101)), live(line(101, { db_id: 7 }), line(102))]);
+  const s = reduce([
+    live(line(101, { boot: "a" })),
+    live(line(101, { boot: "a", db_id: 7 }), line(102, { boot: "a" })),
+  ]);
   assert.deepEqual(
     s.lines.map((l) => l.seq),
     [101, 102],
@@ -170,4 +173,23 @@ test("the same line from two quick restarts is kept twice", () => {
     s.lines.map((l) => l.boot),
     ["a", "b"],
   );
+});
+
+test("two saved rows that restarts give the same seq are both kept", () => {
+  const ready = (seq, db_id, tag) => line(seq, { ts: "2026-12-25T10:00:00Z", text: "ready", db_id, tag });
+  const s = reduce([live(ready(100, 1, "planner")), live(ready(99, 1, "planner"), ready(100, 2, "worker"))]);
+  assert.deepEqual(
+    s.lines.map((l) => [l.db_id, l.tag]),
+    [
+      [1, "planner"],
+      [2, "worker"],
+    ],
+  );
+});
+
+test("a line and its replay in one batch are shown once", () => {
+  const at = { ts: "2026-12-25T10:00:00Z", text: "old" };
+  const s = reduce([live(line(101, { ...at, boot: "a" }), line(100, { ...at, db_id: 7 }))]);
+  assert.equal(s.lines.length, 1);
+  assert.equal(s.beforeId, 7);
 });

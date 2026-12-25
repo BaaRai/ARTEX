@@ -62,8 +62,12 @@ function withLines(state: LogsPageState, lines: LogLine[], historyHasMore?: bool
   return { ...state, lines, beforeId, hasMore };
 }
 
-/** The server numbers lines from the start again after a restart, so its boot ID is part of the key. */
+/**
+ * The server numbers lines from the start again after a restart, so its boot ID is part of the key.
+ * A row restored from the database has no boot ID and gets a new seq each time: its own ID is the key.
+ */
 export function logLineKey(line: LogLine): string {
+  if (!line.boot && line.db_id) return `db${line.db_id}`;
   return `${line.boot ?? ""}|${line.seq}|${line.ts}|${line.text}`;
 }
 
@@ -76,7 +80,7 @@ function appendLive(state: LogsPageState, incoming: LogLine[]): LogsPageState {
   const seenIds = new Set<number>();
   // Rows received before they had a database ID, by text.
   const unsaved = new Map<string, number[]>();
-  state.lines.forEach((line, i) => {
+  const track = (line: LogLine, i: number) => {
     seenKeys.set(logLineKey(line), i);
     if (line.db_id) {
       seenIds.add(line.db_id);
@@ -85,10 +89,12 @@ function appendLive(state: LogsPageState, incoming: LogLine[]): LogsPageState {
     const rows = unsaved.get(line.text);
     if (rows) rows.push(i);
     else unsaved.set(line.text, [i]);
-  });
+  };
+  state.lines.forEach(track);
   let lines = state.lines;
   const fresh: LogLine[] = [];
   // i counts the shown lines first, then the fresh ones.
+  const rowAt = (i: number) => (i < lines.length ? lines[i] : fresh[i - lines.length]);
   const setId = (i: number, id: number) => {
     if (i >= lines.length) {
       const j = i - lines.length;
@@ -103,11 +109,9 @@ function appendLive(state: LogsPageState, incoming: LogLine[]): LogsPageState {
   const matchRestored = (line: LogLine): boolean => {
     const rows = line.db_id ? unsaved.get(line.text) : undefined;
     const at = rows?.findIndex((i) => {
-      const shown = state.lines[i];
+      const shown = rowAt(i);
       return (
-        !lines[i].db_id &&
-        line.seq < shown.seq &&
-        Math.abs(Date.parse(line.ts) - Date.parse(shown.ts)) <= PERSIST_DELAY_MS
+        !shown.db_id && line.seq < shown.seq && Math.abs(Date.parse(line.ts) - Date.parse(shown.ts)) <= PERSIST_DELAY_MS
       );
     });
     if (!rows || at === undefined || at < 0) return false;
@@ -120,15 +124,20 @@ function appendLive(state: LogsPageState, incoming: LogLine[]): LogsPageState {
     // row with its original seq, so compare persisted IDs as well.
     const key = logLineKey(line);
     if (line.db_id && seenIds.has(line.db_id)) continue;
-    if (line.db_id) seenIds.add(line.db_id);
     const shown = seenKeys.get(key);
     if (shown !== undefined) {
       // The same line again, now saved: keep the row and take its ID.
-      if (line.db_id) setId(shown, line.db_id);
+      if (line.db_id) {
+        seenIds.add(line.db_id);
+        setId(shown, line.db_id);
+      }
       continue;
     }
-    if (matchRestored(line)) continue;
-    seenKeys.set(key, lines.length + fresh.length);
+    if (matchRestored(line)) {
+      if (line.db_id) seenIds.add(line.db_id);
+      continue;
+    }
+    track(line, lines.length + fresh.length);
     fresh.push(line);
   }
   if (!fresh.length && lines === state.lines) return state;
