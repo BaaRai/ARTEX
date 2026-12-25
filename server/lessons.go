@@ -52,6 +52,19 @@ func (s *Server) wireTaskLessons(t *Task, wk *agent.Worker, pl *agent.Planner) {
 		log.Printf("[rsi] lesson selection failed for task %s: %v", t.ID, err)
 		return
 	}
+	// Outcome-weight the selection: rank lessons that led to confirmed findings
+	// ahead of ones that did not, and drop measured below-threshold lessons.
+	// This is where the usage ledger (rsi_lesson_usage) finally feeds back into
+	// which lessons get injected. A read failure leaves the scope ordering intact.
+	ids0 := make([]int64, len(lessons))
+	for i, l := range lessons {
+		ids0[i] = l.ID
+	}
+	if scores, serr := s.m.PG().LessonOutcomeScores(context.Background(), ids0); serr != nil {
+		log.Printf("[rsi] lesson outcome scoring failed for task %s: %v", t.ID, serr)
+	} else {
+		lessons = db.OrderLessonsByOutcome(lessons, scores, db.LessonOutcomeRetireBelow)
+	}
 	block, ids := db.RenderLessons(lessons, 1800)
 	if block == "" {
 		return

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"unicode/utf8"
 )
@@ -492,6 +493,121 @@ func (d *DB) LogLessonUsage(ctx context.Context, taskID int64, lessonIDs []int64
 		}
 	}
 	return nil
+}
+
+// LessonOutcome is the adoption signal for one lesson, computed by joining
+// rsi_lesson_usage to the outcomes of the tasks that used it. Good is the
+// number of distinct used-tasks that produced a confirmed finding; Bad is the
+// number that produced only a dismissed finding (false_positive/duplicate/
+// ignored/risk_accepted) or ended failed/timeout. Classified is Good+Bad, and
+// Score is Good/Classified (0..1) — the confirmed-outcome rate when the lesson
+// was used. Tasks with no outcome signal are neutral and counted in neither.
+type LessonOutcome struct {
+	Good       int     `json:"good"`
+	Bad        int     `json:"bad"`
+	Classified int     `json:"classified"`
+	Score      float64 `json:"score"`
+}
+
+// LessonOutcomeRetireBelow is the default confirmed-outcome rate under which a
+// lesson with a real outcome signal is dropped from an injection selection.
+// A lesson whose used-tasks confirmed less than a third of the time is demoted
+// out rather than injected again. Lessons with no classified outcome are never
+// retired on this signal (no evidence to retire on).
+const LessonOutcomeRetireBelow = 0.34
+
+// lessonOutcomeNeutral is the sort key given to a lesson with no classified
+// outcome: it sits between an all-good (1.0) and an all-bad (0.0) lesson, and a
+// stable sort keeps unscored lessons in their incoming order.
+const lessonOutcomeNeutral = 0.5
+
+// LessonOutcomeScores reads rsi_lesson_usage — previously written but never
+// read — and joins it to task outcomes to score each requested lesson. This is
+// the read that closes the adoption loop: a lesson's past usefulness now feeds
+// back into whether and how it is selected. Lessons never used (no usage rows)
+// are absent from the returned map, which callers treat as neutral.
+func (d *DB) LessonOutcomeScores(ctx context.Context, lessonIDs []int64) (map[int64]LessonOutcome, error) {
+	out := map[int64]LessonOutcome{}
+	if len(lessonIDs) == 0 {
+		return out, nil
+	}
+	// One row per distinct (lesson, used-task): DISTINCT collapses a task that
+	// logged the lesson in both shadow and inject mode so it is not counted
+	// twice. A confirmed finding wins over a dismissal or a failed task, so a
+	// task that both confirmed something and was later marked failed is good.
+	rows, err := d.QueryContext(ctx, `
+		SELECT ut.lesson_id,
+		       COUNT(*) FILTER (WHERE ut.outcome='good') AS good,
+		       COUNT(*) FILTER (WHERE ut.outcome='bad')  AS bad
+		FROM (
+			SELECT DISTINCT u.lesson_id, u.task_id,
+			       CASE
+			         WHEN EXISTS (
+			             SELECT 1 FROM findings f
+			             WHERE f.task_id=u.task_id
+			               AND f.status IN ('confirmed','resolved','fixed')
+			         ) THEN 'good'
+			         WHEN t.status IN ('failed','timeout') THEN 'bad'
+			         WHEN EXISTS (
+			             SELECT 1 FROM findings f
+			             WHERE f.task_id=u.task_id
+			               AND f.status IN ('false_positive','duplicate','ignored','risk_accepted')
+			         ) THEN 'bad'
+			         ELSE 'neutral'
+			       END AS outcome
+			FROM rsi_lesson_usage u
+			JOIN tasks t ON t.id=u.task_id AND t.deleted_at IS NULL
+			WHERE u.lesson_id = ANY($1::bigint[])
+		) ut
+		GROUP BY ut.lesson_id`, lessonIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var good, bad int
+		if err := rows.Scan(&id, &good, &bad); err != nil {
+			return nil, err
+		}
+		o := LessonOutcome{Good: good, Bad: bad, Classified: good + bad}
+		if o.Classified > 0 {
+			o.Score = float64(good) / float64(o.Classified)
+		}
+		out[id] = o
+	}
+	return out, rows.Err()
+}
+
+// OrderLessonsByOutcome re-ranks a lesson selection by its adoption score so
+// lessons that led to confirmed outcomes are injected ahead of ones that did
+// not, and, when retireBelow > 0, drops any lesson with a real outcome signal
+// whose confirmed-outcome rate is below the threshold. The sort is stable: a
+// lesson with no classified outcome keeps a neutral key, so a selection with
+// equal or absent outcomes comes back in its original order. retireBelow <= 0
+// re-ranks without dropping anything.
+func OrderLessonsByOutcome(lessons []Lesson, scores map[int64]LessonOutcome, retireBelow float64) []Lesson {
+	if len(lessons) == 0 {
+		return lessons
+	}
+	kept := make([]Lesson, 0, len(lessons))
+	for _, l := range lessons {
+		o, ok := scores[l.ID]
+		if retireBelow > 0 && ok && o.Classified > 0 && o.Score < retireBelow {
+			continue // demoted/retired: a measured, below-threshold lesson
+		}
+		kept = append(kept, l)
+	}
+	key := func(l Lesson) float64 {
+		if o, ok := scores[l.ID]; ok && o.Classified > 0 {
+			return o.Score
+		}
+		return lessonOutcomeNeutral
+	}
+	sort.SliceStable(kept, func(i, j int) bool {
+		return key(kept[i]) > key(kept[j])
+	})
+	return kept
 }
 
 // syncLessonsForFindingTx re-runs extraction for the finding's task inside the
