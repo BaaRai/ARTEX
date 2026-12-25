@@ -653,6 +653,7 @@
   "Custom · {kind}": "自定义 · {kind}",
   "Custom <b>script</b> tools run Python with it. Auto-detected at startup (python3 first); you can enter an absolute path to a venv / specific version here; leave empty to auto-detect at runtime.": "自定义<b>脚本</b>工具使用此 Python 解释器运行。启动时自动检测（优先 python3）；可在此指定虚拟环境或特定版本的绝对路径；留空则在运行时自动检测。",
   "Custom headers": "自定义请求头",
+  "Custom headers line {line} must use KEY=VALUE with a valid header name": "自定义请求头第 {line} 行请使用 KEY=VALUE 格式，并填写有效的请求头名称",
   "Extra arguments must be a JSON object": "额外参数必须是 JSON 对象",
   "Extra arguments (JSON)": "额外参数 (JSON)",
   "Merged into each Responses API request.": "合并到每个 Responses API 请求中。",
