@@ -360,6 +360,8 @@ export function previewProgramScope(value: { text: string; in_scope: string; out
   const warnings: ProgramScopeWarning[] = [];
   const seen = new Map<string, number>();
 
+  // A whole-list problem has no single line to point at: it carries line 0 and an
+  // empty raw, which is what programScopeIssueText already treats as "no line".
   if (oneBox && !split.found) {
     // The server refuses a box with no heading rather than guessing which side a
     // line belongs to; the preview has to say the same instead of showing an
@@ -369,6 +371,7 @@ export function previewProgramScope(value: { text: string; in_scope: string; out
       issues: [
         {
           line: 0,
+          raw: "",
           error:
             'no "In scope" or "Out of scope" heading found: add the headings, or paste the two lists into separate boxes',
         },
@@ -382,6 +385,7 @@ export function previewProgramScope(value: { text: string; in_scope: string; out
       issues.push({
         section: direction,
         line: 0,
+        raw: "",
         error: `the ${direction} list is larger than ${MAX_PROGRAM_SCOPE_TEXT_BYTES} bytes`,
       });
       return;
