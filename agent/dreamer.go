@@ -20,6 +20,26 @@ import (
 type Dreamer struct {
 	Enabled  bool
 	Provider llm.Provider
+	// MaxTokens overrides the completion budget for this reflection. Values
+	// below the 4096-token default keep that default.
+	MaxTokens int
+	// MaxAttempts optionally lowers the completion attempts for this call
+	// (default DreamerMaxAttempts). It is used when a caller has already spent a
+	// provider request on a compatibility rejection.
+	MaxAttempts int
+}
+
+const dreamerDefaultMaxTokens = 4096
+
+// DreamerMaxAttempts bounds the completions of one reflection pass: the first
+// answer and at most two repairs of an answer that failed validation.
+const DreamerMaxAttempts = 3
+
+func (d Dreamer) maxTokens() int {
+	if d.MaxTokens > dreamerDefaultMaxTokens {
+		return d.MaxTokens
+	}
+	return dreamerDefaultMaxTokens
 }
 
 // DreamerSource contains an exact excerpt, not a new model-generated summary.
@@ -95,18 +115,28 @@ Only relation items may include relation/from_fact_id/to_fact_id. Return candida
 directly; do not ask for approval to extract observations or identify connections.
 Candidates are not verified conclusions. Do not repeat the same proposal. Do not use markdown fences.`
 
-// dreamerMaxAttempts bounds the completions of one Reflect call: the first
-// answer and at most two repairs of an answer that failed validation.
-const dreamerMaxAttempts = 3
+// DreamerCompletionError identifies a provider error and the completion attempt
+// (1-based) that produced it, so callers can distinguish a rejection of the
+// first request from a later repair attempt without parsing validation errors.
+type DreamerCompletionError struct {
+	Attempt int
+	Err     error
+}
 
-// Reflect performs one completion, requesting 4096 output tokens. An answer that
-// fails the validation below goes back in the same conversation with the exact
-// validation error, for at most dreamerMaxAttempts completions within one
-// two-minute deadline; validation stays the only judge of every answer, and the
-// last error is returned when none passes. A provider error, an incomplete
-// answer and a tool call are never repaired. Disabled/inactive/empty inputs make
-// no provider call. Usage is the sum of all completions and is returned even on
-// failure so a caller can account for rejected ones.
+func (e *DreamerCompletionError) Error() string { return e.Err.Error() }
+func (e *DreamerCompletionError) Unwrap() error { return e.Err }
+
+// Reflect performs one completion, requesting at least 4096 output tokens (a
+// caller may configure a larger MaxTokens). An answer that fails validation
+// below goes back in the same conversation with the exact validation error, for
+// at most DreamerMaxAttempts completions (or a caller-supplied lower
+// MaxAttempts) within one two-minute deadline; an oversized answer is not echoed
+// into a repair request. Validation stays the only judge of every answer, and
+// the last error is returned when none passes.
+// A provider error, an incomplete answer and a tool call are never repaired.
+// Disabled/inactive/empty inputs make no provider call. Usage is the sum of all
+// completions and is returned even on failure so a caller can account for
+// rejected ones.
 // Source validation checks identity and literal quotations, not semantic truth.
 func (d Dreamer) Reflect(ctx context.Context, snapshot DreamerSnapshot) (*DreamerReview, llm.Usage, error) {
 	var usage llm.Usage
@@ -134,11 +164,15 @@ func (d Dreamer) Reflect(ctx context.Context, snapshot DreamerSnapshot) (*Dreame
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	messages := []llm.Message{llm.UserText(env.intro() + "\n" + env.wrap("dreamer_sources", string(raw)))}
+	maxAttempts := DreamerMaxAttempts
+	if d.MaxAttempts > 0 && d.MaxAttempts < maxAttempts {
+		maxAttempts = d.MaxAttempts
+	}
 	for attempt := 1; ; attempt++ {
 		answer, used, err := d.complete(ctx, messages)
 		usage.Add(used)
 		if err != nil {
-			return nil, usage, err
+			return nil, usage, &DreamerCompletionError{Attempt: attempt, Err: err}
 		}
 		proposals, err := parseDreamerReview(answer, index)
 		if ctx.Err() != nil {
@@ -147,7 +181,10 @@ func (d Dreamer) Reflect(ctx context.Context, snapshot DreamerSnapshot) (*Dreame
 		if err == nil {
 			return &DreamerReview{TaskID: snapshot.TaskID, Status: "candidate", Origin: "dreamer", Sources: sources, Proposals: proposals}, usage, nil
 		}
-		if attempt == dreamerMaxAttempts {
+		// An answer beyond the parser limit is not echoed back into the next
+		// request: doing so would multiply a large completion up to three times
+		// and may exceed the model context.
+		if len(answer) > 32*1024 || attempt == maxAttempts {
 			return nil, usage, err
 		}
 		messages = append(messages, dreamerRepair(answer, err)...)
@@ -159,7 +196,7 @@ func (d Dreamer) complete(ctx context.Context, messages []llm.Message) (string, 
 	msg, stop, usage, err := d.Provider.Complete(ctx, llm.CompletionRequest{
 		System:    []string{dreamerSystem},
 		Messages:  messages,
-		MaxTokens: 4096,
+		MaxTokens: d.maxTokens(),
 	})
 	// Some providers can return a successful response after cancellation.
 	if ctx.Err() != nil {
