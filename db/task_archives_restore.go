@@ -395,6 +395,9 @@ FROM task_archives a WHERE a.id=$1 AND a.task_id=s.task_id AND a.aggregate_stats
 			return nil, fmt.Errorf("restore %s: %w", table, err)
 		}
 	}
+	if err := restoreFindingRetests(tx, remappedTables["finding_retests"]); err != nil {
+		return nil, fmt.Errorf("restore finding retests: %w", err)
+	}
 	if err := restoreFindingTrafficTx(tx, snapshot); err != nil {
 		return nil, fmt.Errorf("restore finding traffic: %w", err)
 	}
@@ -475,6 +478,26 @@ func decodeArchiveRows(raw json.RawMessage) ([]map[string]any, error) {
 		return nil, err
 	}
 	return rows, nil
+}
+
+// restoreFindingRetests puts back the retest history of the restored findings.
+// The retest conversation stays in the database while the task is archived, so
+// it can be gone by now. A retest that was still active cannot resume.
+// Archives written before retests were included have no rows.
+func restoreFindingRetests(tx *sql.Tx, raw json.RawMessage) error {
+	if rawRowCount(raw) == 0 {
+		return nil
+	}
+	if _, err := tx.Exec(`INSERT INTO finding_retests
+SELECT * FROM json_populate_recordset(NULL::finding_retests,(
+ SELECT json_agg(CASE WHEN c.id IS NULL THEN jsonb_set(r,'{conversation_id}','null') ELSE r END)
+ FROM jsonb_array_elements($1::jsonb) r LEFT JOIN conversations c ON c.id=(r->>'conversation_id')::bigint
+))`, string(raw)); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`UPDATE finding_retests SET status='stopped', error='the task was archived during the retest', finished_at=now()
+WHERE status IN ('pending','running') AND id IN (SELECT (r->>'id')::bigint FROM jsonb_array_elements($1::jsonb) r)`, string(raw))
+	return err
 }
 
 func rowExists(tx *sql.Tx, table string, id int64) bool {
