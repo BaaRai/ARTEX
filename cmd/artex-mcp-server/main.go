@@ -203,7 +203,7 @@ func newMCPServer(client *apiClient) *mcpServer {
 			},
 			{
 				Name:        "artex_create_task",
-				Description: "Create a new ARTEX task with a target description, goal, and optional company_ids, task_mode ('goal' or 'coverage'), and coverage_profile ('web_api', 'auth_access', 'recon_surface').",
+				Description: "Create a new ARTEX task with a target description, goal, and optional company_ids, task_mode ('goal' or 'coverage'), and coverage_profile ('web_api', 'auth_access', 'recon_surface'). Note: POST /api/tasks defaults to turbo=true when turbo is omitted, auto-accepting non-HumanOnly approval requests (including plain target-gate prompts enabled by company_ids) unless Turbo is disabled in the Web UI.",
 				InputSchema: obj(map[string]any{
 					"name":             str("optional display name for the task"),
 					"description":      str("target scope, context, and instructions"),
@@ -282,11 +282,11 @@ func normalizeCompanyIDs(ids []int64) ([]int64, error) {
 		if _, dup := seen[id]; dup {
 			continue
 		}
-		seen[id] = struct{}{}
-		out = append(out, id)
-		if len(out) > maxTaskCompanyCount {
+		if len(out) >= maxTaskCompanyCount {
 			return nil, fmt.Errorf("invalid company_ids: at most %d unique companies allowed", maxTaskCompanyCount)
 		}
+		seen[id] = struct{}{}
+		out = append(out, id)
 	}
 	return out, nil
 }

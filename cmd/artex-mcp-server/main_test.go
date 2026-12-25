@@ -18,6 +18,7 @@ func TestNormalizeCompanyIDs(t *testing.T) {
 		maxValid[i] = int64(i + 1)
 	}
 	tooMany := append(slices.Clone(maxValid), int64(maxTaskCompanyCount+1))
+	maxWithTrailingDup := append(slices.Clone(maxValid), int64(1))
 	manyDups := make([]int64, maxTaskCompanyCount+5)
 	for i := range manyDups {
 		manyDups[i] = 7
@@ -33,6 +34,7 @@ func TestNormalizeCompanyIDs(t *testing.T) {
 		{name: "empty", in: []int64{}, want: nil},
 		{name: "dedup preserves order", in: []int64{4, 2, 4, 7, 2}, want: []int64{4, 2, 7}},
 		{name: "max unique allowed", in: maxValid, want: maxValid},
+		{name: "max unique with trailing duplicate allowed", in: maxWithTrailingDup, want: maxValid},
 		{name: "duplicates over raw count allowed", in: manyDups, want: []int64{7}},
 		{name: "zero rejected", in: []int64{1, 0}, wantErr: true},
 		{name: "negative rejected", in: []int64{-3}, wantErr: true},
@@ -194,8 +196,8 @@ func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 	if !strings.Contains(lines[0], `"protocolVersion":"2024-11-05"`) {
 		t.Errorf("bad initialize response: %s", lines[0])
 	}
-	// Verify tools/list exposes read/operator tools, omits raw-length maxItems on company_ids, and never exposes approval bypass.
-	if !strings.Contains(lines[2], `"artex_get_task_frontier"`) || !strings.Contains(lines[2], `"artex_list_companies"`) || strings.Contains(lines[2], `"decide_approval"`) || strings.Contains(lines[2], `"maxItems"`) {
+	// Verify tools/list exposes read/operator tools, documents the turbo=true default, omits raw-length maxItems on company_ids, and never exposes approval bypass.
+	if !strings.Contains(lines[2], `"artex_get_task_frontier"`) || !strings.Contains(lines[2], `"artex_list_companies"`) || !strings.Contains(lines[2], `turbo=true`) || strings.Contains(lines[2], `"decide_approval"`) || strings.Contains(lines[2], `"maxItems"`) {
 		t.Errorf("unexpected tools/list: %s", lines[2])
 	}
 	// Verify artex_list_companies returned the companies payload.
