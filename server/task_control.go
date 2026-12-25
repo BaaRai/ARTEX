@@ -132,6 +132,51 @@ func (s *Server) doneWithOpenGoal(t *Task) bool {
 	return err == nil && open
 }
 
+// localPauseCleanupIncomplete reports whether a previous pause persisted
+// Paused=true but could not confirm the task's local processes stopped.
+// The flag is protected by concMu (see Task.localPauseIncomplete), so it
+// must never be read directly outside that lock.
+func (s *Server) localPauseCleanupIncomplete(t *Task) bool {
+	if t == nil {
+		return false
+	}
+	s.concMu.Lock()
+	defer s.concMu.Unlock()
+	return t.localPauseIncomplete
+}
+
+// finishLocalPauseCleanup retries the process cleanup of a pause that
+// persisted but did not finish. It is a no-op when no cleanup is
+// outstanding — pausing an already-paused (or terminal) task
+// unconditionally would itself error. A nil return means the cleanup is
+// done (possibly finished by a concurrent retry) and Resume is no longer
+// refused for this reason.
+var errNoLocalPauseCleanup = errors.New("no local pause cleanup outstanding")
+
+func (s *Server) finishLocalPauseCleanup(t *Task) error {
+	// The outstanding-cleanup check runs under the same concMu as the
+	// pause decision (the check hook): checking first and pausing after
+	// would let a concurrent retry finish the cleanup and an operator
+	// Resume run in between, and this stale caller would then pause the
+	// resumed task.
+	_, err := s.applyTaskControlWithCauseCheck(t, "pause", agent.AbortPausedByUser, func() error {
+		if !t.localPauseIncomplete {
+			return errNoLocalPauseCleanup
+		}
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, errNoLocalPauseCleanup) {
+			return nil
+		}
+		if !s.localPauseCleanupIncomplete(t) {
+			return nil // a concurrent pause retry finished the cleanup
+		}
+		return err
+	}
+	return nil
+}
+
 // applyTaskControl is shared by the single and batch endpoints. Task resume is
 // deliberately limited to paused tasks, plus a done task whose goal was
 // reopened after completion; reruns and finding follow-ups use admitTask
@@ -225,6 +270,9 @@ func (s *Server) applyTaskControlWithCauseCheck(t *Task, action string, pauseCau
 		t.localPauseIncomplete = false
 		go s.reconcileConcurrency()
 	case "resume":
+		// Campaign admission/deferred-stop gating lives in admitTaskWhen,
+		// the single admission path, so goal-add revival and every other
+		// revive route are fenced exactly like this Resume.
 		// Admission lifts the pause through Engine.Resume, or keeps it as the
 		// queue barrier until the task is dequeued. Then the operator's resume
 		// also clears the planner recovery state. A done task with a goal

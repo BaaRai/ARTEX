@@ -26,9 +26,13 @@ type goalSpec struct {
 //     then engine.Run once done — the engine starts only after the goal nodes are ready, avoiding a race where the planner runs before the goals exist.
 //
 // Asynchronous (goroutine) so the caller returns immediately; both paths behave the same: the task exists in seconds and goals decompose in the background.
-func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent bool) {
+// launchTask returns the bootstrap admission error (also logged, as
+// before) so callers that must not leave an unstarted task labelled
+// running — campaign admission — can record the failure. Other callers
+// ignore it and keep the previous fire-and-forget behaviour.
+func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent bool) error {
 	if !s.engine.beginTaskOperation(t.ID) {
-		return
+		return fmt.Errorf("task %s is being deleted or the engine is draining", t.ID)
 	}
 	s.seed(t, seedText)
 	s.fingerprintTaskAsync(t, seedText)
@@ -38,7 +42,9 @@ func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent bool) {
 	s.engine.decInflight(t.ID)
 	if _, err := s.admitTask(t, "bootstrap"); err != nil {
 		log.Printf("[concurrency] task %s failed to start: %v", t.ID, err)
+		return err
 	}
+	return nil
 }
 
 func (s *Server) startTaskEngine(t *Task) {
@@ -189,6 +195,10 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 	if mode != "bootstrap" {
 		mode = "resume"
 	}
+	// Only the campaign's own initial launch (bootstrap, not an operator
+	// Resume that resumeAdmissionMode later maps to bootstrap) may admit
+	// a task whose campaign admission is unfinished.
+	bootstrapLaunch := mode == "bootstrap" && !requirePaused
 	unlock, err := s.lockTaskControl(t, mode)
 	if err != nil {
 		return false, err
@@ -196,6 +206,43 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 	defer unlock()
 	if t.localPauseIncomplete {
 		return false, errLocalPauseIncomplete
+	}
+	// Campaign gate, checked here because this is the single admission
+	// path: operator Resume, goal-add/edit revival, rerun and follow-up
+	// admission all pass through it. A campaign task created paused
+	// before its exact scope was seeded must not run until the scheduler
+	// finishes admission (or parks it); once launched (scope seeded,
+	// only marker cleanup outstanding) admission is the operator's call.
+	// A deferred campaign stop is consumed by a successful admission, so
+	// the scheduler retry cannot pause this later execution — except at
+	// the campaign ceiling, which no individual override may bypass.
+	// Fail closed if the check cannot run.
+	if !bootstrapLaunch && s.m != nil && s.m.pg != nil {
+		if taskID, perr := strconv.ParseInt(t.ID, 10, 64); perr == nil {
+			gate, gerr := s.m.pg.CampaignTargetGateForTask(taskID)
+			if gerr != nil {
+				return false, gerr
+			}
+			if gate != nil {
+				if gate.AdmissionPending && !gate.AdmissionLaunched {
+					return false, fmt.Errorf("task %s is still being admitted by its campaign (scope seeding pending); retry shortly", t.ID)
+				}
+				if gate.PausePending && gate.CampaignStatus == "paused" &&
+					gate.CampaignPauseReason == "campaign_budget" {
+					return false, fmt.Errorf("task %s is stopped by its campaign budget ceiling; cancel the campaign or wait for it to resume", t.ID)
+				}
+				if gate.PausePending {
+					// Runs before unlock (LIFO), still under concMu:
+					// a pause retry revalidating its marker under the
+					// same lock cannot interleave with the consume.
+					defer func() {
+						if err == nil {
+							s.consumeCampaignPausePending(gate)
+						}
+					}()
+				}
+			}
+		}
 	}
 	lifecycle := t.lifecycleSnapshot()
 	if requireOpenGoal && lifecycle.Status != "done" {
