@@ -45,7 +45,8 @@ func replaceHostCaseInsensitive(text, oldHost, newHost string) (string, bool) {
 }
 
 // hostPortAfter matches the port that follows a host in a URL or host:port pair.
-var hostPortAfter = regexp.MustCompile(`^\]?:([0-9]{1,5})(?:[^0-9]|$)`)
+// The second group is set when it starts a list or range, such as 80,443 or 80-90.
+var hostPortAfter = regexp.MustCompile(`^\]?:([0-9]{1,5})(?:([,-][0-9])|[^0-9]|$)`)
 
 // goalPort returns the port text gives host, or "" when it names none or more
 // than one: then there is no telling which one the new URL replaces.
@@ -56,12 +57,22 @@ func goalPort(text, host string) string {
 		if p == nil {
 			continue
 		}
-		if port != "" && port != p[1] {
+		if p[2] != "" || port != "" && port != p[1] {
 			return ""
 		}
 		port = p[1]
 	}
 	return port
+}
+
+// namesHostPort reports whether text gives host this single port anywhere.
+func namesHostPort(text, host, port string) bool {
+	for _, m := range wholeHostMatches(text, host) {
+		if p := hostPortAfter.FindStringSubmatch(text[m[1]:]); p != nil && p[1] == port && p[2] == "" {
+			return true
+		}
+	}
+	return false
 }
 
 // retargetText rewrites oldHost to newHost and, where the host carries oldPort,
@@ -74,7 +85,7 @@ func retargetText(text, oldHost, newHost, oldPort, newPort string) (string, bool
 		last := 0
 		for _, m := range wholeHostMatches(text, oldHost) {
 			p := hostPortAfter.FindStringSubmatchIndex(text[m[1]:])
-			if p == nil || text[m[1]+p[2]:m[1]+p[3]] != oldPort {
+			if p == nil || p[4] >= 0 || text[m[1]+p[2]:m[1]+p[3]] != oldPort {
 				continue
 			}
 			b.WriteString(text[last : m[1]+p[2]-1]) // up to the colon
@@ -147,7 +158,7 @@ func wholeHostMatches(text, host string) [][]int {
 // A new port the goal does not end up naming needs the suffix too.
 func retargetGoal(goal, oldHost, newHost, oldPort, newPort, newBaseURL string) string {
 	goal, _ = retargetText(goal, oldHost, newHost, oldPort, newPort)
-	if len(wholeHostMatches(goal, newHost)) > 0 && (newPort == "" || goalPort(goal, newHost) == newPort) {
+	if len(wholeHostMatches(goal, newHost)) > 0 && (newPort == "" || namesHostPort(goal, newHost, newPort)) {
 		return goal
 	}
 	return strings.TrimSpace(goal) + " [Target: " + strings.TrimSpace(newBaseURL) + "]"

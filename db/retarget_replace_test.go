@@ -51,6 +51,10 @@ func TestRetargetGoalFollowsThePort(t *testing.T) {
 		{"http://[fe80::1]:80/", "fe80::1", "fe80::2", "81", "http://[fe80::2]:81", "http://[fe80::2]:81/"},
 		{"http://old.test/a", "old.test", "new.test", "81", "http://new.test:81", "http://new.test/a [Target: http://new.test:81]"},
 		{"old.test:80 and old.test:22", "old.test", "new.test", "81", "http://new.test:81", "new.test:80 and new.test:22 [Target: http://new.test:81]"},
+		{"new.test:80 and new.test:22 [Target: http://new.test:81]", "new.test", "new.test", "81", "http://new.test:81", "new.test:80 and new.test:22 [Target: http://new.test:81]"},
+		{"scan old.test:80,443", "old.test", "new.test", "81", "http://new.test:81", "scan new.test:80,443 [Target: http://new.test:81]"},
+		{"scan old.test:80-90", "old.test", "new.test", "81", "http://new.test:81", "scan new.test:80-90 [Target: http://new.test:81]"},
+		{"scan old.test:80, then report", "old.test", "new.test", "81", "http://new.test:81", "scan new.test:81, then report"},
 		{"scan old.test:31001 [Target: http://old.test:31001]", "old.test", "old.test", "5", "http://old.test:5", "scan old.test:5 [Target: http://old.test:5]"},
 	}
 	for _, c := range cases {
@@ -61,5 +65,8 @@ func TestRetargetGoalFollowsThePort(t *testing.T) {
 	// Only the port of the retired target moves.
 	if got, _ := retargetText("not old.test:22, only old.test:80", "old.test", "new.test", "80", "81"); got != "not new.test:22, only new.test:81" {
 		t.Errorf("constraint = %q", got)
+	}
+	if got, _ := retargetText("only old.test:80,443", "old.test", "new.test", "80", "81"); got != "only new.test:80,443" {
+		t.Errorf("port list = %q", got)
 	}
 }
