@@ -24,7 +24,7 @@ const (
 	// View reads tasks, findings, assets, traffic, LLM records and the
 	// settings pages. Configuration secrets (keys, tokens, stored passwords,
 	// MCP env) are masked; captured traffic, LLM records, command output and
-	// MCP server arguments and URLs are not, and can hold credentials.
+	// MCP server arguments and URLs and custom tool URLs are not, and can hold credentials.
 	View
 	// Operate runs and steers tasks, chats, replays traffic, uses the shared
 	// browser and edits task data.
