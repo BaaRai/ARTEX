@@ -901,6 +901,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	// resolver, so the Compactor must hook in here. The planner provider goes through task routing (§4: same model as the agent, resolved with the task's LLM chain); compaction uses Complete to generate the body in one shot.
 	compactor := agent.NewCompactor(plannerRuntime, "task-router")
 	compactor.SetMaxTokens(plannerRuntime.maxTokens) // a larger profile cap leaves room for thinking (#1413)
+	compactor.SetWindow(plannerRuntime.CompactionWindow)
 	pl.SetCompactor(compactor)
 	// RSI shadow mode: select evidence-backed lessons for this task. Off by
 	// default; shadow logs what would be shown, inject appends the block.
