@@ -56,8 +56,10 @@ var parallelOptionalOpts = map[string]parallelOperand{
 // start of a word.
 var parallelNumber = regexp.MustCompile(`^[-+]?(?:[0-9][0-9_]*(?:\.[0-9_]*)?|\.[0-9][0-9_]*)(?:[eE][-+]?[0-9_]+)?`)
 
+// isParallelNumber reports whether a word is such a number. An expansion counts
+// as one: if it were the command instead, the guard could not name it anyway.
 func isParallelNumber(word string) bool {
-	return word != "" && parallelNumber.FindString(word) == word
+	return strings.HasPrefix(word, "$") || word != "" && parallelNumber.FindString(word) == word
 }
 
 // parallelNextOperand reports how a GNU parallel option word treats the next
@@ -174,44 +176,70 @@ func findExecChild(rest []callWord) []callWord {
 // parallelChild returns the words GNU parallel runs: its own options come first,
 // and the inputs follow the ':::' separator.
 func parallelChild(rest []callWord) []callWord {
-	out := make([]callWord, 0, len(rest))
 	pending := parallelNoOperand
-	for _, w := range rest {
-		if len(out) == 0 && pending == parallelRequiredOperand {
+	for i := 0; i < len(rest); {
+		word, next := shellWordAt(rest, i)
+		switch {
+		case pending == parallelRequiredOperand:
 			// Taken before anything else: in `--tagstring -P curl` the -P is the
 			// tag, and even -- or ::: can be an operand.
 			pending = parallelNoOperand
-			continue
-		}
-		if w.Literal && w.Value == ":::" {
-			break
-		}
-		if len(out) == 0 {
-			if w.Literal && w.Value == "--" {
-				// End of options: the next word is the command.
-				pending = parallelNoOperand
-				continue
-			}
-			if w.Literal && strings.HasPrefix(w.Value, "-") {
-				// Only the options with an operand can consume the next word.
-				// -k/--keep-order and the other flags do not, so
-				// `parallel -k curl -d …` keeps curl as the command.
-				pending = parallelNextOperand(w.Value)
-				continue
-			}
-			operand := pending == parallelOptionalString ||
-				pending == parallelOptionalNumber && isParallelNumber(w.Value)
+		case word == ":::":
+			return nil
+		case word == "--":
+			// End of options: the next word is the command.
 			pending = parallelNoOperand
-			if operand {
-				continue
+		case strings.HasPrefix(word, "-"):
+			// Only the options with an operand can consume the next word.
+			// -k/--keep-order and the other flags do not, so
+			// `parallel -k curl -d …` keeps curl as the command.
+			pending = parallelNextOperand(word)
+		case pending == parallelOptionalString,
+			pending == parallelOptionalNumber && isParallelNumber(word):
+			pending = parallelNoOperand
+		default:
+			end := i
+			for end < len(rest) && rest[end].Value != ":::" {
+				end++
+			}
+			return rest[i:end]
+		}
+		i = next
+	}
+	return nil
+}
+
+// shellWordAt returns the shell word that starts at words[i], without its quotes
+// and escapes, and the index after it. wrapperWords splits on every space, so a
+// quoted or escaped space spreads one shell word over several of its words.
+func shellWordAt(words []callWord, i int) (string, int) {
+	var sb strings.Builder
+	var quote byte
+	for ; i < len(words); i++ {
+		v := words[i].Value
+		escaped := false
+		for k := 0; k < len(v); k++ {
+			c := v[k]
+			switch {
+			case escaped:
+				sb.WriteByte(c)
+				escaped = false
+			case c == '\\' && quote != '\'':
+				escaped = true
+			case quote != 0 && c == quote:
+				quote = 0
+			case quote == 0 && (c == '\'' || c == '"'):
+				quote = c
+			default:
+				sb.WriteByte(c)
 			}
 		}
-		out = append(out, w)
+		if quote == 0 && !escaped {
+			return sb.String(), i + 1
+		}
+		sb.WriteByte(' ')
 	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
+	return sb.String(), i
 }
 
 // childMutatesHTTP reports whether a wrapper's child command is a mutating HTTP

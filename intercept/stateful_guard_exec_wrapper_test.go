@@ -366,6 +366,22 @@ func TestParallelOptionOperandIsNotTheCommand(t *testing.T) {
 		// An optional operand is not.
 		{"-i -k", post, true},
 		{"--max-lines -k", post, true},
+		// A quoted or escaped operand is one word.
+		{`--tagstring "x y"`, post, true},
+		{`--tagstring 'x y'`, post, true},
+		{`--tagstring x\ y`, post, true},
+		{`--tagstring="x y"`, post, true},
+		{`--tagstring ""`, post, true},
+		{"--colsep ' '", post, true},
+		{`--max-lines "1"`, post, true},
+		{`"-P" 2`, post, true},
+		// An expansion keeps its place as the operand.
+		{"-P $(nproc)", post, true},
+		{`-P "$(nproc)"`, post, true},
+		{"-P$(nproc)", post, true},
+		{"-P $JOBS", post, true},
+		{"-l $N", post, true},
+		{"-l $(echo 1)", post, true},
 		// Options without an operand, known or not.
 		{"-k", post, true},
 		{"--tag", post, true},
@@ -374,6 +390,8 @@ func TestParallelOptionOperandIsNotTheCommand(t *testing.T) {
 		// A read-only child stays a read.
 		{"-P 2", `curl -s https://target.lab.local/{} ::: one`, false},
 		{"-d ,", `curl -s https://target.lab.local/{} ::: one`, false},
+		{`--tagstring "curl -d a=1"`, `curl -s https://target.lab.local/{} ::: one`, false},
+		{"-P $(nproc)", `curl -s https://target.lab.local/{} ::: one`, false},
 		{"--tagstring x", `echo curl -d 'a=1' https://target.lab.local/api ::: one`, false},
 		{"--line-buffered", `echo curl -d 'a=1' https://target.lab.local/api ::: one`, false},
 	} {
