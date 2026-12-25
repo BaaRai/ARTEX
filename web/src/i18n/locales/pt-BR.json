@@ -2207,6 +2207,7 @@
   "Soft delete": "Exclusão lógica",
   "soon": "em breve",
   "Sort by {label} descending": "Ordenar por {label} em ordem decrescente",
+  "Sort findings": "Ordenar achados",
   "Source": "Fonte",
   "Source {source}": "Fonte {source}",
   "Source #{id}": "Fonte #{id}",
