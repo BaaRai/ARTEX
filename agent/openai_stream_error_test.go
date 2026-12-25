@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,7 +18,8 @@ func TestOpenAIInStreamError(t *testing.T) {
 	for name, body := range map[string]string{
 		"after partial text": "data: {\"choices\":[{\"delta\":{\"content\":\"I will now\"}}]}\n\n" +
 			"data: {\"error\":{\"message\":\"upstream overloaded\",\"code\":502}}\n\ndata: [DONE]\n\n",
-		"before any text": "data: {\"error\":{\"message\":\"upstream overloaded\",\"code\":502}}\n\n",
+		"before any text":             "data: {\"error\":{\"message\":\"upstream overloaded\",\"code\":502}}\n\n",
+		"last line without a newline": "data: {\"error\":{\"message\":\"upstream overloaded\",\"code\":502}}",
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -57,9 +59,13 @@ func TestOpenAIInStreamError(t *testing.T) {
 func TestOpenAIStreamErrorIgnoresOrdinaryFrames(t *testing.T) {
 	for _, frame := range []string{
 		"data: [DONE]\n",
-		`data: {"choices":[{"delta":{"content":"{\\"error\\":1}"}}]}` + "\n",
+		`data: {"choices":[{"delta":{"content":"{\"error\":1}"}}]}` + "\n",
 		`data: {"choices":[],"error":null}` + "\n",
+		`data: {"choices":[],"error":{ }}` + "\n",
 	} {
+		if payload := strings.TrimPrefix(frame, "data: "); !strings.Contains(payload, "[DONE]") && !json.Valid([]byte(payload)) {
+			t.Fatalf("invalid fixture %q", frame)
+		}
 		if err := openAIStreamError([]byte(frame)); err != nil {
 			t.Errorf("%q: %v", frame, err)
 		}

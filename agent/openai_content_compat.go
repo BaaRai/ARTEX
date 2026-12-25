@@ -330,8 +330,7 @@ func (b *openAIContentSSEBody) readLine() ([]byte, error) {
 		}
 		if err != nil {
 			if err == io.EOF {
-				// Norma's SSE scanner drops a final line without a newline.
-				return nil, io.EOF
+				return line, io.EOF
 			}
 			return nil, err
 		}
@@ -365,8 +364,9 @@ func openAIStreamError(event []byte) error {
 	if json.Unmarshal(payload, &frame) != nil {
 		return nil
 	}
-	switch string(frame.Error) {
-	case "", "null", `""`, "{}", "false":
+	var value any
+	_ = json.Unmarshal(frame.Error, &value)
+	if object, ok := value.(map[string]any); value == nil || value == "" || value == false || ok && len(object) == 0 {
 		return nil
 	}
 	var detail struct {
@@ -394,6 +394,12 @@ func (b *openAIContentSSEBody) Read(p []byte) (int, error) {
 		line, err := b.readLine()
 		if err != nil {
 			if err == io.EOF {
+				// Norma's SSE scanner drops a final line without a newline, so
+				// it is not passed on. It can still be the error frame.
+				last := append(bytes.Join(b.dataLines, nil), line...)
+				if err := openAIStreamError(last); err != nil {
+					return 0, err
+				}
 				flushed, err := b.flushDataLines()
 				if err != nil {
 					return 0, err
