@@ -151,7 +151,7 @@ export { ApiError, ForbiddenError } from "@/lib/api-fetch";
 export const TARGET_GATE_POSTURE_REFRESH_EVENT = "artex:target-gate-posture-refresh";
 
 function changesTargetGatePosture(method: string | undefined, path: string): boolean {
-  if (method === "POST" && path === "/tasks") return true;
+  if (method === "POST" && (path === "/tasks" || path === "/tasks/with-budget")) return true;
   if (method === "PATCH" && /^\/tasks\/[^/]+$/.test(path)) return true;
   if (method === "DELETE" && /^\/tasks\/[^/]+$/.test(path)) return true;
   if (method === "PATCH" && /^\/tasks\/[^/]+\/goals\/[^/]+$/.test(path)) return true;
@@ -447,6 +447,8 @@ export const api = {
     sourceTaskIds?: string[];
     companyIds?: number[];
     timeoutSeconds?: number;
+    budgetTokens?: number; // Each limit defaults to the server cap and can only lower it.
+    budgetTurns?: number;
     seedFirstIntent?: boolean;
     planHeartbeatSeconds?: number;
     coverageEnabled?: boolean;
@@ -457,7 +459,7 @@ export const api = {
     targetGate?: boolean; // omitted = backend default (on for scoped tasks); false = explicit opt-out
     turbo?: boolean; // omitted = off
   }) =>
-    post<Task>("/tasks", {
+    post<Task>((input.budgetTokens ?? 0) > 0 || (input.budgetTurns ?? 0) > 0 ? "/tasks/with-budget" : "/tasks", {
       name: input.name ?? "",
       category_id: input.categoryId ?? null,
       description: input.description,
@@ -467,6 +469,8 @@ export const api = {
       source_task_ids: input.sourceTaskIds ?? [],
       company_ids: input.companyIds ?? [],
       timeout_seconds: input.timeoutSeconds ?? 0,
+      budget_tokens: input.budgetTokens ?? 0,
+      budget_turns: input.budgetTurns ?? 0,
       seed_first_intent: input.seedFirstIntent ?? false,
       plan_heartbeat_seconds: input.planHeartbeatSeconds ?? 0, // 0 = the backend normalizes to the default 600 (10min)
       coverage_enabled: input.coverageEnabled ?? true, // on by default; false disables the asset coverage feature
@@ -630,13 +634,13 @@ export const api = {
     get<{ goals: TaskGoal[] | null }>(`/tasks/${id}/goals`).then((response) => ({ goals: arr(response.goals) })),
   // Manually add a goal: write it into the graph, notify the planner, revive the task.
   addGoal: (id: string, text: string, vulnclass?: string) =>
-    post<TaskGoal>(`/tasks/${id}/goals`, { text, vulnclass: vulnclass ?? "" }),
+    post<TaskGoal & { warning?: string }>(`/tasks/${id}/goals`, { text, vulnclass: vulnclass ?? "" }),
   // Manually edit goal text (and vulnclass): notify the planner it changed "from old to new", revive the task.
   updateGoal: (id: string, goalId: string, text: string, vulnclass?: string) =>
-    patch<TaskGoal>(`/tasks/${id}/goals/${goalId}`, { text, vulnclass: vulnclass ?? "" }),
+    patch<TaskGoal & { warning?: string }>(`/tasks/${id}/goals/${goalId}`, { text, vulnclass: vulnclass ?? "" }),
   // Operator waiver: settle an OPEN goal as abandoned with a recorded reason (server refuses other states).
   waiveGoal: (id: string, goalId: string, reason: string) =>
-    patch<TaskGoal>(`/tasks/${id}/goals/${goalId}`, { state: "abandoned", reason }),
+    patch<TaskGoal & { warning?: string }>(`/tasks/${id}/goals/${goalId}`, { state: "abandoned", reason }),
   // Manually delete a goal (hard delete): notify the planner; deleting does not revive the task.
   deleteGoal: (id: string, goalId: string) => del<{ ok: boolean }>(`/tasks/${id}/goals/${goalId}`),
 

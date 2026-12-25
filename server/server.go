@@ -1143,6 +1143,8 @@ func (s *Server) apiRoutes() *apiMux {
 
 	s.handle(mux, "GET /api/tasks", perm.Authenticated, s.listTasks)
 	s.handle(mux, "POST /api/tasks", perm.Authenticated, s.createTask)
+	// Older servers silently ignore unknown budget fields on POST /api/tasks.
+	s.handle(mux, "POST /api/tasks/with-budget", perm.Authenticated, s.createTask)
 	s.handle(mux, "GET /api/skill-gaps", perm.Authenticated, s.skillGaps)
 	s.handle(mux, "GET /api/task-categories", perm.Authenticated, s.pgListTaskCategories)
 	s.handle(mux, "POST /api/task-categories", perm.Authenticated, s.pgCreateTaskCategory)
@@ -2286,6 +2288,8 @@ type createTaskReq struct {
 	SourceTaskIDs        []string `json:"source_task_ids,omitempty"` // direct, read-only inherited source tasks
 	CompanyIDs           []int64  `json:"company_ids,omitempty"`     // links the company scope and snapshots its current assets; does not copy assets or force intent generation
 	TimeoutSeconds       int      `json:"timeout_seconds"`
+	BudgetTokens         int64    `json:"budget_tokens"`
+	BudgetTurns          int64    `json:"budget_turns"`
 	LLMRotate            *bool    `json:"llm_rotate"`                  // distribute worker intents across the ordered profiles
 	PlanHeartbeatSeconds int      `json:"plan_heartbeat_seconds"`      // planner heartbeat interval (seconds); 0/omitted = default 600 (10min); floor = default = 600, lower values are raised to 600
 	PlanQuietMode        *bool    `json:"plan_quiet_mode,omitempty"`   // planner quiet-mode switch (#86); omitted = default on; false = edge rounds always plan
@@ -2332,6 +2336,13 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.TimeoutSeconds < 0 {
 		req.TimeoutSeconds = 0
+	}
+	// A negative budget is a client error, not a request to inherit the server
+	// cap: 0 is the only inheritance value. Fractions and out-of-range numbers
+	// already fail decoding into int64 above.
+	if req.BudgetTokens < 0 || req.BudgetTurns < 0 {
+		writeErr(w, 400, "budget_tokens and budget_turns must be 0 (server default) or a positive integer")
+		return
 	}
 	if len(req.SourceTaskIDs) > db.MaxTaskSourceCount {
 		writeErr(w, 400, fmt.Sprintf("at most %d source tasks may be selected", db.MaxTaskSourceCount))
@@ -2397,6 +2408,8 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		Name: strings.TrimSpace(req.Name), CategoryID: req.CategoryID,
 		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, LLMProfileIDs: req.LLMProfileIDs,
 		TimeoutSeconds: req.TimeoutSeconds, PlanHeartbeatSeconds: req.PlanHeartbeatSeconds, PlanQuietMode: req.PlanQuietMode,
+		BudgetTokens:        req.BudgetTokens,
+		BudgetTurns:         req.BudgetTurns,
 		CoverageEnabled:     req.CoverageEnabled,
 		TaskMode:            req.TaskMode,
 		CoverageProfile:     req.CoverageProfile,

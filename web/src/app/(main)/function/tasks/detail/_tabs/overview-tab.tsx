@@ -20,6 +20,7 @@ import {
   Trash2Icon,
   XIcon,
 } from "lucide-react";
+import { toast } from "sonner";
 
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
@@ -180,7 +181,8 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     if (!text) return;
     dispatch({ type: "request/started", key: "goals" });
     try {
-      await api.addGoal(taskId, text, goalVuln.trim() || undefined);
+      const goal = await api.addGoal(taskId, text, goalVuln.trim() || undefined);
+      if (goal.warning) toast.warning(goal.warning);
       dispatch({ type: "goalAdded" });
       await loadGoals();
     } catch (e) {
@@ -195,7 +197,8 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     if (!text) return;
     dispatch({ type: "request/started", key: "goals" });
     try {
-      await api.updateGoal(taskId, g.id, text, editVuln.trim() || undefined);
+      const goal = await api.updateGoal(taskId, g.id, text, editVuln.trim() || undefined);
+      if (goal.warning) toast.warning(goal.warning);
       dispatch({ type: "goalEditCancelled" });
       await loadGoals();
     } catch (e) {
@@ -222,7 +225,8 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     setGoalWaiveBusy(true);
     setGoalWaiveErr("");
     try {
-      await api.waiveGoal(taskId, g.id, reason);
+      const goal = await api.waiveGoal(taskId, g.id, reason);
+      if (goal.warning) toast.warning(goal.warning);
       setGoalWaiveId(null);
       setGoalWaiveReason("");
       await loadGoals();

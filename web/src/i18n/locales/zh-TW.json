@@ -3073,5 +3073,10 @@
   "Reapply": "重新套用",
   "{label} is no longer the active entry, so nothing was changed. Activate it if you want to switch to it.": "{label} 已不再是生效中的條目，因此未做任何更改。如需切換到它，請將它設為生效。",
   "That is the placeholder for a hidden saved value, not a proxy address.": "這是隱藏的已儲存值的預留位置，不是代理位址。",
-  "A proxy is saved (hidden). Type a new address to replace it, or Clear for a direct connection.": "已儲存一個代理（已隱藏）。輸入新位址可取代它，或點選清除改為直連。"
+  "A proxy is saved (hidden). Type a new address to replace it, or Clear for a direct connection.": "已儲存一個代理（已隱藏）。輸入新位址可取代它，或點選清除改為直連。",
+  "Token budget (optional)": "權杖上限（選填）",
+  "Turn budget (optional)": "回合上限（選填）",
+  "Server default": "伺服器預設值",
+  "Blank or 0 uses the server default for that field. You can only lower server limits. The task may start wrapping up early to reserve resources or if the next cycle is estimated to cost too much. If spending reaches a limit plus its reserve, running work may be canceled and the task may time out without a final verdict.": "留空或填入 0 的欄位會使用伺服器對應的預設值。只能調低伺服器上限。為了預留資源，或當下一輪的預估用量過高時，任務可能提早進入收尾階段。用量達到上限與預留量的總和時，執行中的工作可能遭到取消，任務可能逾時結束而沒有最終判定。",
+  "Budgets must be whole numbers of 0 or more. Leave a field blank to use the server default.": "預算必須是大於或等於 0 的整數。留空則使用伺服器預設值。"
 }

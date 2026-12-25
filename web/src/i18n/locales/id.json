@@ -3073,5 +3073,10 @@
   "Reapply": "Terapkan ulang",
   "{label} is no longer the active entry, so nothing was changed. Activate it if you want to switch to it.": "{label} bukan lagi entri yang aktif, jadi tidak ada yang diubah. Jadikan aktif jika Anda ingin beralih ke entri itu.",
   "That is the placeholder for a hidden saved value, not a proxy address.": "Itu adalah penanda untuk nilai tersimpan yang disembunyikan, bukan alamat proxy.",
-  "A proxy is saved (hidden). Type a new address to replace it, or Clear for a direct connection.": "Proxy sudah tersimpan (disembunyikan). Ketik alamat baru untuk menggantinya, atau Bersihkan untuk koneksi langsung."
+  "A proxy is saved (hidden). Type a new address to replace it, or Clear for a direct connection.": "Proxy sudah tersimpan (disembunyikan). Ketik alamat baru untuk menggantinya, atau Bersihkan untuk koneksi langsung.",
+  "Token budget (optional)": "Batas token (opsional)",
+  "Turn budget (optional)": "Batas giliran (opsional)",
+  "Server default": "Bawaan server",
+  "Blank or 0 uses the server default for that field. You can only lower server limits. The task may start wrapping up early to reserve resources or if the next cycle is estimated to cost too much. If spending reaches a limit plus its reserve, running work may be canceled and the task may time out without a final verdict.": "Kolom kosong atau bernilai 0 menggunakan nilai bawaan server untuk kolom tersebut. Batas server hanya dapat diturunkan. Proses penyelesaian dapat dimulai lebih awal untuk menyisakan cadangan atau jika perkiraan biaya siklus berikutnya terlalu tinggi. Jika penggunaan mencapai batas ditambah cadangannya, pekerjaan yang sedang berjalan dapat dibatalkan dan tugas dapat kehabisan waktu tanpa keputusan akhir.",
+  "Budgets must be whole numbers of 0 or more. Leave a field blank to use the server default.": "Batas harus berupa bilangan bulat 0 atau lebih. Biarkan kolom kosong untuk memakai bawaan server."
 }
