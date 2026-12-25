@@ -232,6 +232,7 @@ func shellWordAt(words []callWord, i int) (word string, expands bool, next int) 
 	var sb strings.Builder
 	var quote byte
 	ansi := false // inside $'…', where a backslash escapes
+	cut := false  // a NUL drops the rest of that $'…'
 	for ; i < len(words); i++ {
 		v := words[i].Value
 		escaped := false
@@ -242,7 +243,10 @@ func shellWordAt(words []callWord, i int) (word string, expands bool, next int) 
 				escaped = false
 				if ansi {
 					decoded, size := ansiCEscape(v[k:])
-					sb.WriteString(decoded)
+					cut = cut || decoded == "\x00"
+					if !cut {
+						sb.WriteString(decoded)
+					}
 					k += size - 1
 					continue
 				}
@@ -254,13 +258,14 @@ func shellWordAt(words []callWord, i int) (word string, expands bool, next int) 
 			case c == '\\' && (quote != '\'' || ansi):
 				escaped = true
 			case quote != 0 && c == quote:
-				quote, ansi = 0, false
+				quote, ansi, cut = 0, false, false
 			case quote == 0 && (c == '\'' || c == '"'):
 				quote = c
 			case quote == 0 && c == '$' && k+1 < len(v) && (v[k+1] == '\'' || v[k+1] == '"'):
 				// $'…' and $"…" are quotes, not expansions.
 				k++
 				quote, ansi = v[k], v[k] == '\''
+			case cut:
 			default:
 				if (c == '$' || c == '`') && quote != '\'' {
 					expands = true
@@ -274,7 +279,9 @@ func shellWordAt(words []callWord, i int) (word string, expands bool, next int) 
 		if escaped && quote != 0 {
 			sb.WriteByte('\\')
 		}
-		sb.WriteByte(' ')
+		if !cut {
+			sb.WriteByte(' ')
+		}
 	}
 	return sb.String(), expands, i
 }
@@ -326,7 +333,10 @@ func ansiCEscape(s string) (string, int) {
 			return string(rune(n)), end
 		}
 	case 'c':
-		if len(s) > 1 {
+		if strings.HasPrefix(s, `c\\`) {
+			return "\x1c", 3
+		}
+		if len(s) > 1 && s[1] != '\'' {
 			return string([]byte{s[1] & 0x1f}), 2
 		}
 	case '\\', '\'', '"', '?':
