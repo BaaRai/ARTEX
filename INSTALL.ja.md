@@ -41,8 +41,8 @@ docker compose logs artex | grep "Setup token"
 ```bash
 git clone https://github.com/BaaRai/ARTEX.git
 cd ARTEX
-[ -f .env ] || cp .env.example .env   # set POSTGRES_PASSWORD, optionally an LLM key
-# set ARTEX_RUNNER_TOKEN too: Compose refuses to start while it is empty
+[ -f .env ] || cp .env.example .env   # POSTGRES_PASSWORD を必ず変更し、必要に応じて LLM キーを設定してください
+# ARTEX_RUNNER_TOKEN も設定してください（空のままだと Compose は起動を拒否します）
 # (openssl rand -hex 32)
 docker compose build artex artex-runner
 docker compose --profile build-only build artex-worker artex-egress-proxy
@@ -50,13 +50,15 @@ docker compose up -d
 docker compose logs artex | grep "Setup token"
 ```
 
+最初の `docker compose` コマンドを実行する前に、`.env` 内のサンプルの `POSTGRES_PASSWORD` を安全な独自のパスワードに必ず置き換えてください（Compose は空でないサンプルパスワードでもそのまま受け入れて起動してしまいます）。
+
 `ARTEX_RUNNER_TOKEN` は `.env.example` では意図的に空になっています。これはパネルとランナーの間で共有されるシークレットであるため、各インストールごとに独自の値が必要です。最初の `docker compose` コマンドの前に、`openssl rand -hex 32` の出力を `ARTEX_RUNNER_TOKEN=` の後に貼り付けてください。`cp` や `openssl` がない PowerShell では、同じ 2 つの手順を次のように実行します：
 
 ```powershell
-if (-not (Test-Path .env)) { Copy-Item .env.example .env }   # keeps an existing .env
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }   # 既存の .env を保持
 $b = New-Object byte[] 32
 [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
--join ($b | ForEach-Object { $_.ToString('x2') })   # paste the output after ARTEX_RUNNER_TOKEN=
+-join ($b | ForEach-Object { $_.ToString('x2') })   # 出力を ARTEX_RUNNER_TOKEN= の後に貼り付け
 ```
 
 2 つのビルドコマンドは両方とも必須です。`artex-worker` と `artex-egress-proxy` はランナーがタスクごとにインスタンス化するビルド専用サービスであり、通常の `docker compose up -d --build` ではこれらがスキップされます（その結果、最初のタスクは `No such image: artex-egress-proxy:local` で失敗します。#900）。
@@ -78,7 +80,7 @@ curl -sS http://127.0.0.1:8787/api/health
 Docker Desktop はエージェント分離のセルフテストを無効化する方式でホストのバインドマウントを提供するため、`artex` コンテナが `self-test failed` で再起動ループに陥ることがあります。名前付きボリュームのファイルを重ねて適用してください：
 
 ```bash
-# From this checkout — the build-only sandbox images need an explicit build (#900):
+# このチェックアウトから実行 — ビルド専用のサンドボックスイメージは明示的なビルドが必要です (#900):
 docker compose build artex artex-runner
 docker compose --profile build-only build artex-worker artex-egress-proxy
 docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d

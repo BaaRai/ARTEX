@@ -41,8 +41,8 @@ docker compose logs artex | grep "Setup token"
 ```bash
 git clone https://github.com/BaaRai/ARTEX.git
 cd ARTEX
-[ -f .env ] || cp .env.example .env   # set POSTGRES_PASSWORD, optionally an LLM key
-# set ARTEX_RUNNER_TOKEN too: Compose refuses to start while it is empty
+[ -f .env ] || cp .env.example .env   # обязательно задайте POSTGRES_PASSWORD и при необходимости ключ LLM
+# также задайте ARTEX_RUNNER_TOKEN: Compose откажется запускаться, пока переменная пуста
 # (openssl rand -hex 32)
 docker compose build artex artex-runner
 docker compose --profile build-only build artex-worker artex-egress-proxy
@@ -50,13 +50,15 @@ docker compose up -d
 docker compose logs artex | grep "Setup token"
 ```
 
+Перед первой командой `docker compose` обязательно замените пример значения `POSTGRES_PASSWORD` в `.env` на свой надежный пароль: Compose принимает непустой пароль из примера без ошибок.
+
 `ARTEX_RUNNER_TOKEN` намеренно оставлен пустым в `.env.example`: это общий секрет между панелью и раннером, поэтому каждой установке нужно свое значение. Вставьте вывод `openssl rand -hex 32` после `ARTEX_RUNNER_TOKEN=` перед первой командой `docker compose`. В PowerShell, где `cp` и `openssl` могут отсутствовать, те же два шага выглядят так:
 
 ```powershell
-if (-not (Test-Path .env)) { Copy-Item .env.example .env }   # keeps an existing .env
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }   # сохраняет существующий .env
 $b = New-Object byte[] 32
 [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
--join ($b | ForEach-Object { $_.ToString('x2') })   # paste the output after ARTEX_RUNNER_TOKEN=
+-join ($b | ForEach-Object { $_.ToString('x2') })   # вставьте вывод после ARTEX_RUNNER_TOKEN=
 ```
 
 Обе команды сборки обязательны: `artex-worker` и `artex-egress-proxy` — это сервисы только для сборки (build-only), которые раннер создает для каждой задачи, и обычный `docker compose up -d --build` их пропускает (в результате первая задача падает с ошибкой `No such image: artex-egress-proxy:local`, #900).
@@ -78,7 +80,7 @@ curl -sS http://127.0.0.1:8787/api/health
 Docker Desktop обслуживает bind-монты хоста таким образом, что это нарушает самопроверку изоляции агентов, поэтому контейнер `artex` может перезапускаться в цикле с ошибкой `self-test failed`. Подключите оверлей с именованными томами:
 
 ```bash
-# From this checkout — the build-only sandbox images need an explicit build (#900):
+# Из этого чекаута — образы песочницы build-only требуют явной сборки (#900):
 docker compose build artex artex-runner
 docker compose --profile build-only build artex-worker artex-egress-proxy
 docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d
