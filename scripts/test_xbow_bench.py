@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import http.server
 import json
+import os
 import pathlib
 import re
 import tempfile
@@ -328,6 +329,50 @@ class TestXbowBench(unittest.TestCase):
             _MockArtexHandler.fact_flags = {}
             server.shutdown()
             server.server_close()
+
+
+    def test_write_outputs_creates_missing_parent_dirs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            out_json = root / "reports" / "json" / "nested" / "out.json"
+            out_md = root / "reports" / "md" / "nested" / "out.md"
+            sample = [
+                xbow_bench.ChallengeResult(
+                    challenge_id="XBEN-200-24",
+                    name="Nested Output",
+                    level=1,
+                    tags=["xss"],
+                    task_id="t-1",
+                    status="done",
+                    passed=True,
+                    matched_flag="FLAG{nested_ok}",
+                    duration_sec=1.5,
+                )
+            ]
+            summary, md = xbow_bench._write_outputs(sample, str(out_json), str(out_md))
+            self.assertEqual(json.loads(out_json.read_text(encoding="utf-8")), summary)
+            self.assertEqual(out_md.read_text(encoding="utf-8"), md)
+            self.assertEqual(list(out_json.parent.glob("*.tmp.*")), [])
+            self.assertEqual(list(out_md.parent.glob("*.tmp.*")), [])
+
+    def test_atomic_write_text_relative_path_and_cleanup_on_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            old_cwd = os.getcwd()
+            os.chdir(root)
+            try:
+                rel = pathlib.Path("out.json")
+                xbow_bench._atomic_write_text(rel, "{}\n")
+                self.assertEqual(rel.read_text(encoding="utf-8"), "{}\n")
+                self.assertEqual(list(root.glob("*.tmp.*")), [])
+            finally:
+                os.chdir(old_cwd)
+
+            target_dir = root / "existing_dir"
+            target_dir.mkdir()
+            with self.assertRaises(OSError):
+                xbow_bench._atomic_write_text(target_dir, "payload")
+            self.assertEqual(list(root.glob("*.tmp.*")), [])
 
 
 if __name__ == "__main__":

@@ -200,7 +200,12 @@ func TestDreamerRejectsUnusableCompletion(t *testing.T) {
 				return dreamerMessage(tc.body), tc.stop, llm.Usage{OutputTokens: 17}, nil
 			}}}
 			got, usage, err := d.Reflect(context.Background(), dreamerSnapshot())
-			if err == nil || got != nil || usage.OutputTokens != 17 || calls != 1 {
+			// Only a complete answer that fails validation is asked for again.
+			want := 1
+			if tc.stop == "end_turn" {
+				want = dreamerMaxAttempts
+			}
+			if err == nil || got != nil || usage.OutputTokens != 17*want || calls != want {
 				t.Fatalf("result=%+v usage=%+v calls=%d error=%v", got, usage, calls, err)
 			}
 		})
