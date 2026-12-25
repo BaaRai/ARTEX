@@ -96,6 +96,21 @@ func WithStopSink(ctx context.Context, sink func(stopReason string)) context.Con
 	return context.WithValue(ctx, stopSinkContextKey{}, sink)
 }
 
+// UsageStatusRefusal is the llm_usage status of a call that completed with a
+// provider refusal stop reason (Anthropic "refusal", OpenAI-compatible
+// "content_filter"): the model produced no output because the provider's
+// safety system declined the request.
+const UsageStatusRefusal = "refusal"
+
+// usageStatus returns the llm_usage status for a call: status, or "refusal"
+// when an otherwise successful call ended with a refusal stop reason.
+func usageStatus(status, stopReason string) string {
+	if status == "ok" && (stopReason == "refusal" || stopReason == "content_filter") {
+		return UsageStatusRefusal
+	}
+	return status
+}
+
 // reportStop hands stopReason to the ctx stop sink, if one is attached.
 func reportStop(ctx context.Context, stopReason string) {
 	if sink, _ := ctx.Value(stopSinkContextKey{}).(func(string)); sink != nil {
@@ -324,8 +339,9 @@ func (c *recordedCall) finish(ctx context.Context, usage llm.Usage, stopReason, 
 	if err != nil {
 		status = "error"
 	}
-	// Lightweight metering row — always written.
-	c.r.recordUsage(ctx, c.taskID, c.expID, c.worker, usage, int(time.Since(c.start).Milliseconds()), status)
+	// Lightweight metering row — always written. A provider refusal is
+	// otherwise indistinguishable from an empty "ok" reply here.
+	c.r.recordUsage(ctx, c.taskID, c.expID, c.worker, usage, int(time.Since(c.start).Milliseconds()), usageStatus(status, stopReason))
 	// Context size telemetry (on by default) — independent of recordBodies.
 	if c.collectContext {
 		c.r.recordContext(c.taskID, c.worker, c.ctxMetrics, usage, status)

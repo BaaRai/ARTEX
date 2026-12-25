@@ -88,6 +88,18 @@ var ErrGoalDecompositionEmptyInput = errors.New("goal decomposition requires a n
 // structured tool-call contract failure (ErrGoalDecompositionContract).
 var ErrGoalDecompositionNoProvider = errors.New("goal decomposition failed: no LLM provider configured")
 
+// ErrGoalDecompositionRefused reports that the provider's safety system declined
+// the goal decomposition request (Anthropic stop_reason "refusal", or
+// finish_reason "content_filter"). No goal was submitted, and the strict
+// retry is skipped: resending the same request is refused again. Callers may
+// rerun the decomposition on another provider.
+var ErrGoalDecompositionRefused = errors.New("goal decomposition refused by the provider")
+
+// ErrGoalDecompositionRefusedAfterTools is an ErrGoalDecompositionRefused whose
+// run had already called a tool, so constraints or scope may be recorded. A
+// fresh run on another provider would record them again.
+var ErrGoalDecompositionRefusedAfterTools = fmt.Errorf("%w after it had already called tools", ErrGoalDecompositionRefused)
+
 // goalsStrictRetryPrompt is sent once when the initial goal decomposition run
 // finishes without persisting any non-empty goal via a structured set_goals
 // tool call (e.g. the model emitted set_goals in plain text instead).
@@ -177,14 +189,21 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 	}
 	// Use captureRunSession on one session so a single strict retry keeps any
 	// prior tool results (constraints/scope) and shows the model its prior output.
+	toolsCalled := false
 	captureEmit := func(r db.Activity) {
+		if r.Kind == "tool_use" {
+			toolsCalled = true
+		}
 		if emit != nil {
 			r.Worker = "planner"
 			emit(r)
 		}
 	}
+	// Observe every model call's stop reason: a provider refusal looks like an
+	// empty turn to the harness, and only the stop reason tells it apart.
+	stops := &stopObservingProvider{Provider: prov}
 	session := newSession(agentcore.Options{
-		Provider:               prov,
+		Provider:               stops,
 		SystemPrompt:           []string{sys},
 		DynamicBoundary:        1, // the whole static system prompt gets a cache breakpoint across the turns
 		Tools:                  tools,
@@ -196,6 +215,12 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 		MaxTokens:    maxTokens,    // 0 = send no cap, the server's default decides
 	})
 	defer session.Close()
+	refused := func(stop string) error {
+		if toolsCalled {
+			return fmt.Errorf("%w (stop_reason %s)", ErrGoalDecompositionRefusedAfterTools, stop)
+		}
+		return fmt.Errorf("%w (stop_reason %s)", ErrGoalDecompositionRefused, stop)
+	}
 
 	finalText, _, runErr := captureRunSession(ctx, session, userMsg, captureEmit)
 	if ctx.Err() != nil {
@@ -211,10 +236,14 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 	if len(out) > 0 {
 		return out, nil
 	}
+	if stop := stops.Last(); IsRefusalStop(stop) {
+		log.Printf("[goals] task %d: provider refused goal decomposition (stop_reason=%s); not retrying on the same provider", taskID, stop)
+		return nil, refused(stop)
+	}
 
 	// No valid structured set_goals call succeeded on the first pass: allow
 	// exactly one strict retry before failing explicitly.
-	log.Printf("[goals] task %d: goal decomposer produced no structured set_goals tool call; retrying once with stricter instruction", taskID)
+	log.Printf("[goals] task %d: goal decomposer produced no structured set_goals tool call (stop_reason=%q); retrying once with stricter instruction", taskID, stops.Last())
 	finalText, _, runErr = captureRunSession(ctx, session, goalsStrictRetryPrompt, captureEmit)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -229,10 +258,14 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 	if len(out) > 0 {
 		return out, nil
 	}
-	if strings.TrimSpace(finalText) != "" {
-		return nil, fmt.Errorf("%w after retry (model returned plain text instead of a structured tool call)", ErrGoalDecompositionContract)
+	stop := stops.Last()
+	if IsRefusalStop(stop) {
+		return nil, refused(stop)
 	}
-	return nil, fmt.Errorf("%w after retry", ErrGoalDecompositionContract)
+	if strings.TrimSpace(finalText) != "" {
+		return nil, fmt.Errorf("%w after retry (model returned plain text instead of a structured tool call; last stop_reason %q)", ErrGoalDecompositionContract, stop)
+	}
+	return nil, fmt.Errorf("%w after retry (empty reply; last stop_reason %q)", ErrGoalDecompositionContract, stop)
 }
 
 func existingGoalIDs(ts *db.ExplorationStore) (map[int64]struct{}, error) {

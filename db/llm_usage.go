@@ -26,7 +26,7 @@ type LLMUsage struct {
 	OutputTokens  int    `json:"output_tokens"`
 	CacheRead     int    `json:"cache_read"`
 	CacheWrite    int    `json:"cache_write"`
-	Status        string `json:"status"` // ok | error
+	Status        string `json:"status"` // ok | error | refusal (provider safety stop)
 }
 
 //go:embed llm_usage_repair.sql

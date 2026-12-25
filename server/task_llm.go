@@ -55,6 +55,18 @@ type taskLLMRuntime struct {
 	s        *Server
 	taskID   string
 	agentKey string
+	// skipBinding ignores the role's agent binding, so the role resolves to the
+	// task chain or the global profile. The goal decomposer's refusal fallback
+	// uses it after the bound profile refused the request.
+	skipBinding bool
+}
+
+// binding returns the role's agent-bound provider unless skipBinding is set.
+func (r *taskLLMRuntime) binding() (llm.Provider, agent.Config, int64, bool) {
+	if r.skipBinding {
+		return nil, agent.Config{}, 0, false
+	}
+	return r.s.agentBindingProvider(r.agentKey)
 }
 
 type taskLLMError struct {
@@ -222,7 +234,7 @@ func (r *taskLLMRuntime) currentFor(ctx context.Context) (taskLLMSelection, erro
 	r.s.syncTaskLLMState(pt)
 	t, _ := r.s.m.Task(r.taskID)
 	sel := taskLLMSelection{task: t, revision: pt.LLMChainRevision}
-	if prov, cfg, id, ok := r.s.agentBindingProvider(r.agentKey); ok {
+	if prov, cfg, id, ok := r.binding(); ok {
 		sel.provider, sel.retry = prov, cfg.Retry
 		sel.healthProfileID = healthIDFor(prov, id)
 		return sel, nil
@@ -260,6 +272,12 @@ func (r *taskLLMRuntime) currentFor(ctx context.Context) (taskLLMSelection, erro
 // the caller. If failover switches profiles, the change takes effect on the next
 // agent run (a fresh Session is built per run in captureRun).
 func (r *taskLLMRuntime) activeCfg() (agent.Config, bool) {
+	return r.activeCfgFor(context.Background())
+}
+
+// activeCfgFor is activeCfg for a run whose ctx may pin a chain profile; it
+// honors the pin under the same condition as currentFor.
+func (r *taskLLMRuntime) activeCfgFor(ctx context.Context) (agent.Config, bool) {
 	taskNum, err := parseTaskID(r.taskID)
 	if err != nil {
 		return agent.Config{}, false
@@ -268,11 +286,15 @@ func (r *taskLLMRuntime) activeCfg() (agent.Config, bool) {
 	if err != nil || pt == nil {
 		return agent.Config{}, false
 	}
-	if _, cfg, _, ok := r.s.agentBindingProvider(r.agentKey); ok {
+	if _, cfg, _, ok := r.binding(); ok {
 		return cfg, true
 	}
 	if len(pt.LLMProfileIDs) > 0 && pt.ActiveLLMProfileID != nil {
-		if _, cfg, ok := r.s.providerForProfile(*pt.ActiveLLMProfileID); ok {
+		id := *pt.ActiveLLMProfileID
+		if pin, ok := llmProfilePinFrom(ctx); ok && slices.Contains(pt.ReadyLLMProfileIDs, pin) {
+			id = pin
+		}
+		if _, cfg, ok := r.s.providerForProfile(id); ok {
 			return cfg, true
 		}
 	}
@@ -721,7 +743,7 @@ func isRetryableStreamError(err error) bool {
 // CompactionWindow mirrors current()'s precedence so the context window always
 // matches the provider the role will actually stream on.
 func (r *taskLLMRuntime) CompactionWindow() int {
-	if _, cfg, _, ok := r.s.agentBindingProvider(r.agentKey); ok {
+	if _, cfg, _, ok := r.binding(); ok {
 		return cfg.CompactionWindow()
 	}
 	taskNum, err := parseTaskID(r.taskID)
