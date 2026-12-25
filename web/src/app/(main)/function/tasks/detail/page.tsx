@@ -52,7 +52,10 @@ import { api } from "@/lib/api";
 import { setVisibleInterval } from "@/lib/polling";
 import type { LLMProfile, Task } from "@/lib/types";
 
+import { CompanyScopePanel } from "./_components/company-scope-panel";
+import { DraftEditor } from "./_components/draft-editor";
 import { ScopeApprovalBanner } from "./_components/scope-approval-banner";
+import { StagnationPanel } from "./_components/stagnation-panel";
 import { initialTaskDetailState, taskDetailReducer } from "./_state/task-detail.reducer";
 import { initTaskLLMControlState, type TaskLLMDraft, taskLLMControlReducer } from "./_state/task-llm-control.reducer";
 import { AssetsTab } from "./_tabs/assets-tab";
@@ -399,6 +402,9 @@ function TaskDetailInner() {
 
   const completed = task.status === "done";
   const terminal = ["done", "failed", "timeout"].includes(task.status);
+  // A draft has not started (issue #1590): it has no run to pause or archive, and
+  // its own editor, not the run controls, is what the page shows first.
+  const draft = task.status === "draft";
   const archiveLifecycleEligible = terminal || paused || task.status === "paused";
   const canArchive = archiveLifecycleEligible && !task.archive_blocked_by_task_id;
   let archiveDisabledReason = task.queued
@@ -530,7 +536,7 @@ function TaskDetailInner() {
           >
             {t("+15m")}
           </Button>
-          <Button size="sm" variant={controlVariant} onClick={togglePause} disabled={terminal}>
+          <Button size="sm" variant={controlVariant} onClick={togglePause} disabled={terminal || draft}>
             {controlIcon}
             {controlLabel}
           </Button>
@@ -553,6 +559,10 @@ function TaskDetailInner() {
           </TabsList>
         </div>
       </header>
+
+      {draft && <DraftEditor task={task} onStarted={load} />}
+      <StagnationPanel task={task} onUpdated={load} />
+      <CompanyScopePanel task={task} />
 
       {/* Tab content */}
       <div className="flex-1 p-4 lg:p-6">

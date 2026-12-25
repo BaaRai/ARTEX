@@ -1,10 +1,18 @@
 // ARTEX domain model — types used across the UI.
 // Derived from the functional spec (section 7: key data shapes).
 
-export type TaskStatus = "created" | "queued" | "running" | "paused" | "done" | "failed" | "timeout";
+export type TaskStatus = "draft" | "created" | "queued" | "running" | "paused" | "done" | "failed" | "timeout";
 export type EngineMode = "exploring" | "paused" | "stalled" | "idle";
 export type TaskMode = "goal" | "coverage";
 export type CoverageProfile = "web_api" | "auth_access" | "recon_surface" | "android_apk";
+
+/** One company attached to a task (issue #1679). */
+export interface TaskCompanyLink {
+  company_id: number;
+  name: string;
+  approved_by_operator: boolean;
+  source: string;
+}
 
 export interface Task {
   id: string;
@@ -18,6 +26,11 @@ export interface Task {
   status: TaskStatus;
   created_at: string;
   created_unix?: number; // created_at as unix seconds (run-duration calc)
+  timeout_seconds?: number; // task-level wall-clock budget in seconds; 0/absent = no limit
+  stagnation_stop?: boolean; // stop the task when it stops producing findings (#2055); off by default
+  stagnation_quiet_minutes?: number; // 0/absent = this threshold is unused
+  stagnation_max_input_tokens?: number; // 0/absent = this threshold is unused
+  stagnation_stopped_at?: number; // unix seconds when this policy ended the task
   completed_at?: string; // RFC3339 finish time (done/failed); "" if unfinished
   completed_unix?: number; // completed_at as unix seconds (0/undef if unfinished)
   last_activity_unix?: number; // unix seconds of the last activity (0/undef if none)

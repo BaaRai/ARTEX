@@ -70,20 +70,28 @@ type Task struct {
 	CompanyIDs        []int64 `json:"company_ids,omitempty"`
 	Status            string  `json:"status"` // persisted lifecycle status (done/failed/timeout are terminal; empty/other is derived from runtime state)
 	// Task-level timeout (see docs/task-timeout-and-settle-design.md). DeadlineAt/FirstRunAt are unix seconds, 0 = unset/not yet run.
-	TimeoutSeconds       int                    `json:"timeout_seconds"`
-	PlanHeartbeatSeconds int                    `json:"plan_heartbeat_seconds"` // planner heartbeat trigger interval (seconds)
-	PlanQuietMode        bool                   `json:"plan_quiet_mode"`        // planner quiet-mode switch (#86), editable mid-run
-	CoverageEnabled      bool                   `json:"coverage_enabled"`       // asset coverage feature switch (fixed at creation, on by default)
-	TaskMode             string                 `json:"task_mode"`              // "goal" (default) or "coverage" (Active-SLAM frontier)
-	CoverageProfile      string                 `json:"coverage_profile,omitempty"`
-	CoverageRiskClasses  []string               `json:"coverage_risk_classes,omitempty"`
-	FirstRunAt           int64                  `json:"first_run_at,omitempty"`
-	DeadlineAt           int64                  `json:"deadline_at,omitempty"`
-	Store                *pgdb.ExplorationStore `json:"-"`
-	Guard                *guard.Guard           `json:"-"`
-	TargetGuard          *guard.Guard           `json:"-"` // planner and main-agent hooks: target gate only
-	notify               chan struct{}
-	lifecycleMu          sync.RWMutex
+	TimeoutSeconds       int      `json:"timeout_seconds"`
+	PlanHeartbeatSeconds int      `json:"plan_heartbeat_seconds"` // planner heartbeat trigger interval (seconds)
+	PlanQuietMode        bool     `json:"plan_quiet_mode"`        // planner quiet-mode switch (#86), editable mid-run
+	CoverageEnabled      bool     `json:"coverage_enabled"`       // asset coverage feature switch (fixed at creation, on by default)
+	TaskMode             string   `json:"task_mode"`              // "goal" (default) or "coverage" (Active-SLAM frontier)
+	CoverageProfile      string   `json:"coverage_profile,omitempty"`
+	CoverageRiskClasses  []string `json:"coverage_risk_classes,omitempty"`
+	// StagnationStop is the per-task brake beside TimeoutSeconds (issue #2055):
+	// stop when no new finding arrived for StagnationQuietMinutes, after
+	// StagnationMaxInputTokens input tokens since the last one, or both. Off by
+	// default; the detector reads these on the live handle.
+	StagnationStop           bool                   `json:"stagnation_stop"`
+	StagnationQuietMinutes   int                    `json:"stagnation_quiet_minutes"`
+	StagnationMaxInputTokens int64                  `json:"stagnation_max_input_tokens"`
+	StagnationStoppedAt      int64                  `json:"stagnation_stopped_at,omitempty"`
+	FirstRunAt               int64                  `json:"first_run_at,omitempty"`
+	DeadlineAt               int64                  `json:"deadline_at,omitempty"`
+	Store                    *pgdb.ExplorationStore `json:"-"`
+	Guard                    *guard.Guard           `json:"-"`
+	TargetGuard              *guard.Guard           `json:"-"` // planner and main-agent hooks: target gate only
+	notify                   chan struct{}
+	lifecycleMu              sync.RWMutex
 	// lifecycleGen counts lifecycle commits (updateLifecycle calls). The
 	// planner gate reads the persisted task row outside taskStateMu, then
 	// re-acquires the lock and compares this generation before applying
@@ -155,6 +163,18 @@ type taskLifecycleState struct {
 	CompanyIDs     []int64
 	CategoryID     *int64
 	CategoryName   string
+	// Description and Goal are part of the lifecycle state because a draft may
+	// still edit them (issue #1590). Every other task writes them once at
+	// creation, so this only ever changes while the status is 'draft'.
+	Description string
+	Goal        string
+	// The stagnation brake (#2055) is part of the lifecycle state because the
+	// watcher reads it from its own goroutine while an operator can change it
+	// over HTTP. The lifecycle lock is what makes that read safe; reading the
+	// Task fields directly is a data race against SetStagnationPolicy.
+	StagnationStop           bool
+	StagnationQuietMinutes   int
+	StagnationMaxInputTokens int64
 }
 
 // installMirroredStopCleanup records a pending mirrored-stop cleanup and
@@ -203,21 +223,26 @@ func (t *Task) lifecycleSnapshot() taskLifecycleState {
 
 func (t *Task) lifecycleSnapshotLocked() taskLifecycleState {
 	return taskLifecycleState{
-		Name:           t.Name,
-		PinnedAt:       t.PinnedAt,
-		Status:         t.Status,
-		Paused:         t.Paused,
-		Queued:         t.Queued,
-		QueuedAt:       t.QueuedAt,
-		QueueMode:      t.QueueMode,
-		CompletedAt:    t.CompletedAt,
-		FirstRunAt:     t.FirstRunAt,
-		DeadlineAt:     t.DeadlineAt,
-		TimeoutSeconds: t.TimeoutSeconds,
-		SourceTaskIDs:  append([]int64(nil), t.SourceTaskIDs...),
-		CompanyIDs:     append([]int64(nil), t.CompanyIDs...),
-		CategoryID:     cloneInt64Ptr(t.CategoryID),
-		CategoryName:   t.CategoryName,
+		Name:                     t.Name,
+		PinnedAt:                 t.PinnedAt,
+		Status:                   t.Status,
+		Paused:                   t.Paused,
+		Queued:                   t.Queued,
+		QueuedAt:                 t.QueuedAt,
+		QueueMode:                t.QueueMode,
+		CompletedAt:              t.CompletedAt,
+		FirstRunAt:               t.FirstRunAt,
+		DeadlineAt:               t.DeadlineAt,
+		TimeoutSeconds:           t.TimeoutSeconds,
+		SourceTaskIDs:            append([]int64(nil), t.SourceTaskIDs...),
+		CompanyIDs:               append([]int64(nil), t.CompanyIDs...),
+		CategoryID:               cloneInt64Ptr(t.CategoryID),
+		CategoryName:             t.CategoryName,
+		Description:              t.Description,
+		Goal:                     t.Goal,
+		StagnationStop:           t.StagnationStop,
+		StagnationQuietMinutes:   t.StagnationQuietMinutes,
+		StagnationMaxInputTokens: t.StagnationMaxInputTokens,
 	}
 }
 
@@ -243,6 +268,11 @@ func (t *Task) updateLifecycle(update func(*taskLifecycleState)) {
 	t.CompanyIDs = append(t.CompanyIDs[:0], state.CompanyIDs...)
 	t.CategoryID = cloneInt64Ptr(state.CategoryID)
 	t.CategoryName = state.CategoryName
+	t.Description = state.Description
+	t.Goal = state.Goal
+	t.StagnationStop = state.StagnationStop
+	t.StagnationQuietMinutes = state.StagnationQuietMinutes
+	t.StagnationMaxInputTokens = state.StagnationMaxInputTokens
 	t.lifecycleGen.Add(1)
 	t.lifecycleMu.Unlock()
 }
@@ -1393,12 +1423,16 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		SourceTaskIDs:  append([]int64(nil), pt.SourceTaskIDs...),
 		CompanyIDs:     append([]int64(nil), pt.CompanyIDs...),
 		TimeoutSeconds: pt.TimeoutSeconds, PlanHeartbeatSeconds: pt.PlanHeartbeatSeconds,
-		PlanQuietMode:       pt.PlanQuietMode,
-		CoverageEnabled:     pt.CoverageEnabled,
-		TaskMode:            pt.TaskMode,
-		CoverageProfile:     pt.CoverageProfile,
-		CoverageRiskClasses: append([]string(nil), pt.CoverageRiskClasses...),
-		FirstRunAt:          unixOrZero(pt.FirstRunAt), DeadlineAt: unixOrZero(pt.DeadlineAt),
+		PlanQuietMode:            pt.PlanQuietMode,
+		CoverageEnabled:          pt.CoverageEnabled,
+		TaskMode:                 pt.TaskMode,
+		CoverageProfile:          pt.CoverageProfile,
+		CoverageRiskClasses:      append([]string(nil), pt.CoverageRiskClasses...),
+		StagnationStop:           pt.StagnationStop,
+		StagnationQuietMinutes:   pt.StagnationQuietMinutes,
+		StagnationMaxInputTokens: pt.StagnationMaxInputTokens,
+		StagnationStoppedAt:      unixOrZero(pt.StagnationStoppedAt),
+		FirstRunAt:               unixOrZero(pt.FirstRunAt), DeadlineAt: unixOrZero(pt.DeadlineAt),
 		Store: store, Guard: guard.NewWithInterceptor(ic), TargetGuard: guard.NewTargetOnly(ic), notify: make(chan struct{}, 1),
 		interceptor: ic,
 	}
@@ -1497,6 +1531,63 @@ func (m *Manager) UpdateTaskMetadata(taskID string, patch pgdb.TaskPatch) (*Task
 			log.Printf("[target-gate] close requests for task %s: %v", taskID, err)
 		}
 	}
+	return task, nil
+}
+
+// UpdateTaskDraft applies a draft edit to PostgreSQL and the live handle under
+// one lock, so a task list read never shows half of an edit. It returns
+// (nil, nil) when the task is gone or is no longer a draft: the guarded UPDATE
+// in PostgreSQL is the serialization point against a concurrent start.
+func (m *Manager) UpdateTaskDraft(taskID string, patch pgdb.TaskDraftPatch) (*Task, error) {
+	m.taskStateMu.Lock()
+	defer m.taskStateMu.Unlock()
+	id, err := strconv.ParseInt(taskID, 10, 64)
+	if err != nil || id <= 0 {
+		return nil, nil
+	}
+	updated, err := m.pg.UpdateTaskDraft(id, patch)
+	if err != nil || updated == nil {
+		return nil, err
+	}
+	m.mu.RLock()
+	task := m.tasks[taskID]
+	m.mu.RUnlock()
+	if task == nil {
+		return nil, nil
+	}
+	task.updateLifecycle(func(state *taskLifecycleState) {
+		state.Name = updated.Name
+		state.Description = updated.Description
+		state.Goal = updated.Goal
+		state.TimeoutSeconds = updated.TimeoutSeconds
+	})
+	return task, nil
+}
+
+// StartTaskDraft moves a draft to 'created' in PostgreSQL and, only when that
+// transition won, mirrors it on the live handle. It returns (nil, nil) when the
+// task is gone or was no longer a draft, so the caller never launches a task a
+// concurrent start already owns.
+func (m *Manager) StartTaskDraft(taskID string) (*Task, error) {
+	m.taskStateMu.Lock()
+	defer m.taskStateMu.Unlock()
+	id, err := strconv.ParseInt(taskID, 10, 64)
+	if err != nil || id <= 0 {
+		return nil, nil
+	}
+	started, err := m.pg.StartTaskDraft(id)
+	if err != nil || started == nil {
+		return nil, err
+	}
+	m.mu.RLock()
+	task := m.tasks[taskID]
+	m.mu.RUnlock()
+	if task == nil {
+		return nil, nil
+	}
+	task.updateLifecycle(func(state *taskLifecycleState) {
+		state.Status = started.Status
+	})
 	return task, nil
 }
 
@@ -3133,4 +3224,33 @@ func (m *Manager) ClearTaskTimeout(id string) (bool, error) {
 	}
 	m.mu.Unlock()
 	return changed, nil
+}
+
+// SetStagnationPolicy stores a task's stagnation policy and mirrors it on the
+// live handle the detector reads. A finished task refuses it.
+func (m *Manager) SetStagnationPolicy(taskID string, policy pgdb.StagnationPolicy) (*Task, error) {
+	m.taskStateMu.Lock()
+	defer m.taskStateMu.Unlock()
+	id, err := strconv.ParseInt(taskID, 10, 64)
+	if err != nil || id <= 0 {
+		return nil, nil
+	}
+	updated, err := m.pg.SetStagnationPolicy(id, policy)
+	if err != nil || updated == nil {
+		return nil, err
+	}
+	m.mu.RLock()
+	task := m.tasks[taskID]
+	m.mu.RUnlock()
+	if task == nil {
+		return nil, nil
+	}
+	// Mirror through the lifecycle lock: the watcher reads these fields from its
+	// own goroutine, and a bare assignment here would race it.
+	task.updateLifecycle(func(state *taskLifecycleState) {
+		state.StagnationStop = updated.StagnationStop
+		state.StagnationQuietMinutes = updated.StagnationQuietMinutes
+		state.StagnationMaxInputTokens = updated.StagnationMaxInputTokens
+	})
+	return task, nil
 }

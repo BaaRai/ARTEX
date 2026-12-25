@@ -73,6 +73,23 @@ type Task struct {
 	TaskMode            string   `json:"task_mode"`
 	CoverageProfile     string   `json:"coverage_profile,omitempty"`
 	CoverageRiskClasses []string `json:"coverage_risk_classes,omitempty"`
+	// StagnationStop is the per-task brake beside TimeoutSeconds (issue #2055):
+	// stop the task when it has produced no new finding for StagnationQuietMinutes,
+	// after StagnationMaxInputTokens input tokens since the last one, or both.
+	// Off by default; a zero threshold means that half of the policy is unused.
+	StagnationStop           bool       `json:"stagnation_stop"`
+	StagnationQuietMinutes   int        `json:"stagnation_quiet_minutes"`
+	StagnationMaxInputTokens int64      `json:"stagnation_max_input_tokens"`
+	StagnationStoppedAt      *time.Time `json:"stagnation_stopped_at,omitempty"`
+}
+
+// StagnationPolicy returns the task's stagnation brake as one value.
+func (t *Task) StagnationPolicy() StagnationPolicy {
+	return NormalizeStagnationPolicy(StagnationPolicy{
+		Enabled:        t.StagnationStop,
+		QuietMinutes:   t.StagnationQuietMinutes,
+		MaxInputTokens: t.StagnationMaxInputTokens,
+	})
 }
 
 // TaskDeleteResult reports optional related-data cleanup performed in the same
@@ -197,6 +214,15 @@ type TaskCreateOptions struct {
 	// defaults ON for any task with a scope (CompanyIDs or InterceptRules) and
 	// OFF for unscoped tasks; pass an explicit false pointer to opt out.
 	TargetGate *bool
+	// StagnationPolicy is the task's stagnation brake (issue #2055); the zero
+	// value leaves it off, which is the only default this repo ships.
+	StagnationPolicy StagnationPolicy
+	// Draft creates the task in the pre-run 'draft' state (issue #1590): the row
+	// and its relations are written exactly as a normal create, but nothing runs
+	// until StartTaskDraft moves it to 'created'. A draft is never seeded,
+	// decomposed, admitted, scheduled or handed to a worker, and its description
+	// and goal stay editable through UpdateTaskDraft.
+	Draft bool
 	// Turbo starts the task in Turbo mode. It is explicit: false (default)
 	// leaves every approval request to an operator. TurboChangedBy and
 	// TurboClientIP name who asked for it, for the task activity.
@@ -325,10 +351,18 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 	} else {
 		t.TargetGate = hasScope
 	}
+	// A draft is written in the pre-run state, not 'created': every sweep that
+	// treats a non-terminal task as live (restart resume, concurrency admission,
+	// planner recovery) has to see the difference.
+	status := "created"
+	if opts.Draft {
+		status = "draft"
+	}
+	stagnation := NormalizeStagnationPolicy(opts.StagnationPolicy)
 	if err := tx.QueryRow(`
-INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out, task_mode, coverage_profile, coverage_risk_classes, turbo)
-VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
-RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, quietMode, coverageEnabled, rotate, t.TargetGate, targetGateOptOut, taskMode, coverageProfile, string(riskClassesJSON), opts.Turbo).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
+INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out, task_mode, coverage_profile, coverage_risk_classes, turbo, status, stagnation_stop, stagnation_quiet_minutes, stagnation_max_input_tokens)
+VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
+RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, quietMode, coverageEnabled, rotate, t.TargetGate, targetGateOptOut, taskMode, coverageProfile, string(riskClassesJSON), opts.Turbo, status, stagnation.Enabled, stagnation.QuietMinutes, stagnation.MaxInputTokens).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
 		return nil, err
 	}
 	t.Turbo = opts.Turbo
@@ -590,12 +624,12 @@ func insertTaskLLMProfiles(tx scopeQuerier, taskID int64, profileIDs []int64) er
 
 const taskCols = `id, COALESCE(name,''), category_id,
 COALESCE((SELECT category.name FROM task_categories category WHERE category.id=tasks.category_id),''),
-description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(plan_quiet_mode,true), COALESCE(coverage_enabled,true), COALESCE(llm_rotate,false), first_run_at, deadline_at, target_gate, COALESCE(task_mode,'goal'), COALESCE(coverage_profile,''), COALESCE(coverage_risk_classes,'[]'::jsonb), turbo`
+description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(plan_quiet_mode,true), COALESCE(coverage_enabled,true), COALESCE(llm_rotate,false), first_run_at, deadline_at, target_gate, COALESCE(task_mode,'goal'), COALESCE(coverage_profile,''), COALESCE(coverage_risk_classes,'[]'::jsonb), turbo, COALESCE(stagnation_stop,false), COALESCE(stagnation_quiet_minutes,0), COALESCE(stagnation_max_input_tokens,0), stagnation_stopped_at`
 
 func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 	var t Task
 	var rawRiskClasses []byte
-	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.TargetGate, &t.TaskMode, &t.CoverageProfile, &rawRiskClasses, &t.Turbo); err != nil {
+	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.TargetGate, &t.TaskMode, &t.CoverageProfile, &rawRiskClasses, &t.Turbo, &t.StagnationStop, &t.StagnationQuietMinutes, &t.StagnationMaxInputTokens, &t.StagnationStoppedAt); err != nil {
 		return nil, err
 	}
 	if len(rawRiskClasses) > 0 {
@@ -784,6 +818,67 @@ RETURNING `+taskCols, id, patch.Name != nil, patch.Name, patch.Pinned, patch.Pla
 		return nil, nil
 	}
 	if err != nil {
+		return nil, err
+	}
+	return task, nil
+}
+
+// IsDraft reports whether a task status is the pre-run draft state (issue #1590).
+// A draft exists and is listed, but nothing of it runs: it is not seeded,
+// decomposed, admitted, scheduled or handed to a worker until it starts.
+func IsDraft(status string) bool { return status == "draft" }
+
+// TaskDraftPatch edits the fields a draft may still change before it starts.
+// A nil field is left unchanged. Only a row in the draft state matches, so the
+// same patch that a start wins against changes nothing.
+type TaskDraftPatch struct {
+	Name           *string
+	Description    *string
+	Goal           *string
+	TimeoutSeconds *int
+}
+
+// UpdateTaskDraft applies a draft patch in one statement guarded by the draft
+// status. A concurrent start and this write cannot both land: either the row is
+// still a draft and the patch applies, or the statement matches nothing and the
+// caller reports the task as already started. Returns (nil, nil) when no draft
+// matched (gone, or started meanwhile).
+func (d *DB) UpdateTaskDraft(id int64, patch TaskDraftPatch) (*Task, error) {
+	task, err := scanTask(d.QueryRow(`UPDATE tasks SET
+	name = CASE WHEN $2::boolean THEN $3 ELSE name END,
+	description = CASE WHEN $4::boolean THEN $5 ELSE description END,
+	goal = CASE WHEN $6::boolean THEN $7 ELSE goal END,
+	timeout_seconds = CASE WHEN $8::boolean THEN $9 ELSE timeout_seconds END
+WHERE id=$1 AND deleted_at IS NULL AND status='draft'
+RETURNING `+taskCols, id, patch.Name != nil, patch.Name, patch.Description != nil, patch.Description, patch.Goal != nil, patch.Goal, patch.TimeoutSeconds != nil, patch.TimeoutSeconds))
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := d.hydrateTaskContext(task); err != nil {
+		return nil, err
+	}
+	return task, nil
+}
+
+// StartTaskDraft promotes a draft to 'created' in one guarded statement and
+// returns the updated row. The status condition is what makes the transition
+// atomic: of two concurrent starts exactly one matches the row, and the other
+// gets (nil, nil) and must not launch. It also returns (nil, nil) when the task
+// was deleted. The caller launches the task only on a non-nil result.
+func (d *DB) StartTaskDraft(id int64) (*Task, error) {
+	task, err := scanTask(d.QueryRow(`UPDATE tasks SET status='created'
+WHERE id=$1 AND deleted_at IS NULL AND status='draft'
+RETURNING `+taskCols, id))
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := d.hydrateTaskContext(task); err != nil {
 		return nil, err
 	}
 	return task, nil

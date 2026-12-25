@@ -45,6 +45,7 @@ type TaskDTO struct {
 	Goal                string             `json:"goal"`
 	Status              string             `json:"status"` // created | running | paused | done | failed
 	CreatedAt           string             `json:"created_at"`
+	TimeoutSeconds      int                `json:"timeout_seconds"`    // 0 = no wall-clock limit
 	CreatedUnix         int64              `json:"created_unix"`       // created_at as unix seconds (for run-duration calc)
 	CompletedAt         string             `json:"completed_at"`       // RFC3339 finish time (done/failed); "" if unfinished
 	CompletedUnix       int64              `json:"completed_unix"`     // completed_at as unix seconds (0 if unfinished)
@@ -72,6 +73,12 @@ type TaskDTO struct {
 	PlanQuietMode       bool               `json:"plan_quiet_mode"` // planner quiet-mode switch (#86), editable mid-run
 	TargetGate          bool               `json:"target_gate"`     // approval gate for asset targets, opt-in, editable mid-run
 	Turbo               bool               `json:"turbo"`           // Turbo mode: approval requests of the task are accepted automatically; on by default, editable mid-run
+	// Stagnation stop (issue #2055): the per-task brake beside the timeout. Off
+	// by default; a zero threshold means that half of the policy is unused.
+	StagnationStop           bool  `json:"stagnation_stop"`
+	StagnationQuietMinutes   int   `json:"stagnation_quiet_minutes"`
+	StagnationMaxInputTokens int64 `json:"stagnation_max_input_tokens"`
+	StagnationStoppedAt      int64 `json:"stagnation_stopped_at,omitempty"`
 	// Planner recovery state; task detail only, absent without a planner_progress row.
 	Planning *PlanningDTO `json:"planning,omitempty"`
 }
@@ -152,37 +159,42 @@ func taskDTO(t *Task, status string) TaskDTO {
 	}
 	profileIDs := append(make([]int64, 0, len(llmState.ProfileIDs)), llmState.ProfileIDs...)
 	return TaskDTO{
-		ID:                  t.ID,
-		ExplorationID:       t.ExpID,
-		Name:                lifecycle.Name,
-		CategoryID:          lifecycle.CategoryID,
-		CategoryName:        lifecycle.CategoryName,
-		Pinned:              lifecycle.PinnedAt > 0,
-		PinnedAt:            completedRFC(lifecycle.PinnedAt),
-		Description:         t.Description,
-		Goal:                t.Goal,
-		Status:              status,
-		CreatedAt:           rfc3339(time.Unix(t.CreatedAt, 0)),
-		CreatedUnix:         t.CreatedAt,
-		CompletedAt:         completedRFC(lifecycle.CompletedAt),
-		CompletedUnix:       lifecycle.CompletedAt,
-		Paused:              lifecycle.Paused,
-		Queued:              lifecycle.Queued,
-		LLMProfileID:        llmState.ProfileID,
-		LLMProfileIDs:       profileIDs,
-		ActiveLLMProfileID:  llmState.ActiveID,
-		LLMRotate:           llmState.Rotate,
-		LLMFailoverState:    llmState.FailoverState,
-		LLMFailoverReason:   llmState.FailoverReason,
-		SourceTaskIDs:       sourceIDs,
-		CompanyIDs:          lifecycle.CompanyIDs,
-		CoverageEnabled:     t.CoverageEnabled,
-		TaskMode:            t.TaskMode,
-		CoverageProfile:     t.CoverageProfile,
-		CoverageRiskClasses: t.CoverageRiskClasses,
-		PlanQuietMode:       t.PlanQuietMode,
-		TargetGate:          t.targetGate.Load(),
-		Turbo:               t.turbo.Load(),
+		ID:                       t.ID,
+		ExplorationID:            t.ExpID,
+		Name:                     lifecycle.Name,
+		CategoryID:               lifecycle.CategoryID,
+		CategoryName:             lifecycle.CategoryName,
+		Pinned:                   lifecycle.PinnedAt > 0,
+		PinnedAt:                 completedRFC(lifecycle.PinnedAt),
+		Description:              lifecycle.Description,
+		Goal:                     lifecycle.Goal,
+		Status:                   status,
+		CreatedAt:                rfc3339(time.Unix(t.CreatedAt, 0)),
+		TimeoutSeconds:           lifecycle.TimeoutSeconds,
+		CreatedUnix:              t.CreatedAt,
+		CompletedAt:              completedRFC(lifecycle.CompletedAt),
+		CompletedUnix:            lifecycle.CompletedAt,
+		Paused:                   lifecycle.Paused,
+		Queued:                   lifecycle.Queued,
+		LLMProfileID:             llmState.ProfileID,
+		LLMProfileIDs:            profileIDs,
+		ActiveLLMProfileID:       llmState.ActiveID,
+		LLMRotate:                llmState.Rotate,
+		LLMFailoverState:         llmState.FailoverState,
+		LLMFailoverReason:        llmState.FailoverReason,
+		SourceTaskIDs:            sourceIDs,
+		CompanyIDs:               lifecycle.CompanyIDs,
+		CoverageEnabled:          t.CoverageEnabled,
+		TaskMode:                 t.TaskMode,
+		CoverageProfile:          t.CoverageProfile,
+		CoverageRiskClasses:      t.CoverageRiskClasses,
+		PlanQuietMode:            t.PlanQuietMode,
+		TargetGate:               t.targetGate.Load(),
+		Turbo:                    t.turbo.Load(),
+		StagnationStop:           t.StagnationStop,
+		StagnationQuietMinutes:   t.StagnationQuietMinutes,
+		StagnationMaxInputTokens: t.StagnationMaxInputTokens,
+		StagnationStoppedAt:      t.StagnationStoppedAt,
 	}
 }
 
