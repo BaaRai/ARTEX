@@ -1798,46 +1798,52 @@ func (t *Traffic) spilledResponseContains(id, line string) bool {
 // the spilled body is read, so an exchange with nothing to decode costs one
 // row lookup.
 func (t *Traffic) decodedResponse(id string) (head string, body []byte, ok bool) {
+	head, body, _, ok = t.decodedResponseFull(id)
+	return head, body, ok
+}
+
+// decodedResponseFull also reports whether body is the complete body.
+func (t *Traffic) decodedResponseFull(id string) (head string, body []byte, complete, ok bool) {
 	var respHead string
 	var respBody []byte
 	var respBlob sql.NullString
 	if err := t.db.QueryRow(`SELECT resp_head,resp_body,resp_blob FROM exchange_bodies WHERE id=?`, id).
 		Scan(&respHead, &respBody, &respBlob); err != nil {
-		return "", nil, false
+		return "", nil, false, false
 	}
 	_, _, headers := parseStoredResponseHead(respHead)
 	h := http.Header{}
 	h.Set("Content-Encoding", findHeaderValue(headers, "Content-Encoding"))
 	ct := findHeaderValue(headers, "Content-Type")
 	if h.Get("Content-Encoding") == "" || isBinaryBody(ct, nil) {
-		return "", nil, false
+		return "", nil, false, false
 	}
+	var src io.Reader = bytes.NewReader(respBody)
 	if respBlob.Valid && respBlob.String != "" {
-		p, err := t.blobPath(respBlob.String)
+		f, _, err := t.Blob(respBlob.String)
 		if err != nil {
-			return "", nil, false
+			return "", nil, false, false
 		}
-		if respBody, err = os.ReadFile(p); err != nil {
-			return "", nil, false
-		}
+		defer f.Close()
+		src = f // read only as far as the decoded limit needs
 	}
-	dec, ok := decodeBody(h, respBody, maxIndexBody)
+	dec, complete, ok := decodeBodyFull(h, src, maxIndexBody)
 	if !ok || isBinaryBody(ct, dec) {
-		return "", nil, false
+		return "", nil, false, false
 	}
-	return respHead, dec, true
+	return respHead, dec, complete, true
 }
 
 // DecodedResponse returns the raw text of a response with its compressed body
 // decoded, for display. ok is false when there is nothing to decode and the
 // text from Get is the one to show.
 func (t *Traffic) DecodedResponse(id string) (raw string, ok bool) {
-	head, body, ok := t.decodedResponse(id)
+	head, body, complete, ok := t.decodedResponseFull(id)
 	if !ok {
 		return "", false
 	}
 	raw = assembleRaw(head, body, sql.NullString{}, 0)
-	if len(body) >= maxIndexBody {
+	if !complete {
 		raw += "\n…[truncated]"
 	}
 	return raw, true
