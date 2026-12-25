@@ -18,6 +18,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/chatbridge"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/norma/llm"
 )
 
@@ -29,6 +30,48 @@ type dreamerService struct {
 	revision int64
 	cancel   context.CancelFunc
 	wg       sync.WaitGroup
+}
+
+const dreamerMinOutputTokens = 4096
+
+// dreamerRequestConfig prepares the per-pass provider config for Dreamer's JSON
+// reflection without changing the stored profile or task agents. A larger
+// profile output cap is kept. For OpenAI Chat Completions profiles that
+// configure reasoning effort (or disable thinking) without explicitly enabling
+// thinking, this pass requests thinking disabled and clears reasoning effort so
+// hidden reasoning cannot consume the JSON answer's budget. The bool reports
+// whether this pass newly added the thinking field (the caller can fall back to
+// the profile's original settings when a gateway rejects that field). A profile
+// that already disables thinking does not need the compatibility fallback.
+func dreamerRequestConfig(cfg agent.Config) (agent.Config, bool) {
+	if cfg.MaxTokens < dreamerMinOutputTokens {
+		cfg.MaxTokens = dreamerMinOutputTokens
+	}
+	thinkingAdded := false
+	if cfg.Format == llm.FormatOpenAI && cfg.ThinkingType != "enabled" &&
+		(cfg.ReasoningEffort != "" || cfg.ThinkingType == "disabled") {
+		thinkingAdded = cfg.ThinkingType != "disabled"
+		cfg.ThinkingType = "disabled"
+		cfg.ReasoningEffort = ""
+	}
+	return cfg, thinkingAdded
+}
+
+// dreamerThinkingFieldRejected reports whether a provider error looks like a
+// 400 rejecting the optional thinking field, so an unknown OpenAI-compatible
+// gateway can be retried with its profile's original request settings.
+func dreamerThinkingFieldRejected(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	if llmpolicy.HTTPStatus(err.Error()) != 400 || !strings.Contains(msg, "thinking") {
+		return false
+	}
+	return strings.Contains(msg, "unknown") || strings.Contains(msg, "unexpected") ||
+		strings.Contains(msg, "unsupported") || strings.Contains(msg, "not supported") ||
+		strings.Contains(msg, "invalid") || strings.Contains(msg, "unrecognized") ||
+		strings.Contains(msg, "extra")
 }
 
 func (s *Server) startDreamer() {
@@ -179,14 +222,14 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 		code = "model_unavailable"
 		return
 	}
-	cfg, ok := configFromProfile(profile)
+	baseCfg, ok := configFromProfile(profile)
 	if !ok {
 		code = "model_unavailable"
 		return
 	}
 	// Optional consolidation never multiplies a pass through provider retries.
-	cfg.Retry = agent.RetryConfig{ConnectAttempts: -1, EmptyAttempts: -1, StreamAttempts: -1}
-	cfg.MaxTokens = 4096
+	baseCfg.Retry = agent.RetryConfig{ConnectAttempts: -1, EmptyAttempts: -1, StreamAttempts: -1}
+	cfg, thinkingAdded := dreamerRequestConfig(baseCfg)
 	claim.Model, claim.ModelRevision = profile, revision
 	valid := func() bool {
 		state, err := s.m.pg.DreamerSettings(ctx, claim.TaskID)
@@ -245,8 +288,30 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 	if ctx.Err() != nil || !valid() {
 		return
 	}
-	result, used, err := (agent.Dreamer{Enabled: true, Provider: provider}).Reflect(ctx, snapshot)
+	result, used, err := (agent.Dreamer{Enabled: true, Provider: provider, MaxTokens: cfg.MaxTokens}).Reflect(ctx, snapshot)
 	claim.InputTokens, claim.OutputTokens = used.InputTokens, used.OutputTokens
+	var completionErr *agent.DreamerCompletionError
+	if err != nil && override == nil && thinkingAdded && ctx.Err() == nil && valid() &&
+		errors.As(err, &completionErr) && completionErr.Attempt == 1 && dreamerThinkingFieldRejected(completionErr.Err) {
+		// Unknown OpenAI-compatible gateways may reject the optional thinking
+		// field with a 400 on the first request. Retry once with the profile's
+		// original request shape and the same raised output budget; usage from
+		// both attempts is kept. A validation failure (even one mentioning
+		// "thinking") or a later repair attempt never triggers this fallback.
+		fallbackCfg := baseCfg
+		fallbackCfg.MaxTokens = cfg.MaxTokens
+		fallbackProvider, buildErr := s.guardModelConfig(fallbackCfg).NewProvider()
+		if buildErr == nil {
+			var retryUsed llm.Usage
+			fallbackAttempts := max(agent.DreamerMaxAttempts-1, 1)
+			result, retryUsed, err = (agent.Dreamer{
+				Enabled: true, Provider: fallbackProvider, MaxTokens: fallbackCfg.MaxTokens,
+				MaxAttempts: fallbackAttempts,
+			}).Reflect(ctx, snapshot)
+			claim.InputTokens += retryUsed.InputTokens
+			claim.OutputTokens += retryUsed.OutputTokens
+		}
+	}
 	if ctx.Err() != nil || !valid() {
 		return
 	}
