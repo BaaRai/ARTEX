@@ -580,8 +580,19 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 				}
 				return
 			}
-			if selection.escalation.fallBack(ctx, streamErr) && !committed {
-				continue // nothing delivered: replay the same request on the normal profile
+			if selection.escalation.fallBack(ctx, streamErr) {
+				if !committed {
+					continue // nothing delivered: replay the same request on the normal profile
+				}
+				if isQuotaExhaustedError(streamErr) {
+					// Output already reached the caller: classify as router-handled so
+					// the worker does not replay executed side effects, while leaving
+					// the task's profile chain untouched.
+					yield(llm.StreamEvent{}, &taskLLMError{taskID: taskID, cause: streamErr})
+					return
+				}
+				yield(llm.StreamEvent{}, streamErr)
+				return
 			}
 			// Non-quota failures on a chain profile escalate after a consecutive
 			// streak (#99), mirroring completeTaskLLM. Escalation only applies to
@@ -614,7 +625,7 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 			// behavior and never mutate task failover state.
 			// A canceled call must not persist exhaustion or advance the chain.
 			if ctx.Err() != nil || selection.profileID == 0 || !isQuotaExhaustedError(streamErr) {
-				if committed && ctx.Err() != nil && selection.profileID != 0 && isQuotaExhaustedError(streamErr) {
+				if committed && ctx.Err() != nil && (selection.profileID != 0 || selection.escalation != nil) && isQuotaExhaustedError(streamErr) {
 					// Output already reached the caller: keep the router-handled
 					// wrapping so the worker does not replay executed side effects.
 					yield(llm.StreamEvent{}, &taskLLMError{taskID: taskID, cause: streamErr})

@@ -204,6 +204,9 @@ func (e *stallEscalation) giveUp(cause error) {
 
 // stayNormal records that the run uses its normal profile although escalation was due.
 func (e *stallEscalation) stayNormal(cause error) {
+	if e.s == nil {
+		return
+	}
 	previous, next := e.s.llmAuditProfile(e.profileID), e.s.llmAuditProfile(e.normalID)
 	e.trace(fmt.Sprintf("stall escalation: intent #%d uses its normal profile %s: %v",
 		e.intentID, llmAuditProfileLabel(next), cause), cause.Error(), previous, next)

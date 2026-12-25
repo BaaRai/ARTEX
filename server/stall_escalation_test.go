@@ -20,6 +20,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
 )
 
@@ -556,6 +557,177 @@ func TestStallEscalationStream(t *testing.T) {
 	}
 	up, down := [2]int64{l.normal.id, l.esc.id}, [2]int64{l.esc.id, l.normal.id}
 	l.wantTraces(t, up, down, up, down)
+}
+
+// A committed quota error on an escalated stream disables escalation and returns a
+// taskLLMError so the engine does not replay the worker run, without touching the task's
+// profile chain. An uncommitted quota error still falls back cleanly to the normal profile.
+func TestStallEscalationStreamCommittedQuotaNoReplay(t *testing.T) {
+	quota := errors.New("openai: status 402: insufficient_quota")
+
+	t.Run("committed quota disables escalation and skips worker replay", func(t *testing.T) {
+		esc := &stallEscalation{profileID: 99, normalID: 11}
+		ctx := context.WithValue(context.Background(), stallEscalationKey{}, esc)
+		escProv := &scriptedLLMProvider{
+			events: []llm.StreamEvent{{Type: llm.SETextDelta, Text: "partial"}},
+			err:    quota,
+		}
+		normalProv := &scriptedLLMProvider{
+			events: []llm.StreamEvent{{Type: llm.SETextDelta, Text: "normal"}},
+		}
+		exhaustCalls := 0
+		hooks := taskLLMStreamHooks{
+			current: func(ctx context.Context) (taskLLMSelection, error) {
+				if e := stallEscalationFrom(ctx); e != nil {
+					return taskLLMSelection{
+						profileID:       0,
+						sourceID:        e.profileID,
+						healthProfileID: e.profileID,
+						provider:        escProv,
+						escalation:      e,
+					}, nil
+				}
+				return taskLLMSelection{
+					profileID:       11,
+					sourceID:        11,
+					healthProfileID: 11,
+					provider:        normalProv,
+				}, nil
+			},
+			exhaust: func(taskLLMSelection, error) (db.TaskLLMTransition, error) {
+				exhaustCalls++
+				return db.TaskLLMTransition{}, nil
+			},
+		}
+
+		events, err := collectTaskLLMStream(streamTaskLLM(ctx, "7", llm.CompletionRequest{}, hooks))
+		if len(events) != 1 || events[0].Text != "partial" || err == nil {
+			t.Fatalf("committed quota stream = events %+v, err %v; want partial output and error", events, err)
+		}
+		if !isTaskLLMRuntimeError(err) {
+			t.Fatalf("committed escalated quota error lost taskLLMError wrapping: %T %v", err, err)
+		}
+		if isTaskLLMChainExhausted(err) {
+			t.Fatalf("escalated quota error must not mark the task chain exhausted: %v", err)
+		}
+		if !errors.Is(err, quota) {
+			t.Fatalf("error %v does not wrap original quota cause %v", err, quota)
+		}
+		if retryableWorkerModelError(harness.ReasonModelError, err) {
+			t.Fatal("engine must not replay the worker run after a committed escalated quota error")
+		}
+		if stallEscalationFrom(ctx) != nil {
+			t.Fatal("committed quota error must disable stall escalation for the run")
+		}
+		if escProv.calls != 1 || normalProv.calls != 0 {
+			t.Fatalf("committed stream was replayed: esc=%d normal=%d, want 1 and 0", escProv.calls, normalProv.calls)
+		}
+		if exhaustCalls != 0 {
+			t.Fatalf("escalated quota failure must not alter the task chain (exhaust called %d times)", exhaustCalls)
+		}
+
+		// Subsequent calls on the same run stay on the normal profile.
+		nextEvents, nextErr := collectTaskLLMStream(streamTaskLLM(ctx, "7", llm.CompletionRequest{}, hooks))
+		if nextErr != nil || len(nextEvents) != 1 || nextEvents[0].Text != "normal" {
+			t.Fatalf("follow-up call after fallback = events %+v, err %v", nextEvents, nextErr)
+		}
+		if escProv.calls != 1 || normalProv.calls != 1 {
+			t.Fatalf("follow-up calls: esc=%d normal=%d, want 1 and 1", escProv.calls, normalProv.calls)
+		}
+	})
+
+	t.Run("uncommitted quota falls back cleanly to normal profile", func(t *testing.T) {
+		esc := &stallEscalation{profileID: 99, normalID: 11}
+		ctx := context.WithValue(context.Background(), stallEscalationKey{}, esc)
+		escProv := &scriptedLLMProvider{
+			events: []llm.StreamEvent{{Type: llm.SEMessageStart}},
+			err:    quota,
+		}
+		normalProv := &scriptedLLMProvider{
+			events: []llm.StreamEvent{{Type: llm.SETextDelta, Text: "fallback-ok"}},
+		}
+		exhaustCalls := 0
+		hooks := taskLLMStreamHooks{
+			current: func(ctx context.Context) (taskLLMSelection, error) {
+				if e := stallEscalationFrom(ctx); e != nil {
+					return taskLLMSelection{
+						profileID:       0,
+						sourceID:        e.profileID,
+						healthProfileID: e.profileID,
+						provider:        escProv,
+						escalation:      e,
+					}, nil
+				}
+				return taskLLMSelection{
+					profileID:       11,
+					sourceID:        11,
+					healthProfileID: 11,
+					provider:        normalProv,
+				}, nil
+			},
+			exhaust: func(taskLLMSelection, error) (db.TaskLLMTransition, error) {
+				exhaustCalls++
+				return db.TaskLLMTransition{}, nil
+			},
+		}
+
+		events, err := collectTaskLLMStream(streamTaskLLM(ctx, "7", llm.CompletionRequest{}, hooks))
+		if err != nil {
+			t.Fatalf("uncommitted quota error should fall back cleanly, got %v", err)
+		}
+		if len(events) == 0 || events[len(events)-1].Text != "fallback-ok" {
+			t.Fatalf("fallback events = %+v, want fallback-ok", events)
+		}
+		if stallEscalationFrom(ctx) != nil {
+			t.Fatal("uncommitted quota fallback must disable stall escalation for the run")
+		}
+		if escProv.calls != 1 || normalProv.calls != 1 {
+			t.Fatalf("provider calls: esc=%d normal=%d, want 1 and 1", escProv.calls, normalProv.calls)
+		}
+		if exhaustCalls != 0 {
+			t.Fatalf("uncommitted escalation fallback must not alter the task chain (exhaust called %d times)", exhaustCalls)
+		}
+	})
+
+	t.Run("committed quota after context cancel preserves taskLLMError wrapping", func(t *testing.T) {
+		esc := &stallEscalation{profileID: 99, normalID: 11}
+		baseCtx := context.WithValue(context.Background(), stallEscalationKey{}, esc)
+		ctx, cancel := context.WithCancel(baseCtx)
+		prov := &committedQuotaCancelProvider{cancel: cancel}
+		exhaustCalls := 0
+		hooks := taskLLMStreamHooks{
+			current: func(ctx context.Context) (taskLLMSelection, error) {
+				return taskLLMSelection{
+					profileID:       0,
+					sourceID:        esc.profileID,
+					healthProfileID: esc.profileID,
+					provider:        prov,
+					escalation:      esc,
+				}, nil
+			},
+			exhaust: func(taskLLMSelection, error) (db.TaskLLMTransition, error) {
+				exhaustCalls++
+				return db.TaskLLMTransition{}, nil
+			},
+		}
+
+		events, err := collectTaskLLMStream(streamTaskLLM(ctx, "7", llm.CompletionRequest{}, hooks))
+		if len(events) != 1 || events[0].Text != "partial output" || err == nil {
+			t.Fatalf("committed cancelled quota stream = events %+v, err %v", events, err)
+		}
+		if !isTaskLLMRuntimeError(err) || isTaskLLMChainExhausted(err) {
+			t.Fatalf("committed cancelled escalated quota error = %T %v, want non-exhausted taskLLMError", err, err)
+		}
+		if retryableWorkerModelError(harness.ReasonModelError, err) {
+			t.Fatal("engine must not replay after a committed cancelled escalated quota error")
+		}
+		if stallEscalationFrom(baseCtx) == nil {
+			t.Fatal("cancelled call must not disable stall escalation")
+		}
+		if exhaustCalls != 0 {
+			t.Fatalf("exhaust called %d times, want 0", exhaustCalls)
+		}
+	})
 }
 
 // A cancelled call is no failure of the profile.
