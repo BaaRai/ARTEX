@@ -59,3 +59,64 @@ func TestGuardNeverInventsABaseline(t *testing.T) {
 		t.Fatal("the guard reported a baseline for a host nothing recorded")
 	}
 }
+
+// TestForgetTaskDropsOnlyThatTasksBaselines: a finished task's baselines go, and
+// the tasks still running keep theirs.
+func TestForgetTaskDropsOnlyThatTasksBaselines(t *testing.T) {
+	g := NewStatefulTargetGuard()
+	for n := 0; n < 100; n++ {
+		g.RecordBaseline("running", fmt.Sprintf("h%d.example", n))
+		g.RecordBaseline("finished", fmt.Sprintf("h%d.example", n))
+	}
+	g.ForgetTask("finished")
+	if got := baselineCount(g); got != 100 {
+		t.Fatalf("after forgetting one task the guard kept %d baselines, want the 100 of the running task", got)
+	}
+	for n := 0; n < 100; n++ {
+		host := fmt.Sprintf("h%d.example", n)
+		if !g.HasBaseline("running", host) {
+			t.Fatalf("the running task lost its baseline for %s", host)
+		}
+		if g.HasBaseline("finished", host) {
+			t.Fatalf("the finished task kept its baseline for %s", host)
+		}
+	}
+}
+
+// TestActiveTaskKeepsEveryBaselineAtTheCap is the case BaaRai raised: a task that
+// has ended used to leave its baselines in the shared map, so the cap was spent
+// on finished tasks and eviction dropped a running task's baselines by chance,
+// after which requireStatefulBaselines refused a mutation that should pass. With
+// the finished task's baselines dropped when it ends, a running task's own
+// baselines are never what eviction reaches for.
+func TestActiveTaskKeepsEveryBaselineAtTheCap(t *testing.T) {
+	g := NewStatefulTargetGuard()
+	// A long run filled the map with hosts a task that has since ended read.
+	for n := 0; n < baselineBound-1000; n++ {
+		g.RecordBaseline("finished", fmt.Sprintf("done%d.example", n))
+	}
+	g.ForgetTask("finished")
+	if got := baselineCount(g); got != 0 {
+		t.Fatalf("the finished task left %d baselines behind", got)
+	}
+	// The task still running records its own, and more, without the cap being
+	// spent on the one that ended.
+	const active = 20000
+	for n := 0; n < active; n++ {
+		g.RecordBaseline("running", fmt.Sprintf("active%d.example", n))
+	}
+	for n := 0; n < 1000; n++ {
+		g.RecordBaseline("running", fmt.Sprintf("more%d.example", n))
+	}
+	if got := baselineCount(g); got != active+1000 {
+		t.Fatalf("the guard kept %d baselines, want the %d of the running task", got, active+1000)
+	}
+	for n := 0; n < active; n++ {
+		if host := fmt.Sprintf("active%d.example", n); !g.HasBaseline("running", host) {
+			t.Fatalf("the running task lost its baseline for %s at the cap", host)
+		}
+	}
+	if g.HasBaseline("finished", "done0.example") {
+		t.Fatal("the finished task kept a baseline after it ended")
+	}
+}

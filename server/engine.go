@@ -1681,6 +1681,17 @@ func (e *Engine) cleanupMirroredStop(ctx context.Context, t *Task, pause bool, c
 		t.dischargeMirroredStopCleanup(token)
 		return
 	}
+	// A task that has ended keeps no baselines. They exist so that its own
+	// mutations pass the pre-mutation gate, and the guard's bound is shared with
+	// the tasks still running, so holding them after the task ends is what makes
+	// eviction drop a running task's baseline by chance
+	// (intercept.StatefulTargetGuard.ForgetTask). A pause or a queue hold is not
+	// the end: that task resumes and keeps its baselines.
+	if isTerminalStatus(lifecycle.Status) {
+		if sg := e.statefulGuardForTask(); sg != nil {
+			sg.ForgetTask(t.ID)
+		}
+	}
 	if err := e.pause(t.ID, agent.AbortPersistedStop); err != nil {
 		t.localPauseIncomplete = true
 	} else {
