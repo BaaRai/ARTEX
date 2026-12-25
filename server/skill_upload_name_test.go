@@ -31,7 +31,7 @@ func TestSkillNameFromFrontmatterFallback(t *testing.T) {
 		{" ---\nname: web-recon\n---\n", "web-recon"},
 		{"---\nname: web-recon\nmcps: {a: b}\n---\n", "web-recon"}, // the loader ignores it
 		{"# no frontmatter\n", ""},
-		{"# Rules\n---\ndescription: [normal]\n---\n", ""}, // not frontmatter for the loader
+		{"# Rules\n---\ndescription: [normal]\n---\n", ""},             // not frontmatter for the loader
 		{"---\nname: |-\n  web-recon\n  ---\n---\n", "web-recon\n---"}, // refused later too
 		{"---\nname: ' web-recon '\n---\n", " web-recon "},             // refused later, as the loader keeps the spaces
 	}
