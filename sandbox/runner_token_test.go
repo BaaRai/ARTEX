@@ -1,6 +1,8 @@
 package sandbox
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -102,6 +104,37 @@ func TestNewRunnerServerRefusesAnUnexpandedToken(t *testing.T) {
 	for _, ok := range plainTokens {
 		if rs, err := NewRunnerServer(ok, "test", newFakeBackend()); err != nil || rs == nil {
 			t.Errorf("NewRunnerServer(%q): server %t, error %v; want a server", ok, rs != nil, err)
+		}
+	}
+}
+
+func TestRunnerAuthCaseInsensitiveBearer(t *testing.T) {
+	rs, err := NewRunnerServer("super-runner-tok", "test", newFakeBackend())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		header string
+		want   int
+	}{
+		{"Bearer super-runner-tok", http.StatusOK},
+		{"bearer super-runner-tok", http.StatusOK},
+		{"BEARER super-runner-tok", http.StatusOK},
+		{"  BeArEr   super-runner-tok  ", http.StatusOK},
+		{"Bearer   ", http.StatusUnauthorized},
+		{"Bearer wrong", http.StatusUnauthorized},
+		{"Basic super-runner-tok", http.StatusUnauthorized},
+		{"", http.StatusUnauthorized},
+	}
+	for _, tc := range cases {
+		r := httptest.NewRequest(http.MethodGet, "/v1/health", nil)
+		if tc.header != "" {
+			r.Header.Set("Authorization", tc.header)
+		}
+		w := httptest.NewRecorder()
+		rs.Handler().ServeHTTP(w, r)
+		if w.Code != tc.want {
+			t.Errorf("Authorization %q: got status %d, want %d", tc.header, w.Code, tc.want)
 		}
 	}
 }
