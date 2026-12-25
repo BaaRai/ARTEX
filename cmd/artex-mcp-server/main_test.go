@@ -134,8 +134,20 @@ func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 				t.Errorf("bad create body: %v", err)
 			}
 			createBodies = append(createBodies, body)
+			turboVal, _ := body["turbo"].(bool)
+			companyIDs, hasCompanies := body["company_ids"]
+			respBody := map[string]any{
+				"id":          "13",
+				"status":      "queued",
+				"task_mode":   body["task_mode"],
+				"target_gate": hasCompanies,
+				"turbo":       turboVal,
+			}
+			if hasCompanies {
+				respBody["company_ids"] = companyIDs
+			}
 			w.WriteHeader(http.StatusCreated)
-			_, _ = w.Write([]byte(`{"id":"13","status":"queued","task_mode":"coverage"}`))
+			_ = json.NewEncoder(w).Encode(respBody)
 		case r.Method == http.MethodGet && r.URL.Path == "/api/tasks/12/coverage/frontier":
 			_, _ = w.Write([]byte(`{"task_mode":"coverage","open_count":2,"total_count":5}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/exploration/findings":
@@ -170,14 +182,18 @@ func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 		`{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"artex_list_tasks","arguments":{"company_id":"1&admin=true"}}}`,
 		`{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"artex_create_task","arguments":{"description":"target https://app.test","goal":"audit api","task_mode":"coverage","coverage_profile":"web_api"}}}`,
 		`{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"artex_create_task","arguments":{"description":"target https://app.test","goal":"audit api","company_ids":[1,2,1]}}}`,
-		`{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"artex_create_task","arguments":{"description":"target https://app.test","goal":"audit api","company_ids":[0]}}}`,
-		`{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"artex_create_task","arguments":{"description":"target https://app.test","goal":"audit api","company_ids":[null]}}}`,
-		`{"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"artex_create_task","arguments":{"description":"target https://app.test","goal":"audit api","company_ids":[1.5]}}}`,
-		`{"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"artex_get_task_frontier","arguments":{"task_id":"12","limit":25}}}`,
-		`{"jsonrpc":"2.0","id":18,"method":"tools/call","params":{"name":"artex_list_findings","arguments":{"task_id":"12"}}}`,
-		`{"jsonrpc":"2.0","id":19,"method":"tools/call","params":{"name":"artex_start_finding_retest","arguments":{"finding_id":"9","notes":"verify fix"}}}`,
-		`{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"artex_get_task","arguments":{"task_id":"../etc/passwd"}}}`,
-		`{"jsonrpc":"2.0","id":21,"method":"unknown/method"}`,
+		`{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"artex_create_task","arguments":{"description":"target https://app.test","goal":"audit api","company_ids":[2],"turbo":false}}}`,
+		`{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"artex_create_task","arguments":{"description":"target https://app.test","goal":"audit api","company_ids":[2],"turbo":null}}}`,
+		`{"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"artex_create_task","arguments":{"description":"target https://app.test","goal":"audit api","company_ids":[1],"turbo":true}}}`,
+		`{"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"artex_create_task","arguments":{"description":"target https://app.test","goal":"audit api","turbo":"true"}}}`,
+		`{"jsonrpc":"2.0","id":18,"method":"tools/call","params":{"name":"artex_create_task","arguments":{"description":"target https://app.test","goal":"audit api","company_ids":[0]}}}`,
+		`{"jsonrpc":"2.0","id":19,"method":"tools/call","params":{"name":"artex_create_task","arguments":{"description":"target https://app.test","goal":"audit api","company_ids":[null]}}}`,
+		`{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"artex_create_task","arguments":{"description":"target https://app.test","goal":"audit api","company_ids":[1.5]}}}`,
+		`{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"artex_get_task_frontier","arguments":{"task_id":"12","limit":25}}}`,
+		`{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"artex_list_findings","arguments":{"task_id":"12"}}}`,
+		`{"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"artex_start_finding_retest","arguments":{"finding_id":"9","notes":"verify fix"}}}`,
+		`{"jsonrpc":"2.0","id":24,"method":"tools/call","params":{"name":"artex_get_task","arguments":{"task_id":"../etc/passwd"}}}`,
+		`{"jsonrpc":"2.0","id":25,"method":"unknown/method"}`,
 		`{not-valid-json`,
 	}, "\n") + "\n"
 
@@ -187,17 +203,17 @@ func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 	}
 
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	// 23 input lines minus 1 notification = 22 responses.
-	if len(lines) != 22 {
-		t.Fatalf("got %d responses, want 22:\n%s", len(lines), out.String())
+	// 27 input lines minus 1 notification = 26 responses.
+	if len(lines) != 26 {
+		t.Fatalf("got %d responses, want 26:\n%s", len(lines), out.String())
 	}
 
 	// Verify initialize.
 	if !strings.Contains(lines[0], `"protocolVersion":"2024-11-05"`) {
 		t.Errorf("bad initialize response: %s", lines[0])
 	}
-	// Verify tools/list exposes read/operator tools, documents the turbo=true default, omits raw-length maxItems on company_ids, and never exposes approval bypass.
-	if !strings.Contains(lines[2], `"artex_get_task_frontier"`) || !strings.Contains(lines[2], `"artex_list_companies"`) || !strings.Contains(lines[2], `turbo=true`) || strings.Contains(lines[2], `"decide_approval"`) || strings.Contains(lines[2], `"maxItems"`) {
+	// Verify tools/list exposes read/operator tools, exposes turbo defaulting to false, omits raw-length maxItems on company_ids, and never exposes approval bypass.
+	if !strings.Contains(lines[2], `"artex_get_task_frontier"`) || !strings.Contains(lines[2], `"artex_list_companies"`) || !strings.Contains(lines[2], `"turbo":{"description":`) || !strings.Contains(lines[2], `default false`) || strings.Contains(lines[2], `"decide_approval"`) || strings.Contains(lines[2], `"maxItems"`) {
 		t.Errorf("unexpected tools/list: %s", lines[2])
 	}
 	// Verify artex_list_companies returned the companies payload.
@@ -210,32 +226,48 @@ func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 			t.Errorf("expected invalid company_id error at response %d, got %s", idx, lines[idx])
 		}
 	}
-	// Verify invalid company_ids ([0], [null], [1.5]) were rejected with isError:true and never hit HTTP server.
-	for _, idx := range []int{13, 14, 15} {
+	// Verify artex_create_task responses reflect turbo:false by default and turbo:true when opted in.
+	if !strings.Contains(lines[11], `\"turbo\":false`) || strings.Contains(lines[11], `"isError":true`) {
+		t.Errorf("expected default turbo:false in first create response, got %s", lines[11])
+	}
+	if !strings.Contains(lines[12], `\"turbo\":false`) || !strings.Contains(lines[12], `\"target_gate\":true`) || !strings.Contains(lines[12], `\"company_ids\":[1,2]`) {
+		t.Errorf("expected turbo:false, target_gate:true, company_ids:[1,2] in second create response, got %s", lines[12])
+	}
+	if !strings.Contains(lines[15], `\"turbo\":true`) || !strings.Contains(lines[15], `\"target_gate\":true`) {
+		t.Errorf("expected explicit turbo:true in fifth create response, got %s", lines[15])
+	}
+	// Verify invalid turbo ("true") and invalid company_ids ([0], [null], [1.5]) were rejected with isError:true and never hit HTTP server.
+	for _, idx := range []int{16, 17, 18, 19} {
 		if !strings.Contains(lines[idx], `"isError":true`) {
-			t.Errorf("expected invalid company_ids error at response %d, got %s", idx, lines[idx])
+			t.Errorf("expected invalid argument error at response %d, got %s", idx, lines[idx])
 		}
 	}
 	// Verify path traversal task_id was rejected with isError:true and never hit HTTP server.
-	if !strings.Contains(lines[19], `"isError":true`) || !strings.Contains(lines[19], "positive integer") {
-		t.Errorf("expected invalid task_id error, got %s", lines[19])
+	if !strings.Contains(lines[23], `"isError":true`) || !strings.Contains(lines[23], "positive integer") {
+		t.Errorf("expected invalid task_id error, got %s", lines[23])
 	}
 	// Verify unknown method (-32601) and parse error (-32700).
-	if !strings.Contains(lines[20], `-32601`) {
-		t.Errorf("expected -32601, got %s", lines[20])
+	if !strings.Contains(lines[24], `-32601`) {
+		t.Errorf("expected -32601, got %s", lines[24])
 	}
-	if !strings.Contains(lines[21], `-32700`) {
-		t.Errorf("expected -32700, got %s", lines[21])
+	if !strings.Contains(lines[25], `-32700`) {
+		t.Errorf("expected -32700, got %s", lines[25])
 	}
 
-	if len(createBodies) != 2 {
-		t.Fatalf("got %d POST /api/tasks bodies, want 2", len(createBodies))
+	if len(createBodies) != 5 {
+		t.Fatalf("got %d POST /api/tasks bodies, want 5", len(createBodies))
 	}
 	if createBodies[0]["task_mode"] != "coverage" || createBodies[0]["coverage_profile"] != "web_api" {
 		t.Errorf("unexpected first create payload: %#v", createBodies[0])
 	}
 	if _, hasCompanyIDs := createBodies[0]["company_ids"]; hasCompanyIDs {
 		t.Errorf("expected company_ids to be omitted when unset, got %#v", createBodies[0]["company_ids"])
+	}
+	for i, wantTurbo := range []bool{false, false, false, false, true} {
+		gotTurbo, hasTurbo := createBodies[i]["turbo"].(bool)
+		if !hasTurbo || gotTurbo != wantTurbo {
+			t.Errorf("createBodies[%d][\"turbo\"] = %#v (present=%v), want %v", i, createBodies[i]["turbo"], hasTurbo, wantTurbo)
+		}
 	}
 	rawIDs, ok := createBodies[1]["company_ids"].([]any)
 	if !ok || len(rawIDs) != 2 || rawIDs[0] != float64(1) || rawIDs[1] != float64(2) {
@@ -253,6 +285,9 @@ func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 		"GET /api/tasks",
 		"GET /api/tasks",
 		"GET /api/tasks?company=1",
+		"POST /api/tasks",
+		"POST /api/tasks",
+		"POST /api/tasks",
 		"POST /api/tasks",
 		"POST /api/tasks",
 		"GET /api/tasks/12/coverage/frontier?limit=25",

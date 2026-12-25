@@ -17,7 +17,7 @@ go build -trimpath -o artex-mcp-server ./cmd/artex-mcp-server
 
 ## Security Boundaries
 
-- **No approval-decision tools**: `artex-mcp-server` does not expose target-gate or command-intercept decision endpoints. Note that `POST /api/tasks` defaults to `turbo: true` when `turbo` is omitted, which auto-accepts non-`HumanOnly` approval requests (including plain target-gate prompts enabled by `company_ids`) unless Turbo is disabled in the Web UI; `HumanOnly` requests and tasks with Turbo disabled still require an operator in the Web UI.
+- **No approval-decision tools and Turbo off by default**: `artex-mcp-server` does not expose target-gate or command-intercept decision endpoints. `artex_create_task` explicitly sends `"turbo": false` unless the caller passes `turbo: true`, so target-gate prompts, command intercepts, and agent-discovered scope additions stay pending for an operator in the Web UI by default. Linking `company_ids` through the operator-authenticated `POST /api/tasks` API enables `target_gate` and records the operator-linked company scope; passing `turbo: true` opts in to Turbo auto-acceptance for non-`HumanOnly` approval requests.
 - **No redirect following**: HTTP redirects are refused so Bearer tokens cannot leak to another origin.
 - **Strict ID validation**: `task_id`, `finding_id`, `company_id`, and each entry in `company_ids` (at most 32 unique IDs) must be positive integers before constructing API requests.
 - **Bounded payloads**: JSON-RPC input lines are capped at 1 MiB and HTTP responses at 512 KiB.
@@ -25,4 +25,4 @@ go build -trimpath -o artex-mcp-server ./cmd/artex-mcp-server
 ## Available Tools
 
 - Read-only: `artex_health`, `artex_list_companies`, `artex_list_tasks` (optional `company_id` filter), `artex_get_task`, `artex_list_findings`, `artex_get_task_coverage`, `artex_get_task_frontier`, `artex_get_task_egress`, `artex_get_task_report`
-- Operator actions: `artex_create_task` (supports optional `company_ids`; inherits the `POST /api/tasks` `turbo: true` default), `artex_start_finding_retest`
+- Operator actions: `artex_create_task` (supports optional `company_ids` and `turbo`, defaulting to `turbo: false`), `artex_start_finding_retest`

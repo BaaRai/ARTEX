@@ -203,12 +203,13 @@ func newMCPServer(client *apiClient) *mcpServer {
 			},
 			{
 				Name:        "artex_create_task",
-				Description: "Create a new ARTEX task with a target description, goal, and optional company_ids, task_mode ('goal' or 'coverage'), and coverage_profile ('web_api', 'auth_access', 'recon_surface'). Note: POST /api/tasks defaults to turbo=true when turbo is omitted, auto-accepting non-HumanOnly approval requests (including plain target-gate prompts enabled by company_ids) unless Turbo is disabled in the Web UI.",
+				Description: "Create a new ARTEX task with a target description, goal, and optional company_ids, turbo (default false), task_mode ('goal' or 'coverage'), and coverage_profile ('web_api', 'auth_access', 'recon_surface'). Turbo mode is off by default so target-gate and command-intercept approvals require an operator in the Web UI; pass turbo: true explicitly to enable auto-acceptance of non-HumanOnly approval requests.",
 				InputSchema: obj(map[string]any{
 					"name":             str("optional display name for the task"),
 					"description":      str("target scope, context, and instructions"),
 					"goal":             str("primary security testing objective"),
 					"company_ids":      map[string]any{"type": "array", "items": map[string]any{"type": "integer", "minimum": 1}, "description": fmt.Sprintf("optional company IDs to link to the task (at most %d unique IDs; use artex_list_companies to discover IDs)", maxTaskCompanyCount)},
+					"turbo":            map[string]any{"type": "boolean", "description": "optional Turbo mode switch (default false; pass true explicitly to enable auto-acceptance of non-HumanOnly approval requests)"},
 					"task_mode":        map[string]any{"type": "string", "enum": []string{"goal", "coverage"}, "description": "optional execution mode (default goal)"},
 					"coverage_profile": map[string]any{"type": "string", "enum": []string{"web_api", "auth_access", "recon_surface"}, "description": "optional coverage profile when task_mode is coverage"},
 				}, "description", "goal"),
@@ -334,6 +335,7 @@ func (s *mcpServer) callTool(ctx context.Context, name string, rawArgs json.RawM
 			Description     string  `json:"description"`
 			Goal            string  `json:"goal"`
 			CompanyIDs      []int64 `json:"company_ids"`
+			Turbo           *bool   `json:"turbo"`
 			TaskMode        string  `json:"task_mode"`
 			CoverageProfile string  `json:"coverage_profile"`
 		}
@@ -347,10 +349,12 @@ func (s *mcpServer) callTool(ctx context.Context, name string, rawArgs json.RawM
 		if err != nil {
 			return "", err
 		}
+		turbo := a.Turbo != nil && *a.Turbo
 		payload := map[string]any{
 			"name":        strings.TrimSpace(a.Name),
 			"description": strings.TrimSpace(a.Description),
 			"goal":        strings.TrimSpace(a.Goal),
+			"turbo":       turbo,
 		}
 		if len(companyIDs) > 0 {
 			payload["company_ids"] = companyIDs
