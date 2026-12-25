@@ -598,6 +598,11 @@ func (c *Client) roundTrip(ctx context.Context, body rpcRequest, expectResp bool
 	if expired == "" || body.Method == "initialize" || body.Method == "notifications/initialized" {
 		return resp, err
 	}
+	if c.http != nil && c.http.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.http.Timeout)
+		defer cancel()
+	}
 	if rerr := c.renewSession(ctx, expired); rerr != nil {
 		return nil, fmt.Errorf("mcp: session expired, renewal failed: %w", rerr)
 	}
@@ -623,12 +628,47 @@ func (c *Client) renewSession(ctx context.Context, expired string) error {
 	}
 	fresh := &Client{server: c.server, url: c.url, headers: c.headers, http: c.http}
 	if err := fresh.initialize(ctx); err != nil {
+		if fresh.sessionID != "" {
+			cleanupTimeout := 5 * time.Second
+			if c.http != nil && c.http.Timeout > 0 && c.http.Timeout < cleanupTimeout {
+				cleanupTimeout = c.http.Timeout
+			}
+			if ctx.Err() != nil {
+				go func() {
+					cctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
+					defer cancel()
+					fresh.closeSession(cctx)
+				}()
+			} else {
+				cctx, cancel := context.WithTimeout(ctx, cleanupTimeout)
+				defer cancel()
+				fresh.closeSession(cctx)
+			}
+		}
 		return err
 	}
 	c.mu.Lock()
 	c.sessionID, c.protocol = fresh.sessionID, fresh.protocol
 	c.mu.Unlock()
 	return nil
+}
+
+func (c *Client) closeSession(ctx context.Context) {
+	c.mu.Lock()
+	sid := c.sessionID
+	c.mu.Unlock()
+	if sid == "" {
+		return
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.url, nil)
+	if err != nil {
+		return
+	}
+	req.Header.Set("Mcp-Session-Id", sid)
+	applyHeaders(req, c.headers)
+	if resp, err := c.http.Do(req); err == nil {
+		resp.Body.Close()
+	}
 }
 
 // post POSTs one JSON-RPC frame. When expectResp is false (a notification) the

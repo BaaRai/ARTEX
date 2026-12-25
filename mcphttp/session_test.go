@@ -15,18 +15,25 @@ import (
 // sessionServer is a Streamable HTTP MCP server that accepts only the session of
 // its last initialize and answers 404 to any other, as the spec requires.
 type sessionServer struct {
-	mu       sync.Mutex
-	inits    int
-	calls    int
-	live     string
-	initCode int // status of the next initialize requests, 0 = accept
-	stuck    bool
-	problems []string
+	mu          sync.Mutex
+	inits       int
+	calls       int
+	live        string
+	initCode    int // status of the next initialize requests, 0 = accept
+	notifyCode  int // status of notifications/initialized, 0 = accept
+	deletedSIDs []string
+	stuck       bool
+	problems    []string
 }
 
 func (s *sessionServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if r.Method == http.MethodDelete {
+		s.deletedSIDs = append(s.deletedSIDs, r.Header.Get("Mcp-Session-Id"))
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	var q rpcRequest
 	_ = json.NewDecoder(r.Body).Decode(&q)
 	sid := r.Header.Get("Mcp-Session-Id")
@@ -50,6 +57,10 @@ func (s *sessionServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if q.Method != "tools/call" {
+		if q.Method == "notifications/initialized" && s.notifyCode != 0 {
+			w.WriteHeader(s.notifyCode)
+			return
+		}
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
@@ -143,5 +154,52 @@ func TestCancelledCallDoesNotWaitForRenewal(t *testing.T) {
 	<-c.renewing
 	if out, err := c.Call(context.Background(), "x", nil); err != nil || out != "ok" {
 		t.Fatalf("next call = %q, %v", out, err)
+	}
+}
+
+// Waiting for another call's renewal respects the client's configured timeout even
+// when the caller passed context.Background().
+func TestRenewalWaitRespectsConfiguredTimeout(t *testing.T) {
+	s, c := newSessionClient(t)
+	c.http.Timeout = 100 * time.Millisecond
+	s.set(func() { s.live = "" })
+	c.renewing <- struct{}{} // another call is renewing
+	defer func() { <-c.renewing }()
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Call(context.Background(), "x", nil)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("err = %v, want context.DeadlineExceeded", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("call without caller deadline hung waiting on renewal")
+	}
+}
+
+// If initialize allocates a new session but notifications/initialized fails,
+// the abandoned session is released with DELETE and the original client state is kept.
+func TestFailedRenewalReleasesAllocatedSession(t *testing.T) {
+	s, c := newSessionClient(t)
+	s.set(func() {
+		s.live = ""
+		s.notifyCode = http.StatusServiceUnavailable
+	})
+	if _, err := c.Call(context.Background(), "x", nil); err == nil || !strings.Contains(err.Error(), "503") {
+		t.Fatalf("err = %v, want 503", err)
+	}
+	s.set(func() {
+		if len(s.deletedSIDs) != 1 || s.deletedSIDs[0] != "s2" {
+			t.Fatalf("deletedSIDs = %v, want [s2]", s.deletedSIDs)
+		}
+	})
+	c.mu.Lock()
+	sid := c.sessionID
+	c.mu.Unlock()
+	if sid != "s1" {
+		t.Fatalf("client sessionID = %q, want s1", sid)
 	}
 }
