@@ -8,6 +8,7 @@ import (
 	"runtime/debug"
 	"sync"
 
+	"github.com/Autumn-27/artex/intercept"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -124,5 +125,8 @@ func (g *guardedTool) Call(ctx context.Context, in json.RawMessage, tc *actool.T
 			res, err = actool.Errorf(fmt.Sprintf("internal error in tool %s: %v (this call has failed; try different arguments or another tool)", g.Name(), r)), nil
 		}
 	}()
+	if tc != nil && tc.ToolUseID != "" {
+		ctx = intercept.WithCoordinationCall(ctx, tc.ToolUseID)
+	}
 	return g.CoreTool.Call(ctx, in, tc)
 }
