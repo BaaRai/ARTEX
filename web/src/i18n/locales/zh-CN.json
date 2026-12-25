@@ -3074,5 +3074,20 @@
   "Reapply": "重新应用",
   "{label} is no longer the active entry, so nothing was changed. Activate it if you want to switch to it.": "{label} 已不再是活动条目，因此未做任何更改。如需切换到它，请激活它。",
   "That is the placeholder for a hidden saved value, not a proxy address.": "这是隐藏的已保存值的占位符，不是代理地址。",
-  "A proxy is saved (hidden). Type a new address to replace it, or Clear for a direct connection.": "已保存一个代理（已隐藏）。输入新地址可替换它，或点击清除改为直连。"
+  "A proxy is saved (hidden). Type a new address to replace it, or Clear for a direct connection.": "已保存一个代理（已隐藏）。输入新地址可替换它，或点击清除改为直连。",
+  "Ordered goals": "有序目标",
+  "Add goal": "添加目标",
+  "No stored goals; the LLM goal decomposer runs when this template is used.": "没有已存储的目标；使用此模板时将运行 LLM 目标分解器。",
+  "Goal text": "目标文本",
+  "A final, verifiable goal": "一个最终、可验证的目标",
+  "Vuln class (optional)": "漏洞类别（可选）",
+  "Move goal up": "上移目标",
+  "Move goal down": "下移目标",
+  "Remove goal": "删除目标",
+  "These goals are seeded directly into new tasks in this order; no LLM goal decomposition runs. Leave empty to use the decomposer.": "这些目标会按此顺序直接注入新任务；不会运行 LLM 目标分解。留空则使用分解器。",
+  "Templates store the description, goal, ordered goals, category, and task-level intercept/allow rules; edits do not affect already-created tasks.": "模板存储描述、目标、有序目标、类别和任务级拦截/允许规则；编辑不会影响已创建的任务。",
+  "Selecting copies the template's description, goal, ordered goals, category, and task-level rules; no link to the template is kept.": "选择模板会复制其描述、目标、有序目标、类别和任务级规则；不会保留与模板的链接。",
+  "Add at least one template goal or clear the template selection": "至少添加一个模板目标，或清除模板选择",
+  "Every template goal needs text": "每个模板目标都需要文本",
+  "These goals are seeded directly into new tasks in this order; no LLM goal decomposition runs.": "这些目标会按此顺序直接注入新任务；不会运行 LLM 目标分解。"
 }

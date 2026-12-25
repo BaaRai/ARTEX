@@ -12,21 +12,22 @@ import (
 
 // Task is a row in the task registry (1:1 with an exploration).
 type Task struct {
-	ID            int64      `json:"id"`
-	Name          string     `json:"name"` // optional task name; empty=unnamed
-	CategoryID    *int64     `json:"category_id,omitempty"`
-	CategoryName  string     `json:"category_name,omitempty"`
-	Pinned        bool       `json:"pinned"`
-	PinnedAt      *time.Time `json:"pinned_at,omitempty"`
-	Description   string     `json:"description"`
-	Goal          string     `json:"goal"`
-	ExplorationID int64      `json:"exploration_id"`
-	Status        string     `json:"status"`
-	Paused        bool       `json:"paused"`
-	Queued        bool       `json:"queued"`
-	QueuedAt      *time.Time `json:"queued_at,omitempty"`
-	QueueMode     string     `json:"queue_mode,omitempty"`
-	LLMProfileID  *int64     `json:"llm_profile_id,omitempty"`
+	ID            int64          `json:"id"`
+	Name          string         `json:"name"` // optional task name; empty=unnamed
+	CategoryID    *int64         `json:"category_id,omitempty"`
+	CategoryName  string         `json:"category_name,omitempty"`
+	Pinned        bool           `json:"pinned"`
+	PinnedAt      *time.Time     `json:"pinned_at,omitempty"`
+	Description   string         `json:"description"`
+	Goal          string         `json:"goal"`
+	SeedGoals     []TemplateGoal `json:"-"` // pending template goals, persisted until consumed by goal seeding
+	ExplorationID int64          `json:"exploration_id"`
+	Status        string         `json:"status"`
+	Paused        bool           `json:"paused"`
+	Queued        bool           `json:"queued"`
+	QueuedAt      *time.Time     `json:"queued_at,omitempty"`
+	QueueMode     string         `json:"queue_mode,omitempty"`
+	LLMProfileID  *int64         `json:"llm_profile_id,omitempty"`
 	// Task-level ordered LLM chain. LLMProfileID remains the compatibility alias
 	// for ActiveLLMProfileID while older API clients still send one profile id.
 	LLMProfileIDs      []int64 `json:"llm_profile_ids,omitempty"`
@@ -185,6 +186,9 @@ type TaskCreateOptions struct {
 	TaskMode            string
 	CoverageProfile     string
 	CoverageRiskClasses []string
+	// SeedGoals are the ordered template goals persisted with the task until
+	// goal seeding consumes them (survives a restart while the task is queued).
+	SeedGoals []TemplateGoal
 	// InterceptRules are task-level asset interception rules, written into task_intercept_rules in the same transaction as the task at creation.
 	InterceptRules []TaskInterceptRuleInput
 	Credentials    []TaskCredentialInput
@@ -236,6 +240,14 @@ func (d *DB) CreateTaskWithContext(ctx context.Context, description, goal string
 		return nil, err
 	}
 	opts.CompanyIDs = companyIDs
+	seedGoals, err := NormalizeTemplateGoals(opts.SeedGoals)
+	if err != nil {
+		return nil, err
+	}
+	seedGoalsJSON, err := json.Marshal(seedGoals)
+	if err != nil {
+		return nil, err
+	}
 	raw, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -326,10 +338,13 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		t.TargetGate = hasScope
 	}
 	if err := tx.QueryRow(`
-INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out, task_mode, coverage_profile, coverage_risk_classes, turbo)
-VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
-RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, quietMode, coverageEnabled, rotate, t.TargetGate, targetGateOptOut, taskMode, coverageProfile, string(riskClassesJSON), opts.Turbo).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
+INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out, task_mode, coverage_profile, coverage_risk_classes, turbo, seed_goals)
+VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, quietMode, coverageEnabled, rotate, t.TargetGate, targetGateOptOut, taskMode, coverageProfile, string(riskClassesJSON), opts.Turbo, string(seedGoalsJSON)).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
 		return nil, err
+	}
+	if len(seedGoals) > 0 {
+		t.SeedGoals = seedGoals
 	}
 	t.Turbo = opts.Turbo
 	if t.Turbo {
@@ -590,16 +605,22 @@ func insertTaskLLMProfiles(tx scopeQuerier, taskID int64, profileIDs []int64) er
 
 const taskCols = `id, COALESCE(name,''), category_id,
 COALESCE((SELECT category.name FROM task_categories category WHERE category.id=tasks.category_id),''),
-description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(plan_quiet_mode,true), COALESCE(coverage_enabled,true), COALESCE(llm_rotate,false), first_run_at, deadline_at, target_gate, COALESCE(task_mode,'goal'), COALESCE(coverage_profile,''), COALESCE(coverage_risk_classes,'[]'::jsonb), turbo`
+description, goal, COALESCE(seed_goals,'[]'::jsonb), exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(plan_quiet_mode,true), COALESCE(coverage_enabled,true), COALESCE(llm_rotate,false), first_run_at, deadline_at, target_gate, COALESCE(task_mode,'goal'), COALESCE(coverage_profile,''), COALESCE(coverage_risk_classes,'[]'::jsonb), turbo`
 
 func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 	var t Task
-	var rawRiskClasses []byte
-	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.TargetGate, &t.TaskMode, &t.CoverageProfile, &rawRiskClasses, &t.Turbo); err != nil {
+	var rawRiskClasses, rawSeedGoals []byte
+	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &rawSeedGoals, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.TargetGate, &t.TaskMode, &t.CoverageProfile, &rawRiskClasses, &t.Turbo); err != nil {
 		return nil, err
 	}
 	if len(rawRiskClasses) > 0 {
 		_ = json.Unmarshal(rawRiskClasses, &t.CoverageRiskClasses)
+	}
+	if len(rawSeedGoals) > 0 {
+		_ = json.Unmarshal(rawSeedGoals, &t.SeedGoals)
+	}
+	if len(t.SeedGoals) == 0 {
+		t.SeedGoals = nil
 	}
 	if t.TaskMode == "" {
 		t.TaskMode = TaskModeGoal
@@ -802,6 +823,21 @@ func (d *DB) GetTask(id int64) (*Task, error) {
 		return nil, err
 	}
 	return t, nil
+}
+
+// SetTaskSeedGoals replaces a task's pending template goals; an empty list
+// clears it after the goals were consumed by seeding.
+func (d *DB) SetTaskSeedGoals(taskID int64, goals []TemplateGoal) error {
+	normalized, err := NormalizeTemplateGoals(goals)
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(normalized)
+	if err != nil {
+		return err
+	}
+	_, err = d.Exec(`UPDATE tasks SET seed_goals=$2::jsonb WHERE id=$1 AND deleted_at IS NULL`, taskID, string(raw))
+	return err
 }
 
 // SetPaused persists a task's paused flag.

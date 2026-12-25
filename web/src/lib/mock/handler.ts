@@ -32,6 +32,7 @@ import type {
   TaskLLMResolution,
   TaskScopeRow,
   TaskTemplate,
+  TemplateGoal,
   TrafficEvidenceRole,
   TrafficEvidenceSnapshot,
 } from "../types";
@@ -1028,6 +1029,19 @@ function normalizedTemplateName(value: unknown): string {
     .join(" ");
 }
 
+function normalizedTemplateGoals(value: unknown): TemplateGoal[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map((item) => {
+      const goal = (item ?? {}) as Record<string, unknown>;
+      return {
+        text: String(goal.text ?? "").trim(),
+        vulnclass: String(goal.vulnclass ?? "").trim() || undefined,
+      };
+    })
+    .filter((goal) => goal.text !== "");
+}
+
 function parseBody(body?: BodyInit | null): Record<string, unknown> {
   if (typeof body !== "string") return {};
   try {
@@ -1366,6 +1380,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       name,
       description,
       goal,
+      goals: normalizedTemplateGoals(b.goals),
       created_at: now,
       updated_at: now,
     };
@@ -1389,6 +1404,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     template.name = name;
     template.description = description;
     template.goal = goal;
+    if (Array.isArray(b.goals)) template.goals = normalizedTemplateGoals(b.goals);
     template.updated_at = new Date().toISOString();
     mockTaskTemplates.sort((a, b) => b.updated_at.localeCompare(a.updated_at) || b.id - a.id);
     return template;

@@ -3074,5 +3074,20 @@
   "Reapply": "Reaplicar",
   "{label} is no longer the active entry, so nothing was changed. Activate it if you want to switch to it.": "{label} não é mais a entrada ativa, então nada foi alterado. Ative-a se quiser mudar para ela.",
   "That is the placeholder for a hidden saved value, not a proxy address.": "Esse é o marcador de um valor salvo oculto, não um endereço de proxy.",
-  "A proxy is saved (hidden). Type a new address to replace it, or Clear for a direct connection.": "Há um proxy salvo (oculto). Digite um novo endereço para substituí-lo ou Limpar para uma conexão direta."
+  "A proxy is saved (hidden). Type a new address to replace it, or Clear for a direct connection.": "Há um proxy salvo (oculto). Digite um novo endereço para substituí-lo ou Limpar para uma conexão direta.",
+  "Ordered goals": "Objetivos ordenados",
+  "Add goal": "Adicionar objetivo",
+  "No stored goals; the LLM goal decomposer runs when this template is used.": "Nenhum objetivo armazenado; o decompositor de objetivos LLM é executado quando este modelo é usado.",
+  "Goal text": "Texto do objetivo",
+  "A final, verifiable goal": "Um objetivo final e verificável",
+  "Vuln class (optional)": "Classe de vuln. (opcional)",
+  "Move goal up": "Mover objetivo para cima",
+  "Move goal down": "Mover objetivo para baixo",
+  "Remove goal": "Remover objetivo",
+  "These goals are seeded directly into new tasks in this order; no LLM goal decomposition runs. Leave empty to use the decomposer.": "Estes objetivos são injetados diretamente nas novas tarefas nesta ordem; nenhuma decomposição de objetivos por LLM é executada. Deixe vazio para usar o decompositor.",
+  "Templates store the description, goal, ordered goals, category, and task-level intercept/allow rules; edits do not affect already-created tasks.": "Os modelos armazenam a descrição, o objetivo, os objetivos ordenados, a categoria e as regras de interceptação/permissão no nível da tarefa; as edições não afetam tarefas já criadas.",
+  "Selecting copies the template's description, goal, ordered goals, category, and task-level rules; no link to the template is kept.": "A seleção copia a descrição, o objetivo, os objetivos ordenados, a categoria e as regras no nível da tarefa do modelo; nenhum vínculo com o modelo é mantido.",
+  "Add at least one template goal or clear the template selection": "Adicione pelo menos um objetivo de modelo ou limpe a seleção do modelo",
+  "Every template goal needs text": "Todo objetivo de modelo precisa de texto",
+  "These goals are seeded directly into new tasks in this order; no LLM goal decomposition runs.": "Estes objetivos são injetados diretamente nas novas tarefas nesta ordem; nenhuma decomposição de objetivos por LLM é executada."
 }

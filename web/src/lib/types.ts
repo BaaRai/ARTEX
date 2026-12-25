@@ -66,6 +66,11 @@ export interface TaskCategory {
   updated_at: string;
 }
 
+export interface TemplateGoal {
+  text: string;
+  vulnclass?: string;
+}
+
 export interface TaskTemplate {
   id: number;
   name: string;
@@ -73,6 +78,7 @@ export interface TaskTemplate {
   goal: string;
   category_id?: number | null; // preset category; null/absent = none
   intercept_rules?: AssetInterceptRuleInput[]; // preset task-level interception/allow rules
+  goals?: TemplateGoal[]; // ordered deterministic goals seeded into new tasks
   created_at: string;
   updated_at: string;
 }

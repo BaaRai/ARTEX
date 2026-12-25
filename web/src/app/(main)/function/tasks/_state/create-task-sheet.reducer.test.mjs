@@ -37,6 +37,33 @@ test("taskCreated resets taskMode, coverageProfile, and turbo to defaults", () =
   assert.equal(s.form.turbo, true);
 });
 
+test("templateApplied copies ordered goals and taskCreated resets them", () => {
+  const goals = [{ text: "first", vulnclass: "auth" }, { text: "second" }];
+  const applied = reduce([
+    {
+      type: "templateApplied",
+      template: { description: "d", goal: "g", categoryID: undefined, interceptRules: [], goals },
+    },
+  ]);
+  assert.deepEqual(applied.form.goals, goals);
+  assert.equal(applied.form.templateHasGoals, true);
+
+  const reset = reduce([{ type: "taskCreated" }], applied);
+  assert.deepEqual(reset.form.goals, []);
+  assert.equal(reset.form.templateHasGoals, false);
+});
+
+test("a template without stored goals clears templateHasGoals", () => {
+  const applied = reduce([
+    {
+      type: "templateApplied",
+      template: { description: "d", goal: "g", categoryID: undefined, interceptRules: [], goals: [] },
+    },
+  ]);
+  assert.deepEqual(applied.form.goals, []);
+  assert.equal(applied.form.templateHasGoals, false);
+});
+
 test("android_apk coverage profile can be selected and resets on taskCreated", () => {
   const selected = reduce([
     { type: "formFieldChanged", patch: { taskMode: "coverage", coverageProfile: "android_apk" } },

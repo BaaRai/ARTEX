@@ -2277,25 +2277,27 @@ func truncateReply(s string) string {
 }
 
 type createTaskReq struct {
-	Name                 string   `json:"name,omitempty"` // optional task name; omitted/empty = unnamed
-	CategoryID           *int64   `json:"category_id,omitempty"`
-	Description          string   `json:"description"`
-	Goal                 string   `json:"goal"`
-	LLMProfileID         *int64   `json:"llm_profile_id,omitempty"`  // the LLM profile to run this task on; omitted/null = use the active profile
-	LLMProfileIDs        []int64  `json:"llm_profile_ids,omitempty"` // ordered task-level profile chain; the first entry takes effect initially
-	SourceTaskIDs        []string `json:"source_task_ids,omitempty"` // direct, read-only inherited source tasks
-	CompanyIDs           []int64  `json:"company_ids,omitempty"`     // links the company scope and snapshots its current assets; does not copy assets or force intent generation
-	TimeoutSeconds       int      `json:"timeout_seconds"`
-	LLMRotate            *bool    `json:"llm_rotate"`                  // distribute worker intents across the ordered profiles
-	PlanHeartbeatSeconds int      `json:"plan_heartbeat_seconds"`      // planner heartbeat interval (seconds); 0/omitted = default 600 (10min); floor = default = 600, lower values are raised to 600
-	PlanQuietMode        *bool    `json:"plan_quiet_mode,omitempty"`   // planner quiet-mode switch (#86); omitted = default on; false = edge rounds always plan
-	TargetGate           *bool    `json:"target_gate,omitempty"`       // approval gate for asset targets; omitted/null defaults ON for scoped tasks (company_ids or intercept_rules) and OFF otherwise; pass false to explicitly opt out
-	Turbo                *bool    `json:"turbo,omitempty"`             // Turbo mode: approval requests of the task are accepted automatically and recorded as decided by turbo; omitted/null/true = on, false = off. It does not change target_gate, block rules or sandbox egress.
-	SeedFirstIntent      *bool    `json:"seed_first_intent,omitempty"` // issue one seed intent at creation (content = description + goal) so a worker can start right away without waiting for the first planner round; omitted/null = default off, the standard plan-then-execute flow. Pass true explicitly to enable (for CTF tasks often solved in one work, this skips the pre-start planner round).
-	CoverageEnabled      *bool    `json:"coverage_enabled,omitempty"`  // asset coverage feature; omitted/null = default on (true). false = disables coverage calculation/display/auto-accumulated scope + hides add_task_scope/list_untested_assets. company links are unaffected.
-	TaskMode             string   `json:"task_mode,omitempty"`         // "goal" (default) or "coverage" (Active-SLAM frontier mode)
-	CoverageProfile      string   `json:"coverage_profile,omitempty"`  // built-in profile: web_api, auth_access, recon_surface
-	CoverageRiskClasses  []string `json:"coverage_risk_classes,omitempty"`
+	Name                 string             `json:"name,omitempty"` // optional task name; omitted/empty = unnamed
+	CategoryID           *int64             `json:"category_id,omitempty"`
+	Description          string             `json:"description"`
+	Goal                 string             `json:"goal"`
+	TemplateID           *int64             `json:"template_id,omitempty"`     // optional Task Template whose stored goals seed this task
+	Goals                *[]db.TemplateGoal `json:"goals,omitempty"`           // operator-edited template goals; omitted = use the template's stored list
+	LLMProfileID         *int64             `json:"llm_profile_id,omitempty"`  // the LLM profile to run this task on; omitted/null = use the active profile
+	LLMProfileIDs        []int64            `json:"llm_profile_ids,omitempty"` // ordered task-level profile chain; the first entry takes effect initially
+	SourceTaskIDs        []string           `json:"source_task_ids,omitempty"` // direct, read-only inherited source tasks
+	CompanyIDs           []int64            `json:"company_ids,omitempty"`     // links the company scope and snapshots its current assets; does not copy assets or force intent generation
+	TimeoutSeconds       int                `json:"timeout_seconds"`
+	LLMRotate            *bool              `json:"llm_rotate"`                  // distribute worker intents across the ordered profiles
+	PlanHeartbeatSeconds int                `json:"plan_heartbeat_seconds"`      // planner heartbeat interval (seconds); 0/omitted = default 600 (10min); floor = default = 600, lower values are raised to 600
+	PlanQuietMode        *bool              `json:"plan_quiet_mode,omitempty"`   // planner quiet-mode switch (#86); omitted = default on; false = edge rounds always plan
+	TargetGate           *bool              `json:"target_gate,omitempty"`       // approval gate for asset targets; omitted/null defaults ON for scoped tasks (company_ids or intercept_rules) and OFF otherwise; pass false to explicitly opt out
+	Turbo                *bool              `json:"turbo,omitempty"`             // Turbo mode: approval requests of the task are accepted automatically and recorded as decided by turbo; omitted/null/true = on, false = off. It does not change target_gate, block rules or sandbox egress.
+	SeedFirstIntent      *bool              `json:"seed_first_intent,omitempty"` // issue one seed intent at creation (content = description + goal) so a worker can start right away without waiting for the first planner round; omitted/null = default off, the standard plan-then-execute flow. Pass true explicitly to enable (for CTF tasks often solved in one work, this skips the pre-start planner round).
+	CoverageEnabled      *bool              `json:"coverage_enabled,omitempty"`  // asset coverage feature; omitted/null = default on (true). false = disables coverage calculation/display/auto-accumulated scope + hides add_task_scope/list_untested_assets. company links are unaffected.
+	TaskMode             string             `json:"task_mode,omitempty"`         // "goal" (default) or "coverage" (Active-SLAM frontier mode)
+	CoverageProfile      string             `json:"coverage_profile,omitempty"`  // built-in profile: web_api, auth_access, recon_surface
+	CoverageRiskClasses  []string           `json:"coverage_risk_classes,omitempty"`
 	// InterceptRules: task-level asset interception/allow rules (entered at creation, stored in task_intercept_rules, never the global table).
 	InterceptRules []taskInterceptRuleReq `json:"intercept_rules,omitempty"`
 	// Credentials: test accounts declared at creation (#3). An empty password means
@@ -2363,6 +2365,18 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid task-level intercept rules: "+err.Error())
 		return
 	}
+	seedGoals, err := s.taskTemplateSeedGoals(req.TemplateID, req.Goals)
+	if err != nil {
+		switch {
+		case errors.Is(err, db.ErrTaskTemplateNotFound):
+			writeErr(w, http.StatusNotFound, "task template not found")
+		case errors.Is(err, db.ErrTaskTemplateInvalid):
+			writeErr(w, 400, err.Error())
+		default:
+			writeErr(w, 500, err.Error())
+		}
+		return
+	}
 	if err := s.checkSandboxReady(r.Context()); err != nil {
 		writeErr(w, http.StatusServiceUnavailable, err.Error())
 		return
@@ -2401,6 +2415,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		TaskMode:            req.TaskMode,
 		CoverageProfile:     req.CoverageProfile,
 		CoverageRiskClasses: req.CoverageRiskClasses,
+		SeedGoals:           seedGoals,
 		InterceptRules:      interceptRules,
 		Credentials:         credentials,
 		LLMRotate:           req.LLMRotate,
@@ -2424,7 +2439,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	log.Printf("[task] created task #%s description=%q goal=%q", t.ID, req.Description, req.Goal)
+	log.Printf("[task] created task #%s description=%q goal=%q template_goals=%d", t.ID, req.Description, req.Goal, len(seedGoals))
 	// The description is final now: promotion already ran before the task was
 	// published, so the launch text and the task row carry the same paths.
 	req.Description = t.Description
@@ -2435,6 +2450,39 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	// launchTask is async internally and never blocks the UI — goal decomposition visibly proceeds in the background.
 	s.launchTask(t, req.Description+" "+req.Goal, req.SeedFirstIntent != nil && *req.SeedFirstIntent)
 	writeJSON(w, 201, taskDTO(t, s.resolvedTaskStatus(t)))
+}
+
+// taskTemplateSeedGoals resolves the ordered goal list a new task should seed
+// directly. A nil template id keeps the existing LLM decomposition path. When a
+// template is selected, an explicit goals list (even an empty one) is the
+// operator's edited copy; otherwise the template's stored list is used.
+func (s *Server) taskTemplateSeedGoals(templateID *int64, edited *[]db.TemplateGoal) ([]db.TemplateGoal, error) {
+	if templateID == nil {
+		if edited != nil {
+			return nil, fmt.Errorf("%w: goals require template_id", db.ErrTaskTemplateInvalid)
+		}
+		return nil, nil
+	}
+	if *templateID <= 0 {
+		return nil, fmt.Errorf("%w: invalid task template id", db.ErrTaskTemplateInvalid)
+	}
+	template, err := s.m.PG().GetTaskTemplate(*templateID)
+	if err != nil {
+		return nil, err
+	}
+	if template == nil {
+		return nil, db.ErrTaskTemplateNotFound
+	}
+	if edited != nil {
+		if len(*edited) == 0 {
+			return nil, fmt.Errorf("%w: goals cannot be empty when template_id is set", db.ErrTaskTemplateInvalid)
+		}
+		return db.NormalizeTemplateGoals(*edited)
+	}
+	if len(template.Goals) == 0 {
+		return nil, nil
+	}
+	return append([]db.TemplateGoal(nil), template.Goals...), nil
 }
 
 func (s *Server) validateTaskProfileIDs(ids []int64) error {

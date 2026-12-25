@@ -3074,5 +3074,20 @@
   "Reapply": "重新套用",
   "{label} is no longer the active entry, so nothing was changed. Activate it if you want to switch to it.": "{label} 已不再是生效中的條目，因此未做任何更改。如需切換到它，請將它設為生效。",
   "That is the placeholder for a hidden saved value, not a proxy address.": "這是隱藏的已儲存值的預留位置，不是代理位址。",
-  "A proxy is saved (hidden). Type a new address to replace it, or Clear for a direct connection.": "已儲存一個代理（已隱藏）。輸入新位址可取代它，或點選清除改為直連。"
+  "A proxy is saved (hidden). Type a new address to replace it, or Clear for a direct connection.": "已儲存一個代理（已隱藏）。輸入新位址可取代它，或點選清除改為直連。",
+  "Ordered goals": "有序目標",
+  "Add goal": "新增目標",
+  "No stored goals; the LLM goal decomposer runs when this template is used.": "沒有已儲存的目標；使用此範本時將執行 LLM 目標分解器。",
+  "Goal text": "目標文字",
+  "A final, verifiable goal": "一個最終、可驗證的目標",
+  "Vuln class (optional)": "漏洞類別（選填）",
+  "Move goal up": "上移目標",
+  "Move goal down": "下移目標",
+  "Remove goal": "刪除目標",
+  "These goals are seeded directly into new tasks in this order; no LLM goal decomposition runs. Leave empty to use the decomposer.": "這些目標會依此順序直接注入新任務；不會執行 LLM 目標分解。留空則使用分解器。",
+  "Templates store the description, goal, ordered goals, category, and task-level intercept/allow rules; edits do not affect already-created tasks.": "範本儲存描述、目標、有序目標、類別和工作層級攔截/允許規則；編輯不會影響已建立的任務。",
+  "Selecting copies the template's description, goal, ordered goals, category, and task-level rules; no link to the template is kept.": "選取範本會複製其描述、目標、有序目標、類別和工作層級規則；不會保留與範本的連結。",
+  "Add at least one template goal or clear the template selection": "至少新增一個範本目標，或清除範本選取",
+  "Every template goal needs text": "每個範本目標都需要文字",
+  "These goals are seeded directly into new tasks in this order; no LLM goal decomposition runs.": "這些目標會依此順序直接注入新任務；不會執行 LLM 目標分解。"
 }

@@ -86,6 +86,116 @@ func TestTaskTemplateHTTPCRUD(t *testing.T) {
 	}
 }
 
+func TestTaskTemplateHTTPGoals(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	defer m.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	s := New(ctx, m, t.TempDir(), t.TempDir(), t.TempDir())
+	defer stopTestServer(t, s, cancel)
+	h := s.Handler()
+	token, err := signJWT(s.jwtKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	do := func(method, path string, body any) (int, map[string]any) {
+		var data []byte
+		if body != nil {
+			data, _ = json.Marshal(body)
+		}
+		req := httptest.NewRequest(method, path, bytes.NewReader(data))
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		var out map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return rec.Code, out
+	}
+
+	goals := []map[string]any{
+		{"text": "  Enumerate login endpoints  ", "vulnclass": "auth"},
+		{"text": "Test access control"},
+	}
+	name := fmt.Sprintf("http-goals-template-%d", time.Now().UnixNano())
+	code, created := do(http.MethodPost, "/api/task-templates", map[string]any{
+		"name": name, "description": "description", "goal": "goal", "goals": goals,
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("create status=%d body=%v", code, created)
+	}
+	id := int64(created["id"].(float64))
+	t.Cleanup(func() { _, _ = m.pg.DeleteTaskTemplate(id) })
+	gotGoals, ok := created["goals"].([]any)
+	if !ok || len(gotGoals) != 2 {
+		t.Fatalf("created goals = %#v, want 2 entries", created["goals"])
+	}
+	first := gotGoals[0].(map[string]any)
+	if first["text"] != "Enumerate login endpoints" || first["vulnclass"] != "auth" {
+		t.Fatalf("created first goal = %#v", first)
+	}
+
+	code, withoutGoals := do(http.MethodPost, "/api/task-templates", map[string]any{
+		"name": name + "-empty", "description": "d", "goal": "g",
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("create without goals status=%d body=%v", code, withoutGoals)
+	}
+	emptyID := int64(withoutGoals["id"].(float64))
+	t.Cleanup(func() { _, _ = m.pg.DeleteTaskTemplate(emptyID) })
+	emptyGoals, ok := withoutGoals["goals"].([]any)
+	if !ok || len(emptyGoals) != 0 {
+		t.Fatalf("default goals = %#v, want []", withoutGoals["goals"])
+	}
+
+	code, replaced := do(http.MethodPatch, fmt.Sprintf("/api/task-templates/%d", id), map[string]any{
+		"goals": []map[string]any{{"text": "Check IDOR", "vulnclass": "idor"}},
+	})
+	if code != http.StatusOK {
+		t.Fatalf("replace goals status=%d body=%v", code, replaced)
+	}
+	gotGoals, _ = replaced["goals"].([]any)
+	if len(gotGoals) != 1 || gotGoals[0].(map[string]any)["text"] != "Check IDOR" {
+		t.Fatalf("replaced goals = %#v", replaced["goals"])
+	}
+
+	code, omitted := do(http.MethodPatch, fmt.Sprintf("/api/task-templates/%d", id), map[string]any{"description": "patched"})
+	if code != http.StatusOK {
+		t.Fatalf("patch description status=%d body=%v", code, omitted)
+	}
+	gotGoals, _ = omitted["goals"].([]any)
+	if len(gotGoals) != 1 || gotGoals[0].(map[string]any)["text"] != "Check IDOR" {
+		t.Fatalf("omitted goals patch changed goals: %#v", omitted["goals"])
+	}
+
+	code, cleared := do(http.MethodPatch, fmt.Sprintf("/api/task-templates/%d", id), map[string]any{"goals": []any{}})
+	if code != http.StatusOK {
+		t.Fatalf("clear goals status=%d body=%v", code, cleared)
+	}
+	gotGoals, ok = cleared["goals"].([]any)
+	if !ok || len(gotGoals) != 0 {
+		t.Fatalf("cleared goals = %#v, want []", cleared["goals"])
+	}
+
+	code, _ = do(http.MethodPatch, fmt.Sprintf("/api/task-templates/%d", id), map[string]any{
+		"goals": []map[string]any{{"text": "   "}},
+	})
+	if code != http.StatusBadRequest {
+		t.Fatalf("invalid goal status=%d, want 400", code)
+	}
+	tooMany := make([]map[string]any, db.MaxTaskTemplateGoals+1)
+	for i := range tooMany {
+		tooMany[i] = map[string]any{"text": fmt.Sprintf("goal %d", i)}
+	}
+	code, _ = do(http.MethodPost, "/api/task-templates", map[string]any{
+		"name": name + "-many", "description": "d", "goal": "g", "goals": tooMany,
+	})
+	if code != http.StatusBadRequest {
+		t.Fatalf("too many goals status=%d, want 400", code)
+	}
+}
+
 func TestConversationPatchReturnsPinState(t *testing.T) {
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
