@@ -2454,17 +2454,29 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	// The description is final now: promotion already ran before the task was
 	// published, so the launch text and the task row carry the same paths.
 	req.Description = t.Description
+	// The program's in-scope rows are operator-approved scope, so they land
+	// before launchTask: a worker that starts first would test inside the
+	// program's excluded hosts. They also land before the goal seeding below,
+	// which skips a task that already has approved manual scope: seeding the
+	// goal's host would otherwise approve a host the program did not list, and
+	// both grants would remain.
+	if programScope != nil {
+		if taskID, err := strconv.ParseInt(t.ID, 10, 64); err == nil {
+			if err := s.persistTaskProgramScope(programScope); err != nil {
+				s.abortTaskAfterProgramScope(t.ID, err)
+				writeErr(w, 400, "program scope not saved: "+err.Error())
+				return
+			}
+			if err := s.applyTaskProgramScope(taskID, programScope); err != nil {
+				s.abortTaskAfterProgramScope(t.ID, err)
+				writeErr(w, 500, "program scope not applied: "+err.Error())
+				return
+			}
+		}
+	}
 	// Seed exact-host operator scope from the operator-typed Goal before launchTask
 	// starts workers, when no company or manual scope was supplied.
 	s.seedInitialOperatorScope(t, req.Goal, len(req.CompanyIDs) > 0)
-	// The program's in-scope rows are operator-approved scope, so they land
-	// before launchTask: a worker that starts first would test inside the
-	// program's excluded hosts.
-	if programScope != nil {
-		if taskID, err := strconv.ParseInt(t.ID, 10, 64); err == nil {
-			s.applyTaskProgramScope(taskID, programScope)
-		}
-	}
 	// Shared post-create flow (seed + seed intent + background goal decomposition + engine.Run), reusing the same launchTask as spawn_task.
 	// launchTask is async internally and never blocks the UI — goal decomposition visibly proceeds in the background.
 	s.launchTask(t, req.Description+" "+req.Goal, req.SeedFirstIntent != nil && *req.SeedFirstIntent)

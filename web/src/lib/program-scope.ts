@@ -82,6 +82,97 @@ export const PROGRAM_SCOPE_PATHS = {
 
 export const MAX_PROGRAM_SCOPE_LINES = 500;
 export const MAX_PROGRAM_SCOPE_LINE_LENGTH = 1024;
+// The server caps each pasted box (db/program_scope.go: MaxProgramScopeTextBytes).
+export const MAX_PROGRAM_SCOPE_TEXT_BYTES = 64 << 10;
+
+// The server measures a line and a box in bytes, so the preview does too: a line
+// of 1,024 two-byte characters is 2,048 bytes to the server, not 1,024.
+function scopeBytes(value: string): number {
+  return new TextEncoder().encode(value).length;
+}
+
+// The server compares a host with the public suffix list (RootDomain). The demo
+// preview has no list to read, so it knows the common two-label suffixes and
+// treats everything else by label count. A real install always takes the
+// server's answer; this only keeps the demo table from contradicting it on the
+// usual cases.
+const TWO_LABEL_PUBLIC_SUFFIXES = new Set([
+  "co.uk",
+  "org.uk",
+  "ac.uk",
+  "gov.uk",
+  "me.uk",
+  "ltd.uk",
+  "plc.uk",
+  "net.uk",
+  "com.au",
+  "net.au",
+  "org.au",
+  "edu.au",
+  "gov.au",
+  "id.au",
+  "co.nz",
+  "net.nz",
+  "org.nz",
+  "govt.nz",
+  "co.jp",
+  "or.jp",
+  "ne.jp",
+  "ac.jp",
+  "go.jp",
+  "co.in",
+  "net.in",
+  "org.in",
+  "firm.in",
+  "gen.in",
+  "ind.in",
+  "com.br",
+  "net.br",
+  "org.br",
+  "gov.br",
+  "com.mx",
+  "com.ar",
+  "com.co",
+  "com.pe",
+  "com.ve",
+  "com.ec",
+  "com.uy",
+  "co.za",
+  "org.za",
+  "net.za",
+  "gov.za",
+  "com.sg",
+  "com.my",
+  "com.ph",
+  "com.vn",
+  "com.hk",
+  "com.tw",
+  "com.cn",
+  "co.kr",
+  "or.kr",
+  "co.il",
+  "org.il",
+  "com.tr",
+  "com.pl",
+  "com.ua",
+  "co.id",
+  "or.id",
+  "com.pk",
+  "com.eg",
+  "com.sa",
+  "com.ng",
+  "com.gh",
+]);
+
+function registrableDomain(host: string): string {
+  const labels = host.split(".");
+  if (labels.length <= 2) return host;
+  const lastTwo = labels.slice(-2).join(".");
+  if (TWO_LABEL_PUBLIC_SUFFIXES.has(lastTwo)) {
+    return labels.slice(-3).join(".");
+  }
+  return lastTwo;
+}
 
 const HEADING_IN = new Set(["in scope", "inscope", "in scope assets", "scope"]);
 const HEADING_OUT = new Set(["out of scope", "outofscope", "out scope", "outscope", "out of scope assets"]);
@@ -269,18 +360,53 @@ export function previewProgramScope(value: { text: string; in_scope: string; out
   const warnings: ProgramScopeWarning[] = [];
   const seen = new Map<string, number>();
 
+  if (oneBox && !split.found) {
+    // The server refuses a box with no heading rather than guessing which side a
+    // line belongs to; the preview has to say the same instead of showing an
+    // empty scope that looks valid.
+    return {
+      ...EMPTY_PROGRAM_SCOPE_PREVIEW,
+      issues: [
+        {
+          line: 0,
+          error:
+            'no "In scope" or "Out of scope" heading found: add the headings, or paste the two lists into separate boxes',
+        },
+      ],
+    };
+  }
+
+  let collectedLines = 0;
   const collect = (text: string, direction: ProgramScopeDirection) => {
+    if (scopeBytes(text) > MAX_PROGRAM_SCOPE_TEXT_BYTES) {
+      issues.push({
+        section: direction,
+        line: 0,
+        error: `the ${direction} list is larger than ${MAX_PROGRAM_SCOPE_TEXT_BYTES} bytes`,
+      });
+      return;
+    }
     text.split("\n").forEach((raw, index) => {
       const line = index + 1;
       const cleaned = cleanProgramScopeLine(raw);
       if (cleaned === "") return;
       if (programScopeHeading(raw)) return;
-      if (cleaned.length > MAX_PROGRAM_SCOPE_LINE_LENGTH) {
+      if (scopeBytes(cleaned) > MAX_PROGRAM_SCOPE_LINE_LENGTH) {
         issues.push({
           section: direction,
           line,
           raw: cleaned.slice(0, 64),
           error: `line is longer than ${MAX_PROGRAM_SCOPE_LINE_LENGTH} bytes`,
+        });
+        return;
+      }
+      collectedLines += 1;
+      if (collectedLines > MAX_PROGRAM_SCOPE_LINES) {
+        issues.push({
+          section: direction,
+          line,
+          raw: cleaned,
+          error: `more than ${MAX_PROGRAM_SCOPE_LINES} lines in one import`,
         });
         return;
       }
@@ -302,6 +428,7 @@ export function previewProgramScope(value: { text: string; in_scope: string; out
 
   collect(split.inScope, "in");
   collect(split.outScope, "out");
+  warnings.push(...programScopeConflicts(entries));
   return {
     entries,
     issues,
@@ -311,14 +438,70 @@ export function previewProgramScope(value: { text: string; in_scope: string; out
   };
 }
 
+// programScopeConflicts mirrors db/program_scope.go: the same target in both
+// lists, and a block rule that excludes a host the other list puts in scope. The
+// server reports these as warnings; the demo used to show none.
+function programScopeConflicts(entries: ProgramScopeEntry[]): ProgramScopeWarning[] {
+  const warnings: ProgramScopeWarning[] = [];
+  const inScope = entries.filter((entry) => entry.direction === "in");
+  const outScope = entries.filter((entry) => entry.direction === "out");
+  const isDomain = (kind: string) => kind === "root_domain" || kind === "subdomain";
+  const isAddress = (kind: string) => kind === "ip" || kind === "cidr";
+  for (const out of outScope) {
+    for (const inside of inScope) {
+      if (isDomain(out.kind) && isDomain(inside.kind)) {
+        const covered =
+          inside.value === out.value || (out.kind === "domain_suffix" && inside.value.endsWith(`.${out.value}`));
+        if (covered) {
+          warnings.push({
+            section: "out",
+            line: out.line,
+            raw: out.raw,
+            message: `line ${inside.line} puts ${inside.value} in scope and line ${out.line} blocks it`,
+          });
+        }
+        continue;
+      }
+      if (!isAddress(out.kind) || !isAddress(inside.kind)) continue;
+      const blocked = out.value.replace(/\/(32|128)$/, "");
+      const candidate = inside.value.replace(/\/(32|128)$/, "");
+      if (blocked === candidate || candidate.startsWith(`${blocked}.`)) {
+        warnings.push({
+          section: "out",
+          line: out.line,
+          raw: out.raw,
+          message: `line ${inside.line} puts ${inside.value} in scope and line ${out.line} blocks it`,
+        });
+      }
+    }
+  }
+  for (const inside of inScope) {
+    if (inside.kind !== "subdomain") continue;
+    const root = inScope.find(
+      (other) => other.kind === "root_domain" && other.line !== inside.line && inside.value.endsWith(`.${other.value}`),
+    );
+    if (root) {
+      warnings.push({
+        section: "in",
+        line: inside.line,
+        raw: inside.raw,
+        message: `already inside the root domain on line ${root.line}`,
+      });
+    }
+  }
+  return warnings;
+}
+
 type MappedLine = { kind: string; value: string; note?: string } | { error: string };
 
 function hostOf(value: string): { host: string; wildcard: boolean; path: string } | null {
   let rest = value.trim();
-  const wildcard = rest.startsWith("*.");
-  if (wildcard) rest = rest.slice(2);
+  // The scheme comes off first: "https://*.example.com/path" is a wildcard, and
+  // reading "*." before the scheme left the asterisk in the hostname.
   const scheme = /^https?:\/\//i.exec(rest);
   if (scheme) rest = rest.slice(scheme[0].length);
+  const wildcard = rest.startsWith("*.");
+  if (wildcard) rest = rest.slice(2);
   const cut = rest.search(/[/?#]/);
   const host = (cut < 0 ? rest : rest.slice(0, cut)).split(":")[0].toLowerCase();
   const path = cut < 0 ? "" : rest.slice(cut);
@@ -326,21 +509,75 @@ function hostOf(value: string): { host: string; wildcard: boolean; path: string 
   return { host, wildcard, path };
 }
 
+// ipVersion reports 4 or 6 for a bare address and null otherwise. The regular
+// expressions this replaced accepted 999.999.999.999 and rejected every IPv6
+// address, so the demo disagreed with the server on both.
+function ipVersion(value: string): 4 | 6 | null {
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(value)) {
+    const octets = value.split(".").map(Number);
+    return octets.every((octet) => octet >= 0 && octet <= 255) ? 4 : null;
+  }
+  if (!value.includes(":")) return null;
+  try {
+    // The URL parser validates a bracketed IPv6 literal for us.
+    const url = new URL(`http://[${value}]/`);
+    return url.hostname.includes(":") ? 6 : null;
+  } catch {
+    return null;
+  }
+}
+
+// parseScopeNetwork mirrors db/company_scope.go: the address has to be a real one
+// and the prefix may not be broader than the server allows (/16 for IPv4, /32 for
+// IPv6).
+function parseScopeNetwork(value: string): { error: string } | { kind: "ip" | "cidr"; value: string } | null {
+  const slash = value.lastIndexOf("/");
+  if (slash > 0 && /^\d+$/.test(value.slice(slash + 1))) {
+    const address = value.slice(0, slash);
+    const prefix = Number(value.slice(slash + 1));
+    const version = ipVersion(address);
+    if (version === null) return null;
+    if (version === 4 && (prefix < 16 || prefix > 32)) {
+      return { error: `network too broad (IPv4 requires >= /16): ${value}` };
+    }
+    if (version === 6 && (prefix < 32 || prefix > 128)) {
+      return { error: `network too broad (IPv6 requires >= /32): ${value}` };
+    }
+    return { kind: "cidr", value };
+  }
+  const version = ipVersion(value);
+  if (version === 4) return { kind: "ip", value: `${value}/32` };
+  if (version === 6) return { kind: "ip", value: `${value}/128` };
+  return null;
+}
+
 function mapInScopeLine(line: string): MappedLine {
-  const cidr = /^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/.test(line);
-  if (cidr) return { kind: "cidr", value: line };
-  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(line)) return { kind: "ip", value: `${line}/32` };
+  const network = parseScopeNetwork(line);
+  if (network) {
+    if ("error" in network) return network;
+    return { kind: network.kind, value: network.value };
+  }
   const host = hostOf(line);
   if (!host) return { error: `not recognizable as a valid domain/IP/CIDR: ${line}` };
-  if (host.wildcard) return { kind: "root_domain", value: host.host, note: "the domain and its subdomains" };
-  const labels = host.host.split(".");
-  if (labels.length === 2) return { kind: "root_domain", value: host.host };
+  if (host.wildcard) {
+    const root = registrableDomain(host.host);
+    if (root !== host.host) {
+      return { error: `a wildcard is only supported on a registrable domain such as *.example.com: ${line}` };
+    }
+    return { kind: "root_domain", value: root, note: "the domain and its subdomains" };
+  }
+  if (host.host === registrableDomain(host.host)) return { kind: "root_domain", value: host.host };
   return { kind: "subdomain", value: host.host };
 }
 
 function mapOutOfScopeLine(line: string): MappedLine {
-  if (/^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/.test(line)) return { kind: "cidr", value: line };
-  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(line)) return { kind: "exact_ip", value: line };
+  const network = parseScopeNetwork(line);
+  if (network) {
+    if ("error" in network) return network;
+    return network.kind === "cidr"
+      ? { kind: "cidr", value: network.value }
+      : { kind: "exact_ip", value: network.value.replace(/\/(32|128)$/, "") };
+  }
   if (!/^https?:\/\//i.test(line) && line.includes("/")) {
     return { error: `a URL out of scope needs its scheme, e.g. https://${line.replace(/^\/+/, "")}` };
   }
@@ -348,8 +585,9 @@ function mapOutOfScopeLine(line: string): MappedLine {
   if (!host) return { error: `not a domain, IP, CIDR or URL: ${line}` };
   if (host.path !== "" && host.path !== "/")
     return { kind: "exact_url", value: line, note: "this URL only, not the host" };
-  const labels = host.host.split(".");
-  if (host.wildcard || labels.length === 2) {
+  // A wildcard blocks the host the program wrote and everything below it, not the
+  // registrable domain above it (db/program_scope.go).
+  if (host.wildcard || host.host === registrableDomain(host.host)) {
     return { kind: "domain_suffix", value: host.host, note: "the domain and its subdomains" };
   }
   return { kind: "exact_domain", value: host.host, note: "this host only" };

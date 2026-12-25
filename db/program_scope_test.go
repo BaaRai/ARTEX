@@ -222,3 +222,59 @@ func TestProgramScopeMessagesNameTheSection(t *testing.T) {
 		t.Errorf("out-of-scope warning = %q, want %q", got, want)
 	}
 }
+
+// A line pasted above the first heading belongs to no list. It used to be
+// dropped without a word, so a program page that puts an entry before its
+// heading lost that entry and the task was scoped by less than the operator
+// saw.
+func TestParseProgramScopeTextReportsLinesAboveTheFirstHeading(t *testing.T) {
+	parsed, err := ParseProgramScopeText("example.com\nOut of scope\nadmin.example.com")
+	if err != nil {
+		t.Fatalf("ParseProgramScopeText: %v", err)
+	}
+	if len(parsed.Issues) != 1 {
+		t.Fatalf("want one issue for the line above the heading, got %d: %+v", len(parsed.Issues), parsed.Issues)
+	}
+	issue := parsed.Issues[0]
+	if issue.Line != 1 || issue.Raw != "example.com" {
+		t.Fatalf("issue should name line 1 (example.com), got %+v", issue)
+	}
+	if !strings.Contains(issue.Error, "heading") {
+		t.Fatalf("issue should say the line came before a heading, got %q", issue.Error)
+	}
+	if got := len(parsed.InScope()); got != 0 {
+		t.Fatalf("the unassigned line must not become an in-scope entry, got %d", got)
+	}
+}
+
+// A bare origin that is an address blocks that address, exactly as the bare
+// address does. It used to be refused with a hint to use exact_ip.
+func TestParseProgramScopeOutOfScopeURLAcceptsAnAddressOrigin(t *testing.T) {
+	parsed := ParseProgramScope("", "https://203.0.113.10/")
+	if len(parsed.Issues) != 0 {
+		t.Fatalf("an address origin must parse, got issues %+v", parsed.Issues)
+	}
+	out := parsed.OutOfScope()
+	if len(out) != 1 || out[0].Kind != "exact_ip" || out[0].Value != "203.0.113.10" {
+		t.Fatalf("want exact_ip 203.0.113.10, got %+v", out)
+	}
+}
+
+// A wildcard out of scope blocks the host the program wrote, not the whole
+// registrable domain above it: *.api.example.com must not block www.example.com.
+func TestParseProgramScopeOutOfScopeWildcardKeepsItsOwnHost(t *testing.T) {
+	parsed := ParseProgramScope("", "*.api.example.com")
+	if len(parsed.Issues) != 0 {
+		t.Fatalf("a wildcard on a host must parse, got issues %+v", parsed.Issues)
+	}
+	out := parsed.OutOfScope()
+	if len(out) != 1 || out[0].Kind != "domain_suffix" || out[0].Value != "api.example.com" {
+		t.Fatalf("want domain_suffix api.example.com, got %+v", out)
+	}
+	// The block-rule matcher compares on a label boundary (db/asset_intercept_match.go).
+	want := DomainSuffixPattern(out[0].Value)
+	host := CanonicalInterceptDomain("www.example.com")
+	if host == want || strings.HasSuffix(host, "."+want) {
+		t.Fatalf("www.example.com must not be blocked by *.api.example.com (pattern %q)", want)
+	}
+}

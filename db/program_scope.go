@@ -142,12 +142,30 @@ func (p ParsedProgramScope) Empty() bool {
 // the caller reports instead of guessing which side a line belongs to: reading
 // an excluded host as in scope is the mistake this feature exists to prevent.
 func SplitProgramScopeText(text string) (inScope, outScope string, found bool) {
+	inScope, outScope, _, found = splitProgramScopeText(text)
+	return inScope, outScope, found
+}
+
+// splitProgramScopeText also returns the lines that sit above the first heading,
+// as issues. Such a line belongs to neither list, and dropping it silently would
+// scope a task by less than the operator pasted.
+func splitProgramScopeText(text string) (inScope, outScope string, unassigned []ProgramScopeIssue, found bool) {
 	var in, out []string
 	current := ""
-	for _, line := range strings.Split(text, "\n") {
+	for i, line := range strings.Split(text, "\n") {
 		if direction, ok := programScopeHeading(line); ok {
 			current = direction
 			found = true
+			continue
+		}
+		if current == "" {
+			if cleaned := CleanProgramScopeLine(line); cleaned != "" {
+				unassigned = append(unassigned, ProgramScopeIssue{
+					Line:  i + 1,
+					Raw:   cleaned,
+					Error: "line is above the first heading, so it belongs to neither list: move it under \"In scope\" or \"Out of scope\"",
+				})
+			}
 			continue
 		}
 		switch current {
@@ -157,16 +175,20 @@ func SplitProgramScopeText(text string) (inScope, outScope string, found bool) {
 			out = append(out, line)
 		}
 	}
-	return strings.Join(in, "\n"), strings.Join(out, "\n"), found
+	return strings.Join(in, "\n"), strings.Join(out, "\n"), unassigned, found
 }
 
 // ParseProgramScopeText parses one pasted box that carries its own headings.
 func ParseProgramScopeText(text string) (ParsedProgramScope, error) {
-	inScope, outScope, found := SplitProgramScopeText(text)
+	inScope, outScope, unassigned, found := splitProgramScopeText(text)
 	if !found {
 		return ParsedProgramScope{}, fmt.Errorf("no \"In scope\" or \"Out of scope\" heading found: add the headings, or paste the two lists into separate boxes")
 	}
-	return ParseProgramScope(inScope, outScope), nil
+	parsed := ParseProgramScope(inScope, outScope)
+	if len(unassigned) > 0 {
+		parsed.Issues = append(unassigned, parsed.Issues...)
+	}
+	return parsed, nil
 }
 
 // ParseProgramScope parses the two lists. Line numbers are 1-based within the
@@ -481,15 +503,28 @@ func parseProgramOutOfScopeLine(raw string) (ProgramScopeEntry, error) {
 			entry.Note = "this URL only, not the host"
 			return entry, nil
 		}
-		// A bare origin blocks the host, which is what a program means by it.
+		// A bare origin blocks the host, which is what a program means by it. An
+		// address origin is the same address as the bare form, so it becomes the
+		// same exact_ip rule instead of failing as a domain.
 		raw = host
+		if addr, err := netip.ParseAddr(host); err == nil {
+			entry.Kind, entry.Value = "exact_ip", addr.Unmap().String()
+			return entry, nil
+		}
 	}
 	host, wildcard, err := scopeHostname(raw)
 	if err != nil {
 		return ProgramScopeEntry{}, fmt.Errorf("not a domain, IP, CIDR or URL: %s", raw)
 	}
+	// A wildcard blocks the host the program wrote and everything below it. Using
+	// the registrable domain would block *.api.example.com as example.com, which
+	// takes in hosts the program did not exclude.
+	suffix := host
 	if root, isApex := RootDomain(host); wildcard || isApex || root == host {
-		pattern, err := ValidDomainSuffixPattern(root)
+		if !wildcard {
+			suffix = root
+		}
+		pattern, err := ValidDomainSuffixPattern(suffix)
 		if err != nil {
 			return ProgramScopeEntry{}, err
 		}

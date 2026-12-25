@@ -47,6 +47,40 @@ const mockInterceptPending = structuredClone(D.interceptPending);
 const mockInterceptDetails = structuredClone(D.interceptDetails);
 const mockTasks = structuredClone(D.tasks);
 
+// Saved program scopes in demo mode. The editor offers "save this program", so
+// the demo has to remember one or the picker stays empty for ever.
+type MockProgramScope = {
+  id: number;
+  company_id: number;
+  name: string;
+  source_url: string;
+  in_scope: string;
+  out_scope: string;
+};
+const mockProgramScopes: MockProgramScope[] = [];
+let mockNextProgramScopeID = 1;
+
+function saveMockProgramScope(body: unknown): MockProgramScope | null {
+  const record = (body ?? {}) as Record<string, unknown>;
+  const name = String(record.name ?? "").trim() || "Pasted program scope";
+  const inScope = String(record.in_scope ?? "");
+  const outScope = String(record.out_scope ?? "");
+  const text = String(record.text ?? "");
+  if (!inScope.trim() && !outScope.trim() && !text.trim()) return null;
+  const existing = mockProgramScopes.find((program) => program.name.toLowerCase() === name.toLowerCase());
+  if (existing) return existing;
+  const saved: MockProgramScope = {
+    id: mockNextProgramScopeID++,
+    company_id: typeof record.company_id === "number" ? record.company_id : 0,
+    name,
+    source_url: String(record.source_url ?? ""),
+    in_scope: inScope,
+    out_scope: outScope,
+  };
+  mockProgramScopes.push(saved);
+  return saved;
+}
+
 export function getMockTargetGatePosture(
   tasks: readonly (Pick<Task, "status" | "target_gate" | "turbo"> & { target_gate_opt_out?: boolean })[],
 ) {
@@ -1273,6 +1307,10 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     for (const item of mockTasks) item.active = false;
     mockTasks.unshift(created);
     mockActiveTask = id;
+    // "Save this program" keeps it in the demo, so reopening the form can load it
+    // again instead of finding an empty list for ever.
+    const savedScope = b.program_scope as Record<string, unknown> | undefined;
+    if (savedScope && savedScope.save === true) saveMockProgramScope(savedScope);
     return created;
   }
   if (path === "/task-categories" && m === "GET") return { categories: mockTaskCategorySnapshot() };
@@ -1359,7 +1397,21 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       out_scope: String(b.out_scope ?? ""),
     });
   }
-  if (path === PROGRAM_SCOPE_PATHS.programs && m === "GET") return { programs: [] };
+  if (path === PROGRAM_SCOPE_PATHS.programs && m === "GET") {
+    return { programs: mockProgramScopes };
+  }
+  if (path === PROGRAM_SCOPE_PATHS.programs && m === "POST") {
+    const saved = saveMockProgramScope(b);
+    if (!saved) throw new Error("fill in the program name and its scope");
+    return saved;
+  }
+  if (seg[0] === "program-scopes" && seg.length === 2 && m === "DELETE") {
+    const id = Number(seg[1]);
+    const at = mockProgramScopes.findIndex((program) => program.id === id);
+    if (at < 0) return { deleted: false };
+    mockProgramScopes.splice(at, 1);
+    return { deleted: true };
+  }
   if (path === "/task-templates" && m === "GET") return { templates: mockTaskTemplates };
   if (path === "/task-templates" && m === "POST") {
     const now = new Date().toISOString();

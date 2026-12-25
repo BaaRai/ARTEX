@@ -3,6 +3,9 @@ package server
 import (
 	"strings"
 	"testing"
+
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intercept"
 )
 
 // The preview and the task that is finally created must read the same text the
@@ -73,5 +76,59 @@ func TestProgramScopeIssueErrorNamesTheLines(t *testing.T) {
 	message := programScopeIssueError(parsed.Issues).Error()
 	if !strings.Contains(message, "line 2") {
 		t.Errorf("error = %q, want the failing line number", message)
+	}
+}
+
+// A one-box request carries its lines in text. Storing the two request fields
+// would save empty lists and lose what the operator pasted, so the saved
+// program keeps the split halves as typed.
+func TestProgramScopeOneBoxKeepsThePastedText(t *testing.T) {
+	req := programScopeRequest{Text: "In scope\n- *.example.com\n- api.example.com\nOut of scope\n- admin.example.com\n- admin.example.com"}
+	in, out := req.textHalves()
+	if !strings.Contains(in, "*.example.com") || !strings.Contains(in, "api.example.com") {
+		t.Fatalf("in-scope text lost the pasted lines: %q", in)
+	}
+	if !strings.Contains(out, "admin.example.com") {
+		t.Fatalf("out-of-scope text lost the pasted line: %q", out)
+	}
+	if strings.Contains(in, "Out of scope") {
+		t.Fatalf("the heading must not be stored as an entry: %q", in)
+	}
+	if got := strings.Count(out, "admin.example.com"); got != 2 {
+		t.Fatalf("a duplicate the operator pasted must be kept as typed, got %d copies in %q", got, out)
+	}
+}
+
+// A row that cannot be applied stops the import: the old code logged it and went
+// on to record the full counts, which left a task claiming a scope it does not
+// have.
+func TestApplyTaskProgramScopeReturnsAnErrorWhenARowFailsPG(t *testing.T) {
+	dsn, _, err := db.DSN()
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	d, err := db.Open(dsn)
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	m := &Manager{pg: d, assets: d.Assets(), interceptor: intercept.New(d)}
+	s := &Server{m: m}
+	// A row the scope store refuses. The parser never emits one, so this is the
+	// control-flow case: whatever makes a row fail, the import must stop and
+	// record nothing.
+	parsed := db.ParsedProgramScope{Entries: []db.ProgramScopeEntry{
+		{Direction: "in", Kind: "cidr", Value: "not-a-cidr", Line: 1, Raw: "not-a-cidr"},
+	}}
+	const missingTask = int64(987654321)
+	if err := s.applyTaskProgramScope(missingTask, &appliedProgramScope{Name: "Acme", Parsed: parsed}); err == nil {
+		t.Fatal("want an error when an in-scope row cannot be applied")
+	}
+	var recorded int
+	if err := d.QueryRow(`SELECT count(*) FROM task_program_scopes WHERE task_id=$1`, missingTask).Scan(&recorded); err != nil {
+		t.Fatal(err)
+	}
+	if recorded != 0 {
+		t.Fatalf("a failed import must record nothing, got %d task_program_scopes rows", recorded)
 	}
 }

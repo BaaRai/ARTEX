@@ -43,6 +43,20 @@ func (r programScopeRequest) parse() (db.ParsedProgramScope, error) {
 	return db.ParseProgramScope(r.InScope, r.OutScope), nil
 }
 
+// textHalves returns the two lists to store with a saved program. A one-box
+// request carries its lines in text, so storing the two request fields would
+// save empty lists and lose the pasted text; the split keeps every line as
+// typed, minus the headings.
+func (r programScopeRequest) textHalves() (inText, outText string) {
+	oneBox := strings.TrimSpace(r.Text)
+	if oneBox != "" && strings.TrimSpace(r.InScope) == "" && strings.TrimSpace(r.OutScope) == "" {
+		if in, out, found := db.SplitProgramScopeText(oneBox); found {
+			return in, out
+		}
+	}
+	return r.InScope, r.OutScope
+}
+
 // taskProgramScopeReq is the program scope of a task being created. Either a
 // saved program (program_id) or the pasted text, optionally kept for next time.
 type taskProgramScopeReq struct {
@@ -62,6 +76,14 @@ type appliedProgramScope struct {
 	ProgramID int64
 	Name      string
 	Parsed    db.ParsedProgramScope
+	// A program the operator asked to keep for next time. It is written only
+	// after the task exists, so a task that is refused leaves no saved program
+	// behind and a retry of the same request does not collide with its name.
+	Save      bool
+	SourceURL string
+	CompanyID int64
+	InText    string
+	OutText   string
 }
 
 // blockRules converts the out-of-scope entries to task block rules. They join
@@ -126,20 +148,41 @@ func (s *Server) resolveTaskProgramScope(req *taskProgramScopeReq, companyIDs []
 		if companyID == 0 && len(companyIDs) > 0 {
 			companyID = companyIDs[0]
 		}
-		saved, err := as.CreateProgramScope(db.ProgramScopeInput{
-			CompanyID:    companyID,
-			Name:         applied.Name,
-			SourceURL:    req.SourceURL,
-			InScopeText:  req.InScope,
-			OutScopeText: req.OutScope,
-			Parsed:       parsed,
-		})
-		if err != nil {
-			return nil, err
-		}
-		applied.ProgramID = saved.ID
+		inText, outText := programScopeRequest{InScope: req.InScope, OutScope: req.OutScope, Text: req.Text}.textHalves()
+		applied.Save = true
+		applied.SourceURL = req.SourceURL
+		applied.CompanyID = companyID
+		applied.InText = inText
+		applied.OutText = outText
 	}
 	return applied, nil
+}
+
+// persistTaskProgramScope writes the program the operator asked to keep. It runs
+// after the task row exists: a task refused for a later reason leaves no saved
+// program whose name a retry would collide with.
+func (s *Server) persistTaskProgramScope(applied *appliedProgramScope) error {
+	if applied == nil || !applied.Save || applied.ProgramID > 0 {
+		return nil
+	}
+	as := s.m.Assets()
+	if as == nil {
+		return fmt.Errorf("asset store not enabled")
+	}
+	saved, err := as.CreateProgramScope(db.ProgramScopeInput{
+		CompanyID:    applied.CompanyID,
+		Name:         applied.Name,
+		SourceURL:    applied.SourceURL,
+		InScopeText:  applied.InText,
+		OutScopeText: applied.OutText,
+		Parsed:       applied.Parsed,
+	})
+	if err != nil {
+		return err
+	}
+	applied.ProgramID = saved.ID
+	applied.Save = false
+	return nil
 }
 
 // programScopeIssueError names the lines that could not be read, so the form can
@@ -162,20 +205,31 @@ func programScopeIssueError(issues []db.ProgramScopeIssue) error {
 // scope and records which program the task came from. It runs before the task
 // is launched: a worker that starts first would otherwise test inside the
 // program's excluded hosts.
-func (s *Server) applyTaskProgramScope(taskID int64, applied *appliedProgramScope) {
+func (s *Server) applyTaskProgramScope(taskID int64, applied *appliedProgramScope) error {
 	as := s.m.Assets()
 	if as == nil || applied == nil || taskID <= 0 {
-		return
+		return nil
 	}
 	reason := fmt.Sprintf("program scope: %s", applied.Name)
 	for _, entry := range applied.Parsed.InScope() {
 		if _, err := as.AddOperatorScope(taskID, entry.Kind, entry.Value, reason); err != nil {
-			log.Printf("[task] program scope %q line %d (%s %s) not applied: %v", applied.Name, entry.Line, entry.Kind, entry.Value, err)
+			return fmt.Errorf("program scope line %d (%s %s) not applied: %w", entry.Line, entry.Kind, entry.Value, err)
 		}
 	}
 	if err := as.RecordTaskProgramScope(taskID, applied.ProgramID, applied.Name,
 		len(applied.Parsed.InScope()), len(applied.Parsed.OutOfScope())); err != nil {
-		log.Printf("[task] record program scope %q: %v", applied.Name, err)
+		return fmt.Errorf("record program scope %q: %w", applied.Name, err)
+	}
+	return nil
+}
+
+// abortTaskAfterProgramScope removes a task whose program scope could not be
+// applied. It is not launched, so nothing has run: deleting it is what keeps a
+// half-scoped task out of the operator's list.
+func (s *Server) abortTaskAfterProgramScope(taskID string, cause error) {
+	log.Printf("[task] #%s removed: program scope failed: %v", taskID, cause)
+	if _, err := s.m.DeleteTask(taskID, DeleteTaskOptions{}); err != nil {
+		log.Printf("[task] #%s could not be removed after a failed program scope: %v", taskID, err)
 	}
 }
 
@@ -231,12 +285,13 @@ func (s *Server) programScopeCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	inText, outText := req.textHalves()
 	saved, err := pg.Assets().CreateProgramScope(db.ProgramScopeInput{
 		CompanyID:    req.CompanyID,
 		Name:         req.Name,
 		SourceURL:    req.SourceURL,
-		InScopeText:  req.InScope,
-		OutScopeText: req.OutScope,
+		InScopeText:  inText,
+		OutScopeText: outText,
 		Parsed:       parsed,
 	})
 	if err != nil {
@@ -288,12 +343,13 @@ func (s *Server) programScopeUpdate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	inText, outText := req.textHalves()
 	saved, err := pg.Assets().UpdateProgramScope(id, db.ProgramScopeInput{
 		CompanyID:    req.CompanyID,
 		Name:         req.Name,
 		SourceURL:    req.SourceURL,
-		InScopeText:  req.InScope,
-		OutScopeText: req.OutScope,
+		InScopeText:  inText,
+		OutScopeText: outText,
 		Parsed:       parsed,
 	})
 	if err != nil {

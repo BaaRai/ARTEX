@@ -61,6 +61,9 @@ export function ProgramScopeEditor({
   const [previewError, setPreviewError] = React.useState("");
   const [programs, setPrograms] = React.useState<SavedProgram[]>([]);
   const [busy, setBusy] = React.useState(false);
+  // The latest value, for continuations that finish after the operator moved on.
+  const latest = React.useRef(value);
+  latest.current = value;
 
   const draft = React.useMemo(
     () => programScopeDraft(value.mode, { text: value.text, inScope: value.inScope, outScope: value.outScope }),
@@ -97,6 +100,9 @@ export function ProgramScopeEditor({
         })
         .catch((err: unknown) => {
           if (cancelled) return;
+          // The table on screen describes the previous draft, so drop it: an error
+          // next to a stale table reads as if the table had been accepted.
+          setPreview(EMPTY_PROGRAM_SCOPE_PREVIEW);
           setPreviewError(err instanceof Error ? err.message : t("Could not read this scope"));
         });
     }, PREVIEW_DEBOUNCE_MS);
@@ -124,7 +130,11 @@ export function ProgramScopeEditor({
   const summary = programScopeSummary(preview);
 
   function patch(next: Partial<ProgramScopeValue>) {
-    onChange({ ...value, ...next });
+    // Editing the scope detaches the saved program. Submission sends only the
+    // saved id when one is set, so keeping it after an edit would create the task
+    // from the stored scope instead of the one in the preview.
+    const editsScope = "text" in next || "inScope" in next || "outScope" in next || "mode" in next;
+    onChange({ ...value, ...next, ...(editsScope ? { savedProgramID: 0 } : {}) });
   }
 
   function pickProgram(id: number) {
@@ -133,7 +143,9 @@ export function ProgramScopeEditor({
       patch({ savedProgramID: 0 });
       return;
     }
-    patch({
+    // Loaded, not edited: set the id directly, because patch() detaches it.
+    onChange({
+      ...value,
       savedProgramID: program.id,
       mode: "two-boxes",
       text: "",
@@ -150,7 +162,12 @@ export function ProgramScopeEditor({
     try {
       await http(PROGRAM_SCOPE_PATHS.program(id), { method: "DELETE" });
       setPrograms((current) => current.filter((p) => p.id !== id));
-      if (value.savedProgramID === id) patch({ savedProgramID: 0 });
+      // Only the deleted program's own reference is cleared: the operator may have
+      // selected another one while the request was in flight, and the fields this
+      // closure captured belong to the deleted one.
+      if (latest.current.savedProgramID === id) {
+        onChange({ ...latest.current, savedProgramID: 0 });
+      }
     } catch (err) {
       setPreviewError(err instanceof Error ? err.message : t("Could not delete this program"));
     } finally {
