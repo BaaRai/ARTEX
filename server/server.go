@@ -4450,10 +4450,13 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 	flusher.Flush()
 
 	// Emit a standard SSE id: line so the browser echoes it as Last-Event-ID on
-	// auto-reconnect (see cursor precedence above).
+	// auto-reconnect (see cursor precedence above). It never goes back: a notice
+	// with no ID, or a lower one, would replay what the client already has.
+	resume := since
 	sendSSE := func(a db.Activity) {
 		b, _ := json.Marshal(activityDTO(a))
-		fmt.Fprintf(w, "id: %d\ndata: %s\n\n", a.ID, b)
+		resume = max(resume, a.ID)
+		fmt.Fprintf(w, "id: %d\ndata: %s\n\n", resume, b)
 		flusher.Flush()
 	}
 

@@ -3,6 +3,7 @@ package server
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -62,6 +63,8 @@ func TestStreamActivityConcurrentEmitters(t *testing.T) {
 			t.Fatal("stream did not open")
 		}
 		got := map[int64]bool{}
+		resume := since
+		wentBack := false
 		var mu sync.Mutex
 		done := make(chan struct{})
 		go func() {
@@ -70,7 +73,15 @@ func TestStreamActivityConcurrentEmitters(t *testing.T) {
 				if v, ok := strings.CutPrefix(sc.Text(), "id: "); ok {
 					id, _ := strconv.ParseInt(v, 10, 64)
 					mu.Lock()
-					got[id] = true
+					wentBack = wentBack || id < resume
+					resume = id
+					mu.Unlock()
+				}
+				if v, ok := strings.CutPrefix(sc.Text(), "data: "); ok {
+					var a ActivityDTO
+					_ = json.Unmarshal([]byte(v), &a)
+					mu.Lock()
+					got[a.Seq] = true
 					mu.Unlock()
 				}
 			}
@@ -78,6 +89,8 @@ func TestStreamActivityConcurrentEmitters(t *testing.T) {
 		time.Sleep(200 * time.Millisecond) // let the (empty) replay finish
 		// An activity that committed after a higher ID was read from history.
 		s.engine.Broadcaster().Publish(task.ID, db.Activity{ID: since - 1, Worker: "w", Kind: "text", Summary: "late"})
+		// A notice that could not be stored has no ID.
+		s.engine.Broadcaster().Publish(task.ID, db.Activity{Worker: "w", Kind: "text", Summary: "notice", IsError: true})
 		var wg sync.WaitGroup
 		var stored []int64
 		for w := 0; w < 8; w++ {
@@ -101,6 +114,9 @@ func TestStreamActivityConcurrentEmitters(t *testing.T) {
 		cancel()
 		<-done
 		resp.Body.Close()
+		if wentBack {
+			t.Fatalf("round %d: the resume cursor went back", round)
+		}
 		if !got[since-1] {
 			t.Fatalf("round %d: the late activity below the replay cursor was dropped", round)
 		}
