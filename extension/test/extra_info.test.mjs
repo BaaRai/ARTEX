@@ -15,7 +15,7 @@ function load() {
       attach: async () => {}, detach: async () => {},
       sendCommand: async () => ({ body: "ok", base64Encoded: false }),
       onEvent: { addListener: (fn) => (listeners.event = fn) },
-      onDetach: { addListener: () => {} },
+      onDetach: { addListener: (fn) => (listeners.detach = fn) },
     },
     action: { setBadgeText() {}, setBadgeBackgroundColor() {} },
     runtime: { onMessage: { addListener: (fn) => (listeners.message = fn) } },
@@ -28,7 +28,7 @@ function load() {
     vm.createContext({ chrome, fetch, console, Map, JSON, Promise, setTimeout }));
   const send = (msg) => new Promise((r) => listeners.message(msg, {}, r));
   const ev = (m, p) => listeners.event({ tabId: 7 }, m, p);
-  return { posted, send, ev };
+  return { posted, send, ev, detach: () => listeners.detach({ tabId: 7 }) };
 }
 
 const lower = (h) => Object.fromEntries(Object.entries(h).map(([k, v]) => [k.toLowerCase(), v]));
@@ -69,7 +69,53 @@ test("a login redirect gets its own cookies when they arrive after the next hop"
 
   assert.deepEqual(posted.map((e) => e.status), [302, 200]);
   assert.deepEqual(posted[0].requestHeaders, { "user-agent": "x", cookie: "pre=1" });
-  assert.equal(posted[0].responseHeaders["set-cookie"], "sid=1, b=2");
+  assert.equal(posted[0].responseHeaders["set-cookie"], "sid=1\nb=2");
   assert.equal(posted[1].requestHeaders.cookie, "sid=1");
   assert.equal(posted[1].responseHeaders["x-late"], "1");
+});
+
+const waiting = (ev, id) => {
+  ev("Network.requestWillBeSent", { requestId: id, request: { method: "GET", url: `https://app.example/${id}`, headers: {} } });
+  ev("Network.responseReceived", { requestId: id, hasExtraInfo: true, response: { status: 200, headers: {} } });
+};
+const extra = (ev, id) => {
+  ev("Network.requestWillBeSentExtraInfo", { requestId: id, headers: { cookie: id } });
+  ev("Network.responseReceivedExtraInfo", { requestId: id, headers: {} });
+};
+
+test("Stop sends every accepted exchange and takes no new one", async () => {
+  const { posted, send, ev } = load();
+  await send({ type: "start" });
+  waiting(ev, "a");
+  waiting(ev, "late");
+  ev("Network.loadingFinished", { requestId: "a" });
+  setTimeout(() => {
+    ev("Network.loadingFinished", { requestId: "late" });
+    extra(ev, "a");
+  }, 30);
+  await send({ type: "stop" });
+  assert.deepEqual(posted.map((e) => e.requestHeaders.cookie), ["a"]);
+});
+
+test("a slow request keeps its headers while many others finish", async () => {
+  const { posted, send, ev } = load();
+  await send({ type: "start" });
+  waiting(ev, "slow");
+  for (let i = 0; i < 600; i++) ev("Network.requestWillBeSentExtraInfo", { requestId: `x${i}`, headers: {} });
+  extra(ev, "slow");
+  ev("Network.loadingFinished", { requestId: "slow" });
+  await send({ type: "stop" });
+  assert.equal(posted[0].requestHeaders.cookie, "slow");
+});
+
+test("an exchange that waits across a detach stays out of the next capture", async () => {
+  const { posted, send, ev, detach } = load();
+  await send({ type: "start" });
+  waiting(ev, "old");
+  ev("Network.loadingFinished", { requestId: "old" });
+  detach();
+  await send({ type: "start" });
+  await new Promise((r) => setTimeout(r, 700));
+  await send({ type: "stop" });
+  assert.deepEqual(posted, []);
 });

@@ -22,6 +22,7 @@ let session = {
   requests: new Map(), // debugger requestId -> partial request info
   extras: new Map(), // debugger requestId -> headers from the *ExtraInfo events, one entry per hop
   pending: new Set(), // exchanges on their way to the queue
+  stopping: false, // Stop was pressed; only accepted exchanges still finish
   ingested: 0,
   failed: 0,
   lastError: "",
@@ -62,7 +63,7 @@ async function start() {
     return { ok: false, error: `attach failed: ${e.message}` };
   }
   await chrome.debugger.sendCommand({ tabId }, "Network.enable", {});
-  session = { ...session, capturing: true, tabId, queue: [], requests: new Map(), extras: new Map(), pending: new Set(), ingested: 0, failed: 0, lastError: "" };
+  session = { ...session, capturing: true, tabId, queue: [], requests: new Map(), extras: new Map(), pending: new Set(), stopping: false, ingested: 0, failed: 0, lastError: "" };
   chrome.action.setBadgeText({ text: "REC" });
   chrome.action.setBadgeBackgroundColor({ color: "#c2410c" });
   await saveState();
@@ -71,7 +72,9 @@ async function start() {
 
 async function stop() {
   if (session.capturing && session.tabId != null) {
-    await Promise.allSettled(session.pending);
+    // Take no new exchange, and finish the ones already accepted.
+    session.stopping = true;
+    while (session.pending.size) await Promise.allSettled(session.pending);
     await flush();
     try {
       await chrome.debugger.sendCommand({ tabId: session.tabId }, "Network.disable", {});
@@ -102,8 +105,18 @@ function truncate(s) {
 function extrasFor(requestId) {
   let extras = session.extras.get(requestId);
   if (!extras) {
-    if (session.extras.size >= MAX_TRACKED) session.extras.delete(session.extras.keys().next().value);
-    extras = { request: [], response: [] };
+    if (session.extras.size >= MAX_TRACKED) {
+      // Entries of finished requests first: a live one is still being read.
+      let oldest = session.extras.keys().next().value;
+      for (const [id, entry] of session.extras) {
+        if (!entry.live) {
+          oldest = id;
+          break;
+        }
+      }
+      session.extras.delete(oldest);
+    }
+    extras = { request: [], response: [], live: false };
     session.extras.set(requestId, extras);
   }
   return extras;
@@ -134,9 +147,11 @@ function mergeHeaders(base, full) {
 }
 
 function track(exchange) {
-  const { pending } = session;
+  const owner = session;
+  const { pending } = owner;
   const done = exchange
     .catch((e) => {
+      if (session !== owner) return;
       session.lastError = e.message;
       saveState();
     })
@@ -146,6 +161,7 @@ function track(exchange) {
 }
 
 async function queueExchange(info, response, includeBody = true) {
+  const owner = session;
   const respHeaders = {};
   // CDP hands back response.headers as a plain object (dict), not an array of
   // {name,value} records; iterating it with for...of throws "object is not
@@ -162,7 +178,13 @@ async function queueExchange(info, response, includeBody = true) {
   // On navigations CDP joins repeated headers with "\n", and ingest rejects a
   // value with a line break. Join them with a comma, as CDP does for fetch.
   const oneLine = (headers) =>
-    Object.fromEntries(Object.entries(headers).map(([k, v]) => [k, String(v ?? "").replaceAll("\n", ", ")]));
+    Object.fromEntries(
+      Object.entries(headers).map(([k, v]) => [
+        k,
+        // Ingest takes one cookie per line; their dates contain commas.
+        k.toLowerCase() === "set-cookie" ? String(v ?? "") : String(v ?? "").replaceAll("\n", ", "),
+      ])
+    );
 
   let reqBody = info.postData || "";
   let respBody = "";
@@ -185,6 +207,7 @@ async function queueExchange(info, response, includeBody = true) {
   const extra = await waitForExtras(info);
   for (const [k, v] of Object.entries(extra.response || {})) respHeaders[k.toLowerCase()] = v;
   await info.previousHop;
+  if (session !== owner) return; // another capture started during the wait
 
   session.queue.push({
     method: info.method,
@@ -233,6 +256,8 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     extrasFor(params.requestId).request.push(params.headers || {});
   } else if (method === "Network.responseReceivedExtraInfo") {
     extrasFor(params.requestId).response.push(params.headers || {});
+  } else if (session.stopping) {
+    return;
   } else if (method === "Network.requestWillBeSent") {
     let hop = 0;
     let previousHop;
@@ -251,13 +276,15 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       const oldest = session.requests.keys().next().value;
       session.requests.delete(oldest);
     }
+    const extras = extrasFor(params.requestId);
+    extras.live = true;
     session.requests.set(params.requestId, {
       requestId: params.requestId,
       method: params.request.method,
       url: params.request.url,
       headers: params.request.headers,
       postData,
-      extras: extrasFor(params.requestId),
+      extras,
       hop, // index into extras; hops without ExtraInfo do not count
       previousHop, // keeps a redirect chain in order
     });
@@ -269,11 +296,16 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     }
   } else if (method === "Network.loadingFailed") {
     session.requests.delete(params.requestId);
+    session.extras.delete(params.requestId);
   } else if (method === "Network.loadingFinished") {
     const info = session.requests.get(params.requestId);
     session.requests.delete(params.requestId);
-    if (!info || !info.response) return;
-    track(queueExchange(info, info.response));
+    if (!info || !info.response) {
+      session.extras.delete(params.requestId);
+      return;
+    }
+    const { extras } = session;
+    track(queueExchange(info, info.response)).then(() => extras.delete(params.requestId));
   }
 });
 
