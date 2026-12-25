@@ -423,7 +423,11 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, trafficEnabled .
 			if len(row.Schema) > 0 {
 				_ = json.Unmarshal(row.Schema, &schema)
 			}
-			return meterTool(agent.DecorateTool(t, row.Description, schema), pg, row.Key, agentKey, runInfo)
+			t = meterTool(agent.DecorateTool(t, row.Description, schema), pg, row.Key, agentKey, runInfo)
+			if !row.System {
+				t = agent.OperatorTool(t) // outermost, so that tool RAG sees it
+			}
+			return t
 		}
 		out := tools[:0:0]
 		for _, t := range tools {

@@ -469,7 +469,9 @@ func (s *Server) customTools() ([]actool.CoreTool, error) {
 		if t.Kind == "shell" {
 			continue // shell hints are handled by ToolResolve → Bash description
 		}
-		out = append(out, s.buildCustomTool(t))
+		// ToolResolve marks the tools it wraps; this mark is for the run whose
+		// catalog read fails there, where the tools pass through as they are.
+		out = append(out, agent.OperatorTool(s.buildCustomTool(t)))
 	}
 	return out, nil
 }
