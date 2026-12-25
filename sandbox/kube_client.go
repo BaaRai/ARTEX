@@ -119,8 +119,8 @@ func (c *kubeClient) do(ctx context.Context, method, apiPath string, body, out a
 	return c.doLimited(ctx, method, apiPath, body, out, math.MaxInt64)
 }
 
-// doLimited is do reading at most maxBytes of the answer into out. A longer
-// answer is an error.
+// doLimited is do reading at most maxBytes of the answer into out. JSON that
+// does not end within them is an error; what follows it is not read.
 func (c *kubeClient) doLimited(ctx context.Context, method, apiPath string, body, out any, maxBytes int64) error {
 	var r io.Reader
 	if body != nil {
