@@ -4719,6 +4719,10 @@ func (s *Server) getTrafficExchange(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, err.Error())
 		return
 	}
+	// The store keeps the bytes as sent; show the text of a compressed body.
+	if decoded, ok := tr.DecodedResponse(id); ok {
+		resp = decoded
+	}
 	// A WebSocket or SSE exchange carries its messages separately
 	// (GET /api/traffic/stream); stream_kind is "" for an ordinary exchange.
 	count, kind, err := tr.StreamInfo(id)
