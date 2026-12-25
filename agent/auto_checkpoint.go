@@ -72,7 +72,7 @@ func (w *Worker) CheckpointUnfinished(ts *db.ExplorationStore, taskID, intentID 
 	if len(calls) == 0 && len(files) == 0 {
 		return 0, nil
 	}
-	id, err := ts.AddNode(db.KindFact, map[string]any{
+	id, err := ts.AddNodeWithLinks(db.KindFact, map[string]any{
 		"subtype":    factSubtypeAutoCheckpoint,
 		"summary":    fmt.Sprintf("Automatic checkpoint of intent #%d, which stopped before its work was finished", intentID),
 		"outcome":    "incomplete",
@@ -80,12 +80,9 @@ func (w *Worker) CheckpointUnfinished(ts *db.ExplorationStore, taskID, intentID 
 		"source":     factSourceInference,
 		"provenance": factProvenanceUnverified,
 		"confidence": "inferred",
-	}, 5, "confirmed", "system", nil)
+	}, 5, "confirmed", "system", nil, db.NodeLink{From: intentID, Rel: db.RelYields})
 	if err != nil {
 		return 0, err
-	}
-	if err := ts.Link(intentID, db.RelYields, id); err != nil {
-		return id, err
 	}
 	// The intent was run again and did not finish again: the new checkpoint covers both.
 	for _, old := range previous {

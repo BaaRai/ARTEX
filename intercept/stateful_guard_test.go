@@ -1428,6 +1428,71 @@ func TestWireStatefulMutationHostsOnlyRequireBaselineAndLease(t *testing.T) {
 	}
 }
 
+func TestStatefulLeaseConflictMarksCoordinationError(t *testing.T) {
+	g := NewStatefulTargetGuard()
+	now := time.Date(2026, 12, 25, 13, 0, 0, 0, time.UTC)
+	g.SetClock(func() time.Time { return now })
+	holder := WithStatefulActorSummary(WithStatefulGuard(context.Background(), g), "task-lease-marker", 7, "inspect dreamer direction")
+	RecordStatefulReadOnly(holder, "RawHTTP", json.RawMessage(`{"method":"GET","url":"http://a.example.test/"}`), "", "")
+	post := json.RawMessage(`{"method":"POST","url":"http://a.example.test/change"}`)
+	if err := CheckStatefulTool(holder, "RawHTTP", post, "", ""); err != nil {
+		t.Fatalf("holder lease acquisition failed: %v", err)
+	}
+	blocked := WithCoordinationErrorMarks(WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-lease-marker", 8))
+	var lastErr error
+	for range 2 {
+		lastErr = CheckStatefulTool(blocked, "RawHTTP", post, "", "")
+		if lastErr == nil || !strings.Contains(lastErr.Error(), "inspect dreamer direction") {
+			t.Fatalf("lease conflict error = %v", lastErr)
+		}
+	}
+	output := "Blocked by hook: " + lastErr.Error()
+	for i := range 2 {
+		if !ConsumeCoordinationError(blocked, "", "RawHTTP", output) {
+			t.Fatalf("repeated lease conflict marker %d was not consumed", i+1)
+		}
+	}
+	if ConsumeCoordinationError(blocked, "", "RawHTTP", output) {
+		t.Fatal("coordination error marker was not consumed")
+	}
+	if ConsumeCoordinationError(blocked, "", "Bash", "normal tool output") {
+		t.Fatal("normal tool output was misclassified as coordination error")
+	}
+	// Wire tools serialize the error inside JSON, escaping quotes in the holder summary.
+	jsonBlocked := WithCoordinationErrorMarks(WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-lease-marker", 9))
+	jsonErr := CheckStatefulTool(jsonBlocked, "RawHTTP", post, "", "")
+	if jsonErr == nil || !strings.Contains(jsonErr.Error(), "inspect dreamer direction") {
+		t.Fatalf("expected lease conflict for JSON path, got %v", jsonErr)
+	}
+	wireOut, err := json.Marshal(map[string]string{"error": jsonErr.Error()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ConsumeCoordinationError(jsonBlocked, "", "RawHTTP", string(wireOut)) {
+		t.Fatal("JSON-escaped lease conflict error was not recognized")
+	}
+	if ConsumeCoordinationError(jsonBlocked, "", "RawHTTP", string(wireOut)) {
+		t.Fatal("JSON coordination marker was not consumed")
+	}
+}
+
+func TestCoordinationErrorIsScopedToCall(t *testing.T) {
+	run := WithCoordinationErrorMarks(t.Context())
+	call := WithCoordinationCall(run, "first")
+	for range 2 {
+		markCoordinationError(call, "Fixture", "conflict")
+	}
+	if ConsumeCoordinationError(run, "second", "Fixture", "conflict") {
+		t.Fatal("another call reused the conflict text")
+	}
+	if !ConsumeCoordinationError(run, "first", "Fixture", "truncated") {
+		t.Fatal("lost the conflict after output truncation")
+	}
+	if ConsumeCoordinationError(run, "first", "Fixture", "conflict") {
+		t.Fatal("multiple checks in one call left a stale conflict")
+	}
+}
+
 func TestCheckStatefulBaselineDoesNotAcquireWireLease(t *testing.T) {
 	g := NewStatefulTargetGuard()
 	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-wire-preflight", 7)
