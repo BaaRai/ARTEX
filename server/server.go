@@ -328,6 +328,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		return b.pl, b.wk
 	})
 	s.engine.SetFrontierGateResetter(s.resetTaskFrontierGate)
+	s.engine.stallEscalation = s.withStallEscalation
 	// Global readiness (Ready()/llm_configured): a global active LLM provider is
 	// installed. Task-level runnability is separate (ReadyFor → the resolver above).
 	s.engine.SetReadiness(func() bool {
@@ -2296,7 +2297,13 @@ type createTaskReq struct {
 	TaskMode             string   `json:"task_mode,omitempty"`         // "goal" (default), "coverage" (Active-SLAM frontier mode) or "ctf" (isolated lab or benchmark: no pacing rules for production targets, see docs/ctf-mode.md)
 	// SkipGoalDecomposition makes the goal, as typed, the single goal of the task, without
 	// the model call that decomposes it. Omitted = false (true in ctf mode).
-	SkipGoalDecomposition *bool    `json:"skip_goal_decomposition,omitempty"`
+	SkipGoalDecomposition *bool `json:"skip_goal_decomposition,omitempty"`
+	// EscalationLLMProfileID: the LLM profile that takes over the task's workers after
+	// repeated dead ends (stall escalation). Omitted = ARTEX_ESCALATION_LLM_PROFILE, 0 = off.
+	EscalationLLMProfileID *int64 `json:"escalation_llm_profile_id,omitempty"`
+	// BootstrapGraceSeconds: how long the seed intent works alone before its own writes
+	// wake the planner, 0 (default) to 600. It has no effect without seed_first_intent.
+	BootstrapGraceSeconds int      `json:"bootstrap_grace_seconds,omitempty"`
 	CoverageProfile       string   `json:"coverage_profile,omitempty"` // built-in profile: web_api, auth_access, recon_surface
 	CoverageRiskClasses   []string `json:"coverage_risk_classes,omitempty"`
 	// InterceptRules: task-level asset interception/allow rules (entered at creation, stored in task_intercept_rules, never the global table).
@@ -2327,6 +2334,16 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.validateTaskProfileIDs(req.LLMProfileIDs); err != nil {
 		writeErr(w, 400, err.Error())
+		return
+	}
+	if id := req.EscalationLLMProfileID; id != nil && *id != 0 {
+		if err := s.validateTaskProfileIDs([]int64{*id}); err != nil {
+			writeErr(w, 400, "escalation_llm_profile_id: "+err.Error())
+			return
+		}
+	}
+	if req.BootstrapGraceSeconds < 0 || req.BootstrapGraceSeconds > db.MaxBootstrapGraceSeconds {
+		writeErr(w, 400, fmt.Sprintf("bootstrap_grace_seconds must be between 0 and %d", db.MaxBootstrapGraceSeconds))
 		return
 	}
 	if err := goalGateCheck(req.Goal); err != nil {
@@ -2410,6 +2427,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		TargetGate:          req.TargetGate,
 		Turbo:               req.Turbo == nil || *req.Turbo,
 		TurboChangedBy:      s.approver(r), TurboClientIP: clientIP(r, s.trustedProxies),
+		Launch: db.TaskLaunchOptions{EscalationLLMProfileID: req.EscalationLLMProfileID, BootstrapGraceSeconds: req.BootstrapGraceSeconds},
 	}, finalizeTask)
 	if err != nil {
 		if errors.Is(err, db.ErrTaskCategoryInvalid) || errors.Is(err, db.ErrTaskCategoryNotFound) {

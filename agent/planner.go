@@ -870,6 +870,8 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	situational += tsx.coverageLedgerBlock(tc.Final || budgetRound.WrapUp, env)
 	// Hosts the sandbox egress proxy refused, and which the operator approved since.
 	situational += p.egressDenialsBlock(taskID, env)
+	// Here and not in the overview, so that the compact view and ctf mode keep it.
+	situational += deadEndsBlock(ts, env)
 	// Deterministic passive vulnerability leads from recorded traffic on declared scope hosts.
 	var passiveAll []PassiveSignalSummary
 	if p.passiveSignals != nil && taskID > 0 {

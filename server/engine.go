@@ -215,6 +215,9 @@ type Engine struct {
 	// frontierGateReset clears in-memory planner completeness-gate state for a
 	// cached task planner without building a bundle when none exists yet.
 	frontierGateReset func(taskID string)
+	// stallEscalation returns the context of a worker run, on the escalation LLM profile
+	// when the last intents of the task led nowhere (wired by the server, nil = never).
+	stallEscalation func(ctx context.Context, t *Task, intent *db.Node) context.Context
 }
 
 type taskRuntime struct {
@@ -2263,6 +2266,9 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	}
 	e.registerWorkForTask(t.ID, intent.ID, workCancel)
 	stopHeartbeat := startClaimHeartbeat(t.Store, db.IntentClaimHeartbeatInterval, name, intent.ID, token, claimedAt, workCancel)
+	if e.stallEscalation != nil {
+		workCtx = e.stallEscalation(workCtx, t, intent)
+	}
 	// wrap the guard hooks so steer_work can inject a mid-run course-correction
 	// for THIS intent (drained before the worker's next tool call).
 	iid := intent.ID
@@ -2288,13 +2294,25 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	// min(intent budget, task remaining above the wrap-up reserve).
 	workCtx, meter := e.budgetIntent(workCtx, t.ID, ledger)
 	workCtx, chargeHosts := e.meterHosts(workCtx, t.ID, intent.ID, meter)
+	notifyFinding := t.NotifyFinding
 	if intent.Origin == "seed" {
+		var window time.Duration
+		if !hasChatMessage { // a reply of the operator ends the wait like a hint
+			window = seedGraceLeft(ctx, t, claimedAt)
+		}
+		// The close at the end also covers the endings below that wake nobody, such
+		// as a pause: a held wake is not lost.
+		grace := newSeedGrace(window, t.Notify)
+		t.seedGrace.Store(grace)
+		defer grace.close()
 		var seedOnce sync.Once
 		workCtx = agent.WithSeedWriteNotify(workCtx, func() {
-			seedOnce.Do(func() {
-				t.Notify()
-			})
+			seedOnce.Do(grace.notify)
 		})
+		notifyFinding = func(intentID int64, summary string) {
+			t.queueFinding(intentID, summary)
+			grace.notify()
+		}
 		if capDur := agent.SeedIntentBudget(t.lifecycleSnapshot().TimeoutSeconds, worker.RunTimeout()); capDur > 0 {
 			workCtx = agent.WithSeedBudgetCap(workCtx, capDur)
 		}
@@ -2330,9 +2348,9 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		lastResultActivityID.Store(0)
 		var attemptWrote agent.WriteCounts
 		if hasChatMessage {
-			reason, attemptWrote, err = worker.ExecuteWithMessage(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding, requestID, message)
+			reason, attemptWrote, err = worker.ExecuteWithMessage(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, notifyFinding, requestID, message)
 		} else {
-			reason, attemptWrote, err = worker.Execute(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding)
+			reason, attemptWrote, err = worker.Execute(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, notifyFinding)
 		}
 		wrote.Facts += attemptWrote.Facts
 		wrote.Assets += attemptWrote.Assets
@@ -2523,7 +2541,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		if err := t.Store.SettleIntentClaim(intent.ID, token, "exhausted"); err != nil {
 			log.Printf("[worker %s] task %s intent #%d failed to persist the timeout-settlement state: %v", name, t.ID, intent.ID, err)
 		} else {
-			e.checkpointUnfinished(t, worker, name, intent.ID, "the task was ending and this run was cancelled")
+			e.checkpointUnfinished(t, worker, name, intent.ID, db.StopTaskEnding+" and this run was cancelled")
 		}
 		log.Printf("[worker %s] task %s intent #%d ended by task-timeout settlement (exhausted), wrote back %s", name, t.ID, intent.ID, wrote)
 		e.touch(t.ID)
@@ -2551,7 +2569,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		if err := t.Store.SettleIntentClaim(intent.ID, token, "stopped"); err != nil {
 			log.Printf("[worker %s] task %s intent #%d failed to persist the planner stop: %v", name, t.ID, intent.ID, err)
 		} else {
-			e.checkpointUnfinished(t, worker, name, intent.ID, "the planner stopped this intent; continue it only if its direction is still worth it")
+			e.checkpointUnfinished(t, worker, name, intent.ID, db.StopByPlanner+"; continue it only if its direction is still worth it")
 		}
 		log.Printf("[worker %s] task %s intent #%d killed (stopped)", name, t.ID, intent.ID)
 		e.touch(t.ID)
@@ -2568,7 +2586,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	case err != nil:
 		state, stop = "blocked", "the run ended on an error"
 		if isTaskLLMChainExhausted(err) {
-			stop = "no model of the task could answer"
+			stop = db.StopNoModel
 		}
 	case reason == harness.ReasonMaxTurns:
 		state, stop = "exhausted", "the turn limit of the run was reached"
