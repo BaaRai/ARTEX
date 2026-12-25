@@ -42,10 +42,10 @@ const (
 	// capture CA mount at WorkerCaptureDir, so an adopted worker created
 	// without it is replaced when traffic capture turns on.
 	AnnotationCaptureCA = "artex.capture_ca"
-	kubeSATokenPath    = "/var/run/secrets/kubernetes.io/serviceaccount/token"
-	kubeSACAPath       = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
-	kubeSANSPath       = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
-	kubeDefaultTimeout = 2 * time.Minute
+	kubeSATokenPath     = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+	kubeSACAPath        = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+	kubeSANSPath        = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
+	kubeDefaultTimeout  = 2 * time.Minute
 )
 
 // KubeConfig configures the KubernetesBackend for artex-runner.

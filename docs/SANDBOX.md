@@ -415,8 +415,15 @@ Limits: SOCKS5 (`ALL_PROXY`, the `nmap` wrapper) is not recorded, so a connect s
 port open only when the egress proxy made the connection; a command that bypasses `HTTP(S)_PROXY`,
 or uses the direct leg itself, is enforced but not recorded. Chained traffic does not use the
 global egress proxy (the egress proxy dials targets, as it always did in sandbox mode). Exchanges
-are stored by host like every other capture. This is the Docker backend; the Kubernetes backend
-ignores the capture state.
+are stored by host like every other capture.
+
+On the Kubernetes backend, the same capture chain runs when `ARTEX_CAPTURE_UPSTREAM` and
+`ARTEX_KUBE_CAPTURE_LABELS` (the panel pod labels) are set on the runner. The Helm chart wires both
+when `panel.recordingProxy.enabled=true` (`<release>-panel:8788`), opens the panel and per-task
+proxy NetworkPolicies only for TCP `8788` (proxy to panel) and TCP `3129` (panel to proxy direct
+leg), and mounts the task's capture CA directory (`egress-audit/_capture-ca/<id>`) read-only at
+`/etc/artex-capture` in worker pods. Without `ARTEX_CAPTURE_UPSTREAM`, the Kubernetes backend keeps
+proxies unchained and adds no capture NetworkPolicy rules or CA mount.
 
 ### Operator Scope Writers & Archive Restore Semantics
 
