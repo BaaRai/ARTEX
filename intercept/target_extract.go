@@ -129,6 +129,7 @@ func extractDeclared(toolName string, input []byte) targetList {
 type declaredInput struct {
 	URL     string   `json:"url"`
 	Command string   `json:"command"`
+	Code    string   `json:"code"`
 	Text    string   `json:"text"`
 	Paste   string   `json:"paste"`
 	Hex     []string `json:"hex"`

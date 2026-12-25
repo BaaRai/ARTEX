@@ -3533,6 +3533,13 @@ func classifyHTTPActionOther(toolName string, input json.RawMessage, renderedTex
 			addHost(t.Host)
 		}
 	}
+	if inner, innerInput, _ := UnwrapExtraTool(toolName, input); inner == "py_exec" {
+		// The JSON text escapes the quotes that the patterns for scripts need, so
+		// the code is read decoded, as the script of python3 -c is.
+		code := declaredFields(innerInput).Code
+		return hosts, scriptPayloadMatchesMutatingHTTP("python", code, 0) ||
+			mutatingRawRequestLineRe.MatchString(code) || mutatingMethodOverrideRe.MatchString(code)
+	}
 	if renderedText != "" {
 		extractHostsFromText(renderedText, addHost)
 	}

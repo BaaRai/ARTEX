@@ -12,6 +12,7 @@
 package intercept
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -488,7 +489,7 @@ func (i *Interceptor) SetCompleter(c Completer) {
 // defaultEnabledTools is the hard-coded set of tools that enter the intercept
 // rule system when no intercept_enabled_tools setting has been saved.
 var defaultEnabledTools = []string{
-	"Bash", "WebFetch", "web_search",
+	"Bash", "py_exec", "WebFetch", "web_search",
 	"shell_open", "shell_send",
 	"Write", "Edit", "MultiEdit",
 	// ExecuteExtraTool dispatches MCP and deferred tools, and Monitor starts a
@@ -578,11 +579,21 @@ func enabledToolsFromSetting(val string, ok bool) map[string]bool {
 	if json.Unmarshal([]byte(val), &names) != nil {
 		return m
 	}
+	names = withPyExec(names)
 	m = make(map[string]bool, len(names))
 	for _, n := range names {
 		m[n] = true
 	}
 	return m
+}
+
+// withPyExec adds py_exec to a saved list that gates Bash. The list may predate
+// py_exec, which runs programs as Bash does.
+func withPyExec(names []string) []string {
+	if slices.Contains(names, "Bash") && !slices.Contains(names, "py_exec") {
+		return append(names, "py_exec")
+	}
+	return names
 }
 
 func (i *Interceptor) rules() ([]compiledRule, error) {
@@ -645,7 +656,7 @@ func (i *Interceptor) GetEnabledTools() ([]string, error) {
 	if err := json.Unmarshal([]byte(val), &names); err != nil {
 		return nil, fmt.Errorf("intercept_enabled_tools is not valid JSON: %w", err)
 	}
-	return names, nil
+	return withPyExec(names), nil
 }
 
 // SetEnabledTools persists the list of tool names that should enter the intercept
@@ -1169,14 +1180,34 @@ func (m *matchState) bashAST() (*shsyntax.File, bool) {
 func (m *matchState) decodedInput() (string, string, bool, bool) {
 	if !m.decReady {
 		m.decReady = true
-		if f, ok := m.bashAST(); ok {
+		if m.toolName == "py_exec" {
+			m.decInput, m.decOK = pyExecCommandInput(m.input)
+		} else if f, ok := m.bashAST(); ok {
 			m.decInput, m.decOK = bashDecodedInputFromAST(m.input, f)
-			if m.decOK {
-				m.decLower, m.decLowerOK = asciiLower(m.decInput)
-			}
+		}
+		if m.decOK {
+			m.decLower, m.decLowerOK = asciiLower(m.decInput)
 		}
 	}
 	return m.decInput, m.decLower, m.decLowerOK, m.decOK
+}
+
+// pyExecCommandInput returns the code of a py_exec call as the input of a Bash
+// call. Some built-in rules (unsafe deserialization, pipe into a shell) read the
+// value of a "command" key only; this way they read Python code too.
+func pyExecCommandInput(input []byte) (string, bool) {
+	code := declaredFields(input).Code
+	if code == "" {
+		return "", false
+	}
+	// No HTML escaping, so < > & read as they do in the input as written.
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if enc.Encode(map[string]string{"command": code}) != nil {
+		return "", false
+	}
+	return strings.TrimSpace(buf.String()), true
 }
 
 func (m *matchState) argvAllowPrefix() ([]string, bool) {
@@ -1394,8 +1425,9 @@ func ruleMatchesState(r compiledRule, ms *matchState) bool {
 	}
 	// Bash runs a command only after it removes quotes and backslashes and
 	// decodes $'...', so r\m -rf runs rm -rf. A deny or ask rule also meets
-	// the command decoded that way; an allow rule meets the text as written
-	// only, so decoding never widens what it allows.
+	// the command decoded that way, and the code of py_exec as a command; an
+	// allow rule meets the text as written only, so decoding never widens what
+	// it allows.
 	if r.MatchTarget != "tool_input" || (r.Action != "deny" && r.Action != "ask") {
 		return false
 	}

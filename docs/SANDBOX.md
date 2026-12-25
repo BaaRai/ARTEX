@@ -130,6 +130,46 @@ worker have separate package lists in [the panel Dockerfile](../Dockerfile) and
 [the worker Dockerfile](../Dockerfile.worker). The task egress policy also
 applies to any runtime dependency downloads initiated inside the worker.
 
+### Persistent Python for workers (`py_exec`)
+
+`py_exec` runs Python code in an interpreter that stays alive between calls:
+variables, imports and logged-in HTTP sessions of one call are there for the
+next. Only workers of a running task get it. `ARTEX_PY_EXEC=off` removes it for
+the whole deployment; an operator can also switch it like any other tool.
+
+- **Sandbox** (`ARTEX_SANDBOX=required`): the interpreter runs in the worker
+  container of the task and listens on a Unix socket under
+  `/tmp/artex-py-<task>`. Its traffic takes the same path as that of Bash: the
+  egress proxy, the scope, the recording and the audit apply.
+- **Local** (`ARTEX_SANDBOX=off`): it is a child process of the panel, under the
+  identity, environment and proxy variables of the agent's Bash. This needs Linux
+  or macOS with Python 3.9 or later; a panel on Windows does not offer the tool.
+- **Sessions**: the `session` parameter names an interpreter. Sessions belong to
+  the task, so several workers can use one; a task has at most 4. Pause, stop,
+  deletion and the end of the task close them. In the sandbox the interpreters
+  end with the processes of the container.
+- **Limits of a call**: 64 KiB of code, 60 seconds by default and 300 at most.
+  A timeout stops the interpreter, and the next call starts a clean one.
+
+Know these limits when you write rules or read the traffic:
+
+- The approval rules and the target gate read the code of one call. A function
+  defined in one call and called in the next shows no target or mutation there.
+  Bash has the same limit through script files. The egress proxy still enforces
+  the scope.
+- Rules on command arguments read Bash commands only, so they do not see a
+  program that Python code starts with `subprocess`.
+- `http`, `requests` and `urllib.request` use the proxy credentials of the
+  current call. A client that reads the proxy when it is created (httpx, aiohttp,
+  a kept HTTPS tunnel) stays attributed to the call that opened it.
+- A thread that goes on after its call uses the credentials of the call that runs
+  at that moment, so its traffic is attributed to that one.
+- The output of a call closes when the call returns. A process that goes on in the
+  background needs a file for its output, or its next write fails.
+- A timeout or a reset ends the process group of the interpreter. As with Bash, a
+  process that started a session of its own (`setsid`) survives it.
+- Path approvals of the task are not available in `py_exec`; use Bash for them.
+
 ### Android emulator (optional KVM)
 
 The worker has no `/dev/kvm`, so an Android emulator inside it runs in TCG (software): it works, but slowly. With `ARTEX_WORKER_KVM=on` the runner passes `/dev/kvm` into the worker and adds `ARTEX_WORKER_KVM_GID` as a supplementary group (the device is `root:kvm 0660` on the host and the worker runs as uid 10001). The host must expose the device and the worker image must carry the emulator. Off by default: `/dev/kvm` lets the agent create virtual machines, which widens the sandbox.

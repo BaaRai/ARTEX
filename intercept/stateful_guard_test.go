@@ -694,6 +694,45 @@ func TestStatefulGuardRefusesClusteredBodyFlagWithoutBaseline(t *testing.T) {
 	}
 }
 
+// The quotes of py_exec code are escaped in its JSON input, so method="POST" is
+// found only when the code is decoded. Such a call needs a baseline and never
+// becomes one; a GET records it.
+func TestStatefulGuardReadsPyExecCode(t *testing.T) {
+	const host = "target.lab.local"
+	wrap := func(params json.RawMessage) json.RawMessage {
+		out, _ := json.Marshal(map[string]any{"tool_name": "py_exec", "params": params})
+		return out
+	}
+	for _, tc := range []struct {
+		code     string
+		mutating bool
+	}{
+		{`print(requests.get("https://target.lab.local/api?method=1").text)`, false},
+		{`for n in range(5):` + "\n" + `    if n > 3: requests.get("https://target.lab.local/", params={"d": n})`, false},
+		{`requests.request(method="POST", url="https://target.lab.local/api")`, true},
+		{`requests.post("https://target.lab.local/api", json={"a": 1})`, true},
+		{`subprocess.run(["curl", "-X", "POST", "https://target.lab.local/api"])`, true},
+		{`sock.sendall(b"POST /api HTTP/1.1\r\nHost: target.lab.local:80\r\n\r\n")`, true},
+		{`requests.get("https://target.lab.local/api", headers={"X-HTTP-Method-Override": "DELETE"})`, true},
+		// A raw request in a literal that is no shell text.
+		{"raw = \"\"\"GET / HTTP/1.1\nHost: target.lab.local:80\nX-A: (\n\nPOST /api HTTP/1.1\n\"\"\"", true},
+		{"raw = \"\"\"GET /api HTTP/1.1\nHost: target.lab.local:80\nX-A: (\nX-HTTP-Method-Override: PUT\n\"\"\"", true},
+	} {
+		input, _ := json.Marshal(map[string]string{"code": tc.code})
+		for tool, in := range map[string]json.RawMessage{"py_exec": input, "ExecuteExtraTool": wrap(input)} {
+			g := NewStatefulTargetGuard()
+			ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
+			if err := CheckStatefulTool(ctx, tool, in, "", ""); (err != nil) != tc.mutating {
+				t.Errorf("%s %s: err = %v, want a refusal: %v", tool, tc.code, err, tc.mutating)
+			}
+			RecordStatefulReadOnly(ctx, tool, in, "", "")
+			if g.HasBaseline("task-1", host) == tc.mutating {
+				t.Errorf("%s %s: baseline recorded = %v, want %v", tool, tc.code, tc.mutating, !tc.mutating)
+			}
+		}
+	}
+}
+
 // A multi-host mutating command blocked on a later host must not leak leases
 // for earlier free hosts, while preserving any lease the caller already held.
 func TestCheckStatefulToolMultiHostLeaseAcquisitionIsAtomic(t *testing.T) {
