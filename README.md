@@ -73,7 +73,8 @@ docker compose logs artex | grep "Setup token"
 > **On Docker Desktop for Windows or macOS**, add the Desktop overlay so agent isolation holds:
 > run the two build commands above, then start with
 > `docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d`. Without it the
-> `artex` container crash-loops on the isolation self-test. See
+> `artex` container crash-loops on the isolation self-test. Running `./install.sh` sets
+> `COMPOSE_FILE` in `.env` for you. See
 > [Docker Desktop on Windows and macOS](#docker-desktop-on-windows-and-macos).
 
 > Multi-arch release images (`linux/amd64`, `linux/arm64`) are published to GitHub Container
@@ -469,6 +470,14 @@ its own variable. The server percent-encodes it into the connection URL, so a pa
 `/`, `?`, `%`, `@`, `:` or spaces. In `.env`, quote a value that contains `#`, and write `$$` for a
 literal `$`. The `ARTEX_PG_*` variables take the password raw; quote it in a shell.
 
+`./install.sh` offers a generated default password when it creates `.env` from the example (18
+random bytes from `/dev/urandom`, base64, stripped to alphanumerics, up to 24 characters), and
+reuses an existing `POSTGRES_PASSWORD`. For a manual `.env`, replace the `change-me-please`
+placeholder with your own secret (for example `openssl rand -hex 24`). PostgreSQL applies
+`POSTGRES_PASSWORD` only when the `pgdata` volume is first initialized: changing the value in
+`.env` later does not change the password stored in an existing database; alter the role or
+recreate the volume.
+
 The image includes a scanner toolchain (`nmap`, `nuclei`, `httpx`, `katana`, `ffuf`, `dalfox`,
 `sqlmap`, `ripgrep`, `curl`, `npm`, …), baked nuclei templates
 (`$NUCLEI_TEMPLATES_DIR=/opt/nuclei-templates`), bundled ffuf wordlists
@@ -537,6 +546,12 @@ cannot write to them; on Docker Desktop it cannot: Windows/WSL forces the bind m
 Layer `docker-compose.desktop.yml` over the base file to swap those three host bind mounts for
 Docker-managed named volumes, which live inside the VM's own filesystem where the server's
 permission hardening takes effect, so isolation stays **enabled** (no `-dev-insecure-no-isolation`):
+
+On Windows and macOS, `./install.sh` sets `COMPOSE_FILE` in `.env` automatically, so plain
+`docker compose` commands pick up the overlay. Use `;` as the separator between the two files on
+Windows and `:` on macOS/Linux (Compose's path separator). If `./keys` already holds a bind-mount
+deployment's keys, the installer leaves `COMPOSE_FILE` unset; seed the named volumes first as
+described below.
 
 If you are migrating an **existing bind-mount deployment** whose Postgres database already holds
 encrypted secrets, seed the named `keys` and `data` volumes **before the first `up`** (or set
@@ -1029,6 +1044,21 @@ content before sharing.
 
 See [Reviewing a published vulnerability advisory](docs/operator-advisory-review.md) for the
 CVE and GHSA review workflow.
+
+### Stopping and resetting
+
+With the checkout Compose stack (and with `COMPOSE_FILE` set in `.env` for the Desktop overlay),
+lifecycle commands are:
+
+```bash
+docker compose stop          # stop containers, keep them
+docker compose down          # remove containers and networks; keep volumes (database, keys, data, skills)
+docker compose down -v       # also delete those volumes: database, keys, data and skills are gone
+```
+
+`down` leaves locally built images in place; add `--rmi local` to remove them too. For a GHCR-only
+stack, use `-f docker-compose.ghcr.yml -f docker-compose.desktop.yml`. On the Desktop overlay,
+`down -v` deletes the `pgdata`, `data`, `keys` and `skills` named volumes.
 
 ### Backups
 

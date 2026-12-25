@@ -99,9 +99,9 @@ docker compose --profile build-only build artex-worker artex-egress-proxy
 docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d
 ```
 
-Use the same `-f` pair for later commands (`logs`, `up -d artex`, `down`). On Windows, `./install.sh`
-(Git Bash) layers the overlay itself by setting `COMPOSE_FILE` in `.env`, which later `docker compose`
-commands and `./update.sh` pick up. If `./keys` already holds a bind-mount deployment's keys, it
+Use the same `-f` pair for later commands (`logs`, `up -d artex`, `down`). On Windows and macOS,
+`./install.sh` layers the overlay itself by setting `COMPOSE_FILE` in `.env`, which later
+`docker compose` commands and `./update.sh` pick up. If `./keys` already holds a bind-mount deployment's keys, it
 leaves `COMPOSE_FILE` unset: seed the volumes as the README section below describes, then set it. Docker Engine inside WSL2
 with the repository under `/mnt/c` has the same problem: use the overlay or move the checkout to the
 WSL2 native filesystem. See the README section
