@@ -393,6 +393,18 @@ export type TaskJepaView = {
 
 type ProfileReload = { active_profile_reload?: "applied" | "inactive" | "failed" };
 
+/** A pasted bug bounty program scope (#519): a saved program, or the pasted text. */
+export type TaskProgramScopeInput = {
+  program_id?: number;
+  name?: string;
+  source_url?: string;
+  in_scope?: string;
+  out_scope?: string;
+  text?: string;
+  save?: boolean;
+  company_id?: number;
+};
+
 export const api = {
   previewLLMPolicy: (input: LLMPolicyInput) => post<LLMCachePolicy>("/llm/policy", input),
   // Backend application version (injected via ldflags at release, default "dev").
@@ -453,6 +465,7 @@ export const api = {
     taskMode?: "goal" | "coverage";
     coverageProfile?: CoverageProfile;
     interceptRules?: AssetInterceptRuleInput[];
+    programScope?: TaskProgramScopeInput;
     credentials?: TaskCredentialInput[];
     targetGate?: boolean; // omitted = backend default (on for scoped tasks); false = explicit opt-out
     turbo?: boolean; // omitted = off
@@ -473,6 +486,7 @@ export const api = {
       task_mode: input.taskMode, // undefined is dropped by JSON.stringify: backend defaults to "goal"
       coverage_profile: input.taskMode === "coverage" ? input.coverageProfile : undefined,
       intercept_rules: input.interceptRules ?? [], // task-level asset interception rules
+      program_scope: input.programScope, // undefined is dropped by JSON.stringify: no pasted program scope (#519)
       credentials: input.credentials ?? [], // test accounts declared at creation; an empty password = the agent generates and records it (#3)
       target_gate: input.targetGate, // undefined is dropped by JSON.stringify: the backend then defaults it on for scoped tasks
       turbo: input.turbo, // undefined is dropped by JSON.stringify, so an untouched form sends the same payload as before
