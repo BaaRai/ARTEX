@@ -479,9 +479,9 @@ func (c *Client) wrap(rt remoteTool) actool.CoreTool {
 			if err := json.Unmarshal(raw, &res); err != nil {
 				return actool.Errorf("Error: bad MCP response: " + err.Error()), nil
 			}
-			var b strings.Builder
+			var b contentWriter
 			for _, blk := range res.Content {
-				blk.writeTo(&b)
+				b.add(blk)
 				if b.Len() > mcpMaxRPCBytes {
 					break
 				}
@@ -505,13 +505,24 @@ type contentBlock struct {
 	} `json:"resource"`
 }
 
-func (blk contentBlock) writeTo(b *strings.Builder) {
-	b.WriteString(blk.Text)
-	if blk.Resource.Text != "" {
-		if b.Len() > 0 {
-			b.WriteByte('\n')
+// contentWriter joins the blocks of a result. Text blocks are concatenated as
+// they come; a resource is kept on its own lines.
+type contentWriter struct {
+	strings.Builder
+	afterResource bool
+}
+
+func (w *contentWriter) add(blk contentBlock) {
+	for i, s := range []string{blk.Text, blk.Resource.Text} {
+		if s == "" {
+			continue
 		}
-		b.WriteString(blk.Resource.Text)
+		resource := i == 1
+		if w.Len() > 0 && (resource || w.afterResource) {
+			w.WriteByte('\n')
+		}
+		w.WriteString(s)
+		w.afterResource = resource
 	}
 }
 
@@ -531,9 +542,9 @@ func (c *Client) Call(ctx context.Context, tool string, args any) (string, error
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return "", fmt.Errorf("bad MCP response: %w", err)
 	}
-	var text strings.Builder
+	var text contentWriter
 	for _, blk := range res.Content {
-		blk.writeTo(&text)
+		text.add(blk)
 	}
 	if res.IsError {
 		return text.String(), fmt.Errorf("mcp tool %q error: %s", tool, text.String())

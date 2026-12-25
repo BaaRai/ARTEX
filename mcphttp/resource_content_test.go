@@ -51,4 +51,24 @@ func TestEmbeddedResourceContent(t *testing.T) {
 	}
 }
 
+func TestContentWriterSeparatesResources(t *testing.T) {
+	for in, want := range map[string]string{
+		`[{"text":"a"},{"text":"b"}]`:                                                      "ab",
+		`[{"resource":{"text":"port: 8080"}},{"text":"done"}]`:                             "port: 8080\ndone",
+		`[{"text":"a"},{"resource":{"text":"r1"}},{"text":""},{"resource":{"text":"r2"}}]`: "a\nr1\nr2",
+	} {
+		var blocks []contentBlock
+		if err := json.Unmarshal([]byte(in), &blocks); err != nil {
+			t.Fatal(err)
+		}
+		var w contentWriter
+		for _, blk := range blocks {
+			w.add(blk)
+		}
+		if got := w.String(); got != want {
+			t.Errorf("%s = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func mustJSON(v any) []byte { b, _ := json.Marshal(v); return b }
