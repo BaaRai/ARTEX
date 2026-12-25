@@ -250,8 +250,8 @@ func extractLessonsForTaskQ(ctx context.Context, q sqlExecQuerier, taskID int64)
 			return nil
 		}
 
-		switch status {
-		case "confirmed", "resolved", "fixed":
+		switch FindingDisposition(status) {
+		case DispositionConfirmed:
 			if write {
 				if err := add("positive", "Confirmed "+cue+": "+label, "finding", findingID, sourceDetail); err != nil {
 					return 0, err
@@ -273,7 +273,7 @@ func extractLessonsForTaskQ(ctx context.Context, q sqlExecQuerier, taskID int64)
 			if err := retractLessonEvidenceQ(ctx, q, "finding", findingID, "negative", ""); err != nil {
 				return 0, err
 			}
-		case "false_positive", "duplicate", "ignored", "risk_accepted":
+		case DispositionDismissed:
 			// The action text names the status, so a change inside this group is a
 			// different lesson. Withdraw this finding from every negative lesson
 			// with another action, and leave lessons with this action alone so an

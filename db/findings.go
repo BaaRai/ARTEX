@@ -118,6 +118,42 @@ func ValidFindingStatus(s string) bool {
 	return false
 }
 
+// Disposition is the terminal triage outcome group a finding's status falls
+// into. It is the single decision shared by RSI lesson extraction (which turns
+// a confirmed disposition into a positive lesson and a dismissed one into a
+// negative lesson, in ExtractLessonsForTask) and by the RSI regression harness
+// in rsi/eval, which replays dispositioned findings through this same
+// classifier to compute a confirm-rate guard. Both paths read one function so
+// a scoring change cannot drift between the write side and the guard side.
+type Disposition int
+
+const (
+	// DispositionPending means the finding has no terminal triage outcome yet
+	// (pending or in_progress, or any unknown status): it counts toward neither
+	// confirmations nor dismissals.
+	DispositionPending Disposition = iota
+	// DispositionConfirmed means the finding was accepted as a real issue
+	// (confirmed, resolved, or fixed).
+	DispositionConfirmed
+	// DispositionDismissed means the finding was triaged away
+	// (false_positive, duplicate, ignored, or risk_accepted).
+	DispositionDismissed
+)
+
+// FindingDisposition groups a finding status into its triage outcome. The
+// confirmed and dismissed groups are exactly the ones the lesson extractor
+// acts on; every other status (pending, in_progress, unknown) is undecided.
+func FindingDisposition(status string) Disposition {
+	switch status {
+	case FindingConfirmed, FindingResolved, FindingFixed:
+		return DispositionConfirmed
+	case FindingFalsePositive, FindingDuplicate, FindingIgnored, FindingRiskAccepted:
+		return DispositionDismissed
+	default:
+		return DispositionPending
+	}
+}
+
 // Finding report stages (findings.report_state). A workflow stage after triage,
 // not a verdict: a finding can be confirmed and submitted at the same time.
 // RSI lesson extraction still reads findings.status.
