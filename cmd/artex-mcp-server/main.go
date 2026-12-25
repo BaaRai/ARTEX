@@ -208,7 +208,7 @@ func newMCPServer(client *apiClient) *mcpServer {
 					"name":             str("optional display name for the task"),
 					"description":      str("target scope, context, and instructions"),
 					"goal":             str("primary security testing objective"),
-					"company_ids":      map[string]any{"type": "array", "items": map[string]any{"type": "integer", "minimum": 1}, "maxItems": maxTaskCompanyCount, "description": "optional company IDs to link to the task (use artex_list_companies to discover IDs)"},
+					"company_ids":      map[string]any{"type": "array", "items": map[string]any{"type": "integer", "minimum": 1}, "description": fmt.Sprintf("optional company IDs to link to the task (at most %d unique IDs; use artex_list_companies to discover IDs)", maxTaskCompanyCount)},
 					"task_mode":        map[string]any{"type": "string", "enum": []string{"goal", "coverage"}, "description": "optional execution mode (default goal)"},
 					"coverage_profile": map[string]any{"type": "string", "enum": []string{"web_api", "auth_access", "recon_surface"}, "description": "optional coverage profile when task_mode is coverage"},
 				}, "description", "goal"),
@@ -302,14 +302,14 @@ func (s *mcpServer) callTool(ctx context.Context, name string, rawArgs json.RawM
 		return s.client.do(ctx, http.MethodGet, "/api/companies", nil)
 	case "artex_list_tasks":
 		var a struct {
-			CompanyID string `json:"company_id"`
+			CompanyID *string `json:"company_id"`
 		}
 		if err := json.Unmarshal(rawArgs, &a); err != nil {
 			return "", fmt.Errorf("invalid arguments: %w", err)
 		}
 		path := "/api/tasks"
-		if strings.TrimSpace(a.CompanyID) != "" {
-			id, err := validateNumericID(a.CompanyID, "company_id")
+		if a.CompanyID != nil {
+			id, err := validateNumericID(*a.CompanyID, "company_id")
 			if err != nil {
 				return "", err
 			}

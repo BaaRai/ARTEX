@@ -161,18 +161,21 @@ func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"artex_health","arguments":{}}}`,
 		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"artex_list_companies","arguments":{}}}`,
 		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"artex_list_tasks","arguments":{}}}`,
-		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"artex_list_tasks","arguments":{"company_id":"1"}}}`,
-		`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"artex_list_tasks","arguments":{"company_id":"1&admin=true"}}}`,
-		`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"artex_create_task","arguments":{"description":"target https://app.test","goal":"audit api","task_mode":"coverage","coverage_profile":"web_api"}}}`,
-		`{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"artex_create_task","arguments":{"description":"target https://app.test","goal":"audit api","company_ids":[1,2,1]}}}`,
-		`{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"artex_create_task","arguments":{"description":"target https://app.test","goal":"audit api","company_ids":[0]}}}`,
-		`{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"artex_create_task","arguments":{"description":"target https://app.test","goal":"audit api","company_ids":[null]}}}`,
-		`{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"artex_create_task","arguments":{"description":"target https://app.test","goal":"audit api","company_ids":[1.5]}}}`,
-		`{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"artex_get_task_frontier","arguments":{"task_id":"12","limit":25}}}`,
-		`{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"artex_list_findings","arguments":{"task_id":"12"}}}`,
-		`{"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"artex_start_finding_retest","arguments":{"finding_id":"9","notes":"verify fix"}}}`,
-		`{"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"artex_get_task","arguments":{"task_id":"../etc/passwd"}}}`,
-		`{"jsonrpc":"2.0","id":18,"method":"unknown/method"}`,
+		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"artex_list_tasks","arguments":{"company_id":null}}}`,
+		`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"artex_list_tasks","arguments":{"company_id":"1"}}}`,
+		`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"artex_list_tasks","arguments":{"company_id":""}}}`,
+		`{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"artex_list_tasks","arguments":{"company_id":"   "}}}`,
+		`{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"artex_list_tasks","arguments":{"company_id":"1&admin=true"}}}`,
+		`{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"artex_create_task","arguments":{"description":"target https://app.test","goal":"audit api","task_mode":"coverage","coverage_profile":"web_api"}}}`,
+		`{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"artex_create_task","arguments":{"description":"target https://app.test","goal":"audit api","company_ids":[1,2,1]}}}`,
+		`{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"artex_create_task","arguments":{"description":"target https://app.test","goal":"audit api","company_ids":[0]}}}`,
+		`{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"artex_create_task","arguments":{"description":"target https://app.test","goal":"audit api","company_ids":[null]}}}`,
+		`{"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"artex_create_task","arguments":{"description":"target https://app.test","goal":"audit api","company_ids":[1.5]}}}`,
+		`{"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"artex_get_task_frontier","arguments":{"task_id":"12","limit":25}}}`,
+		`{"jsonrpc":"2.0","id":18,"method":"tools/call","params":{"name":"artex_list_findings","arguments":{"task_id":"12"}}}`,
+		`{"jsonrpc":"2.0","id":19,"method":"tools/call","params":{"name":"artex_start_finding_retest","arguments":{"finding_id":"9","notes":"verify fix"}}}`,
+		`{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"artex_get_task","arguments":{"task_id":"../etc/passwd"}}}`,
+		`{"jsonrpc":"2.0","id":21,"method":"unknown/method"}`,
 		`{not-valid-json`,
 	}, "\n") + "\n"
 
@@ -182,43 +185,45 @@ func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 	}
 
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	// 20 input lines minus 1 notification = 19 responses.
-	if len(lines) != 19 {
-		t.Fatalf("got %d responses, want 19:\n%s", len(lines), out.String())
+	// 23 input lines minus 1 notification = 22 responses.
+	if len(lines) != 22 {
+		t.Fatalf("got %d responses, want 22:\n%s", len(lines), out.String())
 	}
 
 	// Verify initialize.
 	if !strings.Contains(lines[0], `"protocolVersion":"2024-11-05"`) {
 		t.Errorf("bad initialize response: %s", lines[0])
 	}
-	// Verify tools/list exposes read/operator tools and never exposes approval bypass.
-	if !strings.Contains(lines[2], `"artex_get_task_frontier"`) || !strings.Contains(lines[2], `"artex_list_companies"`) || strings.Contains(lines[2], `"decide_approval"`) {
+	// Verify tools/list exposes read/operator tools, omits raw-length maxItems on company_ids, and never exposes approval bypass.
+	if !strings.Contains(lines[2], `"artex_get_task_frontier"`) || !strings.Contains(lines[2], `"artex_list_companies"`) || strings.Contains(lines[2], `"decide_approval"`) || strings.Contains(lines[2], `"maxItems"`) {
 		t.Errorf("unexpected tools/list: %s", lines[2])
 	}
 	// Verify artex_list_companies returned the companies payload.
 	if !strings.Contains(lines[4], `home`) || strings.Contains(lines[4], `"isError":true`) {
 		t.Errorf("unexpected artex_list_companies response: %s", lines[4])
 	}
-	// Verify invalid company_id on artex_list_tasks was rejected with isError:true and never hit HTTP server.
-	if !strings.Contains(lines[7], `"isError":true`) || !strings.Contains(lines[7], "positive integer") {
-		t.Errorf("expected invalid company_id error, got %s", lines[7])
+	// Verify invalid company_id ("", "   ", "1&admin=true") on artex_list_tasks were rejected with isError:true and never hit HTTP server.
+	for _, idx := range []int{8, 9, 10} {
+		if !strings.Contains(lines[idx], `"isError":true`) || !strings.Contains(lines[idx], "positive integer") {
+			t.Errorf("expected invalid company_id error at response %d, got %s", idx, lines[idx])
+		}
 	}
 	// Verify invalid company_ids ([0], [null], [1.5]) were rejected with isError:true and never hit HTTP server.
-	for _, idx := range []int{10, 11, 12} {
+	for _, idx := range []int{13, 14, 15} {
 		if !strings.Contains(lines[idx], `"isError":true`) {
 			t.Errorf("expected invalid company_ids error at response %d, got %s", idx, lines[idx])
 		}
 	}
 	// Verify path traversal task_id was rejected with isError:true and never hit HTTP server.
-	if !strings.Contains(lines[16], `"isError":true`) || !strings.Contains(lines[16], "positive integer") {
-		t.Errorf("expected invalid task_id error, got %s", lines[16])
+	if !strings.Contains(lines[19], `"isError":true`) || !strings.Contains(lines[19], "positive integer") {
+		t.Errorf("expected invalid task_id error, got %s", lines[19])
 	}
 	// Verify unknown method (-32601) and parse error (-32700).
-	if !strings.Contains(lines[17], `-32601`) {
-		t.Errorf("expected -32601, got %s", lines[17])
+	if !strings.Contains(lines[20], `-32601`) {
+		t.Errorf("expected -32601, got %s", lines[20])
 	}
-	if !strings.Contains(lines[18], `-32700`) {
-		t.Errorf("expected -32700, got %s", lines[18])
+	if !strings.Contains(lines[21], `-32700`) {
+		t.Errorf("expected -32700, got %s", lines[21])
 	}
 
 	if len(createBodies) != 2 {
@@ -243,6 +248,7 @@ func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 	wantPaths := []string{
 		"GET /api/health",
 		"GET /api/companies",
+		"GET /api/tasks",
 		"GET /api/tasks",
 		"GET /api/tasks?company=1",
 		"POST /api/tasks",
