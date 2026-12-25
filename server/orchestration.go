@@ -403,7 +403,7 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			// Shared post-create flow: HTTP task creation (server.go createTask) reuses this same launchTask:
 			// seed + a visibly-in-background goal decomposition (round 0 / LLM steps / per-goal) + engine.Run.
 			// seed_first_intent defaults to false (the standard plan-then-execute flow); simple tasks may enable it to issue one work test directly.
-			s.launchTask(t, a.Description+" "+a.Goal, a.SeedFirstIntent)
+			s.launchTask(t, a.Description+" "+a.Goal, a.SeedFirstIntent, false)
 			return actool.Text(fmt.Sprintf("task created: %s", t.ID)), nil
 		})
 }

@@ -386,8 +386,20 @@ type Traffic struct {
 	// recon and backoff read the answers of the target (recon.go).
 	recon   *reconTracker
 	backoff *egress.Backoff
+	// relaxed names the tasks whose Bash loops and not-found runs stop nothing.
+	relaxed atomic.Pointer[func(taskID string) bool]
 	// hints points an intent to RawHTTP and RaceHTTP (wire_hints.go).
 	hints *hintTracker
+}
+
+// SetRelaxedTasks sets which tasks are exempt from the stop of repeating Bash calls
+// and from the not-found storm. Their traffic is recorded, scoped and rate limited
+// like any other.
+func (t *Traffic) SetRelaxedTasks(fn func(taskID string) bool) { t.relaxed.Store(&fn) }
+
+func (t *Traffic) relaxedTask(taskID string) bool {
+	fn := t.relaxed.Load()
+	return fn != nil && *fn != nil && taskID != "" && (*fn)(taskID)
 }
 
 // Open initializes the traffic tree, blob store and SQLite index under dir.
@@ -1130,7 +1142,7 @@ func (t *Traffic) recordViewsWithCall(rq requestView, rs responseView, lines []r
 	if g := t.bashLoopGuardIfSet(); g != nil && id != "" && taskID != "" && callToken != "" {
 		if rewritten, _ := appliedRules(lines); rewritten {
 			g.ResetEndpoint(taskID, callToken, rq.method, rq.url)
-		} else {
+		} else if !t.relaxedTask(taskID) {
 			g.observeRecorded(id, taskID, callToken, rq, rs, durationMs)
 		}
 	}

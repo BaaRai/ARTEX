@@ -442,7 +442,7 @@ func workerArtifactSpec(runDir string) string {
 	if SandboxRequired() {
 		containerNote = "; the absolute path above is the container path for shell commands only"
 	}
-	return "\n\n**Intermediate artifact output rules**: all intermediate artifacts — scripts, payloads, captured response bodies, temporary data — **must be written to this intent's dedicated work directory " + dir + "** (already created automatically and set as your current working directory; just write with relative paths — no manual mkdir needed" + containerNote + ") — **do NOT write to /tmp, do NOT use other absolute paths, and do NOT invent paths under /app**."
+	return "\n\n**Intermediate artifact output rules**: all intermediate artifacts — scripts, payloads, captured response bodies, temporary data — **must be written to this intent's dedicated work directory " + dir + "** (already created automatically and set as your current working directory; just write with relative paths — no manual mkdir needed" + containerNote + ") — **do NOT write to /tmp, do NOT use other absolute paths, and do NOT invent paths under /app**." + workerSharedDirRule
 }
 
 // mainRunDirName is the run directory of a task's main agent and planner.
@@ -499,10 +499,10 @@ func EnsureSessionDir(base, sessionID string) string {
 	return dir
 }
 
-// IsRunDirName reports whether name is a run directory inside a task directory:
-// main or i<intentID>.
+// IsRunDirName reports whether name is a directory inside a task directory that the
+// agents of the task work in: main, shared or i<intentID>.
 func IsRunDirName(name string) bool {
-	if name == mainRunDirName {
+	if name == mainRunDirName || name == sharedDirName {
 		return true
 	}
 	digits, ok := strings.CutPrefix(name, "i")
@@ -547,7 +547,7 @@ func workerSearchNotice(body string, tools []actool.CoreTool) string {
 	return missingSearchHints(body,
 		searchHint{"confined Grep tool", prefer},
 		searchHint{scope, scope + "."},
-		searchHint{text: `Use relative paths or "." here. The task root, other intent directories and spill files stored outside this directory are out of scope.`},
+		searchHint{text: `Use relative paths or "." here. The shared directory of the task is ../shared: pass it as path. The task root, other intent directories and spill files stored outside this directory are out of scope.`},
 		searchHint{"head_limit/offset", "Page with head_limit/offset."},
 		searchHint{"only to a reported offset", "Advance only to a reported offset."},
 		searchHint{text: limits},
@@ -763,6 +763,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		ctx = WithWireUpstreamProxy(ctx, w.wireProxy)
 	}
 	tsx := NewToolSet(ts, name)
+	tsx.setCTFMode(ctfModeFrom(ctx))
 	if turboFromContext(ctx) && !gateConstantEnvExplicit() {
 		tsx.SetGateConstantStrict(false)
 	}
@@ -803,13 +804,13 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// the engine's settle path handles ErrFailLoopDetected for this run.
 	ctx = WithFailLoopGuard(ctx)
 	gateTraffic := w.gateTraffic
-	ctx = WithGateConstantHooks(ctx, GateConstantHooks{
+	ctx = WithGateConstantHooks(ctx, ctfGateHooks(ctx, GateConstantHooks{
 		Traffic:           gateTraffic,
 		DisableSweepAbort: turboFromContext(ctx) && !tsx.isGateConstantStrict(),
 		RecordGateConstant: func(gRec GateConstantRecord) (int64, error) {
 			return RecordGateConstantFact(ts, intent.ID, gRec)
 		},
-	})
+	}))
 	tools, def, cleanup := AugmentTools(WithToolQuery(ctx, nodeSummary(intent)), "worker", base)
 	defer cleanup()
 
@@ -828,6 +829,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// This intent's dedicated work dir <workDir>/tasks/<taskID>/i<intentID> is created
 	// by the engine first.
 	runDir := ensureRunDir(w.workDir, taskID, intent.ID)
+	ensureSharedDir(w.workDir, taskID)
 	// The run-wide intent is not the current tool action. Do not forward it or
 	// inherit a parent run's background into the action reviewer.
 	ctx = intercept.WithReviewContext(ctx, runDir, intercept.ReviewBackground{})

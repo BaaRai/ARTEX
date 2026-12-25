@@ -51,6 +51,10 @@ const FactSubtypeCapability = "capability"
 // responses across distinct probe inputs (zero schema migration).
 const FactSubtypeGateConstant = "gate_constant"
 
+// FactSubtypeAutoCheckpoint tags the checkpoint the platform writes for an intent
+// that ended unfinished without one.
+const FactSubtypeAutoCheckpoint = "auto_checkpoint"
+
 // FactSubtypeTargetFingerprint tags kind=fact nodes capturing the initial
 // read-only baseline fingerprint of a task's goal URL at task creation.
 const FactSubtypeTargetFingerprint = "target_fingerprint"

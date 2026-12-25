@@ -19,7 +19,7 @@ import (
 // factSubtypeAutoCheckpoint tags the checkpoint the platform writes for an intent
 // that ended unfinished without one. record_fact has no subtype field, so an agent
 // cannot write or imitate it.
-const factSubtypeAutoCheckpoint = "auto_checkpoint"
+const factSubtypeAutoCheckpoint = db.FactSubtypeAutoCheckpoint
 
 const (
 	autoCheckpointMaxCalls = 5
