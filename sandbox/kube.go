@@ -38,6 +38,10 @@ const (
 	// so a runner started with a different mode replaces the pod (and the
 	// interactive sessions it holds) instead of reusing a weaker one.
 	AnnotationLandlock = "artex.landlock"
+	// AnnotationCaptureCA marks a worker pod created with the read-only
+	// capture CA mount at WorkerCaptureDir, so an adopted worker created
+	// without it is replaced when traffic capture turns on.
+	AnnotationCaptureCA = "artex.capture_ca"
 	kubeSATokenPath    = "/var/run/secrets/kubernetes.io/serviceaccount/token"
 	kubeSACAPath       = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
 	kubeSANSPath       = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
@@ -101,6 +105,18 @@ type KubeConfig struct {
 	// cannot enforce it, or LandlockOff.
 	Landlock string
 
+	// CaptureUpstream is the recording proxy's host:port in the cluster (for
+	// example "<release>-panel:8788"). Set, a task's egress proxy is chained to
+	// it while an exec request says capture is on, and every new worker mounts
+	// the task's capture CA directory read-only at WorkerCaptureDir. Empty keeps
+	// traffic capture out of the Kubernetes sandbox.
+	CaptureUpstream string
+	// CapturePodLabels selects the recording proxy pods in the runner's
+	// namespace for per-task proxy NetworkPolicies (egress to CaptureUpstream's
+	// port and ingress from those pods on DefaultCaptureDirectPort). Required
+	// whenever CaptureUpstream is set.
+	CapturePodLabels map[string]string
+
 	// allowPlainHTTP lets tests use an http:// fake API server. Never set in
 	// production: the service-account token would travel in clear.
 	allowPlainHTTP bool
@@ -149,6 +165,8 @@ type KubernetesBackend struct {
 	// never: prefixes no task scope may open (neverCIDRs, ClusterCIDRs, API
 	// server, NAT64 forms of ProxyDeniedCIDRs).
 	never []netip.Prefix
+	// capturePort is the parsed TCP port of cfg.CaptureUpstream (0 when unset).
+	capturePort int
 }
 
 // DefaultProxyDeniedCIDRs mirrors the proxy's default-denied IPv4 prefixes that a
@@ -286,17 +304,42 @@ func NewKubernetesBackend(cfg KubeConfig) (*KubernetesBackend, error) {
 	if cfg.PodReadyTimeout <= 0 {
 		cfg.PodReadyTimeout = kubeDefaultTimeout
 	}
+	cfg.CaptureUpstream = strings.TrimSpace(cfg.CaptureUpstream)
+	capturePort := 0
+	if cfg.CaptureUpstream != "" {
+		host, portStr, err := net.SplitHostPort(cfg.CaptureUpstream)
+		if err != nil || strings.TrimSpace(host) == "" || strings.ContainsAny(host, " \t/\\") {
+			return nil, fmt.Errorf("kubernetes backend: invalid capture upstream %q (want host:port)", cfg.CaptureUpstream)
+		}
+		p, err := strconv.Atoi(portStr)
+		if err != nil || p < 1 || p > 65535 {
+			return nil, fmt.Errorf("kubernetes backend: invalid capture upstream port %q", cfg.CaptureUpstream)
+		}
+		if len(cfg.CapturePodLabels) == 0 {
+			return nil, errors.New("kubernetes backend: capture pod labels are required when capture upstream is set")
+		}
+		cloned := make(map[string]string, len(cfg.CapturePodLabels))
+		for k, v := range cfg.CapturePodLabels {
+			if strings.TrimSpace(k) == "" {
+				return nil, errors.New("kubernetes backend: capture pod label key must not be empty")
+			}
+			cloned[k] = v
+		}
+		cfg.CapturePodLabels = cloned
+		capturePort = p
+	}
 
 	client, err := newKubeClient(cfg.APIServer, cfg.TokenPath, cfg.CAPath, cfg.Namespace, cfg.allowPlainHTTP)
 	if err != nil {
 		return nil, err
 	}
 	return &KubernetesBackend{
-		kubeClient: client,
-		cfg:        cfg,
-		tasks:      map[string]*kubeTask{},
-		locks:      map[string]*kubeTaskLock{},
-		never:      never,
+		kubeClient:  client,
+		cfg:         cfg,
+		tasks:       map[string]*kubeTask{},
+		locks:       map[string]*kubeTaskLock{},
+		never:       never,
+		capturePort: capturePort,
 	}, nil
 }
 
@@ -333,6 +376,9 @@ func (b *KubernetesBackend) Namespace() string { return b.cfg.Namespace }
 //	                                with a warning on a node that cannot enforce it),
 //	                                "required" (fails such an exec closed) or "off";
 //	                                see docs/SANDBOX.md (gVisor support is version dependent)
+//	ARTEX_CAPTURE_UPSTREAM          recording proxy host:port (empty disables capture chain)
+//	ARTEX_KUBE_CAPTURE_LABELS       comma list of k=v selecting the recording proxy pods
+//	                                (required when ARTEX_CAPTURE_UPSTREAM is set)
 func KubeConfigFromEnv() (KubeConfig, error) {
 	get := func(k string) string { return strings.TrimSpace(os.Getenv(k)) }
 	cfg := KubeConfig{
@@ -346,6 +392,7 @@ func KubeConfigFromEnv() (KubeConfig, error) {
 		DNSNamespace:     get("ARTEX_KUBE_DNS_NAMESPACE"),
 		PinNode:          get("ARTEX_KUBE_PIN_NODE"),
 		ClusterCIDRs:     ParseCSV(get("ARTEX_KUBE_CLUSTER_CIDRS")),
+		CaptureUpstream:  get(EnvCaptureUpstream),
 
 		WorkerCPULimit:    get("ARTEX_KUBE_WORKER_CPU_LIMIT"),
 		WorkerMemoryLimit: get("ARTEX_KUBE_WORKER_MEMORY_LIMIT"),
@@ -372,6 +419,16 @@ func KubeConfigFromEnv() (KubeConfig, error) {
 				return KubeConfig{}, fmt.Errorf("ARTEX_KUBE_DNS_LABELS: %q is not key=value", kv)
 			}
 			cfg.DNSPodLabels[k] = val
+		}
+	}
+	if v := get("ARTEX_KUBE_CAPTURE_LABELS"); v != "" {
+		cfg.CapturePodLabels = map[string]string{}
+		for _, kv := range ParseCSV(v) {
+			k, val, ok := strings.Cut(kv, "=")
+			if !ok || k == "" {
+				return KubeConfig{}, fmt.Errorf("ARTEX_KUBE_CAPTURE_LABELS: %q is not key=value", kv)
+			}
+			cfg.CapturePodLabels[k] = val
 		}
 	}
 	if v := get("ARTEX_KUBE_POD_READY_TIMEOUT"); v != "" {
