@@ -4503,7 +4503,8 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 			if intentPtr != nil && (a.NodeID == nil || *a.NodeID != *intentPtr) {
 				continue // scoped session: only this intent's steps
 			}
-			since = a.ID
+			// Leave since at the end of the replay. Concurrent emitters can
+			// publish out of id order, and advancing it would drop the lower id.
 			sendSSE(a)
 		case <-ping.C:
 			if !s.sessionOK(tok) {
