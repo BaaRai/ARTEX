@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -117,6 +118,9 @@ type pyFixture struct {
 
 func newPyFixture(t *testing.T, inSandbox bool) *pyFixture {
 	t.Helper()
+	if inSandbox && runtime.GOOS != "linux" {
+		t.Skip("sandbox py_exec fixture requires Linux /proc and SO_PEERCRED")
+	}
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 unavailable")
 	}

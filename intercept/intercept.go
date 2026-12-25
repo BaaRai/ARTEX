@@ -1123,9 +1123,20 @@ func judgeActionLabel(action string) string {
 	}
 }
 
+type textSubject struct {
+	raw     string
+	lower   string
+	lowerOK bool
+}
+
+func makeTextSubject(raw string) textSubject {
+	lower, lowerOK := asciiLower(raw)
+	return textSubject{raw: raw, lower: lower, lowerOK: lowerOK}
+}
+
 // matchState caches per-call derived views of a tool invocation (raw string
-// subject, parsed Bash AST, decoded Bash JSON input, and argv allow prefix) so
-// evaluating N rules parses and decodes the call at most once.
+// subject, parsed Bash AST, decoded Bash/py_exec JSON inputs, and argv allow
+// prefix) so evaluating N rules parses and decodes the call at most once.
 type matchState struct {
 	toolName    string
 	input       []byte
@@ -1141,10 +1152,7 @@ type matchState struct {
 	bashCmd     string
 	bashOK      bool
 	decReady    bool
-	decInput    string
-	decLowerOK  bool
-	decLower    string
-	decOK       bool
+	decInputs   []textSubject
 	prefixReady bool
 	prefix      []string
 	prefixOK    bool
@@ -1177,37 +1185,77 @@ func (m *matchState) bashAST() (*shsyntax.File, bool) {
 	return m.bashFile, m.bashOK
 }
 
-func (m *matchState) decodedInput() (string, string, bool, bool) {
+func (m *matchState) decodedInputs() []textSubject {
 	if !m.decReady {
 		m.decReady = true
 		if m.toolName == "py_exec" {
-			m.decInput, m.decOK = pyExecCommandInput(m.input)
+			for _, s := range pyExecCommandInputs(m.input) {
+				m.decInputs = append(m.decInputs, makeTextSubject(s))
+			}
 		} else if f, ok := m.bashAST(); ok {
-			m.decInput, m.decOK = bashDecodedInputFromAST(m.input, f)
-		}
-		if m.decOK {
-			m.decLower, m.decLowerOK = asciiLower(m.decInput)
+			if dec, ok := bashDecodedInputFromAST(m.input, f); ok {
+				m.decInputs = []textSubject{makeTextSubject(dec)}
+			}
 		}
 	}
-	return m.decInput, m.decLower, m.decLowerOK, m.decOK
+	return m.decInputs
 }
 
-// pyExecCommandInput returns the code of a py_exec call as the input of a Bash
+// pyExecCommandInputs returns the code of a py_exec call as the input of a Bash
 // call. Some built-in rules (unsafe deserialization, pipe into a shell) read the
 // value of a "command" key only; this way they read Python code too.
-func pyExecCommandInput(input []byte) (string, bool) {
+//
+// The first form is standard JSON ({"command":...}), matching rules written for
+// JSON-escaped command text (such as \\[nrt] in pipe-into-shell patterns). When
+// the code contains newlines or tabs, a second form keeps \n, \r and \t as
+// literal whitespace while still escaping quotes and backslashes so JSON-string
+// scans (?:[^"\\]|\\.)* cross embedded quotes and \b sees real line boundaries.
+func pyExecCommandInputs(input []byte) []string {
 	code := declaredFields(input).Code
 	if code == "" {
-		return "", false
+		return nil
 	}
 	// No HTML escaping, so < > & read as they do in the input as written.
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
 	if enc.Encode(map[string]string{"command": code}) != nil {
-		return "", false
+		return nil
 	}
-	return strings.TrimSpace(buf.String()), true
+	escaped := strings.TrimSpace(buf.String())
+	if !strings.ContainsAny(code, "\n\r\t") {
+		return []string{escaped}
+	}
+	return []string{escaped, pyExecCommandLineInput(code)}
+}
+
+// pyExecCommandLineInput wraps code in {"command":"..."} while preserving
+// literal \n, \r and \t boundaries so word-boundary and line-bounded patterns
+// match newline- or tab-separated Python statements, while escaping quotes,
+// backslashes, and other control characters so JSON-string scans stay within
+// the value.
+func pyExecCommandLineInput(code string) string {
+	var sb strings.Builder
+	sb.Grow(len(code) + 16)
+	sb.WriteString(`{"command":"`)
+	for i := 0; i < len(code); i++ {
+		c := code[i]
+		switch c {
+		case '\\', '"':
+			sb.WriteByte('\\')
+			sb.WriteByte(c)
+		case '\n', '\r', '\t':
+			sb.WriteByte(c)
+		default:
+			if c < 0x20 {
+				fmt.Fprintf(&sb, `\u%04x`, c)
+			} else {
+				sb.WriteByte(c)
+			}
+		}
+	}
+	sb.WriteString(`"}`)
+	return sb.String()
 }
 
 func (m *matchState) argvAllowPrefix() ([]string, bool) {
@@ -1431,8 +1479,12 @@ func ruleMatchesState(r compiledRule, ms *matchState) bool {
 	if r.MatchTarget != "tool_input" || (r.Action != "deny" && r.Action != "ask") {
 		return false
 	}
-	decoded, decLower, decLowerOK, ok := ms.decodedInput()
-	return ok && textRuleMatchesFast(r, decoded, decLower, decLowerOK)
+	for _, dec := range ms.decodedInputs() {
+		if textRuleMatchesFast(r, dec.raw, dec.lower, dec.lowerOK) {
+			return true
+		}
+	}
+	return false
 }
 
 // textRuleMatchesFast checks the sound ASCII needle prefilter before running RE2.
