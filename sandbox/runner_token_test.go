@@ -114,17 +114,20 @@ func TestRunnerAuthCaseInsensitiveBearer(t *testing.T) {
 		t.Fatal(err)
 	}
 	cases := []struct {
-		header string
-		want   int
+		header  string
+		want    int
+		wantErr string
 	}{
-		{"Bearer super-runner-tok", http.StatusOK},
-		{"bearer super-runner-tok", http.StatusOK},
-		{"BEARER super-runner-tok", http.StatusOK},
-		{"  BeArEr   super-runner-tok  ", http.StatusOK},
-		{"Bearer   ", http.StatusUnauthorized},
-		{"Bearer wrong", http.StatusUnauthorized},
-		{"Basic super-runner-tok", http.StatusUnauthorized},
-		{"", http.StatusUnauthorized},
+		{"Bearer super-runner-tok", http.StatusOK, ""},
+		{"bearer super-runner-tok", http.StatusOK, ""},
+		{"BEARER super-runner-tok", http.StatusOK, ""},
+		{"  BeArEr   super-runner-tok  ", http.StatusOK, ""},
+		{"Bearer   ", http.StatusUnauthorized, "missing bearer token"},
+		{"Bearer", http.StatusUnauthorized, "missing bearer token"},
+		{"Bearer wrong", http.StatusUnauthorized, "invalid bearer token"},
+		{"Bearer super-runner-tok extra", http.StatusUnauthorized, "invalid bearer token"},
+		{"Basic super-runner-tok", http.StatusUnauthorized, "missing bearer token"},
+		{"", http.StatusUnauthorized, "missing bearer token"},
 	}
 	for _, tc := range cases {
 		r := httptest.NewRequest(http.MethodGet, "/v1/health", nil)
@@ -135,6 +138,9 @@ func TestRunnerAuthCaseInsensitiveBearer(t *testing.T) {
 		rs.Handler().ServeHTTP(w, r)
 		if w.Code != tc.want {
 			t.Errorf("Authorization %q: got status %d, want %d", tc.header, w.Code, tc.want)
+		}
+		if tc.wantErr != "" && !strings.Contains(w.Body.String(), tc.wantErr) {
+			t.Errorf("Authorization %q: got body %q, want %q", tc.header, w.Body.String(), tc.wantErr)
 		}
 	}
 }
