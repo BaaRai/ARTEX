@@ -44,6 +44,52 @@ func replaceHostCaseInsensitive(text, oldHost, newHost string) (string, bool) {
 	return b.String(), true
 }
 
+// hostPortAfter matches the port that follows a host in a URL or host:port pair.
+var hostPortAfter = regexp.MustCompile(`^\]?:([0-9]{1,5})(?:[^0-9]|$)`)
+
+// goalPort returns the port text gives host, or "" when it names none or more
+// than one: then there is no telling which one the new URL replaces.
+func goalPort(text, host string) string {
+	port := ""
+	for _, m := range wholeHostMatches(text, host) {
+		p := hostPortAfter.FindStringSubmatch(text[m[1]:])
+		if p == nil {
+			continue
+		}
+		if port != "" && port != p[1] {
+			return ""
+		}
+		port = p[1]
+	}
+	return port
+}
+
+// retargetText rewrites oldHost to newHost and, where the host carries oldPort,
+// that port to newPort. An empty oldPort leaves every port alone; an empty
+// newPort removes the old one.
+func retargetText(text, oldHost, newHost, oldPort, newPort string) (string, bool) {
+	out := text
+	if oldPort != "" && oldPort != newPort {
+		var b strings.Builder
+		last := 0
+		for _, m := range wholeHostMatches(text, oldHost) {
+			p := hostPortAfter.FindStringSubmatchIndex(text[m[1]:])
+			if p == nil || text[m[1]+p[2]:m[1]+p[3]] != oldPort {
+				continue
+			}
+			b.WriteString(text[last : m[1]+p[2]-1]) // up to the colon
+			if newPort != "" {
+				b.WriteString(":" + newPort)
+			}
+			last = m[1] + p[3]
+		}
+		b.WriteString(text[last:])
+		out = b.String()
+	}
+	out, _ = replaceHostCaseInsensitive(out, oldHost, newHost)
+	return out, out != text
+}
+
 // MentionsHost reports whether text names host as a whole host, or names a
 // subdomain of it.
 func MentionsHost(text, host string) bool {
@@ -98,11 +144,10 @@ func wholeHostMatches(text, host string) [][]int {
 // retargetGoal rewrites oldHost to newHost in a task goal. When the goal
 // names neither host, it appends the new target. Both checks match whole
 // hosts only, so a goal naming 10.0.0.10 still gets the suffix for 10.0.0.1.
-func retargetGoal(goal, oldHost, newHost, newBaseURL string) string {
-	if updated, ok := replaceHostCaseInsensitive(goal, oldHost, newHost); ok {
-		return updated
-	}
-	if len(wholeHostMatches(goal, newHost)) > 0 {
+// A new port the goal does not end up naming needs the suffix too.
+func retargetGoal(goal, oldHost, newHost, oldPort, newPort, newBaseURL string) string {
+	goal, _ = retargetText(goal, oldHost, newHost, oldPort, newPort)
+	if len(wholeHostMatches(goal, newHost)) > 0 && (newPort == "" || goalPort(goal, newHost) == newPort) {
 		return goal
 	}
 	return strings.TrimSpace(goal) + " [Target: " + strings.TrimSpace(newBaseURL) + "]"
@@ -142,7 +187,8 @@ func (d *DB) RetargetTask(ctx context.Context, taskID int64, oldHost, newBaseURL
 		return nil, err
 	}
 
-	newGoal := retargetGoal(curGoal, oldH, newH, newBaseURL)
+	oldPort, newPort := goalPort(curGoal, oldH), u.Port()
+	newGoal := retargetGoal(curGoal, oldH, newH, oldPort, newPort, newBaseURL)
 	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET goal=$1 WHERE id=$2`, newGoal, taskID); err != nil {
 		return nil, err
 	}
@@ -178,7 +224,7 @@ func (d *DB) RetargetTask(ctx context.Context, taskID int64, oldHost, newBaseURL
 		var p map[string]any
 		if json.Unmarshal(raw, &p) == nil {
 			if txt, _ := p["text"].(string); txt != "" {
-				if updated, ok := replaceHostCaseInsensitive(txt, oldH, newH); ok {
+				if updated, ok := retargetText(txt, oldH, newH, oldPort, newPort); ok {
 					p["text"] = updated
 					b, _ := json.Marshal(p)
 					goalUpds = append(goalUpds, goalUpd{id: id, payload: string(b)})
@@ -211,7 +257,7 @@ func (d *DB) RetargetTask(ctx context.Context, taskID int64, oldHost, newBaseURL
 			cRows.Close()
 			return nil, err
 		}
-		if updated, ok := replaceHostCaseInsensitive(txt, oldH, newH); ok {
+		if updated, ok := retargetText(txt, oldH, newH, oldPort, newPort); ok {
 			cUpds = append(cUpds, cUpd{id: id, text: updated})
 		}
 	}
