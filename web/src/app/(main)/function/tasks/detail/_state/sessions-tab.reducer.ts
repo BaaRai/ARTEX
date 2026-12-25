@@ -181,6 +181,8 @@ export type SessionsTabAction =
       activeKey: string;
       atBottom: boolean;
       maxKeep: number;
+      /** The step is not newer than the history snapshot, so it does not count as unread. */
+      fromHistory?: boolean;
     }
   // workers
   | { type: "intentsReset" }
@@ -246,8 +248,11 @@ function receiveActivity(
   activeK: string,
   atBottom: boolean,
   maxKeep: number,
+  fromHistory: boolean,
 ): SessionStore {
   const cur = prev[k] ?? emptyState();
+  const added = fromHistory ? 0 : 1;
+  const lastTs = a.ts > cur.lastTs ? a.ts : cur.lastTs; // a late step can be older
   // Merge into sessions that are loaded, actively loading, or the current
   // view (so returning is instant + a frame that lands mid-load isn't lost).
   // A cold, inactive session also keeps a tiny accounting tail so the
@@ -257,7 +262,7 @@ function receiveActivity(
       a.kind === "usage" || a.kind === "result" ? mergeBySeq(cur.items, [a]).slice(-4) : cur.items;
     return {
       ...prev,
-      [k]: { ...cur, items: accountingItems, lastTs: a.ts, unread: cur.unread + 1 },
+      [k]: { ...cur, items: accountingItems, lastTs, unread: cur.unread + added },
     };
   }
   let items = mergeBySeq(cur.items, [a]);
@@ -271,8 +276,8 @@ function receiveActivity(
     hasMore = true;
     earliestSeq = items[0].seq;
   }
-  const unread = k === activeK ? 0 : cur.unread + 1;
-  return { ...prev, [k]: { ...cur, items, lastTs: a.ts, unread, hasMore, earliestSeq } };
+  const unread = k === activeK ? 0 : cur.unread + added;
+  return { ...prev, [k]: { ...cur, items, lastTs, unread, hasMore, earliestSeq } };
 }
 
 function patchIntentRows(rows: TaskNode[], intentId: string, state?: string): TaskNode[] {
@@ -444,6 +449,7 @@ export function sessionsTabReducer(state: SessionsTabState, action: SessionsTabA
           action.activeKey,
           action.atBottom,
           action.maxKeep,
+          action.fromHistory ?? false,
         ),
       };
 

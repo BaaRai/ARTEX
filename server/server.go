@@ -4399,6 +4399,10 @@ func (s *Server) streamLogsFrom(w http.ResponseWriter, r *http.Request, sink *lo
 	}
 }
 
+// activityOverlap is how far before the last received step a reconnect starts.
+// It has to be longer than a transaction that stores an activity.
+const activityOverlap = 30 * time.Second
+
 func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 	if _, ok := requestPrincipal(r); !ok {
 		writeErr(w, 401, "Unauthorized")
@@ -4426,9 +4430,11 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 	// exactly where it dropped. A fresh/manual connect has no header and passes
 	// since=<snapshot_cursor> from the history page instead.
 	since := int64(atoiDefault(r.URL.Query().Get("since"), 0))
+	reconnect := false
 	if le := r.Header.Get("Last-Event-ID"); le != "" {
 		if n, err := strconv.ParseInt(le, 10, 64); err == nil {
 			since = n
+			reconnect = true
 		}
 	}
 
@@ -4469,6 +4475,22 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 	// the skip below drops any that this replay already sent.
 	const replayBatch = 500
 	replayed := map[int64]struct{}{}
+	if reconnect {
+		// A lower ID can commit after the last one the client received, so repeat
+		// the steps created shortly before it. The client skips those it has.
+		items, err := t.Store.ActivityOverlap(intentPtr, since, activityOverlap, replayBatch)
+		if err != nil {
+			log.Printf("[activity/stream] task=%s overlap since=%d: %v", t.ID, since, err)
+			return
+		}
+		for _, a := range items {
+			if !s.sessionOK(tok) {
+				return
+			}
+			replayed[a.ID] = struct{}{}
+			sendSSE(a)
+		}
+	}
 	for {
 		items, cursor, err := t.Store.ActivityList(intentPtr, since, replayBatch)
 		if err != nil {
