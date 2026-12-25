@@ -1892,6 +1892,7 @@ func findExecMatches(w *argvWalk, args []callWord, depth int) bool {
 // "flock [opts] <file> -c <cmd-string>" / "flock [opts] -c <cmd-string> <file>".
 func flockMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
 	spec := wrapperSpecs["flock"]
+	hasFD := false
 	i := 0
 	for i < len(args) {
 		if !args[i].Literal {
@@ -1918,9 +1919,13 @@ func flockMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
 					continue
 				}
 				if spec.longArg[flagName] {
+					if flagName == "fd" {
+						hasFD = true
+					}
 					i++
 					continue
 				}
+				w.possible = true
 				return false
 			}
 			if name == "command" {
@@ -1938,12 +1943,16 @@ func flockMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
 				continue
 			}
 			if spec.longArg[name] {
+				if name == "fd" {
+					hasFD = true
+				}
 				if i+1 >= len(args) {
 					return false
 				}
 				i += 2
 				continue
 			}
+			w.possible = true
 			return false
 		}
 
@@ -1979,6 +1988,7 @@ func flockMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
 					consumedNext = true
 				}
 			default:
+				w.possible = true
 				return false
 			}
 		}
@@ -1989,11 +1999,13 @@ func flockMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
 		}
 	}
 
-	// Skip positional <lockfile>.
-	if i >= len(args) {
-		return false
+	// Skip positional <lockfile> unless --fd was already supplied.
+	if !hasFD {
+		if i >= len(args) {
+			return false
+		}
+		i++
 	}
-	i++
 	if i >= len(args) {
 		return false
 	}
@@ -2189,8 +2201,8 @@ var wrapperSpecs = map[string]wrapperSpec{
 	"flock": {
 		shortNoArg:   "sxeunFo",
 		shortArg:     "wE",
-		longNoArg:    strSet("shared", "exclusive", "unlock", "nb", "nonblock", "no-fork", "close", "verbose"),
-		longArg:      strSet("timeout", "wait", "conflict-exit-code"),
+		longNoArg:    strSet("shared", "exclusive", "unlock", "nb", "nonblock", "nonblocking", "no-fork", "close", "verbose", "fcntl"),
+		longArg:      strSet("timeout", "wait", "conflict-exit-code", "start", "length", "fd"),
 		posBeforeCmd: 1, // LOCKFILE
 	},
 	"strace": {
