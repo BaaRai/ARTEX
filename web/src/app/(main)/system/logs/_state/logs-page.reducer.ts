@@ -74,33 +74,48 @@ function appendLive(state: LogsPageState, incoming: LogLine[]): LogsPageState {
   if (state.paused || !incoming.length) return state;
   const seenKeys = new Set<string>();
   const seenIds = new Set<number>();
-  // Times of the lines received before they had a database ID, by text.
+  // Rows received before they had a database ID, by text.
   const unsaved = new Map<string, number[]>();
-  for (const line of state.lines) {
+  state.lines.forEach((line, i) => {
     seenKeys.add(logLineKey(line));
-    if (line.db_id) seenIds.add(line.db_id);
-    else unsaved.set(line.text, [...(unsaved.get(line.text) ?? []), Date.parse(line.ts)]);
-  }
-  // A restarted server replays its last rows with new seq values.
-  const alreadyShown = (line: LogLine) =>
-    !!line.db_id &&
-    (seenIds.has(line.db_id) ||
-      !!unsaved.get(line.text)?.some((ts) => Math.abs(Date.parse(line.ts) - ts) <= PERSIST_DELAY_MS));
+    if (line.db_id) {
+      seenIds.add(line.db_id);
+      return;
+    }
+    const rows = unsaved.get(line.text);
+    if (rows) rows.push(i);
+    else unsaved.set(line.text, [i]);
+  });
+  let lines = state.lines;
+  // A restarted server replays its last saved rows with seq values below any
+  // live line. Give the row already on screen its ID instead of repeating it.
+  const matchRestored = (line: LogLine): boolean => {
+    const rows = line.db_id ? unsaved.get(line.text) : undefined;
+    const at = rows?.findIndex((i) => {
+      const shown = state.lines[i];
+      return line.seq < shown.seq && Math.abs(Date.parse(line.ts) - Date.parse(shown.ts)) <= PERSIST_DELAY_MS;
+    });
+    if (!rows || at === undefined || at < 0) return false;
+    const [i] = rows.splice(at, 1);
+    if (lines === state.lines) lines = [...lines];
+    lines[i] = { ...lines[i], db_id: line.db_id };
+    return true;
+  };
   const fresh: LogLine[] = [];
   for (const line of incoming) {
     // Persisted history uses synthetic seq values. A replay can carry the same
     // row with its original seq, so compare persisted IDs as well.
     const key = logLineKey(line);
-    if (seenKeys.has(key) || alreadyShown(line)) continue;
+    if (seenKeys.has(key) || (line.db_id && seenIds.has(line.db_id))) continue;
     seenKeys.add(key);
     if (line.db_id) seenIds.add(line.db_id);
-    fresh.push(line);
+    if (!matchRestored(line)) fresh.push(line);
   }
-  if (!fresh.length) return state;
+  if (!fresh.length && lines === state.lines) return state;
 
   // A user can load older rows before the live tail reaches its limit.
   const limit = state.historyLoaded ? HISTORY_LINES_MAX : LIVE_LINES_MAX;
-  const merged = state.lines.concat(fresh);
+  const merged = lines.concat(fresh);
   return withLines(state, merged.length > limit ? merged.slice(-limit) : merged);
 }
 

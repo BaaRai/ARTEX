@@ -143,4 +143,11 @@ test("lines from a restarted server are kept, and the rows it replays are not re
     s.lines.map((l) => l.text),
     ["old a", "old b", "started", "ready"],
   );
+  // The rows on screen take the ID of their replay, so older logs can be loaded.
+  assert.equal(s.beforeId, 7);
+  assert.equal(s.hasMore, true);
+
+  // The same text a second later is another line, also when it arrives saved.
+  const repeated = reduce([live(at(101, 1, "retrying")), live(at(102, 2, "retrying", { db_id: 9 }))]);
+  assert.equal(repeated.lines.length, 2);
 });
