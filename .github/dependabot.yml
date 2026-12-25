@@ -29,3 +29,25 @@ updates:
       interval: "weekly"
     commit-message:
       prefix: "deps(actions)"
+
+  # Go modules: govulncheck in CI reports reachable vulnerabilities, but
+  # nothing proposes the version bumps that fix them.
+  - package-ecosystem: "gomod"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "deps(go)"
+
+  # The web console and the REA sandbox helper both ship a package-lock.json
+  # that CI installs with npm ci; keep their dependencies proposed weekly too.
+  - package-ecosystem: "npm"
+    directories:
+      - "/web"
+      - "/sandbox/rea"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "deps(npm)"
