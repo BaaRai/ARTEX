@@ -125,3 +125,22 @@ test("live replay does not duplicate already loaded persisted history", () => {
     [18, 19, 20, 21],
   );
 });
+
+test("lines from a restarted server are kept, and the rows it replays are not repeated", () => {
+  const at = (seq, second, text, extra = {}) =>
+    line(seq, { ts: `2026-12-25T10:00:${String(second).padStart(2, "0")}Z`, text, ...extra });
+  const s = reduce([
+    live(at(101, 1, "old a"), at(102, 2, "old b")),
+    // The database stamps the row a moment later, and the new process renumbers it.
+    live(
+      at(99, 1, "old a", { db_id: 7 }),
+      at(100, 3, "old b", { db_id: 8 }),
+      at(101, 30, "started"),
+      at(102, 31, "ready"),
+    ),
+  ]);
+  assert.deepEqual(
+    s.lines.map((l) => l.text),
+    ["old a", "old b", "started", "ready"],
+  );
+});

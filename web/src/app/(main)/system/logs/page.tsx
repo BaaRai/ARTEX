@@ -14,7 +14,7 @@ import { MOCK } from "@/lib/mock/enabled";
 import type { LogLine } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-import { HISTORY_LINES_MAX, initialLogsPageState, logsPageReducer } from "./_state/logs-page.reducer";
+import { HISTORY_LINES_MAX, initialLogsPageState, logLineKey, logsPageReducer } from "./_state/logs-page.reducer";
 
 const HISTORY_PAGE_SIZE = 200;
 const LIVE_BATCH_SIZE = 200;
@@ -253,7 +253,7 @@ export default function LogsPage() {
               const body =
                 l.tag && l.text.startsWith("[" + l.tag + "]") ? l.text.slice(l.tag.length + 2).trimStart() : l.text;
               return (
-                <div key={l.seq} className="flex items-start gap-2 px-1 py-0.5 hover:bg-muted/40">
+                <div key={logLineKey(l)} className="flex items-start gap-2 px-1 py-0.5 hover:bg-muted/40">
                   <span className={cn("mt-1.5 size-1.5 shrink-0 rounded-full", levelDot[l.level])} />
                   <span className="shrink-0 tabular-nums text-muted-foreground">{fmtTime(l.ts)}</span>
                   {l.tag && (
