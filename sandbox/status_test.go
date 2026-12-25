@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -159,6 +161,8 @@ func TestKubePodStates(t *testing.T) {
 		"image":       {`{"status":{"phase":"Pending","containerStatuses":[{"state":{"waiting":{"reason":"ImagePullBackOff","message":"secret registry"}}}]}}`, StateFailed, "ImagePullBackOff", false},
 		"crash loop":  {`{"status":{"phase":"Running","containerStatuses":[{"state":{"waiting":{"reason":"CrashLoopBackOff"}}}]}}`, StateFailed, "CrashLoopBackOff", false},
 		"exited":      {`{"status":{"phase":"Running","containerStatuses":[{"state":{"terminated":{"reason":"OOMKilled"}}}]}}`, StateStopped, "OOMKilled", false},
+		"restarted":   {`{"status":{"phase":"Running","containerStatuses":[{"ready":true,"restartCount":3,"lastState":{"terminated":{"reason":"OOMKilled"}}}]}}`, StateRunning, "OOMKilled", true},
+		"restarted 2": {`{"status":{"phase":"Running","containerStatuses":[{"ready":true,"restartCount":1}]}}`, StateRunning, "Restarted", true},
 		"evicted":     {`{"status":{"phase":"Failed"}}`, StateStopped, "", false},
 		"terminating": {`{"metadata":{"deletionTimestamp":"now"},"status":{"phase":"Running","containerStatuses":[{"ready":true}]}}`, StateTerminating, "", false},
 		"node lost":   {`{"status":{"phase":"Unknown"}}`, StateUnknown, "", false},
@@ -238,6 +242,7 @@ type statusDocker struct {
 	containers []map[string]any
 	env        map[string][]string // by container ID; no entry answers 404
 	fail       bool
+	hang       map[string]bool // inspects that never answer
 
 	mu       sync.Mutex
 	inspects []string
@@ -255,6 +260,11 @@ func (f *statusDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			f.t.Errorf("container list query = %q", r.URL.RawQuery)
 		}
 		writeJSON(w, f.containers)
+	case f.hang[id]:
+		f.mu.Lock()
+		f.inspects = append(f.inspects, id)
+		f.mu.Unlock()
+		<-r.Context().Done()
 	case f.env[id] != nil:
 		f.mu.Lock()
 		f.inspects = append(f.inspects, id)
@@ -322,6 +332,54 @@ func TestDockerTaskStatus(t *testing.T) {
 	f.fail = true
 	if code, body := rawTasks(t, base); code != http.StatusConflict || strings.Contains(body, "daemon detail") {
 		t.Errorf("failing engine: HTTP %d %s, want 409 without the engine's message", code, body)
+	}
+}
+
+// A proxy whose inspect hangs costs its own scope, not the list, and many of
+// them stay below the time the panel waits.
+func TestDockerTaskStatusHangingInspect(t *testing.T) {
+	f := &statusDocker{t: t, env: map[string][]string{"p7": {"ARTEX_SCOPE_DOMAINS=example.com"}}, hang: map[string]bool{"p8": true}}
+	for _, id := range []string{"7", "8"} {
+		f.add("w"+id, id, ComponentWorker, "running")
+		f.add("p"+id, id, ComponentProxy, "running")
+	}
+	b, _ := newCaptureBackend(t, f, "")
+	var logs strings.Builder
+	log.SetOutput(&logs)
+	defer log.SetOutput(os.Stderr)
+
+	start := time.Now()
+	res, err := b.taskStatus(t.Context())
+	if took := time.Since(start); err != nil || took > 3*time.Second {
+		t.Fatalf("err = %v after %s", err, took)
+	}
+	if ts := statusByID(t, res, "7"); !ts.Scope.Known {
+		t.Errorf("task 7 = %+v, want its scope", ts)
+	}
+	if ts := statusByID(t, res, "8"); ts.Scope.Known || ts.Health != HealthHealthy {
+		t.Errorf("task 8 = %+v, want it listed without a known scope", ts)
+	}
+
+	for i := range 60 {
+		id := fmt.Sprint(100 + i)
+		f.add("p"+id, id, ComponentProxy, "running")
+		f.hang["p"+id] = true
+	}
+	logs.Reset()
+	start = time.Now()
+	res, err = b.taskStatus(t.Context())
+	if took := time.Since(start); err != nil || len(res.Tasks) != 62 || took > statusInspectsTimeout+time.Second {
+		t.Errorf("%d tasks, err = %v after %s", len(res.Tasks), err, took)
+	}
+	if n := strings.Count(logs.String(), "task status"); n != 1 {
+		t.Errorf("%d log lines, want 1: %s", n, logs.String())
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	start = time.Now()
+	if _, err := b.taskStatus(ctx); !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 900*time.Millisecond {
+		t.Errorf("cancelled request: err = %v after %s", err, time.Since(start))
 	}
 }
 

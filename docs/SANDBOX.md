@@ -453,11 +453,13 @@ This behavior is surfaced explicitly rather than failing silently:
 
 ### Reading the Sandbox Status
 
-`GET /api/sandbox/overview` (any signed-in user) returns what the runner runs now, for the Docker and the Kubernetes backend. It only reads, and it takes no lock that a command needs.
+`GET /api/sandbox/overview` (any signed-in user) returns what the runner runs now, for the Docker and the Kubernetes backend. It only reads, and it takes no task lock. Two ARTEX installations on one Docker daemon see each other's sandboxes here.
 
 - `runner`: whether the runner answered (`reachable`), whether it reaches its backend (`backend_ok`), and its `version`.
 - `tasks`: at most 100, those that run something first, then the newest. Each has its `health` (`healthy`, `starting`, `degraded`, `stopped` or `unknown`), the `state`, `ready` and `created_at` of its `worker` and `proxy`, the number of its other containers or pods (`extra`, MCP servers), its `scope` and the last 20 decisions of its egress audit log (`egress`, from at most the last 32 KiB). `tasks_total` and `tasks_truncated` say when some are left out.
-- `scope` is the allowlist the task's proxy was created with, at most 50 domains and 50 CIDRs, and the number of block rules. With `known: false` there was no proxy to read it from. After a restart of the Docker runner a task shows `degraded` without a proxy until its next command, which starts a new one.
+- `degraded` is normal in some cases. After a restart of the Docker runner a task has no proxy, and after a command timeout or a failed kill it can have no worker; its next command starts a new one. It also shows briefly while Docker sets up a task.
+- `reason` on a running pod is why its container last restarted: a crashing container can look ready between two restarts.
+- `scope` is the allowlist the task's proxy was created with, at most 50 domains and 50 CIDRs, and the number of block rules. With `known: false` there was no proxy, or its scope could not be read in time (the runner log says so).
 
 The answer is `200` also when the runner does not answer as expected. `tasks_error` then says why the list is empty: `unreachable`, `timeout`, `unauthorized`, `backend_unavailable`, `unsupported` (a runner older than this route) or `not_configured`. The panel log has the details. The answer holds no environment, token, certificate or block rule.
 

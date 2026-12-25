@@ -147,6 +147,7 @@ func TestSandboxOverviewDegraded(t *testing.T) {
 		"backend down":   {answer(409, sandbox.HealthResponse{Version: "1.2.3"}), true, false, runnerErrBackend, runnerErrBackend},
 		"wrong token":    {answer(401, secret), true, false, runnerErrUnauthorized, runnerErrUnauthorized},
 		"runner failing": {answer(500, secret), false, false, runnerErrUnreachable, runnerErrUnreachable},
+		"wrong URL":      {http.NotFound, false, false, runnerErrUnreachable, runnerErrUnreachable},
 		"not the runner": {func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "<html>") }, false, false, runnerErrUnreachable, runnerErrUnreachable},
 		"list fails": {func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/v1/tasks" {

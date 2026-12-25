@@ -112,7 +112,7 @@ func (s *Server) readSandboxOverview(ctx context.Context) sandboxOverviewRespons
 		Version:   health.Version,
 	}
 	if err != nil {
-		resp.Runner.Error = overviewErrorCode("health", err)
+		resp.Runner.Error = overviewErrorCode("health", err) // a 404 here is a wrong runner URL
 		resp.TasksError = resp.Runner.Error
 		return resp
 	}
@@ -122,6 +122,10 @@ func (s *Server) readSandboxOverview(ctx context.Context) sandboxOverviewRespons
 		return resp
 	}
 	list, err := client.Tasks(ctx)
+	if errors.Is(err, sandbox.ErrNotFound) {
+		resp.TasksError = runnerErrUnsupported // not logged: an older runner answers this every time
+		return resp
+	}
 	if err != nil {
 		resp.TasksError = overviewErrorCode("task list", err)
 		return resp
@@ -144,12 +148,8 @@ func (s *Server) readSandboxOverview(ctx context.Context) sandboxOverviewRespons
 	return resp
 }
 
-// overviewErrorCode names a runner error for the response and logs it, unless
-// an older runner answers this way every time.
+// overviewErrorCode logs a runner error and names it for the response.
 func overviewErrorCode(what string, err error) string {
-	if errors.Is(err, sandbox.ErrNotFound) {
-		return runnerErrUnsupported
-	}
 	log.Printf("[sandbox] overview: runner %s: %v", what, err)
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):

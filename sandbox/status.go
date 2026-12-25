@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -11,6 +12,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -23,6 +25,12 @@ const (
 	maxStatusListBytes   = 32 << 20
 	maxStatusObjectBytes = 1 << 20
 	statusTimeout        = 10 * time.Second
+
+	// The proxy inspects of one Docker answer: a container that does not answer
+	// costs its scope, not the list. Together they stay below the panel's 8 s.
+	statusInspectTimeout  = time.Second
+	statusInspectsTimeout = 4 * time.Second
+	statusInspectParallel = 8
 )
 
 // ComponentStatus.State values, the same for both backends.
@@ -51,13 +59,13 @@ type ComponentStatus struct {
 	Name      string `json:"name,omitempty"`
 	State     string `json:"state"`
 	Ready     bool   `json:"ready"`
-	Reason    string `json:"reason,omitempty"`     // the engine's word for a state that is not running
+	Reason    string `json:"reason,omitempty"`     // the engine's word for a state that is not running, or why a running pod last restarted
 	CreatedAt string `json:"created_at,omitempty"` // RFC 3339
 }
 
 // ScopeStatus is the allowlist the task's egress proxy was created with. Known
-// is false without a proxy to read it from: the empty lists then mean "not
-// known", not "everything denied". DenyRules counts the block rules.
+// is false without a proxy, or when its scope could not be read: the empty lists
+// then mean "not known", not "everything denied". DenyRules counts the block rules.
 type ScopeStatus struct {
 	Known     bool     `json:"known"`
 	Domains   []string `json:"domains"`
@@ -316,6 +324,13 @@ func (p *kubeStatusPod) object() *statusObject {
 		o.State = StateUnknown
 	}
 	for _, c := range p.Status.ContainerStatuses {
+		// Between two restarts a crashing container runs and can be ready.
+		if c.RestartCount > 0 {
+			reason = "Restarted"
+			if t := c.LastState.Terminated; t != nil && t.Reason != "" {
+				reason = t.Reason
+			}
+		}
 		if t := c.State.Terminated; t != nil {
 			o.State, o.Ready, reason = StateStopped, false, t.Reason
 		} else if w := c.State.Waiting; w != nil {
@@ -395,6 +410,9 @@ func (b *DockerBackend) getStatusJSON(ctx context.Context, path string, limit in
 		return err
 	}
 	defer drainClose(resp)
+	if resp.StatusCode == http.StatusNotFound {
+		return ErrNotFound
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("%w: HTTP %d", ErrDockerUnavailable, resp.StatusCode)
 	}
@@ -436,25 +454,54 @@ func (b *DockerBackend) taskStatus(ctx context.Context) (TasksResponse, error) {
 		tasks.add(tid, c.Labels[LabelComponent], o)
 	}
 	ids := tasks.pick()
+	proxies := make([]*statusObject, 0, len(ids))
 	for _, id := range ids {
-		p := tasks[id].proxy
-		if p == nil {
-			continue
-		}
-		var info struct {
-			Config struct{ Env []string }
-		}
-		// A proxy removed since the list has no scope any more: report it as not known.
-		if err := b.getStatusJSON(ctx, "/containers/"+url.PathEscape(p.id)+"/json", maxStatusObjectBytes, &info); err != nil {
-			if ctx.Err() != nil {
-				return TasksResponse{}, ctx.Err()
-			}
-			continue
-		}
-		for _, kv := range info.Config.Env {
-			k, v, _ := strings.Cut(kv, "=")
-			p.scope.setEnv(k, v)
+		if p := tasks[id].proxy; p != nil {
+			proxies = append(proxies, p)
 		}
 	}
+	b.readScopes(ctx, proxies)
+	if err := ctx.Err(); err != nil {
+		return TasksResponse{}, err
+	}
 	return tasks.response(BackendDocker, ids, false), nil
+}
+
+// readScopes inspects the proxies, a few at a time. The scope of one that does
+// not answer in time stays unknown.
+func (b *DockerBackend) readScopes(parent context.Context, proxies []*statusObject) {
+	ctx, cancel := context.WithTimeout(parent, statusInspectsTimeout)
+	defer cancel()
+	errs := make([]error, len(proxies))
+	slots := make(chan struct{}, statusInspectParallel)
+	var wg sync.WaitGroup
+	for i, p := range proxies {
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			errs[i] = b.readScope(ctx, p)
+		})
+	}
+	wg.Wait()
+	// A proxy removed since the list is no failure.
+	errs = slices.DeleteFunc(errs, func(err error) bool { return err == nil || errors.Is(err, ErrNotFound) })
+	if len(errs) > 0 && parent.Err() == nil {
+		log.Printf("[runner] task status: scope of %d of %d proxies not read, first error: %v", len(errs), len(proxies), errs[0])
+	}
+}
+
+func (b *DockerBackend) readScope(ctx context.Context, p *statusObject) error {
+	ctx, cancel := context.WithTimeout(ctx, statusInspectTimeout)
+	defer cancel()
+	var info struct {
+		Config struct{ Env []string }
+	}
+	if err := b.getStatusJSON(ctx, "/containers/"+url.PathEscape(p.id)+"/json", maxStatusObjectBytes, &info); err != nil {
+		return err
+	}
+	for _, kv := range info.Config.Env {
+		k, v, _ := strings.Cut(kv, "=")
+		p.scope.setEnv(k, v)
+	}
+	return nil
 }

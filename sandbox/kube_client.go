@@ -217,7 +217,13 @@ type kubePod struct {
 	Status   struct {
 		Phase             string `json:"phase"`
 		ContainerStatuses []struct {
-			Ready bool `json:"ready"`
+			Ready        bool `json:"ready"`
+			RestartCount int  `json:"restartCount"`
+			LastState    struct {
+				Terminated *struct {
+					Reason string `json:"reason"`
+				} `json:"terminated"`
+			} `json:"lastState"`
 			State struct {
 				Waiting *struct {
 					Reason  string `json:"reason"`
