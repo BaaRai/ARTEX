@@ -419,9 +419,10 @@ func (s *Server) dreamerSnapshot(ctx context.Context, t *Task) (agent.DreamerSna
 	rows, err := s.m.pg.QueryContext(ctx, `SELECT id,COALESCE(worker,''),COALESCE(kind,''),
 CASE WHEN kind='thinking' THEN '' ELSE left(COALESCE(detail,''),4096) END,
 CASE WHEN kind='thinking' THEN '' ELSE left(COALESCE(summary,''),1024) END,created_at
-FROM activity a WHERE exploration_id=$1 AND COALESCE(kind,'') NOT IN ('thinking','usage') AND COALESCE(worker,'')<>'dreamer'
+FROM activity a WHERE a.exploration_id=$1
+AND `+db.DreamerEligibleActivitySQL("a")+`
 AND NOT EXISTS(SELECT 1 FROM task_dreamer_activity seen WHERE seen.task_id=$2 AND seen.activity_id=a.id)
-ORDER BY id LIMIT 20`, t.ExpID, id)
+ORDER BY a.id LIMIT 20`, t.ExpID, id)
 	if err != nil {
 		return out, nil, err
 	}
@@ -455,8 +456,22 @@ ORDER BY id LIMIT 20`, t.ExpID, id)
 	if len(out.Sources) == 0 {
 		return out, processed, nil
 	}
-	facts, err := s.m.pg.QueryContext(ctx, `SELECT id,COALESCE(origin,'fact'),COALESCE(payload->>'summary',''),COALESCE(payload->>'confidence',''),COALESCE(payload->>'source',''),COALESCE(payload->>'provenance',''),COALESCE(payload->>'provenance_note',''),created_at
-FROM exploration_nodes WHERE exploration_id=$1 AND kind='fact' AND COALESCE(origin,'')<>'dreamer' ORDER BY id DESC LIMIT 4`, t.ExpID)
+	facts, err := s.m.pg.QueryContext(ctx, `SELECT f.id,COALESCE(f.origin,'fact'),COALESCE(f.payload->>'summary',''),COALESCE(f.payload->>'confidence',''),COALESCE(f.payload->>'source',''),COALESCE(f.payload->>'provenance',''),COALESCE(f.payload->>'provenance_note',''),f.created_at
+FROM exploration_nodes f WHERE f.exploration_id=$1 AND f.kind='fact' AND COALESCE(f.origin,'')<>'dreamer'
+AND COALESCE(f.payload->>'source','')<>'inference'
+AND NOT EXISTS(SELECT 1 FROM exploration_edges e
+JOIN exploration_nodes n ON n.id=e.src_id AND n.exploration_id=e.exploration_id
+WHERE e.exploration_id=f.exploration_id AND e.dst_id=f.id AND e.rel='yields' AND n.origin='dreamer')
+AND (
+  NULLIF(f.payload->>'provenance_activity_id','') IS NULL
+  OR EXISTS(SELECT 1 FROM activity pa
+    WHERE pa.id = CASE
+        WHEN f.payload->>'provenance_activity_id' ~ '^[0-9]{1,18}$' THEN (f.payload->>'provenance_activity_id')::bigint
+        WHEN f.payload->>'provenance_activity_id' ~ '^[0-9]{19}$' AND f.payload->>'provenance_activity_id' <= '9223372036854775807' THEN (f.payload->>'provenance_activity_id')::bigint
+      END
+      AND pa.exploration_id=f.exploration_id AND `+db.DreamerEligibleActivitySQL("pa")+`)
+)
+ORDER BY f.id DESC LIMIT 4`, t.ExpID)
 	if err != nil {
 		return out, nil, err
 	}

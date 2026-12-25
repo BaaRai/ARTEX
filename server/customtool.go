@@ -316,6 +316,16 @@ func (s *Server) pythonInterpreter() string {
 	return detectPython()
 }
 
+// pyExecCommand is the command line of the py_exec interpreter: the Python of the
+// custom tools, under the identity, environment and no_new_privs of the agent's Bash.
+func (s *Server) pyExecCommand(args []string) (string, []string, error) {
+	interp := s.pythonInterpreter()
+	if interp == "" {
+		return "", nil, errors.New("python3 was not found on this host; use Bash")
+	}
+	return execDropCommand(s.execPriv, interp, args)
+}
+
 // seedPythonInterpreter stores the auto-detected interpreter on startup if unset
 // (never clobbers a user-set value).
 func (s *Server) seedPythonInterpreter() {

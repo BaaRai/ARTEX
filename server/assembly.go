@@ -527,7 +527,7 @@ func resolveCatalogFallback(ctx context.Context, agentKey string, tools []actool
 		}
 		if noSandbox {
 			switch t.Name() {
-			case "Bash", "WebFetch", "shell_open", "shell_write", "shell_close":
+			case "Bash", "WebFetch", "shell_open", "shell_write", "shell_close", "py_exec":
 				continue
 			}
 		}
@@ -567,7 +567,9 @@ func domainRegistryFromTools(tools []actool.CoreTool) map[string]actool.CoreTool
 		// cve_lookup requires the per-run task proxy and egress policy wired by
 		// Planner and Worker. A task-less server registry cannot safely provide
 		// those settings to custom agents, so keep it out of this injection path.
-		if t.Name() == "cve_lookup" {
+		// py_exec runs in the environment and for the lifetime of one task; the
+		// registry copy would also bring it back to a worker that dropped it.
+		if t.Name() == "cve_lookup" || t.Name() == "py_exec" {
 			continue
 		}
 		reg[t.Name()] = t
