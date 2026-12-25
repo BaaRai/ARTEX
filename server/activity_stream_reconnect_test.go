@@ -16,7 +16,7 @@ import (
 )
 
 // A transaction can take a lower activity ID and commit after a higher one. A
-// client that already received the higher one must get it when it reconnects.
+// client that already received the higher one must get it when it connects.
 func TestStreamActivityReconnectSendsLateLowerID(t *testing.T) {
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
@@ -103,18 +103,24 @@ func TestStreamActivityReconnectSendsLateLowerID(t *testing.T) {
 	}
 
 	id := strconv.FormatInt(last, 10)
-	seqs, cursors := read("", id)
-	if !slices.Contains(seqs, late) {
-		t.Errorf("reconnect sent %v, without the late step %d", seqs, late)
+	check := func(label, query, lastEventID string) {
+		t.Helper()
+		seqs, cursors := read(query, lastEventID)
+		if !slices.Contains(seqs, late) {
+			t.Errorf("%s sent %v, without the late step %d", label, seqs, late)
+		}
+		if slices.Contains(seqs, old) {
+			t.Errorf("%s sent %v, with step %d from an hour ago", label, seqs, old)
+		}
+		if !slices.IsSorted(cursors) || cursors[0] < last {
+			t.Errorf("%s: cursors %v go below %d", label, cursors, last)
+		}
 	}
-	if slices.Contains(seqs, old) {
-		t.Errorf("reconnect sent %v, with step %d from an hour ago", seqs, old)
+	check("reconnect", "", id)
+	check("first connection", "&since="+id, "")
+	// Deleting an intent removes its steps, and the cursor can be one of them.
+	if _, err := m.pg.Exec(`DELETE FROM activity WHERE id=$1`, last); err != nil {
+		t.Fatal(err)
 	}
-	if !slices.IsSorted(cursors) || cursors[0] < last {
-		t.Errorf("cursors %v go below %d", cursors, last)
-	}
-	// The first connection starts right after the history page.
-	if seqs, _ := read("&since="+id, ""); !slices.Equal(seqs, []int64{next}) {
-		t.Errorf("first connection sent %v, want only %d", seqs, next)
-	}
+	check("reconnect after a delete", "", id)
 }

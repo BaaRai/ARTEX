@@ -252,7 +252,7 @@ function receiveActivity(
 ): SessionStore {
   const cur = prev[k] ?? emptyState();
   const added = fromHistory ? 0 : 1;
-  const lastTs = a.ts > cur.lastTs ? a.ts : cur.lastTs; // a late step can be older
+  const lastTs = Date.parse(a.ts) < Date.parse(cur.lastTs) ? cur.lastTs : a.ts; // a late step can be older
   // Merge into sessions that are loaded, actively loading, or the current
   // view (so returning is instant + a frame that lands mid-load isn't lost).
   // A cold, inactive session also keeps a tiny accounting tail so the

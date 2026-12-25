@@ -899,7 +899,9 @@ export function SessionsTab({
       })
       .then((r) => {
         if (!alive || reqTokenRef.current.mainboot !== token) return;
-        snapshotRef.current = r.snapshotCursor;
+        // Opening another session moves snapshotRef on, but not what this page has shown.
+        const bootCursor = r.snapshotCursor;
+        snapshotRef.current = bootCursor;
         dispatch({ type: "mainBootHistoryLoaded", key: bootKey, items: r.items, hasMore: r.hasMore });
         // Open the single task SSE from the snapshot cursor.
         const es = openSSE(
@@ -915,11 +917,11 @@ export function SessionsTab({
           } catch {
             return; // ignore malformed frame
           }
-          // A reconnect repeats the last seconds, in case a step was stored late.
+          // Every connection repeats the last seconds, in case a step was stored late.
           // A step that could not be stored has seq 0 and is never a repeat.
           if (a.seq && frameSeqRef.current.has(a.seq)) return;
           frameSeqRef.current.add(a.seq);
-          const fromHistory = a.seq > 0 && a.seq <= snapshotRef.current;
+          const fromHistory = a.seq > 0 && a.seq <= bootCursor;
           if ((a.kind === "llm_switch" || a.kind === "llm_failover") && !fromHistory) {
             const transition = a.metadata?.llm_transition;
             if (transition?.mode === "exhausted" || a.is_error) {
