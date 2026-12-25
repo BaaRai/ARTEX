@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -45,8 +46,9 @@ func replaceHostCaseInsensitive(text, oldHost, newHost string) (string, bool) {
 }
 
 // hostPortAfter matches the port that follows a host in a URL or host:port pair.
-// The second group is set when it starts a list or range, such as 80,443 or 80-90.
-var hostPortAfter = regexp.MustCompile(`^\]?:([0-9]{1,5})(?:([,-][0-9])|[^0-9]|$)`)
+// The host can end in a DNS dot. The second group is set when the port starts a
+// list or range, such as 80,443 or 80-90.
+var hostPortAfter = regexp.MustCompile(`^\.?\]?:([0-9]{1,5})(?:(\s*[,-]\s*[0-9])|[^0-9]|$)`)
 
 // goalPort returns the port text gives host, or "" when it names none or more
 // than one: then there is no telling which one the new URL replaces.
@@ -152,16 +154,39 @@ func wholeHostMatches(text, host string) [][]int {
 	return out
 }
 
+// targetSuffix matches the target that retargetGoal appends to a goal.
+var targetSuffix = regexp.MustCompile(`\s*\[Target: (\S+)\]$`)
+
+// trimTargetSuffixes removes the appended targets that name one of hosts, so a
+// retired one does not stay next to the current one.
+func trimTargetSuffixes(goal string, hosts ...string) string {
+	for {
+		goal = strings.TrimSpace(goal)
+		m := targetSuffix.FindStringSubmatchIndex(goal)
+		if m == nil {
+			return goal
+		}
+		u, err := url.Parse(goal[m[2]:m[3]])
+		if err != nil || !slices.ContainsFunc(hosts, func(h string) bool {
+			return strings.EqualFold(strings.TrimSuffix(u.Hostname(), "."), h)
+		}) {
+			return goal
+		}
+		goal = goal[:m[0]]
+	}
+}
+
 // retargetGoal rewrites oldHost to newHost in a task goal. When the goal
 // names neither host, it appends the new target. Both checks match whole
 // hosts only, so a goal naming 10.0.0.10 still gets the suffix for 10.0.0.1.
 // A new port the goal does not end up naming needs the suffix too.
 func retargetGoal(goal, oldHost, newHost, oldPort, newPort, newBaseURL string) string {
+	goal = trimTargetSuffixes(goal, oldHost, newHost)
 	goal, _ = retargetText(goal, oldHost, newHost, oldPort, newPort)
 	if len(wholeHostMatches(goal, newHost)) > 0 && (newPort == "" || namesHostPort(goal, newHost, newPort)) {
 		return goal
 	}
-	return strings.TrimSpace(goal) + " [Target: " + strings.TrimSpace(newBaseURL) + "]"
+	return strings.TrimSpace(goal + " [Target: " + strings.TrimSpace(newBaseURL) + "]")
 }
 
 func hostLabelByte(c byte) bool {
