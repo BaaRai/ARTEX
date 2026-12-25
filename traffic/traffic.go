@@ -36,6 +36,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/internal/proxyguard"
 	"github.com/Autumn-27/artex/oob"
 	"github.com/Autumn-27/artex/traffic/rewrite"
 	"github.com/Autumn-27/norma/permission"
@@ -301,6 +302,11 @@ type Traffic struct {
 	routes     sync.Map
 	pinned     sync.Map
 	pinTickets sync.Map
+	// tunnels counts the client connections that hold a CONNECT tunnel, and
+	// tunnelConns maps the ClientConn.Id of each to the release of its slot.
+	// pinTunnels counts the tunnels of the pinned leg.
+	tunnels, pinTunnels proxyguard.Slots
+	tunnelConns         sync.Map
 	// verifyFingerprintTLS is nil in production, where x509.Certificate.Verify
 	// uses system roots. Tests may replace only the verifier, not route behavior.
 	verifyFingerprintTLS func(*x509.Certificate, x509.VerifyOptions) error
@@ -373,6 +379,10 @@ type Traffic struct {
 	// bashLoop tracks active Bash calls and preempts stagnant proxy loops.
 	bashLoopOnce sync.Once
 	bashLoop     atomic.Pointer[BashLoopGuard]
+	// logins keeps predefined accounts from being locked (login_guard.go), and
+	// loginFlows the login each proxied flow carries.
+	logins     atomic.Pointer[loginGuard]
+	loginFlows sync.Map // flowKey -> *loginAttempt
 	// recon and backoff read the answers of the target (recon.go).
 	recon   *reconTracker
 	backoff *egress.Backoff
@@ -488,7 +498,7 @@ func Open(dir, addr string) (*Traffic, error) {
 			return nil, err
 		}
 		if route.leg != nil {
-			return route.leg, nil
+			return route.legFor(req), nil
 		}
 		return t.upstream.Load(), nil
 	})
@@ -505,6 +515,7 @@ func Open(dir, addr string) (*Traffic, error) {
 		return !t.tunneling(hostOnly(req.Host))
 	})
 	p.AddAddon(&sink{t: t})
+	p.AddAddon(&requestGuard{t: t})
 	t.proxy = p
 	t.causal.Store(NewCausalAnalyzer())
 	t.sweeping.Go(t.sweepSnapshots) // stops on t.closed; Close waits for it

@@ -631,6 +631,7 @@ func (t *ToolSet) runIngestSourceSurfaceWithBackend(_ context.Context, in json.R
 		if err != nil {
 			return actool.Errorf("extract source_dir: " + err.Error()), nil
 		}
+		sourceExposures.noteSurface(t.taskID, surf, func(string) bool { return true })
 	}
 
 	surfaceHash := surf.SurfaceHash()
